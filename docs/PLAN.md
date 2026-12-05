@@ -234,8 +234,11 @@ GPU. Three runs agree within ~5%; MPS varies by up to 2×.
   postflop-solver's in-solver cost.
 * **Dense GEMM is dropped.** It is slower than the scan on both Accelerate and MPS, and fp16 loses
   precision. No `accel` backend.
-* **After tuning, the GPU is ~1.7× faster than the 12-core NEON CPU on terminals** (showdown 27.6 vs 47 ns,
-  fold 21 vs 33 ns). Tuning steps and their effect on showdown, in ns per terminal:
+* **The GPU's lead on terminals is now ~1.2×.** The first GPU tuning pass made it ~1.7× faster than the
+  12-core NEON CPU (showdown 27.6 vs 47 ns, fold 21 vs 33 ns). The CPU kernels were then tuned too
+  (docs/design/kernels.md), reaching 33 / 27 ns streaming. **So the hybrid's gain has to come mainly from
+  overlap**: GPU terminals run concurrently with CPU node work (~40% of the time), rather than the GPU
+  outrunning the CPU on terminals. GPU tuning steps and their effect on showdown, in ns per terminal:
   - shared-memory array sized to the range, gather fused into the scan, lane count and threadgroup size
     swept: 47 → 32;
   - power-of-two sections: ~0 (it did not matter at 4 lanes);
@@ -366,8 +369,14 @@ docs/                this plan, results
   sweep compared against the naive O(n²) sum on random ranges and boards, ties included.
 * **Solver**: on small river spots exploitability → 0, and EVs match closed-form or [postflop-solver][pfs]
   results on the same config.
-* **Backend equivalence**: `cpu` vs `cpu_ref` vs `metal` agree within 1e-4 relative after N iterations from
-  the same initial state.
+* **Backend equivalence**:
+  - `cpu_ref` with `f64_terminals` is **bit-identical to postflop-solver**: every strategy at every node on
+    S1 and S2 (docs/design/m3.md).
+  - In f32, regret matching's discontinuity at zero amplifies one-ulp differences, so trajectories diverge
+    after ~15 iterations while converging at the same rate. Faster backends (`cpu`, `hybrid`) must therefore
+    match `cpu_ref` within 1e-4 relative on the first few iterations, and on any fixed profile (best
+    response, EVs). Beyond that they are compared on converged values and time to a target
+    exploitability, not on per-iteration state.
 * **Exploitability is the ground truth** for every performance claim: we compare time to a target
   exploitability, not just ms per iteration.
 
@@ -389,10 +398,10 @@ docs/                this plan, results
 | M0 | Repo, CMake, Metal embed pipeline, OMPEval, Eigen, hardware probe, postflop-solver baseline profile | ✅ builds; tests pass; §3, §3a numbers |
 | M1 | **✅ done (docs/design/m1.md)** Poker primitives: cards/combos (1326 indexing), range parser (weights, Pio-style syntax), boards, rank tables via OMPEval, suit-isomorphism utilities | Brute-force-checked tests |
 | M2 | **✅ done (docs/design/m2.md); node counts match postflop-solver exactly** Game tree: config (pot, stacks, bet/raise sizes per street, all-in threshold, raise cap), builder producing templates × boards, memory estimator | Node counts match hand-computed / postflop-solver configs |
-| M3 | `cpu_ref`: DCFR + best response, river → turn → flop | Exploitability → 0 on S1; EVs match postflop-solver on S1/S2 |
-| M5 | **Terminal-evaluation study (pulled forward; done, §3b; GPU kernels tuned; CPU kernel tuning open)**: f64 sweep (postflop-solver style), f32 prefix-scan formulation (scalar and NEON across terminals), GPU batched scan kernel, GEMM (Accelerate / MPS) | Per-terminal cost table on the real ranges; decision for CPU and GPU paths |
+| M3 | **✅ done (docs/design/m3.md; semantics independently audited in docs/design/pfs_semantics.md)** `cpu_ref`: DCFR + best response, river → turn → flop | Exploitability → 0 on S1; EVs match postflop-solver on S1/S2 |
+| M5 | **Terminal-evaluation study (pulled forward; done, §3b; GPU and CPU kernels tuned, docs/design/kernels.md)**: f64 sweep (postflop-solver style), f32 prefix-scan formulation (scalar and NEON across terminals), GPU batched scan kernel, GEMM (Accelerate / MPS) | Per-terminal cost table on the real ranges; decision for CPU and GPU paths |
 | M4 | `cpu`: optimized backend (Eigen node ops, M5 terminal kernels, arena allocation) | Faster than postflop-solver on S3; profile breakdown |
-| M6 | `hybrid`: GPU-batched terminal evaluation, pipelined by turn-card chunks | Matches `cpu` within tolerance; S1–S4 time-to-exploitability vs `cpu` |
+| M6 | **GPU dispatch pipeline done (docs/design/gpu_pipeline.md); solver integration pending** `hybrid`: GPU-batched terminal evaluation, pipelined by turn-card chunks | Matches `cpu` within tolerance; S1–S4 time-to-exploitability vs `cpu` |
 | M7 | Optimization: move further stages to GPU only where measured faster; isomorphism; reduced precision if bandwidth-bound; optional `metal_full` | Time-to-exploitability table, CPU vs hybrid |
 | M8 | Usability: CLI with JSON config, strategy dump/query, save/load solved trees, scriptable command interface | — |
 | M9 | Native GUI emulating PioSolver's UX (§9) | Range/tree/board setup, live solve, strategy browser on par with PioSolver's core workflow |
