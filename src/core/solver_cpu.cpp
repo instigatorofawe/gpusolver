@@ -98,7 +98,7 @@ inline void push_opp(const float* src, size_t st, int k, int no, const float* re
 }
 
 // Traverser decision node, bottom-up (train / average). Train: cfv = sum sigma_a cfv_a,
-// cum = cum * gamma + sigma, regret = regret * (regret < 0 ? beta : alpha) + cfv_a - cfv.
+// cum = cum * gamma + sigma, regret = regret * (signbit(regret) ? beta : alpha) + cfv_a - cfv.
 template <bool Train, int K>
 inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float* const* cfv, float* out,
                    const DiscountFactors& df) {
@@ -217,10 +217,9 @@ struct CpuSolver::Impl {
     uint32_t seg;
     int32_t turn;  // turn board (-1 for a river-root spot)
   };
+  // Per pool participant: river rows (max_rows + zero row + junk row), fold staging, f64 chance sums.
   struct Workspace {
     float* rows;
-    float* sigma;
-    float* denom;
     float* stage;
     double* acc;
   };
@@ -267,7 +266,7 @@ struct CpuSolver::Impl {
   int gmax = 0;
 
   // Workspace layout (per pool participant, offsets in bytes).
-  size_t ws_rows = 0, ws_sigma = 0, ws_denom = 0, ws_stage = 0, ws_acc = 0, ws_bytes = 0;
+  size_t ws_rows = 0, ws_stage = 0, ws_acc = 0, ws_bytes = 0;
 
   std::array<std::vector<float>, 2> root_cfv;
   DiscountFactors df;
@@ -297,8 +296,7 @@ struct CpuSolver::Impl {
   float* upper_cfv(uint32_t n, int b) { return scr(n, b, cfv_row(tree->node(n))); }
   Workspace workspace(int w) const {
     std::byte* base = pool->scratch(w).data();
-    return {reinterpret_cast<float*>(base + ws_rows), reinterpret_cast<float*>(base + ws_sigma),
-            reinterpret_cast<float*>(base + ws_denom), reinterpret_cast<float*>(base + ws_stage),
+    return {reinterpret_cast<float*>(base + ws_rows), reinterpret_cast<float*>(base + ws_stage),
             reinterpret_cast<double*>(base + ws_acc)};
   }
 
@@ -421,9 +419,7 @@ CpuSolver::Impl::Impl(const ActionTree& t, std::vector<Card> board, std::array<P
   // Workspace.
   auto align = [](size_t b) { return round_up(b, kCacheLine); };
   ws_rows = 0;
-  ws_sigma = ws_rows + align(size_t(max_rows + 2) * ss * sizeof(float));
-  ws_denom = ws_sigma + align(size_t(kMaxActions) * ss * sizeof(float));
-  ws_stage = ws_denom + align(ss * sizeof(float));
+  ws_stage = ws_rows + align(size_t(max_rows + 2) * ss * sizeof(float));
   ws_acc = ws_stage + align(ss * sizeof(float));
   ws_bytes = ws_acc + align(size_t(std::max(max_roots, 1)) * size_t(1 + gmax) * ss * sizeof(double));
 
