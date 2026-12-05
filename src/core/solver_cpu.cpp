@@ -423,8 +423,17 @@ CpuSolver::Impl::Impl(const ActionTree& t, std::vector<Card> board, std::array<P
   ws_acc = ws_stage + align(ss * sizeof(float));
   ws_bytes = ws_acc + align(size_t(std::max(max_roots, 1)) * size_t(1 + gmax) * ss * sizeof(double));
 
+  // Pool size: the requested count, capped by the widest level of the traversal. A spot with one river task
+  // and no wider upper level (a river root, a tiny turn tree) gains nothing from a team, and idle
+  // participants would only pay wake-up and barrier costs per level. The work decomposition above does not
+  // depend on the pool size, so neither do the results.
+  size_t width = std::max(tasks.size(), reduce_items.size());
+  for (int p = 0; p < 2; ++p)
+    for (const auto* levels : {&top[p], &bot[p]})
+      for (const auto& level : *levels) width = std::max(width, level.size());
+  const int requested = opts.num_threads > 0 ? opts.num_threads : default_thread_count();
   ThreadPoolOptions po;
-  po.num_threads = opts.num_threads;
+  po.num_threads = int(std::min(size_t(requested), std::max(width, size_t(1))));
   po.scratch_bytes = ws_bytes;
   po.qos = opts.qos;
   pool = std::make_unique<ThreadPool>(po);

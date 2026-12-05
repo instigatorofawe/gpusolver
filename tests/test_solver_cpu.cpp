@@ -244,8 +244,22 @@ TEST(solver_cpu_bitwise_independent_of_thread_count) {
     std::vector<std::byte> first;
     std::array<double, 2> br0{};
     RootValues rv0;
+    // The work decomposition must not depend on the thread count: f64 partial sums of f32 values are usually
+    // exact, so a thread-dependent grouping would often still give the same bits below. With the options left
+    // at 0 (automatic, all cores) the decomposition must match too.
+    int seg0 = -1, tasks0 = -1, batches0 = -1;
+    {
+      CpuSolver a(tree, board, hands_for(sp.oop, sp.ip, board), cpu_opts(true, 0, sp.batch_rows, sp.segments));
+      seg0 = a.river_segments();
+      tasks0 = a.num_river_tasks();
+      batches0 = a.num_river_batches();
+    }
     for (const int threads : {1, 3, 12}) {
       CpuSolver s(tree, board, hands_for(sp.oop, sp.ip, board), cpu_opts(true, threads, sp.batch_rows, sp.segments));
+      CHECK_EQ(s.river_segments(), seg0);
+      CHECK_EQ(s.num_river_tasks(), tasks0);
+      CHECK_EQ(s.num_river_batches(), batches0);
+      CHECK_EQ(s.num_threads(), threads);  // these spots are wide enough for 12 participants
       s.iterate(12);
       const auto br = s.best_response_values();
       const RootValues rv = s.root_values();
@@ -262,6 +276,26 @@ TEST(solver_cpu_bitwise_independent_of_thread_count) {
       for (int p = 0; p < 2; ++p) CHECK(rv.ev[p] == rv0.ev[p]);
     }
   }
+}
+
+TEST(solver_cpu_pool_capped_by_parallel_width) {
+  // A river root with one river batch has one task per level: the pool shrinks to the caller alone, and the
+  // results equal those of a solver forced to the same decomposition at any requested thread count.
+  TreeConfig c;
+  c.initial_street = Street::kRiver;
+  c.starting_pot = 100;
+  c.effective_stack = 400;
+  c.set_sizes(Street::kRiver, BetSizeOptions::parse("50%", "3x"));
+  const ActionTree tree(c);
+  const auto board = cards("Ks7s2s5h9d");
+  CpuSolver a(tree, board, hands_for(kTurnOop, kTurnIp, board), cpu_opts(false, 12));
+  CpuSolver b(tree, board, hands_for(kTurnOop, kTurnIp, board), cpu_opts(false, 1));
+  CHECK_EQ(a.num_river_tasks(), 1);
+  CHECK_EQ(a.num_threads(), 1);
+  a.iterate(20);
+  b.iterate(20);
+  CHECK(std::memcmp(a.arena().at<std::byte>(0), b.arena().at<std::byte>(0), a.arena_bytes()) == 0);
+  CHECK(a.exploitability() == b.exploitability());
 }
 
 TEST(solver_cpu_isomorphism_equivalence) {

@@ -16,7 +16,8 @@
 // Solver:
 //   --backend cpu|hybrid|ref   cpu (default) = CpuSolver (M4); ref = RefSolver (M3, single-threaded);
 //                              hybrid = M6 (not built yet: exits with an error)
-//   --threads N             pool participants (default: all cores); ref always runs 1 thread
+//   --threads N             pool participants (default: all cores); ref always runs 1 thread; cpu caps it
+//                           at the spot's parallel width (1 for a river root): RESULT threads= is effective
 //   --iso | --no-iso        suit isomorphism at chance nodes (default on)
 //   --chunk N --ring N      scratch layout. ref: chunk / ring of its arena (default 1 / 1). cpu: accepted
 //                           and ignored (river rows live in per-thread workspaces; docs/design/m4.md)

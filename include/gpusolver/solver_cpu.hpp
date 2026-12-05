@@ -34,7 +34,10 @@ namespace gs {
 struct CpuSolverOptions {
   bool use_isomorphism = false;  // suit isomorphism at chance nodes (M1 / isomorphic_outcomes)
   DcfrParams dcfr;
-  int num_threads = 0;  // pool participants including the caller; <= 0: default_thread_count() (all cores)
+  // Pool participants including the caller; <= 0: default_thread_count() (all cores). Capped by the widest
+  // parallel level of the spot (e.g. 1 for a river root with one river batch); num_threads() reports the
+  // effective count.
+  int num_threads = 0;
   ThreadQos qos = ThreadQos::kUserInteractive;  // pool workers (the caller's QoS is not changed)
   // River subtree batches: river subtrees (one per turn chance node) are grouped into batches of about this
   // many nodes (rows of the per-thread workspace); 0 = default (256). Bigger batches fill the terminal
