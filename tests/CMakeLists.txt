@@ -1,11 +1,13 @@
 set(TEST_SOURCES
   test_main.cpp
+  alloc_counter.cpp
   test_action_tree.cpp
   test_isomorphism.cpp
   test_ranges.cpp
   test_smoke.cpp
   test_solver_ref.cpp
   test_terminal_eval.cpp
+  test_thread_pool.cpp
   test_tree_config.cpp
   test_tree_layout.cpp)
 if(GPUSOLVER_ENABLE_METAL)

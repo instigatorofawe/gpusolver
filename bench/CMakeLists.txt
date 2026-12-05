@@ -14,4 +14,11 @@ if(GPUSOLVER_ENABLE_METAL AND GPUSOLVER_ENABLE_ACCELERATE)
 
   add_executable(gpu_pipeline_bench gpu_pipeline_bench.mm)
   target_link_libraries(gpu_pipeline_bench PRIVATE gpusolver_metal gpusolver_options)
+
+  add_executable(gpu_completion_bench gpu_completion_bench.mm)
+  target_link_libraries(gpu_completion_bench PRIVATE gpusolver_metal gpusolver_options)
 endif()
+
+add_executable(thread_bench thread_bench.cpp)
+target_link_libraries(thread_bench PRIVATE gpusolver_core gpusolver_options)
+target_compile_definitions(thread_bench PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

@@ -89,6 +89,7 @@ add_library(gpusolver_core STATIC
   src/core/range.cpp
   src/core/solver_ref.cpp
   src/core/terminal_eval.cpp
+  src/core/thread_pool.cpp
   src/core/tree_config.cpp
   src/core/tree_layout.cpp)
 target_include_directories(gpusolver_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
