@@ -11,6 +11,7 @@ and ALLOW_BATTERY=1, and write under a temporary directory.
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,10 +30,14 @@ RUN = os.path.join(HERE, "run_poc.sh")
 
 def run_driver(out, args=(), **env):
     e = dict(os.environ)
-    for k in ("SPOTS", "FLOPS", "CONTENDERS", "RUNS", "TARGETS", "MAX_ITERS", "OURS_THREADS", "SOLVE_ARGS", "OUT",
-              "MOCK_FAIL", "MOCK_NO_EV", "MOCK_EV_BIAS", "MOCK_SPEED", "EV_TOL_PCT", "PFS_DIR"):
-        e.pop(k, None)
-    e.update({"SOLVE_BIN": MOCK, "PFS_BIN": MOCK_PFS, "LOAD_MAX": "0", "ALLOW_BATTERY": "1", "OUT": out})
+    for k in list(e):
+        if k.startswith("MOCK_") or k in (
+                "SPOTS", "FLOPS", "CONTENDERS", "RUNS", "TARGETS", "MAX_ITERS", "OURS_THREADS", "SOLVE_ARGS", "OUT",
+                "EV_TOL_PCT", "ITER_TOL", "MIN_GAIN", "ALLOW_NO_EV", "FORCE_MIXED", "PFS_DIR", "PFS_ALLOC",
+                "PFS_THREADS"):
+            e.pop(k, None)
+    e.update({"SOLVE_BIN": MOCK, "PFS_BIN": MOCK_PFS, "LOAD_MAX": "0", "THERM_MAX": "-1", "ALLOW_BATTERY": "1",
+              "OUT": out})
     e.update({k: str(v) for k, v in env.items()})
     p = subprocess.run([RUN] + list(args), capture_output=True, text=True, env=e, timeout=900)
     return p.returncode, p.stdout, p.stderr
@@ -76,9 +81,20 @@ class Static(unittest.TestCase):
         self.assertTrue(any(re.match(r"^  iter +\d+  solve +[\d.]+s  exploitability [\d.]+% pot$", ln) for ln in lines))
         self.assertLessEqual(float(res["final_pct"]), 0.25)
         self.assertEqual(int(res["it_0.25"]), int(res["iters"]))
-        # unknown flags are rejected like a strict CLI
+        # unknown flags are rejected like a strict CLI, and so is --ref with spot flags (as solve_ref does)
         p = subprocess.run([MOCK, "--bogus"], capture_output=True, text=True)
         self.assertEqual(p.returncode, 2)
+        p = subprocess.run([MOCK, "--ref", "x.pfsref", "--board", "QsJh2d"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("--ref excludes", p.stderr)
+
+    def test_time_parsing(self):
+        err = "solver noise\n       16.49 real       180.05 user         1.06 sys\n  123  maximum resident set size\n"
+        self.assertEqual(pc.parse_time_cpu(err), (16.49, 180.05, 1.06))
+        self.assertIsNone(pc.parse_time_cpu("nothing"))
+        self.assertAlmostEqual(poc_run.unaccounted({"build_s": "0.04", "solve_s": "12.87", "br_calls": "19",
+                                                    "br_ms_per_call": "177"}, 16.49), 0.217, places=3)
+        self.assertIn(poc_run.thermal_pressure(), (None, 0, 1, 2, 3, 4))
 
     def test_check_result_rejects_mismatch(self):
         c = poc_run.load_config(False)
@@ -92,6 +108,23 @@ class Static(unittest.TestCase):
         self.assertIn("check rule", poc_run.check_result(c, bad, "cpu", "QsJh2d"))
         del bad["t_0.3"]
         self.assertIn("lacks t_0.3", poc_run.check_result(c, bad, "cpu", "QsJh2d"))
+        # malformed values are reported, never raised
+        for k, v in (("iso", "auto"), ("check_every", "ten"), ("fine_ratio", "x"), ("t_1", "soon"), ("it_0.5", "1.5"),
+                     ("gap_0.3", ""), ("solve_s", "nan"), ("ev_oop", "?"), ("threads", "all")):
+            self.assertIn("%s=%s is malformed" % (k, v), poc_run.check_result(c, dict(res, **{k: v}), "cpu", "QsJh2d"))
+        # threads must echo OURS_THREADS when set
+        self.assertEqual(poc_run.check_result(dict(c, ours_threads=res["threads"]), res, "cpu", "QsJh2d"), "")
+        self.assertIn("OURS_THREADS", poc_run.check_result(dict(c, ours_threads="3"), res, "cpu", "QsJh2d"))
+        # pfs: alloc and threads are checked
+        pres = pc.parse_result_line(subprocess.run([MOCK_PFS], capture_output=True, text=True,
+                                                   env=dict(os.environ, RAYON_NUM_THREADS="12")).stdout)
+        self.assertEqual(poc_run.check_result(c, pres, "pfs-fp32", "QsJh2d"), "")
+        self.assertIn("alloc=system", poc_run.check_result(c, dict(pres, alloc="system"), "pfs-fp32", "QsJh2d"))
+        self.assertEqual(poc_run.check_result(dict(c, pfs_alloc="system"), dict(pres, alloc="system"), "pfs-fp32",
+                                              "QsJh2d"), "")
+        self.assertIn("PFS_THREADS", poc_run.check_result(c, dict(pres, threads="8"), "pfs-fp32", "QsJh2d"))
+        self.assertIn("lacks alloc", poc_run.check_result(c, {k: v for k, v in pres.items() if k != "alloc"},
+                                                          "pfs-fp32", "QsJh2d"))
 
     def test_dry_run_full_matrix(self):
         with tempfile.TemporaryDirectory() as d:
@@ -110,6 +143,14 @@ class Static(unittest.TestCase):
             s3p = [ln for ln in lines if " S3 QsJh2d pfs-c16 " in ln][0]
             for frag in ("FLOP_RAISE=none", "COMPRESS=1", "RAYON_NUM_THREADS=12", "FINE_RATIO=1.5"):
                 self.assertIn(frag, s3p)
+
+    def test_warmup_uses_configured_fine_ratio(self):
+        c = poc_run.load_config(False)
+        cmd, _ = poc_run.ours_cmd(c, "S3", "QsJh2d", "cpu", True)
+        self.assertEqual(cmd[cmd.index("--fine-ratio") + 1], "1.5")
+        self.assertEqual(cmd[cmd.index("--max-iters") + 1], "10")
+        _, e = poc_run.pfs_cmd(c, "S3", "QsJh2d", 0, True)
+        self.assertEqual(e["FINE_RATIO"], "1.5")
 
 
 class EndToEndMock(unittest.TestCase):
@@ -136,6 +177,16 @@ class EndToEndMock(unittest.TestCase):
             self.assertIn("PoC benchmark (quick)", rep)
             self.assertIn("Correctness: all checks passed", rep)
             self.assertIn("cpu faster than best pfs in every cell: YES", rep)
+            self.assertIn("hybrid at least 1.10x faster than cpu in every cell (MIN_GAIN): YES", rep)
+            self.assertIn("Cross-checks: correctness passed; iterations to target (ours vs pfs, cpu vs hybrid; "
+                          "ITER_TOL 15%): agree; time accounting: ok; failed runs: 0", rep)
+            self.assertNotIn("NOT verified", rep)
+            self.assertIn("custom-alloc build, 12 threads", rep)
+            self.assertIn("incl. setup", rep)
+            self.assertIn("Peak memory, GiB", rep)
+            for r in raw:  # the mock sleeps for what it reports: accounting closes, as for a real solver
+                self.assertLess(abs(float(r["unaccounted_s"])), 0.5, r)
+                self.assertNotEqual(r["cpu_util"], "")
             self.assertEqual(pc.read_json(os.path.join(out, "meta.json"))["config"]["targets"], ["1"])
             self.assertEqual(so, pc.read_text(os.path.join(out, "report.md")))  # report printed to stdout
 
@@ -149,7 +200,9 @@ class EndToEndMock(unittest.TestCase):
             self.assertEqual(sorted(r["status"] for r in raw if r["contender"] == "hybrid"), ["fail", "fail"])
             rep = pc.read_text(os.path.join(out, "report.md"))
             self.assertIn("## Failed runs", rep)
-            self.assertIn("hybrid faster than cpu in every cell: n/a (missing data)", rep)
+            self.assertIn("8 timed runs, 2 failed;", rep)
+            self.assertIn("hybrid at least 1.10x faster than cpu in every cell (MIN_GAIN): n/a (missing data)", rep)
+            self.assertIn("NOT verified", rep)
             # refuses to overwrite, then resumes: only the failed runs are redone
             code, _, err = run_driver(out, **env)
             self.assertEqual(code, 1)
@@ -158,14 +211,43 @@ class EndToEndMock(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertIn("2 left", err)
             raw = read_csv(os.path.join(out, "raw.csv"))
-            self.assertEqual(len(raw), 8)
-            self.assertTrue(all(r["status"] == "ok" for r in raw))
+            self.assertEqual(len(raw), 10)  # the failed attempts stay as history
+            self.assertEqual([r["status"] for r in raw].count("fail"), 2)
+            logs = os.listdir(os.path.join(out, "logs"))
+            self.assertIn("S3_QsJh2d_hybrid_run1.err", logs)  # failed attempt's logs kept
+            self.assertIn("S3_QsJh2d_hybrid_run1_try1.err", logs)
             summ = {r["contender"]: r for r in read_csv(os.path.join(out, "summary.csv"))}
             self.assertEqual(summ["cpu"]["n_runs"], "2")
+            self.assertEqual(summ["hybrid"]["n_runs"], "2")
+            self.assertEqual(summ["hybrid"]["n_ok"], "2")
             self.assertEqual(summ["cpu"]["t_0.5"], summ["cpu"]["t_0.5_min"])  # deterministic mock
-            self.assertIn("Correctness: all checks passed", pc.read_text(os.path.join(out, "report.md")))
+            rep = pc.read_text(os.path.join(out, "report.md"))
+            self.assertIn("Correctness: all checks passed", rep)
+            self.assertIn("8 timed runs, 0 failed, 2 earlier attempt(s) superseded by --resume", rep)
+            self.assertIn("fail (superseded)", rep)
 
-    def test_ev_mismatch_fails_and_missing_ev_is_optional(self):
+    def test_resume_refuses_changed_binary(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "r")
+            solve = os.path.join(d, "solve")
+            shutil.copy2(MOCK, solve)
+            env = dict(SPOTS="S3", FLOPS="QsJh2d", RUNS=1, TARGETS="1", CONTENDERS="pfs-fp32 cpu hybrid",
+                       SOLVE_BIN=solve)
+            code, _, err = run_driver(out, MOCK_FAIL="hybrid", **env)
+            self.assertEqual(code, 3, err)
+            with open(solve, "a") as f:
+                f.write("# rebuilt\n")
+            code, _, err = run_driver(out, ["--resume", out], **env)
+            self.assertEqual(code, 1, err)
+            self.assertIn("binary changed", err)
+            code, _, err = run_driver(out, ["--resume", out], FORCE_MIXED=1, **env)
+            self.assertEqual(code, 0, err)
+            rep = pc.read_text(os.path.join(out, "report.md"))
+            self.assertIn("MIXED BINARIES: bench/solve", rep)
+            raw = read_csv(os.path.join(out, "raw.csv"))
+            self.assertEqual(len({r["bin_sha256"] for r in raw if r["kind"] == "ours" and r["status"] == "ok"}), 2)
+
+    def test_ev_mismatch_fails_and_missing_ev_is_incomplete(self):
         with tempfile.TemporaryDirectory() as d:
             env = dict(SPOTS="S3", FLOPS="QsJh2d", RUNS=1, TARGETS="1", CONTENDERS="pfs-fp32 cpu")
             code, _, err = run_driver(os.path.join(d, "bias"), MOCK_EV_BIAS=3.0, **env)
@@ -173,21 +255,78 @@ class EndToEndMock(unittest.TestCase):
             rep = pc.read_text(os.path.join(d, "bias", "report.md"))
             self.assertIn("FAIL (> bound)", rep)
             self.assertIn("1 check(s) FAILED", rep)
-            # a fixed tolerance tighter than the bound also catches a small bias
-            code, _, err = run_driver(os.path.join(d, "tol"), MOCK_EV_BIAS=0.2, EV_TOL_PCT=0.1, **env)
+            # the default empirical tolerance (EV_TOL_PCT 0.1% pot) catches a bias well inside the bound
+            code, _, err = run_driver(os.path.join(d, "tol"), MOCK_EV_BIAS=0.2, **env)
             self.assertEqual(code, 4, err)
-            self.assertIn("FAIL (> EV_TOL_PCT", pc.read_text(os.path.join(d, "tol", "report.md")))
+            rep = pc.read_text(os.path.join(d, "tol", "report.md"))
+            self.assertIn("FAIL (> EV_TOL_PCT 0.1%)", rep)
+            self.assertIn("NOT verified", rep)
+            code, _, err = run_driver(os.path.join(d, "tol0"), MOCK_EV_BIAS=0.2, EV_TOL_PCT=0, **env)
+            self.assertEqual(code, 0, err)  # 0 = off: only the rigorous bound (~2.2 chips at 1%)
+            # missing EVs: INCOMPLETE, exit 5 unless ALLOW_NO_EV=1
             code, _, err = run_driver(os.path.join(d, "noev"), MOCK_NO_EV=1, **env)
-            self.assertEqual(code, 0, err)
+            self.assertEqual(code, 5, err)
+            self.assertIn("ALLOW_NO_EV=1", err)
             rep = pc.read_text(os.path.join(d, "noev", "report.md"))
-            self.assertIn("SKIP (no ev from cpu)", rep)
-            self.assertIn("no ev_oop/ev_ip in RESULT", rep)
+            self.assertIn("SKIP = INCOMPLETE (no ev from cpu)", rep)
+            self.assertIn("Correctness: INCOMPLETE (EV cross-check skipped for cpu)", rep)
+            self.assertIn("Cross-checks: correctness INCOMPLETE (EV cross-check skipped for cpu)", rep)
+            self.assertNotIn("all checks passed", rep)
+            code, _, err = run_driver(os.path.join(d, "noev2"), ["--quick"], MOCK_NO_EV=1, ALLOW_NO_EV=1, **env)
+            self.assertEqual(code, 0, err)
+            self.assertIn("INCOMPLETE", pc.read_text(os.path.join(d, "noev2", "report.md")))
+
+    def test_iteration_and_accounting_warnings(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(SPOTS="S3", FLOPS="QsJh2d", RUNS=1, TARGETS="1,0.5", CONTENDERS="pfs-fp32 cpu hybrid")
+            # cpu needs ~40% more iterations than pfs, and hybrid hides 1.5 s outside its reported times
+            code, _, err = run_driver(os.path.join(d, "w"), MOCK_CONV="cpu=1.3", MOCK_HIDDEN_S="hybrid=1.5",
+                                      EV_TOL_PCT=0, **env)
+            self.assertEqual(code, 0, err)  # warnings do not change the exit code
+            self.assertIn("iteration-agreement", err)
+            rep = pc.read_text(os.path.join(d, "w", "report.md"))
+            self.assertRegex(rep, r"pfs-fp32 vs cpu .*WARN: differ by > 15% at 1%, 0.5%")
+            self.assertRegex(rep, r"cpu vs hybrid .*WARN")
+            self.assertRegex(rep, r"pfs-fp32 vs hybrid .*\| ok")
+            self.assertIn("iterations to target (ours vs pfs, cpu vs hybrid; ITER_TOL 15%): 2 WARN", rep)
+            self.assertIn("WARN: hybrid unaccounted", rep)
+            self.assertIn("time accounting: 1 WARN", rep)
+            self.assertIn("NOT verified", rep)
+
+    def test_hybrid_gain_below_min_gain(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "r")
+            code, _, err = run_driver(out, SPOTS="S3", FLOPS="QsJh2d", RUNS=1, TARGETS="1",
+                                      CONTENDERS="pfs-fp32 cpu hybrid", MOCK_SPEED="hybrid=1.4")
+            self.assertEqual(code, 0, err)
+            rep = pc.read_text(os.path.join(out, "report.md"))
+            self.assertIn("hybrid vs cpu: faster in 1/1 cells", rep)  # 1.07x: faster, but within noise
+            self.assertIn("hybrid at least 1.10x faster than cpu in every cell (MIN_GAIN): NO", rep)
+
+    def test_malformed_result_is_recorded_not_fatal(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "r")
+            code, _, err = run_driver(out, SPOTS="S3", FLOPS="QsJh2d", RUNS=1, TARGETS="1",
+                                      CONTENDERS="cpu hybrid", MOCK_SET="iso=auto")
+            self.assertEqual(code, 3, err)
+            self.assertIn("iso=auto is malformed", err)
+            raw = read_csv(os.path.join(out, "raw.csv"))
+            self.assertEqual([r["status"] for r in raw], ["badresult", "badresult"])
+            self.assertTrue(os.path.exists(os.path.join(out, "report.md")))
+
+    def test_pfs_alloc_mismatch_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "r")
+            code, _, err = run_driver(out, SPOTS="S3", FLOPS="QsJh2d", RUNS=1, TARGETS="1", CONTENDERS="pfs-fp32",
+                                      MOCK_PFS_ALLOC="system")
+            self.assertEqual(code, 3, err)
+            self.assertIn("alloc=system, expected custom", err)
 
     def test_unreached_target_is_flagged(self):
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "r")
             code, _, err = run_driver(out, SPOTS="S3", FLOPS="QsJh2d", RUNS=1, TARGETS="1,0.3",
-                                      CONTENDERS="pfs-fp32 cpu", MAX_ITERS=200)
+                                      CONTENDERS="pfs-fp32 cpu", MAX_ITERS=150)
             self.assertEqual(code, 4, err)
             summ = {r["contender"]: r for r in read_csv(os.path.join(out, "summary.csv"))}
             self.assertEqual(summ["cpu"]["t_0.3"], "-1")
@@ -226,9 +365,16 @@ class RealPfsSmoke(unittest.TestCase):
             self.assertLess(abs(float(pfs["ev_oop"]) - 21.376917), 2 * 0.0098 * 55)
             self.assertGreater(int(pfs["max_rss_bytes"]), 2 << 30)  # ~2.7 GiB on this spot
             self.assertEqual(pfs["threads"], "12")
+            self.assertEqual(pfs["alloc"], "custom")
+            # pfs's own timing closes: wall = build + solve + best response + ~0.2 s (start-up, EV, exit)
+            self.assertGreater(float(pfs["unaccounted_s"]), 0.0)
+            self.assertLess(float(pfs["unaccounted_s"]), 1.0)
+            self.assertGreater(float(pfs["cpu_util"]), 4.0)  # 12 threads busy most of the time
             rep = pc.read_text(os.path.join(out, "report.md"))
-            self.assertIn("Correctness: all checks passed", rep)  # mock ev is the S3 reference value
-            self.assertIn("custom-alloc", rep)
+            # mock ev is the S3 reference value; mock iterations follow pfs's on S3
+            self.assertIn("Correctness: all checks passed", rep)
+            self.assertIn("ITER_TOL 15%): agree", rep)
+            self.assertIn("custom-alloc build, 12 threads", rep)
 
 
 if __name__ == "__main__":

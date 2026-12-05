@@ -7,12 +7,15 @@
 Runs every (spot, flop, contender) config RUNS times, interleaved: run 1 of every config, then run 2, ...,
 with the contender order rotated by one per run. Before a config's first timed run it does WARMUP discarded
 runs of WARMUP_ITERS iterations. Before every timed run it waits until the 1-minute load average is below
-LOAD_MAX (at most LOAD_TIMEOUT seconds, then it proceeds and flags the run) and records load, power source
-and thermal state. Every run is a fresh process under /usr/bin/time -l (peak RSS / footprint). Writes
-<out>/meta.json, <out>/raw.csv (one row per timed run, appended as runs finish), <out>/logs/, then calls
-poc_report.py for <out>/summary.csv, <out>/speedups.csv and <out>/report.md.
+LOAD_MAX and the thermal pressure level is at most THERM_MAX (at most LOAD_TIMEOUT seconds, then it proceeds
+and flags the run) and records load, power source and thermal state (also after the run). Every run is a
+fresh process under /usr/bin/time -l (peak RSS / footprint, user / sys CPU time). Writes <out>/meta.json,
+<out>/raw.csv (one row per timed run, appended as runs finish; --resume appends the redone runs, so earlier
+failures stay in the file), <out>/logs/, then calls poc_report.py for <out>/summary.csv,
+<out>/speedups.csv and <out>/report.md.
 
-Exit code: 0 ok, 1 setup error, 3 some run failed, 4 runs ok but a correctness check failed.
+Exit code: 0 ok, 1 setup error, 3 some run failed, 4 runs ok but a correctness check failed, 5 correctness
+incomplete (a solver printed no ev_oop/ev_ip, so the game-value cross-check was skipped; ALLOW_NO_EV=1 -> 0).
 """
 import argparse
 import csv
@@ -34,9 +37,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 
 BASE_COLS = ["spot", "flop", "contender", "kind", "backend", "compress", "iso", "run", "status", "exit_code",
-             "wall_s", "load1", "load_wait_s", "power", "therm", "threads", "iters", "solve_s", "ms_per_iter",
+             "wall_s", "load1", "load_wait_s", "power", "therm", "tp_before", "tp_after", "alloc", "threads", "iters", "solve_s", "ms_per_iter",
              "final_pct", "br_calls", "br_ms_per_call", "mem_bytes", "build_s", "max_rss_bytes",
-             "peak_footprint_bytes", "ev_oop", "ev_ip", "check_every", "fine_ratio"]
+             "peak_footprint_bytes", "time_real_s", "cpu_user_s", "cpu_sys_s", "cpu_util", "unaccounted_s", "ev_oop",
+             "ev_ip", "check_every", "fine_ratio", "bin_sha256"]
 
 
 def log(msg):
@@ -75,6 +79,16 @@ def thermal_state():
     return "; ".join(notable).replace(",", " ")
 
 
+def thermal_pressure():
+    """macOS thermal pressure level (0 = nominal, 1 moderate, 2 heavy, 3 trapping, 4 sleeping), None if unknown.
+    pmset -g therm prints nothing useful on Apple Silicon; this notification state does."""
+    out = sh(["notifyutil", "-g", "com.apple.system.thermalpressurelevel"]).split()
+    try:
+        return int(out[-1])
+    except (IndexError, ValueError):
+        return None
+
+
 def power_mode():
     out = sh(["pmset", "-g"])
     modes = {}
@@ -85,23 +99,31 @@ def power_mode():
     return modes
 
 
-def wait_for_load(load_max, timeout, cooldown):
-    """Sleeps until the 1-minute load average < load_max. Returns (load1, waited_s, timed_out)."""
+def wait_for_machine(load_max, timeout, cooldown, therm_max):
+    """Sleeps until the 1-minute load average < load_max (load_max <= 0: no limit) and the thermal pressure
+    level <= therm_max (therm_max < 0 or level unknown: no limit). Returns (load1, waited_s, timed_out, tp)."""
     if cooldown > 0:
         time.sleep(cooldown)
     t0 = time.time()
-    announced = False
+    announced = None
     while True:
         load1 = os.getloadavg()[0]
-        if load_max <= 0 or load1 < load_max:
-            return load1, time.time() - t0, False
+        tp = thermal_pressure()
+        load_ok = load_max <= 0 or load1 < load_max
+        therm_ok = therm_max < 0 or tp is None or tp <= therm_max
+        if load_ok and therm_ok:
+            return load1, time.time() - t0, False, tp
         if time.time() - t0 >= timeout:
-            log("WARNING: load %.2f still >= LOAD_MAX %.2f after %.0f s; running anyway (flagged)"
-                % (load1, load_max, timeout))
-            return load1, time.time() - t0, True
-        if not announced:
-            log("waiting for load average < %.2f (now %.2f)" % (load_max, load1))
-            announced = True
+            log("WARNING: load %.2f (LOAD_MAX %.2f), thermal pressure %s (THERM_MAX %d) after %.0f s; running "
+                "anyway (flagged)" % (load1, load_max, tp, therm_max, timeout))
+            return load1, time.time() - t0, True, tp
+        why = "load" if not load_ok else "thermal"
+        if announced != why:
+            if why == "load":
+                log("waiting for load average < %.2f (now %.2f)" % (load_max, load1))
+            else:
+                log("waiting for thermal pressure <= %d (now %s)" % (therm_max, tp))
+            announced = why
         time.sleep(5)
 
 
@@ -150,7 +172,8 @@ def machine_state():
         "ncpu": os.cpu_count(),
         "mem_bytes": sh(["sysctl", "-n", "hw.memsize"]).strip(),
         "macos": sh(["sw_vers", "-productVersion"]).strip(),
-        "power": power, "pmset_batt": batt, "therm": thermal_state(), "power_mode": power_mode(),
+        "power": power, "pmset_batt": batt, "therm": thermal_state(), "thermal_pressure": thermal_pressure(),
+        "power_mode": power_mode(),
         "loadavg": list(os.getloadavg()),
         "top_cpu": sh(["ps", "-Ao", "pcpu,comm", "-r"]).splitlines()[:8],
     }
@@ -169,7 +192,7 @@ def load_config(quick):
         "quick": quick,
         "solve_bin": env("SOLVE_BIN", os.path.join(ROOT, "build", "bench", "solve")),
         "pfs_bin": env("PFS_BIN", ""),
-        "pfs_build": env("PFS_BUILD", "custom-alloc"),
+        "pfs_alloc": env("PFS_ALLOC", "custom"),
         "pfs_dir": env("PFS_DIR", ""),
         "spots": env("SPOTS", "S3 S4", "S3", quick).replace(",", " ").split(),
         "flops": env("FLOPS", "QsJh2d QsJh2h").replace(",", " ").split(),
@@ -188,12 +211,21 @@ def load_config(quick):
         "warmup_iters": int(env("WARMUP_ITERS", "10")),
         "load_max": float(env("LOAD_MAX", "2.5")),
         "load_timeout": float(env("LOAD_TIMEOUT", "600")),
+        "therm_max": int(env("THERM_MAX", "0")),
         "cooldown": float(env("COOLDOWN", "0")),
         "run_timeout": float(env("RUN_TIMEOUT", "7200")),
         "allow_battery": pc.as_bool(env("ALLOW_BATTERY", "0")),
-        "ev_tol_pct": env("EV_TOL_PCT", ""),
+        "ev_tol_pct": env("EV_TOL_PCT", "0.1"),
+        "iter_tol": float(env("ITER_TOL", "0.15")),
+        "min_gain": float(env("MIN_GAIN", "1.10")),
     }
     float(c["fine_ratio"])
+    if c["ev_tol_pct"].lower() in ("off", "none"):
+        c["ev_tol_pct"] = "0"
+    if not float(c["ev_tol_pct"]) >= 0:
+        raise ValueError("EV_TOL_PCT must be >= 0 (0 = off)")
+    if c["pfs_alloc"] not in ("custom", "system"):
+        raise ValueError("PFS_ALLOC must be custom or system")
     for s in c["spots"]:
         if s not in pc.SPOTS:
             raise ValueError("unknown spot %s (known: %s)" % (s, " ".join(pc.SPOTS)))
@@ -226,8 +258,9 @@ def ours_cmd(c, spot, flop, backend, warm):
         cmd += ["--%s-bet" % street, nospace(s["later_bet"]), "--%s-raise" % street, nospace(s["later_raise"])]
     cmd += ["--thresholds", pc.THRESHOLDS, "--oop-range", pc.SRP_OOP, "--ip-range", pc.SRP_IP,
             "--targets", ",".join(c["targets"])]
-    if warm:
-        cmd += ["--max-iters", str(c["warmup_iters"]), "--check-every", str(c["warmup_iters"]), "--fine-ratio", "0"]
+    if warm:  # at WARMUP_ITERS (10) exploitability is ~80% pot, so fine checks never trigger anyway
+        cmd += ["--max-iters", str(c["warmup_iters"]), "--check-every", str(c["warmup_iters"]),
+                "--fine-ratio", c["fine_ratio"]]
     else:
         cmd += ["--max-iters", str(c["max_iters"]), "--check-every", str(c["check_every"]),
                 "--fine-ratio", c["fine_ratio"]]
@@ -244,7 +277,8 @@ def pfs_cmd(c, spot, flop, compress, warm):
               "POT": str(pc.POT), "STACK": str(pc.STACK), "COMPRESS": str(compress),
               "TARGETS": ",".join(c["targets"]), "RAYON_NUM_THREADS": str(c["pfs_threads"])})
     if warm:
-        e.update({"MAX_ITERS": str(c["warmup_iters"]), "CHECK_EVERY": str(c["warmup_iters"]), "FINE_RATIO": "0"})
+        e.update({"MAX_ITERS": str(c["warmup_iters"]), "CHECK_EVERY": str(c["warmup_iters"]),
+                  "FINE_RATIO": c["fine_ratio"]})
     else:
         e.update({"MAX_ITERS": str(c["max_iters"]), "CHECK_EVERY": str(c["check_every"]),
                   "FINE_RATIO": c["fine_ratio"]})
@@ -285,30 +319,64 @@ def execute(cmd, env_, log_base, timeout):
     return status, p.returncode, wall, out, err
 
 
+INT_KEYS = ["threads", "iters", "br_calls", "check_every"]
+NUM_KEYS = ["solve_s", "ms_per_iter", "final_pct", "br_ms_per_call", "build_s", "fine_ratio"]
+
+
 def check_result(c, res, name, flop):
-    """Validates a RESULT dict against the request. Returns an error string or ''."""
+    """Validates a RESULT dict against the request. Returns an error string or ''. Never raises on solver
+    output: a malformed value is reported as such."""
     d = pc.CONTENDERS[name]
-    req = (pc.REQUIRED_PFS if d["kind"] == "pfs" else pc.REQUIRED_OURS) + pc.target_keys(c["targets"])
+    pfs = d["kind"] == "pfs"
+    req = (pc.REQUIRED_PFS if pfs else pc.REQUIRED_OURS) + pc.target_keys(c["targets"])
     missing = [k for k in req if k not in res]
     if missing:
         return "RESULT lacks " + " ".join(missing)
+    ints = INT_KEYS + (["compress"] if pfs else []) + [p + "_" + t for t in c["targets"] for p in ("it", "gap")]
+    nums = NUM_KEYS + ["mem_est_bytes" if pfs else "mem_bytes"] + ["t_" + t for t in c["targets"]] + [
+        k for k in pc.OPTIONAL_EV if k in res]
+    for k in ints:
+        if not pc.is_int(res[k]):
+            return "RESULT %s=%s is malformed (not an integer)" % (k, res[k])
+    for k in nums:
+        if not pc.is_number(res[k]):
+            return "RESULT %s=%s is malformed (not a finite number)" % (k, res[k])
+    if not pfs:
+        try:
+            pc.as_bool(res["iso"])
+        except ValueError:
+            return "RESULT iso=%s is malformed (not a boolean)" % res["iso"]
     if res["flop"] != flop:
         return "RESULT flop=%s, asked %s" % (res["flop"], flop)
     if int(res["check_every"]) != c["check_every"] or abs(float(res["fine_ratio"]) - float(c["fine_ratio"])) > 1e-9:
         return "RESULT check rule every%s+fine%s, asked every%d+fine%s" % (
             res["check_every"], res["fine_ratio"], c["check_every"], c["fine_ratio"])
-    if d["kind"] == "pfs":
+    if pfs:
         if int(res["compress"]) != d["compress"]:
             return "RESULT compress=%s, asked %d" % (res["compress"], d["compress"])
+        if res["alloc"] != c.get("pfs_alloc", "custom"):
+            return "RESULT alloc=%s, expected %s (PFS_ALLOC; Desktop Postflop ships the custom-alloc build)" % (
+                res["alloc"], c.get("pfs_alloc", "custom"))
+        if int(res["threads"]) != c["pfs_threads"]:
+            return "RESULT threads=%s, asked PFS_THREADS=%d" % (res["threads"], c["pfs_threads"])
     else:
         if res["backend"] != d["backend"]:
             return "RESULT backend=%s, asked %s" % (res["backend"], d["backend"])
         if pc.as_bool(res["iso"]) != c["iso"]:
             return "RESULT iso=%s, asked %d" % (res["iso"], c["iso"])
-    for k in ("iters", "solve_s", "final_pct"):
-        if pc.to_float(res[k]) is None:
-            return "RESULT %s=%s is not a number" % (k, res[k])
+        if c["ours_threads"] and int(res["threads"]) != int(c["ours_threads"]):
+            return "RESULT threads=%s, asked OURS_THREADS=%s" % (res["threads"], c["ours_threads"])
     return ""
+
+
+def unaccounted(res, real_s):
+    """Process wall time not covered by the solver's own build_s + solve_s + best-response time (None if
+    unknown). It holds process start/exit, freeing, and anything a solver did outside its timed parts."""
+    try:
+        acc = float(res["build_s"]) + float(res["solve_s"]) + int(res["br_calls"]) * float(res["br_ms_per_call"]) / 1e3
+    except (KeyError, ValueError):
+        return None
+    return None if real_s is None else real_s - acc
 
 
 # ---------------------------------------------------------------------------------------------- main
@@ -363,10 +431,20 @@ def main(argv):
             meta = pc.read_json(os.path.join(resume, "meta.json"))
             c = meta["config"]
             out = resume
-            rows = pc.read_csv(os.path.join(out, "raw.csv"))
-            keep = [r for r in rows if r["status"].startswith("ok")]
-            done_keys = {(int(r["run"]), r["spot"], r["flop"], r["contender"]) for r in keep}
-            meta.setdefault("resumed", []).append(machine_state())
+            keep = pc.read_csv(os.path.join(out, "raw.csv"))  # all rows, failures included (history)
+            done_keys = {(int(r["run"]), r["spot"], r["flop"], r["contender"]) for r in keep
+                         if r["status"].startswith("ok")}
+            now = {"solve_bin": file_info(c["solve_bin"]), "pfs_bin": file_info(c["pfs_bin"])}
+            changed = [k for k in now if meta.get(k, {}).get("sha256") != now[k].get("sha256")]
+            if changed and not dry:
+                msg = ", ".join("%s %s: sha256 %s -> %s" % (k, c[k], meta.get(k, {}).get("sha256", "-"),
+                                                            now[k].get("sha256", "missing")) for k in changed)
+                if not pc.as_bool(os.environ.get("FORCE_MIXED") or "0"):
+                    raise ValueError("binary changed since the run started (%s); the report would mix binaries. "
+                                     "Start a new run, or FORCE_MIXED=1 to resume anyway (recorded per row)" % msg)
+                log("WARNING: FORCE_MIXED=1: resuming with a changed binary (%s)" % msg)
+            meta.setdefault("resumed", []).append(dict(machine_state(), **now))
+            bins = {k: now[k].get("sha256", "") for k in now}
         else:
             c = load_config(quick)
             stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -375,6 +453,7 @@ def main(argv):
                     "solve_bin": file_info(c["solve_bin"]), "pfs_bin": file_info(c["pfs_bin"]),
                     "pfs_git": pfs_git_info(c["pfs_dir"], c["pfs_bin"])}
             keep = []
+            bins = {k: meta[k].get("sha256", "") for k in ("solve_bin", "pfs_bin")}
             if os.path.exists(os.path.join(out, "raw.csv")):
                 raise ValueError("%s already holds a run (use --resume, or another OUT)" % out)
     except (ValueError, OSError, KeyError) as e:
@@ -413,12 +492,11 @@ def main(argv):
     cols = raw_columns(c["targets"])
     raw_path = os.path.join(out, "raw.csv")
     with open(raw_path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=cols)
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
         w.writerows(keep)
 
     warmed = set()
-    n_fail = 0
     t_start = time.time()
     for k, (run, spot, flop, name) in enumerate(todo, 1):
         d = pc.CONTENDERS[name]
@@ -435,17 +513,24 @@ def main(argv):
                 if st != "ok":
                     log("WARNING: warm-up %s exited with %s (code %s); see logs/%s_warmup%d.err" % (
                         tag, st, code, tag, wi))
-        load1, waited, load_to = wait_for_load(c["load_max"], c["load_timeout"], c["cooldown"])
+        load1, waited, load_to, tp0 = wait_for_machine(c["load_max"], c["load_timeout"], c["cooldown"],
+                                                       c.get("therm_max", 0))
         power, _ = power_source()
         therm = thermal_state()
         if power == "battery" and not c["allow_battery"]:
             log("ERROR: switched to battery power; stopping (rerun with --resume %s)" % out)
             return 1
-        log("[%d/%d] run %d/%d %s %s %s (load %.2f, %s, therm %s)" % (
-            k, len(todo), run, c["runs"], spot, flop, name, load1, power, therm))
+        log("[%d/%d] run %d/%d %s %s %s (load %.2f, %s, thermal pressure %s)" % (
+            k, len(todo), run, c["runs"], spot, flop, name, load1, power, "?" if tp0 is None else tp0))
         cmd, e = command(c, spot, flop, name, False)
         base = os.path.join(out, "logs", "%s_run%d" % (tag, run))
+        if os.path.exists(base + ".out"):  # a resumed run: keep the failed attempt's logs
+            n = 1
+            while os.path.exists("%s_try%d.out" % (base, n)):
+                n += 1
+            base = "%s_try%d" % (base, n)
         status, code, wall, so, se = execute(cmd, e, base, c["run_timeout"])
+        tp1 = thermal_pressure()
         res = pc.parse_result_line(so) if status == "ok" else None
         if status == "ok" and res is None:
             status = "noresult"
@@ -456,11 +541,24 @@ def main(argv):
                 log("ERROR: %s: %s" % (tag, err))
         res = res or {}
         rss, foot = pc.parse_time_l(se)
+        cpu_t = pc.parse_time_cpu(se)
+        real = cpu_t[0] if cpu_t else wall
+        hot = any(v is not None and v > 0 for v in (tp0, tp1))
+        if hot:
+            log("WARNING: thermal pressure %s before / %s after this run (flagged +thermal)" % (tp0, tp1))
+        flags = ("+loadtimeout" if load_to else "") + ("+thermal" if hot else "")
+        unacc = unaccounted(res, real) if status == "ok" else None
         row = {"spot": spot, "flop": flop, "contender": name, "kind": d["kind"], "backend": d.get("backend", "pfs"),
                "compress": d.get("compress", 0), "iso": res.get("iso", "1" if d["kind"] == "pfs" else int(c["iso"])),
-               "run": run, "status": status + ("+loadtimeout" if (load_to and status == "ok") else ""),
+               "run": run, "status": status + (flags if status == "ok" else ""),
                "exit_code": code, "wall_s": "%.3f" % wall, "load1": "%.2f" % load1, "load_wait_s": "%.1f" % waited,
-               "power": power, "therm": therm, "max_rss_bytes": rss, "peak_footprint_bytes": foot,
+               "power": power, "therm": therm, "tp_before": "" if tp0 is None else tp0,
+               "tp_after": "" if tp1 is None else tp1, "max_rss_bytes": rss, "peak_footprint_bytes": foot,
+               "time_real_s": "%.2f" % cpu_t[0] if cpu_t else "", "cpu_user_s": "%.2f" % cpu_t[1] if cpu_t else "",
+               "cpu_sys_s": "%.2f" % cpu_t[2] if cpu_t else "",
+               "cpu_util": "%.2f" % ((cpu_t[1] + cpu_t[2]) / cpu_t[0]) if (cpu_t and cpu_t[0] > 0) else "",
+               "unaccounted_s": "" if unacc is None else "%.3f" % unacc,
+               "bin_sha256": bins["pfs_bin" if d["kind"] == "pfs" else "solve_bin"],
                "log": os.path.relpath(base, out)}
         for col in cols:
             if col not in row and col != "mem_bytes":
@@ -469,7 +567,6 @@ def main(argv):
         with open(raw_path, "a", newline="") as f:
             csv.DictWriter(f, fieldnames=cols).writerow(row)
         if not status.startswith("ok"):
-            n_fail += 1
             tail = (se.strip().splitlines() or [""])[-1]
             log("FAILED %s run %d: %s (exit %s) %s; logs in %s.{out,err}" % (tag, run, status, code, tail, base))
             continue
@@ -479,19 +576,13 @@ def main(argv):
             res["iters"], res["ms_per_iter"], res["final_pct"], hits, wall, time.time() - t_start))
 
     try:
-        n_bad = poc_report.generate(out)
+        verdict = poc_report.generate(out)
     except Exception as e:  # report problems must not hide the raw data
         log("ERROR: report generation failed: %r (raw data in %s)" % (e, raw_path))
         return 3
     sys.stdout.write(pc.read_text(os.path.join(out, "report.md")))
     log("report: %s" % os.path.join(out, "report.md"))
-    if n_fail:
-        log("%d run(s) failed" % n_fail)
-        return 3
-    if n_bad:
-        log("%d correctness check(s) FAILED (see the report)" % n_bad)
-        return 4
-    return 0
+    return poc_report.exit_code(verdict, log)
 
 
 if __name__ == "__main__":

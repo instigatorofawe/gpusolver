@@ -37,7 +37,7 @@ DEFAULT_CONTENDERS = ["pfs-fp32", "pfs-c16", "cpu", "hybrid"]
 # RESULT keys every line must carry (besides t_/it_/gap_ per target token).
 REQUIRED_OURS = ["flop", "backend", "threads", "iso", "iters", "solve_s", "ms_per_iter", "final_pct", "br_calls",
                  "br_ms_per_call", "mem_bytes", "build_s", "check_every", "fine_ratio"]
-REQUIRED_PFS = ["flop", "compress", "threads", "iters", "solve_s", "ms_per_iter", "final_pct", "br_calls",
+REQUIRED_PFS = ["flop", "compress", "alloc", "threads", "iters", "solve_s", "ms_per_iter", "final_pct", "br_calls",
                 "br_ms_per_call", "mem_est_bytes", "build_s", "check_every", "fine_ratio"]
 OPTIONAL_EV = ["ev_oop", "ev_ip"]  # root game values (chips, sum = pot); optional for ours
 
@@ -84,6 +84,20 @@ def parse_time_l(stderr_text):
     return rss, foot
 
 
+def parse_time_cpu(stderr_text):
+    """CPU times from /usr/bin/time (macOS: '  16.49 real  180.05 user  1.06 sys'): (real, user, sys) floats,
+    or None if absent. The last such line wins (the solver's own stderr comes first)."""
+    found = None
+    for ln in stderr_text.splitlines():
+        p = ln.split()
+        if len(p) == 6 and (p[1], p[3], p[5]) == ("real", "user", "sys"):
+            try:
+                found = (float(p[0]), float(p[2]), float(p[4]))
+            except ValueError:
+                pass
+    return found
+
+
 def as_bool(v):
     s = str(v).strip().lower()
     if s in ("1", "true", "on", "yes"):
@@ -91,6 +105,22 @@ def as_bool(v):
     if s in ("0", "false", "off", "no"):
         return False
     raise ValueError("not a boolean: %r" % v)
+
+
+def is_number(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(f)
+
+
+def is_int(v):
+    try:
+        int(str(v))
+    except ValueError:
+        return False
+    return True
 
 
 def to_float(v):

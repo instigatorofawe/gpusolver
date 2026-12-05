@@ -20,7 +20,8 @@
 // tokens verbatim (t_<token>, it_<token>, gap_<token>). A target that was not reached is -1.
 // ev_oop / ev_ip: root game values (chips, pfs .pfsref "ev" convention: pot/2 + compute_current_ev,
 // so they sum to the pot) under the average strategies at the last iteration, computed after the
-// solve loop (outside solve_s); tools/poc compares them with our solver's.
+// solve loop (outside solve_s); tools/poc compares them with our solver's. alloc: "custom" when built
+// with pfs's custom-alloc feature (as Desktop Postflop ships it), else "system"; tools/poc checks it.
 use postflop_solver::*;
 use std::time::Instant;
 
@@ -138,8 +139,9 @@ fn main() {
     let half_pot = 0.5 * pot as f32;
 
     let mut result = format!(
-        "RESULT flop={flop} compress={} threads={} iters={done} solve_s={solve_secs:.4} ms_per_iter={:.3} final_pct={last_pct:.5} br_calls={br_calls} br_ms_per_call={:.3} mem_est_bytes={} build_s={build_secs:.3} check_every={check_every} fine_ratio={fine_ratio} ev_oop={:.6} ev_ip={:.6}",
+        "RESULT flop={flop} compress={} alloc={} threads={} iters={done} solve_s={solve_secs:.4} ms_per_iter={:.3} final_pct={last_pct:.5} br_calls={br_calls} br_ms_per_call={:.3} mem_est_bytes={} build_s={build_secs:.3} check_every={check_every} fine_ratio={fine_ratio} ev_oop={:.6} ev_ip={:.6}",
         compress as u8,
+        if cfg!(feature = "custom-alloc") { "custom" } else { "system" },
         rayon::current_num_threads(),
         1e3 * solve_secs / done.max(1) as f64,
         1e3 * br_secs / br_calls.max(1) as f64,

@@ -5,19 +5,23 @@
     mock_solve.py --as-pfs     (poc_flop.rs: spot and check rule from FLOP, COMPRESS, TARGETS, ... env vars)
 
 Nothing is solved. Exploitability follows a deterministic model, pct(i) = A / i^1.25 (A scaled by the tree:
-~1% at 120, 0.5% at 210, 0.3% at 320 iterations on S3), with a small ripple; solve time is simulated as
-i x ms/iter (cpu 60, hybrid 40, ref 900, pfs fp32 180, pfs c16 190 ms on S3, x5 on S4) and is NOT slept
-unless MOCK_SLEEP_SCALE > 0 (real sleep = scale x simulated time). The check rule is the one of
-tools/pfs_baseline/poc_flop.rs (every --check-every iterations, every iteration while within --fine-ratio
-x the loosest unreached target), and the output follows the contract exactly: "  iter N  solve Xs
-exploitability Y% pot" lines and a final "RESULT key=value ..." line with the contract keys plus the
-OPTIONAL keys ev_oop / ev_ip (root game values in chips under the final average strategies, summing to the
-pot: the pfs .pfsref "ev" convention). The mock's values stay within 0.5 x exploitability of a fixed
-per-(board, tree) game value (MOCK_EV_OOP overrides it), so they pass the report's cross-check.
+~1% at 77, 0.5% at 135, 0.3% at 200 iterations on S3, like pfs on S3 QsJh2d), with a small ripple. Times
+are simulated: i x ms/iter (cpu 60, hybrid 40, ref 900, pfs fp32 180, pfs c16 190 ms on S3, x5 on S4),
+best response 0.8 x (pfs: 1 x) ms/iter per check, setup 0.1 s (pfs 0.05 s), all multiplied by
+MOCK_TIME_SCALE (default 0.01, so tests are fast while ratios stay exact). The mock then sleeps for the total
+it reported (setup + solve + best response), so wall-time accounting closes like a real solver's. The check
+rule is the one of tools/pfs_baseline/poc_flop.rs (every --check-every iterations, every iteration while
+within --fine-ratio x the loosest unreached target), and the output follows the contract exactly: "  iter N
+solve Xs  exploitability Y% pot" lines and a final "RESULT key=value ..." line with the contract keys plus
+the OPTIONAL keys ev_oop / ev_ip (root game values in chips under the final average strategies, summing to
+the pot: the pfs .pfsref "ev" convention). The mock's values stay within 0.02 x exploitability of a fixed
+per-(board, tree) game value (MOCK_EV_OOP overrides it), so they pass the report's cross-checks.
 
 Test hooks (env): MOCK_NO_EV=1 (omit ev_oop/ev_ip), MOCK_EV_BIAS=X (add X chips to ev_oop, subtract from
-ev_ip), MOCK_FAIL=<backend|pfs> (exit 1 for that backend), MOCK_SPEED=<backend>=F,... (ms/iter factor),
-MOCK_SLEEP_SCALE=F, MOCK_STDERR=text (printed to stderr).
+ev_ip), MOCK_FAIL=<backend|pfs> (exit 1 for that backend), MOCK_SPEED=<backend|pfs>=F,... (ms/iter factor),
+MOCK_CONV=<backend|pfs>=F,... (exploitability factor: F > 1 needs more iterations), MOCK_HIDDEN_S=<backend|pfs>=S,...
+(sleep S extra seconds outside the reported times), MOCK_SET=key=value,... (override RESULT values, e.g.
+iso=auto), MOCK_PFS_ALLOC=custom|system (pfs alloc key), MOCK_TIME_SCALE=F, MOCK_STDERR=text (to stderr).
 """
 import math
 import os
@@ -53,13 +57,13 @@ def tree_scale(sizes):
     return 1.0 if n <= 5 else 5.0
 
 
-def model_pct(i, scale, seed):
-    a = 400.0 * (1.0 + 0.1 * (scale > 1))
+def model_pct(i, scale, seed, conv=1.0):
+    a = 230.0 * (1.0 + 0.1 * (scale > 1)) * conv
     ripple = 1.0 + 0.03 * math.sin(0.7 * i + seed)
     return a / i ** 1.25 * ripple
 
 
-def solve_loop(targets_tok, max_iters, check_every, fine_ratio, ms_per_iter, scale, seed, sleep_scale):
+def solve_loop(targets_tok, max_iters, check_every, fine_ratio, ms_per_iter, scale, seed, conv):
     """The poc_flop.rs check rule. Returns (done, solve_s, last_pct, br_calls, cross[tok] = (t, it, gap), lines)."""
     targets = sorted(((t, float(t)) for t in targets_tok), key=lambda x: -x[1])  # loosest first
     cross = {t: (-1.0, -1, -1) for t in targets_tok}
@@ -68,14 +72,12 @@ def solve_loop(targets_tok, max_iters, check_every, fine_ratio, ms_per_iter, sca
     lines = []
     for t in range(max_iters):
         solve_s += ms_per_iter / 1e3
-        if sleep_scale > 0:
-            time.sleep(sleep_scale * ms_per_iter / 1e3)
         done = t + 1
         nxt = next((v for tok, v in targets if cross[tok][1] < 0), None)
         fine = nxt is not None and not math.isnan(last_pct) and last_pct <= fine_ratio * nxt
         if fine or done % check_every == 0 or done == max_iters:
             br_calls += 1
-            last_pct = model_pct(done, scale, seed)
+            last_pct = model_pct(done, scale, seed, conv)
             lines.append("  iter %5d  solve %8.3fs  exploitability %.4f%% pot" % (done, solve_s, last_pct))
             for tok, v in targets:
                 if cross[tok][1] < 0 and last_pct <= v:
@@ -90,17 +92,32 @@ def evs(board, spot_key, pot, pct):
     v = float(os.environ.get("MOCK_EV_OOP", DEFAULT_EV_OOP.get((board, spot_key),
                                                                pot * (0.3 + 0.1 * (zlib.crc32(board.encode()) % 7) / 7))))
     e_chips = pct * pot / 100.0
-    ev_oop = v + 0.5 * e_chips * math.sin(pct) + float(os.environ.get("MOCK_EV_BIAS", "0"))
+    ev_oop = v + 0.02 * e_chips * math.sin(pct) + float(os.environ.get("MOCK_EV_BIAS", "0"))
     return ev_oop, pot - ev_oop
 
 
-def speed_factor(name):
-    for item in os.environ.get("MOCK_SPEED", "").split(","):
+def env_factor(var, name, default=1.0):
+    for item in os.environ.get(var, "").split(","):
         if "=" in item:
             k, v = item.split("=", 1)
             if k.strip() == name:
                 return float(v)
-    return 1.0
+    return default
+
+
+def time_scale():
+    return float(os.environ.get("MOCK_TIME_SCALE", "0.01"))
+
+
+def finish(res, name, build_s, solve_s, br_calls, br_ms):
+    """Applies MOCK_SET, sleeps for the reported time (+ MOCK_HIDDEN_S), prints the RESULT line."""
+    toks = res.split()
+    for item in os.environ.get("MOCK_SET", "").split(","):
+        if "=" in item:
+            k = item.split("=", 1)[0]
+            toks = [t for t in toks if not t.startswith(k + "=")] + [item]
+    time.sleep(build_s + solve_s + br_calls * br_ms / 1e3 + env_factor("MOCK_HIDDEN_S", name, 0.0))
+    print(" ".join(toks))
 
 
 def run_ours(argv):
@@ -119,6 +136,10 @@ def run_ours(argv):
             opts[a] = "1"
             i += 1
     if "--ref" in opts:
+        spot_flags = [f for f in opts if f not in ("--ref", "--backend", "--threads", "--iso", "--no-iso", "--targets",
+                                                  "--max-iters", "--check-every", "--fine-ratio", "--chunk", "--ring")]
+        if spot_flags:
+            die("--ref excludes spot flags (%s)" % " ".join(spot_flags))
         hdr = {}
         with open(opts["--ref"]) as f:
             ref_lines = f.read().splitlines()
@@ -151,24 +172,24 @@ def run_ours(argv):
         sys.stderr.write(os.environ["MOCK_STDERR"] + "\n")
     scale = tree_scale(sizes)
     seed = zlib.crc32((board + backend).encode()) % 100 / 10.0
-    msi = MS_PER_ITER[backend] * scale * speed_factor(backend)
+    msi = MS_PER_ITER[backend] * scale * env_factor("MOCK_SPEED", backend) * time_scale()
     done, solve_s, pct, br_calls, cross, lines = solve_loop(
-        targets, max_iters, check_every, fine_ratio, msi, scale, seed,
-        float(os.environ.get("MOCK_SLEEP_SCALE", "0")))
+        targets, max_iters, check_every, fine_ratio, msi, scale, seed, env_factor("MOCK_CONV", backend))
     print("board=%s backend=%s threads=%d iso=%d (mock_solve: simulated)" % (board, backend, threads, iso))
     for ln in lines:
         print(ln)
+    build_s, br_ms = 0.1 * time_scale(), msi * 0.8
     res = ("RESULT flop=%s backend=%s threads=%d iso=%d iters=%d solve_s=%.4f ms_per_iter=%.3f final_pct=%.5f "
-           "br_calls=%d br_ms_per_call=%.3f mem_bytes=%d build_s=%.3f check_every=%d fine_ratio=%s"
+           "br_calls=%d br_ms_per_call=%.3f mem_bytes=%d build_s=%.4f check_every=%d fine_ratio=%s"
            % (board, backend, threads, iso, done, solve_s, 1e3 * solve_s / max(done, 1), pct, br_calls,
-              msi * 0.8, int(1.0e9 * scale), 0.1, check_every, opts.get("--fine-ratio", "1.5")))
+              br_ms, int(1.0e9 * scale), build_s, check_every, opts.get("--fine-ratio", "1.5")))
     if os.environ.get("MOCK_NO_EV") != "1":
         spot_key = "S3" if scale == 1.0 else "S4"
         res += " ev_oop=%.6f ev_ip=%.6f" % evs(board, spot_key, pot, pct)
     for tok in targets:
         t, it, gap = cross[tok]
         res += " t_%s=%.4f it_%s=%d gap_%s=%d" % (tok, t, tok, it, tok, gap)
-    print(res)
+    finish(res, backend, build_s, solve_s, br_calls, br_ms)
 
 
 def run_pfs():
@@ -189,10 +210,9 @@ def run_pfs():
         die("injected failure (MOCK_FAIL=pfs)", 1)
     scale = tree_scale(sizes)
     seed = zlib.crc32((flop + "pfs%d" % compress).encode()) % 100 / 10.0
-    msi = MS_PER_ITER["pfs%d" % compress] * scale * speed_factor("pfs")
+    msi = MS_PER_ITER["pfs%d" % compress] * scale * env_factor("MOCK_SPEED", "pfs") * time_scale()
     done, solve_s, pct, br_calls, cross, lines = solve_loop(
-        targets, max_iters, check_every, float(fine_ratio), msi, scale, seed,
-        float(env.get("MOCK_SLEEP_SCALE", "0")))
+        targets, max_iters, check_every, float(fine_ratio), msi, scale, seed, env_factor("MOCK_CONV", "pfs"))
     print("flop=%s (mock poc_flop: simulated) compress=%d threads=%d" % (flop, compress, threads))
     for ln in lines:
         print(ln)
@@ -200,14 +220,17 @@ def run_pfs():
     ev_oop, ev_ip = evs(flop, spot_key, pot, pct)
     ev_oop -= float(env.get("MOCK_EV_BIAS", "0"))  # bias applies to ours only
     ev_ip = pot - ev_oop
-    res = ("RESULT flop=%s compress=%d threads=%d iters=%d solve_s=%.4f ms_per_iter=%.3f final_pct=%.5f br_calls=%d "
-           "br_ms_per_call=%.3f mem_est_bytes=%d build_s=%.3f check_every=%d fine_ratio=%s ev_oop=%.6f ev_ip=%.6f"
-           % (flop, compress, threads, done, solve_s, 1e3 * solve_s / max(done, 1), pct, br_calls, msi,
-              int(3.0e9 * scale / (1 + compress)), 0.05, check_every, fine_ratio, ev_oop, ev_ip))
+    build_s = 0.05 * time_scale()
+    res = ("RESULT flop=%s compress=%d alloc=%s threads=%d iters=%d solve_s=%.4f ms_per_iter=%.3f final_pct=%.5f "
+           "br_calls=%d br_ms_per_call=%.3f mem_est_bytes=%d build_s=%.4f check_every=%d fine_ratio=%s "
+           "ev_oop=%.6f ev_ip=%.6f"
+           % (flop, compress, env.get("MOCK_PFS_ALLOC", "custom"), threads, done, solve_s,
+              1e3 * solve_s / max(done, 1), pct, br_calls, msi, int(3.0e9 * scale / (1 + compress)), build_s,
+              check_every, fine_ratio, ev_oop, ev_ip))
     for tok in targets:
         t, it, gap = cross[tok]
         res += " t_%s=%.4f it_%s=%d gap_%s=%d" % (tok, t, tok, it, tok, gap)
-    print(res)
+    finish(res, "pfs", build_s, solve_s, br_calls, msi)
 
 
 if __name__ == "__main__":

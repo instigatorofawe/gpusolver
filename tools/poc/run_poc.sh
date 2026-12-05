@@ -27,6 +27,6 @@ if [ -z "${PFS_BIN:-}" ] && [[ "$contenders" == *pfs* ]] && [ "$resume" = 0 ]; t
   mkdir -p "$(dirname "$PFS_DIR")"
   echo "run_poc: building postflop-solver poc_flop (custom-alloc) in $PFS_DIR" >&2
   CUSTOM_ALLOC=1 "$root/tools/pfs_baseline/build_pfs.sh" "$PFS_DIR" poc_flop
-  export PFS_DIR PFS_BIN="$PFS_DIR/target-custom-alloc/release/examples/poc_flop" PFS_BUILD=custom-alloc
+  export PFS_DIR PFS_BIN="$PFS_DIR/target-custom-alloc/release/examples/poc_flop"
 fi
 exec python3 "$here/poc_run.py" "$@"
