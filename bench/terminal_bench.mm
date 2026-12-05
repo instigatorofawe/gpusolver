@@ -1,15 +1,24 @@
 // Terminal-evaluation study (M5): cost per showdown / fold terminal for each implementation,
 // on real ranges and all river runouts of a flop.
 //
-// Usage: terminal_bench [ranges-file] [--terminals K] [--gemm-boards N]
+// Usage: terminal_bench [ranges-file] [--terminals K] [--gemm-boards N] [--reps N] [--cpu-only]
+//                       [--threads N] [--thread-sweep]
 //   ranges-file defaults to bench/data/srp_btn_bb_QsJh2h.txt (lines: "flop <cards>", "oop <holes...>",
 //   "ip <holes...>").
+//   --reps N        timing rounds; CPU variants are timed in interleaved rounds, min over rounds (default 5)
+//   --cpu-only      skip the GPU kernels and the GEMM experiments
+//   --gemm-boards 0 skip the GEMM experiments
+//   --threads N     CPU "machine" runs use a pool of N threads (default: GCD dispatch_apply, all cores)
+//   --thread-sweep  also time the best CPU kernels under GCD and pools of 4 / 8 / 10 / 12 threads
 #import <Accelerate/Accelerate.h>
 #import <Metal/Metal.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 #include <dispatch/dispatch.h>
+#include <pthread.h>
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -17,12 +26,15 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <mutex>
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "gpusolver/terminal_eval.hpp"
+#include "legacy_scan.hpp"
 #include "metal/context.h"
 #include "metal/terminal_kernels.h"
 
@@ -99,17 +111,84 @@ double validate(const gs::RiverTerminalIndex& ix, const Batch& bt, bool fold, in
 
 void clear_out(const Batch& bt) { std::memset(bt.out.contents, 0xFF, bt.out.length); }  // NaN-fill
 
-// Runs `per_board(b)` for boards [0, nb) either serially or across all cores.
-void for_boards(int nb, bool parallel, const std::function<void(int)>& per_board) {
-  if (!parallel) {
-    for (int b = 0; b < nb; ++b) per_board(b);
-    return;
+// Persistent worker pool at user-interactive QoS (the scheduler's strongest hint towards P-cores; macOS
+// has no hard affinity). parallel_for hands out indices with an atomic counter; the caller also works.
+class Pool {
+ public:
+  explicit Pool(int n_threads) {
+    for (int t = 1; t < n_threads; ++t)
+      workers_.emplace_back([this] {
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        uint64_t seen = 0;
+        for (;;) {
+          {
+            std::unique_lock<std::mutex> lk(mu_);
+            cv_.wait(lk, [&] { return stop_ || gen_ != seen; });
+            if (stop_) return;
+            seen = gen_;
+          }
+          work();
+          if (--active_ == 0) {
+            std::lock_guard<std::mutex> lk(mu_);
+            done_cv_.notify_one();
+          }
+        }
+      });
   }
-  dispatch_apply(size_t(nb), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
-                 ^(size_t b) { per_board(int(b)); });
+  ~Pool() {
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      stop_ = true;
+    }
+    cv_.notify_all();
+    for (auto& w : workers_) w.join();
+  }
+  int size() const { return int(workers_.size()) + 1; }
+  void parallel_for(int n, const std::function<void(int)>& f) {
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      fn_ = &f;
+      n_ = n;
+      next_ = 0;
+      active_ = int(workers_.size());
+      ++gen_;
+    }
+    cv_.notify_all();
+    work();
+    std::unique_lock<std::mutex> lk(mu_);
+    done_cv_.wait(lk, [&] { return active_ == 0; });
+  }
+
+ private:
+  void work() {
+    for (int i; (i = next_.fetch_add(1)) < n_;) (*fn_)(i);
+  }
+  std::vector<std::thread> workers_;
+  std::mutex mu_;
+  std::condition_variable cv_, done_cv_;
+  bool stop_ = false;
+  uint64_t gen_ = 0;
+  const std::function<void(int)>* fn_ = nullptr;
+  int n_ = 0;
+  std::atomic<int> next_{0}, active_{0};
+};
+
+// How "machine" CPU runs spread boards over cores.
+struct Runner {
+  std::string name;
+  Pool* pool = nullptr;            // null: GCD dispatch_apply
+  qos_class_t qos = QOS_CLASS_USER_INITIATED;
+  void operator()(int nb, const std::function<void(int)>& per_board) const {
+    if (pool) return pool->parallel_for(nb, per_board);
+    dispatch_apply(size_t(nb), dispatch_get_global_queue(qos, 0), ^(size_t b) { per_board(int(b)); });
+  }
+};
+
+void serial(int nb, const std::function<void(int)>& per_board) {
+  for (int b = 0; b < nb; ++b) per_board(b);
 }
 
-template <int W>
+template <int W, bool kLegacy = false>
 void run_scan(const gs::RiverTerminalIndex& ix, const Batch& bt, int b, bool fold) {
   for (int k0 = 0; k0 < bt.K; k0 += W) {
     const float* r[W];
@@ -118,8 +197,13 @@ void run_scan(const gs::RiverTerminalIndex& ix, const Batch& bt, int b, bool fol
       r[w] = bt.reach_at(k0 + w, b);
       o[w] = bt.out_at(k0 + w, b);
     }
-    if (fold) gs::fold_scan<W>(ix, b, r, bt.pay() + k0, o);
-    else gs::showdown_scan<W>(ix, b, r, bt.pay() + k0, o);
+    if constexpr (kLegacy) {
+      if (fold) gs::legacy::fold_scan<W>(ix, b, r, bt.pay() + k0, o);
+      else gs::legacy::showdown_scan<W>(ix, b, r, bt.pay() + k0, o);
+    } else {
+      if (fold) gs::fold_scan<W>(ix, b, r, bt.pay() + k0, o);
+      else gs::showdown_scan<W>(ix, b, r, bt.pay() + k0, o);
+    }
   }
 }
 
@@ -148,9 +232,15 @@ struct Results {
   std::vector<Row> showdown, fold;
 };
 
+struct Options {
+  int K = 64, gemm_boards = 96, reps = 5, threads = 0;
+  bool cpu_only = false, thread_sweep = false;
+};
+
 void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs::Hole> trav,
-                     std::vector<gs::Hole> opp, const std::vector<std::array<gs::Card, 5>>& boards, int K,
-                     int gemm_boards, Results& res, bool first) {
+                     std::vector<gs::Hole> opp, const std::vector<std::array<gs::Card, 5>>& boards,
+                     const Options& opt, const Runner& runner, Results& res, bool first) {
+  const int K = opt.K;
   auto t0 = Clock::now();
   gs::RiverTerminalIndex ix(std::move(trav), std::move(opp), boards);
   const double build_s = secs_since(t0);
@@ -176,30 +266,83 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
   const int b1 = std::min(B, 48);  // boards used for single-thread timing
   const double terms_1t = double(K) * b1;
 
-  // ---------------- Showdown ----------------
-  auto cpu_variant = [&](std::vector<Row>& rows, const std::string& name, bool fold,
-                         const std::function<void(int)>& per_board) {
-    Row row{name};
-    row.ns_1t = best_of(2, [&] { for_boards(b1, false, per_board); }) / terms_1t * 1e9;
-    clear_out(bt);
-    row.ns_wall = best_of(3, [&] { for_boards(B, true, per_board); }) / terms_all * 1e9;
-    row.err = validate(ix, bt, fold);
-    rows.push_back(row);
+  // ---------------- CPU ----------------
+  // Variants are timed in interleaved rounds (min over rounds) so that load from other processes hits them
+  // alike: 1 thread over b1 boards, then the whole machine over all boards.
+  struct Variant {
+    std::string name;
+    bool fold;
+    std::function<void(int)> per_board;
   };
-
+  std::vector<Variant> vars = {
+      {"CPU sweep f64 (postflop-solver style)", false,
+       [&](int b) {
+         for (int k = 0; k < K; ++k) gs::showdown_sweep_f64(ix, b, bt.reach_at(k, b), bt.pay()[k], bt.out_at(k, b));
+       }},
+      {"CPU scan f32, 8 lanes, M5 first pass", false, [&](int b) { run_scan<8, true>(ix, bt, b, false); }},
+      {"CPU scan f32, 1 terminal/pass", false, [&](int b) { run_scan<1>(ix, bt, b, false); }},
+      {"CPU scan f32, 4 lanes (NEON)", false, [&](int b) { run_scan<4>(ix, bt, b, false); }},
+      {"CPU scan f32, 8 lanes (NEON)", false, [&](int b) { run_scan<8>(ix, bt, b, false); }},
+      {"CPU scan f32, 16 lanes (NEON)", false, [&](int b) { run_scan<16>(ix, bt, b, false); }},
+      {"CPU bins f64 (postflop-solver style)", true,
+       [&](int b) {
+         for (int k = 0; k < K; ++k) gs::fold_bins_f64(ix, b, bt.reach_at(k, b), bt.pay()[k], bt.out_at(k, b));
+       }},
+      {"CPU card-sum f32, 8 lanes, M5 first pass", true, [&](int b) { run_scan<8, true>(ix, bt, b, true); }},
+      {"CPU card-sum f32, 1 terminal/pass", true, [&](int b) { run_scan<1>(ix, bt, b, true); }},
+      {"CPU card-sum f32, 4 lanes (NEON)", true, [&](int b) { run_scan<4>(ix, bt, b, true); }},
+      {"CPU card-sum f32, 8 lanes (NEON)", true, [&](int b) { run_scan<8>(ix, bt, b, true); }},
+      {"CPU card-sum f32, 16 lanes (NEON)", true, [&](int b) { run_scan<16>(ix, bt, b, true); }},
+  };
+  std::vector<Row> rows(vars.size());
+  for (size_t v = 0; v < vars.size(); ++v) rows[v].name = vars[v].name, rows[v].ns_1t = rows[v].ns_wall = 1e30;
+  for (int rep = 0; rep < opt.reps; ++rep)
+    for (size_t v = 0; v < vars.size(); ++v) {
+      rows[v].ns_1t = std::min(rows[v].ns_1t, best_of(1, [&] { serial(b1, vars[v].per_board); }) / terms_1t * 1e9);
+      rows[v].ns_wall =
+          std::min(rows[v].ns_wall, best_of(1, [&] { runner(B, vars[v].per_board); }) / terms_all * 1e9);
+    }
   std::vector<Row> sd, fd;
-  cpu_variant(sd, "CPU sweep f64 (postflop-solver style)", false, [&](int b) {
-    for (int k = 0; k < K; ++k) gs::showdown_sweep_f64(ix, b, bt.reach_at(k, b), bt.pay()[k], bt.out_at(k, b));
-  });
-  cpu_variant(sd, "CPU scan f32, 1 terminal/pass", false, [&](int b) { run_scan<1>(ix, bt, b, false); });
-  cpu_variant(sd, "CPU scan f32, 4 terminals/pass (NEON)", false, [&](int b) { run_scan<4>(ix, bt, b, false); });
-  cpu_variant(sd, "CPU scan f32, 8 terminals/pass (NEON)", false, [&](int b) { run_scan<8>(ix, bt, b, false); });
+  for (size_t v = 0; v < vars.size(); ++v) {
+    clear_out(bt);
+    runner(B, vars[v].per_board);
+    rows[v].err = validate(ix, bt, vars[v].fold);
+    (vars[v].fold ? fd : sd).push_back(rows[v]);
+  }
 
-  cpu_variant(fd, "CPU bins f64 (postflop-solver style)", true, [&](int b) {
-    for (int k = 0; k < K; ++k) gs::fold_bins_f64(ix, b, bt.reach_at(k, b), bt.pay()[k], bt.out_at(k, b));
-  });
-  cpu_variant(fd, "CPU card-sum f32, 1 terminal/pass", true, [&](int b) { run_scan<1>(ix, bt, b, true); });
-  cpu_variant(fd, "CPU card-sum f32, 8 terminals/pass (NEON)", true, [&](int b) { run_scan<8>(ix, bt, b, true); });
+  if (opt.thread_sweep) {  // thread placement for the best kernels: wall ns per terminal, min over rounds
+    std::vector<std::unique_ptr<Pool>> pools;
+    std::vector<Runner> runners = {{"GCD user-initiated"}, {"GCD user-interactive", nullptr, QOS_CLASS_USER_INTERACTIVE}};
+    for (int n : {4, 8, 10, 12}) {
+      pools.push_back(std::make_unique<Pool>(n));
+      runners.push_back({"pool " + std::to_string(n), pools.back().get()});
+    }
+    const int pick[4] = {4, 5, 10, 11};  // showdown 8 / 16 lanes, fold 8 / 16 lanes
+    std::vector<std::vector<double>> t(runners.size(), std::vector<double>(4, 1e30));
+    for (int rep = 0; rep < opt.reps; ++rep)
+      for (size_t r = 0; r < runners.size(); ++r)
+        for (int v = 0; v < 4; ++v)
+          t[r][v] = std::min(t[r][v], best_of(1, [&] { runners[r](B, vars[pick[v]].per_board); }) / terms_all * 1e9);
+    std::printf("\n  Thread placement (machine ns/terminal)      showdown x8  showdown x16  fold x8  fold x16\n");
+    for (size_t r = 0; r < runners.size(); ++r)
+      std::printf("  %-42s %11.1f %13.1f %8.1f %9.1f\n", runners[r].name.c_str(), t[r][0], t[r][1], t[r][2], t[r][3]);
+  }
+
+  if (opt.cpu_only) {
+    print_rows("Showdown", sd);
+    print_rows("Fold", fd);
+    auto acc = [&](std::vector<Row>& dst, const std::vector<Row>& src) {
+      if (first) return void(dst = src);
+      for (size_t i = 0; i < src.size(); ++i) {
+        dst[i].ns_1t = 0.5 * (dst[i].ns_1t + src[i].ns_1t);
+        dst[i].ns_wall = 0.5 * (dst[i].ns_wall + src[i].ns_wall);
+        dst[i].err = std::max(dst[i].err, src[i].err);
+      }
+    };
+    acc(res.showdown, sd);
+    acc(res.fold, fd);
+    return;
+  }
 
   // ---------------- GPU (custom kernels) ----------------
   id<MTLBuffer> order = ctx.shared_buffer(ix.concat_order().size() * 2);
@@ -292,8 +435,8 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
   }
 
   // ---------------- Dense GEMM: V_b = S_b (nt x no) * R_b (no x K) ----------------
-  const int GB = std::min(gemm_boards, B);
-  {
+  const int GB = std::min(opt.gemm_boards, B);
+  if (GB > 0) {
     std::vector<float> S(size_t(GB) * nt * no), R(size_t(GB) * no * K), V(size_t(GB) * nt * K);
     const auto& T = ix.trav_holes();
     const auto& O = ix.opp_holes();
@@ -431,13 +574,18 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
 int main(int argc, char** argv) {
   @autoreleasepool {
     std::string path = GPUSOLVER_SOURCE_DIR "/bench/data/srp_btn_bb_QsJh2h.txt";
-    int K = 64, gemm_boards = 96;
+    Options opt;
     for (int i = 1; i < argc; ++i) {
-      if (!std::strcmp(argv[i], "--terminals") && i + 1 < argc) K = std::atoi(argv[++i]);
-      else if (!std::strcmp(argv[i], "--gemm-boards") && i + 1 < argc) gemm_boards = std::atoi(argv[++i]);
+      if (!std::strcmp(argv[i], "--terminals") && i + 1 < argc) opt.K = std::atoi(argv[++i]);
+      else if (!std::strcmp(argv[i], "--gemm-boards") && i + 1 < argc) opt.gemm_boards = std::atoi(argv[++i]);
+      else if (!std::strcmp(argv[i], "--reps") && i + 1 < argc) opt.reps = std::max(1, std::atoi(argv[++i]));
+      else if (!std::strcmp(argv[i], "--threads") && i + 1 < argc) opt.threads = std::atoi(argv[++i]);
+      else if (!std::strcmp(argv[i], "--cpu-only")) opt.cpu_only = true;
+      else if (!std::strcmp(argv[i], "--thread-sweep")) opt.thread_sweep = true;
       else path = argv[i];
     }
-    K = (K + 7) / 8 * 8;  // multiple of the widest SIMD batch
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    opt.K = (opt.K + 15) / 16 * 16;  // multiple of the widest SIMD batch
     Spot spot = load_spot(path);
     std::vector<std::array<gs::Card, 5>> boards;
     const gs::CardMask fm = gs::mask_of(spot.flop);
@@ -451,9 +599,16 @@ int main(int argc, char** argv) {
     for (auto c : spot.flop) std::printf(" %s", gs::card_string(c).c_str());
     std::printf(", OOP %zu hands, IP %zu hands, %zu river boards\n", spot.oop.size(), spot.ip.size(), boards.size());
 
+    std::unique_ptr<Pool> pool;
+    Runner runner{"GCD"};
+    if (opt.threads > 0) {
+      pool = std::make_unique<Pool>(opt.threads);
+      runner = {"pool " + std::to_string(opt.threads), pool.get()};
+    }
+    std::printf("CPU machine runs: %s; %d interleaved rounds\n", runner.name.c_str(), opt.reps);
     Results res;
-    bench_direction(ctx, "OOP traverses", spot.oop, spot.ip, boards, K, gemm_boards, res, true);
-    bench_direction(ctx, "IP traverses", spot.ip, spot.oop, boards, K, gemm_boards, res, false);
+    bench_direction(ctx, "OOP traverses", spot.oop, spot.ip, boards, opt, runner, res, true);
+    bench_direction(ctx, "IP traverses", spot.ip, spot.oop, boards, opt, runner, res, false);
 
     std::printf("\n== Average over both directions (postflop-solver measured in-solver: showdown ~1500 CPU-ns, "
                 "fold ~940 CPU-ns per terminal; ~135 / ~85 wall-ns at its 11-core occupancy)\n");

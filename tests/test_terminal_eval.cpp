@@ -43,48 +43,85 @@ double rel_err(const std::vector<float>& a, const std::vector<float>& b, const s
   return err / std::max(scale, 1e-12);
 }
 
+template <int W>
+void run_scan(bool fold, const gs::RiverTerminalIndex& ix, int b, const float* const* rp, const float* pay,
+              float* const* op) {
+  if (fold) gs::fold_scan<W>(ix, b, rp, pay, op);
+  else gs::showdown_scan<W>(ix, b, rp, pay, op);
+}
+
+void run_scan_w(int W, bool fold, const gs::RiverTerminalIndex& ix, int b, const float* const* rp,
+                const float* pay, float* const* op) {
+  switch (W) {
+    case 1: return run_scan<1>(fold, ix, b, rp, pay, op);
+    case 4: return run_scan<4>(fold, ix, b, rp, pay, op);
+    case 8: return run_scan<8>(fold, ix, b, rp, pay, op);
+    case 16: return run_scan<16>(fold, ix, b, rp, pay, op);
+  }
+  CHECK(false);
+}
+
 void check_all_kernels(const gs::RiverTerminalIndex& ix, std::mt19937& rng) {
   const int nt = ix.n_trav(), no = ix.n_opp();
+  const float pay[16] = {1.f, -2.f, 0.5f, 3.f, 1.f, 1.f, -1.f, 0.25f, 7.f, -0.5f, 2.f, 1.5f, -3.f, 0.1f, 1.f, -1.f};
   for (int b = 0; b < ix.n_boards(); ++b) {
-    std::vector<std::vector<float>> reach(8);
+    std::vector<std::vector<float>> reach(16);
     for (auto& r : reach) r = random_reach(rng, no);
-    const float pay[8] = {1.f, -2.f, 0.5f, 3.f, 1.f, 1.f, -1.f, 0.25f};
     std::vector<float> ref(nt), got(nt);
-    std::vector<std::vector<float>> outs(8, std::vector<float>(nt));
-    const float* rp[8];
-    float* op[8];
-    for (int w = 0; w < 8; ++w) {
+    std::vector<std::vector<float>> outs(16, std::vector<float>(nt));
+    const float* rp[16];
+    float* op[16];
+    for (int w = 0; w < 16; ++w) {
       rp[w] = reach[w].data();
       op[w] = outs[w].data();
     }
 
-    // Showdown
+    // f64 references
     gs::showdown_naive(ix, b, rp[0], pay[0], ref.data());
     gs::showdown_sweep_f64(ix, b, rp[0], pay[0], got.data());
     CHECK(rel_err(ref, got, reach[0]) < 1e-6);
-    gs::showdown_scan<1>(ix, b, rp, pay, op);
-    CHECK(rel_err(ref, outs[0], reach[0]) < 1e-5);
-    for (int W : {4, 8}) {
-      if (W == 4) gs::showdown_scan<4>(ix, b, rp, pay, op);
-      else gs::showdown_scan<8>(ix, b, rp, pay, op);
-      for (int w = 0; w < W; ++w) {
-        gs::showdown_naive(ix, b, rp[w], pay[w], ref.data());
-        CHECK(rel_err(ref, outs[w], reach[w]) < 1e-5 * std::fabs(pay[w]) + 1e-12);
-      }
-    }
-
-    // Fold
     gs::fold_naive(ix, b, rp[0], pay[0], ref.data());
     gs::fold_bins_f64(ix, b, rp[0], pay[0], got.data());
     CHECK(rel_err(ref, got, reach[0]) < 1e-6);
-    gs::fold_scan<1>(ix, b, rp, pay, op);
-    CHECK(rel_err(ref, outs[0], reach[0]) < 1e-5);
-    gs::fold_scan<8>(ix, b, rp, pay, op);
-    for (int w = 0; w < 8; ++w) {
-      gs::fold_naive(ix, b, rp[w], pay[w], ref.data());
-      CHECK(rel_err(ref, outs[w], reach[w]) < 1e-5 * std::fabs(pay[w]) + 1e-12);
-    }
+
+    // f32 scan kernels, every lane count
+    for (bool fold : {false, true})
+      for (int W : {1, 4, 8, 16}) {
+        for (auto& o : outs) std::fill(o.begin(), o.end(), std::nanf(""));
+        run_scan_w(W, fold, ix, b, rp, pay, op);
+        for (int w = 0; w < W; ++w) {
+          if (fold) gs::fold_naive(ix, b, rp[w], pay[w], ref.data());
+          else gs::showdown_naive(ix, b, rp[w], pay[w], ref.data());
+          CHECK(rel_err(ref, outs[w], reach[w]) < 1e-5 * std::fabs(pay[w]) + 1e-12);
+        }
+      }
   }
+}
+
+// In place: out[w] == reach[w] (rows of max(n_trav, n_opp) floats), as in the solver's scratch rows.
+void check_in_place(const gs::RiverTerminalIndex& ix, std::mt19937& rng) {
+  const int nt = ix.n_trav(), no = ix.n_opp(), n = std::max(nt, no);
+  const float pay[16] = {1.f, -2.f, 0.5f, 3.f, 1.f, 1.f, -1.f, 0.25f, 7.f, -0.5f, 2.f, 1.5f, -3.f, 0.1f, 1.f, -1.f};
+  std::vector<float> ref(nt);
+  for (int b = 0; b < ix.n_boards(); ++b)
+    for (bool fold : {false, true})
+      for (int W : {1, 4, 8, 16}) {
+        std::vector<std::vector<float>> reach(W), rows(W);
+        float* p[16];
+        for (int w = 0; w < W; ++w) {
+          reach[w] = random_reach(rng, no);
+          rows[w] = reach[w];
+          rows[w].resize(n, 9.f);
+          p[w] = rows[w].data();
+        }
+        run_scan_w(W, fold, ix, b, p, pay, p);
+        for (int w = 0; w < W; ++w) {
+          if (fold) gs::fold_naive(ix, b, reach[w].data(), pay[w], ref.data());
+          else gs::showdown_naive(ix, b, reach[w].data(), pay[w], ref.data());
+          rows[w].resize(nt);
+          CHECK(rel_err(ref, rows[w], reach[w]) < 1e-5 * std::fabs(pay[w]) + 1e-12);
+        }
+      }
 }
 
 }  // namespace
@@ -96,6 +133,7 @@ TEST(terminal_eval_random_ranges_match_naive) {
     for (int b = 0; b < 6; ++b) boards.push_back(random_board(rng));
     gs::RiverTerminalIndex ix(random_range(rng, 150 + 100 * trial), random_range(rng, 300 - 50 * trial), boards);
     check_all_kernels(ix, rng);
+    check_in_place(ix, rng);
   }
 }
 
@@ -111,9 +149,22 @@ TEST(terminal_eval_overlapping_ranges_and_ties) {
       random_board(rng)};
   gs::RiverTerminalIndex ix(range, range, boards);
   check_all_kernels(ix, rng);
+  check_in_place(ix, rng);
 
   auto reach = random_reach(rng, ix.n_opp());
   std::vector<float> out(ix.n_trav());
   gs::showdown_sweep_f64(ix, 0, reach.data(), 1.f, out.data());
   CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.f; }));
+}
+
+TEST(terminal_eval_small_and_odd_ranges) {
+  // Hand counts that are not multiples of 4 (tails of the 4-hand output blocks and the interleave), tiny
+  // ranges, a single hand, and full ranges.
+  std::mt19937 rng(23);
+  for (auto [t, o] : {std::pair{1, 1}, {3, 5}, {7, 2}, {13, 29}, {1326, 1326}, {1326, 3}}) {
+    std::vector<std::array<gs::Card, 5>> boards = {random_board(rng), random_board(rng)};
+    gs::RiverTerminalIndex ix(random_range(rng, t), random_range(rng, o), boards);
+    check_all_kernels(ix, rng);
+    check_in_place(ix, rng);
+  }
 }
