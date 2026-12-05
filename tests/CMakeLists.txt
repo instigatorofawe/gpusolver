@@ -1,5 +1,7 @@
 set(TEST_SOURCES
   test_main.cpp
+  test_isomorphism.cpp
+  test_ranges.cpp
   test_smoke.cpp
   test_terminal_eval.cpp)
 if(GPUSOLVER_ENABLE_METAL)
@@ -12,5 +14,8 @@ if(GPUSOLVER_ENABLE_METAL)
 else()
   target_link_libraries(gpusolver_tests PRIVATE gpusolver_core gpusolver_options)
 endif()
+
+# Lets tests read checked-in data files (e.g. bench/data/).
+target_compile_definitions(gpusolver_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
 add_test(NAME gpusolver_tests COMMAND gpusolver_tests)
