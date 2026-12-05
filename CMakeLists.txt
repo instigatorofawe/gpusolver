@@ -87,6 +87,9 @@ add_library(gpusolver_core STATIC
   src/core/isomorphism.cpp
   src/core/pfs_ref.cpp
   src/core/range.cpp
+  src/core/solver.cpp
+  src/core/solver_common.cpp
+  src/core/solver_cpu.cpp
   src/core/solver_ref.cpp
   src/core/terminal_eval.cpp
   src/core/thread_pool.cpp

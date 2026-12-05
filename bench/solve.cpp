@@ -1,0 +1,294 @@
+// solve: run one of our solver backends on a spot until target exploitabilities are reached, with the same
+// check rule and output contract as tools/pfs_baseline/poc_flop.rs (the PoC benchmark compares the two).
+//
+//   solve --board QsJh2d --pot 55 --stack 975 --flop-bet 33% --turn-bet 75% --turn-raise 3x \
+//         --river-bet 75% --river-raise 3x --backend cpu
+//   solve --ref tests/data/pfs_ref/S1.pfsref --backend ref --targets 0.5,0.1
+//
+// Spot (as bench/solve_ref.cpp):
+//   --ref FILE              board, pot, stack, sizes, thresholds and ranges from a .pfsref header
+//                           (combining it with any of the spot flags below is an error)
+//   --board CARDS           3, 4 or 5 cards (sets the initial street)
+//   --pot N --stack N       starting pot and effective stack (chips)
+//   --{flop,turn,river}-{bet,raise} SIZES    both players (postflop-solver size syntax; "" = none)
+//   --thresholds A,F,M      add-all-in, force-all-in, merging (default 1.5,0.15,0.1)
+//   --oop-range R --ip-range R               default: the SRP ranges (tests/test_data.hpp)
+// Solver:
+//   --backend cpu|hybrid|ref   cpu (default) = CpuSolver (M4); ref = RefSolver (M3, single-threaded);
+//                              hybrid = M6 (not built yet: exits with an error)
+//   --threads N             pool participants (default: all cores); ref always runs 1 thread
+//   --iso | --no-iso        suit isomorphism at chance nodes (default on)
+//   --chunk N --ring N      scratch layout. ref: chunk / ring of its arena (default 1 / 1). cpu: accepted
+//                           and ignored (river rows live in per-thread workspaces; docs/design/m4.md)
+//   --batch-rows N --segments N   cpu only: river subtree batch size and river segments (0 = automatic)
+// Run:
+//   --targets 1,0.5,0.3     exploitability targets, % of the starting pot (tokens kept verbatim in RESULT)
+//   --max-iters N           default 5000
+//   --check-every N         default 10
+//   --fine-ratio R          default 1.5. Exploitability is computed every N iterations, and after every
+//                           iteration while the last value is <= R x the loosest target not reached yet;
+//                           stops when every target is reached or at max-iters (poc_flop.rs's rule).
+// Best-response time is measured separately and excluded from solve time; setup (tree, layout, arena,
+// tables, thread pool) is build_s. Output: "  iter N  solve Xs  exploitability Y% pot" per check, then a
+// summary, and as the last line "RESULT key=value ..." with flop backend threads iso iters solve_s
+// ms_per_iter final_pct br_calls br_ms_per_call mem_bytes (arena) build_s check_every fine_ratio,
+// t_<tok> it_<tok> gap_<tok> per target token (-1 = not reached; gap = iterations since the previous check),
+// plus mem_total_bytes (arena + tables + workspaces) and peak_rss_bytes. Exit code 0 on success.
+#include <sys/resource.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "gpusolver/action_tree.hpp"
+#include "gpusolver/pfs_ref.hpp"
+#include "gpusolver/range.hpp"
+#include "gpusolver/solver_cpu.hpp"
+#include "gpusolver/solver_ref.hpp"
+#include "gpusolver/thread_pool.hpp"
+
+namespace {
+
+constexpr const char* kSrpOop =
+    "99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+,75s+,64s+,53s+,43s";
+constexpr const char* kSrpIp = "22+,A2s+,A2o+,K2s+,K8o+,Q5s+,Q9o+,J7s+,J9o+,T7s+,T9o,96s+,86s+,75s+,64s+,54s";
+
+double now() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+[[noreturn]] void usage(const char* msg) {
+  std::fprintf(stderr, "solve: %s (see the comment at the top of bench/solve.cpp)\n", msg);
+  std::exit(2);
+}
+
+long long peak_rss_bytes() {
+  struct rusage ru {};
+  getrusage(RUSAGE_SELF, &ru);
+  return (long long)ru.ru_maxrss;  // bytes on macOS
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  using namespace gs;
+  std::string board_text, ref_path, backend = "cpu", targets_text = "1,0.5,0.3";
+  int pot = 0, stack = 0, threads = 0, max_iters = 5000, check_every = 10, chunk = -1, ring = -1;
+  int batch_rows = 0, segments = 0;
+  double add = 1.5, force = 0.15, merge = 0.1, fine_ratio = 1.5;
+  bool iso = true;
+  std::string bet[3], raise[3];
+  bool have_size[3] = {};
+  std::string range[2] = {kSrpOop, kSrpIp};
+  std::string spot_flag;
+
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    auto val = [&]() -> std::string {
+      if (i + 1 >= argc) usage(("missing value for " + a).c_str());
+      return argv[++i];
+    };
+    auto int_val = [&]() {
+      const std::string v = val();
+      char* end = nullptr;
+      const long x = std::strtol(v.c_str(), &end, 10);
+      if (v.empty() || *end) usage(("bad integer for " + a).c_str());
+      return int(x);
+    };
+    const char* streets[3] = {"flop", "turn", "river"};
+    bool matched = false;
+    for (int s = 0; s < 3 && !matched; ++s) {
+      if (a == std::string("--") + streets[s] + "-bet") bet[s] = val(), have_size[s] = matched = true;
+      else if (a == std::string("--") + streets[s] + "-raise") raise[s] = val(), have_size[s] = matched = true;
+    }
+    if (matched) {
+      if (spot_flag.empty()) spot_flag = a;
+      continue;
+    }
+    if (spot_flag.empty() && (a == "--board" || a == "--pot" || a == "--stack" || a == "--oop-range" ||
+                              a == "--ip-range" || a == "--thresholds"))
+      spot_flag = a;
+    if (a == "--ref") ref_path = val();
+    else if (a == "--board") board_text = val();
+    else if (a == "--pot") pot = int_val();
+    else if (a == "--stack") stack = int_val();
+    else if (a == "--backend") backend = val();
+    else if (a == "--threads") threads = int_val();
+    else if (a == "--iso") iso = true;
+    else if (a == "--no-iso") iso = false;
+    else if (a == "--targets") targets_text = val();
+    else if (a == "--max-iters") max_iters = int_val();
+    else if (a == "--check-every") check_every = int_val();
+    else if (a == "--fine-ratio") fine_ratio = std::atof(val().c_str());
+    else if (a == "--chunk") chunk = int_val();
+    else if (a == "--ring") ring = int_val();
+    else if (a == "--batch-rows") batch_rows = int_val();
+    else if (a == "--segments") segments = int_val();
+    else if (a == "--oop-range") range[0] = val();
+    else if (a == "--ip-range") range[1] = val();
+    else if (a == "--thresholds") {
+      if (std::sscanf(val().c_str(), "%lf,%lf,%lf", &add, &force, &merge) != 3) usage("bad --thresholds");
+    } else usage(("unknown flag " + a).c_str());
+  }
+
+  if (backend == "hybrid") {
+    std::fprintf(stderr, "solve: --backend hybrid is not available yet (the GPU hybrid backend is milestone M6); "
+                         "use --backend cpu or --backend ref\n");
+    return 2;
+  }
+  if (backend != "cpu" && backend != "ref") usage(("unknown --backend " + backend + " (cpu, hybrid, ref)").c_str());
+  if (!ref_path.empty() && !spot_flag.empty())
+    usage(("--ref takes the whole spot from the file; drop " + spot_flag).c_str());
+  if (max_iters < 1) usage("--max-iters must be >= 1");
+  if (check_every < 1) check_every = 1;
+
+  // Targets: (token as given, value), loosest first (poc_flop.rs).
+  std::vector<std::pair<std::string, double>> targets;
+  {
+    size_t pos = 0;
+    while (pos <= targets_text.size()) {
+      const size_t end = std::min(targets_text.find(',', pos), targets_text.size());
+      std::string tok = targets_text.substr(pos, end - pos);
+      tok.erase(std::remove_if(tok.begin(), tok.end(), [](char c) { return c == ' '; }), tok.end());
+      char* e = nullptr;
+      const double v = std::strtod(tok.c_str(), &e);
+      if (tok.empty() || *e || !(v > 0)) usage("bad --targets");
+      targets.push_back({tok, v});
+      pos = end + 1;
+    }
+    std::stable_sort(targets.begin(), targets.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
+  }
+
+  try {
+    TreeConfig cfg;
+    std::vector<Card> board;
+    if (!ref_path.empty()) {
+      const PfsRef ref = read_pfsref(ref_path, /*with_nodes=*/false);
+      cfg = ref.tree_config();
+      board = ref.board;
+      board_text = ref.board_text;
+      range[0] = ref.range[0];
+      range[1] = ref.range[1];
+    } else {
+      const auto b = parse_cards(board_text);
+      if (!b || b->size() < 3 || b->size() > 5) usage("--board needs 3, 4 or 5 cards");
+      if (pot <= 0 || stack <= 0) usage("--pot and --stack are required");
+      board = *b;
+      cfg.initial_street = Street(board.size() - 3);
+      cfg.starting_pot = pot;
+      cfg.effective_stack = stack;
+      cfg.add_allin_threshold = add;
+      cfg.force_allin_threshold = force;
+      cfg.merging_threshold = merge;
+      for (int s = street_index(cfg.initial_street); s < 3; ++s)
+        if (have_size[s]) cfg.set_sizes(Street(s), BetSizeOptions::parse(bet[s], raise[s]));
+    }
+
+    const double t_build = now();
+    const ActionTree tree(cfg);
+    std::array<PrivateHands, 2> hands;
+    for (int p = 0; p < 2; ++p) hands[p] = private_hands(Range::parse(range[p]), mask_of(board));
+    std::unique_ptr<Solver> solver;
+    std::string extra;
+    if (backend == "ref") {
+      RefSolverOptions o;
+      o.use_isomorphism = iso;
+      o.chunk_size = chunk >= 0 ? chunk : 1;
+      o.scratch_ring = ring >= 0 ? ring : 1;
+      solver = std::make_unique<RefSolver>(tree, board, hands, o);
+    } else {
+      CpuSolverOptions o;
+      o.use_isomorphism = iso;
+      o.num_threads = threads;
+      o.batch_rows = batch_rows;
+      o.river_segments = segments;
+      set_current_thread_qos(o.qos);  // the caller is pool participant 0
+      auto s = std::make_unique<CpuSolver>(tree, board, hands, o);
+      extra = " river_batches=" + std::to_string(s->num_river_batches()) +
+              " river_segments=" + std::to_string(s->river_segments()) +
+              " river_tasks=" + std::to_string(s->num_river_tasks());
+      solver = std::move(s);
+    }
+    const double build_s = now() - t_build;
+    const TreeLayout& L = solver->layout();
+    std::printf("board=%s pot=%d stack=%d hands oop=%d ip=%d | template nodes=%zu | turn boards=%d river boards=%d "
+                "(unique %zu) | backend=%s threads=%d iso=%d | arena %.3f GiB, total %.3f GiB | build %.2fs%s\n",
+                board_text.c_str(), cfg.starting_pot, cfg.effective_stack, solver->num_hands(0),
+                solver->num_hands(1), tree.size(), L.num_boards(Street::kTurn), L.num_boards(Street::kRiver),
+                L.unique_river_boards().size(), solver->backend(), solver->num_threads(), int(iso),
+                double(solver->arena_bytes()) / double(1u << 30), double(solver->memory_bytes()) / double(1u << 30),
+                build_s, extra.c_str());
+    if (backend == "cpu" && (chunk >= 0 || ring >= 0))
+      std::printf("note: --chunk / --ring are ignored by the cpu backend\n");
+    std::fflush(stdout);
+
+    const size_t nt = targets.size();
+    std::vector<double> cross_s(nt, -1.0);
+    std::vector<long> cross_it(nt, -1), cross_gap(nt, -1);
+    double solve_s = 0, br_s = 0, last_pct = std::nan("");
+    int br_calls = 0, done = 0, last_check = 0;
+    for (int t = 0; t < max_iters; ++t) {
+      const double ts = now();
+      solver->iterate(1);
+      solve_s += now() - ts;
+      done = t + 1;
+      double next = -1;
+      for (size_t k = 0; k < nt && next < 0; ++k)
+        if (cross_s[k] < 0) next = targets[k].second;
+      const bool fine = next > 0 && last_pct <= fine_ratio * next;  // false while last_pct is NaN
+      if (fine || done % check_every == 0 || done == max_iters) {
+        const double tb = now();
+        last_pct = solver->exploitability_pct();
+        br_s += now() - tb;
+        ++br_calls;
+        std::printf("  iter %5d  solve %8.3fs  exploitability %.4f%% pot\n", done, solve_s, last_pct);
+        std::fflush(stdout);
+        for (size_t k = 0; k < nt; ++k) {
+          if (cross_s[k] < 0 && last_pct <= targets[k].second) {
+            cross_s[k] = solve_s;
+            cross_it[k] = done;
+            cross_gap[k] = done - last_check;
+          }
+        }
+        last_check = done;
+        if (std::all_of(cross_s.begin(), cross_s.end(), [](double s) { return s >= 0; })) break;
+      }
+    }
+
+    std::printf("iterations=%d solve=%.3fs (%.2f ms/iter) | exploitability=%.4f%% pot | best response %d calls, "
+                "%.1f ms/call | peak RSS %.3f GiB\n",
+                done, solve_s, 1e3 * solve_s / std::max(done, 1), last_pct, br_calls,
+                1e3 * br_s / std::max(br_calls, 1), double(peak_rss_bytes()) / double(1u << 30));
+    std::string result;
+    char buf[512];
+    std::snprintf(buf, sizeof buf,
+                  "RESULT flop=%s backend=%s threads=%d iso=%d iters=%d solve_s=%.4f ms_per_iter=%.3f final_pct=%.5f "
+                  "br_calls=%d br_ms_per_call=%.3f mem_bytes=%zu build_s=%.3f check_every=%d fine_ratio=%g",
+                  board_text.c_str(), solver->backend(), solver->num_threads(), int(iso), done, solve_s,
+                  1e3 * solve_s / std::max(done, 1), last_pct, br_calls, 1e3 * br_s / std::max(br_calls, 1),
+                  solver->arena_bytes(), build_s, check_every, fine_ratio);
+    result = buf;
+    for (size_t k = 0; k < nt; ++k) {
+      const std::string& tok = targets[k].first;
+      std::snprintf(buf, sizeof buf, " t_%s=%.4f it_%s=%ld gap_%s=%ld", tok.c_str(), cross_s[k], tok.c_str(),
+                    cross_it[k], tok.c_str(), cross_gap[k]);
+      result += buf;
+    }
+    std::snprintf(buf, sizeof buf, " mem_total_bytes=%zu peak_rss_bytes=%lld", solver->memory_bytes(),
+                  peak_rss_bytes());
+    result += buf;
+    std::printf("%s\n", result.c_str());
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "solve: %s\n", e.what());
+    return 1;
+  }
+  return 0;
+}

@@ -5,6 +5,7 @@ set(TEST_SOURCES
   test_isomorphism.cpp
   test_ranges.cpp
   test_smoke.cpp
+  test_solver_cpu.cpp
   test_solver_ref.cpp
   test_terminal_eval.cpp
   test_thread_pool.cpp
