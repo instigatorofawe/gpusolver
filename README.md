@@ -1,0 +1,62 @@
+# gpusolver
+
+A heads-up no-limit hold'em **postflop solver** for Apple Silicon. Its purpose is to measure whether the GPU
+(Metal, MPS) and the CPU matrix units (Accelerate, AMX/SME) can beat a well-optimized multithreaded CPU
+implementation in **wall-clock time to a target exploitability**.
+
+* Algorithm: vector-form Discounted CFR over the public tree, without card abstraction.
+* Backends (planned): `cpu_ref` (correctness oracle), `cpu` (optimized baseline), `accel`, `metal`, `hybrid`.
+* Hand evaluation: [OMPEval](https://github.com/instigatorofawe/OMPEval), used to precompute river rank tables.
+
+**Status:** early. The build system, Metal shader pipeline, test harness, and hardware probe are in place.
+The solver itself hasn't been written yet. See [docs/PLAN.md](docs/PLAN.md) for the background research,
+measured hardware numbers, design, and milestones.
+
+## Requirements
+
+* macOS on Apple Silicon (developed on an M4 Pro, macOS 26)
+* Xcode with command-line tools, CMake ≥ 3.24
+* Recommended: the offline Metal toolchain, `xcodebuild -downloadComponent MetalToolchain`. Without it, the
+  shaders are embedded as source and compiled at runtime. Re-run CMake after installing it.
+* Network access on first configure (CMake `FetchContent` pulls OMPEval at a pinned commit). To build offline,
+  point CMake at a local checkout with `-DFETCHCONTENT_SOURCE_DIR_OMPEVAL=/path/to/OMPEval`.
+
+## Build and test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure    # or: ./build/tests/gpusolver_tests [name-filter]
+./build/bench/hw_probe                          # bandwidth, dispatch overhead, GEMM vs sweep showdown
+```
+
+CMake options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `GPUSOLVER_ENABLE_METAL` | ON | Metal backend and shader embedding |
+| `GPUSOLVER_ENABLE_ACCELERATE` | ON | Link Accelerate (BLAS/vDSP) |
+| `GPUSOLVER_BUILD_TESTS` | ON | Unit tests |
+| `GPUSOLVER_BUILD_BENCH` | ON | Benchmarks and `hw_probe` |
+| `GPUSOLVER_NATIVE` | ON | `-mcpu=native` |
+| `GPUSOLVER_METAL_STD` | `metal3.2` | MSL standard for offline shader compilation |
+
+## How the Metal shaders are built
+
+`cmake/GpusolverMetal.cmake` compiles `src/metal/shaders/*.metal` into a `.metallib` and embeds it in the
+binary with `.incbin`. Executables are self-contained and run from any directory. `gs::metal::Context`
+(`src/metal/context.h`) loads the embedded library, caches compute pipelines by kernel name, and allocates
+`MTLStorageModeShared` buffers. Those buffers sit in unified memory, so the CPU and GPU work on the same
+arrays with no copies.
+
+## Layout
+
+```
+include/gpusolver/   public headers
+src/core/            platform-neutral C++ (cards, ranges, tree, CPU solvers)
+src/metal/           Metal host code (Objective-C++) and shaders/
+cmake/               build helpers
+tests/               unit tests
+bench/               hardware probe and benchmarks
+docs/                design and plan
+```
