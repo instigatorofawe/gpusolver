@@ -5,6 +5,9 @@
 //   out    : [terminal][board][trav_stride]  traverser counterfactual values
 //   payoff : [terminal]
 // Per-board static tables (built on the CPU once): concat order, segment starts, per-hand lookups.
+// Rows and tables are decoupled by a per-row board index: row b of the batch uses table board
+// board_index[board_offset + b]. With suit isomorphism, river rows are runouts while the tables only
+// cover the unique boards (TreeLayout::river_board_index()); without it, pass the identity.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -22,7 +25,7 @@ struct TerminalParams {
   uint concat_stride;  // 3 * n_opp
   uint n_boards;
   uint n_terminals;
-  uint board_offset;   // first board index of this batch in the static tables
+  uint board_offset;   // index of this batch's first row in board_index
   uint mode;           // benchmark ablation bits (0 = normal): 1 = skip per-hand outputs, 2 = skip reach gather
 };
 
@@ -71,6 +74,7 @@ kernel void showdown_scan(device const float* reach [[buffer(0)]],
                              device const ushort* segments [[buffer(4)]],
                              device const TravLookup* lookups [[buffer(5)]],
                              constant TerminalParams& p [[buffer(6)]],
+                             device const ushort* board_index [[buffer(8)]],
                              threadgroup typename LaneT<L>::T* P [[threadgroup(0)]],  // len + 1 entries
                              uint2 tgpos [[threadgroup_position_in_grid]],  // x = terminal group, y = board
                              uint tid [[thread_index_in_threadgroup]],
@@ -84,7 +88,7 @@ kernel void showdown_scan(device const float* reach [[buffer(0)]],
   threadgroup ushort seg[kSegCount];
 
   const uint t0 = tgpos.x * L, b = tgpos.y;
-  const uint gb = p.board_offset + b;
+  const uint gb = board_index[p.board_offset + b];  // table board of this row
   const size_t rstep = size_t(p.n_boards) * p.opp_stride;
   device const float* r = reach + (size_t(t0) * p.n_boards + b) * p.opp_stride;
   device const ushort* order = concat_order + size_t(gb) * p.concat_stride;
@@ -154,6 +158,7 @@ kernel void fold_scan(device const float* reach [[buffer(0)]],
                          device const TravLookup* lookups [[buffer(5)]],
                          constant TerminalParams& p [[buffer(6)]],
                          device const short* same_hand [[buffer(7)]],
+                         device const ushort* board_index [[buffer(8)]],
                          uint2 tgpos [[threadgroup_position_in_grid]],
                          uint tid [[thread_index_in_threadgroup]],
                          uint2 tg_size2 [[threads_per_threadgroup]],
@@ -165,7 +170,7 @@ kernel void fold_scan(device const float* reach [[buffer(0)]],
   threadgroup V sg_tot[2];
 
   const uint t0 = tgpos.x * L, b = tgpos.y;
-  const uint gb = p.board_offset + b;
+  const uint gb = board_index[p.board_offset + b];  // table board of this row
   const size_t rstep = size_t(p.n_boards) * p.opp_stride;
   device const float* r = reach + (size_t(t0) * p.n_boards + b) * p.opp_stride;
   device const ushort* order = concat_order + size_t(gb) * p.concat_stride;
@@ -203,12 +208,12 @@ kernel void fold_scan(device const float* reach [[buffer(0)]],
 #define GS_INSTANTIATE(L)                                                                          \
   template [[host_name("showdown_scan_l" #L)]] kernel void showdown_scan<L>(                 \
       device const float*, device float*, device const float*, device const ushort*,               \
-      device const ushort*, device const TravLookup*, constant TerminalParams&,                    \
+      device const ushort*, device const TravLookup*, constant TerminalParams&, device const ushort*, \
       threadgroup typename LaneT<L>::T*, uint2, uint, uint2, uint, uint, uint);                     \
   template [[host_name("fold_scan_l" #L)]] kernel void fold_scan<L>(                         \
       device const float*, device float*, device const float*, device const ushort*,               \
       device const ushort*, device const TravLookup*, constant TerminalParams&, device const short*, \
-      uint2, uint, uint2, uint, uint);
+      device const ushort*, uint2, uint, uint2, uint, uint);
 GS_INSTANTIATE(1)
 GS_INSTANTIATE(2)
 GS_INSTANTIATE(4)

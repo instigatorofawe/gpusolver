@@ -379,6 +379,10 @@ std::vector<std::array<Card, 5>> TreeLayout::river_instance_boards() const {
   return out;
 }
 
+std::vector<uint16_t> TreeLayout::river_board_index() const {
+  return std::vector<uint16_t>(river_unique_.begin(), river_unique_.end());
+}
+
 TreeLayout::Block TreeLayout::block(ArrayKind k, uint32_t node, int chunk) const {
   const int s = street_index(tree_->node(node).street);
   const uint32_t b0 = chunk_begin_[s][chunk], nb = chunk_begin_[s][chunk + 1] - b0;

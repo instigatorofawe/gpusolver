@@ -24,6 +24,7 @@
 
 #include "gpusolver/terminal_eval.hpp"
 #include "metal/context.h"
+#include "metal/terminal_kernels.h"
 
 namespace {
 
@@ -209,10 +210,14 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
   std::memcpy(lks.contents, ix.lookups().data(), lks.length);
   id<MTLBuffer> same = ctx.shared_buffer(ix.same_hand().size() * 2);
   std::memcpy(same.contents, ix.same_hand().data(), same.length);
-  struct {
-    uint32_t n_trav, n_opp, trav_stride, opp_stride, concat_stride, n_boards, n_terminals, board_offset, mode;
-  } params{uint32_t(nt), uint32_t(no), uint32_t(nt), uint32_t(no), uint32_t(ix.concat_stride()), uint32_t(B),
-           uint32_t(K), 0, 0};
+  id<MTLBuffer> board_index = ctx.shared_buffer(size_t(B) * 2);  // identity: tables are in row order
+  for (int b = 0; b < B; ++b) ((uint16_t*)board_index.contents)[b] = uint16_t(b);
+  gs::metal::TerminalParams params;
+  params.n_trav = params.trav_stride = uint32_t(nt);
+  params.n_opp = params.opp_stride = uint32_t(no);
+  params.concat_stride = uint32_t(ix.concat_stride());
+  params.n_boards = uint32_t(B);
+  params.n_terminals = uint32_t(K);
 
   // Times one GPU kernel configuration over the whole batch; returns best GPU ns per terminal.
   // tg_mem: threadgroup(0) bytes (prefix array for the showdown kernel).
@@ -232,6 +237,7 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
       [enc setBuffer:lks offset:0 atIndex:5];
       [enc setBytes:&params length:sizeof(params) atIndex:6];
       [enc setBuffer:same offset:0 atIndex:7];
+      [enc setBuffer:board_index offset:0 atIndex:gs::metal::kTermBoardIndex];
       if (tg_mem) [enc setThreadgroupMemoryLength:(tg_mem + 15) / 16 * 16 atIndex:0];
       [enc dispatchThreadgroups:MTLSizeMake(K / lanes, B, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
       [enc endEncoding];
