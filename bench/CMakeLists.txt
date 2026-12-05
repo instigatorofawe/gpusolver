@@ -1,3 +1,6 @@
+add_executable(tree_info tree_info.cpp)
+target_link_libraries(tree_info PRIVATE gpusolver_core gpusolver_options)
+
 if(GPUSOLVER_ENABLE_METAL AND GPUSOLVER_ENABLE_ACCELERATE)
   add_executable(hw_probe hw_probe.mm)
   target_link_libraries(hw_probe PRIVATE gpusolver_metal gpusolver_options)

@@ -62,9 +62,9 @@ constexpr int suit_pair_id(int a, int b) {
 }
 
 struct IsoChild {
-  Card card;        // the skipped card
-  uint8_t rep;      // index into ChanceOutcomes::dealt of its canonical representative
-  uint8_t perm_id;  // suit_pair_id(suit of rep, suit of card): selects the HandPermutations entry
+  Card card = kNoCard;  // the skipped card
+  uint8_t rep = 0;      // index into ChanceOutcomes::dealt of its canonical representative
+  uint8_t perm_id = 0;  // suit_pair_id(suit of rep, suit of card): selects the HandPermutations entry
   // Per player; the same permutation as perm_id. Empty unless next_card_outcomes was called with
   // with_hand_swaps = true.
   std::array<std::vector<HandSwap>, 2> hand_swaps;

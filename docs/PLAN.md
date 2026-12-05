@@ -385,8 +385,8 @@ docs/                this plan, results
 | # | Milestone | Exit criteria |
 |---|---|---|
 | M0 | Repo, CMake, Metal embed pipeline, OMPEval, Eigen, hardware probe, postflop-solver baseline profile | ✅ builds; tests pass; §3, §3a numbers |
-| M1 | Poker primitives: cards/combos (1326 indexing), range parser (weights, Pio-style syntax), boards, rank tables via OMPEval, suit-isomorphism utilities | Brute-force-checked tests |
-| M2 | Game tree: config (pot, stacks, bet/raise sizes per street, all-in threshold, raise cap), builder producing templates × boards, memory estimator | Node counts match hand-computed / postflop-solver configs |
+| M1 | **✅ done (docs/design/m1.md)** Poker primitives: cards/combos (1326 indexing), range parser (weights, Pio-style syntax), boards, rank tables via OMPEval, suit-isomorphism utilities | Brute-force-checked tests |
+| M2 | **✅ done (docs/design/m2.md); node counts match postflop-solver exactly** Game tree: config (pot, stacks, bet/raise sizes per street, all-in threshold, raise cap), builder producing templates × boards, memory estimator | Node counts match hand-computed / postflop-solver configs |
 | M3 | `cpu_ref`: DCFR + best response, river → turn → flop | Exploitability → 0 on S1; EVs match postflop-solver on S1/S2 |
 | M5 | **Terminal-evaluation study (pulled forward; done, §3b; GPU kernels tuned; CPU kernel tuning open)**: f64 sweep (postflop-solver style), f32 prefix-scan formulation (scalar and NEON across terminals), GPU batched scan kernel, GEMM (Accelerate / MPS) | Per-terminal cost table on the real ranges; decision for CPU and GPU paths |
 | M4 | `cpu`: optimized backend (Eigen node ops, M5 terminal kernels, arena allocation) | Faster than postflop-solver on S3; profile breakdown |
@@ -394,6 +394,20 @@ docs/                this plan, results
 | M7 | Optimization: move further stages to GPU only where measured faster; isomorphism; reduced precision if bandwidth-bound; optional `metal_full` | Time-to-exploitability table, CPU vs hybrid |
 | M8 | Usability: CLI with JSON config, strategy dump/query, save/load solved trees, scriptable command interface | — |
 | M9 | Native GUI emulating PioSolver's UX (§9) | Range/tree/board setup, live solve, strategy browser on par with PioSolver's core workflow |
+
+Follow-ups recorded at the M1/M2 merge (not blocking the PoC unless noted):
+- **GPU kernels need a per-row board index (needed for M6 with isomorphism).** River rows are runouts
+  (1,429 on QsJh2h) but static tables are unique boards (799). The kernels currently use
+  `board_offset + row`, so either build tables per runout (57 MB instead of 28 MB) or read
+  `RiverBoardSet::runout_board` in the kernel (one extra load).
+- **Fold rows.** The fold kernel cannot run in place because it reads `reach[same_hand]` while writing,
+  so river folds keep 2 rows. Staging that read in threadgroup memory would save 0.8 GiB at chunk 4 /
+  ring 3.
+- **Shared types are still 2-player.** `isomorphism.hpp` and `ChanceProvider` use `std::array<…, 2>` hand
+  lists. Generalize to N players when the suite work starts (§10); not needed for the PoC.
+- **Memory parity.** postflop-solver's own report is 11.87 GiB for the large QsJh2h tree. Ours,
+  estimated with isomorphism, chunk 4 / ring 3, is 14.65 GiB in fp32 and 8.92 GiB in 16-bit. The
+  difference is our stored per-node scratch.
 
 ## 8. Risks and open questions
 
