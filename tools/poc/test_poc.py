@@ -21,6 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, HERE)
 import poc_common as pc  # noqa: E402
+import poc_report  # noqa: E402
 import poc_run  # noqa: E402
 
 MOCK = os.path.join(HERE, "mock_solve.py")
@@ -33,7 +34,8 @@ def run_driver(out, args=(), **env):
     for k in list(e):
         if k.startswith("MOCK_") or k in (
                 "SPOTS", "FLOPS", "CONTENDERS", "RUNS", "TARGETS", "MAX_ITERS", "OURS_THREADS", "SOLVE_ARGS", "OUT",
-                "EV_TOL_PCT", "ITER_TOL", "MIN_GAIN", "ALLOW_NO_EV", "FORCE_MIXED", "PFS_DIR", "PFS_ALLOC",
+                "EV_TOL_PCT", "ITER_TOL", "MIN_GAIN", "BR_TOL", "CPU_DROP", "LOAD_TIMEOUT", "ALLOW_NO_EV",
+                "FORCE_MIXED", "PFS_DIR", "PFS_ALLOC",
                 "PFS_THREADS"):
             e.pop(k, None)
     e.update({"SOLVE_BIN": MOCK, "PFS_BIN": MOCK_PFS, "LOAD_MAX": "0", "THERM_MAX": "-1", "ALLOW_BATTERY": "1",
@@ -153,6 +155,49 @@ class Static(unittest.TestCase):
         self.assertEqual(e["FINE_RATIO"], "1.5")
 
 
+def synth_row(contender, kind, t, run=1, build_s=0.05, status="ok", cpu_util="8.0"):
+    """A raw.csv row for report unit tests (one target "1")."""
+    return {"run": str(run), "spot": "S3", "flop": "QsJh2d", "contender": contender, "kind": kind,
+            "backend": contender if kind == "ours" else "pfs", "compress": "1" if contender == "pfs-c16" else "0",
+            "iso": "1", "status": status, "final_pct": "0.99", "load1": "1.0", "build_s": str(build_s),
+            "t_1": str(t), "it_1": "77", "gap_1": "1", "cpu_util": cpu_util}
+
+
+class ReportUnits(unittest.TestCase):
+    def test_best_pfs_is_chosen_per_statistic(self):
+        rows = [synth_row("pfs-fp32", "pfs", 10.0, i) for i in (1, 2, 3)]
+        rows += [synth_row("pfs-c16", "pfs", v, i) for i, v in ((1, 10.1), (2, 10.1), (3, 8.0))]
+        rows += [synth_row("cpu", "ours", 9.5, i) for i in (1, 2, 3)]
+        summ = poc_report.aggregate(rows, ["1"])
+        r = poc_report.speedup_rows(summ, ["S3"], ["QsJh2d"], ["1"])[0]
+        self.assertEqual(r["best_pfs"], "pfs-fp32")  # lower median
+        self.assertAlmostEqual(r["cpu_vs_pfs"], 10.0 / 9.5)
+        self.assertAlmostEqual(r["cpu_vs_pfs_min"], 8.0 / 9.5)  # c16's min, not fp32's
+        self.assertAlmostEqual(r["cpu_vs_pfs_setup_min"], 8.05 / 9.55)
+
+    def test_setup_time_statistics(self):
+        rows = [synth_row("cpu", "ours", 5.0, i, build_s=0.1) for i in (1, 2, 3)]
+        rows += [synth_row("hybrid", "ours", v, i, build_s=b) for i, v, b in ((1, 3.0, 2.0), (2, 3.2, 1.5),
+                                                                              (3, 3.1, 2.5))]
+        summ = poc_report.aggregate(rows, ["1"])
+        self.assertAlmostEqual(summ[("S3", "QsJh2d", "hybrid")]["tsetup_1"], 5.0)
+        self.assertAlmostEqual(summ[("S3", "QsJh2d", "hybrid")]["tsetup_1_min"], 4.7)
+        r = poc_report.speedup_rows(summ, ["S3"], ["QsJh2d"], ["1"])[0]
+        self.assertGreater(r["hybrid_vs_cpu"], 1.5)
+        self.assertLess(r["hybrid_vs_cpu_setup"], 1.10)
+
+    def test_state_check_flags_load_thermal_and_cpu_outliers(self):
+        rows = [synth_row("cpu", "ours", 5.0, 1), synth_row("cpu", "ours", 5.0, 2, status="ok+loadtimeout"),
+                synth_row("cpu", "ours", 5.0, 3, cpu_util="4.0"),
+                synth_row("pfs-fp32", "pfs", 9.0, 1, status="ok+thermal")]
+        summ = poc_report.aggregate(rows, ["1"])
+        notes, n = poc_report.state_check(summ, "S3", "QsJh2d", ["pfs-fp32", "cpu"], 0.25)
+        self.assertEqual(n, 3)
+        self.assertTrue(any("cpu run(s) 2 started above LOAD_MAX" in x for x in notes), notes)
+        self.assertTrue(any("cpu run(s) 3 with CPU utilization" in x for x in notes), notes)
+        self.assertTrue(any("pfs-fp32 run(s) 1 under thermal pressure" in x for x in notes), notes)
+
+
 class EndToEndMock(unittest.TestCase):
     def test_quick(self):
         with tempfile.TemporaryDirectory() as d:
@@ -179,7 +224,8 @@ class EndToEndMock(unittest.TestCase):
             self.assertIn("cpu faster than best pfs in every cell: YES", rep)
             self.assertIn("hybrid at least 1.10x faster than cpu in every cell (MIN_GAIN): YES", rep)
             self.assertIn("Cross-checks: correctness passed; iterations to target (ours vs pfs, cpu vs hybrid; "
-                          "ITER_TOL 15%): agree; time accounting: ok; failed runs: 0", rep)
+                          "ITER_TOL 15%): agree; time accounting: ok; best response hybrid vs cpu (BR_TOL 15%): ok; "
+                          "machine state: ok; failed runs: 0", rep)
             self.assertNotIn("NOT verified", rep)
             self.assertIn("custom-alloc build, 12 threads", rep)
             self.assertIn("incl. setup", rep)
@@ -291,6 +337,52 @@ class EndToEndMock(unittest.TestCase):
             self.assertIn("iterations to target (ours vs pfs, cpu vs hybrid; ITER_TOL 15%): 2 WARN", rep)
             self.assertIn("WARN: hybrid unaccounted", rep)
             self.assertIn("time accounting: 1 WARN", rep)
+            self.assertIn("NOT verified", rep)
+
+    def test_solve_time_hidden_in_best_response_is_flagged(self):
+        # hybrid reports half of its solve time as best-response time (total unchanged): the accounting check
+        # cannot see it, the best-response check must
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "r")
+            code, _, err = run_driver(out, SPOTS="S3", FLOPS="QsJh2d", RUNS=1, TARGETS="1",
+                                      CONTENDERS="pfs-fp32 cpu hybrid", MOCK_BR_SHIFT="hybrid=0.5",
+                                      MOCK_TIME_SCALE=0.1)
+            self.assertEqual(code, 0, err)
+            self.assertIn("best-response warning", err)
+            rep = pc.read_text(os.path.join(out, "report.md"))
+            self.assertIn("time accounting: ok", rep)
+            self.assertIn("best response hybrid vs cpu (BR_TOL 15%): 1 WARN", rep)
+            self.assertIn("WARN: hybrid best response", rep)
+            self.assertIn("NOT verified", rep)
+            code, _, err = run_driver(os.path.join(d, "r2"), SPOTS="S3", FLOPS="QsJh2d", RUNS=1, TARGETS="1",
+                                      CONTENDERS="cpu hybrid", MOCK_BR_SHIFT="hybrid=0.5", MOCK_TIME_SCALE=0.1,
+                                      BR_TOL=10, ALLOW_NO_EV=1)
+            self.assertNotIn("best-response warning", err)
+
+    def test_setup_time_counts_in_criteria(self):
+        # hybrid's solve is 1.5x faster but it spends 2 s more in setup: solve + setup is slower than cpu's
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "r")
+            code, _, err = run_driver(out, SPOTS="S3", FLOPS="QsJh2d", RUNS=1, TARGETS="1",
+                                      CONTENDERS="pfs-fp32 cpu hybrid", MOCK_BUILD_S="hybrid=2.0")
+            self.assertEqual(code, 0, err)
+            sp = read_csv(os.path.join(out, "speedups.csv"))[0]
+            self.assertGreater(float(sp["hybrid_vs_cpu"]), 1.4)
+            self.assertLess(float(sp["hybrid_vs_cpu_setup"]), 1.0)
+            self.assertLess(float(sp["hybrid_vs_cpu_setup_min"]), 1.0)
+            rep = pc.read_text(os.path.join(out, "report.md"))
+            self.assertIn("hybrid at least 1.10x faster than cpu in every cell (MIN_GAIN): NO", rep)
+            self.assertIn("cpu faster than best pfs in every cell: YES", rep)
+
+    def test_load_timeout_marks_criteria_unverified(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "r")
+            code, _, err = run_driver(out, SPOTS="S3", FLOPS="QsJh2d", RUNS=1, TARGETS="1",
+                                      CONTENDERS="pfs-fp32 cpu", LOAD_MAX=0.001, LOAD_TIMEOUT=0)
+            self.assertEqual(code, 0, err)
+            rep = pc.read_text(os.path.join(out, "report.md"))
+            self.assertIn("machine state: 2 run(s) flagged", rep)
+            self.assertIn("cpu run(s) 1 started above LOAD_MAX", rep)
             self.assertIn("NOT verified", rep)
 
     def test_hybrid_gain_below_min_gain(self):

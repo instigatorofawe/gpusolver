@@ -20,7 +20,9 @@ per-(board, tree) game value (MOCK_EV_OOP overrides it), so they pass the report
 Test hooks (env): MOCK_NO_EV=1 (omit ev_oop/ev_ip), MOCK_EV_BIAS=X (add X chips to ev_oop, subtract from
 ev_ip), MOCK_FAIL=<backend|pfs> (exit 1 for that backend), MOCK_SPEED=<backend|pfs>=F,... (ms/iter factor),
 MOCK_CONV=<backend|pfs>=F,... (exploitability factor: F > 1 needs more iterations), MOCK_HIDDEN_S=<backend|pfs>=S,...
-(sleep S extra seconds outside the reported times), MOCK_SET=key=value,... (override RESULT values, e.g.
+(sleep S extra seconds outside the reported times), MOCK_BR_SHIFT=<backend|pfs>=F,... (report fraction F of the
+solve time as best-response time instead, total unchanged: a pipeline drained inside the best-response timer),
+MOCK_BUILD_S=<backend|pfs>=S,... (S model seconds of extra setup, i.e. x MOCK_TIME_SCALE), MOCK_SET=key=value,... (override RESULT values, e.g.
 iso=auto), MOCK_PFS_ALLOC=custom|system (pfs alloc key), MOCK_TIME_SCALE=F, MOCK_STDERR=text (to stderr).
 """
 import math
@@ -173,12 +175,15 @@ def run_ours(argv):
     scale = tree_scale(sizes)
     seed = zlib.crc32((board + backend).encode()) % 100 / 10.0
     msi = MS_PER_ITER[backend] * scale * env_factor("MOCK_SPEED", backend) * time_scale()
+    shift = env_factor("MOCK_BR_SHIFT", backend, 0.0)
     done, solve_s, pct, br_calls, cross, lines = solve_loop(
-        targets, max_iters, check_every, fine_ratio, msi, scale, seed, env_factor("MOCK_CONV", backend))
+        targets, max_iters, check_every, fine_ratio, msi * (1.0 - shift), scale, seed,
+        env_factor("MOCK_CONV", backend))
     print("board=%s backend=%s threads=%d iso=%d (mock_solve: simulated)" % (board, backend, threads, iso))
     for ln in lines:
         print(ln)
-    build_s, br_ms = 0.1 * time_scale(), msi * 0.8
+    build_s = (0.1 + env_factor("MOCK_BUILD_S", backend, 0.0)) * time_scale()
+    br_ms = msi * 0.8 + (msi * shift * done / max(br_calls, 1))
     res = ("RESULT flop=%s backend=%s threads=%d iso=%d iters=%d solve_s=%.4f ms_per_iter=%.3f final_pct=%.5f "
            "br_calls=%d br_ms_per_call=%.3f mem_bytes=%d build_s=%.4f check_every=%d fine_ratio=%s"
            % (board, backend, threads, iso, done, solve_s, 1e3 * solve_s / max(done, 1), pct, br_calls,
@@ -220,7 +225,7 @@ def run_pfs():
     ev_oop, ev_ip = evs(flop, spot_key, pot, pct)
     ev_oop -= float(env.get("MOCK_EV_BIAS", "0"))  # bias applies to ours only
     ev_ip = pot - ev_oop
-    build_s = 0.05 * time_scale()
+    build_s = (0.05 + env_factor("MOCK_BUILD_S", "pfs", 0.0)) * time_scale()
     res = ("RESULT flop=%s compress=%d alloc=%s threads=%d iters=%d solve_s=%.4f ms_per_iter=%.3f final_pct=%.5f "
            "br_calls=%d br_ms_per_call=%.3f mem_est_bytes=%d build_s=%.4f check_every=%d fine_ratio=%s "
            "ev_oop=%.6f ev_ip=%.6f"

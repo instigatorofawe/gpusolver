@@ -81,7 +81,9 @@ Memory: pfs S4 fp32 needs ~12 GiB on QsJh2h and more on QsJh2d; runs are sequent
 | `ALLOW_BATTERY` | 0 | 1 = run on battery with a warning (not authoritative) |
 | `EV_TOL_PCT` | 0.1 | empirical EV tolerance (% pot) at the tightest target, on top of the rigorous bound; a pair farther apart FAILS (0 = off) |
 | `ITER_TOL` | 0.15 | iterations-to-target agreement (ours vs pfs-fp32, cpu vs hybrid): relative difference above this is a WARN |
-| `MIN_GAIN` | 1.10 | the "hybrid faster than cpu" criterion needs this speedup in every cell, from median and from min-of-runs times |
+| `MIN_GAIN` | 1.10 | the "hybrid faster than cpu" criterion needs this speedup in every cell, from median and min-of-runs times, each as solve time and as solve + setup time |
+| `BR_TOL` | 0.15 | hybrid's best-response ms/call above cpu's by more than this (relative, and > 1 ms) is a WARN: solve time may be hidden in the best-response timer |
+| `CPU_DROP` | 0.25 | a run whose `cpu_util` is this fraction below its config's median (median >= 2 cores, >= 2 runs) is flagged as contended |
 | `ALLOW_NO_EV` | 0 | 1 = exit 0 although the EV cross-check was skipped (report still says `INCOMPLETE`) |
 | `FORCE_MIXED` | 0 | 1 = `--resume` with a changed binary |
 
@@ -93,11 +95,13 @@ Memory: pfs S4 fp32 needs ~12 GiB on QsJh2h and more on QsJh2d; runs are sequent
   range), the verdict (table per spot x flop x target: best pfs time and variant, cpu, hybrid, speedups;
   PoC criteria; cross-checks; speedup summaries; peak memory), per spot x flop result tables, the
   correctness section (targets reached, EVs, pairwise EV agreement, iterations agreement), failed runs.
-- `summary.csv`: per (spot, flop, contender): medians, `t_<target>_min`, `tsetup_<target>` (t + build_s),
+- `summary.csv`: per (spot, flop, contender): medians, `t_<target>_min`, `tsetup_<target>` (t + build_s)
+  and `tsetup_<target>_min`,
   `final_pct_max`, max `gap_<target>`, peak memory, unaccounted time, CPU utilization, EVs and their spread
   over runs, max load.
 - `speedups.csv`: per (spot, flop, target): `cpu_vs_pfs`, `hybrid_vs_pfs`, `hybrid_vs_cpu` (median-based),
-  `*_min` (from min-of-runs times) and `*_setup` (from t + build_s).
+  `*_min` (from min-of-runs times), `*_setup` (from t + build_s) and `*_setup_min`. The best pfs variant is
+  chosen separately for each of these statistics (`best_pfs` names the one with the lower median).
 - `raw.csv`: one row per timed run attempt (status, wall time, load at start, power, thermal pressure before
   and after, every RESULT value, peak RSS and footprint, real/user/sys time and `cpu_util` from
   `/usr/bin/time -l`, `unaccounted_s`, binary sha256, log path); a run redone by `--resume` has a later row
@@ -111,12 +115,16 @@ Regenerate the report from `raw.csv` after editing the generator: `python3 tools
 - **Times** are solve seconds at the first exploitability check at or below the target, median over runs
   (min in parentheses). `n/r` = not reached within `MAX_ITERS` (in some run, if shown as `k/n`).
 - **Speedups** are ratios of median times (> 1 = the second-named contender is faster). "Best pfs" is the
-  faster of fp32 / compressed **per target** (PLAN §0). The PoC criteria line answers PLAN §0 directly; a
-  criterion is YES only if it holds for median and for min-of-runs times (hybrid vs cpu: by `MIN_GAIN`).
-  The "incl. setup" lines use `t + build_s`, in case a solver moved work into setup.
+  faster of fp32 / compressed **per target and per statistic** (PLAN §0). The PoC criteria line answers
+  PLAN §0 directly; a criterion is YES only if it holds for median and min-of-runs times, each as solve
+  time and as solve + setup time (`t + build_s`; hybrid vs cpu: by `MIN_GAIN`). Gating on setup-inclusive
+  time too means a solver cannot gain by moving work (e.g. first-touch page faults, which pfs fp32 pays in
+  its first iteration, ~1 s on S3) from the solve into setup. The "incl. setup" lines show those speedups.
 - **Cross-checks** line, right below the criteria: correctness (FAILED / INCOMPLETE), iterations-to-target
-  agreement, time accounting, failed runs. If any of them is not clean it ends with "the criteria above
-  are NOT verified": fix that before quoting a speedup.
+  agreement, time accounting, best response hybrid vs cpu, machine state (runs started after a load-wait
+  timeout, under thermal pressure, or with a `cpu_util` outlier), failed runs. If any of them is not clean
+  it ends with "the criteria above are NOT verified": fix that (or rerun on an idle machine) before quoting
+  a speedup. Warnings do not change the exit code.
 - **iters** at each target should be close between pfs and ours (same DCFR; M3 matches pfs bit for bit in
   f64): the correctness section compares them and warns above `ITER_TOL`. A large difference means a
   different game or a best response that under-reports, either of which would inflate the speedups.
@@ -124,9 +132,14 @@ Regenerate the report from `raw.csv` after editing the generator: `python3 tools
   measured: max of peak RSS and peak footprint (the footprint also counts Metal memory not mapped into the
   CPU, which RSS can miss). The verdict section has a peak-memory table.
 - **unacc s** = process wall time - (`build_s` + `solve_s` + best-response time): start-up, exit, EV
-  computation. pfs shows ~0.1-0.2 s on S3. A solver whose value is much larger did timed work outside its
-  measured parts (e.g. GPU work still in flight when solve time stops): warned. **cpu x** = (user + sys) /
-  real, the average number of busy cores (pfs: ~11 of 12 on S3); a dip in one run shows contention.
+  computation. pfs shows ~0.1-0.2 s on S3. A solver whose value is much larger spent time outside all of
+  its timed parts (e.g. GPU work still in flight when solve time stops and drained at exit): warned. It
+  cannot see time moved *between* timed parts: solve work waited for inside the best-response timer
+  cancels out. That case is the **BR ms** check: hybrid and cpu compute the same best response, so
+  hybrid's BR ms/call above cpu's by more than `BR_TOL` is warned (solve time hidden in the best response
+  would inflate every hybrid speedup); work moved into setup is covered by the setup-inclusive criteria.
+  **cpu x** = (user + sys) / real, the average number of busy cores (pfs: ~11 of 12 on S3); a run more
+  than `CPU_DROP` below its config's median is flagged as contended (the load guard only checks at start).
 - **Correctness**: each contender's final exploitability (its own best response), root game values
   `ev_oop`/`ev_ip` and their sum; then every pair of contenders must agree on `ev_oop` within
   `2 (e_a + e_b)` chips, where `e` is each run's final exploitability in chips (a rigorous bound, see
@@ -146,5 +159,5 @@ PFS_DIR=/path/to/pfs python3 tools/poc/test_poc.py              # + real pfs smo
 optional `ev_oop`/`ev_ip`) with a simulated convergence model (close to pfs's on S3) and sleeps instead of
 work; `mock_poc_flop` does the same for pfs's `poc_flop`. Point `SOLVE_BIN` / `PFS_BIN` at them to try the
 driver without either solver; `MOCK_FAIL`, `MOCK_NO_EV`, `MOCK_EV_BIAS`, `MOCK_SPEED`, `MOCK_CONV`,
-`MOCK_HIDDEN_S`, `MOCK_SET`, `MOCK_PFS_ALLOC`, `MOCK_TIME_SCALE` inject failures and variations (see the
+`MOCK_HIDDEN_S`, `MOCK_BR_SHIFT`, `MOCK_BUILD_S`, `MOCK_SET`, `MOCK_PFS_ALLOC`, `MOCK_TIME_SCALE` inject failures and variations (see the
 docstring).

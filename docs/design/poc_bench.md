@@ -55,9 +55,19 @@ setting; `ISO=0` exists for experiments). Spots S3 / S4 on QsJh2d / QsJh2h.
   asked (a solver that ignored a flag would otherwise be compared on a different problem). pfs must report
   `alloc=custom` (`poc_flop.rs` prints `cfg!(feature = "custom-alloc")`), so a default-allocator build is
   never labelled as Desktop Postflop's engine (`PFS_ALLOC=system` to benchmark one on purpose).
-- **Criteria with a margin.** "cpu beats pfs" and "hybrid beats cpu" are YES only when they hold for both
-  median and min-of-runs times in every cell, and hybrid vs cpu needs `MIN_GAIN` (1.10x): PLAN §0 asks for
-  a meaningful GPU gain, and 3 runs on a laptop cannot resolve 1-2%.
+- **Criteria with a margin.** "cpu beats pfs" and "hybrid beats cpu" are YES only when they hold in every
+  cell for median and min-of-runs times, each both as solve time `t` and as `t + build_s`, and hybrid vs
+  cpu needs `MIN_GAIN` (1.10x): PLAN §0 asks for a meaningful GPU gain, and 3 runs on a laptop cannot
+  resolve 1-2%. Setup-inclusive gating is there because solvers split first-touch / setup work
+  differently: pfs fp32 allocates lazily and pays ~1 s of page faults (2.8 GiB) in iteration 1 on S3, i.e.
+  inside `solve_s`; a backend that pre-faults its arena or creates and touches Metal buffers in setup would
+  otherwise get that time excluded from its headline. "Best pfs" is chosen per statistic (the variant with
+  the lower median need not have the lower min or setup-inclusive time).
+- **Machine-state flags gate the criteria.** Runs that started after a load-wait timeout (`+loadtimeout`),
+  ran under thermal pressure (`+thermal`) or have `cpu_util` more than `CPU_DROP` (25%) below their
+  config's median (contention during the run, which the start-time load guard cannot see; only for configs
+  with >= 2 runs and a median of >= 2 busy cores) are kept in the statistics but mark the criteria NOT
+  verified.
 - **Measured memory is the max of peak RSS and peak footprint.** The hybrid backend's Metal allocations
   that are not mapped into the CPU count in the footprint but can be missing from RSS.
 - **Python stdlib only**, a shell entry point that builds pfs via `tools/pfs_baseline/build_pfs.sh`
@@ -112,7 +122,14 @@ report checks, per (spot, flop), and counts failures (exit code 4; missing EVs: 
    the EV checks. pfs fp32 vs compressed is not compared (compression changes the trajectory).
 6. Time accounting (WARN): `unaccounted_s` (section 2) of ours above pfs's by more than max(0.5 s, 5% of
    its solve time), or negative for anyone (reported times exceed the process wall time). pfs's closes to
-   0.12-0.20 s on S3 (start-up, EV computation, freeing, exit).
+   0.12-0.20 s on S3 (start-up, EV computation, freeing, exit). This catches time outside every timed
+   part (e.g. GPU work drained at exit) but not time moved between timed parts, which cancels out.
+7. Best response, hybrid vs cpu (WARN): both compute the same best response on the same tree, so hybrid's
+   `br_ms_per_call` above cpu's by more than `BR_TOL` (15%, and > 1 ms) is warned. That is the signature
+   of solve time hidden in the best-response timer, e.g. a GPU pipeline that has not drained when the
+   solve clock stops and is waited for when the best response reads the arena; it would inflate every
+   hybrid speedup while check 6 stays clean. Moving work into `build_s` is covered by the setup-inclusive
+   criteria (section 2).
 
 The verdict section prints a "Cross-checks" line under the PoC criteria; any FAIL, INCOMPLETE, WARN or
 failed run appends "the criteria above are NOT verified".
@@ -127,7 +144,8 @@ format).
 `poc_flop.rs`, RESULT validation), the full matrix as a dry run (interleaving, rotation, exact command
 lines), end-to-end runs against `mock_solve.py` / `mock_poc_flop` (quick mode, failures and `--resume`
 with history and the binary-change refusal, EV mismatch by bound and by `EV_TOL_PCT` -> exit 4, missing
-EVs -> INCOMPLETE / exit 5, iteration and accounting warnings, `MIN_GAIN`, malformed RESULT, pfs alloc
+EVs -> INCOMPLETE / exit 5, iteration and accounting warnings, solve time moved into the best response
+(`MOCK_BR_SHIFT`) or into setup (`MOCK_BUILD_S`), load-timeout runs, `MIN_GAIN`, malformed RESULT, pfs alloc
 mismatch, unreached target). The mock sleeps for the times it reports (scaled by `MOCK_TIME_SCALE`), so
 the accounting check sees an honest solver. With `PFS_DIR` or `PFS_BIN` set, a real pfs smoke run (S3 QsJh2d, 1 run, 1% target: crossing at iteration 77, 0.976% pot, as in
 `docs/design/pfs_ref.md`).

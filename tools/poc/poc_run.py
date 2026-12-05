@@ -218,6 +218,8 @@ def load_config(quick):
         "ev_tol_pct": env("EV_TOL_PCT", "0.1"),
         "iter_tol": float(env("ITER_TOL", "0.15")),
         "min_gain": float(env("MIN_GAIN", "1.10")),
+        "br_tol": float(env("BR_TOL", "0.15")),
+        "cpu_drop": float(env("CPU_DROP", "0.25")),
     }
     float(c["fine_ratio"])
     if c["ev_tol_pct"].lower() in ("off", "none"):

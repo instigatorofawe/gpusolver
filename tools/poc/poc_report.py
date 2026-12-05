@@ -4,10 +4,12 @@
     poc_report.py results/<run>          (re)generates the files and prints report.md
 
 summary.csv: one row per (spot, flop, contender) over its successful runs: medians of every numeric column,
-t_<target>_min, final_pct_max, gap_<target> = max over runs, ev_oop/ev_ip medians and their spread.
-A target that some run did not reach has median t_/it_ = -1 (t_<target>_min is still over the runs that did).
-speedups.csv: per (spot, flop, target): best pfs (lower median time of fp32 / compressed) vs ours, from median
-times, min-of-runs times (*_min) and times including setup (*_setup).
+t_<target>_min, tsetup_<target> (solve + build_s) and its min, final_pct_max, gap_<target> = max over runs,
+ev_oop/ev_ip medians and their spread. A target that some run did not reach has median t_/it_ = -1
+(t_<target>_min is still over the runs that did).
+speedups.csv: per (spot, flop, target): best pfs vs ours, from median times, min-of-runs times (*_min), times
+including setup (*_setup) and their min (*_setup_min); best pfs is chosen per statistic (best_pfs / t_best_pfs:
+the one with the lower median time).
 report.md: plain markdown tables, padded to read well in a terminal. Rows that --resume redid are history
 (superseded), not results. Exit code as poc_run.py: 3 failed runs, 4 correctness failed, 5 correctness
 incomplete unless ALLOW_NO_EV=1 (docs/design/poc_bench.md section 4).
@@ -120,20 +122,13 @@ def aggregate(rows, targets):
             s["t_" + t] = median(ts) if all_reached else (-1.0 if ok else None)
             s["t_%s_min" % t] = min(reached) if reached else (-1.0 if ok else None)
             s["tsetup_" + t] = median(setup) if all_reached else (-1.0 if ok else None)
+            setup_reached = [u for v, u in zip(ts, setup) if v is not None and v >= 0 and u is not None]
+            s["tsetup_%s_min" % t] = min(setup_reached) if setup_reached else (-1.0 if ok else None)
             s["it_" + t] = median(its) if all_reached else (-1.0 if ok else None)
             s["gap_" + t] = max([g for g in gaps if g is not None], default=None) if all_reached else (
                 -1.0 if ok else None)
         out[key] = s
     return out
-
-
-def best_pfs(summ, spot, flop, t):
-    best = None
-    for (sp, fl, name), s in summ.items():
-        if sp == spot and fl == flop and s["kind"] == "pfs" and s["t_" + t] is not None and s["t_" + t] >= 0:
-            if best is None or s["t_" + t] < best[1]["t_" + t]:
-                best = (name, s)
-    return best
 
 
 def tval(s, t, suffix="", prefix="t_"):
@@ -143,6 +138,24 @@ def tval(s, t, suffix="", prefix="t_"):
     return v if (v is not None and v >= 0) else None
 
 
+def best_pfs(summ, spot, flop, t, prefix="t_", suffix=""):
+    """(name, time) of the fastest pfs variant for one statistic (prefix + t + suffix), or None. Chosen per
+    statistic: the variant with the lower median may not have the lower min-of-runs or setup-inclusive time."""
+    best = None
+    for (sp, fl, name), s in summ.items():
+        if sp == spot and fl == flop and s["kind"] == "pfs":
+            v = tval(s, t, suffix, prefix)
+            if v is not None and (best is None or v < best[1]):
+                best = (name, v)
+    return best
+
+
+# Speedup statistics: (column suffix, summary key prefix, summary key suffix). "" = median solve time to target,
+# _min = min-of-runs, _setup = median of solve + build_s (wall clock from process start to target, best
+# response excluded), _setup_min = min-of-runs of that.
+STATS = (("", "t_", ""), ("_min", "t_", "_min"), ("_setup", "tsetup_", ""), ("_setup_min", "tsetup_", "_min"))
+
+
 def speedup_rows(summ, spots, flops, targets):
     rows = []
     for spot in spots:
@@ -150,14 +163,17 @@ def speedup_rows(summ, spots, flops, targets):
             for t in targets:
                 bp = best_pfs(summ, spot, flop, t)
                 cpu, hyb = summ.get((spot, flop, "cpu")), summ.get((spot, flop, "hybrid"))
-                if bp is None and cpu is None and hyb is None:
+                has_pfs = any(sp == spot and fl == flop and s["kind"] == "pfs" for (sp, fl, _), s in summ.items())
+                if not has_pfs and cpu is None and hyb is None:
                     continue
-                pfs_s = bp[1] if bp else None
                 r = {"spot": spot, "flop": flop, "target": t, "best_pfs": bp[0] if bp else "",
-                     "t_best_pfs": tval(pfs_s, t), "t_cpu": tval(cpu, t), "t_hybrid": tval(hyb, t)}
-                for name, a, b in (("cpu_vs_pfs", pfs_s, cpu), ("hybrid_vs_pfs", pfs_s, hyb), ("hybrid_vs_cpu", cpu, hyb)):
-                    for suffix, prefix, sfx in (("", "t_", ""), ("_min", "t_", "_min"), ("_setup", "tsetup_", "")):
-                        ta, tb = tval(a, t, sfx, prefix), tval(b, t, sfx, prefix)
+                     "t_best_pfs": bp[1] if bp else None, "t_cpu": tval(cpu, t), "t_hybrid": tval(hyb, t)}
+                for suffix, prefix, sfx in STATS:
+                    bps = best_pfs(summ, spot, flop, t, prefix, sfx)
+                    pfs_t = bps[1] if bps else None
+                    tc, th = tval(cpu, t, sfx, prefix), tval(hyb, t, sfx, prefix)
+                    for name, ta, tb in (("cpu_vs_pfs", pfs_t, tc), ("hybrid_vs_pfs", pfs_t, th),
+                                         ("hybrid_vs_cpu", tc, th)):
                         r[name + suffix] = (ta / tb) if (ta and tb) else None
                 rows.append(r)
     return rows
@@ -274,9 +290,11 @@ def iteration_check(summ, spot, flop, contenders, targets, tol):
 
 def accounting_check(summ, spot, flop, contenders):
     """Wall time not covered by build_s + solve_s + best response ('unaccounted'). Warns when ours exceeds pfs's
-    by more than max(0.5 s, 5% of its solve time): time moved out of the measured parts (e.g. GPU work still in
-    flight when solve time stops, then waited for in best response) would show up here. Also warns when it is
-    negative (a solver's times exceed its process wall time). Returns (notes, n_warn)."""
+    by more than max(0.5 s, 5% of its solve time), and when it is negative (a solver's times exceed its process
+    wall time). It catches time spent outside every timed part (e.g. GPU work still in flight when the solve
+    clock stops and drained at exit, or in an untimed phase). It cannot catch time moved between timed parts:
+    solve time that ends up inside the best-response timer (br_check) or in build_s (the criteria also gate on
+    solve + setup time) cancels out here. Returns (notes, n_warn)."""
     present = [n for n in contenders if (spot, flop, n) in summ and summ[(spot, flop, n)]["n_ok"] > 0]
     pfs_un = [summ[(spot, flop, n)]["unaccounted_s"] for n in present
               if summ[(spot, flop, n)]["kind"] == "pfs" and summ[(spot, flop, n)]["unaccounted_s"] is not None]
@@ -295,6 +313,53 @@ def accounting_check(summ, spot, flop, contenders):
             notes.append("WARN: %s unaccounted %.2f s vs pfs %.2f s: time outside build_s + solve_s + best response"
                          % (n, u, base))
     return notes, len(notes)
+
+
+def br_check(summ, spot, flop, tol):
+    """Best-response time per call, hybrid vs cpu. Both compute the same best response on the same tree, so
+    hybrid's should not be slower; when it is by more than tol (relative, and at least 1 ms), solve time may be
+    hiding in the best-response timer (e.g. a GPU pipeline that has not drained when the solve clock stops and
+    is waited for when the best response reads the arena), which inflates every hybrid speedup while the
+    accounting check stays clean. Returns (notes, n_warn)."""
+    cpu, hyb = summ.get((spot, flop, "cpu")), summ.get((spot, flop, "hybrid"))
+    if not cpu or not hyb or not cpu["n_ok"] or not hyb["n_ok"]:
+        return [], 0
+    bc, bh = cpu["br_ms_per_call"], hyb["br_ms_per_call"]
+    if bc is None or bh is None or bc <= 0:
+        return [], 0
+    if bh > bc * (1.0 + tol) and bh - bc > 1.0:
+        hidden = (bh - bc) * (hyb["br_calls"] or 0) / 1e3
+        return ["WARN: hybrid best response %.1f ms/call vs cpu %.1f ms (> BR_TOL %g%%): up to %.2f s of solve "
+                "time may be hidden in the best-response timer, inflating the hybrid speedups"
+                % (bh, bc, 100 * tol, hidden)], 1
+    return [], 0
+
+
+def state_check(summ, spot, flop, contenders, cpu_drop):
+    """Machine-state flags of the effective ok runs: started after a load-wait timeout (+loadtimeout), thermal
+    pressure before/after (+thermal), and CPU-utilization outliers (a run whose (user + sys) / real is below
+    (1 - cpu_drop) x its config's median, with that median >= 2 busy cores: contention during the run, which
+    the start-time load guard cannot see). Returns (notes, n_flagged_runs)."""
+    notes, n = [], 0
+    for name in contenders:
+        s = summ.get((spot, flop, name))
+        if not s or not s["n_ok"]:
+            continue
+        lt = [r["run"] for r in s["_runs"] if "loadtimeout" in r["status"]]
+        hot = [r["run"] for r in s["_runs"] if "thermal" in r["status"]]
+        low = []
+        med = s["cpu_util"]
+        if med is not None and med >= 2.0 and s["n_ok"] >= 2:
+            low = [r["run"] for r in s["_runs"] if fnum(r.get("cpu_util")) is not None
+                   and fnum(r.get("cpu_util")) < (1.0 - cpu_drop) * med]
+        for runs, what in ((lt, "started above LOAD_MAX after the load-wait timeout"),
+                           (hot, "under thermal pressure"),
+                           (low, "with CPU utilization > %g%% below the median %.1f (contention?)" % (
+                               100 * cpu_drop, med or 0.0))):
+            if runs:
+                notes.append("WARN: %s run(s) %s %s" % (name, ",".join(runs), what))
+        n += len(set(lt) | set(hot) | set(low))
+    return notes, n
 
 
 # ---------------------------------------------------------------------------------------------- report
@@ -334,6 +399,8 @@ def generate(out_dir):
     ev_tol = ev_tol if ev_tol else None
     iter_tol = float(c.get("iter_tol", 0.15))
     min_gain = float(c.get("min_gain", 1.10))
+    br_tol = float(c.get("br_tol", 0.15))
+    cpu_drop = float(c.get("cpu_drop", 0.25))
 
     # summary.csv
     scols = ["spot", "flop", "contender", "kind", "backend", "compress", "iso", "n_runs", "n_ok", "threads", "iters",
@@ -341,19 +408,19 @@ def generate(out_dir):
              "build_s", "max_rss_bytes", "peak_footprint_bytes", "peak_mem_bytes", "time_real_s", "unaccounted_s",
              "cpu_util", "ev_oop", "ev_ip", "ev_spread", "load1_max"]
     for t in targets:
-        scols += ["t_" + t, "t_%s_min" % t, "tsetup_" + t, "it_" + t, "gap_" + t]
+        scols += ["t_" + t, "t_%s_min" % t, "tsetup_" + t, "tsetup_%s_min" % t, "it_" + t, "gap_" + t]
     ordered = [summ[(s, f, n)] for s in spots for f in flops for n in contenders if (s, f, n) in summ]
     write_csv(os.path.join(out_dir, "summary.csv"), ordered, scols)
     sp = speedup_rows(summ, spots, flops, targets)
     spcols = ["spot", "flop", "target", "best_pfs", "t_best_pfs", "t_cpu", "t_hybrid"]
-    for suffix in ("", "_min", "_setup"):
+    for suffix, _, _ in STATS:
         spcols += [k + suffix for k in ("cpu_vs_pfs", "hybrid_vs_pfs", "hybrid_vs_cpu")]
     write_csv(os.path.join(out_dir, "speedups.csv"), sp, spcols)
 
     # Checks first (the verdict section summarizes them).
     tight = min(targets, key=float)
     corr, res_notes = [], {}
-    n_bad, n_iter_warn, n_acct_warn, skipped = 0, 0, 0, set()
+    n_bad, n_iter_warn, n_acct_warn, n_br_warn, n_state, skipped = 0, 0, 0, 0, 0, set()
     for spot in spots:
         for flop in flops:
             if not any((spot, flop, n) in summ for n in contenders):
@@ -368,6 +435,11 @@ def generate(out_dir):
             corr += ilines
             res_notes[(spot, flop)], aw = accounting_check(summ, spot, flop, contenders)
             n_acct_warn += aw
+            bn, bw = br_check(summ, spot, flop, br_tol)
+            n_br_warn += bw
+            sn, sw = state_check(summ, spot, flop, contenders, cpu_drop)
+            n_state += sw
+            res_notes[(spot, flop)] += bn + sn
     skipped = [n for n in contenders if n in skipped]
     corr_status = ("passed" if n_bad == 0 else "%d check(s) FAILED" % n_bad)
     if skipped:
@@ -447,25 +519,31 @@ def generate(out_dir):
                 "" if len(vals) == len(sp) else " (%d cells without data)" % (len(sp) - len(vals))))
 
         def criterion(key, thr):
-            vals = [(r[key], r[key + "_min"]) for r in sp]
-            if not vals or any(a is None or b is None for a, b in vals):
+            vals = [[r[key + suffix] for suffix, _, _ in STATS] for r in sp]
+            if not vals or any(v is None for vs in vals for v in vs):
                 return "n/a (missing data)"
-            return "YES" if all(a > thr and b > thr for a, b in vals) else "NO"
-        L.append("- PoC criteria (PLAN section 0; both median and min-of-runs times): cpu faster than best pfs in "
-                 "every cell: %s; hybrid at least %.2fx faster than cpu in every cell (MIN_GAIN): %s" % (
+            return "YES" if all(v > thr for vs in vals for v in vs) else "NO"
+        L.append("- PoC criteria (PLAN section 0; must hold for median and min-of-runs times, each both as solve "
+                 "time and as solve + setup time): cpu faster than best pfs in every cell: %s; hybrid at least "
+                 "%.2fx faster than cpu in every cell (MIN_GAIN): %s" % (
                      criterion("cpu_vs_pfs", 1.0), min_gain, criterion("hybrid_vs_cpu", min_gain)))
-        unverified = n_bad or skipped or n_iter_warn or n_acct_warn or failed
+        unverified = n_bad or skipped or n_iter_warn or n_acct_warn or n_br_warn or n_state or failed
         L.append("- Cross-checks: correctness %s; iterations to target (ours vs pfs, cpu vs hybrid; ITER_TOL %g%%): "
-                 "%s; time accounting: %s; failed runs: %d%s" % (
+                 "%s; time accounting: %s; best response hybrid vs cpu (BR_TOL %g%%): %s; machine state: %s; "
+                 "failed runs: %d%s" % (
                      corr_status, 100 * iter_tol, "%d WARN" % n_iter_warn if n_iter_warn else "agree",
-                     "%d WARN" % n_acct_warn if n_acct_warn else "ok", len(failed),
+                     "%d WARN" % n_acct_warn if n_acct_warn else "ok", 100 * br_tol,
+                     "%d WARN" % n_br_warn if n_br_warn else "ok",
+                     "%d run(s) flagged (load timeout, thermal or CPU-utilization outlier)" % n_state if n_state
+                     else "ok", len(failed),
                      " -> the criteria above are NOT verified" if unverified else ""))
         for key, label in (("cpu_vs_pfs", "cpu vs best pfs"), ("hybrid_vs_pfs", "hybrid vs best pfs"),
                            ("hybrid_vs_cpu", "hybrid vs cpu")):
             s = summarize(key, label)
             if s:
                 L.append(s)
-        for key, label in (("cpu_vs_pfs", "cpu vs best pfs"), ("hybrid_vs_pfs", "hybrid vs best pfs")):
+        for key, label in (("cpu_vs_pfs", "cpu vs best pfs"), ("hybrid_vs_pfs", "hybrid vs best pfs"),
+                           ("hybrid_vs_cpu", "hybrid vs cpu")):
             s = summarize(key, label + ", incl. setup (t + build_s)", "_setup")
             if s:
                 L.append(s)
@@ -522,7 +600,8 @@ def generate(out_dir):
                 L.append("")
     L.append("mem GiB: pfs `memory_usage()` estimate for its storage / our arena bytes (`mem_bytes`); peak GiB: "
              "measured, max of peak RSS and peak footprint (/usr/bin/time -l; the footprint also counts Metal "
-             "memory). BR ms: one exploitability computation (excluded from times). unacc s: process wall time "
+             "memory). BR ms: one exploitability computation (excluded from times; hybrid's above cpu's by more "
+             "than BR_TOL is a WARN). unacc s: process wall time "
              "minus setup, solve and best-response time (start-up, exit, EV computation; should be similar for "
              "all). cpu x: (user + sys) / real CPU time, i.e. busy cores averaged over the process.")
     L.append("")
@@ -552,15 +631,16 @@ def generate(out_dir):
     with open(os.path.join(out_dir, "report.md"), "w") as f:
         f.write("\n".join(L))
     return {"n_bad": n_bad, "incomplete": skipped, "n_iter_warn": n_iter_warn, "n_acct_warn": n_acct_warn,
-            "n_failed": len(failed)}
+            "n_br_warn": n_br_warn, "n_state": n_state, "n_failed": len(failed)}
 
 
 def exit_code(v, log=lambda m: sys.stderr.write("poc: %s\n" % m)):
     """3 failed runs, 4 a correctness check failed, 5 correctness incomplete (EV cross-check skipped; ALLOW_NO_EV=1
     makes this 0), else 0. Warnings are logged only."""
-    if v["n_iter_warn"] or v["n_acct_warn"]:
-        log("WARNING: %d iteration-agreement and %d time-accounting warning(s) (see the report)" % (
-            v["n_iter_warn"], v["n_acct_warn"]))
+    if v["n_iter_warn"] or v["n_acct_warn"] or v.get("n_br_warn") or v.get("n_state"):
+        log("WARNING: %d iteration-agreement, %d time-accounting, %d best-response warning(s), %d run(s) flagged "
+            "for machine state; the PoC criteria are NOT verified (see the report)" % (
+                v["n_iter_warn"], v["n_acct_warn"], v.get("n_br_warn", 0), v.get("n_state", 0)))
     if v["n_failed"]:
         log("%d run(s) failed" % v["n_failed"])
         return 3
