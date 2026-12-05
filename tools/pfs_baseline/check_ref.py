@@ -11,10 +11,18 @@ Checks, independently of postflop-solver:
     with bench/data/srp_btn_bb_QsJh2h.txt when the board starts with QsJh2h;
   * ev <p> == sum_i nw_i * hand_ev[p][i] / sum_i nw_i with nw_i = w_i * sum_{j compatible} w_j, and
     ev oop + ev ip == pot; the same weighted averages of hand_eq sum to 1;
+  * per hand: 0 <= hand_eq <= 1 and pot/2 - stack <= hand_ev <= pot/2 + stack; on a river board,
+    hand_eq equals our own brute-force showdown equity (pins its normalization);
   * trace iterations increase; exploitability >= 0;
-  * node lines: preorder (each parent path seen before), acting player alternation sanity, strategies in
-    [0, 1] and summing to 1 for every hand not blocked by the node's board.
+  * node lines (full dumps): preorder (each parent path seen before); the acting player and the
+    action tokens are consistent with replaying the path (OOP acts first on every street, players
+    alternate, X only facing no bet, F/C only facing a bet, bet-to amounts increase); completeness:
+    the root is present, and every action that does not end the hand leads to a node line, either
+    directly or, when it closes a street before the river with chips behind, through every one of
+    the 52 - |board| cards (no card is excluded for the SRP ranges); no other node lines exist;
+    strategies in [0, 1] and summing to 1 for every hand not blocked by the node's board.
 """
+import itertools
 import math
 import os
 import re
@@ -118,6 +126,73 @@ def read_bench_hands():
         if t and t[0] in ("oop", "ip"):
             d[t[0]] = t[1:]
     return d
+
+
+def eval5(cards):
+    """Comparable rank of a 5-card hand (higher is better); card ids as above."""
+    ranks = sorted((c // 4 for c in cards), reverse=True)
+    flush = len({c % 4 for c in cards}) == 1
+    uniq = sorted(set(ranks), reverse=True)
+    straight_hi = None
+    if len(uniq) == 5:
+        if uniq[0] - uniq[4] == 4:
+            straight_hi = uniq[0]
+        elif uniq == [12, 3, 2, 1, 0]:  # wheel
+            straight_hi = 3
+    counts = sorted(((ranks.count(r), r) for r in uniq), reverse=True)
+    shape = [c for c, _ in counts]
+    kick = [r for _, r in counts]
+    if straight_hi is not None and flush:
+        return (8, straight_hi)
+    if shape == [4, 1]:
+        return (7, *kick)
+    if shape == [3, 2]:
+        return (6, *kick)
+    if flush:
+        return (5, *ranks)
+    if straight_hi is not None:
+        return (4, straight_hi)
+    if shape == [3, 1, 1]:
+        return (3, *kick)
+    if shape == [2, 2, 1]:
+        return (2, *kick)
+    if shape == [2, 1, 1, 1]:
+        return (1, *kick)
+    return (0, *ranks)
+
+
+def eval7(cards):
+    return max(eval5(c) for c in itertools.combinations(cards, 5))
+
+
+def replay(path, stack):
+    """Replays a node path. Returns (to_act, bets [oop, ip] on the current street, chips each player
+    committed on earlier streets, number of dealt cards, previous token) or raises ValueError."""
+    to_act, bets, committed, dealt, prev = 0, [0, 0], 0, 0, None
+    for tok in ([] if path == "-" else path.split("/")):
+        if tok.startswith("D"):
+            if bets[0] != bets[1] or prev not in ("X", "C"):
+                raise ValueError("card dealt before the street closed")
+            committed += bets[0]
+            to_act, bets, dealt = 0, [0, 0], dealt + 1
+        elif tok == "X":
+            if bets[0] != bets[1]:
+                raise ValueError("check facing a bet")
+            to_act = 1 - to_act
+        elif tok in ("C", "F"):
+            if bets[to_act] >= bets[1 - to_act]:
+                raise ValueError("%s without a bet to face" % tok)
+            if tok == "C":
+                bets[to_act] = bets[1 - to_act]
+            to_act = 1 - to_act
+        else:
+            amt = int(tok[1:])
+            if amt <= bets[1 - to_act] or committed + amt > stack:
+                raise ValueError("bad bet-to amount %s" % tok)
+            bets[to_act] = amt
+            to_act = 1 - to_act
+        prev = tok
+    return to_act, bets, committed, dealt, prev
 
 
 class Checker:
@@ -246,6 +321,31 @@ class Checker:
         eqsum = sum(sum(w * v for w, v in zip(nw[p], hand_eq[p])) / sum(nw[p]) for p in ("oop", "ip"))
         if abs(eqsum - 1.0) > 1e-5:
             self.err("weighted hand_eq averages sum to %.7f, not 1" % eqsum)
+        eq_dev = None
+        for p in ("oop", "ip"):
+            if any(v < -1e-6 or v > 1 + 1e-6 for v in hand_eq[p]):
+                self.err("hand_eq %s outside [0, 1]" % p)
+            lo, hi = pot / 2 - stack, pot / 2 + stack
+            if any(v < lo - 1e-3 or v > hi + 1e-3 for v in hand_ev[p]):
+                self.err("hand_ev %s outside [pot/2 - stack, pot/2 + stack]" % p)
+        if len(board) == 5:
+            # brute-force showdown equity against the opponent's (unweighted) range
+            strength = {p: [eval7(board + list(h)) for h in ids[p]] for p in ("oop", "ip")}
+            eq_dev = 0.0
+            for p in ("oop", "ip"):
+                q = opp[p]
+                for i, h in enumerate(ids[p]):
+                    tot = cnt = 0
+                    for j, g in enumerate(ids[q]):
+                        if set(h) & set(g):
+                            continue
+                        a, b = strength[p][i], strength[q][j]
+                        tot += 1.0 if a > b else 0.5 if a == b else 0.0
+                        cnt += 1
+                    want = tot / cnt if cnt else 0.0
+                    eq_dev = max(eq_dev, abs(want - hand_eq[p][i]))
+            if eq_dev > 1e-5:
+                self.err("hand_eq deviates from brute-force river equity by up to %.3g" % eq_dev)
         if expl < 0:
             self.err("negative exploitability")
         for (i0, _), (i1, _) in zip(trace, trace[1:]):
@@ -256,6 +356,7 @@ class Checker:
 
         # --- nodes
         nodes = 0
+        node_actions = {}
         max_dev = 0.0
         seen = {"-"}
         streets_seen = {}
@@ -279,6 +380,15 @@ class Checker:
             for a in actions:
                 if not re.fullmatch(r"F|X|C|[BRA]\d+", a):
                     self.err("node %s: bad action token %s" % (path, a))
+            try:
+                to_act, _, _, _, _ = replay(path, stack)
+                if to_act != player:
+                    self.err("node %s: player %d, but replaying the path gives %d" % (path, player, to_act))
+                for a in actions:
+                    replay(path + "/" + a if path != "-" else a, stack)
+            except ValueError as e:
+                self.err("node %s: %s" % (path, e))
+            node_actions[path] = actions
             dealt = [card_id(x[1:]) for x in path.split("/") if x.startswith("D")]
             nb = len(board) + len(dealt)
             streets_seen[nb] = streets_seen.get(nb, 0) + 1
@@ -299,11 +409,15 @@ class Checker:
             nodes += 1
         if max_dev > 1e-5:
             self.err("strategy sums deviate from 1 by up to %.3g" % max_dev)
+        if node_actions:
+            self.check_complete(node_actions, board, stack)
         take("end", 0)
         if pos != len(toks):
             self.err("trailing lines after end")
 
         size = os.path.getsize(self.path)
+        if eq_dev is not None:
+            print("  max |hand_eq - brute-force river equity| %.2g" % eq_dev)
         print("%s: spot %s board %s pot %d stack %d | hands %d/%d | iterations %d | exploitability %.6g chips (%.5f%% pot)"
               % (self.path, spot, board_s, pot, stack, len(hands["oop"]), len(hands["ip"]), iters, expl, 100 * expl / pot))
         print("  ev oop %.6f ip %.6f (weighted hand_ev: %.6f / %.6f) | eq avg sum %.7f | trace points %d | thresholds %s"
@@ -313,6 +427,41 @@ class Checker:
             print("  decision nodes %d (%s) | max |sum(strategy) - 1| over unblocked hands %.2g" % (nodes, per, max_dev))
         print("  size %d bytes" % size)
         return not self.errors
+
+
+    def check_complete(self, node_actions, board, stack):
+        """Every child that does not end the hand must be a node line (directly, or after every
+        possible dealt card), and every node line must be such a child of the root's subtree."""
+        expected = {"-"}
+        missing = 0
+        for path, actions in node_actions.items():
+            for a in actions:
+                if a == "F":
+                    continue
+                child = a if path == "-" else path + "/" + a
+                try:
+                    to_act, bets, committed, dealt, _ = replay(child, stack)
+                except ValueError:
+                    continue  # reported at the node
+                closes = a == "C" or (a == "X" and to_act == 0)  # X by IP closes; X by OOP passes
+                if not closes:
+                    kids = [child]
+                elif committed + bets[0] >= stack or len(board) + dealt == 5:
+                    kids = []  # all-in runout or showdown: no further decisions
+                else:
+                    used = set(board) | {card_id(t[1:]) for t in child.split("/") if t.startswith("D")}
+                    kids = [child + "/D" + card_str(c) for c in range(52) if c not in used]
+                for k in kids:
+                    expected.add(k)
+                    if k not in node_actions:
+                        missing += 1
+                        if missing <= 5:
+                            self.err("node %s missing" % k)
+        extra = [p for p in node_actions if p not in expected]
+        if missing:
+            self.err("%d expected node lines missing" % missing)
+        if extra:
+            self.err("%d unexpected node lines, e.g. %s" % (len(extra), extra[0]))
 
 
 def main():

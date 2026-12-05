@@ -11,7 +11,8 @@ shift
 spots=("$@")
 [ ${#spots[@]} -eq 0 ] && spots=(S1 S2 S3)
 
-"$here/build_pfs.sh" "$pfs" dump_ref
+# References do not depend on the allocator: use the default (stable) build.
+CUSTOM_ALLOC=0 "$here/build_pfs.sh" "$pfs" dump_ref
 bin="$pfs/target/release/examples/dump_ref"
 small="$root/tests/data/pfs_ref"
 large="$root/bench/data/pfs_ref"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Aggregates poc_baseline.sh raw.csv into summary.csv: per (spot, flop, compress), the median of every
-numeric column over runs, plus the min of each crossing time (t_*_min). Crossing times of runs that
-did not reach a target (-1) make that target's median -1. Prints a readable table and, per
+"""Aggregates poc_baseline.sh raw.csv into summary.csv: per (spot, flop, compress, pfs_build,
+check_rule), the median of every numeric column over runs, plus the min of each crossing time
+(t_*_min). A run that did not reach a target (-1) makes that target's t_/it_/gap_ medians -1. Prints a readable table and, per
 (spot, flop), the better of fp32 / compressed for each target."""
 import csv
 import statistics
@@ -16,9 +16,10 @@ def main(raw_path, out_path):
     rows = list(csv.DictReader(open(raw_path)))
     if not rows:
         sys.exit("no rows in " + raw_path)
-    keys = ("spot", "flop", "compress")
+    keys = ("spot", "flop", "compress", "pfs_build", "check_rule")
     num_cols = [c for c in rows[0] if c not in keys + ("run",)]
     tcols = [c for c in num_cols if c.startswith("t_")]
+    target_cols = [c for c in num_cols if c.split("_")[0] in ("t", "it", "gap")]
     groups = {}
     for r in rows:
         groups.setdefault(tuple(r[k] for k in keys), []).append(r)
@@ -31,7 +32,7 @@ def main(raw_path, out_path):
             vals = [float(r[c]) for r in rs if r[c] != ""]
             if not vals:
                 s[c] = ""
-            elif c in tcols and any(v < 0 for v in vals):
+            elif c in target_cols and any(v < 0 for v in vals):
                 s[c] = -1
             else:
                 s[c] = fmt(statistics.median(vals))
@@ -60,6 +61,8 @@ def main(raw_path, out_path):
                     best[k] = (v, s["compress"])
     for (spot, flop, c), (v, cmp_) in sorted(best.items()):
         print("best %s %s %s: %.3f s (compress=%s)" % (spot, flop, c, v, cmp_))
+    builds = sorted({(s["pfs_build"], s["check_rule"]) for s in summary})
+    print("pfs build / check rule: " + ", ".join("%s / %s" % b for b in builds))
     print("wrote " + out_path)
 
 
