@@ -51,10 +51,11 @@ struct TerminalPipeline::Impl {
   // One in-flight submission. Reused round-robin (seq % max_in_flight) once its previous submission's
   // completed handler has run, so `done` and the event value are monotonic per slot.
   struct Slot {
-    std::atomic<uint64_t> done{0};    // last seq whose completed handler ran
-    std::atomic<uint64_t> failed{0};  // last seq whose command buffer did not complete
+    std::atomic<uint64_t> done{0};    // last seq whose completed handler stored its results
+    std::atomic<uint64_t> exited{0};  // last seq whose completed handler no longer touches the slot
     uint64_t seq = 0;                 // last seq submitted on this slot
     int chunk = -1;
+    unsigned kinds = 0;  // kinds the last submission actually evaluates (0: none, never conflicts)
     SubmissionTiming timing;
     id<MTLSharedEvent> event = nil;         // signaled with seq at the end of the command buffer
     MTLCommandBufferHandler handler = nil;  // created once: Block_copy of a heap block is a retain
@@ -90,6 +91,8 @@ struct TerminalPipeline::Impl {
   int K = 0;
   std::unique_ptr<Slot[]> slots;
   uint64_t next_seq = 1;
+  // First seq whose command buffer did not complete (0: none). A GPU failure is fatal for the pipeline.
+  std::atomic<uint64_t> failed_seq{0};
 
   Impl(Context& ctx, const TreeLayout& layout, Arena& arena, const TerminalPipelineOptions& o,
        std::array<const RiverTerminalIndex*, 2> tables);
@@ -102,7 +105,12 @@ struct TerminalPipeline::Impl {
 
   bool finished(const Slot& s, uint64_t seq) const {
     if (s.done.load(std::memory_order_acquire) >= seq) return true;
-    return opts.wait == WaitMode::kEventSpin && s.event.signaledValue >= seq;
+    if (opts.wait == WaitMode::kEventSpin && s.event.signaledValue >= seq) {
+      // The event read is not a C++ atomic: order the caller's later loads of the cfv rows after it.
+      std::atomic_thread_fence(std::memory_order_acquire);
+      return true;
+    }
+    return false;
   }
   // Blocks until the completed handler of `seq` ran (the slot is then reusable and its timing valid).
   void wait_handler(Slot& s, uint64_t seq) {
@@ -112,11 +120,30 @@ struct TerminalPipeline::Impl {
       cur = s.done.load(std::memory_order_acquire);
     }
   }
-  void check_failure(const Slot& s, uint64_t seq) const {
-    if (seq && s.failed.load(std::memory_order_acquire) == seq)
-      throw std::runtime_error("TerminalPipeline: command buffer " + std::to_string(seq) + " failed");
+  void check_failure() const {
+    if (const uint64_t f = failed_seq.load(std::memory_order_acquire))
+      throw std::runtime_error("TerminalPipeline: command buffer " + std::to_string(f) +
+                               " failed on the GPU; the pipeline is unusable");
   }
-  bool conflicts(int a, int b) const { return ring > 0 ? a % ring == b % ring : a == b; }
+  // Kinds of `chunk` that have a batch (what a submission of `kinds` actually evaluates).
+  unsigned effective_kinds(int chunk, unsigned kinds) const {
+    unsigned e = 0;
+    for (int k = 0; k < kKinds; ++k)
+      if (batches[size_t(chunk)][size_t(k)] && (kinds & kind_bit(k))) e |= kind_bit(k);
+    return e;
+  }
+  // Whether the slot's last submission touches scratch rows that (chunk, kinds) also touches: the same chunk
+  // with a common kind (fold and showdown rows of a chunk are disjoint), or another chunk in the same
+  // scratch-ring slot (pooled rows are reused whatever the kind).
+  bool conflicts(const Slot& o, int chunk, unsigned kinds) const {
+    if (!o.seq || !o.kinds || !kinds) return false;
+    if (o.chunk == chunk) return (o.kinds & kinds) != 0;
+    return ring > 0 && o.chunk % ring == chunk % ring;
+  }
+  void check_chunk(int chunk) const {
+    if (chunk < 0 || chunk >= num_chunks)
+      throw std::invalid_argument("TerminalPipeline: chunk " + std::to_string(chunk) + " out of range");
+  }
 
   void encode_direct(id<MTLComputeCommandEncoder> enc, int chunk, int trav, unsigned kinds);
   void build_icb();
@@ -203,8 +230,15 @@ TerminalPipeline::Impl::Impl(Context& ctx, const TreeLayout& layout, Arena& aren
     require(b.chunk >= 0 && b.chunk < num_chunks, "batch chunk out of range");
     batches[size_t(b.chunk)][size_t(kind_index(b.kind))] = &b;
     require(b.n_terminals % uint32_t(lanes[kind_index(b.kind)]) == 0, "batch not padded to the kernel lanes");
-    require(b.reach_offset >= scratch_base && b.out_offset >= scratch_base,
-            "batch outside the scratch region");
+    // Rows [0, n_terminals * n_boards) of row_stride floats; the kernels touch the first n_opp (reach) /
+    // n_trav (out) floats of each.
+    const size_t width = size_t(std::max(L.num_hands(0), L.num_hands(1)));
+    require(width <= b.row_stride, "batch rows narrower than the hand counts");
+    const size_t span = ((size_t(b.n_terminals) * b.n_boards - 1) * b.row_stride + width) * sizeof(float);
+    for (size_t off : {b.reach_offset, b.out_offset})
+      require(b.n_terminals && b.n_boards && off >= scratch_base && off - scratch_base <= sbytes &&
+                  span <= sbytes - (off - scratch_base),
+              "batch outside the scratch region");
   }
   ring = L.scratch_pooled(Street::kRiver) ? L.options().scratch_ring : 0;
   {
@@ -255,6 +289,7 @@ TerminalPipeline::Impl::Impl(Context& ctx, const TreeLayout& layout, Arena& aren
   K = opts.max_in_flight > 0 ? opts.max_in_flight : std::min(ring > 0 ? ring : 3, std::max(1, num_chunks));
   require(ring == 0 || K <= ring, "max_in_flight exceeds LayoutOptions::scratch_ring");
   slots = std::make_unique<Slot[]>(size_t(K));
+  std::atomic<uint64_t>* failed = &failed_seq;
   for (int k = 0; k < K; ++k) {
     Slot* s = &slots[size_t(k)];
     s->event = [dev newSharedEvent];
@@ -263,9 +298,15 @@ TerminalPipeline::Impl::Impl(Context& ctx, const TreeLayout& layout, Arena& aren
       s->timing.gpu_start = cb.GPUStartTime;
       s->timing.gpu_end = cb.GPUEndTime;
       const uint64_t seq = s->seq;
-      if (cb.status != MTLCommandBufferStatusCompleted) s->failed.store(seq, std::memory_order_release);
+      if (cb.status != MTLCommandBufferStatusCompleted) {
+        uint64_t none = 0;
+        failed->compare_exchange_strong(none, seq, std::memory_order_release, std::memory_order_relaxed);
+      }
       s->done.store(seq, std::memory_order_release);
       s->done.notify_all();
+      // Last access: the destructor frees the slots once it sees this (notify_all above may still be
+      // touching `done` after a waiter saw the new value).
+      s->exited.store(seq, std::memory_order_release);
     };
   }
 }
@@ -349,35 +390,52 @@ TerminalPipeline::~TerminalPipeline() {
   for (int k = 0; k < impl_->K; ++k) {
     Impl::Slot& s = impl_->slots[size_t(k)];
     impl_->wait_handler(s, s.seq);
+    while (s.exited.load(std::memory_order_acquire) < s.seq) std::this_thread::yield();
+  }
+}
+
+void TerminalPipeline::acquire(int chunk, unsigned kinds) {
+  Impl& m = *impl_;
+  m.check_chunk(chunk);
+  for (int k = 0; k < m.K; ++k) {
+    const Impl::Slot& o = m.slots[size_t(k)];
+    if (m.conflicts(o, chunk, kinds)) wait(TerminalTicket{o.seq});  // returns at once if already finished
   }
 }
 
 TerminalTicket TerminalPipeline::submit(int chunk, int traverser, unsigned kinds) {
   Impl& m = *impl_;
-  if (chunk < 0 || chunk >= m.num_chunks || (traverser != 0 && traverser != 1))
-    throw std::invalid_argument("TerminalPipeline::submit: chunk or traverser out of range");
+  m.check_chunk(chunk);
+  if (traverser != 0 && traverser != 1)
+    throw std::invalid_argument("TerminalPipeline::submit: traverser out of range");
+  m.check_failure();
+  const unsigned eff = m.effective_kinds(chunk, kinds);
+  // Debugging aid, after the fact: the caller already wrote this chunk's reach rows, so a conflicting
+  // submission still running means the GPU may have read or overwritten them (acquire() prevents this).
+  // Checked before waiting for the reused slot, which may hold exactly that submission.
+  for (int k = 0; k < m.K; ++k) {
+    const Impl::Slot& o = m.slots[size_t(k)];
+    if (m.conflicts(o, chunk, eff) && !m.finished(o, o.seq))
+      throw std::logic_error("TerminalPipeline::submit: chunk " + std::to_string(chunk) +
+                             " shares scratch rows with chunk " + std::to_string(o.chunk) +
+                             ", still in flight (call acquire() before writing a chunk's rows)");
+  }
   const uint64_t seq = m.next_seq;
   Impl::Slot& s = m.slot_of(seq);
   // The slot's previous submission must have finished (and its handler run) before the slot is reused.
   m.wait_handler(s, s.seq);
-  m.check_failure(s, s.seq);
-  for (int k = 0; k < m.K; ++k) {
-    const Impl::Slot& o = m.slots[size_t(k)];
-    if (&o != &s && o.seq && !m.finished(o, o.seq) && m.conflicts(o.chunk, chunk))
-      throw std::logic_error("TerminalPipeline::submit: chunk " + std::to_string(chunk) +
-                             " shares scratch with chunk " + std::to_string(o.chunk) + ", still in flight");
-  }
+  m.check_failure();
   m.next_seq++;
   s.seq = seq;
   s.chunk = chunk;
+  s.kinds = eff;
   s.timing = {};
   s.timing.submit_begin = host_time_seconds();
 
-  bool any = false;
-  for (int k = 0; k < kKinds; ++k) any |= m.batches[size_t(chunk)][size_t(k)] && (kinds & kind_bit(k));
-  if (!any) {  // nothing to evaluate: complete immediately
+  if (!eff) {  // nothing to evaluate: complete immediately
     s.timing.submit_end = s.timing.gpu_start = s.timing.gpu_end = s.timing.submit_begin;
     s.done.store(seq, std::memory_order_release);
+    s.exited.store(seq, std::memory_order_release);
     return TerminalTicket{seq};
   }
   @autoreleasepool {
@@ -386,14 +444,14 @@ TerminalTicket TerminalPipeline::submit(int chunk, int traverser, unsigned kinds
         m.opts.concurrent_dispatch ? [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]
                                    : [cb computeCommandEncoder];
     if (m.opts.encode == EncodeMode::kDirect) {
-      m.encode_direct(enc, chunk, traverser, kinds);
+      m.encode_direct(enc, chunk, traverser, eff);
     } else {
       [enc useResource:m.scratch usage:MTLResourceUsageRead | MTLResourceUsageWrite];
       [enc useResources:m.read_resources.data() count:m.read_resources.size() usage:MTLResourceUsageRead];
       NSUInteger first = NSUInteger((traverser * m.num_chunks + chunk) * kKinds), count = 2;
-      if (!(kinds & kFoldTerminals))
+      if (!(eff & kFoldTerminals))
         first += 1, count = 1;
-      else if (!(kinds & kShowdownTerminals))
+      else if (!(eff & kShowdownTerminals))
         count = 1;
       [enc executeCommandsInBuffer:m.icb withRange:NSMakeRange(first, count)];
     }
@@ -419,7 +477,7 @@ void TerminalPipeline::wait(TerminalTicket t) {
     while (!m.finished(s, t.seq) && host_time_seconds() < deadline) cpu_relax();
     if (!m.finished(s, t.seq)) m.wait_handler(s, t.seq);
   }
-  if (s.seq == t.seq) m.check_failure(s, t.seq);
+  m.check_failure();
 }
 
 void TerminalPipeline::wait_all() {
@@ -427,8 +485,8 @@ void TerminalPipeline::wait_all() {
   for (int k = 0; k < m.K; ++k) {
     Impl::Slot& s = m.slots[size_t(k)];
     m.wait_handler(s, s.seq);
-    m.check_failure(s, s.seq);
   }
+  m.check_failure();
 }
 
 SubmissionTiming TerminalPipeline::timing(TerminalTicket t) {
@@ -443,6 +501,7 @@ int TerminalPipeline::max_in_flight() const { return impl_->K; }
 int TerminalPipeline::num_chunks() const { return impl_->num_chunks; }
 
 int64_t TerminalPipeline::items(int chunk, unsigned kinds) const {
+  impl_->check_chunk(chunk);
   int64_t n = 0;
   for (int k = 0; k < kKinds; ++k)
     if (const TerminalBatch* b = impl_->batches[size_t(chunk)][size_t(k)]; b && (kinds & kind_bit(k)))
@@ -451,6 +510,7 @@ int64_t TerminalPipeline::items(int chunk, unsigned kinds) const {
 }
 
 int64_t TerminalPipeline::real_items(int chunk, unsigned kinds) const {
+  impl_->check_chunk(chunk);
   int64_t n = 0;
   for (int k = 0; k < kKinds; ++k)
     if (const TerminalBatch* b = impl_->batches[size_t(chunk)][size_t(k)]; b && (kinds & kind_bit(k)))

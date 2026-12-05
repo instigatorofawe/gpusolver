@@ -12,12 +12,19 @@
 // heap on our side.
 //
 // Per iteration (see docs/design/gpu_pipeline.md for the full M6 loop):
+//   acquire(c): no submission still in flight uses chunk c's scratch rows (its ring slot)
 //   CPU writes the reach rows of chunk c's river terminals   -> t = submit(c, p)
 //   ... CPU works on other chunks ...                       -> wait(t) (or poll(t))
 //   CPU reads the cfv rows of chunk c (TreeLayout::cfv_offset) in the bottom-up pass.
 //
-// Threading: submit / poll / wait / wait_all are called from one thread (the solver's orchestrating thread).
-// Metal's completion handlers run on Metal's own threads and only touch per-slot atomics.
+// Errors: a command buffer that fails on the GPU is fatal: every later submit / wait / wait_all throws
+// std::runtime_error. In WaitMode::kEventSpin, wait(t) may return as soon as the GPU signals t's event,
+// before t's completion handler has recorded a failure; the failure is then reported by a later
+// submit / wait, and at the latest by wait_all(). Use WaitMode::kHandler for per-ticket error reporting.
+//
+// Threading: acquire / submit / poll / wait / wait_all are called from one thread (the solver's orchestrating thread).
+// Metal's completion handlers run on Metal's own threads and only touch per-slot atomics and the
+// pipeline's failure atomic.
 #pragma once
 
 #include <array>
@@ -46,7 +53,8 @@ enum class EncodeMode : uint8_t {
 enum class WaitMode : uint8_t {
   kHandler,    // completion: a per-slot atomic set by the command buffer's completed handler
   kEventSpin,  // completion: also poll the slot's MTLSharedEvent, which the GPU signals at the end of the
-               // command buffer (earlier than the handler; see the design note for measured latencies)
+               // command buffer (earlier than the handler; see the design note for measured latencies).
+               // GPU failures may be reported one call late (see "Errors" above).
 };
 
 struct TerminalPipelineOptions {
@@ -95,17 +103,26 @@ class TerminalPipeline {
   TerminalPipeline(const TerminalPipeline&) = delete;
   TerminalPipeline& operator=(const TerminalPipeline&) = delete;
 
+  // Blocks until no submission in flight touches the scratch rows of (`chunk`, `kinds`): the same chunk with
+  // a common kind, or, when the river scratch is pooled, any chunk with the same chunk % scratch_ring.
+  // Call it before the CPU starts writing the chunk's rows (top-down); that is when the hazard starts.
+  // In the M6 loop it returns at once (the ring-mate was waited for before its bottom-up).
+  void acquire(int chunk, unsigned kinds = kAllTerminals);
+
   // Enqueue every river terminal batch of `chunk` for `traverser` (one command buffer) and return at once.
   // The reach rows of those terminals must be written before the call; their cfv rows
-  // (TreeLayout::cfv_offset) are valid once the ticket completes. If all max_in_flight() slots are busy,
-  // blocks until the oldest submission completes. Throws std::logic_error if a submission still running on
-  // the GPU uses the same scratch-ring slot (same chunk, or chunk % scratch_ring equal when pooled).
-  // A chunk without river terminals still yields a (trivially completing) ticket.
+  // (TreeLayout::cfv_offset) are valid once the ticket completes. If the next of the max_in_flight()
+  // round-robin slots is busy, blocks until its submission completes.
+  // Throws std::logic_error if a submission still running on the GPU touches the same scratch rows (see
+  // acquire()). This check is a debugging aid that runs after the fact: by the time of the call the caller
+  // has already written the rows, so call acquire() first. Fold and showdown batches of one chunk touch
+  // disjoint rows, so they may be submitted separately and run concurrently.
+  // A chunk without river terminals (or `kinds` selecting none) yields a trivially completing ticket.
   TerminalTicket submit(int chunk, int traverser, unsigned kinds = kAllTerminals);
 
   bool poll(TerminalTicket t) const;  // true once the GPU work of `t` has finished
-  void wait(TerminalTicket t);        // blocks until poll(t); throws std::runtime_error if the GPU failed
-  void wait_all();
+  void wait(TerminalTicket t);        // blocks until poll(t); throws std::runtime_error on a GPU failure
+  void wait_all();                    // waits for every submission and its handler; reports any GPU failure
 
   // Timing of `t` after wait(t) / poll(t) returned true. Valid until max_in_flight() later submissions.
   SubmissionTiming timing(TerminalTicket t);
@@ -113,6 +130,7 @@ class TerminalPipeline {
   int max_in_flight() const;
   int num_chunks() const;
   // (terminal slot, board) items of one chunk, lane padding included (what the kernels process).
+  // Throw std::invalid_argument if `chunk` is out of range.
   int64_t items(int chunk, unsigned kinds = kAllTerminals) const;
   int64_t real_items(int chunk, unsigned kinds = kAllTerminals) const;  // without padding
   size_t table_bytes() const;    // static GPU tables (both directions), payoffs, params, board index

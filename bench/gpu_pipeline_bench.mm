@@ -193,6 +193,7 @@ LoopResult run_loop(TerminalPipeline& pipe, int trav, int window, TD&& td, BU&& 
   const double t0 = host_time_seconds();
   int next = 0;
   auto issue = [&] {
+    pipe.acquire(next, kinds);  // free here: the ring-mate was waited for before its bottom-up
     const double w0 = host_time_seconds();
     td(next);
     r.cpu_work += host_time_seconds() - w0;

@@ -147,6 +147,7 @@ double run_pipeline(metal::Context& ctx, const TreeLayout& L, const metal::Termi
       int next = 0;
       for (int c = 0; c < C; ++c) {
         while (next < C && next < c + W) {
+          pipe.acquire(next, kinds);  // returns at once: the ring-mate next - W == c - 1 was waited for
           pending.push_back(fill_chunk(L, arena, next, trav, kinds, rng));
           tickets.push_back(pipe.submit(next, trav, kinds));
           ++next;
@@ -276,18 +277,36 @@ TEST(terminal_pipeline_rejects_ring_conflicts_and_bad_options) {
     CHECK_EQ(pipe.num_chunks(), 12);
     CHECK(pipe.items(0) > pipe.real_items(0) || pipe.items(0) == pipe.real_items(0));
     CHECK(pipe.table_bytes() > 0 && pipe.scratch_bytes() == L.region_bytes(ArrayKind::kScratch));
-    // Chunk 3 shares ring slot 0 with chunk 0: submitting it while chunk 0 runs is a caller bug.
-    const TerminalTicket t0 = pipe.submit(0, 0);
-    bool threw = false;
-    try {
-      pipe.submit(3, 0);
-    } catch (const std::logic_error&) {
-      threw = true;
+    auto throws_logic = [&](int chunk, int trav, unsigned kinds) {
+      try {
+        pipe.submit(chunk, trav, kinds);
+      } catch (const std::logic_error&) {
+        return true;
+      }
+      return false;
+    };
+    for (int rep = 0; rep < 5; ++rep) {
+      // In order, 3 in flight (= scratch_ring): chunk 3 shares ring slot 0 and resource slot 0 with chunk 0.
+      // Submitting it while chunk 0 runs is a caller bug, detected before submit() would wait for the slot.
+      const TerminalTicket t0 = pipe.submit(0, rep % 2), t1 = pipe.submit(1, rep % 2);
+      const TerminalTicket t2 = pipe.submit(2, rep % 2);
+      CHECK(throws_logic(3, rep % 2, metal::kAllTerminals) || pipe.poll(t0));  // unless chunk 0 finished
+      // acquire() waits for the ring-mate, after which the CPU may write chunk 3's rows and submit it.
+      pipe.acquire(3);
+      CHECK(pipe.poll(t0));
+      const TerminalTicket t3 = pipe.submit(3, rep % 2);
+      CHECK(throws_logic(3, 1 - rep % 2, metal::kShowdownTerminals) || pipe.poll(t3));  // same chunk again
+      pipe.wait(t1);
+      pipe.wait(t2);
+      pipe.wait(t3);
+      pipe.wait_all();  // (the second chunk-3 submission, if chunk 3 had finished and it went through)
     }
-    CHECK(threw || pipe.poll(t0));  // (unless chunk 0 already finished)
-    pipe.wait(t0);
-    const TerminalTicket t3 = pipe.submit(3, 1);  // fine once chunk 0 is done
-    pipe.wait(t3);
+    // Fold and showdown rows of a chunk are disjoint: they may be in flight as separate submissions.
+    const TerminalTicket tf = pipe.submit(5, 0, metal::kFoldTerminals);
+    const TerminalTicket ts = pipe.submit(5, 0, metal::kShowdownTerminals);
+    pipe.wait(tf);
+    pipe.wait(ts);
+    pipe.acquire(5, metal::kFoldTerminals);
     bool bad_chunk = false;
     try {
       pipe.submit(12, 0);
@@ -295,6 +314,13 @@ TEST(terminal_pipeline_rejects_ring_conflicts_and_bad_options) {
       bad_chunk = true;
     }
     CHECK(bad_chunk);
+    bool bad_items = false;
+    try {
+      (void)pipe.items(12);
+    } catch (const std::invalid_argument&) {
+      bad_items = true;
+    }
+    CHECK(bad_items);
   }
   auto rejects = [&](metal::TerminalPipelineOptions o) {
     try {

@@ -10,7 +10,7 @@ average 5-8). All timings are indicative, min (or median) of 3-5 repetitions.
 |---|---|
 | `src/metal/terminal_pipeline.h` | `gs::metal::TerminalPipeline`: plain C++ header (pimpl), so solver `.cpp` files can include it |
 | `src/metal/terminal_pipeline.mm` | implementation (Objective-C++) |
-| `tests/test_terminal_pipeline.mm` | 3 tests: small layouts and the isomorphic QsJh2h SRP layout vs the CPU scan kernels (every item) and the naive reference (sample), several chunks in flight, both traversers, both encode and wait modes, repeated iterations; ring-conflict and option validation |
+| `tests/test_terminal_pipeline.mm` | 3 tests: small layouts and the isomorphic QsJh2h SRP layout vs the CPU scan kernels (every item) and the naive reference (sample), several chunks in flight, both traversers, both encode and wait modes, repeated iterations; ring-conflict detection (in order and out of order), `acquire`, separate fold/showdown submissions, option and range validation |
 | `bench/gpu_pipeline_bench.mm` | per-chunk GPU time, submit cost, latencies, N in flight, overlap headroom on the PLAN §3a large tree |
 
 No kernel, layout, tree or solver code was changed.
@@ -22,6 +22,8 @@ No kernel, layout, tree or solver code was changed.
 
 gs::metal::Context ctx;
 gs::metal::TerminalPipeline pipe(ctx, layout, arena);          // setup, once per solve
+pipe.acquire(chunk);                                            // the chunk's scratch rows are free
+...                                                             // CPU writes the chunk's reach rows
 gs::metal::TerminalTicket t = pipe.submit(chunk, traverser);   // async: all river terminals of the chunk
 ...                                                             // CPU does other work
 pipe.wait(t);    // or pipe.poll(t)                             // cfv rows of the chunk are now valid
@@ -32,14 +34,29 @@ pipe.wait(t);    // or pipe.poll(t)                             // cfv rows of t
   (traverser p: `trav = hands(p)`, `opp = hands(1 - p)`, over `unique_river_boards()`) if the CPU backend
   already built them; otherwise the pipeline builds them (~50-70 ms for both directions on the large tree).
   The tables are only read during construction.
+* **`acquire(chunk, kinds = kAllTerminals)`**: blocks until no submission in flight touches the chunk's
+  scratch rows: the same chunk with a common kind, or (pooled river scratch) any chunk with the same
+  `chunk % scratch_ring`. The solver calls it before it starts writing the chunk's rows (top-down), which is
+  when the hazard starts. In the M6 loop (section 5) it returns at once, because the ring-mate was waited
+  for before its bottom-up; it makes the ring rule explicit and safe for other call orders.
 * **`submit(chunk, traverser, kinds = kAllTerminals)`**: one command buffer with one compute encoder that
   holds the chunk's river fold batch and showdown batch. Returns at once. `kinds` can restrict it to folds or
-  showdowns, so the solver can keep one kind on the CPU for load balancing. If all `max_in_flight()` slots
-  are busy, it blocks until the oldest submission completes. It throws `std::logic_error` if a submission
-  still running on the GPU uses the same scratch-ring slot (same chunk, or the same `chunk % scratch_ring`).
+  showdowns, so the solver can keep one kind on the CPU for load balancing. Fold and showdown rows of a chunk
+  are disjoint, so the two kinds may also be submitted separately and be in flight together. Submissions
+  use `max_in_flight()` resource slots round-robin; if the next slot is busy, `submit` blocks until its
+  submission completes. It throws `std::logic_error` if a submission still running on the GPU touches the
+  same rows (the `acquire` rule). That check is a debugging aid that runs after the fact (the caller has
+  already written the rows); it runs before the wait for the reused slot, so it also fires for in-order
+  submission of chunk `c + scratch_ring` while chunk `c` still runs.
 * **`poll(t)`, `wait(t)`, `wait_all()`**: completion. `wait` spins for `spin_us` (default 200 µs) and then
-  blocks on a per-slot `std::atomic` (C++20 `atomic::wait`). It throws `std::runtime_error` if the command
-  buffer failed.
+  blocks on a per-slot `std::atomic` (C++20 `atomic::wait`). When `poll`/`wait` report completion from the
+  event value, an acquire fence orders the caller's later reads of the cfv rows after it.
+* **Errors**: a command buffer that fails on the GPU is fatal: every later `submit`/`wait`/`wait_all` throws
+  `std::runtime_error`. In `kEventSpin` mode, `wait(t)` can return when the GPU signals `t`'s event, before
+  `t`'s completion handler has recorded the failure (0-20 µs later). The failure is then reported by a later
+  call, at the latest by `wait_all()` (which waits for every handler), so a failed solve still aborts, after
+  using garbage cfv for at most the rest of that traversal. `kHandler` mode reports it on `wait(t)` itself.
+  (GPU failures here would be page faults or timeouts, i.e. bugs, not conditions to recover from.)
 * **`timing(t)`**: `submit_begin/end` (CPU), `gpu_start/end` (`MTLCommandBuffer` GPU times), all in
   `host_time_seconds()` (mach absolute time). Valid until `max_in_flight()` later submissions.
 * `items(chunk, kinds)`, `real_items(...)`, `table_bytes()`, `scratch_bytes()` for statistics.
@@ -84,7 +101,8 @@ so they go into one `MTLDispatchTypeConcurrent` encoder. Across chunks in flight
 `MTLCommandQueue`, so other GPU work on the `Context` queue does not order against it.
 
 **Completion: per-slot `MTLSharedEvent` plus completed handler.** Slots are reused round-robin only after
-their previous handler ran, so each slot's event value and `done` counter are monotonic. This holds even if
+their previous handler ran (the destructor also waits until each handler's last access to its slot, a
+separate `exited` counter stored after `notify_all`), so each slot's event value and `done` counter are monotonic. This holds even if
 command buffers finish out of order (they can, since they overlap). The handler records GPU times and
 errors and wakes `wait`. In `kEventSpin` mode, `poll`/`wait` also read the event the GPU signals at the end
 of the command buffer. **Measured: no latency difference** (GPU end → `wait` returns: 77-103 µs in both
@@ -126,9 +144,11 @@ PLAN §3a large tree (flop 33/75% + 3x, turn/river 50/100% + 3x), SRP BTN vs BB,
 | QsJh2d | 0 | 38.9 ms, 21.9 ns/item | 55.9 ms, 25.5 ns/item | 94.1 ms, 23.7 ns/item | 7.7 ms |
 | QsJh2d | 1 | 32.9 ms, 18.5 ns/item | 56.2 ms, 25.6 ns/item | 89.5 ms, 22.5 ns/item | 7.3 ms |
 
-In the pipeline the kernels run at or slightly better than the isolated-kernel numbers of PLAN §3b
-(showdown 27.6, fold 21 ns per terminal). A chunk batch is wider (~930 showdown terminals x 156-192 boards)
-than §3b's 64 terminals x 1,176 boards.
+Compared with the isolated-kernel numbers of PLAN §3b (showdown 27-28, fold 20-22 ns per terminal):
+showdown runs better in the pipeline (25.2-25.6 ns), plausibly because a chunk batch is wider (~930
+showdown terminals x 156-192 boards) than §3b's 64 terminals x 1,176 boards. Fold is about equal: traverser
+1 is better (18.5-18.9 ns), traverser 0 slightly worse (21.9-22.7 ns here, 23.1 in the review run; about
+5-10% above traverser 1, likely because its opponent range is the larger one, 483 hands).
 
 **Submit cost and latencies** (1 in flight, median):
 
@@ -137,6 +157,10 @@ than §3b's 64 terminals x 1,176 boards.
 | direct, event-spin | 5.0-5.5 µs (up to 28 µs on a busy machine) | 67-92 µs | 76-102 µs |
 | indirect (ICB), event-spin | 5.5-5.8 µs | 69-94 µs | 77-103 µs |
 | direct, handler | 5.1-5.8 µs | 67-100 µs | 77-100 µs |
+
+Review round 1 (conflict check moved before the slot wait, kinds-aware conflicts, `acquire`, acquire fence):
+interleaved A/B against the previous commit, 3 runs each (load 3-5): submit min 6.2-8.1 µs vs 5.2-8.6 µs,
+N=3 wall 53.0-54.3 ms vs 52.6-53.0 ms; no difference beyond the noise.
 
 So a command buffer costs ~150-190 µs of round-trip latency (cf. PLAN §3: ~108 µs for an empty one). It is
 hidden as soon as 2 submissions are in flight.
@@ -208,8 +232,9 @@ Per iteration, per traverser p (alternating updates):
 
 ```cpp
 top_down_flop_level(p);                       // flop nodes (chunk 0 of the flop street); not pooled
-TerminalTicket t[C];
+std::vector<TerminalTicket> t(C);             // (allocate once per solve in real code)
 auto issue = [&](int c) {
+  gpu.acquire(c);                             // ring slot free (returns at once in this loop order)
   top_down_chunk(c, p);                       // turn + river levels of chunk c: regret matching, reach;
                                               // writes every river terminal's reach row (reach_offset)
   t[c] = gpu.submit(c, p);                    // river folds + showdowns of chunk c on the GPU
@@ -229,8 +254,8 @@ bottom_up_flop_level(p);
 Rules:
 * **Ring**: at any time the live chunks are `c` (bottom-up), up to `W - 1` submitted chunks, and the one in
   top-down. With `W = scratch_ring = 3` that is exactly the ring: `issue(c + 2)` happens after
-  `bottom_up(c - 1)` finished, and `c + 2` shares its slot with `c - 1`. `submit` throws if a running
-  submission shares the slot.
+  `bottom_up(c - 1)` finished, and `c + 2` shares its slot with `c - 1`. `acquire(c + 2)` makes this explicit
+  (it waits if the order is ever changed); `submit` throws if a running submission shares the slot.
 * **Reach rows must be fully written before `submit`.** `commit` orders the CPU's earlier stores before the
   GPU's reads on unified memory. Results must not be read before `wait`/`poll`.
 * **Valid entries** (M2 §4.2): the cfv row of a showdown is in place over the reach, valid on
