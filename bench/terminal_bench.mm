@@ -10,8 +10,9 @@
 //   --gemm-boards 0 skip the GEMM experiments
 //   --threads N     CPU "machine" runs use a pool of N threads (default: GCD dispatch_apply, all cores)
 //   --thread-sweep  also time the best CPU kernels under GCD and pools of 4 / 8 / 10 / 12 threads
-//   --hot-rows      CPU only: every board reuses the reach/out rows of 16 boards (~3.5 MB), so rows stay in
-//                   cache and only the per-board tables stream; errors are not checked in this mode
+//   --hot-rows      CPU only: each worker thread reuses its own reach/out rows of 2 boards (~0.4 MB per
+//                   thread), so rows stay in cache and only the per-board tables stream; errors are not
+//                   checked in this mode; not combinable with --in-place
 //   --in-place      showdowns only, evaluated in place (output over the reach row, rows padded to 16 floats)
 //                   as the solver's scratch layout does, on CPU and GPU; values are restored before the
 //                   validated run only
@@ -90,14 +91,24 @@ Spot load_spot(const std::string& path) {
   return s;
 }
 
+// Hot-rows mode: a small id per thread (first come, first served), so each thread gets its own rows.
+int hot_slot() {
+  static std::atomic<int> next{0};
+  thread_local const int slot = next.fetch_add(1);
+  return slot;
+}
+
 struct Batch {
   int K = 0, B = 0, nt = 0, no = 0;
-  int hot = 0;             // CPU only: > 0 = board b uses the rows of board b % hot (cache-resident rows)
+  int hot = 0;             // CPU only: > 0 = board b uses row slot b % hot of the calling thread's own `hot`
+                           // slots (cache-resident rows, never shared between threads running concurrently)
   bool in_place = false;   // showdowns write their output over the reach row (as in the solver's scratch)
   int rs = 0, os = 0;      // reach / output row strides (floats)
   id<MTLBuffer> reach, out, payoff;  // shared memory: [K][B][rs], [K][B][os] (unused in place), [K]
   std::vector<float> ref;            // in place: pristine copy of `reach`
-  size_t row(int k, int b) const { return size_t(k) * B + (hot ? b % hot : b); }
+  size_t row(int k, int b) const {
+    return size_t(k) * B + (hot ? size_t(hot_slot() % (B / hot) * hot + b % hot) : size_t(b));
+  }
   float* reach_at(int k, int b) const { return (float*)reach.contents + row(k, b) * rs; }
   float* out_at(int k, int b) const {
     return in_place ? reach_at(k, b) : (float*)out.contents + row(k, b) * os;
@@ -286,7 +297,7 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
     }
   }
   if (opt.in_place) bt.ref.assign((const float*)bt.reach.contents, (const float*)bt.reach.contents + bt.reach.length / 4);
-  if (opt.hot_rows) bt.hot = 16;
+  if (opt.hot_rows) bt.hot = std::min(2, B);
   const double terms_all = double(K) * B;
   const int b1 = std::min(B, 48);  // boards used for single-thread timing
   const double terms_1t = double(K) * b1;
@@ -667,6 +678,10 @@ int main(int argc, char** argv) {
       else if (!std::strcmp(argv[i], "--in-place")) opt.in_place = true, opt.gemm_boards = 0;
       else if (!std::strcmp(argv[i], "--thread-sweep")) opt.thread_sweep = true;
       else path = argv[i];
+    }
+    if (opt.hot_rows && opt.in_place) {  // in place, the shared hot rows would feed outputs back as reach
+      std::fprintf(stderr, "--hot-rows cannot be combined with --in-place\n");
+      return 2;
     }
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     opt.K = (opt.K + 15) / 16 * 16;  // multiple of the widest SIMD batch

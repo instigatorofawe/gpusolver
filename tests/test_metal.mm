@@ -167,13 +167,20 @@ TEST(metal_fold_scan_matches_naive) {
 
 namespace {
 
-// Runs every TerminalBatch of `L` (traverser `trav`) on the GPU in place inside the arena's scratch region
-// and compares (slot, board) items with board % sample == 0 against the naive references. With
-// `unique_tables` the kernels' tables cover only the layout's unique river boards and rows reach them through
-// river_board_index(); otherwise the tables are in instance order and the board index is the identity.
-// Either way the test first checks that the index maps every row to the 5 cards of its river instance, so
-// the naive reference (which only uses the board's hand ranks) can use the same index.
-double run_layout_batches_on_gpu(gs::metal::Context& ctx, const gs::TreeLayout& L, int trav, bool unique_tables,
+// How run_layout_batches_on_gpu builds the kernels' per-board tables and the row -> table board index.
+enum class Tables {
+  kInstance,        // one table per river row, in row order; the index is the identity
+  kUnique,          // tables over unique_river_boards(), index = river_board_index()
+  kUniquePermuted,  // the unique boards in a shuffled table order, index = river_board_index() composed with
+                    // the shuffle: never the identity, so it exercises the indirection even without isomorphism
+};
+
+// Runs every TerminalBatch of `L` (traverser `trav`) on the GPU in place inside the arena's scratch region.
+// Every (slot, board) item is compared against the CPU showdown_scan<1> / fold_scan<1> on the item's table
+// board; items with board % sample == 0 are also compared against the O(n^2) naive references. The test
+// first checks that the index maps every row to the 5 cards of its river instance, so the CPU references
+// (which only use the board's hand ranks) can use the same index.
+double run_layout_batches_on_gpu(gs::metal::Context& ctx, const gs::TreeLayout& L, int trav, Tables tables,
                                  int sample = 1) {
   using namespace gs;
   const auto& hands_t = L.hands(trav);
@@ -185,9 +192,29 @@ double run_layout_batches_on_gpu(gs::metal::Context& ctx, const gs::TreeLayout& 
   if (!scratch) return 1e9;
 
   std::vector<uint16_t> board_index(size_t(L.num_boards(Street::kRiver)));
-  for (size_t b = 0; b < board_index.size(); ++b) board_index[b] = uint16_t(b);
-  if (unique_tables) board_index = L.river_board_index();
-  const RiverTerminalIndex ix(hands_t, hands_o, unique_tables ? L.unique_river_boards() : L.river_instance_boards());
+  std::vector<std::array<Card, 5>> table_boards;
+  if (tables == Tables::kInstance) {
+    for (size_t b = 0; b < board_index.size(); ++b) board_index[b] = uint16_t(b);
+    table_boards = L.river_instance_boards();
+  } else {
+    board_index = L.river_board_index();
+    table_boards = L.unique_river_boards();
+    if (tables == Tables::kUniquePermuted) {
+      std::vector<uint16_t> pos(table_boards.size());  // unique board u -> table position pos[u]
+      for (size_t u = 0; u < pos.size(); ++u) pos[u] = uint16_t(u);
+      std::shuffle(pos.begin(), pos.end(), std::mt19937(11 + trav));
+      std::vector<std::array<Card, 5>> permuted(table_boards.size());
+      for (size_t u = 0; u < pos.size(); ++u) permuted[pos[u]] = table_boards[u];
+      table_boards = std::move(permuted);
+      size_t non_identity = 0;
+      for (size_t b = 0; b < board_index.size(); ++b) {
+        board_index[b] = pos[board_index[b]];
+        non_identity += size_t(board_index[b]) != b;
+      }
+      CHECK(non_identity > board_index.size() / 2);
+    }
+  }
+  const RiverTerminalIndex ix(hands_t, hands_o, std::move(table_boards));
   for (size_t b = 0; b < board_index.size(); ++b) {  // the index maps each row to its own 5 cards
     CHECK(board_index[b] < ix.n_boards());
     const auto x = ix.board(board_index[b]), y = L.board(Street::kRiver, int(b)).cards;
@@ -248,15 +275,23 @@ double run_layout_batches_on_gpu(gs::metal::Context& ctx, const gs::TreeLayout& 
     for (uint32_t s = 0; s < tb.n_real; ++s)
       for (uint32_t b = 0; b < tb.n_boards; ++b, k += size_t(ix.n_opp())) {
         const int gb = int(tb.board_offset + b);
-        if (gb % sample) continue;
         const float* r = &saved[k];
-        if (fold) gs::fold_naive(ix, board_index[gb], r, g.payoff[trav][s], ref.data());
-        else gs::showdown_naive(ix, board_index[gb], r, g.payoff[trav][s], ref.data());
         const float* out = arena.at<float>(L.cfv_offset(g.nodes[s], gb));
         double scale = 1e-9;
         for (int j = 0; j < ix.n_opp(); ++j) scale += r[j];
         scale *= std::fabs(g.payoff[trav][s]) + 1e-9;
-        for (int i = 0; i < ix.n_trav(); ++i) worst = std::max(worst, std::fabs(double(out[i]) - ref[i]) / scale);
+        const auto compare = [&] {
+          for (int i = 0; i < ix.n_trav(); ++i) worst = std::max(worst, std::fabs(double(out[i]) - ref[i]) / scale);
+        };
+        float* o = ref.data();  // every item: the CPU scan on the same table board
+        const float* pay = &g.payoff[trav][s];
+        if (fold) gs::fold_scan<1>(ix, board_index[gb], &r, pay, &o);
+        else gs::showdown_scan<1>(ix, board_index[gb], &r, pay, &o);
+        compare();
+        if (gb % sample) continue;  // sampled items: also the naive reference
+        if (fold) gs::fold_naive(ix, board_index[gb], r, *pay, o);
+        else gs::showdown_naive(ix, board_index[gb], r, *pay, o);
+        compare();
       }
   }
   CHECK(folds > 0 && showdowns > 0);
@@ -294,8 +329,10 @@ TEST(layout_batches_on_gpu_match_naive) {
   const LayoutOptions opts[3] = {{}, {.chunk_size = 7, .scratch_ring = 2}, {.chunk_size = 5, .scratch_ring = 3, .terminal_lanes = 8}};
   for (int k = 0; k < 3; ++k) {
     const TreeLayout L(tree, board, hands, opts[k]);
-    CHECK(run_layout_batches_on_gpu(ctx, L, k % 2, false) < 1e-5);
-    CHECK(run_layout_batches_on_gpu(ctx, L, (k + 1) % 2, true) < 1e-5);
+    // Without isomorphism every row is its own unique board in row order (river_board_index() is the
+    // identity), so only the permuted table order makes the row -> board index non-trivial here.
+    CHECK(run_layout_batches_on_gpu(ctx, L, k % 2, Tables::kInstance) < 1e-5);
+    CHECK(run_layout_batches_on_gpu(ctx, L, (k + 1) % 2, Tables::kUniquePermuted) < 1e-5);
   }
 }
 
@@ -327,6 +364,8 @@ TEST(isomorphic_layout_batches_on_gpu_use_unique_board_tables) {
     const TreeLayout L(tree, board, hands, o, isomorphic_outcomes, weights);
     CHECK_EQ(L.num_boards(Street::kRiver), 1429);
     CHECK_EQ(L.unique_river_boards().size(), 799u);
-    for (int trav : {0, 1}) CHECK(run_layout_batches_on_gpu(ctx, L, trav, true, 11) < 1e-5);
+    for (int trav : {0, 1})
+      for (Tables t : {Tables::kUnique, Tables::kUniquePermuted})
+        CHECK(run_layout_batches_on_gpu(ctx, L, trav, t, 11) < 1e-5);
   }
 }

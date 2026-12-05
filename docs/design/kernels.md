@@ -14,7 +14,7 @@ were gated on the machine being quiet where possible. The orchestrator re-measur
 | `include/gpusolver/tree_layout.hpp`, `src/core/tree_layout.cpp` | additive: `TreeLayout::river_board_index()` (flat `ushort` copy of `river_unique_index()`); `TerminalBatch` comment updated |
 | `include/gpusolver/terminal_eval.hpp`, `src/core/terminal_eval.cpp` | CPU `showdown_scan<W>` / `fold_scan<W>` reimplemented for W = 4, 8 and new 16 (same signatures and semantics); now safe in place, folds included |
 | `bench/terminal_bench.mm`, `bench/legacy_scan.hpp` (new) | the M5 first-pass CPU kernels kept verbatim for A/B; interleaved timing rounds; `--reps`, `--cpu-only`, `--threads`, `--thread-sweep`, `--boards`, `--hot-rows`, `--in-place`; GPU rows with a shuffled board index |
-| `tests/test_metal.mm` | kernels run with a non-identity board index; new `isomorphic_layout_batches_on_gpu_use_unique_board_tables` |
+| `tests/test_metal.mm` | kernels run with a non-identity board index (unique and shuffled table orders); every layout row checked against the CPU scan; new `isomorphic_layout_batches_on_gpu_use_unique_board_tables` |
 | `tests/test_terminal_eval.cpp` | every lane count (1/4/8/16) for both kernels, in-place use, odd and tiny hand counts |
 
 ## 2. Part A: GPU row-to-board indirection
@@ -36,19 +36,27 @@ instead of 28.4 MB for the SRP ranges, both traversal directions; m2.md §4.4).
   isomorphism a chunk's boards are not contiguous in the unique-board list (m1.md), so an offset cannot
   express the mapping. One `ushort` per row costs 2.9 KB for a flop solve.
 * **Tests**: `metal_*_scan_matches_naive` now map 7 rows onto 5 tables out of order, with duplicates and a
-  nonzero `board_offset`. `layout_batches_on_gpu_match_naive` runs each turn-root layout with row-order
-  tables and identity index and with unique-board tables and `river_board_index()`.
+  nonzero `board_offset`. The layout tests run every batch in place in the arena, check that the index maps
+  each row to its instance's 5 cards, compare every (terminal, row) item with the CPU `showdown_scan<1>` /
+  `fold_scan<1>` on the row's table board, and compare a sample (all rows for the turn layouts, rows with
+  index % 11 == 0 for the isomorphic one) with the O(n^2) naive references. Tables are built in one of three
+  orders: row order with the identity index; unique boards with `river_board_index()`; or unique boards in a
+  shuffled table order with the index composed with the shuffle. `layout_batches_on_gpu_match_naive`
+  (turn-root layouts, no isomorphism) uses row order and the shuffled order: without isomorphism
+  `river_board_index()` is the identity, so only the shuffled order tests the indirection there.
   `isomorphic_layout_batches_on_gpu_use_unique_board_tables` builds a flop layout on QsJh2h with the SRP
   ranges and `isomorphic_outcomes` (1,429 rows, 799 tables; single chunk and 5-turn chunks with a 2-slot
-  scratch ring), runs every batch in place in the arena, checks that the index maps each row to its
-  instance's 5 cards, and compares sampled rows with the naive references. Reverting the kernel to
-  `board_offset + b` makes it fail (checked).
-* **Cost**: about 1-2% on showdowns, none on folds. Interleaved A/B of the old and new binaries (4 gated
+  scratch ring) and runs both unique-board orders. Reverting the kernel to `board_offset + b` makes all four
+  kernel tests fail (checked, including both layout tests).
+* **Cost**: about 1-3% on showdowns, none on folds (the review's own interleaved A/B measured 2-3%,
+  e.g. L4/512 OOP 28.5 → 29.1, IP 27.2 → 28.1). Interleaved A/B of the old and new binaries (4 gated
   rounds, min GPU time per direction, OOP / IP traverses): showdown L4/512 28.2 / 26.6 → 28.7 / 27.4 ns per
   terminal, fold L4/64 22.8 / 19.5 → 22.9 / 19.7 ns. The bench also times the production configuration
   with tables in a shuffled board order reached through a non-identity index: no slower than the identity
   index (showdown 27.0 vs 28.1, fold 21.3 vs 21.3), so the scattered table access of isomorphic layouts
-  costs nothing measurable.
+  costs nothing measurable. A host flag that skips the load for an identity index was not added: the `gb` load
+  is already the first load in each threadgroup, production layouts (M6, isomorphism) never have an identity
+  index, and the difference is within shared-machine noise; worth re-measuring on an idle machine.
 
 ## 3. Part B: CPU terminal kernels
 
@@ -104,7 +112,8 @@ ranges (same-hand correction), and 1- to 1,326-hand ranges.
 `terminal_bench` on QsJh2h with the SRP ranges, 1,176 river boards x 64 terminals, average of both
 traversal directions, ns per terminal. "1 thread" is one core (P-core under user-interactive QoS),
 "machine" all 12 cores via GCD. Default mode streams ~260 MB of reach and output rows per kind from DRAM;
-`--hot-rows` reuses 16 boards' rows (only the per-board tables stream); `--in-place` writes showdown values
+`--hot-rows` gives each thread its own rows of 2 boards, reused for every board it runs (only the per-board
+tables stream); `--in-place` writes showdown values
 over the reach rows, as the solver's scratch layout does.
 
 | ns per terminal | Showdown, 1 thread | Showdown, machine | Fold, 1 thread | Fold, machine |
@@ -116,21 +125,23 @@ over the reach rows, as the solver's scratch layout does.
 | **CPU f32 scan, 8 lanes (now)** | **240** | **33.1** | 155 | 28.0 |
 | **CPU f32 scan, 16 lanes (now)** | 242 | 32.9 | **138** | **26.8** |
 | GPU scan (L4; 512 / 64 threads) | – | 28.1 | – | 21.3 |
-| `--hot-rows`: M5 first pass, 8 lanes | 321 | 37.1 | 215 | 25.8 |
-| `--hot-rows`: now, 8 lanes | 229 | 25.5 | 132 | 17.0 |
-| `--hot-rows`: now, 16 lanes | 235 | 26.8 | 123 | 16.0 |
+| `--hot-rows`: M5 first pass, 8 lanes | 326 | 36.3 | 213 | 24.5 |
+| `--hot-rows`: now, 8 lanes | 225 | 25.0 | 132 | 15.6 |
+| `--hot-rows`: now, 16 lanes | 230 | 26.0 | 121 | 14.5 |
 | `--in-place`: M5 first pass, 8 lanes | 346 | 44.3 | | |
 | `--in-place`: now, 8 / 16 lanes | 229 / 239 | 31.3 / 31.2 | | |
 | `--in-place`: GPU scan L4/512 | – | 26.9 | | |
 
 Min over 4 runs x 5 interleaved rounds (12:04-12:12, runs gated on other processes using < 1.3 cores). Max
-relative error of every CPU f32 row: showdown 2.0e-6, fold 3.0e-7.
+relative error of every CPU f32 row: showdown 2.0e-6, fold 3.0e-7. The `--hot-rows` rows were re-measured
+after the review fix that gave each thread its own rows (before, threads running boards b and b + 16 shared
+rows, a benign data race that made machine numbers pessimistic): min over 6 runs, load average ~5.
 
 * **Single-thread**: showdown 1.43x and fold 1.70x faster than the M5 first pass; 10x (showdown) and 7x
   (fold) faster than the postflop-solver-style f64 sweep.
 * **Whole machine, streaming**: the gain shrinks to 1.30x (showdown) and 1.25x (fold): the CPU is now close
-  to the memory system's limit. With hot rows the gains are 1.45x and 1.61x (25.5 and 16.0 ns); one to
-  twelve cores scale 9.0x there (229 → 25.5) against 7.3x when streaming (240 → 33.1). Each streamed
+  to the memory system's limit. With hot rows the gains are 1.45x and 1.69x (25.0 and 14.5 ns); one to
+  twelve cores scale 9.0x there (225 → 25.0) against 7.3x when streaming (240 → 33.1). Each streamed
   terminal moves ~3.4 KB (1.9 KB reach in, 1.5 KB out), probably plus a read-for-ownership of the output
   lines when they are separate from the reach rows; writing in place gains ~5% (33.1 → 31.3).
 * **CPU vs GPU**: in the streaming regime the GPU kernels are now only 1.18x (showdown, 33.1 vs 28.1) and
@@ -146,10 +157,11 @@ relative error of every CPU f32 row: showdown 2.0e-6, fold 3.0e-7.
   array, and 16 lanes is ~10% faster than 8 there. 4 lanes is ~20% slower than 8 (for groups smaller than 8).
   Recommendation for the M4 CPU backend: `showdown_scan<8>`, `fold_scan<16>` (then 8, 4, 1 for the tail of a
   terminal group).
-* **Threads** (`--thread-sweep`, machine ns per terminal, showdown x8 / fold x16, streaming then hot rows):
-  GCD user-initiated 35.3 / 28.0 and 28.4 / 16.9; GCD user-interactive 35.8 / 27.0 and 28.4 / 16.9; pool of
-  12 threads 34.0 / 26.9 and 26.5 / 15.5; pool of 8 (one per P-core) 37.7 / 25.6 and 31.2 / 17.7; pool of 4
-  60.9 / 38.9 and 56.5 / 30.8. GCD and a 12-thread pool are within noise; 8 threads lose ~5-10% (the
+* **Threads** (`--thread-sweep`, machine ns per terminal, showdown x8 / fold x16, streaming then hot rows;
+  hot rows re-measured with per-thread rows, min over 3 runs): GCD user-initiated 35.3 / 28.0 and
+  27.2 / 16.1; GCD user-interactive 35.8 / 27.0 and 27.9 / 15.6; pool of 12 threads 34.0 / 26.9 and
+  26.6 / 15.2; pool of 8 (one per P-core) 37.7 / 25.6 and 30.2 / 17.8; pool of 4 60.9 / 38.9 and
+  55.5 / 31.0. GCD and a 12-thread pool are within noise; 8 threads lose ~5-10% (the
   E-cores add a little); 4 threads give about half. macOS has no hard affinity; QoS is only a hint. The bench keeps GCD over boards (one work
   item = one board x all its terminals, so the board's tables stay in L1/L2).
 
