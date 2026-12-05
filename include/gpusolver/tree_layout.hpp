@@ -140,9 +140,11 @@ struct TerminalGroup {
 // One GPU dispatch worth of river terminals: every terminal of one kind x every board of one chunk.
 // Addressing matches terminal_eval.metal (TerminalParams): the reach row of (slot t, board b) is
 //   arena + reach_offset + (t * n_boards + b) * row_stride * 4 bytes
-// and its output row is the same expression with out_offset. Static tables must be indexed with
-// board_offset + b, i.e. built over river_instance_boards() (see docs/design/m2.md). Slots, nodes and
-// payoffs: TreeLayout::terminal_group(kind).
+// and its output row is the same expression with out_offset. Row b of the batch is river instance
+// board_offset + b; the kernels look up its table board as board_index[board_offset + b], so either build the
+// tables over unique_river_boards() and pass river_board_index() (one table per unique board), or build them
+// over river_instance_boards() and pass the identity (see docs/design/kernels.md). Slots, nodes and payoffs:
+// TreeLayout::terminal_group(kind).
 struct TerminalBatch {
   NodeKind kind = NodeKind::kShowdown;  // kFold (both folders) or kShowdown
   int chunk = 0;
@@ -190,6 +192,9 @@ class TreeLayout {
   int river_unique_index(int b) const { return int(river_unique_[b]); }
   // 5-card board per river instance, in instance order (for a RiverTerminalIndex indexed like batches).
   std::vector<std::array<Card, 5>> river_instance_boards() const;
+  // river_unique_index() of every river instance as a flat ushort array: the kernels' board_index buffer
+  // for tables built over unique_river_boards().
+  std::vector<uint16_t> river_board_index() const;
 
   // ---- Chunks ----
   int num_chunks() const { return num_chunks_; }

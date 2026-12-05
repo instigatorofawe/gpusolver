@@ -96,7 +96,9 @@ void showdown_sweep_f64(const RiverTerminalIndex& ix, int board, const float* re
 void fold_bins_f64(const RiverTerminalIndex& ix, int board, const float* reach, float payoff, float* out);
 
 // Prefix-scan formulation, f32, evaluating W terminals of the same board at once
-// (SIMD lanes across terminals). W in {1, 4, 8}.
+// (SIMD lanes across terminals). W in {1, 4, 8, 16}. reach[w] has n_opp entries, out[w] n_trav entries,
+// payoff[w] is terminal w's payoff. Each out[w] may alias reach[w] (in place), for showdowns and folds.
+// Allocation-free (per-thread scratch); safe to call concurrently from different threads.
 template <int W>
 void showdown_scan(const RiverTerminalIndex& ix, int board, const float* const* reach, const float* payoff,
                    float* const* out);
