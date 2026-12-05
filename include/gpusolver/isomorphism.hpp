@@ -28,6 +28,14 @@
 // for the whole solve), so it is stored once per solve in HandPermutations, indexed by
 // IsoChild::perm_id. IsoChild::hand_swaps is the same permutation as a list of disjoint swaps
 // (sigma is an involution): pairs (i, j), i < j, sorted by i; hands fixed by sigma do not appear.
+// Swap lists are opt-in (next_card_outcomes(..., with_hand_swaps = true)): building them is almost
+// the whole cost of the call and they duplicate HandPermutations, the preferred path.
+//
+// Memoization: for one solve, hands, weights, use_isomorphism and root_board_size are fixed, so
+// next_card_outcomes depends only on the board, never on the action history above the chance
+// node. A chance provider should compute it once per distinct board (at most 1 + 49 calls for a
+// flop solve: the flop and each canonical turn) and share the result between all chance-node
+// instances (templates) on that board.
 //
 // Inputs are validated: board cards and hand cards must be < 52 and distinct within a board / hole,
 // hands must not repeat within a player's list, hands[p] and weights[p] must have equal sizes, and
@@ -57,7 +65,9 @@ struct IsoChild {
   Card card;        // the skipped card
   uint8_t rep;      // index into ChanceOutcomes::dealt of its canonical representative
   uint8_t perm_id;  // suit_pair_id(suit of rep, suit of card): selects the HandPermutations entry
-  std::array<std::vector<HandSwap>, 2> hand_swaps;  // per player; same permutation as perm_id
+  // Per player; the same permutation as perm_id. Empty unless next_card_outcomes was called with
+  // with_hand_swaps = true.
+  std::array<std::vector<HandSwap>, 2> hand_swaps;
 };
 
 struct ChanceOutcomes {
@@ -75,11 +85,12 @@ std::array<uint8_t, 4> interchangeable_suits(const std::vector<Card>& board,
 // Outcomes of dealing the next card onto `board` (3 or 4 cards; the first `root_board_size` are
 // the root board). Without isomorphism, `dealt` is every card not on the board and `iso` is empty.
 // `hands[p]` / `weights[p]` are player p's private-hand list for the whole solve (e.g. from
-// private_hands()) and its initial weights.
+// private_hands()) and its initial weights. IsoChild::hand_swaps is filled only when
+// `with_hand_swaps` is true; by default only card, rep and perm_id are set (use HandPermutations).
 ChanceOutcomes next_card_outcomes(const std::vector<Card>& board,
                                   const std::array<std::vector<Hole>, 2>& hands,
                                   const std::array<std::vector<float>, 2>& weights, bool use_isomorphism,
-                                  int root_board_size);
+                                  int root_board_size, bool with_hand_swaps = false);
 
 // ---------------------------------------------------------------------------
 // Aggregation helpers (allocation-free; for chance nodes, per iteration)
@@ -116,7 +127,8 @@ inline void apply_hand_swaps(std::span<const HandSwap> swaps, float* values) {
 }
 
 // dst[i] += rep[sigma(i)] for i < n via swap / add / swap back (rep restored bit-identically).
-// Fallback for callers holding only hand_swaps; add_permuted is about 2x faster and leaves rep const.
+// Fallback for callers holding only hand_swaps (with_hand_swaps = true); add_permuted is about 2x faster and
+// leaves rep const.
 void add_isomorphic(std::span<const HandSwap> swaps, float* rep, float* dst, int n);
 
 // ---------------------------------------------------------------------------
@@ -127,7 +139,7 @@ inline constexpr uint16_t kNoRiverBoard = 0xFFFF;
 
 struct RiverRunout {
   Card turn, river;
-  uint32_t board;  // index into RiverBoardSet::boards
+  uint16_t board;  // index into RiverBoardSet::boards
 };
 
 struct RiverBoardSet {
@@ -138,6 +150,12 @@ struct RiverBoardSet {
   // order, rivers in the dealt order below that turn. For a 4-card input, turn = board[3].
   // Empty for a 5-card input (no river chance node).
   std::vector<RiverRunout> runouts;
+  // runout_board[k] == runouts[k].board, flat for a GPU upload. River-node rows are runouts but
+  // static terminal tables are unique boards (runouts.size() >= boards.size(), e.g. 1429 rows over
+  // 799 boards on QsJh2h), so kernels need this per-row board index rather than `offset + row`.
+  // Rows of one turn are contiguous in `runouts`, but their boards are not contiguous in `boards`
+  // (a board is created under whichever of its two cards comes first as a turn).
+  std::vector<uint16_t> runout_board;
   // (turn, river) -> index into `boards` for every instantiated river node (and, for a 5-card
   // input, (board[3], board[4]) -> 0); kNoRiverBoard elsewhere. Callers should map the river nodes
   // they create through this table rather than by position in `runouts`.

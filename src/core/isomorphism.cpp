@@ -124,7 +124,7 @@ std::array<uint8_t, 4> interchangeable_suits(const std::vector<Card>& board, con
 }
 
 ChanceOutcomes next_card_outcomes(const std::vector<Card>& board, const Hands& hands, const Weights& weights,
-                                  bool use_isomorphism, int root_board_size) {
+                                  bool use_isomorphism, int root_board_size, bool with_hand_swaps) {
   constexpr const char* kFn = "next_card_outcomes";
   check_board(kFn, board, root_board_size, 3, 4);
   const Maps maps = checked_inputs(kFn, hands, weights);
@@ -138,17 +138,27 @@ ChanceOutcomes next_card_outcomes(const std::vector<Card>& board, const Hands& h
   dealt_pos.fill(-1);
   for (size_t k = 0; k < out.dealt.size(); ++k) dealt_pos[out.dealt[k]] = int(k);
   const CardMask board_mask = mask_of(board);
+  // Swap lists depend only on the suit pair: build each one once (at most 3 distinct pairs here).
+  std::array<std::array<std::vector<HandSwap>, 2>, kNumSuitPairs> swaps_of_pair;
+  std::array<bool, kNumSuitPairs> built{};
   for (int c = 0; c < kNumCards; ++c) {
     if (has_card(board_mask, Card(c)) || dealt_pos[c] >= 0) continue;
     const int s = suit_of(Card(c)), r = canon[s];
     const Card rep = make_card(rank_of(Card(c)), r);  // not on the board: sigma maps the board to itself
-    IsoChild child{Card(c), uint8_t(dealt_pos[rep]), uint8_t(suit_pair_id(r, s)), {}};
-    const auto perm = suit_swap(r, s);
-    for (int p = 0; p < 2; ++p) {
-      for (size_t i = 0; i < hands[p].size(); ++i) {
-        const int j = maps[p][combo_index(permute_suit(hands[p][i], perm))];
-        if (j > int(i)) child.hand_swaps[p].emplace_back(uint16_t(i), uint16_t(j));
+    const int pair = suit_pair_id(r, s);
+    IsoChild child{Card(c), uint8_t(dealt_pos[rep]), uint8_t(pair), {}};
+    if (with_hand_swaps) {
+      if (!built[pair]) {
+        const auto perm = suit_swap(r, s);
+        for (int p = 0; p < 2; ++p) {
+          for (size_t i = 0; i < hands[p].size(); ++i) {
+            const int j = maps[p][combo_index(permute_suit(hands[p][i], perm))];
+            if (j > int(i)) swaps_of_pair[pair][p].emplace_back(uint16_t(i), uint16_t(j));
+          }
+        }
+        built[pair] = true;
       }
+      child.hand_swaps = swaps_of_pair[pair];
     }
     out.iso.push_back(std::move(child));
   }
@@ -214,7 +224,10 @@ RiverBoardSet enumerate_river_boards(const std::vector<Card>& board, const Hands
     auto [it, inserted] = index.try_emplace(m, uint16_t(out.boards.size()));
     if (inserted) out.boards.push_back(b);
     out.board_of[turn * kNumCards + river] = it->second;
-    if (runout) out.runouts.push_back({turn, river, it->second});
+    if (runout) {
+      out.runouts.push_back({turn, river, it->second});
+      out.runout_board.push_back(it->second);
+    }
   };
 
   if (board.size() == 5) {
