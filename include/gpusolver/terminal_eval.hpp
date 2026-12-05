@@ -1,0 +1,107 @@
+// Terminal (showdown / fold) evaluation on river boards.
+//
+// For one (traverser, opponent) pair of hole-card lists, `RiverTerminalIndex`
+// precomputes, for every river board, everything that does not depend on reach
+// probabilities: hand ranks, rank-sorted opponent order, per-card opponent lists
+// and, for each traverser hand, the positions it needs in the prefix-summed
+// opponent reach. Evaluating a terminal then reduces to
+//   1. gather opponent reach into "concat order" (global rank order, then 52
+//      per-card lists, each rank-sorted),
+//   2. one exclusive prefix scan over that array,
+//   3. a few lookups per traverser hand (inclusion-exclusion over its 2 cards).
+// The same formulation runs on CPU (scalar or SIMD lanes across terminals that
+// share a board) and on GPU (one threadgroup per board x terminal).
+//
+// Semantics (opponent reach p over opponent hands j, traverser hand i):
+//   showdown: out[i] = payoff * sum_{j compatible with i and board} sign(rank_i - rank_j) * p[j]
+//   fold:     out[i] = payoff * sum_{j compatible with i and board} p[j]
+// Traverser hands that conflict with the board get 0.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include "gpusolver/cards.hpp"
+
+namespace gs {
+
+// Per (board, traverser hand) lookup record; layout shared with the Metal kernels (16 bytes).
+struct TravLookup {
+  uint16_t g_lt;   // # valid opp hands with rank <  rank_i (position in global segment)
+  uint16_t g_le;   // # valid opp hands with rank <= rank_i
+  uint16_t c1_lt;  // absolute concat position: first entry of card c1's list with rank >= rank_i
+  uint16_t c1_le;  // absolute concat position: first entry of card c1's list with rank >  rank_i
+  uint16_t c2_lt;
+  uint16_t c2_le;
+  uint8_t c1, c2;  // the traverser hand's cards
+  uint16_t valid;  // 0 if the hand conflicts with the board
+};
+static_assert(sizeof(TravLookup) == 16);
+
+inline constexpr int kSegCount = 54;  // [0]=global start(0), [1+c]=card c list start, [53]=end
+
+class RiverTerminalIndex {
+ public:
+  // `boards`: each entry is 5 distinct cards. Ranks come from OMPEval.
+  RiverTerminalIndex(std::vector<Hole> trav, std::vector<Hole> opp, std::vector<std::array<Card, 5>> boards);
+
+  int n_trav() const { return int(trav_.size()); }
+  int n_opp() const { return int(opp_.size()); }
+  int n_boards() const { return int(boards_.size()); }
+  int concat_stride() const { return concat_stride_; }  // 3 * n_opp
+
+  const std::vector<Hole>& trav_holes() const { return trav_; }
+  const std::vector<Hole>& opp_holes() const { return opp_; }
+  const std::array<Card, 5>& board(int b) const { return boards_[b]; }
+
+  // Number of opponent hands not blocked by board b.
+  int n_valid_opp(int b) const { return n_valid_opp_[b]; }
+  // Rank of traverser / opponent hand on board b (0 = conflicts with board; higher = stronger).
+  uint16_t trav_rank(int b, int i) const { return trav_rank_[size_t(b) * n_trav() + i]; }
+  uint16_t opp_rank(int b, int j) const { return opp_rank_[size_t(b) * n_opp() + j]; }
+
+  // Flat arrays (also uploaded to the GPU as-is).
+  const std::vector<uint16_t>& concat_order() const { return concat_order_; }  // [board][stride]
+  const std::vector<uint16_t>& segments() const { return seg_; }               // [board][kSegCount]
+  const std::vector<TravLookup>& lookups() const { return lookup_; }           // [board][n_trav]
+  const std::vector<int16_t>& same_hand() const { return same_hand_; }         // [n_trav] opp index or -1
+  // Rank-ascending valid traverser hands per board (for the sweep reference): [board][n_trav], first
+  // n_valid_trav(b) entries used.
+  const std::vector<uint16_t>& trav_sorted() const { return trav_sorted_; }
+  int n_valid_trav(int b) const { return n_valid_trav_[b]; }
+
+ private:
+  std::vector<Hole> trav_, opp_;
+  std::vector<std::array<Card, 5>> boards_;
+  int concat_stride_ = 0;
+  std::vector<uint16_t> trav_rank_, opp_rank_;
+  std::vector<uint16_t> n_valid_opp_, n_valid_trav_;
+  std::vector<uint16_t> concat_order_, seg_, trav_sorted_;
+  std::vector<TravLookup> lookup_;
+  std::vector<int16_t> same_hand_;
+};
+
+// ---------------------------------------------------------------------------
+// CPU kernels. `reach` has n_opp entries, `out` has n_trav entries.
+// ---------------------------------------------------------------------------
+
+// O(n_trav * n_opp) double-precision reference.
+void showdown_naive(const RiverTerminalIndex& ix, int board, const float* reach, float payoff, float* out);
+void fold_naive(const RiverTerminalIndex& ix, int board, const float* reach, float payoff, float* out);
+
+// O(n) two-pass rank sweep with per-card running sums in double precision
+// (the classic CPU algorithm; postflop-solver-style baseline).
+void showdown_sweep_f64(const RiverTerminalIndex& ix, int board, const float* reach, float payoff, float* out);
+void fold_bins_f64(const RiverTerminalIndex& ix, int board, const float* reach, float payoff, float* out);
+
+// Prefix-scan formulation, f32, evaluating W terminals of the same board at once
+// (SIMD lanes across terminals). W in {1, 4, 8}.
+template <int W>
+void showdown_scan(const RiverTerminalIndex& ix, int board, const float* const* reach, const float* payoff,
+                   float* const* out);
+template <int W>
+void fold_scan(const RiverTerminalIndex& ix, int board, const float* const* reach, const float* payoff,
+               float* const* out);
+
+}  // namespace gs

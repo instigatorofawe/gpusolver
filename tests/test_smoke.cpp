@@ -39,3 +39,21 @@ TEST(ompeval_board_plays_tie) {
   CHECK_EQ(ev.evaluate(b + omp::Hand(card(0, 1)) + omp::Hand(card(1, 2))),
            ev.evaluate(b + omp::Hand(card(2, 1)) + omp::Hand(card(3, 2))));
 }
+
+#include <Eigen/Core>
+
+TEST(eigen_neon_vectorized_map_over_external_buffer) {
+#if !defined(EIGEN_VECTORIZE_NEON)
+  CHECK(false);  // expect NEON vectorization on Apple Silicon
+#endif
+  // Eigen maps over preallocated storage: no heap allocation inside the solve.
+  alignas(64) static float reach[1024], strat[1024], out[1024];
+  for (int i = 0; i < 1024; ++i) {
+    reach[i] = 1.f;
+    strat[i] = 0.25f;
+  }
+  using Vec = Eigen::Map<Eigen::ArrayXf, Eigen::Aligned64>;
+  Vec r(reach, 1024), s(strat, 1024), o(out, 1024);
+  o = r * s;
+  CHECK_NEAR(o.sum(), 256.0, 1e-4);
+}

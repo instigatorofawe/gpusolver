@@ -1,6 +1,7 @@
 set(TEST_SOURCES
   test_main.cpp
-  test_smoke.cpp)
+  test_smoke.cpp
+  test_terminal_eval.cpp)
 if(GPUSOLVER_ENABLE_METAL)
   list(APPEND TEST_SOURCES test_metal.mm)
 endif()

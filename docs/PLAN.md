@@ -1,6 +1,6 @@
 # gpusolver: background, design, and plan
 
-Status: draft, 2026-12-05. Milestone M0 (repo/build setup + hardware probe) is done.
+Status: draft, 2026-12-05. M0 is done (repo/build setup, hardware probe, postflop-solver baseline profile). M5 (terminal-evaluation study) is in progress.
 
 ## 1. Goal
 
@@ -87,6 +87,7 @@ Source: `build/bench/hw_probe`.
 | CPU (8 thr) + GPU concurrently | 62 + 170 = **232 GB/s total** |
 | Command buffer round trip (commit + wait) | ~108 µs |
 | Serial dispatches inside one encoder | ~0.5 µs GPU, ~0.1 µs CPU encode, per dispatch |
+| Dispatch granularity (16k nodes × 1024 hands) | per-node serial 9 GB/s, per-node concurrent 75 GB/s, batched 183–245 GB/s (see point 2 below) |
 | Showdown, O(n) sweep, 1 core, scalar | n=256: 0.67 µs; n=512: 1.28 µs; n=1081: 2.64 µs per terminal |
 | Showdown as GEMM, n=1081 (K=256 / 1024 terminals per board) | Accelerate 0.77 / 0.69 µs, MPS fp16 2.4 / 0.40 µs per terminal |
 | Showdown as GEMM, n=256 (K=256) | Accelerate 0.074 µs, MPS fp16 0.074 µs per terminal |
@@ -108,9 +109,30 @@ What this means:
 
    A realistic expectation is a modest end-to-end speedup, maybe 1.5–3×. M4–M6 will show whether that holds.
    "No meaningful speedup" is also an acceptable, publishable answer.
-2. **Never synchronize inside an iteration.** One `MTLCommandBuffer` per iteration (or per several iterations),
-   with one dispatch per tree level and stage. About 100 dispatches cost ~50 µs, which is negligible next to
-   an iteration measured in tens of milliseconds.
+2. **Never synchronize inside an iteration, and make each dispatch cover many nodes.** The CPU can walk the
+   tree and queue GPU work as it goes without blocking: encoding costs about 0.1 µs per dispatch. The problem
+   is GPU utilization when each dispatch is one public node (about 1024 hands). Same total work (16k nodes ×
+   1024 hands, triad):
+
+   | Issue pattern | Dispatches | GPU time | Effective bandwidth |
+   |---|---|---|---|
+   | 1 per node, serial encoder | 16384 | 22.8 ms | 9 GB/s |
+   | 1 per node, concurrent encoder | 16384 | 2.7 ms | 75 GB/s |
+   | 1 per 64 nodes | 256 | 1.1 ms | 183 GB/s |
+   | 1 for all nodes | 1 | 0.8 ms | 245 GB/s |
+
+   So the CPU should walk the **template** tree (a few hundred nodes) and emit one dispatch per template node
+   that covers all boards, or one per level. That is "queue as we traverse" at a granularity the GPU can use.
+   A flop iteration then needs hundreds of dispatches, and encoding takes tens of µs.
+
+   Fine-grained per-node dependencies do not pay off either. Concurrent encoders only have encoder-wide
+   barriers (`memoryBarrierWithScope:`), not per-dependency edges. A node-level dependency graph therefore
+   collapses to "all nodes at depth d, barrier, depth d+1", which is the level-synchronous schedule.
+
+   The schedule is also **static**: vanilla CFR visits every node every iteration, and nothing the CPU sees
+   during traversal changes what it dispatches. So it can be encoded once, into an indirect command buffer or
+   a cached encode list, and replayed every iteration. Data-dependent pruning (regret-based pruning) would
+   change that, so it is deferred.
 3. **Dense-GEMM showdown is not a clear win.** At n = 1081 the GPU or AMX GEMM roughly matches a multicore
    O(n) sweep (2.64 µs ÷ ~10 cores ≈ 0.26 µs per terminal). For narrow ranges (n ≈ 256) the two are about equal.
    The more promising GPU approach is a **parallel sweep**: prefix sums over rank order, plus a short
@@ -119,6 +141,81 @@ What this means:
 4. **Unified memory means zero-copy.** Tree arrays live in `MTLStorageModeShared` buffers, and the CPU reads
    results (exploitability, strategies) directly. Switching backends or running a hybrid needs no data
    movement.
+
+5. **Unified memory is what makes the CPU+GPU split viable.** A hybrid iteration passes every terminal's
+   opponent reach to the GPU and gets the terminal values back. For the small tree in §3a that is ~673k
+   terminals × ~3.4 KB ≈ **2.3 GB per iteration**. Here it is zero-copy: the GPU reads what the CPU just
+   wrote, often from the system-level cache. On a discrete GPU the same exchange crosses PCIe: ~90 ms at
+   ~25 GB/s (PCIe 4.0 x16), against postflop-solver's 158 ms for the whole iteration. That would force
+   the entire solve onto the GPU, and the whole tree into VRAM. Unified memory also gives ~38 GB of
+   GPU-visible memory, against 8–24 GB of VRAM on typical consumer cards.
+   The flip side: a high-end discrete GPU has 1–3.4 TB/s of its own bandwidth, versus 273 GB/s shared
+   between CPU and GPU here. A fully GPU-resident solver on such a card would win on raw throughput; Apple
+   Silicon's advantage is cheap cooperation, not bandwidth.
+
+## 3a. Baseline: where postflop-solver spends its time (measured 2026-12-05)
+
+postflop-solver `9d1509f`, built with `-C target-cpu=native`, rayon on 12 threads. It was profiled with
+Instruments Time Profiler on a scratch copy where a few functions were marked `#[inline(never)]` so samples
+can be attributed to phases; that changed timing by 0.3%. Tools and steps: `tools/pfs_baseline/`.
+
+Spot: SRP BTN vs BB, 100bb, ranges of 372 (OOP) / 483 (IP) combos.
+
+| Tree | Flop | Memory (f32) | ms/iter | Showdown | Fold | Regret matching | malloc/free | Other node ops |
+|---|---|---|---|---|---|---|---|---|
+| Large: flop 33/75% + 3x raise; turn/river 50/100% + 3x | QsJh2h | 11.9 GiB | 867 | 42.6% | 21.2% | 10.8% | ~5.5% | ~20% |
+| Small: flop 33%, no raise; turn/river 75% + 3x | QsJh2h | 1.7 GiB | 158 | 40.2% | 19.6% | 11.8% | ~5.5% | ~23% |
+| Small, monotone | 9s6s3s | 0.8 GiB | 80 | 41.4% | 20.5% | 10.4% | ~6% | ~22% |
+
+* **Terminal evaluation is 60–64% of CPU time** on every tree and texture, so f ≈ 0.6 in the §3 model.
+* **Per terminal**: the large tree evaluates 2.66M showdowns and 2.17M folds per iteration (both
+  traversals), averaging 428 traverser hands each. That costs about **1.5 CPU-µs per showdown** and **0.9 CPU-µs
+  per fold**. These are the numbers our terminal kernels must beat.
+* **The solver is compute-bound, not bandwidth-bound.** Thread scaling is 1 / 4 / 8 / 12 threads →
+  6290 / 1730 / 973 / 862 ms/iter, near-linear on the P-cores. With 16-bit compressed storage it runs at 905
+  ms/iter, slightly *slower* than fp32: halving the bytes does not help. Effective bandwidth is only about
+  30–40 GB/s, 15–20% of the roofline.
+* **Allocation**: it allocates vectors at every node visit (`cfv_actions`, the strategy returned by
+  `regret_matching`, and chance-node scratch). Its allocation-free `custom-alloc` path needs nightly Rust.
+  That costs ~5.5% in malloc/free. Another ~4% (memmove/memset) is real copying and zeroing work.
+
+Takeaway: the GPU's target is terminal evaluation, which is compute-bound, embarrassingly parallel across
+terminals × boards, and most of the time. A hand-tuned CPU can also gain here (f32, NEON across terminals,
+no allocation, and our scan formulation). So the fair comparison is our own optimized CPU path, not
+postflop-solver.
+
+## 3b. Terminal-evaluation study (M5, first pass, 2026-12-05)
+
+`build/bench/terminal_bench`: the real QsJh2h ranges (372 / 483 hands), all 1,176 river boards × 64
+terminals per board, in both traversal directions. Every variant is checked against the O(n²) reference;
+max relative error ≤ 2e-6, except fp16 GEMM at 4e-4. "Machine" means all 12 CPU cores (GCD) or the whole
+GPU. Three runs agree within ~5%; MPS varies by up to 2×.
+
+| ns per terminal (machine) | Showdown | Fold |
+|---|---|---|
+| CPU f64 sweep / bins (postflop-solver style), 12 cores | 281–296 | 114–124 |
+| postflop-solver in-solver (from §3a, ~11 cores busy) | ~135 | ~85 |
+| CPU f32 scan, 1 terminal per pass | 163–184 | 72–76 |
+| **CPU f32 scan, NEON 8 terminals per pass** | **46–55** | **33–35** |
+| GPU scan, 1 terminal per threadgroup | 54–57 | 43–45 |
+| **GPU scan, 4 terminals per threadgroup (float4)** | **46–48** | **26** |
+| MPS batched GEMM fp32 / fp16 | 80–234 / 66–83 | – |
+| Accelerate sgemm (1 board per core / BLAS threads) | 167 / 496 | – |
+
+* **The prefix-scan formulation is the right algorithm on both CPU and GPU.** With SIMD lanes spanning
+  terminals on the same board, the CPU version is ~6× faster than the f64 sweep and ~3× faster than
+  postflop-solver's in-solver cost.
+* **Dense GEMM is dropped.** It is slower than the scan on both Accelerate and MPS, and fp16 loses
+  precision. No `accel` backend.
+* **Today, GPU ≈ CPU on raw terminal throughput.** The first GPU kernels are not yet tuned: the float4
+  kernel uses 28.8 KB of threadgroup memory, so likely only one threadgroup fits per GPU core. Both are
+  ~3× above the bandwidth floor: ~3.4 KB moved per terminal ÷ ~220 GB/s ≈ 15 ns.
+* **So the case for GPU terminals is mainly *overlap*.** While the GPU evaluates terminals, the CPU does
+  the node math. Terminals are ~60% of the work, so perfect overlap gives up to ~2.5× over CPU-only. Both
+  sides currently use ~70 GB/s, well within the 232 GB/s combined. Tuning the GPU kernel (occupancy,
+  fewer barriers) toward the 15 ns floor would add to that.
+* Caveat: reach vectors in a real solve are sparser than our synthetic ones (regret matching produces
+  exact zeros). The sweep's zero-skip benefits from that; the scan does not. We will re-measure in-solver.
 
 ## 4. Architecture
 
@@ -147,30 +244,59 @@ rank tables                      : [river_board][hand]  (+ sort order, per-card 
 * Runouts after an all-in become a "multi-runout showdown" terminal: equity over the remaining cards, with no
   action template below it.
 
-### 4.2 An iteration as level-synchronous passes
+### 4.2 CPU side: Eigen, static sizes, no allocation during the solve
 
-For traverser p (alternating):
+* **Arena allocation**: every per-node array (regrets, cumulative strategy, and reach/cfv scratch) is allocated
+  once, when the tree is built, in `MTLStorageModeShared` memory so the GPU can see it. The solve loop never
+  allocates. Reach and cfv share one buffer per node: once a node's reach has been consumed (by its children
+  or its terminal evaluation), the bottom-up pass overwrites it with the node's counterfactual values.
+* **Eigen for node math**: regret matching, reach × strategy, Σσ·cfv, DCFR regret and strategy updates. These
+  use `Eigen::Map<Array…, Aligned64>` views over arena memory (vectorized with NEON, expression templates
+  fuse the loops, and nothing is allocated).
+* **Static sizes wherever possible**: compile-time capacities, e.g. `kMaxHands = 1326` padded to a multiple of
+  16, `kMaxActions`, 52-entry card tables, and fixed-capacity per-thread scratch (`std::array` /
+  `Eigen::Array<float, Dynamic, 1, 0, kMaxHands, 1>`). Runtime sizes (the actual range size and action count)
+  only select a prefix.
+* **Hand-written kernels for gather/scan work**: terminal evaluation (sorted sweep or prefix-scan formulation)
+  is gather-heavy and doesn't map onto Eigen. It uses plain C++ with clang vector types (NEON). Lanes run
+  across terminals that share a board, so the gather indices are the same in every lane.
 
-1. **Regret matching**: current strategy σ from positive regrets. Elementwise per (node, board, hand).
-2. **Top-down pass**: propagate opponent reach level by level. Multiply by σ at the opponent's nodes; apply
-   blocker masks at chance nodes.
-3. **Terminals**: fold and showdown values for all terminals × boards.
-4. **Bottom-up pass**: aggregate counterfactual values. At p's nodes, update regrets (with DCFR discount) and
-   the average strategy. Fuse step 1 into this pass where possible.
+### 4.3 GPU side: batched across nodes, only where it pays
 
-Each stage is one dispatch per level. On Metal the whole iteration is encoded into a single command buffer.
-We start in fp32. Reduced-precision storage for regrets and cumulative strategy comes next, because bytes
-moved is the bottleneck.
+The GPU does not run the whole iteration by default. It takes **batches of work that profiling shows it does
+better**: first terminal evaluation, then other stages only if measured to win.
 
-### 4.3 Backends
+* **One dispatch covers many nodes**: all fold or showdown terminals × all boards in a chunk of the tree, so
+  thousands of (terminal, board) items, as measured in §3 point 2.
+* **Unified memory**: the CPU writes terminal reach vectors into shared buffers, the GPU writes terminal cfvs
+  back in place, nothing is copied. Synchronization uses `MTLSharedEvent` or completion handlers per batch,
+  never per node.
+* **Overlapping CPU and GPU**: within one traversal, the subtrees under different turn cards are independent.
+  Chunk the tree by turn card (or a group of turn cards) and pipeline the chunks: the CPU runs the top-down
+  pass for chunk i+1 and the bottom-up pass for chunk i−1 while the GPU evaluates chunk i's terminals. The
+  CPU then never waits for the GPU, provided GPU batch time ≤ CPU work per chunk.
+* Turn-street and flop-street terminals (folds, early all-ins) are few. They can stay on the CPU if batching
+  them isn't worth it.
+
+An iteration for traverser p (alternating updates):
+
+1. **Top-down (CPU, Eigen)**: regret matching → σ, then reach propagation. Chance nodes apply blocker masks.
+2. **Terminals (GPU batch, or CPU)**: fold and showdown cfvs for every terminal × board in the chunk.
+3. **Bottom-up (CPU, Eigen)**: aggregate cfvs; at p's nodes update regrets (DCFR discount) and the cumulative
+   strategy.
+
+fp32 throughout at first. Reduced-precision storage is deferred until something is actually bandwidth-bound
+(the baseline shows postflop-solver isn't).
+
+### 4.3a Backends
 
 | Backend | Purpose |
 |---|---|
-| `cpu_ref` | Recursive, scalar, simple. Correctness oracle for small spots. |
-| `cpu` | Level-major, multithreaded, NEON. **The baseline.** |
-| `accel` | `cpu` plus Accelerate where it wins (GEMM showdown variant, vDSP/vForce). |
-| `metal` | Custom compute kernels, plus an MPS GEMM showdown variant for the M5 study. |
-| `hybrid` | CPU+GPU split by board range or by stage. Only if M5/M6 data justifies it, given the shared bandwidth. |
+| `cpu_ref` | Recursive, scalar, simple; per-thread depth-indexed scratch preallocated. Correctness oracle for small spots. |
+| `cpu` | Optimized CPU-only solver (Eigen node ops, NEON terminal kernels, all cores). **The baseline.** |
+| `hybrid` | `cpu` with GPU-batched terminal evaluation (and later any other stage that measures faster), pipelined by chunk. **The main target.** |
+| `metal_full` | Optional experiment: the whole iteration on GPU (level-synchronous kernels). Only if `hybrid` profiles show the CPU-side node ops dominating. |
+| `accel` | Experiment: GEMM-based showdown via Accelerate (AMX/SME); kept only if the M5 study shows a win. |
 
 All backends sit behind one interface: `iterate(n)`, `exploitability()`, `strategy(node)`, `ev(node)`.
 
@@ -212,14 +338,14 @@ docs/                this plan, results
 
 | # | Milestone | Exit criteria |
 |---|---|---|
-| M0 | Repo, CMake, Metal embed pipeline, OMPEval, hardware probe | ✅ builds; tests pass; §3 numbers |
+| M0 | Repo, CMake, Metal embed pipeline, OMPEval, Eigen, hardware probe, postflop-solver baseline profile | ✅ builds; tests pass; §3, §3a numbers |
 | M1 | Poker primitives: cards/combos (1326 indexing), range parser (weights, Pio-style syntax), boards, rank tables via OMPEval, suit-isomorphism utilities | Brute-force-checked tests |
 | M2 | Game tree: config (pot, stacks, bet/raise sizes per street, all-in threshold, raise cap), builder producing templates × boards, memory estimator | Node counts match hand-computed / postflop-solver configs |
 | M3 | `cpu_ref`: DCFR + best response, river → turn → flop | Exploitability → 0 on S1; EVs match postflop-solver on S1/S2 |
-| M4 | `cpu`: optimized level-major multithreaded backend | Within ~1.5× of postflop-solver on S3 (or faster); roofline utilization reported |
-| M5 | Terminal-evaluation study: scalar/NEON sweep, GEMM (Accelerate, MPS fp32/fp16), GPU parallel sweep, fused simdgroup-matrix kernel | Decision backed by data for each backend |
-| M6 | `metal`: full iteration on GPU, one command buffer per iteration | Matches `cpu` within tolerance; S1–S4 timings |
-| M7 | Optimization: reduced-precision storage (both backends), kernel fusion, isomorphism, hybrid experiments | Time-to-exploitability table, CPU vs GPU |
+| M5 | **Terminal-evaluation study (pulled forward; first pass done, §3b; GPU kernel tuning open)**: f64 sweep (postflop-solver style), f32 prefix-scan formulation (scalar and NEON across terminals), GPU batched scan kernel, GEMM (Accelerate / MPS) | Per-terminal cost table on the real ranges; decision for CPU and GPU paths |
+| M4 | `cpu`: optimized backend (Eigen node ops, M5 terminal kernels, arena allocation) | Faster than postflop-solver on S3; profile breakdown |
+| M6 | `hybrid`: GPU-batched terminal evaluation, pipelined by turn-card chunks | Matches `cpu` within tolerance; S1–S4 time-to-exploitability vs `cpu` |
+| M7 | Optimization: move further stages to GPU only where measured faster; isomorphism; reduced precision if bandwidth-bound; optional `metal_full` | Time-to-exploitability table, CPU vs hybrid |
 | M8 | Usability: CLI with JSON config, strategy dump/query, optional Python bindings | — |
 
 ## 8. Risks and open questions

@@ -58,13 +58,34 @@ get_target_property(_omp_inc ompeval INTERFACE_INCLUDE_DIRECTORIES)
 set_target_properties(ompeval PROPERTIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_omp_inc}")
 
 # ---------------------------------------------------------------------------
+# Third-party: Eigen (header-only; CPU-side vector math, NEON-vectorized)
+# Uses an installed Eigen >= 5 (e.g. Homebrew) if found, otherwise fetches 5.0.1.
+# ---------------------------------------------------------------------------
+find_package(Eigen3 5.0 CONFIG QUIET)
+if(NOT TARGET Eigen3::Eigen)
+  FetchContent_Declare(eigen
+    GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
+    GIT_TAG        bc3b39870ecb690a623a3f49149a358b95c5781d  # 5.0.1
+    GIT_SHALLOW    FALSE)
+  set(EIGEN_BUILD_TESTING   OFF CACHE BOOL "" FORCE)
+  set(EIGEN_BUILD_DOC       OFF CACHE BOOL "" FORCE)
+  set(EIGEN_BUILD_PKGCONFIG OFF CACHE BOOL "" FORCE)
+  set(BUILD_TESTING         OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(eigen)
+  message(STATUS "Eigen: fetched 5.0.1")
+else()
+  message(STATUS "Eigen: found ${Eigen3_VERSION} at ${Eigen3_DIR}")
+endif()
+
+# ---------------------------------------------------------------------------
 # Core library (platform-neutral C++: cards, ranges, tree, CPU solver)
 # ---------------------------------------------------------------------------
 add_library(gpusolver_core STATIC
-  src/core/build_info.cpp)
+  src/core/build_info.cpp
+  src/core/terminal_eval.cpp)
 target_include_directories(gpusolver_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gpusolver_core
-  PUBLIC  ompeval
+  PUBLIC  ompeval Eigen3::Eigen
   PRIVATE gpusolver_options)
 target_compile_definitions(gpusolver_core PUBLIC
   GPUSOLVER_HAS_METAL=$<BOOL:${GPUSOLVER_ENABLE_METAL}>
@@ -83,7 +104,8 @@ if(GPUSOLVER_ENABLE_METAL)
   include(GpusolverMetal)
 
   set(GPUSOLVER_SHADERS
-    src/metal/shaders/probe.metal)
+    src/metal/shaders/probe.metal
+    src/metal/shaders/terminal_eval.metal)
 
   gpusolver_embed_metal_library(gpusolver_metallib
     SOURCES ${GPUSOLVER_SHADERS}

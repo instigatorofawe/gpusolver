@@ -167,6 +167,55 @@ void probe_dispatch(gs::metal::Context& ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// 2b. Dispatch granularity: the same total work issued as one dispatch per
+//     "public node" (1024 hands each) vs a few big batched dispatches.
+// ---------------------------------------------------------------------------
+void probe_granularity(gs::metal::Context& ctx) {
+  std::printf("\n== Dispatch granularity (triad over N nodes x 1024 hands, fp32) ==\n");
+  id<MTLComputePipelineState> pso = ctx.pipeline("triad_f4");
+  const float s = 1.0001f;
+  for (uint32_t nodes : {1024u, 16384u}) {
+    const uint32_t hands = 1024, node_n4 = hands / 4, total_n4 = nodes * node_n4;
+    const size_t bytes = size_t(total_n4) * 16;
+    id<MTLBuffer> A = ctx.shared_buffer(bytes), B = ctx.shared_buffer(bytes), C = ctx.shared_buffer(bytes);
+    std::memset(B.contents, 0, bytes);
+    std::memset(C.contents, 0, bytes);
+
+    auto run = [&](const char* label, int per_dispatch_nodes, MTLDispatchType type) {
+      double best_gpu = 1e9, best_enc = 1e9;
+      for (int trial = 0; trial < 5; ++trial) {
+        auto t0 = Clock::now();
+        id<MTLCommandBuffer> cb = [ctx.queue() commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:type];
+        [enc setComputePipelineState:pso];
+        [enc setBytes:&s length:sizeof(s) atIndex:3];
+        const uint32_t n4 = per_dispatch_nodes * node_n4;
+        [enc setBytes:&n4 length:sizeof(n4) atIndex:4];
+        for (uint32_t first = 0; first < nodes; first += per_dispatch_nodes) {
+          const NSUInteger off = NSUInteger(first) * node_n4 * 16;
+          [enc setBuffer:A offset:off atIndex:0];
+          [enc setBuffer:B offset:off atIndex:1];
+          [enc setBuffer:C offset:off atIndex:2];
+          [enc dispatchThreads:MTLSizeMake(n4, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        }
+        [enc endEncoding];
+        best_enc = std::min(best_enc, secs_since(t0));
+        [cb commit];
+        [cb waitUntilCompleted];
+        best_gpu = std::min(best_gpu, cb.GPUEndTime - cb.GPUStartTime);
+      }
+      const int dispatches = int(nodes / per_dispatch_nodes);
+      std::printf("  %5u nodes | %-34s | %6d dispatches | GPU %8.3f ms (%6.1f GB/s) | CPU encode %7.3f ms\n",
+                  nodes, label, dispatches, best_gpu * 1e3, 3.0 * bytes / best_gpu / 1e9, best_enc * 1e3);
+    };
+    run("1 dispatch per node, serial", 1, MTLDispatchTypeSerial);
+    run("1 dispatch per node, concurrent", 1, MTLDispatchTypeConcurrent);
+    run("1 dispatch per 64 nodes, serial", 64, MTLDispatchTypeSerial);
+    run("1 dispatch for all nodes", int(nodes), MTLDispatchTypeSerial);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 3. Showdown as GEMM vs O(n) sweep
 // ---------------------------------------------------------------------------
 // Sorted-sweep showdown: hands sorted ascending by rank; for each hand i,
@@ -320,6 +369,7 @@ int main(int argc, char** argv) {
     std::printf("%s\n%s\n", gs::build_info().c_str(), ctx.description().c_str());
     probe_bandwidth(ctx);
     probe_dispatch(ctx);
+    probe_granularity(ctx);
     probe_showdown(ctx);
   }
   return 0;
