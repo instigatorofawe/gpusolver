@@ -2,7 +2,7 @@
 // on real ranges and all river runouts of a flop.
 //
 // Usage: terminal_bench [ranges-file] [--terminals K] [--gemm-boards N] [--reps N] [--cpu-only]
-//                       [--threads N] [--thread-sweep]
+//                       [--threads N] [--thread-sweep] [--boards N] [--hot-rows]
 //   ranges-file defaults to bench/data/srp_btn_bb_QsJh2h.txt (lines: "flop <cards>", "oop <holes...>",
 //   "ip <holes...>").
 //   --reps N        timing rounds; CPU variants are timed in interleaved rounds, min over rounds (default 5)
@@ -10,6 +10,11 @@
 //   --gemm-boards 0 skip the GEMM experiments
 //   --threads N     CPU "machine" runs use a pool of N threads (default: GCD dispatch_apply, all cores)
 //   --thread-sweep  also time the best CPU kernels under GCD and pools of 4 / 8 / 10 / 12 threads
+//   --hot-rows      CPU only: every board reuses the reach/out rows of 16 boards (~3.5 MB), so rows stay in
+//                   cache and only the per-board tables stream; errors are not checked in this mode
+//   --boards N      use N evenly spaced river boards instead of all 1176: with N ~ 96 the reach/out rows
+//                   (~21 MB at 64 terminals) stay in the caches between rounds, modelling a pipelined chunk
+//                   whose rows were just written; the default streams ~260 MB per kind from DRAM
 #import <Accelerate/Accelerate.h>
 #import <Metal/Metal.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
@@ -84,9 +89,12 @@ Spot load_spot(const std::string& path) {
 
 struct Batch {
   int K = 0, B = 0, nt = 0, no = 0;
+  int hot = 0;  // CPU only: > 0 = board b uses the rows of board b % hot (cache-resident rows)
   id<MTLBuffer> reach, out, payoff;  // shared memory: [K][B][no], [K][B][nt], [K]
-  float* reach_at(int k, int b) const { return (float*)reach.contents + (size_t(k) * B + b) * no; }
-  float* out_at(int k, int b) const { return (float*)out.contents + (size_t(k) * B + b) * nt; }
+  float* reach_at(int k, int b) const {
+    return (float*)reach.contents + (size_t(k) * B + (hot ? b % hot : b)) * no;
+  }
+  float* out_at(int k, int b) const { return (float*)out.contents + (size_t(k) * B + (hot ? b % hot : b)) * nt; }
   const float* pay() const { return (const float*)payoff.contents; }
 };
 
@@ -233,8 +241,8 @@ struct Results {
 };
 
 struct Options {
-  int K = 64, gemm_boards = 96, reps = 5, threads = 0;
-  bool cpu_only = false, thread_sweep = false;
+  int K = 64, gemm_boards = 96, reps = 5, threads = 0, boards = 0;
+  bool cpu_only = false, thread_sweep = false, hot_rows = false;
 };
 
 void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs::Hole> trav,
@@ -262,6 +270,7 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
       for (int j = 0; j < no; ++j) r[j] = (ix.opp_rank(b, j) == 0 || u(rng) < 0.15f) ? 0.f : u(rng);
     }
   }
+  if (opt.hot_rows) bt.hot = 16;
   const double terms_all = double(K) * B;
   const int b1 = std::min(B, 48);  // boards used for single-thread timing
   const double terms_1t = double(K) * b1;
@@ -304,9 +313,11 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
     }
   std::vector<Row> sd, fd;
   for (size_t v = 0; v < vars.size(); ++v) {
-    clear_out(bt);
-    runner(B, vars[v].per_board);
-    rows[v].err = validate(ix, bt, vars[v].fold);
+    if (!bt.hot) {
+      clear_out(bt);
+      runner(B, vars[v].per_board);
+      rows[v].err = validate(ix, bt, vars[v].fold);
+    }
     (vars[v].fold ? fd : sd).push_back(rows[v]);
   }
 
@@ -580,7 +591,9 @@ int main(int argc, char** argv) {
       else if (!std::strcmp(argv[i], "--gemm-boards") && i + 1 < argc) opt.gemm_boards = std::atoi(argv[++i]);
       else if (!std::strcmp(argv[i], "--reps") && i + 1 < argc) opt.reps = std::max(1, std::atoi(argv[++i]));
       else if (!std::strcmp(argv[i], "--threads") && i + 1 < argc) opt.threads = std::atoi(argv[++i]);
+      else if (!std::strcmp(argv[i], "--boards") && i + 1 < argc) opt.boards = std::atoi(argv[++i]);
       else if (!std::strcmp(argv[i], "--cpu-only")) opt.cpu_only = true;
+      else if (!std::strcmp(argv[i], "--hot-rows")) opt.hot_rows = opt.cpu_only = true;
       else if (!std::strcmp(argv[i], "--thread-sweep")) opt.thread_sweep = true;
       else path = argv[i];
     }
@@ -593,6 +606,11 @@ int main(int argc, char** argv) {
       for (int r = t + 1; r < 52; ++r)
         if (!(fm & (gs::card_bit(gs::Card(t)) | gs::card_bit(gs::Card(r)))))
           boards.push_back({spot.flop[0], spot.flop[1], spot.flop[2], gs::Card(t), gs::Card(r)});
+    if (opt.boards > 0 && opt.boards < int(boards.size())) {  // evenly spaced subset
+      std::vector<std::array<gs::Card, 5>> sub;
+      for (int i = 0; i < opt.boards; ++i) sub.push_back(boards[size_t(i) * boards.size() / size_t(opt.boards)]);
+      boards = std::move(sub);
+    }
 
     gs::metal::Context ctx;
     std::printf("%s\nspot %s: flop", ctx.description().c_str(), path.c_str());

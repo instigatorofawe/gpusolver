@@ -287,25 +287,40 @@ inline Lane<Q> load_payoff(const float* payoff) {
   return r;
 }
 
-// R[j * Q + g] = lanes 4g..4g+3 of opponent hand j; R[n * Q + g] = 0.
+// Lane-interleaved arrays are stored as Q planes of V4 ("SoA by quad"): plane g holds lanes 4g..4g+3 of
+// every entry, so an entry of plane g is one `ldr q, [plane, idx, lsl #4]` with no address arithmetic.
 template <int Q>
-void interleave(const float* const* reach, int n, V4* __restrict R) {
+struct Planes {
+  V4* p[Q];
+  Planes(V4* base, int stride) {
+    for (int g = 0; g < Q; ++g) p[g] = base + size_t(g) * size_t(stride);
+  }
+};
+
+// Plane stride (in V4) for n entries: a multiple of 4 V4 (64 bytes), odd in cache lines so that planes do not
+// alias the same L1 sets.
+constexpr int plane_stride(int n) { return ((n + 3) & ~3) | 4; }
+
+// R.p[g][j] = lanes 4g..4g+3 of opponent hand j for j < n; R.p[g][n] = 0.
+template <int Q>
+void interleave(const float* const* reach, int n, const Planes<Q>& R) {
   int j = 0;
   for (; j + 4 <= n; j += 4) {
     for (int g = 0; g < Q; ++g) {
       V4 a = load4u(reach[4 * g] + j), b = load4u(reach[4 * g + 1] + j);
       V4 c = load4u(reach[4 * g + 2] + j), d = load4u(reach[4 * g + 3] + j);
       transpose4(a, b, c, d);
-      R[(j + 0) * Q + g] = a;
-      R[(j + 1) * Q + g] = b;
-      R[(j + 2) * Q + g] = c;
-      R[(j + 3) * Q + g] = d;
+      V4* r = R.p[g] + j;
+      r[0] = a;
+      r[1] = b;
+      r[2] = c;
+      r[3] = d;
     }
   }
   for (; j < n; ++j)
     for (int g = 0; g < Q; ++g)
-      R[j * Q + g] = V4{reach[4 * g][j], reach[4 * g + 1][j], reach[4 * g + 2][j], reach[4 * g + 3][j]};
-  for (int g = 0; g < Q; ++g) R[n * Q + g] = V4(0.f);
+      R.p[g][j] = V4{reach[4 * g][j], reach[4 * g + 1][j], reach[4 * g + 2][j], reach[4 * g + 3][j]};
+  for (int g = 0; g < Q; ++g) R.p[g][n] = V4(0.f);
 }
 
 // Writes x[0..3] (traverser hands i..i+3) to the W output rows, one 4-float store per row.
@@ -357,12 +372,12 @@ inline Lane<Q> masked_scale(const Lane<Q>& x, const Lane<Q>& pay, uint16_t valid
   return r;
 }
 
-// Per-thread scratch, sized for the largest W (16 lanes = 4 quads).
+// Per-thread scratch, sized for the largest W (16 lanes = 4 quads); planes are packed with runtime strides.
 inline constexpr int kMaxQuads = 4;
 struct alignas(64) ScanScratch {
-  V4 R[(kNumCombos + 1) * kMaxQuads];
-  V4 P[(kMaxConcat + 1) * kMaxQuads];
-  V4 A[kNumCards * kMaxQuads];
+  V4 R[plane_stride(kNumCombos + 1) * kMaxQuads];
+  V4 P[plane_stride(kMaxConcat + 1) * kMaxQuads];
+  V4 A[plane_stride(kNumCards) * kMaxQuads];
 };
 ScanScratch& scan_scratch() {
   thread_local static ScanScratch s;
@@ -373,14 +388,12 @@ template <int Q>
 void showdown_lanes(const RiverTerminalIndex& ix, int b, const float* const* reach, const float* payoff,
                     float* const* out) {
   ScanScratch& S = scan_scratch();
-  V4* __restrict R = S.R;
-  V4* __restrict P = S.P;
-  V4* __restrict A = S.A;
   const int nt = ix.n_trav(), no = ix.n_opp(), nv = ix.n_valid_opp(b);
   const uint16_t* order = &ix.concat_order()[size_t(b) * ix.concat_stride()];
   const uint16_t* seg = &ix.segments()[size_t(b) * kSegCount];
   const TravLookup* lk = &ix.lookups()[size_t(b) * nt];
   const int len = seg[kSegCount - 1];
+  const Planes<Q> R(S.R, plane_stride(no + 1)), P(S.P, plane_stride(len + 1)), A(S.A, plane_stride(kNumCards));
 
   interleave<Q>(reach, no, R);
 
@@ -389,34 +402,36 @@ void showdown_lanes(const RiverTerminalIndex& ix, int b, const float* const* rea
   Lane<Q> a = zero_lane<Q>(), c = zero_lane<Q>();
   int k = 0;
   for (; k + 2 <= len; k += 2) {
-    const V4* x0 = &R[order[k] * Q];
-    const V4* x1 = &R[order[k + 1] * Q];
+    const int j0 = order[k], j1 = order[k + 1];
     for (int g = 0; g < Q; ++g) {
-      P[k * Q + g] = a.q[g] + c.q[g];
-      a.q[g] += x0[g];
-      P[(k + 1) * Q + g] = a.q[g] + c.q[g];
-      c.q[g] += x1[g];
+      P.p[g][k] = a.q[g] + c.q[g];
+      a.q[g] += R.p[g][j0];
+      P.p[g][k + 1] = a.q[g] + c.q[g];
+      c.q[g] += R.p[g][j1];
     }
   }
   for (; k <= len; ++k) {
-    for (int g = 0; g < Q; ++g) P[k * Q + g] = a.q[g] + c.q[g];
+    for (int g = 0; g < Q; ++g) P.p[g][k] = a.q[g] + c.q[g];
     if (k < len)
-      for (int g = 0; g < Q; ++g) a.q[g] += R[order[k] * Q + g];
+      for (int g = 0; g < Q; ++g) a.q[g] += R.p[g][order[k]];
   }
 
   // win - lose = P[g_lt] + P[g_le] - total - sum_c (P[c_lt] + P[c_le]) + sum_c (P[s_c] + P[e_c]) over the
   // hand's two cards c; A[c] = P[s_c] + P[e_c] - total / 2.
-  for (int c = 0; c < kNumCards; ++c)
-    for (int g = 0; g < Q; ++g)
-      A[c * Q + g] = P[seg[1 + c] * Q + g] + P[seg[2 + c] * Q + g] - 0.5f * P[nv * Q + g];
+  for (int g = 0; g < Q; ++g) {
+    const V4 half_total = 0.5f * P.p[g][nv];
+    for (int cc = 0; cc < kNumCards; ++cc) A.p[g][cc] = P.p[g][seg[1 + cc]] + P.p[g][seg[2 + cc]] - half_total;
+  }
 
   const Lane<Q> pay = load_payoff<Q>(payoff);
   auto hand = [&](int i) {
     const LookupFields L(lk[i]);
     Lane<Q> x;
-    for (int g = 0; g < Q; ++g)
-      x.q[g] = (P[L.g_lt() * Q + g] + P[L.g_le() * Q + g]) - (P[L.c1_lt() * Q + g] + P[L.c1_le() * Q + g]) -
-               (P[L.c2_lt() * Q + g] + P[L.c2_le() * Q + g]) + (A[L.c1() * Q + g] + A[L.c2() * Q + g]);
+    for (int g = 0; g < Q; ++g) {
+      const V4* Pg = P.p[g];
+      x.q[g] = (Pg[L.g_lt()] + Pg[L.g_le()]) - (Pg[L.c1_lt()] + Pg[L.c1_le()]) - (Pg[L.c2_lt()] + Pg[L.c2_le()]) +
+               (A.p[g][L.c1()] + A.p[g][L.c2()]);
+    }
     return masked_scale<Q>(x, pay, L.valid());
   };
   int i = 0;
@@ -431,51 +446,50 @@ template <int Q>
 void fold_lanes(const RiverTerminalIndex& ix, int b, const float* const* reach, const float* payoff,
                 float* const* out) {
   ScanScratch& S = scan_scratch();
-  V4* __restrict R = S.R;
-  V4* __restrict A = S.A;
   const int nt = ix.n_trav(), no = ix.n_opp();
   const uint16_t* order = &ix.concat_order()[size_t(b) * ix.concat_stride()];
   const uint16_t* seg = &ix.segments()[size_t(b) * kSegCount];
   const TravLookup* lk = &ix.lookups()[size_t(b) * nt];
   const int16_t* same = ix.same_hand().data();
+  const Planes<Q> R(S.R, plane_stride(no + 1)), A(S.A, plane_stride(kNumCards));
 
   interleave<Q>(reach, no, R);
 
   // Per-card opponent reach; each valid opponent hand is in exactly two card lists. Two accumulators per
   // card halve the add-latency chain.
   Lane<Q> total2 = zero_lane<Q>();
-  for (int c = 0; c < kNumCards; ++c) {
+  for (int cc = 0; cc < kNumCards; ++cc) {
     Lane<Q> s0 = zero_lane<Q>(), s1 = zero_lane<Q>();
-    int k = seg[1 + c];
-    const int e = seg[2 + c];
+    int k = seg[1 + cc];
+    const int e = seg[2 + cc];
     for (; k + 2 <= e; k += 2) {
-      const V4* x0 = &R[order[k] * Q];
-      const V4* x1 = &R[order[k + 1] * Q];
+      const int j0 = order[k], j1 = order[k + 1];
       for (int g = 0; g < Q; ++g) {
-        s0.q[g] += x0[g];
-        s1.q[g] += x1[g];
+        s0.q[g] += R.p[g][j0];
+        s1.q[g] += R.p[g][j1];
       }
     }
-    if (k < e) {
-      const V4* x0 = &R[order[k] * Q];
-      for (int g = 0; g < Q; ++g) s0.q[g] += x0[g];
-    }
+    if (k < e)
+      for (int g = 0; g < Q; ++g) s0.q[g] += R.p[g][order[k]];
     for (int g = 0; g < Q; ++g) {
-      A[c * Q + g] = s0.q[g] + s1.q[g];
-      total2.q[g] += A[c * Q + g];
+      const V4 cs = s0.q[g] + s1.q[g];
+      A.p[g][cc] = cs;
+      total2.q[g] += cs;
     }
   }
 
   // value = total - csum[c1] - csum[c2] + reach[same hand]  (A[c] = csum[c] - total / 2)
-  for (int c = 0; c < kNumCards; ++c)
-    for (int g = 0; g < Q; ++g) A[c * Q + g] -= 0.25f * total2.q[g];
+  for (int g = 0; g < Q; ++g) {
+    const V4 quarter = 0.25f * total2.q[g];
+    for (int cc = 0; cc < kNumCards; ++cc) A.p[g][cc] -= quarter;
+  }
 
   const Lane<Q> pay = load_payoff<Q>(payoff);
   auto hand = [&](int i) {
     const LookupFields L(lk[i]);
     const int sh = same[i] >= 0 ? same[i] : no;  // R[no] is zero
     Lane<Q> x;
-    for (int g = 0; g < Q; ++g) x.q[g] = R[sh * Q + g] - (A[L.c1() * Q + g] + A[L.c2() * Q + g]);
+    for (int g = 0; g < Q; ++g) x.q[g] = R.p[g][sh] - (A.p[g][L.c1()] + A.p[g][L.c2()]);
     return masked_scale<Q>(x, pay, L.valid());
   };
   int i = 0;
