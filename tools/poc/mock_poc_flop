@@ -1,0 +1,4 @@
+#!/bin/sh
+# Mock of postflop-solver's poc_flop example (tools/pfs_baseline/poc_flop.rs) for testing tools/poc:
+# PFS_BIN=tools/poc/mock_poc_flop. See mock_solve.py.
+exec python3 "$(dirname "$0")/mock_solve.py" --as-pfs "$@"
