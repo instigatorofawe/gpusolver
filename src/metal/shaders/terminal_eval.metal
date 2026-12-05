@@ -1,6 +1,6 @@
 // Batched river terminal evaluation (see include/gpusolver/terminal_eval.hpp for the math).
 //
-// One threadgroup evaluates one (terminal, board) item:
+// One threadgroup evaluates L terminals (L = 1, 2, 4 lanes) of one board:
 //   reach  : [terminal][board][opp_stride]   opponent reach
 //   out    : [terminal][board][trav_stride]  traverser counterfactual values
 //   payoff : [terminal]
@@ -23,273 +23,192 @@ struct TerminalParams {
   uint n_boards;
   uint n_terminals;
   uint board_offset;   // first board index of this batch in the static tables
+  uint mode;           // benchmark ablation bits (0 = normal): 1 = skip per-hand outputs, 2 = skip reach gather
 };
 
 constant constexpr uint kSegCount = 54;
-constant constexpr uint kMaxConcat = 3 * 1326;
-constant constexpr uint kThreads = 256;  // threadgroup size used by the host
-constant constexpr uint kSimdGroups = kThreads / 32;
 
-// Exclusive prefix sum of P[0..len) in place, writes P[len] = total.
-// Blocked layout: thread t owns a contiguous chunk.
-static void tg_exclusive_scan(threadgroup float* P, uint len, uint tid, uint lane, uint sg,
-                              threadgroup float* sg_tot) {
-  const uint chunk = (len + kThreads - 1) / kThreads;
-  const uint lo = min(tid * chunk, len), hi = min(lo + chunk, len);
-  float s = 0.f;
-  for (uint k = lo; k < hi; ++k) s += P[k];
-  const float excl_in_sg = simd_prefix_exclusive_sum(s);
-  if (lane == 31) sg_tot[sg] = excl_in_sg + s;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (sg == 0) {
-    const float t = lane < kSimdGroups ? sg_tot[lane] : 0.f;
-    const float e = simd_prefix_exclusive_sum(t);
-    if (lane < kSimdGroups) sg_tot[lane] = e;
-    if (lane == kSimdGroups - 1) sg_tot[kSimdGroups] = e + t;
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  float run = sg_tot[sg] + excl_in_sg;
-  for (uint k = lo; k < hi; ++k) {
-    const float x = P[k];
-    P[k] = run;
-    run += x;
-  }
-  if (tid == 0) P[len] = sg_tot[kSimdGroups];
-  threadgroup_barrier(mem_flags::mem_threadgroup);
+// ===========================================================================
+// Kernels templated on lanes (terminals per threadgroup), any threadgroup size (multiple of 32,
+// <= 1024), threadgroup memory sized by the host to the actual concat length.
+//
+// Scan: each simdgroup owns a contiguous section of the concat array and walks it in 32-wide strips,
+// gathering reach straight from device memory and writing exclusive prefixes (lane-consecutive, so no
+// bank conflicts). Section totals are scanned by one simdgroup and added back in a fix-up pass. Three
+// barriers in total.
+// ===========================================================================
+template <int L> struct LaneT { typedef vec<float, L> T; };
+template <> struct LaneT<1> { typedef float T; };
+
+template <int L> inline typename LaneT<L>::T gather_lanes(device const float* r, size_t step, uint j);
+template <> inline float gather_lanes<1>(device const float* r, size_t, uint j) { return r[j]; }
+template <> inline float2 gather_lanes<2>(device const float* r, size_t s, uint j) { return float2(r[j], r[s + j]); }
+template <> inline float4 gather_lanes<4>(device const float* r, size_t s, uint j) {
+  return float4(r[j], r[s + j], r[2 * s + j], r[3 * s + j]);
 }
 
+template <int L> inline void store_lanes(device float* o, size_t step, uint i, typename LaneT<L>::T v);
+template <> inline void store_lanes<1>(device float* o, size_t, uint i, float v) { o[i] = v; }
+template <> inline void store_lanes<2>(device float* o, size_t s, uint i, float2 v) { o[i] = v.x; o[s + i] = v.y; }
+template <> inline void store_lanes<4>(device float* o, size_t s, uint i, float4 v) {
+  o[i] = v.x; o[s + i] = v.y; o[2 * s + i] = v.z; o[3 * s + i] = v.w;
+}
+
+template <int L> inline typename LaneT<L>::T load_payoff(device const float* p, uint t0);
+template <> inline float load_payoff<1>(device const float* p, uint t0) { return p[t0]; }
+template <> inline float2 load_payoff<2>(device const float* p, uint t0) { return float2(p[t0], p[t0 + 1]); }
+template <> inline float4 load_payoff<4>(device const float* p, uint t0) {
+  return float4(p[t0], p[t0 + 1], p[t0 + 2], p[t0 + 3]);
+}
+
+constant constexpr uint kMaxSimdGroups = 32;
+
+template <int L>
 kernel void showdown_scan(device const float* reach [[buffer(0)]],
-                          device float* out [[buffer(1)]],
-                          device const float* payoff [[buffer(2)]],
-                          device const ushort* concat_order [[buffer(3)]],
-                          device const ushort* segments [[buffer(4)]],
-                          device const TravLookup* lookups [[buffer(5)]],
-                          constant TerminalParams& p [[buffer(6)]],
-                          uint2 tgpos [[threadgroup_position_in_grid]],  // x = terminal, y = board
-                          uint tid [[thread_index_in_threadgroup]],
-                          uint lane [[thread_index_in_simdgroup]],
-                          uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup float P[kMaxConcat + 1];
-  threadgroup float sg_tot[kSimdGroups + 1];
+                             device float* out [[buffer(1)]],
+                             device const float* payoff [[buffer(2)]],
+                             device const ushort* concat_order [[buffer(3)]],
+                             device const ushort* segments [[buffer(4)]],
+                             device const TravLookup* lookups [[buffer(5)]],
+                             constant TerminalParams& p [[buffer(6)]],
+                             threadgroup typename LaneT<L>::T* P [[threadgroup(0)]],  // len + 1 entries
+                             uint2 tgpos [[threadgroup_position_in_grid]],  // x = terminal group, y = board
+                             uint tid [[thread_index_in_threadgroup]],
+                             uint2 tg_size2 [[threads_per_threadgroup]],
+                             uint lane [[thread_index_in_simdgroup]],
+                             uint sg [[simdgroup_index_in_threadgroup]],
+                             uint n_sg [[simdgroups_per_threadgroup]]) {
+  typedef typename LaneT<L>::T V;
+  const uint tg_size = tg_size2.x;
+  threadgroup V off[kMaxSimdGroups + 1];
   threadgroup ushort seg[kSegCount];
 
-  const uint t = tgpos.x, b = tgpos.y;
+  const uint t0 = tgpos.x * L, b = tgpos.y;
   const uint gb = p.board_offset + b;
-  const uint row = t * p.n_boards + b;
-  device const float* r = reach + size_t(row) * p.opp_stride;
-  device const ushort* order = concat_order + size_t(gb) * p.concat_stride;
-
-  if (tid < kSegCount) seg[tid] = segments[gb * kSegCount + tid];
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  const uint len = seg[kSegCount - 1];
-  for (uint k = tid; k < len; k += kThreads) P[k] = r[order[k]];
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  tg_exclusive_scan(P, len, tid, lane, sg, sg_tot);
-
-  const float pay = payoff[t];
-  const float total = P[len / 3];  // global segment = first n_valid = len/3 entries
-  device const TravLookup* lk = lookups + size_t(gb) * p.n_trav;
-  device float* o = out + size_t(row) * p.trav_stride;
-  for (uint i = tid; i < p.n_trav; i += kThreads) {
-    const TravLookup L = lk[i];
-    float v = 0.f;
-    if (L.valid) {
-      const float s1 = P[seg[1 + L.c1]], e1 = P[seg[2 + L.c1]];
-      const float s2 = P[seg[1 + L.c2]], e2 = P[seg[2 + L.c2]];
-      const float win = P[L.g_lt] - (P[L.c1_lt] - s1) - (P[L.c2_lt] - s2);
-      const float lose = (total - P[L.g_le]) - (e1 - P[L.c1_le]) - (e2 - P[L.c2_le]);
-      v = pay * (win - lose);
-    }
-    o[i] = v;
-  }
-}
-
-kernel void fold_scan(device const float* reach [[buffer(0)]],
-                      device float* out [[buffer(1)]],
-                      device const float* payoff [[buffer(2)]],
-                      device const ushort* concat_order [[buffer(3)]],
-                      device const ushort* segments [[buffer(4)]],
-                      device const TravLookup* lookups [[buffer(5)]],
-                      constant TerminalParams& p [[buffer(6)]],
-                      device const short* same_hand [[buffer(7)]],
-                      uint2 tgpos [[threadgroup_position_in_grid]],
-                      uint tid [[thread_index_in_threadgroup]],
-                      uint lane [[thread_index_in_simdgroup]],
-                      uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup float csum[52];
-  threadgroup float sg_tot[kSimdGroups];
-
-  const uint t = tgpos.x, b = tgpos.y;
-  const uint gb = p.board_offset + b;
-  const uint row = t * p.n_boards + b;
-  device const float* r = reach + size_t(row) * p.opp_stride;
-  device const ushort* order = concat_order + size_t(gb) * p.concat_stride;
-  device const ushort* seg = segments + gb * kSegCount;
-
-  // Per-card sums: one thread per card list (~2n/52 entries each).
-  float s = 0.f;
-  if (tid < 52) {
-    const uint lo = seg[1 + tid], hi = seg[2 + tid];
-    for (uint k = lo; k < hi; ++k) s += r[order[k]];
-    csum[tid] = s;
-  }
-  const float sg_s = simd_sum(s);
-  if (lane == 0) sg_tot[sg] = sg_s;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float total = 0.5f * (sg_tot[0] + sg_tot[1]);  // cards live in the first 2 simdgroups
-
-  const float pay = payoff[t];
-  device const TravLookup* lk = lookups + size_t(gb) * p.n_trav;
-  device float* o = out + size_t(row) * p.trav_stride;
-  for (uint i = tid; i < p.n_trav; i += kThreads) {
-    const TravLookup L = lk[i];
-    float v = 0.f;
-    if (L.valid) {
-      const short sh = same_hand[i];
-      const float same = sh >= 0 ? r[sh] : 0.f;
-      v = pay * (total - csum[L.c1] - csum[L.c2] + same);
-    }
-    o[i] = v;
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 4 terminals of the same board per threadgroup (float4 lanes, like the CPU SIMD path):
-// table lookups and barriers are amortized over 4 terminals. Requires n_opp <= kMaxOpp4.
-// Grid: x = terminal group (terminals 4x .. 4x+3), y = board.
-// ---------------------------------------------------------------------------
-constant constexpr uint kMaxOpp4 = 600;
-
-static void tg_exclusive_scan4(threadgroup float4* P, uint len, uint tid, uint lane, uint sg,
-                               threadgroup float4* sg_tot) {
-  const uint chunk = (len + kThreads - 1) / kThreads;
-  const uint lo = min(tid * chunk, len), hi = min(lo + chunk, len);
-  float4 s = 0.f;
-  for (uint k = lo; k < hi; ++k) s += P[k];
-  const float4 excl_in_sg = simd_prefix_exclusive_sum(s);
-  if (lane == 31) sg_tot[sg] = excl_in_sg + s;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (sg == 0) {
-    const float4 t = lane < kSimdGroups ? sg_tot[lane] : float4(0.f);
-    const float4 e = simd_prefix_exclusive_sum(t);
-    if (lane < kSimdGroups) sg_tot[lane] = e;
-    if (lane == kSimdGroups - 1) sg_tot[kSimdGroups] = e + t;
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  float4 run = sg_tot[sg] + excl_in_sg;
-  for (uint k = lo; k < hi; ++k) {
-    const float4 x = P[k];
-    P[k] = run;
-    run += x;
-  }
-  if (tid == 0) P[len] = sg_tot[kSimdGroups];
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-}
-
-kernel void showdown_scan4(device const float* reach [[buffer(0)]],
-                           device float* out [[buffer(1)]],
-                           device const float* payoff [[buffer(2)]],
-                           device const ushort* concat_order [[buffer(3)]],
-                           device const ushort* segments [[buffer(4)]],
-                           device const TravLookup* lookups [[buffer(5)]],
-                           constant TerminalParams& p [[buffer(6)]],
-                           uint2 tgpos [[threadgroup_position_in_grid]],
-                           uint tid [[thread_index_in_threadgroup]],
-                           uint lane [[thread_index_in_simdgroup]],
-                           uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup float4 P[3 * kMaxOpp4 + 1];
-  threadgroup float4 sg_tot[kSimdGroups + 1];
-  threadgroup ushort seg[kSegCount];
-
-  const uint t0 = tgpos.x * 4, b = tgpos.y;
-  const uint gb = p.board_offset + b;
-  const size_t rstep = size_t(p.n_boards) * p.opp_stride;  // between consecutive terminals
+  const size_t rstep = size_t(p.n_boards) * p.opp_stride;
   device const float* r = reach + (size_t(t0) * p.n_boards + b) * p.opp_stride;
   device const ushort* order = concat_order + size_t(gb) * p.concat_stride;
 
-  if (tid < kSegCount) seg[tid] = segments[gb * kSegCount + tid];
+  // len < n_sg * sec guaranteed, so position `len` (the grand total) lies inside some section.
+  device const ushort* gseg = segments + gb * kSegCount;
+  const uint len = gseg[kSegCount - 1];
+  const uint sec = ((len + n_sg) / n_sg + 31) & ~31u;  // multiple of 32; len < n_sg * sec
+  if (tid < kSegCount) seg[tid] = gseg[tid];
+
+  // Fused gather + per-section exclusive scan (offsets between sections fixed up afterwards).
+  const uint lo = sg * sec, hi = min(lo + sec, len + 1);
+  V carry = V(0.f);
+  for (uint base = lo; base < hi; base += 32) {
+    const uint k = base + lane;
+    const V x = (p.mode & 2) ? V(0.001f) : k < min(hi, len) ? gather_lanes<L>(r, rstep, order[k]) : V(0.f);
+    const V incl = simd_prefix_inclusive_sum(x);
+    if (k < hi) P[k] = carry + incl - x;
+    carry += simd_broadcast(incl, 31);
+  }
+  if (lane == 0) off[sg] = carry;
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  const uint len = seg[kSegCount - 1];
-  for (uint k = tid; k < len; k += kThreads) {
-    const uint j = order[k];
-    P[k] = float4(r[j], r[rstep + j], r[2 * rstep + j], r[3 * rstep + j]);
+  if (sg == 0) {  // exclusive scan of section totals
+    const V t = lane < n_sg ? off[lane] : V(0.f);
+    const V e = simd_prefix_exclusive_sum(t);
+    if (lane < n_sg) off[lane] = e;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  tg_exclusive_scan4(P, len, tid, lane, sg, sg_tot);
+  // Fix-up: add the section offset in place (lane-consecutive, conflict-free), so each lookup below is a
+  // single threadgroup read.
+  if (sg > 0) {
+    const V o = off[sg];
+    for (uint k = lo + lane; k < hi; k += 32) P[k] += o;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
 
-  const float4 pay = float4(payoff[t0], payoff[t0 + 1], payoff[t0 + 2], payoff[t0 + 3]);
-  const float4 total = P[len / 3];
+  auto val = [&](uint pos) -> V { return P[pos]; };
+  if (p.mode & 1) {
+    if (tid == 0) store_lanes<L>(out + (size_t(t0) * p.n_boards + b) * p.trav_stride, size_t(p.n_boards) * p.trav_stride, 0, val(len));
+    return;
+  }
+  const V pay = load_payoff<L>(payoff, t0);
+  const V total = val(len / 3);  // end of global segment = n_valid
   device const TravLookup* lk = lookups + size_t(gb) * p.n_trav;
   const size_t ostep = size_t(p.n_boards) * p.trav_stride;
   device float* o = out + (size_t(t0) * p.n_boards + b) * p.trav_stride;
-  for (uint i = tid; i < p.n_trav; i += kThreads) {
-    const TravLookup L = lk[i];
-    float4 v = 0.f;
-    if (L.valid) {
-      const float4 s1 = P[seg[1 + L.c1]], e1 = P[seg[2 + L.c1]];
-      const float4 s2 = P[seg[1 + L.c2]], e2 = P[seg[2 + L.c2]];
-      const float4 win = P[L.g_lt] - (P[L.c1_lt] - s1) - (P[L.c2_lt] - s2);
-      const float4 lose = (total - P[L.g_le]) - (e1 - P[L.c1_le]) - (e2 - P[L.c2_le]);
+  for (uint i = tid; i < p.n_trav; i += tg_size) {
+    const TravLookup Lk = lk[i];
+    V v = V(0.f);
+    if (Lk.valid) {
+      const V s1 = val(seg[1 + Lk.c1]), e1 = val(seg[2 + Lk.c1]);
+      const V s2 = val(seg[1 + Lk.c2]), e2 = val(seg[2 + Lk.c2]);
+      const V win = val(Lk.g_lt) - (val(Lk.c1_lt) - s1) - (val(Lk.c2_lt) - s2);
+      const V lose = (total - val(Lk.g_le)) - (e1 - val(Lk.c1_le)) - (e2 - val(Lk.c2_le));
       v = pay * (win - lose);
     }
-    o[i] = v.x;
-    o[ostep + i] = v.y;
-    o[2 * ostep + i] = v.z;
-    o[3 * ostep + i] = v.w;
+    store_lanes<L>(o, ostep, i, v);
   }
 }
 
-kernel void fold_scan4(device const float* reach [[buffer(0)]],
-                       device float* out [[buffer(1)]],
-                       device const float* payoff [[buffer(2)]],
-                       device const ushort* concat_order [[buffer(3)]],
-                       device const ushort* segments [[buffer(4)]],
-                       device const TravLookup* lookups [[buffer(5)]],
-                       constant TerminalParams& p [[buffer(6)]],
-                       device const short* same_hand [[buffer(7)]],
-                       uint2 tgpos [[threadgroup_position_in_grid]],
-                       uint tid [[thread_index_in_threadgroup]],
-                       uint lane [[thread_index_in_simdgroup]],
-                       uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup float4 csum[52];
-  threadgroup float4 sg_tot[kSimdGroups];
+template <int L>
+kernel void fold_scan(device const float* reach [[buffer(0)]],
+                         device float* out [[buffer(1)]],
+                         device const float* payoff [[buffer(2)]],
+                         device const ushort* concat_order [[buffer(3)]],
+                         device const ushort* segments [[buffer(4)]],
+                         device const TravLookup* lookups [[buffer(5)]],
+                         constant TerminalParams& p [[buffer(6)]],
+                         device const short* same_hand [[buffer(7)]],
+                         uint2 tgpos [[threadgroup_position_in_grid]],
+                         uint tid [[thread_index_in_threadgroup]],
+                         uint2 tg_size2 [[threads_per_threadgroup]],
+                         uint lane [[thread_index_in_simdgroup]],
+                         uint sg [[simdgroup_index_in_threadgroup]]) {
+  typedef typename LaneT<L>::T V;
+  const uint tg_size = tg_size2.x;
+  threadgroup V csum[52];
+  threadgroup V sg_tot[2];
 
-  const uint t0 = tgpos.x * 4, b = tgpos.y;
+  const uint t0 = tgpos.x * L, b = tgpos.y;
   const uint gb = p.board_offset + b;
   const size_t rstep = size_t(p.n_boards) * p.opp_stride;
   device const float* r = reach + (size_t(t0) * p.n_boards + b) * p.opp_stride;
   device const ushort* order = concat_order + size_t(gb) * p.concat_stride;
   device const ushort* seg = segments + gb * kSegCount;
 
-  float4 s = 0.f;
-  if (tid < 52) {
-    const uint lo = seg[1 + tid], hi = seg[2 + tid];
-    for (uint k = lo; k < hi; ++k) {
-      const uint j = order[k];
-      s += float4(r[j], r[rstep + j], r[2 * rstep + j], r[3 * rstep + j]);
+  V s = V(0.f);
+  if (tid < 64) {  // first two simdgroups: one thread per card
+    if (tid < 52) {
+      const uint lo = seg[1 + tid], hi = seg[2 + tid];
+      for (uint k = lo; k < hi; ++k) s += gather_lanes<L>(r, rstep, order[k]);
+      csum[tid] = s;
     }
-    csum[tid] = s;
+    const V sg_s = simd_sum(s);
+    if (lane == 0) sg_tot[sg] = sg_s;
   }
-  const float4 sg_s = simd_sum(s);
-  if (lane == 0) sg_tot[sg] = sg_s;
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float4 total = 0.5f * (sg_tot[0] + sg_tot[1]);
+  const V total = 0.5f * (sg_tot[0] + sg_tot[1]);
 
-  const float4 pay = float4(payoff[t0], payoff[t0 + 1], payoff[t0 + 2], payoff[t0 + 3]);
+  const V pay = load_payoff<L>(payoff, t0);
   device const TravLookup* lk = lookups + size_t(gb) * p.n_trav;
   const size_t ostep = size_t(p.n_boards) * p.trav_stride;
   device float* o = out + (size_t(t0) * p.n_boards + b) * p.trav_stride;
-  for (uint i = tid; i < p.n_trav; i += kThreads) {
-    const TravLookup L = lk[i];
-    float4 v = 0.f;
-    if (L.valid) {
+  for (uint i = tid; i < p.n_trav; i += tg_size) {
+    const TravLookup Lk = lk[i];
+    V v = V(0.f);
+    if (Lk.valid) {
       const short sh = same_hand[i];
-      const float4 same = sh >= 0 ? float4(r[sh], r[rstep + sh], r[2 * rstep + sh], r[3 * rstep + sh]) : float4(0.f);
-      v = pay * (total - csum[L.c1] - csum[L.c2] + same);
+      const V same = sh >= 0 ? gather_lanes<L>(r, rstep, uint(sh)) : V(0.f);
+      v = pay * (total - csum[Lk.c1] - csum[Lk.c2] + same);
     }
-    o[i] = v.x;
-    o[ostep + i] = v.y;
-    o[2 * ostep + i] = v.z;
-    o[3 * ostep + i] = v.w;
+    store_lanes<L>(o, ostep, i, v);
   }
 }
+
+#define GS_INSTANTIATE(L)                                                                          \
+  template [[host_name("showdown_scan_l" #L)]] kernel void showdown_scan<L>(                 \
+      device const float*, device float*, device const float*, device const ushort*,               \
+      device const ushort*, device const TravLookup*, constant TerminalParams&,                    \
+      threadgroup typename LaneT<L>::T*, uint2, uint, uint2, uint, uint, uint);                     \
+  template [[host_name("fold_scan_l" #L)]] kernel void fold_scan<L>(                         \
+      device const float*, device float*, device const float*, device const ushort*,               \
+      device const ushort*, device const TravLookup*, constant TerminalParams&, device const short*, \
+      uint2, uint, uint2, uint, uint);
+GS_INSTANTIATE(1)
+GS_INSTANTIATE(2)
+GS_INSTANTIATE(4)

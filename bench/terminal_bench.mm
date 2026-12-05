@@ -16,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <string>
@@ -209,14 +210,16 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
   id<MTLBuffer> same = ctx.shared_buffer(ix.same_hand().size() * 2);
   std::memcpy(same.contents, ix.same_hand().data(), same.length);
   struct {
-    uint32_t n_trav, n_opp, trav_stride, opp_stride, concat_stride, n_boards, n_terminals, board_offset;
+    uint32_t n_trav, n_opp, trav_stride, opp_stride, concat_stride, n_boards, n_terminals, board_offset, mode;
   } params{uint32_t(nt), uint32_t(no), uint32_t(nt), uint32_t(no), uint32_t(ix.concat_stride()), uint32_t(B),
-           uint32_t(K), 0};
+           uint32_t(K), 0, 0};
 
-  auto gpu_variant = [&](std::vector<Row>& rows, const char* kernel, bool fold, int lanes) {
+  // Times one GPU kernel configuration over the whole batch; returns best GPU ns per terminal.
+  // tg_mem: threadgroup(0) bytes (prefix array for the showdown kernel).
+  auto gpu_time = [&](const std::string& kernel, bool fold, int lanes, int tg, size_t tg_mem) {
     id<MTLComputePipelineState> pso = ctx.pipeline(kernel);
+    if (NSUInteger(tg) > pso.maxTotalThreadsPerThreadgroup) return std::numeric_limits<double>::quiet_NaN();
     double best = 1e30;
-    clear_out(bt);
     for (int rep = 0; rep < 6; ++rep) {  // first rep warms up clocks/caches
       id<MTLCommandBuffer> cb = [ctx.queue() commandBuffer];
       id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
@@ -229,23 +232,57 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
       [enc setBuffer:lks offset:0 atIndex:5];
       [enc setBytes:&params length:sizeof(params) atIndex:6];
       [enc setBuffer:same offset:0 atIndex:7];
-      [enc dispatchThreadgroups:MTLSizeMake(K / lanes, B, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+      if (tg_mem) [enc setThreadgroupMemoryLength:(tg_mem + 15) / 16 * 16 atIndex:0];
+      [enc dispatchThreadgroups:MTLSizeMake(K / lanes, B, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
       [enc endEncoding];
       [cb commit];
       [cb waitUntilCompleted];
       if (cb.error) throw std::runtime_error(cb.error.localizedDescription.UTF8String);
       if (rep > 0) best = std::min(best, cb.GPUEndTime - cb.GPUStartTime);
     }
-    Row row{std::string("GPU ") + kernel + (lanes == 1 ? " (1 term/threadgroup)" : " (4 terms/threadgroup)")};
-    row.ns_wall = best / terms_all * 1e9;
+    return best / terms_all * 1e9;
+  };
+  auto gpu_row = [&](std::vector<Row>& rows, const std::string& label, const std::string& kernel, bool fold,
+                     int lanes, int tg, size_t tg_mem) {
+    clear_out(bt);
+    Row row{label};
+    row.ns_wall = gpu_time(kernel, fold, lanes, tg, tg_mem);
     row.err = validate(ix, bt, fold);
     rows.push_back(row);
   };
-  gpu_variant(sd, "showdown_scan", false, 1);
-  gpu_variant(fd, "fold_scan", true, 1);
-  if (no <= 600) {
-    gpu_variant(sd, "showdown_scan4", false, 4);
-    gpu_variant(fd, "fold_scan4", true, 4);
+  // Sweep: lanes (terminals per threadgroup) x threadgroup size.
+  for (bool fold : {false, true}) {
+    std::printf("  GPU %s sweep (GPU ns/terminal):", fold ? "fold" : "showdown");
+    double best = 1e30;
+    int best_l = 0, best_tg = 0;
+    for (int lanes : {1, 2, 4}) {
+      for (int tg : {64, 128, 256, 512}) {
+        const size_t mem = fold ? 0 : size_t(ix.concat_stride() + 1) * lanes * sizeof(float);
+        if (mem > 32768) continue;
+        const std::string k = std::string(fold ? "fold_scan_l" : "showdown_scan_l") + std::to_string(lanes);
+        const double ns = gpu_time(k, fold, lanes, tg, mem);
+        std::printf(" L%d/%d=%.1f", lanes, tg, ns);
+        if (ns < best) best = ns, best_l = lanes, best_tg = tg;
+      }
+    }
+    std::printf("\n");
+    if (!fold) {  // ablation at the best config: where does the time go?
+      const size_t m = size_t(ix.concat_stride() + 1) * best_l * sizeof(float);
+      const std::string k = "showdown_scan_l" + std::to_string(best_l);
+      double t[4];
+      for (uint32_t mode = 0; mode < 4; ++mode) {
+        params.mode = mode;
+        t[mode] = gpu_time(k, false, best_l, best_tg, m);
+      }
+      params.mode = 0;
+      std::printf("  ablation (L%d/%d): full %.1f | no outputs %.1f | no gather %.1f | scan only (no gather, no outputs) %.1f ns\n",
+                  best_l, best_tg, t[0], t[1], t[2], t[3]);
+    }
+    const size_t mem = fold ? 0 : size_t(ix.concat_stride() + 1) * best_l * sizeof(float);
+    const std::string k = std::string(fold ? "fold_scan_l" : "showdown_scan_l") + std::to_string(best_l);
+    gpu_row(fold ? fd : sd,
+            "GPU scan, best: " + std::to_string(best_l) + " terms/TG, " + std::to_string(best_tg) + " thr", k, fold,
+            best_l, best_tg, mem);
   }
 
   // ---------------- Dense GEMM: V_b = S_b (nt x no) * R_b (no x K) ----------------

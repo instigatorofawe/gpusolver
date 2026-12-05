@@ -197,8 +197,8 @@ GPU. Three runs agree within ~5%; MPS varies by up to 2×.
 | postflop-solver in-solver (from §3a, ~11 cores busy) | ~135 | ~85 |
 | CPU f32 scan, 1 terminal per pass | 163–184 | 72–76 |
 | **CPU f32 scan, NEON 8 terminals per pass** | **46–55** | **33–35** |
-| GPU scan, 1 terminal per threadgroup | 54–57 | 43–45 |
-| **GPU scan, 4 terminals per threadgroup (float4)** | **46–48** | **26** |
+| GPU scan, first version (1 / 4 terminals per threadgroup) | 54–57 / 46–48 | 43–45 / 26 |
+| **GPU scan, tuned (4 terminals per threadgroup; 512 threads showdown, 64 fold)** | **27–28** | **20–22** |
 | MPS batched GEMM fp32 / fp16 | 80–234 / 66–83 | – |
 | Accelerate sgemm (1 board per core / BLAS threads) | 167 / 496 | – |
 
@@ -207,13 +207,28 @@ GPU. Three runs agree within ~5%; MPS varies by up to 2×.
   postflop-solver's in-solver cost.
 * **Dense GEMM is dropped.** It is slower than the scan on both Accelerate and MPS, and fp16 loses
   precision. No `accel` backend.
-* **Today, GPU ≈ CPU on raw terminal throughput.** The first GPU kernels are not yet tuned: the float4
-  kernel uses 28.8 KB of threadgroup memory, so likely only one threadgroup fits per GPU core. Both are
-  ~3× above the bandwidth floor: ~3.4 KB moved per terminal ÷ ~220 GB/s ≈ 15 ns.
-* **So the case for GPU terminals is mainly *overlap*.** While the GPU evaluates terminals, the CPU does
-  the node math. Terminals are ~60% of the work, so perfect overlap gives up to ~2.5× over CPU-only. Both
-  sides currently use ~70 GB/s, well within the 232 GB/s combined. Tuning the GPU kernel (occupancy,
-  fewer barriers) toward the 15 ns floor would add to that.
+* **After tuning, the GPU is ~1.7× faster than the 12-core NEON CPU on terminals** (showdown 27.6 vs 47 ns,
+  fold 21 vs 33 ns). Tuning steps and their effect on showdown, in ns per terminal:
+  - shared-memory array sized to the range, gather fused into the scan, lane count and threadgroup size
+    swept: 47 → 32;
+  - power-of-two sections: ~0 (it did not matter at 4 lanes);
+  - staging reach rows in threadgroup memory: worse (32 → 40–48; costs occupancy). Reverted;
+  - in-place fix-up pass instead of an offset lookup per access: 32 → 27.6.
+
+  Ablation of the tuned showdown kernel (ns per terminal): output phase ~12, reach gather ~6, launch, scan
+  and barriers ~10. Two levers remain:
+  - **reach layout**: if the reach of the 4 terminals sharing a threadgroup were interleaved
+    (`[board][hand][lane]`), each gather would be one float4 load instead of 4 scattered loads, saving up
+    to ~6 ns;
+  - **output-phase occupancy**: only 372 of 512 threads have a hand to process.
+
+  The bandwidth floor is ~15 ns (~3.4 KB moved per terminal at ~220 GB/s).
+* **Overlap is still the bigger win.** While the GPU evaluates terminals, the CPU does the node math.
+  Terminals are ~60% of the work, so perfect overlap gives up to ~2.5× over CPU-only, plus the GPU's
+  per-terminal advantage. Both sides use well under the 232 GB/s combined bandwidth.
+* **The CPU kernels have not had the same tuning effort.** For example: prefetching, no output scatter
+  across 8 rows, the same interleaved reach layout. The CPU-vs-GPU ratio should be re-checked once both
+  get it.
 * Caveat: reach vectors in a real solve are sparser than our synthetic ones (regret matching produces
   exact zeros). The sweep's zero-skip benefits from that; the scan does not. We will re-measure in-solver.
 
@@ -342,7 +357,7 @@ docs/                this plan, results
 | M1 | Poker primitives: cards/combos (1326 indexing), range parser (weights, Pio-style syntax), boards, rank tables via OMPEval, suit-isomorphism utilities | Brute-force-checked tests |
 | M2 | Game tree: config (pot, stacks, bet/raise sizes per street, all-in threshold, raise cap), builder producing templates × boards, memory estimator | Node counts match hand-computed / postflop-solver configs |
 | M3 | `cpu_ref`: DCFR + best response, river → turn → flop | Exploitability → 0 on S1; EVs match postflop-solver on S1/S2 |
-| M5 | **Terminal-evaluation study (pulled forward; first pass done, §3b; GPU kernel tuning open)**: f64 sweep (postflop-solver style), f32 prefix-scan formulation (scalar and NEON across terminals), GPU batched scan kernel, GEMM (Accelerate / MPS) | Per-terminal cost table on the real ranges; decision for CPU and GPU paths |
+| M5 | **Terminal-evaluation study (pulled forward; done, §3b; GPU kernels tuned; CPU kernel tuning open)**: f64 sweep (postflop-solver style), f32 prefix-scan formulation (scalar and NEON across terminals), GPU batched scan kernel, GEMM (Accelerate / MPS) | Per-terminal cost table on the real ranges; decision for CPU and GPU paths |
 | M4 | `cpu`: optimized backend (Eigen node ops, M5 terminal kernels, arena allocation) | Faster than postflop-solver on S3; profile breakdown |
 | M6 | `hybrid`: GPU-batched terminal evaluation, pipelined by turn-card chunks | Matches `cpu` within tolerance; S1–S4 time-to-exploitability vs `cpu` |
 | M7 | Optimization: move further stages to GPU only where measured faster; isomorphism; reduced precision if bandwidth-bound; optional `metal_full` | Time-to-exploitability table, CPU vs hybrid |
