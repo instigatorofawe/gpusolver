@@ -2,6 +2,31 @@
 
 Status: draft, 2026-12-05. M0 is done (repo/build setup, hardware probe, postflop-solver baseline profile). M5 (terminal-evaluation study) is in progress.
 
+## 0. Current priority: proof of concept
+
+**Show that we beat Desktop Postflop (its engine, b-inary/postflop-solver) on the same spots, and that the
+GPU adds a measurable gain over our own CPU-only path.** Everything else (§9 GUI, §10 suite/database,
+preflop/multiway, node locking, save/load, async API) is direction, deferred until the PoC is done.
+
+PoC definition:
+- **Spots**: the §3a SRP configs (small and large trees) with the same ranges, bet trees and thresholds as
+  postflop-solver, on:
+  - **a rainbow flop**: no suit isomorphism possible, so it is a like-for-like work comparison;
+  - **QsJh2h**: two-tone. postflop-solver merges isomorphic turns/rivers; we must too (M1), or report the
+    gap honestly.
+- **Baseline**: postflop-solver built natively (`-C target-cpu=native`, 12 threads), fp32 and 16-bit
+  compressed, with the best of the two reported.
+- **Ours**: `cpu` (Eigen node ops + NEON terminal kernels, all cores) and `hybrid` (GPU-batched terminals
+  overlapped with CPU node work).
+- **Metric**: wall-clock time to 1% / 0.5% / 0.3% pot exploitability, plus ms/iteration and peak memory.
+  Exploitability is computed by each solver's own best response, and our final EVs and strategies are
+  cross-checked against postflop-solver's on the same spot.
+- **Success**: `cpu` faster than postflop-solver, and `hybrid` meaningfully faster than `cpu`.
+
+Shortest path: merge M1/M2 → minimal DCFR + best response on CPU (correctness on river/turn spots vs
+postflop-solver EVs) → multithreaded `cpu` → `hybrid` with GPU terminals and turn-chunk pipelining →
+PoC benchmark.
+
 ## 1. Goal
 
 Build a heads-up no-limit hold'em **postflop** solver. Given a flop, turn, or river spot, both ranges, the pot, the
@@ -314,6 +339,12 @@ fp32 throughout at first. Reduced-precision storage is deferred until something 
 | `accel` | Experiment: GEMM-based showdown via Accelerate (AMX/SME); kept only if the M5 study shows a win. |
 
 All backends sit behind one interface: `iterate(n)`, `exploitability()`, `strategy(node)`, `ev(node)`.
+Because a GUI is planned (§9), that interface must also support:
+- an asynchronous solve with progress reporting (iteration count, exploitability, ETA) and pause, resume and cancel;
+- thread-safe read-only queries at any node while solving or after: strategy, EV and equity per hand, plus
+  aggregates by hand class;
+- node locking;
+- save and load.
 
 ### 4.4 Repository layout
 
@@ -361,7 +392,8 @@ docs/                this plan, results
 | M4 | `cpu`: optimized backend (Eigen node ops, M5 terminal kernels, arena allocation) | Faster than postflop-solver on S3; profile breakdown |
 | M6 | `hybrid`: GPU-batched terminal evaluation, pipelined by turn-card chunks | Matches `cpu` within tolerance; S1–S4 time-to-exploitability vs `cpu` |
 | M7 | Optimization: move further stages to GPU only where measured faster; isomorphism; reduced precision if bandwidth-bound; optional `metal_full` | Time-to-exploitability table, CPU vs hybrid |
-| M8 | Usability: CLI with JSON config, strategy dump/query, optional Python bindings | — |
+| M8 | Usability: CLI with JSON config, strategy dump/query, save/load solved trees, scriptable command interface | — |
+| M9 | Native GUI emulating PioSolver's UX (§9) | Range/tree/board setup, live solve, strategy browser on par with PioSolver's core workflow |
 
 ## 8. Risks and open questions
 
@@ -385,3 +417,95 @@ docs/                this plan, results
 [oranges]: https://arxiv.org/abs/2502.05317
 [omp]: https://github.com/zekyll/OMPEval
 [ompfork]: https://github.com/instigatorofawe/OMPEval
+
+## 9. Long-term: native GUI emulating PioSolver
+
+Goal: a native desktop GUI that follows **PioSolver's UX as closely as possible**, since that is the gold
+standard serious players already know. We emulate its workflows, layout conventions and interaction model,
+not its branding or assets.
+
+**Toolkit (to decide later):**
+- **Slint**: the first candidate. It has a C++ API and a declarative `.slint` markup, GPU-rendered, and is
+  cross-platform. Its build needs a Rust toolchain, which we already have.
+- **SwiftUI/AppKit**: alternatives if a fully Mac-native feel matters more. Swift↔C++ interop makes the core
+  directly callable.
+- **Dear ImGui**: for a quick internal tool.
+
+The GUI must sit on the core's public API only, so the toolkit can be chosen and swapped independently.
+
+**PioSolver-like features to plan for:**
+- **Setup**: range editor (13×13 grid with per-combo weights, paste and export in standard range text);
+  board input; tree builder with bet and raise sizes per street and player, donk sizes, all-in thresholds,
+  and a preview of tree size and memory.
+- **Solving**: run, pause and stop, with live exploitability (% pot), iterations and memory, and an accuracy
+  target.
+- **Results browser**:
+  - navigate the game tree by action sequence and turn/river cards;
+  - strategy grid (13×13 colored by action frequencies) with per-combo drill-down;
+  - EV, equity and EQR views;
+  - range-vs-range comparison;
+  - filters by hand class and blockers.
+- **Analysis**: node locking (set or lock a strategy at a node, then re-solve); aggregated reports over many
+  flops (batch solves).
+- **Automation**: a scriptable text command interface for the engine, in the spirit of PioSolver's UPI. The
+  GUI and batch scripts drive the same engine through it.
+
+**Implications for the engine now:**
+- keep the core UI-agnostic, with the asynchronous, queryable API in §4.3a;
+- design node locking into the regret/strategy layout (per-node lock masks);
+- give solved trees a stable serialization format;
+- keep strategy readout cheap: unified memory lets the GUI read results directly from the arena.
+
+## 10. Long-term: part of a larger suite
+
+This repo's exact HU postflop engine is **one engine in a larger suite**:
+
+| Part | Approach | Notes |
+|---|---|---|
+| HU postflop engine (this repo today) | Exact vector-form DCFR, CPU + Metal | Highest accuracy for single spots; Pio-like solve UI (§9) |
+| Multiway postflop engine | Monte Carlo CFR (sampled), likely with some abstraction | 3+ players: terminal evaluation is no longer a 2-player prefix scan; needs its own math and kernels |
+| Preflop engine | MCCFR, with card/action abstraction or postflop approximations | Full-game or preflop-only with postflop value estimates; HU and multiway |
+| Solution database | Common schema for every engine's output | Spot definition, tree, per-node strategies/EVs/equities, provenance |
+| Study browser | GTO-Wizard-style interface over the database | Preflop charts → click into postflop spots, aggregate reports, drill-down |
+| Batch pipeline | Job runner that fills the database | Many spots × configs, deterministic and versioned |
+
+**Implications for what we build now:**
+- **Shared poker core, independent of player count**: cards, combo indexing, range parsing, hand evaluation
+  (OMPEval), board/runout enumeration and suit isomorphism. Nothing in it should assume two players, so it
+  can later become its own library used by every engine. HU-specific pieces (2-player terminal scan kernels,
+  `RiverTerminalIndex`, vector-form DCFR) stay inside the HU engine.
+- **Deferred: a Waugh-style canonicalizer** (sort suits by their per-round rank tuples, giving a canonical
+  form plus the suit permutation, for any number of rounds). Use it for database flop canonicalization (1,755
+  flops) and MCCFR indexing, and optionally re-express M1's chance isomorphism through it, keeping the
+  range-symmetry check. This is not a performance item: M1's setup cost is under 1 ms per solve.
+- **Spot and tree description as data**: game format, positions, stacks, pot, rake, board, ranges and bet
+  tree in a serializable, engine-neutral form. The same description drives solving, database keys and the
+  browser.
+- **Save/load = export to the common solution schema.** Plan for:
+  - canonical action-path node IDs;
+  - per-combo strategies, EVs and equities, compressed (8–16-bit);
+  - provenance (engine, version, config, exploitability);
+  - flop canonicalization (1,755 strategically distinct flops) so aggregate reports and lookups work across
+    suit-isomorphic boards.
+- **Common engine interface**: submit a job, report progress, query, export. That way the batch pipeline
+  and both UIs can drive any engine.
+- **MCCFR algorithm choice for the multiway and preflop engines:**
+  - **Baseline: external-sampling MCCFR** (Lanctot et al. 2009), with Pluribus-style linear/discounted
+    weighting and negative-regret pruning.
+  - **Where it fits the GPU path (HU preflop): public chance sampling** (Johanson et al. 2012). It samples
+    only public board cards and keeps per-hand vectors, which reuses this engine's vector-form, batched
+    terminal machinery.
+  - **Later experiments**: variance-reduced MCCFR (baselines) and ESCHER.
+- **Preflop complexity caps as tree rules**: preflop trees are bounded by explicit constraints, the main one
+  being that **once a pot is 3-way or larger preflop, the only actions are all-in or fold**. Consequences:
+  - multiway preflop branches end in folds or all-in showdowns, which are pure equity calculations (exact
+    enumeration or sampled runouts in MCCFR), so there is no multiway postflop play inside preflop solves;
+  - only heads-up pots continue postflop, valued either by this exact HU engine (precomputed or from the
+    database) or by cheaper approximations (equity-realization models, abstracted postflop) for large sweeps;
+  - the multiway *postflop* engine becomes an optional tool for specific multiway spots, not a dependency
+    of preflop solving;
+  - the spot/tree description therefore needs a **rule layer**: allowed actions as a function of state
+    (players in pot, raise level, position, effective stack), raise caps, limp permissions, and per-position
+    size lists. These are not hard-coded in any engine.
+- **Database technology is open.** One candidate: SQLite (or similar) for spot metadata and indexing, with
+  large strategy payloads in chunked, compressed blob files. To be decided when the first two engines exist.
