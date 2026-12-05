@@ -108,7 +108,7 @@ inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float
   const float alpha = df.alpha, beta = df.beta, gamma = df.gamma;
   const bool keep = gamma != 0.f;  // cum * 0 + sigma == sigma exactly (cum is finite and >= 0)
   const float* src = Train ? reg : cum;
-  const V4 uv = u;
+  const V4 uv = u, av = alpha, bv = beta;
   int i = 0;
   for (; i + 4 <= nt; i += 4) {
     V4 r[kCap], s[kCap];
@@ -131,7 +131,7 @@ inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float
         float* cp = cum + size_t(a) * st + i;
         st4(cp, keep ? ld4(cp) * gamma + s[a] : s[a]);
         const V4 c = ld4(cfv[a] + i);
-        st4(reg + size_t(a) * st + i, (sel((I4)r[a] < 0, r[a] * beta, r[a] * alpha) + c) - O);  // signbit
+        st4(reg + size_t(a) * st + i, (r[a] * sel((I4)r[a] < 0, bv, av) + c) - O);  // coef by sign bit
       }
     }
   }
