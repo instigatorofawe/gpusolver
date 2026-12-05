@@ -81,8 +81,12 @@ endif()
 # Core library (platform-neutral C++: cards, ranges, tree, CPU solver)
 # ---------------------------------------------------------------------------
 add_library(gpusolver_core STATIC
+  src/core/action_tree.cpp
+  src/core/arena.cpp
   src/core/build_info.cpp
-  src/core/terminal_eval.cpp)
+  src/core/terminal_eval.cpp
+  src/core/tree_config.cpp
+  src/core/tree_layout.cpp)
 target_include_directories(gpusolver_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gpusolver_core
   PUBLIC  ompeval Eigen3::Eigen
