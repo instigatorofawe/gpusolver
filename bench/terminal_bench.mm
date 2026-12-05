@@ -2,7 +2,7 @@
 // on real ranges and all river runouts of a flop.
 //
 // Usage: terminal_bench [ranges-file] [--terminals K] [--gemm-boards N] [--reps N] [--cpu-only]
-//                       [--threads N] [--thread-sweep] [--boards N] [--hot-rows]
+//                       [--threads N] [--thread-sweep] [--boards N] [--hot-rows] [--in-place]
 //   ranges-file defaults to bench/data/srp_btn_bb_QsJh2h.txt (lines: "flop <cards>", "oop <holes...>",
 //   "ip <holes...>").
 //   --reps N        timing rounds; CPU variants are timed in interleaved rounds, min over rounds (default 5)
@@ -12,6 +12,9 @@
 //   --thread-sweep  also time the best CPU kernels under GCD and pools of 4 / 8 / 10 / 12 threads
 //   --hot-rows      CPU only: every board reuses the reach/out rows of 16 boards (~3.5 MB), so rows stay in
 //                   cache and only the per-board tables stream; errors are not checked in this mode
+//   --in-place      showdowns only, evaluated in place (output over the reach row, rows padded to 16 floats)
+//                   as the solver's scratch layout does, on CPU and GPU; values are restored before the
+//                   validated run only
 //   --boards N      use N evenly spaced river boards instead of all 1176: with N ~ 96 the reach/out rows
 //                   (~21 MB at 64 terminals) stay in the caches between rounds, modelling a pipelined chunk
 //                   whose rows were just written; the default streams ~260 MB per kind from DRAM
@@ -89,12 +92,17 @@ Spot load_spot(const std::string& path) {
 
 struct Batch {
   int K = 0, B = 0, nt = 0, no = 0;
-  int hot = 0;  // CPU only: > 0 = board b uses the rows of board b % hot (cache-resident rows)
-  id<MTLBuffer> reach, out, payoff;  // shared memory: [K][B][no], [K][B][nt], [K]
-  float* reach_at(int k, int b) const {
-    return (float*)reach.contents + (size_t(k) * B + (hot ? b % hot : b)) * no;
+  int hot = 0;             // CPU only: > 0 = board b uses the rows of board b % hot (cache-resident rows)
+  bool in_place = false;   // showdowns write their output over the reach row (as in the solver's scratch)
+  int rs = 0, os = 0;      // reach / output row strides (floats)
+  id<MTLBuffer> reach, out, payoff;  // shared memory: [K][B][rs], [K][B][os] (unused in place), [K]
+  std::vector<float> ref;            // in place: pristine copy of `reach`
+  size_t row(int k, int b) const { return size_t(k) * B + (hot ? b % hot : b); }
+  float* reach_at(int k, int b) const { return (float*)reach.contents + row(k, b) * rs; }
+  float* out_at(int k, int b) const {
+    return in_place ? reach_at(k, b) : (float*)out.contents + row(k, b) * os;
   }
-  float* out_at(int k, int b) const { return (float*)out.contents + (size_t(k) * B + (hot ? b % hot : b)) * nt; }
+  const float* ref_at(int k, int b) const { return in_place ? ref.data() + row(k, b) * rs : reach_at(k, b); }
   const float* pay() const { return (const float*)payoff.contents; }
 };
 
@@ -105,7 +113,7 @@ double validate(const gs::RiverTerminalIndex& ix, const Batch& bt, bool fold, in
   double worst = 0;
   for (int s = 0; s < samples; ++s) {
     const int k = int(rng() % bt.K), b = int(rng() % bt.B);
-    const float* r = bt.reach_at(k, b);
+    const float* r = bt.ref_at(k, b);
     if (fold) gs::fold_naive(ix, b, r, bt.pay()[k], ref.data());
     else gs::showdown_naive(ix, b, r, bt.pay()[k], ref.data());
     double scale = 0;
@@ -117,7 +125,11 @@ double validate(const gs::RiverTerminalIndex& ix, const Batch& bt, bool fold, in
   return worst;
 }
 
-void clear_out(const Batch& bt) { std::memset(bt.out.contents, 0xFF, bt.out.length); }  // NaN-fill
+// Before a validated run: NaN-fill the outputs, or in place restore the reach rows.
+void clear_out(const Batch& bt) {
+  if (bt.in_place) std::memcpy(bt.reach.contents, bt.ref.data(), bt.ref.size() * sizeof(float));
+  else std::memset(bt.out.contents, 0xFF, bt.out.length);
+}
 
 // Persistent worker pool at user-interactive QoS (the scheduler's strongest hint towards P-cores; macOS
 // has no hard affinity). parallel_for hands out indices with an atomic counter; the caller also works.
@@ -242,7 +254,7 @@ struct Results {
 
 struct Options {
   int K = 64, gemm_boards = 96, reps = 5, threads = 0, boards = 0;
-  bool cpu_only = false, thread_sweep = false, hot_rows = false;
+  bool cpu_only = false, thread_sweep = false, hot_rows = false, in_place = false;
 };
 
 void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs::Hole> trav,
@@ -258,8 +270,11 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
 
   Batch bt;
   bt.K = K, bt.B = B, bt.nt = nt, bt.no = no;
-  bt.reach = ctx.shared_buffer(size_t(K) * B * no * sizeof(float));
-  bt.out = ctx.shared_buffer(size_t(K) * B * nt * sizeof(float));
+  bt.in_place = opt.in_place;
+  bt.rs = opt.in_place ? (std::max(nt, no) + 15) / 16 * 16 : no;  // in place: scratch-like 64-byte rows
+  bt.os = nt;
+  bt.reach = ctx.shared_buffer(size_t(K) * B * bt.rs * sizeof(float));
+  bt.out = ctx.shared_buffer(opt.in_place ? 16 : size_t(K) * B * nt * sizeof(float));
   bt.payoff = ctx.shared_buffer(size_t(K) * sizeof(float));
   std::mt19937 rng(1);
   std::uniform_real_distribution<float> u(0.f, 1.f);
@@ -270,6 +285,7 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
       for (int j = 0; j < no; ++j) r[j] = (ix.opp_rank(b, j) == 0 || u(rng) < 0.15f) ? 0.f : u(rng);
     }
   }
+  if (opt.in_place) bt.ref.assign((const float*)bt.reach.contents, (const float*)bt.reach.contents + bt.reach.length / 4);
   if (opt.hot_rows) bt.hot = 16;
   const double terms_all = double(K) * B;
   const int b1 = std::min(B, 48);  // boards used for single-thread timing
@@ -303,11 +319,17 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
       {"CPU card-sum f32, 8 lanes (NEON)", true, [&](int b) { run_scan<8>(ix, bt, b, true); }},
       {"CPU card-sum f32, 16 lanes (NEON)", true, [&](int b) { run_scan<16>(ix, bt, b, true); }},
   };
+  if (opt.in_place)
+    vars.erase(std::remove_if(vars.begin(), vars.end(),
+                              [](const Variant& v) { return v.fold || v.name.starts_with("CPU sweep"); }),
+               vars.end());  // the f64 sweep reads reach while writing, so it cannot run in place
   std::vector<Row> rows(vars.size());
   for (size_t v = 0; v < vars.size(); ++v) rows[v].name = vars[v].name, rows[v].ns_1t = rows[v].ns_wall = 1e30;
   for (int rep = 0; rep < opt.reps; ++rep)
     for (size_t v = 0; v < vars.size(); ++v) {
+      if (bt.in_place) clear_out(bt);  // untimed: restore the reach rows
       rows[v].ns_1t = std::min(rows[v].ns_1t, best_of(1, [&] { serial(b1, vars[v].per_board); }) / terms_1t * 1e9);
+      if (bt.in_place) clear_out(bt);
       rows[v].ns_wall =
           std::min(rows[v].ns_wall, best_of(1, [&] { runner(B, vars[v].per_board); }) / terms_all * 1e9);
     }
@@ -321,7 +343,7 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
     (vars[v].fold ? fd : sd).push_back(rows[v]);
   }
 
-  if (opt.thread_sweep) {  // thread placement for the best kernels: wall ns per terminal, min over rounds
+  if (opt.thread_sweep && !opt.in_place) {  // thread placement for the best kernels: wall ns per terminal, min over rounds
     std::vector<std::unique_ptr<Pool>> pools;
     std::vector<Runner> runners = {{"GCD user-initiated"}, {"GCD user-interactive", nullptr, QOS_CLASS_USER_INTERACTIVE}};
     for (int n : {4, 8, 10, 12}) {
@@ -367,8 +389,10 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
   id<MTLBuffer> board_index = ctx.shared_buffer(size_t(B) * 2);  // identity: tables are in row order
   for (int b = 0; b < B; ++b) ((uint16_t*)board_index.contents)[b] = uint16_t(b);
   gs::metal::TerminalParams params;
-  params.n_trav = params.trav_stride = uint32_t(nt);
-  params.n_opp = params.opp_stride = uint32_t(no);
+  params.n_trav = uint32_t(nt);
+  params.n_opp = uint32_t(no);
+  params.opp_stride = uint32_t(bt.rs);
+  params.trav_stride = uint32_t(opt.in_place ? bt.rs : bt.os);
   params.concat_stride = uint32_t(ix.concat_stride());
   params.n_boards = uint32_t(B);
   params.n_terminals = uint32_t(K);
@@ -380,11 +404,12 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
     if (NSUInteger(tg) > pso.maxTotalThreadsPerThreadgroup) return std::numeric_limits<double>::quiet_NaN();
     double best = 1e30;
     for (int rep = 0; rep < 6; ++rep) {  // first rep warms up clocks/caches
+      if (bt.in_place) clear_out(bt);    // untimed: restore the reach rows
       id<MTLCommandBuffer> cb = [ctx.queue() commandBuffer];
       id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
       [enc setComputePipelineState:pso];
       [enc setBuffer:bt.reach offset:0 atIndex:0];
-      [enc setBuffer:bt.out offset:0 atIndex:1];
+      [enc setBuffer:(opt.in_place ? bt.reach : bt.out) offset:0 atIndex:1];
       [enc setBuffer:bt.payoff offset:0 atIndex:2];
       [enc setBuffer:order offset:0 atIndex:3];
       [enc setBuffer:segs offset:0 atIndex:4];
@@ -412,6 +437,7 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
   };
   // Sweep: lanes (terminals per threadgroup) x threadgroup size.
   for (bool fold : {false, true}) {
+    if (fold && opt.in_place) continue;  // the GPU fold kernel cannot run in place
     std::printf("  GPU %s sweep (GPU ns/terminal):", fold ? "fold" : "showdown");
     double best = 1e30;
     int best_l = 0, best_tg = 0;
@@ -443,6 +469,38 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
     gpu_row(fold ? fd : sd,
             "GPU scan, best: " + std::to_string(best_l) + " terms/TG, " + std::to_string(best_tg) + " thr", k, fold,
             best_l, best_tg, mem);
+  }
+
+  // Board indirection (isomorphic layouts): the same rows with tables in a shuffled board order, reached
+  // through a non-identity board_index, at the default production configuration (L4; 512 / 64 threads).
+  {
+    std::vector<int> perm(static_cast<size_t>(B));  // table position of row b
+    for (int b = 0; b < B; ++b) perm[size_t(b)] = b;
+    std::shuffle(perm.begin(), perm.end(), std::mt19937(9));
+    std::vector<std::array<gs::Card, 5>> shuffled(static_cast<size_t>(B));
+    for (int b = 0; b < B; ++b) shuffled[size_t(perm[size_t(b)])] = boards[size_t(b)];
+    const gs::RiverTerminalIndex ix2(ix.trav_holes(), ix.opp_holes(), shuffled);
+    auto upload = [&](const void* p, size_t n) {
+      id<MTLBuffer> buf = ctx.shared_buffer(std::max<size_t>(n, 16));
+      std::memcpy(buf.contents, p, n);
+      return buf;
+    };
+    id<MTLBuffer> keep[4] = {order, segs, lks, board_index};
+    for (int shuffled_tables = 0; shuffled_tables < 2; ++shuffled_tables) {
+      if (shuffled_tables) {
+        std::vector<uint16_t> bi(static_cast<size_t>(B));
+        for (int b = 0; b < B; ++b) bi[size_t(b)] = uint16_t(perm[size_t(b)]);
+        order = upload(ix2.concat_order().data(), ix2.concat_order().size() * 2);
+        segs = upload(ix2.segments().data(), ix2.segments().size() * 2);
+        lks = upload(ix2.lookups().data(), ix2.lookups().size() * sizeof(gs::TravLookup));
+        board_index = upload(bi.data(), bi.size() * 2);
+      }
+      const std::string tag = shuffled_tables ? "shuffled board index" : "identity board index";
+      gpu_row(sd, "GPU scan L4/512, " + tag, "showdown_scan_l4", false, 4, 512,
+              size_t(ix.concat_stride() + 1) * 4 * sizeof(float));
+      if (!opt.in_place) gpu_row(fd, "GPU scan L4/64, " + tag, "fold_scan_l4", true, 4, 64, 0);
+    }
+    order = keep[0], segs = keep[1], lks = keep[2], board_index = keep[3];
   }
 
   // ---------------- Dense GEMM: V_b = S_b (nt x no) * R_b (no x K) ----------------
@@ -594,6 +652,7 @@ int main(int argc, char** argv) {
       else if (!std::strcmp(argv[i], "--boards") && i + 1 < argc) opt.boards = std::atoi(argv[++i]);
       else if (!std::strcmp(argv[i], "--cpu-only")) opt.cpu_only = true;
       else if (!std::strcmp(argv[i], "--hot-rows")) opt.hot_rows = opt.cpu_only = true;
+      else if (!std::strcmp(argv[i], "--in-place")) opt.in_place = true, opt.gemm_boards = 0;
       else if (!std::strcmp(argv[i], "--thread-sweep")) opt.thread_sweep = true;
       else path = argv[i];
     }
