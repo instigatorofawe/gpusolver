@@ -5,6 +5,7 @@ set(TEST_SOURCES
   test_ranges.cpp
   test_smoke.cpp
   test_terminal_eval.cpp
+  test_thread_pool.cpp
   test_tree_config.cpp
   test_tree_layout.cpp)
 if(GPUSOLVER_ENABLE_METAL)

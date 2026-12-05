@@ -9,3 +9,7 @@ if(GPUSOLVER_ENABLE_METAL AND GPUSOLVER_ENABLE_ACCELERATE)
   target_link_libraries(terminal_bench PRIVATE gpusolver_metal gpusolver_options)
   target_compile_definitions(terminal_bench PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 endif()
+
+add_executable(thread_bench thread_bench.cpp)
+target_link_libraries(thread_bench PRIVATE gpusolver_core gpusolver_options)
+target_compile_definitions(thread_bench PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

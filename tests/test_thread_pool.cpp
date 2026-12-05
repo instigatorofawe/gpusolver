@@ -1,0 +1,448 @@
+#include <malloc/malloc.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "gpusolver/thread_pool.hpp"
+#include "test_framework.hpp"
+
+// ---------------------------------------------------------------------------------------------------------
+// Counting allocator hook: replaces the global operator new for the whole test binary. It only counts while
+// `g_count_allocs` is set; libc++'s array / nothrow forms forward to these two.
+// ---------------------------------------------------------------------------------------------------------
+namespace {
+std::atomic<bool> g_count_allocs{false};
+std::atomic<long> g_allocs{0};
+
+void* counted_alloc(std::size_t n, std::size_t align) {
+  if (g_count_allocs.load(std::memory_order_relaxed)) g_allocs.fetch_add(1, std::memory_order_relaxed);
+  if (n == 0) n = 1;
+  void* p = align <= alignof(std::max_align_t) ? std::malloc(n)
+                                               : std::aligned_alloc(align, (n + align - 1) / align * align);
+  if (!p) throw std::bad_alloc();
+  return p;
+}
+}  // namespace
+
+void* operator new(std::size_t n) { return counted_alloc(n, alignof(std::max_align_t)); }
+void* operator new(std::size_t n, std::align_val_t a) { return counted_alloc(n, std::size_t(a)); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
+
+namespace {
+
+gs::ThreadPoolOptions opts(int n, std::int64_t spin_ns = 100'000, std::size_t scratch = 0) {
+  gs::ThreadPoolOptions o;
+  o.num_threads = n;
+  o.spin_ns = spin_ns;
+  o.scratch_bytes = scratch;
+  return o;
+}
+
+// Every index in [begin, end) is visited exactly once, with a valid worker index.
+void check_coverage(gs::ThreadPool& pool, std::size_t begin, std::size_t end, std::size_t grain,
+                    bool chunked) {
+  std::vector<std::atomic<int>> hits(end);
+  std::atomic<int> bad_worker{0};
+  if (chunked) {
+    pool.parallel_for(begin, end, grain, [&](std::size_t b, std::size_t e, int w) {
+      if (w < 0 || w >= pool.num_threads()) bad_worker.fetch_add(1);
+      for (std::size_t i = b; i < e; ++i) hits[i].fetch_add(1, std::memory_order_relaxed);
+    });
+  } else {
+    pool.parallel_for(begin, end, grain, [&](std::size_t i, int w) {
+      if (w < 0 || w >= pool.num_threads()) bad_worker.fetch_add(1);
+      hits[i].fetch_add(1, std::memory_order_relaxed);
+    });
+  }
+  int wrong = 0;
+  for (std::size_t i = 0; i < end; ++i) wrong += hits[i].load() != (i >= begin ? 1 : 0);
+  CHECK_EQ(wrong, 0);
+  CHECK_EQ(bad_worker.load(), 0);
+}
+
+}  // namespace
+
+TEST(thread_pool_topology) {
+  const gs::CpuTopology t = gs::cpu_topology();
+  CHECK(t.logical_cpus >= 1);
+  CHECK(t.performance_cores >= 1);
+  CHECK(t.performance_cores + t.efficiency_cores <= t.logical_cpus);
+  CHECK_EQ(gs::default_thread_count(), t.logical_cpus);
+  gs::ThreadPool pool;
+  CHECK_EQ(pool.num_threads(), gs::default_thread_count());
+}
+
+TEST(thread_pool_parallel_for_covers_each_index_once) {
+  for (int n : {1, 2, 4, 12}) {
+    for (std::int64_t spin : {std::int64_t(0), std::int64_t(100'000)}) {
+      gs::ThreadPool pool(opts(n, spin));
+      CHECK_EQ(pool.num_threads(), n);
+      for (std::size_t size : {std::size_t(1), std::size_t(7), std::size_t(12), std::size_t(100),
+                               std::size_t(2000), std::size_t(10007)}) {
+        for (std::size_t grain :
+             {std::size_t(0), std::size_t(1), std::size_t(3), std::size_t(64), std::size_t(100000)}) {
+          check_coverage(pool, 0, size, grain, false);
+          check_coverage(pool, size / 3, size, grain, true);
+        }
+      }
+      pool.parallel_for(5, 5, 1, [&](std::size_t, int) { CHECK(false); });  // empty range: no call
+    }
+  }
+}
+
+TEST(thread_pool_repeated_calls) {
+  for (std::int64_t spin : {std::int64_t(0), std::int64_t(100'000)}) {
+    gs::ThreadPool pool(opts(12, spin));
+    std::atomic<long> sum{0};
+    long expect = 0;
+    for (int rep = 0; rep < 3000; ++rep) {
+      const std::size_t n = std::size_t(rep % 37) + 1;
+      pool.parallel_for(0, n, 1,
+                        [&](std::size_t i, int) { sum.fetch_add(long(i) + 1, std::memory_order_relaxed); });
+      expect += long(n * (n + 1) / 2);
+    }
+    CHECK_EQ(sum.load(), expect);
+  }
+}
+
+TEST(thread_pool_uses_several_workers) {
+  gs::ThreadPool pool(opts(4));
+  std::vector<std::atomic<int>> by_worker(4);
+  for (int rep = 0; rep < 50; ++rep)
+    pool.parallel_for(0, 4000, 1, [&](std::size_t, int w) {
+      by_worker[std::size_t(w)].fetch_add(1);
+      for (volatile int k = 0; k < 200; k = k + 1) {
+      }
+    });
+  int used = 0;
+  for (auto& c : by_worker) used += c.load() > 0;
+  CHECK(used >= 2);
+}
+
+TEST(thread_pool_scratch_is_per_worker_and_aligned) {
+  gs::ThreadPool pool(opts(6, 100'000, 1000));
+  CHECK_EQ(pool.scratch(0).size(), std::size_t(1000));
+  for (int w = 0; w < 6; ++w) {
+    CHECK_EQ(reinterpret_cast<std::uintptr_t>(pool.scratch(w).data()) % gs::kCacheLine, std::uintptr_t(0));
+    if (w) CHECK(pool.scratch(w).data() >= pool.scratch(w - 1).data() + 1000);
+    for (std::byte b : pool.scratch(w)) CHECK(b == std::byte{0});
+  }
+  // Each worker writes its own id over its whole scratch; nothing overlaps.
+  std::atomic<int> bad{0};
+  pool.parallel_for(0, 600, 1, [&](std::size_t, int w) {
+    int* s = pool.scratch_as<int>(w);
+    for (int k = 0; k < 250; ++k) s[k] = w;
+    for (int k = 0; k < 250; ++k) bad.fetch_add(s[k] != w);
+  });
+  CHECK_EQ(bad.load(), 0);
+  pool.resize_scratch(64);
+  CHECK_EQ(pool.scratch(5).size(), std::size_t(64));
+  CHECK_EQ(reinterpret_cast<std::uintptr_t>(pool.scratch(5).data()) % gs::kCacheLine, std::uintptr_t(0));
+}
+
+// Level-synchronous passes: level l reads values written by other workers at level l - 1.
+TEST(thread_pool_team_levels_with_barriers) {
+  constexpr int kLevels = 40;
+  constexpr std::size_t kWidth = 257;
+  for (int n : {1, 3, 12}) {
+    for (std::int64_t spin : {std::int64_t(0), std::int64_t(100'000)}) {
+      gs::ThreadPool pool(opts(n, spin));
+      std::vector<std::vector<long>> v(kLevels, std::vector<long>(kWidth, 0));
+      for (std::size_t i = 0; i < kWidth; ++i) v[0][i] = long(i);
+      std::atomic<int> calls{0};
+      std::vector<std::atomic<int>> seen_worker(static_cast<std::size_t>(n));
+      pool.team([&](gs::Team& t) {
+        calls.fetch_add(1);
+        seen_worker[std::size_t(t.worker())].fetch_add(1);
+        for (int l = 1; l < kLevels; ++l)
+          t.for_each(0, kWidth, 1 + std::size_t(l % 5), [&](std::size_t i, int) {
+            v[l][i] = v[l - 1][(i + 1) % kWidth] + v[l - 1][(i + kWidth - 1) % kWidth];
+          });
+      });
+      CHECK_EQ(calls.load(), n);
+      for (int w = 0; w < n; ++w) CHECK_EQ(seen_worker[std::size_t(w)].load(), 1);
+      // Serial reference.
+      std::vector<long> a(kWidth), b(kWidth);
+      for (std::size_t i = 0; i < kWidth; ++i) a[i] = long(i);
+      for (int l = 1; l < kLevels; ++l) {
+        for (std::size_t i = 0; i < kWidth; ++i) b[i] = a[(i + 1) % kWidth] + a[(i + kWidth - 1) % kWidth];
+        a.swap(b);
+      }
+      int wrong = 0;
+      for (std::size_t i = 0; i < kWidth; ++i) wrong += v[kLevels - 1][i] != a[i];
+      CHECK_EQ(wrong, 0);
+    }
+  }
+}
+
+// Levels complete when their items are done; a participant that shows up late skips finished levels.
+TEST(thread_pool_team_levels_tolerate_late_participants) {
+  gs::ThreadPool pool(opts(6, 0));
+  constexpr int kLevels = 30;
+  std::vector<long> acc(64, 0);
+  std::vector<int> level_order;  // written by single(): one entry per level, in order
+  std::atomic<int> late_items{0};
+  pool.team([&](gs::Team& t) {
+    if (t.worker() == 5) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    for (int l = 0; l < kLevels; ++l) {
+      t.for_each(0, acc.size(), 1, [&](std::size_t i, int w) {
+        acc[i] += l;  // read-modify-write: level l must see level l - 1 complete
+        if (w == 5) late_items.fetch_add(1);
+      });
+      t.single([&] { level_order.push_back(l); });
+    }
+  });
+  int wrong = 0;
+  for (long v : acc) wrong += v != long(kLevels) * (kLevels - 1) / 2;
+  CHECK_EQ(wrong, 0);
+  CHECK_EQ(int(level_order.size()), kLevels);
+  for (int l = 0; l < int(level_order.size()); ++l) CHECK_EQ(level_order[std::size_t(l)], l);
+  CHECK(late_items.load() < kLevels * 64);  // the sleeper did not do all the work
+}
+
+// Random delays between levels (participants falling behind by several levels): every item of every level
+// runs exactly once and levels stay ordered.
+TEST(thread_pool_team_random_delays_exactly_once) {
+  constexpr int kLevels = 120;
+  for (std::int64_t spin : {std::int64_t(0), std::int64_t(20'000)}) {
+    gs::ThreadPool pool(opts(12, spin));
+    std::vector<std::atomic<int>> hits(std::size_t(kLevels) * 16);
+    std::atomic<int> order_errors{0};
+    std::atomic<int> completed_level{-1};
+    pool.team([&](gs::Team& t) {
+      std::uint32_t rng = 0x9E3779B9u * std::uint32_t(t.worker() + 1);
+      for (int l = 0; l < kLevels; ++l) {
+        rng = rng * 1664525u + 1013904223u;
+        if ((rng >> 24) < 40) std::this_thread::sleep_for(std::chrono::microseconds((rng >> 8) % 300));
+        const std::size_t width = std::size_t(l % 16) + (l % 5 == 0 ? 0 : 1);  // some empty levels
+        t.for_each(0, width, 1, [&](std::size_t i, int) {
+          if (completed_level.load() != l - 1) order_errors.fetch_add(1);
+          hits[std::size_t(l) * 16 + i].fetch_add(1);
+        });
+        t.single([&] { completed_level.store(l); });
+      }
+    });
+    int wrong = 0;
+    for (int l = 0; l < kLevels; ++l) {
+      const std::size_t width = std::size_t(l % 16) + (l % 5 == 0 ? 0 : 1);
+      for (std::size_t i = 0; i < 16; ++i)
+        wrong += hits[std::size_t(l) * 16 + i].load() != (i < width ? 1 : 0);
+    }
+    CHECK_EQ(wrong, 0);
+    CHECK_EQ(order_errors.load(), 0);
+    CHECK_EQ(completed_level.load(), kLevels - 1);
+  }
+}
+
+TEST(thread_pool_team_empty_levels_and_single) {
+  for (int n : {1, 2, 12}) {
+    gs::ThreadPool pool(opts(n, 0));
+    for (int rep = 0; rep < 30; ++rep) {
+      std::atomic<int> singles{0}, items{0};
+      pool.team([&](gs::Team& t) {
+        for (int l = 0; l < 100; ++l) {
+          t.for_each(7, 7, 0, [&](std::size_t, int) { items.fetch_add(1000); });  // empty level
+          t.single([&] { singles.fetch_add(1); });
+          t.for_each(0, std::size_t(l % 3), 1, [&](std::size_t, int) { items.fetch_add(1); });
+        }
+      });
+      CHECK_EQ(singles.load(), 100);
+      CHECK_EQ(items.load(), 99);  // sum over l of l % 3
+    }
+  }
+}
+
+TEST(thread_pool_team_barrier_counts) {
+  gs::ThreadPool pool(opts(12, 0));
+  for (int rep = 0; rep < 200; ++rep) {
+    std::atomic<int> arrived{0};
+    std::atomic<int> bad{0};
+    pool.team([&](gs::Team& t) {
+      for (int phase = 1; phase <= 5; ++phase) {
+        arrived.fetch_add(1);
+        t.barrier();
+        if (arrived.load() != phase * t.size()) bad.fetch_add(1);
+        t.barrier();
+      }
+    });
+    CHECK_EQ(bad.load(), 0);
+    CHECK_EQ(arrived.load(), 5 * 12);
+  }
+}
+
+TEST(thread_pool_nested_calls_run_inline) {
+  gs::ThreadPool pool(opts(8));
+  std::atomic<int> mismatched{0}, inner_calls{0};
+  pool.parallel_for(0, 64, 1, [&](std::size_t, int w) {
+    CHECK_EQ(pool.current_worker(), w);
+    pool.parallel_for(0, 10, 1, [&](std::size_t, int w2) {
+      inner_calls.fetch_add(1);
+      if (w2 != w) mismatched.fetch_add(1);
+    });
+    pool.team([&](gs::Team& t) {
+      if (t.size() != 1 || t.worker() != w) mismatched.fetch_add(1);
+      t.barrier();
+      t.for_each(0, 3, 0, [&](std::size_t, int w3) { mismatched.fetch_add(w3 != w); });
+    });
+  });
+  CHECK_EQ(inner_calls.load(), 640);
+  CHECK_EQ(mismatched.load(), 0);
+  CHECK_EQ(pool.current_worker(), -1);
+  // parallel_for inside a team body is inline too.
+  std::atomic<int> count{0};
+  pool.team([&](gs::Team& t) {
+    pool.parallel_for(0, 5, 1, [&](std::size_t, int w) {
+      mismatched.fetch_add(w != t.worker());
+      count.fetch_add(1);
+    });
+  });
+  CHECK_EQ(count.load(), 8 * 5);
+  CHECK_EQ(mismatched.load(), 0);
+  // A different pool can be driven from inside a body.
+  gs::ThreadPool other(opts(2));
+  std::atomic<int> other_count{0};
+  pool.parallel_for(0, 4, 1, [&](std::size_t, int) {
+    static std::atomic<bool> busy{false};
+    if (busy.exchange(true)) return;  // one master at a time for `other`
+    other.parallel_for(0, 100, 1, [&](std::size_t, int) { other_count.fetch_add(1); });
+    busy.store(false);
+  });
+  CHECK(other_count.load() >= 100);
+}
+
+TEST(thread_pool_exception_propagates_and_pool_recovers) {
+  for (std::int64_t spin : {std::int64_t(0), std::int64_t(100'000)}) {
+    gs::ThreadPool pool(opts(12, spin));
+    for (int rep = 0; rep < 20; ++rep) {
+      std::atomic<int> ran{0};
+      bool caught = false;
+      try {
+        pool.parallel_for(0, 1000, 1, [&](std::size_t i, int) {
+          ran.fetch_add(1);
+          if (i == 37) throw std::runtime_error("boom");
+        });
+      } catch (const std::runtime_error& e) {
+        caught = std::string(e.what()) == "boom";
+      }
+      CHECK(caught);
+      CHECK(ran.load() >= 1);
+      CHECK(ran.load() <= 1000);
+      check_coverage(pool, 0, 500, 0, false);  // usable afterwards
+    }
+  }
+}
+
+TEST(thread_pool_team_exception_breaks_barrier) {
+  for (std::int64_t spin : {std::int64_t(0), std::int64_t(100'000)}) {
+    gs::ThreadPool pool(opts(12, spin));
+    for (int rep = 0; rep < 20; ++rep) {
+      std::atomic<int> after{0};
+      bool caught = false;
+      try {
+        pool.team([&](gs::Team& t) {
+          t.barrier();
+          if (t.worker() == rep % 12) throw std::runtime_error("level failed");
+          t.barrier();  // the thrower never arrives: the others must not deadlock
+          t.for_each(0, 100, 1, [&](std::size_t, int) {});
+          after.fetch_add(1);
+        });
+      } catch (const std::runtime_error& e) {
+        caught = std::string(e.what()) == "level failed";
+      }
+      CHECK(caught);
+      CHECK_EQ(after.load(), 0);
+      // Exception inside a team for_each body.
+      caught = false;
+      try {
+        pool.team([&](gs::Team& t) {
+          t.for_each(0, 1000, 1, [&](std::size_t i, int) {
+            if (i == 500) throw std::logic_error("in loop");
+          });
+          after.fetch_add(1);
+        });
+      } catch (const std::logic_error& e) {
+        caught = std::string(e.what()) == "in loop";
+      }
+      CHECK(caught);
+      CHECK_EQ(after.load(), 0);
+      // The pool works afterwards, including barriers.
+      std::atomic<int> n{0};
+      pool.team([&](gs::Team& t) {
+        t.barrier();
+        n.fetch_add(1);
+        t.barrier();
+      });
+      CHECK_EQ(n.load(), 12);
+    }
+  }
+}
+
+TEST(thread_pool_rejects_concurrent_masters) {
+  gs::ThreadPool pool(opts(4));
+  std::atomic<bool> inside{false}, release{false};
+  std::thread a([&] {
+    pool.parallel_for(0, 1, 1, [&](std::size_t, int) {
+      inside.store(true);
+      while (!release.load()) std::this_thread::yield();
+    });
+  });
+  while (!inside.load()) std::this_thread::yield();
+  bool threw = false;
+  try {
+    pool.parallel_for(0, 100, 1, [&](std::size_t, int) {});
+  } catch (const std::logic_error&) {
+    threw = true;
+  }
+  release.store(true);
+  a.join();
+  CHECK(threw);
+  check_coverage(pool, 0, 100, 1, false);  // and the other thread can use it afterwards
+}
+
+TEST(thread_pool_no_allocation_per_call) {
+  for (std::int64_t spin : {std::int64_t(0), std::int64_t(100'000)}) {
+    gs::ThreadPool pool(opts(12, spin, 4096));
+    std::vector<float> data(5000, 1.f);
+    auto body = [&](std::size_t b, std::size_t e, int w) {
+      float* s = pool.scratch_as<float>(w);
+      for (std::size_t i = b; i < e; ++i) s[i % 1024] += data[i];
+    };
+    auto level = [&](gs::Team& t) {
+      for (int l = 0; l < 4; ++l) t.for_each(0, data.size(), 0, body);
+      t.barrier();
+    };
+    for (int rep = 0; rep < 20; ++rep) {  // warm up (thread-local storage, lazy runtime state)
+      pool.parallel_for(0, data.size(), 0, body);
+      pool.team(level);
+    }
+    malloc_statistics_t before{}, after{};
+    malloc_zone_statistics(nullptr, &before);
+    g_allocs.store(0);
+    g_count_allocs.store(true);
+    for (int rep = 0; rep < 500; ++rep) {
+      pool.parallel_for(0, data.size(), 0, body);
+      pool.parallel_for(0, data.size(), 7, body);
+      pool.team(level);
+    }
+    g_count_allocs.store(false);
+    malloc_zone_statistics(nullptr, &after);
+    CHECK_EQ(g_allocs.load(), 0L);
+    CHECK_EQ(after.blocks_in_use, before.blocks_in_use);
+    // The hook itself works: an allocation inside the window is counted.
+    g_count_allocs.store(true);
+    std::vector<int>* probe = new std::vector<int>(10);
+    g_count_allocs.store(false);
+    delete probe;
+    CHECK_EQ(g_allocs.load(), 2L);
+    CHECK_EQ(after.size_in_use, before.size_in_use);
+  }
+}
