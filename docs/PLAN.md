@@ -221,7 +221,9 @@ GPU. Three runs agree within ~5%; MPS varies by up to 2×.
 | CPU f64 sweep / bins (postflop-solver style), 12 cores | 281–296 | 114–124 |
 | postflop-solver in-solver (from §3a, ~11 cores busy) | ~135 | ~85 |
 | CPU f32 scan, 1 terminal per pass | 163–184 | 72–76 |
-| **CPU f32 scan, NEON 8 terminals per pass** | **46–55** | **33–35** |
+| CPU f32 scan, NEON 8 terminals per pass (first pass) | 46–55 | 33–35 |
+| **CPU f32 scan, tuned (8 lanes showdown, 16 lanes fold; kernels branch, shared machine)** | **33** | **27** |
+| CPU f32 scan, tuned, reach/out rows cache-resident (`--hot-rows`) | 25.5 | 16 |
 | GPU scan, first version (1 / 4 terminals per threadgroup) | 54–57 / 46–48 | 43–45 / 26 |
 | **GPU scan, tuned (4 terminals per threadgroup; 512 threads showdown, 64 fold)** | **27–28** | **20–22** |
 | MPS batched GEMM fp32 / fp16 | 80–234 / 66–83 | – |
