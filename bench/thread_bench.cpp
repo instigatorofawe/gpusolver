@@ -12,7 +12,8 @@
 //
 // Timings are min-of-N with backends interleaved round by round. The machine may be shared: indicative.
 //
-// Usage: thread_bench [--quick] [--section N] [ranges-file]
+// Usage: thread_bench [--quick] [--section N] [--pool-qos QOS] [ranges-file]
+//   QOS: user-interactive (default) | user-initiated | utility: pool workers and master
 //   sections: 1 overhead, 2 regret matching, 3 levels, 4 terminal kernels, 5 QoS, 6 M6 feeder; 0 = all
 #include <dispatch/dispatch.h>
 #include <mach/mach_time.h>
@@ -45,6 +46,8 @@ using Clock = std::chrono::steady_clock;
 double secs_since(Clock::time_point t0) { return std::chrono::duration<double>(Clock::now() - t0).count(); }
 
 bool g_quick = false;
+// QoS of the pool's threads and of the master (--pool-qos); sections 5 and 6 set their own.
+gs::ThreadQos g_pool_qos = gs::ThreadQos::kUserInteractive;
 int g_section = 0;  // 0 = all
 
 // ---------------------------------------------------------------------------------------------------------
@@ -70,8 +73,7 @@ struct Backend {
 struct PoolBackend final : Backend {
   gs::ThreadPool pool;
   std::string label;
-  PoolBackend(int n, std::int64_t spin_ns, gs::ThreadQos qos = gs::ThreadQos::kUserInteractive,
-              const char* tag = nullptr)
+  PoolBackend(int n, std::int64_t spin_ns, gs::ThreadQos qos = g_pool_qos, const char* tag = nullptr)
       : pool([&] {
           gs::ThreadPoolOptions o;
           o.num_threads = n;
@@ -648,14 +650,21 @@ int main(int argc, char** argv) {
       g_quick = true;
     else if (!std::strcmp(argv[i], "--section") && i + 1 < argc)
       g_section = std::atoi(argv[++i]);
-    else
+    else if (!std::strcmp(argv[i], "--pool-qos") && i + 1 < argc) {
+      const char* q = argv[++i];
+      g_pool_qos = !std::strcmp(q, "utility")          ? gs::ThreadQos::kUtility
+                   : !std::strcmp(q, "user-initiated") ? gs::ThreadQos::kUserInitiated
+                                                       : gs::ThreadQos::kUserInteractive;
+    } else
       path = argv[i];
   }
-  gs::set_current_thread_qos(gs::ThreadQos::kUserInteractive);  // the master is a participant
+  gs::set_current_thread_qos(g_pool_qos);  // the master is a participant
   const gs::CpuTopology topo = gs::cpu_topology();
-  std::printf(
-      "CPU: %d P-cores + %d E-cores (%d logical); default pool threads %d; master QoS user-interactive\n",
-      topo.performance_cores, topo.efficiency_cores, topo.logical_cpus, gs::default_thread_count());
+  std::printf("CPU: %d P-cores + %d E-cores (%d logical); default pool threads %d; pool and master QoS %s\n",
+              topo.performance_cores, topo.efficiency_cores, topo.logical_cpus, gs::default_thread_count(),
+              g_pool_qos == gs::ThreadQos::kUtility         ? "utility"
+              : g_pool_qos == gs::ThreadQos::kUserInitiated ? "user-initiated"
+                                                            : "user-interactive");
   const int all = topo.logical_cpus;
   std::vector<int> counts = {1, 4, 8};
   if (all > 8) counts.push_back(all - 2), counts.push_back(all);

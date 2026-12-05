@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <new>
 #include <stdexcept>
@@ -88,13 +89,54 @@ TEST(thread_pool_parallel_for_covers_each_index_once) {
       CHECK_EQ(pool.num_threads(), n);
       for (std::size_t size : {std::size_t(1), std::size_t(7), std::size_t(12), std::size_t(100),
                                std::size_t(2000), std::size_t(10007)}) {
-        for (std::size_t grain :
-             {std::size_t(0), std::size_t(1), std::size_t(3), std::size_t(64), std::size_t(100000)}) {
+        for (std::size_t grain : {std::size_t(0), std::size_t(1), std::size_t(3), std::size_t(64),
+                                  std::size_t(100000), SIZE_MAX}) {
           check_coverage(pool, 0, size, grain, false);
           check_coverage(pool, size / 3, size, grain, true);
         }
       }
       pool.parallel_for(5, 5, 1, [&](std::size_t, int) { CHECK(false); });  // empty range: no call
+    }
+  }
+}
+
+TEST(thread_pool_huge_grain_and_range_end_do_not_overflow) {
+  for (int n : {1, 4, 12}) {
+    gs::ThreadPool pool(opts(n));
+    // Ranges ending at SIZE_MAX: chunk ends must not wrap around.
+    constexpr std::size_t kLen = 11;
+    const std::size_t begin = SIZE_MAX - kLen;
+    for (std::size_t grain : {std::size_t(0), std::size_t(1), std::size_t(4), SIZE_MAX - 1, SIZE_MAX}) {
+      std::vector<std::atomic<int>> hits(kLen);
+      std::atomic<int> out_of_range{0};
+      pool.parallel_for(begin, SIZE_MAX, grain, [&](std::size_t i, int) {
+        if (i < begin) {
+          out_of_range.fetch_add(1);
+          return;
+        }
+        hits[i - begin].fetch_add(1);
+      });
+      int wrong = 0;
+      for (auto& h : hits) wrong += h.load() != 1;
+      CHECK_EQ(wrong, 0);
+      CHECK_EQ(out_of_range.load(), 0);
+    }
+    // The same inside a team, plus SIZE_MAX as "one chunk" for a small level.
+    for (int rep = 0; rep < 20; ++rep) {
+      std::atomic<int> items{0}, bad{0};
+      pool.team([&](gs::Team& t) {
+        t.for_each(0, 10, SIZE_MAX, [&](std::size_t, int) { items.fetch_add(1); });
+        t.for_each(begin, SIZE_MAX, SIZE_MAX - 1, [&](std::size_t i, int) {
+          bad.fetch_add(i < begin);
+          items.fetch_add(1);
+        });
+        t.for_each(begin, SIZE_MAX, 3, [&](std::size_t i, int) {
+          bad.fetch_add(i < begin);
+          items.fetch_add(1);
+        });
+      });
+      CHECK_EQ(items.load(), int(10 + 2 * kLen));
+      CHECK_EQ(bad.load(), 0);
     }
   }
 }
@@ -382,6 +424,85 @@ TEST(thread_pool_team_exception_breaks_barrier) {
         t.barrier();
       });
       CHECK_EQ(n.load(), 12);
+    }
+  }
+}
+
+// A body that catches the exception of one of its own items and carries on must not hang the team: the
+// region is broken when the item throws, the body's next sync point unwinds, and `team` rethrows the item's
+// exception.
+TEST(thread_pool_team_body_catching_item_exception_does_not_hang) {
+  for (std::int64_t spin : {std::int64_t(0), std::int64_t(100'000)}) {
+    for (int n : {2, 4, 12}) {
+      gs::ThreadPool pool(opts(n, spin));
+      for (int rep = 0; rep < 20; ++rep) {
+        // From for_each, then another for_each.
+        std::atomic<int> caught_in_body{0}, after{0};
+        bool caught = false;
+        try {
+          pool.team([&](gs::Team& t) {
+            try {
+              t.for_each(0, 100, 1, [&](std::size_t i, int) {
+                if (i == 50) throw std::runtime_error("item");
+              });
+            } catch (const std::runtime_error&) {
+              caught_in_body.fetch_add(1);
+            }
+            t.for_each(0, 100, 1, [](std::size_t, int) {});
+            after.fetch_add(1);
+          });
+        } catch (const std::runtime_error& e) {
+          caught = std::string(e.what()) == "item";
+        }
+        CHECK(caught);
+        CHECK_EQ(caught_in_body.load(), 1);
+        CHECK_EQ(after.load(), 0);
+
+        // From single, then a barrier.
+        caught_in_body = 0;
+        caught = false;
+        try {
+          pool.team([&](gs::Team& t) {
+            try {
+              t.single([&] { throw std::runtime_error("single"); });
+            } catch (const std::runtime_error&) {
+              caught_in_body.fetch_add(1);
+            }
+            t.barrier();
+            after.fetch_add(1);
+          });
+        } catch (const std::runtime_error& e) {
+          caught = std::string(e.what()) == "single";
+        }
+        CHECK(caught);
+        CHECK_EQ(caught_in_body.load(), 1);
+        CHECK_EQ(after.load(), 0);
+
+        // Caught, and the body then returns without another sync point: still reported.
+        caught = false;
+        try {
+          pool.team([&](gs::Team& t) {
+            try {
+              t.for_each(0, 37, 0, [&](std::size_t i, int) {
+                if (i == std::size_t(rep)) throw std::runtime_error("quiet");
+              });
+            } catch (const std::runtime_error&) {
+            }
+          });
+        } catch (const std::runtime_error& e) {
+          caught = std::string(e.what()) == "quiet";
+        }
+        CHECK(caught);
+
+        // The pool is fine afterwards.
+        std::atomic<int> items{0};
+        pool.team([&](gs::Team& t) {
+          t.for_each(0, 100, 1, [&](std::size_t, int) { items.fetch_add(1); });
+          t.barrier();
+          t.single([&] { items.fetch_add(1); });
+        });
+        CHECK_EQ(items.load(), 101);
+      }
     }
   }
 }

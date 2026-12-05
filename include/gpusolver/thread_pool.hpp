@@ -32,9 +32,15 @@
 //   same ranges.
 // * Exceptions: the first exception thrown by a body is captured and rethrown from the outer call on the
 //   master once every participant has left the call. In `parallel_for`, chunks not yet started are skipped.
-//   In `team`, the region is broken: participants waiting in (or later reaching) `for_each` / `single` /
-//   `barrier` unwind with an internal exception, so the region ends without deadlock. Exceptions after the
+//   In `team`, the region is broken as soon as an exception leaves an item of `for_each` / `single`, or
+//   leaves the team body: participants waiting in (or later reaching) `for_each` / `single` / `barrier`
+//   unwind with an internal exception, so the region ends without deadlock. The item's exception still
+//   propagates out of `for_each` / `single` on the participant that ran it, and a body may catch it, but
+//   the region stays broken: that participant's next for_each / single / barrier unwinds too, and `team`
+//   rethrows the item's exception on the master even though the body caught it. Exceptions after the
 //   first are dropped. A body that catches the internal unwind (catch (...)) must rethrow it.
+// * An item body must not call for_each / single / barrier on the enclosing Team (it would desynchronize
+//   the level count); calling the pool itself from an item is fine (runs inline, see above).
 #pragma once
 
 #include <atomic>
@@ -80,7 +86,10 @@ inline constexpr std::size_t kCacheLine = 128;  // Apple M-series L1/L2 line siz
 struct ThreadPoolOptions {
   int num_threads = 0;            // participants including the calling thread; <= 0: default_thread_count()
   std::size_t scratch_bytes = 0;  // per participant, rounded up to kCacheLine
-  ThreadQos qos = ThreadQos::kUserInteractive;  // for the pool's own threads
+  // For the pool's own threads. Use kUtility when Metal (M6) or a GUI must keep running while the pool
+  // saturates the cores: same throughput, but 12 busy user-interactive workers starve Metal's submission
+  // and completion threads for milliseconds (docs/design/threading.md §3.6, §5.2).
+  ThreadQos qos = ThreadQos::kUserInteractive;
   std::int64_t spin_ns = 100'000;  // idle workers spin this long before blocking (0: block at once)
 };
 
@@ -267,8 +276,9 @@ template <class F>
 void ThreadPool::parallel_for(std::size_t begin, std::size_t end, std::size_t grain, F&& body) {
   if (end <= begin) return;
   using Fn = std::remove_reference_t<F>;
+  const std::size_t n = end - begin;
   run(&chunk_trampoline<Fn>, const_cast<void*>(static_cast<const void*>(std::addressof(body))), begin, end,
-      grain ? grain : auto_grain(end - begin), false);
+      grain ? (grain < n ? grain : n) : auto_grain(n), false);
 }
 
 template <class F>
@@ -294,9 +304,9 @@ void Team::for_each(std::size_t begin, std::size_t end, std::size_t grain, F&& b
   }
   const std::uint32_t level = level_++;
   const std::size_t n = end > begin ? end - begin : 0;
-  if (n && !grain) grain = pool_->auto_grain(n);
+  if (n) grain = grain ? (grain < n ? grain : n) : pool_->auto_grain(n);  // clamped: no overflow below
   // An empty level is one no-op chunk, so it completes like any other.
-  const std::size_t nchunks = n ? (n + grain - 1) / grain : 1;
+  const std::size_t nchunks = n ? n / grain + (n % grain != 0) : 1;
   if (nchunks > 0xFFFFFFFFu) throw std::length_error("gs::Team::for_each: more than 2^32 chunks");
   std::size_t mine = 0;
   if (pool_->team_enter(level)) {
@@ -307,12 +317,20 @@ void Team::for_each(std::size_t begin, std::size_t end, std::size_t grain, F&& b
     } leave{pool_, level};
     Fn& fn = body;
     std::size_t c;
-    while (pool_->team_claim(level, nchunks, c)) {
-      if (n) {
-        const std::size_t b = begin + c * grain;
-        detail::call_chunk(fn, b, b + grain < end ? b + grain : end, worker_);
+    try {
+      while (pool_->team_claim(level, nchunks, c)) {
+        if (n) {
+          const std::size_t b = begin + c * grain;
+          detail::call_chunk(fn, b, end - b > grain ? b + grain : end, worker_);
+        }
+        ++mine;
       }
-      ++mine;
+    } catch (...) {
+      // Our claimed chunks will never be reported done, so the level can never complete: break the region
+      // now (records the exception as the team's error if it is the first) rather than when the exception
+      // reaches the end of the body, which it may never do if the body catches it.
+      pool_->record_error(true);
+      throw;
     }
   }
   if (mine) pool_->team_chunks_done(level, nchunks, mine);  // one RMW per participant, not per chunk

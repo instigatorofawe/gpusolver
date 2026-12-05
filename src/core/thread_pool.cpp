@@ -190,7 +190,7 @@ void ThreadPool::participate(int worker) {
     const std::size_t c = next_.v.fetch_add(1, std::memory_order_relaxed);
     if (c >= j.nchunks) return;
     const std::size_t b = j.begin + c * j.grain;
-    const std::size_t e = b + j.grain < j.end ? b + j.grain : j.end;
+    const std::size_t e = j.end - b > j.grain ? b + j.grain : j.end;
     try {
       j.fn(j.ctx, b, e, worker);
     } catch (...) {
@@ -254,7 +254,8 @@ void ThreadPool::run(detail::ChunkFn fn, void* ctx, std::size_t begin, std::size
   tl_pool = this;
   tl_worker = 0;
 
-  const std::size_t nchunks = team ? std::size_t(n_) : (end - begin + grain - 1) / grain;
+  // parallel_for clamps grain to [1, end - begin], so this cannot overflow (or be 0).
+  const std::size_t nchunks = team ? std::size_t(n_) : (end - begin) / grain + ((end - begin) % grain != 0);
   if (n_ == 1 || nchunks == 1) {
     fn(ctx, begin, team ? 1 : end, 0);
     return;
