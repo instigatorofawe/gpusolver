@@ -397,6 +397,11 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
   params.n_boards = uint32_t(B);
   params.n_terminals = uint32_t(K);
 
+  id<MTLBuffer> ref_buf = nil;  // in place: pristine reach rows for GPU-side restores
+  if (bt.in_place) {
+    ref_buf = ctx.shared_buffer(bt.reach.length);
+    std::memcpy(ref_buf.contents, bt.ref.data(), bt.reach.length);
+  }
   // Times one GPU kernel configuration over the whole batch; returns best GPU ns per terminal.
   // tg_mem: threadgroup(0) bytes (prefix array for the showdown kernel).
   auto gpu_time = [&](const std::string& kernel, bool fold, int lanes, int tg, size_t tg_mem) {
@@ -404,7 +409,14 @@ void bench_direction(gs::metal::Context& ctx, const char* label, std::vector<gs:
     if (NSUInteger(tg) > pso.maxTotalThreadsPerThreadgroup) return std::numeric_limits<double>::quiet_NaN();
     double best = 1e30;
     for (int rep = 0; rep < 6; ++rep) {  // first rep warms up clocks/caches
-      if (bt.in_place) clear_out(bt);    // untimed: restore the reach rows
+      if (bt.in_place) {  // untimed: restore the reach rows with a GPU blit, so the GPU does not idle (and
+                          // clock down) between reps as it would during a CPU memcpy
+        id<MTLCommandBuffer> rb = [ctx.queue() commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [rb blitCommandEncoder];
+        [blit copyFromBuffer:ref_buf sourceOffset:0 toBuffer:bt.reach destinationOffset:0 size:bt.reach.length];
+        [blit endEncoding];
+        [rb commit];
+      }
       id<MTLCommandBuffer> cb = [ctx.queue() commandBuffer];
       id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
       [enc setComputePipelineState:pso];
