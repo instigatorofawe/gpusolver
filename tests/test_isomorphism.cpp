@@ -4,6 +4,8 @@
 #include <cmath>
 #include <random>
 #include <set>
+#include <stdexcept>
+#include <utility>
 
 #include "gpusolver/combos.hpp"
 #include "gpusolver/isomorphism.hpp"
@@ -60,9 +62,10 @@ gs::Range random_class_range(std::mt19937& rng) {
   return r;
 }
 
-// A suit-equivariant per-hand quantity below card c: for player p's hand i on board+c,
-// sum_j w_opp[j] * sign(rank_i - rank_j) over compatible opponent hands (0 if i is blocked).
-std::vector<double> equity_vector(const Spot& s, const std::vector<gs::Card>& board, gs::Card c, int p) {
+// Weighted win-minus-loss on board+c for player p's hand i against the opponent's `opp_reach`:
+// sum_j opp_reach[j] * sign(rank_i - rank_j) over compatible opponent hands (0 if i is blocked).
+std::vector<double> showdown_vector(const Spot& s, const std::vector<gs::Card>& board, gs::Card c, int p,
+                                    const std::vector<double>& opp_reach) {
   static const omp::HandEvaluator eval;
   omp::Hand bh = omp::Hand::empty();
   gs::CardMask bm = gs::card_bit(c);
@@ -84,11 +87,18 @@ std::vector<double> equity_vector(const Spot& s, const std::vector<gs::Card>& bo
     double acc = 0;
     for (size_t j = 0; j < opp.size(); ++j) {
       if (opp_rank[j] < 0 || gs::overlaps(me[i].mask(), opp[j].mask())) continue;
-      acc += double(s.weights[1 - p][j]) * ((ri > opp_rank[j]) - (ri < opp_rank[j]));
+      acc += opp_reach[j] * ((ri > opp_rank[j]) - (ri < opp_rank[j]));
     }
     v[i] = acc;
   }
   return v;
+}
+
+// A suit-equivariant per-hand quantity below card c: showdown_vector against the initial weights.
+// It depends on the board only as a set, so it cannot tell rule 2 from a weaker rule.
+std::vector<double> equity_vector(const Spot& s, const std::vector<gs::Card>& board, gs::Card c, int p) {
+  const auto& w = s.weights[1 - p];
+  return showdown_vector(s, board, c, p, std::vector<double>(w.begin(), w.end()));
 }
 
 // Structural checks of one chance node's outcomes against brute force.
@@ -171,12 +181,12 @@ void check_values(const Spot& s, const std::vector<gs::Card>& board, const gs::C
 
 TEST(iso_disabled_deals_every_card) {
   const Spot s = srp_spot("QsJh2h");
-  const auto co = gs::next_card_outcomes(s.board, s.hands, s.weights, false);
+  const auto co = gs::next_card_outcomes(s.board, s.hands, s.weights, false, 3);
   CHECK_EQ(int(co.dealt.size()), 49);
   CHECK(co.iso.empty());
   auto b4 = s.board;
   b4.push_back(gs::make_card(5, 0));
-  const auto co4 = gs::next_card_outcomes(b4, s.hands, s.weights, false);
+  const auto co4 = gs::next_card_outcomes(b4, s.hands, s.weights, false, 3);
   CHECK_EQ(int(co4.dealt.size()), 48);
   CHECK(co4.iso.empty());
   check_outcomes(s, b4, co4);
@@ -185,8 +195,8 @@ TEST(iso_disabled_deals_every_card) {
 TEST(iso_two_tone_flop_srp_ranges) {
   // QsJh2h: clubs and diamonds are interchangeable; each rank's Xd maps to Xc.
   const Spot s = srp_spot("QsJh2h");
-  CHECK((gs::interchangeable_suits(s.board, s.hands, s.weights) == std::array<uint8_t, 4>{0, 0, 2, 3}));
-  const auto co = gs::next_card_outcomes(s.board, s.hands, s.weights, true);
+  CHECK((gs::interchangeable_suits(s.board, s.hands, s.weights, 3) == std::array<uint8_t, 4>{0, 0, 2, 3}));
+  const auto co = gs::next_card_outcomes(s.board, s.hands, s.weights, true, 3);
   CHECK_EQ(int(co.dealt.size()), 36);
   CHECK_EQ(int(co.iso.size()), 13);
   for (const auto& ch : co.iso) CHECK_EQ(gs::suit_of(ch.card), 1);
@@ -198,7 +208,7 @@ TEST(iso_two_tone_flop_srp_ranges) {
   for (gs::Card t : co.dealt) {
     auto b4 = s.board;
     b4.push_back(t);
-    const auto rc = gs::next_card_outcomes(b4, s.hands, s.weights, true);
+    const auto rc = gs::next_card_outcomes(b4, s.hands, s.weights, true, 3);
     CHECK_EQ(int(rc.dealt.size()), gs::suit_of(t) == 0 ? 48 : 35);
     runouts += int(rc.dealt.size());
     if (t == gs::make_card(1, 3) || t == gs::make_card(12, 2)) {  // 3s, Ah
@@ -211,8 +221,8 @@ TEST(iso_two_tone_flop_srp_ranges) {
 
 TEST(iso_monotone_flop) {
   const Spot s = srp_spot("9s6s3s");
-  CHECK((gs::interchangeable_suits(s.board, s.hands, s.weights) == std::array<uint8_t, 4>{0, 0, 0, 3}));
-  const auto co = gs::next_card_outcomes(s.board, s.hands, s.weights, true);
+  CHECK((gs::interchangeable_suits(s.board, s.hands, s.weights, 3) == std::array<uint8_t, 4>{0, 0, 0, 3}));
+  const auto co = gs::next_card_outcomes(s.board, s.hands, s.weights, true, 3);
   CHECK_EQ(int(co.dealt.size()), 23);  // 10 ranks x {c, s} + 3 board ranks x {c}
   CHECK_EQ(int(co.iso.size()), 26);
   check_outcomes(s, s.board, co);
@@ -221,7 +231,7 @@ TEST(iso_monotone_flop) {
   for (gs::Card t : co.dealt) {
     auto b4 = s.board;
     b4.push_back(t);
-    const auto rc = gs::next_card_outcomes(b4, s.hands, s.weights, true);
+    const auto rc = gs::next_card_outcomes(b4, s.hands, s.weights, true, 3);
     CHECK_EQ(int(rc.dealt.size()), gs::suit_of(t) == 0 ? 35 : 22);
     runouts += int(rc.dealt.size());
     if (t == gs::make_card(12, 3)) {  // As: c, d, h all interchangeable on the river
@@ -234,22 +244,22 @@ TEST(iso_monotone_flop) {
 
 TEST(iso_rainbow_and_paired_flops) {
   const Spot rainbow = srp_spot("Ks7d2c");
-  const auto co = gs::next_card_outcomes(rainbow.board, rainbow.hands, rainbow.weights, true);
+  const auto co = gs::next_card_outcomes(rainbow.board, rainbow.hands, rainbow.weights, true, 3);
   CHECK_EQ(int(co.dealt.size()), 49);
   CHECK(co.iso.empty());
 
   const Spot paired = srp_spot("8c8d4h");
-  CHECK((gs::interchangeable_suits(paired.board, paired.hands, paired.weights) ==
+  CHECK((gs::interchangeable_suits(paired.board, paired.hands, paired.weights, 3) ==
          std::array<uint8_t, 4>{0, 0, 2, 3}));
-  const auto cp = gs::next_card_outcomes(paired.board, paired.hands, paired.weights, true);
+  const auto cp = gs::next_card_outcomes(paired.board, paired.hands, paired.weights, true, 3);
   CHECK_EQ(int(cp.dealt.size()), 37);  // 12 ranks with both Xc and Xd undealt
   check_outcomes(paired, paired.board, cp);
   check_values(paired, paired.board, cp, 4);
 
   const Spot trips = srp_spot("7c7d7h");  // c, d, h interchangeable; s alone
-  CHECK((gs::interchangeable_suits(trips.board, trips.hands, trips.weights) ==
+  CHECK((gs::interchangeable_suits(trips.board, trips.hands, trips.weights, 3) ==
          std::array<uint8_t, 4>{0, 0, 0, 3}));
-  const auto ct = gs::next_card_outcomes(trips.board, trips.hands, trips.weights, true);
+  const auto ct = gs::next_card_outcomes(trips.board, trips.hands, trips.weights, true, 3);
   CHECK_EQ(int(ct.dealt.size()), 12 * 2 + 1);
   check_outcomes(trips, trips.board, ct);
 }
@@ -257,24 +267,24 @@ TEST(iso_rainbow_and_paired_flops) {
 TEST(iso_ranges_that_break_symmetry) {
   // Weighted specific combo: AcKc at 0.5 isolates clubs on a monotone spade flop.
   const Spot a = make_spot("9s6s3s", "22+,A2s+,AcKc:0.5", "22+,A2s+");
-  CHECK((gs::interchangeable_suits(a.board, a.hands, a.weights) == std::array<uint8_t, 4>{0, 1, 1, 3}));
-  const auto co = gs::next_card_outcomes(a.board, a.hands, a.weights, true);
+  CHECK((gs::interchangeable_suits(a.board, a.hands, a.weights, 3) == std::array<uint8_t, 4>{0, 1, 1, 3}));
+  const auto co = gs::next_card_outcomes(a.board, a.hands, a.weights, true, 3);
   CHECK_EQ(int(co.dealt.size()), 36);
   check_outcomes(a, a.board, co);
   check_values(a, a.board, co, 3);
 
   // Symmetric weights on both d and h keep them interchangeable.
   const Spot b = make_spot("9s6s3s", "22+,A2s+,AdKd:0.5,AhKh:0.5", "22+,A2s+");
-  CHECK((gs::interchangeable_suits(b.board, b.hands, b.weights) == std::array<uint8_t, 4>{0, 1, 1, 3}));
+  CHECK((gs::interchangeable_suits(b.board, b.hands, b.weights, 3) == std::array<uint8_t, 4>{0, 1, 1, 3}));
 
   // A single specific combo in the IP range: only c/d swaps leave {AhKh} invariant.
   const Spot c = make_spot("9s6s3s", "22+", "AhKh");
-  CHECK((gs::interchangeable_suits(c.board, c.hands, c.weights) == std::array<uint8_t, 4>{0, 0, 2, 3}));
+  CHECK((gs::interchangeable_suits(c.board, c.hands, c.weights, 3) == std::array<uint8_t, 4>{0, 0, 2, 3}));
 
   // A combo missing from one side breaks it too (set invariance, not just weights).
   const Spot d = make_spot("QsJh2h", "22+,A2s+,AcKc:0", "22+,A2s+");
-  CHECK((gs::interchangeable_suits(d.board, d.hands, d.weights) == std::array<uint8_t, 4>{0, 1, 2, 3}));
-  const auto cd = gs::next_card_outcomes(d.board, d.hands, d.weights, true);
+  CHECK((gs::interchangeable_suits(d.board, d.hands, d.weights, 3) == std::array<uint8_t, 4>{0, 1, 2, 3}));
+  const auto cd = gs::next_card_outcomes(d.board, d.hands, d.weights, true, 3);
   CHECK_EQ(int(cd.dealt.size()), 49);
   CHECK(cd.iso.empty());
 }
@@ -286,7 +296,7 @@ TEST(iso_turn_card_is_not_part_of_the_flop_set) {
   auto b4 = s.board;
   b4.push_back(*gs::parse_card("Ad"));
   CHECK((gs::interchangeable_suits(b4, s.hands, s.weights, 3) == std::array<uint8_t, 4>{0, 1, 2, 3}));
-  const auto flop_root = gs::next_card_outcomes(b4, s.hands, s.weights, true);
+  const auto flop_root = gs::next_card_outcomes(b4, s.hands, s.weights, true, 3);
   CHECK_EQ(int(flop_root.dealt.size()), 48);
 
   const Spot t = make_spot("Ac7h2hAd", "22+,A2+,K2+", "22+,A2+,K2+");
@@ -302,7 +312,7 @@ TEST(iso_random_symmetric_ranges_brute_force) {
   const char* flops[] = {"Th9h4h", "KdKh5c", "8s7d6c", "AcAdAh", "Js4s4c", "Qd8c3d"};
   for (const char* f : flops) {
     const Spot s = make_spot(f, random_class_range(rng), random_class_range(rng));
-    const auto co = gs::next_card_outcomes(s.board, s.hands, s.weights, true);
+    const auto co = gs::next_card_outcomes(s.board, s.hands, s.weights, true, 3);
     check_outcomes(s, s.board, co);
     check_values(s, s.board, co, 2);
     // One river step below a canonical turn of each suit.
@@ -310,7 +320,7 @@ TEST(iso_random_symmetric_ranges_brute_force) {
       if (gs::rank_of(t) != 0) continue;
       auto b4 = s.board;
       b4.push_back(t);
-      const auto rc = gs::next_card_outcomes(b4, s.hands, s.weights, true);
+      const auto rc = gs::next_card_outcomes(b4, s.hands, s.weights, true, 3);
       check_outcomes(s, b4, rc);
       check_values(s, b4, rc, 2);
     }
@@ -319,7 +329,7 @@ TEST(iso_random_symmetric_ranges_brute_force) {
 
 TEST(iso_add_isomorphic_restores_rep) {
   const Spot s = srp_spot("QsJh2h");
-  const auto co = gs::next_card_outcomes(s.board, s.hands, s.weights, true);
+  const auto co = gs::next_card_outcomes(s.board, s.hands, s.weights, true, 3);
   const int n = int(s.hands[0].size());
   std::vector<float> rep(n), dst(n, 1.f), orig;
   std::mt19937 rng(5);
@@ -336,10 +346,10 @@ TEST(iso_add_isomorphic_restores_rep) {
 
 TEST(river_boards_flop) {
   const Spot s = srp_spot("QsJh2h");
-  const auto all = gs::enumerate_river_boards(s.board, s.hands, s.weights, false);
+  const auto all = gs::enumerate_river_boards(s.board, s.hands, s.weights, false, 3);
   CHECK_EQ(int(all.runouts.size()), 49 * 48);
   CHECK_EQ(int(all.boards.size()), 49 * 48 / 2);
-  const auto iso = gs::enumerate_river_boards(s.board, s.hands, s.weights, true);
+  const auto iso = gs::enumerate_river_boards(s.board, s.hands, s.weights, true, 3);
   CHECK_EQ(int(iso.runouts.size()), 13 * 48 + 23 * 35);
   for (const auto* set : {&all, &iso}) {
     std::set<gs::CardMask> uniq;
@@ -364,21 +374,277 @@ TEST(river_boards_flop) {
 
 TEST(river_boards_turn_and_river_roots) {
   const Spot t = srp_spot("QsJh2h3d");
-  const auto all = gs::enumerate_river_boards(t.board, t.hands, t.weights, false);
+  const auto all = gs::enumerate_river_boards(t.board, t.hands, t.weights, false, 4);
   CHECK_EQ(int(all.runouts.size()), 48);
   CHECK_EQ(int(all.boards.size()), 48);
   for (const auto& r : all.runouts) CHECK(r.turn == t.board[3]);
   // (c d) maps 3d to 3c, which is not on the board: no symmetry.
-  const auto iso = gs::enumerate_river_boards(t.board, t.hands, t.weights, true);
+  const auto iso = gs::enumerate_river_boards(t.board, t.hands, t.weights, true, 4);
   CHECK_EQ(int(iso.runouts.size()), 48);
   // With a heart turn in the root board, c and d stay interchangeable: 13 rivers merge.
   const Spot th = srp_spot("QsJh2h3h");
-  const auto iso_h = gs::enumerate_river_boards(th.board, th.hands, th.weights, true);
+  const auto iso_h = gs::enumerate_river_boards(th.board, th.hands, th.weights, true, 4);
   CHECK_EQ(int(iso_h.runouts.size()), 35);
   CHECK_EQ(int(iso_h.boards.size()), 35);
 
   const Spot r = srp_spot("QsJh2h3d4c");
-  const auto rr = gs::enumerate_river_boards(r.board, r.hands, r.weights, true);
+  const auto rr = gs::enumerate_river_boards(r.board, r.hands, r.weights, true, 5);
   CHECK_EQ(int(rr.boards.size()), 1);
   CHECK(rr.runouts.empty());
+}
+
+namespace {
+
+// A stand-in for the reach at a chance node that depends on the root/later split: a function of
+// the hand, the root board as a SET and each later card individually (by position). It is
+// equivariant under any suit permutation applied to all of them, so a true symmetry (rule 1 + 2)
+// leaves it invariant, but a suit swap that maps root+later to itself only as a whole does not.
+double root_split_weight(gs::Hole h, const std::vector<gs::Card>& board, int root) {
+  double g = 1;
+  for (gs::Card x : {h.c1, h.c2}) {
+    g += 0.001 * gs::rank_of(x);
+    for (int k = 0; k < int(board.size()); ++k) {
+      if (gs::suit_of(board[k]) != gs::suit_of(x)) continue;
+      g += k < root ? 0.125 + 0.01 * gs::rank_of(board[k])
+                    : 0.3 * (k - root + 1) + 0.02 * gs::rank_of(board[k]);
+    }
+  }
+  return g;
+}
+
+// Max |direct - permuted representative| over the first `max_children` iso children and both
+// players, for showdown values against the opponent reach w * root_split_weight. The permutation
+// is applied both via the swap list and via the HandPermutations gather table.
+double split_value_error(const Spot& s, const std::vector<gs::Card>& board, int root,
+                         const gs::ChanceOutcomes& co, const gs::HandPermutations& perms,
+                         int max_children = 1000) {
+  double err = 0;
+  for (int p = 0; p < 2; ++p) {
+    const auto& opp = s.hands[1 - p];
+    std::vector<double> reach(opp.size());
+    for (size_t j = 0; j < opp.size(); ++j)
+      reach[j] = s.weights[1 - p][j] * root_split_weight(opp[j], board, root);
+    int n = 0;
+    for (const auto& ch : co.iso) {
+      if (n++ >= max_children) break;
+      const auto direct = showdown_vector(s, board, ch.card, p, reach);
+      const auto rep = showdown_vector(s, board, co.dealt[ch.rep], p, reach);
+      std::vector<double> by_swaps = rep;
+      for (const auto& [i, j] : ch.hand_swaps[p]) std::swap(by_swaps[i], by_swaps[j]);
+      const uint16_t* perm = perms.get(p, ch.perm_id);
+      for (size_t i = 0; i < direct.size(); ++i) {
+        err = std::max(err, std::fabs(by_swaps[i] - direct[i]));
+        err = std::max(err, std::fabs(rep[perm[i]] - direct[i]));
+      }
+    }
+  }
+  return err;
+}
+
+// The river runouts must be exactly the concatenation of next_card_outcomes(...).dealt with the
+// same root, and board_of must map exactly those (turn, river) pairs.
+void check_runouts_match_outcomes(const Spot& s, const std::vector<gs::Card>& board, int root, bool iso) {
+  const auto set = gs::enumerate_river_boards(board, s.hands, s.weights, iso, root);
+  std::vector<std::pair<gs::Card, gs::Card>> expected;
+  if (board.size() == 4) {
+    for (gs::Card r : gs::next_card_outcomes(board, s.hands, s.weights, iso, root).dealt)
+      expected.emplace_back(board[3], r);
+  } else {
+    for (gs::Card t : gs::next_card_outcomes(board, s.hands, s.weights, iso, root).dealt) {
+      auto b4 = board;
+      b4.push_back(t);
+      for (gs::Card r : gs::next_card_outcomes(b4, s.hands, s.weights, iso, root).dealt)
+        expected.emplace_back(t, r);
+    }
+  }
+  CHECK_EQ(set.runouts.size(), expected.size());
+  if (set.runouts.size() != expected.size()) return;
+  int mapped = 0;
+  for (int t = 0; t < gs::kNumCards; ++t)
+    for (int r = 0; r < gs::kNumCards; ++r)
+      mapped += set.board_index(gs::Card(t), gs::Card(r)) != gs::kNoRiverBoard;
+  CHECK_EQ(mapped, int(expected.size()));
+  for (size_t k = 0; k < expected.size(); ++k) {
+    const auto& ro = set.runouts[k];
+    CHECK(ro.turn == expected[k].first && ro.river == expected[k].second);
+    CHECK_EQ(int(set.board_index(ro.turn, ro.river)), int(ro.board));
+    const auto& b = set.boards[ro.board];
+    CHECK(gs::mask_of({b.begin(), b.end()}) ==
+          (gs::mask_of({board.begin(), board.begin() + 3}) | gs::card_bit(ro.turn) | gs::card_bit(ro.river)));
+    CHECK(b[3] < b[4]);
+  }
+}
+
+template <class F>
+bool throws_invalid(F&& f) {
+  try {
+    f();
+  } catch (const std::invalid_argument&) {
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+TEST(iso_values_depend_on_root_split) {
+  // Ac7h2h + Ad: (c d) maps the 4-card set to itself but not the flop. With a flop root it must not
+  // be used; the root-split quantity shows that using it would give wrong values.
+  const Spot s = make_spot("Ac7h2h", "22+,A2+,K2+", "22+,A2+,K2+");
+  const auto perms = gs::hand_permutations(s.hands);
+  auto b4 = s.board;
+  b4.push_back(*gs::parse_card("Ad"));
+  const auto flop_root = gs::next_card_outcomes(b4, s.hands, s.weights, true, 3);
+  CHECK(flop_root.iso.empty());
+  const auto turn_root = gs::next_card_outcomes(b4, s.hands, s.weights, true, 4);
+  CHECK_EQ(int(turn_root.iso.size()), 12);
+  CHECK(split_value_error(s, b4, 4, turn_root, perms, 3) < 1e-9);  // valid for a turn solve
+  CHECK(split_value_error(s, b4, 3, turn_root, perms, 3) > 1e-2);  // the weaker rule, flop solve: wrong
+
+  // Positive cases with a flop root: the turn step and river steps below kept-symmetric turns.
+  const Spot q = srp_spot("QsJh2h");
+  const auto qp = gs::hand_permutations(q.hands);
+  const auto qt = gs::next_card_outcomes(q.board, q.hands, q.weights, true, 3);
+  CHECK(split_value_error(q, q.board, 3, qt, qp, 3) < 1e-9);
+  for (const char* t : {"3s", "Ah"}) {
+    auto qb = q.board;
+    qb.push_back(*gs::parse_card(t));
+    const auto qr = gs::next_card_outcomes(qb, q.hands, q.weights, true, 3);
+    CHECK(!qr.iso.empty());
+    CHECK(split_value_error(q, qb, 3, qr, qp, 4) < 1e-9);
+  }
+  std::mt19937 rng(77);
+  for (const char* f : {"9s6s3s", "8c8d4h", "Js4s4c"}) {
+    const Spot r = make_spot(f, random_class_range(rng), random_class_range(rng));
+    const auto rp = gs::hand_permutations(r.hands);
+    const auto co = gs::next_card_outcomes(r.board, r.hands, r.weights, true, 3);
+    CHECK(split_value_error(r, r.board, 3, co, rp, 2) < 1e-9);
+    for (gs::Card t : co.dealt) {
+      if (gs::rank_of(t) != 12) continue;
+      auto rb = r.board;
+      rb.push_back(t);
+      const auto rc = gs::next_card_outcomes(rb, r.hands, r.weights, true, 3);
+      CHECK(split_value_error(r, rb, 3, rc, rp, 2) < 1e-9);
+    }
+  }
+}
+
+TEST(river_boards_match_next_card_outcomes) {
+  const Spot q = srp_spot("QsJh2h");
+  const Spot m = srp_spot("9s6s3s");
+  const Spot a = make_spot("Ac7h2h", "22+,A2+,K2+", "22+,A2+,K2+");
+  for (bool iso : {false, true}) {
+    check_runouts_match_outcomes(q, q.board, 3, iso);
+    check_runouts_match_outcomes(m, m.board, 3, iso);
+    check_runouts_match_outcomes(a, a.board, 3, iso);
+  }
+  // 4-card boards: the root decides which rivers exist; both functions must agree for each root.
+  auto a4 = a.board;
+  a4.push_back(*gs::parse_card("Ad"));
+  const Spot at = make_spot("Ac7h2hAd", "22+,A2+,K2+", "22+,A2+,K2+");
+  for (int root : {3, 4}) {
+    check_runouts_match_outcomes(a, a4, root, true);
+    check_runouts_match_outcomes(at, at.board, root, true);
+  }
+  CHECK_EQ(gs::enumerate_river_boards(at.board, at.hands, at.weights, true, 4).runouts.size(), size_t(36));
+  CHECK_EQ(gs::enumerate_river_boards(at.board, at.hands, at.weights, true, 3).runouts.size(), size_t(48));
+  // board_of answers for exactly the river nodes a provider with the same root instantiates.
+  const auto flop_set = gs::enumerate_river_boards(q.board, q.hands, q.weights, true, 3);
+  const auto turns = gs::next_card_outcomes(q.board, q.hands, q.weights, true, 3);
+  for (const auto& ch : turns.iso)
+    for (int r = 0; r < gs::kNumCards; ++r)
+      CHECK(flop_set.board_index(ch.card, gs::Card(r)) == gs::kNoRiverBoard);
+  // 5-card input: one board, no river chance node, (turn, river) still maps to it.
+  const Spot r5 = srp_spot("QsJh2h3d4c");
+  const auto rr = gs::enumerate_river_boards(r5.board, r5.hands, r5.weights, true, 3);
+  CHECK_EQ(int(rr.board_index(r5.board[3], r5.board[4])), 0);
+}
+
+TEST(iso_hand_permutations_and_grouped_aggregation) {
+  static_assert(gs::suit_pair_id(0, 1) == 0 && gs::suit_pair_id(0, 2) == 1 && gs::suit_pair_id(0, 3) == 2);
+  static_assert(gs::suit_pair_id(1, 2) == 3 && gs::suit_pair_id(1, 3) == 4 && gs::suit_pair_id(3, 2) == 5);
+  const Spot s = srp_spot("9s6s3s");  // c~d~h: perm ids 0, 1 (and 3 never, since minima are c)
+  const int stride = 512;
+  const auto perms = gs::hand_permutations(s.hands, stride);
+  CHECK_EQ(perms.stride, stride);
+  const auto co = gs::next_card_outcomes(s.board, s.hands, s.weights, true, 3);
+  for (const auto& ch : co.iso) {
+    CHECK_EQ(int(ch.perm_id), gs::suit_pair_id(gs::suit_of(co.dealt[ch.rep]), gs::suit_of(ch.card)));
+    for (int p = 0; p < 2; ++p) {
+      const int n = int(s.hands[p].size());
+      std::vector<int> from_swaps(stride);
+      for (int i = 0; i < stride; ++i) from_swaps[i] = i;
+      for (const auto& [i, j] : ch.hand_swaps[p]) std::swap(from_swaps[i], from_swaps[j]);
+      const uint16_t* perm = perms.get(p, ch.perm_id);
+      for (int i = 0; i < stride; ++i) CHECK_EQ(int(perm[i]), from_swaps[i]);
+      // add_permuted == add_isomorphic, and rep is untouched.
+      std::mt19937 rng(ch.card);
+      std::vector<float> rep(n), a(n, 0.5f), b(n, 0.5f);
+      for (auto& x : rep) x = std::uniform_real_distribution<float>(-1.f, 1.f)(rng);
+      const auto orig = rep;
+      gs::add_permuted(perm, rep.data(), a.data(), n);
+      CHECK(rep == orig);
+      gs::add_isomorphic(ch.hand_swaps[p], rep.data(), b.data(), n);
+      CHECK(a == b);
+    }
+  }
+  // Grouped aggregation: summing representatives per perm_id and gathering once equals the
+  // per-child sum.
+  for (int p = 0; p < 2; ++p) {
+    const int n = int(s.hands[p].size());
+    std::mt19937 rng(9 + p);
+    std::vector<std::vector<float>> child(co.dealt.size(), std::vector<float>(n));
+    for (auto& v : child)
+      for (auto& x : v) x = std::uniform_real_distribution<float>(-1.f, 1.f)(rng);
+    std::vector<float> per_child(n, 0.f), grouped(n, 0.f);
+    for (const auto& ch : co.iso)
+      gs::add_permuted(perms.get(p, ch.perm_id), child[ch.rep].data(), per_child.data(), n);
+    for (int k = 0; k < gs::kNumSuitPairs; ++k) {
+      std::vector<float> sum(n, 0.f);
+      bool any = false;
+      for (const auto& ch : co.iso) {
+        if (ch.perm_id != k) continue;
+        any = true;
+        for (int i = 0; i < n; ++i) sum[i] += child[ch.rep][i];
+      }
+      if (any) gs::add_permuted(perms.get(p, k), sum.data(), grouped.data(), n);
+    }
+    for (int i = 0; i < n; ++i) CHECK_NEAR(grouped[i], per_child[i], 1e-5);
+  }
+  CHECK(throws_invalid([&] { gs::hand_permutations(s.hands, 10); }));
+}
+
+TEST(iso_rejects_invalid_inputs) {
+  const Spot s = srp_spot("QsJh2h");
+  const auto call = [&](Spot t, int root = 3) {
+    return throws_invalid([&] { gs::next_card_outcomes(t.board, t.hands, t.weights, true, root); });
+  };
+  CHECK(!call(s));
+  Spot dup = s;
+  dup.hands[0].push_back(dup.hands[0][0]);
+  dup.weights[0].push_back(dup.weights[0][0]);
+  CHECK(call(dup));
+  Spot dup_rev = s;  // same combo with the cards in the other order
+  dup_rev.hands[1].push_back(gs::Hole{dup_rev.hands[1][3].c2, dup_rev.hands[1][3].c1});
+  dup_rev.weights[1].push_back(1.f);
+  CHECK(call(dup_rev));
+  Spot bad = s;
+  bad.hands[0][0] = gs::Hole{60, 1};
+  CHECK(call(bad));
+  bad.hands[0][0] = gs::Hole{255, 254};
+  CHECK(call(bad));
+  bad.hands[0][0] = gs::Hole{7, 7};
+  CHECK(call(bad));
+  Spot mismatch = s;
+  mismatch.weights[1].pop_back();
+  CHECK(call(mismatch));
+  CHECK(call(s, 2));
+  CHECK(call(s, 4));  // root larger than the board
+  Spot bad_board = s;
+  bad_board.board.push_back(bad_board.board[0]);
+  CHECK(call(bad_board));
+  CHECK(throws_invalid([&] { gs::enumerate_river_boards(dup.board, dup.hands, dup.weights, true, 3); }));
+  CHECK(throws_invalid([&] { gs::enumerate_river_boards(s.board, s.hands, s.weights, true, 4); }));
+  CHECK(throws_invalid([&] { gs::interchangeable_suits(s.board, bad.hands, bad.weights, 3); }));
+  CHECK(throws_invalid([&] { gs::hand_permutations(dup.hands); }));
 }

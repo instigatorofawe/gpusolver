@@ -1,7 +1,12 @@
 // Chance-node outcomes with suit isomorphism, and river-board enumeration.
 //
+// Every function here takes `root_board_size` explicitly (no default): the first root_board_size
+// cards of `board` are the root board (the board the solve starts from, 3 or 4 cards), the rest
+// were dealt after it. A chance provider and the river-board enumeration of one solve must pass the
+// same value, or they disagree on which runouts are instantiated.
+//
 // A suit transposition sigma = (a b) is a symmetry of the game at a chance node when
-//   1. sigma maps the root board (the board the solve starts from) to itself as a set,
+//   1. sigma maps the root board to itself as a set,
 //   2. sigma fixes every card dealt after the root board (turn, ...) individually, i.e. none of
 //      them has suit a or b, and
 //   3. sigma maps each player's private-hand list to itself with equal weights
@@ -14,13 +19,19 @@
 //
 // Condition 2 matters for flop solves: on Ac7h2h with turn Ad, (c d) maps {Ac,7h,2h,Ad} to itself,
 // but not the flop, so flop strategies (and the reach at the river chance node) are not symmetric.
-// Treating the turn as a separately dealt card avoids that. For a turn solve pass
-// root_board_size = 4 to treat all four cards as one set (slightly more symmetry).
+// A flop solve passes root_board_size = 3 everywhere; a turn solve passes 4 (all four cards form
+// the root set, which allows slightly more symmetry).
 //
-// Hand swaps: for an isomorphic (skipped) card c with representative r = sigma(c), any per-hand
-// vector v computed below r maps to the vector below c by v_c[i] = v_r[sigma(i)]. sigma is an
-// involution, so this is a list of disjoint index pairs (i, j), i < j: swap v[i] and v[j].
-// Hands fixed by sigma do not appear. Pairs are sorted by i.
+// Hand permutations: for an isomorphic (skipped) card c with representative r = sigma(c), any
+// per-hand vector v computed below r maps to the vector below c by v_c[i] = v_r[sigma(i)]. The
+// permutation depends only on the suit pair {suit(r), suit(c)} and the player (hand lists are fixed
+// for the whole solve), so it is stored once per solve in HandPermutations, indexed by
+// IsoChild::perm_id. IsoChild::hand_swaps is the same permutation as a list of disjoint swaps
+// (sigma is an involution): pairs (i, j), i < j, sorted by i; hands fixed by sigma do not appear.
+//
+// Inputs are validated: board cards and hand cards must be < 52 and distinct within a board / hole,
+// hands must not repeat within a player's list, hands[p] and weights[p] must have equal sizes, and
+// root_board_size must be in [3, board.size()]. Violations throw std::invalid_argument.
 #pragma once
 
 #include <array>
@@ -35,10 +46,18 @@ namespace gs {
 
 using HandSwap = std::pair<uint16_t, uint16_t>;
 
+// The 6 unordered suit pairs {a, b}, a < b, numbered 0..5 in lexicographic order.
+inline constexpr int kNumSuitPairs = 6;
+constexpr int suit_pair_id(int a, int b) {
+  const int lo = a < b ? a : b, hi = a < b ? b : a;
+  return lo == 0 ? hi - 1 : lo + hi;  // (0,1)=0 (0,2)=1 (0,3)=2 (1,2)=3 (1,3)=4 (2,3)=5
+}
+
 struct IsoChild {
-  Card card;    // the skipped card
-  uint8_t rep;  // index into ChanceOutcomes::dealt of its canonical representative
-  std::array<std::vector<HandSwap>, 2> hand_swaps;  // per player
+  Card card;        // the skipped card
+  uint8_t rep;      // index into ChanceOutcomes::dealt of its canonical representative
+  uint8_t perm_id;  // suit_pair_id(suit of rep, suit of card): selects the HandPermutations entry
+  std::array<std::vector<HandSwap>, 2> hand_swaps;  // per player; same permutation as perm_id
 };
 
 struct ChanceOutcomes {
@@ -48,23 +67,46 @@ struct ChanceOutcomes {
 };
 
 // For each suit, the smallest suit it is interchangeable with at this chance node (canon[s] <= s).
-// `board` = root board followed by the cards dealt after it; see the conditions above.
 std::array<uint8_t, 4> interchangeable_suits(const std::vector<Card>& board,
                                              const std::array<std::vector<Hole>, 2>& hands,
                                              const std::array<std::vector<float>, 2>& weights,
-                                             int root_board_size = 3);
+                                             int root_board_size);
 
-// Outcomes of dealing the next card onto `board` (3 or 4 cards). Without isomorphism, `dealt` is
-// every card not on the board and `iso` is empty. `hands[p]` / `weights[p]` are player p's
-// private-hand list for the whole solve (e.g. from private_hands()) and its initial weights.
-// The first `root_board_size` cards of `board` form the root board (clamped to board.size()).
+// Outcomes of dealing the next card onto `board` (3 or 4 cards; the first `root_board_size` are
+// the root board). Without isomorphism, `dealt` is every card not on the board and `iso` is empty.
+// `hands[p]` / `weights[p]` are player p's private-hand list for the whole solve (e.g. from
+// private_hands()) and its initial weights.
 ChanceOutcomes next_card_outcomes(const std::vector<Card>& board,
                                   const std::array<std::vector<Hole>, 2>& hands,
                                   const std::array<std::vector<float>, 2>& weights, bool use_isomorphism,
-                                  int root_board_size = 3);
+                                  int root_board_size);
+
+// ---------------------------------------------------------------------------
+// Aggregation helpers (allocation-free; for chance nodes, per iteration)
+// ---------------------------------------------------------------------------
+
+// Gather permutations for the 6 suit transpositions, per player, built once per solve:
+// perm(p, k)[i] = index of sigma_k(hands[p][i]) in hands[p], or i if absent; entries
+// i in [hands[p].size(), stride) are the identity, so a gather may run over the padded stride.
+// Only the permutations referenced by some IsoChild::perm_id are symmetries; the others are
+// well-defined but meaningless. Flat layout [player][pair][stride], ready for a GPU upload.
+struct HandPermutations {
+  int stride = 0;
+  std::array<std::vector<uint16_t>, 2> perm;  // perm[p][k * stride + i]
+  const uint16_t* get(int player, int perm_id) const {
+    return perm[player].data() + size_t(perm_id) * size_t(stride);
+  }
+};
+// `stride` >= max hand-list size (0 = max hand-list size); must be <= 65536.
+HandPermutations hand_permutations(const std::array<std::vector<Hole>, 2>& hands, int stride = 0);
+
+// dst[i] += rep[perm[i]] for i < n. `rep` and `dst` must not overlap. Preferred aggregation path:
+// group a chance node's isomorphic children by perm_id, sum their representatives' rows, then
+// apply one add_permuted per group (see docs/design/m1.md).
+void add_permuted(const uint16_t* perm, const float* rep, float* dst, int n);
 
 // In-place v[i] <-> v[j] for every pair: turns values for the representative into values for the
-// isomorphic card (and back; it is an involution). Allocation-free.
+// isomorphic card (and back; it is an involution).
 inline void apply_hand_swaps(std::span<const HandSwap> swaps, float* values) {
   for (const auto& [i, j] : swaps) {
     const float t = values[i];
@@ -73,13 +115,15 @@ inline void apply_hand_swaps(std::span<const HandSwap> swaps, float* values) {
   }
 }
 
-// dst[i] += rep[sigma(i)] for i < n: swaps `rep` in place, adds it (Eigen, vectorized), and swaps it
-// back, so `rep` is restored bit-identically. Allocation-free; intended for chance-node aggregation.
+// dst[i] += rep[sigma(i)] for i < n via swap / add / swap back (rep restored bit-identically).
+// Fallback for callers holding only hand_swaps; add_permuted is about 2x faster and leaves rep const.
 void add_isomorphic(std::span<const HandSwap> swaps, float* rep, float* dst, int n);
 
 // ---------------------------------------------------------------------------
 // River boards
 // ---------------------------------------------------------------------------
+
+inline constexpr uint16_t kNoRiverBoard = 0xFFFF;
 
 struct RiverRunout {
   Card turn, river;
@@ -87,18 +131,29 @@ struct RiverRunout {
 };
 
 struct RiverBoardSet {
-  // Unique 5-card river boards (input for RiverTerminalIndex): the root board cards as given, then
-  // the two runout cards ascending (for a 4-card root: the root, then the river).
+  // Unique 5-card river boards (input for RiverTerminalIndex): the first three board cards as given,
+  // then the turn and river ascending (for every input size).
   std::vector<std::array<Card, 5>> boards;
-  // Every instantiated river node: turn-major in next_card_outcomes(...).dealt order, rivers in the
-  // dealt order below that turn. For a 4-card root, turn = board[3]. Empty for a 5-card root.
+  // Every instantiated river node: turn-major in next_card_outcomes(..., root_board_size).dealt
+  // order, rivers in the dealt order below that turn. For a 4-card input, turn = board[3].
+  // Empty for a 5-card input (no river chance node).
   std::vector<RiverRunout> runouts;
+  // (turn, river) -> index into `boards` for every instantiated river node (and, for a 5-card
+  // input, (board[3], board[4]) -> 0); kNoRiverBoard elsewhere. Callers should map the river nodes
+  // they create through this table rather than by position in `runouts`.
+  std::array<uint16_t, kNumCards * kNumCards> board_of;
+
+  RiverBoardSet() { board_of.fill(kNoRiverBoard); }
+  uint16_t board_index(Card turn, Card river) const { return board_of[turn * kNumCards + river]; }
 };
 
-// Enumerates the river boards reachable from `board` (3, 4 or 5 cards). With isomorphism only the
-// canonical turns and, under each, the canonical rivers are instantiated (root_board_size = board size).
+// Enumerates the river boards reachable from `board` (3, 4 or 5 cards, the first
+// `root_board_size` of which are the root). With isomorphism only the canonical turns and, under
+// each, the canonical rivers are instantiated, exactly as next_card_outcomes with the same
+// root_board_size reports them.
 RiverBoardSet enumerate_river_boards(const std::vector<Card>& board,
                                      const std::array<std::vector<Hole>, 2>& hands,
-                                     const std::array<std::vector<float>, 2>& weights, bool use_isomorphism);
+                                     const std::array<std::vector<float>, 2>& weights, bool use_isomorphism,
+                                     int root_board_size);
 
 }  // namespace gs
