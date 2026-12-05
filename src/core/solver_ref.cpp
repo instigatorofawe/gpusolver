@@ -36,23 +36,24 @@ LayoutOptions layout_options(const RefSolverOptions& o) {
 }
 
 // dst[a * dst_stride + i] = row-normalized src over actions (pfs regret_matching / normalized_strategy):
-// x = clamp ? max(src, 0) : src; dst = x / sum_a x, or 1 / k where the sum is exactly +0.
-void normalize_rows(const float* src, size_t src_stride, int k, int n, bool clamp, float* dst,
+// x = clamp ? max(src, 0) : src; dst = x / sum_a x (summed in action order), or 1 / k where the sum is +0.
+// Row-wise so every loop vectorizes over hands; the arithmetic per element is the same as pfs's.
+void normalize_rows(const float* __restrict src, size_t src_stride, int k, int n, bool clamp, float* __restrict dst,
                     size_t dst_stride) {
+  alignas(64) float denom[kNumCombos];
   const float uniform = 1.0f / float(k);
-  for (int i = 0; i < n; ++i) {
-    float denom = 0.f;
-    for (int a = 0; a < k; ++a) {
-      float x = src[a * src_stride + i];
-      if (clamp) x = x > 0.f ? x : 0.f;
-      dst[a * dst_stride + i] = x;
-      denom += x;
+  for (int a = 0; a < k; ++a) {
+    const float* __restrict s = src + a * src_stride;
+    float* __restrict d = dst + a * dst_stride;
+    for (int i = 0; i < n; ++i) {
+      const float x = clamp ? (s[i] > 0.f ? s[i] : 0.f) : s[i];
+      d[i] = x;
+      denom[i] = a == 0 ? x : denom[i] + x;
     }
-    if (std::bit_cast<uint32_t>(denom) == 0) {
-      for (int a = 0; a < k; ++a) dst[a * dst_stride + i] = uniform;
-    } else {
-      for (int a = 0; a < k; ++a) dst[a * dst_stride + i] /= denom;
-    }
+  }
+  for (int a = 0; a < k; ++a) {
+    float* __restrict d = dst + a * dst_stride;
+    for (int i = 0; i < n; ++i) d[i] = std::bit_cast<uint32_t>(denom[i]) == 0 ? uniform : d[i] / denom[i];
   }
 }
 
@@ -229,22 +230,26 @@ void RefSolver::decision(uint32_t node, int board, int trav) {
       walk<M>(kids[a], board, trav);
     }
     for (int a = 0; a < k; ++a) cfv[a] = scratch(layout_.cfv_offset(kids[a], board));
-    float* out = scratch(layout_.cfv_offset(node, board));  // over the reach row, which is no longer needed
+    float* __restrict out = scratch(layout_.cfv_offset(node, board));  // over the reach row, no longer needed
 
     if constexpr (M == Mode::kBestResponse) {
-      for (int i = 0; i < nt; ++i) {
-        float v = cfv[0][i];
-        for (int a = 1; a < k; ++a) v = v > cfv[a][i] ? v : cfv[a][i];
-        out[i] = v;
+      std::copy(cfv[0], cfv[0] + nt, out);
+      for (int a = 1; a < k; ++a) {
+        const float* __restrict c = cfv[a];
+        for (int i = 0; i < nt; ++i) out[i] = out[i] > c[i] ? out[i] : c[i];
       }
       return;
     } else {
       if constexpr (M == Mode::kTrain) regret_matching(node, board, sigma);
       else normalized_average(node, board, sigma);
-      for (int i = 0; i < nt; ++i) {
-        float v = sigma[i] * cfv[0][i];
-        for (int a = 1; a < k; ++a) v += sigma[a * ss + i] * cfv[a][i];
-        out[i] = v;
+      for (int a = 0; a < k; ++a) {
+        const float* __restrict sg = sigma + a * ss;
+        const float* __restrict c = cfv[a];
+        if (a == 0) {
+          for (int i = 0; i < nt; ++i) out[i] = sg[i] * c[i];
+        } else {
+          for (int i = 0; i < nt; ++i) out[i] += sg[i] * c[i];
+        }
       }
       if constexpr (M == Mode::kTrain) {
         const size_t st = size_t(layout_.strategy_stride(trav));
@@ -252,10 +257,10 @@ void RefSolver::decision(uint32_t node, int board, int trav) {
         float* reg = arena_.at<float>(layout_.offset(ArrayKind::kRegret, node, board));
         const float alpha = df_.alpha, beta = df_.beta, gamma = df_.gamma;
         for (int a = 0; a < k; ++a) {
-          float* c = cum + a * st;
-          float* r = reg + a * st;
-          const float* s = sigma + a * ss;
-          const float* q = cfv[a];
+          float* __restrict c = cum + a * st;
+          float* __restrict r = reg + a * st;
+          const float* __restrict s = sigma + a * ss;
+          const float* __restrict q = cfv[a];
           for (int i = 0; i < nt; ++i) {
             c[i] = c[i] * gamma + s[i];
             const float coef = std::signbit(r[i]) ? beta : alpha;
@@ -269,17 +274,17 @@ void RefSolver::decision(uint32_t node, int board, int trav) {
     if constexpr (M == Mode::kTrain) regret_matching(node, board, sigma);
     else normalized_average(node, board, sigma);
     for (int a = 0; a < k; ++a) {
-      float* cr = scratch(layout_.reach_offset(kids[a], board));
-      const float* s = sigma + a * ss;
+      float* __restrict cr = scratch(layout_.reach_offset(kids[a], board));
+      const float* __restrict s = sigma + a * ss;
       for (int j = 0; j < no; ++j) cr[j] = s[j] * reach[j];
     }
     for (int a = 0; a < k; ++a) walk<M>(kids[a], board, trav);
     for (int a = 0; a < k; ++a) cfv[a] = scratch(layout_.cfv_offset(kids[a], board));
-    float* out = scratch(layout_.cfv_offset(node, board));
-    for (int i = 0; i < nt; ++i) {
-      float v = cfv[0][i];
-      for (int a = 1; a < k; ++a) v += cfv[a][i];
-      out[i] = v;
+    float* __restrict out = scratch(layout_.cfv_offset(node, board));
+    std::copy(cfv[0], cfv[0] + nt, out);
+    for (int a = 1; a < k; ++a) {
+      const float* __restrict c = cfv[a];
+      for (int i = 0; i < nt; ++i) out[i] += c[i];
     }
   }
 }

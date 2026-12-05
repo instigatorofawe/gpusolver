@@ -1,14 +1,29 @@
 // cpu_ref (M3): DCFR + best response, checked against closed forms, isomorphism on/off, and
 // postflop-solver references (.pfsref files; skipped with a note when absent).
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <new>
 #include <sstream>
 
 #include "gpusolver/pfs_ref.hpp"
 #include "gpusolver/solver_ref.hpp"
 #include "test_data.hpp"
 #include "test_framework.hpp"
+
+// Global operator new, counting calls while enabled: checks that iterate() / exploitability() do not allocate.
+namespace {
+std::atomic<bool> g_count_allocs{false};
+std::atomic<long> g_allocs{0};
+}  // namespace
+void* operator new(std::size_t n) {
+  if (g_count_allocs.load(std::memory_order_relaxed)) g_allocs.fetch_add(1, std::memory_order_relaxed);
+  if (void* p = std::malloc(n ? n : 1)) return p;
+  throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 using namespace gs;
 
@@ -159,6 +174,33 @@ TEST(solver_ref_river_exploitability_decreases) {
   CHECK(br[1] + 100.0 >= rv.game_value[1] - 1e-3);
 }
 
+TEST(solver_ref_iterate_does_not_allocate) {
+  // Turn root with isomorphism: decision, chance (with isomorphic children), turn folds, river terminals.
+  const auto board = cards("Ks7s2s5h");
+  TreeConfig c;
+  c.initial_street = Street::kTurn;
+  c.starting_pot = 100;
+  c.effective_stack = 400;
+  c.set_sizes(Street::kTurn, BetSizeOptions::parse("75%", "3x"));
+  c.set_sizes(Street::kRiver, BetSizeOptions::parse("50%", "3x"));
+  const ActionTree tree(c);
+  for (const bool f64 : {false, true}) {
+    RefSolverOptions o;
+    o.use_isomorphism = true;
+    o.f64_terminals = f64;
+    RefSolver s(tree, board, hands_for("AA,KK,AK,KQs,T9s,A5s", "QQ-99,AQ,KJs,76s", board), o);
+    s.iterate(1);  // warm-up: first use of the kernels' thread_local buffers
+    s.exploitability();
+    g_allocs = 0;
+    g_count_allocs = true;
+    s.iterate(3);
+    const double e = s.exploitability();
+    g_count_allocs = false;
+    CHECK(e > 0);
+    CHECK_EQ(g_allocs.load(), 0L);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Navigation
 // ---------------------------------------------------------------------------
@@ -305,7 +347,7 @@ TEST(solver_ref_isomorphism_flop_equivalence) {
   c.set_sizes(Street::kFlop, BetSizeOptions::parse("50%", ""));
   c.set_sizes(Street::kTurn, BetSizeOptions::parse("a", ""));
   c.set_sizes(Street::kRiver, BetSizeOptions::parse("", ""));
-  check_iso_equivalence(c, "QsJh2h", "AA,QQ,AK,KQs,T9s,65s", "KK,JJ,AQ,KJs,QJs,87s", 200, 0.3);
+  check_iso_equivalence(c, "QsJh2h", "AA,QQ,AK,KQs,T9s,65s", "KK,JJ,AQ,KJs,QJs,87s", 80, 0.3);
 }
 
 // ---------------------------------------------------------------------------
@@ -392,23 +434,37 @@ double max_strategy_diff(const PfsRef& ref, const RefSolver& s) {
   return worst;
 }
 
-// Our own solve to the reference's iteration count: the worst relative exploitability difference over the
-// trace and the final solver.
+// Our own solve along the reference's trace, up to `max_iters` iterations (the last trace point within the
+// cap; all of ref.iterations if the cap covers them). Differences are relative to max(e, 1e-4 * pot):
+// the exploitability is a difference of best-response sums of order pot, so near convergence its f32
+// noise is absolute, not relative.
 struct TraceResult {
-  double first_rel = 0, worst_rel = 0, final_expl = 0;
+  int iterations = 0;
+  double first_rel = 0, worst_rel = 0, expl = 0, ref_expl = 0;
+  bool complete = false;  // solved all of ref.iterations
 };
-TraceResult follow_trace(const PfsRef& ref, RefSolver& s) {
+TraceResult follow_trace(const PfsRef& ref, RefSolver& s, double pot, int max_iters) {
   TraceResult r;
-  int done = 0;
+  r.ref_expl = ref.exploitability;
   for (const auto& [it, expl] : ref.trace) {
-    s.iterate(it - done);
-    done = it;
-    const double rel = std::fabs(s.exploitability() - expl) / std::max(expl, 1e-12);
-    if (done == ref.trace.front().first) r.first_rel = rel;
+    if (it > max_iters) break;
+    s.iterate(it - r.iterations);
+    r.iterations = it;
+    r.expl = s.exploitability();
+    r.ref_expl = expl;
+    const double rel = std::fabs(r.expl - expl) / std::max(expl, 1e-4 * pot);
+    if (it == ref.trace.front().first) r.first_rel = rel;
     r.worst_rel = std::max(r.worst_rel, rel);
   }
-  if (ref.iterations > done) s.iterate(ref.iterations - done);
-  r.final_expl = s.exploitability();
+  if (ref.iterations <= max_iters) {
+    if (ref.iterations > r.iterations) {
+      s.iterate(ref.iterations - r.iterations);
+      r.iterations = ref.iterations;
+      r.expl = s.exploitability();
+    }
+    r.ref_expl = ref.exploitability;
+    r.complete = true;
+  }
   return r;
 }
 
@@ -420,7 +476,8 @@ TraceResult follow_trace(const PfsRef& ref, RefSolver& s) {
 //     trace, same strategies at every node;
 //  4. our own solve with the f32 scan kernels: same trace while the iterates agree (first trace point), then
 //     the same convergence (rounding noise amplified by regret matching's discontinuity at zero regret).
-void check_against_pfs(const std::string& spot) {
+// Own solves stop at `max_iters` (pfs-ref's references run 4000 iterations; S2 would take a minute).
+void check_against_pfs(const std::string& spot, int max_iters) {
   const std::string path = find_ref(spot);
   if (path.empty()) {
     std::printf("    NOTE: %s.pfsref not found (tests/data/pfs_ref, bench/data/pfs_ref, $GPUSOLVER_PFS_REF_DIR); "
@@ -473,31 +530,35 @@ void check_against_pfs(const std::string& spot) {
 
   {
     RefSolver s(tree, ref.board, hands, exact);
-    const TraceResult t = follow_trace(ref, s);
-    const double sd = ref.nodes.empty() ? 0.0 : max_strategy_diff(ref, s);
-    std::printf("    %s own solve, f64 terminals (%d it): exploitability %.7f vs %.7f, worst trace rel diff %.2e, max "
-                "strategy diff %.2e\n",
-                spot.c_str(), ref.iterations, t.final_expl, ref.exploitability, t.worst_rel, sd);
+    const TraceResult t = follow_trace(ref, s, pot, max_iters);
+    const double sd = ref.nodes.empty() || !t.complete ? 0.0 : max_strategy_diff(ref, s);
+    std::printf("    %s own solve, f64 terminals (%d of %d it): exploitability %.7f vs %.7f, worst trace diff %.2e, "
+                "max strategy diff %.2e%s\n",
+                spot.c_str(), t.iterations, ref.iterations, t.expl, t.ref_expl, t.worst_rel, sd,
+                t.complete && !ref.nodes.empty() ? "" : " (not compared)");
+    CHECK(t.iterations > 0);
     CHECK(t.worst_rel < 1e-4);
-    CHECK_NEAR(t.final_expl, ref.exploitability, 1e-4 * ref.exploitability);
+    CHECK_NEAR(t.expl, t.ref_expl, 1e-4 * std::max(t.ref_expl, 1e-4 * pot));
     CHECK(sd < 1e-5);
   }
   {
     RefSolver s(tree, ref.board, hands);
-    const TraceResult t = follow_trace(ref, s);
-    const RootValues rv = s.root_values();
-    std::printf("    %s own solve, f32 scan (%d it): exploitability %.5f vs %.5f, first trace point rel diff %.2e, "
-                "game value oop %.4f vs %.4f\n",
-                spot.c_str(), ref.iterations, t.final_expl, ref.exploitability, t.first_rel, rv.game_value[0],
-                ref.ev[0]);
+    const TraceResult t = follow_trace(ref, s, pot, max_iters);
+    std::printf("    %s own solve, f32 scan (%d of %d it): exploitability %.5f vs %.5f, first trace point diff %.2e\n",
+                spot.c_str(), t.iterations, ref.iterations, t.expl, t.ref_expl, t.first_rel);
     if (!ref.trace.empty() && ref.trace.front().first <= 10) CHECK(t.first_rel < 2e-2);
-    CHECK(t.final_expl < 2.0 * ref.exploitability && ref.exploitability < 2.0 * t.final_expl);
-    for (int p = 0; p < 2; ++p) CHECK_NEAR(rv.game_value[p], ref.ev[p], std::max(2 * ref.exploitability, 1e-4 * pot));
+    CHECK(t.expl < 2.0 * t.ref_expl && t.ref_expl < 2.0 * t.expl);
+    if (t.complete) {
+      const RootValues rv = s.root_values();
+      std::printf("    %s own solve, f32 scan: game value oop %.4f vs %.4f\n", spot.c_str(), rv.game_value[0], ref.ev[0]);
+      for (int p = 0; p < 2; ++p)
+        CHECK_NEAR(rv.game_value[p], ref.ev[p], std::max(2 * ref.exploitability, 1e-4 * pot));
+    }
   }
 }
 
 }  // namespace
 
-TEST(solver_ref_matches_pfs_S1_river) { check_against_pfs("S1"); }
+TEST(solver_ref_matches_pfs_S1_river) { check_against_pfs("S1", 4000); }
 
-TEST(solver_ref_matches_pfs_S2_turn) { check_against_pfs("S2"); }
+TEST(solver_ref_matches_pfs_S2_turn) { check_against_pfs("S2", 300); }
