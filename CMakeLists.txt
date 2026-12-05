@@ -82,6 +82,8 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(gpusolver_core STATIC
   src/core/build_info.cpp
+  src/core/isomorphism.cpp
+  src/core/range.cpp
   src/core/terminal_eval.cpp)
 target_include_directories(gpusolver_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gpusolver_core
