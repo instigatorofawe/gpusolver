@@ -5,13 +5,15 @@
 //
 // Flags:
 //   --ref FILE              take board, pot, stack, sizes, thresholds and ranges from a .pfsref header
+//                           (combining it with any of the spot flags below is an error)
 //   --board CARDS           3, 4 or 5 cards (sets the initial street)
 //   --pot N --stack N       starting pot and effective stack (chips)
 //   --{flop,turn,river}-{bet,raise} SIZES    both players (postflop-solver size syntax; "" = none)
 //   --thresholds A,F,M      add-all-in, force-all-in, merging (default 1.5,0.15,0.1)
 //   --oop-range R --ip-range R               default: the SRP ranges of tools/pfs_baseline/profile_flop.rs
 //   --iters N               maximum iterations (default 100)
-//   --target-pct X          stop once exploitability <= X % of the pot (checked every --every iterations)
+//   --target-pct X          stop once exploitability <= X % of the pot (checked every --every iterations,
+//                           so it needs --every > 0)
 //   --every N               exploitability report interval (default 10; 0 = only at the end)
 //   --iso                   suit isomorphism at chance nodes
 //   --chunk N --ring N      scratch layout (default 1 / 1; 0 / 0 = unpooled)
@@ -57,6 +59,7 @@ int main(int argc, char** argv) {
   std::string bet[3], raise[3];
   bool have_size[3] = {};
   std::string range[2] = {kSrpOop, kSrpIp};
+  std::string spot_flag;  // first flag that defines the spot (conflicts with --ref)
 
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -70,7 +73,13 @@ int main(int argc, char** argv) {
       if (a == std::string("--") + streets[s] + "-bet") bet[s] = val(), have_size[s] = matched = true;
       else if (a == std::string("--") + streets[s] + "-raise") raise[s] = val(), have_size[s] = matched = true;
     }
-    if (matched) continue;
+    if (matched) {
+      if (spot_flag.empty()) spot_flag = a;
+      continue;
+    }
+    if (spot_flag.empty() && (a == "--board" || a == "--pot" || a == "--stack" || a == "--oop-range" ||
+                              a == "--ip-range" || a == "--thresholds"))
+      spot_flag = a;
     if (a == "--ref") ref_path = val();
     else if (a == "--board") board_text = val();
     else if (a == "--pot") pot = std::atoi(val().c_str());
@@ -88,6 +97,11 @@ int main(int argc, char** argv) {
       if (std::sscanf(val().c_str(), "%lf,%lf,%lf", &add, &force, &merge) != 3) usage("bad --thresholds");
     } else usage(("unknown flag " + a).c_str());
   }
+
+  if (!ref_path.empty() && !spot_flag.empty())
+    usage(("--ref takes the whole spot from the file; drop " + spot_flag).c_str());
+  if (target_pct > 0 && every <= 0)
+    usage("--target-pct is checked every --every iterations; it needs --every > 0");
 
   try {
     TreeConfig cfg;

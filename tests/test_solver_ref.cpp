@@ -1,11 +1,14 @@
 // cpu_ref (M3): DCFR + best response, checked against closed forms, isomorphism on/off, and
 // postflop-solver references (.pfsref files; skipped with a note when absent).
+#include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <new>
 #include <sstream>
+#include <unordered_map>
 
 #include "gpusolver/pfs_ref.hpp"
 #include "gpusolver/solver_ref.hpp"
@@ -348,6 +351,346 @@ TEST(solver_ref_isomorphism_flop_equivalence) {
   c.set_sizes(Street::kTurn, BetSizeOptions::parse("a", ""));
   c.set_sizes(Street::kRiver, BetSizeOptions::parse("", ""));
   check_iso_equivalence(c, "QsJh2h", "AA,QQ,AK,KQs,T9s,65s", "KK,JJ,AQ,KJs,QJs,87s", 80, 0.3);
+}
+
+// ---------------------------------------------------------------------------
+// pfs-independent oracles for chance weighting and flop / turn card removal
+// ---------------------------------------------------------------------------
+
+namespace {
+
+TreeConfig no_bet_config(Street initial, int pot, int stack) {
+  TreeConfig c;
+  c.initial_street = initial;
+  c.starting_pot = pot;
+  c.effective_stack = stack;
+  c.add_allin_threshold = 0;
+  c.force_allin_threshold = 0;
+  c.merging_threshold = 0;
+  for (int s = street_index(initial); s < 3; ++s) c.set_sizes(Street(s), BetSizeOptions::parse("", ""));
+  return c;
+}
+
+// Brute-force evaluator of a fixed strategy profile, written without any of the solver's shortcuts: for
+// each hand i of the evaluated player it walks the tree with a vector of opponent reaches, deals every card
+// not on the board and not in hand i with its true probability 1 / (52 - board cards - 4) given both hands,
+// and removes card conflicts at the deal (an opponent hand holding the dealt card gets reach 0; hands
+// conflicting with hand i start at 0). Terminals then need no card-removal rule at all: a fold pays
+// sum_j reach_j, a showdown sum_j reach_j * sign(rank_i - rank_j). Ranks come from OMPEval (through
+// RiverTerminalIndex). The profile is uniform, or one strategy per (decision node, board) of a solver built
+// without isomorphism.
+class BruteForce {
+ public:
+  BruteForce(const ActionTree& tree, const std::vector<Card>& board, const std::array<PrivateHands, 2>& hands)
+      : tree_(tree),
+        board_(board),
+        hands_{hands[0].hands, hands[1].hands},
+        weights_{hands[0].weights, hands[1].weights},
+        ranks_(hands_[0], hands_[1], completions(board)) {
+    for (int b = 0; b < ranks_.n_boards(); ++b) {
+      CardMask m = 0;
+      for (Card c : ranks_.board(b)) m |= card_bit(c);
+      river_board_[m] = b;
+    }
+    reach_.assign(size_t(tree.max_depth() + 2), std::vector<double>(kNumCombos, 0.0));
+  }
+
+  // Evaluate the average strategy that `s` holds (s must be built without isomorphism, on the same spot).
+  void use_profile_of(const RefSolver& s) {
+    const TreeLayout& L = s.layout();
+    // Instances are ordered deals (turn then river), so follow them by (parent instance, dealt card).
+    for (int st = 0; st < 2; ++st) {
+      child_[st].assign(size_t(L.num_boards(Street(st))), {});
+      for (int b = 0; b < L.num_boards(Street(st)); ++b) {
+        child_[st][size_t(b)].fill(-1);
+        const auto [b0, b1] = L.child_boards(Street(st), b);
+        for (int cb = b0; cb < b1; ++cb) {
+          const BoardInstance& bi = L.board(Street(st + 1), cb);
+          child_[st][size_t(b)][bi.cards[bi.num_cards - 1]] = cb;
+        }
+      }
+    }
+    profile_.assign(tree_.size(), {});
+    for (const NodeRef r : s.decision_instances()) {
+      auto& per_board = profile_[r.node];
+      if (per_board.empty()) per_board.resize(size_t(L.num_boards(tree_.node(r.node).street)));
+      per_board[size_t(r.board)] = s.average_strategy(r);
+    }
+  }
+
+  struct Result {
+    std::array<std::vector<double>, 2> ev;  // per hand, pfs normalization (cfv / W_i + pot / 2)
+    std::array<double, 2> br{};             // best-response value, RefSolver::best_response_values units
+  };
+  Result evaluate() {
+    Result res;
+    const double half_pot = 0.5 * tree_.config().starting_pot;
+    double n_comb = 0;
+    std::array<std::vector<double>, 2> w_compat;
+    for (int p = 0; p < 2; ++p) {
+      const int o = 1 - p;
+      w_compat[p].assign(hands_[p].size(), 0.0);
+      res.ev[p].assign(hands_[p].size(), 0.0);
+      std::vector<double> br_cfv(hands_[p].size(), 0.0);
+      for (size_t i = 0; i < hands_[p].size(); ++i) {
+        const CardMask hi = hands_[p][i].mask();
+        auto init = [&] {
+          for (size_t j = 0; j < hands_[o].size(); ++j)
+            reach_[0][j] = (hands_[o][j].mask() & hi) ? 0.0 : weights_[o][j];
+        };
+        init();
+        for (size_t j = 0; j < hands_[o].size(); ++j) w_compat[p][i] += reach_[0][j];
+        const double ev = value(0, mask_of(board_), 0, p, int(i), 0, false);
+        init();
+        br_cfv[i] = value(0, mask_of(board_), 0, p, int(i), 0, true);
+        res.ev[p][i] = w_compat[p][i] > 0 ? ev / w_compat[p][i] + half_pot : 0.0;
+      }
+      if (p == 0)
+        for (size_t i = 0; i < hands_[0].size(); ++i) n_comb += weights_[0][i] * w_compat[0][i];
+      for (size_t i = 0; i < hands_[p].size(); ++i) res.br[p] += weights_[p][i] * br_cfv[i];
+    }
+    for (int p = 0; p < 2; ++p) res.br[p] /= n_comb;
+    return res;
+  }
+
+ private:
+  static std::vector<std::array<Card, 5>> completions(const std::vector<Card>& board) {
+    std::vector<std::array<Card, 5>> out;
+    const CardMask m = mask_of(board);
+    std::array<Card, 5> b{};
+    for (size_t k = 0; k < board.size(); ++k) b[k] = board[k];
+    if (board.size() == 5) return {b};
+    for (int c = 0; c < kNumCards; ++c) {
+      if (m & card_bit(Card(c))) continue;
+      if (board.size() == 4) {
+        b[4] = Card(c);
+        out.push_back(b);
+        continue;
+      }
+      for (int d = c + 1; d < kNumCards; ++d) {
+        if (m & card_bit(Card(d))) continue;
+        b[3] = Card(c);
+        b[4] = Card(d);
+        out.push_back(b);
+      }
+    }
+    return out;
+  }
+
+  double sigma(uint32_t node, int inst, int a, int k, int actor, int h) const {
+    if (profile_.empty()) return 1.0 / k;
+    return profile_[node][size_t(inst)][size_t(a) * hands_[actor].size() + size_t(h)];
+  }
+
+  // sum_j reach_[depth][j] * (value for hand i of player p against j), chips relative to half the pot.
+  // `inst`: the board instance of the profile's solver (only followed when a profile is loaded).
+  double value(uint32_t node, CardMask board, int inst, int p, int i, int depth, bool br) {
+    const TreeNode& n = tree_.node(node);
+    const int o = 1 - p, no = int(hands_[o].size());
+    const std::vector<double>& r = reach_[size_t(depth)];
+    std::vector<double>& next = reach_[size_t(depth) + 1];
+    const auto kids = tree_.children(node);
+    switch (n.kind) {
+      case NodeKind::kFold: {
+        double sum = 0;
+        for (int j = 0; j < no; ++j) sum += r[j];
+        return sum * tree_.payoff(node, p);
+      }
+      case NodeKind::kShowdown: {
+        const int b = river_board_.at(board);
+        const int ri = p == 0 ? ranks_.trav_rank(b, i) : ranks_.opp_rank(b, i);
+        double sum = 0;
+        for (int j = 0; j < no; ++j) {
+          const int rj = p == 0 ? ranks_.opp_rank(b, j) : ranks_.trav_rank(b, j);
+          sum += r[j] * (ri > rj ? 1.0 : ri < rj ? -1.0 : 0.0);
+        }
+        return sum * tree_.payoff(node, p);
+      }
+      case NodeKind::kChance: {
+        const double prob = 1.0 / double(kNumCards - std::popcount(board) - 4);
+        const CardMask hi = hands_[p][i].mask();
+        double sum = 0;
+        for (int c = 0; c < kNumCards; ++c) {
+          const CardMask cb = card_bit(Card(c));
+          if ((board | hi) & cb) continue;
+          for (int j = 0; j < no; ++j) next[j] = (hands_[o][j].mask() & cb) ? 0.0 : r[j] * prob;
+          const int ci = profile_.empty() ? -1 : child_[street_index(n.street)][size_t(inst)][c];
+          sum += value(kids[0], board | cb, ci, p, i, depth + 1, br);
+        }
+        return sum;
+      }
+      case NodeKind::kDecision: {
+        const int k = n.num_children;
+        if (n.player == p) {
+          double best = -1e300, avg = 0;
+          for (int a = 0; a < k; ++a) {
+            std::copy(r.begin(), r.begin() + no, next.begin());
+            const double v = value(kids[a], board, inst, p, i, depth + 1, br);
+            best = std::max(best, v);
+            if (!br) avg += sigma(node, inst, a, k, p, i) * v;
+          }
+          return br ? best : avg;
+        }
+        double sum = 0;
+        for (int a = 0; a < k; ++a) {
+          for (int j = 0; j < no; ++j) next[j] = r[j] * sigma(node, inst, a, k, o, j);
+          sum += value(kids[a], board, inst, p, i, depth + 1, br);
+        }
+        return sum;
+      }
+    }
+    return 0;
+  }
+
+  const ActionTree& tree_;
+  std::vector<Card> board_;
+  std::array<std::vector<Hole>, 2> hands_;
+  std::array<std::vector<float>, 2> weights_;
+  RiverTerminalIndex ranks_;
+  std::unordered_map<CardMask, int> river_board_;
+  std::array<std::vector<std::array<int, kNumCards>>, 2>
+      child_;  // [street][instance][card] -> child instance
+  std::vector<std::vector<std::vector<float>>>
+      profile_;                             // [node][board] -> k x n (action-major); empty = uniform
+  std::vector<std::vector<double>> reach_;  // [depth][opponent hand]
+};
+
+// Deterministic, hand- and board-dependent strategy at every decision instance of `s` (no isomorphism).
+void load_pseudo_random_profile(RefSolver& s, uint64_t seed) {
+  uint64_t x = seed;
+  auto next = [&x] {
+    x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+    return 0.05 + double(x >> 40) / double(1ULL << 24);
+  };
+  std::vector<float> buf;
+  for (const NodeRef r : s.decision_instances()) {
+    const TreeNode& n = s.tree().node(r.node);
+    const int k = n.num_children, nh = s.num_hands(n.player);
+    buf.assign(size_t(k) * nh, 0.f);
+    for (int i = 0; i < nh; ++i) {
+      double sum = 0;
+      for (int a = 0; a < k; ++a) sum += buf[size_t(a) * nh + i] = float(next());
+      for (int a = 0; a < k; ++a) buf[size_t(a) * nh + i] = float(buf[size_t(a) * nh + i] / sum);
+    }
+    s.set_average_strategy(r, buf.data());
+  }
+}
+
+// Compares the solver's root EVs and best-response values for its current average profile with BruteForce.
+void check_against_brute_force(RefSolver& s, BruteForce& bf, const char* label) {
+  const double pot = s.tree().config().starting_pot;
+  const BruteForce::Result want = bf.evaluate();
+  const RootValues rv = s.root_values();
+  const auto br = s.best_response_values();
+  double ev_diff = 0;
+  for (int p = 0; p < 2; ++p)
+    for (int i = 0; i < s.num_hands(p); ++i)
+      ev_diff = std::max(ev_diff, std::fabs(double(rv.ev[p][i]) - want.ev[p][i]));
+  const double br_diff = std::max(std::fabs(br[0] - want.br[0]), std::fabs(br[1] - want.br[1]));
+  std::printf("    %s: max |ev - brute force| %.2e chips, best response %.6f / %.6f vs %.6f / %.6f\n", label,
+              ev_diff, br[0], br[1], want.br[0], want.br[1]);
+  CHECK(ev_diff < 2e-5 * pot);
+  CHECK(br_diff < 2e-6 * pot);
+}
+
+// Turn spot with turn folds, turn all-in runouts and river play; overlapping ranges (AK, A5s in both, so the
+// same-combo term of fold card removal matters) and non-uniform weights.
+TreeConfig brute_turn_config() {
+  TreeConfig c;
+  c.initial_street = Street::kTurn;
+  c.starting_pot = 100;
+  c.effective_stack = 300;
+  c.set_sizes(Street::kTurn, BetSizeOptions::parse("75%", "3x"));
+  c.set_sizes(Street::kRiver, BetSizeOptions::parse("50%", ""));
+  return c;
+}
+constexpr const char* kBruteOop = "AA,KK:0.5,AK,KQs,T9s,A5s:0.75,65s";
+constexpr const char* kBruteIp = "QQ-99,AK:0.6,AQ,KJs,76s,A5s";
+
+// Flop spot with flop folds, turn all-in folds and runouts (chance chains), small ranges.
+TreeConfig brute_flop_config() {
+  TreeConfig c;
+  c.initial_street = Street::kFlop;
+  c.starting_pot = 100;
+  c.effective_stack = 150;
+  c.set_sizes(Street::kFlop, BetSizeOptions::parse("50%", ""));
+  c.set_sizes(Street::kTurn, BetSizeOptions::parse("a", ""));
+  c.set_sizes(Street::kRiver, BetSizeOptions::parse("", ""));
+  return c;
+}
+constexpr const char* kBruteFlopOop = "AA,QQ:0.5,AK,KQs,T9s,A2s";
+constexpr const char* kBruteFlopIp = "KK,JJ,AK:0.4,KJs,QJs,87s,A2s";
+
+}  // namespace
+
+TEST(solver_ref_checkdown_ev_equals_pot_times_equity) {
+  // No bets: every hand's EV is pot x equity. The equity is computed from the boards directly, so this pins
+  // the chance weights (1/45, 1/44) and the turn / river chance chains, with and without isomorphism.
+  for (const char* b : {"QsJh2d", "QsJh2h", "QsJh2h8d", "Ks7s2s5h"}) {
+    const auto board = cards(b);
+    const TreeConfig c = no_bet_config(board.size() == 3 ? Street::kFlop : Street::kTurn, 100, 400);
+    const ActionTree tree(c);
+    for (const bool iso : {false, true}) {
+      RefSolverOptions o;
+      o.use_isomorphism = iso;
+      RefSolver s(tree, board,
+                  hands_for("AA,KK:0.5,QQ,AK,KQs,T9s,65s,A2s", "JJ,TT,AQ:0.7,AK,KJs,QJs,87s", board), o);
+      s.iterate(1);
+      const RootValues rv = s.root_values();
+      double worst = 0;
+      for (int p = 0; p < 2; ++p)
+        for (int i = 0; i < s.num_hands(p); ++i)
+          worst = std::max(worst, std::fabs(double(rv.ev[p][i]) - 100.0 * rv.equity[p][i]));
+      CHECK(worst < 1e-3);
+      CHECK_NEAR(rv.game_value[0] + rv.game_value[1], 100.0, 1e-3);
+      CHECK_NEAR(s.exploitability(), 0.0, 1e-3);  // no decisions to deviate in
+    }
+  }
+}
+
+TEST(solver_ref_turn_matches_brute_force) {
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(brute_turn_config());
+  const auto hands = hands_for(kBruteOop, kBruteIp, board);
+  BruteForce bf(tree, board, hands);
+  // Uniform profile (no iterations yet), both terminal modes, with and without isomorphism.
+  for (const bool iso : {false, true}) {
+    for (const bool f64 : {false, true}) {
+      RefSolverOptions o;
+      o.use_isomorphism = iso;
+      o.f64_terminals = f64;
+      RefSolver s(tree, board, hands, o);
+      check_against_brute_force(s, bf,
+                                iso ? (f64 ? "turn uniform, iso, f64" : "turn uniform, iso, f32")
+                                    : (f64 ? "turn uniform, f64" : "turn uniform, f32"));
+    }
+  }
+  // A hand- and board-dependent profile at every decision instance.
+  for (const bool f64 : {false, true}) {
+    RefSolverOptions o;
+    o.f64_terminals = f64;
+    RefSolver s(tree, board, hands, o);
+    load_pseudo_random_profile(s, 7);
+    bf.use_profile_of(s);
+    check_against_brute_force(s, bf, f64 ? "turn random profile, f64" : "turn random profile, f32");
+  }
+}
+
+TEST(solver_ref_flop_matches_brute_force) {
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  BruteForce bf(tree, board, hands);
+  for (const bool iso : {false, true}) {
+    RefSolverOptions o;
+    o.use_isomorphism = iso;
+    RefSolver s(tree, board, hands, o);
+    check_against_brute_force(s, bf, iso ? "flop uniform, iso" : "flop uniform");
+  }
+  RefSolver s(tree, board, hands);
+  load_pseudo_random_profile(s, 11);
+  bf.use_profile_of(s);
+  check_against_brute_force(s, bf, "flop random profile");
 }
 
 // ---------------------------------------------------------------------------
