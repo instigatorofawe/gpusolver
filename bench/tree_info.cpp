@@ -2,7 +2,8 @@
 // line-by-line dump (the dump format is used to diff trees against postflop-solver; see docs/design/m2.md).
 //
 // Usage:
-//   tree_info [--dump] [--f16] [--hands N0,N1] [--boards TURN,RIVER] [--board CARDS] [--chunk N] [--ring K]
+//   tree_info [--dump] [--f16] [--hands N0,N1] [--boards TURN,RIVER] [--max-rivers M] [--board CARDS]
+//             [--chunk N] [--ring K]
 //             <street f|t|r> <pot> <stack>
 //             <flopBet> <flopRaise> <turnBet> <turnRaise> <riverBet> <riverRaise>
 //             <addAllin> <forceAllin> <merge> [turnDonk] [riverDonk]
@@ -65,7 +66,7 @@ int main(int argc, char** argv) {
   bool dump = false, f16 = false;
   std::array<int, 2> hands{372, 483};
   std::string board_str;
-  int chunk = 0, ring = 0;
+  int chunk = 0, ring = 0, max_rivers = 0;
   long long turn_boards = -1, river_boards = -1;
   std::vector<std::string> pos;
   for (int i = 1; i < argc; ++i) {
@@ -79,6 +80,8 @@ int main(int argc, char** argv) {
       board_str = argv[++i];
     else if (!std::strcmp(argv[i], "--chunk") && i + 1 < argc)
       chunk = std::atoi(argv[++i]);
+    else if (!std::strcmp(argv[i], "--max-rivers") && i + 1 < argc)
+      max_rivers = std::atoi(argv[++i]);  // estimate: bound on rivers per turn card (ring slot sizing)
     else if (!std::strcmp(argv[i], "--ring") && i + 1 < argc)
       ring = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--boards") && i + 1 < argc)
@@ -123,7 +126,7 @@ int main(int argc, char** argv) {
     lo.chunk_size = chunk;
     lo.scratch_ring = ring;
     if (f16) lo.strategy_type = StorageType::kF16;
-    const MemoryEstimate m = estimate_memory(tree, hands, boards, lo);
+    const MemoryEstimate m = estimate_memory(tree, hands, boards, lo, max_rivers);
     std::printf("hands %d / %d (row stride %d floats); boards flop/turn/river = %lld / %lld / %lld\n",
                 hands[0], hands[1], m.scratch_stride, (long long)boards[0], (long long)boards[1],
                 (long long)boards[2]);
@@ -142,8 +145,12 @@ int main(int argc, char** argv) {
       auto board = parse_cards(board_str);
       if (!board) throw std::invalid_argument("bad --board");
       std::array<std::vector<Hole>, 2> hl;
-      // Synthetic hand lists of the requested size (no card conflicts matter for layout sizes).
-      for (int p = 0; p < 2; ++p) hl[p].resize(size_t(hands[p]), Hole{0, 1});
+      // Synthetic hand lists of the requested size: the first distinct combos that avoid the board.
+      const CardMask dead = mask_of(*board);
+      for (int p = 0; p < 2; ++p)
+        for (int a = 0; a < kNumCards && int(hl[p].size()) < hands[p]; ++a)
+          for (int b = a + 1; b < kNumCards && int(hl[p].size()) < hands[p]; ++b)
+            if (!(Hole{Card(a), Card(b)}.mask() & dead)) hl[p].push_back(Hole{Card(a), Card(b)});
       TreeLayout layout(tree, *board, hl, lo);
       std::printf("layout: chunks %d, river boards %d (unique %zu), terminal batches %zu, arena %.3f GiB\n",
                   layout.num_chunks(), layout.num_boards(Street::kRiver), layout.unique_river_boards().size(),

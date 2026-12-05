@@ -175,18 +175,43 @@ void TreeConfig::validate() const {
   if (!(force_allin_threshold >= 0) || !std::isfinite(force_allin_threshold))
     bad("force_allin_threshold must be >= 0");
   if (!(merging_threshold >= 0) || !std::isfinite(merging_threshold)) bad("merging_threshold must be >= 0");
+  // The same per-kind ranges the parser enforces, for sizes built in code.
+  auto check_list = [&](const std::vector<BetSize>& list, bool for_raise, const std::string& where) {
+    for (const BetSize& b : list) {
+      const std::string what = where + ": '" + to_string(b) + "' ";
+      const bool raise_only =
+          b.kind == BetSize::Kind::kPrevBetRelative || (b.kind == BetSize::Kind::kConstant && b.count);
+      if (raise_only && !for_raise) bad(what + "is raise-only");
+      switch (b.kind) {
+        case BetSize::Kind::kPotRelative:
+          if (!std::isfinite(b.value) || !(b.value > 0)) bad(what + "needs a finite pot fraction > 0");
+          break;
+        case BetSize::Kind::kPrevBetRelative:
+          if (!std::isfinite(b.value) || !(b.value > 1)) bad(what + "needs a finite multiple > 1");
+          break;
+        case BetSize::Kind::kConstant:
+          if (!(b.value >= 1) || b.value > double(1 << 30) || b.value != std::floor(b.value))
+            bad(what + "needs a positive integer chip count");
+          if (b.count < 0) bad(what + "needs a raise cap >= 0");
+          break;
+        case BetSize::Kind::kGeometric:
+          if (std::isnan(b.value) || !(b.value > 0)) bad(what + "needs a maximum pot fraction > 0");
+          if (b.count < 0) bad(what + "needs a street count >= 0");
+          break;
+        case BetSize::Kind::kAllIn:
+          break;
+      }
+    }
+  };
   for (int s = 0; s < kNumStreets; ++s) {
     if (max_raises[s] < -1) bad("max_raises must be >= -1");
+    const std::string sn = street_name(Street(s));
     for (int p = 0; p < 2; ++p) {
-      for (const BetSize& b : sizes[s][p].bet)
-        if (b.kind == BetSize::Kind::kPrevBetRelative || (b.kind == BetSize::Kind::kConstant && b.count))
-          bad(std::string(street_name(Street(s))) + " bet sizes: '" + to_string(b) + "' is raise-only");
+      const std::string who = sn + " player " + std::to_string(p);
+      check_list(sizes[s][p].bet, false, who + " bet sizes");
+      check_list(sizes[s][p].raise, true, who + " raise sizes");
     }
-    if (donk_sizes[s]) {
-      for (const BetSize& b : *donk_sizes[s])
-        if (b.kind == BetSize::Kind::kPrevBetRelative || (b.kind == BetSize::Kind::kConstant && b.count))
-          bad("donk sizes: '" + to_string(b) + "' is raise-only");
-    }
+    if (donk_sizes[s]) check_list(*donk_sizes[s], false, sn + " donk sizes");
   }
 }
 

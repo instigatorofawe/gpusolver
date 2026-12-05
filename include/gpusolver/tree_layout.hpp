@@ -7,12 +7,22 @@
 // Arrays (one arena, one page-aligned region per kind, every row 64-byte aligned):
 //   kRegret, kCumStrategy : decision nodes, [node][board][action][hand_padded(actor)]   (StorageType)
 //   kScratch              : every node,     [node][board][row][hand_padded(max)]         (fp32)
-// Hands are padded so each row is a multiple of 64 bytes (16 floats). Scratch rows per board:
+// Hands are padded so each row is a multiple of 64 bytes (16 floats). Scratch rows per board (use
+// reach_row() / cfv_row() rather than hardcoding them):
 //   decision 1 (reach, overwritten by cfv bottom-up; LayoutOptions::decision_scratch_rows for more),
 //   chance 2 (reach, cfv accumulator: the cfv of a chance node is summed over children / chunks while its
-//   reach is still needed), fold 1 off the river (CPU, in place), river fold 2 (reach, kernel output: the
-//   fold kernel reads reach while writing outputs, so it cannot run in place), showdown 1 (the showdown
-//   kernel consumes the whole reach row before writing, so it runs in place).
+//   reach is still needed), fold 1 off the river, river fold 2 (reach, kernel output: the fold kernel reads
+//   reach[same_hand[i]] while other threads write outputs, so it cannot run in place), showdown 1 (the
+//   showdown kernel consumes the whole reach row before its first write, so it runs in place).
+// Non-river folds evaluated in place on the CPU have the same hazard as the fold kernel: out[i] (traverser
+// index) overwrites reach[i] (opponent index), and reach[same_hand[i]] may already be overwritten because
+// the two hand lists differ. Such a CPU fold must first stage the reach row (a per-thread
+// std::array<float, kNumCombos> copy, or a first pass gathering the totals and reach[same_hand[i]]).
+//
+// Valid entries: a row holding reach is valid on [0, num_hands(opponent)), a row holding cfv on
+// [0, num_hands(traverser)). The rest of the padded row is unspecified: e.g. after an in-place showdown with
+// n_opp > n_trav, entries [n_trav, n_opp) of the cfv row still hold the opponent's reach. Consumers must map
+// exactly num_hands(player) entries (not scratch_stride() or strategy_stride()) or mask the tail.
 //
 // Pipelining by chunks (PLAN §4.3): the boards of the first chance street (turn cards for a flop solve)
 // are split into chunks of LayoutOptions::chunk_size; deeper boards follow their parent's chunk. Each
@@ -47,7 +57,8 @@ constexpr int padded_hands(int n, size_t elem_bytes) {
   return int(round_up(size_t(n), kRowAlign / elem_bytes));
 }
 
-// Terminals per GPU threadgroup (terminal_eval.metal `_l4` kernels); batches are padded to a multiple.
+// Terminals per GPU threadgroup (terminal_eval.metal `_l4` kernels): the default lane padding of river
+// terminal groups (LayoutOptions::terminal_lanes).
 inline constexpr int kTerminalLanes = 4;
 inline constexpr uint32_t kNoNode = 0xFFFFFFFFu;
 
@@ -61,10 +72,20 @@ struct LayoutOptions {
   int scratch_ring = 0;
   int decision_scratch_rows = 1;  // e.g. 2 to also keep the traverser's own reach
   bool use_isomorphism = false;   // forwarded to the ChanceProvider
+  // River fold / showdown groups are padded to a multiple of this many terminals (zero rows). 4 matches the
+  // GPU `_l4` kernels; 8 matches the 8-lane CPU NEON kernel (and is also a multiple of 4).
+  int terminal_lanes = kTerminalLanes;
 };
 
 // Scratch rows per board for node `n` (see file comment).
 int scratch_rows(const TreeNode& n, int decision_rows = 1);
+// Row (within a node instance's scratch) that holds the node's reach: always 0.
+constexpr int reach_row(const TreeNode&) { return 0; }
+// Row that holds the node's cfv after its bottom-up step: 1 for chance nodes and river folds, else 0
+// (in place over the reach).
+constexpr int cfv_row(const TreeNode& n) {
+  return n.kind == NodeKind::kChance || (n.kind == NodeKind::kFold && n.street == Street::kRiver) ? 1 : 0;
+}
 
 struct MemoryEstimate {
   std::array<size_t, kNumArrayKinds> bytes{};  // per region, page-rounded
@@ -79,12 +100,15 @@ struct MemoryEstimate {
 };
 
 // Bytes of every region without building boards or allocating anything. `boards_per_street[s]` is the
-// number of boards of street s (ignored for streets without nodes). Chunking for opts.scratch_ring
-// assumes every board of a street has the same number of children (true for the default provider;
-// TreeLayout::memory() is exact for any provider).
+// number of boards of street s (ignored for streets without nodes).
+// With a pooled scratch ring, the ring slots of streets two or more below the initial one (the river of a
+// flop solve) are sized as chunk_size * `max_children`, where `max_children` bounds the boards dealt below
+// one board of the previous street; 0 = 52 - cards on that board (48 rivers per turn card). That is exact
+// for the default provider and an upper bound for any other (with isomorphism the largest chunk sets the
+// slot), so the estimate is exact for the default provider and never below TreeLayout::memory() otherwise.
 MemoryEstimate estimate_memory(const ActionTree& tree, std::array<int, 2> num_hands,
                                std::array<int64_t, kNumStreets> boards_per_street,
-                               const LayoutOptions& opts = {});
+                               const LayoutOptions& opts = {}, int max_children = 0);
 
 // Board counts without isomorphism: flop root {1, 49, 49 * 48}, turn root {0, 1, 48}, river root {0, 0, 1}.
 std::array<int64_t, kNumStreets> default_board_counts(Street initial);
@@ -103,32 +127,44 @@ struct NodeRange {
   uint32_t begin, end;
 };
 
+// All river terminals of one kind (identical in every chunk): slot t of every batch of this kind is
+// nodes[t], with payoff[traverser][t]. Upload once per kind.
+struct TerminalGroup {
+  NodeKind kind = NodeKind::kShowdown;       // kFold (both folders) or kShowdown
+  uint32_t n_terminals = 0;                  // padded to a multiple of LayoutOptions::terminal_lanes
+  uint32_t n_real = 0;                       // real terminals; slots [n_real, n_terminals) are zero padding
+  std::vector<uint32_t> nodes;               // node per slot (kNoNode for padding)
+  std::array<std::vector<float>, 2> payoff;  // [traverser][slot] chips; 0 for padding
+};
+
 // One GPU dispatch worth of river terminals: every terminal of one kind x every board of one chunk.
 // Addressing matches terminal_eval.metal (TerminalParams): the reach row of (slot t, board b) is
 //   arena + reach_offset + (t * n_boards + b) * row_stride * 4 bytes
 // and its output row is the same expression with out_offset. Static tables must be indexed with
-// board_offset + b, i.e. built over river_instance_boards() (see docs/design/m2.md).
+// board_offset + b, i.e. built over river_instance_boards() (see docs/design/m2.md). Slots, nodes and
+// payoffs: TreeLayout::terminal_group(kind).
 struct TerminalBatch {
   NodeKind kind = NodeKind::kShowdown;  // kFold (both folders) or kShowdown
   int chunk = 0;
-  uint32_t n_terminals = 0;     // padded to a multiple of kTerminalLanes
-  uint32_t n_real = 0;          // real terminals; slots [n_real, n_terminals) are zero padding
-  uint32_t n_boards = 0;        // TerminalParams::n_boards
-  uint32_t board_offset = 0;    // TerminalParams::board_offset (river board index of the chunk's first board)
-  uint32_t row_stride = 0;      // floats; TerminalParams::opp_stride == trav_stride
-  size_t reach_offset = 0;      // arena byte offset
-  size_t out_offset = 0;        // == reach_offset for showdowns (in place)
-  std::vector<uint32_t> nodes;  // node per slot (kNoNode for padding)
-  std::array<std::vector<float>, 2> payoff;  // [traverser][slot] chips; 0 for padding
+  uint32_t n_terminals = 0;   // == terminal_group(kind).n_terminals
+  uint32_t n_real = 0;        // == terminal_group(kind).n_real
+  uint32_t n_boards = 0;      // TerminalParams::n_boards
+  uint32_t board_offset = 0;  // TerminalParams::board_offset (river board index of the chunk's first board)
+  uint32_t row_stride = 0;    // floats; TerminalParams::opp_stride == trav_stride
+  size_t reach_offset = 0;    // arena byte offset
+  size_t out_offset = 0;      // == reach_offset for showdowns (in place)
 };
 
 class TreeLayout {
  public:
   // `board`: the initial street's cards (3, 4 or 5). `hands[p]`: player p's private hands in solver order.
-  // `tree` must outlive the layout. Throws std::invalid_argument on inconsistent inputs.
+  // Hands must be distinct and must not overlap `board`. `tree` must outlive the layout (a temporary is
+  // rejected at compile time). Throws std::invalid_argument on inconsistent inputs.
   TreeLayout(const ActionTree& tree, std::vector<Card> board, std::array<std::vector<Hole>, 2> hands,
              LayoutOptions opts = {}, ChanceProvider provider = all_card_outcomes,
              std::array<std::vector<float>, 2> weights = {});
+  TreeLayout(ActionTree&&, std::vector<Card>, std::array<std::vector<Hole>, 2>, LayoutOptions = {},
+             ChanceProvider = all_card_outcomes, std::array<std::vector<float>, 2> = {}) = delete;
 
   const ActionTree& tree() const { return *tree_; }
   const LayoutOptions& options() const { return opts_; }
@@ -180,6 +216,15 @@ class TreeLayout {
     const uint32_t b0 = chunk_begin_[s][c], nb = chunk_begin_[s][c + 1] - b0;
     return chunk_base_[int(k)][s][c] + prefix_[int(k)][node] * nb + size_t(board - b0) * bpb_[int(k)][node];
   }
+  // Scratch rows of (node, board) holding its reach / its cfv (see reach_row(), cfv_row()).
+  size_t reach_offset(uint32_t node, int board) const {
+    return offset(ArrayKind::kScratch, node, board) +
+           size_t(reach_row(tree_->node(node))) * size_t(scratch_stride_) * sizeof(float);
+  }
+  size_t cfv_offset(uint32_t node, int board) const {
+    return offset(ArrayKind::kScratch, node, board) +
+           size_t(cfv_row(tree_->node(node))) * size_t(scratch_stride_) * sizeof(float);
+  }
   // A node's instances inside one chunk: board b of the chunk is at offset + (b - board_begin) * stride.
   struct Block {
     size_t offset;
@@ -195,6 +240,10 @@ class TreeLayout {
   const std::vector<NodeRange>& levels() const { return levels_; }
   // River terminal batches, ordered by chunk, then fold before showdown.
   const std::vector<TerminalBatch>& terminal_batches() const { return batches_; }
+  // River terminals of `kind` (kFold or kShowdown); empty group if the tree has none.
+  const TerminalGroup& terminal_group(NodeKind kind) const {
+    return terminal_groups_[kind == NodeKind::kFold ? 0 : 1];
+  }
 
  private:
   const ActionTree* tree_;
@@ -222,6 +271,7 @@ class TreeLayout {
 
   std::vector<NodeRange> levels_;
   std::vector<TerminalBatch> batches_;
+  std::array<TerminalGroup, 2> terminal_groups_;  // fold, showdown
 };
 
 }  // namespace gs

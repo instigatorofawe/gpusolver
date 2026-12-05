@@ -142,3 +142,113 @@ TEST(metal_fold_scan_matches_naive) {
   for (int lanes : {1, 2, 4})
     for (int tg : {64, 256}) check_gpu_terminal_kernel(true, lanes, tg);
 }
+
+// ---------------------------------------------------------------------------
+// M2 layout -> kernel contract: TerminalBatch addressing run on the real kernels, in place inside the
+// arena's scratch region (showdowns reach == out, river folds reach row -> output row), vs the naive
+// references. Pins down the aliasing assumptions documented in tree_layout.hpp / docs/design/m2.md.
+// ---------------------------------------------------------------------------
+#include "gpusolver/action_tree.hpp"
+#include "gpusolver/arena.hpp"
+#include "gpusolver/tree_layout.hpp"
+
+namespace {
+
+double run_layout_batches_on_gpu(gs::metal::Context& ctx, const gs::LayoutOptions& opts, int trav) {
+  using namespace gs;
+  TreeConfig c;
+  c.initial_street = Street::kTurn;
+  c.starting_pot = 100;
+  c.effective_stack = 300;
+  c.set_sizes(Street::kTurn, BetSizeOptions::parse("50%", "a"));
+  c.set_sizes(Street::kRiver, BetSizeOptions::parse("50%, 100%", "3x"));
+  const ActionTree tree(c);
+  const std::vector<Card> board = *parse_cards("AhKd7c2s");
+  std::mt19937 rng(7 + trav);
+  std::vector<Hole> all;
+  for (int a = 0; a < 52; ++a)
+    for (int b = a + 1; b < 52; ++b)
+      if (!(Hole{Card(b), Card(a)}.mask() & mask_of(board))) all.push_back({Card(b), Card(a)});
+  std::shuffle(all.begin(), all.end(), rng);
+  // Overlapping ranges of different sizes (n_opp != n_trav), so same_hand and the stale tail matter.
+  const std::array<std::vector<Hole>, 2> hands{std::vector<Hole>(all.begin(), all.begin() + 150),
+                                               std::vector<Hole>(all.begin() + 100, all.begin() + 360)};
+  const TreeLayout L(tree, board, hands, opts);
+  Arena arena(L.arena_bytes());
+  const size_t so = L.region_offset(ArrayKind::kScratch);
+  id<MTLBuffer> scratch = ctx.wrap(arena.data() + so, L.region_bytes(ArrayKind::kScratch));
+  CHECK(scratch != nil);
+  if (!scratch) return 1e9;
+
+  const RiverTerminalIndex ix(hands[trav], hands[1 - trav], L.river_instance_boards());
+  id<MTLBuffer> bOrd = upload(ctx, ix.concat_order()), bSeg = upload(ctx, ix.segments());
+  id<MTLBuffer> bLk = upload(ctx, ix.lookups()), bSame = upload(ctx, ix.same_hand());
+  // Payoffs are uploaded once per kind (identical in every chunk).
+  id<MTLBuffer> bPay[2] = {upload(ctx, L.terminal_group(NodeKind::kFold).payoff[trav]),
+                           upload(ctx, L.terminal_group(NodeKind::kShowdown).payoff[trav])};
+  std::uniform_real_distribution<float> u(0.f, 1.f);
+  double worst = 0;
+  int folds = 0, showdowns = 0;
+  for (const TerminalBatch& tb : L.terminal_batches()) {
+    const TerminalGroup& g = L.terminal_group(tb.kind);
+    const bool fold = tb.kind == NodeKind::kFold;
+    (fold ? folds : showdowns)++;
+    std::vector<float> saved;  // reach as written, [slot][board][n_opp]
+    for (uint32_t s = 0; s < tb.n_real; ++s)
+      for (uint32_t b = 0; b < tb.n_boards; ++b) {
+        float* r = arena.at<float>(L.reach_offset(g.nodes[s], int(tb.board_offset + b)));
+        for (int j = 0; j < ix.n_opp(); ++j) saved.push_back(r[j] = u(rng) < 0.2f ? 0.f : u(rng));
+      }
+    struct {
+      uint32_t n_trav, n_opp, trav_stride, opp_stride, concat_stride, n_boards, n_terminals, board_offset, mode;
+    } p{uint32_t(ix.n_trav()), uint32_t(ix.n_opp()), tb.row_stride,     tb.row_stride, uint32_t(ix.concat_stride()),
+        tb.n_boards,           tb.n_terminals,       tb.board_offset, 0};
+    id<MTLComputePipelineState> pso = ctx.pipeline(fold ? "fold_scan_l4" : "showdown_scan_l4");
+    id<MTLCommandBuffer> cb = [ctx.queue() commandBuffer];
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:pso];
+    [enc setBuffer:scratch offset:tb.reach_offset - so atIndex:0];
+    [enc setBuffer:scratch offset:tb.out_offset - so atIndex:1];
+    [enc setBuffer:bPay[fold ? 0 : 1] offset:0 atIndex:2];
+    [enc setBuffer:bOrd offset:0 atIndex:3];
+    [enc setBuffer:bSeg offset:0 atIndex:4];
+    [enc setBuffer:bLk offset:0 atIndex:5];
+    [enc setBytes:&p length:sizeof(p) atIndex:6];
+    [enc setBuffer:bSame offset:0 atIndex:7];
+    if (!fold)
+      [enc setThreadgroupMemoryLength:((ix.concat_stride() + 1) * 4 * sizeof(float) + 15) / 16 * 16 atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(tb.n_terminals / 4, tb.n_boards, 1)
+        threadsPerThreadgroup:MTLSizeMake(fold ? 64 : 512, 1, 1)];
+    [enc endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    CHECK(cb.status == MTLCommandBufferStatusCompleted);
+
+    std::vector<float> ref(size_t(ix.n_trav()));
+    size_t k = 0;
+    for (uint32_t s = 0; s < tb.n_real; ++s)
+      for (uint32_t b = 0; b < tb.n_boards; ++b, k += size_t(ix.n_opp())) {
+        const int gb = int(tb.board_offset + b);
+        const float* r = &saved[k];
+        if (fold) gs::fold_naive(ix, gb, r, g.payoff[trav][s], ref.data());
+        else gs::showdown_naive(ix, gb, r, g.payoff[trav][s], ref.data());
+        const float* out = arena.at<float>(L.cfv_offset(g.nodes[s], gb));
+        double scale = 1e-9;
+        for (int j = 0; j < ix.n_opp(); ++j) scale += r[j];
+        scale *= std::fabs(g.payoff[trav][s]) + 1e-9;
+        for (int i = 0; i < ix.n_trav(); ++i) worst = std::max(worst, std::fabs(double(out[i]) - ref[i]) / scale);
+      }
+  }
+  CHECK(folds > 0 && showdowns > 0);
+  return worst;
+}
+
+}  // namespace
+
+TEST(layout_batches_on_gpu_match_naive) {
+  gs::metal::Context ctx;
+  // One chunk; chunks of 7 river boards sharing a 2-slot scratch ring; 8-lane padding (a multiple of 4).
+  CHECK(run_layout_batches_on_gpu(ctx, {}, 0) < 1e-5);
+  CHECK(run_layout_batches_on_gpu(ctx, {.chunk_size = 7, .scratch_ring = 2}, 1) < 1e-5);
+  CHECK(run_layout_batches_on_gpu(ctx, {.chunk_size = 5, .scratch_ring = 3, .terminal_lanes = 8}, 0) < 1e-5);
+}

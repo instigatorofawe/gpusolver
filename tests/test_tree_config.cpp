@@ -1,4 +1,5 @@
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -123,4 +124,26 @@ TEST(tree_config_validate) {
   z = c;
   z.donk_sizes[2] = std::vector<BetSize>{BetSize::constant(10, 2)};
   CHECK(bad(z));
+  // Sizes built in code get the parser's range checks.
+  for (BetSize b : {BetSize::pot(-0.5), BetSize::pot(0), BetSize::pot(std::nan("")),
+                    BetSize::pot(std::numeric_limits<double>::infinity()), BetSize::constant(0),
+                    BetSize{BetSize::Kind::kConstant, 2.5, 0}, BetSize::geometric(-1),
+                    BetSize::geometric(2, 0), BetSize::geometric(2, std::nan(""))}) {
+    z = c;
+    z.sizes[1][0].bet = {b};
+    CHECK(bad(z));
+    z = c;
+    z.sizes[2][1].raise = {b};
+    CHECK(bad(z));
+  }
+  for (BetSize b :
+       {BetSize::prev(1.0), BetSize::prev(0.5), BetSize::prev(std::nan("")), BetSize::constant(10, -1)}) {
+    z = c;
+    z.sizes[0][0].raise = {b};
+    CHECK(bad(z));
+  }
+  z = c;
+  z.sizes[0][0].bet = {BetSize::pot(0.33), BetSize::geometric(), BetSize::constant(5), BetSize::all_in()};
+  z.sizes[0][0].raise = {BetSize::prev(2.5), BetSize::constant(20, 3), BetSize::geometric(3, 1.5)};
+  z.validate();  // ok
 }

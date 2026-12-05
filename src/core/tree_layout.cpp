@@ -51,8 +51,10 @@ struct Sizing {
   int scratch_stride = 0;
   size_t elem = 4;
   int decision_rows = 1;
+  int lanes = kTerminalLanes;
 
-  Sizing(std::array<int, 2> n, StorageType t, int drows) : elem(storage_bytes(t)), decision_rows(drows) {
+  Sizing(std::array<int, 2> n, StorageType t, int drows, int lanes_)
+      : elem(storage_bytes(t)), decision_rows(drows), lanes(lanes_) {
     for (int p = 0; p < 2; ++p) strategy_stride[p] = padded_hands(n[p], elem);
     scratch_stride = padded_hands(std::max(n[0], n[1]), sizeof(float));
   }
@@ -62,12 +64,14 @@ struct Sizing {
     if (n.kind != NodeKind::kDecision) return 0;
     return size_t(n.num_children) * strategy_stride[n.player] * elem;
   }
-  // Zero-filled lane-padding slots appended to the river fold / showdown groups.
-  size_t river_padding(const ActionTree& t) const {
-    const int nf = t.count(Street::kRiver, NodeKind::kFold),
-              ns = t.count(Street::kRiver, NodeKind::kShowdown);
-    const size_t row = size_t(scratch_stride) * sizeof(float);
-    return (round_up(nf, kTerminalLanes) - nf) * 2 * row + (round_up(ns, kTerminalLanes) - ns) * row;
+  // Bytes per board of the zero-filled lane-padding slots appended to the river fold / showdown groups.
+  size_t fold_padding(const ActionTree& t) const {
+    const int nf = t.count(Street::kRiver, NodeKind::kFold);
+    return (round_up(nf, lanes) - nf) * 2 * size_t(scratch_stride) * sizeof(float);
+  }
+  size_t showdown_padding(const ActionTree& t) const {
+    const int ns = t.count(Street::kRiver, NodeKind::kShowdown);
+    return (round_up(ns, lanes) - ns) * size_t(scratch_stride) * sizeof(float);
   }
 };
 
@@ -80,8 +84,8 @@ namespace {
 MemoryEstimate estimate_impl(const ActionTree& tree, std::array<int, 2> num_hands,
                              const std::array<int64_t, kNumStreets>& boards,
                              const std::array<int64_t, kNumStreets>& scratch_boards,
-                             StorageType strategy_type, int decision_scratch_rows) {
-  const Sizing sz(num_hands, strategy_type, decision_scratch_rows);
+                             const LayoutOptions& opts) {
+  const Sizing sz(num_hands, opts.strategy_type, opts.decision_scratch_rows, opts.terminal_lanes);
   MemoryEstimate m;
   m.scratch_stride = sz.scratch_stride;
   m.strategy_stride = sz.strategy_stride;
@@ -98,16 +102,15 @@ MemoryEstimate estimate_impl(const ActionTree& tree, std::array<int, 2> num_hand
       m.unpadded_strategy_bytes += 2 * size_t(n.num_children) * size_t(num_hands[n.player]) * sz.elem * b;
   }
   const int sr = street_index(Street::kRiver);
-  const size_t row = size_t(sz.scratch_stride) * sizeof(float);
   const int nf = tree.count(Street::kRiver, NodeKind::kFold),
             ns = tree.count(Street::kRiver, NodeKind::kShowdown);
-  raw[int(ArrayKind::kScratch)] += sz.river_padding(tree) * size_t(scratch_boards[sr]);
-  m.scratch_by_kind[int(NodeKind::kFold)] +=
-      (round_up(nf, kTerminalLanes) - nf) * 2 * row * size_t(scratch_boards[sr]);
-  m.scratch_by_kind[int(NodeKind::kShowdown)] +=
-      (round_up(ns, kTerminalLanes) - ns) * row * size_t(scratch_boards[sr]);
-  m.river_fold_items = int64_t(round_up(nf, kTerminalLanes)) * boards[sr];
-  m.river_showdown_items = int64_t(round_up(ns, kTerminalLanes)) * boards[sr];
+  const size_t fpad = sz.fold_padding(tree) * size_t(scratch_boards[sr]),
+               spad = sz.showdown_padding(tree) * size_t(scratch_boards[sr]);
+  raw[int(ArrayKind::kScratch)] += fpad + spad;
+  m.scratch_by_kind[int(NodeKind::kFold)] += fpad;
+  m.scratch_by_kind[int(NodeKind::kShowdown)] += spad;
+  m.river_fold_items = int64_t(round_up(nf, opts.terminal_lanes)) * boards[sr];
+  m.river_showdown_items = int64_t(round_up(ns, opts.terminal_lanes)) * boards[sr];
   for (int k = 0; k < kNumArrayKinds; ++k) {
     m.bytes[k] = round_up(raw[k], kArenaPageSize);
     m.total_bytes += m.bytes[k];
@@ -118,18 +121,26 @@ MemoryEstimate estimate_impl(const ActionTree& tree, std::array<int, 2> num_hand
 }  // namespace
 
 MemoryEstimate estimate_memory(const ActionTree& tree, std::array<int, 2> num_hands,
-                               std::array<int64_t, kNumStreets> boards, const LayoutOptions& opts) {
-  // Uniform chunking: the first chance street is split into chunks of chunk_size boards; deeper streets
-  // follow with boards[s] / boards[s0 + 1] children per first-chance board.
+                               std::array<int64_t, kNumStreets> boards, const LayoutOptions& opts,
+                               int max_children) {
+  if (opts.terminal_lanes < 1) throw std::invalid_argument("estimate_memory: terminal_lanes must be >= 1");
+  if (max_children < 0) throw std::invalid_argument("estimate_memory: max_children must be >= 0");
+  // The first chance street is split into chunks of chunk_size boards; a ring slot holds the largest
+  // chunk: chunk_size boards on that street, at most chunk_size * max_children boards on the next.
   std::array<int64_t, kNumStreets> scratch = boards;
   const int s0 = street_index(tree.config().initial_street);
   if (s0 + 1 < kNumStreets && opts.chunk_size > 0 && opts.scratch_ring > 0 && boards[s0 + 1] > 0) {
     const int64_t b1 = boards[s0 + 1], k = std::min<int64_t>(opts.chunk_size, b1);
     const int64_t chunks = (b1 + k - 1) / k;
-    if (opts.scratch_ring < chunks)
-      for (int s = s0 + 1; s < kNumStreets; ++s) scratch[s] = opts.scratch_ring * k * (boards[s] / b1);
+    if (opts.scratch_ring < chunks) {
+      int64_t slot = k;
+      for (int s = s0 + 1; s < kNumStreets; ++s) {
+        if (s > s0 + 1) slot *= max_children > 0 ? max_children : kNumCards - (3 + s - 1);
+        scratch[s] = opts.scratch_ring * slot;
+      }
+    }
   }
-  return estimate_impl(tree, num_hands, boards, scratch, opts.strategy_type, opts.decision_scratch_rows);
+  return estimate_impl(tree, num_hands, boards, scratch, opts);
 }
 
 TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
@@ -150,14 +161,23 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
   }
   for (int p = 0; p < 2; ++p) {
     if (hands_[p].empty() || hands_[p].size() > size_t(kNumCombos)) bad("each player needs 1..1326 hands");
-    for (const Hole& h : hands_[p])
+    std::vector<CardMask> seen;
+    seen.reserve(hands_[p].size());
+    for (const Hole& h : hands_[p]) {
       if (h.c1 >= kNumCards || h.c2 >= kNumCards || h.c1 == h.c2) bad("invalid hole cards");
+      if (h.mask() & bm) bad("player " + std::to_string(p) + " has a hand that overlaps the board");
+      seen.push_back(h.mask());
+    }
+    std::sort(seen.begin(), seen.end());
+    if (std::adjacent_find(seen.begin(), seen.end()) != seen.end())
+      bad("player " + std::to_string(p) + " has a repeated hand");
     if (weights[p].empty()) weights[p].assign(hands_[p].size(), 1.0f);
     if (weights[p].size() != hands_[p].size()) bad("weights must match hands");
   }
   if (opts_.chunk_size < 0) bad("chunk_size must be >= 0");
   if (opts_.decision_scratch_rows < 1) bad("decision_scratch_rows must be >= 1");
   if (opts_.scratch_ring < 0) bad("scratch_ring must be >= 0");
+  if (opts_.terminal_lanes < 1) bad("terminal_lanes must be >= 1");
   if (!provider) bad("null chance provider");
 
   // ---- Boards ----
@@ -178,8 +198,15 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
           bad("provider dealt an invalid card");
         seen |= card_bit(c);
       }
-      for (const IsoChild& iso : out.iso)
+      for (const IsoChild& iso : out.iso) {
         if (iso.rep >= out.dealt.size()) bad("provider returned an iso child with an invalid rep");
+        if (iso.card >= kNumCards || (pm & card_bit(iso.card)) || (seen & card_bit(iso.card)))
+          bad("provider returned an invalid, board or duplicate iso card");
+        seen |= card_bit(iso.card);
+        for (int p = 0; p < 2; ++p)
+          for (const auto& [a, b2] : iso.hand_swaps[p])
+            if (a >= hands_[p].size() || b2 >= hands_[p].size()) bad("iso hand swap index out of range");
+      }
       if (out.dealt.empty()) bad("provider dealt no cards");
       cb.push_back(uint32_t(boards_[s + 1].size()));
       for (Card c : out.dealt) {
@@ -232,12 +259,11 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
   }
 
   // ---- Sizes and prefixes ----
-  const Sizing sz({num_hands(0), num_hands(1)}, opts_.strategy_type, opts_.decision_scratch_rows);
+  const Sizing sz({num_hands(0), num_hands(1)}, opts_.strategy_type, opts_.decision_scratch_rows,
+                  opts_.terminal_lanes);
   strategy_stride_ = sz.strategy_stride;
   scratch_stride_ = sz.scratch_stride;
   const size_t n_nodes = tree.size();
-  const int nf_river = tree.count(Street::kRiver, NodeKind::kFold);
-  const int ns_river = tree.count(Street::kRiver, NodeKind::kShowdown);
   const size_t row = size_t(scratch_stride_) * sizeof(float);
   std::array<std::array<size_t, kNumStreets>, kNumArrayKinds> street_bpb{};
   for (int k = 0; k < kNumArrayKinds; ++k) {
@@ -250,7 +276,7 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
       if (s < s0) bad("internal: node before the initial street");
       size_t& run = street_bpb[k][s];
       if (k == int(ArrayKind::kScratch) && n.kind == NodeKind::kShowdown && !padded_folds) {
-        run += (round_up(nf_river, kTerminalLanes) - nf_river) * 2 * row;  // fold-group lane padding
+        run += sz.fold_padding(tree);  // fold-group lane padding
         padded_folds = true;
       }
       bpb_[k][i] = sz.bytes(ArrayKind(k), n);
@@ -258,8 +284,8 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
       run += bpb_[k][i];
     }
     if (k == int(ArrayKind::kScratch)) {
-      if (!padded_folds) street_bpb[k][sr] += (round_up(nf_river, kTerminalLanes) - nf_river) * 2 * row;
-      street_bpb[k][sr] += (round_up(ns_river, kTerminalLanes) - ns_river) * row;
+      if (!padded_folds) street_bpb[k][sr] += sz.fold_padding(tree);
+      street_bpb[k][sr] += sz.showdown_padding(tree);
     }
   }
 
@@ -274,8 +300,7 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
     scratch_pooled_[s] = s > s0 && ring > 0 && ring < num_chunks(Street(s));
     if (scratch_pooled_[s]) scratch_counts[s] = int64_t(ring) * max_chunk[s];
   }
-  mem_ = estimate_impl(tree, {num_hands(0), num_hands(1)}, counts, scratch_counts, opts_.strategy_type,
-                       opts_.decision_scratch_rows);
+  mem_ = estimate_impl(tree, {num_hands(0), num_hands(1)}, counts, scratch_counts, opts_);
   size_t off = 0;
   for (int k = 0; k < kNumArrayKinds; ++k) {
     region_offset_[k] = off;
@@ -314,35 +339,35 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
   });
 
   // ---- River terminal batches ----
-  std::array<std::vector<uint32_t>, 2> groups;  // fold, showdown node ids (contiguous)
-  for (uint32_t i = 0; i < n_nodes; ++i) {
-    const TreeNode& n = tree.node(i);
-    if (n.street != Street::kRiver) continue;
-    if (n.kind == NodeKind::kFold) groups[0].push_back(i);
-    if (n.kind == NodeKind::kShowdown) groups[1].push_back(i);
+  for (int g = 0; g < 2; ++g) {  // fold, showdown node ids (contiguous)
+    TerminalGroup& tg = terminal_groups_[g];
+    tg.kind = g == 0 ? NodeKind::kFold : NodeKind::kShowdown;
+    for (uint32_t i = 0; i < n_nodes; ++i)
+      if (tree.node(i).street == Street::kRiver && tree.node(i).kind == tg.kind) tg.nodes.push_back(i);
+    tg.n_real = uint32_t(tg.nodes.size());
+    tg.n_terminals = uint32_t(round_up(tg.n_real, size_t(opts_.terminal_lanes)));
+    tg.nodes.resize(tg.n_terminals, kNoNode);
+    for (int p = 0; p < 2; ++p) {
+      tg.payoff[p].assign(tg.n_terminals, 0.0f);
+      for (uint32_t t = 0; t < tg.n_real; ++t) tg.payoff[p][t] = float(tree.payoff(tg.nodes[t], p));
+    }
   }
   for (int c = 0; c < num_chunks(Street::kRiver); ++c) {
     const uint32_t b0 = chunk_begin_[sr][c], nb = chunk_begin_[sr][c + 1] - b0;
-    for (int g = 0; g < 2; ++g) {
-      if (groups[g].empty() || nb == 0) continue;
+    for (const TerminalGroup& tg : terminal_groups_) {
+      if (tg.n_real == 0 || nb == 0) continue;
       TerminalBatch tb;
-      tb.kind = g == 0 ? NodeKind::kFold : NodeKind::kShowdown;
+      tb.kind = tg.kind;
       tb.chunk = c;
-      tb.n_real = uint32_t(groups[g].size());
-      tb.n_terminals = uint32_t(round_up(tb.n_real, kTerminalLanes));
+      tb.n_real = tg.n_real;
+      tb.n_terminals = tg.n_terminals;
       tb.n_boards = nb;
       tb.board_offset = b0;
-      tb.row_stride = uint32_t(bpb_[int(ArrayKind::kScratch)][groups[g][0]] / sizeof(float));
+      tb.row_stride = uint32_t(bpb_[int(ArrayKind::kScratch)][tg.nodes[0]] / sizeof(float));
       tb.reach_offset =
-          chunk_base_[int(ArrayKind::kScratch)][sr][c] + prefix_[int(ArrayKind::kScratch)][groups[g][0]] * nb;
-      tb.out_offset = tb.reach_offset + (g == 0 ? row : 0);
-      tb.nodes = groups[g];
-      tb.nodes.resize(tb.n_terminals, kNoNode);
-      for (int p = 0; p < 2; ++p) {
-        tb.payoff[p].assign(tb.n_terminals, 0.0f);
-        for (uint32_t t = 0; t < tb.n_real; ++t) tb.payoff[p][t] = float(tree.payoff(groups[g][t], p));
-      }
-      batches_.push_back(std::move(tb));
+          chunk_base_[int(ArrayKind::kScratch)][sr][c] + prefix_[int(ArrayKind::kScratch)][tg.nodes[0]] * nb;
+      tb.out_offset = tb.reach_offset + (tg.kind == NodeKind::kFold ? row : 0);
+      batches_.push_back(tb);
     }
   }
 }

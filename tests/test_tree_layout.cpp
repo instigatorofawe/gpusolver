@@ -3,6 +3,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "gpusolver/action_tree.hpp"
@@ -116,10 +117,16 @@ void check_layout_invariants(const TreeLayout& L) {
 void check_batches(const TreeLayout& L) {
   const ActionTree& t = L.tree();
   std::map<uint32_t, int> seen;  // node -> #batches
+  const uint32_t lanes = uint32_t(L.options().terminal_lanes);
   for (const TerminalBatch& tb : L.terminal_batches()) {
-    CHECK_EQ(tb.n_terminals % kTerminalLanes, 0u);
-    CHECK(tb.n_real <= tb.n_terminals && tb.n_terminals - tb.n_real < uint32_t(kTerminalLanes));
-    CHECK_EQ(tb.nodes.size(), size_t(tb.n_terminals));
+    const TerminalGroup& g = L.terminal_group(tb.kind);
+    CHECK(g.kind == tb.kind);
+    CHECK_EQ(tb.n_terminals, g.n_terminals);
+    CHECK_EQ(tb.n_real, g.n_real);
+    CHECK_EQ(tb.n_terminals % lanes, 0u);
+    CHECK(tb.n_real <= tb.n_terminals && tb.n_terminals - tb.n_real < lanes);
+    CHECK_EQ(g.nodes.size(), size_t(tb.n_terminals));
+    CHECK_EQ(g.payoff[0].size(), size_t(tb.n_terminals));
     CHECK_EQ(int(tb.board_offset), L.chunk_begin(Street::kRiver, tb.chunk));
     CHECK_EQ(int(tb.n_boards), L.chunk_begin(Street::kRiver, tb.chunk + 1) - int(tb.board_offset));
     CHECK_EQ(tb.reach_offset % kRowAlign, size_t(0));
@@ -129,10 +136,10 @@ void check_batches(const TreeLayout& L) {
     else
       CHECK_EQ(tb.out_offset, tb.reach_offset + size_t(L.scratch_stride()) * 4);
     for (uint32_t s = 0; s < tb.n_terminals; ++s) {
-      const uint32_t n = tb.nodes[s];
+      const uint32_t n = g.nodes[s];
       if (s >= tb.n_real) {
         CHECK_EQ(n, kNoNode);
-        CHECK_EQ(tb.payoff[0][s], 0.0f);
+        CHECK_EQ(g.payoff[0][s], 0.0f);
         // Padding rows stay inside the scratch region.
         const size_t last = tb.reach_offset + (size_t(s) * tb.n_boards + tb.n_boards - 1) * tb.row_stride * 4;
         CHECK(last + size_t(tb.row_stride) * 4 <=
@@ -141,11 +148,14 @@ void check_batches(const TreeLayout& L) {
       }
       CHECK(t.node(n).kind == tb.kind && t.node(n).street == Street::kRiver);
       seen[n]++;
-      CHECK_EQ(double(tb.payoff[0][s]), t.payoff(n, 0));
-      CHECK_EQ(double(tb.payoff[1][s]), t.payoff(n, 1));
+      CHECK_EQ(double(g.payoff[0][s]), t.payoff(n, 0));
+      CHECK_EQ(double(g.payoff[1][s]), t.payoff(n, 1));
       for (uint32_t b = 0; b < tb.n_boards; ++b) {  // kernel addressing == layout addressing
         const size_t row = (size_t(s) * tb.n_boards + b) * tb.row_stride * 4;
-        CHECK_EQ(tb.reach_offset + row, L.offset(ArrayKind::kScratch, n, int(tb.board_offset + b)));
+        const int gb = int(tb.board_offset + b);
+        CHECK_EQ(tb.reach_offset + row, L.offset(ArrayKind::kScratch, n, gb));
+        CHECK_EQ(tb.reach_offset + row, L.reach_offset(n, gb));
+        CHECK_EQ(tb.out_offset + row, L.cfv_offset(n, gb));
       }
     }
   }
@@ -220,7 +230,7 @@ TEST(layout_invariants_unchunked_chunked_pooled) {
   const auto board = cards("Td9d4c");
   const CardMask dead = mask_of(board);
   const std::array<std::vector<Hole>, 2> hands{some_hands(37, dead), some_hands(20, dead, 3)};
-  for (int variant = 0; variant < 5; ++variant) {
+  for (int variant = 0; variant < 6; ++variant) {
     LayoutOptions o;
     if (variant >= 1) o.chunk_size = 5;  // 49 turn cards -> 10 chunks (last has 4)
     if (variant == 2) o.scratch_ring = 3;
@@ -231,6 +241,7 @@ TEST(layout_invariants_unchunked_chunked_pooled) {
       o.chunk_size = 7;
     }
     if (variant == 4) o.chunk_size = 1, o.scratch_ring = 1;
+    if (variant == 5) o.chunk_size = 6, o.scratch_ring = 2, o.terminal_lanes = 8;
     const TreeLayout L(t, board, hands, o);
     check_layout_invariants(L);
     check_batches(L);
@@ -251,6 +262,10 @@ TEST(layout_invariants_unchunked_chunked_pooled) {
       CHECK_EQ(L.chunk_begin(Street::kRiver, 9), 45 * 48);
       CHECK_EQ(L.terminal_batches().size(), 20u);
       CHECK(!L.scratch_pooled(Street::kRiver));
+    }
+    if (variant == 5) {
+      CHECK_EQ(L.terminal_group(NodeKind::kFold).n_terminals % 8, 0u);
+      CHECK_EQ(L.terminal_group(NodeKind::kShowdown).n_terminals % 8, 0u);
     }
     if (variant == 2) {
       CHECK(L.scratch_pooled(Street::kTurn) && L.scratch_pooled(Street::kRiver) &&
@@ -336,6 +351,101 @@ TEST(layout_custom_provider_and_validation) {
     });
   }));
   CHECK(throws([&] { TreeLayout(t, board, h, {}, all_card_outcomes, {std::vector<float>(3, 1.f), {}}); }));
+  {  // repeated hand (same cards in either order)
+    auto d = h;
+    d[1].push_back(Hole{d[1][2].c2, d[1][2].c1});
+    CHECK(throws([&] { TreeLayout(t, board, d); }));
+  }
+  {  // hand overlapping the board
+    auto d = h;
+    d[0].push_back(Hole{board[0], Card(51)});
+    CHECK(throws([&] { TreeLayout(t, board, d); }));
+  }
+  CHECK(throws([&] { TreeLayout(t, board, h, {.terminal_lanes = 0}); }));
+  // Iso children: a board card, a card also dealt, a repeated iso card, an out-of-range hand swap.
+  auto iso_provider = [](int mode) {
+    return [mode](const std::vector<Card>& b, const std::array<std::vector<Hole>, 2>& hs,
+                  const std::array<std::vector<float>, 2>& w, bool iso) {
+      ChanceOutcomes o = all_card_outcomes(b, hs, w, iso);
+      IsoChild ic;
+      ic.card = o.dealt.back();
+      o.dealt.pop_back();
+      if (mode == 0) ic.card = b[0];
+      if (mode == 1) ic.card = o.dealt[0];
+      if (mode == 2) o.iso.push_back(ic);
+      if (mode == 3) ic.hand_swaps[1] = {{0, uint16_t(hs[1].size())}};
+      if (mode == 4) ic.card = Card(kNumCards);
+      o.iso.push_back(ic);
+      return o;
+    };
+  };
+  for (int mode = 0; mode < 5; ++mode)
+    CHECK(throws([&] { TreeLayout(t, board, h, {}, iso_provider(mode)); }));
+  CHECK(!throws([&] { TreeLayout(t, board, h, {}, iso_provider(5)); }));
+  // A temporary tree would dangle: rejected at compile time.
+  static_assert(!std::is_constructible_v<TreeLayout, ActionTree&&, std::vector<Card>,
+                                         std::array<std::vector<Hole>, 2>>);
+  static_assert(std::is_constructible_v<TreeLayout, const ActionTree&, std::vector<Card>,
+                                        std::array<std::vector<Hole>, 2>>);
+}
+
+TEST(layout_scratch_row_roles) {
+  const ActionTree t = small_flop_tree();
+  const auto board = cards("Td9d4c");
+  const TreeLayout L(t, board, {some_hands(20, mask_of(board)), some_hands(40, mask_of(board), 3)});
+  const size_t row = size_t(L.scratch_stride()) * 4;
+  int seen[4][2] = {};
+  for (uint32_t n = 0; n < t.size(); ++n) {
+    const TreeNode& nd = t.node(n);
+    const bool two =
+        nd.kind == NodeKind::kChance || (nd.kind == NodeKind::kFold && nd.street == Street::kRiver);
+    CHECK_EQ(reach_row(nd), 0);
+    CHECK_EQ(cfv_row(nd), two ? 1 : 0);
+    CHECK(cfv_row(nd) < scratch_rows(nd));
+    const int b = L.num_boards(nd.street) - 1;
+    CHECK_EQ(L.reach_offset(n, b), L.offset(ArrayKind::kScratch, n, b));
+    CHECK_EQ(L.cfv_offset(n, b), L.offset(ArrayKind::kScratch, n, b) + (two ? row : 0));
+    seen[int(nd.kind)][nd.street == Street::kRiver]++;
+  }
+  // The tree exercises every case: chance, river and non-river folds, showdowns, decisions.
+  CHECK(seen[int(NodeKind::kChance)][0] > 0 && seen[int(NodeKind::kFold)][0] > 0 &&
+        seen[int(NodeKind::kFold)][1] > 0 && seen[int(NodeKind::kShowdown)][1] > 0);
+}
+
+TEST(memory_estimate_bounds_isomorphic_layout) {
+  // QsJh2h-style isomorphism: clubs and diamonds interchangeable until one of them falls, so the number of
+  // rivers per turn card varies (35 or 48) and ring slots are sized by the largest chunk.
+  auto suit_iso = [](const std::vector<Card>& b, const std::array<std::vector<Hole>, 2>&,
+                     const std::array<std::vector<float>, 2>&, bool) {
+    bool sym = true;
+    for (size_t i = 3; i < b.size(); ++i) sym = sym && b[i] % 4 >= 2;
+    const CardMask m = mask_of(b);
+    ChanceOutcomes o;
+    for (int x = 0; x < kNumCards; ++x)
+      if (!(m & card_bit(Card(x))) && !(sym && x % 4 == 1)) o.dealt.push_back(Card(x));
+    return o;
+  };
+  const ActionTree t = small_flop_tree();
+  const auto board = cards("QsJh2h");
+  const std::array<std::vector<Hole>, 2> h{some_hands(30, mask_of(board)), some_hands(45, mask_of(board), 2)};
+  const LayoutOptions o{.chunk_size = 4, .scratch_ring = 3};
+  const TreeLayout L(t, board, h, o, suit_iso);
+  CHECK_EQ(L.num_boards(Street::kTurn), 36);
+  CHECK_EQ(L.num_boards(Street::kRiver), 23 * 35 + 13 * 48);
+  check_layout_invariants(L);
+  check_batches(L);
+  const std::array<int64_t, kNumStreets> counts{1, 36, 23 * 35 + 13 * 48};
+  const MemoryEstimate bound = estimate_memory(t, {30, 45}, counts, o);  // 48 rivers per turn: upper bound
+  for (int k = 0; k < kNumArrayKinds; ++k) CHECK(bound.bytes[k] >= L.memory().bytes[k]);
+  CHECK_EQ(bound.bytes[0], L.memory().bytes[0]);  // only scratch depends on chunking
+  int max_chunk = 0;
+  for (int c = 0; c < L.num_chunks(); ++c)
+    max_chunk = std::max(max_chunk, L.chunk_begin(Street::kRiver, c + 1) - L.chunk_begin(Street::kRiver, c));
+  // Sizing ring slots by the average rivers per turn card (39) would underestimate the largest chunk.
+  const int avg = int(counts[2] / counts[1]);
+  CHECK(max_chunk > 4 * avg);
+  CHECK(estimate_memory(t, {30, 45}, counts, o, avg).bytes[2] < L.memory().bytes[2]);
+  CHECK(estimate_memory(t, {30, 45}, counts, o, 48).bytes[2] == bound.bytes[2]);
 }
 
 TEST(layout_arena_allocation_and_rows) {
@@ -420,7 +530,9 @@ TEST(layout_batches_index_river_terminal_tables) {
   CHECK_EQ(ix.n_boards(), L.num_boards(Street::kRiver));
   Arena arena(L.arena_bytes());
   int checked = 0;
+  std::vector<float> staged(size_t(ix.n_opp()));
   for (const TerminalBatch& tb : L.terminal_batches()) {
+    const TerminalGroup& g = L.terminal_group(tb.kind);
     for (uint32_t s = 0; s < tb.n_real; ++s)
       for (uint32_t b = 0; b < tb.n_boards; ++b) {
         const int gb = int(tb.board_offset + b);
@@ -429,12 +541,13 @@ TEST(layout_batches_index_river_terminal_tables) {
         CHECK(ix.board(gb) == want);
         float* reach = arena.at<float>(tb.reach_offset + (size_t(s) * tb.n_boards + b) * tb.row_stride * 4);
         float* out = arena.at<float>(tb.out_offset + (size_t(s) * tb.n_boards + b) * tb.row_stride * 4);
-        for (int j = 0; j < ix.n_opp(); ++j) reach[j] = 0.01f * float(j + 1);
+        for (int j = 0; j < ix.n_opp(); ++j) reach[j] = staged[size_t(j)] = 0.01f * float(j + 1);
+        // CPU references write as they go, so they read a staged copy (out aliases reach for showdowns).
         if (tb.kind == NodeKind::kFold)
-          fold_naive(ix, gb, reach, tb.payoff[0][s], out);
+          fold_naive(ix, gb, staged.data(), g.payoff[0][s], out);
         else
-          showdown_naive(ix, gb, reach, tb.payoff[0][s], out);
-        const size_t node_off = L.offset(ArrayKind::kScratch, tb.nodes[s], gb);
+          showdown_naive(ix, gb, staged.data(), g.payoff[0][s], out);
+        const size_t node_off = L.offset(ArrayKind::kScratch, g.nodes[s], gb);
         const size_t out_row = node_off + (tb.kind == NodeKind::kFold ? size_t(L.scratch_stride()) * 4 : 0);
         CHECK_EQ(size_t(reinterpret_cast<std::byte*>(out) - arena.data()), out_row);
         ++checked;
