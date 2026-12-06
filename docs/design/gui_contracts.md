@@ -284,8 +284,7 @@ Rules added by S1:
     Solution sheet. Written by `NavController` and `SolutionFilesController`.
   * `ViewsBridge` (`ui/browser/views.slint`, U4b): every property and callback of the browser views (grid,
     NODE panel, VIEW column, action summary, combo detail, cell menu, dock) and a `ViewsGeometry` for the
-    gate. **It is the views' contract.** The grid's dimming and "loading…" note follow `BrowserNav.dim`;
-    `ViewsBridge.loading` is still set but not drawn (open, gui_s2_integration.md).
+    gate. **It is the views' contract.** The grid's dimming and "loading…" note follow `BrowserNav.dim`.
 * **Components:**
   * `StrategyGrid`: `in outlined-cells: [int]` (Show Folded Hands, a 1 px `PkStyle.folded` outline) and a
     bottom-aligned colour layer at height = `fill` (value views use `fill` 1: the whole cell).

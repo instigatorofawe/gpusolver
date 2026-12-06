@@ -412,7 +412,7 @@ std::unique_ptr<session::SolveBackend> make_loaded_stub_backend(const std::strin
 
 const std::string& default_stub_spot_json() {
   static const std::string s =
-      R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"ante":0,"rake":{"pct":0,"cap":0},"chip_unit":1},)"
+      R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":10,"ante":0,"rake":{"pct":0,"cap":0},"chip_unit":1},)"
       R"("players":[{"id":"BB","role":"OOP","stack":975},{"id":"BTN","role":"IP","stack":975}],)"
       R"("start":{"street":"flop","board":"QsJh2h","pot":55,"in_hand":["BB","BTN"],"to_act":"BB"},)"
       R"("ranges":{"BB":"99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+,75s+,64s+,53s+,43s",)"

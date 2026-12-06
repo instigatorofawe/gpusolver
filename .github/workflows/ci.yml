@@ -175,10 +175,12 @@ jobs:
       - name: App core, shell, component and CLI tests
         run: ctest --test-dir build/gui -R "gpusolver_app|isolver" --output-on-failure
 
-      # Headless runs on Linux (Xvfb + Mesa; no timing assertions): the self-terminating smoke run, the
-      # component gallery and the feature gate on a synthetic solve (isolver-gui exits 1 when a smoke or gate
-      # check fails). macOS runners have a window server but no unlocked session guarantee, so the GUI's
-      # windowed runs are Linux-only; the ctest above covers macOS's headless parts.
+      # Headless runs on Linux (Xvfb + Mesa; no frame-timing assertions, though the e2e steps have
+      # tick-count timeouts: Build 60 s, reopen 45 s): the self-terminating smoke run, the component
+      # gallery, the feature gate on a synthetic solve and the end-to-end scenario on the real engine
+      # (isolver-gui exits 1 when a smoke, gate or e2e check fails). macOS runners have a window server
+      # but no unlocked session guarantee, so the GUI's windowed runs are Linux-only; the ctest above covers
+      # macOS's headless parts.
       - name: GUI smoke (Linux, Xvfb)
         if: runner.os == 'Linux'
         run: |
@@ -187,4 +189,22 @@ jobs:
           xvfb-run -a -s '-screen 0 1600x1000x24' timeout 120 ./build/gui/isolver-gui --gallery --auto-quit 2
           xvfb-run -a -s '-screen 0 1600x1000x24' timeout 420 \
             ./build/gui/isolver-gui --engine hu_postflop_stub --gate "$RUNNER_TEMP/gate" --report "$RUNNER_TEMP/gate.txt"
-          cat "$RUNNER_TEMP/gate.txt"
+
+      - name: GUI e2e (Linux, Xvfb)
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' timeout 240 \
+            ./build/gui/isolver-gui --e2e "$RUNNER_TEMP/e2e" --report "$RUNNER_TEMP/e2e.txt"
+
+      - name: Upload GUI gate and e2e artifacts on failure
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-artifacts-${{ matrix.preset }}
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/gate
+            ${{ runner.temp }}/gate.txt
+            ${{ runner.temp }}/e2e
+            ${{ runner.temp }}/e2e.txt

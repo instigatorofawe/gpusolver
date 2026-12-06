@@ -5,7 +5,7 @@
     "schema": "gs.spot/1",
     "game": {
       "variant": "nlhe",
-      "bb": 2,
+      "bb": 10,
       "ante": 0,
       "rake": {
         "pct": 0,

@@ -93,7 +93,7 @@ per-seat overrides otherwise). Normalizing a normalized spot is the identity (te
 `tests/fixtures/spot/pio_options.normalized.json`), and the tree built from either is identical.
 
 `spot_key` = `"1:" + first 32 hex digits of SHA-256(normalized_json)` (CommonCrypto). S3 QsJh2h:
-`1:74ad722b5cf2dcc96b818f781a35ceb8` (pinned by `spot_key_v1_stable_and_format_independent`). Engine options
+`1:394a6d0198e185f18cfc5174502304f8` (pinned by `spot_key_v1_stable_and_format_independent`). Engine options
 are not in the spot, so the `.ispot` engine block never changes the key.
 
 ## 5. Pio global options (E4b)
