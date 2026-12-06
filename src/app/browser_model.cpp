@@ -38,7 +38,10 @@ std::string child_path(const std::string& path, const std::string& token) {
 
 uint32_t BrowserModel::fields_for(ViewMode mode) {
   using namespace gs::api;
-  uint32_t f = kStrategy | kReach;
+  // kValues in every mode: the NODE panel (U4b's node_values, gui.md §2.5) shows the seats' range EV whatever
+  // the grid shows. A live engine fills seat_ev only when kValues is asked for (stale values allowed: no
+  // value pass is forced; S2 integration).
+  uint32_t f = kStrategy | kReach | kValues;
   switch (mode) {
     case ViewMode::kStrategyEv:
       f |= kValues | kActionValues;
