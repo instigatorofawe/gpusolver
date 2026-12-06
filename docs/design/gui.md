@@ -143,8 +143,9 @@ text changed):
   reads it); the Save Solution sheet's Full (v0.2) and No rivers / No turns (v0.3) rows, shown disabled; a
   heat-palette control in the Settings window (`appearance.heat_palette` is read from the settings file);
   the "Both" grid player (v0.2).
-* Open issues carried to S3: gui_s2_integration.md "Open issues" (NODE equity in the Strategy view,
-  `ViewsBridge.loading`, the e2e scenario in CI, the Slint 1.19.1 timer bug and its two workarounds).
+* Open issues carried to S3: gui_s2_integration.md "Open issues" (NODE equity in the Strategy view, the
+  Slint 1.19.1 timer bug and its two workarounds; resolved on `gem/s2-leftovers`: removed unused
+  `ViewsBridge.loading` and added the Linux e2e scenario to CI).
 
 ### R3.5 Open questions
 
