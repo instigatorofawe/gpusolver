@@ -79,8 +79,14 @@ public struct SpotSpec: Hashable, Sendable, Codable {
         public var seat: String
         public var bet: String?
         public var raise: String?
-        public init(seat: String, bet: String? = nil, raise: String? = nil) { self.seat = seat; self.bet = bet; self.raise = raise }
+        public var addAllin: Bool?      // E4: per street / seat override of SizesTree.addAllin (Pio's per-box flag)
+        public var dont3bet: Bool?      // E4: per street override of SizesTree.dont3bet (IP seat only)
+        enum CodingKeys: String, CodingKey { case seat, bet, raise, addAllin = "add_allin", dont3bet = "dont_3bet" }
+        public init(seat: String, bet: String? = nil, raise: String? = nil, addAllin: Bool? = nil, dont3bet: Bool? = nil) {
+            self.seat = seat; self.bet = bet; self.raise = raise; self.addAllin = addAllin; self.dont3bet = dont3bet
+        }
     }
+    /// Donk sizes: absent or "" = OOP's regular bet sizes; "none" = no leading bet (Pio's empty donk field).
     public struct Donk: Hashable, Sendable, Codable {
         public var turn: String?
         public var river: String?

@@ -7,6 +7,7 @@
 #include "../test_framework.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/poker.hpp"
+#include "test_spot_util.hpp"
 
 using namespace gs::api;
 
@@ -297,8 +298,9 @@ TEST(api_store_stub) {
   CHECK(!s->list_json("{}").empty());
 }
 
-TEST(api_estimate_stub) {
-  Estimate e = estimate("", {});
+// estimate() is real since E4 (the W0 stub accepted "" as the default spot); tests/api/test_spot.cpp has more.
+TEST(api_estimate) {
+  Estimate e = estimate(gs::test_spot::s3_spot_json(), {});
   CHECK(e.status.ok());
   CHECK_EQ(e.streets.size(), size_t(3));
   CHECK(e.streets[0].street == Street::kFlop && e.streets[0].boards == 1);

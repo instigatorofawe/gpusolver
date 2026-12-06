@@ -31,13 +31,14 @@ std::string to_string(const Action& a) {
 
 std::vector<int32_t> bet_amounts(const TreeConfig& cfg, Street street, int32_t pot_start, int32_t stack,
                                  int32_t prev, int32_t last_raise, int num_raises,
-                                 const std::vector<BetSize>& sizes) {
+                                 const std::vector<BetSize>& sizes, int player) {
   // Everything is measured "after the bettor calls": pot P' and stack behind S'. For an opening bet
   // (prev == 0) these are just the current pot and stack.
   const double pot_after_call = double(pot_start) + 2.0 * prev;
   const double stack_after_call = double(stack) - prev;
   const bool raise = prev > 0;
-  const int32_t min_to = prev + std::max<int32_t>(last_raise, 1);  // min bet 1 chip, min raise = last raise
+  // Min bet 1 chip (or Pio's minimum bet), min raise = last raise.
+  const int32_t min_to = prev + std::max({last_raise, int32_t{1}, cfg.pio.min_bet});
 
   // Force all-in when the SPR after the opponent calls would be <= threshold t, i.e. when the stack left,
   // stack - amt, is <= t x (pot_start + 2 amt) rounded to whole chips (the rounding matches
@@ -47,10 +48,18 @@ std::vector<int32_t> bet_amounts(const TreeConfig& cfg, Street street, int32_t p
     return t > 0 && double(stack - amt) <= std::round(t * (double(pot_start) + 2.0 * amt));
   };
 
+  // Pio all-in threshold: the bettor's total since the root (both players committed effective_stack - stack
+  // before this street) would exceed the fraction of the starting stack.
+  const std::optional<double>& thr = cfg.pio.allin_threshold;
+  const double eff = double(cfg.effective_stack);
+  auto over_threshold = [&](int32_t amt) {
+    return thr && double(cfg.effective_stack - stack) + double(amt) > *thr * eff + 1e-9 * eff;
+  };
+
   std::vector<int32_t> out;
   auto push = [&](double to) {  // `to` already rounded; clamp to [min_to, stack]
     int32_t amt = to >= double(stack) ? stack : std::max(min_to, int32_t(to));
-    if (amt >= stack || forced(amt)) amt = stack;
+    if (amt >= stack || forced(amt) || over_threshold(amt)) amt = stack;
     out.push_back(amt);
   };
 
@@ -80,6 +89,11 @@ std::vector<int32_t> bet_amounts(const TreeConfig& cfg, Street street, int32_t p
         break;
     }
   }
+  // Pio "Add all-in": only where the player has a size here, and only if the all-in (over the call) is less
+  // than add_allin_max_pot x P'.
+  if (cfg.pio.add_allin[street_index(street)][player] && !out.empty() &&
+      double(stack - prev) < cfg.pio.add_allin_max_pot * pot_after_call)
+    out.push_back(stack);
   // Add all-in when it is at most `add_allin_threshold` x P' over the call; the boundary amount is rounded
   // like a pot-relative size (black-box verified against postflop-solver).
   if (cfg.add_allin_threshold > 0 &&
@@ -126,16 +140,32 @@ struct State {
   int32_t last_raise = 0;
   int num_raises = 0;
   bool street_root = true;
-  bool donk_ok = false;  // previous street ended with OOP calling
+  bool donk_ok = false;      // previous street ended with OOP calling
+  bool oop_checked = false;  // OOP checked at this street's root (Pio "don't 3-bet")
+  bool raised = false;       // a raise was made since the root (Pio "one size after a raise")
 };
+
+// Thrown by a counting Builder once it passes its node budget.
+struct BudgetExceeded {};
 
 class Builder {
  public:
   explicit Builder(const TreeConfig& c) : cfg_(c) {}
+  // Counting mode (count_tree_nodes): no node is stored; the builder only counts and stops (BudgetExceeded)
+  // once the count passes `max_nodes`.
+  Builder(const TreeConfig& c, int64_t max_nodes) : cfg_(c), store_(false), max_nodes_(max_nodes) {}
   std::vector<RawNode> nodes;
+  int64_t count = 0;
+  std::array<int64_t, kNumStreets> decisions{};
 
   uint32_t add(NodeKind kind, Street street, int player, int32_t parent, Action action, uint16_t depth,
                std::array<int32_t, 2> commit) {
+    if (!store_) {
+      if (++count > max_nodes_) throw BudgetExceeded{};
+      if (kind == NodeKind::kDecision) ++decisions[street_index(street)];
+      return 0;
+    }
+    ++count;
     RawNode r;
     r.n.kind = kind;
     r.n.street = street;
@@ -155,38 +185,70 @@ class Builder {
     const int me = st.player, opp = 1 - me;
     const std::array<int32_t, 2> commit = {st.commit_before[0] + st.bet[0], st.commit_before[1] + st.bet[1]};
     const uint32_t id = add(NodeKind::kDecision, st.street, me, parent, action, depth, commit);
-    const auto& opts = cfg_.sizes[street_index(st.street)][me];
+    const int s = street_index(st.street);
+    const auto& opts = cfg_.sizes[s][me];
+    const PioTreeOptions& pio = cfg_.pio;
     const uint16_t d1 = uint16_t(depth + 1);
     const bool facing = st.bet[opp] > st.bet[me];
+    const int cap = cfg_.max_raises[s];
+    size_t num_children = 0;  // direct children added below (each call adds exactly one child of `id`)
+    // Pio "one size after a raise": replaces a non-empty regular list once a raise was made.
+    auto pick = [&](const std::vector<BetSize>& regular, bool raise) -> const std::vector<BetSize>& {
+      if (pio.after_raise && st.raised && !regular.empty())
+        return raise ? pio.after_raise->raise : pio.after_raise->bet;
+      return regular;
+    };
 
     if (facing) {
       add(NodeKind::kFold, st.street, me, int32_t(id), {ActionKind::kFold, 0}, d1, commit);
       State call = st;
       call.bet[me] = st.bet[opp];
       end_street(call, id, {ActionKind::kCall, 0}, d1, /*oop_called=*/me == 0);
-      const int cap = cfg_.max_raises[street_index(st.street)];
-      if (st.bet[opp] < st.stack && (cap < 0 || st.num_raises < cap)) {
-        for (int32_t amt : bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
-                                       st.num_raises, opts.raise))
-          bet(st, id, amt, d1, true);
+      num_children += 2;
+      // Pio "don't 3-bet": IP facing OOP's raise after OOP check, IP bet.
+      const bool no_3bet = pio.dont_3bet[s] && me == 1 && st.oop_checked && st.num_raises == 1;
+      if (st.bet[opp] < st.stack && (cap < 0 || st.num_raises < cap) && !no_3bet) {
+        std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp],
+                                                st.last_raise, st.num_raises, pick(opts.raise, true), me);
+        // Pio NL cap mode: the last allowed raise is all-in.
+        if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, st.stack);
+        for (int32_t amt : amts) bet(st, id, amt, d1, true);
+        num_children += amts.size();
       }
     } else {
-      if (me == 0) {
+      // Pio "force flop actions" (flop-rooted trees, flop only).
+      const bool forced_street = pio.force_flop != PioTreeOptions::ForceFlop::kNone &&
+                                 cfg_.initial_street == Street::kFlop && st.street == Street::kFlop;
+      const bool oop_bet = pio.force_flop == PioTreeOptions::ForceFlop::kOopBet;
+      const bool skip_check = forced_street && (oop_bet ? me == 0 : me == 1);
+      const bool skip_bets = forced_street && !oop_bet && me == 0;
+      if (!skip_check && me == 0) {
         State next = st;
         next.player = 1;
         next.street_root = false;
+        next.oop_checked = true;
         decision(next, int32_t(id), {ActionKind::kCheck, 0}, d1);
-      } else {
+        ++num_children;
+      } else if (!skip_check) {
         end_street(st, id, {ActionKind::kCheck, 0}, d1, false);
+        ++num_children;
       }
-      const auto& donk = cfg_.donk_sizes[street_index(st.street)];
+      const auto& donk = cfg_.donk_sizes[s];
       const bool use_donk = me == 0 && st.street_root && st.donk_ok && donk.has_value();
-      for (int32_t amt :
-           bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, use_donk ? *donk : opts.bet))
-        bet(st, id, amt, d1, false);
+      if (!skip_bets) {
+        std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0,
+                                                pick(use_donk ? *donk : opts.bet, false), me);
+        // Pio NL cap mode with a cap of one bet: the opening bet is all-in.
+        if (pio.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, st.stack);
+        for (int32_t amt : amts) bet(st, id, amt, d1, false);
+        num_children += amts.size();
+      }
     }
-    if (nodes[id].children.size() > size_t(kMaxActions))
+    if (num_children > size_t(kMaxActions))
       throw std::invalid_argument("ActionTree: more than kMaxActions actions at node " + std::to_string(id));
+    if (num_children == 0)
+      throw std::invalid_argument("ActionTree: no legal action at node " + std::to_string(id) +
+                                  " (forced flop action without sizes?)");
   }
 
   void bet(const State& st, uint32_t parent, int32_t amt, uint16_t depth, bool raise) {
@@ -195,6 +257,7 @@ class Builder {
     next.last_raise = amt - st.bet[1 - me];
     next.bet[me] = amt;
     next.num_raises += raise ? 1 : 0;
+    next.raised = st.raised || raise;
     next.player = 1 - me;
     next.street_root = false;
     const ActionKind k = amt == st.stack ? ActionKind::kAllIn : raise ? ActionKind::kRaise : ActionKind::kBet;
@@ -212,12 +275,12 @@ class Builder {
     const int32_t stack = st.stack - b;
     const uint32_t chance = add(NodeKind::kChance, st.street, 0, int32_t(parent), action, depth, commit);
     if (stack == 0) {  // all-in: deal the remaining cards, then show down on the river
-      nodes[chance].n.runout = true;
+      if (store_) nodes[chance].n.runout = true;
       uint32_t at = chance;
       uint16_t d = depth;
       for (int s = street_index(st.street) + 1; s < kNumStreets - 1; ++s) {
         at = add(NodeKind::kChance, Street(s), 0, int32_t(at), {ActionKind::kDeal, 0}, ++d, commit);
-        nodes[at].n.runout = true;
+        if (store_) nodes[at].n.runout = true;
       }
       add(NodeKind::kShowdown, Street::kRiver, 0, int32_t(at), {ActionKind::kDeal, 0}, ++d, commit);
       return;
@@ -229,23 +292,44 @@ class Builder {
     next.stack = stack;
     next.commit_before = commit;
     next.donk_ok = oop_called;
+    next.raised = st.raised;
     decision(next, int32_t(chance), {ActionKind::kDeal, 0}, uint16_t(depth + 1));
   }
 
  private:
   const TreeConfig& cfg_;
+  bool store_ = true;
+  int64_t max_nodes_ = 0;
 };
 
+State root_state(const TreeConfig& c) {
+  State root;
+  root.street = c.initial_street;
+  root.pot_start = c.starting_pot;
+  root.stack = c.effective_stack;
+  return root;
+}
+
 }  // namespace
+
+TreeCount count_tree_nodes(const TreeConfig& config, int64_t max_nodes) {
+  config.validate();
+  Builder b(config, max_nodes);
+  TreeCount r;
+  try {
+    b.decision(root_state(config), -1, {}, 0);
+  } catch (const BudgetExceeded&) {
+    r.exceeded = true;
+  }
+  r.nodes = b.count;
+  r.decisions = b.decisions;
+  return r;
+}
 
 ActionTree::ActionTree(TreeConfig config) : config_(std::move(config)) {
   config_.validate();
   Builder b(config_);
-  State root;
-  root.street = config_.initial_street;
-  root.pot_start = config_.starting_pot;
-  root.stack = config_.effective_stack;
-  b.decision(root, -1, {}, 0);
+  b.decision(root_state(config_), -1, {}, 0);
 
   auto& raw = b.nodes;
   std::vector<uint32_t> order(raw.size());

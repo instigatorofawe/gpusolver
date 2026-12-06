@@ -24,14 +24,30 @@ target_include_directories(gpusolver_session PUBLIC
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(gpusolver_session PRIVATE gpusolver_options)
 
+# E4: the spot adapter (gs.spot/1 parser, check_spot, Pio sizes / options / configuration text, estimate).
+add_library(gpusolver_spot STATIC
+  src/spot/canonical.cpp
+  src/spot/engine.cpp
+  src/spot/pio_config.cpp
+  src/spot/sizes.cpp
+  src/spot/spot.cpp
+  src/spot/gpu_limits.mm)
+target_include_directories(gpusolver_spot PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(gpusolver_spot SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
+target_link_libraries(gpusolver_spot PUBLIC gpusolver_core PRIVATE gpusolver_options)
+if(GPUSOLVER_ENABLE_METAL)
+  target_link_libraries(gpusolver_spot PRIVATE "-framework Metal" "-framework Foundation")
+endif()
+
 add_library(gpusolver_api STATIC
   src/api/facade.cpp
   src/api/poker.cpp
   src/api/registry.cpp
+  src/api/spot_api.cpp
   src/api/stub/stub_backend.cpp
   src/api/stub/stub_game.cpp)
 target_link_libraries(gpusolver_api
-  PUBLIC  gpusolver_session gpusolver_core
+  PUBLIC  gpusolver_session gpusolver_spot gpusolver_core
   PRIVATE gpusolver_options)
 
 # xcframework packaging (gpusolver_xcframework): cmake/GpusolverXCFramework.cmake

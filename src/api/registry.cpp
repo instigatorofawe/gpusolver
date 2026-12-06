@@ -12,6 +12,7 @@
 #include "api/stub/stub_backend.hpp"
 #include "api/stub/stub_game.hpp"
 #include "gpusolver/api/engine.hpp"
+#include "spot/spot.hpp"
 
 namespace gs::api {
 
@@ -139,23 +140,7 @@ uint64_t open_bytes_estimate(const SolHeader& h) {
 
 EngineInfoVec engines() noexcept {
   try {
-    EngineInfo e;
-    e.id = "hu_postflop";
-    e.name = "Heads-up postflop (CFR)";
-    e.version = "0.1.0-stub";
-    e.caps.save_modes = 1u << uint32_t(SaveMode::kStandard);
-    e.metrics = {{"exploitability_pct", "Exploitability", "% pot", true},
-                 {"exploitability_chips", "Exploitability", "chips", true},
-                 {"ev_seat0", "EV seat 0", "chips", false},
-                 {"ev_seat1", "EV seat 1", "chips", false},
-                 {"mes_seat0", "MES seat 0", "chips", false},
-                 {"mes_seat1", "MES seat 1", "chips", false}};
-    e.primary_metric = "exploitability_pct";
-    e.options_schema_json =
-        R"({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{)"
-        R"("backend":{"enum":["hybrid","cpu"],"default":"hybrid"},"isomorphism":{"type":"boolean","default":true}},)"
-        R"("additionalProperties":false})";
-    return {e};
+    return {spot::hu_engine_info()};
   } catch (...) {
     return {};
   }
@@ -164,19 +149,11 @@ EngineInfoVec engines() noexcept {
 Estimate estimate(const std::string& spot_json, const EngineOptions& o) noexcept {
   Estimate est;
   try {
-    stub::StubGame g(stub::parse_stub_spot(spot_json));
-    const bool iso = o.engine_json.find("\"isomorphism\":false") == std::string::npos;
-    const stub::StubCounts c = stub::stub_counts(g, iso);
-    for (int s = 1; s < 4; ++s)
-      if (c.boards[s] > 0) est.streets.push_back({Street(s), c.decisions[s], c.boards[s]});
-    est.bytes = c.bytes;
-    est.bytes_available = detail::physical_memory() / 2;
-    est.fits_ram = est.bytes < uint64_t(0.7 * double(est.bytes_available));
-    est.details_json = R"({"stub":true,"fits_gpu":true})";
-  } catch (const std::invalid_argument& e) {
-    est.status = {Code::kInvalidArgument, e.what(), ""};
+    return spot::estimate(spot_json, o);
   } catch (const std::bad_alloc&) {
     est.status = {Code::kOutOfMemory, "out of memory", ""};
+  } catch (const std::exception& e) {
+    est.status = {Code::kInternal, std::string("estimate failed: ") + e.what(), ""};
   } catch (...) {
     est.status = {Code::kInternal, "estimate failed", ""};
   }
