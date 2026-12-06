@@ -1,0 +1,124 @@
+{
+  "schema": "gs.spotdoc/1",
+  "name": "S3 SRP BB vs BTN 100bb - QsJh2d",
+  "spot": {
+    "schema": "gs.spot/1",
+    "game": {
+      "variant": "nlhe",
+      "bb": 2,
+      "ante": 0,
+      "rake": {
+        "pct": 0,
+        "cap": null
+      },
+      "chip_unit": 1
+    },
+    "players": [
+      {
+        "id": "BB",
+        "role": "OOP",
+        "stack": 975
+      },
+      {
+        "id": "BTN",
+        "role": "IP",
+        "stack": 975
+      }
+    ],
+    "start": {
+      "street": "flop",
+      "board": "QsJh2d",
+      "pot": 55,
+      "in_hand": [
+        "BB",
+        "BTN"
+      ],
+      "to_act": "BB",
+      "committed": {
+        "BB": 27.5,
+        "BTN": 27.5
+      }
+    },
+    "ranges": {
+      "BB": "99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+,75s+,64s+,53s+,43s",
+      "BTN": "22+,A2s+,A2o+,K2s+,K8o+,Q5s+,Q9o+,J7s+,J9o+,T7s+,T9o,96s+,86s+,75s+,64s+,54s"
+    },
+    "tree": {
+      "kind": "sizes",
+      "syntax": "pio",
+      "sizes": {
+        "flop": [
+          {
+            "seat": "BB",
+            "bet": "33",
+            "raise": ""
+          },
+          {
+            "seat": "BTN",
+            "bet": "33",
+            "raise": ""
+          }
+        ],
+        "turn": [
+          {
+            "seat": "BB",
+            "bet": "75",
+            "raise": "3x"
+          },
+          {
+            "seat": "BTN",
+            "bet": "75",
+            "raise": "3x"
+          }
+        ],
+        "river": [
+          {
+            "seat": "BB",
+            "bet": "75",
+            "raise": "3x"
+          },
+          {
+            "seat": "BTN",
+            "bet": "75",
+            "raise": "3x"
+          }
+        ],
+        "donk": {
+          "turn": "",
+          "river": ""
+        }
+      },
+      "add_allin_spr": 1.5,
+      "force_allin_spr": 0.15,
+      "merging": 0.1,
+      "allin_threshold_pct_stack": null,
+      "add_allin": null,
+      "raise_cap": null,
+      "cap_mode": "nl",
+      "dont_3bet": false,
+      "force_flop": "none",
+      "min_bet": null,
+      "one_size_after_raise": null,
+      "edits": []
+    }
+  },
+  "engine": {
+    "engine_id": "hu_postflop",
+    "threads": 0,
+    "perf": "balanced",
+    "options": {
+      "backend": "hybrid",
+      "isomorphism": true
+    }
+  },
+  "targets": {
+    "target_metric": 0.3,
+    "max_iterations": 5000,
+    "max_seconds": 0
+  },
+  "solutions": [],
+  "ui": {
+    "last_path": "-",
+    "view": "tab=browser&mode=strategy&grid=actor&units=chips"
+  }
+}

@@ -84,3 +84,7 @@ if(GPUSOLVER_BUILD_TESTS)
               ${PROJECT_SOURCE_DIR}/include/gpusolver/api)
   endif()
 endif()
+
+# C7 fixture dumper (tools/dump_fixtures): W0 runs it on the stub, E5 on the real engine.
+add_executable(dump_fixtures tools/dump_fixtures/main.cpp tools/dump_fixtures/api_json.cpp)
+target_link_libraries(dump_fixtures PRIVATE gpusolver_api gpusolver_options)

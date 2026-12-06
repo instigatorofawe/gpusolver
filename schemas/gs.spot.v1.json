@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isolver.local/schemas/gs.spot.v1.json",
+  "title": "gs.spot/1: one poker spot (engine-neutral)",
+  "description": "Contract C2 (docs/design/gui.md section 5.1, schemas/README.md). Chips are integers or decimals in chip units; everything engine-specific (backend, isomorphism, threads) lives in gs.spotdoc/1's engine block, so the spot key never depends on it. Additive changes only: new optional fields.",
+  "type": "object",
+  "required": ["schema", "game", "players", "start", "ranges", "tree"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "gs.spot/1" },
+    "game": {
+      "type": "object",
+      "required": ["variant", "bb"],
+      "additionalProperties": false,
+      "properties": {
+        "variant": { "enum": ["nlhe"] },
+        "bb": { "type": "number", "exclusiveMinimum": 0, "description": "chips per big blind (display units)" },
+        "ante": { "type": "number", "minimum": 0, "default": 0 },
+        "rake": {
+          "type": "object",
+          "description": "Rake as a percentage of the pot, capped (decision 4, E15). Applied at fold and showdown terminals as postflop-solver does.",
+          "additionalProperties": false,
+          "properties": {
+            "pct": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
+            "cap": { "type": ["number", "null"], "minimum": 0, "default": null, "description": "chips; null = no cap" }
+          }
+        },
+        "chip_unit": { "type": "number", "exclusiveMinimum": 0, "default": 1, "description": "smallest chip; all amounts are multiples of it" }
+      }
+    },
+    "players": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 9,
+      "description": "Seats in table order. The HU postflop engine requires exactly 2 and equal stacks (diagnostic /players/1/stack).",
+      "items": {
+        "type": "object",
+        "required": ["id", "stack"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_+]{0,15}$", "description": "seat id, e.g. BB, BTN, UTG+1" },
+          "role": { "enum": ["OOP", "IP"], "description": "postflop position (display; the HU engine derives it from start.to_act)" },
+          "stack": { "type": "number", "exclusiveMinimum": 0, "description": "chips behind at the start of the spot" }
+        }
+      }
+    },
+    "start": {
+      "type": "object",
+      "required": ["street", "board", "pot"],
+      "additionalProperties": false,
+      "properties": {
+        "street": { "enum": ["preflop", "flop", "turn", "river"], "description": "HU postflop engine: flop / turn / river; must match the board length" },
+        "board": { "type": "string", "pattern": "^([2-9TJQKA][cdhs]){0,5}$", "description": "display suits, e.g. QsJh2h" },
+        "pot": { "type": "number", "exclusiveMinimum": 0, "description": "chips in the pot at the start of the spot" },
+        "in_hand": { "type": "array", "items": { "type": "string" }, "description": "seat ids still in the hand; default all players" },
+        "to_act": { "type": "string", "description": "seat id acting first; default the first in_hand seat" },
+        "committed": {
+          "type": "object",
+          "description": "chips each seat has put into pot so far (dead money = pot - sum). Default: equal shares. The HU engine only checks it.",
+          "additionalProperties": { "type": "number", "minimum": 0 }
+        }
+      }
+    },
+    "ranges": {
+      "type": "object",
+      "description": "seat id -> range text (Pio / postflop-solver syntax with :w weights, range.hpp)",
+      "additionalProperties": { "type": "string" }
+    },
+    "tree": {
+      "oneOf": [ { "$ref": "#/$defs/sizes_tree" }, { "$ref": "#/$defs/rules_tree" } ]
+    }
+  },
+  "$defs": {
+    "size_list": {
+      "type": "string",
+      "description": "comma-separated size expressions in tree.syntax (pio: 33 = 33% pot, 20c chips, 3x raise multiple, e geometric, a all-in; engine: tree_config.hpp). Empty = none."
+    },
+    "seat_sizes": {
+      "type": "object",
+      "required": ["seat"],
+      "additionalProperties": false,
+      "properties": {
+        "seat": { "type": "string" },
+        "bet": { "$ref": "#/$defs/size_list" },
+        "raise": { "$ref": "#/$defs/size_list" }
+      }
+    },
+    "street_sizes": { "type": "array", "items": { "$ref": "#/$defs/seat_sizes" } },
+    "nullable_count": { "type": ["integer", "null"], "minimum": 0 },
+    "sizes_tree": {
+      "type": "object",
+      "required": ["kind", "sizes"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "sizes" },
+        "syntax": { "enum": ["pio", "engine"], "default": "pio" },
+        "sizes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "flop": { "$ref": "#/$defs/street_sizes" },
+            "turn": { "$ref": "#/$defs/street_sizes" },
+            "river": { "$ref": "#/$defs/street_sizes" },
+            "donk": {
+              "type": "object",
+              "description": "OOP's leading bet sizes after calling a bet on the previous street; absent or empty = OOP's regular bet sizes",
+              "additionalProperties": false,
+              "properties": { "turn": { "$ref": "#/$defs/size_list" }, "river": { "$ref": "#/$defs/size_list" } }
+            }
+          }
+        },
+        "add_allin_spr": { "type": "number", "minimum": 0, "default": 0, "description": "engine: add an all-in when SPR after calling <= this (0 = off)" },
+        "force_allin_spr": { "type": "number", "minimum": 0, "default": 0, "description": "engine: a size becomes all-in when SPR after the call <= this (0 = off)" },
+        "merging": { "type": "number", "minimum": 0, "default": 0, "description": "Pio 'merge similar bet sizes' threshold (docs/design/m2.md; 0 = off)" },
+        "allin_threshold_pct_stack": { "type": ["number", "null"], "minimum": 0, "maximum": 100, "default": null, "description": "Pio: a bet that would put the bettor's total over this % of the starting stack becomes all-in (null = off). Implemented in v0.1 (E4, decision 3)" },
+        "add_allin": {
+          "type": ["object", "null"],
+          "default": null,
+          "description": "Pio 'Add all-in': add an all-in where at least one other size exists, only if the all-in is at most max_pot_pct % of the pot (null = no limit). null = off",
+          "additionalProperties": false,
+          "properties": { "max_pot_pct": { "type": ["number", "null"], "minimum": 0 } }
+        },
+        "raise_cap": {
+          "type": ["array", "null"],
+          "default": null,
+          "description": "max raises after the opening bet, per street [flop, turn, river]; null entry = unlimited. Pio 'betting cap' N bets = raise_cap N-1",
+          "prefixItems": [ { "$ref": "#/$defs/nullable_count" }, { "$ref": "#/$defs/nullable_count" }, { "$ref": "#/$defs/nullable_count" } ],
+          "items": false
+        },
+        "cap_mode": { "enum": ["nl", "limit"], "default": "nl", "description": "Pio cap modes: nl = the last allowed bet is all-in; limit = only a call after the last bet" },
+        "dont_3bet": { "type": "boolean", "default": false, "description": "Pio 'Don't 3-bet': after check, bet, raise the bettor gets no re-raise" },
+        "force_flop": { "enum": ["none", "oop_bet", "oop_check_ip_bet"], "default": "none", "description": "Pio 'Force flop actions'" },
+        "min_bet": { "type": ["number", "null"], "minimum": 0, "default": null, "description": "Pio minimum bet in chips; smaller sizes become this size (null = off)" },
+        "one_size_after_raise": {
+          "type": ["object", "null"],
+          "default": null,
+          "description": "Pio 'use only one bet / raise size if there was a raise before': these expressions replace the regular ones on lines after a raise",
+          "additionalProperties": false,
+          "properties": { "bet": { "$ref": "#/$defs/size_list" }, "raise": { "$ref": "#/$defs/size_list" } }
+        },
+        "edits": { "type": "array", "default": [], "description": "reserved for v0.2 tree edits (E8): ops keyed by template path", "items": { "type": "object" } }
+      }
+    },
+    "rules_tree": {
+      "type": "object",
+      "description": "RESERVED (D26): rule-based abstraction for MCCFR engines; not implemented by the HU engine (diagnostic /tree/kind)",
+      "required": ["kind", "rules"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "rules" },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["allow"],
+            "additionalProperties": false,
+            "properties": {
+              "when": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "street": { "enum": ["preflop", "flop", "turn", "river"] },
+                  "players_in_pot_gte": { "type": "integer", "minimum": 2 },
+                  "players_in_pot_lte": { "type": "integer", "minimum": 2 },
+                  "raises_gte": { "type": "integer", "minimum": 0 },
+                  "seat": { "type": "string" }
+                }
+              },
+              "allow": { "type": "array", "items": { "enum": ["fold", "check", "call", "bet", "raise", "allin"] } },
+              "sizes": { "$ref": "#/$defs/size_list" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

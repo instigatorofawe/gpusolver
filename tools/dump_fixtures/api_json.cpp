@@ -1,0 +1,282 @@
+#include "api_json.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <sstream>
+
+namespace gs::api::json {
+
+namespace {
+
+const char* name(Code c) {
+  static const char* n[] = {"ok",    "invalid_argument", "parse_error", "out_of_memory", "metal_unavailable",
+                            "not_found", "busy",       "stale",       "cancelled",     "unsupported",
+                            "io",    "format",           "internal"};
+  return n[int(c)];
+}
+const char* name(Street s) {
+  static const char* n[] = {"preflop", "flop", "turn", "river"};
+  return n[int(s)];
+}
+const char* name(NodeKind k) {
+  static const char* n[] = {"decision", "chance", "terminal_fold", "terminal_showdown"};
+  return n[int(k)];
+}
+const char* name(ActionKind k) {
+  static const char* n[] = {"fold", "check", "call", "bet", "raise", "all_in"};
+  return n[int(k)];
+}
+const char* name(SizeBucket b) {
+  static const char* n[] = {"none", "small", "medium", "large", "overbet", "all_in"};
+  return n[int(b)];
+}
+const char* name(JobState s) {
+  static const char* n[] = {"empty", "building", "ready", "running", "stopping",
+                            "stopped", "finished", "failed", "closed"};
+  return n[int(s)];
+}
+const char* name(Performance p) {
+  static const char* n[] = {"background", "balanced", "max"};
+  return n[int(p)];
+}
+const char* name(CardState s) {
+  static const char* n[] = {"dealt", "isomorphic", "dead"};
+  return n[int(s)];
+}
+
+class W {
+ public:
+  W& open() { return sep(), os << '{', first = true, *this; }
+  W& close() { return os << '}', first = false, *this; }
+  W& key(const char* k) {
+    sep();
+    str(k);
+    os << ':';
+    first = true;  // the value follows without a comma
+    return *this;
+  }
+  W& str(const std::string& s) {
+    os << '"';
+    for (char c : s) {
+      switch (c) {
+        case '"': os << "\\\""; break;
+        case '\\': os << "\\\\"; break;
+        case '\n': os << "\\n"; break;
+        case '\t': os << "\\t"; break;
+        default:
+          if (static_cast<unsigned char>(c) < 0x20) {
+            char b[8];
+            std::snprintf(b, sizeof b, "\\u%04x", c);
+            os << b;
+          } else {
+            os << c;
+          }
+      }
+    }
+    os << '"';
+    first = false;
+    return *this;
+  }
+  W& num(double v) {
+    if (!std::isfinite(v)) v = 0;
+    char b[32];
+    if (v == std::floor(v) && std::fabs(v) < 1e15) std::snprintf(b, sizeof b, "%.0f", v);
+    else std::snprintf(b, sizeof b, "%.7g", v);
+    os << b;
+    first = false;
+    return *this;
+  }
+  W& boolean(bool v) { return os << (v ? "true" : "false"), first = false, *this; }
+  W& raw(const std::string& s) { return os << s, first = false, *this; }
+  template <class V>
+  W& arr(const V& v) {
+    os << '[';
+    for (size_t i = 0; i < v.size(); ++i) {
+      if (i) os << ',';
+      num(double(v[i]));
+    }
+    os << ']';
+    first = false;
+    return *this;
+  }
+  W& strs(const StringVec& v) {
+    os << '[';
+    for (size_t i = 0; i < v.size(); ++i) {
+      if (i) os << ',';
+      str(v[i]);
+    }
+    os << ']';
+    first = false;
+    return *this;
+  }
+  void sep() {
+    if (!first) os << ',';
+    first = false;
+  }
+  std::ostringstream os;
+  bool first = true;
+};
+
+void put(W& w, const Status& s) {
+  w.open().key("code").str(name(s.code)).key("message").str(s.message).key("location").str(s.location).close();
+}
+void put(W& w, const Action& a) {
+  w.open()
+      .key("kind").str(name(a.kind))
+      .key("seat").num(a.seat)
+      .key("street_to").num(double(a.street_to))
+      .key("total_commit").num(double(a.total_commit))
+      .key("pot_fraction").num(a.pot_fraction)
+      .key("bucket").str(name(a.bucket))
+      .key("token").str(a.token)
+      .key("pio_token").str(a.pio_token)
+      .key("label").str(a.label)
+      .close();
+}
+void put(W& w, const NodeHeader& h) {
+  w.open().key("path").str(h.path).key("pio_id").str(h.pio_id).key("kind").str(name(h.kind));
+  w.key("street").str(name(h.street)).key("actor").num(h.actor).key("board").arr(h.board);
+  w.key("pot").num(double(h.pot)).key("stacks").arr(h.stacks).key("committed").arr(h.committed);
+  w.key("actions").raw("[");
+  for (size_t i = 0; i < h.actions.size(); ++i) {
+    if (i) w.raw(",");
+    w.first = true;
+    put(w, h.actions[i]);
+  }
+  w.raw("]");
+  w.key("action_freq").arr(h.action_freq).key("taken").num(h.taken).close();
+}
+void put_line(W& w, const NodeHeaderVec& v) {
+  w.raw("[");
+  for (size_t i = 0; i < v.size(); ++i) {
+    if (i) w.raw(",");
+    w.first = true;
+    put(w, v[i]);
+  }
+  w.raw("]");
+}
+void put(W& w, const NodeView& v) {
+  w.open().key("status");
+  w.first = true;
+  put(w, v.status);
+  w.key("header");
+  w.first = true;
+  put(w, v.header);
+  w.key("seats").raw("[");
+  for (size_t i = 0; i < v.seats.size(); ++i) {
+    if (i) w.raw(",");
+    w.first = true;
+    w.open().key("index").num(v.seats[i].index).key("id").str(v.seats[i].id).key("role").str(v.seats[i].role).close();
+  }
+  w.raw("]");
+  w.key("resolved_path").str(v.resolved_path).key("iteration").num(v.iteration);
+  w.key("values_iteration").num(v.values_iteration).key("values_stale").boolean(v.values_stale);
+  w.key("values_estimated").boolean(v.values_estimated);
+  w.key("present").arr(v.present).key("reach").arr(v.reach).key("strategy").arr(v.strategy);
+  w.key("ev").arr(v.ev).key("equity").arr(v.equity).key("eqr").arr(v.eqr).key("action_ev").arr(v.action_ev);
+  w.key("matchups").arr(v.matchups).key("seat_combos").arr(v.seat_combos).key("seat_ev").arr(v.seat_ev);
+  w.key("seat_equity").arr(v.seat_equity).key("seat_eqr").arr(v.seat_eqr);
+  w.key("action_freq").arr(v.action_freq).key("action_freq_real").arr(v.action_freq_real);
+  w.key("action_combos").arr(v.action_combos).key("action_ev_avg").arr(v.action_ev_avg);
+  w.key("made_category").arr(v.made_category).key("draw_flags").arr(v.draw_flags).close();
+}
+
+}  // namespace
+
+std::string to_json(const Status& s) {
+  W w;
+  put(w, s);
+  return w.os.str();
+}
+std::string to_json(const NodeHeader& h) {
+  W w;
+  put(w, h);
+  return w.os.str();
+}
+std::string to_json(const NodeView& v) {
+  W w;
+  put(w, v);
+  return w.os.str();
+}
+std::string to_json(const NavResult& r) {
+  W w;
+  w.open().key("status");
+  w.first = true;
+  put(w, r.status);
+  w.key("line");
+  put_line(w, r.line);
+  w.key("node");
+  w.first = true;
+  put(w, r.node);
+  w.close();
+  return w.os.str();
+}
+std::string to_json(const LineResult& r) {
+  W w;
+  w.open().key("status");
+  w.first = true;
+  put(w, r.status);
+  w.key("nodes");
+  put_line(w, r.nodes);
+  w.close();
+  return w.os.str();
+}
+std::string to_json(const ChanceView& c) {
+  W w;
+  w.open().key("status");
+  w.first = true;
+  put(w, c.status);
+  w.key("path").str(c.path).key("street").str(name(c.street)).key("cards").raw("[");
+  for (size_t i = 0; i < c.cards.size(); ++i) {
+    if (i) w.raw(",");
+    w.first = true;
+    w.open().key("card").num(c.cards[i].card).key("state").str(name(c.cards[i].state));
+    w.key("representative").num(c.cards[i].representative).close();
+  }
+  w.raw("]").close();
+  return w.os.str();
+}
+std::string to_json(const Progress& p) {
+  W w;
+  w.open().key("seq").num(double(p.seq)).key("state").str(name(p.state)).key("iteration").num(p.iteration);
+  w.key("phase").str(p.phase).key("elapsed_s").num(p.elapsed_s).key("ms_per_iteration").num(p.ms_per_iteration);
+  w.key("eta_s").num(p.eta_s).key("metrics").raw("[");
+  for (size_t i = 0; i < p.metrics.size(); ++i) {
+    if (i) w.raw(",");
+    w.first = true;
+    w.open().key("id").str(p.metrics[i].id).key("value").num(p.metrics[i].value);
+    w.key("at_iteration").num(p.metrics[i].at_iteration).close();
+  }
+  w.raw("]");
+  w.key("trace_iteration").arr(p.trace_iteration).key("trace_seconds").arr(p.trace_seconds);
+  w.key("trace_value").arr(p.trace_value).key("values_iteration").num(p.values_iteration);
+  w.key("memory_bytes").num(double(p.memory_bytes)).key("backend").str(p.backend).key("threads").num(p.threads);
+  w.key("perf").str(name(p.perf)).key("stop_reason").str(p.stop_reason).key("error");
+  w.first = true;
+  put(w, p.error);
+  w.key("log").strs(p.log).key("log_cursor").num(double(p.log_cursor)).close();
+  return w.os.str();
+}
+std::string to_json(const EngineInfo& e) {
+  W w;
+  w.open().key("id").str(e.id).key("name").str(e.name).key("version").str(e.version).key("caps");
+  w.first = true;
+  const Capabilities& c = e.caps;
+  w.open().key("exact_values").boolean(c.exact_values).key("exploitability").boolean(c.exploitability);
+  w.key("node_locking").boolean(c.node_locking).key("tree_editing").boolean(c.tree_editing);
+  w.key("resumable").boolean(c.resumable).key("isomorphism").boolean(c.isomorphism);
+  w.key("runouts").boolean(c.runouts).key("multiway").boolean(c.multiway).key("preflop").boolean(c.preflop);
+  w.key("max_seats").num(c.max_seats).key("save_modes").num(c.save_modes).close();
+  w.key("metrics").raw("[");
+  for (size_t i = 0; i < e.metrics.size(); ++i) {
+    if (i) w.raw(",");
+    w.first = true;
+    w.open().key("id").str(e.metrics[i].id).key("label").str(e.metrics[i].label).key("unit").str(e.metrics[i].unit);
+    w.key("lower_is_better").boolean(e.metrics[i].lower_is_better).close();
+  }
+  w.raw("]").key("primary_metric").str(e.primary_metric).key("options_schema_json").str(e.options_schema_json);
+  w.close();
+  return w.os.str();
+}
+
+}  // namespace gs::api::json
