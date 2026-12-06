@@ -46,7 +46,7 @@ api::EngineInfo hu_engine_info() {
   api::EngineInfo e;
   e.id = kHuEngineId;
   e.name = "Heads-up postflop (CFR)";
-  e.version = "0.1.0-stub";  // E5 drops "-stub" when it wires the HU backend (C7 fixtures)
+  e.version = "0.1.0";
   e.caps.save_modes = 1u << uint32_t(api::SaveMode::kStandard);
   e.metrics = {{"exploitability_pct", "Exploitability", "% pot", true},
                {"exploitability_chips", "Exploitability", "chips", true},
