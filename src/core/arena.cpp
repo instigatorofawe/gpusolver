@@ -2,7 +2,6 @@
 
 #include <sys/mman.h>
 
-#include <cstdint>
 #include <cstring>
 #include <new>
 
@@ -10,27 +9,12 @@ namespace gs {
 
 namespace {
 
-void* map(size_t bytes) {
+// Anonymous mmap is aligned to the OS page, and kArenaPageSize never exceeds the target's page: 16 KiB on
+// Apple Silicon (where Metal needs exactly that), the OS page elsewhere (multiplatform.md §11.1). The Arena
+// constructor still rejects a misaligned result.
+void* mmap_allocate(size_t bytes, void*) {
   void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
   return p == MAP_FAILED ? nullptr : p;
-}
-
-// kArenaPageSize-aligned anonymous memory. Apple Silicon's VM page is 16 KiB, so mmap is aligned already;
-// on 4 KiB-page systems (Linux x86-64, most Linux arm64) map one extra arena page and unmap the slack on
-// both sides, so that deallocate can unmap exactly [p, p + bytes).
-void* mmap_allocate(size_t bytes, void*) {
-  void* p = map(bytes);
-  if (!p || reinterpret_cast<uintptr_t>(p) % kArenaPageSize == 0) return p;
-  munmap(p, bytes);
-  const size_t padded = bytes + kArenaPageSize;
-  auto* raw = static_cast<std::byte*>(map(padded));
-  if (!raw) return nullptr;
-  const uintptr_t r = reinterpret_cast<uintptr_t>(raw);
-  const size_t head = size_t((kArenaPageSize - r % kArenaPageSize) % kArenaPageSize);
-  const size_t tail = padded - head - bytes;
-  if (head) munmap(raw, head);
-  if (tail) munmap(raw + head + bytes, tail);
-  return raw + head;
 }
 
 void mmap_deallocate(void* p, size_t bytes, void*) { munmap(p, bytes); }

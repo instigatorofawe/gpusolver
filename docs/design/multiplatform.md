@@ -1,6 +1,6 @@
 # Multi-platform solvers and a CUDA hybrid backend: scope
 
-Status: scoped 2026-12-05 against main at 4a91c9b. **P1 done** (§10); P2-P4 not started.
+Status: scoped 2026-12-05 against main at 4a91c9b. **P1 and P1b done** (§10, §11.1); P2-P5 not started.
 
 ## 0. Goal and non-goals
 
@@ -327,8 +327,8 @@ The platform-specific details are parameters, and each kind uses the mechanism t
   * Metal needs 16 KiB for its no-copy buffer.
   * CUDA's `cudaHostRegister` needs one OS page.
   * CPU-only builds need one OS page.
-  * `kArenaPageSize` becomes this value. The P1 over-allocate-and-trim path in `arena.cpp`
-    remains only as a fallback when mmap's alignment is below the requirement.
+  * `kArenaPageSize` becomes this value. The P1 over-allocate-and-trim path in `arena.cpp` was
+    removed in P1b: the requirement never exceeds the OS page on a supported configuration.
   * `tree_layout` rounds sections to it, so memory estimates differ slightly per platform.
 * **Literal values.** `alignas(64)` in `solver_common.hpp` and `terminal_eval.cpp` becomes
   `alignas(PlatformTraits::kCacheLine)`.
@@ -360,3 +360,17 @@ The platform-specific details are parameters, and each kind uses the mechanism t
   `CudaDevice`'s kernels behind a plain POD header (§5.5), so nvcc never sees the template.
 * **What stays dynamic.** `Solver` stays a virtual base, because ref / cpu / hybrid are chosen at
   run time by the CLI and the GUI.
+
+### 11.4 P1b results (2026-12-05)
+
+* **`PlatformTraits`** (`platform.hpp`): `kCacheLine` (128 on Apple Silicon, 64 elsewhere),
+  `kMinOsPage` (16 KiB / 4 KiB), `kSimdBytes` (16 / 32 / 64 from the target's vector extensions, for
+  P2b), and `kVectorAlign` (64).
+* **Arena.** `kArenaPageSize` = max(`kMinOsPage`, `kGpuArenaAlignment`), where `kGpuArenaAlignment` is
+  16 KiB with Metal and 0 otherwise; P3 moves it into the `GpuDevice` concept. That gives 16 KiB on macOS
+  and 4 KiB on Linux, so the P1 trim path is gone.
+* **Alignment literals.** The two `alignas(64)` are vector-load alignment, not false-sharing padding, so
+  they use `kVectorAlign` rather than the cache line.
+* **Checks.**
+  * macOS: the disassembly of every `gpusolver_core` object is identical to main's; 225/225.
+  * Linux arm64 and x86-64: 201/201.
