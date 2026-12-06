@@ -164,7 +164,10 @@ concept GpuDevice =
       d.sync_shards_to_host();
       // Copies the shards' arena slots to the device after the host changed them (no-op in place).
       d.sync_shards_to_device();
-      { cd.buffer_bytes() } -> std::convertible_to<size_t>;  // device memory we allocated
+      // Memory we allocated for the device. Host memory unless the device also has host_buffer_bytes():
+      // then buffer_bytes() is the device's own memory (CudaDevice: VRAM) and host_buffer_bytes() the host
+      // memory it allocated besides (pinned staging); HybridSolver::memory_bytes() counts only host memory.
+      { cd.buffer_bytes() } -> std::convertible_to<size_t>;
     };
 
 }  // namespace gs::hybrid

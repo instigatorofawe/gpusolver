@@ -11,7 +11,8 @@ add_executable(gpusolver_cuda_tests
 target_include_directories(gpusolver_cuda_tests PRIVATE
   ${PROJECT_SOURCE_DIR}/tests
   ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(gpusolver_cuda_tests PRIVATE gpusolver_cuda_hybrid gpusolver_cuda gpusolver_core gpusolver_options)
+target_link_libraries(gpusolver_cuda_tests PRIVATE
+  gpusolver_cuda_hybrid gpusolver_hybrid_host gpusolver_cuda gpusolver_core gpusolver_options)
 target_compile_definitions(gpusolver_cuda_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
 add_test(NAME gpusolver_cuda_tests COMMAND gpusolver_cuda_tests)

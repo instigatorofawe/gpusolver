@@ -606,7 +606,7 @@ size_t HybridSolver<Device>::arena_bytes() const {
 }
 template <class Device>
 size_t HybridSolver<Device>::memory_bytes() const {
-  return impl_->eng.memory_bytes() + gpu_buffer_bytes();
+  return impl_->eng.memory_bytes() + gpu_host_buffer_bytes();
 }
 
 template <class Device>
@@ -638,6 +638,16 @@ void HybridSolver<Device>::reset_stats() {
 template <class Device>
 size_t HybridSolver<Device>::gpu_buffer_bytes() const {
   return impl_->dev ? size_t(impl_->dev->buffer_bytes()) : 0;
+}
+template <class Device>
+size_t HybridSolver<Device>::gpu_host_buffer_bytes() const {
+  if (!impl_->dev) return 0;
+  if constexpr (requires(const Device& d) {
+                  { d.host_buffer_bytes() } -> std::convertible_to<size_t>;
+                })
+    return size_t(impl_->dev->host_buffer_bytes());
+  else
+    return size_t(impl_->dev->buffer_bytes());  // unified memory: the device's buffers are host memory
 }
 template <class Device>
 std::string HybridSolver<Device>::gpu_device() const {

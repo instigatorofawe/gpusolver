@@ -201,6 +201,7 @@ TEST(hybrid_host_stats_and_fallbacks) {
     CHECK(h.gpu_device() == "host");
     CHECK_EQ(h.gpu_lanes(), 4);
     CHECK(h.gpu_buffer_bytes() > 0);
+    CHECK_EQ(h.gpu_host_buffer_bytes(), h.gpu_buffer_bytes());  // a host device: its buffers are host memory
     CHECK(h.memory_bytes() > h.arena_bytes() + h.gpu_buffer_bytes());
     h.iterate(2);
     h.reset_stats();

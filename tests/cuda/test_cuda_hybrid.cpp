@@ -1,8 +1,9 @@
 // HybridSolver<CudaDevice> (P4b, docs/design/mp_p4b.md): the device-independent hybrid suite
 // (tests/hybrid_suite.hpp, the bodies Metal runs as solver_hybrid_* / rake_hybrid_*) on CUDA, and what is
-// specific to a device with its own memory: the resident shards' syncs, the memory budget, resource reuse and
-// statistics. Every solver is created with gpu_memory_budget = 1 GiB (the tests stay under 1 GiB of device
-// memory per process; the spots need a few MB to ~100 MB each).
+// specific to a device with its own memory: the resident shards' syncs, the memory budget, resource reuse,
+// statistics (timings in host time) and memory accounting. Every solver is created with gpu_memory_budget =
+// 1 GiB (the tests stay under 1 GiB of device memory per process; the spots need a few MB to ~100 MB each).
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -13,6 +14,7 @@
 #include "alloc_counter.hpp"
 #include "cuda/cuda_device.hpp"
 #include "cuda_test_util.hpp"
+#include "hybrid/host_device.hpp"
 #include "hybrid_suite.hpp"
 
 using namespace gs;
@@ -188,7 +190,59 @@ TEST(cuda_hybrid_iterate_reuses_resources_and_stats) {
     CHECK_EQ(st.traversals, 10);
     CHECK_EQ(st.command_buffers, 10 * int64_t(parts));
     CHECK(st.gpu_exec_s > 0 && st.gpu_busy_s > 0 && st.gpu_busy_s <= st.gpu_exec_s + 1e-6);
-    CHECK(st.gpu_start_latency_max_s >= 0 && st.gpu_start_latency_max_s < 1.0);
     CHECK(h->gpu_device().find("NVIDIA") != std::string::npos || !h->gpu_device().empty());
   }
+}
+
+TEST(cuda_hybrid_start_latency_counts_the_wait_for_the_gpu) {
+  // HybridStats::gpu_start_latency_* is host commit -> GPU start, whatever holds the GPU back. A test hook makes
+  // every part's stream wait 20 ms before its work (a host function, as if another process had the GPU): each
+  // traversal's latency is then at least 20 ms (less the clock calibration's error, well under 1 ms), and the
+  // part's execution (exec) excludes the wait. Lower bounds only: a loaded machine makes them hold more easily.
+  const auto board = cards("QsJh2d");
+  const ActionTree tree(flop_config());
+  auto h = MakeCuda{}(tree, board, hands_for(kTurnOop, kTurnIp, board), hyb_opts(true, 0.5, 4, 0, 0, 0, 2));
+  CHECK(h->gpu_enabled());
+  h->iterate(1);
+  constexpr int kDelayUs = 20000;
+  h->reset_stats();
+  cuda::CudaDevice::test_start_delay_us = kDelayUs;
+  const auto t0 = std::chrono::steady_clock::now();
+  h->iterate(2);
+  const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  cuda::CudaDevice::test_start_delay_us = 0;
+  const HybridStats st = h->stats();
+  std::printf("    20 ms stream delay: start latency avg %.2f ms max %.2f ms; GPU exec %.2f ms over %lld parts; "
+              "iterate %.0f ms\n",
+              1e3 * st.gpu_start_latency_sum_s / double(st.traversals), 1e3 * st.gpu_start_latency_max_s,
+              1e3 * st.gpu_exec_s, (long long)st.command_buffers, 1e3 * wall);
+  CHECK_EQ(st.traversals, 4);
+  CHECK(st.gpu_start_latency_sum_s >= 4 * (kDelayUs * 1e-6 - 1e-3));
+  CHECK(st.gpu_start_latency_max_s <= wall);
+  CHECK(st.gpu_exec_s > 0 && st.gpu_exec_s < double(st.command_buffers) * wall);
+  CHECK(wall >= 4 * kDelayUs * 1e-6);
+}
+
+TEST(cuda_hybrid_memory_bytes_is_host_memory) {
+  // memory_bytes() is host memory: the engine plus CudaDevice's pinned staging and output buffers
+  // (gpu_host_buffer_bytes()), not its device memory (gpu_buffer_bytes()). The engine is the one
+  // ResidentHostDevice runs under (same resident layout; its "device" buffers are host memory, all counted).
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  HybridSolverOptions o = hyb_opts(true, 0.5);
+  o.gpu_memory_budget = kTestBudget;
+  auto c = MakeCuda{}(tree, board, hands, o);
+  hybrid::HybridSolver<hybrid::ResidentHostDevice> r(tree, board, hands, o);
+  std::printf("    CUDA: memory %.2f MB (pinned %.2f MB), device %.2f MB; ResidentHostDevice: memory %.2f MB, "
+              "device %.2f MB\n",
+              double(c->memory_bytes()) * 1e-6, double(c->gpu_host_buffer_bytes()) * 1e-6,
+              double(c->gpu_buffer_bytes()) * 1e-6, double(r.memory_bytes()) * 1e-6,
+              double(r.gpu_buffer_bytes()) * 1e-6);
+  CHECK(c->gpu_enabled() && r.gpu_enabled());
+  CHECK(c->gpu_fraction() == r.gpu_fraction());
+  CHECK(c->gpu_host_buffer_bytes() > 0 && c->gpu_host_buffer_bytes() < c->gpu_buffer_bytes());
+  CHECK_EQ(r.gpu_host_buffer_bytes(), r.gpu_buffer_bytes());
+  CHECK_EQ(c->memory_bytes() - c->gpu_host_buffer_bytes(), r.memory_bytes() - r.gpu_host_buffer_bytes());
+  CHECK(c->memory_bytes() >= c->arena_bytes() + c->gpu_host_buffer_bytes());
 }

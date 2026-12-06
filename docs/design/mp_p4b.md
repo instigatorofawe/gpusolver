@@ -69,15 +69,60 @@ offloaded boards' river storage for the whole solve (`resident_layout.hpp`):
 
 ### 2.1 Completion
 
-One non-blocking stream per part. Two sets of events alternate by traversal parity. Part 0 records an anchor
-event first; the other parts `cudaStreamWaitEvent` on it, then each part: reach copy, start event,
-`launch_river_train`, output copy, end event (`cudaEventBlockingSync`). `poll(part)` is `cudaEventQuery` on the
-part's current end event. A completion thread takes submissions in order from a fixed ring (no allocation per
-submit), sleeps in `cudaEventSynchronize`, converts the anchor-relative event times to host times and records
-them into the `CompletionLog` (as Metal's completion handlers do). Any CUDA error marks the device dead: the
+One non-blocking stream per part, independent of each other. Two sets of events alternate by traversal parity.
+Per part: the host gathers the reach rows into pinned memory, takes the commit time (host `steady_clock`, the
+value `submit` returns), then enqueues start event, reach copy, `launch_river_train`, output copy, end event
+(`cudaEventBlockingSync`). A part's GPU work is thus [start, end], copies included. `poll(part)` is
+`cudaEventQuery` on the part's current end event. A completion thread takes submissions in order from a fixed
+ring (no allocation per submit), sleeps in `cudaEventSynchronize` and records the part's start / end into the
+`CompletionLog` (as Metal's completion handlers do) in host time, through a **clock calibration** (§2.2). Any
+CUDA error marks the device dead: the
 submission is recorded as failed, the orchestration's next wait throws, and later submissions are not run.
 After a warm-up iteration, `iterate()` performs zero `operator new` calls and allocates no device memory
 (`cuda_hybrid_iterate_reuses_resources_and_stats`).
+
+### 2.2 Timings in host time (review fix)
+
+`HybridStats::gpu_start_latency_*` is "host commit -> GPU start" (Metal: `GPUStartTime`, which includes the
+wait for the GPU). The first version took an anchor event's GPU time to be the host instant of part 0's
+submit, so the latency was only the GPU-side gap from the anchor to the first start event (the reach copy,
+~50 us) and every timeline point was shifted earlier by the unmeasured submit-to-GPU queueing.
+
+Now the GPU timestamps are converted with a calibration pair (event, host time): an event recorded on an
+otherwise empty stream (`cal_stream`) is spun on with `cudaEventQuery`; it completed after the last
+unsuccessful query began and before the successful one returned (sub-microsecond apart on the box), and its
+host time is the midpoint. A part's start / end = `cal_host + cudaEventElapsedTime(cal, event)` (the elapsed
+time is signed; checked on the box). The completion thread renews the calibration when it is older than 1 s
+(so the float milliseconds stay sub-microsecond and clock drift is negligible), keeping the previous one if
+the event does not complete within 2 ms (the GPU held by another context; retried after 50 ms). The first
+calibration is in `upload_tables` (up to 0.1 s of spinning, else `cudaEventSynchronize` and an upper bound).
+Nothing allocates. The anchor event and the parts' `cudaStreamWaitEvent` on it, which existed only for the
+timings, are gone.
+
+The start latency therefore includes queueing and other processes' time slices; the parts' `gpu_exec_s` /
+`gpu_busy_s` are their stream work (copies + kernel). `cuda_hybrid_start_latency_counts_the_wait_for_the_gpu`
+checks it with a test hook (`CudaDevice::test_start_delay_us`: each part's stream first runs a host function
+that sleeps): with a 20 ms hold, the latency is 20.14 ms on average (lower-bound checks only), and without it
+17-22 us on the box (was ~50 us, the reach copy, which the start event now precedes).
+
+### 2.3 Memory accounting (review fix)
+
+`HybridSolver::memory_bytes()` is host memory (it feeds `HuBackend::memory_bytes`, `Progress.memory_bytes`
+and JobCore's "Allocated X" line). It was `engine + gpu_buffer_bytes()`, right on Metal (unified memory) but
+on CUDA it added the VRAM and left out the pinned host buffers. Now:
+
+* `CudaDevice::host_buffer_bytes()` counts its `cudaMallocHost` buffers (shard staging, min(storage, 64 MiB);
+  output rows; both reach staging buffers); `buffer_bytes()` stays the `cudaMalloc` total.
+* The `GpuDevice` concept documents `host_buffer_bytes()` as optional: a device that has it keeps
+  `buffer_bytes()` for its own memory. New `HybridSolver::gpu_host_buffer_bytes()` = the device's
+  `host_buffer_bytes()` if it has one, else `buffer_bytes()` (Metal, `HostDevice`, `ResidentHostDevice`:
+  unchanged figures). `memory_bytes() = engine + gpu_host_buffer_bytes()`; `gpu_buffer_bytes()` keeps
+  reporting device memory (`bench/solve`'s `gpu_buffers=`).
+* `HuBackend`'s GPU log line adds `, N MiB of device memory` when part of the device's buffers are not host
+  memory (CUDA), since the "Allocated" figure no longer includes them.
+* Tests: `cuda_hybrid_memory_bytes_is_host_memory` (CUDA's `memory_bytes() - gpu_host_buffer_bytes()` equals
+  `ResidentHostDevice`'s engine figure on the same spot and options; pinned > 0 and below the device
+  figure); `hybrid_host` checks `gpu_host_buffer_bytes() == gpu_buffer_bytes()` for `HostDevice`.
 
 ## 3. `gpu_memory_budget`
 
@@ -121,7 +166,8 @@ CUDA-only tests: `cuda_hybrid_resident_shards_sync` (an interrupted solve equals
 `set_average_strategy` on an offloaded board reaches the device; sync counters), `cuda_hybrid_memory_budget`
 (half-way budget: fraction 55%, within budget, iteration 1 equal to CpuSolver; a 64 KiB budget throws; a
 budget above the free memory is capped), `cuda_hybrid_iterate_reuses_resources_and_stats` (zero allocations,
-one submission per part and traversal, sane timings). `hybrid_host_memory_budget` runs the budget logic on
+one submission per part and traversal, sane timings), `cuda_hybrid_start_latency_counts_the_wait_for_the_gpu`
+and `cuda_hybrid_memory_bytes_is_host_memory` (§2.2, §2.3). `hybrid_host_memory_budget` runs the budget logic on
 every platform through `ResidentHostDevice` (which reports `resident` with no memory limit). Every CUDA test
 solver gets a 1 GiB budget; the whole `gpusolver_cuda_tests` process peaked at 474 MiB of device memory
 (nvidia-smi, sampled every 0.2 s) and runs in ~20 s. Without a device it exits 77 (ctest: skipped).
@@ -144,11 +190,22 @@ Two tolerance changes, both from CUDA's different (but reproducible) last bits:
 |---|---|---|
 | macOS (M4 Pro) | `macos` preset, Ninja | ctest 18/18 (schema test skipped as before); `gpusolver_tests` all pass incl. the Metal suite and `hybrid_host` 7/7 |
 | macOS | Metal bitwise vs main | **identical** (below) |
-| Linux box (Ryzen 9700X, RTX 5070) | `-DGPUSOLVER_ENABLE_CUDA=ON` (sm_120 only), and the `linux-clang-cuda` preset (all five architectures) | ctest 19/19 incl. `gpusolver_cuda_tests` 28/28 (15 `cuda_hybrid_*`) and `gpusolver_tests` 216/216 with the API hybrid tests on CUDA |
+| Linux box (Ryzen 9700X, RTX 5070) | `-DGPUSOLVER_ENABLE_CUDA=ON` (sm_120 only), and the `linux-clang-cuda` preset (all five architectures) | ctest 19/19 incl. `gpusolver_cuda_tests` 30/30 (17 `cuda_hybrid_*`) and `gpusolver_tests` 216/216 with the API hybrid tests on CUDA |
 | Linux box | CUDA build, `CUDA_VISIBLE_DEVICES=""` | ctest 19/19, `gpusolver_cuda_tests` skipped (77), API hybrid tests skip ("no CUDA device"), `isolver solve` falls back to cpu |
 | Linux box | without CUDA (`linux` tree) | ctest 18/18 |
 | Docker arm64 (`gpusolver-dev:24.04`) | without CUDA | ctest 18/18 |
 | Docker arm64 | `linux-clang-cuda` preset, no driver (trial of the CI job) | ctest 19/19, `gpusolver_cuda_tests` skipped (§7.3) |
+
+**After the review fixes (§2.2, §2.3)**, re-run: macOS `macos` preset ctest 18/18 (schema skipped) and the
+Metal bitwise check below on S1 / S2 / S3 (driver rebuilt against the fixed branch, outputs byte-identical to
+the `build/main-ref` ones); box CUDA tree (sm_120) ctest 19/19 with `gpusolver_cuda_tests` 30/30, the same
+with `CUDA_VISIBLE_DEVICES=""` (CUDA tests skipped), the `linux-clang-cuda` preset tree 19/19, the no-CUDA
+`linux` tree 18/18; Docker arm64 without CUDA 18/18. The Docker CUDA-compile trial was not repeated (the
+changed host code compiled against the same CUDA 13.0 headers on the box). The GPU had ~4.8 GiB free; the CUDA
+tests ran one process at a time. One macOS `gpusolver_tests` run (right after a rebuild, load average ~11
+from the parallel packages' builds) reported 237/238 with the failing test's name lost to a `tail`; seven
+further runs and the ctest run passed 238/238, so it was not identified (likely a load-sensitive test; the
+fixes do not change Metal's code paths or figures).
 
 **Metal bitwise check** (a driver linked against `build/main-ref` = main at 10040ce and against this branch;
 `gs::HybridSolver`, default options, iso on, all cores): exploitability and both best responses at every check
@@ -286,5 +343,11 @@ but it has not run on GitHub yet (this package does not push).
   * `S2.pfsref` is not in the repository (`/bench/data/pfs_ref/` is git-ignored; `tests/data/pfs_ref/` has
     S1, S3, R1, R2), so `matches_pfs_S2_turn` passes with a note unless `GPUSOLVER_PFS_REF_DIR` points at a
     local copy; it was run with one on macOS and on the box.
+* **`Progress.memory_bytes` / "Allocated X" is host memory** (§2.3): on CUDA it no longer includes the VRAM,
+  which appears in HuBackend's `GPU: ...` log line instead. gui.md's description of the "Allocated" number
+  does not say host vs device; the integrator may want a word there.
+* **Calibrated GPU timings** (§2.2) assume `steady_clock` and the GPU timer advance at the same rate between
+  renewals (1 s); if the GPU stays held by another context so that renewals keep failing, the error grows
+  slowly (float ms: ~8 us at 100 s from the last calibration). Statistics only; values are unaffected.
 * **Not done:** tuning (threads / blocks / parts per GPU), GPU timings, unified-memory NVIDIA parts (§5.2's
   second strategy), a GPU-side best response.

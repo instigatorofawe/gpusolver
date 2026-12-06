@@ -74,9 +74,12 @@ struct HybridStats {
   double cpu_river_s = 0;     // participant time in CPU river tasks
   double cpu_offload_s = 0;   // participant time in the f64 sums of GPU results, waiting included
   double cpu_wait_s = 0;      // participant time blocked waiting for GPU parts
+  // Command buffers: Metal's; CUDA's are the parts' stream work between two events (reach copy, kernel,
+  // output copy), timed in host time through a calibrated clock (src/cuda/cuda_device.hpp).
   double gpu_exec_s = 0;      // sum over command buffers of GPU execution time (GPUEndTime - GPUStartTime)
   double gpu_busy_s = 0;      // sum over traversals of the union of their command buffers' execution intervals
-  // Per traversal: host commit of its first command buffer -> GPU start of its first command buffer.
+  // Per traversal: host commit of its first command buffer -> the earliest GPU start of its command buffers;
+  // includes the wait for the GPU (queueing, other processes' time slices).
   double gpu_start_latency_max_s = 0, gpu_start_latency_sum_s = 0;
   int64_t command_buffers = 0;
   double submit_s = 0;        // CPU time inside submission (encode + commit)
@@ -121,7 +124,8 @@ class HybridSolver final : public Solver {
   void set_average_strategy(NodeRef at, const float* strategy) override;
 
   size_t arena_bytes() const override;
-  size_t memory_bytes() const override;  // arena + CPU tables / workspaces + GPU buffers we allocate
+  // Host memory: arena + CPU tables / workspaces + the GPU device's host buffers (gpu_host_buffer_bytes()).
+  size_t memory_bytes() const override;
 
   // ---- Introspection (tests, benchmarks) ----
   // The arena, current: with a device that keeps shards in its own memory, the evaluation and strategy
@@ -132,7 +136,12 @@ class HybridSolver final : public Solver {
   int gpu_lanes() const;        // effective terminal lanes (0 if CPU-only)
   HybridStats stats() const;
   void reset_stats();
-  size_t gpu_buffer_bytes() const;  // GPU buffers we allocate (programs, items, outputs, workspaces, tables)
+  // GPU buffers we allocate (programs, items, outputs, workspaces, tables; CUDA: also the resident shards and
+  // reach rows): host memory on Metal (unified), device memory (VRAM) on CUDA.
+  size_t gpu_buffer_bytes() const;
+  // The part of the GPU device's allocations that is host memory, counted by memory_bytes(): all of
+  // gpu_buffer_bytes() on unified memory (Metal); on CUDA the pinned staging and output buffers.
+  size_t gpu_host_buffer_bytes() const;
   std::string gpu_device() const;   // the device's name ("" if CPU-only)
 
  private:

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
@@ -40,6 +41,9 @@ namespace {
 
 constexpr size_t kCounterBytes = 256;           // per part: the claim counter (own cache lines)
 constexpr size_t kStageMax = size_t(64) << 20;  // pinned staging chunk of the shard syncs
+// Clock calibration (Impl::calibrate): renewed when older than kCalPeriod, retried after kCalRetry when the
+// event did not complete within kCalMaxWait (the GPU busy with another context).
+constexpr double kCalPeriod = 1.0, kCalRetry = 0.05, kCalMaxWait = 2e-3;
 
 double host_seconds() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -91,12 +95,18 @@ struct HostMem {
   ~HostMem() {
     if (p) cudaFreeHost(p);
   }
-  void alloc(size_t bytes) {
+  void alloc(size_t bytes, size_t& total) {
     if (!bytes) return;
     check(cudaMallocHost(reinterpret_cast<void**>(&p), bytes), ("allocating " + mib(bytes) + " of pinned memory").c_str());
     n = bytes;
+    total += bytes;
   }
 };
+
+// Test hook (CudaDevice::test_start_delay_us): a host function that holds the stream.
+void CUDART_CB delay_stream(void* us) {
+  std::this_thread::sleep_for(std::chrono::microseconds(reinterpret_cast<std::intptr_t>(us)));
+}
 
 }  // namespace
 
@@ -113,7 +123,7 @@ struct CudaDevice::Impl {
   hybrid::ResidentLayout lay;
 
   // Device memory.
-  size_t bytes = 0;
+  size_t bytes = 0, host_bytes = 0;  // cudaMalloc'd / cudaMallocHost'd
   DevMem strat;
   std::array<DevMem, 2> reach, progs, decs, childs, terms, t_order, t_seg, t_lookups, t_same;
   DevMem board_index, items, out, ws, counters;
@@ -131,9 +141,14 @@ struct CudaDevice::Impl {
   std::vector<cudaStream_t> streams;
   cudaStream_t copy_stream = nullptr;
   std::array<std::vector<cudaEvent_t>, 2> ev_start, ev_end;  // [slot][part]
-  std::array<cudaEvent_t, 2> ev_anchor{};                    // [slot]: recorded first on part 0's stream
-  std::array<double, 2> anchor_host{};                       // [slot]: host time of that record
   uint64_t traversals = 0;                                   // submitted (part 0 submits)
+  // GPU -> host clock (calibrate(); the completion thread's, and upload_tables' before it starts): event
+  // ev_cal[cal] completed at host time cal_host[cal]. Two events, so a failed renewal keeps the last good one.
+  cudaStream_t cal_stream = nullptr;
+  std::array<cudaEvent_t, 2> ev_cal{};
+  std::array<double, 2> cal_host{};
+  int cal = -1;
+  double next_cal = 0;
   std::unique_ptr<std::atomic<uint64_t>[]> submitted, recorded;  // [part]
   std::atomic<bool> dead{false};
 
@@ -161,11 +176,47 @@ struct CudaDevice::Impl {
     if (worker.joinable()) worker.join();
     for (cudaStream_t s : streams) cudaStreamDestroy(s);
     if (copy_stream) cudaStreamDestroy(copy_stream);
+    if (cal_stream) {
+      cudaStreamSynchronize(cal_stream);
+      cudaStreamDestroy(cal_stream);
+    }
     for (int sl = 0; sl < 2; ++sl) {
       for (cudaEvent_t e : ev_start[size_t(sl)]) cudaEventDestroy(e);
       for (cudaEvent_t e : ev_end[size_t(sl)]) cudaEventDestroy(e);
-      if (ev_anchor[size_t(sl)]) cudaEventDestroy(ev_anchor[size_t(sl)]);
+      if (ev_cal[size_t(sl)]) cudaEventDestroy(ev_cal[size_t(sl)]);
     }
+  }
+
+  // Pairs a GPU timestamp with the host clock: records an event on an otherwise empty stream and spins on
+  // cudaEventQuery. The event completed after the last unsuccessful query began and before the successful
+  // one returned (well under a microsecond apart when the GPU front end is free); its host time is the
+  // midpoint. Gives up after max_wait_s (the event is still queued behind another context), keeping the
+  // previous calibration. Allocates nothing.
+  bool calibrate(double max_wait_s) {
+    const int i = cal < 0 ? 0 : 1 - cal;
+    const double t0 = host_seconds();
+    double lo = t0;
+    if (cudaEventRecord(ev_cal[size_t(i)], cal_stream) != cudaSuccess) return false;
+    for (;;) {
+      const double t = host_seconds();
+      const cudaError_t e = cudaEventQuery(ev_cal[size_t(i)]);
+      const double hi = host_seconds();
+      if (e == cudaSuccess) {
+        cal_host[size_t(i)] = 0.5 * (lo + hi);
+        cal = i;
+        return true;
+      }
+      if (e != cudaErrorNotReady || hi - t0 > max_wait_s) return false;
+      lo = t;
+    }
+  }
+  // Host time of a completed event, through the calibration (cudaEventElapsedTime is signed; the calibration
+  // is renewed every kCalPeriod, so the float milliseconds stay sub-microsecond).
+  bool host_time(cudaEvent_t ev, double& t) const {
+    float ms = 0;
+    if (cudaEventElapsedTime(&ms, ev_cal[size_t(cal)], ev) != cudaSuccess) return false;
+    t = cal_host[size_t(cal)] + 1e-3 * double(ms);
+    return true;
   }
 
   void run() {
@@ -185,13 +236,13 @@ struct CudaDevice::Impl {
       if (!j.failed) {
         const size_t sl = size_t(j.slot), k = size_t(j.part);
         ok = cudaEventSynchronize(ev_end[sl][k]) == cudaSuccess;
-        float ms0 = 0, ms1 = 0;
-        if (ok && cudaEventElapsedTime(&ms0, ev_anchor[sl], ev_start[sl][k]) == cudaSuccess &&
-            cudaEventElapsedTime(&ms1, ev_anchor[sl], ev_end[sl][k]) == cudaSuccess) {
-          start = anchor_host[sl] + 1e-3 * double(ms0);
-          end = anchor_host[sl] + 1e-3 * double(ms1);
+        if (ok) {
+          const double now = host_seconds();
+          if (now >= next_cal) next_cal = now + (calibrate(kCalMaxWait) ? kCalPeriod : kCalRetry);
+          if (!host_time(ev_start[sl][k], start) || !host_time(ev_end[sl][k], end)) start = end = 0;
+        } else {
+          dead.store(true, std::memory_order_release);
         }
-        if (!ok) dead.store(true, std::memory_order_release);
       }
       log.record(j.part, start, end, ok);
       recorded[size_t(j.part)].fetch_add(1, std::memory_order_release);
@@ -309,25 +360,26 @@ void CudaDevice::upload_tables(const hybrid::RiverTables& T) {
   // Outputs, workspaces (zero rows must stay zero: never written), counters, reach rows, shards.
   const size_t out_bytes = T.items.size() * size_t(T.out_stride) * sizeof(float);
   m.out.alloc(out_bytes, m.bytes);
-  m.out_host.alloc(out_bytes);
+  m.out_host.alloc(out_bytes, m.host_bytes);
   m.ws.alloc(size_t(m.parts) * size_t(m.n_tg) * m.ws_floats * sizeof(float), m.bytes);
   if (m.ws.n) check(cudaMemset(m.ws.p, 0, m.ws.n), "clearing workspaces");
   m.counters.alloc(size_t(m.parts) * kCounterBytes, m.bytes);
   for (int p = 0; p < 2; ++p) {
     m.reach[size_t(p)].alloc(m.lay.reach_bytes[size_t(p)], m.bytes);
-    m.reach_stage[size_t(p)].alloc(m.lay.reach_bytes[size_t(p)]);
+    m.reach_stage[size_t(p)].alloc(m.lay.reach_bytes[size_t(p)], m.host_bytes);
     if (m.reach_stage[size_t(p)].n) std::memset(m.reach_stage[size_t(p)].p, 0, m.reach_stage[size_t(p)].n);
   }
   m.rows.reserve(m.lay.max_reach_rows());
   m.strat.alloc(m.lay.strat_bytes, m.bytes);
-  m.stage.alloc(std::min(m.lay.strat_bytes, kStageMax));
+  m.stage.alloc(std::min(m.lay.strat_bytes, kStageMax), m.host_bytes);
 
   // Streams (non-blocking: no implicit sync with the legacy default stream) and events.
   check(cudaStreamCreateWithFlags(&m.copy_stream, cudaStreamNonBlocking), "creating streams");
   m.streams.assign(size_t(m.parts), nullptr);
   for (cudaStream_t& s : m.streams) check(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "creating streams");
+  check(cudaStreamCreateWithFlags(&m.cal_stream, cudaStreamNonBlocking), "creating streams");
   for (int sl = 0; sl < 2; ++sl) {
-    check(cudaEventCreate(&m.ev_anchor[size_t(sl)]), "creating events");
+    check(cudaEventCreate(&m.ev_cal[size_t(sl)]), "creating events");
     m.ev_start[size_t(sl)].assign(size_t(m.parts), nullptr);
     m.ev_end[size_t(sl)].assign(size_t(m.parts), nullptr);
     for (int k = 0; k < m.parts; ++k) {
@@ -342,9 +394,16 @@ void CudaDevice::upload_tables(const hybrid::RiverTables& T) {
   m.ring.assign(2 * size_t(m.parts) + 2, {});
 
   m.transfer_shards(false);  // the shards' initial contents
+  if (!m.calibrate(0.1)) {  // the GPU is busy with another context: an upper bound
+    check(cudaEventSynchronize(m.ev_cal[0]), "calibrating the GPU clock");
+    m.cal_host[0] = host_seconds();
+    m.cal = 0;
+  }
+  m.next_cal = host_seconds() + kCalPeriod;
   m.worker = std::thread([&m] { m.run(); });
   out_ = reinterpret_cast<const float*>(m.out_host.p);
   bytes_ = m.bytes;
+  host_bytes_ = m.host_bytes;
 }
 
 double CudaDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::span<const hybrid::ByteRange> reach) {
@@ -359,21 +418,15 @@ double CudaDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::spa
     for (int j = 0; j < m.parts; ++j)
       while (m.recorded[size_t(j)].load(std::memory_order_acquire) + 1 < m.submitted[size_t(j)].load(std::memory_order_relaxed))
         std::this_thread::yield();
-  const double commit = host_seconds();
   if (m.dead.load(std::memory_order_acquire)) {
     m.submitted[K].fetch_add(1, std::memory_order_release);
     m.push(k, slot, true);
-    return commit;
+    return host_seconds();
   }
+  double commit = 0;
   try {
     check(cudaSetDevice(0), "cudaSetDevice");
     const cudaStream_t s = m.streams[K];
-    if (k == 0) {
-      check(cudaEventRecord(m.ev_anchor[sl], s), "recording an event");
-      m.anchor_host[sl] = commit;
-    } else {
-      check(cudaStreamWaitEvent(s, m.ev_anchor[sl], 0), "ordering after the traversal's anchor");
-    }
     // The part's reach rows: gather (the arena is pageable), one copy of the part's turn range.
     uint32_t t0 = 0, t1 = 0;
     size_t uncovered = 0;
@@ -382,11 +435,16 @@ double CudaDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::spa
       throw std::logic_error("HybridSolver (CUDA): the reach ranges do not cover a part's parent reach rows");
     std::byte* stage = m.reach_stage[q].p;
     for (const hybrid::ReachRow& r : m.rows) std::memcpy(stage + r.dev_off, m.host + r.arena_off, r.bytes);
+    // The part's GPU work, [start event, end event]: reach copy, kernel, output copy. Its host commit is the
+    // first enqueue (Metal: the command buffer's commit).
+    commit = host_seconds();
+    if (const int us = test_start_delay_us.load(std::memory_order_relaxed))
+      check(cudaLaunchHostFunc(s, delay_stream, reinterpret_cast<void*>(std::intptr_t(us))), "test delay");
+    check(cudaEventRecord(m.ev_start[sl][K], s), "recording an event");
     if (!m.rows.empty()) {
       const auto [b0, b1] = m.lay.reach_span(t0, t1);
       check(cudaMemcpyAsync(m.reach[q].p + b0, stage + b0, b1 - b0, cudaMemcpyHostToDevice, s), "copying reach rows");
     }
-    check(cudaEventRecord(m.ev_start[sl][K], s), "recording an event");
     GsRiverParams gp;
     std::memcpy(&gp, &prm, sizeof gp);
     GsRiverArgs a{};

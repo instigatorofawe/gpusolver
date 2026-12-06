@@ -6,7 +6,7 @@
 // packed copy of the offloaded boards' river regrets and cumulative strategies (resident_layout.hpp) in device
 // memory for the whole solve, and the program tables rebased onto it. Per training traversal and part:
 //   host -> device  the part's reach rows (parent turn chance nodes x the part's turn boards), gathered into a
-//                   pinned staging buffer and copied with one cudaMemcpyAsync;
+//                   pinned staging buffer and copied with one cudaMemcpyAsync (after the part's start event);
 //   kernel          river_train over the part's items (persistent blocks, its own workspace and counter);
 //   device -> host  the part's root cfv rows into a pinned buffer (out_rows()), then the part's completion
 //                   event, so poll(part) covers the copy.
@@ -16,8 +16,11 @@
 //
 // Completion: poll(part) is cudaEventQuery on the part's end event. A completion thread waits for every
 // submission in order (blocking-sync events, so it sleeps) and records its timings into the CompletionLog,
-// as Metal's completion handlers do; execution times come from timing events relative to an anchor event
-// recorded at the start of each traversal.
+// as Metal's completion handlers do. Timings are host steady-clock seconds: submit() returns the host time of
+// the part's first enqueue, and the start / end events (the part's whole GPU work, copies included) are
+// converted through a calibration event whose completion was observed on the host (renewed every second), so
+// the time a part waits for the GPU (queueing, other processes' time slices) counts as start latency, as
+// Metal's GPUStartTime does.
 #pragma once
 
 #include <atomic>
@@ -57,16 +60,19 @@ class CudaDevice {
   const float* out_rows() const { return out_; }
   void sync_shards_to_host();
   void sync_shards_to_device();
-  size_t buffer_bytes() const { return bytes_; }
+  size_t buffer_bytes() const { return bytes_; }            // device memory (cudaMalloc)
+  size_t host_buffer_bytes() const { return host_bytes_; }  // pinned host memory: staging and output buffers
 
-  // Test hooks (process-wide counters).
+  // Test hooks (process-wide). Shard sync counters; and a delay (microseconds, 0 = none) each part's stream
+  // spends before its start event, as if the GPU were busy with another context.
   static inline std::atomic<int64_t> shard_syncs_to_host{0}, shard_syncs_to_device{0};
+  static inline std::atomic<int> test_start_delay_us{0};
 
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
   const float* out_ = nullptr;
-  size_t bytes_ = 0;
+  size_t bytes_ = 0, host_bytes_ = 0;
 };
 
 }  // namespace gs::cuda

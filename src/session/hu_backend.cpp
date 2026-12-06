@@ -79,8 +79,13 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
       gpu_ = h->gpu_enabled();
       if (gpu_) {
         char buf[200];
-        std::snprintf(buf, sizeof buf, "GPU: %s, %.0f%% of the river boards", h->gpu_device().c_str(),
-                      100 * h->gpu_fraction());
+        const int n = std::snprintf(buf, sizeof buf, "GPU: %s, %.0f%% of the river boards",
+                                    h->gpu_device().c_str(), 100 * h->gpu_fraction());
+        // Device memory (CUDA), which memory_bytes() (host memory) does not include.
+        const size_t dev = h->gpu_buffer_bytes() - h->gpu_host_buffer_bytes();
+        if (dev > 0 && n > 0 && n < int(sizeof buf))
+          std::snprintf(buf + n, sizeof buf - size_t(n), ", %.0f MiB of device memory",
+                        double(dev) / double(1 << 20));
         log(buf);
       }
       solver_ = std::move(h);
