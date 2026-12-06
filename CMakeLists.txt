@@ -2,11 +2,20 @@ cmake_minimum_required(VERSION 3.24)
 
 project(gpusolver
   VERSION 0.1.0
-  DESCRIPTION "Heads-up NLHE postflop solver for Apple Silicon (CPU / Accelerate / Metal)"
-  LANGUAGES C CXX OBJCXX)
+  DESCRIPTION "Heads-up NLHE postflop solver (macOS: CPU + Metal; Linux: CPU)"
+  LANGUAGES C CXX)
 
-if(NOT APPLE)
-  message(FATAL_ERROR "gpusolver targets macOS on Apple Silicon only.")
+# Platforms and compiler: docs/design/multiplatform.md §0, §2. The hot loops use Clang vector extensions
+# (ext_vector_type, __builtin_shufflevector) and the pfs bit-identity relies on `#pragma clang fp contract`.
+if(NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "gpusolver supports macOS and Linux only (docs/design/multiplatform.md).")
+endif()
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  message(FATAL_ERROR "gpusolver requires Clang (found ${CMAKE_CXX_COMPILER_ID}); on Linux configure with "
+                      "-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++.")
+endif()
+if(APPLE)
+  enable_language(OBJCXX)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -14,12 +23,15 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 # ---------------------------------------------------------------------------
 # Options
 # ---------------------------------------------------------------------------
-option(GPUSOLVER_ENABLE_METAL      "Build the Metal (GPU) backend"                    ON)
-option(GPUSOLVER_ENABLE_ACCELERATE "Build the Accelerate (AMX/SME BLAS) code paths"   ON)
+option(GPUSOLVER_ENABLE_METAL      "Build the Metal (GPU) backend (macOS only)"       ${APPLE})
+option(GPUSOLVER_ENABLE_ACCELERATE "Build the Accelerate (AMX/SME BLAS) benchmarks (macOS only)" ${APPLE})
 option(GPUSOLVER_BUILD_TESTS       "Build unit tests"                                 ON)
 option(GPUSOLVER_BUILD_BENCH       "Build benchmarks and hardware probes"             ON)
-option(GPUSOLVER_NATIVE            "Tune for the build machine's CPU (-mcpu=native)"  ON)
-option(GPUSOLVER_BUILD_API         "Build the gs::api facade, session layer and xcframework (GUI)" ON)
+option(GPUSOLVER_NATIVE            "Tune for the build machine's CPU (-mcpu / -march=native)" ON)
+option(GPUSOLVER_BUILD_API         "Build the gs::api facade and session layer (+ the xcframework on macOS)" ON)
+if(NOT APPLE AND (GPUSOLVER_ENABLE_METAL OR GPUSOLVER_ENABLE_ACCELERATE))
+  message(FATAL_ERROR "GPUSOLVER_ENABLE_METAL and GPUSOLVER_ENABLE_ACCELERATE are macOS-only.")
+endif()
 set(GPUSOLVER_METAL_STD "metal3.2" CACHE STRING "Metal Shading Language standard for offline compilation")
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -39,7 +51,11 @@ target_compile_options(gpusolver_options INTERFACE
   -Wall -Wextra -Wpedantic -Wno-unused-parameter
   $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 if(GPUSOLVER_NATIVE)
-  target_compile_options(gpusolver_options INTERFACE -mcpu=native)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    target_compile_options(gpusolver_options INTERFACE -march=native)
+  else()
+    target_compile_options(gpusolver_options INTERFACE -mcpu=native)
+  endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -79,7 +95,7 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# Core library (platform-neutral C++: cards, ranges, tree, CPU solver)
+# Core library (cards, ranges, tree, CPU solver; OS services in src/platform)
 # ---------------------------------------------------------------------------
 add_library(gpusolver_core STATIC
   src/core/action_tree.cpp
@@ -96,7 +112,8 @@ add_library(gpusolver_core STATIC
   src/core/terminal_eval.cpp
   src/core/thread_pool.cpp
   src/core/tree_config.cpp
-  src/core/tree_layout.cpp)
+  src/core/tree_layout.cpp
+  $<IF:$<BOOL:${APPLE}>,src/platform/platform_apple.cpp,src/platform/platform_linux.cpp>)
 target_include_directories(gpusolver_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gpusolver_core
   PUBLIC  ompeval Eigen3::Eigen
@@ -105,11 +122,8 @@ target_compile_definitions(gpusolver_core PUBLIC
   GPUSOLVER_HAS_METAL=$<BOOL:${GPUSOLVER_ENABLE_METAL}>
   GPUSOLVER_HAS_ACCELERATE=$<BOOL:${GPUSOLVER_ENABLE_ACCELERATE}>)
 
-if(GPUSOLVER_ENABLE_ACCELERATE)
-  find_library(ACCELERATE_FRAMEWORK Accelerate REQUIRED)
-  target_link_libraries(gpusolver_core PUBLIC ${ACCELERATE_FRAMEWORK})
-  target_compile_definitions(gpusolver_core PUBLIC ACCELERATE_NEW_LAPACK=1)
-endif()
+# Accelerate is used only by the Metal/AMX benchmarks (bench/hw_probe.mm, bench/terminal_bench.mm), which
+# link it themselves (bench/CMakeLists.txt); the solvers do not.
 
 # ---------------------------------------------------------------------------
 # Metal backend

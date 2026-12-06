@@ -87,7 +87,7 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
     }
   }
 #else
-  if (eopt_.backend == "hybrid") fallback = "built without Metal";
+  if (eopt_.backend == "hybrid") fallback = "built without a GPU backend";
 #endif
   if (!solver_) {
     if (!fallback.empty()) log("hybrid unavailable (" + fallback + "); using cpu");

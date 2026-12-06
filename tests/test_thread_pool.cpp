@@ -1,6 +1,10 @@
+#if defined(__APPLE__)
 #include <malloc/malloc.h>
+#endif
 #include <pthread.h>
-#include <sys/qos.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -526,8 +530,10 @@ TEST(thread_pool_no_allocation_per_call) {
       pool.parallel_for(0, data.size(), 0, body);
       pool.team(level);
     }
+#if defined(__APPLE__)
     malloc_statistics_t before{}, after{};
     malloc_zone_statistics(nullptr, &before);
+#endif
     g_allocs.store(0);
     g_count_allocs.store(true);
     for (int rep = 0; rep < 500; ++rep) {
@@ -536,9 +542,11 @@ TEST(thread_pool_no_allocation_per_call) {
       pool.team(level);
     }
     g_count_allocs.store(false);
-    malloc_zone_statistics(nullptr, &after);
     CHECK_EQ(g_allocs.load(), 0L);
+#if defined(__APPLE__)  // also counts malloc calls that bypass operator new
+    malloc_zone_statistics(nullptr, &after);
     CHECK_EQ(after.blocks_in_use, before.blocks_in_use);
+#endif
     // The hook itself works: an allocation inside the window is counted.
     g_count_allocs.store(true);
     // Direct calls to the replaceable operator new cannot be elided (new-expressions can), so the probe
@@ -549,7 +557,9 @@ TEST(thread_pool_no_allocation_per_call) {
     ::operator delete(probe1);
     ::operator delete(probe2);
     CHECK_EQ(g_allocs.load(), 2L);
+#if defined(__APPLE__)
     CHECK_EQ(after.size_in_use, before.size_in_use);
+#endif
   }
 }
 
@@ -559,21 +569,31 @@ TEST(thread_pool_set_qos) {
   o.num_threads = 4;
   o.qos = gs::ThreadQos::kUserInteractive;
   gs::ThreadPool pool(o);
+  using Q = std::optional<gs::ThreadQos>;
+  std::vector<int> policy(4, -1);
   auto observed = [&] {
-    std::vector<qos_class_t> seen(4, QOS_CLASS_UNSPECIFIED);
+    std::vector<Q> seen(4);
     // Enough chunks with a short sleep so every worker takes part.
     pool.parallel_for(0, 64, 1, [&](size_t, int w) {
-      seen[size_t(w)] = qos_class_self();
+      seen[size_t(w)] = gs::current_thread_qos();
+#if defined(__linux__)
+      policy[size_t(w)] = sched_getscheduler(0);
+#endif
       std::this_thread::sleep_for(std::chrono::microseconds(300));
     });
     return seen;
   };
-  for (qos_class_t q : observed()) CHECK(q == QOS_CLASS_USER_INTERACTIVE || q == QOS_CLASS_UNSPECIFIED);
+  for (Q q : observed()) CHECK(q == gs::ThreadQos::kUserInteractive || !q);
   pool.set_qos(gs::ThreadQos::kUtility);
   CHECK(pool.qos() == gs::ThreadQos::kUtility);
   const auto seen = observed();
-  for (int w = 1; w < 4; ++w) CHECK(seen[size_t(w)] == QOS_CLASS_UTILITY || seen[size_t(w)] == QOS_CLASS_UNSPECIFIED);
+  for (int w = 1; w < 4; ++w) CHECK(seen[size_t(w)] == gs::ThreadQos::kUtility || !seen[size_t(w)]);
   int utility = 0;
-  for (int w = 1; w < 4; ++w) utility += seen[size_t(w)] == QOS_CLASS_UTILITY;
+  for (int w = 1; w < 4; ++w) {
+    utility += seen[size_t(w)] == gs::ThreadQos::kUtility;
+#if defined(__linux__)  // kUtility maps to SCHED_BATCH (thread_pool.hpp)
+    if (seen[size_t(w)] == gs::ThreadQos::kUtility) CHECK_EQ(policy[size_t(w)], SCHED_BATCH);
+#endif
+  }
   CHECK(utility >= 1);
 }

@@ -1,6 +1,6 @@
 # Multi-platform solvers and a CUDA hybrid backend: scope
 
-Status: scoping only, nothing built. Written 2026-12-05 against main at 4a91c9b.
+Status: scoped 2026-12-05 against main at 4a91c9b. **P1 done** (§10); P2-P4 not started.
 
 ## 0. Goal and non-goals
 
@@ -26,7 +26,7 @@ excluded, they stay Apple-only):
 |---|---|---|
 | `CMakeLists.txt` | `FATAL_ERROR` unless APPLE; `LANGUAGES ... OBJCXX`; `-mcpu=native`; Accelerate linked | OBJCXX and Metal only on APPLE; `-march=native` on x86; Accelerate **is linked but unused** (no cblas/vDSP call in src): drop it |
 | `src/core/solver_cpu.cpp`, `terminal_eval.cpp` | `ext_vector_type(4)`, `__builtin_shufflevector` (the hot loops) | Clang extensions: keep, **require Clang on every platform** (see §2) |
-| `solver_cpu.cpp`, `solver_ref.cpp`, `solver_common.cpp` | `#pragma clang fp contract(off)` (pfs bit-identity) | Clang: as is. Add `-ffp-contract=off` globally as well |
+| `solver_cpu.cpp`, `solver_ref.cpp`, `solver_common.cpp` | `#pragma clang fp contract(off)` (pfs bit-identity) | Clang: as is (no global flag: Clang's default is the same on both systems, and a global `-ffp-contract=off` would change the other files' macOS results) |
 | `src/core/thread_pool.cpp` | mach timebase + `THREAD_TIME_CONSTRAINT_POLICY`, `pthread_set_qos_class_self_np`, `pthread_setname_np(name)`, `__builtin_arm_isb` spin, `hw.perflevel{0,1}` P/E counts | §3 platform layer |
 | `src/core/arena.cpp` | `mmap(MAP_ANON)` | Linux: as is |
 | `src/api/registry.cpp`, `src/spot/engine.cpp` | `sysctlbyname("hw.memsize")` | `sysconf(_SC_PHYS_PAGES)` |
@@ -244,3 +244,51 @@ backend must report which GPU device it uses (Metal or CUDA).
 2. ~~Which NVIDIA hardware~~: the Linux box (§5.6). GPU benchmarks wait for the user's go-ahead.
 3. ~~Order~~: P1–P4 before Waves 2–3 (2026-12-05).
 4. ~~CLI name~~: `isolver` (2026-12-05). Its command set (§6) is still a proposal.
+
+## 10. P1 results (2026-12-05)
+
+**Done:**
+
+* CMake: macOS or Linux, Clang required, OBJCXX / Metal / Accelerate on macOS only, `-march=native` on
+  x86-64. Accelerate is now linked only by the two AMX benchmarks. The xcframework, `gqos` and
+  `thread_bench` are macOS-only.
+* Platform layer:
+  * `include/gpusolver/platform.hpp` (memory, machine model, monotonic clock, `cpu_pause`).
+  * `src/platform/platform_{apple,linux}.cpp`, which also implement thread QoS, topology, naming and
+    `current_thread_qos()` (new, for the tests).
+  * The Linux QoS mapping is SCHED_OTHER / SCHED_BATCH (thread_pool.hpp). The topology respects the
+    affinity mask, and memory respects the cgroup v2 limit.
+* `src/spot/gpu_limits_none.cpp` for builds without Metal; the no-GPU hybrid fallback now logs "built
+  without a GPU backend".
+
+**Found by the Linux build, not by the §1 sweep:**
+
+1. `src/spot/canonical.cpp` took SHA-256 (the v1 spot key) from CommonCrypto. It is replaced by a
+   portable FIPS 180-4 implementation, used on both systems. The NIST vectors (empty, "abc", the
+   448-bit message, 10^6 × 'a') and the existing spot-key goldens pass on macOS and Linux.
+2. `src/session/json_lite.hpp` and `tests/api/mini_json.hpp`: `std::vector<std::pair<std::string,
+   Value>>` inside `Value` does not compile with libstdc++. Its pair default-constructibility check needs
+   the incomplete `Value`; libc++ accepts it. They are replaced by a `Value::Member {first, second}` struct
+   with the lookups defined after it.
+3. `Arena` requires 16 KiB alignment (Apple Silicon's page). Linux's 4 KiB-page `mmap` returned
+   misaligned memory, so every solver threw `bad_alloc`. `mmap_allocate` now maps one extra arena page
+   and trims both ends, but only when the first mapping is misaligned, so macOS is unchanged.
+4. Tests:
+   * The malloc-zone statistics in `thread_pool_no_allocation_per_call` are macOS-only. The counting
+     `operator new` still runs everywhere.
+   * The QoS assertions use `gs::current_thread_qos()`.
+   * The Eigen smoke test accepts SSE2 on x86-64.
+
+**Results:**
+
+| Platform | Where | Tests |
+|---|---|---|
+| macOS arm64 | M4 Pro | 225/225; ctest 6/6 (1 skipped as before); xcframework builds; `smoke.sh`, `check_imports.sh` pass |
+| Linux arm64 | Ubuntu 24.04 container (colima), clang 18 | 201/201 (no Metal tests, no `api_gqos_harness_smoke`); ctest 5/5 + 1 skipped |
+| Linux x86-64 | the Linux box (§5.6), clang 18 | 201/201 |
+
+The pfs reference checks (`solver_*_matches_pfs_*`, which compare against the `.pfsref` files made on
+macOS) pass on both Linux targets. So the `std::pow` risk of §4 did not show up with glibc on these
+spots. P2 still regenerates the references on Linux to cover other spots.
+
+Not measured: Linux timings. That is P2, on the Linux box, at `nice` and with the GPU unused.

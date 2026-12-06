@@ -1,6 +1,4 @@
 // HU engine registry entry, engine options (engine_json, D37) and estimate() (E4; gui.md §2.3 tree block).
-#include <mach/mach.h>
-#include <sys/sysctl.h>
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +7,7 @@
 
 #include "gpusolver/action_tree.hpp"
 #include "gpusolver/isomorphism.hpp"
+#include "gpusolver/platform.hpp"
 #include "gpusolver/tree_layout.hpp"
 #include "spot/json.hpp"
 #include "spot/spot.hpp"
@@ -104,19 +103,7 @@ uint64_t arena_bytes(const HuSpot& s, bool iso) {
   return m.total_bytes;
 }
 
-uint64_t available_memory_bytes() {
-  vm_statistics64_data_t vm{};
-  mach_msg_type_number_t n = HOST_VM_INFO64_COUNT;
-  vm_size_t page = 0;
-  if (host_page_size(mach_host_self(), &page) == KERN_SUCCESS &&
-      host_statistics64(mach_host_self(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &n) ==
-          KERN_SUCCESS)
-    return (uint64_t(vm.free_count) + vm.inactive_count + vm.purgeable_count + vm.speculative_count) * page;
-  uint64_t mem = 0;
-  size_t len = sizeof mem;
-  if (sysctlbyname("hw.memsize", &mem, &len, nullptr, 0) != 0) return 0;
-  return mem / 2;
-}
+uint64_t available_memory_bytes() { return platform::available_memory_bytes(); }
 
 api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& opts) {
   api::Estimate est;

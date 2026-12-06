@@ -42,9 +42,11 @@ TEST(ompeval_board_plays_tie) {
 
 #include <Eigen/Core>
 
-TEST(eigen_neon_vectorized_map_over_external_buffer) {
-#if !defined(EIGEN_VECTORIZE_NEON)
-  CHECK(false);  // expect NEON vectorization on Apple Silicon
+TEST(eigen_vectorized_map_over_external_buffer) {
+#if defined(__aarch64__) && !defined(EIGEN_VECTORIZE_NEON)
+  CHECK(false);  // expect NEON vectorization on arm64
+#elif defined(__x86_64__) && !defined(EIGEN_VECTORIZE_SSE2)
+  CHECK(false);  // expect at least SSE2 on x86-64 (AVX / AVX-512 with -march=native)
 #endif
   // Eigen maps over preallocated storage: no heap allocation inside the solve.
   alignas(64) static float reach[1024], strat[1024], out[1024];

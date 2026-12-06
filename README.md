@@ -14,8 +14,9 @@ measured hardware numbers, design, and milestones.
 
 ## Requirements
 
-* macOS on Apple Silicon (developed on an M4 Pro, macOS 26)
-* Xcode with command-line tools, CMake ≥ 3.24
+* macOS on Apple Silicon (developed on an M4 Pro, macOS 26): Xcode with command-line tools, CMake ≥ 3.24
+* or Linux (x86-64 or arm64; CPU solvers only, no GUI): Clang ≥ 17 (GCC is not supported), CMake ≥ 3.24.
+  See [docs/design/multiplatform.md](docs/design/multiplatform.md).
 * Recommended: the offline Metal toolchain, `xcodebuild -downloadComponent MetalToolchain`. Without it, the
   shaders are embedded as source and compiled at runtime. Re-run CMake after installing it.
 * Network access on first configure (CMake `FetchContent` pulls OMPEval at a pinned commit). To build offline,
@@ -30,15 +31,23 @@ ctest --test-dir build --output-on-failure    # or: ./build/tests/gpusolver_test
 ./build/bench/hw_probe                          # bandwidth, dispatch overhead, GEMM vs sweep showdown
 ```
 
+On Linux, select Clang:
+
+```sh
+cmake -S . -B build -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
 CMake options:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `GPUSOLVER_ENABLE_METAL` | ON | Metal backend and shader embedding |
-| `GPUSOLVER_ENABLE_ACCELERATE` | ON | Link Accelerate (BLAS/vDSP) |
+| `GPUSOLVER_ENABLE_METAL` | ON on macOS (macOS only) | Metal backend and shader embedding |
+| `GPUSOLVER_ENABLE_ACCELERATE` | ON on macOS (macOS only) | Accelerate BLAS in the AMX benchmarks (`hw_probe`, `terminal_bench`) |
 | `GPUSOLVER_BUILD_TESTS` | ON | Unit tests |
 | `GPUSOLVER_BUILD_BENCH` | ON | Benchmarks and `hw_probe` |
-| `GPUSOLVER_NATIVE` | ON | `-mcpu=native` |
+| `GPUSOLVER_NATIVE` | ON | `-mcpu=native` (arm64) / `-march=native` (x86-64) |
 | `GPUSOLVER_METAL_STD` | `metal3.2` | MSL standard for offline shader compilation |
 
 ## How the Metal shaders are built

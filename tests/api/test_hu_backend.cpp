@@ -3,7 +3,6 @@
 // pass at stop and on request, runtime performance profiles (threads and QoS), the hybrid -> cpu fallback,
 // the warming-GPU phase, and NodeView values (C5) against the engine's root values.
 #include <pthread.h>
-#include <sys/qos.h>
 
 #include <chrono>
 #include <cmath>
@@ -19,7 +18,9 @@
 #include "gpusolver/solver_cpu.hpp"
 #include "session/hu_backend.hpp"
 #include "session/job_core.hpp"
+#if defined(__APPLE__)
 #include "gqos.hpp"
+#endif
 
 using namespace gs;
 using session::HuBackend;
@@ -313,9 +314,9 @@ TEST(api_hu_set_performance_runtime) {
   eo.perf = api::Performance::kBalanced;
   CHECK(job->build(kTurnSpot, eo).ok());
   CHECK(wait_state(job, api::JobState::kReady));
-  qos_class_t q = QOS_CLASS_UNSPECIFIED;
-  with_backend(job, [&](HuBackend&) { q = qos_class_self(); });
-  CHECK(q == QOS_CLASS_USER_INITIATED);  // Default profile: one level below the main thread
+  std::optional<gs::ThreadQos> q;
+  with_backend(job, [&](HuBackend&) { q = gs::current_thread_qos(); });
+  CHECK(q == gs::ThreadQos::kUserInitiated);  // Default profile: one level below the main thread
   api::Targets t;
   t.target_metric = 1e-9;
   t.max_iterations = 100000;
@@ -324,15 +325,15 @@ TEST(api_hu_set_performance_runtime) {
   CHECK(wait_for(job, [](const api::Progress& p) { return p.threads == 2 && p.perf == api::Performance::kBackground; }));
   int n = 0;
   with_backend(job, [&](HuBackend& b) {
-    q = qos_class_self();
+    q = gs::current_thread_qos();
     n = b.solver().num_threads();
   });
-  CHECK(q == QOS_CLASS_UTILITY);
+  CHECK(q == gs::ThreadQos::kUtility);
   CHECK_EQ(n, 2);
   CHECK(job->set_performance(api::Performance::kMax, 0).ok());
   CHECK(wait_for(job, [](const api::Progress& p) { return p.perf == api::Performance::kMax; }));
-  with_backend(job, [&](HuBackend&) { q = qos_class_self(); });
-  CHECK(q == QOS_CLASS_USER_INTERACTIVE);
+  with_backend(job, [&](HuBackend&) { q = gs::current_thread_qos(); });
+  CHECK(q == gs::ThreadQos::kUserInteractive);
   CHECK(job->stop().ok());
   CHECK(wait_state(job, api::JobState::kStopped));
   job->close();
@@ -380,7 +381,11 @@ TEST(api_hu_hybrid_fallback_and_failures) {
   CHECK(wait_state(job, api::JobState::kReady));
   api::Progress p = job->progress(0);
   CHECK(p.backend == "cpu");
+#if GPUSOLVER_HAS_METAL
   CHECK(log_index(p.log, "hybrid unavailable (HybridSolver: test-induced failure); using cpu") >= 0);
+#else
+  CHECK(log_index(p.log, "hybrid unavailable (built without a GPU backend); using cpu") >= 0);
+#endif
   // A bad spot fails the build with the field in the message, and Build is accepted again from Failed.
   std::string bad = kRiverSpot;
   bad.replace(bad.find("QQ,JJ"), 5, "QQ,ZZ");
@@ -450,8 +455,9 @@ TEST(api_hu_chance_view) {
   job->close();
 }
 
-// G-QoS harness test hook (tools/gqos): a short interleaved run on a turn spot measures every configuration
-// in every round, with UI frames and navigation latencies sampled.
+#if defined(__APPLE__)
+// G-QoS harness test hook (tools/gqos, macOS only): a short interleaved run on a turn spot measures every
+// configuration in every round, with UI frames and navigation latencies sampled.
 TEST(api_gqos_harness_smoke) {
   gs::gqos::Options o;
   o.spot_json = kTurnSpot;
@@ -483,6 +489,7 @@ TEST(api_gqos_harness_smoke) {
   CHECK(std::isnan(r.qos_cost));
   CHECK(r.to_text().find("default / max") != std::string::npos);
 }
+#endif
 
 namespace {
 std::unique_ptr<HuBackend> built_backend(const char* spot, bool iso, std::vector<std::string>* log = nullptr) {

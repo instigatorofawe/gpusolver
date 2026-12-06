@@ -48,6 +48,7 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <thread>
@@ -58,19 +59,31 @@ namespace gs {
 
 // Apple QoS classes. On Apple Silicon, kUserInteractive / kUserInitiated threads are scheduled on P-cores
 // first and spill to E-cores; kUtility and kBackground prefer (kBackground: are limited to) E-cores.
+// Linux has no QoS: kUserInteractive / kUserInitiated / kDefault run as SCHED_OTHER, kUtility / kBackground
+// as SCHED_BATCH. Both directions are allowed without privileges (SCHED_IDLE and negative nice values are
+// not, so they are not used).
 enum class ThreadQos { kUserInteractive, kUserInitiated, kDefault, kUtility, kBackground };
 
 struct CpuTopology {
-  int performance_cores = 0;  // hw.perflevel0.physicalcpu
-  int efficiency_cores = 0;   // hw.perflevel1.physicalcpu (0 if the machine has one core type)
-  int logical_cpus = 0;       // hw.ncpu
+  int performance_cores = 0;  // macOS: hw.perflevel0.physicalcpu. Linux: physical cores of the fastest class
+  int efficiency_cores = 0;   // macOS: hw.perflevel1.physicalcpu. Linux: physical cores clearly slower
+                              // (cpu_capacity or max frequency < 80% of the fastest). 0 with one core type
+  int logical_cpus = 0;       // macOS: hw.ncpu. Linux: CPUs in the process's affinity mask
 };
 CpuTopology cpu_topology();
 
 // Sets the calling thread's QoS class. Returns false if the call failed.
 bool set_current_thread_qos(ThreadQos qos);
 
-// Makes the calling thread a Mach time-constraint ("real-time") thread: every `period_ns` it needs about
+// The calling thread's QoS class. macOS: from qos_class_self() (nullopt for QOS_CLASS_UNSPECIFIED).
+// Linux: the class last applied by set_current_thread_qos on this thread (nullopt if never), since the
+// scheduler cannot tell kUserInteractive from kDefault.
+std::optional<ThreadQos> current_thread_qos();
+
+// Names the calling thread for debuggers and profilers (Linux keeps the first 15 characters).
+void set_current_thread_name(const char* name);
+
+// macOS only (returns false elsewhere): makes the calling thread a Mach time-constraint ("real-time") thread: every `period_ns` it needs about
 // `computation_ns` of CPU within `constraint_ns` of waking. The scheduler then preempts ordinary
 // (QoS) threads, including spinning pool workers, to run it. For the M6 GPU-feeder thread. Returns false
 // if the call failed. Darwin requires computation >= 50 us; smaller values are raised to that. Keep the
