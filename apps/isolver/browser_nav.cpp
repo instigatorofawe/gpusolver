@@ -36,6 +36,18 @@ NavController::NavController(Document& doc) : doc_(doc) {
   });
 }
 
+// The window is released from the event loop's queue after the Document (~Document), so a callback could still
+// arrive in between: point them at nothing (S2 integration review).
+NavController::~NavController() {
+  busy_timer_.stop();
+  auto& g = doc_.window()->global<BrowserNav>();
+  g.on_back([] {});
+  g.on_forward([] {});
+  g.on_pick([](int) {});
+  g.on_typed([](slint::SharedString) {});
+  g.on_close_pick([] {});
+}
+
 void NavController::open_pick(const std::string& chance_path, int box) {
   gs::app::Workspace* ws = doc_.workspace();
   if (!ws || !ws->browser().source()) return;

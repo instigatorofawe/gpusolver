@@ -24,6 +24,7 @@ class Document;
 class NavController {
  public:
   explicit NavController(Document& doc);
+  ~NavController();  // unbinds the BrowserNav callbacks (the window outlives the Document by a turn)
   NavController(const NavController&) = delete;
   NavController& operator=(const NavController&) = delete;
 

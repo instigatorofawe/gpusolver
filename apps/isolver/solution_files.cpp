@@ -27,6 +27,13 @@ SolutionFilesController::SolutionFilesController(Document& doc) : doc_(doc) {
   apply_browse();
 }
 
+SolutionFilesController::~SolutionFilesController() {
+  auto& g = doc_.window()->global<BrowserNav>();
+  g.on_save_accepted([] {});
+  g.on_save_cancelled([] {});
+  g.on_edit_as_new([] {});
+}
+
 bool SolutionFilesController::sheet_open() const { return doc_.window()->global<BrowserNav>().get_save_open(); }
 
 bool SolutionFilesController::show_save_sheet() {

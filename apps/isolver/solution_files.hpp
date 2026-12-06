@@ -16,6 +16,7 @@ class Document;
 class SolutionFilesController {
  public:
   explicit SolutionFilesController(Document& doc);
+  ~SolutionFilesController();  // unbinds its BrowserNav callbacks
   SolutionFilesController(const SolutionFilesController&) = delete;
   SolutionFilesController& operator=(const SolutionFilesController&) = delete;
 

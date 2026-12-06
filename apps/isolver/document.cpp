@@ -126,6 +126,18 @@ Document::~Document() {
   // timer (App::document_closed), and Slint 1.19's TimerList::activate_expired still calls a timer that
   // expired in the same pass after an earlier callback removed it: the log pane's scroll timer then ran
   // on a freed component (a crash seen in the Linux gate after a window closed right after a log line).
+  // Until then, nothing may call into this Document: a changed handler (text-focused) or a late event would.
+  // The controllers and BrowserViews unbind their globals in their destructors.
+  window_->on_text_focus_changed([](bool) {});
+  window_->on_command([](slint::SharedString) {});
+  window_->on_take_action([](int) {});
+  window_->on_node_entered([](slint::SharedString) {});
+  window_->on_line_action_clicked([](int, int) {});
+  window_->on_line_chance_clicked([](int) {});
+  window_->on_line_box_clicked([](int) {});
+  window_->on_copy_log([] {});
+  window_->on_copy_last_log([] {});
+  window_->on_clear_log([] {});
   slint::invoke_from_event_loop([w = window_] {});
 }
 
