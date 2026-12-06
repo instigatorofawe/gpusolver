@@ -446,4 +446,31 @@ TEST(api_gsol_e7a_turn_golden) {
   q.path = "r:0:c:c:3d";  // Pio id through an isomorphic river card
   const api::NavResult nav = b->navigate(q);
   CHECK(nav.status.ok() && nav.node.header.path == "X/X/D3d" && nav.node.resolved_path == "X/X/D3c");
+
+  // The facade's loaded Solution serves every E3 query through the navigator.
+  api::Solution* sol = api::solution_open(path, 0, st);
+  CHECK(st.ok() && sol);
+  if (!sol) return;
+  const api::ChanceView cv = sol->chance("X/X");
+  int iso = 0;
+  for (const auto& c : cv.cards) iso += c.state == api::CardState::kIsomorphic;
+  CHECK(cv.status.ok() && cv.cards.size() == 52 && iso == 13);
+  api::Status ps;
+  CHECK(sol->canonical_path("r:0:c:c:3d:c:b75", ps) == "X/X/D3d/X/B75" && ps.ok());
+  const api::LineResult ln = sol->line("X/X/D3d/X/B75");
+  CHECK(ln.status.ok() && ln.nodes.size() == 6 && ln.nodes[2].kind == api::NodeKind::kChance);
+  CHECK(ln.nodes[3].action_freq.size() == ln.nodes[3].actions.size());
+  api::NodeQuery nq;
+  nq.path = "X/X/D3d/X/B75";
+  nq.fields = api::kStrategy | api::kReach;
+  nq.epoch = 3;
+  const api::NodeView nv = sol->node(nq);
+  CHECK(nv.status.ok() && nv.resolved_path == "X/X/D3c/X/B75" && nv.strategy.size() == 3 * size_t(kNumCombos));
+  sol->cancel_before(5);
+  CHECK(sol->node(nq).status.code == api::Code::kCancelled);
+  nq.path = "X/X/D3d/X/B76";
+  nq.epoch = 0;
+  const api::NodeView bad = sol->node(nq);
+  CHECK(bad.status.code == api::Code::kNotFound && bad.status.location == "B76" && bad.strategy.empty());
+  gs_api_solution_release(sol);
 }

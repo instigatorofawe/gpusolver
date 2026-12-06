@@ -9,12 +9,14 @@
 #include <cstdio>
 #include <fstream>
 #include <random>
+#include <set>
 #include <sstream>
 
 #include "../test_framework.hpp"
 #include "engine_test_backend.hpp"
 #include "gpusolver/combos.hpp"
 #include "gpusolver/hand_classes.hpp"
+#include "gpusolver/tree_layout.hpp"
 #include "gsol/hu_spot.hpp"
 #include "mini_json.hpp"
 #include "nav/navigator.hpp"
@@ -36,10 +38,12 @@ struct TreeOnly {
   solfile::HuSpot sp;
   std::unique_ptr<ActionTree> tree;
   std::unique_ptr<nav::Navigator> nav;
+  PrivateHands h0, h1;
   TreeOnly(const std::string& spot_json, bool iso) : sp(solfile::compile_hu_spot(spot_json)) {
     tree = std::make_unique<ActionTree>(sp.config);
     const CardMask bm = mask_of(sp.board);
-    const PrivateHands h0 = private_hands(sp.ranges[0], bm), h1 = private_hands(sp.ranges[1], bm);
+    h0 = private_hands(sp.ranges[0], bm);
+    h1 = private_hands(sp.ranges[1], bm);
     nav = std::make_unique<nav::Navigator>(*tree, sp.board, std::array<std::vector<Hole>, 2>{h0.hands, h1.hands},
                                            std::array<std::vector<float>, 2>{h0.weights, h1.weights}, iso, sp.meta);
   }
@@ -105,6 +109,42 @@ double max_diff(const std::vector<float>& a, const std::vector<float>& b, const 
 TEST(api_nav_path_vectors_engine) {
   run_engine_vectors("S3_QsJh2h");
   run_engine_vectors("S3_QsJh2d");
+}
+
+TEST(api_nav_every_turn_river_resolves) {
+  // Every live turn x river on the two-tone flop QsJh2h resolves to a board instance the engine's layout
+  // instantiates (TreeLayout with the isomorphic provider, as the solvers build it; no arena).
+  TreeOnly t(read_file(src("schemas/examples/S3_QsJh2h.ispot")), true);
+  LayoutOptions lo;
+  lo.use_isomorphism = true;
+  lo.river_scratch = false;
+  lo.terminal_lanes = 1;
+  const TreeLayout L(*t.tree, t.sp.board, {t.h0.hands, t.h1.hands}, lo, isomorphic_outcomes, {t.h0.weights, t.h1.weights});
+  std::set<std::pair<int, int>> inst;
+  for (int b = 0; b < L.num_boards(Street::kRiver); ++b)
+    inst.insert({L.board(Street::kRiver, b).cards[3], L.board(Street::kRiver, b).cards[4]});
+  const CardMask bm = mask_of(t.sp.board);
+  size_t pairs = 0, resolved_through = 0;
+  for (int tc = 0; tc < kNumCards; ++tc) {
+    if (bm & card_bit(Card(tc))) continue;
+    for (int rc = 0; rc < kNumCards; ++rc) {
+      if (rc == tc || (bm & card_bit(Card(rc)))) continue;
+      const std::string p = "X/X/D" + card_string(Card(tc)) + "/X/X/D" + card_string(Card(rc));
+      api::Status st;
+      auto w = t.nav->walk(p, st);
+      CHECK(w.has_value());
+      if (!w) continue;
+      const auto& sb = w->solved_boards.back();
+      CHECK(inst.count({sb[3], sb[4]}) == 1);
+      // The permutation maps the displayed cards onto the solved ones.
+      CHECK(permute_suit(Card(rc), w->perms.back()) == sb[4]);
+      ++pairs;
+      resolved_through += sb[3] != tc || sb[4] != rc;
+    }
+  }
+  std::printf("  %zu turn x river pairs resolve onto %zu instances (%zu through isomorphic cards)\n", pairs,
+              inst.size(), resolved_through);
+  CHECK_EQ(pairs, size_t(49 * 48));
 }
 
 TEST(api_nav_pio_and_links) {

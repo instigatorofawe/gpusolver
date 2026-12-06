@@ -152,6 +152,8 @@ class Navigator {
   void reaches(const Walk& w, std::vector<std::array<std::vector<float>, 2>>& out) const;
   // actions x 1326 average strategy of the actor at state i (display order); needs a solver.
   std::vector<float> strategy1326(const Walk& w, size_t i) const;
+  std::vector<api::NodeHeader> line_headers(const Walk& w,
+                                            const std::vector<std::array<std::vector<float>, 2>>& reach) const;
   void fill_node(const Walk& w, const api::NodeQuery& q, uint32_t iteration,
                  const std::vector<std::array<std::vector<float>, 2>>& reach, api::NodeView& v) const;
 

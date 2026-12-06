@@ -574,17 +574,15 @@ Navigator::Resolution Navigator::resolve(const std::string& path) const {
   return r;
 }
 
-api::LineResult Navigator::line(const std::string& path) const {
-  api::LineResult r;
-  auto w = walk(path, r.status);
-  if (!w) return r;
-  std::vector<std::array<std::vector<float>, 2>> reach;
-  if (solver_) reaches(*w, reach);
-  for (size_t i = 0; i < w->size(); ++i) {
-    api::NodeHeader h = header(*w, i);
-    const TreeNode& n = tree_->node(w->nodes[i]);
+std::vector<api::NodeHeader> Navigator::line_headers(const Walk& w,
+                                                    const std::vector<std::array<std::vector<float>, 2>>& reach) const {
+  std::vector<api::NodeHeader> out;
+  out.reserve(w.size());
+  for (size_t i = 0; i < w.size(); ++i) {
+    api::NodeHeader h = header(w, i);
+    const TreeNode& n = tree_->node(w.nodes[i]);
     if (solver_ && n.kind == NodeKind::kDecision) {
-      const std::vector<float> st = strategy1326(*w, i);
+      const std::vector<float> st = strategy1326(w, i);
       const auto& rc = reach[i][n.player];
       double tot = 0;
       std::vector<double> f(n.num_children, 0.0);
@@ -596,8 +594,18 @@ api::LineResult Navigator::line(const std::string& path) const {
       for (double& x : f) x = tot > 0 ? x / tot : 0;
       h.action_freq = std::move(f);
     }
-    r.nodes.push_back(std::move(h));
+    out.push_back(std::move(h));
   }
+  return out;
+}
+
+api::LineResult Navigator::line(const std::string& path) const {
+  api::LineResult r;
+  auto w = walk(path, r.status);
+  if (!w) return r;
+  std::vector<std::array<std::vector<float>, 2>> reach;
+  if (solver_) reaches(*w, reach);
+  r.nodes = line_headers(*w, reach);
   return r;
 }
 
@@ -738,12 +746,9 @@ api::NavResult Navigator::navigate(const api::NodeQuery& q, uint32_t iteration) 
   api::NavResult r;
   auto w = walk(q.path, r.status);
   if (!w) return r;
-  if (q.with_line) {
-    api::LineResult lr = line(display_path(*w, w->steps.size()));
-    r.line = std::move(lr.nodes);
-  }
   std::vector<std::array<std::vector<float>, 2>> reach;
   if (solver_) reaches(*w, reach);
+  if (q.with_line) r.line = line_headers(*w, reach);  // one walk, one reach pass (D35)
   fill_node(*w, q, iteration, reach, r.node);
   r.node.status = r.status;
   return r;
