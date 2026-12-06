@@ -468,6 +468,7 @@ TEST(api_gqos_harness_smoke) {
   o.window_s = 0.4 * gs::test::time_scale();  // must span two solver batches and a query
   o.query_period_s = 0.05;
   const gs::gqos::Report r = gs::gqos::run(o);
+  const int failures_before = gs::test::failures();
   CHECK_EQ(r.runs.size(), size_t(4));
   CHECK(r.backend == "cpu");
   for (const auto& run : r.runs) {
@@ -488,6 +489,7 @@ TEST(api_gqos_harness_smoke) {
   CHECK(r.default_vs_max > 0);
   CHECK(std::isnan(r.qos_cost));
   CHECK(r.to_text().find("default / max") != std::string::npos);
+  if (gs::test::failures() != failures_before) std::cerr << r.to_text();  // the measurements, for CI logs
 }
 #endif
 
