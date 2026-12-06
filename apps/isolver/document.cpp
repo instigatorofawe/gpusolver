@@ -13,6 +13,7 @@
 #include "app/line_view.hpp"
 #include "app/pk_line.hpp"
 #include "gpusolver/api/poker.hpp"
+#include "tree_tab.hpp"  // S2 U3
 
 namespace isolver {
 
@@ -76,6 +77,15 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
   log_ = std::make_shared<slint::VectorModel<slint::SharedString>>();
   ws.browser().on_changed = [this] { apply_browser(); };
   bind_window();
+  tree_ = std::make_unique<TreeTabController>(app_, ws, *window_, TreeTabController::Host{
+      [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); },
+      [this](const std::string& l) { append_log(l); }, [this](std::string_view id) { command(id); },
+      [this] {
+        if (!ws_ || closing_) return;
+        refresh_job_view();
+        apply_spot_summary();
+        update_title();
+      }});
   if (app_.options().measure_s > 0) {
     std::string err;
     if (!probe_.attach(window_->window(), &err))
@@ -303,6 +313,7 @@ void Document::apply_settings() {
   applied_ = nullptr;
   apply_browser();
   refresh_menus();
+  if (tree_) tree_->apply_settings();
 }
 
 // ---- Commands --------------------------------------------------------------------------------------------
@@ -399,6 +410,14 @@ void Document::command(std::string_view id) {
     set_status("Answer the open question first");
     return;
   }
+  if (tree_ && tree_->command(id)) {  // S2 U3: Tab 1 takes its commands first
+    if (ws_ && !closing_) {
+      refresh_job_view();
+      update_title();
+      tree_->refresh();
+    }
+    return;
+  }
   if (id == "tree.build" || id == "solver.reset") went_ = false;
   if (id == "solver.go") went_ = true;
   if (!shell_command(id)) {
@@ -411,6 +430,7 @@ void Document::command(std::string_view id) {
   refresh_job_view();
   apply_spot_summary();
   update_title();
+  if (tree_) tree_->refresh();
 }
 
 bool Document::shell_command(std::string_view id) {
@@ -623,6 +643,7 @@ void Document::close_confirmed() {
   gs::app::Workspace* w = ws_;
   ws_ = nullptr;
   if (w) w->browser().on_changed = nullptr;
+  if (tree_) tree_->detach();
   frame_at_close_ = current_frame();
   window_->hide();
   app_.document_closed(*this, w);  // the AppModel drops the Workspace; this object goes after the event
@@ -681,6 +702,7 @@ void Document::tick() {
     running_seen_ = true;
     running_since_ = Clock::now();
   }
+  if (tree_) tree_->tick();  // S2 U3: the estimate's debounce, the state strip
   sync_status();
   settle_close();
   if (app_.options().measure_s > 0) measure_tick();

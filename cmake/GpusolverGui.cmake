@@ -66,6 +66,7 @@ add_library(gpusolver_app STATIC
   src/app/settings.cpp
   src/app/solution_loader.cpp
   src/app/spot_document.cpp
+  src/app/range_sheet.cpp src/app/spot_estimate.cpp src/app/spot_setup.cpp src/app/spot_templates.cpp src/app/tree_tab_model.cpp  # S2 U3 (Tab 1)
   src/app/ui_state.cpp
   src/app/view_state.cpp
   src/app/workspace.cpp)
@@ -95,6 +96,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_threads.cpp
     tests/app/test_app_workspace.cpp
     tests/app/test_app_app_model.cpp
+    tests/app/test_app_tree_setup.cpp tests/app/test_app_tree_tab.cpp  # S2 U3
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
@@ -156,6 +158,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/file_dialog.cpp
   apps/isolver/frame_probe.cpp
   apps/isolver/gate.cpp
+  apps/isolver/gate_tree.cpp apps/isolver/tree_tab.cpp  # S2 U3 (Tab 1)
   apps/isolver/menus.cpp
   apps/isolver/png.cpp)
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's

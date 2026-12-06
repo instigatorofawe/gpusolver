@@ -1,0 +1,134 @@
+// C3' app core, S2 U3: the setup fields of Tab 1, "Tree building & calculation" (gui.md §2.3). A gs.spot/1
+// spot (contract C2, schemas/gs.spot.v1.json) seen as the text fields, toggles and choices of the tab:
+// ranges, board, pot, stacks, rake, the bet-size grid (street x player x kind), the Pio tree options and
+// the calculation fields (engine block and targets of the .ispot).
+//
+// Every field has a string id ("range.oop", "size.turn.ip.raise", "opt.merging") and a fixed index in
+// setup_fields(); the index is the row of the Slint `fields` model (ui/tree/*.slint refers to rows by
+// number; test_app_tree_fields_order pins them). Seats are in display order: 0 = OOP, 1 = IP, mapped to
+// players[] through their role (else start.to_act).
+//
+// Validation is live and engine-backed: ranges through gs::api::parse_range, sizes through
+// gs::api::parse_sizes (Pio or engine syntax, tree.syntax), the whole spot through gs::api::check_spot,
+// whose diagnostics (schemas/diagnostics.md) are mapped back to fields by JSON pointer. Edits return a new
+// spot text and never drop members the tab does not show. Toolkit-free; any thread (pure functions).
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "app/cards.hpp"
+#include "gpusolver/api/types.hpp"
+
+namespace gs::app {
+
+enum class FieldKind : uint8_t {
+  kRange,       // range text (Pio / postflop-solver syntax with :w weights)
+  kBoard,       // 3-5 cards, "QsJh2h" (spaces and commas allowed)
+  kChips,       // an amount > 0: pot, stacks, big blind
+  kOptChips,    // an amount >= 0, or empty = none: rake cap (null = no cap), min bet
+  kPercent,     // 0..100: rake %
+  kOptPercent,  // 0..100, or empty = off: all-in threshold (% of the starting stack)
+  kOptNumber,   // >= 0, or empty = no limit: add all-in only below this % of the pot
+  kNumber,      // >= 0, empty = 0: merging, the engine's SPR thresholds
+  kCount,       // integer >= 0, or empty / "-" = unlimited: raise caps
+  kBetSizes,    // size list (bet)
+  kRaiseSizes,  // size list (raise)
+  kDonkSizes,   // size list (OOP's leading bet); empty = OOP's bet sizes, "none" = no donk bet
+  kThreads,     // integer >= 0 (0 = the profile's default)
+  kAccuracy,    // >= 0, % of the starting pot (0 = no accuracy stop)
+  kIterations,  // integer >= 0 (0 = no limit)
+};
+
+struct FieldSpec {
+  std::string_view id;
+  std::string_view label;  // "OOP range" (undo labels: "Edit OOP range")
+  FieldKind kind;
+};
+inline constexpr int kNumSetupFields = 37;
+const std::array<FieldSpec, kNumSetupFields>& setup_fields();
+int field_index(std::string_view id);  // -1 for an unknown id
+const FieldSpec* find_field(std::string_view id);
+bool is_calc_field(std::string_view id);  // "calc.*": the .ispot's engine block / targets, not the spot
+
+enum class FieldState : uint8_t { kOk = 0, kEmpty = 1, kWarning = 2, kError = 3 };
+struct FieldCheck {
+  FieldState state = FieldState::kOk;
+  std::string message;  // error or warning, engine wording where the engine parsed it
+  std::string summary;  // shown with the field: "412.0 combos (31.1%)", "✓", "= 0.17 chips"
+  std::string tip;      // tooltip: the engine form of sizes, notes on the syntax
+  int32_t error_pos = -1, error_len = 0;  // the offending element: a byte span of the text
+  bool ok() const { return state != FieldState::kError; }
+  bool operator==(const FieldCheck&) const = default;
+};
+
+// Board text: "QsJh2h", "Qs Jh 2h", "qs,jh,2h" -> cards; 0 or 3-5 distinct cards. nullopt with `error`.
+std::optional<std::vector<int32_t>> parse_board_text(std::string_view text, std::string* error = nullptr);
+std::string format_board(std::span<const int32_t> cards);  // "QsJh2h"
+// The span of a range parse error's token in `text` (gs::api::parse_range's message names it:
+// "invalid range token 'AKx': ..."). {-1, 0} when the message names no token found in the text.
+std::pair<int32_t, int32_t> range_error_span(std::string_view text, std::string_view message);
+// A number field's text: "975", "27.5", "" (null). Shortest round-trip form.
+std::string format_number(double v);
+// Parses a number field ("1.5", " 2 ", "-" / "" = empty). nullopt when malformed; `empty` set for "".
+std::optional<double> parse_number(std::string_view text, bool* empty = nullptr);
+
+class SpotSetup {
+ public:
+  // nullopt (with `error`) unless `spot_json` is a JSON object with two players.
+  static std::optional<SpotSetup> parse(const std::string& spot_json, std::string* error = nullptr);
+  std::string json() const;
+
+  // ---- Seats in display order (0 = OOP, 1 = IP).
+  const std::string& seat_id(int seat) const;  // "BB"
+  std::string seat_label(int seat) const;      // "OOP (BB)"
+  std::vector<int32_t> board() const;
+  CardMask board_mask() const;
+  double pot() const;
+  double stack(int seat) const;
+  double spr() const;  // effective stack / pot (0 when unknown)
+  double big_blind() const;
+  bool engine_syntax() const;  // tree.syntax == "engine"
+  std::string range(int seat) const;
+
+  // ---- Text fields (setup_fields(), the spot ones; calc.* fields answer "" / an ok check).
+  std::string value(std::string_view field) const;
+  // Live validation of a draft (field-local; check_spot adds the cross-field checks).
+  FieldCheck check(std::string_view field, const std::string& text) const;
+  // The spot with `text` in `field`, or nullopt when the text does not validate (`check` gets why).
+  // same_sizes: a size of one seat is written to both seats ("Same sizes for both players").
+  std::optional<std::string> apply(std::string_view field, const std::string& text, bool same_sizes = false,
+                                   FieldCheck* check = nullptr) const;
+
+  // ---- Toggles: "opt.add_allin" (Pio's Add all-in), "opt.dont_3bet", "opt.cap_limit" (cap mode limit).
+  bool flag(std::string_view id) const;
+  std::optional<std::string> set_flag(std::string_view id, bool on) const;
+  // ---- Choices: "opt.force_flop" (none | oop_bet | oop_check_ip_bet), "tree.syntax" (pio | engine).
+  std::string choice(std::string_view id) const;
+  std::optional<std::string> set_choice(std::string_view id, std::string_view value) const;
+
+  // ---- Actions.
+  std::optional<std::string> swap_ranges() const;               // the <> button
+  std::optional<std::string> copy_sizes(int from_seat) const;   // every street's bet / raise sizes
+  bool sizes_equal() const;  // both seats have the same bet and raise sizes on every street
+  std::optional<std::string> with_range(int seat, const std::string& text) const;  // unchecked text
+
+  // The field a check_spot diagnostic pointer names ("" when none: the tab lists it on its own).
+  std::string field_for_pointer(std::string_view pointer) const;
+
+ private:
+  struct Impl;
+  std::shared_ptr<const Impl> impl_;
+};
+
+// The undo label of an edit of `field`: "Edit OOP Range", "Edit Flop Bet Sizes", "Edit Board".
+std::string edit_label(std::string_view field);
+
+}  // namespace gs::app

@@ -19,6 +19,7 @@
 #include "app/spot_document.hpp"
 #include "document.hpp"
 #include "file_dialog.hpp"
+#include "gate_tree.hpp"  // S2 U3
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 
@@ -1059,6 +1060,11 @@ void Gate::build_steps() {
         return true;
       },
       300);
+  // S2 U3: Tab 1, "Tree building & calculation" (gate_tree.cpp).
+  add_tree_tab_gate_steps({app, dir, add, [this](const std::string& f, bool p, const std::string& d) { record(f, p, d); },
+                           [this](const std::string& f, const std::string& d) { info(f, d); },
+                           [this](const slint::Window& w, const std::string& n) { return shot(w, n); },
+                           [this] { return waited; }, &events});
 }
 
 }  // namespace

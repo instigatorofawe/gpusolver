@@ -152,6 +152,8 @@ class Workspace {
   bool awaiting_save() const { return after_save_ != Pending::kNone || !pending_solution_path_.empty(); }
   // The targets of the next Go (document, settings, launch overrides) and the Build options.
   gs::api::Targets go_targets() const;
+  // S2 U3: the EngineOptions Build would use now (the Tree block's estimate).
+  gs::api::EngineOptions build_options() const { return engine_options(); }
 
   // ---- Close guard (D25, U1-5). close_prompt() is what Close would ask now (nullopt: close freely).
   std::optional<Prompt> close_prompt() const;

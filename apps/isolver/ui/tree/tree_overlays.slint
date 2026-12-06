@@ -1,0 +1,265 @@
+// S2 U3: Tab 1's modal overlays, drawn inside the window (not native popups, so every one of them works
+// the same on macOS, Linux and Windows and the gate can drive them with pointer events):
+//   RangeSheet   the range editor (gui.md §2.4, v0.1): grid painting, brush, text box, Invert / Clear,
+//                its own Undo / Redo (D29), Cancel / OK
+//   BoardPicker  the 4 x 13 board picker (§2.3 "Pick…"): click order fills the slots, or type "QsJh2h"
+//   LoadRanges   Load ▾: the Ranges folder as a list (subfolders as headers)
+//   SaveRange    Save…: the file name in the Ranges folder
+// Each is always present and only visible when open, so its geometry can be probed.
+import { Button, LineEdit, TextEdit, ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { RangeGrid } from "../components/range_grid.slint";
+import { WeightBar } from "../components/weight_bar.slint";
+import { CardPicker } from "../components/card_picker.slint";
+import { TreeState } from "tree_state.slint";
+import { TreeStyle } from "tree_widgets.slint";
+
+component Backdrop inherits Rectangle {
+    background: #000000a0;
+    TouchArea { }  // the tab underneath takes no clicks while a sheet is open
+}
+
+component Panel inherits Rectangle {
+    background: Theme.panel-bg;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.panel-border;
+    drop-shadow-blur: 12px;
+    drop-shadow-color: #00000080;
+}
+
+export component RangeSheet inherits Backdrop {
+    // [grid x, y, w, h, invert x, y, undo x, y, ok x, y, text x, y, clear x, y, cancel x, y]
+    out property <[float]> probe: [
+        grid.absolute-position.x / 1px, grid.absolute-position.y / 1px, grid.width / 1px, grid.height / 1px,
+        (invert.absolute-position.x + invert.width / 2) / 1px, (invert.absolute-position.y + invert.height / 2) / 1px,
+        (undo.absolute-position.x + undo.width / 2) / 1px, (undo.absolute-position.y + undo.height / 2) / 1px,
+        (ok.absolute-position.x + ok.width / 2) / 1px, (ok.absolute-position.y + ok.height / 2) / 1px,
+        (te.absolute-position.x + te.width / 2) / 1px, (te.absolute-position.y + te.height / 2) / 1px,
+        (clear.absolute-position.x + clear.width / 2) / 1px, (clear.absolute-position.y + clear.height / 2) / 1px,
+        (cancel.absolute-position.x + cancel.width / 2) / 1px, (cancel.absolute-position.y + cancel.height / 2) / 1px];
+    visible: TreeState.sheet-open;
+
+    private property <int> text-rev: TreeState.sheet-text-rev;
+    changed text-rev => { te.text = TreeState.sheet-text; }
+    private property <bool> open: TreeState.sheet-open;
+    changed open => {
+        if (open) {
+            te.text = TreeState.sheet-text;
+            grid.focus-grid();
+        }
+    }
+
+    Panel {
+        width: Math.min(parent.width - 20px, 640px);
+        height: Math.min(parent.height - 20px, 640px);
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            Text { text: TreeState.sheet-title; color: TreeStyle.heading; font-size: 14px; font-weight: 600; }
+            HorizontalLayout {
+                spacing: 12px;
+                vertical-stretch: 1;
+                grid := RangeGrid {
+                    min-width: 300px;
+                    min-height: 300px;
+                    horizontal-stretch: 1;
+                    editable: true;
+                    weights: TreeState.sheet-grid.weights;
+                    labels: TreeState.sheet-grid.labels;
+                    blocked: TreeState.sheet-grid.blocked;
+                    weight-texts: TreeState.sheet-grid.texts;
+                    descriptions: TreeState.sheet-grid.descriptions;
+                    caption: TreeState.sheet-grid.caption;
+                    brush-weight: TreeState.sheet-brush;
+                    stroke-started(c, e, r) => { TreeState.sheet-stroke-started(c, e, r); }
+                    stroke-moved(c) => { TreeState.sheet-stroke-moved(c); }
+                    paint-finished => { TreeState.sheet-stroke-finished(); }
+                    key-painted(c, e) => { TreeState.sheet-key-painted(c, e); }
+                    brush-preset-requested(i) => { TreeState.sheet-brush-preset(i); }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    width: 110px;
+                    invert := Button { text: "Invert"; clicked => { TreeState.action("sheet.invert"); } }
+                    clear := Button { text: "Clear"; clicked => { TreeState.action("sheet.clear"); } }
+                    undo := Button { text: "Undo"; enabled: TreeState.sheet-can-undo; clicked => { TreeState.action("sheet.undo"); } }
+                    Button { text: "Redo"; enabled: TreeState.sheet-can-redo; clicked => { TreeState.action("sheet.redo"); } }
+                    Text {
+                        text: TreeState.sheet-grid.caption;
+                        color: Theme.text;
+                        font-size: Theme.font-normal;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Click or drag to paint, ⌥ to erase, ⇧ for a rectangle; keys 0-4 set the brush.";
+                        color: Theme.text-dim;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            WeightBar {
+                weight: TreeState.sheet-brush;
+                weight-text: TreeState.sheet-brush-text;
+                weight-changed(w) => { TreeState.sheet-brush-changed(w); }
+            }
+            te := TextEdit {
+                height: 72px;
+                wrap: word-wrap;
+                font-size: Theme.font-normal;
+                edited(t) => { TreeState.sheet-text-edited(t); }
+                changed has-focus => { if (!self.has-focus) { TreeState.sheet-text-done(); } }
+            }
+            Rectangle {
+                height: 2px;
+                background: TreeState.sheet-text-state == 3 ? TreeStyle.error : transparent;
+            }
+            Text {
+                text: TreeState.sheet-message;
+                color: TreeState.sheet-text-state == 3 ? TreeStyle.error : Theme.text-dim;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                cancel := Button { text: "Cancel"; clicked => { TreeState.action("sheet.cancel"); } }
+                ok := Button { text: "OK"; primary: true; clicked => { TreeState.action("sheet.ok"); } }
+            }
+        }
+    }
+}
+
+export component BoardPicker inherits Backdrop {
+    // [picker x, y, w, h, ok x, y, field x, y]
+    out property <[float]> probe: [
+        picker.absolute-position.x / 1px, picker.absolute-position.y / 1px, picker.width / 1px, picker.height / 1px,
+        (ok.absolute-position.x + ok.width / 2) / 1px, (ok.absolute-position.y + ok.height / 2) / 1px,
+        (field.absolute-position.x + field.width / 2) / 1px, (field.absolute-position.y + field.height / 2) / 1px];
+    visible: TreeState.picker-open;
+    private property <string> shown: TreeState.picker-text;
+    changed shown => { if (!field.has-focus) { field.text = shown; } }
+    private property <bool> open: TreeState.picker-open;
+    changed open => { if (open) { field.text = TreeState.picker-text; picker.focus-picker(); } }
+
+    Panel {
+        width: 560px;
+        height: 300px;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            picker := CardPicker {
+                vertical-stretch: 1;
+                title: "Board: click 3 to 5 cards (flop, turn, river)";
+                cards: TreeState.picker-cards;
+                descriptions: TreeState.picker-descriptions;
+                suit-colors: TreeState.picker-suit-colors;
+                header-suit-colors: TreeState.picker-header-colors;
+                hint: "Click a card again to remove it; type cards (QsJh2h) in the field below.";
+                picked(c) => { TreeState.picker-picked(c); }
+                typed(t) => { TreeState.picker-typed(t); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                field := LineEdit {
+                    min-width: 120px;
+                    placeholder-text: "QsJh2h";
+                    edited(t) => { TreeState.action("picker.text:" + t); }
+                    accepted(t) => { if (TreeState.picker-ok) { TreeState.action("picker.ok"); } }
+                }
+                Button { text: "Cancel"; clicked => { TreeState.action("picker.cancel"); } }
+                ok := Button { text: "OK"; primary: true; enabled: TreeState.picker-ok; clicked => { TreeState.action("picker.ok"); } }
+            }
+        }
+    }
+}
+
+export component LoadRanges inherits Backdrop {
+    // [list x, y (top of the first row), row height, close x, y]
+    out property <[float]> probe: [list.absolute-position.x / 1px, list.absolute-position.y / 1px, 22,
+        (close.absolute-position.x + close.width / 2) / 1px, (close.absolute-position.y + close.height / 2) / 1px];
+    visible: TreeState.load-open;
+    Panel {
+        width: 380px;
+        height: Math.min(parent.height - 40px, 420px);
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Text { text: TreeState.load-title; color: TreeStyle.heading; font-size: 13px; font-weight: 600; }
+            if TreeState.load-nodes.length == 0: Text {
+                text: "No ranges in the library's Ranges folder yet (Save… adds one).";
+                color: Theme.text-dim;
+                font-size: Theme.font-normal;
+                wrap: word-wrap;
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                list := VerticalLayout {
+                    alignment: start;
+                    spacing: 0px;
+                    for n[i] in TreeState.load-nodes: Rectangle {
+                        height: 22px;
+                        background: !n.folder && row.has-hover ? Theme.panel-border : transparent;
+                        accessible-role: AccessibleRole.button;
+                        accessible-enabled: !n.folder;
+                        accessible-label: n.title;
+                        accessible-action-default => { if (!n.folder) { TreeState.load-chosen(i); } }
+                        Text {
+                            x: 6px + n.depth * 14px;
+                            text: n.folder ? n.title + " /" : n.title;
+                            color: n.folder ? Theme.text-dim : Theme.text;
+                            font-size: Theme.font-normal;
+                            font-weight: n.folder ? 600 : 400;
+                            vertical-alignment: center;
+                        }
+                        row := TouchArea {
+                            enabled: !n.folder;
+                            clicked => { TreeState.load-chosen(i); }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                close := Button { text: "Cancel"; clicked => { TreeState.action("load.cancel"); } }
+            }
+        }
+    }
+}
+
+export component SaveRange inherits Backdrop {
+    // [name x, y, save x, y]
+    out property <[float]> probe: [
+        (name.absolute-position.x + name.width / 2) / 1px, (name.absolute-position.y + name.height / 2) / 1px,
+        (save.absolute-position.x + save.width / 2) / 1px, (save.absolute-position.y + save.height / 2) / 1px];
+    visible: TreeState.save-open;
+    private property <int> rev: TreeState.save-rev;
+    changed rev => { name.text = TreeState.save-name; name.select-all(); name.focus(); }
+    Panel {
+        width: 400px;
+        height: 170px;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Text { text: TreeState.save-title; color: TreeStyle.heading; font-size: 13px; font-weight: 600; }
+            name := LineEdit {
+                placeholder-text: "Folder/Name";
+                accepted(t) => { TreeState.save-accepted(t); }
+            }
+            Text {
+                text: TreeState.save-message != "" ? TreeState.save-message : "Saved as a plain .txt in the library's Ranges folder; \"/\" makes a subfolder.";
+                color: TreeState.save-message != "" ? TreeStyle.error : Theme.text-dim;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button { text: "Cancel"; clicked => { TreeState.action("save.cancel"); } }
+                save := Button { text: "Save"; primary: true; clicked => { TreeState.save-accepted(name.text); } }
+            }
+        }
+    }
+}

@@ -1,0 +1,128 @@
+#include "app/spot_estimate.hpp"
+
+#include <atomic>
+#include <cmath>
+#include <mutex>
+#include <nlohmann/json.hpp>
+
+#include "app/format.hpp"
+
+namespace gs::app {
+
+std::string estimate_engine_id(const std::string& engine_id) {
+  return engine_id.starts_with("hu_postflop") ? std::string("hu_postflop") : engine_id;
+}
+
+EstimateView present_estimate(const gs::api::Estimate& e, double memory_warning, const gs::api::Targets* targets) {
+  EstimateView v;
+  v.warnings = e.warnings;
+  if (!e.status.ok()) {
+    v.state = EstimateView::State::kError;
+    v.headline = e.status.message.empty() ? "no estimate" : e.status.message;
+    if (e.bytes_available > 0)
+      v.rows.push_back({"available", NumberFormat::bytes(e.bytes_available), false});
+    return v;
+  }
+  // Decisions and boards per street, in street order: "18 / 162 / 1,412".
+  static constexpr const char* kLetter[] = {"P", "F", "T", "R"};
+  std::string streets, decisions, boards;
+  for (const auto& s : e.streets) {
+    const char* l = kLetter[std::min<size_t>(size_t(s.street), 3)];
+    streets += std::string(streets.empty() ? "" : "/") + l;
+    decisions += (decisions.empty() ? "" : " / ") + NumberFormat::thousands(s.decisions);
+    boards += (boards.empty() ? "" : " / ") + NumberFormat::thousands(s.boards);
+  }
+  if (!streets.empty()) {
+    v.rows.push_back({"decisions " + streets, decisions, false});
+    v.rows.push_back({"boards", boards, false});
+  }
+  const double share = e.bytes_available > 0 ? double(e.bytes) / double(e.bytes_available) : 0.0;
+  const bool ram_red = e.bytes_available > 0 && share > memory_warning;
+  v.rows.push_back({"memory", NumberFormat::bytes(e.bytes) + " (fp32)", ram_red});
+  if (e.bytes_available > 0)
+    v.rows.push_back({"available", NumberFormat::bytes(e.bytes_available) + (ram_red ? "  too much" : "  OK"), ram_red});
+  // The GPU buffer check (hybrid only): details_json {"backend", "fits_gpu", "gpu_max_buffer", "gpu_used"}.
+  bool gpu_red = false;
+  const auto d = nlohmann::json::parse(e.details_json.empty() ? "{}" : e.details_json, nullptr, false);
+  if (d.is_object() && d.value("backend", std::string()) == "hybrid") {
+    const uint64_t max = d.value("gpu_max_buffer", uint64_t(0));
+    const bool fits = d.value("fits_gpu", false);
+    std::string text;
+    if (max == 0) {
+      text = "no GPU (runs on the CPU)";
+    } else if (!fits) {
+      text = "exceeds " + NumberFormat::bytes(max);
+      gpu_red = true;
+    } else {
+      text = d.value("gpu_used", true) ? "OK" : "OK (CPU-only spot)";
+    }
+    v.rows.push_back({"GPU buffer", text, gpu_red});
+  }
+  // A rough time to target only once the engine has a per-iteration model (gui.md §2.3).
+  if (e.est_ms_per_iteration > 0) {
+    std::string t = NumberFormat::fixed(e.est_ms_per_iteration, 1) + " ms / iteration";
+    if (targets && targets->max_iterations > 0)
+      t += ", max " + NumberFormat::seconds(e.est_ms_per_iteration * targets->max_iterations / 1000.0);
+    v.rows.push_back({"est. time", t + " (rough)", false});
+  }
+  v.state = ram_red || gpu_red ? EstimateView::State::kWarning : EstimateView::State::kOk;
+  v.headline = NumberFormat::bytes(e.bytes) + (ram_red ? ", too large for the available memory"
+                                               : gpu_red ? ", exceeds the GPU buffer (hybrid)"
+                                                         : ", fits");
+  return v;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+
+struct EstimateWorker::Shared {
+  std::atomic<uint64_t> latest{0};  // the newest submitted request; older answers are dropped
+  std::atomic<bool> alive{true};
+  std::atomic<uint64_t> running{0};  // submitted - finished
+};
+
+EstimateWorker::EstimateWorker(UiPoster post)
+    : shared_(std::make_shared<Shared>()), post_(std::move(post)), worker_(std::make_unique<QueryWorker>()) {}
+
+EstimateWorker::~EstimateWorker() {
+  shared_->alive = false;
+  worker_.reset();  // finishes a running estimate (tens of ms at most) and joins
+}
+
+void EstimateWorker::request(std::string spot_json, gs::api::EngineOptions options, Clock::time_point now) {
+  spot_ = std::move(spot_json);
+  options_ = std::move(options);
+  options_.engine_id = estimate_engine_id(options_.engine_id);
+  requested_at_ = now;
+  has_request_ = true;
+}
+
+bool EstimateWorker::running() const { return shared_->running.load() > 0; }
+
+bool EstimateWorker::tick(Clock::time_point now) {
+  if (!has_request_ || now - requested_at_ < kDebounce) return false;
+  has_request_ = false;
+  const uint64_t seq = ++submitted_;
+  shared_->latest = seq;
+  ++shared_->running;
+  std::weak_ptr<Shared> weak = shared_;
+  worker_->submit([weak, seq, spot = spot_, options = options_, post = post_, this]() {
+    auto sh = weak.lock();
+    if (!sh) return;
+    if (sh->latest.load() != seq || !sh->alive) {  // superseded before it started
+      --sh->running;
+      return;
+    }
+    gs::api::Estimate e = gs::api::estimate(spot, options);
+    --sh->running;
+    if (!post) return;
+    post([weak, seq, e = std::move(e), this]() {
+      auto s = weak.lock();
+      if (!s || !s->alive || s->latest.load() != seq) return;  // the worker is gone, or a newer one runs
+      ++answered_;
+      if (on_result) on_result(e);
+    });
+  });
+  return true;
+}
+
+}  // namespace gs::app
