@@ -1,6 +1,8 @@
 // Linux implementation of gpusolver/platform.hpp and the thread services of gpusolver/thread_pool.hpp.
 #include <pthread.h>
 #include <sched.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
@@ -8,11 +10,16 @@
 #include <cctype>
 #include <cerrno>
 #include <charconv>
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
 #include <fstream>
+#include <future>
+#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gpusolver/platform.hpp"
@@ -22,9 +29,38 @@ namespace gs {
 
 namespace {
 
-// The class last applied successfully on this thread. Not inherited by new threads (the kernel policy is),
-// so a pool worker reports nullopt until the pool sets its class.
+// The class last applied successfully on this thread. Not inherited by new threads (the kernel policy and
+// nice value are), so a pool worker reports nullopt until the pool sets its class.
 thread_local std::optional<ThreadQos> tl_qos;
+
+// nice above the process's base per class (set_current_thread_qos; thread_pool.hpp's table). The UI thread
+// (and anything that never sets a class) stays at the base; a Balanced solve (user-initiated) runs 3 steps
+// below it (about half its CPU weight), Background (utility) 10 steps.
+int nice_offset(ThreadQos q) {
+  switch (q) {
+    case ThreadQos::kUserInteractive:
+      return 0;
+    case ThreadQos::kUserInitiated:
+      return 3;
+    case ThreadQos::kDefault:
+      return 5;
+    case ThreadQos::kUtility:
+      return 10;
+    case ThreadQos::kBackground:
+      return 19;
+  }
+  return 5;
+}
+
+// The nice value of the process's main thread when the library was loaded (the user's `nice -n N` applies to
+// every class alike). Read once, during static initialization (on the main thread, before main()).
+int read_base_nice() {
+  errno = 0;
+  const int v = getpriority(PRIO_PROCESS, id_t(getpid()));  // the main thread (tid == pid)
+  return v == -1 && errno != 0 ? 0 : v;
+}
+const int g_base_nice = read_base_nice();
+int base_nice() { return g_base_nice; }
 
 // First line of a sysfs / procfs file, trailing whitespace removed. Empty if unreadable.
 std::string read_line(const std::string& path) {
@@ -54,6 +90,63 @@ long long read_keyed(const std::string& path, const std::string& key) {
 }
 
 bool exists(const std::string& path) { return access(path.c_str(), F_OK) == 0; }
+
+int current_thread_nice(bool& ok) {
+  errno = 0;
+  const int v = getpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)));
+  ok = !(v == -1 && errno != 0);
+  return v;
+}
+
+// Creates the threads of start_thread_at_base_priority. New threads inherit their creator's nice value and
+// policy, and a lowered thread cannot go back up, so they come from this thread, which keeps the process's
+// base. Made at the first set_current_thread_qos (before that call lowers anything) or the first request;
+// never destroyed (a detached thread blocked on a static mutex at exit would be undefined behaviour).
+class Launcher {
+ public:
+  static Launcher& get() {
+    static Launcher* l = new Launcher;  // leaked on purpose (above)
+    return *l;
+  }
+  std::thread start(std::function<void()> fn) {
+    std::packaged_task<std::thread()> task(
+        [f = std::move(fn)]() mutable { return std::thread(std::move(f)); });
+    std::future<std::thread> made = task.get_future();
+    {
+      std::lock_guard lk(mu_);
+      queue_.push_back(std::move(task));
+    }
+    cv_.notify_one();
+    return made.get();  // rethrows std::thread's std::system_error
+  }
+
+ private:
+  Launcher() {
+    std::thread([this] { run(); }).detach();
+  }
+  void run() {
+    set_current_thread_name("gs-launcher");
+    // Best effort: back to the base if whoever made us had gone down (nice cannot, policy can).
+    bool ok = false;
+    const int cur = current_thread_nice(ok);
+    if (ok && cur != base_nice()) setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), base_nice());
+    sched_param p{};
+    pthread_setschedparam(pthread_self(), SCHED_OTHER, &p);
+    for (;;) {
+      std::packaged_task<std::thread()> task;
+      {
+        std::unique_lock lk(mu_);
+        cv_.wait(lk, [&] { return !queue_.empty(); });
+        task = std::move(queue_.front());
+        queue_.pop_front();
+      }
+      task();
+    }
+  }
+  std::mutex mu_;
+  std::condition_variable cv_;
+  std::deque<std::packaged_task<std::thread()>> queue_;
+};
 
 // A kernel CPU list ("0-3,8,10-11") as a set of CPU numbers.
 std::set<int> parse_cpu_list(const std::string& s) {
@@ -250,12 +343,43 @@ CpuTopology cpu_topology() {
 }
 
 bool set_current_thread_qos(ThreadQos qos) {
+  // Linux has no QoS classes; the order comes from per-thread nice values (the scheduler's weights: each nice
+  // step is ~1.25x less CPU share under contention, and a later virtual deadline, so a waking UI thread
+  // preempts the solver's) relative to the process's base nice, plus SCHED_BATCH for utility and background
+  // (their wake-ups never preempt; thread_pool.hpp has the table). nice is per thread on Linux
+  // (setpriority(PRIO_PROCESS, tid)), and threads created afterwards inherit it.
+  //
+  // An unprivileged thread may raise its nice value (lower its priority) but not lower it again (that needs
+  // CAP_SYS_NICE or an RLIMIT_NICE allowance). A change to a higher class that the kernel refuses changes
+  // nothing and returns false, and current_thread_qos() keeps reporting the class in effect.
+  Launcher::get();  // before this process lowers its first thread (start_thread_at_base_priority)
+  const int target = std::min(19, base_nice() + nice_offset(qos));
+  const pid_t tid = pid_t(syscall(SYS_gettid));
+  bool ok = false;
+  const int cur = current_thread_nice(ok);
+  if (!ok) return false;
+  if (cur != target && setpriority(PRIO_PROCESS, id_t(tid), target) != 0) return false;
   const bool batch = qos == ThreadQos::kUtility || qos == ThreadQos::kBackground;
   sched_param p{};
   p.sched_priority = 0;
-  if (pthread_setschedparam(pthread_self(), batch ? SCHED_BATCH : SCHED_OTHER, &p) != 0) return false;
+  if (pthread_setschedparam(pthread_self(), batch ? SCHED_BATCH : SCHED_OTHER, &p) != 0) {
+    if (cur != target) setpriority(PRIO_PROCESS, id_t(tid), cur);  // best effort (fails if cur < target)
+    return false;
+  }
   tl_qos = qos;
   return true;
+}
+
+int thread_qos_nice(ThreadQos qos) { return std::min(19, base_nice() + nice_offset(qos)); }
+
+std::thread start_thread_at_base_priority(std::function<void()> fn) {
+  return Launcher::get().start(std::move(fn));
+}
+
+bool current_thread_below_base_priority() {
+  bool ok = false;
+  const int cur = current_thread_nice(ok);
+  return ok && cur > base_nice();
 }
 
 std::optional<ThreadQos> current_thread_qos() { return tl_qos; }
@@ -297,6 +421,44 @@ std::uint64_t available_memory_bytes() {
     known = true;
   }
   return known ? avail : physical_memory_bytes() / 2;
+}
+
+std::uint64_t peak_rss_bytes() {
+  rusage ru{};
+  if (getrusage(RUSAGE_SELF, &ru) != 0 || ru.ru_maxrss < 0) return 0;
+  return std::uint64_t(ru.ru_maxrss) * 1024;  // KiB on Linux
+}
+
+std::uint64_t last_level_cache_bytes() {
+  // sysfs: per CPU its caches (index*: level, type, size "32768K", shared_cpu_list); the highest data /
+  // unified level, each distinct instance (shared_cpu_list) once.
+  int best_level = 0;
+  std::set<std::string> seen;
+  std::uint64_t total = 0;
+  for (int c : affinity_cpus()) {
+    const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string(c) + "/cache/index";
+    for (int i = 0; i < 16; ++i) {
+      const std::string dir = base + std::to_string(i);
+      const long long level = read_number(dir + "/level");
+      if (level < 0) break;
+      if (read_line(dir + "/type") == "Instruction" || level < best_level) continue;
+      std::string sz = read_line(dir + "/size");
+      std::uint64_t mult = 1;
+      if (!sz.empty() && (sz.back() == 'K' || sz.back() == 'M' || sz.back() == 'G')) {
+        mult = sz.back() == 'K' ? 1024ull : sz.back() == 'M' ? 1024ull * 1024 : 1024ull * 1024 * 1024;
+        sz.pop_back();
+      }
+      const long long v = parse_number(sz);
+      if (v <= 0) continue;
+      if (level > best_level) {
+        best_level = int(level);
+        seen.clear();
+        total = 0;
+      }
+      if (seen.insert(read_line(dir + "/shared_cpu_list")).second) total += std::uint64_t(v) * mult;
+    }
+  }
+  return total;
 }
 
 std::string machine_model() {

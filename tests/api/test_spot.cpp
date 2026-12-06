@@ -12,7 +12,9 @@
 #include "gpusolver/action_tree.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/poker.hpp"
+#include "gpusolver/platform.hpp"
 #include "gpusolver/solver_cpu.hpp"
+#include "hybrid/host_device.hpp"
 #include "nlohmann/json.hpp"
 #include "spot/spot.hpp"
 #include "test_spot_util.hpp"
@@ -515,6 +517,168 @@ TEST(spot_estimate_matches_cpu_arena_and_river_root_solves) {
       }
     }
   }
+}
+
+// ---- The hybrid backend before the build: GPU limits, resident prediction, automatic backend (§1, §2) -----
+
+TEST(spot_auto_backend_rule) {
+  gs::spot::GpuLimits cuda;  // CUDA's thresholds (gpu_limits_cuda.cpp)
+  cuda.min_arena_per_cache = 1;
+  gs::spot::GpuLimits metal;  // Metal's (gpu_limits.mm)
+  metal.min_arena_per_cache = 16;
+  metal.min_hands = 64;
+  const uint64_t mb = 1000 * 1000, l3 = 32 << 20;
+  // The measured points (eng_followups.md §2): S2 turn 10.6 MB loses on CUDA, 57 MB wins; Metal (36 MB of
+  // cache) loses at 263 MB, wins at 803 MB with wide ranges and loses at 1.76 GB with 43 / 19 hands.
+  CHECK(!gs::spot::auto_backend(10'584'064, {354, 466}, l3, cuda).hybrid);
+  CHECK(gs::spot::auto_backend(61'505'536, {354, 466}, l3, cuda).hybrid);
+  CHECK(!gs::spot::auto_backend(263 * mb, {145, 119}, 36 << 20, metal).hybrid);
+  CHECK(gs::spot::auto_backend(803 * mb, {372, 483}, 36 << 20, metal).hybrid);
+  const gs::spot::AutoBackend narrow = gs::spot::auto_backend(1757 * mb, {43, 19}, 36 << 20, metal);
+  CHECK(!narrow.hybrid);
+  CHECK(narrow.reason.find("19 hands") != std::string::npos);
+  CHECK(gs::spot::auto_backend(10 * mb, {354, 466}, l3, cuda).reason.find("last-level cache") !=
+        std::string::npos);
+  CHECK(gs::spot::auto_backend(10 * mb, {354, 466}, 0, cuda).hybrid);  // cache unknown: no arena rule
+  CHECK(gs::spot::auto_backend(10 * mb, {10, 10}, l3, gs::spot::GpuLimits{}).hybrid);  // no thresholds
+  CHECK(gs::spot::auto_backend(100 * mb, {10, 10}, l3, cuda).hybrid);                  // no hands rule
+  CHECK(gs::spot::auto_backend(10 * mb, {354, 466}, l3, cuda).reason.size() > 0);
+  CHECK(gs::spot::auto_backend(100 * mb, {354, 466}, l3, cuda).reason.empty());
+}
+
+TEST(spot_estimate_hybrid_details) {
+  // A small turn spot: without "backend" the automatic rule picks cpu where it applies; an explicit
+  // "hybrid" is respected. The details say which device and whether the GPU would be used.
+  json s = s3();
+  s["start"]["street"] = "turn";
+  s["start"]["board"] = "QsJh2h4c";
+  s["ranges"]["BB"] = "QQ,JJ,AK,KQs,T9s,98s";
+  s["ranges"]["BTN"] = "AA,KK,AQ,KJs,JTs,76s";
+  const gs::spot::GpuLimits gpu = gs::spot::gpu_limits();
+  gs::api::EngineOptions o;
+  o.engine_json = R"({"backend":"hybrid"})";
+  const auto e = gs::api::estimate(s.dump(), o);
+  CHECK(e.status.ok());
+  const json d = json::parse(e.details_json);
+  CHECK(d["gpu_device"] == gpu.device);
+  CHECK(d["gpu_resident"] == gpu.resident);
+  auto has = [](const gs::api::Estimate& x, const std::string& w) {
+    for (const std::string& m : x.warnings)
+      if (m.find(w) != std::string::npos) return true;
+    return false;
+  };
+  if (gpu.device.empty()) {
+    CHECK(has(e, "no GPU device"));
+    CHECK(d["gpu_used"] == false);
+  } else {
+    CHECK(d["gpu_used"] == true);  // explicit: no automatic rule
+    CHECK(!has(e, "automatic backend"));
+    CHECK(d["gpu"]["fraction"].get<double>() > 0);
+    if (gpu.resident) CHECK(d["gpu"]["device_bytes"].get<uint64_t>() > 0);
+    o.engine_json = "{}";
+    const auto a = gs::api::estimate(s.dump(), o);
+    const json da = json::parse(a.details_json);
+    const auto rule = gs::spot::auto_backend(a.bytes, {int(da["hands"][0]), int(da["hands"][1])},
+                                             gs::platform::last_level_cache_bytes(), gpu);
+    CHECK(has(a, "automatic backend: cpu") == !rule.hybrid);
+    CHECK(da["gpu_used"] == rule.hybrid);
+    std::printf("    %s: arena %.1f MB, automatic backend %s\n", gpu.device.c_str(), double(a.bytes) / 1e6,
+                rule.hybrid ? "hybrid" : ("cpu (" + rule.reason + ")").c_str());
+  }
+}
+
+TEST(spot_estimate_resident_memory_warning) {
+  // A resident device (CUDA's limits, modelled so that every build runs it): the "GPU memory:" warning only
+  // when the free memory lowers the share, not when the default fraction merely rounds to whole boards.
+  json s = s3();
+  s["start"]["street"] = "turn";
+  s["start"]["board"] = "QsJh2h8d";
+  gs::spot::GpuLimits gpu;
+  gpu.device = "modelled resident GPU";
+  gpu.resident = true;
+  gpu.default_fraction = 0.9;
+  gpu.default_parts = 8;
+  gpu.max_threadgroup_memory = 49152;
+  gpu.memory_available = gpu.memory_total = uint64_t(10) << 30;
+  gs::api::EngineOptions o;
+  o.engine_json = R"({"backend":"hybrid"})";
+  auto has = [](const gs::api::Estimate& x, const std::string& w) {
+    for (const std::string& m : x.warnings)
+      if (m.find(w) != std::string::npos) return true;
+    return false;
+  };
+  const auto e = gs::spot::estimate(s.dump(), o, gpu);
+  CHECK(e.status.ok());
+  const json d = json::parse(e.details_json);
+  CHECK(!has(e, "GPU memory:"));
+  CHECK(d["gpu_used"] == true);
+  const gs::spot::HuSpot h = gs::spot::compile(s.dump());
+  const auto boards = gs::spot::board_counts(h, true);
+  const double frac = d["gpu"]["fraction"].get<double>();
+  CHECK(std::abs(frac - 0.9) <= 0.5 / double(boards[2]) + 1e-12);  // the nearest whole board
+  // A budget that holds about half the requested boards: the warning, and a share that fits it.
+  const gs::ActionTree tree(h.tree);
+  const auto p =
+      gs::spot::plan_resident_hybrid(tree, {h.hands[0].size(), h.hands[1].size()}, boards, gpu, 0, 0.9);
+  CHECK(p.fits && !p.limited_by_budget);
+  gpu.memory_available = p.fixed_bytes + uint64_t(p.gpu_boards / 2) * p.per_board_bytes;
+  const auto l = gs::spot::estimate(s.dump(), o, gpu);
+  const json dl = json::parse(l.details_json);
+  CHECK(has(l, "GPU memory:"));
+  CHECK_EQ(dl["gpu"]["boards"].get<int64_t>(), p.gpu_boards / 2);
+  CHECK(dl["gpu"]["device_bytes"].get<uint64_t>() <= gpu.memory_available);
+  // No room for a board.
+  gpu.memory_available = p.fixed_bytes / 2;
+  const auto n = gs::spot::estimate(s.dump(), o, gpu);
+  CHECK(has(n, "holds no river board"));
+  CHECK(json::parse(n.details_json)["gpu_used"] == false);
+}
+
+TEST(spot_resident_plan_matches_hybrid) {
+  // estimate()'s resident prediction against HybridSolver's own memory fit (ResidentHostDevice: 128
+  // threadgroups, 4 parts, 32 KB of threadgroup memory): per budget, the predicted share is at most the
+  // solver's (the model's fixed part errs high) and close to it, and the predicted bytes bound the solver's
+  // device memory from above at the solver's own share.
+  json s = s3();
+  s["ranges"]["BB"] = "QQ,JJ,TT,AK,AQs,KQs,T9s,98s,A5s";
+  s["ranges"]["BTN"] = "AA,KK,AQ,AJs,KJs,JTs,76s,65s";
+  const gs::spot::HuSpot h = gs::spot::compile(s.dump());
+  const gs::ActionTree tree(h.tree);
+  gs::spot::GpuLimits gpu;
+  gpu.resident = true;
+  gpu.default_parts = 4;
+  gpu.max_threadgroup_memory = 32768;
+  const auto boards = gs::spot::board_counts(h, true);
+  const std::array<int, 2> nh{h.hands[0].size(), h.hands[1].size()};
+  gs::HybridSolverOptions ho;
+  ho.use_isomorphism = true;
+  ho.num_threads = 2;
+  ho.gpu_fraction = 1.0;
+  const size_t full =
+      gs::hybrid::HybridSolver<gs::hybrid::ResidentHostDevice>(tree, h.board, h.hands, ho).gpu_buffer_bytes();
+  const gs::spot::HybridPlan pf = gs::spot::plan_resident_hybrid(tree, nh, boards, gpu, 0, 1.0);
+  CHECK(pf.fits && pf.fraction == 1.0);
+  CHECK(pf.device_bytes >= full);
+  std::printf("    full offload: predicted %.2f MB, solver %.2f MB\n", double(pf.device_bytes) / 1e6,
+              double(full) / 1e6);
+  for (const double share : {0.75, 0.5, 0.25}) {
+    ho.gpu_memory_budget = size_t(share * double(full));
+    gs::hybrid::HybridSolver<gs::hybrid::ResidentHostDevice> hy(tree, h.board, h.hands, ho);
+    const gs::spot::HybridPlan p =
+        gs::spot::plan_resident_hybrid(tree, nh, boards, gpu, ho.gpu_memory_budget, 1.0);
+    std::printf("    budget %.2f MB: predicted %.3f (%.2f MB), solver %.3f (%.2f MB)\n",
+                double(ho.gpu_memory_budget) / 1e6, p.fraction, double(p.device_bytes) / 1e6,
+                hy.gpu_fraction(), double(hy.gpu_buffer_bytes()) / 1e6);
+    CHECK(p.fits);
+    CHECK(p.device_bytes <= ho.gpu_memory_budget);
+    CHECK(p.fraction <= hy.gpu_fraction() + 0.02);  // the solver rounds per turn
+    CHECK(p.fraction >= hy.gpu_fraction() - 0.1);
+    const gs::spot::HybridPlan at =
+        gs::spot::plan_resident_hybrid(tree, nh, boards, gpu, 0, hy.gpu_fraction());
+    CHECK(at.device_bytes + 0.02 * pf.per_board_bytes * double(boards[2]) >= hy.gpu_buffer_bytes());
+  }
+  // Too small a budget for a board; and a river root has no GPU share.
+  CHECK(!gs::spot::plan_resident_hybrid(tree, nh, boards, gpu, 1024, 1.0).fits);
 }
 
 // ---- PioSOLVER tree configuration text ------------------------------------------------------------------

@@ -17,10 +17,8 @@ static_assert(int(ThreadClass::kBackground) == int(ThreadQos::kBackground));
 
 // Scheduling tier: a lower tier is scheduled below a higher one.
 int tier(ThreadClass c) {
-#if defined(__APPLE__)
-  return -int(c);  // QoS order
-#elif defined(__linux__)
-  return c == ThreadClass::kUtility || c == ThreadClass::kBackground ? 0 : 1;  // SCHED_BATCH < SCHED_OTHER
+#if defined(__APPLE__) || defined(__linux__)
+  return -int(c);  // QoS order (Linux: per-thread nice values in the same order, gpusolver/thread_pool.hpp)
 #else
   (void)c;
   return 0;  // not implemented (Windows: multiplatform.md P5)

@@ -6,12 +6,15 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #include "core/cpu_engine.hpp"
 #include "gpusolver/platform.hpp"
 #include "gpusolver/solver_cpu.hpp"
+#include "hybrid/device_memory.hpp"
 #include "hybrid/host_device.hpp"
 #include "solver_test_util.hpp"
 #include "test_framework.hpp"
@@ -151,6 +154,72 @@ TEST(hybrid_host_resident_equals_shared) {
     CHECK(ResidentHostDevice::shard_syncs_to_host.load() > to_host0);
     CHECK(ResidentHostDevice::shard_syncs_to_device.load() == to_dev0 + 1);
   }
+}
+
+TEST(hybrid_host_half_syncs) {
+  // Per-half shard syncs (gpu_device.hpp, ShardHalves): evaluations under the average strategy bring back
+  // only the cumulative strategies, current_strategy() only the regrets, set_average_strategy() sends only
+  // the cumulative strategies forward; arena() everything. The halves that are not synced stay NaN on the
+  // host (ResidentHostDevice), so a read of the wrong half shows up as NaN; the bits equal the zero-copy
+  // model's.
+  using R = ResidentHostDevice;
+  const auto board = cards("QsJh2h8d");
+  const ActionTree tree(hh_turn_config(0.05));
+  const auto hands = hands_for(kHhOop, kHhIp, board);
+  HostHybrid<HostDevice> a(tree, board, hands, host_opts(true, 0.5, 3));
+  HostHybrid<ResidentHostDevice> b(tree, board, hands, host_opts(true, 0.5, 3, 2));
+  CHECK(b.gpu_enabled());
+  NodeRef river{};
+  for (const NodeRef r : a.decision_instances())
+    if (a.tree().node(r.node).street == Street::kRiver) {
+      river = r;
+      break;
+    }
+  CHECK_EQ(river.board, 0);  // the first river board of the first turn: offloaded
+  a.iterate(4);
+  b.iterate(4);
+  int64_t h0 = R::shard_bytes_to_host.load(), d0 = R::shard_bytes_to_device.load();
+  CHECK(same_bits(a.exploitability(), b.exploitability()));  // best responses: cumulative half
+  const int64_t cum = R::shard_bytes_to_host.load() - h0;
+  CHECK(cum > 0);
+  const auto ra = a.root_values(), rb = b.root_values();  // also the average strategy: nothing to sync
+  CHECK(ra.ev[0] == rb.ev[0] && ra.ev[1] == rb.ev[1]);
+  const auto cv_a = a.current_values(), cv_b = b.current_values();
+  CHECK(same_bits(cv_a[0], cv_b[0]) && same_bits(cv_a[1], cv_b[1]));
+  CHECK(a.average_strategy(river) == b.average_strategy(river));
+  CHECK_EQ(R::shard_bytes_to_host.load() - h0, cum);
+  {
+    const size_t n = a.average_strategy(river).size();
+    std::vector<float> ca(n), cb(n);
+    a.current_strategy(river, ca.data());
+    b.current_strategy(river, cb.data());  // regrets half
+    CHECK(ca == cb);
+  }
+  const int64_t both = R::shard_bytes_to_host.load() - h0;
+  CHECK_EQ(both, 2 * cum);  // regrets and cumulative strategies have the same bytes per node and board
+  CHECK(R::shard_bytes_to_device.load() == d0);
+
+  // Train, then write an average strategy: only the cumulative half comes back and goes forward, and the
+  // device's regrets (never synced back since this iteration) are not overwritten by the host's stale copy.
+  a.iterate(2);
+  b.iterate(2);
+  h0 = R::shard_bytes_to_host.load();
+  const int k = a.tree().node(river.node).num_children;
+  std::vector<float> uni(a.average_strategy(river).size(), 1.0f / float(k));
+  a.set_average_strategy(river, uni.data());
+  b.set_average_strategy(river, uni.data());
+  CHECK_EQ(R::shard_bytes_to_host.load() - h0, cum);
+  a.iterate(3);
+  b.iterate(3);
+  CHECK_EQ(R::shard_bytes_to_device.load() - d0, cum);
+  const double ea = a.exploitability(), eb = b.exploitability();
+  CHECK(std::isfinite(eb));
+  CHECK(same_bits(ea, eb));
+  h0 = R::shard_bytes_to_host.load();
+  CHECK(same_arrays(a, a.arena(), b.arena()));  // arena(): the regrets too
+  CHECK_EQ(R::shard_bytes_to_host.load() - h0, cum);
+  std::printf("    half sync: %lld bytes (cumulative strategies) of %lld\n", (long long)cum,
+              (long long)(2 * cum));
 }
 
 TEST(hybrid_host_partial_offload_matches_cpu) {
@@ -307,6 +376,75 @@ TEST(hybrid_host_memory_budget) {
     err = e.what();
   }
   CHECK(err.find("memory budget") != std::string::npos);
+}
+
+TEST(hybrid_host_device_memory_is_shared) {
+  // Process-wide device memory (src/hybrid/device_memory.hpp): resident devices built at the same time split
+  // the modelled capacity in setup order instead of both planning for all of it; their memory is returned on
+  // destruction. An allocation failure during setup throws cleanly (memory returned, setup gate released),
+  // and the next setup works.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  auto& ledger = hybrid::DeviceMemoryLedger::process();
+  const size_t before = ledger.in_use();
+  const size_t full =
+      HostHybrid<ResidentHostDevice>(tree, board, hands, host_opts(true, 1.0)).gpu_buffer_bytes();
+  CHECK_EQ(ledger.in_use(), before);
+  const size_t cap = before + full + full / 2;
+  ResidentHostDevice::memory_capacity = cap;
+  {
+    std::unique_ptr<HostHybrid<ResidentHostDevice>> a, b;
+    std::thread ta([&] {
+      a = std::make_unique<HostHybrid<ResidentHostDevice>>(tree, board, hands, host_opts(true, 1.0, 2));
+    });
+    std::thread tb([&] {
+      b = std::make_unique<HostHybrid<ResidentHostDevice>>(tree, board, hands, host_opts(true, 1.0, 2));
+    });
+    ta.join();
+    tb.join();
+    const size_t sum = a->gpu_buffer_bytes() + b->gpu_buffer_bytes();
+    std::printf("    capacity %zu: gpu %.1f%% (%zu bytes) + %.1f%% (%zu bytes)\n", cap,
+                100 * a->gpu_fraction(), a->gpu_buffer_bytes(), 100 * b->gpu_fraction(),
+                b->gpu_buffer_bytes());
+    CHECK(before + sum <= cap);
+    CHECK_EQ(ledger.in_use(), before + sum);
+    const double hi = std::max(a->gpu_fraction(), b->gpu_fraction()),
+                 lo = std::min(a->gpu_fraction(), b->gpu_fraction());
+    CHECK(hi == 1.0);             // the first setup took what it needed
+    CHECK(lo > 0.1 && lo < 0.8);  // the second the rest
+    a->iterate(2);
+    b->iterate(2);
+    CHECK(std::isfinite(a->exploitability()) && std::isfinite(b->exploitability()));
+    // Nothing left for a third: too small a share for a board throws (HuBackend falls back to cpu).
+    std::string err;
+    try {
+      HostHybrid<ResidentHostDevice> c(tree, board, hands, host_opts(true, 1.0, 2));
+      err = c.gpu_fraction() < lo ? "small" : "";
+    } catch (const std::runtime_error& e) {
+      err = e.what();
+    }
+    CHECK(!err.empty());
+  }
+  CHECK_EQ(ledger.in_use(), before);
+  // An injected allocation failure at setup.
+  ledger.fail_after = 0;
+  std::string err;
+  try {
+    HostHybrid<ResidentHostDevice> f(tree, board, hands, host_opts(true, 1.0, 2));
+  } catch (const std::runtime_error& e) {
+    err = e.what();
+  }
+  CHECK(err.find("test-induced device allocation failure") != std::string::npos);
+  CHECK_EQ(ledger.fail_after.load(), -1);
+  CHECK_EQ(ledger.in_use(), before);
+  {
+    HostHybrid<ResidentHostDevice> g(tree, board, hands, host_opts(true, 1.0, 2));  // the gate is free
+    CHECK(g.gpu_fraction() == 1.0);
+    CHECK_EQ(ledger.in_use(), before + g.gpu_buffer_bytes());
+  }
+  ResidentHostDevice::memory_capacity = 0;
+  CHECK_EQ(ledger.in_use(), before);
 }
 
 TEST(hybrid_partial_sums_vector_aligned) {

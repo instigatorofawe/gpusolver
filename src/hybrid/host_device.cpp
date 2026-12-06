@@ -16,6 +16,8 @@
 
 #include "gpusolver/arena.hpp"
 #include "gpusolver/terminal_eval.hpp"
+#include "gpusolver/thread_pool.hpp"
+#include "hybrid/device_memory.hpp"
 #include "hybrid/hybrid_solver_impl.hpp"
 #include "hybrid/resident_layout.hpp"
 
@@ -84,7 +86,8 @@ struct BasicHostDevice<Resident>::Impl {
   Buffer dev_strat;
   std::array<Buffer, 2> dev_reach;
   std::vector<ReachRow> reach_scratch;
-  bool host_has_shards = true;  // Resident: the host's shard ranges are current (not poisoned)
+  // Resident: per half (ShardHalves bit), the host's shard ranges are current (not poisoned).
+  unsigned host_has = kShardsAll;
   Buffer out_dev, out_host, ws;
 
   // Worker and completion.
@@ -98,7 +101,20 @@ struct BasicHostDevice<Resident>::Impl {
   uint64_t seq = 0;
   std::atomic<uint64_t> signaled{0};
 
-  explicit Impl(CompletionLog& l) : log(l) {}
+  // Resident: the process-wide setup gate and accounting (device_memory.hpp).
+  std::unique_lock<std::mutex> gate;
+  size_t memory_available = 0, counted = 0;
+
+  explicit Impl(CompletionLog& l) : log(l) {
+    if constexpr (Resident) {
+      DeviceMemoryLedger& ledger = DeviceMemoryLedger::process();
+      gate = ledger.setup();
+      if (const size_t cap = memory_capacity.load()) {
+        const size_t used = ledger.in_use();
+        memory_available = cap > used ? cap - used : 1;  // 1: nothing left (0 would mean "no limit")
+      }
+    }
+  }
 
   ~Impl() {
     {
@@ -107,6 +123,7 @@ struct BasicHostDevice<Resident>::Impl {
     }
     cv.notify_all();
     if (worker.joinable()) worker.join();
+    if (counted) DeviceMemoryLedger::process().freed(counted);
   }
 
   void run() {
@@ -257,9 +274,28 @@ struct BasicHostDevice<Resident>::Impl {
     std::memcpy(dst, row(pg.out_row), size_t(nt) * sizeof(float));
   }
 
-  void poison_host_shards() {
-    for (const ByteRange& r : shards.ranges) std::memset(host + r.offset, 0xFF, r.bytes);  // NaN
-    host_has_shards = false;
+  // Copies the segments of `halves` between the host arena and the packed storage; returns the bytes.
+  size_t copy_halves(unsigned halves, bool to_host) {
+    const auto [g0, g1] = lay.half_segments(halves);
+    size_t bytes = 0;
+    for (size_t i = g0; i < g1; ++i) {
+      const ShardSegment& g = lay.segments[i];
+      if (to_host) {
+        std::memcpy(host + g.arena_off, dev_strat.p + g.dev_off, g.bytes);
+      } else {
+        std::memcpy(dev_strat.p + g.dev_off, host + g.arena_off, g.bytes);
+      }
+      bytes += g.bytes;
+    }
+    return bytes;
+  }
+  void poison_host_shards() {  // the device owns the shards from now on: NaN in the host's current halves
+    const auto [g0, g1] = lay.half_segments(host_has);
+    for (size_t i = g0; i < g1; ++i) {
+      const ShardSegment& g = lay.segments[i];
+      std::memset(host + g.arena_off, 0xFF, g.bytes);
+    }
+    host_has = 0;
   }
 };
 
@@ -268,6 +304,11 @@ BasicHostDevice<Resident>::BasicHostDevice(CompletionLog& log) : impl_(std::make
 
 template <bool Resident>
 BasicHostDevice<Resident>::~BasicHostDevice() = default;
+
+template <bool Resident>
+DeviceLimits BasicHostDevice<Resident>::limits() const {
+  return {32768, Resident, impl_->memory_available};
+}
 
 template <bool Resident>
 int BasicHostDevice<Resident>::load_kernel(int lanes, bool raked) {
@@ -307,6 +348,8 @@ void BasicHostDevice<Resident>::upload_tables(const RiverTables& T) {
   m.ws = Buffer(size_t(m.ws_floats) * sizeof(float));  // one threadgroup; the zero rows stay zero
   m.targets.assign(size_t(m.parts), 0);
   if constexpr (Resident) {
+    if (DeviceMemoryLedger::process().take_allocation_failure())
+      throw std::runtime_error("HybridSolver (host): test-induced device allocation failure");
     m.lay = make_resident_layout(T, m.shards);
     m.dev_strat = Buffer(m.lay.strat_bytes);
     std::memset(m.dev_strat.p, 0xFF, m.dev_strat.n);  // NaN until copied
@@ -317,14 +360,21 @@ void BasicHostDevice<Resident>::upload_tables(const RiverTables& T) {
     }
     m.reach_scratch.reserve(m.lay.max_reach_rows());
   }
-  m.worker = std::thread([&m] { m.run(); });
+  // The completion thread at the process's base priority whatever the solve's class: it mostly sleeps, and a
+  // solve raised from Background to Max must not keep a feeder at nice 19 (Linux; thread_pool.hpp).
+  m.worker = start_thread_at_base_priority([&m] { m.run(); });
+  if constexpr (Resident) {
+    m.counted = buffer_bytes();
+    DeviceMemoryLedger::process().allocated(m.counted);
+    m.gate.unlock();  // allocations done: the next device's setup may read the free memory
+  }
 }
 
 template <bool Resident>
 double BasicHostDevice<Resident>::submit(int part, int p, const RiverParams& prm, std::span<const ByteRange> reach) {
   Impl& m = *impl_;
   if constexpr (Resident) {
-    if (m.host_has_shards) m.poison_host_shards();  // the device owns them from now on
+    if (m.host_has) m.poison_host_shards();
     // "Host to device", before the part is queued: the part's reach rows that `reach` covers (others stay NaN).
     uint32_t t0 = 0, t1 = 0;
     size_t uncovered = 0;
@@ -353,21 +403,20 @@ const float* BasicHostDevice<Resident>::out_rows() const {
 }
 
 template <bool Resident>
-void BasicHostDevice<Resident>::sync_shards_to_host() {
+void BasicHostDevice<Resident>::sync_shards_to_host(ShardHalves halves) {
   shard_syncs_to_host.fetch_add(1);
   Impl& m = *impl_;
   if constexpr (Resident) {
-    for (const ShardSegment& g : m.lay.segments) std::memcpy(m.host + g.arena_off, m.dev_strat.p + g.dev_off, g.bytes);
-    m.host_has_shards = true;
+    shard_bytes_to_host.fetch_add(int64_t(m.copy_halves(halves, true)));
+    m.host_has |= halves;
   }
 }
 
 template <bool Resident>
-void BasicHostDevice<Resident>::sync_shards_to_device() {
+void BasicHostDevice<Resident>::sync_shards_to_device(ShardHalves halves) {
   shard_syncs_to_device.fetch_add(1);
   Impl& m = *impl_;
-  if constexpr (Resident)
-    for (const ShardSegment& g : m.lay.segments) std::memcpy(m.dev_strat.p + g.dev_off, m.host + g.arena_off, g.bytes);
+  if constexpr (Resident) shard_bytes_to_device.fetch_add(int64_t(m.copy_halves(halves, false)));
 }
 
 template <bool Resident>

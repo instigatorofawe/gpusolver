@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -155,14 +156,22 @@ bool wait_state(const std::shared_ptr<session::JobCore>& job, api::JobState s, d
   return false;
 }
 
-// Iterations / s between the first and the last batch boundary in [now, now + window).
-std::pair<double, uint32_t> throughput(const std::shared_ptr<session::JobCore>& job, double window_s) {
+// Iterations / s between the first and the last batch boundary in [now, now + window). The rate needs two
+// boundaries (the iteration count only moves at one): when the window saw fewer, or `enough` (the query load
+// recorded a query; queries also run at boundaries) is still false, it is extended until they happen, up to
+// kMaxWindowExtension x window. A loaded machine (parallel ctest, a shared CI VM) can stretch a batch past a
+// short window; the rate over the longer window is still the rate.
+constexpr double kMaxWindowExtension = 25;
+std::pair<double, uint32_t> throughput(const std::shared_ptr<session::JobCore>& job, double window_s,
+                                       const std::function<bool()>& enough) {
   const auto t0 = Clock::now();
   uint32_t last = job->progress(UINT64_MAX).iteration;
   bool have_a = false;
   Clock::time_point ta, tb;
   uint32_t ia = 0, ib = 0;
-  while (seconds_since(t0) < window_s) {
+  for (;;) {
+    const double el = seconds_since(t0);
+    if (el >= window_s && ((have_a && ib != ia && enough()) || el >= kMaxWindowExtension * window_s)) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
     const uint32_t it = job->progress(UINT64_MAX).iteration;
     if (it == last) continue;
@@ -248,7 +257,8 @@ Report run(const Options& o) {
     run.config = config;
     run.round = round;
     if (solving)
-      std::tie(run.it_per_s, run.iterations) = throughput(job, o.window_s);
+      std::tie(run.it_per_s, run.iterations) =
+          throughput(job, o.window_s, [&] { return !ql || !ql->latencies().empty(); });
     else
       std::this_thread::sleep_for(std::chrono::duration<double>(o.window_s));
     if (ui) {

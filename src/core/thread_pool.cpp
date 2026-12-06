@@ -61,23 +61,38 @@ ThreadPool::ThreadPool(const ThreadPoolOptions& opts) : opts_(opts) {
   opts_.num_threads = n_;
   qos_.v.store(int(opts_.qos), std::memory_order_relaxed);
   resize_scratch(opts_.scratch_bytes);
+  start_workers();
+}
+
+ThreadPool::~ThreadPool() { stop_workers(); }
+
+// Workers start at the process's base priority whatever the calling thread's class (a lowered GUI job thread
+// on Linux would otherwise pass its nice value on) and then take the pool's class.
+void ThreadPool::start_workers() {
+  stop_.v.store(false, std::memory_order_seq_cst);
+  lowered_.v.store(false, std::memory_order_relaxed);
   threads_.reserve(std::size_t(n_ - 1));
   try {
-    for (int w = 1; w < n_; ++w) threads_.emplace_back([this, w] { worker_main(w); });
+    for (int w = 1; w < n_; ++w)
+      threads_.push_back(start_thread_at_base_priority([this, w] { worker_main(w); }));
   } catch (...) {  // thread creation failed: stop the ones already running
-    stop_.v.store(true, std::memory_order_seq_cst);
-    state_.v.fetch_add(2, std::memory_order_seq_cst);
-    state_.v.notify_all();
-    for (auto& t : threads_) t.join();
+    stop_workers();
     throw;
   }
 }
 
-ThreadPool::~ThreadPool() {
+void ThreadPool::stop_workers() noexcept {
   stop_.v.store(true, std::memory_order_seq_cst);
-  state_.v.fetch_add(2, std::memory_order_seq_cst);
+  state_.v.fetch_add(2, std::memory_order_seq_cst);  // stays even (closed): new workers wait for the next job
   state_.v.notify_all();
   for (auto& t : threads_) t.join();
+  threads_.clear();
+}
+
+void ThreadPool::set_qos(ThreadQos qos) {
+  const int old = qos_.v.exchange(int(qos), std::memory_order_relaxed);
+  if (int(qos) < old && lowered_.v.load(std::memory_order_relaxed))
+    respawn_.v.store(true, std::memory_order_relaxed);
 }
 
 void ThreadPool::resize_scratch(std::size_t bytes) {
@@ -138,6 +153,7 @@ void ThreadPool::participate(int worker) {
 void ThreadPool::worker_main(int worker) {
   int my_qos = qos_.v.load(std::memory_order_relaxed);
   set_current_thread_qos(ThreadQos(my_qos));
+  if (current_thread_below_base_priority()) lowered_.v.store(true, std::memory_order_relaxed);
   char name[32];
   std::snprintf(name, sizeof name, "gs-pool-%d", worker);
   set_current_thread_name(name);
@@ -164,6 +180,7 @@ void ThreadPool::worker_main(int worker) {
     if (stop_.v.load(std::memory_order_acquire)) return;
     if (const int q = qos_.v.load(std::memory_order_relaxed); q != my_qos) {  // set_qos()
       set_current_thread_qos(ThreadQos(q));
+      if (current_thread_below_base_priority()) lowered_.v.store(true, std::memory_order_relaxed);
       my_qos = q;
     }
 
@@ -194,6 +211,17 @@ void ThreadPool::run(detail::ChunkFn fn, void* ctx, std::size_t begin, std::size
   MasterScope scope{tl_pool, tl_worker, &in_use_.v};
   tl_pool = this;
   tl_worker = 0;
+  if (respawn_.v.load(std::memory_order_relaxed)) {
+    // set_qos raised the class of lowered workers: replace them (no call is running; we hold in_use_).
+    // If that fails the pool keeps no workers and runs everything on the calling thread.
+    respawn_.v.store(false, std::memory_order_relaxed);
+    stop_workers();
+    try {
+      start_workers();
+    } catch (...) {
+      n_ = 1;
+    }
+  }
 
   // parallel_for clamps grain to [1, end - begin], so this cannot overflow (or be 0).
   const std::size_t nchunks = team ? std::size_t(n_) : (end - begin) / grain + ((end - begin) % grain != 0);

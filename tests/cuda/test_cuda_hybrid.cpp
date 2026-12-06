@@ -3,17 +3,21 @@
 // specific to a device with its own memory: the resident shards' syncs, the memory budget, resource reuse,
 // statistics (timings in host time) and memory accounting. Every solver is created with gpu_memory_budget =
 // 1 GiB (the tests stay under 1 GiB of device memory per process; the spots need a few MB to ~100 MB each).
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "alloc_counter.hpp"
 #include "cuda/cuda_device.hpp"
+#include "cuda/launch.h"
 #include "cuda_test_util.hpp"
+#include "hybrid/device_memory.hpp"
 #include "hybrid/host_device.hpp"
 #include "hybrid_suite.hpp"
 
@@ -116,6 +120,107 @@ TEST(cuda_hybrid_resident_shards_sync) {
               (long long)(cuda::CudaDevice::shard_syncs_to_host.load() - to_host0),
               (long long)(cuda::CudaDevice::shard_syncs_to_device.load() - to_dev0), 100 * a->gpu_fraction(),
               double(a->gpu_buffer_bytes()) * 1e-6);
+}
+
+TEST(cuda_hybrid_half_syncs) {
+  // Per-half shard syncs (gpu_device.hpp): a best response brings back only the cumulative strategies,
+  // current_strategy() only the regrets, arena() nothing more after both; set_average_strategy() sends only
+  // the cumulative half forward. Values equal those of a solver whose host copy is always whole (arena()
+  // first).
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const MakeCuda make;
+  auto a = make(tree, board, hands, hyb_opts(true, 0.5, 4, 0, 0, 0, 3));
+  auto b = make(tree, board, hands, hyb_opts(true, 0.5, 4, 0, 0, 0, 3));
+  CHECK(a->gpu_enabled());
+  a->iterate(4);
+  b->iterate(4);
+  using C = cuda::CudaDevice;
+  (void)b->arena();  // b: everything back first
+  int64_t h0 = C::shard_bytes_to_host.load();
+  const double ea = a->exploitability();
+  const int64_t cum = C::shard_bytes_to_host.load() - h0;
+  CHECK(ea == b->exploitability());
+  CHECK(cum > 0);
+  NodeRef river{};
+  for (const NodeRef r : a->decision_instances())
+    if (a->tree().node(r.node).street == Street::kRiver) {
+      river = r;
+      break;
+    }
+  const size_t n = a->average_strategy(river).size();
+  std::vector<float> ca(n), cb(n);
+  h0 = C::shard_bytes_to_host.load();
+  a->current_strategy(river, ca.data());
+  b->current_strategy(river, cb.data());
+  CHECK(ca == cb);
+  CHECK_EQ(C::shard_bytes_to_host.load() - h0, cum);  // a's regrets: the same bytes as the strategies
+  (void)a->arena();
+  CHECK_EQ(C::shard_bytes_to_host.load() - h0, cum);
+  CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+  const int64_t d0 = C::shard_bytes_to_device.load();
+  std::vector<float> uni(n, 1.0f / float(a->tree().node(river.node).num_children));
+  a->set_average_strategy(river, uni.data());
+  a->iterate(1);
+  CHECK_EQ(C::shard_bytes_to_device.load() - d0, cum);
+  std::printf("    half sync: %.2f MB of %.2f MB\n", double(cum) * 1e-6, double(2 * cum) * 1e-6);
+}
+
+TEST(cuda_hybrid_device_memory_is_shared) {
+  // Process-wide device memory (src/hybrid/device_memory.hpp): solvers set up at the same time split the free
+  // memory in setup order (test_free_bytes models a small device) and give it back when destroyed; an
+  // allocation failure during setup throws cleanly (memory returned, gate released) and the next setup works.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  auto& ledger = hybrid::DeviceMemoryLedger::process();
+  const size_t before = ledger.in_use();
+  HybridSolverOptions o = hyb_opts(true, 1.0);  // budget 0: the device's free memory
+  size_t full = 0;
+  {
+    CudaHybrid f(tree, board, hands, o);
+    full = f.gpu_buffer_bytes();
+    CHECK_EQ(ledger.in_use(), before + full);
+  }
+  CHECK_EQ(ledger.in_use(), before);
+  cuda::DeviceInfo info{};
+  CHECK(cuda::device_info(0, &info) == cudaSuccess);
+  cuda::CudaDevice::test_free_bytes =
+      before + cuda::CudaDevice::memory_reserve(info.total_bytes) + full + full / 2;
+  {
+    std::unique_ptr<CudaHybrid> a, b;
+    std::thread ta([&] { a = std::make_unique<CudaHybrid>(tree, board, hands, o); });
+    std::thread tb([&] { b = std::make_unique<CudaHybrid>(tree, board, hands, o); });
+    ta.join();
+    tb.join();
+    std::printf("    gpu %.1f%% (%.2f MB) + %.1f%% (%.2f MB) of %.2f MB\n", 100 * a->gpu_fraction(),
+                double(a->gpu_buffer_bytes()) * 1e-6, 100 * b->gpu_fraction(),
+                double(b->gpu_buffer_bytes()) * 1e-6, double(full + full / 2) * 1e-6);
+    CHECK(a->gpu_buffer_bytes() + b->gpu_buffer_bytes() <= full + full / 2);
+    CHECK_EQ(ledger.in_use(), before + a->gpu_buffer_bytes() + b->gpu_buffer_bytes());
+    CHECK(std::max(a->gpu_fraction(), b->gpu_fraction()) == 1.0);
+    CHECK(std::min(a->gpu_fraction(), b->gpu_fraction()) > 0.1);
+    CHECK(std::min(a->gpu_fraction(), b->gpu_fraction()) < 0.8);
+    a->iterate(2);
+    b->iterate(2);
+  }
+  cuda::CudaDevice::test_free_bytes = 0;
+  CHECK_EQ(ledger.in_use(), before);
+  for (int k = 0; k < 3; ++k) {  // the first, a middle and a late allocation
+    ledger.fail_after = k * 4;
+    std::string err;
+    try {
+      CudaHybrid x(tree, board, hands, o);
+    } catch (const std::runtime_error& e) {
+      err = e.what();
+    }
+    ledger.fail_after = -1;
+    CHECK(err.find("test-induced failure") != std::string::npos);
+    CHECK_EQ(ledger.in_use(), before);
+  }
+  CudaHybrid g(tree, board, hands, o);
+  CHECK(g.gpu_fraction() == 1.0);
 }
 
 TEST(cuda_hybrid_memory_budget) {

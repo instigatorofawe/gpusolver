@@ -10,12 +10,13 @@
 //   Device(log)                       may throw std::runtime_error (no device)
 //   limits()                          shared (threadgroup) memory for the lane choice
 //   load_kernel(lanes, raked)         returns the kernel's maximum threads per threadgroup
-//   allocate_shards(arena, shards)    GPU storage of the offloaded boards' river regrets / cumulative strategy
-//   upload_tables(tables)             programs, terminal tables, items; output rows and workspaces
+//   allocate_shards(arena, shards)    GPU storage of the offloaded boards' river regrets / cumulative
+//   strategy upload_tables(tables)             programs, terminal tables, items; output rows and workspaces
 //   per training traversal of p:  submit(part, p, prm, reach) for every part in order; settle(); then any
 //                                 participant: poll(part) until true, then read out_rows()
 //   before the host reads the arena:  sync_shards_to_host()     (training changed the shards)
 //   after the host wrote the arena:   sync_shards_to_device()   (set_average_strategy)
+//   (optionally per half, sync_shards_to_host(ShardHalves) / sync_shards_to_device(ShardHalves): see below)
 #pragma once
 
 #include <array>
@@ -52,6 +53,12 @@ struct DeviceLimits {
   bool resident = false;
   size_t memory_available = 0;  // resident: device memory the hybrid may use at most (0 = no limit known)
 };
+
+// The two halves of the shards: the offloaded boards' river regrets and their cumulative strategies. Most
+// host reads need only one of them: evaluations under the average strategy (best response, root values,
+// average_cfv) and average_strategy() read the cumulative strategies, current_strategy() the regrets;
+// set_average_strategy() writes cumulative strategies only. A bit mask.
+enum ShardHalves : unsigned { kShardRegrets = 1u, kShardCumulative = 2u, kShardsAll = 3u };
 
 // The arena ranges a device must own during training: the river regrets and cumulative strategies of the
 // offloaded boards (sorted, disjoint, adjacent ranges merged). Nothing else in the arena is written by a
@@ -169,6 +176,13 @@ concept GpuDevice =
       // memory it allocated besides (pinned staging); HybridSolver::memory_bytes() counts only host memory.
       { cd.buffer_bytes() } -> std::convertible_to<size_t>;
     };
+
+// Optional per-half syncs (HybridSolver<D> uses them when present, else the whole-shard calls above):
+//   d.sync_shards_to_host(ShardHalves h)    copies only the halves in h back to their arena slots
+//   d.sync_shards_to_device(ShardHalves h)  copies only the halves in h forward
+// The orchestration keeps a stale flag per half on each side, so an evaluation that reads only the average
+// strategy moves only the cumulative-strategy half (about half of the bytes), and a forward sync never sends
+// a half whose host copy is stale. Same contract as the whole-shard calls otherwise.
 
 // Optional device defaults (HybridSolver<D> uses them when present, else the generic ones in brackets):
 //   D::kDefaultGpuFraction   gpu_fraction when HybridSolverOptions::gpu_fraction < 0   [kDefaultGpuFraction]
