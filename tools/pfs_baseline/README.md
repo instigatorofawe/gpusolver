@@ -209,7 +209,14 @@ run), `summary.csv` (median per config, plus `t_*_min`), logs. Columns: `pfs_bui
 iterations), `final_pct`, `br_calls`, `br_ms_per_call`, `mem_est_bytes` (pfs `memory_usage()` for the
 chosen storage), `max_rss_bytes` and `peak_footprint_bytes` (`/usr/bin/time -l`), and per target token
 `t` of `TARGETS` (verbatim, e.g. `t_1.0` for `TARGETS=1.0`): `t_<t>` (seconds, -1 = not reached),
-`it_<t>`, `gap_<t>`. The script fails if any column is missing from poc_flop's `RESULT` line.
+`it_<t>`, `gap_<t>`. The script fails if any column is missing from poc_flop's `RESULT` line. That line also
+carries `ev_oop` / `ev_ip`: the root game values (chips, `.pfsref` `ev` convention, sum = pot) under the final
+average strategies, computed after the solve loop; `tools/poc` uses them for its EV cross-check. `alloc`
+is `custom` when poc_flop was built with pfs's `custom-alloc` feature, else `system`; `tools/poc` requires
+`custom` by default.
+
+The full PoC comparison against our solver (same matrix plus `bench/solve` cpu / hybrid, report with
+speedups and correctness checks) is `tools/poc/run_poc.sh` (tools/poc/README.md).
 
 ## Phase profiling (PLAN §3a)
 
