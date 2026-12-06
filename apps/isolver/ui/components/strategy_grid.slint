@@ -1,12 +1,18 @@
 // C10' StrategyGrid: the 13 x 13 class grid with per-action colour bands (gui.md §2.6, C6 §5-6).
 //
-// Contract (docs/design/gui_contracts.md): the component only draws. `cells` holds the 169 classes in grid
-// order (row-major, A..2; suited above the diagonal); `bands` holds every visible action stripe of every
-// cell, flattened and grouped by cell, in display order (Pio: aggressive first). Both come from
-// gs::app::build_grid(). Bands are one flat repeater so a 10 Hz update while solving changes rows in place
-// (VectorModel::set_row_data) instead of re-instantiating 169 nested repeaters.
+// Contract (docs/design/gui_contracts.md, S1 additions in docs/design/gui_s1_components.md): the component
+// only draws and reports input. `cells` holds the 169 classes in grid order (row-major, A..2; suited above
+// the diagonal); `bands` holds every visible action stripe of every cell, flattened and grouped by cell, in
+// display order (Pio: aggressive first). Both come from gs::app::build_grid(). Bands are one flat repeater
+// so a 10 Hz update while solving changes rows in place (VectorModel::set_row_data) instead of
+// re-instantiating 169 nested repeaters (gui_contracts.md §3.1 rule 1).
+//
+// The action filter (gs::app::filter_view) reaches the grid as colours: dimmed bands and cells carry 25%
+// alpha. Hover, pin, selection and keyboard focus are drawn here; what a click means (pin, toggle, Esc)
+// is gs::app::GridInteraction's.
 import { GridCellData, GridBandData } from "../types.slint";
 import { Theme } from "../theme.slint";
+import { PkStyle } from "style.slint";
 
 export component StrategyGrid inherits Rectangle {
     in property <[GridCellData]> cells;      // 169 (grid order), or empty: shows `empty-text`
@@ -17,27 +23,61 @@ export component StrategyGrid inherits Rectangle {
     in property <string> empty-text: "No node";
     out property <int> hovered-cell: -1;     // -1 = none
 
+    // S1 additions.
+    in property <[string]> descriptions;     // 169 accessibility texts (gs::app::cell_descriptions); default: the label
+    in property <[int]> selected-cells;      // ⇧/⌘-click multi-selection (class indices): inset teal outlines
+    in-out property <int> focus-cell: -1;    // keyboard focus cell; arrow keys move it, the owner may set it
+    out property <bool> has-keyboard-focus: fs.has-focus;
+    in property <bool> show-focus: false;     // draw the focus ring without keyboard focus (gallery)
+
     callback cell-hovered(int);              // -1 when the pointer leaves the grid
-    callback cell-clicked(int);
+    callback cell-clicked(int);              // plain click
     callback cell-double-clicked(int);
+    callback cell-toggled(int);              // ⇧-click or ⌘ / Ctrl-click: toggle the cell in the selection
+    callback cell-activated(int);            // Return on the focus cell
+    callback focus-moved(int);               // an arrow key moved `focus-cell`
+    callback freeze-changed(bool);           // ⌥ (Alt) held / let go: see `freeze` below
+    // ⌥ freeze state as last reported. It follows the Alt modifier of every pointer event over the grid (so
+    // it works without keyboard focus, like Swift's onModifierKeysChanged) and Alt key presses / releases
+    // while the grid has focus; it is released when the grid loses keyboard focus, so a release the grid
+    // never sees cannot leave it stuck (the next pointer event with ⌥ still held freezes again). On release
+    // the grid reports the current hover again (cell-hovered), since hovers while frozen were ignored.
+    out property <bool> freeze: false;
+
+    public function focus-grid() { fs.focus(); }
+    function set-freeze(on: bool) {
+        if (on != root.freeze) {
+            root.freeze = on;
+            root.freeze-changed(on);
+            // Hovers reported while frozen were ignored (GridInteraction::hover): report the current one again.
+            if (!on) { root.cell-hovered(root.hovered-cell); }
+        }
+    }
 
     background: Theme.window-bg;
     clip: true;
+    accessible-role: AccessibleRole.table;
+    accessible-label: "Hand grid";
 
     private property <length> gap: Theme.cell-gap;
     private property <length> cw: (self.width - 12 * gap) / 13;
     private property <length> ch: (self.height - 12 * gap) / 13;
     private property <length> label-size: Math.clamp(ch * 0.32, 8px, 16px);
 
-    // Layer 1: cell backgrounds.
+    // Layer 1: cell backgrounds (and one accessibility node per cell).
     for cell[i] in cells: Rectangle {
         x: Math.mod(i, 13) * (cw + gap);
         y: Math.floor(i / 13) * (ch + gap);
         width: cw;
         height: ch;
         background: cell.state == 0 ? cell.background.darker(0.55) : cell.state == 1 ? Theme.not-in-range : Theme.blocked;
-        accessible-role: AccessibleRole.text;
-        accessible-label: cell.label;
+        accessible-role: AccessibleRole.button;
+        accessible-label: i < descriptions.length ? descriptions[i] : cell.label;
+        accessible-item-selectable: true;
+        accessible-item-selected: i == root.pinned-cell;
+        accessible-item-index: i;
+        accessible-item-count: 169;
+        accessible-action-default => { root.cell-clicked(i); }
     }
 
     // Layer 2: action bands, bottom-aligned, height = the cell's fill fraction.
@@ -49,7 +89,7 @@ export component StrategyGrid inherits Rectangle {
         background: band.color;
     }
 
-    // Layer 3: labels and the value overlay.
+    // Layer 3: labels and the value overlay (the overlay only where it fits).
     if show-labels: Rectangle {
         for cell[i] in cells: Rectangle {
             x: Math.mod(i, 13) * (cw + gap);
@@ -64,7 +104,7 @@ export component StrategyGrid inherits Rectangle {
                 font-weight: 600;
                 color: cell.state == 0 ? cell.text-color : Theme.text-dim;
             }
-            if cell.corner != "": Text {
+            if cell.corner != "" && cw >= 30px: Text {
                 x: parent.width - self.width - 3px;
                 y: parent.height - self.height - 2px;
                 text: cell.corner;
@@ -81,23 +121,32 @@ export component StrategyGrid inherits Rectangle {
         y: Math.floor(i / 13) * (ch + gap);
         width: cw;
         height: ch;
+        clip: true;
         Path {
             viewbox-width: 10;
             viewbox-height: 10;
             commands: "M 0 10 L 10 0 M 0 5 L 5 0 M 5 10 L 10 5";
-            stroke: Theme.text-dim;
+            stroke: PkStyle.hatch;
             stroke-width: 1px;
         }
     }
 
-    // Hover and pin outlines.
-    if hovered-cell >= 0: Rectangle {
-        x: Math.mod(hovered-cell, 13) * (cw + gap) - 1px;
-        y: Math.floor(hovered-cell / 13) * (ch + gap) - 1px;
-        width: cw + 2px;
-        height: ch + 2px;
+    // Outlines: selection, keyboard focus, pin, hover (C6 §5 states), in that order from the bottom.
+    for s in selected-cells: Rectangle {
+        x: Math.mod(s, 13) * (cw + gap) + 1px;
+        y: Math.floor(s / 13) * (ch + gap) + 1px;
+        width: cw - 2px;
+        height: ch - 2px;
         border-width: 2px;
-        border-color: Theme.hover-outline;
+        border-color: PkStyle.selection;
+    }
+    if focus-cell >= 0 && (fs.has-focus || show-focus): Rectangle {
+        x: Math.mod(focus-cell, 13) * (cw + gap) + 2px;
+        y: Math.floor(focus-cell / 13) * (ch + gap) + 2px;
+        width: cw - 4px;
+        height: ch - 4px;
+        border-width: 1.5px;
+        border-color: PkStyle.focus;
     }
     if pinned-cell >= 0: Rectangle {
         x: Math.mod(pinned-cell, 13) * (cw + gap) - 1px;
@@ -106,6 +155,14 @@ export component StrategyGrid inherits Rectangle {
         height: ch + 2px;
         border-width: 2px;
         border-color: Theme.accent;
+    }
+    if hovered-cell >= 0: Rectangle {
+        x: Math.mod(hovered-cell, 13) * (cw + gap) - 1px;
+        y: Math.floor(hovered-cell / 13) * (ch + gap) - 1px;
+        width: cw + 2px;
+        height: ch + 2px;
+        border-width: 2px;
+        border-color: Theme.hover-outline;
     }
 
     if dimmed: Rectangle {
@@ -119,31 +176,81 @@ export component StrategyGrid inherits Rectangle {
         vertical-alignment: center;
     }
 
-    touch := TouchArea {
-        function cell-at(px: length, py: length) -> int {
-            if (cells.length == 0) { return -1; }
-            return Math.clamp(Math.floor(py / (ch + gap)), 0, 12) * 13 + Math.clamp(Math.floor(px / (cw + gap)), 0, 12);
-        }
-        moved => {
-            let c = self.cell-at(self.mouse-x, self.mouse-y);
-            if (c != root.hovered-cell) {
-                root.hovered-cell = c;
-                root.cell-hovered(c);
+    fs := FocusScope {
+        focus-on-click: false;  // the TouchArea focuses the grid on press (below)
+        key-pressed(e) => {
+            if (cells.length == 0) { return reject; }
+            if (e.text == Key.UpArrow || e.text == Key.DownArrow || e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                let from = root.focus-cell >= 0 ? root.focus-cell : root.pinned-cell;
+                if (from < 0) {
+                    root.focus-cell = 0;
+                } else {
+                    let r = Math.floor(from / 13) + (e.text == Key.DownArrow ? 1 : e.text == Key.UpArrow ? -1 : 0);
+                    let c = Math.mod(from, 13) + (e.text == Key.RightArrow ? 1 : e.text == Key.LeftArrow ? -1 : 0);
+                    root.focus-cell = Math.clamp(r, 0, 12) * 13 + Math.clamp(c, 0, 12);
+                }
+                root.focus-moved(root.focus-cell);
+                return accept;
             }
-        }
-        changed has-hover => {
-            if (!self.has-hover && root.hovered-cell != -1) {
-                root.hovered-cell = -1;
-                root.cell-hovered(-1);
+            if (e.text == Key.Return && root.focus-cell >= 0) {
+                root.cell-activated(root.focus-cell);
+                return accept;
             }
+            if (e.text == Key.Alt) { root.set-freeze(true); }
+            return reject;  // everything else (1-9, Backspace, Escape, Space) goes on to the window's keys
         }
-        clicked => {
-            let c = self.cell-at(self.pressed-x, self.pressed-y);
-            if (c >= 0) { root.cell-clicked(c); }
+        key-released(e) => {
+            if (e.text == Key.Alt) { root.set-freeze(false); }
+            return reject;
         }
-        double-clicked => {
-            let c = self.cell-at(self.pressed-x, self.pressed-y);
-            if (c >= 0) { root.cell-double-clicked(c); }
+        changed has-focus => {
+            if (!self.has-focus) { root.set-freeze(false); }
+        }
+
+        touch := TouchArea {
+            function cell-at(px: length, py: length) -> int {
+                if (cells.length == 0) { return -1; }
+                return Math.clamp(Math.floor(py / (ch + gap)), 0, 12) * 13 + Math.clamp(Math.floor(px / (cw + gap)), 0, 12);
+            }
+            function track(c: int) {
+                if (c != root.hovered-cell) {
+                    root.hovered-cell = c;
+                    root.cell-hovered(c);
+                }
+            }
+            // `moved` fires only while a button is down; hover comes from the move events.
+            moved => { self.track(self.cell-at(self.mouse-x, self.mouse-y)); }
+            changed has-hover => {
+                if (!self.has-hover && root.hovered-cell != -1) {
+                    root.hovered-cell = -1;
+                    root.cell-hovered(-1);
+                }
+            }
+            pointer-event(e) => {
+                root.set-freeze(e.modifiers.alt);  // before the hover, so a move with ⌥ held is already frozen
+                if (e.kind == PointerEventKind.move) {
+                    self.track(self.cell-at(self.mouse-x, self.mouse-y));
+                    return;
+                }
+                if (e.button != PointerEventButton.left) { return; }
+                if (e.kind == PointerEventKind.down) {
+                    fs.focus();
+                    // A press on a cell the pointer has not hovered yet (a touch, or a synthetic event).
+                    self.track(self.cell-at(self.mouse-x, self.mouse-y));
+                } else if (e.kind == PointerEventKind.up && self.has-hover) {
+                    let c = self.cell-at(self.pressed-x, self.pressed-y);
+                    if (c < 0) { return; }
+                    if (e.modifiers.shift || e.modifiers.control || e.modifiers.meta) {
+                        root.cell-toggled(c);
+                    } else {
+                        root.cell-clicked(c);
+                    }
+                }
+            }
+            double-clicked => {
+                let c = self.cell-at(self.pressed-x, self.pressed-y);
+                if (c >= 0) { root.cell-double-clicked(c); }
+            }
         }
     }
 }

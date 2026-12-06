@@ -1,0 +1,1056 @@
+// isolver-components: the C10' component gallery and the components' input-path tests (S1 components,
+// docs/design/gui_s1_components.md).
+//
+//   isolver-components --gallery DIR        render every gallery page offscreen (Slint's software renderer
+//                                           on a headless platform: no window), one PNG per page into DIR
+//   isolver-components --window S [DIR]    show the gallery in a real window, flip through the pages in S
+//                                           seconds (snapshots into DIR when given), then quit
+//   isolver-components --test              drive ComponentTestbed through the real input path (pointer and
+//                                           key events dispatched to the window: hit-testing, TouchArea,
+//                                           FocusScope) into the adapters and the C3' logic; exit 1 on failure
+//
+// Data: the C7 fixtures (tests/fixtures/api) and gs::app::sample_node() for what they lack (8 actions,
+// blocked classes, an empty range). Headless runs need no display, so the tests run in CI without Xvfb.
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <nlohmann/json.hpp>
+#include <slint-platform.h>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "app/cards.hpp"
+#include "app/grid_model.hpp"
+#include "app/pk_cards.hpp"
+#include "app/pk_combo.hpp"
+#include "app/pk_grid.hpp"
+#include "app/pk_line.hpp"
+#include "app/pk_range.hpp"
+#include "app/pk_samples.hpp"
+#include "component_adapters.hpp"
+#include "fixtures.hpp"
+#include "png.hpp"
+
+namespace {
+
+namespace api = gs::api;
+namespace app = gs::app;
+using namespace isolver::pk;
+
+// ---- Headless platform: Slint's software renderer, no window system -------------------------------------------
+
+class HeadlessWindow : public slint::platform::WindowAdapter {
+ public:
+  slint::platform::SoftwareRenderer renderer_{slint::platform::SoftwareRenderer::RepaintBufferType::NewBuffer};
+  slint::PhysicalSize size_{slint::Size<uint32_t>{1280, 860}};
+  slint::PhysicalSize size() override { return size_; }
+  void set_size(slint::PhysicalSize s) override {
+    size_ = s;
+    window().dispatch_resize_event(slint::LogicalSize(slint::Size<float>{float(s.width), float(s.height)}));
+  }
+  slint::platform::AbstractRenderer& renderer() override { return renderer_; }
+  void set_visible(bool v) override {
+    if (v) window().dispatch_resize_event(slint::LogicalSize(slint::Size<float>{float(size_.width), float(size_.height)}));
+  }
+  void request_redraw() override {}
+  // RGBA8 of the whole window.
+  std::vector<uint8_t> render_rgba() {
+    slint::platform::update_timers_and_animations();
+    std::vector<slint::Rgb8Pixel> buf(size_t(size_.width) * size_.height);
+    renderer_.render(std::span<slint::Rgb8Pixel>(buf.data(), buf.size()), size_.width);
+    std::vector<uint8_t> out(buf.size() * 4);
+    for (size_t i = 0; i < buf.size(); ++i) {
+      out[4 * i] = buf[i].r;
+      out[4 * i + 1] = buf[i].g;
+      out[4 * i + 2] = buf[i].b;
+      out[4 * i + 3] = 255;
+    }
+    return out;
+  }
+};
+
+class HeadlessPlatform : public slint::platform::Platform {
+ public:
+  HeadlessWindow* last = nullptr;
+  std::unique_ptr<slint::platform::WindowAdapter> create_window_adapter() override {
+    auto w = std::make_unique<HeadlessWindow>();
+    last = w.get();
+    return w;
+  }
+};
+
+HeadlessPlatform* install_headless() {
+  auto p = std::make_unique<HeadlessPlatform>();
+  HeadlessPlatform* raw = p.get();
+  slint::platform::set_platform(std::move(p));
+  return raw;
+}
+
+// ---- Data ---------------------------------------------------------------------------------------------------
+
+api::ChanceView load_chance(const std::string& name) {
+  const auto d = nlohmann::json::parse(app::test::read_text(app::test::source_path("tests/fixtures/api/" + name + ".json")));
+  api::ChanceView v;
+  v.path = d.at("path");
+  for (const auto& c : d.at("cards")) {
+    api::CardOutcome o;
+    o.card = c.at("card");
+    const std::string s = c.at("state");
+    o.state = s == "dealt" ? api::CardState::kDealt : s == "isomorphic" ? api::CardState::kIsomorphic : api::CardState::kDead;
+    o.representative = c.at("representative");
+    v.cards.push_back(o);
+  }
+  return v;
+}
+
+int card(const char* s) { return *app::parse_card(s); }
+
+struct Data {
+  api::NavResult root = app::test::load_nav("nav_root");
+  api::NavResult facing = app::test::load_nav("nav_X_B18");
+  api::NavResult turn = app::test::load_nav("nav_X_B18_C_D8d");
+  api::ChanceView chance = load_chance("chance_X_B18_C");
+  std::vector<int32_t> flop{card("Qs"), card("Jh"), card("2h")};
+};
+
+api::NodeView eight_actions(const std::vector<int32_t>& board, bool values = true) {
+  app::SampleNodeOptions o;
+  o.actions = 8;
+  o.with_values = values;
+  return app::sample_node(board, o);
+}
+
+// ---- Gallery ------------------------------------------------------------------------------------------------
+
+template <class T>
+std::shared_ptr<slint::VectorModel<T>> model(std::vector<T> v = {}) {
+  return std::make_shared<slint::VectorModel<T>>(std::move(v));
+}
+
+GridSample grid_sample(const std::string& title, const app::GridModel& g, const app::FilterView& f = {},
+                       const std::vector<int>& selected = {}, int pinned = -1, int focus = -1,
+                       const app::HeatLegend* legend = nullptr) {
+  StrategyGridFeed feed;
+  feed.apply(g, f);
+  feed.set_selection(selected);
+  GridSample s{};
+  s.title = str(title);
+  s.cells = feed.cells;
+  s.bands = feed.bands;
+  s.descriptions = feed.descriptions;
+  s.selected = feed.selected;
+  s.pinned = pinned;
+  s.focus = focus;
+  HeatLegendFeed lf;
+  if (legend) lf.apply(*legend);
+  s.stops = lf.stops;
+  s.low = str(lf.low);
+  s.mid = str(lf.mid);
+  s.high = str(lf.high);
+  s.legend = str(lf.description);
+  return s;
+}
+
+GridSample value_sample(const std::string& title, const api::NodeView& n, app::GridOptions o) {
+  const app::GridModel g = app::build_grid(n, o);
+  const app::HeatLegend l =
+      app::heat_legend(app::value_scale(n, o), o.mode, o.format, double(n.header.pot));
+  return grid_sample(title, g, {}, {}, -1, -1, &l);
+}
+
+RangeSample range_sample(const std::string& title, const std::vector<float>& w, app::CardMask board, int focus = -1) {
+  RangeGridFeed f;
+  f.apply(w, board);
+  const app::Rgb fill = *app::Rgb::from_hex("#D6A84A");
+  RangeSample s{};
+  s.title = str(title);
+  s.weights = f.weights;
+  s.labels = f.labels;
+  s.blocked = f.blocked;
+  s.texts = f.texts;
+  s.descriptions = f.descriptions;
+  s.fill = color(fill);
+  s.fill_text = fill_text_color(fill);
+  s.caption = str(f.caption);
+  s.focus = focus;
+  return s;
+}
+
+SummarySample summary_sample(const std::string& title, const app::GridModel& g, const app::ActionFilter& filter) {
+  ActionSummaryFeed f;
+  f.apply(g, app::filter_view(g, filter), filter);
+  SummarySample s{};
+  s.title = str(title);
+  s.actions = f.actions;
+  s.mix = f.mix;
+  s.selected = f.selected;
+  s.states = f.chip_states;
+  s.descriptions = f.descriptions;
+  return s;
+}
+
+ComboSample combo_sample(const std::string& title, const api::NodeView& n, int seat, int cls, app::ComboSort sort,
+                         bool desc, bool frozen) {
+  app::ComboTableOptions o;
+  o.sort = sort;
+  o.descending = desc;
+  const app::ComboTable t = app::combo_table(n, seat, cls, o);
+  ComboDetailFeed f;
+  f.apply(t, sort, desc);
+  ComboSample s{};
+  s.title = str(title);
+  s.name = str(t.title);
+  s.caption = str(t.caption);
+  s.rows = f.rows;
+  s.columns = f.columns;
+  s.matrix = f.matrix;
+  s.mrows = f.matrix_rows;
+  s.mcols = f.matrix_columns;
+  s.class_row = f.class_row;
+  s.statuses = f.statuses;
+  s.descriptions = f.descriptions;
+  s.frozen = frozen;
+  s.sort_column = f.sort_column;
+  s.sort_descending = desc;
+  return s;
+}
+
+PickerSample picker_sample(const std::string& title, const std::vector<app::PickerCard>& cards, bool four, int focus) {
+  CardPickerFeed f;
+  f.apply(cards, four);
+  PickerSample s{};
+  s.title = str(title);
+  s.cards = f.cards;
+  s.descriptions = f.descriptions;
+  s.suit_colors = f.suit_colors;
+  s.header_colors = f.header_suit_colors;
+  s.focus = focus;
+  return s;
+}
+
+BoardSample board_sample(const std::string& title, const std::vector<int32_t>& board, int slots, bool four, int highlighted) {
+  BoardFeed f;
+  f.apply(board, slots, four);
+  BoardSample s{};
+  s.title = str(title);
+  s.slots = f.slots;
+  s.descriptions = f.descriptions;
+  s.suit_colors = f.suit_colors;
+  s.highlighted = highlighted;
+  return s;
+}
+
+std::vector<float> reach_row(const api::NodeView& n, int seat) {
+  const float* r = app::hand_row(n.reach, seat);
+  return r ? std::vector<float>(r, r + app::kNumCombos) : std::vector<float>(size_t(app::kNumCombos), 0.0f);
+}
+
+void fill_gallery(Gallery& g, const Data& d) {
+  const api::NodeView& root = d.root.node;
+  const app::CardMask flop = app::board_mask(d.flop);
+
+  // Page 0 (the S0 overview), from the fixtures.
+  {
+    StrategyGridFeed strat, heat;
+    app::GridOptions o;
+    const app::GridModel sg = app::build_grid(root, o);
+    strat.apply(sg);
+    o.mode = app::ViewMode::kEv;
+    heat.apply(app::build_grid(root, o));
+    ActionSummaryFeed sum;
+    sum.apply(sg, {}, {});
+    g.set_cells(strat.cells);
+    g.set_bands(strat.bands);
+    g.set_heat_cells(heat.cells);
+    g.set_actions(sum.actions);
+    g.set_mix_bands(sum.mix);
+    HeatLegendFeed lf;
+    lf.apply(app::heat_legend(app::value_scale(root, o), o.mode, o.format, double(root.header.pot)));
+    g.set_heat_stops(lf.stops);
+    RangeGridFeed rf;
+    rf.apply(reach_row(root, 1), flop);
+    g.set_range_weights(rf.weights);
+    g.set_class_labels(rf.labels);
+    CardPickerFeed cf;
+    cf.apply(app::picker_cards(d.chance, card("8d")), false);
+    g.set_cards(cf.cards);
+    BoardFeed bf;
+    bf.apply(d.flop, 5, false);
+    g.set_board(bf.slots);
+    ComboDetailFeed df;
+    df.apply(app::combo_table(root, root.header.actor, app::class_at(0, 1), {}), app::ComboSort::kEv, true);
+    g.set_combo_rows(df.rows);
+    g.set_combo_columns(df.columns);
+  }
+
+  // Page 1: strategy grids.
+  {
+    std::vector<GridSample> v;
+    app::GridOptions o;
+    const app::GridModel typical = app::build_grid(root, o);
+    v.push_back(grid_sample("Typical: flop root, OOP to act (fill = weight)", typical));
+    const app::ActionFilter bet{1};
+    v.push_back(grid_sample("Hover, pin AKs, ⇧-select, focus KQs, filter to Bet 18", typical,
+                            app::filter_view(typical, bet), {app::class_at(0, 2), app::class_at(0, 3), app::class_at(1, 3)},
+                            app::class_at(0, 1), app::class_at(1, 2)));
+    app::GridOptions full;
+    full.fill_by_weight = false;
+    const api::NodeView eight = eight_actions(d.flop);
+    v.push_back(grid_sample("8 actions, classic palette (Pio full cell)", app::build_grid(eight, full)));
+    app::GridOptions cb = full;
+    cb.palette.preset = app::PalettePreset::kColourBlind;
+    v.push_back(grid_sample("8 actions, colour-blind palette (Okabe-Ito)", app::build_grid(eight, cb)));
+    app::SampleNodeOptions empty;
+    empty.range_share = 0;
+    v.push_back(grid_sample("All zero: an empty range", app::build_grid(app::sample_node(d.flop, empty), o)));
+    v.push_back(grid_sample("No node", app::GridModel{}));
+    g.set_grid_samples(model(v));
+  }
+
+  // Page 2: value maps.
+  {
+    std::vector<GridSample> v;
+    app::GridOptions o;
+    o.mode = app::ViewMode::kEv;
+    v.push_back(value_sample("EV (diverging around the range EV)", d.facing.node, o));
+    o.mode = app::ViewMode::kEquity;
+    v.push_back(value_sample("Equity (diverging around 50%)", d.facing.node, o));
+    o.mode = app::ViewMode::kRange;
+    o.seat = 1;
+    v.push_back(value_sample("Range, IP (sequential 0..1)", root, o));
+    app::GridOptions sev;
+    sev.mode = app::ViewMode::kStrategyEv;
+    sev.format.units = app::Units::kPotPercent;
+    v.push_back(grid_sample("Strategy+EV, EV in % pot", app::build_grid(d.turn.node, sev)));
+    const std::vector<int32_t> aces{card("Ac"), card("Ad"), card("Ah"), card("Ks"), card("2c")};
+    v.push_back(grid_sample("Board A♣ A♦ A♥ K♠ 2♣: AA hatched", app::build_grid(app::sample_node(aces, {}), {})));
+    app::GridOptions ip;
+    ip.seat = 1;
+    v.push_back(grid_sample("Strategy mode, seat not to act (IP): range only", app::build_grid(root, ip)));
+    g.set_value_samples(model(v));
+  }
+
+  // Page 3: range grids.
+  {
+    std::vector<RangeSample> v;
+    v.push_back(range_sample("Empty range", std::vector<float>(size_t(app::kNumCombos), 0.0f), 0));
+    v.push_back(range_sample("IP range at the root (editable; hover)", reach_row(root, 1), flop));
+    std::vector<float> w(size_t(app::kNumCombos), 1.0f);
+    for (int k = 0; k < app::kNumClasses; ++k)
+      if (k % 7 == 3) app::paint_class(w, k, 0.5f, 0);
+      else if (k % 11 == 5) app::paint_class(w, k, 0.25f, 0);
+    v.push_back(range_sample("Full range, partial weights, keyboard focus", w, 0, app::class_at(1, 0)));
+    const std::vector<int32_t> aces{card("Ac"), card("Ad"), card("Ah")};
+    std::vector<float> top(size_t(app::kNumCombos), 0.0f);
+    for (int k = 0; k < app::kNumClasses; ++k)
+      if (k / 13 + k % 13 < 8) app::paint_class(top, k, 1.0f, app::board_mask(aces));
+    v.push_back(range_sample("Board A♣ A♦ A♥: AA blocked", top, app::board_mask(aces)));
+    g.set_range_samples(model(v));
+    g.set_brush_weight(0.5f);
+    g.set_brush_text("50%");
+  }
+
+  // Page 4: cards.
+  {
+    std::vector<PickerSample> p;
+    p.push_back(picker_sample("Turn after X, B18, C: 8♦ current, ~ isomorphic, 3 dead (hover 2♦)",
+                              app::picker_cards(d.chance, card("8d")), false, -1));
+    const int sel[] = {card("Qs"), card("Jh"), card("2h")};
+    p.push_back(picker_sample("Board picker, four-colour deck, 2♣ dead, focus 9♥",
+                              app::picker_cards(app::CardMask{1} << card("2c"), sel), true, card("9h")));
+    g.set_picker_samples(model(p));
+    std::vector<BoardSample> b;
+    b.push_back(board_sample("Empty board (5 slots)", {}, 5, false, -1));
+    b.push_back(board_sample("Flop Q♠ J♥ 2♥", d.flop, 5, false, -1));
+    b.push_back(board_sample("Turn 8♦, river slot highlighted (four-colour)", d.turn.node.header.board, 5, true, 4));
+    b.push_back(board_sample("Flop picker (3 slots), slot 2 highlighted", {card("As"), card("Kd")}, 3, false, 2));
+    g.set_board_samples(model(b));
+  }
+
+  // Page 5: action summaries.
+  {
+    std::vector<SummarySample> v;
+    const app::GridModel typical = app::build_grid(root, {});
+    v.push_back(summary_sample("Typical: flop root", typical, {}));
+    v.push_back(summary_sample("Click Bet 18: filter (Check dimmed)", typical, {1}));
+    const app::GridModel eight = app::build_grid(eight_actions(d.flop), {});
+    v.push_back(summary_sample("8 actions, ⌘-click filter to two", eight, {2, 5}));
+    app::SampleNodeOptions empty;
+    empty.range_share = 0;
+    v.push_back(summary_sample("All zero: an empty range", app::build_grid(app::sample_node(d.flop, empty), {}), {}));
+    g.set_summary_samples(model(v));
+  }
+
+  // Page 6: combo detail.
+  {
+    std::vector<ComboSample> v;
+    const int actor = root.header.actor;
+    v.push_back(combo_sample("Empty (nothing hovered)", root, actor, -1, app::ComboSort::kEv, true, false));
+    v.push_back(combo_sample("AJs: suited (diagonal), J♥ on the board blocks one, sorted by EV", root, actor,
+                             app::class_at(0, 3), app::ComboSort::kEv, true, false));
+    v.push_back(combo_sample("22: pair, 2♥ on the board blocks 3, combo order; frozen (⌥)", root, actor,
+                             app::class_at(12, 12), app::ComboSort::kCombo, false, true));
+    v.push_back(combo_sample("AKo: 8 actions, 12 offsuit combos, no values yet, sorted by weight",
+                             eight_actions(d.flop, false), 0, app::class_at(1, 0), app::ComboSort::kWeight, true, false));
+    g.set_combo_samples(model(v));
+  }
+
+  // Page 7: line and sparkline.
+  {
+    LineFeed lf;
+    const auto boxes = app::line_boxes(d.turn.line, d.turn.node.seats, d.turn.node.resolved_path, {},
+                                       app::BandOrder::kAggressiveFirst, {});
+    lf.apply(boxes, false);
+    g.set_line_boxes(lf.boxes);
+    std::vector<app::LineBox> long_line = boxes;
+    for (auto& b : long_line) b.current = false;
+    long_line.insert(long_line.end(), boxes.begin(), boxes.end());
+    LineFeed ll;
+    ll.apply(long_line, false);
+    g.set_line_boxes_long(ll.boxes);
+    const double target = 0.3;
+    const app::SparklinePath sp =
+        app::sparkline_path({0, 1, 2, 3, 4, 5}, {4.1, 2.5, 1.9, 1.5, 0.9, 0.5}, true, &target, 260.0 / 54.0);
+    g.set_spark_commands(str(sp.commands));
+    g.set_spark_view_width(float(sp.view_width));
+    g.set_spark_last_x(float(sp.last_x));
+    g.set_spark_last_y(float(sp.last_y));
+    g.set_spark_target_y(float(sp.target_y));
+    g.set_spark_description(str(sp.description));
+  }
+  g.set_palette_note("Palette: classic, plus the colour-blind preset (Okabe-Ito) on page 1");
+}
+
+const char* const kPageNames[] = {"overview", "strategy_grid", "value_maps", "range_grid", "cards", "summary", "combo_detail", "line"};
+constexpr int kPages = 8;
+
+// Hover targets per page (window coordinates), so the snapshots show the hover outline.
+void hover_for_page(Gallery& g, int page) {
+  auto& w = g.window();
+  auto move = [&](float x, float y) { w.dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{x, y})); };
+  const float cell = 290.0f / 13.0f;
+  switch (page) {
+    case 1:
+      move(g.get_hover_grid_x() + 2.5f * cell, g.get_hover_grid_y() + 2.5f * cell);  // QQ
+      break;
+    case 3:
+      move(g.get_hover_range_x() + 4.5f * cell, g.get_hover_range_y() + 1.5f * cell);  // KTs
+      break;
+    case 4: {
+      // 2♦ in the first picker (560 x 190): columns A..2, rows ♠ ♥ ♦ ♣.
+      const float cw = (560.0f - 12 - 18 - 36) / 13, rh = (190.0f - 22 - 16 - 22 - 9) / 4;
+      move(g.get_hover_picker_x() + 6 + 18 + 12 * (cw + 3) + cw / 2, g.get_hover_picker_y() + 22 + 16 + 2 * (rh + 3) + rh / 2);
+      break;
+    }
+    default:
+      w.dispatch_pointer_exit_event();
+  }
+}
+
+int run_gallery_headless(const std::string& dir) {
+  HeadlessPlatform* platform = install_headless();
+  Data d;
+  auto g = Gallery::create();
+  fill_gallery(*g, d);
+  g->show();
+  HeadlessWindow* win = platform->last;
+  win->set_size(slint::PhysicalSize(slint::Size<uint32_t>{1280, 860}));
+  std::filesystem::create_directories(dir);
+  int failures = 0;
+  for (int p = 0; p < kPages; ++p) {
+    g->set_page(p);
+    win->render_rgba();  // lay out the page, so the hover targets are known
+    hover_for_page(*g, p);
+    const auto rgba = win->render_rgba();
+    const std::string file = dir + "/gallery_p" + std::to_string(p) + "_" + kPageNames[p] + ".png";
+    std::string err;
+    if (!isolver::write_png_rgba(file, rgba.data(), win->size_.width, win->size_.height, &err)) {
+      std::fprintf(stderr, "isolver-components: %s: %s\n", file.c_str(), err.c_str());
+      ++failures;
+    } else {
+      std::printf("wrote %s\n", file.c_str());
+    }
+  }
+  g->hide();
+  return failures ? 1 : 0;
+}
+
+int run_gallery_window(double seconds, const std::string& dir) {
+  Data d;
+  auto g = Gallery::create();
+  fill_gallery(*g, d);
+  if (!dir.empty()) std::filesystem::create_directories(dir);
+  g->show();
+  const auto step = std::chrono::milliseconds(int64_t(std::max(0.4, seconds / kPages) * 1000));
+  int page = 0;
+  slint::Timer timer;
+  timer.start(slint::TimerMode::Repeated, step, [&] {
+    if (!dir.empty()) {
+      hover_for_page(*g, page);
+      if (auto buf = g->window().take_snapshot()) {
+        const std::string file = dir + "/gallery_window_p" + std::to_string(page) + "_" + kPageNames[page] + ".png";
+        if (isolver::write_png_rgba(file, reinterpret_cast<const uint8_t*>(buf->begin()), buf->width(), buf->height()))
+          std::printf("wrote %s\n", file.c_str());
+      }
+    }
+    if (++page >= kPages) {
+      timer.stop();
+      g->hide();
+      slint::quit_event_loop();
+      return;
+    }
+    g->set_page(page);
+  });
+  slint::run_event_loop();
+  return 0;
+}
+
+// ---- Input-path tests -------------------------------------------------------------------------------------
+
+struct Tester {
+  int failures = 0, checks = 0;
+  void check(bool ok, const std::string& what) {
+    ++checks;
+    if (!ok) ++failures;
+    std::printf("%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+  }
+};
+
+struct Rgb8 {
+  int r, g, b;
+};
+
+int run_tests(const std::string& snapshot_dir) {
+  HeadlessPlatform* platform = install_headless();
+  Data d;
+  const api::NodeView& root = d.root.node;
+  auto tb = ComponentTestbed::create();
+  tb->show();
+  HeadlessWindow* win = platform->last;
+  win->set_size(slint::PhysicalSize(slint::Size<uint32_t>{1000, 1000}));
+  auto& w = tb->window();
+  Tester t;
+  std::vector<std::string> events;
+  auto saw = [&](const std::string& e) { return std::find(events.begin(), events.end(), e) != events.end(); };
+  auto pos = [](float x, float y) { return slint::LogicalPosition(slint::Point<float>{x, y}); };
+  auto move = [&](float x, float y) { w.dispatch_pointer_move_event(pos(x, y)); };
+  auto press = [&](float x, float y) { w.dispatch_pointer_press_event(pos(x, y), slint::PointerEventButton::Left); };
+  auto release = [&](float x, float y) { w.dispatch_pointer_release_event(pos(x, y), slint::PointerEventButton::Left); };
+  auto click = [&](float x, float y) { move(x, y), press(x, y), release(x, y); };
+  auto key = [&](std::u8string_view k) {
+    w.dispatch_key_press_event(slint::SharedString(k));
+    w.dispatch_key_release_event(slint::SharedString(k));
+  };
+  auto key_s = [&](const char* s) { key(std::u8string_view(reinterpret_cast<const char8_t*>(s))); };
+  auto with = [&](std::u8string_view modifier, const std::function<void()>& f) {
+    w.dispatch_key_press_event(slint::SharedString(modifier));
+    f();
+    w.dispatch_key_release_event(slint::SharedString(modifier));
+  };
+  using namespace slint::platform;
+  std::vector<uint8_t> frame;
+  auto render = [&] { frame = win->render_rgba(); };
+  auto pixel = [&](int x, int y) {
+    const size_t i = (size_t(y) * win->size_.width + size_t(x)) * 4;
+    return Rgb8{frame[i], frame[i + 1], frame[i + 2]};
+  };
+  auto near = [](Rgb8 a, const app::Rgb& b, int tol = 3) {
+    return std::abs(a.r - int(std::lround(b.r * 255))) <= tol && std::abs(a.g - int(std::lround(b.g * 255))) <= tol &&
+           std::abs(a.b - int(std::lround(b.b * 255))) <= tol;
+  };
+
+  // ---- StrategyGrid at (10, 10), 390 x 390 -------------------------------------------------------------------
+  const float gcw = (390.0f - 12) / 13, gp = gcw + 1;  // cell width, pitch
+  auto gcx = [&](int c) { return 10 + (c % 13) * gp + gcw / 2; };
+  auto gcy = [&](int c) { return 10 + (c / 13) * gp + gcw / 2; };
+  app::GridModel grid = app::build_grid(root, {});
+  app::ActionFilter filter;
+  app::GridInteraction ia;
+  StrategyGridFeed gfeed;
+  ActionSummaryFeed sfeed;
+  auto apply_grid = [&] {
+    const app::FilterView fv = app::filter_view(grid, filter);
+    gfeed.apply(grid, fv);
+    gfeed.set_selection(ia.selection);
+    sfeed.apply(grid, fv, filter);
+    tb->set_grid_pinned(ia.pinned);
+  };
+  apply_grid();
+  tb->set_grid_cells(gfeed.cells);
+  tb->set_grid_bands(gfeed.bands);
+  tb->set_grid_descriptions(gfeed.descriptions);
+  tb->set_grid_selected(gfeed.selected);
+  tb->set_summary_actions(sfeed.actions);
+  tb->set_summary_mix(sfeed.mix);
+  tb->set_summary_selected(sfeed.selected);
+  tb->set_summary_states(sfeed.chip_states);
+  tb->on_grid_cell_hovered([&](int c) { events.push_back("hover:" + std::to_string(c)); ia.hover(c); });
+  tb->on_grid_cell_clicked([&](int c) { events.push_back("click:" + std::to_string(c)); ia.click(c, false); apply_grid(); });
+  tb->on_grid_cell_toggled([&](int c) { events.push_back("toggle:" + std::to_string(c)); ia.click(c, true); apply_grid(); });
+  tb->on_grid_cell_activated([&](int c) { events.push_back("activate:" + std::to_string(c)); ia.activate(c); apply_grid(); });
+  tb->on_grid_cell_double_clicked([&](int c) { events.push_back("double:" + std::to_string(c)); });
+  tb->on_grid_focus_moved([&](int c) { events.push_back("focus:" + std::to_string(c)); ia.focused = c; });
+  tb->on_grid_freeze_changed([&](bool f) { events.push_back(std::string("freeze:") + (f ? "1" : "0")); ia.frozen = f; });
+  tb->on_summary_action_clicked([&](int a, bool add) {
+    events.push_back("action:" + std::to_string(a) + (add ? "+" : ""));
+    filter = app::toggled(filter, a, add);
+    apply_grid();
+  });
+  tb->on_summary_filter_cleared([&] { events.push_back("filter-cleared"); filter.clear(); apply_grid(); });
+
+  const int ajs = app::class_at(0, 3);
+  move(gcx(ajs), gcy(ajs));
+  t.check(tb->get_grid_hovered() == ajs && saw("hover:3") && ia.hovered == ajs,
+          "grid: pointer over AJs -> hovered-cell 3, cell-hovered(3) -> GridInteraction.hovered");
+  events.clear();
+  click(gcx(ajs), gcy(ajs));
+  t.check(saw("click:3") && ia.pinned == ajs && tb->get_grid_pinned() == ajs && tb->get_grid_has_focus(),
+          "grid: click AJs -> cell-clicked(3) -> pinned, grid focused");
+  events.clear();
+  with(key_codes::Shift, [&] { click(gcx(app::class_at(0, 5)), gcy(app::class_at(0, 5))); });
+  with(key_codes::Control, [&] { click(gcx(app::class_at(1, 2)), gcy(app::class_at(1, 2))); });
+  t.check(saw("toggle:5") && saw("toggle:15") && ia.is_selected(5) && ia.is_selected(15) && ia.pinned == ajs &&
+              tb->get_grid_selected()->row_count() == 2,
+          "grid: Shift-click A9s and Ctrl-click KQs -> cell-toggled -> selection of 2, pin kept");
+  events.clear();
+  key(key_codes::RightArrow);
+  key(key_codes::DownArrow);
+  t.check(saw("focus:4") && saw("focus:17") && tb->get_grid_focus() == 17 && ia.focused == 17,
+          "grid: Right, Down from the pin AJs -> focus-cell 4, 17");
+  key(key_codes::Return);
+  t.check(saw("activate:17") && ia.pinned == 17, "grid: Return -> cell-activated(17) -> pinned");
+  events.clear();
+  key(key_codes::Escape);
+  t.check(events.empty(), "grid: Escape is left to the window (not consumed by the grid)");
+  w.dispatch_key_press_event(slint::SharedString(key_codes::Alt));
+  t.check(saw("freeze:1") && ia.frozen, "grid: Alt pressed -> freeze-changed(true)");
+  events.clear();
+  const int before_freeze = ia.hovered;
+  move(gcx(0), gcy(0));
+  t.check(saw("hover:0") && ia.hovered == before_freeze && before_freeze != 0, "grid: hover while frozen is reported but ignored by GridInteraction");
+  w.dispatch_key_release_event(slint::SharedString(key_codes::Alt));
+  t.check(saw("freeze:0") && !ia.frozen, "grid: Alt released -> freeze-changed(false)");
+  events.clear();
+  move(5, 5);
+  t.check(tb->get_grid_hovered() == -1 && saw("hover:-1"), "grid: pointer leaves -> hovered-cell -1, cell-hovered(-1)");
+  // ⌥ freeze cannot get stuck: focus moves away while Alt is held, the release goes elsewhere.
+  events.clear();
+  tb->invoke_focus_grid();
+  w.dispatch_key_press_event(slint::SharedString(key_codes::Alt));
+  const bool frozen_by_key = ia.frozen && saw("freeze:1");
+  tb->invoke_focus_range();
+  slint::platform::update_timers_and_animations();  // runs `changed has-focus`
+  const bool released_on_blur = !ia.frozen && saw("freeze:0") && !tb->get_grid_freeze();
+  w.dispatch_key_release_event(slint::SharedString(key_codes::Alt));
+  t.check(frozen_by_key && released_on_blur, "grid: Alt pressed (grid focused) freezes; focus moving away releases the freeze");
+  // ⌥ freeze without keyboard focus (focus is on the range grid): follows the Alt modifier of pointer events.
+  events.clear();
+  w.dispatch_key_press_event(slint::SharedString(key_codes::Alt));
+  move(gcx(ajs), gcy(ajs));
+  const bool frozen_by_pointer = ia.frozen && saw("freeze:1") && ia.hovered != ajs;
+  move(gcx(0), gcy(0));
+  const bool still_frozen = ia.frozen && ia.hovered != 0;
+  w.dispatch_key_release_event(slint::SharedString(key_codes::Alt));  // not seen by the grid
+  move(gcx(1), gcy(1));
+  t.check(frozen_by_pointer && still_frozen && saw("freeze:0") && !ia.frozen && ia.hovered == 1,
+          "grid: without focus, a move with Alt held freezes, hovers are ignored; the next move without Alt "
+          "unfreezes and the hover follows again");
+  // Release while the pointer rests: the current hover is reported again.
+  events.clear();
+  tb->invoke_focus_grid();
+  w.dispatch_key_press_event(slint::SharedString(key_codes::Alt));
+  move(gcx(2), gcy(2));
+  const bool held = ia.frozen && ia.hovered == 1;
+  w.dispatch_key_release_event(slint::SharedString(key_codes::Alt));
+  t.check(held && !ia.frozen && ia.hovered == 2, "grid: Alt released -> the hover reached while frozen is reported again");
+  move(5, 5);
+
+  // Pixels: band colours at the bottom of in-range cells (fill = weight), not-in-range grey.
+  render();
+  {
+    int checked = 0, wrong = 0;
+    std::string first_wrong;
+    auto sample = [&](int cls, float x, float y, const app::Rgb& want) {
+      ++checked;
+      const Rgb8 got = pixel(int(x), int(y));
+      if (near(got, want)) return;
+      if (wrong++ == 0)
+        first_wrong = "; first: " + grid.cells[size_t(cls)].label + " got " + std::to_string(got.r) + "," + std::to_string(got.g) +
+                      "," + std::to_string(got.b) + " want " + want.hex();
+    };
+    for (const auto& c : grid.cells) {
+      const float x0 = 10 + (c.cls % 13) * gp, y1 = 10 + (c.cls / 13) * gp + gcw;
+      if (c.state == app::CellState::kNotInRange) {
+        sample(c.cls, x0 + gcw / 2, y1 - 5, *app::Rgb::from_hex("#3A3A3A"));
+        continue;
+      }
+      for (const auto& b : grid.bands) {
+        if (b.cell != c.cls || b.x1 - b.x0 < 0.3f || c.fill < 0.3f) continue;
+        sample(c.cls, x0 + (b.x0 + b.x1) / 2 * gcw, y1 - 5, b.color);
+        break;
+      }
+    }
+    t.check(checked > 100 && wrong == 0, "grid pixels: " + std::to_string(checked) + " cells sampled, " +
+                                             std::to_string(wrong) + " wrong (band colours, not-in-range grey)" + first_wrong);
+  }
+
+  // ---- ActionSummary at (10, 600), 780 x 64: filter loop -----------------------------------------------------
+  // Chips (display order: Bet 18, Check) are laid out left to right from x = 16, y = 600 + 6 + 8 + 6.
+  render();
+  {
+    const float chip_y = 600 + 6 + 8 + 6 + 19;
+    events.clear();
+    click(40, chip_y);  // the first chip: Bet 18 (engine index 1)
+    const bool first = saw("action:1") && filter == app::ActionFilter{1} && !tb->get_summary_has_focus();
+    std::vector<int> states;
+    for (size_t i = 0; i < tb->get_summary_states()->row_count(); ++i) states.push_back(*tb->get_summary_states()->row_data(i));
+    t.check(first && states == std::vector<int>{1, 2}, "summary: click Bet 18 -> action-clicked(1) -> filter {1}, chips selected / dimmed, no focus taken");
+    // The check band of a mixed cell is now drawn at 25% alpha.
+    render();
+    int dimmed = 0, total = 0;
+    for (const auto& b : grid.bands) {
+      if (b.action != 0 || b.x1 - b.x0 < 0.3f || grid.cells[size_t(b.cell)].fill < 0.3f) continue;
+      const float x0 = 10 + (b.cell % 13) * gp, y1 = 10 + (b.cell / 13) * gp + gcw;
+      ++total;
+      dimmed += !near(pixel(int(x0 + (b.x0 + b.x1) / 2 * gcw), int(y1 - 3)), b.color, 10);
+    }
+    t.check(total > 10 && dimmed == total, "grid pixels: " + std::to_string(dimmed) + " of " + std::to_string(total) +
+                                               " Check bands dimmed by the filter");
+    events.clear();
+    with(key_codes::Control, [&] { click(200, chip_y); });  // second chip (Check) with Ctrl: add
+    t.check(saw("action:0+") && filter == (app::ActionFilter{0, 1}), "summary: Ctrl-click Check -> action-clicked(0, add) -> filter {0, 1}");
+    // A click does not focus the summary: Space (units) and Esc (unpin, then filters) reach the window.
+    events.clear();
+    key(key_codes::Space);
+    key(key_codes::Escape);
+    t.check(events.empty() && filter == (app::ActionFilter{0, 1}) && !tb->get_summary_has_focus(),
+            "summary: after chip clicks, Space and Escape are not consumed by the summary");
+    tb->invoke_focus_summary();
+    key(key_codes::Escape);
+    t.check(saw("filter-cleared") && filter.empty() && tb->get_summary_selected()->row_count() == 0,
+            "summary: keyboard focus (focus-summary) + Escape -> filter-cleared -> no filter");
+    events.clear();
+    key(key_codes::Escape);
+    t.check(!saw("filter-cleared"), "summary: Escape without a filter is not consumed");
+    tb->set_summary_focus(1);
+    key(key_codes::Space);
+    t.check(saw("action:0") && filter == app::ActionFilter{0}, "summary: keyboard focus chip 2 + Space -> action-clicked(0)");
+  }
+
+  // ---- RangeGrid at (410, 10), 390 x 390: paint loop ---------------------------------------------------------
+  {
+    RangeEditor ed(app::board_mask(d.flop));
+    int undo_steps = 0;
+    ed.on_undo = [&](const app::RangeStroke::Undo&) { ++undo_steps; };
+    ed.on_brush_changed = [&] { tb->set_range_brush(ed.brush()); };
+    tb->set_range_weights(ed.feed.weights);
+    tb->set_range_labels(ed.feed.labels);
+    tb->set_range_blocked(ed.feed.blocked);
+    tb->set_range_texts(ed.feed.texts);
+    tb->set_range_descriptions(ed.feed.descriptions);
+    tb->on_range_stroke_started([&](int c, bool erase, bool rect) {
+      events.push_back("stroke:" + std::to_string(c) + (erase ? "e" : "") + (rect ? "r" : ""));
+      ed.stroke_started(c, erase, rect);
+    });
+    tb->on_range_stroke_moved([&](int c) { events.push_back("moved:" + std::to_string(c)); ed.stroke_moved(c); });
+    tb->on_range_paint_finished([&] { events.push_back("finished"); ed.stroke_finished(); });
+    tb->on_range_key_painted([&](int c, bool erase) { events.push_back("key:" + std::to_string(c) + (erase ? "e" : "")); ed.key_painted(c, erase); });
+    tb->on_range_brush_preset_requested([&](int i) { events.push_back("preset:" + std::to_string(i)); ed.brush_preset(i); });
+    tb->on_range_paint([&](int c, float wt) { events.push_back("paint:" + std::to_string(c) + "@" + std::to_string(int(wt * 100))); });
+    auto rcx = [&](int c) { return 410 + (c % 13) * gp + gcw / 2; };
+    auto rcy = [&](int c) { return 10 + (c / 13) * gp + gcw / 2; };
+    auto cw_of = [&](int c) { return app::class_weights(ed.weights(), app::board_mask(d.flop))[size_t(c)]; };
+    events.clear();
+    // Drag AA -> AKs -> AQs.
+    move(rcx(0), rcy(0));
+    press(rcx(0), rcy(0));
+    move(rcx(1), rcy(1));
+    move(rcx(1) + 3, rcy(1));  // same cell: no second report
+    move(rcx(2), rcy(2));
+    release(rcx(2), rcy(2));
+    t.check(saw("stroke:0") && saw("moved:1") && saw("moved:2") && saw("finished") &&
+                std::count(events.begin(), events.end(), std::string("moved:1")) == 1,
+            "range: press AA, drag over AKs and AQs, release -> stroke-started(0), stroke-moved(1), (2), paint-finished");
+    t.check(cw_of(0) == 1 && cw_of(1) == 1 && cw_of(2) == 1 && undo_steps == 1 && *ed.feed.weights->row_data(1) == 1.0f,
+            "range: the three classes painted at the brush (100%), one undo step, model updated");
+    t.check(saw("paint:0@100") && saw("paint:2@100"), "range: the S0 paint(class, weight) callback still fires");
+    render();
+    t.check(near(pixel(int(rcx(0)), int(rcy(0) + gcw / 2 - 2)), *app::Rgb::from_hex("#D6A84A")),
+            "range pixels: AA filled with the fill colour");
+    // A click on a class already at the brush weight clears it.
+    click(rcx(1), rcy(1));
+    t.check(cw_of(1) == 0 && undo_steps == 2, "range: click on AKs at the brush weight -> cleared (toggle), undo step 2");
+    // Alt: erase.
+    events.clear();
+    with(key_codes::Alt, [&] { click(rcx(0), rcy(0)); });
+    t.check(saw("stroke:0e") && cw_of(0) == 0, "range: Alt-click AA -> stroke-started(erase) -> 0");
+    // Shift: rectangle KK..33-ish (rows 1-3, columns 1-3), then shrink back to 2 x 1.
+    events.clear();
+    w.dispatch_key_press_event(slint::SharedString(key_codes::Shift));
+    move(rcx(app::class_at(1, 1)), rcy(app::class_at(1, 1)));
+    press(rcx(app::class_at(1, 1)), rcy(app::class_at(1, 1)));
+    move(rcx(app::class_at(3, 3)), rcy(app::class_at(3, 3)));
+    int rect = 0;
+    for (int r = 1; r <= 3; ++r)
+      for (int c = 1; c <= 3; ++c) rect += cw_of(app::class_at(r, c)) > 0.99;
+    move(rcx(app::class_at(2, 1)), rcy(app::class_at(2, 1)));
+    release(rcx(app::class_at(2, 1)), rcy(app::class_at(2, 1)));
+    w.dispatch_key_release_event(slint::SharedString(key_codes::Shift));
+    t.check(saw("stroke:14r") && rect == 9 && cw_of(app::class_at(3, 3)) == 0 && cw_of(app::class_at(2, 1)) > 0.99,
+            "range: Shift-drag KK -> JJ paints a 3 x 3 rectangle, shrinking it restores the rest");
+    // Keyboard: 2 = 50% brush, arrows, Space paints, Delete erases.
+    events.clear();
+    tb->invoke_focus_range();
+    key_s("2");
+    t.check(saw("preset:2") && ed.brush() == 0.5f, "range: key 2 -> brush-preset-requested(2) -> brush 50%");
+    tb->set_range_focus(app::class_at(5, 5));
+    key(key_codes::RightArrow);
+    key(key_codes::Space);
+    const int k = app::class_at(5, 6);
+    t.check(saw("key:" + std::to_string(k)) && std::fabs(cw_of(k) - 0.5) < 1e-6, "range: Right + Space -> key-painted -> 50%");
+    key(key_codes::Delete);
+    t.check(saw("key:" + std::to_string(k) + "e") && cw_of(k) == 0, "range: Delete -> key-painted(erase) -> 0");
+    // A drag that leaves the grid paints nothing outside it (Swift GridGeometry.hit returns nil there).
+    {
+      const auto before = app::class_weights(ed.weights(), app::board_mask(d.flop));
+      const int start = app::class_at(4, 8);  // 94s
+      events.clear();
+      move(rcx(start), rcy(start));
+      press(rcx(start), rcy(start));
+      move(820, rcy(app::class_at(5, 0)));
+      move(900, rcy(app::class_at(9, 0)));
+      move(rcx(app::class_at(12, 3)), 420);
+      release(rcx(app::class_at(12, 3)), 420);
+      const auto after = app::class_weights(ed.weights(), app::board_mask(d.flop));
+      int changed = 0;
+      for (int c = 0; c < 169; ++c) changed += c != start && after[size_t(c)] != before[size_t(c)];
+      t.check(changed == 0 && after[size_t(start)] > 0 && !saw("moved:" + std::to_string(app::class_at(5, 12))) &&
+                  saw("finished"),
+              "range: press 94s, drag out past the right and bottom edges -> only 94s painted (" + std::to_string(changed) +
+                  " others changed)");
+      // A ⇧-rectangle still clamps: overshooting the bottom-right corner spans to 22.
+      events.clear();
+      w.dispatch_key_press_event(slint::SharedString(key_codes::Shift));
+      move(rcx(app::class_at(11, 11)), rcy(app::class_at(11, 11)));
+      press(rcx(app::class_at(11, 11)), rcy(app::class_at(11, 11)));
+      move(990, 420);
+      release(990, 420);
+      w.dispatch_key_release_event(slint::SharedString(key_codes::Shift));
+      const auto rect_after = app::class_weights(ed.weights(), app::board_mask(d.flop));
+      t.check(rect_after[size_t(app::class_at(12, 12))] > 0.49f && rect_after[size_t(app::class_at(11, 12))] > 0.49f,
+              "range: Shift-drag 33 past the corner -> the rectangle clamps to 22");
+    }
+    // WeightBar: the slider follows the brush after the user dragged it (the binding is not lost).
+    {
+      tb->set_brush_text(slint::SharedString(ed.brush_text()));
+      ed.on_brush_changed = [&] {
+        tb->set_range_brush(ed.brush());
+        tb->set_brush_text(slint::SharedString(ed.brush_text()));
+      };
+      std::vector<float> reported;
+      tb->on_brush_weight_changed([&](float wt) { reported.push_back(wt); ed.set_brush(wt); });
+      slint::platform::update_timers_and_animations();
+      const float initial = tb->get_brush_slider_percent();
+      // The slider sits after the "Weight" label: drag from its left part to the right.
+      move(560 + 70, 470 + 14);
+      press(560 + 70, 470 + 14);
+      move(560 + 110, 470 + 14);
+      move(560 + 150, 470 + 14);
+      release(560 + 150, 470 + 14);
+      slint::platform::update_timers_and_animations();
+      const float dragged = tb->get_brush_slider_percent();
+      t.check(std::fabs(initial - 50) < 0.5f && !reported.empty() && std::fabs(dragged - 50) > 1 &&
+                  std::fabs(ed.brush() * 100 - dragged) < 1.0f,
+              "weight bar: drag the slider " + std::to_string(int(initial)) + "% -> " + std::to_string(int(dragged)) +
+                  "% -> weight-changed -> brush " + ed.brush_text());
+      tb->invoke_focus_range();
+      key_s("4");
+      slint::platform::update_timers_and_animations();
+      const float after4 = tb->get_brush_slider_percent();
+      key_s("0");
+      slint::platform::update_timers_and_animations();
+      const float after0 = tb->get_brush_slider_percent();
+      t.check(std::fabs(after4 - 100) < 0.5f && std::fabs(after0) < 0.5f && ed.brush() == 0.0f,
+              "weight bar: after a drag, keys 4 and 0 still move the slider (" + std::to_string(after4) + ", " +
+                  std::to_string(after0) + ")");
+    }
+  }
+
+  // ---- CardPicker at (10, 410), 520 x 170 and BoardSlots at (560, 410) ----------------------------------------
+  {
+    CardPickerFeed cf;
+    cf.apply(app::picker_cards(d.chance, -1), false);
+    tb->set_picker_cards(cf.cards);
+    tb->set_picker_descriptions(cf.descriptions);
+    app::CardTyping typing;
+    std::vector<int> picks;
+    std::vector<std::string> typed_texts;
+    tb->on_picker_picked([&](int c) { picks.push_back(c); });
+    tb->on_picker_typed([&](slint::SharedString s) {
+      typed_texts.emplace_back(std::string_view(s.data(), s.size()));
+      if (auto c = typing.feed(std::string_view(s.data(), s.size()))) picks.push_back(*c);
+    });
+    const float pcw = (520.0f - 12 - 18 - 36) / 13, prh = (170.0f - 22 - 16 - 22 - 9) / 4;
+    auto pcx = [&](int c) { return 10 + 6 + 18 + app::picker_column(c) * (pcw + 3) + pcw / 2; };
+    auto pcy = [&](int c) { return 410 + 22 + 16 + app::picker_row(c) * (prh + 3) + prh / 2; };
+    render();
+    click(pcx(card("8d")), pcy(card("8d")));
+    t.check(picks == std::vector<int>{card("8d")}, "picker: click 8d -> picked(8d)");
+    click(pcx(card("Qs")), pcy(card("Qs")));
+    t.check(picks.size() == 1, "picker: click the dead Qs -> nothing");
+    move(pcx(card("2d")), pcy(card("2d")));
+    t.check(tb->get_picker_hovered() == card("2d"), "picker: hover 2d (isomorphic) -> hovered-card, its description in the title");
+    picks.clear();
+    key_s("7");
+    key_s("h");
+    t.check(picks == std::vector<int>{card("7h")}, "picker: typing 7 h -> typed() -> CardTyping -> 7h");
+    picks.clear();
+    key_s("8");
+    with(key_codes::Shift, [&] { key_s("D"); });
+    t.check(picks == std::vector<int>{card("8d")} && typed_texts == std::vector<std::string>{"7", "h", "8", "D"},
+            "picker: 8 then Shift+D -> 8d (Shift itself is not typed)");
+    tb->set_picker_focus(-1);
+    key(key_codes::Space);
+    key(key_codes::Delete);
+    key(key_codes::F1);
+    with(key_codes::Control, [] {});
+    t.check(typed_texts.size() == 4, "picker: Space without a focus card, Delete, F1 and Ctrl are not typed (" +
+                                         std::to_string(typed_texts.size() - 4) + " extra)");
+    picks.clear();
+    tb->set_picker_focus(card("As"));
+    key(key_codes::RightArrow);
+    key(key_codes::DownArrow);
+    key(key_codes::Return);
+    t.check(tb->get_picker_focus() == card("Kh") && picks == std::vector<int>{card("Kh")},
+            "picker: Right, Down from A♠ -> K♥, Return -> picked(Kh)");
+
+    BoardFeed bf;
+    bf.apply(d.flop, 5, false);
+    tb->set_board_slots(bf.slots);
+    int slot = -1;
+    tb->on_board_slot_clicked([&](int s) { slot = s; });
+    render();
+    click(560 + 3 * 34 + 6 + 15, 430);  // the turn slot: 30 px cards, 4 px spacing, 6 px gap before the turn
+    t.check(slot == 3, "board: click the empty turn slot -> slot-clicked(3)");
+  }
+
+  // ---- ComboDetail at (10, 680), 780 x 190 -------------------------------------------------------------------
+  {
+    app::ComboTableOptions o;
+    int offsuit = -1;  // the in-range offsuit class with the most weight: 12 rows with a strategy each
+    for (const auto& c : grid.cells)
+      if (c.state == app::CellState::kInRange && c.label.back() == 'o' && (offsuit < 0 || c.fill > grid.cells[size_t(offsuit)].fill))
+        offsuit = c.cls;
+    app::ComboTable table = app::combo_table(root, root.header.actor, offsuit, o);
+    ComboDetailFeed df;
+    df.apply(table, o.sort, o.descending);
+    tb->set_combo_rows(df.rows);
+    tb->set_combo_columns(df.columns);
+    tb->set_combo_matrix(df.matrix);
+    tb->set_combo_matrix_rows(df.matrix_rows);
+    tb->set_combo_matrix_columns(df.matrix_columns);
+    tb->set_combo_sort_column(df.sort_column);
+    tb->set_combo_statuses(df.statuses);
+    tb->set_combo_title(str(df.title));
+    tb->set_combo_caption(str(df.caption));
+    std::string copied;
+    tb->on_combo_sort_requested([&](int col) {
+      if (auto s = app::sort_on_click(table, col, df.sort_column, df.descending)) {
+        const bool desc = s->descending;
+        app::sort_combo_table(table, s->sort, desc);
+        df.apply(table, s->sort, desc);
+        tb->set_combo_rows(df.rows);
+        tb->set_combo_matrix(df.matrix);
+        tb->set_combo_sort_column(df.sort_column);
+        tb->set_combo_sort_descending(desc);
+      }
+    });
+    tb->on_combo_copy_requested([&] { copied = app::combo_table_tsv(table); });
+    render();
+    const float table_x = 10 + 12 + 24 + 4 * (38 + 3) + 12, header_y = 680 + 26 + 8;
+    const int weight_col = int(table.columns.size());  // "Weight" is the last column
+    click(table_x + 52 + 84 + (weight_col - 1) * 50 + 25, header_y);
+    t.check(tb->get_combo_sort_column() == weight_col && table.rows.front().weight >= table.rows.back().weight,
+            "combo: click the Weight header -> sort-requested -> sorted by weight");
+    click(table_x + 10, header_y);
+    t.check(tb->get_combo_sort_column() == 0 && table.rows.front().source == 0,
+            "combo: click the combo header -> combo order (sort-column " + std::to_string(tb->get_combo_sort_column()) +
+                ", first row source " + std::to_string(table.rows.front().source) + ")");
+    click(10 + 780 - 6 - 24, 680 + 12);
+    t.check(copied.rfind("combo\t", 0) == 0, "combo: Copy -> copy-requested -> TSV with a header");
+    // Narrow panel: the table scrolls horizontally instead of clipping its last columns.
+    const bool fits_wide = !tb->get_combo_overflows();
+    tb->set_combo_width(330);
+    render();
+    const bool overflows = tb->get_combo_overflows();
+    move(10 + 300, 680 + 100);
+    w.dispatch_pointer_scroll_event(pos(10 + 300, 680 + 100), -200, 0);
+    // Wheel scrolling is animated (real time): poll until it moved, at most 3 s.
+    float scrolled = 0;
+    for (int i = 0; i < 150 && scrolled <= 20; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      slint::platform::update_timers_and_animations();
+      scrolled = tb->get_combo_scroll_x();
+    }
+    t.check(fits_wide && overflows && scrolled > 20,
+            "combo: 780 px fits; 330 px overflows and scrolls horizontally (" + std::to_string(int(scrolled)) + " px" + (fits_wide ? "" : ", 780 px overflows") + (overflows ? "" : ", 330 px fits") + ")");
+    tb->set_combo_width(780);
+  }
+
+  // ---- LineView at (10, 880), 780 x 110 ---------------------------------------------------------------------
+  {
+    LineFeed lf;
+    const auto boxes = app::line_boxes(d.turn.line, d.turn.node.seats, d.turn.node.resolved_path, {},
+                                       app::BandOrder::kAggressiveFirst, {});
+    lf.apply(boxes, false);
+    tb->set_line_boxes(lf.boxes);
+    std::vector<std::string> got;
+    tb->on_line_action_clicked([&](int b, int a) { got.push_back("action:" + std::to_string(b) + ":" + std::to_string(a)); });
+    tb->on_line_chance_clicked([&](int b) { got.push_back("chance:" + std::to_string(b)); });
+    render();
+    const float pitch = 128 + 22;
+    click(10 + 6 + 0 * pitch + 40, 880 + 4 + 20 + 1 * 17 + 8);  // box 0, second entry (Check, engine 0)
+    click(10 + 6 + 3 * pitch + 64, 880 + 4 + 22 + 22);          // box 3: the turn card
+    t.check(got == std::vector<std::string>{"action:0:0", "chance:3"},
+            "line: click Check in the root box -> action-clicked(0, 0); click the turn card -> chance-clicked(3)");
+  }
+
+  if (!snapshot_dir.empty()) {
+    // The testbed after the interactions (filter, painted range, sorted combo table, line).
+    render();
+    std::filesystem::create_directories(snapshot_dir);
+    const std::string file = snapshot_dir + "/testbed.png";
+    if (isolver::write_png_rgba(file, frame.data(), win->size_.width, win->size_.height)) std::printf("wrote %s\n", file.c_str());
+  }
+  std::printf("%d of %d checks passed\n", t.checks - t.failures, t.checks);
+  tb->hide();
+  return t.failures ? 1 : 0;
+}
+
+const char* const kUsage =
+    "usage: isolver-components --gallery DIR | --window SECONDS [DIR] | --test [DIR]\n"
+    "  --gallery DIR      render every gallery page offscreen into DIR/gallery_p<N>_<name>.png\n"
+    "  --window S [DIR]   show the gallery window, flip through the pages in S seconds, then quit\n"
+    "  --test [DIR]       input-path tests of the components (headless); exit 1 on a failure;\n"
+    "                     with DIR, also DIR/testbed.png after the interactions\n";
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  try {
+    if (argc >= 3 && std::strcmp(argv[1], "--gallery") == 0) return run_gallery_headless(argv[2]);
+    if (argc >= 3 && std::strcmp(argv[1], "--window") == 0)
+      return run_gallery_window(std::atof(argv[2]), argc >= 4 ? argv[3] : "");
+    if (argc >= 2 && std::strcmp(argv[1], "--test") == 0) return run_tests(argc >= 3 ? argv[2] : "");
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "isolver-components: %s\n", e.what());
+    return 1;
+  }
+  std::fputs(kUsage, stderr);
+  return 2;
+}

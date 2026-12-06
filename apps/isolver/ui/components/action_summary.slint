@@ -1,8 +1,15 @@
 // C10' ActionSummary: one chip per action plus a bar of the whole range's mix (gui.md §2.6). Clicking a chip
-// filters the grid (⌘-click adds, Esc clears; v0.1 cut-list item, §6.2): the component reports clicks and
-// draws `selected`; the filter itself lives in the app core.
+// filters the grid to that action, ⌘ / Ctrl-click adds or removes one (v0.1 cut-list item, §6.2). The
+// component reports clicks and draws the state it is given; the filter itself is gs::app::toggled() /
+// filter_view() in the app core.
+//
+// Focus: a pointer click does not take keyboard focus (like a macOS button), so after a chip click Space
+// (units) and Esc (unpin, then clear the filter: gui.md §2.12) still reach the window's browser keys. Only
+// Tab or focus-summary() focus the summary; then ← → move the focus chip, Space / Return toggle it and Esc
+// clears the filter (Swift ActionSummary.onKeyPress(.escape) applied only while the view had focus).
 import { ActionChipData, GridBandData } from "../types.slint";
 import { Theme } from "../theme.slint";
+import { PkStyle } from "style.slint";
 import { StrategyCell } from "strategy_cell.slint";
 
 export component ActionSummary inherits Rectangle {
@@ -11,35 +18,111 @@ export component ActionSummary inherits Rectangle {
     in property <[int]> selected;             // engine indices of the filter (empty = none)
     callback action-clicked(int /* engine index */, bool /* add (⌘ / Ctrl) */);
 
+    // S1 additions.
+    in property <[int]> chip-states;          // per chip (display order): 0 normal, 1 selected, 2 dimmed (gs::app::FilterView)
+    in property <[string]> descriptions;      // per chip, accessibility ("Bet 18 (33%), 52.1%, 214.6 combos")
+    in property <string> empty-text: "No actions at this node";
+    in-out property <int> focus-chip: -1;     // keyboard focus (display index)
+    callback filter-cleared();                // Esc while the summary has keyboard focus and a filter is active
+    out property <bool> has-keyboard-focus: fs.has-focus;
+
+    public function focus-summary() { fs.focus(); }
+    // Many actions (up to 8): the frequency moves to the second line, so the labels keep their room.
+    private property <bool> compact: actions.length > 4;
+
     background: Theme.panel-bg;
-    VerticalLayout {
-        padding: 6px;
-        spacing: 6px;
-        StrategyCell {
-            height: 10px;
-            bands: mix-bands;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Actions";
+
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Escape && root.selected.length > 0) {
+                root.filter-cleared();
+                return accept;
+            }
+            if (actions.length == 0) { return reject; }
+            if (e.text == Key.RightArrow || e.text == Key.LeftArrow) {
+                let d = e.text == Key.RightArrow ? 1 : -1;
+                root.focus-chip = root.focus-chip < 0 ? 0 : Math.clamp(root.focus-chip + d, 0, actions.length - 1);
+                return accept;
+            }
+            if ((e.text == Key.Space || e.text == Key.Return) && root.focus-chip >= 0 && root.focus-chip < actions.length) {
+                root.action-clicked(actions[root.focus-chip].action, e.modifiers.control || e.modifiers.meta || e.modifiers.shift);
+                return accept;
+            }
+            return reject;
         }
-        HorizontalLayout {
+
+        VerticalLayout {
+            padding: 6px;
             spacing: 6px;
-            alignment: start;
-            for chip in actions: Rectangle {
-                min-width: chip-text.preferred-width + 16px;
-                height: 34px;
-                border-radius: 4px;
-                background: chip.color;
-                border-width: 2px;
-                border-color: chip-area.has-hover ? Theme.hover-outline : chip.color;
-                chip-text := Text {
-                    text: chip.label + "  " + chip.freq-text + "\n" + chip.combos-text + (chip.ev-text == "" ? "" : "  " + chip.ev-text);
-                    color: chip.text-color;
-                    font-size: Theme.font-normal;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                chip-area := TouchArea {
-                    pointer-event(e) => {
-                        if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
-                            root.action-clicked(chip.action, e.modifiers.control || e.modifiers.meta);
+            StrategyCell {
+                height: 8px;
+                bands: mix-bands;
+                border-radius: 3px;
+                description: "Range mix";
+            }
+            if actions.length == 0: Text {
+                text: root.empty-text;
+                color: Theme.text-dim;
+                font-size: Theme.font-normal;
+                vertical-alignment: center;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for chip[i] in actions: Rectangle {
+                    private property <int> st: i < chip-states.length ? chip-states[i] : 0;
+                    min-width: compact ? 52px : 72px;
+                    preferred-width: Math.max(top.preferred-width, bottom.preferred-width) + 28px;
+                    horizontal-stretch: 1;
+                    max-width: 220px;
+                    height: 38px;
+                    border-radius: PkStyle.radius;
+                    background: st == 1 ? chip.color.with-alpha(0.3) : PkStyle.chip-bg;
+                    border-width: st == 1 ? 2px : (i == root.focus-chip && fs.has-focus) ? 1.5px : 1px;
+                    border-color: st == 1 ? chip.color : (i == root.focus-chip && fs.has-focus) ? PkStyle.focus
+                        : chip-area.has-hover ? Theme.hover-outline : Theme.panel-border;
+                    opacity: st == 2 ? 0.5 : 1;
+                    accessible-role: AccessibleRole.button;
+                    accessible-label: i < descriptions.length ? descriptions[i] : chip.label + ", " + chip.freq-text;
+                    accessible-checkable: true;
+                    accessible-checked: st == 1;
+                    accessible-action-default => { root.action-clicked(chip.action, false); }
+                    Rectangle {  // colour swatch
+                        x: 6px;
+                        y: 6px;
+                        width: 8px;
+                        height: parent.height - 12px;
+                        border-radius: 2px;
+                        background: chip.color;
+                    }
+                    top := Text {
+                        x: 20px;
+                        y: 4px;
+                        width: parent.width - 24px;
+                        text: compact ? chip.label : chip.label + "  " + chip.freq-text;
+                        color: Theme.text;
+                        font-size: Theme.font-normal;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    bottom := Text {
+                        x: 20px;
+                        y: parent.height - self.height - 4px;
+                        width: parent.width - 24px;
+                        text: compact ? chip.freq-text + "  " + chip.combos-text
+                            : chip.combos-text + (chip.ev-text == "" ? "" : "  " + chip.ev-text);
+                        color: Theme.text-dim;
+                        font-size: Theme.font-small;
+                        overflow: elide;
+                    }
+                    chip-area := TouchArea {
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.has-hover) {
+                                root.action-clicked(chip.action, e.modifiers.control || e.modifiers.meta);
+                            }
                         }
                     }
                 }

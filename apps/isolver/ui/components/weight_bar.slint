@@ -1,0 +1,55 @@
+// C10' WeightBar: the range editor's brush weight (gui.md §2.4: "Weight [====|----] 50%  [0] [25] [50]
+// [75] [100]"). Reports the chosen weight; the editor owns it (gs::app::brush_preset for the 0-4 keys).
+import { Slider } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { PkStyle } from "style.slint";
+
+export component WeightBar inherits HorizontalLayout {
+    in property <float> weight: 1;           // 0..1, the current brush
+    in property <string> weight-text: "100%";  // formatted by the app core
+    callback weight-changed(float);
+    out property <float> slider-percent: slider.value;  // what the slider shows (tests)
+
+    // `value: weight * 100` alone is lost the first time the user drags (the Slider assigns its own value
+    // and Slint drops the binding), so later preset keys would not move it: re-assign on every change.
+    changed weight => { slider.value = root.weight * 100; }
+
+    spacing: 6px;
+    alignment: start;
+    Text {
+        text: "Weight";
+        color: Theme.text-dim;
+        font-size: Theme.font-normal;
+        vertical-alignment: center;
+    }
+    slider := Slider {
+        width: 140px;
+        minimum: 0;
+        maximum: 100;
+        value: root.weight * 100;
+        accessible-label: "Brush weight";
+        changed(v) => { root.weight-changed(Math.round(v) / 100); }
+    }
+    Text {
+        min-width: 38px;
+        text: weight-text;
+        color: Theme.text;
+        font-size: Theme.font-normal;
+        vertical-alignment: center;
+    }
+    for p in [0, 25, 50, 75, 100]: Rectangle {
+        width: 34px;
+        height: 22px;
+        border-radius: 3px;
+        background: Math.abs(root.weight * 100 - p) < 0.5 ? Theme.accent.with-alpha(0.35) : area.has-hover ? Theme.panel-border : PkStyle.chip-bg;
+        border-width: 1px;
+        border-color: Math.abs(root.weight * 100 - p) < 0.5 ? Theme.accent : Theme.panel-border;
+        accessible-role: AccessibleRole.button;
+        accessible-label: "Weight " + p + "%";
+        accessible-checkable: true;
+        accessible-checked: Math.abs(root.weight * 100 - p) < 0.5;
+        accessible-action-default => { root.weight-changed(p / 100); }
+        Text { text: p; color: Theme.text; font-size: Theme.font-small; horizontal-alignment: center; vertical-alignment: center; }
+        area := TouchArea { clicked => { root.weight-changed(p / 100); } }
+    }
+}
