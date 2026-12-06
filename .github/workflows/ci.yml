@@ -1,0 +1,72 @@
+# Build + tests on every push (docs/design/multiplatform.md §7).
+# GPU-backend tests that need real hardware (CUDA, later) run on the self-hosted box, not here.
+name: CI
+
+on:
+  push:
+    paths-ignore: ['docs/**', '**.md', 'results/**']
+  pull_request:
+    paths-ignore: ['docs/**', '**.md', 'results/**']
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    # A same-repo PR already ran on push; only fork PRs need the pull_request run.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-15 arm64,        os: macos-15,         preset: macos }
+          - { name: macos-26 arm64,        os: macos-26,         preset: macos }
+          - { name: linux x86-64 clang,    os: ubuntu-24.04,     preset: linux-clang }
+          - { name: linux arm64 clang,     os: ubuntu-24.04-arm, preset: linux-clang }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang ninja-build python3-jsonschema
+          clang++ --version
+
+      - name: Install tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja
+          python3 -m pip install --user --break-system-packages -q jsonschema
+          xcodebuild -version
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          fi
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }} -G Ninja
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}
+
+      # ctest reports this as skipped (77) when jsonschema is missing; here a skip fails the job.
+      - name: Validate JSON schemas
+        run: python3 -I tools/schemas/validate.py
+
+      - name: C7 fixtures reproduce
+        run: |
+          ./build/${{ matrix.preset }}/dump_fixtures tests/fixtures/api
+          git status --porcelain tests/fixtures/api
+          git diff --exit-code --stat tests/fixtures/api
