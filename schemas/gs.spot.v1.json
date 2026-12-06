@@ -140,8 +140,72 @@
           "additionalProperties": false,
           "properties": { "bet": { "$ref": "#/$defs/size_list" }, "raise": { "$ref": "#/$defs/size_list" } }
         },
-        "edits": { "type": "array", "default": [], "description": "reserved for v0.2 tree edits (E8): ops keyed by template path", "items": { "type": "object" } }
+        "edits": { "type": "array", "default": [], "description": "RESERVED for v0.2 tree edits (W1 contract, E8 implements; docs/design/gui_contracts.md section 4.7): ops applied in order, each keyed by a template path. Until E8, check_spot warns that a non-empty list is ignored", "items": { "$ref": "#/$defs/tree_edit" } }
       }
+    },
+    "template_path": {
+      "type": "string",
+      "pattern": "^(-|(([A-Za-z][A-Za-z0-9_+]*:)?(F|X|C|[BRA](0|[1-9][0-9]{0,14}))|D\\*)(/(([A-Za-z][A-Za-z0-9_+]*:)?(F|X|C|[BRA](0|[1-9][0-9]{0,14}))|D\\*))*)$",
+      "description": "canonical node path (node_paths.md) with every chance step written D* (template paths: an edit applies under every card); - is the root"
+    },
+    "edit_note": { "type": "string", "description": "free text shown in the tree editor's edit list" },
+    "tree_edit": {
+      "description": "One tree edit (E8). `at` is resolved on the tree with the earlier edits applied; an `at` or `action` that does not exist there is a check_spot error at /tree/edits/<i>/at or /tree/edits/<i>/action",
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "add one bet (no bet faced) or raise (facing a bet) size to the actor's options at the decision node `at`",
+          "required": ["op", "at", "size"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "add_size" },
+            "at": { "$ref": "#/$defs/template_path" },
+            "size": { "type": "string", "minLength": 1, "description": "one size expression in tree.syntax (pio: 75 = 75% pot, 120c chips, 3x, a all-in)" },
+            "note": { "$ref": "#/$defs/edit_note" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "remove one bet, raise or all-in action (and its subtree) at the decision node `at`",
+          "required": ["op", "at", "action"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "remove_action" },
+            "at": { "$ref": "#/$defs/template_path" },
+            "action": { "type": "string", "pattern": "^[BRA](0|[1-9][0-9]{0,14})$", "description": "canonical action token at `at` (street bet-to chips): B18, R54, A975" },
+            "note": { "$ref": "#/$defs/edit_note" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "replace the size lists used at `at` (scope node) or at every decision node at and below it (scope subtree), optionally for one seat and some streets",
+          "required": ["op", "at"],
+          "anyOf": [ { "required": ["bet"] }, { "required": ["raise"] } ],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "replace_sizes" },
+            "at": { "$ref": "#/$defs/template_path" },
+            "bet": { "$ref": "#/$defs/size_list" },
+            "raise": { "$ref": "#/$defs/size_list" },
+            "seat": { "type": "string", "description": "seat id; absent = both seats" },
+            "streets": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["flop", "turn", "river"] }, "description": "absent = every street at and below `at`" },
+            "scope": { "enum": ["node", "subtree"], "default": "subtree" },
+            "note": { "$ref": "#/$defs/edit_note" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "raises still allowed on the street of `at` below it (0 = none; tree.cap_mode decides what the last bet becomes)",
+          "required": ["op", "at", "cap"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "raise_cap" },
+            "at": { "$ref": "#/$defs/template_path" },
+            "cap": { "type": "integer", "minimum": 0 },
+            "note": { "$ref": "#/$defs/edit_note" }
+          }
+        }
+      ]
     },
     "rules_tree": {
       "type": "object",

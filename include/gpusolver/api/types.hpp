@@ -162,6 +162,10 @@ struct NodeHeader {  // cheap, no per-hand data
   ActionVec actions;
   DoubleVec action_freq;  // range frequency per action (line view)
   int32_t taken = -1;     // in a line: index of the action taken on the path
+  // v0.2 (W1 contract, E9 fills it; gui_contracts.md §4.3): probability of reaching this node from the spot
+  // root under both seats' average strategies and the deal (card removal included), in [0, 1]; 1 at the
+  // root. Filled for every header of a navigate() answer whose query asked kLineFreq; -1 = not computed.
+  double line_freq = -1;
 };
 using NodeHeaderVec = std::vector<NodeHeader>;
 struct LineResult {
@@ -177,7 +181,8 @@ enum Fields : uint32_t {
   kActionValues = 8,
   kEquity = 16,
   kMatchups = 32 /* v0.2 */,
-  kCategories = 64 /* v0.2 */
+  kCategories = 64 /* v0.2 */,
+  kLineFreq = 128 /* v0.2 (W1 contract, E9): NodeHeader::line_freq on every header of the answer */
 };
 struct NodeQuery {
   std::string path;
@@ -201,8 +206,11 @@ struct NodeView {
   FloatVec matchups;         // seats x 1326, opponent reach compatible with the hand ("real" freq)
   DoubleVec seat_combos, seat_ev, seat_equity, seat_eqr;                 // range level, per seat
   DoubleVec action_freq, action_freq_real, action_combos, action_ev_avg;  // range level, per action
-  U8Vec made_category;                                                   // 1326 (kCategories, v0.2)
-  U16Vec draw_flags;                                                     // 1326 (kCategories, v0.2)
+  // kCategories (v0.2, E6): per combo at the node's board, the same for every seat; ids and bits are
+  // CategoryDefs (category_defs() in poker.hpp, gui_contracts.md §4.2). A combo that conflicts with the board
+  // has kNoCategory and no draw flags.
+  U8Vec made_category;  // 1326: MadeCategory value
+  U16Vec draw_flags;    // 1326: DrawFlag bits
 };
 struct NavResult {  // one worker round trip (D35)
   Status status;
@@ -223,31 +231,118 @@ struct ChanceView {
   CardOutcomeVec cards;           // all 52 cards, in card-index order
 };
 
+// ---- Runout reports (v0.2: W1 contract, E9 implements; gui_contracts.md §4.3, node_paths.md §4) ----
+// One row per card of the chance node a template's `D*` step stands for, in card-index order (52 rows), plus
+// a weighted average row. Fields: kStrategy -> action_freq; kValues -> seat_ev, action_ev_avg; kEquity ->
+// seat_equity. card, state, representative, path, weight and seat_combos are always filled.
 struct RunoutRow {
-  int32_t card = 0;
-  bool available = false;
-  DoubleVec action_freq, seat_ev, seat_equity;
+  int32_t card = 0;        // card index (display suits); -1 in RunoutReport::average
+  bool available = false;  // false: dead (on the board or dealt earlier on the path); its vectors are empty
+  DoubleVec action_freq, seat_ev, seat_equity;  // NodeView semantics at the row's target node
+  // v0.2 additions (W1)
+  CardState state = CardState::kDead;  // as ChanceView at the chance node
+  int32_t representative = -1;         // as CardOutcome::representative
+  std::string path;                    // the template with this card dealt (display suits); "" when dead
+  double weight = 0;                   // probability of this card given both ranges at the chance node; the
+                                       // available rows sum to 1 (average row: 1)
+  double target_freq = 0;              // probability of reaching the target from the chance node given this
+                                       // card (1 when the target is the node right after the deal)
+  DoubleVec seat_combos;               // per seat: NodeView::seat_combos at the target
+  DoubleVec action_ev_avg;             // per action of the target's actor: NodeView::action_ev_avg
 };
 using RunoutRowVec = std::vector<RunoutRow>;
+struct RunoutQuery {
+  std::string path_template;  // canonical path with exactly one "D*" step, e.g. "X/B18/C/D*/X"
+  uint32_t fields = kStrategy;
+  uint64_t epoch = 0;              // cancellation watermark, as NodeQuery::epoch
+  bool allow_stale_values = true;  // as NodeQuery
+};
 struct RunoutReport {  // v0.2
   Status status;
   std::string template_path;
-  ActionVec actions;
-  RunoutRowVec rows;
-  RunoutRow average;
+  ActionVec actions;  // the target's actions (the same under every card); empty unless it is a decision
+  RunoutRowVec rows;  // 52, card-index order
+  RunoutRow average;  // weighted over the available rows (gui_contracts.md §4.3)
+  // v0.2 additions (W1)
+  std::string chance_path;  // the chance node `D*` deals at (the template's prefix)
+  Street street = Street::kTurn;  // the street the dealt card starts
+  NodeKind target_kind = NodeKind::kDecision;
+  int32_t actor = -1;  // the target's actor; -1 unless a decision
+  SeatVec seats;
+  uint32_t iteration = 0, values_iteration = 0;
+  bool values_stale = false, values_estimated = false;
 };
+
+// ---- Tree outline (v0.2: W1 contract, E9 implements; for the tree editor, gui_contracts.md §4.4) ----
+// Template paths: every chance step is written "D*" (one per chance node), so the outline never branches by
+// card. Nodes in pre-order (children in action order).
 struct OutlineNode {
-  std::string path;
+  std::string path;  // template path, e.g. "X/B18/C/D*/X"
   NodeKind kind = NodeKind::kDecision;
   int32_t actor = -1;
   int64_t pot = 0;
-  ActionVec actions;
-  int32_t depth = 0;
+  ActionVec actions;  // decisions only
+  int32_t depth = 0;  // relative to TreeOutline::from_path (0 = that node)
+  // v0.2 additions (W1)
+  Street street = Street::kFlop;
+  int32_t parent = -1;           // index into TreeOutline::nodes; -1 for the first node
+  int32_t index_in_parent = -1;  // the parent's action index that leads here (0 below a chance node)
+  int32_t child_count = 0;       // children in the full tree (more than listed when the depth cut them)
+  I64Vec stacks, committed;      // per seat, NodeHeader semantics
 };
 using OutlineNodeVec = std::vector<OutlineNode>;
 struct TreeOutline {  // template paths, no cards (v0.2)
   Status status;
   OutlineNodeVec nodes;
+  // v0.2 additions (W1)
+  std::string from_path;    // template form of the requested start
+  int64_t total_nodes = 0;  // template nodes in the whole tree (cards not expanded)
+  bool truncated = false;   // the answer stopped at kOutlineMaxNodes
+};
+inline constexpr int32_t kOutlineMaxNodes = 200000;
+
+// ---- Hand categories (v0.2: W1 contract; E6 classifies; gui_contracts.md §4.2) ----
+// Made categories are exclusive (one per combo, NodeView::made_category); draw flags are bits
+// (NodeView::draw_flags); draw classes are exclusive and derived from the flags (draw_class_of()). The values
+// are stable: they are stored in files and the index, so an entry is never renumbered or reused, only added.
+enum class MadeCategory : uint8_t {
+  kNothing = 0, kKingHigh = 1, kAceHigh = 2, kLowPair = 3, kUnderpair = 4, kThirdPair = 5, kSecondPair = 6,
+  kPocketBelowTopPair = 7, kTopPair = 8, kTopPairTopKicker = 9, kOverpair = 10, kTwoPair = 11, kTrips = 12,
+  kSet = 13, kStraight = 14, kFlush = 15, kFullHouse = 16, kTopFullHouse = 17, kQuads = 18, kStraightFlush = 19
+};
+inline constexpr int32_t kNumMadeCategories = 20;
+inline constexpr uint8_t kNoCategory = 255;  // a combo that conflicts with the board
+enum DrawFlag : uint16_t {  // unscoped on purpose (bit flags), as Fields
+  kDrawFlush = 1 << 0,              // flush_draw
+  kDrawNutFlush = 1 << 1,           // nut_flush_draw (kDrawFlush is set too)
+  kDrawBackdoorFlush = 1 << 2,      // backdoor_flush_draw (flop only)
+  kDraw8OutStraight = 1 << 3,       // 8out_straight_draw (open-ended or double gutshot)
+  kDraw4OutStraight = 1 << 4,       // 4out_straight_draw (gutshot)
+  kDrawBackdoorStraight = 1 << 5,   // backdoor_straight_draw (flop only)
+  kDrawOvercards = 1 << 6           // overcards (two hole cards above the board, no pair)
+};
+inline constexpr int32_t kNumDrawFlags = 7;
+enum class DrawClass : uint8_t {
+  kNoDraw = 0, kOvercards = 1, kBackdoor = 2, k4OutStraight = 3, k8OutStraight = 4, kFlushDraw = 5,
+  kNutFlushDraw = 6, kComboDraw = 7
+};
+inline constexpr int32_t kNumDrawClasses = 8;
+enum class CategoryKind : uint8_t { kMade, kDrawFlag, kDrawClass };
+struct CategoryDef {
+  int32_t id = 0;  // made / draw class: the stored value; draw flag: the bit index (flag = 1 << id)
+  CategoryKind kind = CategoryKind::kMade;
+  std::string key;    // stable machine name, never translated: "top_pair", "8out_straight_draw"
+  std::string label;  // English display name: "Top pair", "Open-ended (8 outs)"
+  std::string group;  // made: "high_card" | "pair" | "two_pair" | "three_of_a_kind" | "straight" | "flush" |
+                      // "full_house" | "quads" | "straight_flush"; draws: "flush" | "straight" | "other"
+  int32_t order = 0;  // display position within its kind, weakest first
+  bool pio_name = false;  // the key is one of PioSOLVER's published category names (gui_presentation.md §7)
+};
+using CategoryDefVec = std::vector<CategoryDef>;
+struct CategoryDefs {
+  Status status;
+  std::string scheme;  // "nlhe/1": the id table above; later schemes only add entries
+  CategoryDefVec made, draw_flags, draw_classes;  // each sorted by id
 };
 
 enum class SaveMode : uint8_t { kFull, kStandard, kNoRivers, kNoTurns };
@@ -255,6 +350,23 @@ struct SaveResult {
   Status status;
   std::string solution_id, file;
   uint64_t bytes = 0;
+};
+
+// ---- Library index (v0.2: W1 contract C11, E7b implements; gui_contracts.md §4.6) ----
+struct ScanIssue {
+  std::string file;  // the file that could not be indexed
+  Status status;     // kIo, kFormat, kUnsupported, ...
+};
+using ScanIssueVec = std::vector<ScanIssue>;
+struct StoreScan {  // result of Store::scan (and of add_file / rescan, through scan)
+  Status status;              // not ok only when the scan itself failed (index unwritable, root missing)
+  int32_t added = 0;          // files new to the index
+  int32_t updated = 0;        // files whose size or mtime changed and were read again
+  int32_t unchanged = 0;      // files skipped by (path, size, mtime)
+  int32_t removed = 0;        // index rows whose file has gone (inside the scanned folder)
+  int32_t failed = 0;         // == issues.size()
+  StringVec solution_ids;     // of the added and updated files, in scan order
+  ScanIssueVec issues;
 };
 
 }  // namespace gs::api

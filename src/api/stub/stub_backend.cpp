@@ -170,7 +170,7 @@ class StubBackend final : public session::SolveBackend {
       return r;
     }
     // The stub writes a header-only gs.sol/1 file (no sections): enough for probe_solution and recents.
-    const std::string header = R"({"schema":"gs.sol/1","solution_id":")" + ctx.solution_id +
+    const std::string header = R"({"schema":"gs.sol/1","save_mode":"standard","solution_id":")" + ctx.solution_id +
                                R"(","stub":true,"spot":)" + spot_json_ + R"(,"provenance":)" + provenance_json() +
                                R"(,"sections":[]})";
     std::ofstream f(file, std::ios::binary);

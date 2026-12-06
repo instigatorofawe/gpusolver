@@ -94,6 +94,9 @@ Job* job_create(const std::string& engine_id, Status& out) noexcept {
 Status Job::build(const std::string& spot_json, const EngineOptions& o) noexcept {
   return guarded([&] { return impl_->core->build(spot_json, o); });
 }
+Status Job::build_from_file(const std::string&, const EngineOptions&) noexcept {
+  return {Code::kUnsupported, "continuing a Full save is v0.2 (E7b)", ""};
+}
 Status Job::go(const Targets& t) noexcept {
   return guarded([&] { return impl_->core->go(t); });
 }
@@ -218,10 +221,28 @@ ChanceView Solution::chance(const std::string& path) noexcept {
   return r;
 }
 
-RunoutReport Solution::runouts(const std::string& path_template, uint32_t) noexcept {
+RunoutReport Solution::runouts(const std::string& path_template, uint32_t fields) noexcept {
+  RunoutQuery q;
+  try {
+    q.path_template = path_template;
+  } catch (...) {
+    RunoutReport r;
+    r.status.code = Code::kOutOfMemory;
+    return r;
+  }
+  q.fields = fields;
+  return runouts(q);
+}
+
+// W1 contract stub: E9 answers through the worker (one round trip, the watermark as navigate).
+RunoutReport Solution::runouts(const RunoutQuery& q) noexcept {
   RunoutReport r;
   try {
-    r.template_path = path_template;
+    r.template_path = q.path_template;
+    if (q.epoch != 0 && q.epoch < cancel_watermark()) {
+      r.status = {Code::kCancelled, code_message(Code::kCancelled), q.path_template};
+      return r;
+    }
     r.status = {Code::kUnsupported, "runout reports are v0.2 (E9)", ""};
   } catch (...) {
     r.status.code = Code::kInternal;
@@ -229,14 +250,25 @@ RunoutReport Solution::runouts(const std::string& path_template, uint32_t) noexc
   return r;
 }
 
-TreeOutline Solution::outline(const std::string&, int32_t) noexcept {
+namespace {
+TreeOutline unsupported_outline(const std::string& from_path) noexcept {
   TreeOutline r;
   r.status.code = Code::kUnsupported;
   try {
+    r.from_path = from_path;
     r.status.message = "tree outline is v0.2 (E9)";
   } catch (...) {
   }
   return r;
+}
+}  // namespace
+
+TreeOutline Solution::outline(const std::string& from_path, int32_t) noexcept {
+  return unsupported_outline(from_path);
+}
+
+TreeOutline spot_outline(const std::string&, const std::string& from_path, int32_t) noexcept {
+  return unsupported_outline(from_path);
 }
 
 std::string Solution::canonical_path(const std::string& any_form, Status& out) noexcept {
@@ -273,7 +305,8 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     detail::SolHeader h;
     out = detail::read_sol_header(file, h);
     if (!out.ok()) return nullptr;
-    if (load_mode != 0) {
+    // kLoadBrowseOnly is a hint (gui_contracts.md §4.5): until E7b shrinks the arena it opens as kLoadDefault.
+    if (load_mode != kLoadDefault && load_mode != kLoadBrowseOnly) {
       out = {Code::kUnsupported, "load_mode " + std::to_string(load_mode) + " is not supported", ""};
       return nullptr;
     }
@@ -306,6 +339,16 @@ SolutionProbe probe_solution(const std::string& file) noexcept {
     p.header_json = h.header_json;
     p.open_bytes = detail::open_bytes_estimate(h);
     p.fits_ram = p.open_bytes < uint64_t(0.7 * double(detail::physical_memory()));
+    // W1: browse-only costs the full arena until E7b (gui_contracts.md §4.5).
+    p.browse_bytes = p.open_bytes;
+    p.browse_fits_ram = p.fits_ram;
+    auto str = [&](const char* key) {
+      std::string v = detail::json_raw_value(h.header_json, key);
+      return v.size() >= 2 && v.front() == '"' && v.back() == '"' ? v.substr(1, v.size() - 2) : std::string();
+    };
+    p.solution_id = str("solution_id");
+    p.save_mode = str("save_mode");
+    p.resumable = p.save_mode == "full";
   } catch (const std::bad_alloc&) {
     p.status = {Code::kOutOfMemory, "out of memory", ""};
   } catch (const std::exception& e) {  // the stored spot or tree cannot be rebuilt (E7a)
@@ -318,7 +361,7 @@ SolutionProbe probe_solution(const std::string& file) noexcept {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// Store (v0.2): opens, then every operation is kUnsupported until E7b.
+// Store (v0.2, C11): opens, then every operation is kUnsupported until E7b (W1 contract stubs).
 // ---------------------------------------------------------------------------------------------------------
 struct Store::Impl {
   std::atomic<int32_t> rc{1};
@@ -326,6 +369,15 @@ struct Store::Impl {
 };
 Store::Store() : impl_(new Impl) {}
 Store::~Store() { delete impl_; }
+
+namespace {
+constexpr const char* kStoreUnsupported = "the library index is v0.2 (E7b)";
+// gs.store.list/1 with no records and status kUnsupported (schemas/gs.store.v1.json).
+std::string unsupported_list() {
+  return std::string(R"({"records":[],"schema":"gs.store.list/1","status":{"code":"unsupported","location":"",)") +
+         R"("message":")" + kStoreUnsupported + R"("},"total":0})";
+}
+}  // namespace
 
 Store* store_open(const std::string& library_root, Status& out) noexcept {
   try {
@@ -340,17 +392,48 @@ Store* store_open(const std::string& library_root, Status& out) noexcept {
 }
 std::string Store::list_json(const std::string&) noexcept {
   try {
-    return R"({"records":[],"status":"unsupported"})";
+    return unsupported_list();
   } catch (...) {
     return {};
   }
 }
-Status Store::add_file(const std::string&) noexcept { return {Code::kUnsupported, "the library index is v0.2", ""}; }
-Status Store::rescan() noexcept { return {Code::kUnsupported, "the library index is v0.2", ""}; }
-Status Store::set_tags(const std::string&, const StringVec&) noexcept {
-  return {Code::kUnsupported, "the library index is v0.2", ""};
+std::string Store::get_json(const std::string&) noexcept {
+  try {
+    return unsupported_list();
+  } catch (...) {
+    return {};
+  }
 }
-Status Store::remove(const std::string&, bool) noexcept { return {Code::kUnsupported, "the library index is v0.2", ""}; }
+std::string Store::tags_json() noexcept {
+  try {
+    return std::string(R"({"schema":"gs.store.tags/1","status":{"code":"unsupported","location":"","message":")") +
+           kStoreUnsupported + R"("},"tags":[]})";
+  } catch (...) {
+    return {};
+  }
+}
+std::string Store::library_root() const noexcept {
+  try {
+    return impl_->root;
+  } catch (...) {
+    return {};
+  }
+}
+StoreScan Store::scan(const std::string&) noexcept {
+  StoreScan r;
+  r.status.code = Code::kUnsupported;
+  try {
+    r.status.message = kStoreUnsupported;
+  } catch (...) {
+  }
+  return r;
+}
+Status Store::add_file(const std::string& path) noexcept { return scan(path).status; }
+Status Store::rescan() noexcept { return scan("").status; }
+Status Store::set_tags(const std::string&, const StringVec&) noexcept {
+  return {Code::kUnsupported, kStoreUnsupported, ""};
+}
+Status Store::remove(const std::string&, bool) noexcept { return {Code::kUnsupported, kStoreUnsupported, ""}; }
 
 }  // namespace gs::api
 

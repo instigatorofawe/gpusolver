@@ -1,5 +1,7 @@
 #include "api_json.hpp"
 
+#include "gpusolver/api/poker.hpp"
+
 #include <cmath>
 #include <cstdio>
 #include <sstream>
@@ -42,6 +44,10 @@ const char* name(Performance p) {
 const char* name(CardState s) {
   static const char* n[] = {"dealt", "isomorphic", "dead"};
   return n[int(s)];
+}
+const char* name(CategoryKind k) {
+  static const char* n[] = {"made", "draw_flag", "draw_class"};
+  return n[int(k)];
 }
 
 class W {
@@ -144,7 +150,43 @@ void put(W& w, const NodeHeader& h) {
     put(w, h.actions[i]);
   }
   w.raw("]");
-  w.key("action_freq").arr(h.action_freq).key("taken").num(h.taken).close();
+  w.key("action_freq").arr(h.action_freq).key("taken").num(h.taken).key("line_freq").num(h.line_freq).close();
+}
+void put_actions(W& w, const ActionVec& v) {
+  w.raw("[");
+  for (size_t i = 0; i < v.size(); ++i) {
+    if (i) w.raw(",");
+    w.first = true;
+    put(w, v[i]);
+  }
+  w.raw("]");
+}
+void put_seats(W& w, const SeatVec& v) {
+  w.raw("[");
+  for (size_t i = 0; i < v.size(); ++i) {
+    if (i) w.raw(",");
+    w.first = true;
+    w.open().key("index").num(v[i].index).key("id").str(v[i].id).key("role").str(v[i].role).close();
+  }
+  w.raw("]");
+}
+void put(W& w, const RunoutRow& r) {
+  w.open().key("card").num(r.card).key("available").boolean(r.available).key("action_freq").arr(r.action_freq);
+  w.key("seat_ev").arr(r.seat_ev).key("seat_equity").arr(r.seat_equity).key("state").str(name(r.state));
+  w.key("representative").num(r.representative).key("path").str(r.path).key("weight").num(r.weight);
+  w.key("target_freq").num(r.target_freq).key("seat_combos").arr(r.seat_combos);
+  w.key("action_ev_avg").arr(r.action_ev_avg).close();
+}
+void put(W& w, const CategoryDefVec& v) {
+  w.raw("[");
+  for (size_t i = 0; i < v.size(); ++i) {
+    if (i) w.raw(",");
+    w.first = true;
+    w.open().key("id").num(v[i].id).key("kind").str(name(v[i].kind)).key("key").str(v[i].key);
+    w.key("label").str(v[i].label).key("group").str(v[i].group).key("order").num(v[i].order);
+    w.key("pio_name").boolean(v[i].pio_name).close();
+  }
+  w.raw("]");
 }
 void put_line(W& w, const NodeHeaderVec& v) {
   w.raw("[");
@@ -255,6 +297,64 @@ std::string to_json(const Progress& p) {
   w.first = true;
   put(w, p.error);
   w.key("log").strs(p.log).key("log_cursor").num(double(p.log_cursor)).close();
+  return w.os.str();
+}
+std::string to_json(const RunoutReport& r) {
+  W w;
+  w.open().key("status");
+  w.first = true;
+  put(w, r.status);
+  w.key("template_path").str(r.template_path).key("actions");
+  put_actions(w, r.actions);
+  w.key("rows").raw("[");
+  for (size_t i = 0; i < r.rows.size(); ++i) {
+    if (i) w.raw(",");
+    w.first = true;
+    put(w, r.rows[i]);
+  }
+  w.raw("]").key("average");
+  w.first = true;
+  put(w, r.average);
+  w.key("chance_path").str(r.chance_path).key("street").str(name(r.street));
+  w.key("target_kind").str(name(r.target_kind)).key("actor").num(r.actor).key("seats");
+  put_seats(w, r.seats);
+  w.key("iteration").num(r.iteration).key("values_iteration").num(r.values_iteration);
+  w.key("values_stale").boolean(r.values_stale).key("values_estimated").boolean(r.values_estimated).close();
+  return w.os.str();
+}
+std::string to_json(const TreeOutline& t) {
+  W w;
+  w.open().key("status");
+  w.first = true;
+  put(w, t.status);
+  w.key("nodes").raw("[");
+  for (size_t i = 0; i < t.nodes.size(); ++i) {
+    const OutlineNode& o = t.nodes[i];
+    if (i) w.raw(",");
+    w.first = true;
+    w.open().key("path").str(o.path).key("kind").str(name(o.kind)).key("actor").num(o.actor);
+    w.key("pot").num(double(o.pot)).key("actions");
+    put_actions(w, o.actions);
+    w.key("depth").num(o.depth).key("street").str(name(o.street)).key("parent").num(o.parent);
+    w.key("index_in_parent").num(o.index_in_parent).key("child_count").num(o.child_count);
+    w.key("stacks").arr(o.stacks).key("committed").arr(o.committed).close();
+  }
+  w.raw("]").key("from_path").str(t.from_path).key("total_nodes").num(double(t.total_nodes));
+  w.key("truncated").boolean(t.truncated).close();
+  return w.os.str();
+}
+std::string to_json(const CategoryDefs& d) {
+  W w;
+  w.open().key("status");
+  w.first = true;
+  put(w, d.status);
+  w.key("scheme").str(d.scheme).key("made");
+  put(w, d.made);
+  w.key("draw_flags");
+  put(w, d.draw_flags);
+  w.key("draw_classes");
+  put(w, d.draw_classes);
+  w.close();
   return w.os.str();
 }
 std::string to_json(const EngineInfo& e) {

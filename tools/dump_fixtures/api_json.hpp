@@ -18,5 +18,9 @@ std::string to_json(const LineResult& r);
 std::string to_json(const ChanceView& c);
 std::string to_json(const Progress& p);
 std::string to_json(const EngineInfo& e);
+// v0.2 (W1)
+std::string to_json(const RunoutReport& r);
+std::string to_json(const TreeOutline& t);
+std::string to_json(const CategoryDefs& d);
 
 }  // namespace gs::api::json

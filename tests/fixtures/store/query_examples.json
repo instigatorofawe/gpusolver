@@ -1,0 +1,7 @@
+[
+  {"schema": "gs.store.query/1"},
+  {"schema": "gs.store.query/1", "text": "board:QJ2 tag:srp explo<0.5"},
+  {"schema": "gs.store.query/1", "solution_id": "0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b", "include": ["spot", "provenance"]},
+  {"schema": "gs.store.query/1", "spot_key": "1:74ad722b5cf2dcc96b818f781a35ceb8", "order_by": "exploitability", "descending": false},
+  {"schema": "gs.store.query/1", "tags": ["srp", "btn vs bb"], "folder": "Solutions/SRP", "include_missing": false, "offset": 0, "limit": 50}
+]
