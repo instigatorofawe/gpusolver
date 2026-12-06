@@ -135,6 +135,7 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   double measure_s_ = 0;             // time spent in measure() (included in run_elapsed_s_)
   uint32_t last_measured_it_ = 0;
   uint32_t next_fine_it_ = 0;        // predict_checks: the next measurement near the target, not before this
+  double next_fine_target_ = 0;      // ... computed for this target (a new Go's target measures at once)
   std::vector<std::pair<uint32_t, double>> checks_;  // (iteration, primary metric) of this build's measurements
   uint32_t values_it_published_ = 0;
   uint64_t memory_published_ = 0;

@@ -325,6 +325,7 @@ void JobCore::do_build() noexcept {
   measure_s_ = 0;
   last_measured_it_ = 0;
   next_fine_it_ = 0;
+  next_fine_target_ = 0;
   checks_.clear();
   values_it_published_ = 0;
   last_metric_.reset();
@@ -447,7 +448,7 @@ void JobCore::run_batch() noexcept {
     // (check_schedule.hpp: a share of the predicted distance to the target; every batch without a trend).
     const bool fine = last_metric_ && *last_metric_ <= opts_.fine_ratio * tg.target_metric;
     const bool in_budget = simulated || measure_s_ <= opts_.measure_budget * run_elapsed_s_;
-    const bool due = !opts_.predict_checks || it >= next_fine_it_;
+    const bool due = !opts_.predict_checks || it >= next_fine_it_ || tg.target_metric != next_fine_target_;
     const bool at_cap = tg.max_iterations > 0 && it >= tg.max_iterations;
     const bool timed_out = tg.max_seconds > 0 && run_elapsed_s_ >= tg.max_seconds;
     const bool measure =
@@ -467,6 +468,7 @@ void JobCore::run_batch() noexcept {
         last_metric_ = m->value;
         if (m->value <= tg.target_metric) reason = "accuracy reached";
         if (checks_.empty() || checks_.back().first < it) checks_.push_back({it, m->value});
+        next_fine_target_ = tg.target_metric;
         next_fine_it_ = it + CheckSchedule::step(checks_, it, tg.target_metric, CheckSchedule::kSafety,
                                                  std::max<uint32_t>(opts_.check_every, 1));
       }
