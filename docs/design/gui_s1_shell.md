@@ -10,13 +10,16 @@ results are in [gui_s0.md](gui_s0.md).
 
 * **Builds.** macOS arm64 (`build/gui`, Apple clang 21) and Linux arm64 (Docker `gpusolver-gui:24.04`,
   clang 18).
-* **Gate.** 0 failures on both platforms: 35 PASS lines on macOS and 34 on Linux, plus INFO lines (§5).
-  The macOS gate adds the native NSMenu audit; Linux adds the context-menu check.
+* **Gate.** 0 failures on both platforms: 40 PASS lines on macOS and 37 on Linux, plus INFO lines
+  (§5). The macOS gate adds the native NSMenu audit, the app-window menu bar and the quit Apple Event;
+  Linux adds the context-menu check.
 * **Smoke.** `--smoke` passes on both platforms.
-* **Tests.** `gpusolver_app_tests` stays green, and the new `isolver_shell_tests` passes (10 tests).
+* **Tests.** `gpusolver_app_tests` stays green, and the new `isolver_shell_tests` passes (11 tests).
+* **Review fixes.** The second round (§12) fixed seven review findings, each with a gate step or a test.
 * **Not done.**
   * The keyboard was not pressed at the HID level (§6.5). The user should check the list in §7 by hand.
-  * Save Solution needs `JobModel::save` in the app core (§9, issue 1).
+  * Save Solution needs `JobModel::save_solution` in the app core, which s1/core adds (§9, issue 1). On a
+    merge of s1/shell and s1/core the gate's save step passes.
   * In-window file drops are not possible with Slint's winit backend (§6.3).
 
 ## 1. What was built
@@ -27,14 +30,14 @@ results are in [gui_s0.md](gui_s0.md).
 | App | `app.{hpp,cpp}` | The documents, the app windows, the recent files, the templates and the window-state store. Also the confirmation queue and Quit, which asks every document in turn |
 | Main window | `ui/document_window.slint`, `ui/tree_tab.slint`, `ui/browser_tab.slint`, `ui/log_pane.slint`, `ui/sparkline.slint` | Toolbar: the two tabs, Build / Go / Stop, the readout, a mini sparkline and the performance profile. Also a stale-tree bar, both tabs, the log pane and a status bar. Replaces `ui/spot_window.slint` |
 | Menu bar (§2.12) | `shell_catalog.{hpp,cpp}`, `menus.{hpp,cpp}` | The core catalog merged with the shell's items: 103 items in 10 menus plus the app menu |
-| App windows | `ui/settings_window.slint`, `ui/about_window.slint`, `ui/numbers_window.slint`, `ui/shortcuts_window.slint` (Pio column added), `ui/confirm_dialog.slint` | Settings, About (with `AboutSlint`), What the Numbers Mean, Keyboard Shortcuts, and the three-button question |
-| File dialogs | `file_dialog.{hpp,cpp}`, `file_dialog_mac.mm`, `file_dialog_linux.cpp`, `ui/path_dialog.slint` | One asynchronous interface (§4) |
-| Platform hooks | `platform.hpp`, `platform_mac.mm`, `platform_other.cpp` | The Apple Event "open documents", the launch hand-off, Reveal in Finder / xdg-open, and the native-menu audit |
+| App windows | `ui/settings_window.slint`, `ui/about_window.slint`, `ui/numbers_window.slint`, `ui/shortcuts_window.slint` (Pio column added), `ui/confirm_dialog.slint`, `ui/app_menu.slint`, `ui/platform/{macos,other}/app_window_base.slint` | Settings, About (with `AboutSlint`), What the Numbers Mean, Keyboard Shortcuts, and the three-button question. All of them, and the in-app path dialog, inherit `AppWindowBase`: on macOS it carries the app windows' own menu bar (§3) |
+| File dialogs | `file_dialog.{hpp,cpp}`, `file_dialog_mac.mm`, `file_dialog_linux.cpp` (Unix), `file_dialog_none.cpp` (Windows until P5), `ui/path_dialog.slint` | One asynchronous interface (§4) |
+| Platform hooks | `platform.hpp`, `platform_mac.mm`, `platform_other.cpp` | The Apple Events "open documents" and "quit", the launch hand-off, Reveal in Finder / xdg-open, and the native-menu audit |
 | Persistence | `shell_store.{hpp,cpp}` | `SpotDocument` (gs.spotdoc/1), templates, `RecentFiles`, `WindowStateStore`, atomic writes |
-| Core adapter | `core_shim.hpp` | `save_solution()`: calls `JobModel::save` when the app core has it, detected at compile time, and otherwise answers kUnsupported (§9, issue 1) |
+| Core adapter | `core_shim.hpp` | `start_save_solution()` / `finished_save()`: s1/core's asynchronous `JobModel::save_solution` and its `Update::saved` / `save_failed`, detected at compile time; without them kUnsupported (§9, issue 1) |
 | Gate / smoke | `gate.{hpp,cpp}`, `main.cpp` | §5 |
 | Tests | `apps/isolver/tests/test_shell.cpp` → `isolver_shell_tests` | Pure C++ (no Slint); covers the catalog layout, duplicate shortcuts, the text-field keys, the cheat sheet, documents, recents, window state and templates |
-| Build | the isolver_gui section of `cmake/GpusolverGui.cmake` | Adds the `isolver_shell` static library, the per-platform sources, the templates in the bundle (`Contents/Resources/Templates`) or next to `isolver-gui` (`templates/`), and `isolver_shell_tests` |
+| Build | the isolver_gui section of `cmake/GpusolverGui.cmake` | Adds the `isolver_shell` static library, the per-platform sources (Apple, other Unix, Windows), the `@shell-platform` Slint library path (`ui/platform/macos` or `ui/platform/other`), the templates in the bundle (`Contents/Resources/Templates`) or next to `isolver-gui` (`templates/`), and `isolver_shell_tests` |
 | Bundle | `apps/isolver/Info.plist.in` | `CFBundleDocumentTypes` and `UTExportedTypeDeclarations` for `.ispot` (Editor) and `.isol` (Viewer) |
 
 **Not built: S2 content.** These stay placeholders:
@@ -59,6 +62,10 @@ U3's editor, U4a's line view and card picker, and U4b's views replace these.
   * The tree tab then shows the spot of the solution, read-only, with "Edit Spot as New…".
 * **Tabs (D2).** ⌘1 / ⌘2 on macOS, Ctrl+1 / Ctrl+2 elsewhere. The toolbar tab buttons and View ▸ do the
   same.
+  * The toolbar's tab buttons, the browser's view-mode buttons and the dock's Log button are not
+    `checkable`: a checkable std-widgets `Button` sets `checked` itself on click, which removes the
+    `checked: tab == N` binding. Their highlight is bound to the state only (`accessible-checkable` is
+    kept for screen readers). The performance combo binds `current-index <=> perf-index`.
 * **Go / Stop (D3, D34).** Build, Go and Stop call `JobModel` directly. Their enabled state is
   `JobModel::can()`.
   * The 10 Hz poll feeds the readout, the stats rows, both sparklines (exploitability, log scale, with the
@@ -87,9 +94,23 @@ U3's editor, U4a's line view and card picker, and U4b's views replace these.
 * **Unsaved or running solve.** Closing asks "Do you want to save the solution of …?". The answers are
   Save Solution… (Stop and Save… while running), Cancel, and Don't Save (Stop and Close while running).
   The Save button is hidden while the core cannot save (§9, issue 1).
+  * "Running" means Running or Stopping, as Swift's `isSolving`. A build in progress is not asked about.
+  * Go after a save marks the solve unsaved again.
+* **Save Solution.** The dialog, then Stop (when running), then `JobModel::save_solution` once the job is
+  Stopped / Finished. The app core runs `Job::save` on its own helper thread, which holds its own job
+  reference; the outcome arrives in a later `poll()` (`Update::saved` / `save_failed`), and `tick()`
+  records the file in the spot's `solutions`. No shell thread touches `JobModel`, and closing the window
+  during a save is safe.
 * **Unsaved spot edits.** A second question follows: Save… / Cancel / Don't Save.
 * **Build over an unsaved solve.** Asks Save Solution… / Cancel / Discard and Rebuild.
-* **Quit.** Asks each document in turn, and Cancel stops the quit.
+* **Quit.** Asks each document in turn, and Cancel stops the quit. While a question is open, Quit only
+  brings it forward.
+  * On macOS, Quit reaches the guard from every app window (§3) and from the OS: the kAEQuitApplication
+    Apple Event (Dock ▸ Quit, logout, `osascript -e 'quit app "iSolver"'`) calls `App::request_quit`
+    instead of AppKit's `[NSApp terminate:]`.
+* **File ▸ Save on a bare gs.spot/1 `.json`.** The `.json` is read-only, as in the Swift app
+  (`writableContentTypes [.ispot]`): Save goes through the save dialog with `<stem>.ispot`, so the
+  `.json` keeps its schema for other tools.
 
 **The app quits when its last document window closes, on macOS too.** This is a deviation from the Mac
 convention: with no window there is no menu bar, so nothing could open one again.
@@ -149,6 +170,23 @@ state out of the user's config directory. The gate and smoke runs always use the
 becomes the app menu while that window is active. About, Settings… (⌘,) and Quit (⌘Q) carry menu roles and
 move to the app menu. On Linux the menu bar is drawn by Slint inside each window, and About, Settings and
 Quit sit in Help, Edit and File.
+
+**The app windows' menu bar (macOS).** A window without a `MenuBar` gets Slint's default bar, which holds
+only an app menu whose Quit is muda's predefined item (`[NSApp terminate:]`, which skips the close guard
+and the window-state save) and whose About is Apple's panel without the Slint attribution. So Settings,
+About, Keyboard Shortcuts, What the Numbers Mean, the confirmation and the in-app path dialog inherit
+`AppWindowBase` (`ui/platform/macos/app_window_base.slint`), with its own bar:
+
+* the app menu: About iSolver, Settings… (⌘,), Quit iSolver (⌘Q), as role items;
+* File: New Spot (⌘N), Open… (⌘O), Open Recent ▸, Close Window (⌘W);
+* Window: Minimize (⌘M) and the document windows;
+* Help: Keyboard Shortcuts (⌘/), What the Numbers Mean.
+
+The models live in the `AppMenu` global (`ui/app_menu.slint`; an inherited component's properties are not
+part of the generated C++ API), filled by `App::attach_app_menus`. Close Window closes that window (Cancel
+for the two dialogs); the rest goes to `App::app_command`. CMake picks the file through the
+`@shell-platform` library path; `ui/platform/other/app_window_base.slint` is a plain `Window`, so the Linux
+dialogs carry no menu bar.
 
 **Text fields keep their editing keys.** Slint handles menu-bar shortcuts before the focused widget, and
 AppKit's NSMenu key equivalents come first anyway. So while a text field has focus
@@ -243,6 +281,12 @@ It uses a temporary config directory.
 | undo | PASS | PASS | Tree ▸ Templates edit → " — Edited" → "Undo Use Tree Template" → undone → Redo offered |
 | close-guard-spot, close-guard-discard | PASS | PASS | Dirty spot: Cancel keeps the window, Don't Save closes it |
 | close-guard-solve | PASS | PASS | Unsaved solve (D25): asks; Cancel keeps the window |
+| tab-buttons | PASS | PASS | Pointer clicks on the inactive, then the active tab button, then ⌘2 / Ctrl+2: the highlight follows the tab |
+| perf-combo | PASS | PASS | A pick in the toolbar combo runs Solver ▸ Performance; a later menu change moves the combo |
+| app-window-menu | PASS | INFO | Settings key: the menu bar is App, File, Window, Help; ⌘Q, ⌘W and ⌘/ reach the app window's own items (dry run) |
+| quit-apple-event | PASS | — | A kAEQuitApplication event dispatched to the app reaches `App::request_quit` |
+| json-save | PASS | PASS | File ▸ Save on a gs.spot/1 `.json`: save dialog with `bare_spot.ispot`; the `.json` keeps its schema |
+| save-solution | INFO (no core API) | INFO | With s1/core merged: PASS (§12) |
 | summary | 0 failures | 0 failures | |
 
 ## 6. The S1 inputs from S0
@@ -300,6 +344,9 @@ Start the app with `open -a build/gui/iSolver.app`, or double-click
 6. **⌘+ and ⌘− zoom the window.** Press ⌘+ as ⇧⌘=. A plain ⌘= is not bound (see open issue 7).
 7. **Window commands.** ⌘, opens Settings, ⌘/ opens Keyboard Shortcuts, ⌘W asks before closing a solved
    window, ⌘Q asks for each window, ⌘M minimizes, and ⌃⌘F toggles full screen.
+   * With Settings (or About) in front: the menu bar shows File, Window and Help; ⌘W closes Settings and
+     ⌘Q asks about a solved window instead of quitting at once.
+   * Dock icon ▸ Quit with a solved window asks too.
 8. **The log pane's context menu.** Right-click the log pane and choose Copy Log; the clipboard should then
    hold the log.
 9. **The real panels.** File ▸ Open… (⌘O) and Save Spot As… (⇧⌘S) show NSOpenPanel / NSSavePanel as a
@@ -322,30 +369,41 @@ macOS, in `/private/tmp/claude-501/s/590796259784/scratchpad/s1/shell/mac/gate/`
 * `s1_close_guard.png`
 * `s1_close_guard_solve.png`
 
-The window snapshots do not include the native menu bar.
+The window snapshots do not include the native menu bar (neither the document windows' nor the app
+windows' bar of §3).
 
 The smoke snapshot is `/private/tmp/claude-501/s/590796259784/scratchpad/s1/shell/mac/smoke.png`.
 
 Linux, in `/private/tmp/claude-501/s/590796259784/scratchpad/s1/shell/linux/out/gate/`: the same files,
 plus `s1_context_menu.png` (taken on the tree tab, where the bottom log pane shows). The smoke snapshot is
 `/private/tmp/claude-501/s/590796259784/scratchpad/s1/shell/linux/out/smoke.png`. The Slint-drawn menu
-bar is in the window snapshots.
+bar is in the document-window snapshots; Settings and About carry none.
+
+The second round re-took all of them. In Docker the gate directory is container-local (`/tmp/gate`) and
+the PNGs are copied out afterwards: `prepare_gate`'s `std::filesystem::copy_file` into a macOS bind mount
+fails with "Permission denied" (it copies the file mode), which is a property of the mount, not of the
+gate.
 
 ## 9. Open issues
 
-1. **Save Solution needs `JobModel::save` in the app core.** `gs::api::Job::save` is reachable only through
-   the private `JobModel::job_`, and S1 must not edit `src/app`.
-   * `core_shim.hpp` detects a `JobModel::save(file, SaveMode)` at compile time and uses it once s1/core
-     adds it. Until then, File ▸ Save Solution… is disabled and the close guard offers no Save button.
-   * The shell already handles the rest: the dialog (Solutions folder, `.isol`), Stop and Save (it waits for
-     Stopped / Finished), saving on a helper thread, and recording the file in the spot document's
-     `solutions`.
-   * The integrator should add the method (or the shim's other signature, which returns `Status`) and
-     delete `core_shim.hpp`.
+1. **Save Solution needs s1/core's `JobModel::save_solution`.** `gs::api::Job::save` is reachable only
+   through the private `JobModel::job_`, and S1 must not edit `src/app`.
+   * `core_shim.hpp` detects s1/core's asynchronous API at compile time: `Status save_solution(path,
+     SaveMode)`, `Update::saved` / `save_failed` and `last_save()`. Until it is there, File ▸ Save Solution…
+     is disabled and the close guard offers no Save button.
+   * **The integrator should not add a blocking `JobModel::save`.** s1/core's API is the one to use; with
+     it merged, `core_shim.hpp` can be folded into `document.cpp` (two calls) and deleted.
+   * Checked on a merge of s1/shell and s1/core (`git merge-tree`, built in a scratch directory):
+     `kCanSaveSolution` is true and the gate's save-solution step passes (§12).
 2. **The shell's catalog entries duplicate what s1/core may add.** When s1/core adds an id to
    `gs::app::commands()` that `shell_catalog.cpp` also has, the core entry wins automatically. The
    integrator then removes the shell's dead extra entry. `isolver_shell_tests` and the gate catch
    duplicate shortcuts and unplaced core commands.
+   * On the s1/shell + s1/core merge the gate reports exactly that work: menu-catalog fails with the core
+     ids `file.open_recent`, `view.units.pct`, `view.cell.range_height` and `view.panel.combo` unplaced
+     (the shell has them as `sub:recent`, `view.units.pot`, `view.cell.fill_height` and
+     `view.panel.combo_detail`), and native-menu-click finds the "Load Range" submenu before the core's
+     `file.load_range` item of the same title. Both need a catalog merge in `shell_catalog.cpp`.
 3. **The Linux xdg-desktop-portal file chooser is not implemented.** Linux uses zenity / kdialog, then the
    in-app dialog. Flatpak / Snap builds need the portal, through D-Bus (`org.freedesktop.portal.FileChooser`
    via sd-bus or GDBus).
@@ -401,3 +459,20 @@ build/gui/iSolver.app/Contents/MacOS/iSolver --engine hu_postflop_stub --smoke
 
 On Linux, the binary is `build/gui/isolver-gui`. Run it under `xvfb-run -a -s '-screen 0 1600x1000x24'`
 when there is no display.
+
+## 12. Review fixes (second round)
+
+Each finding of the package review was verified, then fixed:
+
+| # | Finding | Verified | Fix | Check |
+|---|---|---|---|---|
+| 1 | macOS: ⌘Q with an app window key quit at once (Slint's default menu bar, `[NSApp terminate:]`), skipping the close guard and the window-state save; the document menus vanished; the Dock's Quit did the same | Yes, by reading winit / muda (`activation_changed`, `setup_default_menu_bar`; winit has no `applicationShouldTerminate:`) and the reviewer's harness | `AppWindowBase` with the app windows' own menu bar (§3); a kAEQuitApplication handler in `platform_mac.mm` calls `App::request_quit`; Quit while a question is open brings it forward | Gate `app-window-menu`, `quit-apple-event`. By hand: `osascript -e 'tell application id "dev.gpusolver.isolver" to quit'` quit at once with no work, and with a running solve the guard kept the app open until its `--auto-quit` |
+| 2 | Toolbar tab buttons, view-mode buttons and the performance combo stopped following the state after a click | Yes: std-widgets `Button` assigns `checked` when `checkable`; `ComboBox` assigns `current-index` | Buttons not `checkable` (state-bound highlight, `accessible-checkable: true`); `current-index <=> perf-index` (in-out) | Gate `tab-buttons`, `perf-combo`; with the old bindings both fail |
+| 3 | Save Solution (once enabled) ran `JobModel::save` on a detached shell thread with `this`, raced the UI thread's `poll()`, and its wait timer captured itself | Yes (dead on main: `kCanSaveSolution` false) | The app core's asynchronous `JobModel::save_solution` (s1/core) through `core_shim.hpp`; the outcome is read in `tick()`; the stop-then-save wait is `tick()` too; no thread, no timer | Compiled against s1/core's headers; on the s1/shell + s1/core merge the gate's `save-solution` step passes (1305-byte `.isol`, recorded in the spot, the solve counts as saved) |
+| 4 | File ▸ Save rewrote a bare gs.spot/1 `.json` as gs.spotdoc/1 | Yes | Save writes back only to an `.ispot`; otherwise the save dialog with `<stem>.ispot` | Gate `json-save` |
+| 5 | The close guard asked about a "running solve" while the tree was only building | Yes (`solving()` included kBuilding) | `solve_running()` (Running / Stopping) for the guard and its text; `solving()` stays for the menu rules | Code review; the gate's close-guard steps still pass |
+| 6 | CMake sent Windows to the POSIX-only `file_dialog_linux.cpp` | Yes | `elseif(UNIX)`; Windows gets `file_dialog_none.cpp` (in-app dialog until P5) | macOS and Linux builds; Windows not built here |
+| 7 | `WindowStateStore::put` evicted the alphabetically first entry, possibly the one just stored | Yes | Least recently used eviction (a `used` counter, persisted), never the new key or "untitled" | `isolver_shell_tests`: `shell_window_state_store_evicts_least_recently_used` |
+
+Also changed while there: Go after a save marks the solve unsaved again (more iterations make the saved
+file stale), and Save Solution is disabled while a save runs.
