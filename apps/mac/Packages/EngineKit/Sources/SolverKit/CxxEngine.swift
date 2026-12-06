@@ -132,7 +132,7 @@ public final class CxxJob: SolveJob {
 
     public func requestValuePass() throws(SolverError) {
         // C1 has no Job::request_value_pass (JobCore has it); a query with allow_stale_values = false runs the
-        // pass in v0.1. Open issue for E1/E5: expose it on Job (gui.md Appendix C).
+        // pass in v0.1. Open issue for E1/E5: expose it on Job (gui.md Appendix B).
         throw .unsupported("use NodeRequest(allowStaleValues: false) until Job::request_value_pass exists")
     }
 

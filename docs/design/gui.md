@@ -83,7 +83,7 @@ underneath, where they are invisible to a Pio user.
 | D21 | Where solutions live | Pio-like folders in `~/Documents/iSolver`, `index.sqlite` from v0.2 | App-managed store in Application Support | **User-visible library folders (Pio-like); `.isol` files are the source of truth; the SQLite index is a rebuildable cache** | Pio parity (folders, Finder) and the suite DB seed at the same time |
 | D22 | Who owns the index | Swift `Library` module | C++ `gs::store` | **C++ `gs::api::Store`** | The headless batch pipeline (PLAN §10) must write the same index |
 | D23 | Save format | `gs.sol/1` with summary section (from v0.2) | `.gssol` v1 = suite schema v1 with summaries from day one | **`gs.sol/1` is the suite schema v1**; summary section always written | Re-exporting every solution later would be expensive [R-ui §4.3] |
-| D24 | Opening a solution file | `DocumentGroup(viewing:)`, browser only | Imported into the store, browse-mode window | **v0.1: a browse-mode Spot window opened in place**, through `DocumentGroup(viewing: .isol)` if the W0 prototype shows it does not read the file body, otherwise `WindowGroup(for: URL.self)` + `NSOpenPanel` + `NSDocumentController` recents; the index (v0.2) records the file, no copy | Pio: loading a `.cfr` goes straight to browsing [Pio S6]; a 100 MB–1 GB file must not be read through `FileWrapper` (review finding 6) |
+| D24 | Opening a solution file | `DocumentGroup(viewing:)`, browser only | Imported into the store, browse-mode window | **v0.1: a browse-mode Spot window opened in place**, through `DocumentGroup(viewing: .isol)` if the W0 prototype shows it does not read the file body, otherwise `WindowGroup(for: URL.self)` + `NSOpenPanel` + `NSDocumentController` recents; the index (v0.2) records the file, no copy. **W0 prototype result (2026-12-05, macOS 26.7.3, `apps/mac/Prototypes/DocViewingProbe`): route `DocumentGroup(viewing:)`.** A 1 GiB `.isol` opened through Launch Services reached `init(configuration:)` after 0.13 s with 0 bytes read from disk and 0 bytes of it mapped (footprint 16 MB); a positive control that touches `regularFileContents` read exactly its 256 MiB and was mapped by `FileWrapper`. Rule: the document's `init` never touches `regularFileContents`; the view takes `fileURL` and calls `probe_solution` / `solution_open` off the main actor | Pio: loading a `.cfr` goes straight to browsing [Pio S6]; a 100 MB–1 GB file must not be read through `FileWrapper` (review finding 6) |
 | D25 | Auto-save on finish | – | On (Standard) | **Off by default**; closing a window with an unsaved solve asks (v0.1, via an `NSWindowDelegate` bridge, §3.5) | Pio does not auto-save; saves are 100–200 MB each; `DocumentGroup` has no should-close hook |
 | D26 | Spot spec | `gs.spot/1` JSON | `gs.spot/1` with tree as a tagged union (`sizes` / `rules`) | **Tagged union**; only `sizes` implemented until an MCCFR engine exists | Keeps the rule layer (PLAN §10) in the schema without building a rule compiler now |
 | D27 | Progress metrics | Fixed fields | Named metric list + capabilities | **Named metrics** with exploitability as the HU engine's primary metric | MCCFR engines report other metrics |
@@ -172,7 +172,7 @@ App (one process)
  |- DocumentGroup(.ispot)          -> Spot window   [Tree building & calculation | Browser]      v0.1
  |     sheets: Range editor, Save Solution (v0.1 Standard; v0.2 Full), Tree editor (v0.2)
  |- .isol viewer scene             -> Spot window in browse mode (Tree tab read-only)             v0.1
- |     DocumentGroup(viewing: .isol), or WindowGroup(for: URL.self) if the W0 prototype fails (D24)
+ |     DocumentGroup(viewing: .isol) (W0 prototype passed, D24)
  |- Window "Library"   (⌥⌘L)      -> library index over the folders                               v0.2
  |- Window "Node Locking"          -> per Spot window, Pio 2.0 workflow                            v0.3
  |- Window "Console"   (⌥⌘C)      -> UPI-like commands against the key Spot window                v0.3
@@ -429,22 +429,27 @@ stop. While the Browser tab is showing, a compact readout and Go/Stop stay in th
 **Cell anatomy**
 
 ```
- range-height mode (default; [GK])      full-height mode          opacity mode
- +------------------+                   +------------------+      +------------------+
- |AKs           3.5c|  label; optional  |AKs               |      |AKs   (alpha=w)   |
- |                  |  value overlay    |GG|RRRRR|DDD|BBB  |      |GG|RRRRR|DDD|BBB  |
- |GG|RRRRR|DDD      |  empty part = not |GG|RRRRR|DDD|BBB  |      |GG|RRRRR|DDD|BBB  |
- |GG|RRRRR|DDD      |  in range         |GG|RRRRR|DDD|BBB  |      |GG|RRRRR|DDD|BBB  |
- +------------------+                   +------------------+      +------------------+
-   bands = reach-weighted action mix of the class's live combos; band order = node action order (setting)
-   v0.1 ships range-height mode only; full-height and opacity modes are v0.2 (U15), after checklist item 2
+ full cell (default, Pio's)       fill height ∝ weight (ours)      square size / band width ∝ weight (Pio options)
+ +------------------+             +------------------+             +------------------+
+ |AKs           3.5c|  label;     |AKs           3.5c|             |  +------------+  |
+ |DDD|RRRRR|GGGGGGG |  optional   |                  |             |  |AKs         |  |
+ |DDD|RRRRR|GGGGGGG |  value      |DDD|RRRRR|GGGGGGG |             |  |DD|RRR|GGGG |  |
+ |B91 .2 B30 .5 X .3|  overlay    |DDD|RRRRR|GGGGGGG |             |  +------------+  |
+ +------------------+             +------------------+             +------------------+
+   bands = reach-weighted action mix of the class's live combos, vertical, full height;
+   band order = Pio's: largest bet/raise first, then check/call, fold last (setting: engine order)
+   v0.1 ships full cell + fill height; Pio's square-size and band-width options are v0.2 (U15)
 ```
 
+Settled by the W0 checklist (§2.14 items 1–2; contract C6, docs/design/gui_presentation.md §5–6).
+
 - **Data.** Computed in Swift (`SuiteCore.HandMath`) from the node's 1326 arrays: per class the
-  reach-weighted mix, combos in range and live combos. Fill height = combos in range / live combos. Fully
-  board-blocked classes are hatched; zero-reach classes are empty ("Show folded hands" outlines them).
-- **Band order** follows the node's action list (engine: fold, check/call, bets ascending, all-in). Pio's
-  order and orientation are [GK]; a setting reverses it.
+  reach-weighted mix, combos in range and live combos. Weight = combos in range / live combos (used by the
+  weight modes). Fully board-blocked classes are hatched; zero-reach classes are dark grey with their label,
+  as in Pio ("Show folded hands" outlines them).
+- **Band order** is Pio's (aggressive first: all-in, bets/raises by size descending, check/call, fold),
+  verified from screenshots (§2.14 item 1); the engine's action list is passive-first, so views permute.
+  A setting switches to engine order.
 - **Overlays (v0.1).** *Strategy+EV*: bands plus the class EV in the corner, per-action EV in the detail
   and the action summary; tutorials rate it Pio's most useful view [Pio S19]. *EV / Equity*: heat maps with
   the number in the cell. *Range*: weight in range at the node, either player. **v0.2:** *EQR* heat map and
@@ -692,7 +697,9 @@ mode); *Shortcuts* (⌘ vs ⌃ for vertical browsing; number keys for actions on
 | Ctrl+H runout comparison | ⇧⌘H | ⌘H hides the app [Apple] |
 | Ctrl+T trainer | not offered | ⌘T = new tab [Apple]; trainer is out of scope |
 | Settings menu in the menu bar | App menu ▸ Settings… ⌘, | macOS convention [Apple]; Pio's grouping kept inside |
-| Windows tab strip | toolbar segmented control, ⌘1 / ⌘2 | Native; same two tabs, same order |
+| Windows tab strip; **Browser is the first tab** (W0 checklist, screenshots) | toolbar segmented control, ⌘1 Tree building / ⌘2 Browser; a new spot opens on Tree building, a loaded solution on Browser | Native; same two tabs. The tab with content opens first, so Pio's order buys nothing |
+| Size shading relative to the sizes at the node (W0 checklist item 4) | absolute by pot fraction (C6); "relative (Pio)" as a setting | One colour per size across nodes, solutions and apps (§2.13) |
+| EV heat red → yellow → green (W0 checklist item 4) | diverging purple ← grey → green; "Pio heat" preset | Red collides with the bet family |
 | Text log only | log **plus** stats block and exploitability sparkline | Speed is our advantage; the log is kept |
 | Accuracy in chips or % pot | % pot field with chips shown live | Both units visible |
 | Range-level action summary | same, and clicking an action filters the grid | Additive; inactive until clicked [GW S1] |
@@ -707,24 +714,26 @@ mode); *Shortcuts* (⌘ vs ⌃ for vertical browsing; number keys for actions on
 
 **Verification checklist** (decision 1: settle each item from screenshots and videos available on the web, in
 W0, before U3/U4a/U4b freeze their visuals; record the source per item; each item keeps a setting so a wrong
-guess is cheap to fix):
+guess is cheap to fix). **Settled in W0**; full results with a source per item (Pio's classic-layout
+screenshots, official video frames, the tree-building manual's screenshots, the docs) are in
+docs/design/gui_presentation.md §7. Summary:
 
-| # | Item | Blocks |
-|---|---|---|
-| 1 | Strategy cell: band order and orientation | U2, U4b, C6 |
-| 2 | In-range weight: fill height vs opacity; partial weights | U2 (v0.1 default), U15, C6 |
-| 3 | Browser view-button set, order, default view after Stop | U4b |
-| 4 | Default action colours and the size-to-shade mapping | C6 (relative semantics) |
-| 5 | Tree view box contents (pot, stack, frequencies?) and re-branch behaviour | U4a |
-| 6 | Vertical browsing with both turn and river on the line; behaviour when the line breaks | U4a |
-| 7 | Hover panel contents; Alt-freeze; hover vs click refresh default | U4b |
-| 8 | Range text weight syntax and the suit-selection UI | U3, U6 |
-| 9 | Tree-config clipboard text format (for a possible importer) | U3 (optional) |
-| 10 | Tree building tab: field order, "Build tree OK!" flow (does Build allocate? D34), what is greyed when; browsing during a solve | U3, U4a, C8 |
-| 11 | Full hotkey list from the 3.12 menus | U1 menus |
-| 12 | Raise-size semantics of bare numbers, `c`, `x`, `e` | E4 |
-| 13 | Range Explorer category names and grouping | E6 |
-| 14 | Node locking window details | U12 |
+| # | Item | Blocks | W0 result |
+|---|---|---|---|
+| 1 | Strategy cell: band order and orientation | U2, U4b, C6 | **Settled**: vertical full-height stripes, aggressive first (largest bet → check/call → fold); per-action numbers printed in the cell |
+| 2 | In-range weight: fill height vs opacity; partial weights | U2 (v0.1 default), U15, C6 | **Settled**: Pio's default is a full cell (no weight encoding; not-in-range dark grey); options "square size ∝ weight", "bars width ∝ weight". Opacity dropped |
+| 3 | Browser view-button set, order, default view after Stop | U4b | **Set settled** (Range, Equity, EV per player; Strategy + EV; Strategy); default after Stop open (ours: Strategy) |
+| 4 | Default action colours and the size-to-shade mapping | C6 (relative semantics) | **Settled**: green check/call, blue fold, salmon → dark red bets, shading relative within the node; EV heat red → yellow → green |
+| 5 | Tree view box contents (pot, stack, frequencies?) and re-branch behaviour | U4a | **Boxes settled** (action columns, taken action highlighted, size + % pot labels; node info with committed / pot / stacks; no frequencies in boxes); re-branch open |
+| 6 | Vertical browsing with both turn and river on the line; behaviour when the line breaks | U4a | **Partly**: Ctrl+↑/↓ rank, Ctrl+←/→ suit; edge cases open (our §2.8 rule stands) |
+| 7 | Hover panel contents; Alt-freeze; hover vs click refresh default | U4b | **Settled**: per-suit combo tiles with action bands and per-action frequency / EV; "refresh on new selection" option. Alt documented for the lock window only (we keep ⌥ freeze) |
+| 8 | Range text weight syntax and the suit-selection UI | U3, U6 | Syntax **open** (no public source; we accept `AKs:0.5`); suit UI **settled** (two rows of suit toggles) |
+| 9 | Tree-config clipboard text format (for a possible importer) | U3 (optional) | **Open** (format not public); importer stays optional |
+| 10 | Tree building tab: field order, "Build tree OK!" flow (does Build allocate? D34), what is greyed when; browsing during a solve | U3, U4a, C8 | **Settled**: pot, stacks; IP boxes (flop/turn/river) above OOP boxes with "Copy from IP to OOP"; bet / raise / donk sizes, Add allin, Don't 3-bet; Preview Tree; all-in threshold (% of initial effective stack) and "Add allin only if less than … % of pot". Build runs the memory check (consistent with D34). Greying / browsing while solving open |
+| 11 | Full hotkey list from the 3.12 menus | U1 menus | **Open** (no public list) |
+| 12 | Raise-size semantics of bare numbers, `c`, `x`, `e` | E4 | **Settled**: % pot, chips, multiple of the bet faced (2x minimum), geometric, all-in |
+| 13 | Range Explorer category names and grouping | E6 | **Partly** (UPI examples; E6 completes) |
+| 14 | Node locking window details | U12 | **Settled** from the manual |
 
 ---
 
@@ -753,7 +762,11 @@ apps/mac/
   scripts/build-engine.sh      cmake --preset release && cmake --build --target gpusolver_xcframework
 ```
 
-### 3.2 Swift modules (package `SuiteKit`)
+### 3.2 Swift modules (packages `SuiteKit` and `EngineKit`)
+
+W0 split the modules over two local packages (Appendix B, W0-1): `apps/mac/Packages/SuiteKit` holds every
+pure-Swift module (it builds, tests and previews without the engine), `apps/mac/Packages/EngineKit` holds
+`SolverKit`, `AppComposition` and the `SolverKitSmoke` binding test, plus the `GpusolverAPI` binaryTarget.
 
 | Module | Content | Depends on | C++ interop |
 |---|---|---|---|
@@ -765,10 +778,10 @@ apps/mac/
 | `LibraryFeature` (v0.2) | Library window, favorites, deep links (v0.1 uses the system's Open Recent) | SuiteCore | no |
 | `NodeLockFeature`, `ConsoleFeature`, `JobsFeature` (v0.3) | | PokerUI, SuiteCore | no |
 | `StudyFeature` (v0.4+) | spot selector, reports; hosts BrowserFeature panels | BrowserFeature, PokerUI | no |
-| `SolverKit` | **The only module with `.interoperabilityMode(.Cxx)`**: wraps `GpusolverAPI` (binaryTarget) into SuiteCore conformers (`HUPostflopEngine`, `CxxJob`, `CxxSolution`, `CxxStore`, `PokerServices`); public API uses SuiteCore types only | SuiteCore, GpusolverAPI | **yes** |
-| `AppComposition` | wires SolverKit into features; `SolverRegistry`; `DeepLinkRouter` (v0.2); **AppKit bridges** (v0.1, U1): `SplitContainer` (`NSSplitViewController` with `autosaveName`), `WindowCloseGuard` (finds the hosting `NSWindow` through an `NSViewRepresentable` and installs an `NSWindowDelegate` whose `windowShouldClose` asks about an unsaved solve), `MenuAudit` (repeated key equivalents test) | all | no (imports SolverKit's pure-Swift API) |
+| `SolverKit` (EngineKit) | **The only module with `.interoperabilityMode(.Cxx)`**: wraps `GpusolverAPI` (binaryTarget) into SuiteCore conformers (`HUPostflopEngine`, `CxxJob`, `CxxSolution`, `CxxStore`, `PokerServices`; W0: `CxxEngine`, `CxxJob`, `CxxSolution`); public API uses SuiteCore types only; `internal import GpusolverAPI` + library evolution so importers need no interop (verified in W0) | SuiteCore, GpusolverAPI | **yes** |
+| `AppComposition` (EngineKit) | wires SolverKit into features; `SolverRegistry`; `DeepLinkRouter` (v0.2); **AppKit bridges** (v0.1, U1): `SplitContainer` (`NSSplitViewController` with `autosaveName`), `WindowCloseGuard` (finds the hosting `NSWindow` through an `NSViewRepresentable` and installs an `NSWindowDelegate` whose `windowShouldClose` asks about an unsaved solve), `MenuAudit` (repeated key equivalents test) | all | no (imports SolverKit's pure-Swift API) |
 
-Rules (checked in CI by a script that greps imports): feature modules never import `SolverKit`; no module
+Rules (checked in CI by `apps/mac/scripts/check_imports.sh`, which greps imports and interop flags): feature modules never import `SolverKit`; no module
 other than `SolverKit` enables C++ interop (interop is viral to dependents [R-tech §2.1]); SwiftUI previews
 run on `MockEngine` and never compile the C++ importer.
 
@@ -1367,8 +1380,8 @@ sections:                                                                     wr
 | Step | What happens |
 |---|---|
 | CMake (primary, engine unchanged) | `option(GPUSOLVER_BUILD_API ON)` on Apple adds `gpusolver_session`, `gpusolver_spot`, `gpusolver_api` (+ `gpusolver_store`, `gpusolver_poker` in v0.2). Engine always built **Release** (`-O3`, native), even for Debug app builds |
-| Packaging | `gpusolver_xcframework` merges api + session + spot + store + zstd (v0.1) (+ poker, sqlite index in v0.2) + core + metal (embedded metallib) + OMPEval with `libtool -static`, then `xcodebuild -create-xcframework -library … -headers include/gpusolver/api` with `module GpusolverAPI { header "engine.hpp" header "poker.hpp" requires cplusplus; export *; link framework "Metal"; link framework "Foundation"; link framework "Accelerate"; link "sqlite3" /* v0.2 */ }` (autolink verified [R-tech §2.1]) |
-| Swift package | `apps/mac/Packages/SuiteKit` with `.binaryTarget(name: "GpusolverAPI", path: "../../../build/xcf/GpusolverAPI.xcframework")`; only `SolverKit` gets `.interoperabilityMode(.Cxx)` and `-Xcc -std=c++20`; Swift 6 mode; `.defaultIsolation(MainActor.self)` on UI modules only. Verified with `swift build` and `xcodebuild` [R-tech §2.1] |
+| Packaging | `cmake/GpusolverXCFramework.cmake`: `gpusolver_xcframework` merges api + session + spot + store + zstd (v0.1) (+ poker, sqlite index in v0.2) + core + metal (embedded metallib) + OMPEval with `libtool -static`, then `xcodebuild -create-xcframework -library … -headers include/gpusolver/api` with `module GpusolverAPI { header "engine.hpp" header "poker.hpp" requires cplusplus; export *; link framework "Metal"; link framework "Foundation"; link framework "Accelerate"; link "sqlite3" /* v0.2 */ }` (autolink verified [R-tech §2.1]) |
+| Swift packages | `apps/mac/Packages/SuiteKit` (pure Swift) and `apps/mac/Packages/EngineKit` with `.binaryTarget(name: "GpusolverAPI", path: "../../../../build/xcf/GpusolverAPI.xcframework")` (W0: the path is relative to the package directory, four levels below the repo root); only `SolverKit` (and the `SolverKitSmoke` test executable) get `.interoperabilityMode(.Cxx)`, C++20 via `cxxLanguageStandard`; SolverKit also `-enable-library-evolution` so its `internal import GpusolverAPI` hides C++ from importers; Swift 6 mode; `.defaultIsolation(MainActor.self)` on UI modules only. Verified with `swift build` / `swift test` / `swift run SolverKitSmoke` in W0 |
 | Xcode app | thin project; a Run Script pre-build phase calls `scripts/build-engine.sh` with the xcframework declared as output (skipped when up to date). Deployment target macOS 26.0 (host 26.7.3; Xcode 27 SDK); a lint forbids `@available(macOS 27)` APIs. Signing: free personal team "Apple Development" (stable identity, so TCC grants survive rebuilds); no sandbox, no hardened runtime [R-tech §5.3]. Ignore xcodebuild's harmless CoreDevice errors |
 | CI / no-Xcode fallback | `GPUSOLVER_BUILD_MAC_APP` builds the `.app` with CMake + Ninja (Swift enabled, `-parse-as-library`; verified) for headless smoke tests; `swift test` for SuiteKit |
 | Hygiene | CTest compiles each `api/*.hpp` alone with `-fsyntax-only` and greps its include closure for Eigen / OMPEval / Metal / `gpusolver/` engine headers; a script checks every `gs::api` function is `noexcept` |
@@ -1593,7 +1606,7 @@ registry UI and multi-seat layouts are not built until v0.2+.
 
 | WP | Branch | Content | Depends (start / finish) | Contracts | Size |
 |---|---|---|---|---|---|
-| W0 | `gui/w0-contracts` | C1–C9 as code and docs (C9 with a hand-made golden `.isol`); repo skeleton (`src/session`, `src/spot`, `src/api`, `src/store`, `apps/mac` package with empty modules); CMake option and xcframework target producing the stub framework; Swift smoke target calling the factories; **prototype: open a 1 GB `.isol` through `DocumentGroup(viewing:)` and record whether the body is read** (decides D24's route); this design copied to `docs/design/gui.md` (replacing gui_scope.md); Pio checklist (§2.14) assigned | – | produces C1–C9 | 0.75 |
+| W0 | `gui/w0-contracts` | C1–C9 as code and docs (C9 with a hand-made golden `.isol`); repo skeleton (`src/session`, `src/spot`, `src/api`, `src/store`, `apps/mac` package with empty modules); CMake option and xcframework target producing the stub framework; Swift smoke target calling the factories; **prototype: open a 1 GB `.isol` through `DocumentGroup(viewing:)` and record whether the body is read** (decides D24's route); this design copied to `docs/design/gui.md` (replacing gui_scope.md); Pio checklist (§2.14) settled (gui_presentation.md §7) | – | produces C1–C9 | 0.75 |
 | E1 | `gui/e1-jobcore` | §4 E1 | W0 | C8 | 0.75 |
 | E2 | `gui/e2-values` | §4 E2 | W0 / E1 for scheduling glue | C5 numbers | 0.75 |
 | E3 | `gui/e3-nav` | §4 E3 | W0 | C4 vectors | 0.5 |
@@ -1833,3 +1846,26 @@ conventions, `kMaxActions`), range.hpp, isomorphism.hpp, tree_layout.hpp.
 | 9 | minor / architecture | G-QoS ladder could not pass by construction; single runs | **Fixed.** QoS cost measured against the same thread count at user-interactive; thread cost reported separately (not gated); ≥ 3 runs with median and spread; threshold 95% for the QoS-only comparison; 10-thread step dropped with the reason (§3.6); Q2 reworded |
 | 10 | minor / engine-api | *(text truncated in the review input; read as:)* opening a saved solution rebuilds a full `CpuSolver`, so the whole arena including regrets is allocated for a 100–200 MB file | **Addressed.** Stated plainly where users meet it (§2.2 browse mode, open sheet) and in §3.7: `probe_solution()` returns the memory needed, the Build preflight and the registry budget apply to opened files; v0.2 E7b adds a browse-only arena without the regret region (measured, kept only if safe); v0.3 E12's strategy-only model is the real fix and the database path. R5 updated. If the truncated part asked for something else, it is not covered here |
 
+
+---
+
+## Appendix B. W0 implementation notes and deviations
+
+Recorded by W0 (`gui/w0-contracts`). Each item says what differs from the text above and why; §0's decision
+list still overrides.
+
+| # | Area | Deviation | Reason |
+|---|---|---|---|
+| W0-1 | Swift packages (§3.2, §3.9) | Two packages: `apps/mac/Packages/SuiteKit` (SuiteCore, SuiteCoreTesting, PokerUI, the features) and `apps/mac/Packages/EngineKit` (SolverKit, AppComposition, SolverKitSmoke; depends on SuiteKit by path). The binaryTarget path is `../../../../build/xcf/GpusolverAPI.xcframework` (relative to EngineKit; the `../../../build/xcf` of §3.9 pointed outside the repo root) | SwiftPM rejects a whole package when a local binaryTarget is missing (verified), so one package would make SuiteKit unbuildable, untestable and unpreviewable before the engine is built |
+| W0-2 | Interop containment (§3.2) | SolverKit uses `internal import GpusolverAPI` **and** `-enable-library-evolution` (an unsafe flag, allowed for local packages) | Without library evolution, clients of SolverKit still load its C++ module (stored properties of C++ type) and fail dependency scanning without interop (verified: "module 'GpusolverAPI' requires feature 'cplusplus'"). With it, AppComposition builds with no interop |
+| W0-3 | C1 (§3.3) additions | `kPathCanonical` / `kPathPio` constants for `convert_path`; `OutlineNode::kind` has a default; `ChanceView.cards` documented as all 52 cards in card-index order; `Capabilities::save_modes` documented as a `1 << SaveMode` bitmask; Job commands return the C8 table's code (`kBusy`, `kInvalidArgument` or `kStale`), not only `kBusy` | completeness of the frozen header; the table is the contract (docs/design/jobcore.md) |
+| W0-4 | C1 gap | `gs::api::Job` has no `request_value_pass()` although JobCore implements it and `SolveJob.requestValuePass()` (added to the §3.4 protocol for Refresh ⇧⌘R) needs it. SolverKit throws `.unsupported` and the UI uses `NodeRequest(allowStaleValues: false)` until E5 adds `Status Job::request_value_pass() noexcept` | adding a facade method is a C1 change; left to E5 to do with its review |
+| W0-5 | SolverKit query pattern (§3.3 sketch) | `CxxSolution` keeps no Swift-side watermark and runs blocking calls on a concurrent `DispatchQueue`; superseded queries are refused by the C++ queue without being queued (C8), which is equivalent | less duplicated state; the C++ watermark answers in µs |
+| W0-6 | C9 (§3.8) | Two more **required** sections: `hands` (solver hand order, combo indices, initial weights) and `boards` (board instances; only when the tree has chance nodes); section offsets are relative to the first 64-byte boundary after the header; `strategy/<street>` carries its own chunk table with a per-chunk codec (raw below 4096 bytes); tree fingerprint = FNV-1a 64 over the `tree` section; all JSON canonical | makes files self-describing (readable without rebuilding the solver) and byte-reproducible; docs/design/gsol_format.md |
+| W0-7 | CMake (§3.9) | `cmake/GpusolverAPI.cmake` (session + facade libraries, hygiene CTests, schema CTest, `dump_fixtures`, `make_gsol_golden`) includes `cmake/GpusolverXCFramework.cmake` (packaging) and `cmake/GpusolverZstd.cmake` (`gpusolver_zstd`, Homebrew static libzstd or FetchContent 1.5.7, for E7a). The xcframework merges api + session + core + OMPEval; `spot`, `store`, zstd and Metal join when E4/E7a/E5 add them | the stub needs nothing else |
+| W0-8 | Tests | The api / session / contract C++ tests compile into `gpusolver_tests` (names `api_*`), not a separate executable | reuses the existing test runner and CTest entry |
+| W0-9 | §2.6, §2.14 | Band order and default cell fill changed to Pio's (aggressive first; full cell, weight options), tab-order and shading deviations added, after the checklist (C6) | decision 1 |
+| W0-10 | C2 | Spot-key digest left to E4 (only the `<version>:` prefix is contract); `rake` is `{pct, cap}` with `cap` null = none; Pio global options are real fields (`allin_threshold_pct_stack`, `add_allin`, `raise_cap` + `cap_mode`, `dont_3bet`, `force_flop`, `min_bet`, `one_size_after_raise`) | schemas/README.md |
+| W0-11 | C4 | Pio node ids use cumulative amounts since the spot root, confirmed by the UPI documentation (`add_line 0 30 30 30 90` = check, bet 30, call, check, bet 60 with 90 invested); the ViewState string grammar is `key=value;…` (node_paths.md §6) | node_paths.md |
+| W0-12 | Swift types (§5.1) | `SolverError` is a struct `{code, message, location}` whose `Code` raw values equal `gs::api::Code`; `SpotDocument` is the Codable `.ispot`; `JSONValue` keeps engine options losslessly | typed throws need one concrete error type; `location` carries the JSON pointer |
+| W0-13 | Stub backend | The W0 stub's tree is a subset of the engine's S3 tree (one raise per street), so 57% of the C4 vectors exist on it; all of those agree. E3 must pass every vector | the stub is scaffolding only |

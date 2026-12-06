@@ -109,7 +109,7 @@ returns `kCancelled` in < 1 ms while a batch is running, queued or new (gui.md Â
 running. A query with `allow_stale_values = false` and stale values triggers the same pass before it is
 answered. The pass is ~one iteration of work (E2); it sets `values_iteration`. Stop / Finish always run one
 pass before `stopped` / `finished`, so a stopped solution has fresh values.
-Note: C1's `gs::api::Job` does not expose `request_value_pass` yet (gui.md Appendix C, W0 deviations);
+Note: C1's `gs::api::Job` does not expose `request_value_pass` yet (gui.md Appendix B, W0 deviations);
 SolverKit uses the `allow_stale_values = false` route until E5 adds it.
 
 ## 6. Progress board

@@ -1,7 +1,7 @@
 // swift-tools-version: 6.2
 // EngineKit: the engine side of iSolver (docs/design/gui.md §3.2, §3.9). Split from SuiteKit because a
 // missing local binaryTarget makes SwiftPM reject the whole package, and SuiteKit must build, test and
-// preview without the engine xcframework (deviation D-W0-1, gui.md Appendix C).
+// preview without the engine xcframework (deviation W0-1, gui.md Appendix B).
 //
 // Only SolverKit (and the SolverKitSmoke binding test) enable C++ interop. SolverKit imports GpusolverAPI
 // with `internal import`, so its public surface is pure Swift and AppComposition / the app need no interop.
