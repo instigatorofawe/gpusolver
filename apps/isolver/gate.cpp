@@ -117,6 +117,7 @@ struct Gate {
   std::string dir;
   fs::path docs;
   std::vector<std::string> events, lines;
+  int deferred_close = -1;  // the deferred close's done(): -1 not yet, 0 cancelled, 1 closed
   int failures = 0;
   slint::Timer timer;
   size_t step = 0;
@@ -927,6 +928,32 @@ void Gate::build_steps() {
     record("close-guard-solve", alive(A) && saw_prefix("confirm:Save the solve") && accept == "Save…",
            "Close with an unsaved solve (D25) -> asks (accept button '" + accept +
                "'); Cancel keeps the window");
+    // A close that comes while another question is open waits for it, then runs the close guard.
+    events.clear();
+    A->command("tree.build");  // the rebuild question (an unsaved solve)
+    return true;
+  });
+  add("close-deferred-ask", [this] {
+    auto* c = app.confirm_dialog();
+    if (!c || !(*c)->window().is_visible()) return false;
+    A->request_close([this](bool closed) { deferred_close = closed ? 1 : 0; });
+    const bool waited_for_question = deferred_close == -1 && !saw_prefix("command:file.close");
+    events.clear();
+    app.answer_confirm(DialogChoice::kCancel);  // the rebuild question: Cancel
+    record("close-deferred-ask", waited_for_question && alive(A),
+           "a close request while the rebuild question is open waits for the answer");
+    return true;
+  });
+  add("close-deferred", [this] {
+    auto* c = app.confirm_dialog();
+    if (!c || !(*c)->window().is_visible()) return false;
+    bool closing_question = false;
+    for (const auto& e : events)
+      closing_question |= e.starts_with("confirm:") && e.find("before closing") != std::string::npos;
+    app.answer_confirm(DialogChoice::kCancel);
+    record("close-deferred", closing_question && alive(A) && deferred_close == 0,
+           "after the rebuild question is answered the close guard asks; Cancel -> done(false), the window "
+           "stays");
     info("open-files", "macOS: Apple Event 'open documents' handler (Finder, Dock-icon drop, open -a) and "
                        "CFBundleDocumentTypes; in-window file drops: not supported by Slint's winit backend");
     // A bare gs.spot/1 .json: File ▸ Save must not rewrite it as gs.spotdoc/1 (it goes through Save As).

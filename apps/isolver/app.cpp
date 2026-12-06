@@ -157,7 +157,10 @@ App::~App() {
   auto_quit_timer_.stop();
   model_.on_settings_applied = nullptr;
   model_.on_recent_changed = nullptr;
-  for (auto& d : docs_) d->close_now();  // detaches each Workspace before the AppModel goes
+  quitting_ = true;  // document_closed must not start a quit (or rewrite the session) from here
+  // close_now detaches each Workspace before the AppModel goes; document_closed moves the document out of
+  // docs_, so walk a copy.
+  for (Document* d : documents()) d->close_now();
   closing_.clear();
   docs_.clear();
 }

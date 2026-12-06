@@ -395,7 +395,7 @@ void Document::command(std::string_view id) {
     }
     if (!menu_state(id).enabled) return;  // a disabled item (e.g. a key while it is disabled)
   }
-  if (asking_ && may_ask(id)) {
+  if (asking_ && may_ask(id) && id != "file.close") {  // a close waits for the question (request_close)
     set_status("Answer the open question first");
     return;
   }
@@ -578,25 +578,32 @@ void Document::request_close(std::function<void(bool)> done) {
     if (done) done(true);
     return;
   }
-  if (close_done_ || asking_) {
-    // A close (or another question) is already in progress: this request joins it.
-    if (done) {
-      auto prev = std::move(close_done_);
-      close_done_ = [prev = std::move(prev), done = std::move(done)](bool closed) {
-        if (prev) prev(closed);
-        done(closed);
-      };
-    }
-    if (!asking_) handle(ws_->request_close());
+  const bool in_progress = bool(close_done_);
+  auto prev = std::move(close_done_);
+  close_done_ = [prev = std::move(prev), done = std::move(done)](bool closed) {
+    if (prev) prev(closed);
+    if (done) done(closed);
+  };
+  // A close in progress (its question, its save): this request joins it; asking again would replace the
+  // Workspace's pending answer.
+  if (in_progress) return;
+  if (asking_) {
+    // Another question of this window is open (a save dialog, the rebuild question): the close guard runs
+    // once it is answered (settle_close).
+    close_deferred_ = true;
     return;
   }
-  close_done_ = done ? std::move(done) : [](bool) {};
   handle(ws_->request_close());
 }
 
 void Document::settle_close() {
   if (!close_done_ || closing_ || asking_ || !ws_) return;
   if (ws_->awaiting_save() || ws_->has_pending()) return;  // a save continues the close in tick()
+  if (close_deferred_) {  // the question that was open when the close came is answered: close now
+    close_deferred_ = false;
+    handle(ws_->request_close());
+    return;
+  }
   auto done = std::move(close_done_);
   close_done_ = nullptr;
   emit("close-cancelled");
@@ -612,6 +619,7 @@ void Document::close_confirmed() {
   offscreen_timer_.stop();
   auto done = std::move(close_done_);
   close_done_ = nullptr;
+  close_deferred_ = false;
   gs::app::Workspace* w = ws_;
   ws_ = nullptr;
   if (w) w->browser().on_changed = nullptr;

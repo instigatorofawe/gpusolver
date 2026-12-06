@@ -172,7 +172,7 @@ TEST(app_ui_state_store) {
   CHECK(!s.frame("spot"));
   s.set_frame("spot", {100, 80, 1280, 800, false, false});
   s.set_split("browser", 1.7);  // clamped
-  s.set_document(tmp / "a.ispot", {"X/B18", "tab=browser&mode=ev", 0});
+  s.set_document(tmp / "a.ispot", {"X/B18", "tab=browser&mode=ev", 0, "node,dock"});
   s.set_open_documents({tmp / "a.ispot"});
   CHECK(s.dirty());
   CHECK(s.save());
@@ -182,7 +182,7 @@ TEST(app_ui_state_store) {
   CHECK_NEAR(t.split("browser", 0.5), 1.0, 1e-9);
   CHECK_NEAR(t.split("other", 0.25), 0.25, 1e-9);
   const auto d = t.document(tmp / "a.ispot");
-  CHECK(d && d->last_path == "X/B18" && d->at > 0);
+  CHECK(d && d->last_path == "X/B18" && d->at > 0 && d->panels == "node,dock");
   CHECK_EQ(t.open_documents().size(), size_t(1));
   // A frame off every screen comes back on the main one; a cascaded one moves.
   const std::vector<ScreenRect> screens = {{0, 0, 1440, 900}};

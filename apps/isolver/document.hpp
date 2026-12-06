@@ -144,6 +144,7 @@ class Document {
 
   // Closing and dialogs.
   std::function<void(bool)> close_done_;  // a close in progress (request_close)
+  bool close_deferred_ = false;           // a close came while another question was open
   bool asking_ = false;                   // a prompt or file dialog of this window is open
   bool closing_ = false;
   bool fullscreen_ = false;
