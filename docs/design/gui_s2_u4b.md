@@ -22,7 +22,7 @@ other packages own.
 | 7957fbe | App core: `src/app/views.{hpp,cpp}` (the display models below); the heat palette rides along in `ActionPalette`; value views colour the whole cell; tests in `tests/app/test_app_views.cpp` |
 | 0fdc10d | iSolver: `ui/browser/views.slint` (`BrowserViews` + the `ViewsBridge` global); `apps/isolver/browser_views.{hpp,cpp}`; hooks in Document / browser_tab; StrategyGrid additions; new gate and testbed checks |
 | 8626d36 | Label eliding in the dock tabs and segmented controls; this file |
-| (last) | Linux teardown fixes (below); the cell-menu Pin check re-hovers AJs; Linux results |
+| 0ab6b77 | Linux teardown fixes (below); the cell-menu Pin check re-hovers AJs; Linux results |
 
 ### App core (C3′, toolkit-free, unit-tested)
 
@@ -222,7 +222,7 @@ Screenshots (gate output) are in `/private/tmp/claude-501/s/590796259784/scratch
 * U4a / integration: remove the now-unused S1 view properties and callbacks from `DocumentWindow` and
   `BrowserTab`:
   * `grid-*`, `actions`, `mix-bands`, `chip-*`, `combo-*`, `heat-*`, `node-info`, `action-rows`,
-    `pinned-cell`, `show-heat`, `log-lines` on the tab;
+    `pinned-cell` and `show-heat` on the tab (`log-lines` / `log-scroll-tick` stay: they feed the dock);
   * the unused imports in `browser_tab.slint`.
 
   Document still sets some of them (`node_info`, `action_rows`, `show_heat`).
