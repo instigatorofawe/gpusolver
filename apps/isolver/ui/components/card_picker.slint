@@ -1,0 +1,35 @@
+// C10' CardPicker: 4 x 13 card grid for chance nodes and the board (gui.md §2.8, D17). States: available,
+// isomorphic ("~", solved through its representative, shown on hover), dead, current. S0 stub: draws the
+// states and reports picks; colouring by a metric (v0.2) adds a `values` input.
+import { CardData } from "../types.slint";
+import { Theme } from "../theme.slint";
+
+export component CardPicker inherits Rectangle {
+    in property <[CardData]> cards;   // 52, card-index order (rank-major: 2c 2d 2h 2s 3c ...)
+    in property <string> title;       // "Turn card (after X, B18, C)"
+    callback picked(int /* card */);
+    callback typed(string /* "8d" */);
+
+    background: Theme.panel-bg;
+    private property <length> cw: (self.width - 24px) / 13;
+    Text { x: 8px; y: 4px; text: title; color: Theme.text; font-size: Theme.font-normal; }
+    for c[i] in cards: Rectangle {
+        // rows: s h d c (top to bottom), columns: A .. 2
+        x: 8px + (12 - Math.floor(i / 4)) * (cw + 1px);
+        y: 24px + (3 - Math.mod(i, 4)) * 26px;
+        width: cw;
+        height: 24px;
+        background: c.state == 2 ? Theme.blocked : c.state == 3 ? Theme.accent : Theme.not-in-range;
+        Text {
+            text: c.label + (c.state == 1 ? "~" : "");
+            color: c.state == 2 ? Theme.text-dim : Theme.text;
+            font-size: Theme.font-small;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            enabled: c.state != 2;
+            clicked => { root.picked(c.card); }
+        }
+    }
+}

@@ -1,0 +1,56 @@
+// Data types crossing the C10' component boundary (docs/design/gui_contracts.md). The C++ adapters
+// (apps/isolver/adapters.cpp) fill them from the C3' app core (src/app); components only draw them.
+
+// One cell of the 13 x 13 strategy grid (gs::app::GridCell).
+export struct GridCellData {
+    label: string,       // "AKs"
+    state: int,          // 0 in range, 1 not in range (dark grey), 2 board-blocked (hatched)
+    fill: float,         // height fraction of the coloured part (range-height fill), 1 = full cell
+    background: color,   // value modes: heat colour; strategy modes: base colour under the bands
+    text-color: color,   // legible on the cell's dominant colour
+    corner: string,      // value overlay ("24.60"), may be empty
+}
+
+// One action stripe of one cell (gs::app::GridBand), flattened over the grid in cell order.
+export struct GridBandData {
+    cell: int,           // 0..168
+    x0: float,           // fractions of the cell width
+    x1: float,
+    color: color,
+}
+
+// Action summary chip (gs::app::ActionChip), display order.
+export struct ActionChipData {
+    action: int,         // engine action index (callbacks report it)
+    label: string,       // "Bet 18 (33%)"
+    color: color,
+    text-color: color,
+    freq: float,         // 0..1
+    freq-text: string,   // "52.1%"
+    combos-text: string, // "214.6c"
+    ev-text: string,     // "EV 24.10" or ""
+}
+
+// A card in the card picker / board (52 entries in card-index order for the picker).
+export struct CardData {
+    card: int,           // 0..51 (4 x rank + suit), -1 = empty slot
+    label: string,       // "As"
+    state: int,          // 0 available, 1 isomorphic (solved through `representative`), 2 dead, 3 current
+    representative: string,
+}
+
+// One row of the combo detail table (gs::app::ComboRow).
+export struct ComboRowData {
+    combo: string,       // "AsKs"
+    state: int,          // 0 present, 1 not in range, 2 board-blocked
+    bands: [GridBandData],  // the combo's strategy as bands (cell field unused)
+    values: [string],    // per-action frequencies then EV / equity columns, pre-formatted
+}
+
+// A menu item generated from the C3' command catalog (gs::app::commands()).
+export struct MenuEntry {
+    id: string,          // "solver.go"
+    title: string,       // "Go" (bare-key commands carry the key in the title: "Up One Node  ⌫")
+    shortcut: keys,      // empty for none / bare keys
+    enabled: bool,
+}

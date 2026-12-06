@@ -1,0 +1,249 @@
+// The Spot window (gui.md §2.5 large layout), S0 prototype: menu bar generated from the C3' command catalog,
+// toolbar (Build / Go / Stop, status, node field), the strategy grid, a node / view panel, the action
+// summary, a combo detail and an action table. One instance per document (R3.3).
+import { Button, LineEdit, StandardTableView, VerticalBox, HorizontalBox, ComboBox, Palette } from "std-widgets.slint";
+import { GridCellData, GridBandData, ActionChipData, ComboRowData, MenuEntry } from "types.slint";
+import { Theme } from "theme.slint";
+import { StrategyGrid } from "components/strategy_grid.slint";
+import { ActionSummary } from "components/action_summary.slint";
+import { ComboDetail } from "components/combo_detail.slint";
+
+export component SpotWindow inherits Window {
+    // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
+    // without an XDG portal, Slint falls back to light).
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: window-title;
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 900px;
+    min-height: 600px;
+    background: Theme.window-bg;
+
+    in property <string> window-title: "iSolver";
+
+    // ---- Menu models: one [MenuEntry] per menu section (gs::app::Command::group), from the C3' catalog.
+    in property <[[MenuEntry]]> menu-file;
+    in property <[[MenuEntry]]> menu-edit;
+    in property <[[MenuEntry]]> menu-view;
+    in property <[[MenuEntry]]> menu-navigate;
+    in property <[[MenuEntry]]> menu-tree;
+    in property <[[MenuEntry]]> menu-solver;
+    in property <[[MenuEntry]]> menu-help;
+    callback command(string);   // every menu item, button and key binding ends here, by command id
+
+    // ---- Calculation state (JobModel).
+    in property <string> status-text: "No tree";
+    in property <bool> can-build: true;
+    in property <bool> can-go: false;
+    in property <bool> can-stop: false;
+    in property <string> log-tail;
+
+    // ---- Browser (BrowserModel / GridModel).
+    in property <[GridCellData]> grid-cells;
+    in property <[GridBandData]> grid-bands;
+    in property <string> grid-title;
+    in property <bool> grid-dimmed: false;
+    in property <[ActionChipData]> actions;
+    in property <[GridBandData]> mix-bands;
+    in property <string> line-text;            // "Flop QsJh2h  pot 55   X > B18"
+    in property <string> node-info;            // multi-line node panel
+    in-out property <string> node-path;        // the node field (Pio or canonical form)
+    in property <int> view-mode: 0;            // index into the view buttons
+    in property <int> pinned-cell: -1;         // the cell pinned by a click (accent outline), -1 = none
+    in property <string> combo-title;
+    in property <[ComboRowData]> combo-rows;
+    in property <[string]> combo-columns;
+    in property <[[StandardListViewItem]]> action-rows;  // action table (StandardTableView)
+    in property <string> error-text;
+    callback node-entered(string);
+    callback cell-hovered(int);
+    callback cell-clicked(int);
+    callback action-clicked(int, bool);
+    callback take-action(int /* display index 0..8 */);
+
+    // ---- Instrumentation (frame probe): an animated strip that makes every frame redraw while measuring.
+    in property <bool> frame-probe: false;
+    // Geometry of the strategy grid (window coordinates) for the feature gate's pointer events.
+    out property <length> grid-x: grid.absolute-position.x;
+    out property <length> grid-y: grid.absolute-position.y;
+    out property <length> grid-width: grid.width;
+    out property <length> grid-height: grid.height;
+
+    public function focus-node-field() { node-field.focus(); }
+    public function focus-browser() { keys.focus(); }
+
+    MenuBar {
+        Menu {
+            title: "File";
+            for e in menu-file[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-file[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-file[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            MenuItem { title: "Quit iSolver"; role: quit; shortcut: @keys(Control + Q); activated => { root.command("app.quit"); } }
+        }
+        Menu {
+            title: "Edit";
+            for e in menu-edit[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-edit[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            MenuItem { title: "Settings..."; role: preferences; shortcut: @keys(Control + Comma); activated => { root.command("app.settings"); } }
+        }
+        Menu {
+            title: "View";
+            for e in menu-view[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-view[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-view[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-view[3]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+        }
+        Menu {
+            title: "Navigate";
+            for e in menu-navigate[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-navigate[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-navigate[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-navigate[3]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+        }
+        Menu {
+            title: "Tree";
+            for e in menu-tree[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-tree[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+        }
+        Menu {
+            title: "Solver";
+            for e in menu-solver[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+        }
+        Menu {
+            title: "Help";
+            for e in menu-help[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            MenuItem { title: "About iSolver"; role: about; activated => { root.command("app.about"); } }
+        }
+    }
+
+    // Bare keys of the browser (gui.md §2.5 "Keyboard", U1-4): only while the browser has focus, never in a
+    // text field. Modified shortcuts are menu items.
+    keys := FocusScope {
+        KeyBinding { keys: @keys(Digit1); activated => { root.take-action(0); } }
+        KeyBinding { keys: @keys(Digit2); activated => { root.take-action(1); } }
+        KeyBinding { keys: @keys(Digit3); activated => { root.take-action(2); } }
+        KeyBinding { keys: @keys(Digit4); activated => { root.take-action(3); } }
+        KeyBinding { keys: @keys(Digit5); activated => { root.take-action(4); } }
+        KeyBinding { keys: @keys(Digit6); activated => { root.take-action(5); } }
+        KeyBinding { keys: @keys(Digit7); activated => { root.take-action(6); } }
+        KeyBinding { keys: @keys(Digit8); activated => { root.take-action(7); } }
+        KeyBinding { keys: @keys(Digit9); activated => { root.take-action(8); } }
+        KeyBinding { keys: @keys(Backspace); activated => { root.command("nav.up"); } }
+        KeyBinding { keys: @keys(Escape); activated => { root.command("browser.escape"); } }
+        KeyBinding { keys: @keys(Space); activated => { root.command("view.units"); } }
+
+        VerticalLayout {
+            // Toolbar
+            Rectangle {
+                height: 44px;
+                background: Theme.panel-bg;
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: 8px;
+                    Button { text: "Build tree"; enabled: can-build; clicked => { root.command("tree.build"); } }
+                    Button { text: "Go"; enabled: can-go; primary: true; clicked => { root.command("solver.go"); } }
+                    Button { text: "Stop"; enabled: can-stop; clicked => { root.command("solver.stop"); } }
+                    Text { text: status-text; color: Theme.text; vertical-alignment: center; min-width: 260px; font-size: Theme.font-normal; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: "Node"; color: Theme.text-dim; vertical-alignment: center; }
+                    node-field := LineEdit {
+                        width: 240px;
+                        text <=> root.node-path;
+                        placeholder-text: "r:0:c:b18 or X/B18";
+                        accepted(t) => { root.node-entered(t); keys.focus(); }
+                    }
+                    Button { text: "Shortcuts"; clicked => { root.command("help.shortcuts"); } }
+                }
+            }
+            // Line
+            Rectangle {
+                height: 26px;
+                background: Theme.window-bg;
+                Text { x: 10px; text: line-text; color: Theme.text; vertical-alignment: center; font-size: Theme.font-normal; }
+                if error-text != "": Text { x: parent.width - self.width - 10px; text: error-text; color: #ff8a80; vertical-alignment: center; font-size: Theme.font-normal; }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 6px;
+                padding-left: 6px;
+                padding-right: 6px;
+                // Grid
+                VerticalLayout {
+                    horizontal-stretch: 3;
+                    spacing: 4px;
+                    Text { text: grid-title; color: Theme.text; font-size: Theme.font-normal; }
+                    grid := StrategyGrid {
+                        vertical-stretch: 1;
+                        cells: grid-cells;
+                        bands: grid-bands;
+                        dimmed: grid-dimmed;
+                        pinned-cell: root.pinned-cell;
+                        cell-hovered(c) => { root.cell-hovered(c); }
+                        cell-clicked(c) => { root.cell-clicked(c); keys.focus(); }
+                    }
+                }
+                // Node panel + view buttons + action table
+                VerticalLayout {
+                    horizontal-stretch: 2;
+                    spacing: 6px;
+                    Rectangle {
+                        background: Theme.panel-bg;
+                        height: 120px;
+                        Text { x: 8px; y: 6px; text: node-info; color: Theme.text; font-size: Theme.font-normal; }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Button { text: "Strategy"; checkable: true; checked: view-mode == 0; clicked => { root.command("view.mode.strategy"); } }
+                        Button { text: "Strat+EV"; checkable: true; checked: view-mode == 1; clicked => { root.command("view.mode.strategy_ev"); } }
+                        Button { text: "EV"; checkable: true; checked: view-mode == 2; clicked => { root.command("view.mode.ev"); } }
+                        Button { text: "Equity"; checkable: true; checked: view-mode == 3; clicked => { root.command("view.mode.equity"); } }
+                        Button { text: "Range"; checkable: true; checked: view-mode == 5; clicked => { root.command("view.mode.range"); } }
+                    }
+                    StandardTableView {
+                        vertical-stretch: 1;
+                        columns: [{ title: "Action", min-width: 130px }, { title: "Freq" }, { title: "Combos" }, { title: "EV" }];
+                        rows: action-rows;
+                    }
+                    ComboDetail {
+                        height: 170px;
+                        title: combo-title;
+                        rows: combo-rows;
+                        columns: combo-columns;
+                    }
+                }
+            }
+            ActionSummary {
+                height: 62px;
+                actions: actions;
+                mix-bands: mix-bands;
+                action-clicked(a, add) => { root.action-clicked(a, add); }
+            }
+            Rectangle {
+                height: 20px;
+                background: Theme.panel-bg;
+                Text { x: 8px; text: log-tail; color: Theme.text-dim; vertical-alignment: center; font-size: Theme.font-small; }
+                if frame-probe: Rectangle {
+                    // Continuous redraw while measuring: the strip moves every frame (animation-tick).
+                    x: (parent.width - 40px) * Math.mod(animation-tick() / 1ms, 1000) / 1000;
+                    y: parent.height - 3px;
+                    width: 40px;
+                    height: 3px;
+                    background: Theme.accent;
+                }
+            }
+        }
+    }
+}

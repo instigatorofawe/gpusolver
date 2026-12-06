@@ -1,0 +1,42 @@
+// C10' ComboDetail: the hovered / pinned class's combos (gui.md §2.6, D19): suit matrix on top (one
+// StrategyCell per combo), rows below. S0: the inputs, the matrix and a plain row list; sorting, ⌥-freeze
+// and copy arrive with U4b.
+import { ComboRowData } from "../types.slint";
+import { Theme } from "../theme.slint";
+import { StrategyCell } from "strategy_cell.slint";
+
+export component ComboDetail inherits Rectangle {
+    in property <string> title;            // "AKs at r:0:c   OOP to act"
+    in property <[ComboRowData]> rows;     // 6 / 4 / 12 combos
+    in property <[string]> columns;        // value column titles ("Check", "Bet 18", "EV", "Eq")
+    in property <bool> frozen: false;      // ⌥ held: the detail ignores hover
+    callback copy-requested();
+
+    background: Theme.panel-bg;
+    VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+        Text { text: title + (frozen ? "   (frozen)" : ""); color: Theme.text; font-size: Theme.font-normal; }
+        HorizontalLayout {
+            spacing: 2px;
+            alignment: start;
+            for r in rows: StrategyCell {
+                width: 44px;
+                height: 22px;
+                bands: r.bands;
+                state: r.state;
+                label: r.combo;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "combo"; width: 50px; color: Theme.text-dim; font-size: Theme.font-small; }
+            for c in columns: Text { text: c; width: 56px; color: Theme.text-dim; font-size: Theme.font-small; }
+        }
+        for r in rows: HorizontalLayout {
+            spacing: 8px;
+            Text { text: r.combo; width: 50px; color: r.state == 0 ? Theme.text : Theme.text-dim; font-size: Theme.font-small; }
+            for v in r.values: Text { text: v; width: 56px; color: Theme.text; font-size: Theme.font-small; }
+        }
+    }
+}

@@ -1,0 +1,62 @@
+// Component gallery: every C10' component instantiated with inputs set by the C++ side (`isolver-gui
+// --gallery`), so the stubs compile, render and can be screenshotted without a solve.
+import { VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
+import { GridCellData, GridBandData, ActionChipData, CardData, ComboRowData } from "types.slint";
+import { Theme } from "theme.slint";
+import { StrategyGrid } from "components/strategy_grid.slint";
+import { StrategyCell } from "components/strategy_cell.slint";
+import { ActionSummary } from "components/action_summary.slint";
+import { ComboDetail } from "components/combo_detail.slint";
+import { RangeGrid } from "components/range_grid.slint";
+import { CardPicker } from "components/card_picker.slint";
+import { BoardSlots } from "components/board.slint";
+import { HeatLegend } from "components/heat_map.slint";
+
+export component Gallery inherits Window {
+    // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
+    // without an XDG portal, Slint falls back to light).
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: "iSolver components";
+    preferred-width: 1200px;
+    preferred-height: 760px;
+    background: Theme.window-bg;
+    in property <[GridCellData]> cells;
+    in property <[GridBandData]> bands;
+    in property <[GridCellData]> heat-cells;
+    in property <[ActionChipData]> actions;
+    in property <[GridBandData]> mix-bands;
+    in property <[float]> range-weights;
+    in property <[string]> class-labels;
+    in property <[CardData]> cards;
+    in property <[CardData]> board;
+    in property <[ComboRowData]> combo-rows;
+    in property <[string]> combo-columns;
+    in property <[color]> heat-stops;
+    callback event(string);
+    HorizontalBox {
+        VerticalBox {
+            Text { text: "StrategyGrid (strategy)"; color: Theme.text; }
+            StrategyGrid { width: 380px; height: 380px; cells: cells; bands: bands; cell-clicked(c) => { root.event("cell " + c); } }
+            Text { text: "ActionSummary"; color: Theme.text; }
+            ActionSummary { height: 62px; actions: actions; mix-bands: mix-bands; }
+            Text { text: "ComboDetail"; color: Theme.text; }
+            ComboDetail { height: 150px; title: "AKs"; rows: combo-rows; columns: combo-columns; }
+        }
+        VerticalBox {
+            Text { text: "StrategyGrid (EV heat map) + HeatLegend"; color: Theme.text; }
+            StrategyGrid { width: 380px; height: 380px; cells: heat-cells; }
+            HeatLegend { width: 380px; stops: heat-stops; low-label: "low"; mid-label: "range EV"; high-label: "high"; }
+            Text { text: "BoardSlots + StrategyCell"; color: Theme.text; }
+            HorizontalBox {
+                BoardSlots { slots: board; }
+                StrategyCell { width: 120px; height: 30px; bands: mix-bands; label: "range"; }
+            }
+        }
+        VerticalBox {
+            Text { text: "RangeGrid"; color: Theme.text; }
+            RangeGrid { width: 340px; height: 340px; weights: range-weights; labels: class-labels; editable: true; paint(c, w) => { root.event("paint " + c); } }
+            Text { text: "CardPicker"; color: Theme.text; }
+            CardPicker { width: 340px; height: 140px; title: "Turn card"; cards: cards; picked(c) => { root.event("card " + c); } }
+        }
+    }
+}

@@ -1,0 +1,76 @@
+// C3' app core: the render model of the 13 x 13 strategy grid and the action summary (gui.md §2.6, C6
+// §5-6). Built once per snapshot, view or filter change (on the query thread when it follows a query), then
+// handed to the UI, which only draws it: the Slint StrategyGrid (C10', apps/isolver/ui/strategy_grid.slint)
+// takes the cells and the flattened bands below as its `cells` / `bands` models.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "app/format.hpp"
+#include "app/hand_math.hpp"
+#include "app/palette.hpp"
+#include "gpusolver/api/types.hpp"
+
+namespace gs::app {
+
+// What a cell shows (gui.md §2.5 view buttons; v0.2 modes are listed so the codec is stable).
+enum class ViewMode : uint8_t { kStrategy, kStrategyEv, kEv, kEquity, kEqr, kRange, kCompareEv };
+
+enum class CellState : uint8_t {
+  kInRange,     // bands (strategy modes) or a heat colour (value modes)
+  kNotInRange,  // dark grey with the label (Pio)
+  kBlocked,     // every combo touches the board: hatched
+};
+
+struct GridBand {        // one vertical action stripe of one cell, display order left to right
+  int32_t cell = 0;      // class index 0..168 (grid order)
+  int32_t action = 0;    // engine action index
+  float x0 = 0, x1 = 0;  // fractions of the cell width, x0 < x1
+  Rgb color;
+};
+
+struct GridCell {
+  int32_t cls = 0;
+  std::string label;  // "AKs"
+  CellState state = CellState::kNotInRange;
+  float fill = 1;      // height fraction of the coloured part (range-height fill), 1 = full cell
+  Rgb background;      // value modes: heat colour; strategy modes: unused
+  Rgb text_color;      // legible on the cell's dominant colour
+  std::string corner;  // value overlay (Strategy+EV: class EV; value modes: the number), may be empty
+  double combos = 0;
+};
+
+struct ActionChip {    // action summary (gui.md §2.6), display order
+  int32_t action = 0;  // engine index
+  std::string label;   // "Bet 18 (33%)"
+  Rgb color;
+  double freq = 0, combos = 0;
+  std::optional<double> ev;
+};
+
+struct GridOptions {
+  ViewMode mode = ViewMode::kStrategy;
+  int seat = -1;  // -1 = the actor (gui.md §2.5 "Grid player"), else a seat index
+  BandOrder band_order = BandOrder::kAggressiveFirst;
+  bool fill_by_weight = true;  // v0.1 default "fill height"; false = Pio's full cell
+  float min_band = 0.004f;     // bands narrower than this are dropped (sub-pixel)
+  ActionPalette palette;
+  NumberFormat format;
+};
+
+struct GridModel {
+  std::vector<GridCell> cells;  // 169, grid order (empty = no node)
+  std::vector<GridBand> bands;  // flattened, grouped by cell in grid order
+  std::vector<ActionChip> actions;
+  int seat = -1;             // the seat shown
+  bool actor_shown = false;  // the shown seat acts here (strategy bands exist)
+  uint32_t iteration = 0;
+  std::string title;  // "OOP (BB) to act   Strategy   287.3 of 412.0 combos"
+  double combos = 0;
+};
+
+GridModel build_grid(const gs::api::NodeView& node, const GridOptions& options);
+
+}  // namespace gs::app

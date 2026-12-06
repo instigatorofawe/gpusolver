@@ -1,0 +1,49 @@
+// C10' ActionSummary: one chip per action plus a bar of the whole range's mix (gui.md §2.6). Clicking a chip
+// filters the grid (⌘-click adds, Esc clears; v0.1 cut-list item, §6.2): the component reports clicks and
+// draws `selected`; the filter itself lives in the app core.
+import { ActionChipData, GridBandData } from "../types.slint";
+import { Theme } from "../theme.slint";
+import { StrategyCell } from "strategy_cell.slint";
+
+export component ActionSummary inherits Rectangle {
+    in property <[ActionChipData]> actions;   // display order
+    in property <[GridBandData]> mix-bands;   // the range mix as bands (one per action)
+    in property <[int]> selected;             // engine indices of the filter (empty = none)
+    callback action-clicked(int /* engine index */, bool /* add (⌘ / Ctrl) */);
+
+    background: Theme.panel-bg;
+    VerticalLayout {
+        padding: 6px;
+        spacing: 6px;
+        StrategyCell {
+            height: 10px;
+            bands: mix-bands;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for chip in actions: Rectangle {
+                min-width: chip-text.preferred-width + 16px;
+                height: 34px;
+                border-radius: 4px;
+                background: chip.color;
+                border-width: 2px;
+                border-color: chip-area.has-hover ? Theme.hover-outline : chip.color;
+                chip-text := Text {
+                    text: chip.label + "  " + chip.freq-text + "\n" + chip.combos-text + (chip.ev-text == "" ? "" : "  " + chip.ev-text);
+                    color: chip.text-color;
+                    font-size: Theme.font-normal;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                chip-area := TouchArea {
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                            root.action-clicked(chip.action, e.modifiers.control || e.modifiers.meta);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
