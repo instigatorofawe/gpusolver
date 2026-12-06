@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=iSolver
+GenericName=NLHE Postflop Solver
+Comment=Heads-up no-limit hold'em postflop solver (CPU and GPU)
+Exec=isolver-gui %F
+Terminal=false
+Categories=Game;Utility;
+MimeType=application/json;
+StartupWMClass=isolver-gui

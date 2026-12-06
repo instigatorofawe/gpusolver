@@ -188,3 +188,27 @@ jobs:
           xvfb-run -a -s '-screen 0 1600x1000x24' timeout 420 \
             ./build/gui/isolver-gui --engine hu_postflop_stub --gate "$RUNNER_TEMP/gate" --report "$RUNNER_TEMP/gate.txt"
           cat "$RUNNER_TEMP/gate.txt"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cpack --config build/gui/CPackConfig.cmake -G ZIP -B build/gui/dist
+          codesign --verify --deep --strict --verbose=2 build/gui/iSolver.app
+          ls -lh build/gui/dist
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cpack --config build/gui/CPackConfig.cmake -G TGZ -B build/gui/dist
+          ls -lh build/gui/dist
+          mkdir -p "$RUNNER_TEMP/pkg-test"
+          tar -xzf build/gui/dist/iSolver-*.tar.gz -C "$RUNNER_TEMP/pkg-test"
+          xvfb-run -a -s '-screen 0 1600x1000x24' timeout 120 \
+            "$RUNNER_TEMP"/pkg-test/iSolver-*/bin/isolver-gui --engine hu_postflop_stub --smoke --auto-quit 60
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolver-${{ runner.os }}-${{ runner.arch }}
+          path: build/gui/dist/*
+          retention-days: 14

@@ -9,8 +9,9 @@ namespace fs = std::filesystem;
 std::vector<fs::path> template_dirs(const fs::path& executable, const fs::path& source_dir) {
   std::vector<fs::path> dirs;
   const fs::path exe_dir = executable.parent_path();
-  dirs.push_back(exe_dir / ".." / "Resources" / "Templates");  // macOS bundle
-  dirs.push_back(exe_dir / "templates");                       // Linux build / install
+  dirs.push_back(exe_dir / ".." / "Resources" / "Templates");        // macOS bundle
+  dirs.push_back(exe_dir / ".." / "share" / "isolver" / "templates");  // Linux relocatable tarball
+  dirs.push_back(exe_dir / "templates");                               // Linux build tree
   if (!source_dir.empty()) dirs.push_back(source_dir / "schemas" / "examples");
   return dirs;
 }

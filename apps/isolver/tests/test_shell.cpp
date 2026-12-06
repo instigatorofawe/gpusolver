@@ -102,7 +102,9 @@ TEST(shell_cheat_sheet) {
 // list_templates reads them; tests/app covers it).
 TEST(shell_templates) {
   const auto dirs = template_dirs("/opt/x/bin/isolver-gui", GPUSOLVER_SOURCE_DIR);
-  CHECK(!dirs.empty() && dirs.back() == kExamples);
+  CHECK(dirs.size() == 4);
+  CHECK(dirs[1].lexically_normal() == fs::path("/opt/x/share/isolver/templates"));
+  CHECK(dirs.back() == kExamples);
   const fs::path d = builtin_templates_dir("/opt/x/bin/isolver-gui", GPUSOLVER_SOURCE_DIR);
   std::error_code ec;
   CHECK(fs::equivalent(d, kExamples, ec));

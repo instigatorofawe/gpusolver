@@ -168,6 +168,7 @@ if(GPUSOLVER_BUILD_API)
   include(GpusolverAPI)
 endif()
 include(GpusolverGui)  # C3' app core (src/app) + the Slint GUI behind GPUSOLVER_BUILD_GUI (docs/design/gui_s0.md)
+include(GpusolverPackage)  # S3a: macOS .app signing/zip and Linux relocatable tarball via CPack
 
 # ---------------------------------------------------------------------------
 # Tests
