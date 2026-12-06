@@ -1,0 +1,228 @@
+// Internal: the engine behind CpuSolver (M4) and HybridSolver (M6). Not installed.
+//
+// CpuEngine is CpuSolver's whole implementation (docs/design/m4.md): upper (flop / turn) streets processed
+// level-synchronously in the arena, the river by tasks (turn board, river subtree batch, board range) in
+// per-thread workspaces, f64 chance sums in a fixed order. The hybrid backend (docs/design/m6.md) adds a
+// RiverOffload: in training traversals a fixed share of the river boards of every turn board is solved by
+// another device (the GPU), whose per-(river board, subtree root) root values the engine then sums in f64
+// in board order like its own. Evaluation traversals (best response, root values) always run on the CPU.
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "gpusolver/action_tree.hpp"
+#include "gpusolver/arena.hpp"
+#include "gpusolver/isomorphism.hpp"
+#include "gpusolver/solver.hpp"
+#include "gpusolver/solver_cpu.hpp"
+#include "gpusolver/terminal_eval.hpp"
+#include "gpusolver/thread_pool.hpp"
+#include "gpusolver/tree_layout.hpp"
+#include "solver_common.hpp"
+
+namespace gs::detail {
+
+enum class Mode { kTrain, kAverage, kBestResponse };
+
+// Another device that solves the river subtrees of some river boards in training traversals.
+class RiverOffload {
+ public:
+  virtual ~RiverOffload() = default;
+  // Called by one participant per training traversal of `p`, after the upper top-down levels (the turn
+  // chance nodes' reach rows are final) and before any task of the river level. Starts every part.
+  virtual void submit(int p) = 0;
+  // Run by the first participant to reach the river level after submit(), while the others start the
+  // river tasks: lets the device's submission path make progress (may block briefly).
+  virtual void settle() {}
+  // Blocks until the results of part `part` of the current traversal are visible to the caller. Any
+  // participant may call it, concurrently.
+  virtual void wait_part(int part) = 0;
+  // Root cfv row of `item` (OffloadPlan item numbering) of the current traversal: num_hands(p) floats.
+  virtual const float* item_row(size_t item) const = 0;
+};
+
+// Which river boards the offload device takes, and the numbering of its items. Items are
+// (river board, river subtree root): for turn board t, item_base[t] + (rb - c0) * n_roots + root, for the
+// river boards rb in [c0, gpu_end[t]) (c0 = first river board of t). Parts are contiguous item ranges over
+// whole turn boards; part_of_turn[t] is the part that holds turn t's items.
+struct OffloadPlan {
+  double fraction = 0;
+  std::vector<int> gpu_end;         // [turn board]
+  std::vector<size_t> item_base;    // [turn board]
+  std::vector<int> part_of_turn;    // [turn board], -1 if the turn has no offloaded board
+  std::vector<size_t> part_begin;   // [part + 1] item ranges
+  size_t n_items = 0;
+  int64_t gpu_boards = 0, total_boards = 0;
+};
+
+class CpuEngine {
+ public:
+  struct Item {
+    uint32_t node;
+    int32_t board;
+  };
+  // River terminals of one kind in a batch, for one traverser: lane groups of W terminals; padding lanes read
+  // the workspace's zero row and write its junk row, with payoff 0.
+  struct Lanes {
+    std::vector<uint32_t> in, out;  // workspace slots (reach, cfv)
+    std::vector<float> pay;         // payoff / N
+    std::vector<std::pair<int, uint32_t>> groups;  // (W, first index)
+  };
+  struct Batch {
+    std::vector<uint32_t> roots;       // river subtree roots (parent: a turn chance node, or none)
+    std::vector<int32_t> root_parent;  // chance node or -1
+    std::vector<uint32_t> root_index;  // index over all batches' roots (partial sums)
+    std::vector<uint32_t> dec;         // decision nodes, ascending id (= depth order)
+    std::array<Lanes, 2> sd, fd;       // [traverser]: showdowns, folds
+    int rows = 0;
+  };
+  static constexpr uint32_t kOffloadBatch = 0xFFFFFFFFu;
+  // A river task: the boards [rb0, rb1) below turn board `turn` (-1 for a river-root spot) of one batch, or
+  // (batch == kOffloadBatch) the sum of the offloaded boards' results of every root of `turn`. slot < 0:
+  // the task covers all of the turn's boards and finalizes the chance nodes directly; else it stores f64
+  // partial sums in partial slot `slot` of its turn.
+  struct Task {
+    uint32_t batch;
+    int32_t turn;
+    int32_t rb0, rb1;
+    int32_t slot;
+  };
+  // Task list and partial sums of one traversal kind.
+  struct RiverPlan {
+    std::vector<Task> tasks;
+    std::vector<Item> reduce_items;  // (root_index, turn board) when partial sums are used
+    int nslots = 1;                  // partial slots per turn board
+    std::vector<std::vector<uint8_t>> turn_slots;  // [turn]: slots in use, in summation order
+    mutable std::vector<double> partial;  // [turn][slot][root_index][1 + gmax][ss] (written while traversing)
+  };
+  // Per pool participant: river rows (max_rows + zero row + junk row), fold staging, f64 chance sums.
+  struct Workspace {
+    float* rows;
+    float* stage;
+    double* acc;
+  };
+
+  const ActionTree* tree;
+  CpuSolverOptions opts;
+  std::vector<Card> root_board;
+  SpotData spot;
+  TreeLayout layout;
+  Arena arena;
+  std::vector<RiverTerminalIndex> rix;  // [traverser], over layout.unique_river_boards()
+  HandPermutations perms;
+  std::unique_ptr<ThreadPool> pool;
+
+  size_t ss = 0;  // floats per scratch / workspace row
+  Street s0 = Street::kFlop;
+  bool river_root = false;
+  std::array<int, 2> nh{};
+
+  // Per node.
+  std::vector<size_t> reg_off, cum_off, strat_bs;  // decision nodes: board 0 offset, bytes per board
+  std::vector<size_t> scr_off, scr_bs;             // flop / turn nodes
+  std::array<std::vector<uint32_t>, 2> owner;      // [trav]: flop / turn: node holding the reach row;
+                                                   // river: workspace slot holding the reach
+  std::vector<uint32_t> slot;                      // river nodes: workspace slot (own cfv row)
+  std::vector<uint32_t> batch_of;                  // river nodes: batch index
+  std::array<std::vector<CardMask>, kNumStreets> mask;  // board masks of flop / turn boards
+
+  // Flop / turn levels, by depth: [trav][depth] items.
+  std::array<std::vector<std::vector<Item>>, 2> top, bot;
+
+  // River.
+  std::vector<Batch> batches;
+  std::vector<int32_t> all_root_parent;  // by root_index
+  std::vector<uint32_t> all_root_node;   // by root_index
+  int max_rows = 0, max_roots = 0, n_roots = 0, segments = 1;
+  RiverPlan cpu_plan;  // every river board on the CPU (CpuSolver, and evaluation in the hybrid)
+  RiverPlan off_plan;  // training traversals with an offload
+  RiverOffload* offload = nullptr;
+  OffloadPlan oplan;
+  // Training traversals with an offload: per participant, time in CPU river tasks and in offload tasks
+  // (waiting for the device included); the master's wall time of the river level.
+  struct alignas(kCacheLine) WorkerStats {
+    int64_t river_ns = 0, offload_ns = 0;
+  };
+  std::vector<WorkerStats> wstats;
+  int64_t river_wall_ns = 0, offload_traversals = 0;
+
+  // Isomorphism: for chance street c (0: flop -> turn, 1: turn -> river): perm ids of the isomorphic-card
+  // groups below each board of street c, and per child board the groups that it represents.
+  std::array<std::vector<std::vector<uint8_t>>, 2> grp_perm;
+  std::array<std::vector<std::vector<uint8_t>>, 2> child_grps;
+  int gmax = 0;
+
+  // Workspace layout (per pool participant, offsets in bytes).
+  size_t ws_rows = 0, ws_stage = 0, ws_acc = 0, ws_bytes = 0;
+
+  std::array<std::vector<float>, 2> root_cfv;
+  DiscountFactors df;
+  uint32_t iteration = 0;
+  std::array<std::vector<float>, 2> equity;
+
+  // `who` prefixes exception messages ("CpuSolver", "HybridSolver").
+  CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<PrivateHands, 2> hands, CpuSolverOptions o,
+            const char* who);
+
+  // Hybrid setup (once, before iterating): offload about `fraction` of the river boards of every turn board
+  // (the first ones of each turn, rounded per turn) to `off`, split into about `parts` parts. A river-root
+  // spot or a fraction that rounds to no board leaves the engine CPU-only (offload stays null).
+  void enable_offload(RiverOffload* off, double fraction, int parts);
+
+  // ---- Solver operations ----
+  void iterate(int n);
+  std::array<double, 2> best_response_values();
+  RootValues root_values();
+  size_t memory_bytes() const;
+
+  // ---- Addressing ----
+  float* scr(uint32_t n, int b, int row) {
+    return arena.at<float>(scr_off[n] + size_t(b) * scr_bs[n] + size_t(row) * ss * sizeof(float));
+  }
+  float* reg(uint32_t n, int b) { return arena.at<float>(reg_off[n] + size_t(b) * strat_bs[n]); }
+  float* cum(uint32_t n, int b) { return arena.at<float>(cum_off[n] + size_t(b) * strat_bs[n]); }
+  // Reach of an upper (flop / turn) node instance for traverser p.
+  float* upper_reach(int p, uint32_t n, int b) { return scr(owner[p][n], b, 0); }
+  float* upper_cfv(uint32_t n, int b) { return scr(n, b, cfv_row(tree->node(n))); }
+  Workspace workspace(int w) const {
+    std::byte* base = pool->scratch(w).data();
+    return {reinterpret_cast<float*>(base + ws_rows), reinterpret_cast<float*>(base + ws_stage),
+            reinterpret_cast<double*>(base + ws_acc)};
+  }
+  std::pair<int, int> turn_rivers(int t) const { return layout.child_boards(Street::kTurn, t); }
+
+  // ---- Setup ----
+  static LayoutOptions layout_options(const CpuSolverOptions& o);
+  void build_upper_schedule();
+  void build_batches();
+  void build_iso_groups();
+  void build_cpu_plan();
+  void alloc_partial(RiverPlan& plan) const;
+
+  // ---- Traversal ----
+  template <Mode M>
+  void traverse(int p);
+  template <Mode M>
+  void top_item(int p, const Item& it, const Workspace& ws);
+  template <Mode M>
+  void bot_item(int p, const Item& it, const Workspace& ws);
+  template <Mode M>
+  void river_task(int p, const RiverPlan& plan, const Task& task, const Workspace& ws);
+  template <Mode M>
+  void river_board(int p, const Batch& B, int rb, int turn, const Workspace& ws);
+  void offload_task(int p, const RiverPlan& plan, const Task& task);
+  void reduce_item(int p, const RiverPlan& plan, const Item& it);
+  double* partial_at(const RiverPlan& plan, int turn, int slot, uint32_t root_index) {
+    const size_t root_stride = size_t(1 + gmax) * ss;
+    return plan.partial.data() +
+           ((size_t(turn) * size_t(plan.nslots) + size_t(slot)) * size_t(n_roots) + root_index) * root_stride;
+  }
+  // out[i] = float(acc[0][i] + sum_g acc[1 + g][perm_g[i]]) over the groups of `perm_ids`.
+  void finalize_chance(int p, const double* acc, const std::vector<uint8_t>& perm_ids, float* out) const;
+};
+
+}  // namespace gs::detail

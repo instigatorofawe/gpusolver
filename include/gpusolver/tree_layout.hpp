@@ -75,6 +75,11 @@ struct LayoutOptions {
   // River fold / showdown groups are padded to a multiple of this many terminals (zero rows). 4 matches the
   // GPU `_l4` kernels; 8 matches the 8-lane CPU NEON kernel (and is also a multiple of 4).
   int terminal_lanes = kTerminalLanes;
+  // false: river nodes get no kScratch rows (node_bytes(kScratch, river node) == 0, no terminal batches,
+  // offset(kScratch, ...) of a river node is meaningless). For backends that keep river reach / cfv rows in
+  // per-thread workspaces (the M4 CPU backend, docs/design/m4.md); regrets and cumulative strategy are
+  // unchanged.
+  bool river_scratch = true;
 };
 
 // Scratch rows per board for node `n` (see file comment).

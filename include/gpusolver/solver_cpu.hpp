@@ -1,0 +1,94 @@
+// cpu: the multithreaded CPU backend (M4). Same semantics as RefSolver (postflop-solver's DCFR, best
+// response, exploitability, root values; docs/design/m3.md §2) in f32, organized for throughput:
+// docs/design/m4.md.
+//
+// * Flop and turn nodes ("upper" streets) are processed level-synchronously (one ThreadPool team level per
+//   tree depth, items = (node, board)), with their reach / cfv rows in the TreeLayout arena.
+// * The river is processed by tasks (turn board, river subtree batch[, river segment]): each task walks the
+//   river boards below its turn card in order and runs the batch's river subtrees level by level per board
+//   (regret matching and reach top-down, all showdowns with showdown_scan<8> and all folds with
+//   fold_scan<16>, lanes across the batch's terminals of that board, then bottom-up). River rows live in a
+//   per-thread workspace (LayoutOptions::river_scratch = false), so they stay cache resident; the subtree
+//   roots' values are summed into the turn chance nodes in f64, in board order.
+// * Results do not depend on the thread count: every (node, board) is computed by one thread with a fixed
+//   operation order, and every sum over boards runs in a fixed order.
+// * iterate() and best_response_values() do not allocate.
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "gpusolver/action_tree.hpp"
+#include "gpusolver/arena.hpp"
+#include "gpusolver/cards.hpp"
+#include "gpusolver/range.hpp"
+#include "gpusolver/solver.hpp"
+#include "gpusolver/thread_pool.hpp"
+#include "gpusolver/tree_layout.hpp"
+
+namespace gs {
+
+struct CpuSolverOptions {
+  bool use_isomorphism = false;  // suit isomorphism at chance nodes (M1 / isomorphic_outcomes)
+  DcfrParams dcfr;
+  // Pool participants including the caller; <= 0: default_thread_count() (all cores). Capped by the widest
+  // parallel level of the spot (e.g. 1 for a river root with one river batch); num_threads() reports the
+  // effective count.
+  int num_threads = 0;
+  ThreadQos qos = ThreadQos::kUserInteractive;  // pool workers (the caller's QoS is not changed)
+  // River subtree batches: river subtrees (one per turn chance node) are grouped into batches of about this
+  // many nodes (rows of the per-thread workspace); 0 = default (256). Bigger batches fill the terminal
+  // kernels' lanes better, smaller ones keep the workspace in L2 and make more tasks.
+  int batch_rows = 0;
+  // River boards below one turn board are split into this many segments, each its own task, with per-segment
+  // f64 partial sums reduced in a fixed order (more parallelism for turn-root spots). 0 = automatic (enough
+  // tasks for 12+ threads); the choice never depends on the thread count, so results do not either.
+  int river_segments = 0;
+};
+
+class CpuSolver final : public Solver {
+ public:
+  // Same arguments as RefSolver. Throws std::invalid_argument on inconsistent inputs.
+  CpuSolver(const ActionTree& tree, std::vector<Card> board, std::array<PrivateHands, 2> hands,
+            CpuSolverOptions opts = {});
+  CpuSolver(ActionTree&&, std::vector<Card>, std::array<PrivateHands, 2>, CpuSolverOptions = {}) = delete;
+  ~CpuSolver() override;
+
+  const char* backend() const override { return "cpu"; }
+  int num_threads() const override;
+
+  void iterate(int n = 1) override;
+  uint32_t iterations() const override;
+
+  std::array<double, 2> best_response_values() override;
+  RootValues root_values() override;
+
+  const ActionTree& tree() const override;
+  const TreeLayout& layout() const override;
+  const std::vector<Hole>& hands(int p) const override;
+  const std::vector<float>& initial_weights(int p) const override;
+  double num_combinations() const override;
+
+  using Solver::average_strategy;
+  void average_strategy(NodeRef at, float* out) const override;
+  void current_strategy(NodeRef at, float* out) const override;
+  void set_average_strategy(NodeRef at, const float* strategy) override;
+
+  size_t arena_bytes() const override;
+  size_t memory_bytes() const override;
+
+  // ---- Introspection (tests, benchmarks) ----
+  const Arena& arena() const;  // regrets and cumulative strategy as laid out by layout()
+  int num_river_batches() const;
+  int river_segments() const;
+  int num_river_tasks() const;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace gs

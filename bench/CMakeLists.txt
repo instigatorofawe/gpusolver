@@ -4,6 +4,13 @@ target_link_libraries(tree_info PRIVATE gpusolver_core gpusolver_options)
 add_executable(solve_ref solve_ref.cpp)
 target_link_libraries(solve_ref PRIVATE gpusolver_core gpusolver_options)
 
+add_executable(solve solve.cpp)
+if(GPUSOLVER_ENABLE_METAL)
+  target_link_libraries(solve PRIVATE gpusolver_metal gpusolver_options)  # hybrid backend
+else()
+  target_link_libraries(solve PRIVATE gpusolver_core gpusolver_options)
+endif()
+
 if(GPUSOLVER_ENABLE_METAL AND GPUSOLVER_ENABLE_ACCELERATE)
   add_executable(hw_probe hw_probe.mm)
   target_link_libraries(hw_probe PRIVATE gpusolver_metal gpusolver_options)

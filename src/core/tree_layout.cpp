@@ -52,24 +52,29 @@ struct Sizing {
   size_t elem = 4;
   int decision_rows = 1;
   int lanes = kTerminalLanes;
+  bool river_scratch = true;
 
-  Sizing(std::array<int, 2> n, StorageType t, int drows, int lanes_)
-      : elem(storage_bytes(t)), decision_rows(drows), lanes(lanes_) {
+  Sizing(std::array<int, 2> n, StorageType t, int drows, int lanes_, bool river_scratch_)
+      : elem(storage_bytes(t)), decision_rows(drows), lanes(lanes_), river_scratch(river_scratch_) {
     for (int p = 0; p < 2; ++p) strategy_stride[p] = padded_hands(n[p], elem);
     scratch_stride = padded_hands(std::max(n[0], n[1]), sizeof(float));
   }
   size_t bytes(ArrayKind k, const TreeNode& n) const {
-    if (k == ArrayKind::kScratch)
+    if (k == ArrayKind::kScratch) {
+      if (!river_scratch && n.street == Street::kRiver) return 0;
       return size_t(scratch_rows(n, decision_rows)) * scratch_stride * sizeof(float);
+    }
     if (n.kind != NodeKind::kDecision) return 0;
     return size_t(n.num_children) * strategy_stride[n.player] * elem;
   }
   // Bytes per board of the zero-filled lane-padding slots appended to the river fold / showdown groups.
   size_t fold_padding(const ActionTree& t) const {
+    if (!river_scratch) return 0;
     const int nf = t.count(Street::kRiver, NodeKind::kFold);
     return (round_up(nf, lanes) - nf) * 2 * size_t(scratch_stride) * sizeof(float);
   }
   size_t showdown_padding(const ActionTree& t) const {
+    if (!river_scratch) return 0;
     const int ns = t.count(Street::kRiver, NodeKind::kShowdown);
     return (round_up(ns, lanes) - ns) * size_t(scratch_stride) * sizeof(float);
   }
@@ -85,7 +90,8 @@ MemoryEstimate estimate_impl(const ActionTree& tree, std::array<int, 2> num_hand
                              const std::array<int64_t, kNumStreets>& boards,
                              const std::array<int64_t, kNumStreets>& scratch_boards,
                              const LayoutOptions& opts) {
-  const Sizing sz(num_hands, opts.strategy_type, opts.decision_scratch_rows, opts.terminal_lanes);
+  const Sizing sz(num_hands, opts.strategy_type, opts.decision_scratch_rows, opts.terminal_lanes,
+                  opts.river_scratch);
   MemoryEstimate m;
   m.scratch_stride = sz.scratch_stride;
   m.strategy_stride = sz.strategy_stride;
@@ -260,7 +266,7 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
 
   // ---- Sizes and prefixes ----
   const Sizing sz({num_hands(0), num_hands(1)}, opts_.strategy_type, opts_.decision_scratch_rows,
-                  opts_.terminal_lanes);
+                  opts_.terminal_lanes, opts_.river_scratch);
   strategy_stride_ = sz.strategy_stride;
   scratch_stride_ = sz.scratch_stride;
   const size_t n_nodes = tree.size();
@@ -355,7 +361,7 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
   for (int c = 0; c < num_chunks(Street::kRiver); ++c) {
     const uint32_t b0 = chunk_begin_[sr][c], nb = chunk_begin_[sr][c + 1] - b0;
     for (const TerminalGroup& tg : terminal_groups_) {
-      if (tg.n_real == 0 || nb == 0) continue;
+      if (tg.n_real == 0 || nb == 0 || !opts_.river_scratch) continue;
       TerminalBatch tb;
       tb.kind = tg.kind;
       tb.chunk = c;

@@ -87,6 +87,9 @@ add_library(gpusolver_core STATIC
   src/core/isomorphism.cpp
   src/core/pfs_ref.cpp
   src/core/range.cpp
+  src/core/solver.cpp
+  src/core/solver_common.cpp
+  src/core/solver_cpu.cpp
   src/core/solver_ref.cpp
   src/core/terminal_eval.cpp
   src/core/thread_pool.cpp
@@ -114,7 +117,8 @@ if(GPUSOLVER_ENABLE_METAL)
 
   set(GPUSOLVER_SHADERS
     src/metal/shaders/probe.metal
-    src/metal/shaders/terminal_eval.metal)
+    src/metal/shaders/terminal_eval.metal
+    src/metal/shaders/river_solve.metal)
 
   gpusolver_embed_metal_library(gpusolver_metallib
     SOURCES ${GPUSOLVER_SHADERS}
@@ -122,6 +126,7 @@ if(GPUSOLVER_ENABLE_METAL)
 
   add_library(gpusolver_metal STATIC
     src/metal/context.mm
+    src/metal/solver_hybrid.mm
     src/metal/terminal_pipeline.mm)
   target_include_directories(gpusolver_metal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(gpusolver_metal

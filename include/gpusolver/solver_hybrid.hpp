@@ -1,0 +1,118 @@
+// hybrid: the CPU + GPU backend (M6). CpuSolver's engine (docs/design/m4.md) with a fixed share of the
+// river work of every training traversal on the GPU: for each turn board, the first `gpu_fraction` of its
+// river boards are solved whole (regret matching, terminals, DCFR updates of the river nodes) by a Metal
+// kernel while the CPU solves the others; the CPU then sums the GPU's per-(river board, subtree) root values
+// in f64 in board order like its own (docs/design/m6.md).
+//
+// * Same semantics as CpuSolver. The GPU's node arithmetic is the CPU's operation for operation; its terminal
+//   sums round differently in the last bits (PLAN §5: equivalent within 1e-4 relative on the first
+//   iterations and on fixed profiles, compared on converged values beyond).
+// * Deterministic for a given configuration: which boards go to the GPU depends only on gpu_fraction and the
+//   tree, never on timing or the thread count.
+// * Best response, exploitability and root values run on the CPU (CpuSolver's code): for a fixed profile
+//   they are exactly CpuSolver's.
+// * A river-root spot, or a fraction that rounds to no board, runs CPU-only (no Metal objects are created).
+// * iterate() creates no Metal object other than one command buffer (+ encoder) per part and traversal, and
+//   does not allocate on our side.
+// Only available when built with Metal (GPUSOLVER_HAS_METAL).
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "gpusolver/action_tree.hpp"
+#include "gpusolver/arena.hpp"
+#include "gpusolver/cards.hpp"
+#include "gpusolver/range.hpp"
+#include "gpusolver/solver.hpp"
+#include "gpusolver/thread_pool.hpp"
+#include "gpusolver/tree_layout.hpp"
+
+namespace gs {
+
+struct HybridSolverOptions {
+  bool use_isomorphism = false;
+  DcfrParams dcfr;
+  int num_threads = 0;  // CPU pool participants including the caller (as CpuSolverOptions::num_threads)
+  // Pool workers (the caller's QoS is not changed). User-interactive, as CpuSolver: nothing on the critical
+  // path waits for a Metal thread (a participant commits, participants poll the shared event; completion
+  // handlers only record statistics), and on a loaded machine utility workers lose 30-50% of their
+  // throughput (docs/design/m6.md §4; threading.md §5.2 assumed completion-handler-driven feeding).
+  ThreadQos qos = ThreadQos::kUserInteractive;
+  int batch_rows = 0, river_segments = 0;  // CPU river tasks (CpuSolverOptions)
+  // Share of each turn board's river boards solved on the GPU, in [0, 1]; < 0 = default (kDefaultGpuFraction).
+  double gpu_fraction = -1;
+  int gpu_parts = 0;         // command buffers per traversal (contiguous turn ranges), at most 64; 0 = 4
+  int gpu_threadgroups = 0;  // persistent threadgroups per command buffer; 0 = 128
+  int gpu_threads = 0;       // threads per threadgroup (multiple of 32, 64..1024); 0 = 256
+  int gpu_lanes = 0;         // terminals evaluated together (1, 2, 4); 0 = the most that fit in threadgroup memory
+};
+inline constexpr double kDefaultGpuFraction = 0.35;
+
+// Cumulative statistics of training traversals that used the GPU (reset_stats() clears them).
+struct HybridStats {
+  int64_t traversals = 0;     // training traversals with GPU work
+  int participants = 0;       // CPU pool size
+  double river_wall_s = 0;    // wall time of the river level (from the GPU submission to its last task)
+  double cpu_river_s = 0;     // participant time in CPU river tasks
+  double cpu_offload_s = 0;   // participant time in the f64 sums of GPU results, waiting included
+  double cpu_wait_s = 0;      // participant time blocked waiting for GPU parts
+  double gpu_exec_s = 0;      // sum over command buffers of GPU execution time (GPUEndTime - GPUStartTime)
+  double gpu_busy_s = 0;      // sum over traversals of the union of their command buffers' execution intervals
+  // Per traversal: host commit of its first command buffer -> GPU start of its first command buffer.
+  double gpu_start_latency_max_s = 0, gpu_start_latency_sum_s = 0;
+  int64_t command_buffers = 0;
+  double submit_s = 0;        // CPU time inside submission (encode + commit)
+  int64_t gpu_boards = 0, total_boards = 0;  // river boards per traversal on the GPU / in total
+};
+
+class HybridSolver final : public Solver {
+ public:
+  // Same arguments as CpuSolver. Throws std::invalid_argument on inconsistent inputs and std::runtime_error
+  // if Metal is unavailable or the arena exceeds the device's maximum buffer length.
+  HybridSolver(const ActionTree& tree, std::vector<Card> board, std::array<PrivateHands, 2> hands,
+               HybridSolverOptions opts = {});
+  HybridSolver(ActionTree&&, std::vector<Card>, std::array<PrivateHands, 2>, HybridSolverOptions = {}) = delete;
+  ~HybridSolver() override;
+
+  const char* backend() const override { return "hybrid"; }
+  int num_threads() const override;
+
+  void iterate(int n = 1) override;  // returns once all GPU work of the iterations has completed
+  uint32_t iterations() const override;
+
+  std::array<double, 2> best_response_values() override;
+  RootValues root_values() override;
+
+  const ActionTree& tree() const override;
+  const TreeLayout& layout() const override;
+  const std::vector<Hole>& hands(int p) const override;
+  const std::vector<float>& initial_weights(int p) const override;
+  double num_combinations() const override;
+
+  using Solver::average_strategy;
+  void average_strategy(NodeRef at, float* out) const override;
+  void current_strategy(NodeRef at, float* out) const override;
+  void set_average_strategy(NodeRef at, const float* strategy) override;
+
+  size_t arena_bytes() const override;
+  size_t memory_bytes() const override;  // arena + CPU tables / workspaces + GPU buffers we allocate
+
+  // ---- Introspection (tests, benchmarks) ----
+  const Arena& arena() const;
+  bool gpu_enabled() const;  // false: CPU-only (river root, or no board on the GPU)
+  double gpu_fraction() const;  // effective: GPU river boards / all river boards
+  int gpu_lanes() const;        // effective terminal lanes (0 if CPU-only)
+  HybridStats stats() const;
+  void reset_stats();
+  size_t gpu_buffer_bytes() const;  // GPU buffers we allocate (programs, items, outputs, workspaces, tables)
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace gs

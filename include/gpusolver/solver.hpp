@@ -1,0 +1,119 @@
+// Backend interface shared by every solver (PLAN §4.3a): RefSolver (`ref`, M3), CpuSolver (`cpu`, M4) and
+// the hybrid backend (M6). All backends use postflop-solver's semantics (docs/design/m3.md §2) and the
+// TreeLayout arena for regrets and cumulative strategy, so strategies, best responses and root values are
+// comparable across backends node by node.
+//
+// Units: chips. A terminal pays (starting_pot / 2 + commit) / N per unit of joint reach, where
+// N = sum of w_oop(i) * w_ip(j) over non-conflicting hand pairs (pfs num_combinations).
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "gpusolver/action_tree.hpp"
+#include "gpusolver/cards.hpp"
+#include "gpusolver/tree_layout.hpp"
+
+namespace gs {
+
+// DCFR discounting (Brown & Sandholm 2019) as parameterized by postflop-solver. With t the 0-based
+// iteration about to run and t_a = max(t - 1, 0):
+//   positive regrets *= t_a^alpha / (t_a^alpha + 1),  negative regrets *= t_a^beta / (t_a^beta + 1),
+//   cumulative strategy *= (t_g / (t_g + 1))^gamma, t_g = t - (largest power of 4 <= t) if
+//   reset_at_powers_of_4 (pfs: the average restarts at t = 0, 1, 4, 16, 64, ...), else t_g = t.
+// Defaults are postflop-solver's: alpha 1.5, beta 0 (a constant 1/2), gamma 3, reset on.
+struct DcfrParams {
+  double alpha = 1.5;
+  double beta = 0.0;
+  double gamma = 3.0;
+  bool reset_at_powers_of_4 = true;
+};
+struct DiscountFactors {
+  float alpha = 0, beta = 0, gamma = 0;
+};
+DiscountFactors discount_factors(const DcfrParams& p, uint32_t iteration);
+
+// A decision (or any) node instance: template node id and board index on that node's street.
+struct NodeRef {
+  uint32_t node = 0;
+  int board = 0;
+  bool operator==(const NodeRef&) const = default;
+};
+
+// Root values with postflop-solver's normalization (PostFlopGame::expected_values / equity after
+// cache_normalized_weights at the root, and compute_average(ev, normalized_weights)).
+struct RootValues {
+  std::array<std::vector<float>, 2> ev;      // per hand, chips (0 for hands with no compatible opponent hand)
+  std::array<std::vector<float>, 2> equity;  // per hand, in [0, 1] (0 for hands with no compatible hand)
+  std::array<double, 2> game_value{};        // weighted average EV per player; sums to the starting pot
+};
+
+class Solver {
+ public:
+  virtual ~Solver() = default;
+  Solver() = default;
+  Solver(const Solver&) = delete;
+  Solver& operator=(const Solver&) = delete;
+
+  virtual const char* backend() const = 0;  // "ref", "cpu", "hybrid"
+  virtual int num_threads() const { return 1; }
+
+  // ---- Solving ----
+  virtual void iterate(int n = 1) = 0;  // n DCFR iterations (both players, alternating)
+  virtual uint32_t iterations() const = 0;
+
+  // ---- Evaluation of the current average strategy profile ----
+  // Best-response value of each player against the other's average strategy (pfs compute_mes_ev: the
+  // sum over hands of initial weight x best-response cfv; chips, relative to half the starting pot).
+  virtual std::array<double, 2> best_response_values() = 0;
+  // (br[0] + br[1]) / 2 in chips (pfs compute_exploitability, no rake).
+  double exploitability();
+  // 100 x exploitability / starting pot (profile_flop's "% pot").
+  double exploitability_pct();
+  // Per-hand EVs and equities at the root and the game value (allocates; not for hot loops).
+  virtual RootValues root_values() = 0;
+
+  // ---- Spot ----
+  virtual const ActionTree& tree() const = 0;
+  virtual const TreeLayout& layout() const = 0;
+  virtual const std::vector<Hole>& hands(int p) const = 0;  // the solver's hand order everywhere
+  virtual const std::vector<float>& initial_weights(int p) const = 0;
+  virtual double num_combinations() const = 0;
+  int num_hands(int p) const { return int(hands(p).size()); }
+
+  // ---- Strategies ----
+  // Average strategy at a decision node instance: num_actions x num_hands(actor) floats, action-major
+  // (all hands for action 0, then action 1, ...). Hands blocked by the instance's board get arbitrary
+  // values (pfs strategy() semantics).
+  virtual void average_strategy(NodeRef at, float* out) const = 0;
+  std::vector<float> average_strategy(NodeRef at) const;
+  // Current (regret-matching) strategy, same layout.
+  virtual void current_strategy(NodeRef at, float* out) const = 0;
+  // Replaces the average strategy at `at` by an externally supplied one (same layout; rows are
+  // renormalized when read, like a cumulative strategy). Use it to load another solver's strategy profile,
+  // then call exploitability() / best_response_values() / root_values() to evaluate that profile. Values for
+  // hands blocked by the instance's board are ignored (replaced by uniform), so they may be arbitrary.
+  // Continuing to iterate() afterwards treats the supplied profile as the cumulative strategy.
+  virtual void set_average_strategy(NodeRef at, const float* strategy) = 0;
+
+  // ---- Memory ----
+  virtual size_t arena_bytes() const = 0;   // the TreeLayout arena (regrets, cumulative strategy, scratch)
+  virtual size_t memory_bytes() const = 0;  // arena plus every other per-solve buffer of note
+
+  // ---- Navigation (shared by all backends; depends only on tree() and layout()) ----
+  // Path syntax (shared with the .pfsref format): action tokens from the root joined by '/', root "-";
+  // tokens F, X, C, B<amt>, R<amt>, A<amt> (street "bet-to" amounts) and D<card> for a dealt card.
+  // Returns nullopt for an unknown path or a card that is not instantiated (isomorphic or blocked).
+  std::optional<NodeRef> find(std::string_view path) const;
+  std::string path(NodeRef at) const;
+  std::vector<std::string> action_tokens(uint32_t node) const;  // decision node: one token per action
+  // Every decision node instance, in node-id then board order.
+  std::vector<NodeRef> decision_instances() const;
+};
+
+}  // namespace gs
