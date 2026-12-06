@@ -32,8 +32,10 @@ Semantics follow Pio (green check/call, red family for bets and raises with larg
   over the ramp.
 - Overrides (Pio 3.8 has per-size colours): any key above or an exact size (`bet:75%`) can be overridden in
   Settings; overrides are stored as `{key → hex}` in the app's settings, never in solution files.
-- Contrast: every swatch ≥ 3:1 against both the light (`#FFFFFF`) and dark (`#1E1E1E`) cell backgrounds,
-  checked by a unit test over the table.
+- Contrast (corrected by U2, gui.md Appendix B U2-1): every swatch is ≥ 3:1 against at least one of the light
+  (`#FFFFFF`) and dark (`#1E1E1E`) cell backgrounds, and its label colour (black or white, whichever is
+  more legible) reaches 4.5:1 on it; checked by a unit test over both presets. (The first text asked for
+  3:1 against both backgrounds, which no light-to-dark ramp can meet.)
 
 ## 2. Size buckets (grouping, reports, filters)
 

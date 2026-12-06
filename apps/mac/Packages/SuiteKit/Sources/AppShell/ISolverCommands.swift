@@ -34,7 +34,11 @@ public struct ISolverCommands: Commands {
 
     public var body: some Commands {
         // File
-        CommandGroup(after: .newItem) {
+        // Two DocumentGroups make SwiftUI's New a submenu ("New > New Document"); replace it with
+        // New Spot (⌘N) as in gui.md §2.12 (Open… and Open Recent stay with the document controller).
+        CommandGroup(replacing: .newItem) {
+            Button(AppCommand.newSpot.title) { newDocument { SpotFile() } }
+                .keyboardShortcut("n", modifiers: .command)
             Menu("New from Template") {
                 ForEach(SpotTemplates.all) { t in
                     Button(t.title) {
@@ -43,7 +47,10 @@ public struct ISolverCommands: Commands {
                 }
             }
         }
-        CommandGroup(after: .saveItem) {
+        // DocumentGroup owns the Save group (Save, Save As…, Duplicate, Rename…, Revert), and items added
+        // `after: .saveItem` do not appear; the import/export slot follows it.
+        CommandGroup(replacing: .importExport) {
+            Divider()
             item(.saveSolution)
             Button(AppCommand.editSpotAsNew.title) {
                 if let d = ws?.spotDocumentForNew() { newDocument { SpotFile(document: d) } }

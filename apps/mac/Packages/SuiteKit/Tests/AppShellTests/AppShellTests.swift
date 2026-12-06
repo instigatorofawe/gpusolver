@@ -136,7 +136,7 @@ import SuiteCoreTesting
     }
 }
 
-@MainActor @Suite struct AppKitBridgeTests {
+@MainActor @Suite(.serialized) struct AppKitBridgeTests {   // shares CloseGuardRegistry
     func window() -> NSWindow {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled, .closable],
                          backing: .buffered, defer: true)
@@ -151,7 +151,7 @@ import SuiteCoreTesting
         func windowShouldClose(_ s: NSWindow) -> Bool { asked += 1; return true }
     }
 
-    @Test func closeGuardAsksOnlyWithUnsavedSolve() {
+    @Test func closeGuardAsksOnlyWithUnsavedSolve() async throws {
         let w = window()
         let original = Delegate()
         w.delegate = original
@@ -172,9 +172,11 @@ import SuiteCoreTesting
         w.makeKeyAndOrderFront(nil)
         #expect(g.windowShouldClose(w) == false)
         #expect(askedCount == 1 && w.isVisible)
-        #expect(g.windowShouldClose(w) == false)   // .discard → performClose bypassing
+        #expect(g.windowShouldClose(w) == false)   // .discard → performClose bypassing, on the next turn
         #expect(askedCount == 2)
-        #expect(original.asked >= 1)
+        for _ in 0..<50 where w.isVisible { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(original.asked == 1 && !w.isVisible)     // closed without asking again
+        #expect(askedCount == 2)
         // Nothing to lose: no question.
         unsaved = false
         #expect(g.windowShouldClose(w) == true)

@@ -14,6 +14,8 @@ public enum MenuAudit {
     public struct Report: Codable, Sendable {
         public var entries: [Entry]
         public var duplicates: [[Entry]]
+        /// Every item ("File > Save Solution…"), with or without a key equivalent.
+        public var items: [String] = []
         public var ok: Bool { duplicates.isEmpty }
     }
 
@@ -52,10 +54,12 @@ public enum MenuAudit {
     /// All items with a key equivalent and the groups that share one.
     @MainActor public static func audit(_ menu: NSMenu) -> Report {
         var entries: [Entry] = []
+        var items: [String] = []
         var byKey: [String: [Entry]] = [:]
         func walk(_ m: NSMenu, _ prefix: String) {
             for item in m.items where !item.isSeparatorItem {
                 let path = prefix.isEmpty ? item.title : "\(prefix) > \(item.title)"
+                items.append(path)
                 if let (k, mods) = shortcut(of: item) {
                     let e = Entry(path: path, shortcut: glyph(k, mods), enabled: item.isEnabled)
                     entries.append(e)
@@ -66,7 +70,7 @@ public enum MenuAudit {
         }
         walk(menu, "")
         let dups = byKey.values.filter { $0.count > 1 }.sorted { $0[0].shortcut < $1[0].shortcut }
-        return Report(entries: entries, duplicates: dups)
+        return Report(entries: entries, duplicates: dups, items: items)
     }
 
     /// When ISOLVER_MENU_AUDIT is set: wait for the scenes to build the menu bar, write the report there

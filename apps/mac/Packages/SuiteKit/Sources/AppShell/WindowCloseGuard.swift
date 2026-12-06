@@ -46,7 +46,10 @@ public final class CloseGuardCoordinator: NSObject, NSWindowDelegate {
     }
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if bypass || !needsConfirmation() { return original?.windowShouldClose?(sender) ?? true }
+        if bypass || !needsConfirmation() {
+            bypass = false
+            return original?.windowShouldClose?(sender) ?? true
+        }
         ask(sender) { [weak self] decision in self?.resolve(decision, window: sender) }
         return false
     }
@@ -54,17 +57,19 @@ public final class CloseGuardCoordinator: NSObject, NSWindowDelegate {
     func resolve(_ d: CloseDecision, window: NSWindow) {
         switch d {
         case .cancel: break
-        case .discard: closeBypassing(window)
+        // performClose is ignored while the alert sheet is still attached: close on the next turn.
+        case .discard: Task { @MainActor in self.closeBypassing(window) }
         case .save:
             Task { @MainActor in if await self.save() { self.closeBypassing(window) } }
         }
     }
 
-    /// Closes without asking again (the document may still ask about its own unsaved edits).
+    /// Closes without asking again (the document may still ask about its own unsaved edits). For document
+    /// windows performClose reaches windowShouldClose asynchronously (NSDocument's close check), so the
+    /// bypass is consumed by the next windowShouldClose rather than reset here.
     public func closeBypassing(_ window: NSWindow) {
         bypass = true
         window.performClose(nil)
-        bypass = false
     }
 
     // Forward every other NSWindowDelegate message to the original delegate.
