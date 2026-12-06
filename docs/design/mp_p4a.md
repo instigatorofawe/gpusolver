@@ -57,10 +57,18 @@ global and shared memory access before it visible to the block's threads. multip
   launch stream, so the host needs no shared-memory write (Metal's host `memset`s the counter in unified
   memory).
 * **Dynamic shared memory.** The prefix array is `(concat_stride + 1) * L` floats: up to 63.7 KB for
-  1326 opponent hands at L = 4, above CUDA's 48 KB default. The launch functions raise the kernel's limit
-  (`cudaFuncSetAttribute`, once per kernel and size, serialized so it only grows). The RTX 5070 allows
-  99 KB per block, so L = 4 fits every range (Metal's 32 KB forces L = 2 or 1 above ~650 combos).
+  1326 opponent hands at L = 4. CUDA's default limit is 48 KiB for static and dynamic shared memory
+  together, so a kernel's default dynamic limit is 48 KiB less its static arrays (`river_train` L = 4:
+  1520 B static, so 47632 B dynamic; `showdown_scan` L = 4: 636 B static). The launch functions read the
+  kernel's current limit (`cudaFuncGetAttributes().maxDynamicSharedSizeBytes`) on first use and raise it
+  with `cudaFuncSetAttribute` whenever a launch needs more (cached per kernel, serialized so it only
+  grows). The RTX 5070 allows 99 KB per block (static + dynamic), so L = 4 fits every range up to 1326
+  combos (63.7 KB + 2.5 KB at most; Metal's 32 KB forces L = 2 or 1 above ~650 combos).
   `river_static_smem_bytes()` gives the static part (1.5-2.5 KB) for P4b's lane choice.
+  *Review fix:* the first version skipped the opt-in whenever the dynamic size was <= 48 KiB, comparing
+  against 48 KiB alone; launches with L = 4 and 993-1023 opponent hands (`river_train`) or 1011-1023
+  (`showdown_scan`) then failed with `cudaErrorInvalidValue`. The new tests below reproduced that before
+  the fix (both failed with exactly that error) and pass after it.
 * **Completion.** `wait_event` implements §5.5: `cudaEventQuery` spinning for `spin_us` (default 50), then
   20 µs sleeps.
 * **Errors.** Launch functions return `cudaError_t` (validation: `cudaErrorInvalidValue` without
@@ -93,10 +101,12 @@ global and shared memory access before it visible to the block's threads. multip
 | `cuda_vec_add` | smoke kernel, n = 1000003 |
 | `cuda_launch_rejects_bad_shapes` | bad lanes / threads / padding / missing counter return `cudaErrorInvalidValue` and launch nothing |
 | `cuda_showdown_scan_matches_naive`, `cuda_fold_scan_matches_naive` | synthetic tables (5 boards, 230 × 310 hands), 7 rows through a non-trivial board index; L = 1, 2, 4; 64-1024 threads; vs `showdown_naive` / `fold_naive`, worst error < 1e-5 of pay × Σ reach (the Metal tolerance) |
+| `cuda_terminal_kernels_wide_opponent_ranges` | showdown and fold, L = 4, 256 threads, 1015 / 1100 / 1326 opponent hands (230 traverser hands): 1015 needs 48736 B of dynamic shared memory, under 48 KiB alone but over it with the static arrays; 1100 and 1326 need more than 48 KiB of dynamic memory alone. vs the naive references, < 1e-5. The 1015 case runs first, before any launch has raised the limit |
 | `cuda_terminal_kernels_deterministic` | the same launch twice: bitwise equal |
 | `cuda_layout_batches_match_cpu`, `cuda_isomorphic_layout_batches_use_unique_board_tables` | the TreeLayout batch contract on real layouts (port of test_metal.mm): every `TerminalBatch` in place in a device copy of the scratch region, vs `showdown_scan<1>` / `fold_scan<1>` and the naive references; instance, unique and permuted tables; QsJh2h with isomorphism (1429 rows over 799 unique boards) |
 | `cuda_river_train_matches_cpu` | real spots (turn Ks7s2s5h, flop QsJh2d, wide turn QsJh2h8d; with and without isomorphism; 30-100% of the river boards on the GPU; 4 kernel shapes: L1-L4, 64-1024 threads, 20-96 blocks, 1-4 parts) against `CpuSolver`, see below |
 | `cuda_river_train_raked_matches_cpu` | the same for the raked variant (rake 5%, caps 15 and none) |
+| `cuda_river_train_wide_ranges_match_cpu` | turn Ks7s2s5h, every combo of `Range::full()` truncated to 1015 hands per player, then all 1128; unraked and raked (5%, cap 10); L = 4, 256 threads, 100% of the river boards on the GPU; vs `CpuSolver` as below. Same shared-memory bands as the terminal test, 1015 first |
 | `cuda_river_train_deterministic` | flop QsJh2h with isomorphism, unraked and raked: 64 / 7 / 200 blocks, 4 / 1 / 9 parts (one stream each), 1 / 6 / 3 CPU threads, and a repeat: 6 iterations, regrets and cumulative strategies bitwise equal |
 | `cuda_river_train_reproducible_wide_ranges` | wide ranges on a deep turn spot, two solves of 5 iterations bitwise equal |
 
@@ -116,22 +126,27 @@ Results on the RTX 5070 (relative to the largest |value| of the array):
 | OOP, every spot and iteration | 1.1e-7 – 1.4e-6 | **0 (bitwise)** |
 | IP, iteration 1 of the exact spots | 4.5e-7 – 3.1e-6 | **0 (bitwise)** |
 | raked spots (OOP) | 1.1e-7 – 4.4e-7 | **0 (bitwise)** |
+| wide ranges, 1015 / 1128 hands (OOP), unraked and raked | 2.5e-6 – 8.3e-6 | **0 (bitwise)** |
 
 The cumulative strategies are bitwise equal because sigma depends only on the regrets: the node
 arithmetic is CpuSolver's operation for operation. The regrets differ by the terminal scans' summation
-order only. The test bound is 1e-4 (as the Metal hybrid tests), the measured differences are 30-1000 times
-below it. Best-response values after iteration 3 agree to 1e-3 relative.
+order only. The test bound is 1e-4 (as the Metal hybrid tests), the measured differences are 12-1000 times
+below it (the widest ranges sum the most terms per scan and come closest). Best-response values after iteration 3 agree to 1e-3 relative.
 
 **Without a device** (`CUDA_VISIBLE_DEVICES=""` on the box): the binary prints "no CUDA device: skipped" and
 exits with 77; ctest reports the test as skipped.
 
 **Sanitizers** (compute-sanitizer, correctness tools, no profiling): memcheck on the terminal, layout and
 raked river tests; racecheck (shared memory hazards) on the showdown, fold, raked river and unraked river
-tests; synccheck on the unraked river and isomorphic layout tests: 0 errors, 0 hazards.
+tests; synccheck on the unraked river and isomorphic layout tests: 0 errors, 0 hazards. After the review fix:
+memcheck and racecheck on `cuda_terminal_kernels_wide_opponent_ranges`, memcheck on
+`cuda_river_train_wide_ranges_match_cpu`: 0 errors, 0 hazards.
 
-**Device memory** (arena copy + workspaces + outputs, measured by the tests): 2-121 MB per solver; the
+**Device memory** (arena copy + workspaces + outputs, measured by the tests): 2-121 MB per solver (the
+wide-range river test 23-26 MB); the
 determinism test holds four flop solvers at once, 300 MB. Every solver asserts < 1 GiB. Free memory was
-checked with `nvidia-smi` before each run (7-10 GiB free; the user's job kept running).
+checked with `nvidia-smi` before each run (7-10 GiB free; the user's job kept running; 6.1-6.4 GiB free
+during the review-fix runs).
 
 ## 4. Results per platform
 
@@ -141,9 +156,10 @@ checked with `nvidia-smi` before each run (7-10 GiB free; the user's job kept ru
 | Linux x86-64 (box), CUDA ON, gcc 14 host | `gpusolver_cuda_tests` target | 11/11 |
 | Linux x86-64 (box), default (CUDA OFF) | unchanged: no CUDA cache entries besides the option | ctest: 15 tests, 14 passed, 1 skipped (as before); `gpusolver_tests` 202/202 |
 | Linux arm64 (Docker `gpusolver-dev:24.04`), default | builds | ctest: no failures, 1 skipped (schema); `gpusolver_tests` 202/202 |
-| macOS arm64 (M4 Pro), `macos` preset | builds | ctest: 15 tests, 14 passed, 1 skipped (as before); `gpusolver_tests` 226/226 (the first ctest run reported 225/226; the failing case was not captured, and two reruns gave 226/226: probably one of the timing-window tests, see open issues) |
+| macOS arm64 (M4 Pro), `macos` preset | builds | ctest: 15 tests, 14 passed, 1 skipped (as before); `gpusolver_tests` 226/226. In the implementation round the first ctest run reported 225/226 and the failing case was not captured; this file first said two reruns passed and the implementation report said five, and the actual count is not recorded anywhere, so neither number is reliable. Probably one of the timing-window tests (see open issues). |
+| Review fix, all of the above re-run | box CUDA ON (clang 18 host) and CUDA OFF, macOS | box CUDA ON: ctest 16 tests, 15 passed, schema skipped; `gpusolver_cuda_tests` 13/13. Box CUDA OFF: ctest 15 tests, 14 passed, schema skipped. macOS: ctest 15 tests, 14 passed, schema skipped, then the `gpusolver_tests` binary 3 more times in a row: 226/226 each (4 clean runs in total; the 225/226 case did not reappear). The fix touches only `src/cuda` and `tests/cuda`, which the CUDA-off builds do not compile, so Linux arm64 was not re-run |
 
-Test time: `gpusolver_cuda_tests` takes about 12 s on the box (per test: 0.2-0.5 s for the synthetic ones,
+Test time: `gpusolver_cuda_tests` takes about 11-12 s on the box (11.1 s under ctest after the review fix) (per test: 0.2-0.5 s for the synthetic ones,
 1.5 s and 4.5 s for the two layout tests, whose naive CPU references dominate, 0.3-2.8 s for the river tests,
 mostly CPU solver iterations). Nothing in it is timing-sensitive. It never runs on the hosted CI runners
 (CUDA is off there).
