@@ -1,5 +1,13 @@
 # P4b: CudaDevice, the CUDA hybrid backend (results, 2026-12-06)
 
+> **Corrections after the P4b tuning** (mp_p4b_tuning.md, merged the same day; this file describes P4b as
+> merged first): §2 "Outputs": the per-part D2H copy is gone; the kernel writes the item rows into mapped
+> pinned host memory. §2 "Syncs": the staging buffer is split into 4 parallel lanes (same 64 MiB). §3 "The
+> model is exact": the output rows are now host memory, so `resident_bytes()` overstates the device memory by
+> them (~4% of a board's bytes on S3; budgets stay conservative). §6 "Kernel shape ... Not tuned": tuned; CUDA
+> defaults are f = 0.9, 8 parts and one wave of blocks per part. §7.2: no self-hosted runner for now (user,
+> 2026-12-06; multiplatform.md §7). §8's doc corrections to multiplatform.md are applied.
+
 Package P4b of docs/design/multiplatform.md §8: a `CudaDevice` under P3's `GpuDevice` concept (§5.4, §11.3),
 with GPU-resident river shards (§5.2), fed by P3's portable program builder; `gpu_memory_budget`; a "has
 native GPU device" switch in place of the `GPUSOLVER_HAS_METAL` checks that meant "has a hybrid backend"; the

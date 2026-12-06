@@ -6,6 +6,16 @@ scaffolds, WindowCloseGuard and the Feature placeholders) to Slint + C++ in `app
 the package's design note and results. Contracts stay in [gui_contracts.md](gui_contracts.md); the S0
 results are in [gui_s0.md](gui_s0.md).
 
+> **Corrections after the S1 integration** (gui_s1_integration.md; this file describes s1/shell as merged
+> first). The shell now runs on the app core's `AppModel` / `Workspace`: §1's `document.*` wraps a
+> `gs::app::Workspace`, `shell_store` keeps only the template-folder lookup (`SpotDocument`, `RecentFiles`,
+> `WindowStateStore` and the atomic writes are the app core's), and `core_shim.hpp` is deleted. Window state
+> (§2) is AppModel's `state.json` (a frame per window kind, view and panels per document), not
+> `windows.json`. Save Solution works through `JobModel::save_solution` (§9 issue 1 and §12 row 3: done).
+> The catalog merge of §9 issue 2 is done (`shell_catalog_matches_core`); `isolver_shell_tests` has 7 tests
+> now (catalog, cheat sheet, templates). The accepted deviations (last window quits the app, ⇧⌘S, ⌃⌘F /
+> F11, no in-window drop) are recorded in gui.md R3.4.
+
 **Status.**
 
 * **Builds.** macOS arm64 (`build/gui`, Apple clang 21) and Linux arm64 (Docker `gpusolver-gui:24.04`,

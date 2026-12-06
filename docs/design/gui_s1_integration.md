@@ -114,7 +114,9 @@ dialog. Window sizes in the screenshots come from AeroSpace, not from the app's 
 
 ## Doc changes needed elsewhere
 
-These docs were out of scope for this branch.
+These docs were out of scope for this branch. **Applied by docs/wave3 (2026-12-06).** One correction to the
+list: `Workspace::job_engine_id()` is private; the shell-facing additions are `go_targets()` and
+`awaiting_save()`.
 
 * **README.md:**
   * In the "GUI (prototype)" section, S0 → S1: a Spot window per document on the app core, with the S1
