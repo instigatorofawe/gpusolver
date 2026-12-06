@@ -85,12 +85,20 @@ struct CheckResult {
   api::DiagnosticVec diagnostics;  // pointers per schemas/diagnostics.md ("/spot" prefix for a gs.spotdoc/1)
   std::string normalized_json;     // set when there is no error
   std::string spot_key;
-  std::optional<HuSpot> hu;  // set when there is no error
-  bool ok() const;           // no diagnostic of severity 2
+  std::optional<HuSpot> hu;     // set when there is no error
+  int64_t template_nodes = 0;   // ActionTree size, when counted (no error before the tree check)
+  bool tree_too_large = false;  // the /tree error "tree too large" (more than kMaxTemplateNodes)
+  bool ok() const;              // no diagnostic of severity 2
   const api::Diagnostic* first_error() const;
 };
+// Upper bound on the betting tree (template nodes) a spot may have. Typical trees have a few thousand nodes
+// (the PLAN §3a large tree: 3,231); a tree near this bound needs terabytes of arena on a flop or turn spot.
+// check() counts nodes without storing them and stops here, so an oversized grid is rejected in
+// milliseconds instead of being built (docs/design/spot_adapter.md §3).
+inline constexpr int64_t kMaxTemplateNodes = 1'000'000;
 // Parses and checks a gs.spot/1 (or a gs.spotdoc/1 holding one), normalizes it and compiles the HU spot,
-// including building the ActionTree (so builder limits such as kMaxActions are reported at /tree).
+// including a counting pass of the tree builder (builder limits such as kMaxActions and the
+// kMaxTemplateNodes budget are reported at /tree). Does not build the ActionTree.
 CheckResult check(const std::string& json_text);
 // check() that throws SpotError on the first error (for Build).
 struct SpotError : std::invalid_argument {

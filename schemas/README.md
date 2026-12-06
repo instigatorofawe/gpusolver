@@ -24,8 +24,8 @@ Status: **frozen in W0** (gui.md §5.1, §6.1 C2). JSON Schema draft 2020-12.
     "engine"` takes the engine's own syntax (`33%`, `3x`, `e`, `a`, tree_config.hpp);
   - engine thresholds `add_allin_spr`, `force_allin_spr`, `merging` (0 = off);
   - Pio's global options: `allin_threshold_pct_stack` (all-in threshold, % of the starting effective
-    stack), `add_allin` (`{max_pot_pct}`: add an all-in only where another size exists and the all-in is at
-    most that % of the pot), `raise_cap` + `cap_mode` (betting cap per street; `nl`: the last bet is
+    stack), `add_allin` (`{max_pot_pct}`: add an all-in only where another size exists and the all-in, over the
+    call, is less than that % of the pot after the call), `raise_cap` + `cap_mode` (betting cap per street; `nl`: the last bet is
     all-in, `limit`: call only), `dont_3bet`, `force_flop`, `min_bet` (chips), `one_size_after_raise`
     (replacement sizes after a raise); E4 additions: per street and seat `add_allin` / `dont_3bet` overrides in
     `sizes.<street>[]` (Pio's flags are per street and player) and the donk size `"none"` (no leading bet,

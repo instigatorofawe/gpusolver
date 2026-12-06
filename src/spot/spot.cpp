@@ -103,6 +103,7 @@ struct SeatIn {
   double stack = 0;
 };
 struct SeatSizesIn {
+  int index = -1;  // index in /tree/sizes/<street> (-1 = the seat has no entry)
   std::vector<SizeExpr> bet, raise;
   std::optional<bool> add_allin, dont_3bet;
 };
@@ -134,6 +135,32 @@ CheckResult check(const std::string& text) {
     if (!spotp || !spotp->is_object()) {
       c.err("/spot", "a gs.spotdoc/1 needs a \"spot\" object");
       return res;
+    }
+    // The envelope is the app's (only /spot enters the spot key and the engine): its problems are warnings
+    // at their own pointers, so a document from a newer app still checks (spot_adapter.md §2).
+    for (auto it = root.begin(); it != root.end(); ++it) {
+      static const std::set<std::string> kTop = {"schema",  "name",      "spot", "engine",
+                                                 "targets", "solutions", "ui"};
+      if (!kTop.count(it.key()))
+        c.warn("/" + pointer_token(it.key()), "unknown member \"" + it.key() + "\" (ignored)");
+    }
+    if (const json* en = member(root, "engine")) {
+      if (!en->is_object()) {
+        c.warn("/engine", "must be an object {engine_id, threads, perf, options} (ignored)");
+      } else {
+        for (auto it = en->begin(); it != en->end(); ++it)
+          if (it.key() != "engine_id" && it.key() != "threads" && it.key() != "perf" && it.key() != "options")
+            c.warn("/engine/" + pointer_token(it.key()), "unknown member \"" + it.key() + "\" (ignored)");
+        const json* id = member(*en, "engine_id");
+        const json* op = member(*en, "options");
+        if (op && (!id || (id->is_string() && *id == kHuEngineId))) {
+          try {
+            parse_engine_json(op->dump());
+          } catch (const std::invalid_argument& e) {
+            c.warn("/engine/options", e.what());
+          }
+        }
+      }
     }
     c.prefix = "/spot";
   }
@@ -275,6 +302,7 @@ CheckResult check(const std::string& text) {
     if (!member(*start, "pot")) c.err("/start/pot", "missing");
     pot = number(c, *start, "pot", "/start/pot", 0, 0, true);
     if (hu) {
+      int first_in_hand = -1;  // to_act default (schema): the first in_hand seat
       if (const json* ih = member(*start, "in_hand")) {
         std::set<std::string> in;
         if (!ih->is_array())
@@ -283,8 +311,10 @@ CheckResult check(const std::string& text) {
           for (const json& x : *ih) {
             if (!x.is_string() || seat_index(x) < 0)
               c.err("/start/in_hand", "unknown seat id " + x.dump());
-            else
+            else {
               in.insert(x.get<std::string>());
+              if (first_in_hand < 0) first_in_hand = seat_index(x);
+            }
           }
         if (ih->is_array() && in.size() != seats.size())
           c.err("/start/in_hand", "the HU postflop engine needs both players in the hand");
@@ -307,7 +337,8 @@ CheckResult check(const std::string& text) {
             c.err("/start/to_act", "not the first seat to act postflop: its role is IP");
         }
       }
-      if (oop < 0) oop = role_oop >= 0 ? role_oop : role_ip >= 0 ? 1 - role_ip : 0;
+      if (oop < 0)
+        oop = role_oop >= 0 ? role_oop : role_ip >= 0 ? 1 - role_ip : first_in_hand >= 0 ? first_in_hand : 0;
       if (const json* cm = member(*start, "committed")) {
         if (!cm->is_object()) {
           c.err("/start/committed", "must be an object {seat id: chips}");
@@ -467,6 +498,7 @@ CheckResult check(const std::string& text) {
               si = -1;
             }
             SeatSizesIn in;
+            in.index = int(i);
             in.bet = sizes_of(e, "bet", ep + "/bet", false);
             in.raise = sizes_of(e, "raise", ep + "/raise", true);
             for (const char* f : {"add_allin", "dont_3bet"}) {
@@ -635,12 +667,18 @@ CheckResult check(const std::string& text) {
     for (int st = street; st < 3; ++st) {
       for (int p = 0; p < 2; ++p) {
         const SeatSizesIn& in = sz[st][seat_of[p]];
-        const std::string ep = std::string("/tree/sizes/") + kStreetNames[st];
+        // Chip amounts are checked against the chip unit here; report them at the field (diagnostics.md).
+        const std::string ep =
+            std::string("/tree/sizes/") + kStreetNames[st] + "/" + std::to_string(in.index);
         try {
           tc.sizes[st][p].bet = to_bet_sizes(in.bet, chip_unit);
+        } catch (const std::invalid_argument& e) {
+          c.err(ep + "/bet", e.what());
+        }
+        try {
           tc.sizes[st][p].raise = to_bet_sizes(in.raise, chip_unit);
         } catch (const std::invalid_argument& e) {
-          c.err(ep, e.what());
+          c.err(ep + "/raise", e.what());
         }
       }
       if (st > street && donk[st].given) {
@@ -668,14 +706,31 @@ CheckResult check(const std::string& text) {
                                                        : PioTreeOptions::ForceFlop::kNone;
     if (min_bet) po.min_bet = int32_t(std::llround(*min_bet / chip_unit));
     if (after_raise) {
+      BetSizeOptions o;
       try {
-        po.after_raise = BetSizeOptions{to_bet_sizes(after_raise->first, chip_unit),
-                                        to_bet_sizes(after_raise->second, chip_unit)};
+        o.bet = to_bet_sizes(after_raise->first, chip_unit);
       } catch (const std::invalid_argument& e) {
-        c.err("/tree/one_size_after_raise", e.what());
+        c.err("/tree/one_size_after_raise/bet", e.what());
+      }
+      try {
+        o.raise = to_bet_sizes(after_raise->second, chip_unit);
+      } catch (const std::invalid_argument& e) {
+        c.err("/tree/one_size_after_raise/raise", e.what());
+      }
+      po.after_raise = std::move(o);
+    }
+    if (c.errors == 0) {
+      // Validates and runs the builder's checks (kMaxActions, forced actions) without storing the tree, and
+      // gives up past kMaxTemplateNodes so that a pathological size grid costs milliseconds, not gigabytes.
+      const TreeCount cnt = count_tree_nodes(tc, kMaxTemplateNodes);
+      if (cnt.exceeded) {
+        res.tree_too_large = true;
+        c.err("/tree", "tree too large: more than " + std::to_string(kMaxTemplateNodes) +
+                           " betting nodes (use fewer sizes, a raise cap or larger merging)");
+      } else {
+        res.template_nodes = cnt.nodes;
       }
     }
-    if (c.errors == 0) ActionTree probe(tc);  // validates and runs the builder (kMaxActions, forced actions)
   } catch (const std::invalid_argument& e) {
     c.err("/tree", e.what());
   }

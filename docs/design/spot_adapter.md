@@ -30,17 +30,33 @@ problem it finds (not only the first), at the pointers of schemas/diagnostics.md
 
 - Unknown members are errors at their own pointer (`additionalProperties: false`); `null` equals absent.
 - Seats: exactly two; the OOP seat is `start.to_act`, else the seat with `role: "OOP"`, else the other seat of
-  `role: "IP"`, else `players[0]`. A `to_act` seat whose role is IP is an error; equal roles are an error at
-  `/players/1/role`. Unequal stacks are a warning at the larger stack; the engine plays the smaller one.
+  `role: "IP"`, else the first `start.in_hand` seat (the schema's default), else `players[0]` (deviation E4-8). A
+  `to_act` seat whose role is IP is an error; equal roles are an error at `/players/1/role`. Unequal stacks are a warning at the larger stack; the engine plays the smaller one.
 - Amounts (pot, stacks, `Nc` constants, `min_bet`) must be whole multiples of `game.chip_unit`; engine chips
   are display chips / chip unit. Pot + 2 × stack must stay below 2^30 engine chips.
 - A range whose combos all touch the board is an **error** (diagnostics.md listed a warning, but no solver can
   be built without hands).
 - `start.committed` summing to more than the pot is a warning; less is an info ("dead money").
-- After the field checks, the tree is compiled and `ActionTree` is built once; builder failures (more than
-  `kMaxActions` actions, a forced flop action without sizes) are errors at `/tree`.
+- After the field checks, the tree is compiled and the tree builder runs once in counting mode
+  (`count_tree_nodes`: nothing is stored); builder failures (more than `kMaxActions` actions, a forced flop
+  action without sizes) are errors at `/tree`, and so is a tree of more than `kMaxTemplateNodes` = 1,000,000
+  template nodes ("tree too large"; the count stops there, so an oversized size grid costs a few ms instead of
+  seconds and gigabytes; deviation E4-9). Real trees have thousands of nodes (PLAN §3a's large tree: 3,231).
+  `check()` never builds the `ActionTree`; `estimate()` builds it once.
+- Chip amounts (`Nc`) that are not whole chip units are reported at the size field
+  (`/tree/sizes/<street>/<i>/bet|raise`, `/tree/one_size_after_raise/bet|raise`).
+- A `gs.spotdoc/1` envelope: unknown top-level members, unknown `engine` members and `engine.options` that
+  `parse_engine_json` rejects (HU engine) are **warnings** at their own (unprefixed) pointers; the envelope is
+  the app's and does not enter the key (deviation E4-10). `targets`, `solutions` and `ui` are not checked.
 - Rake: a non-zero `rake.pct` is a warning "rake ignored" while `gs::spot::kEngineAppliesRake` is false. E15
   flips that constant and copies `HuSpot::rake_pct` / `rake_cap` into its engine fields; nothing else changes.
+  **Integration step when gui/e4-spot and gui/e15-rake are both merged (E5 does it):** in `check()`'s compile
+  step set `tc.rake_rate = rake_pct / 100` and `tc.rake_cap = rake_cap.value_or(+infinity)` (E15's
+  `TreeConfig::rake_rate` / `rake_cap`; cap null = no cap), delete `kEngineAppliesRake` and its "rake ignored"
+  warning, and keep E15's diagnostics.md rows (it drops "rake ignored" and adds the `/game/rake/cap` warning
+  for pct > 0 with cap 0). Until then rake is parsed, normalized and passed through but not applied.
+  `TreeConfig::pio` sits after `set_sizes()` so that E15's fields, inserted after `max_raises`, merge
+  without a textual conflict.
 
 Typical cost: 0.1 ms (S3) to 0.5 ms (S4) for check, 0.2-0.8 ms for estimate (Release, M-series).
 
@@ -62,6 +78,10 @@ One grammar for Pio and engine syntax, the only difference being bare numbers:
 offset of the offending element. Numbers are kept as typed, so `33` becomes `BetSize::pot(33 / 100.0)`, the
 same bits as the engine's own parser gives for `33%` (tested), and S3 / S4 compile to the bench trees bit for
 bit.
+
+Numbers in sizes must be below 10^15 ("number too large"), and normalized text writes them in plain decimal
+(`0.00001%`, never `1e-05%`, which the grammar rejects), so normalization is a fixed point for every
+accepted size.
 
 Pio's `c` on a raise: the Pio manual defines `c` only as "fixed chip amount"; limit-style configs (bet `100c`,
 raise `100c`) only make sense as "raise by", which is also the engine meaning, so no conversion is applied.
@@ -122,7 +142,8 @@ a block starting `#TreeBuilding#V2`. Saved preflop+postflop setups put `#Preflop
 | `Cap`, `CapEnabled`, `CapMode` (`NoLimit` / `Limit`) | `raise_cap` [N−1]×3, `cap_mode` | Pio has one cap for all streets; export of unequal caps writes the largest, warning |
 | `RemovedLines`, `ExtraLines` | — | non-empty: reported (per-node edits are E8, v0.2) |
 | `{Flop,Turn,River}Config.BetSize` / `.RaiseSize` (OOP), `…ConfigIP.…` (IP) | `tree.sizes.<street>[seat].bet` / `.raise` | Pio syntax kept (`syntax: "pio"`); parse errors reported with the line |
-| `Turn/RiverConfig.DonkBetSize` | `sizes.donk.<street>` | empty → `"none"`; `FlopConfig.DonkBetSize` non-empty is reported (no flop donk in a postflop spot) |
+| `Turn/RiverConfig.DonkBetSize` | `sizes.donk.<street>` | empty → `"none"` |
+| `FlopConfig.DonkBetSize` | OOP's flop `bet` when `FlopConfig.BetSize` is empty | saves where OOP called preflop (e.g. pastebin.com/ghSFtpgn, node 0.0.0.1.1: `FlopConfig.BetSize` empty, `FlopConfig.DonkBetSize` 25) keep OOP's flop lead there; it is read as OOP's flop bet sizes (info). Both non-empty: the donk field is ignored (warning) |
 | `…ConfigIP.Dont3bet` | `dont_3bet` + per-seat (IP) `dont_3bet` | `…Config.Dont3bet` on OOP is reported |
 | `Rake.Enabled`, `Rake.Fraction`, `Rake.Cap` | `game.rake {pct = fraction × 100, cap}` | cap 0 = no cap |
 
@@ -153,6 +174,9 @@ spot and key (`spot_pio_config_round_trip`).
   Per-thread workspaces and hybrid GPU buffers (tens of MB) are not included.
 - `bytes_available`: free + inactive + purgeable + speculative pages (`host_statistics64`); `fits_ram` =
   `bytes ≤ 0.7 × available` (§2.3's red threshold), with a warning otherwise.
+- A tree over `kMaxTemplateNodes` (§2): status `kInvalidArgument` at `/tree` as for any check error, and also
+  `fits_ram = false`, `bytes_available` set and the "tree too large" message in `warnings`, so the RAM line
+  still answers. The `ActionTree` is built exactly once per estimate.
 - `details_json` (HU, canonical JSON): `backend`, `isomorphism`, `arena_bytes`, `gpu_max_buffer`
   (`MTLDevice.maxBufferLength`, 0 without Metal), `fits_gpu`, `gpu_used` (false for river roots, which run
   CPU-only), `hands`, `template_nodes`, `spot_key`. Warnings name why hybrid is unavailable.
@@ -180,3 +204,6 @@ anyway). The backend factory itself (`detail::backend_factory`) is unchanged: E1
 | E4-5 | `StreetCount.decisions` = template decision nodes per street, not node × board instances | matches the tree block's "decisions F/T/R 18/162/1.4k" and the build log |
 | E4-6 | `estimate().bytes` = the arena only | the arena dominates; workspaces depend on the thread count, which the estimate does not know |
 | E4-7 | Pio tree configuration format taken from public saved-config examples, not an official spec | none is published (gui_presentation.md checklist item 9) |
+| E4-8 | `start.to_act` default: role OOP, else the other seat of role IP, else the first `in_hand` seat (schema text amended; it said only "the first in_hand seat") | roles describe the same position; a spot with roles but no `to_act` must keep its OOP seat |
+| E4-9 | `/tree` error "tree too large" above 1,000,000 template nodes | the live check / estimate (U3) must stay fast and bounded in memory; such a tree could not be solved anyway |
+| E4-10 | `gs.spotdoc/1` envelope problems are warnings, not errors (the schema says `additionalProperties: false`) | the envelope is app state, not part of the spot; a newer app's document must still check and solve |

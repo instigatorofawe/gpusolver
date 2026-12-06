@@ -95,6 +95,17 @@ class ActionTree {
   int max_depth_ = 0;
 };
 
+// Counts the template nodes ActionTree(config) would build, without storing any, and stops early once the
+// count passes `max_nodes` (exceeded = true; nodes = max_nodes + 1). Validates `config` and runs the
+// builder's checks (kMaxActions, no legal action) on every node it visits: throws std::invalid_argument
+// like the constructor. Used to reject trees too large to build before building them (spot check, E4).
+struct TreeCount {
+  int64_t nodes = 0;
+  std::array<int64_t, kNumStreets> decisions{};  // decision nodes per street (complete unless exceeded)
+  bool exceeded = false;
+};
+TreeCount count_tree_nodes(const TreeConfig& config, int64_t max_nodes);
+
 // Bet/raise amounts (street totals, ascending, all-in last if present) available to `player` at a
 // decision point, after rounding, min-raise, all-in add/force and merging. Exposed for testing.
 //   pot_start: pot at the start of the street; stack: chips behind at the start of the street;

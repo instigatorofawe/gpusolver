@@ -50,7 +50,8 @@ const json* member(const json& o, const char* k) {
   return it == o.end() || it->is_null() ? nullptr : &*it;
 }
 
-// OOP / IP seat ids of a spot (to_act, else roles, else table order).
+// OOP / IP seat ids of a spot (to_act, else roles, else the first in_hand seat, else table order; as
+// check()).
 std::array<std::string, 2> seat_ids(const json& spot) {
   std::array<std::string, 2> ids{"OOP", "IP"};
   const json* players = member(spot, "players");
@@ -65,9 +66,13 @@ std::array<std::string, 2> seat_ids(const json& spot) {
   int oop = 0;
   const json* start = member(spot, "start");
   const json* ta = start ? member(*start, "to_act") : nullptr;
+  const json* ih = start ? member(*start, "in_hand") : nullptr;
   if (ta && ta->is_string() && *ta == id[1])
     oop = 1;
   else if (!ta && (role[1] == "OOP" || role[0] == "IP"))
+    oop = 1;
+  else if (!ta && role[0] != "OOP" && role[1] != "IP" && ih && ih->is_array() && !ih->empty() &&
+           (*ih)[0].is_string() && (*ih)[0] == id[1])
     oop = 1;
   return {id[oop], id[1 - oop]};
 }
@@ -102,6 +107,28 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
   if (!spot.is_object() || !member(spot, "schema") || spot["schema"] != "gs.spot/1") {
     r.status = {api::Code::kInvalidArgument, "base spot: not a gs.spot/1 document", "/schema"};
     return r;
+  }
+  // The members the import writes into must have their schema shape (or be absent / null); anything else is
+  // the caller's error, reported at its pointer, not a library exception.
+  for (const char* k : {"game", "start", "ranges", "tree"}) {
+    if (const json* x = member(spot, k); x && !x->is_object()) {
+      r.status = {api::Code::kInvalidArgument, std::string("base spot: ") + k + " must be an object",
+                  std::string("/") + k};
+      return r;
+    }
+  }
+  if (const json* pl = member(spot, "players")) {
+    if (!pl->is_array()) {
+      r.status = {api::Code::kInvalidArgument, "base spot: players must be an array", "/players"};
+      return r;
+    }
+    for (size_t i = 0; i < pl->size(); ++i)
+      if (!(*pl)[i].is_object()) {
+        r.status = {api::Code::kInvalidArgument,
+                    "base spot: players[" + std::to_string(i) + "] must be an object",
+                    "/players/" + std::to_string(i)};
+        return r;
+      }
   }
   const auto ids = seat_ids(spot);
 
@@ -341,10 +368,11 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
     const std::string sp = std::string("/tree/sizes/") + kStreetNames[st];
     const std::string oc = std::string(kPioStreet[st]) + "Config.",
                       ic = std::string(kPioStreet[st]) + "ConfigIP.";
-    const std::string ob = size_field(oc + "BetSize", false, st, sp),
-                      orr = size_field(oc + "RaiseSize", true, st, sp);
-    const std::string ib = size_field(ic + "BetSize", false, st, sp),
-                      irr = size_field(ic + "RaiseSize", true, st, sp);
+    // Entry 0 is OOP's, entry 1 IP's (written below in that order).
+    std::string ob = size_field(oc + "BetSize", false, st, sp + "/0/bet");
+    const std::string orr = size_field(oc + "RaiseSize", true, st, sp + "/0/raise");
+    const std::string ib = size_field(ic + "BetSize", false, st, sp + "/1/bet"),
+                      irr = size_field(ic + "RaiseSize", true, st, sp + "/1/raise");
     add[st][0] = want_bool(oc + "AddAllin").value_or(false);
     add[st][1] = want_bool(ic + "AddAllin").value_or(false);
     d3[st] = want_bool(ic + "Dont3bet").value_or(false);
@@ -353,8 +381,19 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
     const Val* dv = get(oc + "DonkBetSize");
     const std::string donk = dv ? trim(dv->value) : "";
     if (st == 0) {
-      if (!donk.empty())
-        diag(1, dv->line, "", "#FlopConfig.DonkBetSize ignored: a postflop spot has no flop donk bet");
+      // Saves where OOP called preflop keep OOP's flop lead in FlopConfig.DonkBetSize with
+      // FlopConfig.BetSize empty: that lead is OOP's flop bet (spot_adapter.md §6).
+      if (!donk.empty() && ob.empty() && first_street == 0) {
+        SizeList l = parse_size_list(donk, false, true);
+        if (!l.ok()) diag(2, dv->line, sp + "/0/bet", "#FlopConfig.DonkBetSize: " + l.error);
+        ob = donk;
+        diag(0, dv->line, sp + "/0/bet",
+             "#FlopConfig.DonkBetSize read as OOP's flop bet sizes (#FlopConfig.BetSize is empty)");
+      } else if (!donk.empty()) {
+        diag(1, dv->line, "",
+             "#FlopConfig.DonkBetSize ignored: OOP's flop bet sizes are #FlopConfig.BetSize (a postflop spot "
+             "has no separate flop donk bet)");
+      }
     } else if (st > first_street) {
       if (!donk.empty()) {
         SizeList l = parse_size_list(donk, false, true);

@@ -134,10 +134,15 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
   CheckResult r = check(spot_json);
   if (const api::Diagnostic* e = r.first_error()) {
     est.status = {api::Code::kInvalidArgument, e->message, e->pointer};
+    if (r.tree_too_large) {  // the RAM check still answers: it cannot fit (estimate is never built)
+      est.bytes_available = available_memory_bytes();
+      est.fits_ram = false;
+      est.warnings.push_back(e->message);
+    }
     return est;
   }
   const HuSpot& s = *r.hu;
-  const ActionTree tree(s.tree);
+  const ActionTree tree(s.tree);  // the only build: check() counted the nodes without storing them
   const auto boards = board_counts(s, eo.isomorphism);
   for (int st = street_index(s.tree.initial_street); st < kNumStreets; ++st)
     est.streets.push_back({api::Street(st + 1), tree.count(Street(st), NodeKind::kDecision), boards[st]});

@@ -53,7 +53,7 @@
         "board": { "type": "string", "pattern": "^([2-9TJQKA][cdhs]){0,5}$", "description": "display suits, e.g. QsJh2h" },
         "pot": { "type": "number", "exclusiveMinimum": 0, "description": "chips in the pot at the start of the spot" },
         "in_hand": { "type": "array", "items": { "type": "string" }, "description": "seat ids still in the hand; default all players" },
-        "to_act": { "type": "string", "description": "seat id acting first; default the first in_hand seat" },
+        "to_act": { "type": "string", "description": "seat id acting first; default: the seat with role OOP (else the other seat of role IP), else the first in_hand seat" },
         "committed": {
           "type": "object",
           "description": "chips each seat has put into pot so far (dead money = pot - sum). Default: equal shares. The HU engine only checks it.",
@@ -118,7 +118,7 @@
         "add_allin": {
           "type": ["object", "null"],
           "default": null,
-          "description": "Pio 'Add all-in': add an all-in where at least one other size exists, only if the all-in is at most max_pot_pct % of the pot (null = no limit). null = off",
+          "description": "Pio 'Add all-in': add an all-in where at least one other size exists, only if the all-in (over the call) is less than max_pot_pct % of the pot after the call (null = no limit). null = off",
           "additionalProperties": false,
           "properties": { "max_pot_pct": { "type": ["number", "null"], "minimum": 0 } }
         },

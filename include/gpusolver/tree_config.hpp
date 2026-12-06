@@ -112,11 +112,13 @@ struct TreeConfig {
   // Extension (not in postflop-solver): maximum number of raises per street (after the opening bet);
   // -1 = unlimited. When reached, a player facing a bet can only fold or call.
   std::array<int, kNumStreets> max_raises{-1, -1, -1};
-  // PioSOLVER global options (E4b); defaults leave the tree unchanged.
-  PioTreeOptions pio;
 
   // Convenience: same sizes for both players on one street.
   void set_sizes(Street s, const BetSizeOptions& o) { sizes[street_index(s)] = {o, o}; }
+
+  // PioSOLVER global options (E4b); defaults leave the tree unchanged. (Placed apart from max_raises so
+  // that the parallel rake fields of E15, inserted after max_raises, merge without a conflict.)
+  PioTreeOptions pio;
 
   // Throws std::invalid_argument describing the first problem found.
   void validate() const;

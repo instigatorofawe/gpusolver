@@ -35,16 +35,29 @@ std::optional<int> integer(std::string_view s) {
   return v;
 }
 
-// Shortest round-trip text of a number ("33", "2.5", "0.1").
+// Numbers in a size must be below this, so that their plain-decimal text (num_text) stays within the
+// grammar's 24-character limit and normalization is a fixed point (schemas/README.md §4).
+constexpr double kMaxSizeNumber = 1e15;
+
+// Shortest round-trip text of a number in plain decimal ("33", "2.5", "0.1", "0.00001"; never an exponent,
+// which the size grammar does not accept).
 std::string num_text(double v) {
   if (v == std::floor(v) && std::fabs(v) < 1e15) return std::to_string(int64_t(v));
-  char buf[64];
-  const auto r = std::to_chars(buf, buf + sizeof buf, v);
+  char buf[400];
+  const auto r = std::to_chars(buf, buf + sizeof buf, v, std::chars_format::fixed);
   return std::string(buf, r.ptr);
 }
 
+std::string parse_one_raw(std::string_view s, bool for_raise, bool pio, SizeExpr& out);
+
 // Parses one element (lower case, no whitespace). Returns an error message, empty when ok.
 std::string parse_one(std::string_view s, bool for_raise, bool pio, SizeExpr& out) {
+  std::string why = parse_one_raw(s, for_raise, pio, out);
+  if (why.empty() && !(out.num < kMaxSizeNumber)) why = "number too large (must be below 1000000000000000)";
+  return why;
+}
+
+std::string parse_one_raw(std::string_view s, bool for_raise, bool pio, SizeExpr& out) {
   using K = BetSize::Kind;
   if (s == "a") {
     out = {K::kAllIn, 0, 0};

@@ -1,6 +1,7 @@
 // E4 / E4b spot adapter tests (contract C2 and its C1 slice): canonical form and goldens, check_spot
 // pointers, Pio size grammar, Pio global options compiled to TreeConfig, normalization and spot_key v1,
 // estimate(), the river-root solve, and PioSOLVER tree configuration text import / export.
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -743,4 +744,161 @@ TEST(spot_engine_registry) {
   CHECK(o.backend == "cpu" && !o.isomorphism);
   const auto d = gs::spot::parse_engine_json("");
   CHECK(d.backend == "hybrid" && d.isomorphism);
+}
+
+// ---- E4 review fixes ------------------------------------------------------------------------------------
+
+TEST(spot_check_tree_budget) {
+  // A user-typable size grid whose tree has tens of millions of nodes: check_spot and estimate stop at
+  // kMaxTemplateNodes instead of building it (the review measured 6.4 s / 4.3 GB before the budget).
+  auto grid = [](const char* bet, const char* raise, double stack, bool thresholds) {
+    json s = s3();
+    for (const char* st : {"flop", "turn", "river"})
+      for (int i = 0; i < 2; ++i) {
+        s["tree"]["sizes"][st][i]["bet"] = bet;
+        s["tree"]["sizes"][st][i]["raise"] = raise;
+      }
+    s["players"][0]["stack"] = stack;
+    s["players"][1]["stack"] = stack;
+    if (!thresholds) s["tree"]["add_allin_spr"] = s["tree"]["force_allin_spr"] = s["tree"]["merging"] = 0;
+    return s.dump();
+  };
+  const std::string big[] = {
+      grid("10,25,33,50,75,100,150", "2x,3x,4x", 5000, true),
+      grid("5,10,15,20,25,33,50,66,75,100,125,150", "2x,2.5x,3x,4x,5x,6x,8x,10x", 100000, false)};
+  for (const std::string& text : big) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto c = gs::api::check_spot(text);
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(!c.status.ok());
+    const auto* d = find_diag(c.diagnostics, "/tree", 2);
+    CHECK(d && d->message.find("tree too large") != std::string::npos);
+    std::printf("  check_spot of a pathological grid: %.1f ms\n", ms);
+    CHECK(ms < 500);  // ~tens of ms in Release; generous for Debug and a loaded machine
+    const auto e = gs::api::estimate(text, gs::api::EngineOptions{});
+    CHECK(e.status.code == gs::api::Code::kInvalidArgument && e.status.location == "/tree");
+    CHECK(!e.fits_ram && !e.warnings.empty() && e.bytes_available > 0);
+  }
+  // S3 itself is far below the budget and reports nothing at /tree.
+  const auto ok = gs::spot::check(s3().dump());
+  CHECK(ok.ok() && !ok.tree_too_large && ok.template_nodes > 0 &&
+        ok.template_nodes == int64_t(gs::ActionTree(ok.hu->tree).size()));
+}
+
+TEST(spot_size_numbers_plain_decimal) {
+  // Normalized sizes never use exponents (the grammar has none), so re-checking normalized_json is the
+  // identity; numbers of 10^15 or more are rejected.
+  for (const char* bet : {"0.00001", "0.0000000000000000000001", "123456789012345", "33.3333333333333333"}) {
+    json s = s3();
+    s["tree"]["sizes"]["flop"][0]["bet"] = bet;
+    const auto c = gs::api::check_spot(s.dump());
+    CHECK(c.status.ok());
+    if (!c.status.ok()) {
+      std::fprintf(stderr, "  %s: %s\n", bet, dump_diags(c.diagnostics).c_str());
+      continue;
+    }
+    const std::string b = json::parse(c.normalized_json)["tree"]["sizes"]["flop"][0]["bet"];
+    CHECK(b.find('e') == std::string::npos);
+    const auto again = gs::api::check_spot(c.normalized_json);
+    CHECK(again.status.ok());
+    CHECK_STR(again.normalized_json, c.normalized_json);
+  }
+  CHECK_STR(json::parse(gs::api::check_spot([] {
+                          json s = s3();
+                          s["tree"]["sizes"]["flop"][0]["bet"] = "0.00001";
+                          return s.dump();
+                        }())
+                            .normalized_json)["tree"]["sizes"]["flop"][0]["bet"]
+                .get<std::string>(),
+            "0.00001%");
+  for (const char* bet : {"1000000000000000", "99999999999999999999999"}) {
+    json s = s3();
+    s["tree"]["sizes"]["flop"][0]["bet"] = bet;
+    const auto c = gs::api::check_spot(s.dump());
+    const auto* d = find_diag(c.diagnostics, "/tree/sizes/flop/0/bet", 2);
+    CHECK(d && d->message.find("too large") != std::string::npos);
+  }
+}
+
+TEST(spot_review_pointers_and_defaults) {
+  // Chip amounts that are not whole chip units are reported at the size field.
+  {
+    json s = s3();
+    s["tree"]["sizes"]["turn"][1]["bet"] = "75, 2.5c";
+    const auto c = gs::api::check_spot(s.dump());
+    CHECK(find_diag(c.diagnostics, "/tree/sizes/turn/1/bet", 2));
+    s = s3();
+    s["tree"]["sizes"]["river"][0]["raise"] = "2.5c";
+    CHECK(find_diag(gs::api::check_spot(s.dump()).diagnostics, "/tree/sizes/river/0/raise", 2));
+    s = s3();
+    s["tree"]["one_size_after_raise"] = {{"bet", "2.5c"}, {"raise", "3x"}};
+    CHECK(find_diag(gs::api::check_spot(s.dump()).diagnostics, "/tree/one_size_after_raise/bet", 2));
+  }
+  // to_act default (schema): the first in_hand seat when neither roles nor to_act are given.
+  {
+    json s = s3();
+    for (json& p : s["players"]) p.erase("role");
+    s["start"].erase("to_act");
+    s["start"]["in_hand"] = {"BTN", "BB"};
+    const auto c = gs::api::check_spot(s.dump());
+    CHECK(c.status.ok());
+    CHECK(json::parse(c.normalized_json)["start"]["to_act"] == "BTN");
+    s["start"]["in_hand"] = {"BB", "BTN"};
+    CHECK(json::parse(gs::api::check_spot(s.dump()).normalized_json)["start"]["to_act"] == "BB");
+    // The Pio importer maps Range0 to the same OOP seat.
+    s["start"]["in_hand"] = {"BTN", "BB"};
+    const auto im = gs::api::import_pio_config("#TreeBuilding#V2\n#Range0#AA\n", s.dump(), false);
+    CHECK(im.status.ok() && json::parse(im.spot_json)["ranges"]["BTN"] == "AA");
+  }
+  // A gs.spotdoc/1 envelope: unknown members and bad engine options are warnings at their own pointers.
+  {
+    json doc = golden_doc("S3_QsJh2h");
+    doc["bogus"] = 1;
+    doc["engine"]["options"] = {{"backend", "tpu"}};
+    doc["engine"]["extra"] = true;
+    const auto c = gs::api::check_spot(doc.dump());
+    CHECK(c.status.ok());
+    CHECK(find_diag(c.diagnostics, "/bogus", 1));
+    CHECK(find_diag(c.diagnostics, "/engine/options", 1));
+    CHECK(find_diag(c.diagnostics, "/engine/extra", 1));
+    CHECK_STR(c.spot_key, gs::api::check_spot(golden_doc("S3_QsJh2h").dump()).spot_key);
+  }
+}
+
+TEST(spot_pio_import_review_fixes) {
+  // A base spot whose members have the wrong shape: kInvalidArgument at the member, never an exception.
+  const std::string cfg = "#TreeBuilding#V2\n#Range0#AA\n#Board#QsJh2h\n#EffectiveStacks#100\n";
+  for (const auto& [base, ptr] : std::vector<std::pair<std::string, std::string>>{
+           {R"({"schema":"gs.spot/1","ranges":"x"})", "/ranges"},
+           {R"({"schema":"gs.spot/1","start":[1]})", "/start"},
+           {R"({"schema":"gs.spot/1","game":3})", "/game"},
+           {R"({"schema":"gs.spot/1","tree":"t"})", "/tree"},
+           {R"({"schema":"gs.spot/1","players":{"a":1}})", "/players"},
+           {R"({"schema":"gs.spot/1","players":[1,2]})", "/players/0"}}) {
+    const auto im = gs::api::import_pio_config(cfg, base, false);
+    CHECK(im.status.code == gs::api::Code::kInvalidArgument);
+    CHECK_STR(im.status.location, ptr);
+  }
+  // Saves where OOP called preflop keep OOP's flop lead in FlopConfig.DonkBetSize (pastebin.com/ghSFtpgn,
+  // node 0.0.0.1.1): read as OOP's flop bet sizes.
+  const std::string donk =
+      "#TreeBuilding#V2\n"
+      "#FlopConfig.BetSize#\n"
+      "#FlopConfig.DonkBetSize#25\n"
+      "#FlopConfigIP.BetSize#25\n";
+  const auto im = gs::api::import_pio_config(donk, s3().dump(), true);
+  CHECK(im.status.ok());
+  const json t = json::parse(im.spot_json)["tree"];
+  CHECK(t["sizes"]["flop"][0]["bet"] == "25" && t["sizes"]["flop"][1]["bet"] == "25");
+  bool info = false;
+  for (const auto& d : im.diagnostics) info = info || (d.line == 3 && d.severity == 0);
+  CHECK(info);
+  // Both given: BetSize wins and the donk field is reported.
+  const auto both = gs::api::import_pio_config(
+      "#TreeBuilding#V2\n#FlopConfig.BetSize#33\n#FlopConfig.DonkBetSize#25\n", s3().dump(), true);
+  CHECK(json::parse(both.spot_json)["tree"]["sizes"]["flop"][0]["bet"] == "33");
+  bool warned = false;
+  for (const auto& d : both.diagnostics) warned = warned || (d.line == 3 && d.severity == 1);
+  CHECK(warned);
 }

@@ -48,6 +48,9 @@ Build). Messages are engine wording (e.g. `RangeParseError`'s token message); th
 | `/tree/sizes/donk/<street>` | warning | donk sizes for a street that has no previous street in the tree (ignored) (E4) |
 | `/tree/force_flop` | warning | set on a spot that does not start on the flop (ignored) (E4) |
 | `/game/chip_unit` | error | also for pot and stacks that are not multiples of it; `Nc` sizes and `min_bet` report at their own pointer (E4) |
+| `/tree` | error | tree too large: more than 1,000,000 template nodes (E4; `estimate` also sets `fits_ram = false` with the message in `warnings`) |
+| `/tree/sizes/<street>/<i>/bet` … | error | a size number of 10^15 or more ("number too large") (E4) |
+| `/<member>`, `/engine/<member>`, `/engine/options` (gs.spotdoc/1 envelope, no `/spot` prefix) | warning | unknown member; engine options the HU engine rejects (E4) |
 
 E4 notes: `check_spot` reports every problem it finds, not only the first; `SpotCheck.status.location` is the
 first error's pointer. Pio configuration import / export diagnostics (`import_pio_config`,

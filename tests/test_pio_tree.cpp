@@ -123,6 +123,41 @@ TEST(tree_pio_defaults_bit_identical) {
   }
 }
 
+TEST(tree_count_nodes_matches_builder) {
+  // count_tree_nodes (the counting pass check_spot uses) visits exactly the nodes ActionTree builds.
+  auto cfgs = legacy_configs();
+  TreeConfig p = cfg3(Street::kFlop, 100, 1000, {"33%, 75%", "3x", "50%", "2.5x", "75%", "3x"}, 0, 0, 0);
+  p.pio.allin_threshold = 0.6;
+  p.pio.add_allin = {{{true, true}, {true, false}, {false, true}}};
+  p.pio.dont_3bet = {true, false, true};
+  p.pio.min_bet = 7;
+  p.pio.after_raise = BetSizeOptions::parse("50%", "3x");
+  p.max_raises = {2, 1, -1};
+  cfgs.push_back(p);
+  for (const TreeConfig& c : cfgs) {
+    const ActionTree t(c);
+    const TreeCount n = count_tree_nodes(c, 1'000'000);
+    CHECK(!n.exceeded);
+    CHECK_EQ(n.nodes, int64_t(t.size()));
+    for (int s = 0; s < kNumStreets; ++s)
+      CHECK_EQ(n.decisions[s], int64_t(t.count(Street(s), NodeKind::kDecision)));
+    const TreeCount cut = count_tree_nodes(c, int64_t(t.size()) - 1);
+    CHECK(cut.exceeded);
+    CHECK_EQ(cut.nodes, int64_t(t.size()));
+    CHECK(!count_tree_nodes(c, int64_t(t.size())).exceeded);
+  }
+  // Builder errors are thrown by the counting pass too.
+  TreeConfig bad =
+      river(100, 1000, "10%,20%,30%,40%,50%,60%,70%,80%,90%,100%,110%,120%,130%,140%,150%,160%", "");
+  bool threw = false;
+  try {
+    count_tree_nodes(bad, 1'000'000);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+}
+
 TEST(tree_pio_allin_threshold) {
   TreeConfig c = river(100, 200, "50%, 100%", "3x");
   CHECK_STR_EQ(actions(ActionTree(c), ""), "X B50 B100");
