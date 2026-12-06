@@ -89,8 +89,8 @@ apps/isolver/            main.cpp, ui/*.slint (C10′ components + windows), ada
 2. **Name clash on Windows.** The CLI is `isolver` (multiplatform.md §6). On Windows, `isolver.exe` and a
    GUI `iSolver.exe` collide in one folder (case-insensitive). Proposed: the GUI executable is `isolver-gui`
    on Linux and Windows, and `iSolver.app` on macOS.
-3. **Windows test machine.** It is needed for the GUI checks of S0 and S3; CI alone cannot check
-   rendering or frame times.
+3. ~~Windows test machine~~: the Linux box dual-boots Windows (multiplatform.md §5.6). Each reboot
+   into Windows is scheduled with the user, since it stops the Linux side.
 
 **How this document was made.** It is a synthesis of two competing proposals written from the same four
 research reports:

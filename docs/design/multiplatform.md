@@ -12,12 +12,12 @@ Status: scoped 2026-12-05 against main at 4a91c9b. **P1 done** (§10); P2-P4 not
 
 Supported platforms (decided 2026-12-05; Windows added later that day with the Slint GUI):
 
-| P1 | CMake gating, Clang policy, platform layer, gpu_limits stub, drop Accelerate | one package | Linux arm64 container: all non-Metal tests pass; macOS unchanged (225/225) |
+| Platform | Backends | Notes |
 |---|---|---|
 | macOS arm64 | ref, cpu, hybrid (Metal) | today; GUI |
 | Linux x86-64 | ref, cpu, hybrid (CUDA) | the Linux box (§5.6) |
 | Linux arm64 | ref, cpu (hybrid CUDA on Grace / GB10) | builds in a local container on this Mac |
-| Windows x86-64 | ref, cpu, hybrid (CUDA) | clang-cl; CUDA `.cu` files compiled by nvcc with MSVC as host (§5.5) |
+| Windows x86-64 | ref, cpu, hybrid (CUDA) | clang-cl; CUDA `.cu` files compiled by nvcc with MSVC as host (§5.5); the Linux box dual-boots Windows (§5.6) |
 
 ## 1. What ties the code to macOS today
 
@@ -200,6 +200,9 @@ Consequences:
 * **VRAM.** 12 GiB bounds the resident shards. S3 fits entirely. S4's river storage does not, so
   `gpu_fraction` is capped by VRAM there, which exercises §5.2's capacity rule.
 * **A homogeneous CPU** tests the P/E fallback (all cores = P).
+* **Windows.** The box dual-boots Windows (user, 2026-12-05), which covers P5 and the GUI's Windows
+  checks. Rebooting it takes down the Linux side, including the user's other jobs. Schedule each switch
+  with the user.
 * **Zen 5's full-width AVX-512** makes the x86 SIMD path ("later" in §8) worth measuring. Today's
   4-wide vectors use a quarter of a 512-bit register.
 * **The GPU also runs the user's other jobs.** At the time of checking, one of them held 7.1 GiB of
@@ -236,15 +239,15 @@ on a Linux CUDA box opens in iSolver on the Mac. `bench/solve` stays as the benc
 
 ## 8. Phases
 
-| P1b | Platform traits: cache line, OS page, arena alignment from the backend (§11.1) | small | macOS bitwise unchanged; Linux 201/201 without the P1 trim path |
+| Phase | Content | Size | Exit criterion |
 |---|---|---|---|
+| P1 | CMake gating, Clang policy, platform layer, gpu_limits stub, drop Accelerate | one package | Linux arm64 container: all non-Metal tests pass; macOS unchanged (225/225) |
+| P1b | Platform traits: cache line, OS page, arena alignment from the backend (§11.1) | small | macOS bitwise unchanged; Linux 201/201 without the P1 trim path |
 | P2 | Linux x86-64; per-platform `.pfsref`; the `isolver` CLI; CI matrix | one package | pfs checks pass on x86-64; a CLI solve on Linux opens in iSolver |
 | P2b | SIMD lane width as a template parameter of the CPU kernels (§11.2) | one package + benchmarks on the Linux box | each width deterministic; AVX-512 gain measured on Zen 5 |
 | P3 | `HybridSolver<Device>` split into orchestration + the `GpuDevice` concept; Metal behind it | one package, strict review | Metal hybrid bitwise unchanged; ms/iter within noise |
 | P4 | `CudaDevice` with resident shards; CUDA kernels; tuning | one or two packages; needs NVIDIA hardware | CUDA hybrid passes the hybrid test suite (determinism, pfs convergence, rake); timings vs cpu on that box |
-| P5 | Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves, UTF-8 paths), clang-cl build, CUDA with MSVC host; CI on GitHub's Windows runners | one package | Windows: tests green, CUDA hybrid green on an NVIDIA Windows machine (if one exists) |
-| P5 | Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves, UTF-8 paths), clang-cl build, CUDA with MSVC host; CI on GitHub's Windows runners | one package | Windows: tests green, CUDA hybrid green on an NVIDIA Windows machine (if one exists) |
-| P4 | `CudaDevice` with resident shards; CUDA kernels; tuning | one or two packages; needs NVIDIA hardware | CUDA hybrid passes the hybrid test suite (determinism, pfs convergence, rake); timings vs cpu on that box |
+| P5 | Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves, UTF-8 paths), clang-cl build, CUDA with MSVC host; CI on GitHub's Windows runners | one package | Windows (the box's dual boot): tests green; CUDA hybrid green on the RTX 5070 |
 | later | unified-memory CUDA mode (Grace/GB10); GPU best response | – | – |
 
 Ordering with the GUI work (decided 2026-12-05): **P1–P4 come before Waves 2–3.** E5 (packaging and
@@ -254,7 +257,7 @@ backend must report which GPU device it uses (Metal or CUDA).
 
 ## 9. Open decisions
 
-1. ~~Platforms~~: macOS, Linux and Windows (Windows re-added 2026-12-05 with the Slint GUI). Open: a Windows test machine.
+1. ~~Platforms~~: macOS, Linux and Windows (Windows re-added 2026-12-05 with the Slint GUI). Windows tests run on the Linux box's Windows install (dual boot, §5.6).
 2. ~~Which NVIDIA hardware~~: the Linux box (§5.6). GPU benchmarks wait for the user's go-ahead.
 3. ~~Order~~: P1–P4 before Waves 2–3 (2026-12-05).
 4. ~~CLI name~~: `isolver` (2026-12-05). Its command set (§6) is still a proposal.
