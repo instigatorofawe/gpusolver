@@ -233,7 +233,7 @@ int main(int argc, char** argv) {
                      .lexically_normal()
                      .string();  // the in-app dialog resolves paths from its folder
       if (o.config_dir.empty()) o.config_dir = fs::path(gate_dir) / "config";
-      if (o.auto_quit_s <= 0) o.auto_quit_s = 150;  // a stuck gate still ends (and fails)
+      if (o.auto_quit_s <= 0) o.auto_quit_s = 300;  // a stuck gate still ends (and fails); S2 runs ~50 s
       o.file_dialog = "inapp";                      // the gate scripts its dialogs
       o.files = {isolver::prepare_gate(gate_dir)};
       o.library_root = fs::path(gate_dir) / "library";
