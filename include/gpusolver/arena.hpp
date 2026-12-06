@@ -1,17 +1,30 @@
 // Page-aligned arena for all per-node solver arrays.
 //
 // The arena is allocated once at setup through an ArenaAllocator hook. Its base is aligned to
-// kArenaPageSize (16 KiB, the Apple Silicon VM page) and its size is a multiple of it, so the Metal
+// kArenaPageSize (see below; 16 KiB on macOS) and its size is a multiple of it, so the Metal
 // backend can wrap it zero-copy (newBufferWithBytesNoCopy) or supply its own allocator. The core library
 // does not depend on Metal: the default allocator is anonymous mmap (zero-filled, lazily committed).
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
+#include "gpusolver/platform.hpp"
+
 namespace gs {
 
-inline constexpr size_t kArenaPageSize = 16384;
+// The GPU backend's alignment requirement for the arena: Metal wraps it zero-copy with
+// newBufferWithBytesNoCopy, which needs 16 KiB. CUDA's cudaHostRegister (P4) needs one OS page, which the
+// OS page term below already gives. P3 moves this into the GpuDevice concept (multiplatform.md §11.3).
+#if defined(GPUSOLVER_HAS_METAL) && GPUSOLVER_HAS_METAL
+inline constexpr size_t kGpuArenaAlignment = 16384;
+#else
+inline constexpr size_t kGpuArenaAlignment = 0;
+#endif
+// Arena base alignment and size granule: max(the target's minimum OS page, the GPU backend's need).
+// 16 KiB on macOS (unchanged), 4 KiB on Linux / Windows x86-64.
+inline constexpr size_t kArenaPageSize = std::max(platform::PlatformTraits::kMinOsPage, kGpuArenaAlignment);
 inline constexpr size_t kRowAlign = 64;  // every row / array starts on a 64-byte boundary
 
 constexpr size_t round_up(size_t x, size_t a) { return (x + a - 1) / a * a; }

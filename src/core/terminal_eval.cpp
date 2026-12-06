@@ -1,5 +1,7 @@
 #include "gpusolver/terminal_eval.hpp"
 
+#include "gpusolver/platform.hpp"
+
 #include <omp/HandEvaluator.h>
 
 #include <algorithm>
@@ -374,7 +376,7 @@ inline Lane<Q> masked_scale(const Lane<Q>& x, const Lane<Q>& pay, uint16_t valid
 
 // Per-thread scratch, sized for the largest W (16 lanes = 4 quads); planes are packed with runtime strides.
 inline constexpr int kMaxQuads = 4;
-struct alignas(64) ScanScratch {
+struct alignas(platform::PlatformTraits::kVectorAlign) ScanScratch {
   V4 R[plane_stride(kNumCombos + 1) * kMaxQuads];
   V4 P[plane_stride(kMaxConcat + 1) * kMaxQuads];
   V4 A[plane_stride(kNumCards) * kMaxQuads];

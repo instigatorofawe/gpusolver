@@ -5,11 +5,36 @@
 // thread_pool.hpp (they predate this header) and are implemented in the same files.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <ctime>
 #include <string>
 
 namespace gs::platform {
+
+// Compile-time facts about the target (docs/design/multiplatform.md §11.1). One binary targets one
+// platform, so these are constants rather than template parameters; tests that reason about another
+// platform name the values they need explicitly.
+struct PlatformTraits {
+#if defined(__APPLE__) && defined(__aarch64__)
+  static constexpr std::size_t kCacheLine = 128;   // Apple M-series L1/L2 line
+  static constexpr std::size_t kMinOsPage = 16384; // Apple Silicon VM page
+#else
+  static constexpr std::size_t kCacheLine = 64;    // x86-64 and the usual Linux / Windows arm64 cores
+  static constexpr std::size_t kMinOsPage = 4096;  // smallest page the target can run with (Linux arm64
+                                                   // kernels may use 16 / 64 KiB; mmap is aligned to those)
+#endif
+  // Widest vector register of the compile target (P2b sizes the CPU kernels' lanes from it).
+#if defined(__AVX512F__)
+  static constexpr std::size_t kSimdBytes = 64;
+#elif defined(__AVX2__) || defined(__AVX__)
+  static constexpr std::size_t kSimdBytes = 32;
+#else
+  static constexpr std::size_t kSimdBytes = 16;    // NEON, SSE2
+#endif
+  // Alignment for vector scratch buffers: enough for any target's widest load (AVX-512).
+  static constexpr std::size_t kVectorAlign = 64;
+};
 
 // Total RAM in bytes, capped by the process's cgroup memory limit on Linux. 0 if unknown.
 std::uint64_t physical_memory_bytes();

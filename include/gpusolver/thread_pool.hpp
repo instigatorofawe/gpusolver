@@ -18,7 +18,7 @@
 //   - `Team::barrier()`: a full barrier of all N participants (orders all their writes; waits for all).
 //   Code outside for_each / single / barrier runs unsynchronized on each participant: it should only touch
 //   participant-private data (its scratch, locals).
-// * Per-participant scratch: `scratch(worker)`, sized at setup, 128-byte aligned (the M-series cache line),
+// * Per-participant scratch: `scratch(worker)`, sized at setup, aligned to kCacheLine (128 bytes on M-series),
 //   padded so neighbouring workers never share a line.
 // * No heap allocation and no system call per call while workers are spinning; idle workers spin for
 //   `spin_ns` and then block on a futex-style wait (`std::atomic::wait`, `__ulock` on Darwin).
@@ -54,6 +54,8 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
+
+#include "gpusolver/platform.hpp"
 
 namespace gs {
 
@@ -94,7 +96,7 @@ bool set_current_thread_time_constraint(std::int64_t period_ns, std::int64_t com
 // Default participant count for CFR work: every core (P + E). See docs/design/threading.md.
 int default_thread_count();
 
-inline constexpr std::size_t kCacheLine = 128;  // Apple M-series L1/L2 line size
+inline constexpr std::size_t kCacheLine = platform::PlatformTraits::kCacheLine;  // 128 on Apple M-series, else 64
 
 struct ThreadPoolOptions {
   int num_threads = 0;            // participants including the calling thread; <= 0: default_thread_count()

@@ -52,7 +52,7 @@ CardMask board_mask(const TreeLayout& layout, Street s, int b);
 // Row-wise so every loop vectorizes over hands; the arithmetic per element is the same as pfs's.
 inline void normalize_rows(const float* __restrict src, size_t src_stride, int k, int n, bool clamp,
                            float* __restrict dst, size_t dst_stride) {
-  alignas(64) float denom[kNumCombos];
+  alignas(platform::PlatformTraits::kVectorAlign) float denom[kNumCombos];
   const float uniform = 1.0f / float(k);
   for (int a = 0; a < k; ++a) {
     const float* __restrict s = src + a * src_stride;
