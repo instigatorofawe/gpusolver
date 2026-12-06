@@ -1,0 +1,127 @@
+// Tab 1, "Tree building & calculation" (gui.md §2.3), S1 placeholder: a read-only summary of the spot on
+// the left and the calculation column on the right (Build / Go / Stop, the stats block, the sparkline).
+// S2's U3 replaces the left side with the spot editor (ranges, board, sizes, options); the calculation
+// column stays. In browse mode (an .isol) the tab is read-only and offers Edit Spot as New.
+import { Button, ScrollView, Palette } from "std-widgets.slint";
+import { InfoRow } from "types.slint";
+import { Theme } from "theme.slint";
+import { Sparkline } from "sparkline.slint";
+
+component KeyValues inherits VerticalLayout {
+    in property <[InfoRow]> rows;
+    in property <length> label-width: 110px;
+    spacing: 3px;
+    for r in rows: HorizontalLayout {
+        spacing: 8px;
+        Text { text: r.label; color: Theme.text-dim; width: label-width; font-size: Theme.font-normal; }
+        Text { text: r.value; color: Theme.text; font-size: Theme.font-normal; wrap: word-wrap; horizontal-stretch: 1; }
+    }
+}
+
+component Heading inherits Text {
+    color: Theme.text;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+export component TreeTab inherits Rectangle {
+    in property <bool> browse-mode;
+    in property <string> spot-name;
+    in property <string> board-text;
+    in property <[InfoRow]> spot-rows;
+    in property <string> ranges-text;
+    in property <string> sizes-text;
+    in property <[InfoRow]> stats-rows;
+    in property <string> spark-commands;
+    in property <string> spark-target;
+    in property <string> spark-caption;
+    in property <bool> can-build;
+    in property <bool> can-go;
+    in property <bool> can-stop;
+    in property <bool> can-edit-as-new;
+    in property <string> placeholder-note: "The spot editor (ranges, board, bet sizes, options) arrives with S2 (U3).";
+    in property <string> tip-build;
+    in property <string> tip-go;
+    in property <string> tip-stop;
+    callback command(string);
+    background: Theme.window-bg;
+
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 10px;
+        // ---- Spot (read-only summary until U3)
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.panel-bg;
+            border-radius: 4px;
+            ScrollView {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    alignment: start;
+                    if browse-mode: Rectangle {
+                        background: Theme.panel-border;
+                        border-radius: 4px;
+                        height: 40px;
+                        HorizontalLayout {
+                            padding: 6px;
+                            spacing: 8px;
+                            Text { text: "Browse mode: this solution is read-only."; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                            Button { text: "Edit Spot as New..."; enabled: can-edit-as-new; clicked => { root.command("file.edit_as_new"); } }
+                        }
+                    }
+                    Heading { text: spot-name == "" ? "Spot" : spot-name; }
+                    Text { text: board-text; color: Theme.accent; font-size: 18px; font-weight: 600; }
+                    KeyValues { rows: spot-rows; }
+                    Heading { text: "Ranges"; }
+                    Text { text: ranges-text; color: Theme.text-dim; font-size: Theme.font-normal; wrap: word-wrap; }
+                    Heading { text: "Bet sizes"; }
+                    Text { text: sizes-text; color: Theme.text-dim; font-size: Theme.font-normal; wrap: word-wrap; }
+                    Text { text: placeholder-note; color: #7a7a7a; font-size: Theme.font-small; wrap: word-wrap; }
+                }
+            }
+        }
+        // ---- Calculation
+        Rectangle {
+            width: 360px;
+            background: Theme.panel-bg;
+            border-radius: 4px;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                alignment: start;
+                Heading { text: "Calculation"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Button {
+                        text: "Build Tree";
+                        enabled: can-build;
+                        clicked => { root.command("tree.build"); }
+                        Tooltip { text: @markdown("\{tip-build}"); }
+                    }
+                    Button {
+                        text: "Go";
+                        primary: true;
+                        enabled: can-go;
+                        clicked => { root.command("solver.go"); }
+                        Tooltip { text: @markdown("\{tip-go}"); }
+                    }
+                    Button {
+                        text: "Stop";
+                        enabled: can-stop;
+                        clicked => { root.command("solver.stop"); }
+                        Tooltip { text: @markdown("\{tip-stop}"); }
+                    }
+                }
+                KeyValues { rows: stats-rows; label-width: 100px; }
+                Sparkline {
+                    height: 90px;
+                    commands: spark-commands;
+                    target-commands: spark-target;
+                    caption: spark-caption;
+                }
+                Text { text: "Exploitability, % of the starting pot (log scale) vs time; grey = target"; color: #7a7a7a; font-size: Theme.font-small; wrap: word-wrap; }
+            }
+        }
+    }
+}

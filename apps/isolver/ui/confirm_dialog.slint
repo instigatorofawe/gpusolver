@@ -1,0 +1,39 @@
+// A three-button question (Slint has no message box): the close guard of D25 ("Save Solution... /
+// Cancel / Don't Save", "Stop and Save..." while solving), unsaved spot edits, and Build over an unsaved
+// solve ("Save Solution... / Cancel / Discard and Rebuild").
+import { Button, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component ConfirmDialog inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: dialog-title;
+    preferred-width: 460px;
+    min-width: 400px;
+    background: Theme.window-bg;
+    in property <string> dialog-title: "iSolver";
+    in property <string> message;
+    in property <string> detail;
+    in property <string> accept-text: "Save...";
+    in property <string> destructive-text: "Don't Save";
+    in property <string> cancel-text: "Cancel";
+    callback answered(int /* 0 accept, 1 cancel, 2 destructive */);
+    // For the gate: button rectangles in window coordinates.
+    out property <length> accept-x: accept.absolute-position.x + accept.width / 2;
+    out property <length> accept-y: accept.absolute-position.y + accept.height / 2;
+    out property <length> cancel-x: cancel.absolute-position.x + cancel.width / 2;
+    out property <length> cancel-y: cancel.absolute-position.y + cancel.height / 2;
+    out property <length> destructive-x: destructive.absolute-position.x + destructive.width / 2;
+    out property <length> destructive-y: destructive.absolute-position.y + destructive.height / 2;
+
+    VerticalBox {
+        Text { text: message; color: Theme.text; font-weight: 600; wrap: word-wrap; }
+        Text { text: detail; color: Theme.text-dim; wrap: word-wrap; }
+        HorizontalBox {
+            padding: 0;
+            destructive := Button { visible: destructive-text != ""; text: destructive-text; clicked => { root.answered(2); } }
+            Rectangle { horizontal-stretch: 1; }
+            cancel := Button { visible: cancel-text != ""; text: cancel-text; clicked => { root.answered(1); } }
+            accept := Button { visible: accept-text != ""; text: accept-text; primary: true; clicked => { root.answered(0); } }
+        }
+    }
+}

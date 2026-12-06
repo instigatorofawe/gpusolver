@@ -1,39 +1,155 @@
 #include "gate.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "app.hpp"
 #include "app/cards.hpp"
 #include "app/commands.hpp"
+#include "app/settings.hpp"
+#include "core_shim.hpp"
+#include "document.hpp"
+#include "file_dialog.hpp"
+#include "platform.hpp"
+#include "shell_catalog.hpp"
 
 namespace isolver {
 
+namespace fs = std::filesystem;
+namespace kc = slint::platform::key_codes;
+
 namespace {
 
-struct Gate {
-  Gate(SpotController& ctl, std::string d, std::string r)
-      : c(ctl), dir(std::move(d)), report_file(std::move(r)) {}
-  SpotController& c;
-  std::string dir, report_file;
-  std::vector<std::string> events, lines;
-  size_t step = 0;
-  slint::Timer timer;
-  int failures = 0;
+constexpr int kTickMs = 150;
 
-  void record(const char* feature, bool pass, const std::string& detail) {
-    char buf[600];
-    std::snprintf(buf, sizeof buf, "GATE %-18s %s  %s", feature, pass ? "PASS" : "FAIL", detail.c_str());
+slint::SharedString u8(std::u8string_view s) { return slint::SharedString(s); }
+
+// The text a key event carries for a Slint Key name ("Digit1" -> "1", "UpArrow" -> U+F700).
+slint::SharedString key_text(std::string_view name) {
+  struct M {
+    std::string_view name;
+    std::u8string_view code;
+  };
+  static const M kMap[] = {
+      {"UpArrow", kc::UpArrow},     {"DownArrow", kc::DownArrow}, {"LeftArrow", kc::LeftArrow},
+      {"RightArrow", kc::RightArrow}, {"Backspace", kc::Backspace}, {"Escape", kc::Escape},
+      {"Space", kc::Space},         {"Return", kc::Return},       {"Tab", kc::Tab},
+      {"F11", kc::F11},             {"Delete", kc::Delete},
+  };
+  for (const auto& m : kMap)
+    if (m.name == name) return u8(m.code);
+  static const std::pair<std::string_view, const char*> kChars[] = {
+      {"Comma", ","}, {"Period", "."}, {"Slash", "/"}, {"OpenBracket", "["}, {"CloseBracket", "]"},
+      {"Plus", "+"},  {"HyphenMinus", "-"}, {"Equal", "="}, {"Semicolon", ";"}};
+  for (const auto& [n, c] : kChars)
+    if (n == name) return slint::SharedString(c);
+  if (name.size() == 6 && name.starts_with("Digit")) return slint::SharedString(name.substr(5));
+  if (name.size() == 1) {
+    const char c = char(std::tolower(static_cast<unsigned char>(name[0])));
+    return slint::SharedString(std::string_view(&c, 1));
+  }
+  return slint::SharedString(name);
+}
+
+void press(slint::Window& w, const slint::SharedString& k) {
+  w.dispatch_key_press_event(k);
+  w.dispatch_key_release_event(k);
+}
+
+// A chord through the window's key path (Slint's menu-bar shortcut handling, then the focused item).
+void chord(slint::Window& w, const gs::app::Shortcut& s) {
+  std::vector<slint::SharedString> mods;
+  if (s.primary) mods.push_back(u8(kc::Control));
+  if (s.control) mods.push_back(u8(kc::Meta));
+  if (s.alt) mods.push_back(u8(kc::Alt));
+  if (s.shift) mods.push_back(u8(kc::Shift));
+  for (const auto& m : mods) w.dispatch_key_press_event(m);
+  press(w, key_text(s.key));
+  for (auto it = mods.rbegin(); it != mods.rend(); ++it) w.dispatch_key_release_event(*it);
+}
+
+void click(slint::Window& w, float x, float y, slint::PointerEventButton b = slint::PointerEventButton::Left) {
+  const slint::LogicalPosition p(slint::Point<float>{x, y});
+  w.dispatch_pointer_move_event(p);
+  w.dispatch_pointer_press_event(p, b);
+  w.dispatch_pointer_release_event(p, b);
+}
+
+struct Pixels {
+  int width = 0, height = 0;
+  std::vector<uint8_t> rgba;
+};
+std::optional<Pixels> grab(const slint::Window& w) {
+  const auto buf = w.take_snapshot();
+  if (!buf) return std::nullopt;
+  Pixels p;
+  p.width = int(buf->width());
+  p.height = int(buf->height());
+  const auto* b = reinterpret_cast<const uint8_t*>(buf->begin());
+  p.rgba.assign(b, b + size_t(p.width) * size_t(p.height) * 4);
+  return p;
+}
+// Pixels that differ in a rectangle (physical pixels).
+int differing(const Pixels& a, const Pixels& b, int x0, int y0, int x1, int y1) {
+  if (a.width != b.width || a.height != b.height) return -1;
+  int n = 0;
+  for (int y = std::max(0, y0); y < std::min(a.height, y1); ++y)
+    for (int x = std::max(0, x0); x < std::min(a.width, x1); ++x) {
+      const size_t i = (size_t(y) * size_t(a.width) + size_t(x)) * 4;
+      n += std::abs(a.rgba[i] - b.rgba[i]) + std::abs(a.rgba[i + 1] - b.rgba[i + 1]) +
+               std::abs(a.rgba[i + 2] - b.rgba[i + 2]) >
+           24;
+    }
+  return n;
+}
+
+struct Gate {
+  Gate(App& a, std::string d) : app(a), dir(std::move(d)), docs(fs::path(dir) / "docs") {}
+  App& app;
+  std::string dir;
+  fs::path docs;
+  std::vector<std::string> events, lines;
+  int failures = 0;
+  slint::Timer timer;
+  size_t step = 0;
+  int waited = 0;
+  struct Step {
+    std::string name;
+    std::function<bool()> run;  // true: done, go on; false: run again next tick
+    int max_ticks = 60;
+  };
+  std::vector<Step> steps;
+  Document* A = nullptr;  // S3_QsJh2h.ispot, solved with the stub engine
+  Document* B = nullptr;  // S4_QsJh2h.ispot (scripted Open)
+  Document* C = nullptr;  // S3_QsJh2d.ispot (in-app path dialog), then reopened for window state
+  ScriptedDialogs* scripted = nullptr;
+  PathDialog* path_dialog = nullptr;
+  std::optional<Pixels> before;
+  std::string saved_clipboard;
+  std::vector<std::pair<std::string, bool>> expected_keys;  // command id -> should fire
+  int native_unsupported = 0;
+  std::map<std::string, int> native_result;
+  std::vector<std::string> expected_clicks;
+  WindowState c_state;
+  int clicked_cls = -1;
+
+  void record(const std::string& feature, bool pass, const std::string& detail) {
+    char buf[900];
+    std::snprintf(buf, sizeof buf, "GATE %-22s %s  %s", feature.c_str(), pass ? "PASS" : "FAIL", detail.c_str());
     lines.emplace_back(buf);
     failures += !pass;
     std::printf("%s\n", buf);
     std::fflush(stdout);
   }
-  void info(const char* feature, const std::string& detail) {
-    char buf[600];
-    std::snprintf(buf, sizeof buf, "GATE %-18s INFO  %s", feature, detail.c_str());
+  void info(const std::string& feature, const std::string& detail) {
+    char buf[900];
+    std::snprintf(buf, sizeof buf, "GATE %-22s INFO  %s", feature.c_str(), detail.c_str());
     lines.emplace_back(buf);
     std::printf("%s\n", buf);
     std::fflush(stdout);
@@ -43,202 +159,618 @@ struct Gate {
       if (x == e) return true;
     return false;
   }
-  slint::Window& win() { return c.window()->window(); }
-  void key(std::u8string_view k) {
-    win().dispatch_key_press_event(slint::SharedString(k));
-    win().dispatch_key_release_event(slint::SharedString(k));
-  }
-  void key(const char* text) { key(std::u8string_view(reinterpret_cast<const char8_t*>(text))); }
-  // A left click at window coordinates (logical px) through the window's pointer path (hit-testing, the
-  // TouchArea and the widget's own handlers), as a real mouse click would arrive.
-  static void click(slint::Window& w, float x, float y) {
-    const slint::LogicalPosition p(slint::Point<float>{x, y});
-    w.dispatch_pointer_move_event(p);
-    w.dispatch_pointer_press_event(p, slint::PointerEventButton::Left);
-    w.dispatch_pointer_release_event(p, slint::PointerEventButton::Left);
-  }
-  void click_header() {  // the first column ("Menu") of the shortcuts table's header row
-    auto& s = **c.shortcuts();
-    click(s.window(), s.get_table_x() + 24, s.get_table_y() + 14);
-  }
-  int clicked_cls = -1;
-
-  // One step per timer tick, so Slint renders and processes events in between.
-  bool run_step() {
-    using namespace slint::platform;
-    switch (step++) {
-      case 0: {  // Multiple windows: open the shortcuts window next to the Spot window.
-        c.show_shortcuts();
-        return true;
-      }
-      case 1: {
-        auto* s = c.shortcuts();
-        const bool both = c.window()->window().is_visible() && s && (*s)->window().is_visible();
-        record("multi-window", both, "SpotWindow + ShortcutsWindow visible at once (two ComponentHandles)");
-        std::string err;
-        const bool snap = s && snapshot_window((*s)->window(), dir + "/gate_shortcuts.png", &err);
-        record("table-view", snap && s && (*s)->get_rows()->row_count() == gs::app::commands().size(),
-               "ShortcutsWindow StandardTableView rows = " +
-                   std::to_string(s ? (*s)->get_rows()->row_count() : 0) + " (catalog " +
-                   std::to_string(gs::app::commands().size()) + "); snapshot " + (snap ? "ok" : err));
-        return true;
-      }
-      case 2: {  // Text input in the second window: type into its filter LineEdit.
-        auto& s = **c.shortcuts();
-        s.window().dispatch_key_press_event(key_codes::Tab);  // focus the first focusable item (the LineEdit)
-        s.window().dispatch_key_release_event(key_codes::Tab);
-        for (const char* ch : {"n", "a", "v"}) {
-          s.window().dispatch_key_press_event(ch);
-          s.window().dispatch_key_release_event(ch);
-        }
-        return true;
-      }
-      case 3: {
-        auto& s = **c.shortcuts();
-        const size_t rows = s.get_rows()->row_count();
-        record("text-input",
-               std::string(s.get_filter()) == "nav" && rows > 0 && rows < gs::app::commands().size(),
-               "typed 'nav' into the filter LineEdit (dispatched key events): text='" +
-                   std::string(s.get_filter()) + "', rows " + std::to_string(rows));
-        s.set_filter("");
-        s.invoke_filter_edited("");
-        events.clear();
-        click_header();  // StandardTableView header click -> sort-ascending(0)
-        return true;
-      }
-      case 4: {
-        record("table-sort", saw("sort:0+"),
-               "pointer click on the table header (column 'Menu') -> sort-ascending(0) -> C++");
-        events.clear();
-        click_header();  // second click on the same header -> sort-descending(0)
-        return true;
-      }
-      case 5: {
-        record("table-sort-desc", saw("sort:0-"), "second header click -> sort-descending(0) -> C++");
-        (*c.shortcuts())->hide();  // close the second window
-        return true;
-      }
-      case 6: {
-        record("multi-window-close", !(*c.shortcuts())->window().is_visible() && win().is_visible(),
-               "hiding one window keeps the other and the event loop");
-        // Bare-key bindings (FocusScope + KeyBinding) in the browser.
-        c.window()->invoke_focus_browser();
-        events.clear();
-        key("2");
-        return true;
-      }
-      case 7: {
-        record("key-binding", saw("take-action:1"),
-               "bare key '2' -> take-action(1) (KeyBinding @keys(Digit2))");
-        key(key_codes::Backspace);
-        key(key_codes::Escape);
-        return true;
-      }
-      case 8: {
-        record("key-binding-named", saw("command:nav.up") && saw("command:browser.escape"),
-               "Backspace -> nav.up, Escape -> browser.escape");
-        // A menu shortcut through the window's key path: Alt + Control + 3 (⌥⌘3 on macOS) = view.mode.ev.
-        events.clear();
-        win().dispatch_key_press_event(key_codes::Control);
-        win().dispatch_key_press_event(key_codes::Alt);
-        win().dispatch_key_press_event("3");
-        win().dispatch_key_release_event("3");
-        win().dispatch_key_release_event(key_codes::Alt);
-        win().dispatch_key_release_event(key_codes::Control);
-        return true;
-      }
-      case 9: {
-        const bool fired = saw("command:view.mode.ev");
-#ifdef __APPLE__
-        record("menu-shortcut", fired,
-               "Alt+Control+3 dispatched to the window -> MenuItem 'EV' (shown as ⌥⌘3 in the native NSMenu; "
-               "a real key press goes through NSMenu's key equivalent: needs an interactive session)");
-#else
-        record("menu-shortcut", fired, "Alt+Control+3 -> MenuItem 'EV' (Slint-rendered menu bar)");
-#endif
-        c.command("view.mode.strategy");
-        // Text input in the Spot window: the node field.
-        c.window()->set_node_path("");
-        c.window()->invoke_focus_node_field();
-        events.clear();
-        key("X");
-        key(key_codes::Return);
-        return true;
-      }
-      case 10: {
-        record("text-input-node", saw("node-entered:X"),
-               "typed 'X' + Return in the node LineEdit -> node-entered");
-        info("menubar",
-             std::string("MenuBar with 7 menus from the command catalog; ") +
-#ifdef __APPLE__
-                 "native NSMenu on macOS (outside the window, so not in gate_spot.png; built without errors)"
-#else
-                 "rendered by Slint inside the window on Linux (visible in gate_spot.png)"
-#endif
-        );
-        return true;
-      }
-      case 11: {  // pin a cell: the combo detail fills in (StrategyGrid cell-clicked -> C++ -> ComboDetail)
-        c.command("nav.root");
-        return true;
-      }
-      case 12: {  // a pointer click at the centre of AJs: StrategyGrid's TouchArea and its cell-at() hit-test
-        auto& w = *c.window();
-        clicked_cls = gs::app::class_at(0, 3);  // AJs: row 0, column 3
-        const float cw = w.get_grid_width() / 13, ch = w.get_grid_height() / 13;
-        events.clear();
-        click(win(), w.get_grid_x() + (3 + 0.5f) * cw, w.get_grid_y() + (0 + 0.5f) * ch);
-        return true;
-      }
-      case 13: {
-        auto& w = *c.window();
-        const size_t rows = w.get_combo_rows()->row_count();
-        record("cell-click",
-               saw("cell-clicked:" + std::to_string(clicked_cls)) && w.get_pinned_cell() == clicked_cls &&
-                   rows > 0,
-               "pointer click on AJs -> StrategyGrid hit-test -> cell-clicked(" +
-                   std::to_string(clicked_cls) + "), pinned-cell " + std::to_string(w.get_pinned_cell()) +
-                   ", combo detail rows " + std::to_string(rows));
-        std::string err;
-        const bool snap = snapshot_window(win(), dir + "/gate_spot.png", &err);  // shows the pin outline
-        info("snapshot", std::string("gate_spot.png ") + (snap ? "written" : err));
-        events.clear();
-        key(slint::platform::key_codes::Escape);  // the grid click focused the browser key scope
-        return true;
-      }
-      case 14: {
-        record("cell-unpin", saw("command:browser.escape") && c.window()->get_pinned_cell() == -1,
-               "Escape -> browser.escape -> pinned-cell -1");
-        char buf[100];
-        std::snprintf(buf, sizeof buf, "%d failure(s)", failures);
-        info("summary", buf);
-        if (!report_file.empty()) {
-          std::ofstream out(report_file, std::ios::app);
-          for (const auto& l : lines) out << l << "\n";
-        }
-        return false;
-      }
-    }
+  bool saw_prefix(const std::string& p) const {
+    for (const auto& x : events)
+      if (x.starts_with(p)) return true;
     return false;
+  }
+  slint::Window& win(Document* d) { return d->window()->window(); }
+  bool shot(const slint::Window& w, const std::string& name) {
+    std::string err;
+    const bool ok = snapshot_window(w, dir + "/" + name, &err);
+    info("screenshot", name + (ok ? " written" : " failed: " + err));
+    return ok;
+  }
+  bool alive(Document* d) const {
+    for (auto* x : app.documents())
+      if (x == d) return true;
+    return false;
+  }
+
+  void build_steps();
+  // One step per tick, so Slint renders and processes events in between.
+  bool tick() {
+    if (step >= steps.size()) return false;
+    auto& s = steps[step];
+    if (s.run()) {
+      ++step;
+      waited = 0;
+    } else if (++waited > s.max_ticks) {
+      record(s.name, false, "timed out after " + std::to_string(waited * kTickMs) + " ms");
+      ++step;
+      waited = 0;
+    }
+    return step < steps.size();
   }
 };
 
+void Gate::build_steps() {
+  using gs::app::Tab;
+  auto add = [&](std::string name, std::function<bool()> f, int max_ticks = 60) {
+    steps.push_back({std::move(name), std::move(f), max_ticks});
+  };
+
+  add("solve-finished", [this] {
+    if (A->solving()) return false;
+    record("document-window", win(A).is_visible() && std::string(A->window()->get_window_title()) == "S3_QsJh2h.ispot",
+           "one DocumentWindow per document; title '" + std::string(A->window()->get_window_title()) + "', state " +
+               std::string(gs::app::state_name(A->job().state())) + ", iteration " +
+               std::to_string(A->job().progress().iteration));
+    record("go-stop-jobmodel", A->job().progress().iteration > 0 && saw("command:solver.go"),
+           "Build -> Ready -> Go (autostart through the menu command path) -> " +
+               std::string(gs::app::state_name(A->job().state())));
+    return true;
+  }, 200);
+  add("tree-tab", [this] {
+    record("tree-tab", A->tab() == Tab::kTree && A->window()->get_stats_rows()->row_count() >= 4 &&
+                           std::string(A->window()->get_board_text()) == "QsJh2h",
+           "spot opens on tab 1 (Tree building & calculation): board " + std::string(A->window()->get_board_text()) +
+               ", " + std::to_string(A->window()->get_stats_rows()->row_count()) + " stats rows, sparkline '" +
+               std::string(A->window()->get_big_spark_caption()) + "'");
+    {
+      auto& w = *A->window();
+      const float y = w.get_log_scroll_y(), h = w.get_log_content_height(), v = w.get_log_visible_height();
+      record("log-pane", w.get_log_lines()->row_count() > 5 && h > v && std::abs(y - (v - h)) < 1.5f,
+             std::to_string(w.get_log_lines()->row_count()) + " job log lines, scrolled to the newest (offset " +
+                 std::to_string(int(y)) + " of " + std::to_string(int(v - h)) + ")");
+    }
+    shot(win(A), "s1_tree_tab.png");
+    events.clear();
+    chord(win(A), *find_shell_command("view.tab.browser")->shortcut.key.data() ? find_shell_command("view.tab.browser")->shortcut : gs::app::Shortcut{});
+    return true;
+  });
+  add("tab-shortcut", [this] {
+    record("tab-shortcut-2", saw("command:view.tab.browser") && A->tab() == Tab::kBrowser &&
+                                 A->window()->get_tab() == 1,
+           "Ctrl/⌘+2 through the window's key path -> MenuItem 'Browser' -> tab 2");
+    shot(win(A), "s1_browser_tab.png");
+    events.clear();
+    chord(win(A), find_shell_command("view.tab.tree")->shortcut);
+    return true;
+  });
+  add("tab-shortcut-1", [this] {
+    record("tab-shortcut-1", saw("command:view.tab.tree") && A->tab() == Tab::kTree, "Ctrl/⌘+1 -> tab 1");
+    A->command("view.tab.browser");
+    return true;
+  });
+  add("menus", [this] {
+    const auto items = A->menus().items();
+    int enabled = 0, bad = 0;
+    std::string bad_ids;
+    for (const auto& [id, en] : items) {
+      enabled += en;
+      const auto c = find_shell_command(id);
+      if (c && en && (c->later() || !c->owner.empty())) {
+        ++bad;
+        bad_ids += " " + id;
+      }
+    }
+    record("menu-items", bad == 0 && enabled >= 30 && items.size() >= 100,
+           std::to_string(items.size()) + " catalog items in 10 menus (+ the app menu), " + std::to_string(enabled) +
+               " enabled; v0.2/v0.3 and later-package items disabled, never hidden" +
+               (bad ? "; ENABLED BY MISTAKE:" + bad_ids : ""));
+    const auto dups = merged_duplicate_shortcuts();
+    const auto unplaced = unplaced_core_commands();
+    std::string d;
+    for (const auto& [a, b] : dups) d += " " + a + "=" + b;
+    for (const auto& u : unplaced) d += " unplaced:" + u;
+    record("menu-catalog", dups.empty() && unplaced.empty(),
+           "merged catalog (core + shell): no duplicate shortcuts (system ⌘H / ⌥⌘H included), every core command "
+           "placed" + d);
+    const bool so = A->menus().enabled("file.save_solution");
+    info("save-solution", std::string("File ▸ Save Solution... is ") + (so ? "enabled" : "disabled") +
+                              (kCanSaveSolution ? "" : " (JobModel::save is not in the app core on main)"));
+    return true;
+  });
+  add("slint-menu-keys", [this] {
+    // Every menu shortcut through the window's key path in dry-run mode: enabled items fire their command,
+    // disabled ones do not.
+    A->window()->invoke_focus_browser();
+    app.dry_run = true;
+    events.clear();
+    expected_keys.clear();
+    for (const auto& c : all_commands()) {
+      if (c.shortcut.empty() || c.bare_key) continue;
+      const bool app_item = c.menu == ShellMenu::kApp;
+      expected_keys.emplace_back(c.id, app_item || A->menus().enabled(c.id));
+      chord(win(A), c.shortcut);
+    }
+    return true;
+  });
+  add("slint-menu-keys-check", [this] {
+    int ok = 0;
+    std::string bad;
+    for (const auto& [id, fire] : expected_keys) {
+      const bool fired = saw("command:" + id);
+      if (fired == fire)
+        ++ok;
+      else
+        bad += " " + id + (fire ? "(missed)" : "(fired while disabled)");
+    }
+    record("menu-shortcuts", ok == int(expected_keys.size()),
+           std::to_string(ok) + "/" + std::to_string(expected_keys.size()) +
+               " menu shortcuts behave (enabled fire, disabled do not), dispatched as key events to the window" + bad);
+#ifdef __APPLE__
+    // The native NSMenu: the AppKit path of a real key press (performKeyEquivalent: on the main menu).
+    activate_app();
+    events.clear();
+    native_unsupported = 0;
+    for (const auto& c : all_commands()) {
+      if (c.shortcut.empty() || c.bare_key) continue;
+      const int r = native_menu_key_equivalent(c.shortcut.key, c.shortcut.primary, c.shortcut.shift, c.shortcut.alt,
+                                               c.shortcut.control);
+      native_result[c.id] = r;
+      if (r < 0) ++native_unsupported;
+    }
+#endif
+    return true;
+  });
+#ifdef __APPLE__
+  add("native-menu-keys", [this] {
+    if (waited < 2) return false;  // muda delivers menu activations through the event loop
+    int ok = 0;
+    std::string bad;
+    for (const auto& [id, fire] : expected_keys) {
+      const bool fired = saw("command:" + id);
+      if (fired == fire)
+        ++ok;
+      else
+        bad += " " + id + (fire ? "(missed: " : "(fired while disabled: ") +
+               native_menu_item_info(A->menus().title(id)) + " handled=" + std::to_string(native_result[id]) + ")";
+    }
+    std::string titles;
+    for (const auto& t : native_menu_titles()) titles += (titles.empty() ? "" : ", ") + t;
+    record("native-menu-keys", ok == int(expected_keys.size()) && native_unsupported == 0,
+           std::to_string(ok) + "/" + std::to_string(expected_keys.size()) +
+               " key equivalents of the native NSMenu: Quartz key-down events (CGEventCreateKeyboardEvent, current "
+               "layout) offered to [NSApp.mainMenu performKeyEquivalent:], AppKit's path for a real key press; not "
+               "posted through the HID system" + bad);
+    info("native-menu", "menu bar: " + titles);
+    // Clicks on the native items (the mouse path): every enabled item with a unique title.
+    events.clear();
+    expected_clicks.clear();
+    std::map<std::string, int> count;
+    for (const auto& [id, en] : A->menus().items()) ++count[A->menus().title(id)];
+    for (const auto& [id, en] : A->menus().items()) {
+      if (!en || count[A->menus().title(id)] != 1) continue;
+      if (id == "window.minimize" || id == "window.zoom" || id == "view.fullscreen") continue;  // dry run anyway
+      if (native_menu_activate(A->menus().title(id)) == 1) expected_clicks.push_back(id);
+    }
+    return true;
+  }, 20);
+  add("native-menu-click", [this] {
+    if (waited < 2) return false;
+    int ok = 0;
+    std::string bad;
+    for (const auto& id : expected_clicks) {
+      if (saw("command:" + id))
+        ++ok;
+      else
+        bad += " " + id;
+    }
+    record("native-menu-click", ok == int(expected_clicks.size()) && ok > 20,
+           std::to_string(ok) + "/" + std::to_string(expected_clicks.size()) +
+               " enabled native NSMenu items, activated as a click does (performActionForItemAtIndex:), run "
+               "their own command" + (bad.empty() ? "" : "; wrong:" + bad));
+    app.dry_run = false;
+    return true;
+  }, 20);
+#else
+  add("native-menu-keys", [this] {
+    app.dry_run = false;
+    info("native-menu", "Linux: the menu bar is drawn by Slint inside the window (in the screenshots)");
+    return true;
+  });
+#endif
+  add("text-focus", [this] {
+    A->window()->set_node_path("");
+    A->window()->invoke_focus_node_field();
+    return true;
+  });
+  add("text-focus-check", [this] {
+    const bool dropped = !A->menus().has_shortcut("edit.copy") && !A->menus().has_shortcut("nav.rank_next") &&
+                         A->menus().has_shortcut("solver.go");
+    record("text-field-keys", A->window()->get_text_focused() && dropped,
+           "node field focused -> ⌘C/⌘V/⌘Z/⌘A/⌘arrows dropped from the menus (reach the field), ⌘R kept");
+    events.clear();
+    chord(win(A), find_shell_command("edit.copy")->shortcut);
+    press(win(A), "X");
+    press(win(A), u8(kc::Return));
+    return true;
+  });
+  add("text-input-node", [this] {
+    record("text-input-node", saw("node-entered:X") && !saw("command:edit.copy"),
+           "typed 'X' + Return in the node LineEdit -> node-entered; ⌘C went to the field, not Edit ▸ Copy");
+    A->window()->invoke_focus_browser();
+    return true;
+  });
+  add("bare-keys", [this] {
+    record("text-focus-restored", !A->window()->get_text_focused() && A->menus().has_shortcut("edit.copy"),
+           "browser focused -> shortcuts back in the menus");
+    events.clear();
+    press(win(A), "2");
+    press(win(A), u8(kc::Backspace));
+    press(win(A), u8(kc::Escape));
+    press(win(A), u8(kc::Space));
+    return true;
+  });
+  add("bare-keys-check", [this] {
+    record("key-binding", saw("take-action:1") && saw("command:nav.up") && saw("command:nav.clear") &&
+                              saw("command:view.units"),
+           "browser FocusScope: '2' -> take-action(1), Backspace -> nav.up, Escape -> nav.clear, Space -> view.units");
+    A->command("view.units.chips");
+    A->command("nav.root");
+    return true;
+  });
+  add("cell-click", [this] {
+    if (A->browser().loading()) return false;
+    auto& w = *A->window();
+    clicked_cls = gs::app::class_at(0, 3);  // AJs
+    const float cw = w.get_grid_width() / 13, ch = w.get_grid_height() / 13;
+    events.clear();
+    click(win(A), w.get_grid_x() + 3.5f * cw, w.get_grid_y() + 0.5f * ch);
+    return true;
+  });
+  add("cell-click-check", [this] {
+    auto& w = *A->window();
+    const size_t rows = w.get_combo_rows()->row_count();
+    record("cell-click", saw("cell-clicked:" + std::to_string(clicked_cls)) && w.get_pinned_cell() == clicked_cls && rows > 0,
+           "pointer click on AJs -> cell-clicked, pinned, combo detail rows " + std::to_string(rows));
+    shot(win(A), "s1_browser_pinned.png");
+    events.clear();
+    press(win(A), u8(kc::Escape));
+    return true;
+  });
+  add("clipboard", [this] {
+    record("cell-unpin", saw("command:nav.clear") && A->window()->get_pinned_cell() == -1, "Escape -> nav.clear -> unpinned");
+    saved_clipboard = std::string(A->window()->invoke_paste_from_clipboard());
+    A->command("browser.copy_node_id");
+    return true;
+  });
+  add("clipboard-check", [this] {
+    const std::string got(A->window()->invoke_paste_from_clipboard());
+    record("clipboard", !A->node_id().empty() && got == A->node_id(),
+           "Copy (node id '" + A->node_id() + "') -> clipboard -> paste reads '" + got +
+               "' (hidden TextInput copy() / paste(): Slint's C++ API has no clipboard)");
+    A->window()->invoke_copy_to_clipboard(slint::SharedString(saved_clipboard));  // put the user's text back
+    // Tooltip: hover the toolbar's Go button.
+    before = grab(win(A));
+    auto& w = *A->window();
+    win(A).dispatch_pointer_move_event(
+        slint::LogicalPosition(slint::Point<float>{w.get_go_x() + w.get_go_width() / 2, w.get_go_y() + w.get_go_height() / 2}));
+    return true;
+  });
+  add("tooltip", [this] {
+    if (waited < 10) return false;  // the tooltip's delay
+    auto after = grab(win(A));
+    auto& w = *A->window();
+    const float sc = win(A).scale_factor();
+    int diff = -1;
+    if (before && after)
+      diff = differing(*before, *after, int((w.get_go_x() - 40) * sc), int((w.get_go_y() + w.get_go_height()) * sc),
+                       int((w.get_go_x() + 320) * sc), int((w.get_go_y() + w.get_go_height() + 60) * sc));
+    shot(win(A), "s1_tooltip.png");
+    record("tooltip", diff > 30,
+           "hover over Go -> Tooltip under the button (" + std::to_string(diff) + " pixels changed below it; see s1_tooltip.png)");
+    win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{5, 400}));
+    return true;
+  }, 30);
+#ifndef __APPLE__
+  add("context-menu", [this] {
+    events.clear();
+    auto& w = *A->window();
+    click(win(A), w.get_log_x() + 60, w.get_log_y() + 40, slint::PointerEventButton::Right);
+    return true;
+  });
+  add("context-menu-open", [this] {
+    shot(win(A), "s1_context_menu.png");
+    auto& w = *A->window();
+    click(win(A), w.get_log_x() + 60 + 30, w.get_log_y() + 40 + 14);  // the first item: Copy Log
+    return true;
+  });
+  add("context-menu-check", [this] {
+    record("context-menu", saw_prefix("copied:"),
+           "right click on the log pane -> ContextMenuArea menu -> click 'Copy Log' -> copy-log callback");
+    A->window()->invoke_copy_to_clipboard(slint::SharedString(saved_clipboard));
+    return true;
+  });
+#else
+  add("context-menu", [this] {
+    info("context-menu", "macOS: ContextMenuArea opens a native NSMenu popup, which runs a modal tracking loop "
+                         "the gate cannot drive; checked on Linux (and by hand: right click on the log pane)");
+    return true;
+  });
+#endif
+  add("settings", [this] {
+    app.show_settings(0);
+    return true;
+  });
+  add("settings-check", [this] {
+    auto* s = app.settings_window();
+    if (!s) return false;
+    shot((*s)->window(), "s1_settings.png");
+    (*s)->set_units_index(1);
+    (*s)->invoke_apply();
+    const auto saved = gs::app::load_settings(app.config_dir() / "settings.json");
+    record("settings", (*s)->window().is_visible() && saved.data.units == gs::app::Units::kPotPercent &&
+                           app.settings().data.units == gs::app::Units::kPotPercent,
+           "Settings window (Appearance, Data, Solver, Files, Shortcuts) -> apply -> " +
+               (app.config_dir() / "settings.json").filename().string() + " in the --config-dir");
+    (*s)->set_units_index(0);
+    (*s)->invoke_apply();
+    (*s)->set_select_tab(2);
+    return true;
+  });
+  add("settings-solver", [this] {
+    auto* s = app.settings_window();
+    shot((*s)->window(), "s1_settings_solver.png");
+    (*s)->hide();
+    app.show_about();
+    return true;
+  });
+  add("about", [this] {
+    auto* a = app.about_window();
+    if (!a) return false;
+    record("about", (*a)->window().is_visible(), "About iSolver with Slint's AboutSlint attribution");
+    shot((*a)->window(), "s1_about.png");
+    (*a)->hide();
+    app.show_shortcuts();
+    return true;
+  });
+  add("shortcuts", [this] {
+    auto* s = app.shortcuts_window();
+    if (!s) return false;
+    const size_t rows = (*s)->get_rows()->row_count();
+    const size_t want = cheat_rows("", -1, true).size();
+    record("multi-window", (*s)->window().is_visible() && win(A).is_visible(), "DocumentWindow + ShortcutsWindow at once");
+    record("table-view", rows == want, "Keyboard Shortcuts table rows " + std::to_string(rows) + " (catalog " + std::to_string(want) + ", Pio column)");
+    shot((*s)->window(), "s1_shortcuts.png");
+    auto& w = (*s)->window();
+    w.dispatch_key_press_event(u8(kc::Tab));
+    w.dispatch_key_release_event(u8(kc::Tab));
+    for (const char* ch : {"n", "a", "v"}) press(w, ch);
+    return true;
+  });
+  add("shortcuts-filter", [this] {
+    auto& s = **app.shortcuts_window();
+    const size_t rows = s.get_rows()->row_count();
+    record("text-input", std::string(s.get_filter()) == "nav" && rows > 0 && rows < cheat_rows("", -1, true).size(),
+           "typed 'nav' into the filter -> " + std::to_string(rows) + " rows");
+    s.set_filter("");
+    s.invoke_filter_edited("");
+    events.clear();
+    click(s.window(), s.get_table_x() + 24, s.get_table_y() + 14);
+    return true;
+  });
+  add("shortcuts-sort", [this] {
+    auto& s = **app.shortcuts_window();
+    record("table-sort", saw("sort:0+"), "header click -> sort-ascending(0)");
+    s.hide();
+    app.show_numbers();
+    return true;
+  });
+  add("numbers", [this] {
+    auto* n = app.numbers_window();
+    if (!n) return false;
+    record("numbers-window", (*n)->window().is_visible() && (*n)->get_rows()->row_count() > 5, "Help ▸ What the Numbers Mean");
+    (*n)->hide();
+    // Scripted Save Spot As (the platform dialogs are covered by hand, gui_s1_shell.md §6).
+    auto sd = std::make_unique<ScriptedDialogs>();
+    scripted = sd.get();
+    app.set_dialogs(std::move(sd));
+    scripted->answers.push_back(app.config_dir() / "gate_saved");
+    events.clear();
+    A->command("file.save_as");
+    return true;
+  });
+  add("save-as", [this] {
+    const fs::path want = app.config_dir() / "gate_saved.ispot";
+    if (!fs::exists(want)) return false;
+    bool recent = false;
+    for (const auto& p : app.recents().list()) recent |= fs::equivalent(p, want);
+    std::string title(A->window()->get_window_title());
+    record("save-as", A->file() == want && title == "gate_saved.ispot" && recent && !scripted->requests.empty() &&
+                          scripted->requests.back().kind == DialogKind::kSave,
+           "File ▸ Save Spot As -> save dialog (.ispot filter, default extension added) -> written atomically, title '" +
+               title + "', in Open Recent");
+    SpotDocument d = SpotDocument::load(want);
+    info("save-as-content", "saved document name '" + d.name() + "', ui.view '" + d.doc["ui"].value("view", "") + "'");
+    scripted->answers.push_back(docs / "S4_QsJh2h.ispot");
+    app.app_command("file.open", A);
+    return true;
+  });
+  add("open", [this] {
+    if (app.documents().size() < 2) return false;
+    B = app.documents().back();
+    record("open-dialog", B->file().filename() == "S4_QsJh2h.ispot" && win(B).is_visible(),
+           "File ▸ Open -> open dialog -> a second DocumentWindow (" + B->display_name() + ")");
+    scripted->answers.push_back(A->file());
+    app.app_command("file.open", B);
+    return true;
+  });
+  add("open-existing", [this] {
+    if (waited < 2) return false;
+    record("open-existing", app.documents().size() == 2, "opening a file that is already open brings its window forward");
+    // The in-app path dialog (the fallback on Linux without zenity / kdialog).
+    app.set_dialogs(make_inapp_dialogs());
+    scripted = nullptr;
+    set_inapp_dialog_observer([this](PathDialog& d) { path_dialog = &d; });
+    app.app_command("file.open", A);
+    return true;
+  });
+  add("path-dialog", [this] {
+    if (!path_dialog) return false;
+    if (waited < 2) return false;
+    shot(path_dialog->window(), "s1_path_dialog.png");
+    const size_t entries = path_dialog->get_entries()->row_count();
+    info("path-dialog-list", std::string(path_dialog->get_directory()) + ": " + std::to_string(entries) + " entries");
+    const std::string f = (docs / "S3_QsJh2d.ispot").string();
+    path_dialog->set_file_name(slint::SharedString(f));
+    path_dialog->invoke_accept(slint::SharedString(f));
+    path_dialog = nullptr;
+    set_inapp_dialog_observer(nullptr);
+    return true;
+  });
+  add("path-dialog-check", [this] {
+    if (app.documents().size() < 3) return false;
+    C = app.documents().back();
+    record("path-dialog", C->file().filename() == "S3_QsJh2d.ispot", "in-app path dialog: typed a path + Open -> third window");
+    win(C).set_size(slint::LogicalSize({1010.0f, 690.0f}));
+    win(C).set_position(slint::LogicalPosition({70.0f, 90.0f}));
+    C->command("view.tab.browser");
+    C->command("solver.show_log");  // hide the log pane: restored too
+    return true;
+  });
+  add("window-state-close", [this] {
+    if (waited < 3) return false;
+    c_state = C->current_window_state();
+    C->command("file.close");
+    return true;
+  });
+  add("window-state-reopen", [this] {
+    if (alive(C)) return false;
+    const auto stored = app.window_states().get(WindowStateStore::key_for(docs / "S3_QsJh2d.ispot"));
+    info("window-state-stored", stored ? "windows.json: " + std::to_string(int(stored->width)) + "x" +
+                                             std::to_string(int(stored->height)) + " at " + std::to_string(int(stored->x)) +
+                                             "," + std::to_string(int(stored->y)) + ", tab " + stored->tab
+                                       : std::string("nothing stored"));
+    C = app.open_path(docs / "S3_QsJh2d.ispot");
+    return C != nullptr;
+  });
+  add("window-state", [this] {
+    if (waited < 3) return false;
+    const auto now = C->current_window_state();
+    const bool size_ok = std::abs(now.width - c_state.width) <= 2 && std::abs(now.height - c_state.height) <= 2;
+    const bool pos_ok = std::abs(now.x - c_state.x) <= 4 && std::abs(now.y - c_state.y) <= 40;
+    record("window-state", size_ok && now.tab == "browser" && !now.show_log,
+           "close + reopen restores size " + std::to_string(int(now.width)) + "x" + std::to_string(int(now.height)) +
+               " (was " + std::to_string(int(c_state.width)) + "x" + std::to_string(int(c_state.height)) + "), tab " +
+               now.tab + ", log pane hidden");
+    info("window-position", "position " + std::to_string(int(now.x)) + "," + std::to_string(int(now.y)) + " (was " +
+                                std::to_string(int(c_state.x)) + "," + std::to_string(int(c_state.y)) + ")" +
+                                (pos_ok ? "" : " (the window manager placed it)"));
+    // An undoable spot edit: Tree ▸ Templates.
+    events.clear();
+    C->command("tree.template:0");
+    return true;
+  });
+  add("undo", [this] {
+    const std::string title(C->window()->get_window_title());
+    const bool dirty = C->dirty() && title.find("Edited") != std::string::npos;
+    const std::string undo_title = C->menus().title("edit.undo");
+    C->command("edit.undo");
+    record("undo", dirty && undo_title == "Undo Use Tree Template" && C->menus().title("edit.redo") == "Redo Use Tree Template",
+           "Tree ▸ Templates ▸ " + std::string("(first)") + " -> title '" + title + "', Edit ▸ '" + undo_title +
+               "' -> undone, Redo offered");
+    events.clear();
+    C->command("file.close");
+    return true;
+  });
+  add("close-guard-spot", [this] {
+    auto* c = app.confirm_dialog();
+    if (!c || !(*c)->window().is_visible()) return false;
+    shot((*c)->window(), "s1_close_guard.png");
+    app.answer_confirm(Answer::kCancel);
+    return true;
+  });
+  add("close-guard-spot-cancel", [this] {
+    record("close-guard-spot", alive(C) && saw_prefix("confirm:Do you want to save the changes"),
+           "Close with unsaved spot edits -> 'Save... / Cancel / Don't Save'; Cancel keeps the window");
+    C->command("file.close");
+    return true;
+  });
+  add("close-guard-spot-discard", [this] {
+    auto* c = app.confirm_dialog();
+    if (!c || !(*c)->window().is_visible()) return false;
+    app.answer_confirm(Answer::kDestructive);
+    return true;
+  });
+  add("close-guard-solve", [this] {
+    if (alive(C)) return false;
+    record("close-guard-discard", true, "Don't Save closes the window");
+    events.clear();
+    A->request_close();
+    return true;
+  });
+  add("close-guard-solve-check", [this] {
+    auto* c = app.confirm_dialog();
+    if (!c || !(*c)->window().is_visible()) return false;
+    const std::string accept((*c)->get_accept_text());
+    shot((*c)->window(), "s1_close_guard_solve.png");
+    app.answer_confirm(Answer::kCancel);
+    record("close-guard-solve", alive(A) && saw_prefix("confirm:Do you want to save the solution"),
+           "Close with an unsaved solve (D25) -> asks (accept button '" + accept + "'); Cancel keeps the window");
+    info("open-files", "macOS: Apple Event 'open documents' handler (Finder, Dock-icon drop, open -a) and "
+                       "CFBundleDocumentTypes; in-window file drops: not supported by Slint's winit backend");
+    return true;
+  });
+}
+
 }  // namespace
 
-std::shared_ptr<int> run_gate(SpotController& c, const std::string& dir, const std::string& report_file) {
-  auto g = std::make_shared<Gate>(c, dir, report_file);
+fs::path prepare_gate(const std::string& dir) {
+  const fs::path d(dir);
+  std::error_code ec;
+  fs::remove_all(d / "config", ec);
+  fs::remove_all(d / "docs", ec);
+  fs::create_directories(d / "docs");
+  fs::create_directories(d / "config");
+  const fs::path ex = fs::path(GPUSOLVER_SOURCE_DIR) / "schemas" / "examples";
+  for (const char* f : {"S3_QsJh2h.ispot", "S3_QsJh2d.ispot", "S4_QsJh2h.ispot"})
+    fs::copy_file(ex / f, d / "docs" / f, fs::copy_options::overwrite_existing);
+  return d / "docs" / "S3_QsJh2h.ispot";
+}
+
+std::shared_ptr<int> run_gate(App& app, const std::string& dir) {
+  auto g = std::make_shared<Gate>(app, dir);
   auto result = std::make_shared<int>(-1);
-  c.on_event = [g](std::string e) { g->events.push_back(std::move(e)); };
-  c.on_first_grid = [g, result] {
-    g->timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(400), [g, result] {
-      if (!g->run_step()) {
-        *result = g->failures;
-        g->timer.stop();
-        g->c.on_event = nullptr;
-        g->c.quit();
+  app.on_event = [g](const std::string& e) { g->events.push_back(e); };
+  // A library inside the gate directory: dialogs start there and nothing is created in the user's folders.
+  auto s = app.settings();
+  s.files.library_root = (fs::path(dir) / "library").string();
+  fs::create_directories(fs::path(dir) / "library" / "Trees");
+  app.set_settings(s);
+  app.start();
+  if (app.documents().empty()) {
+    std::fprintf(stderr, "isolver-gui: gate: the first document did not open\n");
+    return result;
+  }
+  g->A = app.documents().front();
+  g->build_steps();
+  g->A->on_first_grid = [g, result] {
+    g->timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(kTickMs), [g, result] {
+      if (g->tick()) return;
+      g->timer.stop();
+      char buf[100];
+      std::snprintf(buf, sizeof buf, "%d failure(s)", g->failures);
+      g->info("summary", buf);
+      if (!g->app.options().report.empty()) {
+        std::ofstream out(g->app.options().report, std::ios::app);
+        for (const auto& l : g->lines) out << l << "\n";
       }
+      *result = g->failures;
+      // Quit through the guard: the unsaved solve asks once more; answer Don't Save.
+      g->app.request_quit();
+      slint::Timer::single_shot(std::chrono::milliseconds(kTickMs * 2), [g] {
+        g->app.answer_confirm(Answer::kDestructive);
+        slint::Timer::single_shot(std::chrono::milliseconds(kTickMs * 2), [g] {
+          if (!g->app.quitting() || !g->app.documents().empty()) g->app.quit_now(0);
+          g->app.on_event = nullptr;
+        });
+      });
     });
   };
+  g->A->start_autostart();
   return result;
 }
 

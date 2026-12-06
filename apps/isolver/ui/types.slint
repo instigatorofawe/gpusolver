@@ -53,4 +53,19 @@ export struct MenuEntry {
     title: string,       // "Go" (bare-key commands carry the key in the title: "Up One Node  ⌫")
     shortcut: keys,      // empty for none / bare keys
     enabled: bool,
+    checkable: bool,     // S1: radio / toggle items (View ▸ Units ▸ Chips, Solver ▸ Show Log)
+    checked: bool,
+}
+
+// S1 shell: one label / value row of a key-value block (Tree tab "Calculation" stats, spot summary).
+export struct InfoRow {
+    label: string,
+    value: string,
+}
+
+// S1 shell: one row of the in-app path dialog (path_dialog.slint).
+export struct PathEntry {
+    name: string,        // "Trees" / "S3_QsJh2h.ispot"
+    is-dir: bool,
+    detail: string,      // size or ""
 }

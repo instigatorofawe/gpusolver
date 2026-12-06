@@ -1,0 +1,144 @@
+// Settings (⌘, ; gui.md §2.13 "Settings", Pio's grouping): Appearance, Data presentation, Solver, Files,
+// Shortcuts. One window for the app. Every change calls apply(); the C++ side reads the properties into
+// gs::app::Settings, saves them and pushes them to every open document window at once.
+import { TabWidget, ComboBox, CheckBox, SpinBox, LineEdit, Button, GroupBox, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+component Row inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 10px;
+    Text { text: label; color: Theme.text; width: 200px; vertical-alignment: center; }
+    @children
+}
+
+component Note inherits Text {
+    color: Theme.text-dim;
+    font-size: Theme.font-small;
+    wrap: word-wrap;
+}
+
+export component SettingsWindow inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: "Settings";
+    preferred-width: 620px;
+    preferred-height: 470px;
+    min-width: 560px;
+    min-height: 420px;
+    background: Theme.window-bg;
+
+    callback apply();
+    callback choose-library();
+    callback reveal-library();
+    callback default-library();
+
+    // Appearance
+    in-out property <int> palette-index;       // 0 classic, 1 colour-blind
+    in-out property <int> shading-index;       // 0 absolute, 1 relative (Pio)
+    in-out property <int> band-order-index;    // 0 aggressive first (Pio), 1 engine order
+    in-out property <int> fill-index;          // 0 range height, 1 full cell (Pio)
+    in property <[color]> swatches;
+    in property <[string]> swatch-names;
+    // Data presentation
+    in-out property <int> units-index;         // 0 chips, 1 % pot, 2 bb
+    in-out property <int> node-id-index;       // 0 Pio form, 1 canonical
+    in-out property <int> refresh-index;       // 0 hover, 1 click
+    in-out property <bool> folded-hands;
+    // Solver
+    in-out property <int> backend-index;       // 0 hybrid, 1 cpu
+    in-out property <int> perf-index;          // 0 balanced, 1 background, 2 max
+    in-out property <int> threads;             // 0 = profile default
+    in property <int> max-threads: 64;
+    in-out property <string> accuracy-text;    // % of the starting pot
+    in-out property <string> max-iterations-text;
+    in-out property <bool> isomorphism;
+    in-out property <int> memory-warning;      // % of available memory
+    in property <string> solver-error;
+    // Files
+    in-out property <string> library-root;
+    // Shortcuts
+    in-out property <int> vertical-index;      // 0 ⌘ + arrows, 1 ⌃ + arrows
+    in-out property <bool> number-keys;
+    in property <string> primary-name: "⌘";
+    in property <string> control-name: "⌃";
+
+    out property <int> current-tab: tabs.current-index;
+    in-out property <int> select-tab: 0;
+    changed select-tab => { tabs.current-index = select-tab; }
+
+    tabs := TabWidget {
+        Tab {
+            title: "Appearance";
+            VerticalBox {
+                alignment: start;
+                Row { label: "Action colours"; ComboBox { model: ["Classic", "Colour-blind (Okabe-Ito)"]; current-index <=> palette-index; selected => { root.apply(); } } }
+                Row {
+                    HorizontalLayout {
+                        spacing: 3px;
+                        alignment: start;
+                        for c[i] in swatches: Rectangle {
+                            width: 28px;
+                            height: 16px;
+                            border-radius: 3px;
+                            background: c;
+                            Tooltip { text: @markdown("\{i < swatch-names.length ? swatch-names[i] : ""}"); }
+                        }
+                    }
+                }
+                Row { label: "Size shading"; ComboBox { model: ["Absolute (by % pot)", "Relative to the node (Pio)"]; current-index <=> shading-index; selected => { root.apply(); } } }
+                Row { label: "Band order"; ComboBox { model: ["Aggressive first (Pio)", "Passive first (engine order)"]; current-index <=> band-order-index; selected => { root.apply(); } } }
+                Row { label: "Cell fill"; ComboBox { model: ["Range height", "Full cell (Pio)"]; current-index <=> fill-index; selected => { root.apply(); } } }
+                Note { text: "Per-size colour overrides are read from the settings file (appearance.palette_overrides); their editor comes with S2."; }
+            }
+        }
+        Tab {
+            title: "Data";
+            VerticalBox {
+                alignment: start;
+                Row { label: "Units"; ComboBox { model: ["Chips", "% pot", "Big blinds"]; current-index <=> units-index; selected => { root.apply(); } } }
+                Row { label: "Combo detail refreshes on"; ComboBox { model: ["Hover", "Click (Pio option)"]; current-index <=> refresh-index; selected => { root.apply(); } } }
+                Row { label: "Node id"; ComboBox { model: ["Pio form (r:0:c:b18)", "Canonical (X/B18)"]; current-index <=> node-id-index; selected => { root.apply(); } } }
+                Row { CheckBox { text: "Show folded hands"; checked <=> folded-hands; toggled => { root.apply(); } } }
+                Note { text: "v0.2: real frequencies, line memory, auto-refresh while solving."; }
+            }
+        }
+        Tab {
+            title: "Solver";
+            VerticalBox {
+                alignment: start;
+                Row { label: "Backend"; ComboBox { model: ["hybrid (CPU + GPU)", "cpu"]; current-index <=> backend-index; selected => { root.apply(); } } }
+                Row { label: "Performance"; ComboBox { model: ["Balanced (all cores, below the UI)", "Background (other apps first)", "Max"]; current-index <=> perf-index; selected => { root.apply(); } } }
+                Row { label: "Threads (0 = profile default)"; SpinBox { minimum: 0; maximum: max-threads; value <=> threads; edited => { root.apply(); } } }
+                Row { label: "Accuracy (% of pot)"; LineEdit { text <=> accuracy-text; input-type: decimal; edited => { root.apply(); } } }
+                Row { label: "Max iterations (0 = none)"; LineEdit { text <=> max-iterations-text; input-type: number; edited => { root.apply(); } } }
+                Row { CheckBox { text: "Suit isomorphism"; checked <=> isomorphism; toggled => { root.apply(); } } }
+                Row { label: "Memory warning above (% available)"; SpinBox { minimum: 10; maximum: 100; value <=> memory-warning; edited => { root.apply(); } } }
+                if solver-error != "": Text { text: solver-error; color: #ff8a80; }
+                Note { text: "Defaults for new solves; an .ispot's own engine options and targets take precedence."; }
+            }
+        }
+        Tab {
+            title: "Files";
+            VerticalBox {
+                alignment: start;
+                Row { label: "Library folder"; Text { text: library-root; color: Theme.text-dim; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; } }
+                HorizontalBox {
+                    alignment: end;
+                    Button { text: "Choose..."; clicked => { root.choose-library(); } }
+                    Button { text: "Reveal"; clicked => { root.reveal-library(); } }
+                    Button { text: "Default"; clicked => { root.default-library(); } }
+                }
+                Note { text: "Spots in Trees/, ranges in Ranges/, solutions in Solutions/ (Pio-like folders)."; }
+                Row { label: "Default save mode"; ComboBox { model: ["Standard", "Full (v0.2)"]; current-index: 0; enabled: false; } }
+            }
+        }
+        Tab {
+            title: "Shortcuts";
+            VerticalBox {
+                alignment: start;
+                Row { label: "Vertical browsing"; ComboBox { model: [primary-name + " + arrows", control-name + " + arrows (conflicts with Mission Control on macOS)"]; current-index <=> vertical-index; selected => { root.apply(); } } }
+                Row { CheckBox { text: "Number keys 1-9 take actions in the browser"; checked <=> number-keys; toggled => { root.apply(); } } }
+                Note { text: "Every shortcut is listed in Help ▸ Keyboard Shortcuts."; }
+            }
+        }
+    }
+}

@@ -94,19 +94,38 @@ FetchContent_MakeAvailable(Slint)
 set(BUILD_SHARED_LIBS ${_gs_saved_shared})
 
 # ---------------------------------------------------------------------------------------------------------
-# isolver_gui: apps/isolver (C10' components in ui/, adapters app core <-> Slint in *.cpp)
+# isolver_gui: apps/isolver (C10' components in ui/, adapters app core <-> Slint in *.cpp; the S1 shell:
+# docs/design/gui_s1_shell.md)
 # ---------------------------------------------------------------------------------------------------------
+# isolver_shell: the shell's pure C++ parts (menu catalog, documents, recent files, window state), no Slint,
+# so apps/isolver/tests can test them without a window system.
+add_library(isolver_shell STATIC apps/isolver/shell_catalog.cpp apps/isolver/shell_store.cpp)
+target_include_directories(isolver_shell PUBLIC ${PROJECT_SOURCE_DIR}/apps/isolver)
+target_include_directories(isolver_shell SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
+target_link_libraries(isolver_shell PUBLIC gpusolver_app PRIVATE gpusolver_options)
+
 add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/main.cpp
   apps/isolver/adapters.cpp
-  apps/isolver/controller.cpp
+  apps/isolver/app.cpp
+  apps/isolver/document.cpp
+  apps/isolver/file_dialog.cpp
   apps/isolver/frame_probe.cpp
   apps/isolver/gate.cpp
+  apps/isolver/menus.cpp
   apps/isolver/png.cpp)
+# Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's
+# Window::appkit_view() casts void* to NSView*, which ARC rejects); zenity / kdialog and xdg-open elsewhere
+# (Windows: IFileDialog later, P5).
+if(APPLE)
+  target_sources(isolver_gui PRIVATE apps/isolver/file_dialog_mac.mm apps/isolver/platform_mac.mm)
+else()
+  target_sources(isolver_gui PRIVATE apps/isolver/file_dialog_linux.cpp apps/isolver/platform_other.cpp)
+endif()
 slint_target_sources(isolver_gui apps/isolver/ui/app.slint EDITION 1.19)
 target_include_directories(isolver_gui PRIVATE ${PROJECT_SOURCE_DIR}/apps/isolver)
 target_include_directories(isolver_gui SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
-target_link_libraries(isolver_gui PRIVATE gpusolver_app Slint::Slint)
+target_link_libraries(isolver_gui PRIVATE isolver_shell gpusolver_app Slint::Slint)
 if(APPLE)
   # Static Slint: Corrosion reports only the empty crate's native libs, and Slint's CMake adds the
   # frameworks its Rust dependencies (winit, glutin, femtovg, skia, fontique) need on iOS only.
@@ -136,5 +155,24 @@ if(APPLE)
 else()
   set_target_properties(isolver_gui PROPERTIES OUTPUT_NAME isolver-gui)
 endif()
-# The prototype solves the S3 spot of schemas/examples by default.
+# File ▸ New from Template: the example spots ship with the app (Contents/Resources/Templates in the bundle,
+# templates/ next to isolver-gui); development builds also find schemas/examples.
+file(GLOB _gs_templates ${PROJECT_SOURCE_DIR}/schemas/examples/*.ispot)
+if(APPLE)
+  target_sources(isolver_gui PRIVATE ${_gs_templates})
+  set_source_files_properties(${_gs_templates} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/Templates)
+else()
+  foreach(_t ${_gs_templates})
+    get_filename_component(_n ${_t} NAME)
+    configure_file(${_t} ${CMAKE_CURRENT_BINARY_DIR}/templates/${_n} COPYONLY)
+  endforeach()
+endif()
+if(GPUSOLVER_BUILD_TESTS)
+  add_executable(isolver_shell_tests tests/test_main.cpp apps/isolver/tests/test_shell.cpp)
+  target_include_directories(isolver_shell_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+  target_link_libraries(isolver_shell_tests PRIVATE isolver_shell gpusolver_options)
+  target_compile_definitions(isolver_shell_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+  add_test(NAME isolver_shell_tests COMMAND isolver_shell_tests)
+  set_tests_properties(isolver_shell_tests PROPERTIES TIMEOUT 60)
+endif()
 message(STATUS "isolver_gui: Slint ${GPUSOLVER_SLINT_TAG} (static library)")

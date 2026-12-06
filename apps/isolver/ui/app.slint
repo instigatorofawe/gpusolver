@@ -1,7 +1,14 @@
 // iSolver UI entry point (compiled ahead of time by slint_target_sources, cmake/GpusolverGui.cmake).
 // The C10' components (components/*.slint, docs/design/gui_contracts.md) are used by these windows;
-// Gallery instantiates every one of them.
-export { SpotWindow } from "spot_window.slint";
+// Gallery instantiates every one of them. S1 shell windows: DocumentWindow (one per document), the
+// app's Settings, About, Keyboard Shortcuts and Numbers windows, the in-app path dialog and the
+// three-button confirmation.
+export { DocumentWindow } from "document_window.slint";
 export { ShortcutsWindow } from "shortcuts_window.slint";
+export { SettingsWindow } from "settings_window.slint";
+export { AboutWindow } from "about_window.slint";
+export { NumbersWindow } from "numbers_window.slint";
+export { PathDialog } from "path_dialog.slint";
+export { ConfirmDialog } from "confirm_dialog.slint";
 export { Gallery } from "gallery.slint";
-export { GridCellData, GridBandData, ActionChipData, CardData, ComboRowData, MenuEntry } from "types.slint";
+export { GridCellData, GridBandData, ActionChipData, CardData, ComboRowData, MenuEntry, InfoRow, PathEntry } from "types.slint";

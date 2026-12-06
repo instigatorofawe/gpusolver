@@ -1,0 +1,44 @@
+// About iSolver (app menu on macOS, Help elsewhere). Carries Slint's attribution: the royalty-free licence
+// asks for an "About Slint" notice in the app (gui.md R3.4 S1), which std-widgets' AboutSlint provides.
+import { AboutSlint, Button, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component AboutWindow inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: "About iSolver";
+    preferred-width: 520px;
+    preferred-height: 560px;
+    min-width: 440px;
+    min-height: 480px;
+    background: Theme.window-bg;
+    in property <string> version;
+    in property <string> engines;        // "hu_postflop 0.1 (cpu, hybrid)"
+    in property <string> build-info;     // "Slint 1.19.1, clang 18, Release"
+    in property <string> credits;
+    callback ok-clicked();
+
+    VerticalBox {
+        alignment: start;
+        Text { text: "iSolver"; color: Theme.text; font-size: 26px; font-weight: 700; horizontal-alignment: center; }
+        Text { text: "Version " + version; color: Theme.text-dim; horizontal-alignment: center; }
+        Text {
+            text: "A heads-up no-limit hold'em postflop solver: vector-form Discounted CFR over the public tree, on the CPU and the GPU.";
+            color: Theme.text;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        Text { text: engines; color: Theme.text-dim; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.font-small; }
+        Text { text: build-info; color: Theme.text-dim; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.font-small; }
+        Rectangle {
+            height: 200px;
+            background: Theme.panel-bg;
+            border-radius: 6px;
+            AboutSlint {}
+        }
+        Text { text: credits; color: Theme.text-dim; wrap: word-wrap; font-size: Theme.font-small; }
+        HorizontalBox {
+            alignment: end;
+            Button { text: "OK"; primary: true; clicked => { root.ok-clicked(); } }
+        }
+    }
+}

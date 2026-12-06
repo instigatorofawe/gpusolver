@@ -1,0 +1,34 @@
+// Linux (and, until P5 adds its own file, every non-Apple platform) hooks (platform.hpp).
+#include <cstdlib>
+#include <string>
+#include <thread>
+
+#include "platform.hpp"
+
+namespace isolver {
+
+void install_open_files_handler(std::function<void(std::vector<std::filesystem::path>)>) {}
+
+void reveal_in_file_manager(const std::filesystem::path& p) {
+#if defined(__linux__) || defined(__FreeBSD__)
+  // xdg-open on a helper thread (it may take a moment to start the file manager).
+  std::string arg = "'";
+  for (char c : p.string()) arg += c == '\'' ? std::string("'\\''") : std::string(1, c);
+  arg += "'";
+  std::thread([cmd = "xdg-open " + arg + " >/dev/null 2>&1"] { (void)std::system(cmd.c_str()); }).detach();
+#else
+  (void)p;
+#endif
+}
+
+void activate_app() {}
+
+int native_menu_key_equivalent(std::string_view, bool, bool, bool, bool) { return -1; }
+
+std::string native_menu_item_info(std::string_view) { return ""; }
+
+int native_menu_activate(std::string_view) { return -1; }
+
+std::vector<std::string> native_menu_titles() { return {}; }
+
+}  // namespace isolver

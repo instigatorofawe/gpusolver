@@ -1,0 +1,73 @@
+// The log / console pane (gui.md §2.3 "Log"): the job's Pio-style log lines, newest at the bottom,
+// following the end unless the user scrolled up. Right-click: Copy Log, Copy Last Line, Clear
+// (ContextMenuArea, an S1 check from S0's list).
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component LogPane inherits Rectangle {
+    in property <[string]> lines;
+    in property <string> title: "Log";
+    callback copy-log();
+    callback copy-last();
+    callback clear-log();
+    background: Theme.panel-bg;
+    border-color: Theme.panel-border;
+    border-width: 1px;
+
+    // Keep the newest line in view (called by C++ after appending, unless the user scrolled up).
+    // Rows have a fixed height and absolute positions, so the content height is known at once (a ListView
+    // measures its rows lazily and clamps a scroll to the end to what it has measured). The owner keeps
+    // the model short (the last few hundred lines).
+    property <length> row-height: 14px;
+    public function scroll-to-end() {
+        list.content-y = min(0px, list.visible-height - lines.length * row-height);
+    }
+    in property <int> scroll-tick;   // bumped by the owner after new lines: follow the end
+    in property <bool> follow: true;
+    // Scroll a moment later, once the new rows are in the model.
+    property <bool> scroll-pending;
+    changed scroll-tick => { if (root.follow) { root.scroll-pending = true; } }
+    Timer {
+        interval: 30ms;
+        running: root.scroll-pending;
+        triggered => {
+            root.scroll-pending = false;
+            root.scroll-to-end();
+        }
+    }
+    out property <length> scroll-y: list.content-y;
+    out property <length> scroll-height: list.content-height;
+    out property <length> scroll-visible: list.visible-height;
+    out property <bool> at-end: list.content-y <= list.visible-height - lines.length * row-height + 4px;
+
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "Copy Log"; activated => { root.copy-log(); } }
+            MenuItem { title: "Copy Last Line"; enabled: lines.length > 0; activated => { root.copy-last(); } }
+            MenuSeparator {}
+            MenuItem { title: "Clear"; activated => { root.clear-log(); } }
+        }
+        VerticalLayout {
+            padding: 4px;
+            spacing: 2px;
+            Text { text: title; color: Theme.text-dim; font-size: Theme.font-small; }
+            list := ScrollView {
+                vertical-stretch: 1;
+                content-height: lines.length * root.row-height;
+                content-width: self.visible-width;
+                for line[i] in lines: Text {
+                    x: 2px;
+                    y: i * root.row-height;
+                    width: list.visible-width - 4px;
+                    height: root.row-height;
+                    vertical-alignment: center;
+                    text: line;
+                    color: Theme.text;
+                    font-size: Theme.font-small;
+                    font-family: "Menlo";
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}
