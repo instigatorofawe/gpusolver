@@ -158,6 +158,8 @@ if(GPUSOLVER_ENABLE_METAL)
 endif()
 include(GpusolverHybrid)  # HybridSolver<Device>: Metal device sources, test-only host device
 
+include(GpusolverCuda)  # CUDA kernels (GPUSOLVER_ENABLE_CUDA, default OFF; docs/design/mp_p4a.md)
+
 # ---------------------------------------------------------------------------
 # gs::api facade + session layer (docs/design/gui.md §3.3, Revision 3)
 # ---------------------------------------------------------------------------
