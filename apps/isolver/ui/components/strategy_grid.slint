@@ -36,9 +36,23 @@ export component StrategyGrid inherits Rectangle {
     callback cell-toggled(int);              // ⇧-click or ⌘ / Ctrl-click: toggle the cell in the selection
     callback cell-activated(int);            // Return on the focus cell
     callback focus-moved(int);               // an arrow key moved `focus-cell`
-    callback freeze-changed(bool);           // ⌥ (Alt) pressed / released while the grid has focus
+    callback freeze-changed(bool);           // ⌥ (Alt) held / let go: see `freeze` below
+    // ⌥ freeze state as last reported. It follows the Alt modifier of every pointer event over the grid (so
+    // it works without keyboard focus, like Swift's onModifierKeysChanged) and Alt key presses / releases
+    // while the grid has focus; it is released when the grid loses keyboard focus, so a release the grid
+    // never sees cannot leave it stuck (the next pointer event with ⌥ still held freezes again). On release
+    // the grid reports the current hover again (cell-hovered), since hovers while frozen were ignored.
+    out property <bool> freeze: false;
 
     public function focus-grid() { fs.focus(); }
+    function set-freeze(on: bool) {
+        if (on != root.freeze) {
+            root.freeze = on;
+            root.freeze-changed(on);
+            // Hovers reported while frozen were ignored (GridInteraction::hover): report the current one again.
+            if (!on) { root.cell-hovered(root.hovered-cell); }
+        }
+    }
 
     background: Theme.window-bg;
     clip: true;
@@ -182,12 +196,15 @@ export component StrategyGrid inherits Rectangle {
                 root.cell-activated(root.focus-cell);
                 return accept;
             }
-            if (e.text == Key.Alt) { root.freeze-changed(true); }
+            if (e.text == Key.Alt) { root.set-freeze(true); }
             return reject;  // everything else (1-9, Backspace, Escape, Space) goes on to the window's keys
         }
         key-released(e) => {
-            if (e.text == Key.Alt) { root.freeze-changed(false); }
+            if (e.text == Key.Alt) { root.set-freeze(false); }
             return reject;
+        }
+        changed has-focus => {
+            if (!self.has-focus) { root.set-freeze(false); }
         }
 
         touch := TouchArea {
@@ -210,6 +227,7 @@ export component StrategyGrid inherits Rectangle {
                 }
             }
             pointer-event(e) => {
+                root.set-freeze(e.modifiers.alt);  // before the hover, so a move with ⌥ held is already frozen
                 if (e.kind == PointerEventKind.move) {
                     self.track(self.cell-at(self.mouse-x, self.mouse-y));
                     return;

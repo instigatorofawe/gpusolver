@@ -556,6 +556,7 @@ export component ComponentTestbed inherits Window {
     callback grid-cell-activated <=> grid.cell-activated;
     callback grid-focus-moved <=> grid.focus-moved;
     callback grid-freeze-changed <=> grid.freeze-changed;
+    out property <bool> grid-freeze: grid.freeze;
 
     // RangeGrid at (410, 10), 390 x 390.
     in property <[float]> range-weights <=> range.weights;
@@ -572,6 +573,11 @@ export component ComponentTestbed inherits Window {
     callback range-stroke-moved <=> range.stroke-moved;
     callback range-key-painted <=> range.key-painted;
     callback range-brush-preset-requested <=> range.brush-preset-requested;
+
+    // WeightBar at (560, 470), 430 x 28: the range editor's brush (weight = range-brush).
+    in property <string> brush-text <=> weight-bar.weight-text;
+    out property <float> brush-slider-percent: weight-bar.slider-percent;
+    callback brush-weight-changed <=> weight-bar.weight-changed;
 
     // CardPicker at (10, 410), 520 x 170; BoardSlots at (560, 410).
     in property <[CardData]> picker-cards <=> picker.cards;
@@ -591,6 +597,7 @@ export component ComponentTestbed inherits Window {
     in-out property <int> summary-focus <=> summary.focus-chip;
     callback summary-action-clicked <=> summary.action-clicked;
     callback summary-filter-cleared <=> summary.filter-cleared;
+    out property <bool> summary-has-focus: summary.has-keyboard-focus;
 
     // ComboDetail at (10, 680), 780 x 190.
     in property <[ComboRowData]> combo-rows <=> combo.rows;
@@ -605,6 +612,9 @@ export component ComponentTestbed inherits Window {
     in property <string> combo-caption <=> combo.caption;
     callback combo-sort-requested <=> combo.sort-requested;
     callback combo-copy-requested <=> combo.copy-requested;
+    in property <length> combo-width: 780px;
+    out property <bool> combo-overflows: combo.table-overflows;
+    out property <length> combo-scroll-x: combo.table-scroll-x;
 
     // LineView at (10, 880), 780 x 110.
     in property <[LineBoxData]> line-boxes <=> line.boxes;
@@ -620,7 +630,8 @@ export component ComponentTestbed inherits Window {
     range := RangeGrid { x: 410px; y: 10px; width: 390px; height: 390px; editable: true; }
     picker := CardPicker { x: 10px; y: 410px; width: 520px; height: 170px; title: "Turn card"; }
     board := BoardSlots { x: 560px; y: 410px; }
+    weight-bar := WeightBar { x: 560px; y: 470px; width: 430px; height: 28px; weight: range.brush-weight; }
     summary := ActionSummary { x: 10px; y: 600px; width: 780px; height: 64px; }
-    combo := ComboDetail { x: 10px; y: 680px; width: 780px; height: 190px; }
+    combo := ComboDetail { x: 10px; y: 680px; width: root.combo-width; height: 190px; }
     line := LineView { x: 10px; y: 880px; width: 780px; height: 110px; }
 }

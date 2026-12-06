@@ -99,13 +99,35 @@ int picker_step(int card, int drow, int dcol) {
   return make_card(12 - col, 3 - row);
 }
 
+namespace {
+
+// Bytes of the UTF-8 sequence starting with `lead` (1 for ASCII and stray continuation bytes).
+size_t utf8_length(unsigned char lead) {
+  return lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+}
+
+}  // namespace
+
 std::optional<int> CardTyping::feed(std::string_view text) {
-  for (const char raw : text) {
-    const char ch = char(std::tolower(static_cast<unsigned char>(raw)));
-    if (std::isspace(static_cast<unsigned char>(ch))) {
+  for (size_t i = 0; i < text.size();) {
+    const auto lead = static_cast<unsigned char>(text[i]);
+    const size_t len = std::min(utf8_length(lead), text.size() - i);
+    if (len > 1) {
+      // Private use U+E000..U+F8FF (UTF-8 EE xx xx, EF 80..A3 xx): Slint's arrow, function and editing
+      // keys. Not typing: ignored, the pending rank stays. Any other non-ASCII character cannot be part of
+      // a card: start over.
+      const bool private_use = lead == 0xEE || (lead == 0xEF && static_cast<unsigned char>(text[i + 1]) <= 0xA3);
+      if (!private_use) buf_.clear();
+      i += len;
+      continue;
+    }
+    ++i;
+    const char ch = char(std::tolower(lead));
+    if (std::isspace(lead)) {  // Space, Tab, Return: start over
       buf_.clear();
       continue;
     }
+    if (lead < 0x20 || lead == 0x7F) continue;  // modifier and editing keys (Shift = U+0010, Delete): ignored
     const std::string next = buf_ + ch;
     // A rank ("8", "t", "1" of "10"), a rank and a suit ("8d", "10d").
     if (auto c = parse_card(next)) {

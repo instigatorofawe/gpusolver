@@ -52,7 +52,9 @@ int picker_row(int card);     // 0 = ♠ .. 3 = ♣
 
 // Typed card entry ("8d", "Td", "10d", "as"): feed one key's text at a time. Returns the card once a rank
 // and a suit have been typed, then starts over. A key that cannot continue a card resets the buffer and is
-// tried as the start of a new one.
+// tried as the start of a new one; whitespace resets it. Non-printable key texts (Slint's modifier keys such
+// as Shift = U+0010, Delete, and the private-use arrow / function keys) are ignored and keep the buffer, so
+// "8" then Shift+"D" types 8d.
 class CardTyping {
  public:
   std::optional<int> feed(std::string_view text);

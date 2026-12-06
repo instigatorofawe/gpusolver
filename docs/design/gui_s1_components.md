@@ -56,15 +56,23 @@ the action filter is a colour alpha in that same list. No per-cell sub-model was
     toggles the cell in a multi-selection (`cell-toggled`, an inset teal outline).
   * Arrow keys move a keyboard focus cell (an inset yellow ring), and Return activates it, which pins
     the cell.
-  * ⌥ held while the grid has focus freezes the detail (`freeze-changed`). Hover is still reported, but
-    `GridInteraction` ignores it while frozen.
+  * ⌥ held freezes the detail (`freeze-changed`, `out freeze`). Hover is still reported, but
+    `GridInteraction` ignores it while frozen. The freeze follows the Alt modifier of every pointer event
+    over the grid, so it works without keyboard focus (Swift used `onModifierKeysChanged`), and Alt
+    presses and releases while the grid has focus. It is released when the grid loses keyboard focus, so
+    a release that goes elsewhere cannot leave it stuck. On release the grid reports the current hover
+    again, because the hovers seen while frozen were ignored.
   * Keys the grid does not use are rejected, so they reach the window's FocusScope: 1–9, Backspace,
     Escape and Space (gui_contracts.md §3.1 rule 3).
   * Hover comes from move events (`PointerEventKind.move`). A TouchArea's `moved` fires only while a
     button is down.
 * **Action filter.**
-  * A click on a chip filters the grid to that action. ⌘/Ctrl-click adds or removes an action, and Esc
-    clears the filter. An Esc with no filter is not consumed.
+  * A click on a chip filters the grid to that action. ⌘/Ctrl-click adds or removes an action.
+  * A click does not take keyboard focus (like a macOS button), so after a chip click Space (units) and
+    Esc (unpin, then clear the filter, gui.md §2.12) still reach the window. Only Tab or
+    `focus-summary()` focus the summary; then ← → move the focus chip, Space / Return toggle it, and Esc
+    clears the filter (as Swift's `onKeyPress(.escape)`, which applied only while the view had focus).
+    An Esc with no filter is not consumed.
   * Filtered-out bands are drawn at 25% alpha, cells with nothing left at 25%, and the chips are marked
     selected or dimmed (`gs::app::filter_view`).
   * With more than four actions, a chip moves its frequency to the second line, so up to eight actions
@@ -73,19 +81,26 @@ the action filter is a colour alpha in that same list. No per-cell sub-model was
   The legend has 9 stops, the low, centre and high labels, and a description.
 * **Range grid.**
   * Press and drag to paint at the brush weight. A press on a class that already has the brush weight
-    clears it, as in Swift.
+    clears it, as in Swift. A drag that leaves the grid paints nothing outside it (the hit test returns
+    no class there, as Swift's `GridGeometry.hit`); it continues when the pointer comes back.
   * ⌥ erases. ⇧-drag paints a rectangle, which re-applies from the pre-stroke weights, so shrinking it
-    restores the rest. Each stroke is one undo step.
+    restores the rest. A rectangle's far corner is clamped to the grid when the pointer overshoots. Each
+    stroke is one undo step.
   * Blocked classes are hatched and are never painted. Partial weights show as a partial fill with a
     weight text.
   * Keyboard: arrows move the focus, Space or Return paints, Delete or Backspace erases, and 0–4 pick the
     brush presets 0/25/50/75/100%.
-  * `WeightBar` is the brush slider plus the presets.
+  * `WeightBar` is the brush slider plus the presets. The slider follows `weight` also after the user
+    dragged it (a `changed weight` handler re-assigns it; a plain binding is dropped by the first drag).
 * **Card picker.**
   * Rank columns run A…2 and suit rows ♠♥♦♣. The current card has an accent ring, isomorphic cards are
     marked "~", and dead cards are greyed and do not respond to clicks.
   * Hover shows the card's description ("2♦: solved as 2♣").
   * Arrow keys and Return pick a card. Typing two characters ("7", "h") picks through `CardTyping`.
+  * Only printable text goes to `typed()`. Slint's other key texts (Shift, Ctrl, Alt and Meta below
+    U+0020, Delete, and arrows, F-keys and editing keys in U+F700…) and Space without a focus card are
+    rejected, so they reach the window; "8" then Shift+"D" types 8♦. `CardTyping` also ignores such
+    texts without resetting the pending rank.
   * Two-colour and four-colour decks are supported.
 * **Board slots.** There is a gap before the turn and before the river, and a highlighted slot shows the
   one being chosen. Each slot has an accessible description ("Turn: empty").
@@ -98,7 +113,10 @@ the action filter is a colour alpha in that same list. No per-cell sub-model was
   * The rows scroll under a fixed header. Clicking a header sorts: a new value column sorts descending,
     the combo column ascending, and a second click flips the direction.
   * Copy produces TSV text with a header line.
-  * Value columns shrink from 50 px to 36 px as needed.
+  * Value columns shrink from 50 px to 36 px as needed. When the table would not fit beside the suit
+    matrix, the matrix cells narrow from 38 to 28 px (a 620 px panel with 2 actions and per-action EVs,
+    8 value columns, then fits). A table that still does not fit (8 actions: 20 value columns) scrolls
+    horizontally (a `ScrollView`; the header stays on top and scrolls sideways with the rows).
 * **Line view.**
   * Each decision box shows its actions with frequencies, and the action taken is marked.
   * Each chance box shows the dealt card, with "~" when the solver used an isomorphic card.
@@ -120,11 +138,15 @@ the action filter is a colour alpha in that same list. No per-cell sub-model was
     * "AKs: weight 50.0%, 2.0 of 4 combos"
     * "8♦: current card, solved as 8♣"
     * "Turn 8♦, solved as 8♣"
-* **Keyboard.** Each interactive component has a FocusScope that a click focuses. Each one also has a
-  `focus-…()` function, so the host can move focus to it (§2).
+* **Keyboard.** Each interactive component has a FocusScope and a `focus-…()` function, so the host can
+  move focus to it (§2). A click focuses the grids and the card picker; the action summary takes focus
+  only from Tab or `focus-summary()`.
 * **Colour-blind palette.** The C3′ palette's Okabe–Ito preset is shown on gallery page 1, as an 8-action
-  grid next to the classic palette. `test_app_pk_grid` checks that the 8 actions get distinct colours
-  under both palettes. In the classic palette, 33% and 50% bets share a shade, as designed.
+  grid next to the classic palette. The 8 sample actions get 7 distinct colours under both presets
+  (`test_app_pk_eight_actions_colour_blind` asserts 7): palette.hpp buckets bets by pot fraction (C6 §1),
+  and the 33% and 50% bets both fall in `bet.le50`. So on the colour-blind page those two actions cannot
+  be told apart by colour (only by position and the chip labels). That is the palette's design, not a
+  component issue; it is flagged for the palette owner in §7.
 * **Not colour alone.** Blocked cells are hatched, isomorphic cards carry "~", the taken line action
   carries "›", selection and focus differ in colour and inset, and filtered chips change their border as
   well as their opacity.
@@ -139,15 +161,15 @@ models once and updates rows in place.
 
 | Component | S1 `in` / `in-out` / `out` | S1 callbacks / functions | Feed (C++) |
 |---|---|---|---|
-| `StrategyGrid` | `descriptions: [string]` (169), `selected-cells: [int]`, `in-out focus-cell: int`, `out has-keyboard-focus: bool`, `show-focus: bool` | `cell-toggled(int)`, `cell-activated(int)`, `focus-moved(int)`, `freeze-changed(bool)`; `focus-grid()` | `StrategyGridFeed{cells, bands, descriptions, selected}`; `apply(GridModel, FilterView)`, `set_selection` |
+| `StrategyGrid` | `descriptions: [string]` (169), `selected-cells: [int]`, `in-out focus-cell: int`, `out has-keyboard-focus: bool`, `out freeze: bool` (⌥ freeze as last reported), `show-focus: bool` | `cell-toggled(int)`, `cell-activated(int)`, `focus-moved(int)`, `freeze-changed(bool)`; `focus-grid()` | `StrategyGridFeed{cells, bands, descriptions, selected}`; `apply(GridModel, FilterView)`, `set_selection` |
 | `StrategyCell` | `dimmed: bool`, `description: string`, `empty-color: color` | none | none |
-| `ActionSummary` | `chip-states: [int]` (0 normal, 1 selected, 2 dimmed; display order), `descriptions: [string]`, `empty-text`, `in-out focus-chip: int` | `filter-cleared()`; `focus-summary()` | `ActionSummaryFeed{actions, mix, selected, chip_states, descriptions}`; `apply(GridModel, FilterView, ActionFilter)` |
+| `ActionSummary` | `chip-states: [int]` (0 normal, 1 selected, 2 dimmed; display order), `descriptions: [string]`, `empty-text`, `in-out focus-chip: int`, `out has-keyboard-focus: bool` | `filter-cleared()`; `focus-summary()` | `ActionSummaryFeed{actions, mix, selected, chip_states, descriptions}`; `apply(GridModel, FilterView, ActionFilter)` |
 | `HeatLegend` | `description: string` | none | `HeatLegendFeed{stops, low, mid, high, description}` |
 | `RangeGrid` | `blocked: [bool]`, `weight-texts: [string]`, `descriptions: [string]`, `fill-text-color: color`, `caption: string`, `in-out focus-cell: int`, `show-focus: bool`, `out hovered-cell: int` | `stroke-started(int class, bool erase, bool rect)`, `stroke-moved(int class)`, `key-painted(int class, bool erase)`, `brush-preset-requested(int 0..4)`; `focus-grid()`. S0's `paint(class, weight)` and `paint-finished()` still fire | `RangeEditor` (owns weights, brush and `RangeStroke`; `on_undo`, `on_brush_changed`), `RangeGridFeed`, `fill_text_color()` |
-| `WeightBar` (new) | `weight: float`, `weight-text: string` | `weight-changed(float)` | `RangeEditor::set_brush`, `brush_text` |
+| `WeightBar` (new) | `weight: float`, `weight-text: string`, `out slider-percent: float` | `weight-changed(float)` | `RangeEditor::set_brush`, `brush_text` |
 | `CardPicker` | `descriptions: [string]` (52), `suit-colors: [color]` (c d h s), `header-suit-colors`, `suit-symbols`, `hint`, `in-out focus-card: int`, `show-focus: bool`, `out hovered-card: int` | `focus-picker()` | `CardPickerFeed{cards, descriptions, suit_colors, header_suit_colors}`; `CardTyping` for `typed` |
 | `BoardSlots` | `highlighted: int`, `descriptions: [string]`, `suit-colors: [color]`, `card-width`, `card-height` | none | `BoardFeed{slots, descriptions, suit_colors, description}` |
-| `ComboDetail` | `caption`, `matrix: [int]` (16, row index or −1), `matrix-rows: [string]`, `matrix-columns: [string]`, `class-row: ComboRowData`, `show-class-row`, `statuses: [string]`, `descriptions: [string]`, `sort-column: int` (0 = combo, i + 1 = `columns[i]`), `sort-descending: bool`, `empty-text` | `sort-requested(int column)` | `ComboDetailFeed{rows, columns, statuses, descriptions, matrix, matrix_rows, matrix_columns, class_row, title, caption, empty_text, sort_column}` |
+| `ComboDetail` | `caption`, `matrix: [int]` (16, row index or −1), `matrix-rows: [string]`, `matrix-columns: [string]`, `class-row: ComboRowData`, `show-class-row`, `statuses: [string]`, `descriptions: [string]`, `sort-column: int` (0 = combo, i + 1 = `columns[i]`), `sort-descending: bool`, `empty-text`, `out table-overflows: bool`, `out table-scroll-x: length` | `sort-requested(int column)` | `ComboDetailFeed{rows, columns, statuses, descriptions, matrix, matrix_rows, matrix_columns, class_row, title, caption, empty_text, sort_column}` |
 | `LineView` (new) | `boxes: [LineBoxData]`, `box-width` | `action-clicked(int box, int engine_action)`, `chance-clicked(int box)`, `box-clicked(int box)` | `LineFeed{boxes}`; `apply(line_boxes(...), four_color)` |
 | `Sparkline` (new) | `commands`, `view-width`, `last-x`, `last-y`, `target-y`, `tint`, `description`, `empty-text` | none | `sparkline_path(xs, ys, log, &target, width / height)` |
 
@@ -173,11 +195,19 @@ because the exported `Gallery` uses them. Suggested wiring, all in `controller.c
      * `cell-toggled` → `click(c, true)`
      * `cell-activated` → `activate`
      * `focus-moved` → `focused`
-     * `freeze-changed` → `frozen`
+     * `freeze-changed` → `frozen`. The grid re-sends `cell-hovered` right after `freeze-changed(false)`,
+       so the plain `hover` handler catches up; no extra wiring is needed.
+   * The freeze works without keyboard focus (pointer modifiers), so SpotWindow may keep moving focus to
+     `keys` on `cell-clicked` as it does now. If the host wants key-driven freezing while the pointer
+     rests, it must leave focus on the grid after a click.
    * The combo detail shows `GridInteraction::detail_class()`.
 2. **Filter.**
    * `ActionSummary.action-clicked(a, add)` → `filter = toggled(filter, a, add)`.
-   * `filter-cleared` → `filter.clear()`.
+   * `filter-cleared` → `filter.clear()` (only sent while the summary has keyboard focus).
+   * The window's Esc (`browser.escape`) implements gui.md §2.12's order: `GridInteraction::clear()`
+     first (unpin, focus cell, selection), and only when that returns false, `filter.clear()`. The
+     summary no longer takes focus on a click, so this window handler sees Esc and Space after chip
+     clicks.
    * Then re-apply the grid feed and `ActionSummaryFeed`, and bind `chip-states` and `descriptions`.
    * S0's `action-clicked` already reaches the controller, so only the new properties need binding.
 3. **Combo detail.**
@@ -217,54 +247,68 @@ because the exported `Gallery` uses them. Suggested wiring, all in `controller.c
 * **`isolver-components --window S [DIR]`** shows the same pages in a real window. It turns a page every
   S/8 seconds, snapshots each page with `take_snapshot` when DIR is given, then quits. On a Mac it takes
   4 s.
-* **`isolver-components --test [DIR]`** runs 37 checks on `ComponentTestbed`.
+* **`isolver-components --test [DIR]`** runs 48 checks on `ComponentTestbed`.
   * It uses the real input path. Pointer and key events are dispatched to the window, so hit-testing,
     TouchArea and FocusScope all run. The callbacks go to the adapters and the C3′ logic, and the results
     come back to the models.
   * The checks cover:
     * The grid: hover, click and pin, ⇧ and Ctrl toggles, arrows and Return, Escape not consumed, the ⌥
-      freeze, leave.
+      freeze, leave; the freeze released when focus moves away with ⌥ held, the freeze from pointer
+      modifiers without focus, and the hover re-reported on release.
     * Pixels: 169 cells' band and not-in-range colours, and the 46 filtered Check bands dimmed.
-    * The filter loop: click, Ctrl-add, Esc, and the keyboard.
+    * The filter loop: click (no focus taken), Ctrl-add, Space and Esc not consumed after clicks, Esc
+      after `focus-summary()`, and the keyboard.
     * The range paint loop: a drag of 3 classes as one undo step, a toggle click, ⌥ erase, a ⇧ rectangle
-      that grows and shrinks, keys 2, Space and Delete.
-    * The picker: a click, a dead card, hover, typing "7h", arrows plus Return.
-    * Board slots, the combo sort and Copy, and line clicks.
+      that grows and shrinks, keys 2, Space and Delete; a drag out past the right and bottom edges paints
+      only the pressed class; a ⇧ rectangle overshooting the corner clamps to 22.
+    * The weight bar: drag the slider (weight-changed → brush), then keys 4 and 0 still move it.
+    * The picker: a click, a dead card, hover, typing "7h", "8" + Shift+"D" → 8d with Shift not typed,
+      Space (no focus card), Delete, F1 and Ctrl not typed, arrows plus Return.
+    * Board slots, the combo sort and Copy, the combo table fitting at 780 px and scrolling horizontally
+      at 330 px (a wheel event; the scroll is animated, so the check polls for up to 3 s), and line
+      clicks.
   * With DIR, it also writes `testbed.png`. It takes 0.5 s and is headless.
+  * The drag-out and slider checks were confirmed to fail with the pre-review components (3 other classes
+    painted; the slider stuck at 86.7% after keys 4 and 0).
 * **CTest:** `isolver_components_input` and `isolver_components_gallery` (60 s timeout each). Their names
   do not match `-R gpusolver_app`, so the current CI GUI job neither builds them nor runs them. See §7.
 
 ## 6. Results
 
+After the review fixes (§8), on the final tree:
+
 * **macOS arm64 (M-series), `build/gui` (`-DGPUSOLVER_BUILD_GUI=ON`).**
-  * `gpusolver_app_tests`: 59/59 (23 new pk tests).
+  * `gpusolver_app_tests`: 59/59 (23 pk tests; the CardTyping test gained the non-printable-key checks).
   * `ctest -R "gpusolver_app|isolver_components"`: 4/4.
-  * `isolver-components --test`: 37/37.
-  * S0 gate with the stub engine (`iSolver --gate DIR --engine hu_postflop_stub`): 0 failures, 6.8 s, the
-    same checks as S0, including `cell-click` on the extended StrategyGrid.
+  * `isolver-components --test`: 48/48 in 0.5 s.
+  * `isolver-components --gallery`: 8 PNGs. `--window 4`: exit 0 after 4.1 s, 8 snapshots.
+  * S0 gate with the stub engine (`iSolver --gate DIR --engine hu_postflop_stub`): 0 failures, 6.5 s, the
+    same checks as S0, including `cell-click` on the extended StrategyGrid and `cell-unpin` (Esc).
   * `iSolver --gallery --auto-quit 2`: exit 0.
 * **macOS `macos` preset (GUI off).**
   * Builds, and `gpusolver_app_tests` passes.
   * `ctest`: 15 passed, 1 skipped (schema), 2 failed: `gpusolver_api_header_check_engine` and `_poker`.
     These are false positives caused by the worktree's path. `cmake/api_header_check.cmake` rejects any
     include path that matches `omp/`, and `.worktrees/s1-comp/include/...` contains "s1-c**omp/**". No
-    API header changed here. On a checkout whose path has no "omp/", the tests pass.
+    API header changed here. On a checkout whose path has no "omp/", the tests pass (Linux below).
 * **Linux arm64 (Docker `gpusolver-gui:24.04`, clang 18, `linux-clang` preset, GUI on, `-j4`).**
-  * The worktree was mounted read-only and built in the container. Full `ctest`: 19 passed, 1 skipped
+  * The worktree was mounted read-only, copied and built in the container; the outputs were streamed back
+    with tar (the Docker VM does not share the scratchpad directory). Full `ctest`: 19 passed, 1 skipped
     (schema), including `isolver_components_input`, `isolver_components_gallery`, `gpusolver_app_tests`
-    and both API header checks.
-  * `isolver-components --test`: 37/37, headless with no X server.
+    and both API header checks. No Slint deprecation warnings.
+  * `isolver-components --test`: 48/48, headless with no X server.
   * `--gallery`: 8 PNGs, headless.
   * Under Xvfb: the S0 gate on the stub engine had 0 failures and exit 0. `isolver-gui --gallery
     --auto-quit 2` and `isolver-components --window 4` both exited 0, the latter writing 8 window
     snapshots.
-  * That run's only Slint warning was `viewport-height` being deprecated. The fix, `content-height` in
-    `combo_detail.slint`, was made afterwards and re-checked on macOS only.
+  * Linux's default font is wider: in the 620 px combo panels the value columns fit, but some 36 px
+    header titles elide ("Wei…", "Bet …"). The values themselves are not clipped.
 * **Snapshots:**
   * macOS: `/private/tmp/claude-501/s/590796259784/scratchpad/s1/components/mac/gallery/gallery_p{0..7}_*.png`
     (offscreen), `.../mac/window/gallery_window_p{0..7}_*.png` (real window, FemtoVG),
     `.../mac/test/testbed.png`, `.../mac/gate/gate_spot.png`.
-  * Linux: the same layout under `.../s1/components/linux/`.
+  * Linux: the same layout under `.../s1/components/linux/` (plus `build.log`, `ctest.log`,
+    `components_test.log`, `gate.txt`).
 
 ## 7. Deviations, doc issues and open items
 
@@ -290,5 +334,20 @@ because the exported `Gallery` uses them. Suggested wiring, all in `controller.c
   * The range grid's suit sub-grid and its lock overlay. C3′ `paint_class` honours a `locked` mask, but no
     component shows locks yet (S2, U4).
   * Card-picker metric colouring (`values: [Card: RGB]`). This waits for per-card values from the API.
-* **Combo detail with 8 actions** has 9 value columns plus Weight. In a 620 px panel the last column is
-  clipped even at the 36 px minimum width, and the table does not scroll horizontally.
+* **Colour-blind palette (for the palette owner, C6 §1).** The 33% and 50% bets share the `bet.le50`
+  bucket colour under both the classic and the Okabe–Ito preset, so an 8-action node shows 7 colours and
+  the colour-blind gallery page cannot tell those two actions apart by colour. If that matters, the
+  palette needs another bet shade (or size-exact overrides); the components draw whatever colours they get.
+
+## 8. Review fixes (second commit set)
+
+| Finding | Outcome |
+|---|---|
+| RangeGrid: a drag past the grid's edge painted the nearest edge classes | Fixed. `cell-at` returns −1 outside the grid unless a ⇧-rectangle stroke is active (its corner clamps). Tests: drag out right and below paints only the pressed class; a rectangle overshooting the corner reaches 22. |
+| StrategyGrid: ⌥ freeze could stick on, and needed keyboard focus | Fixed. `set-freeze` follows `e.modifiers.alt` on every pointer event, Alt key presses / releases with focus, and releases on focus loss; after a release the grid re-sends `cell-hovered`. New `out freeze`. Tests: focus moves with ⌥ held → released; freeze from pointer modifiers without focus; hover caught up on release. |
+| WeightBar: the slider stopped following `weight` after a drag | Fixed. A `changed weight` handler re-assigns the slider value. New `out slider-percent`. Test: drag the slider, then keys 4 and 0 move it to 100 and 0 (failed before the fix: stuck at 86.7). |
+| CardPicker: modifier and special keys were sent to `typed()` | Fixed. Only printable text goes to `typed()` (control characters, Delete, U+E000–U+F8FF and Space without a focus card are rejected); `CardTyping::feed` also ignores those texts without resetting. Tests: "8" + Shift+"D" → 8d with Shift not typed; Space, Delete, F1, Ctrl not typed; unit test in `test_app_pk_cards`. |
+| ActionSummary: a chip click took focus, so Space and Esc no longer reached the window | Fixed. `focus-on-click: false` and the chip no longer focuses on press; Esc / Space work only after Tab or `focus-summary()`. New `out has-keyboard-focus`. Tests: after clicks Space and Esc are not consumed; Esc after `focus-summary()` clears. §4.2 documents the window's Esc order. |
+| ComboDetail: a typical 2-action table with action EVs clipped at 620 px | Fixed. The matrix narrows to 28 px cells when needed (the typical case now fits), and the table is a `ScrollView` with a sticky header that scrolls horizontally when it still does not fit (8 actions). New `out table-overflows`, `out table-scroll-x`. Test: fits at 780 px, scrolls at 330 px. |
+| Doc: the colour-blind claim contradicted the test | Fixed in §3: 7 colours under both presets (33% and 50% bets share `bet.le50`); flagged for the palette owner in §7. |
+

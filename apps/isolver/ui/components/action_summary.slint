@@ -1,7 +1,12 @@
 // C10' ActionSummary: one chip per action plus a bar of the whole range's mix (gui.md §2.6). Clicking a chip
-// filters the grid to that action, ⌘ / Ctrl-click adds or removes one, Esc clears (v0.1 cut-list item,
-// §6.2). The component reports clicks and draws the state it is given; the filter itself is
-// gs::app::toggled() / filter_view() in the app core.
+// filters the grid to that action, ⌘ / Ctrl-click adds or removes one (v0.1 cut-list item, §6.2). The
+// component reports clicks and draws the state it is given; the filter itself is gs::app::toggled() /
+// filter_view() in the app core.
+//
+// Focus: a pointer click does not take keyboard focus (like a macOS button), so after a chip click Space
+// (units) and Esc (unpin, then clear the filter: gui.md §2.12) still reach the window's browser keys. Only
+// Tab or focus-summary() focus the summary; then ← → move the focus chip, Space / Return toggle it and Esc
+// clears the filter (Swift ActionSummary.onKeyPress(.escape) applied only while the view had focus).
 import { ActionChipData, GridBandData } from "../types.slint";
 import { Theme } from "../theme.slint";
 import { PkStyle } from "style.slint";
@@ -18,7 +23,8 @@ export component ActionSummary inherits Rectangle {
     in property <[string]> descriptions;      // per chip, accessibility ("Bet 18 (33%), 52.1%, 214.6 combos")
     in property <string> empty-text: "No actions at this node";
     in-out property <int> focus-chip: -1;     // keyboard focus (display index)
-    callback filter-cleared();                // Esc while a filter is active
+    callback filter-cleared();                // Esc while the summary has keyboard focus and a filter is active
+    out property <bool> has-keyboard-focus: fs.has-focus;
 
     public function focus-summary() { fs.focus(); }
     // Many actions (up to 8): the frequency moves to the second line, so the labels keep their room.
@@ -29,6 +35,7 @@ export component ActionSummary inherits Rectangle {
     accessible-label: "Actions";
 
     fs := FocusScope {
+        focus-on-click: false;
         key-pressed(e) => {
             if (e.text == Key.Escape && root.selected.length > 0) {
                 root.filter-cleared();
@@ -113,10 +120,6 @@ export component ActionSummary inherits Rectangle {
                     }
                     chip-area := TouchArea {
                         pointer-event(e) => {
-                            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
-                                fs.focus();
-                                root.focus-chip = i;
-                            }
                             if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.has-hover) {
                                 root.action-clicked(chip.action, e.modifiers.control || e.modifiers.meta);
                             }

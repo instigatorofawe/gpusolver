@@ -123,6 +123,16 @@ TEST(app_pk_card_typing) {
   CHECK(c && *c == card("Qc"));
   CHECK(!t.feed("9") && !t.feed(" "));  // space resets
   CHECK(t.pending().empty());
+  // Non-printable key texts keep the pending rank: Shift (U+0010) between "8" and "D", Delete, F1 (U+F704).
+  CHECK(!t.feed("8") && !t.feed("\x10"));
+  CHECK(t.pending() == "8");
+  CHECK(!t.feed("\x7f") && !t.feed("\xEF\x9C\x84"));
+  CHECK(t.pending() == "8");
+  c = t.feed("D");
+  CHECK(c && *c == card("8d"));
+  // Other non-ASCII text cannot be part of a card: it starts over.
+  CHECK(!t.feed("k") && !t.feed("\xC3\xA9"));  // é
+  CHECK(t.pending().empty());
 }
 
 TEST(app_pk_board_slots) {

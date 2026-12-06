@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 #include <slint-platform.h>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "app/cards.hpp"
@@ -637,6 +638,37 @@ int run_tests(const std::string& snapshot_dir) {
   events.clear();
   move(5, 5);
   t.check(tb->get_grid_hovered() == -1 && saw("hover:-1"), "grid: pointer leaves -> hovered-cell -1, cell-hovered(-1)");
+  // ⌥ freeze cannot get stuck: focus moves away while Alt is held, the release goes elsewhere.
+  events.clear();
+  tb->invoke_focus_grid();
+  w.dispatch_key_press_event(slint::SharedString(key_codes::Alt));
+  const bool frozen_by_key = ia.frozen && saw("freeze:1");
+  tb->invoke_focus_range();
+  slint::platform::update_timers_and_animations();  // runs `changed has-focus`
+  const bool released_on_blur = !ia.frozen && saw("freeze:0") && !tb->get_grid_freeze();
+  w.dispatch_key_release_event(slint::SharedString(key_codes::Alt));
+  t.check(frozen_by_key && released_on_blur, "grid: Alt pressed (grid focused) freezes; focus moving away releases the freeze");
+  // ⌥ freeze without keyboard focus (focus is on the range grid): follows the Alt modifier of pointer events.
+  events.clear();
+  w.dispatch_key_press_event(slint::SharedString(key_codes::Alt));
+  move(gcx(ajs), gcy(ajs));
+  const bool frozen_by_pointer = ia.frozen && saw("freeze:1") && ia.hovered != ajs;
+  move(gcx(0), gcy(0));
+  const bool still_frozen = ia.frozen && ia.hovered != 0;
+  w.dispatch_key_release_event(slint::SharedString(key_codes::Alt));  // not seen by the grid
+  move(gcx(1), gcy(1));
+  t.check(frozen_by_pointer && still_frozen && saw("freeze:0") && !ia.frozen && ia.hovered == 1,
+          "grid: without focus, a move with Alt held freezes, hovers are ignored; the next move without Alt "
+          "unfreezes and the hover follows again");
+  // Release while the pointer rests: the current hover is reported again.
+  events.clear();
+  tb->invoke_focus_grid();
+  w.dispatch_key_press_event(slint::SharedString(key_codes::Alt));
+  move(gcx(2), gcy(2));
+  const bool held = ia.frozen && ia.hovered == 1;
+  w.dispatch_key_release_event(slint::SharedString(key_codes::Alt));
+  t.check(held && !ia.frozen && ia.hovered == 2, "grid: Alt released -> the hover reached while frozen is reported again");
+  move(5, 5);
 
   // Pixels: band colours at the bottom of in-range cells (fill = weight), not-in-range grey.
   render();
@@ -674,10 +706,10 @@ int run_tests(const std::string& snapshot_dir) {
     const float chip_y = 600 + 6 + 8 + 6 + 19;
     events.clear();
     click(40, chip_y);  // the first chip: Bet 18 (engine index 1)
-    const bool first = saw("action:1") && filter == app::ActionFilter{1};
+    const bool first = saw("action:1") && filter == app::ActionFilter{1} && !tb->get_summary_has_focus();
     std::vector<int> states;
     for (size_t i = 0; i < tb->get_summary_states()->row_count(); ++i) states.push_back(*tb->get_summary_states()->row_data(i));
-    t.check(first && states == std::vector<int>{1, 2}, "summary: click Bet 18 -> action-clicked(1) -> filter {1}, chips selected / dimmed");
+    t.check(first && states == std::vector<int>{1, 2}, "summary: click Bet 18 -> action-clicked(1) -> filter {1}, chips selected / dimmed, no focus taken");
     // The check band of a mixed cell is now drawn at 25% alpha.
     render();
     int dimmed = 0, total = 0;
@@ -692,9 +724,16 @@ int run_tests(const std::string& snapshot_dir) {
     events.clear();
     with(key_codes::Control, [&] { click(200, chip_y); });  // second chip (Check) with Ctrl: add
     t.check(saw("action:0+") && filter == (app::ActionFilter{0, 1}), "summary: Ctrl-click Check -> action-clicked(0, add) -> filter {0, 1}");
+    // A click does not focus the summary: Space (units) and Esc (unpin, then filters) reach the window.
+    events.clear();
+    key(key_codes::Space);
+    key(key_codes::Escape);
+    t.check(events.empty() && filter == (app::ActionFilter{0, 1}) && !tb->get_summary_has_focus(),
+            "summary: after chip clicks, Space and Escape are not consumed by the summary");
+    tb->invoke_focus_summary();
     key(key_codes::Escape);
     t.check(saw("filter-cleared") && filter.empty() && tb->get_summary_selected()->row_count() == 0,
-            "summary: Escape -> filter-cleared -> no filter");
+            "summary: keyboard focus (focus-summary) + Escape -> filter-cleared -> no filter");
     events.clear();
     key(key_codes::Escape);
     t.check(!saw("filter-cleared"), "summary: Escape without a filter is not consumed");
@@ -776,6 +815,70 @@ int run_tests(const std::string& snapshot_dir) {
     t.check(saw("key:" + std::to_string(k)) && std::fabs(cw_of(k) - 0.5) < 1e-6, "range: Right + Space -> key-painted -> 50%");
     key(key_codes::Delete);
     t.check(saw("key:" + std::to_string(k) + "e") && cw_of(k) == 0, "range: Delete -> key-painted(erase) -> 0");
+    // A drag that leaves the grid paints nothing outside it (Swift GridGeometry.hit returns nil there).
+    {
+      const auto before = app::class_weights(ed.weights(), app::board_mask(d.flop));
+      const int start = app::class_at(4, 8);  // 94s
+      events.clear();
+      move(rcx(start), rcy(start));
+      press(rcx(start), rcy(start));
+      move(820, rcy(app::class_at(5, 0)));
+      move(900, rcy(app::class_at(9, 0)));
+      move(rcx(app::class_at(12, 3)), 420);
+      release(rcx(app::class_at(12, 3)), 420);
+      const auto after = app::class_weights(ed.weights(), app::board_mask(d.flop));
+      int changed = 0;
+      for (int c = 0; c < 169; ++c) changed += c != start && after[size_t(c)] != before[size_t(c)];
+      t.check(changed == 0 && after[size_t(start)] > 0 && !saw("moved:" + std::to_string(app::class_at(5, 12))) &&
+                  saw("finished"),
+              "range: press 94s, drag out past the right and bottom edges -> only 94s painted (" + std::to_string(changed) +
+                  " others changed)");
+      // A ⇧-rectangle still clamps: overshooting the bottom-right corner spans to 22.
+      events.clear();
+      w.dispatch_key_press_event(slint::SharedString(key_codes::Shift));
+      move(rcx(app::class_at(11, 11)), rcy(app::class_at(11, 11)));
+      press(rcx(app::class_at(11, 11)), rcy(app::class_at(11, 11)));
+      move(990, 420);
+      release(990, 420);
+      w.dispatch_key_release_event(slint::SharedString(key_codes::Shift));
+      const auto rect_after = app::class_weights(ed.weights(), app::board_mask(d.flop));
+      t.check(rect_after[size_t(app::class_at(12, 12))] > 0.49f && rect_after[size_t(app::class_at(11, 12))] > 0.49f,
+              "range: Shift-drag 33 past the corner -> the rectangle clamps to 22");
+    }
+    // WeightBar: the slider follows the brush after the user dragged it (the binding is not lost).
+    {
+      tb->set_brush_text(slint::SharedString(ed.brush_text()));
+      ed.on_brush_changed = [&] {
+        tb->set_range_brush(ed.brush());
+        tb->set_brush_text(slint::SharedString(ed.brush_text()));
+      };
+      std::vector<float> reported;
+      tb->on_brush_weight_changed([&](float wt) { reported.push_back(wt); ed.set_brush(wt); });
+      slint::platform::update_timers_and_animations();
+      const float initial = tb->get_brush_slider_percent();
+      // The slider sits after the "Weight" label: drag from its left part to the right.
+      move(560 + 70, 470 + 14);
+      press(560 + 70, 470 + 14);
+      move(560 + 110, 470 + 14);
+      move(560 + 150, 470 + 14);
+      release(560 + 150, 470 + 14);
+      slint::platform::update_timers_and_animations();
+      const float dragged = tb->get_brush_slider_percent();
+      t.check(std::fabs(initial - 50) < 0.5f && !reported.empty() && std::fabs(dragged - 50) > 1 &&
+                  std::fabs(ed.brush() * 100 - dragged) < 1.0f,
+              "weight bar: drag the slider " + std::to_string(int(initial)) + "% -> " + std::to_string(int(dragged)) +
+                  "% -> weight-changed -> brush " + ed.brush_text());
+      tb->invoke_focus_range();
+      key_s("4");
+      slint::platform::update_timers_and_animations();
+      const float after4 = tb->get_brush_slider_percent();
+      key_s("0");
+      slint::platform::update_timers_and_animations();
+      const float after0 = tb->get_brush_slider_percent();
+      t.check(std::fabs(after4 - 100) < 0.5f && std::fabs(after0) < 0.5f && ed.brush() == 0.0f,
+              "weight bar: after a drag, keys 4 and 0 still move the slider (" + std::to_string(after4) + ", " +
+                  std::to_string(after0) + ")");
+    }
   }
 
   // ---- CardPicker at (10, 410), 520 x 170 and BoardSlots at (560, 410) ----------------------------------------
@@ -786,8 +889,10 @@ int run_tests(const std::string& snapshot_dir) {
     tb->set_picker_descriptions(cf.descriptions);
     app::CardTyping typing;
     std::vector<int> picks;
+    std::vector<std::string> typed_texts;
     tb->on_picker_picked([&](int c) { picks.push_back(c); });
     tb->on_picker_typed([&](slint::SharedString s) {
+      typed_texts.emplace_back(std::string_view(s.data(), s.size()));
       if (auto c = typing.feed(std::string_view(s.data(), s.size()))) picks.push_back(*c);
     });
     const float pcw = (520.0f - 12 - 18 - 36) / 13, prh = (170.0f - 22 - 16 - 22 - 9) / 4;
@@ -804,6 +909,18 @@ int run_tests(const std::string& snapshot_dir) {
     key_s("7");
     key_s("h");
     t.check(picks == std::vector<int>{card("7h")}, "picker: typing 7 h -> typed() -> CardTyping -> 7h");
+    picks.clear();
+    key_s("8");
+    with(key_codes::Shift, [&] { key_s("D"); });
+    t.check(picks == std::vector<int>{card("8d")} && typed_texts == std::vector<std::string>{"7", "h", "8", "D"},
+            "picker: 8 then Shift+D -> 8d (Shift itself is not typed)");
+    tb->set_picker_focus(-1);
+    key(key_codes::Space);
+    key(key_codes::Delete);
+    key(key_codes::F1);
+    with(key_codes::Control, [] {});
+    t.check(typed_texts.size() == 4, "picker: Space without a focus card, Delete, F1 and Ctrl are not typed (" +
+                                         std::to_string(typed_texts.size() - 4) + " extra)");
     picks.clear();
     tb->set_picker_focus(card("As"));
     key(key_codes::RightArrow);
@@ -866,6 +983,23 @@ int run_tests(const std::string& snapshot_dir) {
                 ", first row source " + std::to_string(table.rows.front().source) + ")");
     click(10 + 780 - 6 - 24, 680 + 12);
     t.check(copied.rfind("combo\t", 0) == 0, "combo: Copy -> copy-requested -> TSV with a header");
+    // Narrow panel: the table scrolls horizontally instead of clipping its last columns.
+    const bool fits_wide = !tb->get_combo_overflows();
+    tb->set_combo_width(330);
+    render();
+    const bool overflows = tb->get_combo_overflows();
+    move(10 + 300, 680 + 100);
+    w.dispatch_pointer_scroll_event(pos(10 + 300, 680 + 100), -200, 0);
+    // Wheel scrolling is animated (real time): poll until it moved, at most 3 s.
+    float scrolled = 0;
+    for (int i = 0; i < 150 && scrolled <= 20; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      slint::platform::update_timers_and_animations();
+      scrolled = tb->get_combo_scroll_x();
+    }
+    t.check(fits_wide && overflows && scrolled > 20,
+            "combo: 780 px fits; 330 px overflows and scrolls horizontally (" + std::to_string(int(scrolled)) + " px" + (fits_wide ? "" : ", 780 px overflows") + (overflows ? "" : ", 330 px fits") + ")");
+    tb->set_combo_width(780);
   }
 
   // ---- LineView at (10, 880), 780 x 110 ---------------------------------------------------------------------

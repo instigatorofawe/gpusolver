@@ -48,6 +48,7 @@ export component RangeGrid inherits Rectangle {
     private property <float> brush: Math.clamp(brush-weight, 0, 1);
     private property <bool> stroking: false;
     private property <bool> stroke-erase: false;
+    private property <bool> stroke-rect: false;
     private property <int> last-cell: -1;
 
     for w[i] in weights: Rectangle {
@@ -138,8 +139,12 @@ export component RangeGrid inherits Rectangle {
         }
 
         TouchArea {
+            // The class under (px, py); -1 outside the grid, so a drag that overshoots the edge paints nothing
+            // (Swift GridGeometry.hit). A ⇧-rectangle stroke clamps instead: its corner follows the pointer
+            // along the edge, as the rectangle cannot leave the grid.
             function cell-at(px: length, py: length) -> int {
                 if (weights.length == 0) { return -1; }
+                if (!root.stroke-rect && (px < 0 || py < 0 || px >= self.width || py >= self.height)) { return -1; }
                 return Math.clamp(Math.floor(py / (ch + gap)), 0, 12) * 13 + Math.clamp(Math.floor(px / (cw + gap)), 0, 12);
             }
             function is-blocked(c: int) -> bool {
@@ -163,11 +168,13 @@ export component RangeGrid inherits Rectangle {
                     root.focus-cell = c;
                     root.stroking = true;
                     root.stroke-erase = e.modifiers.alt;
+                    root.stroke-rect = e.modifiers.shift;
                     root.last-cell = c;
                     root.stroke-started(c, e.modifiers.alt, e.modifiers.shift);
                     if (!self.is-blocked(c)) { root.paint(c, e.modifiers.alt ? 0 : root.brush); }
                 } else if (e.kind == PointerEventKind.up && root.stroking) {
                     root.stroking = false;
+                    root.stroke-rect = false;
                     root.last-cell = -1;
                     root.paint-finished();
                 }

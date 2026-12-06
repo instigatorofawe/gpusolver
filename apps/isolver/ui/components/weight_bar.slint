@@ -8,6 +8,11 @@ export component WeightBar inherits HorizontalLayout {
     in property <float> weight: 1;           // 0..1, the current brush
     in property <string> weight-text: "100%";  // formatted by the app core
     callback weight-changed(float);
+    out property <float> slider-percent: slider.value;  // what the slider shows (tests)
+
+    // `value: weight * 100` alone is lost the first time the user drags (the Slider assigns its own value
+    // and Slint drops the binding), so later preset keys would not move it: re-assign on every change.
+    changed weight => { slider.value = root.weight * 100; }
 
     spacing: 6px;
     alignment: start;
@@ -17,7 +22,7 @@ export component WeightBar inherits HorizontalLayout {
         font-size: Theme.font-normal;
         vertical-alignment: center;
     }
-    Slider {
+    slider := Slider {
         width: 140px;
         minimum: 0;
         maximum: 100;

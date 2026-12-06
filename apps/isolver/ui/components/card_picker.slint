@@ -1,8 +1,9 @@
 // C10' CardPicker: 4 x 13 card grid for chance nodes and the board (gui.md §2.8, D17): columns A..2, rows
 // ♠ ♥ ♦ ♣. States: available, isomorphic ("~", solved through its representative), dead (not pickable),
 // current (accent). Hovering shows the card's description (gs::app::picker_cards) in the status line.
-// Keyboard: arrows move the focus card, Return / Space pick it, any other text goes to typed() (a card is
-// typed as "8d"; gs::app::CardTyping assembles it). Colouring by a metric is v0.2 (adds a `values` input).
+// Keyboard: arrows move the focus card, Return / Space pick it, other printable text goes to typed() (a card
+// is typed as "8d"; gs::app::CardTyping assembles it); modifier, function and editing keys are rejected.
+// Colouring by a metric is v0.2 (adds a `values` input).
 import { CardData } from "../types.slint";
 import { Theme } from "../theme.slint";
 import { PkStyle } from "style.slint";
@@ -120,14 +121,18 @@ export component CardPicker inherits Rectangle {
                 if (cards[root.focus-card].state != 2) { root.picked(cards[root.focus-card].card); }
                 return accept;
             }
-            if (e.modifiers.control || e.modifiers.meta || e.text == Key.Escape || e.text == Key.Tab || e.text == Key.Backspace) {
+            if (e.modifiers.control || e.modifiers.meta) { return reject; }
+            // Only printable text is typing. Slint encodes the other keys as text too: control characters
+            // (Shift, Ctrl, Alt, Meta and their right-hand twins, Escape, Tab, Backspace, Return: below
+            // U+0020), Delete (U+007F) and the private-use range from U+F700 (arrows, F1-F24, Home, Insert,
+            // ...). Those, and Space without a focus card (the browser's units key, gui.md §2.12), go on to
+            // the window. A held Shift therefore does not interrupt "8" + "D".
+            if (e.text == "" || e.text == " " || e.text < " " || e.text == Key.Delete
+                || (e.text >= "\u{E000}" && e.text < "\u{F900}")) {
                 return reject;
             }
-            if (e.text != "") {
-                root.typed(e.text);
-                return accept;
-            }
-            return reject;
+            root.typed(e.text);
+            return accept;
         }
         TouchArea {
             function card-at(px: length, py: length) -> int {

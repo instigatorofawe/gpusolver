@@ -2,7 +2,9 @@
 // suit of the high card, column = suit of the low card; each cell is the combo's action mix), then one row
 // per combo (strategy bar, per-action frequency, EV, per-action EV, Eq, EQR, Weight) and the class row.
 // Clicking a column header asks for a sort; Copy asks for the clipboard text; `frozen` shows that ⌥ holds
-// the detail. Rows, sorting and the text are gs::app::combo_table() / combo_table_tsv() (pk_combo.hpp).
+// the detail. Narrow panels first get a narrower suit matrix; a table that still does not fit (many actions
+// with per-action EVs) scrolls horizontally under a header that stays on top. Rows, sorting and the text are gs::app::combo_table() / combo_table_tsv() (pk_combo.hpp).
+import { ScrollView } from "std-widgets.slint";
 import { ComboRowData } from "../types.slint";
 import { Theme } from "../theme.slint";
 import { PkStyle } from "style.slint";
@@ -35,14 +37,22 @@ export component ComboDetail inherits Rectangle {
     accessible-label: "Combo detail " + title;
 
     private property <length> row-h: 17px;
-    private property <length> mcell-w: 38px;
     private property <length> mlabel-w: 24px;
     private property <length> combo-w: 52px;
     private property <length> strat-w: 84px;
+    private property <length> min-val-w: 36px;
+    // The table at its narrowest value columns; the matrix cells shrink from 38 to 28 px when it would not
+    // fit beside the wide matrix (a 620 px panel with 2 actions and per-action EVs: 8 value columns).
+    private property <length> table-min-w: combo-w + strat-w + columns.length * min-val-w + 8px;
+    private property <length> mcell-w: root.width - (12px + mlabel-w + 4 * (38px + 3px) + 12px) >= table-min-w ? 38px : 28px;
     // Value columns share the width left of the strategy bar: 50 px each, down to 36 px with many actions.
-    private property <length> val-w: Math.clamp((root.width - table-x - combo-w - strat-w - 8px) / Math.max(1, columns.length), 36px, 50px);
+    private property <length> val-w: Math.clamp((root.width - table-x - combo-w - strat-w - 8px) / Math.max(1, columns.length), min-val-w, 50px);
     private property <length> top: 26px;
     private property <length> table-x: matrix.length == 16 ? 12px + mlabel-w + 4 * (mcell-w + 3px) + 12px : 8px;
+    private property <length> table-w: combo-w + strat-w + columns.length * val-w;
+    // The table is wider than its room: it scrolls horizontally (tests and the gallery read these).
+    out property <bool> table-overflows: rows.length > 0 && table-w > root.width - table-x - 4px;
+    out property <length> table-scroll-x: -table.content-x;
 
     // Header line.
     Text {
@@ -133,56 +143,21 @@ export component ComboDetail inherits Rectangle {
         }
     }
 
-    // Table header (click to sort).
-    if rows.length > 0: Rectangle {
+    // The table: rows, the class row, and the header on top (it stays at the top while the rows scroll
+    // vertically, and scrolls horizontally with them). Clicking a header asks for a sort.
+    table := ScrollView {
         x: table-x;
         y: top;
-        height: row-h;
-        width: combo-w + strat-w + columns.length * val-w;
-        Text {
-            x: 0px;
-            width: combo-w;
-            text: "combo" + (sort-column == 0 ? (sort-descending ? " ▼" : " ▲") : "");
-            color: PkStyle.header-text;
-            font-size: Theme.font-small;
-            font-weight: 700;
-            TouchArea { clicked => { root.sort-requested(0); } }
-        }
-        Text {
-            x: combo-w;
-            width: strat-w;
-            text: "strategy";
-            color: PkStyle.header-text;
-            font-size: Theme.font-small;
-            font-weight: 700;
-        }
-        for c[j] in columns: Text {
-            x: combo-w + strat-w + j * val-w;
-            width: val-w - 4px;
-            text: c + (sort-column == j + 1 ? (sort-descending ? " ▼" : " ▲") : "");
-            color: PkStyle.header-text;
-            font-size: Theme.font-small;
-            font-weight: 700;
-            horizontal-alignment: right;
-            overflow: elide;
-            accessible-role: AccessibleRole.button;
-            accessible-label: "Sort by " + c;
-            TouchArea { clicked => { root.sort-requested(j + 1); } }
-        }
-    }
-
-    // Rows, then the class row (scrolls under the fixed header).
-    if rows.length > 0: Flickable {
-        x: table-x;
-        y: top + row-h;
-        width: combo-w + strat-w + columns.length * val-w;
-        height: root.height - top - row-h;
-        content-height: (rows.length + (show-class-row ? 1 : 0)) * row-h + 4px;
+        width: root.width - table-x - 4px;
+        height: root.height - top;
+        visible: rows.length > 0;
+        content-width: table-w;
+        content-height: (rows.length + 1 + (show-class-row ? 1 : 0)) * row-h + 4px;
         for r[i] in rows: Rectangle {
             x: 0px;
-            y: i * row-h;
+            y: (i + 1) * row-h;
             height: row-h;
-            width: combo-w + strat-w + columns.length * val-w;
+            width: table-w;
             opacity: r.state == 0 ? 1 : 0.5;
             accessible-role: AccessibleRole.text;
             accessible-label: i < descriptions.length ? descriptions[i] : r.combo;
@@ -216,9 +191,9 @@ export component ComboDetail inherits Rectangle {
         }
         if rows.length > 0 && show-class-row: Rectangle {
             x: 0px;
-            y: rows.length * row-h + 2px;
+            y: (rows.length + 1) * row-h + 2px;
             height: row-h;
-            width: combo-w + strat-w + columns.length * val-w;
+            width: table-w;
             Rectangle { x: 0px; y: 0px; height: 1px; background: Theme.panel-border; }
             Text { x: 0px; width: combo-w; text: class-row.combo; color: Theme.text; font-size: Theme.font-small; font-weight: 700; vertical-alignment: center; }
             if class-row.bands.length > 0: StrategyCell {
@@ -238,6 +213,48 @@ export component ComboDetail inherits Rectangle {
                 font-weight: 700;
                 horizontal-alignment: right;
                 vertical-alignment: center;
+            }
+        }
+        // Header: in the viewport (so it scrolls horizontally), at the visible top (y undoes the vertical scroll).
+        Rectangle {
+            x: 0px;
+            y: -table.content-y;
+            height: row-h;
+            width: table-w;
+            background: root.background;
+            Text {
+                x: 0px;
+                width: combo-w;
+                text: "combo" + (sort-column == 0 ? (sort-descending ? " ▼" : " ▲") : "");
+                color: PkStyle.header-text;
+                font-size: Theme.font-small;
+                font-weight: 700;
+                accessible-role: AccessibleRole.button;
+                accessible-label: "Sort by combo";
+                accessible-action-default => { root.sort-requested(0); }
+                TouchArea { clicked => { root.sort-requested(0); } }
+            }
+            Text {
+                x: combo-w;
+                width: strat-w;
+                text: "strategy";
+                color: PkStyle.header-text;
+                font-size: Theme.font-small;
+                font-weight: 700;
+            }
+            for c[j] in columns: Text {
+                x: combo-w + strat-w + j * val-w;
+                width: val-w - 4px;
+                text: c + (sort-column == j + 1 ? (sort-descending ? " ▼" : " ▲") : "");
+                color: PkStyle.header-text;
+                font-size: Theme.font-small;
+                font-weight: 700;
+                horizontal-alignment: right;
+                overflow: elide;
+                accessible-role: AccessibleRole.button;
+                accessible-label: "Sort by " + c;
+                accessible-action-default => { root.sort-requested(j + 1); }
+                TouchArea { clicked => { root.sort-requested(j + 1); } }
             }
         }
     }
