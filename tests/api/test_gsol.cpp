@@ -3,6 +3,7 @@
 //    cannot drift silently; E7a's production writer must pass the same comparison.
 // 2. An independent read-back: header fields, section table, alignment, tree fingerprint against a tree
 //    rebuilt from the spot's config, hands, and u16 strategies within quantization of the solver's.
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -117,11 +118,17 @@ TEST(api_gsol_golden_read_back) {
   }
   CHECK_EQ(seen, records);
   CHECK_EQ(q, st.size());
-  CHECK(max_err <= 1.0 / 65535 + 1e-6 * (records + 1));
+  // Largest-remainder rounding: every action, the remainder included, within one unit (plus the float
+  // strategy's deviation of its row sum from 1).
+  CHECK(max_err <= 1.0 / 65535 + 1e-6);
 
   // Summary: root EVs sum to the pot (no rake), exploitability small after 300 iterations.
   const auto sm = gs::test::json::parse(sec["summary/root"]);
   CHECK_NEAR(sm["ev"][0].num + sm["ev"][1].num, 100.0, 1e-3);
+  // MES in the same pot-share convention: MES >= EV per seat, and (Σ MES − pot) / 2 = exploitability.
+  CHECK(sm["mes"][0].num >= sm["ev"][0].num - 1e-6);
+  CHECK(sm["mes"][1].num >= sm["ev"][1].num - 1e-6);
+  CHECK_NEAR((sm["mes"][0].num + sm["mes"][1].num - 100.0) / 2, sm["exploitability_chips"].num, 1e-6);
   CHECK(sm["exploitability_pct"].num < 1.0);
   CHECK_EQ(int(sm["iteration"].num), gsol::kGoldenIterations);
 }
@@ -144,4 +151,36 @@ TEST(api_gsol_rejects_corrupt) {
     threw = true;
   }
   CHECK(threw);
+}
+
+TEST(api_gsol_quantize_u16) {
+  // Ties go to the lower action index; the units always sum to 65535.
+  uint16_t q[8];
+  const float half[3] = {0.5f, 0.5f, 0.f};
+  gsol::quantize_u16(half, 1, 3, q);
+  CHECK_EQ(q[0], uint16_t(32768));
+  CHECK_EQ(q[1], uint16_t(32767));
+  CHECK_EQ(q[2], uint16_t(0));
+  // k up to 8: every action (the last included) within one unit of p_a / Σp.
+  uint64_t x = 0x9E3779B97F4A7C15ull;
+  double worst = 0;
+  for (int trial = 0; trial < 20000; ++trial) {
+    const int k = 2 + trial % 7;
+    float p[8];
+    double sum = 0;
+    for (int a = 0; a < k; ++a) {
+      x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+      p[a] = (trial % 3 == 0 && a % 2) ? 0.f : float(double(x >> 11) / 9007199254740992.0);
+      sum += p[a];
+    }
+    if (sum == 0) continue;
+    gsol::quantize_u16(p, 1, k, q);
+    uint32_t tot = 0;
+    for (int a = 0; a < k; ++a) {
+      tot += q[a];
+      worst = std::max(worst, std::fabs(q[a] / 65535.0 - p[a] / sum));
+    }
+    CHECK_EQ(tot, 65535u);
+  }
+  CHECK(worst <= 1.0 / 65535 + 1e-12);
 }

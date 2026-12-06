@@ -2,8 +2,8 @@
 """Validates the C2 golden examples against schemas/gs.spotdoc.v1.json (and gs.spot.v1.json), and checks
 that a set of deliberately broken variants is rejected.
 
-Usage: python3 tools/schemas/validate.py            (needs the `jsonschema` package; exits 0 with a
-                                                     notice when it is missing, so CTest does not fail)
+Usage: python3 tools/schemas/validate.py            (needs the `jsonschema` package; without it, exits
+                                                     77, which CTest reports as "Skipped", not "Passed")
 """
 import copy
 import json
@@ -17,8 +17,9 @@ try:
     import jsonschema
     from referencing import Registry, Resource
 except ImportError:
-    print("jsonschema not installed: skipped (pip install jsonschema)")
-    sys.exit(0)
+    print("jsonschema not installed: SKIPPED, nothing validated (pip install jsonschema, or configure with "
+          "-DPython3_EXECUTABLE=<a venv python that has it>)")
+    sys.exit(77)
 
 
 def load(p):

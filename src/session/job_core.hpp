@@ -38,6 +38,10 @@ struct JobCoreOptions {
   uint32_t check_every = 10;     // measure the primary metric every N iterations ...
   double fine_ratio = 1.5;       // ... and after every batch once metric <= fine_ratio x target
   size_t max_trace_points = 4096;
+  // Deterministic mode (fixture dumps, tests; never set by the app):
+  uint32_t fixed_batch = 0;               // > 0: every batch is exactly this many iterations (no batch_ms sizing)
+  double simulated_ms_per_iteration = 0;  // > 0: time comes from the iteration count, not the clock
+                                          // (elapsed = iterations x this, build time 0 s)
 };
 
 class JobCore : public std::enable_shared_from_this<JobCore> {

@@ -49,12 +49,28 @@ per class of strategically identical cards (suit isomorphism, `isomorphism.hpp`)
 a path before reading data:
 
 1. Start with the identity suit permutation `perm` (display suit → solved suit) and the solved board =
-   the spot board.
-2. For each `D` step, map the dealt card through `perm`; if its suit is interchangeable on the solved board
-   with a smaller suit (both suits hold the same set of ranks, and the ranges are suit-symmetric), the
-   **representative** is the card of the same rank with the smallest such suit. Swap the two suits in
-   `perm` (composition), append the representative to the solved board.
+   the spot board (the **root board**: 3 cards for a flop spot, 4 for a turn spot, 5 for a river spot).
+2. For each `D` step, map the dealt card through `perm`. At this chance node (solved board so far), a suit
+   transposition `(a b)` is a **symmetry** only if all three hold (the engine's rule, `isomorphism.hpp`):
+   - it maps the **root board** to itself as a set (suits `a` and `b` hold the same ranks on the root
+     board),
+   - it **fixes every card dealt after the root** (no turn / earlier dealt card has suit `a` or `b`), and
+   - the ranges are suit-symmetric under it (`weights[p][i] == weights[p][σ(i)]`; true for range-text
+     ranges without suit-specific weights).
+
+   Symmetries generate classes of interchangeable suits. The **representative** of the dealt card is the
+   card of the same rank with the **smallest suit in its class**. If it differs from the card, swap the two
+   suits in `perm` (composition). Append the representative to the solved board.
 3. Action steps are unchanged (amounts do not depend on suits).
+
+Equal rank sets on the board **so far** are not enough: on the rainbow flop QsJh2d with turn 2c, clubs and
+diamonds both hold {2}, but `(c d)` does not map the flop to itself, so the engine instantiates both 3c and
+3d on the river and neither resolves through the other. A flop with no symmetry (any rainbow flop) never
+has one later in the tree.
+
+The engine is the reference: `api_path_vectors_engine_resolution` (tests/api/test_paths.cpp) recomputes
+every vector's `resolved` and `perm` with `next_card_outcomes` on the spot's ranges, and the stub
+(`StubGame::representative`) implements the same rule.
 
 `NodeView.resolved_path` is the solved instance; `NodeHeader.path` and `board` stay in display suits.
 Per-hand data is returned in **display** suits (the source applies the inverse permutation to the 1326
@@ -66,6 +82,8 @@ arrays), so the grid never sees a permuted hand. Example on QsJh2h (clubs and di
 | `X/X/D8d/X/X/D3d` | `X/X/D8c/X/X/D3c` | `d c h s` |
 | `X/X/D8d/X/X/D8c` | `X/X/D8c/X/X/D8d` | `d c h s` (8c displayed → 8d solved; d no longer interchangeable) |
 | `X/X/DAh` | `X/X/DAh` | identity (hearts are not interchangeable) |
+
+On the rainbow QsJh2d nothing resolves: `X/X/D2c/X/X/D3d` → `X/X/D2c/X/X/D3d`, identity.
 
 The ChanceView lists all 52 cards in card-index order with `dealt` / `isomorphic` (with its representative)
 / `dead` (on the board or earlier on the path). The database (v0.4+) resolves through the canonical-board
@@ -135,8 +153,11 @@ ignored (forward compatibility).
 
 `tests/fixtures/path/<spot>.json` (`gs.pathvectors/1`) are generated from the **engine's** `ActionTree`
 (`tools/path_vectors/make_path_vectors.py`, `bench/tree_info --dump`) for the goldens S3 QsJh2h (two-tone
-flop) and S3 QsJh2d (rainbow). Each vector: `kind` (N decision, T terminal, D chance), `display`, `pio`,
-`resolved`, `perm` (display suit → solved suit over `cdhs`).
+flop) and S3 QsJh2d (rainbow). One-deal paths use every turn card of the generator's list (8d, Ah, 2c, Qd,
+8c, Ks); two-deal paths rotate through all turn × river pairs (rivers 3d, 8c, Kh, 2d, Qc), so every turn
+appears with rivers. `resolved` / `perm` are checked against the engine (§2). Each vector: `kind`
+(N decision, T terminal, D chance), `display`, `pio`, `resolved`, `perm` (display suit → solved suit over
+`cdhs`).
 
 - C++ `tests/api/test_paths.cpp`: navigate each display path; `header.pio_id` == `pio`, `resolved_path` ==
   `resolved`, `canonical_path(pio)` == `display`. On the W0 stub only paths inside its smaller tree are

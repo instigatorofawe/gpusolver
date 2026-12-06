@@ -304,7 +304,9 @@ void JobCore::do_build() noexcept {
     }
     if (threads == 0 && req.options.threads != 0) threads = req.options.threads;
     b->set_performance(perf, threads);
-    const double secs = std::chrono::duration<double>(Clock::now() - t0).count();
+    const double secs = opts_.simulated_ms_per_iteration > 0
+                            ? 0.0
+                            : std::chrono::duration<double>(Clock::now() - t0).count();
     {
       std::lock_guard lk(mu_);
       spot_json_ = b->spot_json();
@@ -358,7 +360,9 @@ void JobCore::run_batch() noexcept {
       tg = targets_;
     }
     const uint32_t it0 = backend_->iteration();
-    uint32_t k = ms_per_iteration_ > 0 ? uint32_t(std::max(1.0, std::round(opts_.batch_ms / ms_per_iteration_))) : 1;
+    uint32_t k = opts_.fixed_batch > 0     ? opts_.fixed_batch
+                 : ms_per_iteration_ > 0 ? uint32_t(std::max(1.0, std::round(opts_.batch_ms / ms_per_iteration_)))
+                                         : 1;
     if (tg.max_iterations > 0) k = std::min(k, tg.max_iterations > it0 ? tg.max_iterations - it0 : 1u);
     const bool warming = it0 == 0 && backend_->needs_warmup();
     if (warming) {
@@ -367,7 +371,9 @@ void JobCore::run_batch() noexcept {
     }
     const auto t0 = Clock::now();
     backend_->iterate(k);
-    const double dt = std::chrono::duration<double>(Clock::now() - t0).count();
+    const double dt = opts_.simulated_ms_per_iteration > 0
+                          ? opts_.simulated_ms_per_iteration * k / 1000.0
+                          : std::chrono::duration<double>(Clock::now() - t0).count();
     run_elapsed_s_ += dt;
     const double ms = dt * 1000.0 / k;
     ms_per_iteration_ = ms_per_iteration_ > 0 && !warming ? 0.7 * ms_per_iteration_ + 0.3 * ms : ms;

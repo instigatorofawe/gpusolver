@@ -22,9 +22,22 @@ session::BackendFactory backend_factory() {
     out = {};
     if (engine_id == "hu_postflop") return stub::make_stub_backend();
     if (engine_id == "hu_postflop_stub_warmup") return stub::make_stub_backend({8, true});  // tests
+    if (engine_id == "hu_postflop_fixtures") return stub::make_stub_backend({15, false});  // dump_fixtures
     out = {Code::kNotFound, "unknown engine id: " + engine_id, ""};
     return nullptr;
   };
+}
+
+session::JobCoreOptions job_options(const std::string& engine_id) {
+  session::JobCoreOptions o;
+  if (engine_id == "hu_postflop_fixtures") {
+    // Reproducible dumps: batches of 10 (= check_every, so every batch is measured) and simulated time at the
+    // stub's nominal 8 ms per iteration; the backend still sleeps 15 ms per iteration so a poller can catch a
+    // given iteration while Running.
+    o.fixed_batch = 10;
+    o.simulated_ms_per_iteration = 8;
+  }
+  return o;
 }
 
 uint64_t physical_memory() {

@@ -53,9 +53,11 @@ if(GPUSOLVER_BUILD_TESTS)
     add_test(NAME gpusolver_api_noexcept_check
       COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/api_check/check_noexcept.py
               ${PROJECT_SOURCE_DIR}/include/gpusolver/api)
-    # C2: goldens validate, broken variants are rejected (skips with a notice without `jsonschema`).
+    # C2: goldens validate, broken variants are rejected. Without `jsonschema` the script exits 77 and CTest
+    # reports the test as Skipped (not Passed).
     add_test(NAME gpusolver_schema_validate
       COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/schemas/validate.py)
+    set_tests_properties(gpusolver_schema_validate PROPERTIES SKIP_RETURN_CODE 77)
   endif()
 endif()
 

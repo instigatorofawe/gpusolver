@@ -54,12 +54,15 @@ inline std::string golden_bytes(GoldenSolve& g) {
   const std::string tree = tree_section(g.tree);
   const std::string hands = hands_section(s);
   const RootValues rv = s.root_values();
+  // Pot-share convention for every value (nodeview.md §5): MES = best-response value + starting pot / 2.
   const auto br = s.best_response_values();
+  const double half_pot = 0.5 * double(golden_config().starting_pot);
+  const std::array<double, 2> mes{br[0] + half_pot, br[1] + half_pot};
   const double expl = s.exploitability(), expl_pct = s.exploitability_pct();
   const std::string summary = "{\"ev\":[" + num(rv.game_value[0]) + "," + num(rv.game_value[1]) + "],\"exploitability_chips\":" +
                               num(expl) + ",\"exploitability_pct\":" + num(expl_pct) +
-                              ",\"iteration\":" + std::to_string(s.iterations()) + ",\"mes\":[" + num(br[0]) + "," +
-                              num(br[1]) + "]}";
+                              ",\"iteration\":" + std::to_string(s.iterations()) + ",\"mes\":[" + num(mes[0]) + "," +
+                              num(mes[1]) + "]}";
   std::vector<Section> secs;
   secs.push_back({"tree", "raw", "", true, tree});
   secs.push_back({"hands", "raw", "", true, hands});

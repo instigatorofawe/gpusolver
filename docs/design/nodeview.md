@@ -45,8 +45,9 @@ loaded file, later the database. Consumers: U4a, U4b, E7a, `HandMath`, the fixtu
 
 - `strategy[a][c]`: the **average** strategy of the actor for combo `c` and action `a`; rows sum to 1 for
   present combos. At iteration 0 it is uniform.
-- `action_freq[a]` (combo frequency): reach-weighted share of the actor's combos taking action `a`
-  = Σ_c reach·strategy / Σ_c reach. This is also `NodeHeader.action_freq` in line headers.
+- `action_freq[a]` (combo frequency, Pio's default): reach-weighted share of the actor's combos taking
+  action `a` = Σ_c reach·strategy / Σ_c reach. This is also `NodeHeader.action_freq` in line headers.
+  It deliberately uses **reach alone**, not the matchup weights of §5 that the value aggregates use.
 - `action_freq_real[a]` (real frequency, v0.2 / E2b): the same, weighted additionally by each combo's
   opponent matchups (`matchups[actor][c]`: opponent reach compatible with the combo, i.e. card removal).
   Empty in v0.1. The UI labels which one is shown.
@@ -58,18 +59,36 @@ loaded file, later the database. Consumers: U4a, U4b, E7a, `HandMath`, the fixtu
 - **EV convention** (Pio's [Pio S4]): `ev[s][c]` = chips combo `c` of seat `s` expects to **win from the pot
   as it stands at this node**, counting future bets and calls by both players; folding = 0. Money already in
   the pot is not "own money": a hand that checks down a 100-chip pot with 60% equity has EV 60.
-  Consequently Σ over the two seats of the range-average EVs (`seat_ev`) equals the pot at the node (no
-  rake). The engine already normalizes the root this way (`RootValues.game_value` sums to the starting pot);
   E2 pins inner nodes, including the **uncalled-bet** case: at a node where seat `s` faces a bet, the bet is
   in `pot`, and the bettor's EV includes getting it back when the opponent folds.
+- **Range-level weights** (the normalization of postflop-solver and `RootValues`): every range-level
+  value aggregate weights combo `c` of seat `s` by
+  `w[s][c] = reach[s][c] × matchups[s][c]`, where `matchups[s][c]` = Σ of the opponent's reach over the
+  opponent combos compatible with `c` and the board (card removal). Both seats' weights then describe the
+  same joint distribution of hand pairs (Σ_c w[0][c] = Σ_c w[1][c]), so the range averages are consistent.
+  Plain reach weighting is **wrong** for values: on the C9 golden river spot it gives seat EVs 72.55 +
+  26.44 = 98.99 for a 100-chip pot (card removal), while the matchup weights give 74.08 + 25.92 = 100.
+  (`matchups` as a per-hand output field is v0.2 / E2b; the weights are computed internally from v0.1.)
 - `action_ev[a][c]` (actor only): EV of combo `c` if it takes action `a` here and follows the average
   strategy afterwards; Σ_a strategy·action_ev = ev[actor][c]. Fold = 0.
-- `action_ev_avg[a]`: reach-weighted average of `action_ev[a]` over present combos.
+- `action_ev_avg[a]`: average of `action_ev[a]` over the actor's present combos **taking the action**,
+  weighted by `w[actor][c] × strategy[a][c]`. Then Σ_a f_a · action_ev_avg[a] = seat_ev[actor] with
+  f_a = Σ_c w·strategy[a] / Σ_c w (the matchup-weighted frequency, `action_freq_real` from v0.2). 0 when no
+  combo takes the action.
 - `equity[s][c]`: showdown share against the opponent's range **at this node** (reach-weighted, card removal
   applied), board as dealt so far, all runouts equally likely; in [0, 1]. Ties count half.
 - `eqr[s][c]` = ev / (equity × pot); undefined (NaN-free: 0) when equity = 0. v0.2 (E2b).
-- `seat_ev`, `seat_equity`, `seat_eqr`: reach-weighted range averages per seat.
-- **MES and exploitability** are progress metrics (`Progress.metrics`), not per-node fields.
+- `seat_ev[s]` = Σ_c w[s][c]·ev[s][c] / Σ_c w[s][c]; `seat_equity[s]` likewise with `equity`;
+  `seat_eqr[s]` = seat_ev[s] / (seat_equity[s] × pot) (0 when the equity is 0). With these weights
+  Σ_s seat_ev[s] equals the pot at the node (no rake), and at the root `seat_ev` equals
+  `RootValues.game_value` (solver.hpp) exactly, up to float summation order. v0.1 acceptance ("Root EVs
+  equal root_values()") checks this identity.
+- **MES and exploitability** are progress metrics (`Progress.metrics`), not per-node fields. They use the
+  same pot-share convention as `seat_ev`: `ev_seat<s>` = `RootValues.game_value[s]`, `mes_seat<s>` =
+  `Solver::best_response_values()[s] + starting pot / 2` (the engine's best-response values are relative to
+  half the starting pot), so `mes_seat<s>` ≥ `ev_seat<s>` and `exploitability_chips` = (mes_seat0 +
+  mes_seat1 − starting pot) / 2 = (Σ_s mes − ev) / 2. gs.sol/1 `summary/root` stores the same numbers
+  (gsol_format.md §4.5).
 
 ## 6. Staleness and estimation flags
 

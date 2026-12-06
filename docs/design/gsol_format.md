@@ -112,17 +112,35 @@ chunk data
   with the instance's full board (presence packing), `k − 1` quantized values for actions `0 … k−2` in action
   order; the last action is the remainder. Record lengths follow from tree + hands + boards, so there is no
   per-record index.
-- **u16** (Standard): `q = round(p × 65535)`, clamped so the running sum ≤ 65535; decode `p = q / 65535`,
-  last = `(65535 − Σq) / 65535`. Error ≤ 1/65535 per action. **u8** (small, v0.3): same with 255.
+- **u16** (Standard), per hand, **largest-remainder rounding** over all `k` actions (byte-exact rule, so
+  every writer produces the same bytes): clamp each `p_a` to [0, 1]; `S = Σ_a p_a` (if `S = 0`, use
+  `p_a = 1/k`); `x_a = p_a / S × 65535` in double precision; `q_a = floor(x_a)`; then hand the remaining
+  `65535 − Σ_a q_a` units (fewer than `k`) one at a time to the action with the largest `x_a − q_a`, ties to
+  the lower action index, an action's fraction becoming 0 once it got a unit. Store `q_0 … q_{k−2}`.
+  Decode `p_a = q_a / 65535`, last = `(65535 − Σ stored) / 65535`. Error < 1/65535 for **every** action,
+  the last included (relative to `p_a / S`; the float strategy's row sum differs from 1 by ~1e-7).
+  Reference: `quantize_u16` in tools/gsol_golden/gsol_v1.hpp (tested for k ≤ 8 by
+  `api_gsol_quantize_u16`). **u8** (small, v0.3): same with 255.
 - **Chunks** hold whole records, ≤ 1 MiB raw each. A chunk is zstd-compressed (level 3, single frame,
   content size set, no checksum, no dictionary) unless its raw size is < 4096 bytes or compression does not
   shrink it, in which case it is stored raw. Readers decompress chunks independently (random access per
-  node range).
+  node range). Compressed bytes are reproducible only with the same zstd release: the build always uses
+  the pinned **zstd 1.5.7** (cmake/GpusolverZstd.cmake fetches it, SHA-256 checked, never a system
+  libzstd), so byte-for-byte writer tests (E7a's zstd golden) do not depend on the developer's machine. A
+  zstd upgrade is a deliberate change that regenerates the compressed goldens. Readers accept any zstd
+  frame.
 
 ### 4.5 `summary/root` (required, json)
 
 `{"ev":[seat0,seat1],"exploitability_chips":x,"exploitability_pct":y,"iteration":n,"mes":[seat0,seat1]}`
-(+ optional `equity`), EV convention of nodeview.md §5 (the two EVs sum to the starting pot without rake).
+(+ optional `equity`). **One convention for every value: the pot share** of nodeview.md §5, the same
+numbers as the Progress metrics (`ev_seat<s>`, `mes_seat<s>`, `exploitability_*`):
+
+- `ev[s]` = `RootValues.game_value[s]`; the two sum to the starting pot without rake.
+- `mes[s]` = `Solver::best_response_values()[s] + starting pot / 2` (the engine's best-response values are
+  relative to half the starting pot); `mes[s] ≥ ev[s]`.
+- `exploitability_chips` = (mes[0] + mes[1] − starting pot) / 2; `exploitability_pct` = 100 × that /
+  starting pot.
 
 ### 4.6 Optional sections (v0.2+)
 
@@ -161,5 +179,6 @@ nodes). Regenerate (only with a format change):
 
 Tests (`tests/api/test_gsol.cpp`): the writer reproduces the committed bytes; an independent read-back checks
 the header, the section table and alignment, the tree fingerprint against a rebuilt tree, the hands, every
-strategy value within 1/65535 of the solver's, and root EVs summing to the pot; corrupt / truncated input is
-rejected. E7a adds a turn-rooted golden exercising `boards` and zstd chunks.
+strategy value (the remainder action included) within 1/65535 of the solver's, root EVs summing to the pot,
+and MES in the same convention (MES ≥ EV, (Σ MES − pot) / 2 = exploitability); corrupt / truncated input is
+rejected. `api_gsol_quantize_u16` checks the rounding rule for k ≤ 8 (the golden has k ≤ 2). E7a adds a turn-rooted golden exercising `boards` and zstd chunks.

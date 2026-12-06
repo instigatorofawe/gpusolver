@@ -4,6 +4,7 @@ target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_facade.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_session.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_paths.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/test_gsol.cpp)
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_gsol.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_zstd.cpp)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/gsol_golden)
-target_link_libraries(gpusolver_tests PRIVATE gpusolver_api)
+target_link_libraries(gpusolver_tests PRIVATE gpusolver_api gpusolver_zstd)

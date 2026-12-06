@@ -2,6 +2,9 @@
 //   dump_fixtures <out_dir> [engine_id]
 // W0 runs it against the synthetic stub backend (src/api/stub); E5 runs it against the real engine and
 // commits the output in place of the seeds. File list and JSON form: apps/mac/Fixtures/README.md.
+// Reproducible: the default engine id "hu_postflop_fixtures" is the stub with fixed 10-iteration batches and
+// simulated time (src/api/registry.cpp), so two runs write identical bytes; the running snapshot is taken at
+// exactly iteration 40 (the tool fails rather than write another iteration).
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -35,7 +38,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::string dir = argv[1];
-  const std::string engine = argc > 2 ? argv[2] : "hu_postflop";
+  const std::string engine = argc > 2 ? argv[2] : "hu_postflop_fixtures";
   Status st;
   Job* job = job_create(engine, st);
   if (!job) {
@@ -56,9 +59,18 @@ int main(int argc, char** argv) {
   t.target_metric = 0.3;
   t.max_iterations = 1000;
   job->go(t);
-  for (int i = 0; i < 20000 && job->progress(0).iteration < 40; ++i)
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  write(dir, "progress_running.json", json::to_json(job->progress(0)));
+  constexpr uint32_t kRunningAt = 40;
+  Progress running = job->progress(0);
+  for (int i = 0; i < 200000 && running.iteration < kRunningAt; ++i) {
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    running = job->progress(0);
+  }
+  if (running.iteration != kRunningAt || running.state != JobState::kRunning) {
+    std::fprintf(stderr, "dump_fixtures: missed the running snapshot (iteration %u, want %u); rerun\n",
+                 running.iteration, kRunningAt);
+    return 1;
+  }
+  write(dir, "progress_running.json", json::to_json(running));
   Progress fin = wait_for(*job, JobState::kFinished);
   write(dir, "progress_finished.json", json::to_json(fin));
 

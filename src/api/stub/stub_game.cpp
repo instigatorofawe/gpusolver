@@ -76,7 +76,42 @@ std::string card_str(int c) { return card_string(Card(c)); }
 
 }  // namespace
 
+// Structural check (the stub is not a validator; E4 owns that): empty text (the default spot), or one JSON
+// object with balanced braces and
+// brackets outside strings, nothing after it, and a "schema": "gs.spot/1" member (top level or, for a
+// gs.spotdoc/1 document, inside "spot").
+void check_spot_shape(const std::string& j) {
+  size_t b = 0, e = j.size();
+  while (b < e && std::isspace(static_cast<unsigned char>(j[b]))) ++b;
+  while (e > b && std::isspace(static_cast<unsigned char>(j[e - 1]))) --e;
+  if (b == e) return;  // empty: the default spot (fields below fall back to S3 QsJh2h)
+  if (j[b] != '{') throw std::invalid_argument("spot: not a JSON object");
+  std::string stack;
+  bool in_str = false;
+  for (size_t i = b; i < e; ++i) {
+    const char c = j[i];
+    if (in_str) {
+      if (c == '\\') ++i;
+      else if (c == '"') in_str = false;
+      continue;
+    }
+    if (c == '"') in_str = true;
+    else if (c == '{' || c == '[') stack.push_back(c);
+    else if (c == '}' || c == ']') {
+      if (stack.empty() || stack.back() != (c == '}' ? '{' : '[')) throw std::invalid_argument("spot: malformed JSON");
+      stack.pop_back();
+      if (stack.empty() && i + 1 != e) throw std::invalid_argument("spot: trailing characters after the JSON object");
+    }
+  }
+  if (in_str || !stack.empty()) throw std::invalid_argument("spot: truncated JSON");
+  bool schema_ok = false;
+  for (size_t p = find_key(j, "schema"); p != std::string::npos && !schema_ok; p = find_key(j, "schema", p))
+    schema_ok = string_at(j, p) == std::optional<std::string>("gs.spot/1");
+  if (!schema_ok) throw std::invalid_argument("spot: no \"schema\": \"gs.spot/1\" member");
+}
+
 StubSpot parse_stub_spot(const std::string& j) {
+  check_spot_shape(j);
   StubSpot s;
   s.spot_json = j;
   std::string board = "QsJh2h";
@@ -251,11 +286,22 @@ GameState StubGame::deal(const GameState& s, int card) const {
 }
 
 int StubGame::representative(const std::vector<int>& board, int card) const {
+  // The engine's rule (isomorphism.hpp): (a b) is a symmetry when it maps the root board (the spot board,
+  // the first spot_.board.size() cards) to itself and no card dealt after the root has suit a or b.
+  const size_t root_n = std::min(spot_.board.size(), board.size());
   std::array<uint16_t, 4> ranks{};
-  for (int c : board) ranks[suit_of(Card(c))] |= uint16_t(1u << rank_of(Card(c)));
+  std::array<bool, 4> used_after_root{};
+  for (size_t i = 0; i < board.size(); ++i) {
+    const Card c = Card(board[i]);
+    if (i < root_n)
+      ranks[suit_of(c)] |= uint16_t(1u << rank_of(c));
+    else
+      used_after_root[suit_of(c)] = true;
+  }
   const int s = suit_of(Card(card));
+  if (used_after_root[size_t(s)]) return card;
   for (int t = 0; t < s; ++t)
-    if (ranks[t] == ranks[s]) return make_card(rank_of(Card(card)), t);
+    if (!used_after_root[size_t(t)] && ranks[size_t(t)] == ranks[size_t(s)]) return make_card(rank_of(Card(card)), t);
   return card;
 }
 

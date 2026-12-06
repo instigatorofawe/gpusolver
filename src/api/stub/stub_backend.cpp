@@ -1,6 +1,7 @@
 #include "api/stub/stub_backend.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -325,35 +326,61 @@ class StubBackend final : public session::SolveBackend {
                 float(ev[s.actor * kNumCombos + c] * (0.9 + 0.2 * unit(mix64(uint64_t(a) * 131 ^ uint64_t(c)))));
       if (q.fields & kActionValues) v.action_ev = aev;
     }
-    // Range-level aggregates (always filled; cheap).
+    // Range-level aggregates (always filled; cheap), weighted as nodeview.md §5: values by
+    // wgt[s][c] = reach[s][c] x matchups[s][c] (opponent reach compatible with c), action_freq by reach alone.
+    std::vector<double> wgt(2 * kNumCombos, 0.0);
     for (int p = 0; p < 2; ++p) {
-      double combos = 0, evs = 0, eqs = 0;
+      const float* opp = rch.data() + (1 - p) * kNumCombos;
+      double total = 0;
+      std::array<double, 52> per_card{};
+      for (int d = 0; d < kNumCombos; ++d) {
+        if (!v.present[(1 - p) * kNumCombos + d]) continue;
+        const Hole h = combo_hole(d);
+        total += opp[d];
+        per_card[h.c1] += opp[d];
+        per_card[h.c2] += opp[d];
+      }
       for (int c = 0; c < kNumCombos; ++c) {
-        const double r = rch[p * kNumCombos + c];
-        combos += r;
-        evs += r * ev[p * kNumCombos + c];
-        eqs += r * eq[p * kNumCombos + c];
+        if (!v.present[p * kNumCombos + c]) continue;
+        const Hole h = combo_hole(c);
+        const double opp_same = v.present[(1 - p) * kNumCombos + c] ? opp[c] : 0.0;
+        const double m = std::max(0.0, total - per_card[h.c1] - per_card[h.c2] + opp_same);
+        wgt[size_t(p) * kNumCombos + c] = double(rch[p * kNumCombos + c]) * m;
+      }
+    }
+    for (int p = 0; p < 2; ++p) {
+      double combos = 0, wsum = 0, evs = 0, eqs = 0;
+      for (int c = 0; c < kNumCombos; ++c) {
+        const size_t i = size_t(p) * kNumCombos + c;
+        combos += rch[i];
+        wsum += wgt[i];
+        evs += wgt[i] * ev[i];
+        eqs += wgt[i] * eq[i];
       }
       v.seat_combos.push_back(combos);
       if (have_values) {
-        v.seat_ev.push_back(combos > 0 ? evs / combos : 0);
-        v.seat_equity.push_back(combos > 0 ? eqs / combos : 0);
-        v.seat_eqr.push_back(combos > 0 && eqs > 0 ? evs / (eqs * pot) : 0);
+        v.seat_ev.push_back(wsum > 0 ? evs / wsum : 0);
+        v.seat_equity.push_back(wsum > 0 ? eqs / wsum : 0);
+        v.seat_eqr.push_back(wsum > 0 && eqs > 0 ? evs / (eqs * pot) : 0);
       }
     }
     if (A > 0) {
       const double tot = v.seat_combos[s.actor];
+      double wtot = 0;
+      for (int c = 0; c < kNumCombos; ++c) wtot += wgt[size_t(s.actor) * kNumCombos + c];
       for (int a = 0; a < A; ++a) {
-        double cmb = 0, evsum = 0;
+        double cmb = 0, wcmb = 0, evsum = 0;
         for (int c = 0; c < kNumCombos; ++c) {
-          const double r = double(rch[s.actor * kNumCombos + c]) * strat[size_t(a) * kNumCombos + c];
-          cmb += r;
-          if (!aev.empty()) evsum += r * aev[size_t(a) * kNumCombos + c];
+          const double st = strat[size_t(a) * kNumCombos + c];
+          cmb += double(rch[s.actor * kNumCombos + c]) * st;
+          const double wa = wgt[size_t(s.actor) * kNumCombos + c] * st;
+          wcmb += wa;
+          if (!aev.empty()) evsum += wa * aev[size_t(a) * kNumCombos + c];
         }
         v.action_combos.push_back(cmb);
         v.action_freq.push_back(tot > 0 ? cmb / tot : 0);
-        v.action_freq_real.push_back(tot > 0 ? cmb / tot : 0);
-        if (have_values) v.action_ev_avg.push_back(cmb > 0 ? evsum / cmb : 0);
+        v.action_freq_real.push_back(wtot > 0 ? wcmb / wtot : 0);
+        if (have_values) v.action_ev_avg.push_back(wcmb > 0 ? evsum / wcmb : 0);
       }
     }
   }

@@ -82,6 +82,10 @@ loop:
   (Pio's wording) on success, the exception text on failure (`build_failed`, `Progress.error`).
 - A query waits at most one batch (S3 ~0.12 s, S4 ~0.3 s) plus a value pass only if it asked for fresh
   values. Commands never wait for a batch.
+- **Deterministic mode** (fixture dumps and tests only; the app never sets it): `JobCoreOptions::fixed_batch`
+  > 0 makes every batch exactly that many iterations, and `simulated_ms_per_iteration` > 0 replaces the clock
+  (elapsed = iterations × it, build time 0 s), so progress, traces and log lines are byte-reproducible. The
+  internal engine id `hu_postflop_fixtures` (stub, batches of 10, 8 ms) is what `dump_fixtures` uses.
 - **Lifetime**: the facade holds one `shared_ptr<JobCore>`, the worker thread another. Releasing the last
   facade reference calls `shutdown()`: the worker frees the backend and exits on its own thread; nothing
   ever joins from the releasing thread (Swift may release on any thread). `close()` frees the arena now.

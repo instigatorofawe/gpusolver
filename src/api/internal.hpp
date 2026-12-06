@@ -6,12 +6,16 @@
 #include <string>
 
 #include "gpusolver/api/types.hpp"
+#include "session/job_core.hpp"
 #include "session/solve_backend.hpp"
 
 namespace gs::api::detail {
 
 // Engine registry: engine id -> backend. W0: the stub for "hu_postflop"; E5 wires the HU engine adapter.
 session::BackendFactory backend_factory();
+// JobCore options per engine id (defaults, except the deterministic "hu_postflop_fixtures" id of the C7
+// fixture dumper: fixed batches and simulated time).
+session::JobCoreOptions job_options(const std::string& engine_id);
 
 // gs.sol/1 preamble + JSON header (docs/design/gsol_format.md §2).
 struct SolHeader {

@@ -7,6 +7,7 @@
 // chunks (E7a's reader handles them).
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -118,6 +119,32 @@ inline std::string hands_section(const Solver& s) {
   return b;
 }
 
+// ---- u16 quantization (§4.4): largest-remainder rounding of one hand's k action probabilities to integers
+// summing to 65535. p[a * stride] is action a. Every action, the last included, is within 1/65535 of p_a / Σp.
+inline void quantize_u16(const float* p, size_t stride, int k, uint16_t* q) {
+  constexpr uint32_t kUnits = 65535;
+  if (k < 1 || k > 256) throw std::invalid_argument("quantize_u16: 1..256 actions");
+  double x[256], sum = 0;
+  for (int a = 0; a < k; ++a) sum += (x[a] = std::clamp(double(p[size_t(a) * stride]), 0.0, 1.0));
+  uint32_t total = 0;
+  for (int a = 0; a < k; ++a) {
+    x[a] = sum > 0 ? x[a] / sum * kUnits : double(kUnits) / k;
+    q[a] = uint16_t(std::min<double>(std::floor(x[a]), kUnits));
+    total += q[a];
+  }
+  // Hand out the remaining units (< k) to the largest fractional parts, ties to the lower action index.
+  for (uint32_t r = total; r < kUnits; ++r) {
+    int best = -1;
+    double best_frac = -1;
+    for (int a = 0; a < k; ++a) {
+      const double frac = x[a] - q[a];
+      if (frac > best_frac) best = a, best_frac = frac;
+    }
+    ++q[best];
+    x[best] = q[best];  // a unit already given: its fractional part is used up
+  }
+}
+
 // ---- strategy/<street> section (§4.4), single-board (river-rooted) layout: one instance per node.
 inline std::string strategy_section(const Solver& s, const std::vector<Card>& board, Street street) {
   const ActionTree& tree = s.tree();
@@ -135,14 +162,9 @@ inline std::string strategy_section(const Solver& s, const std::vector<Card>& bo
     s.average_strategy(NodeRef{i, 0}, st.data());
     for (int h = 0; h < nh; ++h) {
       if (hands[h].mask() & bm) continue;  // presence packing: blocked by the instance board
-      uint32_t sum = 0;
-      for (int a = 0; a + 1 < k; ++a) {
-        const double p = std::clamp(double(st[size_t(a) * nh + h]), 0.0, 1.0);
-        uint32_t q = uint32_t(std::lround(p * 65535.0));
-        if (sum + q > 65535) q = 65535 - sum;
-        sum += q;
-        put_le<uint16_t>(raw, uint16_t(q));
-      }
+      uint16_t q[256];
+      quantize_u16(st.data() + h, size_t(nh), k, q);
+      for (int a = 0; a + 1 < k; ++a) put_le<uint16_t>(raw, q[a]);
     }
     ++records;
   }

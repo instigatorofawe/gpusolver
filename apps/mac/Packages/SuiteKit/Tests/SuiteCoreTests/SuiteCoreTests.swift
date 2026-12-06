@@ -166,4 +166,21 @@ import SuiteCoreTesting
         job.close()
         #expect(throws: SolverError.self) { try job.build(doc.spot, EngineOptions()) }
     }
+
+    @Test func buildFailureReachesFailed() async throws {
+        let engine = try MockEngine(iterationsPerSecond: 100_000, buildSeconds: 0)
+        var spec = try JSONDecoder().decode(SpotDocument.self, from: Repo.data("schemas/examples/S3_QsJh2h.ispot")).spot
+        spec.start.board = "QsQs2h"
+        let job = try engine.makeJob()
+        try job.build(spec, EngineOptions())   // accepted; the build then fails
+        let p = job.progress(logCursor: 0)
+        #expect(p.state == .failed)
+        #expect(p.error?.code == .invalidArgument)
+        #expect(p.error?.location == "/start/board")
+        #expect(job.solution == nil)
+        #expect(throws: SolverError.self) { try job.go(SolveTargets()) }
+        spec.start.board = "QsJh2h"
+        try job.build(spec, EngineOptions())   // Failed -> Building is allowed
+        #expect(job.progress(logCursor: 0).state == .ready)
+    }
 }

@@ -17,14 +17,21 @@ public final class MockEngine: EngineProvider {
         self.buildSeconds = buildSeconds
     }
 
-    public func check(_ spec: SpotSpec) async -> SpotCheckResult {
+    /// The checks the mock applies (board and player count); `check` reports them and `build` fails on them.
+    static func diagnostics(_ spec: SpotSpec) -> [Diagnostic] {
         var d: [Diagnostic] = []
-        if Card.parseList(spec.start.board) == nil {
+        let board = Card.parseList(spec.start.board)
+        if board == nil || !(3...5).contains(board!.count) || Set(board!).count != board!.count {
             d.append(Diagnostic(severity: .error, pointer: "/start/board", message: "bad board"))
         }
         if spec.players.count != 2 {
             d.append(Diagnostic(severity: .error, pointer: "/players", message: "the HU engine needs 2 players"))
         }
+        return d
+    }
+
+    public func check(_ spec: SpotSpec) async -> SpotCheckResult {
+        let d = MockEngine.diagnostics(spec)
         let json = (try? CanonicalJSON.canonicalize(encoding: spec)) ?? ""
         return SpotCheckResult(diagnostics: d, normalizedJSON: json, spotKey: SpotKey(version: 1, hash: "mock"))
     }
@@ -52,7 +59,7 @@ public final class MockEngine: EngineProvider {
 
     public func open(_ url: URL) async throws(SolverError) -> any SolutionSource {
         do {
-            return try MockSolution(iteration: 373)
+            return try MockSolution(iteration: 370)  // progress_finished.json
         } catch {
             throw SolverError(.format, "fixtures: \(error)")
         }
@@ -118,6 +125,8 @@ public final class MockJob: SolveJob {
         var seq: UInt64 = 0
         var solution: MockSolution?
         var stopReason = ""
+        var buildError: SolverError?   // set by build for an invalid spot: Building -> Failed when the build "ends"
+        var error: SolverError?
     }
     private let engine: MockEngine
     private let s = Mutex(State())
@@ -137,6 +146,12 @@ public final class MockJob: SolveJob {
             st.phaseStart = Date()
             st.baseIteration = 0
             st.solution = nil
+            st.error = nil
+            st.stopReason = ""
+            // Like the engine, Build is accepted and the worker fails it: Building -> Failed with Progress.error.
+            st.buildError = MockEngine.diagnostics(spec).first.map {
+                SolverError(.invalidArgument, $0.message, location: $0.pointer)
+            }
             st.log.append("Building tree... (mock)")
         }
     }
@@ -182,8 +197,14 @@ public final class MockJob: SolveJob {
     /// Applies time-driven worker events (build done, target reached).
     private func advance(_ st: inout State) {
         if st.state == .building, Date().timeIntervalSince(st.phaseStart) >= engine.buildSeconds {
-            try? apply(.built, &st)
-            st.log.append("Build tree OK!")
+            if let e = st.buildError {
+                try? apply(.buildFailed, &st)
+                st.error = e
+                st.log.append("Build failed: \(e.message)")
+            } else {
+                try? apply(.built, &st)
+                st.log.append("Build tree OK!")
+            }
         }
         if st.state == .running {
             let it = iteration(st)
@@ -216,6 +237,7 @@ public final class MockJob: SolveJob {
             p.backend = "mock"
             p.threads = 12
             p.stopReason = st.stopReason
+            p.error = st.error
             p.log = Array(st.log.dropFirst(Int(min(logCursor, UInt64(st.log.count)))))
             p.logCursor = UInt64(st.log.count)
             return p

@@ -153,6 +153,20 @@ TEST(api_job_build_failure) {
   CHECK(wait_for(*job.p, JobState::kReady).state == JobState::kReady);
 }
 
+TEST(api_job_build_rejects_malformed_spot) {
+  // The stub's tolerant scanner must not fall back to the default spot on garbage: U3's error UI needs Failed.
+  for (const char* bad : {"{not json", "[1,2]", R"({"schema":"gs.spot/1")", R"({"start":{"board":"QsJh2h"}})",
+                          R"({"schema":"gs.spot/1"} trailing)"}) {
+    Status st;
+    JobRef job(job_create("hu_postflop", st));
+    CHECK(job->build(bad, {}).ok());  // accepted; the worker fails the build
+    Progress p = wait_for(*job.p, JobState::kFailed);
+    CHECK(p.state == JobState::kFailed);
+    CHECK(!p.error.ok());
+    CHECK(job->solution() == nullptr);
+  }
+}
+
 TEST(api_job_warming_phase_and_max_iterations) {
   Status st;
   JobRef job(job_create("hu_postflop_stub_warmup", st));

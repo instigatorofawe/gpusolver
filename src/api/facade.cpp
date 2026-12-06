@@ -78,7 +78,7 @@ Job::~Job() {
 Job* job_create(const std::string& engine_id, Status& out) noexcept {
   out = {};
   try {
-    auto core = session::JobCore::create(engine_id, detail::backend_factory(), out);
+    auto core = session::JobCore::create(engine_id, detail::backend_factory(), out, detail::job_options(engine_id));
     if (!core) return nullptr;
     Job* j = new Job();
     j->impl_->core = std::move(core);

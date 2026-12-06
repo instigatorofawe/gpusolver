@@ -5,9 +5,10 @@
 //
 // Tree rules (S3-like): flop bet 33% pot, no flop raise; turn and river bet 75% pot, raise 3x, one raise
 // per street; a size that does not leave chips behind becomes all-in; after an all-in call the remaining
-// cards are dealt as runout chance nodes. Suit isomorphism: two suits are interchangeable when the board
-// holds the same ranks in both (ranges are treated as suit-symmetric); a dealt card is solved through the
-// card of the same rank with the smallest interchangeable suit.
+// cards are dealt as runout chance nodes. Suit isomorphism follows the engine (isomorphism.hpp,
+// node_paths.md §2): two suits are interchangeable when the root (spot) board holds the same ranks in both
+// and no card dealt after the root has either suit (ranges are treated as suit-symmetric); a dealt card is
+// solved through the card of the same rank with the smallest interchangeable suit.
 #pragma once
 
 #include <array>
@@ -28,8 +29,11 @@ struct StubSpot {
   std::array<std::vector<float>, 2> weights;  // 1326 per seat
   std::string spot_json;
 };
-// Reads board, pot, stacks, player ids and ranges from gs.spot/1 text with a tolerant scanner (the real
-// parser is E4's); missing fields fall back to S3 QsJh2h with the SRP ranges. Throws std::invalid_argument.
+// Reads board, pot, stacks, player ids and ranges from gs.spot/1 text (or a gs.spotdoc/1 document holding
+// one) with a tolerant scanner (the real parser is E4's); missing fields fall back to S3 QsJh2h with the SRP
+// ranges (empty text = the default spot). Throws std::invalid_argument when non-empty text is not a
+// well-formed JSON object with a "schema": "gs.spot/1" member, or on a bad board, pot, stack or range, so
+// Build reaches Failed with Progress.error set.
 StubSpot parse_stub_spot(const std::string& spot_json);
 
 struct GameState {
@@ -73,6 +77,7 @@ class StubGame {
   std::string pio_id(const Walk& w) const;
   std::string resolved(const Walk& w) const;  // dealt cards replaced by their solved representatives
 
+  // `board` starts with the spot board (the root); later cards were dealt after it.
   int representative(const std::vector<int>& board, int card) const;
 
   // Pseudo-random strategy of the actor at the node reached by `prefix` (canonical path), per combo.

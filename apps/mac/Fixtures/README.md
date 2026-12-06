@@ -7,8 +7,8 @@ engine. They are the C1 structs (`include/gpusolver/api/types.hpp`) written fiel
 |---|---|---|
 | `api/engines.json` | `EngineInfo` | the `hu_postflop` registry entry (capabilities, metric definitions) |
 | `api/progress_ready.json` | `Progress` | after Build, state `ready`, the build log |
-| `api/progress_running.json` | `Progress` | mid-solve: iteration, metrics, trace, ETA |
-| `api/progress_finished.json` | `Progress` | finished at max iterations, stop reason, value pass done |
+| `api/progress_running.json` | `Progress` | mid-solve at iteration 40: metrics, trace, ETA |
+| `api/progress_finished.json` | `Progress` | finished at iteration 370 (accuracy reached), stop reason, value pass done |
 | `api/nav_root_ready.json` | `NavResult` | root at iteration 0 (uniform strategy, no values) |
 | `api/nav_root.json` | `NavResult` | root after the solve, all fields (`kStrategy`…`kEquity`) |
 | `api/nav_X_B18.json` | `NavResult` | OOP facing a bet (fold / call), line of 2 |
@@ -43,6 +43,13 @@ numbers are not solver output. E5 regenerates the files from the real engine wit
 cmake --build build --target dump_fixtures
 ./build/dump_fixtures apps/mac/Fixtures/api            # stub or real, whichever gpusolver_api links
 ```
+
+The dump is **byte-reproducible**: the default engine id `hu_postflop_fixtures` runs fixed 10-iteration
+batches with simulated time (8 ms per iteration; `JobCoreOptions::fixed_batch` /
+`simulated_ms_per_iteration`), so iterations, strategies, timings and log lines do not depend on the machine
+load, and a rerun leaves `git diff` empty. The running snapshot is taken at exactly iteration 40; if the
+poller misses it the tool exits 1 instead of writing another iteration. Range-level values in the nav
+fixtures use the matchup weights of docs/design/nodeview.md §5.
 
 `apps/mac/Packages/SuiteKit/Sources/SuiteCoreTesting/Fixtures` is a symlink to this directory, bundled as a
 resource (`Fixtures.directory`). SuiteCoreTests `FixtureTests.decodeAll` decodes every file.
