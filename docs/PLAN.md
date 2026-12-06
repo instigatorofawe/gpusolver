@@ -445,6 +445,8 @@ Follow-ups recorded at the M1/M2 merge (not blocking the PoC unless noted):
 
 ## 9. Long-term: native GUI emulating PioSolver
 
+Scoped in docs/design/gui_scope.md (v0.1 MVP, v0.2 parity, v0.3+, engine gaps, work packages).
+
 Goal: a native desktop GUI that follows **PioSolver's UX as closely as possible**, since that is the gold
 standard serious players already know. We emulate its workflows, layout conventions and interaction model,
 not its branding or assets.
