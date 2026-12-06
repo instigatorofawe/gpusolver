@@ -1,8 +1,10 @@
 // cpu (M4): the multithreaded CPU backend against RefSolver (same iterates, same evaluation), the brute-force
-// evaluator, postflop-solver references, isomorphism on / off, thread-count independence and no allocation.
+// evaluator, postflop-solver references, isomorphism on / off, thread-count and SIMD-width independence and no
+// allocation.
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <stdexcept>
 
 #include "alloc_counter.hpp"
 #include "gpusolver/pfs_ref.hpp"
@@ -19,12 +21,13 @@ using namespace gs::test;
 
 namespace {
 
-CpuSolverOptions cpu_opts(bool iso, int threads = 4, int batch_rows = 0, int segments = 0) {
+CpuSolverOptions cpu_opts(bool iso, int threads = 4, int batch_rows = 0, int segments = 0, int simd = 0) {
   CpuSolverOptions o;
   o.use_isomorphism = iso;
   o.num_threads = threads;
   o.batch_rows = batch_rows;
   o.river_segments = segments;
+  o.simd_width = simd;
   return o;
 }
 
@@ -278,6 +281,70 @@ TEST(solver_cpu_bitwise_independent_of_thread_count) {
   }
 }
 
+TEST(solver_cpu_bitwise_independent_of_simd_width) {
+  // docs/design/multiplatform.md §11.2: the node and terminal kernels do the same per-lane operations at every
+  // vector width (and the showdown lane grouping, which follows the width, does not change a terminal's
+  // values), so 4, 8 and 16 floats give the same bits. Every width runs on every target.
+  TreeConfig river = turn_config();
+  river.initial_street = Street::kRiver;
+  TreeConfig raked = turn_config();
+  raked.rake_rate = 0.05;
+  raked.rake_cap = 3;
+  struct Spot {
+    TreeConfig cfg;
+    const char* board;
+    const char* oop;
+    const char* ip;
+    bool iso;
+    int batch_rows, segments;
+  };
+  const Spot spots[] = {
+      {turn_config(), "Ks7s2s5h", kTurnOop, kTurnIp, true, 24, 3},
+      {raked, "Ks7s2s5h", kTurnOop, kTurnIp, false, 0, 0},
+      {river, "Ks7s2s5h9d", kTurnOop, kTurnIp, false, 0, 0},
+      {brute_flop_config(), "QsJh2d", kBruteFlopOop, kBruteFlopIp, true, 8, 2},
+  };
+  for (const Spot& sp : spots) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    std::vector<std::byte> first;
+    std::array<double, 2> br0{}, cur0{};
+    RootValues rv0;
+    for (const int w : {4, 8, 16, 0}) {
+      CpuSolver s(tree, board, hands_for(sp.oop, sp.ip, board), cpu_opts(sp.iso, 4, sp.batch_rows, sp.segments, w));
+      CHECK_EQ(s.simd_width(), w ? w : default_simd_width());
+      s.iterate(12);
+      const auto br = s.best_response_values();
+      const auto cur = s.current_values();
+      const RootValues rv = s.root_values();
+      const std::byte* a = s.arena().at<std::byte>(0);
+      if (w == 4) {
+        first.assign(a, a + s.arena_bytes());
+        br0 = br;
+        cur0 = cur;
+        rv0 = rv;
+        continue;
+      }
+      CHECK_EQ(s.arena_bytes(), first.size());
+      CHECK(std::memcmp(a, first.data(), first.size()) == 0);
+      CHECK(br[0] == br0[0] && br[1] == br0[1]);
+      CHECK(cur[0] == cur0[0] && cur[1] == cur0[1]);
+      for (int p = 0; p < 2; ++p) CHECK(rv.ev[p] == rv0.ev[p]);
+    }
+  }
+  const auto board = cards("Ks7s2s5h9d");
+  const ActionTree tree(river);
+  for (const int bad : {-4, 2, 5, 12, 32}) {
+    bool threw = false;
+    try {
+      CpuSolver s(tree, board, hands_for(kTurnOop, kTurnIp, board), cpu_opts(false, 1, 0, 0, bad));
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    CHECK(threw);
+  }
+}
+
 TEST(solver_cpu_pool_capped_by_parallel_width) {
   // A river root with one river batch has one task per level: the pool shrinks to the caller alone, and the
   // results equal those of a solver forced to the same decomposition at any requested thread count.
@@ -350,7 +417,7 @@ namespace {
 
 // pfs's profile loaded into CpuSolver reproduces pfs's exploitability and root values; our own solve
 // follows pfs's trace (first point: rounding-level agreement; later: same convergence).
-void check_cpu_against_pfs(const std::string& spot, int max_iters) {
+void check_cpu_against_pfs(const std::string& spot, int max_iters, int simd) {
   const std::string path = find_ref(spot);
   if (path.empty()) {
     std::printf("    NOTE: %s.pfsref not found; skipped\n", spot.c_str());
@@ -363,7 +430,7 @@ void check_cpu_against_pfs(const std::string& spot, int max_iters) {
   std::array<PrivateHands, 2> hands;
   for (int p = 0; p < 2; ++p) hands[p] = private_hands(Range::parse(ref.range[p]), mask_of(ref.board));
   if (!ref.nodes.empty()) {
-    CpuSolver s(tree, ref.board, hands, cpu_opts(false));
+    CpuSolver s(tree, ref.board, hands, cpu_opts(false, 4, 0, 0, simd));
     if (!load_pfs_profile(ref, s)) return;
     const double e = s.exploitability();
     const RootValues rv = s.root_values();
@@ -375,16 +442,21 @@ void check_cpu_against_pfs(const std::string& spot, int max_iters) {
     for (int p = 0; p < 2; ++p) CHECK_NEAR(rv.game_value[p], ref.ev[p], 1e-5 * pot);
     CHECK(ev_diff < 1e-5 * pot);
   }
-  CpuSolver s(tree, ref.board, hands, cpu_opts(false));
+  CpuSolver s(tree, ref.board, hands, cpu_opts(false, 4, 0, 0, simd));
   const TraceResult t = follow_trace(ref, s, pot, max_iters);
-  std::printf("    %s own solve (%d of %d it): exploitability %.5f vs %.5f, first trace point diff %.2e\n",
-              spot.c_str(), t.iterations, ref.iterations, t.expl, t.ref_expl, t.first_rel);
+  std::printf("    %s simd %d own solve (%d of %d it): exploitability %.5f vs %.5f, first trace point diff %.2e\n",
+              spot.c_str(), s.simd_width(), t.iterations, ref.iterations, t.expl, t.ref_expl, t.first_rel);
   if (!ref.trace.empty() && ref.trace.front().first <= 10) CHECK(t.first_rel < 2e-2);
   CHECK(t.expl < 2.0 * t.ref_expl && t.ref_expl < 2.0 * t.expl);
 }
 
 }  // namespace
 
-TEST(solver_cpu_matches_pfs_S1_river) { check_cpu_against_pfs("S1", 4000); }
+// Every SIMD width (multiplatform.md §11.2), with the same tolerances.
+TEST(solver_cpu_matches_pfs_S1_river) {
+  for (const int w : {4, 8, 16}) check_cpu_against_pfs("S1", 4000, w);
+}
 
-TEST(solver_cpu_matches_pfs_S2_turn) { check_cpu_against_pfs("S2", 1000); }
+TEST(solver_cpu_matches_pfs_S2_turn) {
+  for (const int w : {4, 8, 16}) check_cpu_against_pfs("S2", 1000, w);
+}

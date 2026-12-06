@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <random>
 
 #include "gpusolver/terminal_eval.hpp"
@@ -43,22 +45,66 @@ double rel_err(const std::vector<float>& a, const std::vector<float>& b, const s
   return err / std::max(scale, 1e-12);
 }
 
+// kind 0: showdown, 1: fold, 2: raked showdown (rake[w] = -pay[w] / 8). simd: vector width (0 = default).
 template <int W>
-void run_scan(bool fold, const gs::RiverTerminalIndex& ix, int b, const float* const* rp, const float* pay,
-              float* const* op) {
-  if (fold) gs::fold_scan<W>(ix, b, rp, pay, op);
-  else gs::showdown_scan<W>(ix, b, rp, pay, op);
+void run_scan(int kind, const gs::RiverTerminalIndex& ix, int b, const float* const* rp, const float* pay,
+              float* const* op, int simd) {
+  float rake[16];
+  for (int w = 0; w < 16; ++w) rake[w] = -pay[w] / 8;
+  if (kind == 1) gs::fold_scan<W>(ix, b, rp, pay, op, simd);
+  else if (kind == 2) gs::showdown_scan_raked<W>(ix, b, rp, pay, rake, op, simd);
+  else gs::showdown_scan<W>(ix, b, rp, pay, op, simd);
 }
 
 void run_scan_w(int W, bool fold, const gs::RiverTerminalIndex& ix, int b, const float* const* rp,
-                const float* pay, float* const* op) {
+                const float* pay, float* const* op, int simd = 0, bool raked = false) {
+  const int kind = fold ? 1 : raked ? 2 : 0;
   switch (W) {
-    case 1: return run_scan<1>(fold, ix, b, rp, pay, op);
-    case 4: return run_scan<4>(fold, ix, b, rp, pay, op);
-    case 8: return run_scan<8>(fold, ix, b, rp, pay, op);
-    case 16: return run_scan<16>(fold, ix, b, rp, pay, op);
+    case 1: return run_scan<1>(kind, ix, b, rp, pay, op, simd);
+    case 4: return run_scan<4>(kind, ix, b, rp, pay, op, simd);
+    case 8: return run_scan<8>(kind, ix, b, rp, pay, op, simd);
+    case 16: return run_scan<16>(kind, ix, b, rp, pay, op, simd);
   }
   CHECK(false);
+}
+
+bool same_bits(const std::vector<float>& a, const std::vector<float>& b) {
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+// SIMD widths (docs/design/multiplatform.md §11.2): every lane does the same operations at every vector width
+// and lane count, so W = 4, 8, 16 at simd 4, 8, 16 (and the default) give bitwise identical rows, out of place
+// and in place, for showdowns, folds and raked showdowns.
+void check_simd_widths(const gs::RiverTerminalIndex& ix, std::mt19937& rng) {
+  const int nt = ix.n_trav(), no = ix.n_opp(), n = std::max(nt, no);
+  const float pay[16] = {1.f, -2.f, 0.5f, 3.f, 1.f, 1.f, -1.f, 0.25f, 7.f, -0.5f, 2.f, 1.5f, -3.f, 0.1f, 1.f, -1.f};
+  for (int b = 0; b < ix.n_boards(); ++b) {
+    std::vector<std::vector<float>> reach(16);
+    for (auto& r : reach) r = random_reach(rng, no);
+    for (int kind = 0; kind < 3; ++kind) {
+      auto run = [&](int W, int simd, bool in_place) {
+        std::vector<std::vector<float>> rows(W);
+        const float* rp[16];
+        float* op[16];
+        for (int w = 0; w < W; ++w) {
+          rows[w] = in_place ? reach[w] : std::vector<float>(nt, std::nanf(""));
+          rows[w].resize(n, 9.f);
+          rp[w] = in_place ? rows[w].data() : reach[w].data();
+          op[w] = rows[w].data();
+        }
+        run_scan_w(W, kind == 1, ix, b, rp, pay, op, simd, kind == 2);
+        for (auto& r : rows) r.resize(nt);
+        return rows;
+      };
+      const auto ref = run(16, 4, false);
+      for (int W : {4, 8, 16})
+        for (int simd : {4, 8, 16, 0})
+          for (bool in_place : {false, true}) {
+            const auto rows = run(W, simd, in_place);
+            for (int w = 0; w < W; ++w) CHECK(same_bits(rows[w], ref[w]));
+          }
+    }
+  }
 }
 
 void check_all_kernels(const gs::RiverTerminalIndex& ix, std::mt19937& rng) {
@@ -155,6 +201,24 @@ TEST(terminal_eval_overlapping_ranges_and_ties) {
   std::vector<float> out(ix.n_trav());
   gs::showdown_sweep_f64(ix, 0, reach.data(), 1.f, out.data());
   CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.f; }));
+}
+
+TEST(terminal_eval_simd_widths_bitwise_identical) {
+  std::mt19937 rng(31);
+  std::printf("    default simd width %d\n", gs::default_simd_width());
+  CHECK(gs::default_simd_width() == 4 || gs::default_simd_width() == 8 || gs::default_simd_width() == 16);
+  for (auto [t, o] : {std::pair{250, 300}, {13, 29}, {1, 1}, {1326, 1326}}) {
+    std::vector<std::array<gs::Card, 5>> boards = {random_board(rng), random_board(rng)};
+    gs::RiverTerminalIndex ix(random_range(rng, t), random_range(rng, o), boards);
+    check_simd_widths(ix, rng);
+  }
+  // Identical ranges (same-hand terms) and a board that plays.
+  auto range = random_range(rng, 400);
+  using gs::make_card;
+  gs::RiverTerminalIndex ix(range, range,
+                            {{make_card(12, 3), make_card(11, 3), make_card(10, 3), make_card(9, 3), make_card(8, 3)},
+                             random_board(rng)});
+  check_simd_widths(ix, rng);
 }
 
 TEST(terminal_eval_small_and_odd_ranges) {

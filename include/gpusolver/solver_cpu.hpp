@@ -6,8 +6,8 @@
 //   tree depth, items = (node, board)), with their reach / cfv rows in the TreeLayout arena.
 // * The river is processed by tasks (turn board, river subtree batch[, river segment]): each task walks the
 //   river boards below its turn card in order and runs the batch's river subtrees level by level per board
-//   (regret matching and reach top-down, all showdowns with showdown_scan<8> and all folds with
-//   fold_scan<16>, lanes across the batch's terminals of that board, then bottom-up). River rows live in a
+//   (regret matching and reach top-down, all showdowns with showdown_scan<8> (<16> at 16-float SIMD) and all
+//   folds with fold_scan<16>, lanes across the batch's terminals of that board, then bottom-up). River rows live in a
 //   per-thread workspace (LayoutOptions::river_scratch = false), so they stay cache resident; the subtree
 //   roots' values are summed into the turn chance nodes in f64, in board order.
 // * Results do not depend on the thread count: every (node, board) is computed by one thread with a fixed
@@ -47,6 +47,12 @@ struct CpuSolverOptions {
   // f64 partial sums reduced in a fixed order (more parallelism for turn-root spots). 0 = automatic (enough
   // tasks for 12+ threads); the choice never depends on the thread count, so results do not either.
   int river_segments = 0;
+  // SIMD width of the node and terminal kernels in floats: 4, 8 or 16; 0 = the build's default
+  // (default_simd_width(), terminal_eval.hpp: chosen from the compile target, docs/design/multiplatform.md
+  // §11.2). Any width compiles and runs on every target (wider vectors are split into the target's
+  // registers). Every lane does the same operations at every width, so the results are bitwise identical
+  // across widths; only the speed differs.
+  int simd_width = 0;
 };
 
 class CpuSolver final : public Solver {
@@ -89,6 +95,7 @@ class CpuSolver final : public Solver {
   int num_river_batches() const;
   int river_segments() const;
   int num_river_tasks() const;
+  int simd_width() const;  // effective (resolved) CpuSolverOptions::simd_width
 
  private:
   struct Impl;

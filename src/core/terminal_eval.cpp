@@ -1,6 +1,7 @@
 #include "gpusolver/terminal_eval.hpp"
 
 #include "gpusolver/platform.hpp"
+#include "simd.hpp"
 
 #include <omp/HandEvaluator.h>
 
@@ -239,109 +240,119 @@ void fold_bins_f64(const RiverTerminalIndex& ix, int b, const float* reach, floa
 //
 // W = 1: one terminal per pass, scalar gathers straight from the reach row.
 //
-// W = 4Q (4, 8, 16): Q NEON quads of lanes, one terminal per lane, in three phases:
+// W = 4, 8, 16 terminals ("lanes", one terminal per lane), held in W / V vectors of V floats (V = the SIMD
+// width, docs/design/mp_p2b.md: 4 on NEON / SSE, up to min(W, 16) on AVX-512), in three phases:
 //   1. interleave: transpose the W reach rows into R[j] = {reach[0][j], ..., reach[W-1][j]} (4x4 register
 //      transposes, sequential loads), plus a zero entry R[n_opp] for "no same hand";
-//   2. scan / card sums over the board's concat order, one W-lane vector load per entry;
+//   2. scan / card sums over the board's concat order, one W-lane load per entry;
 //   3. outputs for 4 traverser hands at a time, transposed back in registers so that every row gets one
 //      contiguous 4-float store.
+// Every lane does the same operations in the same order whatever V and W are, so a terminal's values do not
+// depend on the width or on which terminals share its call.
 // Phase 1 reads every reach row completely before anything is written, so the kernels may run in place
 // (out[w] == reach[w]), including folds.
 
 namespace {
 
-using V4 = float __attribute__((ext_vector_type(4)));
-using U4 = uint32_t __attribute__((ext_vector_type(4)));
-typedef float V4u __attribute__((ext_vector_type(4), aligned(4)));  // unaligned 4-float access
+using simd::VF;
+using simd::VU;
+using V4 = VF<4>;
 
-inline V4 load4u(const float* p) { return *reinterpret_cast<const V4u*>(p); }
-inline void store4u(float* p, V4 v) { *reinterpret_cast<V4u*>(p) = v; }
-
-// In-register 4x4 transpose (trn1/trn2 + zip1/zip2 on NEON).
-inline void transpose4(V4& a, V4& b, V4& c, V4& d) {
-  const V4 t0 = __builtin_shufflevector(a, b, 0, 4, 2, 6);
-  const V4 t1 = __builtin_shufflevector(a, b, 1, 5, 3, 7);
-  const V4 t2 = __builtin_shufflevector(c, d, 0, 4, 2, 6);
-  const V4 t3 = __builtin_shufflevector(c, d, 1, 5, 3, 7);
-  a = __builtin_shufflevector(t0, t2, 0, 1, 4, 5);
-  b = __builtin_shufflevector(t1, t3, 0, 1, 4, 5);
-  c = __builtin_shufflevector(t0, t2, 2, 3, 6, 7);
-  d = __builtin_shufflevector(t1, t3, 2, 3, 6, 7);
-}
-
-// W = 4Q lanes as Q quads (loops over g have constant trip counts and unroll).
-template <int Q>
+// W lanes as N = W / V vectors of V floats (loops over n have constant trip counts and unroll).
+template <int W, int V>
 struct Lane {
-  V4 q[Q];
+  static constexpr int N = W / V;
+  static_assert(V == 4 || V == 8 || V == 16);
+  static_assert(W % V == 0);
+  VF<V> v[N];
 };
 
-template <int Q>
-inline Lane<Q> zero_lane() {
-  Lane<Q> r;
-  for (int g = 0; g < Q; ++g) r.q[g] = V4(0.f);
+template <int W, int V>
+inline Lane<W, V> zero_lane() {
+  Lane<W, V> r;
+  for (int n = 0; n < Lane<W, V>::N; ++n) r.v[n] = VF<V>(0.f);
   return r;
 }
 
-template <int Q>
-inline Lane<Q> load_payoff(const float* payoff) {
-  Lane<Q> r;
-  for (int g = 0; g < Q; ++g) r.q[g] = load4u(payoff + 4 * g);
+template <int W, int V>
+inline Lane<W, V> load_payoff(const float* payoff) {
+  Lane<W, V> r;
+  for (int n = 0; n < Lane<W, V>::N; ++n) r.v[n] = simd::load<V>(payoff + V * n);
   return r;
 }
 
-// Lane-interleaved arrays are stored as Q planes of V4 ("SoA by quad"): plane g holds lanes 4g..4g+3 of
-// every entry, so an entry of plane g is one `ldr q, [plane, idx, lsl #4]` with no address arithmetic.
-template <int Q>
+// Lane-interleaved arrays are stored as N planes of V-float entries ("SoA by vector"): plane n holds lanes
+// nV..nV+V-1 of every entry, so an entry of plane n is one full-width load at plane + idx * 4V bytes with no
+// further address arithmetic. (V = W: a single plane, plain AoS.)
+template <int W, int V>
 struct Planes {
-  V4* p[Q];
-  Planes(V4* base, int stride) {
-    for (int g = 0; g < Q; ++g) p[g] = base + size_t(g) * size_t(stride);
+  VF<V>* p[W / V];
+  Planes(float* base, int stride) {
+    for (int n = 0; n < W / V; ++n) p[n] = reinterpret_cast<VF<V>*>(base + size_t(n) * size_t(stride) * V);
   }
 };
 
-// Plane stride (in V4) for n entries: a multiple of 4 V4 (64 bytes), odd in cache lines so that planes do not
-// alias the same L1 sets.
-constexpr int plane_stride(int n) { return ((n + 3) & ~3) | 4; }
+// Plane stride (in V-float entries) for n entries: a multiple of 64 bytes, odd in cache lines so that planes
+// do not alias the same L1 sets. (V = 4: ((n + 3) & ~3) | 4, as before P2b.)
+template <int V>
+constexpr int plane_stride(int n) {
+  constexpr int kPerLine = 64 / (4 * V);  // entries per 64-byte line
+  return (((n + kPerLine - 1) / kPerLine) | 1) * kPerLine;
+}
 
-// R.p[g][j] = lanes 4g..4g+3 of opponent hand j for j < n; R.p[g][n] = 0.
-template <int Q>
-void interleave(const float* const* reach, int n, const Planes<Q>& R) {
+// Floats needed by N = 16 / V planes of n entries, for any V (scratch sizing; 16 lanes at most).
+constexpr size_t plane_floats(int n) {
+  size_t m = 0;
+  for (size_t f : {size_t(4) * plane_stride<4>(n) * 4, size_t(2) * plane_stride<8>(n) * 8,
+                   size_t(1) * plane_stride<16>(n) * 16})
+    m = f > m ? f : m;
+  return m;
+}
+
+inline void store4u(float* p, V4 v) { simd::store<4>(p, v); }
+
+// R.p[.][j] = lanes of opponent hand j for j < n; R.p[.][n] = 0.
+template <int W, int V>
+void interleave(const float* const* reach, int n, const Planes<W, V>& R) {
+  constexpr int kQ = V / 4;  // quads per vector
   int j = 0;
   for (; j + 4 <= n; j += 4) {
-    for (int g = 0; g < Q; ++g) {
-      V4 a = load4u(reach[4 * g] + j), b = load4u(reach[4 * g + 1] + j);
-      V4 c = load4u(reach[4 * g + 2] + j), d = load4u(reach[4 * g + 3] + j);
-      transpose4(a, b, c, d);
-      V4* r = R.p[g] + j;
-      r[0] = a;
-      r[1] = b;
-      r[2] = c;
-      r[3] = d;
+    for (int g = 0; g < W / 4; ++g) {
+      V4 a = simd::load<4>(reach[4 * g] + j), b = simd::load<4>(reach[4 * g + 1] + j);
+      V4 c = simd::load<4>(reach[4 * g + 2] + j), d = simd::load<4>(reach[4 * g + 3] + j);
+      simd::transpose4(a, b, c, d);
+      float* r = reinterpret_cast<float*>(R.p[g / kQ] + j) + 4 * (g % kQ);
+      store4u(r, a);
+      store4u(r + V, b);
+      store4u(r + 2 * V, c);
+      store4u(r + 3 * V, d);
     }
   }
   for (; j < n; ++j)
-    for (int g = 0; g < Q; ++g)
-      R.p[g][j] = V4{reach[4 * g][j], reach[4 * g + 1][j], reach[4 * g + 2][j], reach[4 * g + 3][j]};
-  for (int g = 0; g < Q; ++g) R.p[g][n] = V4(0.f);
+    for (int g = 0; g < W / 4; ++g)
+      store4u(reinterpret_cast<float*>(R.p[g / kQ] + j) + 4 * (g % kQ),
+              V4{reach[4 * g][j], reach[4 * g + 1][j], reach[4 * g + 2][j], reach[4 * g + 3][j]});
+  for (int m = 0; m < W / V; ++m) R.p[m][n] = VF<V>(0.f);
 }
 
 // Writes x[0..3] (traverser hands i..i+3) to the W output rows, one 4-float store per row.
-template <int Q>
-inline void store_block(float* const* out, int i, Lane<Q> (&x)[4]) {
-  for (int g = 0; g < Q; ++g) {
-    V4 a = x[0].q[g], b = x[1].q[g], c = x[2].q[g], d = x[3].q[g];
-    transpose4(a, b, c, d);
-    store4u(out[4 * g] + i, a);
-    store4u(out[4 * g + 1] + i, b);
-    store4u(out[4 * g + 2] + i, c);
-    store4u(out[4 * g + 3] + i, d);
-  }
+template <int W, int V>
+inline void store_block(float* const* out, int i, const Lane<W, V> (&x)[4]) {
+  constexpr int kQ = V / 4;
+  simd::for_each_index<W / 4>([&]<int G>() {
+    V4 a = simd::quad<G % kQ>(x[0].v[G / kQ]), b = simd::quad<G % kQ>(x[1].v[G / kQ]);
+    V4 c = simd::quad<G % kQ>(x[2].v[G / kQ]), d = simd::quad<G % kQ>(x[3].v[G / kQ]);
+    simd::transpose4(a, b, c, d);
+    store4u(out[4 * G] + i, a);
+    store4u(out[4 * G + 1] + i, b);
+    store4u(out[4 * G + 2] + i, c);
+    store4u(out[4 * G + 3] + i, d);
+  });
 }
 
-template <int Q>
-inline void store_one(float* const* out, int i, const Lane<Q>& x) {
-  for (int g = 0; g < Q; ++g)
-    for (int l = 0; l < 4; ++l) out[4 * g + l][i] = x.q[g][l];
+template <int W, int V>
+inline void store_one(float* const* out, int i, const Lane<W, V>& x) {
+  for (int l = 0; l < W; ++l) out[l][i] = x.v[l / V][l % V];
 }
 
 // A TravLookup read as two 64-bit words, fields extracted with shifts: one load instead of eight (the
@@ -366,21 +377,20 @@ static_assert(offsetof(TravLookup, c1_le) == 6 && offsetof(TravLookup, c2_lt) ==
               offsetof(TravLookup, valid) == 14);
 static_assert(std::endian::native == std::endian::little);
 
-template <int Q>
-inline Lane<Q> masked_scale(const Lane<Q>& x, const Lane<Q>& pay, uint16_t valid) {
-  const U4 m = U4(0u - uint32_t(valid != 0));
-  Lane<Q> r;
-  for (int g = 0; g < Q; ++g) r.q[g] = V4(U4(x.q[g] * pay.q[g]) & m);
+template <int W, int V>
+inline Lane<W, V> masked_scale(const Lane<W, V>& x, const Lane<W, V>& pay, uint16_t valid) {
+  const VU<V> m = VU<V>(0u - uint32_t(valid != 0));
+  Lane<W, V> r;
+  for (int n = 0; n < Lane<W, V>::N; ++n) r.v[n] = VF<V>(VU<V>(x.v[n] * pay.v[n]) & m);
   return r;
 }
 
-// Per-thread scratch, sized for the largest W (16 lanes = 4 quads); planes are packed with runtime strides.
-inline constexpr int kMaxQuads = 4;
+// Per-thread scratch, sized for the largest W (16 lanes) at any V; planes are packed with runtime strides.
 struct alignas(platform::PlatformTraits::kVectorAlign) ScanScratch {
-  V4 R[plane_stride(kNumCombos + 1) * kMaxQuads];
-  V4 P[plane_stride(kMaxConcat + 1) * kMaxQuads];
-  V4 A[plane_stride(kNumCards) * kMaxQuads];
-  V4 B[plane_stride(kNumCards) * kMaxQuads];  // raked showdowns: per-card opponent reach - total / 2
+  float R[plane_floats(kNumCombos + 1)];
+  float P[plane_floats(kMaxConcat + 1)];
+  float A[plane_floats(kNumCards)];
+  float B[plane_floats(kNumCards)];  // raked showdowns: per-card opponent reach - total / 2
 };
 ScanScratch& scan_scratch() {
   thread_local static ScanScratch s;
@@ -389,141 +399,146 @@ ScanScratch& scan_scratch() {
 
 // Raked = true (raked showdowns): out = payoff * (win - lose) + rake * (compatible opponent reach), the
 // second term from per-card sums of the same prefix array: total - csum[c1] - csum[c2] + reach[same hand].
-template <int Q, bool Raked>
+template <int W, int V, bool Raked>
 void showdown_lanes(const RiverTerminalIndex& ix, int b, const float* const* reach, const float* payoff,
                     const float* rake, float* const* out) {
+  constexpr int N = Lane<W, V>::N;
+  using Vec = VF<V>;
   ScanScratch& S = scan_scratch();
   const int nt = ix.n_trav(), no = ix.n_opp(), nv = ix.n_valid_opp(b);
   const uint16_t* order = &ix.concat_order()[size_t(b) * ix.concat_stride()];
   const uint16_t* seg = &ix.segments()[size_t(b) * kSegCount];
   const TravLookup* lk = &ix.lookups()[size_t(b) * nt];
   const int len = seg[kSegCount - 1];
-  const Planes<Q> R(S.R, plane_stride(no + 1)), P(S.P, plane_stride(len + 1)), A(S.A, plane_stride(kNumCards));
+  const Planes<W, V> R(S.R, plane_stride<V>(no + 1)), P(S.P, plane_stride<V>(len + 1)),
+      A(S.A, plane_stride<V>(kNumCards));
 
-  interleave<Q>(reach, no, R);
+  interleave<W, V>(reach, no, R);
 
   // Exclusive prefix over the concat order. Two accumulators (even / odd entries) halve the loop-carried
   // add latency, which otherwise bounds this loop: P[k] = a + c.
-  Lane<Q> a = zero_lane<Q>(), c = zero_lane<Q>();
+  Lane<W, V> a = zero_lane<W, V>(), c = zero_lane<W, V>();
   int k = 0;
   for (; k + 2 <= len; k += 2) {
     const int j0 = order[k], j1 = order[k + 1];
-    for (int g = 0; g < Q; ++g) {
-      P.p[g][k] = a.q[g] + c.q[g];
-      a.q[g] += R.p[g][j0];
-      P.p[g][k + 1] = a.q[g] + c.q[g];
-      c.q[g] += R.p[g][j1];
+    for (int n = 0; n < N; ++n) {
+      P.p[n][k] = a.v[n] + c.v[n];
+      a.v[n] += R.p[n][j0];
+      P.p[n][k + 1] = a.v[n] + c.v[n];
+      c.v[n] += R.p[n][j1];
     }
   }
   for (; k <= len; ++k) {
-    for (int g = 0; g < Q; ++g) P.p[g][k] = a.q[g] + c.q[g];
+    for (int n = 0; n < N; ++n) P.p[n][k] = a.v[n] + c.v[n];
     if (k < len)
-      for (int g = 0; g < Q; ++g) a.q[g] += R.p[g][order[k]];
+      for (int n = 0; n < N; ++n) a.v[n] += R.p[n][order[k]];
   }
 
   // win - lose = P[g_lt] + P[g_le] - total - sum_c (P[c_lt] + P[c_le]) + sum_c (P[s_c] + P[e_c]) over the
   // hand's two cards c; A[c] = P[s_c] + P[e_c] - total / 2.
-  for (int g = 0; g < Q; ++g) {
-    const V4 half_total = 0.5f * P.p[g][nv];
-    for (int cc = 0; cc < kNumCards; ++cc) A.p[g][cc] = P.p[g][seg[1 + cc]] + P.p[g][seg[2 + cc]] - half_total;
+  for (int n = 0; n < N; ++n) {
+    const Vec half_total = 0.5f * P.p[n][nv];
+    for (int cc = 0; cc < kNumCards; ++cc) A.p[n][cc] = P.p[n][seg[1 + cc]] + P.p[n][seg[2 + cc]] - half_total;
   }
   [[maybe_unused]] const int16_t* same = ix.same_hand().data();
-  [[maybe_unused]] const Planes<Q> B(S.B, plane_stride(kNumCards));
+  [[maybe_unused]] const Planes<W, V> B(S.B, plane_stride<V>(kNumCards));
   if constexpr (Raked) {
-    for (int g = 0; g < Q; ++g) {
-      const V4 half_total = 0.5f * P.p[g][nv];
+    for (int n = 0; n < N; ++n) {
+      const Vec half_total = 0.5f * P.p[n][nv];
       for (int cc = 0; cc < kNumCards; ++cc)
-        B.p[g][cc] = (P.p[g][seg[2 + cc]] - P.p[g][seg[1 + cc]]) - half_total;
+        B.p[n][cc] = (P.p[n][seg[2 + cc]] - P.p[n][seg[1 + cc]]) - half_total;
     }
   }
 
-  const Lane<Q> pay = load_payoff<Q>(payoff);
-  [[maybe_unused]] const Lane<Q> rk = Raked ? load_payoff<Q>(rake) : zero_lane<Q>();
+  const Lane<W, V> pay = load_payoff<W, V>(payoff);
+  [[maybe_unused]] const Lane<W, V> rk = Raked ? load_payoff<W, V>(rake) : zero_lane<W, V>();
   auto hand = [&](int i) {
     const LookupFields L(lk[i]);
-    Lane<Q> x;
-    for (int g = 0; g < Q; ++g) {
-      const V4* Pg = P.p[g];
-      x.q[g] = (Pg[L.g_lt()] + Pg[L.g_le()]) - (Pg[L.c1_lt()] + Pg[L.c1_le()]) - (Pg[L.c2_lt()] + Pg[L.c2_le()]) +
-               (A.p[g][L.c1()] + A.p[g][L.c2()]);
+    Lane<W, V> x;
+    for (int n = 0; n < N; ++n) {
+      const Vec* Pn = P.p[n];
+      x.v[n] = (Pn[L.g_lt()] + Pn[L.g_le()]) - (Pn[L.c1_lt()] + Pn[L.c1_le()]) - (Pn[L.c2_lt()] + Pn[L.c2_le()]) +
+               (A.p[n][L.c1()] + A.p[n][L.c2()]);
     }
     if constexpr (Raked) {
       const int sh = same[i] >= 0 ? same[i] : no;  // R[no] is zero
-      const U4 m = U4(0u - uint32_t(L.valid() != 0));
-      Lane<Q> r;
-      for (int g = 0; g < Q; ++g) {
-        const V4 total = R.p[g][sh] - (B.p[g][L.c1()] + B.p[g][L.c2()]);
-        r.q[g] = V4(U4(x.q[g] * pay.q[g] + total * rk.q[g]) & m);
+      const VU<V> m = VU<V>(0u - uint32_t(L.valid() != 0));
+      Lane<W, V> r;
+      for (int n = 0; n < N; ++n) {
+        const Vec total = R.p[n][sh] - (B.p[n][L.c1()] + B.p[n][L.c2()]);
+        r.v[n] = Vec(VU<V>(x.v[n] * pay.v[n] + total * rk.v[n]) & m);
       }
       return r;
     } else {
-      return masked_scale<Q>(x, pay, L.valid());
+      return masked_scale<W, V>(x, pay, L.valid());
     }
   };
   int i = 0;
   for (; i + 4 <= nt; i += 4) {
-    Lane<Q> x[4] = {hand(i), hand(i + 1), hand(i + 2), hand(i + 3)};
-    store_block<Q>(out, i, x);
+    const Lane<W, V> x[4] = {hand(i), hand(i + 1), hand(i + 2), hand(i + 3)};
+    store_block<W, V>(out, i, x);
   }
-  for (; i < nt; ++i) store_one<Q>(out, i, hand(i));
+  for (; i < nt; ++i) store_one<W, V>(out, i, hand(i));
 }
 
-template <int Q>
+template <int W, int V>
 void fold_lanes(const RiverTerminalIndex& ix, int b, const float* const* reach, const float* payoff,
                 float* const* out) {
+  constexpr int N = Lane<W, V>::N;
+  using Vec = VF<V>;
   ScanScratch& S = scan_scratch();
   const int nt = ix.n_trav(), no = ix.n_opp();
   const uint16_t* order = &ix.concat_order()[size_t(b) * ix.concat_stride()];
   const uint16_t* seg = &ix.segments()[size_t(b) * kSegCount];
   const TravLookup* lk = &ix.lookups()[size_t(b) * nt];
   const int16_t* same = ix.same_hand().data();
-  const Planes<Q> R(S.R, plane_stride(no + 1)), A(S.A, plane_stride(kNumCards));
+  const Planes<W, V> R(S.R, plane_stride<V>(no + 1)), A(S.A, plane_stride<V>(kNumCards));
 
-  interleave<Q>(reach, no, R);
+  interleave<W, V>(reach, no, R);
 
   // Per-card opponent reach; each valid opponent hand is in exactly two card lists. Two accumulators per
   // card halve the add-latency chain.
-  Lane<Q> total2 = zero_lane<Q>();
+  Lane<W, V> total2 = zero_lane<W, V>();
   for (int cc = 0; cc < kNumCards; ++cc) {
-    Lane<Q> s0 = zero_lane<Q>(), s1 = zero_lane<Q>();
+    Lane<W, V> s0 = zero_lane<W, V>(), s1 = zero_lane<W, V>();
     int k = seg[1 + cc];
     const int e = seg[2 + cc];
     for (; k + 2 <= e; k += 2) {
       const int j0 = order[k], j1 = order[k + 1];
-      for (int g = 0; g < Q; ++g) {
-        s0.q[g] += R.p[g][j0];
-        s1.q[g] += R.p[g][j1];
+      for (int n = 0; n < N; ++n) {
+        s0.v[n] += R.p[n][j0];
+        s1.v[n] += R.p[n][j1];
       }
     }
     if (k < e)
-      for (int g = 0; g < Q; ++g) s0.q[g] += R.p[g][order[k]];
-    for (int g = 0; g < Q; ++g) {
-      const V4 cs = s0.q[g] + s1.q[g];
-      A.p[g][cc] = cs;
-      total2.q[g] += cs;
+      for (int n = 0; n < N; ++n) s0.v[n] += R.p[n][order[k]];
+    for (int n = 0; n < N; ++n) {
+      const Vec cs = s0.v[n] + s1.v[n];
+      A.p[n][cc] = cs;
+      total2.v[n] += cs;
     }
   }
 
   // value = total - csum[c1] - csum[c2] + reach[same hand]  (A[c] = csum[c] - total / 2)
-  for (int g = 0; g < Q; ++g) {
-    const V4 quarter = 0.25f * total2.q[g];
-    for (int cc = 0; cc < kNumCards; ++cc) A.p[g][cc] -= quarter;
+  for (int n = 0; n < N; ++n) {
+    const Vec quarter = 0.25f * total2.v[n];
+    for (int cc = 0; cc < kNumCards; ++cc) A.p[n][cc] -= quarter;
   }
 
-  const Lane<Q> pay = load_payoff<Q>(payoff);
+  const Lane<W, V> pay = load_payoff<W, V>(payoff);
   auto hand = [&](int i) {
     const LookupFields L(lk[i]);
     const int sh = same[i] >= 0 ? same[i] : no;  // R[no] is zero
-    Lane<Q> x;
-    for (int g = 0; g < Q; ++g) x.q[g] = R.p[g][sh] - (A.p[g][L.c1()] + A.p[g][L.c2()]);
-    return masked_scale<Q>(x, pay, L.valid());
+    Lane<W, V> x;
+    for (int n = 0; n < N; ++n) x.v[n] = R.p[n][sh] - (A.p[n][L.c1()] + A.p[n][L.c2()]);
+    return masked_scale<W, V>(x, pay, L.valid());
   };
   int i = 0;
   for (; i + 4 <= nt; i += 4) {
-    Lane<Q> x[4] = {hand(i), hand(i + 1), hand(i + 2), hand(i + 3)};
-    store_block<Q>(out, i, x);
+    const Lane<W, V> x[4] = {hand(i), hand(i + 1), hand(i + 2), hand(i + 3)};
+    store_block<W, V>(out, i, x);
   }
-  for (; i < nt; ++i) store_one<Q>(out, i, hand(i));
+  for (; i < nt; ++i) store_one<W, V>(out, i, hand(i));
 }
 
 // Raked (rake != 0): adds rake * (compatible opponent reach); the same-hand reach is staged first, so out may
@@ -602,33 +617,39 @@ void fold_scan1(const RiverTerminalIndex& ix, int b, const float* reach, float p
 
 }  // namespace
 
+int default_simd_width() { return simd::kDefaultWidth; }
+
 template <int W>
 void showdown_scan(const RiverTerminalIndex& ix, int b, const float* const* reach, const float* payoff,
-                   float* const* out) {
+                   float* const* out, int simd_width) {
   if constexpr (W == 1) showdown_scan1(ix, b, reach[0], payoff[0], out[0]);
-  else showdown_lanes<W / 4, false>(ix, b, reach, payoff, nullptr, out);
+  else
+    simd::dispatch<W>(simd_width,
+                      [&]<int V>() { showdown_lanes<W, V, false>(ix, b, reach, payoff, nullptr, out); });
 }
 
 template <int W>
 void showdown_scan_raked(const RiverTerminalIndex& ix, int b, const float* const* reach, const float* payoff,
-                         const float* rake, float* const* out) {
+                         const float* rake, float* const* out, int simd_width) {
   if constexpr (W == 1) showdown_scan1(ix, b, reach[0], payoff[0], out[0], rake[0]);
-  else showdown_lanes<W / 4, true>(ix, b, reach, payoff, rake, out);
+  else
+    simd::dispatch<W>(simd_width, [&]<int V>() { showdown_lanes<W, V, true>(ix, b, reach, payoff, rake, out); });
 }
 
 template <int W>
 void fold_scan(const RiverTerminalIndex& ix, int b, const float* const* reach, const float* payoff,
-               float* const* out) {
+               float* const* out, int simd_width) {
   if constexpr (W == 1) fold_scan1(ix, b, reach[0], payoff[0], out[0]);
-  else fold_lanes<W / 4>(ix, b, reach, payoff, out);
+  else simd::dispatch<W>(simd_width, [&]<int V>() { fold_lanes<W, V>(ix, b, reach, payoff, out); });
 }
 
-#define GS_INSTANTIATE_SCAN(W)                                                                              \
-  template void showdown_scan<W>(const RiverTerminalIndex&, int, const float* const*, const float*,       \
-                                 float* const*);                                                          \
-  template void fold_scan<W>(const RiverTerminalIndex&, int, const float* const*, const float*, float* const*); \
-  template void showdown_scan_raked<W>(const RiverTerminalIndex&, int, const float* const*, const float*,     \
-                                       const float*, float* const*);
+#define GS_INSTANTIATE_SCAN(W)                                                                                 \
+  template void showdown_scan<W>(const RiverTerminalIndex&, int, const float* const*, const float*, float* const*, \
+                                 int);                                                                         \
+  template void fold_scan<W>(const RiverTerminalIndex&, int, const float* const*, const float*, float* const*,     \
+                             int);                                                                             \
+  template void showdown_scan_raked<W>(const RiverTerminalIndex&, int, const float* const*, const float*,        \
+                                       const float*, float* const*, int);
 GS_INSTANTIATE_SCAN(1)
 GS_INSTANTIATE_SCAN(4)
 GS_INSTANTIATE_SCAN(8)

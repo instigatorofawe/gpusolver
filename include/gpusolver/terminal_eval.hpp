@@ -99,12 +99,16 @@ void fold_bins_f64(const RiverTerminalIndex& ix, int board, const float* reach, 
 // (SIMD lanes across terminals). W in {1, 4, 8, 16}. reach[w] has n_opp entries, out[w] n_trav entries,
 // payoff[w] is terminal w's payoff. Each out[w] may alias reach[w] (in place), for showdowns and folds.
 // Allocation-free (per-thread scratch); safe to call concurrently from different threads.
+// simd_width: vector width in floats (4, 8 or 16; capped at W), 0 = the build's default (default_simd_width();
+// docs/design/multiplatform.md §11.2). Every lane does the same operations at every width, so a terminal's
+// results are bitwise identical for any simd_width and any W in {4, 8, 16}, whichever terminals share the call
+// (W = 1 is a separate scalar formulation).
 template <int W>
 void showdown_scan(const RiverTerminalIndex& ix, int board, const float* const* reach, const float* payoff,
-                   float* const* out);
+                   float* const* out, int simd_width = 0);
 template <int W>
 void fold_scan(const RiverTerminalIndex& ix, int board, const float* const* reach, const float* payoff,
-               float* const* out);
+               float* const* out, int simd_width = 0);
 
 // Raked showdown (docs/design/rake.md): out[w][i] = payoff[w] * (win - lose) + rake[w] * all, where win / lose
 // are the compatible opponent reach with lower / higher rank and `all` the whole compatible opponent reach
@@ -112,6 +116,10 @@ void fold_scan(const RiverTerminalIndex& ix, int board, const float* const* reac
 // raked showdown: win (P/2 - r) / N, tie -r/2 / N, lose -P/2 / N. Same aliasing rules as showdown_scan.
 template <int W>
 void showdown_scan_raked(const RiverTerminalIndex& ix, int board, const float* const* reach, const float* payoff,
-                         const float* rake, float* const* out);
+                         const float* rake, float* const* out, int simd_width = 0);
+
+// The CPU kernels' SIMD width in floats when none is requested (4, 8 or 16): chosen at compile time from the
+// target (GPUSOLVER_SIMD_WIDTH, else the widest vector unit -march / -mcpu enables; multiplatform.md §11.2).
+int default_simd_width();
 
 }  // namespace gs

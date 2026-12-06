@@ -13,6 +13,7 @@
 #include "cpu_engine.hpp"
 #include "gpusolver/isomorphism.hpp"
 #include "gpusolver/terminal_eval.hpp"
+#include "simd.hpp"
 #include "solver_common.hpp"
 
 // Same rounding as RefSolver / postflop-solver: no fused multiply-add in our own expressions.
@@ -35,47 +36,59 @@ constexpr int kMaxRootsPerBatch = 32;
 // Automatic river segmentation aims for at least this many river tasks per traversal. A constant (not the
 // thread count), so the f64 summation order and therefore the results never depend on the thread count.
 constexpr int kMinRiverTasks = 192;
+// Showdown lane groups: 8 terminals at 4- and 8-float vectors (as before P2b); 16 at 16-float
+// vectors, which fill one AVX-512 register. GPUSOLVER_SHOWDOWN_LANES (8 or 16) overrides it (A/B runs).
+constexpr int showdown_group_lanes([[maybe_unused]] int simd_width) {
+#if defined(GPUSOLVER_SHOWDOWN_LANES)
+  static_assert(GPUSOLVER_SHOWDOWN_LANES == 8 || GPUSOLVER_SHOWDOWN_LANES == 16);
+  return GPUSOLVER_SHOWDOWN_LANES;
+#else
+  return simd_width >= 16 ? 16 : 8;
+#endif
+}
 
 // ---- Node operations ----
-// Fused single-pass loops over 4 hands at a time (clang vector extensions), with exactly RefSolver's
-// per-element arithmetic (normalize_rows + the update in RefSolver::decision): x = max(r, 0) (train) or the
-// cumulative strategy (average / best response), D = sum_a x_a in action order, sigma_a = D == +0 ? 1/k :
-// x_a / D (a true division, as pfs), then sigma * reach / sum sigma * cfv / the DCFR updates. The scalar tail
-// repeats the same operations. K is the action count when known at compile time (0 = runtime k).
+// Fused single-pass loops over V hands at a time (clang vector extensions; V = the SIMD width, 4 / 8 / 16,
+// src/core/simd.hpp), with exactly RefSolver's per-element arithmetic (normalize_rows + the update in
+// RefSolver::decision): x = max(r, 0) (train) or the cumulative strategy (average / best response),
+// D = sum_a x_a in action order, sigma_a = D == +0 ? 1/k : x_a / D (a true division, as pfs), then
+// sigma * reach / sum sigma * cfv / the DCFR updates. A V > 4 loop is followed by a 4-wide loop, and the
+// scalar tail repeats the same operations, so the results do not depend on V. K is the action count when
+// known at compile time (0 = runtime k).
 
-using V4 = float __attribute__((ext_vector_type(4)));
-using I4 = int32_t __attribute__((ext_vector_type(4)));
+using simd::VF;
+using simd::VI;
+using simd::pos;
+using simd::sel;
 
-inline V4 ld4(const float* p) {
-  V4 v;
-  std::memcpy(&v, p, sizeof v);
-  return v;
+// Opponent decision node, top-down: child_a = sigma_a * reach, hands [i, no) in steps of V; returns the
+// first hand not done.
+template <bool Clamp, int K, int V>
+inline int push_opp_v(int i, const float* src, size_t st, int kk, int no, const float* reach, float* const* child) {
+  constexpr int kCap = K ? K : kMaxActions;
+  const VF<V> uv = 1.0f / float(kk);
+  for (; i + V <= no; i += V) {
+    VF<V> x[kCap];
+    VF<V> D;
+    for (int a = 0; a < kk; ++a) {
+      const VF<V> v = simd::load<V>(src + size_t(a) * st + i);
+      x[a] = Clamp ? pos<V>(v) : v;
+      D = a == 0 ? x[a] : D + x[a];
+    }
+    const VI<V> z = (VI<V>)D == 0;  // +0 only (RefSolver: bit_cast(denom) == 0)
+    const VF<V> r = simd::load<V>(reach + i);
+    for (int a = 0; a < kk; ++a) simd::store<V>(child[a] + i, sel<V>(z, uv, x[a] / D) * r);
+  }
+  return i;
 }
-inline void st4(float* p, V4 v) { std::memcpy(p, &v, sizeof v); }
-inline V4 sel(I4 m, V4 a, V4 b) { return (V4)(((I4)a & m) | ((I4)b & ~m)); }
-inline V4 pos(V4 x) { return (V4)((I4)x & (x > 0.f)); }  // x > 0 ? x : +0
-inline float pos(float x) { return x > 0.f ? x : 0.f; }
 
-// Opponent decision node, top-down: child_a = sigma_a * reach.
-template <bool Clamp, int K>
+template <bool Clamp, int K, int V>
 inline void push_opp_k(const float* src, size_t st, int k, int no, const float* reach, float* const* child) {
   constexpr int kCap = K ? K : kMaxActions;
   const int kk = K ? K : k;
   const float u = 1.0f / float(kk);
-  const V4 uv = u;
-  int i = 0;
-  for (; i + 4 <= no; i += 4) {
-    V4 x[kCap];
-    V4 D;
-    for (int a = 0; a < kk; ++a) {
-      const V4 v = ld4(src + size_t(a) * st + i);
-      x[a] = Clamp ? pos(v) : v;
-      D = a == 0 ? x[a] : D + x[a];
-    }
-    const I4 z = (I4)D == 0;  // +0 only (RefSolver: bit_cast(denom) == 0)
-    const V4 r = ld4(reach + i);
-    for (int a = 0; a < kk; ++a) st4(child[a] + i, sel(z, uv, x[a] / D) * r);
-  }
+  int i = push_opp_v<Clamp, K, V>(0, src, st, kk, no, reach, child);
+  if constexpr (V > 4) i = push_opp_v<Clamp, K, 4>(i, src, st, kk, no, reach, child);
   for (; i < no; ++i) {
     float x[kCap];
     float D = 0;
@@ -89,60 +102,73 @@ inline void push_opp_k(const float* src, size_t st, int k, int no, const float* 
 }
 
 template <Mode M>
-inline void push_opp(const float* src, size_t st, int k, int no, const float* reach, float* const* child) {
+inline void push_opp(int w, const float* src, size_t st, int k, int no, const float* reach, float* const* child) {
   constexpr bool c = M == Mode::kTrain;
-  switch (k) {
-    case 2: return push_opp_k<c, 2>(src, st, k, no, reach, child);
-    case 3: return push_opp_k<c, 3>(src, st, k, no, reach, child);
-    case 4: return push_opp_k<c, 4>(src, st, k, no, reach, child);
-    case 5: return push_opp_k<c, 5>(src, st, k, no, reach, child);
-    default: return push_opp_k<c, 0>(src, st, k, no, reach, child);
-  }
+  simd::dispatch(w, [&]<int V>() {
+    switch (k) {
+      case 2: return push_opp_k<c, 2, V>(src, st, k, no, reach, child);
+      case 3: return push_opp_k<c, 3, V>(src, st, k, no, reach, child);
+      case 4: return push_opp_k<c, 4, V>(src, st, k, no, reach, child);
+      case 5: return push_opp_k<c, 5, V>(src, st, k, no, reach, child);
+      default: return push_opp_k<c, 0, V>(src, st, k, no, reach, child);
+    }
+  });
 }
 
 // Traverser decision node, bottom-up (train / average). Train: cfv = sum sigma_a cfv_a,
 // cum = cum * gamma + sigma, regret = regret * (signbit(regret) ? beta : alpha) + cfv_a - cfv.
-template <bool Train, int K>
+// Hands [i, nt) in steps of V; returns the first hand not done.
+template <bool Train, int K, int V>
+inline int trav_v(int i, float* reg, float* cum, size_t st, int kk, int nt, const float* const* cfv, float* out,
+                  const DiscountFactors& df) {
+  constexpr int kCap = K ? K : kMaxActions;
+  const float gamma = df.gamma;
+  const bool keep = gamma != 0.f;  // cum * 0 + sigma == sigma exactly (cum is finite and >= 0)
+  const float* src = Train ? reg : cum;
+  const VF<V> uv = 1.0f / float(kk), av = df.alpha, bv = df.beta;
+  for (; i + V <= nt; i += V) {
+    VF<V> r[kCap], s[kCap];
+    VF<V> D;
+    for (int a = 0; a < kk; ++a) {
+      r[a] = simd::load<V>(src + size_t(a) * st + i);
+      s[a] = Train ? pos<V>(r[a]) : r[a];
+      D = a == 0 ? s[a] : D + s[a];
+    }
+    const VI<V> z = (VI<V>)D == 0;  // +0 only (RefSolver: bit_cast(denom) == 0)
+    for (int a = 0; a < kk; ++a) s[a] = sel<V>(z, uv, s[a] / D);
+    VF<V> O;
+    for (int a = 0; a < kk; ++a) {
+      const VF<V> c = simd::load<V>(cfv[a] + i);
+      O = a == 0 ? s[a] * c : O + s[a] * c;
+    }
+    simd::store<V>(out + i, O);
+    if constexpr (Train) {
+      for (int a = 0; a < kk; ++a) {
+        float* cp = cum + size_t(a) * st + i;
+        simd::store<V>(cp, keep ? simd::load<V>(cp) * gamma + s[a] : s[a]);
+        const VF<V> c = simd::load<V>(cfv[a] + i);
+        simd::store<V>(reg + size_t(a) * st + i, (r[a] * sel<V>((VI<V>)r[a] < 0, bv, av) + c) - O);  // coef by sign bit
+      }
+    }
+  }
+  return i;
+}
+
+template <bool Train, int K, int V>
 inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float* const* cfv, float* out,
                    const DiscountFactors& df) {
   constexpr int kCap = K ? K : kMaxActions;
   const int kk = K ? K : k;
   const float u = 1.0f / float(kk);
   const float alpha = df.alpha, beta = df.beta, gamma = df.gamma;
-  const bool keep = gamma != 0.f;  // cum * 0 + sigma == sigma exactly (cum is finite and >= 0)
-  const float* src = Train ? reg : cum;
-  const V4 uv = u, av = alpha, bv = beta;
-  int i = 0;
-  for (; i + 4 <= nt; i += 4) {
-    V4 r[kCap], s[kCap];
-    V4 D;
-    for (int a = 0; a < kk; ++a) {
-      r[a] = ld4(src + size_t(a) * st + i);
-      s[a] = Train ? pos(r[a]) : r[a];
-      D = a == 0 ? s[a] : D + s[a];
-    }
-    const I4 z = (I4)D == 0;  // +0 only (RefSolver: bit_cast(denom) == 0)
-    for (int a = 0; a < kk; ++a) s[a] = sel(z, uv, s[a] / D);
-    V4 O;
-    for (int a = 0; a < kk; ++a) {
-      const V4 c = ld4(cfv[a] + i);
-      O = a == 0 ? s[a] * c : O + s[a] * c;
-    }
-    st4(out + i, O);
-    if constexpr (Train) {
-      for (int a = 0; a < kk; ++a) {
-        float* cp = cum + size_t(a) * st + i;
-        st4(cp, keep ? ld4(cp) * gamma + s[a] : s[a]);
-        const V4 c = ld4(cfv[a] + i);
-        st4(reg + size_t(a) * st + i, (r[a] * sel((I4)r[a] < 0, bv, av) + c) - O);  // coef by sign bit
-      }
-    }
-  }
+  const bool keep = gamma != 0.f;
+  int i = trav_v<Train, K, V>(0, reg, cum, st, kk, nt, cfv, out, df);
+  if constexpr (V > 4) i = trav_v<Train, K, 4>(i, reg, cum, st, kk, nt, cfv, out, df);
   for (; i < nt; ++i) {
     float r[kCap], s[kCap];
     float D = 0;
     for (int a = 0; a < kk; ++a) {
-      r[a] = src[size_t(a) * st + i];
+      r[a] = (Train ? reg : cum)[size_t(a) * st + i];
       s[a] = Train ? pos(r[a]) : r[a];
       D = a == 0 ? s[a] : D + s[a];
     }
@@ -161,8 +187,8 @@ inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float
 }
 
 template <Mode M>
-inline void trav_update(float* reg, float* cum, size_t st, int k, int nt, const float* const* cfv, float* out,
-                        const DiscountFactors& df) {
+inline void trav_update(int w, float* reg, float* cum, size_t st, int k, int nt, const float* const* cfv,
+                        float* out, const DiscountFactors& df) {
   if constexpr (M == Mode::kBestResponse) {
     MapF O(out, nt);
     O = CMapF(cfv[0], nt);
@@ -172,13 +198,15 @@ inline void trav_update(float* reg, float* cum, size_t st, int k, int nt, const 
     }
   } else {
     constexpr bool t = M == Mode::kTrain;
-    switch (k) {
-      case 2: return trav_k<t, 2>(reg, cum, st, k, nt, cfv, out, df);
-      case 3: return trav_k<t, 3>(reg, cum, st, k, nt, cfv, out, df);
-      case 4: return trav_k<t, 4>(reg, cum, st, k, nt, cfv, out, df);
-      case 5: return trav_k<t, 5>(reg, cum, st, k, nt, cfv, out, df);
-      default: return trav_k<t, 0>(reg, cum, st, k, nt, cfv, out, df);
-    }
+    simd::dispatch(w, [&]<int V>() {
+      switch (k) {
+        case 2: return trav_k<t, 2, V>(reg, cum, st, k, nt, cfv, out, df);
+        case 3: return trav_k<t, 3, V>(reg, cum, st, k, nt, cfv, out, df);
+        case 4: return trav_k<t, 4, V>(reg, cum, st, k, nt, cfv, out, df);
+        case 5: return trav_k<t, 5, V>(reg, cum, st, k, nt, cfv, out, df);
+        default: return trav_k<t, 0, V>(reg, cum, st, k, nt, cfv, out, df);
+      }
+    });
   }
 }
 
@@ -217,6 +245,9 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
       arena(layout.arena_bytes()) {
   if (opts.batch_rows < 0 || opts.river_segments < 0)
     throw std::invalid_argument(std::string(who) + ": batch_rows and river_segments must be >= 0");
+  if (opts.simd_width != 0 && !simd::valid_width(opts.simd_width))
+    throw std::invalid_argument(std::string(who) + ": simd_width must be 0, 4, 8 or 16");
+  opts.simd_width = simd::resolve(opts.simd_width);
   for (int p = 0; p < 2; ++p) rix.emplace_back(spot.hands[p], spot.hands[1 - p], layout.unique_river_boards());
   perms = hand_permutations(spot.hands);
   ss = size_t(layout.scratch_stride());
@@ -273,15 +304,16 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
   build_upper_schedule();
   build_cpu_plan();
 
-  // Batch lane tables (need owners): each batch's river terminals in id order, in lane groups of 8
-  // (showdowns) / 16 (folds); a tail of at most 4 (8) uses the 4- (8-) lane kernel, padded.
+  // Batch lane tables (need owners): each batch's river terminals in id order, in lane groups of
+  // kShowdownLanes (showdowns) / 16 (folds); a tail of at most 4 (8) uses the 4- (8-) lane kernel, padded.
+  // The grouping does not change any terminal's values (terminal_eval.hpp), only the speed.
   for (int p = 0; p < 2; ++p) {
     for (int kind = 0; kind < 2; ++kind) {
       const NodeKind nk = kind == 0 ? NodeKind::kShowdown : NodeKind::kFold;
       std::vector<std::vector<uint32_t>> per_batch(batches.size());
       for (uint32_t n = 0; n < n_nodes; ++n)
         if (t.node(n).street == Street::kRiver && t.node(n).kind == nk) per_batch[batch_of[n]].push_back(n);
-      const int wmax = kind == 0 ? 8 : 16;
+      const int wmax = kind == 0 ? showdown_group_lanes(opts.simd_width) : 16;
       const uint32_t zero = uint32_t(max_rows), junk = uint32_t(max_rows + 1);
       for (size_t g = 0; g < batches.size(); ++g) {
         Lanes& L = kind == 0 ? batches[g].sd[p] : batches[g].fd[p];
@@ -614,7 +646,8 @@ void CpuEngine::top_item(int p, const Item& it, const Workspace& ws) {
     float* child[kMaxActions];
     for (int a = 0; a < N.num_children; ++a) child[a] = scr(kids[a], b, 0);
     const float* src = M == Mode::kTrain ? reg(n, b) : cum(n, b);
-    push_opp<M>(src, size_t(layout.strategy_stride(o)), N.num_children, no, upper_reach(p, n, b), child);
+    push_opp<M>(opts.simd_width, src, size_t(layout.strategy_stride(o)), N.num_children, no, upper_reach(p, n, b),
+                child);
   }
 }
 
@@ -653,7 +686,8 @@ void CpuEngine::bot_item(int p, const Item& it, const Workspace& ws) {
       for (int a = 0; a < N.num_children; ++a) cfv[a] = upper_cfv(kids[a], b);
       float* out = scr(n, b, 0);
       if (N.player == p)
-        trav_update<M>(reg(n, b), cum(n, b), size_t(layout.strategy_stride(p)), N.num_children, nt, cfv, out, df);
+        trav_update<M>(opts.simd_width, reg(n, b), cum(n, b), size_t(layout.strategy_stride(p)), N.num_children, nt,
+                       cfv, out, df);
       else
         opp_sum(N.num_children, nt, cfv, out);
       return;
@@ -688,12 +722,13 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
     float* child[kMaxActions];
     for (int a = 0; a < N.num_children; ++a) child[a] = row(slot[kids[a]]);
     const float* src = M == Mode::kTrain ? reg(n, rb) : cum(n, rb);
-    push_opp<M>(src, st_o, N.num_children, no, row(owner[p][n]), child);
+    push_opp<M>(opts.simd_width, src, st_o, N.num_children, no, row(owner[p][n]), child);
   }
 
   // Terminals: lanes across the batch's showdowns / folds on this board.
   const int ub = layout.river_unique_index(rb);
   const RiverTerminalIndex& ix = rix[size_t(p)];
+  const int sw = opts.simd_width;
   {
     const Lanes& L = B.sd[p];
     const float* in[16];
@@ -703,13 +738,18 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
         in[l] = row(L.in[first + l]);
         out[l] = row(L.out[first + l]);
       }
+      const float* pay = &L.pay[first];
       if (!L.rk.empty()) {  // raked (docs/design/rake.md)
-        if (w == 8) showdown_scan_raked<8>(ix, ub, in, &L.pay[first], &L.rk[first], out);
-        else showdown_scan_raked<4>(ix, ub, in, &L.pay[first], &L.rk[first], out);
+        const float* rk = &L.rk[first];
+        if (w == 16) showdown_scan_raked<16>(ix, ub, in, pay, rk, out, sw);
+        else if (w == 8) showdown_scan_raked<8>(ix, ub, in, pay, rk, out, sw);
+        else showdown_scan_raked<4>(ix, ub, in, pay, rk, out, sw);
+      } else if (w == 16) {
+        showdown_scan<16>(ix, ub, in, pay, out, sw);
       } else if (w == 8) {
-        showdown_scan<8>(ix, ub, in, &L.pay[first], out);
+        showdown_scan<8>(ix, ub, in, pay, out, sw);
       } else {
-        showdown_scan<4>(ix, ub, in, &L.pay[first], out);
+        showdown_scan<4>(ix, ub, in, pay, out, sw);
       }
     }
   }
@@ -722,9 +762,9 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
         in[l] = row(L.in[first + l]);
         out[l] = row(L.out[first + l]);
       }
-      if (w == 16) fold_scan<16>(ix, ub, in, &L.pay[first], out);
-      else if (w == 8) fold_scan<8>(ix, ub, in, &L.pay[first], out);
-      else fold_scan<4>(ix, ub, in, &L.pay[first], out);
+      if (w == 16) fold_scan<16>(ix, ub, in, &L.pay[first], out, sw);
+      else if (w == 8) fold_scan<8>(ix, ub, in, &L.pay[first], out, sw);
+      else fold_scan<4>(ix, ub, in, &L.pay[first], out, sw);
     }
   }
 
@@ -738,7 +778,7 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
     for (int a = 0; a < N.num_children; ++a) cfv[a] = row(slot[kids[a]]);
     float* out = row(slot[n]);
     if (N.player == p)
-      trav_update<M>(reg(n, rb), cum(n, rb), st_p, N.num_children, nt, cfv, out, df);
+      trav_update<M>(opts.simd_width, reg(n, rb), cum(n, rb), st_p, N.num_children, nt, cfv, out, df);
     else
       opp_sum(N.num_children, nt, cfv, out);
   }
@@ -995,6 +1035,7 @@ size_t CpuSolver::memory_bytes() const { return impl_->memory_bytes(); }
 const Arena& CpuSolver::arena() const { return impl_->arena; }
 int CpuSolver::num_river_batches() const { return int(impl_->batches.size()); }
 int CpuSolver::river_segments() const { return impl_->segments; }
+int CpuSolver::simd_width() const { return impl_->opts.simd_width; }
 int CpuSolver::num_river_tasks() const { return int(impl_->cpu_plan.tasks.size()); }
 
 }  // namespace gs
