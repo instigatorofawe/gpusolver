@@ -14,9 +14,12 @@ namespace {
 std::optional<double> decimal(std::string_view s) {
   int digits = 0, dots = 0;
   for (char c : s) {
-    if (c >= '0' && c <= '9') ++digits;
-    else if (c == '.') ++dots;
-    else return std::nullopt;
+    if (c >= '0' && c <= '9')
+      ++digits;
+    else if (c == '.')
+      ++dots;
+    else
+      return std::nullopt;
   }
   if (digits == 0 || dots > 1 || s.size() > 24) return std::nullopt;
   return std::strtod(std::string(s).c_str(), nullptr);
@@ -95,7 +98,8 @@ std::string parse_one(std::string_view s, bool for_raise, bool pio, SizeExpr& ou
   }
   if (last == 'c') {
     // Pio: any positive chip amount (a multiple of the chip unit, checked when compiled); engine: integer.
-    auto v = pio ? decimal(head) : (integer(head) ? std::optional<double>(double(*integer(head))) : std::nullopt);
+    auto v =
+        pio ? decimal(head) : (integer(head) ? std::optional<double>(double(*integer(head))) : std::nullopt);
     if (!v || !(*v > 0)) return "chip amount must be a positive number, e.g. 20c";
     out = {K::kConstant, *v, 0};
     return {};
@@ -131,7 +135,8 @@ SizeList parse_size_list(std::string_view text, bool for_raise, bool pio) {
     while (a < raw.size() && std::isspace(static_cast<unsigned char>(raw[a]))) ++a;
     std::string el;
     for (char c : raw)
-      if (!std::isspace(static_cast<unsigned char>(c))) el += char(std::tolower(static_cast<unsigned char>(c)));
+      if (!std::isspace(static_cast<unsigned char>(c)))
+        el += char(std::tolower(static_cast<unsigned char>(c)));
     if (el.empty()) {
       r.error = "empty element in the size list";
       r.error_pos = int32_t(p + a);
@@ -228,8 +233,8 @@ std::vector<BetSize> to_bet_sizes(const std::vector<SizeExpr>& items, double chi
         const double chips = e.num / chip_unit;
         const double r = std::round(chips);
         if (std::fabs(chips - r) > 1e-9 * std::max(1.0, r) || r < 1 || r > double(1 << 30))
-          throw std::invalid_argument("chip amount " + num_text(e.num) + "c is not a whole number of chip units (" +
-                                      num_text(chip_unit) + ")");
+          throw std::invalid_argument("chip amount " + num_text(e.num) +
+                                      "c is not a whole number of chip units (" + num_text(chip_unit) + ")");
         out.push_back(BetSize::constant(int(r), e.count));
         break;
       }

@@ -13,7 +13,9 @@ inline std::string read_file(const std::string& path) {
   ss << f.rdbuf();
   return ss.str();
 }
-inline std::string source_path(const std::string& rel) { return std::string(GPUSOLVER_SOURCE_DIR) + "/" + rel; }
+inline std::string source_path(const std::string& rel) {
+  return std::string(GPUSOLVER_SOURCE_DIR) + "/" + rel;
+}
 // The S3 golden's gs.spotdoc/1 document (schemas/examples/S3_QsJh2h.ispot); check_spot accepts it whole.
 inline std::string s3_spot_json() { return read_file(source_path("schemas/examples/S3_QsJh2h.ispot")); }
 

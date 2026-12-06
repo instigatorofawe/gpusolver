@@ -109,7 +109,8 @@ uint64_t available_memory_bytes() {
   mach_msg_type_number_t n = HOST_VM_INFO64_COUNT;
   vm_size_t page = 0;
   if (host_page_size(mach_host_self(), &page) == KERN_SUCCESS &&
-      host_statistics64(mach_host_self(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &n) == KERN_SUCCESS)
+      host_statistics64(mach_host_self(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &n) ==
+          KERN_SUCCESS)
     return (uint64_t(vm.free_count) + vm.inactive_count + vm.purgeable_count + vm.speculative_count) * page;
   uint64_t mem = 0;
   size_t len = sizeof mem;
@@ -140,8 +141,8 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
   const auto boards = board_counts(s, eo.isomorphism);
   for (int st = street_index(s.tree.initial_street); st < kNumStreets; ++st)
     est.streets.push_back({api::Street(st + 1), tree.count(Street(st), NodeKind::kDecision), boards[st]});
-  const MemoryEstimate m = estimate_memory(tree, {s.hands[0].size(), s.hands[1].size()}, boards,
-                                           engine_layout(eo.isomorphism));
+  const MemoryEstimate m =
+      estimate_memory(tree, {s.hands[0].size(), s.hands[1].size()}, boards, engine_layout(eo.isomorphism));
   est.bytes = m.total_bytes;
   est.bytes_available = available_memory_bytes();
   // gui.md §2.3: red when the arena needs more than 70% of the available memory.
@@ -158,11 +159,13 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
   const bool river_root = s.tree.initial_street == Street::kRiver;
   const bool fits_gpu = gpu_max > 0 && est.bytes <= gpu_max;
   if (eo.backend == "hybrid") {
-    if (gpu_max == 0) est.warnings.push_back("hybrid unavailable: no Metal device (the cpu backend will be used)");
+    if (gpu_max == 0)
+      est.warnings.push_back("hybrid unavailable: no Metal device (the cpu backend will be used)");
     else if (!fits_gpu)
-      est.warnings.push_back("hybrid unavailable: the arena (" + gib(est.bytes) + ") exceeds the GPU buffer limit (" +
-                             gib(gpu_max) + ")");
-    else if (river_root) est.warnings.push_back("river-root spot: hybrid runs CPU-only");
+      est.warnings.push_back("hybrid unavailable: the arena (" + gib(est.bytes) +
+                             ") exceeds the GPU buffer limit (" + gib(gpu_max) + ")");
+    else if (river_root)
+      est.warnings.push_back("river-root spot: hybrid runs CPU-only");
   }
   json d = {{"backend", eo.backend},
             {"isomorphism", eo.isomorphism},

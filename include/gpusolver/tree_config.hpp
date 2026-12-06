@@ -68,7 +68,8 @@ struct BetSizeOptions {
 // leaves the tree exactly as built without them. Amounts are integer chips, like the rest of TreeConfig.
 struct PioTreeOptions {
   // "All-in threshold": a bet or raise after which the bettor would have put more than this fraction of the
-  // starting effective stack into the pot (since the root) becomes all-in. nullopt = off. Range (0, 1].
+  // starting effective stack into the pot (since the root) becomes all-in. nullopt = off. Range [0, 1]
+  // (0: every bet is all-in; 1: never).
   std::optional<double> allin_threshold;
   // "Add all-in" per [street][player]: add an all-in where the player already has at least one bet / raise
   // size at the node, and only if the all-in, as an increment over the call, is less than

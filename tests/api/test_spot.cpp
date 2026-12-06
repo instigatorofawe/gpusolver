@@ -1,6 +1,6 @@
-// E4 / E4b spot adapter tests (contract C2 and its C1 slice): canonical form and goldens, check_spot pointers,
-// Pio size grammar, Pio global options compiled to TreeConfig, normalization and spot_key v1, estimate(),
-// the river-root solve, and PioSOLVER tree configuration text import / export.
+// E4 / E4b spot adapter tests (contract C2 and its C1 slice): canonical form and goldens, check_spot
+// pointers, Pio size grammar, Pio global options compiled to TreeConfig, normalization and spot_key v1,
+// estimate(), the river-root solve, and PioSOLVER tree configuration text import / export.
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -20,10 +20,10 @@ using json = nlohmann::json;
 using gs::test_spot::read_file;
 using gs::test_spot::source_path;
 
-#define CHECK_STR(a, b)                                                                                     \
-  do {                                                                                                      \
-    const std::string gs_x_ = (a), gs_y_ = (b);                                                             \
-    if (gs_x_ != gs_y_)                                                                                     \
+#define CHECK_STR(a, b)                                                                                    \
+  do {                                                                                                     \
+    const std::string gs_x_ = (a), gs_y_ = (b);                                                            \
+    if (gs_x_ != gs_y_)                                                                                    \
       ::gs::test::report(__FILE__, __LINE__, "CHECK_STR(" #a "): \"" + gs_x_ + "\" vs \"" + gs_y_ + "\""); \
   } while (0)
 
@@ -31,7 +31,9 @@ namespace {
 
 const char* kGoldens[] = {"S3_QsJh2h", "S3_QsJh2d", "S4_QsJh2h"};
 
-json golden_doc(const std::string& name) { return json::parse(read_file(source_path("schemas/examples/" + name + ".ispot"))); }
+json golden_doc(const std::string& name) {
+  return json::parse(read_file(source_path("schemas/examples/" + name + ".ispot")));
+}
 json s3() { return golden_doc("S3_QsJh2h")["spot"]; }
 
 uint64_t tree_hash(const gs::ActionTree& t) {
@@ -41,7 +43,8 @@ uint64_t tree_hash(const gs::ActionTree& t) {
   };
   mix(t.size());
   for (const gs::TreeNode& n : t.nodes()) {
-    mix(uint64_t(n.kind) | uint64_t(n.street) << 8 | uint64_t(n.player) << 16 | uint64_t(n.num_children) << 24);
+    mix(uint64_t(n.kind) | uint64_t(n.street) << 8 | uint64_t(n.player) << 16 |
+        uint64_t(n.num_children) << 24);
     mix(n.depth | uint64_t(n.runout) << 16);
     mix(uint64_t(int64_t(n.parent)));
     mix(n.first_child);
@@ -53,7 +56,8 @@ uint64_t tree_hash(const gs::ActionTree& t) {
 }
 uint64_t tree_hash(const gs::TreeConfig& c) { return tree_hash(gs::ActionTree(c)); }
 
-gs::TreeConfig bench_cfg(const char* fb, const char* fr, const char* tb, const char* tr, const char* rb, const char* rr) {
+gs::TreeConfig bench_cfg(const char* fb, const char* fr, const char* tb, const char* tr, const char* rb,
+                         const char* rr) {
   gs::TreeConfig c;
   c.initial_street = gs::Street::kFlop;
   c.starting_pot = 55;
@@ -72,7 +76,9 @@ const gs::api::Diagnostic* find_diag(const gs::api::DiagnosticVec& d, const std:
 }
 std::string dump_diags(const gs::api::DiagnosticVec& d) {
   std::string s;
-  for (const auto& x : d) s += "[" + std::to_string(x.severity) + " " + x.pointer + " L" + std::to_string(x.line) + "] " + x.message + "; ";
+  for (const auto& x : d)
+    s += "[" + std::to_string(x.severity) + " " + x.pointer + " L" + std::to_string(x.line) + "] " +
+         x.message + "; ";
   return s;
 }
 
@@ -92,7 +98,8 @@ TEST(spot_canonical_vectors) {
 TEST(spot_goldens_canonical_round_trip) {
   for (const char* g : kGoldens) {
     const std::string text = read_file(source_path(std::string("schemas/examples/") + g + ".ispot"));
-    const std::string want = read_file(source_path(std::string("tests/fixtures/spot/") + g + ".canonical.json"));
+    const std::string want =
+        read_file(source_path(std::string("tests/fixtures/spot/") + g + ".canonical.json"));
     CHECK_STR(gs::spot::canonicalize(text), want);
     CHECK_STR(gs::spot::canonicalize(want), want);  // idempotent
   }
@@ -100,7 +107,8 @@ TEST(spot_goldens_canonical_round_trip) {
 
 TEST(spot_goldens_check_and_compile_bench_trees) {
   for (const char* g : kGoldens) {
-    const gs::api::SpotCheck c = gs::api::check_spot(read_file(source_path(std::string("schemas/examples/") + g + ".ispot")));
+    const gs::api::SpotCheck c =
+        gs::api::check_spot(read_file(source_path(std::string("schemas/examples/") + g + ".ispot")));
     CHECK(c.status.ok());
     if (!c.status.ok()) std::fprintf(stderr, "  %s: %s\n", g, dump_diags(c.diagnostics).c_str());
     CHECK(c.spot_key.rfind("1:", 0) == 0 && c.spot_key.size() == 34);
@@ -108,7 +116,8 @@ TEST(spot_goldens_check_and_compile_bench_trees) {
     const gs::api::SpotCheck again = gs::api::check_spot(c.normalized_json);
     CHECK_STR(again.normalized_json, c.normalized_json);
     CHECK_STR(again.spot_key, c.spot_key);
-    const gs::spot::HuSpot a = gs::spot::compile(read_file(source_path(std::string("schemas/examples/") + g + ".ispot")));
+    const gs::spot::HuSpot a =
+        gs::spot::compile(read_file(source_path(std::string("schemas/examples/") + g + ".ispot")));
     const gs::spot::HuSpot b = gs::spot::compile(c.normalized_json);
     CHECK_EQ(tree_hash(a.tree), tree_hash(b.tree));
     CHECK(a.seat_id[0] == "BB" && a.seat_id[1] == "BTN");
@@ -121,7 +130,8 @@ TEST(spot_goldens_check_and_compile_bench_trees) {
   CHECK_EQ(tree_hash(s3s.tree), tree_hash(bench_cfg("33%", "", "75%", "3x", "75%", "3x")));
   CHECK_EQ(tree_hash(s4s.tree), tree_hash(bench_cfg("33%, 75%", "3x", "50%, 100%", "3x", "50%, 100%", "3x")));
   // The bench S3 tree from tree_info / bench/solve: the same bits as before E4b.
-  CHECK_EQ(gs::ActionTree(s3s.tree).size(), gs::ActionTree(bench_cfg("33%", "", "75%", "3x", "75%", "3x")).size());
+  CHECK_EQ(gs::ActionTree(s3s.tree).size(),
+           gs::ActionTree(bench_cfg("33%", "", "75%", "3x", "75%", "3x")).size());
 }
 
 TEST(spot_key_v1_stable_and_format_independent) {
@@ -216,19 +226,32 @@ TEST(spot_check_pointers) {
       {[](json& s) { s["tree"]["force_flop"] = "always"; }, "/tree/force_flop", 2},
       {[](json& s) { s["tree"]["min_bet"] = 2000; }, "/tree/min_bet", 2},
       {[](json& s) { s["tree"]["min_bet"] = -1; }, "/tree/min_bet", 2},
-      {[](json& s) { s["tree"]["one_size_after_raise"] = {{"bet", "zz"}}; }, "/tree/one_size_after_raise/bet", 2},
-      {[](json& s) { s["tree"]["one_size_after_raise"] = {{"raise", "1x"}}; }, "/tree/one_size_after_raise/raise", 2},
+      {[](json& s) { s["tree"]["one_size_after_raise"] = {{"bet", "zz"}}; }, "/tree/one_size_after_raise/bet",
+       2},
+      {[](json& s) { s["tree"]["one_size_after_raise"] = {{"raise", "1x"}}; },
+       "/tree/one_size_after_raise/raise", 2},
       {[](json& s) { s["tree"]["edits"] = json::array({json::object()}); }, "/tree/edits", 1},
       {[](json& s) { s["tree"]["unknown_option"] = true; }, "/tree/unknown_option", 2},
-      {[](json& s) { s["start"]["street"] = "turn"; s["start"]["board"] = "QsJh2h4c"; }, "/tree/sizes/flop", 1},
-      {[](json& s) { s["tree"]["force_flop"] = "oop_bet"; s["start"]["street"] = "turn"; s["start"]["board"] = "QsJh2h4c"; },
+      {[](json& s) {
+         s["start"]["street"] = "turn";
+         s["start"]["board"] = "QsJh2h4c";
+       },
+       "/tree/sizes/flop", 1},
+      {[](json& s) {
+         s["tree"]["force_flop"] = "oop_bet";
+         s["start"]["street"] = "turn";
+         s["start"]["board"] = "QsJh2h4c";
+       },
        "/tree/force_flop", 1},
       {[](json& s) {
          s["tree"]["merging"] = 0;
          s["tree"]["sizes"]["flop"][0]["bet"] = "10,20,30,40,50,60,70,80,90,100,110,120,130,140,150,160";
        },
        "/tree", 2},  // 17 actions > kMaxActions
-      {[](json& s) { s["tree"]["sizes"]["flop"][1]["dont_3bet"] = true; s["tree"]["sizes"]["flop"][0]["dont_3bet"] = true; },
+      {[](json& s) {
+         s["tree"]["sizes"]["flop"][1]["dont_3bet"] = true;
+         s["tree"]["sizes"]["flop"][0]["dont_3bet"] = true;
+       },
        "/tree/sizes/flop/0/dont_3bet", 1},
   };
   for (size_t i = 0; i < cases.size(); ++i) {
@@ -237,11 +260,13 @@ TEST(spot_check_pointers) {
     const gs::api::SpotCheck c = gs::api::check_spot(s.dump());
     const auto* d = find_diag(c.diagnostics, cases[i].pointer, cases[i].severity);
     if (!d || (cases[i].severity == 2) == c.status.ok()) {
-      ::gs::test::report(__FILE__, __LINE__,
-                         "case " + std::to_string(i) + " (" + cases[i].pointer + "): " + dump_diags(c.diagnostics));
+      ::gs::test::report(
+          __FILE__, __LINE__,
+          "case " + std::to_string(i) + " (" + cases[i].pointer + "): " + dump_diags(c.diagnostics));
     }
     if (cases[i].severity < 2 && !c.status.ok())
-      ::gs::test::report(__FILE__, __LINE__, "case " + std::to_string(i) + " should not fail: " + dump_diags(c.diagnostics));
+      ::gs::test::report(__FILE__, __LINE__,
+                         "case " + std::to_string(i) + " should not fail: " + dump_diags(c.diagnostics));
   }
   // Not JSON / not an object / a gs.spotdoc/1 (pointers prefixed with /spot).
   CHECK(find_diag(gs::api::check_spot("{").diagnostics, "", 2));
@@ -271,14 +296,14 @@ TEST(spot_pio_size_grammar) {
     const char* engine;
   };
   for (const Ok& c : std::vector<Ok>{{"33, 75, a", false, true, "33%, 75%, a"},
-                                      {" 33 ,75.5 ", false, true, "33%, 75.5%"},
-                                      {"20c", false, true, "20c"},
-                                      {"2.5c", false, true, "2.5c"},
-                                      {"3x, 2x, 2.5X", true, true, "3x, 2x, 2.5x"},
-                                      {"e, 2e, a", false, true, "e, 2e, a"},
-                                      {"33%, e50%, 20c3r", true, true, "33%, e50%, 20c3r"},
-                                      {"", false, true, ""},
-                                      {"33%, 1.5x, 2e75%", true, false, "33%, 1.5x, 2e75%"}}) {
+                                     {" 33 ,75.5 ", false, true, "33%, 75.5%"},
+                                     {"20c", false, true, "20c"},
+                                     {"2.5c", false, true, "2.5c"},
+                                     {"3x, 2x, 2.5X", true, true, "3x, 2x, 2.5x"},
+                                     {"e, 2e, a", false, true, "e, 2e, a"},
+                                     {"33%, e50%, 20c3r", true, true, "33%, e50%, 20c3r"},
+                                     {"", false, true, ""},
+                                     {"33%, 1.5x, 2e75%", true, false, "33%, 1.5x, 2e75%"}}) {
     const auto r = parse_sizes(c.in, c.raise, c.pio);
     CHECK(r.status.ok());
     CHECK_STR(r.normalized, c.engine);
@@ -289,9 +314,9 @@ TEST(spot_pio_size_grammar) {
     int pos;
   };
   for (const Bad& c : std::vector<Bad>{{"33, 7q", false, true, 4},
-                                       {"3x", false, true, 0},     // x on a bet
+                                       {"3x", false, true, 0},       // x on a bet
                                        {"33, 1.5x", true, true, 4},  // below the 2x minimum raise
-                                       {"33", false, false, 0},    // bare number in engine syntax
+                                       {"33", false, false, 0},      // bare number in engine syntax
                                        {"33,,75", false, true, 3},
                                        {"0", false, true, 0},
                                        {"20c3r", false, true, 0}}) {
@@ -301,16 +326,19 @@ TEST(spot_pio_size_grammar) {
     CHECK(!r.status.message.empty());
   }
   // Pio and engine syntax build identical BetSizes (bit for bit: 33 / 100, not 0.33 rounded elsewhere).
-  const auto pio = gs::spot::to_bet_sizes(gs::spot::parse_size_list("33, 75, 3x, 20c, e, 2e, a", true, true).items, 1);
+  const auto pio =
+      gs::spot::to_bet_sizes(gs::spot::parse_size_list("33, 75, 3x, 20c, e, 2e, a", true, true).items, 1);
   const auto eng = gs::parse_bet_sizes("33%, 75%, 3x, 20c, e, 2e, a", true);
   CHECK(pio == eng);
   // Pio export form.
   std::vector<std::string> dropped;
-  CHECK_STR(gs::spot::pio_text(gs::spot::parse_size_list("33%, 3x, 20c, 2e, a, e50%, 10c2r", true, false).items, &dropped),
+  CHECK_STR(gs::spot::pio_text(
+                gs::spot::parse_size_list("33%, 3x, 20c, 2e, a, e50%, 10c2r", true, false).items, &dropped),
             "33, 3x, 20c, 2e, a");
   CHECK_EQ(dropped.size(), size_t(2));
   // Constants scale with the chip unit and must be whole units.
-  CHECK(gs::spot::to_bet_sizes(gs::spot::parse_size_list("2.5c", false, true).items, 0.5)[0] == gs::BetSize::constant(5));
+  CHECK(gs::spot::to_bet_sizes(gs::spot::parse_size_list("2.5c", false, true).items, 0.5)[0] ==
+        gs::BetSize::constant(5));
   bool threw = false;
   try {
     gs::spot::to_bet_sizes(gs::spot::parse_size_list("2.3c", false, true).items, 0.5);
@@ -376,6 +404,14 @@ TEST(spot_pio_options_compile) {
   CHECK(gs::spot::compile(s.dump()).tree.pio.cap_allin);
   s["tree"]["raise_cap"] = nullptr;
   CHECK(!gs::spot::compile(s.dump()).tree.pio.cap_allin);
+  // Schema bounds are engine bounds: 0% threshold (every bet all-in) and a 0% all-in limit (never added).
+  s["tree"]["allin_threshold_pct_stack"] = 0;
+  s["tree"]["add_allin"] = {{"max_pot_pct", 0}};
+  s["tree"]["force_flop"] = "none";
+  CHECK(gs::api::check_spot(s.dump()).status.ok());
+  const gs::ActionTree zero(gs::spot::compile(s.dump()).tree);
+  CHECK_EQ(zero.children(0).size(), size_t(2));  // X, A975
+  for (uint32_t c : zero.children(0)) CHECK(zero.node(c).action.kind != gs::ActionKind::kBet);
   CHECK(gs::spot::compile(s.dump()).tree.max_raises == (std::array<int, 3>{-1, -1, -1}));
 }
 
@@ -414,7 +450,8 @@ TEST(spot_estimate_counts) {
   const auto e = gs::api::estimate(s, o);
   CHECK(e.status.ok());
   CHECK_EQ(e.streets.size(), size_t(3));
-  CHECK(e.streets[0].street == gs::api::Street::kFlop && e.streets[0].boards == 1 && e.streets[0].decisions == 4);
+  CHECK(e.streets[0].street == gs::api::Street::kFlop && e.streets[0].boards == 1 &&
+        e.streets[0].decisions == 4);
   CHECK(e.streets[1].boards == 36 && e.streets[1].decisions == 30);  // QsJh2h: 36 canonical turns
   CHECK(e.streets[2].boards == 1429 && e.streets[2].decisions == 146);
   CHECK(e.bytes > 0 && e.bytes_available > 0);
@@ -490,12 +527,26 @@ TEST(spot_pio_config_export_lines) {
   CHECK(x.status.ok());
   auto has = [&](const std::string& l) { return x.text.find(l + "\n") != std::string::npos; };
   CHECK(x.text.rfind("#TreeBuilding#V2\n", 0) == 0);
-  for (const char* l : {"#Board#Qs Jh 2h", "#Pot#55", "#EffectiveStacks#975", "#AllinThreshold#67",
-                        "#AddAllinOnlyIfLessThanThisTimesThePot#250", "#MinimumBetsize#2", "#Cap#4", "#CapEnabled#True",
-                        "#CapMode#NoLimit", "#FlopConfig.BetSize#33", "#FlopConfig.AddAllin#True",
-                        "#FlopConfigIP.AddAllin#False", "#TurnConfig.RaiseSize#3x", "#TurnConfig.DonkBetSize#",
-                        "#RiverConfig.DonkBetSize#50", "#RiverConfig.BetSize#75", "#RiverConfigIP.Dont3bet#True",
-                        "#Rake.Fraction#0.05", "#Rake.Cap#3", "#Rake.Enabled#True"})
+  for (const char* l : {"#Board#Qs Jh 2h",
+                        "#Pot#55",
+                        "#EffectiveStacks#975",
+                        "#AllinThreshold#67",
+                        "#AddAllinOnlyIfLessThanThisTimesThePot#250",
+                        "#MinimumBetsize#2",
+                        "#Cap#4",
+                        "#CapEnabled#True",
+                        "#CapMode#NoLimit",
+                        "#FlopConfig.BetSize#33",
+                        "#FlopConfig.AddAllin#True",
+                        "#FlopConfigIP.AddAllin#False",
+                        "#TurnConfig.RaiseSize#3x",
+                        "#TurnConfig.DonkBetSize#",
+                        "#RiverConfig.DonkBetSize#50",
+                        "#RiverConfig.BetSize#75",
+                        "#RiverConfigIP.Dont3bet#True",
+                        "#Rake.Fraction#0.05",
+                        "#Rake.Cap#3",
+                        "#Rake.Enabled#True"})
     if (!has(l)) ::gs::test::report(__FILE__, __LINE__, std::string("missing line ") + l);
   // The engine-only size and thresholds are reported, with the output line where there is one.
   bool size_reported = false, spr_reported = false;
@@ -550,7 +601,8 @@ TEST(spot_pio_config_round_trip) {
     const auto x = gs::api::export_pio_config(sp.dump());
     CHECK(x.status.ok());
     for (const auto& d : x.diagnostics)
-      if (d.severity >= 1) ::gs::test::report(__FILE__, __LINE__, "spot " + std::to_string(i) + " export: " + d.message);
+      if (d.severity >= 1)
+        ::gs::test::report(__FILE__, __LINE__, "spot " + std::to_string(i) + " export: " + d.message);
     // Import onto a different base: the configuration carries ranges, board, pot and stacks.
     json base = s3();
     base["ranges"]["BB"] = "AA";
@@ -558,10 +610,12 @@ TEST(spot_pio_config_round_trip) {
     const auto im = gs::api::import_pio_config(x.text, base.dump(), false);
     CHECK(im.status.ok());
     for (const auto& d : im.diagnostics)
-      if (d.severity >= 1) ::gs::test::report(__FILE__, __LINE__, "spot " + std::to_string(i) + " import: " + dump_diags({d}));
+      if (d.severity >= 1)
+        ::gs::test::report(__FILE__, __LINE__, "spot " + std::to_string(i) + " import: " + dump_diags({d}));
     const auto got = gs::api::check_spot(im.spot_json);
     CHECK(got.status.ok());
-    if (!got.status.ok()) std::fprintf(stderr, "  spot %zu import: %s\n", i, dump_diags(got.diagnostics).c_str());
+    if (!got.status.ok())
+      std::fprintf(stderr, "  spot %zu import: %s\n", i, dump_diags(got.diagnostics).c_str());
     CHECK_STR(got.normalized_json, want.normalized_json);
     CHECK_STR(got.spot_key, want.spot_key);
   }
@@ -571,63 +625,63 @@ TEST(spot_pio_config_import_diagnostics) {
   // A saved preflop+postflop configuration in Pio's layout (our own values): the first flop block is
   // imported, the preflop section, the second block, an unknown key and a stray line are reported by line.
   const std::string text =
-      "#PreflopConfiguration\n"            // 1
-      "#BB#20\n"                           // 2
-      "#Pot#20 10 0\n"                     // 3
-      "#FlopConfigs\n"                     // 4
-      "#Node#0.0.1\n"                      // 5
-      "#TreeBuilding#V2\n"                 // 6
-      "#Range0#AA,KK,QQ:0.5\n"             // 7
-      "#Range1#AKs,AQs\n"                  // 8
-      "#Board#Qc Tc 7d\n"                  // 9
-      "#Pot#120\n"                         // 10
-      "#EffectiveStacks#1440\n"            // 11
-      "#AllinThreshold#75\n"               // 12
+      "#PreflopConfiguration\n"                       // 1
+      "#BB#20\n"                                      // 2
+      "#Pot#20 10 0\n"                                // 3
+      "#FlopConfigs\n"                                // 4
+      "#Node#0.0.1\n"                                 // 5
+      "#TreeBuilding#V2\n"                            // 6
+      "#Range0#AA,KK,QQ:0.5\n"                        // 7
+      "#Range1#AKs,AQs\n"                             // 8
+      "#Board#Qc Tc 7d\n"                             // 9
+      "#Pot#120\n"                                    // 10
+      "#EffectiveStacks#1440\n"                       // 11
+      "#AllinThreshold#75\n"                          // 12
       "#AddAllinOnlyIfLessThanThisTimesThePot#300\n"  // 13
-      "#MinimumBetsize#20\n"               // 14
-      "#UseUnifiedBetAfterRaise#False\n"   // 15
-      "#UnifiedBetAfterRaise#\n"           // 16
-      "#ForceIPBet#False\n"                // 17
-      "#ForceOOPBet#False\n"               // 18
-      "#Cap#3\n"                           // 19
-      "#CapEnabled#True\n"                 // 20
-      "#CapMode#NoLimit\n"                 // 21
-      "#RemovedLines#r:0:c:b60\n"          // 22
-      "#ExtraLines#\n"                     // 23
-      "#FlopConfig.BetSize#\n"             // 24
-      "#FlopConfig.RaiseSize#3x\n"         // 25
-      "#FlopConfig.AddAllin#False\n"       // 26
-      "#FlopConfig.DonkBetSize#\n"         // 27
-      "#TurnConfig.BetSize#80\n"           // 28
-      "#TurnConfig.RaiseSize#2.5x\n"       // 29
-      "#TurnConfig.AddAllin#False\n"       // 30
-      "#TurnConfig.DonkBetSize#\n"         // 31
-      "#RiverConfig.BetSize#100\n"         // 32
-      "#RiverConfig.RaiseSize#2.5x\n"      // 33
-      "#RiverConfig.AddAllin#True\n"       // 34
-      "#RiverConfig.DonkBetSize#33\n"      // 35
-      "#FlopConfigIP.BetSize#75\n"         // 36
-      "#FlopConfigIP.RaiseSize#3x\n"       // 37
-      "#FlopConfigIP.AddAllin#False\n"     // 38
-      "#FlopConfigIP.Dont3bet#True\n"      // 39
-      "#TurnConfigIP.BetSize#80\n"         // 40
-      "#TurnConfigIP.RaiseSize#2.5x\n"     // 41
-      "#TurnConfigIP.AddAllin#False\n"     // 42
-      "#TurnConfigIP.Dont3bet#False\n"     // 43
-      "#RiverConfigIP.BetSize#100\n"       // 44
-      "#RiverConfigIP.RaiseSize#1.5x\n"    // 45 (below Pio's 2x minimum)
-      "#RiverConfigIP.AddAllin#True\n"     // 46
-      "#RiverConfigIP.Dont3bet#False\n"    // 47
-      "#Rake.Cap#0\n"                      // 48
-      "#Rake.Fraction#0.05\n"              // 49
-      "#Rake.Enabled#True\n"               // 50
-      "#SomethingNew#1\n"                  // 51
-      "#EndFlop\n"                         // 52
-      "#Node#0.0.0.2\n"                    // 53
-      "#TreeBuilding#V2\n"                 // 54
-      "#Pot#420\n"                         // 55
-      "#EndFlop\n"                         // 56
-      "stray text\n";                      // 57
+      "#MinimumBetsize#20\n"                          // 14
+      "#UseUnifiedBetAfterRaise#False\n"              // 15
+      "#UnifiedBetAfterRaise#\n"                      // 16
+      "#ForceIPBet#False\n"                           // 17
+      "#ForceOOPBet#False\n"                          // 18
+      "#Cap#3\n"                                      // 19
+      "#CapEnabled#True\n"                            // 20
+      "#CapMode#NoLimit\n"                            // 21
+      "#RemovedLines#r:0:c:b60\n"                     // 22
+      "#ExtraLines#\n"                                // 23
+      "#FlopConfig.BetSize#\n"                        // 24
+      "#FlopConfig.RaiseSize#3x\n"                    // 25
+      "#FlopConfig.AddAllin#False\n"                  // 26
+      "#FlopConfig.DonkBetSize#\n"                    // 27
+      "#TurnConfig.BetSize#80\n"                      // 28
+      "#TurnConfig.RaiseSize#2.5x\n"                  // 29
+      "#TurnConfig.AddAllin#False\n"                  // 30
+      "#TurnConfig.DonkBetSize#\n"                    // 31
+      "#RiverConfig.BetSize#100\n"                    // 32
+      "#RiverConfig.RaiseSize#2.5x\n"                 // 33
+      "#RiverConfig.AddAllin#True\n"                  // 34
+      "#RiverConfig.DonkBetSize#33\n"                 // 35
+      "#FlopConfigIP.BetSize#75\n"                    // 36
+      "#FlopConfigIP.RaiseSize#3x\n"                  // 37
+      "#FlopConfigIP.AddAllin#False\n"                // 38
+      "#FlopConfigIP.Dont3bet#True\n"                 // 39
+      "#TurnConfigIP.BetSize#80\n"                    // 40
+      "#TurnConfigIP.RaiseSize#2.5x\n"                // 41
+      "#TurnConfigIP.AddAllin#False\n"                // 42
+      "#TurnConfigIP.Dont3bet#False\n"                // 43
+      "#RiverConfigIP.BetSize#100\n"                  // 44
+      "#RiverConfigIP.RaiseSize#1.5x\n"               // 45 (below Pio's 2x minimum)
+      "#RiverConfigIP.AddAllin#True\n"                // 46
+      "#RiverConfigIP.Dont3bet#False\n"               // 47
+      "#Rake.Cap#0\n"                                 // 48
+      "#Rake.Fraction#0.05\n"                         // 49
+      "#Rake.Enabled#True\n"                          // 50
+      "#SomethingNew#1\n"                             // 51
+      "#EndFlop\n"                                    // 52
+      "#Node#0.0.0.2\n"                               // 53
+      "#TreeBuilding#V2\n"                            // 54
+      "#Pot#420\n"                                    // 55
+      "#EndFlop\n"                                    // 56
+      "stray text\n";                                 // 57
   const auto im = gs::api::import_pio_config(text, s3().dump(), false);
   CHECK(im.status.ok());
   auto at = [&](int line, int sev) {
@@ -671,7 +725,8 @@ TEST(spot_pio_config_import_diagnostics) {
   CHECK(j3["start"]["pot"] == 55 && j3["start"]["committed"]["BB"] == 10);
   // Not a configuration / a bad base.
   CHECK(gs::api::import_pio_config("hello", s3().dump(), false).status.code == gs::api::Code::kParseError);
-  CHECK(gs::api::import_pio_config("#TreeBuilding#V2\n", "{", false).status.code == gs::api::Code::kInvalidArgument);
+  CHECK(gs::api::import_pio_config("#TreeBuilding#V2\n", "{", false).status.code ==
+        gs::api::Code::kInvalidArgument);
   // An empty base: the default HU seats.
   const auto d = gs::api::import_pio_config(text.substr(text.find("#TreeBuilding")), "", false);
   CHECK(d.status.ok());

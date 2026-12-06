@@ -60,7 +60,8 @@ PioConfigText export_pio_config(const std::string& spot_json) noexcept {
   return t;
 }
 
-PioConfigImport import_pio_config(const std::string& text, const std::string& base_spot_json, bool tree_only) noexcept {
+PioConfigImport import_pio_config(const std::string& text, const std::string& base_spot_json,
+                                  bool tree_only) noexcept {
   PioConfigImport t;
   try {
     spot::PioImport i = spot::import_pio_config(text, base_spot_json, tree_only);

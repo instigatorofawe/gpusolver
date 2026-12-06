@@ -140,7 +140,7 @@ struct State {
   int32_t last_raise = 0;
   int num_raises = 0;
   bool street_root = true;
-  bool donk_ok = false;  // previous street ended with OOP calling
+  bool donk_ok = false;      // previous street ended with OOP calling
   bool oop_checked = false;  // OOP checked at this street's root (Pio "don't 3-bet")
   bool raised = false;       // a raise was made since the root (Pio "one size after a raise")
 };
@@ -179,7 +179,8 @@ class Builder {
     const int cap = cfg_.max_raises[s];
     // Pio "one size after a raise": replaces a non-empty regular list once a raise was made.
     auto pick = [&](const std::vector<BetSize>& regular, bool raise) -> const std::vector<BetSize>& {
-      if (pio.after_raise && st.raised && !regular.empty()) return raise ? pio.after_raise->raise : pio.after_raise->bet;
+      if (pio.after_raise && st.raised && !regular.empty())
+        return raise ? pio.after_raise->raise : pio.after_raise->bet;
       return regular;
     };
 
@@ -191,8 +192,8 @@ class Builder {
       // Pio "don't 3-bet": IP facing OOP's raise after OOP check, IP bet.
       const bool no_3bet = pio.dont_3bet[s] && me == 1 && st.oop_checked && st.num_raises == 1;
       if (st.bet[opp] < st.stack && (cap < 0 || st.num_raises < cap) && !no_3bet) {
-        std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
-                                                st.num_raises, pick(opts.raise, true), me);
+        std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp],
+                                                st.last_raise, st.num_raises, pick(opts.raise, true), me);
         // Pio NL cap mode: the last allowed raise is all-in.
         if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, st.stack);
         for (int32_t amt : amts) bet(st, id, amt, d1, true);
@@ -216,8 +217,8 @@ class Builder {
       const auto& donk = cfg_.donk_sizes[s];
       const bool use_donk = me == 0 && st.street_root && st.donk_ok && donk.has_value();
       if (!skip_bets) {
-        std::vector<int32_t> amts =
-            bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, pick(use_donk ? *donk : opts.bet, false), me);
+        std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0,
+                                                pick(use_donk ? *donk : opts.bet, false), me);
         // Pio NL cap mode with a cap of one bet: the opening bet is all-in.
         if (pio.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, st.stack);
         for (int32_t amt : amts) bet(st, id, amt, d1, false);

@@ -34,7 +34,7 @@ struct SizeExpr {
 };
 struct SizeList {
   std::vector<SizeExpr> items;
-  std::string error;     // empty when ok
+  std::string error;       // empty when ok
   int32_t error_pos = -1;  // byte offset of the offending element in the input
   bool ok() const { return error.empty(); }
 };
@@ -69,8 +69,8 @@ struct HuSpot {
   // Engine players: 0 = OOP (acts first), 1 = IP. seat[p] = index into the spot's `players` array.
   std::array<int, 2> seat{0, 1};
   std::array<std::string, 2> seat_id;
-  TreeConfig tree;           // amounts in engine chips (display amount / chip_unit)
-  std::vector<Card> board;   // display order of the spot (normalized: flop cards sorted)
+  TreeConfig tree;          // amounts in engine chips (display amount / chip_unit)
+  std::vector<Card> board;  // display order of the spot (normalized: flop cards sorted)
   std::array<Range, 2> ranges;
   std::array<PrivateHands, 2> hands;  // private_hands(range, board)
   double chip_unit = 1, bb = 1;
@@ -85,8 +85,8 @@ struct CheckResult {
   api::DiagnosticVec diagnostics;  // pointers per schemas/diagnostics.md ("/spot" prefix for a gs.spotdoc/1)
   std::string normalized_json;     // set when there is no error
   std::string spot_key;
-  std::optional<HuSpot> hu;        // set when there is no error
-  bool ok() const;                 // no diagnostic of severity 2
+  std::optional<HuSpot> hu;  // set when there is no error
+  bool ok() const;           // no diagnostic of severity 2
   const api::Diagnostic* first_error() const;
 };
 // Parses and checks a gs.spot/1 (or a gs.spotdoc/1 holding one), normalizes it and compiles the HU spot,
@@ -118,8 +118,8 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
 std::array<int64_t, kNumStreets> board_counts(const HuSpot& s, bool isomorphism);
 // Bytes of the CPU / hybrid engines' TreeLayout arena (CpuEngine layout options).
 uint64_t arena_bytes(const HuSpot& s, bool isomorphism);
-uint64_t available_memory_bytes();   // free + inactive + purgeable + speculative pages
-uint64_t gpu_max_buffer_bytes();      // MTLDevice.maxBufferLength (0 without Metal)
+uint64_t available_memory_bytes();  // free + inactive + purgeable + speculative pages
+uint64_t gpu_max_buffer_bytes();    // MTLDevice.maxBufferLength (0 without Metal)
 
 // ---------------------------------------------------------------------------------------------------------
 // PioSOLVER tree configuration text (decision 3; format: docs/design/spot_adapter.md §6)

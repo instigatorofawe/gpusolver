@@ -1,5 +1,6 @@
 // E4b: PioSOLVER global tree options in TreeConfig / ActionTree (docs/design/spot_adapter.md §5).
-//  * tree_pio_defaults_bit_identical: with the options at their defaults, trees are bit for bit the ones built
+//  * tree_pio_defaults_bit_identical: with the options at their defaults, trees are bit for bit the ones
+//  built
 //    before E4b (FNV-1a over every TreeNode field and the child list; hashes recorded on gui/w0-contracts).
 //  * the other tests check each option against hand-built trees (golden node counts and action lists).
 #include <cstring>
@@ -46,8 +47,8 @@ uint64_t tree_hash(const ActionTree& t) {
   return h;
 }
 
-TreeConfig cfg3(Street st, int pot, int stack, std::array<const char*, 6> s, double add = 1.5, double force = 0.15,
-                double merge = 0.1) {
+TreeConfig cfg3(Street st, int pot, int stack, std::array<const char*, 6> s, double add = 1.5,
+                double force = 0.15, double merge = 0.1) {
   TreeConfig c;
   c.initial_street = st;
   c.starting_pot = pot;
@@ -65,10 +66,11 @@ TreeConfig cfg3(Street st, int pot, int stack, std::array<const char*, 6> s, dou
 // geometric sizes, constants, all-in runouts, turn and river roots, no thresholds.
 std::vector<TreeConfig> legacy_configs() {
   std::vector<TreeConfig> v;
-  v.push_back(cfg3(Street::kFlop, 55, 975, {"33%", "", "75%", "3x", "75%", "3x"}));               // S3
+  v.push_back(cfg3(Street::kFlop, 55, 975, {"33%", "", "75%", "3x", "75%", "3x"}));                     // S3
   v.push_back(cfg3(Street::kFlop, 55, 975, {"33%, 75%", "3x", "50%, 100%", "3x", "50%, 100%", "3x"}));  // S4
   {
-    TreeConfig c = cfg3(Street::kFlop, 60, 300, {"25%, e", "2.5x, a", "50%", "60%", "e, 100%", "3x"}, 0.5, 0.2, 0);
+    TreeConfig c =
+        cfg3(Street::kFlop, 60, 300, {"25%, e", "2.5x, a", "50%", "60%", "e, 100%", "3x"}, 0.5, 0.2, 0);
     c.donk_sizes[1] = parse_bet_sizes("30%", false);
     c.donk_sizes[2] = parse_bet_sizes("", false);
     c.max_raises = {2, 1, -1};
@@ -149,7 +151,7 @@ TEST(tree_pio_add_allin) {
   CHECK_STR_EQ(actions(t, "B50"), "F C");  // IP has no raise sizes, and the option is OOP's
   c.pio.add_allin[2][1] = true;
   CHECK_STR_EQ(actions(ActionTree(c), "B50"), "F C");  // no raise size -> no all-in raise
-  c.pio.add_allin_max_pot = 5.0;                        // 1000 over the call is not < 5 x 100
+  c.pio.add_allin_max_pot = 5.0;                       // 1000 over the call is not < 5 x 100
   CHECK_STR_EQ(actions(ActionTree(c), ""), "X B50");
   c.pio.add_allin_max_pot = 10.01;
   CHECK_STR_EQ(actions(ActionTree(c), ""), "X B50 A1000");
@@ -202,8 +204,8 @@ TEST(tree_pio_dont_3bet) {
   CHECK_STR_EQ(actions(ActionTree(c), "X B50 R150"), "F C R450");
   c.pio.dont_3bet[2] = true;
   const ActionTree t(c);
-  CHECK_STR_EQ(actions(t, "X B50 R150"), "F C");          // check, bet, raise: no re-raise for IP
-  CHECK_STR_EQ(actions(t, "B50 R150"), "F C R450");       // OOP's lead: unchanged
+  CHECK_STR_EQ(actions(t, "X B50 R150"), "F C");           // check, bet, raise: no re-raise for IP
+  CHECK_STR_EQ(actions(t, "B50 R150"), "F C R450");        // OOP's lead: unchanged
   CHECK_STR_EQ(actions(t, "B50 R150 R450"), "F C R1350");  // and deeper
   c.pio.dont_3bet[2] = false;
   c.pio.dont_3bet[1] = true;  // other streets only
@@ -224,7 +226,7 @@ TEST(tree_pio_force_flop) {
   c.pio.force_flop = PioTreeOptions::ForceFlop::kOopBet;
   const ActionTree ob(c);
   CHECK_STR_EQ(actions(ob, ""), "B50");
-  CHECK_STR_EQ(actions(ob, "B50 C /"), "X B100");  // turn unchanged
+  CHECK_STR_EQ(actions(ob, "B50 C /"), "X B100");             // turn unchanged
   CHECK_EQ(ob.count(Street::kFlop, NodeKind::kDecision), 2);  // root, IP facing B50
   c.pio.force_flop = PioTreeOptions::ForceFlop::kOopCheckIpBet;
   const ActionTree xb(c);
@@ -257,8 +259,8 @@ TEST(tree_pio_min_bet) {
   CHECK_STR_EQ(actions(ActionTree(c), "B30"), "F C R60");  // 1.2x = 36 < 30 + max(30, 30)
   TreeConfig r = river(100, 1000, "50%", "1.2x");
   r.pio.min_bet = 80;
-  CHECK_STR_EQ(actions(ActionTree(r), ""), "X B80");             // 50 -> 80
-  CHECK_STR_EQ(actions(ActionTree(r), "B80"), "F C R160");       // raise increment >= 80
+  CHECK_STR_EQ(actions(ActionTree(r), ""), "X B80");        // 50 -> 80
+  CHECK_STR_EQ(actions(ActionTree(r), "B80"), "F C R160");  // raise increment >= 80
   r.pio.min_bet = 1000;
   CHECK_STR_EQ(actions(ActionTree(r), ""), "X A1000");
 }
@@ -269,9 +271,9 @@ TEST(tree_pio_one_size_after_raise) {
   CHECK_STR_EQ(actions(ActionTree(c), "B33 R132"), "F C R330 R528");
   c.pio.after_raise = BetSizeOptions::parse("", "3x");
   const ActionTree t(c);
-  CHECK_STR_EQ(actions(t, ""), "X B33 B75");          // no raise yet
-  CHECK_STR_EQ(actions(t, "B33"), "F C R83 R132");     // the first raise uses the regular sizes
-  CHECK_STR_EQ(actions(t, "B33 R132"), "F C R396");    // after a raise: the replacement list
+  CHECK_STR_EQ(actions(t, ""), "X B33 B75");         // no raise yet
+  CHECK_STR_EQ(actions(t, "B33"), "F C R83 R132");   // the first raise uses the regular sizes
+  CHECK_STR_EQ(actions(t, "B33 R132"), "F C R396");  // after a raise: the replacement list
   // Across streets: a flop raise switches the turn bet sizes.
   TreeConfig f = cfg3(Street::kFlop, 100, 10000, {"50%", "3x", "33%, 75%", "", "", ""}, 0, 0, 0);
   f.max_raises[0] = 1;

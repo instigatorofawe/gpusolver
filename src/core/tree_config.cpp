@@ -214,9 +214,10 @@ void TreeConfig::validate() const {
     if (donk_sizes[s]) check_list(*donk_sizes[s], false, sn + " donk sizes");
   }
   // PioSOLVER options (E4b).
-  if (pio.allin_threshold && !(*pio.allin_threshold > 0 && *pio.allin_threshold <= 1))
-    bad("pio.allin_threshold must be in (0, 1]");
-  if (std::isnan(pio.add_allin_max_pot) || !(pio.add_allin_max_pot > 0)) bad("pio.add_allin_max_pot must be > 0");
+  if (pio.allin_threshold && !(*pio.allin_threshold >= 0 && *pio.allin_threshold <= 1))
+    bad("pio.allin_threshold must be in [0, 1]");
+  if (std::isnan(pio.add_allin_max_pot) || !(pio.add_allin_max_pot >= 0))
+    bad("pio.add_allin_max_pot must be >= 0");
   if (pio.min_bet < 0 || pio.min_bet > effective_stack) bad("pio.min_bet must be in [0, effective_stack]");
   if (pio.force_flop != PioTreeOptions::ForceFlop::kNone && initial_street == Street::kFlop) {
     const bool oop_bet = pio.force_flop == PioTreeOptions::ForceFlop::kOopBet;

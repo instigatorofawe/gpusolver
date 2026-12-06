@@ -65,8 +65,10 @@ std::array<std::string, 2> seat_ids(const json& spot) {
   int oop = 0;
   const json* start = member(spot, "start");
   const json* ta = start ? member(*start, "to_act") : nullptr;
-  if (ta && ta->is_string() && *ta == id[1]) oop = 1;
-  else if (!ta && (role[1] == "OOP" || role[0] == "IP")) oop = 1;
+  if (ta && ta->is_string() && *ta == id[1])
+    oop = 1;
+  else if (!ta && (role[1] == "OOP" || role[0] == "IP"))
+    oop = 1;
   return {id[oop], id[1 - oop]};
 }
 
@@ -131,8 +133,8 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
   auto close_ignored = [&](int last) {
     if (sec == Sec::kIgnoredBlock)
       diag(1, ignored_from, "",
-           "configuration" + (ignored_node.empty() ? std::string() : " for node " + ignored_node) + " on lines " +
-               std::to_string(ignored_from) + "-" + std::to_string(last) +
+           "configuration" + (ignored_node.empty() ? std::string() : " for node " + ignored_node) +
+               " on lines " + std::to_string(ignored_from) + "-" + std::to_string(last) +
                " ignored: only the first configuration in the text is imported");
   };
   for (size_t i = 0; i < lines.size(); ++i) {
@@ -149,11 +151,14 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
     if (h2 == std::string::npos) {  // section markers
       if (key == "PreflopConfiguration") {
         sec = Sec::kPreflop;
-        diag(1, ln, "", "preflop configuration: not supported by the HU postflop engine; lines up to #FlopConfigs are ignored");
+        diag(1, ln, "",
+             "preflop configuration: not supported by the HU postflop engine; lines up to #FlopConfigs are "
+             "ignored");
       } else if (key == "Nodes" || key == "FlopConfigs") {
         if (key == "FlopConfigs") sec = imported ? Sec::kAfterBlock : Sec::kTop;
       } else if (key == "EndFlop") {
-        if (sec == Sec::kBlock) sec = Sec::kAfterBlock;
+        if (sec == Sec::kBlock)
+          sec = Sec::kAfterBlock;
         else if (sec == Sec::kIgnoredBlock) {
           close_ignored(ln);
           sec = Sec::kAfterBlock;
@@ -206,7 +211,8 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
   }
   close_ignored(int(lines.size()));
   if (!imported) {
-    r.status = {api::Code::kParseError, "no PioSOLVER tree configuration found (expected #TreeBuilding#V2 lines)", ""};
+    r.status = {api::Code::kParseError,
+                "no PioSOLVER tree configuration found (expected #TreeBuilding#V2 lines)", ""};
     return r;
   }
 
@@ -260,7 +266,8 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
       const std::string ptr = "/ranges/" + pointer_token(ids[p]);
       const std::string t = trim(v->value);
       if (t.find_first_not_of("0123456789. ") == std::string::npos) {
-        diag(1, v->line, ptr, "#" + k + ": 1326-weight vectors are not supported (Pio hand order); range not changed");
+        diag(1, v->line, ptr,
+             "#" + k + ": 1326-weight vectors are not supported (Pio hand order); range not changed");
         continue;
       }
       try {
@@ -277,18 +284,23 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
       bool ok = true;
       while (is >> tok) {
         auto n = to_num(tok);
-        if (!n) ok = false;
-        else nums.push_back(*n);
+        if (!n)
+          ok = false;
+        else
+          nums.push_back(*n);
       }
       if (ok && nums.size() == 1) {
         start["pot"] = nums[0];
         start.erase("committed");
       } else if (ok && nums.size() == 3) {  // OOP, IP, starting pot (UPI set_pot order)
         start["pot"] = nums[0] + nums[1] + nums[2];
-        if (nums[0] > 0 || nums[1] > 0) start["committed"] = {{ids[0], nums[0]}, {ids[1], nums[1]}};
-        else start.erase("committed");
+        if (nums[0] > 0 || nums[1] > 0)
+          start["committed"] = {{ids[0], nums[0]}, {ids[1], nums[1]}};
+        else
+          start.erase("committed");
       } else {
-        diag(2, v->line, "/start/pot", "#Pot: expected one number or three (OOP IP pot), got \"" + v->value + "\"");
+        diag(2, v->line, "/start/pot",
+             "#Pot: expected one number or three (OOP IP pot), got \"" + v->value + "\"");
       }
     }
     if (auto n = want_num("EffectiveStacks")) {
@@ -308,7 +320,8 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
   t["add_allin_spr"] = 0;
   t["force_allin_spr"] = 0;
   t["merging"] = 0;
-  const std::string board = member(start, "board") && start["board"].is_string() ? start["board"].get<std::string>() : "";
+  const std::string board =
+      member(start, "board") && start["board"].is_string() ? start["board"].get<std::string>() : "";
   const int first_street = std::max(0, int(board.size() / 2) - 3);
   std::array<std::array<bool, 2>, 3> add{};
   std::array<bool, 3> d3{};
@@ -320,14 +333,18 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
     SizeList l = parse_size_list(s, raise, true);
     if (!l.ok()) diag(2, v->line, ptr, "#" + k + ": " + l.error);
     if (street < first_street && !s.empty())
-      diag(0, v->line, "", "#" + k + " ignored: the spot starts on the " + std::string(kStreetNames[first_street]));
+      diag(0, v->line, "",
+           "#" + k + " ignored: the spot starts on the " + std::string(kStreetNames[first_street]));
     return s;
   };
   for (int st = 0; st < 3; ++st) {
     const std::string sp = std::string("/tree/sizes/") + kStreetNames[st];
-    const std::string oc = std::string(kPioStreet[st]) + "Config.", ic = std::string(kPioStreet[st]) + "ConfigIP.";
-    const std::string ob = size_field(oc + "BetSize", false, st, sp), orr = size_field(oc + "RaiseSize", true, st, sp);
-    const std::string ib = size_field(ic + "BetSize", false, st, sp), irr = size_field(ic + "RaiseSize", true, st, sp);
+    const std::string oc = std::string(kPioStreet[st]) + "Config.",
+                      ic = std::string(kPioStreet[st]) + "ConfigIP.";
+    const std::string ob = size_field(oc + "BetSize", false, st, sp),
+                      orr = size_field(oc + "RaiseSize", true, st, sp);
+    const std::string ib = size_field(ic + "BetSize", false, st, sp),
+                      irr = size_field(ic + "RaiseSize", true, st, sp);
     add[st][0] = want_bool(oc + "AddAllin").value_or(false);
     add[st][1] = want_bool(ic + "AddAllin").value_or(false);
     d3[st] = want_bool(ic + "Dont3bet").value_or(false);
@@ -341,7 +358,9 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
     } else if (st > first_street) {
       if (!donk.empty()) {
         SizeList l = parse_size_list(donk, false, true);
-        if (!l.ok()) diag(2, dv->line, "/tree/sizes/donk/" + std::string(kStreetNames[st]), "#" + oc + "DonkBetSize: " + l.error);
+        if (!l.ok())
+          diag(2, dv->line, "/tree/sizes/donk/" + std::string(kStreetNames[st]),
+               "#" + oc + "DonkBetSize: " + l.error);
       }
       // Pio: no donk sizes = OOP does not lead after calling ("none"); ours: "" = OOP's regular bet sizes.
       sizes["donk"][kStreetNames[st]] = donk.empty() ? "none" : donk;
@@ -349,7 +368,8 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
       diag(0, dv->line, "", "#" + oc + "DonkBetSize ignored: no previous street in the tree");
     }
     if (st < first_street) continue;
-    json e0 = {{"seat", ids[0]}, {"bet", ob}, {"raise", orr}}, e1 = {{"seat", ids[1]}, {"bet", ib}, {"raise", irr}};
+    json e0 = {{"seat", ids[0]}, {"bet", ob}, {"raise", orr}},
+         e1 = {{"seat", ids[1]}, {"bet", ib}, {"raise", irr}};
     sizes[kStreetNames[st]] = json::array({e0, e1});
   }
   bool any_add = false, all_d3 = true;
@@ -366,8 +386,10 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
   t["sizes"] = sizes;
   t["dont_3bet"] = all_d3;
   if (auto n = want_num("AllinThreshold")) {
-    if (*n < 0 || *n > 100) diag(2, kv["AllinThreshold"].line, "/tree/allin_threshold_pct_stack", "#AllinThreshold: must be 0-100");
-    else if (*n < 100) t["allin_threshold_pct_stack"] = *n;  // 100% never triggers: same as off
+    if (*n < 0 || *n > 100)
+      diag(2, kv["AllinThreshold"].line, "/tree/allin_threshold_pct_stack", "#AllinThreshold: must be 0-100");
+    else if (*n < 100)
+      t["allin_threshold_pct_stack"] = *n;  // 100% never triggers: same as off
   }
   const auto add_max = want_num("AddAllinOnlyIfLessThanThisTimesThePot");
   if (any_add) {
@@ -381,7 +403,8 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
     const std::string s = v ? trim(v->value) : "";
     if (use.value_or(false)) {
       SizeList lb = parse_size_list(s, false, true), lr = parse_size_list(s, true, true);
-      if (!lr.ok()) diag(2, v ? v->line : 0, "/tree/one_size_after_raise/raise", "#UnifiedBetAfterRaise: " + lr.error);
+      if (!lr.ok())
+        diag(2, v ? v->line : 0, "/tree/one_size_after_raise/raise", "#UnifiedBetAfterRaise: " + lr.error);
       t["one_size_after_raise"] = {{"bet", lb.ok() ? s : ""}, {"raise", s}};
       if (!lb.ok() && lr.ok())
         diag(1, v ? v->line : 0, "/tree/one_size_after_raise/bet",
@@ -391,9 +414,11 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
     }
   }
   {
-    const bool ip_bet = want_bool("ForceIPBet").value_or(false), oop_bet = want_bool("ForceOOPBet").value_or(false);
+    const bool ip_bet = want_bool("ForceIPBet").value_or(false),
+               oop_bet = want_bool("ForceOOPBet").value_or(false);
     if (ip_bet && oop_bet)
-      diag(1, kv["ForceIPBet"].line, "/tree/force_flop", "#ForceIPBet and #ForceOOPBet both set: OOP bet is forced");
+      diag(1, kv["ForceIPBet"].line, "/tree/force_flop",
+           "#ForceIPBet and #ForceOOPBet both set: OOP bet is forced");
     t["force_flop"] = oop_bet ? "oop_bet" : ip_bet ? "oop_check_ip_bet" : "none";
   }
   {
@@ -418,7 +443,8 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
   }
   for (const char* k : {"RemovedLines", "ExtraLines"})
     if (const Val* v = get(k); v && !trim(v->value).empty())
-      diag(1, v->line, "/tree/edits", std::string("#") + k + " not imported: per-line tree edits are v0.2 (E8)");
+      diag(1, v->line, "/tree/edits",
+           std::string("#") + k + " not imported: per-line tree edits are v0.2 (E8)");
   {
     const auto en = want_bool("Rake.Enabled");
     const auto frac = want_num("Rake.Fraction");
@@ -426,8 +452,11 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
     json rake = {{"pct", 0}};
     if (en.value_or(false) && frac && *frac > 0) {
       rake["pct"] = std::round(*frac * 100 * 1e9) / 1e9;  // 0.07 * 100 = 7.000000000000001
-      if (cap && *cap > 0) rake["cap"] = *cap;
-      else diag(0, kv.count("Rake.Cap") ? kv["Rake.Cap"].line : 0, "/game/rake/cap", "rake cap 0 read as no cap");
+      if (cap && *cap > 0)
+        rake["cap"] = *cap;
+      else
+        diag(0, kv.count("Rake.Cap") ? kv["Rake.Cap"].line : 0, "/game/rake/cap",
+             "rake cap 0 read as no cap");
     }
     if (!spot["game"].is_object()) spot["game"] = json::object();
     spot["game"]["rake"] = rake;
@@ -475,8 +504,10 @@ PioExport export_pio_config(const std::string& spot_json) {
   {
     const int ln = line("Pot", fmt(pot));
     const json& cm = n["start"]["committed"];
-    if (std::fabs(cm[ids[0]].get<double>() - pot / 2) > 1e-9 || std::fabs(cm[ids[1]].get<double>() - pot / 2) > 1e-9)
-      diag(0, ln, "/start/committed", "committed amounts are not part of Pio's configuration: only the pot is written");
+    if (std::fabs(cm[ids[0]].get<double>() - pot / 2) > 1e-9 ||
+        std::fabs(cm[ids[1]].get<double>() - pot / 2) > 1e-9)
+      diag(0, ln, "/start/committed",
+           "committed amounts are not part of Pio's configuration: only the pot is written");
   }
   const json& players = n["players"];
   const double eff = std::min(players[0]["stack"].get<double>(), players[1]["stack"].get<double>());
@@ -509,7 +540,8 @@ PioExport export_pio_config(const std::string& spot_json) {
       s = rt.empty() ? pb : pr;
       const int ln = int(out.size()) + 1;
       if (bt != rt && !bt.empty() && !rt.empty())
-        diag(1, ln, "/tree/one_size_after_raise", "Pio has one list for bets and raises after a raise: wrote the raise list");
+        diag(1, ln, "/tree/one_size_after_raise",
+             "Pio has one list for bets and raises after a raise: wrote the raise list");
       for (const auto& d : dropped)
         diag(1, ln, "/tree/one_size_after_raise", "size " + d + " has no Pio form: left out");
     }
@@ -531,7 +563,8 @@ PioExport export_pio_config(const std::string& spot_json) {
       }
     const int ln = line("Cap", std::to_string(cap >= 0 ? cap + 1 : 3));
     if (mixed && cap >= 0)
-      diag(1, ln, "/tree/raise_cap", "Pio has one cap for all streets: wrote " + std::to_string(cap + 1) + " bets");
+      diag(1, ln, "/tree/raise_cap",
+           "Pio has one cap for all streets: wrote " + std::to_string(cap + 1) + " bets");
     line("CapEnabled", b(cap >= 0));
     line("CapMode", t["cap_mode"] == "limit" ? "Limit" : "NoLimit");
   }
@@ -580,7 +613,8 @@ PioExport export_pio_config(const std::string& spot_json) {
         }
         line(pre + "DonkBetSize", d);
       } else {
-        const bool d3 = e && (t["dont_3bet"].get<bool>() || (member(*e, "dont_3bet") && (*e)["dont_3bet"].get<bool>()));
+        const bool d3 =
+            e && (t["dont_3bet"].get<bool>() || (member(*e, "dont_3bet") && (*e)["dont_3bet"].get<bool>()));
         line(pre + "Dont3bet", b(d3));
       }
     }
@@ -591,12 +625,14 @@ PioExport export_pio_config(const std::string& spot_json) {
     line("Rake.Cap", member(rake, "cap") ? fmt(rake["cap"]) : "0");
     line("Rake.Fraction", fmt(pct / 100));
     line("Rake.Enabled", b(pct > 0));
-    if (pct > 0 && !member(rake, "cap")) diag(0, int(out.size()) - 2, "/game/rake/cap", "no rake cap: written as 0");
+    if (pct > 0 && !member(rake, "cap"))
+      diag(0, int(out.size()) - 2, "/game/rake/cap", "no rake cap: written as 0");
   }
   for (const char* k : {"add_allin_spr", "force_allin_spr", "merging"})
     if (t[k].get<double>() != 0)
       diag(1, 0, std::string("/tree/") + k,
-           std::string(k) + " = " + fmt(t[k]) + " has no equivalent in Pio's configuration: the Pio tree differs");
+           std::string(k) + " = " + fmt(t[k]) +
+               " has no equivalent in Pio's configuration: the Pio tree differs");
   for (const std::string& l : out) r.text += l + "\n";
   return r;
 }
