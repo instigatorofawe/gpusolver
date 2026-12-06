@@ -115,6 +115,24 @@ TEST(app_views_node_values) {
   n.values_estimated = true;
   CHECK(node_values(&n, f, 0, true).state == ValuesState::kEstimated);
 
+  // Solved but no value pass yet: equity needs no pass (C5 §5), so a node with equity and no EV still says
+  // "no values yet", not "values @ it 0 (stale)".
+  api::NodeView np = nav.node;
+  np.iteration = 100;
+  np.values_iteration = 0;
+  np.values_stale = false;
+  np.values_estimated = false;
+  np.seat_ev.clear();
+  np.ev.clear();
+  np.action_ev.clear();
+  np.seat_eqr.clear();
+  np.eqr.clear();
+  CHECK(!np.seat_equity.empty());
+  const NodeValues nopass = node_values(&np, f, 0, true);
+  CHECK(nopass.state == ValuesState::kNone);
+  CHECK(nopass.values_note == "no values yet: Refresh computes them");
+  CHECK(!nopass.seats[0].equity.empty() && nopass.seats[0].ev.empty());
+
   // % pot units: the column header and the EV move with View ▸ Units.
   f.units = Units::kPotPercent;
   const NodeValues pct = node_values(&nav.node, f, 0, false);
@@ -238,6 +256,52 @@ TEST(app_views_combo_tables_tsv) {
   while ((pos = two.find("combo\t", pos)) != std::string::npos) ++headers, ++pos;
   CHECK_EQ(headers, size_t(1));
   CHECK(two.find("\nAJs\t") != std::string::npos && two.find("\nKK\t") != std::string::npos);
+
+  // An out-of-range class first (AA: no per-action EV columns) and an in-range one with action values:
+  // the header carries the per-action EV columns and every row lines up with it.
+  const int aa = cls_of("AA");
+  const ComboTable taa = combo_table(nav.node, 0, aa, o), taj = combo_table(nav.node, 0, aj, o);
+  CHECK(!nav.node.action_ev.empty());
+  CHECK(taa.class_row.state != 0 && taj.class_row.state == 0);
+  CHECK(taa.columns.size() < taj.columns.size());
+  const std::string mixed = combo_tables_tsv(nav.node, 0, {aa, aj}, o);
+  auto split = [](const std::string& line) {
+    std::vector<std::string> f;
+    size_t p = 0;
+    for (;;) {
+      const size_t t = line.find('\t', p);
+      f.push_back(line.substr(p, t == std::string::npos ? std::string::npos : t - p));
+      if (t == std::string::npos) break;
+      p = t + 1;
+    }
+    return f;
+  };
+  std::vector<std::vector<std::string>> lines;
+  for (size_t p = 0; p < mixed.size();) {
+    const size_t nl = mixed.find('\n', p);
+    lines.push_back(split(mixed.substr(p, nl - p)));
+    p = nl + 1;
+  }
+  const std::vector<std::string>& head = lines.front();
+  CHECK_EQ(head.size(), taj.columns.size() + 2);
+  CHECK(std::find(head.begin(), head.end(), "EV·Check") != head.end());
+  const auto col = [&](const std::string& name) { return size_t(std::find(head.begin(), head.end(), name) - head.begin()); };
+  size_t aj_rows = 0;
+  for (size_t i = 1; i < lines.size(); ++i) {
+    const auto& l = lines[i];
+    CHECK(l.size() == head.size() || l.size() == head.size() + 1);  // + the status of an absent combo
+    if (l[0] != "AJs" || l.size() != head.size()) continue;
+    ++aj_rows;
+    // Values under their own headings: the row's table cell for each named column.
+    const ComboTable::Row* r = nullptr;
+    for (const auto& row : taj.rows)
+      if (row.name == l[1]) r = &row;
+    if (l[1] == "class") r = &taj.class_row;
+    CHECK(r != nullptr);
+    if (!r) continue;
+    for (size_t c = 0; c < taj.columns.size(); ++c) CHECK(l[col(taj.columns[c])] == r->values[c]);
+  }
+  CHECK(aj_rows > 0);
 }
 
 TEST(app_views_folded_hands) {

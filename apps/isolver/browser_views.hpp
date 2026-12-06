@@ -62,7 +62,6 @@ class BrowserViews {
   void apply_state();
   void apply_grid();   // the grid, the summary, the heat legend and the context menu (interaction, filter)
   void apply_combo();  // the combo detail of GridInteraction::detail_class()
-  void apply_settings();  // Settings changed (palette, folded hands, refresh on hover)
   // Esc (gui.md §2.12, gui_s1_integration.md): the pin and focus cell, then the selection, then the filter.
   void escape();
 
@@ -107,8 +106,9 @@ class BrowserViews {
   int context_cell_ = -1;            // the cell a right click opens the menu for (the last hovered)
   int dock_tab_ = gs::app::kDockLogTab;
   std::vector<int> folded_;
-  // Starting ranges per seat for Show Folded Hands, cached per source.
-  const void* initial_for_ = nullptr;
+  // Starting ranges per seat for Show Folded Hands, cached per source. A weak reference, not an address: a
+  // later Solution may be allocated where a freed one was.
+  std::weak_ptr<gs::api::Solution> initial_for_;
   std::vector<std::vector<float>> initial_;
 };
 

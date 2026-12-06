@@ -23,6 +23,25 @@ other packages own.
 | 0fdc10d | iSolver: `ui/browser/views.slint` (`BrowserViews` + the `ViewsBridge` global); `apps/isolver/browser_views.{hpp,cpp}`; hooks in Document / browser_tab; StrategyGrid additions; new gate and testbed checks |
 | 8626d36 | Label eliding in the dock tabs and segmented controls; this file |
 | 0ab6b77 | Linux teardown fixes (below); the cell-menu Pin check re-hovers AJs; Linux results |
+| review fixes | The four review findings below; two new test cases in `app_views_*` |
+
+### Review fixes
+
+* **`combo_tables_tsv` mislabelled columns.** The header came from the first class with rows, but a class
+  with no present combo (out of range, board-blocked) has no per-action EV columns. With {AA out of range,
+  AJs in range} at a node with action values, AJs's EV·Bet sat under "Eq". The header is now the widest
+  column set and each row's values go under their own names. `app_views_combo_tables_tsv` covers that
+  mix: every row lines up with the header, and AJs's values match its own table column by column.
+* **Folded-hands cache keyed by address.** It held the Solution's raw pointer, and a later Solution can be
+  allocated at the same address (seen in a scratch run of six stub builds). It now holds a
+  `std::weak_ptr<gs::api::Solution>`: a freed Solution never matches.
+* **"values @ it 0 (stale)" before any value pass.** `node_values` counted equity as a value, so a node with
+  equity but no pass (C5 allows that) skipped "no values yet". `values_iteration` 0 now means no values
+  (§6), unless an estimated evaluator reports EVs. `app_views_node_values` has the case.
+* **Results file vs code.** The `log_appended` hook never existed (the dock's log comes through BrowserTab's
+  properties), and `BrowserViews::apply_settings()` was declared but never called. The bullet is gone and
+  the unused method is deleted: settings changes reach the views through `Document::apply_settings` →
+  `apply_browser` → `apply_snapshot`.
 
 ### App core (C3′, toolkit-free, unit-tested)
 
@@ -45,7 +64,8 @@ other packages own.
     * "values @ it N";
     * "values @ it N (stale)";
     * "≈ values @ it N (estimated)";
-    * "no values yet: Refresh computes them";
+    * "no values yet: Refresh computes them" (`values_iteration` 0: no value pass yet, even when the node
+      already shows equity, which needs no pass; only an estimated evaluator may show values without one);
     * "not solved yet".
   * A `ValuesState` for colouring. Stale and estimated values are drawn in amber.
   * Refresh's enabled state and its tooltip (⇧⌘R, `nav.refresh`).
@@ -64,7 +84,9 @@ other packages own.
   actions, each weight is reach × the summed strategy of those actions. The tests round-trip it through
   `parse_range`, and check that the per-action parts add up to the whole.
 * **`combo_tables_tsv`** returns the combo tables of several classes with one header row. A "class" column
-  is added when there is more than one class.
+  is added when there is more than one class. The classes' column sets differ (a class with no present
+  combo has no per-action EV columns), so the header is the widest set and each row's values are placed
+  under their own column names, empty where that class has none.
 * **`initial_weights` and `folded_classes`** compute Show Folded Hands:
   * `initial_weights` reads the starting ranges from the spot (gs.spot/1, or the gs.spotdoc/1 "spot").
   * `folded_classes` returns the classes that started with a live combo and have zero reach at the node.
@@ -108,7 +130,8 @@ Changes to existing app-core files:
 * **`apps/isolver/browser_views.{hpp,cpp}`** (`isolver::BrowserViews`) owns:
   * the feeds (grid, summary, combo, heat, menus, seats, view options, dock tabs, outlines);
   * `GridInteraction`, `ActionFilter`, the combo sort, and the folded-hands cache (starting ranges per
-    source).
+    source). The cache holds a `std::weak_ptr` to its Solution, not its address, so a later Solution
+    allocated at a freed one's address does not reuse stale ranges.
 
   `bind()` wires the bridge's callbacks. Clicks on catalog commands (`view.*`, `nav.refresh`) go back
   through `Host::command`, which is `Document::command`, so menus, shortcuts and these controls share one
@@ -119,10 +142,12 @@ Changes to existing app-core files:
   * `apply_view` / `apply_browser` / `tick` (source changes) → `apply_state`;
   * a new snapshot → `apply_snapshot`;
   * Esc → `escape`;
-  * a log line → `log_appended`;
   * close → `detach`.
 
-  `interaction()` and `filter()` delegate to it. `views()` is new, for the gate.
+  `interaction()` and `filter()` delegate to it. `views()` is new, for the gate. There is no separate
+  settings hook: `Document::apply_settings` clears the applied snapshot, so a settings change (palette,
+  Show Folded Hands) reaches the views through `apply_browser` → `apply_snapshot`. The dock's log does not
+  go through `BrowserViews` either (next item).
 * **The dock's Log** shows the window's log model through BrowserTab's `log-lines` / `log-scroll-tick`, not
   through the bridge.
   * The dock's LogPane does not use `scroll-tick`. A `changed` handler in `Dock` calls
@@ -154,6 +179,25 @@ On macOS, two S1 checks failed once each while other GUI runs (Docker builds, an
 the machine: `tooltip` (no pixels changed under Go) and `text-input` (Shortcuts filter). Both passed on the
 rerun, and the final macOS gate run has 0 failures. One run never started its first step within the 150 s
 timeout (empty log), and the rerun was clean.
+
+**After the review fixes:**
+
+* macOS: the default preset is 22/22 (schema validate skipped). build/gui ctest is 25/25, with
+  `gpusolver_app_tests` 95/95 (new cases inside `app_views_node_values` and `app_views_combo_tables_tsv`;
+  both fail on the pre-fix code). The gate has 0 failures and 59 PASS lines. Smoke passes, and no iSolver
+  process is left running.
+* Docker Linux arm64: build/gui ctest is 25/25; smoke and gallery exit 0. Every gate run that finished had
+  0 failures and 57 PASS lines.
+* **Linux teardown crash, still there.** Some Linux gate runs still end in SIGSEGV when a window is
+  destroyed. The crashes come either right after `close-guard-save` closes its window, or at the final
+  quit. Under gdb, the faulting frame is `slint_callback_call` called from a Slint timer (one trace shows
+  `i_slint_core::input::TextCursorBlinker::start::{closure}`), and the target address is freed.
+  * The pre-fix branch head a2e7094 crashes at the same rate. In an A/B run of 8 gate runs each in one
+    container, head and fixed each crashed once, both at the same step.
+  * In total, 7 of 27 Linux gate runs crashed today. So the dock LogPane change (0ab6b77) removed one
+    timer that fired into a freed window, but not the cause. The cause is that a destroyed window's timers
+    can still fire: `App::document_closed` destroys the window on a 0 ms timer, inside Slint's timer
+    dispatch. The earlier "6/6 clean" result was luck. See Open issues.
 
 New gate checks. Each drives the window through pointer or key events, using the bridge's geometry:
 
@@ -234,6 +278,13 @@ Screenshots (gate output) are in `/private/tmp/claude-501/s/590796259784/scratch
   bridge.
 * A real-engine gate run, to see non-empty folded-hands outlines. The stub engine never folds a class
   completely.
+* **Shell (app.cpp), Linux:** a window's Slint timers can fire into the window after it is destroyed. The
+  gate crashes about 1 run in 4 on Docker Linux arm64, after `close-guard-save` or at quit (see Checks).
+  This happens on the pre-fix branch head too, and the window's own LogPane timer is not the only source:
+  the text cursor blinker is another. Suggested fix: keep `closing_` documents alive until the next
+  event-loop turn has passed (for example, hide them first, then destroy them from a later timer or with
+  `slint::invoke_from_event_loop` after the hide), instead of destroying them on a 0 ms timer inside timer
+  dispatch. Worth reporting to Slint with a reduced repro. It is not in this package's files.
 * Shell (log_pane.slint / app.cpp): the window's own LogPane keeps the 30 ms scroll Timer. A window
   destroyed while that timer is due can crash on Linux, as the dock's LogPane did. The suspected cause is
   `App::document_closed`'s 0 ms destroy timer and the LogPane's timer expiring in the same Slint timer

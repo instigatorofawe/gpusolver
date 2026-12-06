@@ -125,7 +125,8 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
 std::string class_range_text(const gs::api::NodeView& node, int seat, const std::vector<int>& classes,
                              const std::vector<int>& actions = {});
 // The combo tables of `classes` (gs::app::combo_table) as one tab-separated text with a single header line
-// and a leading "class" column when there is more than one class.
+// and a leading "class" column when there is more than one class. The header is the union of the classes'
+// columns (an out-of-range class has no per-action EV columns): every value sits under its own heading.
 std::string combo_tables_tsv(const gs::api::NodeView& node, int seat, const std::vector<int>& classes,
                              const ComboTableOptions& options);
 

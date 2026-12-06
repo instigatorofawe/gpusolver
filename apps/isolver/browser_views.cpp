@@ -284,13 +284,6 @@ void BrowserViews::apply_snapshot() {
   apply_combo();
 }
 
-void BrowserViews::apply_settings() {
-  if (!ws_) return;
-  apply_column();
-  update_folded();
-  apply_grid();
-}
-
 // ---- Grid, summary, heat legend, menus ---------------------------------------------------------------------
 
 void BrowserViews::update_folded() {
@@ -298,9 +291,9 @@ void BrowserViews::update_folded() {
   const auto* s = snapshot();
   if (ws_ && s && host_.settings().data.show_folded_hands) {
     const auto& src = ws_->browser().source();
-    if (src && src.get() != initial_for_) {
+    if (src && initial_for_.lock() != src) {
       initial_ = gs::app::initial_weights(src->spot_json(), s->node().seats);
-      initial_for_ = src.get();
+      initial_for_ = src;
     }
     const auto& seats = s->node().seats;
     const int seat = s->grid.seat >= 0 ? s->grid.seat : s->node().header.actor;

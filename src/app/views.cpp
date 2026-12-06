@@ -129,7 +129,7 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
   v.to_act = panel.to_act;
 
   const double pot = double(h.pot);
-  bool any_value = false;
+  bool any_ev = false;  // equity needs no value pass (nodeview.md §5), so only EVs count as values
   for (size_t s = 0; s < n.seats.size(); ++s) {
     NodeSeatValues sv;
     sv.name = seat_label(n.seats, int(s), "Seat");
@@ -144,9 +144,9 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
     if (ev && std::isfinite(*ev)) {
       sv.ev = f.ev(*ev, pot);
       sv.ev_pot = pot > 0 ? NumberFormat::percent(*ev / pot) : "";
-      any_value = true;
+      any_ev = true;
     }
-    if (eq && std::isfinite(*eq)) sv.equity = NumberFormat::percent(*eq), any_value = true;
+    if (eq && std::isfinite(*eq)) sv.equity = NumberFormat::percent(*eq);
     if (eqr && std::isfinite(*eqr)) sv.eqr = NumberFormat::percent(*eqr, 0);
     v.seats.push_back(std::move(sv));
   }
@@ -155,7 +155,9 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
   if (n.iteration == 0 && n.values_iteration == 0) {
     v.state = ValuesState::kUnsolved;
     v.values_note = "not solved yet";
-  } else if (!any_value && n.values_iteration == 0) {
+  } else if (n.values_iteration == 0 && !(n.values_estimated && any_ev)) {
+    // values_iteration 0 = no pass yet (nodeview.md §6), whatever equity the node already shows. Only an
+    // approximate evaluator may report values without a pass.
     v.state = ValuesState::kNone;
     v.values_note = "no values yet: Refresh computes them";
   } else {
@@ -264,30 +266,37 @@ std::string class_range_text(const gs::api::NodeView& node, int seat, const std:
 
 std::string combo_tables_tsv(const gs::api::NodeView& node, int seat, const std::vector<int>& classes,
                              const ComboTableOptions& options) {
-  std::string out;
-  const bool many = classes.size() > 1;
-  bool header = false;
+  std::vector<ComboTable> tables;
   for (const int k : classes) {
-    const ComboTable t = combo_table(node, seat, k, options);
-    if (t.rows.empty()) continue;
-    const std::string text = combo_table_tsv(t);
-    size_t pos = 0;
-    bool first_line = true;
-    while (pos < text.size()) {
-      size_t nl = text.find('\n', pos);
-      if (nl == std::string::npos) nl = text.size();
-      const std::string line = text.substr(pos, nl - pos);
-      pos = nl + 1;
-      if (line.empty()) continue;
-      if (first_line) {
-        first_line = false;
-        if (header) continue;
-        header = true;
-        out += (many ? "class\t" : "") + line + "\n";
-        continue;
-      }
-      out += (many ? t.title + "\t" : "") + line + "\n";
-    }
+    ComboTable t = combo_table(node, seat, k, options);
+    if (!t.rows.empty()) tables.push_back(std::move(t));
+  }
+  if (tables.empty()) return "";
+  if (tables.size() == 1 && classes.size() == 1) return combo_table_tsv(tables.front());
+  // One header for every block. The column sets differ between classes: per-action EV columns exist only
+  // for a class with a present combo that has action values. The widest set holds every other one (the
+  // same actions in the same order), so it is the header, and each row's values go under their own column
+  // names, empty where a class has none.
+  const ComboTable* widest = &tables.front();
+  for (const auto& t : tables)
+    if (t.columns.size() > widest->columns.size()) widest = &t;
+  const std::vector<std::string>& columns = widest->columns;
+  std::string out = "class\tcombo";
+  for (const auto& c : columns) out += "\t" + c;
+  out += "\n";
+  for (const auto& t : tables) {
+    std::vector<int> index(columns.size(), -1);
+    for (size_t c = 0; c < columns.size(); ++c)
+      for (size_t i = 0; i < t.columns.size(); ++i)
+        if (t.columns[i] == columns[c]) index[c] = int(i);
+    auto line = [&](const ComboTable::Row& r) {
+      out += t.title + "\t" + r.name;
+      for (const int i : index) out += "\t" + (i >= 0 && size_t(i) < r.values.size() ? r.values[size_t(i)] : "");
+      if (!r.status.empty()) out += "\t" + r.status;
+      out += "\n";
+    };
+    for (const auto& r : t.rows) line(r);
+    line(t.class_row);
   }
   return out;
 }
