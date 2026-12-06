@@ -239,6 +239,8 @@ component Segmented inherits Rectangle {
         accessible-enabled: o.enabled;
         accessible-action-default => { if (o.enabled) { root.activated(o.id); } }
         Text {
+            x: 3px;
+            width: parent.width - 6px;
             text: o.title;
             color: o.checked ? Theme.text : Theme.text-dim;
             font-size: Theme.font-small;
@@ -498,6 +500,8 @@ component Dock inherits Rectangle {
                 accessible-item-selected: i == ViewsBridge.dock-tab;
                 accessible-action-default => { if (t.enabled) { root.tab-clicked(i); } }
                 Text {
+                    x: 4px;
+                    width: parent.width - 8px;
                     text: t.title;
                     color: i == ViewsBridge.dock-tab ? Theme.text : Theme.text-dim;
                     font-size: Theme.font-small;
