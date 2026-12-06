@@ -198,6 +198,7 @@ void TreeTabController::bind() {
     save_confirm_name_.clear();
     window_.global<TreeState>().set_save_open(false);
     event("tree-save:" + p->filename().string());
+    app_.reload_library();  // File ▸ Load Range lists the new file too (S2 integration)
     status("Saved the range to " + p->string());
   });
   // The range editor sheet.

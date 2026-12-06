@@ -1,21 +1,12 @@
-// Tab 2, "Browser" (gui.md §2.5 large layout): the line view and node field on top, the strategy grid
-// (with the heat legend in the value modes), node panel, view buttons and action table in the centre, the
-// action summary below, the combo detail and the dock (Log; Range Explorer and Runouts arrive in v0.2) at
-// the bottom. The components are the C10' ones bound per gui_s1_components.md §4.2: grid selection, keyboard
-// focus and the ⌥ freeze, the action filter (chip states, 25% alpha), the combo suit matrix and its sort,
-// the line view's re-branching. S2's U4a owns the navigation frame (ui/browser/: the bar with history, line
-// view, progress bar and node field; the card picker; typing a card at a chance node; the browse-mode panel
-// and banner of an opened .isol); U4b's BrowserViews (ui/browser/views.slint) draws everything below the line.
+// Tab 2, "Browser" (gui.md §2.5 large layout). S2's U4a owns the navigation frame (ui/browser/: the bar with
+// history, line view, progress bar and node field; the card picker; typing a card at a chance node; the
+// browse-mode panel and banner of an opened .isol). U4b's BrowserViews (ui/browser/views.slint, fed through its
+// ViewsBridge global) draws everything below the line: the strategy grid with the heat legend, the NODE and
+// VIEW columns, the action summary, the combo detail and the dock.
 // The bare keys (1-9, Backspace, Escape, Space) live in this tab's FocusScope (gui_contracts.md §3.1 rule 3).
-import { Button, LineEdit, StandardTableView, Palette } from "std-widgets.slint";
-import { GridCellData, GridBandData, ActionChipData, ComboRowData } from "types.slint";
+import { Button } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { StrategyGrid } from "components/strategy_grid.slint";
-import { ActionSummary } from "components/action_summary.slint";
-import { ComboDetail } from "components/combo_detail.slint";
-import { HeatLegend } from "components/heat_map.slint";
-import { LineView, LineBoxData } from "components/line_view.slint";
-import { LogPane } from "log_pane.slint";
+import { LineBoxData } from "components/line_view.slint";
 // ---- S2 U4a
 import { BrowserNav } from "browser/nav_state.slint";
 import { NavBar } from "browser/nav_bar.slint";
@@ -29,51 +20,13 @@ export component BrowserTab inherits Rectangle {
     in property <string> placeholder-text: "No tree yet. Build the tree to browse it; the unsolved tree shows uniform strategies.";
     in property <bool> can-build;
     // Grid.
-    in property <[GridCellData]> grid-cells;
-    in property <[GridBandData]> grid-bands;
-    in property <[string]> grid-descriptions;
-    in property <[int]> grid-selected;
-    in-out property <int> grid-focus-cell: -1;
-    in property <string> grid-title;
-    in property <bool> grid-dimmed;
-    in property <int> pinned-cell: -1;
     // Heat legend (value modes).
-    in property <bool> show-heat;
-    in property <[color]> heat-stops;
-    in property <string> heat-low;
-    in property <string> heat-mid;
-    in property <string> heat-high;
-    in property <string> heat-description;
     // Action summary and filter.
-    in property <[ActionChipData]> actions;
-    in property <[GridBandData]> mix-bands;
-    in property <[int]> chip-selected;
-    in property <[int]> chip-states;
-    in property <[string]> chip-descriptions;
     // Line view.
     in property <[LineBoxData]> line-boxes;
-    in property <string> node-info;
     in-out property <string> node-path;
-    in property <int> view-mode;
     // Combo detail.
-    in property <string> combo-title;
-    in property <string> combo-caption;
-    in property <[ComboRowData]> combo-rows;
-    in property <[string]> combo-columns;
-    in property <[int]> combo-matrix;
-    in property <[string]> combo-matrix-rows;
-    in property <[string]> combo-matrix-columns;
-    in property <ComboRowData> combo-class-row;
-    in property <[string]> combo-statuses;
-    in property <[string]> combo-descriptions;
-    in property <int> combo-sort-column: -1;
-    in property <bool> combo-sort-descending: true;
-    in property <string> combo-empty-text: "Hover or click a hand in the grid";
-    in property <bool> combo-frozen;
-    in property <[[StandardListViewItem]]> action-rows;
     in property <string> error-text;
-    in property <bool> show-node-panel: true;
-    in property <bool> show-combo-detail: true;
     in property <bool> show-dock: true;
     in property <[string]> log-lines;
     in property <bool> frame-probe;
@@ -81,19 +34,9 @@ export component BrowserTab inherits Rectangle {
     in property <string> tip-copy-node;
     callback command(string);
     callback node-entered(string);
-    callback cell-hovered(int);
-    callback cell-clicked(int);
-    callback cell-toggled(int);
-    callback cell-activated(int);
-    callback focus-moved(int);
-    callback freeze-changed(bool);
-    callback action-clicked(int, bool);
-    callback filter-cleared();
     callback line-action-clicked(int /* box */, int /* engine action */);
     callback line-chance-clicked(int /* box */);
     callback line-box-clicked(int /* box */);
-    callback combo-sort-requested(int);
-    callback combo-copy-requested();
     callback take-action(int);
     callback copy-log();
     callback copy-last-log();

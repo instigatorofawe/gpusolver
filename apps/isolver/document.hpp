@@ -121,7 +121,6 @@ class Document {
   bool shell_command(std::string_view id);  // true when handled here
   void paste_config();
   void apply_tree_template(size_t index);
-  void load_range(size_t index);
   void revert();
   void measure_tick();
   void finish_measurement();
@@ -158,6 +157,7 @@ class Document {
   FrameProbe probe_;
   int log_tick_ = 0;
   bool text_focused_ = false;
+  bool shown_heat_ = false;  // the last view mode was a value view (its snapshot re-applies on a change)
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
   // ---- S2 U4a: browser navigation (history, card picker, typing, busy rule) and the solution-file panels.
   std::unique_ptr<NavController> nav_;

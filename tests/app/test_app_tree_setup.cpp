@@ -252,6 +252,37 @@ TEST(app_tree_estimate_view) {
   bad.status.message = "bad spot";
   v = present_estimate(bad, 0.7);
   CHECK(v.state == EstimateView::State::kError && v.headline == "bad spot");
+  // The engine's device and backend details (eng_followups.md §1): Metal names its device; a resident device
+  // (CUDA) shows the share of the river boards it holds; the automatic or fallback cpu choice shows as cpu.
+  auto row = [](const EstimateView& ev, const std::string& label) -> const EstimateRow* {
+    for (const auto& r : ev.rows)
+      if (r.label == label) return &r;
+    return nullptr;
+  };
+  api::Estimate g;
+  g.bytes = 200'000'000;
+  g.bytes_available = 16'000'000'000;
+  g.details_json = R"({"backend":"hybrid","gpu_device":"Apple M4 Pro","gpu_resident":false,"gpu_max_buffer":4000000000,"fits_gpu":true,"gpu_used":true,"gpu":{"fraction":0.35}})";
+  v = present_estimate(g, 0.70);
+  CHECK(row(v, "GPU buffer") && row(v, "GPU buffer")->value == "OK");
+  CHECK(row(v, "backend") && row(v, "backend")->value == "hybrid (CPU + Apple M4 Pro)");
+  g.details_json = R"({"backend":"hybrid","gpu_device":"NVIDIA GeForce RTX 5070","gpu_resident":true,"gpu_max_buffer":0,"fits_gpu":true,"gpu_used":true,
+    "gpu":{"fraction":0.9,"boards":43,"device_bytes":180000000,"host_pinned_bytes":1000,"memory_available":11000000000,"host_bytes":200001000}})";
+  v = present_estimate(g, 0.70);
+  CHECK(!v.red());
+  CHECK(row(v, "GPU memory") && row(v, "GPU memory")->value == "90% of the river boards, 180.0 MB of 11.00 GB free");
+  CHECK(row(v, "backend") && row(v, "backend")->value == "hybrid (CPU + NVIDIA GeForce RTX 5070)");
+  g.details_json = R"({"backend":"hybrid","gpu_device":"NVIDIA GeForce RTX 5070","gpu_resident":true,"gpu_max_buffer":0,"fits_gpu":true,"gpu_used":false,"gpu":null})";
+  g.warnings = {"automatic backend: cpu (the arena fits the CPU's cache)"};
+  v = present_estimate(g, 0.70);
+  CHECK(row(v, "backend") && row(v, "backend")->value == "cpu");
+  CHECK(v.warnings == g.warnings);
+  g.details_json = R"({"backend":"hybrid","gpu_device":"","gpu_resident":false,"gpu_max_buffer":0,"fits_gpu":false,"gpu_used":false,"gpu":null})";
+  v = present_estimate(g, 0.70);
+  CHECK(!v.red() && row(v, "GPU buffer")->value == "no GPU (runs on the CPU)" && row(v, "backend")->value == "cpu");
+  g.details_json = R"({"backend":"cpu"})";
+  v = present_estimate(g, 0.70);
+  CHECK(row(v, "backend") && row(v, "backend")->value == "cpu" && !row(v, "GPU buffer"));
   CHECK(estimate_engine_id("hu_postflop_stub") == "hu_postflop");
   CHECK(estimate_engine_id("other") == "other");
 }

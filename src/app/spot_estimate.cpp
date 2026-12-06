@@ -41,22 +41,41 @@ EstimateView present_estimate(const gs::api::Estimate& e, double memory_warning,
   v.rows.push_back({"memory", NumberFormat::bytes(e.bytes) + " (fp32)", ram_red});
   if (e.bytes_available > 0)
     v.rows.push_back({"available", NumberFormat::bytes(e.bytes_available) + (ram_red ? "  too much" : "  OK"), ram_red});
-  // The GPU buffer check (hybrid only): details_json {"backend", "fits_gpu", "gpu_max_buffer", "gpu_used"}.
+  // The backend and the GPU check (eng_followups.md §1): details_json {"backend", "gpu_device", "gpu_resident",
+  // "gpu_max_buffer", "fits_gpu", "gpu_used", "gpu": {"fraction", "device_bytes", "memory_available", ...}}.
+  // Metal shares the RAM and has a per-buffer limit; a resident device (CUDA) holds a share of the river boards
+  // in its own memory, as much as fits.
   bool gpu_red = false;
   const auto d = nlohmann::json::parse(e.details_json.empty() ? "{}" : e.details_json, nullptr, false);
   if (d.is_object() && d.value("backend", std::string()) == "hybrid") {
+    const std::string device = d.contains("gpu_device") && d["gpu_device"].is_string() ? d["gpu_device"].get<std::string>() : "";
+    const bool resident = d.value("gpu_resident", false);
     const uint64_t max = d.value("gpu_max_buffer", uint64_t(0));
     const bool fits = d.value("fits_gpu", false);
+    const bool used = d.value("gpu_used", true);
+    const auto* g = d.contains("gpu") && d["gpu"].is_object() ? &d["gpu"] : nullptr;
     std::string text;
-    if (max == 0) {
+    if (device.empty() && max == 0) {
       text = "no GPU (runs on the CPU)";
     } else if (!fits) {
       text = "exceeds " + NumberFormat::bytes(max);
       gpu_red = true;
+    } else if (!used) {
+      text = "runs on the CPU (see the notes)";
+    } else if (resident && g) {
+      const double fraction = g->value("fraction", 0.0);
+      text = NumberFormat::percent(fraction, 0) + " of the river boards";
+      if (g->value("device_bytes", uint64_t(0)) > 0)
+        text += ", " + NumberFormat::bytes(g->value("device_bytes", uint64_t(0))) + " of " +
+                NumberFormat::bytes(g->value("memory_available", uint64_t(0))) + " free";
     } else {
-      text = d.value("gpu_used", true) ? "OK" : "OK (CPU-only spot)";
+      text = "OK";
     }
-    v.rows.push_back({"GPU buffer", text, gpu_red});
+    v.rows.push_back({resident ? "GPU memory" : "GPU buffer", text, gpu_red});
+    const bool on_gpu = used && fits && (!device.empty() || max > 0);
+    v.rows.push_back({"backend", !on_gpu ? "cpu" : device.empty() ? "hybrid" : "hybrid (CPU + " + device + ")", false});
+  } else if (d.is_object() && d.contains("backend") && d["backend"].is_string()) {
+    v.rows.push_back({"backend", d["backend"].get<std::string>(), false});
   }
   // A rough time to target only once the engine has a per-iteration model (gui.md §2.3).
   if (e.est_ms_per_iteration > 0) {

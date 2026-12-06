@@ -396,8 +396,6 @@ bool Document::shell_command(std::string_view id) {
     revert();
   } else if (id == "file.edit_as_new") {
     app_.edit_as_new(*this);
-  } else if (id.starts_with("file.range:")) {
-    load_range(size_t(std::atoi(std::string(id.substr(11)).c_str())));
   } else if (id == "view.folded_hands") {
     auto s = app_.settings();
     s.data.show_folded_hands = !s.data.show_folded_hands;  // a setting (v0.1: the state; the overlay is U4b)
@@ -719,18 +717,15 @@ void Document::apply_view() {
   const auto& v = ws.browser().view();
   const auto& p = ws.panels();
   w.set_tab(ws.tab() == Tab::kBrowser ? 1 : 0);
-  w.set_view_mode(int(v.mode));
   w.set_browse_mode(ws.browse_mode());
   w.set_show_log(p.log);
-  w.set_show_node_panel(p.node);
-  w.set_show_combo_detail(p.combo);
   w.set_show_dock(p.dock);
   w.set_zoom(1.0f + 0.1f * float(ws.zoom()));  // -3 .. +3 steps of 10 %
   w.set_perf_index(ws.is_on("solver.perf.background") ? 1 : ws.is_on("solver.perf.max") ? 2 : 0);
   w.set_perf_enabled(!ws.browse_mode());
   const bool heat = is_value_mode(v.mode);
-  if (heat != w.get_show_heat()) {
-    w.set_show_heat(heat);
+  if (heat != shown_heat_) {  // a value view's heat map needs the snapshot re-applied
+    shown_heat_ = heat;
     applied_ = nullptr;
   }
   views_.apply_state();  // S2 U4b: the VIEW column, panels, Refresh
@@ -866,7 +861,7 @@ void Document::apply_browser() {
   const auto t0 = Clock::now();
   auto& w = *window_;
   const gs::app::BrowserModel& b = ws_->browser();
-  w.set_grid_dimmed(nav_ && nav_->apply());  // S2 U4a: the progress-bar-and-dim rule (> 150 ms)
+  if (nav_) nav_->apply();  // S2 U4a: BrowserNav.busy / dim, the progress-bar-and-dim rule (> 150 ms)
   const gs::api::Status& err = b.error();
   w.set_error_text(err.ok() ? slint::SharedString() : ss(err.message));
   const gs::app::BrowserSnapshot* s = b.snapshot();
@@ -877,7 +872,6 @@ void Document::apply_browser() {
   ++grid_updates_;
   const auto& h = s->node().header;
   const auto form = app_.settings().data.node_id;
-  w.set_grid_title(ss(s->grid.title + "   @ it " + std::to_string(s->node().iteration)));
   line_.apply(b.line_boxes(), app_.settings().appearance.four_colour_deck);
   const std::string id = b.node_id(form);
   if (h.path != shown_path_) {  // only on navigation, so a 10 Hz refresh never overwrites typing
@@ -885,21 +879,7 @@ void Document::apply_browser() {
     w.set_node_path(ss(id));
   }
   w.set_node_id_text(ss(id));
-  // Node panel (gui.md §2.5 "NODE"), formatted by the app core.
-  const gs::app::NodePanel np = b.node_panel(form);
-  std::string info = "Board " + np.board + "    Pot " + np.pot + "\n";
-  if (!np.stacks.empty()) info += "Stacks " + np.stacks + "\n";
-  for (const auto& seat : np.seats) {
-    // The core's fields carry their labels ("372.0 combos", "EV 27.33", "Eq 49.5%", "EQR 98%").
-    info += seat.name + (seat.acting ? " *" : "") + "   " + seat.combos;
-    for (const std::string* v : {&seat.ev, &seat.equity, &seat.eqr})
-      if (!v->empty()) info += "   " + *v;
-    info += "\n";
-  }
-  info += np.to_act + (np.values_note.empty() ? "" : "    " + np.values_note) + "    query " +
-          fmt(s->latency_ms, 1) + " ms";
-  w.set_node_info(ss(info));
-  w.set_action_rows(action_rows(s->grid));
+  // The grid, NODE / VIEW, summary and combo detail: BrowserViews (S2 U4b).
   views_.apply_snapshot();
   const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   probe_.note_update(ms);
@@ -954,19 +934,6 @@ void Document::apply_tree_template(size_t index) {
     set_status("Tree of “" + t[index].title + "” applied");
   else
     set_status("Tree of “" + t[index].title + "” is already the spot's");
-}
-
-void Document::load_range(size_t index) {
-  const auto& r = app_.ranges();
-  if (index >= r.size()) return;
-  std::string err;
-  const auto text = gs::app::load_range_file(r[index].file, &err);
-  if (!text) {
-    set_status("Load Range: " + err);
-    return;
-  }
-  // v0.1: the range goes to the clipboard; the range editor that takes it directly is S2's U3.
-  copy_text(*text, "range “" + r[index].title + "” (paste it into the range editor)");
 }
 
 void Document::revert() {

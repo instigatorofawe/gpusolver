@@ -138,6 +138,7 @@ class App {
   };
   const std::vector<RangeItem>& ranges() const { return ranges_; }
   void refresh_dynamic_menus();          // templates, recents, ranges, window list in every window
+  void reload_library();  // re-reads the templates and ranges, then refreshes the menus (after a Save Range)
   void report(const std::string& line);  // to stdout and --report
 
  private:
