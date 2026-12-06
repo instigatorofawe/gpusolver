@@ -19,6 +19,11 @@ namespace isolver {
 // line).
 void install_open_files_handler(std::function<void(std::vector<std::filesystem::path>)> on_open);
 
+// Runs `f` on the event loop once the OS has handed over the documents of the launch (macOS: after
+// NSApplicationDidFinishLaunching, which follows the launch's "open documents" event); elsewhere on the
+// event loop's first turn. The shell opens an untitled spot there when nothing else was opened.
+void when_launched(std::function<void()> f);
+
 // Settings ▸ Files ▸ Reveal: show a folder in Finder / the file manager.
 void reveal_in_file_manager(const std::filesystem::path& p);
 

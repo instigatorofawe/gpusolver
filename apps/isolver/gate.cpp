@@ -466,6 +466,10 @@ void Gate::build_steps() {
     return true;
   }, 30);
 #ifndef __APPLE__
+  add("context-menu-tab", [this] {
+    A->command("view.tab.tree");  // the bottom log pane (the browser tab shows the log in its dock instead)
+    return true;
+  });
   add("context-menu", [this] {
     events.clear();
     auto& w = *A->window();
@@ -482,6 +486,7 @@ void Gate::build_steps() {
     record("context-menu", saw_prefix("copied:"),
            "right click on the log pane -> ContextMenuArea menu -> click 'Copy Log' -> copy-log callback");
     A->window()->invoke_copy_to_clipboard(slint::SharedString(saved_clipboard));
+    A->command("view.tab.browser");
     return true;
   });
 #else

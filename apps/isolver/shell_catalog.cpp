@@ -15,7 +15,6 @@ using M = ShellMenu;
 constexpr Shortcut P(std::string_view k) { return {k, true, false, false, false}; }   // ⌘K
 constexpr Shortcut PS(std::string_view k) { return {k, true, true, false, false}; }   // ⇧⌘K
 constexpr Shortcut PA(std::string_view k) { return {k, true, false, true, false}; }   // ⌥⌘K
-constexpr Shortcut PC(std::string_view k) { return {k, true, false, false, true}; }   // ⌃⌘K
 constexpr Shortcut B(std::string_view k) { return {k, false, false, false, false}; }  // bare
 constexpr Shortcut None() { return {}; }
 
@@ -34,7 +33,7 @@ struct Extra {
 
 // Full screen: ⌃⌘F on macOS (Apple's), F11 elsewhere (the Linux / Windows convention).
 #ifdef __APPLE__
-constexpr Shortcut kFullScreen = PC("F");
+constexpr Shortcut kFullScreen = {"F", true, false, false, true};  // ⌃⌘F
 #else
 constexpr Shortcut kFullScreen = B("F11");
 #endif

@@ -92,7 +92,15 @@ void App::start() {
     }
   });
   for (const auto& f : opt_.files) open_path(f);
-  if (docs_.empty()) new_spot();
+  if (docs_.empty()) {
+    if (opt_.defer_untitled) {
+      when_launched([this] {
+        if (docs_.empty() && !quitting_) new_spot();
+      });
+    } else {
+      new_spot();
+    }
+  }
   if (opt_.auto_quit_s > 0) {
     auto_quit_timer_.start(slint::TimerMode::SingleShot, std::chrono::milliseconds(int64_t(opt_.auto_quit_s * 1000)),
                            [this] {

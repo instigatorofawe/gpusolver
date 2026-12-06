@@ -3,11 +3,14 @@
 #include <string>
 #include <thread>
 
+#include "app.h"
 #include "platform.hpp"
 
 namespace isolver {
 
 void install_open_files_handler(std::function<void(std::vector<std::filesystem::path>)>) {}
+
+void when_launched(std::function<void()> f) { slint::invoke_from_event_loop(std::move(f)); }
 
 void reveal_in_file_manager(const std::filesystem::path& p) {
 #if defined(__linux__) || defined(__FreeBSD__)

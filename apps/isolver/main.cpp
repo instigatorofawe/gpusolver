@@ -235,6 +235,7 @@ int main(int argc, char** argv) {
       if (o.auto_quit_s <= 0) o.auto_quit_s = 90;
       o.autostart = true;
       o.restore_state = false;
+      o.defer_untitled = false;
       if (!o.target) o.target = 1.0;
     }
     if (!o.config_dir.empty()) fs::create_directories(o.config_dir);

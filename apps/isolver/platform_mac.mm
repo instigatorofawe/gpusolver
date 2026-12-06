@@ -10,6 +10,8 @@
 
 namespace {
 std::function<void(std::vector<std::filesystem::path>)>* g_on_open = nullptr;
+std::vector<std::function<void()>>* g_on_launched = nullptr;
+bool g_launched = false;
 }
 
 // Receives kAEOpenDocuments. Installed before NSApplication finishes launching and again from
@@ -29,6 +31,12 @@ std::function<void(std::vector<std::filesystem::path>)>* g_on_open = nullptr;
 }
 - (void)willFinishLaunching:(NSNotification*)n {
   [self install];
+}
+- (void)didFinishLaunching:(NSNotification*)n {
+  g_launched = true;
+  if (!g_on_launched) return;
+  for (auto& f : *g_on_launched) slint::invoke_from_event_loop(std::move(f));
+  g_on_launched->clear();
 }
 - (void)handleOpen:(NSAppleEventDescriptor*)event withReply:(NSAppleEventDescriptor*)reply {
   NSAppleEventDescriptor* list = [event paramDescriptorForKeyword:keyDirectObject];
@@ -86,8 +94,21 @@ void install_open_files_handler(std::function<void(std::vector<std::filesystem::
                                              selector:@selector(willFinishLaunching:)
                                                  name:NSApplicationWillFinishLaunchingNotification
                                                object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:g_handler
+                                             selector:@selector(didFinishLaunching:)
+                                                 name:NSApplicationDidFinishLaunchingNotification
+                                               object:nil];
   }
   [g_handler install];
+}
+
+void when_launched(std::function<void()> f) {
+  if (g_launched || !g_handler) {  // already running (or the open handler was never installed)
+    slint::invoke_from_event_loop(std::move(f));
+    return;
+  }
+  if (!g_on_launched) g_on_launched = new std::vector<std::function<void()>>();
+  g_on_launched->push_back(std::move(f));
 }
 
 void reveal_in_file_manager(const std::filesystem::path& p) {

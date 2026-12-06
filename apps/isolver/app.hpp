@@ -39,6 +39,9 @@ struct LaunchOptions {
   std::filesystem::path config_dir;  // settings, recents, window state (default gs::app::settings_dir())
   std::string file_dialog = "auto";
   bool restore_state = true;      // restore window geometry / tab / view / node
+  // No file on the command line: open an untitled spot only if the OS does not hand over documents at
+  // launch (macOS: Finder / `open -a` deliver them as an Apple Event once the event loop runs).
+  bool defer_untitled = true;
 };
 
 struct ConfirmSpec {
