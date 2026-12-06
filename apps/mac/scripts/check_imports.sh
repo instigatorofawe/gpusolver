@@ -3,7 +3,7 @@
 #   1. Only SolverKit (and the SolverKitSmoke binding test) import GpusolverAPI / enable C++ interop.
 #   2. SolverKit imports GpusolverAPI with `internal import` (its public surface stays pure Swift).
 #   3. SuiteCore imports no UI framework and no other iSolver module.
-#   4. Feature modules and PokerUI never import SolverKit or AppComposition; SuiteCoreTesting is for
+#   4. Feature modules, PokerUI, AppShell and GridBench never import SolverKit or AppComposition; SuiteCoreTesting is for
 #      tests, previews and AppComposition only (features and PokerUI may import it only inside an
 #      `#if DEBUG` block, for #Preview code; other library modules never).
 #   5. Only AppComposition imports SolverKit.
@@ -47,7 +47,7 @@ for f in $(find "$suite" "$engine" -name '*.swift' -not -path '*/.build/*' -not 
     */Sources/SuiteCore/*)
       imports "$f" 'SwiftUI|AppKit|UIKit|Charts|PokerUI|SolverKit|SuiteCoreTesting|AppComposition|GpusolverAPI|[A-Za-z]+Feature' &&
         bad "$f: SuiteCore must not import UI or other iSolver modules";;
-    */Sources/PokerUI/*|*/Sources/*Feature/*)
+    */Sources/PokerUI/*|*/Sources/*Feature/*|*/Sources/AppShell/*|*/Sources/GridBench/*)
       imports "$f" 'SolverKit|AppComposition|GpusolverAPI' &&
         bad "$f: UI modules depend on SuiteCore protocols only"
       undebug_testing "$f" && bad "$f: SuiteCoreTesting may only be imported inside '#if DEBUG' (previews)";;
