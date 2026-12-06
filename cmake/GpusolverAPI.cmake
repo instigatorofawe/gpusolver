@@ -7,6 +7,7 @@
 #                          (gpusolver_hu); the W0 synthetic stub (src/api/stub) serves the test engine ids.
 #   gpusolver_api_header_check (CTest)  each api header compiles alone with only std includes (+ swift bridging)
 #   gpusolver_api_noexcept_check (CTest) every gs::api function and method is noexcept
+#   isolver                the command-line solver (tools/isolver), over the facade only
 #
 # Included from the top-level CMakeLists.txt when GPUSOLVER_BUILD_API is ON.
 
@@ -114,6 +115,19 @@ endif()
 # C7 fixture dumper (tools/dump_fixtures): W0 runs it on the stub, E5 on the real engine.
 add_executable(dump_fixtures tools/dump_fixtures/main.cpp tools/dump_fixtures/api_json.cpp)
 target_link_libraries(dump_fixtures PRIVATE gpusolver_api gpusolver_options)
+
+# isolver, the command-line solver (tools/isolver; multiplatform.md §6): the public gs::api facade only.
+add_executable(isolver
+  tools/isolver/main.cpp
+  tools/isolver/cli.cpp
+  tools/isolver/engine_opts.cpp
+  tools/isolver/cmd_check.cpp
+  tools/isolver/cmd_info.cpp
+  tools/isolver/cmd_pio.cpp
+  tools/isolver/cmd_solve.cpp)
+target_include_directories(isolver SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
+target_link_libraries(isolver PRIVATE gpusolver_api gpusolver_options)
+target_compile_definitions(isolver PRIVATE ISOLVER_VERSION="${PROJECT_VERSION}")
 
 # C9 golden writer (tools/gsol_golden): hand-made gs.sol/1 writer over a small RefSolver river solve.
 add_executable(make_gsol_golden tools/gsol_golden/main.cpp)
