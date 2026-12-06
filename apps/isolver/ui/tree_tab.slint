@@ -111,7 +111,8 @@ export component TreeTab inherits Rectangle {
         saver.probe[0], saver.probe[1], saver.probe[2], saver.probe[3],                          // 52 name, 54 save
         max-iter.box-x / 1px, max-iter.box-y / 1px, accuracy.box-x / 1px, accuracy.box-y / 1px,  // 56 max iter, 58 accuracy
         ip.probe[2], ip.probe[3],                                                                // 60 ip edit
-        oop.probe[8], oop.probe[9], oop.probe[10], oop.probe[11]];                               // 62 oop preview x y w h
+        oop.probe[8], oop.probe[9], oop.probe[10], oop.probe[11],                                // 62 oop preview x y w h
+        editor.absolute-position.x / 1px, editor.absolute-position.y / 1px, editor.width / 1px, editor.height / 1px];  // 66 spot editor's visible area x y w h
     background: Theme.window-bg;
 
     HorizontalLayout {
@@ -120,7 +121,7 @@ export component TreeTab inherits Rectangle {
         // ---- Spot editor
         Section {
             horizontal-stretch: 1;
-            ScrollView {
+            editor := ScrollView {
                 VerticalLayout {
                     padding: 12px;
                     spacing: 10px;

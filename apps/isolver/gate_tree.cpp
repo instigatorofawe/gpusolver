@@ -28,7 +28,7 @@ enum Probe : int {
   kStop = 14, kOopEdit = 16, kOopLoad = 18, kOopSave = 20, kPick = 22, kUseTemplate = 24, kCopyJson = 26,
   kPaste = 28, kSwap = 30, kSheetGrid = 32, kSheetInvert = 36, kSheetUndo = 38, kSheetOk = 40,
   kPickerBox = 44, kPickerOk = 48, kLoadList = 50, kSaveName = 52, kSaveButton = 54, kMaxIter = 56,
-  kAccuracy = 58, kIpEdit = 60, kOopPreview = 62,
+  kAccuracy = 58, kIpEdit = 60, kOopPreview = 62, kEditor = 66,
 };
 
 slint::SharedString u8(std::u8string_view s) { return slint::SharedString(s); }
@@ -144,6 +144,22 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (done) press(win(), u8(kc::Return));
   };
   auto unfocus = [st] { st->T->window()->invoke_focus_tree_tab(); };
+  // Tab 1's spot editor scrolls: whether the text field centred at probe `i` lies inside its visible area, and
+  // a wheel turn over the editor that brings it there. With a font of taller lines (Noto Sans, a desktop
+  // Linux's default) the bet-size rows of a 1280 x 840 window sit below the editor's visible area.
+  auto in_editor = [=](int i) {
+    const float y = probe(i + 1), top = probe(kEditor + 1), bottom = top + probe(kEditor + 3);
+    return y - 14 >= top && y + 14 <= bottom;
+  };
+  auto reveal = [=](int i) {
+    if (in_editor(i)) return;
+    const float y = probe(i + 1), top = probe(kEditor + 1), bottom = top + probe(kEditor + 3);
+    const float dy = y + 22 > bottom ? bottom - (y + 22) : top - (y - 22);  // the content moves by dy
+    const slint::LogicalPosition p(slint::Point<float>{probe(kEditor) + probe(kEditor + 2) / 2, (top + bottom) / 2});
+    win().dispatch_pointer_move_event(p);
+    win().dispatch_pointer_scroll_event(p, 0, dy);
+    win().dispatch_pointer_exit_event();
+  };
   auto on_screen = [=](int i) {
     const auto size = win().size();
     const float sc = win().scale_factor();
@@ -333,6 +349,16 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
            "Pick… -> 4 x 13 picker: clicked T♦ 9♦ 4♣ off and A♥ K♥ 7♠ 2♣ on -> '" + st->detail +
                "' -> OK -> board " + s["start"].value("board", std::string()) + " (street " +
                s["start"].value("street", std::string()) + ")");
+    reveal(kFlopOopBet);
+    return true;
+  });
+  add("u3-sizes-type", [=] {
+    if (!alive()) return true;
+    if (!in_editor(kFlopOopBet)) {
+      if (waited() < 5) return false;  // the wheel's scroll
+      record("u3-sizes", false, "the flop OOP bet field (y " + std::to_string(int(probe(kFlopOopBet + 1))) +
+                                    ") is outside the spot editor's visible area after a wheel turn");
+    }
     type_into(kFlopOopBet, "33, 75", false);
     return true;
   });
@@ -348,8 +374,10 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
            oop == "33, 75" && ip == "33, 75" && std::string(good.tip).find("Engine form") != std::string::npos &&
                bad.state == 3 && !std::string(bad.message).empty() &&
                spot()["tree"]["sizes"]["flop"][0].value("bet", std::string()) == "33, 75",
-           "flop OOP bet '33, 75' -> both seats (Same sizes), tooltip '" + std::string(good.tip).substr(0, 40) +
-               "…'; then ', zz' -> red: '" + std::string(bad.message) + "', the document keeps '33, 75'");
+           "flop OOP bet '33, 75' -> OOP '" + oop + "', IP '" + ip + "' (Same sizes), tooltip '" +
+               std::string(good.tip).substr(0, 40) + "…'; then ', zz' -> field '" + std::string(bad.text) +
+               "', red: '" + std::string(bad.message) + "', the document keeps '" +
+               spot()["tree"]["sizes"]["flop"][0].value("bet", std::string()) + "'");
     for (int i = 0; i < 4; ++i) press(win(), u8(kc::Backspace));
     press(win(), u8(kc::Return));
     unfocus();

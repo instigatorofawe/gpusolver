@@ -1,5 +1,6 @@
 #include "gate_e2e.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -30,6 +31,7 @@ namespace {
 
 constexpr int kTickMs = 150;
 constexpr int kSolveTicks = 100;  // Stop after ~15 s if the target is not reached by then
+constexpr int kWindowTicks = 60;  // up to ~9 s for the window's first frame
 
 // TreeTab.probe indices (ui/tree_tab.slint): Build, Go and Stop centres.
 constexpr int kBuild = 10, kGo = 12, kStop = 14;
@@ -125,6 +127,9 @@ struct E2E {
   std::vector<std::string> events, lines;
   int failures = 0;
   slint::Timer timer;
+  std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+  std::shared_ptr<bool> rendered = std::make_shared<bool>(false);  // the spot window drew a frame
+  bool notifier = false;                                           // the renderer reports its frames
   size_t step = 0;
   int waited = 0;
   struct Step {
@@ -229,6 +234,23 @@ void E2E::build_steps() {
   auto add = [&](std::string name, std::function<bool()> f, int max_ticks = 60) {
     steps.push_back({std::move(name), std::move(f), max_ticks});
   };
+
+  // ---- The window first. Slint creates the native window from the event loop, and on Linux it holds the
+  // first windows back until the XDG desktop portal answers its appearance query, or for 500 ms when the
+  // portal does not answer (a session bus without a working portal: ssh into a desktop install). Clicks
+  // dispatched before then hit a layout that is never shown (at the window's minimum size), and Tab 1's
+  // estimate can be ready sooner than that.
+  add("e2e-window", [this] {
+    if (notifier && !*rendered && waited < kWindowTicks) return false;
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    const auto size = win(A).size();
+    const std::string geometry = std::to_string(size.width) + " x " + std::to_string(size.height) + " px";
+    info("e2e-window", !notifier ? "the renderer reports no frames: not waiting for the first one (" + geometry + ")"
+                       : *rendered ? "first frame after about " + std::to_string(ms) + " ms, " + geometry
+                                   : "no frame after " + std::to_string(ms) + " ms (window not composited?), " +
+                                         geometry + "; continuing");
+    return true;
+  }, kWindowTicks + 1);
 
   // ---- Tab 1: the estimate (U3's Tree block with the engine's backend choice), Build, Go, Stop.
   add("e2e-estimate", [this] {
@@ -567,6 +589,10 @@ std::shared_ptr<int> run_e2e(App& app, const std::string& dir) {
     return result;
   }
   g->A = app.documents().front();
+  auto rendered = g->rendered;
+  g->notifier = !g->win(g->A).set_rendering_notifier([rendered](slint::RenderingState s, slint::GraphicsAPI) {
+    if (s == slint::RenderingState::AfterRendering) *rendered = true;
+  });
   g->build_steps();
   g->info("e2e-spot", "engine " + app.options().engine_id + "; OOP " + kOopRange + "; IP " + kIpRange);
   g->timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(kTickMs), [g, result] {
