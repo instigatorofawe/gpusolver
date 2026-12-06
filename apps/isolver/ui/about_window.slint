@@ -2,8 +2,9 @@
 // asks for an "About Slint" notice in the app (gui.md R3.4 S1), which std-widgets' AboutSlint provides.
 import { AboutSlint, Button, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
-export component AboutWindow inherits Window {
+export component AboutWindow inherits AppWindowBase {
     init => { Palette.color-scheme = ColorScheme.dark; }
     title: "About iSolver";
     preferred-width: 520px;

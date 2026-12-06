@@ -128,13 +128,15 @@ export component BrowserTab inherits Rectangle {
                             height: 120px;
                             Text { x: 8px; y: 6px; text: node-info; color: Theme.text; font-size: Theme.font-normal; }
                         }
+                        // Not checkable (a checkable Button flips `checked` on click and so drops the binding):
+                        // the highlight follows view-mode, which the C++ side sets.
                         HorizontalLayout {
                             spacing: 4px;
-                            Button { text: "Strategy"; checkable: true; checked: view-mode == 0; clicked => { root.command("view.mode.strategy"); } }
-                            Button { text: "Strat+EV"; checkable: true; checked: view-mode == 1; clicked => { root.command("view.mode.strategy_ev"); } }
-                            Button { text: "EV"; checkable: true; checked: view-mode == 2; clicked => { root.command("view.mode.ev"); } }
-                            Button { text: "Equity"; checkable: true; checked: view-mode == 3; clicked => { root.command("view.mode.equity"); } }
-                            Button { text: "Range"; checkable: true; checked: view-mode == 5; clicked => { root.command("view.mode.range"); } }
+                            Button { text: "Strategy"; accessible-checkable: true; checked: view-mode == 0; clicked => { root.command("view.mode.strategy"); } }
+                            Button { text: "Strat+EV"; accessible-checkable: true; checked: view-mode == 1; clicked => { root.command("view.mode.strategy_ev"); } }
+                            Button { text: "EV"; accessible-checkable: true; checked: view-mode == 2; clicked => { root.command("view.mode.ev"); } }
+                            Button { text: "Equity"; accessible-checkable: true; checked: view-mode == 3; clicked => { root.command("view.mode.equity"); } }
+                            Button { text: "Range"; accessible-checkable: true; checked: view-mode == 5; clicked => { root.command("view.mode.range"); } }
                         }
                         StandardTableView {
                             vertical-stretch: 1;
@@ -184,7 +186,7 @@ export component BrowserTab inherits Rectangle {
                     HorizontalLayout {
                         spacing: 4px;
                         alignment: start;
-                        Button { text: "Log"; checkable: true; checked: true; }
+                        Button { text: "Log"; accessible-checkable: true; checked: true; }  // the only dock pane in v0.1
                         Button { text: "Range Explorer (v0.2)"; enabled: false; }
                         Button { text: "Runouts (v0.2)"; enabled: false; }
                     }

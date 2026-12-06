@@ -2,8 +2,9 @@
 // platform glyphs. A second top-level window (multi-window gate) holding a StandardTableView (table gate).
 import { StandardTableView, LineEdit, VerticalBox, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
-export component ShortcutsWindow inherits Window {
+export component ShortcutsWindow inherits AppWindowBase {
     // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
     // without an XDG portal, Slint falls back to light).
     init => { Palette.color-scheme = ColorScheme.dark; }

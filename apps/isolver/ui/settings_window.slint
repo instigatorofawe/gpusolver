@@ -3,6 +3,7 @@
 // gs::app::Settings, saves them and pushes them to every open document window at once.
 import { TabWidget, ComboBox, CheckBox, SpinBox, LineEdit, Button, GroupBox, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
 component Row inherits HorizontalLayout {
     in property <string> label;
@@ -17,7 +18,7 @@ component Note inherits Text {
     wrap: word-wrap;
 }
 
-export component SettingsWindow inherits Window {
+export component SettingsWindow inherits AppWindowBase {
     init => { Palette.color-scheme = ColorScheme.dark; }
     title: "Settings";
     preferred-width: 620px;

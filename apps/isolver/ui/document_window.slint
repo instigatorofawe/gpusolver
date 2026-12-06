@@ -66,7 +66,7 @@ export component DocumentWindow inherits Window {
     in property <string> readout-text;        // "it 412 | 0.27% pot | 31.4 s"
     in property <string> spark-commands;
     in property <string> spark-target;
-    in property <int> perf-index: 0;          // 0 Balanced, 1 Background, 2 Max
+    in-out property <int> perf-index: 0;      // 0 Balanced, 1 Background, 2 Max (the toolbar combo's index)
     in property <bool> perf-enabled: true;
     in property <string> state-text: "Empty";
     in property <string> status-message;
@@ -165,6 +165,19 @@ export component DocumentWindow inherits Window {
     out property <length> log-content-height: log.scroll-height;
     out property <length> log-visible-height: log.scroll-visible;
     out property <bool> browser-keys-focused: browser.keys-focused;
+    out property <length> tab-browser-x: tab-browser-button.absolute-position.x + tab-browser-button.width / 2;
+    out property <length> tab-browser-y: tab-browser-button.absolute-position.y + tab-browser-button.height / 2;
+    out property <length> tab-tree-x: tab-tree-button.absolute-position.x + tab-tree-button.width / 2;
+    out property <length> tab-tree-y: tab-tree-button.absolute-position.y + tab-tree-button.height / 2;
+    out property <bool> tab-tree-highlighted: tab-tree-button.checked;
+    out property <bool> tab-browser-highlighted: tab-browser-button.checked;
+    out property <int> perf-shown: perf-combo.current-index;
+    // The gate: a selection in the performance combo as its popup makes it (ComboBox assigns
+    // current-index, then calls selected).
+    public function select-perf-as-user(i: int) {
+        perf-combo.current-index = i;
+        perf-combo.selected(i == 2 ? "Max" : i == 1 ? "Background" : "Balanced");
+    }
 
     MenuBar {
         Menu {
@@ -322,17 +335,19 @@ export component DocumentWindow inherits Window {
                 padding: 6px;
                 spacing: 8px;
                 HorizontalLayout {
-                    Button {
+                    // Not checkable: a checkable Button flips `checked` itself on click, which removes this
+                    // binding, so the highlight would stop following `tab` (⌘1 / ⌘2, View menu).
+                    tab-tree-button := Button {
                         text: "Tree building & calculation";
-                        checkable: true;
                         checked: tab == 0;
+                        accessible-checkable: true;
                         clicked => { root.command("view.tab.tree"); }
                         Tooltip { text: @markdown("\{tip-tab-tree}"); }
                     }
-                    Button {
+                    tab-browser-button := Button {
                         text: "Browser";
-                        checkable: true;
                         checked: tab == 1;
+                        accessible-checkable: true;
                         clicked => { root.command("view.tab.browser"); }
                         Tooltip { text: @markdown("\{tip-tab-browser}"); }
                     }
@@ -370,11 +385,12 @@ export component DocumentWindow inherits Window {
                     target-commands: spark-target;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                ComboBox {
+                perf-combo := ComboBox {
                     width: 130px;
                     enabled: perf-enabled;
                     model: ["Balanced", "Background", "Max"];
-                    current-index: perf-index;
+                    // Two-way: a selection assigns current-index, which would remove a one-way binding.
+                    current-index <=> root.perf-index;
                     selected(v) => {
                         root.command(v == "Max" ? "solver.perf.max" : v == "Background" ? "solver.perf.background" : "solver.perf.balanced");
                     }

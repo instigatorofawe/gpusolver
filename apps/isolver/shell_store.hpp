@@ -87,12 +87,19 @@ class WindowStateStore {
   // Key: the document's absolute path, or "untitled" (the last untitled window's geometry).
   static std::string key_for(const fs::path& document);
   std::optional<WindowState> get(const std::string& key) const;
+  // Stores `s` as the most recently used entry; beyond kMax entries the least recently used one goes
+  // (never `key` itself, never "untitled").
   void put(const std::string& key, const WindowState& s);
   size_t size() const { return states_.size(); }
- private:
-  fs::path file_;
-  std::map<std::string, WindowState> states_;
   static constexpr size_t kMax = 200;
+ private:
+  struct Entry {
+    WindowState state;
+    uint64_t used = 0;  // put() order (persisted as "used"; files without it count as oldest)
+  };
+  fs::path file_;
+  std::map<std::string, Entry> states_;
+  uint64_t clock_ = 0;
 };
 
 // Atomic text write (temporary file in the same directory + rename).

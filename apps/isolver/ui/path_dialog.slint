@@ -4,8 +4,9 @@
 import { Button, LineEdit, ListView, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
 import { PathEntry } from "types.slint";
 import { Theme } from "theme.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
-export component PathDialog inherits Window {
+export component PathDialog inherits AppWindowBase {
     init => { Palette.color-scheme = ColorScheme.dark; }
     title: dialog-title;
     preferred-width: 640px;

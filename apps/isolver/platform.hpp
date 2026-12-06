@@ -19,6 +19,17 @@ namespace isolver {
 // line).
 void install_open_files_handler(std::function<void(std::vector<std::filesystem::path>)> on_open);
 
+// The OS asks the app to quit outside its own menus: on macOS the kAEQuitApplication Apple Event (the
+// Dock's Quit, logout / restart / shutdown, `osascript -e 'quit app'`). Without this handler AppKit answers
+// with [NSApp terminate:], which winit lets end the process at once, skipping the close guard (D25) and the
+// window-state save. `on_quit` runs on the event-loop thread (nullptr: uninstall, AppKit's default again).
+// No-op elsewhere.
+void install_quit_handler(std::function<void()> on_quit);
+
+// The gate: dispatches a kAEQuitApplication Apple Event to this process's handler (macOS; 1 when
+// dispatched, 0 when AppKit refused it, -1 elsewhere).
+int dispatch_quit_apple_event();
+
 // Runs `f` on the event loop once the OS has handed over the documents of the launch (macOS: after
 // NSApplicationDidFinishLaunching, which follows the launch's "open documents" event); elsewhere on the
 // event loop's first turn. The shell opens an untitled spot there when nothing else was opened.

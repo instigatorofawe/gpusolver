@@ -80,7 +80,9 @@ class Document {
   void save_spot(bool save_as, std::function<void(bool)> done = {});
   void save_solution(std::function<void(bool)> done = {});
   bool has_unsaved_solve() const;
-  bool solving() const;
+  bool solving() const;        // Building, Running or Stopping (menu rules: Backend, Paste Config)
+  bool solve_running() const;  // Running or Stopping: closing loses the solve (the close guard, D25)
+  bool saving_solution() const { return save_pending_ || saving_; }
 
   // ---- Instrumentation (gate, --measure).
   std::function<void()> on_first_grid;
@@ -112,7 +114,8 @@ class Document {
   void append_log(const std::string& line);
   void refresh_job_view();
   void close_step2(std::function<void(bool)> done);
-  gs::api::SaveResult save_solution_blocking(const std::filesystem::path& file);
+  void continue_save();  // starts the pending save once the solve has stopped
+  void finish_save(const gs::api::SaveResult& r);
   gs::api::EngineOptions engine_options() const;
   gs::api::Targets targets() const;
   void update_title();
@@ -150,6 +153,10 @@ class Document {
   std::string restore_path_;  // node path to restore once a source exists
 
   int hover_ = -1, pinned_ = -1;
+  // Save Solution: the app core's asynchronous save (core_shim.hpp). The outcome arrives in tick().
+  std::filesystem::path save_file_;
+  std::function<void(bool)> save_done_;
+  bool save_pending_ = false, saving_ = false;
   bool solution_saved_ = false, went_ = false, autostart_ = false, opening_ = false;
   bool first_grid_ = false, measuring_done_ = false, running_seen_ = false, closing_ = false;
   int grid_updates_ = 0;

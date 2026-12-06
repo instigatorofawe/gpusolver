@@ -84,6 +84,9 @@ class App {
   }
 
   // ---- App windows.
+  // A command from the menu bar of an app window (Settings, About, ...; macOS, ui/platform/macos): "file.close"
+  // runs `close`, "window.minimize" minimizes `w`, everything else goes to app_command.
+  void app_window_command(std::string_view id, slint::Window& w, const std::function<void()>& close);
   void show_settings(int tab = -1);
   void show_about();
   void show_shortcuts();
@@ -99,7 +102,9 @@ class App {
   slint::ComponentHandle<ConfirmDialog>* confirm_dialog() { return confirm_ ? &*confirm_ : nullptr; }
   void answer_confirm(Answer a);  // as if the user clicked (the gate)
 
-  // ---- Quit: asks every document in turn (D25); `forced` skips the questions (auto-quit, gate end).
+  // ---- Quit: asks every document in turn (D25); quit_now skips the questions (auto-quit, gate end).
+  // While a question is open, request_quit only brings it forward (answer it first). Also reached from the
+  // OS (macOS: the kAEQuitApplication Apple Event of the Dock's Quit and of logout; platform.hpp).
   void request_quit();
   void quit_now(int exit_code = 0);
   bool quitting() const { return quitting_; }
@@ -120,6 +125,8 @@ class App {
   void report(const std::string& line);              // to stdout and --report
 
  private:
+  template <class W>
+  void attach_app_menus(W& w, std::function<void()> close);
   void apply_settings_window();
   void fill_settings_window();
   void quit_next(std::vector<int> serials);
@@ -134,6 +141,10 @@ class App {
   std::vector<std::unique_ptr<Document>> docs_;
   std::vector<std::unique_ptr<Document>> closing_;  // hidden, destroyed on the next event-loop turn
   int next_serial_ = 1, front_serial_ = 0;
+  // The app windows' menu bar (macOS; shared by every app window): File, Open Recent, Window, the document
+  // list, Help.
+  using EntryModel = std::shared_ptr<slint::VectorModel<MenuEntry>>;
+  EntryModel am_file_, am_recent_, am_window_, am_docs_, am_help_;
   std::optional<slint::ComponentHandle<SettingsWindow>> settings_win_;
   std::optional<slint::ComponentHandle<AboutWindow>> about_;
   std::optional<slint::ComponentHandle<ShortcutsWindow>> shortcuts_;

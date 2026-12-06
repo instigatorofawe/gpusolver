@@ -10,6 +10,10 @@ namespace isolver {
 
 void install_open_files_handler(std::function<void(std::vector<std::filesystem::path>)>) {}
 
+void install_quit_handler(std::function<void()>) {}
+
+int dispatch_quit_apple_event() { return -1; }
+
 void when_launched(std::function<void()> f) { slint::invoke_from_event_loop(std::move(f)); }
 
 void reveal_in_file_manager(const std::filesystem::path& p) {

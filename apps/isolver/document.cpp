@@ -339,6 +339,11 @@ bool Document::solving() const {
   return s == JobState::kRunning || s == JobState::kStopping || s == JobState::kBuilding;
 }
 
+bool Document::solve_running() const {
+  const auto s = job_->state();
+  return s == JobState::kRunning || s == JobState::kStopping;
+}
+
 bool Document::has_unsaved_solve() const {
   if (browse_ || solution_saved_) return false;
   const auto s = job_->state();
@@ -372,7 +377,8 @@ MenuState Document::menu_state(std::string_view id) const {
   } else if (id == "file.revert") {
     m.enabled = !browse_ && !file_.empty() && dirty_;
   } else if (id == "file.save_solution") {
-    m.enabled = kCanSaveSolution && !browse_ && job_->can(JobCommand::kSave) && job_->progress().iteration > 0;
+    m.enabled = kCanSaveSolution && !browse_ && !saving_solution() && job_->can(JobCommand::kSave) &&
+                job_->progress().iteration > 0;
   } else if (id == "file.edit_as_new") {
     m.enabled = browse_ && loaded_ != nullptr;
   } else if (id == "edit.undo") {
@@ -731,6 +737,7 @@ void Document::go() {
   const auto s = job_->go(targets());
   if (!s.ok()) set_status("Go: " + s.message);
   went_ = true;
+  if (s.ok()) solution_saved_ = false;  // more iterations: the saved file no longer holds this solve
   refresh_job_view();
 }
 
@@ -739,6 +746,9 @@ void Document::go() {
 void Document::tick() {
   if (browse_) return;
   const auto u = job_->poll();
+  if (save_pending_) continue_save();
+  if (saving_)
+    if (const auto r = finished_save(*job_, u)) finish_save(*r);
   if (u.new_log_lines) {
     const auto& log = job_->log();
     const size_t n = std::min(u.new_log_lines, log.size());
@@ -1021,7 +1031,9 @@ void Document::save_spot(bool save_as, std::function<void(bool)> done) {
       if (done) done(false);
     }
   };
-  if (!save_as && !file_.empty()) {
+  // Save writes back only to an .ispot: a spot opened from a bare gs.spot/1 .json (read-only, as in the Swift
+  // app) goes through the save dialog with "<stem>.ispot", so the .json keeps its schema for other tools.
+  if (!save_as && !file_.empty() && file_.extension() == ".ispot") {
     write(file_);
     return;
   }
@@ -1047,7 +1059,12 @@ void Document::save_spot(bool save_as, std::function<void(bool)> done) {
 
 void Document::save_solution(std::function<void(bool)> done) {
   if (!kCanSaveSolution) {
-    set_status("Save Solution: needs JobModel::save in the app core (s1/core); not on main yet");
+    set_status("Save Solution: needs JobModel::save_solution in the app core (s1/core); not on main yet");
+    if (done) done(false);
+    return;
+  }
+  if (saving_solution()) {
+    set_status("Save Solution: a save is already running");
     if (done) done(false);
     return;
   }
@@ -1061,66 +1078,68 @@ void Document::save_solution(std::function<void(bool)> done) {
   std::weak_ptr<bool> alive = alive_;
   app_.dialogs().run(r, [this, alive, done, filters = r.filters](std::optional<std::filesystem::path> p) {
     if (alive.expired()) return;
-    if (!p) {
+    if (!p || saving_solution()) {
       if (done) done(false);
       return;
     }
-    const auto file = with_default_extension(*p, filters);
-    auto do_save = [this, alive, done, file] {
-      set_status("Saving " + file.filename().string() + "...");
-      // Job::save blocks for seconds (and waits for the worker): off the UI thread.
-      std::thread([this, alive, done, file] {
-        const auto res = save_solution_blocking(file);
-        slint::invoke_from_event_loop([this, alive, done, res, file] {
-          if (alive.expired()) return;
-          if (!res.status.ok()) {
-            set_status("Save Solution: " + res.status.message);
-            if (done) done(false);
-            return;
-          }
-          solution_saved_ = true;
-          spot_.add_solution(file.string(), res.solution_id, job_->metric("exploitability_pct").value_or(0));
-          dirty_ = true;
-          app_.note_saved(file);
-          set_status("Saved " + file.filename().string() + " (" + NumberFormat::bytes(res.bytes) + ")");
-          update_title();
-          if (done) done(true);
-        });
-      }).detach();
-    };
+    save_file_ = with_default_extension(*p, filters);
+    save_done_ = done;
+    save_pending_ = true;
+    set_status("Saving " + save_file_.filename().string() + "...");
+    // Stop and Save... (D25): the save starts once the job reports Stopped / Finished (tick()).
     if (job_->state() == JobState::kRunning) job_->stop();
-    // Wait for Stopped / Finished before saving (Stop and Save..., D25).
-    auto wait = std::make_shared<slint::Timer>();
-    wait->start(slint::TimerMode::Repeated, std::chrono::milliseconds(50), [this, alive, wait, do_save] {
-      if (alive.expired()) return;
-      job_->poll();
-      const auto s = job_->state();
-      if (s == JobState::kRunning || s == JobState::kStopping) return;
-      wait->stop();
-      do_save();
-    });
+    continue_save();
   });
 }
 
-gs::api::SaveResult Document::save_solution_blocking(const std::filesystem::path& file) {
-  return isolver::save_solution(*job_, file.string());
+void Document::continue_save() {
+  if (!save_pending_ || solve_running()) return;
+  save_pending_ = false;
+  const auto st = start_save_solution(*job_, save_file_);
+  if (!st.ok()) {
+    gs::api::SaveResult r;
+    r.status = st;
+    finish_save(r);
+    return;
+  }
+  saving_ = true;  // Job::save runs on the app core's helper thread; the outcome arrives in a poll
+}
+
+void Document::finish_save(const gs::api::SaveResult& r) {
+  saving_ = save_pending_ = false;
+  auto done = std::move(save_done_);
+  save_done_ = nullptr;
+  if (!r.status.ok()) {
+    set_status("Save Solution: " + r.status.message);
+    if (done) done(false);
+    return;
+  }
+  solution_saved_ = true;
+  spot_.add_solution(save_file_.string(), r.solution_id, job_->metric("exploitability_pct").value_or(0));
+  dirty_ = true;
+  app_.note_saved(save_file_);
+  set_status("Saved " + save_file_.filename().string() + " (" + NumberFormat::bytes(r.bytes) + ")");
+  update_title();
+  refresh_menus();
+  if (done) done(true);
 }
 
 // ---- Closing (D25) ---------------------------------------------------------------------------------------
 
-bool Document::needs_close_confirmation() const { return solving() || has_unsaved_solve() || dirty_; }
+// A build in progress is not asked about (nothing is lost; Swift's isSolving, gui.md U1-5).
+bool Document::needs_close_confirmation() const { return solve_running() || has_unsaved_solve() || dirty_; }
 
 void Document::request_close(std::function<void(bool)> done) {
   if (closing_) {
     if (done) done(true);
     return;
   }
-  if (!solving() && !has_unsaved_solve()) {
+  if (!solve_running() && !has_unsaved_solve()) {
     close_step2(std::move(done));
     return;
   }
   ConfirmSpec c;
-  const bool running = solving();
+  const bool running = solve_running();
   c.message = "Do you want to save the solution of “" + display_name() + "”?";
   c.detail = running ? "The solve is still running (iteration " + std::to_string(job_->progress().iteration) +
                            "). Closing stops it, and the solution is lost unless you save it."

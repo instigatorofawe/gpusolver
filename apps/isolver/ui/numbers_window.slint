@@ -2,8 +2,9 @@
 import { ListView, Palette } from "std-widgets.slint";
 import { InfoRow } from "types.slint";
 import { Theme } from "theme.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
-export component NumbersWindow inherits Window {
+export component NumbersWindow inherits AppWindowBase {
     init => { Palette.color-scheme = ColorScheme.dark; }
     title: "What the Numbers Mean";
     preferred-width: 620px;

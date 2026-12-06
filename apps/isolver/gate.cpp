@@ -138,6 +138,9 @@ struct Gate {
   std::vector<std::string> expected_clicks;
   WindowState c_state;
   int clicked_cls = -1;
+  bool tab_clicks_ok = false;
+  std::string tab_clicks_detail;
+  Document* J = nullptr;  // bare_spot.json (gs.spot/1): File ▸ Save goes through Save As
 
   void record(const std::string& feature, bool pass, const std::string& detail) {
     char buf[900];
@@ -243,6 +246,47 @@ void Gate::build_steps() {
     A->command("view.tab.browser");
     return true;
   });
+  // The toolbar's tab buttons: a pointer click on the inactive and then on the active button, then ⌘2; the
+  // highlight must keep following the tab (a checkable Button would drop its `checked` binding on click).
+  add("tab-buttons", [this] {
+    auto& w = *A->window();
+    events.clear();
+    click(win(A), w.get_tab_tree_x(), w.get_tab_tree_y());
+    return true;
+  });
+  add("tab-buttons-again", [this] {
+    auto& w = *A->window();
+    click(win(A), w.get_tab_tree_x(), w.get_tab_tree_y());  // the active tab's button
+    return true;
+  });
+  add("tab-buttons-chord", [this] {
+    auto& w = *A->window();
+    tab_clicks_ok = saw("command:view.tab.tree") && A->tab() == Tab::kTree && w.get_tab_tree_highlighted() &&
+                    !w.get_tab_browser_highlighted();
+    tab_clicks_detail = std::string("after two clicks on 'Tree building & calculation': tab ") +
+                        (A->tab() == Tab::kTree ? "1" : "2") + ", highlighted " +
+                        (w.get_tab_tree_highlighted() ? "tree" : "") + (w.get_tab_browser_highlighted() ? "browser" : "");
+    chord(win(A), find_shell_command("view.tab.browser")->shortcut);
+    return true;
+  });
+  add("tab-buttons-check", [this] {
+    auto& w = *A->window();
+    record("tab-buttons", tab_clicks_ok && A->tab() == Tab::kBrowser && w.get_tab_browser_highlighted() &&
+                              !w.get_tab_tree_highlighted(),
+           tab_clicks_detail + "; then ⌘/Ctrl+2 -> highlight moves to 'Browser'");
+    events.clear();
+    w.invoke_select_perf_as_user(2);  // as the combo's popup does: assigns current-index, calls selected
+    return true;
+  });
+  add("perf-combo", [this] {
+    auto& w = *A->window();
+    const bool picked = saw("command:solver.perf.max") && w.get_perf_shown() == 2;
+    A->command("solver.perf.balanced");  // Solver ▸ Performance ▸ Balanced
+    record("perf-combo", picked && w.get_perf_shown() == 0,
+           "toolbar combo: pick Max -> solver.perf.max; then Solver ▸ Performance ▸ Balanced -> the combo shows "
+           "index " + std::to_string(w.get_perf_shown()));
+    return true;
+  });
   add("menus", [this] {
     const auto items = A->menus().items();
     int enabled = 0, bad = 0;
@@ -269,7 +313,7 @@ void Gate::build_steps() {
            "placed" + d);
     const bool so = A->menus().enabled("file.save_solution");
     info("save-solution", std::string("File ▸ Save Solution... is ") + (so ? "enabled" : "disabled") +
-                              (kCanSaveSolution ? "" : " (JobModel::save is not in the app core on main)"));
+                              (kCanSaveSolution ? "" : " (JobModel::save_solution is not in the app core on main)"));
     return true;
   });
   add("slint-menu-keys", [this] {
@@ -516,6 +560,49 @@ void Gate::build_steps() {
     (*s)->set_select_tab(2);
     return true;
   });
+#ifdef __APPLE__
+  // While an app window (here Settings) is key, the menu bar is the app windows' own (ui/platform/macos):
+  // ⌘Q goes through App::request_quit (the close guard), not Slint's default [NSApp terminate:]. Dry run.
+  add("app-window-menu", [this] {
+    activate_app();
+    if (waited < 3) return false;
+    app.dry_run = true;
+    events.clear();
+    native_result.clear();
+    native_result["app.quit"] = native_menu_key_equivalent("Q", true, false, false, false);
+    native_result["file.close"] = native_menu_key_equivalent("W", true, false, false, false);
+    native_result["help.shortcuts"] = native_menu_key_equivalent("Slash", true, false, false, false);
+    native_result["quit-event"] = dispatch_quit_apple_event();
+    return true;
+  }, 20);
+  add("app-window-menu-check", [this] {
+    if (waited < 2) return false;
+    std::string titles;
+    bool file = false, window = false, help = false;
+    for (const auto& t : native_menu_titles()) {
+      titles += (titles.empty() ? "" : ", ") + t;
+      file |= t == "File";
+      window |= t == "Window";
+      help |= t == "Help";
+    }
+    const bool keys = saw("app-window-command:app.quit") && saw("app-window-command:file.close") &&
+                      saw("app-window-command:help.shortcuts");
+    record("app-window-menu", file && window && help && keys && !saw("command:app.quit"),
+           "Settings key -> menu bar " + titles + "; ⌘Q, ⌘W, ⌘/ handled by the app window's own items (" +
+               std::to_string(native_result["app.quit"]) + std::to_string(native_result["file.close"]) +
+               std::to_string(native_result["help.shortcuts"]) + "), Quit -> App::request_quit");
+    record("quit-apple-event", native_result["quit-event"] == 1 && saw("quit-apple-event"),
+           "kAEQuitApplication (Dock ▸ Quit, logout) -> App::request_quit, not [NSApp terminate:]");
+    app.dry_run = false;
+    return true;
+  });
+#else
+  add("app-window-menu", [this] {
+    info("app-window-menu", "Linux: app windows (Settings, About, ...) carry no menu bar; the menus are per "
+                            "document window");
+    return true;
+  });
+#endif
   add("settings-solver", [this] {
     auto* s = app.settings_window();
     shot((*s)->window(), "s1_settings_solver.png");
@@ -717,8 +804,59 @@ void Gate::build_steps() {
            "Close with an unsaved solve (D25) -> asks (accept button '" + accept + "'); Cancel keeps the window");
     info("open-files", "macOS: Apple Event 'open documents' handler (Finder, Dock-icon drop, open -a) and "
                        "CFBundleDocumentTypes; in-window file drops: not supported by Slint's winit backend");
+    // A bare gs.spot/1 .json: File ▸ Save must not rewrite it as gs.spotdoc/1 (it goes through Save As).
+    const SpotDocument src = SpotDocument::load(docs / "S3_QsJh2h.ispot");
+    write_text_atomic(docs / "bare_spot.json", src.doc["spot"].dump(2) + "\n");
+    J = app.open_path(docs / "bare_spot.json");
+    if (!J) {
+      record("json-save", false, "could not open bare_spot.json");
+      return true;
+    }
+    auto sd = std::make_unique<ScriptedDialogs>();
+    scripted = sd.get();
+    app.set_dialogs(std::move(sd));
+    scripted->answers.push_back(docs / "bare_spot_saved");
+    J->command("file.save");
     return true;
   });
+  add("json-save", [this] {
+    if (!J) return true;
+    const fs::path saved = docs / "bare_spot_saved.ispot";
+    if (!fs::exists(saved)) return false;
+    std::string schema;
+    try {
+      schema = nlohmann::json::parse(read_text(docs / "bare_spot.json")).value("schema", "");
+    } catch (const std::exception& e) {
+      schema = e.what();
+    }
+    const bool asked = !scripted->requests.empty() && scripted->requests.back().kind == DialogKind::kSave &&
+                       scripted->requests.back().file_name == "bare_spot.ispot";
+    record("json-save", asked && schema == "gs.spot/1" && J->file() == saved,
+           "File ▸ Save on a gs.spot/1 .json -> save dialog with 'bare_spot.ispot'; the .json keeps schema '" +
+               schema + "', the window now edits " + J->file().filename().string());
+    J->command("file.close");
+    // File ▸ Save Solution... through the app core's asynchronous save (once src/app has it).
+    if (kCanSaveSolution && A->menus().enabled("file.save_solution")) {
+      scripted->answers.push_back(docs / "gate_solution");
+      A->command("file.save_solution");
+    }
+    return true;
+  });
+  add("save-solution", [this] {
+    if (!kCanSaveSolution) {
+      info("save-solution-run", "skipped: JobModel::save_solution is not in the app core on main");
+      return true;
+    }
+    if (A->saving_solution()) return false;
+    const fs::path f = docs / "gate_solution.isol";
+    std::error_code ec;
+    record("save-solution", fs::exists(f, ec) && !A->has_unsaved_solve() &&
+                                A->spot().doc.contains("solutions"),
+           "File ▸ Save Solution... -> JobModel::save_solution (helper thread in the app core) -> outcome in "
+           "poll -> " + f.filename().string() + " (" + std::to_string(fs::exists(f, ec) ? fs::file_size(f, ec) : 0) +
+               " bytes), recorded in the spot, the solve counts as saved");
+    return true;
+  }, 300);
 }
 
 }  // namespace

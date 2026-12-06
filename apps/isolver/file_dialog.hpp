@@ -69,6 +69,8 @@ class ScriptedDialogs : public FileDialogs {
 
 // The gate: called with each in-app dialog right after it is shown (nullptr function: none).
 void set_inapp_dialog_observer(std::function<void(PathDialog&)> f);
+// The App: called with each in-app dialog before it is shown (its app-wide menu bar on macOS).
+void set_inapp_dialog_setup(std::function<void(PathDialog&)> f);
 
 // Appends the default extension of the first filter when `p` has none (Save dialogs that do not).
 std::filesystem::path with_default_extension(std::filesystem::path p, const std::vector<FileFilter>& filters);

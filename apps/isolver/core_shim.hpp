@@ -3,8 +3,9 @@
 // (docs/design/gui_s1_shell.md, open issues).
 #pragma once
 
-#include <string>
-#include <utility>
+#include <concepts>
+#include <filesystem>
+#include <optional>
 
 #include "app/job_model.hpp"
 #include "gpusolver/api/engine.hpp"
@@ -12,37 +13,50 @@
 namespace isolver {
 
 namespace detail {
-// JobModel::save(file, mode) once the app core has it (gs::api::Job::save behind JobModel, D33). Detected
-// at compile time, so this file needs no edit when s1/core adds it with that signature.
+// s1/core's asynchronous save (src/app/job_model.hpp on s1/core): JobModel::save_solution(file, mode) starts
+// Job::save on the model's own helper thread (which holds its own job reference) and the outcome arrives in a
+// later poll() as Update::saved / save_failed, with the result in last_save(). Detected at compile time, so
+// this file needs no edit when that API lands; the shell never calls JobModel off the UI thread.
 template <class J>
-concept HasSave = requires(J& j, const std::string& f) { j.save(f, gs::api::SaveMode::kStandard); };
-
-template <class J>
-gs::api::SaveResult save_standard(J& job, const std::string& file) {
-  if constexpr (HasSave<J>) {
-    auto r = job.save(file, gs::api::SaveMode::kStandard);
-    if constexpr (std::is_same_v<std::decay_t<decltype(r)>, gs::api::SaveResult>) {
-      return r;
-    } else {  // a Status
-      gs::api::SaveResult out;
-      out.status = r;
-      out.file = file;
-      return out;
-    }
-  } else {
-    gs::api::SaveResult out;
-    out.status = {gs::api::Code::kUnsupported,
-                  "Save Solution needs JobModel::save in the app core (src/app); not on main yet", ""};
-    return out;
-  }
-}
+concept HasAsyncSave = requires(J& j, const J& cj, const std::filesystem::path& f, const typename J::Update& u) {
+  { j.save_solution(f, gs::api::SaveMode::kStandard) } -> std::same_as<gs::api::Status>;
+  { u.saved } -> std::convertible_to<bool>;
+  { u.save_failed } -> std::convertible_to<bool>;
+  { cj.last_save() } -> std::convertible_to<const std::optional<gs::api::SaveResult>&>;
+};
 }  // namespace detail
 
-// File ▸ Save Solution... (v0.1: Standard). gs::api::Job::save blocks for seconds on the worker; the
-// caller runs this off the UI thread.
-inline gs::api::SaveResult save_solution(gs::app::JobModel& job, const std::string& file) {
-  return detail::save_standard(job, file);
+inline constexpr bool kCanSaveSolution = detail::HasAsyncSave<gs::app::JobModel>;
+
+// File ▸ Save Solution... (v0.1: Standard): starts the save; non-blocking, UI thread.
+template <class J = gs::app::JobModel>
+gs::api::Status start_save_solution(J& job, const std::filesystem::path& file) {
+  if constexpr (detail::HasAsyncSave<J>) {
+    return job.save_solution(file, gs::api::SaveMode::kStandard);
+  } else {
+    (void)job;
+    (void)file;
+    return {gs::api::Code::kUnsupported,
+            "Save Solution needs JobModel::save_solution in the app core (src/app); not on main yet", ""};
+  }
 }
-inline constexpr bool kCanSaveSolution = detail::HasSave<gs::app::JobModel>;
+
+// After job.poll() returned `u`: the outcome of a save started by start_save_solution, or nullopt while it
+// runs (and always without the app-core API).
+template <class J = gs::app::JobModel>
+std::optional<gs::api::SaveResult> finished_save(const J& job, const typename J::Update& u) {
+  if constexpr (detail::HasAsyncSave<J>) {
+    if (u.saved || u.save_failed) {
+      if (job.last_save()) return *job.last_save();
+      gs::api::SaveResult r;
+      r.status = job.last_error();
+      return r;
+    }
+  } else {
+    (void)job;
+    (void)u;
+  }
+  return std::nullopt;
+}
 
 }  // namespace isolver

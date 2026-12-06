@@ -1,0 +1,43 @@
+// macOS: the base of every app window that is not a document window (Settings, About, Keyboard
+// Shortcuts, What the Numbers Mean, the confirmation and the in-app path dialog). Without a MenuBar of
+// its own, Slint's winit backend gives such a window a default menu bar whose Quit sends
+// [NSApp terminate:], which skips the close guard (D25) and the window-state save; and every document
+// menu would vanish while the window is key. This bar keeps the app-wide items (gui.md §2.12): the app
+// menu (About, Settings, Quit as role items), File (New Spot, Open, Open Recent, Close Window), Window
+// (Minimize and the document list) and Help. The C++ side fills the AppMenu global of each window
+// (app.cpp, attach_app_menus) and routes AppMenu.command(id): "file.close" / "window.minimize" act on this
+// window, the rest go to the App. Selected through CMake's @shell-platform library path; platform/other has
+// no bar.
+import { AppMenu } from "../../app_menu.slint";
+
+export component AppWindowBase inherits Window {
+
+    MenuBar {
+        Menu {
+            title: "File";
+            for e in AppMenu.file: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { AppMenu.command(e.id); } }
+            Menu {
+                title: "Open Recent";
+                for e in AppMenu.recent: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { AppMenu.command(e.id); } }
+            }
+            MenuSeparator {}
+            MenuItem { title: "Close Window"; shortcut: @keys(Control + W); activated => { AppMenu.command("file.close"); } }
+            MenuSeparator {}
+            // Role items: AppKit's app menu takes them (About from Help, Settings and Quit from here).
+            MenuItem { title: "Settings..."; role: preferences; shortcut: @keys(Control + Comma); activated => { AppMenu.command("app.settings"); } }
+            MenuItem { title: "Quit iSolver"; role: quit; shortcut: @keys(Control + Q); activated => { AppMenu.command("app.quit"); } }
+        }
+        Menu {
+            title: "Window";
+            for e in AppMenu.window: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { AppMenu.command(e.id); } }
+            MenuSeparator {}
+            for e in AppMenu.documents: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked: e.checked; activated => { AppMenu.command(e.id); } }
+        }
+        Menu {
+            title: "Help";
+            for e in AppMenu.help: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { AppMenu.command(e.id); } }
+            MenuSeparator {}
+            MenuItem { title: "About iSolver"; role: about; activated => { AppMenu.command("app.about"); } }
+        }
+    }
+}

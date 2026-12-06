@@ -115,14 +115,23 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/menus.cpp
   apps/isolver/png.cpp)
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's
-# Window::appkit_view() casts void* to NSView*, which ARC rejects); zenity / kdialog and xdg-open elsewhere
-# (Windows: IFileDialog later, P5).
+# Window::appkit_view() casts void* to NSView*, which ARC rejects); zenity / kdialog and xdg-open on other
+# Unix systems; no native dialog yet on Windows (the in-app path dialog; IFileDialog later, P5).
 if(APPLE)
   target_sources(isolver_gui PRIVATE apps/isolver/file_dialog_mac.mm apps/isolver/platform_mac.mm)
-else()
+elseif(UNIX)
   target_sources(isolver_gui PRIVATE apps/isolver/file_dialog_linux.cpp apps/isolver/platform_other.cpp)
+else()
+  target_sources(isolver_gui PRIVATE apps/isolver/file_dialog_none.cpp apps/isolver/platform_other.cpp)
 endif()
-slint_target_sources(isolver_gui apps/isolver/ui/app.slint EDITION 1.19)
+# @shell-platform/: per-platform .slint pieces (the macOS app-window menu bar; nothing elsewhere).
+if(APPLE)
+  set(_isolver_ui_platform ${PROJECT_SOURCE_DIR}/apps/isolver/ui/platform/macos)
+else()
+  set(_isolver_ui_platform ${PROJECT_SOURCE_DIR}/apps/isolver/ui/platform/other)
+endif()
+slint_target_sources(isolver_gui apps/isolver/ui/app.slint EDITION 1.19
+  LIBRARY_PATHS shell-platform=${_isolver_ui_platform})
 target_include_directories(isolver_gui PRIVATE ${PROJECT_SOURCE_DIR}/apps/isolver)
 target_include_directories(isolver_gui SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
 target_link_libraries(isolver_gui PRIVATE isolver_shell gpusolver_app Slint::Slint)

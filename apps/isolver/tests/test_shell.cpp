@@ -1,6 +1,7 @@
 // The shell's pure C++ parts (no Slint): the merged menu catalog and its layout, the text-field shortcut
 // hand-off, the cheat sheet, spot documents, recent files, window state and templates.
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -170,6 +171,39 @@ TEST(shell_window_state_store) {
   WindowStateStore bad(d / "windows.json");
   bad.load();  // lenient
   CHECK_EQ(bad.size(), size_t(0));
+}
+
+TEST(shell_window_state_store_evicts_least_recently_used) {
+  const auto d = scratch("windows_lru");
+  WindowStateStore s(d / "windows.json");
+  WindowState w;
+  w.width = 800;
+  w.height = 600;
+  s.put("untitled", w);
+  // Fill to the bound with paths that sort after "/a": the oldest one is "/m/0000.ispot".
+  for (size_t i = 0; i + 1 < WindowStateStore::kMax; ++i) {
+    char name[32];
+    std::snprintf(name, sizeof name, "/m/%04zu.ispot", i);
+    s.put(name, w);
+  }
+  CHECK_EQ(s.size(), WindowStateStore::kMax);
+  s.put("/m/0000.ispot", w);  // used again: now the newest
+  // A new path that sorts before every other is kept, and the least recently used entry goes.
+  s.put("/a.ispot", w);
+  CHECK_EQ(s.size(), WindowStateStore::kMax);
+  CHECK(s.get("/a.ispot").has_value());
+  CHECK(s.get("/m/0000.ispot").has_value());
+  CHECK(!s.get("/m/0001.ispot").has_value());
+  CHECK(s.get("untitled").has_value());
+  // The order survives a save / load.
+  s.save();
+  WindowStateStore back(d / "windows.json");
+  back.load();
+  back.put("/b.ispot", w);
+  CHECK(!back.get("/m/0002.ispot").has_value());
+  CHECK(back.get("/m/0003.ispot").has_value());
+  CHECK(back.get("/a.ispot").has_value());
+  CHECK(back.get("/b.ispot").has_value());
 }
 
 TEST(shell_templates) {

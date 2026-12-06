@@ -7,8 +7,10 @@
 #include "adapters.hpp"
 #include "app/paths.hpp"
 #include "document.hpp"
+#include "menus.hpp"
 #include "platform.hpp"
 #include "png.hpp"
+#include "shell_catalog.hpp"
 
 namespace isolver {
 
@@ -19,6 +21,15 @@ namespace {
 slint::SharedString ss(const std::string& s) { return slint::SharedString(std::string_view(s)); }
 
 using TableRows = std::shared_ptr<slint::Model<std::shared_ptr<slint::Model<slint::StandardListViewItem>>>>;
+
+// A catalog command as an entry of the app windows' menu bar (title and shortcut from the merged catalog).
+MenuEntry catalog_entry(std::string_view id, bool enabled = true) {
+  const auto c = find_shell_command(id);
+  MenuEntry e = make_entry(std::string(id), c ? c->menu_title() : std::string(id), enabled && c);
+  if (c && !c->bare_key && !c->shortcut.empty())
+    if (const auto k = slint::Keys::from_parts(gs::app::shortcut_parts(c->shortcut))) e.shortcut = *k;
+  return e;
+}
 
 TableRows cheat_table(const std::string& filter, int column, bool ascending) {
   auto rows = std::make_shared<slint::VectorModel<std::shared_ptr<slint::Model<slint::StandardListViewItem>>>>();
@@ -76,9 +87,25 @@ App::App(LaunchOptions o, fs::path executable)
   recents_.load();
   if (opt_.restore_state) states_.load();
   templates_ = list_templates(template_dirs(exe_, GPUSOLVER_SOURCE_DIR));
+  am_file_ = std::make_shared<slint::VectorModel<MenuEntry>>();
+  am_file_->push_back(catalog_entry("file.new", !templates_.empty()));
+  am_file_->push_back(catalog_entry("file.open"));
+  am_recent_ = std::make_shared<slint::VectorModel<MenuEntry>>();
+  am_window_ = std::make_shared<slint::VectorModel<MenuEntry>>();
+  am_window_->push_back(catalog_entry("window.minimize"));
+  am_docs_ = std::make_shared<slint::VectorModel<MenuEntry>>();
+  am_help_ = std::make_shared<slint::VectorModel<MenuEntry>>();
+  am_help_->push_back(catalog_entry("help.shortcuts"));
+  am_help_->push_back(catalog_entry("help.numbers"));
+  // The in-app path dialog is an app window too.
+  set_inapp_dialog_setup([this](PathDialog& d) {
+    attach_app_menus(d, [&d] { d.invoke_cancel(); });
+  });
 }
 
 App::~App() {
+  set_inapp_dialog_setup(nullptr);
+  install_quit_handler(nullptr);
   auto_quit_timer_.stop();
   closing_.clear();
   docs_.clear();
@@ -90,6 +117,11 @@ void App::start() {
       event("open-files:" + f.string());
       open_path(f);
     }
+  });
+  install_quit_handler([this] {
+    event("quit-apple-event");
+    if (dry_run) return;
+    request_quit();
   });
   for (const auto& f : opt_.files) open_path(f);
   if (docs_.empty()) {
@@ -315,6 +347,40 @@ void App::refresh_dynamic_menus() {
     windows.push_back(std::move(w));
   }
   for (const auto& d : docs_) d->set_dynamic_menus(templates, recent, windows);
+  // The app windows' menu bar: Open Recent (+ Clear Menu) and the document list.
+  std::vector<MenuEntry> rows;
+  for (const auto& r : recent) rows.push_back(make_entry(r.id, r.title, true));
+  rows.push_back(catalog_entry("file.recent.clear", !recent.empty()));
+  am_recent_->set_vector(rows);
+  rows.clear();
+  for (const auto& w : windows) rows.push_back(make_entry(w.id, w.title, true));
+  am_docs_->set_vector(rows);
+}
+
+template <class W>
+void App::attach_app_menus(W& w, std::function<void()> close) {
+  const auto& g = w.template global<AppMenu>();
+  g.set_file(am_file_);
+  g.set_recent(am_recent_);
+  g.set_window(am_window_);
+  g.set_documents(am_docs_);
+  g.set_help(am_help_);
+  slint::Window* win = &w.window();
+  g.on_command([this, win, close = std::move(close)](slint::SharedString id) {
+    app_window_command(std::string_view(id), *win, close);
+  });
+}
+
+void App::app_window_command(std::string_view id, slint::Window& w, const std::function<void()>& close) {
+  event("app-window-command:" + std::string(id));
+  if (dry_run) return;
+  if (id == "file.close") {
+    if (close) close();
+  } else if (id == "window.minimize") {
+    w.set_minimized(true);
+  } else {
+    app_command(id, nullptr);
+  }
 }
 
 void App::note_saved(const fs::path& p) {
@@ -344,6 +410,7 @@ void App::confirm(const ConfirmSpec& spec, std::function<void(Answer)> done) {
   }
   if (!confirm_) {
     confirm_ = ConfirmDialog::create();
+    attach_app_menus(**confirm_, [this] { answer_confirm(Answer::kCancel); });
     (*confirm_)->on_answered([this](int a) { answer_confirm(Answer(a)); });
     (*confirm_)->window().on_close_requested([this] {
       answer_confirm(Answer::kCancel);
@@ -379,6 +446,11 @@ void App::answer_confirm(Answer a) {
 // ---- Quit ------------------------------------------------------------------------------------------------
 
 void App::request_quit() {
+  if (confirm_done_ && confirm_) {  // a question is open: answer it first
+    (*confirm_)->show();
+    event("quit-deferred");
+    return;
+  }
   if (quitting_) return;
   quitting_ = true;
   std::vector<int> serials;
@@ -430,6 +502,7 @@ void App::show_about() {
   if (!about_) {
     about_ = AboutWindow::create();
     auto& a = **about_;
+    attach_app_menus(a, [this] { (*about_)->hide(); });
     a.set_version(ISOLVER_VERSION);
     a.set_engines(ss("Engine: hu_postflop (heads-up NLHE postflop; backends hybrid and cpu)"));
     std::string build = std::string("UI: Slint ") + SLINT_VERSION_STRING + " (royalty-free licence)";
@@ -456,6 +529,7 @@ void App::show_shortcuts() {
   if (!shortcuts_) {
     shortcuts_ = ShortcutsWindow::create();
     auto& s = **shortcuts_;
+    attach_app_menus(s, [this] { (*shortcuts_)->hide(); });
     s.set_rows(cheat_table("", -1, true));
     s.on_filter_edited([this](slint::SharedString f) {
       (*shortcuts_)->set_rows(cheat_table(std::string(f), sort_column_, sort_ascending_));
@@ -473,6 +547,7 @@ void App::show_shortcuts() {
 void App::show_numbers() {
   if (!numbers_) {
     numbers_ = NumbersWindow::create();
+    attach_app_menus(**numbers_, [this] { (*numbers_)->hide(); });
     auto rows = std::make_shared<slint::VectorModel<InfoRow>>();
     for (const auto& [k, v] : kNumbers) rows->push_back(InfoRow{k, v});
     (*numbers_)->set_rows(rows);
@@ -484,6 +559,7 @@ void App::show_settings(int tab) {
   if (!settings_win_) {
     settings_win_ = SettingsWindow::create();
     auto& w = **settings_win_;
+    attach_app_menus(w, [this] { (*settings_win_)->hide(); });
     w.set_max_threads(int(std::max(1u, std::thread::hardware_concurrency())));
 #ifdef __APPLE__
     w.set_primary_name("⌘");

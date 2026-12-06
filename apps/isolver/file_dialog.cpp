@@ -55,6 +55,10 @@ std::function<void(PathDialog&)>& observer() {
   static std::function<void(PathDialog&)> f;
   return f;
 }
+std::function<void(PathDialog&)>& setup() {
+  static std::function<void(PathDialog&)> f;
+  return f;
+}
 
 // One open in-app dialog. Owned by InAppDialogs::open_ until it finishes (the component's callbacks
 // hold only a raw pointer, so there is no ownership cycle).
@@ -109,6 +113,7 @@ class InAppDialogs final : public FileDialogs {
     });
     list(s, s->dir);
     open_.push_back(std::move(st));
+    if (setup()) setup()(w);
     w.show();
     w.invoke_focus_name();
     if (observer()) observer()(w);
@@ -227,6 +232,8 @@ void ScriptedDialogs::run(const DialogRequest& r, DialogDone done) {
 }
 
 void set_inapp_dialog_observer(std::function<void(PathDialog&)> f) { observer() = std::move(f); }
+
+void set_inapp_dialog_setup(std::function<void(PathDialog&)> f) { setup() = std::move(f); }
 
 std::unique_ptr<FileDialogs> make_inapp_dialogs() { return std::make_unique<InAppDialogs>(); }
 

@@ -235,6 +235,7 @@ std::string WindowStateStore::key_for(const fs::path& document) {
 
 void WindowStateStore::load() {
   states_.clear();
+  clock_ = 0;
   try {
     const json j = json::parse(read_text(file_));
     const json windows = j.value("windows", json::object());
@@ -251,7 +252,9 @@ void WindowStateStore::load() {
       s.view = v.value("view", "");
       s.path = v.value("path", "");
       s.show_log = v.value("show_log", true);
-      states_[k] = s;
+      const uint64_t used = v.value("used", uint64_t(0));
+      states_[k] = Entry{s, used};
+      clock_ = std::max(clock_, used);
     }
   } catch (const std::exception&) {
   }
@@ -259,10 +262,12 @@ void WindowStateStore::load() {
 
 void WindowStateStore::save() const {
   json w = json::object();
-  for (const auto& [k, s] : states_)
+  for (const auto& [k, e] : states_) {
+    const WindowState& s = e.state;
     w[k] = {{"x", s.x},         {"y", s.y},     {"width", s.width},       {"height", s.height},
             {"has_position", s.has_position}, {"maximized", s.maximized}, {"tab", s.tab},
-            {"view", s.view},   {"path", s.path}, {"show_log", s.show_log}};
+            {"view", s.view},   {"path", s.path}, {"show_log", s.show_log}, {"used", e.used}};
+  }
   try {
     write_text_atomic(file_, json{{"schema", "isolver.windows/1"}, {"windows", w}}.dump(2) + "\n");
   } catch (const std::exception&) {
@@ -272,14 +277,17 @@ void WindowStateStore::save() const {
 std::optional<WindowState> WindowStateStore::get(const std::string& key) const {
   const auto it = states_.find(key);
   if (it == states_.end()) return std::nullopt;
-  return it->second;
+  return it->second.state;
 }
 
 void WindowStateStore::put(const std::string& key, const WindowState& s) {
-  states_[key] = s;
-  while (states_.size() > kMax) {  // drop the alphabetically first non-untitled entry (bounded file)
-    auto victim = states_.begin();
-    if (victim->first == "untitled") ++victim;
+  states_[key] = Entry{s, ++clock_};
+  while (states_.size() > kMax) {  // bounded file: drop the least recently used entry
+    auto victim = states_.end();
+    for (auto it = states_.begin(); it != states_.end(); ++it) {
+      if (it->first == key || it->first == "untitled") continue;
+      if (victim == states_.end() || it->second.used < victim->second.used) victim = it;
+    }
     if (victim == states_.end()) break;
     states_.erase(victim);
   }

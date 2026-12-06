@@ -3,8 +3,9 @@
 // solve ("Save Solution... / Cancel / Discard and Rebuild").
 import { Button, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
-export component ConfirmDialog inherits Window {
+export component ConfirmDialog inherits AppWindowBase {
     init => { Palette.color-scheme = ColorScheme.dark; }
     title: dialog-title;
     preferred-width: 460px;

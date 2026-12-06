@@ -11,15 +11,19 @@
 namespace {
 std::function<void(std::vector<std::filesystem::path>)>* g_on_open = nullptr;
 std::vector<std::function<void()>>* g_on_launched = nullptr;
+std::function<void()>* g_on_quit = nullptr;
 bool g_launched = false;
 }
 
 // Receives kAEOpenDocuments. Installed before NSApplication finishes launching and again from
 // applicationWillFinishLaunching (handlers installed there take precedence over NSApplication's own), so
 // the documents of a launch by `open` / Finder arrive here too.
+// kAEQuitApplication goes to the same object (handleQuit:) while a quit handler is set.
 @interface ISolverOpenHandler : NSObject
 - (void)handleOpen:(NSAppleEventDescriptor*)event withReply:(NSAppleEventDescriptor*)reply;
+- (void)handleQuit:(NSAppleEventDescriptor*)event withReply:(NSAppleEventDescriptor*)reply;
 - (void)install;
+- (void)installQuit;
 @end
 
 @implementation ISolverOpenHandler
@@ -28,9 +32,27 @@ bool g_launched = false;
                                                      andSelector:@selector(handleOpen:withReply:)
                                                    forEventClass:kCoreEventClass
                                                       andEventID:kAEOpenDocuments];
+  [self installQuit];
+}
+- (void)installQuit {
+  if (!g_on_quit) return;
+  [[NSAppleEventManager sharedAppleEventManager] setEventHandler:self
+                                                     andSelector:@selector(handleQuit:withReply:)
+                                                   forEventClass:kCoreEventClass
+                                                      andEventID:kAEQuitApplication];
 }
 - (void)willFinishLaunching:(NSNotification*)n {
   [self install];
+}
+- (void)handleQuit:(NSAppleEventDescriptor*)event withReply:(NSAppleEventDescriptor*)reply {
+  if (!g_on_quit) {
+    [NSApp terminate:nil];
+    return;
+  }
+  // Not terminate: the app quits once every document agreed (App::request_quit). During a logout the system
+  // waits for that, and reports the app as having cancelled it if the user does.
+  auto cb = *g_on_quit;
+  slint::invoke_from_event_loop([cb] { cb(); });
 }
 - (void)didFinishLaunching:(NSNotification*)n {
   g_launched = true;
@@ -100,6 +122,37 @@ void install_open_files_handler(std::function<void(std::vector<std::filesystem::
                                                object:nil];
   }
   [g_handler install];
+}
+
+void install_quit_handler(std::function<void()> on_quit) {
+  delete g_on_quit;
+  g_on_quit = on_quit ? new std::function<void()>(std::move(on_quit)) : nullptr;
+  if (g_on_quit) {
+    if (!g_handler) install_open_files_handler([](std::vector<std::filesystem::path>) {});
+    [g_handler installQuit];
+  }
+  // Uninstalled: handleQuit: falls back to terminate:, AppKit's own answer.
+}
+
+int dispatch_quit_apple_event() {
+  @autoreleasepool {
+    const ProcessSerialNumber psn = {0, kCurrentProcess};
+    NSAppleEventDescriptor* target = [NSAppleEventDescriptor descriptorWithDescriptorType:typeProcessSerialNumber
+                                                                                    bytes:&psn
+                                                                                   length:sizeof psn];
+    NSAppleEventDescriptor* ev = [NSAppleEventDescriptor appleEventWithEventClass:kCoreEventClass
+                                                                          eventID:kAEQuitApplication
+                                                                 targetDescriptor:target
+                                                                         returnID:kAutoGenerateReturnID
+                                                                    transactionID:kAnyTransactionID];
+    AppleEvent reply = {typeNull, nullptr};
+    static int refcon = 0;  // unused by the handler; the API wants a non-null value
+    const OSErr err = [[NSAppleEventManager sharedAppleEventManager] dispatchRawAppleEvent:ev.aeDesc
+                                                                              withRawReply:&reply
+                                                                             handlerRefCon:&refcon];
+    AEDisposeDesc(&reply);
+    return err == noErr ? 1 : 0;
+  }
 }
 
 void when_launched(std::function<void()> f) {
