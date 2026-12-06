@@ -1,10 +1,14 @@
 // Contract C8: job state table, query queue with watermark, progress board.
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <thread>
+#include <vector>
 
 #include "../test_framework.hpp"
 #include "mini_json.hpp"
+#include "session/check_schedule.hpp"
 #include "session/job_state.hpp"
 #include "session/progress_board.hpp"
 #include "session/query_queue.hpp"
@@ -161,4 +165,40 @@ TEST(api_uuid_v7) {
   CHECK(session::is_uuid_v7(a));
   CHECK(a != b);
   CHECK(!session::is_uuid_v7("not-a-uuid"));
+}
+
+// The check schedule near a target (check_schedule.hpp; docs/design/eng_gpu_br.md §5): a power-law trajectory
+// is predicted exactly; the step is a share of the predicted distance, at least 1 and at most max_step; checks
+// before DCFR's last average restart (iteration indices 1, 4, 16, 64, ...) are ignored; no trend means every
+// iteration.
+TEST(api_check_schedule_predicts_power_law) {
+  using session::CheckSchedule;
+  auto metric = [](uint32_t it) { return 100.0 * std::pow(double(it), -1.5); };  // 1.0 at it ~21.5
+  std::vector<CheckSchedule::Check> c;
+  for (uint32_t it : {10u, 12u, 14u, 16u}) c.push_back({it, metric(it)});
+  // Only 16 is after the restart at index 16 (iteration 17 on): the checks before it do not count.
+  CHECK(CheckSchedule::crossing(c, 17, 1.0) < 0);
+  CHECK_EQ(CheckSchedule::step(c, 17, 1.0), 1u);
+  // Within one restart period (16 < it <= 64, last index < 64): exact.
+  c.clear();
+  for (uint32_t it : {17u, 18u, 19u}) c.push_back({it, metric(it)});
+  const double want = std::pow(100.0, 1 / 1.5);
+  CHECK(std::fabs(CheckSchedule::crossing(c, 19, 1.0) - want) < 1e-9 * want);
+  CHECK_EQ(CheckSchedule::step(c, 19, 1.0), 1u);   // 2.5 left: floor(0.5 x 2.5) = 1
+  CHECK_EQ(CheckSchedule::step(c, 19, 0.5), 7u);   // 0.5 at ~34.2: floor(0.5 x 15.2)
+  CHECK_EQ(CheckSchedule::step(c, 19, 0.1), 10u);  // 0.1 at ~100: capped at max_step
+  CHECK_EQ(CheckSchedule::step(c, 19, 0.1, 0.5, 30), 30u);
+  CHECK_EQ(CheckSchedule::step(c, 19, 0.5, 0.25), 3u);
+  // The window: the last 4 checks only (an older, different trend does not count).
+  c.insert(c.begin(), {17u, 1e6});
+  c.insert(c.begin() + 1, {17u, 1e6});
+  c.push_back({20, metric(20)});
+  CHECK(std::fabs(CheckSchedule::crossing(c, 20, 1.0) - want) < 1e-9 * want);
+  // Flat or rising: no trend, every iteration.
+  std::vector<CheckSchedule::Check> flat = {{20, 1.2}, {21, 1.2}, {22, 1.3}};
+  CHECK(CheckSchedule::crossing(flat, 22, 1.0) < 0);
+  CHECK_EQ(CheckSchedule::step(flat, 22, 1.0), 1u);
+  // Nearly flat: a crossing far away (even infinite) is a capped step, not an overflow.
+  std::vector<CheckSchedule::Check> slow = {{20, 1.2}, {40, 1.2 * (1 - 1e-15)}};
+  CHECK_EQ(CheckSchedule::step(slow, 40, 1e-300, 0.5, 10), 10u);
 }

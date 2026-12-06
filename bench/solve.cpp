@@ -58,10 +58,12 @@
 //                           iterations (multiples of N) and stop when every target is reached or at max-iters.
 //                           Once the last value is <= R x the loosest target not reached yet ("fine zone"):
 //                           fine (poc_flop.rs's rule, the one before docs/design/eng_gpu_br.md): after every
-//                           iteration. predict: fits log(exploitability) against log(iteration) over the last
-//                           6 checks (2 at least) and checks again after max(1, floor(S x the predicted
-//                           iterations to that target)) iterations, at most N; every iteration when the fit
-//                           predicts no decrease, or 2 or fewer iterations left
+//                           iteration. predict (src/session/check_schedule.hpp): fits log(exploitability)
+//                           against log(iteration) over the last 4 checks since DCFR's last average restart
+//                           (iteration indices 1, 4, 16, 64, 256, ...: the exploitability jumps there), 2 at
+//                           least, and checks again after max(1, floor(S x the predicted iterations to that
+//                           target)) iterations, at most N; every iteration when the fit predicts no decrease,
+//                           or 2 or fewer iterations left
 //   --predict-safety S      predict: the share of the predicted distance to skip (default 0.5; smaller = more
 //                           checks, a smaller miss)
 // Best-response time is measured separately and excluded from solve time; setup (tree, layout, arena,
@@ -101,6 +103,7 @@
 #include "gpusolver/solver_hybrid.hpp"  // GPUSOLVER_HAS_GPU_DEVICE
 #include "gpusolver/solver_ref.hpp"
 #include "gpusolver/thread_pool.hpp"
+#include "session/check_schedule.hpp"
 
 namespace {
 
@@ -363,32 +366,14 @@ int main(int argc, char** argv) {
     std::vector<long> cross_it(nt, -1), cross_gap(nt, -1);
     double solve_s = 0, br_s = 0, last_pct = std::nan("");
     int br_calls = 0, done = 0, last_check = 0;
-    // --check-rule predict: the trend of the checks so far (log iteration, log exploitability) and the
-    // iteration of the next check.
-    std::vector<std::pair<double, double>> trend;
+    // --check-rule predict (src/session/check_schedule.hpp): the checks so far (iteration, exploitability) and
+    // the iteration of the next check.
+    std::vector<session::CheckSchedule::Check> trend;
     int next_check = check_every;
     auto loosest_open = [&] {
       for (size_t k = 0; k < nt; ++k)
         if (cross_s[k] < 0) return targets[k].second;
       return -1.0;
-    };
-    // Iteration at which the power-law fit over the last checks reaches `target`; -1 if there is no decreasing
-    // trend (fewer than 2 checks, or a slope >= 0).
-    auto predicted_crossing = [&](double target) {
-      const size_t n = trend.size(), k = std::min<size_t>(n, 6);
-      if (k < 2) return -1.0;
-      double sx = 0, sy = 0, sxx = 0, sxy = 0;
-      for (size_t i = n - k; i < n; ++i) {
-        sx += trend[i].first;
-        sy += trend[i].second;
-        sxx += trend[i].first * trend[i].first;
-        sxy += trend[i].first * trend[i].second;
-      }
-      const double den = double(k) * sxx - sx * sx;
-      if (!(std::fabs(den) > 0)) return -1.0;
-      const double b = (double(k) * sxy - sx * sy) / den, a = (sy - b * sx) / double(k);
-      if (!(b < 0)) return -1.0;
-      return std::exp((std::log(target) - a) / b);
     };
     // Compare-eval maxima (|device - cpu path| / pot).
     [[maybe_unused]] double cmp_br = 0, cmp_expl = 0, cmp_ev = 0;
@@ -448,15 +433,13 @@ int main(int argc, char** argv) {
         last_check = done;
         if (std::all_of(cross_s.begin(), cross_s.end(), [](double s) { return s >= 0; })) break;
         // The next check (predict): the next multiple of check_every, sooner in the fine zone.
-        if (last_pct > 0) trend.push_back({std::log(double(done)), std::log(last_pct)});
+        trend.push_back({uint32_t(done), last_pct});
         next_check = (done / check_every + 1) * check_every;
         const double tg = loosest_open();
-        if (tg > 0 && last_pct <= fine_ratio * tg) {
-          const double cross = predicted_crossing(tg);
-          const double left = cross - double(done);
-          const int step = cross < 0 || left <= 2 ? 1 : std::clamp(int(std::floor(predict_safety * left)), 1, check_every);
-          next_check = std::min(next_check, done + step);
-        }
+        if (tg > 0 && last_pct <= fine_ratio * tg)
+          next_check = std::min(next_check, done + int(session::CheckSchedule::step(trend, uint32_t(done), tg,
+                                                                                   predict_safety,
+                                                                                   uint32_t(check_every))));
       }
     }
 

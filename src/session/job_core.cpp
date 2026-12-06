@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "gpusolver/thread_pool.hpp"
+#include "session/check_schedule.hpp"
 #include "session/uuid.hpp"
 
 namespace gs::session {
@@ -323,6 +324,8 @@ void JobCore::do_build() noexcept {
   ms_per_iteration_ = 0;
   measure_s_ = 0;
   last_measured_it_ = 0;
+  next_fine_it_ = 0;
+  checks_.clear();
   values_it_published_ = 0;
   last_metric_.reset();
   board_.update([](api::Progress& p) {
@@ -438,13 +441,17 @@ void JobCore::run_batch() noexcept {
     const uint32_t it = backend_->iteration();
 
     // Exploitability schedule (bench/solve's check rule with a time budget): every check_every iterations;
-    // near the target (metric <= fine_ratio x target) after every batch, as long as measuring has taken at most
-    // measure_budget of the run time, so a best response (~1 iteration of work) never dominates the solve.
+    // near the target (metric <= fine_ratio x target) after a batch, as long as measuring has taken at most
+    // measure_budget of the run time, so a best response (~1 iteration of work) never dominates the solve, and
+    // (predict_checks) once the iteration predicted from the measurements so far is reached
+    // (check_schedule.hpp: a share of the predicted distance to the target; every batch without a trend).
     const bool fine = last_metric_ && *last_metric_ <= opts_.fine_ratio * tg.target_metric;
     const bool in_budget = simulated || measure_s_ <= opts_.measure_budget * run_elapsed_s_;
+    const bool due = !opts_.predict_checks || it >= next_fine_it_;
     const bool at_cap = tg.max_iterations > 0 && it >= tg.max_iterations;
     const bool timed_out = tg.max_seconds > 0 && run_elapsed_s_ >= tg.max_seconds;
-    const bool measure = (fine && in_budget) || at_cap || timed_out || it - last_measured_it_ >= opts_.check_every;
+    const bool measure =
+        (fine && in_budget && due) || at_cap || timed_out || it - last_measured_it_ >= opts_.check_every;
     api::MetricVec metrics;
     std::string reason;
     if (measure) {
@@ -459,6 +466,9 @@ void JobCore::run_batch() noexcept {
       if (const api::Metric* m = find_metric(metrics, backend_->primary_metric())) {
         last_metric_ = m->value;
         if (m->value <= tg.target_metric) reason = "accuracy reached";
+        if (checks_.empty() || checks_.back().first < it) checks_.push_back({it, m->value});
+        next_fine_it_ = it + CheckSchedule::step(checks_, it, tg.target_metric, CheckSchedule::kSafety,
+                                                 std::max<uint32_t>(opts_.check_every, 1));
       }
     }
     if (reason.empty() && at_cap) reason = "max iterations";

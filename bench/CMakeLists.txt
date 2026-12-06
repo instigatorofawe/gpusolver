@@ -6,6 +6,7 @@ target_link_libraries(solve_ref PRIVATE gpusolver_core gpusolver_options)
 
 add_executable(solve solve.cpp)
 target_link_libraries(solve PRIVATE gpusolver_gpu gpusolver_options)  # hybrid backend: the native GPU device
+target_include_directories(solve PRIVATE ${PROJECT_SOURCE_DIR}/src)  # session/check_schedule.hpp (header-only)
 
 if(GPUSOLVER_ENABLE_METAL AND GPUSOLVER_ENABLE_ACCELERATE)
   find_library(ACCELERATE_FRAMEWORK Accelerate REQUIRED)
