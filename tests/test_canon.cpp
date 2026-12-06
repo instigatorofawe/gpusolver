@@ -14,6 +14,7 @@
 
 #include "canon/canonicalizer.hpp"
 #include "canon/flop_weights.hpp"
+#include "canon/textures.hpp"
 #include "gpusolver/cards.hpp"
 #include "gpusolver/combos.hpp"
 #include "gpusolver/isomorphism.hpp"
@@ -646,4 +647,245 @@ TEST(canon_error_handling_and_timing) {
       "river [5]: %.2f M/s (%.1f ns) canon, %.2f M/s (%.1f ns) index\n",
       flop_mops, 1e3 / flop_mops, flop_idx_mops, 1e3 / flop_idx_mops, river_mops, 1e3 / river_mops,
       river_idx_mops, 1e3 / river_idx_mops);
+}
+
+TEST(canon_textures_hand_picked_flops) {
+  auto tex = [](const char* s) { return classify_texture(*parse_cards(s)); };
+
+  // K72r: classic dry rainbow unpaired K-high disconnected.
+  {
+    const TextureInfo t = tex("Ks7d2c");
+    CHECK(t.suitedness == Suitedness::kRainbow);
+    CHECK(t.pairedness == Pairedness::kUnpaired);
+    CHECK(t.connectedness == Connectedness::kDisconnected);
+    CHECK(t.high_card == HighCardClass::kKingHigh);
+    CHECK(t.wetness == Wetness::kDry);
+    CHECK_EQ(t.high_rank, uint8_t(11));
+    CHECK_EQ(t.broadway_count, uint8_t(1));
+    CHECK_EQ(t.min_gap, int8_t(4));
+    CHECK_EQ(t.total_gap, int8_t(9));
+    CHECK_EQ(t.straight_windows_3, uint8_t(0));
+    CHECK_EQ(t.straight_windows_2, uint8_t(0));
+    CHECK_EQ(t.flags, uint32_t(0));
+    CHECK_EQ(t.wetness_score, 0);
+  }
+  // QsJh2h (S3): two-tone, unpaired, semi-connected, Q-high, medium.
+  {
+    const TextureInfo t = tex("QsJh2h");
+    CHECK(t.suitedness == Suitedness::kTwoTone);
+    CHECK(t.pairedness == Pairedness::kUnpaired);
+    CHECK(t.connectedness == Connectedness::kSemiConnected);
+    CHECK(t.high_card == HighCardClass::kQueenHigh);
+    CHECK(t.wetness == Wetness::kMedium);
+    CHECK_EQ(t.broadway_count, uint8_t(2));
+    CHECK_EQ(t.min_gap, int8_t(0));
+    CHECK_EQ(t.straight_windows_3, uint8_t(0));
+    CHECK_EQ(t.straight_windows_2, uint8_t(3));
+    CHECK((t.flags & kTexFlushDrawPossible) != 0);
+    CHECK((t.flags & kTexFlushPossible) == 0);
+    CHECK((t.flags & kTexStraightPossible) == 0);
+    CHECK_EQ(t.wetness_score, 2);
+  }
+  // 9s8h7d: rainbow, unpaired, highly connected, low (9-high), wet.
+  {
+    const TextureInfo t = tex("9s8h7d");
+    CHECK(t.suitedness == Suitedness::kRainbow);
+    CHECK(t.pairedness == Pairedness::kUnpaired);
+    CHECK(t.connectedness == Connectedness::kHighlyConnected);
+    CHECK(t.high_card == HighCardClass::kLow);
+    CHECK(t.wetness == Wetness::kWet);
+    CHECK_EQ(t.high_rank, uint8_t(7));
+    CHECK_EQ(t.broadway_count, uint8_t(0));
+    CHECK_EQ(t.min_gap, int8_t(0));
+    CHECK_EQ(t.total_gap, int8_t(0));
+    CHECK_EQ(t.straight_windows_3, uint8_t(3));
+    CHECK((t.flags & kTexStraightPossible) != 0);
+    CHECK_EQ(t.wetness_score, 3);
+  }
+  // AsKsQs: monotone, unpaired, connected, A-high, wet, flush + straight possible.
+  {
+    const TextureInfo t = tex("AsKsQs");
+    CHECK(t.suitedness == Suitedness::kMonotone);
+    CHECK(t.pairedness == Pairedness::kUnpaired);
+    CHECK(t.connectedness == Connectedness::kConnected);
+    CHECK(t.high_card == HighCardClass::kAceHigh);
+    CHECK(t.wetness == Wetness::kWet);
+    CHECK_EQ(t.broadway_count, uint8_t(3));
+    CHECK_EQ(t.min_gap, int8_t(0));
+    CHECK_EQ(t.total_gap, int8_t(0));
+    CHECK_EQ(t.straight_windows_3, uint8_t(1));
+    CHECK((t.flags & kTexFlushPossible) != 0);
+    CHECK((t.flags & kTexStraightPossible) != 0);
+    CHECK_EQ(t.wetness_score, 4);
+  }
+  // As3d2c: wheel connector (Ace counts low!), rainbow, connected, A-high, medium.
+  {
+    const TextureInfo t = tex("As3d2c");
+    CHECK(t.suitedness == Suitedness::kRainbow);
+    CHECK(t.connectedness == Connectedness::kConnected);
+    CHECK(t.high_card == HighCardClass::kAceHigh);
+    CHECK_EQ(t.min_gap, int8_t(0));
+    CHECK_EQ(t.total_gap, int8_t(0));
+    CHECK_EQ(t.straight_windows_3, uint8_t(1));
+    CHECK((t.flags & kTexStraightPossible) != 0);
+    CHECK(t.wetness == Wetness::kMedium);
+  }
+  // JsTs9d: two-tone, highly connected, J-high, wet.
+  {
+    const TextureInfo t = tex("JsTs9d");
+    CHECK(t.suitedness == Suitedness::kTwoTone);
+    CHECK(t.connectedness == Connectedness::kHighlyConnected);
+    CHECK(t.high_card == HighCardClass::kJackHigh);
+    CHECK(t.wetness == Wetness::kWet);
+    CHECK_EQ(t.wetness_score, 4);
+  }
+  // Ts9s7d: two-tone, 1-gapper highly connected (2 windows), T-high, wet.
+  {
+    const TextureInfo t = tex("Ts9s7d");
+    CHECK(t.high_card == HighCardClass::kTenHigh);
+    CHECK(t.connectedness == Connectedness::kHighlyConnected);
+    CHECK_EQ(t.total_gap, int8_t(1));
+    CHECK_EQ(t.straight_windows_3, uint8_t(2));
+    CHECK(t.wetness == Wetness::kWet);
+  }
+  // Js9s7d: two-tone, 2-gapper connected (1 window), J-high, wet.
+  {
+    const TextureInfo t = tex("Js9s7d");
+    CHECK(t.connectedness == Connectedness::kConnected);
+    CHECK_EQ(t.min_gap, int8_t(1));
+    CHECK_EQ(t.total_gap, int8_t(2));
+    CHECK_EQ(t.straight_windows_3, uint8_t(1));
+    CHECK(t.wetness == Wetness::kWet);
+  }
+  // As7d7c & KsKd2d: paired dry.
+  {
+    const TextureInfo t1 = tex("As7d7c");
+    CHECK(t1.pairedness == Pairedness::kPaired);
+    CHECK(t1.wetness == Wetness::kDry);
+    CHECK_EQ(t1.total_gap, int8_t(-1));  // only 2 distinct ranks
+    const TextureInfo t2 = tex("KsKd2d");
+    CHECK(t2.suitedness == Suitedness::kTwoTone);
+    CHECK(t2.pairedness == Pairedness::kPaired);
+    CHECK(t2.wetness == Wetness::kDry);
+    CHECK_EQ(t2.wetness_score, 0);
+  }
+  // 7c7d7h: trips dry, min_gap = -1, total_gap = -1.
+  {
+    const TextureInfo t = tex("7c7d7h");
+    CHECK(t.pairedness == Pairedness::kTrips);
+    CHECK(t.connectedness == Connectedness::kDisconnected);
+    CHECK(t.wetness == Wetness::kDry);
+    CHECK_EQ(t.min_gap, int8_t(-1));
+    CHECK_EQ(t.total_gap, int8_t(-1));
+    CHECK_EQ(t.wetness_score, -2);
+  }
+}
+
+TEST(canon_textures_turn_river_and_invariance) {
+  auto tex = [](const char* s) { return classify_texture(*parse_cards(s)); };
+
+  // Turn completes flush: QsJh2h + 8h -> three-flush, turn-completes-flush.
+  {
+    const TextureInfo t = tex("QsJh2h8h");
+    CHECK(t.suitedness == Suitedness::kThreeFlush);
+    CHECK((t.flags & kTexFlushPossible) != 0);
+    CHECK((t.flags & kTexTurnCompletesFlush) != 0);
+    CHECK((t.flags & kTexTurnAddsFlushDraw) == 0);
+    CHECK((t.flags & kTexTurnPairsBoard) == 0);
+  }
+  // Turn adds second flush draw (double-suited 2-2): QsJh2h + 8s.
+  {
+    const TextureInfo t = tex("QsJh2h8s");
+    CHECK(t.suitedness == Suitedness::kDoubleSuited);
+    CHECK((t.flags & kTexFlushPossible) == 0);
+    CHECK((t.flags & kTexFlushDrawPossible) != 0);
+    CHECK((t.flags & kTexTurnAddsFlushDraw) != 0);
+    CHECK((t.flags & kTexTurnCompletesFlush) == 0);
+  }
+  // Rainbow turn (1-1-1-1): QsJh2d + 8c -> rainbow, no flush draw.
+  {
+    const TextureInfo t = tex("QsJh2d8c");
+    CHECK(t.suitedness == Suitedness::kRainbow);
+    CHECK((t.flags & kTexFlushDrawPossible) == 0);
+    CHECK((t.flags & kTexTurnAddsFlushDraw) == 0);
+  }
+  // Turn pairs board & creates two-pair: AsAd7c + 7h.
+  {
+    const TextureInfo t = tex("AsAd7c7h");
+    CHECK(t.pairedness == Pairedness::kTwoPair);
+    CHECK((t.flags & kTexTurnPairsBoard) != 0);
+  }
+  // Turn quads + monotone 4-flush + four-to-straight.
+  {
+    CHECK(tex("9c9d9h9s").pairedness == Pairedness::kQuads);
+    const TextureInfo mono4 = tex("AsKsQsJs");
+    CHECK(mono4.suitedness == Suitedness::kMonotone);
+    CHECK((mono4.flags & kTexFourToFlush) != 0);
+    CHECK((mono4.flags & kTexFourToStraight) != 0);
+  }
+  // River: full house, straight-on-board, river-completes-flush, four-flush, 5-flush monotone.
+  {
+    const TextureInfo fh = tex("AsAd7c7h7s");
+    CHECK(fh.pairedness == Pairedness::kFullHouse);
+    CHECK((fh.flags & kTexRiverPairsBoard) != 0);
+
+    const TextureInfo str = tex("Ts9h8d7c6s");
+    CHECK((str.flags & kTexStraightOnBoard) != 0);
+    CHECK((str.flags & kTexFourToStraight) != 0);
+    CHECK((str.flags & kTexFlushPossible) == 0);
+    CHECK((str.flags & kTexFlushDrawPossible) == 0);  // river has no future street!
+
+    const TextureInfo rflush = tex("QsJh2h8d5h");
+    CHECK(rflush.suitedness == Suitedness::kThreeFlush);
+    CHECK((rflush.flags & kTexRiverCompletesFlush) != 0);
+    CHECK((rflush.flags & kTexTurnCompletesFlush) == 0);
+
+    CHECK(tex("AsKsQsJs2c").suitedness == Suitedness::kFourFlush);
+    CHECK(tex("AsKsQsJsTs").suitedness == Suitedness::kMonotone);
+  }
+
+  // Verify mathematical equivalence straight_possible <=> (total_gap in [0, 2]) across all 1,755 flops,
+  // and card-order invariance (all 6 permutations of flop cards).
+  for (uint32_t fi = 0; fi < kNumCanonicalFlops; ++fi) {
+    auto f = canonical_flop(fi);
+    const TextureInfo t0 = classify_texture(f);
+    const bool sp = (t0.flags & kTexStraightPossible) != 0;
+    CHECK_EQ(sp, (t0.total_gap >= 0 && t0.total_gap <= 2));
+    // All 6 orderings of the flop must produce identical TextureInfo.
+    std::array<Card, 3> p = f;
+    std::sort(p.begin(), p.end());
+    do {
+      const TextureInfo tp = classify_texture(p);
+      CHECK(tp.suitedness == t0.suitedness && tp.pairedness == t0.pairedness &&
+            tp.connectedness == t0.connectedness && tp.high_card == t0.high_card &&
+            tp.wetness == t0.wetness && tp.flags == t0.flags &&
+            tp.wetness_score == t0.wetness_score && tp.tags == t0.tags);
+    } while (std::next_permutation(p.begin(), p.end()));
+  }
+
+  // Strict suit-permutation invariance over all 24 permutations in S_4 for flops, turns, and rivers!
+  for (const char* bs : {"QsJh2h", "Ks7d2c", "AsKsQs", "7c7d7h", "QsJh2h8h", "QsJh2h8s",
+                         "AsAd7c7h", "QsJh2h8d5h", "AsKsQsJs2c", "Ts9h8d7c6s"}) {
+    const std::vector<Card> base = *parse_cards(bs);
+    const TextureInfo ref = classify_texture(base);
+    for (const auto& p : all_suit_perms()) {
+      std::vector<Card> pb(base.size());
+      for (size_t i = 0; i < base.size(); ++i) pb[i] = permute_suit(base[i], p);
+      const TextureInfo got = classify_texture(pb);
+      CHECK(got.suitedness == ref.suitedness);
+      CHECK(got.pairedness == ref.pairedness);
+      CHECK(got.connectedness == ref.connectedness);
+      CHECK(got.high_card == ref.high_card);
+      CHECK(got.wetness == ref.wetness);
+      CHECK_EQ(got.high_rank, ref.high_rank);
+      CHECK_EQ(got.broadway_count, ref.broadway_count);
+      CHECK_EQ(got.min_gap, ref.min_gap);
+      CHECK_EQ(got.total_gap, ref.total_gap);
+      CHECK_EQ(got.straight_windows_3, ref.straight_windows_3);
+      CHECK_EQ(got.straight_windows_2, ref.straight_windows_2);
+      CHECK_EQ(got.flags, ref.flags);
+      CHECK_EQ(got.wetness_score, ref.wetness_score);
+      CHECK(got.tags == ref.tags);
+    }
+  }
 }

@@ -5,7 +5,8 @@
 
 add_library(gpusolver_canon STATIC
   ${PROJECT_SOURCE_DIR}/src/canon/canonicalizer.cpp
-  ${PROJECT_SOURCE_DIR}/src/canon/flop_weights.cpp)
+  ${PROJECT_SOURCE_DIR}/src/canon/flop_weights.cpp
+  ${PROJECT_SOURCE_DIR}/src/canon/textures.cpp)
 target_include_directories(gpusolver_canon PUBLIC
   ${PROJECT_SOURCE_DIR}/include
   ${PROJECT_SOURCE_DIR}/src)
