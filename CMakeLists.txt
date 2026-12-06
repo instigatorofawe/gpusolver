@@ -117,7 +117,8 @@ if(GPUSOLVER_ENABLE_METAL)
 
   set(GPUSOLVER_SHADERS
     src/metal/shaders/probe.metal
-    src/metal/shaders/terminal_eval.metal)
+    src/metal/shaders/terminal_eval.metal
+    src/metal/shaders/river_solve.metal)
 
   gpusolver_embed_metal_library(gpusolver_metallib
     SOURCES ${GPUSOLVER_SHADERS}
@@ -125,6 +126,7 @@ if(GPUSOLVER_ENABLE_METAL)
 
   add_library(gpusolver_metal STATIC
     src/metal/context.mm
+    src/metal/solver_hybrid.mm
     src/metal/terminal_pipeline.mm)
   target_include_directories(gpusolver_metal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(gpusolver_metal

@@ -12,7 +12,7 @@ set(TEST_SOURCES
   test_tree_config.cpp
   test_tree_layout.cpp)
 if(GPUSOLVER_ENABLE_METAL)
-  list(APPEND TEST_SOURCES test_metal.mm test_terminal_pipeline.mm)
+  list(APPEND TEST_SOURCES test_metal.mm test_solver_hybrid.mm test_terminal_pipeline.mm)
 endif()
 
 add_executable(gpusolver_tests ${TEST_SOURCES})

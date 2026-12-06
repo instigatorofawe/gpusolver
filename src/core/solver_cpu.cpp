@@ -8,6 +8,9 @@
 #include <cstring>
 #include <stdexcept>
 
+#include <chrono>
+
+#include "cpu_engine.hpp"
 #include "gpusolver/isomorphism.hpp"
 #include "gpusolver/terminal_eval.hpp"
 #include "solver_common.hpp"
@@ -19,7 +22,7 @@ namespace gs {
 
 namespace {
 
-enum class Mode { kTrain, kAverage, kBestResponse };
+using detail::Mode;
 
 using ArrF = Eigen::Array<float, Eigen::Dynamic, 1>;
 using ArrD = Eigen::Array<double, Eigen::Dynamic, 1>;
@@ -192,146 +195,28 @@ inline void opp_sum(int k, int nt, const float* const* cfv, float* out) {
 // State
 // ---------------------------------------------------------------------------------------------------------
 
-struct CpuSolver::Impl {
-  struct Item {
-    uint32_t node;
-    int32_t board;
-  };
-  // River terminals of one kind in a batch, for one traverser: lane groups of W terminals; padding lanes read
-  // the workspace's zero row and write its junk row, with payoff 0.
-  struct Lanes {
-    std::vector<uint32_t> in, out;  // workspace slots (reach, cfv)
-    std::vector<float> pay;         // payoff / N
-    std::vector<std::pair<int, uint32_t>> groups;  // (W, first index)
-  };
-  struct Batch {
-    std::vector<uint32_t> roots;       // river subtree roots (parent: a turn chance node, or none)
-    std::vector<int32_t> root_parent;  // chance node or -1
-    std::vector<uint32_t> root_index;  // index over all batches' roots (partial sums)
-    std::vector<uint32_t> dec;         // decision nodes, ascending id (= depth order)
-    std::array<Lanes, 2> sd, fd;       // [traverser]: showdowns, folds
-    int rows = 0;
-  };
-  struct Task {
-    uint32_t batch;
-    uint32_t seg;
-    int32_t turn;  // turn board (-1 for a river-root spot)
-  };
-  // Per pool participant: river rows (max_rows + zero row + junk row), fold staging, f64 chance sums.
-  struct Workspace {
-    float* rows;
-    float* stage;
-    double* acc;
-  };
+using detail::CpuEngine;
 
-  const ActionTree* tree;
-  CpuSolverOptions opts;
-  std::vector<Card> root_board;
-  detail::SpotData spot;
-  TreeLayout layout;
-  Arena arena;
-  std::vector<RiverTerminalIndex> rix;  // [traverser], over layout.unique_river_boards()
-  HandPermutations perms;
-  std::unique_ptr<ThreadPool> pool;
+LayoutOptions CpuEngine::layout_options(const CpuSolverOptions& o) {
+  LayoutOptions l;
+  l.chunk_size = 0;
+  l.scratch_ring = 0;
+  l.use_isomorphism = o.use_isomorphism;
+  l.terminal_lanes = 1;
+  l.river_scratch = false;
+  return l;
+}
 
-  size_t ss = 0;  // floats per scratch / workspace row
-  Street s0 = Street::kFlop;
-  bool river_root = false;
-  std::array<int, 2> nh{};
-
-  // Per node.
-  std::vector<size_t> reg_off, cum_off, strat_bs;  // decision nodes: board 0 offset, bytes per board
-  std::vector<size_t> scr_off, scr_bs;             // flop / turn nodes
-  std::array<std::vector<uint32_t>, 2> owner;      // [trav]: flop / turn: node holding the reach row;
-                                                   // river: workspace slot holding the reach
-  std::vector<uint32_t> slot;                      // river nodes: workspace slot (own cfv row)
-  std::vector<uint32_t> batch_of;                  // river nodes: batch index
-  std::array<std::vector<CardMask>, kNumStreets> mask;  // board masks of flop / turn boards
-
-  // Flop / turn levels, by depth: [trav][depth] items.
-  std::array<std::vector<std::vector<Item>>, 2> top, bot;
-
-  // River.
-  std::vector<Batch> batches;
-  std::vector<int32_t> all_root_parent;  // by root_index
-  int max_rows = 0, max_roots = 0, n_roots = 0, segments = 1;
-  std::vector<Task> tasks;
-  std::vector<Item> reduce_items;  // (root_index, turn board) when segments > 1
-  std::vector<double> partial;     // [turn][seg][root_index][1 + gmax][ss]
-
-  // Isomorphism: for chance street c (0: flop -> turn, 1: turn -> river): perm ids of the isomorphic-card
-  // groups below each board of street c, and per child board the groups that it represents.
-  std::array<std::vector<std::vector<uint8_t>>, 2> grp_perm;
-  std::array<std::vector<std::vector<uint8_t>>, 2> child_grps;
-  int gmax = 0;
-
-  // Workspace layout (per pool participant, offsets in bytes).
-  size_t ws_rows = 0, ws_stage = 0, ws_acc = 0, ws_bytes = 0;
-
-  std::array<std::vector<float>, 2> root_cfv;
-  DiscountFactors df;
-  uint32_t iteration = 0;
-  std::array<std::vector<float>, 2> equity;
-
-  Impl(const ActionTree& t, std::vector<Card> board, std::array<PrivateHands, 2> hands, CpuSolverOptions o);
-
-  static LayoutOptions layout_options(const CpuSolverOptions& o) {
-    LayoutOptions l;
-    l.chunk_size = 0;
-    l.scratch_ring = 0;
-    l.use_isomorphism = o.use_isomorphism;
-    l.terminal_lanes = 1;
-    l.river_scratch = false;
-    return l;
-  }
-
-  // ---- Addressing ----
-  float* scr(uint32_t n, int b, int row) {
-    return arena.at<float>(scr_off[n] + size_t(b) * scr_bs[n] + size_t(row) * ss * sizeof(float));
-  }
-  float* reg(uint32_t n, int b) { return arena.at<float>(reg_off[n] + size_t(b) * strat_bs[n]); }
-  float* cum(uint32_t n, int b) { return arena.at<float>(cum_off[n] + size_t(b) * strat_bs[n]); }
-  // Reach of an upper (flop / turn) node instance for traverser p.
-  float* upper_reach(int p, uint32_t n, int b) { return scr(owner[p][n], b, 0); }
-  float* upper_cfv(uint32_t n, int b) { return scr(n, b, cfv_row(tree->node(n))); }
-  Workspace workspace(int w) const {
-    std::byte* base = pool->scratch(w).data();
-    return {reinterpret_cast<float*>(base + ws_rows), reinterpret_cast<float*>(base + ws_stage),
-            reinterpret_cast<double*>(base + ws_acc)};
-  }
-
-  // ---- Setup ----
-  void build_upper_schedule();
-  void build_batches();
-  void build_iso_groups();
-  void build_tasks();
-
-  // ---- Traversal ----
-  template <Mode M>
-  void traverse(int p);
-  template <Mode M>
-  void top_item(int p, const Item& it, const Workspace& ws);
-  template <Mode M>
-  void bot_item(int p, const Item& it, const Workspace& ws);
-  template <Mode M>
-  void river_task(int p, const Task& task, const Workspace& ws);
-  template <Mode M>
-  void river_board(int p, const Batch& B, int rb, int turn, const Workspace& ws);
-  void reduce_item(int p, const Item& it);
-  // out[i] = float(acc[0][i] + sum_g acc[1 + g][perm_g[i]]) over the groups of `perm_ids`.
-  void finalize_chance(int p, const double* acc, const std::vector<uint8_t>& perm_ids, float* out) const;
-};
-
-CpuSolver::Impl::Impl(const ActionTree& t, std::vector<Card> board, std::array<PrivateHands, 2> hands,
-                      CpuSolverOptions o)
+CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<PrivateHands, 2> hands,
+                     CpuSolverOptions o, const char* who)
     : tree(&t),
       opts(o),
       root_board(std::move(board)),
-      spot(t, std::move(hands), "CpuSolver"),
+      spot(t, std::move(hands), who),
       layout(t, root_board, spot.hands, layout_options(o), isomorphic_outcomes, spot.weights),
       arena(layout.arena_bytes()) {
   if (opts.batch_rows < 0 || opts.river_segments < 0)
-    throw std::invalid_argument("CpuSolver: batch_rows and river_segments must be >= 0");
+    throw std::invalid_argument(std::string(who) + ": batch_rows and river_segments must be >= 0");
   for (int p = 0; p < 2; ++p) rix.emplace_back(spot.hands[p], spot.hands[1 - p], layout.unique_river_boards());
   perms = hand_permutations(spot.hands);
   ss = size_t(layout.scratch_stride());
@@ -386,7 +271,7 @@ CpuSolver::Impl::Impl(const ActionTree& t, std::vector<Card> board, std::array<P
   }
   build_iso_groups();
   build_upper_schedule();
-  build_tasks();
+  build_cpu_plan();
 
   // Batch lane tables (need owners): each batch's river terminals in id order, in lane groups of 8
   // (showdowns) / 16 (folds); a tail of at most 4 (8) uses the 4- (8-) lane kernel, padded.
@@ -427,7 +312,7 @@ CpuSolver::Impl::Impl(const ActionTree& t, std::vector<Card> board, std::array<P
   // and no wider upper level (a river root, a tiny turn tree) gains nothing from a team, and idle
   // participants would only pay wake-up and barrier costs per level. The work decomposition above does not
   // depend on the pool size, so neither do the results.
-  size_t width = std::max(tasks.size(), reduce_items.size());
+  size_t width = std::max(cpu_plan.tasks.size(), cpu_plan.reduce_items.size());
   for (int p = 0; p < 2; ++p)
     for (const auto* levels : {&top[p], &bot[p]})
       for (const auto& level : *levels) width = std::max(width, level.size());
@@ -441,7 +326,7 @@ CpuSolver::Impl::Impl(const ActionTree& t, std::vector<Card> board, std::array<P
   for (int p = 0; p < 2; ++p) root_cfv[p].assign(size_t(nh[p]), 0.f);
 }
 
-void CpuSolver::Impl::build_batches() {
+void CpuEngine::build_batches() {
   const size_t n_nodes = tree->size();
   slot.assign(n_nodes, UINT32_MAX);
   batch_of.assign(n_nodes, UINT32_MAX);
@@ -493,12 +378,13 @@ void CpuSolver::Impl::build_batches() {
     cur.root_parent.push_back(parent);
     cur.root_index.push_back(uint32_t(n_roots++));
     all_root_parent.push_back(parent);
+    all_root_node.push_back(r);
     members.insert(members.end(), nodes.begin(), nodes.end());
   }
   flush();
 }
 
-void CpuSolver::Impl::build_iso_groups() {
+void CpuEngine::build_iso_groups() {
   for (int c = 0; c < 2; ++c) {
     const Street s = Street(c);
     if (s < s0) continue;
@@ -520,7 +406,7 @@ void CpuSolver::Impl::build_iso_groups() {
   }
 }
 
-void CpuSolver::Impl::build_upper_schedule() {
+void CpuEngine::build_upper_schedule() {
   const size_t n_nodes = tree->size();
   int maxd = -1;
   for (uint32_t n = 0; n < n_nodes; ++n)
@@ -543,7 +429,14 @@ void CpuSolver::Impl::build_upper_schedule() {
   }
 }
 
-void CpuSolver::Impl::build_tasks() {
+void CpuEngine::alloc_partial(RiverPlan& plan) const {
+  if (plan.reduce_items.empty()) return;
+  const int nt = layout.num_boards(Street::kTurn);
+  plan.partial.assign(size_t(nt) * size_t(plan.nslots) * size_t(n_roots) * size_t(1 + gmax) * ss, 0.0);
+}
+
+void CpuEngine::build_cpu_plan() {
+  RiverPlan& plan = cpu_plan;
   // Bigger batches first, so the dynamic schedule ends on small tasks.
   std::vector<uint32_t> order(batches.size());
   for (uint32_t g = 0; g < order.size(); ++g) order[g] = g;
@@ -551,13 +444,13 @@ void CpuSolver::Impl::build_tasks() {
                    [&](uint32_t a, uint32_t b) { return batches[a].rows > batches[b].rows; });
   if (river_root) {
     segments = 1;
-    for (uint32_t g : order) tasks.push_back({g, 0, -1});
+    for (uint32_t g : order) plan.tasks.push_back({g, -1, 0, 1, -1});
     return;
   }
   const int nt = layout.num_boards(Street::kTurn);
   int min_rivers = 1 << 30;
   for (int t = 0; t < nt; ++t) {
-    const auto [c0, c1] = layout.child_boards(Street::kTurn, t);
+    const auto [c0, c1] = turn_rivers(t);
     min_rivers = std::min(min_rivers, c1 - c0);
   }
   const int nb = int(batches.size());
@@ -565,20 +458,102 @@ void CpuSolver::Impl::build_tasks() {
   if (S == 0) S = std::max(1, (kMinRiverTasks + nt * nb - 1) / (nt * nb));
   segments = std::max(1, std::min(S, min_rivers));
   for (uint32_t g : order)
-    for (int t = 0; t < nt; ++t)
-      for (int s = 0; s < segments; ++s) tasks.push_back({g, uint32_t(s), t});
-  if (segments > 1) {
-    partial.assign(size_t(nt) * size_t(segments) * size_t(n_roots) * size_t(1 + gmax) * ss, 0.0);
+    for (int t = 0; t < nt; ++t) {
+      const auto [c0, c1] = turn_rivers(t);
+      const int len = c1 - c0;
+      for (int s = 0; s < segments; ++s) {
+        const int rb0 = c0 + int(int64_t(len) * s / segments), rb1 = c0 + int(int64_t(len) * (s + 1) / segments);
+        plan.tasks.push_back({g, t, rb0, rb1, segments == 1 ? -1 : s});
+      }
+    }
+  plan.nslots = segments;
+  if (segments > 1)
     for (int r = 0; r < n_roots; ++r)
-      for (int t = 0; t < nt; ++t) reduce_items.push_back({uint32_t(r), t});
+      for (int t = 0; t < nt; ++t) plan.reduce_items.push_back({uint32_t(r), t});
+  alloc_partial(plan);
+}
+
+void CpuEngine::enable_offload(RiverOffload* off, double fraction, int parts) {
+  if (river_root || !off || !(fraction > 0)) return;
+  fraction = std::min(fraction, 1.0);
+  const int nt = layout.num_boards(Street::kTurn);
+  OffloadPlan& op = oplan;
+  op = OffloadPlan();
+  op.fraction = fraction;
+  op.gpu_end.assign(size_t(nt), 0);
+  op.item_base.assign(size_t(nt), 0);
+  op.part_of_turn.assign(size_t(nt), -1);
+  int turns_with_gpu = 0;
+  for (int t = 0; t < nt; ++t) {
+    const auto [c0, c1] = turn_rivers(t);
+    const int len = c1 - c0;
+    const int g = std::clamp(int(std::lround(fraction * len)), 0, len);
+    op.gpu_end[size_t(t)] = c0 + g;
+    op.item_base[size_t(t)] = op.n_items;
+    op.n_items += size_t(g) * size_t(n_roots);
+    op.gpu_boards += g;
+    op.total_boards += len;
+    turns_with_gpu += g > 0;
   }
+  if (op.n_items == 0) {
+    op = OffloadPlan();
+    return;
+  }
+  // Parts: contiguous turn ranges with about equal item counts.
+  const int P = std::clamp(parts, 1, turns_with_gpu);
+  op.part_begin.assign(1, 0);
+  for (int t = 0; t < nt; ++t) {
+    const size_t items = size_t(op.gpu_end[size_t(t)] - turn_rivers(t).first) * size_t(n_roots);
+    if (!items) continue;
+    const int k = int(op.part_begin.size()) - 1;  // current part
+    op.part_of_turn[size_t(t)] = k;
+    const size_t end = op.item_base[size_t(t)] + items;
+    if (k + 1 < P && end >= op.n_items * size_t(k + 1) / size_t(P)) op.part_begin.push_back(end);
+  }
+  op.part_begin.push_back(op.n_items);
+
+  // CPU tasks over the rest of each turn's river boards, same batches and segment count as cpu_plan; the
+  // offloaded boards are partial slot 0, the CPU segments slots 1..segments.
+  RiverPlan& plan = off_plan;
+  plan = RiverPlan();
+  plan.nslots = 1 + segments;
+  plan.turn_slots.assign(size_t(nt), {});
+  std::vector<uint32_t> order(batches.size());
+  for (uint32_t g = 0; g < order.size(); ++g) order[g] = g;
+  std::stable_sort(order.begin(), order.end(),
+                   [&](uint32_t a, uint32_t b) { return batches[a].rows > batches[b].rows; });
+  std::vector<int> segs(static_cast<size_t>(nt));
+  for (int t = 0; t < nt; ++t) {
+    const int c1 = turn_rivers(t).second, g1 = op.gpu_end[size_t(t)];
+    segs[size_t(t)] = std::min(segments, c1 - g1);
+    if (g1 > turn_rivers(t).first) plan.turn_slots[size_t(t)].push_back(0);
+    for (int s = 0; s < segs[size_t(t)]; ++s) plan.turn_slots[size_t(t)].push_back(uint8_t(1 + s));
+  }
+  for (uint32_t g : order)
+    for (int t = 0; t < nt; ++t) {
+      const int c1 = turn_rivers(t).second, g1 = op.gpu_end[size_t(t)], len = c1 - g1, S = segs[size_t(t)];
+      for (int s = 0; s < S; ++s) {
+        const int rb0 = g1 + int(int64_t(len) * s / S), rb1 = g1 + int(int64_t(len) * (s + 1) / S);
+        plan.tasks.push_back({g, t, rb0, rb1, 1 + s});
+      }
+    }
+  // The offloaded boards' sums go last: participants that run out of CPU tasks pick them up and wait for
+  // the device there, in part order.
+  for (int t = 0; t < nt; ++t)
+    if (op.gpu_end[size_t(t)] > turn_rivers(t).first)
+      plan.tasks.push_back({kOffloadBatch, t, turn_rivers(t).first, op.gpu_end[size_t(t)], 0});
+  for (int r = 0; r < n_roots; ++r)
+    for (int t = 0; t < nt; ++t) plan.reduce_items.push_back({uint32_t(r), t});
+  alloc_partial(plan);
+  wstats.assign(size_t(pool->num_threads()), {});
+  offload = off;
 }
 
 // ---------------------------------------------------------------------------------------------------------
 // Traversal
 // ---------------------------------------------------------------------------------------------------------
 
-void CpuSolver::Impl::finalize_chance(int p, const double* acc, const std::vector<uint8_t>& perm_ids,
+void CpuEngine::finalize_chance(int p, const double* acc, const std::vector<uint8_t>& perm_ids,
                                       float* out) const {
   const int nt = nh[p];
   if (perm_ids.empty()) {
@@ -593,7 +568,7 @@ void CpuSolver::Impl::finalize_chance(int p, const double* acc, const std::vecto
 }
 
 template <Mode M>
-void CpuSolver::Impl::top_item(int p, const Item& it, const Workspace& ws) {
+void CpuEngine::top_item(int p, const Item& it, const Workspace& ws) {
   const uint32_t n = it.node;
   const int b = it.board;
   const TreeNode& N = tree->node(n);
@@ -616,7 +591,7 @@ void CpuSolver::Impl::top_item(int p, const Item& it, const Workspace& ws) {
 }
 
 template <Mode M>
-void CpuSolver::Impl::bot_item(int p, const Item& it, const Workspace& ws) {
+void CpuEngine::bot_item(int p, const Item& it, const Workspace& ws) {
   const uint32_t n = it.node;
   const int b = it.board;
   const TreeNode& N = tree->node(n);
@@ -659,7 +634,7 @@ void CpuSolver::Impl::bot_item(int p, const Item& it, const Workspace& ws) {
 }
 
 template <Mode M>
-void CpuSolver::Impl::river_board(int p, const Batch& B, int rb, int turn, const Workspace& ws) {
+void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Workspace& ws) {
   const int o = 1 - p, nt = nh[p], no = nh[o];
   float* rows = ws.rows;
   auto row = [&](uint32_t s) { return rows + size_t(s) * ss; };
@@ -736,7 +711,7 @@ void CpuSolver::Impl::river_board(int p, const Batch& B, int rb, int turn, const
 }
 
 template <Mode M>
-void CpuSolver::Impl::river_task(int p, const Task& task, const Workspace& ws) {
+void CpuEngine::river_task(int p, const RiverPlan& plan, const Task& task, const Workspace& ws) {
   const Batch& B = batches[task.batch];
   const int nt = nh[p];
   if (river_root) {  // single board, single root (node 0)
@@ -745,16 +720,13 @@ void CpuSolver::Impl::river_task(int p, const Task& task, const Workspace& ws) {
     return;
   }
   const int t = task.turn;
-  const auto [c0, c1] = layout.child_boards(Street::kTurn, t);
-  const int len = c1 - c0;
-  const int rb0 = c0 + int(int64_t(len) * task.seg / segments), rb1 = c0 + int(int64_t(len) * (task.seg + 1) / segments);
   const auto& perm_ids = grp_perm[1][size_t(t)];
   const size_t groups = 1 + perm_ids.size();
   const size_t root_stride = size_t(1 + gmax) * ss;  // doubles per root in ws.acc
   for (size_t j = 0; j < B.roots.size(); ++j)
     for (size_t g = 0; g < groups; ++g) MapD(ws.acc + j * root_stride + g * ss, nt).setZero();
   const auto& cg = child_grps[1];
-  for (int rb = rb0; rb < rb1; ++rb) {
+  for (int rb = task.rb0; rb < task.rb1; ++rb) {
     river_board<M>(p, B, rb, t, ws);
     for (size_t j = 0; j < B.roots.size(); ++j) {
       const auto v = CMapF(ws.rows + size_t(slot[B.roots[j]]) * ss, nt).cast<double>();
@@ -765,36 +737,71 @@ void CpuSolver::Impl::river_task(int p, const Task& task, const Workspace& ws) {
   }
   for (size_t j = 0; j < B.roots.size(); ++j) {
     const double* acc = ws.acc + j * root_stride;
-    if (segments == 1) {
+    if (task.slot < 0) {
       finalize_chance(p, acc, perm_ids, scr(uint32_t(B.root_parent[j]), t, 1));
     } else {
-      double* dst = partial.data() +
-                    ((size_t(t) * size_t(segments) + task.seg) * size_t(n_roots) + B.root_index[j]) * root_stride;
+      double* dst = partial_at(plan, t, task.slot, B.root_index[j]);
       for (size_t g = 0; g < groups; ++g) std::memcpy(dst + g * ss, acc + g * ss, size_t(nt) * sizeof(double));
     }
   }
 }
 
-void CpuSolver::Impl::reduce_item(int p, const Item& it) {
-  // Sum of the segments' partial sums in segment order, then the isomorphic groups.
+void CpuEngine::offload_task(int p, const RiverPlan& plan, const Task& task) {
+  // The offloaded boards [rb0, rb1) of turn board t, every root: f64 sums in board order (as river_task),
+  // into partial slot 0.
+  const int t = task.turn;
+  const int nt = nh[p];
+  offload->wait_part(oplan.part_of_turn[size_t(t)]);
+  const size_t groups = 1 + grp_perm[1][size_t(t)].size();
+  const auto& cg = child_grps[1];
+  const size_t base = oplan.item_base[size_t(t)];
+  for (int r = 0; r < n_roots; ++r) {
+    double* acc = partial_at(plan, t, task.slot, uint32_t(r));
+    for (size_t g = 0; g < groups; ++g) MapD(acc + g * ss, nt).setZero();
+    for (int rb = task.rb0; rb < task.rb1; ++rb) {
+      const float* row = offload->item_row(base + size_t(rb - task.rb0) * size_t(n_roots) + size_t(r));
+      const auto v = Eigen::Map<const ArrF>(row, nt).cast<double>();
+      MapD(acc, nt) += v;
+      for (uint8_t g : cg[size_t(rb)]) MapD(acc + (1 + g) * ss, nt) += v;
+    }
+  }
+}
+
+void CpuEngine::reduce_item(int p, const RiverPlan& plan, const Item& it) {
+  // Sum of the partial sums in slot order, then the isomorphic groups.
   const uint32_t r = it.node;
   const int t = it.board;
   const int nt = nh[p];
   const auto& perm_ids = grp_perm[1][size_t(t)];
   const size_t groups = 1 + perm_ids.size();
-  const size_t root_stride = size_t(1 + gmax) * ss;
-  double* first = partial.data() + (size_t(t) * size_t(segments) * size_t(n_roots) + r) * root_stride;
-  for (int s = 1; s < segments; ++s) {
-    const double* src = partial.data() + ((size_t(t) * size_t(segments) + size_t(s)) * size_t(n_roots) + r) * root_stride;
+  const auto add = [&](double* first, const double* src) {
     for (size_t g = 0; g < groups; ++g)
       for (int i = 0; i < nt; ++i) first[g * ss + i] += src[g * ss + i];
+  };
+  double* first;
+  if (plan.turn_slots.empty()) {
+    first = partial_at(plan, t, 0, r);
+    for (int s = 1; s < plan.nslots; ++s) add(first, partial_at(plan, t, s, r));
+  } else {
+    const auto& sl = plan.turn_slots[size_t(t)];
+    first = partial_at(plan, t, sl[0], r);
+    for (size_t k = 1; k < sl.size(); ++k) add(first, partial_at(plan, t, sl[k], r));
   }
   finalize_chance(p, first, perm_ids, scr(uint32_t(all_root_parent[r]), t, 1));
 }
 
+namespace {
+inline int64_t now_ns() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+}  // namespace
+
 template <Mode M>
-void CpuSolver::Impl::traverse(int p) {
+void CpuEngine::traverse(int p) {
   const int o = 1 - p;
+  const bool off = M == Mode::kTrain && offload != nullptr;
+  const RiverPlan& plan = off ? off_plan : cpu_plan;
   if (!river_root) {
     float* r = scr(0, 0, 0);
     std::memcpy(r, spot.weights[o].data(), size_t(nh[o]) * sizeof(float));
@@ -809,9 +816,38 @@ void CpuSolver::Impl::traverse(int p) {
         for (size_t i = b; i < e; ++i) top_item<M>(p, level[i], ws);
       });
     }
-    team.for_each(0, tasks.size(), 1, [&](size_t i, int w) { river_task<M>(p, tasks[i], workspace(w)); });
-    if (!reduce_items.empty())
-      team.for_each(0, reduce_items.size(), 0, [&](size_t i, int) { reduce_item(p, reduce_items[i]); });
+    if (off) {
+      team.single([&] { offload->submit(p); });
+      const int64_t t0 = team.worker() == 0 ? now_ns() : 0;
+      // Index 0: offload->settle(); then the tasks.
+      team.for_each(0, plan.tasks.size() + 1, 1, [&](size_t i, int w) {
+        if (i == 0) {
+          const int64_t a = now_ns();
+          offload->settle();
+          wstats[size_t(w)].offload_ns += now_ns() - a;
+          return;
+        }
+        const Task& task = plan.tasks[i - 1];
+        const int64_t a = now_ns();
+        if (task.batch == kOffloadBatch) {
+          offload_task(p, plan, task);
+          wstats[size_t(w)].offload_ns += now_ns() - a;
+        } else {
+          river_task<M>(p, plan, task, workspace(w));
+          wstats[size_t(w)].river_ns += now_ns() - a;
+        }
+      });
+      if (team.worker() == 0) {
+        river_wall_ns += now_ns() - t0;
+        ++offload_traversals;
+      }
+    } else {
+      team.for_each(0, plan.tasks.size(), 1,
+                    [&](size_t i, int w) { river_task<M>(p, plan, plan.tasks[i], workspace(w)); });
+    }
+    if (!plan.reduce_items.empty())
+      team.for_each(0, plan.reduce_items.size(), 0,
+                    [&](size_t i, int) { reduce_item(p, plan, plan.reduce_items[i]); });
     for (auto lv = bp.rbegin(); lv != bp.rend(); ++lv) {
       const auto& level = *lv;
       if (level.empty()) continue;
@@ -824,45 +860,58 @@ void CpuSolver::Impl::traverse(int p) {
   if (!river_root) std::memcpy(root_cfv[p].data(), upper_cfv(0, 0), size_t(nh[p]) * sizeof(float));
 }
 
+void CpuEngine::iterate(int n) {
+  for (int k = 0; k < n; ++k) {
+    df = discount_factors(opts.dcfr, iteration);
+    traverse<Mode::kTrain>(0);
+    traverse<Mode::kTrain>(1);
+    ++iteration;
+  }
+}
+
+std::array<double, 2> CpuEngine::best_response_values() {
+  std::array<double, 2> br{};
+  for (int p = 0; p < 2; ++p) {
+    traverse<Mode::kBestResponse>(p);
+    for (int i = 0; i < nh[p]; ++i) br[p] += double(spot.weights[p][i]) * double(root_cfv[p][i]);
+  }
+  return br;
+}
+
+RootValues CpuEngine::root_values() {
+  if (equity[0].empty()) equity = detail::root_equities(spot, root_board);
+  for (int p = 0; p < 2; ++p) traverse<Mode::kAverage>(p);
+  return detail::make_root_values(spot, root_cfv, equity, tree->config().starting_pot);
+}
+
+size_t CpuEngine::memory_bytes() const {
+  size_t b = arena.size() + (cpu_plan.partial.size() + off_plan.partial.size()) * sizeof(double) +
+             size_t(pool->num_threads()) * ws_bytes;
+  for (const RiverTerminalIndex& ix : rix)
+    b += ix.concat_order().size() * 2 + ix.segments().size() * 2 + ix.lookups().size() * sizeof(TravLookup);
+  return b;
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------------------------------------
 
+struct CpuSolver::Impl : CpuEngine {
+  using CpuEngine::CpuEngine;
+};
+
 CpuSolver::CpuSolver(const ActionTree& tree, std::vector<Card> board, std::array<PrivateHands, 2> hands,
                      CpuSolverOptions opts)
-    : impl_(std::make_unique<Impl>(tree, std::move(board), std::move(hands), opts)) {}
+    : impl_(std::make_unique<Impl>(tree, std::move(board), std::move(hands), opts, "CpuSolver")) {}
 
 CpuSolver::~CpuSolver() = default;
 
 int CpuSolver::num_threads() const { return impl_->pool->num_threads(); }
 uint32_t CpuSolver::iterations() const { return impl_->iteration; }
 
-void CpuSolver::iterate(int n) {
-  Impl& s = *impl_;
-  for (int k = 0; k < n; ++k) {
-    s.df = discount_factors(s.opts.dcfr, s.iteration);
-    s.traverse<Mode::kTrain>(0);
-    s.traverse<Mode::kTrain>(1);
-    ++s.iteration;
-  }
-}
-
-std::array<double, 2> CpuSolver::best_response_values() {
-  Impl& s = *impl_;
-  std::array<double, 2> br{};
-  for (int p = 0; p < 2; ++p) {
-    s.traverse<Mode::kBestResponse>(p);
-    for (int i = 0; i < s.nh[p]; ++i) br[p] += double(s.spot.weights[p][i]) * double(s.root_cfv[p][i]);
-  }
-  return br;
-}
-
-RootValues CpuSolver::root_values() {
-  Impl& s = *impl_;
-  if (s.equity[0].empty()) s.equity = detail::root_equities(s.spot, s.root_board);
-  for (int p = 0; p < 2; ++p) s.traverse<Mode::kAverage>(p);
-  return detail::make_root_values(s.spot, s.root_cfv, s.equity, s.tree->config().starting_pot);
-}
+void CpuSolver::iterate(int n) { impl_->iterate(n); }
+std::array<double, 2> CpuSolver::best_response_values() { return impl_->best_response_values(); }
+RootValues CpuSolver::root_values() { return impl_->root_values(); }
 
 const ActionTree& CpuSolver::tree() const { return *impl_->tree; }
 const TreeLayout& CpuSolver::layout() const { return impl_->layout; }
@@ -881,17 +930,11 @@ void CpuSolver::set_average_strategy(NodeRef at, const float* strategy) {
 }
 
 size_t CpuSolver::arena_bytes() const { return impl_->arena.size(); }
-size_t CpuSolver::memory_bytes() const {
-  const Impl& s = *impl_;
-  size_t b = s.arena.size() + s.partial.size() * sizeof(double) + size_t(s.pool->num_threads()) * s.ws_bytes;
-  for (const RiverTerminalIndex& ix : s.rix)
-    b += ix.concat_order().size() * 2 + ix.segments().size() * 2 + ix.lookups().size() * sizeof(TravLookup);
-  return b;
-}
+size_t CpuSolver::memory_bytes() const { return impl_->memory_bytes(); }
 
 const Arena& CpuSolver::arena() const { return impl_->arena; }
 int CpuSolver::num_river_batches() const { return int(impl_->batches.size()); }
 int CpuSolver::river_segments() const { return impl_->segments; }
-int CpuSolver::num_river_tasks() const { return int(impl_->tasks.size()); }
+int CpuSolver::num_river_tasks() const { return int(impl_->cpu_plan.tasks.size()); }
 
 }  // namespace gs

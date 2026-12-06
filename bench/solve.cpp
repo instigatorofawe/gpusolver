@@ -14,14 +14,21 @@
 //   --thresholds A,F,M      add-all-in, force-all-in, merging (default 1.5,0.15,0.1)
 //   --oop-range R --ip-range R               default: the SRP ranges (tests/test_data.hpp)
 // Solver:
-//   --backend cpu|hybrid|ref   cpu (default) = CpuSolver (M4); ref = RefSolver (M3, single-threaded);
-//                              hybrid = M6 (not built yet: exits with an error)
-//   --threads N             pool participants (default: all cores); ref always runs 1 thread; cpu caps it
-//                           at the spot's parallel width (1 for a river root): RESULT threads= is effective
+//   --backend cpu|hybrid|ref   cpu (default) = CpuSolver (M4); hybrid = HybridSolver (M6, CPU + GPU);
+//                              ref = RefSolver (M3, single-threaded)
+//   --threads N             pool participants (default: all cores); ref always runs 1 thread; cpu / hybrid
+//                           cap it at the spot's parallel width (1 for a river root): RESULT threads= is
+//                           effective. hybrid: the CPU pool (GPU submission and completion need no thread)
 //   --iso | --no-iso        suit isomorphism at chance nodes (default on)
 //   --chunk N --ring N      scratch layout. ref: chunk / ring of its arena (default 1 / 1). cpu: accepted
 //                           and ignored (river rows live in per-thread workspaces; docs/design/m4.md)
-//   --batch-rows N --segments N   cpu only: river subtree batch size and river segments (0 = automatic)
+//   --batch-rows N --segments N   cpu / hybrid: river subtree batch size and river segments (0 = automatic)
+//   --gpu-fraction F        hybrid: share of each turn's river boards solved on the GPU (default 0.35)
+//   --gpu-parts N --gpu-tg N --gpu-threads N --gpu-lanes N   hybrid: command buffers per traversal (4),
+//                           persistent threadgroups (128), threads per threadgroup (256), terminal lanes
+//                           (0 = the most that fit, 4 for SRP ranges)
+//   --qos interactive|initiated|utility   cpu / hybrid: QoS of the pool and the caller (default
+//                           user-interactive)
 // Run:
 //   --targets 1,0.5,0.3     exploitability targets, % of the starting pot (tokens kept verbatim in RESULT)
 //   --max-iters N           default 5000
@@ -34,7 +41,15 @@
 // summary, and as the last line "RESULT key=value ..." with flop backend threads iso iters solve_s
 // ms_per_iter final_pct br_calls br_ms_per_call mem_bytes (arena) build_s check_every fine_ratio,
 // t_<tok> it_<tok> gap_<tok> per target token (-1 = not reached; gap = iterations since the previous check),
-// plus mem_total_bytes (arena + tables + workspaces) and peak_rss_bytes. Exit code 0 on success.
+// plus ev_oop ev_ip (root game values in chips under the final average strategies, poc_flop.rs's keys:
+// sum to the starting pot; computed after the solve, outside solve_s), mem_total_bytes (arena + tables +
+// workspaces + GPU buffers) and peak_rss_bytes; hybrid adds gpu_fraction (effective share of river boards
+// on the GPU), gpu_busy (GPU busy time / solve time; busy = per traversal, the union of its command
+// buffers' execution intervals), gpu_busy_river (GPU busy time / wall time of the river levels), cpu_idle
+// (share of the CPU pool's time in the river levels not spent in tasks), gpu_wait (share of it spent
+// waiting for the GPU) and gpu_start_lat_avg_ms / gpu_start_lat_max_ms (per traversal, first commit -> first
+// GPU start). solve_s includes waiting for all GPU work (iterate() returns once it has
+// completed); build_s is setup only (no iteration). Exit code 0 on success.
 #include <sys/resource.h>
 
 #include <algorithm>
@@ -54,6 +69,9 @@
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_ref.hpp"
+#if GPUSOLVER_HAS_METAL
+#include "gpusolver/solver_hybrid.hpp"
+#endif
 #include "gpusolver/thread_pool.hpp"
 
 namespace {
@@ -83,8 +101,9 @@ int main(int argc, char** argv) {
   using namespace gs;
   std::string board_text, ref_path, backend = "cpu", targets_text = "1,0.5,0.3";
   int pot = 0, stack = 0, threads = 0, max_iters = 5000, check_every = 10, chunk = -1, ring = -1;
-  int batch_rows = 0, segments = 0;
-  double add = 1.5, force = 0.15, merge = 0.1, fine_ratio = 1.5;
+  int batch_rows = 0, segments = 0, gpu_parts = 0, gpu_tg = 0, gpu_threads = 0, gpu_lanes = 0;
+  std::string qos_name;  // empty: the backend's default
+  double add = 1.5, force = 0.15, merge = 0.1, fine_ratio = 1.5, gpu_fraction = -1;
   bool iso = true;
   std::string bet[3], raise[3];
   bool have_size[3] = {};
@@ -133,6 +152,12 @@ int main(int argc, char** argv) {
     else if (a == "--ring") ring = int_val();
     else if (a == "--batch-rows") batch_rows = int_val();
     else if (a == "--segments") segments = int_val();
+    else if (a == "--gpu-fraction") gpu_fraction = std::atof(val().c_str());
+    else if (a == "--gpu-parts") gpu_parts = int_val();
+    else if (a == "--gpu-tg") gpu_tg = int_val();
+    else if (a == "--gpu-threads") gpu_threads = int_val();
+    else if (a == "--gpu-lanes") gpu_lanes = int_val();
+    else if (a == "--qos") qos_name = val();
     else if (a == "--oop-range") range[0] = val();
     else if (a == "--ip-range") range[1] = val();
     else if (a == "--thresholds") {
@@ -140,12 +165,23 @@ int main(int argc, char** argv) {
     } else usage(("unknown flag " + a).c_str());
   }
 
+#if !GPUSOLVER_HAS_METAL
   if (backend == "hybrid") {
-    std::fprintf(stderr, "solve: --backend hybrid is not available yet (the GPU hybrid backend is milestone M6); "
-                         "use --backend cpu or --backend ref\n");
+    std::fprintf(stderr, "solve: --backend hybrid needs a build with Metal (GPUSOLVER_ENABLE_METAL)\n");
     return 2;
   }
-  if (backend != "cpu" && backend != "ref") usage(("unknown --backend " + backend + " (cpu, hybrid, ref)").c_str());
+#endif
+  if (backend != "cpu" && backend != "ref" && backend != "hybrid")
+    usage(("unknown --backend " + backend + " (cpu, hybrid, ref)").c_str());
+  if (gpu_fraction > 1) usage("--gpu-fraction must be in [0, 1]");
+  if (!qos_name.empty() && qos_name != "interactive" && qos_name != "initiated" && qos_name != "utility")
+    usage("--qos must be interactive, initiated or utility");
+  auto qos_or = [&](ThreadQos d) {
+    return qos_name == "interactive" ? ThreadQos::kUserInteractive
+           : qos_name == "initiated" ? ThreadQos::kUserInitiated
+           : qos_name == "utility"   ? ThreadQos::kUtility
+                                     : d;
+  };
   if (!ref_path.empty() && !spot_flag.empty())
     usage(("--ref takes the whole spot from the file; drop " + spot_flag).c_str());
   if (max_iters < 1) usage("--max-iters must be >= 1");
@@ -199,18 +235,45 @@ int main(int argc, char** argv) {
     for (int p = 0; p < 2; ++p) hands[p] = private_hands(Range::parse(range[p]), mask_of(board));
     std::unique_ptr<Solver> solver;
     std::string extra;
+#if GPUSOLVER_HAS_METAL
+    HybridSolver* hybrid = nullptr;
+#endif
     if (backend == "ref") {
       RefSolverOptions o;
       o.use_isomorphism = iso;
       o.chunk_size = chunk >= 0 ? chunk : 1;
       o.scratch_ring = ring >= 0 ? ring : 1;
       solver = std::make_unique<RefSolver>(tree, board, hands, o);
+#if GPUSOLVER_HAS_METAL
+    } else if (backend == "hybrid") {
+      HybridSolverOptions o;
+      o.use_isomorphism = iso;
+      o.num_threads = threads;
+      o.batch_rows = batch_rows;
+      o.river_segments = segments;
+      o.gpu_fraction = gpu_fraction;
+      o.gpu_parts = gpu_parts;
+      o.gpu_threadgroups = gpu_tg;
+      o.gpu_threads = gpu_threads;
+      o.gpu_lanes = gpu_lanes;
+      o.qos = qos_or(o.qos);
+      set_current_thread_qos(o.qos);  // the caller is pool participant 0
+      auto s = std::make_unique<HybridSolver>(tree, board, hands, o);
+      char buf[160];
+      std::snprintf(buf, sizeof buf, " gpu=%d gpu_fraction=%.4f gpu_lanes=%d gpu_buffers=%.3f GiB",
+                    int(s->gpu_enabled()), s->gpu_fraction(), s->gpu_lanes(),
+                    double(s->gpu_buffer_bytes()) / double(1u << 30));
+      extra = buf;
+      hybrid = s.get();
+      solver = std::move(s);
+#endif
     } else {
       CpuSolverOptions o;
       o.use_isomorphism = iso;
       o.num_threads = threads;
       o.batch_rows = batch_rows;
       o.river_segments = segments;
+      o.qos = qos_or(o.qos);
       set_current_thread_qos(o.qos);  // the caller is pool participant 0
       auto s = std::make_unique<CpuSolver>(tree, board, hands, o);
       extra = " river_batches=" + std::to_string(s->num_river_batches()) +
@@ -227,8 +290,8 @@ int main(int argc, char** argv) {
                 L.unique_river_boards().size(), solver->backend(), solver->num_threads(), int(iso),
                 double(solver->arena_bytes()) / double(1u << 30), double(solver->memory_bytes()) / double(1u << 30),
                 build_s, extra.c_str());
-    if (backend == "cpu" && (chunk >= 0 || ring >= 0))
-      std::printf("note: --chunk / --ring are ignored by the cpu backend\n");
+    if (backend != "ref" && (chunk >= 0 || ring >= 0))
+      std::printf("note: --chunk / --ring are ignored by the %s backend\n", backend.c_str());
     std::fflush(stdout);
 
     const size_t nt = targets.size();
@@ -268,6 +331,8 @@ int main(int argc, char** argv) {
                 "%.1f ms/call | peak RSS %.3f GiB\n",
                 done, solve_s, 1e3 * solve_s / std::max(done, 1), last_pct, br_calls,
                 1e3 * br_s / std::max(br_calls, 1), double(peak_rss_bytes()) / double(1u << 30));
+    // Root game values (pfs ev oop / ev ip), after the solve and outside the timings.
+    const RootValues rv = solver->root_values();
     std::string result;
     char buf[512];
     std::snprintf(buf, sizeof buf,
@@ -283,9 +348,35 @@ int main(int argc, char** argv) {
                     cross_it[k], tok.c_str(), cross_gap[k]);
       result += buf;
     }
-    std::snprintf(buf, sizeof buf, " mem_total_bytes=%zu peak_rss_bytes=%lld", solver->memory_bytes(),
-                  peak_rss_bytes());
+    std::snprintf(buf, sizeof buf, " ev_oop=%.6f ev_ip=%.6f mem_total_bytes=%zu peak_rss_bytes=%lld",
+                  rv.game_value[0], rv.game_value[1], solver->memory_bytes(), peak_rss_bytes());
     result += buf;
+#if GPUSOLVER_HAS_METAL
+    if (hybrid) {
+      const HybridStats st = hybrid->stats();
+      const double pool_s = st.river_wall_s * st.participants;
+      const double idle = pool_s > 0 ? 1.0 - (st.cpu_river_s + st.cpu_offload_s - st.cpu_wait_s) / pool_s : 0.0;
+      const double wait = pool_s > 0 ? st.cpu_wait_s / pool_s : 0.0;
+      std::printf("hybrid: gpu boards %lld of %lld per traversal | %lld traversals, %lld command buffers | river level "
+                  "%.3f s wall, CPU river tasks %.3f s, GPU sums %.3f s (waiting %.3f s), pool idle %.1f%% | GPU busy "
+                  "%.3f s (%.1f%% of solve, %.1f%% of the river level; exec sum over buffers %.3f s) | commit->GPU "
+                  "start avg %.0f us, max %.0f us | submit %.1f us/traversal\n",
+                  (long long)st.gpu_boards, (long long)st.total_boards, (long long)st.traversals,
+                  (long long)st.command_buffers, st.river_wall_s, st.cpu_river_s, st.cpu_offload_s, st.cpu_wait_s,
+                  100 * idle, st.gpu_busy_s, solve_s > 0 ? 100 * st.gpu_busy_s / solve_s : 0.0,
+                  st.river_wall_s > 0 ? 100 * st.gpu_busy_s / st.river_wall_s : 0.0, st.gpu_exec_s,
+                  st.traversals ? 1e6 * st.gpu_start_latency_sum_s / double(st.traversals) : 0.0,
+                  1e6 * st.gpu_start_latency_max_s, st.traversals ? 1e6 * st.submit_s / double(st.traversals) : 0.0);
+      std::snprintf(buf, sizeof buf,
+                    " gpu_fraction=%.4f gpu_busy=%.4f gpu_busy_river=%.4f cpu_idle=%.4f gpu_wait=%.4f "
+                    "gpu_start_lat_avg_ms=%.3f gpu_start_lat_max_ms=%.3f",
+                    hybrid->gpu_fraction(), solve_s > 0 ? st.gpu_busy_s / solve_s : 0.0,
+                    st.river_wall_s > 0 ? st.gpu_busy_s / st.river_wall_s : 0.0, idle, wait,
+                    st.traversals ? 1e3 * st.gpu_start_latency_sum_s / double(st.traversals) : 0.0,
+                    1e3 * st.gpu_start_latency_max_s);
+      result += buf;
+    }
+#endif
     std::printf("%s\n", result.c_str());
   } catch (const std::exception& e) {
     std::fprintf(stderr, "solve: %s\n", e.what());
