@@ -1,14 +1,10 @@
-# gs::api facade (contract C1), session layer (C8) and the xcframework for Swift (docs/design/gui.md §3.9).
+# gs::api facade (contract C1) and session layer (C8) (docs/design/gui.md §3.3, Revision 3).
 #
 # Targets:
 #   gpusolver_session      src/session: JobCore worker, state table, query queue with watermark, progress board
 #   gpusolver_hu           src/session/hu_*: the HU engine backend (HuBackend) for JobCore (E1, E2)
 #   gpusolver_api          src/api: the noexcept facade (include/gpusolver/api/*.hpp). W0: synthetic stub
 #                          backend (src/api/stub); E5 wires the HU engine adapter.
-#   gpusolver_xcframework  (macOS) merges api + session + core (+ ompeval) into one static archive and packages it
-#                          with the api headers and a module map as GpusolverAPI.xcframework in
-#                          GPUSOLVER_XCF_OUTPUT_DIR (default <source>/build/xcf, the path SolverKit's
-#                          Package.swift refers to).
 #   gpusolver_api_header_check (CTest)  each api header compiles alone with only std includes (+ swift bridging)
 #   gpusolver_api_noexcept_check (CTest) every gs::api function and method is noexcept
 #
@@ -90,10 +86,6 @@ target_link_libraries(gpusolver_api
   PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_core
   PRIVATE gpusolver_options)
 
-# xcframework packaging (gpusolver_xcframework, macOS only): cmake/GpusolverXCFramework.cmake
-if(APPLE)
-  include(GpusolverXCFramework)
-endif()
 
 # ---------------------------------------------------------------------------------------------------------
 # Hygiene checks (gui.md §3.9)

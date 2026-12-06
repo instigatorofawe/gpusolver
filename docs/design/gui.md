@@ -56,7 +56,7 @@ windows and table views have to be checked against the current docs in S0 below.
 | C10 `PokerUI` SwiftUI components | **C10′ Slint components**: range grid, card picker, board, strategy cell bands, heat map, action summary, combo detail. Their `in` / `out` properties and callbacks are the contract |
 | E5's xcframework, module map and SolverKit | Gone. E5 shrinks to the CMake target, preflight and fixture dumping |
 | §3.9 Xcode build | CMake only. Slint comes via FetchContent `release/1`, `SOURCE_SUBDIR api/cpp`, and needs a Rust toolchain (installed on this Mac and on the Linux box) |
-| The U1 / U2 Swift code (`apps/mac`, about 8,900 lines) | A behavioural reference while porting; retired once the Slint app reaches parity (open: R3.5) |
+| The U1 / U2 Swift code (`apps/mac`, about 8,900 lines) | **Deleted 2026-12-05** (user decision), together with the xcframework packaging (`cmake/GpusolverXCFramework.cmake`, the module map). It stays in git history (last present at `b845c16`) as the behavioural reference for S1. The C7 fixtures moved to `tests/fixtures/api/` |
 
 ### R3.3 Architecture (summary; the details are S0's deliverable)
 
@@ -64,7 +64,7 @@ windows and table views have to be checked against the current docs in S0 below.
 include/gpusolver/api/   C1 facade (unchanged)
 src/app/                 C3′ app core: JobModel, BrowserModel, settings, undo, library paths, persistence
                          of UI state. Pure C++, depends on gs::api only, no Slint
-apps/isolver/            main.cpp, ui/*.slint (C10′ components + windows), adapters: app core <->
+apps/isolver/            (target isolver_gui; executable iSolver.app / isolver-gui) main.cpp, ui/*.slint (C10′ components + windows), adapters: app core <->
                          slint::Model / callbacks; slint::invoke_from_event_loop for worker -> UI updates
 ```
 
@@ -78,17 +78,15 @@ apps/isolver/            main.cpp, ui/*.slint (C10′ components + windows), ada
 | Wave | Packages | Notes |
 |---|---|---|
 | S0 | contracts C3′ (app-core API) and C10′ (component properties / callbacks); Slint build integration; a prototype that renders the strategy grid at 60 fps while S3 solves on macOS, Linux and Windows | Gate: Slint features (multi-window, menus, shortcuts, tables, text input) verified on all three platforms |
-| S1 | app core (port of the Swift `JobModel` / `BrowserModel` logic); shell (windows, menus, tabs, settings, About with Slint attribution); components (port of U2's PokerUI behaviour) | U1 / U2 Swift code and their review fixes (Appendix F) are the spec |
+| S1 | app core (port of the Swift `JobModel` / `BrowserModel` logic); shell (windows, menus, tabs, settings, About with Slint attribution); components (port of U2's PokerUI behaviour) | U1 / U2 Swift code (`git show b845c16:apps/mac/...`) and their review fixes (Appendix F) are the spec |
 | S2 | U3 tree building tab; U4a navigation; U4b views, in Slint | as §6.2, minus the Swift-specific items |
 | S3 | I1 integration: end-to-end S3 / S4 on each platform, G-QoS on each platform, packaging (`.app`, Linux tarball / AppImage, Windows installer or zip) | |
 
 ### R3.5 Open questions
 
-1. **Retiring the SwiftUI app.** Proposed: keep `apps/mac` frozen until the Slint app reaches parity,
-   then delete it (the history keeps it).
-2. **Name clash on Windows.** The CLI is `isolver` (multiplatform.md §6). On Windows, `isolver.exe` and a
-   GUI `iSolver.exe` collide in one folder (case-insensitive). Proposed: the GUI executable is `isolver-gui`
-   on Linux and Windows, and `iSolver.app` on macOS.
+1. ~~Retiring the SwiftUI app~~: deleted now (user, 2026-12-05); see R3.2.
+2. ~~Name clash on Windows~~: the GUI executable is `isolver-gui` on Linux and Windows and `iSolver.app`
+   on macOS; the CLI is `isolver` (user, 2026-12-05).
 3. ~~Windows test machine~~: the Linux box dual-boots Windows (multiplatform.md §5.6). Each reboot
    into Windows is scheduled with the user, since it stops the Linux side.
 

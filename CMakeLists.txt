@@ -30,7 +30,7 @@ option(GPUSOLVER_ENABLE_ACCELERATE "Build the Accelerate (AMX/SME BLAS) benchmar
 option(GPUSOLVER_BUILD_TESTS       "Build unit tests"                                 ON)
 option(GPUSOLVER_BUILD_BENCH       "Build benchmarks and hardware probes"             ON)
 option(GPUSOLVER_NATIVE            "Tune for the build machine's CPU (-mcpu / -march=native)" ON)
-option(GPUSOLVER_BUILD_API         "Build the gs::api facade and session layer (+ the xcframework on macOS)" ON)
+option(GPUSOLVER_BUILD_API         "Build the gs::api facade and session layer" ON)
 if(NOT APPLE AND (GPUSOLVER_ENABLE_METAL OR GPUSOLVER_ENABLE_ACCELERATE))
   message(FATAL_ERROR "GPUSOLVER_ENABLE_METAL and GPUSOLVER_ENABLE_ACCELERATE are macOS-only.")
 endif()
@@ -154,7 +154,7 @@ if(GPUSOLVER_ENABLE_METAL)
 endif()
 
 # ---------------------------------------------------------------------------
-# gs::api facade + session layer + xcframework for the iSolver app (docs/design/gui.md §3.9)
+# gs::api facade + session layer (docs/design/gui.md §3.3, Revision 3)
 # ---------------------------------------------------------------------------
 if(GPUSOLVER_BUILD_API)
   include(GpusolverAPI)
