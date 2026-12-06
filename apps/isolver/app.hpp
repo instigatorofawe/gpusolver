@@ -1,8 +1,9 @@
 // The iSolver application shell (gui.md §2.2, R3.3; port of the Swift Scenes / Documents / ISolverCommands,
-// b845c16 apps/mac/Packages/SuiteKit/Sources/AppShell): one DocumentWindow per document, the app-wide
-// windows (Settings, About, Keyboard Shortcuts, What the Numbers Mean), the recent-files list, the
-// templates, the window-state store, the file dialogs and Quit with the close guard (D25) over every
-// document. Event-loop thread only.
+// b845c16 apps/mac/Packages/SuiteKit/Sources/AppShell): one DocumentWindow per gs::app::Workspace of the
+// app core's AppModel (which owns the settings, Open Recent, the UI-state store, the windows' models and
+// the quit review), the app-wide windows (Settings, About, Keyboard Shortcuts, What the Numbers Mean), the
+// file dialogs, the confirmation dialog and Quit with the close guard (D25) over every document.
+// Event-loop thread only.
 #pragma once
 
 #include <filesystem>
@@ -14,14 +15,15 @@
 #include <vector>
 
 #include "app.h"
+#include "app/app_model.hpp"
+#include "app/library.hpp"
+#include "app/paths.hpp"
 #include "app/settings.hpp"
 #include "file_dialog.hpp"
-#include "shell_store.hpp"
 
 namespace isolver {
 
 class Document;
-struct DocumentSource;
 
 struct LaunchOptions {
   std::vector<std::filesystem::path> files;  // documents to open (.ispot / .json / .isol)
@@ -36,19 +38,25 @@ struct LaunchOptions {
   double auto_quit_s = 0;         // > 0: quit (forced, no questions) after this long
   std::string snapshot;           // PNG of the first window after --measure
   std::string report;             // append the measurement / gate report here
-  std::filesystem::path config_dir;  // settings, recents, window state (default gs::app::settings_dir())
+  std::filesystem::path
+      config_dir;  // settings, recents, UI state, recovery (default gs::app::settings_dir())
   std::string file_dialog = "auto";
-  bool restore_state = true;      // restore window geometry / tab / view / node
+  // A library root for a fresh config dir (the gate and the smoke run): set before the AppModel loads, so
+  // they never create the default library in the user's folders.
+  std::filesystem::path library_root;
+  bool restore_state = true;  // restore window geometry and the last session's documents
   // No file on the command line: open an untitled spot only if the OS does not hand over documents at
   // launch (macOS: Finder / `open -a` deliver them as an Apple Event once the event loop runs).
   bool defer_untitled = true;
 };
 
+// The shell's three-button question (ui/confirm_dialog.slint). The app core's prompts (gs::app::Prompt) map
+// onto it in Document::show_prompt; DialogChoice is the button clicked (not gs::app::Answer).
 struct ConfirmSpec {
   std::string title = "iSolver", message, detail;
-  std::string accept = "Save...", destructive = "Don't Save", cancel = "Cancel";  // "" hides a button
+  std::string accept = "Save…", destructive = "Don't Save", cancel = "Cancel";  // "" hides a button
 };
-enum class Answer { kAccept = 0, kCancel = 1, kDestructive = 2 };
+enum class DialogChoice { kAccept = 0, kCancel = 1, kDestructive = 2 };
 
 class App {
  public:
@@ -62,16 +70,19 @@ class App {
   // Runs the event loop until quit; returns the exit code.
   int run();
 
-  // ---- Documents.
-  Document* open_document(DocumentSource src);  // nullptr when it failed (reported in the status / log)
+  // ---- Documents (each wraps one gs::app::Workspace of the AppModel).
   Document* open_path(const std::filesystem::path& p);  // brings an existing window for the file forward
-  Document* new_spot();                                  // from the first template ("Untitled")
+  Document* new_spot();                                 // the default document (first template, untitled)
   Document* new_from_template(size_t index);
+  Document* edit_as_new(Document& from);  // File ▸ Edit Spot as New…
   void open_with_dialog(Document* parent);
   std::vector<Document*> documents() const;
   Document* frontmost() const;  // the last activated document window
   void note_activated(Document& d);
-  void document_closed(Document& d);  // the window is hidden: destroy the document after this event
+  // The window closed (after its Outcome::kClose or a forced close): the AppModel drops `ws` now and the
+  // Document is destroyed after this event (we may be inside one of its callbacks).
+  void document_closed(Document& d, gs::app::Workspace* ws);
+  bool any_document_saving() const;  // a Save Solution still writing (Quit waits for it)
 
   // ---- Commands that are not per document (app.*, file.new / open / recent, help.*, window.doc:N).
   static bool is_app_command(std::string_view id);
@@ -98,9 +109,10 @@ class App {
   void hide_app_windows();
 
   // A three-button question; `done` gets the answer on the event loop (closing the dialog = Cancel).
-  void confirm(const ConfirmSpec& spec, std::function<void(Answer)> done);
+  void confirm(const ConfirmSpec& spec, std::function<void(DialogChoice)> done);
   slint::ComponentHandle<ConfirmDialog>* confirm_dialog() { return confirm_ ? &*confirm_ : nullptr; }
-  void answer_confirm(Answer a);  // as if the user clicked (the gate)
+  void answer_confirm(DialogChoice a);  // as if the user clicked (the gate)
+  bool confirm_open() const { return bool(confirm_done_); }
 
   // ---- Quit: asks every document in turn (D25); quit_now skips the questions (auto-quit, gate end).
   // While a question is open, request_quit only brings it forward (answer it first). Also reached from the
@@ -109,20 +121,24 @@ class App {
   void quit_now(int exit_code = 0);
   bool quitting() const { return quitting_; }
 
-  // ---- Shared state.
-  const gs::app::Settings& settings() const { return settings_; }
-  void set_settings(const gs::app::Settings& s);  // saves and pushes to every window
+  // ---- Shared state (the app core's AppModel).
+  gs::app::AppModel& model() { return model_; }
+  const gs::app::Settings& settings() { return model_.settings().current(); }
+  void set_settings(const gs::app::Settings& s);  // AppModel::update_settings: saved, pushed to every window
   const LaunchOptions& options() const { return opt_; }
   FileDialogs& dialogs() { return *dialogs_; }
   void set_dialogs(std::unique_ptr<FileDialogs> d) { dialogs_ = std::move(d); }
-  std::filesystem::path library_folder(int which) const;  // gs::app::LibraryFolder
+  std::filesystem::path library_folder(gs::app::LibraryFolder which) const;
   std::filesystem::path config_dir() const { return config_dir_; }
-  RecentFiles& recents() { return recents_; }
-  WindowStateStore& window_states() { return states_; }
-  const std::vector<Template>& templates() const { return templates_; }
-  void note_saved(const std::filesystem::path& p);  // recent files + window menus
-  void refresh_dynamic_menus();                      // templates, recents, window list in every window
-  void report(const std::string& line);              // to stdout and --report
+  const std::vector<gs::app::SpotTemplate>& templates() const { return templates_; }
+  // File ▸ Load Range: the range files of the library, flattened ("Folder / Name").
+  struct RangeItem {
+    std::string title;
+    std::filesystem::path file;
+  };
+  const std::vector<RangeItem>& ranges() const { return ranges_; }
+  void refresh_dynamic_menus();          // templates, recents, ranges, window list in every window
+  void report(const std::string& line);  // to stdout and --report
 
  private:
   template <class W>
@@ -130,14 +146,19 @@ class App {
   void apply_settings_window();
   void fill_settings_window();
   void quit_next(std::vector<int> serials);
+  Document* add_document(gs::app::Workspace* ws);
+  Document* find_document(const gs::app::Workspace* ws) const;
+  void reload_templates_and_ranges();
+  void offer_recovery();
+  void open_failed(const std::filesystem::path& p, const gs::api::Status& st);
+  void save_ui_state();
 
   LaunchOptions opt_;
   std::filesystem::path exe_, config_dir_;
-  gs::app::Settings settings_;
+  gs::app::AppModel model_;
   std::unique_ptr<FileDialogs> dialogs_;
-  RecentFiles recents_;
-  WindowStateStore states_;
-  std::vector<Template> templates_;
+  std::vector<gs::app::SpotTemplate> templates_;
+  std::vector<RangeItem> ranges_;
   std::vector<std::unique_ptr<Document>> docs_;
   std::vector<std::unique_ptr<Document>> closing_;  // hidden, destroyed on the next event-loop turn
   int next_serial_ = 1, front_serial_ = 0;
@@ -150,12 +171,13 @@ class App {
   std::optional<slint::ComponentHandle<ShortcutsWindow>> shortcuts_;
   std::optional<slint::ComponentHandle<NumbersWindow>> numbers_;
   std::optional<slint::ComponentHandle<ConfirmDialog>> confirm_;
-  std::function<void(Answer)> confirm_done_;
-  std::vector<std::pair<ConfirmSpec, std::function<void(Answer)>>> confirm_queue_;
+  std::function<void(DialogChoice)> confirm_done_;
+  std::vector<std::pair<ConfirmSpec, std::function<void(DialogChoice)>>> confirm_queue_;
   int sort_column_ = -1;
   bool sort_ascending_ = true, quitting_ = false, filling_settings_ = false;
   int exit_code_ = 0;
   slint::Timer auto_quit_timer_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 // The PNG of a window (Window::take_snapshot).

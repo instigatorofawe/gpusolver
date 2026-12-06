@@ -66,8 +66,11 @@ bool solve(Workspace& w, ManualPoster& ui) {
 TEST(app_workspace_build_go_browse) {
   test::TempDir tmp("ws1");
   Harness h;
-  Workspace w(h.env(tmp / "lib"), Settings{}, stub_doc(30));
-  CHECK(w.tab() == Tab::kTree);
+  SpotDocument d = stub_doc(30);
+  d.view = "tab=browser&mode=ev&grid=actor&units=chips";  // a spot saved on the Browser tab
+  Workspace w(h.env(tmp / "lib"), Settings{}, d);
+  CHECK(w.tab() == Tab::kTree);  // a spot opens on Tree building (gui.md §2.14); the rest of the view stays
+  CHECK(w.browser().view().mode == ViewMode::kEv);
   CHECK(!w.can("solver.go"));
   CHECK(w.can("tree.build"));
   CHECK(!w.can("nav.root"));  // nothing to browse yet

@@ -143,7 +143,9 @@ std::vector<LineBox> build_line(const gs::api::NodeHeaderVec& line, const LineOp
       }
       case NodeKind::kChance: {
         b.kind = LineBox::Kind::kChance;
-        b.title = h.street == gs::api::Street::kFlop ? "TURN" : h.street == gs::api::Street::kTurn ? "RIVER" : "DEAL";
+        b.title = h.street == gs::api::Street::kFlop   ? "TURN"
+                  : h.street == gs::api::Street::kTurn ? "RIVER"
+                                                       : "DEAL";
         const std::string street = h.street == gs::api::Street::kFlop   ? "Turn"
                                    : h.street == gs::api::Street::kTurn ? "River"
                                                                         : "Deal";

@@ -1,10 +1,13 @@
-// One document window (gui.md §2.2, R3.3): a spot (.ispot, edit mode) or a solution (.isol, browse mode,
-// D24) with its JobModel (10 Hz progress poll while active, D5) and BrowserModel (queries on the query
-// thread, latest-wins). Port of the Swift Workspace / SpotWindow / SolutionWindow (b845c16
-// apps/mac/Packages/SuiteKit/Sources/AppShell): tab and view state, Build / Go / Stop (D3, D34), the
-// command routing of the menu bar (can / perform / is_on; items disabled, never hidden), the close guard
-// for unsaved solves (D25), window-state restore, the log pane and the progress readout.
+// One document window (gui.md §2.2, R3.3): the Slint DocumentWindow of one gs::app::Workspace (the app
+// core's model of a Spot window: document, JobModel, BrowserModel, the .isol loader in browse mode, the
+// close guard and every window command's can / is_on / perform). This class is the toolkit side only:
+// the window and its models (the C10' component feeds), the menu bar, the poll timer, the log pane, the
+// clipboard, the dialogs the Workspace asks for (Outcome::kPrompt / kNeedsPath / kClose) and the items the
+// core leaves to the shell (clipboard, Copy / Paste Config, Tree ▸ Templates, Revert, window items).
 // All methods run on the Slint event-loop thread.
+//
+// Lifetime: the Workspace belongs to the AppModel. Once the window closes, App::document_closed drops the
+// Workspace and ws_ becomes null; every callback checks it (a late Slint or timer callback is a no-op).
 #pragma once
 
 #include <chrono>
@@ -15,74 +18,67 @@
 #include <string>
 #include <string_view>
 
-#include "adapters.hpp"
 #include "app.h"
-#include "app/browser_model.hpp"
-#include "app/job_model.hpp"
-#include "app/settings.hpp"
-#include "app/undo.hpp"
-#include "app/view_state.hpp"
+#include "app/pk_combo.hpp"
+#include "app/pk_grid.hpp"
+#include "app/ui_state.hpp"
+#include "app/workspace.hpp"
+#include "component_adapters.hpp"
 #include "frame_probe.hpp"
 #include "menus.hpp"
-#include "shell_store.hpp"
 
 namespace isolver {
 
 class App;
 
-struct DocumentSource {
-  enum class Kind { kNewSpot, kSpotFile, kSolutionFile };
-  Kind kind = Kind::kNewSpot;
-  std::filesystem::path path;  // kSpotFile / kSolutionFile
-  SpotDocument spot;           // kNewSpot
-};
-
 class Document {
  public:
-  Document(App& app, int serial, DocumentSource src);  // throws std::runtime_error for unreadable spots
+  Document(App& app, gs::app::Workspace& ws, int serial);
   ~Document();
   Document(const Document&) = delete;
   Document& operator=(const Document&) = delete;
 
-  void show(const std::optional<WindowState>& restore);
+  // Shows the window at `frame` (logical pixels; invalid = the preferred size, placed by the system).
+  void show(const std::optional<gs::app::WindowFrame>& frame);
   int serial() const { return serial_; }
-  const std::filesystem::path& file() const { return file_; }
-  bool browse_mode() const { return browse_; }
-  std::string display_name() const;  // window title without the app name
+  gs::app::Workspace* workspace() const { return ws_; }  // nullptr once closed
+  // The document's file: the .ispot / .json, or the .isol in browse mode; empty when untitled.
+  std::filesystem::path file() const;
+  bool browse_mode() const { return ws_ && ws_->browse_mode(); }
+  std::string display_name() const;  // the window list's title (the Workspace's, without "Edited")
   slint::ComponentHandle<DocumentWindow>& window() { return window_; }
-  gs::app::JobModel& job() { return *job_; }
-  gs::app::BrowserModel& browser() { return *browser_; }
-  const SpotDocument& spot() const { return spot_; }
-  gs::app::Tab tab() const { return tab_; }
-  bool dirty() const { return dirty_; }
-  bool has_source() const { return browser_ && browser_->source() != nullptr; }
+  gs::app::JobModel& job() { return ws_->job(); }
+  gs::app::BrowserModel& browser() { return ws_->browser(); }
+  gs::app::Tab tab() const { return ws_ ? ws_->tab() : gs::app::Tab::kTree; }
+  bool dirty() const { return ws_ && ws_->document().edited(); }
+  bool has_source() const { return ws_ && ws_->browser().source() != nullptr; }
   std::string node_id() const;  // the current node in the Settings form (Pio / canonical), "" without one
+  const gs::app::GridInteraction& interaction() const { return interaction_; }
+  const gs::app::ActionFilter& filter() const { return filter_; }
 
   // ---- Commands (menu bar, toolbar, keys; gui.md §2.12). App-level ids are forwarded to the App.
   void command(std::string_view id);
   MenuState menu_state(std::string_view id) const;
   void refresh_menus();
   void set_dynamic_menus(const std::vector<DynamicItem>& templates, const std::vector<DynamicItem>& recent,
-                         const std::vector<DynamicItem>& windows);
+                         const std::vector<DynamicItem>& ranges, const std::vector<DynamicItem>& windows);
   MenuAdapter& menus() { return menus_; }
 
-  // ---- Closing (D25). request_close asks when an unsaved solve, a running solve or unsaved spot edits
-  // would be lost; `done(true)` once the window is closed, `done(false)` when the user cancelled.
-  bool needs_close_confirmation() const;
+  // ---- Closing (D25). request_close runs the Workspace's close guard (its prompts and save dialogs);
+  // `done(true)` once the window is closed, `done(false)` when the user cancelled or a save failed.
   void request_close(std::function<void(bool)> done = {});
-  void close_now();  // records the window state, stops the job, hides the window
-  WindowState current_window_state() const;
+  // Closes at once without questions (auto-quit, the end of a gate run): the solve stops, nothing is saved.
+  void close_now();
+  bool closing() const { return closing_; }
+  gs::app::WindowFrame current_frame() const;
+  const gs::app::WindowFrame& frame_at_close() const { return frame_at_close_; }
 
-  // ---- Settings changed (Settings window): appearance, units default, node id form.
-  void apply_settings(const gs::app::Settings& s);
+  // ---- Settings changed (AppModel pushed them to the Workspace): redraw what depends on them.
+  void apply_settings();
 
-  // ---- Saving. `done(ok)` after the file is written (or the user cancelled).
-  void save_spot(bool save_as, std::function<void(bool)> done = {});
-  void save_solution(std::function<void(bool)> done = {});
-  bool has_unsaved_solve() const;
-  bool solving() const;        // Building, Running or Stopping (menu rules: Backend, Paste Config)
-  bool solve_running() const;  // Running or Stopping: closing loses the solve (the close guard, D25)
-  bool saving_solution() const { return save_pending_ || saving_; }
+  bool has_unsaved_solve() const { return ws_ && ws_->job().has_unsaved_solve(); }
+  bool solving() const;  // Building, Running or Stopping
+  bool saving_solution() const { return ws_ && (ws_->job().saving() || ws_->awaiting_save()); }
 
   // ---- Instrumentation (gate, --measure).
   std::function<void()> on_first_grid;
@@ -95,89 +91,73 @@ class Document {
  private:
   void tick();
   void emit(const std::string& e);
-  void apply_job(const gs::app::JobModel::Update& u);
-  void apply_browser();
-  void apply_spot_summary(const std::string& spot_json, const std::string& name);
+  void bind_window();
+  // The Workspace's answers: prompts, save dialogs, closing.
+  void handle(const gs::app::Outcome& o);
+  void show_prompt(const gs::app::Prompt& p);
+  void ask_path(gs::app::SaveKind kind, const std::filesystem::path& proposed);
+  void close_confirmed();  // after Outcome::kClose
+  void settle_close();     // a close in progress that can no longer complete reports done(false)
+  void sync_status();      // the Workspace's status line into the status bar and the log
+  // Views.
   void apply_view();
-  void set_hover(int cls);
-  void set_tab(gs::app::Tab t);
-  void build_confirming_discard();
-  void build();
-  void go();
-  void open_solution_async();
-  void on_solution_opened(gs::app::SolutionRef sol, const gs::api::Status& st);
+  void apply_browser();
+  void apply_grid();
+  void apply_combo();
+  void apply_spot_summary();
+  void refresh_job_view();
+  void update_title();
+  void append_log(const std::string& line);
+  void copy_text(const std::string& text, const std::string& what);
+  // Shell items.
+  bool shell_command(std::string_view id);  // true when handled here
   void paste_config();
   void apply_tree_template(size_t index);
-  void push_undo(const std::string& label, const SpotDocument& before);
-  void set_spot(const SpotDocument& s);  // replaces the spot (undo / redo / edits): summary, stale tree
-  void copy_text(const std::string& text, const std::string& what);
-  void append_log(const std::string& line);
-  void refresh_job_view();
-  void close_step2(std::function<void(bool)> done);
-  void continue_save();  // starts the pending save once the solve has stopped
-  void finish_save(const gs::api::SaveResult& r);
-  gs::api::EngineOptions engine_options() const;
-  gs::api::Targets targets() const;
-  void update_title();
+  void load_range(size_t index);
+  void revert();
   void measure_tick();
   void finish_measurement();
-  gs::app::GridAppearance appearance() const;
-  std::string node_display(const std::string& path, const std::string& pio_id) const;
 
   App& app_;
+  gs::app::Workspace* ws_;
   int serial_;
-  std::filesystem::path file_;
-  bool browse_ = false;
-  SpotDocument spot_;
-  bool dirty_ = false;
   slint::ComponentHandle<DocumentWindow> window_;
-  std::unique_ptr<gs::app::JobModel> job_;
-  std::unique_ptr<gs::app::BrowserModel> browser_;
-  gs::app::SolutionRef loaded_;  // browse mode: the opened .isol
   MenuAdapter menus_;
-  GridAdapter grid_;
+  pk::StrategyGridFeed grid_;
+  pk::ActionSummaryFeed summary_;
+  pk::ComboDetailFeed combo_;
+  pk::LineFeed line_;
+  pk::HeatLegendFeed heat_;
   std::shared_ptr<slint::VectorModel<slint::SharedString>> log_;
   slint::Timer poll_timer_;
   slint::Timer measure_timer_, offscreen_timer_;
-  gs::app::UndoStack undo_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
-  // View state (per window; restored from WindowState).
-  gs::app::Tab tab_ = gs::app::Tab::kTree;
-  bool show_log_ = true, panel_node_ = true, panel_detail_ = true, panel_dock_ = true;
-  bool fill_by_weight_ = true, folded_hands_ = false;
-  float zoom_ = 1.0f;
-  gs::api::Performance perf_ = gs::api::Performance::kBalanced;
-  std::string backend_ = "hybrid";
-  bool text_focused_ = false;
-  std::string restore_path_;  // node path to restore once a source exists
+  // Browser interaction (gui_s1_components.md §4.2): hover / pin / focus / selection / ⌥ freeze, the
+  // action filter, the combo table's sort.
+  gs::app::GridInteraction interaction_;
+  gs::app::ActionFilter filter_;
+  gs::app::ComboSort combo_sort_ = gs::app::ComboSort::kEv;
+  bool combo_descending_ = true;
+  gs::app::ComboTable combo_table_;  // the shown table (Copy, header clicks)
+  std::string filter_path_;          // the node the filter applies to (cleared on navigation)
 
-  int hover_ = -1, pinned_ = -1;
-  // Save Solution: the app core's asynchronous save (core_shim.hpp). The outcome arrives in tick().
-  std::filesystem::path save_file_;
-  std::function<void(bool)> save_done_;
-  bool save_pending_ = false, saving_ = false;
-  bool solution_saved_ = false, went_ = false, autostart_ = false, opening_ = false;
-  bool first_grid_ = false, measuring_done_ = false, running_seen_ = false, closing_ = false;
+  // Closing and dialogs.
+  std::function<void(bool)> close_done_;  // a close in progress (request_close)
+  bool asking_ = false;                   // a prompt or file dialog of this window is open
+  bool closing_ = false;
+  bool fullscreen_ = false;
+  gs::app::WindowFrame frame_at_close_;
+
+  bool went_ = false, autostart_ = false;
+  bool first_grid_ = false, measuring_done_ = false, running_seen_ = false;
   int grid_updates_ = 0;
-  uint32_t shown_iteration_ = 0;
-  uint64_t poll_tick_ = 0;
-  std::string shown_path_;
+  std::string shown_path_, shown_status_, summary_for_;
   const gs::app::BrowserSnapshot* applied_ = nullptr;
   std::chrono::steady_clock::time_point running_since_{};
   FrameProbe probe_;
-  std::string status_;
-  bool fullscreen_ = false;
-  size_t log_seen_ = 0;          // job log lines already in log_
   int log_tick_ = 0;
-  std::string spot_summary_for_;  // spot JSON the tree-tab summary shows
+  bool text_focused_ = false;
 };
-
-// SVG path commands (100 x 100 box) of the exploitability trace: x = seconds, y = log10(% pot), with the
-// target line. Empty strings for fewer than two points.
-struct SparkPaths {
-  std::string line, target, caption;
-};
-SparkPaths sparkline_paths(const gs::api::Progress& p, double target);
 
 }  // namespace isolver

@@ -139,8 +139,9 @@ set(BUILD_SHARED_LIBS ${_gs_saved_shared})
 # isolver_gui: apps/isolver (C10' components in ui/, adapters app core <-> Slint in *.cpp; the S1 shell:
 # docs/design/gui_s1_shell.md)
 # ---------------------------------------------------------------------------------------------------------
-# isolver_shell: the shell's pure C++ parts (menu catalog, documents, recent files, window state), no Slint,
-# so apps/isolver/tests can test them without a window system.
+# isolver_shell: the shell's pure C++ parts (the merged menu catalog, template locations), no Slint, so
+# apps/isolver/tests can test them without a window system. Documents, recent files and window state are
+# the app core's (gpusolver_app: AppModel / Workspace).
 add_library(isolver_shell STATIC apps/isolver/shell_catalog.cpp apps/isolver/shell_store.cpp)
 target_include_directories(isolver_shell PUBLIC ${PROJECT_SOURCE_DIR}/apps/isolver)
 target_include_directories(isolver_shell SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
@@ -150,6 +151,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/main.cpp
   apps/isolver/adapters.cpp
   apps/isolver/app.cpp
+  apps/isolver/component_adapters.cpp
   apps/isolver/document.cpp
   apps/isolver/file_dialog.cpp
   apps/isolver/frame_probe.cpp

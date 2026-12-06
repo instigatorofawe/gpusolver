@@ -137,7 +137,9 @@ bool UiStateStore::load(std::string* error) {
         if (v.is_number()) splits_[k] = std::clamp(v.get<double>(), 0.0, 1.0);
     if (const auto d = j.find("documents"); d != j.end() && d->is_object())
       for (const auto& [k, v] : d->items())
-        if (v.is_object()) docs_[k] = {v.value("last_path", ""), v.value("view", ""), v.value("at", int64_t(0)), v.value("panels", "")};
+        if (v.is_object())
+          docs_[k] = {v.value("last_path", ""), v.value("view", ""), v.value("at", int64_t(0)),
+                      v.value("panels", "")};
     if (const auto o = j.find("open"); o != j.end() && o->is_array())
       for (const auto& v : *o)
         if (v.is_string()) open_.emplace_back(v.get<std::string>());

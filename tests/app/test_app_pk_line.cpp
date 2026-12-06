@@ -4,8 +4,8 @@
 // PokerUITests' sparklineGeometry and valueDisplayLabels).
 #include <cmath>
 
-#include "app/pk_cards.hpp"
 #include "app/line_view.hpp"
+#include "app/pk_cards.hpp"
 #include "app/pk_line.hpp"
 #include "fixtures.hpp"
 #include "test_framework.hpp"
@@ -14,8 +14,8 @@ using namespace gs::app;
 namespace api = gs::api;
 
 namespace {
-std::vector<LineBox> boxes_of(const api::NodeHeaderVec& line, const api::SeatVec& seats, const std::string& resolved,
-                              BandOrder order) {
+std::vector<LineBox> boxes_of(const api::NodeHeaderVec& line, const api::SeatVec& seats,
+                              const std::string& resolved, BandOrder order) {
   LineOptions o;
   o.band_order = order;
   o.seats = seats;

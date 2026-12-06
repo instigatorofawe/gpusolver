@@ -11,6 +11,8 @@
 //
 // Data: the C7 fixtures (tests/fixtures/api) and gs::app::sample_node() for what they lack (8 actions,
 // blocked classes, an empty range). Headless runs need no display, so the tests run in CI without Xvfb.
+#include <slint-platform.h>
+
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -19,7 +21,6 @@
 #include <fstream>
 #include <functional>
 #include <nlohmann/json.hpp>
-#include <slint-platform.h>
 #include <string>
 #include <thread>
 #include <vector>

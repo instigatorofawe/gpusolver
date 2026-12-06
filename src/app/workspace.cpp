@@ -104,6 +104,10 @@ Workspace::Workspace(WorkspaceEnv env, const Settings& settings, SpotDocument do
   browser_ = std::make_unique<BrowserModel>(env_.post_to_ui);
   ViewState v = d.view.empty() ? ViewState{} : ViewState::decode(d.view);
   if (d.view.empty()) v.units = settings.data.units;
+  // gui.md §2.14 (deviation register, tabs): a spot opens on Tree building (nothing to browse before
+  // Build), a solution on Browser (open_solution). The document's view keeps its mode, grid and units; the
+  // window's own last tab comes back through AppModel's UI state.
+  v.tab = Tab::kTree;
   browser_->set_view(v);
   GridAppearance a = browser_->appearance();
   a.palette = settings.action_palette();
@@ -241,12 +245,13 @@ Outcome Workspace::perform(std::string_view id) {
   if (!can(id)) return kind(Outcome::Kind::kDisabled);
 
   if (id == "file.close") return close(false);
-  if (id == "file.save") return !saves_in_place(document_) ? ask_save_spot(Pending::kNone) : done([&] {
-    Status st = document_.save();
-    set_status(st, "Save");
-    if (st.ok() && env_.on_file_used) env_.on_file_used(document_.file());
-    return st;
-  }());
+  if (id == "file.save")
+    return !saves_in_place(document_) ? ask_save_spot(Pending::kNone) : done([&] {
+      Status st = document_.save();
+      set_status(st, "Save");
+      if (st.ok() && env_.on_file_used) env_.on_file_used(document_.file());
+      return st;
+    }());
   if (id == "file.save_as") return ask_save_spot(Pending::kNone);
   if (id == "file.save_solution") return ask_save_solution(Pending::kNone);
   if (id == "edit.undo") return done(document_.undo() ? Status{} : Status{Code::kInvalidArgument, "nothing to undo", ""});
@@ -345,7 +350,8 @@ gs::api::Targets Workspace::go_targets() const {
 
 std::string Workspace::encode_panels(const Panels& p) {
   std::string s;
-  for (const auto& [on, name] : {std::pair{p.node, "node"}, {p.combo, "combo"}, {p.dock, "dock"}, {p.log, "log"}})
+  for (const auto& [on, name] :
+       {std::pair{p.node, "node"}, {p.combo, "combo"}, {p.dock, "dock"}, {p.log, "log"}})
     if (on) s += (s.empty() ? "" : ",") + std::string(name);
   return s.empty() ? "none" : s;
 }
@@ -356,7 +362,8 @@ Workspace::Panels Workspace::decode_panels(std::string_view s) {
   size_t start = 0;
   while (start <= s.size()) {
     const size_t comma = s.find(',', start);
-    const std::string_view t = s.substr(start, comma == std::string_view::npos ? std::string_view::npos : comma - start);
+    const std::string_view t =
+        s.substr(start, comma == std::string_view::npos ? std::string_view::npos : comma - start);
     p.node |= t == "node";
     p.combo |= t == "combo";
     p.dock |= t == "dock";
@@ -459,7 +466,8 @@ std::filesystem::path Workspace::proposed_solution() const {
 
 std::filesystem::path Workspace::proposed_spot() const {
   if (saves_in_place(document_)) return document_.file();
-  if (!document_.untitled()) return document_.file().parent_path() / (document_.file().stem().string() + ".ispot");
+  if (!document_.untitled())
+    return document_.file().parent_path() / (document_.file().stem().string() + ".ispot");
   if (env_.library_root.empty()) return document_.display_name() + ".ispot";
   return proposed_spot_path(env_.library_root, document_.display_name());
 }

@@ -16,7 +16,8 @@ struct SparkPoint {
 };
 // Points of a series in the unit square (x 0..1 left to right, y 0..1 bottom to top). Log y when `log_scale`
 // and every value is positive (exploitability spans decades). Empty input -> empty output.
-std::vector<SparkPoint> sparkline_points(const std::vector<double>& xs, const std::vector<double>& ys, bool log_scale);
+std::vector<SparkPoint> sparkline_points(const std::vector<double>& xs, const std::vector<double>& ys,
+                                         bool log_scale);
 
 struct SparklinePath {
   // SVG path commands in a view_width x 100 viewbox (y down), for a Slint Path element. A Path keeps the

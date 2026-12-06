@@ -6,14 +6,16 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
 
 #include "app.hpp"
 #include "app/cards.hpp"
 #include "app/commands.hpp"
+#include "app/file_io.hpp"
 #include "app/settings.hpp"
-#include "core_shim.hpp"
+#include "app/spot_document.hpp"
 #include "document.hpp"
 #include "file_dialog.hpp"
 #include "platform.hpp"
@@ -136,11 +138,12 @@ struct Gate {
   int native_unsupported = 0;
   std::map<std::string, int> native_result;
   std::vector<std::string> expected_clicks;
-  WindowState c_state;
+  gs::app::WindowFrame c_frame;
   int clicked_cls = -1;
   bool tab_clicks_ok = false;
   std::string tab_clicks_detail;
   Document* J = nullptr;  // bare_spot.json (gs.spot/1): File ▸ Save goes through Save As
+  int template_index = 0;  // Tree ▸ Templates: one whose tree differs from C's
 
   void record(const std::string& feature, bool pass, const std::string& detail) {
     char buf[900];
@@ -205,9 +208,10 @@ void Gate::build_steps() {
 
   add("solve-finished", [this] {
     if (A->solving()) return false;
-    record("document-window", win(A).is_visible() && std::string(A->window()->get_window_title()) == "S3_QsJh2h.ispot",
-           "one DocumentWindow per document; title '" + std::string(A->window()->get_window_title()) + "', state " +
-               std::string(gs::app::state_name(A->job().state())) + ", iteration " +
+    record("document-window",
+           win(A).is_visible() && std::string(A->window()->get_window_title()) == "S3_QsJh2h",
+           "one DocumentWindow per document; title '" + std::string(A->window()->get_window_title()) +
+               "', state " + std::string(gs::app::state_name(A->job().state())) + ", iteration " +
                std::to_string(A->job().progress().iteration));
     record("go-stop-jobmodel", A->job().progress().iteration > 0 && saw("command:solver.go"),
            "Build -> Ready -> Go (autostart through the menu command path) -> " +
@@ -215,11 +219,13 @@ void Gate::build_steps() {
     return true;
   }, 200);
   add("tree-tab", [this] {
-    record("tree-tab", A->tab() == Tab::kTree && A->window()->get_stats_rows()->row_count() >= 4 &&
-                           std::string(A->window()->get_board_text()) == "QsJh2h",
-           "spot opens on tab 1 (Tree building & calculation): board " + std::string(A->window()->get_board_text()) +
-               ", " + std::to_string(A->window()->get_stats_rows()->row_count()) + " stats rows, sparkline '" +
-               std::string(A->window()->get_big_spark_caption()) + "'");
+    record("tree-tab",
+           A->tab() == Tab::kTree && A->window()->get_stats_rows()->row_count() >= 4 &&
+               std::string(A->window()->get_board_text()) == "QsJh2h",
+           "spot opens on tab 1 (Tree building & calculation): board " +
+               std::string(A->window()->get_board_text()) + ", " +
+               std::to_string(A->window()->get_stats_rows()->row_count()) + " stats rows, sparkline '" +
+               std::string(A->window()->get_calc_spark().description) + "'");
     {
       auto& w = *A->window();
       const float y = w.get_log_scroll_y(), h = w.get_log_content_height(), v = w.get_log_visible_height();
@@ -311,9 +317,8 @@ void Gate::build_steps() {
     record("menu-catalog", dups.empty() && unplaced.empty(),
            "merged catalog (core + shell): no duplicate shortcuts (system ⌘H / ⌥⌘H included), every core command "
            "placed" + d);
-    const bool so = A->menus().enabled("file.save_solution");
-    info("save-solution", std::string("File ▸ Save Solution... is ") + (so ? "enabled" : "disabled") +
-                              (kCanSaveSolution ? "" : " (JobModel::save_solution is not in the app core on main)"));
+    record("save-solution-enabled", A->menus().enabled("file.save_solution"),
+           "File ▸ Save Solution... is enabled after the solve (JobModel::save_solution in the app core)");
     return true;
   });
   add("slint-menu-keys", [this] {
@@ -449,9 +454,13 @@ void Gate::build_steps() {
     return true;
   });
   add("bare-keys-check", [this] {
-    record("key-binding", saw("take-action:1") && saw("command:nav.up") && saw("command:nav.clear") &&
-                              saw("command:view.units"),
-           "browser FocusScope: '2' -> take-action(1), Backspace -> nav.up, Escape -> nav.clear, Space -> view.units");
+    const std::string seen = std::string(saw("take-action:1") ? "2" : "-") +
+                             (saw("command:nav.up") ? "B" : "-") + (saw("command:nav.clear") ? "E" : "-") +
+                             (saw("command:view.units") ? "S" : "-");
+    record("key-binding", seen == "2BES",
+           "browser FocusScope: '2' -> take-action(1), Backspace -> nav.up, Escape -> nav.clear, Space -> "
+           "view.units (" +
+               seen + ")");
     A->command("view.units.chips");
     A->command("nav.root");
     return true;
@@ -471,11 +480,100 @@ void Gate::build_steps() {
     record("cell-click", saw("cell-clicked:" + std::to_string(clicked_cls)) && w.get_pinned_cell() == clicked_cls && rows > 0,
            "pointer click on AJs -> cell-clicked, pinned, combo detail rows " + std::to_string(rows));
     shot(win(A), "s1_browser_pinned.png");
+    // The S1 components' integration (gui_s1_components.md §4.2): ⇧/⌘-click selection, keyboard focus, the
+    // action filter, the combo table's sort, through the window's callbacks as the components report them.
+    events.clear();
+    w.invoke_cell_toggled(gs::app::class_at(0, 0));  // AA
+    w.invoke_cell_toggled(gs::app::class_at(1, 1));  // KK
+    w.invoke_focus_moved(gs::app::class_at(2, 2));   // QQ
+    const auto& chips = A->browser().snapshot()->grid.actions;
+    if (!chips.empty()) w.invoke_action_clicked(chips.front().action, false);
+    return true;
+  });
+  add("components", [this] {
+    auto& w = *A->window();
+    const auto sel = w.get_grid_selected();
+    const auto states = w.get_chip_states();
+    int dimmed_chips = 0, selected_chips = 0, faded = 0;
+    for (size_t i = 0; i < states->row_count(); ++i) {
+      dimmed_chips += *states->row_data(i) == 2;
+      selected_chips += *states->row_data(i) == 1;
+    }
+    const auto bands = w.get_grid_bands();
+    for (size_t i = 0; i < bands->row_count(); ++i) faded += bands->row_data(i)->color.alpha() < 128;
+    const size_t matrix = w.get_combo_matrix()->row_count();
+    const size_t boxes = w.get_line_boxes()->row_count();
+    const size_t descriptions = w.get_grid_descriptions()->row_count();
+    const bool ok = sel->row_count() == 2 && w.get_pinned_cell() == clicked_cls &&
+                    w.get_grid_focus_cell() == gs::app::class_at(2, 2) && selected_chips == 1 &&
+                    (states->row_count() < 2 || dimmed_chips >= 1) &&
+                    (states->row_count() < 2 || faded > 0) && matrix == 16 && boxes >= 1 &&
+                    descriptions == 169 && w.get_combo_rows()->row_count() > 0;
+    record("components", ok,
+           "selection " + std::to_string(sel->row_count()) +
+               " (AA, KK), pin kept, focus QQ, filter: " + std::to_string(selected_chips) +
+               " chip selected / " + std::to_string(dimmed_chips) + " dimmed, " + std::to_string(faded) +
+               " bands at 25% alpha; combo suit matrix " + std::to_string(matrix) + ", line view " +
+               std::to_string(boxes) + " box(es), " + std::to_string(descriptions) + " cell descriptions");
+    // Combo sort: a click on the combo column, then again (direction flips).
+    const int before_col = w.get_combo_sort_column();
+    w.invoke_combo_sort_requested(0);
+    const int col = w.get_combo_sort_column();
+    const bool desc1 = w.get_combo_sort_descending();
+    w.invoke_combo_sort_requested(0);
+    record("combo-sort", before_col != 0 && col == 0 && w.get_combo_sort_descending() != desc1,
+           "header click -> sorted by combo (column " + std::to_string(col) + "), again -> direction flips");
+    A->command("view.mode.ev");
+    return true;
+  });
+  add("components-heat", [this] {
+    if (A->browser().loading()) return false;
+    auto& w = *A->window();
+    record(
+        "heat-legend",
+        w.get_show_heat() && w.get_heat_stops()->row_count() == 9 && !std::string(w.get_heat_low()).empty(),
+        "View ▸ EV -> HeatLegend under the grid: " + std::to_string(w.get_heat_stops()->row_count()) +
+            " stops, '" + std::string(w.get_heat_low()) + "' .. '" + std::string(w.get_heat_high()) + "'");
+    shot(win(A), "s1_browser_components.png");
+    A->command("view.mode.strategy");
+    events.clear();
+    press(win(A), u8(kc::Escape));  // 1: pin, focus cell and selection
+    return true;
+  });
+  add("esc-order", [this] {
+    auto& w = *A->window();
+    // Esc 1 (in the previous step): the pin and the focus cell; Esc 2: the selection; Esc 3: the filter.
+    const bool first = w.get_pinned_cell() == -1 && w.get_grid_focus_cell() == -1 &&
+                       w.get_grid_selected()->row_count() == 2 && !A->filter().empty();
+    press(win(A), u8(kc::Escape));
+    const bool second = w.get_grid_selected()->row_count() == 0 && !A->filter().empty();
+    press(win(A), u8(kc::Escape));
+    record("esc-order", first && second && A->filter().empty(),
+           std::string("Esc clears the pin and focus cell, then the selection, then the action filter "
+                       "(gui.md §2.12): ") +
+               (first ? "1" : "-") + (second ? "2" : "-") + (A->filter().empty() ? "3" : "-"));
+    // Line view: take the first action of the root box (re-branch) -> a child node.
+    const auto boxes = A->browser().line_boxes();
+    if (!boxes.empty() && !boxes.front().items.empty()) {
+      events.clear();
+      w.invoke_line_action_clicked(0, boxes.front().items.front().action);
+    }
+    return true;
+  });
+  add("line-view", [this] {
+    if (A->browser().loading()) return false;
+    const std::string path = A->browser().path();
+    record("line-view",
+           saw_prefix("line-action:0:") && path != "-" && A->window()->get_line_boxes()->row_count() >= 2,
+           "LineView action click on the root box -> re-branch to " + path + " (" +
+               std::to_string(A->window()->get_line_boxes()->row_count()) + " boxes)");
+    A->command("nav.root");
     events.clear();
     press(win(A), u8(kc::Escape));
     return true;
   });
   add("clipboard", [this] {
+    if (A->browser().loading()) return false;
     record("cell-unpin", saw("command:nav.clear") && A->window()->get_pinned_cell() == -1, "Escape -> nav.clear -> unpinned");
     saved_clipboard = std::string(A->window()->invoke_paste_from_clipboard());
     A->command("browser.copy_node_id");
@@ -550,11 +648,13 @@ void Gate::build_steps() {
     shot((*s)->window(), "s1_settings.png");
     (*s)->set_units_index(1);
     (*s)->invoke_apply();
-    const auto saved = gs::app::load_settings(app.config_dir() / "settings.json");
-    record("settings", (*s)->window().is_visible() && saved.data.units == gs::app::Units::kPotPercent &&
-                           app.settings().data.units == gs::app::Units::kPotPercent,
+    const auto saved = gs::app::load_settings(app.model().paths().settings_file);
+    record("settings",
+           (*s)->window().is_visible() && saved.data.units == gs::app::Units::kPotPercent &&
+               app.settings().data.units == gs::app::Units::kPotPercent,
            "Settings window (Appearance, Data, Solver, Files, Shortcuts) -> apply -> " +
-               (app.config_dir() / "settings.json").filename().string() + " in the --config-dir");
+               app.model().paths().settings_file.filename().string() +
+               " in the --config-dir (AppModel's SettingsStore)");
     (*s)->set_units_index(0);
     (*s)->invoke_apply();
     (*s)->set_select_tab(2);
@@ -669,14 +769,18 @@ void Gate::build_steps() {
     const fs::path want = app.config_dir() / "gate_saved.ispot";
     if (!fs::exists(want)) return false;
     bool recent = false;
-    for (const auto& p : app.recents().list()) recent |= fs::equivalent(p, want);
+    std::error_code ec;
+    for (const auto& r : app.model().recent().items()) recent |= fs::equivalent(r.path, want, ec);
     std::string title(A->window()->get_window_title());
-    record("save-as", A->file() == want && title == "gate_saved.ispot" && recent && !scripted->requests.empty() &&
-                          scripted->requests.back().kind == DialogKind::kSave,
-           "File ▸ Save Spot As -> save dialog (.ispot filter, default extension added) -> written atomically, title '" +
+    record("save-as",
+           A->file() == want && title == "gate_saved" && recent && !scripted->requests.empty() &&
+               scripted->requests.back().kind == DialogKind::kSave,
+           "File ▸ Save Spot As -> save dialog (.ispot filter, default extension added) -> written "
+           "atomically, title '" +
                title + "', in Open Recent");
-    SpotDocument d = SpotDocument::load(want);
-    info("save-as-content", "saved document name '" + d.name() + "', ui.view '" + d.doc["ui"].value("view", "") + "'");
+    const auto d = gs::app::load_spot_document(want);
+    info("save-as-content",
+         d ? "saved document name '" + d->name + "', ui.view '" + d->view + "'" : std::string("unreadable"));
     scripted->answers.push_back(docs / "S4_QsJh2h.ispot");
     app.app_command("file.open", A);
     return true;
@@ -725,35 +829,53 @@ void Gate::build_steps() {
   });
   add("window-state-close", [this] {
     if (waited < 3) return false;
-    c_state = C->current_window_state();
+    c_frame = C->current_frame();
     C->command("file.close");
     return true;
   });
   add("window-state-reopen", [this] {
     if (alive(C)) return false;
-    const auto stored = app.window_states().get(WindowStateStore::key_for(docs / "S3_QsJh2d.ispot"));
-    info("window-state-stored", stored ? "windows.json: " + std::to_string(int(stored->width)) + "x" +
-                                             std::to_string(int(stored->height)) + " at " + std::to_string(int(stored->x)) +
-                                             "," + std::to_string(int(stored->y)) + ", tab " + stored->tab
-                                       : std::string("nothing stored"));
+    const auto frame = app.model().ui_state().frame("spot");
+    const auto doc = app.model().ui_state().document(fs::weakly_canonical(docs / "S3_QsJh2d.ispot"));
+    info("window-state-stored", frame ? "state.json: spot frame " + std::to_string(frame->width) + "x" +
+                                            std::to_string(frame->height) + " at " +
+                                            std::to_string(frame->x) + "," + std::to_string(frame->y) +
+                                            "; document view '" + (doc ? doc->view : std::string("-")) +
+                                            "', panels '" + (doc ? doc->panels : std::string("-")) + "'"
+                                      : std::string("nothing stored"));
     C = app.open_path(docs / "S3_QsJh2d.ispot");
     return C != nullptr;
   });
   add("window-state", [this] {
     if (waited < 3) return false;
-    const auto now = C->current_window_state();
-    const bool size_ok = std::abs(now.width - c_state.width) <= 2 && std::abs(now.height - c_state.height) <= 2;
-    const bool pos_ok = std::abs(now.x - c_state.x) <= 4 && std::abs(now.y - c_state.y) <= 40;
-    record("window-state", size_ok && now.tab == "browser" && !now.show_log,
-           "close + reopen restores size " + std::to_string(int(now.width)) + "x" + std::to_string(int(now.height)) +
-               " (was " + std::to_string(int(c_state.width)) + "x" + std::to_string(int(c_state.height)) + "), tab " +
-               now.tab + ", log pane hidden");
-    info("window-position", "position " + std::to_string(int(now.x)) + "," + std::to_string(int(now.y)) + " (was " +
-                                std::to_string(int(c_state.x)) + "," + std::to_string(int(c_state.y)) + ")" +
+    const auto now = C->current_frame();
+    const bool size_ok =
+        std::abs(now.width - c_frame.width) <= 2 && std::abs(now.height - c_frame.height) <= 2;
+    const bool pos_ok = std::abs(now.x - c_frame.x) <= 4 && std::abs(now.y - c_frame.y) <= 40;
+    const bool browser = C->tab() == gs::app::Tab::kBrowser;
+    const bool log_hidden = C->workspace() && !C->workspace()->panels().log;
+    record("window-state", size_ok && browser && log_hidden,
+           "close + reopen restores size " + std::to_string(now.width) + "x" + std::to_string(now.height) +
+               " (was " + std::to_string(c_frame.width) + "x" + std::to_string(c_frame.height) + "), tab " +
+               (browser ? "browser" : "tree") + ", log pane " + (log_hidden ? "hidden" : "shown") +
+               " (AppModel UiStateStore)");
+    info("window-position", "position " + std::to_string(now.x) + "," + std::to_string(now.y) + " (was " +
+                                std::to_string(c_frame.x) + "," + std::to_string(c_frame.y) + ")" +
                                 (pos_ok ? "" : " (the window manager placed it)"));
-    // An undoable spot edit: Tree ▸ Templates.
+    // An undoable spot edit: Tree ▸ Templates (a template whose tree differs from the spot's).
+    const auto tree_of = [](const std::string& spot_json) {
+      const auto j = nlohmann::json::parse(spot_json, nullptr, false);
+      return j.is_object() && j.contains("tree") ? j["tree"].dump() : std::string();
+    };
+    const std::string mine = tree_of(C->workspace()->document().doc().spot_json);
+    for (size_t i = 0; i < app.templates().size(); ++i)
+      if (const auto t = gs::app::load_spot_document(app.templates()[i].path);
+          t && tree_of(t->spot_json) != mine) {
+        template_index = int(i);
+        break;
+      }
     events.clear();
-    C->command("tree.template:0");
+    C->command("tree.template:" + std::to_string(template_index));
     return true;
   });
   add("undo", [this] {
@@ -764,6 +886,7 @@ void Gate::build_steps() {
     record("undo", dirty && undo_title == "Undo Use Tree Template" && C->menus().title("edit.redo") == "Redo Use Tree Template",
            "Tree ▸ Templates ▸ " + std::string("(first)") + " -> title '" + title + "', Edit ▸ '" + undo_title +
                "' -> undone, Redo offered");
+    C->command("edit.redo");  // an unsaved edit again (undo back to the saved state is not one)
     events.clear();
     C->command("file.close");
     return true;
@@ -772,19 +895,20 @@ void Gate::build_steps() {
     auto* c = app.confirm_dialog();
     if (!c || !(*c)->window().is_visible()) return false;
     shot((*c)->window(), "s1_close_guard.png");
-    app.answer_confirm(Answer::kCancel);
+    app.answer_confirm(DialogChoice::kCancel);
     return true;
   });
   add("close-guard-spot-cancel", [this] {
-    record("close-guard-spot", alive(C) && saw_prefix("confirm:Do you want to save the changes"),
-           "Close with unsaved spot edits -> 'Save... / Cancel / Don't Save'; Cancel keeps the window");
-    C->command("file.close");
+    if (waited < 1) return false;
+    record("close-guard-spot", alive(C) && saw_prefix("confirm:Save the changes"),
+           "Close with unsaved spot edits -> 'Save… / Cancel / Don't Save'; Cancel keeps the window");
+    if (alive(C)) C->command("file.close");
     return true;
   });
   add("close-guard-spot-discard", [this] {
     auto* c = app.confirm_dialog();
     if (!c || !(*c)->window().is_visible()) return false;
-    app.answer_confirm(Answer::kDestructive);
+    app.answer_confirm(DialogChoice::kDestructive);
     return true;
   });
   add("close-guard-solve", [this] {
@@ -799,14 +923,16 @@ void Gate::build_steps() {
     if (!c || !(*c)->window().is_visible()) return false;
     const std::string accept((*c)->get_accept_text());
     shot((*c)->window(), "s1_close_guard_solve.png");
-    app.answer_confirm(Answer::kCancel);
-    record("close-guard-solve", alive(A) && saw_prefix("confirm:Do you want to save the solution"),
-           "Close with an unsaved solve (D25) -> asks (accept button '" + accept + "'); Cancel keeps the window");
+    app.answer_confirm(DialogChoice::kCancel);
+    record("close-guard-solve", alive(A) && saw_prefix("confirm:Save the solve") && accept == "Save…",
+           "Close with an unsaved solve (D25) -> asks (accept button '" + accept +
+               "'); Cancel keeps the window");
     info("open-files", "macOS: Apple Event 'open documents' handler (Finder, Dock-icon drop, open -a) and "
                        "CFBundleDocumentTypes; in-window file drops: not supported by Slint's winit backend");
     // A bare gs.spot/1 .json: File ▸ Save must not rewrite it as gs.spotdoc/1 (it goes through Save As).
-    const SpotDocument src = SpotDocument::load(docs / "S3_QsJh2h.ispot");
-    write_text_atomic(docs / "bare_spot.json", src.doc["spot"].dump(2) + "\n");
+    const auto src = gs::app::load_spot_document(docs / "S3_QsJh2h.ispot");
+    gs::app::write_file_atomic(docs / "bare_spot.json",
+                               nlohmann::json::parse(src ? src->spot_json : "{}").dump(2) + "\n");
     J = app.open_path(docs / "bare_spot.json");
     if (!J) {
       record("json-save", false, "could not open bare_spot.json");
@@ -825,7 +951,8 @@ void Gate::build_steps() {
     if (!fs::exists(saved)) return false;
     std::string schema;
     try {
-      schema = nlohmann::json::parse(read_text(docs / "bare_spot.json")).value("schema", "");
+      schema = nlohmann::json::parse(gs::app::read_file(docs / "bare_spot.json").value_or("{}"))
+                   .value("schema", "");
     } catch (const std::exception& e) {
       schema = e.what();
     }
@@ -835,28 +962,71 @@ void Gate::build_steps() {
            "File ▸ Save on a gs.spot/1 .json -> save dialog with 'bare_spot.ispot'; the .json keeps schema '" +
                schema + "', the window now edits " + J->file().filename().string());
     J->command("file.close");
-    // File ▸ Save Solution... through the app core's asynchronous save (once src/app has it).
-    if (kCanSaveSolution && A->menus().enabled("file.save_solution")) {
-      scripted->answers.push_back(docs / "gate_solution");
-      A->command("file.save_solution");
-    }
+    // File ▸ Save Solution... through the app core's asynchronous save (JobModel::save_solution).
+    scripted->answers.push_back(docs / "gate_solution");
+    A->command("file.save_solution");
     return true;
   });
-  add("save-solution", [this] {
-    if (!kCanSaveSolution) {
-      info("save-solution-run", "skipped: JobModel::save_solution is not in the app core on main");
-      return true;
-    }
-    if (A->saving_solution()) return false;
-    const fs::path f = docs / "gate_solution.isol";
-    std::error_code ec;
-    record("save-solution", fs::exists(f, ec) && !A->has_unsaved_solve() &&
-                                A->spot().doc.contains("solutions"),
-           "File ▸ Save Solution... -> JobModel::save_solution (helper thread in the app core) -> outcome in "
-           "poll -> " + f.filename().string() + " (" + std::to_string(fs::exists(f, ec) ? fs::file_size(f, ec) : 0) +
-               " bytes), recorded in the spot, the solve counts as saved");
+  add(
+      "save-solution",
+      [this] {
+        if (waited < 1 || A->saving_solution()) return false;
+        const fs::path f = docs / "gate_solution.isol";
+        std::error_code ec;
+        const bool recorded = A->workspace() && !A->workspace()->document().doc().solutions.empty();
+        record("save-solution", fs::exists(f, ec) && !A->has_unsaved_solve() && recorded,
+               "File ▸ Save Solution... -> JobModel::save_solution (helper thread in the app core) -> "
+               "outcome in "
+               "poll -> " +
+                   f.filename().string() + " (" +
+                   std::to_string(fs::exists(f, ec) ? fs::file_size(f, ec) : 0) +
+                   " bytes), recorded in the spot, the solve counts as saved");
+        // The close guard's Save button (D25): solve B, then close it and answer Save….
+        if (!alive(B)) return true;
+        B->start_autostart();
+        return true;
+      },
+      300);
+  add(
+      "close-guard-save-solve",
+      [this] {
+        if (!alive(B)) {
+          record("close-guard-save", false, "the second window is gone");
+          return true;
+        }
+        const auto st = B->job().state();
+        if (st != gs::api::JobState::kFinished && st != gs::api::JobState::kStopped) return false;
+        events.clear();
+        B->request_close();
+        return true;
+      },
+      300);
+  add("close-guard-save-ask", [this] {
+    if (!alive(B)) return true;
+    auto* c = app.confirm_dialog();
+    if (!c || !(*c)->window().is_visible()) return false;
+    shot((*c)->window(), "s1_close_guard_save.png");
+    scripted->answers.push_back(docs / "gate_close_save");
+    app.answer_confirm(DialogChoice::kAccept);  // "Save…"
     return true;
-  }, 300);
+  });
+  add(
+      "close-guard-save",
+      [this] {
+        const fs::path f = docs / "gate_close_save.isol";
+        std::error_code ec;
+        if (alive(B) && !saw("closed")) return false;
+        record("close-guard-save",
+               !alive(B) && fs::exists(f, ec) && saw_prefix("confirm:Save the solve") &&
+                   saw("prompt-answer:Save…"),
+               "Close with an unsaved solve -> 'Save…' -> save dialog -> JobModel::save_solution on its "
+               "helper thread "
+               "(the UI keeps running) -> the window closes once " +
+                   f.filename().string() + " is written (" +
+                   std::to_string(fs::exists(f, ec) ? fs::file_size(f, ec) : 0) + " bytes)");
+        return true;
+      },
+      300);
 }
 
 }  // namespace
@@ -866,6 +1036,7 @@ fs::path prepare_gate(const std::string& dir) {
   std::error_code ec;
   fs::remove_all(d / "config", ec);
   fs::remove_all(d / "docs", ec);
+  fs::remove_all(d / "library", ec);
   fs::create_directories(d / "docs");
   fs::create_directories(d / "config");
   const fs::path ex = fs::path(GPUSOLVER_SOURCE_DIR) / "schemas" / "examples";
@@ -878,11 +1049,8 @@ std::shared_ptr<int> run_gate(App& app, const std::string& dir) {
   auto g = std::make_shared<Gate>(app, dir);
   auto result = std::make_shared<int>(-1);
   app.on_event = [g](const std::string& e) { g->events.push_back(e); };
-  // A library inside the gate directory: dialogs start there and nothing is created in the user's folders.
-  auto s = app.settings();
-  s.files.library_root = (fs::path(dir) / "library").string();
-  fs::create_directories(fs::path(dir) / "library" / "Trees");
-  app.set_settings(s);
+  // The library is inside the gate directory (LaunchOptions::library_root, main.cpp): dialogs start there and
+  // nothing is created in the user's folders.
   app.start();
   if (app.documents().empty()) {
     std::fprintf(stderr, "isolver-gui: gate: the first document did not open\n");
@@ -905,7 +1073,7 @@ std::shared_ptr<int> run_gate(App& app, const std::string& dir) {
       // Quit through the guard: the unsaved solve asks once more; answer Don't Save.
       g->app.request_quit();
       slint::Timer::single_shot(std::chrono::milliseconds(kTickMs * 2), [g] {
-        g->app.answer_confirm(Answer::kDestructive);
+        g->app.answer_confirm(DialogChoice::kDestructive);
         slint::Timer::single_shot(std::chrono::milliseconds(kTickMs * 2), [g] {
           if (!g->app.quitting() || !g->app.documents().empty()) g->app.quit_now(0);
           g->app.on_event = nullptr;

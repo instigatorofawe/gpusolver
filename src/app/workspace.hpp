@@ -127,8 +127,8 @@ class Workspace {
   };
   const Panels& panels() const { return panels_; }
   void set_panels(const Panels& p) { panels_ = p; }
-  static std::string encode_panels(const Panels& p);   // "node,combo,dock,log" (the ones shown)
-  static Panels decode_panels(std::string_view s);     // "" = the defaults
+  static std::string encode_panels(const Panels& p);  // "node,combo,dock,log" (the ones shown)
+  static Panels decode_panels(std::string_view s);    // "" = the defaults
   int zoom() const { return zoom_; }  // -3 .. +3 steps (gui.md §2.13 "Zoom"); 0 = 100 %
   // U1-4: while a text field has focus, bare keys (⌫, 1-9, Esc, Space) are the field's, not commands.
   void set_text_input_active(bool on) { text_input_active_ = on; }

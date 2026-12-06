@@ -61,11 +61,11 @@ class SolutionLoader {
   // Shared with the helper thread, which may outlive the loader (see the destructor).
   struct Task {
     std::mutex mu;
-    gs::api::SolutionProbe probe;          // guarded by mu
-    gs::api::Solution* opened = nullptr;   // guarded by mu; +1 reference until taken or released
-    gs::api::Status open_status;           // guarded by mu
-    bool abandoned = false;                // guarded by mu: the loader is gone, release what arrives
-    std::atomic<int> done{0};              // 1: probe result ready, 2: open result ready
+    gs::api::SolutionProbe probe;         // guarded by mu
+    gs::api::Solution* opened = nullptr;  // guarded by mu; +1 reference until taken or released
+    gs::api::Status open_status;          // guarded by mu
+    bool abandoned = false;               // guarded by mu: the loader is gone, release what arrives
+    std::atomic<int> done{0};             // 1: probe result ready, 2: open result ready
   };
   void run_open();
   void finish_thread();  // joins a thread that has already posted its result (never blocks for long)

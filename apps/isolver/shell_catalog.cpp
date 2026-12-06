@@ -37,9 +37,10 @@ constexpr Shortcut kFullScreen = {"F", true, false, false, true};  // ⌃⌘F
 constexpr Shortcut kFullScreen = {"F11", false, false, false, false};
 #endif
 
-// gui.md §2.12 items the core catalog does not have: the v0.2 / v0.3 items (disabled, never hidden), the window
-// items, Revert, the Open Recent / Load Range helpers, Analysis and Favorites. A core id never appears here:
-// shell_catalog_no_shadowed_core_ids (apps/isolver/tests) fails on one, so the core entry is the only one.
+// gui.md §2.12 items the core catalog does not have: the v0.2 / v0.3 items (disabled, never hidden), the
+// window items, Revert, the Open Recent / Load Range helpers, Analysis and Favorites. A core id never appears
+// here: shell_catalog_no_shadowed_core_ids (apps/isolver/tests) fails on one, so the core entry is the only
+// one.
 constexpr std::array kExtras = {
     // File
     Extra{"file.revert", M::kFile, "Revert to Saved", None()},
@@ -88,10 +89,11 @@ struct Owner {
   std::string_view id, owner;
 };
 constexpr std::array kOwners = {
-    Owner{"file.save_range_as", "U3"},    Owner{"nav.rank_next", "U4a"},       Owner{"nav.rank_prev", "U4a"},
-    Owner{"nav.suit_next", "U4a"},        Owner{"nav.suit_prev", "U4a"},       Owner{"nav.outer_rank_next", "U4a"},
-    Owner{"nav.outer_rank_prev", "U4a"},  Owner{"nav.outer_suit_next", "U4a"}, Owner{"nav.outer_suit_prev", "U4a"},
-    Owner{"nav.choose_card", "U4a"},
+    Owner{"file.save_range_as", "U3"},   Owner{"nav.rank_next", "U4a"},
+    Owner{"nav.rank_prev", "U4a"},       Owner{"nav.suit_next", "U4a"},
+    Owner{"nav.suit_prev", "U4a"},       Owner{"nav.outer_rank_next", "U4a"},
+    Owner{"nav.outer_rank_prev", "U4a"}, Owner{"nav.outer_suit_next", "U4a"},
+    Owner{"nav.outer_suit_prev", "U4a"}, Owner{"nav.choose_card", "U4a"},
 };
 
 // Pio equivalents and extra keys of core commands (cheat sheet; gui.md §2.14).
@@ -120,14 +122,16 @@ constexpr std::array kLayout = {
     MenuSlot{"file.new", M::kFile, "s0"},
     MenuSlot{"file.new_from_template", M::kFile, "sub:templates"},
     MenuSlot{"file.open", M::kFile, "s1"},
-    MenuSlot{"file.recent.clear", M::kFile, "sub:recent"},  // after the recent files (file.open_recent: anchor)
+    MenuSlot{"file.recent.clear", M::kFile,
+             "sub:recent"},  // after the recent files (file.open_recent: anchor)
     MenuSlot{"file.close", M::kFile, "s2"},
     MenuSlot{"file.save", M::kFile, "s2"},
     MenuSlot{"file.save_as", M::kFile, "s2"},
     MenuSlot{"file.revert", M::kFile, "s2"},
     MenuSlot{"file.save_solution", M::kFile, "s3"},
     MenuSlot{"file.edit_as_new", M::kFile, "s3"},
-    MenuSlot{"file.ranges_folder", M::kFile, "sub:load_range"},  // after the range files (file.load_range: anchor)
+    MenuSlot{"file.ranges_folder", M::kFile,
+             "sub:load_range"},  // after the range files (file.load_range: anchor)
     MenuSlot{"file.save_range_as", M::kFile, "s4"},
     MenuSlot{"file.export.csv", M::kFile, "sub:export"},
     MenuSlot{"file.export.image", M::kFile, "sub:export"},

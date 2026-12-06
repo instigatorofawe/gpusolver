@@ -3,9 +3,9 @@
 // S2's U3 replaces the left side with the spot editor (ranges, board, sizes, options); the calculation
 // column stays. In browse mode (an .isol) the tab is read-only and offers Edit Spot as New.
 import { Button, ScrollView, Palette } from "std-widgets.slint";
-import { InfoRow } from "types.slint";
+import { InfoRow, SparkData } from "types.slint";
 import { Theme } from "theme.slint";
-import { Sparkline } from "sparkline.slint";
+import { Sparkline } from "components/sparkline.slint";
 
 component KeyValues inherits VerticalLayout {
     in property <[InfoRow]> rows;
@@ -32,9 +32,8 @@ export component TreeTab inherits Rectangle {
     in property <string> ranges-text;
     in property <string> sizes-text;
     in property <[InfoRow]> stats-rows;
-    in property <string> spark-commands;
-    in property <string> spark-target;
-    in property <string> spark-caption;
+    in property <SparkData> spark;
+    out property <float> spark-aspect: spark-view.width / Math.max(1px, spark-view.height);
     in property <bool> can-build;
     in property <bool> can-go;
     in property <bool> can-stop;
@@ -114,12 +113,18 @@ export component TreeTab inherits Rectangle {
                     }
                 }
                 KeyValues { rows: stats-rows; label-width: 100px; }
-                Sparkline {
+                spark-view := Sparkline {
                     height: 90px;
-                    commands: spark-commands;
-                    target-commands: spark-target;
-                    caption: spark-caption;
+                    background: Theme.window-bg;
+                    commands: spark.commands;
+                    view-width: spark.view-width;
+                    last-x: spark.last-x;
+                    last-y: spark.last-y;
+                    target-y: spark.target-y;
+                    description: spark.description;
+                    empty-text: "No trace yet";
                 }
+                Text { text: spark.description; color: Theme.text-dim; font-size: Theme.font-small; }
                 Text { text: "Exploitability, % of the starting pot (log scale) vs time; grey = target"; color: #7a7a7a; font-size: Theme.font-small; wrap: word-wrap; }
             }
         }

@@ -166,19 +166,25 @@ jobs:
       - name: Configure
         run: cmake --preset ${{ matrix.preset }} -B build/gui -G Ninja -DGPUSOLVER_BUILD_GUI=ON -DGPUSOLVER_BUILD_BENCH=OFF
 
+      # The app core and its tests, the shell (isolver_gui), its pure C++ tests, the components' gallery and
+      # input tests (headless: Slint's software renderer) and the isolver CLI, whose end-to-end tests
+      # (isolver_*) the ctest filter below also selects.
       - name: Build
-        run: cmake --build build/gui --target gpusolver_app_tests isolver_gui
+        run: cmake --build build/gui --target gpusolver_app_tests isolver_gui isolver_shell_tests isolver_components isolver
 
-      - name: App core tests
-        run: ctest --test-dir build/gui -R gpusolver_app --output-on-failure
+      - name: App core, shell, component and CLI tests
+        run: ctest --test-dir build/gui -R "gpusolver_app|isolver" --output-on-failure
 
-      # Headless smoke on Linux: the component gallery, and the feature gate on a synthetic solve
-      # (Xvfb + Mesa; no timing assertions; isolver-gui exits 1 when a gate check fails). macOS runners have a window server but no unlocked session
-      # guarantee, so the GUI is only built there.
+      # Headless runs on Linux (Xvfb + Mesa; no timing assertions): the self-terminating smoke run, the
+      # component gallery and the feature gate on a synthetic solve (isolver-gui exits 1 when a smoke or gate
+      # check fails). macOS runners have a window server but no unlocked session guarantee, so the GUI's
+      # windowed runs are Linux-only; the ctest above covers macOS's headless parts.
       - name: GUI smoke (Linux, Xvfb)
         if: runner.os == 'Linux'
         run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' timeout 120 \
+            ./build/gui/isolver-gui --engine hu_postflop_stub --smoke --auto-quit 60
           xvfb-run -a -s '-screen 0 1600x1000x24' timeout 120 ./build/gui/isolver-gui --gallery --auto-quit 2
-          xvfb-run -a -s '-screen 0 1600x1000x24' timeout 180 \
+          xvfb-run -a -s '-screen 0 1600x1000x24' timeout 240 \
             ./build/gui/isolver-gui --engine hu_postflop_stub --gate "$RUNNER_TEMP/gate" --report "$RUNNER_TEMP/gate.txt"
           cat "$RUNNER_TEMP/gate.txt"

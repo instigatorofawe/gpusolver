@@ -6,7 +6,8 @@
 
 namespace gs::app {
 
-std::vector<SparkPoint> sparkline_points(const std::vector<double>& xs, const std::vector<double>& ys, bool log_scale) {
+std::vector<SparkPoint> sparkline_points(const std::vector<double>& xs, const std::vector<double>& ys,
+                                         bool log_scale) {
   const size_t n = std::min(xs.size(), ys.size());
   std::vector<SparkPoint> out;
   if (n == 0) return out;
