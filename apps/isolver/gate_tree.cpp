@@ -1,5 +1,6 @@
 #include "gate_tree.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -370,12 +371,14 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     const auto good = field(9);
     type(win(), ", zz");
     const auto bad = field(9);
+    std::string tip = std::string(good.tip).substr(0, 40);
+    std::replace(tip.begin(), tip.end(), '\n', ' ');  // one line per record
     record("u3-sizes",
            oop == "33, 75" && ip == "33, 75" && std::string(good.tip).find("Engine form") != std::string::npos &&
                bad.state == 3 && !std::string(bad.message).empty() &&
                spot()["tree"]["sizes"]["flop"][0].value("bet", std::string()) == "33, 75",
-           "flop OOP bet '33, 75' -> OOP '" + oop + "', IP '" + ip + "' (Same sizes), tooltip '" +
-               std::string(good.tip).substr(0, 40) + "…'; then ', zz' -> field '" + std::string(bad.text) +
+           "flop OOP bet '33, 75' -> OOP '" + oop + "', IP '" + ip + "' (Same sizes), tooltip '" + tip +
+               "…'; then ', zz' -> field '" + std::string(bad.text) +
                "', red: '" + std::string(bad.message) + "', the document keeps '" +
                spot()["tree"]["sizes"]["flop"][0].value("bet", std::string()) + "'");
     for (int i = 0; i < 4; ++i) press(win(), u8(kc::Backspace));

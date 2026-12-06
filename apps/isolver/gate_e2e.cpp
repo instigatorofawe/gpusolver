@@ -244,7 +244,9 @@ void E2E::build_steps() {
     if (notifier && !*rendered && waited < kWindowTicks) return false;
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     const auto size = win(A).size();
-    const std::string geometry = std::to_string(size.width) + " x " + std::to_string(size.height) + " px";
+    const float scale = win(A).scale_factor() > 0 ? win(A).scale_factor() : 1.0f;
+    const std::string geometry = std::to_string(int(std::lround(float(size.width) / scale))) + " x " +
+                                 std::to_string(int(std::lround(float(size.height) / scale))) + " (logical px)";
     info("e2e-window", !notifier ? "the renderer reports no frames: not waiting for the first one (" + geometry + ")"
                        : *rendered ? "first frame after about " + std::to_string(ms) + " ms, " + geometry
                                    : "no frame after " + std::to_string(ms) + " ms (window not composited?), " +
