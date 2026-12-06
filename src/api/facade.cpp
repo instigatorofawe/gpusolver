@@ -1,0 +1,372 @@
+// gs::api facade: Job, Solution and Store over session::JobCore (C1 over C8). Every entry point is noexcept
+// and catches everything. The backend factory (registry.cpp) decides which engine runs behind a job; in W0
+// it is the synthetic stub (src/api/stub), E5 switches it to the HU engine adapter.
+#include <atomic>
+#include <fstream>
+#include <mutex>
+#include <new>
+#include <stdexcept>
+
+#include "api/internal.hpp"
+#include "gpusolver/api/engine.hpp"
+#include "session/job_core.hpp"
+#include "session/query_queue.hpp"
+
+namespace gs::api {
+
+namespace {
+template <class F>
+Status guarded(F&& f) noexcept {
+  try {
+    return f();
+  } catch (const std::bad_alloc&) {
+    return {Code::kOutOfMemory, "out of memory", ""};
+  } catch (const std::invalid_argument& e) {
+    return {Code::kInvalidArgument, e.what(), ""};
+  } catch (const std::exception& e) {
+    return {Code::kInternal, e.what(), ""};
+  } catch (...) {
+    return {Code::kInternal, "unknown error", ""};
+  }
+}
+std::string code_message(Code c) {
+  switch (c) {
+    case Code::kCancelled: return "cancelled";
+    case Code::kStale: return "solution is stale (rebuilt or closed)";
+    case Code::kInternal: return "internal error";
+    default: return std::string(session::code_name(c));
+  }
+}
+}  // namespace
+
+// ---------------------------------------------------------------------------------------------------------
+// Job
+// ---------------------------------------------------------------------------------------------------------
+struct Job::Impl {
+  std::atomic<int32_t> rc{1};
+  std::shared_ptr<session::JobCore> core;
+  std::mutex mu;
+  Solution* live = nullptr;  // cached live Solution of generation live_gen (holds one reference)
+  uint64_t live_gen = 0;
+};
+
+struct Solution::Impl {
+  std::atomic<int32_t> rc{1};
+  // Live view of a job ...
+  std::shared_ptr<session::JobCore> core;
+  uint64_t generation = 0;
+  // ... or a loaded solution, served inline on the caller's thread.
+  std::unique_ptr<session::SolveBackend> backend;
+  session::QueryQueue queue;
+  std::string spot, provenance;
+  Capabilities caps;
+
+  Code run(uint64_t epoch, const std::function<void(session::SolveBackend&)>& fn) noexcept {
+    if (core) return core->query(generation, epoch, fn);
+    if (!backend) return Code::kStale;
+    return queue.submit(epoch, [&] { fn(*backend); });
+  }
+};
+
+Job::Job() : impl_(new Impl) {}
+Job::~Job() {
+  if (impl_->live) gs_api_solution_release(impl_->live);
+  if (impl_->core) impl_->core->shutdown();
+  delete impl_;
+}
+
+Job* job_create(const std::string& engine_id, Status& out) noexcept {
+  out = {};
+  try {
+    auto core = session::JobCore::create(engine_id, detail::backend_factory(), out, detail::job_options(engine_id));
+    if (!core) return nullptr;
+    Job* j = new Job();
+    j->impl_->core = std::move(core);
+    return j;
+  } catch (const std::bad_alloc&) {
+    out = {Code::kOutOfMemory, "out of memory", ""};
+  } catch (...) {
+    out = {Code::kInternal, "job_create failed", ""};
+  }
+  return nullptr;
+}
+
+Status Job::build(const std::string& spot_json, const EngineOptions& o) noexcept {
+  return guarded([&] { return impl_->core->build(spot_json, o); });
+}
+Status Job::go(const Targets& t) noexcept {
+  return guarded([&] { return impl_->core->go(t); });
+}
+Status Job::stop() noexcept {
+  return guarded([&] { return impl_->core->stop(); });
+}
+Status Job::set_performance(Performance p, int32_t threads) noexcept {
+  return guarded([&] { return impl_->core->set_performance(p, threads); });
+}
+Status Job::close() noexcept {
+  return guarded([&] { return impl_->core->close(); });
+}
+Progress Job::progress(uint64_t log_cursor) const noexcept { return impl_->core->progress(log_cursor); }
+Progress Job::wait_progress(uint64_t after_seq, int32_t timeout_ms, uint64_t log_cursor) const noexcept {
+  return impl_->core->wait_progress(after_seq, timeout_ms, log_cursor);
+}
+
+Solution* Job::solution() noexcept {
+  try {
+    if (!session::solution_available(impl_->core->state())) return nullptr;
+    const uint64_t gen = impl_->core->generation();
+    std::lock_guard lk(impl_->mu);
+    if (!impl_->live || impl_->live_gen != gen) {
+      if (impl_->live) gs_api_solution_release(impl_->live);
+      impl_->live = nullptr;
+      Solution* s = new Solution();
+      s->impl_->core = impl_->core;
+      s->impl_->generation = gen;
+      impl_->live = s;
+      impl_->live_gen = gen;
+    }
+    gs_api_solution_retain(impl_->live);  // +1 for the caller
+    return impl_->live;
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+SaveResult Job::save(const std::string& file, SaveMode mode) noexcept { return impl_->core->save(file, mode); }
+
+Status Job::set_locks(const std::string&) noexcept { return {Code::kUnsupported, "node locking is v0.3", ""}; }
+std::string Job::command(const std::string&) noexcept {
+  try {
+    return "error: the UPI interpreter is v0.3";
+  } catch (...) {
+    return {};
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Solution
+// ---------------------------------------------------------------------------------------------------------
+Solution::Solution() : impl_(new Impl) {}
+Solution::~Solution() { delete impl_; }
+
+std::string Solution::spot_json() const noexcept {
+  try {
+    return impl_->core ? impl_->core->spot_json() : impl_->spot;
+  } catch (...) {
+    return {};
+  }
+}
+std::string Solution::provenance_json() const noexcept {
+  try {
+    return impl_->core ? impl_->core->provenance_json() : impl_->provenance;
+  } catch (...) {
+    return {};
+  }
+}
+Capabilities Solution::capabilities() const noexcept {
+  return impl_->core ? impl_->core->capabilities() : impl_->caps;
+}
+
+NavResult Solution::navigate(const NodeQuery& q) noexcept {
+  NavResult r;
+  try {
+    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) { r = b.navigate(q); });
+    if (c != Code::kOk) r = NavResult{{c, code_message(c), q.path}, {}, {}};
+    r.node.status = r.status;
+  } catch (...) {
+    r.status = {Code::kInternal, "navigate failed", q.path};
+  }
+  return r;
+}
+
+LineResult Solution::line(const std::string& path) noexcept {
+  LineResult r;
+  try {
+    const Code c = impl_->run(0, [&](session::SolveBackend& b) { r = b.line(path); });
+    if (c != Code::kOk) r = LineResult{{c, code_message(c), path}, {}};
+  } catch (...) {
+    r.status = {Code::kInternal, "line failed", path};
+  }
+  return r;
+}
+
+NodeView Solution::node(const NodeQuery& q) noexcept {
+  NodeView r;
+  try {
+    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) { r = b.node(q); });
+    if (c != Code::kOk) {
+      r = NodeView{};
+      r.status = {c, code_message(c), q.path};
+    }
+  } catch (...) {
+    r.status = {Code::kInternal, "node failed", q.path};
+  }
+  return r;
+}
+
+ChanceView Solution::chance(const std::string& path) noexcept {
+  ChanceView r;
+  try {
+    const Code c = impl_->run(0, [&](session::SolveBackend& b) { r = b.chance(path); });
+    if (c != Code::kOk) {
+      r = ChanceView{};
+      r.status = {c, code_message(c), path};
+    }
+  } catch (...) {
+    r.status = {Code::kInternal, "chance failed", path};
+  }
+  return r;
+}
+
+RunoutReport Solution::runouts(const std::string& path_template, uint32_t) noexcept {
+  RunoutReport r;
+  try {
+    r.template_path = path_template;
+    r.status = {Code::kUnsupported, "runout reports are v0.2 (E9)", ""};
+  } catch (...) {
+    r.status.code = Code::kInternal;
+  }
+  return r;
+}
+
+TreeOutline Solution::outline(const std::string&, int32_t) noexcept {
+  TreeOutline r;
+  r.status.code = Code::kUnsupported;
+  try {
+    r.status.message = "tree outline is v0.2 (E9)";
+  } catch (...) {
+  }
+  return r;
+}
+
+std::string Solution::canonical_path(const std::string& any_form, Status& out) noexcept {
+  std::string r;
+  try {
+    out = {};
+    const Code c = impl_->run(0, [&](session::SolveBackend& b) { r = b.canonical_path(any_form, out); });
+    if (c != Code::kOk) out = {c, code_message(c), any_form};
+  } catch (...) {
+    out = {Code::kInternal, "canonical_path failed", ""};
+    r.clear();
+  }
+  return r;
+}
+
+void Solution::cancel_before(uint64_t epoch) noexcept {
+  if (impl_->core) impl_->core->cancel_before(epoch);
+  else impl_->queue.cancel_before(epoch);
+}
+uint64_t Solution::cancel_watermark() const noexcept {
+  return impl_->core ? impl_->core->cancel_watermark() : impl_->queue.watermark();
+}
+uint64_t Solution::memory_bytes() const noexcept {
+  try {
+    return impl_->backend ? impl_->backend->memory_bytes() : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+Solution* solution_open(const std::string& file, int32_t load_mode, Status& out) noexcept {
+  out = {};
+  try {
+    detail::SolHeader h;
+    out = detail::read_sol_header(file, h);
+    if (!out.ok()) return nullptr;
+    if (load_mode != 0) {
+      out = {Code::kUnsupported, "load_mode " + std::to_string(load_mode) + " is not supported", ""};
+      return nullptr;
+    }
+    auto backend = detail::open_backend(h, out);
+    if (!backend) return nullptr;
+    Solution* s = new Solution();
+    s->impl_->spot = backend->spot_json();
+    s->impl_->provenance = backend->provenance_json();
+    s->impl_->caps = backend->capabilities();
+    s->impl_->caps.resumable = false;  // Standard files cannot be continued (gui.md §2.2)
+    s->impl_->backend = std::move(backend);
+    s->impl_->queue.set_inline(true);
+    return s;
+  } catch (const std::bad_alloc&) {
+    out = {Code::kOutOfMemory, "out of memory opening " + file, ""};
+  } catch (const std::exception& e) {
+    out = {Code::kFormat, e.what(), ""};
+  } catch (...) {
+    out = {Code::kInternal, "solution_open failed", ""};
+  }
+  return nullptr;
+}
+
+SolutionProbe probe_solution(const std::string& file) noexcept {
+  SolutionProbe p;
+  try {
+    detail::SolHeader h;
+    p.status = detail::read_sol_header(file, h);
+    if (!p.status.ok()) return p;
+    p.header_json = h.header_json;
+    p.open_bytes = detail::open_bytes_estimate(h);
+    p.fits_ram = p.open_bytes < uint64_t(0.7 * double(detail::physical_memory()));
+  } catch (...) {
+    p.status = {Code::kInternal, "probe failed", ""};
+  }
+  return p;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Store (v0.2): opens, then every operation is kUnsupported until E7b.
+// ---------------------------------------------------------------------------------------------------------
+struct Store::Impl {
+  std::atomic<int32_t> rc{1};
+  std::string root;
+};
+Store::Store() : impl_(new Impl) {}
+Store::~Store() { delete impl_; }
+
+Store* store_open(const std::string& library_root, Status& out) noexcept {
+  try {
+    out = {};
+    Store* s = new Store();
+    s->impl_->root = library_root;
+    return s;
+  } catch (...) {
+    out = {Code::kOutOfMemory, "store_open failed", ""};
+    return nullptr;
+  }
+}
+std::string Store::list_json(const std::string&) noexcept {
+  try {
+    return R"({"records":[],"status":"unsupported"})";
+  } catch (...) {
+    return {};
+  }
+}
+Status Store::add_file(const std::string&) noexcept { return {Code::kUnsupported, "the library index is v0.2", ""}; }
+Status Store::rescan() noexcept { return {Code::kUnsupported, "the library index is v0.2", ""}; }
+Status Store::set_tags(const std::string&, const StringVec&) noexcept {
+  return {Code::kUnsupported, "the library index is v0.2", ""};
+}
+Status Store::remove(const std::string&, bool) noexcept { return {Code::kUnsupported, "the library index is v0.2", ""}; }
+
+}  // namespace gs::api
+
+// ---------------------------------------------------------------------------------------------------------
+// Retain / release (global scope, see engine.hpp)
+// ---------------------------------------------------------------------------------------------------------
+void gs_api_job_retain(gs::api::Job* j) noexcept {
+  if (j) j->impl_->rc.fetch_add(1, std::memory_order_relaxed);
+}
+void gs_api_job_release(gs::api::Job* j) noexcept {
+  if (j && j->impl_->rc.fetch_sub(1, std::memory_order_acq_rel) == 1) delete j;
+}
+void gs_api_solution_retain(gs::api::Solution* s) noexcept {
+  if (s) s->impl_->rc.fetch_add(1, std::memory_order_relaxed);
+}
+void gs_api_solution_release(gs::api::Solution* s) noexcept {
+  if (s && s->impl_->rc.fetch_sub(1, std::memory_order_acq_rel) == 1) delete s;
+}
+void gs_api_store_retain(gs::api::Store* s) noexcept {
+  if (s) s->impl_->rc.fetch_add(1, std::memory_order_relaxed);
+}
+void gs_api_store_release(gs::api::Store* s) noexcept {
+  if (s && s->impl_->rc.fetch_sub(1, std::memory_order_acq_rel) == 1) delete s;
+}

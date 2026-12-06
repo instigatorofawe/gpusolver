@@ -1,0 +1,24 @@
+// SolveBackend over the synthetic StubGame (W0 stub; replaced by the HU engine adapter in E1-E4/E7a).
+#pragma once
+
+#include <memory>
+#include <string>
+
+#include "session/solve_backend.hpp"
+
+namespace gs::api::stub {
+
+struct StubBackendOptions {
+  double ms_per_iteration = 8;  // simulated work per iteration (sleep)
+  bool needs_warmup = false;    // simulate the hybrid "warming GPU" phase
+};
+
+std::unique_ptr<session::SolveBackend> make_stub_backend(StubBackendOptions opts = {});
+
+// A built stub backend at a fixed iteration with values, as solution_open returns for any file.
+std::unique_ptr<session::SolveBackend> make_loaded_stub_backend(const std::string& spot_json, uint32_t iteration);
+
+// Default spot of the stub (S3 QsJh2h, SRP ranges), as gs.spot/1 text.
+const std::string& default_stub_spot_json();
+
+}  // namespace gs::api::stub

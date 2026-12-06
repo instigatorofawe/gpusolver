@@ -19,6 +19,7 @@ option(GPUSOLVER_ENABLE_ACCELERATE "Build the Accelerate (AMX/SME BLAS) code pat
 option(GPUSOLVER_BUILD_TESTS       "Build unit tests"                                 ON)
 option(GPUSOLVER_BUILD_BENCH       "Build benchmarks and hardware probes"             ON)
 option(GPUSOLVER_NATIVE            "Tune for the build machine's CPU (-mcpu=native)"  ON)
+option(GPUSOLVER_BUILD_API         "Build the gs::api facade, session layer and xcframework (GUI)" ON)
 set(GPUSOLVER_METAL_STD "metal3.2" CACHE STRING "Metal Shading Language standard for offline compilation")
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -133,6 +134,13 @@ if(GPUSOLVER_ENABLE_METAL)
     PUBLIC  gpusolver_core gpusolver_metallib
             "-framework Metal" "-framework MetalPerformanceShaders" "-framework Foundation"
     PRIVATE gpusolver_options)
+endif()
+
+# ---------------------------------------------------------------------------
+# gs::api facade + session layer + xcframework for the iSolver app (docs/design/gui.md §3.9)
+# ---------------------------------------------------------------------------
+if(GPUSOLVER_BUILD_API)
+  include(GpusolverAPI)
 endif()
 
 # ---------------------------------------------------------------------------

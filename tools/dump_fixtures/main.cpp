@@ -1,0 +1,91 @@
+// dump_fixtures: runs a spot through gs::api and writes the C7 fixtures (apps/mac/Fixtures) as JSON.
+//   dump_fixtures <out_dir> [engine_id]
+// W0 runs it against the synthetic stub backend (src/api/stub); E5 runs it against the real engine and
+// commits the output in place of the seeds. File list and JSON form: apps/mac/Fixtures/README.md.
+// Reproducible: the default engine id "hu_postflop_fixtures" is the stub with fixed 10-iteration batches and
+// simulated time (src/api/registry.cpp), so two runs write identical bytes; the running snapshot is taken at
+// exactly iteration 40 (the tool fails rather than write another iteration).
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <thread>
+
+#include "api_json.hpp"
+#include "gpusolver/api/engine.hpp"
+
+using namespace gs::api;
+
+namespace {
+void write(const std::string& dir, const std::string& name, const std::string& json) {
+  std::ofstream f(dir + "/" + name, std::ios::binary);
+  f << json << "\n";
+  std::printf("wrote %s/%s (%zu bytes)\n", dir.c_str(), name.c_str(), json.size() + 1);
+}
+Progress wait_for(Job& j, JobState s) {
+  for (int i = 0; i < 20000; ++i) {
+    Progress p = j.progress(0);
+    if (p.state == s) return p;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return j.progress(0);
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 2) {
+    std::fprintf(stderr, "usage: dump_fixtures <out_dir> [engine_id]\n");
+    return 2;
+  }
+  const std::string dir = argv[1];
+  const std::string engine = argc > 2 ? argv[2] : "hu_postflop_fixtures";
+  Status st;
+  Job* job = job_create(engine, st);
+  if (!job) {
+    std::fprintf(stderr, "job_create: %s\n", st.message.c_str());
+    return 1;
+  }
+  write(dir, "engines.json", json::to_json(engines()[0]));
+  job->build("", {});
+  Progress ready = wait_for(*job, JobState::kReady);
+  write(dir, "progress_ready.json", json::to_json(ready));
+  Solution* sol = job->solution();
+  NodeQuery q;
+  q.path = "-";
+  q.fields = kStrategy | kReach;
+  write(dir, "nav_root_ready.json", json::to_json(sol->navigate(q)));
+
+  Targets t;
+  t.target_metric = 0.3;
+  t.max_iterations = 1000;
+  job->go(t);
+  constexpr uint32_t kRunningAt = 40;
+  Progress running = job->progress(0);
+  for (int i = 0; i < 200000 && running.iteration < kRunningAt; ++i) {
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    running = job->progress(0);
+  }
+  if (running.iteration != kRunningAt || running.state != JobState::kRunning) {
+    std::fprintf(stderr, "dump_fixtures: missed the running snapshot (iteration %u, want %u); rerun\n",
+                 running.iteration, kRunningAt);
+    return 1;
+  }
+  write(dir, "progress_running.json", json::to_json(running));
+  Progress fin = wait_for(*job, JobState::kFinished);
+  write(dir, "progress_finished.json", json::to_json(fin));
+
+  q.fields = kStrategy | kReach | kValues | kActionValues | kEquity;
+  q.path = "-";
+  write(dir, "nav_root.json", json::to_json(sol->navigate(q)));
+  q.path = "X/B18";
+  write(dir, "nav_X_B18.json", json::to_json(sol->navigate(q)));
+  q.path = "X/B18/C/D8d";
+  write(dir, "nav_X_B18_C_D8d.json", json::to_json(sol->navigate(q)));
+  write(dir, "chance_X_B18_C.json", json::to_json(sol->chance("X/B18/C")));
+  write(dir, "line_X_B18_C_D8d_X.json", json::to_json(sol->line("X/B18/C/D8d/X")));
+  q.path = "X/B99";
+  write(dir, "nav_error_not_found.json", json::to_json(sol->navigate(q)));
+  gs_api_solution_release(sol);
+  gs_api_job_release(job);
+  return 0;
+}
