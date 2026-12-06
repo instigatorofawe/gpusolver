@@ -64,6 +64,35 @@ struct BetSizeOptions {
   bool operator==(const BetSizeOptions&) const = default;
 };
 
+// PioSOLVER's global tree-building options (E4b; docs/design/spot_adapter.md §5). Every default is "off" and
+// leaves the tree exactly as built without them. Amounts are integer chips, like the rest of TreeConfig.
+struct PioTreeOptions {
+  // "All-in threshold": a bet or raise after which the bettor would have put more than this fraction of the
+  // starting effective stack into the pot (since the root) becomes all-in. nullopt = off. Range (0, 1].
+  std::optional<double> allin_threshold;
+  // "Add all-in" per [street][player]: add an all-in where the player already has at least one bet / raise
+  // size at the node, and only if the all-in, as an increment over the call, is less than
+  // add_allin_max_pot x the pot after the call (infinity = no limit).
+  std::array<std::array<bool, 2>, kNumStreets> add_allin{};
+  double add_allin_max_pot = std::numeric_limits<double>::infinity();
+  // Betting-cap mode for TreeConfig::max_raises: false = limit mode (after the last allowed raise only fold /
+  // call follow; the pre-E4b behaviour), true = NL mode (the last allowed bet, i.e. raise number
+  // max_raises[s], or the opening bet when max_raises[s] == 0, is all-in only).
+  bool cap_allin = false;
+  // "Don't 3-bet" per street: after OOP check, IP bet, OOP raise, IP has no raise option.
+  std::array<bool, kNumStreets> dont_3bet{};
+  // "Force flop actions" (only when the tree starts on the flop): kOopBet removes OOP's check at the root;
+  // kOopCheckIpBet removes OOP's bets at the root and IP's check behind.
+  enum class ForceFlop : uint8_t { kNone, kOopBet, kOopCheckIpBet };
+  ForceFlop force_flop = ForceFlop::kNone;
+  // "Minimum bet" in chips: bet and raise increments below it are raised to it (0 = off).
+  int32_t min_bet = 0;
+  // "Use only one bet / raise size if there was a raise before": once any raise was made since the root,
+  // these lists replace the player's regular bet (or donk) / raise lists wherever the regular list is
+  // non-empty. nullopt = off.
+  std::optional<BetSizeOptions> after_raise;
+};
+
 struct TreeConfig {
   Street initial_street = Street::kFlop;
   int32_t starting_pot = 0;     // chips in the pot before the first postflop action (> 0)
@@ -82,6 +111,8 @@ struct TreeConfig {
   // Extension (not in postflop-solver): maximum number of raises per street (after the opening bet);
   // -1 = unlimited. When reached, a player facing a bet can only fold or call.
   std::array<int, kNumStreets> max_raises{-1, -1, -1};
+  // PioSOLVER global options (E4b); defaults leave the tree unchanged.
+  PioTreeOptions pio;
 
   // Convenience: same sizes for both players on one street.
   void set_sizes(Street s, const BetSizeOptions& o) { sizes[street_index(s)] = {o, o}; }

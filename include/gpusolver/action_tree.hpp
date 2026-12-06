@@ -100,9 +100,12 @@ class ActionTree {
 //   pot_start: pot at the start of the street; stack: chips behind at the start of the street;
 //   prev: the opponent's street commitment (0 if not facing a bet); last_raise: size of the last
 //   bet/raise increment on this street (0 if none); num_raises: raises so far on this street
-//   (excluding the opening bet); sizes: the bet list (prev == 0) or raise list (prev > 0).
+//   (excluding the opening bet); sizes: the bet list (prev == 0) or raise list (prev > 0); player: the
+//   bettor (selects TreeConfig::pio.add_allin). The Pio options of cfg.pio that act on one list of amounts
+//   (all-in threshold, add all-in, minimum bet) are applied here; the line-dependent ones (cap mode,
+//   don't 3-bet, force flop, one size after a raise) by the tree builder.
 std::vector<int32_t> bet_amounts(const TreeConfig& cfg, Street street, int32_t pot_start, int32_t stack,
                                  int32_t prev, int32_t last_raise, int num_raises,
-                                 const std::vector<BetSize>& sizes);
+                                 const std::vector<BetSize>& sizes, int player = 0);
 
 }  // namespace gs

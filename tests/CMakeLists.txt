@@ -10,7 +10,8 @@ set(TEST_SOURCES
   test_terminal_eval.cpp
   test_thread_pool.cpp
   test_tree_config.cpp
-  test_tree_layout.cpp)
+  test_tree_layout.cpp
+  test_pio_tree.cpp)
 if(GPUSOLVER_ENABLE_METAL)
   list(APPEND TEST_SOURCES test_metal.mm test_solver_hybrid.mm test_terminal_pipeline.mm)
 endif()
