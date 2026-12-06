@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <string>
@@ -29,6 +30,17 @@ inline int& failures() {
 struct Registrar {
   Registrar(const char* name, std::function<void()> fn) { registry().push_back({name, std::move(fn)}); }
 };
+
+// Multiplier for the time windows of timing-sensitive tests: slow machines (CI VMs) set
+// GPUSOLVER_TEST_TIME_SCALE (e.g. 4) so a window still spans enough solver batches. Default 1.
+inline double time_scale() {
+  static const double s = [] {
+    const char* e = std::getenv("GPUSOLVER_TEST_TIME_SCALE");
+    const double v = e ? std::atof(e) : 1.0;
+    return v >= 1.0 ? v : 1.0;
+  }();
+  return s;
+}
 
 inline void report(const char* file, int line, const std::string& msg) {
   ++failures();

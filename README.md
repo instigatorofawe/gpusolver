@@ -1,5 +1,7 @@
 # gpusolver
 
+[![CI](https://github.com/instigatorofawe/gpusolver/actions/workflows/ci.yml/badge.svg)](https://github.com/instigatorofawe/gpusolver/actions/workflows/ci.yml)
+
 A heads-up no-limit hold'em **postflop solver** for Apple Silicon. Its purpose is to measure whether the GPU
 (Metal, MPS) and the CPU matrix units (Accelerate, AMX/SME) can beat a well-optimized multithreaded CPU
 implementation in **wall-clock time to a target exploitability**.
@@ -14,8 +16,9 @@ measured hardware numbers, design, and milestones.
 
 ## Requirements
 
-* macOS on Apple Silicon (developed on an M4 Pro, macOS 26): Xcode with command-line tools, CMake ≥ 3.24
-* or Linux (x86-64 or arm64; CPU solvers only, no GUI): Clang ≥ 17 (GCC is not supported), CMake ≥ 3.24.
+* macOS on Apple Silicon (developed on an M4 Pro, macOS 26): Xcode 26 or later (Apple Clang 17; Xcode 16's libc++ lacks floating-point
+  `std::from_chars`), CMake ≥ 3.24
+* or Linux (x86-64 or arm64; CPU solvers only): Clang ≥ 17 (GCC is not supported), CMake ≥ 3.24.
   See [docs/design/multiplatform.md](docs/design/multiplatform.md).
 * Recommended: the offline Metal toolchain, `xcodebuild -downloadComponent MetalToolchain`. Without it, the
   shaders are embedded as source and compiled at runtime. Re-run CMake after installing it.
@@ -38,6 +41,18 @@ cmake -S . -B build -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
+
+Or with the presets in `CMakePresets.json` (`macos`, `linux-clang`; build tree `build/<preset>`):
+
+```sh
+cmake --preset macos            # or linux-clang; add -G Ninja if you have it
+cmake --build --preset macos
+ctest --preset macos
+```
+
+CI (`.github/workflows/ci.yml`) runs the presets on every push: macOS arm64 (Metal) and Ubuntu 24.04
+x86-64 / arm64 (clang 18). It runs ctest, the schema validator, and checks that the C7 fixtures
+(`tests/fixtures/api`) reproduce.
 
 CMake options:
 
