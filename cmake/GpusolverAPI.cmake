@@ -5,7 +5,7 @@
 #   gpusolver_hu           src/session/hu_*: the HU engine backend (HuBackend) for JobCore (E1, E2)
 #   gpusolver_api          src/api: the noexcept facade (include/gpusolver/api/*.hpp). W0: synthetic stub
 #                          backend (src/api/stub); E5 wires the HU engine adapter.
-#   gpusolver_xcframework  merges api + session + core (+ ompeval) into one static archive and packages it
+#   gpusolver_xcframework  (macOS) merges api + session + core (+ ompeval) into one static archive and packages it
 #                          with the api headers and a module map as GpusolverAPI.xcframework in
 #                          GPUSOLVER_XCF_OUTPUT_DIR (default <source>/build/xcf, the path SolverKit's
 #                          Package.swift refers to).
@@ -32,7 +32,7 @@ add_library(gpusolver_spot STATIC
   src/spot/pio_config.cpp
   src/spot/sizes.cpp
   src/spot/spot.cpp
-  src/spot/gpu_limits.mm)
+  $<IF:$<BOOL:${GPUSOLVER_ENABLE_METAL}>,src/spot/gpu_limits.mm,src/spot/gpu_limits_none.cpp>)
 target_include_directories(gpusolver_spot PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gpusolver_spot SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
 target_link_libraries(gpusolver_spot PUBLIC gpusolver_core PRIVATE gpusolver_options)
@@ -68,13 +68,16 @@ else()
   target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_core)
 endif()
 
-# G-QoS measurement harness (tools/gqos; gui.md §3.6): library for the CLI and the test hook.
-add_library(gqos_harness STATIC tools/gqos/gqos.cpp)
-target_include_directories(gqos_harness PUBLIC ${PROJECT_SOURCE_DIR}/tools/gqos)
-target_link_libraries(gqos_harness PUBLIC gpusolver_hu PRIVATE gpusolver_options)
-add_executable(gqos tools/gqos/main.cpp)
-target_link_libraries(gqos PRIVATE gqos_harness gpusolver_options)
-target_compile_definitions(gqos PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+# G-QoS measurement harness (tools/gqos; gui.md §3.6): library for the CLI and the test hook. macOS only:
+# it measures the GUI's QoS separation.
+if(APPLE)
+  add_library(gqos_harness STATIC tools/gqos/gqos.cpp)
+  target_include_directories(gqos_harness PUBLIC ${PROJECT_SOURCE_DIR}/tools/gqos)
+  target_link_libraries(gqos_harness PUBLIC gpusolver_hu PRIVATE gpusolver_options)
+  add_executable(gqos tools/gqos/main.cpp)
+  target_link_libraries(gqos PRIVATE gqos_harness gpusolver_options)
+  target_compile_definitions(gqos PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+endif()
 
 add_library(gpusolver_api STATIC
   src/api/facade.cpp
@@ -87,8 +90,10 @@ target_link_libraries(gpusolver_api
   PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_core
   PRIVATE gpusolver_options)
 
-# xcframework packaging (gpusolver_xcframework): cmake/GpusolverXCFramework.cmake
-include(GpusolverXCFramework)
+# xcframework packaging (gpusolver_xcframework, macOS only): cmake/GpusolverXCFramework.cmake
+if(APPLE)
+  include(GpusolverXCFramework)
+endif()
 
 # ---------------------------------------------------------------------------------------------------------
 # Hygiene checks (gui.md §3.9)

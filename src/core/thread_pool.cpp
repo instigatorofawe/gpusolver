@@ -1,13 +1,6 @@
 #include "gpusolver/thread_pool.hpp"
 
-#include <mach/mach.h>
-#include <mach/mach_time.h>
-#include <mach/thread_policy.h>
-#include <pthread.h>
-#include <sched.h>
-#include <sys/qos.h>
-#include <sys/sysctl.h>
-#include <time.h>
+#include "gpusolver/platform.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -23,13 +16,9 @@ namespace {
 thread_local ThreadPool* tl_pool = nullptr;
 thread_local int tl_worker = -1;
 
-inline void cpu_pause() {
-#if defined(__aarch64__)
-  __builtin_arm_isb(15);  // ~ tens of ns on Apple cores; lighter on the shared line than a tight load loop
-#endif
-}
+using platform::cpu_pause;
 
-inline std::int64_t now_ns() { return std::int64_t(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)); }
+inline std::int64_t now_ns() { return platform::monotonic_ns(); }
 
 // Spins until pred() holds or spin_ns elapsed. Returns pred()'s last value.
 template <class Pred>
@@ -44,29 +33,6 @@ bool spin_until(Pred&& pred, std::int64_t spin_ns) {
     }
     if (now_ns() - t0 >= spin_ns) return false;
   }
-}
-
-qos_class_t to_qos(ThreadQos q) {
-  switch (q) {
-    case ThreadQos::kUserInteractive:
-      return QOS_CLASS_USER_INTERACTIVE;
-    case ThreadQos::kUserInitiated:
-      return QOS_CLASS_USER_INITIATED;
-    case ThreadQos::kDefault:
-      return QOS_CLASS_DEFAULT;
-    case ThreadQos::kUtility:
-      return QOS_CLASS_UTILITY;
-    case ThreadQos::kBackground:
-      return QOS_CLASS_BACKGROUND;
-  }
-  return QOS_CLASS_DEFAULT;
-}
-
-int sysctl_int(const char* name) {
-  int v = 0;
-  std::size_t len = sizeof v;
-  if (sysctlbyname(name, &v, &len, nullptr, 0) != 0) return 0;
-  return v;
 }
 
 void free_scratch(std::byte* p) { std::free(p); }
@@ -84,37 +50,6 @@ struct MasterScope {
 };
 
 }  // namespace
-
-CpuTopology cpu_topology() {
-  CpuTopology t;
-  t.logical_cpus = sysctl_int("hw.ncpu");
-  t.performance_cores = sysctl_int("hw.perflevel0.physicalcpu");
-  t.efficiency_cores = sysctl_int("hw.perflevel1.physicalcpu");
-  if (t.performance_cores == 0) t.performance_cores = t.logical_cpus;
-  if (t.logical_cpus == 0) t.logical_cpus = 1, t.performance_cores = 1;
-  return t;
-}
-
-bool set_current_thread_qos(ThreadQos qos) { return pthread_set_qos_class_self_np(to_qos(qos), 0) == 0; }
-
-bool set_current_thread_time_constraint(std::int64_t period_ns, std::int64_t computation_ns,
-                                        std::int64_t constraint_ns) {
-  mach_timebase_info_data_t tb;
-  if (mach_timebase_info(&tb) != KERN_SUCCESS || tb.numer == 0) return false;
-  // Darwin rejects computation < 50 us (KERN_INVALID_ARGUMENT, measured on macOS 26); clamp instead.
-  constexpr std::int64_t kMinComputationNs = 50'000;
-  if (computation_ns < kMinComputationNs) computation_ns = kMinComputationNs;
-  if (constraint_ns < computation_ns) constraint_ns = computation_ns;
-  auto ticks = [&](std::int64_t ns) { return std::uint32_t(double(ns) * tb.denom / tb.numer); };
-  thread_time_constraint_policy_data_t pol;
-  pol.period = ticks(period_ns);
-  pol.computation = ticks(computation_ns);
-  pol.constraint = ticks(constraint_ns);
-  pol.preemptible = 1;
-  const mach_port_t self = pthread_mach_thread_np(pthread_self());
-  return thread_policy_set(self, THREAD_TIME_CONSTRAINT_POLICY, reinterpret_cast<thread_policy_t>(&pol),
-                           THREAD_TIME_CONSTRAINT_POLICY_COUNT) == KERN_SUCCESS;
-}
 
 int default_thread_count() {
   const CpuTopology t = cpu_topology();
@@ -205,7 +140,7 @@ void ThreadPool::worker_main(int worker) {
   set_current_thread_qos(ThreadQos(my_qos));
   char name[32];
   std::snprintf(name, sizeof name, "gs-pool-%d", worker);
-  pthread_setname_np(name);
+  set_current_thread_name(name);
   tl_pool = this;
   tl_worker = worker;
 

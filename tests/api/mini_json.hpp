@@ -18,21 +18,33 @@ struct Value {
   double num = 0;
   std::string str;
   std::vector<Value> arr;
-  std::vector<std::pair<std::string, Value>> obj;  // insertion order kept
+  struct Member;  // {first, second}: std::pair<std::string, Value> cannot hold the incomplete Value
+                  // under libstdc++ (its default-constructibility check recurses)
+  std::vector<Member> obj;  // insertion order kept
 
-  bool has(const std::string& k) const {
-    for (const auto& [key, v] : obj)
-      if (key == k) return true;
-    return false;
-  }
-  const Value& operator[](const std::string& k) const {
-    for (const auto& [key, v] : obj)
-      if (key == k) return v;
-    throw std::out_of_range("no key " + k);
-  }
+  bool has(const std::string& k) const;
+  const Value& operator[](const std::string& k) const;
   const Value& operator[](size_t i) const { return arr.at(i); }
-  size_t size() const { return type == Type::kArray ? arr.size() : obj.size(); }
+  size_t size() const;
 };
+
+struct Value::Member {
+  std::string first;
+  Value second;
+  Member(std::string k, Value v) : first(std::move(k)), second(std::move(v)) {}
+};
+
+inline size_t Value::size() const { return type == Type::kArray ? arr.size() : obj.size(); }
+inline bool Value::has(const std::string& k) const {
+  for (const auto& [key, v] : obj)
+    if (key == k) return true;
+  return false;
+}
+inline const Value& Value::operator[](const std::string& k) const {
+  for (const auto& [key, v] : obj)
+    if (key == k) return v;
+  throw std::out_of_range("no key " + k);
+}
 
 class Parser {
  public:

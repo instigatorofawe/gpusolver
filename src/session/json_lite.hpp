@@ -18,7 +18,9 @@ struct Value {
   double num = 0;
   std::string str;
   std::vector<Value> arr;
-  std::vector<std::pair<std::string, Value>> obj;
+  struct Member;  // {first, second}: std::pair<std::string, Value> cannot hold the incomplete Value
+                  // under libstdc++ (its default-constructibility check recurses)
+  std::vector<Member> obj;
 
   bool is_null() const { return type == Type::kNull; }
   bool is_object() const { return type == Type::kObject; }
@@ -27,18 +29,27 @@ struct Value {
   bool is_number() const { return type == Type::kNumber; }
   bool is_bool() const { return type == Type::kBool; }
   // Member or nullptr (also for non-objects).
-  const Value* get(const std::string& k) const {
-    if (type != Type::kObject) return nullptr;
-    for (const auto& [key, v] : obj)
-      if (key == k) return &v;
-    return nullptr;
-  }
+  const Value* get(const std::string& k) const;
   // Member if present and not null.
-  const Value* opt(const std::string& k) const {
-    const Value* v = get(k);
-    return v && !v->is_null() ? v : nullptr;
-  }
+  const Value* opt(const std::string& k) const;
 };
+
+struct Value::Member {
+  std::string first;
+  Value second;
+  Member(std::string k, Value v) : first(std::move(k)), second(std::move(v)) {}
+};
+
+inline const Value* Value::get(const std::string& k) const {
+  if (type != Type::kObject) return nullptr;
+  for (const auto& [key, v] : obj)
+    if (key == k) return &v;
+  return nullptr;
+}
+inline const Value* Value::opt(const std::string& k) const {
+  const Value* v = get(k);
+  return v && !v->is_null() ? v : nullptr;
+}
 
 class Parser {
  public:

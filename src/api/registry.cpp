@@ -1,5 +1,4 @@
 // Engine registry, estimate() and the gs.sol/1 open path of the facade.
-#include <sys/sysctl.h>
 
 #include <algorithm>
 #include <cctype>
@@ -9,6 +8,7 @@
 #include <stdexcept>
 
 #include "api/internal.hpp"
+#include "gpusolver/platform.hpp"
 #include "api/stub/stub_backend.hpp"
 #include "api/stub/stub_game.hpp"
 #include "gpusolver/api/engine.hpp"
@@ -42,12 +42,7 @@ session::JobCoreOptions job_options(const std::string& engine_id) {
   return o;
 }
 
-uint64_t physical_memory() {
-  uint64_t mem = 0;
-  size_t len = sizeof mem;
-  if (sysctlbyname("hw.memsize", &mem, &len, nullptr, 0) != 0) return 0;
-  return mem;
-}
+uint64_t physical_memory() { return platform::physical_memory_bytes(); }
 
 std::string json_raw_value(const std::string& j, const std::string& key) {
   const std::string pat = "\"" + key + "\"";

@@ -141,6 +141,12 @@ TEST(spot_key_v1_stable_and_format_independent) {
   CHECK_STR(a.spot_key, "1:74ad722b5cf2dcc96b818f781a35ceb8");
   CHECK_STR(a.spot_key, gs::spot::spot_key_v1(a.normalized_json));
   CHECK_STR(gs::spot::sha256_hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  // FIPS 180-4 / NIST vectors: empty, the 448-bit two-block message, and one million 'a' (portable SHA-256).
+  CHECK_STR(gs::spot::sha256_hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  CHECK_STR(gs::spot::sha256_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+  CHECK_STR(gs::spot::sha256_hex(std::string(1000000, 'a')),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
   // Same spot written differently: whitespace, member order, engine syntax, flop order, defaults spelled out.
   json b = s3();
   b["start"]["board"] = "2hJhQs";

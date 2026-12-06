@@ -1,7 +1,6 @@
 #include "gsol/gsol.hpp"
 
 #include <fcntl.h>
-#include <sys/sysctl.h>
 #include <unistd.h>
 #include <zstd.h>
 
@@ -18,6 +17,7 @@
 #include <stdexcept>
 
 #include "gpusolver/combos.hpp"
+#include "gpusolver/platform.hpp"
 
 namespace gs::solfile {
 
@@ -458,10 +458,7 @@ std::string make_provenance(const api::Progress& p, const std::string& backend, 
   v.set("engine", json::Value::string("hu_postflop"));
   v.set("git", json::Value::string(""));
   v.set("iterations", json::Value::number(double(iterations)));
-  char model[128] = {};
-  size_t len = sizeof model - 1;
-  if (sysctlbyname("hw.model", model, &len, nullptr, 0) != 0) model[0] = 0;
-  v.set("machine", json::Value::string(model));
+  v.set("machine", json::Value::string(platform::machine_model()));
   json::Value m = json::Value::object();
   for (const api::Metric& x : p.metrics)
     if (std::isfinite(x.value)) m.set(x.id, json::Value::number(x.value));

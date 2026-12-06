@@ -107,7 +107,8 @@ int main(int argc, char** argv) {
   using namespace gs;
   std::string board_text, ref_path, backend = "cpu", targets_text = "1,0.5,0.3";
   int pot = 0, stack = 0, threads = 0, max_iters = 5000, check_every = 10, chunk = -1, ring = -1;
-  int batch_rows = 0, segments = 0, gpu_parts = 0, gpu_tg = 0, gpu_threads = 0, gpu_lanes = 0;
+  int batch_rows = 0, segments = 0;
+  [[maybe_unused]] int gpu_parts = 0, gpu_tg = 0, gpu_threads = 0, gpu_lanes = 0;  // hybrid only
   std::string qos_name;  // empty: the backend's default
   double add = 1.5, force = 0.15, merge = 0.1, fine_ratio = 1.5, gpu_fraction = -1;
   bool iso = true;
