@@ -10,7 +10,7 @@ Status: implemented on branch `eng/followups`. This package covers seven items:
 6. `peak_rss_bytes` on Linux.
 7. The intermittent macOS test failures under load.
 
-The CUDA box (RTX 5070) was not reachable during this package (see "Verification"). The CUDA code is syntax-checked but has not been compiled with nvcc or run.
+The CUDA box (RTX 5070) was not reachable during this package or its review fixes (see "Verification"). The CUDA code compiles and links with nvcc 13.0 (Docker arm64, sm_120, the CI cuda-compile job's packages) and its no-device paths pass, but it has not run on a GPU. **The box runs listed under "Still to do on the box" gate the CUDA half of this package.**
 
 ## 1. GPU limits are device-neutral; `estimate()` predicts the CUDA split
 
@@ -32,7 +32,7 @@ The file is chosen in `cmake/GpusolverGpuLimits.cmake`. `GpusolverAPI.cmake` onl
 | `threadgroups(lanes, raked, concat)` | none (128) | `river_blocks_per_sm` × SMs (one wave) |
 | `min_arena_per_cache`, `min_hands` | 16, 64 | 1, 0 (§2) |
 
-`gpu_max_buffer_bytes()` remains as a thin wrapper, so existing callers keep working.
+`gpu_max_buffer_bytes()` remains as a thin wrapper, so existing callers keep working. `estimate(spot, opts, GpuLimits)` evaluates against given limits (`estimate(spot, opts)` passes `gpu_limits()`), so tests model a resident device on every build: `spot_estimate_resident_memory_warning` checks no "GPU memory:" warning with 10 GiB free, the warning and a share that fits with a budget of half the boards, and "holds no river board" below the fixed part.
 
 For a resident device, `plan_resident_hybrid()` (src/spot/hybrid_plan.cpp) predicts what `HybridSolver::setup_gpu()` will do, from the tree alone:
 
@@ -43,7 +43,7 @@ For a resident device, `plan_resident_hybrid()` (src/spot/hybrid_plan.cpp) predi
   * Both traversers' reach rows for every turn board.
   * The terminal tables (an upper bound).
   * A 1 MiB allowance for programs.
-* **Share:** the fraction is the default fraction, capped so that the predicted device bytes fit `memory_available`.
+* **Share:** the default fraction rounded to the nearest whole river board (HybridSolver rounds per turn board, so the two can differ by a board per turn), capped at the boards whose predicted device bytes fit `memory_available`. `HybridPlan::limited_by_budget` says whether the cap applied.
 
 The prediction is checked against `HybridSolver<ResidentHostDevice>` with budgets of 75 / 50 / 25 % of a full offload (`spot_resident_plan_matches_hybrid`):
 
@@ -66,7 +66,8 @@ The prediction stays within the budget and slightly below the solver's own share
 `estimate()` adds these warnings:
 
 * "hybrid unavailable: the free GPU memory (...) holds no river board".
-* "GPU memory: N% of the river boards on the GPU (...)" when the free memory lowers the fraction.
+* "GPU memory: N% of the river boards on the GPU (...)" only when the free memory lowers the fraction (`limited_by_budget`). Before the review fix this compared the floored share with the default fraction and fired on almost every CUDA spot (0.9 × 48 rivers is not a whole number), even with 10 GB free.
+* "hybrid: the GPU share rounds to no river board" when the requested fraction is too small for one board.
 * "automatic backend: cpu (...)" (§2).
 * The existing Metal max-buffer warning.
 
@@ -199,7 +200,17 @@ Linux classes are now per-thread nice values above the process's base nice (read
 
 `setpriority(PRIO_PROCESS, tid)` is per thread on Linux, and new threads inherit their creator's value.
 
-**Moves.** Moving down is always allowed. Moving back up lowers the nice value, which needs CAP_SYS_NICE or an RLIMIT_NICE allowance. Without them `set_current_thread_qos` returns false and nothing changes: neither the nice value nor the policy nor the recorded class. So a solve switched from Background to Max stays at Background's priority, and `current_thread_qos()` reports that.
+**Moves.** Moving down is always allowed. Moving back up lowers the nice value, which needs CAP_SYS_NICE or an RLIMIT_NICE allowance. Without them `set_current_thread_qos` returns false and nothing changes: neither the nice value nor the policy nor the recorded class.
+
+**Raising through new threads (review fix).** The first version stopped there, so a raise never happened on Linux: the job's worker thread lives for the whole job (JobCore starts one per job, and the GUI's JobModel reuses the job for every build of a document), and the pool's workers inherit its nice value. After a document's first Balanced solve, Max was never reached again, neither by `set_performance` nor by a rebuild, while `Progress.perf` reported Max. Now a higher class always comes from a new thread that never went down:
+
+* `start_thread_at_base_priority(fn)` (thread_pool.hpp, per platform). Linux: a launcher thread, created at the process's first `set_current_thread_qos` (before that call lowers anything) and never changed, creates the thread, so it starts at the base nice with SCHED_OTHER. macOS: a plain `std::thread` (QoS classes can be raised again). `current_thread_below_base_priority()`: Linux, the thread's nice is above the base; false elsewhere.
+* **JobCore:** the worker is started that way, and before a build or a performance change a lowered worker hands the job over to a fresh one (which continues the loop with the request still pending) and exits. If no thread can be made it carries on at its lower class.
+* **ThreadPool:** workers are started that way, so a pool built on a lowered thread starts at the base before taking its class. A `set_qos` to a higher class while a worker is below the base replaces the workers at the start of the next call (`parallel_for` / `team`; no call is running then). A failed respawn leaves a pool of one participant.
+* **Device completion threads** (CudaDevice, HostDevice) start at the base priority whatever the solve's class: they mostly sleep, and a solve raised from Background to Max must not keep its feeder at nice 19 with SCHED_BATCH. On macOS nothing changes (a plain thread, inheriting as before).
+* HuBackend::build logs a warning if the class cannot be set.
+
+Measured in Docker arm64 (unprivileged): a Balanced build then a Max rebuild on the same job, and Background then Max, end with the worker at nice 0 / `kUserInteractive`; `set_performance(kMax)` after Background during a solve does too.
 
 **Consequences:**
 
@@ -208,7 +219,10 @@ Linux classes are now per-thread nice values above the process's base nice (read
   * `thread_pool_set_qos` checks the utility workers' nice and SCHED_BATCH.
   * New `thread_qos_linux_nice` steps down through the classes on a fresh thread, then tries to raise: either allowed, or refused with nothing changed.
   * `app_threads` (tests/app) expects `schedules_below` on Linux like Apple.
-  * `api_hu_set_performance_runtime` probes whether raising is allowed and expects either Max or the unchanged Background class.
+  * `api_hu_set_performance_runtime` expects Max after Background on every platform (and, on Linux, the worker at the base nice).
+  * New `api_hu_rebuild_raises_class`: Balanced then Max, and Background then Max, rebuilt on the same job; the worker ends at `kUserInteractive` (Linux: base nice) and still solves.
+  * New `thread_pool_qos_raise_after_lowered`: a pool made on a Background thread with utility workers, raised to interactive: every worker gets it (Linux: base nice, SCHED_OTHER).
+  * New `thread_start_at_base_priority_linux`: a thread started from a nice-19 SCHED_BATCH thread is at the base.
 
 ## 6. `peak_rss_bytes`
 
@@ -235,6 +249,12 @@ These were reproduced with 14 to 24 busy-loop processes on the 12-core Mac.
 * **Fix:** each chunk now waits, bounded by 5 s × `time_scale()`, until all four workers have arrived.
 * **Result:** after the fix, 15 out of 15 runs pass under load.
 
+## Review findings and fixes
+
+1. **Linux: a lowered job never went back up (major, fixed).** Confirmed by the reviewer's Docker probes (Balanced then a Max rebuild: worker and pool at nice 3; Background then Max: nice 10 with SCHED_BATCH, while `Progress.perf` said Max). Fixed by raising through new threads (§5): the launcher, the JobCore hand-over, the ThreadPool respawn, device completion threads at the base. Tests: `api_hu_rebuild_raises_class`, `thread_pool_qos_raise_after_lowered`, `thread_start_at_base_priority_linux`, and `api_hu_set_performance_runtime` now expects Max on Linux too. Files outside the package's list: `src/session/job_core.cpp` (the hand-over, a dozen lines in `worker_main` and the thread start in `create`) and `cmake/GpusolverAPI.cmake` (gpusolver_session links gpusolver_core for the thread functions).
+2. **Spurious "GPU memory:" warning on CUDA (minor, fixed).** Confirmed: the floored share (43/48 = 0.896) was compared with 0.9. `plan_resident_hybrid` now rounds the requested share to the nearest board and reports `limited_by_budget`; the warning depends on that flag only (§1). Test: `spot_estimate_resident_memory_warning` (CUDA-independent, through the new `estimate(spot, opts, GpuLimits)` overload). `spot_resident_plan_matches_hybrid` is unchanged and passes.
+3. **CUDA half unbuilt and unrun (major, partly closed).** The box is still unreachable (changed host key: it is booted into Windows; host key checking was not bypassed). The CUDA code now compiles and links with nvcc 13.0 and passes its no-device paths in Docker arm64 (Verification). Running it on the GPU, the box's no-CUDA build and the S3 best-response timing remain open and gate the CUDA half: see "Still to do on the box".
+
 ## Verification
 
 * **macOS** (`ctest --preset macos`): green, 22/22 with the schema validator skipped as before. `gpusolver_tests` 244/244, including the new tests.
@@ -245,19 +265,27 @@ These were reproduced with 14 to 24 busy-loop processes on the 12-core Mac.
   * Linux's new nice values put the job worker below the CLI thread, which made this race likelier.
   * **Fix (tools/isolver/cmd_solve.cpp):** drain the log until it has been quiet for 100 ms.
 * **GUI app core (build/gui, macOS):** builds; 25/25 tests pass, including gpusolver_app_tests. The GUI was not launched: no GUI code changed, and the Apple branch of `api::schedules_below` is unchanged.
-* **Linux box:** not reachable during this package. Its SSH port answered with `OpenSSH_for_Windows_9.5` and a changed host key: it is dual-boot and was in Windows. Host key checking was not bypassed.
-  * Not yet done: the CUDA build and `gpusolver_cuda_tests`; the box's no-CUDA build; `CUDA_VISIBLE_DEVICES=""`; and the S3 best-response timing.
-  * The CUDA host code (cuda_device.cpp, gpu_limits_cuda.cpp, hybrid_cuda.cpp, tests/cuda/test_cuda_hybrid.cpp, tests/api/test_hu_backend.cpp with `GPUSOLVER_HAS_CUDA=1`) was syntax-checked with clang 21 against a stub of the CUDA runtime API. It was not compiled with nvcc or run.
+* **Review fixes (second pass):**
+  * macOS `ctest --preset macos -j4`: 22/22 (schema validator skipped). `build/gui` (GPUSOLVER_BUILD_GUI=ON): builds, 25/25. The GUI was not launched (no Apple behaviour changed: `start_thread_at_base_priority` is a plain `std::thread` there); no iSolver process left.
+  * Docker arm64 without CUDA (gpusolver-dev:24.04, unprivileged): 22/22, then `gpusolver_tests` + `isolver_solve*` 3 more times at `-j4`, all green. The new Linux tests pass; `thread_qos_linux_nice` still prints "0 3 5 10 19; raising back refused (unprivileged)".
+  * **CUDA compile (Docker arm64, gpusolver-dev:24.04 + cuda-nvcc-13-0 / cuda-cudart-dev-13-0 from NVIDIA's sbsa repo, `-DGPUSOLVER_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120`):** everything builds with no warnings, including gpu_limits_cuda.cpp, cuda_device.cpp, hybrid_cuda.cpp, the gpusolver_spot -> gpusolver_cuda_hybrid link and tests/cuda/test_cuda_hybrid.cpp. ctest 23/23 with gpusolver_cuda_tests skipped (exit 77, no device), as in CI's cuda-compile job; `CUDA_VISIBLE_DEVICES="" gpusolver_tests` 228/228. This closes "never compiled by nvcc/CMake", not "never run on a GPU".
+* **Linux box:** not reachable during this package or its review fixes (still a changed host key at review-fix time). Its SSH port answered with `OpenSSH_for_Windows_9.5` and a changed host key: it is dual-boot and was in Windows. Host key checking was not bypassed.
+  * **Still to do on the box (gating for the CUDA half; acceptance not yet met):**
+    1. `nvidia-smi` first (stop if another process uses the GPU).
+    2. CUDA build (`-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGPUSOLVER_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120`, `nice -n 10`, `-j4`), full ctest with `GPUSOLVER_PFS_REF_DIR=~/gpusolver/data`, including `cuda_hybrid_half_syncs`, `cuda_hybrid_device_memory_is_shared` and `api_hu_cuda_allocation_failure_falls_back`.
+    3. The no-CUDA build and ctest; `CUDA_VISIBLE_DEVICES=""` on the CUDA build.
+    4. S3 `br_ms_per_call` before (main) and after (`bench/solve --ref S3 --backend hybrid`), a few runs.
+    5. Check that the CUDA estimate shows no "GPU memory:" warning on S2/S3 with the GPU idle.
 
 ## Doc changes needed elsewhere (owned by the docs package)
 
 * **multiplatform.md:**
   * §5.2 (resident shards): syncs are per half; the layout puts regrets before cumulative strategies; the process-wide setup gate and ledger.
-  * G-QoS on Linux: nice offsets per class; the raise limitation.
+  * G-QoS on Linux: nice offsets per class; raising through new threads (`start_thread_at_base_priority`, the launcher thread, the job worker hand-over, the pool respawn).
   * `estimate()` on CUDA (GpuLimits, prediction).
   * The automatic backend rule.
 * **gui.md / gui_contracts.md:**
-  * Linux: Balanced is now below the UI thread; switching up from Background is refused without CAP_SYS_NICE or RLIMIT_NICE, and the JobModel's performance readout should show the effective class.
+  * Linux: Balanced is now below the UI thread; a switch up (Background to Max, or a rebuild at a higher profile) takes effect through fresh threads (the job worker is handed over, the pool respawned), so the readout's class is the effective one.
   * The engine options' `"backend"` may be omitted to get the automatic choice (an "Automatic" setting).
   * estimate() details `gpu*` keys and the new warnings.
 * **README / PLAN:** `bench/solve --bits`; `peak_rss_bytes` is now correct on Linux.
