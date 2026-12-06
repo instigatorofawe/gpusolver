@@ -1,0 +1,413 @@
+// E7a: the production gs.sol/1 writer and reader (contract C9, docs/design/gsol_format.md).
+// - the writer reproduces the W0 golden byte for byte from the same input; the reader opens the golden;
+// - a turn spot with suit isomorphism round-trips (boards section, zstd chunks): every strategy within u16
+//   quantization, root EVs within 1e-4 pot of the live solve, navigation equal on the live and loaded solutions;
+// - save on the JobCore worker (Job::save path) -> solution_open through the facade -> browse;
+// - tree fingerprint mismatch -> kFormat; truncated / corrupted files -> an error, never a crash;
+// - canonical JSON vectors (schemas/README.md §3).
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <random>
+#include <sstream>
+#include <thread>
+#include <unistd.h>
+
+#include "../test_framework.hpp"
+#include "engine_test_backend.hpp"
+#include "golden.hpp"
+#include "gpusolver/api/engine.hpp"
+#include "gsol/gsol.hpp"
+#include "gsol/hu_solution.hpp"
+#include "gsol/json.hpp"
+#include "mini_json.hpp"
+#include "session/job_core.hpp"
+#include "session/uuid.hpp"
+
+using namespace gs;
+
+namespace {
+
+std::string read_file(const std::string& p) {
+  std::ifstream f(p, std::ios::binary);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+void write_file(const std::string& p, const std::string& b) { std::ofstream(p, std::ios::binary) << b; }
+std::string tmp_path(const std::string& name) {
+  return "/tmp/gs_e7a_" + std::to_string(::getpid()) + "_" + name;
+}
+const std::string kGolden = std::string(GPUSOLVER_SOURCE_DIR) + "/tests/fixtures/gsol/golden_river.isol";
+
+std::string golden_provenance(Solver& s) {
+  return "{\"backend\":\"ref\",\"created\":\"2026-12-05T00:00:00Z\",\"engine\":\"hu_postflop\",\"git\":\"\","
+         "\"iterations\":" + std::to_string(s.iterations()) + ",\"machine\":\"golden\",\"metrics\":{\"exploitability_pct\":" +
+         gsol::num(s.exploitability_pct()) + "},\"options\":{},\"trace\":[],\"version\":\"gsol-golden-1\",\"wall_s\":0}";
+}
+
+// Every decision node instance of `a` vs the loaded `b`: max |difference| over hands present on the instance board.
+double max_strategy_diff(const Solver& a, const Solver& b) {
+  double worst = 0;
+  for (const NodeRef r : a.decision_instances()) {
+    const auto x = a.average_strategy(r), y = b.average_strategy(r);
+    const TreeNode& n = a.tree().node(r.node);
+    const int nh = a.num_hands(n.player);
+    const BoardInstance& bi = a.layout().board(n.street, r.board);
+    CardMask bm = 0;
+    for (int i = 0; i < bi.num_cards; ++i) bm |= card_bit(bi.cards[size_t(i)]);
+    for (int h = 0; h < nh; ++h) {
+      if (a.hands(n.player)[size_t(h)].mask() & bm) continue;
+      for (int act = 0; act < n.num_children; ++act)
+        worst = std::max(worst, double(std::fabs(x[size_t(act) * nh + size_t(h)] - y[size_t(act) * nh + size_t(h)])));
+    }
+  }
+  return worst;
+}
+
+}  // namespace
+
+TEST(api_gsol_e7a_canonical_json) {
+  const auto doc = gs::test::json::parse_file(std::string(GPUSOLVER_SOURCE_DIR) + "/tests/fixtures/spot/vectors.json");
+  const std::string raw = read_file(std::string(GPUSOLVER_SOURCE_DIR) + "/tests/fixtures/spot/vectors.json");
+  // The vectors file is an array of {in, out}: re-parse with the production parser and compare.
+  const solfile::json::Value vs = solfile::json::parse(raw);
+  CHECK(vs.as_array().size() == doc.size());
+  for (const auto& v : vs.as_array()) CHECK(solfile::json::canonical(v["in"]) == v["out"].as_string());
+  for (const char* g : {"S3_QsJh2h", "S3_QsJh2d", "S4_QsJh2h"}) {
+    const auto spotdoc = solfile::json::parse(read_file(std::string(GPUSOLVER_SOURCE_DIR) + "/schemas/examples/" + g + ".ispot"));
+    std::string want = read_file(std::string(GPUSOLVER_SOURCE_DIR) + "/tests/fixtures/spot/" + g + ".canonical.json");
+    while (!want.empty() && (want.back() == '\n' || want.back() == '\r')) want.pop_back();
+    CHECK(solfile::json::canonical(spotdoc) == want);
+  }
+  bool threw = false;
+  try {
+    solfile::json::parse("{\"a\":1,\"a\":2}");
+  } catch (const solfile::json::ParseError&) {
+    threw = true;
+  }
+  CHECK(threw);
+}
+
+TEST(api_gsol_e7a_writer_matches_golden) {
+  gsol::GoldenSolve g;
+  solfile::StandardInput in;
+  in.solver = g.solver.get();
+  in.isomorphism = false;
+  in.spot_json = gsol::kGoldenSpotJson;
+  in.solution_id = gsol::kGoldenSolutionId;
+  in.provenance_json = golden_provenance(*g.solver);
+  const std::string mine = solfile::standard_bytes(in);
+  const std::string golden = read_file(kGolden);
+  CHECK_EQ(mine.size(), golden.size());
+  CHECK(mine == golden);
+  // The atomic file writer produces the same bytes.
+  const std::string f = tmp_path("golden_copy.isol");
+  const api::SaveResult r = solfile::save_standard(f, in);
+  CHECK(r.status.ok());
+  CHECK_EQ(r.bytes, uint64_t(golden.size()));
+  CHECK(read_file(f) == golden);
+  std::remove(f.c_str());
+}
+
+TEST(api_gsol_e7a_reader_opens_golden) {
+  api::Status st;
+  auto b = solfile::open_solution(kGolden, st);
+  CHECK(st.ok());
+  CHECK(b != nullptr);
+  if (!b) {
+    std::fprintf(stderr, "  open: %s\n", st.message.c_str());
+    return;
+  }
+  gsol::GoldenSolve g;
+  api::NodeQuery q;
+  q.path = "-";
+  q.fields = api::kStrategy | api::kValues;
+  const api::NodeView v = b->node(q);
+  CHECK(v.status.ok());
+  CHECK_EQ(v.iteration, uint32_t(gsol::kGoldenIterations));
+  CHECK(!v.values_stale && v.values_iteration == uint32_t(gsol::kGoldenIterations));
+  // Strategy within quantization of the RefSolver's, per present hand.
+  const auto ref = g.solver->average_strategy(NodeRef{0, 0});
+  const int nh = g.solver->num_hands(0);
+  for (int h = 0; h < nh; ++h) {
+    const int c = combo_index(g.solver->hands(0)[size_t(h)]);
+    for (size_t a = 0; a < v.header.actions.size(); ++a)
+      CHECK(std::fabs(v.strategy[a * kNumCombos + size_t(c)] - ref[a * size_t(nh) + size_t(h)]) <= 1.0 / 65535 + 1e-6);
+  }
+  // Root EVs (recomputed on open) within 1e-4 pot of the live solve.
+  const RootValues rv = g.solver->root_values();
+  CHECK_NEAR(v.seat_ev[0], rv.game_value[0], 1e-4 * 100);
+  CHECK_NEAR(v.seat_ev[1], rv.game_value[1], 1e-4 * 100);
+  CHECK(b->capabilities().resumable == false);
+  CHECK(b->spot_json() == gsol::kGoldenSpotJson);
+  // Facade: probe + open.
+  const api::SolutionProbe p = api::probe_solution(kGolden);
+  CHECK(p.status.ok() && p.open_bytes > 0 && p.fits_ram);
+  api::Solution* s = api::solution_open(kGolden, 0, st);
+  CHECK(st.ok() && s != nullptr);
+  if (s) {
+    api::NodeQuery nq;
+    nq.path = "r:0:c:b50";
+    const api::NavResult nav = s->navigate(nq);
+    CHECK(nav.status.ok());
+    CHECK(nav.node.header.path == "X/B50" && nav.line.size() == 3);
+    CHECK(s->memory_bytes() > 0);
+    gs_api_solution_release(s);
+  }
+}
+
+TEST(api_gsol_e7a_turn_round_trip) {
+  // Live solve with suit isomorphism on a turn root: boards section, zstd chunks, isomorphic rivers.
+  test::DirectSolve live(test::kTurnSpotJson, true, 200);
+  session::SaveContext ctx;
+  ctx.solution_id = session::make_uuid_v7();
+  ctx.progress.iteration = 200;
+  ctx.progress.metrics = {{"exploitability_pct", live.solver->exploitability_pct(), 200}};
+  const std::string f = tmp_path("turn.isol");
+  const api::SaveResult r = solfile::save_solve(f, api::SaveMode::kStandard, *live.solver, true,
+                                                test::kTurnSpotJson, "", ctx, "cpu", "{\"isomorphism\":true}");
+  CHECK(r.status.ok());
+  CHECK(r.solution_id == ctx.solution_id && r.bytes > 0);
+  CHECK(solfile::save_solve(f + ".full", api::SaveMode::kFull, *live.solver, true, test::kTurnSpotJson, "", ctx, "cpu",
+                            "{}").status.code == api::Code::kUnsupported);
+
+  // File structure: boards present, river strategy compressed, header fields.
+  const solfile::FileInfo fi = solfile::read_info(f);
+  CHECK(fi.find("boards") != nullptr && fi.find("strategy/turn") && fi.find("strategy/river"));
+  CHECK(fi.find("strategy/flop") == nullptr);
+  CHECK(fi.header["layout"]["isomorphism"].as_bool());
+  CHECK(fi.header["layout"]["boards_fingerprint"].as_string().rfind("fnv1a64:", 0) == 0);
+  CHECK(fi.header["provenance"]["backend"].as_string() == "cpu");
+  CHECK(fi.header["provenance"]["options"]["isomorphism"].as_bool());
+  {
+    const std::string sec = solfile::read_section(fi, *fi.find("strategy/river"));
+    const uint32_t chunks = *reinterpret_cast<const uint32_t*>(sec.data() + 8);
+    CHECK(chunks >= 1);
+    CHECK(sec[16 + 28] == 1);  // first chunk zstd
+  }
+  // Deterministic: a second save of the same state (same id) is byte-identical.
+  {
+    solfile::StandardInput in;
+    in.solver = live.solver.get();
+    in.isomorphism = true;
+    in.spot_json = test::kTurnSpotJson;
+    in.solution_id = ctx.solution_id;
+    in.provenance_json = fi.header["provenance"].is_object() ? solfile::json::canonical(fi.header["provenance"]) : "{}";
+    CHECK(solfile::standard_bytes(in) == read_file(f));
+  }
+
+  // Probe: header only, estimate >= the real footprint's arena.
+  const api::SolutionProbe p = api::probe_solution(f);
+  CHECK(p.status.ok());
+  CHECK(p.open_bytes >= live.solver->arena_bytes());
+
+  // Open and compare.
+  api::Status st;
+  auto b = solfile::open_solution(f, st);
+  CHECK(st.ok() && b);
+  if (!b) {
+    std::fprintf(stderr, "  open: %s\n", st.message.c_str());
+    return;
+  }
+  CHECK(b->memory_bytes() > 0 && p.open_bytes >= b->memory_bytes() && p.open_bytes < 2 * b->memory_bytes() + (16u << 20));
+  std::printf("  turn round trip: %llu bytes on disk, open estimate %.1f MB, opened %.1f MB\n",
+              (unsigned long long)r.bytes, p.open_bytes / 1e6, b->memory_bytes() / 1e6);
+  // Navigation equal on live and loaded (strategies within quantization), root EVs within 1e-4 pot.
+  nav::Navigator live_nav(*live.solver, live.spot.board, true, live.spot.meta);
+  nav::RootValueSource lv(*live.solver);
+  lv.refresh();
+  live_nav.set_value_source(&lv);
+  double worst = 0;
+  for (const char* path : {"-", "X", "X/B50", "X/X/D3d", "X/X/D3c/X", "X/B50/C/DKd/X/B150", "X/X/DTd/X/B75"}) {
+    api::NodeQuery q;
+    q.path = path;
+    q.fields = api::kStrategy | api::kReach | api::kValues;
+    const api::NavResult a = live_nav.navigate(q, 200), c = b->navigate(q);
+    CHECK(a.status.ok() && c.status.ok());
+    CHECK(a.node.resolved_path == c.node.resolved_path);
+    // present = reach > 0: a combo whose reach is below the u16 step may drop out after quantization.
+    for (size_t i = 0; i < a.node.present.size() && i < c.node.present.size(); ++i) {
+      CHECK(!c.node.present[i] || a.node.present[i]);
+      if (a.node.reach[i] > 1e-3) CHECK(c.node.present[i]);
+    }
+    CHECK_EQ(a.line.size(), c.line.size());
+    for (size_t i = 0; i < a.node.strategy.size() && i < c.node.strategy.size(); ++i)
+      worst = std::max(worst, double(std::fabs(a.node.strategy[i] - c.node.strategy[i])));
+    if (std::string(path) == "-") {
+      CHECK_NEAR(a.node.seat_ev[0], c.node.seat_ev[0], 1e-4 * 100);
+      CHECK_NEAR(a.node.seat_ev[1], c.node.seat_ev[1], 1e-4 * 100);
+      std::printf("  root EV live %.6f / %.6f, loaded %.6f / %.6f\n", a.node.seat_ev[0], a.node.seat_ev[1],
+                  c.node.seat_ev[0], c.node.seat_ev[1]);
+    }
+  }
+  CHECK(worst <= 1.0 / 65535 + 1e-6);
+
+  // Every decision node instance: direct solver comparison through a second open (CpuSolver internals).
+  {
+    test::DirectSolve fresh(test::kTurnSpotJson, true, 0);
+    const solfile::FileInfo fi2 = solfile::read_info(f);
+    solfile::load_strategies(fi2, *fresh.solver);
+    const double d = max_strategy_diff(*live.solver, *fresh.solver);
+    std::printf("  max strategy difference over all instances: %.3g (u16 step %.3g)\n", d, 1.0 / 65535);
+    CHECK(d <= 1.0 / 65535 + 1e-6);
+    const RootValues a = live.solver->root_values(), c = fresh.solver->root_values();
+    CHECK_NEAR(a.game_value[0], c.game_value[0], 1e-4 * 100);
+    CHECK_NEAR(fresh.solver->exploitability_pct(), live.solver->exploitability_pct(), 0.01);
+  }
+
+  // A loaded solution saves again and that file opens.
+  session::SaveContext ctx2;
+  ctx2.solution_id = ctx.solution_id;
+  const api::SaveResult r2 = b->save(f + ".again", api::SaveMode::kStandard, ctx2);
+  CHECK(r2.status.ok());
+  CHECK(solfile::open_solution(f + ".again", st) != nullptr && st.ok());
+  std::remove((f + ".again").c_str());
+  std::remove(f.c_str());
+}
+
+TEST(api_gsol_e7a_fingerprint_mismatch) {
+  // A file whose stored spot builds a different tree than the one solved -> kFormat.
+  gsol::GoldenSolve g;
+  solfile::StandardInput in;
+  in.solver = g.solver.get();
+  in.spot_json = gsol::kGoldenSpotJson;
+  const std::string from = "\"bet\":\"50\",\"raise\":\"\",\"seat\":\"BB\"";
+  const size_t at = in.spot_json.find(from);
+  CHECK(at != std::string::npos);
+  in.spot_json.replace(at, from.size(), "\"bet\":\"75\",\"raise\":\"\",\"seat\":\"BB\"");
+  in.solution_id = gsol::kGoldenSolutionId;
+  const std::string f = tmp_path("mismatch.isol");
+  CHECK(solfile::save_standard(f, in).status.ok());
+  api::Status st;
+  CHECK(solfile::open_solution(f, st) == nullptr);
+  CHECK(st.code == api::Code::kFormat);
+  CHECK(st.message.find("fingerprint") != std::string::npos);
+  CHECK(api::solution_open(f, 0, st) == nullptr && st.code == api::Code::kFormat);
+  // Ranges changed: hands mismatch -> kFormat.
+  in.spot_json = gsol::kGoldenSpotJson;
+  const std::string rf = "\"BTN\":\"AA,KK,AJs,QJs,A5s\"";
+  in.spot_json.replace(in.spot_json.find(rf), rf.size(), "\"BTN\":\"AA,KK,AJs,QJs\"");
+  CHECK(solfile::save_standard(f, in).status.ok());
+  CHECK(solfile::open_solution(f, st) == nullptr && st.code == api::Code::kFormat);
+  std::remove(f.c_str());
+}
+
+TEST(api_gsol_e7a_corrupt_never_crashes) {
+  // Truncations and byte flips of a turn file (zstd chunks, boards): every open returns a status; truncation
+  // and header damage are always errors.
+  test::DirectSolve live(test::kTurnSpotJson, true, 30);
+  solfile::StandardInput in;
+  in.solver = live.solver.get();
+  in.isomorphism = true;
+  in.spot_json = test::kTurnSpotJson;
+  in.solution_id = gsol::kGoldenSolutionId;
+  const std::string good = solfile::standard_bytes(in);
+  const solfile::FileInfo fi = [&] {
+    write_file(tmp_path("good.isol"), good);
+    return solfile::read_info(tmp_path("good.isol"));
+  }();
+  const std::string f = tmp_path("corrupt.isol");
+  std::mt19937 rng(11);
+  int opened = 0, rejected = 0;
+  // Truncations (always rejected).
+  for (int i = 0; i < 60; ++i) {
+    const size_t len = i < 20 ? size_t(i) * 7 : size_t(rng() % good.size());
+    write_file(f, good.substr(0, len));
+    api::Status st;
+    auto b = solfile::open_solution(f, st);
+    CHECK(b == nullptr && !st.ok());
+    ++rejected;
+  }
+  // Byte flips anywhere (data damage may still decode to a valid file; it must never crash).
+  for (int i = 0; i < 400; ++i) {
+    std::string bad = good;
+    const int flips = 1 + int(rng() % 4);
+    for (int j = 0; j < flips; ++j) {
+      // Bias half the flips into the header + section tables, half anywhere.
+      const size_t pos = (rng() & 1) ? size_t(rng() % std::min<size_t>(good.size(), fi.data_start + 256))
+                                     : size_t(rng() % good.size());
+      bad[pos] = char(bad[pos] ^ char(1 + rng() % 255));
+    }
+    write_file(f, bad);
+    api::Status st;
+    auto b = solfile::open_solution(f, st);
+    if (b) {
+      ++opened;
+      api::NodeQuery q;
+      q.path = "X/X/D3d";
+      b->navigate(q);
+    } else {
+      CHECK(!st.ok());
+      CHECK(st.code == api::Code::kFormat || st.code == api::Code::kUnsupported || st.code == api::Code::kOutOfMemory);
+      ++rejected;
+    }
+  }
+  std::printf("  corrupt files: %d rejected, %d opened (data-only damage)\n", rejected, opened);
+  std::remove(f.c_str());
+  std::remove(tmp_path("good.isol").c_str());
+  api::Status st;
+  CHECK(solfile::open_solution("/nonexistent/x.isol", st) == nullptr && st.code == api::Code::kIo);
+}
+
+TEST(api_gsol_e7a_save_on_worker) {
+  // JobCore worker path: Build -> Go -> Finished -> Job save hook (E7a) -> solution_open via the facade.
+  api::Status st;
+  session::JobCoreOptions jo;
+  jo.fixed_batch = 25;
+  test::EngineTestBackend* raw = nullptr;
+  auto core = session::JobCore::create(
+      "hu_postflop_test",
+      [&](const std::string&, api::Status&) -> std::unique_ptr<session::SolveBackend> {
+        auto b = std::make_unique<test::EngineTestBackend>();
+        raw = b.get();
+        return b;
+      },
+      st, jo);
+  CHECK(core != nullptr);
+  if (!core) return;
+  CHECK(core->build(test::kTurnSpotJson, {}).ok());
+  auto wait = [&](api::JobState s) {
+    for (int i = 0; i < 30000 && core->state() != s; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return core->state() == s;
+  };
+  CHECK(wait(api::JobState::kReady));
+  api::Targets t;
+  t.max_iterations = 100;
+  t.target_metric = 0;
+  CHECK(core->go(t).ok());
+  CHECK(wait(api::JobState::kFinished));
+  const std::string f = tmp_path("worker.isol");
+  const api::SaveResult r = core->save(f, api::SaveMode::kStandard);
+  CHECK(r.status.ok());
+  if (!r.status.ok()) std::fprintf(stderr, "  save: %s\n", r.status.message.c_str());
+  CHECK(r.solution_id.size() == 36 && r.solution_id[14] == '7');
+  const solfile::FileInfo fi = solfile::read_info(f);
+  CHECK(fi.header["solution_id"].as_string() == r.solution_id);
+  CHECK(fi.header["provenance"]["iterations"].as_int() == 100);
+  CHECK(fi.header["provenance"]["trace"].is_array());
+  CHECK(fi.header["provenance"]["metrics"]["exploitability_pct"].is_number());
+
+  // Live root values (worker) vs reopened.
+  api::NavResult live;
+  api::NodeQuery q;
+  q.path = "-";
+  q.fields = api::kStrategy | api::kValues;
+  CHECK(core->query(core->generation(), 0, [&](session::SolveBackend& b) { live = b.navigate(q); }) == api::Code::kOk);
+  api::Solution* s = api::solution_open(f, 0, st);
+  CHECK(st.ok() && s);
+  if (s) {
+    const api::NavResult loaded = s->navigate(q);
+    CHECK(loaded.status.ok());
+    CHECK_NEAR(loaded.node.seat_ev[0], live.node.seat_ev[0], 1e-4 * 100);
+    CHECK_NEAR(loaded.node.seat_ev[1], live.node.seat_ev[1], 1e-4 * 100);
+    CHECK(loaded.node.iteration == 100);
+    for (size_t i = 0; i < live.node.strategy.size(); ++i)
+      CHECK(std::fabs(live.node.strategy[i] - loaded.node.strategy[i]) <= 1.0 / 65535 + 1e-6);
+    CHECK(s->spot_json() == solfile::compile_hu_spot(test::kTurnSpotJson).canonical_json);
+    gs_api_solution_release(s);
+  }
+  core->shutdown();
+  std::remove(f.c_str());
+}

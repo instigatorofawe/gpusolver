@@ -19,7 +19,8 @@ set(_xcf_headers
   ${PROJECT_SOURCE_DIR}/include/gpusolver/api/poker.hpp)
 set(_xcf_libs
   $<TARGET_FILE:gpusolver_api> $<TARGET_FILE:gpusolver_session> $<TARGET_FILE:gpusolver_core>
-  $<TARGET_FILE:ompeval>)
+  $<TARGET_FILE:ompeval>
+  $<TARGET_FILE:gpusolver_nav> $<TARGET_FILE:gpusolver_gsol> $<TARGET_FILE:libzstd_static>)  # E3, E7a
 configure_file(${PROJECT_SOURCE_DIR}/cmake/GpusolverAPI.modulemap.in ${_xcf_work}/module.modulemap @ONLY)
 
 add_custom_command(
@@ -31,7 +32,8 @@ add_custom_command(
   COMMAND libtool -static -no_warning_for_no_symbols -o ${_xcf_work}/libGpusolverAPI.a ${_xcf_libs}
   COMMAND xcodebuild -create-xcframework -library ${_xcf_work}/libGpusolverAPI.a
           -headers ${_xcf_work}/Headers -output ${_xcf_out} > ${_xcf_work}/xcodebuild.log 2>&1
-  DEPENDS gpusolver_api gpusolver_session gpusolver_core ompeval ${_xcf_headers}
+  DEPENDS gpusolver_api gpusolver_session gpusolver_core ompeval gpusolver_nav gpusolver_gsol libzstd_static
+          ${_xcf_headers}
           ${PROJECT_SOURCE_DIR}/cmake/GpusolverAPI.modulemap.in
   COMMENT "Packaging GpusolverAPI.xcframework -> ${_xcf_out}"
   VERBATIM)

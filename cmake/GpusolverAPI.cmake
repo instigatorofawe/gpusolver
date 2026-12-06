@@ -24,6 +24,21 @@ target_include_directories(gpusolver_session PUBLIC
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(gpusolver_session PRIVATE gpusolver_options)
 
+# E3 navigation (src/nav) and E7a gs.sol/1 reader / writer + loaded solutions (src/gsol).
+add_library(gpusolver_nav STATIC
+  src/nav/navigator.cpp)
+target_include_directories(gpusolver_nav PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(gpusolver_nav PUBLIC gpusolver_core PRIVATE gpusolver_options)
+
+add_library(gpusolver_gsol STATIC
+  src/gsol/gsol.cpp
+  src/gsol/hu_solution.cpp
+  src/gsol/hu_spot.cpp
+  src/gsol/json.cpp)
+target_link_libraries(gpusolver_gsol
+  PUBLIC  gpusolver_nav gpusolver_session gpusolver_core
+  PRIVATE gpusolver_zstd gpusolver_options)
+
 add_library(gpusolver_api STATIC
   src/api/facade.cpp
   src/api/poker.cpp
@@ -31,7 +46,7 @@ add_library(gpusolver_api STATIC
   src/api/stub/stub_backend.cpp
   src/api/stub/stub_game.cpp)
 target_link_libraries(gpusolver_api
-  PUBLIC  gpusolver_session gpusolver_core
+  PUBLIC  gpusolver_session gpusolver_gsol gpusolver_nav gpusolver_core
   PRIVATE gpusolver_options)
 
 # xcframework packaging (gpusolver_xcframework): cmake/GpusolverXCFramework.cmake
