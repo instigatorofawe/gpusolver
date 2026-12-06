@@ -179,11 +179,23 @@ void TreeTabController::bind() {
   g.on_save_accepted([this, live](slint::SharedString name) {
     if (!live()) return;
     std::string err;
-    const auto p = model_->save_range(save_seat_, app_.model().library_root(), std::string(name), &err);
+    auto& g = window_.global<TreeState>();
+    // A second Save with the same name (the button reads "Replace") replaces an existing file.
+    const bool replace = g.get_save_replace() && std::string(name) == save_confirm_name_;
+    bool exists = false;
+    const auto p = model_->save_range(save_seat_, app_.model().library_root(), std::string(name), &err, replace, &exists);
     if (!p) {
-      window_.global<TreeState>().set_save_message(ss(err));
+      if (exists) {
+        save_confirm_name_ = std::string(name);
+        g.set_save_replace(true);
+        err += ": Replace overwrites it";
+        event("tree-save-exists");
+      }
+      g.set_save_message(ss(err));
       return;
     }
+    g.set_save_replace(false);
+    save_confirm_name_.clear();
     window_.global<TreeState>().set_save_open(false);
     event("tree-save:" + p->filename().string());
     status("Saved the range to " + p->string());
@@ -271,7 +283,12 @@ void TreeTabController::action(const std::string& id) {
       status("The range text is invalid: " + model_->sheet()->text_check().message);
       return;
     }
-    model_->close_sheet(id == "sheet.ok");
+    std::string err;
+    model_->close_sheet(id == "sheet.ok", &err);
+    if (!err.empty()) {
+      status("The range is invalid: " + err);
+      event("tree-sheet-ok-refused");
+    }
   } else if (id == "picker") {
     picker_typed_.clear();
     model_->open_board_picker();
@@ -335,6 +352,8 @@ void TreeTabController::open_save(int seat) {
   g.set_save_title(ss("Save " + (s ? s->seat_label(seat) : std::string("the")) + " range"));
   g.set_save_name(ss(model_->proposed_range_name(seat)));
   g.set_save_message("");
+  g.set_save_replace(false);
+  save_confirm_name_.clear();
   g.set_save_open(true);
   g.set_save_rev(++save_rev_);
 }
@@ -388,7 +407,10 @@ bool TreeTabController::command(std::string_view id) {
       return true;
     }
     std::string msg;
-    const bool ok = model_->paste_config(text, &msg);
+    std::vector<std::string> notes;
+    const bool ok = model_->paste_config(text, &msg, &notes);
+    for (const auto& n : notes)
+      if (host_.log) host_.log("[Paste Config] " + n);
     status("Paste Config: " + msg);
     event(std::string("tree-paste:") + (ok ? "ok" : "fail"));
     refresh();
@@ -495,10 +517,29 @@ void TreeTabController::push_previews() {
   board_.apply(b, 5, app_.settings().appearance.four_colour_deck);
 }
 
+void TreeTabController::menu_state(std::string_view id, MenuState& m) const {
+  if (!ws_ || !model_) return;
+  const gs::app::RangeSheet* s = model_->sheet();
+  if (!s) return;
+  if (id == "edit.undo") {
+    m.enabled = s->can_undo();
+    m.title = s->undo_title();
+  } else if (id == "edit.redo") {
+    m.enabled = s->can_redo();
+    m.title = s->redo_title();
+  }
+}
+
 void TreeTabController::push_sheet() {
   auto& g = window_.global<TreeState>();
   const gs::app::RangeSheet* s = model_->sheet();
   g.set_sheet_open(s != nullptr);
+  // Edit ▸ Undo / Redo follow the sheet while it is open (menu_state), and the document again once it closes.
+  const std::string menu_key = s ? s->undo_title() + "\n" + s->redo_title() : std::string();
+  if (menu_key != sheet_menu_key_) {
+    sheet_menu_key_ = menu_key;
+    if (host_.menus) host_.menus();
+  }
   if (!s) {
     sheet_was_open_ = false;
     return;
@@ -510,8 +551,10 @@ void TreeTabController::push_sheet() {
   g.set_sheet_brush_text(ss(NumberFormat::percent(s->brush(), 0)));
   g.set_sheet_can_undo(s->can_undo());
   g.set_sheet_can_redo(s->can_redo());
-  g.set_sheet_text_state(int(s->text_check().state));
-  g.set_sheet_message(ss(s->text_check().state == FieldState::kError ? s->text_check().message : s->caption()));
+  const std::string ok_error = model_->sheet_error();  // OK refused (e.g. "empty range")
+  const bool text_error = s->text_check().state == FieldState::kError;
+  g.set_sheet_text_state(!text_error && !ok_error.empty() ? int(FieldState::kError) : int(s->text_check().state));
+  g.set_sheet_message(ss(text_error ? s->text_check().message : !ok_error.empty() ? "OK: " + ok_error : s->caption()));
   // The box shows the formatted range after every grid edit (and when the sheet opens), never while typing.
   if (!sheet_was_open_ || s->text_revision() != sheet_seen_rev_) {
     sheet_was_open_ = true;

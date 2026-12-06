@@ -301,3 +301,102 @@ TEST(app_tree_tab_build_go_stop_and_stale) {
   CHECK(r2.m.set_flag("calc.isomorphism", !r2.m.flag("calc.isomorphism")));
   CHECK(r2.ws.job().stale());
 }
+
+// ---- S2 U3 review fixes.
+
+TEST(app_tree_tab_typing_back_to_the_start_leaves_no_step) {
+  Rig r;
+  UndoStack& u = r.ws.document().undo_stack();
+  CHECK(r.m.edit("pot", "555"));
+  CHECK(r.m.edit("pot", "55"));  // Backspace: the burst ends where it began
+  CHECK(r.spot()["start"]["pot"] == 55);
+  CHECK(!u.can_undo());
+  CHECK(!u.can_redo());  // no stale "Redo Edit Pot" back to 555
+  CHECK(!r.ws.document().edited());
+  // The next keystroke starts a fresh step.
+  CHECK(r.m.edit("pot", "56"));
+  CHECK(u.undo_title() == "Undo Edit Pot");
+  CHECK(r.ws.perform("edit.undo").ok());
+  CHECK(r.spot()["start"]["pot"] == 55);
+}
+
+TEST(app_tree_tab_calc_fields_are_bounded) {
+  Rig r;
+  CHECK(!r.m.edit("calc.max_iter", "5000000000"));
+  CHECK(r.m.field("calc.max_iter").check.state == FieldState::kError);
+  CHECK(r.ws.go_targets().max_iterations == 50);
+  CHECK(!r.m.can_build());
+  CHECK(r.m.edit("calc.max_iter", "4294967295"));
+  CHECK(r.ws.go_targets().max_iterations == 4294967295u);
+  CHECK(!r.m.edit("calc.threads", "3000000000"));
+  CHECK(r.m.field("calc.threads").check.state == FieldState::kError);
+  CHECK(!r.m.edit("calc.threads", "1025"));
+  CHECK(r.m.edit("calc.threads", "1024"));
+  CHECK(r.ws.document().doc().engine && r.ws.document().doc().engine->threads == 1024);
+  CHECK(r.m.can_build());
+}
+
+TEST(app_tree_tab_paste_config_reports_every_note) {
+  Rig r;
+  const api::PioConfigText pio = api::export_pio_config(r.ws.document().doc().spot_json);
+  CHECK(pio.status.ok());
+  CHECK(r.m.edit("pot", "70"));
+  r.m.end_edit();
+  std::string msg;
+  std::vector<std::string> log;
+  CHECK(r.m.paste_config(pio.text + "\nset_bogus_option 12\n#Foo#Bar\n", &msg, &log));
+  CHECK(r.spot()["start"]["pot"] == 55);
+  CHECK(!log.empty());
+  bool foo = false;
+  for (const auto& l : log) foo |= l.find("Foo") != std::string::npos;
+  CHECK(foo);
+  CHECK(msg.find(std::to_string(log.size())) != std::string::npos);
+  CHECK(msg.find("in the log") != std::string::npos);
+  // A gs.spot/1 paste has no importer notes.
+  const std::string json_text = r.m.config_text();
+  CHECK(r.m.edit("pot", "70"));
+  r.m.end_edit();
+  CHECK(r.m.paste_config(json_text, &msg, &log));
+  CHECK(log.empty());
+}
+
+TEST(app_tree_tab_sheet_ok_refuses_an_empty_range) {
+  Rig r;
+  const std::string before = r.spot()["ranges"]["BB"];
+  CHECK(r.m.open_sheet(0));
+  CHECK(r.m.sheet()->clear());
+  std::string err;
+  CHECK(!r.m.close_sheet(true, &err));
+  CHECK(!err.empty());
+  CHECK(r.m.sheet() != nullptr);  // still open, the edits kept
+  CHECK(r.m.sheet_error() == err);
+  CHECK(r.m.field("range.oop").check.ok());
+  CHECK(r.m.can_build());
+  CHECK(r.spot()["ranges"]["BB"] == before);
+  // Editing the sheet again clears the reason; a valid result closes it.
+  CHECK(r.m.sheet()->undo());
+  CHECK(r.m.sheet_error().empty());
+  CHECK(r.m.sheet()->invert());
+  CHECK(r.m.close_sheet(true, &err));
+  CHECK(!r.m.sheet());
+  CHECK(r.ws.document().undo_stack().undo_title() == "Undo Edit OOP Range");
+}
+
+TEST(app_tree_tab_save_range_asks_before_replacing) {
+  Rig r;
+  const fs::path lib = r.tmp / "lib";
+  std::string err;
+  bool exists = true;
+  const auto first = r.m.save_range(0, lib, "same", &err, false, &exists);
+  CHECK(first && !exists);
+  CHECK(r.m.edit("range.oop", "AA"));
+  r.m.end_edit();
+  err.clear();
+  CHECK(!r.m.save_range(0, lib, "same", &err, false, &exists));
+  CHECK(exists);
+  CHECK(err.find("exists") != std::string::npos);
+  CHECK(load_range_file(*first) != std::optional<std::string>("AA"));  // not replaced
+  const auto again = r.m.save_range(0, lib, "same.txt", &err, true, &exists);
+  CHECK(again && *again == *first && !exists);
+  CHECK(load_range_file(*first) == std::optional<std::string>("AA"));
+}

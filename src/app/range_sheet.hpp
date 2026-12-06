@@ -55,6 +55,7 @@ class RangeSheet {
   bool can_undo() const { return undo_.can_undo(); }
   bool can_redo() const { return undo_.can_redo(); }
   std::string undo_title() const { return undo_.undo_title(); }
+  std::string redo_title() const { return undo_.redo_title(); }
 
   std::string caption() const;  // "412.0 combos (31.1%)" (live combos: board-blocked ones excluded)
   // The result for OK: the formatted range (exact round trip of the weights).

@@ -247,6 +247,7 @@ export component SaveRange inherits Backdrop {
             name := LineEdit {
                 placeholder-text: "Folder/Name";
                 accepted(t) => { TreeState.save-accepted(t); }
+                edited(t) => { TreeState.save-replace = false; }
             }
             Text {
                 text: TreeState.save-message != "" ? TreeState.save-message : "Saved as a plain .txt in the library's Ranges folder; \"/\" makes a subfolder.";
@@ -258,7 +259,11 @@ export component SaveRange inherits Backdrop {
                 alignment: end;
                 spacing: 8px;
                 Button { text: "Cancel"; clicked => { TreeState.action("save.cancel"); } }
-                save := Button { text: "Save"; primary: true; clicked => { TreeState.save-accepted(name.text); } }
+                save := Button {
+                    text: TreeState.save-replace ? "Replace" : "Save";
+                    primary: true;
+                    clicked => { TreeState.save-accepted(name.text); }
+                }
             }
         }
     }

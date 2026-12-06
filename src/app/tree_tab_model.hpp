@@ -93,8 +93,10 @@ class TreeTabModel {
 
   // ---- Ranges folder (Library/Ranges, plain Pio-syntax .txt; subfolders as submenus).
   bool load_range(int seat, const std::filesystem::path& file, std::string* error = nullptr);
+  // An existing file is replaced only with `replace`; otherwise nullopt with `exists` set (Save… asks first).
   std::optional<std::filesystem::path> save_range(int seat, const std::filesystem::path& library_root,
-                                                  const std::string& name, std::string* error = nullptr);
+                                                  const std::string& name, std::string* error = nullptr,
+                                                  bool replace = false, bool* exists = nullptr);
   // The proposed name of a range file: "BB QsJh2h" (seat id and board).
   std::string proposed_range_name(int seat) const;
 
@@ -103,8 +105,10 @@ class TreeTabModel {
 
   // ---- Config text (gui.md §2.3 "Config text"): the spot's gs.spot/1 JSON (pretty), and Paste of a
   // gs.spot/1 / gs.spotdoc/1 JSON or Pio's tree configuration text (replaces the setup; one undo step).
+  // `log` gets the Pio importer's diagnostics, one line each (also when the import fails): the shell writes
+  // them to the log pane, never drops them (gui.md §2.3).
   std::string config_text() const;
-  bool paste_config(const std::string& text, std::string* message = nullptr);
+  bool paste_config(const std::string& text, std::string* message = nullptr, std::vector<std::string>* log = nullptr);
 
   // ---- check_spot diagnostics that name no field ("warning: ..."), and every error as one line.
   const std::vector<std::string>& notes() const { return notes_; }
@@ -130,7 +134,11 @@ class TreeTabModel {
   bool open_sheet(int seat);
   RangeSheet* sheet() { return sheet_.get(); }
   const RangeSheet* sheet() const { return sheet_.get(); }
-  bool close_sheet(bool apply);  // OK: the range goes into the document (one undo step); Cancel: dropped
+  // OK (apply): the range goes into the document (one undo step); a result the range field refuses ("empty
+  // range") keeps the sheet open, returns false and sets `error` / sheet_error(). Cancel: dropped.
+  bool close_sheet(bool apply, std::string* error = nullptr);
+  // Why the last OK was refused, while the sheet still shows that range ("" once it is edited again).
+  std::string sheet_error() const;
   void touch() { ++revision_; }  // the shell changed the sheet directly (painting)
 
  private:
@@ -164,6 +172,8 @@ class TreeTabModel {
   bool picking_ = false;
   std::vector<int32_t> picked_;
   std::unique_ptr<RangeSheet> sheet_;
+  std::string sheet_error_;
+  std::vector<float> sheet_error_weights_;
 };
 
 }  // namespace gs::app

@@ -107,6 +107,8 @@ export global TreeState {
     in property <string> save-name;
     in property <int> save-rev;
     in property <string> save-message;
+    // The name is taken: the Save button reads "Replace" until the name is edited (S2 U3 review fix).
+    in-out property <bool> save-replace;
 
     // ---- What the user did.
     callback field-edited(int /* field */, string /* text */);

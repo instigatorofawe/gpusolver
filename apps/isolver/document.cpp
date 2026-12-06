@@ -85,7 +85,8 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
         refresh_job_view();
         apply_spot_summary();
         update_title();
-      }});
+      },
+      [this] { refresh_menus(); }});
   if (app_.options().measure_s > 0) {
     std::string err;
     if (!probe_.attach(window_->window(), &err))
@@ -367,6 +368,7 @@ MenuState Document::menu_state(std::string_view id) const {
   } else if (id == "file.recent.clear") {
     m.enabled = !app_.model().recent().items().empty();
   }
+  if (tree_) tree_->menu_state(id, m);  // S2 U3: the range editor sheet's own Undo / Redo while it is open
   return m;
 }
 

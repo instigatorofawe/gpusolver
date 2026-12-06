@@ -69,6 +69,14 @@ Hooks in shared files (additive):
 - `cmake/GpusolverGui.cmake`: one line each in the gpusolver_app, gpusolver_app_tests and isolver_gui
   source lists.
 
+Added by the review fixes (§8):
+- `apps/isolver/document.cpp`: `Document::menu_state` ends with `if (tree_) tree_->menu_state(id, m);` (the
+  range sheet's Edit ▸ Undo / Redo while it is open), and the TreeTabController's Host gets a sixth member,
+  `[this] { refresh_menus(); }`.
+- `src/app/undo.hpp`: `UndoStack::drop_redo()` (additive).
+- `src/app/library.{hpp,cpp}`: `range_file_path(root, relative)`, split out of `save_range_file` (same
+  behaviour), so Save… can ask before replacing a file.
+
 ## 3. Design decisions
 
 - **Live commit with coalesced undo.** A valid keystroke writes the document immediately, so Build, Copy
@@ -112,6 +120,9 @@ geometry; keys go into the focused LineEdit / TextEdit; shortcuts go through the
 
 | Check | What it drives |
 |---|---|
+| u3-document | recorded (FAIL) only if the U3 window is gone before the end, so the remaining u3 checks cannot vanish silently |
+| u3-sheet-key | on the freshly opened copy (document undo stack empty): Edit…, Invert; Edit ▸ reads "Undo Invert" (enabled); ⌘Z / Ctrl+Z undoes it in the sheet, ⇧⌘Z / Ctrl+Y redoes it; the document's stack is untouched |
+| u3-sheet-key-closed | the sheet's Cancel: Edit ▸ Undo is the document's again ("Undo", disabled) |
 | u3-tab | 13 probed controls on screen; 37 fields; screenshot |
 | u3-range-invalid | type `AA,KQx`: the field turns red with the engine message, the document is unchanged, Build is disabled and the menu Build is refused |
 | u3-range-field | Backspace, type `KQs`, Return: document `AA,KQs`, summary = preview caption, Build enabled, window Edited |
@@ -123,6 +134,7 @@ geometry; keys go into the focused LineEdit / TextEdit; shortcuts go through the
 | u3-sheet-paint | drag QQ → 99 on the sheet grid: one stroke, one undo step; the text box follows |
 | u3-sheet-ok | OK: the document's range = the sheet's, one step "Undo Edit OOP Range" |
 | u3-save-range | Save…: type `gate/u3 oop`, Save: Library/Ranges/gate/u3 oop.txt |
+| u3-save-exists | Save… again with the same name: kept open, "“u3 oop” exists already: Replace overwrites it", the button reads Replace; a second click replaces the file |
 | u3-load-range | Load ▾: click `u3 pairs` in the folder list: OOP range 22+ |
 | u3-template | choose "3-bet pot SB vs BTN" + Use: seats SB/BTN, pot 230, board kept; ⌘Z undoes |
 | u3-config | Copy JSON, type pot 60, Paste: pot 55 again |
@@ -170,3 +182,50 @@ the integrator may prefer the fix in `App::document_closed` (post the `closing_.
 - `Document::load_range()` (the S1 clipboard placeholder) is now unused: Tab 1 handles `file.range:N` first.
 - v0.2 parts of §2.4 (library tree in the sheet, suit sub-grid, From-To slider, paste importer) and the
   ⇧⌘N template chooser window are not in v0.1.
+
+## 8. Review fixes
+
+Each finding of the package review was reproduced, then fixed with a test.
+
+1. **Paste Config dropped the Pio importer's diagnostics** (major; S1 logged them). `TreeTabModel::paste_config`
+   takes a `std::vector<std::string>* log` and fills it with every importer diagnostic, on success and on
+   failure; the controller writes each one to the log pane as `[Paste Config] <message>`, as S1 did. Test
+   `app_tree_tab_paste_config_reports_every_note` (pastes export_pio_config text plus `set_bogus_option 12`
+   and `#Foo#Bar`).
+2. **⌘Z did not reach the range sheet when the document had nothing to undo**, and Edit ▸ showed the
+   document's step while the sheet was open (major). The menu bar fires shortcuts only for enabled items,
+   and `Document::command` drops disabled ones, so the sheet branch was never reached. Now
+   `TreeTabController::menu_state(id, m)` (asked last by `Document::menu_state`) makes Edit ▸ Undo / Redo
+   the sheet's while it is open (enabled and titled from its own stack, "Undo Invert"), and `push_sheet`
+   refreshes the menus whenever the sheet's undo state changes, opens or closes. New gate check
+   `u3-sheet-key` on a document with an empty stack; it fails without the hook (verified: "Edit ▸ 'Undo'
+   (disabled); ⌘Z/Ctrl+Z did NOT undo it") and passes with it.
+3. **A typing burst back to its starting value left a stale Redo** (minor). When the coalesced re-apply
+   changes nothing, `commit_doc` now drops the redo side (`UndoStack::drop_redo()`, which also forgets a saved
+   state that was only on the redo side). Test `app_tree_tab_typing_back_to_the_start_leaves_no_step`.
+4. **Threads / Max iterations had no upper bound** (minor; out-of-range float -> int casts are UB and differ
+   between arm64 and x86-64). `number_check` refuses threads above `kMaxThreads` (1024) and iterations above
+   `kMaxIterations` (4294967295, Targets' uint32) with a red field message. Test
+   `app_tree_tab_calc_fields_are_bounded`.
+5. **OK on the sheet with an empty result closed the sheet and lost the edits** (minor). `close_sheet(true)`
+   now validates the result with the range field's check first; on an error ("empty range") the sheet
+   stays open, returns false with the reason, and the sheet shows "OK: empty range" in red until the range is
+   edited again (`sheet_error()`). Test `app_tree_tab_sheet_ok_refuses_an_empty_range`.
+6. **Save… overwrote an existing range silently** (minor). `save_range(..., replace, &exists)` refuses an
+   existing file unless `replace`; the Save… overlay then says "“name” exists already: Replace overwrites it"
+   and its button reads **Replace**; a second Save with the same name replaces the file, editing the name
+   goes back to Save. Test `app_tree_tab_save_range_asks_before_replacing`; gate check `u3-save-exists`.
+7. **The Copy JSON tooltip said "normalized"** (minor): now "Copy the setup as gs.spot/1 JSON (as written:
+   Pio-syntax sizes kept)", matching §3.
+8. **Gate steps after u3-open returned silently when the window was gone** (minor). `alive()` records a
+   single FAIL, `u3-document`, the first time the U3 window is missing.
+
+Results after the fixes:
+- macOS arm64: default preset `ctest --preset macos` 22/22 (schema_validate skipped, as before); GUI build
+  `ctest --test-dir build/gui` 25/25 (schema_validate skipped), gpusolver_app_tests 111/111 (5 new); gate exit
+  0, "0 failure(s)", 74 PASS lines (3 new: u3-sheet-key, u3-sheet-key-closed, u3-save-exists); smoke
+  SMOKE PASS, exit 0. No iSolver process left; ~/Documents/iSolver not created.
+- Linux arm64 (Docker gpusolver-gui:24.04, worktree mounted read-only, Release build in the container,
+  xvfb-run): ctest 25/25 (schema_validate skipped); gate exit 0, "0 failure(s)", including u3-sheet-key,
+  u3-sheet-key-closed and u3-save-exists; smoke SMOKE PASS, exit 0. Container removed.
+- Linux x86-64 box: not used; ssh still reports a changed host key (known_hosts left alone).

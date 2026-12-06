@@ -345,9 +345,15 @@ FieldCheck number_check(FieldKind k, const std::string& text) {
       if (*v < 0 || *v > 100) fail("must be between 0 and 100");
       break;
     case K::kCount:
-    case K::kThreads:
-    case K::kIterations:
       if (*v < 0 || !integral) fail("must be a whole number, 0 or more");
+      break;
+    case K::kThreads:  // the engine's thread count is an int32; more than kMaxThreads is a typo
+      if (*v < 0 || !integral) fail("must be a whole number, 0 or more");
+      else if (*v > kMaxThreads) fail("at most " + std::to_string(kMaxThreads) + " threads");
+      break;
+    case K::kIterations:  // gs::api::Targets::max_iterations is a uint32
+      if (*v < 0 || !integral) fail("must be a whole number, 0 or more");
+      else if (*v > double(kMaxIterations)) fail("at most " + std::to_string(kMaxIterations) + " iterations");
       break;
     default:
       if (*v < 0) fail("must not be negative");

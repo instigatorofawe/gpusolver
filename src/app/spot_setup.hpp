@@ -42,9 +42,9 @@ enum class FieldKind : uint8_t {
   kBetSizes,    // size list (bet)
   kRaiseSizes,  // size list (raise)
   kDonkSizes,   // size list (OOP's leading bet); empty = OOP's bet sizes, "none" = no donk bet
-  kThreads,     // integer >= 0 (0 = the profile's default)
+  kThreads,     // integer 0..kMaxThreads (0 = the profile's default)
   kAccuracy,    // >= 0, % of the starting pot (0 = no accuracy stop)
-  kIterations,  // integer >= 0 (0 = no limit)
+  kIterations,  // integer 0..kMaxIterations (0 = no limit)
 };
 
 struct FieldSpec {
@@ -53,6 +53,9 @@ struct FieldSpec {
   FieldKind kind;
 };
 inline constexpr int kNumSetupFields = 37;
+// Upper bounds of the calculation fields (the engine block's int32 threads, Targets' uint32 iterations).
+inline constexpr int kMaxThreads = 1024;
+inline constexpr uint32_t kMaxIterations = 4294967295u;
 const std::array<FieldSpec, kNumSetupFields>& setup_fields();
 int field_index(std::string_view id);  // -1 for an unknown id
 const FieldSpec* find_field(std::string_view id);

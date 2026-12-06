@@ -85,6 +85,7 @@ struct State {
   std::string detail;
   bool ok = false;
   std::string saved_range;
+  bool gone_reported = false;
 };
 
 }  // namespace
@@ -107,10 +108,16 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
       if (x == e) return true;
     return false;
   };
-  auto alive = [app, st] {
-    if (!st->T) return false;
-    for (auto* d : app->documents())
-      if (d == st->T) return true;
+  // Every later step needs the U3 window: its loss is recorded once (the remaining checks then return at
+  // once and would otherwise vanish from the report).
+  auto alive = [app, st, record] {
+    if (st->T)
+      for (auto* d : app->documents())
+        if (d == st->T) return true;
+    if (!st->gone_reported) {
+      st->gone_reported = true;
+      record("u3-document", false, "the U3 document is gone (closed or never opened): the later u3 checks did not run");
+    }
     return false;
   };
   auto win = [st]() -> slint::Window& { return st->T->window()->window(); };
@@ -159,6 +166,62 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     if (waited() < 2) return false;
     if (st->T->workspace()->panels().log) st->T->command("solver.show_log");  // room for the editor
+    return true;
+  });
+  // ---- ⌘Z / Ctrl+Z in the range editor sheet while the document has nothing to undo: the Edit menu's
+  // Undo is the sheet's (enabled, "Undo Invert"), and the shortcut reaches it.
+  add("u3-sheet-key-open", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    st->ok = !st->T->workspace()->document().undo_stack().can_undo() && !st->T->menus().enabled("edit.undo");
+    at(kOopEdit);
+    return true;
+  });
+  add("u3-sheet-key-invert", [=] {
+    if (!alive()) return true;
+    if (!tree().get_sheet_open()) {
+      if (waited() < 3) return false;
+      record("u3-sheet-key", false, "Edit… did not open the range editor");
+      return true;
+    }
+    if (waited() < 1) return false;  // one frame for the sheet's layout
+    at(kSheetInvert);
+    return true;
+  });
+  add("u3-sheet-key", [=] {
+    if (!alive()) return true;
+    auto* sheet = st->T->tree_tab()->model().sheet();
+    if (!sheet) {
+      record("u3-sheet-key", false, "the sheet closed");
+      return true;
+    }
+    const bool inverted = sheet->changed() && sheet->can_undo();
+    const std::string title = st->T->menus().title("edit.undo");
+    const bool enabled = st->T->menus().enabled("edit.undo");
+    chord(win(), find_shell_command("edit.undo")->shortcut);
+    const bool undone = !sheet->changed() && sheet->can_redo() && !sheet->can_undo();
+    const std::string redo_title = st->T->menus().title("edit.redo");
+    chord(win(), find_shell_command("edit.redo")->shortcut);
+    const bool redone = sheet->changed() && sheet->can_undo();
+    const bool doc_untouched = !st->T->workspace()->document().undo_stack().can_undo() &&
+                               !st->T->workspace()->document().undo_stack().can_redo();
+    record("u3-sheet-key",
+           st->ok && inverted && title == "Undo Invert" && enabled && undone && redo_title == "Redo Invert" && redone &&
+               doc_untouched,
+           "document with an empty undo stack; sheet Invert -> Edit ▸ '" + title + "' (" +
+               (enabled ? "enabled" : "disabled") + "); ⌘Z/Ctrl+Z " + (undone ? "undid" : "did NOT undo") +
+               " it in the sheet, Edit ▸ '" + redo_title + "', ⇧⌘Z/Ctrl+Y " + (redone ? "redid" : "did NOT redo") +
+               " it; the document's stack " + (doc_untouched ? "untouched" : "CHANGED"));
+    tree().invoke_action("sheet.cancel");  // as the sheet's Cancel button
+    return true;
+  });
+  add("u3-sheet-key-closed", [=] {
+    if (!alive()) return true;
+    record("u3-sheet-key-closed",
+           !tree().get_sheet_open() && st->T->menus().title("edit.undo") == "Undo" && !st->T->menus().enabled("edit.undo") &&
+               !st->T->workspace()->document().undo_stack().can_undo(),
+           "Cancel closes the sheet; Edit ▸ Undo is the document's again ('" + st->T->menus().title("edit.undo") +
+               "', disabled)");
     return true;
   });
   add("u3-tab", [=] {
@@ -373,6 +436,35 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     record("u3-save-range", text && *text == spot()["ranges"].value("BB", std::string()) && !tree().get_save_open(),
            "Save… -> name 'gate/u3 oop' -> " + f.lexically_relative(app->model().library_root()).string() +
                (text ? " (" + std::to_string(text->size()) + " characters)" : " missing"));
+    at(kOopSave);  // the same name again: Save… asks before replacing the file
+    return true;
+  });
+  add("u3-save-exists", [=] {
+    if (!alive()) return true;
+    if (!tree().get_save_open()) {
+      if (waited() < 3) return false;
+      record("u3-save-exists", false, "Save… did not open again");
+      return true;
+    }
+    events->clear();
+    type_into(kSaveName, "gate/u3 oop", false);
+    at(kSaveButton);
+    return true;
+  });
+  add("u3-save-replace", [=] {
+    if (!alive()) return true;
+    if (waited() < 4) return false;  // a second click at once would be a double click
+    st->ok = saw("tree-save-exists") && tree().get_save_open() && tree().get_save_replace() &&
+             std::string(tree().get_save_message()).find("exists") != std::string::npos;
+    st->detail = std::string(tree().get_save_message());
+    at(kSaveButton);  // now "Replace"
+    return true;
+  });
+  add("u3-save-exists-check", [=] {
+    if (!alive()) return true;
+    record("u3-save-exists", st->ok && !tree().get_save_open() && saw("tree-save:u3 oop.txt"),
+           "Save… with the name of an existing range -> kept open: '" + st->detail +
+               "', the button reads Replace; a second click replaces the file");
     // A second range in the library, then Load ▾.
     gs::app::save_range_file(app->model().library_root(), "gate/u3 pairs", "22+");
     at(kOopLoad);

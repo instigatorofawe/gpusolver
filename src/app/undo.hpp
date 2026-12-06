@@ -89,7 +89,14 @@ class UndoStack {
     redo_.clear();
     ++revision_;
   }
-  // Changes on every push / undo / redo / clear: the "Edited" title marker compares it with the revision at
+  // Forgets the redo side (S2 U3: a coalesced typing burst that ended where it began leaves no step).
+  void drop_redo() {
+    if (redo_.empty()) return;
+    if (clean_ && *clean_ > undo_.size()) clean_.reset();  // the saved state was on the redo side
+    redo_.clear();
+    ++revision_;
+  }
+  // Changes on every push / undo / redo / clear / drop_redo: the "Edited" title marker compares it with the revision at
   // the last save.
   size_t revision() const { return revision_; }
 

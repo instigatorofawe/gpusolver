@@ -6,7 +6,7 @@
 //
 // Commands it takes first (Document::command gives it first refusal): file.save_range_as, file.range:N
 // (into the active range field, or into the sheet when it is open), edit.undo / edit.redo while the sheet
-// is open (the sheet's own stack, D29), tree.paste_config (JSON or Pio text), and tree.build while a field
+// is open (the sheet's own stack, D29; menu_state() enables and titles the items from it), tree.paste_config (JSON or Pio text), and tree.build while a field
 // holds an invalid text (blocked, with the reason). UI thread only.
 #pragma once
 
@@ -20,6 +20,7 @@
 #include "app.h"
 #include "app/tree_tab_model.hpp"
 #include "component_adapters.hpp"
+#include "menus.hpp"
 
 namespace isolver {
 
@@ -33,6 +34,7 @@ class TreeTabController {
     std::function<void(const std::string&)> log;     // the log pane
     std::function<void(std::string_view)> command;   // a window command (e.g. tree.copy_config)
     std::function<void()> changed;                   // the document changed here: title, menus, job view
+    std::function<void()> menus;                     // the sheet's undo state moved: Edit ▸ Undo / Redo
   };
   TreeTabController(App& app, gs::app::Workspace& ws, DocumentWindow& window, Host host);
   ~TreeTabController();
@@ -41,6 +43,10 @@ class TreeTabController {
 
   // First refusal on a window command; true when handled here.
   bool command(std::string_view id);
+  // Menu items Tab 1 answers for (Document::menu_state asks last): while the range editor sheet is open,
+  // Edit ▸ Undo / Redo are the sheet's (enabled and titled from its own stack, D29), so ⌘Z reaches the
+  // sheet even when the document has nothing to undo.
+  void menu_state(std::string_view id, MenuState& m) const;
   // After any command or document change: re-read the document and redraw what moved.
   void refresh();
   void tick();             // the window's poll timer
@@ -85,9 +91,11 @@ class TreeTabController {
   uint64_t pushed_ = ~uint64_t(0);
   std::string preview_key_[2];
   std::string picker_typed_;
+  std::string save_confirm_name_;  // Save… found this name taken: the next Save with it replaces the file
   int sheet_text_rev_ = 0;
   uint32_t sheet_seen_rev_ = ~0u;
   bool sheet_was_open_ = false;
+  std::string sheet_menu_key_;  // the sheet's undo / redo state the menus last showed
   size_t doc_rev_ = ~size_t(0);
   bool doc_edited_ = false;
 };

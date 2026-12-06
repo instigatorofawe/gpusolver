@@ -159,7 +159,7 @@ export component TreeTab inherits Rectangle {
                         spacing: 4px;
                         alignment: start;
                         FieldLabel { text: "Config:"; }
-                        copy-json := LinkButton { text: "Copy JSON"; tip: "Copy the setup as gs.spot/1 JSON (normalized)"; clicked => { TreeState.action("config.copy_json"); } }
+                        copy-json := LinkButton { text: "Copy JSON"; tip: "Copy the setup as gs.spot/1 JSON (as written: Pio-syntax sizes kept)"; clicked => { TreeState.action("config.copy_json"); } }
                         LinkButton { text: "Copy Pio"; tip: "Copy the tree configuration in PioSOLVER's format (Tree ▸ Copy Config)"; clicked => { root.command("tree.copy_config"); } }
                         paste := LinkButton { text: "Paste"; enabled: TreeState.editable; tip: "Paste a gs.spot/1 JSON or a PioSOLVER tree configuration (one undo step)"; clicked => { TreeState.action("config.paste"); } }
                     }

@@ -142,6 +142,9 @@ bool TreeTabModel::commit_doc(std::string_view id, const std::string& label,
                         u.can_undo() && !u.is_clean();
   if (coalesce) doc.undo();
   const bool changed = doc.update(label, change);
+  // The burst ended where it began (a digit typed, then Backspace): no step, and no stale Redo of the
+  // intermediate text either.
+  if (coalesce && !changed) u.drop_redo();
   editing_ = std::string(id);
   burst_has_step_ = changed;
   coalesce_revision_ = u.revision();
@@ -363,7 +366,9 @@ bool TreeTabModel::load_range(int seat, const std::filesystem::path& file, std::
 }
 
 std::optional<std::filesystem::path> TreeTabModel::save_range(int seat, const std::filesystem::path& library_root,
-                                                              const std::string& name, std::string* error) {
+                                                              const std::string& name, std::string* error,
+                                                              bool replace, bool* exists) {
+  if (exists) *exists = false;
   if (!setup_) return std::nullopt;
   std::string n = name;
   while (!n.empty() && std::isspace(static_cast<unsigned char>(n.back()))) n.pop_back();
@@ -376,6 +381,16 @@ std::optional<std::filesystem::path> TreeTabModel::save_range(int seat, const st
   if (!ensure_library(library_root, &lib_err)) {
     if (error) *error = lib_err;
     return std::nullopt;
+  }
+  if (!replace) {
+    const auto target = range_file_path(library_root, n, error);
+    if (!target) return std::nullopt;
+    std::error_code ec;
+    if (std::filesystem::exists(*target, ec)) {
+      if (exists) *exists = true;
+      if (error) *error = "“" + target->stem().string() + "” exists already";
+      return std::nullopt;
+    }
   }
   return save_range_file(library_root, n, setup_->range(seat), error);
 }
@@ -403,7 +418,8 @@ std::string TreeTabModel::config_text() const {
   return j.is_discarded() ? spot : j.dump(2);
 }
 
-bool TreeTabModel::paste_config(const std::string& text, std::string* message) {
+bool TreeTabModel::paste_config(const std::string& text, std::string* message, std::vector<std::string>* log) {
+  if (log) log->clear();
   if (read_only()) return false;
   end_edit();
   std::string spot;
@@ -422,6 +438,9 @@ bool TreeTabModel::paste_config(const std::string& text, std::string* message) {
   } else {
     // Pio's tree configuration text (Tree ▸ Paste Config's format, spot_adapter.md §6).
     const gs::api::PioConfigImport r = gs::api::import_pio_config(text, ws_.document().doc().spot_json, false);
+    // Every line the importer could not map is reported (gui.md §2.3), whether the import worked or not.
+    if (log)
+      for (const auto& d : r.diagnostics) log->push_back(d.message);
     if (!r.status.ok()) {
       if (message) *message = r.status.message;
       return false;
@@ -438,7 +457,8 @@ bool TreeTabModel::paste_config(const std::string& text, std::string* message) {
   if (setup_) same_sizes_ = setup_->sizes_equal();
   if (message)
     *message = !changed ? "the pasted setup is the spot's already"
-                        : notes ? "pasted (" + std::to_string(notes) + " notes in the log)" : "pasted";
+                        : notes ? "pasted (" + std::to_string(notes) + (notes == 1 ? " note" : " notes") + " in the log)"
+                                : "pasted";
   return changed;
 }
 
@@ -525,17 +545,35 @@ bool TreeTabModel::open_sheet(int seat) {
   active_seat_ = seat;
   const Field& f = field(seat == 0 ? "range.oop" : "range.ip");
   sheet_ = std::make_unique<RangeSheet>(seat, "Range: " + setup_->seat_label(seat), f.value, setup_->board_mask());
+  sheet_error_.clear();
   ++revision_;
   return true;
 }
 
-bool TreeTabModel::close_sheet(bool apply) {
+bool TreeTabModel::close_sheet(bool apply, std::string* error) {
   if (!sheet_) return false;
-  std::unique_ptr<RangeSheet> s = std::move(sheet_);
   ++revision_;
+  if (apply && sheet_->changed() && setup_) {
+    // OK with a range the field would refuse (Clear, or every live combo erased: "empty range") keeps the
+    // sheet open with the reason; its edits are not lost.
+    const int seat = sheet_->seat();
+    const FieldCheck c = setup_->check(seat == 0 ? "range.oop" : "range.ip", sheet_->result());
+    if (c.state == FieldState::kError) {
+      sheet_error_ = c.message;
+      sheet_error_weights_ = sheet_->weights();
+      if (error) *error = c.message;
+      return false;
+    }
+  }
+  std::unique_ptr<RangeSheet> s = std::move(sheet_);
+  sheet_error_.clear();
   if (!apply || !s->changed()) return false;
   const int seat = s->seat();
   return set_range(seat, s->result(), std::string("Edit ") + (seat == 0 ? "OOP" : "IP") + " Range");
+}
+
+std::string TreeTabModel::sheet_error() const {
+  return sheet_ && !sheet_error_.empty() && sheet_->weights() == sheet_error_weights_ ? sheet_error_ : std::string();
 }
 
 }  // namespace gs::app
