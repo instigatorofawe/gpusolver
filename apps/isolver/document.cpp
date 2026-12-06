@@ -104,6 +104,11 @@ Document::~Document() {
   measure_timer_.stop();
   offscreen_timer_.stop();
   if (ws_) ws_->browser().on_changed = nullptr;  // never: App::document_closed detaches first
+  // The window goes from the event loop's queue, not here. A closed Document is destroyed in a single-shot
+  // timer (App::document_closed), and Slint 1.19's TimerList::activate_expired still calls a timer that
+  // expired in the same pass after an earlier callback removed it: the log pane's scroll timer then ran
+  // on a freed component (a crash seen in the Linux gate after a window closed right after a log line).
+  slint::invoke_from_event_loop([w = window_] {});
 }
 
 void Document::emit(const std::string& e) {

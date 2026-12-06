@@ -58,6 +58,8 @@ Hooks in shared files (additive):
   `bind_window()`, gets first refusal in `command()`, is refreshed at the end of `command()`, ticked in
   `tick()`, gets `apply_settings()`, and is detached in `close_confirmed()`. A `Host::changed` callback
   refreshes the title, menus and job view after edits made in the tab.
+- `apps/isolver/document.cpp` `~Document()`: the window component is released from the event loop's queue
+  (`slint::invoke_from_event_loop([w = window_] {})`) instead of in the destructor; see §6.
 - `apps/isolver/ui/document_window.slint`: `out property tree-probe` and `public function focus-tree-tab()`.
 - `apps/isolver/ui/app.slint`: exports `TreeState` and its structs.
 - `apps/isolver/shell_catalog.cpp`: removed `Owner{"file.save_range_as", "U3"}`. It shares a line with the
@@ -137,6 +139,27 @@ the popup does, and clicks **Use**.
 
 See the StructuredOutput of this package for the exact test results per platform. Screenshots (macOS and
 Linux Xvfb) are in the scratchpad (`s2/u3/`).
+
+**A crash found on Linux and fixed: a window closing in a timer pass.** The Linux gate sometimes crashed
+(SIGSEGV, no usable stack) right after the S1 step close-guard-save. With the U3 steps the gate now goes on
+after that window closes. Under gdb, the link register pointed into `slint_callback_call`, called from
+`LogPane_root_1::update_timers`' timer lambda in `TimerList::activate_expired`.
+
+The cause is in Slint 1.19.1:
+- `activate_expired` first collects every expired timer and then calls them in order.
+- If a callback earlier in the pass removes a later timer, `remove_timer` only marks it `removed` and keeps
+  its callback, so that timer still runs.
+- `App::document_closed` destroys the closed Document in a `single_shot(0ms)` timer. When the closing
+  window's log pane scroll timer (30 ms, armed by the "saved" log line) expired in the same pass, it ran on
+  the freed component.
+
+The fix (document.cpp, additive): `~Document()` hands its `ComponentHandle` to
+`slint::invoke_from_event_loop`. The component outlives the timer pass and goes from the event queue.
+
+Verified on main (4/4 clean under gdb, but main's gate ends at that step) and on this branch (see the
+StructuredOutput). This also affects a user who closes a window right after a log line: it is S1 code, so
+the integrator may prefer the fix in `App::document_closed` (post the `closing_.clear()` with
+`invoke_from_event_loop` instead of a timer), and a Slint bug report.
 
 ## 7. Open issues
 
