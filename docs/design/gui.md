@@ -25,8 +25,10 @@ changed. Revision 2 addresses an adversarial review; each finding and its resolu
 6. **Toolkit: Slint (C++ API), replacing SwiftUI.** The GUI ships on macOS, Linux and Windows. The
    user chose Slint over the alternatives considered (Qt 6, wxWidgets, Dear ImGui). The license is a
    non-issue for personal use (see gui_scope.md §2, in git history at `5de7846^`).
-7. **Windows is supported**, for the engine and the GUI (docs/design/multiplatform.md).
-8. **Order:** the multi-platform / CUDA phases (multiplatform.md §8) come before the GUI waves.
+7. **Windows is supported**, for the engine and the GUI (docs/design/multiplatform.md). **Deprioritized 2026-12-06:** S0–S2 target macOS and Linux;
+   Windows follows with multiplatform.md's P5, and the code avoids needless POSIX-only assumptions meanwhile.
+8. **Order:** the multi-platform / CUDA phases (multiplatform.md §8) come before the GUI waves. **Changed
+   2026-12-06:** S0 runs alongside P2b, P3 and P4a.
 
 Slint is "desktop-ready" as of 1.17 (June 2026), with drag and drop, tray icons and tooltips. `MenuBar`
 and context menus arrived in 1.10, and `MenuItem` shortcuts and keyboard shortcuts in 1.16. Multiple

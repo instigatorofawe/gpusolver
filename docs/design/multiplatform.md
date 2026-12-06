@@ -7,8 +7,8 @@ started.
 ## 0. Goal and non-goals
 
 * **Goal.** The solvers (`ref`, `cpu`, `hybrid`) build and run as command-line tools on Linux.
-  Windows is out of scope (decided 2026-12-05). `hybrid` keeps its Metal device on macOS and gains a CUDA device for NVIDIA GPUs.
-* **GUI (changed 2026-12-05).** The GUI moves to Slint and ships on macOS, Linux and Windows
+  Windows: see the platform table. `hybrid` keeps its Metal device on macOS and gains a CUDA device for NVIDIA GPUs.
+* **GUI (changed 2026-12-05).** The GUI moves to Slint and ships on macOS, Linux and, later, Windows
   (gui.md "Revision 3").
 * **Non-goals.** No AMD/Intel GPU backend. No change to the solvers' numerics or to the file formats.
 
@@ -19,7 +19,7 @@ Supported platforms (decided 2026-12-05; Windows added later that day with the S
 | macOS arm64 | ref, cpu, hybrid (Metal) | today; GUI |
 | Linux x86-64 | ref, cpu, hybrid (CUDA) | the Linux box (§5.6) |
 | Linux arm64 | ref, cpu (hybrid CUDA on Grace / GB10) | builds in a local container on this Mac |
-| Windows x86-64 | ref, cpu, hybrid (CUDA) | clang-cl; CUDA `.cu` files compiled by nvcc with MSVC as host (§5.5); the Linux box dual-boots Windows (§5.6) |
+| Windows x86-64 | ref, cpu, hybrid (CUDA) | **deprioritized (2026-12-06)**: P5 waits, but the GUI must run here eventually, so new code avoids needless POSIX-only assumptions. clang-cl; CUDA `.cu` files compiled by nvcc with MSVC as host (§5.5); the Linux box dual-boots Windows (§5.6) |
 
 ## 1. What ties the code to macOS today
 
@@ -377,7 +377,7 @@ hybrid solve of the same spot opens on the box. The tree fingerprint, spot key a
 | P2b | SIMD lane width as a template parameter of the CPU kernels (§11.2) | one package + benchmarks on the Linux box | each width deterministic; AVX-512 gain measured on Zen 5 |
 | P3 | `HybridSolver<Device>` split into orchestration + the `GpuDevice` concept; Metal behind it | one package, strict review | Metal hybrid bitwise unchanged; ms/iter within noise |
 | P4 | `CudaDevice` with resident shards; CUDA kernels; tuning | one or two packages; needs NVIDIA hardware | CUDA hybrid passes the hybrid test suite (determinism, pfs convergence, rake); timings vs cpu on that box |
-| P5 | Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves, UTF-8 paths), clang-cl build, `isolver` (UTF-8 `argv` and paths through `wmain` or a UTF-8 code-page manifest; Ctrl-C through the CRT's SIGINT; Windows versions of the POSIX `sh` tests `isolver_sigint` and `isolver_rescue`), CUDA with MSVC host; CI on GitHub's Windows runners | one package | Windows (the box's dual boot): tests green; CUDA hybrid green on the RTX 5070 |
+| P5 | **Deprioritized (2026-12-06); after P4 and the first Slint waves.** Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves, UTF-8 paths), clang-cl build, `isolver` (UTF-8 `argv` and paths through `wmain` or a UTF-8 code-page manifest; Ctrl-C through the CRT's SIGINT; Windows versions of the POSIX `sh` tests `isolver_sigint` and `isolver_rescue`), CUDA with MSVC host; CI on GitHub's Windows runners | one package | Windows (the box's dual boot): tests green; CUDA hybrid green on the RTX 5070 |
 | later | unified-memory CUDA mode (Grace/GB10); GPU best response | – | – |
 
 Ordering with the GUI work (decided 2026-12-05): **P1–P4 come before Waves 2–3.** E5 (packaging and
@@ -388,7 +388,7 @@ backend must report which GPU device it uses (Metal or CUDA).
 
 ## 9. Open decisions
 
-1. ~~Platforms~~: macOS, Linux and Windows (Windows re-added 2026-12-05 with the Slint GUI). Windows tests run on the Linux box's Windows install (dual boot, §5.6).
+1. ~~Platforms~~: macOS, Linux and Windows (Windows re-added 2026-12-05 with the Slint GUI, then deprioritized 2026-12-06: GUI support there is still wanted eventually). Windows tests run on the Linux box's Windows install (dual boot, §5.6).
 2. ~~Which NVIDIA hardware~~: the Linux box (§5.6). GPU benchmarks wait for the user's go-ahead.
 3. ~~Order~~: P1–P4 before Waves 2–3 (2026-12-05).
 4. ~~CLI name~~: `isolver` (2026-12-05). ~~Command set~~: final with P2 (§6).
