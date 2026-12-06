@@ -2,8 +2,10 @@
 
 Status: 2026-12-06. M0–M6 and the PoC are done (§0, §7). The engine runs on macOS and Linux, with a CUDA hybrid
 backend tuned on an RTX 5070 (docs/design/multiplatform.md; Windows, P5, is deprioritized). The GUI (§9) is
-iSolver in Slint, at wave S1 with S2 in progress (docs/design/gui.md R3.4). The sections below keep the
-original plan and research; the design notes in docs/design/ record what was built.
+iSolver in Slint, at wave S2, integrated 2026-12-06 with the engine follow-ups (automatic backend, CUDA
+estimates, shared device memory, per-half shard syncs, Linux thread priorities; docs/design/gui.md R3.4,
+gui_s2_integration.md, eng_followups.md). The sections below keep the original plan and research; the
+design notes in docs/design/ record what was built.
 
 ## 0. Current priority: proof of concept
 
@@ -78,6 +80,10 @@ details in docs/design/mp_p4b_tuning.md §5.
   ~190 ms), so a check costs 235 ms on `hybrid` against 43 ms on `cpu`. With the driver's check schedule
   (85–87 checks to 0.3%) the wall times are 25.5 s against 30.0 s (1.17×). Fewer checks, a half-size sync or a
   GPU-side best response would recover the gap (mp_p4b_tuning.md §6, §9).
+  - Update (S2 engine follow-ups, eng_followups.md §4): the half-size sync is built. A best response now
+    copies back only the cumulative strategies: 157.8 ms per call against 270.8 on S3 QsJh2d (60
+    iterations, a check every 10), with ms/iteration unchanged (33.0) and identical results. The table
+    above was not re-run.
 - The box's CPU path is about 2.2× slower than the M4 Pro's (154 against 68.5 ms/it: memory bandwidth); its
   hybrid is about 1.7× faster than the M4 Pro's (32.8 against 56.9 ms/it). The discrete GPU has no shared-SoC
   interference, so it takes 90% of the river boards instead of 35%.
@@ -445,7 +451,9 @@ docs/                this plan, results
 * **Spots**: S1 river (small ranges), S2 turn, S3 flop SRP 100bb BTN vs BB (2 sizes per street plus all-in,
   1 raise size), S4 flop 3-bet pot.
 * **Metrics**: ms/iteration; time to 1% / 0.5% / 0.3% pot exploitability; peak memory; achieved GB/s
-  (bytes model ÷ time) as a % of the measured roofline in §3.
+  (bytes model ÷ time) as a % of the measured roofline in §3. `bench/solve` reports peak memory as
+  `peak_rss_bytes` (on Linux correct only since S2's engine follow-ups; before, it was 1024× too small), and
+  `--bits` prints exploitabilities, root values and an arena hash in a form that compares two builds bitwise.
 * **Configurations**: cpu 1 thread, cpu 8 (P-cores), cpu 12, accel, metal, hybrid, and postflop-solver on the
   same spot.
 * **Procedure**: warm-up, ≥5 runs, report the median. On AC power. Report sustained throughput, not burst

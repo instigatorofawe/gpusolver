@@ -1,6 +1,6 @@
 # iSolver: GUI design (PioSolver UX, suite-ready)
 
-Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Delivery: S0 and S1 done 2026-12-06, S2 in progress (R3.4). Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
+Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Delivery: S0, S1 and S2 done 2026-12-06 (R3.4). Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
 GUI design. It keeps gui_scope's version split (v0.1 MVP, v0.2 Pio parity, v0.3+), switches the toolkit to
 SwiftUI and re-plans the engine gaps and work packages. Research and design only; nothing in the repo was
 changed. Revision 2 addresses an adversarial review; each finding and its resolution is in Appendix A.
@@ -47,9 +47,12 @@ windows and table views have to be checked against the current docs in S0 below 
   * C7 fixtures, now consumed by C++ tests and Slint previews instead of Swift.
 * **Wave 1 engine work.** E1, E2, E3, E4/E4b, E7a, E15 and their appendices C–E.
 * **§3.6 responsiveness.** The solver runs one level below the UI thread (platform layer:
-  macOS QoS, Linux SCHED_OTHER / SCHED_BATCH, Windows thread priority). As built, Linux puts only the
-  Background profile below the UI (SCHED_BATCH); Balanced and Max are SCHED_OTHER like the UI thread. Open:
-  multiplatform.md §3, gui_s1_core.md §3. The G-QoS gate becomes
+  macOS QoS, Linux per-thread nice values, Windows thread priority). Linux since S2 (eng_followups.md §5,
+  multiplatform.md §3): each class is a nice offset above the process's base (Max +0, Balanced +3,
+  Background +10 with SCHED_BATCH), so Balanced is below the UI thread as on macOS. A Linux thread cannot
+  raise its own priority without privileges, so a switch up (Background to Max, or a rebuild at a higher
+  profile) runs on fresh threads: the job worker hands the job over and the pool respawns its workers, and
+  the readout's class is the effective one. The G-QoS gate becomes
   cross-platform: `tools/gqos` measures frame times through the Slint event loop instead of
   CVDisplayLink-style ticks.
 
@@ -86,7 +89,7 @@ apps/isolver/            (target isolver_gui; executable iSolver.app / isolver-g
 |---|---|---|
 | S0 | contracts C3′ (app-core API) and C10′ (component properties / callbacks); Slint build integration; a prototype that renders the strategy grid at 60 fps while S3 solves on macOS and Linux (Windows deferred, decision 7) | Gate: Slint features (multi-window, menus, shortcuts, tables, text input) verified on macOS and Linux. **Done 2026-12-06** on macOS arm64 and Linux (arm64 Docker; x86-64 by CI): every gate check passes on both; render 1.5 ms CPU per frame on the Mac. Results in gui_s0.md, contracts in gui_contracts.md. Gaps: on-screen macOS frame times not measured (locked screen; offscreen numbers stand in), and no measurement on a GPU Linux desktop (only Xvfb with software GL, about 52 fps while solving) |
 | S1 | app core (port of the Swift `JobModel` / `BrowserModel` logic); shell (windows, menus, tabs, settings, About with Slint attribution); components (port of U2's PokerUI behaviour) | U1 / U2 Swift code (`git show b845c16:apps/mac/...`) and their review fixes (Appendix F) are the spec. **Done 2026-12-06**, verified on macOS arm64 and Linux arm64 (Docker); the CI `gui` job adds Linux x86-64: app core (`AppModel`, `Workspace`, documents, settings v2, G-QoS readout; gui_s1_core.md), shell (document windows, menu bar from one catalog, dialogs, settings, close guard, gate; gui_s1_shell.md), components (PokerUI behaviour in the C10′ components, `isolver-components` gallery and input tests; gui_s1_components.md), integration (the shell on `AppModel` / `Workspace`, components bound, Save Solution, CI; gui_s1_integration.md). At the merge: `gpusolver_app_tests` 85/85, `isolver_shell_tests` 7/7, gate 50 PASS on macOS and 48 on Linux arm64, 0 failures. Contracts: gui_contracts.md §2.2, §3.2. Accepted deviations: below the table |
-| S2 | U3 tree building tab; U4a navigation; U4b views, in Slint | as §6.2, minus the Swift-specific items. **In progress** (2026-12-06). S1 left for it: the tree tab's editor, the range editor and `WeightBar` binding (U3), the line's card picker and the card-navigation commands (U4a), Show Folded Hands' grid overlay (U4b) |
+| S2 | U3 tree building tab; U4a navigation; U4b views, in Slint | as §6.2, minus the Swift-specific items. **Done 2026-12-06** (branch `s2/integrate`, with the engine follow-ups of eng_followups.md), verified on macOS arm64, Linux arm64 (Docker) and the Linux x86-64 box with CUDA: gate 96 PASS on macOS and 94 on Linux arm64, 0 failures; the end-to-end scenario (`--e2e`, real engine) passes on macOS (hybrid, Metal) and Linux arm64 (cpu), with root EVs within 2e-4 chips of `bench/solve`; `gpusolver_cuda_tests` 33/33 on the RTX 5070. Results: gui_s2_u3.md, gui_s2_u4a.md, gui_s2_u4b.md, gui_s2_integration.md. As built and open: below the table |
 | S3 | I1 integration: end-to-end S3 / S4 on each platform, G-QoS on each platform, packaging (`.app`, Linux tarball / AppImage, Windows installer or zip) | |
 
 **S1 inputs from S0** (gui_s0.md §4, §6), and what S1 resolved (gui_s1_shell.md §6, gui_s1_core.md §3):
@@ -108,8 +111,8 @@ apps/isolver/            (target isolver_gui; executable iSolver.app / isolver-g
 * The About box carries Slint's attribution (`AboutSlint`); the app windows inherit a base with their own
   macOS menu bar so that Quit always goes through the close guard.
 * G-QoS: the engine sets thread priorities per profile (`HuBackend::qos_for`; `gpusolver/api/threads.hpp`
-  reports the classes). S1 fixed the macOS query thread, which started below a Balanced solver. Open: on
-  Linux Balanced is not below the UI thread (R3.1 above).
+  reports the classes). S1 fixed the macOS query thread, which started below a Balanced solver. On Linux
+  Balanced was not below the UI thread; S2's engine follow-ups fixed that (R3.1 above).
 * Rules found in S0 are in gui_contracts.md §3.1 (one flat band repeater; value-initialise generated
   structs, `MenuEntry e{};`, after a launch crash on macOS; bare keys in a `FocusScope`, not in menus).
 
@@ -121,6 +124,28 @@ apps/isolver/            (target isolver_gui; executable iSolver.app / isolver-g
 * No in-window file drop with Slint's winit backend; files arrive through the Dock / Finder (macOS), the
   command line and File ▸ Open.
 
+**S2 as built** (deviations from §2 recorded by the packages; the sections below carry them where the
+text changed):
+* Tab 1 (gui_s2_u3.md §4): the range caption counts live combos, not % of 1,326; an invalid token turns the
+  whole field red with the engine's message (Slint has no text metrics to underline one token); templates
+  are a combo plus **Use**; built-in setups keep the board and rake, file templates replace everything;
+  config is Copy JSON / Copy Pio / Paste (no text area), and the JSON is the spot as written, not the
+  normalized form. Overlays (range sheet, board picker, Load ▾, Save…) are drawn in the window, not as
+  native popups, so they behave the same on every OS and the gate can click them.
+* Browser (gui_s2_u4a.md, gui_s2_u4b.md): navigation state lives in the `BrowserNav` global and the views in
+  `ViewsBridge` (gui_contracts.md §2.3, §3.3); value views colour whole cells (§2.6); the NODE panel shows EV
+  in every view (§2.5).
+* The live engine (E5's remainder, done in U4a) answers navigation through `src/nav`: isomorphic cards
+  (relabelled to the display suits), Pio ids and `isolver://` links as node input, `action_freq_real`, EQR
+  and `seat_eqr`.
+* Not built in S2: the ⇧⌘N template chooser and §2.4's v0.2 parts; a time-to-target line (the engine's
+  `est_ms_per_iteration` is still 0); D9's ⌃ option for vertical browsing (the setting exists, nothing
+  reads it); the Save Solution sheet's Full (v0.2) and No rivers / No turns (v0.3) rows, shown disabled; a
+  heat-palette control in the Settings window (`appearance.heat_palette` is read from the settings file);
+  the "Both" grid player (v0.2).
+* Open issues carried to S3: gui_s2_integration.md "Open issues" (NODE equity in the Strategy view,
+  `ViewsBridge.loading`, the e2e scenario in CI, the Slint 1.19.1 timer bug and its two workarounds).
+
 ### R3.5 Open questions
 
 1. ~~Retiring the SwiftUI app~~: deleted now (user, 2026-12-05); see R3.2.
@@ -128,6 +153,14 @@ apps/isolver/            (target isolver_gui; executable iSolver.app / isolver-g
    on macOS; the CLI is `isolver` (user, 2026-12-05).
 3. ~~Windows test machine~~: the Linux box dual-boots Windows (multiplatform.md §5.6). Each reboot
    into Windows is scheduled with the user, since it stops the Linux side.
+4. **Open: an "Automatic" backend choice.** Since S2 the engine picks `cpu` or `hybrid` itself when the
+   engine options carry no `"backend"` key (multiplatform.md §5.7). The GUI always sends one (Settings ▸
+   Solver, Solver ▸ Backend and Tab 1's Backend combo offer only Hybrid and CPU), as `isolver` does, so the
+   automatic choice never applies. Whether to offer "Automatic" (omitting the key) in those three places,
+   and whether it should be the default, is a UX decision not made yet.
+5. **Open: NODE equity on a live solve.** The NODE panel's Eq and EQR show "–" in the Strategy view of a live
+   solve (§2.5). Either §2.5 keeps tying them to the Equity view, or the engine caches range equity per node
+   so every view can show it (R10: equity at flop nodes is expensive).
 
 **How this document was made.** It is a synthesis of two competing proposals written from the same four
 research reports:
@@ -355,7 +388,10 @@ config-text area under the left two.
   what range.hpp parses. GTO+ bracket weights are **not** accepted in v0.1; they arrive with the paste
   importer (U6, v0.2). It is parsed live through `gs::api::parse_range` (off the main actor); an error
   underlines the bad token with the engine's `RangeParseError` message. Combo count and % of 1,326 update
-  live. **Edit…** opens the range editor sheet (§2.4); **Load ▾** is a folder menu over `Library/Ranges/`
+  live. (As built in S2: the whole field turns red and the message names the token; the caption counts the
+  combos the board leaves live, "412.0 combos (31.1%)" of those, as S1's `range_caption`. A valid text is
+  committed at once, one typing burst being one undo step; an invalid text stays in the field and blocks
+  Build.) **Edit…** opens the range editor sheet (§2.4); **Load ▾** is a folder menu over `Library/Ranges/`
   (plain Pio-syntax `.txt` files, subfolders as submenus) and **Save** writes one there (v0.1, U3; the
   library root is a Settings ▸ Files item from v0.1); **<>** swaps OOP and IP.
 - **Board.** Five slots. Typing "QsJh2h" fills them; **Pick…** opens the board picker popover (4×13 Canvas,
@@ -389,9 +425,21 @@ config-text area under the left two.
   edit, debounced 150 ms, off the main actor: decisions and boards per street, fp32 memory, available RAM
   (`host_statistics64`), the GPU buffer check, and a rough time to target (iterations-to-target model ×
   measured ms/iteration; shown only once a model exists). Red when memory > 70% of available or over the
-  GPU limit for `hybrid`.
+  GPU limit for `hybrid`. As built (S2, `present_estimate`), with the hybrid backend selected:
+  - **GPU buffer** (Metal: the arena against `maxBufferLength`) or, on a resident device (CUDA), **GPU
+    memory**: the share of river boards the GPU will hold and its device memory against the free memory,
+    "90% of the river boards, 180.0 MB of 11.00 GB free" (the engine's `gpu` details, eng_followups.md §1);
+  - **backend**: what will run, "hybrid (CPU + Apple M4 Pro)", or "cpu" when there is no GPU, the arena
+    exceeds it, no river board fits, or the automatic rule picks cpu (the reason is in the estimate's notes).
+  - No time-to-target line yet: the engine's `est_ms_per_iteration` is 0, and the row appears once it is set.
 - **Config text** shows the normalized `gs.spot/1` JSON, read-only; Copy / Paste go through the clipboard,
-  Pio's config-sharing habit [Pio S7][Pio S18]; Paste replaces the setup with undo.
+  Pio's config-sharing habit [Pio S7][Pio S18]; Paste replaces the setup with undo. As built (S2): no text
+  area; **Copy JSON** copies the spot as written (Pio-syntax sizes kept, not the normalized form, which
+  would switch the setup's syntax when pasted back), **Copy Pio** is Tree ▸ Copy Config, and **Paste**
+  takes gs.spot/1, gs.spotdoc/1 or Pio's tree configuration text in one undo step, logging every importer
+  note.
+- **Templates** (as built, S2): a Template combo plus **Use**, since a template replaces the setup. Built-in
+  setups keep the current board and rake; spot files (bundled examples, Library/Trees) replace everything.
 
 **Calculation state machine** (`JobModel`, mirroring the engine's `JobState`; contract C8/C1, D34):
 
@@ -511,6 +559,12 @@ exploitability % pot vs seconds, log y axis, dashed target line). MES is `best_r
   iteration of solve time; the view shows "values @ it N"). v0.2 adds automatic refresh while a value view
   is visible (§3.6) and "Auto-refresh every 5 s". Whether Pio allows browsing during a solve is [GK]; it is
   strictly more capable either way.
+- **NODE panel** (as built, S2): board, pot, stacks, the actor, and per seat combos, EV, equity and EQR,
+  with "strategy @ it N" and the values note ("values @ it N", "(stale)", "≈ … (estimated)", "no values
+  yet: Refresh computes them", "not solved yet"). EV is shown in every view: the browser asks for values
+  (stale allowed, no pass forced) whatever the grid shows. Equity and EQR need the Equity view on a live
+  solve (the live engine computes equity only when asked, and it is expensive at flop nodes), so in the
+  Strategy view they show "–". Whether that stays is open (R3.5).
 - **Node field** shows the current node in Pio form (`r:0:c:b18:c:8d`) by default, or our canonical form
   (`X/B18/C/D8d`) by setting; it accepts either form (and a `isolver://` link from v0.2; ⌘L focuses it).
   [Copy] copies the shown form; ⌥-click copies the other. ★ adds a favorite (⌘D, v0.2).
@@ -568,7 +622,10 @@ Settled by the W0 checklist (§2.14 items 1–2; contract C6, docs/design/gui_pr
 - **Overlays (v0.1).** *Strategy+EV*: bands plus the class EV in the corner, per-action EV in the detail
   and the action summary; tutorials rate it Pio's most useful view [Pio S19]. *EV / Equity*: heat maps with
   the number in the cell. *Range*: weight in range at the node, either player. **v0.2:** *EQR* heat map and
-  *Compare EV* (diverging colour by EV(A) − EV(B) [GW S1]).
+  *Compare EV* (diverging colour by EV(A) − EV(B) [GW S1]). As built (S2): in the value views an in-range
+  cell is coloured whole (a heat colour at weight height was unreadable for small weights; Pio colours EV
+  and Equity cells fully); the strategy views keep the fill-by-weight height. Not in range is `#4A4A4A`
+  (C6 §5).
 - **Interaction.** Hover highlights and drives the combo detail and summary preview ("refresh on click" is
   Pio's alternative, a setting [Pio S7]). Click pins; ⇧/⌘-click multi-select (copy, export, later locking).
   Hold ⌥ to freeze the detail [Pio S3]. Arrow keys move a focus cell when the grid has focus. ⌘+ / ⌘− zoom.
@@ -629,7 +686,13 @@ it once the pin, focus and selection are cleared (§2.5) [GW S1] (first item on 
   the suit of the card at the nearest chance node above the current node, keeping the action line below it.
   ⇧⌘+arrows do the same for the outer chance node (the turn while on the river; Pio's behaviour here is
   [GK]). If the line does not exist under the new card, navigation stops at the deepest common node and the
-  status bar says so. Keys are active when focus is not in a text field.
+  status bar says so. Keys are active when focus is not in a text field. As built (S2, `card_nav.hpp`,
+  `BrowserModel`), the deepest common node has two cases: the new card is dealt later on the line (turn
+  8c → 9c while the river is 9c), and the path stops at that later chance node; or an action does not exist
+  under the new card, and the path is cut before it. The note shows under the node field and in the status
+  bar. A burst of keys moves one card per press before any answer arrives. ⌃ instead of ⌘ (D9 "⌃ by
+  setting") is not built: Settings ▸ Shortcuts offers the choice (`shortcuts.vertical_browsing_ctrl`), but
+  nothing reads it, so the keys stay ⌘.
 - **Runouts panel (v0.2, ⇧⌘H; Pio's "hotness" [Pio S19])**: all next cards as a 13×4 grid and a sortable
   table (mix of the next decision, EV, equity; combo-weighted average row at the top). Clicking a card jumps
   there. The same `ReportTable` later shows 1,755-flop reports in the study browser. v0.2 also offers an
@@ -728,7 +791,7 @@ package that adds a feature adds its menu items (version tags below).
 | Menu | Items (shortcut) |
 |---|---|
 | iSolver (app menu) | About iSolver; Settings… ⌘,; Hide ⌘H (system); Quit iSolver ⌘Q. On Linux these three sit in Help, Edit and File |
-| File | New Spot ⌘N; New from Template ▸ (the bundled templates; its ⇧⌘N chooser comes with U3); Open… ⌘O; Open Recent ▸ (Clear Menu); Close ⌘W; Save Spot ⌘S; Save Spot As… ⇧⌘S; Revert to Saved; Save Solution… ⌥⌘S (v0.1: Standard; v0.2: Full; v0.3: No rivers / No turns); Edit Spot as New…; Load Range ▸ (the library's ranges, Show Ranges Folder); Save Range As… (U3); Export ▸ Node as CSV… ⇧⌘E (v0.2, U7), Grid Image… (v0.2, U7). Changed in S1 for the Slint shell: no `DocumentGroup`, so no Duplicate / Rename, and Save Spot As… takes ⇧⌘S (accepted, R3.4); a bare gs.spot/1 `.json` is never overwritten: Save goes through Save As with `<stem>.ispot` |
+| File | New Spot ⌘N; New from Template ▸ (the bundled templates; the ⇧⌘N chooser is not built yet: S2's U3 put templates in Tab 1); Open… ⌘O; Open Recent ▸ (Clear Menu); Close ⌘W; Save Spot ⌘S; Save Spot As… ⇧⌘S; Revert to Saved; Save Solution… ⌥⌘S (v0.1: Standard; v0.2: Full; v0.3: No rivers / No turns); Edit Spot as New…; Load Range ▸ (the library's ranges, Show Ranges Folder); Save Range As… (U3); Export ▸ Node as CSV… ⇧⌘E (v0.2, U7), Grid Image… (v0.2, U7). Changed in S1 for the Slint shell: no `DocumentGroup`, so no Duplicate / Rename, and Save Spot As… takes ⇧⌘S (accepted, R3.4); a bare gs.spot/1 `.json` is never overwritten: Save goes through Save As with `<stem>.ispot` |
 | Edit | Undo / Redo (setup, range painting, tree edits); Cut / Copy / Paste (in range fields: Pio text; in the browser: Copy = the selected action's range at the node in Pio text); Copy Node Table (TSV, v0.2); Select All |
 | View | Tree building & calculation ⌘1; Browser ⌘2; Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (v0.2); Range ⌥⌘6; Compare EV ⌥⌘7 (v0.2); Grid Player ▸ Actor / OOP / IP / Both (v0.2), cycle ⌥⌘G; Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (v0.2); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (v0.2); Panels ▸ Node, Combo Detail, Dock tabs; Line Frequency Overlay (v0.2, U10); Runout Strip (v0.2); Layout ▸ Auto / Large / Small (v0.2); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F (F11 on Linux / Windows) |
 | Navigate | Back ⌘[; Forward ⌘]; Up One Node ⌫; Root ⌥⌘↑; Take Action 1–9; Next / Previous Rank ⌘↑ / ⌘↓; Next / Previous Suit ⌘→ / ⌘←; Outer Card Rank / Suit ⇧⌘+arrows; Choose Card… ⌘K; Go to Node… ⌘L; Refresh Values ⇧⌘R |
@@ -746,7 +809,10 @@ package that adds a feature adds its menu items (version tags below).
   ("Pio: Ctrl+↑").
 - **Esc**: one level per press: unpin the cell and drop the focus cell, then clear the selection, then
   clear the action filter (§2.5). **Context menus** on cells (copy combos / class range, show in
-  Range Explorer, lock… v0.3) and on line boxes (§2.5).
+  Range Explorer, lock… v0.3) and on line boxes (§2.5). The cell menu as built (S2, U4b): Copy Range of AJs
+  (Pio); Copy Range of AJs Taking `<filtered actions>` (only while a filter is set and the grid shows the
+  actor); Copy Combos of AJs; Pin / Unpin; Add to / Remove from Selection; Clear Selection; Range Explorer
+  (v0.2) and Lock Strategy (v0.3), disabled. A right click inside the multi-selection applies to all of it.
 - **Drag and drop**: `.ispot`/`.isol` on the Dock icon open (S1: through the kAEOpenDocuments Apple Event).
   Drops into a window are not delivered by Slint's winit backend (accepted, R3.4), which also limits "range
   text dropped on a range field" (U3) to text dragged inside the app.
@@ -807,7 +873,9 @@ Formatting: chips 2 decimals for EV, 1 for amounts; percentages 1 decimal; one s
 overrides, heat palettes); *Data presentation* (units, refresh on hover/click, folded hands, decimals,
 node id form; v0.2: frequency mode, line memory, auto-refresh while solving); *Solver* (backend, profile, threads,
 accuracy, max iterations, isomorphism, memory warning threshold); *Files* (library location, default save
-mode); *Shortcuts* (⌘ vs ⌃ for vertical browsing; number keys for actions on/off).
+mode); *Shortcuts* (⌘ vs ⌃ for vertical browsing; number keys for actions on/off). After S2 the Settings
+window has no heat-palette control (the setting is read from the settings file only), and its ⌘ / ⌃ choice
+for vertical browsing has no effect yet (§2.8).
 
 ### 2.14 PioSolver mapping: deviation register and verification checklist
 
@@ -1745,6 +1813,10 @@ registry UI and multi-seat layouts are not built until v0.2+.
 | U4b | `gui/u4b-views` | Browser content (§2.6–2.7): grid area and view column (Strategy, Strategy+EV, EV, Equity, Range), grid player Actor / OOP / IP, units toggle, action summary (+ click filter, cut-list item 1), combo detail with suit matrix and ⌥ freeze, node values panel with "values @ it N" and Refresh, Log dock tab, context menus on cells | U1, U2 / E5; U4a's `BrowserModel` surface (frozen in C3) | C3, C5, C6, C10 | 0.75 |
 | I1 | `gui/i1-integration` | real engine in U3/U4a/U4b; end-to-end S3 and S4; **G-QoS gate** (§3.6) and latency numbers measured and recorded in docs/design/gui.md; error paths (no Metal, out of memory, invalid ranges, corrupt `.isol`); About box; `.app` packaging and signing; smoke script (build S3, solve to 1%, browse a turn node through an isomorphic card, save Standard, quit, reopen, compare root EV with `bench/solve`) | all above | – | 0.5 |
 
+**Status (Slint, R3.4).** U1 and U2 became S1. U3, U4a and U4b were built in S2 (`s2/u3`, `s2/u4a`,
+`s2/u4b`) and integrated on 2026-12-06 (gui_s2_integration.md), with E5's remainder done in U4a: the live
+engine navigates through `src/nav` (isomorphic cards, Pio ids, `action_freq_real`, EQR). I1 is S3.
+
 **v0.1 total ≈ 10.5 cycles of work after the 2026-12-05 decisions** (+0.25 Pio threshold and config text in E4, +0.5 E4b, +1.0 E15 rake, all parallel engine work in Wave 1 off the critical path, so elapsed time stays ≈ 3 cycles). The pre-decision breakdown was 8.75: engine 3.75 (E1 0.75, E2 0.75, E3 0.5, E4 0.5, E5 0.5, E7a 0.75), UI
 3.75 (U1 0.5, U2 0.75, U3 1.0, U4a 0.75, U4b 0.75), contracts and integration 1.25 (W0 0.75, I1 0.5).
 Revision 1 was 10.25 without saving; this one cuts 2.25 of non-essential scope and adds 0.75 for save and
@@ -1877,7 +1949,8 @@ module (library source, spot selector, aggregate reports, compare reports) ≈ 3
 
 ### 7.2 Open questions (decisions for the user)
 
-None open. Q1–Q5 of revision 2 were decided on 2026-12-05 (see the decision list at the top):
+Revision 3's open questions are in R3.5. None of revision 2's is open: Q1–Q5 were decided on 2026-12-05
+(see the decision list at the top):
 - Pio details are settled from web screenshots.
 - There is no speed/smoothness trade-off.
 - Pio's tree configuration is in v0.1.

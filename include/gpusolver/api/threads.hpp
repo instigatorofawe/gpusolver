@@ -18,8 +18,10 @@
 // classes are nice values in the same order (gpusolver/thread_pool.hpp), so a Balanced solve is below the UI
 // thread there too. A thread can be moved to a lower class at any time, but back up only with CAP_SYS_NICE
 // or an RLIMIT_NICE allowance: without them set_current_thread_class() returns false for a higher class and
-// the thread keeps its class (current_thread_class() reports it; a solve switched from Background to Max
-// stays at Background's priority). Windows: not implemented yet (multiplatform.md P5);
+// the thread keeps its class (current_thread_class() reports it). The solver therefore raises a job by
+// moving its work to fresh threads started at the base priority (start_thread_at_base_priority in
+// gpusolver/thread_pool.hpp; multiplatform.md §3), so a solve switched from Background to Max does run at
+// Max. Windows: not implemented yet (multiplatform.md P5);
 // set_current_thread_class() returns false and schedules_below() false.
 #pragma once
 
