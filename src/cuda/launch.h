@@ -71,7 +71,8 @@ size_t river_smem_bytes(uint32_t concat_stride, int lanes);
 // Static shared memory of the river_train variant (its fixed arrays), for budgeting lanes against
 // DeviceInfo::max_smem_per_block: a launch needs static + river_smem_bytes() <= that limit.
 cudaError_t river_static_smem_bytes(int lanes, bool raked, size_t* bytes);
-// Most threads per block the river_train variant can launch with (its register use; at most 1024).
+// Most threads per block the river_train variant can launch with in every mode (training and the evaluation
+// modes; their register use; at most 1024).
 cudaError_t river_max_threads(int lanes, bool raked, int* threads);
 // Blocks of `threads` threads of the river_train variant that fit on one multiprocessor at once (registers,
 // shared memory for prefix arrays of `concat_stride`: river_smem_bytes()); *blocks = 0 if none. Raises the
@@ -82,7 +83,8 @@ cudaError_t river_blocks_per_sm(int lanes, bool raked, int threads, uint32_t con
 // First resets *args.counter to 0 on `stream` (cudaMemsetAsync), so one counter serves one launch at a time:
 // launches that may overlap need their own counters and workspaces (blocks * params.ws_floats floats each).
 // lanes in {1, 2, 4}; `raked` selects the raked-showdown variant (docs/design/rake.md); threads a multiple of
-// 32 in [64, 1024]; blocks >= 1.
+// 32 in [64, 1024]; blocks >= 1. params.mode selects training or an evaluation mode (GS_CUDA_RIVER_*; an
+// evaluation launch reads the cumulative strategies only and writes nothing but the workspace and out).
 cudaError_t launch_river_train(int lanes, bool raked, int threads, int blocks, const GsRiverParams& params,
                                const GsRiverArgs& args, cudaStream_t stream);
 

@@ -15,11 +15,20 @@
 //      cumulative strategy; opponent ops cfv = sum_a cfv_a;
 //   5. the cfv row out_row goes to out[item * out_stride].
 // Workspace rows: ss floats each; per subtree a zero row (never written) and a junk row (padding lanes).
+//
+// Evaluation modes (RiverParams::mode; devices that declare kEvaluationModes, gpu_device.hpp): the same items
+// under the average profile, reading only the cumulative strategies (cum_off) and writing nothing but the
+// workspace and out: step 2 pushes sigma = cum / sum cum (no clamp, as CpuSolver's kAverage / kBestResponse
+// push_opp); step 4 gives traverser nodes cfv = sum sigma_a cfv_a (kRiverAverage) or max_a cfv_a
+// (kRiverBestResponse: CpuSolver's `O > C ? O : C` in action order), with no update.
 #pragma once
 
 #include <cstdint>
 
 namespace gs::hybrid {
+
+// RiverParams::mode.
+inline constexpr uint32_t kRiverTrain = 0, kRiverAverage = 1, kRiverBestResponse = 2;
 
 struct RiverParams {
   uint32_t n_trav = 0, n_opp = 0;
@@ -31,7 +40,9 @@ struct RiverParams {
   float alpha = 0, beta = 0, gamma = 0;
   uint32_t keep = 0;           // gamma != 0: cum = cum * gamma + sigma, else cum = sigma
   float root_scale = 0;        // 1 / 44
-  uint32_t pad0 = 0, pad1 = 0, pad2 = 0;
+  uint32_t mode = kRiverTrain;  // kRiverTrain / kRiverAverage / kRiverBestResponse (Metal's mirror: pad0; it
+                                // runs training only)
+  uint32_t pad1 = 0, pad2 = 0;
 };
 
 struct SubtreeProg {  // per river subtree root, per traverser

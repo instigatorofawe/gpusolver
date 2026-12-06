@@ -184,6 +184,17 @@ concept GpuDevice =
 // strategy moves only the cumulative-strategy half (about half of the bytes), and a forward sync never sends
 // a half whose host copy is stale. Same contract as the whole-shard calls otherwise.
 
+// Optional evaluation modes (docs/design/eng_gpu_br.md):
+//   D::kEvaluationModes = true   submit() also runs RiverParams::mode kRiverAverage / kRiverBestResponse
+//                                (river_program.hpp): the average profile's values / a best response over the
+//                                part's items, reading only the cumulative strategies the device holds and
+//                                writing only its out rows. HybridSolver<D> then runs evaluations (best
+//                                responses, values, average_cfv) with the device's boards on the device, so no
+//                                shard is synced back for them. An evaluation submit() does not change the
+//                                shards, so the host's copies stay as they are (a resident model must not treat
+//                                it as the start of device ownership). Without it (Metal: zero-copy, nothing to
+//                                sync) evaluations run on the CPU.
+
 // Optional device defaults (HybridSolver<D> uses them when present, else the generic ones in brackets):
 //   D::kDefaultGpuFraction   gpu_fraction when HybridSolverOptions::gpu_fraction < 0   [kDefaultGpuFraction]
 //   D::kDefaultGpuParts      gpu_parts when 0                                          [4]

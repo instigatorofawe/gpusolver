@@ -7,6 +7,10 @@
 //   element as in solver_cpu.cpp (no contraction), the terminals with the CPU's showdown_scan<4> /
 //   fold_scan<4> / showdown_scan_raked<4> on the program's 4-lane groups. So with every river board offloaded
 //   (gpu_fraction 1) a solve is bitwise CpuSolver's with one river segment.
+// * Evaluation modes (gpu_device.hpp, kEvaluationModes; RiverParams::mode): best response and average values
+//   with CpuSolver's kBestResponse / kAverage arithmetic, so with every river board offloaded an evaluation is
+//   bitwise CpuSolver's too. An evaluation reads the device's cumulative strategies and leaves the host's
+//   copies as they are (resident: not poisoned).
 // * Memory models (template parameter):
 //   - BasicHostDevice<false> (HostDevice): zero-copy, like Metal: the program runs on the arena in place.
 //   - BasicHostDevice<true> (ResidentHostDevice): GPU-resident shards exactly as CudaDevice lays them out
@@ -34,6 +38,7 @@ template <bool Resident>
 class BasicHostDevice {
  public:
   static constexpr size_t kArenaAlignment = 64;
+  static constexpr bool kEvaluationModes = true;
 
   explicit BasicHostDevice(CompletionLog& log);
   ~BasicHostDevice();  // drains the queue
