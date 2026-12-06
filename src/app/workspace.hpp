@@ -1,0 +1,208 @@
+// C3' app core: Workspace, the model of one Spot window (gui.md §2.2-§2.5, §2.12, §3.5; Appendix F U1-4,
+// U1-5, U1-8). Port of AppShell Workspace.swift + WindowCloseGuard.swift (b845c16).
+//
+// It ties the window's document (DocumentModel: the .ispot, undo, autosave), its calculation (JobModel),
+// its browser (BrowserModel on the QueryWorker) and, in browse mode, the opened .isol (SolutionLoader)
+// together, and answers every menu command by id: can(id) (enabled), is_on(id) (check mark) and
+// perform(id). Toolkit-free; UI thread only. The shell owns the window, the dialogs and the timer.
+//
+// Dialogs are asynchronous in Slint, so a command that needs one does not block: perform() returns an
+// Outcome that asks the shell for a confirmation (Outcome::prompt) or a file name (Outcome::save_kind).
+// The shell shows it and calls answer() / save_to() / cancel_pending(); the pending action continues
+// there. One action can be pending at a time.
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "app/browser_model.hpp"
+#include "app/job_model.hpp"
+#include "app/library.hpp"
+#include "app/settings.hpp"
+#include "app/solution_loader.hpp"
+#include "app/spot_document.hpp"
+#include "app/view_state.hpp"
+
+namespace gs::app {
+
+// A confirmation the shell shows (sheet / modal dialog). Buttons are in display order; the first is the
+// default.
+enum class Answer : uint8_t { kSave, kStopAndSave, kDiscard, kCancel, kOpenAnyway };
+std::string_view answer_title(Answer a);  // "Save…", "Stop and Save…", "Discard", "Cancel", "Open Anyway"
+
+struct Prompt {
+  enum class Kind : uint8_t {
+    kRebuildUnsaved,    // Build / Reset over an unsaved solve: Save… / Cancel / Discard and Rebuild (U1-5)
+    kCloseUnsaved,      // Close with an unsaved solve or unsaved edits: Save… / Cancel / Discard (D25)
+    kCloseRunning,      // Close while solving: Stop and Save… / Cancel / Discard (U1-5)
+    kOpenLarge,         // the .isol does not fit in RAM (gui.md §3.7): Open Anyway / Cancel
+  };
+  Kind kind = Kind::kCloseUnsaved;
+  std::string title;    // "Save the solve of “QsJh2h” before rebuilding?"
+  std::string message;  // "The solution (it 412, 0.27% pot) is not saved and will be lost."
+  std::vector<Answer> buttons;
+  std::string discard_title;  // the destructive button's text ("Discard and Rebuild", "Discard")
+};
+
+enum class SaveKind : uint8_t { kNone, kSpot, kSolution };
+
+struct Outcome {
+  enum class Kind : uint8_t {
+    kDone,          // performed (status may still carry an engine error)
+    kUnhandled,     // not a window command (app-level: file.new, file.open, app.*, help.*) or unknown
+    kDisabled,      // can(id) is false
+    kPrompt,        // show `prompt`, then answer()
+    kNeedsPath,     // ask for a file (Save dialog) proposing `proposed`, then save_to() / cancel_pending()
+    kClose,         // the window may close now (after Close and its questions)
+  };
+  Kind kind = Kind::kDone;
+  gs::api::Status status;
+  Prompt prompt;
+  SaveKind save_kind = SaveKind::kNone;
+  std::filesystem::path proposed;
+  bool ok() const { return kind == Kind::kDone && status.ok(); }
+};
+
+// Whether `id` is a catalog command a Workspace performs. The others are the app's (AppModel / shell): app.*,
+// help.*, New / Open / Open Recent / templates, ranges, the clipboard (Cut / Copy / Paste / Select All, Copy /
+// Paste Config), Edit Spot as New (opens spot_as_new() in a new window), Show Folded Hands (a setting), and
+// the browser-local keys the shell's components own (nav.clear / Esc, Go to Node focus, Choose Card).
+bool is_window_command(std::string_view id);
+
+// What a Workspace needs from the app (AppModel fills it).
+struct WorkspaceEnv {
+  std::string engine_id = "hu_postflop";
+  UiPoster post_to_ui;                // the QueryWorker posts answers through it (BrowserModel)
+  std::filesystem::path library_root;  // Settings ▸ Files (library.hpp)
+  std::filesystem::path recovery_dir;  // recovery_dir() (paths.hpp); empty: no crash-recovery copies
+  // Called after a solution or spot file was written or opened (File ▸ Open Recent, favorites' file hint).
+  std::function<void(const std::filesystem::path&)> on_file_used;
+};
+
+class Workspace {
+ public:
+  Workspace(WorkspaceEnv env, const Settings& settings, SpotDocument doc = {}, std::filesystem::path file = {});
+  ~Workspace();
+  Workspace(const Workspace&) = delete;
+  Workspace& operator=(const Workspace&) = delete;
+
+  // ---- Parts.
+  DocumentModel& document() { return document_; }
+  const DocumentModel& document() const { return document_; }
+  JobModel& job() { return *job_; }
+  const JobModel& job() const { return *job_; }
+  BrowserModel& browser() { return *browser_; }
+  const BrowserModel& browser() const { return *browser_; }
+  const SolutionLoader& loader() const { return loader_; }
+
+  // ---- Browse mode (gui.md §2.2): the window shows a saved .isol; no Build / Go until Edit Spot as New.
+  gs::api::Status open_solution(const std::filesystem::path& file);
+  bool browse_mode() const { return browse_mode_; }
+  const std::filesystem::path& solution_file() const { return solution_file_; }
+  std::string solution_id() const;  // of the shown solution: the opened .isol's, else the last save's
+  // File ▸ Edit Spot as New…: a new untitled document with this window's spot (the AppModel opens it).
+  SpotDocument spot_as_new() const;
+
+  // ---- Window state.
+  Tab tab() const { return browser_->view().tab; }
+  void set_tab(Tab t);
+  struct Panels {
+    bool node = true, combo = true, dock = true, log = false;
+    bool operator==(const Panels&) const = default;
+  };
+  const Panels& panels() const { return panels_; }
+  int zoom() const { return zoom_; }  // -3 .. +3 steps (gui.md §2.13 "Zoom"); 0 = 100 %
+  // U1-4: while a text field has focus, bare keys (⌫, 1-9, Esc, Space) are the field's, not commands.
+  void set_text_input_active(bool on) { text_input_active_ = on; }
+  bool text_input_active() const { return text_input_active_; }
+  std::string window_title() const;  // "QsJh2h — Edited", "QsJh2h.isol" in browse mode
+
+  // ---- Commands (catalog ids, commands.hpp).
+  bool can(std::string_view id) const;
+  bool is_on(std::string_view id) const;
+  Outcome perform(std::string_view id);
+  // Take action n (1..9, the nav.action key family): in the browser, the n-th action in display order.
+  Outcome take_action_key(int n);
+
+  // ---- Continuing a pending action.
+  Outcome answer(Answer a);
+  Outcome save_to(const std::filesystem::path& file);  // after kNeedsPath
+  void cancel_pending();
+  bool has_pending() const { return pending_ != Pending::kNone; }
+
+  // ---- Close guard (D25, U1-5). close_prompt() is what Close would ask now (nullopt: close freely).
+  std::optional<Prompt> close_prompt() const;
+  Outcome request_close();  // = perform("file.close")
+
+  // ---- Edits of the spot (the Tree tab; S2 fills its UI). One undo step each.
+  bool edit_spot(const std::string& label, const std::string& new_spot_json);
+  // Settings changes (U1-8): applies presentation values (palette, band order, fill) to the browser only
+  // when they differ. Returns whether anything visible changed.
+  bool apply_settings(const Settings& s);
+
+  // ---- Timer (the shell calls it at job().poll_interval_s()).
+  struct Tick {
+    JobModel::Update job;
+    bool loader_changed = false;  // loader().phase() moved (browse mode open finished / failed / asks)
+    bool autosaved = false;       // a crash-recovery copy was written
+    bool solution_autosaved = false;
+    std::optional<Prompt> prompt;  // a question to show now (kOpenLarge; the next close question)
+    bool close = false;            // a Close continued after its save: the window may close now
+    std::optional<Outcome> next;   // the outcome of a pending action that continued here
+  };
+  Tick tick(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+
+  // ---- Status line (gui.md §2.2): errors from commands and saves; cleared by the next success.
+  const std::string& status_message() const { return status_; }
+
+  // ---- UI-state restoration (§3.8): last node and view, kept in the document (not an edit).
+  void remember_ui_state();
+  std::string favorite_title() const;  // "QsJh2h  X/B18"
+
+ private:
+  enum class Pending : uint8_t { kNone, kRebuild, kReset, kClose, kSaveSpot, kSaveSolution, kOpenLarge };
+  Outcome build(bool confirmed);
+  Outcome go();
+  Outcome close(bool confirmed);
+  Outcome ask_save_solution(Pending then);
+  Outcome ask_save_spot(Pending then);
+  Outcome continue_pending();
+  Prompt rebuild_prompt() const;
+  void set_status(const gs::api::Status& st, const std::string& what);
+  void attach_source(const SolutionRef& s, const std::string& path);
+  gs::api::EngineOptions engine_options() const;
+  std::filesystem::path proposed_solution() const;
+  std::filesystem::path proposed_spot() const;
+  void set_backend(const std::string& backend);
+  void record_saved_solution(const gs::api::SaveResult& r);
+
+  WorkspaceEnv env_;
+  Settings settings_;
+  DocumentModel document_;
+  std::unique_ptr<JobModel> job_;
+  std::unique_ptr<BrowserModel> browser_;
+  SolutionLoader loader_;
+  bool browse_mode_ = false;
+  std::filesystem::path solution_file_;
+  Panels panels_;
+  int zoom_ = 0;
+  bool text_input_active_ = false;
+  gs::api::Performance perf_;
+  uint64_t built_spot_revision_ = 0;
+  uint32_t shown_iteration_ = 0;
+  std::string status_;
+  Pending pending_ = Pending::kNone;
+  Pending after_save_ = Pending::kNone;  // what a save started from a prompt continues with
+  SaveKind pending_save_ = SaveKind::kNone;
+  std::filesystem::path pending_solution_path_;  // Stop and Save: saved once the solve has stopped
+  bool finished_seen_ = false;
+};
+
+}  // namespace gs::app

@@ -1,21 +1,29 @@
 // C3' app core: application settings (gui.md §2.13 "Settings", grouped as Pio does: Appearance, Data
 // presentation, Solver, Files, Shortcuts). Persisted as JSON in settings_file() (paths.hpp); unknown keys
 // are ignored and missing keys keep their defaults, so files from older or newer versions load.
-// The UI keeps one Settings value and pushes a changed one to every open window.
+// The UI keeps one Settings value and pushes a changed one to every open window (SettingsStore).
+//
+// Schema versioning: the file says "schema": "isolver.settings/<N>". kSettingsVersion is the version this
+// build writes. Older files are migrated step by step on load (migrate_settings_json); a newer file loads
+// leniently (known keys only), and SettingsStore keeps its unknown keys when it saves, so running an older
+// build does not wipe a newer build's settings.
 #pragma once
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "app/format.hpp"
+#include "app/node_path.hpp"  // NodeIdForm
 #include "app/palette.hpp"
 #include "gpusolver/api/types.hpp"
 
 namespace gs::app {
 
-enum class NodeIdForm : uint8_t { kPio, kCanonical };
+inline constexpr int kSettingsVersion = 2;  // 1: S0; 2: S1 (deck, heat palette, Files ▸ save / autosave)
 
 struct Settings {
   struct Appearance {
@@ -24,6 +32,10 @@ struct Settings {
     BandOrder band_order = BandOrder::kAggressiveFirst;
     bool fill_by_weight = true;                                 // v0.1 "fill height"; false = Pio's full cell
     std::map<std::string, Rgb, std::less<>> palette_overrides;  // key name or "bet:75%" -> colour
+    // v2
+    HeatScale::Palette heat_palette = HeatScale::Palette::kStandard;  // value heat maps (C6 §3)
+    bool four_colour_deck = false;                                    // cards (gui.md §2.13 "States")
+    bool action_numbers = true;  // per-action numbers in wide cells (C6 §5)
     bool operator==(const Appearance&) const = default;
   } appearance;
   struct Data {
@@ -45,6 +57,12 @@ struct Settings {
   } solver;
   struct Files {
     std::string library_root;  // empty = default_library_root()
+    // v2
+    gs::api::SaveMode default_save_mode = gs::api::SaveMode::kStandard;  // v0.1: Standard only
+    bool autosave_documents = true;     // crash-recovery copies of edited .ispot documents
+    int32_t autosave_interval_s = 30;   // >= 5
+    bool autosave_solution = false;     // save a finished solve to Library/Solutions (D25: off, Pio-like)
+    bool reopen_documents = true;       // reopen the documents open at quit (session restore)
     bool operator==(const Files&) const = default;
   } files;
   struct Shortcuts {
@@ -57,14 +75,59 @@ struct Settings {
   std::string to_json() const;
   // Lenient: malformed values keep their defaults; `error` (if given) receives a message on a parse failure.
   static Settings from_json(const std::string& text, std::string* error = nullptr);
+  struct LoadInfo {
+    int version = 0;       // the file's schema version (0: none / not a settings file)
+    bool migrated = false;  // an older version was migrated
+    bool newer = false;     // written by a newer build: unknown keys were ignored
+  };
+  static Settings from_json(const std::string& text, std::string* error, LoadInfo* info);
 
   ActionPalette action_palette() const;
   gs::api::EngineOptions engine_options() const;  // engine_json = {"backend":..., "isomorphism":...}
   gs::api::Targets targets() const;
+  std::filesystem::path library_root_path() const;  // files.library_root or default_library_root()
 };
+
+// The settings document's version: "isolver.settings/2" -> 2; 1 when the key is missing (S0 wrote
+// "isolver.settings/1"); 0 when unparseable.
+int settings_schema_version(const std::string& schema);
+// Rewrites an older settings JSON text to kSettingsVersion (one step per version); a newer or current text
+// comes back unchanged. Exposed for tests.
+std::string migrate_settings_json(const std::string& text);
 
 // Load / save with an atomic replace (temporary file + rename). A missing file yields the defaults.
 Settings load_settings(const std::filesystem::path& file, std::string* error = nullptr);
 bool save_settings(const Settings& s, const std::filesystem::path& file, std::string* error = nullptr);
+
+// The app's one Settings value (gui.md §3.5 "Preferences"; U1-8: open windows follow every change and only
+// a change). UI thread only.
+class SettingsStore {
+ public:
+  explicit SettingsStore(std::filesystem::path file);  // usually settings_file()
+  const Settings& current() const { return current_; }
+  const Settings::LoadInfo& load_info() const { return info_; }
+  const std::filesystem::path& file() const { return file_; }
+
+  bool load(std::string* error = nullptr);  // missing file = defaults; notifies when the value changed
+  bool save(std::string* error = nullptr);  // keeps keys this build does not know (newer files)
+  // Replaces the settings; when they differ: notifies the listeners (old, new) and saves if auto_save.
+  void update(const Settings& s);
+  bool auto_save = true;
+  const std::string& last_error() const { return error_; }
+
+  using Listener = std::function<void(const Settings& before, const Settings& now)>;
+  int subscribe(Listener l);  // returns a token
+  void unsubscribe(int token);
+
+ private:
+  void notify(const Settings& before);
+  std::filesystem::path file_;
+  Settings current_;
+  Settings::LoadInfo info_;
+  std::string raw_;  // the loaded file's text (unknown keys survive a save)
+  std::string error_;
+  std::vector<std::pair<int, Listener>> listeners_;
+  int next_token_ = 1;
+};
 
 }  // namespace gs::app

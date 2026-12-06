@@ -1,10 +1,15 @@
 #include "app/settings.hpp"
 
+#include <algorithm>
 #include <array>
-#include <fstream>
+#include <cmath>
+#include <limits>
+#include <type_traits>
 #include <nlohmann/json.hpp>
-#include <sstream>
 #include <system_error>
+
+#include "app/file_io.hpp"
+#include "app/paths.hpp"
 
 namespace gs::app {
 
@@ -28,7 +33,19 @@ void read(const json& j, const char* key, T& out) {
   const auto it = j.find(key);
   if (it == j.end()) return;
   try {
-    out = it->get<T>();
+    if constexpr (std::is_same_v<T, bool>) {
+      if (it->is_boolean()) out = it->get<bool>();
+    } else if constexpr (std::is_arithmetic_v<T>) {
+      if (!it->is_number()) return;
+      const double v = it->get<double>();
+      if (!std::isfinite(v)) return;
+      if constexpr (std::is_integral_v<T>) {
+        if (v < double(std::numeric_limits<T>::min()) || v > double(std::numeric_limits<T>::max())) return;
+      }
+      out = it->get<T>();
+    } else {
+      out = it->get<T>();
+    }
   } catch (const json::exception&) {
   }
 }
@@ -44,20 +61,72 @@ constexpr std::array<const char*, 2> kBandOrder = {"aggressive_first", "engine"}
 constexpr std::array<const char*, 3> kUnits = {"chips", "pct", "bb"};
 constexpr std::array<const char*, 2> kNodeId = {"pio", "canonical"};
 constexpr std::array<const char*, 3> kPerf = {"background", "balanced", "max"};
+constexpr std::array<const char*, 2> kHeat = {"standard", "pio"};
+constexpr std::array<const char*, 4> kSaveModes = {"full", "standard", "no_rivers", "no_turns"};
+
+constexpr const char* kSchemaPrefix = "isolver.settings/";
+
+// Merges `ours` into `base` (objects recursively); `ours` wins on every key it has.
+void merge_into(json& base, const json& ours) {
+  if (!base.is_object() || !ours.is_object()) {
+    base = ours;
+    return;
+  }
+  for (const auto& [k, v] : ours.items()) {
+    auto it = base.find(k);
+    if (it != base.end() && it->is_object() && v.is_object())
+      merge_into(*it, v);
+    else
+      base[k] = v;
+  }
+}
 
 }  // namespace
+
+int settings_schema_version(const std::string& schema) {
+  if (schema.empty()) return 1;
+  if (schema.rfind(kSchemaPrefix, 0) != 0) return 0;
+  const std::string n = schema.substr(std::string(kSchemaPrefix).size());
+  if (n.empty() || n.size() > 6 || n.find_first_not_of("0123456789") != std::string::npos) return 0;
+  return std::stoi(n);
+}
+
+std::string migrate_settings_json(const std::string& text) {
+  json j = json::parse(text, nullptr, false);
+  if (!j.is_object()) return text;
+  const std::string schema = j.contains("schema") && j["schema"].is_string() ? j["schema"].get<std::string>() : "";
+  int v = settings_schema_version(schema);
+  if (v <= 0 || v >= kSettingsVersion) return text;
+  // One step per version. 1 -> 2: S0's files had no Files ▸ save / autosave keys and stored
+  // "solver.memory_warning" as a fraction or, from the SwiftUI app's habit, as a percentage; v2 keeps the
+  // fraction and clamps it here.
+  if (v == 1) {
+    if (auto s = j.find("solver"); s != j.end() && s->is_object())
+      if (auto m = s->find("memory_warning"); m != s->end() && m->is_number()) {
+        double f = m->get<double>();
+        if (f > 1.0 && f <= 100.0) f /= 100.0;  // "70" meant 70 %
+        *m = std::clamp(f, 0.05, 1.0);
+      }
+    v = 2;
+  }
+  j["schema"] = kSchemaPrefix + std::to_string(v);
+  return j.dump();
+}
 
 std::string Settings::to_json() const {
   json overrides = json::object();
   for (const auto& [k, v] : appearance.palette_overrides) overrides[k] = v.hex();
   json j = {
-      {"schema", "isolver.settings/1"},
+      {"schema", kSchemaPrefix + std::to_string(kSettingsVersion)},
       {"appearance",
        {{"palette", enum_name(appearance.palette, kPresets)},
         {"shading", enum_name(appearance.shading, kShading)},
         {"band_order", enum_name(appearance.band_order, kBandOrder)},
         {"fill_by_weight", appearance.fill_by_weight},
-        {"palette_overrides", overrides}}},
+        {"palette_overrides", overrides},
+        {"heat_palette", enum_name(appearance.heat_palette, kHeat)},
+        {"four_colour_deck", appearance.four_colour_deck},
+        {"action_numbers", appearance.action_numbers}}},
       {"data",
        {{"units", enum_name(data.units, kUnits)},
         {"node_id", enum_name(data.node_id, kNodeId)},
@@ -71,7 +140,13 @@ std::string Settings::to_json() const {
         {"max_iterations", solver.max_iterations},
         {"isomorphism", solver.isomorphism},
         {"memory_warning", solver.memory_warning}}},
-      {"files", {{"library_root", files.library_root}}},
+      {"files",
+       {{"library_root", files.library_root},
+        {"default_save_mode", enum_name(files.default_save_mode, kSaveModes)},
+        {"autosave_documents", files.autosave_documents},
+        {"autosave_interval_s", files.autosave_interval_s},
+        {"autosave_solution", files.autosave_solution},
+        {"reopen_documents", files.reopen_documents}}},
       {"shortcuts",
        {{"vertical_browsing_ctrl", shortcuts.vertical_browsing_ctrl},
         {"number_keys_take_actions", shortcuts.number_keys_take_actions}}},
@@ -79,7 +154,9 @@ std::string Settings::to_json() const {
   return j.dump(2) + "\n";
 }
 
-Settings Settings::from_json(const std::string& text, std::string* error) {
+Settings Settings::from_json(const std::string& text, std::string* error) { return from_json(text, error, nullptr); }
+
+Settings Settings::from_json(const std::string& text, std::string* error, LoadInfo* info) {
   Settings s;
   json j;
   try {
@@ -92,6 +169,11 @@ Settings Settings::from_json(const std::string& text, std::string* error) {
     if (error) *error = "settings: not a JSON object";
     return s;
   }
+  const std::string schema = j.contains("schema") && j["schema"].is_string() ? j["schema"].get<std::string>() : "";
+  const int version = settings_schema_version(schema);
+  if (info) *info = {version, version > 0 && version < kSettingsVersion, version > kSettingsVersion};
+  if (version > 0 && version < kSettingsVersion) j = json::parse(migrate_settings_json(j.dump()));
+
   const json& a = section(j, "appearance");
   read_enum(a, "palette", s.appearance.palette, kPresets);
   read_enum(a, "shading", s.appearance.shading, kShading);
@@ -100,6 +182,9 @@ Settings Settings::from_json(const std::string& text, std::string* error) {
   for (const auto& [k, v] : section(a, "palette_overrides").items())
     if (v.is_string())
       if (const auto c = Rgb::from_hex(v.get<std::string>())) s.appearance.palette_overrides[k] = *c;
+  read_enum(a, "heat_palette", s.appearance.heat_palette, kHeat);
+  read(a, "four_colour_deck", s.appearance.four_colour_deck);
+  read(a, "action_numbers", s.appearance.action_numbers);
   const json& d = section(j, "data");
   read_enum(d, "units", s.data.units, kUnits);
   read_enum(d, "node_id", s.data.node_id, kNodeId);
@@ -113,12 +198,26 @@ Settings Settings::from_json(const std::string& text, std::string* error) {
   read(v, "max_iterations", s.solver.max_iterations);
   read(v, "isomorphism", s.solver.isomorphism);
   read(v, "memory_warning", s.solver.memory_warning);
-  read(section(j, "files"), "library_root", s.files.library_root);
+  const json& f = section(j, "files");
+  read(f, "library_root", s.files.library_root);
+  read_enum(f, "default_save_mode", s.files.default_save_mode, kSaveModes);
+  read(f, "autosave_documents", s.files.autosave_documents);
+  read(f, "autosave_interval_s", s.files.autosave_interval_s);
+  read(f, "autosave_solution", s.files.autosave_solution);
+  read(f, "reopen_documents", s.files.reopen_documents);
   const json& k = section(j, "shortcuts");
   read(k, "vertical_browsing_ctrl", s.shortcuts.vertical_browsing_ctrl);
   read(k, "number_keys_take_actions", s.shortcuts.number_keys_take_actions);
+
+  // Range checks: a bad value falls back to its default.
+  const Settings def;
   if (s.solver.threads < 0) s.solver.threads = 0;
-  if (!(s.solver.accuracy_pct > 0)) s.solver.accuracy_pct = Settings{}.solver.accuracy_pct;
+  if (!(s.solver.accuracy_pct > 0)) s.solver.accuracy_pct = def.solver.accuracy_pct;
+  if (!(s.solver.memory_warning > 0 && s.solver.memory_warning <= 1)) s.solver.memory_warning = def.solver.memory_warning;
+  if (s.solver.backend.empty()) s.solver.backend = def.solver.backend;
+  if (s.files.autosave_interval_s < 5) s.files.autosave_interval_s = def.files.autosave_interval_s;
+  if (s.files.default_save_mode != gs::api::SaveMode::kStandard)  // v0.1 saves Standard only (D33)
+    s.files.default_save_mode = gs::api::SaveMode::kStandard;
   return s;
 }
 
@@ -145,34 +244,96 @@ gs::api::Targets Settings::targets() const {
   return t;
 }
 
+std::filesystem::path Settings::library_root_path() const {
+  return files.library_root.empty() ? default_library_root() : std::filesystem::path(files.library_root);
+}
+
 Settings load_settings(const std::filesystem::path& file, std::string* error) {
-  std::ifstream in(file, std::ios::binary);
-  if (!in) return {};
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  return Settings::from_json(ss.str(), error);
+  std::string err;
+  const auto text = read_file(file, &err);
+  if (!text) return {};
+  return Settings::from_json(*text, error);
 }
 
 bool save_settings(const Settings& s, const std::filesystem::path& file, std::string* error) {
-  namespace fs = std::filesystem;
+  return write_file_atomic(file, s.to_json(), error);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// SettingsStore
+// ---------------------------------------------------------------------------------------------------------
+
+SettingsStore::SettingsStore(std::filesystem::path file) : file_(std::move(file)) {}
+
+bool SettingsStore::load(std::string* error) {
+  const Settings before = current_;
   std::error_code ec;
-  if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
-  const fs::path tmp = fs::path(file).concat(".tmp");
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    out << s.to_json();
-    if (!out) {
-      if (error) *error = "cannot write " + tmp.string();
-      return false;
+  raw_.clear();
+  info_ = {};
+  bool ok = true;
+  if (!file_.empty() && std::filesystem::exists(file_, ec)) {
+    std::string err;
+    if (const auto text = read_file(file_, &err)) {
+      raw_ = *text;
+      current_ = Settings::from_json(*text, &err, &info_);
+      if (!err.empty()) ok = false;
+    } else {
+      ok = false;
+    }
+    if (!ok) {
+      error_ = err;
+      if (error) *error = err;
+    }
+  } else {
+    current_ = Settings{};
+  }
+  if (!(before == current_)) notify(before);
+  return ok;
+}
+
+bool SettingsStore::save(std::string* error) {
+  json out = json::parse(current_.to_json());
+  if (info_.newer) {
+    // A newer build wrote this file: keep its keys (and its schema version), override ours.
+    json base = json::parse(raw_, nullptr, false);
+    if (base.is_object()) {
+      const json schema = base["schema"];
+      merge_into(base, out);
+      base["schema"] = schema;
+      out = std::move(base);
     }
   }
-  fs::rename(tmp, file, ec);
-  if (ec) {
-    if (error) *error = "cannot replace " + file.string() + ": " + ec.message();
-    fs::remove(tmp, ec);
+  std::string err;
+  if (!write_file_atomic(file_, out.dump(2) + "\n", &err)) {
+    error_ = err;
+    if (error) *error = err;
     return false;
   }
+  raw_ = out.dump(2) + "\n";
   return true;
+}
+
+void SettingsStore::update(const Settings& s) {
+  if (s == current_) return;
+  const Settings before = current_;
+  current_ = s;
+  if (auto_save && !file_.empty()) save();
+  notify(before);
+}
+
+int SettingsStore::subscribe(Listener l) {
+  listeners_.emplace_back(next_token_, std::move(l));
+  return next_token_++;
+}
+
+void SettingsStore::unsubscribe(int token) {
+  std::erase_if(listeners_, [&](const auto& p) { return p.first == token; });
+}
+
+void SettingsStore::notify(const Settings& before) {
+  const auto copy = listeners_;  // a listener may unsubscribe
+  for (const auto& [t, l] : copy)
+    if (l) l(before, current_);
 }
 
 }  // namespace gs::app

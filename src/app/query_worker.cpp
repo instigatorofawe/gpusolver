@@ -1,5 +1,7 @@
 #include "app/query_worker.hpp"
 
+#include "gpusolver/api/threads.hpp"
+
 namespace gs::app {
 
 QueryWorker::QueryWorker() : thread_([this] { run(); }) {}
@@ -34,6 +36,9 @@ bool QueryWorker::idle() const {
 }
 
 void QueryWorker::run() {
+  // G-QoS (gui.md §3.6): a plain std::thread starts at the platform default class, which on macOS is below a
+  // Balanced solver (user-initiated); queries answer the user, so they run at the query class.
+  gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
   for (;;) {
     std::function<void()> task;
     {

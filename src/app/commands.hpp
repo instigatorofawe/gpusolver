@@ -36,12 +36,22 @@ struct Command {
   bool bare_key = false;  // a key without modifiers (⌫, 1-9, Esc, Space): handled by the focused browser,
                           // shown in the menu title and the cheat sheet but not bound as a menu shortcut
   MenuRole role = MenuRole::kNone;
-  int group = 0;  // menu section; a separator goes between groups
+  int group = 0;  // menu section (0..3); a separator goes between groups
   std::string_view since = "v0.1";
+  // S1 additions.
+  std::string_view submenu;      // items of one menu with the same submenu title form a submenu ("Units")
+  bool checkable = false;        // shows a check mark: Workspace::is_on(id) tells its state
+  std::string_view browser_key;  // an extra bare key the focused browser also takes ("Space" for Cycle Units)
 };
 
 std::span<const Command> commands();  // in menu order
 const Command* find_command(std::string_view id);
+// Items the shell fills at run time (not in the catalog): the File ▸ Open Recent and File ▸ Load Range
+// submenus (RecentFiles, list_ranges) and the template chooser of New from Template (list_templates).
+// Their catalog entries carry these ids.
+inline constexpr std::string_view kOpenRecentId = "file.open_recent";
+inline constexpr std::string_view kTemplatesId = "file.new_from_template";
+inline constexpr std::string_view kLoadRangeId = "file.load_range";
 
 enum class Platform : uint8_t { kMac, kOther };
 Platform current_platform();

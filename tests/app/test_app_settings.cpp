@@ -1,7 +1,10 @@
 // C3' settings: JSON round trip, lenient reading, atomic save, paths.
 #include <ctime>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 
+#include "app/file_io.hpp"
 #include "app/paths.hpp"
 #include "app/settings.hpp"
 #include "test_framework.hpp"
@@ -63,4 +66,96 @@ TEST(app_paths) {
   CHECK(settings_file().filename() == "settings.json");
   CHECK(library_folder("/x", LibraryFolder::kSolutions) == std::filesystem::path("/x/Solutions"));
   CHECK(default_library_root().filename() == "iSolver");
+}
+
+TEST(app_settings_schema_versions) {
+  CHECK_EQ(settings_schema_version(""), 1);
+  CHECK_EQ(settings_schema_version("isolver.settings/1"), 1);
+  CHECK_EQ(settings_schema_version("isolver.settings/2"), 2);
+  CHECK_EQ(settings_schema_version("isolver.settings/x"), 0);
+  CHECK_EQ(settings_schema_version("other/1"), 0);
+  // v1 -> v2: memory_warning given as a percentage becomes a fraction; new keys take their defaults.
+  const std::string v1 = R"({"schema":"isolver.settings/1","solver":{"memory_warning":80,"max_iterations":5}})";
+  CHECK(migrate_settings_json(v1).find("isolver.settings/2") != std::string::npos);
+  Settings::LoadInfo info;
+  std::string err;
+  const Settings s = Settings::from_json(v1, &err, &info);
+  CHECK(err.empty());
+  CHECK_EQ(info.version, 1);
+  CHECK(info.migrated && !info.newer);
+  CHECK_NEAR(s.solver.memory_warning, 0.80, 1e-12);
+  CHECK_EQ(s.solver.max_iterations, uint32_t(5));
+  CHECK(s.files.autosave_documents);
+  CHECK(!s.files.autosave_solution);  // D25: off
+  // A newer file loads what this build knows.
+  const Settings n = Settings::from_json(R"({"schema":"isolver.settings/9","data":{"units":"bb"},"future":{"x":1}})",
+                                         &err, &info);
+  CHECK(info.newer);
+  CHECK(n.data.units == Units::kBigBlinds);
+  // Out-of-range values fall back to their defaults.
+  const Settings bad = Settings::from_json(
+      R"({"schema":"isolver.settings/2","solver":{"threads":-3,"accuracy_pct":-1,"memory_warning":7},"files":{"autosave_interval_s":1,"default_save_mode":"full"},"appearance":{"four_colour_deck":"yes"}})");
+  CHECK_EQ(bad.solver.threads, 0);
+  CHECK_NEAR(bad.solver.accuracy_pct, 0.3, 1e-12);
+  CHECK_NEAR(bad.solver.memory_warning, 0.7, 1e-12);
+  CHECK_EQ(bad.files.autosave_interval_s, 30);
+  CHECK(bad.files.default_save_mode == gs::api::SaveMode::kStandard);  // v0.1: Standard only
+  CHECK(!bad.appearance.four_colour_deck);
+  // v2 keys round-trip.
+  Settings v2;
+  v2.appearance.four_colour_deck = true;
+  v2.appearance.heat_palette = HeatScale::Palette::kPio;
+  v2.files.autosave_solution = true;
+  v2.files.autosave_interval_s = 120;
+  CHECK(Settings::from_json(v2.to_json()) == v2);
+}
+
+TEST(app_settings_store_listeners_and_newer_files) {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / ("gs_app_store_" + std::to_string(::time(nullptr)));
+  const fs::path file = dir / "settings.json";
+  {
+    SettingsStore store(file);
+    CHECK(store.load());  // missing: defaults
+    CHECK(store.current() == Settings{});
+    int calls = 0;
+    Units seen = Units::kChips;
+    const int token = store.subscribe([&](const Settings& before, const Settings& now) {
+      ++calls;
+      CHECK(!(before == now));
+      seen = now.data.units;
+    });
+    Settings s = store.current();
+    store.update(s);  // no change: no notification (U1-8)
+    CHECK_EQ(calls, 0);
+    s.data.units = Units::kPotPercent;
+    store.update(s);
+    CHECK_EQ(calls, 1);
+    CHECK(seen == Units::kPotPercent);
+    CHECK(fs::exists(file));  // auto_save
+    store.unsubscribe(token);
+    s.data.units = Units::kBigBlinds;
+    store.update(s);
+    CHECK_EQ(calls, 1);
+  }
+  // A newer build's file keeps its unknown keys and version when this build saves it.
+  CHECK(write_file_atomic(file, R"({"schema":"isolver.settings/7","future":{"k":42},"data":{"units":"pct"}})"));
+  SettingsStore store(file);
+  CHECK(store.load());
+  CHECK(store.load_info().newer);
+  CHECK(store.current().data.units == Units::kPotPercent);
+  Settings s = store.current();
+  s.solver.max_iterations = 33;
+  store.update(s);
+  std::string text;
+  {
+    std::ifstream in(file);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    text = ss.str();
+  }
+  CHECK(text.find("\"future\"") != std::string::npos);
+  CHECK(text.find("isolver.settings/7") != std::string::npos);
+  CHECK(text.find("33") != std::string::npos);
+  fs::remove_all(dir);
 }

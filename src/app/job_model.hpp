@@ -8,15 +8,22 @@
 // Port of the Swift JobModel / JobStateMachine behaviour (b845c16 apps/mac SuiteCore, AppShell Workspace).
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
 
 #include "app/format.hpp"
 #include "gpusolver/api/engine.hpp"
+#include "gpusolver/api/threads.hpp"
 
 namespace gs::app {
 
@@ -34,7 +41,7 @@ std::string_view state_name(gs::api::JobState s);  // "empty", "building", ... (
 class JobModel {
  public:
   explicit JobModel(std::string engine_id = "hu_postflop");
-  ~JobModel();  // close(): frees the arena now, then releases the job
+  ~JobModel();  // close(): frees the arena now, then releases the job; never waits for a running save
   JobModel(const JobModel&) = delete;
   JobModel& operator=(const JobModel&) = delete;
 
@@ -54,6 +61,8 @@ class JobModel {
     bool progressed = false;     // seq moved (iteration, metrics, phase, ...)
     size_t new_log_lines = 0;
     bool rebuilt = false;  // a new build reached Ready: solution() is a new object
+    bool saved = false;        // a save_solution() finished successfully (last_save())
+    bool save_failed = false;  // a save_solution() failed (last_error())
   };
   Update poll();
   double poll_interval_s() const;  // 0.1 while building / running / stopping, 1.0 otherwise
@@ -77,8 +86,41 @@ class JobModel {
 
   static constexpr size_t kMaxLogLines = 5000;
 
+  // ---- Saving (File ▸ Save Solution…, gui.md §3.8; D33 v0.1 Standard). Job::save blocks for seconds, so
+  // it runs on a helper thread at the query class (threads.hpp) and its outcome arrives in poll()
+  // (Update::saved / save_failed). kBusy while a save runs; the C8 code when the state does not allow it.
+  // While a save runs, Build and Go answer kBusy (and can() is false), so the file always holds the solve
+  // that solution_saved() vouches for. close() and the destructor do not wait for it: the helper thread
+  // holds its own job reference, and Job::close() answers a save that has not started yet with kStale.
+  gs::api::Status save_solution(const std::filesystem::path& file,
+                                gs::api::SaveMode mode = gs::api::SaveMode::kStandard);
+  bool saving() const { return save_thread_.joinable(); }
+  const std::optional<gs::api::SaveResult>& last_save() const { return last_save_; }
+
+  // ---- Unsaved work (D25; U1-5): the close guard and the rebuild question use these.
+  bool solution_saved() const { return saved_; }  // the solve since the last Build / Go is saved
+  bool has_unsaved_solve() const;                  // Stopped / Finished and not saved
+  bool is_solving() const;                         // Running / Stopping (closing would lose it too)
+  bool close_needs_confirmation() const { return has_unsaved_solve() || is_solving(); }
+
+  // ---- Stats block (gui.md §2.3 "Above the log, a stats block"), formatted.
+  struct Stats {
+    std::string iteration, elapsed, it_per_s, exploitability, exploitability_chips, measured_at, eta, memory,
+        backend, threads, profile, stop_reason, values_at;
+  };
+  Stats stats() const;
+  // The primary metric's trace for the sparkline (x = seconds, y = value).
+  std::vector<std::pair<float, float>> trace() const;
+
+  // ---- G-QoS (gui.md §3.6): the class the solver threads run at under the current profile, and whether
+  // the platform schedules it below the UI thread (threads.hpp; false for Balanced on Linux).
+  gs::api::Performance performance() const { return perf_; }
+  gs::api::ThreadClass solver_thread_class() const { return gs::api::solver_thread_class(perf_); }
+  bool solver_below_ui() const;
+
  private:
   gs::api::Status command(JobCommand cmd, gs::api::Status st);
+  void finish_save(Update& u);
   std::string engine_id_;
   gs::api::Job* job_ = nullptr;
   gs::api::Progress progress_;
@@ -87,6 +129,20 @@ class JobModel {
   bool stale_ = false, has_spot_ = false, awaiting_build_ = false;
   SolutionRef solution_;
   gs::api::Status last_error_;
+  gs::api::Performance perf_ = gs::api::Performance::kBalanced;
+  bool saved_ = false;
+  // Counts Builds and Gos: a save marks the solve saved only if none came after it started.
+  uint64_t solve_generation_ = 0, save_generation_ = 0;
+  // Shared with the helper thread, which outlives this model when the window closes during a save.
+  struct SaveTask {
+    std::mutex mu;
+    gs::api::SaveResult result;  // guarded by mu
+    std::atomic<bool> done{false};
+  };
+  std::shared_ptr<SaveTask> save_task_;
+  std::thread save_thread_;
+  void abandon_save();  // detaches a running save (close / destructor)
+  std::optional<gs::api::SaveResult> last_save_;
 };
 
 }  // namespace gs::app

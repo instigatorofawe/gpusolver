@@ -216,6 +216,90 @@ void BrowserModel::set_view(const ViewState& v) {
   notify();
 }
 
+bool BrowserModel::go_to_input(const std::string& text) {
+  const std::vector<int64_t> stacks = root_stacks();
+  const auto p = parse_node_input(text, stacks.empty() ? nullptr : &stacks);
+  if (!p) {
+    error_ = {Code::kInvalidArgument, "not a node id or path: " + text, ""};
+    notify();
+    return false;
+  }
+  go_to(*p);
+  return true;
+}
+
+void BrowserModel::rebranch(size_t box, int action) {
+  if (!snapshot_) return;
+  const std::string p = rebranch_path(snapshot_->nav->line, box, action);
+  if (!p.empty()) go_to(p);
+}
+
+void BrowserModel::set_mode(ViewMode m) {
+  ViewState v = view_;
+  v.mode = m;
+  set_view(v);
+}
+
+void BrowserModel::set_units(Units u) {
+  ViewState v = view_;
+  v.units = u;
+  set_view(v);
+}
+
+void BrowserModel::cycle_units() { set_units(Units((int(view_.units) + 1) % 3)); }
+
+void BrowserModel::set_grid(GridSelection g) {
+  ViewState v = view_;
+  v.grid = g;
+  set_view(v);
+}
+
+void BrowserModel::cycle_grid() {
+  using K = GridSelection::Kind;
+  const GridSelection g = view_.grid;
+  if (g.kind == K::kActor)
+    set_grid({K::kSeat, 0});
+  else if (g.kind == K::kSeat && g.seat == 0)
+    set_grid({K::kSeat, 1});
+  else
+    set_grid({K::kActor, 0});
+}
+
+NumberFormat BrowserModel::number_format() const {
+  NumberFormat f;
+  f.units = view_.units;
+  f.big_blind = appearance_.big_blind;
+  return f;
+}
+
+std::vector<LineBox> BrowserModel::line_boxes() const {
+  if (!snapshot_) return {};
+  LineOptions o;
+  o.format = number_format();
+  o.palette = appearance_.palette;
+  o.band_order = appearance_.band_order;
+  o.seats = snapshot_->node().seats;
+  o.resolved_path = snapshot_->node().resolved_path;
+  return build_line(snapshot_->nav->line, o);
+}
+
+NodePanel BrowserModel::node_panel(NodeIdForm form) const {
+  if (!snapshot_) return {};
+  return build_node_panel(snapshot_->node(), number_format(), form);
+}
+
+std::string BrowserModel::node_id(NodeIdForm form) const {
+  if (snapshot_ && snapshot_->node().header.path == path() && form == NodeIdForm::kPio &&
+      !snapshot_->node().header.pio_id.empty())
+    return snapshot_->node().header.pio_id;
+  return display_node_id(path(), form);
+}
+
+std::vector<int64_t> BrowserModel::root_stacks() const {
+  if (!snapshot_ || snapshot_->nav->line.empty()) return {};
+  return snapshot_->nav->line.front().stacks;
+}
+
 void BrowserModel::set_appearance(const GridAppearance& a) {
   appearance_ = a;
   set_view(view_);
