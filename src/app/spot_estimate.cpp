@@ -13,6 +13,14 @@ std::string estimate_engine_id(const std::string& engine_id) {
   return engine_id.starts_with("hu_postflop") ? std::string("hu_postflop") : engine_id;
 }
 
+MemoryCheck check_memory(uint64_t bytes, uint64_t available, double warn_fraction) {
+  if (available == 0) return MemoryCheck::kOk;
+  if (bytes > available) return MemoryCheck::kExceeds;
+  const double share = double(bytes) / double(available);
+  if (share > warn_fraction) return MemoryCheck::kWarn;
+  return MemoryCheck::kOk;
+}
+
 EstimateView present_estimate(const gs::api::Estimate& e, double memory_warning, const gs::api::Targets* targets) {
   EstimateView v;
   v.warnings = e.warnings;
@@ -36,11 +44,15 @@ EstimateView present_estimate(const gs::api::Estimate& e, double memory_warning,
     v.rows.push_back({"decisions " + streets, decisions, false});
     v.rows.push_back({"boards", boards, false});
   }
-  const double share = e.bytes_available > 0 ? double(e.bytes) / double(e.bytes_available) : 0.0;
-  const bool ram_red = e.bytes_available > 0 && share > memory_warning;
+  const MemoryCheck mem = check_memory(e.bytes, e.bytes_available, memory_warning);
+  const bool ram_red = mem != MemoryCheck::kOk;
   v.rows.push_back({"memory", NumberFormat::bytes(e.bytes) + " (fp32)", ram_red});
-  if (e.bytes_available > 0)
-    v.rows.push_back({"available", NumberFormat::bytes(e.bytes_available) + (ram_red ? "  too much" : "  OK"), ram_red});
+  if (e.bytes_available > 0) {
+    const char* tag = mem == MemoryCheck::kExceeds ? "  exceeds RAM"
+                      : mem == MemoryCheck::kWarn  ? "  too much"
+                                                   : "  OK";
+    v.rows.push_back({"available", NumberFormat::bytes(e.bytes_available) + tag, ram_red});
+  }
   // The backend and the GPU check (eng_followups.md §1): details_json {"backend", "gpu_device", "gpu_resident",
   // "gpu_max_buffer", "fits_gpu", "gpu_used", "gpu": {"fraction", "device_bytes", "memory_available", ...}}.
   // Metal shares the RAM and has a per-buffer limit; a resident device (CUDA) holds a share of the river boards
@@ -85,9 +97,11 @@ EstimateView present_estimate(const gs::api::Estimate& e, double memory_warning,
     v.rows.push_back({"est. time", t + " (rough)", false});
   }
   v.state = ram_red || gpu_red ? EstimateView::State::kWarning : EstimateView::State::kOk;
-  v.headline = NumberFormat::bytes(e.bytes) + (ram_red ? ", too large for the available memory"
-                                               : gpu_red ? ", exceeds the GPU buffer (hybrid)"
-                                                         : ", fits");
+  v.headline = NumberFormat::bytes(e.bytes) +
+               (mem == MemoryCheck::kExceeds ? ", exceeds available memory"
+                : mem == MemoryCheck::kWarn  ? ", too large for the available memory"
+                : gpu_red                    ? ", exceeds the GPU buffer (hybrid)"
+                                             : ", fits");
   return v;
 }
 

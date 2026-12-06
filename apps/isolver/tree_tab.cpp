@@ -395,9 +395,8 @@ bool TreeTabController::command(std::string_view id) {
     return false;
   }
   if (id == "tree.build" && !model_->can_build()) {
-    std::string names;
-    for (const auto& n : model_->invalid_fields()) names += (names.empty() ? "" : ", ") + n;
-    status("Build: fix the invalid field" + std::string(model_->invalid_fields().size() > 1 ? "s" : "") + " first (" + names + ")");
+    const std::string reason = model_->build_block_reason();
+    status("Build: " + (reason.empty() ? std::string("fix the invalid fields first") : reason));
     event("tree-build-blocked");
     return true;
   }
@@ -493,9 +492,8 @@ void TreeTabController::push_fields() {
     rows.push_back(d);
   }
   pk::sync(*fields_, rows);
-  std::string blocked;
-  for (const auto& n : model_->invalid_fields()) blocked += (blocked.empty() ? "" : ", ") + n;
-  window_.global<TreeState>().set_blocked_text(ss(blocked.empty() ? "" : "Build is blocked until these fields are valid: " + blocked));
+  const std::string reason = model_->build_block_reason();
+  window_.global<TreeState>().set_blocked_text(ss(reason.empty() ? "" : "Build blocked: " + reason));
 }
 
 void TreeTabController::push_previews() {
@@ -603,12 +601,21 @@ void TreeTabController::push_job() {
   switch (st) {
     case gs::api::JobState::kEmpty: t = "No tree yet: Build allocates the tree, then Go solves."; break;
     case gs::api::JobState::kBuilding: t = "Building the tree and allocating the solver…"; break;
-    case gs::api::JobState::kReady: t = "Ready: Go starts solving."; break;
+    case gs::api::JobState::kReady:
+      t = job.progress().backend == "cpu" && model_->choice("calc.backend") == "hybrid"
+              ? "Ready (using cpu: hybrid unavailable): Go starts solving."
+              : "Ready: Go starts solving.";
+      break;
     case gs::api::JobState::kRunning: t = "Solving: Stop pauses at the next iteration boundary."; break;
     case gs::api::JobState::kStopping: t = "Stopping at the next iteration boundary…"; break;
     case gs::api::JobState::kStopped: t = "Stopped: Go resumes; the strategies are browsable."; break;
     case gs::api::JobState::kFinished: t = "Finished: the target was reached."; break;
-    case gs::api::JobState::kFailed: t = "Failed: " + job.progress().error.message; break;
+    case gs::api::JobState::kFailed:
+      t = "Failed: " + job.progress().error.message +
+          (job.progress().error.code == gs::api::Code::kOutOfMemory
+               ? " — close other windows or reduce bet sizes."
+               : "");
+      break;
     default: break;
   }
   if (job.stale()) t += " The setup changed since the build: Rebuild to apply it.";

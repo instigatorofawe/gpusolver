@@ -281,6 +281,10 @@ Document* App::add_document(gs::app::Workspace* ws) {
     }
   }
   p->show(frame);
+  if (!pending_open_error_.empty()) {
+    p->set_status(pending_open_error_);
+    pending_open_error_.clear();
+  }
   front_serial_ = p->serial();
   refresh_dynamic_menus();
   event("opened:" + p->display_name());
@@ -292,7 +296,10 @@ void App::open_failed(const fs::path& p, const gs::api::Status& st) {
       "Cannot open " + p.filename().string() + ": " + (st.message.empty() ? "failed" : st.message);
   std::fprintf(stderr, "isolver-gui: %s\n", msg.c_str());
   event("open-failed:" + msg);
-  if (auto* f = frontmost()) f->set_status(msg);
+  if (auto* f = frontmost())
+    f->set_status(msg);
+  else
+    pending_open_error_ = msg;
 }
 
 Document* App::open_path(const fs::path& p) {

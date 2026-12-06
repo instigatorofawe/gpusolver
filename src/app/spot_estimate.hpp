@@ -34,6 +34,13 @@ struct EstimateView {
   bool operator==(const EstimateView&) const = default;
 };
 
+// Memory preflight classification (gui.md §3.7):
+//   > 100% of available RAM          -> kExceeds (Build refused)
+//   > warn_fraction and <= 100%      -> kWarn (warning and confirmation before Build; default 70%)
+//   <= warn_fraction (or avail == 0) -> kOk
+enum class MemoryCheck : uint8_t { kOk, kWarn, kExceeds };
+MemoryCheck check_memory(uint64_t bytes, uint64_t available, double warn_fraction);
+
 // `memory_warning`: the fraction of the available RAM above which the block turns red (Settings).
 // `targets` (optional): the stop target, for the time-to-target line when the engine reports a cost.
 EstimateView present_estimate(const gs::api::Estimate& e, double memory_warning, const gs::api::Targets* targets = nullptr);

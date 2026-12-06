@@ -101,6 +101,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_app_model.cpp
     tests/app/test_app_tree_setup.cpp tests/app/test_app_tree_tab.cpp  # S2 U3
     tests/app/test_app_views.cpp  # S2 U4b
+    tests/app/test_app_errors.cpp  # S3a error paths
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)

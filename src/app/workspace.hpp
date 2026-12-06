@@ -34,8 +34,8 @@ namespace gs::app {
 
 // A confirmation the shell shows (sheet / modal dialog). Buttons are in display order; the first is the
 // default.
-enum class Answer : uint8_t { kSave, kStopAndSave, kDiscard, kCancel, kOpenAnyway };
-std::string_view answer_title(Answer a);  // "Save…", "Stop and Save…", "Discard", "Cancel", "Open Anyway"
+enum class Answer : uint8_t { kSave, kStopAndSave, kDiscard, kCancel, kOpenAnyway, kBuildAnyway };
+std::string_view answer_title(Answer a);  // "Save…", "Stop and Save…", "Discard", "Cancel", "Open Anyway", "Build Anyway"
 
 struct Prompt {
   enum class Kind : uint8_t {
@@ -43,6 +43,7 @@ struct Prompt {
     kCloseUnsaved,      // Close with an unsaved solve or unsaved edits: Save… / Cancel / Discard (D25)
     kCloseRunning,      // Close while solving: Stop and Save… / Cancel / Discard (U1-5)
     kOpenLarge,         // the .isol does not fit in RAM (gui.md §3.7): Open Anyway / Cancel
+    kBuildLargeMemory,  // Build estimate > memory_warning (default 70%) and <= 100% of available RAM (gui.md §3.7)
   };
   Kind kind = Kind::kCloseUnsaved;
   std::string title;    // "Save the solve of “QsJh2h” before rebuilding?"
@@ -90,6 +91,9 @@ struct WorkspaceEnv {
   std::function<void(gs::api::EngineOptions&)> adjust_options;
   std::function<void(gs::api::Targets&)> adjust_targets;
   bool force_engine_id = false;
+  // Optional override for Build's memory preflight (gui.md §3.7). When empty, Build uses the cached
+  // Estimate or gs::api::estimate() for real engines (skipped for synthetic stub engines).
+  std::function<gs::api::Estimate(const std::string& spot_json, const gs::api::EngineOptions&)> preflight_estimate;
 };
 
 class Workspace {
@@ -154,6 +158,8 @@ class Workspace {
   gs::api::Targets go_targets() const;
   // S2 U3: the EngineOptions Build would use now (the Tree block's estimate).
   gs::api::EngineOptions build_options() const { return engine_options(); }
+  // Shares the Tree tab's latest estimate so Build can run its memory preflight without re-estimating.
+  void note_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts, const gs::api::Estimate& est);
 
   // ---- Close guard (D25, U1-5). close_prompt() is what Close would ask now (nullopt: close freely).
   std::optional<Prompt> close_prompt() const;
@@ -185,14 +191,16 @@ class Workspace {
   std::string favorite_title() const;  // "QsJh2h  X/B18"
 
  private:
-  enum class Pending : uint8_t { kNone, kRebuild, kReset, kClose, kSaveSpot, kSaveSolution, kOpenLarge };
-  Outcome build(bool confirmed);
+  enum class Pending : uint8_t { kNone, kRebuild, kReset, kClose, kSaveSpot, kSaveSolution, kOpenLarge, kBuildMemory };
+  Outcome build(bool confirmed_unsaved, bool confirmed_memory = false);
   Outcome go();
   Outcome close(bool confirmed);
   Outcome ask_save_solution(Pending then);
   Outcome ask_save_spot(Pending then);
   Outcome continue_pending();
   Prompt rebuild_prompt() const;
+  std::optional<gs::api::Estimate> preflight_estimate(const std::string& spot_json,
+                                                      const gs::api::EngineOptions& opts) const;
   void set_status(const gs::api::Status& st, const std::string& what);
   void attach_source(const SolutionRef& s, const std::string& path);
   gs::api::EngineOptions engine_options() const;
@@ -222,6 +230,9 @@ class Workspace {
   SaveKind pending_save_ = SaveKind::kNone;
   std::filesystem::path pending_solution_path_;  // Stop and Save: saved once the solve has stopped
   bool finished_seen_ = false;
+  std::string requested_backend_;                // backend requested by the last Build (for cpu-fallback notice)
+  std::string cached_est_key_;
+  std::optional<gs::api::Estimate> cached_est_;
 };
 
 }  // namespace gs::app
