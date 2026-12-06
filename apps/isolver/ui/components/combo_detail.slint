@@ -177,7 +177,7 @@ export component ComboDetail inherits Rectangle {
         y: top + row-h;
         width: combo-w + strat-w + columns.length * val-w;
         height: root.height - top - row-h;
-        viewport-height: (rows.length + (show-class-row ? 1 : 0)) * row-h + 4px;
+        content-height: (rows.length + (show-class-row ? 1 : 0)) * row-h + 4px;
         for r[i] in rows: Rectangle {
             x: 0px;
             y: i * row-h;
