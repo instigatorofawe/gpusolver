@@ -127,6 +127,7 @@ target_link_libraries(gpusolver_core
 target_compile_definitions(gpusolver_core PUBLIC
   GPUSOLVER_HAS_METAL=$<BOOL:${GPUSOLVER_ENABLE_METAL}>
   GPUSOLVER_HAS_ACCELERATE=$<BOOL:${GPUSOLVER_ENABLE_ACCELERATE}>)
+include(GpusolverSimd)  # GPUSOLVER_SIMD_WIDTH (CPU kernel vector width)
 
 # Accelerate is used only by the Metal/AMX benchmarks (bench/hw_probe.mm, bench/terminal_bench.mm), which
 # link it themselves (bench/CMakeLists.txt); the solvers do not.
