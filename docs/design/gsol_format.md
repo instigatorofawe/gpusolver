@@ -123,7 +123,9 @@ chunk data
   `api_gsol_quantize_u16`). **u8** (small, v0.3): same with 255.
 - **Chunks** hold whole records, ≤ 1 MiB raw each, filled greedily in record order: a record starts a new
   chunk when appending it would take the current chunk above 1 MiB (E7a; the byte-exact rule). A record
-  without present hands (zero bytes) stays in the current chunk; chunk data follows the table contiguously. A chunk is zstd-compressed (level 3, single frame,
+  without present hands (zero bytes) stays in the current chunk and never starts one: chunk 0's
+  `first_record` is always 0 (leading zero-byte records belong to it), and a street whose records are all
+  empty has one empty raw chunk. Chunk data follows the table contiguously. A chunk is zstd-compressed (level 3, single frame,
   content size set, no checksum, no dictionary) unless its raw size is < 4096 bytes or compression does not
   shrink it, in which case it is stored raw. Readers decompress chunks independently (random access per
   node range). Compressed bytes are reproducible only with the same zstd release: the build always uses
@@ -177,7 +179,8 @@ numbers as the Progress metrics (`ev_seat<s>`, `mes_seat<s>`, `exploitability_*`
 
 ## 6. Writing rules
 
-Atomic: write `<file>.tmp-<solution_id>` then `rename`. Sections in the order `tree`, `hands`, `boards`,
+Atomic and crash-safe: write `<file>.tmp-<solution_id>`, flush it to the disk (`F_FULLFSYNC` on macOS), then
+`rename`, then fsync the directory. Sections in the order `tree`, `hands`, `boards`,
 `strategy/flop`, `strategy/turn`, `strategy/river`, `summary/root`, then optional ones. The header is built
 last (offsets known) and written first.
 

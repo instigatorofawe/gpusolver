@@ -1,6 +1,8 @@
 #include "gsol/gsol.hpp"
 
+#include <fcntl.h>
 #include <sys/sysctl.h>
+#include <unistd.h>
 #include <zstd.h>
 
 #include <algorithm>
@@ -178,9 +180,13 @@ std::string strategy_section(const Solver& s, Street street) {
   };
   std::vector<Chunk> chunks;
   std::string cur, rec, comp;
+  // A chunk opens with record 0 or with the record that did not fit into the previous chunk; zero-byte records
+  // never open one (they stay in the open chunk, leading ones included), so chunk 0 always has first_record 0.
   uint32_t record = 0, cur_first = 0;
+  bool open = false;
   auto flush = [&] {
-    if (cur.empty()) return;
+    if (!open) return;
+    open = false;
     Chunk c;
     c.raw_len = cur.size();
     c.first_record = cur_first;
@@ -214,8 +220,11 @@ std::string strategy_section(const Solver& s, Street street) {
         quantize_u16(st.data() + h, size_t(nh), k, q);
         for (int a = 0; a + 1 < k; ++a) put_le<uint16_t>(rec, q[a]);
       }
-      if (!cur.empty() && cur.size() + rec.size() > kChunkMaxRaw) flush();
-      if (cur.empty()) cur_first = record;
+      if (open && !cur.empty() && cur.size() + rec.size() > kChunkMaxRaw) flush();
+      if (!open) {
+        open = true;
+        cur_first = record;
+      }
       cur += rec;
       ++record;
     }
@@ -326,7 +335,8 @@ std::vector<OutSection> build_sections(const StandardInput& in, std::string& tre
     std::string b = strategy_section(s, st);
     if (!b.empty()) secs.push_back({std::string("strategy/") + street_key(st), "chunked", street_key(st), std::move(b)});
   }
-  secs.push_back({"summary/root", "json", "", summary_root(s)});
+  secs.push_back({"summary/root", "json", "",
+                  in.summary_root_json.empty() ? summary_root(s) : json::canonical(json::parse(in.summary_root_json))});
   return secs;
 }
 
@@ -358,6 +368,29 @@ std::string standard_bytes(const StandardInput& in) {
   return o.str();
 }
 
+namespace {
+// Forces a file's data (and metadata) to stable storage. On macOS fsync only reaches the drive's cache;
+// F_FULLFSYNC asks the drive to flush it (falls back to fsync where the file system does not support it).
+bool sync_fd(int fd) {
+#ifdef F_FULLFSYNC
+  if (::fcntl(fd, F_FULLFSYNC) == 0) return true;
+#endif
+  return ::fsync(fd) == 0;
+}
+bool sync_path(const std::string& path, int flags) {
+  const int fd = ::open(path.c_str(), flags | O_CLOEXEC);
+  if (fd < 0) return false;
+  const bool ok = sync_fd(fd);
+  ::close(fd);
+  return ok;
+}
+std::string parent_dir(const std::string& file) {
+  const size_t slash = file.find_last_of('/');
+  if (slash == std::string::npos) return ".";
+  return slash == 0 ? "/" : file.substr(0, slash);
+}
+}  // namespace
+
 api::SaveResult save_standard(const std::string& file, const StandardInput& in) {
   api::SaveResult r;
   const std::string tmp = file + ".tmp-" + in.solution_id;
@@ -380,12 +413,20 @@ api::SaveResult save_standard(const std::string& file, const StandardInput& in) 
       }
       r.bytes = uint64_t(o.tellp());
     }
+    // Crash safety: the data reaches the disk before the rename can, and the rename before we report success.
+    if (!sync_path(tmp, O_RDONLY)) {
+      r.status = {api::Code::kIo, "cannot sync " + tmp, ""};
+      std::remove(tmp.c_str());
+      r.bytes = 0;
+      return r;
+    }
     if (std::rename(tmp.c_str(), file.c_str()) != 0) {
       r.status = {api::Code::kIo, "cannot rename " + tmp + " to " + file, ""};
       std::remove(tmp.c_str());
       r.bytes = 0;
       return r;
     }
+    sync_path(parent_dir(file), O_RDONLY | O_DIRECTORY);  // best effort: some file systems refuse directory syncs
     r.solution_id = in.solution_id;
     r.file = file;
   } catch (const std::bad_alloc&) {

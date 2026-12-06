@@ -65,10 +65,16 @@ struct StandardInput {
   std::string spot_key;                // "" = omitted
   std::string solution_id;             // UUIDv7
   std::string provenance_json = "{}";  // object (canonicalized)
+  // summary/root JSON to store unchanged (canonicalized); "" = computed from the solver (summary_root). A
+  // re-save of a loaded solution passes the stored one: the rebuilt solver never iterated and its values come
+  // from the dequantized strategy, so recomputing would record iteration 0 and metrics that differ from the
+  // provenance.
+  std::string summary_root_json;
 };
 // The whole file (tests; small spots).
 std::string standard_bytes(const StandardInput& in);
-// Atomic save: `<file>.tmp-<solution_id>` then rename. Never throws; errors in the status.
+// Atomic, crash-safe save: `<file>.tmp-<solution_id>`, F_FULLFSYNC, rename, directory fsync. Never throws;
+// errors in the status.
 api::SaveResult save_standard(const std::string& file, const StandardInput& in);
 
 // Provenance object (gsol_format.md §3) from a final progress snapshot.

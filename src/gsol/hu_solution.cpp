@@ -81,7 +81,8 @@ class LoadedSolution final : public session::SolveBackend {
 
     // Strategies, then one value pass.
     load_strategies(fi_, *solver_);
-    const json::Value summary = json::parse(read_section(fi_, *fi_.find("summary/root")));
+    summary_root_ = read_section(fi_, *fi_.find("summary/root"));
+    const json::Value summary = json::parse(summary_root_);
     iteration_ = uint32_t(summary["iteration"].as_int("summary/root.iteration"));
     for (const auto& [k, v] : summary.as_object()) {
       if (k == "ev" || k == "mes") {
@@ -133,7 +134,8 @@ class LoadedSolution final : public session::SolveBackend {
   api::ChanceView chance(const std::string& path) override { return nav_->chance(path); }
   std::string canonical_path(const std::string& any, api::Status& out) override { return nav_->canonical_path(any, out); }
 
-  // ---- Save: a loaded solution can be written again (Standard), keeping its provenance.
+  // ---- Save: a loaded solution can be written again (Standard), keeping its provenance and summary/root.
+  // Internal (SolveBackend::save): the v0.1 facade has no Solution::save entry point (gui.md N-8).
   api::SaveResult save(const std::string& file, api::SaveMode mode, const session::SaveContext& ctx) override {
     if (mode != api::SaveMode::kStandard) {
       api::SaveResult r;
@@ -147,6 +149,7 @@ class LoadedSolution final : public session::SolveBackend {
     in.spot_key = spot_key_;
     in.solution_id = ctx.solution_id.empty() ? solution_id_ : ctx.solution_id;
     in.provenance_json = provenance_;
+    in.summary_root_json = summary_root_;  // keep the solve's iteration and metrics (consistent with provenance)
     return save_standard(file, in);
   }
 
@@ -154,7 +157,7 @@ class LoadedSolution final : public session::SolveBackend {
   FileInfo fi_;
   HuSpot spot_;
   bool iso_ = false;
-  std::string spot_key_, solution_id_, provenance_;
+  std::string spot_key_, solution_id_, provenance_, summary_root_;
   uint32_t iteration_ = 0;
   api::MetricVec metrics_;
   std::unique_ptr<ActionTree> tree_;

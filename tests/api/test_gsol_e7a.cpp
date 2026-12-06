@@ -263,9 +263,131 @@ TEST(api_gsol_e7a_turn_round_trip) {
   ctx2.solution_id = ctx.solution_id;
   const api::SaveResult r2 = b->save(f + ".again", api::SaveMode::kStandard, ctx2);
   CHECK(r2.status.ok());
-  CHECK(solfile::open_solution(f + ".again", st) != nullptr && st.ok());
+  {
+    // The re-save keeps the solve's summary/root (iteration, metrics) instead of recomputing it from a
+    // rebuilt solver that never iterated.
+    const solfile::FileInfo again = solfile::read_info(f + ".again");
+    CHECK(solfile::read_section(again, *again.find("summary/root")) == solfile::read_section(fi, *fi.find("summary/root")));
+    CHECK(solfile::json::canonical(again.header["provenance"]) == solfile::json::canonical(fi.header["provenance"]));
+  }
+  auto b2 = solfile::open_solution(f + ".again", st);
+  CHECK(b2 != nullptr && st.ok());
+  if (b2) {
+    CHECK_EQ(b2->iteration(), 200u);
+    api::NodeQuery q;
+    q.path = "-";
+    CHECK(b2->navigate(q).node.iteration == 200);
+  }
+  CHECK(!solfile::save_standard("/nonexistent-dir/x.isol", [&] {
+           solfile::StandardInput in;
+           in.solver = live.solver.get();
+           in.spot_json = test::kTurnSpotJson;
+           in.solution_id = ctx.solution_id;
+           return in;
+         }()).status.ok());
   std::remove((f + ".again").c_str());
   std::remove(f.c_str());
+}
+
+namespace {
+// The turn golden spot with other ranges.
+std::string turn_spot_with_ranges(const std::string& bb, const std::string& btn) {
+  std::string s = gsol::kTurnGoldenSpotJson;
+  const std::string k1 = "\"BB\":\"", k2 = "\"BTN\":\"";
+  size_t a = s.find(k1, s.find("\"ranges\"")) + k1.size();
+  s.replace(a, s.find('"', a) - a, bb);
+  a = s.find(k2, s.find("\"ranges\"")) + k2.size();
+  s.replace(a, s.find('"', a) - a, btn);
+  return s;
+}
+
+// W0's golden writer rules (tools/gsol_golden/gsol_v1.hpp strategy_section: one raw chunk, first_record 0)
+// applied to every board instance of the layout. "" when the raw records reach the compression threshold
+// (the W0 writer stores raw chunks only).
+std::string w0_strategy_section(const Solver& s, Street street) {
+  std::string raw;
+  uint32_t records = 0;
+  const TreeLayout& L = s.layout();
+  for (uint32_t i = 0; i < s.tree().size(); ++i) {
+    const TreeNode& n = s.tree().node(i);
+    if (n.kind != NodeKind::kDecision || n.street != street) continue;
+    const int k = n.num_children, nh = s.num_hands(n.player);
+    for (int b = 0; b < L.num_boards(street); ++b) {
+      const auto st = s.average_strategy(NodeRef{i, b});
+      const BoardInstance& bi = L.board(street, b);
+      CardMask bm = 0;
+      for (int c = 0; c < bi.num_cards; ++c) bm |= card_bit(bi.cards[size_t(c)]);
+      for (int h = 0; h < nh; ++h) {
+        if (s.hands(n.player)[size_t(h)].mask() & bm) continue;
+        uint16_t q[256];
+        gsol::quantize_u16(st.data() + h, size_t(nh), k, q);
+        for (int a = 0; a + 1 < k; ++a) gsol::put_le<uint16_t>(raw, q[a]);
+      }
+      ++records;
+    }
+  }
+  if (raw.size() >= solfile::kChunkMinCompress) return "";
+  std::string b;
+  gsol::put_le<uint32_t>(b, 1);  // quant u16 + reserved
+  gsol::put_le<uint32_t>(b, records);
+  gsol::put_le<uint32_t>(b, 1);
+  gsol::put_le<uint32_t>(b, 0);
+  gsol::put_le<uint64_t>(b, 48);
+  gsol::put_le<uint64_t>(b, raw.size());
+  gsol::put_le<uint64_t>(b, raw.size());
+  gsol::put_le<uint32_t>(b, 0);  // first record
+  gsol::put_le<uint32_t>(b, 0);  // codec raw + reserved
+  return b + raw;
+}
+}  // namespace
+
+TEST(api_gsol_e7a_leading_empty_records) {
+  // A street whose first records have no present hands (the actor's whole range is blocked by river instance
+  // 0 = 2c): they belong to chunk 0, which starts at record 0 (gsol_format.md §4.4), and the file reopens.
+  struct Case {
+    const char* bb;
+    const char* btn;
+    bool iso;
+  };
+  for (const Case c : {Case{"Ac2c", "KsKh", false}, Case{"2c2d", "KsKh", false}, Case{"2c2d,2c2h", "KsKh,AhKh", false},
+                       Case{"Ac2c", "AA,KK,QQ,JJ,TT,AKs,AQs,KQs,QJs,JTs,T9s,AKo,KJo", false},
+                       Case{"Ac2c", "AA,KK,QQ,JJ,TT,AKs,AQs,KQs,QJs,JTs,T9s,AKo,KJo", true}}) {
+    const std::string spot = turn_spot_with_ranges(c.bb, c.btn);
+    const solfile::HuSpot hs = solfile::compile_hu_spot(spot);
+    const ActionTree tree(hs.config);
+    const CardMask bm = mask_of(hs.board);
+    RefSolverOptions o;
+    o.use_isomorphism = c.iso;
+    RefSolver s(tree, hs.board, {private_hands(hs.ranges[0], bm), private_hands(hs.ranges[1], bm)}, o);
+    s.iterate(20);
+    CHECK(card_string(s.layout().board(Street::kRiver, 0).cards[4]) == "2c");
+    // River decision nodes: the first record is BB's (to act first) on instance 0, every hand blocked.
+    for (Street st : {Street::kTurn, Street::kRiver}) {
+      const std::string sec = solfile::strategy_section(s, st);
+      CHECK(sec.size() >= 48);
+      CHECK_EQ(*reinterpret_cast<const uint32_t*>(sec.data() + 16 + 24), 0u);  // chunk 0 first_record
+      const std::string w0 = w0_strategy_section(s, st);
+      if (!w0.empty()) CHECK(sec == w0);  // byte for byte with W0's writer rules (raw chunks)
+    }
+    solfile::StandardInput in;
+    in.solver = &s;
+    in.isomorphism = c.iso;
+    in.spot_json = spot;
+    in.solution_id = "01937a2b-4c5d-7e6f-8a9b-0c1d2e3f4a5d";
+    const std::string f = tmp_path("leading_empty.isol");
+    const api::SaveResult r = solfile::save_standard(f, in);
+    CHECK(r.status.ok());
+    api::Status st;
+    auto b = solfile::open_solution(f, st);
+    CHECK(st.ok() && b);
+    if (!st.ok()) std::fprintf(stderr, "  %s/%s: %s\n", c.bb, c.btn, st.message.c_str());
+    if (b) {
+      test::DirectSolve fresh(spot, c.iso, 0);
+      solfile::load_strategies(solfile::read_info(f), *fresh.solver);
+      CHECK(max_strategy_diff(s, *fresh.solver) <= 1.0 / 65535 + 1e-6);
+    }
+    std::remove(f.c_str());
+  }
 }
 
 TEST(api_gsol_e7a_fingerprint_mismatch) {
