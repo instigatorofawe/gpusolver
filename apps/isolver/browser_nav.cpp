@@ -157,7 +157,7 @@ bool NavController::apply() {
   g.set_can_back(b.can_back());
   g.set_can_forward(b.can_forward());
   g.set_history_text(b.history().size() > 1
-                         ? ss(std::to_string(b.history_pos() + 1) + " / " + std::to_string(b.history().size()))
+                         ? ss(std::to_string(b.history_pos() + 1) + "/" + std::to_string(b.history().size()))
                          : slint::SharedString());
   g.set_notice(ss(b.notice()));
   if (b.notice() != shown_notice_) {  // gui.md §2.8: "the status bar says so"
