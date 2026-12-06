@@ -1,22 +1,25 @@
-// Hybrid backend: the GPU-resident shard layout (docs/design/multiplatform.md §5.2, mp_p4b.md §2). How a device
-// with its own memory (CudaDevice, and the test-only ResidentHostDevice that models it) packs the offloaded
-// boards' river storage and the parts' reach rows, and its copy of the program tables rebased onto them.
+// Hybrid backend: the GPU-resident shard layout (docs/design/multiplatform.md §5.2, mp_p4b.md §2). How a
+// device with its own memory (CudaDevice, and the test-only ResidentHostDevice that models it) packs the
+// offloaded boards' river storage and the parts' reach rows, and its copy of the program tables rebased onto
+// them.
 //
-// Plain C++ over the orchestration's RiverTables / ShardMap / ByteRange (gpu_device.hpp), header-only, so every
-// platform's tests exercise it (tests/test_hybrid_host.cpp) although only CUDA uses it in production.
+// Plain C++ over the orchestration's RiverTables / ShardMap / ByteRange (gpu_device.hpp), header-only, so
+// every platform's tests exercise it (tests/test_hybrid_host.cpp) although only CUDA uses it in production.
 //
 // * Strategy storage (one device buffer, strat_bytes): slot s = the s-th offloaded river board in ascending
-//   order. Per river decision node (ascending arena offset): its regrets for every slot, then its cumulative
-//   strategy for every slot, bs bytes per slot (the arena's bytes per board). The device's DecOps point there
+//   order. First the regrets, then (from cum_begin) the cumulative strategies: per river decision node
+//   (ascending arena offset) its rows for every slot, bs bytes per slot (the arena's bytes per board). Each
+//   half is thus one contiguous device range (half_span()), so a per-half sync (gpu_device.hpp, ShardHalves)
+//   moves one range. The device's DecOps point there
 //   (reg_off / cum_off = the node's packed base, bs unchanged) and its items carry the slot, so the kernel's
-//   `strat_base + reg_off + slot * bs` addresses the packed copy. `segments` maps it to the arena: per node and
-//   run of consecutive offloaded boards (one run per turn board), one contiguous range each way; they are
+//   `strat_base + reg_off + slot * bs` addresses the packed copy. `segments` maps it to the arena: per node
+//   and run of consecutive offloaded boards (one run per turn board), one contiguous range each way; they are
 //   checked against the orchestration's ShardMap (same bytes, every segment inside a shard range).
 // * Reach rows (one device buffer per traverser, reach_bytes[p]): row (turn board t, subtree root r) at
 //   (t * n_roots + r) * row_bytes. The device's SubtreeProgs point there (parent_off = r * row_bytes,
-//   parent_bs = n_roots * row_bytes), so a part's turns [t0, t1] are one contiguous device range, uploaded with
-//   one copy per part. The rows a part reads are its turns' rows of every root; each row is copied only if the
-//   orchestration's reach ranges for the submit cover it (reach_rows()).
+//   parent_bs = n_roots * row_bytes), so a part's turns [t0, t1] are one contiguous device range, uploaded
+//   with one copy per part. The rows a part reads are its turns' rows of every root; each row is copied only
+//   if the orchestration's reach ranges for the submit cover it (reach_rows()).
 #pragma once
 
 #include <algorithm>
@@ -46,6 +49,8 @@ struct ResidentLayout {
   // Strategy storage.
   std::vector<ShardSegment> segments;  // ascending dev_off, contiguous from 0 to strat_bytes
   size_t strat_bytes = 0;
+  size_t cum_begin =
+      0;  // device offset of the cumulative strategies: regrets [0, cum_begin), cum. [cum_begin, end)
   uint32_t slots = 0;  // offloaded river boards
   // Reach rows.
   uint32_t n_turns = 0, n_roots = 0;  // n_turns: largest item turn + 1
@@ -57,6 +62,24 @@ struct ResidentLayout {
   std::vector<RiverItem> items;
   // The arena's reach row addresses: [traverser][root] (parent_off, parent_bs).
   std::array<std::vector<std::pair<uint64_t, uint64_t>>, 2> arena_parent;
+
+  // Device bytes [begin, end) of the halves in `halves` (ShardHalves; the regrets and the cumulative
+  // strategies are adjacent, so any mask is one range); empty for 0.
+  std::pair<size_t, size_t> half_span(unsigned halves) const {
+    const size_t b = (halves & kShardRegrets) ? 0 : cum_begin;
+    const size_t e = (halves & kShardCumulative) ? strat_bytes : cum_begin;
+    return b < e ? std::pair<size_t, size_t>{b, e} : std::pair<size_t, size_t>{0, 0};
+  }
+  // The segments of the halves in `halves`: [first, last) indices into `segments`.
+  std::pair<size_t, size_t> half_segments(unsigned halves) const {
+    const auto [b, e] = half_span(halves);
+    auto at = [&](size_t off) {
+      return size_t(std::lower_bound(segments.begin(), segments.end(), off,
+                                     [](const ShardSegment& g, size_t o) { return g.dev_off < o; }) -
+                    segments.begin());
+    };
+    return b < e ? std::pair<size_t, size_t>{at(b), at(e)} : std::pair<size_t, size_t>{0, 0};
+  }
 
   // Device bytes of the reach rows of turns [t0, t1] (whole rows of every root): the range one submit uploads.
   std::pair<size_t, size_t> reach_span(uint32_t t0, uint32_t t1) const {
@@ -144,8 +167,9 @@ inline ResidentLayout make_resident_layout(const RiverTables& T, const ShardMap&
     }
   }
   size_t cur = 0;
-  for (Node& n : nodes) {
-    for (const bool cum : {false, true}) {
+  for (const bool cum : {false, true}) {
+    if (cum) L.cum_begin = cur;
+    for (Node& n : nodes) {
       const uint64_t base = cur, arena0 = cum ? n.cum_off : n.reg_off;
       (cum ? n.cum_base : n.reg_base) = base;
       uint32_t slot = 0;

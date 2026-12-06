@@ -22,6 +22,7 @@
 #include "cuda/launch.h"
 #include "gpusolver/arena.hpp"
 #include "gpusolver/terminal_eval.hpp"
+#include "hybrid/device_memory.hpp"
 #include "hybrid/resident_layout.hpp"
 
 namespace gs::cuda {
@@ -72,6 +73,9 @@ struct DevMem {
   }
   void alloc(size_t bytes, size_t& total) {
     if (!bytes) return;
+    if (hybrid::DeviceMemoryLedger::process().take_allocation_failure())  // test hook
+      fail(cudaErrorMemoryAllocation,
+           "allocating " + mib(bytes) + " of device memory (test-induced failure)");
     if (const cudaError_t e = cudaMalloc(reinterpret_cast<void**>(&p), bytes)) {
       (void)cudaGetLastError();
       size_t free = 0, all = 0;
@@ -116,6 +120,11 @@ struct CudaDevice::Impl {
   hybrid::CompletionLog& log;
   DeviceInfo info;
   size_t memory_available = 0;
+  // The process-wide setup gate (src/hybrid/device_memory.hpp): held from reading the free memory
+  // (constructor) until the allocations are done (end of upload_tables), so concurrent setups split the free
+  // memory in turn instead of all planning for the same bytes. `counted`: our device bytes in the ledger.
+  std::unique_lock<std::mutex> gate;
+  size_t counted = 0;
   int lanes = 4;
   bool raked = false;
 
@@ -170,14 +179,16 @@ struct CudaDevice::Impl {
   explicit Impl(hybrid::CompletionLog& l) : log(l) {}
 
   ~Impl() {
-    for (cudaStream_t s : streams) cudaStreamSynchronize(s);
+    for (cudaStream_t s : streams)
+      if (s) cudaStreamSynchronize(s);
     {
       std::lock_guard<std::mutex> lock(mu);
       stop = true;
     }
     cv.notify_all();
     if (worker.joinable()) worker.join();
-    for (cudaStream_t s : streams) cudaStreamDestroy(s);
+    for (cudaStream_t s : streams)
+      if (s) cudaStreamDestroy(s);
     for (cudaStream_t s : copy_streams)
       if (s) cudaStreamDestroy(s);
     if (cal_stream) {
@@ -185,10 +196,13 @@ struct CudaDevice::Impl {
       cudaStreamDestroy(cal_stream);
     }
     for (int sl = 0; sl < 2; ++sl) {
-      for (cudaEvent_t e : ev_start[size_t(sl)]) cudaEventDestroy(e);
-      for (cudaEvent_t e : ev_end[size_t(sl)]) cudaEventDestroy(e);
+      for (cudaEvent_t e : ev_start[size_t(sl)])
+        if (e) cudaEventDestroy(e);
+      for (cudaEvent_t e : ev_end[size_t(sl)])
+        if (e) cudaEventDestroy(e);
       if (ev_cal[size_t(sl)]) cudaEventDestroy(ev_cal[size_t(sl)]);
     }
+    if (counted) hybrid::DeviceMemoryLedger::process().freed(counted);
   }
 
   // Pairs a GPU timestamp with the host clock: records an event on an otherwise empty stream and spins on
@@ -271,15 +285,16 @@ struct CudaDevice::Impl {
   // Strategy storage <-> arena through the pinned staging buffer, chunk by chunk (segments are contiguous in
   // device order). The staging buffer is split into kSyncLanes lanes that take every kSyncLanes-th chunk on
   // their own thread and stream, so one lane's PCIe copy overlaps the others' host scatter / gather. The host
-  // side is the slow part (memcpy between pinned and pageable memory, DRAM-bound: S3's 2.6 GB took 187 ms with
-  // 4 lanes, 14% of it waiting for PCIe, vs ~220 ms with one; mp_p4b_tuning.md). Disjoint byte ranges, so the
-  // result does not depend on the order. Called outside iterate() (starts threads).
-  void transfer_lane(bool to_host, int lane, int lanes, size_t chunk) {
+  // side is the slow part (memcpy between pinned and pageable memory, DRAM-bound: S3's 2.6 GB took 187 ms
+  // with 4 lanes, 14% of it waiting for PCIe, vs ~220 ms with one; mp_p4b_tuning.md). Disjoint byte ranges,
+  // so the result does not depend on the order. Called outside iterate() (starts threads). Only the device
+  // range [r0, r1) (a half or both: ResidentLayout::half_span).
+  void transfer_lane(bool to_host, size_t r0, size_t r1, int lane, int lanes, size_t chunk) {
     const std::vector<hybrid::ShardSegment>& seg = lay.segments;
     const cudaStream_t s = copy_streams[size_t(lane)];
     std::byte* buf = stage.p + size_t(lane) * chunk;
-    for (size_t c0 = size_t(lane) * chunk; c0 < lay.strat_bytes; c0 += size_t(lanes) * chunk) {
-      const size_t c1 = std::min(lay.strat_bytes, c0 + chunk);
+    for (size_t c0 = r0 + size_t(lane) * chunk; c0 < r1; c0 += size_t(lanes) * chunk) {
+      const size_t c1 = std::min(r1, c0 + chunk);
       if (to_host) {
         check(cudaMemcpyAsync(buf, strat.p + c0, c1 - c0, cudaMemcpyDeviceToHost, s), "copying shards");
         check(cudaStreamSynchronize(s), "copying shards");
@@ -305,8 +320,9 @@ struct CudaDevice::Impl {
       }
     }
   }
-  void transfer_shards(bool to_host) {
-    if (!lay.strat_bytes) return;
+  size_t transfer_shards(bool to_host, unsigned halves) {
+    const auto [r0, r1] = lay.half_span(halves);
+    if (r0 >= r1) return 0;
     // Lanes of at least 1 MiB each (the whole buffer for small storage), 4 KiB aligned.
     const int lanes = int(std::clamp<size_t>(stage.n >> 20, 1, kSyncLanes));
     const size_t chunk = lanes == 1 ? stage.n : stage.n / size_t(lanes) / 4096 * 4096;
@@ -316,30 +332,40 @@ struct CudaDevice::Impl {
       th[size_t(l)] = std::thread([&, l] {
         try {
           check(cudaSetDevice(0), "cudaSetDevice");
-          transfer_lane(to_host, l, lanes, chunk);
+          transfer_lane(to_host, r0, r1, l, lanes, chunk);
         } catch (...) {
           err[size_t(l)] = std::current_exception();
         }
       });
     try {
-      transfer_lane(to_host, 0, lanes, chunk);
+      transfer_lane(to_host, r0, r1, 0, lanes, chunk);
     } catch (...) {
       err[0] = std::current_exception();
     }
     for (int l = 1; l < lanes; ++l) th[size_t(l)].join();
     for (const std::exception_ptr& e : err)
       if (e) std::rethrow_exception(e);
+    return r1 - r0;
   }
 };
 
 CudaDevice::CudaDevice(hybrid::CompletionLog& log) : impl_(std::make_unique<Impl>(log)) {
   Impl& m = *impl_;
   if (device_count() == 0) throw std::runtime_error("HybridSolver: no CUDA device");
+  m.gate = hybrid::DeviceMemoryLedger::process().setup();  // before reading the free memory
   check(device_info(0, &m.info), "querying device 0");
+  m.memory_available = available_for_hybrid(m.info.free_bytes, m.info.total_bytes);
+}
+
+size_t CudaDevice::available_for_hybrid(size_t free_bytes, size_t total_bytes) {
   // Leave room for the CUDA context's own growth and other processes; deterministic budgets are the
-  // caller's (HybridSolverOptions::gpu_memory_budget).
-  const size_t reserve = std::max(size_t(256) << 20, m.info.total_bytes / 20);
-  m.memory_available = m.info.free_bytes > reserve ? m.info.free_bytes - reserve : 1;
+  // caller's (HybridSolverOptions::gpu_memory_budget). 1 (not 0, "no limit") when nothing is left.
+  if (const size_t cap = test_free_bytes.load()) {  // test hook: a smaller device, shared by our solvers
+    const size_t used = hybrid::DeviceMemoryLedger::process().in_use();
+    free_bytes = std::min(free_bytes, cap > used ? cap - used : 0);
+  }
+  const size_t reserve = memory_reserve(total_bytes);
+  return free_bytes > reserve ? free_bytes - reserve : 1;
 }
 
 CudaDevice::~CudaDevice() = default;
@@ -450,7 +476,7 @@ void CudaDevice::upload_tables(const hybrid::RiverTables& T) {
   m.recorded = std::make_unique<std::atomic<uint64_t>[]>(size_t(m.parts));
   m.ring.assign(2 * size_t(m.parts) + 2, {});
 
-  m.transfer_shards(false);  // the shards' initial contents
+  m.transfer_shards(false, hybrid::kShardsAll);  // the shards' initial contents
   if (!m.calibrate(0.1)) {  // the GPU is busy with another context: an upper bound
     check(cudaEventSynchronize(m.ev_cal[0]), "calibrating the GPU clock");
     m.cal_host[0] = host_seconds();
@@ -461,6 +487,9 @@ void CudaDevice::upload_tables(const hybrid::RiverTables& T) {
   out_ = reinterpret_cast<const float*>(m.out_host.p);
   bytes_ = m.bytes;
   host_bytes_ = m.host_bytes;
+  m.counted = m.bytes;
+  hybrid::DeviceMemoryLedger::process().allocated(m.counted);
+  m.gate.unlock();  // allocations done: the next setup reads a free figure that includes them
 }
 
 double CudaDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::span<const hybrid::ByteRange> reach) {
@@ -544,16 +573,16 @@ bool CudaDevice::poll(int part) const {
   return e == cudaSuccess;
 }
 
-void CudaDevice::sync_shards_to_host() {
+void CudaDevice::sync_shards_to_host(hybrid::ShardHalves halves) {
   shard_syncs_to_host.fetch_add(1);
   check(cudaSetDevice(0), "cudaSetDevice");
-  impl_->transfer_shards(true);
+  shard_bytes_to_host.fetch_add(int64_t(impl_->transfer_shards(true, halves)));
 }
 
-void CudaDevice::sync_shards_to_device() {
+void CudaDevice::sync_shards_to_device(hybrid::ShardHalves halves) {
   shard_syncs_to_device.fetch_add(1);
   check(cudaSetDevice(0), "cudaSetDevice");
-  impl_->transfer_shards(false);
+  shard_bytes_to_device.fetch_add(int64_t(impl_->transfer_shards(false, halves)));
 }
 
 }  // namespace gs::cuda
