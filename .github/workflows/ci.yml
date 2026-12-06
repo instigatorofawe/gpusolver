@@ -16,6 +16,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Hosted runners are 3-4 vCPU VMs: widen the timing windows of throughput tests (tests/test_framework.hpp).
+  GPUSOLVER_TEST_TIME_SCALE: '4'
+
 jobs:
   build-test:
     # A same-repo PR already ran on push; only fork PRs need the pull_request run.

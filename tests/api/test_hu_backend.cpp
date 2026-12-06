@@ -464,8 +464,8 @@ TEST(api_gqos_harness_smoke) {
   o.engine_json = R"({"backend":"cpu"})";
   o.configs = {{"default", api::Performance::kBalanced, 0}, {"max", api::Performance::kMax, 0}};
   o.rounds = 2;
-  o.warmup_s = 0.05;
-  o.window_s = 0.4;
+  o.warmup_s = 0.05 * gs::test::time_scale();
+  o.window_s = 0.4 * gs::test::time_scale();  // must span two solver batches and a query
   o.query_period_s = 0.05;
   const gs::gqos::Report r = gs::gqos::run(o);
   CHECK_EQ(r.runs.size(), size_t(4));
