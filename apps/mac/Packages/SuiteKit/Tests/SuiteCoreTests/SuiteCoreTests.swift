@@ -73,6 +73,17 @@ import SuiteCoreTesting
         #expect(t.dont3bet == false && t.addAllinSPR == 1.5)
         #expect(doc.spot.game.rake != nil)
     }
+
+    /// E4: a spot normalized by the C++ adapter (per-seat add_allin / dont_3bet, donk "none", Pio options)
+    /// decodes and re-encodes to the same canonical bytes.
+    @Test func normalizedPioOptionsRoundTrip() throws {
+        let text = try String(contentsOf: Repo.url("tests/fixtures/spot/pio_options.normalized.json"), encoding: .utf8)
+        let spot = try JSONDecoder().decode(SpotSpec.self, from: Data(text.utf8))
+        #expect(try CanonicalJSON.canonicalize(encoding: spot) == text)
+        guard case .sizes(let t) = spot.tree else { Issue.record("sizes tree expected"); return }
+        #expect(t.sizes.turn?[1].dont3bet == true && t.sizes.river?[0].addAllin == false)
+        #expect(t.sizes.donk?.river == "none")
+    }
 }
 
 @Suite struct JobStateMachineTests {

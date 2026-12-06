@@ -151,6 +151,15 @@ TEST(spot_key_v1_stable_and_format_independent) {
   CHECK_STR(gs::api::check_spot(d.dump()).spot_key, a.spot_key);
 }
 
+TEST(spot_normalized_fixture_fixed_point) {
+  // tests/fixtures/spot/pio_options.normalized.json (also decoded / re-encoded by Swift's
+  // CanonicalJSONTests.normalizedPioOptionsRoundTrip): normalizing it again changes nothing.
+  const std::string text = read_file(source_path("tests/fixtures/spot/pio_options.normalized.json"));
+  const auto c = gs::api::check_spot(text);
+  CHECK(c.status.ok());
+  CHECK_STR(c.normalized_json, text);
+}
+
 // ---- C2: check_spot diagnostics (schemas/diagnostics.md) ------------------------------------------------
 
 TEST(spot_check_pointers) {
