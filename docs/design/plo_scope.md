@@ -15,7 +15,10 @@ Scratch experiments the numbers come from (not in the repo):
 `/private/tmp/claude-501/s/590796259784/scratchpad/plo/{game-def,hands,engines,abstraction,validation-gui}/`.
 Measured on the M4 Pro (12 cores, 8P + 4E, 48 GB) under load (load average 3-10), one thread unless
 stated; kernel timings varied up to 2× between runs. Numbers marked *estimate* are first-principles and
-good to about ±3×. The Linux box was not used.
+good to about ±3×. The Linux box was not used. An adversarial review (same day) re-derived the
+Burnside counts, the no-3-flush river count (75,543), the 136-rank bound and the tree counts
+independently, corrected several figures (terminal-cost ratios vs NLHE, streaming-BR time, HU preflop
+size, grid cell sizes, the PlodAlong stack depth) and split two work packages (PL1m, PL4k).
 
 ## 0. Summary and recommendation
 
@@ -31,7 +34,8 @@ MonkerSolver and of preflop_scope.md's ES-MCCFR. The exact vector-form engine, g
   not tree shape, drive the cost.
 - Sampling cuts time per iteration, not memory: lossless ES on one HU single-raised-pot (SRP) line would
   store about 5.6e12 infoset-actions × 12 B ≈ 67 TB (§4.1.2). Bucketing cuts memory: the same line at
-  64 board-local flop buckets and 2,000 turn and river buckets is about 100 MB (§5.4).
+  64 board-local flop buckets and 2,000 turn and river buckets is (20 × 112,320 + 88 × 2,000 + 276 ×
+  2,000) × 12 B ≈ 36 MB, and about 100 MB with the blueprint's richer PLO-A menu (§5.4).
 - Exact full-range HU solves: river root 0.06 GB, turn root 6.6 GB, SRP flop root 1.1 TB (§4.2).
 
 **PLO support, in stages.**
@@ -76,7 +80,7 @@ grammar and grouped hand views.
 
 **Where it slots in.** Now, at almost no cost: six contract choices inside MC0, MC2/E14 and E6 (§8.1).
 Earliest: PLO-A after M0 as a lane that would otherwise be idle; PLO-B and PLO-C after M3; PLO-D after
-M4 and the MC14 decision. Default, if lanes are not idle: after M5. **Effort:** about 14 agent-cycles
+M4 and the MC14 decision. Default, if lanes are not idle: after M5. **Effort:** about 15 agent-cycles
 for the core (PLO-A to PLO-C), plus options (PLO-D about 1 on top of MC14's 2-2.5; PLO-E 0.75; GPU
 kernel 0.75; PCS trainer 1.25).
 
@@ -131,7 +135,8 @@ MCCFR trainer, Windows.
 - **Minimum bet and raise** as no-limit: minimum bet 1bb; a raise at least the last full increment; an
   incomplete all-in does not reopen betting to players who already acted (3+ players only).
 - **All-in is legal only when stack ≤ the pot-limit maximum.** "Max" means min(pot-limit max, stack).
-- **Preflop:** blinds count as bets, antes and straddles as pot. Open-pot = 3.5bb (6-max, no ante); SB
+- **Preflop:** blinds count as bets (a straddle is a live blind bet, so it counts as a bet too;
+  straddles are out of v1), antes count as pot. Open-pot = 3.5bb (6-max, no ante); SB
   raise-first-in at most 3bb; pot 3-bet over a 3.5bb open = 11bb from the BB, 12bb in position; pot
   4-bet ≈ 33.5-37.5bb; a pot 5-bet is all-in at 100bb. Worked: BB 3-bets to 11 against BTN 3.5 → pot
   15; BTN calls 7.5 → 22.5; raise to 11 + 22.5 = 33.5. BB 5-bets: pot 45, call 22.5 → 67.5, raise to
@@ -139,9 +144,9 @@ MCCFR trainer, Windows.
 - **Stack geometry.** Each called pot bet triples the pot: committed per player after k called pot bets
   = (3^k − 1)/2 × P, so 1 / 2 / 3 pot bets get in SPR 1 / 4 / 13. A 100bb SRP (SPR 11.4-12.9) gets in
   with three pot bets; a 3-bet pot (SPR 3.5-4) with bet + pot raise; a 4-bet pot (SPR about 1) with one
-  pot bet. Three-street geometric sizing at SPR 12.9: ((1 + 2 × 12.9)^(1/3) − 1)/2 = (2.99 − 1)/2 =
-  0.995, effectively pot-pot-pot; at 200bb (SPR 26.2): (53.4^(1/3) − 1)/2 = 1.39 > 1, illegal, so the
-  stacks cannot go in over three streets without a raise.
+  pot bet. Three-street geometric sizing at SPR 12.9: ((1 + 2 × 12.9)^(1/3) − 1)/2 = (2.993 − 1)/2 =
+  0.996, effectively pot-pot-pot; at 200bb (SPR 26.2): (53.4^(1/3) − 1)/2 = (3.77 − 1)/2 = 1.38 > 1,
+  illegal, so the stacks cannot go in over three streets without a raise.
 - **Raise caps:** real pot-limit games generally have none (some live rooms cap multiway raises; house
   rules not checked). For the abstraction, a cap of 2-3 raises per street changes 3-way trees by under
   5%, because pot raises reach all-in within 2-4 raises at 100bb.
@@ -178,7 +183,9 @@ patch of the real builder (`game-def/src/action_tree.cpp`) produced the counts o
   maximum there is 243 + (75 + 243 + 243) = 804.
 - **All-in rules under pot-limit. Resolved: "conservative".** The game-definition scout measured two
   meanings: "max" (the rules push to the pot-limit maximum) and "conservative" (a rule fires only when
-  the all-in is legal); they differ by 0-7% in node count. The validation scout proposed "add or force
+  the all-in is legal); they differ by 0-10% in node count on the PLO menus (`count2.out`; PLO-B on the
+  BTN vs CO 3BP is the 9-10% case) and by up to 34% on menus with 3x raises above the pot (the S3-like
+  menu on a 3BP: 269 vs 201 nodes). The validation scout proposed "add or force
   the maximum legal bet", which is "max". Adopted: conservative, because it never invents a size the user
   did not list. `add_allin_spr` and Pio `add_allin` add the all-in only when stack ≤ cap_to;
   `force_allin_spr` and `allin_threshold_pct_stack` convert a size only when the all-in is legal;
@@ -242,7 +249,8 @@ river root 20; SRP PL2 624 / 1,580 (turn 336, river 44); 3BP PL1 70 / 158; 3BP P
 24.
 
 **Multiway postflop trees** (pot-limit, decision nodes over 3 streets, `mw_post.py`; HU pot-only 8 / 28 /
-64 matches the C++ builder):
+64 matches the C++ builder; `mw_post.py` has no add-all-in or merging rules, so its HU counts for
+richer menus differ from the builder's, e.g. 33 / 75 / pot 1,820 here vs PLO-B 1,596 above):
 
 | Menu | HU | 3-way | 4-way |
 |---|---:|---:|---:|
@@ -347,17 +355,18 @@ Ranking all PLO4 hands on one board: 178,365 × 2.55 ns = 0.45 ms (B) or 0.14 ms
 kernels measured 0.2-0.9 ms per board for the same job under different load: same order.)
 
 - **Which method where:** whole-range work (exact engine, features) uses the pair table. ES-MCCFR samples
-  one board and 2-6 hands per traversal; the table pays off only above 5.1 µs / (30.2 − 2.55) ns ≈ 186
-  hands per board, so ES uses the naive path (about 30 ns per hand, 60-180 ns per deal, small against a
-  µs-scale traversal).
+  one board and 2-6 hands per traversal; the table pays off only above 5.1 µs / (30.2 − 2.55) ns ≈ 184
+  hands per board, so ES uses the naive path (30 / 63 / 185 ns per hand for PLO4 / 5 / 6, so 60-180 ns
+  per HU PLO4 deal, small against a µs-scale traversal).
 - **Ranks fit one byte per hand per board.** Across all 2,598,960 river boards the pair table has 106.7
   distinct values on average and **at most 136** (worst board 2c2d3c3d4c), checked exhaustively. A u8
   group id plus a 136-entry value table replaces u16 ranks, and sorting by strength is an O(n) counting
   sort. **Resolved:** the engines scout's GPU design assumed up to 2,000 distinct ranks; the exhaustive
   count bounds it at 136.
-- **No new dependency.** OMPEval is already vendored. **Resolved:** the validation scout raised vendoring
-  HenryRLee's PokerHandEvaluator (Apache-2.0, has PLO4/5/6); not needed for speed, so it is at most an
-  offline test oracle (§6 PV0), after its licence is checked.
+- **No new dependency.** OMPEval is already a dependency (fetched at configure time, README).
+  **Resolved:** the validation scout raised vendoring HenryRLee's PokerHandEvaluator (Apache-2.0, has
+  PLO4/5/6); not needed for speed, so it is at most an offline test oracle (§6 PV0), after its licence is
+  checked.
 
 ### 3.3 Card removal for vector-form showdown and fold (derived, checked against brute force)
 
@@ -374,8 +383,10 @@ descending). Each added opponent hand does 2^K − 2 scattered adds; each query 
 accumulate pass plus queries.
 
 **Memory:** bins Σ_{s=1}^{K−1} C(52,s): PLO4 52 + 1,326 + 22,100 = 23,478 (183 KB f64); PLO5 294,203
-(2.3 MB); PLO6 2,893,163 (22.6 MB). Restricted to the 47 live cards: 17,343 / 195,708 / 1,729,647.
-Per-hand subset ids are fixed per solve: PLO4 14 u16 = 28 B per hand, 5.9 MB for 211,876 hands.
+(2.3 MB); PLO6 2,893,163 (23.1 MB). Restricted to the 47 live cards: 17,343 / 195,708 / 1,729,647.
+Per-hand subset ids are fixed per solve: PLO4 14 u16 = 28 B per hand, 5.9 MB for 211,876 hands
+(PLO5/6 bin counts exceed 65,535 even when restricted to live cards, so they need u32 ids: 120 / 248 B
+per hand).
 
 **Checked** against O(n²) brute force in f64 (PLO4 n = 3k and 20k, PLO5 about 16.6k, PLO6 about 150k):
 showdown and fold agree to output rounding with f64 bins (largest error 1.2e-4 at |value| ≈ 1,300).
@@ -390,16 +401,19 @@ With f32 bins the relative error grows with n: 1.6e-6 at 3k, 2.6e-6 at 20k, 1.5e
 | PLO4 fold, full river | 8.4 (1.49 ms) | 3.0-7.3 (16 lanes 5.6; 1 lane 22) |
 | PLO4, 20k-40k hands | showdown 19.5, fold 8.5 | showdown 13.3, fold 7.3 |
 | PLO5 showdown | 58 (full river 89.6 ms) | 56.5 (200k sample) |
-| PLO6 showdown | 376 at 40k (22.6 MB bins) | 116 (200k sample) |
-| NLHE kernels (kernels.md) | 6.2 (K = 2, same code) | showdown 0.28, fold 0.16 |
+| PLO6 showdown | 376 at 40k (23.1 MB bins) | 116 (200k sample) |
+| NLHE kernels (kernels.md §3.4, 1 thread, 16 lanes) | 6.2 (K = 2, same code) | showdown 0.56, fold 0.32 (240 / 138 ns per terminal ÷ 427.5, the mean of 372 and 483 hands) |
 
 **Resolved:** the hands scout saw no gain from batching terminals in SIMD lanes; the engines scout saw
 4× from 1 to 16 lanes, but its 1-lane kernel was 2× slower than the hands scout's. The best measured
 figures (showdown about 10 ns, fold about 5 ns) are the planning values; the target after optimization is
-**fold 2 ns, showdown 5 ns** (*estimate*). Either way PLO4 terminals cost 25-50× NLHE per hand, and a full
-PLO4 river showdown costs about 555× an NLHE one (165× more hands × 3.4× more work per hand). Not yet
-built: renumbering only the subsets that occur in the opponent list (fixes PLO6's 22.6 MB bins on
-narrowed ranges).
+**fold 2 ns, showdown 5 ns** (*estimate*). Per hand, PLO4 terminals cost about 16-18× the optimized
+NLHE kernels at the planning values (10 / 0.56, 5 / 0.32), 6-9× at the target and up to 26-37× at the
+slowest measured values (one terminal per pass); against the same generic code at K = 2 the factor is
+3.4× (20.8 / 6.2). A full PLO4 river showdown (165× more hands) therefore costs about 1,500-3,000× an
+optimized NLHE one. (The NLHE figures are per hand with traverser and opponent lists of the mean size,
+the PLO figures per hand with equal lists, so the two are comparable.) Not yet built: renumbering only
+the subsets that occur in the opponent list (fixes PLO6's 23.1 MB bins on narrowed ranges).
 
 ### 3.4 Suit isomorphism
 
@@ -458,12 +472,12 @@ The Pio / postflop-solver range text cannot express Omaha ranges, and an explici
   `estimate_memory` (`tree_info --hands 194580` works), `Arena`, DCFR node operations and regret
   matching, `ChanceProvider` and board isomorphism, the thread pool, JobCore, hybrid orchestration.
 - **NLHE-bound, needs K-generic new code (not edits to NLHE hot paths):** `kNumCombos = 1326` and
-  `std::array<…, 1326>` in `Range`, `HandIndexMap`, `kComboHoles`, `SpotData::denom[kNumCombos]`
-  (solver_common.hpp:55), `hand_classes`; `Hole`; `TravLookup` (16 B, u16 positions, c1/c2) and
-  `concat_order` (u16), `same_hand` (int16), `kMaxConcat = 3 × 1326`, `kSegCount = 54`; `terminal_eval`
-  (throws above 1,326 hands); u16 permutations in `isomorphism`; the CUDA/Metal river kernels; range
-  parsing; the gs.sol `hands` section; the GUI's 13×13 grid. **Every u16 hand index becomes u32**
-  (178,365 and 211,876 exceed 65,535).
+  `std::array<…, 1326>` in `Range`, `HandIndexMap`, `kComboHoles`, the stack array `denom[kNumCombos]` in
+  `normalize_rows` (solver_common.hpp:55), `hand_classes`; `Hole`; `TravLookup` (16 B, u16 positions,
+  c1/c2) and `concat_order` (u16), `same_hand` (int16), `kMaxConcat = 3 × 1326`, `kSegCount = 54`;
+  `terminal_eval` (throws above 1,326 hands); u16 permutations in `isomorphism`; the CUDA/Metal river
+  kernels; range parsing; the gs.sol `hands` section; the GUI's 13×13 grid. **Every u16 hand index becomes
+  u32** (178,365 and 211,876 exceed 65,535).
 
 ## 4. Engines
 
@@ -472,9 +486,9 @@ The Pio / postflop-solver range text cannot express Omaha ranges, and an explici
 #### 4.1.1 Variant
 
 - **External sampling (ES)** (Lanctot, Waugh, Zinkevich & Bowling 2009). One deal per traversal, exact
-  card removal for any number of seats, trivial terminals (compare precomputed Omaha ranks; 28-61 ns per
-  hand for PLO4-6 by the naive path). **v1 engine: the `nlhe_mccfr` core of preflop_scope §3, renamed
-  `mccfr` and parameterized by a `GameVariant`:**
+  card removal for any number of seats, trivial terminals (compare Omaha ranks computed per deal; 30 / 63
+  / 185 ns per hand for PLO4 / 5 / 6 by the naive path, §3.2). **v1 engine: the `nlhe_mccfr` core of
+  preflop_scope §3, renamed `mccfr` and parameterized by a `GameVariant`:**
 
   ```
   GameVariant { hole_cards 2|4|5|6; exactly_two bool; limit NL|PL; split none (hilo8 later);
@@ -495,9 +509,10 @@ The Pio / postflop-solver range text cannot express Omaha ranges, and an explici
   advantage should be larger than in hold'em. Cost per sampled board on SRP PL1 (*estimate*): node
   operations 384 actions × 211,876 hands = 81M elements ≈ 10 ms; terminals 110 folds + 111 showdowns × 2
   traversals × 178k hands × (2-5 ns fold, 5-15 ns showdown) / 7.5 effective cores = 37-105 ms; total
-  50-115 ms per sample, covering about 2.5-6× more (hand, board) pairs per second than ES (correlated
-  within one board). HU only; it is the only GPU-shaped MCCFR. **Option PL14** (with preflop_scope's
-  MC15), A/B against ES on exact turn-root T1.
+  50-115 ms per sample, i.e. 2 × 211,876 regret-updating (hand, board) pairs per 50-115 ms = 3.7-8.5M per
+  second, against ES's 2 per iteration × 9.5 / 6.8 µs ≈ 2.8M per second at the line model's cost (§4.1.3):
+  1.3-3× more, and more against slower ES costs, but correlated within one board. HU only; it is the only
+  GPU-shaped MCCFR. **Option PL14** (with preflop_scope's MC15), A/B against ES on exact turn-root T1.
 - VR-MCCFR (Schmid et al. 2019) deferred as in preflop_scope. Imperfect-recall abstractions carry no
   general regret guarantee (Lanctot, Gibson, Burch, Zinkevich & Bowling 2012).
 
@@ -535,14 +550,20 @@ per-iteration updates of (node, bucket) ≈ opponent reach / B.
 | SRP PL2 | 5k | 1.4e9 / 1.2e10 | 23 min / 3.4 h |
 | SRP PL2 | 20k | 5.4e9 / 4.9e10 | 1.5 / 14 h |
 
-Worked: SRP PL1, B = 5k, median reach 0.0556 → 1e4 × 5,000 / 0.0556 = 9e8 iterations × 6.8 µs / 9.5 =
-644 s. Uniform reach and equal-mass buckets are optimistic: **apply ×3-10**. The abstraction scout's
+Worked: SRP PL1, B = 5k, median reach 0.0556 → 1e4 × 5,000 / 0.0556 = 9e8 iterations × 6.8 µs / 9.5 = 644
+s. Uniform reach and equal-mass buckets are optimistic: **apply ×3-10**. The abstraction scout's
 independent estimate for the whole HU PLO4 game at the §5.4 settings is 1-3e9 iterations, **2-8 h on the
-Mac**; 6-max with 3-way postflop 5e9-2e10 iterations, **1-4 days**. Both are consistent with reported
-MonkerSolver PLO preflop runs of 12-48 h (§5.9). **Resolved:** adopted as the planning range: HU PLO
+Mac**; 6-max with 3-way postflop 5e9-2e10 iterations, **1-4 days**. The two models differ about 10× in
+cost per iteration: the line model's 6.8 µs per thread-iteration (50 ns per visit, cache-friendly) would
+run 1-3e9 iterations in 1e9 × 6.8 µs / 9.5 = 12 min to 36 min, while 2-8 h is 7.2-9.6 µs of wall time per
+iteration (about 70-90 µs per thread), the slow side that preflop_scope §3.8 uses for its HU blueprint
+(3e8-1e9 iterations in 15 min - 2 h, 3-7 µs wall per iteration; GB-table visits measured at 138-217 ns
+dependent). The whole-game figure also implies only 1e3-3e3 visits per main-line flop and river infoset
+(§5.4), not the 1e4 of the table above. Same order as the reported MonkerSolver PLO preflop runs of 12-48
+h (§5.9; settings unknown, not used as evidence). **Resolved:** adopted as the planning range: HU PLO
 blueprint a few hours to about a day, 6-max PLO days. PLO needs about 2-5× NLHE's iterations at comparable
-per-infoset accuracy because board-local flop buckets and 16,432 preflop classes spread the visits
-(§5.4, §5.5). The NLHE M0 ES microbenchmark plus a PLO deal-and-bucket microbenchmark (PL8) replace these
+per-infoset accuracy because board-local flop buckets and 16,432 preflop classes spread the visits (§5.4,
+§5.5). The NLHE M0 ES microbenchmark plus a PLO deal-and-bucket microbenchmark (PL8) replace these
 numbers.
 
 #### 4.1.4 GPU
@@ -615,17 +636,18 @@ two-tone suit isomorphism.
 |---|---|---|---|
 | RTX 5070, about 10.2 GiB usable | turn SRP PL1 (6.6), 3BP PL1 (3.1), 4BP, PL1fr; 4BP flops (1.3-3.9) | turn 3BP PL2 (10.5), SRP PL2 at ~100k (11.3) | larger spots: fraction-capped hybrid |
 | 48 GB-class GPU (about 46 GB) | + turn SRP PL2 full (21.9), flop 4BP full (32.5), flop 3BP 20k (38.7) | flop 3BP two-tone 34k (42), SRP PL1fr 20k (45.5) | rainbow 3BP 34k (66), SRP flops |
-| 48 GB Mac, CPU (about 36 GB for Metal) | turn up to SRP PL2 full (22), flop 4BP full (32.5), monotone 3BP (20), PLO5 turn at 30% (17.7) | 3BP 20k (38.7), two-tone 3BP 34k (42) | PLO5 full turn (59), SRP flops |
+| 48 GB Mac, CPU (about 38 GB GPU working set for Metal, PLAN §2) | turn up to SRP PL2 full (22), flop 4BP full (32.5), monotone 3BP (20), PLO5 turn at 30% (17.7) | 3BP 20k (38.7), two-tone 3BP 34k (42) | PLO5 full turn (59), SRP flops |
 
 16-bit storage (opt-in only) halves all of these, e.g. rainbow 3BP 34k 66 → 33 GB.
 
 #### 4.2.5 GPU for Engine B
 
-Terminals are 82-96% of the time, so the hybrid's Amdahl ceiling is 5-25×, against about 1.5× analysed
-for NLHE (m4.md §8). But the NLHE GPU kernel does not port: its 3·n_opp prefix array in shared memory
-(23 KB at 483 hands) would be 2.1 MB at 178k hands, and the current prefix-scan layout (global list plus
-52 per-card lists) would hold each opponent hand 15 times: about 124 B per hand per board per direction,
-22-23 MB per full-range board (about 800× NLHE), 2.2 GB of index alone for a turn root.
+Terminals are 82-96% of the time, so the hybrid's Amdahl ceiling is 5-25×, against about 1.5× analysed for
+NLHE (m4.md §8). But the NLHE GPU kernel does not port: its (3·n_opp + 1)-entry prefix array in shared
+memory (23 KB at 483 hands with 4 f32 lanes) would be 8.6 MB at 178k hands (2.1 MB with one lane), and the
+current prefix-scan layout (global list plus 52 per-card lists) would hold each opponent hand 15 times:
+about 124 B per hand per board per direction, 22-23 MB per full-range board (about 800× NLHE), 2.2 GB of
+index alone for a turn root.
 
 Candidates, both unproven:
 - **CUDA, subset table in shared memory:** one block per (board, terminal), live subset table 1 + 47 +
@@ -708,7 +730,8 @@ buckets computed on the fly from features; the hands scout proposed per-flop riv
 default for all three streets** (2.64 GB, every bucket one table lookup, which ES and the browser both
 need, §7.1); the lossless index is kept for measurement on single subgames (Q5); run-time features remain
 the PLO5/PLO6 path. New work this implies: a ranking function for the merged class space (a Waugh-style
-indexer with the merge as a pre-canonicalization step); its cost per lookup is unmeasured (risk, §9).
+indexer with the merge as a pre-canonicalization step, package PL1m); its cost per lookup is unmeasured
+(risk, §9).
 
 ### 5.2 Features
 
@@ -744,8 +767,8 @@ K = 8); nut rank and blocker counts come almost free.
 | Flop histograms | per canonical flop 1,176 river boards × 5.6 ms = 6.6 s + about 2.1e8 scatters (0.4-1 s); × 1,755 flops ≈ 13,300 s | 3.7 core-h |
 | Flop k-means, board-local, 64-128 per flop | 150M × 128 × 1.55 ns = 30 s per Lloyd iteration × 50 | 0.4 core-h |
 | Turn k-means, k = 2,000 | full pass 339M × 2,000 × 1.55 ns = 1,051 s; fit on 20M weighted subsample (62 s × 50 = 0.9 h) + one streaming assignment (0.3 h) | 1.2 core-h |
-| River k-means, k = 2,000, d ≈ 12, L2 (*estimate* 0.5 ns per pair) | 842 s per pass | 0.5 core-h |
-| **Total** | | **8-10 core-h: 2-3 h on 4 threads, under 1 h on 12 cores** |
+| River k-means, k = 2,000, d ≈ 12, L2 (*estimate* 0.5 ns per pair) | 832M × 2,000 × 0.5 ns = 832 s per pass | 0.5 core-h |
+| **Total** | | **8-10 core-h: 2-3 h on 4 threads, about 1 h on 12 cores** |
 
 The 1.55 ns per (point, centre) pair is preflop_scope's measured k-means cost (d = 48, u16 L1). Memory
 rule: full feature matrices are too big (flop 150M × 96 B = 14.4 GB; turn 32.5 GB), so process the flop
@@ -781,11 +804,14 @@ buckets keep texture information that global PLO flop buckets would blur; the la
 **HU memory.** SRP root, PLO-A, decision nodes flop / turn / river = 16 / 120 / 584, about 2.6 actions per
 node: flop 16 × 2.6 × 112,320 = 4.7M; turn 120 × 2.6 × 2,000 = 0.62M; river 584 × 2.6 × 2,000 = 3.0M;
 total ≈ 8.3M infoset-actions × 12 B ≈ **100 MB per SRP root**. The 2-handed game has 9 roots (3BP and 4BP
-trees are much smaller): **under 0.9 GB + 2.64 GB tables + under 6 MB preflop (12 decision nodes ×
-16,432 classes)**.
+trees are much smaller): **under 0.9 GB + 2.64 GB tables + 6.5 MB preflop (12 decision nodes, 33
+actions × 16,432 classes × 12 B)**.
 
 Visits at 1e9 iterations, main line with root reach about 0.3: flop infoset 0.3 × 1e9 / 112,320 ≈ 2.7e3
-(NLHE at B = 1,000: 3e5); river about 1.25e3. Hence 2-5× NLHE's iterations (§4.1.3).
+(NLHE at B = 1,000: 3e5, 112× more); river about 1.25e3. In NLHE the binding infosets are the rivers
+(about 2.5e3-6e3 at 1e9, preflop_scope §3.8 and §5.2); in PLO the flop joins the river as binding, at
+about 1.25e3-2.7e3. Hence 2-5× NLHE's iterations for the same binding visit count (§4.1.3); the flop
+ladder (B_f 32-256) moves this directly.
 
 **6-max memory (PLO-D). Resolved:** the abstraction scout assumed 20-40 coarse 3-way roots (from the NLHE
 3-way option); the pot-limit preflop tree with cap 3 has 568 roots (390 HU + 178 3-way, §2.6). Recomputed
@@ -814,7 +840,7 @@ seat count.
 
   | Case | Arithmetic | Size |
   |---|---|---:|
-  | PLO4 HU | 12 decision nodes, about 30 actions (*estimate*) × 16,432 = 0.49M | under 6 MB |
+  | PLO4 HU | 12 decision nodes, 33 actions (counted, `run_pf.py`) × 16,432 = 0.54M | 6.5 MB |
   | PLO4 6-max, cap 2 | 265 × 16,432 = 4.35M | 52 MB |
   | PLO4 6-max, cap 3 | 3,305 × 16,432 = 54.3M | 0.65 GB |
   | PLO4 6-max, no cap | 56,979 × 16,432 = 936M | 11.2 GB |
@@ -856,10 +882,12 @@ HU game only; precondition: the bucket map is suit-isomorphism invariant (or iso
 storage: a depth-first pass keeps reach and value vectors per depth (Johanson, Waugh, Bowling & Zinkevich
 2011), with the blueprint's strategy expanded per (hand, board) through bucket lookups. Memory: 211,876
 hands × 4 B × about 6 vectors × about 12 depths ≈ 61 MB per thread. Time for a full-range PLO4 flop root,
-one bet size (*estimate* ±3×): 110 river showdown templates × 2,352 runouts × 5-10 ms per showdown sweep
-(15-term inclusion-exclusion over 178,365 hands) ≈ 2,600 s single-threaded, **about 11 min on 4
-threads**, plus about 4.2e8 river bucket lookups (which must be well under 1 µs each). Turn roots are 49×
-cheaper (15-60 s).
+PL1 tree (111 showdown + 110 fold templates; *estimate* ±3×): per best-responding player 2,352 runouts ×
+(111 × 3.7-10 ms per showdown sweep + 110 × 1.5-3 ms per fold pass, §3.3) ≈ 1,350-3,400 s; two players
+≈ 2,700-6,800 s single-threaded, **about 10-30 min on 4 threads**, plus about 4.2e8 river bucket lookups
+(which must be well under 1 µs each). The blueprint's PLO-A tree has about 4.3× as many terminals (957 vs
+221 in the engines scout's parser), so **about 45 min - 2 h per PLO-A flop root on 4 threads** (15-40 min
+on 12 cores). Turn roots are 49× cheaper (15-60 s for PL1, a few minutes for PLO-A).
 
 **Resolved:** the engines scout moved preflop_scope's flop-root panel to turn roots plus 4BP and narrow
 3BP flops (the only exact PLO subgames that fit); the validation scout's streaming BR makes T1 affordable
@@ -868,7 +896,7 @@ on **full-range** flop roots. Adopted both, by test:
 | Test | PLO form | Where it runs | Cost (estimate) |
 |---|---|---|---|
 | T0 bucket-tied exact CFR (MC11b), abstract-equilibrium reference | per (template node, bucket) regrets, one BR-pass cost per iteration | river and turn roots, full range | river about 50 ms/it; turn 0.6-2.4 s/it, minutes per spot |
-| T1 blueprint exploitability | streaming BR of the lifted blueprint | full-range HU flop roots (SRP / 3BP × textures) and turn roots | about 11 min per flop root on 4 threads; 15-60 s per turn root |
+| T1 blueprint exploitability | streaming BR of the lifted blueprint | full-range HU flop roots (SRP / 3BP × textures) and turn roots | 45 min - 2 h per PLO-A flop root on 4 threads; minutes per turn root |
 | T2 action abstraction | richer menu for the best responder | turn roots | as T1 |
 | T3 effect on preflop | per-class flop-root EV bias | 4BP and narrow 3BP flops (exact solves), else turn roots | panel of exact solves |
 | Q1 river ladder | T0r / T1r over B_r ∈ {500, 1k, 2k, 5k, 10k} × feature set (equity only / + OCHS / + nut rank / + blockers) × merge on/off | projected river nodes, 178,365 hands | about 20 terminals × 1,000 iterations × 5 ms ≈ 100 s per spot |
@@ -876,8 +904,9 @@ on **full-range** flop roots. Adopted both, by test:
 | Q4 blocker diagnostic | river bluff frequency of nut-flush-blocker hands on 3-flush boards, exact vs blueprint | free from Q1 | – |
 | Q5 merge loss | Q1/Q2 with the merged index vs the lossless index on the same subgame | lossless fits on one subgame | free |
 
-T0 on flop roots is not affordable (one BR pass per iteration). A panel of tens of flop roots for T1 runs
-overnight on the Mac.
+T0 on flop roots is not affordable (one BR pass per iteration). A panel of tens of flop roots for T1
+takes about a day on the Mac (20 roots × 15-40 min on 12 cores = 5-13 h), so the nightly runs a rotating
+subset and the full panel is weekly (PV7).
 
 ### 5.8 Relation to preflop_scope.md
 
@@ -903,8 +932,8 @@ number in this design.
 
 | Product | What sources say | Not known / not confirmed |
 |---|---|---|
-| MonkerSolver (MonkerWare) | Vendor compare page: merges "strategically similar hands into buckets, which must then be played with the same action frequencies"; for Omaha, before the river only suits that can still make flushes are considered, on the river only suits with 3+ board cards; merged hands "influence the opponents range slightly differently". Reviews: per-street bucket settings (strength count + texture detail), any number of players, RAM estimate before solving, "large preflop trees require tens or hundreds of gigabytes". Developer quote (secondhand, forum not opened): no bucketing on the preflop street. PlodAlong guide: a 200bb PLO preflop sim takes about 12-24 h on a fast machine, 48 h+ on a slow one | The algorithm (MCCFR is widely assumed, **not confirmed**); Omaha default bucket counts; PLO5/PLO6 support; Omaha RAM figures |
-| GTO Wizard PLO | PLO4 cash and MTT, preflop to river, all 1,755 flops, custom sizings and ranges, "calculations take just seconds" (PokerListings); July 2026 update (PokerNews): river spots about twice as fast "to the same 0.1% pot exploitability", node locking, PLO5 "in development". The GTO Wizard Benchmark paper (Provost, Ilenic, Solinas & Beardsell 2026) describes the HUNL AI as equilibrium-finding plus deep learning, real time | Architecture for PLO (inference only: depth-limited solving with neural values, DeepStack / ReBeL family; 0.1% pot suggests unabstracted rivers) |
+| MonkerSolver (MonkerWare) | Vendor compare page: merges "strategically similar hands into buckets, which must then be played with the same action frequencies"; for Omaha, before the river only suits that can still make flushes are considered, on the river only suits with 3+ board cards; merged hands "influence the opponents range slightly differently". Reviews: per-street bucket settings (strength count + texture detail), any number of players, RAM estimate before solving, "large preflop trees require tens or hundreds of gigabytes". Developer quote (secondhand, forum not opened): no bucketing on the preflop street. PlodAlong guide: a "200 PLO" preflop sim (stacks 200 at blinds 1/2, i.e. 100bb) takes about 12-24 h on a fast machine, 24-36 h on an average one, 48 h+ on a slow one; its RAM estimate is "sometimes quite inaccurate" | The algorithm (MCCFR is widely assumed, **not confirmed**); Omaha default bucket counts; PLO5/PLO6 support; Omaha RAM figures |
+| GTO Wizard PLO | PLO4 cash and MTT, preflop to river, all 1,755 flops, custom sizings and ranges, "calculations take just seconds" (PokerListings); July 2026 update (PokerNews): river spots about twice as fast "to the same 0.1% pot exploitability", frequency (node) locking, 5-card PLO "in development" with no date; the article does not describe the method. The GTO Wizard Benchmark paper (Provost, Ilenic, Solinas & Beardsell 2026) is a public HUNL benchmark against GTO Wizard's AI and says nothing about PLO | Architecture for PLO (inference only: depth-limited solving with neural values, DeepStack / ReBeL family; 0.1% pot suggests unabstracted rivers) |
 | PLO Mastermind | Help centre: current Omaha solvers use abstractions that group similar hands; outputs are approximations; rare nodes less accurate | Which solver and settings |
 | Vision (Run It Once, 2020) | PLO GTO trainer, HU and 6-max, "more than 300 preset boards and over 6,000 solver simulations" | Solver and abstraction |
 | PLO Genius (Deepsolver sp. z o.o.) | Cloud-only; precomputed flop library, on-demand turn and river (affiliate review, weak). Deepsolver's own product is NLHE ("CFR-NN hybrid") | PLO abstraction and accuracy |
@@ -923,14 +952,14 @@ and EVs; every fixture names its unit; thresholds seed-calibrated over 20 seeds)
 
 | Stage | Content | Acceptance | Where |
 |---|---|---|---|
-| **PV0** rules core | hand counts and Burnside / canonicalization counts (§3.1, §3.4: 16,432 / 204,461,673 / 2,249,017,186 / 19,569,128,722; PLO5 134,459; K72r live classes 16,429); merged index counts (150,111,949 / 338,747,110 / 831,758,499); taxonomy (1,820 rank multisets; single-suited 158,184, 3-suited 44,616, double-suited 36,504, rainbow 28,561, monotone 2,860; no pair 183,040, one pair 82,368, two pair 2,808, trips 2,496, quads 13); range goldens (6,961 / 6,768 / 864); evaluator vs a naive must-use-2 oracle with an independent 5-card evaluator, exhaustive over all 178,365 hands on ≥ 1,000 random river boards (1.8e8) + 1e8 random pairs; rule traps (4-flush board with one suited hole card is no flush; 5 straight cards on board do not play; wheel; board trips with a pocket pair; board quads); hand-vs-hand exact equity over C(44,5) = 1,086,008 boards vs an external oracle (PPT / Odds Oracle by hand, PokerStove or PHEvaluator offline, licences checked); eq(a vs b) + eq(b vs a) = 1; suit-permutation invariance; colex bijection | integers equal; 0 evaluator mismatches; equities equal as exact fractions | CI |
-| **PV1** pot-limit betting | property test + goldens (§2.3); independent tree counter (`pl_tree.py` style); **pot-limit hold'em (PLHE) ≡ NL with the same explicit ≤ pot sizes**; K-generic engine with K = 2 reproduces NLHE S1-S4 bits | node counts and paths equal; solution bits equal on a PLHE river and turn; S1-S4 bits and ms/it unchanged | CI |
+| **PV0** rules core | hand counts and Burnside / canonicalization counts (§3.1, §3.4: 16,432 / 204,461,673 / 2,249,017,186 / 19,569,128,722; PLO5 134,459; K72r live classes 16,429); merged index counts (150,111,949 / 338,747,110 / 831,758,499) plus merged-ranker properties (rank/unrank round trip on every class; every lossless class maps to exactly one merged class; the map is constant on suit-isomorphic inputs); taxonomy (1,820 rank multisets; single-suited 158,184, 3-suited 44,616, double-suited 36,504, rainbow 28,561, monotone 2,860; no pair 183,040, one pair 82,368, two pair 2,808, trips 2,496, quads 13); range goldens (6,961 / 6,768 / 864); evaluator vs a naive must-use-2 oracle with an independent 5-card evaluator, exhaustive over all 178,365 hands on ≥ 1,000 random river boards (1.8e8) + 1e8 random pairs; rule traps (4-flush board with one suited hole card is no flush; 5 straight cards on board do not play; wheel; board trips with a pocket pair; board quads); hand-vs-hand exact equity over C(44,5) = 1,086,008 boards vs an external oracle (PPT / Odds Oracle by hand, PokerStove or PHEvaluator offline, licences checked); eq(a vs b) + eq(b vs a) = 1; suit-permutation invariance; colex bijection | integers equal; 0 evaluator mismatches; equities equal as exact fractions | CI |
+| **PV1** pot-limit betting | property test + goldens (§2.3); independent tree counter (`pl_tree.py` style); **pot-limit hold'em (PLHE) ≡ NL with the same explicit ≤ pot sizes and the all-in rules off** (under "conservative" the all-in rules can differ legitimately); the K-generic engine at K = 2 with the hold'em evaluator (`exactly_two = false`) against `hu_postflop` on S1-S4 | node counts and paths equal; PLHE vs NL solution bits equal on a river and a turn (same engine, same tree); K = 2 vs `hu_postflop`: exploitability and per-hand EV within f32 tolerance (bits not required: different summation order); `hu_postflop`'s own S1-S4 bits and ms/it unchanged | CI |
 | **PV2** toy rivers | clairvoyance game (Chen & Ankenman 2006) with bettor and caller hands from disjoint card sets, pot-sized bet s = 1: bluffs s/(1+2s) = 1/3 of the betting range, call 1/(1+s) = 1/2; sequence-form LP rivers ≤ 50 hands per player (Koller, Megiddo & von Stengel 1996) via an offline Python tool in `tools/` (scipy / HiGHS, not a build dependency) | values within 1e-6 pot of closed form / LP; f64 reference exploitability ≤ 1e-6 pot | CI |
 | **PV3** full-range exact river | 178,365 hands, 2 sizes | ≤ 0.3% pot; f32 cpu vs f64 reference within PLAN §5 criteria; suit-permutation test (on exploitability and per-hand EV, not bits); zero-sum; nuts never fold | CI (small) / nightly |
 | **PV4** exact turn roots | PL1, full range | ≤ 0.5% pot; memory within ±10% of `estimate()`; thread-count bitwise determinism | nightly |
 | **PV5** lossless MCCFR vs exact | ES (and PCS) on PLO rivers with narrowed ranges (about 2,000 hands; full range would need 1e9+ iterations) | MCCFR's own BR = exact `exploitability()` within 1e-6 relative on the same profile; ≤ 0.8% pot at the calibrated iteration count | nightly |
-| **PV6** bucket curves | Q1, Q2, Q4, Q5 of §5.7; T0 vs B | exact exploitability vs B reported; regression guard ≤ 10% worse than the last point | nightly |
-| **PV7** HU PLO blueprint | T1 by streaming BR on full-range flop roots (SRP / 3BP × textures) and turn roots; T3; LBR (MC12a) | provisional: first release ≤ 10% pot (fail > 20%), stretch ≤ 5%; recalibrate after the first PV6 curve | weekly |
+| **PV6** bucket curves | streaming BR (PL10) cross-check first: on a turn root and a 4BP flop, the streaming BR of a lifted strategy equals Engine B's `exploitability()` of the same expanded strategy; then Q1, Q2, Q4, Q5 of §5.7; T0 vs B | BR cross-check within 1e-6 relative; exact exploitability vs B reported; regression guard ≤ 10% worse than the last point | nightly |
+| **PV7** HU PLO blueprint | T1 by streaming BR on full-range flop roots (SRP / 3BP × textures) and turn roots; T3; LBR (MC12a) | provisional: first release ≤ 10% pot (fail > 20%), stretch ≤ 5%; ratio to T0 on river / turn roots and T3 EV bias reported (NLHE gates them at ≤ 1.5× and ≤ 1% pot; adopt once the first PV6 curve exists); recalibrate after the first PV6 curve | weekly (rotating subset nightly) |
 | **PV8** commercial comparison | MonkerSolver / GTO Wizard PLO / Vision outputs, aggregated by hand class | report only (non-unique equilibria, different abstractions, unknown settings) | manual |
 
 **Not valid as a cross-check:** reducing PLO to a 2-card game (must-use-2 and 4-card blockers change the
@@ -952,9 +981,10 @@ number formats, library and recent files, the tree tab's size editor (plus a pot
 grid_model (5), pk_grid (6), pk_samples (5), pk_combo (1), component adapters and the gallery.
 
 The 13×13 grid does not carry over: a "top two ranks" grid has 91 occupied cells with 1 (2222) to 16,208
-(AA) hands per cell. PLO study tools show strategies **aggregated by hand class** with sortable,
-filterable lists (from memory: PPT / Odds Oracle syntax; PLO tools group by pairs, suitedness, rundowns,
-made hands and draws; Monker's and GTO Wizard's exact layouts not verified). New components:
+(AK: 4 × (C(48,3) − C(44,3)) = 4 × 4,052) hands per cell; the AA cell holds 6,961. PLO study tools show
+strategies **aggregated by hand class** with sortable, filterable lists (from memory: PPT / Odds Oracle
+syntax; PLO tools group by pairs, suitedness, rundowns, made hands and draws; Monker's and GTO Wizard's
+exact layouts not verified). New components:
 
 1. **HandClassTable:** virtualized tree table; rows from a user-chosen group-by chain (preflop: pair
    structure → high card → suit pattern → iso class, 16,432 leaves; postflop: made category → draw
@@ -971,13 +1001,13 @@ made hands and draws; Monker's and GTO Wizard's exact layouts not verified). New
    blueprint-derived ranges as per-class weights; four-colour deck by default for PLO.
 6. **Variant selector** in spot setup; pot-limit size diagnostics.
 
-**Performance (measured, one thread, loaded; PLO4 after K72 rainbow, 211,876 hands, 4 actions):** per-board
-feature bits 2.4 ms; one filter pass 0.054 ms; aggregate into 16,429 iso groups 0.24 ms; full sort by EV
-11.2 ms; top-200 partial sort 0.12 ms; made-hand category for all hands with a naive allocating evaluator
-141 ms. **Aggregation, filtering and sorting fit a 16 ms frame**; hand classification is cached per board
-on the query thread (60 combinations per hand on the river vs 6 on the flop); draw features are
-combinatorial on rank sets, not enumerated over next cards (47 × 24 = 1,128 evaluations per hand, about
-2.4e8 per board).
+**Performance (measured, one thread, loaded; PLO4 after K72 rainbow, 211,876 hands, 4 actions):**
+per-board feature bits 2.4 ms; one filter pass 0.054 ms; aggregate into 16,429 iso groups 0.24 ms; full
+sort by EV 11.2 ms; top-200 partial sort 0.12 ms; made-hand category for all hands with a naive allocating
+evaluator 141 ms. **Aggregation, filtering and sorting fit a 16 ms frame**; hand classification is cached
+per board on the query thread (60 combinations per hand on the river vs 6 on the flop); draw features are
+combinatorial on rank sets, not enumerated over next cards (45 unseen turn cards × 24 = 1,080 evaluations
+per hand, about 2.3e8 per board).
 
 **Payloads.** A dense per-hand NodeView is, for PLO4 at 270,725 slots, 4 actions, 2 seats: present
 0.54 MB + reach 2.17 MB + strategy 4.33 MB + ev / equity / eqr 6.50 MB + action_ev 4.33 MB = **17.9 MB**;
@@ -1019,7 +1049,7 @@ validation scout's pot-limit counter, SRP 100bb, pot raises):
 So **exact flop-root PLO saves default to "No rivers"** (78.7 MB in the 20k case, river re-solve on
 demand), which makes E12 a prerequisite for flop-root "Solve exactly". River roots are trivial; turn roots
 need the Standard save (0.5-1.8 GB raw). Blueprints: f32 per (node, bucket) as in gs.sol/2; PLO4 preflop
-about 15 nodes × 16,432 × 2 × 4 B ≈ 2 MB (HU).
+33 actions × 16,432 classes × 4 B ≈ 2.2 MB (HU).
 
 **gs.abs/1:** header gains `variant` and `suit_merge` (both in the fingerprint); tables are the merged
 index (2.64 GB raw for PLO4, zstd-chunked).
@@ -1077,18 +1107,20 @@ abstraction scouts.
 | ID | Content | Size | Depends | Parallel |
 |---|---|---:|---|---|
 | PL0 | Contracts `docs/design/plo.md`: variant, limit, range grammar and encodings, pot-limit diagnostics, `hand_space`, `query_hands`, fixtures | 0.5 | MC0 | with PL1 |
-| PL1 | Omaha core in gs_poker: `HandSpace`, colex u32, pair-table evaluator, naive + independent oracles, rule traps, flush-dead merged indexer (ranker) + goldens, PV0 counts | 1.25 | MC1, MC2 | lane |
+| PL1 | Omaha core in gs_poker: `HandSpace`, colex u32, pair-table evaluator, naive + independent oracles, rule traps, K-generic Burnside / indexer counts, PV0 counts | 1.0 | MC1, MC2 | lane |
+| PL1m | Flush-dead merged indexer: ranking function for the merged class space (Waugh-style, merge as pre-canonicalization), lookup microbenchmark (the §9.2 risk), merged-count goldens and round-trip tests | 0.75 | PL1 | alongside PLO-B |
 | PL2 | PLO range grammar (after checking PPT), taxonomy, per-board feature bits and categories, exact hand-vs-hand equity, MC equity, CLI `equity` / `range count` | 1.0 | PL1 | |
 | PL3 | Pot-limit in `TreeConfig` / `ActionTree` (§2.3), property test, goldens, PLHE ≡ NL (PV1), bench gate | 0.5 | E4b; after E8 | lane |
 | PL3r | Pot-limit rule compiler (MC3 extension): raise maximum, cap vocabulary, `max_postflop_players`, PLO preflop goldens (§2.6) | 0.5 | MC3, PL3 | |
-| PL4 | Engine B K-generic: `HandSpace` in the solver, Omaha showdown / fold kernels (f64 bins, u8 rank groups, counting sort), CPU kernel optimization toward 2 / 5 ns, hand-tiled river workspace, u32 indices, `hu_postflop_omaha`; NLHE bit-identical | 2.0 | PL1, PL3, MC6 | |
+| PL4 | Engine B K-generic: `HandSpace` in the solver, Omaha showdown / fold kernels (f64 bins, u8 rank groups, counting sort), hand-tiled river workspace, u32 indices, `hu_postflop_omaha`; NLHE bit-identical | 2.0 | PL1, PL3, MC6 | |
 | PL4v | PV2-PV4: clairvoyance fixtures, LP tool, full-range river, turn roots, suit symmetry | 0.75 | PL4 | with PL5 |
-| PL5 | gs.sol/2 PLO exact save/open, No-rivers default for flop roots | 0.75 | PL4, E7a, E12 | |
+| PL4k | CPU terminal-kernel optimization toward fold 2 ns / showdown 5 ns (multi-terminal lanes, tiling, u8 rank groups), bench gate on full-range river and turn roots | 0.5 | PL4 | with PL4v |
+| PL5 | gs.sol/2 PLO exact save/open (river and turn roots need only E7a), No-rivers default for flop roots | 0.75 | PL4, E7a; E12 (after E7b) for flop-root saves only | |
 | PL6 | `query_hands` aggregation, per-board caches, app-core HandTableModel, FilterSet `hand_expr` | 1.0 | PL0, PL2 | lane |
 | PL7 | GUI: HandClassTable, CategoryGrid, HandDetail, range editor, pot-limit tree tab, variant selector, 211,876-row Slint gate | 1.5 | PL6, S2 (MC7 for seat lists) | |
-| PL8 | MCCFR variant plumbing: K-card deals, Omaha showdown, 16,432-class preflop, PLO deal-and-bucket microbenchmark | 1.0 | MC4, MC6, MC10 | |
-| PL9 | PLO features, hierarchical clustering, merged-index tables in `gs.abs/1` (MC9 extension); ≤ 200 ms per board for all-hand bucket lookup | 1.5 | MC9, PL1 | with PL8 |
-| PL10 | Streaming exact BR; T0 on river / turn roots (with MC11b); PV5-PV7 harness; Q1-Q5 | 1.25 | PL4, PL8, PL9, MC11b | |
+| PL8 | MCCFR variant plumbing: K-card deals, Omaha showdown, 16,432-class preflop, PLO deal-and-bucket microbenchmark | 1.0 | MC4, MC6, MC10, PL1, PL3r | |
+| PL9 | PLO features, hierarchical clustering, merged-index tables in `gs.abs/1` (MC9 extension); ≤ 200 ms per board for all-hand bucket lookup | 1.5 | MC9, PL1m | with PL8 |
+| PL10 | Streaming exact BR (cross-checked against Engine B, PV6); T0 on river / turn roots (with MC11b); PV5-PV7 harness on MC11's projection and T1 harness; Q1-Q5 | 1.25 | PL4, PL8, PL9, MC11, MC11b | |
 | PL11 | HU PLO blueprint run and report (ladders, T1 panel) | 0.5 | PL10 | |
 | *PL12* | *Option, PLO-D: 6-max PLO with 3-way postflop (texture-merged flop buckets, 3-way menus, V8-style report)* | *1.0* | *MC14, PL11, M4* | |
 | *PL13* | *Option, PLO-E: PLO5 / PLO6 (evaluators, sizes, paged views; PLO5 features on MC9g; PLO6 preflop buckets)* | *0.75+* | *PL11, MC9g* | |
@@ -1096,17 +1128,19 @@ abstraction scouts.
 | *PL14* | *Option: HU PCS-over-hands trainer (A/B vs ES on turn-root T1), with MC15* | *1.25* | *PL10, MC15* | |
 | *PL15* | *Option: hand-history parser in `tools/` measuring the multiway flop rate and size menus (input to the PLO-D decision)* | *0.25* | *– (needs user's HH exports)* | *any time* |
 
-Core total: 0.5 + 1.25 + 1.0 + 0.5 + 0.5 + 2.0 + 0.75 + 0.75 + 1.0 + 1.5 + 1.0 + 1.5 + 1.25 + 0.5 =
-**14.0 cycles** (the validation scout's 13.5 plus PL3r's 0.5 and PL1's merged ranker +0.25, minus PL0's
-0.25 folded into §8.1). PLO-D also needs MC14 (2-2.5, shared with NLHE's option).
+Core total: PL0 0.5 + PL1 1.0 + PL1m 0.75 + PL2 1.0 + PL3 0.5 + PL3r 0.5 + PL4 2.0 + PL4v 0.75 + PL4k
+0.5 + PL5 0.75 + PL6 1.0 + PL7 1.5 + PL8 1.0 + PL9 1.5 + PL10 1.25 + PL11 0.5 = **15.0 cycles**
+(review: the merged ranker is new algorithmic work and moved out of PL1 into PL1m, 0.75; CPU kernel
+optimization moved out of PL4 into PL4k, 0.5, because Engine B's times rest on it). PLO-D also needs
+MC14 (2-2.5, shared with NLHE's option).
 
 ### 8.3 Milestones
 
 | Milestone | Packages | Gate | User sees | Cycles |
 |---|---|---|---|---|
-| PLO-A rules and tools | PL0, PL1, PL2, PL3 | PV0, PV1 | CLI equity, range counting | ≈ 2.25 critical path (PL1 → PL2; PL0 and PL3 alongside) |
-| PLO-B exact HU subgames, browsable | PL4, PL4v, PL5, PL6, PL7 | PV2-PV4 | "Solve exactly" for PLO4 rivers, turns, 4BP / narrow 3BP flops; PLO views | +≈ 2.75 (PL4 → PL4v ∥ PL5; PL6 → PL7 alongside) |
-| PLO-C HU PLO blueprint | PL3r, PL8, PL9, PL10, PL11 | PV5-PV7 | HU PLO preflop charts + abstracted postflop with ≈ badge | +≈ 3.25 critical path (PL9 → PL10 → PL11; PL8, PL3r alongside) |
+| PLO-A rules and tools | PL0, PL1, PL2, PL3 | PV0, PV1 | CLI equity, range counting | ≈ 2.0 critical path (PL1 → PL2; PL0 and PL3 alongside) |
+| PLO-B exact HU subgames, browsable | PL4, PL4v, PL4k, PL5, PL6, PL7 (PL1m alongside, for PLO-C) | PV2-PV4 | "Solve exactly" for PLO4 rivers, turns, 4BP / narrow 3BP flops; PLO views | +≈ 2.75 (PL4 → PL4v ∥ PL4k ∥ PL5; PL6 → PL7 alongside) |
+| PLO-C HU PLO blueprint | PL3r, PL8, PL9, PL10, PL11 | PV5-PV7 | HU PLO preflop charts + abstracted postflop with ≈ badge | +≈ 3.25 critical path (PL9 → PL10 → PL11; PL8, PL3r alongside; PL1m done during PLO-B, else +0.75) |
 | PLO-D 6-max PLO | PL12 (+ MC14) | V8-style report, LBR | 6-max PLO blueprint | after M4, MC14 and the PL15 evidence |
 | PLO-E PLO5 / PLO6 | PL13 | PV0-PV7 repeated | PLO5 | after PLO-C |
 
@@ -1196,11 +1230,6 @@ The NLHE roadmap stays first: S2/S3 GUI waves, v0.2 Pio parity, E14, NLHE preflo
 - Brown, N. & Sandholm, T. 2019. Superhuman AI for multiplayer poker. Science.
 - Brown, N., Sandholm, T. & Amos, B. 2018. Depth-Limited Solving for Imperfect-Information Games. NeurIPS.
 - Chen, B. & Ankenman, J. 2006. The Mathematics of Poker. ConJelCo.
-- Fu, Y., Yin, Q., Liu, S., Xu, P. & Huang, K. 2025. Beyond Outcome-Based Imperfect-Recall:
-  Higher-Resolution Abstractions for Imperfect-Information Games. arXiv:2510.15094 (hold'em; not
-  peer-reviewed).
-- Fu, Y., Yin, Q., Liu, S., Xu, P. & Huang, K. 2025. KrwEmd: Revising the Imperfect-Recall Abstraction
-  from Forgetting Everything. arXiv:2511.12089 (hold'em; not peer-reviewed).
 - Ganzfried, S. & Sandholm, T. 2014. Potential-Aware Imperfect-Recall Abstraction with Earth Mover's
   Distance in Imperfect-Information Games. AAAI.
 - Gilpin, A. & Sandholm, T. 2007. Lossless Abstraction of Imperfect Information Games. Journal of the ACM
@@ -1226,8 +1255,8 @@ The NLHE roadmap stays first: S2/S3 GUI waves, v0.2 Pio parity, E14, NLHE preflo
   Workshop on Computer Poker and Imperfect Information Games.
 - Moravčík, M., Schmid, M., Burch, N., Lisý, V., Morrill, D., Bard, N., Davis, T., Waugh, K., Johanson, M.
   & Bowling, M. 2017. DeepStack: Expert-Level Artificial Intelligence in Heads-Up No-Limit Poker. Science.
-- Provost, M.-A., Ilenic, N., Solinas, C. & Beardsell, P. 2026. GTO Wizard Benchmark. arXiv:2603.23660 (as
-  found by the scout; not re-read for this document).
+- Provost, M.-A., Ilenic, N., Solinas, C. & Beardsell, P. 2026. GTO Wizard Benchmark. arXiv:2603.23660
+  (title, authors and date checked on arXiv in review; a public HUNL agent benchmark, nothing on PLO).
 - Schmid, M., Burch, N., Lanctot, M., Moravčík, M., Kadlec, R. & Bowling, M. 2019. Variance Reduction in
   Monte Carlo Counterfactual Regret Minimization (VR-MCCFR) for Extensive Form Games using Baselines.
   AAAI.
