@@ -30,9 +30,12 @@ That is one extra average-strategy traversal per seat, with rake only, and no se
 - `api_gsol_e7a_summary_raked` (tests/api/test_gsol_e7a.cpp): `summary_root()` on a raked RefSolver. Checks:
   `exploitability_chips` / `_pct` exactly equal `Solver::exploitability()` / `_pct()` and are >= 0, the MES - EV
   identity of nodeview.md §5 holds, and the EVs sum to less than the pot.
-- `isolver_solve_raked` (tests/cli): `isolver solve` on pio_options.normalized.json (12-node tree, ~0.3 s) with
-  `--target 0.5`. Checks: "accuracy reached", no negative exploitability in the progress, the summary or `info`,
-  and saved `exploitability_pct` in [0, 0.5].
+- `isolver_solve_raked` (tests/cli): `isolver solve` on pio_options.normalized.json (12-node tree, ~0.3 s).
+  With `--target 0.5`: "accuracy reached", no negative exploitability in the summary or `info`, and saved
+  `exploitability_pct` in [0, 0.5]. A second solve with `-v --max-iters 10 --target 0` checks the
+  per-measurement log line ("t=... exploitable for ...", the value the progress shows) and the "Results:" line
+  are not negative (about 0.22 chips; the short form gave -1.19 chips). The default output has no progress
+  line to check: isolver prints progress only after >= 1 s and the per-measurement lines only with `-v`.
 - All three fail on the old code and pass with the fix.
 
 ## Goldens and fixtures
@@ -50,6 +53,7 @@ to drop that sentence.
 
 ## Verification
 
-macOS arm64 (`ctest --preset macos`) and Linux arm64 (Docker gpusolver-dev:24.04, clang 18, Release): all
-tests pass, with gpusolver_schema_validate skipped on both, as on main. Linux x86-64 was not run; the change
+macOS arm64 (`ctest --preset macos`) and Linux arm64 (Docker gpusolver-dev:24.04, clang 18, Release), also
+rerun after the review fix to isolver_solve_raked: all tests pass, with gpusolver_schema_validate skipped on
+both, as on main. Linux x86-64 was not run; the change
 has no platform-specific code. The new tests take about 0.3 s each.

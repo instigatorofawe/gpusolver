@@ -207,15 +207,14 @@ elseif(CASE STREQUAL "solve_info")
   endif()
 
 elseif(CASE STREQUAL "solve_raked")
-  # A raked spot (5%, cap 3; a 12-node turn tree): the exploitability in the progress, the summary, the
-  # saved metrics and `info` is Solver::exploitability(). The short form (br0 + br1) / 2 is about -2.57% pot
+  # A raked spot (5%, cap 3; a 12-node turn tree): the exploitability in the measurement log (-v), the
+  # summary, the saved metrics and `info` is Solver::exploitability(). The short form (br0 + br1) / 2 is about -2.57% pot
   # here, so --target used to stop at the first measurement.
   set(RAKED "${SOURCE_DIR}/tests/fixtures/spot/pio_options.normalized.json")
   run(0 solve "${RAKED}" -o raked.isol --backend cpu --threads 2 --max-iters 1000 --target 0.5)
   expect_contains("${ERR}" "Finished: accuracy reached" "raked solve")
   expect_contains("${ERR}" "Exploitability: " "raked solve summary")
   expect_not_contains("${ERR}" "Exploitability: -" "raked solve summary")
-  expect_not_contains("${ERR}" "exploitable for -" "raked progress")
   run(0 info raked.isol)
   expect_contains("${OUT}" "exploitable   " "raked info")
   expect_not_contains("${OUT}" "exploitable   -" "raked info")
@@ -228,6 +227,13 @@ elseif(CASE STREQUAL "solve_raked")
   if(chips LESS 0)
     message(FATAL_ERROR "raked exploitability_chips ${chips}")
   endif()
+  # The per-measurement lines ("t=... exploitable for ...", what the progress shows) only appear with -v;
+  # the default output prints progress lines only after >= 1 s. 10 iterations keep the value clearly
+  # positive (about 0.22 chips; the short form is about -1.2 chips).
+  run(0 solve "${RAKED}" -o raked_v.isol --backend cpu --threads 2 --max-iters 10 --target 0 -v)
+  expect_contains("${ERR}" "  exploitable for " "raked measurement line")
+  expect_contains("${ERR}" "Results: " "raked results line")
+  expect_not_contains("${ERR}" "exploitable for -" "raked measurement and results lines")
 
 elseif(CASE STREQUAL "solve_spotdoc")
   # An .ispot document: its engine options and targets are the defaults, flags override them.
