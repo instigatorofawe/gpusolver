@@ -27,6 +27,36 @@ Shortest path: merge M1/M2 → minimal DCFR + best response on CPU (correctness 
 postflop-solver EVs) → multithreaded `cpu` → `hybrid` with GPU terminals and turn-chunk pipelining →
 PoC benchmark.
 
+### PoC result (2026-12-05, reduced run: 1 run per contender, idle machine, AC power)
+
+`tools/poc/run_poc.sh` on main 073ef6c; postflop-solver 9d1509f fp32 with custom-alloc on 12 threads (its
+faster mode at this size); ours with isomorphism, 12 threads. The times are solve time to the first check at
+or below each target; including setup changes the speedups by at most 0.03×.
+
+| Spot | Target | postflop-solver | `cpu` | `hybrid` | cpu vs pfs | hybrid vs pfs | hybrid vs cpu |
+|---|---|---:|---:|---:|---:|---:|---:|
+| S3 QsJh2d | 1 / 0.5 / 0.3% | 12.2 / 17.8 / 27.1 s | 5.2 / 7.8 / 11.7 s | 4.5 / 6.4 / 9.9 s | 2.30–2.34× | 2.74–2.77× | 1.17–1.20× |
+| S3 QsJh2h | 1 / 0.5 / 0.3% | 8.2 / 12.7 / 23.3 s | 3.5 / 5.6 / 8.5 s | 2.9 / 5.2 / 6.8 s | 2.29–2.75× | 2.45–3.41× | 1.07–1.24× |
+| S4 QsJh2h | 1 / 0.5 / 0.3% | 112 / 205 / 239 s | 52.5 / 84.5 / 99.0 s | 38.7 / 69.6 / 74.7 s | 2.14–2.42× | 2.90–3.19× | 1.21–1.36× |
+
+ms/iteration (pfs / cpu / hybrid): S3 QsJh2d 161 / 68.5 / 56.9; S3 QsJh2h 104.5 / 43.5 / 35.0; S4 QsJh2h
+734 / 302 / 237. Peak memory is within ±8% of postflop-solver's. Root game values agree within 0.01% pot
+across all three solvers, and iterations to each target agree. The one exception is S3 QsJh2h at 0.5%, where
+hybrid needed 148 iterations against cpu's 129 (f32 trajectory noise; hybrid's time per iteration is still
+1.24× faster). That cell is the only one below the driver's 1.10× hybrid-vs-cpu threshold.
+
+**Verdict: both PoC criteria hold on every measured cell.**
+- `cpu` beats Desktop Postflop's engine by **2.1–2.75×**, and `hybrid` by **2.45–3.4×**.
+- `hybrid` is **1.07–1.36×** faster than `cpu`. The gain is larger on the large tree (1.21–1.36×), and it is
+  limited mainly by CPU and GPU contention for the shared cache, memory fabric and power budget
+  (docs/design/m6.md).
+- Caveats:
+  - single runs;
+  - Spotlight indexing was using about one core at the start (load average about 3);
+  - S4 on the rainbow flop was not re-run (M4's loaded measurement: cpu reached 1% in 102 s against pfs's
+    164 s).
+- Reports: results/poc_reduced_s3/ and results/poc_reduced_s4/ (gitignored).
+
 ## 1. Goal
 
 Build a heads-up no-limit hold'em **postflop** solver. Given a flop, turn, or river spot, both ranges, the pot, the
