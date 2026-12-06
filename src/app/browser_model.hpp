@@ -24,6 +24,7 @@
 
 #include "app/grid_model.hpp"
 #include "app/job_model.hpp"
+#include "app/line_view.hpp"
 #include "app/query_worker.hpp"
 #include "app/view_state.hpp"
 #include "gpusolver/api/engine.hpp"
@@ -69,6 +70,14 @@ class BrowserModel {
   void forward();
   bool can_back() const { return pos_ > 0; }
   bool can_forward() const { return pos_ + 1 < history_.size(); }
+  // The node field (D20, gui.md §2.5): a canonical path or a Pio id ("r:0:c:b18", "r:0" optional), parsed
+  // locally (node_path.hpp; the root stacks turn a Pio all-in back into A); then go_to(). False, with
+  // error() set and nothing sent, when the text is neither form.
+  bool go_to_input(const std::string& text);
+  // Line view: take `action` at the node of line box `box` (v0.1 cuts the rest of the line, D15).
+  void rebranch(size_t box, int action);
+  const std::vector<std::string>& history() const { return history_; }
+  size_t history_pos() const { return pos_; }
 
   // View and appearance changes re-derive the grid without a query unless the new mode needs fields the
   // snapshot lacks (values), in which case the node is re-queried.
@@ -76,6 +85,12 @@ class BrowserModel {
   const ViewState& view() const { return view_; }
   void set_appearance(const GridAppearance& a);
   const GridAppearance& appearance() const { return appearance_; }
+  // Convenience view changes (each one set_view()).
+  void set_mode(ViewMode m);
+  void set_units(Units u);
+  void cycle_units();  // chips -> % pot -> bb -> chips (D14: ⌃⌘U, Space in the browser)
+  void set_grid(GridSelection g);
+  void cycle_grid();   // Actor -> OOP -> IP -> Actor (v0.1; "Both" is v0.2, ⌥⌘G)
 
   // ---- Read model (UI thread).
   const std::string& path() const;          // the requested path (the snapshot may still show the previous)
@@ -83,6 +98,12 @@ class BrowserModel {
   bool loading() const { return outstanding_ > 0; }
   const gs::api::Status& error() const { return error_; }  // last failed navigation (kOk otherwise)
   uint64_t queries_sent() const { return sent_; }
+  // Display data derived from the snapshot in the current units (empty / default before the first answer).
+  std::vector<LineBox> line_boxes() const;
+  NodePanel node_panel(NodeIdForm form) const;
+  std::string node_id(NodeIdForm form) const;  // of path() (the requested node), Pio or canonical
+  std::vector<int64_t> root_stacks() const;    // chips behind at the root, per seat (from the line)
+  NumberFormat number_format() const;          // units of view(), big blind of appearance()
 
   // Called on the UI thread after the snapshot, loading flag, error or view changed.
   std::function<void()> on_changed;

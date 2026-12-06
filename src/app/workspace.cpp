@@ -1,0 +1,717 @@
+#include "app/workspace.hpp"
+
+#include <algorithm>
+#include <array>
+#include <nlohmann/json.hpp>
+
+#include "app/commands.hpp"
+#include "app/errors.hpp"
+#include "app/grid_model.hpp"
+#include "app/node_path.hpp"
+
+namespace gs::app {
+
+using gs::api::Code;
+using gs::api::JobState;
+using gs::api::Performance;
+using gs::api::Status;
+using nlohmann::json;
+
+std::string_view answer_title(Answer a) {
+  switch (a) {
+    case Answer::kSave:
+      return "Save…";
+    case Answer::kStopAndSave:
+      return "Stop and Save…";
+    case Answer::kDiscard:
+      return "Discard";
+    case Answer::kCancel:
+      return "Cancel";
+    case Answer::kOpenAnyway:
+      return "Open Anyway";
+  }
+  return "";
+}
+
+namespace {
+
+Outcome done(Status st = {}) {
+  Outcome o;
+  o.status = std::move(st);
+  return o;
+}
+Outcome kind(Outcome::Kind k) {
+  Outcome o;
+  o.kind = k;
+  return o;
+}
+
+bool has_solve(JobState s) { return s == JobState::kStopped || s == JobState::kFinished; }
+
+constexpr std::array<std::pair<std::string_view, ViewMode>, 5> kModes = {{
+    {"view.mode.strategy", ViewMode::kStrategy},
+    {"view.mode.strategy_ev", ViewMode::kStrategyEv},
+    {"view.mode.ev", ViewMode::kEv},
+    {"view.mode.equity", ViewMode::kEquity},
+    {"view.mode.range", ViewMode::kRange},
+}};
+constexpr std::array<std::pair<std::string_view, Units>, 3> kUnitIds = {{
+    {"view.units.chips", Units::kChips},
+    {"view.units.pct", Units::kPotPercent},
+    {"view.units.bb", Units::kBigBlinds},
+}};
+constexpr std::array<std::pair<std::string_view, Performance>, 3> kPerfIds = {{
+    {"solver.perf.background", Performance::kBackground},
+    {"solver.perf.balanced", Performance::kBalanced},
+    {"solver.perf.max", Performance::kMax},
+}};
+constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kBackendIds = {{
+    {"solver.backend.hybrid", "hybrid"},
+    {"solver.backend.cpu", "cpu"},
+}};
+
+template <class T, size_t N>
+const T* lookup(const std::array<std::pair<std::string_view, T>, N>& table, std::string_view id) {
+  for (const auto& [k, v] : table)
+    if (k == id) return &v;
+  return nullptr;
+}
+
+}  // namespace
+
+bool is_window_command(std::string_view id) {
+  if (!find_command(id)) return false;
+  return !(id.starts_with("app.") || id.starts_with("help.") || id == "file.new" || id == "file.open" ||
+         id == kOpenRecentId || id == kTemplatesId || id == kLoadRangeId || id == "file.save_range_as" ||
+         id == "edit.cut" || id == "edit.copy" || id == "edit.paste" || id == "edit.select_all" ||
+         id == "tree.copy_config" || id == "tree.paste_config" || id == "nav.clear" || id == "browser.escape" ||
+         id == "nav.go_to_node" || id == "nav.choose_card" || id == "file.edit_as_new" ||
+           id == "view.folded_hands");
+}
+
+Workspace::Workspace(WorkspaceEnv env, const Settings& settings, SpotDocument doc, std::filesystem::path file)
+    : env_(std::move(env)),
+      settings_(settings),
+      document_(doc.spot_json.empty() ? default_spot_document() : std::move(doc), std::move(file)),
+      perf_(settings.solver.perf) {
+  const SpotDocument& d = document_.doc();
+  if (d.engine) perf_ = d.engine->perf;
+  job_ = std::make_unique<JobModel>(d.engine ? d.engine->engine_id : env_.engine_id);
+  browser_ = std::make_unique<BrowserModel>(env_.post_to_ui);
+  ViewState v = d.view.empty() ? ViewState{} : ViewState::decode(d.view);
+  if (d.view.empty()) v.units = settings.data.units;
+  browser_->set_view(v);
+  GridAppearance a = browser_->appearance();
+  a.palette = settings.action_palette();
+  a.band_order = settings.appearance.band_order;
+  a.fill_by_weight = settings.appearance.fill_by_weight;
+  browser_->set_appearance(a);
+  document_.on_changed = [this](bool spot_changed) {
+    if (spot_changed && document_.spot_revision() != built_spot_revision_) job_->set_setup_edited();
+  };
+}
+
+Workspace::~Workspace() {
+  document_.on_changed = nullptr;
+  browser_.reset();  // cancels its query before the solution goes
+  job_.reset();
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Browse mode
+// ---------------------------------------------------------------------------------------------------------
+
+Status Workspace::open_solution(const std::filesystem::path& file) {
+  Status st = loader_.start(file);
+  if (!st.ok()) {
+    set_status(st, "Open");
+    return st;
+  }
+  browse_mode_ = true;
+  solution_file_ = file;
+  return st;
+}
+
+std::string Workspace::solution_id() const {
+  if (browse_mode_) return loader_.solution_id();
+  const auto& s = job_->last_save();
+  return s && s->status.ok() && job_->solution_saved() ? s->solution_id : std::string();
+}
+
+SpotDocument Workspace::spot_as_new() const {
+  SpotDocument d;
+  d.spot_json = document_.doc().spot_json;
+  d.name = document_.doc().name;
+  d.engine = document_.doc().engine;
+  d.targets = document_.doc().targets;
+  return d;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Window state
+// ---------------------------------------------------------------------------------------------------------
+
+void Workspace::set_tab(Tab t) {
+  ViewState v = browser_->view();
+  v.tab = t;
+  browser_->set_view(v);
+}
+
+std::string Workspace::window_title() const {
+  if (browse_mode_) return solution_file_.filename().string();
+  return document_.window_title();
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------------------------------------
+
+bool Workspace::can(std::string_view id) const {
+  if (id == "browser.escape") id = "nav.clear";
+  const Command* c = find_command(id);
+  if (c && c->bare_key && text_input_active_) return false;  // U1-4
+  const JobModel& j = *job_;
+  const bool source = browser_->source() != nullptr;
+  if (id == "file.save") return !browse_mode_;
+  if (id == "file.save_as") return true;
+  if (id == "file.save_solution") return !browse_mode_ && j.can(JobCommand::kSave) && has_solve(j.state());
+  if (id == "file.edit_as_new") return !document_.doc().spot_json.empty();
+  if (id == "file.close") return true;
+  if (id == "edit.undo") return !text_input_active_ && document_.undo_stack().can_undo();
+  if (id == "edit.redo") return !text_input_active_ && document_.undo_stack().can_redo();
+  if (id.starts_with("view.tab.") || id.starts_with("view.mode.") || id.starts_with("view.grid") ||
+      id.starts_with("view.units") || id.starts_with("view.panel.") || id.starts_with("view.cell.") ||
+      id == "view.folded_hands")
+    return true;
+  if (id == "view.zoom_in") return zoom_ < 3;
+  if (id == "view.zoom_out") return zoom_ > -3;
+  if (id == "nav.back") return source && browser_->can_back();
+  if (id == "nav.forward") return source && browser_->can_forward();
+  if (id == "nav.up") return source && browser_->path() != "-";
+  if (id == "nav.root" || id == "nav.refresh" || id == "nav.action" || id == "nav.go_to_node") return source;
+  if (id == "nav.clear") return true;
+  if (id.starts_with("nav.")) return false;  // card navigation: S2 (U4a)
+  if (id == "tree.build") return !browse_mode_ && j.can(JobCommand::kBuild);
+  if (id == "tree.copy_config") return true;
+  if (id == "tree.paste_config") return !browse_mode_;
+  if (id == "solver.go") return !browse_mode_ && j.can(JobCommand::kGo);
+  if (id == "solver.stop") return !browse_mode_ && j.can(JobCommand::kStop);
+  if (id == "solver.reset")
+    return !browse_mode_ && j.can(JobCommand::kBuild) && (has_solve(j.state()) || j.state() == JobState::kReady);
+  if (id.starts_with("solver.perf.") || id.starts_with("solver.backend.")) return !browse_mode_;
+  if (id == "solver.show_log") return true;
+  return false;
+}
+
+bool Workspace::is_on(std::string_view id) const {
+  const ViewState& v = browser_->view();
+  if (id == "view.tab.tree") return v.tab == Tab::kTree;
+  if (id == "view.tab.browser") return v.tab == Tab::kBrowser;
+  if (const ViewMode* m = lookup(kModes, id)) return v.mode == *m;
+  if (const Units* u = lookup(kUnitIds, id)) return v.units == *u;
+  using K = GridSelection::Kind;
+  if (id == "view.grid.actor") return v.grid.kind != K::kSeat;
+  if (id == "view.grid.oop") return v.grid.kind == K::kSeat && v.grid.seat == 0;
+  if (id == "view.grid.ip") return v.grid.kind == K::kSeat && v.grid.seat == 1;
+  if (id == "view.folded_hands") return settings_.data.show_folded_hands;
+  if (id == "view.cell.range_height") return browser_->appearance().fill_by_weight;
+  if (id == "view.cell.full") return !browser_->appearance().fill_by_weight;
+  if (id == "view.panel.node") return panels_.node;
+  if (id == "view.panel.combo") return panels_.combo;
+  if (id == "view.panel.dock") return panels_.dock;
+  if (id == "solver.show_log") return panels_.log;
+  if (const Performance* p = lookup(kPerfIds, id)) return perf_ == *p;
+  if (const std::string_view* b = lookup(kBackendIds, id)) {
+    const json o = json::parse(engine_options().engine_json, nullptr, false);
+    const std::string cur = o.is_object() && o.contains("backend") && o["backend"].is_string()
+                                ? o["backend"].get<std::string>()
+                                : settings_.solver.backend;
+    return cur == *b;
+  }
+  return false;
+}
+
+Outcome Workspace::perform(std::string_view id) {
+  if (!is_window_command(id)) return kind(Outcome::Kind::kUnhandled);
+  if (!can(id)) return kind(Outcome::Kind::kDisabled);
+
+  if (id == "file.close") return close(false);
+  if (id == "file.save") return document_.untitled() ? ask_save_spot(Pending::kNone) : done([&] {
+    Status st = document_.save();
+    set_status(st, "Save");
+    if (st.ok() && env_.on_file_used) env_.on_file_used(document_.file());
+    return st;
+  }());
+  if (id == "file.save_as") return ask_save_spot(Pending::kNone);
+  if (id == "file.save_solution") return ask_save_solution(Pending::kNone);
+  if (id == "edit.undo") return done(document_.undo() ? Status{} : Status{Code::kInvalidArgument, "nothing to undo", ""});
+  if (id == "edit.redo") return done(document_.redo() ? Status{} : Status{Code::kInvalidArgument, "nothing to redo", ""});
+
+  if (id == "view.tab.tree") return set_tab(Tab::kTree), done();
+  if (id == "view.tab.browser") return set_tab(Tab::kBrowser), done();
+  if (const ViewMode* m = lookup(kModes, id)) return browser_->set_mode(*m), done();
+  if (const Units* u = lookup(kUnitIds, id)) return browser_->set_units(*u), done();
+  if (id == "view.units") return browser_->cycle_units(), done();
+  if (id == "view.grid_player") return browser_->cycle_grid(), done();
+  using K = GridSelection::Kind;
+  if (id == "view.grid.actor") return browser_->set_grid({K::kActor, 0}), done();
+  if (id == "view.grid.oop") return browser_->set_grid({K::kSeat, 0}), done();
+  if (id == "view.grid.ip") return browser_->set_grid({K::kSeat, 1}), done();
+  if (id == "view.cell.range_height" || id == "view.cell.full") {
+    GridAppearance a = browser_->appearance();
+    a.fill_by_weight = id == "view.cell.range_height";
+    browser_->set_appearance(a);
+    return done();
+  }
+  if (id == "view.panel.node") return panels_.node = !panels_.node, done();
+  if (id == "view.panel.combo") return panels_.combo = !panels_.combo, done();
+  if (id == "view.panel.dock") return panels_.dock = !panels_.dock, done();
+  if (id == "solver.show_log") return panels_.log = !panels_.log, done();
+  if (id == "view.zoom_in") return ++zoom_, done();
+  if (id == "view.zoom_out") return --zoom_, done();
+
+  if (id == "nav.back") return browser_->back(), done();
+  if (id == "nav.forward") return browser_->forward(), done();
+  if (id == "nav.up") return browser_->up(), done();
+  if (id == "nav.root") return browser_->root(), done();
+  if (id == "nav.refresh") return browser_->refresh(true), done();
+  if (id == "nav.action") return take_action_key(1);
+
+  if (id == "tree.build" || id == "solver.reset") {
+    pending_ = id == "tree.build" ? Pending::kRebuild : Pending::kReset;
+    Outcome o = build(false);
+    if (o.kind != Outcome::Kind::kPrompt) pending_ = Pending::kNone;
+    return o;
+  }
+  if (id == "solver.go") return go();
+  if (id == "solver.stop") {
+    Status st = job_->stop();
+    set_status(st, "Stop");
+    return done(st);
+  }
+  if (const Performance* p = lookup(kPerfIds, id)) {
+    perf_ = *p;
+    Status st;
+    if (job_->state() != JobState::kEmpty) st = job_->set_performance(*p, engine_options().threads);
+    set_status(st, "Performance");
+    return done(st);
+  }
+  if (const std::string_view* b = lookup(kBackendIds, id)) {
+    set_backend(std::string(*b));
+    return done();
+  }
+  return kind(Outcome::Kind::kUnhandled);
+}
+
+Outcome Workspace::take_action_key(int n) {
+  if (text_input_active_) return kind(Outcome::Kind::kDisabled);
+  const BrowserSnapshot* s = browser_->snapshot();
+  if (!s || n < 1) return kind(Outcome::Kind::kDisabled);
+  const auto& actions = s->node().header.actions;
+  const auto order = band_permutation(actions, browser_->appearance().band_order);
+  if (size_t(n) > order.size()) return kind(Outcome::Kind::kDisabled);
+  browser_->take_action(order[size_t(n - 1)]);
+  return done();
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Build / Go
+// ---------------------------------------------------------------------------------------------------------
+
+gs::api::EngineOptions Workspace::engine_options() const {
+  gs::api::EngineOptions o = document_.doc().engine_options(settings_.engine_options());
+  o.perf = perf_;
+  return o;
+}
+
+Prompt Workspace::rebuild_prompt() const {
+  Prompt p;
+  p.kind = Prompt::Kind::kRebuildUnsaved;
+  const bool reset = pending_ == Pending::kReset;
+  p.title = "Save the solve of “" + document_.display_name() + "” before " + (reset ? "resetting" : "rebuilding") + "?";
+  p.message = "The current solution (" + job_->status_line() + ") is not saved. " +
+              (reset ? "Resetting" : "Building the tree again") + " discards it.";
+  p.buttons = {Answer::kSave, Answer::kCancel, Answer::kDiscard};
+  p.discard_title = reset ? "Discard and Reset" : "Discard and Rebuild";
+  return p;
+}
+
+Outcome Workspace::build(bool confirmed) {
+  if (!confirmed && job_->has_unsaved_solve()) {
+    Outcome o = kind(Outcome::Kind::kPrompt);
+    o.prompt = rebuild_prompt();
+    return o;
+  }
+  Status st = job_->build(document_.doc().spot_json, engine_options());
+  if (st.ok()) {
+    built_spot_revision_ = document_.spot_revision();
+    finished_seen_ = false;
+    shown_iteration_ = 0;
+  }
+  set_status(st, "Build");
+  return done(st);
+}
+
+Outcome Workspace::go() {
+  Status st = job_->go(document_.doc().effective_targets(settings_.targets()));
+  set_status(st, "Go");
+  if (st.ok()) finished_seen_ = false;
+  return done(st);
+}
+
+void Workspace::set_backend(const std::string& backend) {
+  const SpotDocument& cur = document_.doc();
+  SpotDocument::Engine e = cur.engine.value_or(SpotDocument::Engine{});
+  if (!cur.engine) {
+    e.engine_id = env_.engine_id;
+    e.threads = settings_.solver.threads;
+    e.perf = perf_;
+    e.options_json = settings_.engine_options().engine_json;
+  }
+  json o = json::parse(e.options_json, nullptr, false);
+  if (!o.is_object()) o = json::object();
+  if (o.value("backend", std::string()) == backend && cur.engine) return;
+  o["backend"] = backend;
+  e.options_json = o.dump();
+  if (document_.update("Change Backend", [&](SpotDocument& d) { d.engine = e; }) &&
+      job_->state() != JobState::kEmpty)
+    job_->set_setup_edited();  // the backend is chosen at Build (gui.md §2.2 "Stale tree")
+}
+
+bool Workspace::edit_spot(const std::string& label, const std::string& new_spot_json) {
+  return document_.update(label, [&](SpotDocument& d) { d.spot_json = new_spot_json; });
+}
+
+bool Workspace::apply_settings(const Settings& s) {
+  const Settings before = settings_;
+  settings_ = s;
+  GridAppearance a = browser_->appearance();
+  const GridAppearance old = a;
+  a.palette = s.action_palette();
+  a.band_order = s.appearance.band_order;
+  // Cell fill is a per-window View choice; a Settings change of it applies to every window.
+  if (s.appearance.fill_by_weight != before.appearance.fill_by_weight)
+    a.fill_by_weight = s.appearance.fill_by_weight;
+  const bool appearance_changed = !(a.palette.preset == old.palette.preset && a.palette.shading == old.palette.shading &&
+                                    a.palette.overrides == old.palette.overrides && a.band_order == old.band_order &&
+                                    a.fill_by_weight == old.fill_by_weight);
+  if (appearance_changed) browser_->set_appearance(a);
+  return appearance_changed || before.data.show_folded_hands != s.data.show_folded_hands ||
+         before.data.node_id != s.data.node_id || before.appearance.heat_palette != s.appearance.heat_palette ||
+         before.appearance.four_colour_deck != s.appearance.four_colour_deck ||
+         before.appearance.action_numbers != s.appearance.action_numbers;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Saving
+// ---------------------------------------------------------------------------------------------------------
+
+std::filesystem::path Workspace::proposed_solution() const {
+  if (env_.library_root.empty()) return document_.display_name() + ".isol";
+  return proposed_solution_path(env_.library_root, document_.display_name());
+}
+
+std::filesystem::path Workspace::proposed_spot() const {
+  if (!document_.untitled()) return document_.file();
+  if (env_.library_root.empty()) return document_.display_name() + ".ispot";
+  return proposed_spot_path(env_.library_root, document_.display_name());
+}
+
+Outcome Workspace::ask_save_solution(Pending then) {
+  Outcome o = kind(Outcome::Kind::kNeedsPath);
+  o.save_kind = SaveKind::kSolution;
+  o.proposed = proposed_solution();
+  pending_save_ = SaveKind::kSolution;
+  after_save_ = then;
+  return o;
+}
+
+Outcome Workspace::ask_save_spot(Pending then) {
+  Outcome o = kind(Outcome::Kind::kNeedsPath);
+  o.save_kind = SaveKind::kSpot;
+  o.proposed = proposed_spot();
+  pending_save_ = SaveKind::kSpot;
+  after_save_ = then;
+  return o;
+}
+
+Outcome Workspace::save_to(const std::filesystem::path& file) {
+  const SaveKind k = pending_save_;
+  pending_save_ = SaveKind::kNone;
+  if (k == SaveKind::kSpot) {
+    Status st = document_.save_as(file);
+    set_status(st, "Save");
+    if (!st.ok()) {
+      after_save_ = Pending::kNone;
+      return done(st);
+    }
+    if (env_.on_file_used) env_.on_file_used(file);
+    return continue_pending();
+  }
+  if (k == SaveKind::kSolution) {
+    pending_solution_path_ = file;
+    // Stop and Save: the save starts once the solve has stopped (tick()).
+    if (job_->state() == JobState::kStopping || job_->state() == JobState::kRunning) return done();
+    pending_solution_path_.clear();
+    Status st = job_->save_solution(file, settings_.files.default_save_mode);
+    set_status(st, "Save Solution");
+    if (!st.ok()) after_save_ = Pending::kNone;
+    return done(st);  // finishes in tick(); then continue_pending()
+  }
+  return kind(Outcome::Kind::kDisabled);
+}
+
+void Workspace::record_saved_solution(const gs::api::SaveResult& r) {
+  SavedSolution s;
+  s.file = r.file;
+  s.solution_id = r.solution_id;
+  s.mode = settings_.files.default_save_mode;
+  if (const auto m = job_->metric("exploitability_pct")) s.metric = *m;
+  document_.add_solution(s);
+  if (env_.on_file_used) env_.on_file_used(r.file);
+}
+
+void Workspace::cancel_pending() {
+  pending_ = Pending::kNone;
+  after_save_ = Pending::kNone;
+  pending_save_ = SaveKind::kNone;
+  pending_solution_path_.clear();
+  if (loader_.phase() == SolutionLoader::Phase::kNeedsConfirmation) loader_.cancel();
+}
+
+Outcome Workspace::continue_pending() {
+  const Pending p = after_save_;
+  after_save_ = Pending::kNone;
+  switch (p) {
+    case Pending::kRebuild:
+    case Pending::kReset:
+      pending_ = p;
+      {
+        Outcome o = build(true);
+        pending_ = Pending::kNone;
+        return o;
+      }
+    case Pending::kClose:
+      return close(false);  // asks the next question if one remains (e.g. unsaved spot edits)
+    default:
+      return done();
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Prompts
+// ---------------------------------------------------------------------------------------------------------
+
+Outcome Workspace::answer(Answer a) {
+  const Pending p = pending_;
+  pending_ = Pending::kNone;
+  if (p == Pending::kNone) return kind(Outcome::Kind::kDisabled);
+  if (a == Answer::kCancel) {
+    cancel_pending();
+    return done();
+  }
+  switch (p) {
+    case Pending::kRebuild:
+    case Pending::kReset:
+      if (a == Answer::kSave) return ask_save_solution(p);
+      pending_ = p;
+      {
+        Outcome o = build(true);
+        pending_ = Pending::kNone;
+        return o;
+      }
+    case Pending::kClose: {
+      if (a == Answer::kDiscard) return close(true);
+      const auto q = close_prompt();
+      if (!q) return close(true);
+      if (a == Answer::kStopAndSave) {
+        job_->stop();
+        return ask_save_solution(Pending::kClose);
+      }
+      if (q->kind == Prompt::Kind::kCloseUnsaved && job_->has_unsaved_solve()) return ask_save_solution(Pending::kClose);
+      if (document_.untitled()) return ask_save_spot(Pending::kClose);
+      Status st = document_.save();
+      set_status(st, "Save");
+      if (!st.ok()) return done(st);
+      return close(false);
+    }
+    case Pending::kOpenLarge:
+      if (a == Answer::kOpenAnyway) loader_.confirm_open();
+      return done();
+    default:
+      return done();
+  }
+}
+
+std::optional<Prompt> Workspace::close_prompt() const {
+  const std::string name = document_.display_name();
+  if (job_->is_solving()) {
+    Prompt p;
+    p.kind = Prompt::Kind::kCloseRunning;
+    p.title = "“" + name + "” is still solving.";
+    p.message = "Closing stops the solve and discards it unless you save it.";
+    p.buttons = {Answer::kStopAndSave, Answer::kCancel, Answer::kDiscard};
+    p.discard_title = "Discard";
+    return p;
+  }
+  if (job_->has_unsaved_solve()) {
+    Prompt p;
+    p.kind = Prompt::Kind::kCloseUnsaved;
+    p.title = "Save the solve of “" + name + "” before closing?";
+    p.message = "The solution (" + job_->status_line() + ") is not saved and will be lost.";
+    p.buttons = {Answer::kSave, Answer::kCancel, Answer::kDiscard};
+    p.discard_title = "Discard";
+    return p;
+  }
+  if (!browse_mode_ && document_.edited()) {
+    Prompt p;
+    p.kind = Prompt::Kind::kCloseUnsaved;
+    p.title = "Save the changes to “" + name + "” before closing?";
+    p.message = "Your changes to the spot will be lost if you don't save them.";
+    p.buttons = {Answer::kSave, Answer::kCancel, Answer::kDiscard};
+    p.discard_title = "Don't Save";
+    return p;
+  }
+  return std::nullopt;
+}
+
+Outcome Workspace::request_close() { return perform("file.close"); }
+
+Outcome Workspace::close(bool confirmed) {
+  if (!confirmed) {
+    if (auto q = close_prompt()) {
+      pending_ = Pending::kClose;
+      Outcome o = kind(Outcome::Kind::kPrompt);
+      o.prompt = std::move(*q);
+      return o;
+    }
+  }
+  pending_ = Pending::kNone;
+  remember_ui_state();
+  browser_->set_source(nullptr);
+  job_->close();
+  if (confirmed && document_.edited()) document_.discard_recovery();  // "Don't Save": no recovery copy
+  return kind(Outcome::Kind::kClose);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Timer
+// ---------------------------------------------------------------------------------------------------------
+
+void Workspace::attach_source(const SolutionRef& s, const std::string& path) {
+  browser_->set_source(s, path.empty() ? "-" : path);
+  shown_iteration_ = 0;
+}
+
+Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
+  Tick t;
+  t.job = job_->poll();
+  if (t.job.rebuilt) attach_source(job_->solution(), document_.doc().last_path);
+  const JobState state = job_->state();
+
+  // Live grid feed while solving (D5): re-query the current node when the iteration moved and the previous
+  // query has been answered.
+  const bool live = state == JobState::kRunning || state == JobState::kStopping || has_solve(state);
+  if (!browse_mode_ && live && browser_->source() && !browser_->loading() &&
+      job_->progress().iteration != shown_iteration_) {
+    shown_iteration_ = job_->progress().iteration;
+    browser_->refresh();
+  }
+
+  // Stop and Save: save once stopped.
+  if (!pending_solution_path_.empty() && has_solve(state) && !job_->saving()) {
+    const auto file = pending_solution_path_;
+    pending_solution_path_.clear();
+    Status st = job_->save_solution(file, settings_.files.default_save_mode);
+    set_status(st, "Save Solution");
+    if (!st.ok()) after_save_ = Pending::kNone;
+  }
+  if (t.job.saved && job_->last_save()) {
+    record_saved_solution(*job_->last_save());
+    status_ = "Saved " + std::filesystem::path(job_->last_save()->file).filename().string();
+    if (after_save_ != Pending::kNone) {
+      Outcome o = continue_pending();
+      if (o.kind == Outcome::Kind::kPrompt) t.prompt = o.prompt;
+      t.close = o.kind == Outcome::Kind::kClose;
+      t.next = o;
+    }
+  }
+  if (t.job.save_failed) {
+    set_status(job_->last_error(), "Save Solution");
+    after_save_ = Pending::kNone;
+  }
+
+  // Autosave a finished solve (Settings ▸ Files, off by default: D25).
+  if (state == JobState::kFinished && !finished_seen_) {
+    finished_seen_ = true;
+    if (settings_.files.autosave_solution && !job_->solution_saved() && !env_.library_root.empty() &&
+        !job_->saving()) {
+      ensure_library(env_.library_root);
+      Status st = job_->save_solution(proposed_solution(), settings_.files.default_save_mode);
+      t.solution_autosaved = st.ok();
+      set_status(st, "Autosave");
+    }
+  }
+
+  // Browse mode: the .isol loader.
+  if (loader_.poll()) {
+    t.loader_changed = true;
+    switch (loader_.phase()) {
+      case SolutionLoader::Phase::kOpening:
+        status_ = loader_.status_text();
+        break;
+      case SolutionLoader::Phase::kNeedsConfirmation: {
+        Prompt p;
+        p.kind = Prompt::Kind::kOpenLarge;
+        p.title = "“" + solution_file_.filename().string() + "” may not fit in memory.";
+        p.message = loader_.status_text() + ". Opening it may slow down your computer.";
+        p.buttons = {Answer::kCancel, Answer::kOpenAnyway};
+        pending_ = Pending::kOpenLarge;
+        t.prompt = p;
+        break;
+      }
+      case SolutionLoader::Phase::kOpen: {
+        SpotDocument d;
+        d.spot_json = loader_.spot_json();
+        d.name = solution_file_.stem().string();
+        // The view and node a document remembered for this solution come back through UiStateStore.
+        const std::string last = document_.doc().last_path;
+        const std::string view = document_.doc().view;
+        document_.reset(std::move(d));
+        document_.set_ui_state(last, view);
+        attach_source(loader_.solution(), last);
+        set_tab(Tab::kBrowser);
+        status_.clear();
+        if (env_.on_file_used) env_.on_file_used(solution_file_);
+        break;
+      }
+      case SolutionLoader::Phase::kFailed:
+        status_ = loader_.status_text();
+        break;
+      default:
+        break;
+    }
+  }
+
+  // Crash-recovery copy of unsaved spot edits.
+  if (settings_.files.autosave_documents && !env_.recovery_dir.empty() && !browse_mode_ &&
+      document_.autosave_due(now, std::chrono::seconds(settings_.files.autosave_interval_s))) {
+    t.autosaved = document_.autosave(env_.recovery_dir, now).ok();
+  }
+  return t;
+}
+
+void Workspace::set_status(const Status& st, const std::string& what) {
+  if (st.ok())
+    status_.clear();
+  else
+    status_ = what + ": " + describe(st);
+}
+
+void Workspace::remember_ui_state() { document_.set_ui_state(browser_->path(), browser_->view().encode()); }
+
+std::string Workspace::favorite_title() const {
+  return document_.display_name() + "  " + display_node_id(browser_->path(), NodeIdForm::kCanonical);
+}
+
+}  // namespace gs::app

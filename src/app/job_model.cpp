@@ -1,6 +1,7 @@
 #include "app/job_model.hpp"
 
 #include <array>
+#include <cmath>
 
 namespace gs::app {
 
@@ -50,6 +51,7 @@ std::string_view state_name(JobState s) {
 JobModel::JobModel(std::string engine_id) : engine_id_(std::move(engine_id)) {}
 
 JobModel::~JobModel() {
+  if (save_thread_.joinable()) save_thread_.join();  // a save holds the job; it finishes first (seconds)
   solution_.reset();
   if (job_) {
     job_->close();
@@ -70,6 +72,8 @@ Status JobModel::build(const std::string& spot_json, const gs::api::EngineOption
   }
   Status st = job_->build(spot_json, options);
   if (st.ok()) {
+    perf_ = options.perf;
+    saved_ = false;
     has_spot_ = true;
     stale_ = false;
     awaiting_build_ = true;
@@ -82,7 +86,9 @@ Status JobModel::go(const gs::api::Targets& targets) {
   if (!job_) return command(JobCommand::kGo, {Code::kInvalidArgument, "build the tree first", ""});
   if (stale_)
     return command(JobCommand::kGo, {Code::kStale, "setup changed since the tree was built: rebuild", ""});
-  return command(JobCommand::kGo, job_->go(targets));
+  Status st = job_->go(targets);
+  if (st.ok()) saved_ = false;  // the solve moves on: the saved file no longer matches it
+  return command(JobCommand::kGo, st);
 }
 
 Status JobModel::stop() {
@@ -91,11 +97,13 @@ Status JobModel::stop() {
 }
 
 Status JobModel::set_performance(gs::api::Performance perf, int32_t threads) {
+  perf_ = perf;
   if (!job_) return {};
   return command(JobCommand::kSetPerformance, job_->set_performance(perf, threads));
 }
 
 Status JobModel::close() {
+  if (save_thread_.joinable()) save_thread_.join();  // let a running save finish before the arena goes
   solution_.reset();
   if (!job_) return {};
   return command(JobCommand::kClose, job_->close());
@@ -107,6 +115,7 @@ void JobModel::set_setup_edited() {
 
 JobModel::Update JobModel::poll() {
   Update u;
+  finish_save(u);
   if (!job_) return u;
   gs::api::Progress p = job_->progress(log_cursor_);
   u.state_changed = p.state != progress_.state;
@@ -150,7 +159,7 @@ bool JobModel::can(JobCommand cmd) const {
     case JobCommand::kBuild:
       return true;
     case JobCommand::kSave:
-      return job_ != nullptr;
+      return job_ != nullptr && !saving();
     case JobCommand::kSetPerformance:
       return job_ != nullptr;
     case JobCommand::kClose:
@@ -195,6 +204,93 @@ std::string JobModel::status_line() const {
   if (p.state == JobState::kStopped) s += " | stopped";
   if (p.state == JobState::kFinished) s += " | finished";
   return s;
+}
+
+Status JobModel::save_solution(const std::filesystem::path& file, gs::api::SaveMode mode) {
+  if (!job_) return command(JobCommand::kSave, {Code::kInvalidArgument, "nothing to save: build and solve first", ""});
+  if (saving()) return {Code::kBusy, "a save is already running", ""};
+  if (const Code c = command_result(progress_.state, JobCommand::kSave); c != Code::kOk)
+    return command(JobCommand::kSave,
+                   {c, c == Code::kBusy ? "stop the solve before saving" : "nothing solved to save", ""});
+  gs::api::Job* job = job_;
+  gs_api_job_retain(job);  // the helper thread's own reference
+  save_done_.store(false);
+  save_thread_ = std::thread([this, job, path = file.string(), mode] {
+    gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
+    gs::api::SaveResult r = job->save(path, mode);
+    gs_api_job_release(job);
+    {
+      std::lock_guard lk(save_mu_);
+      save_result_ = std::move(r);
+    }
+    save_done_.store(true, std::memory_order_release);
+  });
+  return {};
+}
+
+void JobModel::finish_save(Update& u) {
+  if (!save_thread_.joinable() || !save_done_.load(std::memory_order_acquire)) return;
+  save_thread_.join();
+  gs::api::SaveResult r;
+  {
+    std::lock_guard lk(save_mu_);
+    r = std::move(save_result_);
+  }
+  if (r.status.ok()) {
+    saved_ = true;
+    u.saved = true;
+    log_.push_back("Saved " + r.file + " (" + NumberFormat::bytes(r.bytes) + ")");
+    ++u.new_log_lines;
+  } else {
+    last_error_ = r.status;
+    u.save_failed = true;
+  }
+  last_save_ = std::move(r);
+}
+
+bool JobModel::has_unsaved_solve() const {
+  const JobState s = progress_.state;
+  return job_ && !saved_ && (s == JobState::kStopped || s == JobState::kFinished);
+}
+
+bool JobModel::is_solving() const {
+  const JobState s = progress_.state;
+  return job_ && (s == JobState::kRunning || s == JobState::kStopping);
+}
+
+bool JobModel::solver_below_ui() const {
+  return gs::api::schedules_below(solver_thread_class(), gs::api::kUiThreadClass);
+}
+
+JobModel::Stats JobModel::stats() const {
+  const auto& p = progress_;
+  Stats st;
+  if (p.state == JobState::kEmpty) return st;
+  st.iteration = NumberFormat::thousands(p.iteration);
+  st.elapsed = NumberFormat::seconds(p.elapsed_s);
+  if (p.ms_per_iteration > 0) st.it_per_s = NumberFormat::fixed(1000.0 / p.ms_per_iteration, 1) + " it/s";
+  if (const auto pct = metric("exploitability_pct")) st.exploitability = NumberFormat::fixed(*pct, 2) + "% pot";
+  if (const auto ch = metric("exploitability_chips")) st.exploitability_chips = NumberFormat::fixed(*ch, 3) + " chips";
+  if (const auto at = metric_iteration("exploitability_pct")) st.measured_at = "@ it " + std::to_string(*at);
+  if (p.eta_s >= 0 && p.state == JobState::kRunning) st.eta = NumberFormat::seconds(p.eta_s);
+  if (p.memory_bytes) st.memory = NumberFormat::bytes(p.memory_bytes);
+  st.backend = p.backend;
+  if (p.threads > 0) st.threads = std::to_string(p.threads);
+  static constexpr std::array<const char*, 3> kProfiles = {"Background", "Balanced", "Max"};
+  st.profile = kProfiles[size_t(p.perf) < 3 ? size_t(p.perf) : 1];
+  st.stop_reason = p.stop_reason;
+  if (p.values_iteration > 0) st.values_at = "values @ it " + std::to_string(p.values_iteration);
+  return st;
+}
+
+std::vector<std::pair<float, float>> JobModel::trace() const {
+  const auto& p = progress_;
+  const size_t n = std::min(p.trace_seconds.size(), p.trace_value.size());
+  std::vector<std::pair<float, float>> out;
+  out.reserve(n);
+  for (size_t i = 0; i < n; ++i)
+    if (std::isfinite(p.trace_value[i])) out.emplace_back(p.trace_seconds[i], p.trace_value[i]);
+  return out;
 }
 
 SolutionRef JobModel::solution() {

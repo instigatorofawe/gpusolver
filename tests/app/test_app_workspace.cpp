@@ -1,0 +1,314 @@
+// C3' Workspace over the stub engine: Build / Go / browse, the close guard and the rebuild question (D25,
+// U1-5), Save Solution on its helper thread, Stop and Save, browse mode from the saved .isol, text-input
+// key rules (U1-4), settings pushes (U1-8), spot edits and undo, every catalog command answered.
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "app/commands.hpp"
+#include "app/file_io.hpp"
+#include "app/workspace.hpp"
+#include "fixtures.hpp"
+#include "temp_dir.hpp"
+#include "test_framework.hpp"
+
+using namespace gs::app;
+namespace api = gs::api;
+namespace fs = std::filesystem;
+using K = Outcome::Kind;
+
+namespace {
+
+SpotDocument stub_doc(uint32_t iterations) {
+  SpotDocument d = default_spot_document();
+  d.engine.reset();  // the env's engine (the stub)
+  api::Targets t;
+  t.target_metric = 0;
+  t.max_iterations = iterations;
+  d.targets = t;
+  return d;
+}
+
+struct Harness {
+  ManualPoster ui;
+  std::vector<fs::path> used;
+  WorkspaceEnv env(const fs::path& root) {
+    WorkspaceEnv e;
+    e.engine_id = "hu_postflop_stub";
+    e.post_to_ui = ui.poster();
+    e.library_root = root;
+    e.on_file_used = [this](const fs::path& p) { used.push_back(p); };
+    return e;
+  }
+};
+
+// Ticks until `pred` holds (draining the UI queue), collecting the last tick.
+bool run_until(Workspace& w, ManualPoster& ui, double seconds, const std::function<bool(const Workspace::Tick&)>& pred) {
+  return test::wait_until(seconds, [&] {
+    ui.drain();
+    const auto t = w.tick();
+    ui.drain();
+    return pred(t);
+  });
+}
+
+bool solve(Workspace& w, ManualPoster& ui) {
+  if (!w.perform("tree.build").ok()) return false;
+  if (!run_until(w, ui, 10, [&](const auto&) { return w.job().state() == api::JobState::kReady; })) return false;
+  if (!w.perform("solver.go").ok()) return false;
+  return run_until(w, ui, 20, [&](const auto&) {
+    return w.job().state() == api::JobState::kFinished && w.browser().snapshot() && !w.browser().loading();
+  });
+}
+
+}  // namespace
+
+TEST(app_workspace_build_go_browse) {
+  test::TempDir tmp("ws1");
+  Harness h;
+  Workspace w(h.env(tmp / "lib"), Settings{}, stub_doc(30));
+  CHECK(w.tab() == Tab::kTree);
+  CHECK(!w.can("solver.go"));
+  CHECK(w.can("tree.build"));
+  CHECK(!w.can("nav.root"));  // nothing to browse yet
+  CHECK(solve(w, h.ui));
+  CHECK(w.browser().source() != nullptr);
+  CHECK(!w.can("solver.go") || w.job().can(JobCommand::kGo));  // Go resumes only when the engine allows
+  CHECK(w.can("file.save_solution"));
+  CHECK(w.job().has_unsaved_solve());
+
+  // Browser: units cycle, the node field, actions by key in display order, the line and the node panel.
+  CHECK(w.perform("view.tab.browser").ok());
+  CHECK(w.is_on("view.tab.browser") && !w.is_on("view.tab.tree"));
+  CHECK(w.is_on("view.units.chips"));
+  CHECK(w.perform("view.units").ok());
+  CHECK(w.is_on("view.units.pct"));
+  CHECK(w.perform("view.units.bb").ok());
+  CHECK(w.is_on("view.units.bb"));
+  CHECK(w.perform("view.grid.ip").ok());
+  CHECK(w.is_on("view.grid.ip") && !w.is_on("view.grid.actor"));
+  CHECK(w.perform("view.mode.ev").ok() && w.is_on("view.mode.ev"));
+  CHECK(w.browser().go_to_input("r:0:c"));
+  CHECK(run_until(w, h.ui, 10, [&](const auto&) { return !w.browser().loading(); }));
+  CHECK(w.browser().path() == "X");
+  CHECK(!w.browser().go_to_input("nonsense"));
+  CHECK(!w.browser().error().ok());
+  CHECK(w.take_action_key(1).ok());
+  CHECK(run_until(w, h.ui, 10, [&](const auto&) { return !w.browser().loading(); }));
+  CHECK_EQ(path_depth(w.browser().path()), 2);
+  const auto boxes = w.browser().line_boxes();
+  CHECK_EQ(boxes.size(), size_t(3));
+  if (boxes.size() == 3) {
+    CHECK(boxes[0].kind == LineBox::Kind::kDecision && !boxes[0].items.empty());
+    bool taken = false;
+    for (const auto& it : boxes[0].items) taken |= it.taken;
+    CHECK(taken);
+    CHECK(boxes[2].current);
+  }
+  const NodePanel p = w.browser().node_panel(NodeIdForm::kPio);
+  CHECK(p.node_id.rfind("r:0:c", 0) == 0);
+  CHECK(!p.board.empty() && !p.pot.empty());
+  CHECK(p.values_note != "not solved");
+  CHECK(w.browser().node_id(NodeIdForm::kCanonical) == w.browser().path());
+  CHECK(w.perform("nav.back").ok());
+  CHECK(w.perform("nav.root").ok());
+  CHECK(run_until(w, h.ui, 10, [&](const auto&) { return !w.browser().loading(); }));
+  CHECK(w.browser().path() == "-");
+  CHECK(!w.can("nav.up"));
+
+  // U1-4: a focused text field owns the bare keys.
+  w.set_text_input_active(true);
+  CHECK(!w.can("nav.action"));
+  CHECK(w.take_action_key(1).kind == K::kDisabled);
+  CHECK(w.can("nav.root"));  // ⌥⌘↑ is not a bare key
+  w.set_text_input_active(false);
+
+  // Panels and zoom.
+  CHECK(w.is_on("view.panel.node"));
+  CHECK(w.perform("view.panel.node").ok() && !w.is_on("view.panel.node"));
+  for (int i = 0; i < 5; ++i) w.perform("view.zoom_in");
+  CHECK_EQ(w.zoom(), 3);
+  CHECK(!w.can("view.zoom_in"));
+
+  // UI state goes into the document (not an edit).
+  w.remember_ui_state();
+  CHECK(w.document().doc().last_path == "-");
+  CHECK(w.document().doc().view.find("units=bb") != std::string::npos);
+  CHECK(!w.document().edited());
+  CHECK(w.favorite_title().find("-") != std::string::npos);
+}
+
+TEST(app_workspace_close_guard_and_save_solution) {
+  test::TempDir tmp("ws2");
+  Harness h;
+  Workspace w(h.env(tmp / "lib"), Settings{}, stub_doc(20));
+  CHECK(!w.close_prompt());  // nothing to lose yet
+  CHECK(solve(w, h.ui));
+
+  // Close with an unsaved solve: Save… asks for a file, saves on the helper thread, then closes.
+  Outcome o = w.perform("file.close");
+  CHECK(o.kind == K::kPrompt);
+  CHECK(o.prompt.kind == Prompt::Kind::kCloseUnsaved);
+  CHECK(o.prompt.buttons.front() == Answer::kSave);
+  CHECK(w.has_pending());
+  o = w.answer(Answer::kSave);
+  CHECK(o.kind == K::kNeedsPath);
+  CHECK(o.save_kind == SaveKind::kSolution);
+  CHECK(o.proposed.parent_path() == tmp / "lib/Solutions");
+  const fs::path file = tmp / "out/QsJh2h.isol";
+  fs::create_directories(file.parent_path());
+  o = w.save_to(file);
+  CHECK(o.ok());
+  bool closed = false;
+  CHECK(run_until(w, h.ui, 10, [&](const Workspace::Tick& t) {
+    closed |= t.close;
+    return closed;
+  }));
+  CHECK(fs::exists(file));
+  CHECK(w.job().solution_saved());
+  CHECK(!w.job().has_unsaved_solve());
+  CHECK_EQ(w.document().doc().solutions.size(), size_t(1));
+  CHECK(!w.document().doc().solutions.empty() && !w.document().doc().solutions[0].solution_id.empty());
+  CHECK(!h.used.empty() && h.used.back() == file);
+  CHECK(w.status_message().empty() || w.status_message().rfind("Saved", 0) == 0);
+}
+
+TEST(app_workspace_rebuild_question) {
+  test::TempDir tmp("ws3");
+  Harness h;
+  Workspace w(h.env(tmp / "lib"), Settings{}, stub_doc(20));
+  CHECK(solve(w, h.ui));
+  Outcome o = w.perform("tree.build");
+  CHECK(o.kind == K::kPrompt);
+  CHECK(o.prompt.kind == Prompt::Kind::kRebuildUnsaved);
+  CHECK(o.prompt.discard_title == "Discard and Rebuild");
+  CHECK(w.answer(Answer::kCancel).ok());
+  CHECK(!w.has_pending());
+  CHECK(w.job().state() == api::JobState::kFinished);  // nothing happened
+  o = w.perform("solver.reset");
+  CHECK(o.kind == K::kPrompt && o.prompt.discard_title == "Discard and Reset");
+  o = w.answer(Answer::kDiscard);
+  CHECK(o.ok());
+  CHECK(run_until(w, h.ui, 10, [&](const auto&) { return w.job().state() == api::JobState::kReady; }));
+  CHECK(!w.job().has_unsaved_solve());
+  CHECK(!w.close_prompt());
+}
+
+TEST(app_workspace_stop_and_save_then_browse) {
+  test::TempDir tmp("ws4");
+  Harness h;
+  const fs::path file = tmp / "run.isol";
+  {
+    Workspace w(h.env(tmp / "lib"), Settings{}, stub_doc(100000000));
+    CHECK(w.perform("tree.build").ok());
+    CHECK(run_until(w, h.ui, 10, [&](const auto&) { return w.job().state() == api::JobState::kReady; }));
+    CHECK(w.perform("solver.go").ok());
+    CHECK(run_until(w, h.ui, 10, [&](const auto&) { return w.job().state() == api::JobState::kRunning; }));
+    Outcome o = w.perform("file.close");
+    CHECK(o.kind == K::kPrompt);
+    CHECK(o.prompt.kind == Prompt::Kind::kCloseRunning);
+    CHECK(o.prompt.buttons.front() == Answer::kStopAndSave);
+    o = w.answer(Answer::kStopAndSave);
+    CHECK(o.kind == K::kNeedsPath);
+    CHECK(w.save_to(file).ok());
+    bool closed = false;
+    CHECK(run_until(w, h.ui, 20, [&](const Workspace::Tick& t) {
+      closed |= t.close;
+      return closed;
+    }));
+    CHECK(fs::exists(file));
+  }
+
+  // Browse mode: the .isol opens on the helper thread; no Build / Go; Edit Spot as New keeps the spot.
+  Workspace b(h.env(tmp / "lib"), Settings{}, {});
+  CHECK(b.open_solution(file).ok());
+  CHECK(b.browse_mode());
+  bool changed = false;
+  CHECK(run_until(b, h.ui, 10, [&](const Workspace::Tick& t) {
+    changed |= t.loader_changed;
+    return b.loader().phase() == SolutionLoader::Phase::kOpen && b.browser().snapshot() && !b.browser().loading();
+  }));
+  CHECK(changed);
+  CHECK(b.tab() == Tab::kBrowser);
+  CHECK(!b.can("tree.build") && !b.can("solver.go") && !b.can("file.save_solution"));
+  CHECK(b.can("nav.root"));
+  CHECK(!b.solution_id().empty());
+  CHECK(b.window_title() == "run.isol");
+  CHECK(!b.spot_as_new().spot_json.empty());
+  CHECK(!b.close_prompt());
+  CHECK(b.perform("file.close").kind == K::kClose);
+
+  // A file that is not a solution fails with a message.
+  Workspace bad(h.env(tmp / "lib"), Settings{}, {});
+  fs::create_directories(tmp / "x");
+  CHECK(write_file_atomic(tmp / "x/bad.isol", "not a solution"));
+  CHECK(bad.open_solution(tmp / "x/bad.isol").ok());
+  CHECK(run_until(bad, h.ui, 10, [&](const auto&) { return bad.loader().phase() == SolutionLoader::Phase::kFailed; }));
+  CHECK(bad.status_message().rfind("Cannot open", 0) == 0);
+}
+
+TEST(app_workspace_edits_settings_and_catalog) {
+  test::TempDir tmp("ws5");
+  Harness h;
+  Settings s;
+  s.files.autosave_solution = true;  // D25 makes it opt-in
+  Workspace w(h.env(tmp / "lib"), s, stub_doc(10));
+  CHECK(solve(w, h.ui));
+  // The finished solve was saved into Library/Solutions.
+  CHECK(run_until(w, h.ui, 10, [&](const auto&) { return w.job().solution_saved(); }));
+  CHECK(!w.job().has_unsaved_solve());
+  CHECK(fs::exists(tmp / "lib/Solutions"));
+  CHECK(!fs::is_empty(tmp / "lib/Solutions"));
+
+  // Edits: the backend is a document edit (undoable) that makes the tree stale.
+  CHECK(w.is_on("solver.backend.hybrid"));
+  CHECK(w.perform("solver.backend.cpu").ok());
+  CHECK(w.is_on("solver.backend.cpu"));
+  CHECK(w.document().edited());
+  CHECK(w.job().stale());
+  CHECK(!w.can("solver.go"));
+  CHECK(w.can("edit.undo"));
+  CHECK(w.perform("edit.undo").ok());
+  CHECK(w.is_on("solver.backend.hybrid"));
+  CHECK(!w.document().edited());
+  CHECK(w.edit_spot("Edit Ranges", R"({"schema":"gs.spot/1","start":{"board":"AsKd7c"}})"));
+  CHECK(w.document().undo_stack().undo_title() == "Undo Edit Ranges");
+  CHECK(w.window_title().find("Edited") != std::string::npos);
+  // Close with edits only: asks to save the spot.
+  const auto q = w.close_prompt();
+  CHECK(q && q->kind == Prompt::Kind::kCloseUnsaved && q->discard_title == "Don't Save");
+
+  // Performance follows the job.
+  CHECK(w.is_on("solver.perf.balanced"));
+  CHECK(w.perform("solver.perf.background").ok());
+  CHECK(w.is_on("solver.perf.background"));
+  CHECK(w.job().solver_thread_class() == api::ThreadClass::kUtility);
+
+  // U1-8: settings apply only when presentation values differ.
+  CHECK(!w.apply_settings(s));
+  Settings t = s;
+  t.appearance.palette = PalettePreset::kColourBlind;
+  CHECK(w.apply_settings(t));
+  CHECK(!w.apply_settings(t));
+  t.appearance.four_colour_deck = true;
+  CHECK(w.apply_settings(t));
+  t.solver.max_iterations = 5;  // not a presentation value
+  CHECK(!w.apply_settings(t));
+
+  // Every catalog command is answered: window commands are performed, enabled or not; the rest are the app's.
+  for (const auto& c : commands()) {
+    if (c.id == "file.close") continue;
+    const bool window = is_window_command(c.id);
+    if (!window) {
+      CHECK(w.perform(c.id).kind == K::kUnhandled);
+      continue;
+    }
+    if (c.bare_key && c.id != "nav.action") continue;  // ⌫ etc. need a browser target; covered above
+    const Outcome o = w.perform(c.id);
+    if (o.kind == K::kPrompt || o.kind == K::kNeedsPath) w.cancel_pending();
+    if (o.kind == K::kUnhandled) gs::test::report(__FILE__, __LINE__, "unhandled window command " + std::string(c.id));
+    CHECK(o.kind != K::kUnhandled);
+  }
+  CHECK(w.perform("nope").kind == K::kUnhandled);
+  CHECK(answer_title(Answer::kStopAndSave) == "Stop and Save…");
+}

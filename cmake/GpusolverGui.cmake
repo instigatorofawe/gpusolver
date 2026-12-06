@@ -25,18 +25,29 @@ endif()
 # C3' app core
 # ---------------------------------------------------------------------------------------------------------
 add_library(gpusolver_app STATIC
+  src/app/app_model.cpp
   src/app/browser_model.cpp
   src/app/cards.cpp
   src/app/commands.cpp
+  src/app/errors.cpp
+  src/app/file_io.cpp
   src/app/format.cpp
   src/app/grid_model.cpp
   src/app/hand_math.cpp
   src/app/job_model.cpp
+  src/app/library.cpp
+  src/app/line_view.cpp
+  src/app/node_path.cpp
   src/app/palette.cpp
   src/app/paths.cpp
   src/app/query_worker.cpp
+  src/app/recent_files.cpp
   src/app/settings.cpp
-  src/app/view_state.cpp)
+  src/app/solution_loader.cpp
+  src/app/spot_document.cpp
+  src/app/ui_state.cpp
+  src/app/view_state.cpp
+  src/app/workspace.cpp)
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gpusolver_app SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
@@ -57,6 +68,11 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_palette.cpp
     tests/app/test_app_settings.cpp
     tests/app/test_app_undo.cpp
+    tests/app/test_app_node_path.cpp
+    tests/app/test_app_documents.cpp
+    tests/app/test_app_threads.cpp
+    tests/app/test_app_workspace.cpp
+    tests/app/test_app_app_model.cpp
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)

@@ -1,0 +1,228 @@
+#include "app/line_view.hpp"
+
+#include <cmath>
+
+#include "app/cards.hpp"
+#include "app/hand_math.hpp"
+
+namespace gs::app {
+
+using gs::api::ActionKind;
+using gs::api::NodeKind;
+
+std::string action_label(const gs::api::Action& a, const NumberFormat& f) {
+  const char* name = nullptr;
+  switch (a.kind) {
+    case ActionKind::kFold:
+    case ActionKind::kCheck:
+    case ActionKind::kCall:
+      return a.label;
+    case ActionKind::kBet:
+      name = "Bet";
+      break;
+    case ActionKind::kRaise:
+      name = "Raise to";
+      break;
+    case ActionKind::kAllIn:
+      name = "All-in";
+      break;
+  }
+  switch (f.units) {
+    case Units::kChips:
+      return a.label;
+    case Units::kPotPercent:
+      return std::string(name) + " " + std::to_string(int(std::lround(a.pot_fraction * 100))) + "%";
+    case Units::kBigBlinds:
+      return std::string(name) + " " + f.amount(double(a.street_to), 0);
+  }
+  return a.label;
+}
+
+std::string action_help(const gs::api::Action& a, const NumberFormat& f) {
+  if (a.kind != ActionKind::kBet && a.kind != ActionKind::kRaise && a.kind != ActionKind::kAllIn) return a.label;
+  NumberFormat chips = f;
+  chips.units = Units::kChips;
+  return a.label + " · " + std::to_string(int(std::lround(a.pot_fraction * 100))) + "% pot · " +
+         chips.amount(double(a.total_commit), 0) + " total";
+}
+
+std::string seat_name(const gs::api::SeatVec& seats, int seat) {
+  if (seat >= 0 && size_t(seat) < seats.size()) {
+    const auto& s = seats[size_t(seat)];
+    if (!s.role.empty()) return s.role;
+    if (!s.id.empty()) return s.id;
+  }
+  return "Seat " + std::to_string(seat);
+}
+
+namespace {
+
+std::string seat_full_name(const gs::api::SeatVec& seats, int seat) {
+  if (seat >= 0 && size_t(seat) < seats.size()) {
+    const auto& s = seats[size_t(seat)];
+    if (!s.role.empty() && !s.id.empty() && s.role != s.id) return s.role + " (" + s.id + ")";
+  }
+  return seat_name(seats, seat);
+}
+
+// The last card of the deal step that ends `path`, or -1.
+int last_dealt(const std::string& path) {
+  const auto steps = parse_path(path);
+  if (!steps || steps->empty() || steps->back().kind != PathStep::Kind::kDeal || steps->back().cards.empty())
+    return -1;
+  return steps->back().cards.back();
+}
+
+// The last card of the k-th deal step of `path` (0-based), or -1.
+int nth_deal(const std::string& path, int k) {
+  const auto steps = parse_path(path);
+  if (!steps) return -1;
+  int i = 0;
+  for (const auto& s : *steps)
+    if (s.kind == PathStep::Kind::kDeal) {
+      if (i == k) return s.cards.empty() ? -1 : s.cards.back();
+      ++i;
+    }
+  return -1;
+}
+
+int deal_count(const std::string& path) {
+  const auto steps = parse_path(path);
+  if (!steps) return 0;
+  int n = 0;
+  for (const auto& s : *steps) n += s.kind == PathStep::Kind::kDeal;
+  return n;
+}
+
+std::string stacks_text(const gs::api::NodeHeader& h, const gs::api::SeatVec& seats, const NumberFormat& f) {
+  std::string out;
+  for (size_t i = 0; i < h.stacks.size(); ++i) {
+    if (i) out += " / ";
+    out += seat_name(seats, int(i)) + " " + f.amount(double(h.stacks[i]), double(h.pot));
+  }
+  return out;
+}
+
+}  // namespace
+
+std::vector<LineBox> build_line(const gs::api::NodeHeaderVec& line, const LineOptions& o) {
+  std::vector<LineBox> out;
+  out.reserve(line.size());
+  for (size_t i = 0; i < line.size(); ++i) {
+    const auto& h = line[i];
+    LineBox b;
+    b.path = h.path;
+    b.pio_id = h.pio_id.empty() ? pio_node_id(h.path) : h.pio_id;
+    b.current = i + 1 == line.size();
+    const std::string pot = o.format.amount(double(h.pot), double(h.pot));
+    b.help = b.pio_id + "  ·  pot " + pot + "  ·  stacks " + stacks_text(h, o.seats, o.format);
+    switch (h.kind) {
+      case NodeKind::kDecision: {
+        b.kind = LineBox::Kind::kDecision;
+        b.title = seat_name(o.seats, h.actor) + " " + pot;
+        const auto colors = o.palette.colors(h.actions);
+        for (const int a : band_permutation(h.actions, o.band_order)) {
+          LineItem it;
+          it.action = a;
+          it.label = action_label(h.actions[size_t(a)], o.format);
+          it.help = action_help(h.actions[size_t(a)], o.format);
+          it.taken = h.taken == a;
+          it.color = size_t(a) < colors.size() ? colors[size_t(a)] : Rgb{};
+          if (size_t(a) < h.action_freq.size()) {
+            it.freq = h.action_freq[size_t(a)];
+            it.freq_text = NumberFormat::percent(it.freq);
+          }
+          b.items.push_back(std::move(it));
+        }
+        break;
+      }
+      case NodeKind::kChance: {
+        b.kind = LineBox::Kind::kChance;
+        b.title = std::string(h.street == gs::api::Street::kFlop   ? "TURN"
+                              : h.street == gs::api::Street::kTurn ? "RIVER"
+                                                                   : "DEAL") +
+                  "  " + pot;
+        if (i + 1 < line.size()) {
+          const int card = last_dealt(line[i + 1].path);
+          if (card >= 0) {
+            b.card = card_name(card);
+            if (!o.resolved_path.empty()) {
+              const int solved = nth_deal(o.resolved_path, deal_count(line[i + 1].path) - 1);
+              if (solved >= 0 && solved != card) b.solved_as = card_name(solved);
+            }
+          }
+        }
+        break;
+      }
+      case NodeKind::kTerminalFold:
+        b.kind = LineBox::Kind::kFold;
+        b.title = "END  " + pot;
+        break;
+      case NodeKind::kTerminalShowdown:
+        b.kind = LineBox::Kind::kShowdown;
+        b.title = "END  " + pot;
+        break;
+    }
+    out.push_back(std::move(b));
+  }
+  return out;
+}
+
+std::string rebranch_path(const gs::api::NodeHeaderVec& line, size_t box, int action) {
+  if (box >= line.size()) return {};
+  const auto& h = line[box];
+  if (action < 0 || size_t(action) >= h.actions.size()) return {};
+  const std::string& t = h.actions[size_t(action)].token;
+  return h.path.empty() || h.path == "-" ? t : h.path + "/" + t;
+}
+
+NodePanel build_node_panel(const gs::api::NodeView& n, const NumberFormat& f, NodeIdForm form) {
+  NodePanel p;
+  const auto& h = n.header;
+  p.node_id = form == NodeIdForm::kPio && !h.pio_id.empty() ? h.pio_id : display_node_id(h.path, form);
+  for (size_t i = 0; i < h.board.size(); ++i) p.board += (i ? " " : "") + card_name(h.board[i]);
+  p.pot = f.amount(double(h.pot), double(h.pot));
+  p.stacks = stacks_text(h, n.seats, f);
+  switch (h.kind) {
+    case NodeKind::kDecision:
+      p.to_act = seat_full_name(n.seats, h.actor) + " to act";
+      break;
+    case NodeKind::kChance:
+      p.to_act = h.street == gs::api::Street::kFlop ? "Turn card" : "River card";
+      break;
+    case NodeKind::kTerminalFold:
+      p.to_act = "Fold";
+      break;
+    case NodeKind::kTerminalShowdown:
+      p.to_act = "Showdown";
+      break;
+  }
+  const bool have_values = !n.ev.empty() || !n.seat_ev.empty();
+  for (size_t s = 0; s < n.seats.size(); ++s) {
+    SeatValues v;
+    v.name = seat_full_name(n.seats, int(s));
+    v.acting = h.kind == NodeKind::kDecision && h.actor == int(s);
+    const RangeSummary sum = range_summary(n, int(s));
+    const double combos = s < n.seat_combos.size() ? n.seat_combos[s] : sum.combos;
+    v.combos = NumberFormat::fixed(combos, 1) + " combos";
+    const std::optional<double> ev = s < n.seat_ev.size() ? std::optional<double>(n.seat_ev[s]) : sum.ev;
+    const std::optional<double> eq =
+        s < n.seat_equity.size() ? std::optional<double>(n.seat_equity[s]) : sum.equity;
+    const std::optional<double> eqr = s < n.seat_eqr.size() ? std::optional<double>(n.seat_eqr[s]) : sum.eqr;
+    if (ev && std::isfinite(*ev)) v.ev = "EV " + f.ev(*ev, double(h.pot));
+    if (eq && std::isfinite(*eq)) v.equity = "Eq " + NumberFormat::percent(*eq);
+    if (eqr && std::isfinite(*eqr)) v.eqr = "EQR " + NumberFormat::percent(*eqr, 0);
+    p.seats.push_back(std::move(v));
+  }
+  p.values_stale = n.values_stale;
+  if (n.iteration == 0)
+    p.values_note = "not solved";
+  else if (have_values || n.values_iteration > 0) {
+    p.values_note = "values @ it " + std::to_string(n.values_iteration);
+    if (n.values_stale) p.values_note += " (stale)";
+    if (n.values_estimated) p.values_note += " ≈ estimated";
+  }
+  return p;
+}
+
+}  // namespace gs::app
