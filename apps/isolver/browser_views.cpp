@@ -216,8 +216,6 @@ void BrowserViews::apply_state() {
   const gs::app::BrowserModel& bm = ws_->browser();
   const auto& p = ws_->panels();
   b.set_has_source(bm.source() != nullptr);
-  const auto* s = bm.snapshot();
-  b.set_loading(bm.loading() && s && s->node().header.path != bm.path());
   b.set_show_node(p.node);
   b.set_show_combo(p.combo);
   b.set_show_dock(p.dock);
