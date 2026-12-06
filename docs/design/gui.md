@@ -1872,3 +1872,16 @@ list still overrides.
 | W0-14 | C4 (§2 of node_paths.md) | Isomorphic resolution is the engine's rule (`isomorphism.hpp`): a suit swap is a symmetry only if it maps the **root** board to itself and fixes every card dealt after the root; equal rank sets on the board so far are not enough (rainbow QsJh2d + turn 2c has none). The vectors cover every turn with rivers and are checked against `next_card_outcomes` (`api_path_vectors_engine_resolution`) | review: the first C4 text and the stub used the board-so-far rule, which reads river data from a non-equivalent subtree |
 | W0-15 | C5 / C9 values | Range-level values (`seat_ev`, `seat_equity`, `seat_eqr`, `action_ev_avg`) weight combos by reach × opponent matchups (pfs / `RootValues` normalization), `action_freq` by reach alone; MES everywhere (Progress metrics, gs.sol `summary/root`) is the pot share `best_response_values() + pot / 2`; gs.sol u16 strategies use largest-remainder rounding (every action within 1/65535) | review: plain reach weights do not sum to the pot under card removal (98.99 of 100 on the golden); the golden mixed two MES conventions; the last action could collect (k−1)/2 units of rounding error |
 | W0-16 | Determinism hooks | `JobCoreOptions::fixed_batch` / `simulated_ms_per_iteration` and the internal engine id `hu_postflop_fixtures` make `dump_fixtures` byte-reproducible (fixed 10-iteration batches, simulated time); the stub rejects malformed spot JSON (Build → Failed) and `MockJob` fails builds on an invalid board / player count | review: fixture diffs were timing noise; U3's error path could not be exercised before E4 |
+
+## Appendix C. E4 / E4b implementation notes and deviations
+
+Recorded by `gui/e4-spot`; details in docs/design/spot_adapter.md (§9 lists the deviations E4-1 … E4-7).
+
+| # | Area | Deviation | Reason |
+|---|---|---|---|
+| E4-1 | C1 (additive) | `Diagnostic::line`; `export_pio_config` / `import_pio_config` in poker.hpp | Tree > Copy / Paste Config (§2.3, decision 3) needs a facade entry with line diagnostics |
+| E4-2 | C2 (additive) | optional per-seat `add_allin` / `dont_3bet` in `tree.sizes.<street>[]`; donk size `"none"` | Pio's flags are per street and player, and its empty donk field means "no donk" while our `""` already meant "regular sizes" |
+| E4-3 | diagnostics.md | a range with every combo blocked by the board is an error | no solver can be built |
+| E4-4 | §2.3 options | `cap_mode` defaults to `nl` (schema); the engine's former `max_raises` behaviour is `limit` | the schema is the contract; goldens have no cap |
+| E4-5 | `Estimate` | `decisions` = template decision nodes per street; `bytes` = arena only | matches the tree block and the build log; workspaces depend on the thread count |
+| E4-6 | §2.14 item 9 | the Pio tree configuration format (`#Key#Value`, `#TreeBuilding#V2`) is taken from public saved-config examples | no official specification is published |

@@ -27,7 +27,9 @@ Status: **frozen in W0** (gui.md §5.1, §6.1 C2). JSON Schema draft 2020-12.
     stack), `add_allin` (`{max_pot_pct}`: add an all-in only where another size exists and the all-in is at
     most that % of the pot), `raise_cap` + `cap_mode` (betting cap per street; `nl`: the last bet is
     all-in, `limit`: call only), `dont_3bet`, `force_flop`, `min_bet` (chips), `one_size_after_raise`
-    (replacement sizes after a raise);
+    (replacement sizes after a raise); E4 additions: per street and seat `add_allin` / `dont_3bet` overrides in
+    `sizes.<street>[]` (Pio's flags are per street and player) and the donk size `"none"` (no leading bet,
+    Pio's empty donk field; `""` keeps meaning "OOP's regular bet sizes");
   - `edits` is reserved for tree edits (v0.2, E8).
 - Unknown keys are rejected (`additionalProperties: false`) except under `engine.options` in the spotdoc
   (engine-specific JSON, D37) and `ui`.
@@ -62,6 +64,7 @@ Vectors: `tests/fixtures/spot/vectors.json` (`{in, out}` pairs), and the canonic
 
 `check_spot` returns `normalized_json`: the canonical form after filling every default explicitly, sizes
 rewritten in engine syntax, ranges in the engine's compact text form, board cards sorted within the flop.
-The spot key is `"<version>:<hex digest of normalized_json>"`; E4 fixes the digest (proposed: the first
-32 hex digits of SHA-256); only the `<version>:` prefix is contract, since keys are an index column (D36). Normalization never changes meaning: the
+The spot key is `"<version>:<hex digest of normalized_json>"`; E4 fixed the digest: the first 32 hex digits
+of SHA-256 (`1:74ad722b5cf2dcc96b818f781a35ceb8` for S3 QsJh2h); only the `<version>:` prefix is contract,
+since keys are an index column (D36). The full normalization rules are in docs/design/spot_adapter.md §4. Normalization never changes meaning: the
 tree built from the original and from the normalized spot is identical (tree fingerprint, gsol_format.md).

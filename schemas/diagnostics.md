@@ -21,9 +21,9 @@ Build). Messages are engine wording (e.g. `RangeParseError`'s token message); th
 | `/start/pot` | error | ≤ 0 |
 | `/start/in_hand` | error | unknown seat id, or not every player |
 | `/start/to_act` | error | not the first seat to act postflop |
-| `/start/committed/<id>` | warning | committed amounts do not sum to the pot |
+| `/start/committed/<id>` | warning / info | committed amounts sum to more than the pot (warning); less (info: dead money); unknown seat id (error) |
 | `/ranges/<id>` | error | parse error (message names the token); empty range; unknown seat id |
-| `/ranges/<id>` | warning | every combo of the range conflicts with the board |
+| `/ranges/<id>` | error | every combo of the range conflicts with the board (E4: error, no solver can be built) |
 | `/tree/kind` | error | `rules` (not implemented by the HU engine) |
 | `/tree/syntax` | error | unknown syntax |
 | `/tree/sizes/<street>/<i>/seat` | error | unknown seat id, or a seat listed twice on a street |
@@ -40,5 +40,17 @@ Build). Messages are engine wording (e.g. `RangeParseError`'s token message); th
 | `/tree/one_size_after_raise/bet`, `/tree/one_size_after_raise/raise` | error | parse error |
 | `/tree/edits` | warning | non-empty before v0.2 (ignored) |
 | `/tree` | warning | estimated tree too large for RAM (also in `Estimate.warnings`) |
+| `/tree` | error | the tree builder rejects the configuration (more than 16 actions at a node, a forced flop action without sizes) (E4) |
+| `<any>/<member>` | error | unknown member (`additionalProperties: false`) (E4) |
+| `/players/<i>/id`, `/players/<i>/role` | error | malformed seat id; both seats with the same role (E4) |
+| `/game/ante` | error | negative (E4) |
+| `/tree/sizes/<street>/<i>/add_allin`, `/tree/sizes/<street>/<i>/dont_3bet` | error / warning | not a boolean; `dont_3bet` on the OOP seat is ignored (warning) (E4) |
+| `/tree/sizes/donk/<street>` | warning | donk sizes for a street that has no previous street in the tree (ignored) (E4) |
+| `/tree/force_flop` | warning | set on a spot that does not start on the flop (ignored) (E4) |
+| `/game/chip_unit` | error | also for pot and stacks that are not multiples of it; `Nc` sizes and `min_bet` report at their own pointer (E4) |
+
+E4 notes: `check_spot` reports every problem it finds, not only the first; `SpotCheck.status.location` is the
+first error's pointer. Pio configuration import / export diagnostics (`import_pio_config`,
+`export_pio_config`) use the same struct with `Diagnostic.line` set (docs/design/spot_adapter.md §6).
 
 Swift: `Diagnostic.pointer` (SuiteCore); `SolverError.location` for a failed build.
