@@ -1,0 +1,15 @@
+// Component-local look (C10', S1): what the components draw beyond ui/theme.slint (shared, unchanged).
+// Colours of data (actions, heat maps, suits) never live here: they come from the C3' app core.
+import { Theme } from "../theme.slint";
+
+export global PkStyle {
+    out property <color> focus: #ffd54a;                              // keyboard focus ring (inset)
+    out property <color> selection: #2ad4c8;                          // ⇧/⌘-click multi-selection (inset)
+    out property <color> hatch: #6a6a6a;                              // board-blocked cells
+    out property <color> card-face: #ececec;                          // card faces (light, for suit contrast)
+    out property <color> card-dead: #3a3a3a;
+    out property <color> chip-bg: #303030;
+    out property <color> header-text: Theme.text-dim;
+    out property <length> outline: 2px;
+    out property <length> radius: 4px;
+}

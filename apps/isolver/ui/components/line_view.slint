@@ -1,0 +1,132 @@
+// C10' LineView: Pio's tree strip (gui.md §2.5 "Line view"). One box per node on the line: decision boxes
+// list every action with its range frequency and mark the action taken; chance boxes show the dealt card
+// ("~" when it was solved through an isomorphic one); the current node is highlighted. Clicking an action
+// in any box reports (box, engine action) for re-branching; clicking a chance box opens the card picker.
+// Boxes come from gs::app::line_boxes() (pk_line.hpp). Component-only structs live here, not in types.slint.
+import { Theme } from "../theme.slint";
+import { PkStyle } from "style.slint";
+
+export struct LineEntryData {
+    action: int,        // engine index
+    label: string,      // "Bet 18"
+    freq-text: string,  // "52%"
+    color: color,
+    taken: bool,
+}
+
+export struct LineBoxData {
+    kind: int,          // 0 decision, 1 chance, 2 terminal
+    title: string,      // "OOP 55", "TURN"
+    entries: [LineEntryData],
+    card: string,       // chance: "8♦" ("" = not dealt yet)
+    card-color: color,
+    isomorphic: bool,
+    description: string,
+    current: bool,
+}
+
+export component LineView inherits Rectangle {
+    in property <[LineBoxData]> boxes;
+    in property <length> box-width: 128px;
+    callback action-clicked(int /* box */, int /* engine action */);
+    callback chance-clicked(int /* box */);
+    callback box-clicked(int /* box */);
+
+    background: Theme.window-bg;
+    clip: true;
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Line";
+
+    private property <length> row-h: 17px;
+    private property <length> pitch: box-width + 22px;
+    // Keep the current (last) box in view: shift the strip left when it is longer than the view.
+    private property <length> shift: Math.max(0px, boxes.length * pitch - 22px + 12px - root.width);
+
+    for b[i] in boxes: Rectangle {
+        x: 6px + i * pitch - shift;
+        y: 4px;
+        width: box-width;
+        height: root.height - 8px;
+        border-radius: PkStyle.radius;
+        background: Theme.panel-bg;
+        border-width: b.current ? 2px : 1px;
+        border-color: b.current ? Theme.accent : Theme.panel-border;
+        accessible-role: AccessibleRole.groupbox;
+        accessible-label: b.description;
+
+        Text {
+            x: 6px;
+            y: 3px;
+            text: b.title;
+            color: Theme.text;
+            font-size: Theme.font-small;
+            font-weight: 700;
+        }
+        for e[j] in b.entries: Rectangle {
+            x: 3px;
+            y: 20px + j * row-h;
+            width: parent.width - 6px;
+            height: row-h;
+            border-radius: 2px;
+            background: e.taken ? e.color.with-alpha(0.3) : entry-area.has-hover ? Theme.panel-border : transparent;
+            accessible-role: AccessibleRole.button;
+            accessible-label: e.label + " " + e.freq-text + (e.taken ? ", taken" : "");
+            accessible-action-default => { root.action-clicked(i, e.action); }
+            Rectangle { x: 2px; y: 3px; width: 4px; height: parent.height - 6px; background: e.color; }
+            Text {
+                x: 10px;
+                text: (e.taken ? "› " : "") + e.label;
+                color: Theme.text;
+                font-size: Theme.font-small;
+                font-weight: e.taken ? 700 : 400;
+                vertical-alignment: center;
+            }
+            Text {
+                x: parent.width - self.width - 4px;
+                text: e.freq-text;
+                color: Theme.text-dim;
+                font-size: Theme.font-small;
+                vertical-alignment: center;
+            }
+            entry-area := TouchArea { clicked => { root.action-clicked(i, e.action); } }
+        }
+        if b.kind == 1: Rectangle {
+            x: (parent.width - 36px) / 2;
+            y: 22px;
+            width: 36px;
+            height: 44px;
+            border-radius: PkStyle.radius;
+            background: b.card == "" ? transparent : PkStyle.card-face;
+            border-width: 1px;
+            border-color: card-area.has-hover ? Theme.hover-outline : Theme.panel-border;
+            accessible-role: AccessibleRole.button;
+            accessible-label: b.description;
+            accessible-action-default => { root.chance-clicked(i); }
+            Text {
+                text: b.card == "" ? "?" : b.card;
+                color: b.card == "" ? Theme.text-dim : b.card-color;
+                font-size: 15px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if b.isomorphic: Text { x: parent.width - self.width - 2px; y: 0px; text: "~"; color: #555555; font-size: Theme.font-small; font-weight: 700; }
+            card-area := TouchArea { clicked => { root.chance-clicked(i); } }
+        }
+        TouchArea {  // the title row selects the node
+            y: 0px;
+            width: parent.width;
+            height: 20px;
+            clicked => { root.box-clicked(i); }
+        }
+    }
+    // Arrows between the boxes.
+    for b[i] in boxes: Text {
+        visible: i + 1 < boxes.length;
+        x: 6px + i * pitch + box-width + 4px - shift;
+        y: 18px;
+        text: "→";
+        color: Theme.text-dim;
+        font-size: Theme.font-normal;
+    }
+}

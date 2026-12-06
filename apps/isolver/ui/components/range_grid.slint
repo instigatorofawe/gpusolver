@@ -1,6 +1,15 @@
-// C10' RangeGrid: the 13 x 13 range editor / preview (gui.md §2.4, §5.2). S0 stub: draws weights as fill
-// height and reports painting; brushes, locks and the suit sub-grid arrive with S1 / U3.
+// C10' RangeGrid: the 13 x 13 range editor / preview (gui.md §2.4, §5.2). Each class shows the mean weight
+// of its live combos as a bottom-aligned fill (height = weight); board-blocked classes are hatched.
+//
+// Input (reported, never interpreted here; gs::app::RangeStroke in src/app/pk_range.hpp decides):
+//   press          stroke-started(class, erase = ⌥, rect = ⇧); drag: stroke-moved(class) once per class
+//                  entered; release: paint-finished() (one undo step)
+//   keyboard       arrows move `focus-cell`; Space / Return: key-painted(focus, false); Delete / Backspace:
+//                  key-painted(focus, true); 0-4: brush-preset-requested(0..4)
+// The S0 callback paint(class, weight) still fires on the press and on every class entered (weight = the
+// brush, 0 with ⌥), for hosts that need no toggle or rectangle logic.
 import { Theme } from "../theme.slint";
+import { PkStyle } from "style.slint";
 
 export component RangeGrid inherits Rectangle {
     in property <[float]> weights;           // 169 class weights 0..1 (grid order), the class's mean weight
@@ -11,38 +20,166 @@ export component RangeGrid inherits Rectangle {
     callback paint(int /* class */, float /* weight */);           // click or drag over a cell
     callback paint-finished();                                       // end of a stroke: one undo step
 
+    // S1 additions.
+    in property <[bool]> blocked;            // 169: every combo touches the board (hatched, not paintable)
+    in property <[string]> weight-texts;     // 169: "0.50" for partial weights, else ""
+    in property <[string]> descriptions;     // 169 accessibility texts ("AKs: weight 50.0%, 2.0 of 4 combos")
+    in property <color> fill-text-color: #111111;  // labels on a (nearly) full fill: legible on fill-color
+    in property <string> caption;            // "412.0 combos (31.1%)" (accessible label of the grid)
+    in-out property <int> focus-cell: -1;
+    in property <bool> show-focus: false;     // draw the focus ring without keyboard focus (gallery)
+    out property <int> hovered-cell: -1;
+    callback stroke-started(int /* class */, bool /* erase: ⌥ */, bool /* rectangle: ⇧ */);
+    callback stroke-moved(int /* class */);
+    callback key-painted(int /* class */, bool /* erase */);
+    callback brush-preset-requested(int /* 0..4 */);
+
+    public function focus-grid() { fs.focus(); }
+
     background: Theme.window-bg;
-    private property <length> cw: (self.width - 12px) / 13;
-    private property <length> ch: (self.height - 12px) / 13;
+    clip: true;
+    accessible-role: AccessibleRole.table;
+    accessible-label: caption != "" ? "Range grid, " + caption : "Range grid";
+
+    private property <length> gap: Theme.cell-gap;
+    private property <length> cw: (self.width - 12 * gap) / 13;
+    private property <length> ch: (self.height - 12 * gap) / 13;
+    private property <length> label-size: Math.clamp(ch * 0.3, 8px, 15px);
+    private property <float> brush: Math.clamp(brush-weight, 0, 1);
+    private property <bool> stroking: false;
+    private property <bool> stroke-erase: false;
+    private property <int> last-cell: -1;
+
     for w[i] in weights: Rectangle {
-        x: Math.mod(i, 13) * (cw + 1px);
-        y: Math.floor(i / 13) * (ch + 1px);
+        x: Math.mod(i, 13) * (cw + gap);
+        y: Math.floor(i / 13) * (ch + gap);
         width: cw;
         height: ch;
-        background: Theme.not-in-range;
-        Rectangle {
-            y: parent.height * (1 - w);
-            height: parent.height * w;
+        background: (i < blocked.length && blocked[i]) ? Theme.blocked : Theme.not-in-range;
+        clip: true;
+        accessible-role: AccessibleRole.button;
+        accessible-label: i < descriptions.length ? descriptions[i] : (i < labels.length ? labels[i] : "");
+        accessible-value: i < weight-texts.length ? weight-texts[i] : "";
+        accessible-action-default => { root.key-painted(i, false); }
+        if w > 0: Rectangle {
+            y: parent.height * (1 - Math.min(w, 1));
+            height: parent.height * Math.min(w, 1);
             background: fill-color;
         }
+        if i < blocked.length && blocked[i]: Path {
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 0 10 L 10 0 M 0 5 L 5 0 M 5 10 L 10 5";
+            stroke: PkStyle.hatch;
+            stroke-width: 1px;
+        }
         Text {
-            x: 2px;
-            text: labels[i];
-            font-size: Theme.font-small;
-            color: Theme.text;
+            x: 3px;
+            y: 2px;
+            text: i < labels.length ? labels[i] : "";
+            font-size: label-size;
+            font-weight: 600;
+            color: w >= 0.8 ? fill-text-color : Theme.text;
+        }
+        if i < weight-texts.length && weight-texts[i] != "" && cw >= 30px: Text {
+            x: parent.width - self.width - 3px;
+            y: parent.height - self.height - 2px;
+            text: weight-texts[i];
+            font-size: label-size * 0.8;
+            color: w >= 0.2 ? fill-text-color : Theme.text;
         }
     }
-    TouchArea {
-        enabled: editable;
-        function cell-at(px: length, py: length) -> int {
-            return Math.clamp(Math.floor(py / (ch + 1px)), 0, 12) * 13 + Math.clamp(Math.floor(px / (cw + 1px)), 0, 12);
+
+    if focus-cell >= 0 && (fs.has-focus || show-focus): Rectangle {
+        x: Math.mod(focus-cell, 13) * (cw + gap) + 2px;
+        y: Math.floor(focus-cell / 13) * (ch + gap) + 2px;
+        width: cw - 4px;
+        height: ch - 4px;
+        border-width: 1.5px;
+        border-color: PkStyle.focus;
+    }
+    if hovered-cell >= 0: Rectangle {
+        x: Math.mod(hovered-cell, 13) * (cw + gap) - 1px;
+        y: Math.floor(hovered-cell / 13) * (ch + gap) - 1px;
+        width: cw + 2px;
+        height: ch + 2px;
+        border-width: 2px;
+        border-color: Theme.hover-outline;
+    }
+
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (weights.length == 0) { return reject; }
+            if (e.text == Key.UpArrow || e.text == Key.DownArrow || e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                if (root.focus-cell < 0) {
+                    root.focus-cell = 0;
+                } else {
+                    let r = Math.floor(root.focus-cell / 13) + (e.text == Key.DownArrow ? 1 : e.text == Key.UpArrow ? -1 : 0);
+                    let c = Math.mod(root.focus-cell, 13) + (e.text == Key.RightArrow ? 1 : e.text == Key.LeftArrow ? -1 : 0);
+                    root.focus-cell = Math.clamp(r, 0, 12) * 13 + Math.clamp(c, 0, 12);
+                }
+                return accept;
+            }
+            if (!root.editable) { return reject; }
+            if ((e.text == Key.Space || e.text == Key.Return) && root.focus-cell >= 0) {
+                root.key-painted(root.focus-cell, false);
+                return accept;
+            }
+            if ((e.text == Key.Delete || e.text == Key.Backspace) && root.focus-cell >= 0) {
+                root.key-painted(root.focus-cell, true);
+                return accept;
+            }
+            if (e.text == "0" || e.text == "1" || e.text == "2" || e.text == "3" || e.text == "4") {
+                root.brush-preset-requested(e.text == "0" ? 0 : e.text == "1" ? 1 : e.text == "2" ? 2 : e.text == "3" ? 3 : 4);
+                return accept;
+            }
+            return reject;
         }
-        pointer-event(e) => {
-            if (e.kind == PointerEventKind.down) { root.paint(self.cell-at(self.mouse-x, self.mouse-y), e.modifiers.alt ? 0 : brush-weight); }
-            if (e.kind == PointerEventKind.up) { root.paint-finished(); }
-        }
-        moved => {
-            if (self.pressed) { root.paint(self.cell-at(self.mouse-x, self.mouse-y), brush-weight); }
+
+        TouchArea {
+            function cell-at(px: length, py: length) -> int {
+                if (weights.length == 0) { return -1; }
+                return Math.clamp(Math.floor(py / (ch + gap)), 0, 12) * 13 + Math.clamp(Math.floor(px / (cw + gap)), 0, 12);
+            }
+            function is-blocked(c: int) -> bool {
+                return c >= 0 && c < blocked.length && blocked[c];
+            }
+            changed has-hover => {
+                if (!self.has-hover) { root.hovered-cell = -1; }
+            }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move) {
+                    // Hover (`moved` below fires only while a button is down).
+                    root.hovered-cell = self.cell-at(self.mouse-x, self.mouse-y);
+                    return;
+                }
+                if (e.button != PointerEventButton.left) { return; }
+                if (e.kind == PointerEventKind.down) {
+                    fs.focus();
+                    let c = self.cell-at(self.mouse-x, self.mouse-y);
+                    root.hovered-cell = c;
+                    if (!root.editable || c < 0) { return; }
+                    root.focus-cell = c;
+                    root.stroking = true;
+                    root.stroke-erase = e.modifiers.alt;
+                    root.last-cell = c;
+                    root.stroke-started(c, e.modifiers.alt, e.modifiers.shift);
+                    if (!self.is-blocked(c)) { root.paint(c, e.modifiers.alt ? 0 : root.brush); }
+                } else if (e.kind == PointerEventKind.up && root.stroking) {
+                    root.stroking = false;
+                    root.last-cell = -1;
+                    root.paint-finished();
+                }
+            }
+            moved => {
+                let c = self.cell-at(self.mouse-x, self.mouse-y);
+                root.hovered-cell = c;
+                if (!root.stroking || c < 0 || c == root.last-cell) { return; }
+                root.last-cell = c;
+                root.stroke-moved(c);
+                if (!self.is-blocked(c)) { root.paint(c, root.stroke-erase ? 0 : root.brush); }
+            }
         }
     }
 }

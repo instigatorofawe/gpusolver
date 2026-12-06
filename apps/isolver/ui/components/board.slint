@@ -1,30 +1,51 @@
-// C10' BoardSlots: five card slots for the spot's board (gui.md §2.3 "Board"), typed or picked. S0 stub.
+// C10' BoardSlots: the spot's board as card slots (gui.md §2.3 "Board", §5.2): flop, turn, river with a gap
+// before the turn and the river; empty slots are outlined. Clicking a slot (filled or empty) reports it.
 import { CardData } from "../types.slint";
 import { Theme } from "../theme.slint";
+import { PkStyle } from "style.slint";
 
 export component BoardSlots inherits HorizontalLayout {
-    in property <[CardData]> slots;   // 5 entries; card -1 = empty
+    in property <[CardData]> slots;   // 5 entries (3 for a flop picker); card -1 = empty
     in property <bool> editable: true;
     callback slot-clicked(int /* slot */);
+
+    // S1 additions.
+    in property <int> highlighted: -1;       // the slot being chosen (accent ring)
+    in property <[string]> descriptions;     // per slot ("Turn: 8♦", "River: empty")
+    in property <[color]> suit-colors: [#111111, #d0312d, #d0312d, #111111];  // by suit c d h s
+    in property <length> card-width: 30px;
+    in property <length> card-height: 40px;
+
     spacing: 4px;
+    alignment: start;
     for s[i] in slots: Rectangle {
-        width: 30px;
-        height: 40px;
-        border-radius: 3px;
-        border-width: 1px;
-        border-color: Theme.panel-border;
-        background: s.card < 0 ? Theme.window-bg : #f2f2f2;
-        Text {
-            text: s.card < 0 ? "" : s.label;
-            color: Math.mod(s.card, 4) == 1 || Math.mod(s.card, 4) == 2 ? #c0392b : #111111;
-            font-size: 14px;
-            font-weight: 700;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-        TouchArea {
-            enabled: editable;
-            clicked => { root.slot-clicked(i); }
+        // A gap before the turn and the river.
+        width: card-width + (i == 3 || i == 4 ? 6px : 0px);
+        height: card-height;
+        accessible-role: AccessibleRole.button;
+        accessible-enabled: root.editable;
+        accessible-label: i < descriptions.length ? descriptions[i] : (s.card < 0 ? "empty" : s.label);
+        accessible-action-default => { if (root.editable) { root.slot-clicked(i); } }
+        Rectangle {
+            x: parent.width - card-width;
+            width: card-width;
+            height: card-height;
+            border-radius: PkStyle.radius;
+            border-width: i == root.highlighted ? 2px : 1px;
+            border-color: i == root.highlighted ? Theme.accent : s.card < 0 ? Theme.text-dim.with-alpha(0.6) : Theme.panel-border;
+            background: s.card < 0 ? transparent : PkStyle.card-face;
+            Text {
+                text: s.card < 0 ? "" : s.label;
+                color: s.card < 0 ? Theme.text-dim : suit-colors[Math.mod(s.card, 4)];
+                font-size: Math.clamp(card-height * 0.38, 10px, 22px);
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                enabled: root.editable;
+                clicked => { root.slot-clicked(i); }
+            }
         }
     }
 }

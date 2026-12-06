@@ -34,6 +34,7 @@ add_library(gpusolver_app STATIC
   src/app/job_model.cpp
   src/app/palette.cpp
   src/app/paths.cpp
+  src/app/pk_cards.cpp src/app/pk_combo.cpp src/app/pk_grid.cpp src/app/pk_line.cpp src/app/pk_range.cpp src/app/pk_samples.cpp  # S1 components (PokerUI port)
   src/app/query_worker.cpp
   src/app/settings.cpp
   src/app/view_state.cpp)
@@ -55,6 +56,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_job_model.cpp
     tests/app/test_app_browser_model.cpp
     tests/app/test_app_palette.cpp
+    tests/app/test_app_pk_cards.cpp tests/app/test_app_pk_combo.cpp tests/app/test_app_pk_grid.cpp tests/app/test_app_pk_line.cpp tests/app/test_app_pk_range.cpp
     tests/app/test_app_settings.cpp
     tests/app/test_app_undo.cpp
     tests/app/fixtures.cpp)
@@ -138,3 +140,4 @@ else()
 endif()
 # The prototype solves the S3 spot of schemas/examples by default.
 message(STATUS "isolver_gui: Slint ${GPUSOLVER_SLINT_TAG} (static library)")
+include(${PROJECT_SOURCE_DIR}/cmake/IsolverComponents.cmake)  # S1 components: gallery + input tests

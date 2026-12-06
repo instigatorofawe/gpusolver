@@ -1,0 +1,226 @@
+#include "app/pk_combo.hpp"
+
+#include <algorithm>
+#include <numeric>
+
+#include "app/cards.hpp"
+#include "app/pk_cards.hpp"
+
+namespace gs::app {
+
+std::string short_action(const gs::api::Action& a) {
+  using gs::api::ActionKind;
+  switch (a.kind) {
+    case ActionKind::kFold:
+      return "Fold";
+    case ActionKind::kCheck:
+      return "Check";
+    case ActionKind::kCall:
+      return "Call";
+    case ActionKind::kBet:
+      return "Bet " + std::to_string(a.street_to);
+    case ActionKind::kRaise:
+      return "R" + std::to_string(a.street_to);
+    case ActionKind::kAllIn:
+      return "AI " + std::to_string(a.street_to);
+  }
+  return a.label;
+}
+
+namespace {
+
+std::vector<GridBand> mix_bands(const std::vector<double>& mix, const std::vector<int>& order,
+                                const std::vector<Rgb>& colors) {
+  std::vector<GridBand> out;
+  double total = 0;
+  for (const int a : order)
+    if (size_t(a) < mix.size() && mix[size_t(a)] > 0) total += mix[size_t(a)];
+  if (total <= 0) return out;
+  double x = 0;
+  for (const int a : order) {
+    const double w = size_t(a) < mix.size() ? std::max(0.0, mix[size_t(a)]) / total : 0;
+    if (w < 0.002) {
+      x += w;
+      continue;
+    }
+    out.push_back({0, a, float(x), float(std::min(1.0, x + w)), colors[size_t(a)]});
+    x += w;
+  }
+  if (!out.empty()) out.back().x1 = 1.0f;
+  return out;
+}
+
+int matrix_slot(int combo) {
+  const ComboCards cc = combo_table()[size_t(combo)];
+  // hi is the higher card index: the higher rank, or for a pair the higher suit.
+  return (3 - card_suit(cc.hi)) * 4 + (3 - card_suit(cc.lo));
+}
+
+}  // namespace
+
+ComboTable combo_table(const gs::api::NodeView& node, int seat, int cls, const ComboTableOptions& o) {
+  ComboTable t;
+  t.matrix.fill(-1);
+  if (cls < 0 || cls >= kNumClasses || node.seats.empty()) {
+    t.empty_text = "Hover or click a hand in the grid";
+    return t;
+  }
+  if (seat < 0 || seat >= int(node.seats.size())) seat = 0;
+  const ClassDetail d = class_detail(node, seat, cls);
+  const auto& actions = node.header.actions;
+  const bool actor = node.header.actor == seat && !actions.empty();
+  const std::vector<Rgb> colors = o.palette.colors(actions);
+  if (actor) t.order = band_permutation(actions, o.band_order);
+  const double pot = double(node.header.pot);
+  const HandClassInfo& info = class_table()[size_t(cls)];
+
+  // Fixed columns (EV, Eq, EQR show "–" until the values exist); per-action EVs only when the solver has them.
+  bool has_action_ev = false;
+  for (const ComboRow& r : d.rows) has_action_ev |= !r.action_ev.empty();
+  has_action_ev = has_action_ev && actor;
+  for (const int a : t.order) t.columns.push_back(short_action(actions[size_t(a)]));
+  t.columns.push_back("EV");
+  if (has_action_ev)
+    for (const int a : t.order) t.columns.push_back("EV·" + short_action(actions[size_t(a)]));
+  t.columns.push_back("Eq");
+  t.columns.push_back("EQR");
+  t.columns.push_back("Weight");
+
+  t.title = info.name;
+  const auto& s = node.seats[size_t(seat)];
+  t.caption = NumberFormat::fixed(d.aggregate.combos, 2) + " combos   " + s.role +
+              (s.id.empty() ? "" : " (" + s.id + ")") + (actor ? " to act" : "");
+
+  auto values = [&](const std::vector<double>& strategy, const std::vector<double>& action_ev,
+                    const std::optional<double>& ev, const std::optional<double>& eq,
+                    const std::optional<double>& eqr, const std::string& weight, bool show) {
+    std::vector<std::string> v;
+    for (const int a : t.order)
+      v.push_back(show && size_t(a) < strategy.size() ? NumberFormat::percent(strategy[size_t(a)], 0) : "");
+    v.push_back(show && ev ? o.format.ev(*ev, pot) : "");
+    if (has_action_ev)
+      for (const int a : t.order)
+        v.push_back(show && size_t(a) < action_ev.size() ? o.format.ev(action_ev[size_t(a)], pot) : "");
+    v.push_back(show && eq ? NumberFormat::percent(*eq) : "");
+    v.push_back(show && eqr ? NumberFormat::percent(*eqr, 0) : "");
+    v.push_back(weight);
+    return v;
+  };
+  auto describe = [&](const std::string& name, const std::vector<double>& strategy,
+                      const std::optional<double>& ev, const std::string& status) {
+    std::string s = name + ": ";
+    if (!status.empty()) return s + status;
+    std::string parts;
+    for (const int a : t.order) {
+      if (size_t(a) >= strategy.size()) continue;
+      if (!parts.empty()) parts += ", ";
+      parts += actions[size_t(a)].label + " " + NumberFormat::percent(strategy[size_t(a)], 0);
+    }
+    if (ev) parts += (parts.empty() ? "" : ", ") + std::string("EV ") + o.format.ev(*ev, pot);
+    return s + (parts.empty() ? "in range" : parts);
+  };
+
+  for (size_t i = 0; i < d.rows.size(); ++i) {
+    const ComboRow& r = d.rows[i];
+    ComboTable::Row row;
+    row.combo = r.combo;
+    row.source = int(i);
+    row.name = combo_name(r.combo);
+    row.state = r.state == ComboRow::State::kPresent ? 0 : r.state == ComboRow::State::kNotInRange ? 1 : 2;
+    if (r.state == ComboRow::State::kNotInRange) row.status = "not in range";
+    if (r.state == ComboRow::State::kBoardBlocked) row.status = "blocked by " + card_face(r.blocker);
+    const bool present = r.state == ComboRow::State::kPresent;
+    if (present && actor) row.bands = mix_bands(r.strategy, t.order, colors);
+    row.values = values(r.strategy, r.action_ev, r.ev, r.equity, r.eqr,
+                        present ? NumberFormat::fixed(r.reach, 2) : "", present);
+    row.description = describe(row.name, present ? r.strategy : std::vector<double>{}, present ? r.ev : std::nullopt,
+                               row.status);
+    row.has_ev = present && r.ev.has_value();
+    row.ev = row.has_ev ? *r.ev : 0;
+    row.weight = present ? r.reach : 0;
+    t.rows.push_back(std::move(row));
+  }
+  const ClassAggregate& a = d.aggregate;
+  t.class_row.name = "class";
+  t.class_row.combo = -1;
+  t.class_row.state = a.in_range() ? 0 : a.blocked() ? 2 : 1;
+  if (actor && a.in_range()) t.class_row.bands = mix_bands(a.mix, t.order, colors);
+  t.class_row.values =
+      values(a.mix, a.action_ev, a.ev, a.equity, a.eqr, NumberFormat::fixed(a.combos, 2), a.in_range());
+  t.class_row.description = describe(info.name, a.in_range() ? a.mix : std::vector<double>{}, a.ev,
+                                     a.in_range() ? "" : a.blocked() ? "blocked by the board" : "not in range");
+
+  const char hi = rank_char(12 - std::min(info.row, info.col)), lo = rank_char(12 - std::max(info.row, info.col));
+  for (int i = 0; i < 4; ++i) {
+    t.matrix_rows[size_t(i)] = std::string(1, hi) + suit_symbol(3 - i);
+    t.matrix_columns[size_t(i)] = std::string(1, lo) + suit_symbol(3 - i);
+  }
+  sort_combo_table(t, o.sort, o.descending);
+  return t;
+}
+
+void sort_combo_table(ComboTable& t, ComboSort sort, bool descending) {
+  auto& rows = t.rows;
+  switch (sort) {
+    case ComboSort::kCombo:
+      std::stable_sort(rows.begin(), rows.end(), [&](const auto& a, const auto& b) {
+        return descending ? a.source > b.source : a.source < b.source;
+      });
+      break;
+    case ComboSort::kEv:
+      // Rows without an EV (not in range, blocked) go last either way.
+      std::stable_sort(rows.begin(), rows.end(), [&](const auto& a, const auto& b) {
+        if (a.has_ev != b.has_ev) return a.has_ev;
+        if (!a.has_ev) return a.source < b.source;
+        return descending ? a.ev > b.ev : a.ev < b.ev;
+      });
+      break;
+    case ComboSort::kWeight:
+      std::stable_sort(rows.begin(), rows.end(), [&](const auto& a, const auto& b) {
+        return descending ? a.weight > b.weight : a.weight < b.weight;
+      });
+      break;
+  }
+  t.matrix.fill(-1);
+  for (size_t i = 0; i < rows.size(); ++i)
+    if (rows[i].combo >= 0) t.matrix[size_t(matrix_slot(rows[i].combo))] = int(i);
+}
+
+std::optional<ComboSort> sort_for_column(const ComboTable& t, int column) {
+  if (column == 0) return ComboSort::kCombo;
+  if (column < 1 || size_t(column - 1) >= t.columns.size()) return std::nullopt;
+  const std::string& c = t.columns[size_t(column - 1)];
+  if (c == "EV") return ComboSort::kEv;
+  if (c == "Weight") return ComboSort::kWeight;
+  return std::nullopt;
+}
+
+std::optional<SortChoice> sort_on_click(const ComboTable& t, int column, int current_column, bool current_descending) {
+  const auto s = sort_for_column(t, column);
+  if (!s) return std::nullopt;
+  if (column == current_column) return SortChoice{*s, !current_descending};
+  return SortChoice{*s, *s != ComboSort::kCombo};
+}
+
+int column_for_sort(const ComboTable& t, ComboSort sort) {
+  for (int c = 0; c <= int(t.columns.size()); ++c)
+    if (sort_for_column(t, c) == sort) return c;
+  return -1;
+}
+
+std::string combo_table_tsv(const ComboTable& t) {
+  std::string s = "combo";
+  for (const auto& c : t.columns) s += "\t" + c;
+  s += "\n";
+  auto line = [&](const ComboTable::Row& r) {
+    s += r.name;
+    for (const auto& v : r.values) s += "\t" + v;
+    if (!r.status.empty()) s += "\t" + r.status;
+    s += "\n";
+  };
+  for (const auto& r : t.rows) line(r);
+  if (!t.rows.empty()) line(t.class_row);
+  return s;
+}
+
+}  // namespace gs::app

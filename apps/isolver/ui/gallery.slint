@@ -1,5 +1,14 @@
-// Component gallery: every C10' component instantiated with inputs set by the C++ side (`isolver-gui
-// --gallery`), so the stubs compile, render and can be screenshotted without a solve.
+// Component gallery: every C10' component with sample data set by the C++ side, in its states (empty,
+// typical, extreme: 8 actions, all-zero, hover / selected / focus, colour-blind palette).
+//
+//   page 0  Overview: the S0 gallery (filled by `isolver-gui --gallery` through the properties below)
+//   page 1  Strategy grid      page 2  Value maps + legends     page 3  Range grid + weight bar
+//   page 4  Cards              page 5  Action summary + strategy cells
+//   page 6  Combo detail       page 7  Line view + sparkline
+//
+// Pages 1-6 are filled by `isolver-components --gallery DIR` (apps/isolver/component_gallery.cpp), which
+// also snapshots one PNG per page. ComponentTestbed (below) holds one instance of each interactive
+// component at fixed coordinates for the input-path tests (`isolver-components --test`).
 import { VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
 import { GridCellData, GridBandData, ActionChipData, CardData, ComboRowData } from "types.slint";
 import { Theme } from "theme.slint";
@@ -11,15 +20,156 @@ import { RangeGrid } from "components/range_grid.slint";
 import { CardPicker } from "components/card_picker.slint";
 import { BoardSlots } from "components/board.slint";
 import { HeatLegend } from "components/heat_map.slint";
+import { LineView, LineBoxData, LineEntryData } from "components/line_view.slint";
+import { Sparkline } from "components/sparkline.slint";
+import { WeightBar } from "components/weight_bar.slint";
+
+// ---- Gallery-only sample structs ---------------------------------------------------------------------------
+
+export struct GridSample {
+    title: string,
+    cells: [GridCellData],
+    bands: [GridBandData],
+    descriptions: [string],
+    selected: [int],
+    pinned: int,
+    focus: int,
+    stops: [color],          // non-empty: a HeatLegend under the grid
+    low: string,
+    mid: string,
+    high: string,
+    legend: string,
+}
+
+export struct RangeSample {
+    title: string,
+    weights: [float],
+    labels: [string],
+    blocked: [bool],
+    texts: [string],
+    descriptions: [string],
+    fill: color,
+    fill-text: color,
+    caption: string,
+    focus: int,
+}
+
+export struct SummarySample {
+    title: string,
+    actions: [ActionChipData],
+    mix: [GridBandData],
+    selected: [int],
+    states: [int],
+    descriptions: [string],
+}
+
+export struct ComboSample {
+    title: string,           // the gallery caption
+    name: string,            // the class ("AKs")
+    caption: string,
+    rows: [ComboRowData],
+    columns: [string],
+    matrix: [int],
+    mrows: [string],
+    mcols: [string],
+    class-row: ComboRowData,
+    statuses: [string],
+    descriptions: [string],
+    frozen: bool,
+    sort-column: int,
+    sort-descending: bool,
+}
+
+export struct PickerSample {
+    title: string,
+    cards: [CardData],
+    descriptions: [string],
+    suit-colors: [color],
+    header-colors: [color],
+    focus: int,
+}
+
+export struct BoardSample {
+    title: string,
+    slots: [CardData],
+    descriptions: [string],
+    suit-colors: [color],
+    highlighted: int,
+}
+
+component Caption inherits Text {
+    color: Theme.text;
+    font-size: Theme.font-normal;
+    font-weight: 600;
+}
+
+// One grid sample: caption, grid, optional legend.
+component GridTile inherits VerticalLayout {
+    in property <GridSample> sample;
+    in property <length> side: 290px;
+    out property <length> grid-x: g.absolute-position.x;
+    out property <length> grid-y: g.absolute-position.y;
+    spacing: 4px;
+    alignment: start;
+    Caption { text: sample.title; }
+    g := StrategyGrid {
+        width: side;
+        height: side;
+        cells: sample.cells;
+        bands: sample.bands;
+        descriptions: sample.descriptions;
+        selected-cells: sample.selected;
+        pinned-cell: sample.pinned;
+        focus-cell: sample.focus;
+        show-focus: sample.focus >= 0;
+    }
+    if sample.stops.length > 0: HeatLegend {
+        width: side;
+        stops: sample.stops;
+        low-label: sample.low;
+        mid-label: sample.mid;
+        high-label: sample.high;
+        description: sample.legend;
+    }
+}
+
+component RangeTile inherits VerticalLayout {
+    in property <RangeSample> sample;
+    in property <length> side: 290px;
+    in property <bool> editable: false;
+    out property <length> grid-x: g.absolute-position.x;
+    out property <length> grid-y: g.absolute-position.y;
+    spacing: 4px;
+    alignment: start;
+    Caption { text: sample.title; }
+    g := RangeGrid {
+        width: side;
+        height: side;
+        weights: sample.weights;
+        labels: sample.labels;
+        blocked: sample.blocked;
+        weight-texts: sample.texts;
+        descriptions: sample.descriptions;
+        fill-color: sample.fill;
+        fill-text-color: sample.fill-text;
+        caption: sample.caption;
+        focus-cell: sample.focus;
+        show-focus: sample.focus >= 0;
+        editable: root.editable;
+    }
+    Text { text: sample.caption; color: Theme.text-dim; font-size: Theme.font-small; }
+}
 
 export component Gallery inherits Window {
     // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
     // without an XDG portal, Slint falls back to light).
     init => { Palette.color-scheme = ColorScheme.dark; }
     title: "iSolver components";
-    preferred-width: 1200px;
-    preferred-height: 760px;
+    preferred-width: 1280px;
+    preferred-height: 860px;
     background: Theme.window-bg;
+
+    // ---- Page 0 (S0 overview; set by isolver-gui --gallery) ----
     in property <[GridCellData]> cells;
     in property <[GridBandData]> bands;
     in property <[GridCellData]> heat-cells;
@@ -33,30 +183,444 @@ export component Gallery inherits Window {
     in property <[string]> combo-columns;
     in property <[color]> heat-stops;
     callback event(string);
-    HorizontalBox {
-        VerticalBox {
-            Text { text: "StrategyGrid (strategy)"; color: Theme.text; }
-            StrategyGrid { width: 380px; height: 380px; cells: cells; bands: bands; cell-clicked(c) => { root.event("cell " + c); } }
-            Text { text: "ActionSummary"; color: Theme.text; }
-            ActionSummary { height: 62px; actions: actions; mix-bands: mix-bands; }
-            Text { text: "ComboDetail"; color: Theme.text; }
-            ComboDetail { height: 150px; title: "AKs"; rows: combo-rows; columns: combo-columns; }
+
+    // ---- Pages 1-6 (S1; set by isolver-components --gallery) ----
+    in-out property <int> page: 0;
+    in property <[GridSample]> grid-samples;      // page 1: 6
+    in property <[GridSample]> value-samples;     // page 2: 6
+    in property <[RangeSample]> range-samples;    // page 3: 4
+    in property <float> brush-weight: 0.5;
+    in property <string> brush-text: "50%";
+    in property <[PickerSample]> picker-samples;  // page 4: 2
+    in property <[BoardSample]> board-samples;    // page 4: 4
+    in property <[SummarySample]> summary-samples;  // page 5: 4
+    in property <[ComboSample]> combo-samples;    // page 6: 4
+    in property <[LineBoxData]> line-boxes;       // page 7
+    in property <[LineBoxData]> line-boxes-long;  // page 7: a long line (scrolls to the current box)
+    in property <string> spark-commands;           // geometry for a 260 x 54 sparkline
+    in property <float> spark-view-width: 100;
+    in property <float> spark-last-x: -1;
+    in property <float> spark-last-y: -1;
+    in property <float> spark-target-y: -1;
+    in property <string> spark-description;
+    in property <string> palette-note: "";        // "Palette: classic / colour-blind (Okabe-Ito)"
+
+    // Pointer targets for the gallery's hover snapshots (window coordinates).
+    out property <length> hover-grid-x: hover-grid.grid-x;
+    out property <length> hover-grid-y: hover-grid.grid-y;
+    out property <length> hover-range-x: hover-range.grid-x;
+    out property <length> hover-range-y: hover-range.grid-y;
+    out property <length> hover-picker-x: hover-picker.absolute-position.x;
+    out property <length> hover-picker-y: hover-picker.absolute-position.y;
+
+    private property <[string]> page-names: ["Overview", "Strategy grid", "Value maps", "Range grid", "Cards", "Action summary", "Combo detail", "Line"];
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        // Page tabs.
+        HorizontalLayout {
+            height: 26px;
+            spacing: 4px;
+            alignment: start;
+            for name[i] in page-names: Rectangle {
+                width: tab-text.preferred-width + 18px;
+                border-radius: 4px;
+                background: i == root.page ? Theme.accent.with-alpha(0.35) : tab-area.has-hover ? Theme.panel-border : Theme.panel-bg;
+                accessible-role: AccessibleRole.tab;
+                accessible-label: name;
+                accessible-item-selected: i == root.page;
+                tab-text := Text { text: name; color: Theme.text; font-size: Theme.font-normal; horizontal-alignment: center; vertical-alignment: center; }
+                tab-area := TouchArea { clicked => { root.page = i; } }
+            }
+            Rectangle { width: 16px; }
+            Text { text: palette-note; color: Theme.text-dim; font-size: Theme.font-small; vertical-alignment: center; }
         }
-        VerticalBox {
-            Text { text: "StrategyGrid (EV heat map) + HeatLegend"; color: Theme.text; }
-            StrategyGrid { width: 380px; height: 380px; cells: heat-cells; }
-            HeatLegend { width: 380px; stops: heat-stops; low-label: "low"; mid-label: "range EV"; high-label: "high"; }
-            Text { text: "BoardSlots + StrategyCell"; color: Theme.text; }
+
+        Rectangle {
+            vertical-stretch: 1;
+            // ---- Page 0: the S0 overview ----
             HorizontalBox {
-                BoardSlots { slots: board; }
-                StrategyCell { width: 120px; height: 30px; bands: mix-bands; label: "range"; }
+                visible: root.page == 0;
+                VerticalBox {
+                    alignment: start;
+                    Text { text: "StrategyGrid (strategy)"; color: Theme.text; }
+                    StrategyGrid { width: 380px; height: 380px; cells: cells; bands: bands; cell-clicked(c) => { root.event("cell " + c); } }
+                    Text { text: "ActionSummary"; color: Theme.text; }
+                    ActionSummary { height: 62px; actions: actions; mix-bands: mix-bands; }
+                    Text { text: "ComboDetail"; color: Theme.text; }
+                    ComboDetail { height: 150px; title: "AKs"; rows: combo-rows; columns: combo-columns; }
+                }
+                VerticalBox {
+                    alignment: start;
+                    Text { text: "StrategyGrid (EV heat map) + HeatLegend"; color: Theme.text; }
+                    StrategyGrid { width: 380px; height: 380px; cells: heat-cells; }
+                    HeatLegend { width: 380px; stops: heat-stops; low-label: "low"; mid-label: "range EV"; high-label: "high"; }
+                    Text { text: "BoardSlots + StrategyCell"; color: Theme.text; }
+                    HorizontalBox {
+                        BoardSlots { slots: board; }
+                        StrategyCell { width: 120px; height: 30px; bands: mix-bands; label: "range"; }
+                    }
+                }
+                VerticalBox {
+                    alignment: start;
+                    Text { text: "RangeGrid"; color: Theme.text; }
+                    RangeGrid { width: 340px; height: 340px; weights: range-weights; labels: class-labels; editable: true; paint(c, w) => { root.event("paint " + c); } }
+                    Text { text: "CardPicker"; color: Theme.text; }
+                    CardPicker { width: 340px; height: 140px; title: "Turn card"; cards: cards; picked(c) => { root.event("card " + c); } }
+                }
+            }
+
+            // ---- Page 1: strategy grids ----
+            VerticalLayout {
+                visible: root.page == 1;
+                spacing: 14px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 18px;
+                    alignment: start;
+                    GridTile { sample: grid-samples[0]; }
+                    hover-grid := GridTile { sample: grid-samples[1]; }
+                    GridTile { sample: grid-samples[2]; }
+                }
+                HorizontalLayout {
+                    spacing: 18px;
+                    alignment: start;
+                    GridTile { sample: grid-samples[3]; }
+                    GridTile { sample: grid-samples[4]; }
+                    GridTile { sample: grid-samples[5]; }
+                }
+            }
+
+            // ---- Page 2: value maps and legends ----
+            VerticalLayout {
+                visible: root.page == 2;
+                spacing: 12px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 18px;
+                    alignment: start;
+                    GridTile { side: 290px; sample: value-samples[0]; }
+                    GridTile { side: 290px; sample: value-samples[1]; }
+                    GridTile { side: 290px; sample: value-samples[2]; }
+                }
+                HorizontalLayout {
+                    spacing: 18px;
+                    alignment: start;
+                    GridTile { side: 290px; sample: value-samples[3]; }
+                    GridTile { side: 290px; sample: value-samples[4]; }
+                    GridTile { side: 290px; sample: value-samples[5]; }
+                }
+            }
+
+            // ---- Page 3: range grids ----
+            VerticalLayout {
+                visible: root.page == 3;
+                spacing: 12px;
+                alignment: start;
+                WeightBar { weight: root.brush-weight; weight-text: root.brush-text; weight-changed(w) => { root.event("brush " + w); } }
+                HorizontalLayout {
+                    spacing: 16px;
+                    alignment: start;
+                    RangeTile { sample: range-samples[0]; }
+                    hover-range := RangeTile { sample: range-samples[1]; editable: true; }
+                    RangeTile { sample: range-samples[2]; }
+                    RangeTile { sample: range-samples[3]; }
+                }
+            }
+
+            // ---- Page 4: cards ----
+            VerticalLayout {
+                visible: root.page == 4;
+                spacing: 10px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 16px;
+                    alignment: start;
+                    VerticalLayout {
+                        spacing: 4px;
+                        Caption { text: picker-samples[0].title; }
+                        hover-picker := CardPicker {
+                            width: 560px;
+                            height: 190px;
+                            title: picker-samples[0].title;
+                            cards: picker-samples[0].cards;
+                            descriptions: picker-samples[0].descriptions;
+                            suit-colors: picker-samples[0].suit-colors;
+                            header-suit-colors: picker-samples[0].header-colors;
+                            focus-card: picker-samples[0].focus;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        Caption { text: picker-samples[1].title; }
+                        CardPicker {
+                            width: 560px;
+                            height: 190px;
+                            title: picker-samples[1].title;
+                            cards: picker-samples[1].cards;
+                            descriptions: picker-samples[1].descriptions;
+                            suit-colors: picker-samples[1].suit-colors;
+                            header-suit-colors: picker-samples[1].header-colors;
+                            focus-card: picker-samples[1].focus;
+                            show-focus: picker-samples[1].focus >= 0;
+                        }
+                    }
+                }
+                for b in board-samples: HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    Caption { width: 300px; text: b.title; vertical-alignment: center; }
+                    BoardSlots {
+                        slots: b.slots;
+                        descriptions: b.descriptions;
+                        suit-colors: b.suit-colors;
+                        highlighted: b.highlighted;
+                        card-width: 36px;
+                        card-height: 48px;
+                    }
+                }
+            }
+
+            // ---- Page 5: action summaries and strategy cells ----
+            VerticalLayout {
+                visible: root.page == 5;
+                spacing: 6px;
+                alignment: start;
+                for s in summary-samples: VerticalLayout {
+                    spacing: 3px;
+                    Caption { text: s.title; }
+                    ActionSummary {
+                        width: 760px;
+                        height: 64px;
+                        actions: s.actions;
+                        mix-bands: s.mix;
+                        selected: s.selected;
+                        chip-states: s.states;
+                        descriptions: s.descriptions;
+                    }
+                }
+                Caption { text: "StrategyCell: in range, filtered (dimmed), not in range, blocked"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    StrategyCell { width: 110px; height: 30px; bands: summary-samples[0].mix; label: "AKs"; label-color: #ffffff; }
+                    StrategyCell { width: 110px; height: 30px; bands: summary-samples[0].mix; label: "AKs"; dimmed: true; }
+                    StrategyCell { width: 110px; height: 30px; state: 1; label: "72o"; }
+                    StrategyCell { width: 110px; height: 30px; state: 2; label: "AA"; }
+                }
+            }
+
+            // ---- Page 6: combo details ----
+            VerticalLayout {
+                visible: root.page == 6;
+                spacing: 10px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+                    VerticalLayout {
+                        spacing: 3px;
+                        Caption { text: combo-samples[0].title; }
+                        ComboDetail {
+                            width: 620px;
+                            height: 360px;
+                            title: combo-samples[0].name;
+                            caption: combo-samples[0].caption;
+                            rows: combo-samples[0].rows;
+                            columns: combo-samples[0].columns;
+                            matrix: combo-samples[0].matrix;
+                            matrix-rows: combo-samples[0].mrows;
+                            matrix-columns: combo-samples[0].mcols;
+                            class-row: combo-samples[0].class-row;
+                            statuses: combo-samples[0].statuses;
+                            descriptions: combo-samples[0].descriptions;
+                            frozen: combo-samples[0].frozen;
+                            sort-column: combo-samples[0].sort-column;
+                            sort-descending: combo-samples[0].sort-descending;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        Caption { text: combo-samples[1].title; }
+                        ComboDetail {
+                            width: 620px;
+                            height: 360px;
+                            title: combo-samples[1].name;
+                            caption: combo-samples[1].caption;
+                            rows: combo-samples[1].rows;
+                            columns: combo-samples[1].columns;
+                            matrix: combo-samples[1].matrix;
+                            matrix-rows: combo-samples[1].mrows;
+                            matrix-columns: combo-samples[1].mcols;
+                            class-row: combo-samples[1].class-row;
+                            statuses: combo-samples[1].statuses;
+                            descriptions: combo-samples[1].descriptions;
+                            frozen: combo-samples[1].frozen;
+                            sort-column: combo-samples[1].sort-column;
+                            sort-descending: combo-samples[1].sort-descending;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+                    VerticalLayout {
+                        spacing: 3px;
+                        Caption { text: combo-samples[2].title; }
+                        ComboDetail {
+                            width: 620px;
+                            height: 360px;
+                            title: combo-samples[2].name;
+                            caption: combo-samples[2].caption;
+                            rows: combo-samples[2].rows;
+                            columns: combo-samples[2].columns;
+                            matrix: combo-samples[2].matrix;
+                            matrix-rows: combo-samples[2].mrows;
+                            matrix-columns: combo-samples[2].mcols;
+                            class-row: combo-samples[2].class-row;
+                            statuses: combo-samples[2].statuses;
+                            descriptions: combo-samples[2].descriptions;
+                            frozen: combo-samples[2].frozen;
+                            sort-column: combo-samples[2].sort-column;
+                            sort-descending: combo-samples[2].sort-descending;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        Caption { text: combo-samples[3].title; }
+                        ComboDetail {
+                            width: 620px;
+                            height: 360px;
+                            title: combo-samples[3].name;
+                            caption: combo-samples[3].caption;
+                            rows: combo-samples[3].rows;
+                            columns: combo-samples[3].columns;
+                            matrix: combo-samples[3].matrix;
+                            matrix-rows: combo-samples[3].mrows;
+                            matrix-columns: combo-samples[3].mcols;
+                            class-row: combo-samples[3].class-row;
+                            statuses: combo-samples[3].statuses;
+                            descriptions: combo-samples[3].descriptions;
+                            frozen: combo-samples[3].frozen;
+                            sort-column: combo-samples[3].sort-column;
+                            sort-descending: combo-samples[3].sort-descending;
+                        }
+                    }
+                }
+            }
+
+            // ---- Page 7: line view and sparkline ----
+            VerticalLayout {
+                visible: root.page == 7;
+                spacing: 10px;
+                alignment: start;
+                Caption { text: "LineView: X, B18, C, turn 8♦ (solved as 8♣, \"~\"), current node"; }
+                LineView { height: 110px; boxes: line-boxes; }
+                Caption { text: "LineView: a long line in a narrow view (keeps the current box in view)"; }
+                LineView { width: 560px; height: 110px; boxes: line-boxes-long; }
+                Caption { text: "Sparkline: exploitability (log scale) with the 0.3% target line; empty"; }
+                HorizontalLayout {
+                    spacing: 16px;
+                    alignment: start;
+                    Sparkline { width: 260px; height: 54px; background: Theme.panel-bg; commands: spark-commands; view-width: spark-view-width; last-x: spark-last-x; last-y: spark-last-y; target-y: spark-target-y; description: spark-description; }
+                    Sparkline { width: 260px; height: 54px; background: Theme.panel-bg; }
+                }
             }
         }
-        VerticalBox {
-            Text { text: "RangeGrid"; color: Theme.text; }
-            RangeGrid { width: 340px; height: 340px; weights: range-weights; labels: class-labels; editable: true; paint(c, w) => { root.event("paint " + c); } }
-            Text { text: "CardPicker"; color: Theme.text; }
-            CardPicker { width: 340px; height: 140px; title: "Turn card"; cards: cards; picked(c) => { root.event("card " + c); } }
-        }
     }
+}
+
+// ---- Testbed: one instance of each interactive component at fixed window coordinates ------------------------
+// The input-path tests (component_gallery.cpp, --test) dispatch pointer and key events at these positions
+// and wire the callbacks to the real adapters (component_adapters.cpp) and the C3' logic.
+export component ComponentTestbed inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    width: 1000px;
+    height: 1000px;
+    background: Theme.window-bg;
+
+    // StrategyGrid at (10, 10), 390 x 390: cells 30 x 30 px with a 1 px gap.
+    in property <[GridCellData]> grid-cells <=> grid.cells;
+    in property <[GridBandData]> grid-bands <=> grid.bands;
+    in property <[string]> grid-descriptions <=> grid.descriptions;
+    in property <[int]> grid-selected <=> grid.selected-cells;
+    in property <int> grid-pinned <=> grid.pinned-cell;
+    in-out property <int> grid-focus <=> grid.focus-cell;
+    out property <int> grid-hovered: grid.hovered-cell;
+    out property <bool> grid-has-focus: grid.has-keyboard-focus;
+    callback grid-cell-hovered <=> grid.cell-hovered;
+    callback grid-cell-clicked <=> grid.cell-clicked;
+    callback grid-cell-double-clicked <=> grid.cell-double-clicked;
+    callback grid-cell-toggled <=> grid.cell-toggled;
+    callback grid-cell-activated <=> grid.cell-activated;
+    callback grid-focus-moved <=> grid.focus-moved;
+    callback grid-freeze-changed <=> grid.freeze-changed;
+
+    // RangeGrid at (410, 10), 390 x 390.
+    in property <[float]> range-weights <=> range.weights;
+    in property <[string]> range-labels <=> range.labels;
+    in property <[bool]> range-blocked <=> range.blocked;
+    in property <[string]> range-texts <=> range.weight-texts;
+    in property <[string]> range-descriptions <=> range.descriptions;
+    in property <float> range-brush <=> range.brush-weight;
+    in property <string> range-caption <=> range.caption;
+    in-out property <int> range-focus <=> range.focus-cell;
+    callback range-paint <=> range.paint;
+    callback range-paint-finished <=> range.paint-finished;
+    callback range-stroke-started <=> range.stroke-started;
+    callback range-stroke-moved <=> range.stroke-moved;
+    callback range-key-painted <=> range.key-painted;
+    callback range-brush-preset-requested <=> range.brush-preset-requested;
+
+    // CardPicker at (10, 410), 520 x 170; BoardSlots at (560, 410).
+    in property <[CardData]> picker-cards <=> picker.cards;
+    in property <[string]> picker-descriptions <=> picker.descriptions;
+    in-out property <int> picker-focus <=> picker.focus-card;
+    out property <int> picker-hovered: picker.hovered-card;
+    callback picker-picked <=> picker.picked;
+    callback picker-typed <=> picker.typed;
+    in property <[CardData]> board-slots <=> board.slots;
+    callback board-slot-clicked <=> board.slot-clicked;
+
+    // ActionSummary at (10, 600), 780 x 64.
+    in property <[ActionChipData]> summary-actions <=> summary.actions;
+    in property <[GridBandData]> summary-mix <=> summary.mix-bands;
+    in property <[int]> summary-selected <=> summary.selected;
+    in property <[int]> summary-states <=> summary.chip-states;
+    in-out property <int> summary-focus <=> summary.focus-chip;
+    callback summary-action-clicked <=> summary.action-clicked;
+    callback summary-filter-cleared <=> summary.filter-cleared;
+
+    // ComboDetail at (10, 680), 780 x 190.
+    in property <[ComboRowData]> combo-rows <=> combo.rows;
+    in property <[string]> combo-columns <=> combo.columns;
+    in property <[int]> combo-matrix <=> combo.matrix;
+    in property <[string]> combo-matrix-rows <=> combo.matrix-rows;
+    in property <[string]> combo-matrix-columns <=> combo.matrix-columns;
+    in property <int> combo-sort-column <=> combo.sort-column;
+    in property <bool> combo-sort-descending <=> combo.sort-descending;
+    in property <[string]> combo-statuses <=> combo.statuses;
+    in property <string> combo-title <=> combo.title;
+    in property <string> combo-caption <=> combo.caption;
+    callback combo-sort-requested <=> combo.sort-requested;
+    callback combo-copy-requested <=> combo.copy-requested;
+
+    // LineView at (10, 880), 780 x 110.
+    in property <[LineBoxData]> line-boxes <=> line.boxes;
+    callback line-action-clicked <=> line.action-clicked;
+    callback line-chance-clicked <=> line.chance-clicked;
+
+    public function focus-grid() { grid.focus-grid(); }
+    public function focus-range() { range.focus-grid(); }
+    public function focus-picker() { picker.focus-picker(); }
+    public function focus-summary() { summary.focus-summary(); }
+
+    grid := StrategyGrid { x: 10px; y: 10px; width: 390px; height: 390px; }
+    range := RangeGrid { x: 410px; y: 10px; width: 390px; height: 390px; editable: true; }
+    picker := CardPicker { x: 10px; y: 410px; width: 520px; height: 170px; title: "Turn card"; }
+    board := BoardSlots { x: 560px; y: 410px; }
+    summary := ActionSummary { x: 10px; y: 600px; width: 780px; height: 64px; }
+    combo := ComboDetail { x: 10px; y: 680px; width: 780px; height: 190px; }
+    line := LineView { x: 10px; y: 880px; width: 780px; height: 110px; }
 }
