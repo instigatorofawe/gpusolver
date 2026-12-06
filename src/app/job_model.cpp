@@ -51,7 +51,7 @@ std::string_view state_name(JobState s) {
 JobModel::JobModel(std::string engine_id) : engine_id_(std::move(engine_id)) {}
 
 JobModel::~JobModel() {
-  if (save_thread_.joinable()) save_thread_.join();  // a save holds the job; it finishes first (seconds)
+  abandon_save();
   solution_.reset();
   if (job_) {
     job_->close();
@@ -64,7 +64,15 @@ Status JobModel::command(JobCommand, Status st) {
   return st;
 }
 
+void JobModel::abandon_save() {
+  // The thread owns a job reference and the shared task, so it may finish on its own (close() makes a save
+  // that has not reached the worker answer kStale at once).
+  if (save_thread_.joinable()) save_thread_.detach();
+  save_task_.reset();
+}
+
 Status JobModel::build(const std::string& spot_json, const gs::api::EngineOptions& options) {
+  if (saving()) return command(JobCommand::kBuild, {Code::kBusy, "a solution save is running", ""});
   if (!job_) {
     Status st;
     job_ = gs::api::job_create(engine_id_, st);
@@ -74,6 +82,7 @@ Status JobModel::build(const std::string& spot_json, const gs::api::EngineOption
   if (st.ok()) {
     perf_ = options.perf;
     saved_ = false;
+    ++solve_generation_;
     has_spot_ = true;
     stale_ = false;
     awaiting_build_ = true;
@@ -86,8 +95,12 @@ Status JobModel::go(const gs::api::Targets& targets) {
   if (!job_) return command(JobCommand::kGo, {Code::kInvalidArgument, "build the tree first", ""});
   if (stale_)
     return command(JobCommand::kGo, {Code::kStale, "setup changed since the tree was built: rebuild", ""});
+  if (saving()) return command(JobCommand::kGo, {Code::kBusy, "a solution save is running", ""});
   Status st = job_->go(targets);
-  if (st.ok()) saved_ = false;  // the solve moves on: the saved file no longer matches it
+  if (st.ok()) {
+    saved_ = false;  // the solve moves on: the saved file no longer matches it
+    ++solve_generation_;
+  }
   return command(JobCommand::kGo, st);
 }
 
@@ -103,7 +116,7 @@ Status JobModel::set_performance(gs::api::Performance perf, int32_t threads) {
 }
 
 Status JobModel::close() {
-  if (save_thread_.joinable()) save_thread_.join();  // let a running save finish before the arena goes
+  abandon_save();  // never blocks the UI thread (the save may take seconds)
   solution_.reset();
   if (!job_) return {};
   return command(JobCommand::kClose, job_->close());
@@ -153,11 +166,11 @@ bool JobModel::can(JobCommand cmd) const {
   if (command_result(s, cmd) != Code::kOk) return false;
   switch (cmd) {
     case JobCommand::kGo:
-      return job_ && !stale_ && s != JobState::kRunning;
+      return job_ && !stale_ && s != JobState::kRunning && !saving();
     case JobCommand::kStop:
       return s == JobState::kRunning;
     case JobCommand::kBuild:
-      return true;
+      return !saving();
     case JobCommand::kSave:
       return job_ != nullptr && !saving();
     case JobCommand::kSetPerformance:
@@ -214,30 +227,34 @@ Status JobModel::save_solution(const std::filesystem::path& file, gs::api::SaveM
                    {c, c == Code::kBusy ? "stop the solve before saving" : "nothing solved to save", ""});
   gs::api::Job* job = job_;
   gs_api_job_retain(job);  // the helper thread's own reference
-  save_done_.store(false);
-  save_thread_ = std::thread([this, job, path = file.string(), mode] {
+  save_task_ = std::make_shared<SaveTask>();
+  save_generation_ = solve_generation_;
+  save_thread_ = std::thread([task = save_task_, job, path = file.string(), mode] {
     gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
     gs::api::SaveResult r = job->save(path, mode);
     gs_api_job_release(job);
     {
-      std::lock_guard lk(save_mu_);
-      save_result_ = std::move(r);
+      std::lock_guard lk(task->mu);
+      task->result = std::move(r);
     }
-    save_done_.store(true, std::memory_order_release);
+    task->done.store(true, std::memory_order_release);
   });
   return {};
 }
 
 void JobModel::finish_save(Update& u) {
-  if (!save_thread_.joinable() || !save_done_.load(std::memory_order_acquire)) return;
+  if (!save_thread_.joinable() || !save_task_ || !save_task_->done.load(std::memory_order_acquire)) return;
   save_thread_.join();
   gs::api::SaveResult r;
   {
-    std::lock_guard lk(save_mu_);
-    r = std::move(save_result_);
+    std::lock_guard lk(save_task_->mu);
+    r = std::move(save_task_->result);
   }
+  save_task_.reset();
   if (r.status.ok()) {
-    saved_ = true;
+    // Only the solve the save started from counts as saved (Build / Go answer kBusy meanwhile; this guards
+    // the invariant anyway).
+    saved_ = save_generation_ == solve_generation_;
     u.saved = true;
     log_.push_back("Saved " + r.file + " (" + NumberFormat::bytes(r.bytes) + ")");
     ++u.new_log_lines;

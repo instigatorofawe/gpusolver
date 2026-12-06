@@ -85,6 +85,15 @@ TEST(app_model_windows_settings_and_state) {
   const auto st = again.ui_state().document(reopen.empty() ? file : reopen[0]);
   CHECK(st && st->view.find("units=bb") != std::string::npos);
   CHECK(!again.recent().items().empty());
+  // Reopening the document brings its window back as it was left (the document itself has no ui block).
+  Workspace* r = again.open(file);
+  CHECK(r != nullptr);
+  if (r && st) {
+    CHECK(r->browser().view().units == Units::kBigBlinds);
+    CHECK(r->document().doc().last_path == st->last_path);
+    CHECK(r->document().doc().view == st->view);
+    CHECK(!r->document().edited());
+  }
 
   // Errors: a missing file and a non-spot file.
   api::Status err;
@@ -94,6 +103,31 @@ TEST(app_model_windows_settings_and_state) {
   CHECK_EQ(app.windows().size(), size_t(1));
   app.close_window(a);
   CHECK(app.windows().empty());
+}
+
+TEST(app_model_library_root_change) {
+  test::TempDir tmp("appmodel3");
+  ManualPoster ui;
+  Settings s;
+  s.files.library_root = (tmp / "libA").string();
+  CHECK(save_settings(s, tmp / "config/settings.json"));
+  AppModel app(paths_in(tmp), ui.poster(), "hu_postflop_stub");
+  app.load();
+  Workspace* w = app.new_window();
+  Outcome o = w->perform("file.save_as");
+  CHECK(o.kind == Outcome::Kind::kNeedsPath && o.proposed.parent_path() == tmp / "libA/Trees");
+  w->cancel_pending();
+  CHECK(app.favorites().file() == tmp / "libA/favorites.json");
+
+  // Settings ▸ Files ▸ library root (U1-8): the new library is created, favorites and windows follow it.
+  s.files.library_root = (tmp / "libB").string();
+  app.update_settings(s);
+  CHECK(fs::is_directory(tmp / "libB/Ranges"));
+  CHECK(app.favorites().file() == tmp / "libB/favorites.json");
+  o = w->perform("file.save_as");
+  CHECK(o.kind == Outcome::Kind::kNeedsPath && o.proposed.parent_path() == tmp / "libB/Trees");
+  w->cancel_pending();
+  CHECK(app.new_window()->perform("file.save_as").proposed.parent_path() == tmp / "libB/Trees");
 }
 
 TEST(app_model_recovery_and_favorites) {

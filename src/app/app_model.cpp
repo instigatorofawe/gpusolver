@@ -42,7 +42,8 @@ AppModel::AppModel(AppPaths paths, UiPoster post_to_ui, std::string engine_id)
       settings_(paths_.settings_file),
       recent_(paths_.recent_file),
       ui_state_(paths_.state_file) {
-  settings_token_ = settings_.subscribe([this](const Settings&, const Settings& now) {
+  settings_token_ = settings_.subscribe([this](const Settings& before, const Settings& now) {
+    if (before.library_root_path() != now.library_root_path()) switch_library(now.library_root_path());
     for (auto& w : windows_)
       if (w->apply_settings(now) && on_settings_applied) on_settings_applied(*w);
   });
@@ -69,6 +70,18 @@ void AppModel::load() {
   favorites_ = Favorites(root / "favorites.json");
   err.clear();
   if (!favorites_.load(&err)) load_errors_.push_back("Favorites: " + err);
+  favorites_loaded_ = true;
+}
+
+void AppModel::switch_library(const fs::path& root) {
+  std::string err;
+  if (!favorites_loaded_) return;  // before load(): load() sets the library up
+  if (!favorites_.file().empty() && !favorites_.save(&err)) error_ = "Favorites: " + err;
+  err.clear();
+  if (!ensure_library(root, &err)) error_ = "Library: " + err;
+  favorites_ = Favorites(root / "favorites.json");
+  err.clear();
+  if (!favorites_.load(&err)) error_ = "Favorites: " + err;
 }
 
 WorkspaceEnv AppModel::env() {
@@ -117,7 +130,8 @@ void AppModel::restore_ui_state(Workspace& w, const fs::path& key) {
     ViewState v = ViewState::decode(s->view);
     w.browser().set_view(v);
   }
-  if (!s->last_path.empty()) w.document().set_ui_state(s->last_path, s->view);
+  const SpotDocument& d = w.document().doc();
+  w.document().set_ui_state(s->last_path.empty() ? d.last_path : s->last_path, s->view.empty() ? d.view : s->view);
 }
 
 Workspace* AppModel::open(const fs::path& file, Status* error) {
@@ -145,6 +159,9 @@ Workspace* AppModel::open(const fs::path& file, Status* error) {
     return nullptr;
   }
   Workspace* w = new_window(std::move(*d), normal(file));
+  // The last node and view of this file (written at every close and quit) win over the document's own ui
+  // block, which only changes when the document is saved.
+  restore_ui_state(*w, normal(file));
   used(normal(file));
   return w;
 }

@@ -188,7 +188,8 @@ bool Workspace::can(std::string_view id) const {
   if (id == "nav.back") return source && browser_->can_back();
   if (id == "nav.forward") return source && browser_->can_forward();
   if (id == "nav.up") return source && browser_->path() != "-";
-  if (id == "nav.root" || id == "nav.refresh" || id == "nav.action" || id == "nav.go_to_node") return source;
+  if (id == "nav.action") return source && settings_.shortcuts.number_keys_take_actions;
+  if (id == "nav.root" || id == "nav.refresh" || id == "nav.go_to_node") return source;
   if (id == "nav.clear") return true;
   if (id.starts_with("nav.")) return false;  // card navigation: S2 (U4a)
   if (id == "tree.build") return !browse_mode_ && j.can(JobCommand::kBuild);
@@ -304,7 +305,8 @@ Outcome Workspace::perform(std::string_view id) {
 }
 
 Outcome Workspace::take_action_key(int n) {
-  if (text_input_active_) return kind(Outcome::Kind::kDisabled);
+  // U1-4, and Settings ▸ Shortcuts "Number keys 1-9 take actions".
+  if (text_input_active_ || !settings_.shortcuts.number_keys_take_actions) return kind(Outcome::Kind::kDisabled);
   const BrowserSnapshot* s = browser_->snapshot();
   if (!s || n < 1) return kind(Outcome::Kind::kDisabled);
   const auto& actions = s->node().header.actions;
@@ -385,6 +387,9 @@ bool Workspace::edit_spot(const std::string& label, const std::string& new_spot_
 bool Workspace::apply_settings(const Settings& s) {
   const Settings before = settings_;
   settings_ = s;
+  // Settings ▸ Files ▸ library root: proposed save paths and solution autosave follow it. Only a change
+  // moves it, so a window created with an explicit root (WorkspaceEnv) keeps it otherwise.
+  if (s.library_root_path() != before.library_root_path()) env_.library_root = s.library_root_path();
   GridAppearance a = browser_->appearance();
   const GridAppearance old = a;
   a.palette = s.action_palette();
@@ -528,6 +533,10 @@ Outcome Workspace::answer(Answer a) {
         job_->stop();
         return ask_save_solution(Pending::kClose);
       }
+      if (job_->saving() && job_->has_unsaved_solve()) {
+        after_save_ = Pending::kClose;  // wait for the running save, then close (tick())
+        return done();
+      }
       if (q->kind == Prompt::Kind::kCloseUnsaved && job_->has_unsaved_solve()) return ask_save_solution(Pending::kClose);
       if (document_.untitled()) return ask_save_spot(Pending::kClose);
       Status st = document_.save();
@@ -557,8 +566,15 @@ std::optional<Prompt> Workspace::close_prompt() const {
   if (job_->has_unsaved_solve()) {
     Prompt p;
     p.kind = Prompt::Kind::kCloseUnsaved;
-    p.title = "Save the solve of “" + name + "” before closing?";
-    p.message = "The solution (" + job_->status_line() + ") is not saved and will be lost.";
+    if (job_->saving()) {
+      // A Save Solution is still writing: Save… waits for it and then closes; Discard closes now.
+      p.title = "“" + name + "” is still saving its solution.";
+      p.message = "Save… waits for the save to finish, then closes. Discard closes now; the file may be "
+                  "left unwritten.";
+    } else {
+      p.title = "Save the solve of “" + name + "” before closing?";
+      p.message = "The solution (" + job_->status_line() + ") is not saved and will be lost.";
+    }
     p.buttons = {Answer::kSave, Answer::kCancel, Answer::kDiscard};
     p.discard_title = "Discard";
     return p;

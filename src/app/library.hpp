@@ -66,6 +66,7 @@ class Favorites {
  public:
   explicit Favorites(std::filesystem::path file = {});  // usually <library root>/favorites.json
   const std::vector<Favorite>& items() const { return items_; }
+  const std::filesystem::path& file() const { return file_; }
   // Adds (or retitles) the favorite for (solution_id, path); returns false when solution_id is empty.
   bool add(Favorite f);
   bool remove(const std::string& solution_id, const std::string& path);

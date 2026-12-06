@@ -83,7 +83,8 @@ class AppModel {
   Workspace* restore_recovery(const RecoveryEntry& e, gs::api::Status* error = nullptr);
 
   // ---- Settings (U1-8): Preferences calls this; every window gets the new value and the windows whose
-  // presentation changed are reported through on_settings_applied.
+  // presentation changed are reported through on_settings_applied. A new library root is created
+  // (ensure_library), the favorites move to it, and every window proposes save paths under it.
   void update_settings(const Settings& s);
   std::function<void(Workspace&)> on_settings_applied;
 
@@ -97,6 +98,7 @@ class AppModel {
   WorkspaceEnv env();
   void used(const std::filesystem::path& p);
   void restore_ui_state(Workspace& w, const std::filesystem::path& key);
+  void switch_library(const std::filesystem::path& root);  // Settings ▸ Files ▸ library root changed
 
   AppPaths paths_;
   UiPoster post_;
@@ -109,6 +111,7 @@ class AppModel {
   std::vector<std::string> load_errors_;
   std::string error_;
   int settings_token_ = 0;
+  bool favorites_loaded_ = false;
 };
 
 }  // namespace gs::app

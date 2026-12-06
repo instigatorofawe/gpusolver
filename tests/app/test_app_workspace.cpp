@@ -122,6 +122,14 @@ TEST(app_workspace_build_go_browse) {
   CHECK(w.take_action_key(1).kind == K::kDisabled);
   CHECK(w.can("nav.root"));  // ⌥⌘↑ is not a bare key
   w.set_text_input_active(false);
+  // Settings ▸ Shortcuts: number keys 1-9 can be turned off.
+  Settings no_keys;
+  no_keys.shortcuts.number_keys_take_actions = false;
+  w.apply_settings(no_keys);
+  CHECK(!w.can("nav.action"));
+  CHECK(w.take_action_key(1).kind == K::kDisabled);
+  w.apply_settings(Settings{});
+  CHECK(w.can("nav.action"));
 
   // Panels and zoom.
   CHECK(w.is_on("view.panel.node"));
@@ -171,6 +179,74 @@ TEST(app_workspace_close_guard_and_save_solution) {
   CHECK(!w.document().doc().solutions.empty() && !w.document().doc().solutions[0].solution_id.empty());
   CHECK(!h.used.empty() && h.used.back() == file);
   CHECK(w.status_message().empty() || w.status_message().rfind("Saved", 0) == 0);
+}
+
+TEST(app_workspace_save_in_progress) {
+  test::TempDir tmp("ws6");
+  Harness h;
+  fs::create_directories(tmp / "out");
+
+  // Discard while a save runs: the window closes at once (the save thread keeps its own job reference).
+  {
+    Workspace w(h.env(tmp / "lib"), Settings{}, stub_doc(20));
+    CHECK(solve(w, h.ui));
+    CHECK(w.perform("file.save_solution").kind == K::kNeedsPath);
+    CHECK(w.save_to(tmp / "out/discard.isol").ok());
+    CHECK(w.job().saving());  // until the next tick collects it
+    Outcome o = w.perform("file.close");
+    CHECK(o.kind == K::kPrompt && o.prompt.kind == Prompt::Kind::kCloseUnsaved);
+    CHECK(o.prompt.title.find("still saving") != std::string::npos);
+    CHECK(w.answer(Answer::kDiscard).kind == K::kClose);
+    CHECK(!w.job().saving());
+  }
+  // The detached save ends on its own (Job::close() answers it kStale, or the stub writes it in
+  // milliseconds), long before the solve below is done and the temp dir goes.
+
+  Workspace w(h.env(tmp / "lib"), Settings{}, stub_doc(20));
+  CHECK(solve(w, h.ui));
+  CHECK(w.perform("file.save_solution").kind == K::kNeedsPath);
+  const fs::path file = tmp / "out/a.isol";
+  CHECK(w.save_to(file).ok());
+  CHECK(w.job().saving());
+  // Go, Build and Reset wait for the save, so the solve it records is the one the file holds.
+  CHECK(!w.can("solver.go"));
+  CHECK(!w.can("tree.build"));
+  CHECK(!w.can("solver.reset"));
+  CHECK(w.perform("solver.go").kind == K::kDisabled);
+  CHECK(w.job().go({}).code == api::Code::kBusy);
+  CHECK(w.job().build("{}", {}).code == api::Code::kBusy);
+  // Close during the save: Save… waits for it, then the window closes without another question.
+  Outcome o = w.perform("file.close");
+  CHECK(o.kind == K::kPrompt);
+  CHECK(w.answer(Answer::kSave).ok());
+  bool closed = false;
+  CHECK(run_until(w, h.ui, 10, [&](const Workspace::Tick& t) {
+    closed |= t.close;
+    return closed;
+  }));
+  CHECK(fs::exists(file));
+  CHECK(w.job().solution_saved());
+}
+
+TEST(app_workspace_save_then_go_is_unsaved) {
+  test::TempDir tmp("ws7");
+  Harness h;
+  Workspace w(h.env(tmp / "lib"), Settings{}, stub_doc(20));
+  CHECK(solve(w, h.ui));
+  CHECK(w.perform("file.save_solution").kind == K::kNeedsPath);
+  CHECK(w.save_to(tmp / "a.isol").ok());
+  CHECK(run_until(w, h.ui, 10, [&](const auto&) { return !w.job().saving(); }));
+  CHECK(w.job().solution_saved());
+  CHECK(!w.close_prompt());
+  // More iterations after the save: the newer solve is unsaved again and Close asks.
+  CHECK(w.can("solver.go"));
+  api::Targets more;
+  more.target_metric = 0;
+  more.max_iterations = 40;
+  CHECK(w.job().go(more).ok());
+  CHECK(!w.job().solution_saved());
+  CHECK(run_until(w, h.ui, 20, [&](const auto&) { return w.job().state() == api::JobState::kFinished; }));
+  CHECK(w.close_prompt().has_value());
 }
 
 TEST(app_workspace_rebuild_question) {

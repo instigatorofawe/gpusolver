@@ -41,7 +41,7 @@ std::string_view state_name(gs::api::JobState s);  // "empty", "building", ... (
 class JobModel {
  public:
   explicit JobModel(std::string engine_id = "hu_postflop");
-  ~JobModel();  // close(): frees the arena now, then releases the job
+  ~JobModel();  // close(): frees the arena now, then releases the job; never waits for a running save
   JobModel(const JobModel&) = delete;
   JobModel& operator=(const JobModel&) = delete;
 
@@ -89,6 +89,9 @@ class JobModel {
   // ---- Saving (File ▸ Save Solution…, gui.md §3.8; D33 v0.1 Standard). Job::save blocks for seconds, so
   // it runs on a helper thread at the query class (threads.hpp) and its outcome arrives in poll()
   // (Update::saved / save_failed). kBusy while a save runs; the C8 code when the state does not allow it.
+  // While a save runs, Build and Go answer kBusy (and can() is false), so the file always holds the solve
+  // that solution_saved() vouches for. close() and the destructor do not wait for it: the helper thread
+  // holds its own job reference, and Job::close() answers a save that has not started yet with kStale.
   gs::api::Status save_solution(const std::filesystem::path& file,
                                 gs::api::SaveMode mode = gs::api::SaveMode::kStandard);
   bool saving() const { return save_thread_.joinable(); }
@@ -128,10 +131,17 @@ class JobModel {
   gs::api::Status last_error_;
   gs::api::Performance perf_ = gs::api::Performance::kBalanced;
   bool saved_ = false;
+  // Counts Builds and Gos: a save marks the solve saved only if none came after it started.
+  uint64_t solve_generation_ = 0, save_generation_ = 0;
+  // Shared with the helper thread, which outlives this model when the window closes during a save.
+  struct SaveTask {
+    std::mutex mu;
+    gs::api::SaveResult result;  // guarded by mu
+    std::atomic<bool> done{false};
+  };
+  std::shared_ptr<SaveTask> save_task_;
   std::thread save_thread_;
-  std::atomic<bool> save_done_{false};
-  std::mutex save_mu_;
-  gs::api::SaveResult save_result_;  // guarded by save_mu_
+  void abandon_save();  // detaches a running save (close / destructor)
   std::optional<gs::api::SaveResult> last_save_;
 };
 

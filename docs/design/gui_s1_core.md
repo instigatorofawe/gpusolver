@@ -11,7 +11,7 @@ as placeholders: their catalog commands exist and report `can() == false`.
 
 **Status.**
 
-* `gpusolver_app_tests` has 58 tests (36 in S0). It and the include check pass on macOS arm64 and on Linux
+* `gpusolver_app_tests` has 61 tests (36 in S0; 3 added by the review fixes in §6). It and the include check pass on macOS arm64 and on Linux
   arm64 (Docker, clang 18).
 * The full ctest passes on macOS.
 * The GUI build (`build/gui`, `-DGPUSOLVER_BUILD_GUI=ON`) still compiles `isolver_gui` unchanged
@@ -55,15 +55,18 @@ Tests (`tests/app`, new files):
   * the close guard with Save… through the async save;
   * the rebuild / reset question;
   * Stop and Save on a running solve, then browse mode on the written `.isol`, plus a corrupt file;
+  * a save in progress: Go / Build / Reset disabled, Close with Save… waiting for it, Discard closing at
+    once; and Go after a save making the solve unsaved again;
   * edits, undo and stale state; performance; settings pushes;
   * every catalog command answered.
-* `test_app_app_model`: windows, settings fan-out and persistence, the quit review, session restore,
-  error paths, crash recovery, favorites, and opening the saved `.isol` as a browse window.
+* `test_app_app_model`: windows, settings fan-out and persistence, the quit review, session restore
+  (reopening a document brings back its units, view and last node), error paths, a library-root change,
+  crash recovery, favorites, and opening the saved `.isol` as a browse window.
 * `test_app_undo` and `test_app_settings` got tests for groups, the clean mark, schema versions,
   migration and the store.
 
 The tests are deterministic. They wait with `wait_until` (scaled by `time_scale()`) and never assert on
-timing. A run takes about 2 s.
+timing. A run takes about 3 s.
 
 ## 2. API for the shell
 
@@ -72,8 +75,9 @@ What `apps/isolver` (s1/shell, s1/components) needs. All of it is UI-thread only
 **Start-up and windows.**
 
 ```cpp
-gs::app::AppModel app(gs::app::AppPaths::defaults(), poster /* slint::invoke_from_event_loop */);
-app.paths()  // set templates_dir to the bundled schemas/examples before load() if wanted
+gs::app::AppPaths paths = gs::app::AppPaths::defaults();
+paths.templates_dir = bundle / "schemas/examples";          // the built-in templates (empty: none)
+gs::app::AppModel app(paths, poster /* slint::invoke_from_event_loop */);
 app.load();                       // settings, recents, state, favorites; show app.load_errors() once
 for (auto& p : app.documents_to_reopen()) app.open(p);      // session restore (setting, default on)
 for (auto& r : app.recoveries()) /* offer */ app.restore_recovery(r);
@@ -83,7 +87,10 @@ w = app.open(path, &status);                                // .ispot / .json / 
 app.edit_as_new(*w);                                        // File ▸ Edit Spot as New…
 ```
 
-`AppPaths` is a struct the shell can fill. `AppPaths::under(dir)` puts everything under one folder.
+`AppPaths` is a struct the shell fills before constructing the `AppModel` (`app.paths()` is read-only
+afterwards). `AppPaths::under(dir)` puts everything under one folder. `app.open()` of a `.ispot` restores
+the window's units, view and last node from the UI-state store (written at every close and at quit), so
+session restore needs nothing more than the loop above.
 
 **Timer.** Every window calls `Workspace::Tick t = w->tick();` at `w->job().poll_interval_s()` (10 Hz
 while active, 1 Hz idle). Then the shell:
@@ -109,12 +116,15 @@ The browser's `on_changed` still fires for grid and line updates.
 | `kNeedsPath` | open a Save dialog proposing `o.proposed` (`o.save_kind`: spot `.ispot` or solution `.isol`), then call `w->save_to(path)`, or `w->cancel_pending()` |
 | `kClose` | close the window, then call `app.close_window(w)` |
 
-* **Window close button:** call `perform("file.close")` instead of closing directly.
+* **Window close button:** call `perform("file.close")` instead of closing directly. Closing never
+  blocks the UI thread. While a Save Solution is still writing, the prompt says so: Save… waits for that
+  save and closes when it is done (through `t.close`), Discard closes at once.
 * **Quit:** walk `app.quit_review()`. Bring up each window and handle its `perform("file.close")`.
   Cancel on any of them stops the quit. Then call `app.save_state()`.
 * **Bare keys** (⌫, 1-9, Esc, Space): call `w->set_text_input_active(true/false)` when a text field gains
-  or loses focus. 1-9 go to `w->take_action_key(n)` (display order). Space is `view.units`
-  (`Command::browser_key`).
+  or loses focus. 1-9 go to `w->take_action_key(n)` (display order); it answers `kDisabled` (and
+  `can("nav.action")` is false) when Settings ▸ Shortcuts "Number keys 1-9 take actions" is off, so the
+  shell does not check the setting itself. Space is `view.units` (`Command::browser_key`).
 * **Submenus:** catalog items with the same `Command::submenu` in one menu form a submenu
   ("Grid Player", "Units", "Cell Fill", "Panels", "Performance", "Backend").
 * **Dynamic items:** the Open Recent list (`app.recent().items()` and `titles()`), Load Range
@@ -136,6 +146,9 @@ The browser's `on_changed` still fires for grid and line updates.
   `app.update_settings(s)`.
 * Windows whose presentation changed are reported through `app.on_settings_applied` (U1-8). Nothing
   fires when nothing changed.
+* A new library root (Settings ▸ Files) is created at once, the favorites move to its `favorites.json`
+  (the old list is saved first), and every window proposes Save Spot / Save Solution paths and autosaves
+  under it.
 
 **Window state.**
 
@@ -221,7 +234,37 @@ extended). It holds:
   the GUI makes the ordering matter on Linux too.
 * **gui_contracts.md (C3′ list)** should gain the new headers of §1 and `gpusolver/api/threads.hpp` in C1.
 
-## 6. Commands run
+## 6. Review fixes (round 1)
+
+| Finding | Fix | Test |
+|---|---|---|
+| Go during a running Save Solution left the newer solve marked saved, so Close / Rebuild discarded it silently | `JobModel::can(kGo)` and `can(kBuild)` are false while `saving()` (covers `solver.go`, `tree.build`, `solver.reset`), and `build()` / `go()` answer kBusy then. A solve generation is also recorded when the save starts and `finish_save()` marks the solve saved only if no Build / Go came after it | `app_workspace_save_in_progress`, `app_workspace_save_then_go_is_unsaved` |
+| The last node and view stored per `.ispot` were never read back | `AppModel::open()` calls `restore_ui_state()` for spot files too. The store wins over the document's own ui block, since it is written at every close and the block only on save | `app_model_windows_settings_and_state` reopens the file and checks units, view and last path |
+| A new library root did not reach open windows or favorites | `Workspace::apply_settings()` moves `env_.library_root` when the setting's root changes. The AppModel listener runs `ensure_library()` on the new root and moves the favorites to it (saving the old list first). `Favorites::file()` was added | `app_model_library_root_change` |
+| Discard while a save ran blocked the UI thread on a join | The save result now lives in a shared task, and `JobModel::close()` / the destructor detach a running save thread instead of joining (it holds its own job reference; `Job::close()` answers a save that has not reached the worker with kStale and never waits). The close prompt says a save is in progress; Save… waits for it, then closes | `app_workspace_save_in_progress` |
+| `number_keys_take_actions` was never read | `take_action_key()` and `can("nav.action")` check it | `app_workspace_build_go_browse` |
+| The start-up snippet set `templates_dir` through the read-only `app.paths()` | The snippet fills `AppPaths` before constructing the `AppModel` (§2) | — |
+
+A detached save thread can still be running when the process exits after the user chose Discard. That
+is the same situation as the engine's own worker after the last release (engine.hpp: the last release
+never joins). A save that had not reached the job worker ends with kStale at `close()`; one that was
+already writing finishes on its own, and if the process exits first the file the user chose to discard
+may be left incomplete.
+
+Verification after the fixes:
+
+* macOS arm64: `gpusolver_app_tests` 61/61 (3 runs, about 3 s each), also under ASan/UBSan (Debug,
+  2 runs). The include check, the API header checks and the noexcept check passed.
+* Full macOS ctest: 19/19 in two runs; `gpusolver_schema_validate` skipped itself as before. One earlier
+  run had `gpusolver_tests` fail once under the parallel ctest load. It passed alone and in both later
+  full runs. It does not link `src/app`, so the failure is not from this change, but it may be a
+  timing-sensitive engine test (not investigated: no profiling in this wave).
+* `build/gui`: `isolver_gui` and `gpusolver_app_tests` build, `ctest -R gpusolver_app` passes 2/2, and
+  the S0 gate passes all checks (0 failures) and exits on its own.
+* Linux arm64 (Docker `gpusolver-dev:24.04`, clang 18): `gpusolver_app_tests`, the include check, the
+  four API header checks and the noexcept check, 7/7.
+
+## 7. Commands run
 
 ```
 cmake --preset macos -G Ninja && cmake --build --preset macos && ctest --preset macos   # 19/19 (schema_validate skipped as before)
