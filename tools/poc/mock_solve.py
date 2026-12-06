@@ -36,7 +36,7 @@ USAGE_FLAGS = {
     "--backend": True, "--threads": True, "--iso": False, "--no-iso": False, "--targets": True,
     "--max-iters": True, "--check-every": True, "--fine-ratio": True, "--chunk": True, "--ring": True,
     "--board": True, "--pot": True, "--stack": True, "--thresholds": True, "--oop-range": True,
-    "--ip-range": True, "--ref": True,
+    "--ip-range": True, "--ref": True, "--check-rule": True,
 }
 for _s in ("flop", "turn", "river"):
     USAGE_FLAGS["--%s-bet" % _s] = True

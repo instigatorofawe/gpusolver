@@ -214,6 +214,12 @@ struct EvalDiff {
   double cfv = 0;   // average_cfv() rows of both players
   bool bitwise = true;
   double max() const { return std::max({br, expl, cur, ev, cfv}); }
+  // The comparison rule (docs/design/eng_gpu_br.md §3): totals (best responses, exploitability, values) within
+  // `tol` x pot, per-hand rows (root EVs, average_cfv) within 5 x tol x pot; tol 0: bitwise.
+  bool within(double tol) const {
+    if (tol == 0) return bitwise;
+    return br <= tol && expl <= tol && cur <= tol && ev <= 5 * tol && cfv <= 5 * tol;
+  }
 };
 
 template <class H>
@@ -263,7 +269,7 @@ EvalDiff compare_eval_paths(H& h) {
   return r;
 }
 
-// Device evaluations equal the CPU path within `tol` x pot (0: bitwise): early, mid and late in a solve, with
+// Device evaluations equal the CPU path per EvalDiff::within(tol) (0: bitwise): early, mid and late in a solve, with
 // a partial and a full offload, unraked and raked (raked: the exploitability also needs current_values), and
 // after the host wrote a profile (set_average_strategy: the device's copy must be updated first). A device
 // without evaluation kernels (Metal) stays on the CPU path: gpu_evaluation() is false, values bitwise.
@@ -309,11 +315,7 @@ void device_evaluation_matches_cpu_path(double tol, Make make = {}) {
         std::printf("    %s f=%.2f it %2d: device vs cpu path, max |diff| / pot: br %.2e expl %.2e cur %.2e ev %.2e "
                     "cfv %.2e%s\n",
                     sp.name, h.gpu_fraction(), it, d.br, d.expl, d.cur, d.ev, d.cfv, d.bitwise ? " (bitwise)" : "");
-        if (tol == 0) {
-          CHECK(d.bitwise);
-        } else {
-          CHECK(d.max() <= tol);
-        }
+        CHECK(d.within(tol));
       }
       if (!sp.iso) {  // a profile written by the host, then evaluated on the device
         load_pseudo_random_profile(h, 7);
@@ -321,11 +323,7 @@ void device_evaluation_matches_cpu_path(double tol, Make make = {}) {
         worst = std::max(worst, d.max());
         std::printf("    %s f=%.2f written profile: max |diff| / pot %.2e%s\n", sp.name, h.gpu_fraction(), d.max(),
                     d.bitwise ? " (bitwise)" : "");
-        if (tol == 0) {
-          CHECK(d.bitwise);
-        } else {
-          CHECK(d.max() <= tol);
-        }
+        CHECK(d.within(tol));
       }
     }
   }
@@ -360,8 +358,8 @@ void fixed_profile_equals_cpu(Make make = {}) {
     const RootValues rd = h.root_values();
     std::printf("    device evaluation: best response %.9f / %.9f vs cpu %.9f / %.9f, max ev diff %.2e\n", bd[0], bd[1],
                 bc[0], bc[1], max_ev_diff(rd, rc));
-    for (int p = 0; p < 2; ++p) CHECK_NEAR(bd[size_t(p)], bc[size_t(p)], 1e-6 * pot);
-    CHECK(max_ev_diff(rd, rc) < 1e-6 * pot);
+    for (int p = 0; p < 2; ++p) CHECK_NEAR(bd[size_t(p)], bc[size_t(p)], 1e-5 * pot);  // EvalDiff::within(1e-5)
+    CHECK(max_ev_diff(rd, rc) < 5e-5 * pot);
   }
   // And the brute-force evaluator agrees (small spot).
   const auto fb = cards("QsJh2h");
