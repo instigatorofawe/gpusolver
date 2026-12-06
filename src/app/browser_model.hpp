@@ -10,8 +10,12 @@
 // answer that was in flight across such a change has its grid re-derived on the UI thread when applied, so
 // the grid always matches view() and appearance().
 //
-// v0.1 history: Back / Forward over paths, each entry keeping its last snapshot (gui.md D8); the NodeCache
-// and prefetch are v0.2.
+// v0.1 history: Back / Forward over paths, each entry keeping its last snapshot (gui.md D8): Back / Forward
+// show the entry's snapshot at once (its grid re-derived for the current view) and re-query the node, so
+// the answer replaces it with current data. The NodeCache and prefetch are v0.2.
+//
+// U4a (S2): card navigation (vertical browsing with ⌘ / ⇧⌘ arrows, the line view's card picker, typing a
+// card at a chance node; card_nav.hpp) and the progress-bar-and-dim rule (gui.md §3.6: busy()).
 #pragma once
 
 #include <atomic>
@@ -19,9 +23,11 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "app/card_nav.hpp"
 #include "app/grid_model.hpp"
 #include "app/job_model.hpp"
 #include "app/line_view.hpp"
@@ -106,6 +112,53 @@ class BrowserModel {
   NumberFormat number_format() const;          // units of view(), big blind of appearance()
   GridOptions grid_options() const;            // what the grid is built with (the heat legend's scale)
 
+  // ---- U4a: card navigation (gui.md §2.5 chance boxes, §2.8; rules in card_nav.hpp).
+  // ⌘↑/↓ (rank) and ⌘→/← (suit) of the card at the nearest chance node above path(); `outer` (⇧⌘) the one
+  // above that. A new history entry; when the engine cannot follow the line under the new card it stops at
+  // the deepest common node and notice() says so.
+  bool can_move_card(CardMove m, bool outer) const;
+  void move_card(CardMove m, bool outer);
+  // The card picker of one chance node (a chance box in the line view, or ⌘K Choose Card…). Its ChanceView
+  // is queried on the QueryWorker; the pick stays open until close_chance_pick(), a pick, or a navigation.
+  struct ChancePick {
+    std::string chance_path;   // the chance node
+    int current = -1;          // the card dealt there on the current line, -1 = none yet
+    bool loading = true;       // the ChanceView query is in flight
+    gs::api::ChanceView view;  // 52 cards (dealt / isomorphic / dead) once loaded
+    std::string title;         // "Turn card" / "River card", then "after X B18 C" once loaded
+  };
+  std::optional<std::string> choose_card_target() const;  // ⌘K's chance node (card_nav.hpp)
+  bool can_choose_card() const { return source_ && choose_card_target().has_value(); }
+  void open_chance_pick(const std::string& chance_path);
+  const ChancePick* chance_pick() const { return chance_.get(); }
+  void close_chance_pick();
+  // Deals `card` at the open pick's chance node, keeping the line below (card_nav.hpp deal_path); false (and
+  // nothing sent) when the card is dead there or no pick is open.
+  bool pick_card(int card);
+  // Typing a card in the browser ("8d"): with a picker open it picks there (perhaps an earlier chance box);
+  // else at a chance node it deals the card. False when the card cannot be dealt.
+  bool deal_typed_card(int card);
+  bool at_chance_node() const;  // the shown node is path() and a chance node
+  const std::string& notice() const { return notice_; }  // the last card navigation's note ("" none)
+  std::vector<int32_t> root_board() const;               // the spot board (from the line's root header)
+
+  // ---- U4a: the progress-bar-and-dim rule (gui.md §3.6 "UX rule"): once the newest navigation has been
+  // pending for kSlowMs, a thin progress bar shows in the line view and, when the grid still shows another
+  // node, the grid is dimmed (never emptied). `recheck_ms` >= 0: ask again after that many ms.
+  static constexpr int kSlowMs = 150;
+  struct Busy {
+    bool progress = false;
+    bool dim = false;
+    int recheck_ms = -1;
+  };
+  Busy busy(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) const;
+  // The gate's slow engine (iSolver --gate): every query waits this long on the query thread first, so the
+  // progress-bar-and-dim rule can be driven through the real window. 0 = off (always, outside the gate).
+  void set_test_query_delay_ms(int ms) { test_delay_ms_ = ms; }
+  // The history entry's kept snapshot (nullptr when none yet or older than the newest kKeptSnapshots).
+  static constexpr size_t kKeptSnapshots = 64;
+  const BrowserSnapshot* history_snapshot(size_t index) const;
+
   // Called on the UI thread after the snapshot, loading flag, error or view changed.
   std::function<void()> on_changed;
 
@@ -114,7 +167,11 @@ class BrowserModel {
 
  private:
   struct Shared;  // state the query thread may touch (watermark, alive flag)
-  void request(const std::string& path, bool with_values);
+  // `fallback_step` >= 0: a card navigation that changed the deal at that step; a kNotFound answer then
+  // cuts the path to the deepest common node and asks again (notice() says so).
+  void request(const std::string& path, bool with_values, int fallback_step = -1);
+  void navigate_to(const std::string& path, int fallback_step = -1, std::string notice = {});
+  void show_history_entry();  // Back / Forward: the kept snapshot at once, then a query
   bool needs_query(
       ViewMode mode) const;  // `mode` needs fields neither the pending query nor the snapshot has
   void notify();
@@ -123,7 +180,13 @@ class BrowserModel {
   std::shared_ptr<Shared> shared_;
   SolutionRef source_;
   std::vector<std::string> history_;
+  std::vector<std::shared_ptr<const BrowserSnapshot>> history_snaps_;  // parallel to history_ (D8)
   size_t pos_ = 0;
+  std::unique_ptr<ChancePick> chance_;
+  uint64_t chance_ticket_ = 0;
+  std::string notice_;
+  std::chrono::steady_clock::time_point pending_since_{};  // when the newest request was sent
+  int test_delay_ms_ = 0;
   ViewState view_;
   GridAppearance appearance_;
   std::shared_ptr<const BrowserSnapshot> snapshot_;

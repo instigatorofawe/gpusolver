@@ -60,6 +60,7 @@ add_library(gpusolver_app STATIC
   src/app/node_path.cpp
   src/app/palette.cpp
   src/app/paths.cpp
+  src/app/card_nav.cpp src/app/solution_sheet.cpp  # S2 U4a (browser navigation, solution files)
   src/app/pk_cards.cpp src/app/pk_combo.cpp src/app/pk_grid.cpp src/app/pk_line.cpp src/app/pk_range.cpp src/app/pk_samples.cpp  # S1 components (PokerUI port)
   src/app/query_worker.cpp
   src/app/recent_files.cpp
@@ -94,6 +95,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_documents.cpp
     tests/app/test_app_threads.cpp
     tests/app/test_app_workspace.cpp
+    tests/app/test_app_card_nav.cpp tests/app/test_app_browser_nav.cpp tests/app/test_app_solution_sheet.cpp  # S2 U4a
     tests/app/test_app_app_model.cpp
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
