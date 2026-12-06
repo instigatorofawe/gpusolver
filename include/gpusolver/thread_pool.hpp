@@ -61,9 +61,20 @@ namespace gs {
 
 // Apple QoS classes. On Apple Silicon, kUserInteractive / kUserInitiated threads are scheduled on P-cores
 // first and spill to E-cores; kUtility and kBackground prefer (kBackground: are limited to) E-cores.
-// Linux has no QoS: kUserInteractive / kUserInitiated / kDefault run as SCHED_OTHER, kUtility / kBackground
-// as SCHED_BATCH. Both directions are allowed without privileges (SCHED_IDLE and negative nice values are
-// not, so they are not used).
+// Linux has no QoS: the classes are per-thread nice values above the process's base nice (the main thread's
+// at startup), in the same order:
+//
+//   class              nice      policy
+//   kUserInteractive   base      SCHED_OTHER
+//   kUserInitiated     base + 3  SCHED_OTHER
+//   kDefault           base + 5  SCHED_OTHER
+//   kUtility           base + 10 SCHED_BATCH
+//   kBackground        19        SCHED_BATCH
+//
+// (capped at 19). Moving a thread to a lower class never needs privileges; moving it back up lowers its nice
+// value, which an unprivileged thread cannot do (CAP_SYS_NICE or RLIMIT_NICE): set_current_thread_qos then
+// returns false and the thread stays where it was. New threads inherit their creator's nice value. SCHED_IDLE
+// and negative nice values are not used.
 enum class ThreadQos { kUserInteractive, kUserInitiated, kDefault, kUtility, kBackground };
 
 struct CpuTopology {
@@ -74,8 +85,13 @@ struct CpuTopology {
 };
 CpuTopology cpu_topology();
 
-// Sets the calling thread's QoS class. Returns false if the call failed.
+// Sets the calling thread's QoS class. Returns false if the call failed (Linux: also when the class is above
+// the thread's current one and the process may not lower nice values; nothing changes then).
 bool set_current_thread_qos(ThreadQos qos);
+#if defined(__linux__)
+// The nice value set_current_thread_qos gives `qos` (the table above).
+int thread_qos_nice(ThreadQos qos);
+#endif
 
 // The calling thread's QoS class. macOS: from qos_class_self() (nullopt for QOS_CLASS_UNSPECIFIED).
 // Linux: the class last applied by set_current_thread_qos on this thread (nullopt if never), since the

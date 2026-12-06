@@ -4,6 +4,9 @@
 #include <pthread.h>
 #if defined(__linux__)
 #include <sched.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
 #include <atomic>
@@ -11,13 +14,14 @@
 #include <cstdint>
 #include <cstdlib>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
-#include "gpusolver/thread_pool.hpp"
 #include "alloc_counter.hpp"
+#include "gpusolver/thread_pool.hpp"
 #include "test_framework.hpp"
 
 using gs::test::g_allocs;
@@ -570,17 +574,25 @@ TEST(thread_pool_set_qos) {
   o.qos = gs::ThreadQos::kUserInteractive;
   gs::ThreadPool pool(o);
   using Q = std::optional<gs::ThreadQos>;
-  std::vector<int> policy(4, -1);
+  std::vector<int> policy(4, -1), nice(4, -100);
   auto observed = [&] {
     std::vector<Q> seen(4);
-    // Enough chunks with a short sleep so every worker takes part.
+    // Every worker must take part: a chunk waits (bounded) until all four have arrived, so the calling thread
+    // cannot run all chunks alone while a loaded machine is slow to wake the others.
+    std::atomic<unsigned> arrived{0};
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::duration<double>(5 * gs::test::time_scale());
     pool.parallel_for(0, 64, 1, [&](size_t, int w) {
       seen[size_t(w)] = gs::current_thread_qos();
 #if defined(__linux__)
       policy[size_t(w)] = sched_getscheduler(0);
+      nice[size_t(w)] = getpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)));
 #endif
-      std::this_thread::sleep_for(std::chrono::microseconds(300));
+      arrived.fetch_or(1u << w);
+      while (arrived.load() != 0xFu && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
     });
+    CHECK_EQ(arrived.load(), 0xFu);
     return seen;
   };
   // Worker 0 is the calling thread, whose class depends on how the process was launched (CI agents run it
@@ -594,9 +606,70 @@ TEST(thread_pool_set_qos) {
   int utility = 0;
   for (int w = 1; w < 4; ++w) {
     utility += seen[size_t(w)] == gs::ThreadQos::kUtility;
-#if defined(__linux__)  // kUtility maps to SCHED_BATCH (thread_pool.hpp)
-    if (seen[size_t(w)] == gs::ThreadQos::kUtility) CHECK_EQ(policy[size_t(w)], SCHED_BATCH);
+#if defined(__linux__)  // kUtility maps to SCHED_BATCH at base nice + 10 (thread_pool.hpp)
+    if (seen[size_t(w)] == gs::ThreadQos::kUtility) {
+      CHECK_EQ(policy[size_t(w)], SCHED_BATCH);
+      CHECK_EQ(nice[size_t(w)], gs::thread_qos_nice(gs::ThreadQos::kUtility));
+    }
 #endif
   }
   CHECK(utility >= 1);
 }
+
+#if defined(__linux__)
+// Linux classes (thread_pool.hpp): per-thread nice values above the process's base, SCHED_BATCH for utility
+// and background; going down is always allowed, going back up only with CAP_SYS_NICE / RLIMIT_NICE, and a
+// refused raise changes nothing.
+TEST(thread_qos_linux_nice) {
+  struct Seen {
+    bool ok;
+    int nice, policy;
+    std::optional<gs::ThreadQos> qos;
+  };
+  std::vector<Seen> steps;
+  bool raised = false;
+  std::thread t([&] {  // a fresh thread: the test's main thread keeps its priority
+    auto look = [&](bool ok) {
+      steps.push_back({ok, getpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid))), sched_getscheduler(0),
+                       gs::current_thread_qos()});
+    };
+    for (const gs::ThreadQos q :
+         {gs::ThreadQos::kUserInteractive, gs::ThreadQos::kUserInitiated, gs::ThreadQos::kDefault,
+          gs::ThreadQos::kUtility, gs::ThreadQos::kBackground})
+      look(gs::set_current_thread_qos(q));
+    raised = gs::set_current_thread_qos(gs::ThreadQos::kUserInitiated);
+    look(raised);
+  });
+  t.join();
+  CHECK_EQ(steps.size(), size_t(6));
+  if (steps.size() != 6) return;
+  const gs::ThreadQos order[] = {gs::ThreadQos::kUserInteractive, gs::ThreadQos::kUserInitiated,
+                                 gs::ThreadQos::kDefault, gs::ThreadQos::kUtility,
+                                 gs::ThreadQos::kBackground};
+  // The first step may itself be a raise (a test runner below the process's base); the rest only go down.
+  for (int i = 1; i < 5; ++i) {
+    CHECK(steps[size_t(i)].ok);
+    CHECK_EQ(steps[size_t(i)].nice, gs::thread_qos_nice(order[i]));
+    CHECK(steps[size_t(i)].qos == order[i]);
+    const bool batch = order[i] == gs::ThreadQos::kUtility || order[i] == gs::ThreadQos::kBackground;
+    CHECK_EQ(steps[size_t(i)].policy, batch ? SCHED_BATCH : SCHED_OTHER);
+    CHECK(gs::thread_qos_nice(order[i]) >= gs::thread_qos_nice(order[i - 1]));
+  }
+  CHECK(gs::thread_qos_nice(gs::ThreadQos::kUserInitiated) >
+            gs::thread_qos_nice(gs::ThreadQos::kUserInteractive) ||
+        gs::thread_qos_nice(gs::ThreadQos::kUserInteractive) == 19);
+  const Seen& up = steps[5];
+  if (raised) {  // privileged (CAP_SYS_NICE or RLIMIT_NICE)
+    CHECK_EQ(up.nice, gs::thread_qos_nice(gs::ThreadQos::kUserInitiated));
+    CHECK(up.qos == gs::ThreadQos::kUserInitiated);
+    CHECK_EQ(up.policy, SCHED_OTHER);
+  } else {  // refused: nothing changed
+    CHECK_EQ(up.nice, steps[4].nice);
+    CHECK(up.qos == gs::ThreadQos::kBackground);
+    CHECK_EQ(up.policy, SCHED_BATCH);
+  }
+  std::printf("    nice per class from base %d: %d %d %d %d %d; raising back %s\n",
+              gs::thread_qos_nice(gs::ThreadQos::kUserInteractive), steps[0].nice, steps[1].nice,
+              steps[2].nice, steps[3].nice, steps[4].nice, raised ? "allowed" : "refused (unprivileged)");
+}
+#endif

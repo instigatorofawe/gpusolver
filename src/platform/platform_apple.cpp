@@ -4,7 +4,11 @@
 #include <mach/thread_policy.h>
 #include <pthread.h>
 #include <sys/qos.h>
+#include <sys/resource.h>
 #include <sys/sysctl.h>
+
+#include <algorithm>
+#include <string>
 
 #include "gpusolver/platform.hpp"
 #include "gpusolver/thread_pool.hpp"
@@ -106,6 +110,34 @@ std::uint64_t available_memory_bytes() {
           KERN_SUCCESS)
     return (std::uint64_t(vm.free_count) + vm.inactive_count + vm.purgeable_count + vm.speculative_count) * page;
   return physical_memory_bytes() / 2;
+}
+
+std::uint64_t peak_rss_bytes() {
+  rusage ru{};
+  if (getrusage(RUSAGE_SELF, &ru) != 0 || ru.ru_maxrss < 0) return 0;
+  return std::uint64_t(ru.ru_maxrss);  // bytes on macOS
+}
+
+std::uint64_t last_level_cache_bytes() {
+  // Per performance level: its L2 (the last level the CPU reports; the SLC is not) times its clusters.
+  const int levels = std::max(1, sysctl_int("hw.nperflevels"));
+  std::uint64_t total = 0;
+  for (int l = 0; l < levels; ++l) {
+    const std::string p = "hw.perflevel" + std::to_string(l) + ".";
+    std::uint64_t l2 = 0;
+    std::size_t len = sizeof l2;
+    if (sysctlbyname((p + "l2cachesize").c_str(), &l2, &len, nullptr, 0) != 0) l2 = 0;
+    const int cpus = sysctl_int((p + "logicalcpu").c_str()), per = sysctl_int((p + "cpusperl2").c_str());
+    if (l2 > 0 && cpus > 0) total += l2 * std::uint64_t(per > 0 ? (cpus + per - 1) / per : 1);
+  }
+  if (total == 0) {  // no per-level figures: the machine-wide L3, else L2
+    for (const char* name : {"hw.l3cachesize", "hw.l2cachesize"}) {
+      std::uint64_t v = 0;
+      std::size_t len = sizeof v;
+      if (sysctlbyname(name, &v, &len, nullptr, 0) == 0 && v > 0) return v;
+    }
+  }
+  return total;
 }
 
 std::string machine_model() {
