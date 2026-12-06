@@ -84,6 +84,19 @@ if(TARGET isolver)
       INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../lib")
   endif()
   install(TARGETS isolver RUNTIME DESTINATION bin COMPONENT isolver)
+  if(APPLE AND NOT GPUSOLVER_CODESIGN_IDENTITY STREQUAL "")
+    install(CODE "
+      set(_cli \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/bin/isolver\")
+      if(EXISTS \"\${_cli}\")
+        execute_process(
+          COMMAND codesign ${_gs_install_sign_opts} --sign \"${GPUSOLVER_CODESIGN_IDENTITY}\" \"\${_cli}\"
+          RESULT_VARIABLE _rc)
+        if(NOT _rc EQUAL 0)
+          message(FATAL_ERROR \"codesign failed on \${_cli} (exit \${_rc})\")
+        endif()
+      endif()
+    " COMPONENT isolver)
+  endif()
 endif()
 
 # Top-level license and third-party notices in every archive.
