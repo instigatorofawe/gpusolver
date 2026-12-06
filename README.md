@@ -39,6 +39,18 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
+Or with the presets in `CMakePresets.json` (`macos`, `linux-clang`; build tree `build/<preset>`):
+
+```sh
+cmake --preset macos            # or linux-clang; add -G Ninja if you have it
+cmake --build --preset macos
+ctest --preset macos
+```
+
+CI (`.github/workflows/ci.yml`) runs the presets on every push: macOS arm64 (Metal) and Ubuntu 24.04
+x86-64 / arm64 (clang 18). It runs ctest, the schema validator, and checks that the C7 fixtures
+(`tests/fixtures/api`) reproduce.
+
 CMake options:
 
 | Option | Default | Meaning |
