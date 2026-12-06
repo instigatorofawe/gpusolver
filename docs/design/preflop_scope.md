@@ -891,6 +891,10 @@ closes.
 13. **PCS on the GPU deferred:** you listed public chance sampling "where it fits the GPU path"; this
     plan trains on the CPU in v1 and keeps the HU PCS trainer as option MC15 (it does not extend to
     multiway joint hands). Accept, or pull MC15 into M3?
+    **Decided (user, 2026-12-06): A/B test it.** PCS gets a measured A/B against ES on heads-up postflop
+    spots that have exact references (exploitability vs compute time, measured with the exact engine),
+    in NLHE (MC15) and PLO (PL14). ES stays the engine for preflop and multiway; whether the HU postflop
+    trainer is PCS is decided by that result. When the A/B runs is part of the full plan.
 14. **Database seam (MC13)** moved to the options: it depends on the GUI's E7b, which is not scheduled.
     Agree?
 

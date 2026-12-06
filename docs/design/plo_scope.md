@@ -1173,6 +1173,8 @@ The NLHE roadmap stays first: S2/S3 GUI waves, v0.2 Pio parity, E14, NLHE preflo
   the given flop can be finer than the blueprint's 64 per flop, because only one flop is solved. This
   is a deliverable of PLO-C (or earlier, if the plan allows), scoped in the full plan: bucket counts
   per street, time-to-quality on the Mac, and the T1 streaming best response as its quality measure.
+- **PCS vs ES:** A/B tested (option PL14 with preflop_scope's MC15) on HU postflop spots with exact
+  references, before choosing the HU postflop trainer.
 - **Everything else in this list is deferred,** including whether PLO comes before or after the NLHE
   preflop work (item 13). It is reconsidered with the full plan in mind.
 
