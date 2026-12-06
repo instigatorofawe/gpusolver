@@ -48,6 +48,16 @@ Every width is compiled into every build (the instantiations exist for 4, 8 and 
 default), and `ext_vector_type(8 / 16)` compiles on NEON and SSE by splitting into 2 / 4 registers. That is
 what lets the tests run all widths on every platform.
 
+On x86-64 targets narrower than a width (SSE2 / portable builds: V = 8 and 16; AVX2: V = 16), Clang emits a
+`-Wpsabi` warning for every function that passes or returns such a vector by value ("AVX vector return of
+type 'VF<16>' without 'avx512f' enabled changes the ABI"): ~270 warnings in a portable build, ~130 with
+`-march=x86-64-v3`, none on znver5, NEON or macOS. It is harmless here, because the vector types are
+internal to solver_cpu.cpp / terminal_eval.cpp and never cross a translation-unit boundary, so caller and
+callee are always compiled alike. `cmake/GpusolverSimd.cmake` therefore adds `-Wno-psabi` to
+`gpusolver_core` (private, Clang / GCC only), and simd.hpp says why and that VF / VI / VU must not appear
+in an exported signature. Checked on the box: the portable and the `x86-64-v3` builds of `gpusolver_core`
+now compile with 0 warnings.
+
 ## Numerics: every width is bitwise identical
 
 §11.2 expected a different W to change the summation order inside the terminal scans. It does not, and
@@ -101,6 +111,11 @@ points. Only the arena hashes differ, because `tree_layout` rounds sections to t
 | Linux x86-64 (the box, clang 18, `-march=native` = znver5; default W = 8) | ctest 15/15 (1 skipped as before) |
 | Linux arm64 (gpusolver-dev:24.04, clang 18) | ctest 15/15 (1 skipped as before) |
 
+After the review fixes (`-Wno-psabi`, docs) the same three were rerun: macOS ctest 15/15 (1 skipped);
+the box's native build (znver5, W = 8) 0 warnings, ctest 15/15 (1 skipped); Linux arm64 0 warnings,
+ctest 15/15 (1 skipped); and `gpusolver_core` in a portable (`GPUSOLVER_NATIVE=OFF`) and an
+`-march=x86-64-v3` build on the box, 0 warnings each (273 / 132 before).
+
 ## Zen 5 A/B
 
 Linux box (Ryzen 7 9700X, clang 18, `-march=native`), 2026-12-06 00:20. `uptime` first: the 1-minute
@@ -112,8 +127,10 @@ process was using ~1.5 cores and the GPU throughout). Not under `nice`.
 * Spot: flop QsJh2d, pot 55, stack 975, flop 33%, turn 75% / 3x, river 75% / 3x, SRP ranges, iso on;
   arena 2.95 GB. `--backend cpu --threads 8 --max-iters 60 --check-every 60` (one best response at the
   end, excluded from `solve_s`). Every run ends at the same exploitability, 1.36919% pot.
-* Four interleaved rounds (w4, w8, w16, w16sd8 in each); 2 min 50 s of run time plus a 2 s calibration
-  run.
+* Four interleaved rounds, each in the same fixed order (w4, w8, w16, w16sd8: W = 4 always ran first);
+  2 min 50 s of run time plus a 2 s calibration run. The load was falling during the session (I had
+  waited for it to drop from 3.5), so in this first run the position in a round is confounded with the
+  width; see the rerun below.
 
 ms per iteration:
 
@@ -126,10 +143,34 @@ ms per iteration:
 | mean | 176.8 | 167.8 | 168.6 | 166.1 |
 | median | 180.6 | 167.7 | 168.0 | 164.5 |
 
-* W = 4 was the slowest configuration in every round; the wider ones are about 5% (median 7%) faster.
+* W = 4 was slower than W = 8 in every round (paired differences 10.8, 5.8, 14.9, 4.4 ms), but not the
+  slowest configuration in every round: in round 4 it was second fastest (W = 16 and W = 16 with 8-lane
+  showdowns were slower). On the means the wider widths are about 5% (median 7%) faster. That gain is
+  smaller than W = 4's own spread across rounds (164.3 to 181.8 ms, ~10%), and with the fixed order and
+  the falling load it is not cleanly separated from the run position.
 * W = 8, W = 16 and W = 16 with 8-lane showdowns are not distinguishable at this noise level (the user's
   job was running; round 4 shows a few percent of drift).
-* Decision: x86-64 default W = 8 on AVX-512 and AVX2 targets (`kAutoWidthFor64` / `kAutoWidthFor32` in
+
+**Rerun with the order alternated (review follow-up).** 2026-12-06 00:47, `uptime` first: 1-minute load
+1.38. W = 4 vs W = 8 only (the same two binaries as above; the review fix changes only a warning flag),
+same spot and options, four rounds in ABBA order (w4 w8 / w8 w4 / w8 w4 / w4 w8), so a linear drift in
+the background load cancels. 1 min 24 s of run time (4 min 16 s for both A/B runs together). The load
+rose during this run (8.7 at the end, the 8 solver threads plus the user's job), the opposite of the
+first run.
+
+| Round | order | W = 4 | W = 8 | W4 − W8 |
+|---|---|---|---|---|
+| 1 | 4, 8 | 164.4 | 159.5 | 4.9 |
+| 2 | 8, 4 | 169.8 | 159.6 | 10.3 |
+| 3 | 8, 4 | 179.1 | 171.4 | 7.7 |
+| 4 | 4, 8 | 178.4 | 165.9 | 12.6 |
+| mean | | 172.9 | 164.1 | 8.9 (5.1%) |
+
+W = 8 was faster in all four pairs, whichever ran first, and by the same ~5% as in the first run, while
+the load moved the other way. So the gain is small but real on this box; it is still a short run on a
+shared machine, so the size (5% ± a few) is approximate. Every run again ended at 1.36919% pot.
+
+* Decision (from both runs): x86-64 default W = 8 on AVX-512 and AVX2 targets (`kAutoWidthFor64` / `kAutoWidthFor32` in
   simd.hpp). 8 rather than 16, because 16 shows no further gain and 8 is the same code an AVX2 target
   runs; the showdown lane groups stay at 8 there. The 16-lane showdown grouping at W = 16 stays in the
   code (it is free when someone picks 16 explicitly), and a longer A/B on a quiet box could revisit 16.
@@ -161,5 +202,10 @@ Not implemented (the gain is ~5% and only for portable builds, which are not the
   become "tests run every width on every platform".
 * README CMake table: add `GPUSOLVER_SIMD_WIDTH` | `0` | CPU kernel vector width in floats (0 =
   automatic from the target; 4, 8, 16).
+* The x86-64 default W = 8 rests on two short A/B runs on one shared Zen 5 box (~5%, W = 8 faster than
+  W = 4 in all 8 pairs, both run orders). W = 8 vs W = 16 is not resolved, and AVX2-only targets are
+  unmeasured; results are bitwise identical at every width, so a wrong default costs only speed.
+* `gpusolver_core` is built with `-Wno-psabi` (cmake/GpusolverSimd.cmake) because of the wide vectors on
+  narrower x86-64 targets; see "Width choice".
 * solver_cpu.hpp's header comment now mentions `showdown_scan<16>` at 16-float SIMD; docs/design/m4.md
   (lane groups 8 / 16) is still right for macOS.

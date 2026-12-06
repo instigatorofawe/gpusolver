@@ -10,6 +10,12 @@
 // The build's width (kDefaultWidth) comes from the compile target: GPUSOLVER_SIMD_WIDTH (CMake cache
 // variable, 0 = automatic) or else PlatformTraits::kSimdBytes, which reflects -march=native when
 // GPUSOLVER_NATIVE is on. CpuSolverOptions::simd_width overrides it per solver (tests run every width).
+//
+// ABI: on x86-64 targets without AVX-512 (AVX2: VF<16>; SSE2 / portable: VF<8>, VF<16>) Clang warns with
+// -Wpsabi that passing these vectors by value "changes the ABI". gpusolver_core builds with -Wno-psabi
+// (cmake/GpusolverSimd.cmake): this header is internal, its types never appear in a public signature or cross
+// a translation-unit boundary, so every caller and callee is compiled with the same flags. Keep it that way:
+// do not expose VF / VI / VU in an exported function.
 #pragma once
 
 #include <cstdint>
