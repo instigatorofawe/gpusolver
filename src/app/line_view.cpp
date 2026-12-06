@@ -4,6 +4,7 @@
 
 #include "app/cards.hpp"
 #include "app/hand_math.hpp"
+#include "app/pk_cards.hpp"
 
 namespace gs::app {
 
@@ -121,46 +122,57 @@ std::vector<LineBox> build_line(const gs::api::NodeHeaderVec& line, const LineOp
         b.kind = LineBox::Kind::kDecision;
         b.title = seat_name(o.seats, h.actor) + " " + pot;
         const auto colors = o.palette.colors(h.actions);
+        std::string desc;
         for (const int a : band_permutation(h.actions, o.band_order)) {
           LineItem it;
           it.action = a;
           it.label = action_label(h.actions[size_t(a)], o.format);
           it.help = action_help(h.actions[size_t(a)], o.format);
-          it.taken = h.taken == a;
+          it.taken = !b.current && h.taken == a;
           it.color = size_t(a) < colors.size() ? colors[size_t(a)] : Rgb{};
           if (size_t(a) < h.action_freq.size()) {
             it.freq = h.action_freq[size_t(a)];
-            it.freq_text = NumberFormat::percent(it.freq);
+            it.freq_text = NumberFormat::percent(it.freq, 0);
           }
+          desc += (desc.empty() ? "" : ", ") + it.label + (it.freq_text.empty() ? "" : " " + it.freq_text) +
+                  (it.taken ? " (taken)" : "");
           b.items.push_back(std::move(it));
         }
+        b.description = b.title + (desc.empty() ? "" : ": " + desc);
         break;
       }
       case NodeKind::kChance: {
         b.kind = LineBox::Kind::kChance;
-        b.title = std::string(h.street == gs::api::Street::kFlop   ? "TURN"
-                              : h.street == gs::api::Street::kTurn ? "RIVER"
-                                                                   : "DEAL") +
-                  "  " + pot;
+        b.title = h.street == gs::api::Street::kFlop ? "TURN" : h.street == gs::api::Street::kTurn ? "RIVER" : "DEAL";
+        const std::string street = h.street == gs::api::Street::kFlop   ? "Turn"
+                                   : h.street == gs::api::Street::kTurn ? "River"
+                                                                        : "Deal";
         if (i + 1 < line.size()) {
-          const int card = last_dealt(line[i + 1].path);
+          int card = last_dealt(line[i + 1].path);
+          if (card < 0 && line[i + 1].board.size() > h.board.size()) card = line[i + 1].board.back();
           if (card >= 0) {
             b.card = card_name(card);
+            b.card_index = card;
             if (!o.resolved_path.empty()) {
               const int solved = nth_deal(o.resolved_path, deal_count(line[i + 1].path) - 1);
               if (solved >= 0 && solved != card) b.solved_as = card_name(solved);
             }
+            b.description = street + " " + card_face(card);
+            if (b.isomorphic()) b.description += ", solved as " + card_face(*parse_card(b.solved_as));
           }
         }
+        if (b.card.empty()) b.description = street + ": choose a card";
         break;
       }
       case NodeKind::kTerminalFold:
         b.kind = LineBox::Kind::kFold;
-        b.title = "END  " + pot;
+        b.title = "FOLD";
+        b.description = "Fold, pot " + pot;
         break;
       case NodeKind::kTerminalShowdown:
         b.kind = LineBox::Kind::kShowdown;
-        b.title = "END  " + pot;
+        b.title = "SHOWDOWN";
+        b.description = "Showdown, pot " + pot;
         break;
     }
     out.push_back(std::move(b));

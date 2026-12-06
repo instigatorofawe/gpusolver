@@ -1,9 +1,11 @@
-// PokerUI port (S1 components), line view and sparkline: boxes from the C7 navigation fixture (decision
-// boxes in band order with frequencies and the taken action, a chance box with an isomorphic card), unit
-// labels, and the sparkline geometry (port of PokerUITests' sparklineGeometry and valueDisplayLabels).
+// PokerUI port (S1 components), line view and sparkline: boxes of the app core's line model
+// (line_view.hpp) from the C7 navigation fixture (decision boxes in band order with frequencies and the taken
+// action, a chance box with an isomorphic card), unit labels, and the sparkline geometry (port of
+// PokerUITests' sparklineGeometry and valueDisplayLabels).
 #include <cmath>
 
 #include "app/pk_cards.hpp"
+#include "app/line_view.hpp"
 #include "app/pk_line.hpp"
 #include "fixtures.hpp"
 #include "test_framework.hpp"
@@ -11,41 +13,53 @@
 using namespace gs::app;
 namespace api = gs::api;
 
+namespace {
+std::vector<LineBox> boxes_of(const api::NodeHeaderVec& line, const api::SeatVec& seats, const std::string& resolved,
+                              BandOrder order) {
+  LineOptions o;
+  o.band_order = order;
+  o.seats = seats;
+  o.resolved_path = resolved;
+  return build_line(line, o);
+}
+}  // namespace
+
+// The unified line model (line_view.hpp; the components' LineView draws it through pk::LineFeed).
 TEST(app_pk_line_boxes) {
   const api::NavResult nav = test::load_nav("nav_X_B18_C_D8d");
-  const auto boxes = line_boxes(nav.line, nav.node.seats, nav.node.resolved_path, ActionPalette{},
-                                BandOrder::kAggressiveFirst, NumberFormat{});
+  const auto boxes = boxes_of(nav.line, nav.node.seats, nav.node.resolved_path, BandOrder::kAggressiveFirst);
   CHECK_EQ(boxes.size(), nav.line.size());
   CHECK_EQ(boxes.size(), size_t(5));
   // Root: OOP to act at pot 55, bet first (band order), check taken.
   CHECK(boxes[0].kind == LineBox::Kind::kDecision);
   CHECK(boxes[0].title == "OOP 55");
-  CHECK_EQ(boxes[0].entries.size(), size_t(2));
-  CHECK(boxes[0].entries[0].label == "Bet 18" && boxes[0].entries[1].label == "Check");
-  CHECK(boxes[0].entries[1].taken && !boxes[0].entries[0].taken);
-  CHECK_EQ(boxes[0].entries[1].action, 0);
-  CHECK(!boxes[0].entries[0].freq_text.empty());
+  CHECK_EQ(boxes[0].items.size(), size_t(2));
+  CHECK(boxes[0].items[0].label == "Bet 18" && boxes[0].items[1].label == "Check");
+  CHECK(boxes[0].items[1].taken && !boxes[0].items[0].taken);
+  CHECK_EQ(boxes[0].items[1].action, 0);
+  CHECK(!boxes[0].items[0].freq_text.empty());
   CHECK(boxes[0].description.find("(taken)") != std::string::npos);
   CHECK(boxes[1].title == "IP 55");
   CHECK(boxes[2].title == "OOP 73");
   // The turn: 8d dealt, solved through 8c (resolved path X/B18/C/D8c).
   CHECK(boxes[3].kind == LineBox::Kind::kChance);
   CHECK(boxes[3].title == "TURN");
-  CHECK(boxes[3].card == "8♦");
-  CHECK(boxes[3].isomorphic);
+  CHECK(boxes[3].card == "8d" && boxes[3].card_index == *parse_card("8d"));
+  CHECK(card_face(boxes[3].card_index) == "8♦");
+  CHECK(boxes[3].isomorphic() && boxes[3].solved_as == "8c");
   CHECK(boxes[3].description == "Turn 8♦, solved as 8♣");
   // The current node: no action marked taken.
   CHECK(boxes[4].current && !boxes[3].current);
-  for (const auto& e : boxes[4].entries) CHECK(!e.taken);
+  for (const auto& e : boxes[4].items) CHECK(!e.taken);
   // Without isomorphism the chance box is plain.
-  const auto plain = line_boxes(nav.line, nav.node.seats, "X/B18/C/D8d", ActionPalette{}, BandOrder::kEngine,
-                                NumberFormat{});
-  CHECK(!plain[3].isomorphic && plain[3].description == "Turn 8♦");
-  CHECK(plain[0].entries[0].label == "Check");  // engine order
+  const auto plain = boxes_of(nav.line, nav.node.seats, "X/B18/C/D8d", BandOrder::kEngine);
+  CHECK(!plain[3].isomorphic() && plain[3].description == "Turn 8♦");
+  CHECK(plain[0].items[0].label == "Check");  // engine order
   // A line ending at the chance node asks for a card.
   api::NodeHeaderVec cut(nav.line.begin(), nav.line.begin() + 4);
-  const auto at_chance = line_boxes(cut, nav.node.seats, "", ActionPalette{}, BandOrder::kEngine, NumberFormat{});
-  CHECK(at_chance[3].card.empty() && at_chance[3].current);
+  const auto at_chance = boxes_of(cut, nav.node.seats, "", BandOrder::kEngine);
+  CHECK(at_chance[3].card.empty() && at_chance[3].card_index == -1 && at_chance[3].current);
+  CHECK(at_chance[3].description == "Turn: choose a card");
 }
 
 TEST(app_pk_unit_labels) {
@@ -56,15 +70,15 @@ TEST(app_pk_unit_labels) {
   a.pot_fraction = 0.745;
   a.label = "Bet 41";
   NumberFormat f;
-  CHECK(unit_action_label(a, f, 55) == "Bet 41");
+  CHECK(action_label(a, f) == "Bet 41");
   f.units = Units::kPotPercent;
-  CHECK(unit_action_label(a, f, 55) == "Bet 75%");
+  CHECK(action_label(a, f) == "Bet 75%");
   f.units = Units::kBigBlinds;
   f.big_blind = 2;
-  CHECK(unit_action_label(a, f, 55) == "Bet 20.5 bb");
+  CHECK(action_label(a, f) == "Bet 20.5 bb");
   a.kind = api::ActionKind::kCheck;
   a.label = "Check";
-  CHECK(unit_action_label(a, f, 55) == "Check");
+  CHECK(action_label(a, f) == "Check");
 }
 
 TEST(app_pk_sparkline) {

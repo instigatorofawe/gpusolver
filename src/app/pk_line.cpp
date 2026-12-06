@@ -4,150 +4,11 @@
 #include <cmath>
 #include <cstdio>
 
-#include "app/cards.hpp"
-#include "app/pk_cards.hpp"
-
 namespace gs::app {
 
-std::string unit_action_label(const gs::api::Action& a, const NumberFormat& f, double pot) {
-  using gs::api::ActionKind;
-  const char* name = nullptr;
-  switch (a.kind) {
-    case ActionKind::kFold:
-    case ActionKind::kCheck:
-    case ActionKind::kCall:
-      return a.label;
-    case ActionKind::kBet:
-      name = "Bet";
-      break;
-    case ActionKind::kRaise:
-      name = "Raise to";
-      break;
-    case ActionKind::kAllIn:
-      name = "All-in";
-      break;
-  }
-  switch (f.units) {
-    case Units::kChips:
-      return a.label;
-    case Units::kPotPercent:
-      return std::string(name) + " " + std::to_string(std::lround(a.pot_fraction * 100)) + "%";
-    case Units::kBigBlinds:
-      return std::string(name) + " " + f.amount(double(a.street_to), pot);
-  }
-  return a.label;
-}
-
-namespace {
-
-std::vector<std::string> split_path(const std::string& p) {
-  std::vector<std::string> out;
-  if (p.empty() || p == "-") return out;
-  size_t start = 0;
-  while (start <= p.size()) {
-    const size_t slash = p.find('/', start);
-    out.push_back(p.substr(start, slash == std::string::npos ? std::string::npos : slash - start));
-    if (slash == std::string::npos) break;
-    start = slash + 1;
-  }
-  return out;
-}
-
-const char* street_title(gs::api::Street s) {
-  switch (s) {
-    case gs::api::Street::kPreflop:
-      return "FLOP";
-    case gs::api::Street::kFlop:
-      return "TURN";
-    case gs::api::Street::kTurn:
-      return "RIVER";
-    case gs::api::Street::kRiver:
-      return "RIVER";
-  }
-  return "CARD";
-}
-
-}  // namespace
-
-std::vector<LineBox> line_boxes(const gs::api::NodeHeaderVec& line, const gs::api::SeatVec& seats,
-                                const std::string& resolved_path, const ActionPalette& palette,
-                                BandOrder order, const NumberFormat& format) {
-  using gs::api::NodeKind;
-  std::vector<LineBox> out;
-  const std::vector<std::string> resolved = split_path(resolved_path);
-  for (size_t i = 0; i < line.size(); ++i) {
-    const gs::api::NodeHeader& h = line[i];
-    LineBox b;
-    b.path = h.path;
-    b.current = i + 1 == line.size();
-    switch (h.kind) {
-      case NodeKind::kDecision: {
-        b.kind = LineBox::Kind::kDecision;
-        std::string role = "Seat " + std::to_string(h.actor + 1);
-        for (const auto& s : seats)
-          if (s.index == h.actor) role = s.role.empty() ? s.id : s.role;
-        b.title = role + " " + format.amount(double(h.pot), double(h.pot));
-        const std::vector<Rgb> colors = palette.colors(h.actions);
-        std::string desc;
-        for (const int a : band_permutation(h.actions, order)) {
-          LineEntry e;
-          e.action = a;
-          e.label = unit_action_label(h.actions[size_t(a)], format, double(h.pot));
-          e.color = colors[size_t(a)];
-          if (size_t(a) < h.action_freq.size()) {
-            e.freq = float(h.action_freq[size_t(a)]);
-            e.freq_text = NumberFormat::percent(h.action_freq[size_t(a)], 0);
-          }
-          e.taken = !b.current && h.taken == a;
-          if (!desc.empty()) desc += ", ";
-          desc += e.label + (e.freq_text.empty() ? "" : " " + e.freq_text) + (e.taken ? " (taken)" : "");
-          b.entries.push_back(std::move(e));
-        }
-        b.description = b.title + (desc.empty() ? "" : ": " + desc);
-        break;
-      }
-      case NodeKind::kChance: {
-        b.kind = LineBox::Kind::kChance;
-        b.title = street_title(h.street);
-        std::string street = b.title;
-        std::transform(street.begin() + 1, street.end(), street.begin() + 1,
-                       [](char c) { return char(std::tolower(static_cast<unsigned char>(c))); });
-        if (i + 1 < line.size() && line[i + 1].board.size() > h.board.size()) {
-          b.card_index = line[i + 1].board.back();
-          b.card = card_face(b.card_index);
-          // The deal's token is the last token of the next node's path; under isomorphism the resolved path
-          // carries the solved card at the same position.
-          const std::vector<std::string> next = split_path(line[i + 1].path);
-          const size_t pos = next.size() - 1;
-          if (!next.empty() && pos < resolved.size() && resolved[pos] != next[pos] && resolved[pos].size() >= 3) {
-            b.isomorphic = true;
-            if (auto c = parse_card(resolved[pos].substr(1))) b.description = street + " " + b.card + ", solved as " + card_face(*c);
-          }
-          if (b.description.empty()) b.description = street + " " + b.card;
-        } else {
-          b.description = street + ": choose a card";
-        }
-        break;
-      }
-      case NodeKind::kTerminalFold:
-        b.kind = LineBox::Kind::kTerminal;
-        b.title = "FOLD";
-        b.description = "Fold, pot " + format.amount(double(h.pot), double(h.pot));
-        break;
-      case NodeKind::kTerminalShowdown:
-        b.kind = LineBox::Kind::kTerminal;
-        b.title = "SHOWDOWN";
-        b.description = "Showdown, pot " + format.amount(double(h.pot), double(h.pot));
-        break;
-    }
-    out.push_back(std::move(b));
-  }
-  return out;
-}
-
-std::vector<Point> sparkline_points(const std::vector<double>& xs, const std::vector<double>& ys, bool log_scale) {
+std::vector<SparkPoint> sparkline_points(const std::vector<double>& xs, const std::vector<double>& ys, bool log_scale) {
   const size_t n = std::min(xs.size(), ys.size());
-  std::vector<Point> out;
+  std::vector<SparkPoint> out;
   if (n == 0) return out;
   const bool use_log = log_scale && std::all_of(ys.begin(), ys.begin() + std::ptrdiff_t(n), [](double y) { return y > 0; });
   std::vector<double> ty(n);
@@ -174,7 +35,7 @@ SparklinePath sparkline_path(const std::vector<double>& xs, const std::vector<do
     sx.push_back(sx.back());
     sy.push_back(*target);
   }
-  const std::vector<Point> pts = sparkline_points(sx, sy, log_scale);
+  const std::vector<SparkPoint> pts = sparkline_points(sx, sy, log_scale);
   const double w = p.view_width;
   auto vx = [w](double x) { return x * w; };
   auto vy = [](double y) { return (1.0 - y) * 98.0 + 1.0; };  // 1 px of air at the top and bottom

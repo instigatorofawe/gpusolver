@@ -23,6 +23,7 @@
 #include ISOLVER_UI_HEADER
 
 #include "app/grid_model.hpp"
+#include "app/line_view.hpp"
 #include "app/pk_cards.hpp"
 #include "app/pk_combo.hpp"
 #include "app/pk_grid.hpp"
@@ -155,7 +156,7 @@ struct ComboDetailFeed {
   bool descending = true;
 };
 
-// LineView boxes.
+// LineView boxes (the app core's line model: BrowserModel::line_boxes() / build_line).
 struct LineFeed {
   LineFeed();
   void apply(const std::vector<gs::app::LineBox>& boxes, bool four_color);

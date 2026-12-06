@@ -26,6 +26,7 @@
 
 #include "app/cards.hpp"
 #include "app/grid_model.hpp"
+#include "app/line_view.hpp"
 #include "app/pk_cards.hpp"
 #include "app/pk_combo.hpp"
 #include "app/pk_grid.hpp"
@@ -117,6 +118,14 @@ struct Data {
   api::ChanceView chance = load_chance("chance_X_B18_C");
   std::vector<int32_t> flop{card("Qs"), card("Jh"), card("2h")};
 };
+
+// The line view's boxes of a navigation (the app core's one line model, as BrowserModel::line_boxes()).
+std::vector<app::LineBox> line_of(const api::NavResult& nav) {
+  app::LineOptions o;
+  o.seats = nav.node.seats;
+  o.resolved_path = nav.node.resolved_path;
+  return app::build_line(nav.line, o);
+}
 
 api::NodeView eight_actions(const std::vector<int32_t>& board, bool values = true) {
   app::SampleNodeOptions o;
@@ -403,8 +412,7 @@ void fill_gallery(Gallery& g, const Data& d) {
   // Page 7: line and sparkline.
   {
     LineFeed lf;
-    const auto boxes = app::line_boxes(d.turn.line, d.turn.node.seats, d.turn.node.resolved_path, {},
-                                       app::BandOrder::kAggressiveFirst, {});
+    const auto boxes = line_of(d.turn);
     lf.apply(boxes, false);
     g.set_line_boxes(lf.boxes);
     std::vector<app::LineBox> long_line = boxes;
@@ -1005,8 +1013,7 @@ int run_tests(const std::string& snapshot_dir) {
   // ---- LineView at (10, 880), 780 x 110 ---------------------------------------------------------------------
   {
     LineFeed lf;
-    const auto boxes = app::line_boxes(d.turn.line, d.turn.node.seats, d.turn.node.resolved_path, {},
-                                       app::BandOrder::kAggressiveFirst, {});
+    const auto boxes = line_of(d.turn);
     lf.apply(boxes, false);
     tb->set_line_boxes(lf.boxes);
     std::vector<std::string> got;
