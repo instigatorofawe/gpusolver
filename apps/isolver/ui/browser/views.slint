@@ -1,0 +1,705 @@
+// S2 U4b: the browser's content (gui.md §2.5 large layout below the line, §2.6, §2.7, D18): the grid area
+// (heading, StrategyGrid with its cell context menu and the Show Folded Hands outlines, the heat legend in
+// the value views), the NODE values panel ("values @ it N", Refresh), the VIEW column (view modes, grid
+// player, units, frequencies, folded hands), the action summary with its click filter, the combo detail
+// (suit matrix, ⌥ freeze) and the dock (Log; Range Explorer, Runouts and Combos are v0.2).
+//
+// The browser frame (ui/browser_tab.slint: the line view, the node field, the bare keys' FocusScope and the
+// placeholder) instantiates one `BrowserViews {}`. Its data and callbacks go through the `ViewsBridge`
+// global, which the C++ side (apps/isolver/browser_views.cpp) fills per window, so the frame and the
+// DocumentWindow carry no view properties. Everything shown is display-ready (src/app/views.hpp,
+// grid_model.hpp, pk_*.hpp); nothing here interprets poker data.
+//
+// Focus: the controls here never keep keyboard focus. After a click they hand it back to the frame
+// (`return-focus`), so 1-9, Backspace, Escape and Space stay the browser's (gui_contracts.md §3.1 rule 3).
+import { GridCellData, GridBandData, ActionChipData, ComboRowData, MenuEntry } from "../types.slint";
+import { Theme } from "../theme.slint";
+import { PkStyle } from "../components/style.slint";
+import { StrategyGrid } from "../components/strategy_grid.slint";
+import { ActionSummary } from "../components/action_summary.slint";
+import { ComboDetail } from "../components/combo_detail.slint";
+import { HeatLegend } from "../components/heat_map.slint";
+import { LogPane } from "../log_pane.slint";
+
+// One option of the VIEW column (gs::app::ViewOption): a view mode, grid player, unit or frequency mode.
+export struct ViewOptionData {
+    id: string,        // the catalog command a click runs ("view.mode.ev")
+    title: string,
+    shortcut: string,  // "⌥⌘3" / "Ctrl+Alt+3"
+    tip: string,
+    enabled: bool,
+    checked: bool,
+}
+
+// One seat row of the NODE panel (gs::app::NodeSeatValues).
+export struct NodeSeatData {
+    name: string,
+    acting: bool,
+    shown: bool,       // the grid shows this seat
+    combos: string,
+    ev: string,
+    ev-pot: string,
+    equity: string,
+    eqr: string,
+}
+
+// A dock tab (gs::app::DockTab).
+export struct DockTabData {
+    title: string,
+    enabled: bool,
+}
+
+// Window coordinates of the parts, for the feature gate's pointer events (BrowserViews copies them here).
+export struct ViewsRect { x: length, y: length, width: length, height: length }
+export struct ViewsGeometry {
+    grid: ViewsRect,
+    node: ViewsRect,
+    refresh: ViewsRect,
+    modes: ViewsRect,     // the view-mode rows, `row` high each
+    players: ViewsRect,   // the grid-player segments, equal widths
+    units: ViewsRect,     // the unit segments, equal widths
+    folded: ViewsRect,
+    summary: ViewsRect,
+    combo: ViewsRect,
+    dock-tabs: ViewsRect, // the dock's tab buttons, equal widths
+    log: ViewsRect,
+    row: length,
+}
+
+export global ViewsBridge {
+    in property <bool> has-source;
+    // Grid area.
+    in property <string> heading;
+    in property <bool> loading;                 // a navigation is in flight: the grid shows the previous node, dimmed
+    in property <[GridCellData]> grid-cells;
+    in property <[GridBandData]> grid-bands;
+    in property <[string]> grid-descriptions;
+    in property <[int]> grid-selected;
+    in property <[int]> grid-outlined;          // Show Folded Hands
+    in-out property <int> grid-focus-cell: -1;
+    in property <int> pinned-cell: -1;
+    in property <bool> show-heat;
+    in property <[color]> heat-stops;
+    in property <string> heat-low;
+    in property <string> heat-mid;
+    in property <string> heat-high;
+    in property <string> heat-description;
+    // Cell context menu, three groups (separators between them).
+    in property <[MenuEntry]> menu-copy;
+    in property <[MenuEntry]> menu-select;
+    in property <[MenuEntry]> menu-later;
+    // Action summary and filter.
+    in property <[ActionChipData]> actions;
+    in property <[GridBandData]> mix-bands;
+    in property <[int]> chip-selected;
+    in property <[int]> chip-states;
+    in property <[string]> chip-descriptions;
+    // NODE panel.
+    in property <bool> show-node: true;
+    in property <bool> node-has-node;
+    in property <string> node-board;
+    in property <string> node-pot;
+    in property <string> node-stacks;
+    in property <string> node-to-act;
+    in property <[NodeSeatData]> node-seats;
+    in property <string> node-ev-header: "EV";
+    in property <string> node-strategy-note;
+    in property <string> node-values-note;
+    in property <int> node-values-state;        // gs::app::ValuesState: 0 none, 1 unsolved, 2 current, 3 stale, 4 estimated
+    in property <bool> refresh-enabled;
+    in property <string> refresh-tip;
+    in property <string> node-description;
+    // VIEW column.
+    in property <[ViewOptionData]> modes;
+    in property <[ViewOptionData]> players;
+    in property <[ViewOptionData]> units;
+    in property <[ViewOptionData]> freqs;
+    in property <ViewOptionData> folded;
+    in property <string> player-cycle;
+    in property <string> units-cycle;
+    // Combo detail.
+    in property <bool> show-combo: true;
+    in property <string> combo-title;
+    in property <string> combo-caption;
+    in property <[ComboRowData]> combo-rows;
+    in property <[string]> combo-columns;
+    in property <[int]> combo-matrix;
+    in property <[string]> combo-matrix-rows;
+    in property <[string]> combo-matrix-columns;
+    in property <ComboRowData> combo-class-row;
+    in property <[string]> combo-statuses;
+    in property <[string]> combo-descriptions;
+    in property <int> combo-sort-column: -1;
+    in property <bool> combo-sort-descending: true;
+    in property <string> combo-empty-text: "Hover or click a hand in the grid";
+    in property <bool> combo-frozen;
+    // Dock.
+    in property <bool> show-dock: true;
+    in property <[DockTabData]> dock-tabs;
+    in property <int> dock-tab: 3;
+    in property <[string]> log-lines;
+    in property <int> log-scroll-tick;
+    // Written by BrowserViews.
+    in-out property <ViewsGeometry> geometry;
+
+    callback command(string);                   // a catalog command id (view.*, nav.refresh)
+    callback cell-hovered(int);
+    callback cell-clicked(int);
+    callback cell-toggled(int);
+    callback cell-activated(int);
+    callback focus-moved(int);
+    callback freeze-changed(bool);
+    callback context-cell(int);                 // the cell a right click would open the menu for
+    callback cell-menu(string);                 // a context-menu item (MenuEntry.id)
+    callback action-clicked(int, bool);
+    callback filter-cleared();
+    callback combo-sort-requested(int);
+    callback combo-copy-requested();
+    callback dock-tab-clicked(int);
+    callback copy-log();
+    callback copy-last-log();
+    callback clear-log();
+}
+
+// A radio row of the VIEW column: ( ) title ........ shortcut.
+component OptionRow inherits Rectangle {
+    in property <ViewOptionData> option;
+    callback activated();
+    height: 20px;
+    border-radius: 3px;
+    background: area.has-hover && option.enabled ? Theme.panel-border : transparent;
+    opacity: option.enabled ? 1 : 0.45;
+    accessible-role: AccessibleRole.button;
+    accessible-label: option.title;
+    accessible-checkable: true;
+    accessible-checked: option.checked;
+    accessible-enabled: option.enabled;
+    accessible-action-default => { if (option.enabled) { root.activated(); } }
+    Rectangle {  // the radio dot
+        x: 4px;
+        y: (parent.height - self.height) / 2;
+        width: 11px;
+        height: 11px;
+        border-radius: 5.5px;
+        border-width: 1.5px;
+        border-color: option.checked ? Theme.accent : Theme.text-dim;
+        Rectangle {
+            visible: option.checked;
+            width: 5px;
+            height: 5px;
+            border-radius: 2.5px;
+            background: Theme.accent;
+        }
+    }
+    Text {
+        x: 21px;
+        width: parent.width - 21px - shortcut-text.width - 6px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: option.title;
+        color: option.checked ? Theme.text : Theme.text-dim;
+        font-size: Theme.font-normal;
+        font-weight: option.checked ? 600 : 400;
+        overflow: elide;
+    }
+    shortcut-text := Text {
+        x: parent.width - self.width - 4px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: option.shortcut;
+        color: Theme.text-dim;
+        font-size: Theme.font-small;
+    }
+    area := TouchArea {
+        enabled: option.enabled;
+        clicked => { root.activated(); }
+    }
+    Tooltip { text: @markdown("\{option.tip}"); }
+}
+
+// A segmented control: one segment per option, the checked one highlighted.
+component Segmented inherits Rectangle {
+    in property <[ViewOptionData]> options;
+    callback activated(string);
+    height: 22px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Theme.panel-border;
+    accessible-role: AccessibleRole.list;
+    for o[i] in options: Rectangle {
+        x: i * root.width / Math.max(1, options.length);
+        width: root.width / Math.max(1, options.length);
+        border-radius: 3px;
+        background: o.checked ? Theme.accent.with-alpha(0.35) : seg.has-hover && o.enabled ? Theme.panel-border : transparent;
+        opacity: o.enabled ? 1 : 0.45;
+        accessible-role: AccessibleRole.button;
+        accessible-label: o.title;
+        accessible-checkable: true;
+        accessible-checked: o.checked;
+        accessible-enabled: o.enabled;
+        accessible-action-default => { if (o.enabled) { root.activated(o.id); } }
+        Text {
+            text: o.title;
+            color: o.checked ? Theme.text : Theme.text-dim;
+            font-size: Theme.font-small;
+            font-weight: o.checked ? 600 : 400;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        seg := TouchArea {
+            enabled: o.enabled;
+            clicked => { root.activated(o.id); }
+        }
+        Tooltip { text: @markdown("\{o.tip}"); }
+    }
+}
+
+component SectionTitle inherits Text {
+    color: Theme.text-dim;
+    font-size: Theme.font-small;
+    font-weight: 700;
+}
+
+// The VIEW column (gui.md §2.5).
+component ViewColumn inherits Rectangle {
+    callback run(string);
+    out property <length> modes-x: modes-box.absolute-position.x;
+    out property <length> modes-y: modes-box.absolute-position.y;
+    out property <length> modes-w: modes-box.width;
+    out property <length> modes-h: modes-box.height;
+    out property <length> players-x: players-seg.absolute-position.x;
+    out property <length> players-y: players-seg.absolute-position.y;
+    out property <length> players-w: players-seg.width;
+    out property <length> units-x: units-seg.absolute-position.x;
+    out property <length> units-y: units-seg.absolute-position.y;
+    out property <length> units-w: units-seg.width;
+    out property <length> folded-x: folded-row.absolute-position.x;
+    out property <length> folded-y: folded-row.absolute-position.y;
+    out property <length> folded-w: folded-row.width;
+    background: Theme.panel-bg;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "View";
+    VerticalLayout {
+        padding: 6px;
+        spacing: 3px;
+        SectionTitle { text: "VIEW"; }
+        modes-box := VerticalLayout {
+            spacing: 0px;
+            for m in ViewsBridge.modes: OptionRow {
+                option: m;
+                activated => { root.run(m.id); }
+            }
+        }
+        Rectangle { height: 4px; }
+        HorizontalLayout {
+            SectionTitle { text: "GRID"; vertical-alignment: center; }
+            Text { text: ViewsBridge.player-cycle; color: Theme.text-dim; font-size: Theme.font-small; horizontal-alignment: right; }
+        }
+        players-seg := Segmented {
+            options: ViewsBridge.players;
+            activated(id) => { root.run(id); }
+        }
+        HorizontalLayout {
+            SectionTitle { text: "UNITS"; vertical-alignment: center; }
+            Text { text: ViewsBridge.units-cycle; color: Theme.text-dim; font-size: Theme.font-small; horizontal-alignment: right; }
+        }
+        units-seg := Segmented {
+            options: ViewsBridge.units;
+            activated(id) => { root.run(id); }
+        }
+        HorizontalLayout {
+            SectionTitle { text: "FREQ"; vertical-alignment: center; }
+            Text { text: "v0.2"; color: Theme.text-dim; font-size: Theme.font-small; horizontal-alignment: right; }
+        }
+        Segmented {
+            options: ViewsBridge.freqs;
+            activated(id) => { root.run(id); }
+        }
+        folded-row := Rectangle {
+            height: 22px;
+            border-radius: 3px;
+            background: folded-area.has-hover ? Theme.panel-border : transparent;
+            accessible-role: AccessibleRole.checkbox;
+            accessible-label: ViewsBridge.folded.title;
+            accessible-checkable: true;
+            accessible-checked: ViewsBridge.folded.checked;
+            accessible-action-default => { root.run(ViewsBridge.folded.id); }
+            Rectangle {
+                x: 4px;
+                y: (parent.height - self.height) / 2;
+                width: 12px;
+                height: 12px;
+                border-radius: 2px;
+                border-width: 1.5px;
+                border-color: ViewsBridge.folded.checked ? Theme.accent : Theme.text-dim;
+                background: ViewsBridge.folded.checked ? Theme.accent : transparent;
+                Text { visible: ViewsBridge.folded.checked; text: "✓"; color: Theme.window-bg; font-size: 10px; font-weight: 700; }
+            }
+            Text {
+                x: 22px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: ViewsBridge.folded.title;
+                color: Theme.text-dim;
+                font-size: Theme.font-normal;
+            }
+            folded-area := TouchArea { clicked => { root.run(ViewsBridge.folded.id); } }
+            Tooltip { text: @markdown("\{ViewsBridge.folded.tip}"); }
+        }
+        Rectangle {}  // the rest
+    }
+}
+
+// The NODE values panel (gui.md §2.5, §2.7).
+component NodePanel inherits Rectangle {
+    callback run(string);
+    out property <length> refresh-x: refresh.absolute-position.x;
+    out property <length> refresh-y: refresh.absolute-position.y;
+    out property <length> refresh-w: refresh.width;
+    out property <length> refresh-h: refresh.height;
+    private property <length> name-w: 74px;
+    private property <length> col-w: (self.width - 12px - name-w) / 4;
+    background: Theme.panel-bg;
+    clip: true;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Node: " + ViewsBridge.node-description;
+    VerticalLayout {
+        padding: 6px;
+        spacing: 3px;
+        SectionTitle { text: "NODE"; }
+        if !ViewsBridge.node-has-node: Text {
+            text: ViewsBridge.has-source ? "Loading the node…" : "No solution";
+            color: Theme.text-dim;
+            font-size: Theme.font-normal;
+        }
+        if ViewsBridge.node-has-node: HorizontalLayout {
+            spacing: 6px;
+            Text { text: "Board"; color: Theme.text-dim; font-size: Theme.font-small; vertical-alignment: center; }
+            Text { text: ViewsBridge.node-board; color: Theme.text; font-size: Theme.font-normal; font-weight: 600; horizontal-stretch: 1; overflow: elide; }
+            Text { text: "Pot"; color: Theme.text-dim; font-size: Theme.font-small; vertical-alignment: center; }
+            Text { text: ViewsBridge.node-pot; color: Theme.text; font-size: Theme.font-normal; font-weight: 600; }
+        }
+        if ViewsBridge.node-has-node: HorizontalLayout {
+            spacing: 6px;
+            Text { text: "Stacks"; color: Theme.text-dim; font-size: Theme.font-small; vertical-alignment: center; }
+            Text { text: ViewsBridge.node-stacks; color: Theme.text; font-size: Theme.font-normal; horizontal-stretch: 1; overflow: elide; }
+        }
+        if ViewsBridge.node-has-node: Text {
+            text: ViewsBridge.node-to-act;
+            color: Theme.text;
+            font-size: Theme.font-normal;
+            font-weight: 600;
+        }
+        // Per-seat values: Combos, EV (current units), Eq, EQR.
+        if ViewsBridge.node-has-node: Rectangle {
+            height: 16px;
+            for t[j] in ["Combos", ViewsBridge.node-ev-header, "Eq", "EQR"]: Text {
+                x: name-w + j * col-w;
+                width: col-w;
+                text: t;
+                color: PkStyle.header-text;
+                font-size: Theme.font-small;
+                horizontal-alignment: right;
+                overflow: elide;
+            }
+        }
+        for s in ViewsBridge.node-seats: Rectangle {
+            height: 18px;
+            border-radius: 3px;
+            background: s.shown ? Theme.accent.with-alpha(0.15) : transparent;
+            Text {
+                x: 2px;
+                width: name-w - 2px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: s.name + (s.acting ? " ▸" : "");
+                color: Theme.text;
+                font-size: Theme.font-small;
+                font-weight: s.acting ? 700 : 400;
+                overflow: elide;
+            }
+            for v[j] in [s.combos, s.ev, s.equity, s.eqr]: Text {
+                x: name-w + j * col-w;
+                width: col-w;
+                height: parent.height;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                text: v == "" ? "–" : v;
+                color: Theme.text;
+                font-size: Theme.font-small;
+                overflow: elide;
+            }
+        }
+        if ViewsBridge.node-has-node: Text {
+            text: ViewsBridge.node-strategy-note;
+            color: Theme.text-dim;
+            font-size: Theme.font-small;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                text: ViewsBridge.node-values-note;
+                // Stale or estimated values stand out (gui.md §2.5 "values @ it 400 (stale)").
+                color: ViewsBridge.node-values-state >= 3 ? #ffb347 : Theme.text-dim;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+            }
+            refresh := Rectangle {
+                width: 64px;
+                height: 22px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: Theme.panel-border;
+                background: refresh-area.has-hover && ViewsBridge.refresh-enabled ? Theme.panel-border : PkStyle.chip-bg;
+                opacity: ViewsBridge.refresh-enabled ? 1 : 0.45;
+                accessible-role: AccessibleRole.button;
+                accessible-label: "Refresh Values";
+                accessible-enabled: ViewsBridge.refresh-enabled;
+                accessible-action-default => { if (ViewsBridge.refresh-enabled) { root.run("nav.refresh"); } }
+                Text { text: "Refresh"; color: Theme.text; font-size: Theme.font-small; horizontal-alignment: center; vertical-alignment: center; }
+                refresh-area := TouchArea {
+                    enabled: ViewsBridge.refresh-enabled;
+                    clicked => { root.run("nav.refresh"); }
+                }
+                Tooltip { text: @markdown("\{ViewsBridge.refresh-tip}"); }
+            }
+        }
+        Rectangle {}
+    }
+}
+
+// The dock (D18): tabs and the selected panel; v0.1 has the Log only.
+component Dock inherits Rectangle {
+    out property <length> tabs-x: tabs.absolute-position.x;
+    out property <length> tabs-y: tabs.absolute-position.y;
+    out property <length> tabs-w: tabs.width;
+    out property <length> log-x: log.absolute-position.x;
+    out property <length> log-y: log.absolute-position.y;
+    out property <length> log-w: log.width;
+    out property <length> log-h: log.height;
+    callback tab-clicked(int);
+    VerticalLayout {
+        spacing: 2px;
+        tabs := Rectangle {
+            height: 24px;
+            for t[i] in ViewsBridge.dock-tabs: Rectangle {
+                x: i * (tabs.width / Math.max(1, ViewsBridge.dock-tabs.length));
+                width: tabs.width / Math.max(1, ViewsBridge.dock-tabs.length) - 4px;
+                border-radius: 4px;
+                background: i == ViewsBridge.dock-tab ? Theme.accent.with-alpha(0.35)
+                    : tab-area.has-hover && t.enabled ? Theme.panel-border : PkStyle.chip-bg;
+                opacity: t.enabled ? 1 : 0.45;
+                accessible-role: AccessibleRole.tab;
+                accessible-label: t.title;
+                accessible-enabled: t.enabled;
+                accessible-item-selected: i == ViewsBridge.dock-tab;
+                accessible-action-default => { if (t.enabled) { root.tab-clicked(i); } }
+                Text {
+                    text: t.title;
+                    color: i == ViewsBridge.dock-tab ? Theme.text : Theme.text-dim;
+                    font-size: Theme.font-small;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                tab-area := TouchArea {
+                    enabled: t.enabled;
+                    clicked => { root.tab-clicked(i); }
+                }
+            }
+        }
+        log := LogPane {
+            vertical-stretch: 1;
+            title: "";
+            visible: ViewsBridge.dock-tab == 3;
+            scroll-tick: ViewsBridge.log-scroll-tick;
+            lines: ViewsBridge.log-lines;
+            copy-log => { ViewsBridge.copy-log(); }
+            copy-last => { ViewsBridge.copy-last-log(); }
+            clear-log => { ViewsBridge.clear-log(); }
+        }
+    }
+}
+
+export component BrowserViews inherits Rectangle {
+    // The frame refocuses its key scope after a click here (bare keys, gui_contracts.md §3.1 rule 3).
+    callback return-focus();
+    // The grid's window rectangle (the frame's grid-x / grid-y / grid-width / grid-height, the gate's clicks).
+    out property <length> grid-x: grid.absolute-position.x;
+    out property <length> grid-y: grid.absolute-position.y;
+    out property <length> grid-width: grid.width;
+    out property <length> grid-height: grid.height;
+    out property <length> summary-x: summary.absolute-position.x;
+    out property <length> summary-y: summary.absolute-position.y;
+    out property <length> upper-height: upper.height;  // the grid / NODE / VIEW row (the frame's placeholder covers it)
+    public function focus-grid() { grid.focus-grid(); }
+
+    out property <ViewsGeometry> geometry: {
+        grid: { x: grid.absolute-position.x, y: grid.absolute-position.y, width: grid.width, height: grid.height },
+        node: { x: node.absolute-position.x, y: node.absolute-position.y, width: node.width, height: node.height },
+        refresh: { x: node.refresh-x, y: node.refresh-y, width: node.refresh-w, height: node.refresh-h },
+        modes: { x: column.modes-x, y: column.modes-y, width: column.modes-w, height: column.modes-h },
+        players: { x: column.players-x, y: column.players-y, width: column.players-w, height: 22px },
+        units: { x: column.units-x, y: column.units-y, width: column.units-w, height: 22px },
+        folded: { x: column.folded-x, y: column.folded-y, width: column.folded-w, height: 22px },
+        summary: { x: summary.absolute-position.x, y: summary.absolute-position.y, width: summary.width, height: summary.height },
+        combo: { x: combo.absolute-position.x, y: combo.absolute-position.y, width: combo.width, height: combo.height },
+        dock-tabs: { x: dock.tabs-x, y: dock.tabs-y, width: dock.tabs-w, height: 24px },
+        log: { x: dock.log-x, y: dock.log-y, width: dock.log-w, height: dock.log-h },
+        row: 20px,
+    };
+    changed geometry => { ViewsBridge.geometry = self.geometry; }
+    init => { ViewsBridge.geometry = self.geometry; }
+
+    function run(id: string) {
+        ViewsBridge.command(id);
+        root.return-focus();
+    }
+
+    background: Theme.window-bg;
+
+    VerticalLayout {
+        upper := HorizontalLayout {
+            vertical-stretch: 3;
+            spacing: 6px;
+            padding: 6px;
+            // ---- Grid area
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: ViewsBridge.heading;
+                        color: Theme.text;
+                        font-size: Theme.font-normal;
+                        overflow: elide;
+                    }
+                    if ViewsBridge.loading: Text { text: "loading…"; color: Theme.text-dim; font-size: Theme.font-small; }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    // Right click on a cell: copy its range or combos, pin, selection (gui.md §2.12). The menu
+                    // is for the cell under the pointer: the grid reports hovers, and the last one is the target.
+                    ContextMenuArea {
+                        Menu {
+                            for e in ViewsBridge.menu-copy: MenuItem {
+                                title: e.title;
+                                enabled: e.enabled;
+                                activated => { ViewsBridge.cell-menu(e.id); }
+                            }
+                            MenuSeparator {}
+                            for e in ViewsBridge.menu-select: MenuItem {
+                                title: e.title;
+                                enabled: e.enabled;
+                                activated => { ViewsBridge.cell-menu(e.id); }
+                            }
+                            MenuSeparator {}
+                            for e in ViewsBridge.menu-later: MenuItem {
+                                title: e.title;
+                                enabled: e.enabled;
+                                activated => { ViewsBridge.cell-menu(e.id); }
+                            }
+                        }
+                        grid := StrategyGrid {
+                            width: parent.width;
+                            height: parent.height;
+                            cells: ViewsBridge.grid-cells;
+                            bands: ViewsBridge.grid-bands;
+                            descriptions: ViewsBridge.grid-descriptions;
+                            selected-cells: ViewsBridge.grid-selected;
+                            outlined-cells: ViewsBridge.grid-outlined;
+                            focus-cell <=> ViewsBridge.grid-focus-cell;
+                            dimmed: ViewsBridge.loading;
+                            pinned-cell: ViewsBridge.pinned-cell;
+                            empty-text: ViewsBridge.has-source ? "Loading…" : "No node";
+                            cell-hovered(c) => {
+                                if (c >= 0) { ViewsBridge.context-cell(c); }
+                                ViewsBridge.cell-hovered(c);
+                            }
+                            cell-clicked(c) => { ViewsBridge.cell-clicked(c); root.return-focus(); }
+                            cell-double-clicked(c) => { ViewsBridge.cell-activated(c); }
+                            cell-toggled(c) => { ViewsBridge.cell-toggled(c); root.return-focus(); }
+                            cell-activated(c) => { ViewsBridge.cell-activated(c); }
+                            focus-moved(c) => { ViewsBridge.focus-moved(c); }
+                            freeze-changed(f) => { ViewsBridge.freeze-changed(f); }
+                        }
+                    }
+                }
+                if ViewsBridge.show-heat: HeatLegend {
+                    stops: ViewsBridge.heat-stops;
+                    low-label: ViewsBridge.heat-low;
+                    mid-label: ViewsBridge.heat-mid;
+                    high-label: ViewsBridge.heat-high;
+                    description: ViewsBridge.heat-description;
+                }
+            }
+            // ---- NODE and VIEW columns
+            node := NodePanel {
+                width: ViewsBridge.show-node ? 250px : 0px;
+                visible: ViewsBridge.show-node;
+                run(id) => { root.run(id); }
+            }
+            column := ViewColumn {
+                width: 182px;
+                run(id) => { root.run(id); }
+            }
+        }
+        summary := ActionSummary {
+            height: 62px;
+            actions: ViewsBridge.actions;
+            mix-bands: ViewsBridge.mix-bands;
+            selected: ViewsBridge.chip-selected;
+            chip-states: ViewsBridge.chip-states;
+            descriptions: ViewsBridge.chip-descriptions;
+            action-clicked(a, add) => { ViewsBridge.action-clicked(a, add); }
+            filter-cleared => { ViewsBridge.filter-cleared(); }
+        }
+        // The combo detail and the dock (View ▸ Panels hides either; with both hidden the row collapses).
+        Rectangle {
+            private property <bool> shown: ViewsBridge.show-combo || ViewsBridge.show-dock;
+            vertical-stretch: shown ? 1 : 0;
+            min-height: shown ? 196px : 0px;
+            max-height: shown ? 100000px : 0px;
+            visible: shown;
+            HorizontalLayout {
+                spacing: 6px;
+                padding-left: 6px;
+                padding-right: 6px;
+                padding-bottom: 6px;
+                combo := ComboDetail {
+                    horizontal-stretch: ViewsBridge.show-combo ? 3 : 0;
+                    min-width: ViewsBridge.show-combo ? 420px : 0px;
+                    max-width: ViewsBridge.show-combo ? 100000px : 0px;
+                    visible: ViewsBridge.show-combo;
+                    title: ViewsBridge.combo-title;
+                    caption: ViewsBridge.combo-caption;
+                    rows: ViewsBridge.combo-rows;
+                    columns: ViewsBridge.combo-columns;
+                    matrix: ViewsBridge.combo-matrix;
+                    matrix-rows: ViewsBridge.combo-matrix-rows;
+                    matrix-columns: ViewsBridge.combo-matrix-columns;
+                    class-row: ViewsBridge.combo-class-row;
+                    statuses: ViewsBridge.combo-statuses;
+                    descriptions: ViewsBridge.combo-descriptions;
+                    sort-column: ViewsBridge.combo-sort-column;
+                    sort-descending: ViewsBridge.combo-sort-descending;
+                    empty-text: ViewsBridge.combo-empty-text;
+                    frozen: ViewsBridge.combo-frozen;
+                    sort-requested(c) => { ViewsBridge.combo-sort-requested(c); }
+                    copy-requested => { ViewsBridge.combo-copy-requested(); }
+                }
+                dock := Dock {
+                    horizontal-stretch: ViewsBridge.show-dock ? 2 : 0;
+                    max-width: ViewsBridge.show-dock ? 100000px : 0px;
+                    visible: ViewsBridge.show-dock;
+                    tab-clicked(i) => { ViewsBridge.dock-tab-clicked(i); root.return-focus(); }
+                }
+            }
+        }
+    }
+}

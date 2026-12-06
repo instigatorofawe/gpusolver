@@ -695,7 +695,7 @@ int run_tests(const std::string& snapshot_dir) {
     for (const auto& c : grid.cells) {
       const float x0 = 10 + (c.cls % 13) * gp, y1 = 10 + (c.cls / 13) * gp + gcw;
       if (c.state == app::CellState::kNotInRange) {
-        sample(c.cls, x0 + gcw / 2, y1 - 5, *app::Rgb::from_hex("#3A3A3A"));
+        sample(c.cls, x0 + gcw / 2, y1 - 5, *app::Rgb::from_hex("#4A4A4A"));  // C6 §5 (PkStyle.not-in-range)
         continue;
       }
       for (const auto& b : grid.bands) {
@@ -706,6 +706,43 @@ int run_tests(const std::string& snapshot_dir) {
     }
     t.check(checked > 100 && wrong == 0, "grid pixels: " + std::to_string(checked) + " cells sampled, " +
                                              std::to_string(wrong) + " wrong (band colours, not-in-range grey)" + first_wrong);
+  }
+
+  // S2 U4b: value views colour the whole in-range cell (full-height heat, not the darkened backdrop), and
+  // Show Folded Hands outlines its classes (PkStyle.folded, #C8C8C8).
+  {
+    app::GridOptions vo;
+    vo.mode = app::ViewMode::kEv;
+    const app::GridModel heat = app::build_grid(root, vo);
+    StrategyGridFeed hfeed;
+    hfeed.apply(heat);
+    tb->set_grid_cells(hfeed.cells);
+    tb->set_grid_bands(hfeed.bands);
+    std::vector<int> outlined;
+    for (const auto& c : heat.cells)
+      if (c.state == app::CellState::kNotInRange && outlined.size() < 5) outlined.push_back(c.cls);
+    auto om = std::make_shared<slint::VectorModel<int>>(outlined);
+    tb->set_grid_outlined(om);
+    render();
+    int checked = 0, wrong = 0, edges = 0;
+    for (const auto& c : heat.cells) {
+      if (c.state != app::CellState::kInRange) continue;
+      const float x0 = 10 + (c.cls % 13) * gp, y0 = 10 + (c.cls / 13) * gp;
+      ++checked;
+      wrong += !near(pixel(int(x0 + gcw * 0.85f), int(y0 + gcw * 0.3f)), c.background, 4);
+    }
+    for (const int k : outlined) {
+      const float x0 = 10 + (k % 13) * gp, y0 = 10 + (k / 13) * gp;
+      const Rgb8 e = pixel(int(x0 + 1.5f), int(y0 + gcw / 2));
+      edges += e.r > 150 && e.g > 150 && e.b > 150;
+    }
+    t.check(checked > 50 && wrong == 0 && edges == int(outlined.size()) && !outlined.empty(),
+            "grid (U4b): EV view -> " + std::to_string(checked) + " in-range cells in full heat colour (" +
+                std::to_string(wrong) + " wrong); " + std::to_string(edges) + "/" + std::to_string(outlined.size()) +
+                " folded-hand outlines drawn");
+    tb->set_grid_outlined(std::make_shared<slint::VectorModel<int>>());
+    tb->set_grid_cells(gfeed.cells);
+    tb->set_grid_bands(gfeed.bands);
   }
 
   // ---- ActionSummary at (10, 600), 780 x 64: filter loop -----------------------------------------------------

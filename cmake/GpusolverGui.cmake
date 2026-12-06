@@ -68,6 +68,7 @@ add_library(gpusolver_app STATIC
   src/app/spot_document.cpp
   src/app/ui_state.cpp
   src/app/view_state.cpp
+  src/app/views.cpp  # S2 U4b: browser content views
   src/app/workspace.cpp)
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -95,6 +96,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_threads.cpp
     tests/app/test_app_workspace.cpp
     tests/app/test_app_app_model.cpp
+    tests/app/test_app_views.cpp  # S2 U4b
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
@@ -152,6 +154,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/adapters.cpp
   apps/isolver/app.cpp
   apps/isolver/component_adapters.cpp
+  apps/isolver/browser_views.cpp  # S2 U4b
   apps/isolver/document.cpp
   apps/isolver/file_dialog.cpp
   apps/isolver/frame_probe.cpp

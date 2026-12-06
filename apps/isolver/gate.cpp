@@ -17,6 +17,7 @@
 #include "app/file_io.hpp"
 #include "app/settings.hpp"
 #include "app/spot_document.hpp"
+#include "app/views.hpp"
 #include "document.hpp"
 #include "file_dialog.hpp"
 #include "platform.hpp"
@@ -142,6 +143,11 @@ struct Gate {
   std::vector<std::string> expected_clicks;
   gs::app::WindowFrame c_frame;
   int clicked_cls = -1;
+  // S2 U4b.
+  const ViewsBridge& vb() const { return A->window()->global<ViewsBridge>(); }
+  bool u4b_ok = false;
+  float u4b_menu_x = 0, u4b_menu_y = 0;
+  std::string u4b_folded_path = "X/B18";
   bool tab_clicks_ok = false;
   std::string tab_clicks_detail;
   Document* J = nullptr;  // bare_spot.json (gs.spot/1): File ▸ Save goes through Save As
@@ -478,39 +484,41 @@ void Gate::build_steps() {
   });
   add("cell-click-check", [this] {
     auto& w = *A->window();
-    const size_t rows = w.get_combo_rows()->row_count();
-    record("cell-click", saw("cell-clicked:" + std::to_string(clicked_cls)) && w.get_pinned_cell() == clicked_cls && rows > 0,
+    const auto& vb = w.global<ViewsBridge>();  // S2 U4b: the views read the ViewsBridge global
+    const size_t rows = vb.get_combo_rows()->row_count();
+    record("cell-click", saw("cell-clicked:" + std::to_string(clicked_cls)) && vb.get_pinned_cell() == clicked_cls && rows > 0,
            "pointer click on AJs -> cell-clicked, pinned, combo detail rows " + std::to_string(rows));
     shot(win(A), "s1_browser_pinned.png");
     // The S1 components' integration (gui_s1_components.md §4.2): ⇧/⌘-click selection, keyboard focus, the
     // action filter, the combo table's sort, through the window's callbacks as the components report them.
     events.clear();
-    w.invoke_cell_toggled(gs::app::class_at(0, 0));  // AA
-    w.invoke_cell_toggled(gs::app::class_at(1, 1));  // KK
-    w.invoke_focus_moved(gs::app::class_at(2, 2));   // QQ
+    vb.invoke_cell_toggled(gs::app::class_at(0, 0));  // AA
+    vb.invoke_cell_toggled(gs::app::class_at(1, 1));  // KK
+    vb.invoke_focus_moved(gs::app::class_at(2, 2));   // QQ
     const auto& chips = A->browser().snapshot()->grid.actions;
-    if (!chips.empty()) w.invoke_action_clicked(chips.front().action, false);
+    if (!chips.empty()) vb.invoke_action_clicked(chips.front().action, false);
     return true;
   });
   add("components", [this] {
     auto& w = *A->window();
-    const auto sel = w.get_grid_selected();
-    const auto states = w.get_chip_states();
+    const auto& vb = w.global<ViewsBridge>();  // S2 U4b: the views read the ViewsBridge global
+    const auto sel = vb.get_grid_selected();
+    const auto states = vb.get_chip_states();
     int dimmed_chips = 0, selected_chips = 0, faded = 0;
     for (size_t i = 0; i < states->row_count(); ++i) {
       dimmed_chips += *states->row_data(i) == 2;
       selected_chips += *states->row_data(i) == 1;
     }
-    const auto bands = w.get_grid_bands();
+    const auto bands = vb.get_grid_bands();
     for (size_t i = 0; i < bands->row_count(); ++i) faded += bands->row_data(i)->color.alpha() < 128;
-    const size_t matrix = w.get_combo_matrix()->row_count();
+    const size_t matrix = vb.get_combo_matrix()->row_count();
     const size_t boxes = w.get_line_boxes()->row_count();
-    const size_t descriptions = w.get_grid_descriptions()->row_count();
-    const bool ok = sel->row_count() == 2 && w.get_pinned_cell() == clicked_cls &&
-                    w.get_grid_focus_cell() == gs::app::class_at(2, 2) && selected_chips == 1 &&
+    const size_t descriptions = vb.get_grid_descriptions()->row_count();
+    const bool ok = sel->row_count() == 2 && vb.get_pinned_cell() == clicked_cls &&
+                    vb.get_grid_focus_cell() == gs::app::class_at(2, 2) && selected_chips == 1 &&
                     (states->row_count() < 2 || dimmed_chips >= 1) &&
                     (states->row_count() < 2 || faded > 0) && matrix == 16 && boxes >= 1 &&
-                    descriptions == 169 && w.get_combo_rows()->row_count() > 0;
+                    descriptions == 169 && vb.get_combo_rows()->row_count() > 0;
     record("components", ok,
            "selection " + std::to_string(sel->row_count()) +
                " (AA, KK), pin kept, focus QQ, filter: " + std::to_string(selected_chips) +
@@ -518,12 +526,12 @@ void Gate::build_steps() {
                " bands at 25% alpha; combo suit matrix " + std::to_string(matrix) + ", line view " +
                std::to_string(boxes) + " box(es), " + std::to_string(descriptions) + " cell descriptions");
     // Combo sort: a click on the combo column, then again (direction flips).
-    const int before_col = w.get_combo_sort_column();
-    w.invoke_combo_sort_requested(0);
-    const int col = w.get_combo_sort_column();
-    const bool desc1 = w.get_combo_sort_descending();
-    w.invoke_combo_sort_requested(0);
-    record("combo-sort", before_col != 0 && col == 0 && w.get_combo_sort_descending() != desc1,
+    const int before_col = vb.get_combo_sort_column();
+    vb.invoke_combo_sort_requested(0);
+    const int col = vb.get_combo_sort_column();
+    const bool desc1 = vb.get_combo_sort_descending();
+    vb.invoke_combo_sort_requested(0);
+    record("combo-sort", before_col != 0 && col == 0 && vb.get_combo_sort_descending() != desc1,
            "header click -> sorted by combo (column " + std::to_string(col) + "), again -> direction flips");
     A->command("view.mode.ev");
     return true;
@@ -531,11 +539,12 @@ void Gate::build_steps() {
   add("components-heat", [this] {
     if (A->browser().loading()) return false;
     auto& w = *A->window();
+    const auto& vb = w.global<ViewsBridge>();  // S2 U4b: the views read the ViewsBridge global
     record(
         "heat-legend",
-        w.get_show_heat() && w.get_heat_stops()->row_count() == 9 && !std::string(w.get_heat_low()).empty(),
-        "View ▸ EV -> HeatLegend under the grid: " + std::to_string(w.get_heat_stops()->row_count()) +
-            " stops, '" + std::string(w.get_heat_low()) + "' .. '" + std::string(w.get_heat_high()) + "'");
+        vb.get_show_heat() && vb.get_heat_stops()->row_count() == 9 && !std::string(vb.get_heat_low()).empty(),
+        "View ▸ EV -> HeatLegend under the grid: " + std::to_string(vb.get_heat_stops()->row_count()) +
+            " stops, '" + std::string(vb.get_heat_low()) + "' .. '" + std::string(vb.get_heat_high()) + "'");
     shot(win(A), "s1_browser_components.png");
     A->command("view.mode.strategy");
     events.clear();
@@ -544,11 +553,12 @@ void Gate::build_steps() {
   });
   add("esc-order", [this] {
     auto& w = *A->window();
+    const auto& vb = w.global<ViewsBridge>();  // S2 U4b: the views read the ViewsBridge global
     // Esc 1 (in the previous step): the pin and the focus cell; Esc 2: the selection; Esc 3: the filter.
-    const bool first = w.get_pinned_cell() == -1 && w.get_grid_focus_cell() == -1 &&
-                       w.get_grid_selected()->row_count() == 2 && !A->filter().empty();
+    const bool first = vb.get_pinned_cell() == -1 && vb.get_grid_focus_cell() == -1 &&
+                       vb.get_grid_selected()->row_count() == 2 && !A->filter().empty();
     press(win(A), u8(kc::Escape));
-    const bool second = w.get_grid_selected()->row_count() == 0 && !A->filter().empty();
+    const bool second = vb.get_grid_selected()->row_count() == 0 && !A->filter().empty();
     press(win(A), u8(kc::Escape));
     record("esc-order", first && second && A->filter().empty(),
            std::string("Esc clears the pin and focus cell, then the selection, then the action filter "
@@ -576,7 +586,7 @@ void Gate::build_steps() {
   });
   add("clipboard", [this] {
     if (A->browser().loading()) return false;
-    record("cell-unpin", saw("command:nav.clear") && A->window()->get_pinned_cell() == -1, "Escape -> nav.clear -> unpinned");
+    record("cell-unpin", saw("command:nav.clear") && A->window()->global<ViewsBridge>().get_pinned_cell() == -1, "Escape -> nav.clear -> unpinned");
     saved_clipboard = std::string(A->window()->invoke_paste_from_clipboard());
     A->command("browser.copy_node_id");
     return true;
@@ -609,6 +619,240 @@ void Gate::build_steps() {
     win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{5, 400}));
     return true;
   }, 30);
+
+  // ---- S2 U4b: the browser's content views (ui/browser/views.slint, browser_views.cpp) -------------------
+  // Driven through pointer and key events on the window: the VIEW column (mode rows, grid player and units
+  // segments, Show Folded Hands), the NODE panel's Refresh, the dock tabs, the cell context menu (a real
+  // right click on Linux) and the Okabe-Ito preset through the Settings window.
+  add("u4b-view-column", [this] {
+    if (A->browser().loading()) return false;
+    A->window()->invoke_focus_browser();
+    const auto g = vb().get_geometry();
+    events.clear();
+    click(win(A), g.modes.x + 40, g.modes.y + 2.5f * g.row);  // the third row: EV
+    return true;
+  });
+  add("u4b-view-column-check", [this] {
+    if (A->browser().loading() || waited < 2) return false;
+    const auto& v = vb();
+    const auto ev = v.get_modes()->row_data(2);
+    const bool mode = saw("command:view.mode.ev") && A->browser().view().mode == gs::app::ViewMode::kEv &&
+                      ev && ev->checked && v.get_show_heat();
+    // Value views colour the whole in-range cell with its heat colour (not the darkened backdrop).
+    int checked = 0, wrong = 0;
+    if (const auto px = grab(win(A))) {
+      const float sc = win(A).scale_factor();
+      const auto gr = v.get_geometry().grid;
+      const float cw = gr.width / 13, ch = gr.height / 13;
+      const auto cells = v.get_grid_cells();
+      for (int k = 0; k < 169; ++k) {
+        const auto c = cells->row_data(size_t(k));
+        if (!c || c->state != 0) continue;
+        const int x = int((gr.x + (k % 13 + 0.85f) * cw) * sc), y = int((gr.y + (k / 13 + 0.45f) * ch) * sc);
+        if (x < 0 || y < 0 || x >= px->width || y >= px->height) continue;
+        const size_t i = (size_t(y) * size_t(px->width) + size_t(x)) * 4;
+        ++checked;
+        wrong += std::abs(px->rgba[i] - c->background.red()) + std::abs(px->rgba[i + 1] - c->background.green()) +
+                     std::abs(px->rgba[i + 2] - c->background.blue()) >
+                 30;
+      }
+    }
+    record("u4b-view-column", mode && checked > 20 && wrong == 0,
+           "click on the VIEW column's EV row -> view.mode.ev, the row checked, the heat legend shown; " +
+               std::to_string(checked) + " in-range cells sampled in full heat colour, " + std::to_string(wrong) +
+               " wrong");
+    shot(win(A), "u4b_ev_view.png");
+    // The click handed the keyboard back to the browser: a bare Space cycles the units (D14).
+    events.clear();
+    press(win(A), u8(kc::Space));
+    return true;
+  });
+  add("u4b-units", [this] {
+    if (A->browser().loading() || waited < 1) return false;
+    const auto& v = vb();
+    const auto pct = v.get_units()->row_data(1);
+    const bool space = saw("command:view.units") && A->browser().view().units == gs::app::Units::kPotPercent &&
+                       pct && pct->checked && std::string(v.get_node_ev_header()) == "EV (% pot)";
+    const auto g = v.get_geometry();
+    events.clear();
+    click(win(A), g.units.x + g.units.width * (0.5f / 3), g.units.y + g.units.height / 2);  // chips
+    u4b_ok = space;
+    return true;
+  });
+  add("u4b-units-check", [this] {
+    if (A->browser().loading() || waited < 1) return false;
+    const auto chips = vb().get_units()->row_data(0);
+    record("u4b-units", u4b_ok && saw("command:view.units.chips") && chips && chips->checked &&
+                            A->browser().view().units == gs::app::Units::kChips,
+           "Space in the browser -> view.units (% pot, NODE header 'EV (% pot)'); click on the 'chips' segment -> "
+           "view.units.chips");
+    const auto g = vb().get_geometry();
+    events.clear();
+    click(win(A), g.players.x + g.players.width * (2.5f / 4), g.players.y + g.players.height / 2);  // IP
+    return true;
+  });
+  add("u4b-grid-player", [this] {
+    const auto* s = A->browser().snapshot();
+    if (A->browser().loading() || !s || waited < 1) return false;
+    const auto& v = vb();
+    const auto ip = v.get_players()->row_data(2);
+    const auto seat = v.get_node_seats()->row_data(1);
+    record("u4b-grid-player", saw("command:view.grid.ip") && ip && ip->checked && s->grid.seat == 1 && seat &&
+                                  seat->shown && std::string(v.get_heading()).find("IP") == 0,
+           "click on the grid player's IP segment -> view.grid.ip, the grid shows seat 1 ('" +
+               std::string(v.get_heading()).substr(0, 40) + "'), the NODE panel marks it");
+    const auto g = v.get_geometry();
+    click(win(A), g.players.x + g.players.width * (0.5f / 4), g.players.y + g.players.height / 2);  // Actor
+    A->command("view.mode.strategy");
+    events.clear();
+    click(win(A), g.refresh.x + g.refresh.width / 2, g.refresh.y + g.refresh.height / 2);
+    return true;
+  });
+  add("u4b-refresh", [this] {
+    const auto* s = A->browser().snapshot();
+    if (A->browser().loading() || !s || waited < 2) return false;
+    const auto& v = vb();
+    const std::string note(v.get_node_values_note());
+    record("u4b-refresh", saw("command:nav.refresh") && note == "values @ it " + std::to_string(s->node().iteration) &&
+                              v.get_node_values_state() == int(gs::app::ValuesState::kCurrent) && v.get_refresh_enabled(),
+           "click on the NODE panel's Refresh -> nav.refresh -> '" + note + "'");
+    A->browser().go_to(u4b_folded_path);
+    return true;
+  });
+  add("u4b-folded", [this] {
+    const auto* s = A->browser().snapshot();
+    if (A->browser().loading() || !s || s->node().header.path != u4b_folded_path) return false;
+    const auto g = vb().get_geometry();
+    events.clear();
+    click(win(A), g.folded.x + 30, g.folded.y + g.folded.height / 2);
+    return true;
+  });
+  add("u4b-folded-check", [this] {
+    if (A->browser().loading() || waited < 1) return false;
+    const auto& v = vb();
+    const auto* s = A->browser().snapshot();
+    const size_t outlined = v.get_grid_outlined()->row_count();
+    // The overlay is the app core's folded_classes of the grid's seat against the spot's starting range.
+    const int seat = s->grid.seat;
+    const auto init = gs::app::initial_weights(A->browser().source()->spot_json(), s->node().seats);
+    const auto want = seat >= 0 && size_t(seat) < init.size() ? gs::app::folded_classes(s->node(), seat, init[size_t(seat)])
+                                                              : std::vector<int>{};
+    const bool on = saw("command:view.folded_hands") && app.settings().data.show_folded_hands && v.get_folded().checked;
+    // The stub engine's strategies are never pure, so its lines fold no class completely: the outline count
+    // is then 0 (the drawing of outlined cells is checked by the component testbed, --gallery).
+    record("u4b-folded-hands", on && outlined == want.size() && A->views().folded() == want,
+           "click on 'Folded hands' at " + u4b_folded_path + " -> the setting on, " + std::to_string(outlined) +
+               " classes outlined = the app core's folded_classes of the grid's seat" +
+               (want.empty() ? " (none: the stub engine never folds a class completely)" : ""));
+    shot(win(A), "u4b_folded_hands.png");
+    const auto g = v.get_geometry();
+    click(win(A), g.folded.x + 30, g.folded.y + g.folded.height / 2);  // off again
+    A->command("nav.root");
+    return true;
+  });
+  add("u4b-dock", [this] {
+    if (A->browser().loading() || waited < 1) return false;
+    const auto& v = vb();
+    const bool off = !app.settings().data.show_folded_hands && v.get_grid_outlined()->row_count() == 0;
+    const auto g = v.get_geometry();
+    events.clear();
+    const float tw = g.dock_tabs.width / 4;
+    click(win(A), g.dock_tabs.x + 1.5f * tw, g.dock_tabs.y + g.dock_tabs.height / 2);  // Runouts (v0.2)
+    const bool disabled = !saw_prefix("dock-tab:") && v.get_dock_tab() == gs::app::kDockLogTab;
+    click(win(A), g.dock_tabs.x + 3.5f * tw, g.dock_tabs.y + g.dock_tabs.height / 2);  // Log
+    record("u4b-dock", off && disabled && saw("dock-tab:3") && v.get_dock_tab() == gs::app::kDockLogTab &&
+                           g.log.height > 60 && v.get_log_lines()->row_count() > 5,
+           "Folded hands off again; dock: the v0.2 Runouts tab ignores the click, the Log tab shows " +
+               std::to_string(v.get_log_lines()->row_count()) + " lines in " + std::to_string(int(g.log.height)) + " px");
+    // Cell context menu: hover AJs (the menu is for the cell under the pointer).
+    const auto gr = g.grid;
+    win(A).dispatch_pointer_move_event(
+        slint::LogicalPosition(slint::Point<float>{gr.x + 3.5f * gr.width / 13, gr.y + 0.5f * gr.height / 13}));
+    saved_clipboard = std::string(A->window()->invoke_paste_from_clipboard());
+    return true;
+  });
+  add("u4b-cell-menu", [this] {
+    if (waited < 1) return false;
+    const auto& v = vb();
+    const auto first = v.get_menu_copy()->row_data(0);
+    u4b_ok = A->views().context_cell() == gs::app::class_at(0, 3) && first &&
+             std::string(first->title) == "Copy Range of AJs (Pio)" && first->enabled;
+    events.clear();
+#ifndef __APPLE__
+    const auto gr = v.get_geometry().grid;
+    u4b_menu_x = gr.x + 3.5f * gr.width / 13;
+    u4b_menu_y = gr.y + 0.5f * gr.height / 13;
+    click(win(A), u4b_menu_x, u4b_menu_y, slint::PointerEventButton::Right);
+#else
+    info("u4b-cell-menu", "macOS: the cell menu is a native NSMenu popup (modal tracking loop); its item runs "
+                          "through the bridge here, the real right click is checked on Linux");
+    v.invoke_cell_menu("cell.copy_range");
+#endif
+    return true;
+  });
+#ifndef __APPLE__
+  add("u4b-cell-menu-open", [this] {
+    if (waited < 1) return false;
+    shot(win(A), "u4b_cell_menu.png");
+    click(win(A), u4b_menu_x + 30, u4b_menu_y + 14);  // the first item: Copy Range of AJs (Pio)
+    return true;
+  });
+#endif
+  add("u4b-cell-menu-check", [this] {
+    if (waited < 1) return false;
+    const auto* s = A->browser().snapshot();
+    const std::string got(A->window()->invoke_paste_from_clipboard());
+    const std::string want =
+        s ? gs::app::class_range_text(s->node(), s->grid.seat, {gs::app::class_at(0, 3)}) : std::string();
+    record("u4b-cell-menu", u4b_ok && saw("cell-menu:cell.copy_range:" + std::to_string(gs::app::class_at(0, 3))) &&
+                                !want.empty() && got == want,
+#ifdef __APPLE__
+           "hover AJs -> the menu reads 'Copy Range of AJs (Pio)'; its item -> clipboard '" + got.substr(0, 60) + "'");
+#else
+           "hover AJs, right click -> menu -> 'Copy Range of AJs (Pio)' -> clipboard '" + got.substr(0, 60) + "'");
+#endif
+    // Pin from the menu, then unpin.
+    vb().invoke_cell_menu("cell.pin");
+    const bool pinned = A->interaction().pinned == gs::app::class_at(0, 3);
+    vb().invoke_cell_menu("cell.pin");
+    record("u4b-cell-menu-pin", pinned && A->interaction().pinned == -1, "cell menu Pin AJs / Unpin AJs");
+    A->window()->invoke_copy_to_clipboard(slint::SharedString(saved_clipboard));
+    win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{5, 400}));
+    app.show_settings(0);
+    return true;
+  });
+  add("u4b-palette", [this] {
+    auto* s = app.settings_window();
+    if (!s) return false;
+    (*s)->set_palette_index(1);
+    (*s)->invoke_apply();
+    return true;
+  });
+  add("u4b-palette-check", [this] {
+    if (A->browser().loading() || waited < 1) return false;
+    const auto& v = vb();
+    std::string check;
+    for (size_t i = 0; i < v.get_actions()->row_count(); ++i)
+      if (const auto c = v.get_actions()->row_data(i); c && std::string(c->label) == "Check")
+        check = gs::app::Rgb{c->color.red() / 255.0, c->color.green() / 255.0, c->color.blue() / 255.0}.hex();
+    int okabe = 0;
+    for (size_t i = 0; i < v.get_grid_bands()->row_count(); ++i) {
+      const auto b = v.get_grid_bands()->row_data(i);
+      okabe += b && b->color.red() == 0x00 && b->color.green() == 0x9E && b->color.blue() == 0x73;
+    }
+    record("u4b-palette", app.settings().appearance.palette == gs::app::PalettePreset::kColourBlind &&
+                              check == "#009E73" && okabe > 10,
+           "Settings ▸ Appearance ▸ Colour-blind (Okabe-Ito) -> Check chip " + check + ", " + std::to_string(okabe) +
+               " grid bands in #009E73 (gui.md §2.13)");
+    shot(win(A), "u4b_okabe_ito.png");
+    if (auto* s = app.settings_window()) {
+      (*s)->set_palette_index(0);
+      (*s)->invoke_apply();
+      (*s)->hide();
+    }
+    return true;
+  });
+  // ---- end S2 U4b ----------------------------------------------------------------------------------------
 #ifndef __APPLE__
   add("context-menu-tab", [this] {
     A->command("view.tab.tree");  // the bottom log pane (the browser tab shows the log in its dock instead)

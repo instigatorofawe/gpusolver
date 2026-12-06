@@ -14,6 +14,7 @@ import { ComboDetail } from "components/combo_detail.slint";
 import { HeatLegend } from "components/heat_map.slint";
 import { LineView, LineBoxData } from "components/line_view.slint";
 import { LogPane } from "log_pane.slint";
+import { BrowserViews } from "browser/views.slint";  // S2 U4b: the content below the line
 
 export component BrowserTab inherits Rectangle {
     in property <bool> has-source;
@@ -89,12 +90,12 @@ export component BrowserTab inherits Rectangle {
     callback copy-log();
     callback copy-last-log();
     callback clear-log();
-    out property <length> grid-x: grid.absolute-position.x;
-    out property <length> grid-y: grid.absolute-position.y;
-    out property <length> grid-width: grid.width;
-    out property <length> grid-height: grid.height;
-    out property <length> summary-x: summary.absolute-position.x;
-    out property <length> summary-y: summary.absolute-position.y;
+    out property <length> grid-x: views.grid-x;
+    out property <length> grid-y: views.grid-y;
+    out property <length> grid-width: views.grid-width;
+    out property <length> grid-height: views.grid-height;
+    out property <length> summary-x: views.summary-x;
+    out property <length> summary-y: views.summary-y;
     out property <length> line-x: line.absolute-position.x;
     out property <length> line-y: line.absolute-position.y;
     out property <length> line-box-width: line.box-width;
@@ -162,69 +163,20 @@ export component BrowserTab inherits Rectangle {
                     }
                 }
             }
+            // S2 U4b: the grid, NODE and VIEW columns, action summary, combo detail and dock (ui/browser/views.slint,
+            // fed through its ViewsBridge global by apps/isolver/browser_views.cpp). The view properties above
+            // (grid-*, combo-*, actions, ...) are no longer drawn here.
             Rectangle {
-                vertical-stretch: 3;
-                HorizontalLayout {
-                    spacing: 6px;
-                    padding: 6px;
-                    // Grid
-                    VerticalLayout {
-                        horizontal-stretch: 3;
-                        spacing: 4px;
-                        Text { text: grid-title; color: Theme.text; font-size: Theme.font-normal; }
-                        grid := StrategyGrid {
-                            vertical-stretch: 1;
-                            cells: grid-cells;
-                            bands: grid-bands;
-                            descriptions: grid-descriptions;
-                            selected-cells: grid-selected;
-                            focus-cell <=> root.grid-focus-cell;
-                            dimmed: grid-dimmed;
-                            pinned-cell: root.pinned-cell;
-                            cell-hovered(c) => { root.cell-hovered(c); }
-                            cell-clicked(c) => { root.cell-clicked(c); keys.focus(); }
-                            cell-double-clicked(c) => { root.cell-activated(c); }
-                            cell-toggled(c) => { root.cell-toggled(c); keys.focus(); }
-                            cell-activated(c) => { root.cell-activated(c); }
-                            focus-moved(c) => { root.focus-moved(c); }
-                            freeze-changed(f) => { root.freeze-changed(f); }
-                        }
-                        if show-heat: HeatLegend {
-                            stops: heat-stops;
-                            low-label: heat-low;
-                            mid-label: heat-mid;
-                            high-label: heat-high;
-                            description: heat-description;
-                        }
-                    }
-                    // Node panel, view buttons, action table
-                    VerticalLayout {
-                        horizontal-stretch: 2;
-                        spacing: 6px;
-                        if show-node-panel: Rectangle {
-                            background: Theme.panel-bg;
-                            height: 120px;
-                            Text { x: 8px; y: 6px; text: node-info; color: Theme.text; font-size: Theme.font-normal; }
-                        }
-                        // Not checkable (a checkable Button flips `checked` on click and so drops the binding):
-                        // the highlight follows view-mode, which the C++ side sets.
-                        HorizontalLayout {
-                            spacing: 4px;
-                            Button { text: "Strategy"; accessible-checkable: true; checked: view-mode == 0; clicked => { root.command("view.mode.strategy"); } }
-                            Button { text: "Strat+EV"; accessible-checkable: true; checked: view-mode == 1; clicked => { root.command("view.mode.strategy_ev"); } }
-                            Button { text: "EV"; accessible-checkable: true; checked: view-mode == 2; clicked => { root.command("view.mode.ev"); } }
-                            Button { text: "Equity"; accessible-checkable: true; checked: view-mode == 3; clicked => { root.command("view.mode.equity"); } }
-                            Button { text: "Range"; accessible-checkable: true; checked: view-mode == 5; clicked => { root.command("view.mode.range"); } }
-                        }
-                        StandardTableView {
-                            vertical-stretch: 1;
-                            columns: [{ title: "Action", min-width: 130px }, { title: "Freq" }, { title: "Combos" }, { title: "EV" }];
-                            rows: action-rows;
-                        }
-                    }
+                vertical-stretch: 1;
+                views := BrowserViews {
+                    width: parent.width;
+                    height: parent.height;
+                    return-focus => { keys.focus(); }
                 }
-                // No solution yet: a placeholder over the (empty) browser.
+                // No solution yet: a placeholder over the (empty) grid row; the summary and the dock's log stay.
                 if !has-source: Rectangle {
+                    y: 0;
+                    height: views.upper-height;
                     background: Theme.window-bg;
                     TouchArea {}
                     VerticalLayout {
@@ -235,64 +187,6 @@ export component BrowserTab inherits Rectangle {
                             alignment: center;
                             Button { text: "Build Tree"; enabled: can-build; clicked => { root.command("tree.build"); } }
                         }
-                    }
-                }
-            }
-            summary := ActionSummary {
-                height: 62px;
-                actions: actions;
-                mix-bands: mix-bands;
-                selected: chip-selected;
-                chip-states: chip-states;
-                descriptions: chip-descriptions;
-                action-clicked(a, add) => { root.action-clicked(a, add); }
-                filter-cleared => { root.filter-cleared(); }
-            }
-            if show-combo-detail || show-dock: HorizontalLayout {
-                vertical-stretch: 1;
-                min-height: 196px;
-                spacing: 6px;
-                padding-left: 6px;
-                padding-right: 6px;
-                padding-bottom: 6px;
-                if show-combo-detail: ComboDetail {
-                    horizontal-stretch: 3;
-                    min-width: 420px;
-                    title: combo-title;
-                    caption: combo-caption;
-                    rows: combo-rows;
-                    columns: combo-columns;
-                    matrix: combo-matrix;
-                    matrix-rows: combo-matrix-rows;
-                    matrix-columns: combo-matrix-columns;
-                    class-row: combo-class-row;
-                    statuses: combo-statuses;
-                    descriptions: combo-descriptions;
-                    sort-column: combo-sort-column;
-                    sort-descending: combo-sort-descending;
-                    empty-text: combo-empty-text;
-                    frozen: combo-frozen;
-                    sort-requested(c) => { root.combo-sort-requested(c); }
-                    copy-requested => { root.combo-copy-requested(); }
-                }
-                if show-dock: VerticalLayout {
-                    horizontal-stretch: 2;
-                    spacing: 2px;
-                    HorizontalLayout {
-                        spacing: 4px;
-                        alignment: start;
-                        Button { text: "Log"; accessible-checkable: true; checked: true; }  // the only dock pane in v0.1
-                        Button { text: "Range Explorer (v0.2)"; enabled: false; }
-                        Button { text: "Runouts (v0.2)"; enabled: false; }
-                    }
-                    LogPane {
-                        vertical-stretch: 1;
-                        title: "";
-                        scroll-tick: root.log-scroll-tick;
-                        lines: log-lines;
-                        copy-log => { root.copy-log(); }
-                        copy-last => { root.copy-last-log(); }
-                        clear-log => { root.clear-log(); }
                     }
                 }
             }
