@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,6 +18,7 @@
 
 #include "gpusolver/action_tree.hpp"
 #include "gpusolver/cards.hpp"
+#include "gpusolver/thread_pool.hpp"
 #include "gpusolver/tree_layout.hpp"
 
 namespace gs {
@@ -114,6 +116,24 @@ class Solver {
   std::vector<std::string> action_tokens(uint32_t node) const;  // decision node: one token per action
   // Every decision node instance, in node-id then board order.
   std::vector<NodeRef> decision_instances() const;
+
+  // ---- Runtime configuration (GUI performance profiles, docs/design/gui.md §3.6). Call between iterate()
+  // calls; results never depend on either setting. Defaults: no-op (single-threaded backends).
+  // Pool participants including the caller (<= 0: default_thread_count()), capped like the constructor option.
+  virtual void set_num_threads(int n) {}
+  // QoS class of the pool's own threads (the caller's QoS is not changed; ThreadPool::set_qos).
+  virtual void set_qos(ThreadQos qos) {}
+
+  // ---- Values under the average profile (E2; node_values.hpp builds on this) ----
+  // Counterfactual values of `player` at every flop / turn node instance under the current average strategy
+  // profile: one evaluation traversal (about half an iteration of work). Calls sink(instance, cfv) once per
+  // flop / turn node instance (decision, chance and terminal nodes), on the calling thread, in no particular
+  // order; `cfv` holds num_hands(player) floats in the engine's units (opponent reach including the chance
+  // factors from the root, payoffs divided by num_combinations()) and is valid only during the call.
+  // Returns false (and calls nothing) if the backend has no such traversal; callers then use a generic
+  // evaluator. Overwrites the backend's scratch rows, like root_values().
+  using CfvSink = std::function<void(NodeRef at, const float* cfv)>;
+  virtual bool average_cfv(int player, const CfvSink& sink) { return false; }
 };
 
 }  // namespace gs

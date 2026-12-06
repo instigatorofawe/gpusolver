@@ -124,6 +124,7 @@ int default_thread_count() {
 ThreadPool::ThreadPool(const ThreadPoolOptions& opts) : opts_(opts) {
   n_ = opts_.num_threads > 0 ? opts_.num_threads : default_thread_count();
   opts_.num_threads = n_;
+  qos_.v.store(int(opts_.qos), std::memory_order_relaxed);
   resize_scratch(opts_.scratch_bytes);
   threads_.reserve(std::size_t(n_ - 1));
   try {
@@ -200,7 +201,8 @@ void ThreadPool::participate(int worker) {
 }
 
 void ThreadPool::worker_main(int worker) {
-  set_current_thread_qos(opts_.qos);
+  int my_qos = qos_.v.load(std::memory_order_relaxed);
+  set_current_thread_qos(ThreadQos(my_qos));
   char name[32];
   std::snprintf(name, sizeof name, "gs-pool-%d", worker);
   pthread_setname_np(name);
@@ -225,6 +227,10 @@ void ThreadPool::worker_main(int worker) {
       }
     }
     if (stop_.v.load(std::memory_order_acquire)) return;
+    if (const int q = qos_.v.load(std::memory_order_relaxed); q != my_qos) {  // set_qos()
+      set_current_thread_qos(ThreadQos(q));
+      my_qos = q;
+    }
 
     // Join: announce first, then re-check that the job is still open. The master closes the job and then
     // waits for active_ == 0, so a worker that sees the job open here can read it until it leaves.

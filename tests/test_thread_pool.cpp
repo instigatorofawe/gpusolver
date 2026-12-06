@@ -1,4 +1,6 @@
 #include <malloc/malloc.h>
+#include <pthread.h>
+#include <sys/qos.h>
 
 #include <atomic>
 #include <chrono>
@@ -549,4 +551,29 @@ TEST(thread_pool_no_allocation_per_call) {
     CHECK_EQ(g_allocs.load(), 2L);
     CHECK_EQ(after.size_in_use, before.size_in_use);
   }
+}
+
+// ThreadPool::set_qos: the workers adopt the new class at their next join (GUI performance profiles).
+TEST(thread_pool_set_qos) {
+  gs::ThreadPoolOptions o;
+  o.num_threads = 4;
+  o.qos = gs::ThreadQos::kUserInteractive;
+  gs::ThreadPool pool(o);
+  auto observed = [&] {
+    std::vector<qos_class_t> seen(4, QOS_CLASS_UNSPECIFIED);
+    // Enough chunks with a short sleep so every worker takes part.
+    pool.parallel_for(0, 64, 1, [&](size_t, int w) {
+      seen[size_t(w)] = qos_class_self();
+      std::this_thread::sleep_for(std::chrono::microseconds(300));
+    });
+    return seen;
+  };
+  for (qos_class_t q : observed()) CHECK(q == QOS_CLASS_USER_INTERACTIVE || q == QOS_CLASS_UNSPECIFIED);
+  pool.set_qos(gs::ThreadQos::kUtility);
+  CHECK(pool.qos() == gs::ThreadQos::kUtility);
+  const auto seen = observed();
+  for (int w = 1; w < 4; ++w) CHECK(seen[size_t(w)] == QOS_CLASS_UTILITY || seen[size_t(w)] == QOS_CLASS_UNSPECIFIED);
+  int utility = 0;
+  for (int w = 1; w < 4; ++w) utility += seen[size_t(w)] == QOS_CLASS_UTILITY;
+  CHECK(utility >= 1);
 }

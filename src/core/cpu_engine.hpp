@@ -178,6 +178,12 @@ class CpuEngine {
   std::array<double, 2> best_response_values();
   RootValues root_values();
   size_t memory_bytes() const;
+  // Runtime configuration (Solver::set_num_threads / set_qos): rebuilds the pool between iterations; the work
+  // decomposition never depends on it, so neither do the results.
+  void set_num_threads(int n);
+  void set_qos(ThreadQos qos);
+  // Solver::average_cfv: an average-profile traversal of p, then sink() over every flop / turn instance.
+  void average_cfv(int p, const Solver::CfvSink& sink);
 
   // ---- Addressing ----
   float* scr(uint32_t n, int b, int row) {
@@ -197,6 +203,8 @@ class CpuEngine {
 
   // ---- Setup ----
   static LayoutOptions layout_options(const CpuSolverOptions& o);
+  size_t par_width = 1;  // widest parallel level of the traversal (caps the pool size)
+  void make_pool(int requested, ThreadQos qos);
   void build_upper_schedule();
   void build_batches();
   void build_iso_groups();

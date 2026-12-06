@@ -65,6 +65,9 @@ class CpuSolver final : public Solver {
 
   std::array<double, 2> best_response_values() override;
   RootValues root_values() override;
+  void set_num_threads(int n) override;
+  void set_qos(ThreadQos qos) override;
+  bool average_cfv(int player, const CfvSink& sink) override;
 
   const ActionTree& tree() const override;
   const TreeLayout& layout() const override;

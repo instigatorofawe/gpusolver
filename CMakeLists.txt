@@ -86,6 +86,7 @@ add_library(gpusolver_core STATIC
   src/core/arena.cpp
   src/core/build_info.cpp
   src/core/isomorphism.cpp
+  src/core/node_values.cpp
   src/core/pfs_ref.cpp
   src/core/range.cpp
   src/core/solver.cpp

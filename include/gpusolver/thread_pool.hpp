@@ -171,6 +171,13 @@ class ThreadPool {
   // Index of the calling thread within this pool if it is currently a participant of a call, else -1.
   int current_worker() const;
 
+  // QoS class of the pool's own threads (participants 1..N-1; the caller's QoS is never changed). Each worker
+  // applies a change on its own thread the next time it joins a call, so it takes effect from the next
+  // parallel_for / team on (the GUI switches performance profiles between solve batches). Thread-safe; an
+  // unchanged class costs one relaxed load per join.
+  void set_qos(ThreadQos qos) { qos_.v.store(int(qos), std::memory_order_relaxed); }
+  ThreadQos qos() const { return ThreadQos(qos_.v.load(std::memory_order_relaxed)); }
+
  private:
   friend class Team;
   template <class Fn>
@@ -240,6 +247,7 @@ class ThreadPool {
   Padded<std::atomic<std::uint32_t>> loop_done_{0};   // finished chunks of the current level
   Padded<std::atomic<std::uint32_t>> loop_level_{0};  // current level (waiters block on it)
   Padded<std::atomic<int>> loop_sleepers_{0};
+  Padded<std::atomic<int>> qos_{0};  // requested ThreadQos of the workers (set_qos)
 };
 
 // ---------------------------------------------------------------------------------------------------------
