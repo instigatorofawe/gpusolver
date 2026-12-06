@@ -259,7 +259,13 @@ std::string summary_root(Solver& s) {
   const auto br = s.best_response_values();
   const double pot = double(s.tree().config().starting_pot);
   const double half = 0.5 * pot;
-  const double expl = 0.5 * (br[0] + br[1]);  // == Solver::exploitability() for the same profile
+  // Solver::exploitability() from the best response above (gsol_format.md §4.5): with rake the game is not
+  // zero-sum and (br0 + br1) / 2 would be short by half the expected rake.
+  double expl = 0.5 * (br[0] + br[1]);
+  if (s.tree().config().raked()) {
+    const auto cur = s.current_values();
+    expl = 0.5 * ((br[0] - cur[0]) + (br[1] - cur[1]));
+  }
   const double expl_pct = 100.0 * expl / pot;
   json::Value v = json::Value::object();
   v.set("ev", json::Value::array({json::Value::number(rv.game_value[0]), json::Value::number(rv.game_value[1])}));

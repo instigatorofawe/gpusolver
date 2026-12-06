@@ -69,6 +69,33 @@ double max_strategy_diff(const Solver& a, const Solver& b) {
 
 }  // namespace
 
+// summary/root with rake (gsol_format.md §4.5): exploitability is Solver::exploitability(), not
+// (br0 + br1) / 2, which is short by half the expected rake; the MES - EV identity of nodeview.md §5
+// still holds.
+TEST(api_gsol_e7a_summary_raked) {
+  TreeConfig c = gsol::golden_config();
+  c.rake_rate = 0.05;
+  c.rake_cap = 3;
+  const ActionTree tree(c);
+  const auto board = *parse_cards(gsol::kGoldenBoard);
+  CardMask bm = 0;
+  for (Card x : board) bm |= CardMask{1} << x;
+  RefSolver s(tree, board,
+              {private_hands(Range::parse(gsol::kGoldenOop), bm),
+               private_hands(Range::parse(gsol::kGoldenIp), bm)});
+  s.iterate(40);
+  const auto sm = test::json::parse(solfile::summary_root(s));
+  const double chips = sm["exploitability_chips"].num, pct = sm["exploitability_pct"].num;
+  CHECK(chips >= 0);
+  CHECK_EQ(chips, s.exploitability());
+  CHECK_EQ(pct, s.exploitability_pct());
+  CHECK_EQ(int(sm["iteration"].num), 40);
+  const double ev0 = sm["ev"][0].num, ev1 = sm["ev"][1].num, mes0 = sm["mes"][0].num, mes1 = sm["mes"][1].num;
+  CHECK(ev0 + ev1 < 100.0 - 0.5);  // the expected rake
+  CHECK_NEAR(((mes0 - ev0) + (mes1 - ev1)) / 2, chips, 1e-5);
+  CHECK(0.5 * (mes0 + mes1 - 100.0) < chips - 0.25);  // the short form
+}
+
 TEST(api_gsol_e7a_canonical_json) {
   const auto doc = gs::test::json::parse_file(std::string(GPUSOLVER_SOURCE_DIR) + "/tests/fixtures/spot/vectors.json");
   const std::string raw = read_file(std::string(GPUSOLVER_SOURCE_DIR) + "/tests/fixtures/spot/vectors.json");

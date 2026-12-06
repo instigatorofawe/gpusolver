@@ -163,11 +163,19 @@ uint32_t HuBackend::iteration() const { return solver_ ? solver_->iterations() :
 api::MetricVec HuBackend::measure() {
   const uint32_t it = solver_->iterations();
   if (it != measured_it_) {
+    // Solver::exploitability() without a second best response: with rake the game is not zero-sum, so the
+    // mean best-response gain subtracts the profile's own values (one average-strategy traversal per seat);
+    // (br0 + br1) / 2 alone would be short by half the expected rake (nodeview.md §5).
     br_ = solver_->best_response_values();
+    expl_chips_ = 0.5 * (br_[0] + br_[1]);
+    if (solver_->tree().config().raked()) {
+      const auto cur = solver_->current_values();
+      expl_chips_ = 0.5 * ((br_[0] - cur[0]) + (br_[1] - cur[1]));
+    }
     measured_it_ = it;
   }
   const double pot = double(spot_.config.starting_pot);
-  const double chips = 0.5 * (br_[0] + br_[1]);
+  const double chips = expl_chips_;
   api::MetricVec m = {{"exploitability_pct", 100.0 * chips / pot, it},
                       {"exploitability_chips", chips, it},
                       {"mes_seat0", br_[0] + 0.5 * pot, it},
