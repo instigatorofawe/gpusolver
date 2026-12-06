@@ -62,6 +62,58 @@ TEST(cuda_hybrid_rake_reproducible_and_converges_like_cpu) {
 TEST(cuda_hybrid_rake_matches_pfs_R2_turn) { rake_matches_pfs_R2<CudaHybrid>(MakeCuda{}); }
 
 // ---------------------------------------------------------------------------
+// Evaluations on the device (gpu_evaluation; docs/design/eng_gpu_br.md)
+// ---------------------------------------------------------------------------
+
+namespace {
+// Device evaluations against the CPU path of the same solver: the node arithmetic is the CPU's, the terminal
+// sums round differently in the last bits (as in training), so values agree to f32 rounding: measured up to
+// ~5e-8 x pot; the rule is |difference| <= 1e-6 x pot for best responses, exploitability, values, per-hand EVs
+// and average_cfv rows (docs/design/eng_gpu_br.md §3).
+constexpr double kEvalTol = 1e-6;
+}  // namespace
+
+TEST(cuda_hybrid_device_evaluation_matches_cpu_path) {
+  device_evaluation_matches_cpu_path<CudaHybrid>(kEvalTol, MakeCuda{});
+}
+
+TEST(cuda_hybrid_device_evaluation_refs) {
+  // The reference spots S2 (turn) and R2 (raked turn) with a partial and a full offload, early, mid and late in
+  // the solve: device evaluations equal the CPU path per kEvalTol, and move no shard bytes to the host. (S1 is a
+  // river root: no GPU. S3 is too big for the tests' 1 GiB budget: bench/solve --compare-eval on the box.)
+  using C = cuda::CudaDevice;
+  for (const char* name : {"S2", "R2"}) {
+    const std::string path = find_ref(name);
+    if (path.empty()) {
+      std::printf("    NOTE: %s.pfsref not found; skipped\n", name);
+      continue;
+    }
+    const PfsRef ref = read_pfsref(path, false);
+    const TreeConfig cfg = ref.tree_config();
+    const ActionTree tree(cfg);
+    std::array<PrivateHands, 2> hands;
+    for (int p = 0; p < 2; ++p) hands[p] = private_hands(Range::parse(ref.range[p]), mask_of(ref.board));
+    for (const double f : {0.5, 1.0}) {
+      auto h = MakeCuda{}(tree, ref.board, hands, hyb_opts(false, f, 0));
+      CHECK(h->gpu_enabled() && h->gpu_evaluation());
+      int done = 0;
+      for (const int it : {2, 30, 200}) {
+        h->iterate(it - done);
+        done = it;
+        const int64_t b0 = C::shard_bytes_to_host.load();
+        const double e = h->exploitability_pct();
+        CHECK_EQ(C::shard_bytes_to_host.load(), b0);
+        const EvalDiff d = compare_eval_paths(*h);
+        std::printf("    %s f=%.2f it %3d: expl %.5f%% pot; device vs cpu path max |diff| / pot: br %.1e expl %.1e "
+                    "cur %.1e ev %.1e cfv %.1e\n",
+                    name, h->gpu_fraction(), it, e, d.br, d.expl, d.cur, d.ev, d.cfv);
+        CHECK(d.max() <= kEvalTol);
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Resident shards (§5.2)
 // ---------------------------------------------------------------------------
 
@@ -123,17 +175,28 @@ TEST(cuda_hybrid_resident_shards_sync) {
 }
 
 TEST(cuda_hybrid_half_syncs) {
-  // Per-half shard syncs (gpu_device.hpp): a best response brings back only the cumulative strategies,
-  // current_strategy() only the regrets, arena() nothing more after both; set_average_strategy() sends only
-  // the cumulative half forward. Values equal those of a solver whose host copy is always whole (arena()
-  // first).
+  // Per-half shard syncs (gpu_device.hpp), with evaluations on the CPU path (gpu_evaluation off): a best
+  // response brings back only the cumulative strategies, current_strategy() only the regrets, arena() nothing
+  // more after both; set_average_strategy() sends only the cumulative half forward. Values equal those of a
+  // solver whose host copy is always whole (arena() first). With gpu_evaluation on (the default), a best
+  // response moves nothing.
   const auto board = cards("QsJh2h");
   const ActionTree tree(flop_config());
   const auto hands = hands_for(kTurnOop, kTurnIp, board);
   const MakeCuda make;
-  auto a = make(tree, board, hands, hyb_opts(true, 0.5, 4, 0, 0, 0, 3));
-  auto b = make(tree, board, hands, hyb_opts(true, 0.5, 4, 0, 0, 0, 3));
-  CHECK(a->gpu_enabled());
+  HybridSolverOptions o = hyb_opts(true, 0.5, 4, 0, 0, 0, 3);
+  o.gpu_evaluation = false;
+  auto a = make(tree, board, hands, o);
+  auto b = make(tree, board, hands, o);
+  auto c = make(tree, board, hands, hyb_opts(true, 0.5, 4, 0, 0, 0, 3));
+  CHECK(a->gpu_enabled() && !a->gpu_evaluation() && c->gpu_evaluation());
+  c->iterate(4);
+  {
+    const int64_t c0 = cuda::CudaDevice::shard_bytes_to_host.load();
+    const double ec = c->exploitability();
+    CHECK(ec > 0);
+    CHECK_EQ(cuda::CudaDevice::shard_bytes_to_host.load(), c0);
+  }
   a->iterate(4);
   b->iterate(4);
   using C = cuda::CudaDevice;
@@ -319,6 +382,13 @@ TEST(cuda_hybrid_iterate_reuses_resources_and_stats) {
     CHECK_EQ(st.command_buffers, 10 * int64_t(parts));
     CHECK(st.gpu_exec_s > 0 && st.gpu_busy_s > 0 && st.gpu_busy_s <= st.gpu_exec_s + 1e-6);
     CHECK(h->gpu_device().find("NVIDIA") != std::string::npos || !h->gpu_device().empty());
+    // Evaluations on the device are not training: the statistics do not change.
+    (void)h->exploitability();
+    (void)h->root_values();
+    const HybridStats st2 = h->stats();
+    CHECK_EQ(st2.traversals, st.traversals);
+    CHECK_EQ(st2.command_buffers, st.command_buffers);
+    CHECK(st2.gpu_exec_s == st.gpu_exec_s && st2.gpu_busy_s == st.gpu_busy_s);
   }
 }
 
