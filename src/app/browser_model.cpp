@@ -91,10 +91,12 @@ void BrowserModel::set_source(SolutionRef source, const std::string& path) {
   if (source_) source_->cancel_before(next_epoch_ + 1);
   shared_->watermark.store(++next_epoch_);
   source_ = std::move(source);
+  if (source_) appearance_.big_blind = spot_big_blind(source_->spot_json(), appearance_.big_blind);
   history_.assign(1, path.empty() ? "-" : path);
   pos_ = 0;
   snapshot_.reset();
   error_ = {};
+  latest_pending_ = false;
   if (source_)
     request(history_[0], false);
   else
@@ -111,12 +113,15 @@ void BrowserModel::request(const std::string& path, bool with_values) {
   gs::api::NodeQuery q;
   q.path = path;
   q.fields = fields_for(view_.mode);
+  latest_pending_ = true;
+  latest_fields_ = q.fields;
   q.epoch = epoch;
   q.allow_stale_values = !with_values;
   q.with_line = true;
   const GridOptions opts = grid_options();
+  const uint64_t view_gen = view_gen_;
   const auto t0 = Clock::now();
-  worker_->submit([src = source_, sh = shared_, post = post_, q, opts, t0] {
+  worker_->submit([src = source_, sh = shared_, post = post_, q, opts, view_gen, t0] {
     auto snap = std::make_shared<BrowserSnapshot>();
     snap->epoch = q.epoch;
     snap->fields = q.fields;
@@ -129,12 +134,16 @@ void BrowserModel::request(const std::string& path, bool with_values) {
       if (status.ok()) snap->grid = build_grid(nav->node, opts);
       snap->nav = std::move(nav);
     }
-    post([sh, snap, status, t0] {
+    post([sh, snap, status, view_gen, t0] {
       if (!sh->alive) return;
       BrowserModel& m = *sh->self;
       --m.outstanding_;
       if (snap->epoch == m.next_epoch_) {
+        m.latest_pending_ = false;
         if (status.ok()) {
+          // The view or appearance changed while the query was in flight (set_view() without new fields
+          // takes no new epoch): the grid built on the query thread used stale options, so re-derive it.
+          if (view_gen != m.view_gen_) snap->grid = build_grid(snap->node(), m.grid_options());
           snap->latency_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
           m.snapshot_ = snap;
           m.error_ = {};
@@ -187,9 +196,17 @@ void BrowserModel::forward() {
   request(history_[pos_], false);
 }
 
+bool BrowserModel::needs_query(ViewMode mode) const {
+  // The newest query's answer replaces the snapshot when it lands, so while it is in flight its fields
+  // are what the view will get; otherwise the snapshot's.
+  if (latest_pending_) return (fields_for(mode) & ~latest_fields_) != 0;
+  return snapshot_ && (fields_for(mode) & ~snapshot_->fields) != 0;
+}
+
 void BrowserModel::set_view(const ViewState& v) {
-  const bool needs_query = snapshot_ && (fields_for(v.mode) & ~snapshot_->fields) != 0;
+  const bool needs_query = this->needs_query(v.mode);
   view_ = v;
+  ++view_gen_;
   if (needs_query) return refresh();
   if (snapshot_) {
     auto s = std::make_shared<BrowserSnapshot>(*snapshot_);

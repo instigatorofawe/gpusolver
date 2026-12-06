@@ -6,7 +6,9 @@
 // with the UiPoster and applied only if it is still the newest request (latest wins). A newer request
 // raises the epoch watermark and calls Solution::cancel_before(), so a query waiting for a batch boundary is
 // woken and answered kCancelled at once (D7). View changes (mode, grid seat, units, palette) re-derive the
-// grid from the current snapshot on the UI thread without a query (D6: microseconds to a millisecond).
+// grid from the current snapshot on the UI thread without a query (D6: microseconds to a millisecond); an
+// answer that was in flight across such a change has its grid re-derived on the UI thread when applied, so
+// the grid always matches view() and appearance().
 //
 // v0.1 history: Back / Forward over paths, each entry keeping its last snapshot (gui.md D8); the NodeCache
 // and prefetch are v0.2.
@@ -42,7 +44,7 @@ struct GridAppearance {
   ActionPalette palette;
   BandOrder band_order = BandOrder::kAggressiveFirst;
   bool fill_by_weight = true;
-  double big_blind = 2;
+  double big_blind = 2;  // chips per bb for Units::kBigBlinds; set_source() takes it from the spot's game.bb
 };
 
 class BrowserModel {
@@ -53,7 +55,7 @@ class BrowserModel {
   BrowserModel& operator=(const BrowserModel&) = delete;
 
   // A live solution (JobModel::solution()) or a loaded one; nullptr clears. Resets the history and goes to
-  // `path` (default: the root).
+  // `path` (default: the root). Sets appearance().big_blind from the source's spot (game.bb).
   void set_source(SolutionRef source, const std::string& path = "-");
   const SolutionRef& source() const { return source_; }
 
@@ -92,6 +94,8 @@ class BrowserModel {
   struct Shared;  // state the query thread may touch (watermark, alive flag)
   void request(const std::string& path, bool with_values);
   GridOptions grid_options() const;
+  bool needs_query(
+      ViewMode mode) const;  // `mode` needs fields neither the pending query nor the snapshot has
   void notify();
 
   UiPoster post_;
@@ -104,6 +108,10 @@ class BrowserModel {
   std::shared_ptr<const BrowserSnapshot> snapshot_;
   gs::api::Status error_;
   uint64_t next_epoch_ = 0, sent_ = 0;
+  uint64_t view_gen_ = 0;        // bumped by every set_view / set_appearance; an answer built under an
+                                 // older generation has its grid re-derived when applied
+  bool latest_pending_ = false;  // the newest query (epoch next_epoch_) is still in flight
+  uint32_t latest_fields_ = 0;   // its fields
   int outstanding_ = 0;
   std::unique_ptr<QueryWorker> worker_;  // last: destroyed (joined) first
 };

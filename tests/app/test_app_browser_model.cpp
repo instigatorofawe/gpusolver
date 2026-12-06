@@ -128,6 +128,100 @@ TEST(app_browser_view_changes) {
   CHECK_EQ(b.queries_sent(), sent + 1);
 }
 
+TEST(app_browser_view_change_during_query) {
+  // A view change while a query is in flight (the 10 Hz feed keeps one outstanding while solving) must
+  // win over the grid the query thread built with the older options.
+  auto job = solved_stub(10);
+  ManualPoster ui;
+  BrowserModel b(ui.poster());
+  b.set_source(job->solution());
+  CHECK(settle(b, ui));
+  CHECK(!b.snapshot()->grid.bands.empty());
+  b.refresh();  // in flight
+  ViewState v = b.view();
+  v.mode = ViewMode::kRange;  // no new fields: no query
+  const uint64_t sent = b.queries_sent();
+  b.set_view(v);
+  CHECK_EQ(b.queries_sent(), sent);
+  CHECK(settle(b, ui));
+  CHECK(b.snapshot()->grid.bands.empty());  // the late answer re-derived for Range
+  // Grid seat, same pattern.
+  v.mode = ViewMode::kStrategy;
+  b.set_view(v);
+  b.refresh();
+  const int other = 1 - b.snapshot()->node().header.actor;
+  v.grid = {GridSelection::Kind::kSeat, other};
+  b.set_view(v);
+  CHECK(settle(b, ui));
+  CHECK_EQ(b.snapshot()->grid.seat, other);
+  CHECK(!b.snapshot()->grid.actor_shown);
+  // Appearance (band order), same pattern: the applied bands follow the new order.
+  v.grid = {};  // back to the actor so there are bands
+  b.set_view(v);
+  b.refresh();
+  GridAppearance a = b.appearance();
+  a.band_order = a.band_order == BandOrder::kEngine ? BandOrder::kAggressiveFirst : BandOrder::kEngine;
+  b.set_appearance(a);
+  CHECK(settle(b, ui));
+  GridOptions o;
+  o.mode = v.mode;
+  o.band_order = a.band_order;
+  o.fill_by_weight = a.fill_by_weight;
+  o.palette = a.palette;
+  o.format.units = v.units;
+  o.format.big_blind = a.big_blind;
+  const GridModel want = build_grid(b.snapshot()->node(), o);
+  const auto& got = b.snapshot()->grid.bands;
+  CHECK_EQ(got.size(), want.bands.size());
+  CHECK(!got.empty());
+  bool same = got.size() == want.bands.size();
+  for (size_t i = 0; same && i < got.size(); ++i)
+    same = got[i].cell == want.bands[i].cell && got[i].action == want.bands[i].action;
+  CHECK(same);
+  // Fields: a refresh in flight without values, then a value view. The snapshot still has values, but the
+  // pending answer will not, so the view change must query again.
+  v = b.view();
+  v.mode = ViewMode::kEv;
+  b.set_view(v);
+  CHECK(settle(b, ui));
+  CHECK(!b.snapshot()->node().ev.empty());
+  v.mode = ViewMode::kStrategy;
+  b.set_view(v);
+  b.refresh();  // asks for strategy fields only
+  const uint64_t sent2 = b.queries_sent();
+  v.mode = ViewMode::kEv;
+  b.set_view(v);
+  CHECK_EQ(b.queries_sent(), sent2 + 1);
+  CHECK(settle(b, ui));
+  CHECK(!b.snapshot()->node().ev.empty());
+  CHECK(b.view().mode == ViewMode::kEv);
+}
+
+TEST(app_browser_big_blind_from_spot) {
+  // Units::kBigBlinds divides by the spot's game.bb, which set_source() reads from the solution.
+  auto base = solved_stub(5);
+  std::string spot = base->solution()->spot_json();
+  const std::string key = "\"bb\":";
+  const size_t at = spot.find(key);
+  CHECK(at != std::string::npos);
+  if (at == std::string::npos) return;
+  const size_t end = spot.find_first_of(",}", at);
+  spot.replace(at + key.size(), end - at - key.size(), "5");
+  CHECK_EQ(spot_big_blind(spot), 5.0);
+  JobModel job("hu_postflop_stub");
+  CHECK(job.build(spot, {}).ok());
+  CHECK(test::wait_until(10, [&] {
+    job.poll();
+    return job.state() == api::JobState::kReady;
+  }));
+  ManualPoster ui;
+  BrowserModel b(ui.poster());
+  CHECK_EQ(b.appearance().big_blind, 2.0);
+  b.set_source(job.solution());
+  CHECK_EQ(b.appearance().big_blind, 5.0);
+  CHECK(settle(b, ui));
+}
+
 TEST(app_browser_while_running_and_teardown) {
   // Queries while the stub solves are answered at batch boundaries; destroying the model with a query in
   // flight returns promptly (the watermark cancels it) and drops the late answer.

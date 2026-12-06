@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <nlohmann/json.hpp>
 
 namespace gs::app {
 
@@ -72,6 +73,19 @@ std::string NumberFormat::ev(double chips, double pot) const {
       return big_blind > 0 ? fixed(chips / big_blind, 1) + " bb" : "-";
   }
   return "-";
+}
+
+double spot_big_blind(const std::string& spot_json, double fallback) {
+  const auto doc = nlohmann::json::parse(spot_json, nullptr, /*allow_exceptions=*/false);
+  if (!doc.is_object()) return fallback;
+  const nlohmann::json* spot = &doc;
+  if (const auto it = doc.find("spot"); it != doc.end() && it->is_object()) spot = &*it;  // gs.spotdoc/1
+  const auto game = spot->find("game");
+  if (game == spot->end() || !game->is_object()) return fallback;
+  const auto bb = game->find("bb");
+  if (bb == game->end() || !bb->is_number()) return fallback;
+  const double v = bb->get<double>();
+  return std::isfinite(v) && v > 0 ? v : fallback;
 }
 
 }  // namespace gs::app

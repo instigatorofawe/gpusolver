@@ -29,3 +29,13 @@ TEST(app_format_units) {
   f.units = Units::kBigBlinds;
   CHECK(f.amount(18, 55) == "9.0 bb");
 }
+
+TEST(app_format_spot_big_blind) {
+  CHECK_EQ(spot_big_blind(R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":5}})"), 5.0);
+  CHECK_EQ(spot_big_blind(R"({"schema":"gs.spotdoc/1","spot":{"game":{"bb":0.5}}})"), 0.5);
+  CHECK_EQ(spot_big_blind(R"({"game":{"bb":0}})", 2), 2.0);    // not positive: fallback
+  CHECK_EQ(spot_big_blind(R"({"game":{"bb":"x"}})", 3), 3.0);  // not a number
+  CHECK_EQ(spot_big_blind(R"({"game":{}})"), 2.0);
+  CHECK_EQ(spot_big_blind("not json", 7), 7.0);
+  CHECK_EQ(spot_big_blind(""), 2.0);
+}

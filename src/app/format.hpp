@@ -12,7 +12,7 @@ enum class Units : uint8_t { kChips, kPotPercent, kBigBlinds };
 
 struct NumberFormat {
   Units units = Units::kChips;
-  double big_blind = 2;  // chips per bb (gs.spot/1 game.bb)
+  double big_blind = 2;  // chips per bb (gs.spot/1 game.bb; see spot_big_blind())
 
   static std::string fixed(double v, int decimals);               // "12.35"; "-" for NaN
   static std::string percent(double fraction, int decimals = 1);  // 0.271 -> "27.1%"
@@ -27,5 +27,9 @@ struct NumberFormat {
   // An EV in the current units (2 decimals in chips, 1 in % pot / bb).
   std::string ev(double chips, double pot) const;
 };
+
+// Chips per big blind of a spot: game.bb of a gs.spot/1 document (or of the "spot" of a gs.spotdoc/1).
+// `fallback` when the text is not JSON or has no positive finite game.bb.
+double spot_big_blind(const std::string& spot_json, double fallback = 2);
 
 }  // namespace gs::app
