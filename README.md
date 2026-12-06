@@ -14,8 +14,9 @@ measured hardware numbers, design, and milestones.
 
 ## Requirements
 
-* macOS on Apple Silicon (developed on an M4 Pro, macOS 26): Xcode with command-line tools, CMake ≥ 3.24
-* or Linux (x86-64 or arm64; CPU solvers only, no GUI): Clang ≥ 17 (GCC is not supported), CMake ≥ 3.24.
+* macOS on Apple Silicon (developed on an M4 Pro, macOS 26): Xcode 26 or later (Apple Clang 17; Xcode 16's libc++ lacks floating-point
+  `std::from_chars`), CMake ≥ 3.24
+* or Linux (x86-64 or arm64; CPU solvers only): Clang ≥ 17 (GCC is not supported), CMake ≥ 3.24.
   See [docs/design/multiplatform.md](docs/design/multiplatform.md).
 * Recommended: the offline Metal toolchain, `xcodebuild -downloadComponent MetalToolchain`. Without it, the
   shaders are embedded as source and compiled at runtime. Re-run CMake after installing it.

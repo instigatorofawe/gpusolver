@@ -16,6 +16,10 @@ if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR
                       "on Linux configure with "
                       "-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++.")
 endif()
+if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 17)
+  message(FATAL_ERROR "gpusolver requires Xcode 26 or later (found Apple Clang ${CMAKE_CXX_COMPILER_VERSION}; "
+                      "older libc++ has no floating-point std::from_chars).")
+endif()
 if(APPLE)
   enable_language(OBJCXX)
 endif()

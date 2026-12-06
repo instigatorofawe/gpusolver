@@ -583,7 +583,10 @@ TEST(thread_pool_set_qos) {
     });
     return seen;
   };
-  for (Q q : observed()) CHECK(q == gs::ThreadQos::kUserInteractive || !q);
+  // Worker 0 is the calling thread, whose class depends on how the process was launched (CI agents run it
+  // at a set QoS); only the pool's own threads are checked.
+  const auto first = observed();
+  for (int w = 1; w < 4; ++w) CHECK(first[size_t(w)] == gs::ThreadQos::kUserInteractive || !first[size_t(w)]);
   pool.set_qos(gs::ThreadQos::kUtility);
   CHECK(pool.qos() == gs::ThreadQos::kUtility);
   const auto seen = observed();
