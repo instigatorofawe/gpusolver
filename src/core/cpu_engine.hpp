@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <vector>
 
 #include "gpusolver/action_tree.hpp"
@@ -27,6 +28,24 @@
 namespace gs::detail {
 
 enum class Mode { kTrain, kAverage, kBestResponse };
+
+// Storage aligned to PlatformTraits::kVectorAlign: CpuEngine::offload_task maps the f64 partial sums with
+// Eigen::Aligned64, which x86-64 AVX-512 builds access with aligned instructions (vmovapd faults on the
+// 16-byte alignment std::allocator gives).
+template <class T>
+struct VectorAlignedAllocator {
+  using value_type = T;
+  static constexpr std::align_val_t kAlign{platform::PlatformTraits::kVectorAlign};
+  VectorAlignedAllocator() = default;
+  template <class U>
+  VectorAlignedAllocator(const VectorAlignedAllocator<U>&) noexcept {}
+  T* allocate(size_t n) { return static_cast<T*>(::operator new(n * sizeof(T), kAlign)); }
+  void deallocate(T* p, size_t) noexcept { ::operator delete(p, kAlign); }
+  template <class U>
+  bool operator==(const VectorAlignedAllocator<U>&) const noexcept {
+    return true;
+  }
+};
 
 // Another device that solves the river subtrees of some river boards in training traversals.
 class RiverOffload {
@@ -98,7 +117,8 @@ class CpuEngine {
     std::vector<Item> reduce_items;  // (root_index, turn board) when partial sums are used
     int nslots = 1;                  // partial slots per turn board
     std::vector<std::vector<uint8_t>> turn_slots;  // [turn]: slots in use, in summation order
-    mutable std::vector<double> partial;  // [turn][slot][root_index][1 + gmax][ss] (written while traversing)
+    // [turn][slot][root_index][1 + gmax][ss] (written while traversing)
+    mutable std::vector<double, VectorAlignedAllocator<double>> partial;
   };
   // Per pool participant: river rows (max_rows + zero row + junk row), fold staging, f64 chance sums.
   struct Workspace {

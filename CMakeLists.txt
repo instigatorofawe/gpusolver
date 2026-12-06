@@ -148,7 +148,6 @@ if(GPUSOLVER_ENABLE_METAL)
 
   add_library(gpusolver_metal STATIC
     src/metal/context.mm
-    src/metal/solver_hybrid.mm
     src/metal/terminal_pipeline.mm)
   target_include_directories(gpusolver_metal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(gpusolver_metal
@@ -156,6 +155,7 @@ if(GPUSOLVER_ENABLE_METAL)
             "-framework Metal" "-framework MetalPerformanceShaders" "-framework Foundation"
     PRIVATE gpusolver_options)
 endif()
+include(GpusolverHybrid)  # HybridSolver<Device>: Metal device sources, test-only host device
 
 # ---------------------------------------------------------------------------
 # gs::api facade + session layer (docs/design/gui.md §3.3, Revision 3)

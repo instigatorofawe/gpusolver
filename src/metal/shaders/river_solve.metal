@@ -31,7 +31,7 @@ struct TravLookup {  // must match gs::TravLookup (16 bytes)
   ushort valid;
 };
 
-// Must match gs::metal::RiverParams (solver_hybrid.mm).
+// Must match gs::hybrid::RiverParams (src/hybrid/river_program.hpp).
 struct RiverParams {
   uint n_trav, n_opp;
   uint ss;             // floats per workspace row
