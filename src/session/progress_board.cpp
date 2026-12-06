@@ -17,13 +17,21 @@ void ProgressBoard::update(const std::function<void(api::Progress&)>& fn) noexce
   cv_.notify_all();
 }
 
-void ProgressBoard::append_log(std::string line) noexcept {
+void ProgressBoard::append_log(std::string line) noexcept { update(nullptr, std::move(line)); }
+
+void ProgressBoard::update(const std::function<void(api::Progress&)>& fn, std::string line) noexcept {
   {
     std::lock_guard lk(mu_);
+    if (fn) {
+      try {
+        fn(p_);
+      } catch (...) {
+      }
+    }
     try {
       log_.push_back(std::move(line));
     } catch (...) {
-      return;
+      if (!fn) return;
     }
     while (log_.size() > kMaxLogLines) {
       log_.pop_front();

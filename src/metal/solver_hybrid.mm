@@ -572,6 +572,12 @@ void HybridSolver::iterate(int n) { impl_->eng.iterate(n); }
 std::array<double, 2> HybridSolver::best_response_values() { return impl_->eng.best_response_values(); }
 std::array<double, 2> HybridSolver::current_values() { return impl_->eng.current_values(); }
 RootValues HybridSolver::root_values() { return impl_->eng.root_values(); }
+void HybridSolver::set_num_threads(int n) { impl_->eng.set_num_threads(n); }
+void HybridSolver::set_qos(ThreadQos qos) { impl_->eng.set_qos(qos); }
+bool HybridSolver::average_cfv(int player, const CfvSink& sink) {
+  impl_->eng.average_cfv(player, sink);
+  return true;
+}
 
 const ActionTree& HybridSolver::tree() const { return *impl_->eng.tree; }
 const TreeLayout& HybridSolver::layout() const { return impl_->eng.layout; }

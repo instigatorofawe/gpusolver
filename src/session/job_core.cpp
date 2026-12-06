@@ -26,6 +26,41 @@ const api::Metric* find_metric(const api::MetricVec& v, const std::string& id) {
     if (m.id == id) return &m;
   return nullptr;
 }
+// The measurement as a log line: Pio's wording when the engine reports exploitability in chips and % pot
+// (HU), the primary metric otherwise.
+std::string metric_line(double elapsed, uint32_t it, const api::MetricVec& m, const std::string& primary,
+                        double value) {
+  char buf[256];
+  const api::Metric* chips = find_metric(m, "exploitability_chips");
+  const api::Metric* pct = find_metric(m, "exploitability_pct");
+  if (chips && pct) {
+    int n = std::snprintf(buf, sizeof buf, "t=%6.1f s  it %5u   exploitable for %.3f chips (%.2f%% pot)", elapsed, it,
+                          chips->value, pct->value);
+    const api::Metric* e0 = find_metric(m, "ev_seat0");
+    const api::Metric* e1 = find_metric(m, "ev_seat1");
+    if (e0 && e1 && n > 0 && size_t(n) < sizeof buf)
+      std::snprintf(buf + n, sizeof buf - size_t(n), "   EV %.2f / %.2f @ it %u", e0->value, e1->value,
+                    e0->at_iteration);
+  } else {
+    std::snprintf(buf, sizeof buf, "t=%6.1f s  it %5u   %s %.4g", elapsed, it, primary.c_str(), value);
+  }
+  return buf;
+}
+std::string results_line(double elapsed, const api::MetricVec& m) {
+  const api::Metric* e0 = find_metric(m, "ev_seat0");
+  const api::Metric* e1 = find_metric(m, "ev_seat1");
+  const api::Metric* m0 = find_metric(m, "mes_seat0");
+  const api::Metric* m1 = find_metric(m, "mes_seat1");
+  const api::Metric* chips = find_metric(m, "exploitability_chips");
+  const api::Metric* pct = find_metric(m, "exploitability_pct");
+  if (!e0 || !e1 || !m0 || !m1 || !chips || !pct) return {};
+  char buf[256];
+  std::snprintf(buf, sizeof buf,
+                "Results: %.1f s | EV seat0 %.2f | EV seat1 %.2f | MES seat0 %.2f | MES seat1 %.2f | exploitable for "
+                "%.3f chips (%.2f%% pot)",
+                elapsed, e0->value, e1->value, m0->value, m1->value, chips->value, pct->value);
+  return buf;
+}
 }  // namespace
 
 std::string_view code_name(api::Code c) {
@@ -137,6 +172,8 @@ bool JobCore::worker_event(JobEvent e) noexcept {
 
 api::Status JobCore::build(std::string spot_json, api::EngineOptions options) noexcept {
   return command(JobEvent::kBuild, [&] {
+    perf_ = options.perf;  // the build's options are the latest performance intent
+    threads_ = options.threads;
     build_req_ = BuildRequest{std::move(spot_json), std::move(options)};
     build_pending_ = true;
     ++generation_;  // every Solution of the previous build is stale from now on
@@ -147,6 +184,13 @@ api::Status JobCore::go(api::Targets targets) noexcept {
   return command(JobEvent::kGo, [&] {
     targets_ = targets;
     stop_reason_.clear();
+    char buf[160];
+    int n = std::snprintf(buf, sizeof buf, "Go: target %.4g", targets.target_metric);
+    if (targets.max_iterations > 0 && n > 0)
+      n += std::snprintf(buf + n, sizeof buf - size_t(n), ", max %u iterations", targets.max_iterations);
+    if (targets.max_seconds > 0 && n > 0)
+      std::snprintf(buf + n, sizeof buf - size_t(n), ", max %g s", targets.max_seconds);
+    go_log_ = buf;
   });
 }
 
@@ -276,7 +320,9 @@ void JobCore::do_build() noexcept {
   backend_.reset();  // free the previous arena before allocating the next
   run_elapsed_s_ = 0;
   ms_per_iteration_ = 0;
+  measure_s_ = 0;
   last_measured_it_ = 0;
+  values_it_published_ = 0;
   last_metric_.reset();
   board_.update([](api::Progress& p) {
     const auto seq = p.seq;
@@ -321,6 +367,7 @@ void JobCore::do_build() noexcept {
     std::snprintf(buf, sizeof buf, "Allocated %s (%s, %d threads) in %.1f s", fmt_bytes(mem).c_str(),
                   backend.c_str(), int(nthreads), secs);
     board_.append_log(buf);
+    memory_published_ = mem;
     board_.update([&](api::Progress& p) {
       p.memory_bytes = mem;
       p.backend = backend;
@@ -364,29 +411,49 @@ void JobCore::run_batch() noexcept {
                  : ms_per_iteration_ > 0 ? uint32_t(std::max(1.0, std::round(opts_.batch_ms / ms_per_iteration_)))
                                          : 1;
     if (tg.max_iterations > 0) k = std::min(k, tg.max_iterations > it0 ? tg.max_iterations - it0 : 1u);
-    const bool warming = it0 == 0 && backend_->needs_warmup();
-    if (warming) {
-      board_.update([](api::Progress& p) { p.phase = "warming GPU"; });
-      board_.append_log("Warming GPU...");
+    {
+      std::string go;
+      {
+        std::lock_guard lk(mu_);
+        go.swap(go_log_);
+      }
+      if (!go.empty()) board_.append_log(go);
     }
+    const bool warming = it0 == 0 && backend_->needs_warmup();
+    if (warming) board_.update([](api::Progress& p) { p.phase = "warming GPU"; });  // one log line, at the end
+    const bool simulated = opts_.simulated_ms_per_iteration > 0;
     const auto t0 = Clock::now();
     backend_->iterate(k);
-    const double dt = opts_.simulated_ms_per_iteration > 0
-                          ? opts_.simulated_ms_per_iteration * k / 1000.0
-                          : std::chrono::duration<double>(Clock::now() - t0).count();
+    const double dt = simulated ? opts_.simulated_ms_per_iteration * k / 1000.0
+                                : std::chrono::duration<double>(Clock::now() - t0).count();
     run_elapsed_s_ += dt;
+    if (warming) {
+      char buf[64];
+      std::snprintf(buf, sizeof buf, "Warming GPU... done in %.1f s", dt);
+      board_.append_log(buf);
+    }
     const double ms = dt * 1000.0 / k;
     ms_per_iteration_ = ms_per_iteration_ > 0 && !warming ? 0.7 * ms_per_iteration_ + 0.3 * ms : ms;
     const uint32_t it = backend_->iteration();
 
+    // Exploitability schedule (bench/solve's check rule with a time budget): every check_every iterations;
+    // near the target (metric <= fine_ratio x target) after every batch, as long as measuring has taken at most
+    // measure_budget of the run time, so a best response (~1 iteration of work) never dominates the solve.
     const bool fine = last_metric_ && *last_metric_ <= opts_.fine_ratio * tg.target_metric;
+    const bool in_budget = simulated || measure_s_ <= opts_.measure_budget * run_elapsed_s_;
     const bool at_cap = tg.max_iterations > 0 && it >= tg.max_iterations;
     const bool timed_out = tg.max_seconds > 0 && run_elapsed_s_ >= tg.max_seconds;
-    const bool measure = fine || at_cap || timed_out || it - last_measured_it_ >= opts_.check_every;
+    const bool measure = (fine && in_budget) || at_cap || timed_out || it - last_measured_it_ >= opts_.check_every;
     api::MetricVec metrics;
     std::string reason;
     if (measure) {
+      const auto tm = Clock::now();
       metrics = backend_->measure();
+      if (!simulated) {
+        const double ms_s = std::chrono::duration<double>(Clock::now() - tm).count();
+        measure_s_ += ms_s;
+        run_elapsed_s_ += ms_s;  // wall time of the run: the UI's clock and the max_seconds limit
+      }
       last_measured_it_ = it;
       if (const api::Metric* m = find_metric(metrics, backend_->primary_metric())) {
         last_metric_ = m->value;
@@ -398,13 +465,16 @@ void JobCore::run_batch() noexcept {
 
     const double elapsed = run_elapsed_s_;
     const double msit = ms_per_iteration_;
-    board_.update([&](api::Progress& p) {
+    const double eta = eta_seconds(tg.target_metric);
+    const auto publish = [&](api::Progress& p) {
       p.iteration = it;
       p.elapsed_s = elapsed;
       p.ms_per_iteration = msit;
+      p.eta_s = eta;
       if (warming) p.phase.clear();
       if (measure) {
-        for (auto& m : metrics) m.at_iteration = it;
+        for (auto& m : metrics)
+          if (m.at_iteration == 0) m.at_iteration = it;
         p.metrics = metrics;
         if (last_metric_ && p.trace_value.size() < opts_.max_trace_points) {
           p.trace_iteration.push_back(float(it));
@@ -412,13 +482,13 @@ void JobCore::run_batch() noexcept {
           p.trace_value.push_back(float(*last_metric_));
         }
       }
-    });
-    if (measure && last_metric_) {
-      char buf[160];
-      std::snprintf(buf, sizeof buf, "t=%6.1f s  it %5u   %s %.4g", elapsed, it, backend_->primary_metric().c_str(),
-                    *last_metric_);
-      board_.append_log(buf);
-    }
+    };
+    // The measurement's log line goes out with the numbers it reports (one seq), so a reader that sees the
+    // iteration also sees its line (C7 fixtures are byte-reproducible).
+    if (measure && last_metric_)
+      board_.update(publish, metric_line(elapsed, it, metrics, backend_->primary_metric(), *last_metric_));
+    else
+      board_.update(publish);
     if (!reason.empty()) {
       bool accepted = false;
       {
@@ -448,18 +518,27 @@ void JobCore::run_batch() noexcept {
 void JobCore::finish_stop(bool finished) noexcept {
   try {
     const uint32_t it = backend_->iteration();
-    if (it != last_measured_it_ && it > 0) {
-      api::MetricVec metrics = backend_->measure();
+    // The value pass first, so the final metrics carry the EVs of this iteration (MES / exploitability come
+    // from a best response the backend may have cached for this iteration).
+    backend_->value_pass();
+    publish_memory();
+    const uint32_t vit = backend_->values_iteration();
+    values_it_published_ = vit;
+    api::MetricVec metrics;
+    if (it > 0) {
+      metrics = backend_->measure();
       last_measured_it_ = it;
       if (const api::Metric* m = find_metric(metrics, backend_->primary_metric())) last_metric_ = m->value;
-      board_.update([&](api::Progress& p) {
-        for (auto& m : metrics) m.at_iteration = it;
-        p.metrics = metrics;
-      });
     }
-    backend_->value_pass();
-    const uint32_t vit = backend_->values_iteration();
-    board_.update([&](api::Progress& p) { p.values_iteration = vit; });
+    board_.update([&](api::Progress& p) {
+      p.values_iteration = vit;
+      p.eta_s = -1;
+      if (!metrics.empty()) {
+        for (auto& m : metrics)
+          if (m.at_iteration == 0) m.at_iteration = it;
+        p.metrics = metrics;
+      }
+    });
     std::string reason;
     {
       std::lock_guard lk(mu_);
@@ -468,6 +547,7 @@ void JobCore::finish_stop(bool finished) noexcept {
     if (worker_event(finished ? JobEvent::kFinishDone : JobEvent::kStopDone)) {
       board_.append_log((finished ? "Finished: " : "Stopped: ") + (reason.empty() ? std::string("user") : reason) +
                         ".");
+      if (const std::string r = results_line(run_elapsed_s_, metrics); !r.empty()) board_.append_log(r);
     }
   } catch (const std::exception& e) {
     const std::string msg = e.what();
@@ -527,11 +607,11 @@ void JobCore::worker_main(std::shared_ptr<JobCore> self) noexcept {
     if (do_values && backend_) {
       try {
         backend_->value_pass();
-        const uint32_t vit = backend_->values_iteration();
-        board_.update([&](api::Progress& p) { p.values_iteration = vit; });
       } catch (...) {
       }
     }
+    publish_values_iteration();  // a Refresh, or a query with allow_stale_values = false, ran a pass
+    publish_memory();            // value passes and queries may have built the evaluator's tables
     if (!backend_) continue;
     if (s == JobState::kRunning) {
       run_batch();
@@ -547,6 +627,61 @@ void JobCore::worker_main(std::shared_ptr<JobCore> self) noexcept {
   backend_.reset();
   queries_.close(api::Code::kStale);
   self.reset();  // may destroy *this on this thread; nothing below touches members
+}
+
+void JobCore::publish_memory() noexcept {
+  if (!backend_) return;
+  try {
+    const uint64_t mem = backend_->memory_bytes();
+    if (mem == memory_published_) return;
+    memory_published_ = mem;
+    board_.update([&](api::Progress& p) { p.memory_bytes = mem; });
+  } catch (...) {
+  }
+}
+
+void JobCore::publish_values_iteration() noexcept {
+  if (!backend_) return;
+  try {
+    const uint32_t vit = backend_->values_iteration();
+    if (vit == values_it_published_) return;
+    values_it_published_ = vit;
+    board_.update([&](api::Progress& p) { p.values_iteration = vit; });
+  } catch (...) {
+  }
+}
+
+// Seconds to the target from the primary metric's trace: a power-law fit (log metric vs log iteration) over
+// the last points, as DCFR's exploitability decays roughly like it^-b. -1 while unknown.
+double JobCore::eta_seconds(double target) const noexcept {
+  try {
+    const api::Progress p = board_.snapshot(UINT64_MAX);
+    const size_t n = p.trace_value.size();
+    if (n < 3 || !(target > 0) || ms_per_iteration_ <= 0) return -1;
+    const size_t k = std::min<size_t>(n, 6);
+    double sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (size_t i = n - k; i < n; ++i) {
+      if (!(p.trace_value[i] > 0) || !(p.trace_iteration[i] > 0)) return -1;
+      const double x = std::log(double(p.trace_iteration[i])), y = std::log(double(p.trace_value[i]));
+      sx += x;
+      sy += y;
+      sxx += x * x;
+      sxy += x * y;
+    }
+    const double den = double(k) * sxx - sx * sx;
+    if (!(std::fabs(den) > 0)) return -1;
+    const double b = (double(k) * sxy - sx * sy) / den, a = (sy - b * sx) / double(k);
+    if (!(b < 0)) return -1;  // not decreasing
+    const double last = double(p.trace_value[n - 1]);
+    if (last <= target) return 0;
+    const double it_target = std::exp((std::log(target) - a) / b);
+    const double it_now = double(p.trace_iteration[n - 1]);
+    if (!(it_target > it_now) || it_target > 1e7) return -1;
+    const double s_per_it = ms_per_iteration_ / 1000.0 * (1.0 + (run_elapsed_s_ > 0 ? measure_s_ / run_elapsed_s_ : 0));
+    return (it_target - it_now) * s_per_it;
+  } catch (...) {
+    return -1;
+  }
 }
 
 void JobCore::shutdown() noexcept {

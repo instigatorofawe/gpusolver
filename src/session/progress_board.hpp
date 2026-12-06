@@ -24,6 +24,8 @@ class ProgressBoard {
   // Applies `fn` to the snapshot under the lock and bumps seq. `fn` must not throw or block.
   void update(const std::function<void(api::Progress&)>& fn) noexcept;
   void append_log(std::string line) noexcept;  // also bumps seq
+  // update(fn) and append_log(line) as one change (one seq): readers never see the state without its line.
+  void update(const std::function<void(api::Progress&)>& fn, std::string line) noexcept;
 
   api::Progress snapshot(uint64_t log_cursor) const noexcept;
   // Waits until seq > after_seq or the timeout expires, then returns snapshot(log_cursor).

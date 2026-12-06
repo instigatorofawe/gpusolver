@@ -317,14 +317,41 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
   for (int p = 0; p < 2; ++p)
     for (const auto* levels : {&top[p], &bot[p]})
       for (const auto& level : *levels) width = std::max(width, level.size());
-  const int requested = opts.num_threads > 0 ? opts.num_threads : default_thread_count();
-  ThreadPoolOptions po;
-  po.num_threads = int(std::min(size_t(requested), std::max(width, size_t(1))));
-  po.scratch_bytes = ws_bytes;
-  po.qos = opts.qos;
-  pool = std::make_unique<ThreadPool>(po);
+  par_width = std::max(width, size_t(1));
+  make_pool(opts.num_threads, opts.qos);
 
   for (int p = 0; p < 2; ++p) root_cfv[p].assign(size_t(nh[p]), 0.f);
+}
+
+void CpuEngine::make_pool(int requested_threads, ThreadQos qos) {
+  const int requested = requested_threads > 0 ? requested_threads : default_thread_count();
+  ThreadPoolOptions po;
+  po.num_threads = int(std::min(size_t(requested), par_width));
+  po.scratch_bytes = ws_bytes;
+  po.qos = qos;
+  pool.reset();  // join the old workers before starting new ones
+  pool = std::make_unique<ThreadPool>(po);
+}
+
+void CpuEngine::set_num_threads(int n) {
+  const int requested = n > 0 ? n : default_thread_count();
+  opts.num_threads = n;
+  if (pool && pool->num_threads() == int(std::min(size_t(requested), par_width))) return;
+  make_pool(n, pool ? pool->qos() : opts.qos);
+  if (!wstats.empty()) {  // hybrid statistics: keep the totals, one slot per participant
+    WorkerStats total;
+    for (const auto& w : wstats) {
+      total.river_ns += w.river_ns;
+      total.offload_ns += w.offload_ns;
+    }
+    wstats.assign(size_t(pool->num_threads()), {});
+    wstats[0] = total;
+  }
+}
+
+void CpuEngine::set_qos(ThreadQos qos) {
+  opts.qos = qos;
+  pool->set_qos(qos);
 }
 
 void CpuEngine::build_batches() {
@@ -900,6 +927,16 @@ RootValues CpuEngine::root_values() {
   return detail::make_root_values(spot, root_cfv, equity, tree->config().starting_pot);
 }
 
+void CpuEngine::average_cfv(int p, const Solver::CfvSink& sink) {
+  if (river_root) return;  // no flop / turn nodes
+  traverse<Mode::kAverage>(p);
+  for (uint32_t n = 0; n < tree->size(); ++n) {
+    const TreeNode& N = tree->node(n);
+    if (N.street == Street::kRiver) continue;
+    for (int b = 0; b < layout.num_boards(N.street); ++b) sink(NodeRef{n, b}, upper_cfv(n, b));
+  }
+}
+
 size_t CpuEngine::memory_bytes() const {
   size_t b = arena.size() + (cpu_plan.partial.size() + off_plan.partial.size()) * sizeof(double) +
              size_t(pool->num_threads()) * ws_bytes;
@@ -926,6 +963,12 @@ int CpuSolver::num_threads() const { return impl_->pool->num_threads(); }
 uint32_t CpuSolver::iterations() const { return impl_->iteration; }
 
 void CpuSolver::iterate(int n) { impl_->iterate(n); }
+void CpuSolver::set_num_threads(int n) { impl_->set_num_threads(n); }
+void CpuSolver::set_qos(ThreadQos qos) { impl_->set_qos(qos); }
+bool CpuSolver::average_cfv(int player, const CfvSink& sink) {
+  impl_->average_cfv(player, sink);
+  return true;
+}
 std::array<double, 2> CpuSolver::best_response_values() { return impl_->best_response_values(); }
 std::array<double, 2> CpuSolver::current_values() { return impl_->current_values(); }
 RootValues CpuSolver::root_values() { return impl_->root_values(); }

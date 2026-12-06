@@ -87,6 +87,9 @@ class HybridSolver final : public Solver {
   std::array<double, 2> best_response_values() override;
   std::array<double, 2> current_values() override;
   RootValues root_values() override;
+  void set_num_threads(int n) override;  // the CPU pool (rebuilt between iterations)
+  void set_qos(ThreadQos qos) override;   // the CPU pool's workers
+  bool average_cfv(int player, const CfvSink& sink) override;  // on the CPU, like root_values()
 
   const ActionTree& tree() const override;
   const TreeLayout& layout() const override;
