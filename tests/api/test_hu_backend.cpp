@@ -1,0 +1,461 @@
+// E1 / E2 through JobCore with the real engine (HuBackend): the C8 state machine with Build allocating,
+// batched Go / Stop / continue equal to one iterate(n), the exploitability schedule and metrics, the value
+// pass at stop and on request, runtime performance profiles (threads and QoS), the hybrid -> cpu fallback,
+// the warming-GPU phase, and NodeView values (C5) against the engine's root values.
+#include <pthread.h>
+#include <sys/qos.h>
+
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <functional>
+#include <sstream>
+#include <string>
+#include <thread>
+
+#include "../test_framework.hpp"
+#include "gpusolver/range.hpp"
+#include "gpusolver/solver_cpu.hpp"
+#include "session/hu_backend.hpp"
+#include "session/job_core.hpp"
+#include "gqos.hpp"
+
+using namespace gs;
+using session::HuBackend;
+using session::JobCore;
+
+namespace {
+
+const char* kRiverSpot =
+    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
+    R"("players":[{"id":"BB","role":"OOP","stack":200},{"id":"BTN","role":"IP","stack":200}],)"
+    R"("start":{"street":"river","board":"QsJh2h8d3c","pot":100,"committed":{"BB":50,"BTN":50}},)"
+    R"("ranges":{"BB":"QQ,JJ,AQs,KQs,T9s,76s,A2s","BTN":"AA,KK,AJs,QJs,A5s,T8s"},)"
+    R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"river":[{"seat":"BB","bet":"50,100","raise":"2x"},)"
+    R"({"seat":"BTN","bet":"50,100","raise":"2x"}]}}})";
+
+const char* kTurnSpot =
+    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
+    R"("players":[{"id":"BB","role":"OOP","stack":150},{"id":"BTN","role":"IP","stack":150}],)"
+    R"("start":{"street":"turn","board":"QsJh2h8d","pot":60},)"
+    R"("ranges":{"BB":"AA,QQ,JJ,AQs,KQs,JTs,T9s,98s,A5s","BTN":"KK,JJ,TT,AJs,KQs,QJs,98s,87s,AK"},)"
+    R"("tree":{"kind":"sizes","sizes":{"turn":[{"seat":"BB","bet":"50","raise":"2.5x"},{"seat":"BTN","bet":"50","raise":"2.5x"}],)"
+    R"("river":[{"seat":"BB","bet":"75","raise":""},{"seat":"BTN","bet":"75","raise":""}]}}})";
+
+std::string read_file(const std::string& path) {
+  std::ifstream f(path);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+
+std::shared_ptr<JobCore> make_job(session::JobCoreOptions opts = {}) {
+  api::Status st;
+  auto core = JobCore::create(
+      "hu_postflop",
+      [](const std::string&, api::Status&) -> std::unique_ptr<session::SolveBackend> {
+        return std::make_unique<HuBackend>();
+      },
+      st, opts);
+  CHECK(st.ok());
+  return core;
+}
+
+bool wait_for(const std::shared_ptr<JobCore>& job, const std::function<bool(const api::Progress&)>& pred,
+              double seconds = 60) {
+  const auto t0 = std::chrono::steady_clock::now();
+  while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < seconds) {
+    if (pred(job->progress(UINT64_MAX))) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  return false;
+}
+bool wait_state(const std::shared_ptr<JobCore>& job, api::JobState s, double seconds = 60) {
+  return wait_for(job, [&](const api::Progress& p) { return p.state == s; }, seconds);
+}
+
+std::vector<std::string> all_log(const std::shared_ptr<JobCore>& job) { return job->progress(0).log; }
+int log_index(const std::vector<std::string>& log, const std::string& prefix) {
+  for (size_t i = 0; i < log.size(); ++i)
+    if (log[i].rfind(prefix, 0) == 0) return int(i);
+  return -1;
+}
+double metric(const api::Progress& p, const std::string& id) {
+  for (const auto& m : p.metrics)
+    if (m.id == id) return m.value;
+  return std::nan("");
+}
+
+api::EngineOptions cpu_options(int threads = 4) {
+  api::EngineOptions o;
+  o.threads = threads;
+  o.engine_json = R"({"backend":"cpu","isomorphism":true})";
+  return o;
+}
+
+// Runs fn(HuBackend&) on the worker (between batches).
+api::Code with_backend(const std::shared_ptr<JobCore>& job, const std::function<void(HuBackend&)>& fn) {
+  return job->query(job->generation(), 0, [&](session::SolveBackend& b) { fn(dynamic_cast<HuBackend&>(b)); });
+}
+
+}  // namespace
+
+TEST(api_hu_spot_interim_golden) {
+  CHECK(session::pio_sizes_to_engine(" 33, 75,a, 3x , 20c,2e") == "33%,75%,a,3x,20c,2e");
+  const session::HuSpot s =
+      session::compile_hu_spot_interim(read_file(std::string(GPUSOLVER_SOURCE_DIR) + "/schemas/examples/S3_QsJh2h.ispot"));
+  CHECK(s.board == *parse_cards("QsJh2h"));
+  CHECK_EQ(s.config.starting_pot, 55);
+  CHECK_EQ(s.config.effective_stack, 975);
+  CHECK(s.seat_ids[0] == "BB" && s.seat_ids[1] == "BTN");
+  // bench/solve's S3: flop 33%, turn / river 75% + 3x, thresholds 1.5 / 0.15 / 0.1.
+  TreeConfig b;
+  b.initial_street = Street::kFlop;
+  b.starting_pot = 55;
+  b.effective_stack = 975;
+  b.set_sizes(Street::kFlop, BetSizeOptions::parse("33%", ""));
+  b.set_sizes(Street::kTurn, BetSizeOptions::parse("75%", "3x"));
+  b.set_sizes(Street::kRiver, BetSizeOptions::parse("75%", "3x"));
+  CHECK(s.config.sizes == b.sizes);
+  CHECK(s.config.add_allin_threshold == 1.5 && s.config.force_allin_threshold == 0.15 &&
+        s.config.merging_threshold == 0.1);
+  CHECK(!s.config.donk_sizes[1] && !s.config.donk_sizes[2]);
+  CHECK(ActionTree(s.config).size() == ActionTree(b).size());
+  // Errors name the field.
+  bool threw = false;
+  try {
+    session::compile_hu_spot_interim(R"({"schema":"gs.spot/1"})");
+  } catch (const std::invalid_argument& e) {
+    threw = std::string(e.what()).find("/players") != std::string::npos;
+  }
+  CHECK(threw);
+}
+
+// D34: Build constructs the solver and allocates the arena; "Build tree OK!" follows "Allocated"; Ready is
+// browsable with uniform strategies and no values; Go runs to the target; Finished has fresh values whose
+// root seat EVs equal the engine's root_values() and the progress metrics.
+TEST(api_hu_job_lifecycle_river) {
+  auto job = make_job();
+  CHECK(job->build(kRiverSpot, cpu_options()).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  const auto log = all_log(job);
+  const int tree = log_index(log, "Building tree..."), alloc = log_index(log, "Allocated"),
+            ok = log_index(log, "Build tree OK!");
+  CHECK(tree >= 0 && alloc > tree && ok > alloc);
+  api::Progress p = job->progress(UINT64_MAX);
+  CHECK(p.memory_bytes > 0);
+  CHECK(p.backend == "cpu");
+  CHECK_EQ(p.values_iteration, 0u);
+  const uint64_t gen = job->generation();
+  api::NodeView root;
+  api::NodeQuery q;
+  q.path = "-";
+  q.fields = api::kStrategy | api::kReach | api::kValues | api::kEquity;
+  CHECK(job->query(gen, 1, [&](session::SolveBackend& b) { root = b.node(q); }) == api::Code::kOk);
+  CHECK(root.status.ok());
+  CHECK_EQ(root.iteration, 0u);
+  CHECK_EQ(root.header.actor, 0);
+  CHECK(!root.header.actions.empty());
+  CHECK_EQ(root.strategy.size(), root.header.actions.size() * size_t(api::kNumCombos));
+  for (size_t c = 0; c < size_t(api::kNumCombos); ++c)
+    if (root.present[c]) CHECK_NEAR(root.strategy[c], 1.0 / root.header.actions.size(), 1e-6);
+  // No value pass yet and stale values allowed: EV vectors empty (nodeview.md §6); equity is current.
+  CHECK_EQ(root.values_iteration, 0u);
+  CHECK(root.ev.empty() && root.seat_ev.empty());
+  CHECK_EQ(root.equity.size(), size_t(2 * api::kNumCombos));
+  CHECK_NEAR(root.seat_equity[0] + root.seat_equity[1], 1.0, 1e-4);
+
+  api::Targets t;
+  t.target_metric = 1.0;  // % pot
+  t.max_iterations = 2000;
+  CHECK(job->go(t).ok());
+  CHECK(wait_state(job, api::JobState::kFinished));
+  p = job->progress(0);
+  CHECK(p.stop_reason == "accuracy reached");
+  CHECK(metric(p, "exploitability_pct") <= 1.0);
+  CHECK_EQ(p.values_iteration, p.iteration);
+  const double ev0 = metric(p, "ev_seat0"), ev1 = metric(p, "ev_seat1");
+  CHECK_NEAR(ev0 + ev1, 100.0, 1e-3);
+  CHECK(metric(p, "mes_seat0") >= ev0 - 1e-4 && metric(p, "mes_seat1") >= ev1 - 1e-4);
+  CHECK_NEAR(metric(p, "exploitability_chips"),
+             0.5 * (metric(p, "mes_seat0") + metric(p, "mes_seat1") - 100.0), 1e-6);
+  CHECK(log_index(p.log, "Go: target 1") >= 0);
+  CHECK(log_index(p.log, "Finished: accuracy reached.") >= 0);
+  CHECK(log_index(p.log, "Results: ") >= 0);
+
+  RootValues rv;
+  q.fields = api::kValues | api::kActionValues | api::kEquity | api::kReach | api::kStrategy;
+  CHECK(with_backend(job, [&](HuBackend& b) {
+          rv = b.solver().root_values();
+          root = b.node(q);
+        }) == api::Code::kOk);
+  CHECK_EQ(root.values_iteration, p.iteration);
+  CHECK(!root.values_stale);
+  for (int s = 0; s < 2; ++s) CHECK_NEAR(root.seat_ev[size_t(s)], rv.game_value[s], 1e-4);
+  CHECK_NEAR(root.seat_ev[0], ev0, 1e-9);
+  CHECK_NEAR(root.seat_ev[0] + root.seat_ev[1], 100.0, 1e-3);
+  // Per-action EV identities (nodeview.md §5): sum_a strategy x action_ev = ev per hand, and the
+  // matchup-weighted action frequencies recombine action_ev_avg into seat_ev.
+  const size_t k = root.header.actions.size(), C = size_t(api::kNumCombos);
+  CHECK_EQ(root.action_ev.size(), k * C);
+  for (size_t c = 0; c < C; ++c) {
+    if (!root.present[c]) continue;
+    double mix = 0;
+    for (size_t a = 0; a < k; ++a) mix += double(root.strategy[a * C + c]) * root.action_ev[a * C + c];
+    CHECK_NEAR(mix, root.ev[c], 1e-3);
+  }
+  double fsum = 0, avg = 0;
+  {
+    // f_a = sum_c w sigma_a / sum_c w with w = reach x matchups; recompute matchups through the backend.
+    api::NodeQuery qm = q;
+    qm.fields |= api::kMatchups;
+    api::NodeView vm;
+    with_backend(job, [&](HuBackend& b) { vm = b.node(qm); });
+    double W = 0;
+    std::vector<double> fa(k, 0.0);
+    for (size_t c = 0; c < C; ++c) {
+      const double w = double(vm.reach[c]) * vm.matchups[c];
+      W += w;
+      for (size_t a = 0; a < k; ++a) fa[a] += w * vm.strategy[a * C + c];
+    }
+    for (size_t a = 0; a < k; ++a) {
+      fsum += fa[a] / W;
+      avg += fa[a] / W * vm.action_ev_avg[a];
+    }
+  }
+  CHECK_NEAR(fsum, 1.0, 1e-6);
+  CHECK_NEAR(avg, root.seat_ev[0], 1e-3);
+  // Equity: per hand in [0, 1]; the two seats' range equities sum to 1.
+  CHECK_NEAR(root.seat_equity[0] + root.seat_equity[1], 1.0, 1e-4);
+  // A deeper node: line headers, the pot and the uncalled bet in the pot. OOP's most frequent bet (a node
+  // the solved strategy never reaches has no matchups: seat EVs are 0 there).
+  size_t bet = 1;
+  for (size_t a = 2; a < k; ++a)
+    if (root.header.action_freq[a] > root.header.action_freq[bet]) bet = a;
+  CHECK(root.header.action_freq[bet] > 0.05);
+  api::NavResult nav;
+  q.path = root.header.actions[bet].token;
+  CHECK(job->query(gen, 2, [&](session::SolveBackend& b) { nav = b.navigate(q); }) == api::Code::kOk);
+  CHECK(nav.status.ok());
+  CHECK_EQ(nav.line.size(), size_t(2));
+  CHECK_EQ(nav.line[0].taken, int(bet));
+  CHECK_EQ(nav.node.header.actor, 1);
+  const int64_t size = root.header.actions[bet].street_to;  // 50 or 100 into 100
+  CHECK_EQ(nav.node.header.pot, 100 + size);
+  CHECK(nav.node.header.pio_id == "r:0:b" + std::to_string(size));
+  CHECK_NEAR(root.header.actions[bet].pot_fraction, double(size) / 100.0, 1e-12);
+  CHECK_NEAR(nav.node.seat_ev[0] + nav.node.seat_ev[1], double(100 + size), 1e-3);
+  job->close();
+}
+
+// Go in batches, Stop and Go again: the result is bitwise one iterate(n) of the engine (gui.md §3.10).
+TEST(api_hu_stop_continue_equivalence) {
+  session::JobCoreOptions o;
+  o.fixed_batch = 3;
+  auto job = make_job(o);
+  CHECK(job->build(kTurnSpot, cpu_options(3)).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  api::Targets t;
+  t.target_metric = 1e-9;
+  t.max_iterations = 5;
+  CHECK(job->go(t).ok());
+  CHECK(wait_state(job, api::JobState::kFinished));
+  CHECK_EQ(job->progress(UINT64_MAX).iteration, 5u);
+  t.max_iterations = 11;
+  CHECK(job->go(t).ok());
+  CHECK(wait_state(job, api::JobState::kFinished));
+  CHECK_EQ(job->progress(UINT64_MAX).iteration, 11u);
+
+  std::vector<float> got;
+  CHECK(with_backend(job, [&](HuBackend& b) {
+          for (const NodeRef r : b.solver().decision_instances()) {
+            const auto v = b.solver().average_strategy(r);
+            got.insert(got.end(), v.begin(), v.end());
+          }
+        }) == api::Code::kOk);
+  const session::HuSpot sp = session::compile_hu_spot_interim(kTurnSpot);
+  const ActionTree tree(sp.config);
+  CpuSolverOptions co;
+  co.use_isomorphism = true;
+  co.num_threads = 7;
+  CpuSolver ref(tree, sp.board,
+                {private_hands(Range::parse(sp.range_text[0]), mask_of(sp.board)),
+                 private_hands(Range::parse(sp.range_text[1]), mask_of(sp.board))},
+                co);
+  ref.iterate(11);
+  std::vector<float> want;
+  for (const NodeRef r : ref.decision_instances()) {
+    const auto v = ref.average_strategy(r);
+    want.insert(want.end(), v.begin(), v.end());
+  }
+  CHECK(got == want);
+  job->close();
+}
+
+// Performance profiles at runtime: thread count and the QoS of the pool and of the worker (participant 0).
+TEST(api_hu_set_performance_runtime) {
+  auto job = make_job();
+  api::EngineOptions eo = cpu_options(0);
+  eo.perf = api::Performance::kBalanced;
+  CHECK(job->build(kTurnSpot, eo).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  qos_class_t q = QOS_CLASS_UNSPECIFIED;
+  with_backend(job, [&](HuBackend&) { q = qos_class_self(); });
+  CHECK(q == QOS_CLASS_USER_INITIATED);  // Default profile: one level below the main thread
+  api::Targets t;
+  t.target_metric = 1e-9;
+  t.max_iterations = 100000;
+  CHECK(job->go(t).ok());
+  CHECK(job->set_performance(api::Performance::kBackground, 2).ok());
+  CHECK(wait_for(job, [](const api::Progress& p) { return p.threads == 2 && p.perf == api::Performance::kBackground; }));
+  int n = 0;
+  with_backend(job, [&](HuBackend& b) {
+    q = qos_class_self();
+    n = b.solver().num_threads();
+  });
+  CHECK(q == QOS_CLASS_UTILITY);
+  CHECK_EQ(n, 2);
+  CHECK(job->set_performance(api::Performance::kMax, 0).ok());
+  CHECK(wait_for(job, [](const api::Progress& p) { return p.perf == api::Performance::kMax; }));
+  with_backend(job, [&](HuBackend&) { q = qos_class_self(); });
+  CHECK(q == QOS_CLASS_USER_INTERACTIVE);
+  CHECK(job->stop().ok());
+  CHECK(wait_state(job, api::JobState::kStopped));
+  job->close();
+}
+
+// Values while running: a Refresh (request_value_pass) or a query with allow_stale_values = false runs a pass
+// between batches; the progress board reports its iteration.
+TEST(api_hu_value_refresh_while_running) {
+  auto job = make_job();
+  CHECK(job->build(kTurnSpot, cpu_options()).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  api::Targets t;
+  t.target_metric = 1e-9;
+  t.max_iterations = 100000;
+  CHECK(job->go(t).ok());
+  CHECK(wait_for(job, [](const api::Progress& p) { return p.iteration >= 5; }));
+  CHECK(job->request_value_pass().ok());
+  CHECK(wait_for(job, [](const api::Progress& p) { return p.values_iteration > 0; }));
+  api::NodeView v;
+  api::NodeQuery q;
+  q.path = "-";
+  CHECK(job->query(job->generation(), 2, [&](session::SolveBackend& b) { v = b.node(q); }) == api::Code::kOk);
+  q.path = v.header.action_freq[0] >= v.header.action_freq[1] ? "X" : v.header.actions[1].token;
+  const double pot = q.path == "X" ? 60.0 : 60.0 + double(v.header.actions[1].street_to);
+  q.fields = api::kValues;
+  q.allow_stale_values = false;
+  CHECK(job->query(job->generation(), 3, [&](session::SolveBackend& b) { v = b.node(q); }) == api::Code::kOk);
+  CHECK(v.status.ok());
+  CHECK_EQ(v.values_iteration, v.iteration);
+  CHECK(!v.values_stale);
+  CHECK_NEAR(v.seat_ev[0] + v.seat_ev[1], pot, 1e-3);
+  CHECK(job->stop().ok());
+  CHECK(wait_state(job, api::JobState::kStopped));
+  const api::Progress p = job->progress(0);
+  CHECK_EQ(p.values_iteration, p.iteration);
+  CHECK(log_index(p.log, "Stopped: user.") >= 0);
+  job->close();
+}
+
+TEST(api_hu_hybrid_fallback_and_failures) {
+  auto job = make_job();
+  api::EngineOptions eo = cpu_options(2);
+  eo.engine_json = R"({"backend":"hybrid","_test_fail_hybrid":true})";
+  CHECK(job->build(kRiverSpot, eo).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  api::Progress p = job->progress(0);
+  CHECK(p.backend == "cpu");
+  CHECK(log_index(p.log, "hybrid unavailable (HybridSolver: test-induced failure); using cpu") >= 0);
+  // A bad spot fails the build with the field in the message, and Build is accepted again from Failed.
+  std::string bad = kRiverSpot;
+  bad.replace(bad.find("QQ,JJ"), 5, "QQ,ZZ");
+  CHECK(job->build(bad, cpu_options()).ok());
+  CHECK(wait_state(job, api::JobState::kFailed));
+  p = job->progress(0);
+  CHECK(p.error.message.find("ZZ") != std::string::npos);
+  CHECK(log_index(p.log, "Build failed: ") >= 0);
+  CHECK(job->build(kRiverSpot, cpu_options()).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  job->close();
+}
+
+#if GPUSOLVER_HAS_METAL
+// A hybrid solve shows the "warming GPU" phase during its first batch and logs it.
+TEST(api_hu_hybrid_warmup) {
+  auto job = make_job();
+  api::EngineOptions eo = cpu_options(4);
+  eo.engine_json = R"({"backend":"hybrid"})";
+  CHECK(job->build(kTurnSpot, eo).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  if (job->progress(0).backend != "hybrid") {
+    std::printf("  (skipped: no Metal)\n");
+    return;
+  }
+  api::Targets t;
+  t.target_metric = 1e-9;
+  t.max_iterations = 6;
+  CHECK(job->go(t).ok());
+  CHECK(wait_state(job, api::JobState::kFinished));
+  const api::Progress p = job->progress(0);
+  CHECK(log_index(p.log, "Warming GPU... done in") >= 0);
+  CHECK(p.phase.empty());
+  CHECK_NEAR(metric(p, "ev_seat0") + metric(p, "ev_seat1"), 60.0, 1e-3);
+  job->close();
+}
+#endif
+
+TEST(api_hu_chance_view) {
+  auto job = make_job();
+  CHECK(job->build(kTurnSpot, cpu_options()).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  api::ChanceView cv;
+  CHECK(job->query(job->generation(), 1, [&](session::SolveBackend& b) { cv = b.chance("X/X"); }) == api::Code::kOk);
+  CHECK(cv.status.ok());
+  CHECK(cv.street == api::Street::kRiver);
+  CHECK_EQ(cv.cards.size(), size_t(52));
+  int dead = 0, dealt = 0, iso = 0;
+  for (const auto& c : cv.cards) {
+    dead += c.state == api::CardState::kDead;
+    dealt += c.state == api::CardState::kDealt;
+    iso += c.state == api::CardState::kIsomorphic;
+    if (c.state == api::CardState::kIsomorphic) CHECK(c.representative >= 0 && c.representative != c.card);
+  }
+  CHECK_EQ(dead, 4);
+  CHECK_EQ(dealt + iso, 48);
+  api::NodeView v;
+  api::NodeQuery q;
+  q.path = "X/X/D9c";  // not a board card; dealt or solved through a representative
+  CHECK(job->query(job->generation(), 2, [&](session::SolveBackend& b) { v = b.node(q); }) == api::Code::kOk);
+  CHECK(v.status.ok() || v.status.code == api::Code::kNotFound);
+  q.path = "X/B999";
+  CHECK(job->query(job->generation(), 3, [&](session::SolveBackend& b) { v = b.node(q); }) == api::Code::kOk);
+  CHECK(v.status.code == api::Code::kNotFound);
+  CHECK(v.status.location == "B999");
+  job->close();
+}
+
+// G-QoS harness test hook (tools/gqos): a short interleaved run on a turn spot measures every configuration
+// in every round, with UI frames and navigation latencies sampled.
+TEST(api_gqos_harness_smoke) {
+  gs::gqos::Options o;
+  o.spot_json = kTurnSpot;
+  o.engine_json = R"({"backend":"cpu"})";
+  o.configs = {{"default", api::Performance::kBalanced, 0}, {"max", api::Performance::kMax, 0}};
+  o.rounds = 2;
+  o.warmup_s = 0.05;
+  o.window_s = 0.4;
+  o.query_period_s = 0.05;
+  const gs::gqos::Report r = gs::gqos::run(o);
+  CHECK_EQ(r.runs.size(), size_t(4));
+  CHECK(r.backend == "cpu");
+  for (const auto& run : r.runs) {
+    CHECK(run.it_per_s > 0);
+    CHECK(run.frame_p95_ms > 10 && run.frame_p95_ms < 200);
+    CHECK(run.queries > 0);
+  }
+  CHECK_EQ(r.summary.size(), size_t(2));
+  CHECK(r.default_vs_max > 0);
+  CHECK(std::isnan(r.qos_cost));
+  CHECK(r.to_text().find("default / max") != std::string::npos);
+}

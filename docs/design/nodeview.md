@@ -68,7 +68,8 @@ loaded file, later the database. Consumers: U4a, U4b, E7a, `HandMath`, the fixtu
   same joint distribution of hand pairs (Σ_c w[0][c] = Σ_c w[1][c]), so the range averages are consistent.
   Plain reach weighting is **wrong** for values: on the C9 golden river spot it gives seat EVs 72.55 +
   26.44 = 98.99 for a 100-chip pot (card removal), while the matchup weights give 74.08 + 25.92 = 100.
-  (`matchups` as a per-hand output field is v0.2 / E2b; the weights are computed internally from v0.1.)
+  (`matchups` as a per-hand output field is v0.2 / E2b; the weights are computed internally from v0.1. The
+  E2 HU backend already fills it when `kMatchups` is requested.)
 - `action_ev[a][c]` (actor only): EV of combo `c` if it takes action `a` here and follows the average
   strategy afterwards; Σ_a strategy·action_ev = ev[actor][c]. Fold = 0.
 - `action_ev_avg[a]`: average of `action_ev[a]` over the actor's present combos **taking the action**,
@@ -89,6 +90,20 @@ loaded file, later the database. Consumers: U4a, U4b, E7a, `HandMath`, the fixtu
   half the starting pot), so `mes_seat<s>` ≥ `ev_seat<s>` and `exploitability_chips` = (mes_seat0 +
   mes_seat1 − starting pot) / 2 = (Σ_s mes − ev) / 2. gs.sol/1 `summary/root` stores the same numbers
   (gsol_format.md §4.5).
+
+- **Implementation (E2, `include/gpusolver/node_values.hpp`).** `ValueEvaluator` turns the engine's
+  counterfactual values into these units: `ev[c] = cfv[c] / matchups[c] + starting pot / 2 + commit[s]`
+  at the node, where `cfv` is in chips × opponent reach (the engine's payoff / N and the 1/K chance factors
+  undone) and `matchups[c]` uses the opponent's reach at the node. `action_ev` uses the same base, so
+  Σ_a strategy·action_ev = ev holds per hand. Flop and turn nodes are captured in one average-profile
+  traversal per player (`Solver::average_cfv`, cpu / hybrid; ref uses a generic recursion); river nodes are
+  evaluated on demand per board from the current average strategy (their `values_iteration` is the current
+  iteration once a pass exists). `equity` sums `showdown_sweep_f64` over every runout (non-isomorphic,
+  1/44 per turn card, 2/(45·44) per flop runout pair). Verified against an independent hand-pair brute force
+  on river, turn and flop spots (`api_values_*_brute_force`), equal to `root_values()` at the root, and
+  equal with capture and generic evaluation under isomorphism. Equity and matchups need no value pass;
+  without a pass (and with stale values allowed) the EV fields are empty. Payoffs are not rake-aware yet
+  (E15 adds rake to the engine; the evaluator's fold / showdown payoffs follow it there).
 
 ## 6. Staleness and estimation flags
 

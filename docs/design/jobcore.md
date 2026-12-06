@@ -70,11 +70,13 @@ loop:
   if running:
      run one batch of k iterations, k = max(1, round(batch_ms / ms_per_iteration))   (batch_ms = 120)
      first batch on a GPU backend: phase "warming GPU"
-     measure the primary metric every check_every (10) iterations, after every batch once the metric is
-       <= fine_ratio (1.5) x target; append to the trace (<= 4096 points)
+     measure the primary metric every check_every (10) iterations, and after every batch once the metric is
+       <= fine_ratio (1.5) x target while measuring has used <= measure_budget (10%) of the run time;
+       append to the trace (<= 4096 points)
      targets: metric <= target -> limit_reached ("accuracy reached"); iteration >= max -> "max iterations";
        elapsed >= max_seconds -> "max seconds"; memory pressure -> "memory pressure" (stopped, resumable)
-  stopping: run one value pass, then stop_done ("Stopped: user.") or finish_done ("Finished: <reason>.")
+  stopping: run one value pass, then a final measurement (so it carries the pass's EVs), then stop_done
+     ("Stopped: user.") or finish_done ("Finished: <reason>."), then a "Results: ..." line
   publish progress (seq += 1)
 ```
 
@@ -82,6 +84,21 @@ loop:
   (Pio's wording) on success, the exception text on failure (`build_failed`, `Progress.error`).
 - A query waits at most one batch (S3 ~0.12 s, S4 ~0.3 s) plus a value pass only if it asked for fresh
   values. Commands never wait for a batch.
+- **Time** (E1): `elapsed_s` is the wall time of iterations **plus** measurements (the UI's clock and the
+  `max_seconds` limit); simulated mode counts iterations only. `eta_s` comes from a power-law fit
+  (log metric vs log iteration) over the last 6 trace points, times the measured s/iteration including the
+  measurement share; −1 while unknown (< 3 points, not decreasing, or > 10^7 iterations away).
+- **Metrics** keep the `at_iteration` the backend set (the HU backend's `ev_seat<s>` carry the value pass's
+  iteration); JobCore fills it only when 0. The log uses Pio's wording when the backend reports
+  `exploitability_chips` and `exploitability_pct`: `Go: target 0.3, max 1000 iterations`,
+  `Warming GPU... done in 1.2 s`, `t=  12.3 s  it   120   exploitable for 0.412 chips (0.75% pot)   EV a / b @
+  it n`, and after Stop / Finish `Results: <s> | EV seat0 | EV seat1 | MES seat0 | MES seat1 | exploitable
+  for ...`. Other engines keep the generic `<primary metric> <value>` line.
+- **Performance** (`set_performance`, between batches; at Build from `EngineOptions.perf` / `threads`): the
+  HU backend maps Default (`kBalanced`) to all cores at user-initiated, `kBackground` to all cores at
+  utility, `kMax` to user-interactive (bench's setting); `threads` > 0 caps the count. The worker thread is
+  the pool's participant 0 and sets its own QoS to the same class. Changing either never changes results
+  (`api_solver_runtime_threads_deterministic`).
 - **Deterministic mode** (fixture dumps and tests only; the app never sets it): `JobCoreOptions::fixed_batch`
   > 0 makes every batch exactly that many iterations, and `simulated_ms_per_iteration` > 0 replaces the clock
   (elapsed = iterations × it, build time 0 s), so progress, traces and log lines are byte-reproducible. The
@@ -89,6 +106,32 @@ loop:
 - **Lifetime**: the facade holds one `shared_ptr<JobCore>`, the worker thread another. Releasing the last
   facade reference calls `shutdown()`: the worker frees the backend and exits on its own thread; nothing
   ever joins from the releasing thread (Swift may release on any thread). `close()` frees the arena now.
+
+### 3.1 The HU engine backend (E1 / E2)
+
+`src/session/hu_backend.{hpp,cpp}` (`HuBackend`, library `gpusolver_hu`) implements `SolveBackend` for the
+heads-up postflop engine; E5 registers it in the facade.
+- **Build** (D34: Build allocates): `tree` = compile the spot (an injectable `HuSpotCompiler`; E1 ships an
+  interim gs.spot/1 reader, `hu_spot.cpp`, that E4 replaces), the `ActionTree` and the hands; `allocating` =
+  the solver (arena, tables, pool) and the `ValueEvaluator`. Logs `Building tree... <decisions per street>;
+  <n> river boards`. Engine options (`EngineOptions.engine_json`): `backend` `hybrid` (default) | `cpu`,
+  `isomorphism`, `gpu_fraction`. A hybrid that cannot start (no Metal device, arena over the GPU's buffer
+  limit, any `std::runtime_error`) falls back to `cpu` with the log line `hybrid unavailable (<why>); using
+  cpu`; spot errors (`std::invalid_argument`) and out of memory fail the build. The fallback happens only at
+  Build: a GPU error during iterations fails the job (`Progress.error`).
+- **measure()**: one best response per iteration (cached), giving `exploitability_pct`,
+  `exploitability_chips`, `mes_seat0/1`; `ev_seat0/1` come from the last value pass with that pass's
+  `at_iteration` (a measurement does not pay for an average-profile traversal).
+- **value_pass()**: `ValueEvaluator::value_pass()` (one average-profile traversal per player on cpu /
+  hybrid, capturing every flop and turn node; nodeview.md §5) and the root seat EVs.
+- **needs_warmup()** = the hybrid with the GPU enabled. **save()** returns `kUnsupported` until E7a.
+- **Queries** (interim, `hu_queries.cpp`): canonical engine paths only (no isomorphic remapping, no Pio-id
+  parsing); headers, frequencies, strategy, reach and the C5 value fields. E3 replaces resolve / navigate /
+  line / node / chance / canonical_path and keeps `fill_values()`.
+
+The G-QoS harness (`tools/gqos`, gui.md §3.6) drives a `HuBackend` job: interleaved rounds over the
+performance configurations, iterations/s per window, a simulated user-interactive 60 Hz thread (p95 frame
+interval) and a 1 Hz navigation load (p95 latency). `api_gqos_harness_smoke` is its test hook.
 
 ## 4. Query queue and the cancellation watermark (D7)
 
@@ -112,7 +155,8 @@ returns `kCancelled` in < 1 ms while a batch is running, queued or new (gui.md �
 `request_value_pass()` (Refresh, ⇧⌘R): one pass at the next batch boundary, or immediately when not
 running. A query with `allow_stale_values = false` and stale values triggers the same pass before it is
 answered. The pass is ~one iteration of work (E2); it sets `values_iteration`. Stop / Finish always run one
-pass before `stopped` / `finished`, so a stopped solution has fresh values.
+pass before `stopped` / `finished`, so a stopped solution has fresh values. After every drain the worker
+republishes `Progress.values_iteration` when a query's pass changed it.
 Note: C1's `gs::api::Job` does not expose `request_value_pass` yet (gui.md Appendix B, W0 deviations);
 SolverKit uses the `allow_stale_values = false` route until E5 adds it.
 

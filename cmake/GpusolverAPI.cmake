@@ -2,6 +2,7 @@
 #
 # Targets:
 #   gpusolver_session      src/session: JobCore worker, state table, query queue with watermark, progress board
+#   gpusolver_hu           src/session/hu_*: the HU engine backend (HuBackend) for JobCore (E1, E2)
 #   gpusolver_api          src/api: the noexcept facade (include/gpusolver/api/*.hpp). W0: synthetic stub
 #                          backend (src/api/stub); E5 wires the HU engine adapter.
 #   gpusolver_xcframework  merges api + session + core (+ ompeval) into one static archive and packages it
@@ -23,6 +24,27 @@ add_library(gpusolver_session STATIC
 target_include_directories(gpusolver_session PUBLIC
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(gpusolver_session PRIVATE gpusolver_options)
+
+# HU engine backend behind JobCore (E1 worker glue + E2 values; src/session/hu_*): the real engine for
+# JobCore, used by tests and tools/gqos until E5 wires it into the facade's registry.
+add_library(gpusolver_hu STATIC
+  src/session/hu_backend.cpp
+  src/session/hu_queries.cpp
+  src/session/hu_spot.cpp)
+target_link_libraries(gpusolver_hu PRIVATE gpusolver_options)
+if(GPUSOLVER_ENABLE_METAL)
+  target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_metal)
+else()
+  target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_core)
+endif()
+
+# G-QoS measurement harness (tools/gqos; gui.md §3.6): library for the CLI and the test hook.
+add_library(gqos_harness STATIC tools/gqos/gqos.cpp)
+target_include_directories(gqos_harness PUBLIC ${PROJECT_SOURCE_DIR}/tools/gqos)
+target_link_libraries(gqos_harness PUBLIC gpusolver_hu PRIVATE gpusolver_options)
+add_executable(gqos tools/gqos/main.cpp)
+target_link_libraries(gqos PRIVATE gqos_harness gpusolver_options)
+target_compile_definitions(gqos PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
 add_library(gpusolver_api STATIC
   src/api/facade.cpp
