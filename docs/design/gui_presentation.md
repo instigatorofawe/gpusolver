@@ -57,7 +57,9 @@ Scale per node by default (min/max of present combos, symmetric around the centr
 scales by option. EV centre (corrected by U2, gui.md Appendix B U2-6): C5 EVs are pot shares ≥ 0 (fold = 0),
 so a centre of 0 left every class in the upper third of the scale; centred at the range EV, the map shows
 which classes do better or worse than the range as a whole. Pio's classic EV scale is red → yellow → green from 0 to the pot (§7 item 4); offered as
-preset *Pio heat* (setting), not the default (red collides with the bet family).
+preset *Pio heat* (setting), not the default (red collides with the bet family). As built (S2, U4b): *Pio
+heat* is sequential over 0..pot for EV, 0..100% for Equity and 0..2 for EQR (centre 1); Range always uses the
+sequential range scale; the cells and the legend share one scale (`value_heat_scale`).
 
 ## 4. Numbers
 
@@ -90,7 +92,9 @@ only views format. Values with `values_estimated` get a `≈` prefix; stale valu
   modes (setting *Appearance ▸ Cell weight*): `none` (default), `square size ∝ weight` (the cell shrinks
   around its centre, Pio option), `band width ∝ weight` (the bands occupy a weight fraction of the width,
   the rest empty, Pio option), `fill height ∝ weight` (ours, bottom-aligned). Opacity is not offered.
-  v0.1 ships `none` and `fill height`; the two other Pio modes are v0.2 (U15).
+  v0.1 ships `none` and `fill height`; the two other Pio modes are v0.2 (U15). The weight modes apply to the
+  strategy views only: in the value views (EV, Equity, EQR, Range heat maps) an in-range cell is coloured
+  whole (S2, U4b; a heat colour at weight height was unreadable for small weights).
 - Weight = Σ reach of the class's present combos / Σ initial weight of its live (not board-blocked)
   combos, from `SuiteCore.HandMath` over the 1326 arrays.
 - **States**: not in range (zero reach) = dark grey fill `#4A4A4A` (Pio's look; light theme `#9A9A9A`), label

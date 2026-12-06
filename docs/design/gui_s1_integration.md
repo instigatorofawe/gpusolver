@@ -84,6 +84,10 @@ The shell after 47dd070:
 
   The first Linux run found the header-check regex, the gate's `copy_file` and the window-height problem;
   all three are fixed in bbc09ce.
+* **Later (S2).** The gate's default time limit is 300 s (it was 150 s; the merged S2 gate runs about 45 s
+  on the M4 Pro) and CI's `timeout` for it 420 s (was 240 s). The `save-solution` step now goes through the
+  Save Solution sheet first (gui_s2_u4a.md). The open issues below on the weight bar, the U4a placeholders
+  and Linux G-QoS were closed by S2 (gui_s2_integration.md, eng_followups.md §5).
 
 ### Screenshot caveat
 

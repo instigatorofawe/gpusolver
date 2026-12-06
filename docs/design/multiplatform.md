@@ -4,7 +4,10 @@ Status: scoped 2026-12-05 against main at 4a91c9b. **P1 and P1b done** (§10, §
 is done** (§6, §6.1) and the CI matrix runs (§7); the per-platform `.pfsref` is a separate package. **P2b, P3
 and P4a done 2026-12-06** (§8; results in mp_p2b.md, mp_p3.md, mp_p4a.md). **P4b done 2026-12-06, with its
 tuning** (§5, §8; mp_p4b.md, mp_p4b_tuning.md): the CUDA hybrid is 4.7× `cpu` per iteration on S3 on the
-Linux box. P5 (Windows) deprioritized; no CUDA CI runner (§7).
+Linux box. P5 (Windows) deprioritized; no CUDA CI runner (§7). **Engine follow-ups** (eng_followups.md,
+merged with the GUI's S2 on 2026-12-06): `estimate()` on CUDA (§5.5), the automatic cpu/hybrid rule (§5.7),
+process-wide device memory (§5.2), per-half shard syncs (§5.2) and Linux thread priorities through nice
+values (§3).
 
 ## 0. Goal and non-goals
 
@@ -62,15 +65,35 @@ One small header with per-OS implementations (`platform_apple.cpp`, `platform_li
     (Intel hybrid).
   * The fallback is all cores = P.
 * `set_current_thread_qos(ThreadQos)`: QoS classes on Apple.
-  * Linux, as built (P1): `SCHED_OTHER` for user-interactive, user-initiated and default, `SCHED_BATCH`
-    for utility and background (`pthread_setschedparam`, `src/platform/platform_linux.cpp`). No nice values
-    are set. The original plan here (per-thread `setpriority(PRIO_PROCESS, tid, nice)`) was not built.
-  * Consequence: on Linux only Background is below the UI thread. A Balanced solve (user-initiated) runs at
-    the UI thread's weight. The CLI has no UI thread, but the GUI does (gui.md §3.6, G-QoS), so this is
-    open: either a nice offset for user-initiated threads (an unprivileged thread cannot lower it again, so
-    a later switch to Max needs fresh threads) or Balanced on `SCHED_BATCH` (costs wake-up latency at the
-    pool's barriers; measure first). `gs::api::schedules_below` reports the ordering and a test pins it
-    (gui_s1_core.md §3).
+  * Linux (since the engine follow-ups, eng_followups.md §5): a per-thread nice value above the process's
+    base nice (read at startup, so a `nice -n N` launch shifts every class), set with
+    `setpriority(PRIO_PROCESS, tid)`, which is per thread on Linux:
+
+    | Class | Nice | Policy | Profile |
+    |---|---|---|---|
+    | user-interactive | base + 0 | SCHED_OTHER | Max (and the UI thread) |
+    | user-initiated | base + 3 | SCHED_OTHER | Balanced |
+    | default | base + 5 | SCHED_OTHER | |
+    | utility | base + 10 | SCHED_BATCH | Background |
+    | background | 19 | SCHED_BATCH | |
+
+    So Balanced is below the UI thread, as on macOS, and `gs::api::schedules_below` follows the class
+    order on both. (P1 had set only the policy, so Balanced ran at the UI thread's weight.)
+  * **Raising.** Moving down is always allowed. Moving back up needs CAP_SYS_NICE or an RLIMIT_NICE
+    allowance; without them `set_current_thread_qos` returns false and changes nothing. New threads inherit
+    their creator's nice value, so a higher class always comes from a thread that never went down:
+    * `start_thread_at_base_priority(fn)`: on Linux a launcher thread, created at the process's first
+      `set_current_thread_qos` (before anything is lowered) and never changed, creates the thread at the
+      base nice with SCHED_OTHER; on macOS a plain `std::thread` (QoS classes can be raised again).
+      `current_thread_below_base_priority()` says whether a thread is below the base (false on macOS).
+    * JobCore's worker is started that way. Before a build or a performance change, a lowered worker hands
+      the job over to a fresh worker (the request still pending) and exits.
+    * The `ThreadPool` starts its workers that way; a `set_qos` to a higher class while a worker is below the
+      base replaces the workers at the start of the next `parallel_for` / `team`.
+    * Device completion threads (CudaDevice, HostDevice) start at the base priority whatever the solve's
+      class.
+    * If no thread can be made, the job carries on at its lower class; HuBackend logs a warning when a class
+      cannot be set.
 * `set_current_thread_time_constraint(period, computation, constraint)`: the mach time-constraint policy on
   Apple; returns false elsewhere (Linux `SCHED_FIFO` needs privileges).
 * `cpu_relax()`: `isb` on arm64 (also valid on Linux arm64), `_mm_pause` on x86.
@@ -152,8 +175,21 @@ therefore never need to be on the host during training.
     "S4 at f = 0.35, about 4 GiB, roughly 0.2 s at PCIe speed" underestimated it for the same reason.
   * It is paid once per check, not per iteration, but with frequent checks it dominates wall time: a check
     costs 235 ms on the hybrid against 43 ms on `cpu` (S3).
-  * Later: a sync of only the cumulative strategies for evaluations that read only average strategies
-    (half the bytes), and a GPU best-response kernel that removes the copy.
+  * **Per-half syncs** (engine follow-ups, eng_followups.md §4). A device may offer
+    `sync_shards_to_host(ShardHalves)` / `sync_shards_to_device(ShardHalves)`, and the orchestration keeps
+    stale bits per half (regrets, cumulative strategies), so a host read syncs only the halves it needs and
+    `iterate()` pushes only the halves the host wrote. Best responses, values, `average_strategy` and
+    `set_average_strategy` move the cumulative half; `current_strategy` the regrets; `arena()` both. Metal
+    keeps the whole-sync path (zero-copy, nothing to sync).
+  * The resident layout keeps each river node's regrets and cumulative strategy adjacent
+    (`resident_layout.hpp`), so a half is one device range per node (`half_ranges`), packed into batches that
+    fill one staging lane's chunk. A first version put all regrets ahead of all cumulative strategies (one
+    range per half); on the box that made S3 about 4% slower per iteration, so the S2 integration reverted
+    the order (7289ea2).
+  * Measured on the box (S3 QsJh2d, hybrid, GPU idle): a best response 270.8 → 157.8 ms per call (17.28 of
+    34.57 MB moved per sync in `cuda_hybrid_half_syncs`); ms/iteration unchanged (32.97-32.99 on main,
+    32.99-33.02 after); exploitability and root EVs identical.
+  * Later: a GPU best-response kernel that removes the copy.
 * **Capacity** (as built, mp_p4b.md §3): `HybridSolverOptions::gpu_memory_budget` (0 = automatic) bounds
   the device memory. The automatic budget is the free device memory at construction minus a reserve of
   max(256 MiB, 5% of the total); an explicit budget is capped to it. A model of every device allocation
@@ -164,6 +200,16 @@ therefore never need to be on the host during training.
   thirds" was wrong.
   * Decided 2026-12-06 (user): the automatic budget stays; there is no extra cap for a GPU shared with
     other jobs. A caller that wants a fixed board split (reproducible across runs) sets a budget.
+  * **Several solvers in one process** (engine follow-ups, eng_followups.md §3;
+    `src/hybrid/device_memory.hpp`): `DeviceMemoryLedger::process()` has a **setup gate**. A resident device
+    (CudaDevice, ResidentHostDevice) takes it in its constructor, before it reads the free memory, and
+    releases it when its allocations are done (end of `upload_tables`) or on destruction if setup failed. So
+    concurrent `HybridSolver` setups run one at a time, each one's free-memory reading includes the
+    solvers set up before it, and the free memory is split in setup order; a setup that cannot hold one
+    river board throws and HuBackend falls back to `cpu`. Devices report the bytes they hold to the
+    **ledger** (`allocated` / `freed`; `in_use()` is the process total). Tested on every platform with
+    `ResidentHostDevice` and on the box with `cuda_hybrid_device_memory_is_shared` (two concurrent setups
+    get 100% and 23.8% of the river boards; injected allocation failures leave the ledger and gate clean).
 * **Unified-memory NVIDIA parts** (Grace Hopper, GB10 / DGX Spark): the m6 in-place model applies
   directly through system-allocated or `cudaHostRegister`ed memory. This is a second, optional storage
   strategy for the same kernels.
@@ -284,11 +330,20 @@ and `tests/cuda/`. P4b's `CudaDevice` plugs them into `HybridSolver` (mp_p4b.md)
     `-DCMAKE_CUDA_ARCHITECTURES=120` for faster local builds.
 * **`gpu_limits`.** The plan: `gpu_max_buffer_bytes` becomes a device-neutral `gpu_memory_budget`, which
   also drives `spot::estimate` (C2) for `gpu_fraction`. As built, `gpu_memory_budget` is a
-  `HybridSolverOptions` field (§5.2). **Open:** `spot::estimate` on CUDA builds still uses
-  `gpu_limits_none.cpp` (0 bytes), so it warns "hybrid unavailable: no GPU device" and reports
-  `gpu_used: false` although the hybrid runs. Suggested fix: a device-neutral `gpu_limits`
-  (`memory_available`, `resident`) with a CUDA implementation, and the estimate reporting the fraction that
-  fits (mp_p4b.md §8).
+  `HybridSolverOptions` field (§5.2). Until the engine follow-ups, `spot::estimate` on CUDA builds used
+  `gpu_limits_none.cpp` and warned "hybrid unavailable: no GPU device".
+* **`estimate()` on CUDA** (engine follow-ups, eng_followups.md §1). `spot::GpuLimits` / `gpu_limits()`
+  (`src/spot/spot.hpp`) is device-neutral, with one implementation per build (`gpu_limits.mm`,
+  `gpu_limits_cuda.cpp`, `gpu_limits_none.cpp`): device name, `resident`, `max_buffer_bytes` (Metal),
+  `memory_available` (CUDA: the free memory less the §5.2 reserve), default fraction and parts, and the
+  automatic-backend thresholds (§5.7). For a resident device `plan_resident_hybrid()` predicts
+  `HybridSolver::setup_gpu()` from the tree alone (per-board river storage and output rows, a fixed part),
+  rounds the default fraction to whole river boards and caps it at what fits; against
+  `HybridSolver<ResidentHostDevice>` it stays within the budget and slightly below the solver's share.
+  `estimate()` reports `gpu_device`, `gpu_resident`, `gpu` = {`fraction`, `boards`, `device_bytes`, ...},
+  and warns "GPU memory: N% of the river boards on the GPU" only when the free memory lowers the share. On
+  the box: the GUI's e2e flop at 0.9, 298.5 MB of 11.41 GB free; S3 QsJh2d 0.9, 2.89 GB; S4 QsJh2h warns
+  86%. `estimate(spot, opts, GpuLimits)` lets tests model a resident device on every build.
 
 ### 5.6 Hardware: the Linux box (`ran@192.168.0.168`, checked 2026-12-05)
 
@@ -349,8 +404,17 @@ ms per iteration ≈ max( CPU: ~9 + 145·(1 − f),  GPU: ~37·f )
   about 1.9× at f = 0.5 and 2.9× at f = 0.7 (not measured at those budgets). A busy GPU (another job's
   VRAM) lowers f the same way for that solve.
 * **Small trees** do not gain: a turn tree whose arena fits in the 32 MB L3 (S2, 10 MB) is slower on the
-  hybrid (0.54×); larger turn trees gain (57 MB: 2.2×, 87 MB: 3.4×). There is no automatic "CPU only below
-  N MB" rule (mp_p4b_tuning.md §9 item 2).
+  hybrid (0.54×); larger turn trees gain (57 MB: 2.2×, 87 MB: 3.4×).
+* **Automatic backend** (engine follow-ups, eng_followups.md §2). `spot::auto_backend` picks `cpu` when the
+  arena is at most `min_arena_per_cache` × the CPU's last-level cache (`platform::last_level_cache_bytes()`:
+  36 MiB on the M4 Pro, 32 MiB of L3 on the box), or when the smaller range has fewer than `min_hands` hands.
+  The thresholds are per device in `GpuLimits`: Metal 16× (about 600 MB on the M4 Pro) and 64 hands, from
+  interleaved M4 Pro runs; CUDA 1× (break-even between 10 and 57 MB) and no hand limit (narrow ranges not
+  measured on CUDA). HuBackend and `estimate()` apply the rule **only when the engine options carry no
+  `"backend"` key**; an explicit `hybrid` is always respected. **Caveat:** `isolver` and the GUI always
+  send `"backend"` (hybrid by default), so neither reaches the rule today; offering an "Automatic" choice is
+  an open UX decision (gui.md R3.5). The CUDA thresholds and the narrow-range rule still need box
+  measurements.
 * These constants are one machine's (GPU ≈ 4.4× the CPU per board). A faster CPU or a slower GPU moves the
   optimum below 0.9; the plateau is flat (0.875-0.9 within 1-3%).
 * **Possible later item: 16-bit GPU storage.** Regrets and cumulative strategies of the resident boards in
@@ -399,6 +463,8 @@ isolver --version | help [COMMAND] | COMMAND --help
     stderr. `-v` prints the engine's whole log instead, including every measurement line; `-q` prints only
     errors and the fallback note.
 * **Backends.** `hybrid` (default) or `cpu`, the HU engine's options (`EngineInfo::options_schema_json`).
+  isolver always passes one, so the engine's automatic choice (§5.7, for options without `"backend"`) does
+  not apply to it.
   * Where the build has no GPU backend (Linux without `GPUSOLVER_ENABLE_CUDA`) or the GPU cannot be used
     (no device or driver, not even one river board fits the memory budget), the engine falls back to `cpu`. It logs the reason, and isolver adds a note on stderr naming the backend it uses. On a
     river-rooted spot `hybrid` runs CPU-only (an `estimate` warning, printed before the build).
@@ -508,7 +574,9 @@ hybrid solve of the same spot opens on the box. The tree fingerprint, spot key a
   builds `gpusolver_app_tests`, `isolver_gui`, `isolver_shell_tests`, `isolver_components` and `isolver`, and
   runs `ctest -R "gpusolver_app|isolver"` (app core, shell, component input and gallery tests, the CLI
   tests); on Linux it also runs the smoke run, the gallery and the feature gate under Xvfb on the stub
-  engine. The cargo registry and Slint's build are cached.
+  engine (the gate's own limit is 300 s, CI's `timeout` 420 s since S2). The cargo registry and Slint's
+  build are cached. The GUI's end-to-end scenario with the real engine (`--e2e`, about 11 s on the M4 Pro)
+  is not in CI yet (gui_s2_integration.md).
 * CI job `cuda-compile` (P4b, mp_p4b.md §7.1): ubuntu-24.04 x86-64 with clang, ninja and NVIDIA's CUDA 13.0
   compiler and runtime headers (no driver, no GPU); the `linux-clang-cuda` preset, a full build and ctest.
   Without a driver `gpusolver_cuda_tests` exits 77 (skipped) and the hybrid paths fall back, so the job
@@ -534,7 +602,8 @@ hybrid solve of the same spot opens on the box. The tree fingerprint, spot key a
 | P4a | CUDA kernels, standalone: ports of `terminal_eval` and `river_train`, POD interface, launch API, CMake option, tests | one package; needs NVIDIA hardware | **Done 2026-12-06** (mp_p4a.md, §5.5): `GPUSOLVER_ENABLE_CUDA`; on the RTX 5070 the river kernel matches `CpuSolver` (cumulative strategies bitwise, regrets within 8.3e-6 relative), deterministic, sanitizers clean; no benchmarks |
 | P4b | `CudaDevice` under the P3 concept, with resident shards (§5.2); `gpu_memory_budget`; a "has native GPU device" switch replacing the `GPUSOLVER_HAS_METAL` checks in `src/session/hu_backend.cpp`, `bench/solve.cpp` and the tests; the program builder from P3 instead of the copy in `tests/cuda/test_cuda_river.cpp`; tuning. GPU benchmarks only when the user says the GPU is free | one package + a tuning package; needs NVIDIA hardware | **Done 2026-12-06** (mp_p4b.md, mp_p4b_tuning.md, §5): the hybrid suite passes on CUDA (`cuda_hybrid_*`, 18 tests; `gpusolver_cuda_tests` 31/31, `gpusolver_tests` 216/216 on the box); Metal bitwise unchanged; `GPUSOLVER_HAS_GPU_DEVICE`, `linux-clang-cuda`, CI `cuda-compile`. Tuned defaults: f = 0.9, 8 parts, one wave of blocks per part, output rows in mapped host memory, 4-lane shard syncs. S3: 4.7× `cpu` per iteration and to 0.3% pot (best responses excluded), S4 4.5× |
 | P5 | **Deprioritized (2026-12-06); after P4b and the first Slint waves.** Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves, UTF-8 paths), clang-cl build, `isolver` (UTF-8 `argv` and paths through `wmain` or a UTF-8 code-page manifest; Ctrl-C through the CRT's SIGINT; Windows versions of the POSIX `sh` tests `isolver_sigint` and `isolver_rescue`), CUDA with MSVC host; CI on GitHub's Windows runners | one package | Windows (the box's dual boot): tests green; CUDA hybrid green on the RTX 5070 |
-| later | unified-memory CUDA mode (Grace/GB10); GPU best response; a cumulative-strategy-only shard sync; CUDA `spot::estimate` (§5.5); 16-bit GPU storage (§5.7); a self-hosted CUDA runner if the box becomes always-on | – | – |
+| Engine follow-ups | CUDA `spot::estimate`, the automatic cpu/hybrid rule, process-wide device memory, per-half shard syncs, Linux nice-based G-QoS, `peak_rss_bytes` on Linux, load-sensitive macOS tests | one package (eng/followups) | **Done 2026-12-06** (eng_followups.md), merged with the GUI's S2: on the box `gpusolver_cuda_tests` 33/33 including the half-sync and shared-memory tests; S3 best response 270.8 → 157.8 ms per call, ms/iteration unchanged; Metal bitwise identical to main on S1-S3 and R2 |
+| later | unified-memory CUDA mode (Grace/GB10); GPU best response; 16-bit GPU storage (§5.7); measured CUDA thresholds for the automatic backend (§5.7); a self-hosted CUDA runner if the box becomes always-on | – | – |
 
 Ordering with the GUI work (decided 2026-12-05): **P1–P4 come before Waves 2–3.** Changed 2026-12-06: the
 Slint GUI's S0 ran alongside P2b, P3 and P4a (gui.md decision 8). E5 (packaging and
@@ -553,7 +622,8 @@ backend must report which GPU device it uses (Metal or CUDA); P3 added `HybridSo
    (user, 2026-12-06; §7).
 6. ~~VRAM on a shared GPU~~: the automatic `gpu_memory_budget` (free memory minus max(256 MiB, 5%)) stays;
    no shared-machine cap (user, 2026-12-06; §5.2).
-7. **Open:** Linux thread priorities for the GUI's Balanced profile (§3).
+7. ~~Linux thread priorities for the GUI's Balanced profile~~: built as per-thread nice offsets, with raises
+   through fresh threads (engine follow-ups, §3).
 
 ## 10. P1 results (2026-12-05)
 
