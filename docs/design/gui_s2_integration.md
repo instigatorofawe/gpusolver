@@ -118,6 +118,44 @@ Screenshots of both runs (macOS `e2e/`, Linux `linux/shots/`) are in the session
 The Linux runs above are on 25a344d's tree (the last code change); a first Docker run on dc62c08's tree gave
 the same results (gate 94 PASS in 3 of 3 runs). Linux gate time: 37-39 s in Docker on the M4 Pro.
 
+## Box GUI run
+
+The first GUI runs on the Linux x86-64 box (CUDA build, `xvfb-run -a -s "-screen 0 1600x1000x24"`, over ssh)
+failed twice, 3 of 3 runs each, while macOS and Docker arm64 passed. Both were faults of the tests, not of
+the app; the fixes are in the gate and the e2e scenario (5a27d2c, 21afbed).
+
+* **Gate `u3-sizes`: the click missed the field.** The box's default sans font is Noto Sans (a desktop
+  install); Docker has only DejaVu Sans. Noto's taller lines push Tab 1's bet-size rows down, and in the
+  1280 x 840 window the flop OOP bet field's centre was at y 821: below the spot editor's scroll area, under
+  the status bar. The click focused nothing, so neither '33, 75' nor ', zz' reached a field (the step's
+  message printed its expected values, not the real ones, which hid this; `u3-tab`'s "on screen" check only
+  compares with the window size). **Fix:** `TreeTab.probe` 66-69 is the spot editor's visible area; before
+  typing, the gate turns the wheel over the editor if the field is outside it (on the box it scrolls about
+  37 px; on macOS it does not scroll). The record now shows the actual OOP / IP values and field text.
+* **e2e: Build was clicked before the window existed.** Slint 1.19 on Linux holds the first windows back
+  until the XDG desktop portal answers its appearance query, or for 500 ms if it does not answer. Over ssh,
+  the box has a user session bus but no working portal (`busctl --user call org.freedesktop.portal.Desktop
+  … ReadOne` times out). Docker has no session bus, so the query fails at once. strace showed the UI thread
+  idle until libGL loaded about 500 ms after the event loop started. The fast box finished Tab 1's estimate
+  at the scenario's third tick (300 ms), before the window existed. `e2e-estimate` then clicked Build on the
+  pre-show layout (960 x 640, the minimum size, where `take_snapshot` failed). The window then appeared at
+  1280 x 840 and the click had no effect, so `e2e-build` waited for Ready until it timed out. With
+  `DBUS_SESSION_BUS_ADDRESS` pointed at nothing, the old binary passed. The cpu backend hung the same way
+  because the hang was not in the solver. **Fix:** a first step, `e2e-window`, waits for the spot window's
+  first frame (a rendering notifier; up to 9 s, then it continues with a note; renderers without a notifier
+  are not waited for). The gate's first step waits for the stub solve, which outlasts the 500 ms.
+
+Results on 21afbed:
+
+| Where | Result |
+|---|---|
+| Box, `build-gui` (CUDA on) | builds, no compiler warnings; ctest 26/26 pass, 1 skipped (schema validator) |
+| Box smoke / gate / e2e | smoke PASS; gate 94 PASS, 0 FAIL in 3 of 3 runs (37.6 s each); e2e 0 failures in 3 of 3 runs (9.1-9.5 s; hybrid, 385 / 393 / 400 iterations, root EV OOP 30.6863-30.6864); first frame after about 660 ms |
+| Box e2e, `CUDA_VISIBLE_DEVICES=""` | 0 failures, 13.0 s; backend cpu, 390 iterations, 0.099% pot, root EV OOP 30.6863, IP 24.3137 |
+| macOS | `ctest --preset macos` 22/22, 1 skipped; `build/gui` ctest 25/25, 1 skipped; smoke PASS; gate 96 PASS, 0 FAIL, 45.6 s; e2e 0 failures, 10.9 s (first frame after about 320 ms) |
+| Docker arm64 (`gpusolver-gui:24.04`, GUI on) | builds, no compiler warnings; ctest 25/25, 1 skipped; smoke PASS; gate 94 PASS, 0 FAIL in 2 of 2 runs (38 s); e2e 0 failures in 2 of 2 runs (17-19 s; cpu, 392 / 391 iterations, root EV OOP 30.6863); first frame after about 165 ms |
+| No iSolver process left (box, macOS) | yes |
+
 ## Open issues
 
 * **Box timing not measured.** The eng package's S3 best-response timing before / after the per-half syncs
