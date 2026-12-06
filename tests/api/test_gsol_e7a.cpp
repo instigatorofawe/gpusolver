@@ -17,6 +17,7 @@
 #include "../test_framework.hpp"
 #include "engine_test_backend.hpp"
 #include "golden.hpp"
+#include "turn_golden.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gsol/gsol.hpp"
 #include "gsol/hu_solution.hpp"
@@ -410,4 +411,39 @@ TEST(api_gsol_e7a_save_on_worker) {
   }
   core->shutdown();
   std::remove(f.c_str());
+}
+
+TEST(api_gsol_e7a_turn_golden) {
+  // tests/fixtures/gsol/golden_turn.isol: boards section, isomorphic instances, zstd chunks (pinned zstd).
+  const std::string path = std::string(GPUSOLVER_SOURCE_DIR) + "/tests/fixtures/gsol/golden_turn.isol";
+  const std::string committed = read_file(path);
+  gsol::TurnGoldenSolve g;
+  const std::string now = gsol::turn_golden_bytes(g);
+  CHECK_EQ(now.size(), committed.size());
+  CHECK(now == committed);
+  // Independent structural parse (W0's reader) + the production reader.
+  const gsol::Parsed p = gsol::parse(committed);
+  CHECK_EQ(p.version, 1u);
+  const solfile::FileInfo fi = solfile::read_info(path);
+  CHECK_EQ(fi.data_start, uint64_t(p.data_start));
+  const std::string boards = solfile::read_section(fi, *fi.find("boards"));
+  CHECK_EQ(*reinterpret_cast<const uint32_t*>(boards.data()), 0u);  // turn root: no turn instances
+  const uint32_t rivers = *reinterpret_cast<const uint32_t*>(boards.data() + 4);
+  CHECK_EQ(rivers, uint32_t(g.solver->layout().num_boards(Street::kRiver)));
+  CHECK_EQ(boards.size(), size_t(8 + 5 * rivers));
+  CHECK(rivers < 48);  // isomorphism merged rivers
+  const std::string river = solfile::read_section(fi, *fi.find("strategy/river"));
+  CHECK(river[16 + 28] == 1);  // zstd chunk
+  api::Status st;
+  auto b = solfile::open_solution(path, st);
+  CHECK(st.ok() && b);
+  if (!b) return;
+  // Every strategy within the u16 step of the RefSolver's.
+  test::DirectSolve fresh(gsol::kTurnGoldenSpotJson, true, 0);
+  solfile::load_strategies(fi, *fresh.solver);
+  CHECK(max_strategy_diff(*g.solver, *fresh.solver) <= 1.0 / 65535 + 1e-6);
+  api::NodeQuery q;
+  q.path = "r:0:c:c:3d";  // Pio id through an isomorphic river card
+  const api::NavResult nav = b->navigate(q);
+  CHECK(nav.status.ok() && nav.node.header.path == "X/X/D3d" && nav.node.resolved_path == "X/X/D3c");
 }

@@ -129,10 +129,18 @@ blocks until `seq > after_seq`.
 through the query queue with epoch 0 (never cancelled), blocking the caller, and calls
 `SolveBackend::save(file, mode, SaveContext{progress, solution_id})` with a fresh UUIDv7 `solution_id`.
 The backend writes `gs.sol/1` (docs/design/gsol_format.md) atomically (temp file + rename). v0.1 supports
-`kStandard` only; other modes return `kUnsupported`.
+`kStandard` only; other modes return `kUnsupported`. E7a's implementation for the HU engine is
+`solfile::save_solve(file, mode, solver, isomorphism, spot_json, spot_key, ctx, backend, options_json)`
+(`src/gsol/hu_solution.hpp`): the live backend (E1) calls it from `SolveBackend::save`; the provenance comes
+from `ctx.progress` (metrics, trace, elapsed). `tests/api/engine_test_backend.hpp` shows the wiring and
+`api_gsol_e7a_save_on_worker` runs it through the worker.
 
 ## 8. Iso resolver
 
 `SolveBackend::resolve(path)` returns `PathResolution{status, display_path, resolved_path, suit_perm}`
 (node_paths.md §2): the composition of suit swaps along the path, display suit -> solved suit. Queries use
-it to read the solved instance and to scatter per-hand data back to display suits.
+it to read the solved instance and to scatter per-hand data back to display suits. E3's implementation is
+`nav::Navigator` (`src/nav/navigator.hpp`): the HU backend constructs one over its solver
+(`Navigator(solver, root_board, isomorphism, meta)`, plus `set_value_source` for values) and forwards
+`resolve`, `navigate`, `line`, `node`, `chance` and `canonical_path` to it (`node` / `navigate` take the current
+iteration).

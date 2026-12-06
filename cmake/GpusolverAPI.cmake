@@ -84,3 +84,8 @@ target_link_libraries(dump_fixtures PRIVATE gpusolver_api gpusolver_options)
 add_executable(make_gsol_golden tools/gsol_golden/main.cpp)
 target_include_directories(make_gsol_golden PRIVATE ${PROJECT_SOURCE_DIR}/tools/gsol_golden)
 target_link_libraries(make_gsol_golden PRIVATE gpusolver_core gpusolver_options)
+
+# E7a turn golden (tools/gsol_golden/turn_golden.hpp): boards + zstd chunks, written by the production writer.
+add_executable(make_gsol_golden_turn tools/gsol_golden/turn_main.cpp)
+target_include_directories(make_gsol_golden_turn PRIVATE ${PROJECT_SOURCE_DIR}/tools/gsol_golden)
+target_link_libraries(make_gsol_golden_turn PRIVATE gpusolver_gsol gpusolver_options)

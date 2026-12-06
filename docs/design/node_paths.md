@@ -113,6 +113,22 @@ on the river).
 - An `r:0` prefix is optional on input; `isolver://open?...&path=` links are accepted by `canonical_path`
   too (the `path` parameter is taken).
 - Unknown token → `kNotFound` with `Status.location` = the token.
+- Parsing (E3, `src/nav/navigator.cpp`): `c` is the node's check or call, `f` its fold, `b<N>` the bet / raise /
+  all-in after which the actor has `N` chips in since the root; at a chance node a token is a card (`8d`). Input
+  starting with `r:` is a Pio id; otherwise the canonical grammar is tried first and, for a single-segment input
+  without `/` that fails it, the Pio form (`c:b18`). Links (`isolver://…`) are percent-decoded (`%2F`); `+` stays
+  literal (seat ids such as `UTG+1`).
+
+**Implementation notes (E3).** `nav::Navigator` resolves with the solve's own chance outcomes
+(`TreeLayout::outcomes` for a built solver, memoized `next_card_outcomes` for the tree-only navigator used by
+`convert_path`), so it cannot disagree with the engine. Error codes and locations: `kInvalidArgument` for a
+malformed step (empty step: the byte offset; bad chips, lower-case rank / upper-case suit, malformed or wrong
+seat prefix: the token), `kNotFound` for a well-formed step that does not exist here (unknown size, dead card,
+an action at a chance node, a step past a terminal, several cards in one `D` step; the token). An all-in call
+before the river leads to a **runout chance node** (the engine tree deals the remaining cards before the river
+showdown): its header kind is `chance` and `D` steps below it are valid. The vectors (generated from
+`tree_info --dump`, which prints a runout as a terminal, as postflop-solver keeps it) label such nodes `T`;
+`api_nav_path_vectors_engine` accepts a runout chance node for `T`.
 
 ## 4. Runout templates (v0.2, E9)
 
@@ -159,6 +175,9 @@ appears with rivers. `resolved` / `perm` are checked against the engine (§2). E
 (N decision, T terminal, D chance), `display`, `pio`, `resolved`, `perm` (display suit → solved suit over
 `cdhs`).
 
+- C++ `tests/api/test_nav.cpp` (E3, `api_nav_path_vectors_engine`): **every** vector on the engine's own S3
+  trees (tree-only navigator, no arena): display path, Pio id, resolved path, `perm`, node kind, and
+  `canonical_path(pio)` == display.
 - C++ `tests/api/test_paths.cpp`: navigate each display path; `header.pio_id` == `pio`, `resolved_path` ==
   `resolved`, `canonical_path(pio)` == `display`. On the W0 stub only paths inside its smaller tree are
   checked (about 57%); E3 requires every vector on the real engine.

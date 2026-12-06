@@ -121,7 +121,9 @@ chunk data
   the last included (relative to `p_a / S`; the float strategy's row sum differs from 1 by ~1e-7).
   Reference: `quantize_u16` in tools/gsol_golden/gsol_v1.hpp (tested for k ≤ 8 by
   `api_gsol_quantize_u16`). **u8** (small, v0.3): same with 255.
-- **Chunks** hold whole records, ≤ 1 MiB raw each. A chunk is zstd-compressed (level 3, single frame,
+- **Chunks** hold whole records, ≤ 1 MiB raw each, filled greedily in record order: a record starts a new
+  chunk when appending it would take the current chunk above 1 MiB (E7a; the byte-exact rule). A record
+  without present hands (zero bytes) stays in the current chunk; chunk data follows the table contiguously. A chunk is zstd-compressed (level 3, single frame,
   content size set, no checksum, no dictionary) unless its raw size is < 4096 bytes or compression does not
   shrink it, in which case it is stored raw. Readers decompress chunks independently (random access per
   node range). Compressed bytes are reproducible only with the same zstd release: the build always uses
@@ -159,8 +161,19 @@ numbers as the Progress metrics (`ev_seat<s>`, `mes_seat<s>`, `exploitability_*`
 3. Unknown optional sections are ignored. Unknown header keys are ignored.
 4. Record arithmetic that does not consume a chunk exactly → `kFormat`. Never crash on hostile input
    (fuzzed in E7a).
-5. v0.1 `solution_open`: tree fingerprint check against the rebuilt tree, bulk-load strategies through
-   `Solver::set_average_strategy`, recompute values (one value pass); memory = a full arena (§3.7).
+5. v0.1 `solution_open` (E7a, `src/gsol/hu_solution.cpp`): compile the stored spot, rebuild the tree and
+   compare it with the `tree` section (fingerprint and bytes), rebuild the hand lists from the ranges and
+   compare them with `hands`, construct a `CpuSolver` (the full arena, gui.md §3.7), compare the rebuilt board
+   instances with `boards` (and `layout.boards_fingerprint`), bulk-load strategies through
+   `Solver::set_average_strategy`, recompute values (one value pass; v0.1: the root through
+   `Solver::root_values()`, E2's per-node pass plugs in through `nav::ValueSource`). Status codes: `kIo`
+   (cannot read), `kFormat` (everything above, malformed sections, a stored spot the engine cannot build),
+   `kUnsupported` (a save mode other than `standard`), `kOutOfMemory`.
+6. Strategy records decode to `q / 65535` (the remainder action `(65535 − Σ q) / 65535`); hands blocked by an
+   instance board get `1/k` (ignored by the solver). A combo whose live reach was below one u16 step can have
+   reach 0 after loading, so `present` of a loaded node may lose such combos (nodeview.md §3).
+7. `probe_solution` reads the preamble and header only, then sizes the CpuSolver layout without allocating:
+   `open_bytes` = arena × 1.1 + 8 MiB (S3 QsJh2h: 1.85 GiB estimated, 1.72 GiB measured).
 
 ## 6. Writing rules
 
@@ -177,8 +190,25 @@ contains `tree` (9 nodes), `hands`, `strategy/river` (one raw chunk), `summary/r
 nodes). Regenerate (only with a format change):
 `cmake --build build --target make_gsol_golden && ./build/make_gsol_golden tests/fixtures/gsol/golden_river.isol`.
 
+**Turn golden (E7a).** `tests/fixtures/gsol/golden_turn.isol` (55 KB): the turn spot of
+`tools/gsol_golden/turn_golden.hpp` (QsJs2s8h, clubs and diamonds interchangeable on the river; pot 100,
+stacks 300) solved by `RefSolver` with isomorphism for 60 iterations and written by the **production** writer.
+It contains `boards` (35 isomorphic river instances instead of 48), `strategy/turn` and a zstd-compressed
+`strategy/river`. It freezes the compressed bytes (pinned zstd); `api_gsol_e7a_turn_golden` regenerates it,
+parses it with the W0 structural reader and the production reader, and checks every strategy against the
+solver. Regenerate (only with a format or zstd change):
+`cmake --build build --target make_gsol_golden_turn && ./build/make_gsol_golden_turn tests/fixtures/gsol/golden_turn.isol`.
+
+**Measured (E7a, S3 QsJh2h, isomorphism, 100 iterations, M-series, 8 threads):** Standard file 110.8 MB,
+save 1.75 s (single-threaded quantization + zstd level 3), open 0.76 s (arena 1.72 GiB, strategy load and root
+values), root query 0.1 ms.
+
 Tests (`tests/api/test_gsol.cpp`): the writer reproduces the committed bytes; an independent read-back checks
 the header, the section table and alignment, the tree fingerprint against a rebuilt tree, the hands, every
 strategy value (the remainder action included) within 1/65535 of the solver's, root EVs summing to the pot,
 and MES in the same convention (MES ≥ EV, (Σ MES − pot) / 2 = exploitability); corrupt / truncated input is
-rejected. `api_gsol_quantize_u16` checks the rounding rule for k ≤ 8 (the golden has k ≤ 2). E7a adds a turn-rooted golden exercising `boards` and zstd chunks.
+rejected. `api_gsol_quantize_u16` checks the rounding rule for k ≤ 8 (the golden has k ≤ 2). E7a's tests (`tests/api/test_gsol_e7a.cpp`): the production writer reproduces
+`golden_river.isol` byte for byte from the same input and the reader opens it; the turn golden above; a
+turn round trip (every instance within one u16 step, root EVs within 1e-4 pot, navigation equal on the live
+and loaded solutions); the JobCore worker save hook followed by `solution_open`; tree / hands mismatch →
+`kFormat`; truncated and byte-flipped files → an error or a valid open, never a crash; canonical JSON vectors.

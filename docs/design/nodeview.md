@@ -50,7 +50,8 @@ loaded file, later the database. Consumers: U4a, U4b, E7a, `HandMath`, the fixtu
   It deliberately uses **reach alone**, not the matchup weights of §5 that the value aggregates use.
 - `action_freq_real[a]` (real frequency, v0.2 / E2b): the same, weighted additionally by each combo's
   opponent matchups (`matchups[actor][c]`: opponent reach compatible with the combo, i.e. card removal).
-  Empty in v0.1. The UI labels which one is shown.
+  Filled from v0.1 by the engine navigator (E3; the matchup weights are computed anyway for the values), empty
+  from sources without matchups. The UI labels which one is shown.
 - `action_combos[a]` = Σ_c reach·strategy (weighted combos taking the action).
 - `iteration` = the iteration of the strategy snapshot (the job's iteration when the query was served).
 
@@ -100,6 +101,12 @@ loaded file, later the database. Consumers: U4a, U4b, E7a, `HandMath`, the fixtu
 - `values_estimated` = values come from an approximate evaluator (`Capabilities.exact_values = false`,
   e.g. a strategy-only file model in v0.3 or an MCCFR engine); the UI prefixes "≈".
 - A loaded Standard file (v0.1) recomputes values on open (E7a) and reports `values_stale = false`.
+- **v0.1 coverage (E3 / E7a, until E2's value pass):** values exist at the spot root only (from
+  `Solver::root_values()`, through `nav::ValueSource`); at other nodes the value vectors and `seat_ev` /
+  `seat_equity` / `seat_eqr` / `action_ev_avg` are empty. E2 implements `nav::ValueSource` for every node; the
+  1326 scatter, display-suit permutation and range aggregates above are already in place.
+- A loaded file's strategies are the u16-quantized ones (≤ 1/65535 per action), so `present` may drop combos
+  whose reach was below one quantization step (gsol_format.md §5).
 
 ## 7. Headers, lines and chance nodes
 
@@ -107,7 +114,8 @@ loaded file, later the database. Consumers: U4a, U4b, E7a, `HandMath`, the fixtu
 - `NodeHeader.board`: display cards dealt so far (3 on the flop, 4 on the turn, 5 on the river).
 - `LineResult.nodes` / `NavResult.line`: headers from the root to the node inclusive, one per node on the
   path (chance nodes included). `taken` = index of the action taken at that node on this line (-1 at the
-  last node and at chance nodes); `action_freq` filled at decisions.
+  last node and at chance nodes; the W0 stub set 0 at chance nodes, the engine navigator follows this text);
+  `action_freq` filled at decisions.
 - `ChanceView.cards`: all 52 cards in card-index order; `dealt` (a legal, solved card: representative ==
   card), `isomorphic` (legal, solved through `representative`), `dead` (on the board or dealt earlier on the
   path; representative -1). `street` is the street the card starts.
