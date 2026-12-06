@@ -173,16 +173,9 @@ HeatScale value_scale(const gs::api::NodeView& node, const GridOptions& o) {
     if (o.mode == ViewMode::kEquity && a.equity) vals.push_back(*a.equity);
     if (o.mode == ViewMode::kEqr && a.eqr) vals.push_back(*a.eqr);
   }
-  switch (o.mode) {
-    case ViewMode::kEquity:
-      return HeatScale::fitting(vals, HeatScale::Kind::kDiverging, 0.5);
-    case ViewMode::kEqr:
-      return HeatScale::fitting(vals, HeatScale::Kind::kDiverging, 1.0);
-    case ViewMode::kEv:
-      return HeatScale::fitting(vals, HeatScale::Kind::kDiverging, range_summary(node, seat).ev.value_or(0));
-    default:
-      return {HeatScale::Kind::kSequential, 0, 1, 0, HeatScale::Palette::kStandard};
-  }
+  // The same scale as build_grid() (S2: one implementation, with the heat palette of the options).
+  const double range_ev = o.mode == ViewMode::kEv ? range_summary(node, seat).ev.value_or(0) : 0;
+  return value_heat_scale(o.mode, vals, range_ev, double(node.header.pot), o.palette.heat);
 }
 
 HeatLegend heat_legend(const HeatScale& scale, ViewMode mode, const NumberFormat& format, double pot) {
