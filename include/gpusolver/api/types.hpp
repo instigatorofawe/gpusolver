@@ -1,0 +1,260 @@
+// gs::api value types: contract C1 v1 (docs/design/gui.md §3.3).
+//
+// This header, engine.hpp and poker.hpp are the ONLY headers Swift sees. Rules (gui.md §3.3):
+//  * std headers only (and <swift/bridging> in engine.hpp); no engine, Eigen, OMPEval or Metal headers.
+//  * Plain value structs with named vector specializations (Swift cannot spell std.vector<Float>).
+//  * Per-hand arrays use the fixed 1326-combo order of combos.hpp, flat row-major, with a `present` mask.
+//  * No field is named after a Swift keyword (where, in, func, ...).
+//  * Additive changes only after v1: new fields at the end of a struct, new functions.
+// Semantics of every NodeView field: docs/design/nodeview.md (C5). Paths: docs/design/node_paths.md (C4).
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace gs::api {
+
+using FloatVec = std::vector<float>;
+using DoubleVec = std::vector<double>;
+using I32Vec = std::vector<int32_t>;
+using I64Vec = std::vector<int64_t>;
+using U8Vec = std::vector<uint8_t>;
+using U16Vec = std::vector<uint16_t>;
+using StringVec = std::vector<std::string>;
+
+inline constexpr int32_t kApiVersion = 1, kNumCombos = 1326, kNumClasses = 169;
+
+enum class Code : int32_t {
+  kOk,
+  kInvalidArgument,
+  kParseError,
+  kOutOfMemory,
+  kMetalUnavailable,
+  kNotFound,
+  kBusy,
+  kStale,
+  kCancelled,
+  kUnsupported,
+  kIo,
+  kFormat,
+  kInternal
+};
+
+struct Status {
+  Code code = Code::kOk;
+  std::string message;   // engine wording, e.g. RangeParseError's token message
+  std::string location;  // JSON pointer into the spot ("/tree/sizes/flop/0/bet") or a path token
+  bool ok() const noexcept { return code == Code::kOk; }
+};
+
+enum class Street : uint8_t { kPreflop, kFlop, kTurn, kRiver };  // preflop for the suite; HU adapter rejects it
+enum class NodeKind : uint8_t { kDecision, kChance, kTerminalFold, kTerminalShowdown };
+enum class ActionKind : uint8_t { kFold, kCheck, kCall, kBet, kRaise, kAllIn };
+enum class SizeBucket : uint8_t { kNone, kSmall, kMedium, kLarge, kOverbet, kAllIn };
+
+struct Action {
+  ActionKind kind = ActionKind::kCheck;
+  int32_t seat = 0;          // actor
+  int64_t street_to = 0;     // street "bet-to" chips (engine token amount)
+  int64_t total_commit = 0;  // cumulative chips since the spot root (Pio node-id amount, node_paths.md)
+  double pot_fraction = 0;   // bet: size / pot before; raise: raise-to / pot after calling. Drives colour
+  SizeBucket bucket = SizeBucket::kNone;
+  std::string token;      // canonical: "X", "C", "F", "B18", "R54", "A975"
+  std::string pio_token;  // Pio form: "c", "f", "b18" (cumulative)
+  std::string label;      // "Bet 18", "Raise to 54", "All-in 975"
+};
+using ActionVec = std::vector<Action>;
+
+struct Seat {
+  int32_t index = 0;
+  std::string id;    // "BB"
+  std::string role;  // "OOP"
+};
+using SeatVec = std::vector<Seat>;
+
+struct Capabilities {
+  bool exact_values = true, exploitability = true, node_locking = false, tree_editing = false,
+       resumable = true, isomorphism = true, runouts = false, multiway = false, preflop = false;
+  int32_t max_seats = 2;
+  uint32_t save_modes = 0;  // bit (1 << SaveMode) per supported mode
+};
+struct MetricDef {
+  std::string id, label, unit;
+  bool lower_is_better = true;
+};
+using MetricDefVec = std::vector<MetricDef>;
+struct EngineInfo {
+  std::string id, name, version;
+  Capabilities caps;
+  MetricDefVec metrics;
+  std::string primary_metric;
+  std::string options_schema_json;  // JSON Schema of EngineOptions::engine_json
+};
+using EngineInfoVec = std::vector<EngineInfo>;
+
+enum class Performance : uint8_t { kBackground, kBalanced, kMax };
+struct EngineOptions {  // generic part only (D37)
+  std::string engine_id = "hu_postflop";
+  int32_t threads = 0;  // 0 = profile default
+  Performance perf = Performance::kBalanced;
+  std::string engine_json;  // engine-specific, e.g. HU: {"backend":"hybrid","isomorphism":true}
+};
+struct Targets {
+  double target_metric = 0.3;   // primary metric target (HU: exploitability, % of the starting pot)
+  uint32_t max_iterations = 0;  // 0 = none
+  double max_seconds = 0;       // 0 = none
+};
+
+struct StreetCount {
+  Street street = Street::kFlop;
+  int64_t decisions = 0, boards = 0;
+};
+using StreetCountVec = std::vector<StreetCount>;  // one entry per street present in the tree
+struct Estimate {
+  Status status;
+  StreetCountVec streets;  // exact with isomorphism for the HU engine
+  uint64_t bytes = 0, bytes_available = 0;
+  bool fits_ram = false;
+  double est_ms_per_iteration = 0;  // 0 = unknown
+  StringVec warnings;               // human-readable, e.g. "hybrid disabled: exceeds GPU buffer"
+  std::string details_json;         // engine-specific, e.g. HU: {"gpu_max_buffer":..., "fits_gpu":true}
+};
+
+// Calculation state machine (gui.md §2.3, D34: Build allocates; no kAllocating). Transitions: C8,
+// docs/design/jobcore.md and src/session/job_state.hpp.
+enum class JobState : uint8_t { kEmpty, kBuilding, kReady, kRunning, kStopping, kStopped, kFinished, kFailed, kClosed };
+struct Metric {
+  std::string id;
+  double value = 0;
+  uint32_t at_iteration = 0;
+};
+using MetricVec = std::vector<Metric>;
+struct Progress {
+  uint64_t seq = 0;
+  JobState state = JobState::kEmpty;
+  uint32_t iteration = 0;
+  std::string phase;  // kBuilding: "tree" | "allocating"; kRunning: "warming GPU" or empty
+  double elapsed_s = 0, ms_per_iteration = 0, eta_s = -1;
+  MetricVec metrics;  // HU: exploitability_pct, exploitability_chips, ev_seat0/1, mes_seat0/1
+  FloatVec trace_iteration, trace_seconds, trace_value;  // primary metric, for the sparkline
+  uint32_t values_iteration = 0;                         // last value pass
+  uint64_t memory_bytes = 0;
+  std::string backend;
+  int32_t threads = 0;
+  Performance perf = Performance::kBalanced;
+  std::string stop_reason;  // "accuracy reached" | "max iterations" | "user" | "memory pressure"
+  Status error;             // when kFailed
+  StringVec log;            // lines after the caller's log cursor (see Job::progress)
+  uint64_t log_cursor = 0;  // pass back to the next progress() call
+};
+
+// ---- Node data ----
+struct NodeHeader {  // cheap, no per-hand data
+  std::string path;    // canonical display path ("-" = root), e.g. "X/B18/C/D8d"
+  std::string pio_id;  // "r:0:c:b18:c:8d"
+  NodeKind kind = NodeKind::kDecision;
+  Street street = Street::kFlop;
+  int32_t actor = -1;  // -1 for chance / terminal
+  I32Vec board;        // card indices (cards.hpp) in DISPLAY suits
+  int64_t pot = 0;
+  I64Vec stacks, committed;  // per seat
+  ActionVec actions;
+  DoubleVec action_freq;  // range frequency per action (line view)
+  int32_t taken = -1;     // in a line: index of the action taken on the path
+};
+using NodeHeaderVec = std::vector<NodeHeader>;
+struct LineResult {
+  Status status;
+  NodeHeaderVec nodes;  // root .. path inclusive
+};
+
+// Unscoped on purpose (bit flags); Swift uses Fields.kStrategy.rawValue (verified in review).
+enum Fields : uint32_t {
+  kStrategy = 1,
+  kReach = 2,
+  kValues = 4,
+  kActionValues = 8,
+  kEquity = 16,
+  kMatchups = 32 /* v0.2 */,
+  kCategories = 64 /* v0.2 */
+};
+struct NodeQuery {
+  std::string path;
+  uint32_t fields = kStrategy | kReach;
+  uint64_t epoch = 0;
+  bool allow_stale_values = true;  // false: run a value pass first if stale (~1 iteration)
+  bool with_line = true;           // navigate(): also return the line headers
+};
+struct NodeView {
+  Status status;
+  NodeHeader header;
+  SeatVec seats;
+  std::string resolved_path;  // solved instance (differs under isomorphism)
+  uint32_t iteration = 0, values_iteration = 0;
+  bool values_stale = false, values_estimated = false;
+  U8Vec present;      // seats x 1326
+  FloatVec reach;     // seats x 1326 (initial weight x own strategy along the path)
+  FloatVec strategy;  // actions x 1326 (actor)
+  FloatVec ev, equity, eqr;  // seats x 1326, empty unless requested
+  FloatVec action_ev;        // actions x 1326 (actor)
+  FloatVec matchups;         // seats x 1326, opponent reach compatible with the hand ("real" freq)
+  DoubleVec seat_combos, seat_ev, seat_equity, seat_eqr;                 // range level, per seat
+  DoubleVec action_freq, action_freq_real, action_combos, action_ev_avg;  // range level, per action
+  U8Vec made_category;                                                   // 1326 (kCategories, v0.2)
+  U16Vec draw_flags;                                                     // 1326 (kCategories, v0.2)
+};
+struct NavResult {  // one worker round trip (D35)
+  Status status;
+  NodeHeaderVec line;
+  NodeView node;
+};
+enum class CardState : uint8_t { kDealt, kIsomorphic, kDead };
+struct CardOutcome {
+  int32_t card = 0;
+  CardState state = CardState::kDead;
+  int32_t representative = -1;  // kIsomorphic: the solved card; kDealt: == card; kDead: -1
+};
+using CardOutcomeVec = std::vector<CardOutcome>;
+struct ChanceView {
+  Status status;
+  std::string path;
+  Street street = Street::kTurn;  // the street the card starts
+  CardOutcomeVec cards;           // all 52 cards, in card-index order
+};
+
+struct RunoutRow {
+  int32_t card = 0;
+  bool available = false;
+  DoubleVec action_freq, seat_ev, seat_equity;
+};
+using RunoutRowVec = std::vector<RunoutRow>;
+struct RunoutReport {  // v0.2
+  Status status;
+  std::string template_path;
+  ActionVec actions;
+  RunoutRowVec rows;
+  RunoutRow average;
+};
+struct OutlineNode {
+  std::string path;
+  NodeKind kind = NodeKind::kDecision;
+  int32_t actor = -1;
+  int64_t pot = 0;
+  ActionVec actions;
+  int32_t depth = 0;
+};
+using OutlineNodeVec = std::vector<OutlineNode>;
+struct TreeOutline {  // template paths, no cards (v0.2)
+  Status status;
+  OutlineNodeVec nodes;
+};
+
+enum class SaveMode : uint8_t { kFull, kStandard, kNoRivers, kNoTurns };
+struct SaveResult {
+  Status status;
+  std::string solution_id, file;
+  uint64_t bytes = 0;
+};
+
+}  // namespace gs::api

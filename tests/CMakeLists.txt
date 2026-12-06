@@ -26,3 +26,8 @@ endif()
 target_compile_definitions(gpusolver_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
 add_test(NAME gpusolver_tests COMMAND gpusolver_tests)
+
+# gs::api / session / contract tests (docs/design/gui.md §6.1): separate executable gpusolver_api_tests.
+if(GPUSOLVER_BUILD_API)
+  add_subdirectory(api)
+endif()

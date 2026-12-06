@@ -1,0 +1,555 @@
+#include "session/job_core.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <exception>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+
+#include "session/uuid.hpp"
+
+namespace gs::session {
+
+namespace {
+using Clock = std::chrono::steady_clock;
+
+std::string fmt_bytes(uint64_t b) {
+  char buf[64];
+  std::snprintf(buf, sizeof buf, "%.2f GB", double(b) / 1e9);
+  return buf;
+}
+const api::Metric* find_metric(const api::MetricVec& v, const std::string& id) {
+  for (const auto& m : v)
+    if (m.id == id) return &m;
+  return nullptr;
+}
+}  // namespace
+
+std::string_view code_name(api::Code c) {
+  switch (c) {
+    case api::Code::kOk: return "ok";
+    case api::Code::kInvalidArgument: return "invalid_argument";
+    case api::Code::kParseError: return "parse_error";
+    case api::Code::kOutOfMemory: return "out_of_memory";
+    case api::Code::kMetalUnavailable: return "metal_unavailable";
+    case api::Code::kNotFound: return "not_found";
+    case api::Code::kBusy: return "busy";
+    case api::Code::kStale: return "stale";
+    case api::Code::kCancelled: return "cancelled";
+    case api::Code::kUnsupported: return "unsupported";
+    case api::Code::kIo: return "io";
+    case api::Code::kFormat: return "format";
+    case api::Code::kInternal: return "internal";
+  }
+  return "internal";
+}
+
+std::shared_ptr<JobCore> JobCore::create(const std::string& engine_id, BackendFactory factory, api::Status& out,
+                                         JobCoreOptions opts) {
+  out = {};
+  try {
+    // Probe the factory once so an unknown engine id fails at creation, not at the first build.
+    if (!factory) {
+      out = {api::Code::kInvalidArgument, "no backend factory", ""};
+      return nullptr;
+    }
+    api::Status probe;
+    if (!factory(engine_id, probe)) {
+      out = probe.ok() ? api::Status{api::Code::kNotFound, "unknown engine id: " + engine_id, ""} : probe;
+      return nullptr;
+    }
+    std::shared_ptr<JobCore> core(new JobCore(std::move(factory), engine_id, opts));
+    core->queries_.set_notify([raw = core.get()] { raw->wake(); });
+    std::thread(&JobCore::worker_main, core.get(), core).detach();
+    return core;
+  } catch (const std::bad_alloc&) {
+    out = {api::Code::kOutOfMemory, "out of memory creating the job", ""};
+  } catch (const std::exception& e) {
+    out = {api::Code::kInternal, e.what(), ""};
+  } catch (...) {
+    out = {api::Code::kInternal, "unknown error creating the job", ""};
+  }
+  return nullptr;
+}
+
+JobCore::JobCore(BackendFactory factory, std::string engine_id, JobCoreOptions opts)
+    : factory_(std::move(factory)), engine_id_(std::move(engine_id)), opts_(opts) {}
+
+JobCore::~JobCore() { queries_.close(api::Code::kStale); }
+
+void JobCore::wake() noexcept {
+  { std::lock_guard lk(mu_); }
+  cv_.notify_all();
+}
+
+void JobCore::publish_state() noexcept {
+  JobState s;
+  std::string reason;
+  {
+    std::lock_guard lk(mu_);
+    s = state_;
+    reason = stop_reason_;
+  }
+  board_.update([&](api::Progress& p) {
+    p.state = s;
+    if (s == JobState::kStopped || s == JobState::kFinished) p.stop_reason = reason;
+    if (s != JobState::kBuilding && s != JobState::kRunning) p.phase.clear();
+  });
+}
+
+api::Status JobCore::command(JobEvent e, const std::function<void()>& on_accept) noexcept {
+  try {
+    {
+      std::lock_guard lk(mu_);
+      if (shutdown_) return {api::Code::kStale, "job released", ""};
+      const Transition t = transition(state_, e);
+      if (!t.accepted()) {
+        return {t.code,
+                std::string(name(e)) + " is not possible while " + std::string(name(state_)), ""};
+      }
+      state_ = t.next;
+      if (on_accept) on_accept();
+    }
+    cv_.notify_all();
+    publish_state();
+    return {};
+  } catch (const std::exception& ex) {
+    return {api::Code::kInternal, ex.what(), ""};
+  } catch (...) {
+    return {api::Code::kInternal, "unknown error", ""};
+  }
+}
+
+bool JobCore::worker_event(JobEvent e) noexcept {
+  bool ok;
+  {
+    std::lock_guard lk(mu_);
+    const Transition t = transition(state_, e);
+    ok = t.accepted();
+    if (ok) state_ = t.next;
+  }
+  if (ok) publish_state();
+  return ok;
+}
+
+api::Status JobCore::build(std::string spot_json, api::EngineOptions options) noexcept {
+  return command(JobEvent::kBuild, [&] {
+    build_req_ = BuildRequest{std::move(spot_json), std::move(options)};
+    build_pending_ = true;
+    ++generation_;  // every Solution of the previous build is stale from now on
+  });
+}
+
+api::Status JobCore::go(api::Targets targets) noexcept {
+  return command(JobEvent::kGo, [&] {
+    targets_ = targets;
+    stop_reason_.clear();
+  });
+}
+
+api::Status JobCore::stop() noexcept {
+  return command(JobEvent::kStop, [&] {
+    if (state_ == JobState::kStopping && stop_reason_.empty()) {
+      stop_finished_ = false;
+      stop_reason_ = "user";
+    }
+  });
+}
+
+api::Status JobCore::set_performance(api::Performance perf, int32_t threads) noexcept {
+  return command(JobEvent::kSetPerformance, [&] {
+    perf_ = perf;
+    threads_ = threads;
+    perf_pending_ = true;
+  });
+}
+
+api::Status JobCore::close() noexcept {
+  api::Status st = command(JobEvent::kClose, nullptr);
+  if (st.ok()) queries_.close(api::Code::kStale);  // answer waiting queries now; the worker frees the arena
+  return st;
+}
+
+api::Status JobCore::request_value_pass() noexcept {
+  {
+    std::lock_guard lk(mu_);
+    if (state_ == JobState::kClosed || shutdown_) return {api::Code::kStale, "job closed", ""};
+    if (!solution_available(state_)) return {api::Code::kInvalidArgument, "no tree built", ""};
+    value_pass_pending_ = true;
+  }
+  cv_.notify_all();
+  return {};
+}
+
+api::SaveResult JobCore::save(const std::string& file, api::SaveMode mode) noexcept {
+  api::SaveResult r;
+  try {
+    uint64_t gen;
+    {
+      std::lock_guard lk(mu_);
+      const Transition t = transition(state_, JobEvent::kSave);
+      if (!t.accepted()) {
+        r.status = {t.code, "save is not possible while " + std::string(name(state_)), ""};
+        return r;
+      }
+      gen = generation_;
+    }
+    SaveContext ctx;
+    ctx.progress = board_.snapshot(UINT64_MAX);
+    ctx.solution_id = make_uuid_v7();
+    const api::Code c = query(gen, 0, [&](SolveBackend& b) { r = b.save(file, mode, ctx); });
+    if (c != api::Code::kOk) r.status = {c, "save failed: " + std::string(code_name(c)), ""};
+  } catch (const std::exception& e) {
+    r.status = {api::Code::kInternal, e.what(), ""};
+  } catch (...) {
+    r.status = {api::Code::kInternal, "unknown error", ""};
+  }
+  return r;
+}
+
+api::Progress JobCore::progress(uint64_t log_cursor) const noexcept { return board_.snapshot(log_cursor); }
+
+api::Progress JobCore::wait_progress(uint64_t after_seq, int32_t timeout_ms, uint64_t log_cursor) const noexcept {
+  return board_.wait(after_seq, timeout_ms, log_cursor);
+}
+
+api::JobState JobCore::state() const noexcept {
+  std::lock_guard lk(mu_);
+  return state_;
+}
+
+uint64_t JobCore::generation() const noexcept {
+  std::lock_guard lk(mu_);
+  return generation_;
+}
+
+api::Code JobCore::query(uint64_t gen, uint64_t epoch, const std::function<void(SolveBackend&)>& fn) noexcept {
+  {
+    std::lock_guard lk(mu_);
+    if (shutdown_ || state_ == JobState::kClosed || gen != generation_ || !solution_available(state_))
+      return api::Code::kStale;
+  }
+  bool stale = false;
+  const api::Code c = queries_.submit(epoch, [&] {
+    {
+      std::lock_guard lk(mu_);  // re-check on the worker: a rebuild may have been accepted meanwhile
+      stale = gen != generation_ || state_ == JobState::kClosed || !backend_;
+    }
+    if (!stale) fn(*backend_);
+  });
+  return (c == api::Code::kOk && stale) ? api::Code::kStale : c;
+}
+
+std::string JobCore::spot_json() const noexcept {
+  std::lock_guard lk(mu_);
+  try {
+    return spot_json_;
+  } catch (...) {
+    return {};
+  }
+}
+std::string JobCore::provenance_json() const noexcept {
+  std::lock_guard lk(mu_);
+  try {
+    return provenance_json_;
+  } catch (...) {
+    return {};
+  }
+}
+api::Capabilities JobCore::capabilities() const noexcept {
+  std::lock_guard lk(mu_);
+  return caps_;
+}
+
+void JobCore::do_build() noexcept {
+  BuildRequest req;
+  {
+    std::lock_guard lk(mu_);
+    req = std::move(build_req_);
+    build_pending_ = false;
+    spot_json_.clear();
+    provenance_json_.clear();
+  }
+  backend_.reset();  // free the previous arena before allocating the next
+  run_elapsed_s_ = 0;
+  ms_per_iteration_ = 0;
+  last_measured_it_ = 0;
+  last_metric_.reset();
+  board_.update([](api::Progress& p) {
+    const auto seq = p.seq;
+    const auto state = p.state;
+    p = api::Progress{};
+    p.seq = seq;
+    p.state = state;
+    p.phase = "tree";
+  });
+  try {
+    api::Status st;
+    std::unique_ptr<SolveBackend> b = factory_(engine_id_, st);
+    if (!b) throw std::runtime_error(st.message.empty() ? "unknown engine" : st.message);
+    const auto t0 = Clock::now();
+    b->build(
+        req, [this](const std::string& phase) { board_.update([&](api::Progress& p) { p.phase = phase; }); },
+        [this](const std::string& line) { board_.append_log(line); });
+    api::Performance perf;
+    int32_t threads;
+    {
+      std::lock_guard lk(mu_);
+      perf = perf_;
+      threads = threads_;
+      perf_pending_ = false;
+    }
+    if (threads == 0 && req.options.threads != 0) threads = req.options.threads;
+    b->set_performance(perf, threads);
+    const double secs = std::chrono::duration<double>(Clock::now() - t0).count();
+    {
+      std::lock_guard lk(mu_);
+      spot_json_ = b->spot_json();
+      provenance_json_ = b->provenance_json();
+      caps_ = b->capabilities();
+    }
+    const uint64_t mem = b->memory_bytes();
+    const std::string backend = b->backend_name();
+    const int32_t nthreads = b->threads();
+    backend_ = std::move(b);
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "Allocated %s (%s, %d threads) in %.1f s", fmt_bytes(mem).c_str(),
+                  backend.c_str(), int(nthreads), secs);
+    board_.append_log(buf);
+    board_.update([&](api::Progress& p) {
+      p.memory_bytes = mem;
+      p.backend = backend;
+      p.threads = nthreads;
+      p.perf = perf;
+      p.phase.clear();
+    });
+    if (worker_event(JobEvent::kBuilt)) {
+      board_.append_log("Build tree OK!");
+    } else {
+      backend_.reset();  // closed while building
+    }
+  } catch (const std::bad_alloc&) {
+    backend_.reset();
+    board_.update([](api::Progress& p) { p.error = {api::Code::kOutOfMemory, "out of memory during build", ""}; });
+    board_.append_log("Build failed: out of memory");
+    worker_event(JobEvent::kBuildFailed);
+  } catch (const std::exception& e) {
+    backend_.reset();
+    const std::string msg = e.what();
+    board_.update([&](api::Progress& p) { p.error = {api::Code::kInvalidArgument, msg, ""}; });
+    board_.append_log("Build failed: " + msg);
+    worker_event(JobEvent::kBuildFailed);
+  } catch (...) {
+    backend_.reset();
+    board_.update([](api::Progress& p) { p.error = {api::Code::kInternal, "unknown build error", ""}; });
+    board_.append_log("Build failed: unknown error");
+    worker_event(JobEvent::kBuildFailed);
+  }
+}
+
+void JobCore::run_batch() noexcept {
+  try {
+    api::Targets tg;
+    {
+      std::lock_guard lk(mu_);
+      tg = targets_;
+    }
+    const uint32_t it0 = backend_->iteration();
+    uint32_t k = ms_per_iteration_ > 0 ? uint32_t(std::max(1.0, std::round(opts_.batch_ms / ms_per_iteration_))) : 1;
+    if (tg.max_iterations > 0) k = std::min(k, tg.max_iterations > it0 ? tg.max_iterations - it0 : 1u);
+    const bool warming = it0 == 0 && backend_->needs_warmup();
+    if (warming) {
+      board_.update([](api::Progress& p) { p.phase = "warming GPU"; });
+      board_.append_log("Warming GPU...");
+    }
+    const auto t0 = Clock::now();
+    backend_->iterate(k);
+    const double dt = std::chrono::duration<double>(Clock::now() - t0).count();
+    run_elapsed_s_ += dt;
+    const double ms = dt * 1000.0 / k;
+    ms_per_iteration_ = ms_per_iteration_ > 0 && !warming ? 0.7 * ms_per_iteration_ + 0.3 * ms : ms;
+    const uint32_t it = backend_->iteration();
+
+    const bool fine = last_metric_ && *last_metric_ <= opts_.fine_ratio * tg.target_metric;
+    const bool at_cap = tg.max_iterations > 0 && it >= tg.max_iterations;
+    const bool timed_out = tg.max_seconds > 0 && run_elapsed_s_ >= tg.max_seconds;
+    const bool measure = fine || at_cap || timed_out || it - last_measured_it_ >= opts_.check_every;
+    api::MetricVec metrics;
+    std::string reason;
+    if (measure) {
+      metrics = backend_->measure();
+      last_measured_it_ = it;
+      if (const api::Metric* m = find_metric(metrics, backend_->primary_metric())) {
+        last_metric_ = m->value;
+        if (m->value <= tg.target_metric) reason = "accuracy reached";
+      }
+    }
+    if (reason.empty() && at_cap) reason = "max iterations";
+    if (reason.empty() && timed_out) reason = "max seconds";
+
+    const double elapsed = run_elapsed_s_;
+    const double msit = ms_per_iteration_;
+    board_.update([&](api::Progress& p) {
+      p.iteration = it;
+      p.elapsed_s = elapsed;
+      p.ms_per_iteration = msit;
+      if (warming) p.phase.clear();
+      if (measure) {
+        for (auto& m : metrics) m.at_iteration = it;
+        p.metrics = metrics;
+        if (last_metric_ && p.trace_value.size() < opts_.max_trace_points) {
+          p.trace_iteration.push_back(float(it));
+          p.trace_seconds.push_back(float(elapsed));
+          p.trace_value.push_back(float(*last_metric_));
+        }
+      }
+    });
+    if (measure && last_metric_) {
+      char buf[160];
+      std::snprintf(buf, sizeof buf, "t=%6.1f s  it %5u   %s %.4g", elapsed, it, backend_->primary_metric().c_str(),
+                    *last_metric_);
+      board_.append_log(buf);
+    }
+    if (!reason.empty()) {
+      bool accepted = false;
+      {
+        std::lock_guard lk(mu_);
+        const Transition t = transition(state_, JobEvent::kLimitReached);
+        if (t.accepted()) {
+          state_ = t.next;
+          stop_finished_ = true;
+          stop_reason_ = reason;
+          accepted = true;
+        }
+      }
+      if (accepted) publish_state();
+    }
+  } catch (const std::exception& e) {
+    const std::string msg = e.what();
+    board_.update([&](api::Progress& p) { p.error = {api::Code::kInternal, msg, ""}; });
+    board_.append_log("Solve failed: " + msg);
+    worker_event(JobEvent::kError);
+  } catch (...) {
+    board_.update([](api::Progress& p) { p.error = {api::Code::kInternal, "unknown solve error", ""}; });
+    board_.append_log("Solve failed: unknown error");
+    worker_event(JobEvent::kError);
+  }
+}
+
+void JobCore::finish_stop(bool finished) noexcept {
+  try {
+    const uint32_t it = backend_->iteration();
+    if (it != last_measured_it_ && it > 0) {
+      api::MetricVec metrics = backend_->measure();
+      last_measured_it_ = it;
+      if (const api::Metric* m = find_metric(metrics, backend_->primary_metric())) last_metric_ = m->value;
+      board_.update([&](api::Progress& p) {
+        for (auto& m : metrics) m.at_iteration = it;
+        p.metrics = metrics;
+      });
+    }
+    backend_->value_pass();
+    const uint32_t vit = backend_->values_iteration();
+    board_.update([&](api::Progress& p) { p.values_iteration = vit; });
+    std::string reason;
+    {
+      std::lock_guard lk(mu_);
+      reason = stop_reason_;
+    }
+    if (worker_event(finished ? JobEvent::kFinishDone : JobEvent::kStopDone)) {
+      board_.append_log((finished ? "Finished: " : "Stopped: ") + (reason.empty() ? std::string("user") : reason) +
+                        ".");
+    }
+  } catch (const std::exception& e) {
+    const std::string msg = e.what();
+    board_.update([&](api::Progress& p) { p.error = {api::Code::kInternal, msg, ""}; });
+    worker_event(JobEvent::kError);
+  } catch (...) {
+    worker_event(JobEvent::kError);
+  }
+}
+
+void JobCore::worker_main(std::shared_ptr<JobCore> self) noexcept {
+  for (;;) {
+    JobState s;
+    bool do_build_now, do_values, do_perf;
+    {
+      std::unique_lock lk(mu_);
+      cv_.wait(lk, [&] {
+        return shutdown_ || build_pending_ || perf_pending_ || queries_.has_pending() ||
+               state_ == JobState::kRunning || state_ == JobState::kStopping ||
+               (value_pass_pending_ && backend_) || (state_ == JobState::kClosed && backend_);
+      });
+      if (shutdown_) break;
+      s = state_;
+      do_build_now = build_pending_;
+      do_values = value_pass_pending_;
+      value_pass_pending_ = false;
+      do_perf = perf_pending_;
+      perf_pending_ = false;
+    }
+    if (s == JobState::kClosed) {
+      backend_.reset();
+      continue;
+    }
+    if (do_build_now) {
+      do_build();
+      continue;
+    }
+    if (do_perf && backend_) {
+      api::Performance perf;
+      int32_t threads;
+      {
+        std::lock_guard lk(mu_);
+        perf = perf_;
+        threads = threads_;
+      }
+      try {
+        backend_->set_performance(perf, threads);
+        const int32_t n = backend_->threads();
+        board_.update([&](api::Progress& p) {
+          p.perf = perf;
+          p.threads = n;
+        });
+      } catch (...) {
+      }
+    }
+    queries_.drain();
+    if (do_values && backend_) {
+      try {
+        backend_->value_pass();
+        const uint32_t vit = backend_->values_iteration();
+        board_.update([&](api::Progress& p) { p.values_iteration = vit; });
+      } catch (...) {
+      }
+    }
+    if (!backend_) continue;
+    if (s == JobState::kRunning) {
+      run_batch();
+    } else if (s == JobState::kStopping) {
+      bool finished;
+      {
+        std::lock_guard lk(mu_);
+        finished = stop_finished_;
+      }
+      finish_stop(finished);
+    }
+  }
+  backend_.reset();
+  queries_.close(api::Code::kStale);
+  self.reset();  // may destroy *this on this thread; nothing below touches members
+}
+
+void JobCore::shutdown() noexcept {
+  {
+    std::lock_guard lk(mu_);
+    shutdown_ = true;
+  }
+  cv_.notify_all();
+  queries_.close(api::Code::kStale);
+}
+
+}  // namespace gs::session

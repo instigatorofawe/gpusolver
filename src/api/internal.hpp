@@ -1,0 +1,33 @@
+// Internal helpers shared by the src/api facade files (not part of C1).
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+#include "gpusolver/api/types.hpp"
+#include "session/solve_backend.hpp"
+
+namespace gs::api::detail {
+
+// Engine registry: engine id -> backend. W0: the stub for "hu_postflop"; E5 wires the HU engine adapter.
+session::BackendFactory backend_factory();
+
+// gs.sol/1 preamble + JSON header (docs/design/gsol_format.md §2).
+struct SolHeader {
+  std::string file;
+  uint32_t version = 0;
+  std::string header_json;
+  uint64_t body_offset = 0;
+};
+Status read_sol_header(const std::string& file, SolHeader& out);
+// Backend serving a loaded solution (W0: the stub over the stored spot).
+std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out);
+uint64_t open_bytes_estimate(const SolHeader& h);
+
+uint64_t physical_memory();
+// Value of a top-level-ish key in JSON text: the raw JSON value (object, array, string or scalar) following
+// the first occurrence of "key": (tolerant scanner; E4/E7a bring the real parser).
+std::string json_raw_value(const std::string& json, const std::string& key);
+
+}  // namespace gs::api::detail

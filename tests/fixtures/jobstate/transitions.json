@@ -1,0 +1,31 @@
+{
+  "schema": "gs.jobstate/1",
+  "doc": "Contract C8: the Job state machine (docs/design/jobcore.md). Cell = next state when the event is accepted (code ok), or '!<code>' when it is rejected and the state is unchanged. Written by hand from gui.md section 2.3; C++ (tests/api/test_job_state.cpp) and Swift (SuiteCoreTests JobStateMachineTests) check their transition functions against it.",
+  "states": ["empty", "building", "ready", "running", "stopping", "stopped", "finished", "failed", "closed"],
+  "events": ["build", "go", "stop", "set_performance", "save", "close",
+             "built", "build_failed", "limit_reached", "memory_pressure", "stop_done", "finish_done", "error"],
+  "table": {
+    "empty":    ["building",       "!invalid_argument", "empty",     "empty",    "!invalid_argument", "closed",
+                 "!internal",      "!internal",         "!internal", "!internal", "!internal",        "!internal", "!internal"],
+    "building": ["!busy",          "!busy",             "!busy",     "building", "!busy",             "closed",
+                 "ready",          "failed",            "!internal", "!internal", "!internal",        "!internal", "failed"],
+    "ready":    ["building",       "running",           "ready",     "ready",    "!invalid_argument", "closed",
+                 "!internal",      "!internal",         "!internal", "!internal", "!internal",        "!internal", "!internal"],
+    "running":  ["!busy",          "running",           "stopping",  "running",  "!busy",             "closed",
+                 "!internal",      "!internal",         "stopping",  "stopping",  "!internal",        "!internal", "failed"],
+    "stopping": ["!busy",          "!busy",             "stopping",  "stopping", "!busy",             "closed",
+                 "!internal",      "!internal",         "!internal", "!internal", "stopped",          "finished",  "failed"],
+    "stopped":  ["building",       "running",           "stopped",   "stopped",  "stopped",           "closed",
+                 "!internal",      "!internal",         "!internal", "!internal", "!internal",        "!internal", "!internal"],
+    "finished": ["building",       "running",           "finished",  "finished", "finished",          "closed",
+                 "!internal",      "!internal",         "!internal", "!internal", "!internal",        "!internal", "!internal"],
+    "failed":   ["building",       "!invalid_argument", "failed",    "failed",   "!invalid_argument", "closed",
+                 "!internal",      "!internal",         "!internal", "!internal", "!internal",        "!internal", "!internal"],
+    "closed":   ["!stale",         "!stale",            "!stale",    "!stale",   "!stale",            "closed",
+                 "!internal",      "!internal",         "!internal", "!internal", "!internal",        "!internal", "!internal"]
+  },
+  "solution_available": {
+    "empty": false, "building": false, "ready": true, "running": true, "stopping": true,
+    "stopped": true, "finished": true, "failed": false, "closed": false
+  }
+}

@@ -1,0 +1,128 @@
+// JobCore: the worker behind gs::api::Job and live gs::api::Solution, contract C8 (docs/design/jobcore.md).
+//
+// UI-agnostic (the CLI and the UPI interpreter use it too). One worker thread per job owns the SolveBackend
+// (tree, solver, arena). The worker loop:
+//   wait for a command, a query or a batch to run
+//   -> apply pending commands (build, value-pass request, performance)
+//   -> drain ALL pending queries (each one answered between batches)
+//   -> if Running: one batch of k iterations, k = max(1, round(batch_ms / ms_per_iteration))
+//   -> measure the primary metric on schedule, check the targets, publish progress
+// Commands never block (except save, which runs on the worker). State transitions follow job_state.hpp.
+//
+// Lifetime: the facade holds a shared_ptr; the worker thread holds another until it exits, so the last
+// release on any thread only signals shutdown and never joins from that thread.
+//
+// W0 implements the loop with a simple exploitability schedule; E1 refines it (QoS, runtime thread
+// changes, the bench/solve check rule, hybrid -> cpu fallback) without changing this interface.
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+
+#include "gpusolver/api/types.hpp"
+#include "session/job_state.hpp"
+#include "session/progress_board.hpp"
+#include "session/query_queue.hpp"
+#include "session/solve_backend.hpp"
+
+namespace gs::session {
+
+struct JobCoreOptions {
+  double batch_ms = 120;         // target batch duration (gui.md §3.6)
+  uint32_t check_every = 10;     // measure the primary metric every N iterations ...
+  double fine_ratio = 1.5;       // ... and after every batch once metric <= fine_ratio x target
+  size_t max_trace_points = 4096;
+};
+
+class JobCore : public std::enable_shared_from_this<JobCore> {
+ public:
+  // Starts the worker thread. Returns nullptr with `out` set when the engine id is unknown.
+  static std::shared_ptr<JobCore> create(const std::string& engine_id, BackendFactory factory, api::Status& out,
+                                         JobCoreOptions opts = {});
+  ~JobCore();
+  JobCore(const JobCore&) = delete;
+  JobCore& operator=(const JobCore&) = delete;
+
+  // ---- Commands (any thread; never block)
+  api::Status build(std::string spot_json, api::EngineOptions options) noexcept;
+  api::Status go(api::Targets targets) noexcept;
+  api::Status stop() noexcept;
+  api::Status set_performance(api::Performance perf, int32_t threads) noexcept;
+  api::Status close() noexcept;
+  // The facade's last reference is gone: the worker frees the backend and exits on its own thread.
+  void shutdown() noexcept;
+  // Value-pass request (Refresh, ⇧⌘R): one pass at the next batch boundary (or now when quiet).
+  api::Status request_value_pass() noexcept;
+  // Save hook (E7a): blocking, runs on the worker; Stopped / Finished only.
+  api::SaveResult save(const std::string& file, api::SaveMode mode) noexcept;
+
+  // ---- Progress
+  api::Progress progress(uint64_t log_cursor) const noexcept;
+  api::Progress wait_progress(uint64_t after_seq, int32_t timeout_ms, uint64_t log_cursor) const noexcept;
+  api::JobState state() const noexcept;
+
+  // ---- Queries (the live Solution facade)
+  // Build generation: incremented by every accepted Build; a live Solution created at generation g answers
+  // kStale once the generation moves on or the job closes.
+  uint64_t generation() const noexcept;
+  // Runs fn(backend) on the worker between batches. kStale if `generation` is not current or no solution is
+  // available, kCancelled below the watermark, kInternal if fn threw.
+  api::Code query(uint64_t generation, uint64_t epoch, const std::function<void(SolveBackend&)>& fn) noexcept;
+  void cancel_before(uint64_t epoch) noexcept { queries_.cancel_before(epoch); }
+  uint64_t cancel_watermark() const noexcept { return queries_.watermark(); }
+
+  // Immutable facts of the current build (empty before the first successful build).
+  std::string spot_json() const noexcept;
+  std::string provenance_json() const noexcept;
+  api::Capabilities capabilities() const noexcept;
+
+ private:
+  JobCore(BackendFactory factory, std::string engine_id, JobCoreOptions opts);
+  api::Status command(JobEvent e, const std::function<void()>& on_accept) noexcept;
+  bool worker_event(JobEvent e) noexcept;  // false if rejected (state moved on, e.g. closed)
+  void worker_main(std::shared_ptr<JobCore> self) noexcept;
+  void do_build() noexcept;
+  void run_batch() noexcept;
+  void finish_stop(bool finished) noexcept;
+  void publish_state() noexcept;
+  void wake() noexcept;
+
+  const BackendFactory factory_;
+  const std::string engine_id_;
+  const JobCoreOptions opts_;
+
+  mutable std::mutex mu_;  // state, pending command data, backend pointer swap
+  std::condition_variable cv_;
+  JobState state_ = JobState::kEmpty;
+  uint64_t generation_ = 0;
+  bool shutdown_ = false;
+  bool build_pending_ = false;
+  bool value_pass_pending_ = false;
+  bool perf_pending_ = false;
+  bool stop_finished_ = false;  // the current Stopping ends in Finished (limit reached) not Stopped
+  std::string stop_reason_;
+  BuildRequest build_req_;
+  api::Targets targets_;
+  api::Performance perf_ = api::Performance::kBalanced;
+  int32_t threads_ = 0;
+  std::string spot_json_, provenance_json_;
+  api::Capabilities caps_;
+
+  std::unique_ptr<SolveBackend> backend_;  // touched by the worker only (and by queries it runs)
+  QueryQueue queries_;
+  ProgressBoard board_;
+
+  // Run bookkeeping (worker only)
+  double run_elapsed_s_ = 0;         // solve time across Go / Stop cycles
+  double ms_per_iteration_ = 0;
+  uint32_t last_measured_it_ = 0;
+  std::optional<double> last_metric_;
+};
+
+}  // namespace gs::session
