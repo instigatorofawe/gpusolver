@@ -1,6 +1,6 @@
-# iSolver: SwiftUI GUI design (PioSolver UX, suite-ready)
+# iSolver: GUI design (PioSolver UX, suite-ready)
 
-Status: design, revision 2, 2026-12-05. This document replaces docs/design/gui_scope.md (Slint scope) as the
+Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
 GUI design. It keeps gui_scope's version split (v0.1 MVP, v0.2 Pio parity, v0.3+), switches the toolkit to
 SwiftUI and re-plans the engine gaps and work packages. Research and design only; nothing in the repo was
 changed. Revision 2 addresses an adversarial review; each finding and its resolution is in Appendix A.
@@ -17,6 +17,80 @@ changed. Revision 2 addresses an adversarial review; each finding and its resolu
 5. **Name: iSolver.** URL scheme `isolver://`, file extensions `.ispot` (spot) and `.isol` (solution),
    library folder `~/Documents/iSolver`. Internal schema ids (`gs.spot/1`, `gs.sol/1`) and the repo name
    stay as they are.
+
+## Revision 3 (2026-12-05): Slint, on macOS, Linux and Windows
+
+**User decisions (2026-12-05), which override everything below that disagrees:**
+
+6. **Toolkit: Slint (C++ API), replacing SwiftUI.** The GUI ships on macOS, Linux and Windows. The
+   user chose Slint over the alternatives considered (Qt 6, wxWidgets, Dear ImGui). The license is a
+   non-issue for personal use (see gui_scope.md §2, in git history at `5de7846^`).
+7. **Windows is supported**, for the engine and the GUI (docs/design/multiplatform.md).
+8. **Order:** the multi-platform / CUDA phases (multiplatform.md §8) come before the GUI waves.
+
+Slint is "desktop-ready" as of 1.17 (June 2026), with drag and drop, tray icons and tooltips. `MenuBar`
+and context menus arrived in 1.10, and `MenuItem` shortcuts and keyboard shortcuts in 1.16. Multiple
+windows and table views have to be checked against the current docs in S0 below.
+
+### R3.1 What carries over unchanged
+
+* **The UX (§2).** PioSolver mapping, screens, interactions, colours, the verification checklist.
+  §2.12's menu and shortcut tables become Slint `MenuBar` / shortcut definitions. Shortcut glyphs
+  follow the platform: ⌘ on macOS, Ctrl elsewhere.
+* **Engine-side contracts and code.**
+  * C1 `gs::api` facade: std-only C++, `noexcept`. The GUI now calls it directly, with no bridge.
+  * C2 spot schema, C4 node paths, C5 NodeView, C6 presentation spec, C8 JobCore, C9 `.isol`.
+  * C7 fixtures, now consumed by C++ tests and Slint previews instead of Swift.
+* **Wave 1 engine work.** E1, E2, E3, E4/E4b, E7a, E15 and their appendices C–E.
+* **§3.6 responsiveness.** The solver runs one level below the UI thread (platform layer:
+  macOS QoS, Linux SCHED_OTHER / SCHED_BATCH, Windows thread priority). The G-QoS gate becomes
+  cross-platform: `tools/gqos` measures frame times through the Slint event loop instead of
+  CVDisplayLink-style ticks.
+
+### R3.2 What is replaced
+
+| Swift design (revision 2) | Slint design (revision 3) |
+|---|---|
+| §3.2 Swift packages `SuiteKit` / `EngineKit` | `apps/isolver/` (CMake target `isolver_gui`, behind `GPUSOLVER_BUILD_GUI`): `.slint` UI plus C++ glue |
+| C3 `SuiteCore` Swift types, §3.4 protocols, §3.5 Swift state (`JobModel`, `BrowserModel`, settings, undo) | **C3′ app core**: a toolkit-free C++ library `src/app/`. It has the same responsibilities and is unit-tested without a UI. Suite-shared types live here (§5.1's contents, in C++) |
+| C10 `PokerUI` SwiftUI components | **C10′ Slint components**: range grid, card picker, board, strategy cell bands, heat map, action summary, combo detail. Their `in` / `out` properties and callbacks are the contract |
+| E5's xcframework, module map and SolverKit | Gone. E5 shrinks to the CMake target, preflight and fixture dumping |
+| §3.9 Xcode build | CMake only. Slint comes via FetchContent `release/1`, `SOURCE_SUBDIR api/cpp`, and needs a Rust toolchain (installed on this Mac and on the Linux box) |
+| The U1 / U2 Swift code (`apps/mac`, about 8,900 lines) | A behavioural reference while porting; retired once the Slint app reaches parity (open: R3.5) |
+
+### R3.3 Architecture (summary; the details are S0's deliverable)
+
+```
+include/gpusolver/api/   C1 facade (unchanged)
+src/app/                 C3′ app core: JobModel, BrowserModel, settings, undo, library paths, persistence
+                         of UI state. Pure C++, depends on gs::api only, no Slint
+apps/isolver/            main.cpp, ui/*.slint (C10′ components + windows), adapters: app core <->
+                         slint::Model / callbacks; slint::invoke_from_event_loop for worker -> UI updates
+```
+
+* **Grid rendering.** 169 cells × ≤ 8 bands ≈ 1.4k rectangles. Slint can draw them directly; if
+  profiling disagrees, draw into a `SharedPixelBuffer` image.
+* **Windows.** One Slint window per document, as in revision 2's document model. macOS uses the
+  native menu bar; Linux and Windows get a per-window menu bar.
+
+### R3.4 Delivery plan (replaces §6.2's Waves 2–3 for the UI)
+
+| Wave | Packages | Notes |
+|---|---|---|
+| S0 | contracts C3′ (app-core API) and C10′ (component properties / callbacks); Slint build integration; a prototype that renders the strategy grid at 60 fps while S3 solves on macOS, Linux and Windows | Gate: Slint features (multi-window, menus, shortcuts, tables, text input) verified on all three platforms |
+| S1 | app core (port of the Swift `JobModel` / `BrowserModel` logic); shell (windows, menus, tabs, settings, About with Slint attribution); components (port of U2's PokerUI behaviour) | U1 / U2 Swift code and their review fixes (Appendix F) are the spec |
+| S2 | U3 tree building tab; U4a navigation; U4b views, in Slint | as §6.2, minus the Swift-specific items |
+| S3 | I1 integration: end-to-end S3 / S4 on each platform, G-QoS on each platform, packaging (`.app`, Linux tarball / AppImage, Windows installer or zip) | |
+
+### R3.5 Open questions
+
+1. **Retiring the SwiftUI app.** Proposed: keep `apps/mac` frozen until the Slint app reaches parity,
+   then delete it (the history keeps it).
+2. **Name clash on Windows.** The CLI is `isolver` (multiplatform.md §6). On Windows, `isolver.exe` and a
+   GUI `iSolver.exe` collide in one folder (case-insensitive). Proposed: the GUI executable is `isolver-gui`
+   on Linux and Windows, and `iSolver.app` on macOS.
+3. **Windows test machine.** It is needed for the GUI checks of S0 and S3; CI alone cannot check
+   rendering or frame times.
 
 **How this document was made.** It is a synthesis of two competing proposals written from the same four
 research reports:

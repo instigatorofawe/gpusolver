@@ -6,16 +6,18 @@ Status: scoped 2026-12-05 against main at 4a91c9b. **P1 done** (§10); P2-P4 not
 
 * **Goal.** The solvers (`ref`, `cpu`, `hybrid`) build and run as command-line tools on Linux.
   Windows is out of scope (decided 2026-12-05). `hybrid` keeps its Metal device on macOS and gains a CUDA device for NVIDIA GPUs.
-* **Non-goals.** No GUI off macOS: iSolver, SuiteKit, EngineKit and the xcframework stay Apple-only.
-  No AMD/Intel GPU backend. No change to the solvers' numerics or to the file formats.
+* **GUI (changed 2026-12-05).** The GUI moves to Slint and ships on macOS, Linux and Windows
+  (gui.md "Revision 3").
+* **Non-goals.** No AMD/Intel GPU backend. No change to the solvers' numerics or to the file formats.
 
-Supported platforms (decided 2026-12-05: macOS and Linux only):
+Supported platforms (decided 2026-12-05; Windows added later that day with the Slint GUI):
 
-| Platform | Backends | Notes |
+| P1 | CMake gating, Clang policy, platform layer, gpu_limits stub, drop Accelerate | one package | Linux arm64 container: all non-Metal tests pass; macOS unchanged (225/225) |
 |---|---|---|
 | macOS arm64 | ref, cpu, hybrid (Metal) | today; GUI |
 | Linux x86-64 | ref, cpu, hybrid (CUDA) | the Linux box (§5.6) |
 | Linux arm64 | ref, cpu (hybrid CUDA on Grace / GB10) | builds in a local container on this Mac |
+| Windows x86-64 | ref, cpu, hybrid (CUDA) | clang-cl; CUDA `.cu` files compiled by nvcc with MSVC as host (§5.5) |
 
 ## 1. What ties the code to macOS today
 
@@ -43,7 +45,8 @@ Metal. Third-party code is portable (OMPEval with SSE4 off, Eigen, zstd, vendore
 
 The hot loops use Clang vector extensions, and the pfs bit-identity relies on `#pragma clang fp contract`.
 GCC would need a port of the SIMD code to `vector_size` / `__builtin_shuffle` and would contract by
-default. Requiring Clang (>= 17) on Linux costs nothing in code and keeps one SIMD source. CUDA translation units are the exception (§5.5).
+default. Requiring Clang (>= 17) on Linux and clang-cl on Windows costs nothing in code and keeps one
+SIMD source. CUDA translation units are the exception (§5.5).
 
 ## 3. Platform layer (`src/platform/`)
 
@@ -233,13 +236,14 @@ on a Linux CUDA box opens in iSolver on the Mac. `bench/solve` stays as the benc
 
 ## 8. Phases
 
-| Phase | Content | Size | Exit criterion |
-|---|---|---|---|
-| P1 | CMake gating, Clang policy, platform layer, gpu_limits stub, drop Accelerate | one package | Linux arm64 container: all non-Metal tests pass; macOS unchanged (225/225) |
-| P2 | Linux x86-64; per-platform `.pfsref`; the `isolver` CLI; CI matrix | one package | pfs checks pass on x86-64; a CLI solve on Linux opens in iSolver |
 | P1b | Platform traits: cache line, OS page, arena alignment from the backend (§11.1) | small | macOS bitwise unchanged; Linux 201/201 without the P1 trim path |
+|---|---|---|---|
+| P2 | Linux x86-64; per-platform `.pfsref`; the `isolver` CLI; CI matrix | one package | pfs checks pass on x86-64; a CLI solve on Linux opens in iSolver |
 | P2b | SIMD lane width as a template parameter of the CPU kernels (§11.2) | one package + benchmarks on the Linux box | each width deterministic; AVX-512 gain measured on Zen 5 |
 | P3 | `HybridSolver<Device>` split into orchestration + the `GpuDevice` concept; Metal behind it | one package, strict review | Metal hybrid bitwise unchanged; ms/iter within noise |
+| P4 | `CudaDevice` with resident shards; CUDA kernels; tuning | one or two packages; needs NVIDIA hardware | CUDA hybrid passes the hybrid test suite (determinism, pfs convergence, rake); timings vs cpu on that box |
+| P5 | Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves, UTF-8 paths), clang-cl build, CUDA with MSVC host; CI on GitHub's Windows runners | one package | Windows: tests green, CUDA hybrid green on an NVIDIA Windows machine (if one exists) |
+| P5 | Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves, UTF-8 paths), clang-cl build, CUDA with MSVC host; CI on GitHub's Windows runners | one package | Windows: tests green, CUDA hybrid green on an NVIDIA Windows machine (if one exists) |
 | P4 | `CudaDevice` with resident shards; CUDA kernels; tuning | one or two packages; needs NVIDIA hardware | CUDA hybrid passes the hybrid test suite (determinism, pfs convergence, rake); timings vs cpu on that box |
 | later | unified-memory CUDA mode (Grace/GB10); GPU best response | – | – |
 
@@ -250,7 +254,7 @@ backend must report which GPU device it uses (Metal or CUDA).
 
 ## 9. Open decisions
 
-1. ~~Platforms~~: macOS and Linux only; no Windows (2026-12-05).
+1. ~~Platforms~~: macOS, Linux and Windows (Windows re-added 2026-12-05 with the Slint GUI). Open: a Windows test machine.
 2. ~~Which NVIDIA hardware~~: the Linux box (§5.6). GPU benchmarks wait for the user's go-ahead.
 3. ~~Order~~: P1–P4 before Waves 2–3 (2026-12-05).
 4. ~~CLI name~~: `isolver` (2026-12-05). Its command set (§6) is still a proposal.
