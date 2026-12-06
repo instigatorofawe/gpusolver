@@ -128,3 +128,24 @@ bench/               hardware probe and benchmarks
 tools/isolver/       the isolver command-line solver
 docs/                design and plan
 ```
+
+## License
+
+gpusolver is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): you may use, copy,
+modify and share it for any noncommercial purpose (personal study, research, hobby projects, teaching,
+noncommercial organizations). Commercial use is not permitted. Copies must keep the license and the
+`Required Notice:` line at the top of [LICENSE.md](LICENSE.md).
+
+Third-party components keep their own licenses:
+
+| Component | How it is used | License |
+|---|---|---|
+| [OMPEval](https://github.com/instigatorofawe/OMPEval) (fork), with libdivide | fetched at configure time; hand evaluation | ISC; libdivide: zlib |
+| [Eigen](https://eigen.tuxfamily.org) | fetched at configure time | MPL-2.0 |
+| [zstd](https://github.com/facebook/zstd) | fetched at configure time; `.isol` compression | BSD-3-Clause |
+| [nlohmann/json](https://github.com/nlohmann/json) | vendored in `third_party/json` | MIT |
+| [Slint](https://slint.dev) | fetched when `GPUSOLVER_BUILD_GUI=ON` | Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0 (requires the "About Slint" attribution, shown in the About box) |
+
+[postflop-solver](https://github.com/b-inary/postflop-solver) (AGPL-3.0) is used only as an external
+benchmark and reference: `tools/pfs_baseline` clones and builds it outside this repository, and none of its
+code is included here.
