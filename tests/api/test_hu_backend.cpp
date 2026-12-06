@@ -469,11 +469,13 @@ TEST(api_gqos_harness_smoke) {
   o.query_period_s = 0.05;
   const gs::gqos::Report r = gs::gqos::run(o);
   const int failures_before = gs::test::failures();
+  // A stall bound, not a quality bar (that is the gqos tool's job); a shared CI VM stalls longer.
+  const double frame_p95_max = 200 * gs::test::time_scale();
   CHECK_EQ(r.runs.size(), size_t(4));
   CHECK(r.backend == "cpu");
   for (const auto& run : r.runs) {
     CHECK(run.it_per_s > 0);
-    CHECK(run.frame_p95_ms > 10 && run.frame_p95_ms < 200);
+    CHECK(run.frame_p95_ms > 10 && run.frame_p95_ms < frame_p95_max);
     CHECK(run.frame_late_p95_ms >= 0 && run.frame_late_max_ms >= run.frame_late_p95_ms);
     CHECK(run.queries > 0);
   }
@@ -482,7 +484,7 @@ TEST(api_gqos_harness_smoke) {
   for (const auto& run : r.idle_runs) {
     CHECK_EQ(run.config, -1);
     CHECK(run.it_per_s == 0);
-    CHECK(run.frame_p95_ms > 10 && run.frame_p95_ms < 200);
+    CHECK(run.frame_p95_ms > 10 && run.frame_p95_ms < frame_p95_max);
   }
   CHECK(r.to_text().find("idle (no solve)") != std::string::npos);
   CHECK_EQ(r.summary.size(), size_t(2));
