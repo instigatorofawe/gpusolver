@@ -1,0 +1,508 @@
+// The document window (gui.md §2.2, R3.3: one window per document): the §2.12 menu bar (native NSMenu on
+// macOS, drawn by Slint in the window elsewhere), a toolbar with the two tabs (D2, ⌘1 / ⌘2), Build / Go /
+// Stop (D3, D34) and the progress readout, the stale-tree bar, the two tabs, the log / console pane and a
+// status bar. Replaces S0's SpotWindow (spot_window.slint).
+//
+// Menus: the static shape below mirrors shell_catalog.cpp's menu_layout() (sections s0..sN separated by
+// separators, named submenus); the C++ side fills each section and submenu model from the command catalog
+// and updates `enabled` / `checked` (items are disabled, never hidden). Every item calls command(id).
+import { Button, ComboBox, Palette } from "std-widgets.slint";
+import { MenuEntry, GridCellData, GridBandData, ActionChipData, ComboRowData, InfoRow } from "types.slint";
+import { Theme } from "theme.slint";
+import { TreeTab } from "tree_tab.slint";
+import { BrowserTab } from "browser_tab.slint";
+import { LogPane } from "log_pane.slint";
+import { Sparkline } from "sparkline.slint";
+
+export component DocumentWindow inherits Window {
+    // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
+    // without an XDG portal, Slint falls back to light).
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: window-title;
+    preferred-width: 1280px;
+    preferred-height: 840px;
+    min-width: 960px;
+    min-height: 640px;
+    background: Theme.window-bg;
+    default-font-size: 13px * zoom;
+
+    in property <string> window-title: "iSolver";
+    in property <float> zoom: 1.0;
+    callback command(string);
+
+    // ---- Menu models (sections and submenus; see shell_catalog.cpp).
+    in property <[[MenuEntry]]> menu-file;
+    in property <[[MenuEntry]]> menu-edit;
+    in property <[[MenuEntry]]> menu-view;
+    in property <[[MenuEntry]]> menu-navigate;
+    in property <[[MenuEntry]]> menu-tree;
+    in property <[[MenuEntry]]> menu-solver;
+    in property <[[MenuEntry]]> menu-analysis;
+    in property <[[MenuEntry]]> menu-favorites;
+    in property <[[MenuEntry]]> menu-window;
+    in property <[[MenuEntry]]> menu-help;
+    in property <[MenuEntry]> sub-templates;
+    in property <[MenuEntry]> sub-recent;
+    in property <[MenuEntry]> sub-load-range;
+    in property <[MenuEntry]> sub-export;
+    in property <[MenuEntry]> sub-grid;
+    in property <[MenuEntry]> sub-units;
+    in property <[MenuEntry]> sub-freq;
+    in property <[MenuEntry]> sub-cell;
+    in property <[MenuEntry]> sub-panels;
+    in property <[MenuEntry]> sub-layout;
+    in property <[MenuEntry]> sub-tree-templates;
+    in property <[MenuEntry]> sub-perf;
+    in property <[MenuEntry]> sub-backend;
+
+    // ---- Document and job state.
+    in property <int> tab: 0;                 // 0 Tree building & calculation, 1 Browser
+    in property <bool> browse-mode;
+    in property <bool> stale;                 // setup edited since the build: Go disabled until Build
+    in property <bool> can-build: true;
+    in property <bool> can-go;
+    in property <bool> can-stop;
+    in property <bool> can-edit-as-new;
+    in property <string> readout-text;        // "it 412 | 0.27% pot | 31.4 s"
+    in property <string> spark-commands;
+    in property <string> spark-target;
+    in-out property <int> perf-index: 0;      // 0 Balanced, 1 Background, 2 Max (the toolbar combo's index)
+    in property <bool> perf-enabled: true;
+    in property <string> state-text: "Empty";
+    in property <string> status-message;
+    in property <string> node-id-text;
+    in property <bool> busy;                  // opening / navigating
+    in property <bool> show-log: true;
+    in property <[string]> log-lines;
+    in property <int> log-scroll-tick;
+    in property <string> tip-tab-tree;
+    in property <string> tip-tab-browser;
+    in property <string> tip-build;
+    in property <string> tip-go;
+    in property <string> tip-stop;
+    in property <string> tip-copy-node;
+    callback copy-log();
+    callback copy-last-log();
+    callback clear-log();
+
+    // ---- Tree tab.
+    in property <string> spot-name;
+    in property <string> board-text;
+    in property <[InfoRow]> spot-rows;
+    in property <string> ranges-text;
+    in property <string> sizes-text;
+    in property <[InfoRow]> stats-rows;
+    in property <string> big-spark-commands;
+    in property <string> big-spark-target;
+    in property <string> big-spark-caption;
+
+    // ---- Browser tab (S0's SpotWindow inputs).
+    in property <bool> has-source;
+    in property <string> browser-placeholder: "No tree yet. Build the tree (Tree ▸ Build Tree) to browse it; the unsolved tree shows uniform strategies.";
+    in property <[GridCellData]> grid-cells;
+    in property <[GridBandData]> grid-bands;
+    in property <string> grid-title;
+    in property <bool> grid-dimmed: false;
+    in property <[ActionChipData]> actions;
+    in property <[GridBandData]> mix-bands;
+    in property <string> line-text;
+    in property <string> node-info;
+    in-out property <string> node-path;
+    in property <int> view-mode: 0;
+    in property <int> pinned-cell: -1;
+    in property <string> combo-title;
+    in property <[ComboRowData]> combo-rows;
+    in property <[string]> combo-columns;
+    in property <[[StandardListViewItem]]> action-rows;
+    in property <string> error-text;
+    in property <bool> show-node-panel: true;
+    in property <bool> show-combo-detail: true;
+    in property <bool> show-dock: true;
+    in property <bool> frame-probe: false;
+    callback node-entered(string);
+    callback cell-hovered(int);
+    callback cell-clicked(int);
+    callback action-clicked(int, bool);
+    callback take-action(int /* display index 0..8 */);
+
+    // ---- Focus: while a text field has focus the C++ side drops the text-editing shortcuts (⌘C, ⌘V,
+    // ⌘Z, ⌘←, ...) from the menus, so the key reaches the field (Slint and NSMenu both handle menu
+    // shortcuts before the focused widget).
+    out property <bool> text-focused: TextInputInterface.text-input-focused;
+    callback text-focus-changed(bool);
+    changed text-focused => { root.text-focus-changed(self.text-focused); }
+
+    // ---- Clipboard (Slint's C++ API has none): a hidden TextInput's copy() / paste().
+    public function copy-to-clipboard(t: string) {
+        clip.text = t;
+        clip.select-all();
+        clip.copy();
+        clip.clear-selection();
+    }
+    public function paste-from-clipboard() -> string {
+        clip.text = "";
+        clip.paste();
+        return clip.text;
+    }
+
+    public function focus-node-field() { browser.focus-node-field(); }
+    public function focus-browser() { browser.focus-browser(); }
+
+    // ---- Geometry for the gate's pointer events (window coordinates).
+    out property <length> grid-x: browser.grid-x;
+    out property <length> grid-y: browser.grid-y;
+    out property <length> grid-width: browser.grid-width;
+    out property <length> grid-height: browser.grid-height;
+    out property <length> go-x: go.absolute-position.x;
+    out property <length> go-y: go.absolute-position.y;
+    out property <length> go-width: go.width;
+    out property <length> go-height: go.height;
+    out property <length> log-x: log.absolute-position.x;
+    out property <length> log-y: log.absolute-position.y;
+    out property <length> log-width: log.width;
+    out property <length> log-height: log.height;
+    out property <length> log-scroll-y: log.scroll-y;
+    out property <length> log-content-height: log.scroll-height;
+    out property <length> log-visible-height: log.scroll-visible;
+    out property <bool> browser-keys-focused: browser.keys-focused;
+    out property <length> tab-browser-x: tab-browser-button.absolute-position.x + tab-browser-button.width / 2;
+    out property <length> tab-browser-y: tab-browser-button.absolute-position.y + tab-browser-button.height / 2;
+    out property <length> tab-tree-x: tab-tree-button.absolute-position.x + tab-tree-button.width / 2;
+    out property <length> tab-tree-y: tab-tree-button.absolute-position.y + tab-tree-button.height / 2;
+    out property <bool> tab-tree-highlighted: tab-tree-button.checked;
+    out property <bool> tab-browser-highlighted: tab-browser-button.checked;
+    out property <int> perf-shown: perf-combo.current-index;
+    // The gate: a selection in the performance combo as its popup makes it (ComboBox assigns
+    // current-index, then calls selected).
+    public function select-perf-as-user(i: int) {
+        perf-combo.current-index = i;
+        perf-combo.selected(i == 2 ? "Max" : i == 1 ? "Background" : "Balanced");
+    }
+
+    MenuBar {
+        Menu {
+            title: "File";
+            for e in menu-file[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            Menu {
+                title: "New from Template";
+                for e in sub-templates: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            }
+            MenuSeparator {}
+            for e in menu-file[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            Menu {
+                title: "Open Recent";
+                for e in sub-recent: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            }
+            MenuSeparator {}
+            for e in menu-file[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-file[3]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            Menu {
+                title: "Load Range";
+                for e in sub-load-range: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            }
+            for e in menu-file[4]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            Menu {
+                title: "Export";
+                for e in sub-export: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            }
+            MenuSeparator {}
+            MenuItem { title: "Quit iSolver"; role: quit; shortcut: @keys(Control + Q); activated => { root.command("app.quit"); } }
+        }
+        Menu {
+            title: "Edit";
+            for e in menu-edit[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-edit[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-edit[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            MenuItem { title: "Settings..."; role: preferences; shortcut: @keys(Control + Comma); activated => { root.command("app.settings"); } }
+        }
+        Menu {
+            title: "View";
+            for e in menu-view[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-view[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            Menu {
+                title: "Grid Player";
+                for e in sub-grid: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            }
+            for e in menu-view[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            Menu {
+                title: "Units";
+                for e in sub-units: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            }
+            for e in menu-view[3]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            Menu {
+                title: "Frequencies";
+                for e in sub-freq: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            }
+            for e in menu-view[4]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            Menu {
+                title: "Cell Fill";
+                for e in sub-cell: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            }
+            Menu {
+                title: "Panels";
+                for e in sub-panels: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            }
+            for e in menu-view[5]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            Menu {
+                title: "Layout";
+                for e in sub-layout: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            }
+            MenuSeparator {}
+            for e in menu-view[6]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-view[7]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+        }
+        Menu {
+            title: "Navigate";
+            for e in menu-navigate[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-navigate[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-navigate[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            for e in menu-navigate[3]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-navigate[4]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+        }
+        Menu {
+            title: "Tree";
+            for e in menu-tree[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-tree[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            Menu {
+                title: "Templates";
+                for e in sub-tree-templates: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            }
+        }
+        Menu {
+            title: "Solver";
+            for e in menu-solver[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            Menu {
+                title: "Performance";
+                for e in sub-perf: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            }
+            Menu {
+                title: "Backend";
+                for e in sub-backend: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            }
+            MenuSeparator {}
+            for e in menu-solver[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+        }
+        Menu {
+            title: "Analysis";
+            for e in menu-analysis[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-analysis[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+        }
+        Menu {
+            title: "Favorites";
+            for e in menu-favorites[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-favorites[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+        }
+        Menu {
+            title: "Window";
+            for e in menu-window[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-window[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            for e in menu-window[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+        }
+        Menu {
+            title: "Help";
+            for e in menu-help[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            MenuSeparator {}
+            MenuItem { title: "About iSolver"; role: about; activated => { root.command("app.about"); } }
+        }
+    }
+
+    clip := TextInput { visible: false; width: 0; height: 0; }
+
+    VerticalLayout {
+        // ---- Toolbar: tabs, run controls, readout (gui.md §2.3 / §2.5 top rows)
+        Rectangle {
+            height: 44px;
+            background: Theme.panel-bg;
+            HorizontalLayout {
+                padding: 6px;
+                spacing: 8px;
+                HorizontalLayout {
+                    // Not checkable: a checkable Button flips `checked` itself on click, which removes this
+                    // binding, so the highlight would stop following `tab` (⌘1 / ⌘2, View menu).
+                    tab-tree-button := Button {
+                        text: "Tree building & calculation";
+                        checked: tab == 0;
+                        accessible-checkable: true;
+                        clicked => { root.command("view.tab.tree"); }
+                        Tooltip { text: @markdown("\{tip-tab-tree}"); }
+                    }
+                    tab-browser-button := Button {
+                        text: "Browser";
+                        checked: tab == 1;
+                        accessible-checkable: true;
+                        clicked => { root.command("view.tab.browser"); }
+                        Tooltip { text: @markdown("\{tip-tab-browser}"); }
+                    }
+                }
+                Rectangle { width: 12px; }
+                Button {
+                    text: "Build Tree";
+                    enabled: can-build;
+                    clicked => { root.command("tree.build"); }
+                    Tooltip { text: @markdown("\{tip-build}"); }
+                }
+                go := Button {
+                    text: "Go";
+                    primary: true;
+                    enabled: can-go;
+                    clicked => { root.command("solver.go"); }
+                    Tooltip { text: @markdown("\{tip-go}"); }
+                }
+                Button {
+                    text: "Stop";
+                    enabled: can-stop;
+                    clicked => { root.command("solver.stop"); }
+                    Tooltip { text: @markdown("\{tip-stop}"); }
+                }
+                Text {
+                    text: readout-text;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    min-width: 220px;
+                    font-size: Theme.font-normal;
+                }
+                Sparkline {
+                    width: 80px;
+                    commands: spark-commands;
+                    target-commands: spark-target;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                perf-combo := ComboBox {
+                    width: 130px;
+                    enabled: perf-enabled;
+                    model: ["Balanced", "Background", "Max"];
+                    // Two-way: a selection assigns current-index, which would remove a one-way binding.
+                    current-index <=> root.perf-index;
+                    selected(v) => {
+                        root.command(v == "Max" ? "solver.perf.max" : v == "Background" ? "solver.perf.background" : "solver.perf.balanced");
+                    }
+                    Tooltip { text: @markdown("Performance profile (Solver ▸ Performance)"); }
+                }
+            }
+        }
+        // ---- Stale tree bar (gui.md §2.2)
+        if stale: Rectangle {
+            height: 28px;
+            background: #5a4a1e;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 6px;
+                spacing: 8px;
+                Text {
+                    text: "Setup changed since the tree was built. Rebuild to apply; the current solution stays browsable until then.";
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                Button { text: "Rebuild"; clicked => { root.command("tree.build"); } }
+            }
+        }
+        // ---- The two tabs (both kept alive; only one is visible)
+        Rectangle {
+            vertical-stretch: 1;
+            tree := TreeTab {
+                visible: tab == 0;
+                browse-mode: root.browse-mode;
+                spot-name: root.spot-name;
+                board-text: root.board-text;
+                spot-rows: root.spot-rows;
+                ranges-text: root.ranges-text;
+                sizes-text: root.sizes-text;
+                stats-rows: root.stats-rows;
+                spark-commands: root.big-spark-commands;
+                spark-target: root.big-spark-target;
+                spark-caption: root.big-spark-caption;
+                can-build: root.can-build;
+                can-go: root.can-go;
+                can-stop: root.can-stop;
+                can-edit-as-new: root.can-edit-as-new;
+                tip-build: root.tip-build;
+                tip-go: root.tip-go;
+                tip-stop: root.tip-stop;
+                command(id) => { root.command(id); }
+            }
+            browser := BrowserTab {
+                visible: tab == 1;
+                has-source: root.has-source;
+                placeholder-text: root.browser-placeholder;
+                can-build: root.can-build;
+                grid-cells: root.grid-cells;
+                grid-bands: root.grid-bands;
+                grid-title: root.grid-title;
+                grid-dimmed: root.grid-dimmed;
+                actions: root.actions;
+                mix-bands: root.mix-bands;
+                line-text: root.line-text;
+                node-info: root.node-info;
+                node-path <=> root.node-path;
+                view-mode: root.view-mode;
+                pinned-cell: root.pinned-cell;
+                combo-title: root.combo-title;
+                combo-rows: root.combo-rows;
+                combo-columns: root.combo-columns;
+                action-rows: root.action-rows;
+                error-text: root.error-text;
+                show-node-panel: root.show-node-panel;
+                show-combo-detail: root.show-combo-detail;
+                show-dock: root.show-dock;
+                log-lines: root.log-lines;
+                log-scroll-tick: root.log-scroll-tick;
+                frame-probe: root.frame-probe;
+                tip-copy-node: root.tip-copy-node;
+                command(id) => { root.command(id); }
+                node-entered(t) => { root.node-entered(t); }
+                cell-hovered(c) => { root.cell-hovered(c); }
+                cell-clicked(c) => { root.cell-clicked(c); }
+                action-clicked(a, add) => { root.action-clicked(a, add); }
+                take-action(i) => { root.take-action(i); }
+                copy-log => { root.copy-log(); }
+                copy-last-log => { root.copy-last-log(); }
+                clear-log => { root.clear-log(); }
+            }
+        }
+        // ---- Log / console pane (Solver ▸ Show Log)
+        // Hidden in the browser while its dock shows the same log.
+        log := LogPane {
+            height: show-log && !(tab == 1 && show-dock) ? 150px : 0px;
+            visible: show-log && !(tab == 1 && show-dock);
+            lines: log-lines;
+            scroll-tick: root.log-scroll-tick;
+            copy-log => { root.copy-log(); }
+            copy-last => { root.copy-last-log(); }
+            clear-log => { root.clear-log(); }
+        }
+        // ---- Status bar
+        Rectangle {
+            height: 24px;
+            background: Theme.panel-bg;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 10px;
+                Text { text: state-text; color: Theme.text-dim; vertical-alignment: center; font-size: Theme.font-small; }
+                if busy: Text { text: "..."; color: Theme.accent; vertical-alignment: center; font-size: Theme.font-small; }
+                Text { text: status-message; color: Theme.text; vertical-alignment: center; font-size: Theme.font-small; overflow: elide; horizontal-stretch: 1; }
+                if node-id-text != "": Text { text: "Node  " + node-id-text; color: Theme.text-dim; vertical-alignment: center; font-size: Theme.font-small; }
+            }
+        }
+    }
+}

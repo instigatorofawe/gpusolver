@@ -1,0 +1,91 @@
+// The in-app path dialog (file_dialog.hpp): the fallback file dialog where no native one is available
+// (Linux without zenity / kdialog, containers, CI). A directory listing with Up, a name / path field and
+// Open (Save, Choose) / Cancel. Typing a full path and Return works everywhere.
+import { Button, LineEdit, ListView, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
+import { PathEntry } from "types.slint";
+import { Theme } from "theme.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
+
+export component PathDialog inherits AppWindowBase {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: dialog-title;
+    preferred-width: 640px;
+    preferred-height: 460px;
+    min-width: 420px;
+    min-height: 300px;
+    background: Theme.window-bg;
+
+    in property <string> dialog-title: "Open";
+    in property <string> accept-text: "Open";
+    in property <string> directory;
+    in property <[PathEntry]> entries;
+    in-out property <string> file-name;
+    in property <string> filter-text;
+    in property <string> error-text;
+    in-out property <int> current: -1;
+    callback up();
+    callback activate(int);
+    callback select(int);
+    callback accept(string);
+    callback cancel();
+    public function focus-name() { name.focus(); }
+
+    VerticalBox {
+        HorizontalBox {
+            padding: 0;
+            Button { text: "Up"; clicked => { root.up(); } }
+            Text {
+                text: directory;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.panel-bg;
+            border-color: Theme.panel-border;
+            border-width: 1px;
+            ListView {
+                for e[i] in entries: Rectangle {
+                    height: 24px;
+                    background: i == current ? Theme.accent.darker(0.5) : (ta.has-hover ? Theme.panel-border : transparent);
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: e.is-dir ? e.name + "/" : e.name;
+                            color: e.is-dir ? Theme.accent : Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text { text: e.detail; color: Theme.text-dim; vertical-alignment: center; }
+                    }
+                    ta := TouchArea {
+                        clicked => { root.current = i; root.select(i); }
+                        double-clicked => { root.activate(i); }
+                    }
+                }
+            }
+        }
+        if error-text != "": Text { text: error-text; color: #ff8a80; }
+        HorizontalBox {
+            padding: 0;
+            Text { text: "Name"; color: Theme.text-dim; vertical-alignment: center; }
+            name := LineEdit {
+                horizontal-stretch: 1;
+                text <=> root.file-name;
+                placeholder-text: "file name or full path";
+                accepted(t) => { root.accept(t); }
+            }
+        }
+        HorizontalBox {
+            padding: 0;
+            Text { text: filter-text; color: Theme.text-dim; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            Button { text: "Cancel"; clicked => { root.cancel(); } }
+            Button { text: accept-text; primary: true; clicked => { root.accept(root.file-name); } }
+        }
+    }
+}

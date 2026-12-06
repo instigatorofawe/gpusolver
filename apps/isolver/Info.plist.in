@@ -10,6 +10,38 @@
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${MACOSX_BUNDLE_SHORT_VERSION_STRING}</string>
   <key>CFBundleVersion</key><string>${MACOSX_BUNDLE_BUNDLE_VERSION}</string>
+  <!-- Documents (gui.md §2.12 "Drag and drop", R3.3): Finder double-click, drops on the Dock icon and
+       `open -a iSolver file.ispot` arrive as the Apple Event "open documents" (platform_mac.mm). -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>iSolver Spot</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>dev.gpusolver.isolver.spot</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>iSolver Solution</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>dev.gpusolver.isolver.solution</string></array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>dev.gpusolver.isolver.spot</string>
+      <key>UTTypeDescription</key><string>iSolver Spot</string>
+      <key>UTTypeConformsTo</key><array><string>public.json</string></array>
+      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ispot</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>dev.gpusolver.isolver.solution</string>
+      <key>UTTypeDescription</key><string>iSolver Solution</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>isol</string></array></dict>
+    </dict>
+  </array>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>

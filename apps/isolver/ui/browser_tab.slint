@@ -1,0 +1,215 @@
+// Tab 2, "Browser" (gui.md §2.5 large layout), S1 scaffold: the line summary and node field on top, the
+// strategy grid, node panel, view buttons and action table in the centre, the action summary below, the
+// combo detail and the dock (Log; Range Explorer and Runouts arrive in v0.2) at the bottom. S2's U4a (line
+// view, card picker, vertical browsing) and U4b (view column, grid interactions) replace the contents;
+// the bare keys (1-9, Backspace, Escape, Space) live in this tab's FocusScope (gui_contracts.md §3.1 rule 3).
+import { Button, LineEdit, StandardTableView, Palette } from "std-widgets.slint";
+import { GridCellData, GridBandData, ActionChipData, ComboRowData } from "types.slint";
+import { Theme } from "theme.slint";
+import { StrategyGrid } from "components/strategy_grid.slint";
+import { ActionSummary } from "components/action_summary.slint";
+import { ComboDetail } from "components/combo_detail.slint";
+import { LogPane } from "log_pane.slint";
+
+export component BrowserTab inherits Rectangle {
+    in property <bool> has-source;
+    in property <string> placeholder-text: "No tree yet. Build the tree to browse it; the unsolved tree shows uniform strategies.";
+    in property <bool> can-build;
+    in property <[GridCellData]> grid-cells;
+    in property <[GridBandData]> grid-bands;
+    in property <string> grid-title;
+    in property <bool> grid-dimmed;
+    in property <[ActionChipData]> actions;
+    in property <[GridBandData]> mix-bands;
+    in property <string> line-text;
+    in property <string> node-info;
+    in-out property <string> node-path;
+    in property <int> view-mode;
+    in property <int> pinned-cell: -1;
+    in property <string> combo-title;
+    in property <[ComboRowData]> combo-rows;
+    in property <[string]> combo-columns;
+    in property <[[StandardListViewItem]]> action-rows;
+    in property <string> error-text;
+    in property <bool> show-node-panel: true;
+    in property <bool> show-combo-detail: true;
+    in property <bool> show-dock: true;
+    in property <[string]> log-lines;
+    in property <bool> frame-probe;
+    in property <int> log-scroll-tick;   // incremented by C++ after appending: scroll the dock log to the end
+    in property <string> tip-copy-node;
+    callback command(string);
+    callback node-entered(string);
+    callback cell-hovered(int);
+    callback cell-clicked(int);
+    callback action-clicked(int, bool);
+    callback take-action(int);
+    callback copy-log();
+    callback copy-last-log();
+    callback clear-log();
+    out property <length> grid-x: grid.absolute-position.x;
+    out property <length> grid-y: grid.absolute-position.y;
+    out property <length> grid-width: grid.width;
+    out property <length> grid-height: grid.height;
+    out property <bool> keys-focused: keys.has-focus;
+    public function focus-node-field() { node-field.focus(); }
+    public function focus-browser() { keys.focus(); }
+    background: Theme.window-bg;
+
+    keys := FocusScope {
+        KeyBinding { keys: @keys(Digit1); activated => { root.take-action(0); } }
+        KeyBinding { keys: @keys(Digit2); activated => { root.take-action(1); } }
+        KeyBinding { keys: @keys(Digit3); activated => { root.take-action(2); } }
+        KeyBinding { keys: @keys(Digit4); activated => { root.take-action(3); } }
+        KeyBinding { keys: @keys(Digit5); activated => { root.take-action(4); } }
+        KeyBinding { keys: @keys(Digit6); activated => { root.take-action(5); } }
+        KeyBinding { keys: @keys(Digit7); activated => { root.take-action(6); } }
+        KeyBinding { keys: @keys(Digit8); activated => { root.take-action(7); } }
+        KeyBinding { keys: @keys(Digit9); activated => { root.take-action(8); } }
+        KeyBinding { keys: @keys(Backspace); activated => { root.command("nav.up"); } }
+        KeyBinding { keys: @keys(Escape); activated => { root.command("nav.clear"); } }
+        KeyBinding { keys: @keys(Space); activated => { root.command("view.units"); } }
+
+        VerticalLayout {
+            // ---- Line and node field (U4a replaces the line text with the line view)
+            Rectangle {
+                height: 34px;
+                background: Theme.panel-bg;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 6px;
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+                    spacing: 8px;
+                    Text { text: line-text; color: Theme.text; vertical-alignment: center; font-size: Theme.font-normal; horizontal-stretch: 1; overflow: elide; }
+                    if error-text != "": Text { text: error-text; color: #ff8a80; vertical-alignment: center; font-size: Theme.font-normal; }
+                    Text { text: "Node"; color: Theme.text-dim; vertical-alignment: center; }
+                    node-field := LineEdit {
+                        width: 240px;
+                        enabled: has-source;
+                        text <=> root.node-path;
+                        placeholder-text: "r:0:c:b18 or X/B18";
+                        accepted(t) => { root.node-entered(t); keys.focus(); }
+                    }
+                    Button {
+                        text: "Copy";
+                        enabled: has-source;
+                        clicked => { root.command("browser.copy_node_id"); }
+                        Tooltip { text: @markdown("\{tip-copy-node}"); }
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 3;
+                HorizontalLayout {
+                    spacing: 6px;
+                    padding: 6px;
+                    // Grid
+                    VerticalLayout {
+                        horizontal-stretch: 3;
+                        spacing: 4px;
+                        Text { text: grid-title; color: Theme.text; font-size: Theme.font-normal; }
+                        grid := StrategyGrid {
+                            vertical-stretch: 1;
+                            cells: grid-cells;
+                            bands: grid-bands;
+                            dimmed: grid-dimmed;
+                            pinned-cell: root.pinned-cell;
+                            cell-hovered(c) => { root.cell-hovered(c); }
+                            cell-clicked(c) => { root.cell-clicked(c); keys.focus(); }
+                        }
+                    }
+                    // Node panel, view buttons, action table
+                    VerticalLayout {
+                        horizontal-stretch: 2;
+                        spacing: 6px;
+                        if show-node-panel: Rectangle {
+                            background: Theme.panel-bg;
+                            height: 120px;
+                            Text { x: 8px; y: 6px; text: node-info; color: Theme.text; font-size: Theme.font-normal; }
+                        }
+                        // Not checkable (a checkable Button flips `checked` on click and so drops the binding):
+                        // the highlight follows view-mode, which the C++ side sets.
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Button { text: "Strategy"; accessible-checkable: true; checked: view-mode == 0; clicked => { root.command("view.mode.strategy"); } }
+                            Button { text: "Strat+EV"; accessible-checkable: true; checked: view-mode == 1; clicked => { root.command("view.mode.strategy_ev"); } }
+                            Button { text: "EV"; accessible-checkable: true; checked: view-mode == 2; clicked => { root.command("view.mode.ev"); } }
+                            Button { text: "Equity"; accessible-checkable: true; checked: view-mode == 3; clicked => { root.command("view.mode.equity"); } }
+                            Button { text: "Range"; accessible-checkable: true; checked: view-mode == 5; clicked => { root.command("view.mode.range"); } }
+                        }
+                        StandardTableView {
+                            vertical-stretch: 1;
+                            columns: [{ title: "Action", min-width: 130px }, { title: "Freq" }, { title: "Combos" }, { title: "EV" }];
+                            rows: action-rows;
+                        }
+                    }
+                }
+                // No solution yet: a placeholder over the (empty) browser.
+                if !has-source: Rectangle {
+                    background: Theme.window-bg;
+                    TouchArea {}
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 12px;
+                        Text { text: placeholder-text; color: Theme.text-dim; horizontal-alignment: center; font-size: 14px; wrap: word-wrap; }
+                        HorizontalLayout {
+                            alignment: center;
+                            Button { text: "Build Tree"; enabled: can-build; clicked => { root.command("tree.build"); } }
+                        }
+                    }
+                }
+            }
+            ActionSummary {
+                height: 62px;
+                actions: actions;
+                mix-bands: mix-bands;
+                action-clicked(a, add) => { root.action-clicked(a, add); }
+            }
+            if show-combo-detail || show-dock: HorizontalLayout {
+                vertical-stretch: 1;
+                min-height: 140px;
+                spacing: 6px;
+                padding-left: 6px;
+                padding-right: 6px;
+                padding-bottom: 6px;
+                if show-combo-detail: ComboDetail {
+                    horizontal-stretch: 1;
+                    min-width: 320px;
+                    title: combo-title;
+                    rows: combo-rows;
+                    columns: combo-columns;
+                }
+                if show-dock: VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        Button { text: "Log"; accessible-checkable: true; checked: true; }  // the only dock pane in v0.1
+                        Button { text: "Range Explorer (v0.2)"; enabled: false; }
+                        Button { text: "Runouts (v0.2)"; enabled: false; }
+                    }
+                    LogPane {
+                        vertical-stretch: 1;
+                        title: "";
+                        scroll-tick: root.log-scroll-tick;
+                        lines: log-lines;
+                        copy-log => { root.copy-log(); }
+                        copy-last => { root.copy-last-log(); }
+                        clear-log => { root.clear-log(); }
+                    }
+                }
+            }
+            if frame-probe: Rectangle {
+                height: 3px;
+                Rectangle {
+                    // Continuous redraw while measuring (FrameProbe): the strip moves every frame.
+                    x: (parent.width - 40px) * Math.mod(animation-tick() / 1ms, 1000) / 1000;
+                    width: 40px;
+                    background: Theme.accent;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,13 @@
+// The models and the command callback of the app windows' menu bar (platform/macos/app_window_base.slint).
+// A global, so that C++ fills every app window the same way (Window::global<AppMenu>(); each window has its
+// own instance): the properties of an inherited base component are not part of the generated C++ API.
+import { MenuEntry } from "types.slint";
+
+export global AppMenu {
+    callback command(string);
+    in property <[MenuEntry]> file;       // New Spot, Open...
+    in property <[MenuEntry]> recent;     // Open Recent ▸ (+ Clear Menu)
+    in property <[MenuEntry]> window;     // Minimize
+    in property <[MenuEntry]> documents;  // the document windows
+    in property <[MenuEntry]> help;       // Keyboard Shortcuts, What the Numbers Mean
+}

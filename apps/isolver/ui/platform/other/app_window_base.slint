@@ -1,0 +1,5 @@
+// Linux (and Windows later): the base of the app windows that are not document windows. Same role as
+// platform/macos/app_window_base.slint, without a menu bar: there the menus live in each document window,
+// and dialogs such as Settings or About carry none (the AppMenu global stays unused). Selected through
+// CMake's @shell-platform library path.
+export component AppWindowBase inherits Window {}

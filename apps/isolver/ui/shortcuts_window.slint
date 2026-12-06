@@ -2,16 +2,17 @@
 // platform glyphs. A second top-level window (multi-window gate) holding a StandardTableView (table gate).
 import { StandardTableView, LineEdit, VerticalBox, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
-export component ShortcutsWindow inherits Window {
+export component ShortcutsWindow inherits AppWindowBase {
     // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
     // without an XDG portal, Slint falls back to light).
     init => { Palette.color-scheme = ColorScheme.dark; }
     title: "Keyboard Shortcuts";
-    preferred-width: 560px;
+    preferred-width: 680px;
     preferred-height: 640px;
     background: Theme.window-bg;
-    in property <[[StandardListViewItem]]> rows;   // Menu | Command | Shortcut
+    in property <[[StandardListViewItem]]> rows;   // Menu | Command | Shortcut | Pio (where it differs)
     in-out property <string> filter;
     callback filter-edited(string);
     callback sort(int /* column */, bool /* ascending */);
@@ -27,7 +28,7 @@ export component ShortcutsWindow inherits Window {
         }
         table := StandardTableView {
             vertical-stretch: 1;
-            columns: [{ title: "Menu" }, { title: "Command" }, { title: "Shortcut" }];
+            columns: [{ title: "Menu" }, { title: "Command" }, { title: "Shortcut" }, { title: "Pio" }];
             rows: rows;
             sort-ascending(c) => { root.sort(c, true); }
             sort-descending(c) => { root.sort(c, false); }

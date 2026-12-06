@@ -1,12 +1,11 @@
-// iSolver GUI, S0 prototype (docs/design/gui_s0.md): one Spot window that solves a spot through gs::api on
-// the engine's worker thread, polls progress at 10 Hz (D5) and draws the strategy grid of the current node,
-// refreshed while solving; plus the Slint feature gate and the component gallery.
+// iSolver GUI (gui.md; S1 shell: docs/design/gui_s1_shell.md): one window per document (.ispot spots,
+// .isol solutions in browse mode), the §2.12 menu bar, Settings, About, the keyboard-shortcut sheet; plus
+// the self-terminating smoke run, the feature gate and the component gallery for CI.
 //
-//   isolver-gui [SPOT] [--backend B] [--threads N] [--target PCT] [--max-iters N] [--no-autostart]
-//               [--measure SECONDS] [--auto-quit SECONDS] [--snapshot FILE.png] [--report FILE]
-//               [--gate DIR] [--gallery] [--engine ID]
-//
-// SPOT defaults to schemas/examples/S3_QsJh2h.ispot of the source tree.
+//   isolver-gui [FILE...] [--engine ID] [--backend B] [--threads N] [--target PCT] [--max-iters N]
+//               [--autostart] [--measure S] [--auto-quit S] [--snapshot FILE.png] [--report FILE]
+//               [--config-dir DIR] [--file-dialog KIND] [--no-restore]
+//               [--smoke] [--gate DIR] [--gallery]
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,30 +14,46 @@
 #include <string>
 
 #include "adapters.hpp"
+#include "app.hpp"
 #include "app/cards.hpp"
 #include "app/grid_model.hpp"
 #include "app/hand_math.hpp"
 #include "app/job_model.hpp"
-#include "controller.hpp"
+#include "document.hpp"
 #include "gate.hpp"
+
+#if defined(_WIN32)
+#include <process.h>
+#define getpid _getpid
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 
+namespace fs = std::filesystem;
+
 const char* const kUsage =
-    "usage: isolver-gui [SPOT] [options]\n"
-    "  SPOT                 .ispot or gs.spot/1 file (default: schemas/examples/S3_QsJh2h.ispot)\n"
+    "usage: isolver-gui [FILE...] [options]\n"
+    "  FILE                 .ispot / gs.spot/1 .json spot (edit mode) or .isol solution (browse mode);\n"
+    "                       without one, an untitled spot from the first template\n"
+    "  --engine ID          engine id (default hu_postflop; hu_postflop_stub for a synthetic solve)\n"
     "  --backend B          hybrid or cpu (default: the document's)\n"
     "  --threads N          solver threads (default: all)\n"
     "  --target PCT         stop at this exploitability, %% of the pot\n"
     "  --max-iters N        iteration cap\n"
-    "  --no-autostart       do not Build / Go on launch\n"
+    "  --autostart          Build, then Go, in every opened spot\n"
+    "  --no-autostart       (accepted for S0 scripts; the default)\n"
     "  --measure S          measure frame times for S seconds while solving, print them, quit\n"
-    "  --auto-quit S        quit after S seconds\n"
-    "  --snapshot FILE      PNG of the window after --measure\n"
+    "  --auto-quit S        quit after S seconds without asking (scripted runs)\n"
+    "  --snapshot FILE      PNG of the window after --measure / --smoke\n"
     "  --report FILE        append the measurement / gate report to FILE\n"
-    "  --gate DIR           run the Slint feature gate; screenshots to DIR\n"
-    "  --gallery            show every C10' component with sample data\n"
-    "  --engine ID          engine id (default hu_postflop; hu_postflop_stub for a synthetic solve)\n";
+    "  --config-dir DIR     settings, recent files and window state here instead of the user's\n"
+    "  --file-dialog KIND   auto (default), native, inapp, zenity or kdialog (env ISOLVER_FILE_DIALOG)\n"
+    "  --no-restore         do not restore or record window state\n"
+    "  --smoke              open a spot, solve until the first grid, quit (exit 1 when none appears)\n"
+    "  --gate DIR           run the S1 feature gate; screenshots and its config dir go to DIR\n"
+    "  --gallery            show every C10' component with sample data\n";
 
 double num(const char* flag, const char* v) {
   char* end = nullptr;
@@ -64,8 +79,7 @@ int run_gallery(double auto_quit, const std::string& snapshot) {
   auto sol = job.solution();
   if (!sol) return 1;
   gs::api::NodeQuery q;
-  q.fields =
-      gs::api::kStrategy | gs::api::kReach | gs::api::kValues | gs::api::kEquity | gs::api::kActionValues;
+  q.fields = gs::api::kStrategy | gs::api::kReach | gs::api::kValues | gs::api::kEquity | gs::api::kActionValues;
   const gs::api::NavResult nav = sol->navigate(q);
   const auto& node = nav.node;
 
@@ -82,8 +96,7 @@ int run_gallery(double auto_quit, const std::string& snapshot) {
   g->set_mix_bands(strat.mix);
   g->set_heat_cells(heat.cells);
   auto stops = std::make_shared<slint::VectorModel<slint::Color>>();
-  const gs::app::HeatScale scale{gs::app::HeatScale::Kind::kDiverging, -1, 1, 0,
-                                 gs::app::HeatScale::Palette::kStandard};
+  const gs::app::HeatScale scale{gs::app::HeatScale::Kind::kDiverging, -1, 1, 0, gs::app::HeatScale::Palette::kStandard};
   for (int i = 0; i <= 8; ++i) stops->push_back(to_slint(scale.color_at(i / 8.0)));
   g->set_heat_stops(stops);
   auto weights = std::make_shared<slint::VectorModel<float>>();
@@ -126,8 +139,7 @@ int run_gallery(double auto_quit, const std::string& snapshot) {
     slint::Timer::single_shot(std::chrono::milliseconds(int64_t(auto_quit * 1000)), [&] {
       if (!snapshot.empty()) {
         std::string err;
-        if (!snapshot_window(g->window(), snapshot, &err))
-          std::fprintf(stderr, "snapshot: %s\n", err.c_str());
+        if (!snapshot_window(g->window(), snapshot, &err)) std::fprintf(stderr, "snapshot: %s\n", err.c_str());
       }
       g->hide();
       slint::quit_event_loop();
@@ -137,12 +149,20 @@ int run_gallery(double auto_quit, const std::string& snapshot) {
   return 0;
 }
 
+fs::path temp_config_dir(const char* what) {
+  std::error_code ec;
+  fs::path d = fs::temp_directory_path(ec) / ("isolver-" + std::string(what) + "-" + std::to_string(getpid()));
+  fs::remove_all(d, ec);
+  fs::create_directories(d, ec);
+  return d;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  isolver::RunOptions o;
-  o.spot_file = std::string(GPUSOLVER_SOURCE_DIR) + "/schemas/examples/S3_QsJh2h.ispot";
+  isolver::LaunchOptions o;
   std::string gate_dir;
+  bool gallery = false, smoke = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto value = [&](const char* flag) -> const char* {
@@ -163,48 +183,106 @@ int main(int argc, char** argv) {
       o.target = num("--target", value("--target"));
     else if (a == "--max-iters")
       o.max_iters = uint32_t(num("--max-iters", value("--max-iters")));
+    else if (a == "--autostart")
+      o.autostart = true;
     else if (a == "--no-autostart")
       o.autostart = false;
     else if (a == "--measure")
-      o.measure_s = num("--measure", value("--measure"));
+      o.measure_s = num("--measure", value("--measure")), o.autostart = true;
     else if (a == "--auto-quit")
       o.auto_quit_s = num("--auto-quit", value("--auto-quit"));
     else if (a == "--snapshot")
       o.snapshot = value("--snapshot");
     else if (a == "--report")
       o.report = value("--report");
+    else if (a == "--config-dir")
+      o.config_dir = value("--config-dir");
+    else if (a == "--file-dialog")
+      o.file_dialog = value("--file-dialog");
+    else if (a == "--no-restore")
+      o.restore_state = false;
     else if (a == "--gate")
-      o.gate = true, gate_dir = value("--gate");
+      gate_dir = value("--gate");
+    else if (a == "--smoke")
+      smoke = true;
     else if (a == "--gallery")
-      o.gallery = true;
+      gallery = true;
     else if (a == "--engine")
       o.engine_id = value("--engine");
     else if (!a.empty() && a[0] == '-' && a.size() > 1) {
-      // macOS passes -psn_... when launched from Finder on old systems; ignore unknown flags there.
-      if (a.rfind("-psn_", 0) == 0) continue;
+      if (a.rfind("-psn_", 0) == 0) continue;  // old macOS Finder launches
+      if (a == "-NSDocumentRevisionsDebugMode" || a.rfind("-Apple", 0) == 0) {  // Xcode / AppKit defaults
+        ++i;
+        continue;
+      }
       std::fprintf(stderr, "isolver-gui: unknown option %s\n%s", a.c_str(), kUsage);
       return 2;
     } else
-      o.spot_file = a;
+      o.files.emplace_back(a);
   }
   try {
-    if (o.gallery) return run_gallery(o.auto_quit_s, o.snapshot);
-    if (o.gate && o.auto_quit_s <= 0) o.auto_quit_s = 120;  // a stuck gate still ends (and fails)
-    isolver::SpotController c(o);
-    std::shared_ptr<int> gate_failures;
-    if (o.gate) {
-      std::filesystem::create_directories(gate_dir);
-      gate_failures = isolver::run_gate(c, gate_dir, o.report);
+    if (gallery) return run_gallery(o.auto_quit_s, o.snapshot);
+    if (!gate_dir.empty()) {
+      fs::create_directories(gate_dir);
+      if (o.config_dir.empty()) o.config_dir = fs::path(gate_dir) / "config";
+      if (o.auto_quit_s <= 0) o.auto_quit_s = 150;  // a stuck gate still ends (and fails)
+      o.file_dialog = "inapp";                      // the gate scripts its dialogs
+      o.files = {isolver::prepare_gate(gate_dir)};
+      o.autostart = false;                          // the gate starts the first document's solve itself
     }
-    c.start();
-    slint::run_event_loop();
+    if (smoke) {
+      if (o.config_dir.empty()) o.config_dir = temp_config_dir("smoke");
+      if (o.auto_quit_s <= 0) o.auto_quit_s = 90;
+      o.autostart = true;
+      o.restore_state = false;
+      o.defer_untitled = false;
+      if (!o.target) o.target = 1.0;
+    }
+    if (!o.config_dir.empty()) fs::create_directories(o.config_dir);
+    isolver::App app(o, fs::absolute(argv[0]));
+    std::shared_ptr<int> gate_failures;
+    if (!gate_dir.empty()) {
+      gate_failures = isolver::run_gate(app, gate_dir);
+    } else {
+      app.start();
+    }
+    if (smoke) {
+      auto docs = app.documents();
+      if (docs.empty()) {
+        std::fprintf(stderr, "isolver-gui: smoke: no document window\n");
+        return 1;
+      }
+      auto* d = docs.front();
+      auto got_grid = std::make_shared<bool>(false);
+      d->on_first_grid = [&app, d, &o, got_grid] {
+        *got_grid = true;
+        // Let the window render once more, then report and quit.
+        slint::Timer::single_shot(std::chrono::milliseconds(300), [&app, d, &o] {
+          if (!o.snapshot.empty()) {
+            std::string err;
+            if (!isolver::snapshot_window(d->window()->window(), o.snapshot, &err))
+              std::fprintf(stderr, "isolver-gui: smoke snapshot: %s\n", err.c_str());
+          }
+          app.report("SMOKE PASS  document window, " + std::to_string(d->grid_updates()) + " grid update(s), state " +
+                     std::string(gs::app::state_name(d->job().state())));
+          app.quit_now(0);
+        });
+      };
+      const int code = app.run();
+      if (!*got_grid) {
+        std::fprintf(stderr, "isolver-gui: smoke: no grid before the time limit\n");
+        return 1;
+      }
+      return code;
+    }
+    const int code = app.run();
     if (gate_failures && *gate_failures != 0) {
-      std::fprintf(stderr, "isolver-gui: gate %s\n", *gate_failures < 0 ? "did not run" : "failed");
+      std::fprintf(stderr, "isolver-gui: gate %s\n", *gate_failures < 0 ? "did not finish" : "failed");
       return 1;
     }
+    return code;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "isolver-gui: %s\n", e.what());
     return 1;
   }
-  return 0;
 }
