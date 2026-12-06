@@ -32,4 +32,5 @@ add_test(NAME gpusolver_tests COMMAND gpusolver_tests)
 # gs::api / session / contract tests (docs/design/gui.md §6.1): tests/api, compiled into gpusolver_tests (prefix api_).
 if(GPUSOLVER_BUILD_API)
   add_subdirectory(api)
+  add_subdirectory(cli)  # isolver (tools/isolver)
 endif()
