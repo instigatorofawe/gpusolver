@@ -13,9 +13,10 @@
 // therefore preempts the pool (m6.md §4). Profiles change between batches (Solver::set_num_threads /
 // set_qos; results do not depend on either).
 //
-// Metrics (measure()): exploitability_pct / _chips and mes_seat0/1 from one best response, cached per
-// iteration; ev_seat0/1 from the last value pass (at_iteration = values_iteration), so a measurement costs
-// one best response, not an extra average-profile traversal.
+// Metrics (measure()): exploitability_pct / _chips (= Solver::exploitability()) and mes_seat0/1 from one best
+// response (plus, with rake, one average-profile traversal for the current values), cached per iteration;
+// ev_seat0/1 from the last value pass (at_iteration = values_iteration), so an unraked measurement costs one
+// best response, not an extra average-profile traversal.
 //
 // Queries: the E1/E2 implementation in hu_queries.cpp reads instances the engine solved directly (canonical
 // engine paths, no isomorphic-card remapping, Pio ids printed but not parsed). E3 replaces resolve /
@@ -105,6 +106,7 @@ class HuBackend final : public SolveBackend {
   api::Performance perf_ = api::Performance::kBalanced;
   uint32_t measured_it_ = UINT32_MAX;
   std::array<double, 2> br_{};
+  double expl_chips_ = 0;  // Solver::exploitability() at measured_it_
   bool have_ev_ = false;
   std::array<double, 2> ev_{};
   uint32_t ev_it_ = 0;

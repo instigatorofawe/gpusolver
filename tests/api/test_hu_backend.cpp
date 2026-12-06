@@ -263,6 +263,51 @@ TEST(api_hu_job_lifecycle_river) {
   job->close();
 }
 
+// Rake: the exploitability metrics are Solver::exploitability() (nodeview.md §5), not (br0 + br1) / 2,
+// which is short by half the expected rake (about 1.5 chips here), so the target stopped the solve while the
+// real exploitability was still above it (on wider raked spots the short form is negative and the solve
+// stopped at the first measurement).
+TEST(api_hu_raked_exploitability) {
+  std::string spot = kRiverSpot;
+  const std::string game = R"("game":{"variant":"nlhe","bb":2,"chip_unit":1)";
+  spot.replace(spot.find(game), game.size(), game + R"(,"rake":{"pct":5,"cap":3})");
+  session::JobCoreOptions o;
+  o.fixed_batch = 10;  // first measurement at iteration 10 (check_every)
+  auto job = make_job(o);
+  CHECK(job->build(spot, cpu_options(2)).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  api::Targets t;
+  t.target_metric = 1.0;  // % pot
+  t.max_iterations = 2000;
+  CHECK(job->go(t).ok());
+  CHECK(wait_state(job, api::JobState::kFinished));
+  const api::Progress p = job->progress(0);
+  CHECK(p.stop_reason == "accuracy reached");
+  CHECK(p.iteration > o.fixed_batch);
+  CHECK(!p.trace_value.empty());
+  for (const double v : p.trace_value) CHECK(v >= 0);
+  CHECK(p.trace_value.front() > t.target_metric);
+  const double pct = metric(p, "exploitability_pct"), chips = metric(p, "exploitability_chips");
+  CHECK(pct >= 0 && pct <= 1.0);
+  CHECK_NEAR(pct, chips, 1e-12);  // pot 100
+  double want = -1, want_pct = -1;
+  uint32_t it = 0;
+  CHECK(with_backend(job, [&](HuBackend& b) {
+          it = b.solver().iterations();
+          want = b.solver().exploitability();
+          want_pct = b.solver().exploitability_pct();
+        }) == api::Code::kOk);
+  CHECK_EQ(it, p.iteration);
+  CHECK_NEAR(chips, want, 1e-9);
+  CHECK_NEAR(pct, want_pct, 1e-9);
+  CHECK(want_pct <= t.target_metric);  // the target holds for the real exploitability
+  // The short form misses the expected rake (seat EVs no longer sum to the pot).
+  const double ev0 = metric(p, "ev_seat0"), ev1 = metric(p, "ev_seat1");
+  CHECK(ev0 + ev1 < 100.0 - 0.5);
+  CHECK(0.5 * (metric(p, "mes_seat0") + metric(p, "mes_seat1") - 100.0) < chips - 0.25);
+  job->close();
+}
+
 // Go in batches, Stop and Go again: the result is bitwise one iterate(n) of the engine (gui.md §3.10).
 TEST(api_hu_stop_continue_equivalence) {
   session::JobCoreOptions o;
