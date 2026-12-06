@@ -1,7 +1,8 @@
 # isolver end-to-end tests (tests/cli/CMakeLists.txt): runs the built binary on the tiny river spot of the gs.sol
 # goldens. One case per ctest entry:
 #   cmake -DISOLVER=<exe> -DSOURCE_DIR=<repo> -DWORK_DIR=<dir> -DCASE=<case> [-DHAS_METAL=ON|OFF] -P isolver_test.cmake
-# Cases: usage, check_valid, check_invalid, solve_info, solve_spotdoc, pio, includes.
+# Cases: usage, check_valid, check_invalid, solve_info, solve_spotdoc, pio, includes. Signals and the rescue
+# save are shell scripts (isolver_sigint.sh, isolver_rescue.sh).
 cmake_minimum_required(VERSION 3.24)
 
 set(RIVER "${SOURCE_DIR}/tests/fixtures/gsol/golden_river.spot.json")
@@ -52,6 +53,13 @@ function(json_type var json)
     message(FATAL_ERROR "JSON type of ${ARGN}: ${e}\n${json}")
   endif()
   set(${var} "${v}" PARENT_SCOPE)
+endfunction()
+
+function(expect_not_contains text needle what)
+  string(FIND "${text}" "${needle}" pos)
+  if(NOT pos EQUAL -1)
+    message(FATAL_ERROR "${what}: unexpected '${needle}' in:\n${text}")
+  endif()
 endfunction()
 
 function(expect_eq got want what)
@@ -186,7 +194,17 @@ elseif(CASE STREQUAL "solve_info")
   expect_eq("${it}" "10" "overwritten file")
   run(1 solve "${RIVER}" -o river2.isol --backend cpu --max-iters 10 --save full)
   expect_contains("${ERR}" "save mode full is not supported" "unsupported save mode")
-  run(1 solve "${RIVER}" -o "${W}/no/such/dir/x.isol" --backend cpu --max-iters 5 --target 0 -q)
+  # An unwritable output fails before the build, not after the solve.
+  run(1 solve "${RIVER}" -o "${W}/no/such/dir/x.isol" --backend cpu --max-iters 5 --target 0)
+  expect_contains("${ERR}" "cannot write ${W}/no/such/dir/x.isol" "unwritable output")
+  expect_not_contains("${ERR}" "Solving:" "unwritable output is found before the solve")
+  run(1 solve "${RIVER}" -o "${W}" --backend cpu --max-iters 5 --target 0)
+  expect_contains("${ERR}" "it is a directory" "output is a directory")
+  expect_not_contains("${ERR}" "Solving:" "output directory is found before the solve")
+  file(GLOB leftovers "${W}/*.tmp-*")
+  if(leftovers)
+    message(FATAL_ERROR "temporary files left: ${leftovers}")
+  endif()
 
 elseif(CASE STREQUAL "solve_spotdoc")
   # An .ispot document: its engine options and targets are the defaults, flags override them.
@@ -204,6 +222,59 @@ elseif(CASE STREQUAL "solve_spotdoc")
   run(0 info --json doc2.isol)
   json_get(it "${OUT}" header provenance iterations)
   expect_eq("${it}" "12" "flag overrides the document")
+
+  # check estimates with the document's options, as solve does: the same memory line.
+  run(0 check river.ispot)
+  string(REGEX MATCH "memory: [^(]+" check_mem "${OUT}")
+  string(REPLACE "memory: " "memory " check_mem "${check_mem}")
+  expect_contains("${OUT}" "cpu backend, isomorphism off" "check uses the document's options")
+  run(0 solve river.ispot -o doc3.isol --max-iters 1)
+  expect_contains("${ERR}" "${check_mem}(" "check and solve estimate the same memory")
+  # A flop spot, where isomorphism changes the tree: the document's options decide the estimate.
+  set(S3 "${SOURCE_DIR}/schemas/examples/S3_QsJh2h.ispot")
+  file(READ "${S3}" s3)
+  string(JSON s3 SET "${s3}" engine options "{\"backend\":\"cpu\",\"isomorphism\":false}")
+  file(WRITE "${W}/s3noiso.ispot" "${s3}")
+  run(0 check --json s3noiso.ispot)
+  json_get(doc_bytes "${OUT}" estimate bytes)
+  json_get(doc_iso "${OUT}" estimate isomorphism)
+  expect_eq("${doc_iso}" "OFF" "check --json estimate isomorphism")
+  run(0 check --json --backend cpu --no-isomorphism "${S3}")
+  json_get(flag_bytes "${OUT}" estimate bytes)
+  expect_eq("${doc_bytes}" "${flag_bytes}" "document options = the same flags")
+  run(0 check --json "${S3}")
+  json_get(iso_bytes "${OUT}" estimate bytes)
+  if(iso_bytes EQUAL doc_bytes)
+    message(FATAL_ERROR "isomorphism does not change the S3 estimate (${iso_bytes}); the check proves nothing")
+  endif()
+  run(0 check --json --backend hybrid s3noiso.ispot)
+  json_get(b "${OUT}" estimate backend)
+  expect_eq("${b}" "hybrid" "a flag overrides the document in check")
+
+  # Values the API's integer types cannot hold are errors at their pointer, not a silent wrap.
+  # Each case: <object> <key> <JSON value> <pointer>, separated by '|'.
+  foreach(case "targets|max_iterations|4294967297|/targets/max_iterations"
+               "targets|max_iterations|-3|/targets/max_iterations"
+               "engine|threads|2147483648|/engine/threads"
+               "targets|max_seconds|\"soon\"|/targets/max_seconds"
+               "engine|perf|\"turbo\"|/engine/perf")
+    string(REPLACE "|" ";" bad "${case}")
+    list(GET bad 0 obj)
+    list(GET bad 1 key)
+    list(GET bad 2 val)
+    list(GET bad 3 ptr)
+    string(JSON doc SET "{\"schema\":\"gs.spotdoc/1\",\"spot\":${spot},\"engine\":{},\"targets\":{}}" ${obj} ${key} "${val}")
+    file(WRITE "${W}/bad.ispot" "${doc}")
+    run(1 check bad.ispot)
+    expect_contains("${ERR}" "error: ${ptr}" "check: ${ptr} = ${val}")
+    run(1 check --json bad.ispot)
+    json_get(valid "${OUT}" valid)
+    expect_eq("${valid}" "OFF" "check --json: ${ptr} = ${val}")
+    run(1 solve bad.ispot -o bad.isol)
+    expect_contains("${ERR}" "error: ${ptr}" "solve: ${ptr} = ${val}")
+    expect_not_contains("${ERR}" "Solving:" "solve: ${ptr} = ${val}")
+  endforeach()
+  run(0 check "${SOURCE_DIR}/schemas/examples/S4_QsJh2h.ispot")
 
 elseif(CASE STREQUAL "pio")
   run(0 pio export "${RIVER}" -o river.txt)

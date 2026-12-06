@@ -1,11 +1,17 @@
 // isolver solve: check -> estimate -> Job build -> go -> progress on stderr -> save (Standard .isol).
 //
 // SIGINT / SIGTERM ask the job to stop at the next batch boundary (Job::stop); the solve is then saved as
-// usual. A second signal ends the process at once (the handler is one-shot), without saving.
-#include <csignal>
+// usual. A second signal, either of the two, ends the process at once without saving.
+//
+// The output path is checked before the build; if the final save still fails (the directory went away, the
+// disk filled up), the solve is saved to the temporary directory instead and the command exits 1.
+#include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
+#include <filesystem>
 #include <string>
+#include <system_error>
 
 #include "cli.hpp"
 #include "engine_opts.hpp"
@@ -20,10 +26,11 @@ const char* const kHelp =
     "\n"
     "Solves a gs.spot/1 file (or an .ispot document, whose engine options and targets are the defaults;\n"
     "'-' reads stdin) and saves the solution. Progress goes to stderr. Ctrl-C stops at the next batch\n"
-    "boundary and still saves; a second Ctrl-C quits without saving.\n"
+    "boundary and still saves; a second Ctrl-C (or SIGTERM) quits without saving.\n"
     "\n"
     "Options:\n"
-    "  -o, --output FILE     solution file to write (written atomically)\n"
+    "  -o, --output FILE     solution file to write (written atomically; its directory is checked before\n"
+    "                        the build, and a save that still fails goes to the temporary directory)\n"
     "  --backend B           hybrid (default: GPU + CPU where the build has a GPU backend, otherwise the\n"
     "                        engine falls back to cpu and says so) or cpu\n"
     "  --target PCT          stop at this exploitability, % of the starting pot (default 0.3; '0.3%' works)\n"
@@ -39,30 +46,50 @@ const char* const kHelp =
     "\n"
     "Exit codes: 0 saved (also after Ctrl-C), 1 error, 2 usage error.\n";
 
-volatile std::sig_atomic_t g_signals = 0;
-extern "C" void on_signal(int) { g_signals = 1; }
+// Signals received while solving. The first asks for a stop; the handler answers any later one, SIGINT or
+// SIGTERM, with that signal's default action (the process ends, nothing is saved). Counting instead of
+// resetting the handlers makes "Ctrl-C, then kill" quit as well, even when the second signal interrupts the
+// handler of the first. Lock-free atomics, std::signal for the signal being handled and raise are
+// async-signal-safe (C++17 [support.signal], POSIX). On Windows the CRT resets SIGINT to the default before
+// calling the handler, so the second Ctrl-C ends the process there too.
+std::atomic<int> g_signals{0};
+static_assert(std::atomic<int>::is_always_lock_free);
+extern "C" void on_signal(int sig) {
+  if (g_signals.fetch_add(1) == 0) return;
+  std::signal(sig, SIG_DFL);
+  std::raise(sig);
+}
 
-// Installs the one-shot SIGINT / SIGTERM handlers; restores the previous ones on exit.
+// Installs the SIGINT / SIGTERM handlers; restores the previous ones on exit.
 class SignalScope {
  public:
   SignalScope() {
-    struct sigaction sa {};
-    sa.sa_handler = on_signal;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESETHAND;  // the next signal gets the default action: quit without saving
-    sigaction(SIGINT, &sa, &old_int_);
-    sigaction(SIGTERM, &sa, &old_term_);
+    g_signals = 0;
+    old_int_ = std::signal(SIGINT, on_signal);
+    old_term_ = std::signal(SIGTERM, on_signal);
   }
   ~SignalScope() {
-    sigaction(SIGINT, &old_int_, nullptr);
-    sigaction(SIGTERM, &old_term_, nullptr);
+    std::signal(SIGINT, old_int_ == SIG_ERR ? SIG_DFL : old_int_);
+    std::signal(SIGTERM, old_term_ == SIG_ERR ? SIG_DFL : old_term_);
   }
   SignalScope(const SignalScope&) = delete;
   SignalScope& operator=(const SignalScope&) = delete;
 
  private:
-  struct sigaction old_int_ {}, old_term_ {};
+  using Handler = void (*)(int);
+  Handler old_int_ = SIG_DFL, old_term_ = SIG_DFL;
 };
+
+// Where a solve goes when the output path fails at save time: the temporary directory, under a name that
+// does not replace anything there.
+std::string rescue_path(const std::string& out) {
+  std::error_code ec;
+  const std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
+  if (ec) return {};
+  const std::filesystem::path name = std::filesystem::path(out).filename();
+  return (dir / ("isolver-" + unique_suffix() + "-" + (name.empty() ? std::string("solve.isol") : name.string())))
+      .string();
+}
 
 // Owns the +1 reference from job_create; frees the arena (close) before the release.
 struct JobHolder {
@@ -136,7 +163,7 @@ int cmd_solve(int argc, char** argv, int first) {
   if (const auto v = a.get("save")) s.save_mode = parse_save_mode("solve", *v);
 
   const std::string text = read_input(file);
-  apply_spotdoc_defaults(text, s);
+  const DiagnosticVec doc_errors = apply_spotdoc_defaults(text, s);
   if (backend) s.backend = *backend;
   if (a.flag("no-isomorphism")) s.isomorphism = false;
   if (target) s.targets.target_metric = *target;
@@ -148,7 +175,8 @@ int cmd_solve(int argc, char** argv, int first) {
 
   // Check first: diagnostics with their JSON pointers, before anything is allocated.
   const SpotCheck chk = check_spot(text);
-  const int errors = print_diagnostics(file, chk.diagnostics, !quiet, false);
+  const int errors = print_diagnostics(file, chk.diagnostics, !quiet, false) +
+                     print_diagnostics(file, doc_errors, false, false);
   if (!chk.status.ok() && errors == 0) print_error(file + ": " + status_text(chk.status));
   if (!chk.status.ok() || errors > 0) throw Failure(file + ": invalid spot");
 
@@ -161,13 +189,15 @@ int cmd_solve(int argc, char** argv, int first) {
   }
   if (!est.fits_ram) print_note("warning: the estimate exceeds the memory budget; the build may fail");
 
+  // The output path, before anything is built: a typo in the directory must not cost a long solve.
+  check_writable(*out);
+
   Status st;
   JobHolder h;
   h.job = job_create(s.engine_id, st);
   if (!h.job) throw Failure("job_create(" + s.engine_id + "): " + status_text(st));
   Job& job = *h.job;
   const SignalScope signals;
-  g_signals = 0;
 
   uint64_t seq = 0, cursor = 0;
   auto poll = [&](int32_t timeout_ms) {
@@ -260,8 +290,17 @@ int cmd_solve(int argc, char** argv, int first) {
   }
 
   // ---- Save (atomic: temporary file, fsync, rename; on the job's worker).
-  const SaveResult r = job.save(*out, s.save_mode);
-  if (!r.status.ok()) throw Failure("save " + *out + ": " + status_text(r.status));
+  SaveResult r = job.save(*out, s.save_mode);
+  if (!r.status.ok()) {
+    print_error("save " + *out + ": " + status_text(r.status));
+    const std::string rescue = rescue_path(*out);
+    if (rescue.empty()) throw Failure("");
+    r = job.save(rescue, s.save_mode);
+    if (!r.status.ok()) throw Failure("save " + rescue + ": " + status_text(r.status));
+    print_note("saved the solve to " + (r.file.empty() ? rescue : r.file) + " instead (" + fmt_bytes(r.bytes) +
+               ", solution " + r.solution_id + ")");
+    throw Failure("");
+  }
   if (!quiet)
     std::fprintf(stderr, "Saved %s (%s, %s, solution %s)\n", r.file.empty() ? out->c_str() : r.file.c_str(),
                  fmt_bytes(r.bytes).c_str(), save_mode_name(s.save_mode), r.solution_id.c_str());

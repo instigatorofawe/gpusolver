@@ -1,5 +1,6 @@
 // isolver check: gs.spot/1 validation (check_spot) and the memory estimate (estimate).
 #include <cstdio>
+#include <optional>
 #include <string>
 
 #include "cli.hpp"
@@ -15,7 +16,8 @@ const char* const kHelp =
     "usage: isolver check SPOT [--json] [--backend cpu|hybrid] [--no-isomorphism]\n"
     "\n"
     "Validates a gs.spot/1 file (or an .ispot document holding one; '-' reads stdin) and estimates the\n"
-    "memory a solve needs. Diagnostics name the spot field as a JSON pointer.\n"
+    "memory a solve needs. Diagnostics name the spot field as a JSON pointer. An .ispot's engine options\n"
+    "are the defaults of the estimate, as in solve; the flags override them.\n"
     "\n"
     "Options:\n"
     "  --json               machine-readable report on stdout\n"
@@ -60,12 +62,17 @@ int cmd_check(int argc, char** argv, int first) {
   if (a.positional.size() != 1) throw UsageError("check", "expected one spot file");
   const std::string file = a.positional[0];
   SolveSettings s;
-  if (const auto b = a.get("backend")) s.backend = parse_backend("check", *b);
-  if (a.flag("no-isomorphism")) s.isomorphism = false;
+  std::optional<std::string> backend;
+  if (const auto b = a.get("backend")) backend = parse_backend("check", *b);
   const bool as_json = a.flag("json");
 
+  // Settings as solve makes them (defaults < .ispot document < flags), so the estimate is the solve's.
   const std::string text = read_input(file);
-  const gs::api::SpotCheck c = gs::api::check_spot(text);
+  const gs::api::DiagnosticVec doc_errors = apply_spotdoc_defaults(text, s);
+  if (backend) s.backend = *backend;
+  if (a.flag("no-isomorphism")) s.isomorphism = false;
+  gs::api::SpotCheck c = gs::api::check_spot(text);
+  c.diagnostics.insert(c.diagnostics.end(), doc_errors.begin(), doc_errors.end());
   int errors = 0;
   for (const auto& d : c.diagnostics) errors += d.severity >= 2;
   const bool valid = c.status.ok() && errors == 0;
@@ -82,6 +89,8 @@ int cmd_check(int argc, char** argv, int first) {
     if (valid) {
       ojson e;
       e["status"] = status_json(est.status);
+      e["backend"] = s.backend;
+      e["isomorphism"] = s.isomorphism;
       e["bytes"] = est.bytes;
       e["bytes_available"] = est.bytes_available;
       e["fits_ram"] = est.fits_ram;
@@ -116,8 +125,9 @@ int cmd_check(int argc, char** argv, int first) {
   for (const auto& st : est.streets)
     std::printf("  %-5s %8lld decision nodes  %8lld boards\n", street_name(st.street).c_str(),
                 static_cast<long long>(st.decisions), static_cast<long long>(st.boards));
-  std::printf("memory: %s (%s, %s available)\n", fmt_bytes(est.bytes).c_str(), est.fits_ram ? "fits" : "does NOT fit",
-              fmt_bytes(est.bytes_available).c_str());
+  std::printf("memory: %s (%s, %s available; %s backend, isomorphism %s)\n", fmt_bytes(est.bytes).c_str(),
+              est.fits_ram ? "fits" : "does NOT fit", fmt_bytes(est.bytes_available).c_str(), s.backend.c_str(),
+              s.isomorphism ? "on" : "off");
   for (const auto& w : est.warnings) std::printf("warning: %s\n", w.c_str());
   return kExitOk;
 }

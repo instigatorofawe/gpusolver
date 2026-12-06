@@ -1,16 +1,17 @@
 #include "cli.hpp"
 
-#include <unistd.h>
-
 #include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <random>
 #include <sstream>
+#include <system_error>
 
 namespace isolver {
 
@@ -98,13 +99,31 @@ std::string read_input(const std::string& path) {
   return ss.str();
 }
 
+std::string unique_suffix() {
+  std::random_device rd;
+  char buf[17];
+  std::snprintf(buf, sizeof buf, "%08x%08x", unsigned(rd()), unsigned(rd()));
+  return buf;
+}
+
+void check_writable(const std::string& path) {
+  std::error_code ec;
+  if (std::filesystem::is_directory(std::filesystem::path(path), ec))
+    throw Failure("cannot write " + path + ": it is a directory");
+  const std::string probe = path + ".tmp-probe-" + unique_suffix();
+  std::FILE* f = std::fopen(probe.c_str(), "wb");
+  if (!f) throw Failure("cannot write " + path + ": " + std::strerror(errno));
+  std::fclose(f);
+  std::remove(probe.c_str());
+}
+
 void write_output(const std::string& path, const std::string& bytes) {
   if (path == "-") {
     std::fwrite(bytes.data(), 1, bytes.size(), stdout);
     std::fflush(stdout);
     return;
   }
-  const std::string tmp = path + ".tmp-" + std::to_string(getpid());
+  const std::string tmp = path + ".tmp-" + unique_suffix();
   std::FILE* f = std::fopen(tmp.c_str(), "wb");
   if (!f) throw Failure("cannot write " + path + ": " + std::strerror(errno));
   const bool ok = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
@@ -112,10 +131,13 @@ void write_output(const std::string& path, const std::string& bytes) {
     std::remove(tmp.c_str());
     throw Failure("cannot write " + path);
   }
-  if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-    const int e = errno;
+  // std::filesystem::rename replaces an existing file on every platform (MoveFileExW with
+  // MOVEFILE_REPLACE_EXISTING on Windows, where std::rename fails when the target exists).
+  std::error_code ec;
+  std::filesystem::rename(std::filesystem::path(tmp), std::filesystem::path(path), ec);
+  if (ec) {
     std::remove(tmp.c_str());
-    throw Failure("cannot write " + path + ": " + std::strerror(e));
+    throw Failure("cannot write " + path + ": " + ec.message());
   }
 }
 

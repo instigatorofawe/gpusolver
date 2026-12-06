@@ -1,20 +1,46 @@
 #include "engine_opts.hpp"
 
+#include <cstdint>
+#include <optional>
+
 #include "cli.hpp"
 #include "nlohmann/json.hpp"
 
 namespace isolver {
 
-void apply_spotdoc_defaults(const std::string& text, SolveSettings& s) {
+gs::api::DiagnosticVec apply_spotdoc_defaults(const std::string& text, SolveSettings& s) {
+  gs::api::DiagnosticVec errors;
   const nlohmann::json doc = nlohmann::json::parse(text, nullptr, false);
-  if (doc.is_discarded() || !doc.is_object() || doc.value("schema", "") != "gs.spotdoc/1") return;
+  if (doc.is_discarded() || !doc.is_object() || doc.value("schema", "") != "gs.spotdoc/1") return errors;
+  auto error = [&](const std::string& pointer, const std::string& message) {
+    errors.push_back({2, pointer, message, 0});
+  };
+  // A whole number in [0, max]; anything else is an error, never a silent wrap (4294967297 iterations is
+  // not 1 iteration).
+  auto whole = [&](const nlohmann::json& v, const std::string& pointer, uint64_t max) -> std::optional<uint64_t> {
+    if (v.is_number_unsigned() && v.get<uint64_t>() <= max) return v.get<uint64_t>();
+    if (v.is_number_integer() && !v.is_number_unsigned())
+      error(pointer, "must be >= 0, got " + v.dump());
+    else if (v.is_number_unsigned())
+      error(pointer, v.dump() + " is out of range (at most " + std::to_string(max) + ")");
+    else
+      error(pointer, "expected a whole number >= 0, got " + v.dump());
+    return std::nullopt;
+  };
+  auto non_negative = [&](const nlohmann::json& v, const std::string& pointer) -> std::optional<double> {
+    if (v.is_number() && v.get<double>() >= 0) return v.get<double>();
+    error(pointer, "expected a number >= 0, got " + v.dump());
+    return std::nullopt;
+  };
   if (const auto e = doc.find("engine"); e != doc.end() && e->is_object()) {
     if (const auto id = e->find("engine_id"); id != e->end() && id->is_string()) s.engine_id = *id;
-    if (const auto t = e->find("threads"); t != e->end() && t->is_number_integer() && *t >= 0) s.threads = *t;
-    if (const auto p = e->find("perf"); p != e->end() && p->is_string()) {
+    if (const auto t = e->find("threads"); t != e->end())
+      if (const auto v = whole(*t, "/engine/threads", uint64_t(INT32_MAX))) s.threads = int32_t(*v);
+    if (const auto p = e->find("perf"); p != e->end()) {
       if (*p == "background") s.perf = gs::api::Performance::kBackground;
       else if (*p == "max") s.perf = gs::api::Performance::kMax;
       else if (*p == "balanced") s.perf = gs::api::Performance::kBalanced;
+      else error("/engine/perf", "expected \"background\", \"balanced\" or \"max\", got " + p->dump());
     }
     if (const auto o = e->find("options"); o != e->end() && o->is_object()) {
       if (const auto b = o->find("backend"); b != o->end() && b->is_string() && (*b == "cpu" || *b == "hybrid"))
@@ -23,13 +49,14 @@ void apply_spotdoc_defaults(const std::string& text, SolveSettings& s) {
     }
   }
   if (const auto t = doc.find("targets"); t != doc.end() && t->is_object()) {
-    if (const auto m = t->find("target_metric"); m != t->end() && m->is_number() && *m >= 0)
-      s.targets.target_metric = *m;
-    if (const auto m = t->find("max_iterations"); m != t->end() && m->is_number_unsigned())
-      s.targets.max_iterations = m->get<uint32_t>();
-    if (const auto m = t->find("max_seconds"); m != t->end() && m->is_number() && *m >= 0)
-      s.targets.max_seconds = *m;
+    if (const auto m = t->find("target_metric"); m != t->end())
+      if (const auto v = non_negative(*m, "/targets/target_metric")) s.targets.target_metric = *v;
+    if (const auto m = t->find("max_iterations"); m != t->end())
+      if (const auto v = whole(*m, "/targets/max_iterations", UINT32_MAX)) s.targets.max_iterations = uint32_t(*v);
+    if (const auto m = t->find("max_seconds"); m != t->end())
+      if (const auto v = non_negative(*m, "/targets/max_seconds")) s.targets.max_seconds = *v;
   }
+  return errors;
 }
 
 std::string parse_backend(const std::string& command, const std::string& v) {

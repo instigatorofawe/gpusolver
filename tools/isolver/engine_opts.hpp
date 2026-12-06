@@ -3,6 +3,7 @@
 
 #include <string>
 
+#include "gpusolver/api/poker.hpp"
 #include "gpusolver/api/types.hpp"
 
 namespace isolver {
@@ -18,8 +19,11 @@ struct SolveSettings {
 };
 
 // A gs.spotdoc/1 (.ispot) carries engine options and targets: they become the defaults that flags override.
-// Anything else (a plain gs.spot/1, or text that is not JSON) leaves `s` unchanged.
-void apply_spotdoc_defaults(const std::string& text, SolveSettings& s);
+// Anything else (a plain gs.spot/1, or text that is not JSON) leaves `s` unchanged. Returns an error
+// (severity 2, with its JSON pointer) for each threads / perf / targets value isolver cannot use as given:
+// out of range for the API's integer types, negative, or of the wrong type. check_spot only warns about the
+// envelope, so solve and check treat these as errors of the document.
+gs::api::DiagnosticVec apply_spotdoc_defaults(const std::string& text, SolveSettings& s);
 
 std::string parse_backend(const std::string& command, const std::string& v);              // UsageError
 gs::api::Performance parse_perf(const std::string& command, const std::string& v);        // UsageError

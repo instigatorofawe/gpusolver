@@ -53,8 +53,12 @@ uint32_t parse_count(const std::string& command, const std::string& option, cons
 
 // Files. "-" is stdin / stdout. Errors throw Failure naming the path.
 std::string read_input(const std::string& path);
-// Writes `bytes` to `<path>.tmp-<pid>` and renames it over `path` (or writes stdout for "-").
+// Writes `bytes` to `<path>.tmp-<random>` and renames it over `path` (or writes stdout for "-").
 void write_output(const std::string& path, const std::string& bytes);
+// Fails (Failure) unless a file can be created next to `path`: creates and removes `<path>.tmp-probe-<random>`.
+// `solve` calls it before the build, so a bad output path does not cost the solve.
+void check_writable(const std::string& path);
+std::string unique_suffix();  // 16 random hex digits, for temporary file names
 
 // Formatting.
 std::string code_name(gs::api::Code c);

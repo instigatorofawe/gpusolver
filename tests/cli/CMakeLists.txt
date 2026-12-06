@@ -7,7 +7,10 @@ foreach(_case usage check_valid check_invalid solve_info solve_spotdoc pio inclu
       -DCASE=${_case} -DHAS_METAL=${GPUSOLVER_ENABLE_METAL}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/isolver_test.cmake)
 endforeach()
-add_test(NAME isolver_sigint
-  COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/isolver_sigint.sh $<TARGET_FILE:isolver>
-          ${PROJECT_SOURCE_DIR}/tests/fixtures/gsol/golden_river.spot.json ${_isolver_work})
-set_tests_properties(isolver_sigint PROPERTIES TIMEOUT 180)
+# POSIX shell scripts (signals, a directory removed during the solve); Windows gets its own with P5.
+foreach(_case sigint rescue)
+  add_test(NAME isolver_${_case}
+    COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/isolver_${_case}.sh $<TARGET_FILE:isolver>
+            ${PROJECT_SOURCE_DIR}/tests/fixtures/gsol/golden_river.spot.json ${_isolver_work})
+  set_tests_properties(isolver_${_case} PROPERTIES TIMEOUT 180)
+endforeach()
