@@ -32,6 +32,7 @@ HuEngineOptions parse_engine_json(const std::string& engine_json) {
       if (!it->is_string() || (*it != "hybrid" && *it != "cpu"))
         throw std::invalid_argument("engine options: backend must be \"hybrid\" or \"cpu\"");
       o.backend = *it;
+      o.backend_given = true;
     } else if (it.key() == "isomorphism") {
       if (!it->is_boolean()) throw std::invalid_argument("engine options: isomorphism must be true or false");
       o.isomorphism = *it;
@@ -62,19 +63,20 @@ api::EngineInfo hu_engine_info() {
   return e;
 }
 
-std::array<int64_t, kNumStreets> board_counts(const HuSpot& s, bool iso) {
+std::array<int64_t, kNumStreets> board_counts(Street initial, const std::vector<Card>& board,
+                                              const std::array<PrivateHands, 2>& ph, bool iso) {
   std::array<int64_t, kNumStreets> b{0, 0, 0};
-  const int st = street_index(s.tree.initial_street);
+  const int st = street_index(initial);
   b[st] = 1;
   if (st == 2) return b;
-  const std::array<std::vector<Hole>, 2> hands{s.hands[0].hands, s.hands[1].hands};
-  const std::array<std::vector<float>, 2> weights{s.hands[0].weights, s.hands[1].weights};
-  const int root = int(s.board.size());
-  const ChanceOutcomes first = next_card_outcomes(s.board, hands, weights, iso, root);
+  const std::array<std::vector<Hole>, 2> hands{ph[0].hands, ph[1].hands};
+  const std::array<std::vector<float>, 2> weights{ph[0].weights, ph[1].weights};
+  const int root = int(board.size());
+  const ChanceOutcomes first = next_card_outcomes(board, hands, weights, iso, root);
   b[st + 1] = int64_t(first.dealt.size());
   if (st == 0) {
     for (Card t : first.dealt) {
-      std::vector<Card> bd = s.board;
+      std::vector<Card> bd = board;
       bd.push_back(t);
       b[2] += int64_t(next_card_outcomes(bd, hands, weights, iso, root).dealt.size());
     }
@@ -82,7 +84,10 @@ std::array<int64_t, kNumStreets> board_counts(const HuSpot& s, bool iso) {
   return b;
 }
 
-namespace {
+std::array<int64_t, kNumStreets> board_counts(const HuSpot& s, bool iso) {
+  return board_counts(s.tree.initial_street, s.board, s.hands, iso);
+}
+
 // The CPU / hybrid engines' arena layout (CpuEngine::layout_options, src/core/solver_cpu.cpp). The test
 // spot_estimate_matches_cpu_arena keeps the two in step.
 LayoutOptions engine_layout(bool iso) {
@@ -94,12 +99,17 @@ LayoutOptions engine_layout(bool iso) {
   l.river_scratch = false;
   return l;
 }
-}  // namespace
 
 uint64_t arena_bytes(const HuSpot& s, bool iso) {
   const ActionTree tree(s.tree);
+  return arena_bytes(tree, s.board, s.hands, iso);
+}
+
+uint64_t arena_bytes(const ActionTree& tree, const std::vector<Card>& board,
+                     const std::array<PrivateHands, 2>& hands, bool iso) {
   const MemoryEstimate m =
-      estimate_memory(tree, {s.hands[0].size(), s.hands[1].size()}, board_counts(s, iso), engine_layout(iso));
+      estimate_memory(tree, {hands[0].size(), hands[1].size()},
+                      board_counts(tree.config().initial_street, board, hands, iso), engine_layout(iso));
   return m.total_bytes;
 }
 
@@ -147,24 +157,60 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
   if (!est.fits_ram)
     est.warnings.push_back("memory " + gib(est.bytes) + " is more than 70% of the available " +
                            gib(est.bytes_available));
-  const uint64_t gpu_max = gpu_max_buffer_bytes();
+  // The hybrid backend (eng_followups.md §1, §2): which device, how much of the river it takes, and the
+  // automatic rule when the options leave the backend open.
+  const GpuLimits gpu = gpu_limits();
   const bool river_root = s.tree.initial_street == Street::kRiver;
-  const bool fits_gpu = gpu_max > 0 && est.bytes <= gpu_max;
+  const bool fits_gpu = !gpu.device.empty() &&
+                        (gpu.resident || (gpu.max_buffer_bytes > 0 && est.bytes <= gpu.max_buffer_bytes));
+  bool gpu_used = false;
+  json gpu_j = nullptr;
   if (eo.backend == "hybrid") {
-    if (gpu_max == 0)
+    const AutoBackend ab = eo.backend_given ? AutoBackend{}
+                                            : auto_backend(est.bytes, {s.hands[0].size(), s.hands[1].size()},
+                                                           platform::last_level_cache_bytes(), gpu);
+    if (gpu.device.empty()) {
       est.warnings.push_back("hybrid unavailable: no GPU device (the cpu backend will be used)");
-    else if (!fits_gpu)
+    } else if (!fits_gpu) {
       est.warnings.push_back("hybrid unavailable: the arena (" + gib(est.bytes) +
-                             ") exceeds the GPU buffer limit (" + gib(gpu_max) + ")");
-    else if (river_root)
+                             ") exceeds the GPU buffer limit (" + gib(gpu.max_buffer_bytes) + ")");
+    } else if (river_root) {
       est.warnings.push_back("river-root spot: hybrid runs CPU-only");
+    } else if (!ab.hybrid) {
+      est.warnings.push_back("automatic backend: cpu (" + ab.reason + ")");
+    } else if (gpu.resident) {
+      // Device memory: the default fraction, capped by what fits the free memory (as at Build; the free
+      // memory may change until then).
+      const HybridPlan hp = plan_resident_hybrid(tree, {s.hands[0].size(), s.hands[1].size()}, boards, gpu,
+                                                 gpu.memory_available, gpu.default_fraction);
+      gpu_used = hp.fits;
+      gpu_j = {{"fraction", hp.fraction},
+               {"boards", hp.gpu_boards},
+               {"device_bytes", hp.device_bytes},
+               {"host_pinned_bytes", hp.host_pinned_bytes},
+               {"memory_available", gpu.memory_available},
+               {"host_bytes", est.bytes + hp.host_pinned_bytes}};
+      if (!hp.fits)
+        est.warnings.push_back("hybrid unavailable: the free GPU memory (" + gib(gpu.memory_available) +
+                               ") holds no river board (the cpu backend will be used)");
+      else if (hp.fraction + 1e-9 < gpu.default_fraction)
+        est.warnings.push_back("GPU memory: " + std::to_string(int(std::lround(100 * hp.fraction))) +
+                               "% of the river boards on the GPU (" + gib(hp.device_bytes) + " of " +
+                               gib(gpu.memory_available) + " free)");
+    } else {
+      gpu_used = true;
+      gpu_j = {{"fraction", gpu.default_fraction}};
+    }
   }
   json d = {{"backend", eo.backend},
             {"isomorphism", eo.isomorphism},
             {"arena_bytes", est.bytes},
-            {"gpu_max_buffer", gpu_max},
+            {"gpu_device", gpu.device},
+            {"gpu_resident", gpu.resident},
+            {"gpu_max_buffer", gpu.max_buffer_bytes},
             {"fits_gpu", fits_gpu},
-            {"gpu_used", eo.backend == "hybrid" && fits_gpu && !river_root},
+            {"gpu_used", gpu_used},
+            {"gpu", gpu_j},
             {"hands", json::array({s.hands[0].size(), s.hands[1].size()})},
             {"template_nodes", tree.size()},
             {"spot_key", r.spot_key}};

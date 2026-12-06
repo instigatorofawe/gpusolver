@@ -14,11 +14,14 @@
 
 #include "../test_framework.hpp"
 #include "gpusolver/combos.hpp"
+#include "gpusolver/platform.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_hybrid.hpp"  // GPUSOLVER_HAS_GPU_DEVICE
+#include "hybrid/device_memory.hpp"
 #include "session/hu_backend.hpp"
 #include "session/job_core.hpp"
+#include "spot/spot.hpp"
 #if defined(__APPLE__)
 #include "gqos.hpp"
 #endif
@@ -379,7 +382,18 @@ TEST(api_hu_set_performance_runtime) {
   CHECK(job->set_performance(api::Performance::kMax, 0).ok());
   CHECK(wait_for(job, [](const api::Progress& p) { return p.perf == api::Performance::kMax; }));
   with_backend(job, [&](HuBackend&) { q = gs::current_thread_qos(); });
+#if defined(__linux__)
+  // Linux classes are nice values: moving a thread back up needs CAP_SYS_NICE or an RLIMIT_NICE allowance
+  // (thread_pool.hpp). Without them the worker keeps Background's class.
+  bool can_raise = false;
+  std::thread([&] {
+    can_raise = gs::set_current_thread_qos(gs::ThreadQos::kBackground) &&
+                gs::set_current_thread_qos(gs::ThreadQos::kUserInteractive);
+  }).join();
+  CHECK(q == (can_raise ? gs::ThreadQos::kUserInteractive : gs::ThreadQos::kUtility));
+#else
   CHECK(q == gs::ThreadQos::kUserInteractive);
+#endif
   CHECK(job->stop().ok());
   CHECK(wait_state(job, api::JobState::kStopped));
   job->close();
@@ -446,6 +460,64 @@ TEST(api_hu_hybrid_fallback_and_failures) {
 }
 
 #if GPUSOLVER_HAS_GPU_DEVICE
+// The automatic backend (spot::auto_backend): engine options without "backend" let the engine pick cpu where
+// the hybrid would not pay off (this small turn spot's arena fits any CPU's cache); an explicit "hybrid" is
+// respected (api_hu_hybrid_warmup).
+TEST(api_hu_automatic_backend) {
+  const spot::GpuLimits gpu = spot::gpu_limits();
+  if (gpu.device.empty() || platform::last_level_cache_bytes() == 0) {
+    std::printf("  (skipped: no GPU device or cache size unknown)\n");
+    return;
+  }
+  auto job = make_job();
+  api::EngineOptions eo = cpu_options(2);
+  eo.engine_json = R"({"isomorphism":true})";
+  CHECK(job->build(kTurnSpot, eo).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  const api::Progress p = job->progress(0);
+  CHECK(p.backend == "cpu");
+  CHECK(log_index(p.log, "Automatic backend: cpu (the arena, ") >= 0);
+  CHECK(log_index(p.log, "hybrid unavailable") < 0);
+  job->close();
+}
+
+#if GPUSOLVER_HAS_CUDA
+// A device allocation failure while the hybrid is set up (another process took the memory) falls back to cpu
+// cleanly: the job builds and solves, the failed solver's device memory is returned (the process ledger is
+// back where it was), the setup gate is released, and the next hybrid build gets the GPU (device_memory.hpp).
+TEST(api_hu_cuda_allocation_failure_falls_back) {
+  auto& ledger = hybrid::DeviceMemoryLedger::process();
+  const size_t before = ledger.in_use();
+  auto job = make_job();
+  api::EngineOptions eo = cpu_options(2);
+  eo.engine_json = R"({"backend":"hybrid"})";
+  ledger.fail_after = 1;  // the second device allocation of the setup fails
+  CHECK(job->build(kTurnSpot, eo).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  ledger.fail_after = -1;
+  api::Progress p = job->progress(0);
+  if (log_index(p.log, "hybrid unavailable (HybridSolver: no CUDA device)") >= 0) {
+    std::printf("  (skipped: no CUDA device)\n");
+    job->close();
+    return;
+  }
+  CHECK(p.backend == "cpu");
+  CHECK(log_index(p.log, "hybrid unavailable (HybridSolver (CUDA): allocating ") >= 0);
+  CHECK_EQ(ledger.in_use(), before);
+  api::Targets t;
+  t.target_metric = 1e-9;
+  t.max_iterations = 4;
+  CHECK(job->go(t).ok());
+  CHECK(wait_state(job, api::JobState::kFinished));
+  CHECK(job->build(kTurnSpot, eo).ok());  // the gate is free and the memory is back: the GPU again
+  CHECK(wait_state(job, api::JobState::kReady));
+  p = job->progress(0);
+  CHECK(p.backend == "hybrid");
+  CHECK(ledger.in_use() > before);
+  job->close();
+}
+#endif
+
 // A hybrid solve shows the "warming GPU" phase during its first batch and logs it.
 TEST(api_hu_hybrid_warmup) {
   auto job = make_job();

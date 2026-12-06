@@ -5,6 +5,7 @@
 
 #include "gpusolver/build_info.hpp"
 #include "gpusolver/isomorphism.hpp"
+#include "gpusolver/platform.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_hybrid.hpp"  // GPUSOLVER_HAS_GPU_DEVICE
@@ -20,6 +21,22 @@ HuBackend::HuBackend(HuBackendOptions opts) : opts_(std::move(opts)) {
 }
 
 HuBackend::~HuBackend() = default;
+
+#if GPUSOLVER_HAS_GPU_DEVICE
+namespace {
+// True if the engine options name the backend; otherwise "hybrid" is the default and the automatic rule
+// (spot::auto_backend: cpu when the arena fits the CPU's cache) may pick cpu.
+bool backend_given(const std::string& engine_json) {
+  try {
+    const json::Value v = json::parse(engine_json);
+    const json::Value* b = v.is_object() ? v.opt("backend") : nullptr;
+    return b && b->is_string();
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+}  // namespace
+#endif
 
 ThreadQos HuBackend::qos_for(api::Performance perf) {
   switch (perf) {
@@ -67,7 +84,15 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
   const int threads = req.options.threads;  // 0 = all cores
   std::string fallback;
 #if GPUSOLVER_HAS_GPU_DEVICE
-  if (eopt_.backend == "hybrid") {
+  bool hybrid = eopt_.backend == "hybrid";
+  if (hybrid && !backend_given(req.options.engine_json)) {  // automatic choice (spot::auto_backend)
+    const spot::AutoBackend a = spot::auto_backend(
+        spot::arena_bytes(*tree_, spot_.board, hands, eopt_.isomorphism), {hands[0].size(), hands[1].size()},
+        platform::last_level_cache_bytes(), spot::gpu_limits());
+    if (!a.hybrid) log("Automatic backend: cpu (" + a.reason + ")");
+    hybrid = a.hybrid;
+  }
+  if (hybrid) {
     try {
       if (eopt_.test_fail_hybrid) throw std::runtime_error("HybridSolver: test-induced failure");
       HybridSolverOptions o;

@@ -13,11 +13,13 @@
 #include <string_view>
 #include <vector>
 
+#include "gpusolver/action_tree.hpp"
 #include "gpusolver/api/poker.hpp"
 #include "gpusolver/api/types.hpp"
 #include "gpusolver/cards.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/tree_config.hpp"
+#include "gpusolver/tree_layout.hpp"
 
 namespace gs::spot {
 
@@ -116,6 +118,7 @@ HuSpot compile(const std::string& json_text);
 inline constexpr const char* kHuEngineId = "hu_postflop";
 struct HuEngineOptions {
   std::string backend = "hybrid";  // "hybrid" | "cpu"
+  bool backend_given = false;      // "backend" was in the options (else the automatic rule, auto_backend())
   bool isomorphism = true;
 };
 // Parses EngineOptions::engine_json (empty = defaults). Throws std::invalid_argument naming the bad member.
@@ -124,10 +127,80 @@ api::EngineInfo hu_engine_info();
 api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& opts);
 // Exact board counts per street {flop, turn, river} for a compiled spot (with or without isomorphism).
 std::array<int64_t, kNumStreets> board_counts(const HuSpot& s, bool isomorphism);
+// The same from the root board and the private hands (what HuBackend has before building a solver).
+std::array<int64_t, kNumStreets> board_counts(Street initial, const std::vector<Card>& board,
+                                              const std::array<PrivateHands, 2>& hands, bool isomorphism);
 // Bytes of the CPU / hybrid engines' TreeLayout arena (CpuEngine layout options).
 uint64_t arena_bytes(const HuSpot& s, bool isomorphism);
+uint64_t arena_bytes(const ActionTree& tree, const std::vector<Card>& board,
+                     const std::array<PrivateHands, 2>& hands, bool isomorphism);
 uint64_t available_memory_bytes();  // platform::available_memory_bytes (gpusolver/platform.hpp)
-uint64_t gpu_max_buffer_bytes();    // largest GPU buffer: MTLDevice.maxBufferLength; 0 without a GPU backend
+// The CPU / hybrid engines' arena layout options (CpuEngine's).
+LayoutOptions engine_layout(bool isomorphism);
+
+// ---------------------------------------------------------------------------------------------------------
+// The hybrid backend before anything is built: GPU limits, the device-memory prediction, the automatic
+// backend choice (docs/design/eng_followups.md §1, §2)
+// ---------------------------------------------------------------------------------------------------------
+// What the build's GPU device offers the hybrid backend. Device-neutral; one implementation per device:
+// src/spot/gpu_limits.mm (Metal), gpu_limits_cuda.cpp (CUDA), gpu_limits_none.cpp (no GPU backend).
+struct GpuLimits {
+  std::string device;  // the GPU's name; empty: no usable device (build without a GPU backend, or none found)
+  bool resident = false;  // the hybrid keeps the offloaded boards in the device's own memory (CUDA, §5.2);
+                          // false: unified memory, the arena itself is the GPU's buffer (Metal)
+  uint64_t max_buffer_bytes = 0;  // unified: the arena must fit one GPU buffer (MTLDevice.maxBufferLength)
+  // Resident: device memory a hybrid solve may use now (the free memory less the reserve, as CudaDevice
+  // computes it at setup), and the device's total.
+  uint64_t memory_available = 0, memory_total = 0;
+  double default_fraction = 0;          // gpu_fraction the hybrid uses by default on this device
+  int default_parts = 0;                // command buffers / streams per traversal by default
+  uint64_t max_threadgroup_memory = 0;  // per threadgroup (block): the lane choice
+  // Resident: persistent threadgroups per part the device uses by default for a kernel with `lanes` terminal
+  // lanes and `concat_stride` (CUDA: one wave); 0 = unknown. Null when not applicable.
+  int (*threadgroups)(int lanes, bool raked, uint32_t concat_stride) = nullptr;
+  // The automatic backend rule's thresholds for this device (auto_backend(); measured, eng_followups.md §2):
+  // the hybrid needs an arena of more than min_arena_per_cache x the CPU's last-level cache and at least
+  // min_hands hands in the smaller range. 0 = no threshold.
+  double min_arena_per_cache = 0;
+  int min_hands = 0;
+};
+GpuLimits gpu_limits();
+uint64_t gpu_max_buffer_bytes();  // gpu_limits().max_buffer_bytes (0 without a unified-memory GPU)
+
+// Prediction of a resident device's share and memory for a spot (estimate(); docs/design/eng_followups.md
+// §1). The model of HybridSolver's resident_bytes() (src/hybrid/hybrid_solver_impl.hpp) from the tree alone:
+// per offloaded river board its regrets and cumulative strategies plus one item and output row per river
+// subtree root; fixed: reach rows of every turn board, the parts' workspaces (an upper bound on the rows a
+// subtree program needs) and the terminal tables (an upper bound). Boards are counted over all turns at once
+// (the solver rounds per turn), so the fraction is approximate; the fixed part errs high.
+struct HybridPlan {
+  double fraction = 0;             // GPU share of the river boards that fits (<= the requested one)
+  int64_t gpu_boards = 0;          // river boards on the GPU
+  uint64_t device_bytes = 0;       // predicted device memory at `fraction`
+  uint64_t host_pinned_bytes = 0;  // pinned host buffers (staging, output rows), part of the host memory
+  uint64_t per_board_bytes = 0, fixed_bytes = 0;  // the model's terms
+  bool fits = false;                              // at least one river board fits the budget
+};
+HybridPlan plan_resident_hybrid(const ActionTree& tree, std::array<int, 2> num_hands,
+                                const std::array<int64_t, kNumStreets>& boards, const GpuLimits& gpu,
+                                uint64_t budget_bytes, double requested_fraction);
+
+// The automatic backend choice, for a hybrid request that did not name the backend (engine options without
+// "backend"; HuBackend, estimate()). An explicit "backend" in the options is always respected. The hybrid
+// does not pay off (measured, eng_followups.md §2) when
+//   * the arena is small relative to the CPU's last-level cache: the CPU's river traversal runs from cache
+//   and
+//     the GPU's fixed costs per traversal (submission, transfers, completion) dominate (S2 turn, 10 MB:
+//     hybrid 0.54x of cpu on the RTX 5070 box; Metal on the M4 Pro loses up to ~0.3 GB), or
+//   * a range is narrow: a GPU threadgroup works on one board's hands, so with a few dozen hands most of its
+//     threads idle (Metal: a 1.8 GB flop with 43 / 19 hands runs at 0.5x of cpu).
+// Thresholds per device: GpuLimits::min_arena_per_cache and min_hands.
+struct AutoBackend {
+  bool hybrid = true;  // false: run cpu
+  std::string reason;  // why cpu (for logs and the estimate's warnings); empty when hybrid
+};
+AutoBackend auto_backend(uint64_t arena_bytes, std::array<int, 2> num_hands, uint64_t cache_bytes,
+                         const GpuLimits& gpu);
 
 // ---------------------------------------------------------------------------------------------------------
 // PioSOLVER tree configuration text (decision 3; format: docs/design/spot_adapter.md §6)
