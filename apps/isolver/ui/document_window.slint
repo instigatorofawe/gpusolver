@@ -7,12 +7,13 @@
 // separators, named submenus); the C++ side fills each section and submenu model from the command catalog
 // and updates `enabled` / `checked` (items are disabled, never hidden). Every item calls command(id).
 import { Button, ComboBox, Palette } from "std-widgets.slint";
-import { MenuEntry, GridCellData, GridBandData, ActionChipData, ComboRowData, InfoRow } from "types.slint";
+import { MenuEntry, GridCellData, GridBandData, ActionChipData, ComboRowData, InfoRow, SparkData } from "types.slint";
 import { Theme } from "theme.slint";
 import { TreeTab } from "tree_tab.slint";
 import { BrowserTab } from "browser_tab.slint";
 import { LogPane } from "log_pane.slint";
-import { Sparkline } from "sparkline.slint";
+import { Sparkline } from "components/sparkline.slint";
+import { LineBoxData } from "components/line_view.slint";
 
 export component DocumentWindow inherits Window {
     // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
@@ -64,8 +65,8 @@ export component DocumentWindow inherits Window {
     in property <bool> can-stop;
     in property <bool> can-edit-as-new;
     in property <string> readout-text;        // "it 412 | 0.27% pot | 31.4 s"
-    in property <string> spark-commands;
-    in property <string> spark-target;
+    in property <SparkData> spark;            // the toolbar's trend line
+    out property <float> spark-aspect: toolbar-spark.width / Math.max(1px, toolbar-spark.height);
     in-out property <int> perf-index: 0;      // 0 Balanced, 1 Background, 2 Max (the toolbar combo's index)
     in property <bool> perf-enabled: true;
     in property <string> state-text: "Empty";
@@ -92,27 +93,49 @@ export component DocumentWindow inherits Window {
     in property <string> ranges-text;
     in property <string> sizes-text;
     in property <[InfoRow]> stats-rows;
-    in property <string> big-spark-commands;
-    in property <string> big-spark-target;
-    in property <string> big-spark-caption;
+    in property <SparkData> calc-spark;       // the calculation column's trend line
+    out property <float> calc-spark-aspect: tree.spark-aspect;
 
     // ---- Browser tab (S0's SpotWindow inputs).
     in property <bool> has-source;
     in property <string> browser-placeholder: "No tree yet. Build the tree (Tree ▸ Build Tree) to browse it; the unsolved tree shows uniform strategies.";
     in property <[GridCellData]> grid-cells;
     in property <[GridBandData]> grid-bands;
+    in property <[string]> grid-descriptions;
+    in property <[int]> grid-selected;
+    in-out property <int> grid-focus-cell: -1;
     in property <string> grid-title;
     in property <bool> grid-dimmed: false;
+    in property <bool> show-heat;
+    in property <[color]> heat-stops;
+    in property <string> heat-low;
+    in property <string> heat-mid;
+    in property <string> heat-high;
+    in property <string> heat-description;
     in property <[ActionChipData]> actions;
     in property <[GridBandData]> mix-bands;
-    in property <string> line-text;
+    in property <[int]> chip-selected;
+    in property <[int]> chip-states;
+    in property <[string]> chip-descriptions;
+    in property <[LineBoxData]> line-boxes;
     in property <string> node-info;
     in-out property <string> node-path;
     in property <int> view-mode: 0;
     in property <int> pinned-cell: -1;
     in property <string> combo-title;
+    in property <string> combo-caption;
     in property <[ComboRowData]> combo-rows;
     in property <[string]> combo-columns;
+    in property <[int]> combo-matrix;
+    in property <[string]> combo-matrix-rows;
+    in property <[string]> combo-matrix-columns;
+    in property <ComboRowData> combo-class-row;
+    in property <[string]> combo-statuses;
+    in property <[string]> combo-descriptions;
+    in property <int> combo-sort-column: -1;
+    in property <bool> combo-sort-descending: true;
+    in property <string> combo-empty-text: "Hover or click a hand in the grid";
+    in property <bool> combo-frozen;
     in property <[[StandardListViewItem]]> action-rows;
     in property <string> error-text;
     in property <bool> show-node-panel: true;
@@ -122,7 +145,17 @@ export component DocumentWindow inherits Window {
     callback node-entered(string);
     callback cell-hovered(int);
     callback cell-clicked(int);
+    callback cell-toggled(int);
+    callback cell-activated(int);
+    callback focus-moved(int);
+    callback freeze-changed(bool);
     callback action-clicked(int, bool);
+    callback filter-cleared();
+    callback line-action-clicked(int, int);
+    callback line-chance-clicked(int);
+    callback line-box-clicked(int);
+    callback combo-sort-requested(int);
+    callback combo-copy-requested();
     callback take-action(int /* display index 0..8 */);
 
     // ---- Focus: while a text field has focus the C++ side drops the text-editing shortcuts (⌘C, ⌘V,
@@ -165,6 +198,11 @@ export component DocumentWindow inherits Window {
     out property <length> log-content-height: log.scroll-height;
     out property <length> log-visible-height: log.scroll-visible;
     out property <bool> browser-keys-focused: browser.keys-focused;
+    out property <length> summary-x: browser.summary-x;
+    out property <length> summary-y: browser.summary-y;
+    out property <length> line-x: browser.line-x;
+    out property <length> line-y: browser.line-y;
+    out property <length> line-box-width: browser.line-box-width;
     out property <length> tab-browser-x: tab-browser-button.absolute-position.x + tab-browser-button.width / 2;
     out property <length> tab-browser-y: tab-browser-button.absolute-position.y + tab-browser-button.height / 2;
     out property <length> tab-tree-x: tab-tree-button.absolute-position.x + tab-tree-button.width / 2;
@@ -379,10 +417,16 @@ export component DocumentWindow inherits Window {
                     min-width: 220px;
                     font-size: Theme.font-normal;
                 }
-                Sparkline {
+                toolbar-spark := Sparkline {
                     width: 80px;
-                    commands: spark-commands;
-                    target-commands: spark-target;
+                    background: Theme.panel-bg;
+                    commands: spark.commands;
+                    view-width: spark.view-width;
+                    last-x: spark.last-x;
+                    last-y: spark.last-y;
+                    target-y: spark.target-y;
+                    description: spark.description;
+                    empty-text: "";
                 }
                 Rectangle { horizontal-stretch: 1; }
                 perf-combo := ComboBox {
@@ -416,10 +460,13 @@ export component DocumentWindow inherits Window {
                 Button { text: "Rebuild"; clicked => { root.command("tree.build"); } }
             }
         }
-        // ---- The two tabs (both kept alive; only one is visible)
+        // ---- The two tabs (both kept alive; only one is visible). Each has the area's geometry explicitly, so
+        // neither adds its minimum size to the window's (the hidden browser's minimum height pushed the
+        // window past 840 px, and the log pane and status bar below the window's edge).
         Rectangle {
             vertical-stretch: 1;
             tree := TreeTab {
+                x: 0; y: 0; width: parent.width; height: parent.height;
                 visible: tab == 0;
                 browse-mode: root.browse-mode;
                 spot-name: root.spot-name;
@@ -428,9 +475,7 @@ export component DocumentWindow inherits Window {
                 ranges-text: root.ranges-text;
                 sizes-text: root.sizes-text;
                 stats-rows: root.stats-rows;
-                spark-commands: root.big-spark-commands;
-                spark-target: root.big-spark-target;
-                spark-caption: root.big-spark-caption;
+                spark: root.calc-spark;
                 can-build: root.can-build;
                 can-go: root.can-go;
                 can-stop: root.can-stop;
@@ -441,24 +486,48 @@ export component DocumentWindow inherits Window {
                 command(id) => { root.command(id); }
             }
             browser := BrowserTab {
+                x: 0; y: 0; width: parent.width; height: parent.height;
                 visible: tab == 1;
                 has-source: root.has-source;
                 placeholder-text: root.browser-placeholder;
                 can-build: root.can-build;
                 grid-cells: root.grid-cells;
                 grid-bands: root.grid-bands;
+                grid-descriptions: root.grid-descriptions;
+                grid-selected: root.grid-selected;
+                grid-focus-cell <=> root.grid-focus-cell;
                 grid-title: root.grid-title;
                 grid-dimmed: root.grid-dimmed;
+                show-heat: root.show-heat;
+                heat-stops: root.heat-stops;
+                heat-low: root.heat-low;
+                heat-mid: root.heat-mid;
+                heat-high: root.heat-high;
+                heat-description: root.heat-description;
                 actions: root.actions;
                 mix-bands: root.mix-bands;
-                line-text: root.line-text;
+                chip-selected: root.chip-selected;
+                chip-states: root.chip-states;
+                chip-descriptions: root.chip-descriptions;
+                line-boxes: root.line-boxes;
                 node-info: root.node-info;
                 node-path <=> root.node-path;
                 view-mode: root.view-mode;
                 pinned-cell: root.pinned-cell;
                 combo-title: root.combo-title;
+                combo-caption: root.combo-caption;
                 combo-rows: root.combo-rows;
                 combo-columns: root.combo-columns;
+                combo-matrix: root.combo-matrix;
+                combo-matrix-rows: root.combo-matrix-rows;
+                combo-matrix-columns: root.combo-matrix-columns;
+                combo-class-row: root.combo-class-row;
+                combo-statuses: root.combo-statuses;
+                combo-descriptions: root.combo-descriptions;
+                combo-sort-column: root.combo-sort-column;
+                combo-sort-descending: root.combo-sort-descending;
+                combo-empty-text: root.combo-empty-text;
+                combo-frozen: root.combo-frozen;
                 action-rows: root.action-rows;
                 error-text: root.error-text;
                 show-node-panel: root.show-node-panel;
@@ -472,7 +541,17 @@ export component DocumentWindow inherits Window {
                 node-entered(t) => { root.node-entered(t); }
                 cell-hovered(c) => { root.cell-hovered(c); }
                 cell-clicked(c) => { root.cell-clicked(c); }
+                cell-toggled(c) => { root.cell-toggled(c); }
+                cell-activated(c) => { root.cell-activated(c); }
+                focus-moved(c) => { root.focus-moved(c); }
+                freeze-changed(f) => { root.freeze-changed(f); }
                 action-clicked(a, add) => { root.action-clicked(a, add); }
+                filter-cleared => { root.filter-cleared(); }
+                line-action-clicked(b, a) => { root.line-action-clicked(b, a); }
+                line-chance-clicked(b) => { root.line-chance-clicked(b); }
+                line-box-clicked(b) => { root.line-box-clicked(b); }
+                combo-sort-requested(c) => { root.combo-sort-requested(c); }
+                combo-copy-requested => { root.combo-copy-requested(); }
                 take-action(i) => { root.take-action(i); }
                 copy-log => { root.copy-log(); }
                 copy-last-log => { root.copy-last-log(); }

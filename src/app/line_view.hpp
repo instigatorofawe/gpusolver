@@ -2,6 +2,10 @@
 // panel; D16 frequencies in every box; D15 v0.1 cut on re-branch). The Slint components only draw these;
 // the poker logic (labels in the current units, Pio band order, the taken action, isomorphic cards) is
 // here, where it is tested. Port of the SwiftUI LineView / ValueDisplay logic (b845c16 PokerUI).
+//
+// The one line model of the app: BrowserModel::line_boxes() builds it and the LineView component's feed
+// (apps/isolver component_adapters, pk::LineFeed) draws it. s1/core and s1/components each had a LineBox
+// in gs::app, which broke the ODR (two layouts behind one mangled name); they were merged here.
 #pragma once
 
 #include <cstdint>
@@ -27,7 +31,7 @@ struct LineItem {
   std::string label;   // in the current units
   std::string freq_text;
   double freq = 0;     // range frequency at the node (0..1)
-  bool taken = false;  // the action taken on this line
+  bool taken = false;  // the action taken on this line (never in the current box)
   Rgb color;
   std::string help;
 };
@@ -37,12 +41,16 @@ struct LineBox {
   Kind kind = Kind::kDecision;
   std::string path;   // canonical path of the box's node
   std::string pio_id;
-  std::string title;  // "OOP 55", "TURN  73", "END  91"
+  std::string title;  // "OOP 55" (actor and pot before acting), "TURN", "RIVER", "FOLD", "SHOWDOWN"
   std::string help;   // "r:0:c:b18  ·  pot 73  ·  stacks OOP 957 / IP 957"
-  bool current = false;
+  // Accessible text: "OOP 55: Bet 18 27%, Check 73% (taken)"; chance: "Turn 8♦, solved as 8♣"
+  std::string description;
+  bool current = false;         // the last box (the node shown)
   std::vector<LineItem> items;  // decisions: actions in display (band) order
   std::string card;             // chance: the card dealt on this line ("8d"), "" when none yet
+  int card_index = -1;          // chance: that card (cards.hpp numbering), -1 when none yet
   std::string solved_as;        // chance: the isomorphic card it was solved as ("8c"), "" when the same
+  bool isomorphic() const { return !solved_as.empty(); }  // "~" in the line view (gui.md §2.5)
 };
 
 struct LineOptions {

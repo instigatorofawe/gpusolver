@@ -104,6 +104,7 @@ class BrowserModel {
   std::string node_id(NodeIdForm form) const;  // of path() (the requested node), Pio or canonical
   std::vector<int64_t> root_stacks() const;    // chips behind at the root, per seat (from the line)
   NumberFormat number_format() const;          // units of view(), big blind of appearance()
+  GridOptions grid_options() const;            // what the grid is built with (the heat legend's scale)
 
   // Called on the UI thread after the snapshot, loading flag, error or view changed.
   std::function<void()> on_changed;
@@ -114,7 +115,6 @@ class BrowserModel {
  private:
   struct Shared;  // state the query thread may touch (watermark, alive flag)
   void request(const std::string& path, bool with_values);
-  GridOptions grid_options() const;
   bool needs_query(
       ViewMode mode) const;  // `mode` needs fields neither the pending query nor the snapshot has
   void notify();

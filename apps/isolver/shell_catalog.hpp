@@ -1,12 +1,10 @@
 // The shell's view of the command catalog (gui.md §2.12 "Interaction model: menus and shortcuts").
 //
-// The C3' catalog (src/app/commands.hpp) holds the v0.1 commands S0 needed. The shell adds the rest of the
-// §2.12 menu bar here: the v0.2 / v0.3 items (shown disabled, never hidden), the radio items of the
-// submenus (Units, Grid Player, Performance, Backend, Cell Fill, Panels), the window items and the File /
-// Edit items a document app needs (Save Spot As, Cut, Select All). A command id found in the core catalog
-// always takes the core's title and shortcut, so when s1/core moves an item into src/app nothing changes
-// here except that the shell's duplicate entry becomes dead (the integrator removes it; see
-// docs/design/gui_s1_shell.md). Pure C++: no Slint, unit-tested in apps/isolver/tests.
+// The C3' catalog (src/app/commands.hpp) holds every v0.1 command, with its title, shortcut, submenu and
+// whether it is checkable. The shell adds the rest of the §2.12 menu bar here: the v0.2 / v0.3 items (shown
+// disabled, never hidden), the window items, Revert, the Open Recent / Load Range helpers and the Analysis
+// and Favorites menus. The shell never redefines a core id (tested), and the layout places every core
+// command where its Command::submenu says (tested). Pure C++: no Slint, unit-tested in apps/isolver/tests.
 //
 // menu_layout() says where every item sits: which top-level menu, which section ("s0", "s1", ...: a
 // separator between sections) or which submenu ("sub:units"). The .slint menu bar has the same static shape
@@ -54,7 +52,8 @@ struct ShellCommand {
   std::string owner;            // the later package that implements a v0.1 item ("U3", "U4a"): disabled
   std::string pio;              // Pio's key where ours differs (gui.md §2.14), for the cheat sheet
   std::string extra_keys;       // more keys handled by the browser ("Space (browser)")
-  bool checkable = false;       // a radio / toggle item
+  bool checkable = false;       // a radio / toggle item (core: Command::checkable)
+  std::string submenu;          // core: Command::submenu (the submenu title it belongs in)
   bool from_core = false;       // found in gs::app::commands()
   bool later() const { return since != "v0.1"; }
   std::string menu_title() const;  // title + bare-key glyph + version suffix
@@ -73,6 +72,7 @@ struct SubmenuInfo {
   std::string_view slot;
   ShellMenu menu;
   std::string_view title;
+  std::string_view anchor = "";  // the core command this dynamic submenu stands for (file.open_recent, ...)
 };
 std::span<const SubmenuInfo> submenus();
 // The number of sections ("s0".."s<N-1>") the .slint shape has for a menu.
@@ -85,6 +85,14 @@ std::optional<ShellCommand> find_shell_command(std::string_view id);
 std::vector<ShellCommand> all_commands();
 // Core commands the layout does not place (must be empty: tested; a new core command needs a slot).
 std::vector<std::string> unplaced_core_commands();
+// Where an id sits: its layout slot, or for a submenu anchor (file.open_recent) the submenu itself.
+std::optional<MenuSlot> slot_of(std::string_view id);
+bool is_submenu_anchor(std::string_view id);
+// Core commands whose slot disagrees with the core catalog: another top-level menu, a Command::submenu other
+// than the slot's submenu title, or a plain item placed in a submenu ("id:problem"; must be empty: tested).
+std::vector<std::string> misplaced_core_commands();
+// Shell extras that reuse a core id (must be empty: tested; the shell's entry would be dead).
+std::vector<std::string> shadowed_core_ids();
 // Pairs of ids that share a shortcut across the merged catalog, platform system items included (must be
 // empty: tested; run in the gate as well so an integration that adds a core shortcut is caught).
 std::vector<std::pair<std::string, std::string>> merged_duplicate_shortcuts();

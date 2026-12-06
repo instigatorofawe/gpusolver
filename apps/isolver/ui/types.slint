@@ -69,3 +69,14 @@ export struct PathEntry {
     is-dir: bool,
     detail: string,      // size or ""
 }
+
+// S1 integration: the inputs of one C10' Sparkline (gs::app::sparkline_path: SVG commands in a
+// view-width x 100 viewbox, the last point, the target line, the accessible text).
+export struct SparkData {
+    commands: string,
+    view-width: float,
+    last-x: float,
+    last-y: float,
+    target-y: float,
+    description: string,
+}

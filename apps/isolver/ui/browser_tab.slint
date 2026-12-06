@@ -1,34 +1,66 @@
-// Tab 2, "Browser" (gui.md §2.5 large layout), S1 scaffold: the line summary and node field on top, the
-// strategy grid, node panel, view buttons and action table in the centre, the action summary below, the
-// combo detail and the dock (Log; Range Explorer and Runouts arrive in v0.2) at the bottom. S2's U4a (line
-// view, card picker, vertical browsing) and U4b (view column, grid interactions) replace the contents;
-// the bare keys (1-9, Backspace, Escape, Space) live in this tab's FocusScope (gui_contracts.md §3.1 rule 3).
+// Tab 2, "Browser" (gui.md §2.5 large layout): the line view and node field on top, the strategy grid
+// (with the heat legend in the value modes), node panel, view buttons and action table in the centre, the
+// action summary below, the combo detail and the dock (Log; Range Explorer and Runouts arrive in v0.2) at
+// the bottom. The components are the C10' ones bound per gui_s1_components.md §4.2: grid selection, keyboard
+// focus and the ⌥ freeze, the action filter (chip states, 25% alpha), the combo suit matrix and its sort,
+// the line view's re-branching. S2's U4a (card picker, vertical browsing) and U4b (view column) add to it.
+// The bare keys (1-9, Backspace, Escape, Space) live in this tab's FocusScope (gui_contracts.md §3.1 rule 3).
 import { Button, LineEdit, StandardTableView, Palette } from "std-widgets.slint";
 import { GridCellData, GridBandData, ActionChipData, ComboRowData } from "types.slint";
 import { Theme } from "theme.slint";
 import { StrategyGrid } from "components/strategy_grid.slint";
 import { ActionSummary } from "components/action_summary.slint";
 import { ComboDetail } from "components/combo_detail.slint";
+import { HeatLegend } from "components/heat_map.slint";
+import { LineView, LineBoxData } from "components/line_view.slint";
 import { LogPane } from "log_pane.slint";
 
 export component BrowserTab inherits Rectangle {
     in property <bool> has-source;
     in property <string> placeholder-text: "No tree yet. Build the tree to browse it; the unsolved tree shows uniform strategies.";
     in property <bool> can-build;
+    // Grid.
     in property <[GridCellData]> grid-cells;
     in property <[GridBandData]> grid-bands;
+    in property <[string]> grid-descriptions;
+    in property <[int]> grid-selected;
+    in-out property <int> grid-focus-cell: -1;
     in property <string> grid-title;
     in property <bool> grid-dimmed;
+    in property <int> pinned-cell: -1;
+    // Heat legend (value modes).
+    in property <bool> show-heat;
+    in property <[color]> heat-stops;
+    in property <string> heat-low;
+    in property <string> heat-mid;
+    in property <string> heat-high;
+    in property <string> heat-description;
+    // Action summary and filter.
     in property <[ActionChipData]> actions;
     in property <[GridBandData]> mix-bands;
-    in property <string> line-text;
+    in property <[int]> chip-selected;
+    in property <[int]> chip-states;
+    in property <[string]> chip-descriptions;
+    // Line view.
+    in property <[LineBoxData]> line-boxes;
     in property <string> node-info;
     in-out property <string> node-path;
     in property <int> view-mode;
-    in property <int> pinned-cell: -1;
+    // Combo detail.
     in property <string> combo-title;
+    in property <string> combo-caption;
     in property <[ComboRowData]> combo-rows;
     in property <[string]> combo-columns;
+    in property <[int]> combo-matrix;
+    in property <[string]> combo-matrix-rows;
+    in property <[string]> combo-matrix-columns;
+    in property <ComboRowData> combo-class-row;
+    in property <[string]> combo-statuses;
+    in property <[string]> combo-descriptions;
+    in property <int> combo-sort-column: -1;
+    in property <bool> combo-sort-descending: true;
+    in property <string> combo-empty-text: "Hover or click a hand in the grid";
+    in property <bool> combo-frozen;
     in property <[[StandardListViewItem]]> action-rows;
     in property <string> error-text;
     in property <bool> show-node-panel: true;
@@ -42,7 +74,17 @@ export component BrowserTab inherits Rectangle {
     callback node-entered(string);
     callback cell-hovered(int);
     callback cell-clicked(int);
+    callback cell-toggled(int);
+    callback cell-activated(int);
+    callback focus-moved(int);
+    callback freeze-changed(bool);
     callback action-clicked(int, bool);
+    callback filter-cleared();
+    callback line-action-clicked(int /* box */, int /* engine action */);
+    callback line-chance-clicked(int /* box */);
+    callback line-box-clicked(int /* box */);
+    callback combo-sort-requested(int);
+    callback combo-copy-requested();
     callback take-action(int);
     callback copy-log();
     callback copy-last-log();
@@ -51,6 +93,11 @@ export component BrowserTab inherits Rectangle {
     out property <length> grid-y: grid.absolute-position.y;
     out property <length> grid-width: grid.width;
     out property <length> grid-height: grid.height;
+    out property <length> summary-x: summary.absolute-position.x;
+    out property <length> summary-y: summary.absolute-position.y;
+    out property <length> line-x: line.absolute-position.x;
+    out property <length> line-y: line.absolute-position.y;
+    out property <length> line-box-width: line.box-width;
     out property <bool> keys-focused: keys.has-focus;
     public function focus-node-field() { node-field.focus(); }
     public function focus-browser() { keys.focus(); }
@@ -71,31 +118,47 @@ export component BrowserTab inherits Rectangle {
         KeyBinding { keys: @keys(Space); activated => { root.command("view.units"); } }
 
         VerticalLayout {
-            // ---- Line and node field (U4a replaces the line text with the line view)
+            // ---- Line view and node field
             Rectangle {
-                height: 34px;
+                height: 112px;
                 background: Theme.panel-bg;
                 HorizontalLayout {
-                    padding-left: 10px;
+                    padding-left: 4px;
                     padding-right: 6px;
                     padding-top: 3px;
                     padding-bottom: 3px;
                     spacing: 8px;
-                    Text { text: line-text; color: Theme.text; vertical-alignment: center; font-size: Theme.font-normal; horizontal-stretch: 1; overflow: elide; }
-                    if error-text != "": Text { text: error-text; color: #ff8a80; vertical-alignment: center; font-size: Theme.font-normal; }
-                    Text { text: "Node"; color: Theme.text-dim; vertical-alignment: center; }
-                    node-field := LineEdit {
-                        width: 240px;
-                        enabled: has-source;
-                        text <=> root.node-path;
-                        placeholder-text: "r:0:c:b18 or X/B18";
-                        accepted(t) => { root.node-entered(t); keys.focus(); }
+                    line := LineView {
+                        horizontal-stretch: 1;
+                        boxes: line-boxes;
+                        action-clicked(b, a) => { root.line-action-clicked(b, a); }
+                        chance-clicked(b) => { root.line-chance-clicked(b); }
+                        box-clicked(b) => { root.line-box-clicked(b); }
                     }
-                    Button {
-                        text: "Copy";
-                        enabled: has-source;
-                        clicked => { root.command("browser.copy_node_id"); }
-                        Tooltip { text: @markdown("\{tip-copy-node}"); }
+                    VerticalLayout {
+                        width: 250px;
+                        spacing: 4px;
+                        alignment: start;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Node"; color: Theme.text-dim; vertical-alignment: center; }
+                            node-field := LineEdit {
+                                enabled: has-source;
+                                text <=> root.node-path;
+                                placeholder-text: "r:0:c:b18 or X/B18";
+                                accepted(t) => { root.node-entered(t); keys.focus(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            Button {
+                                text: "Copy Node ID";
+                                enabled: has-source;
+                                clicked => { root.command("browser.copy_node_id"); }
+                                Tooltip { text: @markdown("\{tip-copy-node}"); }
+                            }
+                        }
+                        if error-text != "": Text { text: error-text; color: #ff8a80; font-size: Theme.font-small; wrap: word-wrap; }
                     }
                 }
             }
@@ -113,10 +176,25 @@ export component BrowserTab inherits Rectangle {
                             vertical-stretch: 1;
                             cells: grid-cells;
                             bands: grid-bands;
+                            descriptions: grid-descriptions;
+                            selected-cells: grid-selected;
+                            focus-cell <=> root.grid-focus-cell;
                             dimmed: grid-dimmed;
                             pinned-cell: root.pinned-cell;
                             cell-hovered(c) => { root.cell-hovered(c); }
                             cell-clicked(c) => { root.cell-clicked(c); keys.focus(); }
+                            cell-double-clicked(c) => { root.cell-activated(c); }
+                            cell-toggled(c) => { root.cell-toggled(c); keys.focus(); }
+                            cell-activated(c) => { root.cell-activated(c); }
+                            focus-moved(c) => { root.focus-moved(c); }
+                            freeze-changed(f) => { root.freeze-changed(f); }
+                        }
+                        if show-heat: HeatLegend {
+                            stops: heat-stops;
+                            low-label: heat-low;
+                            mid-label: heat-mid;
+                            high-label: heat-high;
+                            description: heat-description;
                         }
                     }
                     // Node panel, view buttons, action table
@@ -160,28 +238,45 @@ export component BrowserTab inherits Rectangle {
                     }
                 }
             }
-            ActionSummary {
+            summary := ActionSummary {
                 height: 62px;
                 actions: actions;
                 mix-bands: mix-bands;
+                selected: chip-selected;
+                chip-states: chip-states;
+                descriptions: chip-descriptions;
                 action-clicked(a, add) => { root.action-clicked(a, add); }
+                filter-cleared => { root.filter-cleared(); }
             }
             if show-combo-detail || show-dock: HorizontalLayout {
                 vertical-stretch: 1;
-                min-height: 140px;
+                min-height: 196px;
                 spacing: 6px;
                 padding-left: 6px;
                 padding-right: 6px;
                 padding-bottom: 6px;
                 if show-combo-detail: ComboDetail {
-                    horizontal-stretch: 1;
-                    min-width: 320px;
+                    horizontal-stretch: 3;
+                    min-width: 420px;
                     title: combo-title;
+                    caption: combo-caption;
                     rows: combo-rows;
                     columns: combo-columns;
+                    matrix: combo-matrix;
+                    matrix-rows: combo-matrix-rows;
+                    matrix-columns: combo-matrix-columns;
+                    class-row: combo-class-row;
+                    statuses: combo-statuses;
+                    descriptions: combo-descriptions;
+                    sort-column: combo-sort-column;
+                    sort-descending: combo-sort-descending;
+                    empty-text: combo-empty-text;
+                    frozen: combo-frozen;
+                    sort-requested(c) => { root.combo-sort-requested(c); }
+                    copy-requested => { root.combo-copy-requested(); }
                 }
                 if show-dock: VerticalLayout {
-                    horizontal-stretch: 1;
+                    horizontal-stretch: 2;
                     spacing: 2px;
                     HorizontalLayout {
                         spacing: 4px;

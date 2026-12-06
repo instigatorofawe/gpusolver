@@ -224,14 +224,28 @@ int main(int argc, char** argv) {
     if (gallery) return run_gallery(o.auto_quit_s, o.snapshot);
     if (!gate_dir.empty()) {
       fs::create_directories(gate_dir);
+      gate_dir = fs::absolute(gate_dir)
+                     .lexically_normal()
+                     .string();  // the in-app dialog resolves paths from its folder
       if (o.config_dir.empty()) o.config_dir = fs::path(gate_dir) / "config";
       if (o.auto_quit_s <= 0) o.auto_quit_s = 150;  // a stuck gate still ends (and fails)
       o.file_dialog = "inapp";                      // the gate scripts its dialogs
       o.files = {isolver::prepare_gate(gate_dir)};
+      o.library_root = fs::path(gate_dir) / "library";
       o.autostart = false;                          // the gate starts the first document's solve itself
     }
+    // A smoke run's own temporary config directory (settings, state, library) goes when the run ends,
+    // after the App (declared below, so destroyed first).
+    struct RemoveDir {
+      fs::path dir;
+      ~RemoveDir() {
+        std::error_code ec;
+        if (!dir.empty()) fs::remove_all(dir, ec);
+      }
+    } smoke_tmp;
     if (smoke) {
-      if (o.config_dir.empty()) o.config_dir = temp_config_dir("smoke");
+      if (o.config_dir.empty()) smoke_tmp.dir = o.config_dir = temp_config_dir("smoke");
+      o.library_root = o.config_dir / "library";
       if (o.auto_quit_s <= 0) o.auto_quit_s = 90;
       o.autostart = true;
       o.restore_state = false;

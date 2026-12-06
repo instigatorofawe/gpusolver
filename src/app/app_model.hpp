@@ -88,6 +88,11 @@ class AppModel {
   void update_settings(const Settings& s);
   std::function<void(Workspace&)> on_settings_applied;
 
+  // File ▸ Open Recent changed (a file was opened or saved): the shell rebuilds its menus.
+  std::function<void()> on_recent_changed;
+  // Lets the shell adjust what every new Workspace gets (the launch overrides of WorkspaceEnv).
+  std::function<void(WorkspaceEnv&)> customize_env;
+
   // ---- Favorites (D36): the current node of `w` (needs a saved or opened solution: its solution_id).
   bool add_favorite(const Workspace& w);
   bool is_favorite(const Workspace& w) const;

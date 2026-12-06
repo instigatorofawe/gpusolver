@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <nlohmann/json.hpp>
 
 #include "adapters.hpp"
 #include "app/paths.hpp"
@@ -11,6 +12,7 @@
 #include "platform.hpp"
 #include "png.hpp"
 #include "shell_catalog.hpp"
+#include "shell_store.hpp"
 
 namespace isolver {
 
@@ -74,21 +76,66 @@ bool snapshot_window(const slint::Window& w, const std::string& png, std::string
   return write_png_rgba(png, reinterpret_cast<const uint8_t*>(buf->begin()), buf->width(), buf->height(), error);
 }
 
+namespace {
+
+gs::app::AppPaths app_paths(const LaunchOptions& o, const fs::path& exe) {
+  gs::app::AppPaths p =
+      o.config_dir.empty() ? gs::app::AppPaths::defaults() : gs::app::AppPaths::under(o.config_dir);
+  p.templates_dir = builtin_templates_dir(exe, GPUSOLVER_SOURCE_DIR);
+  return p;
+}
+
+// A fresh config dir with a library root of its own (gate, smoke): written before the AppModel loads.
+void seed_library_root(const LaunchOptions& o, const fs::path& settings_file) {
+  std::error_code ec;
+  if (o.library_root.empty() || fs::exists(settings_file, ec)) return;
+  gs::app::Settings s;
+  s.files.library_root = o.library_root.string();
+  std::string err;
+  if (!gs::app::save_settings(s, settings_file, &err)) std::fprintf(stderr, "isolver-gui: %s\n", err.c_str());
+}
+
+}  // namespace
+
 App::App(LaunchOptions o, fs::path executable)
     : opt_(std::move(o)),
       exe_(std::move(executable)),
       config_dir_(opt_.config_dir.empty() ? gs::app::settings_dir() : opt_.config_dir),
-      recents_(config_dir_ / "recent.json"),
-      states_(config_dir_ / "windows.json") {
-  std::string err;
-  settings_ = gs::app::load_settings(config_dir_ / "settings.json", &err);
-  if (!err.empty()) std::fprintf(stderr, "isolver-gui: settings: %s (defaults used)\n", err.c_str());
+      model_((seed_library_root(opt_, app_paths(opt_, exe_).settings_file), app_paths(opt_, exe_)),
+             [](gs::app::UiTask t) { slint::invoke_from_event_loop(std::move(t)); }, opt_.engine_id) {
+  // The launch overrides (--engine, --backend, --threads, --target, --max-iters, --measure) reach every
+  // window's Build and Go through the Workspace (WorkspaceEnv).
+  model_.customize_env = [this](gs::app::WorkspaceEnv& e) {
+    e.force_engine_id = true;  // --engine (default hu_postflop) runs every document
+    e.adjust_options = [this](gs::api::EngineOptions& eo) {
+      if (opt_.threads > 0) eo.threads = opt_.threads;
+      if (opt_.backend) {
+        auto j = nlohmann::json::parse(eo.engine_json.empty() ? "{}" : eo.engine_json, nullptr, false);
+        if (!j.is_object()) j = nlohmann::json::object();
+        j["backend"] = *opt_.backend;
+        eo.engine_json = j.dump();
+      }
+    };
+    e.adjust_targets = [this](gs::api::Targets& t) {
+      if (opt_.target) t.target_metric = *opt_.target;
+      if (opt_.max_iters) t.max_iterations = opt_.max_iters;
+      if (opt_.measure_s > 0 && !opt_.target) {  // keep solving through the measurement window
+        t.target_metric = 0.001;
+        t.max_iterations = 0;
+        t.max_seconds = opt_.measure_delay_s + opt_.measure_s + 30;
+      }
+    };
+  };
+  model_.on_settings_applied = [this](gs::app::Workspace& w) {
+    if (Document* d = find_document(&w)) d->apply_settings();
+  };
+  model_.on_recent_changed = [this] { refresh_dynamic_menus(); };
+  model_.load();
+  for (const auto& e : model_.load_errors()) std::fprintf(stderr, "isolver-gui: %s\n", e.c_str());
   dialogs_ = make_file_dialogs(opt_.file_dialog);
-  recents_.load();
-  if (opt_.restore_state) states_.load();
-  templates_ = list_templates(template_dirs(exe_, GPUSOLVER_SOURCE_DIR));
+  reload_templates_and_ranges();
   am_file_ = std::make_shared<slint::VectorModel<MenuEntry>>();
-  am_file_->push_back(catalog_entry("file.new", !templates_.empty()));
+  am_file_->push_back(catalog_entry("file.new"));
   am_file_->push_back(catalog_entry("file.open"));
   am_recent_ = std::make_shared<slint::VectorModel<MenuEntry>>();
   am_window_ = std::make_shared<slint::VectorModel<MenuEntry>>();
@@ -104,9 +151,16 @@ App::App(LaunchOptions o, fs::path executable)
 }
 
 App::~App() {
+  *alive_ = false;
   set_inapp_dialog_setup(nullptr);
   install_quit_handler(nullptr);
   auto_quit_timer_.stop();
+  model_.on_settings_applied = nullptr;
+  model_.on_recent_changed = nullptr;
+  quitting_ = true;  // document_closed must not start a quit (or rewrite the session) from here
+  // close_now detaches each Workspace before the AppModel goes; document_closed moves the document out of
+  // docs_, so walk a copy.
+  for (Document* d : documents()) d->close_now();
   closing_.clear();
   docs_.clear();
 }
@@ -124,6 +178,10 @@ void App::start() {
     request_quit();
   });
   for (const auto& f : opt_.files) open_path(f);
+  // Session restore (Settings ▸ Files ▸ reopen documents): only when nothing was asked for.
+  if (opt_.files.empty() && opt_.restore_state)
+    for (const auto& f : model_.documents_to_reopen()) open_path(f);
+  offer_recovery();
   if (docs_.empty()) {
     if (opt_.defer_untitled) {
       when_launched([this] {
@@ -147,6 +205,37 @@ int App::run() {
   return exit_code_;
 }
 
+// Crash recovery (gui.md §3.8): copies of edited documents left by a previous run that did not quit.
+void App::offer_recovery() {
+  const auto entries = model_.recoveries();
+  if (entries.empty()) return;
+  ConfirmSpec c;
+  c.message = "iSolver did not quit normally. Restore the unsaved changes of " +
+              std::to_string(entries.size()) + (entries.size() == 1 ? " document?" : " documents?");
+  std::string names;
+  for (const auto& e : entries)
+    names += (names.empty() ? "" : ", ") +
+             (e.original.empty() ? std::string("Untitled") : fs::path(e.original).filename().string());
+  c.detail = names + ". Discard deletes the copies; Cancel keeps them for the next launch.";
+  c.accept = "Restore";
+  c.destructive = "Discard";
+  std::weak_ptr<bool> alive = alive_;
+  confirm(c, [this, alive, entries](DialogChoice a) {
+    if (alive.expired() || a == DialogChoice::kCancel) return;
+    for (const auto& e : entries) {
+      if (a == DialogChoice::kDestructive) {
+        gs::app::discard_recovery(e);
+        continue;
+      }
+      gs::api::Status st;
+      if (auto* w = model_.restore_recovery(e, &st))
+        add_document(w);
+      else
+        open_failed(e.copy, st);
+    }
+  });
+}
+
 // ---- Documents -------------------------------------------------------------------------------------------
 
 std::vector<Document*> App::documents() const {
@@ -161,128 +250,133 @@ Document* App::frontmost() const {
   return docs_.empty() ? nullptr : docs_.back().get();
 }
 
+Document* App::find_document(const gs::app::Workspace* ws) const {
+  for (const auto& d : docs_)
+    if (d->workspace() == ws) return d.get();
+  return nullptr;
+}
+
 void App::note_activated(Document& d) { front_serial_ = d.serial(); }
 
-Document* App::open_document(DocumentSource src) {
-  std::unique_ptr<Document> d;
-  const fs::path path = src.path;
-  try {
-    d = std::make_unique<Document>(*this, next_serial_++, std::move(src));
-  } catch (const std::exception& e) {
-    const std::string msg = "Could not open " + path.filename().string() + ": " + e.what();
-    std::fprintf(stderr, "isolver-gui: %s\n", msg.c_str());
-    event("open-failed:" + msg);
-    if (auto* f = frontmost()) f->set_status(msg);
-    return nullptr;
-  }
+bool App::any_document_saving() const {
+  return std::any_of(docs_.begin(), docs_.end(), [](const auto& d) { return d->saving_solution(); });
+}
+
+Document* App::add_document(gs::app::Workspace* ws) {
+  auto d = std::make_unique<Document>(*this, *ws, next_serial_++);
   Document* p = d.get();
   docs_.push_back(std::move(d));
-  std::optional<WindowState> restore;
-  if (opt_.restore_state) restore = states_.get(WindowStateStore::key_for(path));
-  if (restore && path.empty()) {
-    // Untitled windows share one record: cascade so a second one does not cover the first.
-    int untitled = 0;
-    for (const auto& x : docs_) untitled += x->file().empty();
-    restore->x += 24.0 * (untitled - 1);
-    restore->y += 24.0 * (untitled - 1);
+  // The last closed Spot window's frame (UiStateStore "spot"), cascaded while another window sits there.
+  std::optional<gs::app::WindowFrame> frame;
+  if (opt_.restore_state) frame = model_.ui_state().frame("spot");
+  if (frame && frame->valid()) {
+    for (int n = 1; n < 12; ++n) {
+      const bool taken = std::any_of(docs_.begin(), docs_.end(), [&](const auto& o) {
+        if (o.get() == p) return false;
+        const auto f = o->current_frame();
+        return std::abs(f.x - frame->x) < 8 && std::abs(f.y - frame->y) < 8;
+      });
+      if (!taken) break;
+      frame = gs::app::cascade(*model_.ui_state().frame("spot"), n);
+    }
   }
-  p->show(restore);
+  p->show(frame);
   front_serial_ = p->serial();
   refresh_dynamic_menus();
   event("opened:" + p->display_name());
   return p;
 }
 
+void App::open_failed(const fs::path& p, const gs::api::Status& st) {
+  const std::string msg =
+      "Cannot open " + p.filename().string() + ": " + (st.message.empty() ? "failed" : st.message);
+  std::fprintf(stderr, "isolver-gui: %s\n", msg.c_str());
+  event("open-failed:" + msg);
+  if (auto* f = frontmost()) f->set_status(msg);
+}
+
 Document* App::open_path(const fs::path& p) {
   std::error_code ec;
   const fs::path abs = fs::absolute(p, ec);
-  for (const auto& d : docs_)
-    if (!d->file().empty() && fs::equivalent(d->file(), abs, ec)) {
+  if (gs::app::Workspace* w = model_.find(abs))
+    if (Document* d = find_document(w)) {
       d->window()->show();  // bring it forward
       front_serial_ = d->serial();
-      return d.get();
+      model_.open(abs);  // Open Recent: used again
+      return d;
     }
-  DocumentSource src;
-  src.path = abs;
-  switch (file_kind(abs)) {
-    case FileKind::kSpot: src.kind = DocumentSource::Kind::kSpotFile; break;
-    case FileKind::kSolution: src.kind = DocumentSource::Kind::kSolutionFile; break;
-    case FileKind::kUnknown: {
-      const std::string msg = "Cannot open " + abs.filename().string() + ": not an .ispot or .isol file";
-      std::fprintf(stderr, "isolver-gui: %s\n", msg.c_str());
-      event("open-failed:" + msg);
-      if (auto* f = frontmost()) f->set_status(msg);
-      return nullptr;
-    }
-  }
   if (!fs::exists(abs, ec)) {
-    const std::string msg = "Cannot open " + abs.string() + ": no such file";
-    std::fprintf(stderr, "isolver-gui: %s\n", msg.c_str());
-    event("open-failed:" + msg);
-    if (auto* f = frontmost()) f->set_status(msg);
+    open_failed(abs, {gs::api::Code::kNotFound, "no such file", ""});
     return nullptr;
   }
-  Document* d = open_document(std::move(src));
-  if (d) {
-    recents_.add(abs);
-    recents_.save();
-    refresh_dynamic_menus();
+  gs::api::Status st;
+  gs::app::Workspace* w = model_.open(abs, &st);
+  if (!w) {
+    open_failed(abs, st);
+    return nullptr;
   }
-  return d;
+  return add_document(w);
 }
 
 Document* App::new_spot() {
-  DocumentSource src;
-  src.kind = DocumentSource::Kind::kNewSpot;
-  if (!templates_.empty()) {
-    try {
-      src.spot = SpotDocument::load(templates_[0].file);
-      src.spot.set_name("");
-      src.spot.doc.erase("solutions");
-    } catch (const std::exception& e) {
-      std::fprintf(stderr, "isolver-gui: template %s: %s\n", templates_[0].file.string().c_str(), e.what());
-    }
-  }
-  if (src.spot.doc.empty() || !src.spot.doc.contains("spot")) {
-    std::fprintf(stderr, "isolver-gui: no spot template found (schemas/examples); New Spot is unavailable\n");
-    return nullptr;
-  }
-  return open_document(std::move(src));
+  return add_document(model_.new_window(gs::app::default_spot_document(model_.paths().templates_dir)));
 }
 
 Document* App::new_from_template(size_t index) {
   if (index >= templates_.size()) return nullptr;
-  DocumentSource src;
-  src.kind = DocumentSource::Kind::kNewSpot;
-  try {
-    src.spot = SpotDocument::load(templates_[index].file);
-    src.spot.doc.erase("solutions");
-  } catch (const std::exception& e) {
-    if (auto* f = frontmost()) f->set_status(std::string("Template: ") + e.what());
+  gs::api::Status st;
+  gs::app::Workspace* w = model_.new_from_template(templates_[index].path, &st);
+  if (!w) {
+    open_failed(templates_[index].path, st);
     return nullptr;
   }
-  return open_document(std::move(src));
+  return add_document(w);
+}
+
+Document* App::edit_as_new(Document& from) {
+  if (!from.workspace()) return nullptr;
+  return add_document(model_.edit_as_new(*from.workspace()));
 }
 
 void App::open_with_dialog(Document* parent) {
   DialogRequest r;
   r.kind = DialogKind::kOpen;
   r.title = "Open";
-  r.directory = library_folder(int(gs::app::LibraryFolder::kTrees));
+  r.directory = library_folder(gs::app::LibraryFolder::kTrees);
   r.filters = {{"iSolver documents", {"ispot", "isol", "json"}}};
   r.parent = parent ? &parent->window()->window() : nullptr;
-  dialogs_->run(r, [this](std::optional<fs::path> p) {
-    if (p) open_path(*p);
+  std::weak_ptr<bool> alive = alive_;
+  dialogs_->run(r, [this, alive](std::optional<fs::path> p) {
+    if (!alive.expired() && p) open_path(*p);
   });
 }
 
-void App::document_closed(Document& d) {
+void App::save_ui_state() {
+  std::string err;
+  if (!model_.ui_state().save(&err)) std::fprintf(stderr, "isolver-gui: window state: %s\n", err.c_str());
+}
+
+void App::document_closed(Document& d, gs::app::Workspace* ws) {
   auto it = std::find_if(docs_.begin(), docs_.end(), [&](const auto& x) { return x.get() == &d; });
   if (it == docs_.end()) return;
+  if (opt_.restore_state && d.frame_at_close().valid())
+    model_.ui_state().set_frame("spot", d.frame_at_close());
+  if (ws) model_.close_window(ws);  // remembers the document's node, view and panels
   closing_.push_back(std::move(*it));
   docs_.erase(it);
+  if (!quitting_) {
+    // The session is what is open now (Quit records it before closing the windows).
+    std::vector<fs::path> open;
+    for (const auto& x : docs_)
+      if (!x->file().empty()) open.push_back(x->file());
+    model_.ui_state().set_open_documents(std::move(open));
+  }
+  save_ui_state();
   // Destroy after the current callback returns (we are inside one of the document's own handlers).
-  slint::Timer::single_shot(std::chrono::milliseconds(0), [this] { closing_.clear(); });
+  std::weak_ptr<bool> alive = alive_;
+  slint::Timer::single_shot(std::chrono::milliseconds(0), [this, alive] {
+    if (!alive.expired()) closing_.clear();
+  });
   event("document-closed");
   refresh_dynamic_menus();
   // The app quits with its last document window (also on macOS, a deviation from the Mac convention:
@@ -294,8 +388,8 @@ void App::document_closed(Document& d) {
 
 bool App::is_app_command(std::string_view id) {
   return id.starts_with("app.") || id == "file.new" || id == "file.open" || id.starts_with("file.recent") ||
-         id.starts_with("file.template:") || id == "help.shortcuts" || id == "help.numbers" ||
-         id.starts_with("window.doc:");
+         id.starts_with("file.template:") || id == "file.ranges_folder" || id == "help.shortcuts" ||
+         id == "help.numbers" || id.starts_with("window.doc:");
 }
 
 void App::app_command(std::string_view id, Document* from) {
@@ -311,15 +405,20 @@ void App::app_command(std::string_view id, Document* from) {
   } else if (id == "file.open") {
     open_with_dialog(from);
   } else if (id == "file.recent.clear") {
-    recents_.clear();
-    recents_.save();
+    model_.recent().clear();
+    model_.recent().save();
     refresh_dynamic_menus();
   } else if (id.starts_with("file.recent:")) {
-    const auto list = recents_.list();
+    const auto& items = model_.recent().items();
     const size_t i = size_t(std::atoi(std::string(id.substr(12)).c_str()));
-    if (i < list.size()) open_path(list[i]);
+    if (i < items.size()) open_path(items[i].path);
   } else if (id.starts_with("file.template:")) {
     new_from_template(size_t(std::atoi(std::string(id.substr(14)).c_str())));
+  } else if (id == "file.ranges_folder") {
+    const fs::path dir = library_folder(gs::app::LibraryFolder::kRanges);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    reveal_in_file_manager(dir);
   } else if (id == "help.shortcuts") {
     show_shortcuts();
   } else if (id == "help.numbers") {
@@ -334,19 +433,41 @@ void App::app_command(std::string_view id, Document* from) {
   }
 }
 
+void App::reload_templates_and_ranges() {
+  templates_ = gs::app::list_templates(model_.paths().templates_dir, model_.library_root());
+  ranges_.clear();
+  const std::function<void(const std::vector<gs::app::RangeEntry>&, const std::string&)> walk =
+      [&](const std::vector<gs::app::RangeEntry>& entries, const std::string& prefix) {
+        for (const auto& e : entries) {
+          if (e.folder)
+            walk(e.children, prefix + e.title + " / ");
+          else
+            ranges_.push_back({prefix + e.title, e.path});
+        }
+      };
+  walk(gs::app::list_ranges(model_.library_root()), "");
+}
+
 void App::refresh_dynamic_menus() {
-  std::vector<DynamicItem> templates, recent, windows;
+  std::vector<DynamicItem> templates, recent, ranges, windows;
   for (size_t i = 0; i < templates_.size(); ++i) templates.push_back({"file.template:" + std::to_string(i), templates_[i].title});
-  const auto list = recents_.list();
-  for (size_t i = 0; i < list.size(); ++i)
-    recent.push_back({"file.recent:" + std::to_string(i),
-                      list[i].filename().string() + "  —  " + list[i].parent_path().filename().string()});
+  const auto titles = model_.recent().titles();
+  for (size_t i = 0; i < titles.size(); ++i)
+    recent.push_back({"file.recent:" + std::to_string(i), titles[i]});
+  for (size_t i = 0; i < ranges_.size(); ++i)
+    ranges.push_back({"file.range:" + std::to_string(i), ranges_[i].title});
+  if (ranges.empty()) ranges.push_back({"file.range.none", "No Ranges in the Library", false});
   for (const auto& d : docs_) {
+    if (d->closing()) continue;
     DynamicItem w{"window.doc:" + std::to_string(d->serial()), d->display_name()};
     w.checkable = true;
     windows.push_back(std::move(w));
   }
-  for (const auto& d : docs_) d->set_dynamic_menus(templates, recent, windows);
+  for (const auto& d : docs_) {
+    if (d->closing()) continue;
+    d->set_dynamic_menus(templates, recent, ranges, windows);
+    d->refresh_menus();
+  }
   // The app windows' menu bar: Open Recent (+ Clear Menu) and the document list.
   std::vector<MenuEntry> rows;
   for (const auto& r : recent) rows.push_back(make_entry(r.id, r.title, true));
@@ -383,16 +504,8 @@ void App::app_window_command(std::string_view id, slint::Window& w, const std::f
   }
 }
 
-void App::note_saved(const fs::path& p) {
-  recents_.add(p);
-  recents_.save();
-  refresh_dynamic_menus();
-}
-
-fs::path App::library_folder(int which) const {
-  const fs::path root =
-      settings_.files.library_root.empty() ? gs::app::default_library_root() : fs::path(settings_.files.library_root);
-  return gs::app::library_folder(root, gs::app::LibraryFolder(which));
+fs::path App::library_folder(gs::app::LibraryFolder which) const {
+  return gs::app::library_folder(model_.library_root(), which);
 }
 
 void App::report(const std::string& line) {
@@ -403,17 +516,17 @@ void App::report(const std::string& line) {
 
 // ---- Confirmation ----------------------------------------------------------------------------------------
 
-void App::confirm(const ConfirmSpec& spec, std::function<void(Answer)> done) {
+void App::confirm(const ConfirmSpec& spec, std::function<void(DialogChoice)> done) {
   if (confirm_done_) {  // one question at a time
     confirm_queue_.emplace_back(spec, std::move(done));
     return;
   }
   if (!confirm_) {
     confirm_ = ConfirmDialog::create();
-    attach_app_menus(**confirm_, [this] { answer_confirm(Answer::kCancel); });
-    (*confirm_)->on_answered([this](int a) { answer_confirm(Answer(a)); });
+    attach_app_menus(**confirm_, [this] { answer_confirm(DialogChoice::kCancel); });
+    (*confirm_)->on_answered([this](int a) { answer_confirm(DialogChoice(a)); });
     (*confirm_)->window().on_close_requested([this] {
-      answer_confirm(Answer::kCancel);
+      answer_confirm(DialogChoice::kCancel);
       return slint::CloseRequestResponse::HideWindow;
     });
   }
@@ -429,7 +542,7 @@ void App::confirm(const ConfirmSpec& spec, std::function<void(Answer)> done) {
   c.show();
 }
 
-void App::answer_confirm(Answer a) {
+void App::answer_confirm(DialogChoice a) {
   if (!confirm_done_) return;
   auto done = std::move(confirm_done_);
   confirm_done_ = nullptr;
@@ -453,6 +566,9 @@ void App::request_quit() {
   }
   if (quitting_) return;
   quitting_ = true;
+  // The session to restore: every document open now (before the close guard closes them one by one).
+  if (!model_.save_state())
+    std::fprintf(stderr, "isolver-gui: saving the session: %s\n", model_.last_error().c_str());
   std::vector<int> serials;
   for (const auto& d : docs_) serials.push_back(d->serial());
   quit_next(std::move(serials));
@@ -465,15 +581,20 @@ void App::quit_next(std::vector<int> serials) {
     Document* d = nullptr;
     for (const auto& x : docs_)
       if (x->serial() == s) d = x.get();
-    if (!d) continue;
+    if (!d || d->closing()) continue;
     d->window()->show();
-    d->request_close([this, rest = serials](bool closed) {
+    std::weak_ptr<bool> alive = alive_;
+    d->request_close([this, alive, rest = serials](bool closed) {
+      if (alive.expired()) return;
       if (!closed) {
-        quitting_ = false;  // the user cancelled: stop quitting
+        quitting_ = false;  // the user cancelled (or a save failed): stop quitting
         event("quit-cancelled");
         return;
       }
-      quit_next(rest);
+      // Next turn: we are inside the closed document's callback.
+      slint::Timer::single_shot(std::chrono::milliseconds(0), [this, alive, rest] {
+        if (!alive.expired() && quitting_) quit_next(rest);
+      });
     });
     return;
   }
@@ -482,8 +603,12 @@ void App::quit_next(std::vector<int> serials) {
 
 void App::quit_now(int exit_code) {
   exit_code_ = exit_code;
-  quitting_ = true;
+  if (!quitting_) {
+    quitting_ = true;
+    model_.save_state();
+  }
   for (const auto& d : documents()) d->close_now();
+  save_ui_state();
   hide_app_windows();
   if (confirm_) (*confirm_)->hide();
   slint::quit_event_loop();
@@ -573,26 +698,24 @@ void App::show_settings(int tab) {
       DialogRequest r;
       r.kind = DialogKind::kFolder;
       r.title = "Choose the Library Folder";
-      r.directory = settings_.files.library_root.empty() ? gs::app::default_library_root()
-                                                         : fs::path(settings_.files.library_root);
+      r.directory = model_.library_root();
       r.parent = &(*settings_win_)->window();
       dialogs_->run(r, [this](std::optional<fs::path> p) {
         if (!p) return;
-        auto s = settings_;
+        auto s = settings();
         s.files.library_root = p->string();
         set_settings(s);
         fill_settings_window();
       });
     });
     w.on_reveal_library([this] {
-      const fs::path root = settings_.files.library_root.empty() ? gs::app::default_library_root()
-                                                                 : fs::path(settings_.files.library_root);
+      const fs::path root = model_.library_root();
       std::error_code ec;
       fs::create_directories(root, ec);
       reveal_in_file_manager(root);
     });
     w.on_default_library([this] {
-      auto s = settings_;
+      auto s = settings();
       s.files.library_root.clear();
       set_settings(s);
       fill_settings_window();
@@ -608,7 +731,7 @@ void App::fill_settings_window() {
   if (!settings_win_) return;
   filling_settings_ = true;
   auto& w = **settings_win_;
-  const auto& s = settings_;
+  const auto& s = settings();
   w.set_palette_index(int(s.appearance.palette));
   w.set_shading_index(int(s.appearance.shading));
   w.set_band_order_index(int(s.appearance.band_order));
@@ -646,7 +769,7 @@ void App::fill_settings_window() {
 void App::apply_settings_window() {
   if (!settings_win_ || filling_settings_) return;
   auto& w = **settings_win_;
-  auto s = settings_;
+  auto s = settings();
   s.appearance.palette = gs::app::PalettePreset(std::clamp(w.get_palette_index(), 0, 1));
   s.appearance.shading = gs::app::SizeShading(std::clamp(w.get_shading_index(), 0, 1));
   s.appearance.band_order = gs::app::BandOrder(std::clamp(w.get_band_order_index(), 0, 1));
@@ -679,21 +802,20 @@ void App::apply_settings_window() {
   s.shortcuts.vertical_browsing_ctrl = w.get_vertical_index() == 1;
   s.shortcuts.number_keys_take_actions = w.get_number_keys();
   w.set_solver_error(ss(error));
-  if (!(s == settings_)) set_settings(s);
+  if (!(s == settings())) set_settings(s);
   // Swatches follow the palette preset.
   auto sw = std::make_shared<slint::VectorModel<slint::Color>>();
-  const auto pal = settings_.action_palette();
+  const auto pal = settings().action_palette();
   for (int k = 0; k < gs::app::kNumPaletteKeys; ++k) sw->push_back(to_slint(pal.color(gs::app::PaletteKey(k))));
   w.set_swatches(sw);
 }
 
 void App::set_settings(const gs::app::Settings& s) {
-  settings_ = s;
-  std::string err;
-  if (!gs::app::save_settings(settings_, config_dir_ / "settings.json", &err))
-    std::fprintf(stderr, "isolver-gui: saving settings: %s\n", err.c_str());
+  const fs::path root_before = model_.library_root();
+  model_.update_settings(s);  // saved; pushed to every Workspace; on_settings_applied redraws
   event("settings-changed");
-  for (const auto& d : docs_) d->apply_settings(settings_);
+  if (model_.library_root() != root_before) reload_templates_and_ranges();
+  refresh_dynamic_menus();  // menu states that read settings (number keys, folded hands)
 }
 
 }  // namespace isolver

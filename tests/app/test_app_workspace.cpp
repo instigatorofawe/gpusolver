@@ -66,8 +66,11 @@ bool solve(Workspace& w, ManualPoster& ui) {
 TEST(app_workspace_build_go_browse) {
   test::TempDir tmp("ws1");
   Harness h;
-  Workspace w(h.env(tmp / "lib"), Settings{}, stub_doc(30));
-  CHECK(w.tab() == Tab::kTree);
+  SpotDocument d = stub_doc(30);
+  d.view = "tab=browser&mode=ev&grid=actor&units=chips";  // a spot saved on the Browser tab
+  Workspace w(h.env(tmp / "lib"), Settings{}, d);
+  CHECK(w.tab() == Tab::kTree);  // a spot opens on Tree building (gui.md §2.14); the rest of the view stays
+  CHECK(w.browser().view().mode == ViewMode::kEv);
   CHECK(!w.can("solver.go"));
   CHECK(w.can("tree.build"));
   CHECK(!w.can("nav.root"));  // nothing to browse yet
@@ -314,6 +317,14 @@ TEST(app_workspace_stop_and_save_then_browse) {
   CHECK(!b.close_prompt());
   CHECK(b.perform("file.close").kind == K::kClose);
 
+  // Closing a window while its .isol is still opening never waits for the open: the loader abandons the
+  // helper thread, which releases what it opened. Many times, at every phase, under ASan in Debug runs.
+  for (int i = 0; i < 20; ++i) {
+    SolutionLoader l;
+    CHECK(l.start(file).ok());
+    for (int k = 0; k < i % 4; ++k) l.poll();
+  }
+
   // A file that is not a solution fails with a message.
   Workspace bad(h.env(tmp / "lib"), Settings{}, {});
   fs::create_directories(tmp / "x");
@@ -387,4 +398,51 @@ TEST(app_workspace_edits_settings_and_catalog) {
   }
   CHECK(w.perform("nope").kind == K::kUnhandled);
   CHECK(answer_title(Answer::kStopAndSave) == "Stop and Save…");
+}
+
+// Integration (gui_s1_integration.md): File ▸ Save on a bare gs.spot/1 .json asks for an .ispot (the .json
+// keeps its schema), the launch overrides reach Build and Go, and the panels encode and decode.
+TEST(app_workspace_json_save_overrides_panels) {
+  test::TempDir tmp("ws_json");
+  Harness h;
+  SpotDocument d = default_spot_document();
+  d.engine = SpotDocument::Engine{};  // names hu_postflop: the override must win
+  const fs::path json_file = tmp / "bare.json";
+  CHECK(write_file_atomic(json_file, d.spot_json + "\n"));
+  WorkspaceEnv env = h.env(tmp / "lib");
+  int adjusted = 0;
+  env.force_engine_id = true;
+  env.adjust_options = [&](api::EngineOptions& o) {
+    ++adjusted;
+    o.threads = 1;
+  };
+  env.adjust_targets = [](api::Targets& t) {
+    t.target_metric = 0;
+    t.max_iterations = 7;
+  };
+  Workspace w(env, Settings{}, d, json_file);
+  CHECK(w.job().engine_id() == "hu_postflop_stub");
+  CHECK_EQ(w.go_targets().max_iterations, 7u);
+  CHECK(solve(w, h.ui));
+  CHECK(adjusted > 0);
+  CHECK_EQ(w.job().progress().iteration, 7u);
+
+  const Outcome o = w.perform("file.save");
+  CHECK(o.kind == K::kNeedsPath && o.save_kind == SaveKind::kSpot);
+  CHECK(o.proposed == tmp / "bare.ispot");
+  CHECK(w.save_to(tmp / "bare.ispot").ok());
+  const auto text = read_file(json_file);
+  CHECK(text && text->find("gs.spotdoc/1") == std::string::npos);  // the .json is untouched
+  CHECK(w.document().file() == tmp / "bare.ispot");
+  CHECK(w.perform("file.save").ok());  // an .ispot saves in place
+
+  Workspace::Panels p;
+  CHECK(p.log && p.node && p.combo && p.dock);
+  p.log = false;
+  p.combo = false;
+  CHECK(Workspace::encode_panels(p) == "node,dock");
+  CHECK(Workspace::decode_panels("node,dock") == p);
+  CHECK(Workspace::decode_panels("") == Workspace::Panels{});
+  CHECK(Workspace::decode_panels(Workspace::encode_panels(Workspace::Panels{false, false, false, false})) ==
+        (Workspace::Panels{false, false, false, false}));
 }

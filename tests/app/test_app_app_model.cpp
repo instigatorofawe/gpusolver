@@ -75,8 +75,15 @@ TEST(app_model_windows_settings_and_state) {
   const auto review = app.quit_review();
   CHECK(review.size() == 1 && review[0] == b);
 
-  // Session state: open documents and the last node / view per file.
+  // Session state: open documents and the last node / view / panels per file.
   a->browser().set_units(Units::kBigBlinds);
+  Workspace::Panels panels;
+  panels.log = false;
+  a->set_panels(panels);
+  int recent_changes = 0;
+  app.on_recent_changed = [&] { ++recent_changes; };
+  CHECK(app.open(file) == a);  // a file use: Open Recent changed
+  CHECK_EQ(recent_changes, 1);
   CHECK(app.save_state());
   AppModel again(paths_in(tmp), ui.poster(), "hu_postflop_stub");
   again.load();
@@ -90,6 +97,7 @@ TEST(app_model_windows_settings_and_state) {
   CHECK(r != nullptr);
   if (r && st) {
     CHECK(r->browser().view().units == Units::kBigBlinds);
+    CHECK(r->panels() == panels);
     CHECK(r->document().doc().last_path == st->last_path);
     CHECK(r->document().doc().view == st->view);
     CHECK(!r->document().edited());

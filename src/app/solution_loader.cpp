@@ -10,50 +10,64 @@ namespace gs::app {
 using gs::api::Code;
 using nlohmann::json;
 
+SolutionLoader::SolutionLoader() : task_(std::make_shared<Task>()) {}
+
 SolutionLoader::~SolutionLoader() {
-  join();
-  if (open_result_) gs_api_solution_release(open_result_);
+  if (!thread_.joinable()) return;
+  {
+    std::lock_guard lk(task_->mu);
+    task_->abandoned = true;
+    if (task_->opened) {  // finished but not polled
+      gs_api_solution_release(task_->opened);
+      task_->opened = nullptr;
+    }
+  }
+  thread_.detach();
 }
 
-void SolutionLoader::join() {
-  if (thread_.joinable()) thread_.join();
+void SolutionLoader::finish_thread() {
+  if (thread_.joinable()) thread_.join();  // the thread has stored its result: it is returning
 }
 
 gs::api::Status SolutionLoader::start(const std::filesystem::path& file) {
   if (busy()) return {Code::kBusy, "a solution is already opening", ""};
-  join();
+  finish_thread();
   file_ = file;
   probe_ = {};
   solution_.reset();
   error_ = {};
-  done_.store(0);
+  task_ = std::make_shared<Task>();
   phase_ = Phase::kProbing;
-  thread_ = std::thread([this, path = file.string()] {
+  thread_ = std::thread([task = task_, path = file.string()] {
     gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
     gs::api::SolutionProbe p = gs::api::probe_solution(path);
     {
-      std::lock_guard lk(mu_);
-      probe_result_ = std::move(p);
+      std::lock_guard lk(task->mu);
+      task->probe = std::move(p);
     }
-    done_.store(1, std::memory_order_release);
+    task->done.store(1, std::memory_order_release);
   });
   return {};
 }
 
 void SolutionLoader::run_open() {
-  join();
-  done_.store(0);
+  finish_thread();
+  task_->done.store(0);
   phase_ = Phase::kOpening;
-  thread_ = std::thread([this, path = file_.string()] {
+  thread_ = std::thread([task = task_, path = file_.string()] {
     gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
     gs::api::Status st;
     gs::api::Solution* s = gs::api::solution_open(path, 0, st);
     {
-      std::lock_guard lk(mu_);
-      open_result_ = s;
-      open_status_ = std::move(st);
+      std::lock_guard lk(task->mu);
+      if (task->abandoned) {
+        if (s) gs_api_solution_release(s);
+      } else {
+        task->opened = s;
+        task->open_status = std::move(st);
+      }
     }
-    done_.store(2, std::memory_order_release);
+    task->done.store(2, std::memory_order_release);
   });
 }
 
@@ -67,12 +81,12 @@ void SolutionLoader::cancel() {
 
 bool SolutionLoader::poll() {
   const Phase before = phase_;
-  const int d = done_.load(std::memory_order_acquire);
+  const int d = task_->done.load(std::memory_order_acquire);
   if (phase_ == Phase::kProbing && d == 1) {
-    join();
+    finish_thread();
     {
-      std::lock_guard lk(mu_);
-      probe_ = std::move(probe_result_);
+      std::lock_guard lk(task_->mu);
+      probe_ = std::move(task_->probe);
     }
     if (!probe_.status.ok()) {
       error_ = probe_.status;
@@ -83,13 +97,13 @@ bool SolutionLoader::poll() {
       run_open();
     }
   } else if (phase_ == Phase::kOpening && d == 2) {
-    join();
+    finish_thread();
     gs::api::Solution* s = nullptr;
     {
-      std::lock_guard lk(mu_);
-      s = open_result_;
-      open_result_ = nullptr;
-      error_ = open_status_;
+      std::lock_guard lk(task_->mu);
+      s = task_->opened;
+      task_->opened = nullptr;
+      error_ = task_->open_status;
     }
     if (s) {
       solution_ = adopt_solution(s);

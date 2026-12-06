@@ -91,12 +91,14 @@ WorkspaceEnv AppModel::env() {
   e.library_root = library_root();
   e.recovery_dir = paths_.recovery_dir;
   e.on_file_used = [this](const fs::path& p) { used(p); };
+  if (customize_env) customize_env(e);
   return e;
 }
 
 void AppModel::used(const fs::path& p) {
   recent_.add(p);
   recent_.save();
+  if (on_recent_changed) on_recent_changed();
 }
 
 Workspace* AppModel::new_window(SpotDocument doc, fs::path file) {
@@ -126,6 +128,7 @@ Workspace* AppModel::find(const fs::path& file) const {
 void AppModel::restore_ui_state(Workspace& w, const fs::path& key) {
   const auto s = ui_state_.document(key);
   if (!s) return;
+  if (!s->panels.empty()) w.set_panels(Workspace::decode_panels(s->panels));
   if (!s->view.empty()) {
     ViewState v = ViewState::decode(s->view);
     w.browser().set_view(v);
@@ -172,7 +175,8 @@ void AppModel::close_window(Workspace* w) {
   w->remember_ui_state();
   const fs::path key = w->browse_mode() ? w->solution_file() : w->document().file();
   if (!key.empty())
-    ui_state_.set_document(normal(key), {w->document().doc().last_path, w->document().doc().view, 0});
+    ui_state_.set_document(normal(key), {w->document().doc().last_path, w->document().doc().view, 0,
+                                         Workspace::encode_panels(w->panels())});
   windows_.erase(it);
 }
 
@@ -197,7 +201,8 @@ bool AppModel::save_state() {
     w->remember_ui_state();
     const fs::path key = w->browse_mode() ? w->solution_file() : w->document().file();
     if (key.empty()) continue;
-    ui_state_.set_document(normal(key), {w->document().doc().last_path, w->document().doc().view, 0});
+    ui_state_.set_document(normal(key), {w->document().doc().last_path, w->document().doc().view, 0,
+                                         Workspace::encode_panels(w->panels())});
     open.push_back(normal(key));
   }
   ui_state_.set_open_documents(std::move(open));

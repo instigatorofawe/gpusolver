@@ -306,13 +306,14 @@ void ComboDetailFeed::apply(const gs::app::ComboTable& t, gs::app::ComboSort sor
 LineFeed::LineFeed() : boxes(vec<LineBoxData>()) {}
 
 void LineFeed::apply(const std::vector<gs::app::LineBox>& bx, bool four_color) {
+  using Kind = gs::app::LineBox::Kind;
   std::vector<LineBoxData> v;
   for (const auto& b : bx) {
     LineBoxData d{};
-    d.kind = int(b.kind);
+    d.kind = b.kind == Kind::kDecision ? 0 : b.kind == Kind::kChance ? 1 : 2;  // 2: fold / showdown
     d.title = str(b.title);
     auto entries = vec<LineEntryData>();
-    for (const auto& e : b.entries) {
+    for (const auto& e : b.items) {
       LineEntryData x{};
       x.action = e.action;
       x.label = str(e.label);
@@ -322,10 +323,10 @@ void LineFeed::apply(const std::vector<gs::app::LineBox>& bx, bool four_color) {
       entries->push_back(x);
     }
     d.entries = entries;
-    d.card = str(b.card);
+    d.card = str(gs::app::card_face(b.card_index));
     d.card_color = b.card_index >= 0 ? color(gs::app::suit_color(gs::app::card_suit(b.card_index), four_color))
                                      : slint::Color{};
-    d.isomorphic = b.isomorphic;
+    d.isomorphic = b.isomorphic();
     d.description = str(b.description);
     d.current = b.current;
     v.push_back(d);

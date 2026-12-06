@@ -15,7 +15,6 @@ using M = ShellMenu;
 constexpr Shortcut P(std::string_view k) { return {k, true, false, false, false}; }   // ⌘K
 constexpr Shortcut PS(std::string_view k) { return {k, true, true, false, false}; }   // ⇧⌘K
 constexpr Shortcut PA(std::string_view k) { return {k, true, false, true, false}; }   // ⌥⌘K
-constexpr Shortcut B(std::string_view k) { return {k, false, false, false, false}; }  // bare
 constexpr Shortcut None() { return {}; }
 
 struct Extra {
@@ -35,68 +34,37 @@ struct Extra {
 #ifdef __APPLE__
 constexpr Shortcut kFullScreen = {"F", true, false, false, true};  // ⌃⌘F
 #else
-constexpr Shortcut kFullScreen = B("F11");
+constexpr Shortcut kFullScreen = {"F11", false, false, false, false};
 #endif
 
-// gui.md §2.12 items the core catalog does not have (yet). Core ids win: see find_shell_command.
+// gui.md §2.12 items the core catalog does not have: the v0.2 / v0.3 items (disabled, never hidden), the
+// window items, Revert, the Open Recent / Load Range helpers, Analysis and Favorites. A core id never appears
+// here: shell_catalog_no_shadowed_core_ids (apps/isolver/tests) fails on one, so the core entry is the only
+// one.
 constexpr std::array kExtras = {
     // File
-    Extra{"file.new_from_template", M::kFile, "Choose Template...", PS("N"), false, "v0.1", "U3"},
-    Extra{"file.save_as", M::kFile, "Save Spot As...", PS("S")},
     Extra{"file.revert", M::kFile, "Revert to Saved", None()},
     Extra{"file.recent.clear", M::kFile, "Clear Menu", None()},
-    Extra{"file.load_range", M::kFile, "Ranges Folder", None(), false, "v0.1", "U3"},
-    Extra{"file.save_range_as", M::kFile, "Save Range As...", None(), false, "v0.1", "U3"},
+    Extra{"file.ranges_folder", M::kFile, "Show Ranges Folder", None()},
     Extra{"file.export.csv", M::kFile, "Node as CSV...", PS("E"), false, "v0.2"},
     Extra{"file.export.image", M::kFile, "Grid Image...", None(), false, "v0.2"},
     // Edit
-    Extra{"edit.cut", M::kEdit, "Cut", P("X")},
-    Extra{"edit.select_all", M::kEdit, "Select All", P("A")},
     Extra{"edit.copy_node_table", M::kEdit, "Copy Node Table", None(), false, "v0.2"},
     // View
     Extra{"view.mode.eqr", M::kView, "EQR", PA("Digit5"), false, "v0.2"},
     Extra{"view.mode.compare_ev", M::kView, "Compare EV", PA("Digit7"), false, "v0.2"},
-    Extra{"view.grid.actor", M::kView, "Actor", None(), false, "v0.1", "", true},
-    Extra{"view.grid.oop", M::kView, "OOP", None(), false, "v0.1", "", true},
-    Extra{"view.grid.ip", M::kView, "IP", None(), false, "v0.1", "", true},
     Extra{"view.grid.both", M::kView, "Both", None(), false, "v0.2", "", true},
-    Extra{"view.units.chips", M::kView, "Chips", None(), false, "v0.1", "", true},
-    Extra{"view.units.pot", M::kView, "% Pot", None(), false, "v0.1", "", true},
-    Extra{"view.units.bb", M::kView, "Big Blinds", None(), false, "v0.1", "", true},
     Extra{"view.freq.combo", M::kView, "Combo", None(), false, "v0.2", "", true},
     Extra{"view.freq.real", M::kView, "Real", None(), false, "v0.2", "", true},
-    Extra{"view.folded_hands", M::kView, "Show Folded Hands", None(), false, "v0.1", "", true},
-    Extra{"view.cell.fill_height", M::kView, "Range Height", None(), false, "v0.1", "", true},
-    Extra{"view.cell.full", M::kView, "Full Cell", None(), false, "v0.1", "", true},
     Extra{"view.cell.opacity", M::kView, "Opacity", None(), false, "v0.2", "", true},
-    Extra{"view.panel.node", M::kView, "Node", None(), false, "v0.1", "", true},
-    Extra{"view.panel.combo_detail", M::kView, "Combo Detail", None(), false, "v0.1", "", true},
-    Extra{"view.panel.dock", M::kView, "Dock", None(), false, "v0.1", "", true},
     Extra{"view.line_freq_overlay", M::kView, "Line Frequency Overlay", None(), false, "v0.2"},
     Extra{"view.runout_strip", M::kView, "Runout Strip", None(), false, "v0.2"},
     Extra{"view.layout.auto", M::kView, "Auto", None(), false, "v0.2", "", true},
     Extra{"view.layout.large", M::kView, "Large", None(), false, "v0.2", "", true},
     Extra{"view.layout.small", M::kView, "Small", None(), false, "v0.2", "", true},
     Extra{"view.fullscreen", M::kView, "Enter Full Screen", kFullScreen},
-    // Navigate
-    Extra{"nav.clear", M::kNavigate, "Clear Pin / Filters", B("Escape"), true},
-    Extra{"nav.outer_rank_next", M::kNavigate, "Outer Card: Next Rank", PS("UpArrow"), false, "v0.1", "U4a"},
-    Extra{"nav.outer_rank_prev", M::kNavigate, "Outer Card: Previous Rank", PS("DownArrow"), false, "v0.1",
-          "U4a"},
-    Extra{"nav.outer_suit_next", M::kNavigate, "Outer Card: Next Suit", PS("RightArrow"), false, "v0.1",
-          "U4a"},
-    Extra{"nav.outer_suit_prev", M::kNavigate, "Outer Card: Previous Suit", PS("LeftArrow"), false, "v0.1",
-          "U4a"},
     // Tree
     Extra{"tree.editor", M::kTree, "Tree Editor...", PA("E"), false, "v0.2"},
-    // Solver
-    Extra{"solver.reset", M::kSolver, "Reset Solution", None()},
-    Extra{"solver.perf.balanced", M::kSolver, "Balanced", None(), false, "v0.1", "", true},
-    Extra{"solver.perf.background", M::kSolver, "Background", None(), false, "v0.1", "", true},
-    Extra{"solver.perf.max", M::kSolver, "Max", None(), false, "v0.1", "", true},
-    Extra{"solver.backend.hybrid", M::kSolver, "hybrid (CPU + GPU)", None(), false, "v0.1", "", true},
-    Extra{"solver.backend.cpu", M::kSolver, "cpu", None(), false, "v0.1", "", true},
-    Extra{"solver.show_log", M::kSolver, "Show Log", None(), false, "v0.1", "", true},
     // Analysis
     Extra{"analysis.runouts", M::kAnalysis, "Runouts (Hotness)", PS("H"), false, "v0.2", "", false, "Ctrl+H"},
     Extra{"analysis.range_explorer", M::kAnalysis, "Range Explorer", PS("X"), false, "v0.2"},
@@ -114,9 +82,18 @@ constexpr std::array kExtras = {
     Extra{"window.zoom", M::kWindow, "Zoom", None()},
     Extra{"window.library", M::kWindow, "Library", PA("L"), false, "v0.2"},
     Extra{"window.job_queue", M::kWindow, "Job Queue", PA("J"), false, "v0.3"},
-    // Help
-    Extra{"help.help", M::kHelp, "iSolver Help", None()},
-    Extra{"help.numbers", M::kHelp, "What the Numbers Mean", None()},
+};
+
+// v0.1 core commands that a later S2 package implements: disabled until then (gui.md §6.2).
+struct Owner {
+  std::string_view id, owner;
+};
+constexpr std::array kOwners = {
+    Owner{"file.save_range_as", "U3"},   Owner{"nav.rank_next", "U4a"},
+    Owner{"nav.rank_prev", "U4a"},       Owner{"nav.suit_next", "U4a"},
+    Owner{"nav.suit_prev", "U4a"},       Owner{"nav.outer_rank_next", "U4a"},
+    Owner{"nav.outer_rank_prev", "U4a"}, Owner{"nav.outer_suit_next", "U4a"},
+    Owner{"nav.outer_suit_prev", "U4a"}, Owner{"nav.choose_card", "U4a"},
 };
 
 // Pio equivalents and extra keys of core commands (cheat sheet; gui.md §2.14).
@@ -145,14 +122,16 @@ constexpr std::array kLayout = {
     MenuSlot{"file.new", M::kFile, "s0"},
     MenuSlot{"file.new_from_template", M::kFile, "sub:templates"},
     MenuSlot{"file.open", M::kFile, "s1"},
-    MenuSlot{"file.recent.clear", M::kFile, "sub:recent"},
+    MenuSlot{"file.recent.clear", M::kFile,
+             "sub:recent"},  // after the recent files (file.open_recent: anchor)
     MenuSlot{"file.close", M::kFile, "s2"},
     MenuSlot{"file.save", M::kFile, "s2"},
     MenuSlot{"file.save_as", M::kFile, "s2"},
     MenuSlot{"file.revert", M::kFile, "s2"},
     MenuSlot{"file.save_solution", M::kFile, "s3"},
     MenuSlot{"file.edit_as_new", M::kFile, "s3"},
-    MenuSlot{"file.load_range", M::kFile, "sub:load_range"},
+    MenuSlot{"file.ranges_folder", M::kFile,
+             "sub:load_range"},  // after the range files (file.load_range: anchor)
     MenuSlot{"file.save_range_as", M::kFile, "s4"},
     MenuSlot{"file.export.csv", M::kFile, "sub:export"},
     MenuSlot{"file.export.image", M::kFile, "sub:export"},
@@ -180,17 +159,17 @@ constexpr std::array kLayout = {
     MenuSlot{"view.grid.both", M::kView, "sub:grid"},
     MenuSlot{"view.grid_player", M::kView, "s2"},
     MenuSlot{"view.units.chips", M::kView, "sub:units"},
-    MenuSlot{"view.units.pot", M::kView, "sub:units"},
+    MenuSlot{"view.units.pct", M::kView, "sub:units"},
     MenuSlot{"view.units.bb", M::kView, "sub:units"},
     MenuSlot{"view.units", M::kView, "s3"},
     MenuSlot{"view.freq.combo", M::kView, "sub:freq"},
     MenuSlot{"view.freq.real", M::kView, "sub:freq"},
     MenuSlot{"view.folded_hands", M::kView, "s4"},
-    MenuSlot{"view.cell.fill_height", M::kView, "sub:cell"},
+    MenuSlot{"view.cell.range_height", M::kView, "sub:cell"},
     MenuSlot{"view.cell.full", M::kView, "sub:cell"},
     MenuSlot{"view.cell.opacity", M::kView, "sub:cell"},
     MenuSlot{"view.panel.node", M::kView, "sub:panels"},
-    MenuSlot{"view.panel.combo_detail", M::kView, "sub:panels"},
+    MenuSlot{"view.panel.combo", M::kView, "sub:panels"},
     MenuSlot{"view.panel.dock", M::kView, "sub:panels"},
     MenuSlot{"view.line_freq_overlay", M::kView, "s5"},
     MenuSlot{"view.runout_strip", M::kView, "s5"},
@@ -257,10 +236,12 @@ constexpr std::array kLayout = {
     MenuSlot{"help.numbers", M::kHelp, "s0"},
 };
 
+// A core command that names a dynamic submenu (kOpenRecentId, kLoadRangeId) is its anchor: the submenu is
+// where it is placed, and it is no item of its own.
 constexpr std::array kSubmenus = {
     SubmenuInfo{"sub:templates", M::kFile, "New from Template"},
-    SubmenuInfo{"sub:recent", M::kFile, "Open Recent"},
-    SubmenuInfo{"sub:load_range", M::kFile, "Load Range"},
+    SubmenuInfo{"sub:recent", M::kFile, "Open Recent", gs::app::kOpenRecentId},
+    SubmenuInfo{"sub:load_range", M::kFile, "Load Range", gs::app::kLoadRangeId},
     SubmenuInfo{"sub:export", M::kFile, "Export"},
     SubmenuInfo{"sub:grid", M::kView, "Grid Player"},
     SubmenuInfo{"sub:units", M::kView, "Units"},
@@ -380,11 +361,11 @@ std::optional<ShellCommand> find_shell_command(std::string_view id) {
     s.bare_key = c->bare_key;
     s.role = c->role;
     s.since = std::string(c->since);
+    s.checkable = c->checkable;
+    s.submenu = std::string(c->submenu);
     s.from_core = true;
-    // Owners of v0.1 core items that later S2 packages implement (disabled until then).
-    if (id == "nav.rank_next" || id == "nav.rank_prev" || id == "nav.suit_next" || id == "nav.suit_prev" ||
-        id == "nav.choose_card")
-      s.owner = "U4a";
+    for (const auto& o : kOwners)
+      if (o.id == id) s.owner = std::string(o.owner);
     apply_notes(s);
     return s;
   }
@@ -404,13 +385,48 @@ std::vector<ShellCommand> all_commands() {
   return out;
 }
 
+std::optional<MenuSlot> slot_of(std::string_view id) {
+  for (const auto& s : kLayout)
+    if (s.id == id) return s;
+  for (const auto& sub : kSubmenus)
+    if (!sub.anchor.empty() && sub.anchor == id) return MenuSlot{sub.anchor, sub.menu, sub.slot};
+  return std::nullopt;
+}
+
+bool is_submenu_anchor(std::string_view id) {
+  return std::any_of(kSubmenus.begin(), kSubmenus.end(),
+                     [&](const SubmenuInfo& s) { return !s.anchor.empty() && s.anchor == id; });
+}
+
 std::vector<std::string> unplaced_core_commands() {
   std::vector<std::string> out;
+  for (const auto& c : gs::app::commands())
+    if (!slot_of(c.id)) out.emplace_back(c.id);
+  return out;
+}
+
+std::vector<std::string> misplaced_core_commands() {
+  std::vector<std::string> out;
   for (const auto& c : gs::app::commands()) {
-    const bool placed =
-        std::any_of(kLayout.begin(), kLayout.end(), [&](const MenuSlot& s) { return s.id == c.id; });
-    if (!placed) out.emplace_back(c.id);
+    const auto slot = slot_of(c.id);
+    if (!slot) continue;
+    std::string problem;
+    if (slot->menu != shell_menu_of(c.menu)) problem = "menu";
+    std::string_view sub_title;
+    for (const auto& sub : kSubmenus)
+      if (sub.slot == slot->slot) sub_title = sub.title;
+    if (!c.submenu.empty() && c.submenu != sub_title) problem += " submenu";
+    if (c.submenu.empty() && !sub_title.empty() && !is_submenu_anchor(c.id) && c.id != gs::app::kTemplatesId)
+      problem += " not-a-submenu-item";
+    if (!problem.empty()) out.push_back(std::string(c.id) + ":" + problem);
   }
+  return out;
+}
+
+std::vector<std::string> shadowed_core_ids() {
+  std::vector<std::string> out;
+  for (const auto& e : kExtras)
+    if (gs::app::find_command(e.id)) out.emplace_back(e.id);
   return out;
 }
 

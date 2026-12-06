@@ -96,6 +96,39 @@ if(GPUSOLVER_BUILD_TESTS)
         -DHEADER=${PROJECT_SOURCE_DIR}/include/gpusolver/api/${_h}.hpp
         -P ${PROJECT_SOURCE_DIR}/cmake/api_header_check.cmake)
   endforeach()
+  # The check must still reject OMPEval and engine headers (fixtures in tests/api_header_check).
+  foreach(_bad ompeval engine)
+    add_test(NAME gpusolver_api_header_check_negative_${_bad}
+      COMMAND ${CMAKE_COMMAND}
+        -DCXX=${CMAKE_CXX_COMPILER} -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
+        -DEXTRA_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/tests/api_header_check/include
+        -DHEADER=${PROJECT_SOURCE_DIR}/tests/api_header_check/includes_${_bad}.hpp
+        -P ${PROJECT_SOURCE_DIR}/cmake/api_header_check.cmake)
+  endforeach()
+  # Each fails for its own reason (not e.g. a missing file): the message decides, not the exit code.
+  # CMake wraps the error text at word boundaries depending on the path's length, so any run of blanks and
+  # newlines may separate the words.
+  set(_ws "[ \t\r\n]+")
+  set_tests_properties(gpusolver_api_header_check_negative_ompeval PROPERTIES
+    PASS_REGULAR_EXPRESSION "includes${_ws}a${_ws}forbidden${_ws}header:${_ws}[^ \t\r\n]*/omp/HandEvaluator\\.h")
+  set_tests_properties(gpusolver_api_header_check_negative_engine PROPERTIES
+    PASS_REGULAR_EXPRESSION
+      "includes${_ws}an${_ws}engine${_ws}header:${_ws}[^ \t\r\n]*/gpusolver/internal/engine_detail\\.hpp")
+  # ...and must not reject a checkout whose path looks like a forbidden directory (a worktree named s1-comp
+  # once matched "omp/"): the same check through a symlink to the source tree named s1-comp.
+  set(_alias ${CMAKE_CURRENT_BINARY_DIR}/api_header_check_alias/s1-comp)
+  if(NOT EXISTS ${_alias})
+    get_filename_component(_alias_dir ${_alias} DIRECTORY)
+    file(MAKE_DIRECTORY ${_alias_dir})
+    file(CREATE_LINK ${PROJECT_SOURCE_DIR} ${_alias} SYMBOLIC RESULT _alias_rc)
+  endif()
+  if(EXISTS ${_alias}/include/gpusolver/api/engine.hpp)
+    add_test(NAME gpusolver_api_header_check_worktree_path
+      COMMAND ${CMAKE_COMMAND}
+        -DCXX=${CMAKE_CXX_COMPILER} -DINCLUDE_DIR=${_alias}/include
+        -DHEADER=${_alias}/include/gpusolver/api/engine.hpp
+        -P ${PROJECT_SOURCE_DIR}/cmake/api_header_check.cmake)
+  endif()
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_FOUND)
     add_test(NAME gpusolver_api_noexcept_check
