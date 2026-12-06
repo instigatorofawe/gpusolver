@@ -75,6 +75,14 @@ One small header with per-OS implementations (`platform_apple.cpp`, `platform_li
     changes the tree.
   * Plan: run pfs (Rust, portable) on each platform to make that platform's `.pfsref` files rather
     than reuse the macOS ones. If they disagree, use a correctly rounded `pow` for those call sites.
+  * Result (P2, 2026-12-05): `make_refs.sh` on Linux x86-64 produces all five references (S1, S2, S3,
+    R1, R2) byte for byte identical to the macOS arm64 ones. The references are platform-independent,
+    so one set serves every platform (no per-platform directories). See §10.
+  * What this covers: with the default DCFR parameters the only `pow` in the discount is
+    `pow(t, 0) = 1`, which is exact everywhere. None of the five spots uses geometric sizes, so
+    `action_tree.cpp:83` is not covered by any reference, and neither is pfs's own `powf`
+    (`compute_geometric`, its only libm call). A spot with geometric sizes, or non-default α/β/γ,
+    needs a check on each platform before it becomes a reference.
 * **Cache-line and alignment assumptions** (128-byte M-series lines, `alignas(64)` scratch) are
   over-alignment on x86. They are harmless but should be one named constant.
 * **Endianness.** Every target is little-endian, so `.isol` (C9) needs nothing.
@@ -251,7 +259,7 @@ on a Linux CUDA box opens in iSolver on the Mac. `bench/solve` stays as the benc
 |---|---|---|---|
 | P1 | CMake gating, Clang policy, platform layer, gpu_limits stub, drop Accelerate | one package | Linux arm64 container: all non-Metal tests pass; macOS unchanged (225/225) |
 | P1b | Platform traits: cache line, OS page, arena alignment from the backend (§11.1) | small | macOS bitwise unchanged; Linux 201/201 without the P1 trim path |
-| P2 | Linux x86-64; per-platform `.pfsref`; the `isolver` CLI; CI matrix | one package | pfs checks pass on x86-64; a CLI solve on Linux opens in iSolver |
+| P2 | Linux x86-64; `.pfsref` regenerated on Linux (identical to macOS: one set, §10); the `isolver` CLI; CI matrix | one package | pfs checks pass on x86-64; a CLI solve on Linux opens in iSolver |
 | P2b | SIMD lane width as a template parameter of the CPU kernels (§11.2) | one package + benchmarks on the Linux box | each width deterministic; AVX-512 gain measured on Zen 5 |
 | P3 | `HybridSolver<Device>` split into orchestration + the `GpuDevice` concept; Metal behind it | one package, strict review | Metal hybrid bitwise unchanged; ms/iter within noise |
 | P4 | `CudaDevice` with resident shards; CUDA kernels; tuning | one or two packages; needs NVIDIA hardware | CUDA hybrid passes the hybrid test suite (determinism, pfs convergence, rake); timings vs cpu on that box |
@@ -314,7 +322,30 @@ backend must report which GPU device it uses (Metal or CUDA).
 
 The pfs reference checks (`solver_*_matches_pfs_*`, which compare against the `.pfsref` files made on
 macOS) pass on both Linux targets. So the `std::pow` risk of §4 did not show up with glibc on these
-spots. P2 still regenerates the references on Linux to cover other spots.
+spots. P2 (below) regenerated the same five references on Linux to compare them directly.
+
+**P2: references made on Linux x86-64 (2026-12-05).** On the Linux box (Ryzen 7 9700X, Ubuntu 24.04,
+rustc 1.95.0), `tools/pfs_baseline/make_refs.sh` built pfs `9d1509f` with the pinned `pfs.Cargo.lock`
+(`-C target-cpu=native`, so AVX-512 on Zen 5) and ran all five spots with `RAYON_NUM_THREADS=8`:
+
+* S1, S2, S3, R1, R2 are byte for byte identical (`cmp`, same SHA-256) to the macOS arm64 references
+  (`tests/data/pfs_ref/`, and the gitignored `bench/data/pfs_ref/S2.pfsref`). Headers, traces, values
+  and strategies all match. `check_ref.py` accepts every file.
+* So the CPU target (AVX-512 against NEON) and the rayon thread count changed no bit of pfs's output
+  on these spots. Rust does not reassociate float arithmetic, so a wider vector unit cannot change
+  pfs's sums.
+* This says nothing about glibc against Apple libm. pfs makes no libm call on these spots: its DCFR
+  discount uses `sqrt` and `powi(3)` (plain multiplication), and its only `powf` is in geometric bet
+  sizing (`compute_geometric`, `src/action_tree.rs:541`), which none of the five spots uses. The libm
+  limit is in §4.
+* Our tests on the box against the Linux-made files (`GPUSOLVER_PFS_REF_DIR` pointing at them, S2
+  included): 201/201, ctest 5/5 + 1 skipped. That includes check 3 of `tests/test_solver_ref.cpp` (own
+  solve with f64 terminals: same trace, max strategy difference 0 on S1, all 400 S1 trace points within
+  1.1e-5 relative), `solver_ref_matches_pfs_*`, `solver_cpu_matches_pfs_*` and
+  `rake_ref_matches_pfs_R1/R2` (all trace points identical, strategy difference 0).
+
+Decision: one reference set for all platforms. `tests/data/pfs_ref/` stays as it is, and the
+`.pfsref` lookup is unchanged. The limits are in §4.
 
 Not measured: Linux timings. That is P2, on the Linux box, at `nice` and with the GPU unused.
 
