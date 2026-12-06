@@ -14,6 +14,8 @@
 #include <memory>
 #include <vector>
 
+#include <Eigen/Core>
+
 #include "gpusolver/action_tree.hpp"
 #include "gpusolver/arena.hpp"
 #include "gpusolver/isomorphism.hpp"
@@ -98,7 +100,9 @@ class CpuEngine {
     std::vector<Item> reduce_items;  // (root_index, turn board) when partial sums are used
     int nslots = 1;                  // partial slots per turn board
     std::vector<std::vector<uint8_t>> turn_slots;  // [turn]: slots in use, in summation order
-    mutable std::vector<double> partial;  // [turn][slot][root_index][1 + gmax][ss] (written while traversing)
+    // [turn][slot][root_index][1 + gmax][ss] (written while traversing). Read through the Aligned64 MapD of
+    // solver_cpu.cpp, so the storage is aligned for Eigen's widest packet (64 bytes with AVX-512).
+    mutable std::vector<double, Eigen::aligned_allocator<double>> partial;
   };
   // Per pool participant: river rows (max_rows + zero row + junk row), fold staging, f64 chance sums.
   struct Workspace {
