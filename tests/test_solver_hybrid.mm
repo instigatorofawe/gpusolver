@@ -227,10 +227,39 @@ TEST(solver_hybrid_deterministic) {
   HybridSolver a(tree, board, hands, hyb_opts(true, 0.5, 1, 2, 256, 64, 4));
   HybridSolver b(tree, board, hands, hyb_opts(true, 0.5, 12, 2, 256, 7, 1));
   HybridSolver c(tree, board, hands, hyb_opts(true, 0.5, 5, 2, 256, 200, 9));
-  for (HybridSolver* s : {&a, &b, &c}) s->iterate(10);
+  // The default kernel shape (automatic lanes, threads per threadgroup, threadgroups, parts; all cores).
+  HybridSolver d(tree, board, hands, hyb_opts(true, 0.5, 0));
+  HybridSolver e(tree, board, hands, hyb_opts(true, 0.5, 3));
+  for (HybridSolver* s : {&a, &b, &c, &d, &e}) s->iterate(10);
   CHECK(same_strategy_arrays(a, a.arena(), b.arena()));
   CHECK(same_strategy_arrays(a, a.arena(), c.arena()));
+  CHECK(same_strategy_arrays(d, d.arena(), e.arena()));
   CHECK(a.exploitability() == b.exploitability());
+  CHECK(d.exploitability() == e.exploitability());
+}
+
+TEST(solver_hybrid_reproducible_wide_ranges) {
+  // The same configuration solved three times gives bitwise identical regrets and cumulative strategies: wide
+  // ranges (many hands per GPU thread, so threads of a threadgroup drift apart) on an S2-like turn spot, with
+  // the default GPU options and all cores. Catches cross-thread races in the GPU kernel (e.g. the fold step
+  // reading another hand's reach row while bottom-up already overwrites it with a cfv).
+  const auto board = cards("QsJh2h8d");
+  TreeConfig cfg;
+  cfg.initial_street = Street::kTurn;
+  cfg.starting_pot = 120;
+  cfg.effective_stack = 940;
+  cfg.set_sizes(Street::kTurn, BetSizeOptions::parse("75%", "3x"));
+  cfg.set_sizes(Street::kRiver, BetSizeOptions::parse("75%", "3x"));
+  const ActionTree tree(cfg);
+  const auto hands = hands_for(kWideOop, kWideIp, board);
+  HybridSolver a(tree, board, hands, hyb_opts(false, 0.5, 0));
+  CHECK(a.gpu_enabled());
+  a.iterate(10);
+  for (int rep = 0; rep < 2; ++rep) {
+    HybridSolver b(tree, board, hands, hyb_opts(false, 0.5, 0));
+    b.iterate(10);
+    CHECK(same_strategy_arrays(a, a.arena(), b.arena()));
+  }
 }
 
 TEST(solver_hybrid_isomorphism_equivalence) {

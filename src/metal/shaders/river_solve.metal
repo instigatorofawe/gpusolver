@@ -12,7 +12,8 @@
 //   5. the root's cfv row goes to out[item]; the CPU sums the items over river boards in f64.
 // Rows live in a per-(part, threadgroup) workspace in device memory (reused for every item, so it stays in
 // the GPU caches; parts may run concurrently). Thread t owns hands t, t + T, ... in every per-hand loop, so
-// per-hand steps need no barrier; only the terminals read rows across hands.
+// per-hand steps need no barrier; only the terminals read rows across hands (so a device barrier separates
+// top-down from the terminals, and the terminals from bottom-up).
 //
 // Arithmetic: exactly CpuSolver's per-element operations (x = max(r, 0), D = sum_a x_a in action order,
 // sigma = D == +0 ? 1/k : x / D, ...), IEEE (safe) math and no contraction, so node operations round
@@ -255,6 +256,12 @@ kernel void river_train(device char* arena [[buffer(0)]],
         scatter<L>(W, ss, tgp.out, i, v);  // fold output rows never alias input rows
       }
     }
+    // The fold step above reads the opponent reach of the same hand
+    // (same_hand[i]), which belongs to another thread. Bottom-up may write a
+    // decision node's cfv into that very row (a traverser fold's input row is
+    // its parent's own row), so every thread must finish reading before any
+    // thread starts step 4.
+    threadgroup_barrier(mem_flags::mem_device);
 
     // 4. Bottom-up (per hand: thread t reads only cfv entries it wrote itself).
     for (uint d = pg.dec_end; d-- > pg.dec_begin;) {
