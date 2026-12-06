@@ -13,6 +13,7 @@
 #include "api/stub/stub_game.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "spot/spot.hpp"
+#include "gsol/hu_solution.hpp"
 
 namespace gs::api {
 
@@ -116,8 +117,17 @@ Status read_sol_header(const std::string& file, SolHeader& out) {
   return {};
 }
 
+namespace {
+// Header-only files written by the W0 stub backend ("stub": true, no sections) open on the stub; every other
+// gs.sol/1 file goes through the real loader (E7a).
+bool stub_file(const SolHeader& h) {
+  return json_raw_value(h.header_json, "stub") == "true" || json_raw_value(h.header_json, "sections") == "[]";
+}
+}  // namespace
+
 std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out) {
   out = {};
+  if (!stub_file(h)) return solfile::open_solution(h.file, out);
   std::string spot = json_raw_value(h.header_json, "spot");
   if (spot.empty() || spot.front() != '{') spot = stub::default_stub_spot_json();
   uint32_t it = 200;
@@ -131,6 +141,7 @@ std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& 
 }
 
 uint64_t open_bytes_estimate(const SolHeader& h) {
+  if (!stub_file(h)) return solfile::estimate_open_bytes(solfile::read_info(h.file));
   Status st;
   auto b = open_backend(h, st);
   return b ? b->memory_bytes() : 0;

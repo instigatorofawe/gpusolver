@@ -6,25 +6,21 @@
 #include <stdexcept>
 
 #include "api/internal.hpp"
+#include "api/stub/stub_backend.hpp"
 #include "api/stub/stub_game.hpp"
 #include "gpusolver/api/poker.hpp"
 #include "gpusolver/combos.hpp"
+#include "gpusolver/hand_classes.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/tree_config.hpp"
+#include "gsol/hu_spot.hpp"
+#include "nav/navigator.hpp"
 
 namespace gs::api {
 
 namespace {
-constexpr char kRanks[] = "AKQJT98765432";  // grid order: row / column 0 = ace
 
-int class_index(int combo) {
-  const Hole h = combo_hole(combo);
-  const int r1 = rank_of(h.c1), r2 = rank_of(h.c2);
-  const int hi = std::max(r1, r2), lo = std::min(r1, r2);
-  const int row = 12 - hi, col = 12 - lo;  // ace = 0
-  if (hi == lo) return row * 13 + row;
-  return suit_of(h.c1) == suit_of(h.c2) ? row * 13 + col : col * 13 + row;  // suited above the diagonal
-}
+int class_index(int combo) { return hand_class_of_combo(combo); }  // public helpers: hand_classes.hpp
 
 }  // namespace
 
@@ -72,14 +68,7 @@ I32Vec class_of_combo() noexcept {
 StringVec class_names() noexcept {
   try {
     StringVec v(kNumClasses);
-    for (int row = 0; row < 13; ++row)
-      for (int col = 0; col < 13; ++col) {
-        std::string n;
-        if (row == col) n = {kRanks[row], kRanks[row]};
-        else if (row < col) n = {kRanks[row], kRanks[col], 's'};
-        else n = {kRanks[col], kRanks[row], 'o'};
-        v[size_t(row * 13 + col)] = n;
-      }
+    for (int c = 0; c < kNumClasses; ++c) v[size_t(c)] = hand_class_name(c);
     return v;
   } catch (...) {
     return {};
@@ -100,12 +89,17 @@ std::string convert_path(const std::string& spot_json, const std::string& path, 
              path};
       return {};
     }
-    stub::StubGame g(stub::parse_stub_spot(spot_json));
-    auto w = g.walk(path, out);
-    if (!w) return {};
-    return to_fmt == kPathPio ? g.pio_id(*w) : g.canonical(*w);
+    // E3: the engine's own tree (paths do not depend on isomorphism, so the tree-only navigator runs without it).
+    const solfile::HuSpot sp = solfile::hu_spot_compiler()(spot_json.empty() ? stub::default_stub_spot_json() : spot_json);
+    const ActionTree tree(sp.config);
+    const CardMask bm = mask_of(sp.board);
+    const PrivateHands h0 = private_hands(sp.ranges[0], bm), h1 = private_hands(sp.ranges[1], bm);
+    const nav::Navigator nav(tree, sp.board, {h0.hands, h1.hands}, {h0.weights, h1.weights}, false, sp.meta);
+    return to_fmt == kPathPio ? nav.to_pio(path, out) : nav.canonical_path(path, out);
   } catch (const std::invalid_argument& e) {
     out = {Code::kInvalidArgument, e.what(), ""};
+  } catch (const solfile::json::ParseError& e) {
+    out = {Code::kParseError, e.what(), ""};
   } catch (...) {
     out = {Code::kInternal, "convert_path failed", ""};
   }

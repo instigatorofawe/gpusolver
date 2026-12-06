@@ -306,6 +306,11 @@ SolutionProbe probe_solution(const std::string& file) noexcept {
     p.header_json = h.header_json;
     p.open_bytes = detail::open_bytes_estimate(h);
     p.fits_ram = p.open_bytes < uint64_t(0.7 * double(detail::physical_memory()));
+  } catch (const std::bad_alloc&) {
+    p.status = {Code::kOutOfMemory, "out of memory", ""};
+  } catch (const std::exception& e) {  // the stored spot or tree cannot be rebuilt (E7a)
+    p.status = {Code::kFormat, e.what(), ""};
+    p.open_bytes = 0;
   } catch (...) {
     p.status = {Code::kInternal, "probe failed", ""};
   }
