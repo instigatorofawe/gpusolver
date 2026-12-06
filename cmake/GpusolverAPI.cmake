@@ -88,3 +88,8 @@ endif()
 # C7 fixture dumper (tools/dump_fixtures): W0 runs it on the stub, E5 on the real engine.
 add_executable(dump_fixtures tools/dump_fixtures/main.cpp tools/dump_fixtures/api_json.cpp)
 target_link_libraries(dump_fixtures PRIVATE gpusolver_api gpusolver_options)
+
+# C9 golden writer (tools/gsol_golden): hand-made gs.sol/1 writer over a small RefSolver river solve.
+add_executable(make_gsol_golden tools/gsol_golden/main.cpp)
+target_include_directories(make_gsol_golden PRIVATE ${PROJECT_SOURCE_DIR}/tools/gsol_golden)
+target_link_libraries(make_gsol_golden PRIVATE gpusolver_core gpusolver_options)

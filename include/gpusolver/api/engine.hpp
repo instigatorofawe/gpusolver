@@ -47,7 +47,8 @@ Store* store_open(const std::string& library_root, Status& out) noexcept SWIFT_R
 class SWIFT_SHARED_REFERENCE(gs_api_job_retain, gs_api_job_release) SWIFT_UNCHECKED_SENDABLE Job {
  public:
   // Commands never block: they enqueue to the worker; outcomes appear in progress().
-  // A command that is not legal in the current state returns kBusy (C8 table, docs/design/jobcore.md).
+  // A command that is not legal in the current state returns the C8 table code (kBusy, kInvalidArgument or
+  // kStale; docs/design/jobcore.md §2).
   Status build(const std::string& spot_json, const EngineOptions&) noexcept;
   // Empty/Ready/Stopped/Finished/Failed -> kBuilding (phases "tree", "allocating") -> kReady / kFailed.
   // Build constructs the solver AND allocates the arena (D34). A rebuild makes the old Solution kStale.
