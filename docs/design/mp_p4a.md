@@ -174,6 +174,9 @@ mostly CPU solver iterations). Nothing in it is timing-sensitive. It never runs 
    16 bytes) and only shows on Linux when partial sums are used (offload, or CPU river segments > 1). Fix:
    `std::vector<double, Eigen::aligned_allocator<double>>` (Eigen's max alignment: 64 with AVX-512, 16 on
    NEON, so macOS is unchanged). P3 / P4b: keep that when moving the struct.
+   **Superseded at the merge (2026-12-06):** main keeps P3's 64-byte `VectorAlignedAllocator` instead;
+   `Eigen::aligned_allocator` aligns only to 16 bytes on NEON, which trips Eigen's `Aligned64` assertion
+   in Debug builds (mp_p3.md §3.1).
 2. **multiplatform.md §5.5** should say `__syncthreads()` alone (§1.1 above), architectures
    `80-real;86-real;89-real;90-real;120` (SASS for each, PTX for the newest), and that `river_train` takes
    `reach_base` / `strat_base` / `slot` (§1.2), which is what makes §5.2's shards a host-only change.

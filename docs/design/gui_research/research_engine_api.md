@@ -464,6 +464,10 @@ hands or for selected combos, then re-solve.
 - `CpuEngine::iterate` (solver_cpu.cpp:863-870), between `traverse<kTrain>(0)` and `traverse<kTrain>(1)` and
   after the second.
 - `RefSolver::iterate` likewise.
+- (Note, 2026-12-06: P3 split `src/metal/solver_hybrid.mm` into `src/hybrid/` and
+  `src/metal/metal_device.mm`; see mp_p3.md. The `solver_hybrid.mm:N` references below are historical:
+  they match the file as of 5de7846, when this report was written. The file was last present at e01707d,
+  the commit before the split, where the same lines sit a few lines lower.)
 - `HybridSolver::iterate` is `CpuEngine::iterate` (solver_hybrid.mm:565). The GPU river kernel needs **no
   change**, because the CPU has consumed every GPU part before `traverse` returns (offload `wait_part`,
   cpu_engine.hpp:41-45).
@@ -847,7 +851,7 @@ final metrics, wall time, machine.
   tree_layout,cards,combos,chance,thread_pool,arena,terminal_eval,pfs_ref}.hpp
 - src/core/{solver,solver_common,solver_cpu,range,action_tree,terminal_eval}.cpp, src/core/cpu_engine.hpp,
   src/core/solver_common.hpp
-- src/metal/solver_hybrid.mm, src/metal/shaders/river_solve.metal
+- src/metal/solver_hybrid.mm (split by P3 on 2026-12-06; last present at e01707d), src/metal/shaders/river_solve.metal
 - bench/solve.cpp, bench/tree_info.cpp
 - docs/PLAN.md §0, §4.3a, §9, §10
 - docs/design/{gui_scope,threading,m3,m4,m6,pfs_semantics}.md
