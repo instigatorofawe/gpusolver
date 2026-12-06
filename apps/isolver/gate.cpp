@@ -145,11 +145,12 @@ struct Gate {
       case 9: {
         record("text-input-node", saw("node-entered:X"),
                "typed 'X' + Return in the node LineEdit -> node-entered");
-        info("menubar", std::string("MenuBar with 7 menus from the command catalog; ") +
+        info("menubar",
+             std::string("MenuBar with 7 menus from the command catalog; ") +
 #ifdef __APPLE__
-                            "native NSMenu on macOS (screenshot of the screen's menu bar: see gui_s0.md)"
+                 "native NSMenu on macOS (outside the window, so not in gate_spot.png; built without errors)"
 #else
-                            "rendered by Slint inside the window on Linux (visible in gate_spot.png)"
+                 "rendered by Slint inside the window on Linux (visible in gate_spot.png)"
 #endif
         );
         return true;
