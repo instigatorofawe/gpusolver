@@ -1,0 +1,660 @@
+// Hybrid backend: the portable host orchestration, hybrid::HybridSolver<Device> (docs/design/m6.md,
+// multiplatform.md §5.4). Plain C++: compiles with clang on every platform. A device's library includes this
+// header once and instantiates the template explicitly (src/metal/hybrid_metal.cpp, src/hybrid/host_device.cpp).
+//
+// What lives here (device-independent):
+//   * the static board split and the part planning (CpuEngine::enable_offload; parts are contiguous turn
+//     ranges), the river training program (build_program), the item list, the shard map and the per-part
+//     reach ranges;
+//   * the RiverOffload hooks the engine calls in training traversals: submit (all parts of a traversal),
+//     settle, wait_part (poll + spin / sleep), item_row; the offload tasks and the f64 sums into partial
+//     slot 0 are the engine's (CpuEngine::offload_task);
+//   * statistics (completion timings folded per traversal) and the evaluation hooks: before the host reads
+//     the arena the device's shards are synced back, after it writes the arena they are synced forward.
+// What the device does (GpuDevice, gpu_device.hpp): memory, uploads, submission and completion.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "core/cpu_engine.hpp"
+#include "gpusolver/solver_hybrid.hpp"
+#include "hybrid/gpu_device.hpp"
+
+namespace gs::hybrid {
+
+namespace impl {
+
+inline int64_t now_ns() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+// One step of the short spin before wait_part() sleeps.
+inline void spin_hint() {
+#if defined(__aarch64__)
+  __builtin_arm_yield();
+#elif defined(__x86_64__)
+  __builtin_ia32_pause();
+#endif
+}
+
+inline CpuSolverOptions engine_options(const HybridSolverOptions& o) {
+  CpuSolverOptions c;
+  c.use_isomorphism = o.use_isomorphism;
+  c.dcfr = o.dcfr;
+  c.num_threads = o.num_threads;
+  c.qos = o.qos;
+  c.batch_rows = o.batch_rows;
+  c.river_segments = o.river_segments;
+  return c;
+}
+
+// Sorts and merges touching or overlapping ranges.
+inline void coalesce(std::vector<ByteRange>& v) {
+  std::sort(v.begin(), v.end(), [](const ByteRange& a, const ByteRange& b) { return a.offset < b.offset; });
+  size_t n = 0;
+  for (const ByteRange& r : v) {
+    if (n && r.offset <= v[n - 1].offset + v[n - 1].bytes) {
+      v[n - 1].bytes = std::max(v[n - 1].bytes, r.offset + r.bytes - v[n - 1].offset);
+    } else {
+      v[n++] = r;
+    }
+  }
+  v.resize(n);
+}
+
+}  // namespace impl
+
+template <class Device>
+struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
+  static_assert(GpuDevice<Device>, "Device does not model hybrid::GpuDevice (src/hybrid/gpu_device.hpp)");
+  static_assert(Device::kArenaAlignment > 0 && kArenaPageSize % Device::kArenaAlignment == 0,
+                "the arena alignment (kArenaPageSize, gpusolver/arena.hpp) does not satisfy the device");
+
+  HybridSolverOptions opts;
+  gs::detail::CpuEngine eng;
+  // Declared before `dev`: the device reports completions into it until its destructor has waited for them.
+  CompletionLog log;
+  std::optional<Device> dev;  // only when the offload is enabled
+  int lanes = 4, threads = 256, n_tg = 128, parts = 1;
+  uint32_t out_stride = 0, ws_floats = 0;
+  const float* out = nullptr;                                   // dev->out_rows()
+  std::array<std::vector<std::vector<ByteRange>>, 2> reach_rows;  // [traverser][part]: what submit() reads
+
+  // Host / device copies of the shards (devices with their own memory; no-ops for Metal). host_stale: the
+  // device trained since the last sync_shards_to_host(); device_stale: the host wrote the arena since.
+  mutable std::atomic<bool> host_stale{false};
+  mutable std::mutex sync_mutex;
+  bool device_stale = false;
+
+  uint64_t traversal_seq = 0;  // GPU traversals submitted
+
+  // Statistics. Per-traversal timings are folded in by fold_timings() (submitting participant, or stats()
+  // between iterate calls).
+  std::atomic<int64_t> wait_ns{0};
+  mutable uint64_t folded = 0;  // traversals whose timings are folded in
+  mutable int64_t gpu_busy_ns = 0, start_lat_sum_ns = 0, start_lat_max_ns = 0;
+  int64_t submit_ns = 0;
+  gs::detail::CpuEngine::WorkerStats base_cpu{};  // engine counters at the last reset
+  int64_t base_wall = 0, base_trav = 0;
+
+  Impl(const ActionTree& t, std::vector<Card> board, std::array<PrivateHands, 2> hands, HybridSolverOptions o)
+      : opts(o), eng(t, std::move(board), std::move(hands), impl::engine_options(o), "HybridSolver") {
+    const double f = opts.gpu_fraction < 0 ? kDefaultGpuFraction : opts.gpu_fraction;
+    if (!(f >= 0 && f <= 1)) throw std::invalid_argument("HybridSolver: gpu_fraction must be in [0, 1]");
+    lanes = opts.gpu_lanes;  // 0: chosen in setup_gpu()
+    threads = opts.gpu_threads ? opts.gpu_threads : 256;
+    n_tg = opts.gpu_threadgroups ? opts.gpu_threadgroups : 128;
+    if (lanes != 0 && lanes != 1 && lanes != 2 && lanes != 4)
+      throw std::invalid_argument("HybridSolver: gpu_lanes must be 0, 1, 2 or 4");
+    if (threads % 32 || threads < 64 || threads > 1024)
+      throw std::invalid_argument("HybridSolver: gpu_threads must be a multiple of 32 in [64, 1024]");
+    if (n_tg < 1 || opts.gpu_parts < 0 || opts.gpu_parts > 64)
+      throw std::invalid_argument("HybridSolver: gpu_threadgroups must be >= 1 and gpu_parts in [0, 64]");
+    eng.enable_offload(this, f, opts.gpu_parts ? opts.gpu_parts : 4);
+    if (eng.offload) setup_gpu();
+  }
+
+  void setup_gpu();
+  void build_program(int p, RiverTables& T, uint32_t& max_rows) const;
+  ShardMap shard_map() const;
+  void plan_reach_rows();
+
+  // ---- RiverOffload ----
+  void submit(int p) override;
+  void settle() override;
+  void wait_part(int part) override;
+  const float* item_row(size_t item) const override { return out + item * out_stride; }
+
+  // ---- Shards ----
+  void ensure_host_current() const {
+    if (!host_stale.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lock(sync_mutex);
+    if (!host_stale.load(std::memory_order_relaxed)) return;
+    const_cast<Device&>(*dev).sync_shards_to_host();
+    host_stale.store(false, std::memory_order_release);
+  }
+  void iterate(int n) {
+    if (dev) {
+      if (device_stale) {  // the host is current (set_average_strategy synced it before writing)
+        dev->sync_shards_to_device();
+        device_stale = false;
+      }
+      host_stale.store(true, std::memory_order_release);
+    }
+    eng.iterate(n);
+  }
+  void host_wrote_arena() {
+    if (dev) device_stale = true;
+  }
+
+  // Folds the timings of every traversal whose completions have all been recorded; with `wait`, first waits
+  // for those of the traversals before `until`.
+  void fold_timings(uint64_t until, bool wait) const;
+  HybridStats stats() const;
+  void reset_stats();
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// Setup
+// ---------------------------------------------------------------------------------------------------------
+
+template <class Device>
+void HybridSolver<Device>::Impl::build_program(int p, RiverTables& T, uint32_t& max_rows) const {
+  std::vector<SubtreeProg>& P = T.progs[size_t(p)];
+  std::vector<DecOp>& D = T.decs[size_t(p)];
+  std::vector<uint32_t>& C = T.child_rows[size_t(p)];
+  std::vector<TermGroup>& TG = T.terms[size_t(p)];
+  const ActionTree& tree = *eng.tree;
+  const size_t n_nodes = tree.size();
+  std::vector<uint32_t> own(n_nodes, UINT32_MAX), owner(n_nodes, UINT32_MAX), cfv(n_nodes, UINT32_MAX);
+  std::vector<uint32_t> nodes, stack;
+  for (int r = 0; r < eng.n_roots; ++r) {
+    const uint32_t root = eng.all_root_node[size_t(r)];
+    const int32_t parent = eng.all_root_parent[size_t(r)];
+    if (parent < 0) throw std::logic_error("HybridSolver: river subtree without a parent chance node");
+    nodes.clear();
+    stack.assign(1, root);
+    while (!stack.empty()) {
+      const uint32_t n = stack.back();
+      stack.pop_back();
+      nodes.push_back(n);
+      for (uint32_t c : tree.children(n)) stack.push_back(c);
+    }
+    std::sort(nodes.begin(), nodes.end());
+    uint32_t rows = 0;
+    for (uint32_t n : nodes) own[n] = rows++;
+    // Reach rows: a child of the traverser's own decision node reads its parent's reach row.
+    for (uint32_t n : nodes) {
+      const TreeNode& N = tree.node(n);
+      const bool alias = n != root && tree.node(uint32_t(N.parent)).kind == NodeKind::kDecision &&
+                         tree.node(uint32_t(N.parent)).player == p;
+      owner[n] = alias ? owner[uint32_t(N.parent)] : own[n];
+    }
+    // cfv rows: a fold (or, with rake, a showdown) whose reach is in its own row gets a second row (those steps
+    // read the reach of the same combo while writing, so they never run in place); everything else is in its
+    // own row.
+    const bool raked = eng.spot.raked;
+    for (uint32_t n : nodes) {
+      const TreeNode& N = tree.node(n);
+      const bool reads_same = N.kind == NodeKind::kFold || (raked && N.kind == NodeKind::kShowdown);
+      cfv[n] = reads_same && owner[n] == own[n] ? rows++ : own[n];
+    }
+    const uint32_t zero = rows, junk = rows + 1;
+    max_rows = std::max(max_rows, rows + 2);
+
+    SubtreeProg pg;
+    pg.root_row = own[root];
+    pg.out_row = cfv[root];
+    const uint32_t po = eng.owner[size_t(p)][uint32_t(parent)];
+    pg.parent_off = eng.scr_off[po];
+    pg.parent_bs = eng.scr_bs[po];
+    pg.dec_begin = uint32_t(D.size());
+    for (uint32_t n : nodes) {
+      const TreeNode& N = tree.node(n);
+      if (N.kind != NodeKind::kDecision) continue;
+      DecOp op;
+      op.opp = N.player != p;
+      op.k = uint32_t(N.num_children);
+      op.reach_row = owner[n];
+      op.out_row = own[n];
+      op.child = uint32_t(C.size() / 2);
+      op.st = uint32_t(eng.layout.strategy_stride(N.player));
+      op.u = 1.0f / float(N.num_children);
+      op.reg_off = eng.reg_off[n];
+      op.cum_off = eng.cum_off[n];
+      op.bs = eng.strat_bs[n];
+      for (uint32_t c : tree.children(n)) {
+        C.push_back(own[c]);
+        C.push_back(cfv[c]);
+      }
+      D.push_back(op);
+    }
+    pg.dec_end = uint32_t(D.size());
+    for (int kind = 0; kind < 2; ++kind) {
+      const NodeKind nk = kind == 0 ? NodeKind::kShowdown : NodeKind::kFold;
+      (kind == 0 ? pg.sd_begin : pg.fd_begin) = uint32_t(TG.size());
+      std::vector<uint32_t> mine;
+      for (uint32_t n : nodes)
+        if (tree.node(n).kind == nk) mine.push_back(n);
+      for (size_t i = 0; i < mine.size(); i += size_t(lanes)) {
+        TermGroup g;
+        for (int l = 0; l < 4; ++l) {
+          const bool real = l < lanes && i + size_t(l) < mine.size();
+          const uint32_t n = real ? mine[i + size_t(l)] : 0;
+          g.in[l] = real ? owner[n] : zero;
+          g.out[l] = real ? cfv[n] : junk;
+          g.pay[l] = real ? eng.spot.payoff[size_t(p)][n] : 0.f;
+          g.rk[l] = real && raked && nk == NodeKind::kShowdown ? eng.spot.rake_pay[n] : 0.f;
+          if (real && (nk == NodeKind::kFold || raked) && g.in[l] == g.out[l])
+            throw std::logic_error("HybridSolver: terminal row aliasing");
+        }
+        TG.push_back(g);
+      }
+      (kind == 0 ? pg.sd_end : pg.fd_end) = uint32_t(TG.size());
+    }
+    P.push_back(pg);
+  }
+}
+
+template <class Device>
+ShardMap HybridSolver<Device>::Impl::shard_map() const {
+  // The river regrets and cumulative strategies of the offloaded boards: per river decision node and turn
+  // board, the contiguous boards [first river board of t, gpu_end[t]).
+  ShardMap m;
+  const gs::detail::OffloadPlan& op = eng.oplan;
+  const int nt = eng.layout.num_boards(Street::kTurn);
+  for (uint32_t n = 0; n < uint32_t(eng.tree->size()); ++n) {
+    const TreeNode& N = eng.tree->node(n);
+    if (N.kind != NodeKind::kDecision || N.street != Street::kRiver) continue;
+    for (int t = 0; t < nt; ++t) {
+      const int c0 = eng.turn_rivers(t).first, g1 = op.gpu_end[size_t(t)];
+      if (g1 <= c0) continue;
+      const size_t bytes = size_t(g1 - c0) * eng.strat_bs[n];
+      m.ranges.push_back({eng.reg_off[n] + size_t(c0) * eng.strat_bs[n], bytes});
+      m.ranges.push_back({eng.cum_off[n] + size_t(c0) * eng.strat_bs[n], bytes});
+    }
+  }
+  impl::coalesce(m.ranges);
+  for (const ByteRange& r : m.ranges) m.bytes += r.bytes;
+  return m;
+}
+
+template <class Device>
+void HybridSolver<Device>::Impl::plan_reach_rows() {
+  // Part k of traverser p reads, per turn board t of the part and subtree root, the reach row of the root's
+  // parent turn chance node at t (SubtreeProg::parent_off + t * parent_bs): num_hands(1 - p) floats.
+  const gs::detail::OffloadPlan& op = eng.oplan;
+  const int nt = eng.layout.num_boards(Street::kTurn);
+  for (int p = 0; p < 2; ++p) {
+    auto& per_part = reach_rows[size_t(p)];
+    per_part.assign(size_t(parts), {});
+    const size_t bytes = size_t(eng.nh[size_t(1 - p)]) * sizeof(float);
+    for (int t = 0; t < nt; ++t) {
+      const int k = op.part_of_turn[size_t(t)];
+      if (k < 0) continue;
+      for (int r = 0; r < eng.n_roots; ++r) {
+        const uint32_t po = eng.owner[size_t(p)][uint32_t(eng.all_root_parent[size_t(r)])];
+        per_part[size_t(k)].push_back({eng.scr_off[po] + size_t(t) * eng.scr_bs[po], bytes});
+      }
+    }
+    for (auto& v : per_part) impl::coalesce(v);
+  }
+}
+
+template <class Device>
+void HybridSolver<Device>::Impl::setup_gpu() {
+  dev.emplace(log);
+  const DeviceLimits lim = dev->limits();
+
+  // Lanes: the threadgroup prefix array holds concat_stride + 1 entries of `lanes` floats (plus ~1.5 KB of
+  // fixed threadgroup arrays). Automatic: the most lanes that fit (4 for ranges up to ~650 combos on a
+  // 32 KB device, then 2, then 1).
+  auto tg_bytes = [&](int p, int l) {
+    return (size_t(eng.rix[size_t(p)].concat_stride() + 1) * size_t(l) * sizeof(float) + 15) / 16 * 16;
+  };
+  auto fits = [&](int l) {
+    return tg_bytes(0, l) + 4096 <= lim.max_threadgroup_memory && tg_bytes(1, l) + 4096 <= lim.max_threadgroup_memory;
+  };
+  if (lanes == 0) lanes = fits(4) ? 4 : fits(2) ? 2 : 1;
+  if (!fits(lanes))
+    throw std::runtime_error("HybridSolver: threadgroup memory exceeds the device limit (use fewer gpu_lanes)");
+  // Raked spots use the kernel variant with raked showdowns (docs/design/rake.md).
+  const int max_threads = int(dev->load_kernel(lanes, eng.spot.raked));
+  if (threads > max_threads)
+    throw std::invalid_argument("HybridSolver: gpu_threads exceeds the kernel's limit (" +
+                                std::to_string(max_threads) + ")");
+
+  // The offloaded boards' river storage (Metal: the whole arena, zero-copy).
+  dev->allocate_shards(eng.arena, shard_map());
+
+  // Programs per traverser.
+  RiverTables T;
+  uint32_t max_rows = 0;
+  for (int p = 0; p < 2; ++p) build_program(p, T, max_rows);
+  for (const TreeNode& N : eng.tree->nodes())
+    if (N.kind == NodeKind::kDecision && N.street == Street::kRiver && N.num_children > kMaxActions)
+      throw std::logic_error("HybridSolver: too many actions");
+
+  // Terminal tables (the engine's, over the unique river boards) and the river board -> table board map.
+  for (int p = 0; p < 2; ++p) {
+    T.terminals[size_t(p)] = &eng.rix[size_t(p)];
+    T.threadgroup_bytes[size_t(p)] = tg_bytes(p, lanes);
+  }
+  T.board_index = eng.layout.river_board_index();
+
+  // Items: (river board, turn board, root) in turn, board, root order.
+  const gs::detail::OffloadPlan& op = eng.oplan;
+  T.items.reserve(op.n_items);
+  const int nt = eng.layout.num_boards(Street::kTurn);
+  for (int t = 0; t < nt; ++t)
+    for (int rb = eng.turn_rivers(t).first; rb < op.gpu_end[size_t(t)]; ++rb)
+      for (int r = 0; r < eng.n_roots; ++r) T.items.push_back({uint32_t(rb), uint32_t(t), uint32_t(r), uint32_t(rb)});
+  out_stride = uint32_t(round_up(size_t(std::max(eng.nh[0], eng.nh[1])), 16));
+  parts = int(op.part_begin.size()) - 1;
+  T.lanes = lanes;
+  T.threads = threads;
+  T.threadgroups = n_tg;
+  T.parts = parts;
+  T.out_stride = out_stride;
+  ws_floats = max_rows * uint32_t(eng.ss);
+  T.ws_floats = ws_floats;
+  log.init(parts);
+  dev->upload_tables(T);
+  out = dev->out_rows();
+  plan_reach_rows();
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Per traversal
+// ---------------------------------------------------------------------------------------------------------
+
+template <class Device>
+void HybridSolver<Device>::Impl::submit(int p) {
+  if (log.failed()) throw std::runtime_error("HybridSolver: a GPU command buffer failed; the solver is unusable");
+  const int64_t t0 = impl::now_ns();
+  // The timing slots of traversal traversal_seq - kRing are reused below.
+  constexpr uint64_t kRing = CompletionLog::kRing;
+  fold_timings(traversal_seq + 1 > kRing ? traversal_seq + 1 - kRing : 0, true);
+  fold_timings(traversal_seq, false);
+  const uint64_t ord = traversal_seq++;
+  const gs::detail::OffloadPlan& op = eng.oplan;
+  RiverParams prm;
+  prm.n_trav = uint32_t(eng.nh[size_t(p)]);
+  prm.n_opp = uint32_t(eng.nh[size_t(1 - p)]);
+  prm.ss = uint32_t(eng.ss);
+  prm.concat_stride = uint32_t(eng.rix[size_t(p)].concat_stride());
+  prm.out_stride = out_stride;
+  prm.ws_floats = ws_floats;
+  prm.alpha = eng.df.alpha;
+  prm.beta = eng.df.beta;
+  prm.gamma = eng.df.gamma;
+  prm.keep = eng.df.gamma != 0.f;
+  prm.root_scale = 1.0f / float(kNumCards - 4 - 4);
+  for (int k = 0; k < parts; ++k) {
+    prm.item_begin = uint32_t(op.part_begin[size_t(k)]);
+    prm.item_end = uint32_t(op.part_begin[size_t(k) + 1]);
+    const auto& reach = reach_rows[size_t(p)][size_t(k)];
+    log.timing(k, ord).commit = double(dev->submit(k, p, prm, std::span<const ByteRange>(reach)));
+  }
+  submit_ns += impl::now_ns() - t0;
+}
+
+template <class Device>
+void HybridSolver<Device>::Impl::settle() {
+  // Counted as waiting for the GPU (Metal: until the last command buffer is scheduled, at most ~2 ms).
+  const int64_t t0 = impl::now_ns();
+  dev->settle();
+  wait_ns.fetch_add(impl::now_ns() - t0, std::memory_order_relaxed);
+}
+
+template <class Device>
+void HybridSolver<Device>::Impl::wait_part(int part) {
+  if (dev->poll(part)) {
+    std::atomic_thread_fence(std::memory_order_acquire);  // the device's completion is not a C++ atomic
+    return;
+  }
+  const int64_t t0 = impl::now_ns();
+  int spins = 0;
+  while (!dev->poll(part)) {
+    if (log.failed()) throw std::runtime_error("HybridSolver: a GPU command buffer failed; the solver is unusable");
+    if (++spins < 64) {
+      impl::spin_hint();
+    } else {
+      std::this_thread::sleep_for(std::chrono::microseconds(20));
+    }
+  }
+  std::atomic_thread_fence(std::memory_order_acquire);
+  wait_ns.fetch_add(impl::now_ns() - t0, std::memory_order_relaxed);
+}
+
+template <class Device>
+void HybridSolver<Device>::Impl::fold_timings(uint64_t until, bool wait) const {
+  for (; folded < until; ++folded) {
+    for (int k = 0; k < parts; ++k) {
+      if (log.handled(k) > folded) continue;
+      if (!wait) return;
+      while (log.handled(k) <= folded) std::this_thread::yield();
+    }
+    // GPU busy time of the traversal: the union of its parts' execution intervals (parts may overlap).
+    std::array<std::pair<double, double>, 64> iv;
+    const int n = std::min(parts, int(iv.size()));
+    for (int k = 0; k < n; ++k) {
+      const CompletionLog::PartTiming& t = log.timing(k, folded);
+      iv[size_t(k)] = {t.start, t.end};
+    }
+    std::sort(iv.begin(), iv.begin() + n);
+    double busy = 0, lo = iv[0].first, hi = iv[0].second;
+    for (int k = 1; k < n; ++k) {
+      if (iv[size_t(k)].first > hi) {
+        busy += hi - lo;
+        lo = iv[size_t(k)].first;
+      }
+      hi = std::max(hi, iv[size_t(k)].second);
+    }
+    busy += hi - lo;
+    gpu_busy_ns += int64_t(busy * 1e9);
+    // Latency from the first commit of the traversal (part 0) to its first GPU start.
+    const int64_t lat = int64_t((iv[0].first - log.timing(0, folded).commit) * 1e9);
+    start_lat_sum_ns += lat;
+    start_lat_max_ns = std::max(start_lat_max_ns, lat);
+  }
+}
+
+template <class Device>
+HybridStats HybridSolver<Device>::Impl::stats() const {
+  if (eng.offload) fold_timings(traversal_seq, true);
+  HybridStats s;
+  s.participants = eng.pool->num_threads();
+  if (!eng.offload) return s;
+  int64_t river = 0, offl = 0;
+  for (const auto& w : eng.wstats) {
+    river += w.river_ns;
+    offl += w.offload_ns;
+  }
+  s.traversals = eng.offload_traversals - base_trav;
+  s.river_wall_s = double(eng.river_wall_ns - base_wall) * 1e-9;
+  s.cpu_river_s = double(river - base_cpu.river_ns) * 1e-9;
+  s.cpu_offload_s = double(offl - base_cpu.offload_ns) * 1e-9;
+  s.cpu_wait_s = double(wait_ns.load()) * 1e-9;
+  s.gpu_exec_s = double(log.exec_ns()) * 1e-9;
+  s.gpu_busy_s = double(gpu_busy_ns) * 1e-9;
+  s.gpu_start_latency_sum_s = double(start_lat_sum_ns) * 1e-9;
+  s.gpu_start_latency_max_s = double(start_lat_max_ns) * 1e-9;
+  s.command_buffers = log.submissions();
+  s.submit_s = double(submit_ns) * 1e-9;
+  s.gpu_boards = eng.oplan.gpu_boards;
+  s.total_boards = eng.oplan.total_boards;
+  return s;
+}
+
+template <class Device>
+void HybridSolver<Device>::Impl::reset_stats() {
+  base_cpu = {};
+  for (const auto& w : eng.wstats) {
+    base_cpu.river_ns += w.river_ns;
+    base_cpu.offload_ns += w.offload_ns;
+  }
+  base_wall = eng.river_wall_ns;
+  base_trav = eng.offload_traversals;
+  wait_ns = 0;
+  if (eng.offload) fold_timings(traversal_seq, true);
+  log.reset_counters();
+  gpu_busy_ns = 0;
+  start_lat_sum_ns = 0;
+  start_lat_max_ns = 0;
+  submit_ns = 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------------------------------------
+
+template <class Device>
+HybridSolver<Device>::HybridSolver(const ActionTree& tree, std::vector<Card> board, std::array<PrivateHands, 2> hands,
+                                   HybridSolverOptions opts)
+    : impl_(std::make_unique<Impl>(tree, std::move(board), std::move(hands), opts)) {}
+
+template <class Device>
+HybridSolver<Device>::~HybridSolver() = default;
+
+template <class Device>
+int HybridSolver<Device>::num_threads() const {
+  return impl_->eng.pool->num_threads();
+}
+template <class Device>
+uint32_t HybridSolver<Device>::iterations() const {
+  return impl_->eng.iteration;
+}
+
+template <class Device>
+void HybridSolver<Device>::iterate(int n) {
+  impl_->iterate(n);
+}
+template <class Device>
+std::array<double, 2> HybridSolver<Device>::best_response_values() {
+  impl_->ensure_host_current();
+  return impl_->eng.best_response_values();
+}
+template <class Device>
+std::array<double, 2> HybridSolver<Device>::current_values() {
+  impl_->ensure_host_current();
+  return impl_->eng.current_values();
+}
+template <class Device>
+RootValues HybridSolver<Device>::root_values() {
+  impl_->ensure_host_current();
+  return impl_->eng.root_values();
+}
+template <class Device>
+void HybridSolver<Device>::set_num_threads(int n) {
+  impl_->eng.set_num_threads(n);
+}
+template <class Device>
+void HybridSolver<Device>::set_qos(ThreadQos qos) {
+  impl_->eng.set_qos(qos);
+}
+template <class Device>
+bool HybridSolver<Device>::average_cfv(int player, const CfvSink& sink) {
+  impl_->ensure_host_current();
+  impl_->eng.average_cfv(player, sink);
+  return true;
+}
+
+template <class Device>
+const ActionTree& HybridSolver<Device>::tree() const {
+  return *impl_->eng.tree;
+}
+template <class Device>
+const TreeLayout& HybridSolver<Device>::layout() const {
+  return impl_->eng.layout;
+}
+template <class Device>
+const std::vector<Hole>& HybridSolver<Device>::hands(int p) const {
+  return impl_->eng.spot.hands[p];
+}
+template <class Device>
+const std::vector<float>& HybridSolver<Device>::initial_weights(int p) const {
+  return impl_->eng.spot.weights[p];
+}
+template <class Device>
+double HybridSolver<Device>::num_combinations() const {
+  return impl_->eng.spot.num_combinations;
+}
+
+template <class Device>
+void HybridSolver<Device>::average_strategy(NodeRef at, float* out) const {
+  impl_->ensure_host_current();
+  const auto& e = impl_->eng;
+  gs::detail::arena_average_strategy(e.layout, e.arena, num_hands(tree().node(at.node).player), at, out);
+}
+template <class Device>
+void HybridSolver<Device>::current_strategy(NodeRef at, float* out) const {
+  impl_->ensure_host_current();
+  const auto& e = impl_->eng;
+  gs::detail::arena_current_strategy(e.layout, e.arena, num_hands(tree().node(at.node).player), at, out);
+}
+template <class Device>
+void HybridSolver<Device>::set_average_strategy(NodeRef at, const float* strategy) {
+  impl_->ensure_host_current();
+  auto& e = impl_->eng;
+  gs::detail::arena_set_average_strategy(e.layout, e.arena, e.spot, at, strategy);
+  impl_->host_wrote_arena();
+}
+
+template <class Device>
+size_t HybridSolver<Device>::arena_bytes() const {
+  return impl_->eng.arena.size();
+}
+template <class Device>
+size_t HybridSolver<Device>::memory_bytes() const {
+  return impl_->eng.memory_bytes() + gpu_buffer_bytes();
+}
+
+template <class Device>
+const Arena& HybridSolver<Device>::arena() const {
+  impl_->ensure_host_current();
+  return impl_->eng.arena;
+}
+template <class Device>
+bool HybridSolver<Device>::gpu_enabled() const {
+  return impl_->eng.offload != nullptr;
+}
+template <class Device>
+double HybridSolver<Device>::gpu_fraction() const {
+  const auto& op = impl_->eng.oplan;
+  return op.total_boards ? double(op.gpu_boards) / double(op.total_boards) : 0.0;
+}
+template <class Device>
+int HybridSolver<Device>::gpu_lanes() const {
+  return impl_->eng.offload ? impl_->lanes : 0;
+}
+template <class Device>
+HybridStats HybridSolver<Device>::stats() const {
+  return impl_->stats();
+}
+template <class Device>
+void HybridSolver<Device>::reset_stats() {
+  impl_->reset_stats();
+}
+template <class Device>
+size_t HybridSolver<Device>::gpu_buffer_bytes() const {
+  return impl_->dev ? size_t(impl_->dev->buffer_bytes()) : 0;
+}
+template <class Device>
+std::string HybridSolver<Device>::gpu_device() const {
+  return impl_->dev ? std::string(impl_->dev->name()) : std::string();
+}
+
+}  // namespace gs::hybrid

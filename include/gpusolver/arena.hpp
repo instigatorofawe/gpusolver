@@ -14,9 +14,11 @@
 
 namespace gs {
 
-// The GPU backend's alignment requirement for the arena: Metal wraps it zero-copy with
-// newBufferWithBytesNoCopy, which needs 16 KiB. CUDA's cudaHostRegister (P4) needs one OS page, which the
-// OS page term below already gives. P3 moves this into the GpuDevice concept (multiplatform.md §11.3).
+// The native GPU device's alignment requirement for the arena (GpuDevice::kArenaAlignment,
+// src/hybrid/gpu_device.hpp): MetalDevice wraps it zero-copy with newBufferWithBytesNoCopy, which needs
+// 16 KiB. CUDA's cudaHostRegister (P4) needs one OS page, which the OS page term below already gives. The core
+// cannot see the device, so the value is repeated here; HybridSolver<Device> static_asserts that
+// kArenaPageSize is a multiple of Device::kArenaAlignment.
 #if defined(GPUSOLVER_HAS_METAL) && GPUSOLVER_HAS_METAL
 inline constexpr size_t kGpuArenaAlignment = 16384;
 #else

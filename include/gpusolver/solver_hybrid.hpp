@@ -1,8 +1,8 @@
 // hybrid: the CPU + GPU backend (M6). CpuSolver's engine (docs/design/m4.md) with a fixed share of the
-// river work of every training traversal on the GPU: for each turn board, the first `gpu_fraction` of its
-// river boards are solved whole (regret matching, terminals, DCFR updates of the river nodes) by a Metal
-// kernel while the CPU solves the others; the CPU then sums the GPU's per-(river board, subtree) root values
-// in f64 in board order like its own (docs/design/m6.md).
+// river work of every training traversal on a GPU device: for each turn board, the first `gpu_fraction` of
+// its river boards are solved whole (regret matching, terminals, DCFR updates of the river nodes) by the
+// device while the CPU solves the others; the CPU then sums the device's per-(river board, subtree) root
+// values in f64 in board order like its own (docs/design/m6.md).
 //
 // * Same semantics as CpuSolver. The GPU's node arithmetic is the CPU's operation for operation; its terminal
 //   sums round differently in the last bits (PLAN §5: equivalent within 1e-4 relative on the first
@@ -11,16 +11,21 @@
 //   tree, never on timing or the thread count.
 // * Best response, exploitability and root values run on the CPU (CpuSolver's code): for a fixed profile
 //   they are exactly CpuSolver's.
-// * A river-root spot, or a fraction that rounds to no board, runs CPU-only (no Metal objects are created).
-// * iterate() creates no Metal object other than one command buffer (+ encoder) per part and traversal, and
-//   does not allocate on our side.
-// Only available when built with Metal (GPUSOLVER_HAS_METAL).
+// * A river-root spot, or a fraction that rounds to no board, runs CPU-only (no device object is created).
+// * iterate() creates no device object other than the per-part submissions (Metal: one command buffer +
+//   encoder per part and traversal), and does not allocate on our side.
+//
+// Structure (docs/design/multiplatform.md §5.4, §11.3): hybrid::HybridSolver<Device> is the portable host
+// orchestration (src/hybrid/hybrid_solver_impl.hpp) over a GpuDevice (src/hybrid/gpu_device.hpp). Each
+// build has one native device; gs::HybridSolver is HybridSolver<NativeDevice> (Metal on macOS), available
+// when GPUSOLVER_HAS_METAL. Tests also instantiate it over hybrid::HostDevice (a CPU stand-in).
 #pragma once
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "gpusolver/action_tree.hpp"
@@ -69,10 +74,14 @@ struct HybridStats {
   int64_t gpu_boards = 0, total_boards = 0;  // river boards per traversal on the GPU / in total
 };
 
+namespace hybrid {
+
+template <class Device>
 class HybridSolver final : public Solver {
  public:
   // Same arguments as CpuSolver. Throws std::invalid_argument on inconsistent inputs and std::runtime_error
-  // if Metal is unavailable or the arena exceeds the device's maximum buffer length.
+  // if the device is unavailable or cannot hold the arena / shards (Metal: the device's maximum buffer
+  // length).
   HybridSolver(const ActionTree& tree, std::vector<Card> board, std::array<PrivateHands, 2> hands,
                HybridSolverOptions opts = {});
   HybridSolver(ActionTree&&, std::vector<Card>, std::array<PrivateHands, 2>, HybridSolverOptions = {}) = delete;
@@ -106,6 +115,8 @@ class HybridSolver final : public Solver {
   size_t memory_bytes() const override;  // arena + CPU tables / workspaces + GPU buffers we allocate
 
   // ---- Introspection (tests, benchmarks) ----
+  // The arena, current: with a device that keeps shards in its own memory, the evaluation and strategy
+  // accessors above and arena() first copy them back (sync_shards_to_host; Metal works in place).
   const Arena& arena() const;
   bool gpu_enabled() const;  // false: CPU-only (river root, or no board on the GPU)
   double gpu_fraction() const;  // effective: GPU river boards / all river boards
@@ -113,10 +124,24 @@ class HybridSolver final : public Solver {
   HybridStats stats() const;
   void reset_stats();
   size_t gpu_buffer_bytes() const;  // GPU buffers we allocate (programs, items, outputs, workspaces, tables)
+  std::string gpu_device() const;   // the device's name ("" if CPU-only)
 
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
+
+}  // namespace hybrid
+
+namespace metal {
+class MetalDevice;
+}
+
+#if defined(GPUSOLVER_HAS_METAL) && GPUSOLVER_HAS_METAL
+// The build's device (P4 adds CUDA); its instantiation lives in the device's library.
+using NativeDevice = metal::MetalDevice;
+extern template class hybrid::HybridSolver<NativeDevice>;
+using HybridSolver = hybrid::HybridSolver<NativeDevice>;
+#endif
 
 }  // namespace gs

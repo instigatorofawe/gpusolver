@@ -12,7 +12,8 @@ set(TEST_SOURCES
   test_thread_pool.cpp
   test_tree_config.cpp
   test_tree_layout.cpp
-  test_pio_tree.cpp)
+  test_pio_tree.cpp
+  test_hybrid_host.cpp)
 if(GPUSOLVER_ENABLE_METAL)
   list(APPEND TEST_SOURCES test_metal.mm test_solver_hybrid.mm test_rake_hybrid.mm test_terminal_pipeline.mm)
 endif()
@@ -23,6 +24,7 @@ if(GPUSOLVER_ENABLE_METAL)
 else()
   target_link_libraries(gpusolver_tests PRIVATE gpusolver_core gpusolver_options)
 endif()
+target_link_libraries(gpusolver_tests PRIVATE gpusolver_hybrid_host)  # HybridSolver<HostDevice> (test_hybrid_host.cpp)
 
 # Lets tests read checked-in data files (e.g. bench/data/).
 target_compile_definitions(gpusolver_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

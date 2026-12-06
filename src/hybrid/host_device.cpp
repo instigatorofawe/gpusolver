@@ -1,0 +1,369 @@
+#include "hybrid/host_device.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <new>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "gpusolver/arena.hpp"
+#include "gpusolver/terminal_eval.hpp"
+#include "hybrid/hybrid_solver_impl.hpp"
+
+// Same rounding as CpuSolver (solver_cpu.cpp): no fused multiply-add in our own expressions.
+#pragma clang fp contract(off)
+
+namespace gs::hybrid {
+
+namespace {
+
+double seconds_now() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Zero-filled, 64-byte aligned bytes.
+struct Buffer {
+  std::byte* p = nullptr;
+  size_t n = 0;
+  Buffer() = default;
+  explicit Buffer(size_t bytes) : n(bytes) {
+    p = static_cast<std::byte*>(::operator new(std::max<size_t>(bytes, 64), std::align_val_t(64)));
+    std::memset(p, 0, std::max<size_t>(bytes, 64));
+  }
+  Buffer(Buffer&& o) noexcept : p(std::exchange(o.p, nullptr)), n(std::exchange(o.n, 0)) {}
+  Buffer& operator=(Buffer&& o) noexcept {
+    std::swap(p, o.p);
+    std::swap(n, o.n);
+    return *this;
+  }
+  ~Buffer() {
+    if (p) ::operator delete(p, std::align_val_t(64));
+  }
+  float* f() const { return reinterpret_cast<float*>(p); }
+};
+
+inline float pos(float x) { return x > 0.f ? x : 0.f; }
+
+}  // namespace
+
+template <bool Resident>
+struct BasicHostDevice<Resident>::Impl {
+  struct Job {
+    int part, p;
+    RiverParams prm;
+  };
+
+  CompletionLog& log;
+  bool raked = false;
+  int lanes = 4, parts = 1;
+  uint32_t out_stride = 0, ws_floats = 0;
+  std::array<std::vector<SubtreeProg>, 2> progs;
+  std::array<std::vector<DecOp>, 2> decs;
+  std::array<std::vector<uint32_t>, 2> child_rows;
+  std::array<std::vector<TermGroup>, 2> terms;
+  std::array<const RiverTerminalIndex*, 2> ix{};
+  std::vector<uint16_t> board_index;
+  std::vector<RiverItem> items;
+  size_t table_bytes = 0;
+
+  std::byte* host = nullptr;  // the arena
+  size_t arena_size = 0;
+  Buffer dev_arena;           // Resident: the device's copy of the arena
+  std::byte* mem = nullptr;   // what the program runs on: the arena, or dev_arena
+  ShardMap shards;
+  bool host_has_shards = true;  // Resident: the host's shard ranges are current (not poisoned)
+  Buffer out_dev, out_host, ws;
+
+  // Worker and completion.
+  std::thread worker;
+  std::mutex mu;
+  std::condition_variable cv;
+  std::deque<Job> queue;
+  bool stop = false;
+  bool dead = false;  // a part failed (fail_after): nothing is signalled any more
+  std::vector<uint64_t> targets;
+  uint64_t seq = 0;
+  std::atomic<uint64_t> signaled{0};
+
+  explicit Impl(CompletionLog& l) : log(l) {}
+
+  ~Impl() {
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      stop = true;
+    }
+    cv.notify_all();
+    if (worker.joinable()) worker.join();
+  }
+
+  void run() {
+    for (;;) {
+      Job j;
+      {
+        std::unique_lock<std::mutex> lock(mu);
+        cv.wait(lock, [&] { return stop || !queue.empty(); });
+        if (queue.empty()) return;  // stop, drained
+        j = queue.front();
+        queue.pop_front();
+      }
+      const bool ok = !dead && !should_fail();
+      const double start = seconds_now();
+      if (ok) {
+        for (uint32_t it = j.prm.item_begin; it < j.prm.item_end; ++it) run_item(j.p, j.prm, it);
+        if constexpr (Resident) {  // "device to host" copy of the part's rows
+          const size_t row = size_t(out_stride) * sizeof(float);
+          std::memcpy(out_host.p + j.prm.item_begin * row, out_dev.p + j.prm.item_begin * row,
+                      size_t(j.prm.item_end - j.prm.item_begin) * row);
+        }
+      } else {
+        dead = true;
+      }
+      const double end = seconds_now();
+      if (ok) signaled.store(targets[size_t(j.part)], std::memory_order_release);
+      log.record(j.part, start, end, ok);
+    }
+  }
+
+  static bool should_fail() {
+    std::atomic<int>& f = BasicHostDevice<Resident>::fail_after;
+    int v = f.load();
+    while (v >= 0 && !f.compare_exchange_weak(v, v - 1)) {
+    }
+    return v == 0;
+  }
+
+  // One item: CpuSolver's river_board() for one subtree on one board, as river_solve.metal does it.
+  void run_item(int p, const RiverParams& prm, uint32_t item) {
+    const RiverItem I = items[item];
+    const uint32_t rb = I.river_board, turn = I.turn;
+    const SubtreeProg& pg = progs[size_t(p)][I.root];
+    const DecOp* D = decs[size_t(p)].data();
+    const uint32_t* C = child_rows[size_t(p)].data();
+    const size_t ss = prm.ss;
+    const uint32_t no = prm.n_opp, nt = prm.n_trav;
+    float* W = ws.f();
+    auto row = [&](uint32_t r) { return W + size_t(r) * ss; };
+
+    // 1. Root reach.
+    {
+      const float* src = reinterpret_cast<const float*>(mem + pg.parent_off + size_t(turn) * pg.parent_bs);
+      float* dst = row(pg.root_row);
+      for (uint32_t j = 0; j < no; ++j) dst[j] = src[j] * prm.root_scale;
+    }
+    // 2. Top-down: opponent nodes push sigma * reach into their children.
+    for (uint32_t d = pg.dec_begin; d < pg.dec_end; ++d) {
+      const DecOp& op = D[d];
+      if (!op.opp) continue;
+      const float* R = reinterpret_cast<const float*>(mem + op.reg_off + size_t(rb) * op.bs);
+      const float* reach = row(op.reach_row);
+      for (uint32_t j = 0; j < no; ++j) {
+        float Dn = 0.0f;
+        for (uint32_t a = 0; a < op.k; ++a) {
+          const float x = pos(R[a * op.st + j]);
+          Dn = a == 0 ? x : Dn + x;
+        }
+        const bool z = std::bit_cast<uint32_t>(Dn) == 0u;
+        const float rj = reach[j];
+        for (uint32_t a = 0; a < op.k; ++a) {
+          const float x = pos(R[a * op.st + j]);
+          row(C[2 * (op.child + a)])[j] = (z ? op.u : x / Dn) * rj;
+        }
+      }
+    }
+    // 3. Terminals of this board: the CPU's scans on the program's 4-lane groups.
+    const int ub = int(board_index[rb]);
+    const RiverTerminalIndex& tix = *ix[size_t(p)];
+    for (uint32_t g = pg.sd_begin; g < pg.sd_end; ++g) {
+      const TermGroup& t = terms[size_t(p)][g];
+      const float* in[4];
+      float* out[4];
+      for (int l = 0; l < 4; ++l) {
+        in[l] = row(t.in[l]);
+        out[l] = row(t.out[l]);
+      }
+      if (raked) {
+        showdown_scan_raked<4>(tix, ub, in, t.pay, t.rk, out);
+      } else {
+        showdown_scan<4>(tix, ub, in, t.pay, out);
+      }
+    }
+    for (uint32_t g = pg.fd_begin; g < pg.fd_end; ++g) {
+      const TermGroup& t = terms[size_t(p)][g];
+      const float* in[4];
+      float* out[4];
+      for (int l = 0; l < 4; ++l) {
+        in[l] = row(t.in[l]);
+        out[l] = row(t.out[l]);
+      }
+      fold_scan<4>(tix, ub, in, t.pay, out);
+    }
+    // 4. Bottom-up.
+    for (uint32_t d = pg.dec_end; d-- > pg.dec_begin;) {
+      const DecOp& op = D[d];
+      float* O = row(op.out_row);
+      if (op.opp) {
+        for (uint32_t i = 0; i < nt; ++i) {
+          float o = row(C[2 * op.child + 1])[i];
+          for (uint32_t a = 1; a < op.k; ++a) o = o + row(C[2 * (op.child + a) + 1])[i];
+          O[i] = o;
+        }
+        continue;
+      }
+      float* R = reinterpret_cast<float*>(mem + op.reg_off + size_t(rb) * op.bs);
+      float* Cm = reinterpret_cast<float*>(mem + op.cum_off + size_t(rb) * op.bs);
+      for (uint32_t i = 0; i < nt; ++i) {
+        float Dn = 0.0f;
+        for (uint32_t a = 0; a < op.k; ++a) {
+          const float x = pos(R[a * op.st + i]);
+          Dn = a == 0 ? x : Dn + x;
+        }
+        const bool z = std::bit_cast<uint32_t>(Dn) == 0u;
+        float o = 0.0f;
+        for (uint32_t a = 0; a < op.k; ++a) {
+          const float s = z ? op.u : pos(R[a * op.st + i]) / Dn;
+          const float c = row(C[2 * (op.child + a) + 1])[i];
+          o = a == 0 ? s * c : o + s * c;
+        }
+        O[i] = o;
+        for (uint32_t a = 0; a < op.k; ++a) {
+          const float r = R[a * op.st + i];
+          const float s = z ? op.u : pos(r) / Dn;
+          const float c = row(C[2 * (op.child + a) + 1])[i];
+          const float cv = Cm[a * op.st + i];
+          Cm[a * op.st + i] = prm.keep ? cv * prm.gamma + s : s;
+          R[a * op.st + i] = (r * (std::signbit(r) ? prm.beta : prm.alpha) + c) - o;
+        }
+      }
+    }
+    // 5. Root cfv out.
+    float* dst = (Resident ? out_dev : out_host).f() + size_t(item) * prm.out_stride;
+    std::memcpy(dst, row(pg.out_row), size_t(nt) * sizeof(float));
+  }
+
+  void copy_ranges(std::byte* to, const std::byte* from, std::span<const ByteRange> ranges) {
+    for (const ByteRange& r : ranges) std::memcpy(to + r.offset, from + r.offset, r.bytes);
+  }
+  void poison_host_shards() {
+    for (const ByteRange& r : shards.ranges) std::memset(host + r.offset, 0xFF, r.bytes);  // NaN
+    host_has_shards = false;
+  }
+};
+
+template <bool Resident>
+BasicHostDevice<Resident>::BasicHostDevice(CompletionLog& log) : impl_(std::make_unique<Impl>(log)) {}
+
+template <bool Resident>
+BasicHostDevice<Resident>::~BasicHostDevice() = default;
+
+template <bool Resident>
+int BasicHostDevice<Resident>::load_kernel(int lanes, bool raked) {
+  impl_->lanes = lanes;
+  impl_->raked = raked;
+  return 1024;
+}
+
+template <bool Resident>
+void BasicHostDevice<Resident>::allocate_shards(Arena& arena, const ShardMap& shards) {
+  Impl& m = *impl_;
+  m.host = arena.data();
+  m.arena_size = arena.size();
+  m.shards = shards;
+  if constexpr (Resident) {
+    m.dev_arena = Buffer(m.arena_size);
+    std::memset(m.dev_arena.p, 0xFF, m.arena_size);  // NaN everywhere the device does not own
+    m.copy_ranges(m.dev_arena.p, m.host, m.shards.ranges);
+    m.mem = m.dev_arena.p;
+  } else {
+    m.mem = m.host;
+  }
+}
+
+template <bool Resident>
+void BasicHostDevice<Resident>::upload_tables(const RiverTables& T) {
+  Impl& m = *impl_;
+  m.progs = T.progs;
+  m.decs = T.decs;
+  m.child_rows = T.child_rows;
+  m.terms = T.terms;
+  m.ix = T.terminals;
+  m.board_index = T.board_index;
+  m.items = T.items;
+  for (int p = 0; p < 2; ++p)
+    m.table_bytes += m.progs[size_t(p)].size() * sizeof(SubtreeProg) + m.decs[size_t(p)].size() * sizeof(DecOp) +
+                     m.child_rows[size_t(p)].size() * sizeof(uint32_t) + m.terms[size_t(p)].size() * sizeof(TermGroup);
+  m.table_bytes += m.board_index.size() * sizeof(uint16_t) + m.items.size() * sizeof(RiverItem);
+  m.out_stride = T.out_stride;
+  m.ws_floats = T.ws_floats;
+  m.parts = T.parts;
+  const size_t out_bytes = m.items.size() * size_t(m.out_stride) * sizeof(float);
+  m.out_host = Buffer(out_bytes);
+  if constexpr (Resident) m.out_dev = Buffer(out_bytes);
+  m.ws = Buffer(size_t(m.ws_floats) * sizeof(float));  // one threadgroup; the zero rows stay zero
+  m.targets.assign(size_t(m.parts), 0);
+  m.worker = std::thread([&m] { m.run(); });
+}
+
+template <bool Resident>
+double BasicHostDevice<Resident>::submit(int part, int p, const RiverParams& prm, std::span<const ByteRange> reach) {
+  Impl& m = *impl_;
+  if constexpr (Resident) {
+    if (m.host_has_shards) m.poison_host_shards();  // the device owns them from now on
+    m.copy_ranges(m.dev_arena.p, m.host, reach);    // "host to device", before the part is queued
+  }
+  const double commit = seconds_now();
+  {
+    std::lock_guard<std::mutex> lock(m.mu);
+    m.targets[size_t(part)] = ++m.seq;
+    m.queue.push_back({part, p, prm});
+  }
+  m.cv.notify_one();
+  return commit;
+}
+
+template <bool Resident>
+bool BasicHostDevice<Resident>::poll(int part) const {
+  return impl_->signaled.load(std::memory_order_acquire) >= impl_->targets[size_t(part)];
+}
+
+template <bool Resident>
+const float* BasicHostDevice<Resident>::out_rows() const {
+  return impl_->out_host.f();
+}
+
+template <bool Resident>
+void BasicHostDevice<Resident>::sync_shards_to_host() {
+  shard_syncs_to_host.fetch_add(1);
+  Impl& m = *impl_;
+  if constexpr (Resident) {
+    m.copy_ranges(m.host, m.dev_arena.p, m.shards.ranges);
+    m.host_has_shards = true;
+  }
+}
+
+template <bool Resident>
+void BasicHostDevice<Resident>::sync_shards_to_device() {
+  shard_syncs_to_device.fetch_add(1);
+  Impl& m = *impl_;
+  if constexpr (Resident) m.copy_ranges(m.dev_arena.p, m.host, m.shards.ranges);
+}
+
+template <bool Resident>
+size_t BasicHostDevice<Resident>::buffer_bytes() const {
+  const Impl& m = *impl_;
+  return m.table_bytes + m.out_host.n + m.out_dev.n + m.ws.n + (Resident ? m.shards.bytes : 0);
+}
+
+template class BasicHostDevice<false>;
+template class BasicHostDevice<true>;
+template class HybridSolver<BasicHostDevice<false>>;
+template class HybridSolver<BasicHostDevice<true>>;
+
+}  // namespace gs::hybrid

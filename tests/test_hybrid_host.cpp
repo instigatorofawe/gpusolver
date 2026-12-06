@@ -1,0 +1,283 @@
+// hybrid orchestration (P3, docs/design/multiplatform.md §5.4): HybridSolver<Device> over the test-only
+// HostDevice (src/hybrid/host_device.hpp), on every platform. HostDevice runs the river training program with
+// CpuSolver's arithmetic, so a full offload is bitwise CpuSolver; the resident-shard model (CUDA's plan)
+// must give the same bits as the zero-copy one (Metal's), and its NaN-poisoned copies catch a missing
+// shard range, reach range or host sync.
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <stdexcept>
+
+#include "core/cpu_engine.hpp"
+#include "gpusolver/platform.hpp"
+#include "gpusolver/solver_cpu.hpp"
+#include "hybrid/host_device.hpp"
+#include "solver_test_util.hpp"
+#include "test_framework.hpp"
+
+using namespace gs;
+using namespace gs::test;
+using hybrid::HostDevice;
+using hybrid::ResidentHostDevice;
+template <class D>
+using HostHybrid = hybrid::HybridSolver<D>;
+
+namespace {
+
+HybridSolverOptions host_opts(bool iso, double fraction, int threads = 4, int parts = 0) {
+  HybridSolverOptions o;
+  o.use_isomorphism = iso;
+  o.num_threads = threads;
+  o.gpu_fraction = fraction;
+  o.gpu_parts = parts;
+  return o;
+}
+
+TreeConfig hh_turn_config(double rake_rate = 0) {  // river raises: several showdowns per river subtree
+  TreeConfig c;
+  c.initial_street = Street::kTurn;
+  c.starting_pot = 100;
+  c.effective_stack = 400;
+  c.set_sizes(Street::kTurn, BetSizeOptions::parse("75%", "3x"));
+  c.set_sizes(Street::kRiver, BetSizeOptions::parse("50%", "3x"));
+  c.rake_rate = rake_rate;
+  c.rake_cap = rake_rate > 0 ? 3 : 0;
+  return c;
+}
+constexpr const char* kHhOop = "AA,KK,AK,KQs,T9s,A5s,87s,65s:0.5";
+constexpr const char* kHhIp = "QQ-99,AQ,KJs,76s,A5s,JTs";
+
+bool same_arrays(const Solver& s, const Arena& a, const Arena& b) {
+  const TreeLayout& L = s.layout();
+  for (const ArrayKind k : {ArrayKind::kRegret, ArrayKind::kCumStrategy})
+    if (std::memcmp(a.at<std::byte>(L.region_offset(k)), b.at<std::byte>(L.region_offset(k)), L.region_bytes(k)))
+      return false;
+  return true;
+}
+
+bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof a) == 0; }
+
+struct Spot {
+  const char* name;
+  TreeConfig cfg;
+  const char* board;
+  const char* oop;
+  const char* ip;
+};
+std::vector<Spot> spots() {
+  return {{"turn", hh_turn_config(), "Ks7s2s5h", kHhOop, kHhIp},
+          {"turn raked", hh_turn_config(0.05), "QsJh2h8d", kHhOop, kHhIp},
+          {"flop", brute_flop_config(), "QsJh2h", kBruteFlopOop, kBruteFlopIp}};
+}
+
+}  // namespace
+
+TEST(hybrid_host_full_offload_is_cpu_bitwise) {
+  // gpu_fraction 1: every river board on the device, summed in board order into one partial slot, exactly
+  // as CpuSolver with one river segment sums them; the device's node and terminal arithmetic is the CPU's.
+  // So iterates, evaluation and strategies are bitwise CpuSolver's, for both memory models.
+  for (const Spot& sp : spots()) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const auto hands = hands_for(sp.oop, sp.ip, board);
+    for (const bool iso : {false, true}) {
+      CpuSolverOptions co;
+      co.use_isomorphism = iso;
+      co.num_threads = 4;
+      co.river_segments = 1;
+      CpuSolver cpu(tree, board, hands, co);
+      HostHybrid<HostDevice> a(tree, board, hands, host_opts(iso, 1.0, 3, 2));
+      HostHybrid<ResidentHostDevice> b(tree, board, hands, host_opts(iso, 1.0, 5, 3));
+      CHECK(a.gpu_enabled() && b.gpu_enabled());
+      CHECK(a.gpu_fraction() == 1.0);
+      bool same = true;
+      for (int round = 0; round < 3; ++round) {
+        cpu.iterate(4);
+        a.iterate(4);
+        b.iterate(4);
+        const double e = cpu.exploitability();
+        same = same && same_bits(e, a.exploitability()) && same_bits(e, b.exploitability());
+      }
+      same = same && same_arrays(cpu, cpu.arena(), a.arena()) && same_arrays(cpu, cpu.arena(), b.arena());
+      const RootValues rc = cpu.root_values(), rb = b.root_values();
+      for (int p = 0; p < 2; ++p) same = same && rc.ev[p] == rb.ev[p];
+      std::printf("    %s iso=%d: expl %.6f; hybrid(host, resident) == cpu bitwise: %d\n", sp.name, int(iso),
+                  cpu.exploitability(), int(same));
+      CHECK(same);
+    }
+  }
+}
+
+TEST(hybrid_host_resident_equals_shared) {
+  // A partial offload with interleaved evaluation, strategy reads and set_average_strategy: the resident
+  // model syncs its shards back before every host read and forward after the host wrote; it must produce
+  // the zero-copy model's bits (a missed sync or range shows up as NaN).
+  for (const Spot& sp : spots()) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const auto hands = hands_for(sp.oop, sp.ip, board);
+    HostHybrid<HostDevice> a(tree, board, hands, host_opts(true, 0.5, 4));
+    HostHybrid<ResidentHostDevice> b(tree, board, hands, host_opts(true, 0.5, 2, 5));
+    CHECK(a.gpu_enabled() && b.gpu_enabled());
+    const int64_t to_host0 = ResidentHostDevice::shard_syncs_to_host.load();
+    const int64_t to_dev0 = ResidentHostDevice::shard_syncs_to_device.load();
+    a.iterate(5);  // iterations 0-4; the next restart of the average (powers of 4) is at 16
+    b.iterate(5);
+    CHECK(same_bits(a.exploitability(), b.exploitability()));
+    // Read a river strategy on a device board (the first river board of the first turn), then overwrite that
+    // instance's average strategy on both and keep training.
+    NodeRef river{};
+    for (const NodeRef r : a.decision_instances())
+      if (a.tree().node(r.node).street == Street::kRiver) {
+        river = r;
+        break;
+      }
+    CHECK_EQ(river.board, 0);
+    const std::vector<float> sa = a.average_strategy(river), sb = b.average_strategy(river);
+    CHECK(sa == sb);
+    std::vector<float> uni(sa.size(), 1.0f / float(a.tree().node(river.node).num_children));
+    a.set_average_strategy(river, uni.data());
+    b.set_average_strategy(river, uni.data());
+    a.iterate(3);
+    b.iterate(3);
+    const double ea = a.exploitability(), eb = b.exploitability();
+    std::printf("    %s: expl after 8 it %.6f (shared) vs %.6f (resident)\n", sp.name, ea, eb);
+    CHECK(std::isfinite(eb));
+    CHECK(same_bits(ea, eb));
+    CHECK(same_arrays(a, a.arena(), b.arena()));
+    const RootValues ra = a.root_values(), rb = b.root_values();
+    for (int p = 0; p < 2; ++p) CHECK(ra.ev[p] == rb.ev[p]);
+    CHECK(ResidentHostDevice::shard_syncs_to_host.load() > to_host0);
+    CHECK(ResidentHostDevice::shard_syncs_to_device.load() == to_dev0 + 1);
+  }
+}
+
+TEST(hybrid_host_partial_offload_matches_cpu) {
+  // The default split (35%): CPU segments and the device's boards are summed in separate f64 partial slots,
+  // so the iterates may differ from CpuSolver's in the last bits; the values agree closely.
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(hh_turn_config());
+  const auto hands = hands_for(kHhOop, kHhIp, board);
+  CpuSolverOptions co;
+  co.use_isomorphism = true;
+  co.num_threads = 4;
+  CpuSolver cpu(tree, board, hands, co);
+  HostHybrid<HostDevice> h(tree, board, hands, host_opts(true, -1));
+  CHECK_NEAR(h.gpu_fraction(), kDefaultGpuFraction, 0.05);
+  cpu.iterate(50);
+  h.iterate(50);
+  const double ec = cpu.exploitability(), eh = h.exploitability();
+  std::printf("    50 it: expl hybrid(host) %.7f vs cpu %.7f\n", eh, ec);
+  CHECK_NEAR(eh, ec, 1e-4 * ec);
+}
+
+TEST(hybrid_host_deterministic) {
+  // Neither the CPU thread count nor the part split changes a bit.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  HostHybrid<HostDevice> a(tree, board, hands, host_opts(true, 0.5, 1, 1));
+  HostHybrid<HostDevice> b(tree, board, hands, host_opts(true, 0.5, 6, 4));
+  HostHybrid<ResidentHostDevice> c(tree, board, hands, host_opts(true, 0.5, 3, 9));
+  a.iterate(8);
+  b.iterate(8);
+  c.iterate(8);
+  CHECK(same_arrays(a, a.arena(), b.arena()));
+  CHECK(same_arrays(a, a.arena(), c.arena()));
+  CHECK(same_bits(a.exploitability(), b.exploitability()));
+  CHECK(same_bits(a.exploitability(), c.exploitability()));
+}
+
+TEST(hybrid_host_stats_and_fallbacks) {
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(hh_turn_config());
+  const auto hands = hands_for(kHhOop, kHhIp, board);
+  {  // Flop: parts split the turn boards.
+    const auto fb = cards("QsJh2h");
+    const ActionTree ft(brute_flop_config());
+    HostHybrid<HostDevice> h(ft, fb, hands_for(kBruteFlopOop, kBruteFlopIp, fb), host_opts(false, 0.5, 4, 3));
+    CHECK(h.gpu_enabled());
+    CHECK(h.gpu_device() == "host");
+    CHECK_EQ(h.gpu_lanes(), 4);
+    CHECK(h.gpu_buffer_bytes() > 0);
+    CHECK(h.memory_bytes() > h.arena_bytes() + h.gpu_buffer_bytes());
+    h.iterate(2);
+    h.reset_stats();
+    h.iterate(5);
+    const HybridStats st = h.stats();
+    CHECK_EQ(st.traversals, 10);
+    CHECK_EQ(st.command_buffers, 30);
+    CHECK(st.gpu_boards > 0 && st.gpu_boards < st.total_boards);
+    CHECK(st.gpu_busy_s > 0 && st.gpu_busy_s <= st.gpu_exec_s + 1e-6);  // union <= sum (ns truncation)
+    CHECK(st.cpu_offload_s > 0 && st.river_wall_s > 0);
+  }
+  {  // No board rounds to the device: CPU-only, no device object.
+    HostHybrid<ResidentHostDevice> h(tree, board, hands, host_opts(false, 0.0));
+    CHECK(!h.gpu_enabled());
+    CHECK(h.gpu_device().empty());
+    CHECK_EQ(h.gpu_buffer_bytes(), size_t(0));
+    h.iterate(2);
+    CHECK_EQ(h.stats().traversals, 0);
+  }
+  {  // River root.
+    const auto rb = cards("QsJh2h8d3c");
+    const ActionTree rt(river_config(100, 300, "50%,a", "60%"));
+    HostHybrid<HostDevice> h(rt, rb, hands_for(kHhOop, kHhIp, rb), host_opts(false, 0.5));
+    CHECK(!h.gpu_enabled());
+  }
+  // Options.
+  bool threw = false;
+  try {
+    HostHybrid<HostDevice> h(tree, board, hands, host_opts(false, 1.5));
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+  threw = false;
+  try {
+    HybridSolverOptions o = host_opts(false, 0.5);
+    o.gpu_lanes = 3;
+    HostHybrid<HostDevice> h(tree, board, hands, o);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+}
+
+TEST(hybrid_host_device_failure_is_fatal) {
+  // A failed part surfaces as std::runtime_error from iterate(), and the solver stays unusable.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  HostHybrid<HostDevice> h(tree, board, hands, host_opts(false, 0.5, 4, 2));
+  h.iterate(1);
+  HostDevice::fail_after = 1;  // the second part of the next traversal
+  int threw = 0;
+  for (int k = 0; k < 2; ++k) {
+    try {
+      h.iterate(1);
+    } catch (const std::runtime_error& e) {
+      threw += std::strstr(e.what(), "GPU command buffer failed") != nullptr;
+    }
+  }
+  HostDevice::fail_after = -1;
+  CHECK_EQ(threw, 2);
+}
+
+TEST(hybrid_partial_sums_vector_aligned) {
+  // CpuEngine::offload_task (the hybrid's reduce of the offloaded boards) reads RiverPlan::partial through
+  // Eigen::Map<..., Aligned64>: the storage must be kVectorAlign-aligned on every target. Eigen's own
+  // aligned_allocator only gives EIGEN_MAX_ALIGN_BYTES (16 on NEON, 32 on AVX2), which trips Eigen's
+  // "data is not aligned" assert in builds without NDEBUG; plain std::vector faults on AVX-512 (vmovapd).
+  using Partial = decltype(detail::CpuEngine::RiverPlan::partial);
+  constexpr size_t kAlign = platform::PlatformTraits::kVectorAlign;
+  static_assert(kAlign == 64);
+  int misaligned = 0;
+  for (size_t n : {size_t(1), size_t(7), size_t(64), size_t(1000), size_t(4099), size_t(1) << 16, size_t(1) << 20}) {
+    for (int k = 0; k < 8; ++k) {
+      Partial v(n + size_t(k), 0.0);
+      misaligned += reinterpret_cast<std::uintptr_t>(v.data()) % kAlign != 0;
+    }
+  }
+  CHECK_EQ(misaligned, 0);
+}

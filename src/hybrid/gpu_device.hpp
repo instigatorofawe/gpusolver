@@ -1,0 +1,162 @@
+// Hybrid backend: the GpuDevice concept (docs/design/multiplatform.md §5.4, §11.3) and what the portable
+// orchestration (HybridSolver<Device>, src/hybrid/hybrid_solver_impl.hpp) hands a device.
+//
+// Plain C++ (no Objective-C, no device headers). Implementations: MetalDevice (src/metal/metal_device.hpp:
+// zero-copy over the arena), HostDevice (src/hybrid/host_device.hpp: test-only, runs the parts on a CPU
+// thread, optionally modelling GPU-resident shards).
+//
+// Life cycle (all calls but poll() / out_rows() from one thread at a time; see each method):
+//   Device(log)                       may throw std::runtime_error (no device)
+//   limits()                          shared (threadgroup) memory for the lane choice
+//   load_kernel(lanes, raked)         returns the kernel's maximum threads per threadgroup
+//   allocate_shards(arena, shards)    GPU storage of the offloaded boards' river regrets / cumulative strategy
+//   upload_tables(tables)             programs, terminal tables, items; output rows and workspaces
+//   per training traversal of p:  submit(part, p, prm, reach) for every part in order; settle(); then any
+//                                 participant: poll(part) until true, then read out_rows()
+//   before the host reads the arena:  sync_shards_to_host()     (training changed the shards)
+//   after the host wrote the arena:   sync_shards_to_device()   (set_average_strategy)
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "hybrid/river_program.hpp"
+
+namespace gs {
+class Arena;
+class RiverTerminalIndex;
+}  // namespace gs
+
+namespace gs::hybrid {
+
+// Arena bytes [offset, offset + bytes).
+struct ByteRange {
+  size_t offset = 0, bytes = 0;
+};
+
+struct DeviceLimits {
+  size_t max_threadgroup_memory = 0;  // bytes of threadgroup (shared) memory per threadgroup
+};
+
+// The arena ranges a device must own during training: the river regrets and cumulative strategies of the
+// offloaded boards (sorted, disjoint, adjacent ranges merged). Nothing else in the arena is written by a
+// device; it reads only these and the reach rows passed to submit().
+struct ShardMap {
+  std::vector<ByteRange> ranges;
+  size_t bytes = 0;  // sum of the ranges
+};
+
+// Everything a device runs, built once by the orchestration (host memory; the device copies what it needs
+// during upload_tables(), except `terminals`, which outlive the device).
+struct RiverTables {
+  std::array<std::vector<SubtreeProg>, 2> progs;  // [traverser][root]
+  std::array<std::vector<DecOp>, 2> decs;
+  std::array<std::vector<uint32_t>, 2> child_rows;  // pairs (reach row, cfv row)
+  std::array<std::vector<TermGroup>, 2> terms;
+  std::array<const RiverTerminalIndex*, 2> terminals{};  // [traverser], over the unique river boards
+  std::vector<uint16_t> board_index;                     // river board -> unique river board (table board)
+  std::vector<RiverItem> items;                          // OffloadPlan item order
+  // Launch shape.
+  int lanes = 0, threads = 0, threadgroups = 0, parts = 0;
+  uint32_t out_stride = 0;  // floats per output row
+  uint32_t ws_floats = 0;   // floats per threadgroup workspace (rows x ss; zero rows must stay zero)
+  std::array<size_t, 2> threadgroup_bytes{};  // [traverser] dynamic threadgroup memory of the kernel
+};
+
+// Completion records the orchestration keeps per part: the device reports each finished submission of a
+// part, in that part's submission order, from any thread (Metal: its completion handlers).
+class CompletionLog {
+ public:
+  static constexpr int kRing = 16;  // timings kept per part (by traversal ordinal)
+  struct PartTiming {
+    double commit = 0, start = 0, end = 0;  // seconds, device time base (start / end: execution)
+  };
+
+  void init(int parts) {
+    parts_ = parts;
+    timing_.assign(size_t(parts), {});
+    handled_ = std::make_unique<std::atomic<uint64_t>[]>(size_t(parts));
+  }
+  // Device side: the next submission of `part` finished, ok or not, executing on [start, end].
+  void record(int part, double start, double end, bool ok) {
+    if (!ok) failed_.store(true, std::memory_order_release);
+    std::atomic<uint64_t>& h = handled_[size_t(part)];
+    PartTiming& t = timing_[size_t(part)][h.load(std::memory_order_relaxed) % kRing];
+    t.start = start;
+    t.end = end;
+    exec_ns_.fetch_add(int64_t((end - start) * 1e9), std::memory_order_relaxed);
+    submissions_.fetch_add(1, std::memory_order_relaxed);
+    h.fetch_add(1, std::memory_order_release);  // publishes t
+  }
+
+  // Orchestration side.
+  bool failed() const { return failed_.load(std::memory_order_acquire); }
+  int parts() const { return parts_; }
+  PartTiming& timing(int part, uint64_t ordinal) { return timing_[size_t(part)][ordinal % kRing]; }
+  const PartTiming& timing(int part, uint64_t ordinal) const { return timing_[size_t(part)][ordinal % kRing]; }
+  uint64_t handled(int part) const { return handled_[size_t(part)].load(std::memory_order_acquire); }
+  int64_t exec_ns() const { return exec_ns_.load(); }
+  int64_t submissions() const { return submissions_.load(); }
+  void reset_counters() {
+    exec_ns_ = 0;
+    submissions_ = 0;
+  }
+
+ private:
+  int parts_ = 0;
+  std::vector<std::array<PartTiming, kRing>> timing_;  // [part][ordinal % ring]
+  std::unique_ptr<std::atomic<uint64_t>[]> handled_;   // [part] submissions recorded so far
+  std::atomic<bool> failed_{false};
+  std::atomic<int64_t> exec_ns_{0}, submissions_{0};
+};
+
+// A device that runs the river training program (river_program.hpp) for the offloaded boards.
+template <class D>
+concept GpuDevice =
+    std::constructible_from<D, CompletionLog&> &&
+    requires(D& d, const D& cd, Arena& arena, const ShardMap& shards, const RiverTables& tables, int part, int p,
+             const RiverParams& prm, std::span<const ByteRange> reach, int lanes, bool raked) {
+      // Arena base alignment the device needs (Metal's no-copy buffer: 16 KiB); the core's kArenaPageSize
+      // must be a multiple (checked when HybridSolver<D> is instantiated).
+      { D::kArenaAlignment } -> std::convertible_to<size_t>;
+      { cd.name() } -> std::convertible_to<std::string>;  // the GPU, for logs ("Apple M4 Pro")
+      { cd.limits() } -> std::same_as<DeviceLimits>;
+      // Selects the training kernel for `lanes` terminal lanes (raked variant if `raked`); returns its maximum
+      // threads per threadgroup. Throws std::runtime_error if the kernel is unavailable.
+      { d.load_kernel(lanes, raked) } -> std::convertible_to<int>;
+      // Takes the arena (whole, zero-copy; or copies of the shard ranges into device memory). Throws
+      // std::runtime_error if the device cannot hold it. Before the first submit.
+      d.allocate_shards(arena, shards);
+      // Uploads the tables and allocates output rows (items x out_stride floats), workspaces and counters.
+      d.upload_tables(tables);
+      // Starts part `part` of the current training traversal of traverser p over items [prm.item_begin,
+      // prm.item_end). `reach` lists the arena ranges the part reads besides the shards (the parent turn
+      // chance nodes' reach rows, final when submit is called). Parts are submitted in order, each part once
+      // per traversal, and the previous traversal's parts have all completed (poll() was true). Returns the
+      // host commit time in the device's time base (seconds, as the CompletionLog's start / end).
+      { d.submit(part, p, prm, reach) } -> std::convertible_to<double>;
+      // After the last submit of a traversal, on one participant while others start CPU tasks: lets the
+      // device's submission path make progress (may block briefly; Metal waits until it is scheduled).
+      d.settle();
+      // Non-blocking: true once part `part` of the current traversal completed and its out rows are visible
+      // to the caller (with an acquire fence after it). Any thread, concurrently.
+      { cd.poll(part) } -> std::same_as<bool>;
+      // Host-visible root cfv rows of every item (item * out_stride floats): valid for a part's items once
+      // poll(part) returned true, until the next submit of that part.
+      { cd.out_rows() } -> std::same_as<const float*>;
+      // Copies the shards back to their arena slots (no-op when the device works on the arena in place).
+      // Called only when every submitted part has completed.
+      d.sync_shards_to_host();
+      // Copies the shards' arena slots to the device after the host changed them (no-op in place).
+      d.sync_shards_to_device();
+      { cd.buffer_bytes() } -> std::convertible_to<size_t>;  // device memory we allocated
+    };
+
+}  // namespace gs::hybrid
