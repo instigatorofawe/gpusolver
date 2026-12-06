@@ -13,7 +13,8 @@
 //   allocate_shards(arena, shards)    GPU storage of the offloaded boards' river regrets / cumulative
 //   strategy upload_tables(tables)             programs, terminal tables, items; output rows and workspaces
 //   per training traversal of p:  submit(part, p, prm, reach) for every part in order; settle(); then any
-//                                 participant: poll(part) until true, then read out_rows()
+//                                 participant: poll(part) until true, then read out_rows() (with
+//                                 kEvaluationModes, below, also per evaluation traversal: prm.mode != train)
 //   before the host reads the arena:  sync_shards_to_host()     (training changed the shards)
 //   after the host wrote the arena:   sync_shards_to_device()   (set_average_strategy)
 //   (optionally per half, sync_shards_to_host(ShardHalves) / sync_shards_to_device(ShardHalves): see below)

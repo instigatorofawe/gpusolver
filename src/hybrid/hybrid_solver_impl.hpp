@@ -6,7 +6,8 @@
 //   * the static board split and the part planning (CpuEngine::enable_offload; parts are contiguous turn
 //     ranges), the river training program (build_program), the item list, the shard map and the per-part
 //     reach ranges;
-//   * the RiverOffload hooks the engine calls in training traversals: submit (all parts of a traversal),
+//   * the RiverOffload hooks the engine calls in offloaded traversals (training; evaluations too with
+//     device evaluations, below): submit (all parts of a traversal),
 //     settle, wait_part (poll + spin / sleep), item_row; the offload tasks and the f64 sums into partial
 //     slot 0 are the engine's (CpuEngine::offload_task);
 //   * statistics (completion timings folded per training traversal) and the evaluation hooks: before the host
