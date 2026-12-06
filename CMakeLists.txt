@@ -157,6 +157,8 @@ if(GPUSOLVER_ENABLE_METAL)
     PRIVATE gpusolver_options)
 endif()
 
+include(GpusolverCuda)  # CUDA kernels (GPUSOLVER_ENABLE_CUDA, default OFF; docs/design/mp_p4a.md)
+
 # ---------------------------------------------------------------------------
 # gs::api facade + session layer (docs/design/gui.md §3.3, Revision 3)
 # ---------------------------------------------------------------------------
