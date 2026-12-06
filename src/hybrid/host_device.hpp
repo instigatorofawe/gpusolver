@@ -9,12 +9,13 @@
 //   (gpu_fraction 1) a solve is bitwise CpuSolver's with one river segment.
 // * Memory models (template parameter):
 //   - BasicHostDevice<false> (HostDevice): zero-copy, like Metal: the program runs on the arena in place.
-//   - BasicHostDevice<true> (ResidentHostDevice): GPU-resident shards, like the CUDA plan (§5.2). The device
-//     runs on its own copy of the arena that holds only the shard ranges (copied at allocate_shards /
-//     sync_shards_to_device) and the reach ranges each submit() names (copied at submit); every other
-//     byte of it is NaN. While the device owns the shards, the host's copies are NaN too, until
-//     sync_shards_to_host(). So a missing shard or reach range, or a host read without a sync, turns the
-//     results into NaN instead of passing silently.
+//   - BasicHostDevice<true> (ResidentHostDevice): GPU-resident shards exactly as CudaDevice lays them out
+//     (§5.2, src/hybrid/resident_layout.hpp): the offloaded boards' regrets / cumulative strategies packed by
+//     slot (copied at upload_tables / sync_shards_to_device), per-traverser reach rows (the part's rows that
+//     the reach ranges of each submit() cover, copied at submit), and the program tables rebased onto them.
+//     Its buffers are NaN wherever nothing was copied. While the device owns the shards, the host's copies
+//     are NaN too, until sync_shards_to_host(). So a missing shard or reach range, a wrong rebasing, or a host
+//     read without a sync, turns the results into NaN instead of passing silently.
 #pragma once
 
 #include <atomic>
@@ -39,7 +40,9 @@ class BasicHostDevice {
   BasicHostDevice& operator=(const BasicHostDevice&) = delete;
 
   std::string name() const { return Resident ? "host (resident shards)" : "host"; }
-  DeviceLimits limits() const { return {32768}; }  // Apple GPUs' threadgroup memory: the same lane choice
+  // Apple GPUs' threadgroup memory (the same lane choice); resident: no memory limit of its own (only
+  // HybridSolverOptions::gpu_memory_budget applies).
+  DeviceLimits limits() const { return {32768, Resident, 0}; }
   int load_kernel(int lanes, bool raked);
   void allocate_shards(Arena& arena, const ShardMap& shards);
   void upload_tables(const RiverTables& tables);

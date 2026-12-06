@@ -7,13 +7,11 @@
 #include "gpusolver/isomorphism.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
+#include "gpusolver/solver_hybrid.hpp"  // GPUSOLVER_HAS_GPU_DEVICE
 #include "gpusolver/thread_pool.hpp"
 #include "gsol/hu_solution.hpp"
 #include "session/json_lite.hpp"
 #include "spot/spot.hpp"
-#if GPUSOLVER_HAS_METAL
-#include "gpusolver/solver_hybrid.hpp"
-#endif
 
 namespace gs::session {
 
@@ -68,7 +66,7 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
   set_current_thread_qos(qos);  // this thread is the pool's participant 0
   const int threads = req.options.threads;  // 0 = all cores
   std::string fallback;
-#if GPUSOLVER_HAS_METAL
+#if GPUSOLVER_HAS_GPU_DEVICE
   if (eopt_.backend == "hybrid") {
     try {
       if (eopt_.test_fail_hybrid) throw std::runtime_error("HybridSolver: test-induced failure");
@@ -79,6 +77,17 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
       o.gpu_fraction = eopt_.gpu_fraction;
       auto h = std::make_unique<HybridSolver>(*tree_, spot_.board, hands, o);
       gpu_ = h->gpu_enabled();
+      if (gpu_) {
+        char buf[200];
+        const int n = std::snprintf(buf, sizeof buf, "GPU: %s, %.0f%% of the river boards",
+                                    h->gpu_device().c_str(), 100 * h->gpu_fraction());
+        // Device memory (CUDA), which memory_bytes() (host memory) does not include.
+        const size_t dev = h->gpu_buffer_bytes() - h->gpu_host_buffer_bytes();
+        if (dev > 0 && n > 0 && n < int(sizeof buf))
+          std::snprintf(buf + n, sizeof buf - size_t(n), ", %.0f MiB of device memory",
+                        double(dev) / double(1 << 20));
+        log(buf);
+      }
       solver_ = std::move(h);
     } catch (const std::invalid_argument&) {
       throw;  // the spot itself is wrong: no fallback

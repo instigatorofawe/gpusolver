@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 
 #include "core/cpu_engine.hpp"
 #include "gpusolver/platform.hpp"
@@ -200,6 +201,7 @@ TEST(hybrid_host_stats_and_fallbacks) {
     CHECK(h.gpu_device() == "host");
     CHECK_EQ(h.gpu_lanes(), 4);
     CHECK(h.gpu_buffer_bytes() > 0);
+    CHECK_EQ(h.gpu_host_buffer_bytes(), h.gpu_buffer_bytes());  // a host device: its buffers are host memory
     CHECK(h.memory_bytes() > h.arena_bytes() + h.gpu_buffer_bytes());
     h.iterate(2);
     h.reset_stats();
@@ -262,6 +264,49 @@ TEST(hybrid_host_device_failure_is_fatal) {
   }
   HostDevice::fail_after = -1;
   CHECK_EQ(threw, 2);
+}
+
+TEST(hybrid_host_memory_budget) {
+  // gpu_memory_budget (§5.2's capacity rule) on a resident device: the largest fraction that fits, deterministic
+  // for a given budget; the device's memory stays within it; too small a budget throws. A zero-copy device
+  // (Metal's model) ignores it.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  const size_t full = HostHybrid<ResidentHostDevice>(tree, board, hands, host_opts(true, 1.0)).gpu_buffer_bytes();
+  HybridSolverOptions o = host_opts(true, 1.0, 4, 3);
+  o.gpu_memory_budget = full / 2;
+  HostHybrid<ResidentHostDevice> a(tree, board, hands, o);
+  HostHybrid<ResidentHostDevice> b(tree, board, hands, o);
+  HostHybrid<HostDevice> z(tree, board, hands, o);  // zero-copy: no cap
+  std::printf("    full offload %zu bytes; budget %zu: gpu %.1f%%, %zu bytes\n", full, o.gpu_memory_budget,
+              100 * a.gpu_fraction(), a.gpu_buffer_bytes());
+  CHECK(a.gpu_fraction() > 0.2 && a.gpu_fraction() < 0.8);
+  CHECK(a.gpu_buffer_bytes() <= o.gpu_memory_budget);
+  CHECK(z.gpu_fraction() == 1.0);
+  // Still CpuSolver's values (partial offload, separate f64 partial slots: last bits may differ), and
+  // deterministic.
+  CpuSolverOptions co;
+  co.use_isomorphism = true;
+  co.num_threads = 4;
+  CpuSolver cpu(tree, board, hands, co);
+  cpu.iterate(12);
+  a.iterate(12);
+  b.iterate(12);
+  const double ec = cpu.exploitability(), ea = a.exploitability();
+  CHECK(std::isfinite(ea));
+  CHECK_NEAR(ea, ec, 1e-4 * ec);
+  CHECK(same_bits(ea, b.exploitability()));
+  CHECK(same_arrays(a, a.arena(), b.arena()));
+  // A budget for less than one board.
+  o.gpu_memory_budget = 1024;
+  std::string err;
+  try {
+    HostHybrid<ResidentHostDevice> tiny(tree, board, hands, o);
+  } catch (const std::runtime_error& e) {
+    err = e.what();
+  }
+  CHECK(err.find("memory budget") != std::string::npos);
 }
 
 TEST(hybrid_partial_sums_vector_aligned) {

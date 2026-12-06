@@ -1,0 +1,248 @@
+// HybridSolver<CudaDevice> (P4b, docs/design/mp_p4b.md): the device-independent hybrid suite
+// (tests/hybrid_suite.hpp, the bodies Metal runs as solver_hybrid_* / rake_hybrid_*) on CUDA, and what is
+// specific to a device with its own memory: the resident shards' syncs, the memory budget, resource reuse,
+// statistics (timings in host time) and memory accounting. Every solver is created with gpu_memory_budget =
+// 1 GiB (the tests stay under 1 GiB of device memory per process; the spots need a few MB to ~100 MB each).
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "alloc_counter.hpp"
+#include "cuda/cuda_device.hpp"
+#include "cuda_test_util.hpp"
+#include "hybrid/host_device.hpp"
+#include "hybrid_suite.hpp"
+
+using namespace gs;
+using namespace gs::test;
+using namespace gs::test::hybrid_suite;
+using CudaHybrid = hybrid::HybridSolver<cuda::CudaDevice>;
+
+namespace {
+
+constexpr size_t kTestBudget = size_t(1) << 30;
+
+struct MakeCuda {
+  std::unique_ptr<CudaHybrid> operator()(const ActionTree& tree, const std::vector<Card>& board,
+                                         const std::array<PrivateHands, 2>& hands, HybridSolverOptions o) const {
+    if (o.gpu_memory_budget == 0) o.gpu_memory_budget = kTestBudget;
+    auto h = std::make_unique<CudaHybrid>(tree, board, hands, o);
+    CHECK(h->gpu_buffer_bytes() <= kTestBudget);
+    return h;
+  }
+};
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// The hybrid suite (same tolerances as Metal vs CPU)
+// ---------------------------------------------------------------------------
+
+TEST(cuda_hybrid_first_iterations_match_cpu) { first_iterations_match_cpu<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_fixed_profile_equals_cpu) { fixed_profile_equals_cpu<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_converged_values_match_cpu) { converged_values_match_cpu<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_deterministic) { deterministic<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_reproducible_wide_ranges) { reproducible_wide_ranges<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_isomorphism_equivalence) { isomorphism_equivalence<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_falls_back_to_cpu) { falls_back_to_cpu<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_matches_pfs_S1_river) { matches_pfs<CudaHybrid>("S1", 4000, false, MakeCuda{}); }
+TEST(cuda_hybrid_matches_pfs_S2_turn) { matches_pfs<CudaHybrid>("S2", 1000, true, MakeCuda{}); }
+TEST(cuda_hybrid_rake_first_iteration_matches_cpu) { rake_first_iteration_matches_cpu<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_rake_reproducible_and_converges_like_cpu) {
+  rake_reproducible_and_converges_like_cpu<CudaHybrid>(MakeCuda{});
+}
+TEST(cuda_hybrid_rake_matches_pfs_R2_turn) { rake_matches_pfs_R2<CudaHybrid>(MakeCuda{}); }
+
+// ---------------------------------------------------------------------------
+// Resident shards (§5.2)
+// ---------------------------------------------------------------------------
+
+TEST(cuda_hybrid_resident_shards_sync) {
+  // The shards live on the device during training. (1) Evaluating in between (best response, strategies,
+  // arena reads: sync_shards_to_host) does not disturb training: an interrupted solve equals an uninterrupted
+  // one bitwise. (2) set_average_strategy on an offloaded board reaches the device (sync_shards_to_device):
+  // two solvers that write different strategies there and keep training differ at that instance, and one
+  // that writes the same as the first equals it bitwise.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const MakeCuda make;
+  auto a = make(tree, board, hands, hyb_opts(true, 0.5, 4, 0, 0, 0, 3));
+  auto b = make(tree, board, hands, hyb_opts(true, 0.5, 4, 0, 0, 0, 3));
+  auto c = make(tree, board, hands, hyb_opts(true, 0.5, 4, 0, 0, 0, 3));
+  CHECK(a->gpu_enabled());
+  const int64_t to_host0 = cuda::CudaDevice::shard_syncs_to_host.load();
+  const int64_t to_dev0 = cuda::CudaDevice::shard_syncs_to_device.load();
+  a->iterate(3);
+  const double e3 = a->exploitability();
+  a->iterate(3);
+  b->iterate(6);
+  CHECK(e3 > 0);
+  CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+  CHECK(a->exploitability() == b->exploitability());
+  CHECK(cuda::CudaDevice::shard_syncs_to_host.load() > to_host0);
+  CHECK(cuda::CudaDevice::shard_syncs_to_device.load() == to_dev0);
+
+  // The first river instance (river board 0 is the first board of turn 0: offloaded).
+  NodeRef river{};
+  for (const NodeRef r : a->decision_instances())
+    if (a->tree().node(r.node).street == Street::kRiver) {
+      river = r;
+      break;
+    }
+  CHECK_EQ(river.board, 0);
+  c->iterate(6);
+  const std::vector<float> before = a->average_strategy(river);
+  CHECK(before == b->average_strategy(river) && before == c->average_strategy(river));
+  const int k = a->tree().node(river.node).num_children;
+  std::vector<float> x(before.size(), 1.0f / float(k)), y(before.size(), 0.0f);
+  const size_t nh = before.size() / size_t(k);
+  for (size_t i = 0; i < nh; ++i) y[i] = 1.0f;  // always the first action
+  a->set_average_strategy(river, x.data());
+  b->set_average_strategy(river, y.data());
+  c->set_average_strategy(river, x.data());
+  for (CudaHybrid* h : {a.get(), b.get(), c.get()}) h->iterate(2);
+  const std::vector<float> sa = a->average_strategy(river), sb = b->average_strategy(river),
+                           sc = c->average_strategy(river);
+  CHECK(sa != sb);
+  CHECK(sa == sc);
+  CHECK(same_strategy_arrays(*a, a->arena(), c->arena()));
+  CHECK(cuda::CudaDevice::shard_syncs_to_device.load() == to_dev0 + 3);
+  std::printf("    shard syncs: %lld to host, %lld to device; gpu %.0f%%, %.1f MB of device memory per solver\n",
+              (long long)(cuda::CudaDevice::shard_syncs_to_host.load() - to_host0),
+              (long long)(cuda::CudaDevice::shard_syncs_to_device.load() - to_dev0), 100 * a->gpu_fraction(),
+              double(a->gpu_buffer_bytes()) * 1e-6);
+}
+
+TEST(cuda_hybrid_memory_budget) {
+  // gpu_memory_budget caps the offloaded share (§5.2's capacity rule): with half the bytes a full offload needs,
+  // the fraction drops, the device memory stays within the budget and the results still match CpuSolver's
+  // (iteration 1, every array: the spot has no regret ties then).
+  // A budget that holds no board throws (callers fall back to cpu); one above the free memory is capped to it.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  const MakeCuda make;
+  // Device memory = fixed (programs, tables, workspaces, reach rows) + per offloaded board: a budget halfway
+  // between a small and a full offload.
+  const size_t full = make(tree, board, hands, hyb_opts(true, 1.0))->gpu_buffer_bytes();
+  const size_t small = make(tree, board, hands, hyb_opts(true, 0.1))->gpu_buffer_bytes();
+  HybridSolverOptions o = hyb_opts(true, 1.0);
+  o.gpu_memory_budget = (full + small) / 2;
+  auto h = make(tree, board, hands, o);
+  std::printf("    offload 10%%: %.2f MB, full: %.2f MB; budget %.2f MB: gpu %.1f%%, %.2f MB\n", double(small) * 1e-6,
+              double(full) * 1e-6, double(o.gpu_memory_budget) * 1e-6, 100 * h->gpu_fraction(),
+              double(h->gpu_buffer_bytes()) * 1e-6);
+  CHECK(h->gpu_enabled());
+  CHECK(h->gpu_fraction() > 0.2 && h->gpu_fraction() < 0.8);
+  CHECK(h->gpu_buffer_bytes() <= o.gpu_memory_budget);
+  CpuSolver cpu(tree, board, hands, cpu_opts(true));
+  cpu.iterate(1);
+  h->iterate(1);
+  CHECK(max_rel_diff(h->arena(), cpu.arena(), cpu, ArrayKind::kRegret) < 1e-4);
+  CHECK(max_rel_diff(h->arena(), cpu.arena(), cpu, ArrayKind::kCumStrategy) < 1e-4);
+
+  o.gpu_memory_budget = 64 << 10;
+  std::string err;
+  try {
+    CudaHybrid tiny(tree, board, hands, o);
+  } catch (const std::runtime_error& e) {
+    err = e.what();
+  }
+  std::printf("    64 KiB budget: %s\n", err.c_str());
+  CHECK(err.find("budget") != std::string::npos);
+
+  o.gpu_memory_budget = size_t(1) << 50;  // capped to the free memory
+  CudaHybrid big(tree, board, hands, o);
+  CHECK(big.gpu_fraction() == 1.0);
+}
+
+TEST(cuda_hybrid_iterate_reuses_resources_and_stats) {
+  // After a warm-up iteration, iterate() allocates nothing on the host (operator new) and no device memory;
+  // the statistics count one submission per part and traversal, with sane timings.
+  const auto board = cards("QsJh2d");
+  const ActionTree tree(flop_config());
+  const MakeCuda make;
+  for (const int parts : {1, 4}) {
+    auto h = make(tree, board, hands_for(kTurnOop, kTurnIp, board), hyb_opts(true, 0.5, 4, 0, 0, 0, parts));
+    CHECK(h->gpu_enabled());
+    h->iterate(1);
+    h->exploitability();
+    h->reset_stats();
+    const size_t bytes = h->gpu_buffer_bytes();
+    g_allocs = 0;
+    g_count_allocs = true;
+    h->iterate(5);
+    g_count_allocs = false;
+    const long allocs = g_allocs.load();
+    const HybridStats st = h->stats();
+    std::printf("    parts=%d: %lld submissions for %lld traversals, %ld operator-new calls; GPU exec %.2f ms, busy "
+                "%.2f ms, start latency avg %.0f us max %.0f us, CPU wait %.2f ms\n",
+                parts, (long long)st.command_buffers, (long long)st.traversals, allocs, st.gpu_exec_s * 1e3,
+                st.gpu_busy_s * 1e3, st.traversals ? 1e6 * st.gpu_start_latency_sum_s / double(st.traversals) : 0.0,
+                1e6 * st.gpu_start_latency_max_s, st.cpu_wait_s * 1e3);
+    CHECK_EQ(allocs, 0L);
+    CHECK_EQ(h->gpu_buffer_bytes(), bytes);
+    CHECK_EQ(st.traversals, 10);
+    CHECK_EQ(st.command_buffers, 10 * int64_t(parts));
+    CHECK(st.gpu_exec_s > 0 && st.gpu_busy_s > 0 && st.gpu_busy_s <= st.gpu_exec_s + 1e-6);
+    CHECK(h->gpu_device().find("NVIDIA") != std::string::npos || !h->gpu_device().empty());
+  }
+}
+
+TEST(cuda_hybrid_start_latency_counts_the_wait_for_the_gpu) {
+  // HybridStats::gpu_start_latency_* is host commit -> GPU start, whatever holds the GPU back. A test hook makes
+  // every part's stream wait 20 ms before its work (a host function, as if another process had the GPU): each
+  // traversal's latency is then at least 20 ms (less the clock calibration's error, well under 1 ms), and the
+  // part's execution (exec) excludes the wait. Lower bounds only: a loaded machine makes them hold more easily.
+  const auto board = cards("QsJh2d");
+  const ActionTree tree(flop_config());
+  auto h = MakeCuda{}(tree, board, hands_for(kTurnOop, kTurnIp, board), hyb_opts(true, 0.5, 4, 0, 0, 0, 2));
+  CHECK(h->gpu_enabled());
+  h->iterate(1);
+  constexpr int kDelayUs = 20000;
+  h->reset_stats();
+  cuda::CudaDevice::test_start_delay_us = kDelayUs;
+  const auto t0 = std::chrono::steady_clock::now();
+  h->iterate(2);
+  const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  cuda::CudaDevice::test_start_delay_us = 0;
+  const HybridStats st = h->stats();
+  std::printf("    20 ms stream delay: start latency avg %.2f ms max %.2f ms; GPU exec %.2f ms over %lld parts; "
+              "iterate %.0f ms\n",
+              1e3 * st.gpu_start_latency_sum_s / double(st.traversals), 1e3 * st.gpu_start_latency_max_s,
+              1e3 * st.gpu_exec_s, (long long)st.command_buffers, 1e3 * wall);
+  CHECK_EQ(st.traversals, 4);
+  CHECK(st.gpu_start_latency_sum_s >= 4 * (kDelayUs * 1e-6 - 1e-3));
+  CHECK(st.gpu_start_latency_max_s <= wall);
+  CHECK(st.gpu_exec_s > 0 && st.gpu_exec_s < double(st.command_buffers) * wall);
+  CHECK(wall >= 4 * kDelayUs * 1e-6);
+}
+
+TEST(cuda_hybrid_memory_bytes_is_host_memory) {
+  // memory_bytes() is host memory: the engine plus CudaDevice's pinned staging and output buffers
+  // (gpu_host_buffer_bytes()), not its device memory (gpu_buffer_bytes()). The engine is the one
+  // ResidentHostDevice runs under (same resident layout; its "device" buffers are host memory, all counted).
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  HybridSolverOptions o = hyb_opts(true, 0.5);
+  o.gpu_memory_budget = kTestBudget;
+  auto c = MakeCuda{}(tree, board, hands, o);
+  hybrid::HybridSolver<hybrid::ResidentHostDevice> r(tree, board, hands, o);
+  std::printf("    CUDA: memory %.2f MB (pinned %.2f MB), device %.2f MB; ResidentHostDevice: memory %.2f MB, "
+              "device %.2f MB\n",
+              double(c->memory_bytes()) * 1e-6, double(c->gpu_host_buffer_bytes()) * 1e-6,
+              double(c->gpu_buffer_bytes()) * 1e-6, double(r.memory_bytes()) * 1e-6,
+              double(r.gpu_buffer_bytes()) * 1e-6);
+  CHECK(c->gpu_enabled() && r.gpu_enabled());
+  CHECK(c->gpu_fraction() == r.gpu_fraction());
+  CHECK(c->gpu_host_buffer_bytes() > 0 && c->gpu_host_buffer_bytes() < c->gpu_buffer_bytes());
+  CHECK_EQ(r.gpu_host_buffer_bytes(), r.gpu_buffer_bytes());
+  CHECK_EQ(c->memory_bytes() - c->gpu_host_buffer_bytes(), r.memory_bytes() - r.gpu_host_buffer_bytes());
+  CHECK(c->memory_bytes() >= c->arena_bytes() + c->gpu_host_buffer_bytes());
+}

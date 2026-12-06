@@ -1,5 +1,6 @@
 # Build + tests on every push (docs/design/multiplatform.md §7).
-# GPU-backend tests that need real hardware (CUDA, later) run on the self-hosted box, not here.
+# CUDA: the cuda-compile job builds the CUDA backend without a GPU; the tests that need one run on the box
+# (self-hosted runner: docs/design/mp_p4b.md §7.2, not set up yet).
 name: CI
 
 on:
@@ -79,6 +80,38 @@ jobs:
           ./build/${{ matrix.preset }}/dump_fixtures tests/fixtures/api
           git status --porcelain tests/fixtures/api
           git diff --exit-code --stat tests/fixtures/api
+
+  # The CUDA hybrid backend (docs/design/mp_p4b.md §7.1): NVIDIA's nvcc and runtime headers, no driver or GPU.
+  # Builds all five architectures and runs ctest: gpusolver_cuda_tests exits 77 (skipped) without a device and
+  # the hybrid paths fall back to cpu, so this checks the compile and the no-device paths.
+  cuda-compile:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    name: cuda compile (linux x86-64 clang, CUDA 13.0)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang ninja-build curl ca-certificates
+          arch=$(uname -m); [ "$arch" = aarch64 ] && arch=sbsa
+          curl -fsSLO "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/$arch/cuda-keyring_1.1-1_all.deb"
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends cuda-nvcc-13-0 cuda-cudart-dev-13-0
+          clang++ --version
+          /usr/local/cuda/bin/nvcc --version
+
+      - name: Configure
+        run: cmake --preset linux-clang-cuda -G Ninja
+
+      - name: Build
+        run: cmake --build --preset linux-clang-cuda
+
+      - name: Test
+        run: ctest --preset linux-clang-cuda
 
   # The Slint GUI (docs/design/gui_s0.md): GPUSOLVER_BUILD_GUI=ON builds Slint 1.x from source through
   # Corrosion (Rust >= 1.95), the app core tests (C3') and isolver_gui. Separate from build-test so a GUI

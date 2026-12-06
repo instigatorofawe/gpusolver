@@ -25,6 +25,7 @@ else()
   target_link_libraries(gpusolver_tests PRIVATE gpusolver_core gpusolver_options)
 endif()
 target_link_libraries(gpusolver_tests PRIVATE gpusolver_hybrid_host)  # HybridSolver<HostDevice> (test_hybrid_host.cpp)
+target_link_libraries(gpusolver_tests PRIVATE gpusolver_gpu)  # gs::HybridSolver (tests/api)
 
 # Lets tests read checked-in data files (e.g. bench/data/).
 target_compile_definitions(gpusolver_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

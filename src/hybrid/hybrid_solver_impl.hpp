@@ -18,6 +18,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -30,6 +32,7 @@
 #include "core/cpu_engine.hpp"
 #include "gpusolver/solver_hybrid.hpp"
 #include "hybrid/gpu_device.hpp"
+#include "hybrid/program_builder.hpp"
 
 namespace gs::hybrid {
 
@@ -128,6 +131,8 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
 
   void setup_gpu();
   void build_program(int p, RiverTables& T, uint32_t& max_rows) const;
+  size_t resident_bytes(const RiverTables& T, int64_t gpu_boards, int max_parts) const;
+  void fit_memory_budget(const DeviceLimits& lim, const RiverTables& T);
   ShardMap shard_map() const;
   void plan_reach_rows();
 
@@ -172,100 +177,7 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
 
 template <class Device>
 void HybridSolver<Device>::Impl::build_program(int p, RiverTables& T, uint32_t& max_rows) const {
-  std::vector<SubtreeProg>& P = T.progs[size_t(p)];
-  std::vector<DecOp>& D = T.decs[size_t(p)];
-  std::vector<uint32_t>& C = T.child_rows[size_t(p)];
-  std::vector<TermGroup>& TG = T.terms[size_t(p)];
-  const ActionTree& tree = *eng.tree;
-  const size_t n_nodes = tree.size();
-  std::vector<uint32_t> own(n_nodes, UINT32_MAX), owner(n_nodes, UINT32_MAX), cfv(n_nodes, UINT32_MAX);
-  std::vector<uint32_t> nodes, stack;
-  for (int r = 0; r < eng.n_roots; ++r) {
-    const uint32_t root = eng.all_root_node[size_t(r)];
-    const int32_t parent = eng.all_root_parent[size_t(r)];
-    if (parent < 0) throw std::logic_error("HybridSolver: river subtree without a parent chance node");
-    nodes.clear();
-    stack.assign(1, root);
-    while (!stack.empty()) {
-      const uint32_t n = stack.back();
-      stack.pop_back();
-      nodes.push_back(n);
-      for (uint32_t c : tree.children(n)) stack.push_back(c);
-    }
-    std::sort(nodes.begin(), nodes.end());
-    uint32_t rows = 0;
-    for (uint32_t n : nodes) own[n] = rows++;
-    // Reach rows: a child of the traverser's own decision node reads its parent's reach row.
-    for (uint32_t n : nodes) {
-      const TreeNode& N = tree.node(n);
-      const bool alias = n != root && tree.node(uint32_t(N.parent)).kind == NodeKind::kDecision &&
-                         tree.node(uint32_t(N.parent)).player == p;
-      owner[n] = alias ? owner[uint32_t(N.parent)] : own[n];
-    }
-    // cfv rows: a fold (or, with rake, a showdown) whose reach is in its own row gets a second row (those steps
-    // read the reach of the same combo while writing, so they never run in place); everything else is in its
-    // own row.
-    const bool raked = eng.spot.raked;
-    for (uint32_t n : nodes) {
-      const TreeNode& N = tree.node(n);
-      const bool reads_same = N.kind == NodeKind::kFold || (raked && N.kind == NodeKind::kShowdown);
-      cfv[n] = reads_same && owner[n] == own[n] ? rows++ : own[n];
-    }
-    const uint32_t zero = rows, junk = rows + 1;
-    max_rows = std::max(max_rows, rows + 2);
-
-    SubtreeProg pg;
-    pg.root_row = own[root];
-    pg.out_row = cfv[root];
-    const uint32_t po = eng.owner[size_t(p)][uint32_t(parent)];
-    pg.parent_off = eng.scr_off[po];
-    pg.parent_bs = eng.scr_bs[po];
-    pg.dec_begin = uint32_t(D.size());
-    for (uint32_t n : nodes) {
-      const TreeNode& N = tree.node(n);
-      if (N.kind != NodeKind::kDecision) continue;
-      DecOp op;
-      op.opp = N.player != p;
-      op.k = uint32_t(N.num_children);
-      op.reach_row = owner[n];
-      op.out_row = own[n];
-      op.child = uint32_t(C.size() / 2);
-      op.st = uint32_t(eng.layout.strategy_stride(N.player));
-      op.u = 1.0f / float(N.num_children);
-      op.reg_off = eng.reg_off[n];
-      op.cum_off = eng.cum_off[n];
-      op.bs = eng.strat_bs[n];
-      for (uint32_t c : tree.children(n)) {
-        C.push_back(own[c]);
-        C.push_back(cfv[c]);
-      }
-      D.push_back(op);
-    }
-    pg.dec_end = uint32_t(D.size());
-    for (int kind = 0; kind < 2; ++kind) {
-      const NodeKind nk = kind == 0 ? NodeKind::kShowdown : NodeKind::kFold;
-      (kind == 0 ? pg.sd_begin : pg.fd_begin) = uint32_t(TG.size());
-      std::vector<uint32_t> mine;
-      for (uint32_t n : nodes)
-        if (tree.node(n).kind == nk) mine.push_back(n);
-      for (size_t i = 0; i < mine.size(); i += size_t(lanes)) {
-        TermGroup g;
-        for (int l = 0; l < 4; ++l) {
-          const bool real = l < lanes && i + size_t(l) < mine.size();
-          const uint32_t n = real ? mine[i + size_t(l)] : 0;
-          g.in[l] = real ? owner[n] : zero;
-          g.out[l] = real ? cfv[n] : junk;
-          g.pay[l] = real ? eng.spot.payoff[size_t(p)][n] : 0.f;
-          g.rk[l] = real && raked && nk == NodeKind::kShowdown ? eng.spot.rake_pay[n] : 0.f;
-          if (real && (nk == NodeKind::kFold || raked) && g.in[l] == g.out[l])
-            throw std::logic_error("HybridSolver: terminal row aliasing");
-        }
-        TG.push_back(g);
-      }
-      (kind == 0 ? pg.sd_end : pg.fd_end) = uint32_t(TG.size());
-    }
-    P.push_back(pg);
-  }
+  build_river_program(eng, p, lanes, T, max_rows);
 }
 
 template <class Device>
@@ -314,6 +226,76 @@ void HybridSolver<Device>::Impl::plan_reach_rows() {
 }
 
 template <class Device>
+size_t HybridSolver<Device>::Impl::resident_bytes(const RiverTables& T, int64_t gpu_boards, int max_parts) const {
+  // Device memory of a resident-shard device (the allocations of CudaDevice, resident_layout.hpp) with
+  // `gpu_boards` river boards offloaded in `max_parts` parts (at most). Per offloaded board: its river regrets and
+  // cumulative strategies (every river decision node), and per subtree root an item and an output row. Fixed:
+  // programs, terminal tables, the board index, per-part workspaces and counters, and the reach rows
+  // (per traverser, every turn board x root, one output row's width each).
+  size_t per_board = size_t(eng.n_roots) * (sizeof(RiverItem) + size_t(out_stride) * sizeof(float));
+  for (uint32_t n = 0; n < uint32_t(eng.tree->size()); ++n) {
+    const TreeNode& N = eng.tree->node(n);
+    if (N.kind == NodeKind::kDecision && N.street == Street::kRiver) per_board += 2 * eng.strat_bs[n];
+  }
+  size_t fixed = T.board_index.size() * sizeof(uint16_t);
+  for (int p = 0; p < 2; ++p) {
+    fixed += T.progs[size_t(p)].size() * sizeof(SubtreeProg) + T.decs[size_t(p)].size() * sizeof(DecOp) +
+             T.child_rows[size_t(p)].size() * sizeof(uint32_t) + T.terms[size_t(p)].size() * sizeof(TermGroup);
+    const RiverTerminalIndex& ix = eng.rix[size_t(p)];
+    fixed += ix.concat_order().size() * sizeof(uint16_t) + ix.segments().size() * sizeof(uint16_t) +
+             ix.lookups().size() * sizeof(TravLookup) + ix.same_hand().size() * sizeof(int16_t);
+  }
+  fixed += size_t(max_parts) * (size_t(n_tg) * ws_floats * sizeof(float) + 256);
+  fixed += 2 * size_t(eng.layout.num_boards(Street::kTurn)) * size_t(eng.n_roots) * out_stride * sizeof(float);
+  return fixed + size_t(gpu_boards) * per_board;
+}
+
+template <class Device>
+void HybridSolver<Device>::Impl::fit_memory_budget(const DeviceLimits& lim, const RiverTables& T) {
+  // gpu_fraction becomes the largest fraction <= the requested one whose resident_bytes() fit the budget:
+  // gpu_memory_budget if set, at most the device's available memory. Deterministic for a given budget.
+  size_t budget = opts.gpu_memory_budget;
+  if (lim.memory_available && (budget == 0 || budget > lim.memory_available)) budget = lim.memory_available;
+  if (budget == 0) return;
+  const int max_parts = opts.gpu_parts ? opts.gpu_parts : 4;
+  const int nt = eng.layout.num_boards(Street::kTurn);
+  // Device bytes at fraction f: CpuEngine::enable_offload's per-turn rounding and part count.
+  auto bytes_at = [&](double f, int64_t* boards = nullptr) {
+    int64_t g = 0;
+    int turns = 0;
+    for (int t = 0; t < nt; ++t) {
+      const int len = eng.turn_rivers(t).second - eng.turn_rivers(t).first;
+      const int n = std::clamp(int(std::lround(f * len)), 0, len);
+      g += n;
+      turns += n > 0;
+    }
+    if (boards) *boards = g;
+    return resident_bytes(T, g, std::clamp(max_parts, 1, std::max(turns, 1)));
+  };
+  if (bytes_at(eng.oplan.fraction) <= budget) return;
+  double lo = 0, hi = eng.oplan.fraction;  // bytes(lo) fit (or no board), bytes(hi) do not
+  for (int i = 0; i < 64; ++i) {
+    const double mid = 0.5 * (lo + hi);
+    (bytes_at(mid) <= budget ? lo : hi) = mid;
+  }
+  int64_t boards = 0;
+  bytes_at(lo, &boards);
+  if (boards == 0) {
+    auto mib = [](size_t b) {
+      char buf[32];
+      std::snprintf(buf, sizeof buf, "%.2f", double(b) / double(size_t(1) << 20));
+      return std::string(buf);
+    };
+    throw std::runtime_error("HybridSolver: the GPU memory budget (" + mib(budget) +
+                             " MiB) cannot hold one river board (" + mib(resident_bytes(T, 1, 1)) +
+                             " MiB needed)");
+  }
+  eng.enable_offload(this, lo, max_parts);
+  if (!eng.offload || resident_bytes(T, eng.oplan.gpu_boards, int(eng.oplan.part_begin.size()) - 1) > budget)
+    throw std::logic_error("HybridSolver: memory budget fit failed");
+}
+
+template <class Device>
 void HybridSolver<Device>::Impl::setup_gpu() {
   dev.emplace(log);
   const DeviceLimits lim = dev->limits();
@@ -336,16 +318,23 @@ void HybridSolver<Device>::Impl::setup_gpu() {
     throw std::invalid_argument("HybridSolver: gpu_threads exceeds the kernel's limit (" +
                                 std::to_string(max_threads) + ")");
 
-  // The offloaded boards' river storage (Metal: the whole arena, zero-copy).
-  dev->allocate_shards(eng.arena, shard_map());
-
-  // Programs per traverser.
+  // Programs per traverser (independent of the board split).
   RiverTables T;
   uint32_t max_rows = 0;
   for (int p = 0; p < 2; ++p) build_program(p, T, max_rows);
   for (const TreeNode& N : eng.tree->nodes())
     if (N.kind == NodeKind::kDecision && N.street == Street::kRiver && N.num_children > kMaxActions)
       throw std::logic_error("HybridSolver: too many actions");
+  out_stride = uint32_t(round_up(size_t(std::max(eng.nh[0], eng.nh[1])), 16));
+  ws_floats = max_rows * uint32_t(eng.ss);
+
+  // A device with its own memory holds the offloaded boards' storage: cap their share by its memory budget
+  // (§5.2; may re-plan the offload with a smaller fraction).
+  if (lim.resident) fit_memory_budget(lim, T);
+
+  // The offloaded boards' river storage (Metal: the whole arena, zero-copy; resident devices: copies of the
+  // shard ranges in device memory).
+  dev->allocate_shards(eng.arena, shard_map());
 
   // Terminal tables (the engine's, over the unique river boards) and the river board -> table board map.
   for (int p = 0; p < 2; ++p) {
@@ -361,14 +350,12 @@ void HybridSolver<Device>::Impl::setup_gpu() {
   for (int t = 0; t < nt; ++t)
     for (int rb = eng.turn_rivers(t).first; rb < op.gpu_end[size_t(t)]; ++rb)
       for (int r = 0; r < eng.n_roots; ++r) T.items.push_back({uint32_t(rb), uint32_t(t), uint32_t(r), uint32_t(rb)});
-  out_stride = uint32_t(round_up(size_t(std::max(eng.nh[0], eng.nh[1])), 16));
   parts = int(op.part_begin.size()) - 1;
   T.lanes = lanes;
   T.threads = threads;
   T.threadgroups = n_tg;
   T.parts = parts;
   T.out_stride = out_stride;
-  ws_floats = max_rows * uint32_t(eng.ss);
   T.ws_floats = ws_floats;
   log.init(parts);
   dev->upload_tables(T);
@@ -619,7 +606,7 @@ size_t HybridSolver<Device>::arena_bytes() const {
 }
 template <class Device>
 size_t HybridSolver<Device>::memory_bytes() const {
-  return impl_->eng.memory_bytes() + gpu_buffer_bytes();
+  return impl_->eng.memory_bytes() + gpu_host_buffer_bytes();
 }
 
 template <class Device>
@@ -651,6 +638,16 @@ void HybridSolver<Device>::reset_stats() {
 template <class Device>
 size_t HybridSolver<Device>::gpu_buffer_bytes() const {
   return impl_->dev ? size_t(impl_->dev->buffer_bytes()) : 0;
+}
+template <class Device>
+size_t HybridSolver<Device>::gpu_host_buffer_bytes() const {
+  if (!impl_->dev) return 0;
+  if constexpr (requires(const Device& d) {
+                  { d.host_buffer_bytes() } -> std::convertible_to<size_t>;
+                })
+    return size_t(impl_->dev->host_buffer_bytes());
+  else
+    return size_t(impl_->dev->buffer_bytes());  // unified memory: the device's buffers are host memory
 }
 template <class Device>
 std::string HybridSolver<Device>::gpu_device() const {

@@ -2,8 +2,9 @@
 // orchestration (HybridSolver<Device>, src/hybrid/hybrid_solver_impl.hpp) hands a device.
 //
 // Plain C++ (no Objective-C, no device headers). Implementations: MetalDevice (src/metal/metal_device.hpp:
-// zero-copy over the arena), HostDevice (src/hybrid/host_device.hpp: test-only, runs the parts on a CPU
-// thread, optionally modelling GPU-resident shards).
+// zero-copy over the arena), CudaDevice (src/cuda/cuda_device.hpp: GPU-resident shards, §5.2), HostDevice
+// (src/hybrid/host_device.hpp: test-only, runs the parts on a CPU thread, optionally modelling GPU-resident
+// shards exactly as CudaDevice lays them out, src/hybrid/resident_layout.hpp).
 //
 // Life cycle (all calls but poll() / out_rows() from one thread at a time; see each method):
 //   Device(log)                       may throw std::runtime_error (no device)
@@ -43,6 +44,13 @@ struct ByteRange {
 
 struct DeviceLimits {
   size_t max_threadgroup_memory = 0;  // bytes of threadgroup (shared) memory per threadgroup
+  // Devices with their own memory (resident shards, §5.2: CudaDevice, ResidentHostDevice): the offloaded
+  // boards' storage, the programs, items, output rows, workspaces and reach rows live in device memory, so the
+  // orchestration caps gpu_fraction by a memory budget (HybridSolverOptions::gpu_memory_budget and
+  // memory_available below; hybrid_solver_impl.hpp, fit_memory_budget). Zero-copy devices (Metal: unified
+  // memory, the arena itself is the GPU's buffer) leave it false; the budget does not apply to them.
+  bool resident = false;
+  size_t memory_available = 0;  // resident: device memory the hybrid may use at most (0 = no limit known)
 };
 
 // The arena ranges a device must own during training: the river regrets and cumulative strategies of the
@@ -156,7 +164,10 @@ concept GpuDevice =
       d.sync_shards_to_host();
       // Copies the shards' arena slots to the device after the host changed them (no-op in place).
       d.sync_shards_to_device();
-      { cd.buffer_bytes() } -> std::convertible_to<size_t>;  // device memory we allocated
+      // Memory we allocated for the device. Host memory unless the device also has host_buffer_bytes():
+      // then buffer_bytes() is the device's own memory (CudaDevice: VRAM) and host_buffer_bytes() the host
+      // memory it allocated besides (pinned staging); HybridSolver::memory_bytes() counts only host memory.
+      { cd.buffer_bytes() } -> std::convertible_to<size_t>;
     };
 
 }  // namespace gs::hybrid

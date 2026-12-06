@@ -59,11 +59,7 @@ add_library(gpusolver_hu STATIC
   src/session/hu_queries.cpp
   src/session/hu_spot.cpp)
 target_link_libraries(gpusolver_hu PUBLIC gpusolver_spot gpusolver_gsol PRIVATE gpusolver_options)
-if(GPUSOLVER_ENABLE_METAL)
-  target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_metal)
-else()
-  target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_core)
-endif()
+target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_gpu)  # hybrid: the native GPU device
 
 # G-QoS measurement harness (tools/gqos; gui.md §3.6): library for the CLI and the test hook. macOS only:
 # it measures the GUI's QoS separation.

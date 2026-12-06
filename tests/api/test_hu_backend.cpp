@@ -16,6 +16,7 @@
 #include "gpusolver/combos.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
+#include "gpusolver/solver_hybrid.hpp"  // GPUSOLVER_HAS_GPU_DEVICE
 #include "session/hu_backend.hpp"
 #include "session/job_core.hpp"
 #if defined(__APPLE__)
@@ -426,7 +427,7 @@ TEST(api_hu_hybrid_fallback_and_failures) {
   CHECK(wait_state(job, api::JobState::kReady));
   api::Progress p = job->progress(0);
   CHECK(p.backend == "cpu");
-#if GPUSOLVER_HAS_METAL
+#if GPUSOLVER_HAS_GPU_DEVICE
   CHECK(log_index(p.log, "hybrid unavailable (HybridSolver: test-induced failure); using cpu") >= 0);
 #else
   CHECK(log_index(p.log, "hybrid unavailable (built without a GPU backend); using cpu") >= 0);
@@ -444,7 +445,7 @@ TEST(api_hu_hybrid_fallback_and_failures) {
   job->close();
 }
 
-#if GPUSOLVER_HAS_METAL
+#if GPUSOLVER_HAS_GPU_DEVICE
 // A hybrid solve shows the "warming GPU" phase during its first batch and logs it.
 TEST(api_hu_hybrid_warmup) {
   auto job = make_job();
@@ -453,7 +454,7 @@ TEST(api_hu_hybrid_warmup) {
   CHECK(job->build(kTurnSpot, eo).ok());
   CHECK(wait_state(job, api::JobState::kReady));
   if (job->progress(0).backend != "hybrid") {
-    std::printf("  (skipped: no Metal)\n");
+    std::printf("  (skipped: no GPU device)\n");
     return;
   }
   api::Targets t;

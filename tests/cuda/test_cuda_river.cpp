@@ -1,15 +1,16 @@
 // CUDA river kernel (src/cuda/river_solve.cu) on real spots, against CpuSolver.
 //
-// A test-only RiverOffload (CudaTestOffload below) plugs the kernel into the CPU engine the way the Metal
-// HybridSolver does (src/metal/solver_hybrid.mm), with the simplest possible host side: the whole arena is
+// A test-only RiverOffload (CudaTestOffload below) plugs the kernel into the CPU engine the way HybridSolver does
+// (src/hybrid/hybrid_solver_impl.hpp), with the simplest possible host side: the whole arena is
 // copied to the device before every training traversal, the kernel reads and writes it there (reach_base =
 // strat_base = arena, slot = river board), and each part's GPU boards' regrets / cumulative strategies are
 // copied back when the engine waits for that part. The engine then sums the GPU items in f64 in board order
 // like its own. So one engine iteration = the CPU's upper streets + the CUDA kernel on a fraction of the river
 // boards, and its arrays must match CpuSolver's to f32 rounding (the GPU terminal scans sum in another
 // order): the CUDA counterpart of solver_hybrid_first_iterations_match_cpu and
-// rake_hybrid_first_iteration_matches_cpu. The production host side (resident shards, §5.2) is P4b; the
-// program builder here is a copy of HybridSolver::Impl::build_program filling the cuda/kernels.h structs.
+// rake_hybrid_first_iteration_matches_cpu. The program comes from the hybrid's builder
+// (hybrid::build_river_program). The production host side (resident shards, §5.2) is CudaDevice
+// (src/cuda/cuda_device.cpp), tested through HybridSolver<CudaDevice> in test_cuda_hybrid.cpp.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -20,10 +21,12 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "core/cpu_engine.hpp"
 #include "cuda/kernels.h"
+#include "hybrid/program_builder.hpp"
 #include "cuda_test_util.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "solver_test_util.hpp"
@@ -38,103 +41,13 @@ struct GpuShape {
   int lanes = 4, threads = 256, blocks = 64;
 };
 
-// The per-traverser river program: subtree programs, decision ops, child rows, terminal lane groups.
-struct RiverProgram {
-  std::vector<GsSubtreeProg> progs;
-  std::vector<GsDecOp> decs;
-  std::vector<uint32_t> child_rows;
-  std::vector<GsTermGroup> terms;
-};
-
-// HybridSolver::Impl::build_program (solver_hybrid.mm), unchanged except for the output structs.
-RiverProgram build_program(const detail::CpuEngine& eng, int p, int lanes, uint32_t& max_rows) {
-  RiverProgram out;
-  const ActionTree& tree = *eng.tree;
-  const size_t n_nodes = tree.size();
-  std::vector<uint32_t> own(n_nodes, UINT32_MAX), owner(n_nodes, UINT32_MAX), cfv(n_nodes, UINT32_MAX);
-  std::vector<uint32_t> nodes, stack;
-  for (int r = 0; r < eng.n_roots; ++r) {
-    const uint32_t root = eng.all_root_node[size_t(r)];
-    const int32_t parent = eng.all_root_parent[size_t(r)];
-    if (parent < 0) throw std::logic_error("river subtree without a parent chance node");
-    nodes.clear();
-    stack.assign(1, root);
-    while (!stack.empty()) {
-      const uint32_t n = stack.back();
-      stack.pop_back();
-      nodes.push_back(n);
-      for (uint32_t c : tree.children(n)) stack.push_back(c);
-    }
-    std::sort(nodes.begin(), nodes.end());
-    uint32_t rows = 0;
-    for (uint32_t n : nodes) own[n] = rows++;
-    for (uint32_t n : nodes) {
-      const TreeNode& N = tree.node(n);
-      const bool alias = n != root && tree.node(uint32_t(N.parent)).kind == NodeKind::kDecision &&
-                         tree.node(uint32_t(N.parent)).player == p;
-      owner[n] = alias ? owner[uint32_t(N.parent)] : own[n];
-    }
-    const bool raked = eng.spot.raked;
-    for (uint32_t n : nodes) {
-      const TreeNode& N = tree.node(n);
-      const bool reads_same = N.kind == NodeKind::kFold || (raked && N.kind == NodeKind::kShowdown);
-      cfv[n] = reads_same && owner[n] == own[n] ? rows++ : own[n];
-    }
-    const uint32_t zero = rows, junk = rows + 1;
-    max_rows = std::max(max_rows, rows + 2);
-
-    GsSubtreeProg pg{};
-    pg.root_row = own[root];
-    pg.out_row = cfv[root];
-    const uint32_t po = eng.owner[size_t(p)][uint32_t(parent)];
-    pg.parent_off = eng.scr_off[po];
-    pg.parent_bs = eng.scr_bs[po];
-    pg.dec_begin = uint32_t(out.decs.size());
-    for (uint32_t n : nodes) {
-      const TreeNode& N = tree.node(n);
-      if (N.kind != NodeKind::kDecision) continue;
-      GsDecOp op{};
-      op.opp = N.player != p;
-      op.k = uint32_t(N.num_children);
-      op.reach_row = owner[n];
-      op.out_row = own[n];
-      op.child = uint32_t(out.child_rows.size() / 2);
-      op.st = uint32_t(eng.layout.strategy_stride(N.player));
-      op.u = 1.0f / float(N.num_children);
-      op.reg_off = eng.reg_off[n];
-      op.cum_off = eng.cum_off[n];
-      op.bs = eng.strat_bs[n];
-      for (uint32_t c : tree.children(n)) {
-        out.child_rows.push_back(own[c]);
-        out.child_rows.push_back(cfv[c]);
-      }
-      out.decs.push_back(op);
-    }
-    pg.dec_end = uint32_t(out.decs.size());
-    for (int kind = 0; kind < 2; ++kind) {
-      const NodeKind nk = kind == 0 ? NodeKind::kShowdown : NodeKind::kFold;
-      (kind == 0 ? pg.sd_begin : pg.fd_begin) = uint32_t(out.terms.size());
-      std::vector<uint32_t> mine;
-      for (uint32_t n : nodes)
-        if (tree.node(n).kind == nk) mine.push_back(n);
-      for (size_t i = 0; i < mine.size(); i += size_t(lanes)) {
-        GsTermGroup g{};
-        for (int l = 0; l < 4; ++l) {
-          const bool real = l < lanes && i + size_t(l) < mine.size();
-          const uint32_t n = real ? mine[i + size_t(l)] : 0;
-          g.in[l] = real ? owner[n] : zero;
-          g.out[l] = real ? cfv[n] : junk;
-          g.pay[l] = real ? eng.spot.payoff[size_t(p)][n] : 0.f;
-          g.rk[l] = real && raked && nk == NodeKind::kShowdown ? eng.spot.rake_pay[n] : 0.f;
-          if (real && (nk == NodeKind::kFold || raked) && g.in[l] == g.out[l])
-            throw std::logic_error("terminal row aliasing");
-        }
-        out.terms.push_back(g);
-      }
-      (kind == 0 ? pg.sd_end : pg.fd_end) = uint32_t(out.terms.size());
-    }
-    out.progs.push_back(pg);
-  }
+// The orchestration's program structs (hybrid/river_program.hpp) are the kernels' (cuda/kernels.h) byte for
+// byte (CudaDevice uploads them as raw bytes too).
+template <class G, class H>
+std::vector<G> as_kernel_structs(const std::vector<H>& v) {
+  static_assert(sizeof(G) == sizeof(H) && std::is_trivially_copyable_v<G> && std::is_trivially_copyable_v<H>);
+  std::vector<G> out(v.size());
+  if (!v.empty()) std::memcpy(out.data(), v.data(), v.size() * sizeof(H));
   return out;
 }
 
@@ -151,17 +64,20 @@ class CudaTestOffload final : public detail::RiverOffload {
   void setup(GpuShape g) {
     shape = g;
     if (!eng.offload) throw std::logic_error("offload not enabled");
+    // The program from the hybrid's own builder (src/hybrid/program_builder.hpp), in arena terms.
+    hybrid::RiverTables prog;
     uint32_t max_rows = 0;
+    for (int p = 0; p < 2; ++p) hybrid::build_river_program(eng, p, shape.lanes, prog, max_rows);
     for (int p = 0; p < 2; ++p) {
-      const RiverProgram prog = build_program(eng, p, shape.lanes, max_rows);
-      progs[p].alloc(prog.progs.size());
-      progs[p].upload(prog.progs);
-      decs[p].alloc(prog.decs.size());
-      decs[p].upload(prog.decs);
-      childs[p].alloc(prog.child_rows.size());
-      childs[p].upload(prog.child_rows);
-      terms[p].alloc(prog.terms.size());
-      terms[p].upload(prog.terms);
+      const size_t q = size_t(p);
+      progs[p].alloc(prog.progs[q].size());
+      progs[p].upload(as_kernel_structs<GsSubtreeProg>(prog.progs[q]));
+      decs[p].alloc(prog.decs[q].size());
+      decs[p].upload(as_kernel_structs<GsDecOp>(prog.decs[q]));
+      childs[p].alloc(prog.child_rows[q].size());
+      childs[p].upload(prog.child_rows[q]);
+      terms[p].alloc(prog.terms[q].size());
+      terms[p].upload(as_kernel_structs<GsTermGroup>(prog.terms[q]));
       const RiverTerminalIndex& ix = eng.rix[size_t(p)];
       t_order[p].alloc(ix.concat_order().size());
       t_order[p].upload(ix.concat_order());

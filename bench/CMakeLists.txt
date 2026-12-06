@@ -5,11 +5,7 @@ add_executable(solve_ref solve_ref.cpp)
 target_link_libraries(solve_ref PRIVATE gpusolver_core gpusolver_options)
 
 add_executable(solve solve.cpp)
-if(GPUSOLVER_ENABLE_METAL)
-  target_link_libraries(solve PRIVATE gpusolver_metal gpusolver_options)  # hybrid backend
-else()
-  target_link_libraries(solve PRIVATE gpusolver_core gpusolver_options)
-endif()
+target_link_libraries(solve PRIVATE gpusolver_gpu gpusolver_options)  # hybrid backend: the native GPU device
 
 if(GPUSOLVER_ENABLE_METAL AND GPUSOLVER_ENABLE_ACCELERATE)
   find_library(ACCELERATE_FRAMEWORK Accelerate REQUIRED)

@@ -265,14 +265,29 @@ cudaError_t river_l(int threads, int blocks, const GsRiverParams& prm, const GsR
 
 size_t river_smem_bytes(uint32_t concat_stride, int lanes) { return detail::prefix_bytes(concat_stride, lanes); }
 
+namespace {
+
+const void* river_kernel(int lanes, bool raked) {
+  return lanes == 1 ? (raked ? (const void*)river_train_kernel<1, true> : (const void*)river_train_kernel<1, false>)
+         : lanes == 2 ? (raked ? (const void*)river_train_kernel<2, true> : (const void*)river_train_kernel<2, false>)
+                      : (raked ? (const void*)river_train_kernel<4, true> : (const void*)river_train_kernel<4, false>);
+}
+
+}  // namespace
+
 cudaError_t river_static_smem_bytes(int lanes, bool raked, size_t* bytes) {
   if (!detail::valid_lanes(lanes) || !bytes) return cudaErrorInvalidValue;
-  const void* k = lanes == 1 ? (raked ? (const void*)river_train_kernel<1, true> : (const void*)river_train_kernel<1, false>)
-                  : lanes == 2 ? (raked ? (const void*)river_train_kernel<2, true> : (const void*)river_train_kernel<2, false>)
-                               : (raked ? (const void*)river_train_kernel<4, true> : (const void*)river_train_kernel<4, false>);
   cudaFuncAttributes attr;
-  const cudaError_t e = cudaFuncGetAttributes(&attr, k);
+  const cudaError_t e = cudaFuncGetAttributes(&attr, river_kernel(lanes, raked));
   *bytes = e == cudaSuccess ? attr.sharedSizeBytes : 0;
+  return e;
+}
+
+cudaError_t river_max_threads(int lanes, bool raked, int* threads) {
+  if (!detail::valid_lanes(lanes) || !threads) return cudaErrorInvalidValue;
+  cudaFuncAttributes attr;
+  const cudaError_t e = cudaFuncGetAttributes(&attr, river_kernel(lanes, raked));
+  *threads = e == cudaSuccess ? attr.maxThreadsPerBlock : 0;
   return e;
 }
 
