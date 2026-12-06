@@ -1,9 +1,10 @@
-# GUI contracts C3′ and C10′ (S0, 2026-12-06)
+# GUI contracts C3′ and C10′ (S0, 2026-12-06; S1 additions 2026-12-06)
 
-This file is S0's contract deliverable for revision 3 of the GUI (gui.md R3.2–R3.4). It covers C3′, the
-toolkit-free app core in `src/app/`, and C10′, the Slint component interfaces in `apps/isolver/ui/`.
-The headers and `.slint` files are the source of truth. This page lists what they promise and the rules
-that S1 builds on. Measurements and the feature gate are in [gui_s0.md](gui_s0.md).
+This file is S0's contract deliverable for revision 3 of the GUI (gui.md R3.2–R3.4), updated with what S1
+added. It covers C3′, the toolkit-free app core in `src/app/`, and C10′, the Slint component interfaces in
+`apps/isolver/ui/`. The headers and `.slint` files are the source of truth. This page lists what they promise
+and the rules that S2 builds on. Measurements and the feature gate are in [gui_s0.md](gui_s0.md); the S1
+packages are in gui_s1_core.md, gui_s1_shell.md, gui_s1_components.md and gui_s1_integration.md.
 
 ## 1. Layering
 
@@ -12,7 +13,7 @@ gs::api (C1, include/gpusolver/api)    engine facade: Job, Solution, NodeView, n
   ^
 src/app  (C3', library gpusolver_app)  models + formatting; std + gs::api only; unit-tested without a UI
   ^
-apps/isolver (isolver_gui)             adapters (app core -> slint::Model), controller, main
+apps/isolver (isolver_gui)             shell: App, Document windows, menus, dialogs, adapters (app core -> slint::Model)
   ^
 apps/isolver/ui/*.slint (C10')         components only draw and report input; no poker logic
 ```
@@ -46,10 +47,13 @@ Rules:
 | `query_worker.hpp` | `UiTask`, `UiPoster`, `QueryWorker` (serial thread), `ManualPoster` (tests) | |
 | `settings.hpp` | `Settings{appearance, data, solver, files, shortcuts}`, `to_json` / `from_json` (lenient: unknown keys are ignored, bad values fall back to defaults), `load_settings` / `save_settings` (atomic tmp + rename), `engine_options()`, `targets()`, `action_palette()` | |
 | `paths.hpp` | `home_dir`, `settings_dir` (macOS `~/Library/Application Support/iSolver`, Linux `$XDG_CONFIG_HOME/isolver`, Windows `%APPDATA%\iSolver`), `settings_file`, `default_library_root` (`~/Documents/iSolver`), `library_folder` | No POSIX-only calls |
-| `commands.hpp` | `MenuId`, `MenuRole`, `Shortcut{key, primary, shift, alt, control}`, `Command{id, menu, title, shortcut, bare_key, role, group, since}`; `commands()` (the v0.1 catalog, gui.md §2.12), `find_command`, `shortcut_parts` (Slint `Keys::from_parts` order), `shortcut_text` (⌃⌥⇧⌘ on macOS, `Ctrl+Alt+Shift+` elsewhere), `duplicate_shortcuts` | `primary` means ⌘ on macOS and Ctrl elsewhere, which is Slint's `Control` |
-| `undo.hpp` | `UndoStack<T>` (header-only) | |
+| `commands.hpp` | `MenuId`, `MenuRole`, `Shortcut{key, primary, shift, alt, control}`, `Command{id, menu, title, shortcut, bare_key, role, group, since}`; `commands()` (the v0.1 catalog, gui.md §2.12), `find_command`, `shortcut_parts` (Slint `Keys::from_parts` order), `shortcut_text` (⌃⌥⇧⌘ on macOS, `Ctrl+Alt+Shift+` elsewhere), `duplicate_shortcuts` | `primary` means ⌘ on macOS and Ctrl elsewhere, which is Slint's `Control`. S1: 75 commands, new fields `submenu`, `checkable`, `browser_key` (§2.2) |
+| `undo.hpp` | `UndoStack` (header-only, not a template): `push(label, undo, redo)` with closures, `undo` / `redo`, `undo_title` / `redo_title`, `clear`, `revision`; a limit (200) | S1 added groups and a clean mark (§2.2) |
 
-### 2.1 Invariants the tests pin (`tests/app/`, 36 tests)
+`NodeIdForm` (Pio / canonical) moved from `settings.hpp` to `node_path.hpp` in S1; `settings.hpp` includes it,
+so code that used it through `settings.hpp` still compiles.
+
+### 2.1 Invariants the tests pin (`tests/app/`; 36 tests in S0, 85 after S1)
 
 * **Cards and classes.** Combo order matches C1, and the 169 classes match the facade's class table.
   `parse_card` accepts `"10d"`.
@@ -85,6 +89,37 @@ Rules:
   for example ⌥⌘3 / Ctrl+Alt+3, ⌃⌘U, ⌥⌘↑ and a bare ⌫, along with the Slint key-part order
   (`Meta, Alt, Shift, Control, key`).
 
+### 2.2 S1 additions
+
+All UI-thread only unless noted. Additive: every S0 declaration is still there (except `NodeIdForm`'s move
+above).
+
+| Header | Contents | Notes |
+|---|---|---|
+| `app_model.hpp` | `AppPaths` (`settings_file`, `recent_file`, `state_file`, `recovery_dir`, `templates_dir`; `defaults()`, `under(dir)`); `AppModel(paths, poster, engine_id)`: `load`, `load_errors`, `settings()`, `recent()`, `ui_state()`, `favorites()`, `library_root()`; windows `new_window`, `new_from_template`, `open` (`.ispot` / `.json` → spot window, `.isol` → browse window; an open file returns its window), `find`, `close_window`, `windows`, `edit_as_new`; `quit_review`, `save_state`, `documents_to_reopen`, `recoveries`, `restore_recovery`; `update_settings`; callbacks `on_settings_applied`, `on_recent_changed`, `customize_env`; `add_favorite`, `is_favorite` | The app: one `Workspace` per window. `AppPaths` is filled before construction. `open()` restores the document's last node, view and panels from `UiStateStore`. A new library root moves the favorites and every window's proposed paths (U1-8) |
+| `workspace.hpp` | `Workspace`, the model of one document window: `document()`, `job()`, `browser()`, `loader()`; browse mode (`open_solution`, `browse_mode`, `solution_file`, `solution_id`, `spot_as_new`); `tab` / `set_tab`, `Panels{node, combo, dock, log}` (all on by default) with `set_panels`, `encode_panels`, `decode_panels`; `zoom`; `set_text_input_active` (U1-4); `window_title`; commands `can(id)`, `is_on(id)`, `perform(id)`, `take_action_key(n)`; `answer(Answer)`, `save_to(path)`, `cancel_pending`, `has_pending`, `awaiting_save`, `go_targets`; `close_prompt`, `request_close`; `edit_spot`; `apply_settings`; `tick(now)` → `Tick{job, loader_changed, autosaved, solution_autosaved, prompt, close, next}`; `status_message`; `remember_ui_state`, `favorite_title`. Free function `is_window_command(id)` | `perform` never blocks: it returns an `Outcome{kind, status, prompt, save_kind, proposed}` with kind `kDone`, `kUnhandled` (an app-level id: the shell's), `kDisabled`, `kPrompt` (show `Prompt{kind, title, message, buttons, discard_title}`, then `answer`), `kNeedsPath` (save dialog for `SaveKind::kSpot` / `kSolution`, then `save_to` or `cancel_pending`) or `kClose`. One action pends at a time. The close guard covers unsaved and running solves and unsaved edits (D25, U1-5) |
+| `workspace.hpp`: `WorkspaceEnv` | `engine_id`, `post_to_ui`, `library_root`, `recovery_dir`, `on_file_used`; launch overrides `adjust_options`, `adjust_targets`, `force_engine_id` | Filled by `AppModel`; the shell's `--engine`, `--backend`, `--threads`, `--target`, `--max-iters`, `--measure` go through `customize_env` |
+| `spot_document.hpp` | `SpotDocument` (gs.spotdoc/1 `.ispot`; a bare gs.spot/1 also loads; `SavedSolution` list), `load_spot_document`, `save_spot_document` (stable pretty JSON), `solution_file_ref` / `resolve_solution_file`, `default_spot_document`; crash recovery `RecoveryEntry`, `list_recoveries`, `discard_recovery`; `DocumentModel` (undoable edits, Edited from the undo clean mark, save / save as with relative solution references re-based, recovery copies, `add_solution`, `reset`) | Only an `.ispot` saves in place; a `.json` goes through Save As (`<stem>.ispot`) |
+| `ui_state.hpp` | `WindowFrame`, `ScreenRect`, `fit_to_screens`, `cascade`; `DocumentUiState{last_path, view, at, panels}`; `UiStateStore` (`frame` / `set_frame` per window kind, `split` / `set_split`, `document` / `set_document` per path, capped at 200, `open_documents`, `load`, `save`) | One `state.json` in the settings directory. `panels` is `Workspace::encode_panels` ("" = never recorded). `fit_to_screens` is unused by the shell (Slint has no screens API) |
+| `solution_loader.hpp` | `SolutionLoader`: `start(file)` (probe, then open on a helper thread), `poll`, `phase()` (`kIdle`, `kProbing`, `kNeedsConfirmation`, `kOpening`, `kOpen`, `kFailed`), `confirm_open`, `cancel`, `probe`, `solution`, `error`, `solution_id`, `spot_json`, `status_text` | Browse mode (D24, §3.7: a file that does not fit in RAM waits for confirmation). **The destructor never waits**: a running probe or open is abandoned and its thread releases what it opened |
+| `line_view.hpp` | `action_label`, `action_help`, `seat_name`; `LineItem`, **`LineBox`** (`kind`: decision / chance / fold / showdown, `path`, `pio_id`, `title`, `help`, `description`, `current`, `items`, `card`, `card_index`, `solved_as`, `isomorphic()`), `LineOptions`, `build_line`, `rebranch_path`; `NodePanel` (the node panel) | **The one line model.** `BrowserModel::line_boxes()` builds it and the `LineView` feed draws it. s1/core and s1/components each defined a `gs::app::LineBox` with different layouts (an ODR violation); they were merged here. `gs_header_union` (`cmake/GpusolverGui.cmake`) compiles one TU with every `src/app` header into `gpusolver_app_tests` (and one with every `apps/isolver` header into `isolver_gui`), so a clash like this fails to compile |
+| `node_path.hpp` | C4 paths: `PathStep`, `parse_path`, `is_valid_path`, `format_path`, `format_step`, `dealt_cards`, `path_depth`; Pio ids both ways (`pio_node_id`, `path_from_pio` with the root stacks); `parse_node_input` (either form), `display_node_id(path, NodeIdForm)`; `NodeIdForm` | All 4241 vectors of `tests/fixtures/path` both ways |
+| `browser_model.hpp` (extended) | `go_to_input(text)` (node field, either form), `rebranch(box, action)`, history access, `set_mode` / `set_units` / `cycle_units` / `set_grid` / `cycle_grid`, `line_boxes()`, `node_panel(NodeIdForm)`, `node_id()`, `root_stacks()`, `number_format()`, `grid_options()` (public: the heat legend's scale) | |
+| `job_model.hpp` (extended) | `save_solution(file, mode)` on a helper thread, result in `poll()` (`Update::saved` / `save_failed`, `last_save()`); `saving()`; `has_unsaved_solve`, `is_solving`, `close_needs_confirmation`; stats and trace for the sparkline; `solver_thread_class()`, `solver_below_ui()` | `can(kGo)` / `can(kBuild)` are false while saving; a save marks the solve saved only if no Build / Go came after it. Closing detaches a running save |
+| `commands.hpp` (extended) | 75 commands (42 in S0); `submenu` (Grid Player, Units, Cell Fill, Panels, Performance, Backend), `checkable`, `browser_key` (Space for Units); `kOpenRecentId`, `kLoadRangeId`, `kTemplatesId` anchors for the shell's dynamic items | The shell merges its own items (v0.2 / v0.3, window items, Revert, Analysis, Favorites) in `apps/isolver/shell_catalog.cpp`; a core id is never shadowed (`isolver_shell_tests`) |
+| `undo.hpp` (extended) | `begin_group` / `end_group` / `in_group` (one undo step for several edits), `mark_clean` / `is_clean` (a clean mark that survives undo / redo and is lost when it becomes unreachable), `size` | Still a non-template class with closures |
+| `settings.hpp` (extended) | Schema `isolver.settings/2` with step-by-step migration (newer files flagged, their unknown keys kept on save); new keys (heat palette, four-colour deck, action numbers, default save mode, document autosave and interval, solution autosave on finish (off, D25), reopen documents, number keys 1–9 take actions); `SettingsStore` (`current`, `load`, `save`, `update`, `subscribe` / `unsubscribe`: listeners fire only on a change) | |
+| `recent_files.hpp`, `library.hpp`, `errors.hpp`, `file_io.hpp` | `RecentFiles` (newest first, limit 10, deduplicated, `recent.json`); library folders, `list_ranges` / `load_range_file` / `save_range_file`, `list_templates`, proposed save paths, `Favorites` (`favorites.json`); status code names, titles, `describe`, `AppError`; `read_file`, `write_file_atomic`, `sanitize_file_name`, `unique_path` | |
+| `pk_cards`, `pk_combo`, `pk_grid`, `pk_line`, `pk_range`, `pk_samples` (`.hpp` / `.cpp`) | The PokerUI port behind the C10′ components (§3.2): `GridInteraction`, `ActionFilter` / `toggled` / `filter_view`, `cell_descriptions`, `value_scale`, `heat_legend`; `paint_class`, `RangeStroke`, `brush_preset`, `range_cells`; `picker_cards`, `CardTyping`, `board_slots`, `suit_color`; `combo_table`, `sort_combo_table`, `sort_on_click`, `combo_table_tsv`; `sparkline_points`, `sparkline_path`; `sample_node` | Unit-tested in `tests/app/test_app_pk_*` |
+
+**C1 addition: `include/gpusolver/api/threads.hpp`** (G-QoS; every function `noexcept`, covered by the API
+header and noexcept checks): `ThreadClass` (`kInteractive`, `kUserInitiated`, `kDefault`, `kUtility`,
+`kBackground`), `thread_class_name`, `solver_thread_class(Performance)` (the engine's own mapping: Max →
+interactive, Balanced → user-initiated, Background → utility), `kUiThreadClass`, `kQueryThreadClass`
+(user-initiated: the QueryWorker and the save / open helper threads set it), `set_current_thread_class`,
+`current_thread_class`, and `schedules_below(lower, higher)`, which says whether the platform actually orders
+two classes (on Linux only utility and background are below the UI; gui_s1_core.md §3).
+
 ## 3. C10′ Slint components (`apps/isolver/ui/`)
 
 Shared structs live in `types.slint`, and C++ sees them as generated classes in `app.h`.
@@ -96,9 +131,12 @@ Shared structs live in `types.slint`, and C++ sees them as generated classes in 
 | `ActionChipData` | `action` (engine index), `label`, `color`, `text-color`, `freq`, `freq-text`, `combos-text`, `ev-text` |
 | `CardData` | `card` (−1 empty), `label`, `state` (0 available, 1 isomorphic, 2 dead, 3 current), `representative` |
 | `ComboRowData` | `combo`, `state`, `bands: [GridBandData]`, `values: [string]` |
-| `MenuEntry` | `id` (command id), `title`, `shortcut: keys`, `enabled` |
+| `MenuEntry` | `id` (command id), `title`, `shortcut: keys`, `enabled`; S1: `checkable`, `checked` |
+| `InfoRow` (S1) | `label`, `value` (key-value blocks: the tree tab's spot summary and stats) |
+| `PathEntry` (S1) | `name`, `is-dir`, `detail` (the in-app path dialog) |
+| `SparkData` (S1) | `commands`, `view-width`, `last-x`, `last-y`, `target-y`, `description` (one `Sparkline`'s inputs, from `sparkline_path`) |
 
-| Component | `in` properties | `out` / callbacks | S0 status |
+| Component | `in` properties (S0) | `out` / callbacks (S0) | S0 status (S1: §3.2) |
 |---|---|---|---|
 | `StrategyGrid` | `cells: [GridCellData]` (169), `bands: [GridBandData]` (flattened, grouped by cell, display order), `pinned-cell`, `dimmed`, `show-labels`, `empty-text` | `out hovered-cell`; `cell-hovered(int)` (−1 on leave), `cell-clicked(int)`, `cell-double-clicked(int)` | **Complete.** Draws in four layers: backgrounds, bands, labels with a value overlay, and hatch plus outlines |
 | `StrategyCell` | `bands`, `fill`, `label`, `label-color`, `state` | none | Complete |
@@ -109,9 +147,14 @@ Shared structs live in `types.slint`, and C++ sees them as generated classes in 
 | `HeatLegend` | `stops: [color]`, `low-label`, `mid-label`, `high-label` | none | Stub. The value grid is `StrategyGrid` with no bands |
 | `ComboDetail` | `title`, `rows: [ComboRowData]`, `columns: [string]`, `frozen` | `copy-requested()` | Stub (no sorting or ⌥-freeze) |
 
-Windows (`app.slint` exports them):
+Windows (`app.slint` exports them). S1 replaced S0's `SpotWindow` with `DocumentWindow`
+(`document_window.slint`: toolbar, tree and browser tabs, log pane, status bar, the menu bar from the merged
+catalog) and added `SettingsWindow`, `AboutWindow` (with `AboutSlint`), `NumbersWindow`, `PathDialog`,
+`ConfirmDialog` and the `AppMenu` global; the app windows inherit `AppWindowBase`
+(`ui/platform/{macos,other}/`), which on macOS carries their own menu bar (gui_s1_shell.md §3). The S0
+`SpotWindow` description below is kept as the record of S0:
 
-* **`SpotWindow`.**
+* **`SpotWindow`** (S0; retired in S1).
   * Menu bar: `menu-file`, `menu-edit`, `menu-view`, `menu-navigate`, `menu-tree`, `menu-solver` and
     `menu-help`, each of type `[[MenuEntry]]`, one inner list per separator-delimited section.
   * Grid, action and detail inputs: `grid-cells`, `grid-bands`, `grid-title`, `grid-dimmed`, `actions`,
@@ -128,15 +171,22 @@ Windows (`app.slint` exports them):
   Shortcut. It takes `rows` and reports `filter-edited(string)` and `sort(int column, bool ascending)`
   (from the table's `sort-ascending` / `sort-descending`, i.e. header clicks). Out: `table-x`, `table-y`,
   `table-width` for the gate.
-* **`Gallery`.** Every component with sample data, for previews and screenshots.
+* **`Gallery`.** Every component with sample data, for previews and screenshots. S1: page 0 is the S0
+  overview (unchanged properties), pages 1–7 show the S1 components; `ComponentTestbed` is the window of
+  `isolver-components --test`.
+
+Since S1 the five S0 stubs are full components, and `LineView`, `Sparkline` and `WeightBar` are new
+(§3.2). The flat-band rule (§3.1 rule 1) still holds: the action filter is a colour alpha in the same
+`[GridBandData]`, not a per-cell sub-model.
 
 ### 3.1 Rules for the Slint side
 
 1. **Use one flat repeater for bands.** `StrategyGrid` draws all bands of all cells from one
    `[GridBandData]` list. Nested repeaters, a cell list with a band list inside each cell, would re-create
    169 sub-trees on every update. With one flat list, a 10 Hz update while solving is a
-   `VectorModel::set_row_data` per changed row (`GridAdapter::apply` in `apps/isolver/adapters.cpp`). The
-   models are created once per window and never replaced.
+   `VectorModel::set_row_data` per changed row (S0: `GridAdapter::apply` in `apps/isolver/adapters.cpp`;
+   S1: `StrategyGridFeed::apply` in `component_adapters.cpp`). The models are created once per window and
+   never replaced.
 2. **Commands are strings.** Menu items, buttons and shortcuts all call `command(id)` with the catalog id
    (`commands.hpp`). The menu bar is generated from the catalog, so the shortcut table, the menus and the
    shortcuts window cannot disagree.
@@ -146,3 +196,44 @@ Windows (`app.slint` exports them):
 4. **Value-initialise generated structs in C++.** Write `MenuEntry e{};`, not `MenuEntry e;`. Slint 1.19's
    `slint::Keys` has a defaulted constructor that leaves its inner flags indeterminate under
    default-initialisation. On macOS a garbage `Keys` crashed the app at launch (gui_s0.md §4.2).
+
+### 3.2 S1 component additions (from gui_s1_components.md §4.1)
+
+All S0 properties and callbacks are unchanged. "Feed" is the adapter in `apps/isolver/component_adapters.hpp`
+that fills them; each feed creates its models once and updates rows in place.
+
+| Component | S1 `in` / `in-out` / `out` | S1 callbacks / functions | Feed (C++) |
+|---|---|---|---|
+| `StrategyGrid` | `descriptions: [string]` (169), `selected-cells: [int]`, `in-out focus-cell: int`, `out has-keyboard-focus: bool`, `out freeze: bool` (⌥ freeze as last reported), `show-focus: bool` | `cell-toggled(int)`, `cell-activated(int)`, `focus-moved(int)`, `freeze-changed(bool)`; `focus-grid()` | `StrategyGridFeed{cells, bands, descriptions, selected}`; `apply(GridModel, FilterView)`, `set_selection` |
+| `StrategyCell` | `dimmed: bool`, `description: string`, `empty-color: color` | none | none |
+| `ActionSummary` | `chip-states: [int]` (0 normal, 1 selected, 2 dimmed; display order), `descriptions: [string]`, `empty-text`, `in-out focus-chip: int`, `out has-keyboard-focus: bool` | `filter-cleared()`; `focus-summary()` | `ActionSummaryFeed{actions, mix, selected, chip_states, descriptions}`; `apply(GridModel, FilterView, ActionFilter)` |
+| `HeatLegend` | `description: string` | none | `HeatLegendFeed{stops, low, mid, high, description}` |
+| `RangeGrid` | `blocked: [bool]`, `weight-texts: [string]`, `descriptions: [string]`, `fill-text-color: color`, `caption: string`, `in-out focus-cell: int`, `show-focus: bool`, `out hovered-cell: int` | `stroke-started(int class, bool erase, bool rect)`, `stroke-moved(int class)`, `key-painted(int class, bool erase)`, `brush-preset-requested(int 0..4)`; `focus-grid()`. S0's `paint(class, weight)` and `paint-finished()` still fire | `RangeEditor` (owns weights, brush and `RangeStroke`; `on_undo`, `on_brush_changed`), `RangeGridFeed`, `fill_text_color()` |
+| `WeightBar` (new) | `weight: float`, `weight-text: string`, `out slider-percent: float` | `weight-changed(float)` | `RangeEditor::set_brush`, `brush_text` |
+| `CardPicker` | `descriptions: [string]` (52), `suit-colors: [color]` (c d h s), `header-suit-colors`, `suit-symbols`, `hint`, `in-out focus-card: int`, `show-focus: bool`, `out hovered-card: int` | `focus-picker()` | `CardPickerFeed{cards, descriptions, suit_colors, header_suit_colors}`; `CardTyping` for `typed` |
+| `BoardSlots` | `highlighted: int`, `descriptions: [string]`, `suit-colors: [color]`, `card-width`, `card-height` | none | `BoardFeed{slots, descriptions, suit_colors, description}` |
+| `ComboDetail` | `caption`, `matrix: [int]` (16, row index or −1), `matrix-rows: [string]`, `matrix-columns: [string]`, `class-row: ComboRowData`, `show-class-row`, `statuses: [string]`, `descriptions: [string]`, `sort-column: int` (0 = combo, i + 1 = `columns[i]`), `sort-descending: bool`, `empty-text`, `out table-overflows: bool`, `out table-scroll-x: length` | `sort-requested(int column)` | `ComboDetailFeed{rows, columns, statuses, descriptions, matrix, matrix_rows, matrix_columns, class_row, title, caption, empty_text, sort_column}` |
+| `LineView` (new) | `boxes: [LineBoxData]`, `box-width` | `action-clicked(int box, int engine_action)`, `chance-clicked(int box)`, `box-clicked(int box)` | `LineFeed{boxes}`; `apply(const std::vector<gs::app::LineBox>&, four_color)` with the boxes of `BrowserModel::line_boxes()` (`line_view.hpp`, §2.2) |
+| `Sparkline` (new) | `commands`, `view-width`, `last-x`, `last-y`, `target-y`, `tint`, `description`, `empty-text` | none | `sparkline_path(xs, ys, log, &target, width / height)`; the window passes a `SparkData` |
+
+The component-only structs live in `components/line_view.slint`. `LineEntryData`: `action`, `label`,
+`freq-text`, `color`, `taken`. `LineBoxData`: `kind` (0 decision, 1 chance, 2 terminal), `title`,
+`entries: [LineEntryData]`, `card`, `card-color`, `isomorphic`, `description`, `current`.
+`ComboRowData.state` keeps the S0 meaning (0 in range, 1 not in range, 2 blocked).
+
+Rules added by S1:
+
+* **Keys a component does not use are rejected**, so 1–9, Backspace, Escape and Space reach the window's
+  `FocusScope` (§3.1 rule 3). A chip click does not take focus; the summary takes it only from Tab or
+  `focus-summary()`. `CardPicker` passes only printable text to `typed()`.
+* **Esc in the window** (`browser.escape`): `GridInteraction::clear()` first (pin and focus cell, then the
+  selection; one level per press), and only when it returns false, the action filter (gui.md §2.5).
+* **`accessible-role` must be constant** in Slint 1.19: state-dependent cells use a fixed role with
+  `accessible-enabled`.
+* **Give sized children an explicit position**: Slint centres a child that sets a size but no `x` / `y`.
+* **Checkable std-widgets `Button`s and `ComboBox` assign their own state** (`checked`, `current-index`) and
+  break a one-way binding; the shell binds the highlight to state only, and the combo two-way.
+* Bound in the document window since the S1 integration: the grid (selection, focus, freeze, descriptions),
+  the filter chips, `ComboDetail` (suit matrix, sorting, TSV copy), `LineView` (re-branch, box navigation),
+  `HeatLegend` (EV / Equity / EQR / Range modes) and `Sparkline`. Not bound yet: `WeightBar` and the range
+  editor (U3), the line's card picker (U4a).

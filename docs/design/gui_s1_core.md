@@ -1,5 +1,14 @@
 # GUI wave S1, package s1/core: the app core (2026-12-06)
 
+> **Corrections after the S1 integration** (gui_s1_integration.md). `line_view.hpp` holds the app's one
+> `LineBox` (merged with s1/components'). Added for the shell: `WorkspaceEnv::{adjust_options,
+> adjust_targets, force_engine_id}`, `Workspace::{go_targets, awaiting_save, set_panels, encode_panels,
+> decode_panels}` with the log panel on by default and persisted in `DocumentUiState::panels`,
+> `AppModel::{on_recent_changed, customize_env}`, a public `BrowserModel::grid_options()`; only an `.ispot`
+> saves in place; `SolutionLoader`'s destructor no longer waits. `gpusolver_app_tests` has 85 tests. The
+> §2 shell API is current apart from these; the contracts are in gui_contracts.md §2.2. §5's doc issues are
+> fixed in gui_contracts.md, gui.md and multiplatform.md §3 (the Linux Balanced ordering stays open).
+
 S1/core ports the SwiftUI app's SuiteCore, SuiteCoreTesting and SuiteCoreTests (Swift at b845c16) and
 the window logic of AppShell (Workspace.swift, Documents.swift, WindowCloseGuard.swift) to the C3′ app
 core in `src/app`, on top of S0. Everything is toolkit-free C++20 that depends on `gs::api` and std

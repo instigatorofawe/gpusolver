@@ -1,5 +1,12 @@
 # GUI S1: components (PokerUI port to Slint, 2026-12-06)
 
+> **Corrections after the S1 integration** (gui_s1_integration.md). §4.2's wiring is done in the document
+> window, except the weight bar and the range editor (U3) and the line's card picker (U4a). There is one
+> `gs::app::LineBox` now, in `line_view.hpp` (`pk_line.hpp` keeps only the sparkline): `LineFeed::apply` takes
+> `BrowserModel::line_boxes()`. §7's CI item is done: the `gui` job builds `isolver_components` and runs
+> `ctest -R "gpusolver_app|isolver"`. The C10′ tables of §4.1 are in gui_contracts.md §3.2. The page-0 note
+> (`iSolver --gallery` still uses the S0 adapters) stands.
+
 Branch `s1/components`. This step ports the behaviour of the deleted SwiftUI PokerUI package
 (`git show b845c16:apps/mac/Packages/SuiteKit/Sources/PokerUI/...`) and its tests (`PokerUITests.swift`)
 to the C10′ Slint components in `apps/isolver/ui/components/`. The poker logic and the text formatting go

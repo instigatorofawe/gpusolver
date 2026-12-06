@@ -1,6 +1,6 @@
 # iSolver: GUI design (PioSolver UX, suite-ready)
 
-Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
+Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Delivery: S0 and S1 done 2026-12-06, S2 in progress (R3.4). Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
 GUI design. It keeps gui_scope's version split (v0.1 MVP, v0.2 Pio parity, v0.3+), switches the toolkit to
 SwiftUI and re-plans the engine gaps and work packages. Research and design only; nothing in the repo was
 changed. Revision 2 addresses an adversarial review; each finding and its resolution is in Appendix A.
@@ -33,6 +33,8 @@ changed. Revision 2 addresses an adversarial review; each finding and its resolu
 Slint is "desktop-ready" as of 1.17 (June 2026), with drag and drop, tray icons and tooltips. `MenuBar`
 and context menus arrived in 1.10, and `MenuItem` shortcuts and keyboard shortcuts in 1.16. Multiple
 windows and table views have to be checked against the current docs in S0 below (done: gui_s0.md §4).
+"Drag and drop" in Slint 1.19.1 is in-app only with the winit backend: files dropped from other apps reach a
+`DropArea` only with the Qt backend (S1 finding, gui_s1_shell.md §6).
 
 ### R3.1 What carries over unchanged
 
@@ -45,7 +47,9 @@ windows and table views have to be checked against the current docs in S0 below 
   * C7 fixtures, now consumed by C++ tests and Slint previews instead of Swift.
 * **Wave 1 engine work.** E1, E2, E3, E4/E4b, E7a, E15 and their appendices C–E.
 * **§3.6 responsiveness.** The solver runs one level below the UI thread (platform layer:
-  macOS QoS, Linux SCHED_OTHER / SCHED_BATCH, Windows thread priority). The G-QoS gate becomes
+  macOS QoS, Linux SCHED_OTHER / SCHED_BATCH, Windows thread priority). As built, Linux puts only the
+  Background profile below the UI (SCHED_BATCH); Balanced and Max are SCHED_OTHER like the UI thread. Open:
+  multiplatform.md §3, gui_s1_core.md §3. The G-QoS gate becomes
   cross-platform: `tools/gqos` measures frame times through the Slint event loop instead of
   CVDisplayLink-style ticks.
 
@@ -81,19 +85,41 @@ apps/isolver/            (target isolver_gui; executable iSolver.app / isolver-g
 | Wave | Packages | Notes |
 |---|---|---|
 | S0 | contracts C3′ (app-core API) and C10′ (component properties / callbacks); Slint build integration; a prototype that renders the strategy grid at 60 fps while S3 solves on macOS and Linux (Windows deferred, decision 7) | Gate: Slint features (multi-window, menus, shortcuts, tables, text input) verified on macOS and Linux. **Done 2026-12-06** on macOS arm64 and Linux (arm64 Docker; x86-64 by CI): every gate check passes on both; render 1.5 ms CPU per frame on the Mac. Results in gui_s0.md, contracts in gui_contracts.md. Gaps: on-screen macOS frame times not measured (locked screen; offscreen numbers stand in), and no measurement on a GPU Linux desktop (only Xvfb with software GL, about 52 fps while solving) |
-| S1 | app core (port of the Swift `JobModel` / `BrowserModel` logic); shell (windows, menus, tabs, settings, About with Slint attribution); components (port of U2's PokerUI behaviour) | U1 / U2 Swift code (`git show b845c16:apps/mac/...`) and their review fixes (Appendix F) are the spec |
-| S2 | U3 tree building tab; U4a navigation; U4b views, in Slint | as §6.2, minus the Swift-specific items |
+| S1 | app core (port of the Swift `JobModel` / `BrowserModel` logic); shell (windows, menus, tabs, settings, About with Slint attribution); components (port of U2's PokerUI behaviour) | U1 / U2 Swift code (`git show b845c16:apps/mac/...`) and their review fixes (Appendix F) are the spec. **Done 2026-12-06**, verified on macOS arm64 and Linux arm64 (Docker); the CI `gui` job adds Linux x86-64: app core (`AppModel`, `Workspace`, documents, settings v2, G-QoS readout; gui_s1_core.md), shell (document windows, menu bar from one catalog, dialogs, settings, close guard, gate; gui_s1_shell.md), components (PokerUI behaviour in the C10′ components, `isolver-components` gallery and input tests; gui_s1_components.md), integration (the shell on `AppModel` / `Workspace`, components bound, Save Solution, CI; gui_s1_integration.md). At the merge: `gpusolver_app_tests` 85/85, `isolver_shell_tests` 7/7, gate 50 PASS on macOS and 48 on Linux arm64, 0 failures. Contracts: gui_contracts.md §2.2, §3.2. Accepted deviations: below the table |
+| S2 | U3 tree building tab; U4a navigation; U4b views, in Slint | as §6.2, minus the Swift-specific items. **In progress** (2026-12-06). S1 left for it: the tree tab's editor, the range editor and `WeightBar` binding (U3), the line's card picker and the card-navigation commands (U4a), Show Folded Hands' grid overlay (U4b) |
 | S3 | I1 integration: end-to-end S3 / S4 on each platform, G-QoS on each platform, packaging (`.app`, Linux tarball / AppImage, Windows installer or zip) | |
 
-**S1 inputs from S0** (gui_s0.md §4, §6):
-* Not gated in S0: context menus (`ContextMenuArea`), tooltips, drag and drop, window state restore, and a
-  real-keyboard pass over the native menu shortcuts on macOS (the gate's synthetic key events do not go
-  through NSMenu key equivalents). S1 checks them before relying on them.
-* S0 found no file-dialog API in Slint (1.19). Open and Save need a platform dialog or a small C++ helper.
-* The About box must carry Slint's attribution ("About Slint" notice, required by its royalty-free licence).
-* G-QoS: thread priorities (solver one level below the UI) are not set yet; that is platform-layer work.
+**S1 inputs from S0** (gui_s0.md §4, §6), and what S1 resolved (gui_s1_shell.md §6, gui_s1_core.md §3):
+* Not gated in S0, checked in S1:
+  * Context menus (`ContextMenuArea`): pass in the Linux gate (log pane ▸ Copy Log). On macOS Slint opens a
+    native NSMenu popup whose modal tracking loop the gate cannot drive; it works by hand.
+  * Tooltips: pass on both platforms; every toolbar tooltip shows its shortcut.
+  * Drag and drop: in-window file drops are not possible with Slint's winit backend (accepted, below). On
+    macOS, documents arrive through the kAEOpenDocuments Apple Event (Dock icon, Finder, `open -a`); on Linux
+    on the command line (a `.desktop` file is packaging work).
+  * Window state restore: passes on both platforms (frame per window kind, view and panels per document, in
+    the app core's `state.json`).
+  * Real-keyboard pass over the native macOS menu shortcuts: real keys could not be pressed. The macOS gate
+    offers each shortcut as a Quartz-built key event to `NSApp.mainMenu performKeyEquivalent:` (59 of 59)
+    and activates every enabled item as a click (50 of 50). A manual checklist for the user is in
+    gui_s1_shell.md §7.
+* File dialogs: one asynchronous interface; NSOpenPanel / NSSavePanel as sheets on macOS, zenity / kdialog
+  on Linux, and an in-app path dialog as the fallback (the xdg-desktop-portal chooser is not built).
+* The About box carries Slint's attribution (`AboutSlint`); the app windows inherit a base with their own
+  macOS menu bar so that Quit always goes through the close guard.
+* G-QoS: the engine sets thread priorities per profile (`HuBackend::qos_for`; `gpusolver/api/threads.hpp`
+  reports the classes). S1 fixed the macOS query thread, which started below a Balanced solver. Open: on
+  Linux Balanced is not below the UI thread (R3.1 above).
 * Rules found in S0 are in gui_contracts.md §3.1 (one flat band repeater; value-initialise generated
   structs, `MenuEntry e{};`, after a launch crash on macOS; bare keys in a `FocusScope`, not in menus).
+
+**Accepted S1 deviations** (user, 2026-12-06; to be revisited in a later UX pass):
+* The app quits when its last document window closes, on macOS too (with no window there is no menu bar to
+  open one again; Slint has no windowless menu).
+* Save Spot As… is ⇧⌘S (Slint has no `DocumentGroup`, so there is no Duplicate / Rename; §2.12 File row).
+* Enter Full Screen is ⌃⌘F on macOS and F11 on Linux and Windows.
+* No in-window file drop with Slint's winit backend; files arrive through the Dock / Finder (macOS), the
+  command line and File ▸ Open.
 
 ### R3.5 Open questions
 
@@ -508,7 +534,9 @@ exploitability % pot vs seconds, log y axis, dashed target line). MES is `best_r
 - Long lines scroll horizontally, keeping the current box in view; earlier streets can collapse into a
   summary chip ("Flop: X B18 C").
 - Keyboard: 1–9 take action *n*; ⌫ up one node; ⌘[ / ⌘] history; ⌥⌘↑ root; at a chance node, typing a card
-  ("8d") deals it.
+  ("8d") deals it. **Esc** clears one level per press: first the pinned cell and the keyboard focus cell, then
+  the multi-selection, then the action filter (as built in S1: `GridInteraction::clear()`, then the filter;
+  gui_s1_integration.md). An Esc with nothing to clear goes on.
 - **v0.1 re-branching** cuts the line below the clicked action (Pio-like [GK]); line memory is v0.2 (D15).
 
 ### 2.6 Strategy grid, action summary, combo detail
@@ -553,7 +581,7 @@ Settled by the W0 checklist (§2.14 items 1–2; contract C6, docs/design/gui_pr
 (combo-weighted; the "real", card-removal-adjusted mode and View ▸ Frequencies are v0.2, research v2 item 4
 [Pio S4]), combos and average EV of the hands taking it. A thin bar shows the whole range's mix. Clicking a
 chip filters the grid to hands that take that action (others at 25%), ⌘-click adds actions, Esc clears
-[GW S1] (first item on the cut list, §6.2).
+it once the pin, focus and selection are cleared (§2.5) [GW S1] (first item on the cut list, §6.2).
 
 **Combo detail** (hover panel)
 
@@ -699,30 +727,37 @@ package that adds a feature adds its menu items (version tags below).
 
 | Menu | Items (shortcut) |
 |---|---|
-| gpusolver | About; Settings… ⌘,; Hide ⌘H; Quit ⌘Q |
-| File | New Spot ⌘N; New from Template ⇧⌘N; Open… ⌘O; Open Recent ▸; Close ⌘W; Save Spot ⌘S; the system's Duplicate ⇧⌘S / Save As… ⌥⇧⌘S / Rename / Revert (kept as `DocumentGroup` provides them; no custom "Save Spot As"); Save Solution… ⌥⌘S (v0.1: Standard; v0.2: Full; v0.3: No rivers / No turns); Edit Spot as New…; Load Range ▸; Save Range As…; Export ▸ Node as CSV… ⇧⌘E (v0.2, U7), Grid Image… (v0.2, U7) |
+| iSolver (app menu) | About iSolver; Settings… ⌘,; Hide ⌘H (system); Quit iSolver ⌘Q. On Linux these three sit in Help, Edit and File |
+| File | New Spot ⌘N; New from Template ▸ (the bundled templates; its ⇧⌘N chooser comes with U3); Open… ⌘O; Open Recent ▸ (Clear Menu); Close ⌘W; Save Spot ⌘S; Save Spot As… ⇧⌘S; Revert to Saved; Save Solution… ⌥⌘S (v0.1: Standard; v0.2: Full; v0.3: No rivers / No turns); Edit Spot as New…; Load Range ▸ (the library's ranges, Show Ranges Folder); Save Range As… (U3); Export ▸ Node as CSV… ⇧⌘E (v0.2, U7), Grid Image… (v0.2, U7). Changed in S1 for the Slint shell: no `DocumentGroup`, so no Duplicate / Rename, and Save Spot As… takes ⇧⌘S (accepted, R3.4); a bare gs.spot/1 `.json` is never overwritten: Save goes through Save As with `<stem>.ispot` |
 | Edit | Undo / Redo (setup, range painting, tree edits); Cut / Copy / Paste (in range fields: Pio text; in the browser: Copy = the selected action's range at the node in Pio text); Copy Node Table (TSV, v0.2); Select All |
-| View | Tree building & calculation ⌘1; Browser ⌘2; Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (v0.2); Range ⌥⌘6; Compare EV ⌥⌘7 (v0.2); Grid Player ▸ Actor / OOP / IP / Both (v0.2), cycle ⌥⌘G; Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (v0.2); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (v0.2); Panels ▸ Node, Combo Detail, Dock tabs; Line Frequency Overlay (v0.2, U10); Runout Strip (v0.2); Layout ▸ Auto / Large / Small (v0.2); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F |
+| View | Tree building & calculation ⌘1; Browser ⌘2; Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (v0.2); Range ⌥⌘6; Compare EV ⌥⌘7 (v0.2); Grid Player ▸ Actor / OOP / IP / Both (v0.2), cycle ⌥⌘G; Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (v0.2); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (v0.2); Panels ▸ Node, Combo Detail, Dock tabs; Line Frequency Overlay (v0.2, U10); Runout Strip (v0.2); Layout ▸ Auto / Large / Small (v0.2); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F (F11 on Linux / Windows) |
 | Navigate | Back ⌘[; Forward ⌘]; Up One Node ⌫; Root ⌥⌘↑; Take Action 1–9; Next / Previous Rank ⌘↑ / ⌘↓; Next / Previous Suit ⌘→ / ⌘←; Outer Card Rank / Suit ⇧⌘+arrows; Choose Card… ⌘K; Go to Node… ⌘L; Refresh Values ⇧⌘R |
 | Tree | Build Tree ⌘B; Tree Editor… ⌥⌘E (v0.2); Copy Config ⇧⌘C; Paste Config ⇧⌘V; Templates ▸ |
 | Solver | Go ⌘R; Stop ⌘.; Reset Solution; Performance ▸ Background / Balanced / Max; Backend ▸ hybrid / cpu; Show Log |
 | Analysis | Runouts (Hotness) ⇧⌘H (v0.2); Range Explorer ⇧⌘X (v0.2); Node Locking… ⇧⌘L (v0.3); Compare Nodes… (v0.3); Solve Subtree from Here… (v0.3); Round Strategies… (v0.3); Console ⌥⌘C (v0.3) |
 | Favorites (v0.2) | Add Current Node ⌘D; Add Current Spot; the favorites list; Manage Favorites… |
-| Window | standard items (Merge All Windows etc.); Library ⌥⌘L (v0.2); Job Queue ⌥⌘J (v0.3) |
+| Window | Minimize ⌘M; Zoom; the open document windows; Library ⌥⌘L (v0.2); Job Queue ⌥⌘J (v0.3) |
 | Help | gpusolver Help; Keyboard Shortcuts ⌘/; What the Numbers Mean |
 
-- **Routing.** Each window publishes `.focusedSceneValue(\.workspace, …)`; `Commands` read `@FocusedValue`.
+- **Routing** (Slint shell): every item calls the window's `Workspace::can` / `is_on` / `perform` with the
+  catalog id; app-level ids (`kUnhandled`) go to the shell (gui_contracts.md §2.2). The SwiftUI design used
+  `.focusedSceneValue` / `@FocusedValue`.
 - **Cheat sheet (⌘/)** lists everything, grouped like the menus, with the Pio equivalent where it differs
   ("Pio: Ctrl+↑").
-- **Esc**: unpin the cell, then clear filters. **Context menus** on cells (copy combos / class range, show in
+- **Esc**: one level per press: unpin the cell and drop the focus cell, then clear the selection, then
+  clear the action filter (§2.5). **Context menus** on cells (copy combos / class range, show in
   Range Explorer, lock… v0.3) and on line boxes (§2.5).
-- **Drag and drop**: `.ispot`/`.isol` on the Dock icon open; range text dropped on a range field replaces it.
+- **Drag and drop**: `.ispot`/`.isol` on the Dock icon open (S1: through the kAEOpenDocuments Apple Event).
+  Drops into a window are not delivered by Slint's winit backend (accepted, R3.4), which also limits "range
+  text dropped on a range field" (U3) to text dragged inside the app.
 - **Undo** covers setup, range painting and tree edits; browser navigation uses Back/Forward history.
-- **State restoration**: tab, view mode, node path and panels per window via `@SceneStorage`, splitters via
-  `NSSplitView` autosave, so reopening restores the last node (Pio 3.7 offers this [Pio S13]).
-- **⌥⌘S check.** `DocumentGroup` binds ⇧⌘S (Duplicate) and ⌥⇧⌘S (Save As); ⌥⌘S is unbound in a SwiftUI
-  document app as far as we know. U1 verifies the final menu bar for duplicates with a test that walks
-  `NSApp.mainMenu` and fails on any repeated key equivalent.
+- **State restoration**: tab, view mode, node path and panels per document, a frame per window kind, and
+  splitters, so reopening restores the last node (Pio 3.7 offers this [Pio S13]). Built in S1 as the app
+  core's `UiStateStore` (`state.json` in the settings directory), not `@SceneStorage`. Restored frames are
+  cascaded but not yet fitted to the current screens (Slint has no screens API).
+- **Duplicate shortcuts.** The SwiftUI concern (`DocumentGroup` binding ⇧⌘S / ⌥⇧⌘S) is gone with the Slint
+  shell. `isolver_shell_tests` and the gate check the merged catalog for repeated shortcuts, including the
+  macOS system items ⌘H and ⌥⌘H, and the macOS gate audits the native NSMenu.
 
 ### 2.13 Colours, numbers, settings
 
@@ -2024,6 +2059,7 @@ Recorded by `gui/u1u2-macui`.
 | U1-2 | Xcode project (§3.2 layout, §6.2) | `apps/mac/iSolver.xcodeproj` (not `GpuSolver.xcodeproj`), hand-written: a file-system-synchronized `iSolver/Sources` group, local package references to SuiteKit and EngineKit, settings in `iSolver/iSolver.xcconfig`. The Run Script phase calls `build-engine.sh` (skipped with `ISOLVER_SKIP_ENGINE_BUILD=1`), but Xcode resolves EngineKit before any phase runs, so the first build needs the xcframework: `apps/mac/scripts/build-app.sh` runs both. The `isolver://` scheme is not declared until U5 adds `DeepLinkRouter` | name decision 5; no project generator on the machine; an unhandled URL scheme would open stray windows |
 | U1-3 | Signing (§3.9 table) | Ad-hoc (`CODE_SIGN_IDENTITY = -`) by default; an optional git-ignored `iSolver/Local.xcconfig` switches to Automatic + Apple Development + `DEVELOPMENT_TEAM` | the build machine has no signing identity; ad-hoc builds anywhere |
 | U1-4 | Menus (§2.12) | Bare keys (⌫, 1–9, Esc, Space) are handled by the browser, not menu key equivalents: a local `NSEvent` key-down monitor (`BrowserKeys`, installed while the browser tab is in a window) sees the key before the responder chain and takes it only for its own window, with no sheet attached, no `NSText` first responder and `Workspace.textInputActive` off, and only when the command applies (`ws.can`); otherwise the key goes on (e.g. Esc with nothing to clear). SwiftUI `onKeyPress` does not work here: the panes are separate `NSHostingController`s inside `SplitContainer`, so keys the focused grid leaves unhandled never reach a SwiftUI ancestor, and a focusable sibling never gets focus. U4a reuses `BrowserKey` / `BrowserKeys` for its own bare keys; menu titles and the cheat sheet still show them. Cycle Units is ⌃⌘U in the menu and Space in the browser. New (⌘N), Open… (⌘O) and Save (⌘S) are the DocumentGroup's own items; the custom File items sit in the import/export slot because `CommandGroup(after: .saveItem)` is not shown for document apps (verified). New from Template is a submenu of the bundled templates; its ⇧⌘N chooser comes with U3 | a menu key equivalent fires inside text fields; DocumentGroup already binds ⌘N/⌘O/⌘S |
+| U1-4 (S1) | Menus (§2.12), Slint shell | Replaces the Swift mechanism above. Bare keys are `KeyBinding`s in the browser's `FocusScope` (gui_contracts.md §3.1 rule 3); the menu titles and the cheat sheet show them, but they are not menu shortcuts. While a text field has focus (`TextInputInterface.text-input-focused`) the shell removes the text-editing shortcuts (⌘C, ⌘V, ⌘X, ⌘A, ⌘Z, ⇧⌘Z, ⌘ and ⇧⌘ with the arrows) from the menu models, so the field gets them, and calls `Workspace::set_text_input_active(true)`, which makes `can()` false for the bare-key commands. 1–9 go through `Workspace::take_action_key`, which honours Settings ▸ Shortcuts "Number keys 1–9 take actions". There is no `NSEvent` monitor and no `DocumentGroup` | Slint handles menu-bar shortcuts before the focused widget, and AppKit's NSMenu key equivalents come first anyway (gui_s1_shell.md §3) |
 | U1-5 | Close guard (D25) | `WindowCloseGuard` puts a proxy in front of SwiftUI's window delegate and forwards every other message; after "Don't Save" it closes on the next run-loop turn and the bypass is consumed by the next `windowShouldClose`. Scope: an unsaved Stopped / Finished solve **and a Running / Stopping one** ("Stop and Save…" stops, waits for Stopped, then saves); §3.5 named only the former. Quit counts every open window, minimized ones too (`isVisible || isMiniaturized`), and deminiaturizes a window before asking about it. Build / Reset Solution over an unsaved solve ask "Save Solution… / Cancel / Discard and Rebuild" (§2.2) | performClose is ignored while the sheet is attached, and NSDocument reaches `windowShouldClose` asynchronously (both verified in the app); on S4 a running solve is many minutes of work; a miniaturized window reports `isVisible == false` |
 | U1-6 | Menu audit (§2.12) | `MenuAudit.audit(_:)` is unit-tested on synthetic menus; the live audit is `ISOLVER_MENU_AUDIT=<json> iSolver` (`apps/mac/scripts/menu_audit.sh`, launched through `open` so the app activates), exit 2 on a repeated key equivalent. It audits three states: `launch`, `spotWindow` (a new untitled Spot document, key) and `browserTab` (after ⌘2). Items AppKit inserts only while a menu is open (Enter Full Screen ⌃⌘F, Show All Tabs `⇧⌘\`, Show Next / Previous Tab) are added to the window states from `MenuAudit.appKitInserted`. When focus-stealing prevention keeps the app inactive, the window states are still audited and carry a `note` (the key equivalents are the same, only enabled states differ) | the built menu bar exists only in a running app; a walk of the menu bar does not see AppKit's lazily inserted items |
 | U1-8 | Settings → open windows (§2.13, §3.5) | Open windows read `PreferencesStore.shared.current`, an `@Observable` that re-reads UserDefaults on `UserDefaults.didChangeNotification` (Settings writes through `@AppStorage`) and publishes only when the presentation values differ. Palette overrides (C6 §1) are the preference `appearance.paletteOverrides`, a JSON object {key or exact size → "#RRGGBB"} decoded into `ActionPalette.overrides`; their editor is left to U4b / U8 | §3.5's "@AppStorage-backed @Observable" without per-key property wrappers; one place decodes the presentation settings |

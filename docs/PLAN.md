@@ -1,6 +1,9 @@
 # gpusolver: background, design, and plan
 
-Status: draft, 2026-12-05. M0 is done (repo/build setup, hardware probe, postflop-solver baseline profile). M5 (terminal-evaluation study) is in progress.
+Status: 2026-12-06. M0–M6 and the PoC are done (§0, §7). The engine runs on macOS and Linux, with a CUDA hybrid
+backend tuned on an RTX 5070 (docs/design/multiplatform.md; Windows, P5, is deprioritized). The GUI (§9) is
+iSolver in Slint, at wave S1 with S2 in progress (docs/design/gui.md R3.4). The sections below keep the
+original plan and research; the design notes in docs/design/ record what was built.
 
 ## 0. Current priority: proof of concept
 
@@ -56,6 +59,31 @@ hybrid needed 148 iterations against cpu's 129 (f32 trajectory noise; hybrid's t
   - S4 on the rainbow flop was not re-run (M4's loaded measurement: cpu reached 1% in 102 s against pfs's
     164 s).
 - Reports: results/poc_reduced_s3/ and results/poc_reduced_s4/ (gitignored).
+
+### CUDA hybrid on the Linux box (2026-12-06; a different machine)
+
+Not part of the PoC above and not comparable cell for cell: Ryzen 7 9700X (8 cores / 16 threads, Zen 5) with
+an RTX 5070 (12 GiB, PCIe 5), Ubuntu 24.04, clang 18, CUDA 13.0. `bench/solve`, S3 QsJh2d, iso on, all 16
+threads, the tuned CUDA defaults (GPU share 0.9 of the river boards, 8 parts). Three interleaved rounds each;
+details in docs/design/mp_p4b_tuning.md §5.
+
+| S3 QsJh2d | ms/iteration | to 1% | to 0.5% | to 0.3% pot |
+|---|---:|---:|---:|---:|
+| `cpu` (16 threads) | 154 | 11.97 s (77 it) | 17.65 s (114 it) | 26.24 s (170 it) |
+| `hybrid` (CUDA) | 32.8 | 2.55 s (77 it) | 3.73 s (113 it) | 5.58 s (169 it) |
+| hybrid vs cpu | 4.70× | 4.70× | 4.73× | 4.70× |
+
+- **Best-response caveat.** As in the PoC, the times are solve time; best responses are excluded. On CUDA
+  every exploitability check first copies the GPU-resident river storage back to the host (2.6 GB on S3,
+  ~190 ms), so a check costs 235 ms on `hybrid` against 43 ms on `cpu`. With the driver's check schedule
+  (85–87 checks to 0.3%) the wall times are 25.5 s against 30.0 s (1.17×). Fewer checks, a half-size sync or a
+  GPU-side best response would recover the gap (mp_p4b_tuning.md §6, §9).
+- The box's CPU path is about 2.2× slower than the M4 Pro's (154 against 68.5 ms/it: memory bandwidth); its
+  hybrid is about 1.7× faster than the M4 Pro's (32.8 against 56.9 ms/it). The discrete GPU has no shared-SoC
+  interference, so it takes 90% of the river boards instead of 35%.
+- Other spots: the large tree S4 QsJh2h 4.47× (144.8 against 647 ms/it; VRAM caps the GPU share at 0.865);
+  S3 QsJh2h 4.52×; the small turn tree S2 is slower on the hybrid (0.54×), because its arena fits in the L3
+  cache. How the gain depends on VRAM and tree size: multiplatform.md §5.7.
 
 ## 1. Goal
 
@@ -383,6 +411,8 @@ Because a GUI is planned (§9), that interface must also support:
 
 ### 4.4 Repository layout
 
+The original layout; the current one (hybrid, CUDA, platform, API, app core, GUI) is in README.md "Layout".
+
 ```
 include/gpusolver/   public C++ headers (platform-neutral)
 src/core/            cards, ranges, rank tables, tree builder, CPU solvers
@@ -475,7 +505,9 @@ Follow-ups recorded at the M1/M2 merge (not blocking the PoC unless noted):
 
 ## 9. Long-term: native GUI emulating PioSolver
 
-Designed in docs/design/gui.md: a SwiftUI app with PioSolver's UX and seams for the suite; research in docs/design/gui_research/.
+Designed in docs/design/gui.md, research in docs/design/gui_research/. **Toolkit decided (2026-12-05): Slint**
+(C++ API) on macOS, Linux and later Windows (gui.md "Revision 3"); the SwiftUI prototype was retired. The
+toolkit list below is the original plan.
 
 Goal: a native desktop GUI that follows **PioSolver's UX as closely as possible**, since that is the gold
 standard serious players already know. We emulate its workflows, layout conventions and interaction model,
@@ -564,5 +596,9 @@ This repo's exact HU postflop engine is **one engine in a larger suite**:
   - the spot/tree description therefore needs a **rule layer**: allowed actions as a function of state
     (players in pot, raise level, position, effective stack), raise caps, limp permissions, and per-position
     size lists. These are not hard-coded in any engine.
+- **Next engine after the current GUI waves (plan item, 2026-12-06): Monte Carlo CFR for preflop.** A
+  plausible next step once the S-waves are done, not scheduled. Validation targets: this repository's exact
+  HU engine on postflop spots, and the user's existing push/fold solvers (`~/projects/portfolio`: `pushfold/`,
+  `lookups/`) on push/fold preflop games, where exact answers exist.
 - **Database technology is open.** One candidate: SQLite (or similar) for spot metadata and indexing, with
   large strategy payloads in chunked, compressed blob files. To be decided when the first two engines exist.
