@@ -273,7 +273,11 @@ int cmd_solve(int argc, char** argv, int first) {
   if (p.state == JobState::kFailed) throw Failure("solve failed: " + status_text(p.error));
   if (p.state == JobState::kClosed) throw Failure("the job closed unexpectedly");
   if (verbose) {
-    poll(100);  // the engine's own "Finished: / Stopped:" and "Results:" lines follow the state change
+    // The engine's own "Finished: / Stopped:" and "Results:" lines follow the state change, one log append
+    // each: drain until the log has been quiet for 100 ms (a poll returns at the first change, and the solver's
+    // worker may run below this thread: Linux nice, eng_followups.md §5).
+    for (uint64_t before = seq;; before = seq)
+      if (poll(100).seq == before) break;
   } else {
     const Metric* pct = find_metric(p.metrics, "exploitability_pct");
     const Metric* chips = find_metric(p.metrics, "exploitability_chips");

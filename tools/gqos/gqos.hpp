@@ -4,7 +4,8 @@
 // between batches (JobCore::set_performance, i.e. ThreadPool::set_qos / Solver::set_num_threads, so no
 // rebuild and no arena reallocation) and, for every configuration, round-robin over >= 3 rounds
 // (interleaved A/B), waits `warmup_s`, then measures over `window_s`:
-//   - throughput: iterations / s between the first and the last batch boundary inside the window;
+//   - throughput: iterations / s between the first and the last batch boundary inside the window (extended,
+//     up to 25 x, until it holds two boundaries and a query completed: a loaded machine can stretch a batch);
 //   - a simulated UI: a user-interactive thread on a 60 Hz deadline (mach_wait_until) doing `ui_work_ms` of
 //     work per frame; reports the lateness of each wake-up against its deadline (p95 / max) and the p95
 //     frame interval. Timer jitter alone gives a few ms of lateness and ~20 ms interval p95 on a busy
