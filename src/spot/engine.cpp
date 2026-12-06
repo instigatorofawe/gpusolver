@@ -116,6 +116,10 @@ uint64_t arena_bytes(const ActionTree& tree, const std::vector<Card>& board,
 uint64_t available_memory_bytes() { return platform::available_memory_bytes(); }
 
 api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& opts) {
+  return estimate(spot_json, opts, gpu_limits());
+}
+
+api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& opts, const GpuLimits& gpu) {
   api::Estimate est;
   if (opts.engine_id != kHuEngineId) {
     est.status = {api::Code::kNotFound, "unknown engine id: " + opts.engine_id, ""};
@@ -159,7 +163,6 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
                            gib(est.bytes_available));
   // The hybrid backend (eng_followups.md §1, §2): which device, how much of the river it takes, and the
   // automatic rule when the options leave the backend open.
-  const GpuLimits gpu = gpu_limits();
   const bool river_root = s.tree.initial_street == Street::kRiver;
   const bool fits_gpu = !gpu.device.empty() &&
                         (gpu.resident || (gpu.max_buffer_bytes > 0 && est.bytes <= gpu.max_buffer_bytes));
@@ -190,10 +193,13 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
                {"host_pinned_bytes", hp.host_pinned_bytes},
                {"memory_available", gpu.memory_available},
                {"host_bytes", est.bytes + hp.host_pinned_bytes}};
-      if (!hp.fits)
+      if (!hp.fits && hp.limited_by_budget)
         est.warnings.push_back("hybrid unavailable: the free GPU memory (" + gib(gpu.memory_available) +
                                ") holds no river board (the cpu backend will be used)");
-      else if (hp.fraction + 1e-9 < gpu.default_fraction)
+      else if (!hp.fits)
+        est.warnings.push_back(
+            "hybrid: the GPU share rounds to no river board (the cpu backend will be used)");
+      else if (hp.limited_by_budget)
         est.warnings.push_back("GPU memory: " + std::to_string(int(std::lround(100 * hp.fraction))) +
                                "% of the river boards on the GPU (" + gib(hp.device_bytes) + " of " +
                                gib(gpu.memory_available) + " free)");

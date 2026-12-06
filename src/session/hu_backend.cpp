@@ -80,7 +80,8 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
   log("Allocating (" + eopt_.backend + ")...");
   perf_ = req.options.perf;
   const ThreadQos qos = qos_for(perf_);
-  set_current_thread_qos(qos);  // this thread is the pool's participant 0
+  if (!set_current_thread_qos(qos))  // this thread is the pool's participant 0
+    log("Warning: could not set the solver's thread priority");
   const int threads = req.options.threads;  // 0 = all cores
   std::string fallback;
 #if GPUSOLVER_HAS_GPU_DEVICE

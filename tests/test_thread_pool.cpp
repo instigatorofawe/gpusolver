@@ -616,7 +616,85 @@ TEST(thread_pool_set_qos) {
   CHECK(utility >= 1);
 }
 
+// A pool made on a lowered thread, then raised (a GUI job thread after a Background solve, set to Max): the
+// workers start at the base priority whatever their creator's class, and set_qos to a higher class replaces
+// lowered workers (Linux nice values cannot come back up), so every worker reaches it.
+TEST(thread_pool_qos_raise_after_lowered) {
+  struct Look {
+    std::optional<gs::ThreadQos> qos;
+    int nice = -100, policy = -1;
+  };
+  std::vector<Look> seen;
+  bool lowered_creator = false, set = false;
+  std::vector<Look> low;
+  std::thread t([&] {
+    set = gs::set_current_thread_qos(gs::ThreadQos::kBackground);
+    lowered_creator = gs::current_thread_below_base_priority();
+    gs::ThreadPoolOptions o;
+    o.num_threads = 3;
+    o.qos = gs::ThreadQos::kUtility;
+    gs::ThreadPool pool(o);
+    auto observe = [&] {
+      std::vector<Look> v(3);
+      std::atomic<unsigned> arrived{0};
+      const auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::duration<double>(5 * gs::test::time_scale());
+      pool.parallel_for(0, 64, 1, [&](size_t, int w) {
+        v[size_t(w)].qos = gs::current_thread_qos();
 #if defined(__linux__)
+        v[size_t(w)].policy = sched_getscheduler(0);
+        v[size_t(w)].nice = getpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)));
+#endif
+        arrived.fetch_or(1u << w);
+        while (arrived.load() != 0x7u && std::chrono::steady_clock::now() < deadline)
+          std::this_thread::sleep_for(std::chrono::microseconds(100));
+      });
+      return v;
+    };
+    low = observe();
+    pool.set_qos(gs::ThreadQos::kUserInteractive);
+    seen = observe();
+  });
+  t.join();
+  CHECK(set);
+  CHECK_EQ(low.size(), size_t(3));
+  for (size_t w = 1; w < low.size(); ++w) CHECK(low[w].qos == gs::ThreadQos::kUtility);
+#if defined(__linux__)
+  CHECK(lowered_creator || gs::thread_qos_nice(gs::ThreadQos::kUserInteractive) == 19);  // run at nice 19
+#else
+  CHECK(!lowered_creator);
+#endif
+  CHECK_EQ(seen.size(), size_t(3));
+  for (size_t w = 1; w < seen.size(); ++w) {
+    CHECK(seen[w].qos == gs::ThreadQos::kUserInteractive);
+#if defined(__linux__)
+    CHECK_EQ(seen[w].nice, gs::thread_qos_nice(gs::ThreadQos::kUserInteractive));
+    CHECK_EQ(seen[w].policy, SCHED_OTHER);
+#endif
+  }
+}
+
+#if defined(__linux__)
+// start_thread_at_base_priority from a thread at nice 19 / SCHED_BATCH: the new thread is at the base.
+TEST(thread_start_at_base_priority_linux) {
+  int nice = -100, policy = -1;
+  bool below_before = false, below_after = true, set = false;
+  std::thread([&] {
+    set = gs::set_current_thread_qos(gs::ThreadQos::kBackground);
+    below_before = gs::current_thread_below_base_priority();
+    gs::start_thread_at_base_priority([&] {
+      nice = getpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)));
+      policy = sched_getscheduler(0);
+      below_after = gs::current_thread_below_base_priority();
+    }).join();
+  }).join();
+  CHECK(set);
+  CHECK(below_before || gs::thread_qos_nice(gs::ThreadQos::kUserInteractive) == 19);  // run at nice 19
+  CHECK(!below_after);
+  CHECK_EQ(nice, gs::thread_qos_nice(gs::ThreadQos::kUserInteractive));
+  CHECK_EQ(policy, SCHED_OTHER);
+}
+
 // Linux classes (thread_pool.hpp): per-thread nice values above the process's base, SCHED_BATCH for utility
 // and background; going down is always allowed, going back up only with CAP_SYS_NICE / RLIMIT_NICE, and a
 // refused raise changes nothing.

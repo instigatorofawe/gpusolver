@@ -166,6 +166,8 @@ struct GpuLimits {
 };
 GpuLimits gpu_limits();
 uint64_t gpu_max_buffer_bytes();  // gpu_limits().max_buffer_bytes (0 without a unified-memory GPU)
+// estimate() against given limits (estimate(spot, opts) passes gpu_limits(); tests model other devices).
+api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& opts, const GpuLimits& gpu);
 
 // Prediction of a resident device's share and memory for a spot (estimate(); docs/design/eng_followups.md
 // §1). The model of HybridSolver's resident_bytes() (src/hybrid/hybrid_solver_impl.hpp) from the tree alone:
@@ -180,6 +182,7 @@ struct HybridPlan {
   uint64_t host_pinned_bytes = 0;  // pinned host buffers (staging, output rows), part of the host memory
   uint64_t per_board_bytes = 0, fixed_bytes = 0;  // the model's terms
   bool fits = false;                              // at least one river board fits the budget
+  bool limited_by_budget = false;                 // the budget lowered the share below the requested one
 };
 HybridPlan plan_resident_hybrid(const ActionTree& tree, std::array<int, 2> num_hands,
                                 const std::array<int64_t, kNumStreets>& boards, const GpuLimits& gpu,

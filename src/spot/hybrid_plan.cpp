@@ -80,12 +80,22 @@ HybridPlan plan_resident_hybrid(const ActionTree& tree, std::array<int, 2> nh,
   plan.per_board_bytes = per_board;
   plan.fixed_bytes = fixed;
 
-  double f = std::min(1.0, requested);
+  // The requested share rounds to the nearest board (HybridSolver rounds per turn board, so the two may
+  // differ by a board per turn); a budget caps it at the boards that fit.
+  const int64_t g_req =
+      std::clamp<int64_t>(std::llround(std::min(1.0, requested) * double(rivers)), 0, rivers);
+  plan.gpu_boards = g_req;
   if (budget > 0) {
-    const double fit = budget > fixed ? double(budget - fixed) / (double(per_board) * double(rivers)) : 0.0;
-    f = std::min(f, fit);
+    int64_t fit = rivers;
+    if (budget <= fixed)
+      fit = 0;
+    else if (per_board > 0)
+      fit = int64_t(std::min<uint64_t>((budget - fixed) / per_board, uint64_t(rivers)));
+    if (fit < g_req) {
+      plan.gpu_boards = fit;
+      plan.limited_by_budget = true;
+    }
   }
-  plan.gpu_boards = std::clamp<int64_t>(int64_t(std::floor(f * double(rivers))), 0, rivers);
   plan.fits = plan.gpu_boards > 0;
   if (!plan.fits) return plan;
   plan.fraction = double(plan.gpu_boards) / double(rivers);

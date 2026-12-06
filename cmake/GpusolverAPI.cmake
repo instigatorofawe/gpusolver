@@ -20,7 +20,7 @@ add_library(gpusolver_session STATIC
   src/session/uuid.cpp)
 target_include_directories(gpusolver_session PUBLIC
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(gpusolver_session PRIVATE gpusolver_options)
+target_link_libraries(gpusolver_session PUBLIC gpusolver_core PRIVATE gpusolver_options)  # core: thread priorities
 
 # E4: the spot adapter (gs.spot/1 parser, check_spot, Pio sizes / options / configuration text, estimate).
 add_library(gpusolver_spot STATIC

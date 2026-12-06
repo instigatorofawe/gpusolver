@@ -10,11 +10,16 @@
 #include <cctype>
 #include <cerrno>
 #include <charconv>
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
 #include <fstream>
+#include <future>
+#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gpusolver/platform.hpp"
@@ -85,6 +90,63 @@ long long read_keyed(const std::string& path, const std::string& key) {
 }
 
 bool exists(const std::string& path) { return access(path.c_str(), F_OK) == 0; }
+
+int current_thread_nice(bool& ok) {
+  errno = 0;
+  const int v = getpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)));
+  ok = !(v == -1 && errno != 0);
+  return v;
+}
+
+// Creates the threads of start_thread_at_base_priority. New threads inherit their creator's nice value and
+// policy, and a lowered thread cannot go back up, so they come from this thread, which keeps the process's
+// base. Made at the first set_current_thread_qos (before that call lowers anything) or the first request;
+// never destroyed (a detached thread blocked on a static mutex at exit would be undefined behaviour).
+class Launcher {
+ public:
+  static Launcher& get() {
+    static Launcher* l = new Launcher;  // leaked on purpose (above)
+    return *l;
+  }
+  std::thread start(std::function<void()> fn) {
+    std::packaged_task<std::thread()> task(
+        [f = std::move(fn)]() mutable { return std::thread(std::move(f)); });
+    std::future<std::thread> made = task.get_future();
+    {
+      std::lock_guard lk(mu_);
+      queue_.push_back(std::move(task));
+    }
+    cv_.notify_one();
+    return made.get();  // rethrows std::thread's std::system_error
+  }
+
+ private:
+  Launcher() {
+    std::thread([this] { run(); }).detach();
+  }
+  void run() {
+    set_current_thread_name("gs-launcher");
+    // Best effort: back to the base if whoever made us had gone down (nice cannot, policy can).
+    bool ok = false;
+    const int cur = current_thread_nice(ok);
+    if (ok && cur != base_nice()) setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), base_nice());
+    sched_param p{};
+    pthread_setschedparam(pthread_self(), SCHED_OTHER, &p);
+    for (;;) {
+      std::packaged_task<std::thread()> task;
+      {
+        std::unique_lock lk(mu_);
+        cv_.wait(lk, [&] { return !queue_.empty(); });
+        task = std::move(queue_.front());
+        queue_.pop_front();
+      }
+      task();
+    }
+  }
+  std::mutex mu_;
+  std::condition_variable cv_;
+  std::deque<std::packaged_task<std::thread()>> queue_;
+};
 
 // A kernel CPU list ("0-3,8,10-11") as a set of CPU numbers.
 std::set<int> parse_cpu_list(const std::string& s) {
@@ -290,11 +352,12 @@ bool set_current_thread_qos(ThreadQos qos) {
   // An unprivileged thread may raise its nice value (lower its priority) but not lower it again (that needs
   // CAP_SYS_NICE or an RLIMIT_NICE allowance). A change to a higher class that the kernel refuses changes
   // nothing and returns false, and current_thread_qos() keeps reporting the class in effect.
+  Launcher::get();  // before this process lowers its first thread (start_thread_at_base_priority)
   const int target = std::min(19, base_nice() + nice_offset(qos));
   const pid_t tid = pid_t(syscall(SYS_gettid));
-  errno = 0;
-  const int cur = getpriority(PRIO_PROCESS, id_t(tid));
-  if (cur == -1 && errno != 0) return false;
+  bool ok = false;
+  const int cur = current_thread_nice(ok);
+  if (!ok) return false;
   if (cur != target && setpriority(PRIO_PROCESS, id_t(tid), target) != 0) return false;
   const bool batch = qos == ThreadQos::kUtility || qos == ThreadQos::kBackground;
   sched_param p{};
@@ -308,6 +371,16 @@ bool set_current_thread_qos(ThreadQos qos) {
 }
 
 int thread_qos_nice(ThreadQos qos) { return std::min(19, base_nice() + nice_offset(qos)); }
+
+std::thread start_thread_at_base_priority(std::function<void()> fn) {
+  return Launcher::get().start(std::move(fn));
+}
+
+bool current_thread_below_base_priority() {
+  bool ok = false;
+  const int cur = current_thread_nice(ok);
+  return ok && cur > base_nice();
+}
 
 std::optional<ThreadQos> current_thread_qos() { return tl_qos; }
 

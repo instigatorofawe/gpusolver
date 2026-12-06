@@ -22,6 +22,7 @@
 #include "cuda/launch.h"
 #include "gpusolver/arena.hpp"
 #include "gpusolver/terminal_eval.hpp"
+#include "gpusolver/thread_pool.hpp"
 #include "hybrid/device_memory.hpp"
 #include "hybrid/resident_layout.hpp"
 
@@ -483,7 +484,9 @@ void CudaDevice::upload_tables(const hybrid::RiverTables& T) {
     m.cal = 0;
   }
   m.next_cal = host_seconds() + kCalPeriod;
-  m.worker = std::thread([&m] { m.run(); });
+  // The completion thread at the process's base priority whatever the solve's class: it mostly sleeps, and a
+  // solve raised from Background to Max must not keep a feeder at nice 19 (Linux; thread_pool.hpp).
+  m.worker = start_thread_at_base_priority([&m] { m.run(); });
   out_ = reinterpret_cast<const float*>(m.out_host.p);
   bytes_ = m.bytes;
   host_bytes_ = m.host_bytes;

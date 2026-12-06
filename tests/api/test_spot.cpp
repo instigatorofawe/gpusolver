@@ -587,6 +587,53 @@ TEST(spot_estimate_hybrid_details) {
   }
 }
 
+TEST(spot_estimate_resident_memory_warning) {
+  // A resident device (CUDA's limits, modelled so that every build runs it): the "GPU memory:" warning only
+  // when the free memory lowers the share, not when the default fraction merely rounds to whole boards.
+  json s = s3();
+  s["start"]["street"] = "turn";
+  s["start"]["board"] = "QsJh2h8d";
+  gs::spot::GpuLimits gpu;
+  gpu.device = "modelled resident GPU";
+  gpu.resident = true;
+  gpu.default_fraction = 0.9;
+  gpu.default_parts = 8;
+  gpu.max_threadgroup_memory = 49152;
+  gpu.memory_available = gpu.memory_total = uint64_t(10) << 30;
+  gs::api::EngineOptions o;
+  o.engine_json = R"({"backend":"hybrid"})";
+  auto has = [](const gs::api::Estimate& x, const std::string& w) {
+    for (const std::string& m : x.warnings)
+      if (m.find(w) != std::string::npos) return true;
+    return false;
+  };
+  const auto e = gs::spot::estimate(s.dump(), o, gpu);
+  CHECK(e.status.ok());
+  const json d = json::parse(e.details_json);
+  CHECK(!has(e, "GPU memory:"));
+  CHECK(d["gpu_used"] == true);
+  const gs::spot::HuSpot h = gs::spot::compile(s.dump());
+  const auto boards = gs::spot::board_counts(h, true);
+  const double frac = d["gpu"]["fraction"].get<double>();
+  CHECK(std::abs(frac - 0.9) <= 0.5 / double(boards[2]) + 1e-12);  // the nearest whole board
+  // A budget that holds about half the requested boards: the warning, and a share that fits it.
+  const gs::ActionTree tree(h.tree);
+  const auto p =
+      gs::spot::plan_resident_hybrid(tree, {h.hands[0].size(), h.hands[1].size()}, boards, gpu, 0, 0.9);
+  CHECK(p.fits && !p.limited_by_budget);
+  gpu.memory_available = p.fixed_bytes + uint64_t(p.gpu_boards / 2) * p.per_board_bytes;
+  const auto l = gs::spot::estimate(s.dump(), o, gpu);
+  const json dl = json::parse(l.details_json);
+  CHECK(has(l, "GPU memory:"));
+  CHECK_EQ(dl["gpu"]["boards"].get<int64_t>(), p.gpu_boards / 2);
+  CHECK(dl["gpu"]["device_bytes"].get<uint64_t>() <= gpu.memory_available);
+  // No room for a board.
+  gpu.memory_available = p.fixed_bytes / 2;
+  const auto n = gs::spot::estimate(s.dump(), o, gpu);
+  CHECK(has(n, "holds no river board"));
+  CHECK(json::parse(n.details_json)["gpu_used"] == false);
+}
+
 TEST(spot_resident_plan_matches_hybrid) {
   // estimate()'s resident prediction against HybridSolver's own memory fit (ResidentHostDevice: 128
   // threadgroups, 4 parts, 32 KB of threadgroup memory): per budget, the predicted share is at most the

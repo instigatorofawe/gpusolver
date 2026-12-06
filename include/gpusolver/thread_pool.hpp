@@ -47,6 +47,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -74,7 +75,9 @@ namespace gs {
 // (capped at 19). Moving a thread to a lower class never needs privileges; moving it back up lowers its nice
 // value, which an unprivileged thread cannot do (CAP_SYS_NICE or RLIMIT_NICE): set_current_thread_qos then
 // returns false and the thread stays where it was. New threads inherit their creator's nice value. SCHED_IDLE
-// and negative nice values are not used.
+// and negative nice values are not used. A higher class therefore needs a new thread that never went down:
+// start_thread_at_base_priority makes one (ThreadPool respawns its workers on a raise, the job worker hands
+// itself over to a fresh thread before a build or a performance change).
 enum class ThreadQos { kUserInteractive, kUserInitiated, kDefault, kUtility, kBackground };
 
 struct CpuTopology {
@@ -97,6 +100,16 @@ int thread_qos_nice(ThreadQos qos);
 // Linux: the class last applied by set_current_thread_qos on this thread (nullopt if never), since the
 // scheduler cannot tell kUserInteractive from kDefault.
 std::optional<ThreadQos> current_thread_qos();
+
+// Starts fn on a new thread that can take every class. Linux: the thread is created by a launcher thread that
+// never changes its class (made at the first set_current_thread_qos, before anything goes down), so it starts
+// at the base nice with SCHED_OTHER whatever the calling thread's class. Elsewhere a plain std::thread (QoS
+// classes can be raised again). Throws std::system_error like std::thread.
+std::thread start_thread_at_base_priority(std::function<void()> fn);
+
+// True if the calling thread went below the process's base priority in a way it cannot undo (Linux: its nice
+// value is above the base), so set_current_thread_qos may refuse a higher class. Always false elsewhere.
+bool current_thread_below_base_priority();
 
 // Names the calling thread for debuggers and profilers (Linux keeps the first 15 characters).
 void set_current_thread_name(const char* name);
@@ -205,8 +218,10 @@ class ThreadPool {
   // QoS class of the pool's own threads (participants 1..N-1; the caller's QoS is never changed). Each worker
   // applies a change on its own thread the next time it joins a call, so it takes effect from the next
   // parallel_for / team on (the GUI switches performance profiles between solve batches). Thread-safe; an
-  // unchanged class costs one relaxed load per join.
-  void set_qos(ThreadQos qos) { qos_.v.store(int(qos), std::memory_order_relaxed); }
+  // unchanged class costs one relaxed load per join. Linux: a lowered thread cannot go back up
+  // (current_thread_below_base_priority), so a change to a higher class makes the next call replace the
+  // workers with fresh ones (start_thread_at_base_priority) before it starts.
+  void set_qos(ThreadQos qos);
   ThreadQos qos() const { return ThreadQos(qos_.v.load(std::memory_order_relaxed)); }
 
  private:
@@ -219,6 +234,8 @@ class ThreadPool {
   void run(detail::ChunkFn fn, void* ctx, std::size_t begin, std::size_t end, std::size_t grain, bool team);
   void participate(int worker);
   void worker_main(int worker);
+  void start_workers();  // threads_ for participants 1..n_-1 (on failure: stops the started ones, rethrows)
+  void stop_workers() noexcept;
   void record_error(bool team) noexcept;
   void team_barrier();
   // Team levels. Level l claims chunks from loop_slot_[l & 1] with fetch_add. A participant registers in
@@ -279,6 +296,10 @@ class ThreadPool {
   Padded<std::atomic<std::uint32_t>> loop_level_{0};  // current level (waiters block on it)
   Padded<std::atomic<int>> loop_sleepers_{0};
   Padded<std::atomic<int>> qos_{0};  // requested ThreadQos of the workers (set_qos)
+  // A worker went below the base priority (Linux nice) and could not come back up by itself; respawn_:
+  // replace the workers at the start of the next call (set_qos to a higher class while lowered_).
+  Padded<std::atomic<bool>> lowered_{false};
+  Padded<std::atomic<bool>> respawn_{false};
 };
 
 // ---------------------------------------------------------------------------------------------------------

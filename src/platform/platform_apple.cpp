@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 
 #include "gpusolver/platform.hpp"
 #include "gpusolver/thread_pool.hpp"
@@ -53,6 +54,11 @@ CpuTopology cpu_topology() {
 }
 
 bool set_current_thread_qos(ThreadQos qos) { return pthread_set_qos_class_self_np(to_qos(qos), 0) == 0; }
+
+// QoS classes can be raised again on Apple platforms: a plain thread will do.
+std::thread start_thread_at_base_priority(std::function<void()> fn) { return std::thread(std::move(fn)); }
+
+bool current_thread_below_base_priority() { return false; }
 
 std::optional<ThreadQos> current_thread_qos() {
   switch (qos_class_self()) {

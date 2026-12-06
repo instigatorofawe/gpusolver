@@ -9,6 +9,7 @@
 #include <thread>
 #include <utility>
 
+#include "gpusolver/thread_pool.hpp"
 #include "session/uuid.hpp"
 
 namespace gs::session {
@@ -98,7 +99,7 @@ std::shared_ptr<JobCore> JobCore::create(const std::string& engine_id, BackendFa
     }
     std::shared_ptr<JobCore> core(new JobCore(std::move(factory), engine_id, opts));
     core->queries_.set_notify([raw = core.get()] { raw->wake(); });
-    std::thread(&JobCore::worker_main, core.get(), core).detach();
+    start_thread_at_base_priority([raw = core.get(), core] { raw->worker_main(core); }).detach();
     return core;
   } catch (const std::bad_alloc&) {
     out = {api::Code::kOutOfMemory, "out of memory creating the job", ""};
@@ -559,6 +560,7 @@ void JobCore::finish_stop(bool finished) noexcept {
 }
 
 void JobCore::worker_main(std::shared_ptr<JobCore> self) noexcept {
+  bool may_hand_over = true;
   for (;;) {
     JobState s;
     bool do_build_now, do_values, do_perf;
@@ -570,6 +572,20 @@ void JobCore::worker_main(std::shared_ptr<JobCore> self) noexcept {
                (value_pass_pending_ && backend_) || (state_ == JobState::kClosed && backend_);
       });
       if (shutdown_) break;
+      // A build or a performance change may ask for a higher class than this thread has. Linux classes are
+      // nice values, which a lowered thread cannot undo (thread_pool.hpp): hand the job over to a fresh
+      // thread at the base priority, which continues this loop with the request still pending.
+      if ((build_pending_ || perf_pending_) && may_hand_over && current_thread_below_base_priority()) {
+        lk.unlock();
+        try {
+          start_thread_at_base_priority([raw = this, self] { raw->worker_main(self); }).detach();
+          return;
+        } catch (...) {  // no new thread: carry on here at the lower class
+          may_hand_over = false;
+          continue;
+        }
+      }
+      may_hand_over = true;
       s = state_;
       do_build_now = build_pending_;
       do_values = value_pass_pending_;
