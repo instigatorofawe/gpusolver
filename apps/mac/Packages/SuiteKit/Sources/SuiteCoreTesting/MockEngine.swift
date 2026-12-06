@@ -87,6 +87,10 @@ public final class MockSolution: SolutionSource {
     public func navigate(_ r: NodeRequest) async throws(SolverError) -> NavSnapshot {
         guard var s = nodes[r.path] else { throw SolverError(.notFound, "no fixture for \(r.path)", location: r.path.string) }
         if !r.withLine { s.line = [] }
+        if iteration > 0 {   // stamp the simulated job's iteration (strategies stay the fixture's)
+            s.node.iteration = iteration
+            if !s.node.ev.isEmpty { s.node.valuesIteration = iteration }
+        }
         return s
     }
     public func line(_ path: NodePath) async throws(SolverError) -> [NodeHeaderSnapshot] {
@@ -114,12 +118,16 @@ public final class MockSolution: SolutionSource {
 }
 
 /// Simulated job: Build takes `buildSeconds`, Go runs at `iterationsPerSecond`, exploitability decays as
-/// 25 * (it + 1)^-0.75 % pot, the target finishes it. Progress is computed from the clock on each poll.
+/// 25 * (it + 1)^-0.75 % pot, the target finishes it. Progress is computed from the clock on each poll and
+/// carries what the real job publishes (C1 Progress): named metrics (exploitability in % and chips, EV and
+/// MES per seat), the exploitability trace for the sparkline, elapsed time, ms per iteration, ETA, memory,
+/// values iteration, and log lines in the engine's wording ("Build tree OK!", "t= 0.1 s  it 10 ...").
 public final class MockJob: SolveJob {
     private struct State {
         var state: JobState = .empty
         var phaseStart = Date()
         var baseIteration: UInt32 = 0
+        var runSecondsBefore = 0.0     // solve time of earlier Go/Stop rounds
         var targets = SolveTargets()
         var log: [String] = []
         var seq: UInt64 = 0
@@ -127,9 +135,17 @@ public final class MockJob: SolveJob {
         var stopReason = ""
         var buildError: SolverError?   // set by build for an invalid spot: Building -> Failed when the build "ends"
         var error: SolverError?
+        var pot = 55.0
+        var loggedIteration: UInt32 = 0
+        var trace: [(it: UInt32, s: Double, v: Double)] = []
+        var valuesIteration: UInt32 = 0
+        var saved = false
     }
     private let engine: MockEngine
     private let s = Mutex(State())
+    /// Root EVs of the fixture (nav_root.json), used for the ev / mes metrics.
+    private static let rootEV: [Double] = (try? Fixtures.nav("nav_root.json").node.seatEV) ?? [27.5, 27.5]
+    public static let memoryBytes: UInt64 = 1_733_654_280
 
     init(engine: MockEngine) throws { self.engine = engine }
 
@@ -145,22 +161,33 @@ public final class MockJob: SolveJob {
             try apply(.build, &st)
             st.phaseStart = Date()
             st.baseIteration = 0
+            st.runSecondsBefore = 0
+            st.loggedIteration = 0
+            st.trace = []
+            st.valuesIteration = 0
+            st.saved = false
             st.solution = nil
             st.error = nil
             st.stopReason = ""
+            st.pot = spec.start.pot
             // Like the engine, Build is accepted and the worker fails it: Building -> Failed with Progress.error.
             st.buildError = MockEngine.diagnostics(spec).first.map {
                 SolverError(.invalidArgument, $0.message, location: $0.pointer)
             }
-            st.log.append("Building tree... (mock)")
+            st.log.append("Building tree... 4 flop / 18 turn / 90 river decisions; 1429 river boards (mock)")
         }
     }
     public func go(_ t: SolveTargets) throws(SolverError) {
         try s.withLock { (st: inout State) throws(SolverError) in
             advance(&st)
+            let was = st.state
             try apply(.go, &st)
             st.targets = t
-            st.phaseStart = Date()
+            if was != .running {
+                st.phaseStart = Date()
+                st.saved = false
+                st.log.append(st.baseIteration == 0 ? "Solving... (mock, 12 threads)" : "Continuing from iteration \(st.baseIteration)...")
+            }
             st.stopReason = ""
         }
     }
@@ -168,11 +195,14 @@ public final class MockJob: SolveJob {
         try s.withLock { (st: inout State) throws(SolverError) in
             advance(&st)
             if st.state == .running {
+                st.runSecondsBefore += Date().timeIntervalSince(st.phaseStart)
                 st.baseIteration = iteration(st)
                 try apply(.stop, &st)
                 try apply(.stopDone, &st)
                 st.stopReason = "user"
-                st.log.append("Stopped: user.")
+                st.valuesIteration = st.baseIteration
+                st.log.append("Stopped: user. Values computed at iteration \(st.baseIteration).")
+                st.solution = nil   // re-served at the new iteration
             } else {
                 try apply(.stop, &st)
             }
@@ -186,15 +216,30 @@ public final class MockJob: SolveJob {
             st.seq += 1
         }
     }
-    public func requestValuePass() throws(SolverError) {}
+    public func requestValuePass() throws(SolverError) {
+        s.withLock { st in
+            advance(&st)
+            st.valuesIteration = iteration(st)
+        }
+    }
 
     private func iteration(_ st: State) -> UInt32 {
         guard st.state == .running else { return st.baseIteration }
         return st.baseIteration + UInt32(Date().timeIntervalSince(st.phaseStart) * engine.iterationsPerSecond)
     }
-    private static func exploitability(_ it: UInt32) -> Double { 25 * pow(Double(it) + 1, -0.75) }
+    private func runSeconds(_ st: State) -> Double {
+        st.runSecondsBefore + (st.state == .running ? Date().timeIntervalSince(st.phaseStart) : 0)
+    }
+    static func exploitability(_ it: UInt32) -> Double { 25 * pow(Double(it) + 1, -0.75) }
+    /// Iteration at which the decay reaches `target` (% pot).
+    static func iterations(toReach target: Double) -> Double { target > 0 ? pow(25 / target, 4.0 / 3.0) - 1 : .infinity }
+    /// Log and trace points: every 10 iterations up to 100, then every 50 up to 500, then every 100...
+    static func nextCheckpoint(after it: UInt32) -> UInt32 {
+        let step: UInt32 = it < 100 ? 10 : it < 500 ? 50 : it < 5000 ? 100 : 1000
+        return (it / step + 1) * step
+    }
 
-    /// Applies time-driven worker events (build done, target reached).
+    /// Applies time-driven worker events (build done, checkpoints, target reached).
     private func advance(_ st: inout State) {
         if st.state == .building, Date().timeIntervalSince(st.phaseStart) >= engine.buildSeconds {
             if let e = st.buildError {
@@ -203,17 +248,35 @@ public final class MockJob: SolveJob {
                 st.log.append("Build failed: \(e.message)")
             } else {
                 try? apply(.built, &st)
+                let gib = String(format: "%.2f", Double(MockJob.memoryBytes) / 1e9)
+                st.log.append("Allocated \(gib) GB (mock, 12 threads) in \(String(format: "%.1f", engine.buildSeconds)) s")
                 st.log.append("Build tree OK!")
             }
         }
         if st.state == .running {
-            let it = iteration(st)
+            var it = iteration(st)
             let capped = st.targets.maxIterations > 0 && it >= UInt32(st.targets.maxIterations)
-            if MockJob.exploitability(it) <= st.targets.targetMetric || capped {
-                st.baseIteration = capped ? UInt32(st.targets.maxIterations) : it
+            if capped { it = UInt32(st.targets.maxIterations) }
+            let reachIt = MockJob.iterations(toReach: st.targets.targetMetric)
+            let reached = Double(it) >= reachIt
+            if reached, !capped { it = UInt32(max(Double(st.baseIteration), reachIt.rounded(.up))) }
+            let ips = engine.iterationsPerSecond
+            while MockJob.nextCheckpoint(after: st.loggedIteration) <= it {
+                let c = MockJob.nextCheckpoint(after: st.loggedIteration)
+                st.loggedIteration = c
+                let t = st.runSecondsBefore + Double(c - st.baseIteration) / ips
+                let x = MockJob.exploitability(c)
+                st.trace.append((c, t, x))
+                st.log.append(String(format: "t=%6.1f s  it %5u   exploitability_pct %.3f", t, c, x))
+            }
+            if reached || capped {
+                st.runSecondsBefore += Double(it - st.baseIteration) / ips
+                st.baseIteration = it
                 try? apply(.limitReached, &st)
                 try? apply(.finishDone, &st)
                 st.stopReason = capped ? "max iterations" : "accuracy reached"
+                st.valuesIteration = it
+                st.solution = nil
                 st.log.append("Finished: \(st.stopReason).")
             }
         }
@@ -230,10 +293,28 @@ public final class MockJob: SolveJob {
             p.state = st.state
             p.iteration = iteration(st)
             p.phase = st.state == .building ? "tree" : ""
+            p.elapsedSeconds = runSeconds(st)
+            p.msPerIteration = 1000 / engine.iterationsPerSecond
             if p.iteration > 0 {
                 let x = MockJob.exploitability(p.iteration)
-                p.metrics = [Metric(id: "exploitability_pct", value: x, atIteration: p.iteration)]
+                let chips = x / 100 * st.pot
+                let ev = MockJob.rootEV
+                p.metrics = [Metric(id: "exploitability_pct", value: x, atIteration: p.iteration),
+                             Metric(id: "exploitability_chips", value: chips, atIteration: p.iteration)]
+                for (i, e) in ev.enumerated() {
+                    p.metrics.append(Metric(id: "ev_seat\(i)", value: e, atIteration: p.iteration))
+                    p.metrics.append(Metric(id: "mes_seat\(i)", value: e + chips, atIteration: p.iteration))
+                }
             }
+            if st.state == .running {
+                let remaining = MockJob.iterations(toReach: st.targets.targetMetric) - Double(p.iteration)
+                p.etaSeconds = remaining.isFinite ? max(0, remaining) / engine.iterationsPerSecond : nil
+            }
+            p.traceIteration = st.trace.map { Float($0.it) }
+            p.traceSeconds = st.trace.map { Float($0.s) }
+            p.traceValue = st.trace.map { Float($0.v) }
+            p.valuesIteration = st.valuesIteration
+            p.memoryBytes = JobStateMachine.solutionAvailable(st.state) ? MockJob.memoryBytes : 0
             p.backend = "mock"
             p.threads = 12
             p.stopReason = st.stopReason
@@ -256,6 +337,10 @@ public final class MockJob: SolveJob {
         let t = JobStateMachine.transition(state, .save)
         if let c = t.rejection { throw SolverError(c, "save is not possible while \(state.rawValue)") }
         guard mode == .standard else { throw .unsupported("only Standard saves in v0.1") }
+        s.withLock {
+            $0.saved = true
+            $0.log.append("Saved \(url.lastPathComponent) (Standard).")
+        }
         return SolutionRef(id: SolutionID("01890a5d-ac96-774b-bcce-b302099a8057")!, file: url, mode: mode, bytes: 0)
     }
 
