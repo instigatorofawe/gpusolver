@@ -30,6 +30,7 @@
 namespace isolver {
 
 class App;
+class TreeTabController;  // S2 U3: Tab 1 (tree_tab.hpp)
 
 class Document {
  public:
@@ -87,6 +88,7 @@ class Document {
   FrameProbe& probe() { return probe_; }
   void start_autostart();  // Build, then Go when Ready (--measure / gate / CLI flags)
   void set_status(const std::string& message);
+  TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed
 
  private:
   void tick();
@@ -159,6 +161,7 @@ class Document {
   FrameProbe probe_;
   int log_tick_ = 0;
   bool text_focused_ = false;
+  std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
 };
 
 }  // namespace isolver

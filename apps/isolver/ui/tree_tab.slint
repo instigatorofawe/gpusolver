@@ -1,11 +1,18 @@
-// Tab 1, "Tree building & calculation" (gui.md §2.3), S1 placeholder: a read-only summary of the spot on
-// the left and the calculation column on the right (Build / Go / Stop, the stats block, the sparkline).
-// S2's U3 replaces the left side with the spot editor (ranges, board, sizes, options); the calculation
-// column stays. In browse mode (an .isol) the tab is read-only and offers Edit Spot as New.
-import { Button, ScrollView, Palette } from "std-widgets.slint";
+// Tab 1, "Tree building & calculation" (gui.md §2.3; S2 U3): the spot editor on the left (template and
+// config, ranges with previews and the range editor sheet, board, pot and stacks, bet sizes, options) and
+// the calculation column on the right (the Tree block's estimate, threads / accuracy / iterations, the
+// Build / Go / Stop state machine, the stats block and the sparkline). The editor's state is the TreeState
+// global (ui/tree/tree_state.slint), filled by apps/isolver/tree_tab.cpp from the app core's TreeTabModel.
+// In browse mode (an .isol) the tab is read-only and offers Edit Spot as New.
+import { Button, ScrollView, Palette, ComboBox, CheckBox } from "std-widgets.slint";
 import { InfoRow, SparkData } from "types.slint";
 import { Theme } from "theme.slint";
 import { Sparkline } from "components/sparkline.slint";
+import { RangeGrid } from "components/range_grid.slint";
+import { BoardSlots } from "components/board.slint";
+import { TreeState, TreeRangeGrid } from "tree/tree_state.slint";
+import { SetupField, FlagBox, ChoiceBox, LinkButton, SectionHeading, FieldLabel, TreeStyle } from "tree/tree_widgets.slint";
+import { RangeSheet, BoardPicker, LoadRanges, SaveRange } from "tree/tree_overlays.slint";
 
 component KeyValues inherits VerticalLayout {
     in property <[InfoRow]> rows;
@@ -24,11 +31,52 @@ component Heading inherits Text {
     font-weight: 600;
 }
 
+component Section inherits Rectangle {
+    background: Theme.panel-bg;
+    border-radius: 4px;
+}
+
+// One seat's range: header with Edit… / Load ▾ / Save…, the text field, and the preview grid.
+component RangeColumn inherits VerticalLayout {
+    in property <int> seat;
+    in property <string> title;
+    in property <TreeRangeGrid> grid;
+    out property <[float]> probe: [field.box-x / 1px, field.box-y / 1px, edit.center-x / 1px, edit.center-y / 1px,
+        load.center-x / 1px, load.center-y / 1px, save.center-x / 1px, save.center-y / 1px,
+        preview.absolute-position.x / 1px, preview.absolute-position.y / 1px, preview.width / 1px, preview.height / 1px];
+    spacing: 4px;
+    horizontal-stretch: 1;
+    HorizontalLayout {
+        spacing: 4px;
+        SectionHeading { text: title; vertical-alignment: center; horizontal-stretch: 1; }
+        edit := LinkButton { text: "Edit…"; enabled: TreeState.editable; tip: "Open the range editor"; clicked => { TreeState.action("sheet:" + seat); } }
+        load := LinkButton { text: "Load ▾"; enabled: TreeState.editable; tip: "Load a range from the library's Ranges folder"; clicked => { TreeState.action("load:" + seat); } }
+        save := LinkButton { text: "Save…"; tip: "Save this range to the library's Ranges folder"; clicked => { TreeState.action("save:" + seat); } }
+    }
+    field := SetupField { index: seat; label: ""; placeholder: "AA,KK,AKs,QQ:0.5"; }
+    preview := RangeGrid {
+        width: 220px;
+        height: 220px;
+        editable: false;
+        weights: grid.weights;
+        labels: grid.labels;
+        blocked: grid.blocked;
+        weight-texts: grid.texts;
+        descriptions: grid.descriptions;
+        caption: grid.caption;
+        TouchArea {
+            enabled: TreeState.editable;
+            mouse-cursor: pointer;
+            clicked => { TreeState.action("sheet:" + seat); }
+        }
+    }
+}
+
 export component TreeTab inherits Rectangle {
     in property <bool> browse-mode;
     in property <string> spot-name;
     in property <string> board-text;
-    in property <[InfoRow]> spot-rows;
+    in property <[InfoRow]> spot-rows;   // S1 summary (kept for the window's API; the editor shows the spot)
     in property <string> ranges-text;
     in property <string> sizes-text;
     in property <[InfoRow]> stats-rows;
@@ -38,21 +86,40 @@ export component TreeTab inherits Rectangle {
     in property <bool> can-go;
     in property <bool> can-stop;
     in property <bool> can-edit-as-new;
-    in property <string> placeholder-note: "The spot editor (ranges, board, bet sizes, options) arrives with S2 (U3).";
     in property <string> tip-build;
     in property <string> tip-go;
     in property <string> tip-stop;
     callback command(string);
+    // Geometry for the gate (logical px; centres unless noted), see apps/isolver/gate_tree.cpp.
+    out property <[float]> probe: [
+        oop.probe[0], oop.probe[1], ip.probe[0], ip.probe[1],                                   // 0 oop field, 2 ip field
+        board-field.box-x / 1px, board-field.box-y / 1px, pot-field.box-x / 1px, pot-field.box-y / 1px,  // 4 board, 6 pot
+        flop-oop-bet.box-x / 1px, flop-oop-bet.box-y / 1px,                                       // 8 size.flop.oop.bet
+        (build.absolute-position.x + build.width / 2) / 1px, (build.absolute-position.y + build.height / 2) / 1px,  // 10
+        (go.absolute-position.x + go.width / 2) / 1px, (go.absolute-position.y + go.height / 2) / 1px,              // 12
+        (stop.absolute-position.x + stop.width / 2) / 1px, (stop.absolute-position.y + stop.height / 2) / 1px,      // 14
+        oop.probe[2], oop.probe[3], oop.probe[4], oop.probe[5], oop.probe[6], oop.probe[7],     // 16 edit, 18 load, 20 save
+        pick.center-x / 1px, pick.center-y / 1px,                                                // 22 Pick…
+        (use-template.absolute-position.x + use-template.width / 2) / 1px, (use-template.absolute-position.y + use-template.height / 2) / 1px,  // 24
+        copy-json.center-x / 1px, copy-json.center-y / 1px, paste.center-x / 1px, paste.center-y / 1px,  // 26 copy, 28 paste
+        swap.center-x / 1px, swap.center-y / 1px,                                                // 30 swap
+        sheet.probe[0], sheet.probe[1], sheet.probe[2], sheet.probe[3],                          // 32 sheet grid x y w h
+        sheet.probe[4], sheet.probe[5], sheet.probe[6], sheet.probe[7], sheet.probe[8], sheet.probe[9],  // 36 invert, 38 undo, 40 ok
+        sheet.probe[10], sheet.probe[11],                                                        // 42 sheet text
+        picker.probe[0], picker.probe[1], picker.probe[2], picker.probe[3], picker.probe[4], picker.probe[5],  // 44 picker x y w h, 48 ok
+        loader.probe[0], loader.probe[1],                                                        // 50 load list x y
+        saver.probe[0], saver.probe[1], saver.probe[2], saver.probe[3],                          // 52 name, 54 save
+        max-iter.box-x / 1px, max-iter.box-y / 1px, accuracy.box-x / 1px, accuracy.box-y / 1px,  // 56 max iter, 58 accuracy
+        ip.probe[2], ip.probe[3],                                                                // 60 ip edit
+        oop.probe[8], oop.probe[9], oop.probe[10], oop.probe[11]];                               // 62 oop preview x y w h
     background: Theme.window-bg;
 
     HorizontalLayout {
         padding: 10px;
         spacing: 10px;
-        // ---- Spot (read-only summary until U3)
-        Rectangle {
+        // ---- Spot editor
+        Section {
             horizontal-stretch: 1;
-            background: Theme.panel-bg;
-            border-radius: 4px;
             ScrollView {
                 VerticalLayout {
                     padding: 12px;
@@ -69,64 +136,267 @@ export component TreeTab inherits Rectangle {
                             Button { text: "Edit Spot as New..."; enabled: can-edit-as-new; clicked => { root.command("file.edit_as_new"); } }
                         }
                     }
-                    Heading { text: spot-name == "" ? "Spot" : spot-name; }
-                    Text { text: board-text; color: Theme.accent; font-size: 18px; font-weight: 600; }
-                    KeyValues { rows: spot-rows; }
-                    Heading { text: "Ranges"; }
-                    Text { text: ranges-text; color: Theme.text-dim; font-size: Theme.font-normal; wrap: word-wrap; }
-                    Heading { text: "Bet sizes"; }
-                    Text { text: sizes-text; color: Theme.text-dim; font-size: Theme.font-normal; wrap: word-wrap; }
-                    Text { text: placeholder-note; color: #7a7a7a; font-size: Theme.font-small; wrap: word-wrap; }
+                    // Template and config.
+                    Heading { text: spot-name == "" ? "Spot" : spot-name; overflow: elide; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        FieldLabel { text: "Template"; }
+                        template := ComboBox {
+                            min-width: 180px;
+                            horizontal-stretch: 1;
+                            enabled: TreeState.editable;
+                            model: TreeState.templates;
+                            current-index <=> TreeState.template-index;
+                        }
+                        use-template := Button {
+                            text: "Use";
+                            enabled: TreeState.editable;
+                            clicked => { TreeState.template-apply(TreeState.template-index); }
+                            Tooltip { text: @markdown("A built-in setup keeps the board; a spot file replaces the whole setup. Undo takes it back."); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        FieldLabel { text: "Config:"; }
+                        copy-json := LinkButton { text: "Copy JSON"; tip: "Copy the setup as gs.spot/1 JSON (as written: Pio-syntax sizes kept)"; clicked => { TreeState.action("config.copy_json"); } }
+                        LinkButton { text: "Copy Pio"; tip: "Copy the tree configuration in PioSOLVER's format (Tree ▸ Copy Config)"; clicked => { root.command("tree.copy_config"); } }
+                        paste := LinkButton { text: "Paste"; enabled: TreeState.editable; tip: "Paste a gs.spot/1 JSON or a PioSOLVER tree configuration (one undo step)"; clicked => { TreeState.action("config.paste"); } }
+                    }
+                    // Ranges.
+                    HorizontalLayout {
+                        spacing: 10px;
+                        oop := RangeColumn { seat: 0; title: TreeState.oop-label; grid: TreeState.oop-grid; }
+                        VerticalLayout {
+                            alignment: center;
+                            width: 40px;
+                            swap := LinkButton { text: "Swap"; enabled: TreeState.editable; tip: "Swap the two ranges"; clicked => { TreeState.action("swap"); } }
+                        }
+                        ip := RangeColumn { seat: 1; title: TreeState.ip-label; grid: TreeState.ip-grid; }
+                    }
+                    // Board, pot, stacks.
+                    SectionHeading { text: "Board, pot and stacks"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        board-field := SetupField { index: 2; label: "Board"; label-width: 70px; placeholder: "QsJh2h"; field-min-width: 120px; }
+                        BoardSlots {
+                            slots: TreeState.board-slots;
+                            editable: TreeState.editable;
+                            suit-colors: TreeState.suit-colors;
+                            card-width: 24px;
+                            card-height: 32px;
+                            slot-clicked(i) => { TreeState.action("picker"); }
+                        }
+                        VerticalLayout {
+                            alignment: start;
+                            pick := LinkButton { text: "Pick…"; enabled: TreeState.editable; tip: "Choose the board cards"; clicked => { TreeState.action("picker"); } }
+                        }
+                    }
+                    GridLayout {
+                        spacing: 8px;
+                        Row {
+                            pot-field := SetupField { index: 3; label: "Pot"; label-width: 70px; }
+                            SetupField { index: 4; label: "OOP stack"; label-width: 70px; }
+                            SetupField { index: 5; label: "IP stack"; label-width: 70px; }
+                        }
+                        Row {
+                            SetupField { index: 6; label: "Big blind"; label-width: 70px; }
+                            SetupField { index: 7; label: "Rake %"; label-width: 70px; }
+                            SetupField { index: 8; label: "Rake cap"; label-width: 70px; placeholder: "none"; }
+                        }
+                    }
+                    Text { text: TreeState.spr-text; color: Theme.text-dim; font-size: Theme.font-normal; }
+                    // Bet sizes.
+                    HorizontalLayout {
+                        spacing: 10px;
+                        SectionHeading { text: "Bet sizes"; vertical-alignment: center; }
+                        ChoiceBox { id: "tree.syntax"; value: TreeState.syntax; model: ["Pio syntax", "Engine syntax"]; width: 140px; }
+                        FlagBox { id: "ui.same_sizes"; value: TreeState.same-sizes; text: "Same for both"; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        LinkButton { text: "Copy OOP → IP"; enabled: TreeState.editable; clicked => { TreeState.action("copy-sizes:0"); } }
+                        LinkButton { text: "Copy IP → OOP"; enabled: TreeState.editable; clicked => { TreeState.action("copy-sizes:1"); } }
+                    }
+                    GridLayout {
+                        spacing: 6px;
+                        Row {
+                            Text { text: ""; }
+                            FieldLabel { text: "OOP bet"; }
+                            FieldLabel { text: "OOP raise"; }
+                            FieldLabel { text: "IP bet"; }
+                            FieldLabel { text: "IP raise"; }
+                            FieldLabel { text: "Donk (OOP)"; }
+                        }
+                        Row {
+                            FieldLabel { text: "Flop"; width: 40px; }
+                            flop-oop-bet := SetupField { index: 9; label: ""; show-summary: false; }
+                            SetupField { index: 11; label: ""; show-summary: false; }
+                            SetupField { index: 10; label: ""; show-summary: false; }
+                            SetupField { index: 12; label: ""; show-summary: false; }
+                            Text { text: ""; }
+                        }
+                        Row {
+                            FieldLabel { text: "Turn"; }
+                            SetupField { index: 13; label: ""; show-summary: false; }
+                            SetupField { index: 15; label: ""; show-summary: false; }
+                            SetupField { index: 14; label: ""; show-summary: false; }
+                            SetupField { index: 16; label: ""; show-summary: false; }
+                            SetupField { index: 17; label: ""; show-summary: false; placeholder: "= bet"; }
+                        }
+                        Row {
+                            FieldLabel { text: "River"; }
+                            SetupField { index: 18; label: ""; show-summary: false; }
+                            SetupField { index: 20; label: ""; show-summary: false; }
+                            SetupField { index: 19; label: ""; show-summary: false; }
+                            SetupField { index: 21; label: ""; show-summary: false; }
+                            SetupField { index: 22; label: ""; show-summary: false; placeholder: "= bet"; }
+                        }
+                    }
+                    Text {
+                        text: "Pio syntax: 33 = 33% pot, 20c chips, 3x raise multiple, e geometric, a all-in; several sizes comma-separated. Hover a field for its engine form.";
+                        color: Theme.text-dim;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
+                    // Options.
+                    SectionHeading { text: "Options"; }
+                    GridLayout {
+                        spacing: 8px;
+                        Row {
+                            FlagBox { id: "opt.add_allin"; value: TreeState.add-allin; text: "Add all-in"; }
+                            SetupField { index: 24; label: "up to % pot"; label-width: 80px; placeholder: "any"; }
+                            SetupField { index: 23; label: "All-in at % stack"; label-width: 110px; placeholder: "off"; }
+                        }
+                        Row {
+                            SetupField { index: 29; label: "Add all-in SPR"; label-width: 100px; }
+                            SetupField { index: 30; label: "Force all-in SPR"; label-width: 100px; }
+                            SetupField { index: 25; label: "Merging"; label-width: 80px; }
+                        }
+                        Row {
+                            SetupField { index: 26; label: "Raise cap flop"; label-width: 100px; placeholder: "none"; }
+                            SetupField { index: 27; label: "turn"; label-width: 40px; placeholder: "none"; }
+                            SetupField { index: 28; label: "river"; label-width: 40px; placeholder: "none"; }
+                        }
+                        Row {
+                            FlagBox { id: "opt.cap_limit"; value: TreeState.cap-limit; text: "Limit cap"; }
+                            FlagBox { id: "opt.dont_3bet"; value: TreeState.dont-3bet; text: "Don't 3-bet"; }
+                            SetupField { index: 31; label: "Min bet"; label-width: 60px; placeholder: "1 bb"; }
+                        }
+                        Row {
+                            HorizontalLayout {
+                                spacing: 6px;
+                                FieldLabel { text: "Force flop"; }
+                                ChoiceBox { id: "opt.force_flop"; value: TreeState.force-flop; model: ["No", "OOP bets", "OOP checks, IP bets"]; }
+                            }
+                            SetupField { index: 32; label: "After a raise: bet"; label-width: 110px; placeholder: "all sizes"; }
+                            SetupField { index: 33; label: "raise"; label-width: 40px; placeholder: "all sizes"; }
+                        }
+                    }
+                    for n in TreeState.notes: Text {
+                        text: n;
+                        color: TreeStyle.warning;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
                 }
             }
         }
         // ---- Calculation
-        Rectangle {
-            width: 360px;
-            background: Theme.panel-bg;
-            border-radius: 4px;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 10px;
-                alignment: start;
-                Heading { text: "Calculation"; }
-                HorizontalLayout {
-                    spacing: 6px;
-                    Button {
-                        text: "Build Tree";
-                        enabled: can-build;
-                        clicked => { root.command("tree.build"); }
-                        Tooltip { text: @markdown("\{tip-build}"); }
+        Section {
+            width: 330px;
+            ScrollView {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    alignment: start;
+                    Heading { text: "Tree"; }
+                    Text {
+                        text: TreeState.est-headline;
+                        color: TreeState.est-state >= 3 ? TreeStyle.error : TreeState.est-state == 1 ? Theme.text-dim : Theme.text;
+                        font-size: Theme.font-normal;
+                        wrap: word-wrap;
                     }
-                    Button {
-                        text: "Go";
-                        primary: true;
-                        enabled: can-go;
-                        clicked => { root.command("solver.go"); }
-                        Tooltip { text: @markdown("\{tip-go}"); }
+                    for r in TreeState.est-rows: HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: r.label; color: Theme.text-dim; width: 110px; font-size: Theme.font-normal; }
+                        Text { text: r.value; color: r.warn ? TreeStyle.error : Theme.text; font-size: Theme.font-normal; horizontal-stretch: 1; wrap: word-wrap; }
                     }
-                    Button {
-                        text: "Stop";
-                        enabled: can-stop;
-                        clicked => { root.command("solver.stop"); }
-                        Tooltip { text: @markdown("\{tip-stop}"); }
+                    for w in TreeState.est-warnings: Text { text: w; color: TreeStyle.warning; font-size: Theme.font-small; wrap: word-wrap; }
+                    Heading { text: "Calculation"; }
+                    SetupField { index: 34; label: "Threads"; label-width: 100px; placeholder: "auto"; }
+                    accuracy := SetupField { index: 35; label: "Accuracy % pot"; label-width: 100px; }
+                    max-iter := SetupField { index: 36; label: "Max iterations"; label-width: 100px; placeholder: "none"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        FieldLabel { text: "Backend"; width: 100px; }
+                        ChoiceBox { id: "calc.backend"; value: TreeState.backend; model: ["Hybrid (GPU)", "CPU"]; }
                     }
+                    FlagBox { id: "calc.isomorphism"; value: TreeState.isomorphism; text: "Suit isomorphism (chosen at Build)"; }
+                    // The state machine (C8, D34): Empty → Building → Ready → Running → Stopped / Finished.
+                    HorizontalLayout {
+                        spacing: 3px;
+                        for p[i] in ["Empty", "Building", "Ready", "Running", "Stopping", "Done"]: Rectangle {
+                            height: 20px;
+                            horizontal-stretch: 1;
+                            border-radius: 3px;
+                            background: TreeState.job-phase == i ? Theme.accent.with-alpha(0.45) : Theme.window-bg;
+                            border-width: 1px;
+                            border-color: TreeState.job-phase == i ? Theme.accent : Theme.panel-border;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: p;
+                            Text { text: p; color: TreeState.job-phase == i ? Theme.text : Theme.text-dim; font-size: Theme.font-small; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                    }
+                    Text { text: TreeState.job-phase-text; color: Theme.text-dim; font-size: Theme.font-small; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        build := Button {
+                            text: "Build Tree";
+                            enabled: can-build;
+                            clicked => { root.command("tree.build"); }
+                            Tooltip { text: @markdown("\{tip-build}"); }
+                        }
+                        go := Button {
+                            text: "Go";
+                            primary: true;
+                            enabled: can-go;
+                            clicked => { root.command("solver.go"); }
+                            Tooltip { text: @markdown("\{tip-go}"); }
+                        }
+                        stop := Button {
+                            text: "Stop";
+                            enabled: can-stop;
+                            clicked => { root.command("solver.stop"); }
+                            Tooltip { text: @markdown("\{tip-stop}"); }
+                        }
+                    }
+                    if TreeState.blocked-text != "": Text { text: TreeState.blocked-text; color: TreeStyle.error; font-size: Theme.font-small; wrap: word-wrap; }
+                    KeyValues { rows: stats-rows; label-width: 100px; }
+                    spark-view := Sparkline {
+                        height: 90px;
+                        background: Theme.window-bg;
+                        commands: spark.commands;
+                        view-width: spark.view-width;
+                        last-x: spark.last-x;
+                        last-y: spark.last-y;
+                        target-y: spark.target-y;
+                        description: spark.description;
+                        empty-text: "No trace yet";
+                    }
+                    Text { text: spark.description; color: Theme.text-dim; font-size: Theme.font-small; }
+                    Text { text: "Exploitability, % of the starting pot (log scale) vs time; grey = target"; color: #7a7a7a; font-size: Theme.font-small; wrap: word-wrap; }
                 }
-                KeyValues { rows: stats-rows; label-width: 100px; }
-                spark-view := Sparkline {
-                    height: 90px;
-                    background: Theme.window-bg;
-                    commands: spark.commands;
-                    view-width: spark.view-width;
-                    last-x: spark.last-x;
-                    last-y: spark.last-y;
-                    target-y: spark.target-y;
-                    description: spark.description;
-                    empty-text: "No trace yet";
-                }
-                Text { text: spark.description; color: Theme.text-dim; font-size: Theme.font-small; }
-                Text { text: "Exploitability, % of the starting pot (log scale) vs time; grey = target"; color: #7a7a7a; font-size: Theme.font-small; wrap: word-wrap; }
             }
         }
     }
+    // Takes the keyboard focus off the text fields (the shell's Esc, the gate): the menus' shortcuts come back.
+    public function focus-tab() { tab-focus.focus(); }
+    tab-focus := FocusScope { x: 0; y: 0; width: 1px; height: 1px; }
+    // ---- Overlays (modal within the tab)
+    sheet := RangeSheet { x: 0; y: 0; width: parent.width; height: parent.height; }
+    picker := BoardPicker { x: 0; y: 0; width: parent.width; height: parent.height; }
+    loader := LoadRanges { x: 0; y: 0; width: parent.width; height: parent.height; }
+    saver := SaveRange { x: 0; y: 0; width: parent.width; height: parent.height; }
 }

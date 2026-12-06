@@ -89,7 +89,7 @@ struct Owner {
   std::string_view id, owner;
 };
 constexpr std::array kOwners = {
-    Owner{"file.save_range_as", "U3"},   Owner{"nav.rank_next", "U4a"},
+    Owner{"nav.rank_next", "U4a"},
     Owner{"nav.rank_prev", "U4a"},       Owner{"nav.suit_next", "U4a"},
     Owner{"nav.suit_prev", "U4a"},       Owner{"nav.outer_rank_next", "U4a"},
     Owner{"nav.outer_rank_prev", "U4a"}, Owner{"nav.outer_suit_next", "U4a"},

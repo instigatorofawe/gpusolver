@@ -1,0 +1,381 @@
+// C3' S2 U3: the Tab 1 setup model without a window: field <-> gs.spot/1 mapping and validation (SpotSetup),
+// board text, check_spot pointers to fields, the estimate presentation, built-in templates and the range
+// editor sheet (painting, text sync, invert, its own undo).
+#include <cmath>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <vector>
+
+#include "app/range_sheet.hpp"
+#include "app/spot_document.hpp"
+#include "app/spot_estimate.hpp"
+#include "app/spot_setup.hpp"
+#include "app/spot_templates.hpp"
+#include "gpusolver/api/poker.hpp"
+#include "fixtures.hpp"
+#include "test_framework.hpp"
+
+using namespace gs::app;
+namespace api = gs::api;
+using nlohmann::json;
+
+namespace {
+
+SpotSetup default_setup() {
+  const auto s = SpotSetup::parse(default_spot_document().spot_json);
+  return *s;
+}
+
+json j_of(const std::string& s) { return json::parse(s); }
+
+}  // namespace
+
+TEST(app_tree_field_table) {
+  // The Slint fields[] index is the table's order: a change here must change ui/tree/*.slint too.
+  CHECK_EQ(int(setup_fields().size()), kNumSetupFields);
+  CHECK_EQ(field_index("range.oop"), 0);
+  CHECK_EQ(field_index("range.ip"), 1);
+  CHECK_EQ(field_index("board"), 2);
+  CHECK_EQ(field_index("pot"), 3);
+  CHECK_EQ(field_index("size.flop.oop.bet"), 9);
+  CHECK_EQ(field_index("size.turn.donk"), 17);
+  CHECK_EQ(field_index("size.river.donk"), 22);
+  CHECK_EQ(field_index("opt.allin_threshold"), 23);
+  CHECK_EQ(field_index("opt.one_size.raise"), 33);
+  CHECK_EQ(field_index("calc.threads"), 34);
+  CHECK_EQ(field_index("calc.max_iter"), 36);
+  CHECK_EQ(field_index("nope"), -1);
+  for (int i = 0; i < kNumSetupFields; ++i) CHECK_EQ(field_index(setup_fields()[size_t(i)].id), i);
+  CHECK(is_calc_field("calc.accuracy") && !is_calc_field("pot"));
+  CHECK(edit_label("range.oop") == "Edit OOP Range");
+}
+
+TEST(app_tree_numbers_and_board_text) {
+  CHECK(format_number(55) == "55");
+  CHECK(format_number(27.5) == "27.5");
+  CHECK(format_number(0.1) == "0.1");
+  bool empty = false;
+  CHECK(parse_number(" 12.5 ", &empty).value_or(0) == 12.5 && !empty);
+  CHECK(!parse_number("", &empty) && empty);
+  CHECK(!parse_number("12x", &empty) && !empty);
+  std::string err;
+  const auto b = parse_board_text("qs Jh 2h", &err);
+  CHECK(b && b->size() == 3);
+  CHECK(format_board(*b) == "QsJh2h");
+  CHECK(parse_board_text("QsJh2h7c")->size() == 4);
+  CHECK(!parse_board_text("QsQs2h", &err) && err.find("duplicate") != std::string::npos);
+  CHECK(!parse_board_text("QsJh", &err) && err.find("3") != std::string::npos);
+  CHECK(!parse_board_text("QsJx2h", &err) && err.find("Jx") != std::string::npos);
+  CHECK(parse_board_text("")->empty());
+  const auto span = range_error_span("AA,KQx,QQ", "invalid range token 'KQx': bad suit");
+  CHECK_EQ(span.first, 3);
+  CHECK_EQ(span.second, 3);
+  CHECK_EQ(range_error_span("AA", "no quote").first, -1);
+}
+
+TEST(app_tree_setup_reads_the_spot) {
+  const SpotSetup s = default_setup();
+  CHECK(s.seat_id(0) == "BB" && s.seat_id(1) == "BTN");
+  CHECK(s.seat_label(0) == "OOP (BB)");
+  CHECK(s.value("board") == "QsJh2h");
+  CHECK(s.value("pot") == "55");
+  CHECK(s.value("stack.ip") == "975");
+  CHECK(s.value("size.flop.oop.bet") == "33");
+  CHECK(s.value("size.turn.ip.raise") == "3x");
+  CHECK(s.value("size.turn.donk") == "");
+  CHECK(s.value("opt.merging") == "0.1");
+  CHECK(s.value("opt.add_allin_spr") == "1.5");
+  CHECK(s.value("opt.raise_cap.flop") == "");
+  CHECK(s.value("rake.pct") == "0");
+  CHECK(s.value("rake.cap") == "");
+  CHECK_EQ(int(s.board().size()), 3);
+  CHECK_NEAR(s.spr(), 975.0 / 55.0, 1e-9);
+  CHECK(s.sizes_equal());
+  CHECK(!s.engine_syntax());
+  CHECK(!s.flag("opt.add_allin") && !s.flag("opt.dont_3bet") && !s.flag("opt.cap_limit"));
+  CHECK(s.choice("opt.force_flop") == "none");
+  // Every field of a valid spot checks OK (empty optional fields are kEmpty, never errors).
+  for (const auto& f : setup_fields()) {
+    if (is_calc_field(f.id)) continue;
+    const FieldCheck c = s.check(f.id, s.value(f.id));
+    CHECK(c.state != FieldState::kError);
+  }
+  CHECK(s.check("range.oop", s.value("range.oop")).summary.find("combos") != std::string::npos);
+}
+
+TEST(app_tree_setup_validates_and_applies) {
+  const SpotSetup s = default_setup();
+  // Range: the engine's message names the token; the document is not touched.
+  FieldCheck c;
+  CHECK(!s.apply("range.oop", "AA,KQx", false, &c));
+  CHECK(c.state == FieldState::kError);
+  CHECK(c.message.find("KQx") != std::string::npos);
+  CHECK_EQ(c.error_pos, 3);
+  const auto r = s.apply("range.oop", "AA,KK", false, &c);
+  CHECK(r && c.ok());
+  CHECK(j_of(*r)["ranges"]["BB"] == "AA,KK");
+  // Board: normalized, and the street follows the card count.
+  const auto b = s.apply("board", "qs jh 2h 7c");
+  CHECK(b && j_of(*b)["start"]["board"] == "QsJh2h7c" && j_of(*b)["start"]["street"] == "turn");
+  CHECK(!s.apply("board", "QsJh"));
+  // Pot: equal halves of committed follow.
+  const auto p = s.apply("pot", "60");
+  CHECK(p && j_of(*p)["start"]["pot"] == 60 && j_of(*p)["start"]["committed"]["BB"] == 30);
+  CHECK(!s.apply("pot", "0"));
+  CHECK(!s.apply("pot", "abc"));
+  // Stacks by seat.
+  const auto st = s.apply("stack.ip", "500");
+  CHECK(st && j_of(*st)["players"][1]["stack"] == 500 && j_of(*st)["players"][0]["stack"] == 975);
+  // Sizes: Pio syntax checked by the engine; Same sizes writes both seats.
+  CHECK(!s.apply("size.flop.oop.bet", "33, zz", false, &c));
+  CHECK(c.state == FieldState::kError && c.error_pos >= 0);
+  const auto sz = s.apply("size.flop.oop.bet", "33, 75", true);
+  CHECK(sz);
+  const SpotSetup s2 = *SpotSetup::parse(*sz);
+  CHECK(s2.value("size.flop.oop.bet") == "33, 75" && s2.value("size.flop.ip.bet") == "33, 75");
+  const auto sz1 = s.apply("size.flop.oop.bet", "50", false);
+  CHECK(SpotSetup::parse(*sz1)->value("size.flop.ip.bet") == "33");
+  CHECK(!SpotSetup::parse(*sz1)->sizes_equal());
+  // Donk: "none" and "" are both valid.
+  CHECK(s.apply("size.turn.donk", "none"));
+  CHECK(s.apply("size.turn.donk", ""));
+  // A Pio `c` raise gets the note.
+  CHECK(s.check("size.turn.oop.raise", "50c").tip.find("over the call") != std::string::npos);
+  // Options.
+  const auto cap = s.apply("opt.raise_cap.turn", "2");
+  CHECK(cap && j_of(*cap)["tree"]["raise_cap"][1] == 2 && j_of(*cap)["tree"]["raise_cap"][0].is_null());
+  const auto cap0 = SpotSetup::parse(*cap)->apply("opt.raise_cap.turn", "");
+  CHECK(cap0 && j_of(*cap0)["tree"]["raise_cap"].is_null());
+  CHECK(!s.apply("opt.raise_cap.turn", "1.5"));
+  const auto aa = s.apply("opt.add_allin_max_pot", "150");
+  CHECK(aa && SpotSetup::parse(*aa)->flag("opt.add_allin"));
+  const auto rake = s.apply("rake.pct", "5");
+  CHECK(rake && j_of(*rake)["game"]["rake"]["pct"] == 5);
+  CHECK(!s.apply("rake.pct", "101"));
+  const auto one = s.apply("opt.one_size.bet", "50");
+  CHECK(one && j_of(*one)["tree"]["one_size_after_raise"]["bet"] == "50");
+  // Calc fields are never written into the spot.
+  CHECK(!s.apply("calc.threads", "4"));
+  // Accuracy shows chips of the pot.
+  CHECK(s.check("calc.accuracy", "1").summary == "= 0.55 chips");
+  // Every applied spot is still a valid spot for the engine.
+  for (const auto* t : {&r, &b, &p, &st, &sz, &cap, &aa, &rake, &one})
+    CHECK(api::check_spot(**t).status.ok());
+}
+
+TEST(app_tree_setup_flags_choices_actions) {
+  const SpotSetup s = default_setup();
+  const auto f = s.set_flag("opt.dont_3bet", true);
+  CHECK(f && SpotSetup::parse(*f)->flag("opt.dont_3bet"));
+  const auto a = s.set_flag("opt.add_allin", true);
+  CHECK(a && SpotSetup::parse(*a)->flag("opt.add_allin"));
+  CHECK(api::check_spot(*a).status.ok());
+  const auto l = s.set_flag("opt.cap_limit", true);
+  CHECK(l && j_of(*l)["tree"]["cap_mode"] == "limit");
+  const auto ff = s.set_choice("opt.force_flop", "oop_bet");
+  CHECK(ff && SpotSetup::parse(*ff)->choice("opt.force_flop") == "oop_bet");
+  CHECK(!s.set_choice("opt.force_flop", "bogus"));
+  const auto sx = s.set_choice("tree.syntax", "engine");
+  CHECK(sx && SpotSetup::parse(*sx)->engine_syntax());
+  const auto sw = s.swap_ranges();
+  CHECK(sw && SpotSetup::parse(*sw)->range(0) == s.range(1));
+  const auto diff = *s.apply("size.river.ip.raise", "4x");
+  const auto cp = SpotSetup::parse(diff)->copy_sizes(0);
+  CHECK(cp && SpotSetup::parse(*cp)->sizes_equal() && SpotSetup::parse(*cp)->value("size.river.ip.raise") == "3x");
+  const auto wr = s.with_range(1, " AA ");
+  CHECK(wr && SpotSetup::parse(*wr)->range(1) == "AA");
+}
+
+TEST(app_tree_setup_pointers) {
+  const SpotSetup s = default_setup();
+  CHECK(s.field_for_pointer("/ranges/BB") == "range.oop");
+  CHECK(s.field_for_pointer("/ranges/BTN") == "range.ip");
+  CHECK(s.field_for_pointer("/start/board") == "board");
+  CHECK(s.field_for_pointer("/start/pot") == "pot");
+  CHECK(s.field_for_pointer("/players/1/stack") == "stack.ip");
+  CHECK(s.field_for_pointer("/tree/sizes/turn/1/raise") == "size.turn.ip.raise");
+  CHECK(s.field_for_pointer("/tree/sizes/flop/0/bet") == "size.flop.oop.bet");
+  CHECK(s.field_for_pointer("/tree/sizes/donk/river") == "size.river.donk");
+  CHECK(s.field_for_pointer("/tree/raise_cap/2") == "opt.raise_cap.river");
+  CHECK(s.field_for_pointer("/game/rake/pct") == "rake.pct");
+  CHECK(s.field_for_pointer("/tree/kind") == "");
+  // A spot whose board conflicts with nothing but whose range is empty: check_spot's pointer maps back.
+  json j = j_of(default_spot_document().spot_json);
+  j["tree"]["sizes"]["flop"][0]["bet"] = "zz";
+  const api::SpotCheck chk = api::check_spot(j.dump());
+  bool mapped = false;
+  for (const auto& d : chk.diagnostics) mapped |= s.field_for_pointer(d.pointer) == "size.flop.oop.bet";
+  CHECK(mapped);
+}
+
+TEST(app_tree_setup_rejects_bad_spots) {
+  std::string err;
+  CHECK(!SpotSetup::parse("[]", &err) && !err.empty());
+  CHECK(!SpotSetup::parse(R"({"players":[{"id":"A"}]})", &err));
+  // Roles decide OOP even when IP is listed first.
+  const auto s = SpotSetup::parse(R"({"players":[{"id":"BTN","role":"IP","stack":100},{"id":"BB","role":"OOP","stack":90}],
+    "ranges":{"BB":"AA","BTN":"KK"}})");
+  CHECK(s && s->seat_id(0) == "BB" && s->range(0) == "AA" && s->value("stack.oop") == "90");
+}
+
+TEST(app_tree_estimate_view) {
+  api::Estimate e;
+  e.streets = {{api::Street::kFlop, 18, 1}, {api::Street::kTurn, 162, 49}, {api::Street::kRiver, 1412, 2352}};
+  e.bytes = 1'720'000'000;
+  e.bytes_available = 16'000'000'000;
+  e.details_json = R"({"backend":"hybrid","fits_gpu":true,"gpu_max_buffer":4000000000,"gpu_used":true})";
+  EstimateView v = present_estimate(e, 0.70);
+  CHECK(v.state == EstimateView::State::kOk);
+  CHECK(!v.red());
+  CHECK(v.rows.size() >= 4);
+  CHECK(v.rows[0].label == "decisions F/T/R" && v.rows[0].value == "18 / 162 / 1,412");
+  CHECK(v.headline.find("fits") != std::string::npos);
+  e.bytes = 12'000'000'000;  // 75% of the available RAM
+  v = present_estimate(e, 0.70);
+  CHECK(v.red());
+  e.bytes = 1'000'000;
+  e.details_json = R"({"backend":"hybrid","fits_gpu":false,"gpu_max_buffer":4000000000})";
+  v = present_estimate(e, 0.70);
+  CHECK(v.red());
+  bool gpu_row = false;
+  for (const auto& r : v.rows) gpu_row |= r.label == "GPU buffer" && r.warn;
+  CHECK(gpu_row);
+  // No time line while the engine reports no per-iteration cost.
+  for (const auto& r : v.rows) CHECK(r.label != "est. time");
+  e.est_ms_per_iteration = 20;
+  api::Targets t;
+  t.max_iterations = 100;
+  v = present_estimate(e, 0.70, &t);
+  CHECK(v.rows.back().label == "est. time");
+  api::Estimate bad;
+  bad.status.code = api::Code::kInvalidArgument;
+  bad.status.message = "bad spot";
+  v = present_estimate(bad, 0.7);
+  CHECK(v.state == EstimateView::State::kError && v.headline == "bad spot");
+  CHECK(estimate_engine_id("hu_postflop_stub") == "hu_postflop");
+  CHECK(estimate_engine_id("other") == "other");
+}
+
+TEST(app_tree_estimate_worker) {
+  ManualPoster ui;
+  EstimateWorker w(ui.poster());
+  int got = 0;
+  api::Estimate last;
+  w.on_result = [&](const api::Estimate& e) {
+    ++got;
+    last = e;
+  };
+  const auto t0 = EstimateWorker::Clock::now();
+  api::EngineOptions o;
+  o.engine_id = "hu_postflop_stub";
+  w.request(default_spot_document().spot_json, o, t0);
+  CHECK(!w.tick(t0 + std::chrono::milliseconds(10)));  // still within the debounce
+  CHECK(w.waiting());
+  CHECK(w.tick(t0 + EstimateWorker::kDebounce));
+  CHECK(test::wait_until(10, [&] {
+    ui.drain();
+    return got == 1;
+  }));
+  CHECK(last.status.ok());
+  CHECK(last.bytes > 0);
+  CHECK(!last.streets.empty());
+  // Two quick requests: only the newest answers.
+  w.request("{}", o, t0);
+  CHECK(w.tick(t0 + EstimateWorker::kDebounce));
+  w.request(default_spot_document().spot_json, o, t0);
+  CHECK(w.tick(t0 + EstimateWorker::kDebounce));
+  CHECK(test::wait_until(10, [&] {
+    ui.drain();
+    return !w.running() && got >= 2;
+  }));
+  ui.drain();
+  CHECK(last.status.ok());
+}
+
+TEST(app_tree_templates) {
+  const auto list = setup_templates({});
+  CHECK(list.size() == builtin_setups().size());
+  CHECK(list[0].builtin && list[0].title == "SRP BB vs BTN 100bb");
+  for (const auto& b : builtin_setups()) {
+    const std::string s = builtin_spot_json(b, "Td9d4c");
+    const api::SpotCheck c = api::check_spot(s);
+    CHECK(c.status.ok());
+    for (const auto& d : c.diagnostics) CHECK(d.severity < 2);
+  }
+  // A built-in setup keeps the board and the rake.
+  json cur = j_of(default_spot_document().spot_json);
+  cur["start"]["board"] = "Td9d4c7h";
+  cur["game"]["rake"]["pct"] = 5;
+  const auto r = apply_setup_template(cur.dump(), list[2]);
+  CHECK(r);
+  const json j = j_of(*r);
+  CHECK(j["start"]["board"] == "Td9d4c7h" && j["start"]["street"] == "turn");
+  CHECK(j["game"]["rake"]["pct"] == 5);
+  CHECK(j["players"][0]["id"] == "SB");
+  std::string err;
+  CHECK(!apply_setup_template(cur.dump(), SetupTemplate{"builtin:nope", "x", {}, true}, &err) && !err.empty());
+  CHECK(!apply_setup_template(cur.dump(), SetupTemplate{"file:x", "x", "/nonexistent/x.ispot", false}, &err));
+  // The bundled examples load as file templates.
+  const auto files = list_templates(std::filesystem::path(GPUSOLVER_SOURCE_DIR) / "schemas" / "examples", {});
+  const auto all = setup_templates(files);
+  CHECK(all.size() > list.size());
+  CHECK(apply_setup_template(cur.dump(), all.back()));
+}
+
+TEST(app_tree_range_sheet) {
+  const CardMask board = board_mask(*parse_board_text("QsJh2h"));
+  RangeSheet s(0, "Range: OOP (BB)", "AA,KK", board);
+  CHECK(s.text() == "AA,KK");
+  CHECK(!s.changed());
+  CHECK(!s.can_undo());
+  const std::string cap0 = s.caption();
+  CHECK(cap0.find("12.0 combos") != std::string::npos);
+  // Paint QQ (class 14 = row 1 col 1? use the engine's names to find it).
+  const auto names = api::class_names();
+  int qq = -1, aks = -1;
+  for (size_t i = 0; i < names.size(); ++i) {
+    if (names[i] == "QQ") qq = int(i);
+    if (names[i] == "AKs") aks = int(i);
+  }
+  CHECK(qq >= 0 && aks >= 0);
+  CHECK(s.press(qq, false, false));
+  s.drag(aks);
+  CHECK(s.release());
+  CHECK(s.changed());
+  CHECK(s.can_undo());
+  CHECK(s.text().find("QQ") != std::string::npos);
+  CHECK(s.text().find("AKs") != std::string::npos);
+  const uint32_t rev = s.text_revision();
+  // Undo restores; redo replays.
+  CHECK(s.undo());
+  CHECK(s.result() == api::format_range(api::parse_range("AA,KK").weights));
+  CHECK(s.text_revision() != rev);
+  CHECK(s.redo());
+  CHECK(s.result().find("QQ") != std::string::npos);
+  // Text box: live parse; a burst is one step; an invalid text keeps the weights.
+  CHECK(s.set_text("AA").ok());
+  CHECK(s.set_text("AA,K").state == FieldState::kError);
+  CHECK(s.set_text("AA,KK,QQ").ok());
+  s.end_text();
+  CHECK(s.result() == "QQ+");
+  CHECK(s.undo_title() == "Undo Typing");
+  CHECK(s.undo());
+  CHECK(s.result().find("AKs") != std::string::npos);
+  // Invert and Clear.
+  CHECK(s.clear());
+  CHECK(s.result().empty());
+  CHECK(s.invert());
+  CHECK(s.result() == "22+,A2s+,K2s+,Q2s+,J2s+,T2s+,92s+,82s+,72s+,62s+,52s+,42s+,32s,A2o+,K2o+,Q2o+,J2o+,T2o+,92o+,82o+,72o+,62o+,52o+,42o+,32o" ||
+        api::parse_range(s.result()).combos > 1325.9);
+  CHECK(s.undo() && s.result().empty());
+  // Brush presets and a half-weight stroke.
+  CHECK(s.brush_preset(2));
+  CHECK_NEAR(s.brush(), 0.5, 1e-6);
+  CHECK(s.key_paint(qq, false));
+  CHECK_NEAR(range_combos(s.weights(), board), 1.5, 1e-6);  // QQ: 3 live combos (Qs on the board) at 0.5
+  CHECK(s.result().find("0.5") != std::string::npos);
+  // An invalid text opens as an empty range with the message.
+  RangeSheet bad(1, "Range: IP", "AA,zz", board);
+  CHECK(bad.text_check().state == FieldState::kError);
+  CHECK(bad.result().empty());
+}

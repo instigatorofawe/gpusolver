@@ -97,6 +97,12 @@ std::optional<std::string> load_range_file(const fs::path& file, std::string* er
 
 std::optional<fs::path> save_range_file(const fs::path& root, const std::string& relative, const std::string& text,
                                         std::string* error) {
+  const auto p = range_file_path(root, relative, error);
+  if (!p || !write_file_atomic(*p, text + "\n", error)) return std::nullopt;
+  return p;
+}
+
+std::optional<fs::path> range_file_path(const fs::path& root, const std::string& relative, std::string* error) {
   fs::path p = library_folder(root, LibraryFolder::kRanges);
   // Each '/'-separated component is sanitized, so a name cannot leave the Ranges folder.
   std::string part;
@@ -118,7 +124,6 @@ std::optional<fs::path> save_range_file(const fs::path& root, const std::string&
   for (const auto& d : parts) p /= d;
   if (lower(fs::path(name).extension().string()) != ".txt") name += ".txt";
   p /= name;
-  if (!write_file_atomic(p, text + "\n", error)) return std::nullopt;
   return p;
 }
 

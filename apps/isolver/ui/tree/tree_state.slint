@@ -1,0 +1,134 @@
+// S2 U3: the state of Tab 1's spot editor (gui.md §2.3, §2.4), one instance per DocumentWindow (a global:
+// C++ reaches it as window->global<TreeState>(), apps/isolver/tree_tab.cpp). The app core's TreeTabModel
+// (src/app/tree_tab_model.hpp) decides everything; this only carries what it shows and what the user did.
+import { CardData } from "../types.slint";
+
+// One text field (index = gs::app::setup_fields(): 0 OOP range, 1 IP range, 2 board, 3 pot, ...).
+export struct TreeFieldData {
+    text: string,      // pushed into the widget only when `rev` moves (never while the user types)
+    rev: int,
+    state: int,        // 0 ok, 1 empty (allowed), 2 warning, 3 error
+    message: string,   // the engine's message for warnings and errors
+    summary: string,   // "412.0 combos (31.1%)", "55.0 bb", "= 0.28 chips"
+    tip: string,       // the tooltip (normalized form, syntax help)
+    enabled: bool,
+}
+
+// The display models of one RangeGrid (apps/isolver pk::RangeGridFeed): bound once, rows updated in place.
+export struct TreeRangeGrid {
+    weights: [float],
+    labels: [string],
+    blocked: [bool],
+    texts: [string],
+    descriptions: [string],
+    caption: string,
+}
+
+// One row of the Load ▾ list: the Ranges folder flattened (folders are headers, files are rows).
+export struct TreeRangeNode {
+    title: string,
+    depth: int,
+    folder: bool,
+}
+
+export struct TreeEstimateRow {
+    label: string,
+    value: string,
+    warn: bool,
+}
+
+export global TreeState {
+    in property <[TreeFieldData]> fields;
+    in property <bool> editable: true;
+    in property <string> oop-label: "OOP";
+    in property <string> ip-label: "IP";
+    in property <string> spr-text;
+    in property <[string]> notes;            // check_spot diagnostics that name no field
+    in property <string> blocked-text;       // why Build is blocked ("Fix: OOP Range"), "" when it is not
+
+    // Toggles and choices.
+    in property <bool> add-allin;
+    in property <bool> dont-3bet;
+    in property <bool> cap-limit;
+    in property <bool> isomorphism;
+    in property <bool> same-sizes: true;
+    in property <int> force-flop;            // 0 none, 1 oop_bet, 2 oop_check_ip_bet
+    in property <int> syntax;                // 0 pio, 1 engine
+    in property <int> backend;               // 0 hybrid, 1 cpu
+
+    // Range previews (OOP, IP) and the board.
+    in property <TreeRangeGrid> oop-grid;
+    in property <TreeRangeGrid> ip-grid;
+    in property <[CardData]> board-slots;
+    in property <[color]> suit-colors: [#111111, #d0312d, #d0312d, #111111];
+
+    // Templates.
+    in property <[string]> templates;
+    in-out property <int> template-index: 0;
+
+    // The Tree block (estimate).
+    in property <string> est-headline;
+    in property <int> est-state;             // 0 none, 1 pending, 2 ok, 3 warning, 4 error
+    in property <[TreeEstimateRow]> est-rows;
+    in property <[string]> est-warnings;
+
+    // The calculation state machine strip: Empty, Building, Ready, Running, Stopping, Stopped / Finished.
+    in property <int> job-phase;
+    in property <string> job-phase-text;
+
+    // The range editor sheet (§2.4 v0.1).
+    in property <bool> sheet-open;
+    in property <string> sheet-title;
+    in property <TreeRangeGrid> sheet-grid;
+    in property <float> sheet-brush: 1;
+    in property <string> sheet-brush-text: "100%";
+    in property <string> sheet-text;
+    in property <int> sheet-text-rev;
+    in property <int> sheet-text-state;
+    in property <string> sheet-message;
+    in property <bool> sheet-can-undo;
+    in property <bool> sheet-can-redo;
+
+    // The board picker.
+    in property <bool> picker-open;
+    in property <[CardData]> picker-cards;
+    in property <[string]> picker-descriptions;
+    in property <[color]> picker-suit-colors: [#111111, #d0312d, #d0312d, #111111];
+    in property <[color]> picker-header-colors: [#e6e6e6, #d0312d, #d0312d, #e6e6e6];
+    in property <string> picker-text;
+    in property <bool> picker-ok;
+
+    // Ranges folder: Load ▾ list and the Save name sheet.
+    in property <bool> load-open;
+    in property <string> load-title;
+    in property <[TreeRangeNode]> load-nodes;
+    in property <bool> save-open;
+    in property <string> save-title;
+    in property <string> save-name;
+    in property <int> save-rev;
+    in property <string> save-message;
+    // The name is taken: the Save button reads "Replace" until the name is edited (S2 U3 review fix).
+    in-out property <bool> save-replace;
+
+    // ---- What the user did.
+    callback field-edited(int /* field */, string /* text */);
+    callback field-done(int /* field */);     // focus left the field, or Return
+    callback flag-toggled(string /* id */, bool);
+    callback choice-set(string /* id */, int /* index */);
+    callback action(string /* id */);         // swap, copy-sizes:0, sheet:0, picker, load:0, save:1, ...
+    callback template-apply(int);
+    callback load-chosen(int /* load-nodes row */);
+    callback save-accepted(string /* name */);
+    // Sheet.
+    callback sheet-stroke-started(int, bool, bool);
+    callback sheet-stroke-moved(int);
+    callback sheet-stroke-finished();
+    callback sheet-key-painted(int, bool);
+    callback sheet-brush-preset(int);
+    callback sheet-brush-changed(float);
+    callback sheet-text-edited(string);
+    callback sheet-text-done();
+    // Picker.
+    callback picker-picked(int);
+    callback picker-typed(string);
+}

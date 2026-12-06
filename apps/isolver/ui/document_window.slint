@@ -95,6 +95,7 @@ export component DocumentWindow inherits Window {
     in property <[InfoRow]> stats-rows;
     in property <SparkData> calc-spark;       // the calculation column's trend line
     out property <float> calc-spark-aspect: tree.spark-aspect;
+    out property <[float]> tree-probe: tree.probe;  // S2 U3: Tab 1 geometry for the gate (tree_tab.slint)
 
     // ---- Browser tab (S0's SpotWindow inputs).
     in property <bool> has-source;
@@ -180,6 +181,7 @@ export component DocumentWindow inherits Window {
 
     public function focus-node-field() { browser.focus-node-field(); }
     public function focus-browser() { browser.focus-browser(); }
+    public function focus-tree-tab() { tree.focus-tab(); }  // S2 U3
 
     // ---- Geometry for the gate's pointer events (window coordinates).
     out property <length> grid-x: browser.grid-x;
