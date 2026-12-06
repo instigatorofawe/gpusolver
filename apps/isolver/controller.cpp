@@ -81,6 +81,8 @@ SpotController::SpotController(RunOptions o) : opt_(std::move(o)), window_(SpotW
   a.palette = settings_.action_palette();
   a.band_order = settings_.appearance.band_order;
   a.fill_by_weight = settings_.appearance.fill_by_weight;
+  a.big_blind =
+      gs::app::spot_big_blind(spot_json_);  // Units::kBigBlinds (set_source re-reads the solution's)
   browser_->set_appearance(a);
   gs::app::ViewState v = browser_->view();
   v.tab = gs::app::Tab::kBrowser;
@@ -118,6 +120,7 @@ SpotController::SpotController(RunOptions o) : opt_(std::move(o)), window_(SpotW
   w.on_cell_clicked([this](int c) {
     if (on_event) on_event("cell-clicked:" + std::to_string(c));
     pinned_ = pinned_ == c ? -1 : c;
+    window_->set_pinned_cell(pinned_);
     set_hover(c);
   });
   w.on_action_clicked([this](int a, bool add) {
@@ -228,6 +231,7 @@ void SpotController::command(std::string_view id) {
     window_->invoke_focus_node_field();
   } else if (id == "browser.escape") {
     pinned_ = -1;
+    window_->set_pinned_cell(-1);
     set_hover(hover_);
   } else if (id == "help.shortcuts") {
     show_shortcuts();
@@ -251,7 +255,7 @@ void SpotController::show_shortcuts() {
     s.on_sort([this](int col, bool asc) {
       sort_column_ = col;
       sort_ascending_ = asc;
-      if (on_event) on_event("sort:" + std::to_string(col));
+      if (on_event) on_event("sort:" + std::to_string(col) + (asc ? "+" : "-"));
       (*shortcuts_)->set_rows(shortcut_rows(std::string((*shortcuts_)->get_filter()), col, asc));
     });
   }

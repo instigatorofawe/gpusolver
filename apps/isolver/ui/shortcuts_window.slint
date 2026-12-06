@@ -15,13 +15,17 @@ export component ShortcutsWindow inherits Window {
     in-out property <string> filter;
     callback filter-edited(string);
     callback sort(int /* column */, bool /* ascending */);
+    // Geometry of the table (window coordinates) for the feature gate's pointer events.
+    out property <length> table-x: table.absolute-position.x;
+    out property <length> table-y: table.absolute-position.y;
+    out property <length> table-width: table.width;
     VerticalBox {
         LineEdit {
             placeholder-text: "Filter";
             text <=> root.filter;
             edited(t) => { root.filter-edited(t); }
         }
-        StandardTableView {
+        table := StandardTableView {
             vertical-stretch: 1;
             columns: [{ title: "Menu" }, { title: "Command" }, { title: "Shortcut" }];
             rows: rows;

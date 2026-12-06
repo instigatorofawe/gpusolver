@@ -49,6 +49,19 @@ struct Gate {
     win().dispatch_key_release_event(slint::SharedString(k));
   }
   void key(const char* text) { key(std::u8string_view(reinterpret_cast<const char8_t*>(text))); }
+  // A left click at window coordinates (logical px) through the window's pointer path (hit-testing, the
+  // TouchArea and the widget's own handlers), as a real mouse click would arrive.
+  static void click(slint::Window& w, float x, float y) {
+    const slint::LogicalPosition p(slint::Point<float>{x, y});
+    w.dispatch_pointer_move_event(p);
+    w.dispatch_pointer_press_event(p, slint::PointerEventButton::Left);
+    w.dispatch_pointer_release_event(p, slint::PointerEventButton::Left);
+  }
+  void click_header() {  // the first column ("Menu") of the shortcuts table's header row
+    auto& s = **c.shortcuts();
+    click(s.window(), s.get_table_x() + 24, s.get_table_y() + 14);
+  }
+  int clicked_cls = -1;
 
   // One step per timer tick, so Slint renders and processes events in between.
   bool run_step() {
@@ -87,15 +100,25 @@ struct Gate {
                std::string(s.get_filter()) == "nav" && rows > 0 && rows < gs::app::commands().size(),
                "typed 'nav' into the filter LineEdit (dispatched key events): text='" +
                    std::string(s.get_filter()) + "', rows " + std::to_string(rows));
-        s.invoke_sort(1, true);
-        record("table-sort", saw("sort:1"), "sort-ascending callback reaches C++");
+        s.set_filter("");
+        s.invoke_filter_edited("");
+        events.clear();
+        click_header();  // StandardTableView header click -> sort-ascending(0)
         return true;
       }
-      case 4: {  // Close the second window.
-        (*c.shortcuts())->hide();
+      case 4: {
+        record("table-sort", saw("sort:0+"),
+               "pointer click on the table header (column 'Menu') -> sort-ascending(0) -> C++");
+        events.clear();
+        click_header();  // second click on the same header -> sort-descending(0)
         return true;
       }
       case 5: {
+        record("table-sort-desc", saw("sort:0-"), "second header click -> sort-descending(0) -> C++");
+        (*c.shortcuts())->hide();  // close the second window
+        return true;
+      }
+      case 6: {
         record("multi-window-close", !(*c.shortcuts())->window().is_visible() && win().is_visible(),
                "hiding one window keeps the other and the event loop");
         // Bare-key bindings (FocusScope + KeyBinding) in the browser.
@@ -104,14 +127,14 @@ struct Gate {
         key("2");
         return true;
       }
-      case 6: {
+      case 7: {
         record("key-binding", saw("take-action:1"),
                "bare key '2' -> take-action(1) (KeyBinding @keys(Digit2))");
         key(key_codes::Backspace);
         key(key_codes::Escape);
         return true;
       }
-      case 7: {
+      case 8: {
         record("key-binding-named", saw("command:nav.up") && saw("command:browser.escape"),
                "Backspace -> nav.up, Escape -> browser.escape");
         // A menu shortcut through the window's key path: Alt + Control + 3 (⌥⌘3 on macOS) = view.mode.ev.
@@ -124,7 +147,7 @@ struct Gate {
         win().dispatch_key_release_event(key_codes::Control);
         return true;
       }
-      case 8: {
+      case 9: {
         const bool fired = saw("command:view.mode.ev");
 #ifdef __APPLE__
         record("menu-shortcut", fired,
@@ -142,7 +165,7 @@ struct Gate {
         key(key_codes::Return);
         return true;
       }
-      case 9: {
+      case 10: {
         record("text-input-node", saw("node-entered:X"),
                "typed 'X' + Return in the node LineEdit -> node-entered");
         info("menubar",
@@ -155,23 +178,37 @@ struct Gate {
         );
         return true;
       }
-      case 10: {  // pin a cell: the combo detail fills in (StrategyGrid cell-clicked -> C++ -> ComboDetail)
+      case 11: {  // pin a cell: the combo detail fills in (StrategyGrid cell-clicked -> C++ -> ComboDetail)
         c.command("nav.root");
         return true;
       }
-      case 11: {
-        c.window()->invoke_cell_clicked(gs::app::class_at(0, 3));  // AJs
-        record("cell-click",
-               saw("cell-clicked:" + std::to_string(gs::app::class_at(0, 3))) &&
-                   c.window()->get_combo_rows()->row_count() > 0,
-               "cell-clicked(AJs) -> combo detail rows " +
-                   std::to_string(c.window()->get_combo_rows()->row_count()));
+      case 12: {  // a pointer click at the centre of AJs: StrategyGrid's TouchArea and its cell-at() hit-test
+        auto& w = *c.window();
+        clicked_cls = gs::app::class_at(0, 3);  // AJs: row 0, column 3
+        const float cw = w.get_grid_width() / 13, ch = w.get_grid_height() / 13;
+        events.clear();
+        click(win(), w.get_grid_x() + (3 + 0.5f) * cw, w.get_grid_y() + (0 + 0.5f) * ch);
         return true;
       }
-      case 12: {
+      case 13: {
+        auto& w = *c.window();
+        const size_t rows = w.get_combo_rows()->row_count();
+        record("cell-click",
+               saw("cell-clicked:" + std::to_string(clicked_cls)) && w.get_pinned_cell() == clicked_cls &&
+                   rows > 0,
+               "pointer click on AJs -> StrategyGrid hit-test -> cell-clicked(" +
+                   std::to_string(clicked_cls) + "), pinned-cell " + std::to_string(w.get_pinned_cell()) +
+                   ", combo detail rows " + std::to_string(rows));
         std::string err;
-        const bool snap = snapshot_window(win(), dir + "/gate_spot.png", &err);
+        const bool snap = snapshot_window(win(), dir + "/gate_spot.png", &err);  // shows the pin outline
         info("snapshot", std::string("gate_spot.png ") + (snap ? "written" : err));
+        events.clear();
+        key(slint::platform::key_codes::Escape);  // the grid click focused the browser key scope
+        return true;
+      }
+      case 14: {
+        record("cell-unpin", saw("command:browser.escape") && c.window()->get_pinned_cell() == -1,
+               "Escape -> browser.escape -> pinned-cell -1");
         char buf[100];
         std::snprintf(buf, sizeof buf, "%d failure(s)", failures);
         info("summary", buf);

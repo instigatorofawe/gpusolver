@@ -49,6 +49,7 @@ export component SpotWindow inherits Window {
     in property <string> node-info;            // multi-line node panel
     in-out property <string> node-path;        // the node field (Pio or canonical form)
     in property <int> view-mode: 0;            // index into the view buttons
+    in property <int> pinned-cell: -1;         // the cell pinned by a click (accent outline), -1 = none
     in property <string> combo-title;
     in property <[ComboRowData]> combo-rows;
     in property <[string]> combo-columns;
@@ -62,6 +63,11 @@ export component SpotWindow inherits Window {
 
     // ---- Instrumentation (frame probe): an animated strip that makes every frame redraw while measuring.
     in property <bool> frame-probe: false;
+    // Geometry of the strategy grid (window coordinates) for the feature gate's pointer events.
+    out property <length> grid-x: grid.absolute-position.x;
+    out property <length> grid-y: grid.absolute-position.y;
+    out property <length> grid-width: grid.width;
+    out property <length> grid-height: grid.height;
 
     public function focus-node-field() { node-field.focus(); }
     public function focus-browser() { keys.focus(); }
@@ -184,6 +190,7 @@ export component SpotWindow inherits Window {
                         cells: grid-cells;
                         bands: grid-bands;
                         dimmed: grid-dimmed;
+                        pinned-cell: root.pinned-cell;
                         cell-hovered(c) => { root.cell-hovered(c); }
                         cell-clicked(c) => { root.cell-clicked(c); keys.focus(); }
                     }
