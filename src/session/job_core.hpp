@@ -129,9 +129,11 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   double measure_s_ = 0;             // time spent in measure() (included in run_elapsed_s_)
   uint32_t last_measured_it_ = 0;
   uint32_t values_it_published_ = 0;
+  uint64_t memory_published_ = 0;
   std::optional<double> last_metric_;
   std::string go_log_;               // "Go: ..." line for the next first batch
   void publish_values_iteration() noexcept;
+  void publish_memory() noexcept;  // Progress.memory_bytes when the backend's bytes changed
   double eta_seconds(double target) const noexcept;
 };
 

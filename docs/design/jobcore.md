@@ -113,8 +113,10 @@ loop:
 heads-up postflop engine; E5 registers it in the facade.
 - **Build** (D34: Build allocates): `tree` = compile the spot (an injectable `HuSpotCompiler`; E1 ships an
   interim gs.spot/1 reader, `hu_spot.cpp`, that E4 replaces), the `ActionTree` and the hands; `allocating` =
-  the solver (arena, tables, pool) and the `ValueEvaluator`. Logs `Building tree... <decisions per street>;
-  <n> river boards`. Engine options (`EngineOptions.engine_json`): `backend` `hybrid` (default) | `cpu`,
+  the solver (arena, tables, pool) and the `ValueEvaluator` (its flop / turn value rows included). Logs
+  `Building tree... <decisions per street>; <n> river boards` before the allocation starts (the board count
+  from `enumerate_river_boards`, equal to the layout's), then `Allocating (<backend>)...`; JobCore adds
+  `Allocated <size> (...) in <s> s` when the solver exists. Engine options (`EngineOptions.engine_json`): `backend` `hybrid` (default) | `cpu`,
   `isomorphism`, `gpu_fraction`. A hybrid that cannot start (no Metal device, arena over the GPU's buffer
   limit, any `std::runtime_error`) falls back to `cpu` with the log line `hybrid unavailable (<why>); using
   cpu`; spot errors (`std::invalid_argument`) and out of memory fail the build. The fallback happens only at

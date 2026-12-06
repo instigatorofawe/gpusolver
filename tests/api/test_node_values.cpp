@@ -305,20 +305,30 @@ std::vector<NodeRef> all_instances(const Solver& s, bool rivers, int max_river_b
   return out;
 }
 
-// Two evaluations of the same profile (engine f32 capture vs the generic evaluator): cfv within f32 noise of
-// the node's scale (pot x the largest matchup mass), EVs within 2e-4 chips where the hand meets at least 1% of
-// that mass (an EV divides by its matchups, so float noise grows where the opponent barely reaches the node).
-void check_close(const NodeValues& a, const NodeValues& b, double pot) {
-  double max_m = 0;
+// Two evaluations of the same profile (engine f32 capture vs the generic evaluator): weights within f32 noise of
+// the node's largest weight, EVs within 2e-4 chips where the hand meets at least 1% of the largest matchup
+// mass (an EV divides by its matchups, so float noise grows where the opponent barely reaches the node).
+// Returns the largest EV difference over the compared hands.
+double check_close(const NodeValues& a, const NodeValues& b, double pot) {
+  (void)pot;
+  double max_m = 0, max_w = 0, worst = 0;
   for (double m : a.matchups) max_m = std::max(max_m, m);
-  for (size_t i = 0; i < a.cfv.size(); ++i) {
-    CHECK_NEAR(a.cfv[i], b.cfv[i], 1e-5 * pot * max_m);
-    if (a.matchups[i] >= 0.01 * max_m) CHECK_NEAR(a.ev[i], b.ev[i], 2e-4 + 1e-4 * std::fabs(b.ev[i]));
+  for (float w : a.weight) max_w = std::max(max_w, double(w));
+  for (size_t i = 0; i < a.ev.size(); ++i) {
+    CHECK_NEAR(a.weight[i], b.weight[i], 1e-5 * max_w);
+    if (a.matchups[i] >= 0.01 * max_m) {
+      CHECK_NEAR(a.ev[i], b.ev[i], 2e-4 + 1e-4 * std::fabs(b.ev[i]));
+      worst = std::max(worst, std::fabs(double(a.ev[i]) - b.ev[i]));
+    }
   }
   for (size_t i = 0; i < a.action_ev.size(); ++i) {
     const size_t h = i % a.matchups.size();
-    if (a.matchups[h] >= 0.01 * max_m) CHECK_NEAR(a.action_ev[i], b.action_ev[i], 2e-4 + 1e-4 * std::fabs(b.action_ev[i]));
+    if (a.matchups[h] >= 0.01 * max_m) {
+      CHECK_NEAR(a.action_ev[i], b.action_ev[i], 2e-4 + 1e-4 * std::fabs(b.action_ev[i]));
+      worst = std::max(worst, std::fabs(double(a.action_ev[i]) - b.action_ev[i]));
+    }
   }
+  return worst;
 }
 
 void check_root(Solver& s, ValueEvaluator& ev, double tol) {
@@ -440,11 +450,88 @@ TEST(api_values_hybrid_capture) {
     return;
   }
   h->iterate(10);
-  ValueEvaluator cap(*h);
+  ValueEvaluator cap(*h), gen(*h, false);
   cap.value_pass();
+  gen.value_pass();
   check_root(*h, cap, 2e-4);
+  // Inner nodes: the hybrid's capture (GPU river subtrees under the CPU's flop / turn) against the generic
+  // evaluator at every flop / turn instance, with per-action EVs.
+  int n = 0;
+  double worst = 0;
+  for (const NodeRef at : all_instances(*h, false, 0))
+    for (int p = 0; p < 2; ++p) {
+      const NodeValues a = cap.node_values(at, p, ValueEvaluator::kValues | ValueEvaluator::kActionValues);
+      const NodeValues b = gen.node_values(at, p, ValueEvaluator::kValues | ValueEvaluator::kActionValues);
+      worst = std::max(worst, check_close(a, b, h->tree().config().starting_pot));
+      ++n;
+    }
+  CHECK(n > 100);
+  std::printf("  (hybrid capture: %d instance x seat reads, max |ev diff| %.2g)\n", n, worst);
 }
 #endif
+
+// A stale read (allow_stale_values: values from the last pass, read after more iterations) returns exactly the
+// pass's values: EV, per-action EV and their weights at every flop / turn instance, so the seat EVs still sum to
+// the pot; reach, matchups and equity follow the current profile.
+TEST(api_values_stale_read_is_the_pass) {
+  Spot sp = flop_spot();
+  sp.hands = hands_for("AA,KK,KQs,JTs,T9s,A5s", "QQ,JJ,AKs,98s,A5s,KJs", sp.board);
+  CpuSolverOptions o;
+  o.use_isomorphism = true;
+  o.num_threads = 4;
+  CpuSolver cpu(*sp.tree, sp.board, sp.hands, o);
+  cpu.iterate(3);
+  ValueEvaluator ev(cpu);
+  ev.value_pass();
+  const unsigned what = ValueEvaluator::kValues | ValueEvaluator::kActionValues;
+  const std::vector<NodeRef> inst = all_instances(cpu, false, 0);
+  std::vector<NodeValues> at_pass;
+  for (const NodeRef at : inst)
+    for (int p = 0; p < 2; ++p) at_pass.push_back(ev.node_values(at, p, what));
+  cpu.iterate(60);
+  CHECK_EQ(ev.values_iteration(), 3u);
+  size_t k = 0;
+  int summed = 0;
+  bool reach_moved = false;
+  for (const NodeRef at : inst) {
+    std::array<double, 2> seat{};
+    std::array<double, 2> mass{};
+    for (int p = 0; p < 2; ++p, ++k) {
+      const NodeValues now = ev.node_values(at, p, what);
+      const NodeValues& old = at_pass[k];
+      CHECK(now.ev == old.ev);
+      CHECK(now.weight == old.weight);
+      CHECK(now.action_ev == old.action_ev);
+      CHECK(now.action_weight == old.action_weight);
+      reach_moved |= now.reach != old.reach;
+      const RangeValues rv = range_values(now);
+      seat[size_t(p)] = rv.ev;
+      mass[size_t(p)] = rv.value_weight;
+      // Per hand, the pass's identity holds on the stale read: sum_a weight_a x action_ev_a = weight x ev.
+      if (!now.action_ev.empty()) {
+        const size_t nh = now.ev.size(), na = now.action_ev.size() / nh;
+        for (size_t i = 0; i < nh; ++i) {
+          double mix = 0, wsum = 0;
+          for (size_t a = 0; a < na; ++a) {
+            mix += double(now.action_weight[a * nh + i]) * now.action_ev[a * nh + i];
+            wsum += now.action_weight[a * nh + i];
+          }
+          CHECK_NEAR(wsum, now.weight[i], 1e-5 * (1 + now.weight[i]));
+          CHECK_NEAR(mix, double(now.weight[i]) * now.ev[i], 1e-3 * (1 + now.weight[i]));
+        }
+      }
+    }
+    if (mass[0] > 0 && mass[1] > 0) {
+      const double pot = cpu.tree().pot(at.node);
+      CHECK_NEAR(mass[0], mass[1], 1e-4 * mass[0]);
+      CHECK_NEAR(seat[0] + seat[1], pot, 1e-3 * pot);
+      ++summed;
+    }
+  }
+  CHECK(reach_moved);  // the profile did change after the pass
+  CHECK(summed > 10);
+}
+
 
 TEST(api_values_requires_pass_and_flags) {
   Spot sp = turn_spot();

@@ -1,7 +1,8 @@
 # NodeView semantics (contract C5, text part)
 
-Status: **text frozen in W0**; E2 pins the numbers with fixtures from a small river spot solved by
-`RefSolver` (gui.md §3.10). Applies to `gs::api::NodeView`, `NavResult`, `ChanceView`, `LineResult`
+Status: **text frozen in W0**; E2 pins the numbers in tests against a brute-force evaluator on small spots
+solved by `RefSolver` / `CpuSolver` (tests/api/test_node_values.cpp); the JSON fixture with those numbers for
+`HandMath` / U4 comes with E5's real-engine fixtures (gui.md Appendix B, E2-5). Applies to `gs::api::NodeView`, `NavResult`, `ChanceView`, `LineResult`
 (include/gpusolver/api/types.hpp) and their Swift mirrors (`NodeSnapshot`, …) from every source: live job,
 loaded file, later the database. Consumers: U4a, U4b, E7a, `HandMath`, the fixtures (C7).
 
@@ -96,7 +97,10 @@ loaded file, later the database. Consumers: U4a, U4b, E7a, `HandMath`, the fixtu
   at the node, where `cfv` is in chips × opponent reach (the engine's payoff / N and the 1/K chance factors
   undone) and `matchups[c]` uses the opponent's reach at the node. `action_ev` uses the same base, so
   Σ_a strategy·action_ev = ev holds per hand. Flop and turn nodes are captured in one average-profile
-  traversal per player (`Solver::average_cfv`, cpu / hybrid; ref uses a generic recursion); river nodes are
+  traversal per player (`Solver::average_cfv`, cpu / hybrid; ref uses a generic recursion), then converted
+  at pass time into EV rows and weight rows `w` (reach × matchups of the **pass's** profile), so a stale
+  read returns exactly the pass's `ev`, `action_ev`, `seat_ev` and `action_ev_avg` (§6), with seat EVs
+  summing to the pot; river nodes are
   evaluated on demand per board from the current average strategy (their `values_iteration` is the current
   iteration once a pass exists). `equity` sums `showdown_sweep_f64` over every runout (non-isomorphic,
   1/44 per turn card, 2/(45·44) per flop runout pair). Verified against an independent hand-pair brute force
@@ -111,7 +115,10 @@ loaded file, later the database. Consumers: U4a, U4b, E7a, `HandMath`, the fixtu
   Stop / Finish, on Refresh, and when a query asks `allow_stale_values = false`. `values_iteration` is the
   iteration of that pass; 0 = no pass yet (value vectors are empty).
 - `values_stale` = values exist but `values_iteration < iteration` (solving continued). The UI shows
-  "values @ it N" and the Refresh affordance; strategy and reach are always current.
+  "values @ it N" and the Refresh affordance; strategy and reach are always current. The value fields
+  (`ev`, `action_ev`, `seat_ev`, `action_ev_avg`) of a stale read are exactly those of the pass at
+  `values_iteration`, weighted with that pass's reach × matchups; `equity`, `seat_equity` and `matchups`
+  follow the current reach like the strategy.
 - `values_estimated` = values come from an approximate evaluator (`Capabilities.exact_values = false`,
   e.g. a strategy-only file model in v0.3 or an MCCFR engine); the UI prefixes "≈".
 - A loaded Standard file (v0.1) recomputes values on open (E7a) and reports `values_stale = false`.

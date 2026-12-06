@@ -189,7 +189,7 @@ api::Status JobCore::go(api::Targets targets) noexcept {
     if (targets.max_iterations > 0 && n > 0)
       n += std::snprintf(buf + n, sizeof buf - size_t(n), ", max %u iterations", targets.max_iterations);
     if (targets.max_seconds > 0 && n > 0)
-      std::snprintf(buf + n, sizeof buf - size_t(n), ", max %.0f s", targets.max_seconds);
+      std::snprintf(buf + n, sizeof buf - size_t(n), ", max %g s", targets.max_seconds);
     go_log_ = buf;
   });
 }
@@ -367,6 +367,7 @@ void JobCore::do_build() noexcept {
     std::snprintf(buf, sizeof buf, "Allocated %s (%s, %d threads) in %.1f s", fmt_bytes(mem).c_str(),
                   backend.c_str(), int(nthreads), secs);
     board_.append_log(buf);
+    memory_published_ = mem;
     board_.update([&](api::Progress& p) {
       p.memory_bytes = mem;
       p.backend = backend;
@@ -419,10 +420,7 @@ void JobCore::run_batch() noexcept {
       if (!go.empty()) board_.append_log(go);
     }
     const bool warming = it0 == 0 && backend_->needs_warmup();
-    if (warming) {
-      board_.update([](api::Progress& p) { p.phase = "warming GPU"; });
-      board_.append_log("Warming GPU...");
-    }
+    if (warming) board_.update([](api::Progress& p) { p.phase = "warming GPU"; });  // one log line, at the end
     const bool simulated = opts_.simulated_ms_per_iteration > 0;
     const auto t0 = Clock::now();
     backend_->iterate(k);
@@ -468,7 +466,7 @@ void JobCore::run_batch() noexcept {
     const double elapsed = run_elapsed_s_;
     const double msit = ms_per_iteration_;
     const double eta = eta_seconds(tg.target_metric);
-    board_.update([&](api::Progress& p) {
+    const auto publish = [&](api::Progress& p) {
       p.iteration = it;
       p.elapsed_s = elapsed;
       p.ms_per_iteration = msit;
@@ -484,9 +482,13 @@ void JobCore::run_batch() noexcept {
           p.trace_value.push_back(float(*last_metric_));
         }
       }
-    });
+    };
+    // The measurement's log line goes out with the numbers it reports (one seq), so a reader that sees the
+    // iteration also sees its line (C7 fixtures are byte-reproducible).
     if (measure && last_metric_)
-      board_.append_log(metric_line(elapsed, it, metrics, backend_->primary_metric(), *last_metric_));
+      board_.update(publish, metric_line(elapsed, it, metrics, backend_->primary_metric(), *last_metric_));
+    else
+      board_.update(publish);
     if (!reason.empty()) {
       bool accepted = false;
       {
@@ -519,6 +521,7 @@ void JobCore::finish_stop(bool finished) noexcept {
     // The value pass first, so the final metrics carry the EVs of this iteration (MES / exploitability come
     // from a best response the backend may have cached for this iteration).
     backend_->value_pass();
+    publish_memory();
     const uint32_t vit = backend_->values_iteration();
     values_it_published_ = vit;
     api::MetricVec metrics;
@@ -608,6 +611,7 @@ void JobCore::worker_main(std::shared_ptr<JobCore> self) noexcept {
       }
     }
     publish_values_iteration();  // a Refresh, or a query with allow_stale_values = false, ran a pass
+    publish_memory();            // value passes and queries may have built the evaluator's tables
     if (!backend_) continue;
     if (s == JobState::kRunning) {
       run_batch();
@@ -623,6 +627,17 @@ void JobCore::worker_main(std::shared_ptr<JobCore> self) noexcept {
   backend_.reset();
   queries_.close(api::Code::kStale);
   self.reset();  // may destroy *this on this thread; nothing below touches members
+}
+
+void JobCore::publish_memory() noexcept {
+  if (!backend_) return;
+  try {
+    const uint64_t mem = backend_->memory_bytes();
+    if (mem == memory_published_) return;
+    memory_published_ = mem;
+    board_.update([&](api::Progress& p) { p.memory_bytes = mem; });
+  } catch (...) {
+  }
 }
 
 void JobCore::publish_values_iteration() noexcept {

@@ -308,8 +308,9 @@ void HuBackend::fill_values(NodeRef at, uint32_t fields, bool allow_stale, api::
     if (fields & api::kValues) v.seat_ev[size_t(s)] = rv.ev;
     if (want_eq) v.seat_equity[size_t(s)] = rv.equity;
     if (actor && !nv.action_ev.empty()) {
+      // Weights of the values' own profile (the pass's at flop / turn nodes), so a stale read averages the
+      // pass's action EVs with the pass's frequencies.
       const int k = N.num_children;
-      const std::vector<float> st = solver_->average_strategy(at);
       v.action_ev.assign(size_t(k) * C, 0.f);
       v.action_ev_avg.assign(size_t(k), 0.0);
       for (int a = 0; a < k; ++a) {
@@ -317,7 +318,7 @@ void HuBackend::fill_values(NodeRef at, uint32_t fields, bool allow_stale, api::
         for (size_t h = 0; h < n; ++h) {
           const float e = nv.action_ev[size_t(a) * n + h];
           v.action_ev[size_t(a) * C + size_t(d[h])] = e;
-          const double w = double(nv.reach[h]) * nv.matchups[h] * st[size_t(a) * n + h];
+          const double w = nv.action_weight[size_t(a) * n + h];
           num += w * e;
           den += w;
         }

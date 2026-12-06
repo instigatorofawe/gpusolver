@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include "gpusolver/combos.hpp"
@@ -22,6 +23,10 @@ CardMask instance_mask(const TreeLayout& L, Street s, int b) {
   return m;
 }
 
+// EV row entry of a hand with no matchups at the pass (its EV reads as 0; action EVs need the distinction
+// from a real EV of 0, e.g. a fold). A normal float, so the test survives -ffast-math.
+constexpr float kNoValue = std::numeric_limits<float>::lowest();
+
 }  // namespace
 
 struct ValueEvaluator::Chain {
@@ -34,15 +39,17 @@ RangeValues range_values(const NodeValues& v) {
   for (size_t i = 0; i < v.reach.size(); ++i) {
     r.combos += double(v.reach[i]);
     const double w = double(v.reach[i]) * v.matchups[i];
-    if (!(w > 0)) continue;
-    r.weight += w;
-    if (!v.ev.empty()) ev += w * double(v.ev[i]);
-    if (!v.equity.empty()) eq += w * double(v.equity[i]);
+    if (w > 0) {
+      r.weight += w;
+      if (!v.equity.empty()) eq += w * double(v.equity[i]);
+    }
+    if (!v.ev.empty() && v.weight[i] > 0) {
+      r.value_weight += double(v.weight[i]);
+      ev += double(v.weight[i]) * double(v.ev[i]);
+    }
   }
-  if (r.weight > 0) {
-    r.ev = ev / r.weight;
-    r.equity = eq / r.weight;
-  }
+  if (r.weight > 0) r.equity = eq / r.weight;
+  if (r.value_weight > 0) r.ev = ev / r.value_weight;
   return r;
 }
 
@@ -71,7 +78,7 @@ ValueEvaluator::ValueEvaluator(Solver& solver, bool capture)
 ValueEvaluator::~ValueEvaluator() = default;
 
 size_t ValueEvaluator::memory_bytes() const {
-  size_t b = (upper_[0].capacity() + upper_[1].capacity()) * sizeof(float);
+  size_t b = (upper_[0].capacity() + upper_[1].capacity() + wt_[0].capacity() + wt_[1].capacity()) * sizeof(float);
   for (const auto& ix : rix_)
     if (ix)
       b += ix->concat_order().size() * 2 + ix->segments().size() * 2 + ix->lookups().size() * sizeof(TravLookup) +
@@ -83,10 +90,21 @@ float* ValueEvaluator::upper_row(int p, NodeRef at) {
   return upper_[p].data() + size_t(inst_base_[at.node] + at.board) * size_t(nh_[p]);
 }
 
+float* ValueEvaluator::weight_row(int p, NodeRef at) {
+  return wt_[p].data() + size_t(inst_base_[at.node] + at.board) * size_t(nh_[p]);
+}
+
+void ValueEvaluator::reserve() {
+  for (int p = 0; p < 2; ++p) {
+    upper_[p].resize(size_t(n_upper_) * size_t(nh_[p]));
+    wt_[p].resize(size_t(n_upper_) * size_t(nh_[p]));
+  }
+}
+
 void ValueEvaluator::value_pass() {
   if (n_upper_ > 0) {
+    reserve();
     for (int p = 0; p < 2; ++p) {
-      upper_[p].resize(size_t(n_upper_) * size_t(nh_[p]));
       const double n_comb = solver_.num_combinations();
       const int nt = nh_[p];
       const bool ok = capture_ && solver_.average_cfv(p, [&](NodeRef at, const float* cfv) {
@@ -96,9 +114,53 @@ void ValueEvaluator::value_pass() {
       });
       if (!ok) generic_pass(p);
     }
+    finish_pass(0, 0, {solver_.initial_weights(0), solver_.initial_weights(1)});
   }
   has_values_ = true;
   values_iteration_ = solver_.iterations();
+}
+
+void ValueEvaluator::finish_pass(uint32_t node, int board, const std::array<std::vector<float>, 2>& reach) {
+  const TreeNode& N = tree_.node(node);
+  if (N.street == Street::kRiver) return;
+  const CardMask bm = instance_mask(layout_, N.street, board);
+  for (int p = 0; p < 2; ++p) {
+    const std::vector<double> m = matchups(reach[1 - p], p, bm);
+    const double base = 0.5 * starting_pot_ + double(N.commit[p]);
+    float* ev = upper_row(p, {node, board});
+    float* w = weight_row(p, {node, board});
+    for (int i = 0; i < nh_[p]; ++i) {
+      const double mi = m[size_t(i)];
+      if (mi > 0) {
+        ev[i] = float(double(ev[i]) / mi + base);
+        w[i] = float(double(reach[p][size_t(i)]) * mi);
+      } else {
+        ev[i] = kNoValue;
+        w[i] = 0.f;
+      }
+    }
+  }
+  switch (N.kind) {
+    case NodeKind::kDecision: {
+      const auto kids = tree_.children(node);
+      const int a_p = N.player, n = nh_[a_p];
+      const std::vector<float> s = solver_.average_strategy({node, board});
+      std::array<std::vector<float>, 2> r = reach;
+      for (size_t a = 0; a < kids.size(); ++a) {
+        const float* sa = s.data() + a * size_t(n);
+        for (int i = 0; i < n; ++i) r[a_p][size_t(i)] = reach[a_p][size_t(i)] * sa[i];
+        finish_pass(kids[a], board, r);
+      }
+      break;
+    }
+    case NodeKind::kChance: {
+      const auto [b0, b1] = layout_.child_boards(N.street, board);
+      for (int cb = b0; cb < b1; ++cb) finish_pass(tree_.children(node)[0], cb, reach);
+      break;
+    }
+    default:
+      break;
+  }
 }
 
 void ValueEvaluator::generic_pass(int p) {
@@ -277,38 +339,59 @@ NodeValues ValueEvaluator::node_values(NodeRef at, int p, unsigned what) {
   const bool actions = (what & kActionValues) && N.kind == NodeKind::kDecision && N.player == p;
   if (what & (kValues | kActionValues)) {
     const bool upper = N.street != Street::kRiver;
-    std::vector<double> ch;
-    v.cfv.assign(size_t(nt), 0.0);
+    v.ev.assign(size_t(nt), 0.f);
+    v.weight.assign(size_t(nt), 0.f);
     if (upper) {
+      // The last pass's profile (see the header): stored EV and weight rows; per-action rows are the children's
+      // (the actor's action leaves the opponent's reach, and so the matchups, unchanged), rebased to this node.
       if (!has_values_) throw std::logic_error("ValueEvaluator: no value pass yet");
       const float* row = upper_row(p, at);
-      for (int i = 0; i < nt; ++i) v.cfv[size_t(i)] = row[i];
+      const float* w = weight_row(p, at);
+      for (int i = 0; i < nt; ++i) {
+        v.ev[size_t(i)] = row[i] == kNoValue ? 0.f : row[i];
+        v.weight[size_t(i)] = w[i];
+      }
       if (actions) {
         const auto kids = tree_.children(at.node);
-        ch.resize(kids.size() * size_t(nt));
+        v.action_ev.assign(kids.size() * size_t(nt), 0.f);
+        v.action_weight.assign(kids.size() * size_t(nt), 0.f);
         for (size_t a = 0; a < kids.size(); ++a) {
+          const double rebase = v.base - (0.5 * starting_pot_ + double(tree_.node(kids[a]).commit[p]));
           const float* cr = upper_row(p, {kids[a], at.board});
-          for (int i = 0; i < nt; ++i) ch[a * size_t(nt) + size_t(i)] = cr[i];
+          const float* cw = weight_row(p, {kids[a], at.board});
+          for (int i = 0; i < nt; ++i) {
+            const size_t k = a * size_t(nt) + size_t(i);
+            v.action_ev[k] = cr[i] == kNoValue ? 0.f : float(double(cr[i]) + rebase);
+            v.action_weight[k] = cw[i];
+          }
         }
       }
     } else {
-      eval(at.node, at.board, p, opp.data(), v.cfv.data(), false, actions ? &ch : nullptr);
-    }
-    auto to_ev = [&](double cfv, size_t i) {
-      const double m = v.matchups[i];
-      return m > 0 ? float(cfv / m + v.base) : 0.f;
-    };
-    v.ev.resize(static_cast<size_t>(nt));
-    for (int i = 0; i < nt; ++i) v.ev[size_t(i)] = to_ev(v.cfv[size_t(i)], size_t(i));
-    if (actions) {
-      v.action_ev.resize(ch.size());
-      for (size_t a = 0; a < size_t(N.num_children); ++a)
-        for (int i = 0; i < nt; ++i)
-          v.action_ev[a * size_t(nt) + size_t(i)] = to_ev(ch[a * size_t(nt) + size_t(i)], size_t(i));
+      std::vector<double> cfv(static_cast<size_t>(nt)), ch;
+      eval(at.node, at.board, p, opp.data(), cfv.data(), false, actions ? &ch : nullptr);
+      auto to_ev = [&](double c, size_t i) {
+        const double m = v.matchups[i];
+        return m > 0 ? float(c / m + v.base) : 0.f;
+      };
+      for (int i = 0; i < nt; ++i) {
+        v.ev[size_t(i)] = to_ev(cfv[size_t(i)], size_t(i));
+        v.weight[size_t(i)] = float(double(v.reach[size_t(i)]) * v.matchups[size_t(i)]);
+      }
+      if (actions) {
+        const std::vector<float> s = solver_.average_strategy(at);
+        v.action_ev.resize(ch.size());
+        v.action_weight.resize(ch.size());
+        for (size_t a = 0; a < size_t(N.num_children); ++a)
+          for (int i = 0; i < nt; ++i) {
+            const size_t k = a * size_t(nt) + size_t(i);
+            v.action_ev[k] = to_ev(ch[k], size_t(i));
+            v.action_weight[k] = v.weight[size_t(i)] * s[k];
+          }
+      }
     }
     if (!(what & kValues)) {
-      v.cfv.clear();
       v.ev.clear();
+      v.weight.clear();
     }
   }
   if (what & kEquity) {

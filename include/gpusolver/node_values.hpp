@@ -5,10 +5,10 @@
 //  * reach[i]: initial weight x the player's own average-strategy probabilities along the path (no chance
 //    probabilities, no opponent strategy); exactly 0 for hands that conflict with the node's board.
 //  * matchups[i]: sum of the opponent's reach over opponent hands compatible with hand i and the board.
-//  * cfv[i]: sum over those opponent hands j of reach_j x E[payoff | i, j, this node], payoff in chips
-//    relative to having put in half the starting pot (ActionTree::payoff), runouts uniform over the cards
-//    not on the board and not in either hand. cfv = Solver cfv x num_combinations x (cards per chance node
-//    on the path from the root): the engine's per-node values with the normalization taken out.
+//  * cfv (internal): for hand i, the sum over those opponent hands j of reach_j x E[payoff | i, j, this node],
+//    payoff in chips relative to having put in half the starting pot (ActionTree::payoff), runouts uniform
+//    over the cards not on the board and not in either hand; = Solver cfv x num_combinations x (cards per
+//    chance node on the path from the root): the engine's per-node values with the normalization taken out.
 //  * ev[i] = cfv[i] / matchups[i] + base, base = starting_pot / 2 + commit[player] at the node: the chips
 //    the hand expects to win from the pot as it stands at this node, future bets and calls included, a fold
 //    = 0 (Pio's EV). Bets already in the pot are part of the pot: facing a bet, the bettor's EV includes
@@ -22,9 +22,19 @@
 //  * Range level: weights w[i] = reach[i] x matchups[i] (pfs normalization); both players' weights sum to the
 //    same joint mass, so sum_p ev_avg[p] = the pot at the node (no rake).
 //
+// One profile per value field (stale reads): ev, action_ev, weight and action_weight always come from ONE
+// average profile. At flop / turn instances that is the profile of the last value_pass(): the pass stores
+// per instance and player the EV row and the weight row reach x matchups of that profile, so a read after
+// more iterations returns exactly the pass's numbers (seat EVs still sum to the pot). reach, matchups and
+// equity are always the current profile's (the UI's "strategy and reach are always current"). River
+// instances are evaluated now, so all their fields are current. Use `weight` / `action_weight` (not reach x
+// matchups) to average ev / action_ev.
+//
 // Cost model (gui.md §3.6, §4 E2): value_pass() captures the cfv of every flop / turn node instance with one
 // average-profile traversal per player (Solver::average_cfv; about one iteration of work on cpu / hybrid,
-// generic single-threaded evaluation otherwise). Flop / turn nodes then answer from that capture; river
+// generic single-threaded evaluation otherwise), then one top-down sweep that turns the captured cfv into EV
+// rows and weight rows with the pass's reach (one average_strategy per flop / turn decision instance). Flop /
+// turn nodes then answer from those rows; river
 // nodes are evaluated on demand for their board (a river subtree, microseconds to milliseconds) under the
 // current average profile. Equity enumerates the runouts below the node with cached rank tables over every
 // river board of the spot (no isomorphism), built at the first equity or river query.
@@ -49,17 +59,20 @@ struct NodeValues {
   NodeRef at;
   std::vector<float> reach;        // num_hands(player)
   std::vector<double> matchups;    // num_hands(player)
-  std::vector<double> cfv;         // num_hands(player); empty if values were not requested
   double base = 0;                 // starting_pot / 2 + commit[player]
   std::vector<float> ev;           // num_hands(player); empty if values were not requested
+  std::vector<float> weight;       // reach x matchups of the values' profile; with ev
   std::vector<float> action_ev;    // num_actions x num_hands(player), action-major; actor only, on request
+  std::vector<float> action_weight;  // as action_ev: weight x strategy[a] of the values' profile
   std::vector<float> equity;       // num_hands(player); on request
 };
 
-// Range-level aggregates of one player's NodeValues (weights reach x matchups).
+// Range-level aggregates of one player's NodeValues: equity weighted by the current reach x matchups, ev by
+// NodeValues::weight (the values' own profile).
 struct RangeValues {
-  double weight = 0;   // sum of reach x matchups
-  double combos = 0;   // sum of reach (weighted combos)
+  double weight = 0;        // sum of reach x matchups (current)
+  double value_weight = 0;  // sum of NodeValues::weight
+  double combos = 0;        // sum of reach (weighted combos)
   double ev = 0, equity = 0;
 };
 RangeValues range_values(const NodeValues& v);
@@ -75,8 +88,11 @@ class ValueEvaluator {
   ValueEvaluator(const ValueEvaluator&) = delete;
   ValueEvaluator& operator=(const ValueEvaluator&) = delete;
 
-  // Captures both players' cfv at every flop / turn node instance under the current average profile.
+  // Captures both players' EV and weight rows at every flop / turn node instance under the current average
+  // profile.
   void value_pass();
+  // Allocates the flop / turn rows now (HuBackend calls it at Build, so the reported memory includes them).
+  void reserve();
   bool has_values() const { return has_values_; }
   uint32_t values_iteration() const { return values_iteration_; }  // solver iteration of the last pass
   size_t memory_bytes() const;
@@ -102,6 +118,9 @@ class ValueEvaluator {
   int river_board(NodeRef at) const;  // index into the equity tables
   std::vector<double> matchups(const std::vector<float>& opp_reach, int p, CardMask board) const;
   float* upper_row(int p, NodeRef at);
+  float* weight_row(int p, NodeRef at);
+  // Top-down sweep after the capture: cfv rows -> EV rows (kNoValue where matchups is 0) and weight rows.
+  void finish_pass(uint32_t node, int board, const std::array<std::vector<float>, 2>& reach);
 
   Solver& solver_;
   bool capture_;
@@ -112,7 +131,8 @@ class ValueEvaluator {
   std::vector<double> kprod_;        // [node] product of cards per chance node above it
   std::vector<int64_t> inst_base_;   // [node] first upper instance (-1 on the river)
   int64_t n_upper_ = 0;
-  std::array<std::vector<float>, 2> upper_;  // [p][instance x nh]
+  std::array<std::vector<float>, 2> upper_;  // [p][instance x nh]: cfv during a pass, then EV
+  std::array<std::vector<float>, 2> wt_;     // [p][instance x nh]: reach x matchups of the pass
   bool has_values_ = false;
   uint32_t values_iteration_ = 0;
   HandPermutations perms_;

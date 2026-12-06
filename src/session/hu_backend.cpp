@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "gpusolver/build_info.hpp"
+#include "gpusolver/isomorphism.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/thread_pool.hpp"
@@ -42,7 +43,24 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
       throw std::invalid_argument("/ranges/" + spot_.seat_ids[size_t(p)] + ": no combo left on this board");
   }
 
+  {
+    // Tree statistics before the (possibly multi-second) allocation; the river board count is the layout's
+    // (canonical boards with isomorphism), enumerated without building the solver.
+    int river_boards = 1;
+    if (spot_.board.size() < 5)
+      river_boards = int(enumerate_river_boards(spot_.board, {hands[0].hands, hands[1].hands},
+                                                {hands[0].weights, hands[1].weights}, eopt_.isomorphism,
+                                                int(spot_.board.size()))
+                             .runouts.size());
+    char buf[200];
+    std::snprintf(buf, sizeof buf, "Building tree... %d flop / %d turn / %d river decisions; %d river boards",
+                  tree_->count(Street::kFlop, NodeKind::kDecision), tree_->count(Street::kTurn, NodeKind::kDecision),
+                  tree_->count(Street::kRiver, NodeKind::kDecision), river_boards);
+    log(buf);
+  }
+
   set_phase("allocating");
+  log("Allocating (" + eopt_.backend + ")...");
   perf_ = req.options.perf;
   const ThreadQos qos = qos_for(perf_);
   set_current_thread_qos(qos);  // this thread is the pool's participant 0
@@ -82,15 +100,9 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
   }
   backend_name_ = solver_->backend();
   values_ = std::make_unique<ValueEvaluator>(*solver_);
+  values_->reserve();  // D34: Build allocates; the value rows are part of the reported memory
   measured_it_ = UINT32_MAX;
   have_ev_ = false;
-
-  const TreeLayout& L = solver_->layout();
-  char buf[200];
-  std::snprintf(buf, sizeof buf, "Building tree... %d flop / %d turn / %d river decisions; %d river boards",
-                tree_->count(Street::kFlop, NodeKind::kDecision), tree_->count(Street::kTurn, NodeKind::kDecision),
-                tree_->count(Street::kRiver, NodeKind::kDecision), L.num_boards(Street::kRiver));
-  log(buf);
 }
 
 uint64_t HuBackend::memory_bytes() const {

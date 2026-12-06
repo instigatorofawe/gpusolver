@@ -1,7 +1,7 @@
 // gqos: the G-QoS measurement harness CLI (gui.md §3.6; see gqos.hpp).
 //
 //   gqos [--spot FILE] [--backend hybrid|cpu] [--rounds N] [--warmup S] [--window S] [--background]
-//        [--no-ui] [--no-queries] [--ui-work MS] [--measure]
+//        [--no-ui] [--no-queries] [--no-idle] [--ui-work MS] [--measure]
 //
 // Defaults: schemas/examples/S3_QsJh2h.ispot on hybrid, 3 rounds, 2 s warm-up, 10 s windows. Gate G-QoS
 // itself (I1) uses S4 with 60 s windows and the app's frame probe; do not point this at S4 casually (12+ GiB).
@@ -37,11 +37,12 @@ int main(int argc, char** argv) {
     else if (a == "--background") background = true;
     else if (a == "--no-ui") o.ui_probe = false;
     else if (a == "--no-queries") o.queries = false;
+    else if (a == "--no-idle") o.idle_baseline = false;
     else if (a == "--measure") o.measure_exploitability = true;
     else {
       std::fprintf(stderr,
                    "usage: gqos [--spot FILE] [--backend hybrid|cpu] [--rounds N] [--warmup S] [--window S]\n"
-                   "            [--background] [--no-ui] [--no-queries] [--ui-work MS] [--measure]\n");
+                   "            [--background] [--no-ui] [--no-queries] [--no-idle] [--ui-work MS] [--measure]\n");
       return 2;
     }
   }

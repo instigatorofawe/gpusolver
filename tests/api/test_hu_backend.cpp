@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "../test_framework.hpp"
+#include "gpusolver/combos.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "session/hu_backend.hpp"
@@ -41,6 +42,17 @@ const char* kTurnSpot =
     R"("ranges":{"BB":"AA,QQ,JJ,AQs,KQs,JTs,T9s,98s,A5s","BTN":"KK,JJ,TT,AJs,KQs,QJs,98s,87s,AK"},)"
     R"("tree":{"kind":"sizes","sizes":{"turn":[{"seat":"BB","bet":"50","raise":"2.5x"},{"seat":"BTN","bet":"50","raise":"2.5x"}],)"
     R"("river":[{"seat":"BB","bet":"75","raise":""},{"seat":"BTN","bet":"75","raise":""}]}}})";
+
+// Flop QsJh2h: clubs and diamonds are interchangeable, so with isomorphism one of 8c / 8d is solved through
+// the other.
+const char* kFlopSpot =
+    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
+    R"("players":[{"id":"BB","role":"OOP","stack":80},{"id":"BTN","role":"IP","stack":80}],)"
+    R"("start":{"street":"flop","board":"QsJh2h","pot":40},)"
+    R"("ranges":{"BB":"AA,KK,KQs,JTs,T9s,A5s","BTN":"QQ,JJ,AKs,98s,KJs,AK"},)"
+    R"("tree":{"kind":"sizes","sizes":{"flop":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}],)"
+    R"("turn":[{"seat":"BB","bet":"a","raise":""},{"seat":"BTN","bet":"a","raise":""}],)"
+    R"("river":[{"seat":"BB","bet":"a","raise":""},{"seat":"BTN","bet":"a","raise":""}]}}})";
 
 std::string read_file(const std::string& path) {
   std::ifstream f(path);
@@ -142,6 +154,9 @@ TEST(api_hu_job_lifecycle_river) {
   const int tree = log_index(log, "Building tree..."), alloc = log_index(log, "Allocated"),
             ok = log_index(log, "Build tree OK!");
   CHECK(tree >= 0 && alloc > tree && ok > alloc);
+  // The tree statistics come before the allocation starts (D34: the allocation can take seconds on S4).
+  const int allocating = log_index(log, "Allocating (");
+  CHECK(allocating > tree && alloc > allocating);
   api::Progress p = job->progress(UINT64_MAX);
   CHECK(p.memory_bytes > 0);
   CHECK(p.backend == "cpu");
@@ -399,6 +414,7 @@ TEST(api_hu_hybrid_warmup) {
   CHECK(wait_state(job, api::JobState::kFinished));
   const api::Progress p = job->progress(0);
   CHECK(log_index(p.log, "Warming GPU... done in") >= 0);
+  CHECK(log_index(p.log, "Warming GPU...") == log_index(p.log, "Warming GPU... done in"));  // one line
   CHECK(p.phase.empty());
   CHECK_NEAR(metric(p, "ev_seat0") + metric(p, "ev_seat1"), 60.0, 1e-3);
   job->close();
@@ -452,10 +468,134 @@ TEST(api_gqos_harness_smoke) {
   for (const auto& run : r.runs) {
     CHECK(run.it_per_s > 0);
     CHECK(run.frame_p95_ms > 10 && run.frame_p95_ms < 200);
+    CHECK(run.frame_late_p95_ms >= 0 && run.frame_late_max_ms >= run.frame_late_p95_ms);
     CHECK(run.queries > 0);
   }
+  // The idle baseline: one window per round with the solver stopped, reported first.
+  CHECK_EQ(r.idle_runs.size(), size_t(2));
+  for (const auto& run : r.idle_runs) {
+    CHECK_EQ(run.config, -1);
+    CHECK(run.it_per_s == 0);
+    CHECK(run.frame_p95_ms > 10 && run.frame_p95_ms < 200);
+  }
+  CHECK(r.to_text().find("idle (no solve)") != std::string::npos);
   CHECK_EQ(r.summary.size(), size_t(2));
   CHECK(r.default_vs_max > 0);
   CHECK(std::isnan(r.qos_cost));
   CHECK(r.to_text().find("default / max") != std::string::npos);
+}
+
+namespace {
+std::unique_ptr<HuBackend> built_backend(const char* spot, bool iso, std::vector<std::string>* log = nullptr) {
+  auto b = std::make_unique<HuBackend>();
+  session::BuildRequest req;
+  req.spot_json = spot;
+  req.options = cpu_options(4);
+  req.options.engine_json = iso ? R"({"backend":"cpu","isomorphism":true})" : R"({"backend":"cpu","isomorphism":false})";
+  b->build(req, [](const std::string&) {}, [&](const std::string& l) {
+    if (log) log->push_back(l);
+  });
+  return b;
+}
+}  // namespace
+
+// The "Building tree..." line is logged before the solver exists; its river board count is the layout's.
+TEST(api_hu_build_log_river_boards) {
+  for (const bool iso : {true, false}) {
+    std::vector<std::string> log;
+    auto b = built_backend(kFlopSpot, iso, &log);
+    CHECK(!log.empty());
+    const std::string want = "; " + std::to_string(b->solver().layout().num_boards(Street::kRiver)) + " river boards";
+    CHECK(log[0].rfind("Building tree...", 0) == 0);
+    CHECK(log[0].size() > want.size() && log[0].compare(log[0].size() - want.size(), want.size(), want) == 0);
+  }
+  std::vector<std::string> log;
+  built_backend(kRiverSpot, true, &log);
+  CHECK(log[0].find("; 1 river boards") != std::string::npos);
+}
+
+// fill_values with a suit permutation (the seam E3 uses for isomorphic cards): (1) exactly the identity read
+// with the 1326 combos relabelled; (2) in a non-iso solve, where 8c and 8d are mirror subtrees, reading one
+// card's node through the c/d swap gives the other card's own values (up to float rounding). (An iso
+// and a non-iso solve are different float trajectories: at 40 iterations they differ by chips at this node,
+// so they are not compared.)
+TEST(api_hu_fill_values_suit_perm) {
+  auto iso = built_backend(kFlopSpot, true);
+  auto plain = built_backend(kFlopSpot, false);
+  iso->iterate(40);
+  plain->iterate(40);
+  const auto solved = iso->solver().find("X/X/D8c") ? std::string("X/X/D8c") : std::string("X/X/D8d");
+  const std::string other = solved == "X/X/D8c" ? "X/X/D8d" : "X/X/D8c";
+  CHECK(!iso->solver().find(other));  // solved through its representative
+  const NodeRef at = *iso->solver().find(solved);
+  const std::array<uint8_t, 4> swap_cd = {1, 0, 2, 3};  // display suit -> solved suit
+  const uint32_t f = api::kValues | api::kActionValues | api::kEquity | api::kMatchups;
+  api::NodeView id, sw, ref;
+  iso->fill_values(at, f, false, id);
+  iso->fill_values(at, f, false, sw, swap_cd);
+  plain->fill_values(*plain->solver().find(other), f, false, ref);
+  api::NodeView mirrored;
+  plain->fill_values(*plain->solver().find(solved), f, false, mirrored, swap_cd);
+  const size_t C = size_t(api::kNumCombos);
+  CHECK_EQ(sw.ev.size(), 2 * C);
+  CHECK(!sw.action_ev.empty());
+  const size_t k = sw.action_ev.size() / C;
+  double max_ev = 0, max_eq = 0;
+  int compared = 0;
+  for (int s = 0; s < 2; ++s)
+    for (size_t d = 0; d < C; ++d) {
+      const size_t c = size_t(s) * C + d;
+      const size_t e = size_t(s) * C + size_t(combo_index(permute_suit(combo_hole(int(d)), swap_cd)));
+      CHECK(sw.ev[c] == id.ev[e]);
+      CHECK(sw.equity[c] == id.equity[e]);
+      CHECK(sw.matchups[c] == id.matchups[e]);
+      if (s == 0)
+        for (size_t a = 0; a < k; ++a) CHECK(sw.action_ev[a * C + d] == id.action_ev[a * C + size_t(e)]);
+      if (ref.matchups[c] > 0.05) {
+        max_ev = std::max(max_ev, double(std::fabs(mirrored.ev[c] - ref.ev[c])));
+        max_eq = std::max(max_eq, double(std::fabs(mirrored.equity[c] - ref.equity[c])));
+        ++compared;
+      }
+    }
+  for (int s = 0; s < 2; ++s) CHECK(sw.seat_ev[size_t(s)] == id.seat_ev[size_t(s)]);
+  CHECK(compared > 50);
+  // The mirror subtrees see their hands in different orders, so float rounding differs (measured: 0.07 chips
+  // at worst per combo, 0.003 per seat at 40 iterations); a wrong permutation is off by whole chips.
+  for (int s = 0; s < 2; ++s) CHECK_NEAR(mirrored.seat_ev[size_t(s)], ref.seat_ev[size_t(s)], 2e-2);
+  CHECK(max_ev < 0.25);
+  CHECK(max_eq < 1e-3);
+  std::printf("  (non-iso 8c / 8d mirror through the swap: %d combos, max |ev| %.3g, max |equity| %.3g)\n", compared, max_ev,
+              max_eq);
+}
+
+// Progress.memory_bytes follows the backend (the value rows are allocated at Build; the equity tables of the
+// first equity query and any later growth are republished).
+TEST(api_hu_memory_reporting) {
+  auto job = make_job();
+  CHECK(job->build(kFlopSpot, cpu_options()).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  uint64_t backend_mem = 0;
+  auto sync = [&] {
+    with_backend(job, [&](HuBackend& b) { backend_mem = b.memory_bytes(); });
+    return wait_for(job, [&](const api::Progress& p) { return p.memory_bytes == backend_mem; }, 5);
+  };
+  CHECK(sync());
+  api::Targets t;
+  t.target_metric = 1e-9;
+  t.max_iterations = 3;
+  t.max_seconds = 100.5;
+  CHECK(job->go(t).ok());
+  CHECK(wait_state(job, api::JobState::kFinished));
+  CHECK(log_index(job->progress(0).log, "Go: target 1e-09, max 3 iterations, max 100.5 s") >= 0);
+  api::NodeQuery q;
+  q.path = "-";
+  q.fields = api::kValues | api::kEquity;
+  api::NodeView v;
+  uint64_t before = 0;
+  with_backend(job, [&](HuBackend& b) { before = b.memory_bytes(); });
+  CHECK(job->query(job->generation(), 1, [&](session::SolveBackend& b) { v = b.node(q); }) == api::Code::kOk);
+  CHECK(v.status.ok());
+  CHECK(sync());
+  CHECK(backend_mem >= before);
+  job->close();
 }

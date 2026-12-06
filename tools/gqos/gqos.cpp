@@ -1,5 +1,6 @@
 #include "gqos.hpp"
 
+#include <mach/mach_time.h>
 #include <pthread.h>
 #include <sys/qos.h>
 
@@ -36,7 +37,9 @@ double median(std::vector<double> v) {
   return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
 }
 
-// Simulated UI thread: user-interactive, a frame every 16.67 ms with `work_ms` of busy work.
+// Simulated UI thread: user-interactive, a frame deadline every 16.67 ms (mach_wait_until, the tightest
+// user-space timer) with `work_ms` of busy work per frame. Records, per frame, the wake-to-wake interval and
+// the lateness of the wake-up against its deadline.
 class UiProbe {
  public:
   UiProbe(double work_ms) : work_ms_(work_ms), t_([this] { loop(); }) {}
@@ -47,37 +50,47 @@ class UiProbe {
   void reset() {
     std::lock_guard lk(mu_);
     iv_.clear();
+    late_.clear();
   }
   std::vector<double> intervals() {
     std::lock_guard lk(mu_);
     return iv_;
   }
+  std::vector<double> lateness() {
+    std::lock_guard lk(mu_);
+    return late_;
+  }
 
  private:
   void loop() {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-    const auto frame = std::chrono::microseconds(16667);
-    auto next = Clock::now() + frame;
-    auto last = Clock::now();
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    const auto to_ms = [&](uint64_t ticks) { return double(ticks) * tb.numer / tb.denom / 1e6; };
+    const uint64_t frame = uint64_t(16.667e6 * tb.denom / tb.numer);
+    uint64_t next = mach_absolute_time() + frame;
+    uint64_t last = mach_absolute_time();
     volatile double sink = 0;
     while (!stop_) {
-      std::this_thread::sleep_until(next);
-      const auto now = Clock::now();
+      mach_wait_until(next);
+      const uint64_t now = mach_absolute_time();
       {
         std::lock_guard lk(mu_);
-        iv_.push_back(std::chrono::duration<double, std::milli>(now - last).count());
+        iv_.push_back(to_ms(now - last));
+        late_.push_back(now > next ? to_ms(now - next) : 0.0);
       }
       last = now;
       const auto w0 = Clock::now();
       while (std::chrono::duration<double, std::milli>(Clock::now() - w0).count() < work_ms_) sink = sink + 1.0;
       next += frame;
-      if (next < Clock::now()) next = Clock::now() + frame;  // missed frames: like a display link, skip
+      const uint64_t t = mach_absolute_time();
+      if (next < t) next = t + frame;  // missed frames: like a display link, skip
     }
   }
   const double work_ms_;
   std::atomic<bool> stop_{false};
   std::mutex mu_;
-  std::vector<double> iv_;
+  std::vector<double> iv_, late_;
   std::thread t_;
 };
 
@@ -221,65 +234,92 @@ Report run(const Options& o) {
   api::Targets t;
   t.target_metric = 1e-12;
   t.max_iterations = 1000000000u;
-  job->go(t);
   std::unique_ptr<UiProbe> ui;
   std::unique_ptr<QueryLoad> ql;
   if (o.ui_probe) ui = std::make_unique<UiProbe>(o.ui_work_ms);
   if (o.queries) ql = std::make_unique<QueryLoad>(job, o.query_period_s, paths);
 
-  for (int r = 0; r < o.rounds; ++r)
+  // One measurement window: throughput (when solving), UI frames and query latencies.
+  auto measure = [&](int config, int round, bool solving, const std::string& name) {
+    std::this_thread::sleep_for(std::chrono::duration<double>(o.warmup_s));
+    if (ui) ui->reset();
+    if (ql) ql->reset();
+    Run run;
+    run.config = config;
+    run.round = round;
+    if (solving)
+      std::tie(run.it_per_s, run.iterations) = throughput(job, o.window_s);
+    else
+      std::this_thread::sleep_for(std::chrono::duration<double>(o.window_s));
+    if (ui) {
+      const auto iv = ui->intervals(), late = ui->lateness();
+      run.frame_p95_ms = percentile(iv, 0.95);
+      run.frame_max_ms = iv.empty() ? 0 : *std::max_element(iv.begin(), iv.end());
+      run.frame_late_p95_ms = percentile(late, 0.95);
+      run.frame_late_max_ms = late.empty() ? 0 : *std::max_element(late.begin(), late.end());
+    }
+    if (ql) {
+      const auto lat = ql->latencies();
+      run.queries = int(lat.size());
+      run.query_p95_ms = percentile(lat, 0.95);
+      run.query_max_ms = lat.empty() ? 0 : *std::max_element(lat.begin(), lat.end());
+    }
+    char buf[256];
+    std::snprintf(buf, sizeof buf,
+                  "round %d  %-22s %8.3f it/s  frame late p95 %6.2f ms  interval p95 %6.2f ms  query p95 %7.1f ms (%d)",
+                  round, name.c_str(), run.it_per_s, run.frame_late_p95_ms, run.frame_p95_ms, run.query_p95_ms,
+                  run.queries);
+    say(buf);
+    return run;
+  };
+
+  for (int r = 0; r < o.rounds; ++r) {
+    if (o.idle_baseline) {
+      // Baseline: the solver idle (Ready before the first Go, Stopped afterwards), same probe and queries.
+      if (r > 0) {
+        job->stop();
+        wait_state(job, api::JobState::kStopped, 600);
+      }
+      rep.idle_runs.push_back(measure(-1, r, false, "idle (no solve)"));
+    }
+    if (r == 0 || o.idle_baseline) job->go(t);
     for (size_t c = 0; c < o.configs.size(); ++c) {
       const Config& cf = o.configs[c];
       job->set_performance(cf.perf, cf.threads);
-      std::this_thread::sleep_for(std::chrono::duration<double>(o.warmup_s));
-      if (ui) ui->reset();
-      if (ql) ql->reset();
-      Run run;
-      run.config = int(c);
-      run.round = r;
-      std::tie(run.it_per_s, run.iterations) = throughput(job, o.window_s);
-      if (ui) {
-        const auto iv = ui->intervals();
-        run.frame_p95_ms = percentile(iv, 0.95);
-        run.frame_max_ms = iv.empty() ? 0 : *std::max_element(iv.begin(), iv.end());
-      }
-      if (ql) {
-        const auto lat = ql->latencies();
-        run.queries = int(lat.size());
-        run.query_p95_ms = percentile(lat, 0.95);
-        run.query_max_ms = lat.empty() ? 0 : *std::max_element(lat.begin(), lat.end());
-      }
-      char buf[256];
-      std::snprintf(buf, sizeof buf, "round %d  %-22s %8.3f it/s  frame p95 %6.2f ms  query p95 %7.1f ms (%d)", r,
-                    cf.name.c_str(), run.it_per_s, run.frame_p95_ms, run.query_p95_ms, run.queries);
-      say(buf);
-      rep.runs.push_back(run);
+      rep.runs.push_back(measure(int(c), r, true, cf.name));
     }
+  }
   ql.reset();
   ui.reset();
   job->stop();
   wait_state(job, api::JobState::kStopped, 600);
   job->close();
 
-  for (size_t c = 0; c < o.configs.size(); ++c) {
+  auto summarize = [&](const Config& cfg, const std::vector<Run>& runs, int c) {
     Summary s;
-    s.config = o.configs[c];
-    std::vector<double> ips, fp, qp;
-    for (const Run& r : rep.runs)
-      if (r.config == int(c)) {
+    s.config = cfg;
+    std::vector<double> ips, fp, lp, qp;
+    for (const Run& r : runs)
+      if (r.config == c) {
         ips.push_back(r.it_per_s);
         fp.push_back(r.frame_p95_ms);
+        lp.push_back(r.frame_late_p95_ms);
         qp.push_back(r.query_p95_ms);
         s.frame_max_ms = std::max(s.frame_max_ms, r.frame_max_ms);
+        s.frame_late_max_ms = std::max(s.frame_late_max_ms, r.frame_late_max_ms);
         s.query_max_ms = std::max(s.query_max_ms, r.query_max_ms);
       }
+    if (ips.empty()) return s;
     s.ips_median = median(ips);
     s.ips_min = *std::min_element(ips.begin(), ips.end());
     s.ips_max = *std::max_element(ips.begin(), ips.end());
     s.frame_p95_median_ms = median(fp);
+    s.frame_late_p95_median_ms = median(lp);
     s.query_p95_median_ms = median(qp);
-    rep.summary.push_back(s);
-  }
+    return s;
+  };
+  for (size_t c = 0; c < o.configs.size(); ++c) rep.summary.push_back(summarize(o.configs[c], rep.runs, int(c)));
+  rep.idle = summarize({"idle (no solve)", api::Performance::kBalanced, 0}, rep.idle_runs, -1);
   auto find = [&](api::Performance perf, int threads) -> const Summary* {
     for (const Summary& s : rep.summary)
       if (s.config.perf == perf && s.config.threads == threads) return &s;
@@ -298,23 +338,34 @@ Report run(const Options& o) {
 std::string Report::to_text() const {
   std::string s = "G-QoS harness: backend " + backend + ", " + std::to_string(hardware_threads) + " hardware threads, " +
                   std::to_string(runs.empty() ? 0 : runs.back().round + 1) + " interleaved rounds\n";
-  char buf[320];
-  std::snprintf(buf, sizeof buf, "%-22s %8s %24s %16s %12s %16s %12s\n", "config", "threads", "it/s median [min, max]",
-                "frame p95 (med)", "frame max", "query p95 (med)", "query max");
+  char buf[400];
+  std::snprintf(buf, sizeof buf, "%-22s %8s %24s %15s %12s %15s %15s %12s\n", "config", "threads",
+                "it/s median [min, max]", "late p95 (med)", "late max", "interval p95", "query p95 (med)",
+                "query max");
   s += buf;
-  for (const Summary& m : summary) {
-    std::snprintf(buf, sizeof buf, "%-22s %8s %8.3f [%6.3f, %6.3f] %13.2f ms %9.2f ms %13.1f ms %9.1f ms\n",
-                  m.config.name.c_str(), m.config.threads ? std::to_string(m.config.threads).c_str() : "all",
-                  m.ips_median, m.ips_min, m.ips_max, m.frame_p95_median_ms, m.frame_max_ms, m.query_p95_median_ms,
+  auto row = [&](const Summary& m, bool idle_row) {
+    char ips[64];
+    if (idle_row)
+      std::snprintf(ips, sizeof ips, "%24s", "-");
+    else
+      std::snprintf(ips, sizeof ips, "%8.3f [%6.3f, %6.3f]", m.ips_median, m.ips_min, m.ips_max);
+    std::snprintf(buf, sizeof buf, "%-22s %8s %s %12.2f ms %9.2f ms %12.2f ms %12.1f ms %9.1f ms\n",
+                  m.config.name.c_str(), idle_row ? "-" : m.config.threads ? std::to_string(m.config.threads).c_str() : "all",
+                  ips, m.frame_late_p95_median_ms, m.frame_late_max_ms, m.frame_p95_median_ms, m.query_p95_median_ms,
                   m.query_max_ms);
     s += buf;
-  }
+  };
+  if (!idle_runs.empty()) row(idle, true);
+  for (const Summary& m : summary) row(m, false);
   std::snprintf(buf, sizeof buf,
-                "default / max (all cores)                 %.3f   (gate: >= 0.97, frame p95 <= 20 ms)\n"
+                "default / max (all cores)                 %.3f   (gate: >= 0.97)\n"
                 "QoS cost (n-1 user-initiated / interactive) %.3f\n"
                 "thread cost (n-1 / all, user-interactive)   %.3f   (information)\n",
                 default_vs_max, qos_cost, thread_cost);
   s += buf;
+  s += "UI frames: simulated 60 Hz user-interactive probe (mach_wait_until); compare each configuration's\n"
+       "lateness with the idle row (timer jitter on a shared machine is a few ms). It only ranks\n"
+       "configurations: the G-QoS frame gate (p95 <= 20 ms) is the app's NSView.displayLink probe in I1.\n";
   return s;
 }
 

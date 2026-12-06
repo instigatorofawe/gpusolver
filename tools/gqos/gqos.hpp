@@ -5,8 +5,12 @@
 // rebuild and no arena reallocation) and, for every configuration, round-robin over >= 3 rounds
 // (interleaved A/B), waits `warmup_s`, then measures over `window_s`:
 //   - throughput: iterations / s between the first and the last batch boundary inside the window;
-//   - a simulated UI: a user-interactive thread on a 60 Hz deadline doing `ui_work_ms` of work per frame;
-//     reports the p95 and max frame interval (the app's NSView.displayLink probe replaces it in I1);
+//   - a simulated UI: a user-interactive thread on a 60 Hz deadline (mach_wait_until) doing `ui_work_ms` of
+//     work per frame; reports the lateness of each wake-up against its deadline (p95 / max) and the p95
+//     frame interval. Timer jitter alone gives a few ms of lateness and ~20 ms interval p95 on a busy
+//     machine, so every report carries an `idle` baseline row (same probe, solver stopped) and the
+//     configurations are judged against it. This probe only ranks configurations; the G-QoS frame gate is
+//     the app's NSView.displayLink probe in I1;
 //   - navigation latency: one query per `query_period_s` from a user-initiated thread (the app's
 //     solverkit.query queue), a NodeView of the root or one of its children without a value refresh;
 //     reports p95 and max end to end (wait for the batch boundary + the query).
@@ -37,6 +41,7 @@ struct Options {
   std::string spot_json;
   std::string engine_json = R"({"backend":"hybrid"})";
   std::vector<Config> configs = default_configs();
+  bool idle_baseline = true;  // per round: the probe (and queries) with the solver stopped, before the configs
   int rounds = 3;
   double warmup_s = 2.0;
   double window_s = 10.0;
@@ -52,7 +57,8 @@ struct Run {
   int config = 0, round = 0;
   double it_per_s = 0;
   uint32_t iterations = 0;  // in the window
-  double frame_p95_ms = 0, frame_max_ms = 0;
+  double frame_p95_ms = 0, frame_max_ms = 0;            // wake-to-wake interval
+  double frame_late_p95_ms = 0, frame_late_max_ms = 0;  // wake-up lateness against the frame deadline
   double query_p95_ms = 0, query_max_ms = 0;
   int queries = 0;
 };
@@ -61,6 +67,7 @@ struct Summary {
   Config config;
   double ips_median = 0, ips_min = 0, ips_max = 0;
   double frame_p95_median_ms = 0, frame_max_ms = 0;
+  double frame_late_p95_median_ms = 0, frame_late_max_ms = 0;
   double query_p95_median_ms = 0, query_max_ms = 0;
 };
 
@@ -69,6 +76,8 @@ struct Report {
   int hardware_threads = 0;
   std::vector<Run> runs;
   std::vector<Summary> summary;
+  std::vector<Run> idle_runs;  // the baseline (config = -1), one per round when Options::idle_baseline
+  Summary idle;                // its summary (ips 0); config.name "idle (no solve)"
   // NaN when the configurations are not part of the run.
   double default_vs_max = 0, qos_cost = 0, thread_cost = 0;
   std::string to_text() const;
