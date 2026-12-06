@@ -52,7 +52,8 @@ ctest --preset macos
 
 CI (`.github/workflows/ci.yml`) runs the presets on every push: macOS arm64 (Metal) and Ubuntu 24.04
 x86-64 / arm64 (clang 18). It runs ctest, the schema validator, and checks that the C7 fixtures
-(`tests/fixtures/api`) reproduce.
+(`tests/fixtures/api`) reproduce. A separate `gui` job builds the Slint GUI on macOS and Ubuntu x86-64 and
+runs the app-core tests (on Linux also the feature gate under Xvfb).
 
 CMake options:
 
@@ -64,6 +65,10 @@ CMake options:
 | `GPUSOLVER_BUILD_BENCH` | ON | Benchmarks and `hw_probe` |
 | `GPUSOLVER_NATIVE` | ON | `-mcpu=native` (arm64) / `-march=native` (x86-64) |
 | `GPUSOLVER_METAL_STD` | `metal3.2` | MSL standard for offline shader compilation |
+| `GPUSOLVER_SIMD_WIDTH` | `0` | CPU kernel vector width in floats: 0 = automatic from the target (4 on NEON / SSE2, 8 on AVX2 / AVX-512), or 4, 8, 16. Every width gives bitwise identical results; see docs/design/mp_p2b.md |
+| `GPUSOLVER_BUILD_API` | ON | `gs::api` facade, session layer, `isolver`, and the GUI's app core (`src/app`) |
+| `GPUSOLVER_ENABLE_CUDA` | OFF (Linux only) | CUDA kernels of the hybrid backend (`gpusolver_cuda`, `tests/cuda`); needs nvcc from CUDA >= 12.8. Standalone so far: the hybrid solver does not use them yet (P4b). See docs/design/mp_p4a.md |
+| `GPUSOLVER_BUILD_GUI` | OFF | The Slint GUI, `isolver_gui` (`iSolver.app` on macOS, `isolver-gui` on Linux). Fetches Slint and needs a Rust toolchain; needs `GPUSOLVER_BUILD_API` |
 
 ## Command line
 
@@ -83,6 +88,22 @@ isolver pio export spot.json -o config.txt  # and back
 Progress goes to stderr. Ctrl-C stops at the next batch and still saves. Exit codes: 0 ok, 1 error, 2 usage
 error. `isolver <command> --help` lists the options; docs/design/multiplatform.md §6 has the details.
 
+## GUI (prototype)
+
+The Slint GUI is at wave S0: a prototype Spot window that solves a spot and shows the strategy grid live.
+It needs Rust (rustc >= 1.95 for Slint 1.19; Slint is fetched at a pinned tag) and, on Linux, fontconfig and
+xkbcommon headers. The first build compiles Slint (about 2 minutes on an M-series Mac).
+
+```sh
+cmake --preset macos -B build/gui -G Ninja -DGPUSOLVER_BUILD_GUI=ON
+cmake --build build/gui --target isolver_gui
+build/gui/iSolver.app/Contents/MacOS/iSolver      # Linux: build/gui/isolver-gui
+```
+
+`isolver-gui --help` lists the options. Build details, measurements and the Slint feature gate are in
+[docs/design/gui_s0.md](docs/design/gui_s0.md); the app-core and component contracts in
+[docs/design/gui_contracts.md](docs/design/gui_contracts.md).
+
 ## How the Metal shaders are built
 
 `cmake/GpusolverMetal.cmake` compiles `src/metal/shaders/*.metal` into a `.metallib` and embeds it in the
@@ -96,7 +117,11 @@ arrays with no copies.
 ```
 include/gpusolver/   public headers
 src/core/            platform-neutral C++ (cards, ranges, tree, CPU solvers)
-src/metal/           Metal host code (Objective-C++) and shaders/
+src/hybrid/          portable hybrid orchestration HybridSolver<Device> and the GpuDevice concept
+src/metal/           Metal host code (Objective-C++), MetalDevice, and shaders/
+src/cuda/            CUDA kernels and their launch API (GPUSOLVER_ENABLE_CUDA)
+src/app/             GUI app core: toolkit-free models over gs::api
+apps/isolver/        Slint GUI (GPUSOLVER_BUILD_GUI)
 cmake/               build helpers
 tests/               unit tests
 bench/               hardware probe and benchmarks

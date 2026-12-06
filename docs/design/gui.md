@@ -32,7 +32,7 @@ changed. Revision 2 addresses an adversarial review; each finding and its resolu
 
 Slint is "desktop-ready" as of 1.17 (June 2026), with drag and drop, tray icons and tooltips. `MenuBar`
 and context menus arrived in 1.10, and `MenuItem` shortcuts and keyboard shortcuts in 1.16. Multiple
-windows and table views have to be checked against the current docs in S0 below.
+windows and table views have to be checked against the current docs in S0 below (done: gui_s0.md §4).
 
 ### R3.1 What carries over unchanged
 
@@ -57,7 +57,7 @@ windows and table views have to be checked against the current docs in S0 below.
 | C3 `SuiteCore` Swift types, §3.4 protocols, §3.5 Swift state (`JobModel`, `BrowserModel`, settings, undo) | **C3′ app core**: a toolkit-free C++ library `src/app/`. It has the same responsibilities and is unit-tested without a UI. Suite-shared types live here (§5.1's contents, in C++) |
 | C10 `PokerUI` SwiftUI components | **C10′ Slint components**: range grid, card picker, board, strategy cell bands, heat map, action summary, combo detail. Their `in` / `out` properties and callbacks are the contract |
 | E5's xcframework, module map and SolverKit | Gone. E5 shrinks to the CMake target, preflight and fixture dumping |
-| §3.9 Xcode build | CMake only. Slint comes via FetchContent `release/1`, `SOURCE_SUBDIR api/cpp`, and needs a Rust toolchain (installed on this Mac and on the Linux box) |
+| §3.9 Xcode build | CMake only. Slint comes via FetchContent at a pinned tag, `v1.19.1` (`GPUSOLVER_SLINT_TAG` in `cmake/GpusolverGui.cmake`; S0 replaced the moving branch `release/1` for reproducible builds and CI caches), `SOURCE_SUBDIR api/cpp`, linked statically, and needs a Rust toolchain (Slint 1.19: rustc >= 1.95). Installed on this Mac. The Linux box has rustc 1.95 for pfs (multiplatform.md §10), but S0 did not build the GUI there (its task ruled out GUI programs on the box), so that is unverified; Linux was covered by Docker arm64 and CI ubuntu-24.04 |
 | The U1 / U2 Swift code (`apps/mac`, about 8,900 lines) | **Deleted 2026-12-05** (user decision), together with the xcframework packaging (`cmake/GpusolverXCFramework.cmake`, the module map). It stays in git history (last present at `b845c16`) as the behavioural reference for S1. The C7 fixtures moved to `tests/fixtures/api/` |
 
 ### R3.3 Architecture (summary; the details are S0's deliverable)
@@ -71,7 +71,8 @@ apps/isolver/            (target isolver_gui; executable iSolver.app / isolver-g
 ```
 
 * **Grid rendering.** 169 cells × ≤ 8 bands ≈ 1.4k rectangles. Slint can draw them directly; if
-  profiling disagrees, draw into a `SharedPixelBuffer` image.
+  profiling disagrees, draw into a `SharedPixelBuffer` image. (S0: direct drawing costs 1.5 ms of CPU per
+  frame on the Mac, so the fallback is not needed; gui_s0.md §3.2.)
 * **Windows.** One Slint window per document, as in revision 2's document model. macOS uses the
   native menu bar; Linux and Windows get a per-window menu bar.
 
@@ -79,10 +80,20 @@ apps/isolver/            (target isolver_gui; executable iSolver.app / isolver-g
 
 | Wave | Packages | Notes |
 |---|---|---|
-| S0 | contracts C3′ (app-core API) and C10′ (component properties / callbacks); Slint build integration; a prototype that renders the strategy grid at 60 fps while S3 solves on macOS, Linux and Windows | Gate: Slint features (multi-window, menus, shortcuts, tables, text input) verified on all three platforms |
+| S0 | contracts C3′ (app-core API) and C10′ (component properties / callbacks); Slint build integration; a prototype that renders the strategy grid at 60 fps while S3 solves on macOS and Linux (Windows deferred, decision 7) | Gate: Slint features (multi-window, menus, shortcuts, tables, text input) verified on macOS and Linux. **Done 2026-12-06** on macOS arm64 and Linux (arm64 Docker; x86-64 by CI): every gate check passes on both; render 1.5 ms CPU per frame on the Mac. Results in gui_s0.md, contracts in gui_contracts.md. Gaps: on-screen macOS frame times not measured (locked screen; offscreen numbers stand in), and no measurement on a GPU Linux desktop (only Xvfb with software GL, about 52 fps while solving) |
 | S1 | app core (port of the Swift `JobModel` / `BrowserModel` logic); shell (windows, menus, tabs, settings, About with Slint attribution); components (port of U2's PokerUI behaviour) | U1 / U2 Swift code (`git show b845c16:apps/mac/...`) and their review fixes (Appendix F) are the spec |
 | S2 | U3 tree building tab; U4a navigation; U4b views, in Slint | as §6.2, minus the Swift-specific items |
 | S3 | I1 integration: end-to-end S3 / S4 on each platform, G-QoS on each platform, packaging (`.app`, Linux tarball / AppImage, Windows installer or zip) | |
+
+**S1 inputs from S0** (gui_s0.md §4, §6):
+* Not gated in S0: context menus (`ContextMenuArea`), tooltips, drag and drop, window state restore, and a
+  real-keyboard pass over the native menu shortcuts on macOS (the gate's synthetic key events do not go
+  through NSMenu key equivalents). S1 checks them before relying on them.
+* S0 found no file-dialog API in Slint (1.19). Open and Save need a platform dialog or a small C++ helper.
+* The About box must carry Slint's attribution ("About Slint" notice, required by its royalty-free licence).
+* G-QoS: thread priorities (solver one level below the UI) are not set yet; that is platform-layer work.
+* Rules found in S0 are in gui_contracts.md §3.1 (one flat band repeater; value-initialise generated
+  structs, `MenuEntry e{};`, after a launch crash on macOS; bare keys in a `FocusScope`, not in menus).
 
 ### R3.5 Open questions
 

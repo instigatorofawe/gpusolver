@@ -111,8 +111,10 @@ loaded file, later the database. Consumers: U4a, U4b, E7a, `HandMath`, the fixtu
   1/44 per turn card, 2/(45·44) per flop runout pair). Verified against an independent hand-pair brute force
   on river, turn and flop spots (`api_values_*_brute_force`), equal to `root_values()` at the root, and
   equal with capture and generic evaluation under isomorphism. Equity and matchups need no value pass;
-  without a pass (and with stale values allowed) the EV fields are empty. Payoffs are not rake-aware yet
-  (E15 adds rake to the engine; the evaluator's fold / showdown payoffs follow it there).
+  without a pass (and with stale values allowed) the EV fields are empty. Payoffs are rake-aware (E15):
+  the evaluator's fold and showdown payoffs take the rake as the engine's do, so the seat EVs sum to the
+  pot minus the expected rake (`api_values_raked`). Exploitability with rake uses the long form above
+  (fixed in progress, `summary/root` and saved metrics: fix_rake_expl.md).
 
 ## 6. Staleness and estimation flags
 
