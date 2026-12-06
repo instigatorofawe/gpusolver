@@ -189,7 +189,17 @@ therefore never need to be on the host during training.
   * Measured on the box (S3 QsJh2d, hybrid, GPU idle): a best response 270.8 → 157.8 ms per call (17.28 of
     34.57 MB moved per sync in `cuda_hybrid_half_syncs`); ms/iteration unchanged (32.97-32.99 on main,
     32.99-33.02 after); exploitability and root EVs identical.
-  * Later: a GPU best-response kernel that removes the copy.
+  * Next (scheduled 2026-12-06, after S2): the **GPU best-response package**. Best response and
+    exploitability on the resident shards (CUDA and Metal), so no copy back to the host; checked against
+    the CPU best response on S1/S2/S3/R2 (bitwise where the arithmetic order allows, else a stated
+    tolerance); fewer checks near the target (predict the iterations left instead of checking every
+    iteration); timed on the box and the Mac (per check, and wall time to target with checks; S3 with
+    the PoC's 85 checks is 1.17× today). Possible later follow-up in the same area: **CUDA Graph replay**
+    of an iteration's kernel sequence (Li & Huang 2026, "GPU-CFR: 80x Faster Counterfactual Regret
+    Minimization by Compiling the Game to Static Dataflow and CUDA Graph Replay", arXiv:2609.11923), to
+    cut launch and synchronization overhead where it dominates: small trees (S2 turn runs at 0.54× of
+    cpu) and the ~1.4 ms per traversal of serial submits on S4. Little gain expected on large trees,
+    whose river kernels are bandwidth-bound.
 * **Capacity** (as built, mp_p4b.md §3): `HybridSolverOptions::gpu_memory_budget` (0 = automatic) bounds
   the device memory. The automatic budget is the free device memory at construction minus a reserve of
   max(256 MiB, 5% of the total); an explicit budget is capped to it. A model of every device allocation
@@ -422,6 +432,21 @@ ms per iteration ≈ max( CPU: ~9 + 145·(1 − f),  GPU: ~37·f )
   so a VRAM-capped tree gets about twice the f (S4 would fit on 12 GiB), and the shard syncs halve. It
   changes the numerics (convergence must be checked, PLAN.md §8 "Reduced precision") and needs kernel and
   sync work. Not planned yet.
+* **Deferred (user, 2026-12-06): dynamic CPU/GPU work-stealing and out-of-core streaming.** Proposed by an
+  external GPU research report; revisit later. Two parts, estimated from the box's S3 rates (GPU on
+  resident boards ~70 GB/s of river state, CPU ~18, today's host scatter sync ~14), not measured:
+  * *Adaptive split when the tree fits:* measure both sides each iteration and migrate a few boards between
+    host and device to balance them (on CUDA a board's state lives on one side, so true in-iteration
+    stealing needs a copy; on Metal's unified memory a shared work queue is easy). S3's cost model puts the
+    balanced point at f ≈ 0.85 (≈31.3 ms vs 32.8 at 0.9), about 5%; the main value is robustness to CPU
+    load and the Background profile, and on Metal, where f = 0.35 was hand-tuned on one spot. A small
+    package when it comes up.
+  * *GPU streaming cold boards from host memory* (with the CPU draining the same queue): only for trees well
+    beyond VRAM, CUDA only. It needs cold boards packed contiguously in pinned host memory (today's
+    scatter sync is slower than the CPU), a three-stream copy/compute pipeline, and shares host DRAM
+    bandwidth with the CPU. Estimate: ~2.2× → ~3× vs cpu at 2× VRAM (e.g. S4 rainbow, 19.3 GB) and ~1.4× →
+    ~2.2-2.5× at 4× VRAM; the report's 6.85× assumes 4-8× compression (16/8-bit storage, against the
+    full-precision default) and a streaming rate 5× the CPU's.
 
 ## 6. CLI
 
@@ -603,7 +628,8 @@ hybrid solve of the same spot opens on the box. The tree fingerprint, spot key a
 | P4b | `CudaDevice` under the P3 concept, with resident shards (§5.2); `gpu_memory_budget`; a "has native GPU device" switch replacing the `GPUSOLVER_HAS_METAL` checks in `src/session/hu_backend.cpp`, `bench/solve.cpp` and the tests; the program builder from P3 instead of the copy in `tests/cuda/test_cuda_river.cpp`; tuning. GPU benchmarks only when the user says the GPU is free | one package + a tuning package; needs NVIDIA hardware | **Done 2026-12-06** (mp_p4b.md, mp_p4b_tuning.md, §5): the hybrid suite passes on CUDA (`cuda_hybrid_*`, 18 tests; `gpusolver_cuda_tests` 31/31, `gpusolver_tests` 216/216 on the box); Metal bitwise unchanged; `GPUSOLVER_HAS_GPU_DEVICE`, `linux-clang-cuda`, CI `cuda-compile`. Tuned defaults: f = 0.9, 8 parts, one wave of blocks per part, output rows in mapped host memory, 4-lane shard syncs. S3: 4.7× `cpu` per iteration and to 0.3% pot (best responses excluded), S4 4.5× |
 | P5 | **Deprioritized (2026-12-06); after P4b and the first Slint waves.** Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves, UTF-8 paths), clang-cl build, `isolver` (UTF-8 `argv` and paths through `wmain` or a UTF-8 code-page manifest; Ctrl-C through the CRT's SIGINT; Windows versions of the POSIX `sh` tests `isolver_sigint` and `isolver_rescue`), CUDA with MSVC host; CI on GitHub's Windows runners | one package | Windows (the box's dual boot): tests green; CUDA hybrid green on the RTX 5070 |
 | Engine follow-ups | CUDA `spot::estimate`, the automatic cpu/hybrid rule, process-wide device memory, per-half shard syncs, Linux nice-based G-QoS, `peak_rss_bytes` on Linux, load-sensitive macOS tests | one package (eng/followups) | **Done 2026-12-06** (eng_followups.md), merged with the GUI's S2: on the box `gpusolver_cuda_tests` 33/33 including the half-sync and shared-memory tests; S3 best response 270.8 → 157.8 ms per call, ms/iteration unchanged; Metal bitwise identical to main on S1-S3 and R2 |
-| later | unified-memory CUDA mode (Grace/GB10); GPU best response; 16-bit GPU storage (§5.7); measured CUDA thresholds for the automatic backend (§5.7); a self-hosted CUDA runner if the box becomes always-on | – | – |
+| next | GPU best response (§5.2), after S2; CUDA Graph replay as a possible follow-up | one package | – |
+| later | unified-memory CUDA mode (Grace/GB10); adaptive CPU/GPU split and out-of-core streaming (§5.7, deferred); 16-bit GPU storage (§5.7); measured CUDA thresholds for the automatic backend (§5.7); a self-hosted CUDA runner if the box becomes always-on | – | – |
 
 Ordering with the GUI work (decided 2026-12-05): **P1–P4 come before Waves 2–3.** Changed 2026-12-06: the
 Slint GUI's S0 ran alongside P2b, P3 and P4a (gui.md decision 8). E5 (packaging and
