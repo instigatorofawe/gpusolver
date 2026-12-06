@@ -77,7 +77,8 @@ func writeSnapshot(_ image: CGImage, _ name: String) {
 
     @Test func modesAndFallbacks() {
         let ev = GridRenderModel.make(node: root, seat: 0, mode: .ev)
-        #expect(ev.mode == .ev && ev.heatScale?.kind == .diverging && ev.heatScale?.centre == 0)
+        #expect(ev.mode == .ev && ev.heatScale?.kind == .diverging)
+        #expect(ev.heatScale?.centre == HandMath.summary(root, seat: 0).ev)   // U2-6: the range EV
         #expect(ev.cells.filter { $0.state == .normal }.allSatisfy { $0.heat != nil && $0.corner != nil })
         let eq = GridRenderModel.make(node: root, seat: 0, mode: .equity)
         #expect(eq.heatScale?.centre == 0.5)
@@ -91,6 +92,33 @@ func writeSnapshot(_ image: CGImage, _ name: String) {
         let fh = GridRenderModel.make(node: facing, seat: 0, mode: .strategy, options: GridOptions(weightMode: .fillHeight))
         let agg = HandMath.classGrid(facing, seat: 0)
         for (c, a) in zip(fh.cells, agg) where c.state == .normal { #expect(c.fill == a.weight) }
+    }
+
+    /// U2-6: class EVs are pot shares (>= 0, C5), so a scale centred at 0 put every class in its upper third.
+    /// Centred at the range EV, every fixture node uses both halves and most of the scale.
+    @Test func evHeatUsesTheScale() throws {
+        for name in ["nav_root.json", "nav_X_B18.json", "nav_X_B18_C_D8d.json"] {
+            let node = try Fixtures.nav(name).node
+            for seat in 0..<node.seats.count {
+                let m = GridRenderModel.make(node: node, seat: seat, mode: .ev)
+                let scale = try #require(m.heatScale)
+                let pos = HandMath.classGrid(node, seat: seat).filter(\.inRange).compactMap(\.ev).map(scale.position)
+                let lo = try #require(pos.min()), hi = try #require(pos.max())
+                #expect(lo < 0.5 && hi > 0.5, "\(name) seat \(seat): \(lo)...\(hi)")
+                #expect(hi - lo >= 0.5, "\(name) seat \(seat): \(lo)...\(hi)")
+                #expect(lo < 0.01 || hi > 0.99)   // symmetric around the centre: one end is reached
+            }
+        }
+    }
+
+    @Test func actionNumbersUseNumberFormat() {
+        let m = GridRenderModel.make(node: root, seat: 0, mode: .strategy)
+        let line = try! #require(m.cells.first { $0.state == .normal && $0.actionLine != nil }?.actionLine)
+        #expect(line.contains("0.") && !line.contains(" ."), "\(line)")   // C6 §5: "B18 0.39 X 0.61"
+        let de = GridRenderModel.make(node: root, seat: 0, mode: .strategy,
+                                      options: GridOptions(format: NumberFormat(locale: Locale(identifier: "de_DE"))))
+        let deLine = try! #require(de.cells.first { $0.state == .normal && $0.actionLine != nil }?.actionLine)
+        #expect(deLine.contains("0,"), "\(deLine)")
     }
 
     @Test func actionFilterDims() {

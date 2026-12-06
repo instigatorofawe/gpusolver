@@ -31,7 +31,8 @@ Semantics follow Pio (green check/call, red family for bets and raises with larg
   (default) | `relative (Pio)`; relative assigns the ramp's shades to the node's bets in size order, spread
   over the ramp.
 - Overrides (Pio 3.8 has per-size colours): any key above or an exact size (`bet:75%`) can be overridden in
-  Settings; overrides are stored as `{key → hex}` in the app's settings, never in solution files.
+  Settings; overrides are stored as `{key → hex}` in the app's settings (preference
+  `appearance.paletteOverrides`, a JSON object; editor in U4b / U8, gui.md U1-8), never in solution files.
 - Contrast (corrected by U2, gui.md Appendix B U2-1): every swatch is ≥ 3:1 against at least one of the light
   (`#FFFFFF`) and dark (`#1E1E1E`) cell backgrounds, and its label colour (black or white, whichever is
   more legible) reaches 4.5:1 on it; checked by a unit test over both presets. (The first text asked for
@@ -47,13 +48,15 @@ fold / check / call. C1 `SizeBucket`, SuiteCore `SizeBucket`. Edges editable (*D
 | View | Scale | Palette | Centre |
 |---|---|---|---|
 | Range (weight / reach) | sequential | dark blue → teal → yellow | – |
-| EV | diverging | purple ← grey → green | 0 chips (or 0% pot) |
+| EV | diverging | purple ← grey → green | the seat's range EV at the node (U2-6) |
 | Equity | diverging | purple ← grey → green | 50% |
 | EQR (v0.2) | diverging | purple ← grey → green | 1.0 |
 | Compare EV (v0.2) | diverging | purple ← grey → green | 0 |
 
 Scale per node by default (min/max of present combos, symmetric around the centre for diverging); fixed
-scales by option. Pio's classic EV scale is red → yellow → green from 0 to the pot (§7 item 4); offered as
+scales by option. EV centre (corrected by U2, gui.md Appendix B U2-6): C5 EVs are pot shares ≥ 0 (fold = 0),
+so a centre of 0 left every class in the upper third of the scale; centred at the range EV, the map shows
+which classes do better or worse than the range as a whole. Pio's classic EV scale is red → yellow → green from 0 to the pot (§7 item 4); offered as
 preset *Pio heat* (setting), not the default (red collides with the bet family).
 
 ## 4. Numbers

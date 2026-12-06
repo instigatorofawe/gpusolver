@@ -1,7 +1,9 @@
 // Settings scene (⌘,; gui.md §2.13 "Settings", Pio's grouping): Appearance, Data presentation, Solver,
-// Files, Shortcuts. Values live in UserDefaults under the keys of `Pref`; views read them with @AppStorage,
-// and `Preferences.current` turns them into the presentation values PokerUI takes (ActionPalette,
-// GridOptions, ValueDisplay).
+// Files, Shortcuts. Values live in UserDefaults under the keys of `Pref`; the panes edit them with
+// @AppStorage, `Preferences.current` turns them into the presentation values PokerUI takes (ActionPalette,
+// GridOptions, ValueDisplay), and open windows read `PreferencesStore.shared.current`, which follows every
+// change, so a new palette or band order redraws the open grids at once.
+import Observation
 import AppKit
 import SwiftUI
 import PokerUI
@@ -17,6 +19,9 @@ public enum Pref {
     public static let fourColorDeck = "appearance.fourColorDeck"     // Bool
     public static let heatPalette = "appearance.heatPalette"         // HeatScale.Palette raw value
     public static let actionNumbers = "appearance.actionNumbers"     // Bool: per-action numbers in wide cells
+    /// JSON object {palette key ("bet.le50") or exact size ("bet:75%") → "#RRGGBB"} (C6 §1 overrides).
+    /// No editor yet (U4b / U8 add it); set with `defaults write` or `Preferences.encodeOverrides`.
+    public static let paletteOverrides = "appearance.paletteOverrides"
     // Data presentation
     public static let units = "data.units"                           // Units raw value
     public static let refreshOn = "data.refreshOn"                   // "hover" | "click"
@@ -40,7 +45,7 @@ public enum Pref {
     public static let defaults: [String: Any] = [
         palettePreset: PalettePreset.classic.rawValue, sizeShading: SizeShading.absolute.rawValue,
         bandOrder: BandOrder.aggressiveFirst.rawValue, cellWeight: CellWeightMode.none.rawValue,
-        fourColorDeck: false, heatPalette: HeatScale.Palette.standard.rawValue, actionNumbers: true,
+        paletteOverrides: "{}", fourColorDeck: false, heatPalette: HeatScale.Palette.standard.rawValue, actionNumbers: true,
         units: Units.chips.rawValue, refreshOn: "hover", showFoldedHands: false,
         nodeIDForm: PioNodeID.Form.pio.rawValue,
         backend: "hybrid", performance: PerformanceProfile.balanced.rawValue, threads: 0, accuracy: 0.3,
@@ -71,7 +76,8 @@ public struct Preferences: Equatable {
         func s(_ k: String) -> String { d.string(forKey: k) ?? (Pref.defaults[k] as? String ?? "") }
         return Preferences(
             palette: ActionPalette(preset: PalettePreset(rawValue: s(Pref.palettePreset)) ?? .classic,
-                                   shading: SizeShading(rawValue: s(Pref.sizeShading)) ?? .absolute),
+                                   shading: SizeShading(rawValue: s(Pref.sizeShading)) ?? .absolute,
+                                   overrides: decodeOverrides(s(Pref.paletteOverrides))),
             bandOrder: BandOrder(rawValue: s(Pref.bandOrder)) ?? .aggressiveFirst,
             cellWeight: CellWeightMode(rawValue: s(Pref.cellWeight)) ?? .none,
             fourColorDeck: d.bool(forKey: Pref.fourColorDeck),
@@ -81,12 +87,51 @@ public struct Preferences: Equatable {
             nodeIDForm: PioNodeID.Form(rawValue: s(Pref.nodeIDForm)) ?? .pio)
     }
 
+    /// `{"bet.le50": "#E5674A", "bet:75%": "#AA0000"}` → overrides; malformed entries are skipped.
+    public static func decodeOverrides(_ json: String) -> [String: RGB] {
+        guard let d = json.data(using: .utf8),
+              let o = try? JSONDecoder().decode([String: String].self, from: d) else { return [:] }
+        return o.compactMapValues(RGB.init(hex:))
+    }
+    public static func encodeOverrides(_ o: [String: RGB]) -> String {
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys
+        return (try? e.encode(o.mapValues(\.hex))).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
     public func gridOptions(units: Units, bigBlind: Double, filter: Set<Int>) -> GridOptions {
         GridOptions(palette: palette, bandOrder: bandOrder, weightMode: cellWeight, units: units, bigBlind: bigBlind,
                     heatPalette: heatPalette, actionFilter: filter, showActionNumbers: actionNumbers)
     }
     public func display(units: Units, bigBlind: Double) -> ValueDisplay {
         ValueDisplay(units: units, bigBlind: bigBlind, palette: palette, bandOrder: bandOrder)
+    }
+}
+
+/// The presentation settings as open windows see them: re-read whenever UserDefaults change (Settings
+/// writes through @AppStorage), published only when they differ, so views that read `current` in `body`
+/// redraw on a settings change and on nothing else.
+@MainActor @Observable
+public final class PreferencesStore {
+    public static let shared = PreferencesStore()
+    public private(set) var current: Preferences
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored nonisolated(unsafe) private var observer: NSObjectProtocol?
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        current = Preferences.current(defaults)
+        observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil,
+                                                          queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reload() }
+        }
+    }
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+
+    /// Re-reads the defaults (also called by the notification).
+    public func reload() {
+        let p = Preferences.current(defaults)
+        if p != current { current = p }
     }
 }
 

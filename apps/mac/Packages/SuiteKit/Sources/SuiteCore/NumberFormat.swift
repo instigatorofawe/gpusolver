@@ -35,6 +35,9 @@ public struct NumberFormat: Sendable {
 
     /// Frequencies and equity, from a fraction: 1 decimal ("44.7%").
     public func percent(_ fraction: Double) -> String { fixed(fraction * 100, 1) + "%" }
+    /// A frequency as a plain fraction with `digits` decimals ("0.39"; "0,39" in de_DE), for the per-action
+    /// numbers of wide strategy cells (C6 §5).
+    public func fraction(_ f: Double, digits: Int = 2) -> String { fixed(f, digits, grouping: false) }
     /// EQR as a percentage without decimals ("112%").
     public func eqr(_ ratio: Double) -> String { fixed(ratio * 100, 0) + "%" }
     /// Weighted combos, 1 decimal ("93.1").

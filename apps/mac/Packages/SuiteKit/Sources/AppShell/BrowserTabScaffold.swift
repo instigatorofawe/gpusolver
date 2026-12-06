@@ -2,6 +2,7 @@
 // the three autosaving SplitContainers: line view on top; grid, node panel and view buttons in the centre;
 // action summary, combo detail and the dock below. U4a / U4b replace the content with BrowserFeature
 // (BrowserModel, node field, vertical browsing, view column, context menus); the splits stay.
+import AppKit
 import SwiftUI
 import PokerUI
 import SuiteCore
@@ -51,34 +52,105 @@ struct BrowserTabScaffold: View {
     }
 
     var display: ValueDisplay {
-        Preferences.current().display(units: ws.units, bigBlind: ws.spot?.game.bb ?? 2)
+        PreferencesStore.shared.current.display(units: ws.units, bigBlind: ws.spot?.game.bb ?? 2)
     }
 }
 
 struct IdentifiedPath: Identifiable { let path: NodePath; var id: String { path.string } }
 
-/// Bare keys of the browser (gui.md §2.5): 1–9 take an action, ⌫ goes up, Esc clears, Space cycles units.
-struct BrowserKeys: View {
+/// Bare keys of the browser (gui.md §2.5, deviation U1-4): 1–9 take an action, ⌫ goes up one node, Esc
+/// clears the selection, Space cycles the units.
+///
+/// They are read by a local NSEvent monitor scoped to this window, not by SwiftUI `onKeyPress`: the panes sit
+/// in separate NSHostingControllers inside SplitContainer, so a key the focused view (e.g. the grid) does not
+/// handle never reaches a SwiftUI ancestor across that boundary, and a focusable sibling never gets focus.
+/// The monitor sees the key before the responder chain and passes it on (returns the event) unless the
+/// browser takes it: never while a text view is first responder (`NSText`, field editors) or
+/// `Workspace.textInputActive`, with a sheet attached, or for another window (popovers and alerts are
+/// their own windows). U4a reuses this pattern for its own bare keys.
+enum BrowserKey: Equatable {
+    case takeAction(Int)   // 0-based
+    case up, clear, cycleUnits
+
+    /// The browser key of a key press; nil for anything with ⌘ ⌥ ⌃ ⇧ or another key.
+    static func from(characters: String?, modifiers: NSEvent.ModifierFlags) -> BrowserKey? {
+        guard modifiers.intersection([.command, .option, .control, .shift]).isEmpty,
+              let c = characters, c.unicodeScalars.count == 1, let u = c.unicodeScalars.first else { return nil }
+        switch u.value {
+        case 0x31...0x39: return .takeAction(Int(u.value) - 0x31)
+        case 0x7F, 0x08: return .up          // ⌫ (forward delete is 0xF728, not mapped)
+        case 0x1B: return .clear
+        case 0x20: return .cycleUnits
+        default: return nil
+        }
+    }
+
+    /// Applies the key to `ws`; false = not taken (the event goes on to the responder chain).
+    @MainActor func apply(to ws: Workspace, numberKeys: Bool = true, isRepeat: Bool = false) -> Bool {
+        guard ws.tab == .browser, !ws.textInputActive, ws.nav != nil else { return false }
+        switch self {
+        case .takeAction(let i):
+            guard numberKeys, ws.can(.takeAction), let h = ws.nav?.node.header, h.actions.indices.contains(i)
+            else { return false }
+            // A held key or a press while the next node loads would act on the old node: swallow it.
+            if !isRepeat && !ws.navigating { ws.take(actionIndex: i) }
+            return true
+        case .up:
+            guard ws.can(.upOneNode) else { return false }
+            ws.perform(.upOneNode)
+            return true
+        case .clear:
+            guard ws.can(.clearSelection) else { return false }
+            ws.perform(.clearSelection)
+            return true
+        case .cycleUnits:
+            guard !isRepeat else { return true }
+            ws.perform(.cycleUnits)
+            return true
+        }
+    }
+}
+
+/// Installs the browser's key monitor while the browser is in a window (`.background(BrowserKeys(ws:))`).
+struct BrowserKeys: NSViewRepresentable {
     let ws: Workspace
-    @AppStorage(Pref.numberKeys) private var numberKeys = true
-    var body: some View {
-        Color.clear
-            .focusable()
-            .focusEffectDisabled()
-            .onKeyPress(phases: .down) { press in
-                guard !ws.textInputActive, press.modifiers.isEmpty else { return .ignored }
-                switch press.key {
-                case .delete: ws.perform(.upOneNode); return .handled
-                case .escape: ws.perform(.clearSelection); return .handled
-                case .space: ws.perform(.cycleUnits); return .handled
-                default:
-                    if numberKeys, let d = Int(press.characters), (1...9).contains(d) {
-                        ws.take(actionIndex: d - 1)
-                        return .handled
-                    }
-                    return .ignored
-                }
+
+    func makeNSView(context: Context) -> MonitorView {
+        let v = MonitorView()
+        v.ws = ws
+        return v
+    }
+    func updateNSView(_ v: MonitorView, context: Context) { v.ws = ws }
+    static func dismantleNSView(_ v: MonitorView, coordinator: ()) { v.removeMonitor() }
+
+    final class MonitorView: NSView {
+        weak var ws: Workspace?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeMonitor()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+                nonisolated(unsafe) let event = e   // local monitors run on the main thread
+                let taken = MainActor.assumeIsolated { self?.take(event) ?? false }
+                return taken ? nil : e
             }
+        }
+        func removeMonitor() {
+            if let m = monitor { NSEvent.removeMonitor(m) }
+            monitor = nil
+        }
+
+        /// True when the browser took the key (the event is then consumed).
+        func take(_ e: NSEvent) -> Bool {
+            guard e.type == .keyDown, let ws, let w = window, e.window === w, w.attachedSheet == nil,
+                  !(w.firstResponder is NSText),
+                  let key = BrowserKey.from(characters: e.charactersIgnoringModifiers, modifiers: e.modifierFlags)
+            else { return false }
+            let numberKeys = UserDefaults.standard.object(forKey: Pref.numberKeys) as? Bool ?? true
+            return key.apply(to: ws, numberKeys: numberKeys, isRepeat: e.isARepeat)
+        }
     }
 }
 
@@ -94,7 +166,7 @@ struct GridArea: View {
     }
 
     var body: some View {
-        let prefs = Preferences.current()
+        let prefs = PreferencesStore.shared.current
         var opts = prefs.gridOptions(units: ws.units, bigBlind: ws.spot?.game.bb ?? 2, filter: ws.actionFilter)
         let _ = (opts.weightMode = ws.cellWeight)
         let model = GridRenderModel.make(node: nav.node, seat: seat, mode: GridMode(ws.viewMode), options: opts)
@@ -129,7 +201,7 @@ struct NodePanel: View {
     let node: NodeSnapshot
     var body: some View {
         let f = NumberFormat()
-        let display = Preferences.current().display(units: ws.units, bigBlind: ws.spot?.game.bb ?? 2)
+        let display = PreferencesStore.shared.current.display(units: ws.units, bigBlind: ws.spot?.game.bb ?? 2)
         VStack(alignment: .leading, spacing: 8) {
             Text("Node").font(.headline)
             BoardSlots(cards: node.header.board, size: .small)
@@ -203,7 +275,7 @@ struct SummaryAndDetail: View {
         VStack(alignment: .leading, spacing: 6) {
             if node.header.kind == .decision {
                 ActionSummary(items: ActionSummaryItem.items(node), pot: node.header.pot,
-                              display: Preferences.current().display(units: ws.units, bigBlind: ws.spot?.game.bb ?? 2),
+                              display: PreferencesStore.shared.current.display(units: ws.units, bigBlind: ws.spot?.game.bb ?? 2),
                               filter: Binding(get: { ws.actionFilter }, set: { ws.actionFilter = $0 }))
             }
             if ws.panels.comboDetail {
@@ -223,7 +295,7 @@ struct DetailPane: View {
         let k = ws.grid.detailClass
         ComboDetail(detail: k.map { HandMath.classDetail(node, seat: seat, handClass: $0) },
                     actions: seat == node.header.actor ? node.header.actions : [], pot: node.header.pot,
-                    display: Preferences.current().display(units: ws.units, bigBlind: ws.spot?.game.bb ?? 2),
+                    display: PreferencesStore.shared.current.display(units: ws.units, bigBlind: ws.spot?.game.bb ?? 2),
                     caption: "at \(PioNodeID.pio(node.header.path))", frozen: ws.grid.frozen)
     }
 }

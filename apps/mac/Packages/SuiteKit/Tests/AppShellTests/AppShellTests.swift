@@ -20,7 +20,7 @@ import SuiteCoreTesting
     /// System items the menu bar already has (DocumentGroup, Settings, Window, Edit).
     @Test func noClashWithSystemItems() {
         let system: Set<String> = ["⌘N", "⌘O", "⌘S", "⇧⌘S", "⌥⇧⌘S", "⌘W", "⌘Q", "⌘H", "⌥⌘H", "⌘M", "⌘,", "⌘Z", "⇧⌘Z",
-                                   "⌘X", "⌘C", "⌘V", "⌘A", "⌃⌘F", "⌘P"]
+                                   "⌘X", "⌘C", "⌘V", "⌘A", "⌃⌘F", "⌘P", "⇧⌘\\"]
         for c in AppCommand.allCases where !c.isSystemProvided {
             guard let s = c.shortcut else { continue }
             #expect(!system.contains(s.description), "\(c) takes system shortcut \(s)")
@@ -90,6 +90,16 @@ import SuiteCoreTesting
         let r = MenuAudit.audit(m)
         #expect(r.ok && r.entries.count == 3)
         #expect(r.entries[2].shortcut == "⌘↑")
+    }
+    /// Items AppKit inserts only while a menu is open still count in the window states of the live audit.
+    @Test func appKitInsertedItemsCount() {
+        let m = bar([("View", [item("Grab Full Screen", "f", [.command, .control])])])
+        #expect(MenuAudit.audit(m).ok)
+        let r = MenuAudit.audit(m, includeAppKitItems: true)
+        #expect(r.duplicates.count == 1 && r.duplicates[0].contains { $0.path == "View > Enter Full Screen (AppKit)" })
+        // Present in the walk: not added twice.
+        let real = bar([("View", [item("Enter Full Screen", "f", [.command, .control])])])
+        #expect(MenuAudit.audit(real, includeAppKitItems: true).ok)
     }
 }
 
@@ -198,6 +208,30 @@ import SuiteCoreTesting
         #expect(!CloseGuardRegistry.shared.pending.contains { $0 === g })
     }
 
+    /// A miniaturized window reports isVisible == false; quitting must still ask about its solve.
+    final class MinimizedWindow: NSWindow { override var isMiniaturized: Bool { true } }
+
+    @Test func quitReviewCoversMinimizedWindows() async {
+        let w = MinimizedWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                                styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: true)
+        w.isReleasedWhenClosed = false
+        #expect(!w.isVisible && CloseGuardCoordinator.isOpen(w))
+        let g = CloseGuardCoordinator(needsConfirmation: { true })
+        g.install(on: w)
+        #expect(CloseGuardRegistry.shared.pending.contains { $0 === g })
+        #expect(await CloseGuardRegistry.shared.reviewForTermination { _ in .cancel } == false)
+        // A window that was never shown (or was closed) is not open.
+        let hidden = window()
+        #expect(!CloseGuardCoordinator.isOpen(hidden) && !CloseGuardCoordinator.isOpen(nil))
+        g.needsConfirmation = { false }
+    }
+
+    @Test func runningSolveAlertOffersStopAndSave() {
+        let a = CloseGuardCoordinator.alert(for: "S3", running: true)
+        #expect(a.buttons.map(\.title) == ["Stop and Save…", "Cancel", "Don’t Save"])
+        #expect(CloseGuardCoordinator.alert(for: "S3").buttons.first?.title == "Save Solution…")
+    }
+
     @Test func splitContainerAutosaves() async throws {
         let name = "test.split.\(UUID().uuidString)"
         let key = AutosavingSplitViewController.defaultsKey(name)
@@ -276,6 +310,107 @@ import SuiteCoreTesting
         ws.textInputActive = true
         #expect(!ws.can(.upOneNode))                       // typing: browsing keys off
         ws.shutdown()
+    }
+
+    @Test func runningSolveAndRebuildAsk() async throws {
+        let (ws, file) = try workspace()
+        defer { withExtendedLifetime(file) {} }
+        ws.perform(.buildTree)
+        await wait(ws) { ws.jobState == .ready }
+        #expect(!ws.closeNeedsConfirmation)
+        ws.perform(.go)
+        await wait(ws) { ws.jobState == .running }
+        #expect(ws.isSolving && ws.closeNeedsConfirmation && !ws.hasUnsavedSolve)   // D25: running asks too
+        ws.perform(.stop)
+        await wait(ws) { ws.jobState == .stopped }
+        #expect(ws.hasUnsavedSolve && ws.closeNeedsConfirmation)
+        // Reset Solution over an unsaved solve asks; Cancel keeps it.
+        var asked = 0
+        var answer = CloseDecision.cancel
+        ws.confirmDiscard = { done in asked += 1; done(answer) }
+        ws.perform(.resetSolution)
+        #expect(asked == 1 && ws.jobState == .stopped && ws.hasUnsavedSolve)
+        answer = .discard
+        ws.perform(.resetSolution)
+        await wait(ws) { ws.jobState == .ready }
+        #expect(asked == 2 && ws.jobState == .ready && !ws.hasUnsavedSolve)
+        // Nothing to lose: no question.
+        ws.perform(.buildTree)
+        #expect(asked == 2)
+        ws.shutdown()
+    }
+
+    @Test func browserBareKeys() async throws {
+        #expect(BrowserKey.from(characters: "1", modifiers: []) == .takeAction(0))
+        #expect(BrowserKey.from(characters: "9", modifiers: []) == .takeAction(8))
+        #expect(BrowserKey.from(characters: "0", modifiers: []) == nil)
+        #expect(BrowserKey.from(characters: "1", modifiers: .command) == nil)
+        #expect(BrowserKey.from(characters: "\u{7F}", modifiers: []) == .up)
+        #expect(BrowserKey.from(characters: "\u{1B}", modifiers: []) == .clear)
+        #expect(BrowserKey.from(characters: " ", modifiers: []) == .cycleUnits)
+        #expect(BrowserKey.from(characters: "a", modifiers: []) == nil)
+
+        let (ws, file) = try workspace()
+        defer { withExtendedLifetime(file) {} }
+        ws.perform(.buildTree)
+        await wait(ws) { ws.jobState == .ready && ws.nav != nil && !ws.navigating }
+        // Not in the browser tab: keys pass through.
+        #expect(!BrowserKey.takeAction(0).apply(to: ws))
+        ws.tab = .browser
+        #expect(!BrowserKey.clear.apply(to: ws))           // nothing to clear: Esc passes on
+        #expect(!BrowserKey.up.apply(to: ws))              // at the root
+
+        // Through the window's key monitor, as the app receives them.
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled],
+                         backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        let monitor = BrowserKeys.MonitorView()
+        monitor.ws = ws
+        w.contentView?.addSubview(monitor)
+        w.orderFront(nil)
+        func key(_ c: String, code: UInt16, repeat r: Bool = false) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                             windowNumber: w.windowNumber, context: nil, characters: c,
+                             charactersIgnoringModifiers: c, isARepeat: r, keyCode: code)!
+        }
+        #expect(monitor.take(key("1", code: 18)))
+        await wait(ws) { !ws.path.isRoot && !ws.navigating }
+        #expect(!ws.path.isRoot && ws.can(.back))
+        #expect(monitor.take(key("\u{7F}", code: 51)))
+        await wait(ws) { ws.path.isRoot && !ws.navigating }
+        #expect(ws.path.isRoot)
+        let u = ws.units
+        #expect(monitor.take(key(" ", code: 49)))
+        #expect(ws.units != u)
+        // Typing: keys go to the text field.
+        ws.textInputActive = true
+        #expect(!monitor.take(key("1", code: 18)))
+        ws.textInputActive = false
+        // Another window's keys are not ours.
+        let other = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        other.isReleasedWhenClosed = false
+        let foreign = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                       windowNumber: other.windowNumber, context: nil, characters: " ",
+                                       charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!
+        #expect(!monitor.take(foreign))
+        monitor.removeMonitor()
+        w.close(); other.close()
+        ws.shutdown()
+    }
+
+    @Test func preferencesStoreFollowsDefaults() throws {
+        let suite = "isolver.test.\(UUID().uuidString)"
+        let d = try #require(UserDefaults(suiteName: suite))
+        defer { d.removePersistentDomain(forName: suite) }
+        Pref.register(in: d)
+        let store = PreferencesStore(defaults: d)
+        #expect(store.current.palette.preset == .classic && store.current.palette.overrides.isEmpty)
+        d.set(PalettePreset.colorBlind.rawValue, forKey: Pref.palettePreset)
+        d.set(Preferences.encodeOverrides(["bet:75%": RGB(hex: "#112233")!]), forKey: Pref.paletteOverrides)
+        store.reload()   // the app gets this from UserDefaults.didChangeNotification
+        #expect(store.current.palette.preset == .colorBlind)
+        #expect(store.current.palette.overrides["bet:75%"] == RGB(hex: "#112233"))
+        #expect(Preferences.decodeOverrides("not json").isEmpty)
     }
 
     @Test func menuStateRouting() throws {

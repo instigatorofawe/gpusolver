@@ -1,6 +1,6 @@
 // WindowCloseGuard (gui.md D25, §3.5; U1 AppKit bridge): DocumentGroup has no should-close hook, so closing
-// a Spot window whose job holds an unsaved solve (Stopped / Finished, not saved) asks "Save Solution…",
-// "Don't Save" or "Cancel". The guard finds the hosting NSWindow through an NSViewRepresentable and puts a
+// a Spot window whose job holds an unsaved solve (Running / Stopping, or Stopped / Finished and not saved)
+// asks "Save Solution…" ("Stop and Save…" while running), "Don't Save" or "Cancel". The guard finds the hosting NSWindow through an NSViewRepresentable and puts a
 // proxy in front of the window's delegate: `windowShouldClose` asks, every other delegate message goes to
 // the original (SwiftUI's) delegate. Quit asks the same question for every such window
 // (ISolverAppDelegate.applicationShouldTerminate).
@@ -20,6 +20,8 @@ public final class CloseGuardCoordinator: NSObject, NSWindowDelegate {
     public var ask: (NSWindow, @escaping @MainActor (CloseDecision) -> Void) -> Void
     /// Name for the alert ("QsJh2h SRP").
     public var documentName: () -> String
+    /// The solve is still running: the alert offers "Stop and Save…" (and `save` stops first).
+    public var isRunning: () -> Bool = { false }
 
     public private(set) weak var window: NSWindow?
     /// SwiftUI's delegate; read by the (nonisolated) forwarding overrides, written only on the main thread.
@@ -81,16 +83,30 @@ public final class CloseGuardCoordinator: NSObject, NSWindowDelegate {
         return super.forwardingTarget(for: s)
     }
 
+    /// The window is still open, so quitting would lose its solve: shown (a background tab counts as
+    /// visible) or minimized (a miniaturized window reports isVisible == false).
+    public static func isOpen(_ w: NSWindow?) -> Bool {
+        guard let w else { return false }
+        return w.isVisible || w.isMiniaturized
+    }
+
     static func sheet(_ window: NSWindow, _ done: @escaping @MainActor (CloseDecision) -> Void) {
-        alert(for: nil).beginSheetModal(for: window) { r in
+        let running = (window.delegate as? CloseGuardCoordinator)?.isRunning() ?? false
+        alert(for: nil, running: running).beginSheetModal(for: window) { r in
             MainActor.assumeIsolated { done(decision(r)) }
         }
     }
-    static func alert(for name: String?) -> NSAlert {
+    static func alert(for name: String?, running: Bool = false) -> NSAlert {
         let a = NSAlert()
-        a.messageText = name.map { "Save the solution of “\($0)” before closing?" } ?? "Save the solution before closing?"
-        a.informativeText = "The solve is not saved. Without saving, it has to be solved again."
-        a.addButton(withTitle: "Save Solution…")
+        if running {
+            a.messageText = name.map { "Stop the solve of “\($0)” and save it before closing?" }
+                ?? "Stop the solve and save it before closing?"
+            a.informativeText = "The solve is still running. Without saving, it has to be solved again."
+        } else {
+            a.messageText = name.map { "Save the solution of “\($0)” before closing?" } ?? "Save the solution before closing?"
+            a.informativeText = "The solve is not saved. Without saving, it has to be solved again."
+        }
+        a.addButton(withTitle: running ? "Stop and Save…" : "Save Solution…")
         a.addButton(withTitle: "Cancel")
         a.addButton(withTitle: "Don’t Save")
         a.buttons[2].hasDestructiveAction = true
@@ -116,9 +132,10 @@ public final class CloseGuardRegistry {
         guards.removeAll { $0.value == nil || $0.value === g }
         guards.append(WeakGuard(value: g))
     }
-    /// Guards of open windows that would lose a solve.
+    /// Guards of open windows that would lose a solve. A minimized window (isVisible == false) or one in a
+    /// background tab still counts: quitting would lose its solve as well.
     public var pending: [CloseGuardCoordinator] {
-        guards.compactMap(\.value).filter { $0.window?.isVisible == true && $0.needsConfirmation() }
+        guards.compactMap(\.value).filter { CloseGuardCoordinator.isOpen($0.window) && $0.needsConfirmation() }
     }
 
     /// Quit: asks per window (Save Solution… / Don't Save / Cancel); Cancel stops the quit.
@@ -126,8 +143,12 @@ public final class CloseGuardRegistry {
         for g in pending {
             let d: CloseDecision
             if let ask { d = await ask(g) } else {
-                g.window?.makeKeyAndOrderFront(nil)
-                d = CloseGuardCoordinator.decision(CloseGuardCoordinator.alert(for: g.documentName()).runModal())
+                if let w = g.window {
+                    if w.isMiniaturized { w.deminiaturize(nil) }
+                    w.makeKeyAndOrderFront(nil)
+                }
+                d = CloseGuardCoordinator.decision(
+                    CloseGuardCoordinator.alert(for: g.documentName(), running: g.isRunning()).runModal())
             }
             switch d {
             case .cancel: return false

@@ -24,8 +24,9 @@ struct SpotWindow: View {
             .onAppear {
                 ws.file = file
                 ws.undoManager = undoManager
-                closeGuard.needsConfirmation = { [ws] in ws.hasUnsavedSolve }
-                closeGuard.save = { [ws] in await ws.saveSolutionInteractively() }
+                closeGuard.needsConfirmation = { [ws] in ws.closeNeedsConfirmation }
+                closeGuard.isRunning = { [ws] in ws.isSolving }
+                closeGuard.save = { [ws] in await ws.stopAndSaveInteractively() }
                 closeGuard.documentName = { [file] in file.document.name ?? "this spot" }
             }
             .onChange(of: undoManager) { _, u in ws.undoManager = u }

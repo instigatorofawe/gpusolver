@@ -57,7 +57,7 @@ public enum GridBenchmark {
             let bands = fr.enumerated().map { GridBand(action: $0.offset, fraction: $0.element, color: palette.color(keys[$0.offset]), dimmed: false) }
             return GridCell(handClass: k, label: k.description, state: .normal, bands: bands, heat: nil, fill: 1,
                             corner: mode == .strategyEV ? String(format: "%.2f", Double(i) * 0.37) : nil,
-                            actionLine: "A975 .\(Int(a * 100)) B91 .\(Int(b * 100)) X .\(Int(c * 100))", dimmed: false,
+                            actionLine: "A975 0.\(Int(a * 100)) B91 0.\(Int(b * 100)) X 0.\(Int(c * 100))", dimmed: false,
                             accessibilityText: k.description)
         }
         return GridRenderModel(mode: mode, cells: cells, heatScale: nil, seatTitle: "OOP (BB) to act", combos: 1000,

@@ -83,7 +83,7 @@ nonisolated public struct GridCell: Sendable, Equatable, Identifiable {
     public var fill: Double
     /// Corner value (Strategy+EV: class EV; heat modes: the value).
     public var corner: String?
-    /// Per-action numbers in band order ("B121 .39 B72 .07 X .54"), shown in wide cells.
+    /// Per-action numbers in band order ("B121 0.39 B72 0.07 X 0.54"), shown in wide cells.
     public var actionLine: String?
     /// Filtered out by the action filter (drawn at 25% opacity).
     public var dimmed: Bool
@@ -116,6 +116,15 @@ nonisolated public struct GridRenderModel: Sendable, Equatable {
                             corner: nil, actionLine: nil, dimmed: false, accessibilityText: "\(k): no data")
         },
         heatScale: nil, seatTitle: "", combos: 0, weightMode: .none)
+
+    /// Centre of the EV heat map: the seat's range EV (HandMath.summary, the value the node panel shows),
+    /// else the combo-weighted mean of the class EVs.
+    static func evCentre(_ node: NodeSnapshot, seat: Int, agg: [HandMath.ClassAggregate]) -> Double {
+        if let ev = HandMath.summary(node, seat: seat).ev, ev.isFinite { return ev }
+        var sum = 0.0, w = 0.0
+        for a in agg where a.inRange { if let ev = a.ev { sum += a.combos * ev; w += a.combos } }
+        return w > 0 ? sum / w : 0
+    }
 
     /// Builds the model for `seat` at `node`. Strategy modes on a non-acting seat fall back to the range
     /// heat map (that seat has no decision here).
@@ -150,7 +159,12 @@ nonisolated public struct GridRenderModel: Sendable, Equatable {
             let values = agg.filter(\.inRange).compactMap(metric)
             switch mode {
             case .range: scale = o.fixedScale ?? HeatScale(kind: .sequential, lower: 0, upper: 1, palette: o.heatPalette)
-            case .ev: scale = o.fixedScale ?? HeatScale.fitting(values, kind: .diverging, centre: 0, palette: o.heatPalette)
+            case .ev:
+                // Centre = the seat's range EV at the node (C6 §3 as corrected by U2-6): under C5 every
+                // class EV is a pot share >= 0, so a scale centred at 0 put every class in its upper third.
+                scale = o.fixedScale ?? HeatScale.fitting(values, kind: .diverging,
+                                                          centre: evCentre(node, seat: seat, agg: agg),
+                                                          palette: o.heatPalette)
             case .equity: scale = o.fixedScale ?? HeatScale.fitting(values, kind: .diverging, centre: 0.5, palette: o.heatPalette)
             case .eqr: scale = o.fixedScale ?? HeatScale.fitting(values, kind: .diverging, centre: 1, palette: o.heatPalette)
             default: break
@@ -206,7 +220,7 @@ nonisolated public struct GridRenderModel: Sendable, Equatable {
                 }
                 let line = o.showActionNumbers
                     ? order.filter { a.mix.indices.contains($0) && a.mix[$0] >= 0.005 }
-                        .map { "\(short(actions[$0])) \(String(format: "%.2f", a.mix[$0]).replacingOccurrences(of: "0.", with: "."))" }
+                        .map { "\(short(actions[$0])) \(f.fraction(a.mix[$0]))" }
                         .joined(separator: " ")
                     : nil
                 cells.append(GridCell(handClass: k, label: label, state: .normal, bands: bands, heat: nil, fill: fill,

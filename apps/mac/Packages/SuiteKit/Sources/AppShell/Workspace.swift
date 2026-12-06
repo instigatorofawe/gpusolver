@@ -94,10 +94,18 @@ public final class Workspace {
     // MARK: Job
 
     public var jobState: JobState { progress.state }
-    /// Closing would lose a solve (D25).
+    /// A finished or stopped solve that is not saved (Save Solution… applies; rebuilding asks first, §2.2).
     public var hasUnsavedSolve: Bool {
         !isBrowseMode && (jobState == .stopped || jobState == .finished) && !solutionSaved
     }
+    /// A solve is running or stopping; closing would discard it as well.
+    public var isSolving: Bool { !isBrowseMode && (jobState == .running || jobState == .stopping) }
+    /// Closing the window or quitting asks first (D25): an unsaved solve, or one still running (on S4 that
+    /// can be many minutes of work).
+    public var closeNeedsConfirmation: Bool { hasUnsavedSolve || isSolving }
+    /// Asks before Build / Reset Solution discards an unsaved solve (§2.2). nil = an alert on the key
+    /// window; tests inject an answer.
+    public var confirmDiscard: ((@escaping @MainActor (CloseDecision) -> Void) -> Void)?
 
     public var spot: SpotSpec? { file?.document.spot }
 
@@ -139,6 +147,47 @@ public final class Workspace {
     public func setPerformance(_ p: PerformanceProfile) {
         performance = p
         job?.setPerformance(p, threads: nil)
+    }
+
+    /// Build / Reset Solution: over an unsaved solve, asks "Save Solution… / Cancel / Discard and Rebuild".
+    func buildConfirmingDiscard() {
+        guard hasUnsavedSolve else { build(); return }
+        let ask = confirmDiscard ?? Workspace.discardAlert
+        ask { [weak self] d in
+            guard let self else { return }
+            switch d {
+            case .cancel: break
+            case .discard: self.build()
+            case .save: Task { @MainActor in if await self.saveSolutionInteractively() { self.build() } }
+            }
+        }
+    }
+
+    static func discardAlert(_ done: @escaping @MainActor (CloseDecision) -> Void) {
+        let a = NSAlert()
+        a.messageText = "Save the solution before rebuilding?"
+        a.informativeText = "Rebuilding the tree discards the current solve, which is not saved."
+        a.addButton(withTitle: "Save Solution…")
+        a.addButton(withTitle: "Cancel")
+        a.addButton(withTitle: "Discard and Rebuild")
+        a.buttons[2].hasDestructiveAction = true
+        if let w = NSApp.keyWindow, w.attachedSheet == nil {
+            a.beginSheetModal(for: w) { r in MainActor.assumeIsolated { done(CloseGuardCoordinator.decision(r)) } }
+        } else {
+            done(CloseGuardCoordinator.decision(a.runModal()))
+        }
+    }
+
+    /// Close guard "Stop and Save…": stops a running solve, waits for Stopped, then Save Solution….
+    public func stopAndSaveInteractively() async -> Bool {
+        if isSolving {
+            stop()
+            for _ in 0..<600 where !(jobState == .stopped || jobState == .finished || jobState == .failed) {
+                try? await Task.sleep(for: .milliseconds(50))
+                pollOnce()
+            }
+        }
+        return await saveSolutionInteractively()
     }
 
     func report(_ e: SolverError) { statusMessage = e.message.isEmpty ? "\(e.code)" : e.message }
@@ -390,10 +439,10 @@ public final class Workspace {
         case .clearSelection:
             if !grid.clear() { actionFilter = [] }
         case .refreshValues: refreshValues()
-        case .buildTree: build()
+        case .buildTree: buildConfirmingDiscard()
         case .go: go()
         case .stop: stop()
-        case .resetSolution: build()
+        case .resetSolution: buildConfirmingDiscard()
         case .perfBackground: setPerformance(.background)
         case .perfBalanced: setPerformance(.balanced)
         case .perfMax: setPerformance(.max)
