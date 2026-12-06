@@ -19,6 +19,7 @@
 #include "app/spot_document.hpp"
 #include "document.hpp"
 #include "file_dialog.hpp"
+#include "gate_nav.hpp"  // S2 U4a
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 
@@ -997,6 +998,7 @@ void Gate::build_steps() {
     // File ▸ Save Solution... through the app core's asynchronous save (JobModel::save_solution).
     scripted->answers.push_back(docs / "gate_solution");
     A->command("file.save_solution");
+    accept_save_sheet(*A);  // S2 U4a: the Save Solution sheet comes first
     return true;
   });
   add(
@@ -1059,6 +1061,25 @@ void Gate::build_steps() {
         return true;
       },
       300);
+  // ---- S2 U4a: browser navigation and the solution files (gate_nav.cpp), on the solved first window.
+  GateHooks h;
+  h.app = &app;
+  h.doc = A;
+  h.docs = docs;
+  h.add = [add](std::string n, std::function<bool()> f, int t) { add(std::move(n), std::move(f), t); };
+  h.record = [this](const std::string& f, bool p, const std::string& d) { record(f, p, d); };
+  h.info = [this](const std::string& f, const std::string& d) { info(f, d); };
+  h.shot = [this](const slint::Window& w, const std::string& n) { return shot(w, n); };
+  h.saw = [this](const std::string& e) { return saw(e); };
+  h.saw_prefix = [this](const std::string& e) { return saw_prefix(e); };
+  h.clear_events = [this] { events.clear(); };
+  h.waited = [this] { return waited; };
+  h.chord = [](slint::Window& w, const gs::app::Shortcut& s) { chord(w, s); };
+  h.answer_dialog = [this](fs::path p) {
+    if (scripted) scripted->answers.push_back(std::move(p));
+  };
+  add_u4a_steps(h);
+  // ---- end U4a
 }
 
 }  // namespace

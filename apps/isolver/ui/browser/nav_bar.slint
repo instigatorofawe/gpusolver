@@ -1,0 +1,124 @@
+// S2 U4a: the browser's navigation bar (gui.md §2.5 "Line view", "Node field"): Back / Forward over the
+// history, the line view (re-branch by clicking an action in any box, a chance box opens the card picker),
+// the thin progress bar of the progress-bar-and-dim rule (§3.6: a navigation pending > 150 ms), the node
+// field (Pio "r:0:c:b18" or canonical "X/B18", per Settings) with Copy Node ID, the vertical-browsing hint
+// and the last card navigation's note or error.
+import { Button, LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { LineView, LineBoxData } from "../components/line_view.slint";
+import { BrowserNav } from "nav_state.slint";
+
+export component NavBar inherits Rectangle {
+    in property <bool> has-source;
+    in property <[LineBoxData]> line-boxes;
+    in-out property <string> node-path;
+    in property <string> error-text;
+    in property <string> tip-copy-node;
+    callback command(string);
+    callback node-entered(string);
+    callback line-action-clicked(int, int);
+    callback line-chance-clicked(int);
+    callback line-box-clicked(int);
+    out property <length> line-x: line.absolute-position.x;
+    out property <length> line-y: line.absolute-position.y;
+    out property <length> line-box-width: line.box-width;
+    out property <length> back-x: back.absolute-position.x + back.width / 2;
+    out property <length> back-y: back.absolute-position.y + back.height / 2;
+    out property <length> forward-x: fwd.absolute-position.x + fwd.width / 2;
+    out property <length> forward-y: fwd.absolute-position.y + fwd.height / 2;
+    out property <bool> progress-visible: BrowserNav.busy;
+    public function focus-node-field() { node-field.focus(); }
+    background: Theme.panel-bg;
+
+    VerticalLayout {
+        HorizontalLayout {
+            vertical-stretch: 1;
+            padding-left: 4px;
+            padding-right: 6px;
+            padding-top: 3px;
+            padding-bottom: 1px;
+            spacing: 6px;
+            VerticalLayout {
+                width: 26px;
+                spacing: 4px;
+                alignment: start;
+                back := Button {
+                    text: "‹";
+                    enabled: BrowserNav.can-back;
+                    clicked => { BrowserNav.back(); }
+                    accessible-label: "Back";
+                    Tooltip { text: @markdown("Back (Navigate ▸ Back)"); }
+                }
+                fwd := Button {
+                    text: "›";
+                    enabled: BrowserNav.can-forward;
+                    clicked => { BrowserNav.forward(); }
+                    accessible-label: "Forward";
+                    Tooltip { text: @markdown("Forward (Navigate ▸ Forward)"); }
+                }
+                Text {
+                    text: BrowserNav.history-text;
+                    color: Theme.text-dim;
+                    font-size: Theme.font-small;
+                    horizontal-alignment: center;
+                }
+            }
+            line := LineView {
+                horizontal-stretch: 1;
+                boxes: line-boxes;
+                action-clicked(b, a) => { root.line-action-clicked(b, a); }
+                chance-clicked(b) => { root.line-chance-clicked(b); }
+                box-clicked(b) => { root.line-box-clicked(b); }
+            }
+            VerticalLayout {
+                width: 250px;
+                spacing: 4px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: "Node"; color: Theme.text-dim; vertical-alignment: center; }
+                    node-field := LineEdit {
+                        enabled: has-source;
+                        text <=> root.node-path;
+                        placeholder-text: "r:0:c:b18 or X/B18";
+                        accepted(t) => { root.node-entered(t); }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Button {
+                        text: "Copy Node ID";
+                        enabled: has-source;
+                        clicked => { root.command("browser.copy_node_id"); }
+                        Tooltip { text: @markdown("\{tip-copy-node}"); }
+                    }
+                }
+                if BrowserNav.card-hint != "": Text {
+                    text: BrowserNav.card-hint + (BrowserNav.typing-pending != "" ? "   typed " + BrowserNav.typing-pending + "…" : "");
+                    color: Theme.text-dim;
+                    font-size: Theme.font-small;
+                    wrap: word-wrap;
+                }
+                if error-text != "": Text { text: error-text; color: #ff8a80; font-size: Theme.font-small; wrap: word-wrap; }
+                if error-text == "" && BrowserNav.notice != "": Text {
+                    text: BrowserNav.notice;
+                    color: #ffd27f;
+                    font-size: Theme.font-small;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        // The progress bar (gui.md §3.6): thin, under the line view, only while a navigation waits > 150 ms.
+        Rectangle {
+            height: 3px;
+            clip: true;
+            if BrowserNav.busy: Rectangle {
+                accessible-role: AccessibleRole.progress-indicator;
+                accessible-label: "Loading node";
+                x: (parent.width + 120px) * Math.mod(animation-tick() / 1ms, 900) / 900 - 120px;
+                width: 120px;
+                background: Theme.accent;
+            }
+        }
+    }
+}

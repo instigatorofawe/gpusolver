@@ -159,7 +159,8 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/frame_probe.cpp
   apps/isolver/gate.cpp
   apps/isolver/menus.cpp
-  apps/isolver/png.cpp)
+  apps/isolver/png.cpp
+  apps/isolver/browser_nav.cpp apps/isolver/solution_files.cpp apps/isolver/gate_nav.cpp)  # S2 U4a
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's
 # Window::appkit_view() casts void* to NSView*, which ARC rejects); zenity / kdialog and xdg-open on other
 # Unix systems; no native dialog yet on Windows (the in-app path dialog; IFileDialog later, P5).

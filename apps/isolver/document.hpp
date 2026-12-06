@@ -30,6 +30,8 @@
 namespace isolver {
 
 class App;
+class NavController;            // S2 U4a: browser_nav.hpp
+class SolutionFilesController;  // S2 U4a: solution_files.hpp
 
 class Document {
  public:
@@ -89,6 +91,8 @@ class Document {
   void set_status(const std::string& message);
 
  private:
+  friend class NavController;            // S2 U4a
+  friend class SolutionFilesController;  // S2 U4a
   void tick();
   void emit(const std::string& e);
   void bind_window();
@@ -159,6 +163,10 @@ class Document {
   FrameProbe probe_;
   int log_tick_ = 0;
   bool text_focused_ = false;
+  // ---- S2 U4a: browser navigation (history, card picker, typing, busy rule) and the solution-file panels.
+  std::unique_ptr<NavController> nav_;
+  std::unique_ptr<SolutionFilesController> files_;
+  // ---- end U4a
 };
 
 }  // namespace isolver

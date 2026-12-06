@@ -12,6 +12,8 @@
 #include "app/format.hpp"
 #include "app/line_view.hpp"
 #include "app/pk_line.hpp"
+#include "browser_nav.hpp"     // S2 U4a
+#include "solution_files.hpp"  // S2 U4a
 #include "gpusolver/api/poker.hpp"
 
 namespace isolver {
@@ -76,6 +78,8 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
   log_ = std::make_shared<slint::VectorModel<slint::SharedString>>();
   ws.browser().on_changed = [this] { apply_browser(); };
   bind_window();
+  nav_ = std::make_unique<NavController>(*this);              // S2 U4a
+  files_ = std::make_unique<SolutionFilesController>(*this);  // S2 U4a
   if (app_.options().measure_s > 0) {
     std::string err;
     if (!probe_.attach(window_->window(), &err))
@@ -215,7 +219,7 @@ void Document::bind_window() {
   });
   w.on_line_chance_clicked([this](int box) {
     emit("line-chance:" + std::to_string(box));
-    set_status("Choosing a card from the line arrives with S2 (U4a, the card picker)");
+    if (nav_) nav_->chance_clicked(box);  // S2 U4a: the card picker
   });
   // Combo detail (item 3).
   w.on_combo_sort_requested([this](int col) {
@@ -231,6 +235,7 @@ void Document::bind_window() {
   });
   w.on_take_action([this](int display) {
     emit("take-action:" + std::to_string(display));
+    if (nav_ && nav_->take_digit(display)) return;  // S2 U4a: a card digit at a chance node
     if (ws_) handle(ws_->take_action_key(display + 1));  // honours Settings ▸ Shortcuts (number keys)
   });
   w.on_text_focus_changed([this](bool focused) {
@@ -438,6 +443,8 @@ bool Document::shell_command(std::string_view id) {
     w.set_tab(Tab::kBrowser);
     apply_view();
     window_->invoke_focus_node_field();
+  } else if ((id == "nav.clear" || id == "browser.escape") && nav_ && nav_->escape()) {
+    // S2 U4a: Escape closes an open card picker first
   } else if (id == "nav.clear" || id == "browser.escape") {
     // gui.md §2.12 Esc: unpin / focus cell / selection first, then the action filter.
     if (!interaction_.clear()) filter_.clear();
@@ -469,6 +476,11 @@ bool Document::shell_command(std::string_view id) {
     paste_config();
   } else if (id.starts_with("tree.template:")) {
     apply_tree_template(size_t(std::atoi(std::string(id.substr(14)).c_str())));
+  } else if (id == "nav.choose_card") {  // ---- S2 U4a
+    if (nav_) nav_->choose_card();
+    apply_view();
+  } else if (id == "file.save_solution" && files_ && files_->show_save_sheet()) {
+    // the sheet's Save… performs it (SolutionFilesController::accept)
   } else if (id == "help.help") {
     set_status("iSolver Help: docs/design/gui.md in the source tree (the help book comes later)");
   } else {
@@ -652,6 +664,7 @@ void Document::tick() {
     window_->set_has_source(true);
   }
   if (t.loader_changed) {
+    if (files_) files_->apply_browse();  // S2 U4a
     const auto phase = ws_->loader().phase();
     window_->set_has_source(ws_->browser().source() != nullptr);
     if (phase == gs::app::SolutionLoader::Phase::kFailed)
@@ -879,7 +892,7 @@ void Document::apply_browser() {
   const auto t0 = Clock::now();
   auto& w = *window_;
   const gs::app::BrowserModel& b = ws_->browser();
-  w.set_grid_dimmed(b.loading() && b.snapshot() && b.snapshot()->node().header.path != b.path());
+  w.set_grid_dimmed(nav_ && nav_->apply());  // S2 U4a: the progress-bar-and-dim rule (> 150 ms)
   const gs::api::Status& err = b.error();
   w.set_error_text(err.ok() ? slint::SharedString() : ss(err.message));
   const gs::app::BrowserSnapshot* s = b.snapshot();

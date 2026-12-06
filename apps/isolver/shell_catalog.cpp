@@ -89,11 +89,7 @@ struct Owner {
   std::string_view id, owner;
 };
 constexpr std::array kOwners = {
-    Owner{"file.save_range_as", "U3"},   Owner{"nav.rank_next", "U4a"},
-    Owner{"nav.rank_prev", "U4a"},       Owner{"nav.suit_next", "U4a"},
-    Owner{"nav.suit_prev", "U4a"},       Owner{"nav.outer_rank_next", "U4a"},
-    Owner{"nav.outer_rank_prev", "U4a"}, Owner{"nav.outer_suit_next", "U4a"},
-    Owner{"nav.outer_suit_prev", "U4a"}, Owner{"nav.choose_card", "U4a"},
+    Owner{"file.save_range_as", "U3"},  // U4a's nav.rank_* / suit_* / outer_* / choose_card are live (S2 U4a)
 };
 
 // Pio equivalents and extra keys of core commands (cheat sheet; gui.md §2.14).

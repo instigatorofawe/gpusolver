@@ -14,6 +14,8 @@ import { BrowserTab } from "browser_tab.slint";
 import { LogPane } from "log_pane.slint";
 import { Sparkline } from "components/sparkline.slint";
 import { LineBoxData } from "components/line_view.slint";
+import { SaveSolutionSheet } from "files/solution_panels.slint";  // S2 U4a
+import { BrowserNav } from "browser/nav_state.slint";              // S2 U4a
 
 export component DocumentWindow inherits Window {
     // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
@@ -210,6 +212,23 @@ export component DocumentWindow inherits Window {
     out property <bool> tab-tree-highlighted: tab-tree-button.checked;
     out property <bool> tab-browser-highlighted: tab-browser-button.checked;
     out property <int> perf-shown: perf-combo.current-index;
+    // ---- S2 U4a: browser navigation and the Save Solution sheet (gate geometry, focus).
+    out property <length> nav-back-x: browser.nav-back-x;
+    out property <length> nav-back-y: browser.nav-back-y;
+    out property <length> nav-forward-x: browser.nav-forward-x;
+    out property <length> nav-forward-y: browser.nav-forward-y;
+    out property <bool> nav-progress-visible: browser.nav-progress-visible && browser.visible;
+    out property <length> nav-picker-x: browser.nav-picker-x;
+    out property <length> nav-picker-y: browser.nav-picker-y;
+    out property <length> nav-picker-width: browser.nav-picker-width;
+    out property <length> nav-picker-height: browser.nav-picker-height;
+    out property <length> save-sheet-save-x: save-sheet.save-x;
+    out property <length> save-sheet-save-y: save-sheet.save-y;
+    out property <length> save-sheet-cancel-x: save-sheet.cancel-x;
+    out property <length> save-sheet-cancel-y: save-sheet.cancel-y;
+    public function focus-card-picker() { browser.focus-card-picker(); }
+    public function focus-save-sheet() { save-sheet.focus-sheet(); }
+    // ---- end U4a
     // The gate: a selection in the performance combo as its popup makes it (ComboBox assigns
     // current-index, then calls selected).
     public function select-perf-as-user(i: int) {
@@ -584,4 +603,10 @@ export component DocumentWindow inherits Window {
             }
         }
     }
+    // ---- S2 U4a: File ▸ Save Solution…'s sheet over the whole window (below the menu bar).
+    save-sheet := SaveSolutionSheet {
+        x: 0; y: 0; width: root.width; height: root.height;
+        visible: BrowserNav.save-open;
+    }
+    // ---- end U4a
 }
