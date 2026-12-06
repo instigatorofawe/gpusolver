@@ -1,5 +1,7 @@
 # gpusolver
 
+[![CI](https://github.com/instigatorofawe/gpusolver/actions/workflows/ci.yml/badge.svg)](https://github.com/instigatorofawe/gpusolver/actions/workflows/ci.yml)
+
 A heads-up no-limit hold'em **postflop solver** for Apple Silicon. Its purpose is to measure whether the GPU
 (Metal, MPS) and the CPU matrix units (Accelerate, AMX/SME) can beat a well-optimized multithreaded CPU
 implementation in **wall-clock time to a target exploitability**.

@@ -238,7 +238,10 @@ on a Linux CUDA box opens in iSolver on the Mac. `bench/solve` stays as the benc
 * CI (2026-12-05): GitHub Actions, `.github/workflows/ci.yml`, on every push (docs-only pushes skipped)
   and on fork PRs. Hosted runners: macOS arm64 (Apple Clang, Metal), Ubuntu 24.04 x86-64 and arm64
   (clang 18), each building with Ninja and running ctest, `tools/schemas/validate.py` (a missing
-  `jsonschema` fails the job) and a C7-fixture reproduction check. Windows joins with P5.
+  `jsonschema` fails the job) and a C7-fixture reproduction check. Windows joins with P5. The macOS VM
+  has a paravirtual Metal device: the Metal and hybrid tests run and pass there. Hosted runners are slow
+  and noisy, so CI sets `GPUSOLVER_TEST_TIME_SCALE=4` to widen the windows of timing tests. macOS needs
+  Xcode 26 (Xcode 16's libc++ has no floating-point `std::from_chars`), so the matrix has no macOS 15.
 * CUDA tests need the box as a self-hosted runner (§5.6), added with P4. The repository is public, so
   that runner must never take fork-PR jobs: restrict it to pushes, or a manually dispatched workflow.
 
