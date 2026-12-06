@@ -1163,6 +1163,19 @@ The NLHE roadmap stays first: S2/S3 GUI waves, v0.2 Pio parity, E14, NLHE preflo
 
 ### 9.1 Decisions needed
 
+**Decided (user, 2026-12-06):**
+
+- **Item 1:** heads-up postflop PLO comes before 6-max PLO (PLO-A → PLO-B → PLO-C before PLO-D).
+- **SRP flops must be solvable, at least with abstraction.** Exact full-range SRP flop roots stay out of
+  reach (105 GB at 20k hands per side, 1.1 TB full; §4.2), so a user-facing single-spot SRP flop solve
+  runs on engine A: ES-MCCFR over card buckets for that one flop line (§4.1.2-4.1.3: tens of MB of
+  regrets; about 10-45 min at B = 5k before the ×3-10 caution, 1-3 h at 20k). Board-local buckets for
+  the given flop can be finer than the blueprint's 64 per flop, because only one flop is solved. This
+  is a deliverable of PLO-C (or earlier, if the plan allows), scoped in the full plan: bucket counts
+  per street, time-to-quality on the Mac, and the T1 streaming best response as its quality measure.
+- **Everything else in this list is deferred,** including whether PLO comes before or after the NLHE
+  preflop work (item 13). It is reconsidered with the full plan in mind.
+
 1. **Stage order and v1 content:** PLO-A → PLO-B → PLO-C (HU PLO) first, 6-max PLO (PLO-D) later? Or is
    6-max PLO the first goal?
 2. **3-way postflop as core for 6-max PLO** (MC14 becomes a prerequisite for PLO-D, not an option), given
