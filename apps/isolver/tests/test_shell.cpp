@@ -6,6 +6,7 @@
 #include <set>
 #include <string>
 
+#include "about_info.hpp"
 #include "shell_catalog.hpp"
 #include "shell_store.hpp"
 #include "test_framework.hpp"
@@ -106,4 +107,16 @@ TEST(shell_templates) {
   std::error_code ec;
   CHECK(fs::equivalent(d, kExamples, ec));
   CHECK(builtin_templates_dir("/opt/x/bin/isolver-gui", "").empty());
+}
+
+TEST(shell_about_info) {
+  const AboutInfo a = about_info();
+  CHECK(a.app_name == "iSolver");
+  CHECK(!a.version.empty());
+  CHECK(a.license.find("PolyForm Noncommercial License 1.0.0") != std::string::npos);
+  CHECK(a.license.find("Required Notice: Copyright 2026 Ran Liu") != std::string::npos);
+  std::string joined;
+  for (const auto& n : a.third_party) joined += n.component + " " + n.detail + "\n";
+  for (const char* must : {"OMPEval", "libdivide", "Eigen", "zstd", "nlohmann/json", "Slint", "CUDA"})
+    CHECK(joined.find(must) != std::string::npos);
 }

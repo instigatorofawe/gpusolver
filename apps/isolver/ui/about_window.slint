@@ -1,29 +1,36 @@
-// About iSolver (app menu on macOS, Help elsewhere). Carries Slint's attribution: the royalty-free licence
-// asks for an "About Slint" notice in the app (gui.md R3.4 S1), which std-widgets' AboutSlint provides.
-import { AboutSlint, Button, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
+// About iSolver (app menu on macOS, Help ▸ About iSolver elsewhere). Carries the PolyForm Noncommercial
+// 1.0.0 license with Required Notice, third-party notices (README.md), and Slint's required attribution
+// (the Royalty-free License 2.0 asks for an "About Slint" notice, provided by std-widgets' AboutSlint).
+import { AboutSlint, Button, VerticalBox, HorizontalBox, ScrollView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { InfoRow } from "types.slint";
 import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
 export component AboutWindow inherits AppWindowBase {
     init => { Palette.color-scheme = ColorScheme.dark; }
     title: "About iSolver";
-    preferred-width: 520px;
-    preferred-height: 560px;
-    min-width: 440px;
-    min-height: 480px;
+    preferred-width: 580px;
+    preferred-height: 680px;
+    min-width: 480px;
+    min-height: 540px;
     background: Theme.window-bg;
+    in property <string> app-name: "iSolver";
     in property <string> version;
-    in property <string> engines;        // "hu_postflop 0.1 (cpu, hybrid)"
-    in property <string> build-info;     // "Slint 1.19.1, clang 18, Release"
+    in property <string> summary;
+    in property <string> engines;        // "Engine: hu_postflop ..."
+    in property <string> build-info;     // "UI: Slint 1.19.1, clang ..., release build"
+    in property <string> license;        // PolyForm Noncommercial 1.0.0 + Required Notice
+    in property <[InfoRow]> third-party; // README's third-party table
     in property <string> credits;
     callback ok-clicked();
 
     VerticalBox {
         alignment: start;
-        Text { text: "iSolver"; color: Theme.text; font-size: 26px; font-weight: 700; horizontal-alignment: center; }
+        spacing: 8px;
+        Text { text: app-name; color: Theme.text; font-size: 26px; font-weight: 700; horizontal-alignment: center; }
         Text { text: "Version " + version; color: Theme.text-dim; horizontal-alignment: center; }
         Text {
-            text: "A heads-up no-limit hold'em postflop solver: vector-form Discounted CFR over the public tree, on the CPU and the GPU.";
+            text: summary;
             color: Theme.text;
             wrap: word-wrap;
             horizontal-alignment: center;
@@ -31,10 +38,46 @@ export component AboutWindow inherits AppWindowBase {
         Text { text: engines; color: Theme.text-dim; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.font-small; }
         Text { text: build-info; color: Theme.text-dim; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.font-small; }
         Rectangle {
-            height: 200px;
+            background: Theme.panel-bg;
+            border-color: Theme.panel-border;
+            border-width: 1px;
+            border-radius: 6px;
+            VerticalLayout {
+                padding: 8px;
+                Text {
+                    text: license;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    font-size: Theme.font-small;
+                }
+            }
+        }
+        Rectangle {
+            height: 150px;
             background: Theme.panel-bg;
             border-radius: 6px;
             AboutSlint {}
+        }
+        Text { text: "Third-Party Notices"; color: Theme.text; font-weight: 600; font-size: Theme.font-small; }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 120px;
+            background: Theme.panel-bg;
+            border-color: Theme.panel-border;
+            border-width: 1px;
+            border-radius: 6px;
+            ScrollView {
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    for row in third-party: VerticalLayout {
+                        spacing: 1px;
+                        Text { text: row.label; color: Theme.text; font-weight: 600; font-size: Theme.font-small; wrap: word-wrap; }
+                        Text { text: row.value; color: Theme.text-dim; font-size: Theme.font-small; wrap: word-wrap; }
+                    }
+                }
+            }
         }
         Text { text: credits; color: Theme.text-dim; wrap: word-wrap; font-size: Theme.font-small; }
         HorizontalBox {

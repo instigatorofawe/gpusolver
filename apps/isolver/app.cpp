@@ -5,6 +5,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 
+#include "about_info.hpp"
 #include "adapters.hpp"
 #include "app/paths.hpp"
 #include "document.hpp"
@@ -643,9 +644,12 @@ void App::show_about() {
     about_ = AboutWindow::create();
     auto& a = **about_;
     attach_app_menus(a, [this] { (*about_)->hide(); });
-    a.set_version(ISOLVER_VERSION);
+    const AboutInfo info = about_info();
+    a.set_app_name(ss(info.app_name));
+    a.set_version(ss(info.version));
+    a.set_summary(ss(info.summary));
     a.set_engines(ss("Engine: hu_postflop (heads-up NLHE postflop; backends hybrid and cpu)"));
-    std::string build = std::string("UI: Slint ") + SLINT_VERSION_STRING + " (royalty-free licence)";
+    std::string build = std::string("UI: Slint ") + SLINT_VERSION_STRING + " (Royalty-free License 2.0)";
 #if defined(__clang__)
     build += ", clang " + std::to_string(__clang_major__) + "." + std::to_string(__clang_minor__);
 #endif
@@ -655,10 +659,11 @@ void App::show_about() {
     build += ", debug build";
 #endif
     a.set_build_info(ss(build));
-    a.set_credits(
-        "Discounted CFR (Brown & Sandholm). Interaction model after PioSOLVER; all text and code are our own. "
-        "Slint is used under its Royalty-free Desktop, Mobile and Web Applications licence, which asks for the "
-        "attribution above.");
+    a.set_license(ss(info.license));
+    auto tp = std::make_shared<slint::VectorModel<InfoRow>>();
+    for (const auto& n : info.third_party) tp->push_back(InfoRow{ss(n.component), ss(n.detail)});
+    a.set_third_party(tp);
+    a.set_credits(ss(info.credits));
     a.on_ok_clicked([this] { (*about_)->hide(); });
   }
   (*about_)->show();

@@ -1,0 +1,56 @@
+iSolver (gpusolver) — License and Third-Party Notices
+=====================================================
+
+Required Notice: Copyright 2026 Ran Liu (https://github.com/instigatorofawe/gpusolver)
+
+gpusolver and iSolver are licensed under the PolyForm Noncommercial License 1.0.0.
+See LICENSE.md for the full license text, or:
+https://polyformproject.org/licenses/noncommercial/1.0.0
+
+Noncommercial use is permitted; commercial use is not permitted. Copies must keep
+the license and the Required Notice line above.
+
+Third-Party Components
+----------------------
+
+The following third-party components are used by gpusolver / iSolver and keep
+their own licenses:
+
+1. OMPEval (fork), with libdivide
+   - Source: https://github.com/instigatorofawe/OMPEval
+   - Usage: hand evaluation (river rank tables)
+   - License: ISC (OMPEval); zlib (libdivide)
+
+2. Eigen
+   - Source: https://eigen.tuxfamily.org
+   - Usage: CPU vector math
+   - License: MPL-2.0
+
+3. zstd (Zstandard)
+   - Source: https://github.com/facebook/zstd
+   - Usage: .isol solution file compression
+   - License: BSD-3-Clause
+
+4. nlohmann/json
+   - Source: https://github.com/nlohmann/json
+   - Usage: JSON parsing and serialization (vendored in third_party/json)
+   - License: MIT
+
+5. Slint
+   - Source: https://slint.dev
+   - Usage: desktop GUI toolkit (linked statically into the GUI binary)
+   - License: Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0
+     (requires the "About Slint" attribution, shown in the About iSolver window)
+   - Note: Slint is compiled from source with Cargo, so the GUI binary also
+     contains the transitive Rust crates Slint depends on under their own
+     licenses. A per-crate license audit has not been completed yet.
+
+6. CUDA runtime (cudart)
+   - Usage: optional NVIDIA GPU backend on Linux when built with
+     GPUSOLVER_ENABLE_CUDA=ON (linked against the installed CUDA toolkit; not
+     bundled in CPU-only packages)
+   - License: NVIDIA CUDA Toolkit EULA
+
+Platform system libraries (Metal, Accelerate, AppKit, Foundation, CoreGraphics,
+etc. on macOS; fontconfig, freetype, xkbcommon, X11/Wayland/OpenGL on Linux) are
+provided by the operating system and are not bundled.

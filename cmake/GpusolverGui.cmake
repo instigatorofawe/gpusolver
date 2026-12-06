@@ -146,13 +146,39 @@ set(BUILD_SHARED_LIBS ${_gs_saved_shared})
 # isolver_gui: apps/isolver (C10' components in ui/, adapters app core <-> Slint in *.cpp; the S1 shell:
 # docs/design/gui_s1_shell.md)
 # ---------------------------------------------------------------------------------------------------------
-# isolver_shell: the shell's pure C++ parts (the merged menu catalog, template locations), no Slint, so
-# apps/isolver/tests can test them without a window system. Documents, recent files and window state are
-# the app core's (gpusolver_app: AppModel / Workspace).
-add_library(isolver_shell STATIC apps/isolver/shell_catalog.cpp apps/isolver/shell_store.cpp)
+# Display version for the About box: CMake project version, enriched with `git describe` when available.
+set(GPUSOLVER_VERSION_DISPLAY "${PROJECT_VERSION}")
+find_package(Git QUIET)
+if(Git_FOUND)
+  execute_process(
+    COMMAND "${GIT_EXECUTABLE}" describe --tags --always --dirty
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    OUTPUT_VARIABLE _gs_git_desc
+    RESULT_VARIABLE _gs_git_rc
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+  if(_gs_git_rc EQUAL 0 AND NOT _gs_git_desc STREQUAL "")
+    if(_gs_git_desc MATCHES "^v?${PROJECT_VERSION}($|-)")
+      set(GPUSOLVER_VERSION_DISPLAY "${_gs_git_desc}")
+    else()
+      set(GPUSOLVER_VERSION_DISPLAY "${PROJECT_VERSION} (${_gs_git_desc})")
+    endif()
+  endif()
+endif()
+
+# isolver_shell: the shell's pure C++ parts (the merged menu catalog, template locations, About metadata),
+# no Slint, so apps/isolver/tests can test them without a window system. Documents, recent files and window
+# state are the app core's (gpusolver_app: AppModel / Workspace).
+add_library(isolver_shell STATIC
+  apps/isolver/about_info.cpp
+  apps/isolver/shell_catalog.cpp
+  apps/isolver/shell_store.cpp)
 target_include_directories(isolver_shell PUBLIC ${PROJECT_SOURCE_DIR}/apps/isolver)
 target_include_directories(isolver_shell SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
 target_link_libraries(isolver_shell PUBLIC gpusolver_app PRIVATE gpusolver_options)
+target_compile_definitions(isolver_shell PRIVATE
+  ISOLVER_VERSION="${PROJECT_VERSION}"
+  ISOLVER_VERSION_DISPLAY="${GPUSOLVER_VERSION_DISPLAY}")
 
 add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/main.cpp
@@ -207,7 +233,9 @@ endif()
 # Not gpusolver_options: Slint's headers (and the generated app.h) are not -Wpedantic clean.
 target_compile_options(isolver_gui PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_compile_definitions(isolver_gui PRIVATE
-  ISOLVER_VERSION="${PROJECT_VERSION}" GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+  ISOLVER_VERSION="${PROJECT_VERSION}"
+  ISOLVER_VERSION_DISPLAY="${GPUSOLVER_VERSION_DISPLAY}"
+  GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 if(APPLE)
   set_target_properties(isolver_gui PROPERTIES
     OUTPUT_NAME iSolver
