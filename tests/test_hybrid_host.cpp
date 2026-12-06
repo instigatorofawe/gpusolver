@@ -4,9 +4,12 @@
 // must give the same bits as the zero-copy one (Metal's), and its NaN-poisoned copies catch a missing
 // shard range, reach range or host sync.
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <stdexcept>
 
+#include "core/cpu_engine.hpp"
+#include "gpusolver/platform.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "hybrid/host_device.hpp"
 #include "solver_test_util.hpp"
@@ -259,4 +262,22 @@ TEST(hybrid_host_device_failure_is_fatal) {
   }
   HostDevice::fail_after = -1;
   CHECK_EQ(threw, 2);
+}
+
+TEST(hybrid_partial_sums_vector_aligned) {
+  // CpuEngine::offload_task (the hybrid's reduce of the offloaded boards) reads RiverPlan::partial through
+  // Eigen::Map<..., Aligned64>: the storage must be kVectorAlign-aligned on every target. Eigen's own
+  // aligned_allocator only gives EIGEN_MAX_ALIGN_BYTES (16 on NEON, 32 on AVX2), which trips Eigen's
+  // "data is not aligned" assert in builds without NDEBUG; plain std::vector faults on AVX-512 (vmovapd).
+  using Partial = decltype(detail::CpuEngine::RiverPlan::partial);
+  constexpr size_t kAlign = platform::PlatformTraits::kVectorAlign;
+  static_assert(kAlign == 64);
+  int misaligned = 0;
+  for (size_t n : {size_t(1), size_t(7), size_t(64), size_t(1000), size_t(4099), size_t(1) << 16, size_t(1) << 20}) {
+    for (int k = 0; k < 8; ++k) {
+      Partial v(n + size_t(k), 0.0);
+      misaligned += reinterpret_cast<std::uintptr_t>(v.data()) % kAlign != 0;
+    }
+  }
+  CHECK_EQ(misaligned, 0);
 }

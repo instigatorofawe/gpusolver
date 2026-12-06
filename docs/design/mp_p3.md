@@ -38,7 +38,8 @@ into multiplatform.md (§5.4, §8 P3 row, §11.3) and m6.md.
 * `tests/CMakeLists.txt`: one source line and one `target_link_libraries` line.
 * `include/gpusolver/arena.hpp`: a comment only (§2.3).
 * `river_solve.metal`: a comment only (which struct it must match).
-* `src/core/cpu_engine.hpp`: an alignment fix (§3).
+* `src/core/cpu_engine.hpp`: an alignment fix (§3). **P4a changes the same line in its own way, so the
+  two branches conflict there; see §3.1 for how to resolve it.**
 
 ## 2. The `GpuDevice` concept as built
 
@@ -132,6 +133,37 @@ concept GpuDevice = std::constructible_from<D, CompletionLog&> && requires(...) 
 * **Effect on macOS.** Values and summation order are unchanged; the bitwise checks in §5 were rerun after
   the fix.
 * **CI.** Without this fix, the new `test_hybrid_host` would crash on x86-64 runners with AVX-512.
+* **Test.** `hybrid_partial_sums_vector_aligned` (in `tests/test_hybrid_host.cpp`) allocates
+  `decltype(CpuEngine::RiverPlan::partial)` at many sizes and checks that every buffer is
+  `PlatformTraits::kVectorAlign` (64-byte) aligned. It runs on every platform in milliseconds.
+
+### 3.1 Conflict with P4a: keep P3's allocator
+
+P4a found the same crash on the box and fixed the same line differently: in its worktree,
+`src/core/cpu_engine.hpp` changes `partial` to `std::vector<double, Eigen::aligned_allocator<double>>` and
+adds `#include <Eigen/Core>` (mp_p4a.md §5 item 1; P4a's change is uncommitted as of this writing). When
+I merged both versions of `cpu_engine.hpp` onto main's in a scratch repo, git reported a content conflict
+there. The review found that `CMakeLists.txt` merges cleanly. The integrator has to pick one version on
+purpose; both allocators cannot be kept, since they declare the same member.
+
+**Recommendation: keep P3's `VectorAlignedAllocator` and drop P4a's hunk, including its `<Eigen/Core>`
+include.** The reason:
+
+* `offload_task` maps `partial` with `Eigen::Map<..., Eigen::Aligned64>`, so the memory must be 64-byte
+  aligned on every target. `VectorAlignedAllocator` always aligns to `PlatformTraits::kVectorAlign` (64).
+* `Eigen::aligned_allocator` aligns only to `EIGEN_MAX_ALIGN_BYTES`: 64 with AVX-512, 32 with AVX2, and 16
+  on NEON. That stops the AVX-512 fault. But in any build without `NDEBUG`, Eigen's `MapBase::checkSanity`
+  asserts `"data is not aligned"` whenever an `Aligned64` map gets a pointer that is only 16- or
+  32-byte aligned. I checked this with a standalone program against Homebrew Eigen 5 on this Mac:
+  `EIGEN_MAX_ALIGN_BYTES=16`, and the `Aligned64` map aborted on the allocator's pointer. A Debug build on
+  arm64 or on AVX2 x86 would therefore abort as soon as partial sums are used.
+* Checked: with P4a's line swapped into this branch, `hybrid_partial_sums_vector_aligned` fails on macOS
+  (27 of 56 buffers misaligned). With P3's line it passes on macOS, on Linux arm64 and on the x86-64 box.
+  If the integrator keeps P4a's version anyway, this test will fail on arm64 and must change too.
+
+P4a's comment line ("Read through the Aligned64 MapD of solver_cpu.cpp") is accurate and can be merged
+into P3's comment above the allocator. Nothing else in P4a's change depends on which allocator is used,
+since `partial` is only touched through `partial_at` and `assign`.
 
 ## 4. `HostDevice`: the orchestration tested on every platform
 
@@ -187,10 +219,13 @@ Tests (`tests/test_hybrid_host.cpp`, about 1.4 s on the M4 Pro). None is timing-
 
 | Platform | Where | Result |
 |---|---|---|
-| macOS arm64 | M4 Pro, Apple Clang, `build/macos` | 232/232 (main: 226/226, + the 6 host tests); ctest 15/15 passed, `gpusolver_schema_validate` skipped as on main. The 10 `solver_hybrid_*` and the `rake_hybrid_*` Metal tests are unchanged and green |
-| Linux arm64 | `gpusolver-dev:24.04` container, clang 18 | 208/208; ctest all passed (schema validate skipped) |
-| Linux x86-64 | the Linux box, clang 18, `-march=native` (AVX-512) | 208/208 after the §3 fix (segfault before); ctest all passed (schema validate skipped) |
+| macOS arm64 | M4 Pro, Apple Clang, `build/macos` | 233/233 (main: 226/226, + the 6 host tests + the §3 alignment test); ctest 15/15 passed, `gpusolver_schema_validate` skipped as on main. The 10 `solver_hybrid_*` and the `rake_hybrid_*` Metal tests are unchanged and green |
+| Linux arm64 | `gpusolver-dev:24.04` container, clang 18 | 209/209; ctest all passed (schema validate skipped) |
+| Linux x86-64 | the Linux box, clang 18, `-march=native` (AVX-512) | 209/209 after the §3 fix (segfault before); ctest all passed (schema validate skipped) |
 | Linux x86-64, trial merge with `p2b/simd` (7032c9c) | the Linux box, API off | merges without conflict; 128/128, including `hybrid_host_full_offload_is_cpu_bitwise` at P2b's default SIMD width |
+
+Review fix (§3.1): the second round added one test and changed no engine or hybrid source, so the Metal
+bitwise comparison below was not rerun. All three platforms in the table were rerun after that change.
 
 ### Metal bitwise identical to main
 
@@ -229,6 +264,10 @@ Tests (`tests/test_hybrid_host.cpp`, about 1.4 s on the M4 Pro). None is timing-
   * the shard-sync check, one atomic load per accessor.
 
 ## 6. Doc corrections for the integrator
+
+* **Merge order with P4a:** `src/core/cpu_engine.hpp` conflicts on the `RiverPlan::partial` line (§3.1).
+  Keep P3's `VectorAlignedAllocator`, drop P4a's `Eigen::aligned_allocator` and its `<Eigen/Core>`
+  include, and correct mp_p4a.md §5 item 1 ("P3 / P4b: keep that") to match.
 
 * **multiplatform.md §5.1** (line 100) and **§5.4** (line 148) name `src/metal/solver_hybrid.mm`. It is now
   `src/hybrid/hybrid_solver_impl.hpp` (orchestration) and `src/metal/metal_device.mm` (device).
