@@ -152,7 +152,7 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
   const bool fits_gpu = gpu_max > 0 && est.bytes <= gpu_max;
   if (eo.backend == "hybrid") {
     if (gpu_max == 0)
-      est.warnings.push_back("hybrid unavailable: no Metal device (the cpu backend will be used)");
+      est.warnings.push_back("hybrid unavailable: no GPU device (the cpu backend will be used)");
     else if (!fits_gpu)
       est.warnings.push_back("hybrid unavailable: the arena (" + gib(est.bytes) +
                              ") exceeds the GPU buffer limit (" + gib(gpu_max) + ")");

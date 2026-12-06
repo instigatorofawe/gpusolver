@@ -75,6 +75,10 @@ One small header with per-OS implementations (`platform_apple.cpp`, `platform_li
 * **Cache-line and alignment assumptions** (128-byte M-series lines, `alignas(64)` scratch) are
   over-alignment on x86. They are harmless but should be one named constant.
 * **Endianness.** Every target is little-endian, so `.isol` (C9) needs nothing.
+* **x86-64 without `GPUSOLVER_NATIVE`.** Baseline x86-64 has no FMA, so Clang's default
+  `-ffp-contract=on` fuses nothing there. Files without `#pragma clang fp contract(off)` then round
+  differently from native x86-64 and arm64 builds. Each build stays deterministic. Portable builds
+  should target x86-64-v3 (AVX2 + FMA) to match.
 
 ## 5. CUDA hybrid backend
 
@@ -138,11 +142,15 @@ Split today's 632-line `solver_hybrid.mm` into:
    * f64 sums into partial slot 0.
    * Statistics.
    * The evaluation hooks.
-2. **`GpuDevice` interface.**
-   * `upload_tables`, `allocate_shards`, `submit(part, reach rows)`, `poll(part)`,
-     `fetch_out(part)`, `sync_shards_to_host()`.
-   * Two implementations: `MetalDevice` (zero-copy; `sync_shards_to_host` is a no-op) and
-     `CudaDevice` (resident shards).
+2. **`GpuDevice` concept (C++20), with the orchestration as `HybridSolver<Device>`** (decided
+   2026-12-05, §11).
+   * The concept requires `upload_tables`, `allocate_shards`, `submit(part, reach rows)`,
+     `poll(part)`, `fetch_out(part)`, `sync_shards_to_host()`, and a `static constexpr size_t
+     kArenaAlignment`.
+   * Two implementations: `MetalDevice` (zero-copy; `sync_shards_to_host` is a no-op;
+     alignment 16 KiB) and `CudaDevice` (resident shards; alignment one OS page).
+   * Each build has one device. `HybridSolver<NativeDevice>` is what the `Solver` registry
+     creates, and `Solver` itself stays virtual (§11).
 
 Metal behaviour must stay bitwise identical: same tests, same 0.35 default. This refactor is the
 riskiest step, and it lands with the Metal tests green before any CUDA code exists.
@@ -229,9 +237,11 @@ on a Linux CUDA box opens in iSolver on the Mac. `bench/solve` stays as the benc
 |---|---|---|---|
 | P1 | CMake gating, Clang policy, platform layer, gpu_limits stub, drop Accelerate | one package | Linux arm64 container: all non-Metal tests pass; macOS unchanged (225/225) |
 | P2 | Linux x86-64; per-platform `.pfsref`; the `isolver` CLI; CI matrix | one package | pfs checks pass on x86-64; a CLI solve on Linux opens in iSolver |
-| P3 | `HybridSolver` split into orchestration + `GpuDevice`; Metal behind it | one package, strict review | Metal hybrid bitwise unchanged; ms/iter within noise |
+| P1b | Platform traits: cache line, OS page, arena alignment from the backend (§11.1) | small | macOS bitwise unchanged; Linux 201/201 without the P1 trim path |
+| P2b | SIMD lane width as a template parameter of the CPU kernels (§11.2) | one package + benchmarks on the Linux box | each width deterministic; AVX-512 gain measured on Zen 5 |
+| P3 | `HybridSolver<Device>` split into orchestration + the `GpuDevice` concept; Metal behind it | one package, strict review | Metal hybrid bitwise unchanged; ms/iter within noise |
 | P4 | `CudaDevice` with resident shards; CUDA kernels; tuning | one or two packages; needs NVIDIA hardware | CUDA hybrid passes the hybrid test suite (determinism, pfs convergence, rake); timings vs cpu on that box |
-| later | unified-memory CUDA mode (Grace/GB10); GPU best response; AVX2/AVX-512 SIMD path for x86 (today's V4 = 128-bit SSE) | – | – |
+| later | unified-memory CUDA mode (Grace/GB10); GPU best response | – | – |
 
 Ordering with the GUI work (decided 2026-12-05): **P1–P4 come before Waves 2–3.** E5 (packaging and
 wiring the engine into the facade) then starts from the split `GPUSOLVER_BUILD_API` and the refactored
@@ -292,3 +302,54 @@ macOS) pass on both Linux targets. So the `std::pow` risk of §4 did not show up
 spots. P2 still regenerates the references on Linux to cover other spots.
 
 Not measured: Linux timings. That is P2, on the Linux box, at `nice` and with the GPU unused.
+
+## 11. Platform and backend parameters (decided 2026-12-05)
+
+The platform-specific details are parameters, and each kind uses the mechanism that fits it.
+
+### 11.1 Layout constants: compile-time traits (P1b)
+
+* **Where.** `include/gpusolver/platform.hpp` gains `struct PlatformTraits` with
+  `kCacheLine`, `kOsPage` and `kSimdBytes`, selected by target.
+  * `kCacheLine`: 128 on Apple Silicon, 64 on x86-64 and on Linux arm64. (Asahi Linux on Apple
+    chips would need 128: detect it, or accept false sharing.)
+* **Why not a template parameter.** A binary targets one platform, so threading a template
+  parameter through the tree, the layout and the solvers would buy nothing. Code that must reason
+  about another platform (tests) uses the struct type explicitly.
+* **Arena alignment** = max(`kOsPage`, the backend's `kArenaAlignment`).
+  * Metal needs 16 KiB for its no-copy buffer.
+  * CUDA's `cudaHostRegister` needs one OS page.
+  * CPU-only builds need one OS page.
+  * `kArenaPageSize` becomes this value. The P1 over-allocate-and-trim path in `arena.cpp`
+    remains only as a fallback when mmap's alignment is below the requirement.
+  * `tree_layout` rounds sections to it, so memory estimates differ slightly per platform.
+* **Literal values.** `alignas(64)` in `solver_common.hpp` and `terminal_eval.cpp` becomes
+  `alignas(PlatformTraits::kCacheLine)`.
+
+### 11.2 SIMD lane width: a template parameter of the hot kernels (P2b)
+
+* **Today.** `solver_cpu.cpp` and `terminal_eval.cpp` use a 4-wide `ext_vector_type(4)`. That is
+  NEON's 128 bits, but only a quarter of an AVX-512 register on Zen 5.
+* **The change.** Template the kernels on the width W (4 / 8 / 16 floats). Today's helpers
+  (`ld4`, `st4`, `sel`, `pos`, the 4×4 transposes) become width-generic.
+* **Width choice.**
+  * At compile time from the target (`kSimdBytes`) when `GPUSOLVER_NATIVE` is on.
+  * In portable x86-64 builds, at run time by CPUID, dispatching among instantiations compiled with
+    target attributes.
+* **Numerics.** A different W changes the summation order inside the terminal scans. Results are
+  deterministic per W and differ in the last bits between widths, as the GPU's do from the CPU's.
+  * The f64 `RefSolver` and the pfs-rounding terminals (check 3) are unaffected.
+  * The f32 pfs checks keep their convergence tolerances.
+  * Tests run every width the build machine supports.
+* **Acceptance.** A measured gain on the Linux box's Zen 5 (CPU-only runs, interleaved A/B);
+  otherwise W stays 4 there.
+
+### 11.3 GPU backend: `HybridSolver<Device>` (P3)
+
+* **Mechanism.** A C++20 concept `GpuDevice` (§5.4) and the orchestration as a class template.
+* **Why a template.** Speed is the same either way: a few device calls per part per traversal. The
+  template's gains are a compile-time check of the interface and a single concrete type per build.
+* **Constraint.** The template lives in clang-compiled code. CUDA `.cu` files implement
+  `CudaDevice`'s kernels behind a plain POD header (§5.5), so nvcc never sees the template.
+* **What stays dynamic.** `Solver` stays a virtual base, because ref / cpu / hybrid are chosen at
+  run time by the CLI and the GUI.

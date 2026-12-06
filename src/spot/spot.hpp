@@ -126,8 +126,8 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
 std::array<int64_t, kNumStreets> board_counts(const HuSpot& s, bool isomorphism);
 // Bytes of the CPU / hybrid engines' TreeLayout arena (CpuEngine layout options).
 uint64_t arena_bytes(const HuSpot& s, bool isomorphism);
-uint64_t available_memory_bytes();  // free + inactive + purgeable + speculative pages
-uint64_t gpu_max_buffer_bytes();    // MTLDevice.maxBufferLength (0 without Metal)
+uint64_t available_memory_bytes();  // platform::available_memory_bytes (gpusolver/platform.hpp)
+uint64_t gpu_max_buffer_bytes();    // largest GPU buffer: MTLDevice.maxBufferLength; 0 without a GPU backend
 
 // ---------------------------------------------------------------------------------------------------------
 // PioSOLVER tree configuration text (decision 3; format: docs/design/spot_adapter.md §6)

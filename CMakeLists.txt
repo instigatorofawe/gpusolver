@@ -10,8 +10,10 @@ project(gpusolver
 if(NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "gpusolver supports macOS and Linux only (docs/design/multiplatform.md).")
 endif()
-if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  message(FATAL_ERROR "gpusolver requires Clang (found ${CMAKE_CXX_COMPILER_ID}); on Linux configure with "
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR
+   (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 17))
+  message(FATAL_ERROR "gpusolver requires Clang >= 17 (found ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}); "
+                      "on Linux configure with "
                       "-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++.")
 endif()
 if(APPLE)
