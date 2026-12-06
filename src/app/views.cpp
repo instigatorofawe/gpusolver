@@ -1,0 +1,352 @@
+#include "app/views.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <nlohmann/json.hpp>
+#include <optional>
+
+#include "app/cards.hpp"
+#include "app/hand_math.hpp"
+#include "app/line_view.hpp"
+#include "gpusolver/api/poker.hpp"
+
+namespace gs::app {
+
+namespace {
+
+constexpr Shortcut kAltPrimary(std::string_view key) { return {key, true, false, true, false}; }
+
+std::string with_shortcut(const std::string& text, const std::string& shortcut) {
+  return shortcut.empty() ? text : text + "  (" + shortcut + ")";
+}
+
+// A catalog command as a view option (title and shortcut from the catalog unless given).
+ViewOption option(std::string_view id, std::string title, std::string tip, Platform p, bool checked) {
+  ViewOption o;
+  o.id = std::string(id);
+  const Command* c = find_command(id);
+  o.title = title.empty() && c ? std::string(c->title) : std::move(title);
+  if (c && !c->shortcut.empty()) o.shortcut = shortcut_text(c->shortcut, p);
+  o.tip = with_shortcut(tip.empty() ? o.title : tip, o.shortcut);
+  o.checked = checked;
+  return o;
+}
+
+// A v0.2 item the catalog does not carry yet (the shell's extras): shown, disabled, never hidden.
+ViewOption later(std::string_view id, std::string title, Shortcut sc, Platform p, std::string since = "v0.2") {
+  ViewOption o;
+  o.id = std::string(id);
+  o.title = std::move(title);
+  if (!sc.empty()) o.shortcut = shortcut_text(sc, p);
+  o.since = since;
+  o.enabled = false;
+  o.tip = o.title + " arrives in " + since;
+  return o;
+}
+
+std::string seat_label(const gs::api::SeatVec& seats, int seat, const char* fallback) {
+  if (seat >= 0 && size_t(seat) < seats.size()) {
+    const auto& s = seats[size_t(seat)];
+    if (!s.role.empty() && !s.id.empty() && s.role != s.id) return s.role + " (" + s.id + ")";
+    if (!s.role.empty()) return s.role;
+    if (!s.id.empty()) return s.id;
+  }
+  return fallback;
+}
+
+const float* row(const gs::api::FloatVec& v, int r) { return hand_row(v, r); }
+
+}  // namespace
+
+// ---- VIEW column ---------------------------------------------------------------------------------------------
+
+ViewColumn view_column(const ViewColumnInput& in) {
+  const Platform p = in.platform;
+  const ViewState& v = in.view;
+  ViewColumn c;
+  auto mode = [&](std::string_view id, ViewMode m, std::string tip) {
+    c.modes.push_back(option(id, "", std::move(tip), p, v.mode == m));
+  };
+  mode("view.mode.strategy", ViewMode::kStrategy, "Strategy: each hand's action mix");
+  mode("view.mode.strategy_ev", ViewMode::kStrategyEv, "Strategy with the hand's EV in the corner");
+  mode("view.mode.ev", ViewMode::kEv, "EV heat map: chips the hand expects to win from the pot");
+  mode("view.mode.equity", ViewMode::kEquity, "Equity heat map: showdown share against the opponent's range");
+  c.modes.push_back(later("view.mode.eqr", "EQR", kAltPrimary("Digit5"), p));
+  mode("view.mode.range", ViewMode::kRange, "Range: weight in range at this node");
+  c.modes.push_back(later("view.mode.compare_ev", "Compare EV", kAltPrimary("Digit7"), p));
+
+  using K = GridSelection::Kind;
+  const bool actor = v.grid.kind != K::kSeat;
+  c.players.push_back(option("view.grid.actor", "Actor", "Show the player to act", p, actor));
+  c.players.push_back(option("view.grid.oop", seat_label(in.seats, 0, "OOP"), "Show the out-of-position player",
+                             p, v.grid.kind == K::kSeat && v.grid.seat == 0));
+  c.players.push_back(option("view.grid.ip", seat_label(in.seats, 1, "IP"), "Show the in-position player", p,
+                             v.grid.kind == K::kSeat && v.grid.seat == 1));
+  c.players.push_back(later("view.grid.both", "Both", {}, p));
+  if (const Command* cyc = find_command("view.grid_player")) c.player_cycle = shortcut_text(cyc->shortcut, p);
+
+  c.units.push_back(option("view.units.chips", "chips", "Amounts and EVs in chips", p, v.units == Units::kChips));
+  c.units.push_back(
+      option("view.units.pct", "% pot", "Amounts and EVs in % of the pot", p, v.units == Units::kPotPercent));
+  c.units.push_back(option("view.units.bb", "bb", "Amounts and EVs in big blinds", p, v.units == Units::kBigBlinds));
+  if (const Command* cyc = find_command("view.units")) {
+    c.units_cycle = shortcut_text(cyc->shortcut, p);
+    if (!cyc->browser_key.empty()) c.units_cycle += ", " + std::string(cyc->browser_key);
+  }
+
+  c.freqs.push_back(later("view.freq.combo", "combo", {}, p));
+  c.freqs.push_back(later("view.freq.real", "real", {}, p));
+  c.freqs.front().checked = true;  // v0.1's frequencies are combo-weighted (gui.md §2.6)
+
+  c.folded = option("view.folded_hands", "Folded hands",
+                    "Outline the hands that were in the starting range but folded earlier on the line", p,
+                    in.show_folded_hands);
+  return c;
+}
+
+// ---- NODE values ---------------------------------------------------------------------------------------------
+
+NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int shown_seat, bool can_refresh,
+                       Platform platform) {
+  NodeValues v;
+  const Command* refresh = find_command("nav.refresh");
+  const std::string sc = refresh ? shortcut_text(refresh->shortcut, platform) : std::string();
+  v.refresh_tip = with_shortcut("Refresh Values: a value pass at the current iteration", sc);
+  v.ev_header = f.units == Units::kChips ? "EV" : f.units == Units::kPotPercent ? "EV (% pot)" : "EV (bb)";
+  v.refresh_enabled = can_refresh;
+  if (!node || !node->status.ok() || node->seats.empty()) {
+    v.values_note = node ? "no node" : "";
+    return v;
+  }
+  const gs::api::NodeView& n = *node;
+  const auto& h = n.header;
+  v.has_node = true;
+  // Board, pot, stacks and who acts: the core's node panel (line_view.hpp) formats them.
+  const NodePanel panel = build_node_panel(n, f, NodeIdForm::kCanonical);
+  v.board = panel.board;
+  v.pot = panel.pot;
+  v.stacks = panel.stacks;
+  v.to_act = panel.to_act;
+
+  const double pot = double(h.pot);
+  bool any_ev = false;  // equity needs no value pass (nodeview.md §5), so only EVs count as values
+  for (size_t s = 0; s < n.seats.size(); ++s) {
+    NodeSeatValues sv;
+    sv.name = seat_label(n.seats, int(s), "Seat");
+    sv.acting = h.kind == gs::api::NodeKind::kDecision && h.actor == int(s);
+    sv.shown = int(s) == shown_seat;
+    const RangeSummary sum = range_summary(n, int(s));
+    const double combos = s < n.seat_combos.size() ? n.seat_combos[s] : sum.combos;
+    sv.combos = NumberFormat::fixed(combos, 1);
+    const std::optional<double> ev = s < n.seat_ev.size() ? std::optional<double>(n.seat_ev[s]) : sum.ev;
+    const std::optional<double> eq = s < n.seat_equity.size() ? std::optional<double>(n.seat_equity[s]) : sum.equity;
+    const std::optional<double> eqr = s < n.seat_eqr.size() ? std::optional<double>(n.seat_eqr[s]) : sum.eqr;
+    if (ev && std::isfinite(*ev)) {
+      sv.ev = f.ev(*ev, pot);
+      sv.ev_pot = pot > 0 ? NumberFormat::percent(*ev / pot) : "";
+      any_ev = true;
+    }
+    if (eq && std::isfinite(*eq)) sv.equity = NumberFormat::percent(*eq);
+    if (eqr && std::isfinite(*eqr)) sv.eqr = NumberFormat::percent(*eqr, 0);
+    v.seats.push_back(std::move(sv));
+  }
+
+  v.strategy_note = "strategy @ it " + NumberFormat::thousands(int64_t(n.iteration));
+  if (n.iteration == 0 && n.values_iteration == 0) {
+    v.state = ValuesState::kUnsolved;
+    v.values_note = "not solved yet";
+  } else if (n.values_iteration == 0 && !(n.values_estimated && any_ev)) {
+    // values_iteration 0 = no pass yet (nodeview.md §6), whatever equity the node already shows. Only an
+    // approximate evaluator may report values without a pass.
+    v.state = ValuesState::kNone;
+    v.values_note = "no values yet: Refresh computes them";
+  } else {
+    const std::string at = "values @ it " + NumberFormat::thousands(int64_t(n.values_iteration));
+    if (n.values_estimated) {
+      v.state = ValuesState::kEstimated;
+      v.values_note = "≈ " + at + " (estimated)";
+    } else if (n.values_stale || n.values_iteration < n.iteration) {
+      v.state = ValuesState::kStale;
+      v.values_note = at + " (stale)";
+    } else {
+      v.state = ValuesState::kCurrent;
+      v.values_note = at;
+    }
+  }
+  v.description = v.to_act + ", board " + v.board + ", pot " + v.pot;
+  for (const auto& s : v.seats) {
+    v.description += "; " + s.name + " " + s.combos + " combos";
+    if (!s.ev.empty()) v.description += ", " + v.ev_header + " " + s.ev;
+    if (!s.equity.empty()) v.description += ", equity " + s.equity;
+  }
+  v.description += "; " + v.values_note;
+  return v;
+}
+
+// ---- Grid heading ---------------------------------------------------------------------------------------------
+
+std::string grid_heading(const GridModel& g, ViewMode mode, Units units) {
+  if (g.cells.empty()) return "";
+  std::string t = g.title + "   @ it " + NumberFormat::thousands(int64_t(g.iteration));
+  if (mode == ViewMode::kStrategyEv || mode == ViewMode::kEv)
+    t += units == Units::kChips ? "   EV in chips" : units == Units::kPotPercent ? "   EV in % pot" : "   EV in bb";
+  return t;
+}
+
+// ---- Cell context menu ----------------------------------------------------------------------------------------
+
+std::vector<int> menu_targets(const GridInteraction& interaction, int cls) {
+  if (cls < 0 || cls >= kNumClasses) return {};
+  if (interaction.is_selected(cls) && interaction.selection.size() > 1) return interaction.selection;
+  return {cls};
+}
+
+std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeView* node,
+                                    const GridInteraction& interaction, int cls, const ActionFilter& filter) {
+  std::vector<CellMenuItem> m;
+  const bool valid = cls >= 0 && cls < kNumClasses && size_t(cls) < grid.cells.size();
+  const std::vector<int> targets = valid ? menu_targets(interaction, cls) : std::vector<int>{};
+  const std::string name = valid ? grid.cells[size_t(cls)].label : "Hand";
+  const std::string what = targets.size() > 1 ? std::to_string(targets.size()) + " Selected Hands" : name;
+  bool any_in_range = false;
+  for (const int k : targets)
+    any_in_range |= size_t(k) < grid.cells.size() && grid.cells[size_t(k)].state == CellState::kInRange;
+
+  m.push_back({"cell.copy_range", "Copy Range of " + what + " (Pio)", any_in_range && node, 0});
+  if (!filter.empty() && grid.actor_shown) {
+    std::string acts;
+    for (const auto& chip : grid.actions)
+      if (std::find(filter.begin(), filter.end(), chip.action) != filter.end())
+        acts += (acts.empty() ? "" : " or ") + chip.label;
+    m.push_back({"cell.copy_action_range", "Copy Range of " + what + " Taking " + acts, any_in_range && node, 0});
+  }
+  m.push_back({"cell.copy_combos", "Copy Combos of " + what + " (table)", valid && node, 0});
+
+  const bool pinned = valid && interaction.pinned == cls;
+  m.push_back({"cell.pin", (pinned ? "Unpin " : "Pin ") + name, valid, 1});
+  const bool selected = valid && interaction.is_selected(cls);
+  m.push_back({"cell.select", selected ? "Remove " + name + " from Selection" : "Add " + name + " to Selection",
+               valid, 1});
+  m.push_back({"cell.clear_selection", "Clear Selection", !interaction.selection.empty(), 1});
+
+  m.push_back({"cell.range_explorer", "Show in Range Explorer (v0.2)", false, 2});
+  m.push_back({"cell.lock", "Lock Strategy… (v0.3)", false, 2});
+  return m;
+}
+
+std::string class_range_text(const gs::api::NodeView& node, int seat, const std::vector<int>& classes,
+                             const std::vector<int>& actions) {
+  const float* reach = row(node.reach, seat);
+  if (!reach) return "";
+  const int na = int(node.header.actions.size());
+  const bool by_action = !actions.empty();
+  if (by_action && (node.header.actor != seat || node.strategy.size() != size_t(na) * size_t(kNumCombos))) return "";
+  gs::api::FloatVec w(size_t(kNumCombos), 0.0f);
+  bool any = false;
+  for (const int k : classes) {
+    if (k < 0 || k >= kNumClasses) continue;
+    const HandClassInfo& info = class_table()[size_t(k)];
+    for (int i = 0; i < info.count; ++i) {
+      const int c = info.combos[size_t(i)];
+      double x = reach[c];
+      if (by_action) {
+        double s = 0;
+        for (const int a : actions)
+          if (a >= 0 && a < na) s += node.strategy[size_t(a) * size_t(kNumCombos) + size_t(c)];
+        x *= s;
+      }
+      if (x > 1e-6) {
+        w[size_t(c)] = float(std::min(1.0, x));
+        any = true;
+      }
+    }
+  }
+  return any ? gs::api::format_range(w) : std::string();
+}
+
+std::string combo_tables_tsv(const gs::api::NodeView& node, int seat, const std::vector<int>& classes,
+                             const ComboTableOptions& options) {
+  std::vector<ComboTable> tables;
+  for (const int k : classes) {
+    ComboTable t = combo_table(node, seat, k, options);
+    if (!t.rows.empty()) tables.push_back(std::move(t));
+  }
+  if (tables.empty()) return "";
+  if (tables.size() == 1 && classes.size() == 1) return combo_table_tsv(tables.front());
+  // One header for every block. The column sets differ between classes: per-action EV columns exist only
+  // for a class with a present combo that has action values. The widest set holds every other one (the
+  // same actions in the same order), so it is the header, and each row's values go under their own column
+  // names, empty where a class has none.
+  const ComboTable* widest = &tables.front();
+  for (const auto& t : tables)
+    if (t.columns.size() > widest->columns.size()) widest = &t;
+  const std::vector<std::string>& columns = widest->columns;
+  std::string out = "class\tcombo";
+  for (const auto& c : columns) out += "\t" + c;
+  out += "\n";
+  for (const auto& t : tables) {
+    std::vector<int> index(columns.size(), -1);
+    for (size_t c = 0; c < columns.size(); ++c)
+      for (size_t i = 0; i < t.columns.size(); ++i)
+        if (t.columns[i] == columns[c]) index[c] = int(i);
+    auto line = [&](const ComboTable::Row& r) {
+      out += t.title + "\t" + r.name;
+      for (const int i : index) out += "\t" + (i >= 0 && size_t(i) < r.values.size() ? r.values[size_t(i)] : "");
+      if (!r.status.empty()) out += "\t" + r.status;
+      out += "\n";
+    };
+    for (const auto& r : t.rows) line(r);
+    line(t.class_row);
+  }
+  return out;
+}
+
+// ---- Show folded hands -----------------------------------------------------------------------------------------
+
+std::vector<std::vector<float>> initial_weights(const std::string& spot_json, const gs::api::SeatVec& seats) {
+  std::vector<std::vector<float>> out(seats.size());
+  const nlohmann::json doc = nlohmann::json::parse(spot_json, nullptr, false);
+  if (!doc.is_object()) return out;
+  const nlohmann::json* spot = &doc;
+  if (doc.contains("spot") && doc["spot"].is_object()) spot = &doc["spot"];
+  const auto it = spot->find("ranges");
+  if (it == spot->end() || !it->is_object()) return out;
+  for (size_t s = 0; s < seats.size(); ++s) {
+    const auto r = it->find(seats[s].id);
+    if (r == it->end() || !r->is_string()) continue;
+    gs::api::RangeParse p = gs::api::parse_range(r->get<std::string>());
+    if (p.status.ok() && p.weights.size() == size_t(kNumCombos)) out[s] = std::move(p.weights);
+  }
+  return out;
+}
+
+std::vector<int> folded_classes(const gs::api::NodeView& node, int seat, const std::vector<float>& initial) {
+  std::vector<int> out;
+  if (initial.size() != size_t(kNumCombos)) return out;
+  const float* reach = row(node.reach, seat);
+  if (!reach) return out;
+  const CardMask board = board_mask(node.header.board);
+  for (int k = 0; k < kNumClasses; ++k) {
+    const HandClassInfo& info = class_table()[size_t(k)];
+    bool started = false, alive = false;
+    for (int i = 0; i < info.count; ++i) {
+      const int c = info.combos[size_t(i)];
+      if (combo_mask(c) & board) continue;
+      started |= initial[size_t(c)] > 0;
+      alive |= reach[c] > 0;
+    }
+    if (started && !alive) out.push_back(k);
+  }
+  return out;
+}
+
+// ---- Dock ------------------------------------------------------------------------------------------------------
+
+std::vector<DockTab> dock_tabs() {
+  return {{"dock.range_explorer", "Range Explorer (v0.2)", false},
+          {"dock.runouts", "Runouts (v0.2)", false},
+          {"dock.combos", "Combos (v0.2)", false},
+          {"dock.log", "Log", true}};
+}
+
+}  // namespace gs::app

@@ -56,20 +56,6 @@ enum class BandOrder : uint8_t { kAggressiveFirst, kEngine };
 // size descending, check / call, fold. Data arrays stay in engine order; views permute.
 std::vector<int> band_permutation(const gs::api::ActionVec& actions, BandOrder order);
 
-class ActionPalette {
- public:
-  PalettePreset preset = PalettePreset::kClassic;
-  SizeShading shading = SizeShading::kAbsolute;
-  // Overrides: a key name ("bet.le50") or an exact size ("bet:75%") -> colour.
-  std::map<std::string, Rgb, std::less<>> overrides;
-
-  Rgb color(PaletteKey k) const;
-  static PaletteKey key(const gs::api::Action& a);
-  // Colours of a node's actions in the given (engine) order. Relative shading spreads the node's bets and
-  // raises over the ramp in size order; a lone bet gets the middle shade.
-  std::vector<Rgb> colors(const gs::api::ActionVec& actions) const;
-};
-
 // Value heat maps (C6 §3): sequential (dark blue -> teal -> yellow) for Range, diverging
 // (purple <- grey -> green) for EV, Equity, EQR, Compare EV; "Pio heat" preset red -> yellow -> green.
 struct HeatScale {
@@ -85,6 +71,24 @@ struct HeatScale {
   double position(double v) const;  // 0..1, clamped
   Rgb color(double v) const;
   Rgb color_at(double t) const;
+};
+
+class ActionPalette {
+ public:
+  PalettePreset preset = PalettePreset::kClassic;
+  SizeShading shading = SizeShading::kAbsolute;
+  // Overrides: a key name ("bet.le50") or an exact size ("bet:75%") -> colour.
+  std::map<std::string, Rgb, std::less<>> overrides;
+  // S2 (U4b): the heat-map palette of the value views (Settings ▸ Appearance ▸ heat palette, C6 §3). It
+  // rides along with the action palette, so every view that gets the palette (GridAppearance, GridOptions)
+  // has it.
+  HeatScale::Palette heat = HeatScale::Palette::kStandard;
+
+  Rgb color(PaletteKey k) const;
+  static PaletteKey key(const gs::api::Action& a);
+  // Colours of a node's actions in the given (engine) order. Relative shading spreads the node's bets and
+  // raises over the ramp in size order; a lone bet gets the middle shade.
+  std::vector<Rgb> colors(const gs::api::ActionVec& actions) const;
 };
 
 }  // namespace gs::app

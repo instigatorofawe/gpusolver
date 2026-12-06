@@ -36,6 +36,39 @@ std::string action_label(const gs::api::Action& a, double pot, const NumberForma
 }
 }  // namespace
 
+bool shows_heat_map(ViewMode m) {
+  return m == ViewMode::kEv || m == ViewMode::kEquity || m == ViewMode::kEqr || m == ViewMode::kRange;
+}
+
+HeatScale value_heat_scale(ViewMode mode, const std::vector<double>& values, double range_ev, double pot,
+                           HeatScale::Palette palette) {
+  using K = HeatScale::Kind;
+  using P = HeatScale::Palette;
+  if (mode == ViewMode::kRange) return {K::kSequential, 0, 1, 0, P::kStandard};
+  if (palette == P::kPio) {
+    switch (mode) {
+      case ViewMode::kEv:
+        return {K::kSequential, 0, pot > 0 ? pot : 1, 0, P::kPio};
+      case ViewMode::kEquity:
+        return {K::kSequential, 0, 1, 0, P::kPio};
+      case ViewMode::kEqr:
+        return {K::kSequential, 0, 2, 1, P::kPio};
+      default:
+        break;
+    }
+  }
+  switch (mode) {
+    case ViewMode::kEquity:
+      return HeatScale::fitting(values, K::kDiverging, 0.5);
+    case ViewMode::kEqr:
+      return HeatScale::fitting(values, K::kDiverging, 1.0);
+    case ViewMode::kEv:
+      return HeatScale::fitting(values, K::kDiverging, range_ev);
+    default:
+      return {K::kSequential, 0, 1, 0, P::kStandard};
+  }
+}
+
 GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
   GridModel g;
   const int nseats = int(node.seats.size());
@@ -56,8 +89,7 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
   const double pot = double(node.header.pot);
 
   // Value modes: one scale per node (C6 §3); EV diverging around the seat's range EV (U2-6).
-  const bool value_mode = o.mode == ViewMode::kEv || o.mode == ViewMode::kEquity ||
-                          o.mode == ViewMode::kEqr || o.mode == ViewMode::kRange;
+  const bool value_mode = shows_heat_map(o.mode);
   HeatScale scale;
   if (value_mode) {
     std::vector<double> vals;
@@ -68,14 +100,7 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
       if (o.mode == ViewMode::kEqr && a.eqr) vals.push_back(*a.eqr);
       if (o.mode == ViewMode::kRange) vals.push_back(a.weight);
     }
-    if (o.mode == ViewMode::kRange)
-      scale = {HeatScale::Kind::kSequential, 0, 1, 0, HeatScale::Palette::kStandard};
-    else if (o.mode == ViewMode::kEquity)
-      scale = HeatScale::fitting(vals, HeatScale::Kind::kDiverging, 0.5);
-    else if (o.mode == ViewMode::kEqr)
-      scale = HeatScale::fitting(vals, HeatScale::Kind::kDiverging, 1.0);
-    else
-      scale = HeatScale::fitting(vals, HeatScale::Kind::kDiverging, sum.ev.value_or(0));
+    scale = value_heat_scale(o.mode, vals, sum.ev.value_or(0), pot, o.palette.heat);
   }
 
   g.cells.resize(kNumClasses);
@@ -88,8 +113,11 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     c.label = class_table()[k].name;
     c.combos = a.combos;
     c.state = a.blocked() ? CellState::kBlocked : a.in_range() ? CellState::kInRange : CellState::kNotInRange;
-    c.fill =
-        o.fill_by_weight && c.state == CellState::kInRange ? float(std::clamp(a.weight, 0.0, 1.0)) : 1.0f;
+    // Value views colour the whole cell (S2 U4b: the fill height would hide the heat colour of a thin class,
+    // and the Range view shows the weight as its value).
+    c.fill = o.fill_by_weight && !value_mode && c.state == CellState::kInRange
+                 ? float(std::clamp(a.weight, 0.0, 1.0))
+                 : 1.0f;
     c.background = grey;
     c.text_color = Rgb{1, 1, 1};
     if (c.state != CellState::kInRange) continue;

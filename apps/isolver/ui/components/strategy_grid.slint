@@ -29,6 +29,8 @@ export component StrategyGrid inherits Rectangle {
     in-out property <int> focus-cell: -1;    // keyboard focus cell; arrow keys move it, the owner may set it
     out property <bool> has-keyboard-focus: fs.has-focus;
     in property <bool> show-focus: false;     // draw the focus ring without keyboard focus (gallery)
+    // S2 (U4b) addition.
+    in property <[int]> outlined-cells;      // Show Folded Hands: classes folded earlier on the line (thin outline)
 
     callback cell-hovered(int);              // -1 when the pointer leaves the grid
     callback cell-clicked(int);              // plain click
@@ -70,7 +72,7 @@ export component StrategyGrid inherits Rectangle {
         y: Math.floor(i / 13) * (ch + gap);
         width: cw;
         height: ch;
-        background: cell.state == 0 ? cell.background.darker(0.55) : cell.state == 1 ? Theme.not-in-range : Theme.blocked;
+        background: cell.state == 0 ? cell.background.darker(0.55) : cell.state == 1 ? PkStyle.not-in-range : Theme.blocked;
         accessible-role: AccessibleRole.button;
         accessible-label: i < descriptions.length ? descriptions[i] : cell.label;
         accessible-item-selectable: true;
@@ -78,6 +80,15 @@ export component StrategyGrid inherits Rectangle {
         accessible-item-index: i;
         accessible-item-count: 169;
         accessible-action-default => { root.cell-clicked(i); }
+        // The coloured part (bottom-aligned, the fill height): a value view's heat colour or the range-only
+        // colour of the seat not to act. In the strategy views the bands cover it.
+        // A plain child, not an `if`: no sub-repeater per cell (gui_contracts.md §3.1 rule 1).
+        Rectangle {
+            visible: cell.state == 0;
+            y: parent.height * (1 - cell.fill);
+            height: parent.height * cell.fill;
+            background: cell.background;
+        }
     }
 
     // Layer 2: action bands, bottom-aligned, height = the cell's fill fraction.
@@ -131,7 +142,15 @@ export component StrategyGrid inherits Rectangle {
         }
     }
 
-    // Outlines: selection, keyboard focus, pin, hover (C6 §5 states), in that order from the bottom.
+    // Outlines: folded hands, selection, keyboard focus, pin, hover (C6 §5 states), in that order from the bottom.
+    for f in outlined-cells: Rectangle {
+        x: Math.mod(f, 13) * (cw + gap) + 1px;
+        y: Math.floor(f / 13) * (ch + gap) + 1px;
+        width: cw - 2px;
+        height: ch - 2px;
+        border-width: 1px;
+        border-color: PkStyle.folded;
+    }
     for s in selected-cells: Rectangle {
         x: Math.mod(s, 13) * (cw + gap) + 1px;
         y: Math.floor(s / 13) * (ch + gap) + 1px;

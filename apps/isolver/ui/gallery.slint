@@ -546,6 +546,7 @@ export component ComponentTestbed inherits Window {
     in property <[string]> grid-descriptions <=> grid.descriptions;
     in property <[int]> grid-selected <=> grid.selected-cells;
     in property <int> grid-pinned <=> grid.pinned-cell;
+    in property <[int]> grid-outlined <=> grid.outlined-cells;  // S2 U4b: Show Folded Hands
     in-out property <int> grid-focus <=> grid.focus-cell;
     out property <int> grid-hovered: grid.hovered-cell;
     out property <bool> grid-has-focus: grid.has-keyboard-focus;

@@ -451,7 +451,8 @@ bool Workspace::apply_settings(const Settings& s) {
   if (s.appearance.fill_by_weight != before.appearance.fill_by_weight)
     a.fill_by_weight = s.appearance.fill_by_weight;
   const bool appearance_changed = !(a.palette.preset == old.palette.preset && a.palette.shading == old.palette.shading &&
-                                    a.palette.overrides == old.palette.overrides && a.band_order == old.band_order &&
+                                    a.palette.overrides == old.palette.overrides && a.palette.heat == old.palette.heat &&
+                                    a.band_order == old.band_order &&
                                     a.fill_by_weight == old.fill_by_weight);
   if (appearance_changed) browser_->set_appearance(a);
   return appearance_changed || before.data.show_folded_hands != s.data.show_folded_hands ||
