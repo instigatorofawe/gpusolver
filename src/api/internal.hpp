@@ -11,7 +11,8 @@
 
 namespace gs::api::detail {
 
-// Engine registry: engine id -> backend. W0: the stub for "hu_postflop"; E5 wires the HU engine adapter.
+// Engine registry: engine id -> backend. "hu_postflop" is the HU engine (session::HuBackend); the W0 stub stays
+// behind the test ids "hu_postflop_stub", "hu_postflop_stub_warmup" and "hu_postflop_fixtures" (C7 dumps).
 session::BackendFactory backend_factory();
 // JobCore options per engine id (defaults, except the deterministic "hu_postflop_fixtures" id of the C7
 // fixture dumper: fixed batches and simulated time).

@@ -3,8 +3,8 @@
 # Targets:
 #   gpusolver_session      src/session: JobCore worker, state table, query queue with watermark, progress board
 #   gpusolver_hu           src/session/hu_*: the HU engine backend (HuBackend) for JobCore (E1, E2)
-#   gpusolver_api          src/api: the noexcept facade (include/gpusolver/api/*.hpp). W0: synthetic stub
-#                          backend (src/api/stub); E5 wires the HU engine adapter.
+#   gpusolver_api          src/api: the noexcept facade (include/gpusolver/api/*.hpp) over the HU engine
+#                          (gpusolver_hu); the W0 synthetic stub (src/api/stub) serves the test engine ids.
 #   gpusolver_api_header_check (CTest)  each api header compiles alone with only std includes (+ swift bridging)
 #   gpusolver_api_noexcept_check (CTest) every gs::api function and method is noexcept
 #
@@ -51,13 +51,13 @@ target_link_libraries(gpusolver_gsol
   PUBLIC  gpusolver_nav gpusolver_session gpusolver_spot gpusolver_core
   PRIVATE gpusolver_zstd gpusolver_options)
 
-# HU engine backend behind JobCore (E1 worker glue + E2 values; src/session/hu_*): the real engine for
-# JobCore, used by tests and tools/gqos until E5 wires it into the facade's registry.
+# HU engine backend behind JobCore (E1 worker glue + E2 values; src/session/hu_*): the facade's "hu_postflop"
+# engine (src/api/registry.cpp), also driven directly by tests and tools/gqos.
 add_library(gpusolver_hu STATIC
   src/session/hu_backend.cpp
   src/session/hu_queries.cpp
   src/session/hu_spot.cpp)
-target_link_libraries(gpusolver_hu PUBLIC gpusolver_spot PRIVATE gpusolver_options)
+target_link_libraries(gpusolver_hu PUBLIC gpusolver_spot gpusolver_gsol PRIVATE gpusolver_options)
 if(GPUSOLVER_ENABLE_METAL)
   target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_metal)
 else()
@@ -83,7 +83,7 @@ add_library(gpusolver_api STATIC
   src/api/stub/stub_backend.cpp
   src/api/stub/stub_game.cpp)
 target_link_libraries(gpusolver_api
-  PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_core
+  PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_core
   PRIVATE gpusolver_options)
 
 

@@ -377,10 +377,4 @@ api::ChanceView HuBackend::chance(const std::string& path) {
   return v;
 }
 
-api::SaveResult HuBackend::save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) {
-  api::SaveResult r;
-  r.status = {api::Code::kUnsupported, "saving gs.sol/1 arrives with E7a", ""};
-  return r;
-}
-
 }  // namespace gs::session

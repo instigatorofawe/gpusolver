@@ -8,7 +8,9 @@
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/thread_pool.hpp"
+#include "gsol/hu_solution.hpp"
 #include "session/json_lite.hpp"
+#include "spot/spot.hpp"
 #if GPUSOLVER_HAS_METAL
 #include "gpusolver/solver_hybrid.hpp"
 #endif
@@ -115,16 +117,32 @@ api::Capabilities HuBackend::capabilities() const {
   c.exploitability = true;
   c.resumable = true;
   c.isomorphism = eopt_.isomorphism;
-  c.save_modes = 0;  // E7a adds kStandard with the gs.sol/1 writer
+  c.save_modes = 1u << uint32_t(api::SaveMode::kStandard);
   return c;
+}
+
+std::string HuBackend::options_json() const {
+  return std::string("{\"isomorphism\":") + (eopt_.isomorphism ? "true" : "false") +
+         ",\"backend\":" + json::quote(eopt_.backend) + "}";
 }
 
 std::string HuBackend::provenance_json() const {
   std::string s = "{\"engine\":\"hu_postflop\",\"version\":" + json::quote(build_info()) +
-                  ",\"backend\":" + json::quote(backend_name_) + ",\"options\":{\"isomorphism\":" +
-                  (eopt_.isomorphism ? "true" : "false") + ",\"backend\":" + json::quote(eopt_.backend) + "}";
+                  ",\"backend\":" + json::quote(backend_name_) + ",\"options\":" + options_json();
   if (solver_) s += ",\"iterations\":" + std::to_string(solver_->iterations());
   return s + "}";
+}
+
+// Save hook (E7a writer): Standard only; atomic (solfile::save_standard). The provenance records the effective
+// backend and the engine options as requested.
+api::SaveResult HuBackend::save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) {
+  if (!solver_) {
+    api::SaveResult r;
+    r.status = {api::Code::kInvalidArgument, "nothing to save: no solve", ""};
+    return r;
+  }
+  return solfile::save_solve(file, mode, *solver_, eopt_.isomorphism, spot_.spot_json,
+                             spot::spot_key_v1(spot_.spot_json), ctx, backend_name_, options_json());
 }
 
 void HuBackend::set_performance(api::Performance perf, int32_t threads) {

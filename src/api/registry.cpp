@@ -14,6 +14,7 @@
 #include "gpusolver/api/engine.hpp"
 #include "spot/spot.hpp"
 #include "gsol/hu_solution.hpp"
+#include "session/hu_backend.hpp"
 
 namespace gs::api {
 
@@ -22,7 +23,8 @@ namespace detail {
 session::BackendFactory backend_factory() {
   return [](const std::string& engine_id, Status& out) -> std::unique_ptr<session::SolveBackend> {
     out = {};
-    if (engine_id == "hu_postflop") return stub::make_stub_backend();
+    if (engine_id == "hu_postflop") return std::make_unique<session::HuBackend>();
+    if (engine_id == "hu_postflop_stub") return stub::make_stub_backend();                 // tests
     if (engine_id == "hu_postflop_stub_warmup") return stub::make_stub_backend({8, true});  // tests
     if (engine_id == "hu_postflop_fixtures") return stub::make_stub_backend({15, false});  // dump_fixtures
     out = {Code::kNotFound, "unknown engine id: " + engine_id, ""};
