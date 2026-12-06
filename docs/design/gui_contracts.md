@@ -37,19 +37,19 @@ Rules:
 |---|---|---|
 | `cards.hpp` | `card_name`, `parse_card`, `combo_index` (lo·(101−lo)/2 + hi − 1), `combo_table`, `combo_mask`, `board_mask`, `class_table` (169 `HandClassInfo`), `class_of_combo`, `class_at(row, col)` | Card = 4·rank + suit (c d h s). Grid order is row-major A..2, with suited classes above the diagonal |
 | `palette.hpp` | `Rgb` (hex, luminance, contrast, `legible_text`, `mix`, `argb`), `PaletteKey`, `PalettePreset` (classic / colour-blind, gui.md §2.13), `SizeShading`, `BandOrder`, `band_permutation`, `ActionPalette` (colour per action, overrides such as `"bet:75%"`), `HeatScale` (seq / div / pio stops) | Contract C6 (gui_presentation.md) |
-| `format.hpp` | `Units` (chips, % pot, bb), `NumberFormat` (`fixed`, `percent`, `thousands`, `bytes`, `seconds`, `fraction`, `amount`, `ev`) | The one number formatter (gui.md §1.2 principle 4) |
+| `format.hpp` | `Units` (chips, % pot, bb), `NumberFormat` (`fixed`, `percent`, `thousands`, `bytes`, `seconds`, `fraction`, `amount`, `ev`; `big_blind` divides bb amounts), `spot_big_blind(spot_json, fallback)` (gs.spot/1 `game.bb`, also inside a gs.spotdoc/1) | The one number formatter (gui.md §1.2 principle 4) |
 | `hand_math.hpp` | `hand_row`, `present_at`, `matchups`; `class_grid` → 169 `ClassAggregate`; `range_summary` → `RangeSummary`; `class_detail` → `ClassDetail` with `ComboRow`s | Port of `HandMath.swift` (b845c16). EV and equity are weighted by reach × matchups (D6) |
 | `grid_model.hpp` | `ViewMode`, `CellState`, `GridOptions`, `build_grid(NodeView, GridOptions)` → `GridModel` {169 `GridCell`, flattened `GridBand`s, `ActionChip`s, seat, title} | The render model of the strategy grid and the action summary. Value modes fill `GridCell.background` from a `HeatScale` |
 | `view_state.hpp` | `Tab`, `GridSelection` (actor / all / seat), `ViewState` with `encode()` / `decode()` (`tab=browser&mode=strategy&grid=actor&units=chips`) | Persisted per window (gui.md §5.1) |
 | `job_model.hpp` | `JobModel(engine_id)`: `build`, `go`, `stop`, `set_performance`, `close`, `set_setup_edited`; `poll()` → `Update{state_changed, progressed, new_log_lines, rebuilt}`; `poll_interval_s()` (0.1 s while active, 1 s idle: D5); `can(JobCommand)`, `progress`, `log` (capped at 5,000 lines), `status_line`, `solution()` | `command_result` reproduces C8 (`tests/fixtures/jobstate/transitions.json`). Commands never block |
-| `browser_model.hpp` | `BrowserModel(UiPoster)`: `set_source(SolutionRef, path)`, `go_to`, `refresh(with_values)`, `take_action(engine_index)`, `up`, `root`, `back` / `forward`; `set_view`, `set_appearance`; `snapshot()` → `BrowserSnapshot{nav, grid, fields, epoch, latency_ms}`; `loading`, `error`, `on_changed` | Latest-wins: every request takes a new epoch and calls `Solution::cancel_before` (D7). One `navigate` round trip per request (D35). The grid is built on the query thread |
+| `browser_model.hpp` | `BrowserModel(UiPoster)`: `set_source(SolutionRef, path)`, `go_to`, `refresh(with_values)`, `take_action(engine_index)`, `up`, `root`, `back` / `forward`; `set_view`, `set_appearance` (`GridAppearance{palette, band_order, fill_by_weight, big_blind}`); `snapshot()` → `BrowserSnapshot{nav, grid, fields, epoch, latency_ms}`; `loading`, `error`, `on_changed` | Latest-wins: every request takes a new epoch and calls `Solution::cancel_before` (D7). One `navigate` round trip per request (D35). The grid is built on the query thread. **The grid always matches `view()` and `appearance()`:** an answer that was in flight across a `set_view` / `set_appearance` gets its grid re-derived on the UI thread when it is applied, and a view change that needs fields the pending query lacks sends a new query. `set_source` sets `appearance().big_blind` from the solution's spot (`game.bb`) |
 | `query_worker.hpp` | `UiTask`, `UiPoster`, `QueryWorker` (serial thread), `ManualPoster` (tests) | |
 | `settings.hpp` | `Settings{appearance, data, solver, files, shortcuts}`, `to_json` / `from_json` (lenient: unknown keys are ignored, bad values fall back to defaults), `load_settings` / `save_settings` (atomic tmp + rename), `engine_options()`, `targets()`, `action_palette()` | |
 | `paths.hpp` | `home_dir`, `settings_dir` (macOS `~/Library/Application Support/iSolver`, Linux `$XDG_CONFIG_HOME/isolver`, Windows `%APPDATA%\iSolver`), `settings_file`, `default_library_root` (`~/Documents/iSolver`), `library_folder` | No POSIX-only calls |
 | `commands.hpp` | `MenuId`, `MenuRole`, `Shortcut{key, primary, shift, alt, control}`, `Command{id, menu, title, shortcut, bare_key, role, group, since}`; `commands()` (the v0.1 catalog, gui.md §2.12), `find_command`, `shortcut_parts` (Slint `Keys::from_parts` order), `shortcut_text` (⌃⌥⇧⌘ on macOS, `Ctrl+Alt+Shift+` elsewhere), `duplicate_shortcuts` | `primary` means ⌘ on macOS and Ctrl elsewhere, which is Slint's `Control` |
 | `undo.hpp` | `UndoStack<T>` (header-only) | |
 
-### 2.1 Invariants the tests pin (`tests/app/`, 33 tests)
+### 2.1 Invariants the tests pin (`tests/app/`, 36 tests)
 
 * **Cards and classes.** Combo order matches C1, and the 169 classes match the facade's class table.
   `parse_card` accepts `"10d"`.
@@ -72,8 +72,13 @@ Rules:
   * Latest-wins: after a burst of four `go_to` calls, only the last answer is applied.
   * An unknown path sets `error()` and keeps the previous grid.
   * A view change that needs no new fields sends no query. EV mode sends exactly one.
+  * A view or appearance change while a query is in flight wins: after the late answer, the grid shows
+    the new mode (Range: no bands), the new seat and the new band order. A switch to EV while a
+    strategy-only refresh is pending sends a query, so the values arrive.
+  * `set_source` takes the big blind from the spot (a stub spot with `game.bb` 5 gives 5).
   * Queries made while the solver runs are answered at batch boundaries.
   * Destroying the model with a query in flight returns promptly.
+* **Format.** `spot_big_blind` reads gs.spot/1 and gs.spotdoc/1 and falls back on bad input.
 * **Settings.** A round trip is lossless. Unknown keys and bad values fall back to the defaults. Save and
   load go through a temp file and a rename. Paths resolve per platform.
 * **Commands.** Ids are unique, and no two commands share a shortcut. Glyph and text forms are pinned,
@@ -112,12 +117,17 @@ Windows (`app.slint` exports them):
   * Grid, action and detail inputs: `grid-cells`, `grid-bands`, `grid-title`, `grid-dimmed`, `actions`,
     `mix-bands`, `action-rows` (table rows), `combo-title`, `combo-rows`, `combo-columns`.
   * Node and job state: `node-info`, `line-text`, `node-path`, `status-text`, `log-tail`, `error-text`,
-    `can-build`, `can-go`, `can-stop`, `view-mode`, `frame-probe`.
+    `can-build`, `can-go`, `can-stop`, `view-mode`, `frame-probe`, `pinned-cell` (bound to the grid's
+    `pinned-cell`; the controller sets it on `cell-clicked` and clears it on `browser.escape`).
+  * Out (for the feature gate's pointer events): `grid-x`, `grid-y`, `grid-width`, `grid-height`, the
+    grid's rectangle in window coordinates.
   * Callbacks: `command(string id)` (every menu item and button), `node-entered(string)`,
     `cell-hovered(int)`, `cell-clicked(int)`, `action-clicked(int, bool)`, `take-action(int display_index)`.
   * Functions: `focus-node-field()`, `focus-browser()`.
 * **`ShortcutsWindow`.** A filter `LineEdit` and a `StandardTableView` with the columns Menu, Command and
-  Shortcut. It takes `rows` and reports `filter-edited(string)` and `sort(int column, bool ascending)`.
+  Shortcut. It takes `rows` and reports `filter-edited(string)` and `sort(int column, bool ascending)`
+  (from the table's `sort-ascending` / `sort-descending`, i.e. header clicks). Out: `table-x`, `table-y`,
+  `table-width` for the gate.
 * **`Gallery`.** Every component with sample data, for previews and screenshots.
 
 ### 3.1 Rules for the Slint side

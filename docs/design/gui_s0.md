@@ -42,7 +42,7 @@ Slint's generated headers use anonymous structs. `gpusolver_app` keeps the full 
 
 ## 2. Contracts
 
-The C3′ API (13 headers in `src/app/`, 33 unit tests) and the C10′ component interfaces (7 components, 3
+The C3′ API (13 headers in `src/app/`, 36 unit tests) and the C10′ component interfaces (7 components, 3
 windows) are in [gui_contracts.md](gui_contracts.md). In summary:
 
 * **C3′ depends on `gs::api` and std only.** A ctest check enforces it.
@@ -132,8 +132,11 @@ What this shows:
 ## 4. Feature gate (gui.md R3.4: multi-window, menus, shortcuts, tables, text input)
 
 `isolver-gui --gate DIR` drives the running prototype through Slint's public API: it creates windows,
-dispatches key events with `Window::dispatch_key_press_event` and `dispatch_key_release_event`, invokes
-callbacks and takes snapshots. It checks the effects in C++. Slint's testing API (`SLINT_FEATURE_TESTING`)
+dispatches key events with `Window::dispatch_key_press_event` and `dispatch_key_release_event`, dispatches
+pointer clicks with `dispatch_pointer_move_event`, `dispatch_pointer_press_event` and
+`dispatch_pointer_release_event` (at coordinates the windows export as `out` properties), and takes
+snapshots. It checks the effects in C++. Every check goes through the real input path (hit-testing,
+`TouchArea`, the std-widget's own handlers); none invokes a C++-registered callback directly. Slint's testing API (`SLINT_FEATURE_TESTING`)
 is experimental, so the gate does not use it. One step runs per 400 ms timer tick, so Slint renders and
 processes events between steps.
 
@@ -143,9 +146,10 @@ processes events between steps.
 | Menu bar | `MenuBar` with 7 menus generated from the command catalog (`[[MenuEntry]]` models with sections and separators), plus `role: about / preferences / quit` items | PASS: a **native NSMenu**, built without errors after fix 2 below. Slint's muda adapter moves the role items into the app menu. The menu bar is outside the window, so it is not in the snapshot | PASS: drawn by Slint inside the window (`gate_spot.png`) |
 | Menu shortcuts | `MenuItem.shortcut` from `Keys::from_parts`. Alt + Control + 3 is dispatched and reaches `view.mode.ev` | PASS for the synthetic key path. The real-keyboard path goes through NSMenu's key equivalent (⌥⌘3 shown in the menu) and needs an interactive session (§6) | PASS |
 | Bare-key shortcuts | `KeyBinding` in the browser's `FocusScope`: `2` → `take-action(1)`, Backspace → `nav.up`, Escape → `browser.escape` | PASS | PASS |
-| Table views | `StandardTableView` with 42 rows (the whole catalog), column headers, and the sort callback reaching C++. The action table also runs in the Spot window | PASS | PASS |
+| Table views | `StandardTableView` with 42 rows (the whole catalog) and column headers. The action table also runs in the Spot window | PASS | PASS |
+| Table sort | A pointer click on the "Menu" header gives `sort-ascending(0)`, a second click `sort-descending(0)`; both reach C++ (`sort:0+`, `sort:0-`) | PASS | PASS |
 | Text input | Tab focuses the Shortcuts filter `LineEdit`; typing `nav` filters to 12 rows. In the Spot window, `focus-node-field()`, then `X` and Return give `node-entered("X")`, which navigates to `r:0:c` | PASS | PASS |
-| Pointer to C++ | `cell-clicked(AJs)` pins the cell and fills the combo detail (4 rows) | PASS | PASS |
+| Pointer to C++ | A pointer click at the centre of AJs goes through `StrategyGrid`'s `TouchArea` and its `cell-at()` hit-test to `cell-clicked(3)`. The controller pins the cell (`pinned-cell` 3, accent outline in `gate_spot.png`) and fills the combo detail (4 rows). Escape then clears the pin (`pinned-cell` −1) | PASS | PASS |
 | Dark theme | `Palette.color-scheme = dark` in `init` | PASS | PASS, after the fix below |
 
 **Problems found, and the workarounds now in the code.**
@@ -184,10 +188,10 @@ These are not committed. They are in `/private/tmp/claude-501/s/590796259784/scr
 | File | Contents |
 |---|---|
 | `mac/prototype_macos.png`, `linux/prototype_linux.png` | Spot window at the end of the 5 s measurement (S3 flop root, OOP to act, Bet 18 / Check bands) |
-| `mac/gate_spot.png`, `linux/gate_spot.png` | Spot window after the gate, with the AJs combo detail pinned. On Linux it also shows the in-window menu bar |
+| `mac/gate_spot.png`, `linux/gate_spot.png` | Spot window after the gate's pointer click on AJs: the pin outline and the AJs combo detail. On Linux it also shows the in-window menu bar |
 | `mac/gate_shortcuts.png`, `linux/gate_shortcuts.png` | ShortcutsWindow (StandardTableView), the second window |
 | `mac/gallery_macos.png`, `linux/gallery_linux.png` | Gallery: every C10′ component with stub-engine data |
-| `*/measure.txt`, `*/gate.txt` | Raw probe and gate output |
+| `*/measure.txt`, `*/gate.txt`, `*/stub/gate.txt` | Raw probe and gate output (real solve; stub engine) |
 
 To reproduce on macOS:
 
@@ -222,3 +226,23 @@ apps/isolver/docker`.
 * **G-QoS (R3.1, §3.6).** The probe here is the start of `tools/gqos`. Thread priorities (solver one
   level below the UI) are not set yet, because they are platform-layer work. The Linux numbers above show
   that even without them, a 4-thread solve on 4 vCPUs keeps the UI at about 52 fps under software GL.
+
+## 7. Review fixes (round 1)
+
+| Finding | Verdict | Fix |
+|---|---|---|
+| **BrowserModel: an in-flight answer overwrote a later view change** (`browser_model.cpp`) | Confirmed. A view change that needs no new fields (Strategy ↔ Range, grid seat, units, palette, band order) takes no new epoch, so the late answer, whose grid the query thread built with the old `GridOptions`, was still "latest" and replaced the re-derived grid. While solving a query is in flight most of the time, so such clicks flickered back, and after the last refresh the wrong grid stayed | `set_view` / `set_appearance` bump a view generation; an answer built under an older generation gets its grid re-derived on the UI thread when applied. A related case found while fixing it: a switch to a value mode while a strategy-only refresh was pending sent no query (it compared against the snapshot's fields), so the answer arrived without values. `set_view` now compares against the pending query's fields. Test `app_browser_view_change_during_query` (fails 6 checks without the fix) |
+| **Gate: `table-sort` and `cell-click` invoked the C++ callbacks directly** (`gate.cpp`) | Confirmed: neither exercised the header click nor the grid's `TouchArea` / `cell-at()` | The gate now dispatches pointer events: two clicks on the table header (`sort-ascending(0)`, then `sort-descending(0)`) and a click at the centre of AJs, at coordinates the windows export (`table-x/y/width`, `grid-x/y/width/height`). `cell-click` also checks `pinned-cell`, and a new `cell-unpin` check presses Escape. §4 updated |
+| **Pin outline never shown** (`spot_window.slint`) | Confirmed | `SpotWindow.pinned-cell` bound to the grid; the controller sets it on `cell-clicked` and clears it on `browser.escape`. Visible in `gate_spot.png` |
+| **bb unit ignored the spot's big blind** (`controller.cpp`) | Confirmed (latent: every example spot has bb 2) | `gs::app::spot_big_blind()` reads `game.bb` (gs.spot/1 or gs.spotdoc/1). `BrowserModel::set_source` takes it from the solution's spot, and the controller seeds it from the loaded file. Tests `app_format_spot_big_blind`, `app_browser_big_blind_from_spot` |
+
+Re-verification after the fixes:
+
+* **macOS arm64, `macos` preset:** ctest 17 of 17 (schema validation skipped), app tests 36 of 36.
+  `build/gui` (GUI on): `isolver_gui` builds, ctest `-R gpusolver_app` passes. Gate, real solve: 12 PASS,
+  0 FAIL; stub engine: 12 PASS, 0 FAIL. Gallery runs.
+* **Linux arm64, Docker `gpusolver-gui:24.04`, clang 18, GUI on:** ctest 17 of 17 (schema validation
+  skipped), app tests 36 of 36. Under Xvfb: gate with a real solve (3 threads) 12 PASS, 0 FAIL, exit 0;
+  gate on the stub engine (the CI configuration) 12 PASS, exit 0; gallery exit 0.
+* No frame-time measurements were repeated: the changes do not touch the render path.
+
