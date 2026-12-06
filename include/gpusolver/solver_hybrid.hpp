@@ -50,10 +50,14 @@ struct HybridSolverOptions {
   // throughput (docs/design/m6.md §4; threading.md §5.2 assumed completion-handler-driven feeding).
   ThreadQos qos = ThreadQos::kUserInteractive;
   int batch_rows = 0, river_segments = 0;  // CPU river tasks (CpuSolverOptions)
-  // Share of each turn board's river boards solved on the GPU, in [0, 1]; < 0 = default (kDefaultGpuFraction).
+  // Share of each turn board's river boards solved on the GPU, in [0, 1]; < 0 = the device's default
+  // (Metal: kDefaultGpuFraction; CUDA: kDefaultCudaGpuFraction).
   double gpu_fraction = -1;
-  int gpu_parts = 0;         // command buffers per traversal (contiguous turn ranges), at most 64; 0 = 4
-  int gpu_threadgroups = 0;  // persistent threadgroups per command buffer; 0 = 128
+  // Command buffers (CUDA: streams) per traversal (contiguous turn ranges), at most 64; 0 = 4 (Metal), 8 (CUDA).
+  int gpu_parts = 0;
+  // Persistent threadgroups per command buffer; 0 = 128 (Metal), one wave of resident blocks (CUDA:
+  // multiprocessors x blocks per multiprocessor). Neither this nor gpu_parts changes any value.
+  int gpu_threadgroups = 0;
   int gpu_threads = 0;       // threads per threadgroup (multiple of 32, 64..1024); 0 = 256
   int gpu_lanes = 0;         // terminals evaluated together (1, 2, 4); 0 = the most that fit in threadgroup memory
   // Devices with their own memory (CUDA): bytes of device memory the hybrid may use (offloaded boards'
@@ -64,7 +68,10 @@ struct HybridSolverOptions {
   // memory is capped to it. Ignored by Metal (unified memory: the arena is the GPU's buffer).
   size_t gpu_memory_budget = 0;
 };
+// Default share of the river boards on the GPU: Metal (unified memory; CPU and GPU share the SoC, m6.md §5),
+// and CUDA (a discrete GPU several times faster than the CPU on river subtrees; mp_p4b_tuning.md).
 inline constexpr double kDefaultGpuFraction = 0.35;
+inline constexpr double kDefaultCudaGpuFraction = 0.9;
 
 // Cumulative statistics of training traversals that used the GPU (reset_stats() clears them).
 struct HybridStats {
@@ -74,8 +81,9 @@ struct HybridStats {
   double cpu_river_s = 0;     // participant time in CPU river tasks
   double cpu_offload_s = 0;   // participant time in the f64 sums of GPU results, waiting included
   double cpu_wait_s = 0;      // participant time blocked waiting for GPU parts
-  // Command buffers: Metal's; CUDA's are the parts' stream work between two events (reach copy, kernel,
-  // output copy), timed in host time through a calibrated clock (src/cuda/cuda_device.hpp).
+  // Command buffers: Metal's; CUDA's are the parts' stream work between two events (reach copy, kernel; the
+  // kernel writes the output rows to host memory), timed in host time through a calibrated clock
+  // (src/cuda/cuda_device.hpp).
   double gpu_exec_s = 0;      // sum over command buffers of GPU execution time (GPUEndTime - GPUStartTime)
   double gpu_busy_s = 0;      // sum over traversals of the union of their command buffers' execution intervals
   // Per traversal: host commit of its first command buffer -> the earliest GPU start of its command buffers;

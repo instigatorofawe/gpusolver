@@ -126,10 +126,11 @@ struct CudaDevice::Impl {
   size_t bytes = 0, host_bytes = 0;  // cudaMalloc'd / cudaMallocHost'd
   DevMem strat;
   std::array<DevMem, 2> reach, progs, decs, childs, terms, t_order, t_seg, t_lookups, t_same;
-  DevMem board_index, items, out, ws, counters;
+  DevMem board_index, items, ws, counters;
   // Pinned host memory.
   HostMem out_host, stage;
   std::array<HostMem, 2> reach_stage;
+  float* out_dev = nullptr;  // the kernel's address of out_host (mapped pinned memory)
   std::vector<hybrid::ReachRow> rows;  // submit's scratch
 
   int threads = 256, n_tg = 128, parts = 1;
@@ -325,6 +326,16 @@ int CudaDevice::load_kernel(int lanes, bool raked) {
   return std::min(threads, 1024);
 }
 
+int CudaDevice::default_threadgroups(int threads, uint32_t concat_stride) const {
+  const Impl& m = *impl_;
+  int per_sm = 0;
+  if (river_blocks_per_sm(m.lanes, m.raked, threads, concat_stride, &per_sm) != cudaSuccess) {
+    (void)cudaGetLastError();
+    return 0;
+  }
+  return per_sm * m.info.multiprocessors;
+}
+
 void CudaDevice::allocate_shards(Arena& arena, const hybrid::ShardMap& shards) {
   impl_->host = arena.data();
   impl_->shards = shards;
@@ -358,9 +369,17 @@ void CudaDevice::upload_tables(const hybrid::RiverTables& T) {
   m.upload(m.items, m.lay.items);
 
   // Outputs, workspaces (zero rows must stay zero: never written), counters, reach rows, shards.
+  // The kernel writes the output rows into pinned host memory directly (mapped; zero-copy): the rows stream
+  // over PCIe while the part runs instead of one device-to-host copy at its end, which on S3 was ~13 MB per
+  // part and delayed the CPU's sums of the part (docs/design/mp_p4b_tuning.md). Pinned allocations are
+  // mapped into the device's address space (unified addressing, every 64-bit platform CUDA supports).
   const size_t out_bytes = T.items.size() * size_t(T.out_stride) * sizeof(float);
-  m.out.alloc(out_bytes, m.bytes);
   m.out_host.alloc(out_bytes, m.host_bytes);
+  if (m.out_host.n) {
+    void* d = nullptr;
+    check(cudaHostGetDevicePointer(&d, m.out_host.p, 0), "mapping the output rows");
+    m.out_dev = static_cast<float*>(d);
+  }
   m.ws.alloc(size_t(m.parts) * size_t(m.n_tg) * m.ws_floats * sizeof(float), m.bytes);
   if (m.ws.n) check(cudaMemset(m.ws.p, 0, m.ws.n), "clearing workspaces");
   m.counters.alloc(size_t(m.parts) * kCounterBytes, m.bytes);
@@ -435,8 +454,8 @@ double CudaDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::spa
       throw std::logic_error("HybridSolver (CUDA): the reach ranges do not cover a part's parent reach rows");
     std::byte* stage = m.reach_stage[q].p;
     for (const hybrid::ReachRow& r : m.rows) std::memcpy(stage + r.dev_off, m.host + r.arena_off, r.bytes);
-    // The part's GPU work, [start event, end event]: reach copy, kernel, output copy. Its host commit is the
-    // first enqueue (Metal: the command buffer's commit).
+    // The part's GPU work, [start event, end event]: reach copy, kernel (which writes the output rows to host
+    // memory). Its host commit is the first enqueue (Metal: the command buffer's commit).
     commit = host_seconds();
     if (const int us = test_start_delay_us.load(std::memory_order_relaxed))
       check(cudaLaunchHostFunc(s, delay_stream, reinterpret_cast<void*>(std::intptr_t(us))), "test delay");
@@ -455,7 +474,7 @@ double CudaDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::spa
     a.child_rows = m.childs[q].as<uint32_t>();
     a.terms = m.terms[q].as<GsTermGroup>();
     a.items = m.items.as<GsRiverItem>();
-    a.out = m.out.as<float>();
+    a.out = m.out_dev;
     a.workspace = m.ws.as<float>() + K * size_t(m.n_tg) * m.ws_floats;
     a.counter = reinterpret_cast<uint32_t*>(m.counters.p + K * kCounterBytes);
     a.concat_order = m.t_order[q].as<uint16_t>();
@@ -464,11 +483,6 @@ double CudaDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::spa
     a.same_hand = m.t_same[q].as<int16_t>();
     a.board_index = m.board_index.as<uint16_t>();
     check(launch_river_train(m.lanes, m.raked, m.threads, m.n_tg, gp, a, s), "launching river_train");
-    const size_t row = size_t(m.out_stride) * sizeof(float);
-    if (prm.item_end > prm.item_begin)
-      check(cudaMemcpyAsync(m.out_host.p + prm.item_begin * row, m.out.p + prm.item_begin * row,
-                            size_t(prm.item_end - prm.item_begin) * row, cudaMemcpyDeviceToHost, s),
-            "copying output rows");
     check(cudaEventRecord(m.ev_end[sl][K], s), "recording an event");
   } catch (...) {
     // The device is unusable from now on: this submission is recorded as failed (the orchestration's next

@@ -161,6 +161,29 @@ TEST(cuda_hybrid_memory_budget) {
   CHECK(big.gpu_fraction() == 1.0);
 }
 
+TEST(cuda_hybrid_defaults) {
+  // The CUDA defaults (docs/design/mp_p4b_tuning.md): gpu_fraction < 0 is kDefaultCudaGpuFraction, 8 parts (one
+  // stream each, if there are as many turns with offloaded boards), and one wave of persistent blocks per part.
+  // Parts and blocks change no value: the default solver equals one with the same fraction on 1 part of 7 blocks
+  // bitwise (the kernel writes the output rows to mapped host memory in both).
+  const auto board = cards("QsJh2d");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const MakeCuda make;
+  auto d = make(tree, board, hands, hyb_opts(true, -1, 4));
+  auto e = make(tree, board, hands, hyb_opts(true, kDefaultCudaGpuFraction, 3, 0, 0, 7, 1));
+  CHECK(d->gpu_enabled() && e->gpu_enabled());
+  CHECK_NEAR(d->gpu_fraction(), kDefaultCudaGpuFraction, 0.03);
+  CHECK(d->gpu_fraction() == e->gpu_fraction());
+  for (CudaHybrid* s : {d.get(), e.get()}) s->iterate(6);
+  const HybridStats st = d->stats();
+  std::printf("    default: f = %.4f, %lld submissions for %lld traversals\n", d->gpu_fraction(),
+              (long long)st.command_buffers, (long long)st.traversals);
+  CHECK_EQ(st.command_buffers, int64_t(cuda::CudaDevice::kDefaultGpuParts) * st.traversals);
+  CHECK(same_strategy_arrays(*d, d->arena(), e->arena()));
+  CHECK(d->exploitability() == e->exploitability());
+}
+
 TEST(cuda_hybrid_iterate_reuses_resources_and_stats) {
   // After a warm-up iteration, iterate() allocates nothing on the host (operator new) and no device memory;
   // the statistics count one submission per part and traversal, with sane timings.
