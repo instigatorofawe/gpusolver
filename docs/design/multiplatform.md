@@ -1,0 +1,246 @@
+# Multi-platform solvers and a CUDA hybrid backend: scope
+
+Status: scoping only, nothing built. Written 2026-12-05 against main at 4a91c9b.
+
+## 0. Goal and non-goals
+
+* **Goal.** The solvers (`ref`, `cpu`, `hybrid`) build and run as command-line tools on Linux.
+  Windows is out of scope (decided 2026-12-05). `hybrid` keeps its Metal device on macOS and gains a CUDA device for NVIDIA GPUs.
+* **Non-goals.** No GUI off macOS: iSolver, SuiteKit, EngineKit and the xcframework stay Apple-only.
+  No AMD/Intel GPU backend. No change to the solvers' numerics or to the file formats.
+
+Supported platforms (decided 2026-12-05: macOS and Linux only):
+
+| Platform | Backends | Notes |
+|---|---|---|
+| macOS arm64 | ref, cpu, hybrid (Metal) | today; GUI |
+| Linux x86-64 | ref, cpu, hybrid (CUDA) | the Linux box (§5.6) |
+| Linux arm64 | ref, cpu (hybrid CUDA on Grace / GB10) | builds in a local container on this Mac |
+
+## 1. What ties the code to macOS today
+
+A sweep of `src/`, `include/`, `tests/`, `bench/` and `tools/` (bench `.mm` files and the Metal backend
+excluded, they stay Apple-only):
+
+| Where | What | Off-Apple replacement |
+|---|---|---|
+| `CMakeLists.txt` | `FATAL_ERROR` unless APPLE; `LANGUAGES ... OBJCXX`; `-mcpu=native`; Accelerate linked | OBJCXX and Metal only on APPLE; `-march=native` on x86; Accelerate **is linked but unused** (no cblas/vDSP call in src): drop it |
+| `src/core/solver_cpu.cpp`, `terminal_eval.cpp` | `ext_vector_type(4)`, `__builtin_shufflevector` (the hot loops) | Clang extensions: keep, **require Clang on every platform** (see §2) |
+| `solver_cpu.cpp`, `solver_ref.cpp`, `solver_common.cpp` | `#pragma clang fp contract(off)` (pfs bit-identity) | Clang: as is. Add `-ffp-contract=off` globally as well |
+| `src/core/thread_pool.cpp` | mach timebase + `THREAD_TIME_CONSTRAINT_POLICY`, `pthread_set_qos_class_self_np`, `pthread_setname_np(name)`, `__builtin_arm_isb` spin, `hw.perflevel{0,1}` P/E counts | §3 platform layer |
+| `src/core/arena.cpp` | `mmap(MAP_ANON)` | Linux: as is |
+| `src/api/registry.cpp`, `src/spot/engine.cpp` | `sysctlbyname("hw.memsize")` | `sysconf(_SC_PHYS_PAGES)` |
+| `src/gsol/gsol.cpp` | `hw.model`; `F_FULLFSYNC`/`fsync` + `std::rename` for crash-safe saves | Linux: `fsync` the file **and its directory** after the rename |
+| `src/spot/gpu_limits.mm` (in `gpusolver_spot`) | `MTLDevice.maxBufferLength` | `gpu_limits.cpp`: 0 without a GPU, `cudaDeviceProp` with CUDA |
+| `tests/test_thread_pool.cpp`, `tests/api/test_hu_backend.cpp` | assert `qos_class_self()` values | assert through the platform layer's own getter, or skip off-Apple |
+| `tools/gqos` | measures the GUI's QoS separation | Apple-only (GUI tool) |
+
+The backend selection is already gated: `src/session/hu_backend.cpp` compiles the hybrid path only under
+`GPUSOLVER_HAS_METAL`, `tests/CMakeLists.txt` and `bench/CMakeLists.txt` add the `.mm` files only with
+Metal. Third-party code is portable (OMPEval with SSE4 off, Eigen, zstd, vendored json).
+
+## 2. Compiler policy: Clang everywhere
+
+The hot loops use Clang vector extensions, and the pfs bit-identity relies on `#pragma clang fp contract`.
+GCC would need a port of the SIMD code to `vector_size` / `__builtin_shuffle` and would contract by
+default. Requiring Clang (>= 17) on Linux costs nothing in code and keeps one SIMD source. CUDA translation units are the exception (§5.5).
+
+## 3. Platform layer (`src/platform/`)
+
+One small header with per-OS implementations (`platform_apple.cpp`, `platform_linux.cpp`), so that core code has no `#ifdef __APPLE__`:
+
+* `hw_info()`: physical memory, model string, logical CPUs, and a P/E split.
+  * Linux reads `/sys/devices/system/cpu/cpu*/cpu_capacity` (Arm big.LITTLE) or the max cpufreq
+    (Intel hybrid).
+  * The fallback is all cores = P.
+* `set_thread_priority(ThreadQos)`: QoS on Apple.
+  * Linux uses the per-thread `setpriority(PRIO_PROCESS, tid, nice)` or `SCHED_BATCH`.
+  * The CLI has no UI thread to protect, so "one level below the UI" only matters on macOS.
+* `set_thread_realtime(period)`: the mach time-constraint policy on Apple, a no-op elsewhere (Linux
+  `SCHED_FIFO` needs privileges).
+* `cpu_relax()`: `isb` on arm64 (also valid on Linux arm64), `_mm_pause` on x86.
+* `set_thread_name`, `monotonic_ns` (`std::chrono::steady_clock` instead of `mach_absolute_time`),
+  `reserve_memory` / `release_memory`, `durable_replace(tmp, file)`.
+
+## 4. Correctness risks off-Apple
+
+* **pfs bit-identity (tests/test_solver_ref.cpp check 3).**
+  * Add, multiply, divide and sqrt in f64 with contraction off are IEEE-exact everywhere.
+  * `std::pow` is not guaranteed correctly rounded. It appears in the DCFR discount
+    (`src/core/solver.cpp:16-19`, β always; α/γ only off their defaults) and in geometric bet sizing
+    (`src/core/action_tree.cpp:83`). A last-bit difference can change a rounded chip amount, which
+    changes the tree.
+  * Plan: run pfs (Rust, portable) on each platform to make that platform's `.pfsref` files rather
+    than reuse the macOS ones. If they disagree, use a correctly rounded `pow` for those call sites.
+* **Cache-line and alignment assumptions** (128-byte M-series lines, `alignas(64)` scratch) are
+  over-alignment on x86. They are harmless but should be one named constant.
+* **Endianness.** Every target is little-endian, so `.isol` (C9) needs nothing.
+
+## 5. CUDA hybrid backend
+
+### 5.1 Why it is not a port of the Metal host code
+
+`HybridSolver` (`src/metal/solver_hybrid.mm`, docs/design/m6.md) relies on **unified memory**:
+
+* The GPU reads reach rows and updates regrets and cumulative strategy **in place in the CPU arena**,
+  through a no-copy buffer over the whole arena.
+* The CPU sums the GPU's root cfv rows straight from shared memory.
+
+A discrete NVIDIA GPU cannot do that at PCIe speed:
+
+* The arena is 11.7 GiB on S4.
+* Each traversal touches the GPU boards' whole river storage.
+
+### 5.2 The design that does fit: GPU-resident river shards
+
+The split is **static**: a fixed set of river boards per turn goes to the GPU, chosen from the tree and
+`gpu_fraction` only (m6.md §5). The regrets and cumulative strategy of those boards' river subtrees
+therefore never need to be on the host during training.
+
+* **Storage.** Allocate the GPU boards' river storage in VRAM; the host arena holds only the rest. The
+  layout already gives each (node, board) its own rows, so a shard is a gather of row ranges.
+* **Per traversal, host → device.** Only the reach rows of the parent turn chance nodes, about 1326
+  floats per turn node. That is one async copy per part.
+* **Per traversal, device → host.** Only the `out[item]` root cfv rows, about 1326 floats per GPU item
+  (S3: 833 items ≈ 4.4 MB, under 0.3 ms at PCIe 4 x16). The f64 board-order sums stay on the CPU, so
+  determinism and the reduce order are unchanged.
+* **Evaluation** (best response, exploitability, node values, saving `.isol`) runs on the CPU over the
+  whole arena. Before each evaluation, the shards are copied back to their arena slots.
+  * S4 at f = 0.35 is about 4 GiB, roughly 0.2 s at PCIe 4 x16, paid once per `check_every`, not per
+    iteration.
+  * Later, a GPU best-response kernel could remove the copy.
+* **Capacity.** `gpu_fraction` becomes `min(target, VRAM budget / shard bytes)`. A 24 GB card holds
+  about two thirds of S4's river storage.
+* **Unified-memory NVIDIA parts** (Grace Hopper, GB10 / DGX Spark): the m6 in-place model applies
+  directly through system-allocated or `cudaHostRegister`ed memory. This is a second, optional storage
+  strategy for the same kernels.
+
+### 5.3 Expected economics (to measure, not promised)
+
+* On the M4 Pro the GPU is slower than the CPU (≈50 k vs 69 k boards/s). The loss is shared-SoC
+  interference: +24% CPU time per board (m6.md §6).
+* A discrete NVIDIA GPU has its own memory and power budget, so that interference largely goes away.
+  It is also likely several times faster than the M4 Pro GPU.
+* The best split is therefore likely GPU-heavy, f > 0.5, bounded by VRAM. The CPU's remaining work is
+  the upper streets, its share of river boards, and the f64 sums.
+* Once the GPU is fast, the 1.3 ms of f64 summing per traversal and the upper levels become the
+  bottleneck (Amdahl). They may need a GPU-side per-turn reduce in a fixed order.
+
+### 5.4 Restructuring `HybridSolver`
+
+Split today's 632-line `solver_hybrid.mm` into:
+
+1. **Host orchestration (portable C++).**
+   * The static board split.
+   * Part planning.
+   * Offload tasks in the pool.
+   * `settle` / `wait_part`.
+   * f64 sums into partial slot 0.
+   * Statistics.
+   * The evaluation hooks.
+2. **`GpuDevice` interface.**
+   * `upload_tables`, `allocate_shards`, `submit(part, reach rows)`, `poll(part)`,
+     `fetch_out(part)`, `sync_shards_to_host()`.
+   * Two implementations: `MetalDevice` (zero-copy; `sync_shards_to_host` is a no-op) and
+     `CudaDevice` (resident shards).
+
+Metal behaviour must stay bitwise identical: same tests, same 0.35 default. This refactor is the
+riskiest step, and it lands with the Metal tests green before any CUDA code exists.
+
+### 5.5 Kernels and toolchain
+
+* **Kernel size.** `river_solve.metal` (350 lines) and `terminal_eval.metal` (219 lines) port almost
+  line for line.
+  * A SIMD group is 32 wide, the same as a warp.
+  * `simd_prefix_*` → `__shfl_up_sync` scans.
+  * `threadgroup` → `__shared__`.
+  * `threadgroup_barrier(mem_device)` → `__syncthreads()` plus `__threadfence_block()`.
+  * Per-part atomic item counters as they are.
+* **Arithmetic.** Compile with `-fmad=false`, no `--use_fast_math`, and IEEE div/sqrt (`-prec-div=true
+  -prec-sqrt=true`). That matches m6's "operation for operation" contract. Results are bitwise
+  reproducible per configuration, not bitwise equal to Metal (terminal sums differ in the last bits,
+  as Metal's do from the CPU's).
+* **Completion.** CUDA events polled with `cudaEventQuery` (spin, then 20 µs sleeps) replace polling
+  the `MTLSharedEvent`. One stream per part; launches use a persistent grid of
+  `threadgroups × threads`. Tune that shape again per GPU.
+* **Toolchain.**
+  * `.cu` files must not include the Clang-only core headers. They see one narrow POD header (tree
+    tables, offsets, launch parameters).
+  * nvcc then works with clang or gcc as its host compiler.
+  * CMake: `GPUSOLVER_ENABLE_CUDA` with `enable_language(CUDA)`; architectures `80;86;89;90`
+    (+ `120` for Blackwell) as `CMAKE_CUDA_ARCHITECTURES`.
+* **`gpu_limits`.** `gpu_max_buffer_bytes` becomes a device-neutral `gpu_memory_budget`, which also
+  drives `spot::estimate` (C2) for `gpu_fraction`.
+
+### 5.6 Hardware: the Linux box (`ran@192.168.0.168`, checked 2026-12-05)
+
+| | |
+|---|---|
+| OS | Ubuntu 24.04.5, kernel 7.0, x86-64 |
+| CPU | AMD Ryzen 7 9700X (Zen 5), 8 cores / 16 threads, one core type, AVX-512 (f, bw, dq, vl, vbmi, ifma) |
+| RAM | 46 GiB (S4's 11.7 GiB arena fits) |
+| GPU | NVIDIA GeForce RTX 5070, Blackwell, compute capability 12.0, 12 GiB, PCIe 5 x16, 250 W |
+| Toolchain | CUDA 13.0 in `/usr/local/cuda` (`bin/` not on `PATH`), clang 18.1.3, gcc 14.2, cmake 3.28, cargo 1.95 (pfs builds there); no ninja |
+
+Consequences:
+
+* **Architecture.** `CMAKE_CUDA_ARCHITECTURES` must include `120`; CUDA 13 supports it, and clang 18
+  works as nvcc's host compiler.
+* **VRAM.** 12 GiB bounds the resident shards. S3 fits entirely. S4's river storage does not, so
+  `gpu_fraction` is capped by VRAM there, which exercises §5.2's capacity rule.
+* **A homogeneous CPU** tests the P/E fallback (all cores = P).
+* **Zen 5's full-width AVX-512** makes the x86 SIMD path ("later" in §8) worth measuring. Today's
+  4-wide vectors use a quarter of a 512-bit register.
+* **The GPU also runs the user's other jobs.** At the time of checking, one of them held 7.1 GiB of
+  VRAM, the GPU was 62% busy and the load average was 1.5.
+  * Until that changes, only about 5 GiB of VRAM is free and GPU timings are not clean.
+  * Building and correctness tests can run at any time. GPU benchmarks wait until the user says the
+    GPU is free (decided 2026-12-05).
+  * Our work goes in its own directory (e.g. `~/gpusolver`) and leaves the other jobs alone.
+
+## 6. CLI
+
+`bench/solve` is the de-facto solver CLI, but it takes ad-hoc flags and lives in `bench/`. Promote a
+user-facing tool, `isolver` (name decided 2026-12-05), built on the `gs::api` facade (C1), the same path the GUI uses:
+
+```
+isolver solve spot.json [--backend cpu|hybrid|ref] [--target 0.3%] [--max-iters N] [--threads N] -o out.isol
+isolver check spot.json            # gs.spot/1 validation + memory estimate (spot::estimate)
+isolver info  out.isol             # header, exploitability, settings
+isolver pio   config.txt -o spot.json   # Pio configuration text → gs.spot/1
+```
+
+Spots in gs.spot/1 JSON (C2) and solutions in `.isol` (C9) are then portable both ways: a solve made
+on a Linux CUDA box opens in iSolver on the Mac. `bench/solve` stays as the benchmark driver.
+
+## 7. Build and CI
+
+* CMake presets: `macos`, `linux-clang`, `linux-clang-cuda`.
+* `GPUSOLVER_BUILD_API` splits into the portable libraries (api, session, spot, nav, gsol) and the
+  Apple-only xcframework packaging.
+* Linux x86-64 builds, tests and timings run natively on the Linux box (§5.6) over ssh. Linux arm64
+  builds and tests run locally in a Docker container (colima is installed).
+* There is no CI today. A GitHub Actions matrix (macOS arm64, ubuntu x86-64) covers
+  build + C++ tests. CUDA tests need the self-hosted GPU runner (§5.6).
+
+## 8. Phases
+
+| Phase | Content | Size | Exit criterion |
+|---|---|---|---|
+| P1 | CMake gating, Clang policy, platform layer, gpu_limits stub, drop Accelerate | one package | Linux arm64 container: all non-Metal tests pass; macOS unchanged (225/225) |
+| P2 | Linux x86-64; per-platform `.pfsref`; the `isolver` CLI; CI matrix | one package | pfs checks pass on x86-64; a CLI solve on Linux opens in iSolver |
+| P3 | `HybridSolver` split into orchestration + `GpuDevice`; Metal behind it | one package, strict review | Metal hybrid bitwise unchanged; ms/iter within noise |
+| P4 | `CudaDevice` with resident shards; CUDA kernels; tuning | one or two packages; needs NVIDIA hardware | CUDA hybrid passes the hybrid test suite (determinism, pfs convergence, rake); timings vs cpu on that box |
+| later | unified-memory CUDA mode (Grace/GB10); GPU best response; AVX2/AVX-512 SIMD path for x86 (today's V4 = 128-bit SSE) | – | – |
+
+Ordering with the GUI work (decided 2026-12-05): **P1–P4 come before Waves 2–3.** E5 (packaging and
+wiring the engine into the facade) then starts from the split `GPUSOLVER_BUILD_API` and the refactored
+`HybridSolver`, so it no longer conflicts with P1. E5's checklist gains one item: the facade's `hybrid`
+backend must report which GPU device it uses (Metal or CUDA).
+
+## 9. Open decisions
+
+1. ~~Platforms~~: macOS and Linux only; no Windows (2026-12-05).
+2. ~~Which NVIDIA hardware~~: the Linux box (§5.6). GPU benchmarks wait for the user's go-ahead.
+3. ~~Order~~: P1–P4 before Waves 2–3 (2026-12-05).
+4. ~~CLI name~~: `isolver` (2026-12-05). Its command set (§6) is still a proposal.
