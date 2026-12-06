@@ -20,7 +20,7 @@ add_library(gpusolver_session STATIC
   src/session/uuid.cpp)
 target_include_directories(gpusolver_session PUBLIC
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(gpusolver_session PRIVATE gpusolver_options)
+target_link_libraries(gpusolver_session PUBLIC gpusolver_core PRIVATE gpusolver_options)  # core: thread priorities
 
 # E4: the spot adapter (gs.spot/1 parser, check_spot, Pio sizes / options / configuration text, estimate).
 add_library(gpusolver_spot STATIC
@@ -28,14 +28,14 @@ add_library(gpusolver_spot STATIC
   src/spot/engine.cpp
   src/spot/pio_config.cpp
   src/spot/sizes.cpp
-  src/spot/spot.cpp
-  $<IF:$<BOOL:${GPUSOLVER_ENABLE_METAL}>,src/spot/gpu_limits.mm,src/spot/gpu_limits_none.cpp>)
+  src/spot/spot.cpp)
 target_include_directories(gpusolver_spot PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gpusolver_spot SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
 target_link_libraries(gpusolver_spot PUBLIC gpusolver_core PRIVATE gpusolver_options)
 if(GPUSOLVER_ENABLE_METAL)
   target_link_libraries(gpusolver_spot PRIVATE "-framework Metal" "-framework Foundation")
 endif()
+include(GpusolverGpuLimits)  # src/spot's GPU limits per device, hybrid prediction, automatic backend
 
 # E3 navigation (src/nav) and E7a gs.sol/1 reader / writer + loaded solutions (src/gsol).
 add_library(gpusolver_nav STATIC

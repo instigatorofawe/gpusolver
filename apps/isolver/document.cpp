@@ -12,7 +12,10 @@
 #include "app/format.hpp"
 #include "app/line_view.hpp"
 #include "app/pk_line.hpp"
+#include "browser_nav.hpp"     // S2 U4a
+#include "solution_files.hpp"  // S2 U4a
 #include "gpusolver/api/poker.hpp"
+#include "tree_tab.hpp"  // S2 U3
 
 namespace isolver {
 
@@ -71,11 +74,36 @@ bool may_ask(std::string_view id) {
 // ---------------------------------------------------------------------------------------------------------
 
 Document::Document(App& app, gs::app::Workspace& ws, int serial)
-    : app_(app), ws_(&ws), serial_(serial), window_(DocumentWindow::create()) {
+    : app_(app),
+      ws_(&ws),
+      serial_(serial),
+      window_(DocumentWindow::create()),
+      views_(window_, BrowserViews::Host{
+                          [this](std::string_view id) { command(id); },
+                          [this](const std::string& e) { emit(e); },
+                          [this](const std::string& text, const std::string& what) { copy_text(text, what); },
+                          [this](const std::string& m) { set_status(m); },
+                          [this]() -> const gs::app::Settings& { return app_.settings(); },
+                          [this] { window_->invoke_copy_log(); },
+                          [this] { window_->invoke_copy_last_log(); },
+                          [this] { window_->invoke_clear_log(); },
+                      }) {
   autostart_ = app_.options().autostart && !ws.browse_mode();
   log_ = std::make_shared<slint::VectorModel<slint::SharedString>>();
   ws.browser().on_changed = [this] { apply_browser(); };
   bind_window();
+  tree_ = std::make_unique<TreeTabController>(app_, ws, *window_, TreeTabController::Host{
+      [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); },
+      [this](const std::string& l) { append_log(l); }, [this](std::string_view id) { command(id); },
+      [this] {
+        if (!ws_ || closing_) return;
+        refresh_job_view();
+        apply_spot_summary();
+        update_title();
+      },
+      [this] { refresh_menus(); }});
+  nav_ = std::make_unique<NavController>(*this);              // S2 U4a
+  files_ = std::make_unique<SolutionFilesController>(*this);  // S2 U4a
   if (app_.options().measure_s > 0) {
     std::string err;
     if (!probe_.attach(window_->window(), &err))
@@ -94,6 +122,23 @@ Document::~Document() {
   measure_timer_.stop();
   offscreen_timer_.stop();
   if (ws_) ws_->browser().on_changed = nullptr;  // never: App::document_closed detaches first
+  // The window goes from the event loop's queue, not here. A closed Document is destroyed in a single-shot
+  // timer (App::document_closed), and Slint 1.19's TimerList::activate_expired still calls a timer that
+  // expired in the same pass after an earlier callback removed it: the log pane's scroll timer then ran
+  // on a freed component (a crash seen in the Linux gate after a window closed right after a log line).
+  // Until then, nothing may call into this Document: a changed handler (text-focused) or a late event would.
+  // The controllers and BrowserViews unbind their globals in their destructors.
+  window_->on_text_focus_changed([](bool) {});
+  window_->on_command([](slint::SharedString) {});
+  window_->on_take_action([](int) {});
+  window_->on_node_entered([](slint::SharedString) {});
+  window_->on_line_action_clicked([](int, int) {});
+  window_->on_line_chance_clicked([](int) {});
+  window_->on_line_box_clicked([](int) {});
+  window_->on_copy_log([] {});
+  window_->on_copy_last_log([] {});
+  window_->on_clear_log([] {});
+  slint::invoke_from_event_loop([w = window_] {});
 }
 
 void Document::emit(const std::string& e) {
@@ -127,23 +172,7 @@ std::string Document::node_id() const {
 void Document::bind_window() {
   auto& w = *window_;
   menus_.attach(w);
-  w.set_grid_cells(grid_.cells);
-  w.set_grid_bands(grid_.bands);
-  w.set_grid_descriptions(grid_.descriptions);
-  w.set_grid_selected(grid_.selected);
-  w.set_actions(summary_.actions);
-  w.set_mix_bands(summary_.mix);
-  w.set_chip_selected(summary_.selected);
-  w.set_chip_states(summary_.chip_states);
-  w.set_chip_descriptions(summary_.descriptions);
-  w.set_heat_stops(heat_.stops);
-  w.set_combo_rows(combo_.rows);
-  w.set_combo_columns(combo_.columns);
-  w.set_combo_statuses(combo_.statuses);
-  w.set_combo_descriptions(combo_.descriptions);
-  w.set_combo_matrix(combo_.matrix);
-  w.set_combo_matrix_rows(combo_.matrix_rows);
-  w.set_combo_matrix_columns(combo_.matrix_columns);
+  views_.bind(ws_);  // S2 U4b: grid, summary, combo detail, NODE / VIEW, dock (ViewsBridge)
   w.set_line_boxes(line_.boxes);
   w.set_log_lines(log_);
   w.set_tip_tab_tree(ss(tip("view.tab.tree", "Spot setup and the solve")));
@@ -158,49 +187,7 @@ void Document::bind_window() {
     if (!ws_) return;
     if (!ws_->browser().go_to_input(std::string(text))) set_status("Node: " + ws_->browser().error().message);
   });
-  // Grid interaction (gui_s1_components.md §4.2 item 1): GridInteraction is the state; the grid reports.
-  w.on_cell_hovered([this](int c) {
-    if (!ws_ || !app_.settings().data.refresh_on_hover) return;
-    if (interaction_.hover(c)) apply_combo();
-  });
-  w.on_cell_clicked([this](int c) {
-    emit("cell-clicked:" + std::to_string(c));
-    interaction_.click(c, false);
-    apply_grid();
-    apply_combo();
-  });
-  w.on_cell_toggled([this](int c) {
-    emit("cell-toggled:" + std::to_string(c));
-    interaction_.click(c, true);
-    apply_grid();
-    apply_combo();
-  });
-  w.on_cell_activated([this](int c) {
-    emit("cell-activated:" + std::to_string(c));
-    interaction_.activate(c);
-    apply_grid();
-    apply_combo();
-  });
-  w.on_focus_moved([this](int c) {
-    interaction_.focused = c;
-    apply_combo();
-  });
-  w.on_freeze_changed([this](bool f) {
-    emit(std::string("freeze:") + (f ? "on" : "off"));
-    interaction_.frozen = f;
-    window_->set_combo_frozen(f);
-  });
-  // Action filter (item 2).
-  w.on_action_clicked([this](int a, bool add) {
-    emit("action-clicked:" + std::to_string(a) + (add ? "+" : ""));
-    filter_ = gs::app::toggled(filter_, a, add);
-    apply_grid();
-  });
-  w.on_filter_cleared([this] {
-    emit("filter-cleared");
-    filter_.clear();
-    apply_grid();
-  });
+  // The grid, the action filter and the combo detail: BrowserViews::bind (S2 U4b).
   // Line view (item 4).
   w.on_line_action_clicked([this](int box, int action) {
     emit("line-action:" + std::to_string(box) + ":" + std::to_string(action));
@@ -215,22 +202,11 @@ void Document::bind_window() {
   });
   w.on_line_chance_clicked([this](int box) {
     emit("line-chance:" + std::to_string(box));
-    set_status("Choosing a card from the line arrives with S2 (U4a, the card picker)");
-  });
-  // Combo detail (item 3).
-  w.on_combo_sort_requested([this](int col) {
-    emit("combo-sort:" + std::to_string(col));
-    if (const auto c = gs::app::sort_on_click(combo_table_, col, combo_.sort_column, combo_.descending)) {
-      combo_sort_ = c->sort;
-      combo_descending_ = c->descending;
-      apply_combo();
-    }
-  });
-  w.on_combo_copy_requested([this] {
-    if (!combo_table_.rows.empty()) copy_text(gs::app::combo_table_tsv(combo_table_), "combo table");
+    if (nav_) nav_->chance_clicked(box);  // S2 U4a: the card picker
   });
   w.on_take_action([this](int display) {
     emit("take-action:" + std::to_string(display));
+    if (nav_ && nav_->take_digit(display)) return;  // S2 U4a: a card digit at a chance node
     if (ws_) handle(ws_->take_action_key(display + 1));  // honours Settings ▸ Shortcuts (number keys)
   });
   w.on_text_focus_changed([this](bool focused) {
@@ -303,6 +279,7 @@ void Document::apply_settings() {
   applied_ = nullptr;
   apply_browser();
   refresh_menus();
+  if (tree_) tree_->apply_settings();
 }
 
 // ---- Commands --------------------------------------------------------------------------------------------
@@ -351,6 +328,7 @@ MenuState Document::menu_state(std::string_view id) const {
   } else if (id == "file.recent.clear") {
     m.enabled = !app_.model().recent().items().empty();
   }
+  if (tree_) tree_->menu_state(id, m);  // S2 U3: the range editor sheet's own Undo / Redo while it is open
   return m;
 }
 
@@ -399,6 +377,14 @@ void Document::command(std::string_view id) {
     set_status("Answer the open question first");
     return;
   }
+  if (tree_ && tree_->command(id)) {  // S2 U3: Tab 1 takes its commands first
+    if (ws_ && !closing_) {
+      refresh_job_view();
+      update_title();
+      tree_->refresh();
+    }
+    return;
+  }
   if (id == "tree.build" || id == "solver.reset") went_ = false;
   if (id == "solver.go") went_ = true;
   if (!shell_command(id)) {
@@ -411,6 +397,7 @@ void Document::command(std::string_view id) {
   refresh_job_view();
   apply_spot_summary();
   update_title();
+  if (tree_) tree_->refresh();
 }
 
 bool Document::shell_command(std::string_view id) {
@@ -421,8 +408,6 @@ bool Document::shell_command(std::string_view id) {
     revert();
   } else if (id == "file.edit_as_new") {
     app_.edit_as_new(*this);
-  } else if (id.starts_with("file.range:")) {
-    load_range(size_t(std::atoi(std::string(id.substr(11)).c_str())));
   } else if (id == "view.folded_hands") {
     auto s = app_.settings();
     s.data.show_folded_hands = !s.data.show_folded_hands;  // a setting (v0.1: the state; the overlay is U4b)
@@ -438,11 +423,11 @@ bool Document::shell_command(std::string_view id) {
     w.set_tab(Tab::kBrowser);
     apply_view();
     window_->invoke_focus_node_field();
+  } else if ((id == "nav.clear" || id == "browser.escape") && nav_ && nav_->escape()) {
+    // S2 U4a: Escape closes an open card picker first
   } else if (id == "nav.clear" || id == "browser.escape") {
     // gui.md §2.12 Esc: unpin / focus cell / selection first, then the action filter.
-    if (!interaction_.clear()) filter_.clear();
-    apply_grid();
-    apply_combo();
+    views_.escape();
   } else if (id == "browser.copy_node_id") {
     copy_text(node_id(), "node id");
   } else if (id == "edit.copy") {
@@ -469,6 +454,11 @@ bool Document::shell_command(std::string_view id) {
     paste_config();
   } else if (id.starts_with("tree.template:")) {
     apply_tree_template(size_t(std::atoi(std::string(id.substr(14)).c_str())));
+  } else if (id == "nav.choose_card") {  // ---- S2 U4a
+    if (nav_) nav_->choose_card();
+    apply_view();
+  } else if (id == "file.save_solution" && files_ && files_->show_save_sheet()) {
+    // the sheet's Save… performs it (SolutionFilesController::accept)
   } else if (id == "help.help") {
     set_status("iSolver Help: docs/design/gui.md in the source tree (the help book comes later)");
   } else {
@@ -622,7 +612,9 @@ void Document::close_confirmed() {
   close_deferred_ = false;
   gs::app::Workspace* w = ws_;
   ws_ = nullptr;
+  views_.detach();
   if (w) w->browser().on_changed = nullptr;
+  if (tree_) tree_->detach();
   frame_at_close_ = current_frame();
   window_->hide();
   app_.document_closed(*this, w);  // the AppModel drops the Workspace; this object goes after the event
@@ -650,10 +642,13 @@ void Document::tick() {
   if (t.job.rebuilt) {
     applied_ = nullptr;  // set_source drops the snapshot; a new one may reuse its address
     window_->set_has_source(true);
+    views_.apply_state();
   }
   if (t.loader_changed) {
+    if (files_) files_->apply_browse();  // S2 U4a
     const auto phase = ws_->loader().phase();
     window_->set_has_source(ws_->browser().source() != nullptr);
+    views_.apply_state();
     if (phase == gs::app::SolutionLoader::Phase::kFailed)
       window_->set_browser_placeholder(ss(ws_->status_message()));
     else if (phase == gs::app::SolutionLoader::Phase::kOpen)
@@ -681,6 +676,7 @@ void Document::tick() {
     running_seen_ = true;
     running_since_ = Clock::now();
   }
+  if (tree_) tree_->tick();  // S2 U3: the estimate's debounce, the state strip
   sync_status();
   settle_close();
   if (app_.options().measure_s > 0) measure_tick();
@@ -733,20 +729,18 @@ void Document::apply_view() {
   const auto& v = ws.browser().view();
   const auto& p = ws.panels();
   w.set_tab(ws.tab() == Tab::kBrowser ? 1 : 0);
-  w.set_view_mode(int(v.mode));
   w.set_browse_mode(ws.browse_mode());
   w.set_show_log(p.log);
-  w.set_show_node_panel(p.node);
-  w.set_show_combo_detail(p.combo);
   w.set_show_dock(p.dock);
   w.set_zoom(1.0f + 0.1f * float(ws.zoom()));  // -3 .. +3 steps of 10 %
   w.set_perf_index(ws.is_on("solver.perf.background") ? 1 : ws.is_on("solver.perf.max") ? 2 : 0);
   w.set_perf_enabled(!ws.browse_mode());
   const bool heat = is_value_mode(v.mode);
-  if (heat != w.get_show_heat()) {
-    w.set_show_heat(heat);
+  if (heat != shown_heat_) {  // a value view's heat map needs the snapshot re-applied
+    shown_heat_ = heat;
     applied_ = nullptr;
   }
+  views_.apply_state();  // S2 U4b: the VIEW column, panels, Refresh
   refresh_menus();
 }
 
@@ -879,17 +873,17 @@ void Document::apply_browser() {
   const auto t0 = Clock::now();
   auto& w = *window_;
   const gs::app::BrowserModel& b = ws_->browser();
-  w.set_grid_dimmed(b.loading() && b.snapshot() && b.snapshot()->node().header.path != b.path());
+  if (nav_) nav_->apply();  // S2 U4a: BrowserNav.busy / dim, the progress-bar-and-dim rule (> 150 ms)
   const gs::api::Status& err = b.error();
   w.set_error_text(err.ok() ? slint::SharedString() : ss(err.message));
   const gs::app::BrowserSnapshot* s = b.snapshot();
+  views_.apply_state();
   refresh_menus();
   if (!s || s == applied_) return;  // on_changed also fires for loading / error changes
   applied_ = s;
   ++grid_updates_;
   const auto& h = s->node().header;
   const auto form = app_.settings().data.node_id;
-  w.set_grid_title(ss(s->grid.title + "   @ it " + std::to_string(s->node().iteration)));
   line_.apply(b.line_boxes(), app_.settings().appearance.four_colour_deck);
   const std::string id = b.node_id(form);
   if (h.path != shown_path_) {  // only on navigation, so a 10 Hz refresh never overwrites typing
@@ -897,23 +891,8 @@ void Document::apply_browser() {
     w.set_node_path(ss(id));
   }
   w.set_node_id_text(ss(id));
-  // Node panel (gui.md §2.5 "NODE"), formatted by the app core.
-  const gs::app::NodePanel np = b.node_panel(form);
-  std::string info = "Board " + np.board + "    Pot " + np.pot + "\n";
-  if (!np.stacks.empty()) info += "Stacks " + np.stacks + "\n";
-  for (const auto& seat : np.seats) {
-    // The core's fields carry their labels ("372.0 combos", "EV 27.33", "Eq 49.5%", "EQR 98%").
-    info += seat.name + (seat.acting ? " *" : "") + "   " + seat.combos;
-    for (const std::string* v : {&seat.ev, &seat.equity, &seat.eqr})
-      if (!v->empty()) info += "   " + *v;
-    info += "\n";
-  }
-  info += np.to_act + (np.values_note.empty() ? "" : "    " + np.values_note) + "    query " +
-          fmt(s->latency_ms, 1) + " ms";
-  w.set_node_info(ss(info));
-  w.set_action_rows(action_rows(s->grid));
-  apply_grid();
-  apply_combo();
+  // The grid, NODE / VIEW, summary and combo detail: BrowserViews (S2 U4b).
+  views_.apply_snapshot();
   const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   probe_.note_update(ms);
   probe_.note_latency(s->latency_ms);
@@ -923,62 +902,9 @@ void Document::apply_browser() {
   }
 }
 
-// The strategy grid, the action summary and the heat legend with the action filter and the selection
-// (gui_s1_components.md §4.2 items 1-2).
-void Document::apply_grid() {
-  if (!ws_) return;
-  auto& w = *window_;
-  const gs::app::BrowserModel& b = ws_->browser();
-  const gs::app::BrowserSnapshot* s = b.snapshot();
-  static const gs::app::GridModel kEmpty;
-  const gs::app::GridModel& g = s ? s->grid : kEmpty;
-  // The filter names engine actions of one node: navigating elsewhere drops it.
-  const std::string path = s ? s->node().header.path : std::string();
-  if (path != filter_path_) {
-    filter_.clear();
-    filter_path_ = path;
-  }
-  const gs::app::FilterView fv = gs::app::filter_view(g, filter_);
-  grid_.apply(g, fv);
-  grid_.set_selection(interaction_.selection);
-  summary_.apply(g, fv, filter_);
-  w.set_pinned_cell(interaction_.pinned);
-  if (w.get_grid_focus_cell() != interaction_.focused) w.set_grid_focus_cell(interaction_.focused);
-  if (s && is_value_mode(b.view().mode)) {
-    const gs::app::GridOptions o = b.grid_options();
-    heat_.apply(gs::app::heat_legend(gs::app::value_scale(s->node(), o), o.mode, o.format,
-                                     double(s->node().header.pot)));
-    w.set_heat_low(ss(heat_.low));
-    w.set_heat_mid(ss(heat_.mid));
-    w.set_heat_high(ss(heat_.high));
-    w.set_heat_description(ss(heat_.description));
-  }
-}
-
-// The combo detail of GridInteraction::detail_class() (item 3).
-void Document::apply_combo() {
-  if (!ws_) return;
-  auto& w = *window_;
-  const gs::app::BrowserModel& b = ws_->browser();
-  const gs::app::BrowserSnapshot* s = b.snapshot();
-  gs::app::ComboTableOptions o;
-  o.sort = combo_sort_;
-  o.descending = combo_descending_;
-  o.band_order = b.appearance().band_order;
-  o.palette = b.appearance().palette;
-  o.format = b.number_format();
-  static const gs::api::NodeView kNoNode;
-  const int seat = s ? (s->grid.seat >= 0 ? s->grid.seat : s->node().header.actor) : 0;
-  combo_table_ = gs::app::combo_table(s ? s->node() : kNoNode, seat, s ? interaction_.detail_class() : -1, o);
-  combo_.apply(combo_table_, combo_sort_, combo_descending_);
-  w.set_combo_title(ss(combo_.title));
-  w.set_combo_caption(ss(combo_.caption));
-  w.set_combo_empty_text(
-      ss(combo_.empty_text.empty() ? "Hover or click a hand in the grid" : combo_.empty_text));
-  w.set_combo_class_row(combo_.class_row);
-  w.set_combo_sort_column(combo_.sort_column);
-  w.set_combo_sort_descending(combo_.descending);
-}
+// S2 U4b: the views live in BrowserViews.
+void Document::apply_grid() { views_.apply_grid(); }
+void Document::apply_combo() { views_.apply_combo(); }
 
 // ---- Shell items ------------------------------------------------------------------------------------------
 
@@ -1020,19 +946,6 @@ void Document::apply_tree_template(size_t index) {
     set_status("Tree of “" + t[index].title + "” applied");
   else
     set_status("Tree of “" + t[index].title + "” is already the spot's");
-}
-
-void Document::load_range(size_t index) {
-  const auto& r = app_.ranges();
-  if (index >= r.size()) return;
-  std::string err;
-  const auto text = gs::app::load_range_file(r[index].file, &err);
-  if (!text) {
-    set_status("Load Range: " + err);
-    return;
-  }
-  // v0.1: the range goes to the clipboard; the range editor that takes it directly is S2's U3.
-  copy_text(*text, "range “" + r[index].title + "” (paste it into the range editor)");
 }
 
 void Document::revert() {

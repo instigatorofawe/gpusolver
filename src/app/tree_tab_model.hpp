@@ -1,0 +1,179 @@
+// C3' app core, S2 U3: the model of Tab 1, "Tree building & calculation" (gui.md §2.3, §2.4 v0.1, §6.2 U3),
+// over one window's Workspace (its DocumentModel, JobModel and commands). Toolkit-free; UI thread only.
+//
+// Fields: every text field of setup_fields() has a row here (text, check, revision). Typing is validated
+// live; a valid text is written to the document at once (so Build, the estimate and Copy Config always
+// see what is on screen), and one typing burst in one field is one undo step ("Edit OOP Range"), closed by
+// end_edit() (focus left the field, Return). An invalid text stays in its field, red, with the engine's
+// message, and blocks Build (can_build()); the document keeps the last valid value. Changes made elsewhere
+// (Edit ▸ Undo, Paste Config, a template, Revert) reach the fields through sync(), which leaves alone a
+// field whose document value did not change, so a draft is never overwritten by an unrelated edit.
+//
+// Also here: toggles and choices, Same sizes / Copy OOP -> IP, swap ranges, the Ranges folder (Load / Save),
+// built-in and file templates, the config text (Copy / Paste: gs.spot/1 JSON or Pio's tree configuration),
+// the check_spot diagnostics that name no field, the board picker, the range editor sheet, and the Tree
+// block's estimate (EstimateWorker: debounced 150 ms, off the UI thread).
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "app/pk_cards.hpp"
+#include "app/query_worker.hpp"
+#include "app/range_sheet.hpp"
+#include "app/settings.hpp"
+#include "app/spot_estimate.hpp"
+#include "app/spot_setup.hpp"
+#include "app/spot_templates.hpp"
+#include "app/workspace.hpp"
+
+namespace gs::app {
+
+class TreeTabModel {
+ public:
+  using Clock = std::chrono::steady_clock;
+
+  TreeTabModel(Workspace& ws, const Settings& settings, UiPoster post);
+  ~TreeTabModel();
+  TreeTabModel(const TreeTabModel&) = delete;
+  TreeTabModel& operator=(const TreeTabModel&) = delete;
+
+  void set_settings(const Settings& s);
+  Workspace& workspace() { return ws_; }
+  bool read_only() const { return ws_.browse_mode(); }
+  const SpotSetup* setup() const { return setup_ ? &*setup_ : nullptr; }
+  // Moves on every change the tab shows (fields, toggles, notes, estimate, sheet, picker).
+  uint64_t revision() const { return revision_; }
+  // Called when something changed on its own (an estimate arrived).
+  std::function<void()> on_changed;
+
+  // ---- Text fields (index = setup_fields()).
+  struct Field {
+    std::string text;   // what the field shows: the document's value, or the user's draft
+    std::string value;  // the document's value
+    FieldCheck check;
+    uint32_t rev = 0;   // moves when `text` must be pushed into the widget (not while the user types)
+    bool enabled = true;
+  };
+  const std::vector<Field>& fields() const { return fields_; }
+  const Field& field(std::string_view id) const;
+  // A keystroke in field `id`: validates; a valid text goes into the document (coalesced undo step).
+  // Returns whether the document changed.
+  bool edit(std::string_view id, const std::string& text);
+  // Focus left the field (or Return): the next keystroke starts a new undo step; a valid text is shown in
+  // the document's form ("qs jh 2h" -> "QsJh2h").
+  void end_edit();
+  bool has_invalid_fields() const;
+  std::vector<std::string> invalid_fields() const;  // labels
+  // Build is allowed by the tab: no field holds an invalid text.
+  bool can_build() const { return !has_invalid_fields(); }
+
+  // ---- Toggles: opt.add_allin, opt.dont_3bet, opt.cap_limit, calc.isomorphism, ui.same_sizes.
+  bool flag(std::string_view id) const;
+  bool set_flag(std::string_view id, bool on);
+  // ---- Choices: opt.force_flop, tree.syntax, calc.backend (hybrid | cpu), calc.perf (balanced |
+  // background | max).
+  std::string choice(std::string_view id) const;
+  bool set_choice(std::string_view id, std::string_view value);
+
+  // ---- Actions (each one undo step).
+  bool swap_ranges();
+  bool copy_sizes(int from_seat);  // Copy OOP -> IP (0) / IP -> OOP (1)
+  bool set_range(int seat, const std::string& text, const std::string& label);  // validated
+  bool set_board(std::span<const int32_t> cards);
+  int active_seat() const { return active_seat_; }  // the range field used last (File ▸ Load Range)
+  void set_active_seat(int seat) { active_seat_ = seat & 1; }
+
+  // ---- Ranges folder (Library/Ranges, plain Pio-syntax .txt; subfolders as submenus).
+  bool load_range(int seat, const std::filesystem::path& file, std::string* error = nullptr);
+  // An existing file is replaced only with `replace`; otherwise nullopt with `exists` set (Save… asks first).
+  std::optional<std::filesystem::path> save_range(int seat, const std::filesystem::path& library_root,
+                                                  const std::string& name, std::string* error = nullptr,
+                                                  bool replace = false, bool* exists = nullptr);
+  // The proposed name of a range file: "BB QsJh2h" (seat id and board).
+  std::string proposed_range_name(int seat) const;
+
+  // ---- Templates.
+  bool apply_template(const SetupTemplate& t, std::string* error = nullptr);
+
+  // ---- Config text (gui.md §2.3 "Config text"): the spot's gs.spot/1 JSON (pretty), and Paste of a
+  // gs.spot/1 / gs.spotdoc/1 JSON or Pio's tree configuration text (replaces the setup; one undo step).
+  // `log` gets the Pio importer's diagnostics, one line each (also when the import fails): the shell writes
+  // them to the log pane, never drops them (gui.md §2.3).
+  std::string config_text() const;
+  bool paste_config(const std::string& text, std::string* message = nullptr, std::vector<std::string>* log = nullptr);
+
+  // ---- check_spot diagnostics that name no field ("warning: ..."), and every error as one line.
+  const std::vector<std::string>& notes() const { return notes_; }
+  std::string spr_text() const;  // "SPR 17.7"
+
+  // ---- Re-reading the document after changes made elsewhere. Returns whether anything changed.
+  bool sync();
+  // The timer (the shell's 10 Hz poll): submits a debounced estimate. Returns whether one was submitted.
+  bool tick(Clock::time_point now = Clock::now());
+  const EstimateView& estimate() const { return estimate_; }
+  const EstimateWorker& estimator() const { return *estimator_; }
+
+  // ---- Board picker (gui.md §2.3 "Board": Pick… opens a 4 x 13 picker; click order fills the slots).
+  void open_board_picker();
+  bool board_picker_open() const { return picking_; }
+  const std::vector<int32_t>& picked() const { return picked_; }
+  void pick_card(int card);   // toggles a card (at most 5)
+  void type_board(const std::string& text);  // the picker's text field
+  std::vector<PickerCard> picker_cards() const;
+  bool close_board_picker(bool apply);  // apply: the picked cards become the board (3-5 cards)
+
+  // ---- Range editor sheet (gui.md §2.4).
+  bool open_sheet(int seat);
+  RangeSheet* sheet() { return sheet_.get(); }
+  const RangeSheet* sheet() const { return sheet_.get(); }
+  // OK (apply): the range goes into the document (one undo step); a result the range field refuses ("empty
+  // range") keeps the sheet open, returns false and sets `error` / sheet_error(). Cancel: dropped.
+  bool close_sheet(bool apply, std::string* error = nullptr);
+  // Why the last OK was refused, while the sheet still shows that range ("" once it is edited again).
+  std::string sheet_error() const;
+  void touch() { ++revision_; }  // the shell changed the sheet directly (painting)
+
+ private:
+  void reload(std::string_view keep);  // `keep`: the field whose draft produced the change
+  bool commit(std::string_view id, const std::string& label, const std::string& new_spot);
+  bool commit_doc(std::string_view id, const std::string& label, const std::function<void(SpotDocument&)>& change);
+  std::string calc_value(std::string_view id) const;
+  FieldCheck calc_check(std::string_view id, const std::string& text) const;
+  bool apply_calc(std::string_view id, const std::string& text);
+  SpotDocument::Engine engine_block() const;
+  void request_estimate();
+  Field& row(std::string_view id);
+
+  Workspace& ws_;
+  Settings settings_;
+  std::unique_ptr<EstimateWorker> estimator_;
+  std::optional<SpotSetup> setup_;
+  std::vector<Field> fields_;
+  std::vector<std::pair<std::string, FieldCheck>> diags_;  // check_spot, by field id
+  std::vector<std::string> notes_;
+  SpotDocument seen_;
+  bool have_seen_ = false, seen_browse_ = false;
+  std::string editing_;           // the field of the current typing burst
+  bool burst_has_step_ = false;   // the burst's undo step is on top of the stack
+  size_t coalesce_revision_ = 0;  // the undo stack's revision right after this burst's last step
+  bool same_sizes_ = true;
+  int active_seat_ = 0;
+  uint64_t revision_ = 0;
+  std::string estimate_key_;
+  EstimateView estimate_;
+  bool picking_ = false;
+  std::vector<int32_t> picked_;
+  std::unique_ptr<RangeSheet> sheet_;
+  std::string sheet_error_;
+  std::vector<float> sheet_error_weights_;
+};
+
+}  // namespace gs::app

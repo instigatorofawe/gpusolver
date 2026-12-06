@@ -112,11 +112,15 @@ TEST(app_browser_view_changes) {
   b.set_view(v);
   CHECK_EQ(b.queries_sent(), sent);
   CHECK(b.snapshot()->grid.bands.empty());
-  v.mode = ViewMode::kEv;  // needs values: one query
+  CHECK(!b.snapshot()->node().ev.empty());  // the range values come in every mode (the NODE panel's EV)
+  v.mode = ViewMode::kEv;                     // so the EV view needs no new query
+  b.set_view(v);
+  CHECK_EQ(b.queries_sent(), sent);
+  v.mode = ViewMode::kEquity;  // needs equity: one query
   b.set_view(v);
   CHECK_EQ(b.queries_sent(), sent + 1);
   CHECK(settle(b, ui));
-  CHECK(!b.snapshot()->node().ev.empty());
+  CHECK(!b.snapshot()->node().equity.empty());
   v.mode = ViewMode::kStrategy;
   v.grid = {GridSelection::Kind::kSeat, 1 - b.snapshot()->node().header.actor};
   b.set_view(v);
@@ -178,23 +182,23 @@ TEST(app_browser_view_change_during_query) {
   for (size_t i = 0; same && i < got.size(); ++i)
     same = got[i].cell == want.bands[i].cell && got[i].action == want.bands[i].action;
   CHECK(same);
-  // Fields: a refresh in flight without values, then a value view. The snapshot still has values, but the
+  // Fields: a refresh in flight without equity, then the Equity view. The snapshot still has equity, but the
   // pending answer will not, so the view change must query again.
   v = b.view();
-  v.mode = ViewMode::kEv;
+  v.mode = ViewMode::kEquity;
   b.set_view(v);
   CHECK(settle(b, ui));
-  CHECK(!b.snapshot()->node().ev.empty());
+  CHECK(!b.snapshot()->node().equity.empty());
   v.mode = ViewMode::kStrategy;
   b.set_view(v);
-  b.refresh();  // asks for strategy fields only
+  b.refresh();  // asks for the strategy fields (and the range values) only
   const uint64_t sent2 = b.queries_sent();
-  v.mode = ViewMode::kEv;
+  v.mode = ViewMode::kEquity;
   b.set_view(v);
   CHECK_EQ(b.queries_sent(), sent2 + 1);
   CHECK(settle(b, ui));
-  CHECK(!b.snapshot()->node().ev.empty());
-  CHECK(b.view().mode == ViewMode::kEv);
+  CHECK(!b.snapshot()->node().equity.empty());
+  CHECK(b.view().mode == ViewMode::kEquity);
 }
 
 TEST(app_browser_big_blind_from_spot) {

@@ -372,9 +372,12 @@ void App::document_closed(Document& d, gs::app::Workspace* ws) {
     model_.ui_state().set_open_documents(std::move(open));
   }
   save_ui_state();
-  // Destroy after the current callback returns (we are inside one of the document's own handlers).
+  // Destroy after the current callback returns (we are inside one of the document's own handlers). Posted to
+  // the event loop's queue, not a 0 ms timer: Slint 1.19's TimerList::activate_expired still runs a timer that
+  // an earlier callback of the same pass removed, so destroying the document's timers (and its window's) from
+  // inside a timer pass could run them on freed memory (gui_s2_u3.md §6, gui_s2_u4b.md; S2 integration).
   std::weak_ptr<bool> alive = alive_;
-  slint::Timer::single_shot(std::chrono::milliseconds(0), [this, alive] {
+  slint::invoke_from_event_loop([this, alive] {
     if (!alive.expired()) closing_.clear();
   });
   event("document-closed");
@@ -446,6 +449,11 @@ void App::reload_templates_and_ranges() {
         }
       };
   walk(gs::app::list_ranges(model_.library_root()), "");
+}
+
+void App::reload_library() {
+  reload_templates_and_ranges();
+  refresh_dynamic_menus();
 }
 
 void App::refresh_dynamic_menus() {

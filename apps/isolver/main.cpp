@@ -21,6 +21,7 @@
 #include "app/job_model.hpp"
 #include "document.hpp"
 #include "gate.hpp"
+#include "gate_e2e.hpp"
 
 #if defined(_WIN32)
 #include <process.h>
@@ -53,6 +54,8 @@ const char* const kUsage =
     "  --no-restore         do not restore or record window state\n"
     "  --smoke              open a spot, solve until the first grid, quit (exit 1 when none appears)\n"
     "  --gate DIR           run the S1 feature gate; screenshots and its config dir go to DIR\n"
+    "  --e2e DIR            run the end-to-end scenario on a small flop (real engine): Build, Go, browse, save,\n"
+    "                       reopen; screenshots, its config dir and e2e_result.json go to DIR\n"
     "  --gallery            show every C10' component with sample data\n";
 
 double num(const char* flag, const char* v) {
@@ -161,7 +164,7 @@ fs::path temp_config_dir(const char* what) {
 
 int main(int argc, char** argv) {
   isolver::LaunchOptions o;
-  std::string gate_dir;
+  std::string gate_dir, e2e_dir;
   bool gallery = false, smoke = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -203,6 +206,8 @@ int main(int argc, char** argv) {
       o.restore_state = false;
     else if (a == "--gate")
       gate_dir = value("--gate");
+    else if (a == "--e2e")
+      e2e_dir = value("--e2e");
     else if (a == "--smoke")
       smoke = true;
     else if (a == "--gallery")
@@ -228,11 +233,22 @@ int main(int argc, char** argv) {
                      .lexically_normal()
                      .string();  // the in-app dialog resolves paths from its folder
       if (o.config_dir.empty()) o.config_dir = fs::path(gate_dir) / "config";
-      if (o.auto_quit_s <= 0) o.auto_quit_s = 150;  // a stuck gate still ends (and fails)
+      if (o.auto_quit_s <= 0) o.auto_quit_s = 300;  // a stuck gate still ends (and fails); S2 runs ~50 s
       o.file_dialog = "inapp";                      // the gate scripts its dialogs
       o.files = {isolver::prepare_gate(gate_dir)};
       o.library_root = fs::path(gate_dir) / "library";
       o.autostart = false;                          // the gate starts the first document's solve itself
+    }
+    if (!e2e_dir.empty()) {  // as the gate, with the scenario's own spot
+      fs::create_directories(e2e_dir);
+      e2e_dir = fs::absolute(e2e_dir).lexically_normal().string();
+      if (o.config_dir.empty()) o.config_dir = fs::path(e2e_dir) / "config";
+      if (o.auto_quit_s <= 0) o.auto_quit_s = 150;
+      o.file_dialog = "inapp";
+      o.files = {isolver::prepare_e2e(e2e_dir)};
+      o.library_root = fs::path(e2e_dir) / "library";
+      o.autostart = false;
+      o.restore_state = false;
     }
     // A smoke run's own temporary config directory (settings, state, library) goes when the run ends,
     // after the App (declared below, so destroyed first).
@@ -257,6 +273,8 @@ int main(int argc, char** argv) {
     std::shared_ptr<int> gate_failures;
     if (!gate_dir.empty()) {
       gate_failures = isolver::run_gate(app, gate_dir);
+    } else if (!e2e_dir.empty()) {
+      gate_failures = isolver::run_e2e(app, e2e_dir);
     } else {
       app.start();
     }
@@ -291,7 +309,8 @@ int main(int argc, char** argv) {
     }
     const int code = app.run();
     if (gate_failures && *gate_failures != 0) {
-      std::fprintf(stderr, "isolver-gui: gate %s\n", *gate_failures < 0 ? "did not finish" : "failed");
+      std::fprintf(stderr, "isolver-gui: %s %s\n", e2e_dir.empty() ? "gate" : "e2e",
+                   *gate_failures < 0 ? "did not finish" : "failed");
       return 1;
     }
     return code;

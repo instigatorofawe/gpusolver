@@ -43,6 +43,16 @@ std::uint64_t physical_memory_bytes();
 // pages. Linux: MemAvailable, capped by the cgroup limit's headroom. 0 if unknown.
 std::uint64_t available_memory_bytes();
 
+// Peak resident set size of this process in bytes (getrusage: ru_maxrss is bytes on macOS, KiB on Linux).
+// 0 if unknown.
+std::uint64_t peak_rss_bytes();
+
+// Total capacity of the CPU's last-level caches in bytes: the sum over the distinct cache instances of the
+// highest level (macOS: each performance level's L2 per cluster, e.g. 2 x 16 MiB + 4 MiB on an M4 Pro; Linux:
+// sysfs, e.g. one 32 MiB L3 on a Ryzen 7 9700X). 0 if unknown. The hybrid backend's automatic choice
+// compares the arena with it (spot::auto_backend).
+std::uint64_t last_level_cache_bytes();
+
 // A short machine description for solution files: "Mac16,8" on macOS, the CPU model name on Linux
 // ("AMD Ryzen 7 9700X 8-Core Processor"), else the architecture. Empty if unknown.
 std::string machine_model();

@@ -1,0 +1,65 @@
+// S2 U4a: the browser navigation state of one document window (gui.md §2.5, §2.8, §3.6). A global, so the
+// line-view bar, the card picker and the browse-mode panel read it without threading every property through
+// DocumentWindow and BrowserTab; one instance per window (Slint globals are per component instance). The
+// C++ side (apps/isolver/browser_nav.cpp, solution_files.cpp) writes it and handles its callbacks;
+// app.slint exports it so `window.global<BrowserNav>()` reaches it.
+import { CardData, InfoRow } from "../types.slint";
+
+export global BrowserNav {
+    // ---- History (Back / Forward over node paths, each with its last snapshot; gui.md D8).
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <string> history-text;     // "3 / 5"
+    // ---- The progress-bar-and-dim rule (gui.md §3.6): set once the newest navigation waited > 150 ms.
+    in property <bool> busy;
+    // ... and the grid is dimmed only while it still shows another node than the one asked for. The browser
+    // content (the grid's `dimmed`) should read this, so every view follows the same 150 ms rule.
+    in property <bool> dim;
+    // ---- A card navigation's note ("the line does not continue under this card; stopped at X/B18/C/D9d").
+    in property <string> notice;
+    // ---- Vertical browsing hint under the node field ("⌘↑↓ rank  ⌘←→ suit  of the turn 8♦").
+    in property <string> card-hint;
+    // ---- Typing a card at a chance node ("8" then "d"): the browser's FocusScope forwards key text here
+    // while it is true (the node is a chance node, or the picker is open).
+    in property <bool> typing-active;
+    in property <string> typing-pending;   // "8" while waiting for the suit
+    // ---- The card picker of one chance box (CardPicker over the browser, below the line view).
+    in property <bool> pick-open;
+    in property <bool> pick-loading;
+    in property <int> pick-box: -1;        // the line box it belongs to (its column)
+    in property <string> pick-title;
+    in property <[CardData]> pick-cards;
+    in property <[string]> pick-descriptions;
+    in property <[color]> pick-suit-colors: [#111111, #d0312d, #d0312d, #111111];
+    in property <[color]> pick-header-suit-colors: [#e6e6e6, #d0312d, #d0312d, #e6e6e6];
+    // ---- Browse mode (an opened .isol): the file's facts while it opens and the banner once open.
+    in property <bool> browse;
+    in property <string> browse-banner;    // "S3_QsJh2h.isol · read-only · it 370 · 0.29% pot"
+    in property <string> open-title;
+    in property <string> open-phase;
+    in property <[InfoRow]> open-rows;
+    in property <string> open-memory;
+    in property <bool> open-fits: true;
+    in property <bool> open-busy;
+    in property <bool> open-failed;
+    in property <string> open-error;
+    // ---- The Save Solution sheet (File ▸ Save Solution…, gui.md §3.7).
+    in property <bool> save-open;
+    in property <string> save-title: "Save Solution";
+    in property <string> save-message;
+    in property <[InfoRow]> save-rows;
+    in property <[InfoRow]> save-modes;    // label = mode, value = detail
+    in property <[bool]> save-mode-available;
+    in property <int> save-mode: 0;
+    in property <string> save-note;
+    in property <bool> save-can;
+
+    callback back();
+    callback forward();
+    callback pick(int /* card */);
+    callback typed(string);
+    callback close-pick();
+    callback edit-as-new();
+    callback save-accepted();
+    callback save-cancelled();
+}

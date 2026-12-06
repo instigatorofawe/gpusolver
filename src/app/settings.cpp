@@ -226,6 +226,7 @@ ActionPalette Settings::action_palette() const {
   p.preset = appearance.palette;
   p.shading = appearance.shading;
   p.overrides = appearance.palette_overrides;
+  p.heat = appearance.heat_palette;  // S2 (U4b): value heat maps
   return p;
 }
 

@@ -32,12 +32,16 @@
 //                           CUDA 0.9)
 //   --gpu-parts N --gpu-tg N --gpu-threads N --gpu-lanes N   hybrid: command buffers per traversal (Metal 4,
 //                           CUDA 8), persistent threadgroups per command buffer (Metal 128, CUDA one wave of
-//                           resident blocks), threads per threadgroup (256), terminal lanes (0 = the most that
-//                           fit, 4 for SRP ranges)
+//                           resident blocks), threads per threadgroup (256), terminal lanes (0 = the most
+//                           that fit, 4 for SRP ranges)
 //   --gpu-budget MIB        hybrid with CUDA: device memory the hybrid may use (gpu_memory_budget; lowers the
 //                           fraction to fit). Default: the free device memory less a reserve
 //   --qos interactive|initiated|utility   cpu / hybrid: QoS of the pool and the caller (default
 //                           user-interactive)
+//   --bits                  also print every check's exploitability as a hex float, and at the end a BITS
+//   line:
+//                           root values (hex floats), a current strategy and a hash of the arena's regrets
+//                           and cumulative strategies (cpu / hybrid), to compare two builds bitwise
 // Run:
 //   --targets 1,0.5,0.3     exploitability targets, % of the starting pot (tokens kept verbatim in RESULT)
 //   --max-iters N           default 5000
@@ -59,8 +63,6 @@
 // waiting for the GPU) and gpu_start_lat_avg_ms / gpu_start_lat_max_ms (per traversal, first commit -> first
 // GPU start). solve_s includes waiting for all GPU work (iterate() returns once it has
 // completed); build_s is setup only (no iteration). Exit code 0 on success.
-#include <sys/resource.h>
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -76,10 +78,11 @@
 
 #include "gpusolver/action_tree.hpp"
 #include "gpusolver/pfs_ref.hpp"
+#include "gpusolver/platform.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
-#include "gpusolver/solver_ref.hpp"
 #include "gpusolver/solver_hybrid.hpp"  // GPUSOLVER_HAS_GPU_DEVICE
+#include "gpusolver/solver_ref.hpp"
 #include "gpusolver/thread_pool.hpp"
 
 namespace {
@@ -97,11 +100,7 @@ double now() {
   std::exit(2);
 }
 
-long long peak_rss_bytes() {
-  struct rusage ru {};
-  getrusage(RUSAGE_SELF, &ru);
-  return (long long)ru.ru_maxrss;  // bytes on macOS
-}
+long long peak_rss_bytes() { return (long long)gs::platform::peak_rss_bytes(); }  // bytes (macOS and Linux)
 
 }  // namespace
 
@@ -113,7 +112,7 @@ int main(int argc, char** argv) {
   [[maybe_unused]] int gpu_parts = 0, gpu_tg = 0, gpu_threads = 0, gpu_lanes = 0, gpu_budget_mib = 0;  // hybrid only
   std::string qos_name;  // empty: the backend's default
   double add = 1.5, force = 0.15, merge = 0.1, fine_ratio = 1.5, gpu_fraction = -1;
-  bool iso = true;
+  bool iso = true, bits = false;
   std::string bet[3], raise[3];
   bool have_size[3] = {};
   std::string range[2] = {kSrpOop, kSrpIp};
@@ -170,6 +169,8 @@ int main(int argc, char** argv) {
     else if (a == "--threads") threads = int_val();
     else if (a == "--iso") iso = true;
     else if (a == "--no-iso") iso = false;
+    else if (a == "--bits")
+      bits = true;
     else if (a == "--targets") targets_text = val();
     else if (a == "--max-iters") max_iters = int_val();
     else if (a == "--check-every") check_every = int_val();
@@ -348,6 +349,7 @@ int main(int argc, char** argv) {
         br_s += now() - tb;
         ++br_calls;
         std::printf("  iter %5d  solve %8.3fs  exploitability %.4f%% pot\n", done, solve_s, last_pct);
+        if (bits) std::printf("  bits %5d  exploitability %a\n", done, last_pct);
         std::fflush(stdout);
         for (size_t k = 0; k < nt; ++k) {
           if (cross_s[k] < 0 && last_pct <= targets[k].second) {
@@ -367,6 +369,40 @@ int main(int argc, char** argv) {
                 1e3 * br_s / std::max(br_calls, 1), double(peak_rss_bytes()) / double(1u << 30));
     // Root game values (pfs ev oop / ev ip), after the solve and outside the timings.
     const RootValues rv = solver->root_values();
+    if (bits) {
+      const Arena* ar = nullptr;
+      if (auto* c = dynamic_cast<CpuSolver*>(solver.get())) ar = &c->arena();
+#if GPUSOLVER_HAS_GPU_DEVICE
+      if (auto* h = dynamic_cast<HybridSolver*>(solver.get())) ar = &h->arena();
+#endif
+      uint64_t hash = 1469598103934665603ull;  // FNV-1a over both regions
+      if (ar)
+        for (const ArrayKind k : {ArrayKind::kRegret, ArrayKind::kCumStrategy}) {
+          const auto* b = ar->at<unsigned char>(solver->layout().region_offset(k));
+          for (size_t i = 0, n = solver->layout().region_bytes(k); i < n; ++i)
+            hash = (hash ^ b[i]) * 1099511628211ull;
+        }
+      uint64_t sh = 0;  // a current strategy (the regrets) at the last decision instance
+      const std::vector<NodeRef> inst = solver->decision_instances();
+      if (!inst.empty()) {
+        const NodeRef at = inst.back();
+        std::vector<float> cs(size_t(solver->tree().node(at.node).num_children) * 1326);
+        solver->current_strategy(at, cs.data());
+        for (const float f : cs) {
+          uint32_t u;
+          std::memcpy(&u, &f, 4);
+          sh = (sh ^ u) * 1099511628211ull;
+        }
+      }
+      for (const auto& v : rv.ev)  // and the per-hand root values
+        for (const float f : v) {
+          uint32_t u;
+          std::memcpy(&u, &f, 4);
+          sh = (sh ^ u) * 1099511628211ull;
+        }
+      std::printf("BITS gv=%a,%a arena=%016llx current+ev=%016llx\n", rv.game_value[0], rv.game_value[1],
+                  (unsigned long long)hash, (unsigned long long)sh);
+    }
     std::string result;
     char buf[512];
     std::snprintf(buf, sizeof buf,

@@ -30,6 +30,10 @@ std::vector<RangeEntry> list_ranges(const std::filesystem::path& root);
 // The range text of a range file: its content with line breaks and surrounding whitespace folded into
 // one line ("AA,KK,\nQQ" -> "AA,KK,QQ"). nullopt when unreadable.
 std::optional<std::string> load_range_file(const std::filesystem::path& file, std::string* error = nullptr);
+// The file save_range_file writes for `relative` (S2 U3: Save… asks before replacing it). nullopt for an
+// empty name.
+std::optional<std::filesystem::path> range_file_path(const std::filesystem::path& root, const std::string& relative,
+                                                     std::string* error = nullptr);
 // Writes `text` to `<root>/Ranges/<relative>.txt` (subfolders created; each component sanitized). Returns
 // the file, or nullopt with `error`.
 std::optional<std::filesystem::path> save_range_file(const std::filesystem::path& root, const std::string& relative,

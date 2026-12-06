@@ -1,0 +1,166 @@
+// S2 U4a: the solution-file panels of a document window (gui.md §2.2, §3.7, §3.8).
+// * SaveSolutionSheet: File ▸ Save Solution… first shows this sheet over the window (what is saved: Standard
+//   in v0.1; Full v0.2 and the smaller modes v0.3 shown disabled; the solve and the folder), Save… then asks
+//   for the file name; Cancel / Escape close it.
+// * OpenSolutionPanel: a browse-mode window (an opened .isol) while it opens or when it failed: the
+//   header's facts from the probe, the memory line ("Opening needs 1.72 GB …") and the phase.
+// * BrowseBanner: once open, a strip over the browser: the file, read-only, its solve; Edit Spot as New.
+import { Button } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { InfoRow } from "../types.slint";
+import { BrowserNav } from "../browser/nav_state.slint";
+
+component Rows inherits VerticalLayout {
+    in property <[InfoRow]> rows;
+    spacing: 3px;
+    for r in rows: HorizontalLayout {
+        spacing: 10px;
+        Text { width: 110px; text: r.label; color: Theme.text-dim; horizontal-alignment: right; }
+        Text { horizontal-stretch: 1; text: r.value; color: Theme.text; wrap: word-wrap; }
+    }
+}
+
+export component SaveSolutionSheet inherits Rectangle {
+    out property <length> save-x: save.absolute-position.x + save.width / 2;
+    out property <length> save-y: save.absolute-position.y + save.height / 2;
+    out property <length> cancel-x: cancel.absolute-position.x + cancel.width / 2;
+    out property <length> cancel-y: cancel.absolute-position.y + cancel.height / 2;
+    public function focus-sheet() { fs.focus(); }
+    background: #00000090;  // the window behind is inert while the sheet is up
+    TouchArea {}
+    fs := FocusScope {
+        KeyBinding { keys: @keys(Escape); activated => { BrowserNav.save-cancelled(); } }
+        KeyBinding { keys: @keys(Return); activated => { if (BrowserNav.save-can) { BrowserNav.save-accepted(); } } }
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: 0px;
+            width: 520px;
+            height: body.preferred-height;
+            background: Theme.panel-bg;
+            border-width: 1px;
+            border-color: Theme.panel-border;
+            border-radius: 6px;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #000000a0;
+            accessible-role: AccessibleRole.groupbox;
+            accessible-label: BrowserNav.save-title;
+            body := VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                Text { text: BrowserNav.save-title; color: Theme.text; font-size: 15px; font-weight: 700; }
+                Text { text: BrowserNav.save-message; color: Theme.text; wrap: word-wrap; }
+                Rows { rows: BrowserNav.save-rows; }
+                Text { text: "What to save"; color: Theme.text-dim; font-weight: 600; }
+                for m[i] in BrowserNav.save-modes: HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        width: 14px;
+                        height: 14px;
+                        y: 2px;
+                        border-radius: 7px;
+                        border-width: 1.5px;
+                        border-color: i < BrowserNav.save-mode-available.length && BrowserNav.save-mode-available[i] ? Theme.accent : Theme.panel-border;
+                        Rectangle {
+                            visible: i == BrowserNav.save-mode;
+                            width: 6px;
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Theme.accent;
+                        }
+                        accessible-role: AccessibleRole.radio-button;
+                        accessible-checked: i == BrowserNav.save-mode;
+                        accessible-enabled: i < BrowserNav.save-mode-available.length && BrowserNav.save-mode-available[i];
+                        accessible-label: m.label;
+                    }
+                    VerticalLayout {
+                        Text {
+                            text: m.label;
+                            color: i < BrowserNav.save-mode-available.length && BrowserNav.save-mode-available[i] ? Theme.text : Theme.text-dim;
+                            font-weight: 600;
+                        }
+                        Text { text: m.value; color: Theme.text-dim; font-size: Theme.font-small; wrap: word-wrap; }
+                    }
+                }
+                Text { text: BrowserNav.save-note; color: Theme.text-dim; font-size: Theme.font-small; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    cancel := Button { text: "Cancel"; clicked => { BrowserNav.save-cancelled(); } }
+                    save := Button { text: "Save…"; primary: true; enabled: BrowserNav.save-can; clicked => { BrowserNav.save-accepted(); } }
+                }
+            }
+        }
+    }
+}
+
+export component OpenSolutionPanel inherits Rectangle {
+    background: Theme.window-bg;
+    TouchArea {}
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 560px;
+                height: col.preferred-height;
+                background: Theme.panel-bg;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.panel-border;
+                col := VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text { text: BrowserNav.open-title; color: Theme.text; font-size: 15px; font-weight: 700; }
+                    Text {
+                        text: BrowserNav.open-phase;
+                        color: BrowserNav.open-failed ? #ff8a80 : Theme.text-dim;
+                    }
+                    if BrowserNav.open-busy: Rectangle {
+                        height: 3px;
+                        clip: true;
+                        background: Theme.panel-border;
+                        Rectangle {
+                            x: (parent.width + 120px) * Math.mod(animation-tick() / 1ms, 1200) / 1200 - 120px;
+                            width: 120px;
+                            background: Theme.accent;
+                        }
+                    }
+                    Rows { rows: BrowserNav.open-rows; }
+                    if BrowserNav.open-memory != "": Text {
+                        text: BrowserNav.open-memory;
+                        color: BrowserNav.open-fits ? Theme.text : #ffd27f;
+                        wrap: word-wrap;
+                    }
+                    if BrowserNav.open-failed: Text { text: BrowserNav.open-error; color: #ff8a80; wrap: word-wrap; }
+                    HorizontalLayout {
+                        alignment: end;
+                        Button { text: "Edit Spot as New"; enabled: !BrowserNav.open-busy && BrowserNav.open-rows.length > 0; clicked => { BrowserNav.edit-as-new(); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component BrowseBanner inherits Rectangle {
+    // The Edit Spot as New button's centre (window coordinates), for the gate's pointer click.
+    out property <length> edit-x: edit.absolute-position.x + edit.width / 2;
+    out property <length> edit-y: edit.absolute-position.y + edit.height / 2;
+    height: 34px;
+    background: #23324a;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        spacing: 8px;
+        Text {
+            text: BrowserNav.browse-banner;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        edit := Button { text: "Edit Spot as New"; clicked => { BrowserNav.edit-as-new(); } }
+    }
+}

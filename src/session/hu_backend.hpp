@@ -18,11 +18,11 @@
 // ev_seat0/1 from the last value pass (at_iteration = values_iteration), so an unraked measurement costs one
 // best response, not an extra average-profile traversal.
 //
-// Queries: the E1/E2 implementation in hu_queries.cpp reads instances the engine solved directly (canonical
-// engine paths, no isomorphic-card remapping, Pio ids printed but not parsed). E3 replaces resolve /
-// navigate / line / node / chance / canonical_path with the full C4 resolver; it builds on solver(),
-// values() and spot(), and on fill_values() for the C5 value fields. save() writes a Standard gs.sol/1 file
-// through the E7a writer (solfile::save_solve).
+// Queries (hu_queries.cpp, E5): resolve / navigate / line / node / chance / canonical_path go through
+// nav::Navigator (E3, the full C4 resolver: canonical paths, Pio ids and links, isomorphic cards), built
+// over the tree and solver at the end of build(); the C5 value fields come from fill_values() through the
+// navigator's ValueSource::fill hook. save() writes a Standard gs.sol/1 file through the E7a writer
+// (solfile::save_solve).
 #pragma once
 
 #include <array>
@@ -32,6 +32,7 @@
 
 #include "gpusolver/node_values.hpp"
 #include "gpusolver/solver.hpp"
+#include "nav/navigator.hpp"
 #include "session/hu_spot.hpp"
 #include "session/solve_backend.hpp"
 
@@ -91,9 +92,9 @@ class HuBackend final : public SolveBackend {
   static ThreadQos qos_for(api::Performance perf);
 
  private:
-  api::NodeHeader header(NodeRef at) const;
+  class NavValues;            // nav::ValueSource over fill_values() (hu_queries.cpp)
+  void attach_navigator();    // (re)builds nav_ over tree_ / solver_ (hu_queries.cpp); end of build()
   std::string options_json() const;  // the engine options (provenance)
-  std::optional<NodeRef> find(const std::string& path, api::Status& st) const;
 
   HuBackendOptions opts_;
   HuSpot spot_;
@@ -101,6 +102,8 @@ class HuBackend final : public SolveBackend {
   std::unique_ptr<ActionTree> tree_;
   std::unique_ptr<Solver> solver_;
   std::unique_ptr<ValueEvaluator> values_;
+  std::unique_ptr<nav::ValueSource> nav_values_;  // before nav_: destroyed after it
+  std::unique_ptr<nav::Navigator> nav_;           // queries (E3 / E5); null until a build succeeds
   std::string backend_name_;
   bool gpu_ = false;
   api::Performance perf_ = api::Performance::kBalanced;

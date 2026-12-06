@@ -658,7 +658,37 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
     }
   }
 
-  // Values (E2 value pass; v0.1: the root from root_values()).
+  // Structural aggregates: weighted combos per seat; at a decision the actor's action combos and the
+  // combo / real (matchup-weighted) frequencies.
+  for (int s = 0; s < 2; ++s) {
+    double combos = 0;
+    for (int c = 0; c < kNumCombos; ++c) combos += rc[s][size_t(c)];
+    v.seat_combos.push_back(combos);
+  }
+  if (decision) {
+    const double tot = v.seat_combos[size_t(actor)];
+    double wtot = 0;
+    for (int c = 0; c < kNumCombos; ++c) wtot += wgt[actor][size_t(c)];
+    for (int a = 0; a < A; ++a) {
+      double cmb = 0, wcmb = 0;
+      for (int c = 0; c < kNumCombos; ++c) {
+        const double r = rc[actor][size_t(c)];
+        if (r <= 0) continue;
+        const double st = strat[size_t(a) * kNumCombos + size_t(c)];
+        cmb += r * st;
+        wcmb += wgt[actor][size_t(c)] * st;
+      }
+      v.action_combos.push_back(cmb);
+      v.action_freq.push_back(tot > 0 ? cmb / tot : 0);
+      v.action_freq_real.push_back(wtot > 0 ? wcmb / wtot : 0);
+    }
+    v.header.action_freq = v.action_freq;
+  }
+
+  // A source that fills the value fields itself (the live engine, E2).
+  if (values_ && values_->fill(NodeRef{node, w.boards[last]}, w.perms[last], q, v)) return;
+
+  // Values from InstanceValues (v0.1 loaded files: the root from root_values()).
   InstanceValues iv;
   bool have = false;
   if (values_) {
@@ -694,41 +724,29 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
   if (!aev.empty() && (q.fields & api::kActionValues)) v.action_ev = aev;
 
   for (int s = 0; s < 2; ++s) {
-    double combos = 0, wsum = 0, evs = 0, eqs = 0;
+    double wsum = 0, evs = 0, eqs = 0;
     for (int c = 0; c < kNumCombos; ++c) {
       const size_t i = size_t(s) * kNumCombos + size_t(c);
-      combos += rc[s][size_t(c)];
       const double wc = wgt[s][size_t(c)];
       wsum += wc;
       if (!ev.empty()) evs += wc * ev[i];
       if (!eq.empty()) eqs += wc * eq[i];
     }
-    v.seat_combos.push_back(combos);
     if (!ev.empty()) v.seat_ev.push_back(wsum > 0 ? evs / wsum : 0);
     if (!eq.empty()) v.seat_equity.push_back(wsum > 0 ? eqs / wsum : 0);
     if (!ev.empty() && !eq.empty()) v.seat_eqr.push_back(wsum > 0 && eqs > 0 ? evs / (eqs * pot) : 0);
   }
-  if (decision) {
-    const double tot = v.seat_combos[size_t(actor)];
-    double wtot = 0;
-    for (int c = 0; c < kNumCombos; ++c) wtot += wgt[actor][size_t(c)];
+  if (decision && !aev.empty()) {
     for (int a = 0; a < A; ++a) {
-      double cmb = 0, wcmb = 0, evsum = 0;
+      double wcmb = 0, evsum = 0;
       for (int c = 0; c < kNumCombos; ++c) {
-        const double r = rc[actor][size_t(c)];
-        if (r <= 0) continue;
-        const double st = strat[size_t(a) * kNumCombos + size_t(c)];
-        cmb += r * st;
-        const double wa = wgt[actor][size_t(c)] * st;
+        if (rc[actor][size_t(c)] <= 0) continue;
+        const double wa = wgt[actor][size_t(c)] * strat[size_t(a) * kNumCombos + size_t(c)];
         wcmb += wa;
-        if (!aev.empty()) evsum += wa * aev[size_t(a) * kNumCombos + size_t(c)];
+        evsum += wa * aev[size_t(a) * kNumCombos + size_t(c)];
       }
-      v.action_combos.push_back(cmb);
-      v.action_freq.push_back(tot > 0 ? cmb / tot : 0);
-      v.action_freq_real.push_back(wtot > 0 ? wcmb / wtot : 0);
-      if (!aev.empty()) v.action_ev_avg.push_back(wcmb > 0 ? evsum / wcmb : 0);
+      v.action_ev_avg.push_back(wcmb > 0 ? evsum / wcmb : 0);
     }
-    v.header.action_freq = v.action_freq;
   }
 }
 

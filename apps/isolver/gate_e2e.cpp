@@ -1,0 +1,617 @@
+#include "gate_e2e.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <functional>
+#include <nlohmann/json.hpp>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "app.h"
+#include "app.hpp"
+#include "app/cards.hpp"
+#include "app/file_io.hpp"
+#include "app/line_view.hpp"
+#include "document.hpp"
+#include "file_dialog.hpp"
+#include "platform.hpp"
+#include "shell_catalog.hpp"
+#include "tree_tab.hpp"
+
+namespace isolver {
+
+namespace fs = std::filesystem;
+namespace kc = slint::platform::key_codes;
+using gs::api::JobState;
+
+namespace {
+
+constexpr int kTickMs = 150;
+constexpr int kSolveTicks = 100;  // Stop after ~15 s if the target is not reached by then
+constexpr int kWindowTicks = 60;  // up to ~9 s for the window's first frame
+
+// TreeTab.probe indices (ui/tree_tab.slint): Build, Go and Stop centres.
+constexpr int kBuild = 10, kGo = 12, kStop = 14;
+
+// A small flop spot: two-tone QsJh2h (diamonds and clubs are interchangeable, so a turn 7c is solved as 7d),
+// narrow ranges and the S3 sizes. Its tree and ranges are expressible with bench/solve's flags (the
+// comparison in gui_s2_integration.md):
+//   solve --board QsJh2h --pot 55 --stack 975 --flop-bet 33% --flop-raise "" --turn-bet 75% --turn-raise 3x
+//         --river-bet 75% --river-raise 3x --oop-range <BB> --ip-range <BTN> --targets 0.1
+constexpr const char* kOopRange = "AA,KK,QQ,JJ,TT,AQs,AJs,KQs,KJs,QJs,JTs,AKo,AQo";
+constexpr const char* kIpRange = "AA,KK,QQ,TT,99,AKs,AQs,KQs,QJs,JTs,T9s,AKo,AQo,KQo";
+constexpr double kTargetPct = 0.1;
+
+nlohmann::json e2e_spotdoc() {
+  using nlohmann::json;
+  auto sizes = [](const char* bet, const char* raise) {
+    return json::array({{{"seat", "BB"}, {"bet", bet}, {"raise", raise}}, {{"seat", "BTN"}, {"bet", bet}, {"raise", raise}}});
+  };
+  json spot = {
+      {"schema", "gs.spot/1"},
+      {"game", {{"variant", "nlhe"}, {"bb", 2}, {"ante", 0}, {"rake", {{"pct", 0}, {"cap", nullptr}}}, {"chip_unit", 1}}},
+      {"players", json::array({{{"id", "BB"}, {"role", "OOP"}, {"stack", 975}}, {{"id", "BTN"}, {"role", "IP"}, {"stack", 975}}})},
+      {"start",
+       {{"street", "flop"}, {"board", "QsJh2h"}, {"pot", 55}, {"in_hand", json::array({"BB", "BTN"})}, {"to_act", "BB"},
+        {"committed", {{"BB", 27.5}, {"BTN", 27.5}}}}},
+      {"ranges", {{"BB", kOopRange}, {"BTN", kIpRange}}},
+      {"tree",
+       {{"kind", "sizes"},
+        {"syntax", "pio"},
+        {"sizes", {{"flop", sizes("33", "")}, {"turn", sizes("75", "3x")}, {"river", sizes("75", "3x")}, {"donk", {{"turn", ""}, {"river", ""}}}}},
+        {"add_allin_spr", 1.5},
+        {"force_allin_spr", 0.15},
+        {"merging", 0.1},
+        {"allin_threshold_pct_stack", nullptr},
+        {"add_allin", nullptr},
+        {"raise_cap", nullptr},
+        {"cap_mode", "nl"},
+        {"dont_3bet", false},
+        {"force_flop", "none"},
+        {"min_bet", nullptr},
+        {"one_size_after_raise", nullptr},
+        {"edits", json::array()}}}};
+  return {{"schema", "gs.spotdoc/1"},
+          {"name", "E2E small flop QsJh2h"},
+          {"spot", spot},
+          {"engine", {{"engine_id", "hu_postflop"}, {"threads", 0}, {"perf", "balanced"}, {"options", {{"backend", "hybrid"}, {"isomorphism", true}}}}},
+          {"targets", {{"target_metric", kTargetPct}, {"max_iterations", 3000}, {"max_seconds", 0}}},
+          {"solutions", json::array()},
+          {"ui", {{"last_path", "-"}, {"view", "tab=tree&mode=strategy&grid=actor&units=chips"}}}};
+}
+
+slint::SharedString u8(std::u8string_view s) { return slint::SharedString(s); }
+
+void press(slint::Window& w, const slint::SharedString& k) {
+  w.dispatch_key_press_event(k);
+  w.dispatch_key_release_event(k);
+}
+
+void chord(slint::Window& w, const gs::app::Shortcut& s) {
+  std::vector<slint::SharedString> mods;
+  if (s.primary) mods.push_back(u8(kc::Control));
+  if (s.control) mods.push_back(u8(kc::Meta));
+  if (s.alt) mods.push_back(u8(kc::Alt));
+  if (s.shift) mods.push_back(u8(kc::Shift));
+  for (const auto& m : mods) w.dispatch_key_press_event(m);
+  std::string k(s.key);
+  if (k.size() == 6 && k.starts_with("Digit")) k = k.substr(5);
+  else if (k == "UpArrow") k = std::string(reinterpret_cast<const char*>(kc::UpArrow.data()), kc::UpArrow.size());
+  else if (k == "OpenBracket") k = "[";
+  else if (k.size() == 1) k[0] = char(std::tolower(static_cast<unsigned char>(k[0])));
+  press(w, slint::SharedString(k));
+  for (auto it = mods.rbegin(); it != mods.rend(); ++it) w.dispatch_key_release_event(*it);
+}
+
+void click(slint::Window& w, float x, float y) {
+  const slint::LogicalPosition p(slint::Point<float>{x, y});
+  w.dispatch_pointer_move_event(p);
+  w.dispatch_pointer_press_event(p, slint::PointerEventButton::Left);
+  w.dispatch_pointer_release_event(p, slint::PointerEventButton::Left);
+}
+
+std::string fmt(double v, int decimals = 4) {
+  char b[64];
+  std::snprintf(b, sizeof b, "%.*f", decimals, v);
+  return b;
+}
+
+struct E2E {
+  E2E(App& a, std::string d) : app(a), dir(std::move(d)), docs(fs::path(dir) / "docs") {}
+  App& app;
+  std::string dir;
+  fs::path docs;
+  std::vector<std::string> events, lines;
+  int failures = 0;
+  slint::Timer timer;
+  std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+  std::shared_ptr<bool> rendered = std::make_shared<bool>(false);  // the spot window drew a frame
+  bool notifier = false;                                           // the renderer reports its frames
+  size_t step = 0;
+  int waited = 0;
+  struct Step {
+    std::string name;
+    std::function<bool()> run;
+    int max_ticks = 60;
+  };
+  std::vector<Step> steps;
+  Document* A = nullptr;  // the spot
+  Document* D = nullptr;  // the saved .isol in browse mode
+  ScriptedDialogs* scripted = nullptr;
+  size_t docs_before = 0;
+  // Collected along the way.
+  std::string estimate_rows;
+  uint32_t iterations = 0;
+  double exploitability_pct = -1;
+  std::string backend, stop_reason;
+  std::vector<double> root_ev, reopened_ev;
+  std::string iso_path, rep_path;
+  std::vector<double> iso_freq, iso_ev;
+  int iso_card = -1, rep_card = -1;
+  std::string check_label;
+
+  void record(const std::string& feature, bool pass, const std::string& detail) {
+    char buf[1200];
+    std::snprintf(buf, sizeof buf, "GATE %-22s %s  %s", feature.c_str(), pass ? "PASS" : "FAIL", detail.c_str());
+    lines.emplace_back(buf);
+    failures += !pass;
+    std::printf("%s\n", buf);
+    std::fflush(stdout);
+  }
+  void info(const std::string& feature, const std::string& detail) {
+    char buf[1200];
+    std::snprintf(buf, sizeof buf, "GATE %-22s INFO  %s", feature.c_str(), detail.c_str());
+    lines.emplace_back(buf);
+    std::printf("%s\n", buf);
+    std::fflush(stdout);
+  }
+  bool saw(const std::string& e) const {
+    for (const auto& x : events)
+      if (x == e) return true;
+    return false;
+  }
+  slint::Window& win(Document* d) { return d->window()->window(); }
+  void shot(Document* d, const std::string& name) {
+    std::string err;
+    const bool ok = snapshot_window(win(d), dir + "/" + name, &err);
+    info("screenshot", name + (ok ? " written" : " failed: " + err));
+  }
+  bool alive(Document* d) const {
+    for (auto* x : app.documents())
+      if (x == d) return true;
+    return false;
+  }
+  void shortcut(Document* d, std::string_view id) {
+    if (auto c = find_shell_command(id)) chord(win(d), c->shortcut);
+  }
+  float probe(int i) const {
+    const auto m = A->window()->get_tree_probe();
+    return i < int(m->row_count()) ? *m->row_data(size_t(i)) : -1.0f;
+  }
+  void at(int i) { click(win(A), probe(i), probe(i + 1)); }
+  const gs::api::NodeView* node(Document* d) const {
+    const auto* s = d->browser().snapshot();
+    return s && s->node().header.path == d->browser().path() && !d->browser().loading() ? &s->node() : nullptr;
+  }
+  // Presses the number key of the action whose label starts with `label` (display order, keys 1-9).
+  bool take(const std::string& label) {
+    const auto* s = A->browser().snapshot();
+    if (!s) return false;
+    for (size_t i = 0; i < s->grid.actions.size() && i < 9; ++i)
+      if (s->grid.actions[i].label.starts_with(label)) {
+        A->window()->invoke_focus_browser();
+        press(win(A), slint::SharedString(std::to_string(i + 1)));
+        return true;
+      }
+    return false;
+  }
+
+  void build_steps();
+  bool tick() {
+    if (step >= steps.size()) return false;
+    auto& s = steps[step];
+    if (!alive(A)) {
+      record(s.name, false, "the scenario's document is gone");
+      step = steps.size();
+      return false;
+    }
+    if (s.run()) {
+      ++step;
+      waited = 0;
+    } else if (++waited > s.max_ticks) {
+      record(s.name, false, "timed out after " + std::to_string(waited * kTickMs) + " ms");
+      ++step;
+      waited = 0;
+    }
+    return step < steps.size();
+  }
+};
+
+void E2E::build_steps() {
+  auto add = [&](std::string name, std::function<bool()> f, int max_ticks = 60) {
+    steps.push_back({std::move(name), std::move(f), max_ticks});
+  };
+
+  // ---- The window first. Slint creates the native window from the event loop, and on Linux it holds the
+  // first windows back until the XDG desktop portal answers its appearance query, or for 500 ms when the
+  // portal does not answer (a session bus without a working portal: ssh into a desktop install). Clicks
+  // dispatched before then hit a layout that is never shown (at the window's minimum size), and Tab 1's
+  // estimate can be ready sooner than that.
+  add("e2e-window", [this] {
+    if (notifier && !*rendered && waited < kWindowTicks) return false;
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    const auto size = win(A).size();
+    const float scale = win(A).scale_factor() > 0 ? win(A).scale_factor() : 1.0f;
+    const std::string geometry = std::to_string(int(std::lround(float(size.width) / scale))) + " x " +
+                                 std::to_string(int(std::lround(float(size.height) / scale))) + " (logical px)";
+    info("e2e-window", !notifier ? "the renderer reports no frames: not waiting for the first one (" + geometry + ")"
+                       : *rendered ? "first frame after about " + std::to_string(ms) + " ms, " + geometry
+                                   : "no frame after " + std::to_string(ms) + " ms (window not composited?), " +
+                                         geometry + "; continuing");
+    return true;
+  }, kWindowTicks + 1);
+
+  // ---- Tab 1: the estimate (U3's Tree block with the engine's backend choice), Build, Go, Stop.
+  add("e2e-estimate", [this] {
+    auto* t = A->tree_tab();
+    if (!t || waited < 2) return false;
+    const auto& e = t->model().estimate();
+    if (e.state != gs::app::EstimateView::State::kOk && e.state != gs::app::EstimateView::State::kWarning) return false;
+    bool has_backend = false;
+    for (const auto& r : e.rows) {
+      estimate_rows += (estimate_rows.empty() ? "" : "; ") + r.label + " " + r.value;
+      has_backend |= r.label == "backend";
+    }
+    record("e2e-estimate", A->tab() == gs::app::Tab::kTree && has_backend,
+           "Tab 1 Tree block: '" + e.headline + "': " + estimate_rows +
+               (e.warnings.empty() ? "" : " | notes: " + e.warnings.front()));
+    shot(A, "e2e_tree_tab.png");
+    events.clear();
+    at(kBuild);
+    return true;
+  }, 80);
+  add("e2e-build", [this] {
+    if (A->job().state() != JobState::kReady) return false;
+    record("e2e-build", saw("command:tree.build"), "Build Tree clicked -> Ready (" + A->job().status_line() + ")");
+    events.clear();
+    at(kGo);
+    return true;
+  }, 400);
+  add("e2e-go", [this] {
+    const auto st = A->job().state();
+    if (st == JobState::kRunning && waited >= kSolveTicks) {
+      at(kStop);  // a few seconds are enough for the scenario
+      return true;
+    }
+    if (st != JobState::kFinished && st != JobState::kStopped) return false;
+    return true;
+  }, kSolveTicks + 20);
+  add("e2e-solved", [this] {
+    const auto st = A->job().state();
+    if (st != JobState::kFinished && st != JobState::kStopped) return false;
+    const auto& p = A->job().progress();
+    iterations = p.iteration;
+    exploitability_pct = A->job().metric("exploitability_pct").value_or(-1);
+    backend = p.backend;
+    stop_reason = p.stop_reason;
+    record("e2e-go", saw("command:solver.go") && iterations > 0,
+           "Go clicked -> " + std::string(gs::app::state_name(st)) + " after " + std::to_string(iterations) +
+               " iterations, " + fmt(exploitability_pct, 3) + "% pot, backend " + backend + " (" + stop_reason + ")");
+    shot(A, "e2e_solved.png");
+    shortcut(A, "view.tab.browser");
+    return true;
+  }, 40);
+
+  // ---- The browser: root strategy, values, actions, the card picker.
+  add("e2e-root", [this] {
+    const auto* n = node(A);
+    if (A->tab() != gs::app::Tab::kBrowser || !n || A->browser().path() != "-") return false;
+    const auto& vb = A->window()->global<ViewsBridge>();
+    int in_range = 0;
+    const auto cells = vb.get_grid_cells();
+    for (size_t i = 0; i < cells->row_count(); ++i) in_range += cells->row_data(i)->state == 0;
+    bool mixed = false;  // the solved strategy is not the uniform starting one
+    for (double f : n->action_freq) mixed |= std::abs(f - 1.0 / double(n->action_freq.size())) > 0.02;
+    record("e2e-root-strategy",
+           cells->row_count() == 169 && in_range > 0 && vb.get_actions()->row_count() >= 2 && mixed,
+           "Browser tab (⌘2) at the root: 169 cells, " + std::to_string(in_range) + " in range, " +
+               std::to_string(vb.get_actions()->row_count()) + " actions, range frequencies " +
+               [&] {
+                 std::string s;
+                 for (double f : n->action_freq) s += (s.empty() ? "" : " / ") + fmt(f, 3);
+                 return s;
+               }());
+    shot(A, "e2e_root.png");
+    if (n->values_iteration != n->iteration || n->values_stale) shortcut(A, "nav.refresh");
+    return true;
+  });
+  add("e2e-root-values", [this] {
+    const auto* n = node(A);
+    if (!n || n->seat_ev.size() != 2 || n->values_stale || n->values_iteration == 0) return false;
+    root_ev = n->seat_ev;
+    record("e2e-root-values", std::isfinite(root_ev[0]) && std::isfinite(root_ev[1]),
+           "root EV (chips) OOP " + fmt(root_ev[0]) + ", IP " + fmt(root_ev[1]) + " (sum " +
+               fmt(root_ev[0] + root_ev[1]) + ", values @ it " + std::to_string(n->values_iteration) + ")");
+    // OOP checks (number key), IP checks: the turn's chance node.
+    check_label = "Check";
+    if (!take(check_label)) record("e2e-actions", false, "no Check action at the root");
+    return true;
+  }, 120);
+  add("e2e-action-1", [this] {
+    if (!node(A) || A->browser().path() == "-") return false;
+    if (!take("Check")) record("e2e-actions", false, "no Check for IP at " + A->browser().path());
+    return true;
+  });
+  add("e2e-actions", [this] {
+    if (!node(A) || A->browser().path() != "X/X") return false;
+    const auto boxes = A->browser().line_boxes();
+    int box = -1;
+    for (size_t i = 0; i < boxes.size(); ++i)
+      if (boxes[i].kind == gs::app::LineBox::Kind::kChance) box = int(i);
+    record("e2e-actions", box >= 0, "number keys: Check, Check -> " + A->browser().path() + " (the turn's chance node)");
+    if (box < 0) return true;
+    auto& w = *A->window();
+    const float bw = w.get_line_box_width();
+    events.clear();
+    click(win(A), w.get_line_x() + 6 + float(box) * (bw + 22) + bw / 2, w.get_line_y() + 4 + 22 + 22);
+    return true;
+  });
+  add("e2e-picker", [this] {
+    const auto* p = A->browser().chance_pick();
+    if (!p || p->loading || waited < 2) return false;
+    // An isomorphic card: dealt on screen, solved as another suit's card.
+    for (const auto& c : p->view.cards)
+      if (c.state == gs::api::CardState::kIsomorphic && gs::app::card_rank(c.card) == 5) {  // a 7
+        iso_card = c.card;
+        rep_card = c.representative;
+        break;
+      }
+    if (iso_card < 0)
+      for (const auto& c : p->view.cards)
+        if (c.state == gs::api::CardState::kIsomorphic) {
+          iso_card = c.card;
+          rep_card = c.representative;
+          break;
+        }
+    shot(A, "e2e_card_picker.png");
+    if (iso_card < 0) {
+      record("e2e-picker", false, "the turn picker shows no isomorphic card");
+      return true;
+    }
+    auto& w = *A->window();
+    const float px = w.get_nav_picker_x(), py = w.get_nav_picker_y(), pw = w.get_nav_picker_width(),
+                ph = w.get_nav_picker_height();
+    const float cw = (pw - 12 - 18 - 36) / 13, rh = (ph - 22 - 16 - 22 - 9) / 4;
+    const int col = 12 - gs::app::card_rank(iso_card), row = 3 - gs::app::card_suit(iso_card);
+    click(win(A), px + 6 + 18 + float(col) * (cw + 3) + cw / 2, py + 22 + 16 + float(row) * (rh + 3) + rh / 2);
+    return true;
+  });
+  add("e2e-iso-card", [this] {
+    if (iso_card < 0) return true;
+    const auto* n = node(A);
+    const std::string want = "X/X/D" + gs::app::card_name(iso_card);
+    if (!n || A->browser().path() != want) return false;
+    iso_path = n->header.path;
+    iso_freq = n->action_freq;
+    iso_ev = n->seat_ev;
+    record("e2e-picker",
+           n->status.ok() && !n->action_freq.empty() && n->resolved_path != n->header.path &&
+               saw("nav-pick:" + gs::app::card_name(iso_card)),
+           "click on the turn box -> picker; click on " + gs::app::card_name(iso_card) + " (isomorphic to " +
+               gs::app::card_name(rep_card) + ") -> " + A->browser().path() + ", solved as " + n->resolved_path);
+    shot(A, "e2e_iso_turn.png");
+    rep_path = "X/X/D" + gs::app::card_name(rep_card);
+    A->browser().go_to(rep_path);
+    return true;
+  });
+  add("e2e-iso-compare", [this] {
+    if (iso_card < 0) return true;
+    const auto* n = node(A);
+    if (!n || A->browser().path() != rep_path) return false;
+    double d = 0;
+    bool same_shape = n->action_freq.size() == iso_freq.size() && n->seat_ev.size() == iso_ev.size();
+    for (size_t i = 0; same_shape && i < iso_freq.size(); ++i) d = std::max(d, std::abs(n->action_freq[i] - iso_freq[i]));
+    for (size_t i = 0; same_shape && i < iso_ev.size(); ++i) d = std::max(d, std::abs(n->seat_ev[i] - iso_ev[i]));
+    record("e2e-iso-compare", same_shape && d < 5e-3,
+           iso_path + " and its representative " + rep_path + ": range frequencies and seat EVs agree (max diff " +
+               fmt(d, 6) + ")");
+    // Back (⌘[) to the isomorphic card.
+    A->window()->invoke_focus_browser();
+    shortcut(A, "nav.back");
+    return true;
+  });
+
+  // ---- The views: EV and Equity heat maps, combo detail, NODE values.
+  auto view_check = [this](const char* mode_cmd, const char* name, const char* png) {
+    return [this, mode_cmd, name, png] {
+      if (!node(A) || waited < 2) return false;
+      const auto& vb = A->window()->global<ViewsBridge>();
+      int values = 0;
+      const auto cells = vb.get_grid_cells();
+      for (size_t i = 0; i < cells->row_count(); ++i) values += cells->row_data(i)->state == 0 && !cells->row_data(i)->corner.empty();
+      if (!vb.get_show_heat()) return false;
+      record(name, vb.get_heat_stops()->row_count() >= 2 && values > 0 && saw(std::string("command:") + mode_cmd),
+             std::string(mode_cmd) + " -> heat map (" + std::to_string(vb.get_heat_stops()->row_count()) +
+                 " stops, '" + std::string(vb.get_heat_low()) + "' .. '" + std::string(vb.get_heat_high()) + "'), " +
+                 std::to_string(values) + " cells with a value at " + A->browser().path());
+      shot(A, png);
+      return true;
+    };
+  };
+  add("e2e-to-ev", [this] {
+    if (!node(A) || (iso_card >= 0 && A->browser().path() != iso_path)) return false;
+    events.clear();
+    shortcut(A, "view.mode.ev");
+    return true;
+  });
+  add("e2e-ev-view", view_check("view.mode.ev", "e2e-ev-view", "e2e_ev.png"));
+  add("e2e-to-equity", [this] {
+    events.clear();
+    shortcut(A, "view.mode.equity");
+    return true;
+  });
+  add("e2e-equity-view", view_check("view.mode.equity", "e2e-equity-view", "e2e_equity.png"));
+  add("e2e-combo", [this] {
+    shortcut(A, "view.mode.strategy");
+    // Click the first in-range class of the actor's grid: the combo detail pins it.
+    const auto& vb = A->window()->global<ViewsBridge>();
+    const auto cells = vb.get_grid_cells();
+    int cell = -1;
+    for (size_t i = 0; i < cells->row_count() && cell < 0; ++i)
+      if (cells->row_data(i)->state == 0) cell = int(i);
+    if (cell < 0) {
+      record("e2e-combo", false, "no in-range cell at " + A->browser().path());
+      return true;
+    }
+    auto& w = *A->window();
+    const float gx = w.get_grid_x(), gy = w.get_grid_y(), gw = w.get_grid_width(), gh = w.get_grid_height();
+    click(win(A), gx + (float(cell % 13) + 0.5f) * gw / 13, gy + (float(cell / 13) + 0.5f) * gh / 13);
+    check_label = std::string(cells->row_data(size_t(cell))->label);
+    return true;
+  });
+  add("e2e-combo-check", [this] {
+    if (waited < 2) return false;
+    const auto& vb = A->window()->global<ViewsBridge>();
+    const std::string title(vb.get_combo_title());
+    record("e2e-combo", vb.get_combo_rows()->row_count() > 0 && title.find(check_label) != std::string::npos,
+           "click on " + check_label + " -> combo detail '" + title + "' with " +
+               std::to_string(vb.get_combo_rows()->row_count()) + " combos (" + std::string(vb.get_combo_caption()) + ")");
+    shot(A, "e2e_combo.png");
+    // NODE values.
+    const auto seats = vb.get_node_seats();
+    std::string s;
+    bool ok = seats->row_count() == 2;
+    for (size_t i = 0; i < seats->row_count(); ++i) {
+      const auto r = *seats->row_data(i);
+      s += (s.empty() ? "" : "; ") + std::string(r.name) + ": " + std::string(r.combos) + " combos, EV " +
+           std::string(r.ev) + ", equity " + std::string(r.equity) + ", EQR " + std::string(r.eqr);
+      ok = ok && !r.ev.empty() && !r.equity.empty();
+    }
+    record("e2e-node-values", ok,
+           "NODE at " + A->browser().path() + " (board " + std::string(vb.get_node_board()) + ", pot " +
+               std::string(vb.get_node_pot()) + "): " + s + "; " + std::string(vb.get_node_values_note()));
+    // Back to the root, then File ▸ Save Solution… (the sheet, Standard).
+    A->window()->invoke_focus_browser();
+    shortcut(A, "nav.root");
+    return true;
+  });
+  add("e2e-save-sheet", [this] {
+    if (!node(A) || A->browser().path() != "-") return false;
+    events.clear();
+    shortcut(A, "file.save_solution");
+    return true;
+  });
+  add("e2e-save-click", [this] {
+    auto& g = A->window()->global<BrowserNav>();
+    if (!g.get_save_open() || waited < 1) return false;
+    if (g.get_save_mode() != 0) record("e2e-save", false, "the sheet does not propose Standard");
+    scripted->answers.push_back(docs / "e2e_flop");
+    auto& w = *A->window();
+    click(win(A), w.get_save_sheet_save_x(), w.get_save_sheet_save_y());
+    return true;
+  });
+  add("e2e-saved", [this] {
+    const fs::path f = docs / "e2e_flop.isol";
+    std::error_code ec;
+    if (A->saving_solution() || !fs::exists(f, ec)) return false;
+    record("e2e-save", saw("save-sheet:save"),
+           "⌥⌘S -> Save Solution sheet (Standard) -> Save… -> " + f.filename().string() + " (" +
+               std::to_string(fs::file_size(f, ec)) + " bytes)");
+    docs_before = app.documents().size();
+    scripted->answers.push_back(f);
+    A->window()->invoke_focus_browser();
+    shortcut(A, "file.open");
+    return true;
+  }, 300);
+  add("e2e-reopen", [this] {
+    const auto all = app.documents();
+    if (all.size() <= docs_before) return false;
+    D = all.back();
+    auto* ws = D->workspace();
+    if (!ws || ws->loader().busy() || !D->has_source()) return false;
+    const auto* n = node(D);
+    if (!n || n->seat_ev.size() != 2 || waited < 2) return false;
+    reopened_ev = n->seat_ev;
+    const double d = root_ev.size() == 2 ? std::max(std::abs(reopened_ev[0] - root_ev[0]), std::abs(reopened_ev[1] - root_ev[1])) : 1e9;
+    record("e2e-reopen",
+           D->browse_mode() && D->tab() == gs::app::Tab::kBrowser && !ws->can("tree.build") && d < 1e-3,
+           "File ▸ Open… e2e_flop.isol -> browse-mode window at " + D->browser().path() + ": root EV OOP " +
+               fmt(reopened_ev[0]) + ", IP " + fmt(reopened_ev[1]) + " (live solve: " +
+               (root_ev.size() == 2 ? fmt(root_ev[0]) + ", " + fmt(root_ev[1]) : "-") + "; max diff " + fmt(d, 6) + ")");
+    shot(D, "e2e_reopened.png");
+    return true;
+  }, 300);
+  add("e2e-report", [this] {
+    nlohmann::json r = {{"spot", (docs / "e2e_flop.ispot").string()},
+                        {"isol", (docs / "e2e_flop.isol").string()},
+                        {"engine", app.options().engine_id},
+                        {"backend", backend},
+                        {"iterations", iterations},
+                        {"exploitability_pct", exploitability_pct},
+                        {"stop_reason", stop_reason},
+                        {"target_pct", kTargetPct},
+                        {"root_ev", root_ev},
+                        {"reopened_root_ev", reopened_ev},
+                        {"oop_range", kOopRange},
+                        {"ip_range", kIpRange}};
+    std::ofstream(fs::path(dir) / "e2e_result.json") << r.dump(2) << "\n";
+    info("e2e-result", "e2e_result.json written");
+    if (D && alive(D)) D->close_now();
+    return true;
+  });
+}
+
+}  // namespace
+
+fs::path prepare_e2e(const std::string& dir) {
+  const fs::path d(dir);
+  std::error_code ec;
+  for (const char* sub : {"config", "docs", "library"}) fs::remove_all(d / sub, ec);
+  fs::create_directories(d / "docs");
+  fs::create_directories(d / "config");
+  const fs::path f = d / "docs" / "e2e_flop.ispot";
+  if (!gs::app::write_file_atomic(f, e2e_spotdoc().dump(2) + "\n"))
+    throw std::runtime_error("e2e: cannot write " + f.string());
+  return f;
+}
+
+std::shared_ptr<int> run_e2e(App& app, const std::string& dir) {
+  auto g = std::make_shared<E2E>(app, dir);
+  auto result = std::make_shared<int>(-1);
+  auto sd = std::make_unique<ScriptedDialogs>();
+  g->scripted = sd.get();
+  app.set_dialogs(std::move(sd));
+  app.on_event = [g](const std::string& e) { g->events.push_back(e); };
+  app.start();
+  if (app.documents().empty()) {
+    std::fprintf(stderr, "isolver-gui: e2e: the spot did not open\n");
+    return result;
+  }
+  g->A = app.documents().front();
+  auto rendered = g->rendered;
+  g->notifier = !g->win(g->A).set_rendering_notifier([rendered](slint::RenderingState s, slint::GraphicsAPI) {
+    if (s == slint::RenderingState::AfterRendering) *rendered = true;
+  });
+  g->build_steps();
+  g->info("e2e-spot", "engine " + app.options().engine_id + "; OOP " + kOopRange + "; IP " + kIpRange);
+  g->timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(kTickMs), [g, result] {
+    if (g->tick()) return;
+    g->timer.stop();
+    char buf[100];
+    std::snprintf(buf, sizeof buf, "%d failure(s)", g->failures);
+    g->info("summary", buf);
+    if (!g->app.options().report.empty()) {
+      std::ofstream out(g->app.options().report, std::ios::app);
+      for (const auto& l : g->lines) out << l << "\n";
+    }
+    *result = g->failures;
+    g->app.on_event = nullptr;
+    g->app.quit_now(0);  // the solve is saved; nothing to ask
+  });
+  return result;
+}
+
+}  // namespace isolver

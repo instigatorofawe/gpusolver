@@ -2,18 +2,20 @@
 // multiplatform.md §5.2, mp_p4b.md). Plain C++ header; the implementation (cuda_device.cpp) is host C++ over
 // the CUDA runtime and the kernels' launch API (cuda/launch.h), compiled by clang.
 //
-// GPU-resident shards (§5.2): a discrete GPU cannot work on the CPU arena in place, so the device keeps its own
-// packed copy of the offloaded boards' river regrets and cumulative strategies (resident_layout.hpp) in device
-// memory for the whole solve, and the program tables rebased onto it. Per training traversal and part:
-//   host -> device  the part's reach rows (parent turn chance nodes x the part's turn boards), gathered into a
+// GPU-resident shards (§5.2): a discrete GPU cannot work on the CPU arena in place, so the device keeps its
+// own packed copy of the offloaded boards' river regrets and cumulative strategies (resident_layout.hpp) in
+// device memory for the whole solve, and the program tables rebased onto it. Per training traversal and part:
+//   host -> device  the part's reach rows (parent turn chance nodes x the part's turn boards), gathered into
+//   a
 //                   pinned staging buffer and copied with one cudaMemcpyAsync (after the part's start event);
 //   kernel          river_train over the part's items (persistent blocks, its own workspace and counter);
 //   device -> host  the kernel writes the part's root cfv rows straight into pinned, mapped host memory
 //                   (out_rows(); zero-copy over PCIe while it runs, no copy at the end of the part), and the
 //                   part's completion event follows the kernel, so poll(part) covers the writes.
 // One stream per part. The shards come back to the arena only before the host reads it
-// (sync_shards_to_host: evaluation, strategies, saving) and go forward after it wrote it
-// (sync_shards_to_device: set_average_strategy), through 64 MiB of pinned staging in 4 parallel lanes.
+// (sync_shards_to_host: evaluation, strategies, saving; per half, so a best response moves only the
+// cumulative strategies) and go forward after it wrote it (sync_shards_to_device: set_average_strategy),
+// through 64 MiB of pinned staging in 4 parallel lanes.
 //
 // Completion: poll(part) is cudaEventQuery on the part's end event. A completion thread waits for every
 // submission in order (blocking-sync events, so it sleeps) and records its timings into the CompletionLog,
@@ -24,6 +26,7 @@
 // Metal's GPUStartTime does.
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -69,15 +72,32 @@ class CudaDevice {
   void settle() {}
   bool poll(int part) const;
   const float* out_rows() const { return out_; }
-  void sync_shards_to_host();
-  void sync_shards_to_device();
+  void sync_shards_to_host() { sync_shards_to_host(hybrid::kShardsAll); }
+  void sync_shards_to_device() { sync_shards_to_device(hybrid::kShardsAll); }
+  // Per half (gpu_device.hpp): the regrets and the cumulative strategies are one device range each
+  // (resident_layout.hpp), so an evaluation that reads only average strategies moves about half the bytes.
+  void sync_shards_to_host(hybrid::ShardHalves halves);
+  void sync_shards_to_device(hybrid::ShardHalves halves);
   size_t buffer_bytes() const { return bytes_; }            // device memory (cudaMalloc)
   size_t host_buffer_bytes() const { return host_bytes_; }  // pinned host memory: staging and output buffers
 
+  // The reserve kept free below the device's free memory: max(256 MiB, 5% of the total).
+  static constexpr size_t memory_reserve(size_t total_bytes) {
+    return std::max(size_t(256) << 20, total_bytes / 20);
+  }
+  // limits().memory_available for a device with `free_bytes` free of `total_bytes`: the free memory less the
+  // reserve (at least 1: 0 would mean "no limit"). Read once per solver, under the process-wide setup gate
+  // (src/hybrid/device_memory.hpp), so the free memory already excludes the solvers set up before it.
+  static size_t available_for_hybrid(size_t free_bytes, size_t total_bytes);
+
   // Test hooks (process-wide). Shard sync counters; and a delay (microseconds, 0 = none) each part's stream
-  // spends before its start event, as if the GPU were busy with another context.
+  // spends before its start event, as if the GPU were busy with another context. test_free_bytes > 0: the
+  // device behaves as if it had at most that many bytes for this process's solvers (less what they hold,
+  // DeviceMemoryLedger::in_use()). Allocation failures: DeviceMemoryLedger::fail_after.
   static inline std::atomic<int64_t> shard_syncs_to_host{0}, shard_syncs_to_device{0};
+  static inline std::atomic<int64_t> shard_bytes_to_host{0}, shard_bytes_to_device{0};  // bytes copied
   static inline std::atomic<int> test_start_delay_us{0};
+  static inline std::atomic<size_t> test_free_bytes{0};
 
  private:
   struct Impl;

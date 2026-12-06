@@ -39,8 +39,9 @@ export component LineView inherits Rectangle {
 
     private property <length> row-h: 17px;
     private property <length> pitch: box-width + 22px;
-    // Keep the current (last) box in view: shift the strip left when it is longer than the view.
-    private property <length> shift: Math.max(0px, boxes.length * pitch - 22px + 12px - root.width);
+    // Keep the current (last) box in view: shift the strip left when it is longer than the view. Box i starts at
+    // 6px + i * (box-width + 22px) - shift (exported for the card picker's placement and the gate's clicks).
+    out property <length> shift: Math.max(0px, boxes.length * pitch - 22px + 12px - root.width);
 
     for b[i] in boxes: Rectangle {
         x: 6px + i * pitch - shift;

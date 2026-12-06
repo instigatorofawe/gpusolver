@@ -19,6 +19,7 @@
 #include <string_view>
 
 #include "app.h"
+#include "browser_views.hpp"
 #include "app/pk_combo.hpp"
 #include "app/pk_grid.hpp"
 #include "app/ui_state.hpp"
@@ -30,6 +31,9 @@
 namespace isolver {
 
 class App;
+class TreeTabController;  // S2 U3: Tab 1 (tree_tab.hpp)
+class NavController;            // S2 U4a: browser_nav.hpp
+class SolutionFilesController;  // S2 U4a: solution_files.hpp
 
 class Document {
  public:
@@ -53,8 +57,9 @@ class Document {
   bool dirty() const { return ws_ && ws_->document().edited(); }
   bool has_source() const { return ws_ && ws_->browser().source() != nullptr; }
   std::string node_id() const;  // the current node in the Settings form (Pio / canonical), "" without one
-  const gs::app::GridInteraction& interaction() const { return interaction_; }
-  const gs::app::ActionFilter& filter() const { return filter_; }
+  const gs::app::GridInteraction& interaction() const { return views_.interaction(); }
+  const gs::app::ActionFilter& filter() const { return views_.filter(); }
+  BrowserViews& views() { return views_; }  // S2 U4b: the browser's content views
 
   // ---- Commands (menu bar, toolbar, keys; gui.md §2.12). App-level ids are forwarded to the App.
   void command(std::string_view id);
@@ -87,8 +92,11 @@ class Document {
   FrameProbe& probe() { return probe_; }
   void start_autostart();  // Build, then Go when Ready (--measure / gate / CLI flags)
   void set_status(const std::string& message);
+  TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed
 
  private:
+  friend class NavController;            // S2 U4a
+  friend class SolutionFilesController;  // S2 U4a
   void tick();
   void emit(const std::string& e);
   void bind_window();
@@ -113,7 +121,6 @@ class Document {
   bool shell_command(std::string_view id);  // true when handled here
   void paste_config();
   void apply_tree_template(size_t index);
-  void load_range(size_t index);
   void revert();
   void measure_tick();
   void finish_measurement();
@@ -123,24 +130,15 @@ class Document {
   int serial_;
   slint::ComponentHandle<DocumentWindow> window_;
   MenuAdapter menus_;
-  pk::StrategyGridFeed grid_;
-  pk::ActionSummaryFeed summary_;
-  pk::ComboDetailFeed combo_;
   pk::LineFeed line_;
-  pk::HeatLegendFeed heat_;
   std::shared_ptr<slint::VectorModel<slint::SharedString>> log_;
   slint::Timer poll_timer_;
   slint::Timer measure_timer_, offscreen_timer_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
-  // Browser interaction (gui_s1_components.md §4.2): hover / pin / focus / selection / ⌥ freeze, the
-  // action filter, the combo table's sort.
-  gs::app::GridInteraction interaction_;
-  gs::app::ActionFilter filter_;
-  gs::app::ComboSort combo_sort_ = gs::app::ComboSort::kEv;
-  bool combo_descending_ = true;
-  gs::app::ComboTable combo_table_;  // the shown table (Copy, header clicks)
-  std::string filter_path_;          // the node the filter applies to (cleared on navigation)
+  // S2 U4b: the grid, NODE / VIEW columns, action summary and filter, combo detail and dock, with the grid
+  // interaction (hover / pin / focus / selection / ⌥ freeze) and the combo sort (browser_views.hpp).
+  BrowserViews views_;
 
   // Closing and dialogs.
   std::function<void(bool)> close_done_;  // a close in progress (request_close)
@@ -159,6 +157,12 @@ class Document {
   FrameProbe probe_;
   int log_tick_ = 0;
   bool text_focused_ = false;
+  bool shown_heat_ = false;  // the last view mode was a value view (its snapshot re-applies on a change)
+  std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
+  // ---- S2 U4a: browser navigation (history, card picker, typing, busy rule) and the solution-file panels.
+  std::unique_ptr<NavController> nav_;
+  std::unique_ptr<SolutionFilesController> files_;
+  // ---- end U4a
 };
 
 }  // namespace isolver

@@ -1,10 +1,11 @@
-# GUI contracts C3′ and C10′ (S0, 2026-12-06; S1 additions 2026-12-06)
+# GUI contracts C3′ and C10′ (S0, 2026-12-06; S1 and S2 additions 2026-12-06)
 
 This file is S0's contract deliverable for revision 3 of the GUI (gui.md R3.2–R3.4), updated with what S1
 added. It covers C3′, the toolkit-free app core in `src/app/`, and C10′, the Slint component interfaces in
 `apps/isolver/ui/`. The headers and `.slint` files are the source of truth. This page lists what they promise
-and the rules that S2 builds on. Measurements and the feature gate are in [gui_s0.md](gui_s0.md); the S1
-packages are in gui_s1_core.md, gui_s1_shell.md, gui_s1_components.md and gui_s1_integration.md.
+and the rules that later waves build on. Measurements and the feature gate are in [gui_s0.md](gui_s0.md); the S1
+packages are in gui_s1_core.md, gui_s1_shell.md, gui_s1_components.md and gui_s1_integration.md; the S2
+packages in gui_s2_u3.md, gui_s2_u4a.md, gui_s2_u4b.md and gui_s2_integration.md (§2.3, §3.3).
 
 ## 1. Layering
 
@@ -118,7 +119,43 @@ header and noexcept checks): `ThreadClass` (`kInteractive`, `kUserInitiated`, `k
 interactive, Balanced → user-initiated, Background → utility), `kUiThreadClass`, `kQueryThreadClass`
 (user-initiated: the QueryWorker and the save / open helper threads set it), `set_current_thread_class`,
 `current_thread_class`, and `schedules_below(lower, higher)`, which says whether the platform actually orders
-two classes (on Linux only utility and background are below the UI; gui_s1_core.md §3).
+two classes. S1: on Linux only utility and background were below the UI (gui_s1_core.md §3). Since S2 the
+Linux classes are per-thread nice offsets in the same order as macOS's QoS, so `schedules_below` follows the
+class order on both; a raise takes effect on fresh threads (§2.3).
+
+### 2.3 S2 additions
+
+Additive unless noted; UI-thread only unless noted.
+
+| Header | Contents | Notes |
+|---|---|---|
+| `spot_setup.hpp` (U3) | the Tab 1 field table (37 text fields; the index is the Slint `fields[]` index), field ↔ gs.spot/1 mapping, validation, flags and choices, swap, copy sizes, `check_spot` pointer → field | |
+| `tree_tab_model.hpp` (U3) | `TreeTabModel` over a `Workspace`: drafts and revisions, coalesced undo (one typing burst = one step), sync, calculation fields (threads ≤ 1024, iterations ≤ 2³²−1), Load / Save range (`save_range(…, replace, &exists)` asks before replacing), templates, config text (`paste_config(text, log)` reports every importer note), board picker, the sheet, the estimate | Invalid drafts survive unrelated edits and block Build |
+| `range_sheet.hpp` (U3) | `RangeSheet`: the §2.4 v0.1 editor with its own `UndoStack`; `close_sheet(true)` refuses an empty range (`sheet_error()`) | |
+| `spot_estimate.hpp` (U3; integration) | `present_estimate` → `EstimateView{state, headline, rows, warnings}`, `EstimateWorker` (estimate on a worker thread, debounced, latest wins), `estimate_engine_id` (stub ids estimate as `hu_postflop`) | Rows: decisions, boards, memory, available, then with hybrid **GPU buffer** (Metal) or **GPU memory** (CUDA) and **backend**, from the engine's `details_json` (below) |
+| `spot_templates.hpp` (U3) | built-in setups (keep board and rake) and file templates (replace everything) | |
+| `card_nav.hpp` (U4a) | pure functions over canonical paths: `card_move_for`, `vertical_path` (innermost or, with `outer`, the earlier dealt card; wraps, skips dead cards, keeps the line below), `deal_path`, `choose_card_target`, `cut_at_token` | |
+| `solution_sheet.hpp` (U4a) | display data of the Save Solution sheet (Standard; Full v0.2 and No rivers / No turns v0.3 disabled) and of an opened `.isol` (probe facts, memory line, browse banner) | Header members of the wrong type read as missing, never throw |
+| `views.hpp` (U4b) | `view_column`, `node_values` (the NODE panel and its values note), `grid_heading`, `cell_menu` / `menu_targets`, `class_range_text`, `combo_tables_tsv` (widest header, values under their own columns), `initial_weights` / `folded_classes` (Show Folded Hands), `dock_tabs` | The display models of the browser views (gui.md §2.5–§2.7, §2.12) |
+| `browser_model.hpp` (extended, U4a) | card navigation `can_move_card` / `move_card`, `choose_card_target` / `can_choose_card`, `open_chance_pick`, `pick_card`, `deal_typed_card`, `at_chance_node`, `notice()` (the deepest-common-node note), `root_board`; `busy(now)` → `{progress, dim, recheck_ms}` (`kSlowMs` = 150, the progress-bar-and-dim rule); history snapshots (`history_snapshot(i)`, kept for the newest `kKeptSnapshots` = 64 entries); `set_test_hold_queries` (the gate's held engine) | |
+| `browser_model.hpp`: `fields_for` (integration) | **Always includes `kValues`** (stale values allowed, no pass forced), so the NODE panel has EV in every view; `kEquity` only in the Equity and EQR views | |
+| `workspace.hpp` (extended) | `can` / `perform` for the eight card commands and `nav.choose_card` (U4a); `build_options()`, public (U3) | |
+| `undo.hpp`, `library.hpp` (extended, U3) | `UndoStack::drop_redo()`; `range_file_path(root, relative)` | |
+| `palette.hpp`, `grid_model.*` (extended, U4b) | `ActionPalette::heat` carries Settings ▸ Appearance ▸ heat palette; `value_heat_scale` shared by `build_grid` and `value_scale`; value views fill the whole cell | |
+
+**C4 / E3 seam (U4a):** `nav::ValueSource::fill(at, suit_perm, query, view)`. A source that returns true owns
+every value field. `HuBackend` now answers `resolve`, `canonical_path`, `line`, `chance`, `node` and
+`navigate` through its `nav::Navigator`, behind the unchanged `gs::api` facade.
+
+**C1 / engine options (engine follow-ups, eng_followups.md §1–§2):**
+* The HU engine options' `"backend"` may be omitted: the engine then picks `cpu` or `hybrid` itself
+  (multiplatform.md §5.7). The app's `Settings::engine_options()` and `isolver` always send it today, so the
+  automatic choice is not reachable from either (open UX decision, gui.md R3.5).
+* `estimate()`'s `details_json` gains `gpu_device`, `gpu_resident`, `gpu_max_buffer`, `fits_gpu`, `gpu_used`
+  and `gpu` = {`fraction`, `boards`, `device_bytes`, `host_pinned_bytes`, `memory_available`, `host_bytes`}
+  (Metal: {`fraction`} only). New warnings: "hybrid unavailable: the free GPU memory (...) holds no river
+  board", "GPU memory: N% of the river boards on the GPU (...)" (only when the free memory lowers the share),
+  "hybrid: the GPU share rounds to no river board", and "automatic backend: cpu (...)".
 
 ## 3. C10′ Slint components (`apps/isolver/ui/`)
 
@@ -235,5 +272,45 @@ Rules added by S1:
   break a one-way binding; the shell binds the highlight to state only, and the combo two-way.
 * Bound in the document window since the S1 integration: the grid (selection, focus, freeze, descriptions),
   the filter chips, `ComboDetail` (suit matrix, sorting, TSV copy), `LineView` (re-branch, box navigation),
-  `HeatLegend` (EV / Equity / EQR / Range modes) and `Sparkline`. Not bound yet: `WeightBar` and the range
-  editor (U3), the line's card picker (U4a).
+  `HeatLegend` (EV / Equity / EQR / Range modes) and `Sparkline`. Bound since S2: `WeightBar` and the range
+  editor (U3's range sheet), the line's card picker (U4a's `NavCardPicker`).
+
+### 3.3 S2 additions (shell and components)
+
+* **Globals** (one per window, exported from `app.slint`):
+  * `TreeState` (`ui/tree/tree_state.slint`, U3): Tab 1's fields, flags, choices, overlays and estimate.
+  * `BrowserNav` (`ui/browser/nav_state.slint`, U4a): history, node field, progress bar (`busy`) and grid
+    dimming (`dim`, the 150 ms rule), the card picker, the browse banner, the open panel and the Save
+    Solution sheet. Written by `NavController` and `SolutionFilesController`.
+  * `ViewsBridge` (`ui/browser/views.slint`, U4b): every property and callback of the browser views (grid,
+    NODE panel, VIEW column, action summary, combo detail, cell menu, dock) and a `ViewsGeometry` for the
+    gate. **It is the views' contract.** The grid's dimming and "loading…" note follow `BrowserNav.dim`;
+    `ViewsBridge.loading` is still set but not drawn (open, gui_s2_integration.md).
+* **Components:**
+  * `StrategyGrid`: `in outlined-cells: [int]` (Show Folded Hands, a 1 px `PkStyle.folded` outline) and a
+    bottom-aligned colour layer at height = `fill` (value views use `fill` 1: the whole cell).
+  * `LineView`: `out shift: length` (the strip's scroll when the line is wider than the view; box i starts
+    at 6px + i × pitch − shift). `NavBar.line-x` is box 0's origin with the shift applied, so the card
+    picker and the gate's clicks find a scrolled box.
+  * New: `BrowserViews` (the view column, NODE panel, summary, combo detail and dock under `NavBar`),
+    `NavBar`, `NavCardPicker`, `SaveSolutionSheet`, `OpenSolutionPanel`, `BrowseBanner`, and Tab 1's
+    `SetupField`, `FlagBox`, `ChoiceBox`, `LinkButton`, `RangeSheet`, `BoardPicker`, `LoadRanges`,
+    `SaveRange` (in-window overlays, not native popups).
+* **Windows:**
+  * `DocumentWindow`: `out tree-probe` and `focus-tree-tab()` (U3); `TreeTab`: `out probe` and
+    `focus-tab()`. The probes are Tab 1's geometry for the gate.
+  * `DocumentWindow` and `BrowserTab` **no longer carry the S1 view properties** (`grid-*`, `heat-*`,
+    `actions`, `mix-bands`, `chip-*`, `combo-*`, `node-info`, `view-mode`, `pinned-cell`, `action-rows`,
+    `show-node-panel`, `show-combo-detail`, and the cell / filter / combo callbacks). `log-lines` /
+    `log-scroll-tick` stay (they feed the dock's Log).
+* **Shell (`apps/isolver`):**
+  * `App::reload_library()` re-reads templates and ranges and refreshes the menus; Tab 1's Save Range calls
+    it, so File ▸ Load Range lists the new file.
+  * Window teardown (Slint 1.19.1 runs a timer that an earlier callback of the same pass removed):
+    `App::document_closed` destroys a closed Document from the event loop's queue
+    (`slint::invoke_from_event_loop`), not from a 0 ms timer. `~Document` points the window's callbacks at
+    nothing and releases the window component from the queue, one turn later. `NavController`,
+    `SolutionFilesController` and `~BrowserViews` unbind their globals' callbacks; `TreeTabController`
+    checks a liveness flag. Rule: nothing may call into a destroyed Document.
+  * `Document::load_range` (the S1 clipboard placeholder) is gone; Tab 1 handles `file.range:N`.
+  * `shell_catalog.cpp`: `kOwners` is empty; every v0.1 core command is live.

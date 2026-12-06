@@ -111,11 +111,12 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
   const float* out = nullptr;                                   // dev->out_rows()
   std::array<std::vector<std::vector<ByteRange>>, 2> reach_rows;  // [traverser][part]: what submit() reads
 
-  // Host / device copies of the shards (devices with their own memory; no-ops for Metal). host_stale: the
-  // device trained since the last sync_shards_to_host(); device_stale: the host wrote the arena since.
-  mutable std::atomic<bool> host_stale{false};
+  // Host / device copies of the shards (devices with their own memory; no-ops for Metal), per half
+  // (ShardHalves bits). host_stale: the device trained since that half's last sync to the host; device_stale:
+  // the host wrote that half since (set_average_strategy: the cumulative strategies only).
+  mutable std::atomic<unsigned> host_stale{0};
   mutable std::mutex sync_mutex;
-  bool device_stale = false;
+  unsigned device_stale = 0;
 
   uint64_t traversal_seq = 0;  // GPU traversals submitted
 
@@ -160,25 +161,43 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
   const float* item_row(size_t item) const override { return out + item * out_stride; }
 
   // ---- Shards ----
-  void ensure_host_current() const {
-    if (!host_stale.load(std::memory_order_acquire)) return;
+  static constexpr bool kHalfSyncs = requires(Device& d) {
+    d.sync_shards_to_host(kShardsAll);
+    d.sync_shards_to_device(kShardsAll);
+  };
+  // Makes the host's copy of the halves in `need` current (a device without per-half syncs moves both).
+  void ensure_host_current(unsigned need = kShardsAll) const {
+    if (!(host_stale.load(std::memory_order_acquire) & need)) return;
     std::lock_guard<std::mutex> lock(sync_mutex);
-    if (!host_stale.load(std::memory_order_relaxed)) return;
-    const_cast<Device&>(*dev).sync_shards_to_host();
-    host_stale.store(false, std::memory_order_release);
+    const unsigned stale = host_stale.load(std::memory_order_relaxed);
+    if (!(stale & need)) return;
+    Device& d = const_cast<Device&>(*dev);
+    if constexpr (kHalfSyncs) {
+      d.sync_shards_to_host(ShardHalves(stale & need));
+      host_stale.store(stale & ~need, std::memory_order_release);
+    } else {
+      d.sync_shards_to_host();
+      host_stale.store(0, std::memory_order_release);
+    }
   }
   void iterate(int n) {
     if (dev) {
-      if (device_stale) {  // the host is current (set_average_strategy synced it before writing)
-        dev->sync_shards_to_device();
-        device_stale = false;
+      if (device_stale) {  // those halves are current on the host (set_average_strategy synced before
+                           // writing)
+        if constexpr (kHalfSyncs) {
+          dev->sync_shards_to_device(ShardHalves(device_stale));
+        } else {
+          ensure_host_current();  // the whole-shard copy also sends the other half: make it current first
+          dev->sync_shards_to_device();
+        }
+        device_stale = 0;
       }
-      host_stale.store(true, std::memory_order_release);
+      host_stale.store(kShardsAll, std::memory_order_release);
     }
     eng.iterate(n);
   }
-  void host_wrote_arena() {
-    if (dev) device_stale = true;
+  void host_wrote_arena(unsigned halves) {
+    if (dev) device_stale |= halves;
   }
 
   // Folds the timings of every traversal whose completions have all been recorded; with `wait`, first waits
@@ -559,17 +578,17 @@ void HybridSolver<Device>::iterate(int n) {
 }
 template <class Device>
 std::array<double, 2> HybridSolver<Device>::best_response_values() {
-  impl_->ensure_host_current();
+  impl_->ensure_host_current(kShardCumulative);  // the opponents play the average strategy
   return impl_->eng.best_response_values();
 }
 template <class Device>
 std::array<double, 2> HybridSolver<Device>::current_values() {
-  impl_->ensure_host_current();
+  impl_->ensure_host_current(kShardCumulative);  // the average profile's values
   return impl_->eng.current_values();
 }
 template <class Device>
 RootValues HybridSolver<Device>::root_values() {
-  impl_->ensure_host_current();
+  impl_->ensure_host_current(kShardCumulative);
   return impl_->eng.root_values();
 }
 template <class Device>
@@ -582,7 +601,7 @@ void HybridSolver<Device>::set_qos(ThreadQos qos) {
 }
 template <class Device>
 bool HybridSolver<Device>::average_cfv(int player, const CfvSink& sink) {
-  impl_->ensure_host_current();
+  impl_->ensure_host_current(kShardCumulative);
   impl_->eng.average_cfv(player, sink);
   return true;
 }
@@ -610,22 +629,22 @@ double HybridSolver<Device>::num_combinations() const {
 
 template <class Device>
 void HybridSolver<Device>::average_strategy(NodeRef at, float* out) const {
-  impl_->ensure_host_current();
+  impl_->ensure_host_current(kShardCumulative);
   const auto& e = impl_->eng;
   gs::detail::arena_average_strategy(e.layout, e.arena, num_hands(tree().node(at.node).player), at, out);
 }
 template <class Device>
 void HybridSolver<Device>::current_strategy(NodeRef at, float* out) const {
-  impl_->ensure_host_current();
+  impl_->ensure_host_current(kShardRegrets);
   const auto& e = impl_->eng;
   gs::detail::arena_current_strategy(e.layout, e.arena, num_hands(tree().node(at.node).player), at, out);
 }
 template <class Device>
 void HybridSolver<Device>::set_average_strategy(NodeRef at, const float* strategy) {
-  impl_->ensure_host_current();
+  impl_->ensure_host_current(kShardCumulative);  // writes one instance's cumulative strategy
   auto& e = impl_->eng;
   gs::detail::arena_set_average_strategy(e.layout, e.arena, e.spot, at, strategy);
-  impl_->host_wrote_arena();
+  impl_->host_wrote_arena(kShardCumulative);
 }
 
 template <class Device>

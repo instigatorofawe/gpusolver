@@ -60,14 +60,17 @@ add_library(gpusolver_app STATIC
   src/app/node_path.cpp
   src/app/palette.cpp
   src/app/paths.cpp
+  src/app/card_nav.cpp src/app/solution_sheet.cpp  # S2 U4a (browser navigation, solution files)
   src/app/pk_cards.cpp src/app/pk_combo.cpp src/app/pk_grid.cpp src/app/pk_line.cpp src/app/pk_range.cpp src/app/pk_samples.cpp  # S1 components (PokerUI port)
   src/app/query_worker.cpp
   src/app/recent_files.cpp
   src/app/settings.cpp
   src/app/solution_loader.cpp
   src/app/spot_document.cpp
+  src/app/range_sheet.cpp src/app/spot_estimate.cpp src/app/spot_setup.cpp src/app/spot_templates.cpp src/app/tree_tab_model.cpp  # S2 U3 (Tab 1)
   src/app/ui_state.cpp
   src/app/view_state.cpp
+  src/app/views.cpp  # S2 U4b: browser content views
   src/app/workspace.cpp)
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -94,7 +97,10 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_documents.cpp
     tests/app/test_app_threads.cpp
     tests/app/test_app_workspace.cpp
+    tests/app/test_app_card_nav.cpp tests/app/test_app_browser_nav.cpp tests/app/test_app_solution_sheet.cpp  # S2 U4a
     tests/app/test_app_app_model.cpp
+    tests/app/test_app_tree_setup.cpp tests/app/test_app_tree_tab.cpp  # S2 U3
+    tests/app/test_app_views.cpp  # S2 U4b
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
@@ -152,12 +158,16 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/adapters.cpp
   apps/isolver/app.cpp
   apps/isolver/component_adapters.cpp
+  apps/isolver/browser_views.cpp  # S2 U4b
   apps/isolver/document.cpp
   apps/isolver/file_dialog.cpp
   apps/isolver/frame_probe.cpp
   apps/isolver/gate.cpp
+  apps/isolver/gate_tree.cpp apps/isolver/tree_tab.cpp  # S2 U3 (Tab 1)
   apps/isolver/menus.cpp
-  apps/isolver/png.cpp)
+  apps/isolver/png.cpp
+  apps/isolver/browser_nav.cpp apps/isolver/solution_files.cpp apps/isolver/gate_nav.cpp  # S2 U4a
+  apps/isolver/gate_e2e.cpp)  # S2 integration: --e2e
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's
 # Window::appkit_view() casts void* to NSView*, which ARC rejects); zenity / kdialog and xdg-open on other
 # Unix systems; no native dialog yet on Windows (the in-app path dialog; IFileDialog later, P5).

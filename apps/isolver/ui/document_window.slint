@@ -7,13 +7,15 @@
 // separators, named submenus); the C++ side fills each section and submenu model from the command catalog
 // and updates `enabled` / `checked` (items are disabled, never hidden). Every item calls command(id).
 import { Button, ComboBox, Palette } from "std-widgets.slint";
-import { MenuEntry, GridCellData, GridBandData, ActionChipData, ComboRowData, InfoRow, SparkData } from "types.slint";
+import { MenuEntry, InfoRow, SparkData } from "types.slint";
 import { Theme } from "theme.slint";
 import { TreeTab } from "tree_tab.slint";
 import { BrowserTab } from "browser_tab.slint";
 import { LogPane } from "log_pane.slint";
 import { Sparkline } from "components/sparkline.slint";
 import { LineBoxData } from "components/line_view.slint";
+import { SaveSolutionSheet } from "files/solution_panels.slint";  // S2 U4a
+import { BrowserNav } from "browser/nav_state.slint";              // S2 U4a
 
 export component DocumentWindow inherits Window {
     // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
@@ -95,67 +97,20 @@ export component DocumentWindow inherits Window {
     in property <[InfoRow]> stats-rows;
     in property <SparkData> calc-spark;       // the calculation column's trend line
     out property <float> calc-spark-aspect: tree.spark-aspect;
+    out property <[float]> tree-probe: tree.probe;  // S2 U3: Tab 1 geometry for the gate (tree_tab.slint)
 
     // ---- Browser tab (S0's SpotWindow inputs).
     in property <bool> has-source;
     in property <string> browser-placeholder: "No tree yet. Build the tree (Tree ▸ Build Tree) to browse it; the unsolved tree shows uniform strategies.";
-    in property <[GridCellData]> grid-cells;
-    in property <[GridBandData]> grid-bands;
-    in property <[string]> grid-descriptions;
-    in property <[int]> grid-selected;
-    in-out property <int> grid-focus-cell: -1;
-    in property <string> grid-title;
-    in property <bool> grid-dimmed: false;
-    in property <bool> show-heat;
-    in property <[color]> heat-stops;
-    in property <string> heat-low;
-    in property <string> heat-mid;
-    in property <string> heat-high;
-    in property <string> heat-description;
-    in property <[ActionChipData]> actions;
-    in property <[GridBandData]> mix-bands;
-    in property <[int]> chip-selected;
-    in property <[int]> chip-states;
-    in property <[string]> chip-descriptions;
     in property <[LineBoxData]> line-boxes;
-    in property <string> node-info;
     in-out property <string> node-path;
-    in property <int> view-mode: 0;
-    in property <int> pinned-cell: -1;
-    in property <string> combo-title;
-    in property <string> combo-caption;
-    in property <[ComboRowData]> combo-rows;
-    in property <[string]> combo-columns;
-    in property <[int]> combo-matrix;
-    in property <[string]> combo-matrix-rows;
-    in property <[string]> combo-matrix-columns;
-    in property <ComboRowData> combo-class-row;
-    in property <[string]> combo-statuses;
-    in property <[string]> combo-descriptions;
-    in property <int> combo-sort-column: -1;
-    in property <bool> combo-sort-descending: true;
-    in property <string> combo-empty-text: "Hover or click a hand in the grid";
-    in property <bool> combo-frozen;
-    in property <[[StandardListViewItem]]> action-rows;
     in property <string> error-text;
-    in property <bool> show-node-panel: true;
-    in property <bool> show-combo-detail: true;
     in property <bool> show-dock: true;
     in property <bool> frame-probe: false;
     callback node-entered(string);
-    callback cell-hovered(int);
-    callback cell-clicked(int);
-    callback cell-toggled(int);
-    callback cell-activated(int);
-    callback focus-moved(int);
-    callback freeze-changed(bool);
-    callback action-clicked(int, bool);
-    callback filter-cleared();
     callback line-action-clicked(int, int);
     callback line-chance-clicked(int);
     callback line-box-clicked(int);
-    callback combo-sort-requested(int);
-    callback combo-copy-requested();
     callback take-action(int /* display index 0..8 */);
 
     // ---- Focus: while a text field has focus the C++ side drops the text-editing shortcuts (⌘C, ⌘V,
@@ -180,6 +135,7 @@ export component DocumentWindow inherits Window {
 
     public function focus-node-field() { browser.focus-node-field(); }
     public function focus-browser() { browser.focus-browser(); }
+    public function focus-tree-tab() { tree.focus-tab(); }  // S2 U3
 
     // ---- Geometry for the gate's pointer events (window coordinates).
     out property <length> grid-x: browser.grid-x;
@@ -210,6 +166,26 @@ export component DocumentWindow inherits Window {
     out property <bool> tab-tree-highlighted: tab-tree-button.checked;
     out property <bool> tab-browser-highlighted: tab-browser-button.checked;
     out property <int> perf-shown: perf-combo.current-index;
+    // ---- S2 U4a: browser navigation and the Save Solution sheet (gate geometry, focus).
+    out property <length> nav-back-x: browser.nav-back-x;
+    out property <length> nav-back-y: browser.nav-back-y;
+    out property <length> nav-forward-x: browser.nav-forward-x;
+    out property <length> nav-forward-y: browser.nav-forward-y;
+    out property <bool> nav-progress-visible: browser.nav-progress-visible && browser.visible;
+    out property <length> nav-picker-x: browser.nav-picker-x;
+    out property <length> nav-picker-y: browser.nav-picker-y;
+    out property <length> nav-picker-width: browser.nav-picker-width;
+    out property <length> nav-picker-height: browser.nav-picker-height;
+    out property <length> browse-edit-x: browser.browse-edit-x;
+    out property <length> browse-edit-y: browser.browse-edit-y;
+    out property <bool> browse-banner-visible: browser.browse-banner-visible && browser.visible;
+    out property <length> save-sheet-save-x: save-sheet.save-x;
+    out property <length> save-sheet-save-y: save-sheet.save-y;
+    out property <length> save-sheet-cancel-x: save-sheet.cancel-x;
+    out property <length> save-sheet-cancel-y: save-sheet.cancel-y;
+    public function focus-card-picker() { browser.focus-card-picker(); }
+    public function focus-save-sheet() { save-sheet.focus-sheet(); }
+    // ---- end U4a
     // The gate: a selection in the performance combo as its popup makes it (ComboBox assigns
     // current-index, then calls selected).
     public function select-perf-as-user(i: int) {
@@ -491,47 +467,9 @@ export component DocumentWindow inherits Window {
                 has-source: root.has-source;
                 placeholder-text: root.browser-placeholder;
                 can-build: root.can-build;
-                grid-cells: root.grid-cells;
-                grid-bands: root.grid-bands;
-                grid-descriptions: root.grid-descriptions;
-                grid-selected: root.grid-selected;
-                grid-focus-cell <=> root.grid-focus-cell;
-                grid-title: root.grid-title;
-                grid-dimmed: root.grid-dimmed;
-                show-heat: root.show-heat;
-                heat-stops: root.heat-stops;
-                heat-low: root.heat-low;
-                heat-mid: root.heat-mid;
-                heat-high: root.heat-high;
-                heat-description: root.heat-description;
-                actions: root.actions;
-                mix-bands: root.mix-bands;
-                chip-selected: root.chip-selected;
-                chip-states: root.chip-states;
-                chip-descriptions: root.chip-descriptions;
                 line-boxes: root.line-boxes;
-                node-info: root.node-info;
                 node-path <=> root.node-path;
-                view-mode: root.view-mode;
-                pinned-cell: root.pinned-cell;
-                combo-title: root.combo-title;
-                combo-caption: root.combo-caption;
-                combo-rows: root.combo-rows;
-                combo-columns: root.combo-columns;
-                combo-matrix: root.combo-matrix;
-                combo-matrix-rows: root.combo-matrix-rows;
-                combo-matrix-columns: root.combo-matrix-columns;
-                combo-class-row: root.combo-class-row;
-                combo-statuses: root.combo-statuses;
-                combo-descriptions: root.combo-descriptions;
-                combo-sort-column: root.combo-sort-column;
-                combo-sort-descending: root.combo-sort-descending;
-                combo-empty-text: root.combo-empty-text;
-                combo-frozen: root.combo-frozen;
-                action-rows: root.action-rows;
                 error-text: root.error-text;
-                show-node-panel: root.show-node-panel;
-                show-combo-detail: root.show-combo-detail;
                 show-dock: root.show-dock;
                 log-lines: root.log-lines;
                 log-scroll-tick: root.log-scroll-tick;
@@ -539,19 +477,9 @@ export component DocumentWindow inherits Window {
                 tip-copy-node: root.tip-copy-node;
                 command(id) => { root.command(id); }
                 node-entered(t) => { root.node-entered(t); }
-                cell-hovered(c) => { root.cell-hovered(c); }
-                cell-clicked(c) => { root.cell-clicked(c); }
-                cell-toggled(c) => { root.cell-toggled(c); }
-                cell-activated(c) => { root.cell-activated(c); }
-                focus-moved(c) => { root.focus-moved(c); }
-                freeze-changed(f) => { root.freeze-changed(f); }
-                action-clicked(a, add) => { root.action-clicked(a, add); }
-                filter-cleared => { root.filter-cleared(); }
                 line-action-clicked(b, a) => { root.line-action-clicked(b, a); }
                 line-chance-clicked(b) => { root.line-chance-clicked(b); }
                 line-box-clicked(b) => { root.line-box-clicked(b); }
-                combo-sort-requested(c) => { root.combo-sort-requested(c); }
-                combo-copy-requested => { root.combo-copy-requested(); }
                 take-action(i) => { root.take-action(i); }
                 copy-log => { root.copy-log(); }
                 copy-last-log => { root.copy-last-log(); }
@@ -584,4 +512,10 @@ export component DocumentWindow inherits Window {
             }
         }
     }
+    // ---- S2 U4a: File ▸ Save Solution…'s sheet over the whole window (below the menu bar).
+    save-sheet := SaveSolutionSheet {
+        x: 0; y: 0; width: root.width; height: root.height;
+        visible: BrowserNav.save-open;
+    }
+    // ---- end U4a
 }

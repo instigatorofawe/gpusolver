@@ -1,0 +1,154 @@
+// C3' app core, S2 U4b: the browser's content views (gui.md §2.5 "VIEW" and "NODE" columns, §2.6, §2.7,
+// §2.12 context menus, §2.13 colours). Toolkit-free display models that the Slint BrowserViews component
+// (apps/isolver/ui/browser/views.slint) only draws:
+//
+//  * the VIEW column: view modes (⌥⌘1-7), grid player (Actor / OOP / IP, ⌥⌘G), units (⌃⌘U, Space; D14),
+//    frequencies (v0.2) and Show Folded Hands, each a catalog command id with its title, shortcut text,
+//    enabled and checked state;
+//  * the NODE values panel: board, pot, stacks, per-seat combos / EV / equity / EQR, the iteration stamps
+//    ("strategy @ it 412", "values @ it 400 (stale)") and the Refresh button's state (⇧⌘R, nav.refresh);
+//  * the grid heading, the cell context menu (copy the class range in Pio text, copy the combo table, pin,
+//    selection; Range Explorer v0.2 and locking v0.3 disabled) and the texts it copies;
+//  * the "Show folded hands" overlay: classes in the starting range whose reach is zero at the node;
+//  * the dock tabs (Log; Range Explorer, Runouts, Combos are v0.2).
+//
+// UI thread; microseconds per node (one pass over the 1326 arrays at most).
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "app/commands.hpp"
+#include "app/format.hpp"
+#include "app/grid_model.hpp"
+#include "app/pk_combo.hpp"
+#include "app/pk_grid.hpp"
+#include "app/view_state.hpp"
+#include "gpusolver/api/types.hpp"
+
+namespace gs::app {
+
+// ---- VIEW column (gui.md §2.5) ------------------------------------------------------------------------------
+
+struct ViewOption {
+  std::string id;        // the catalog command it runs: "view.mode.ev", "view.grid.oop", "view.units.pct"
+  std::string title;     // "EV", "OOP (BB)", "% pot"
+  std::string shortcut;  // "⌥⌘3" / "Ctrl+Alt+3"; "" when none
+  std::string tip;       // tooltip: "EV heat map  (⌥⌘3)", "EQR arrives in v0.2"
+  std::string since = "v0.1";
+  bool enabled = true;
+  bool checked = false;
+};
+
+struct ViewColumn {
+  std::vector<ViewOption> modes;    // Strategy, Strategy+EV, EV, Equity, EQR (v0.2), Range, Compare EV (v0.2)
+  std::vector<ViewOption> players;  // Actor, OOP, IP, Both (v0.2)
+  std::vector<ViewOption> units;    // chips, % pot, bb
+  std::vector<ViewOption> freqs;    // combo, real (both v0.2: the combo-weighted frequency is what v0.1 shows)
+  ViewOption folded;                // Show Folded Hands (a setting; checkable)
+  std::string player_cycle;         // "⌥⌘G" (View ▸ Cycle Grid Player)
+  std::string units_cycle;          // "⌃⌘U, Space" (D14)
+};
+
+struct ViewColumnInput {
+  ViewState view;
+  gs::api::SeatVec seats;  // the node's seats, for "OOP (BB)"; empty: plain "OOP" / "IP"
+  bool show_folded_hands = false;
+  Platform platform = Platform::kMac;
+};
+ViewColumn view_column(const ViewColumnInput& in);
+
+// ---- NODE values panel (gui.md §2.5, §2.7; C5 values) -------------------------------------------------------
+
+enum class ValuesState : uint8_t {
+  kNone,       // no node, or the node has no value pass yet (Refresh computes one)
+  kUnsolved,   // iteration 0: the tree is built but not solved
+  kCurrent,    // values of the strategy shown
+  kStale,      // values of an earlier iteration (the solver ran on); Refresh brings them up to date
+  kEstimated,  // the engine estimated them (values_estimated): "≈"
+};
+
+struct NodeSeatValues {
+  std::string name;  // "OOP (BB)"
+  bool acting = false;
+  bool shown = false;  // the grid shows this seat
+  std::string combos, ev, ev_pot, equity, eqr;  // "287.3", "24.60" (current units), "44.7%", "47.2%", "95%"; "" = none
+};
+
+struct NodeValues {
+  bool has_node = false;
+  std::string board;   // "Qs Jh 2h 8d"
+  std::string pot;     // current units
+  std::string stacks;  // "OOP 943 / IP 943"
+  std::string to_act;  // "OOP (BB) to act", "Turn card", "Showdown"
+  std::vector<NodeSeatValues> seats;
+  std::string ev_header;      // "EV" / "EV (% pot)" / "EV (bb)": the column title in the current units
+  std::string strategy_note;  // "strategy @ it 412"
+  std::string values_note;    // "values @ it 400 (stale)", "no values yet", "not solved", "≈ values @ it 400"
+  ValuesState state = ValuesState::kNone;
+  bool refresh_enabled = false;  // nav.refresh can run (a source is attached)
+  std::string refresh_tip;       // "Refresh Values (⇧⌘R): a value pass at the current iteration"
+  std::string description;       // one line for screen readers
+};
+// `shown_seat` is the seat the grid shows (GridModel::seat), -1 for none.
+NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int shown_seat, bool can_refresh,
+                       Platform platform = Platform::kMac);
+
+// ---- Grid heading ------------------------------------------------------------------------------------------
+
+// "OOP (BB) to act   Strategy+EV   287.3 combos   @ it 412   EV in % pot" (the grid's title, the
+// iteration stamp, and the EV unit in the modes that print EVs).
+std::string grid_heading(const GridModel& g, ViewMode mode, Units units);
+
+// ---- Cell context menu (gui.md §2.12 "Context menus on cells") ---------------------------------------------
+
+struct CellMenuItem {
+  std::string id;     // "cell.copy_range", "cell.copy_action_range", "cell.copy_combos", "cell.pin",
+                      // "cell.select", "cell.clear_selection", "cell.range_explorer", "cell.lock"
+  std::string title;  // "Copy Range of AKs (Pio)"
+  bool enabled = true;
+  int group = 0;      // 0 copy, 1 pin / selection, 2 later versions; a separator goes between groups
+};
+// The classes a context-menu command on `cls` applies to: the whole multi-selection when `cls` is in it,
+// else `cls` alone; empty for cls < 0.
+std::vector<int> menu_targets(const GridInteraction& interaction, int cls);
+// The menu for a right click on `cls` (-1: no cell; every item disabled). `filter` (engine action indices)
+// adds "Copy Range of AKs Taking Bet 18" when the grid shows the acting seat.
+std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeView* node,
+                                    const GridInteraction& interaction, int cls, const ActionFilter& filter);
+
+// Pio range text (gs::api::format_range) of `classes` for `seat` at the node: each combo's weight is its
+// reach (starting weight x the seat's own strategy along the line). With `actions` (engine indices of the
+// acting seat) the weight is reach x the summed strategy of those actions: the part of the range taking
+// them (gui.md §2.12 "Copy = the selected action's range at the node in Pio text"). "" when nothing is left.
+std::string class_range_text(const gs::api::NodeView& node, int seat, const std::vector<int>& classes,
+                             const std::vector<int>& actions = {});
+// The combo tables of `classes` (gs::app::combo_table) as one tab-separated text with a single header line
+// and a leading "class" column when there is more than one class. The header is the union of the classes'
+// columns (an out-of-range class has no per-action EV columns): every value sits under its own heading.
+std::string combo_tables_tsv(const gs::api::NodeView& node, int seat, const std::vector<int>& classes,
+                             const ComboTableOptions& options);
+
+// ---- Show folded hands (gui.md §2.6 "Show folded hands outlines them") ----------------------------------
+
+// Starting weights (1326 each) per seat in the node's seat order, from the spot's `ranges` (gs.spot/1, or
+// the "spot" of a gs.spotdoc/1), keyed by seat id. A seat whose range is missing or does not parse gets an
+// empty vector.
+std::vector<std::vector<float>> initial_weights(const std::string& spot_json, const gs::api::SeatVec& seats);
+// Classes that were in `seat`'s starting range (some live combo, i.e. not touching the board, has a
+// starting weight) but have no reach at the node: the hands folded (or checked / called out of the range)
+// earlier on the line. Ascending class indices; empty when `initial` is not 1326 long.
+std::vector<int> folded_classes(const gs::api::NodeView& node, int seat, const std::vector<float>& initial);
+
+// ---- Dock (gui.md §2.5, D18) -------------------------------------------------------------------------------
+
+struct DockTab {
+  std::string id;     // "dock.log"
+  std::string title;  // "Log", "Range Explorer (v0.2)"
+  bool enabled = true;
+};
+std::vector<DockTab> dock_tabs();  // Range Explorer, Runouts, Combos (v0.2, disabled), Log
+inline constexpr int kDockLogTab = 3;
+
+}  // namespace gs::app

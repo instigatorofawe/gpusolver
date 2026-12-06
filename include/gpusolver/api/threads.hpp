@@ -4,20 +4,25 @@
 // EngineOptions::perf at Build and Job::set_performance() between batches. The HU engine maps the profile
 // to the class of its worker thread (the pool's participant 0) and of every pool worker:
 //
-//   Performance   solver class      macOS QoS          Linux policy
-//   kMax          kInteractive      user-interactive   SCHED_OTHER
-//   kBalanced     kUserInitiated    user-initiated     SCHED_OTHER   (not below the UI thread: see below)
-//   kBackground   kUtility          utility            SCHED_BATCH
+//   Performance   solver class      macOS QoS          Linux (per-thread nice above the process's base)
+//   kMax          kInteractive      user-interactive   base nice, SCHED_OTHER
+//   kBalanced     kUserInitiated    user-initiated     base + 3, SCHED_OTHER
+//   kBackground   kUtility          utility            base + 10, SCHED_BATCH
 //
-// The UI thread is kInteractive (macOS main thread: user-interactive; Linux: SCHED_OTHER). The app's
+// The UI thread is kInteractive (macOS main thread: user-interactive; Linux: the base nice). The app's
 // query thread (C3' QueryWorker) and its file threads take kUserInitiated, as the revision-2 design's
 // "solverkit.query" queue did; on macOS a std::thread otherwise starts at QOS_CLASS_DEFAULT, below a
 // Balanced solve, and its share of a node query (building the grid) waited behind the solver's workers.
 //
-// These functions let the app core set and inspect classes without platform headers. Linux has no QoS:
-// only SCHED_BATCH (kUtility, kBackground) is below SCHED_OTHER, which every other class maps to, so a
-// Balanced solve is NOT below the UI thread there (schedules_below() says so). Windows: not implemented
-// yet (multiplatform.md P5); set_current_thread_class() returns false and schedules_below() false.
+// These functions let the app core set and inspect classes without platform headers. Linux has no QoS: the
+// classes are nice values in the same order (gpusolver/thread_pool.hpp), so a Balanced solve is below the UI
+// thread there too. A thread can be moved to a lower class at any time, but back up only with CAP_SYS_NICE
+// or an RLIMIT_NICE allowance: without them set_current_thread_class() returns false for a higher class and
+// the thread keeps its class (current_thread_class() reports it). The solver therefore raises a job by
+// moving its work to fresh threads started at the base priority (start_thread_at_base_priority in
+// gpusolver/thread_pool.hpp; multiplatform.md §3), so a solve switched from Background to Max does run at
+// Max. Windows: not implemented yet (multiplatform.md P5);
+// set_current_thread_class() returns false and schedules_below() false.
 #pragma once
 
 #include <cstdint>
@@ -46,8 +51,8 @@ bool set_current_thread_class(ThreadClass c) noexcept;
 // this API (or the engine's own set_current_thread_qos) on the thread. False when unknown.
 bool current_thread_class(ThreadClass& out) noexcept;
 
-// True when the platform's scheduler runs a thread of class `lower` below one of class `higher`: macOS
-// QoS order; Linux only SCHED_BATCH below SCHED_OTHER; Windows (not implemented) never.
+// True when the platform's scheduler runs a thread of class `lower` below one of class `higher`: the class
+// order on macOS (QoS) and Linux (nice values); Windows (not implemented) never.
 bool schedules_below(ThreadClass lower, ThreadClass higher) noexcept;
 
 }  // namespace gs::api
