@@ -82,7 +82,9 @@
       "properties": {
         "seat": { "type": "string" },
         "bet": { "$ref": "#/$defs/size_list" },
-        "raise": { "$ref": "#/$defs/size_list" }
+        "raise": { "$ref": "#/$defs/size_list" },
+        "add_allin": { "type": ["boolean", "null"], "default": null, "description": "E4 addition: per street and seat override of tree.add_allin (Pio's Add all-in is per street and player); null = tree.add_allin != null" },
+        "dont_3bet": { "type": ["boolean", "null"], "default": null, "description": "E4 addition: per street override of tree.dont_3bet for the IP seat (Pio's Don't 3-bet is per street); null = tree.dont_3bet; ignored with a warning on the OOP seat" }
       }
     },
     "street_sizes": { "type": "array", "items": { "$ref": "#/$defs/seat_sizes" } },
@@ -103,7 +105,7 @@
             "river": { "$ref": "#/$defs/street_sizes" },
             "donk": {
               "type": "object",
-              "description": "OOP's leading bet sizes after calling a bet on the previous street; absent or empty = OOP's regular bet sizes",
+              "description": "OOP's leading bet sizes after calling a bet on the previous street; absent or empty = OOP's regular bet sizes; \"none\" = no leading bet (Pio's empty donk field; E4 addition)",
               "additionalProperties": false,
               "properties": { "turn": { "$ref": "#/$defs/size_list" }, "river": { "$ref": "#/$defs/size_list" } }
             }
