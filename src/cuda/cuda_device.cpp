@@ -289,64 +289,96 @@ struct CudaDevice::Impl {
   // side is the slow part (memcpy between pinned and pageable memory, DRAM-bound: S3's 2.6 GB took 187 ms
   // with 4 lanes, 14% of it waiting for PCIe, vs ~220 ms with one; mp_p4b_tuning.md). Disjoint byte ranges,
   // so the result does not depend on the order. Called outside iterate() (starts threads). Only the device
-  // range [r0, r1) (a half or both: ResidentLayout::half_span).
-  void transfer_lane(bool to_host, size_t r0, size_t r1, int lane, int lanes, size_t chunk) {
+  // ranges of the chosen halves (ResidentLayout::half_ranges: one per river node for a single half). They
+  // are packed into batches that fill one lane's staging chunk (a range longer than a chunk is cut), so a
+  // batch is one synchronization however many node ranges it holds; the lane takes every lanes-th batch.
+  struct Piece {
+    size_t dev0, dev1, stage_off;  // device bytes [dev0, dev1) at stage_off in the lane's chunk
+  };
+  void transfer_lane(bool to_host, const std::vector<Piece>& pieces, const std::vector<size_t>& batch_begin,
+                     int lane, int lanes, size_t chunk) {
     const std::vector<hybrid::ShardSegment>& seg = lay.segments;
     const cudaStream_t s = copy_streams[size_t(lane)];
     std::byte* buf = stage.p + size_t(lane) * chunk;
-    for (size_t c0 = r0 + size_t(lane) * chunk; c0 < r1; c0 += size_t(lanes) * chunk) {
-      const size_t c1 = std::min(r1, c0 + chunk);
+    for (size_t k = size_t(lane); k + 1 < batch_begin.size(); k += size_t(lanes)) {
+      const size_t p0 = batch_begin[k], p1 = batch_begin[k + 1];
       if (to_host) {
-        check(cudaMemcpyAsync(buf, strat.p + c0, c1 - c0, cudaMemcpyDeviceToHost, s), "copying shards");
+        for (size_t i = p0; i < p1; ++i)
+          check(cudaMemcpyAsync(buf + pieces[i].stage_off, strat.p + pieces[i].dev0,
+                                pieces[i].dev1 - pieces[i].dev0, cudaMemcpyDeviceToHost, s),
+                "copying shards");
         check(cudaStreamSynchronize(s), "copying shards");
       }
-      // First segment overlapping [c0, c1): the last one starting at or before c0.
-      size_t j = size_t(std::upper_bound(seg.begin(), seg.end(), c0,
-                                         [](size_t x, const hybrid::ShardSegment& g) { return x < g.dev_off; }) -
-                        seg.begin());
-      if (j > 0) --j;
-      for (; j < seg.size() && seg[j].dev_off < c1; ++j) {
-        const size_t a = std::max(seg[j].dev_off, c0), b = std::min(seg[j].dev_off + seg[j].bytes, c1);
-        if (a >= b) continue;
-        std::byte* arena = host + seg[j].arena_off + (a - seg[j].dev_off);
-        if (to_host) {
-          std::memcpy(arena, buf + (a - c0), b - a);
-        } else {
-          std::memcpy(buf + (a - c0), arena, b - a);
+      for (size_t i = p0; i < p1; ++i) {
+        const auto [c0, c1, off] = pieces[i];
+        // First segment overlapping [c0, c1): the last one starting at or before c0.
+        size_t j = size_t(std::upper_bound(seg.begin(), seg.end(), c0,
+                                           [](size_t x, const hybrid::ShardSegment& g) { return x < g.dev_off; }) -
+                          seg.begin());
+        if (j > 0) --j;
+        for (; j < seg.size() && seg[j].dev_off < c1; ++j) {
+          const size_t a = std::max(seg[j].dev_off, c0), b = std::min(seg[j].dev_off + seg[j].bytes, c1);
+          if (a >= b) continue;
+          std::byte* arena = host + seg[j].arena_off + (a - seg[j].dev_off);
+          if (to_host) {
+            std::memcpy(arena, buf + off + (a - c0), b - a);
+          } else {
+            std::memcpy(buf + off + (a - c0), arena, b - a);
+          }
         }
       }
       if (!to_host) {
-        check(cudaMemcpyAsync(strat.p + c0, buf, c1 - c0, cudaMemcpyHostToDevice, s), "copying shards");
+        for (size_t i = p0; i < p1; ++i)
+          check(cudaMemcpyAsync(strat.p + pieces[i].dev0, buf + pieces[i].stage_off,
+                                pieces[i].dev1 - pieces[i].dev0, cudaMemcpyHostToDevice, s),
+                "copying shards");
         check(cudaStreamSynchronize(s), "copying shards");
       }
     }
   }
   size_t transfer_shards(bool to_host, unsigned halves) {
-    const auto [r0, r1] = lay.half_span(halves);
-    if (r0 >= r1) return 0;
+    const std::vector<std::pair<size_t, size_t>> ranges = lay.half_ranges(halves);
     // Lanes of at least 1 MiB each (the whole buffer for small storage), 4 KiB aligned.
     const int lanes = int(std::clamp<size_t>(stage.n >> 20, 1, kSyncLanes));
     const size_t chunk = lanes == 1 ? stage.n : stage.n / size_t(lanes) / 4096 * 4096;
+    std::vector<Piece> pieces;
+    std::vector<size_t> batch_begin{0};
+    size_t fill = 0, total = 0;
+    for (const auto& [r0, r1] : ranges) {
+      total += r1 - r0;
+      for (size_t c0 = r0; c0 < r1;) {
+        if (fill == chunk) {
+          batch_begin.push_back(pieces.size());
+          fill = 0;
+        }
+        const size_t c1 = std::min(r1, c0 + (chunk - fill));
+        pieces.push_back({c0, c1, fill});
+        fill += c1 - c0;
+        c0 = c1;
+      }
+    }
+    if (pieces.empty()) return 0;
+    batch_begin.push_back(pieces.size());
     std::array<std::exception_ptr, kSyncLanes> err{};
     std::array<std::thread, kSyncLanes> th;
     for (int l = 1; l < lanes; ++l)
       th[size_t(l)] = std::thread([&, l] {
         try {
           check(cudaSetDevice(0), "cudaSetDevice");
-          transfer_lane(to_host, r0, r1, l, lanes, chunk);
+          transfer_lane(to_host, pieces, batch_begin, l, lanes, chunk);
         } catch (...) {
           err[size_t(l)] = std::current_exception();
         }
       });
     try {
-      transfer_lane(to_host, r0, r1, 0, lanes, chunk);
+      transfer_lane(to_host, pieces, batch_begin, 0, lanes, chunk);
     } catch (...) {
       err[0] = std::current_exception();
     }
     for (int l = 1; l < lanes; ++l) th[size_t(l)].join();
     for (const std::exception_ptr& e : err)
       if (e) std::rethrow_exception(e);
-    return r1 - r0;
+    return total;
   }
 };
 

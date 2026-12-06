@@ -276,10 +276,9 @@ struct BasicHostDevice<Resident>::Impl {
 
   // Copies the segments of `halves` between the host arena and the packed storage; returns the bytes.
   size_t copy_halves(unsigned halves, bool to_host) {
-    const auto [g0, g1] = lay.half_segments(halves);
     size_t bytes = 0;
-    for (size_t i = g0; i < g1; ++i) {
-      const ShardSegment& g = lay.segments[i];
+    for (const ShardSegment& g : lay.segments) {
+      if (!(g.half & halves)) continue;
       if (to_host) {
         std::memcpy(host + g.arena_off, dev_strat.p + g.dev_off, g.bytes);
       } else {
@@ -290,9 +289,8 @@ struct BasicHostDevice<Resident>::Impl {
     return bytes;
   }
   void poison_host_shards() {  // the device owns the shards from now on: NaN in the host's current halves
-    const auto [g0, g1] = lay.half_segments(host_has);
-    for (size_t i = g0; i < g1; ++i) {
-      const ShardSegment& g = lay.segments[i];
+    for (const ShardSegment& g : lay.segments) {
+      if (!(g.half & host_has)) continue;
       std::memset(host + g.arena_off, 0xFF, g.bytes);
     }
     host_has = 0;

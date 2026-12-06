@@ -7,10 +7,11 @@
 // every platform's tests exercise it (tests/test_hybrid_host.cpp) although only CUDA uses it in production.
 //
 // * Strategy storage (one device buffer, strat_bytes): slot s = the s-th offloaded river board in ascending
-//   order. First the regrets, then (from cum_begin) the cumulative strategies: per river decision node
-//   (ascending arena offset) its rows for every slot, bs bytes per slot (the arena's bytes per board). Each
-//   half is thus one contiguous device range (half_span()), so a per-half sync (gpu_device.hpp, ShardHalves)
-//   moves one range. The device's DecOps point there
+//   order. Per river decision node (ascending arena offset): its regrets for every slot, then its cumulative
+//   strategy for every slot, bs bytes per slot (the arena's bytes per board). A node's two halves stay
+//   adjacent: putting all regrets before all cumulative strategies (one range per half) made the river
+//   kernels ~4% slower on S3 (RTX 5070), so a per-half sync (gpu_device.hpp, ShardHalves) instead moves one
+//   device range per node (half_ranges()). The device's DecOps point there
 //   (reg_off / cum_off = the node's packed base, bs unchanged) and its items carry the slot, so the kernel's
 //   `strat_base + reg_off + slot * bs` addresses the packed copy. `segments` maps it to the arena: per node
 //   and run of consecutive offloaded boards (one run per turn board), one contiguous range each way; they are
@@ -38,6 +39,7 @@ namespace gs::hybrid {
 // Arena bytes [arena_off, arena_off + bytes) <-> device bytes [dev_off, dev_off + bytes).
 struct ShardSegment {
   size_t arena_off = 0, dev_off = 0, bytes = 0;
+  unsigned half = kShardsAll;  // kShardRegrets or kShardCumulative: which half of its node it holds
 };
 
 // One reach row of a submit: arena bytes [arena_off, + bytes) -> reach buffer bytes [dev_off, + bytes).
@@ -49,8 +51,9 @@ struct ResidentLayout {
   // Strategy storage.
   std::vector<ShardSegment> segments;  // ascending dev_off, contiguous from 0 to strat_bytes
   size_t strat_bytes = 0;
-  size_t cum_begin =
-      0;  // device offset of the cumulative strategies: regrets [0, cum_begin), cum. [cum_begin, end)
+  // Device ranges [begin, end) of each half, one per river decision node, ascending: [0] regrets,
+  // [1] cumulative strategies. Both together are [0, strat_bytes).
+  std::array<std::vector<std::pair<size_t, size_t>>, 2> half_dev;
   uint32_t slots = 0;  // offloaded river boards
   // Reach rows.
   uint32_t n_turns = 0, n_roots = 0;  // n_turns: largest item turn + 1
@@ -63,22 +66,14 @@ struct ResidentLayout {
   // The arena's reach row addresses: [traverser][root] (parent_off, parent_bs).
   std::array<std::vector<std::pair<uint64_t, uint64_t>>, 2> arena_parent;
 
-  // Device bytes [begin, end) of the halves in `halves` (ShardHalves; the regrets and the cumulative
-  // strategies are adjacent, so any mask is one range); empty for 0.
-  std::pair<size_t, size_t> half_span(unsigned halves) const {
-    const size_t b = (halves & kShardRegrets) ? 0 : cum_begin;
-    const size_t e = (halves & kShardCumulative) ? strat_bytes : cum_begin;
-    return b < e ? std::pair<size_t, size_t>{b, e} : std::pair<size_t, size_t>{0, 0};
-  }
-  // The segments of the halves in `halves`: [first, last) indices into `segments`.
-  std::pair<size_t, size_t> half_segments(unsigned halves) const {
-    const auto [b, e] = half_span(halves);
-    auto at = [&](size_t off) {
-      return size_t(std::lower_bound(segments.begin(), segments.end(), off,
-                                     [](const ShardSegment& g, size_t o) { return g.dev_off < o; }) -
-                    segments.begin());
-    };
-    return b < e ? std::pair<size_t, size_t>{at(b), at(e)} : std::pair<size_t, size_t>{0, 0};
+  // Device ranges [begin, end) of the halves in `halves` (ShardHalves), ascending; empty for 0.
+  std::vector<std::pair<size_t, size_t>> half_ranges(unsigned halves) const {
+    if ((halves & kShardsAll) == kShardsAll)
+      return strat_bytes ? std::vector<std::pair<size_t, size_t>>{{0, strat_bytes}}
+                         : std::vector<std::pair<size_t, size_t>>{};
+    if (halves & kShardRegrets) return half_dev[0];
+    if (halves & kShardCumulative) return half_dev[1];
+    return {};
   }
 
   // Device bytes of the reach rows of turns [t0, t1] (whole rows of every root): the range one submit uploads.
@@ -167,18 +162,18 @@ inline ResidentLayout make_resident_layout(const RiverTables& T, const ShardMap&
     }
   }
   size_t cur = 0;
-  for (const bool cum : {false, true}) {
-    if (cum) L.cum_begin = cur;
-    for (Node& n : nodes) {
+  for (Node& n : nodes) {
+    for (const bool cum : {false, true}) {
       const uint64_t base = cur, arena0 = cum ? n.cum_off : n.reg_off;
       (cum ? n.cum_base : n.reg_base) = base;
       uint32_t slot = 0;
       for (const auto& [rb, count] : runs) {
         L.segments.push_back({size_t(arena0 + uint64_t(rb) * n.bs), size_t(base + uint64_t(slot) * n.bs),
-                              size_t(uint64_t(count) * n.bs)});
+                              size_t(uint64_t(count) * n.bs), cum ? kShardCumulative : kShardRegrets});
         slot += count;
       }
       cur += size_t(uint64_t(L.slots) * n.bs);
+      if (cur > base) L.half_dev[cum ? 1 : 0].push_back({size_t(base), cur});
     }
   }
   L.strat_bytes = cur;
