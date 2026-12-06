@@ -761,9 +761,9 @@ void Gate::build_steps() {
     const bool disabled = !saw_prefix("dock-tab:") && v.get_dock_tab() == gs::app::kDockLogTab;
     click(win(A), g.dock_tabs.x + 3.5f * tw, g.dock_tabs.y + g.dock_tabs.height / 2);  // Log
     record("u4b-dock", off && disabled && saw("dock-tab:3") && v.get_dock_tab() == gs::app::kDockLogTab &&
-                           g.log.height > 60 && v.get_log_lines()->row_count() > 5,
+                           g.log.height > 60 && A->window()->get_log_lines()->row_count() > 5,
            "Folded hands off again; dock: the v0.2 Runouts tab ignores the click, the Log tab shows " +
-               std::to_string(v.get_log_lines()->row_count()) + " lines in " + std::to_string(int(g.log.height)) + " px");
+               std::to_string(A->window()->get_log_lines()->row_count()) + " lines in " + std::to_string(int(g.log.height)) + " px");
     // Cell context menu: hover AJs (the menu is for the cell under the pointer).
     const auto gr = g.grid;
     win(A).dispatch_pointer_move_event(
@@ -811,7 +811,13 @@ void Gate::build_steps() {
 #else
            "hover AJs, right click -> menu -> 'Copy Range of AJs (Pio)' -> clipboard '" + got.substr(0, 60) + "'");
 #endif
-    // Pin from the menu, then unpin.
+    // Pin from the menu, then unpin (the pointer back on AJs: the menu item's click may have hovered another
+    // cell after the popup closed).
+    {
+      const auto gr = vb().get_geometry().grid;
+      win(A).dispatch_pointer_move_event(
+          slint::LogicalPosition(slint::Point<float>{gr.x + 3.5f * gr.width / 13, gr.y + 0.5f * gr.height / 13}));
+    }
     vb().invoke_cell_menu("cell.pin");
     const bool pinned = A->interaction().pinned == gs::app::class_at(0, 3);
     vb().invoke_cell_menu("cell.pin");

@@ -171,6 +171,8 @@ export component BrowserTab inherits Rectangle {
                 views := BrowserViews {
                     width: parent.width;
                     height: parent.height;
+                    log-lines: root.log-lines;
+                    log-scroll-tick: root.log-scroll-tick;
                     return-focus => { keys.focus(); }
                 }
                 // No solution yet: a placeholder over the (empty) grid row; the summary and the dock's log stay.

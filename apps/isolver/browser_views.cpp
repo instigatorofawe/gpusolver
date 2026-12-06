@@ -57,13 +57,34 @@ BrowserViews::BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host 
       dock_tabs_(vec<DockTabData>()),
       outlined_(vec<int>()) {}
 
+BrowserViews::~BrowserViews() {
+  const ViewsBridge& b = bridge();
+  b.on_command([](slint::SharedString) {});
+  b.on_cell_hovered([](int) {});
+  b.on_context_cell([](int) {});
+  b.on_cell_clicked([](int) {});
+  b.on_cell_toggled([](int) {});
+  b.on_cell_activated([](int) {});
+  b.on_focus_moved([](int) {});
+  b.on_freeze_changed([](bool) {});
+  b.on_cell_menu([](slint::SharedString) {});
+  b.on_action_clicked([](int, bool) {});
+  b.on_filter_cleared([] {});
+  b.on_combo_sort_requested([](int) {});
+  b.on_combo_copy_requested([] {});
+  b.on_dock_tab_clicked([](int) {});
+  b.on_copy_log([] {});
+  b.on_copy_last_log([] {});
+  b.on_clear_log([] {});
+}
+
 const ViewsBridge& BrowserViews::bridge() const { return window_->global<ViewsBridge>(); }
 
 const gs::app::BrowserSnapshot* BrowserViews::snapshot() const {
   return ws_ ? ws_->browser().snapshot() : nullptr;
 }
 
-void BrowserViews::bind(gs::app::Workspace* ws, std::shared_ptr<slint::Model<slint::SharedString>> log) {
+void BrowserViews::bind(gs::app::Workspace* ws) {
   ws_ = ws;
   const ViewsBridge& b = bridge();
   b.set_grid_cells(grid_.cells);
@@ -92,7 +113,6 @@ void BrowserViews::bind(gs::app::Workspace* ws, std::shared_ptr<slint::Model<sli
   b.set_players(players_);
   b.set_units(units_);
   b.set_freqs(freqs_);
-  b.set_log_lines(std::move(log));
   {
     std::vector<DockTabData> tabs;
     for (const auto& t : gs::app::dock_tabs()) tabs.push_back(DockTabData{str(t.title), t.enabled});
@@ -417,6 +437,6 @@ void BrowserViews::escape() {
   apply_combo();
 }
 
-void BrowserViews::log_appended(int tick) { bridge().set_log_scroll_tick(tick); }
+
 
 }  // namespace isolver

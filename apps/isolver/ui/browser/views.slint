@@ -137,8 +137,6 @@ export global ViewsBridge {
     in property <bool> show-dock: true;
     in property <[DockTabData]> dock-tabs;
     in property <int> dock-tab: 3;
-    in property <[string]> log-lines;
-    in property <int> log-scroll-tick;
     // Written by BrowserViews.
     in-out property <ViewsGeometry> geometry;
 
@@ -475,6 +473,9 @@ component NodePanel inherits Rectangle {
 
 // The dock (D18): tabs and the selected panel; v0.1 has the Log only.
 component Dock inherits Rectangle {
+    in property <[string]> log-lines;
+    in property <int> log-scroll-tick;
+    changed log-scroll-tick => { log.scroll-to-end(); }
     out property <length> tabs-x: tabs.absolute-position.x;
     out property <length> tabs-y: tabs.absolute-position.y;
     out property <length> tabs-w: tabs.width;
@@ -519,8 +520,10 @@ component Dock inherits Rectangle {
             vertical-stretch: 1;
             title: "";
             visible: ViewsBridge.dock-tab == 3;
-            scroll-tick: ViewsBridge.log-scroll-tick;
-            lines: ViewsBridge.log-lines;
+            // No scroll-tick: the LogPane's 30 ms scroll Timer can still be due when the window closes, and
+            // on Linux a window destroyed in the same timer batch had it fire into freed memory. The rows
+            // have fixed heights, so the end is known at once (changed handler below).
+            lines: root.log-lines;
             copy-log => { ViewsBridge.copy-log(); }
             copy-last => { ViewsBridge.copy-last-log(); }
             clear-log => { ViewsBridge.clear-log(); }
@@ -531,6 +534,10 @@ component Dock inherits Rectangle {
 export component BrowserViews inherits Rectangle {
     // The frame refocuses its key scope after a click here (bare keys, gui_contracts.md §3.1 rule 3).
     callback return-focus();
+    // The dock's Log: the window's log model and scroll tick, through the frame's properties like the
+    // window's own log pane (a LogPane's scroll timer must not be driven by a global: see browser_views.cpp).
+    in property <[string]> log-lines;
+    in property <int> log-scroll-tick;
     // The grid's window rectangle (the frame's grid-x / grid-y / grid-width / grid-height, the gate's clicks).
     out property <length> grid-x: grid.absolute-position.x;
     out property <length> grid-y: grid.absolute-position.y;
@@ -701,6 +708,8 @@ export component BrowserViews inherits Rectangle {
                     horizontal-stretch: ViewsBridge.show-dock ? 2 : 0;
                     max-width: ViewsBridge.show-dock ? 100000px : 0px;
                     visible: ViewsBridge.show-dock;
+                    log-lines: root.log-lines;
+                    log-scroll-tick: root.log-scroll-tick;
                     tab-clicked(i) => { ViewsBridge.dock-tab-clicked(i); root.return-focus(); }
                 }
             }

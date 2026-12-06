@@ -21,7 +21,8 @@ other packages own.
 |---|---|
 | 7957fbe | App core: `src/app/views.{hpp,cpp}` (the display models below); the heat palette rides along in `ActionPalette`; value views colour the whole cell; tests in `tests/app/test_app_views.cpp` |
 | 0fdc10d | iSolver: `ui/browser/views.slint` (`BrowserViews` + the `ViewsBridge` global); `apps/isolver/browser_views.{hpp,cpp}`; hooks in Document / browser_tab; StrategyGrid additions; new gate and testbed checks |
-| (last) | Label eliding in the dock tabs and segmented controls; this file |
+| 8626d36 | Label eliding in the dock tabs and segmented controls; this file |
+| (last) | Linux teardown fixes (below); the cell-menu Pin check re-hovers AJs; Linux results |
 
 ### App core (C3′, toolkit-free, unit-tested)
 
@@ -122,6 +123,16 @@ Changes to existing app-core files:
   * close → `detach`.
 
   `interaction()` and `filter()` delegate to it. `views()` is new, for the gate.
+* **The dock's Log** shows the window's log model through BrowserTab's `log-lines` / `log-scroll-tick`, not
+  through the bridge.
+  * The dock's LogPane does not use `scroll-tick`. A `changed` handler in `Dock` calls
+    `scroll-to-end()` instead, which works because the rows have fixed heights.
+  * The reason: in Docker Linux runs, the LogPane's 30 ms scroll `Timer` fired into freed memory when a
+    window closed. The crash is in `slint_callback_call`, reached from `LogPane_root_1::update_timers`'s
+    timer. It happened in about half the gate runs, at B's close or at quit, and in none after this change
+    (4/4 + 2 full runs).
+  * `~BrowserViews` also replaces the bridge's handlers with no-ops, because the window, an earlier member
+    of Document, outlives it.
 * **StrategyGrid (additive):**
   * a bottom-aligned layer at the full cell colour, with height = fill. It is a plain child, not an `if`,
     to keep the repeater flat. The heat maps are no longer shown at `darker(0.55)`;
@@ -137,7 +148,12 @@ Changes to existing app-core files:
 | macOS, build/gui `ctest --test-dir build/gui` | 25/25 passed; `gpusolver_app_tests` 95/95 (10 new `app_views_*`); `isolver-components --test` 49/49 (1 new) |
 | macOS, gate (`--engine hu_postflop_stub --gate <scratch> --auto-quit 45`) | 0 failures; all S1 checks still pass on the bridge; new `u4b-*` checks pass (the cell menu's right click is INFO on macOS) |
 | macOS, `--smoke` | PASS |
-| Docker Linux arm64 (gpusolver-gui:24.04, xvfb-run) | see below |
+| Docker Linux arm64 (gpusolver-gui:24.04, `-DGPUSOLVER_BUILD_GUI=ON`, xvfb-run) | `ctest --test-dir build/gui` 25/25; smoke PASS; gallery exit 0; gate 0 failures (57 PASS lines), the cell menu through a real right click and an item click |
+
+On macOS, two S1 checks failed once each while other GUI runs (Docker builds, another package's gate) loaded
+the machine: `tooltip` (no pixels changed under Go) and `text-input` (Shortcuts filter). Both passed on the
+rerun, and the final macOS gate run has 0 failures. One run never started its first step within the 150 s
+timeout (empty log), and the rerun was clean.
 
 New gate checks. Each drives the window through pointer or key events, using the bridge's geometry:
 
@@ -218,3 +234,11 @@ Screenshots (gate output) are in `/private/tmp/claude-501/s/590796259784/scratch
   bridge.
 * A real-engine gate run, to see non-empty folded-hands outlines. The stub engine never folds a class
   completely.
+* Shell (log_pane.slint / app.cpp): the window's own LogPane keeps the 30 ms scroll Timer. A window
+  destroyed while that timer is due can crash on Linux, as the dock's LogPane did. The suspected cause is
+  `App::document_closed`'s 0 ms destroy timer and the LogPane's timer expiring in the same Slint timer
+  batch. Suggested fixes:
+  * drop the Timer and scroll in the `changed` handler, as the dock does now; or
+  * delay the destroy past 30 ms.
+
+  The race may also be worth reporting to Slint.

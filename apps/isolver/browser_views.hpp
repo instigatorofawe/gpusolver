@@ -43,12 +43,16 @@ class BrowserViews {
   };
 
   BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host host);
+  // Replaces the bridge's handlers with no-ops: the window outlives this object (it is the Document's
+  // earlier member), and tearing its items down can still report a hover.
+  ~BrowserViews();
   BrowserViews(const BrowserViews&) = delete;
   BrowserViews& operator=(const BrowserViews&) = delete;
 
-  // Binds the models and callbacks to the window's ViewsBridge; `log` is the window's log model (the dock's
-  // Log tab shows the same lines as the log pane).
-  void bind(gs::app::Workspace* ws, std::shared_ptr<slint::Model<slint::SharedString>> log);
+  // Binds the models and callbacks to the window's ViewsBridge. The dock's Log shows the window's log
+  // model through the frame's log-lines / log-scroll-tick (not the bridge: a LogPane's scroll timer driven
+  // by a global property fired after its window was destroyed on Linux).
+  void bind(gs::app::Workspace* ws);
   void detach() { ws_ = nullptr; }  // the Workspace is gone (window closing): every call is a no-op
 
   // A new browser snapshot (navigation, refresh, a view change re-derived the grid): everything.
@@ -61,7 +65,6 @@ class BrowserViews {
   void apply_settings();  // Settings changed (palette, folded hands, refresh on hover)
   // Esc (gui.md §2.12, gui_s1_integration.md): the pin and focus cell, then the selection, then the filter.
   void escape();
-  void log_appended(int tick);
 
   const gs::app::GridInteraction& interaction() const { return interaction_; }
   const gs::app::ActionFilter& filter() const { return filter_; }

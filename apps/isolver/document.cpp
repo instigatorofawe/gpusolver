@@ -140,7 +140,7 @@ std::string Document::node_id() const {
 void Document::bind_window() {
   auto& w = *window_;
   menus_.attach(w);
-  views_.bind(ws_, log_);  // S2 U4b: grid, summary, combo detail, NODE / VIEW, dock (ViewsBridge)
+  views_.bind(ws_);  // S2 U4b: grid, summary, combo detail, NODE / VIEW, dock (ViewsBridge)
   w.set_line_boxes(line_.boxes);
   w.set_log_lines(log_);
   w.set_tip_tab_tree(ss(tip("view.tab.tree", "Spot setup and the solve")));
@@ -646,7 +646,6 @@ void Document::append_log(const std::string& line) {
   constexpr size_t kMax = 500;  // the pane shows the tail; Copy Log copies these (the job keeps 5000)
   if (log_->row_count() > kMax) log_->erase(0);
   window_->set_log_scroll_tick(++log_tick_);
-  views_.log_appended(log_tick_);
 }
 
 void Document::set_status(const std::string& message) {
