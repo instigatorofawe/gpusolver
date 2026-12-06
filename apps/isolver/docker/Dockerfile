@@ -10,7 +10,7 @@ FROM gpusolver-dev:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       curl pkg-config ninja-build libfontconfig1-dev libfreetype-dev libxkbcommon-dev \
       libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxcb-shape0 libxcb-xfixes0 \
-      libgl1 libegl1 libgl1-mesa-dri libglx-mesa0 xvfb xauth x11-utils \
+      libgl1 libegl1 libgl1-mesa-dri libglx-mesa0 xvfb xauth x11-utils fontconfig fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/*
 
 ENV RUSTUP_HOME=/opt/rust CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH

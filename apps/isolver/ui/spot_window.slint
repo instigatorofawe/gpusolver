@@ -1,7 +1,7 @@
 // The Spot window (gui.md §2.5 large layout), S0 prototype: menu bar generated from the C3' command catalog,
 // toolbar (Build / Go / Stop, status, node field), the strategy grid, a node / view panel, the action
 // summary, a combo detail and an action table. One instance per document (R3.3).
-import { Button, LineEdit, StandardTableView, VerticalBox, HorizontalBox, ComboBox } from "std-widgets.slint";
+import { Button, LineEdit, StandardTableView, VerticalBox, HorizontalBox, ComboBox, Palette } from "std-widgets.slint";
 import { GridCellData, GridBandData, ActionChipData, ComboRowData, MenuEntry } from "types.slint";
 import { Theme } from "theme.slint";
 import { StrategyGrid } from "components/strategy_grid.slint";
@@ -9,6 +9,9 @@ import { ActionSummary } from "components/action_summary.slint";
 import { ComboDetail } from "components/combo_detail.slint";
 
 export component SpotWindow inherits Window {
+    // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
+    // without an XDG portal, Slint falls back to light).
+    init => { Palette.color-scheme = ColorScheme.dark; }
     title: window-title;
     preferred-width: 1280px;
     preferred-height: 820px;
@@ -204,7 +207,7 @@ export component SpotWindow inherits Window {
                     }
                     StandardTableView {
                         vertical-stretch: 1;
-                        columns: [{ title: "Action" }, { title: "Freq" }, { title: "Combos" }, { title: "EV" }];
+                        columns: [{ title: "Action", min-width: 130px }, { title: "Freq" }, { title: "Combos" }, { title: "EV" }];
                         rows: action-rows;
                     }
                     ComboDetail {

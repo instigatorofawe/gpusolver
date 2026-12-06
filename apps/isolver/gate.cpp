@@ -187,18 +187,21 @@ struct Gate {
 
 }  // namespace
 
-void run_gate(SpotController& c, const std::string& dir, const std::string& report_file) {
+std::shared_ptr<int> run_gate(SpotController& c, const std::string& dir, const std::string& report_file) {
   auto g = std::make_shared<Gate>(c, dir, report_file);
+  auto result = std::make_shared<int>(-1);
   c.on_event = [g](std::string e) { g->events.push_back(std::move(e)); };
-  c.on_first_grid = [g] {
-    g->timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(400), [g] {
+  c.on_first_grid = [g, result] {
+    g->timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(400), [g, result] {
       if (!g->run_step()) {
+        *result = g->failures;
         g->timer.stop();
         g->c.on_event = nullptr;
         g->c.quit();
       }
     });
   };
+  return result;
 }
 
 }  // namespace isolver

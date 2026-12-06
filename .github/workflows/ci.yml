@@ -79,3 +79,73 @@ jobs:
           ./build/${{ matrix.preset }}/dump_fixtures tests/fixtures/api
           git status --porcelain tests/fixtures/api
           git diff --exit-code --stat tests/fixtures/api
+
+  # The Slint GUI (docs/design/gui_s0.md): GPUSOLVER_BUILD_GUI=ON builds Slint 1.x from source through
+  # Corrosion (Rust >= 1.95), the app core tests (C3') and isolver_gui. Separate from build-test so a GUI
+  # toolchain problem never hides an engine failure. Windows is deferred (multiplatform.md).
+  gui:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    name: gui ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-26 arm64,     os: macos-26,     preset: macos }
+          - { name: linux x86-64 clang, os: ubuntu-24.04, preset: linux-clang }
+    env:
+      SLINT_TAG: v1.19.1  # keep in step with GPUSOLVER_SLINT_TAG in cmake/GpusolverGui.cmake
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang ninja-build pkg-config \
+            libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-xcb1 \
+            libxcursor1 libxrandr2 libxi6 libxcb-shape0 libxcb-xfixes0 libgl1 libegl1 libgl1-mesa-dri \
+            libglx-mesa0 xvfb xauth fontconfig fonts-dejavu-core
+
+      - name: Install tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja
+          if ! xcrun -sdk macosx metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          echo "RUSTC_VERSION=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_ENV"
+
+      # Cargo's registry and Corrosion's target dir (Slint's compiled crates); the FetchContent clone is cheap.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/gui/cargo
+          key: slint-${{ runner.os }}-${{ runner.arch }}-${{ env.SLINT_TAG }}-rust${{ env.RUSTC_VERSION }}
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }} -B build/gui -G Ninja -DGPUSOLVER_BUILD_GUI=ON -DGPUSOLVER_BUILD_BENCH=OFF
+
+      - name: Build
+        run: cmake --build build/gui --target gpusolver_app_tests isolver_gui
+
+      - name: App core tests
+        run: ctest --test-dir build/gui -R gpusolver_app --output-on-failure
+
+      # Headless smoke on Linux: the component gallery, and the feature gate on a synthetic solve
+      # (Xvfb + Mesa; no timing assertions; isolver-gui exits 1 when a gate check fails). macOS runners have a window server but no unlocked session
+      # guarantee, so the GUI is only built there.
+      - name: GUI smoke (Linux, Xvfb)
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' timeout 120 ./build/gui/isolver-gui --gallery --auto-quit 2
+          xvfb-run -a -s '-screen 0 1600x1000x24' timeout 180 \
+            ./build/gui/isolver-gui --engine hu_postflop_stub --gate "$RUNNER_TEMP/gate" --report "$RUNNER_TEMP/gate.txt"
+          cat "$RUNNER_TEMP/gate.txt"

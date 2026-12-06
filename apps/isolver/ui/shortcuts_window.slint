@@ -1,9 +1,12 @@
 // Help ▸ Keyboard Shortcuts (⌘/; gui.md §1.2 principle 8): every command of the C3' catalog with its
 // platform glyphs. A second top-level window (multi-window gate) holding a StandardTableView (table gate).
-import { StandardTableView, LineEdit, VerticalBox } from "std-widgets.slint";
+import { StandardTableView, LineEdit, VerticalBox, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 export component ShortcutsWindow inherits Window {
+    // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
+    // without an XDG portal, Slint falls back to light).
+    init => { Palette.color-scheme = ColorScheme.dark; }
     title: "Keyboard Shortcuts";
     preferred-width: 560px;
     preferred-height: 640px;

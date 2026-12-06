@@ -1,6 +1,6 @@
 // Component gallery: every C10' component instantiated with inputs set by the C++ side (`isolver-gui
 // --gallery`), so the stubs compile, render and can be screenshotted without a solve.
-import { VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
 import { GridCellData, GridBandData, ActionChipData, CardData, ComboRowData } from "types.slint";
 import { Theme } from "theme.slint";
 import { StrategyGrid } from "components/strategy_grid.slint";
@@ -13,6 +13,9 @@ import { BoardSlots } from "components/board.slint";
 import { HeatLegend } from "components/heat_map.slint";
 
 export component Gallery inherits Window {
+    // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
+    // without an XDG portal, Slint falls back to light).
+    init => { Palette.color-scheme = ColorScheme.dark; }
     title: "iSolver components";
     preferred-width: 1200px;
     preferred-height: 760px;

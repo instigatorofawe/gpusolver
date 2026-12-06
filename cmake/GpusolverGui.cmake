@@ -115,6 +115,11 @@ if(APPLE)
     target_link_libraries(isolver_gui PRIVATE "-framework ${_fw}")
   endforeach()
   target_link_libraries(isolver_gui PRIVATE objc iconv)
+elseif(UNIX)
+  # Static Slint on Linux: fontique links fontconfig (the X11 / Wayland / GL libraries are dlopened).
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(GS_FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
+  target_link_libraries(isolver_gui PRIVATE PkgConfig::GS_FONTCONFIG ${CMAKE_DL_LIBS})
 endif()
 # Not gpusolver_options: Slint's headers (and the generated app.h) are not -Wpedantic clean.
 target_compile_options(isolver_gui PRIVATE -Wall -Wextra -Wno-unused-parameter)

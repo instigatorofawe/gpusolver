@@ -189,13 +189,19 @@ int main(int argc, char** argv) {
   }
   try {
     if (o.gallery) return run_gallery(o.auto_quit_s, o.snapshot);
+    if (o.gate && o.auto_quit_s <= 0) o.auto_quit_s = 120;  // a stuck gate still ends (and fails)
     isolver::SpotController c(o);
+    std::shared_ptr<int> gate_failures;
     if (o.gate) {
       std::filesystem::create_directories(gate_dir);
-      isolver::run_gate(c, gate_dir, o.report);
+      gate_failures = isolver::run_gate(c, gate_dir, o.report);
     }
     c.start();
     slint::run_event_loop();
+    if (gate_failures && *gate_failures != 0) {
+      std::fprintf(stderr, "isolver-gui: gate %s\n", *gate_failures < 0 ? "did not run" : "failed");
+      return 1;
+    }
   } catch (const std::exception& e) {
     std::fprintf(stderr, "isolver-gui: %s\n", e.what());
     return 1;
