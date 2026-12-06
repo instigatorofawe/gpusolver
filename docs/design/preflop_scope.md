@@ -1,9 +1,10 @@
 # Preflop and full-game MCCFR: scope and design (2 → 6 → 9-10 players)
 
-Status: **scoping document, 2026-12-06. No code yet.** It merges four scout reports (algorithm, game
-definition and terminal values, postflop abstraction, validation, architecture). Where they disagreed,
-the choice and the reason are stated in place, marked **Resolved:**. Every size in it depends on the bet
-menus of §2.2 and §5.3; change a menu and the numbers move.
+Status: **scoping document, 2026-12-06. No code yet.** It merges five scout reports (algorithm, game
+definition and terminal values, postflop abstraction, validation, architecture), then one adversarial
+review (arithmetic redone, citations and codebase references checked, work packages re-sized). Where the
+scouts disagreed, the choice and the reason are stated in place, marked **Resolved:**. Every size in it
+depends on the bet menus of §2.2 and §5.3; change a menu and the numbers move.
 
 Builds on PLAN.md §10 (suite, ES-MCCFR choice, preflop rule layer, database), gui.md §5 (suite
 readiness, D26 reserved `rules` tree kind), gsol_format.md (C9), node_paths.md (C4), rake.md (E15),
@@ -28,7 +29,8 @@ ring (9-10 players).
 2. **One ES-MCCFR engine for 2 to 10 seats** (`nlhe_mccfr`): preflop exact over 169 classes under a rule
    layer (3+ voluntary players → only fold or all-in), a fresh full deal per traversal (exact card
    removal, dealt-board all-in terminals with side pots), linear weighting by epoch discounting,
-   negative-regret pruning postflop, stochastically weighted average strategy on all streets, f32 regrets
+   negative-regret pruning postflop, an average strategy on all streets (Pluribus-style average pass
+   preflop, stochastically weighted averaging postflop), f32 regrets
    + f64 averages, Hogwild threads with a counter-based RNG plus a bitwise deterministic mode.
 3. **Heads-up pots that reach the flop are played out in an abstracted postflop game inside the same
    solve**: lossless indexer (Waugh 2013), imperfect-recall buckets per street (default 1,000 per street,
@@ -66,15 +68,15 @@ gpusolver's HU `exploitability()` = NashConv/2, shown in % of the starting pot.
 
 | Where | Target |
 |---|---|
-| HU and 3-handed push/fold | full-width reference NashConv ≤ 1e-7 bb/deal; ES-MCCFR ≤ 0.1 mbb/deal (1e-4 bb) |
+| HU and 3-handed push/fold | full-width reference NashConv ≤ 1e-7 bb/deal; ES-MCCFR NashConv ≤ 0.1 mbb/deal (1e-4 bb) at about 1e8 iterations (CI gate V2: ≤ 0.5 mbb at 1e7) |
 | 6/9/10-max push/fold | sampled gain_s ≤ 1 mbb/hand per seat (95% CI); chipEV chart ranges within ±1 pp per decision when conventions match |
 | 6-max 100bb preflop (EQR leaves) | sampled gain_s ≤ 5 mbb/hand per seat under the leaf model |
-| Blueprint HU postflop, flop-root subgames on frequent roots | first release ≤ 5% pot exact exploitability (fail > 10%), stretch ≤ 3%; and ≤ 1.5× the abstraction ceiling T0 |
+| Blueprint HU postflop, flop-root subgames on frequent roots | first release ≤ 5% pot exact exploitability (fail > 10%), stretch ≤ 3%; and ≤ 1.5× the abstract-equilibrium reference T0 (§5.6) |
 | Blueprint postflop → preflop effect (T3) | per-class flop-root EV bias ≤ 1% pot; ≥ 90% of preflop class decisions move ≤ 5 pp when exact values replace blueprint values |
 | Full game | LBR and AIVAT head-to-head reported, not gated (no Nash guarantee for 3+ players) |
 
-For scale: the exact engine reaches 0.3% pot on S3 in 10-12 s; the blueprint targets are an order of
-magnitude looser because of card abstraction.
+For scale: the exact engine reaches 0.3% pot on S3 in 7-12 s (PLAN §0, Mac, cpu and hybrid); the
+blueprint targets are an order of magnitude looser because of card abstraction.
 
 ## 1. Goals, non-goals, user decisions
 
@@ -97,7 +99,7 @@ safe/nested re-solving, a GPU MCCFR trainer, Windows.
 | Decision | Consequence here |
 |---|---|
 | Preflop/MCCFR is the next engine after the GUI waves; this is scoping | No code; one design doc |
-| ES-MCCFR is the baseline; Pluribus-style linear/discounted weighting and negative-regret pruning; PCS where it fits the GPU; VR-MCCFR/ESCHER later | §3; PCS is a v2 experiment (§3.8) |
+| ES-MCCFR is the baseline; Pluribus-style linear/discounted weighting and negative-regret pruning; PCS where it fits the GPU; VR-MCCFR/ESCHER later | §3; PCS is deferred to an option (§3.9, MC15): it fits only the HU postflop on the GPU, and v1 trains on the CPU. **Deviation to confirm** (§9.1 item 13) |
 | Preflop cap: once 3+ players are in the pot preflop, only all-in or fold | §2.1 pins the semantics; only HU pots go postflop |
 | Lossless suit isomorphism first (Waugh indexer); 169 classes preflop; postflop via EQR, then bucketed blueprint, then depth-limited | §4.3, §5 |
 | Exact HU engine is the reference; portfolio push/fold and lookups; HRC/ICMIZER cross-checks | §6 |
@@ -115,7 +117,9 @@ the game-definition and architecture scouts propose the same definition; adopted
 - **in_pot** = seats that have not folded and have entered **voluntarily** (limp, call, raise, or the BB
   checking its option). Posted blinds and antes alone do not count.
 - **in_pot_after** = in_pot + 1 if the actor is not yet in. **Cap rule**, built in and evaluated first: if
-  in_pot_after > `max_postflop_players` (default 2), the actor may only fold or go all-in.
+  in_pot_after > `max_postflop_players` (default 2), the actor may only fold or go all-in. This is
+  stricter than a literal "once 3+ are in" reading (which would let a third player call and reach a
+  3-way flop) and is the reading that matches the user's "only HU pots go postflop".
 - **Effective all-in** = min(own stack, largest stack among other live players). If it is no more than the
   amount to call, the all-in *is* the call (one action).
 - A non-all-in call is legal under the cap only if afterwards at most one live player has chips behind
@@ -177,13 +181,20 @@ Infosets = decision nodes × 169. Push/fold: decision nodes = 2^N − 2, termina
   3.41M × 12 = 41 MB.
 - In 10-max, 94% of the terminals are multiway fold/jam all-ins: cheap in memory, rarely sampled, and the
   reason 4+-way all-ins must be valued by dealt boards (§4.1).
-- 6-max flop roots: 1 limped, 16 single-raised, 16 three-bet, 16 four-bet, SPR 1.3 to 49.5. Roots grow
-  about linearly with the number of preflop size variants (2 sizes per level: 49 → 225).
+- 6-max flop roots: 1 limped, 16 single-raised, 16 three-bet, 16 four-bet, SPR 1.3 to 49.5. With one size
+  per level, roots = 3 × (C(N,2) + 1) + 1: C(N,2) opener/caller seat pairs plus the SB-limp/BB-raise pair,
+  each in an SRP, 3BP and 4BP version, plus the limped BvB pot (HU 7, 6-max 49, 9-max 112, 10-max 139):
+  quadratic in N, not exponential. Roots grow about linearly with the number of preflop size variants
+  (2 sizes per level: 49 → 225).
 
 ### 2.4 Blueprint sizes: preflop + abstracted HU postflop
 
 Postflop bet tree = config B of §5.3. Per-root sequences (decision nodes) flop / turn / river: SRP
-28 / 236 / 1,124; 3BP 20 / 88 / 232; 4BP 16 / 44 / 76. Summed over the roots:
+28 / 236 / 1,124; 3BP 20 / 88 / 232; 4BP 16 / 44 / 76 (reference pots 5.5 / 20.5 / 47 bb). Summed over
+the roots, each with its own pot and stack (recomputed by this review with the postflop scout's counter;
+the roots come from the second golden profile of §2.2, which has the same 7 / 49 / 112 / 139 roots as
+the adopted profile but a 2.3x instead of 2.2x 4-bet and HU SB opens of 3bb, so the sums are good to a
+few percent for the adopted profile):
 
 | Seats | Roots | Postflop decision nodes | Postflop actions |
 |---|---:|---:|---:|
@@ -206,10 +217,14 @@ Worked example, 6-max at B = 1,000: infosets 88,218 + 31,892 × 1,000 = 31.98M; 
 190,125 + 83,040 × 1,000 = 83.23M; × 12 B = 1.00 GB. Add the shared bucket tables,
 (1,286,792 + 13,960,050 + 123,156,254) × 2 B = 277 MB, for every player count.
 
-Sensitivity: a 3-size postflop tree (25/50/100% + all-in, 2 raises) makes 6-max about 2× this (the
-algorithm scout's 1.9 GiB at B = 1,000); a rich tree (4 bet sizes, 2 raise sizes, 3 raises) plus 2
-preflop sizes per level is 13 GiB at B = 1,000 and 66 GiB at B = 5,000, past the 48 GB Mac. A lossless
-flop (1,286,792 canonical (flop, hand) pairs per flop node) costs 14-43 GB for 6-max; not v1.
+Sensitivity to the postflop tree (same counter, summed over the roots, B = 1,000, 12 B): config A (one
+size, 50%, cap 2) 6-max 23,120 actions → 0.28 GB, 10-max 0.83 GB; config C (25/50/100%, one 3x raise,
+cap 3) 6-max 298,740 actions → 3.6 GB, 10-max 9.8 GB, i.e. 3.6× config B. (The algorithm scout's "mid"
+tree, 25/50/100% with a pot raise and 2 raises, was reported as 1.9 GiB; its byte count per entry was
+not recorded, so treat that figure as superseded by config C.) A rich tree (4 bet sizes, 2 raise sizes,
+3 raises) plus 2 preflop sizes per level is 13 GiB at B = 1,000 and 66 GiB at B = 5,000, past the 48 GB
+Mac. A lossless flop (1,286,792 canonical (flop, hand) pairs per flop node) costs 14-43 GB for 6-max;
+not v1.
 
 ### 2.5 Option: limited 3-way postflop (user decision)
 
@@ -220,7 +235,7 @@ their trees. **Resolved** into one table:
 | 3-way tree | Extra roots 6 / 9 / 10-max | Extra memory, 6-max, B = 1,000 | Compute |
 |---|---|---|---|
 | Coarse: SRP only, 1 bet size (50%), raises all-in only (1,266 nodes, 2,976 actions per root) | 20 / 84 / 120 | 20 × 2,976 × 1,000 × 12 B = 0.71 GB (+71%); 9-max 3.0 GB, 10-max 4.3 GB | estimate 2-5× |
-| Same tree as HU pots (1 raise size, cap 2-3) | 20 + more preflop lines (6-max preflop 522 → 1,034 nodes) | 10-18× the HU-only blueprint (13-34 GB) | estimate 20-50× (days) |
+| Same tree as HU pots (1 raise size, cap 2-3) | 20 + more preflop lines (6-max preflop 522 → 1,034 nodes) | 10-18× the HU-only postflop of the same tree: with config B (1.0 GB) about 10-18 GB; the scouts' "13-34 GB" mixed bases (1.28 GB with tables, 1.9 GiB for the "mid" tree) | estimate 20-50× (days) |
 | 2 bet sizes, 1 raise, cap 3 (147× an HU line) | | about 30 GB at B = 200 | impractical |
 
 Beyond cost: no exact reference for 3-way spots (only LBR, head-to-head, small 3-player rivers with exact
@@ -241,7 +256,7 @@ C(40,5) = 658,008. Full-width over joint class tuples: HU 169² = 28,561, 3-way 
 
 | Path | Games | Why |
 |---|---|---|
-| Full-width vector-form CFR over 169 classes (DCFR(1.5,0,2) as the HU engine; CFR+ also fine) | HU push/fold, 3-way push/fold (169³ tensor), HU preflop with leaf values | Exact references; 100-1,000× faster than sampling where it fits. Measured: HU push/fold 10bb, 64 iterations (2 ms) → 0.02 mbb |
+| Full-width vector-form CFR over 169 classes (DCFR(1.5,0,2) as the HU engine; CFR+ also fine) | HU push/fold, 3-way push/fold (169³ tensor), HU preflop with leaf values | Exact references; 100-1,000× faster than sampling where it fits. Measured: HU push/fold 10bb, 64 iterations (2 ms) → 0.02 mbb exploitability (= NashConv/2) |
 | ES-MCCFR | 4+ seats preflop, every blueprint with played-out postflop | Joint hand distribution 169^k; sampling is the only option |
 
 ES-MCCFR runs on the small games too, as an implementation check against the exact path.
@@ -265,9 +280,11 @@ Games" (NIPS).
 Every E iterations, sweep all tables and multiply R and S by k/(k+1) (k = epoch index). This is the
 Pluribus mechanism (Brown & Sandholm 2019, "Superhuman AI for multiplayer poker", Science) counted in
 **iterations, not wall-clock minutes**, for reproducibility. Choose E for 100-1,000 epochs per run; a
-sweep of 2 GB at about 200 GB/s is about 10 ms.
+sweep reads and writes the tables, so 2 GB is about 4 GB of traffic, about 20 ms at 200 GB/s with all
+cores (2-20 s over a whole run).
 
-Measured on HU push/fold 10bb, 6.7e7 ES iterations, average-strategy exploitability:
+Measured on HU push/fold 10bb, 6.7e7 ES iterations, average-strategy exploitability (= NashConv/2, so
+the NashConv targets of §0 and §6 are twice these numbers):
 
 | Variant | mbb/deal |
 |---|---|
@@ -280,7 +297,8 @@ Measured on HU push/fold 10bb, 6.7e7 ES iterations, average-strategy exploitabil
 
 The validation scout found the same on 3-way push/fold (linear 2-3× better than vanilla; RM+ floor about
 100× worse). **Default: discount for the whole run**; early-only is an option. Never floor regrets at zero
-under sampling. Discounting also bounds magnitudes, which helps f32 regrets.
+under sampling. Discounting also slows the growth of regret magnitudes (to about half the undiscounted
+sum), which helps f32 regrets a little; it does not bound them.
 
 ### 3.4 Negative-regret pruning
 
@@ -291,19 +309,35 @@ Brown & Sandholm 2017, "Reduced Space and Faster Convergence in Imperfect-Inform
 
 Skip action a at infoset I only if all hold: t > 5% of the planned iterations; this traversal is a pruned
 one (probability 0.95); I is postflop and not on the river; a does not lead directly to a terminal;
-R(I,a) < C_I = −c·Δ_I with Δ_I = pot + effective stack (the largest payoff swing) and c ≈ 10³. Floor
-R ≥ 1.05·C_I, which bounds recovery time. Preflop is never pruned (the other seats keep shifting there).
-It is a biased heuristic: ship it behind an A/B test on exact HU subgame exploitability (§6, V8).
+R(I,a) < C_I = −c·Δ_I with Δ_I = pot + effective stack (the largest payoff swing) and c ≈ 10³; and some
+action at I has positive regret. The last condition makes a pruned action one that regret matching
+plays with probability 0, so the node value Σ_b σ(b)v(b) is unchanged and only the pruned actions'
+regrets miss updates (if every regret is ≤ 0, regret matching plays uniformly and nothing may be
+pruned). Floor R ≥ 1.05·C_I, which bounds recovery time. Preflop is never pruned (the other seats keep
+shifting there). It is a biased heuristic: ship it behind an A/B test on exact HU subgame exploitability
+(§6, V7). Implemented with the postflop (MC10), not in the core package.
 
 ### 3.5 Average strategy
 
 **Stochastically weighted averaging at non-traverser nodes on all streets** (Lanctot 2009). Unbiased for
-2 players; with n players it also weights by the other non-traversers' reach, a mild bias Pluribus also
-accepts. Never the "full" update at the traverser's own nodes (biased under ES: visit probability
-includes opponent reach). **Resolved:** Pluribus kept a true average only preflop; here the postflop
-strategy is the product (browser, exact evaluation), so all three scouts agree on a true postflop
-average. The current (last-iterate) strategy is unreliable under sampling (one seed: 0.18 mbb current vs
-0.011 average).
+2 players; with n players a non-traverser j's node is visited with probability that also includes the
+other non-traversers' reach, which changes across iterations, so the average is biased toward
+iterations in which they played into j's node more often. In the strict-cap game the only such players
+postflop are the folders, so the bias is small; preflop it is not obviously small. Never the "full"
+update at the traverser's own nodes (biased under ES: visit probability includes opponent reach).
+
+**Correction to the scouts:** Pluribus did *not* use this update. Its supplementary pseudo-code (from
+memory; verify before quoting) has a separate `UPDATE-STRATEGY` pass every 10,000 iterations, on the
+first betting round only, that samples the updating player's own action and enumerates every other
+player's actions, so an infoset is visited with probability equal to its own reach times chance: unbiased
+for any n. v1 therefore uses that pass **preflop** (cheap: the preflop tree is small) and SWA postflop,
+where enumerating the opponent's postflop actions would cost a large share of a traversal; an A/B of
+SWA against the pass on HU subgames (T1) belongs to V7. **Resolved:** Pluribus kept an average only
+preflop; here the postflop strategy is the product (browser, exact evaluation), so all three scouts
+agree on a true postflop average. The current (last-iterate) strategy is not reliable under sampling:
+on HU push/fold at 6.7e7 iterations it was better than the average on two seeds (0.0052 / 0.0066 vs
+0.011 / 0.0047 mbb) and 17× worse on the third (0.18 vs 0.011), so ship the average, whose error is
+steady across seeds.
 
 ### 3.6 Storage and precision
 
@@ -329,10 +363,11 @@ average. The current (last-iterate) strategy is unreliable under sampling (one s
 - **RNG:** counter-based Philox (Salmon, Moraes, Dror & Shaw 2011, "Parallel Random Numbers: As Easy as
   1, 2, 3", SC'11), keyed by (seed, iteration, seat). Samples are independent of thread count; only the
   update interleaving differs. Written in-repo, no dependency.
-- **Deterministic mode:** batch-synchronous. Within a batch of B iterations, workers read tables as of
-  the batch start and write per-iteration delta logs, merged in iteration order. Bitwise identical at any
-  thread count (MCCFR with staleness B; not bitwise equal to the Hogwild run). Logs about 4 KB per
-  iteration, 40 MB at B = 1e4; cost estimate 10-30% (the 4-thread test lost nothing).
+- **Deterministic mode:** batch-synchronous. Within a batch of b iterations (b, not B, which is the
+  bucket count), workers read tables as of the batch start and write per-iteration delta logs, merged in
+  iteration order. Bitwise identical at any thread count (MCCFR with staleness b; not bitwise equal to the
+  Hogwild run). Logs about 4 KB per iteration, 40 MB at b = 1e4; cost estimate 10-30% (the 4-thread test
+  lost nothing). On a 338-infoset game a batch of 1e4 iterations is heavy staleness; size b per game.
 - **Resolved:** the architecture scout proposed "deterministic only at 1 thread"; the algorithm and
   validation scouts proposed the batch-synchronous mode. Adopted: both. Hogwild is the default for
   blueprints (statistically reproducible, bitwise at 1 thread); deterministic mode is the default for
@@ -360,6 +395,11 @@ visits.
 | 9/10-max blueprint, B = 1,000 | about 2e9 | 4-12 h (10-max: same order, extrapolated) | 2.2-2.8 GB |
 | 6-max, B = 5,000 or rich trees | 2-5e9 | 10-40 h | 5-13 GB |
 | 6-max with coarse 3-way option | 2-5e9 | 2-5× the HU-only run (3-25 h) | 1.7 GB |
+
+Arithmetic for the 6-max row: 1e9 iterations × 360-560 visits = 3.6-5.6e11 visits; at 5.5e7-2.2e8
+visits/s that is 0.5-2.8 h of table access alone; the 1.5-5 h shown adds deals, 7-card evaluations,
+bucket lookups (6 deals per iteration) and margin. The other rows are scaled the same way and are
+deliberately on the slow side of that arithmetic.
 
 These assume flat arrays, prefetch of children at traverser nodes, no hashing; a hashed implementation
 is 3-10× slower. A 16-thread Zen 5 desktop is expected within ±30% (not measured; Linux box needs the
@@ -446,7 +486,8 @@ In order of use:
    Imperfect-Information Games", NeurIPS), later; needs a blueprint first.
 
 The exact HU engine is **not** a leaf valuator: leaf values depend on the ranges reaching the leaf, and
-one pass over 49 roots × 1,755 flops at 5-20 s per flop solve is about 10-20 Mac-days. It is the
+one pass over 49 roots × 1,755 flops = 86k flop solves at 5-20 s each is 4.3e5-1.7e6 s, about 5-20
+Mac-days, and it would have to be repeated as the preflop ranges move. It is the
 **measurement** (§5.6, §6).
 
 ## 5. Postflop abstraction for the blueprint
@@ -547,27 +588,29 @@ class (equity vs a reference SRP / 3BP / 4BP range: uniform-random equity separa
 | Preflop | 169 lossless, rule-layer profile of §2.2 |
 | Postflop buckets | IR KE-KO features, B = 1,000 per street (200 for bring-up) |
 | Postflop bet tree | config B, per pot class, `sizes` grammar |
-| Regret / average | f32 / f64; SWA average on all streets |
+| Regret / average | f32 / f64; average pass preflop, SWA postflop (§3.5) |
 | 6-max memory | 1.0 GB + 0.28 GB tables; 10-max 2.8 GB + 0.28 GB |
 
 ### 5.6 Measuring quality with the exact HU engine
 
 Every blueprint flop root is an HU spot. **Projection:** ranges = the blueprint's reach at the root
 (169 → 1326 combos), pot and stacks from the line, bet tree = the root's `sizes` tree. Precondition: the
-projected tree has the same node count and paths as the blueprint's postflop (tested, as M2 did against
-pfs), and the bucket map is suit-isomorphism invariant (or isomorphism is off for the measurement).
+projected tree has the same node count and paths as the blueprint's postflop (tested, as PLAN.md's M2
+tested ActionTree against postflop-solver), and the bucket map is suit-isomorphism invariant (or
+isomorphism is off for the measurement).
 Exported spots ignore folded players' card removal (§4.1): the measurement is exact for the projected
 HU game, not for 6-max.
 
 | Test | What | Engine work | Cost |
 |---|---|---|---|
-| **T0** abstraction ceiling | exact-engine solve with regrets tied per (template node, bucket, action), scatter-added from per-hand values over all boards; then exact BR. Ladder over B and variants (close in spirit to CFR-BR: Johanson, Bard, Burch & Bowling 2012, "Finding Optimal Abstract Strategies in Extensive-Form Games", AAAI) | **new** bucket-tied vector mode (prototype of the later PCS kernel) | one solve per spot, 10-100 s |
-| **T1** blueprint | lift σ(line, bucket(combo, board)) to combos, `set_average_strategy` for both players, `exploitability()`, per-player gains, root EV per class vs the exact solution, reach-weighted L1 frequency distance | none (API exists, solver.hpp:105-111) | one BR, about 43 ms on S3 size + arena build |
+| **T0** abstract-equilibrium reference | exact-engine solve with regrets tied per (template node, bucket, action) for **both** players, scatter-added from per-hand values over all boards; then exact BR in the real game. This is what the blueprint converges to on that root with unlimited samples (given the root ranges), so T1/T0 isolates sampling and multiway effects. It is **not** a lower bound: the least exploitable abstract strategy is CFR-BR's target (Johanson, Bard, Burch & Bowling 2012, "Finding Optimal Abstract Strategies in Extensive-Form Games", AAAI); a one-sided variant (tie one player, leave the opponent unabstracted; in a 2-player zero-sum game its equilibrium is that player's maximin abstract strategy) approximates it, without guarantees under imperfect recall. Ladder over B and variants | **new** bucket-tied vector mode (prototype of the later PCS kernel) | one solve per spot, 10-100 s |
+| **T1** blueprint | lift σ(line, bucket(combo, board)) to combos at every node instance (all turn and river cards), `set_average_strategy` for both players, `exploitability()`, per-player gains, root EV per class vs the exact solution, reach-weighted L1 frequency distance | harness only (API exists: `exploitability()` solver.hpp:84, `set_average_strategy` solver.hpp:111) | one BR, about 43 ms on S3 size + arena build |
 | **T2** action abstraction | richer tree for the best responder (25/50/100/150%), blueprint translated by pseudo-harmonic mapping | harness | as T1 |
 | **T3** effect on preflop | per-class bias of blueprint vs exact flop-root EVs; preflop strategy shift when exact values replace blueprint values | harness | panel of exact solves |
 
 **Panel:** pot class SRP / 3BP / 4BP × 2-3 position pairs × 25-50 flops stratified by texture and weighted
-by frequency (about 270 spots; T0 over 5 configs ≈ 11 h on the Mac; T1 minutes). Report per root:
+by frequency (3 × 2-3 × 25-50 = 150-450 spots, about 270 typical; T0 over 5 configs = 1,350 solves at
+10-100 s = 4-38 h on the Mac, about 11 h at 30 s; T1 minutes). Report per root:
 external sampling under-samples rare roots (e.g. UTG vs SB 4-bet pots), so frequency-weighted means hide
 them. Abstraction pathologies (Waugh, Schnizlein, Bowling & Szafron 2009, "Abstraction Pathologies in
 Extensive Games", AAMAS) mean the ladder must be measured, not assumed monotone.
@@ -578,7 +621,7 @@ A 6-max solution is shown in three parts: (a) preflop from the blueprint; (b) po
 blueprint, instant, with an "≈ abstracted" badge and the bucket id in ComboDetail (combos in a bucket
 share a strategy); (c) **"Solve exactly"**: the exact HU engine from the flop root with the blueprint's
 ranges, pot and stacks (gui.md §5.3 "Solve this spot…", result cached with
-`provenance.derived_from`). Re-solve from the flop root, not deep nodes (S3 to 0.3% pot in 10-12 s),
+`provenance.derived_from`). Re-solve from the flop root, not deep nodes (S3 to 0.3% pot in 7-12 s),
 which sidesteps nested re-solving. This is **unsafe** re-solving in Brown & Sandholm's taxonomy ("Safe
 and Nested Subgame Solving for Imperfect-Information Games", NeurIPS 2017), the right semantics for study
 ("equilibrium of this spot given the blueprint's ranges"); label it and show blueprint and exact root
@@ -597,24 +640,25 @@ calibrated once over 20 seeds: threshold = max(1.5 × worst, mean + 5σ), record
 
 | Stage | Content | Acceptance | Where |
 |---|---|---|---|
-| **V0** tables, indexer, trees | 1326 → 169 mapping; deal counts; HU equity; 3-way shares; E2\|k; Waugh counts; rule trees | counts equal portfolio integers (1,624,350; 1,832,266,800); HU f64 equity within 7.7e-6 of portfolio u16 on all 14,196; 3-way stored shares within 7.7e-6, remainder 1.6e-5; E2\|k law of total expectation to 1e-12; indexer 169 / 1,286,792 / 13,960,050 / 123,156,254 and a bijection on preflop and flop; push/fold trees 2^N−2 / 2^N−1 for N = 2..10; golden counts of §2.3 | CI |
+| **V0** tables, indexer, trees | 1326 → 169 mapping; deal counts; HU equity; 3-way shares; E2\|k; Waugh counts; rule trees; N-seat showdown (side pots, ties, odd chips, rake, no-flop-no-drop) against a brute-force reference on random deals and stacks for 2-10 seats | counts equal portfolio integers (1,624,350; 1,832,266,800); HU f64 equity within 7.7e-6 of portfolio u16 on all 14,196; 3-way stored shares within 7.7e-6, remainder 1.6e-5; E2\|k law of total expectation to 1e-12; indexer 169 / 1,286,792 / 13,960,050 / 123,156,254 and a bijection on preflop and flop; push/fold trees 2^N−2 / 2^N−1 for N = 2..10; golden counts of §2.3 | CI |
 | **V1** exact HU push/fold | full-width f64 class solver | 1e4 iterations → NashConv ≤ 1e-7 bb/deal; values within 1e-6 bb of the table below (portfolio tables) / 1e-5 (own tables); range % within 0.05 pp; zero-sum, AA pure, Sklansky-Chubukov bound, monotone in S, class = combo value; portfolio f32 profile loaded → its NashConv within 1e-3 relative (factor 2 explicit) | CI |
 | **V2** ES on HU push/fold | ES-MCCFR, linear | 1e7 iterations (about 1 s): NashConv ≤ 5e-4 bb/deal (measured 1.0-2.1e-4); \|value − v*\| ≤ NashConv; deterministic mode: identical hashes for 1/4/12 threads, and N + checkpoint + N = 2N | CI |
 | **V3** S1 / R1 river, lossless ES vs exact engine | ES on the real S1 tree mapped into the engine | rule-layer postflop tree has ActionTree's node count and paths; ES's own BR = exact `exploitability()` within 1e-6 relative on the same profile; 1e7 iterations ≤ 0.8% pot (measured 0.38-0.41% on an S1-like river); nightly 1e9 ≤ 0.05% (projected); R1 uses rake.md's raked exploitability | CI / nightly |
 | **V4** S2 / S3 / S4 | S2 lossless ES; S3/S4 lossless ES is infeasible (≈ 1e8 infosets, ≈ 2e11 samples) | S2 1e9 iterations ≤ 0.5% pot (projected); S3/S4: bucketed-MCCFR abstraction curve (exact exploitability vs B) as a regression guard (≤ 10% worse than the last point); T0 runs here | nightly |
 | **V5** 3-handed push/fold | compat mode, then exact mode | compat: reference NashConv ≤ 1e-5 bb/deal, range % within 0.05 pp of portfolio (already reproduced independently at 5/5/5, ante 0.125), ES at 1e7 ≤ 4e-4; stacks 5/5/5, 10/10/10 + ante, 8/5/3, 3/5/8; exact mode asserted against our own exact reference, difference to portfolio reported | CI |
 | **V6** N-player push/fold | 6/9/10 seats | **reduction tests**: seats forced to fold reproduce HU and 3-way within 1e-4 bb, ranges within 0.1 pp, at any N ≤ 10; seat-permutation and zero-sum invariants; BR exact for 2/3-way terminals, Monte Carlo with CI for 4+-way and folded-card removal: gain_s ≤ 1 mbb per seat; HRC/ICMIZER chipEV exports within ±1 pp per decision, EV within 0.01 bb, with matched conventions | CI / nightly |
-| **V7** HU blueprint (100bb, abstracted postflop) | the first full-game blueprint | preflop: HU preflop with leaf values within 0.5 mbb of full width; postflop: T0-T3 on the HU panel against §0 targets; LBR (Lisý & Bowling 2017, "Equilibrium Approximation Quality of Current No-Limit Poker Bots", AAAI-17 Workshop on Computer Poker and Imperfect Information Games); pruning A/B | nightly / weekly |
-| **V8** 6-max blueprint | strict cap | every HU flop root type scored by T1 over sampled flops (§0 targets; per root); T3; preflop chart comparison with a chosen 6-max source (report, with the cap ablation to separate rule effects); AIVAT head-to-head (Burch, Schmid, Moravčík, Morrill & Bowling 2018, "AIVAT: A New Variance Reduction Technique for Agent Evaluation in Imperfect Information Games", AAAI) vs earlier blueprints; NashConv proxies reported | nightly |
-| **V9** 9/10-max | same as V8 | same metrics; new risk is only more roots and more dead cards | weekly |
+| **V7** HU blueprint (100bb, abstracted postflop) | the first full-game blueprint | preflop: HU preflop with leaf values within 0.5 mbb of full width; postflop: T0-T3 on the HU panel against §0 targets; LBR (Lisý & Bowling 2017, "Equilibrium Approximation Quality of Current No-Limit Poker Bots", AAAI-17 Workshop on Computer Poker and Imperfect Information Games; MC12a); pruning A/B; average-strategy A/B (SWA vs the Pluribus-style pass, §3.5) | nightly / weekly |
+| **V8** 6-max blueprint | strict cap | **seat-reduction test**: 6-max with the first k seats forced to fold reproduces the (6−k)-seat blueprint for k = 1..3, with no antes and rake off (folders' antes and seat-count rake tiers would change the game) (preflop frequencies, root reach and T1 within the seed-calibrated tolerance). Exact in distribution: the forced folders' hands are uniformly random dead cards, so the live hands and board have the same joint law. It stops at 3 seats, because BvB is not the HU game (SB is out of position postflop); every HU flop root type scored by T1 over sampled flops (§0 targets; per root); T3; preflop chart comparison with a chosen 6-max source (report, with the cap ablation to separate rule effects); AIVAT head-to-head (Burch, Schmid, Moravčík, Morrill & Bowling 2018, "AIVAT: A New Variance Reduction Technique for Agent Evaluation in Imperfect Information Games", AAAI) vs earlier blueprints; NashConv proxies reported | nightly |
+| **V9** 9/10-max | same as V8 | same metrics, seat-reduction 10 → 9 → 6; new risk is only more roots and more dead cards | weekly |
 
 Unit games for the MCCFR core: 2-player Kuhn (value −1/18; Kuhn 1950), 3-player Kuhn (parameterized
 equilibrium family: Szafron, Gibson & Sturtevant 2013, AAMAS), Leduc (Southey et al. 2005, UAI). With
 3+ players CFR has no Nash guarantee (Abou Risk & Szafron 2010, "Using Counterfactual Regret Minimization
 to Create Competitive Multiplayer Poker Agents", AAMAS; 3-player jam/fold: Ganzfried & Sandholm 2008,
-AAMAS), and imperfect recall voids the usual bounds (Lanctot, Gibson, Burch, Zinkevich & Bowling 2012,
-"No-Regret Learning in Extensive-Form Games with Imperfect Recall", ICML): multiway NashConv is
-**reported, not gated**.
+AAMAS), and with imperfect recall the usual regret bounds hold only for restricted classes of games
+(well-formed and skew well-formed games; Lanctot, Gibson, Burch, Zinkevich & Bowling 2012, "No-Regret
+Learning in Extensive-Form Games with Imperfect Recall", ICML), which card-bucket abstractions in general
+are not: multiway NashConv is **reported, not gated**.
 
 Exact HU push/fold references (computed, f64, portfolio tables, stacks exclude the ante, SB value in bb
 per hand, range % of 1,326 combos; NashConv ≤ 2.4e-8):
@@ -746,7 +790,7 @@ exactly". App-core generalizations: N-seat `Betting` in `node_path.cpp` (or acto
 
 ### 7.7 Database seam
 
-A blueprint is one solution with many charts: index `summary/preflop` nodes in C11's `nodes` table plus
+Option MC13 (not needed for the 6-max goal; it waits for the GUI's E7b store). A blueprint is one solution with many charts: index `summary/preflop` nodes in C11's `nodes` table plus
 `engine`, `seats`, `stack_bb`, `rules_fingerprint`; derived exact HU spots link by `derived_from`;
 abstractions are content-addressed `gs.abs/1` files; flop canonicalization (1,755) uses the same indexer.
 
@@ -771,18 +815,20 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | MC2 | Poker core: hand_eval, N-seat showdown (side pots, rake), Waugh indexer (Burnside counts as tests) | 1.0 | MC1 | lane |
 | MC2t | Equity tables: f64 HU class + deal counts, combo HU, 3-way tensor + E2\|k via the board-major generator, ColexIndex port, portfolio cross-check (V0) | 0.75 | MC2 | lane |
 | MC3 | Rule compiler → N-seat preflop public tree (ids, actors, commits, C4 tokens, terminal kinds, diagnostics, goldens) | 1.0 | MC0, MC1 | lane |
-| MC4 | MCCFR core: ES over a `Game` interface, dense Arena store, epoch discounting, pruning, SWA, Philox, Hogwild + deterministic mode, checkpoint state; Kuhn/Leduc; **ES visits/s microbenchmark** | 1.25 | MC1 | lane |
+| MC4 | MCCFR core: ES over a `Game` interface, dense Arena store, epoch discounting, SWA + the preflop average pass (§3.5), Philox, Hogwild + deterministic mode, checkpoint state; Kuhn/Leduc; **ES visits/s microbenchmark** (pruning moved to MC10: it is postflop-only and gated by V7) | 1.25 | MC1 | lane |
 | MC5 | Exact references: `pushfold_exact` (2-3 seats, compat + exact), N-seat NashConv evaluator (exact 2/3-way, MC 4+), `tools/pushfold_ref` + `.pfref` fixtures | 0.75 | MC2t, MC3 | |
 | MC6 | Backend, registry table, gs.sol/2, autosave/resume, CLI (`--engine-json`, `chart`) | 1.25 | MC0, MC3, MC4 | |
 | MC7 | GUI preflop browser (SpotSelector, seat selector, capability column, presets, app-core N-seat fixes), on the stub first | 1.25 | MC0; after S2 | lane |
 | MC8 | EQR leaf model; relaxed-cap (3-way) preflop ablation with EQR leaves | 0.75 | MC6 | |
 | MC9 | Abstraction pipeline + `gs.abs/1` | 1.5 | MC2 | after MC2 |
-| MC10 | Postflop in the blueprint: per-root HU subtrees via `TreeConfig`/`ActionTree`, node × bucket index, bucket sections, NodeView expansion | 1.25 | MC6, MC9 | |
+| MC10 | Postflop in the blueprint: per-root HU subtrees via `TreeConfig`/`ActionTree`, node × bucket index, turn/river dealing and bucket lookups in the traversal, negative-regret pruning (§3.4), bucket sections, NodeView expansion, tree-parity tests (V3 precondition) | 1.5 | MC6, MC9 | |
 | MC11 | HU bridge: projection, T1/T2/T3 harness, `isolver eval`, "Solve this spot…" | 1.0 | MC10 | |
 | MC11b | T0 bucket-tied vector-CFR mode in the exact engine | 1.0 | MC9 | with MC10 |
-| MC12 | LBR and AIVAT head-to-head | 1.0 | MC10 | with MC11 |
-| MC13 | Store / database seam | 0.75 | MC6, E7b | |
+| MC12a | LBR for HU blueprints (V7) | 0.5 | MC10 | with MC11 |
+| MC12b | AIVAT head-to-head, multiway LBR | 0.5 | MC12a | |
 | MC16 | 9/10-max scale-out and profiling | 0.75 | MC10 | |
+| MC17 | 6-max production run, V8 report (per-root T1, T3, seat reduction, chart comparison) | 0.5 | MC11, MC12b | |
+| *MC13* | *Option: store / database seam (needs the GUI's E7b, not yet scheduled; not needed for the 6-max goal)* | 0.75 | MC6, E7b | |
 | *MC9g* | *Option: GPU k-means/features* | 0.75 | MC9 | |
 | *MC14* | *Option: 3-way postflop (user decision)* | 2.0-2.5 | MC10, MC8 evidence | |
 | *MC15* | *Option: HU PCS trainer on the GPU* | 1.5 | MC10, MC11b | |
@@ -792,16 +838,18 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | Milestone | Packages | Gate (stages of §6) | Cycles |
 |---|---|---|---|
 | M0 foundations | MC0, MC1, MC2, MC4 microbench | bench/solve unchanged; measured ES visits/s replaces §3.8 estimates | ≈ 2 critical path |
-| M1a exact push/fold charts | MC2t, MC3 (push/fold), MC5, `chart` | V0, V1, V5 compat | ≈ 2.5 serial |
-| M1 MCCFR push/fold 2-10 seats | MC4, MC6, MC7 | V2, V5 ES, V6 | ≈ 3.5 critical path |
-| M2 100bb preflop, EQR leaves | MC8 | HU leaf preflop within 0.5 mbb of full width; 6-max gain_s ≤ 5 mbb; cap ablation reported → MC14 decision | +0.75 |
-| **M3 HU blueprint (validated heads-up)** | MC9, MC10, MC11, MC11b | V3, V4, V7 | +4.75 |
-| M4 6-max blueprint | MC12, MC13 | V8 | +1.75 |
+| M1a exact push/fold charts | MC2t, MC3 (push/fold), MC5; charts as text/CSV from `tools/pushfold_ref` (the `isolver chart` command and the `pushfold_exact` engine registration come with MC6) | V0, V1, V5 compat | ≈ 2.5 serial |
+| M1 MCCFR push/fold 2-10 seats | MC4, MC6 (MC7 lands when S2 has merged; it does not gate M1) | V2, V5 ES, V6 | ≈ 3 critical path (MC0 → MC3 → MC6, MC1 → MC4 → MC6 and MC1 → MC2 → MC2t → MC5 are each 3.0) |
+| M2 100bb preflop, EQR leaves | MC8 (+ MC7 for browsing) | HU leaf preflop within 0.5 mbb of full width; 6-max gain_s ≤ 5 mbb; cap ablation reported → MC14 decision | +0.75 |
+| **M3 HU blueprint (validated heads-up)** | MC9, MC10, MC11, MC11b, MC12a | V3, V4, V7 | +5.5 (sum) |
+| M4 6-max blueprint | MC12b, MC17 | V8 | +1.0 |
 | M5 full ring | MC16 | V9 | +0.75 |
 
-Core total ≈ 16.5 cycles excluding the options. Critical path to M3: MC1 (0.5) → MC4 (1.25) → MC6
-(1.25) → MC10 (1.25) → MC11 (1.0) ≈ 5.25 cycles; MC2 → MC9 (2.5) runs alongside and is ready when MC6
-is.
+Core total ≈ 16.5 cycles excluding the options (review: MC10 1.25 → 1.5 and pruning moved into it; MC12
+split into MC12a/b; MC13 made an option; MC17 added for the 6-max run and report). Critical path to M3:
+MC1 (0.5) → MC4 (1.25) → MC6 (1.25) → MC10 (1.5) → MC11 (1.0) ≈ 5.5 cycles; MC1 → MC2 → MC9 (3.0) runs
+alongside and is ready when MC6 is. MC7 depends on S2, which is outside this plan: if S2 slips, only
+the browser slips.
 
 **Suggested first workflow:** MC0 ∥ MC1 (contracts and the split, no engine code), then four lanes in
 separate worktrees: MC2 (+ MC2t), MC3, MC4 (with the microbenchmark as its first deliverable), MC7 on
@@ -840,6 +888,11 @@ closes.
 12. **Schedule:** M1a (exact push/fold charts) first, as proposed? Preflop GUI after S2, in the document
     window or the Study scene (gui.md §2.11)? Nightly validation on GitHub Actions (CPU, 6 h limit) or
     the Linux box?
+13. **PCS on the GPU deferred:** you listed public chance sampling "where it fits the GPU path"; this
+    plan trains on the CPU in v1 and keeps the HU PCS trainer as option MC15 (it does not extend to
+    multiway joint hands). Accept, or pull MC15 into M3?
+14. **Database seam (MC13)** moved to the options: it depends on the GUI's E7b, which is not scheduled.
+    Agree?
 
 ### 9.2 Risks
 
@@ -866,7 +919,8 @@ closes.
 - **Abstraction lifecycle:** a changed `gs.abs` invalidates blueprints; content hashes from day one.
 - **Literature from memory, to verify before quoting elsewhere:** Pluribus' 200 blueprint buckets (and
   about 500 in search), pruning constants (−3e8, 95%, after 200 min), 400-minute linear phase,
-  preflop-only average, about 14 preflop raise sizes, 12,400 core-hours / < 512 GB; Libratus' about 2.5M
+  preflop-only average and its `UPDATE-STRATEGY` pass (every 10,000 iterations, own action sampled,
+  others enumerated), about 14 preflop raise sizes, 12,400 core-hours / < 512 GB; Libratus' about 2.5M
   turn / 1.25M river buckets; the DCFR paper's MCCFR results; the size of commercial flop subsets
   (a few dozen to about 184).
 
