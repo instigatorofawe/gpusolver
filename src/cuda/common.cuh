@@ -119,8 +119,9 @@ extern __shared__ __align__(16) unsigned char g_dyn_smem[];
 
 namespace gs::cuda::detail {
 
-// Raises the kernel's dynamic shared memory limit to `bytes` when it exceeds the default (48 KiB less the
-// static shared memory). Remembers the largest limit set per kernel (`*limit`, one per instantiation).
+// Raises the kernel's dynamic shared memory limit to `bytes` when it exceeds the kernel's current limit (by
+// default 48 KiB less the kernel's static shared memory, read with cudaFuncGetAttributes on first use).
+// Caches that limit per kernel (`*limit`, one per instantiation, 0 before the first call).
 cudaError_t allow_dynamic_smem(const void* kernel, size_t bytes, std::atomic<size_t>* limit);
 
 inline bool valid_threads(int threads) { return threads >= 64 && threads <= 1024 && threads % 32 == 0; }

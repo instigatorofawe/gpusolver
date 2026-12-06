@@ -404,14 +404,15 @@ struct Spot {
 // first from identical regrets: its arrays agree to f32 rounding (cumulative strategies bitwise, as sigma does
 // not depend on terminal values). IP's traversal sees OOP's rounded regrets, where regret matching can jump at
 // ties, so IP's arrays are compared only after iteration 1 of `all_exact` spots.
-void check_spot_against_cpu(const Spot& sp, bool iso, double fraction, GpuShape g, int case_no) {
+void check_against_cpu(const Spot& sp, const std::array<PrivateHands, 2>& hands, bool iso, double fraction, GpuShape g,
+                       int case_no) {
   const auto board = cards(sp.board);
   const ActionTree tree(sp.cfg);
   CpuSolverOptions co;
   co.use_isomorphism = iso;
   co.num_threads = 4;
-  CpuSolver cpu(tree, board, hands_for(sp.oop, sp.ip, board), co);
-  CudaHybrid hyb(tree, board, hands_for(sp.oop, sp.ip, board), iso, fraction, g);
+  CpuSolver cpu(tree, board, hands, co);
+  CudaHybrid hyb(tree, board, hands, iso, fraction, g);
   CHECK(hyb.eng.offload != nullptr);
   if (!hyb.eng.offload) return;
   CHECK(hyb.off.device_bytes < kDeviceBudget);
@@ -424,9 +425,9 @@ void check_spot_against_cpu(const Spot& sp, bool iso, double fraction, GpuShape 
     const double dr = max_rel_diff(hyb.eng.arena, cpu.arena(), cpu, ArrayKind::kRegret, pl);
     const double dc = max_rel_diff(hyb.eng.arena, cpu.arena(), cpu, ArrayKind::kCumStrategy, pl);
     const double dc0 = max_rel_diff(hyb.eng.arena, cpu.arena(), cpu, ArrayKind::kCumStrategy, 0);
-    std::printf("    #%d %s%s iso=%d gpu %.0f%% (L%d, %d thr, %d blk, %d parts): it %d rel diff (%s) regrets %.2e, "
+    std::printf("    #%d %s%s %d/%d hands iso=%d gpu %.0f%% (L%d, %d thr, %d blk, %d parts): it %d rel diff (%s) regrets %.2e, "
                 "cum %.2e\n",
-                case_no, sp.board, sp.cfg.raked() ? " raked" : "", int(iso), 100 * hyb.gpu_fraction(), g.lanes,
+                case_no, sp.board, sp.cfg.raked() ? " raked" : "", hands[0].size(), hands[1].size(), int(iso), 100 * hyb.gpu_fraction(), g.lanes,
                 g.threads, g.blocks, hyb.off.parts, it, pl < 0 ? "all" : "OOP", dr, dc);
     CHECK(dr < 1e-4);
     CHECK(dc < 1e-4);
@@ -437,6 +438,10 @@ void check_spot_against_cpu(const Spot& sp, bool iso, double fraction, GpuShape 
   const double scale = std::fabs(bc[0]) + std::fabs(bc[1]) + 1e-3 * sp.cfg.starting_pot;
   CHECK_NEAR(bh[0], bc[0], 1e-3 * scale);
   CHECK_NEAR(bh[1], bc[1], 1e-3 * scale);
+}
+
+void check_spot_against_cpu(const Spot& sp, bool iso, double fraction, GpuShape g, int case_no) {
+  check_against_cpu(sp, hands_for(sp.oop, sp.ip, cards(sp.board)), iso, fraction, g, case_no);
 }
 
 }  // namespace
@@ -472,6 +477,33 @@ TEST(cuda_river_train_raked_matches_cpu) {
     for (const bool iso : {false, true}) {
       check_spot_against_cpu(sp, iso, case_no % 2 ? 0.6 : 0.5, shapes[size_t(case_no) % 4], case_no);
       ++case_no;
+    }
+}
+
+TEST(cuda_river_train_wide_ranges_match_cpu) {
+  // Dynamic shared memory around CUDA's 48 KiB default (static + dynamic), 4 lanes, unraked and raked: 1015
+  // opponent hands need 48736 bytes of prefix, under 48 KiB alone but over it with river_train's static arrays
+  // (the launch must raise the kernel's limit); 1128 (every combo on the turn board) needs more than 48 KiB of
+  // dynamic memory alone. The narrow band comes first, before any launch has raised the limit.
+  TreeConfig cfg;
+  cfg.initial_street = Street::kTurn;
+  cfg.starting_pot = 100;
+  cfg.effective_stack = 150;
+  cfg.set_sizes(Street::kTurn, BetSizeOptions::parse("75%", ""));
+  cfg.set_sizes(Street::kRiver, BetSizeOptions::parse("75%", ""));
+  const char* board = "Ks7s2s5h";
+  const auto hands_of = [&](int n) {
+    PrivateHands h = private_hands(Range::full(), mask_of(cards(board)));
+    CHECK(h.size() == 1128);
+    h.hands.resize(size_t(n));
+    h.weights.resize(size_t(n));
+    return std::array<PrivateHands, 2>{h, h};
+  };
+  int case_no = 0;
+  for (const int n : {1015, 1128})
+    for (const bool rk : {false, true}) {
+      const Spot sp{rk ? raked(cfg, 0.05, 10) : cfg, board, nullptr, nullptr, false};
+      check_against_cpu(sp, hands_of(n), false, 1.0, {4, 256, 64}, case_no++);
     }
 }
 

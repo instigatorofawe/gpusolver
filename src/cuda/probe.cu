@@ -64,12 +64,21 @@ cudaError_t wait_event(cudaEvent_t event, double spin_us) {
 namespace detail {
 
 cudaError_t allow_dynamic_smem(const void* kernel, size_t bytes, std::atomic<size_t>* limit) {
-  constexpr size_t kDefault = 48 * 1024;
-  if (bytes <= kDefault || bytes <= limit->load(std::memory_order_acquire)) return cudaSuccess;
+  // The default limit is 48 KiB for static + dynamic shared memory together, so the dynamic share depends on
+  // the kernel's static arrays: read it from the kernel itself (cudaFuncGetAttributes) on first use instead of
+  // assuming 48 KiB. *limit is 0 until then.
+  if (bytes <= limit->load(std::memory_order_acquire)) return cudaSuccess;
   // Serialized, so the attribute only ever grows (two racing launches must not lower it).
   static std::mutex mu;
   const std::lock_guard<std::mutex> lock(mu);
-  if (bytes <= limit->load(std::memory_order_relaxed)) return cudaSuccess;
+  size_t cur = limit->load(std::memory_order_relaxed);
+  if (cur == 0) {
+    cudaFuncAttributes attr;
+    if (const cudaError_t e = cudaFuncGetAttributes(&attr, kernel)) return e;
+    cur = size_t(attr.maxDynamicSharedSizeBytes);
+    limit->store(cur, std::memory_order_release);
+  }
+  if (bytes <= cur) return cudaSuccess;
   const cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, int(bytes));
   if (e != cudaSuccess) return e;
   limit->store(bytes, std::memory_order_release);

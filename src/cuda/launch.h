@@ -3,8 +3,8 @@
 // that implement it) and clang (the host code that calls it) compile it.
 //
 // Every launch function validates its configuration (returns cudaErrorInvalidValue without launching on a
-// bad one), raises the kernel's dynamic shared memory limit when it needs more than the default 48 KiB, and
-// enqueues on `stream`; it returns the launch error (cudaGetLastError) and never synchronizes.
+// bad one), raises the kernel's dynamic shared memory limit when it needs more than the default (48 KiB for
+// static + dynamic shared memory together, so less than 48 KiB of dynamic memory), and enqueues on `stream`; it returns the launch error (cudaGetLastError) and never synchronizes.
 //
 // Arithmetic contract (as the Metal kernels): IEEE f32 division and square root, no FMA contraction
 // (nvcc -fmad=false), no fast math. Node operations round exactly like CpuSolver's; terminal sums differ from

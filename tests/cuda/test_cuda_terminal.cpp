@@ -105,8 +105,10 @@ struct DeviceTables {
 
 // Tables over 5 boards; the batch has 7 rows mapped to tables through a board index (duplicates, out of order,
 // nonzero board_offset), like isomorphic river runouts. Returns the worst error relative to pay x sum(reach).
-// `out_bits` receives the raw output (determinism checks).
-double check_terminal_kernel(bool fold, int lanes, int threads, std::vector<float>* out_bits = nullptr) {
+// `out_bits` receives the raw output (determinism checks); `n_opp` sets the opponent range size (the prefix
+// array in shared memory grows with it).
+double check_terminal_kernel(bool fold, int lanes, int threads, std::vector<float>* out_bits = nullptr,
+                             int n_opp = 310) {
   std::mt19937 rng(5 + lanes);
   std::vector<std::array<Card, 5>> boards;
   for (int b = 0; b < 5; ++b) {
@@ -115,7 +117,7 @@ double check_terminal_kernel(bool fold, int lanes, int threads, std::vector<floa
     std::shuffle(deck.begin(), deck.end(), rng);
     boards.push_back({deck[0], deck[1], deck[2], deck[3], deck[4]});
   }
-  const RiverTerminalIndex ix(random_holes(rng, 230), random_holes(rng, 310), boards);
+  const RiverTerminalIndex ix(random_holes(rng, 230), random_holes(rng, n_opp), boards);
   const std::vector<uint16_t> board_index = {9, 9, 3, 0, 4, 1, 3, 2, 0};  // rows start at board_offset 2
   const uint32_t board_offset = 2;
   const int B = int(board_index.size() - board_offset), nt = ix.n_trav(), no = ix.n_opp(), K = 8;
@@ -173,6 +175,18 @@ TEST(cuda_fold_scan_matches_naive) {
     for (int threads : {64, 256}) {
       const double w = check_terminal_kernel(true, lanes, threads);
       if (!(w < 1e-5)) std::printf("    fold L%d %d threads: worst %.3e\n", lanes, threads, w);
+      CHECK(w < 1e-5);
+    }
+}
+
+TEST(cuda_terminal_kernels_wide_opponent_ranges) {
+  // Dynamic shared memory around CUDA's 48 KiB default (static + dynamic): with 4 lanes, 1015 opponent hands
+  // need 48736 bytes of prefix, under 48 KiB alone but over it with showdown_scan's static arrays (the launch
+  // must raise the kernel's limit); 1100 and 1326 need more than 48 KiB of dynamic memory alone.
+  for (const int n_opp : {1015, 1100, 1326})
+    for (const bool fold : {false, true}) {
+      const double w = check_terminal_kernel(fold, 4, 256, nullptr, n_opp);
+      if (!(w < 1e-5)) std::printf("    %s L4 %d opponent hands: worst %.3e\n", fold ? "fold" : "showdown", n_opp, w);
       CHECK(w < 1e-5);
     }
 }
