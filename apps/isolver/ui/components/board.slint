@@ -1,0 +1,30 @@
+// C10' BoardSlots: five card slots for the spot's board (gui.md §2.3 "Board"), typed or picked. S0 stub.
+import { CardData } from "../types.slint";
+import { Theme } from "../theme.slint";
+
+export component BoardSlots inherits HorizontalLayout {
+    in property <[CardData]> slots;   // 5 entries; card -1 = empty
+    in property <bool> editable: true;
+    callback slot-clicked(int /* slot */);
+    spacing: 4px;
+    for s[i] in slots: Rectangle {
+        width: 30px;
+        height: 40px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: Theme.panel-border;
+        background: s.card < 0 ? Theme.window-bg : #f2f2f2;
+        Text {
+            text: s.card < 0 ? "" : s.label;
+            color: Math.mod(s.card, 4) == 1 || Math.mod(s.card, 4) == 2 ? #c0392b : #111111;
+            font-size: 14px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            enabled: editable;
+            clicked => { root.slot-clicked(i); }
+        }
+    }
+}

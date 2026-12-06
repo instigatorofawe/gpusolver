@@ -1,0 +1,29 @@
+// Help ▸ Keyboard Shortcuts (⌘/; gui.md §1.2 principle 8): every command of the C3' catalog with its
+// platform glyphs. A second top-level window (multi-window gate) holding a StandardTableView (table gate).
+import { StandardTableView, LineEdit, VerticalBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component ShortcutsWindow inherits Window {
+    title: "Keyboard Shortcuts";
+    preferred-width: 560px;
+    preferred-height: 640px;
+    background: Theme.window-bg;
+    in property <[[StandardListViewItem]]> rows;   // Menu | Command | Shortcut
+    in-out property <string> filter;
+    callback filter-edited(string);
+    callback sort(int /* column */, bool /* ascending */);
+    VerticalBox {
+        LineEdit {
+            placeholder-text: "Filter";
+            text <=> root.filter;
+            edited(t) => { root.filter-edited(t); }
+        }
+        StandardTableView {
+            vertical-stretch: 1;
+            columns: [{ title: "Menu" }, { title: "Command" }, { title: "Shortcut" }];
+            rows: rows;
+            sort-ascending(c) => { root.sort(c, true); }
+            sort-descending(c) => { root.sort(c, false); }
+        }
+    }
+}

@@ -1,0 +1,22 @@
+// C10' heat map pieces (gui.md §2.13 "Value heat maps", C6 §3). The value grid itself is StrategyGrid with
+// no bands (cells carry the heat colour, gs::app::build_grid in a value mode); HeatLegend is the scale bar.
+import { Theme } from "../theme.slint";
+
+export component HeatLegend inherits Rectangle {
+    in property <[color]> stops;      // the scale's colour stops, low to high (gs::app::HeatScale)
+    in property <string> low-label;   // "-12.4"
+    in property <string> mid-label;   // "24.6" (diverging centre) or ""
+    in property <string> high-label;
+    height: 28px;
+    private property <length> bar-w: self.width / Math.max(1, stops.length);
+    for s[i] in stops: Rectangle {
+        x: i * bar-w;
+        y: 0;
+        width: bar-w + 1px;
+        height: 10px;
+        background: s;
+    }
+    Text { x: 0; y: 12px; text: low-label; color: Theme.text-dim; font-size: Theme.font-small; }
+    Text { x: (root.width - self.width) / 2; y: 12px; text: mid-label; color: Theme.text-dim; font-size: Theme.font-small; }
+    Text { x: root.width - self.width; y: 12px; text: high-label; color: Theme.text-dim; font-size: Theme.font-small; }
+}

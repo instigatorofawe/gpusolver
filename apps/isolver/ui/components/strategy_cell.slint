@@ -1,0 +1,28 @@
+// C10' StrategyCell: one cell's action bands (a class, a combo or a whole range), used by the combo detail's
+// suit matrix and rows and the action summary's range bar. Same band semantics as StrategyGrid.
+import { GridBandData } from "../types.slint";
+import { Theme } from "../theme.slint";
+
+export component StrategyCell inherits Rectangle {
+    in property <[GridBandData]> bands;      // x0 / x1 fractions of the width (the `cell` field is ignored)
+    in property <float> fill: 1;             // height fraction
+    in property <string> label;
+    in property <color> label-color: Theme.text;
+    in property <int> state: 0;              // 0 in range, 1 not in range, 2 board-blocked
+    background: state == 0 ? Theme.panel-bg : Theme.not-in-range;
+    clip: true;
+    for band in bands: Rectangle {
+        x: band.x0 * root.width;
+        width: (band.x1 - band.x0) * root.width;
+        y: root.height * (1 - fill);
+        height: root.height * fill;
+        background: band.color;
+    }
+    if label != "": Text {
+        x: 3px;
+        text: label;
+        color: state == 0 ? label-color : Theme.text-dim;
+        font-size: Theme.font-small;
+        vertical-alignment: center;
+    }
+}
