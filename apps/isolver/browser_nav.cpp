@@ -173,6 +173,7 @@ bool NavController::apply() {
   g.set_card_hint(ss(card_hint()));
   const auto busy = b.busy();
   g.set_busy(busy.progress);
+  g.set_dim(busy.dim);
   busy_timer_.stop();
   if (busy.recheck_ms >= 0) {
     std::weak_ptr<bool> alive = doc_.alive_;

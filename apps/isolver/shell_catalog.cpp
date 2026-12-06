@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <initializer_list>
 
 namespace isolver {
 
@@ -88,8 +89,11 @@ constexpr std::array kExtras = {
 struct Owner {
   std::string_view id, owner;
 };
-constexpr std::array kOwners = {
-    Owner{"file.save_range_as", "U3"},  // U4a's nav.rank_* / suit_* / outer_* / choose_card are live (S2 U4a)
+// An initializer_list, not a deduced std::array: the list must still compile once the last entry goes live
+// (`std::array kOwners = {}` cannot deduce its type). U4a's nav.rank_* / suit_* / outer_* / choose_card are
+// live (S2 U4a).
+constexpr std::initializer_list<Owner> kOwners = {
+    Owner{"file.save_range_as", "U3"},
 };
 
 // Pio equivalents and extra keys of core commands (cheat sheet; gui.md §2.14).

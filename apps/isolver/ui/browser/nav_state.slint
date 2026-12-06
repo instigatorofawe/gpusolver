@@ -12,6 +12,9 @@ export global BrowserNav {
     in property <string> history-text;     // "3 / 5"
     // ---- The progress-bar-and-dim rule (gui.md §3.6): set once the newest navigation waited > 150 ms.
     in property <bool> busy;
+    // ... and the grid is dimmed only while it still shows another node than the one asked for. The browser
+    // content (the grid's `dimmed`) should read this, so every view follows the same 150 ms rule.
+    in property <bool> dim;
     // ---- A card navigation's note ("the line does not continue under this card; stopped at X/B18/C/D9d").
     in property <string> notice;
     // ---- Vertical browsing hint under the node field ("⌘↑↓ rank  ⌘←→ suit  of the turn 8♦").

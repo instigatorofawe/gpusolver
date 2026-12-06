@@ -49,25 +49,31 @@ with the solver after each Build (`attach_navigator()`; two routing lines in `hu
   and the status bar.
 * `BrowserModel` additions (all on the UI thread, queries on the QueryWorker):
   * **History with snapshots (D8):** each entry keeps its last answer; Back / Forward show it at once (grid
-    re-derived for the current view) and re-query. Only the newest 64 entries keep a snapshot.
+    re-derived for the current view) and re-query. Only the newest 64 entries keep a snapshot: an answer
+    for an older entry reached with Back is shown but not kept, so walking a long history back and forth
+    stays bounded.
   * **Card navigation:** `can_move_card` / `move_card`, `choose_card_target`, `open_chance_pick` (ChanceView
     on the query thread; title "Turn card (after X B18 C)"), `pick_card`, `deal_typed_card` (an open picker
     takes the card, else a chance node deals it), `at_chance_node`, `notice`, `root_board`.
   * **Progress-bar-and-dim rule (§3.6):** `busy(now)` → `{progress, dim, recheck_ms}`. Once the newest
     request has waited `kSlowMs` = 150 ms the bar shows; the grid is dimmed only when it still shows another
     node (never emptied). Before that, `recheck_ms` tells the shell when to ask again.
-  * `set_test_query_delay_ms` (the gate's slow engine; 0 elsewhere).
+  * `set_test_hold_queries` (the gate's held engine: a query waits on the query thread until released;
+    the destructor releases it; off elsewhere).
 * `Workspace` (one delimited block): `can` / `perform` for the eight card commands; `can("nav.choose_card")`
   when a chance node is on the line (the shell opens the picker).
 * `solution_sheet.{hpp,cpp}`: display data of the Save Solution sheet (solve, exploitability, elapsed,
   backend, folder; modes Standard / Full (v0.2, disabled) / No rivers–No turns (v0.3, disabled)) and of an
   opened `.isol` (board, pot, stacks, iterations, exploitability, backend, mode, saved; the memory line
-  "Opening needs 1.73 GB (v0.1 rebuilds the solver)"; the browse banner).
+  "Opening needs 1.73 GB (v0.1 rebuilds the solver)"; the browse banner). The header comes from a file on
+  disk, so nested members of the wrong type (`provenance: null`, `metrics: "x"`) read as missing facts and
+  never throw on the UI thread.
 
 ### Shell (`apps/isolver`, Slint)
 
 * `ui/browser/nav_state.slint`: the `BrowserNav` global (one per window; exported from `app.slint`) carries
-  the navigation and file-panel state, so the shared windows only gained a few delimited lines.
+  the navigation and file-panel state, so the shared windows only gained a few delimited lines. Its `busy`
+  (progress bar) and `dim` (grid dimmed) are the 150 ms rule; the browser content binds `dim`.
 * `ui/browser/nav_bar.slint`: Back / Forward with "n/m", the LineView, the thin animated progress bar
   under it, the node field (Pio / canonical per Settings), Copy Node ID, the vertical-browsing hint (keys in
   the platform's spelling, the card it changes), the card navigation's note or the error.
@@ -75,7 +81,9 @@ with the solver after each Build (`attach_navigator()`; two routing lines in `hu
   dealt / isomorphic "~" / dead / current; click or type to pick; Escape or × closes.
 * `ui/files/solution_panels.slint`: the Save Solution sheet (over the window; Return saves, Escape cancels),
   the open panel (an `.isol` opening or failed: the probe's facts, the memory line, a progress bar) and the
-  browse banner ("u4a_nav.isol · read-only · it 372", Edit Spot as New).
+  browse banner ("u4a_nav.isol · read-only · it 372", Edit Spot as New). The banner is always
+  instantiated (zero height and hidden outside browse mode) so its button's position can be exported for
+  the gate.
 * `browser_tab.slint`: the top block is now `NavBar` (+ the banner in browse mode), the picker overlay, the
   open panel in place of the placeholder, typed cards in the browser's FocusScope, and a marked slot for
   U4b's view column.
@@ -87,6 +95,8 @@ with the solver after each Build (`attach_navigator()`; two routing lines in `hu
   Save… still goes straight to the file dialog. Browse mode: the open panel and banner from the loader, and
   the switch to the Browser tab once open (the Workspace switched, the window did not).
 * `shell_catalog.cpp`: the U4a commands are no longer owned by a later package (enabled by `can`).
+  `kOwners` is now a `constexpr std::initializer_list<Owner>`, so it still compiles once its last entry
+  (U3's `file.save_range_as`) goes (a deduced `std::array kOwners = {}` does not).
 * Hooks in shared files (each delimited `S2 U4a`): `document.{hpp,cpp}` (two controllers, chance click,
   take-action digit, `nav.choose_card`, `file.save_solution` → sheet, Escape closes the picker first, dim
   from the busy rule, loader change), `document_window.slint` (gate geometry, sheet overlay), `app.slint`
@@ -95,7 +105,8 @@ with the solver after each Build (`attach_navigator()`; two routing lines in `hu
 
 ### Gate (`gate_nav.{hpp,cpp}`, appended to the S1 gate on the solved window)
 
-All through the window's input path (key events, pointer clicks, menu shortcuts):
+All through the window's input path (key events, pointer clicks, menu shortcuts); the only scripted part
+is the file dialog's answer (the S1 gate's ScriptedDialogs):
 
 | Check | What it drives |
 |---|---|
@@ -106,12 +117,12 @@ All through the window's input path (key events, pointer clicks, menu shortcuts)
 | typed-card | Backspace (nav.up) to the chance node; keys "7" "h" → `X/B18/C/D7h` |
 | choose-card | ⌘K → picker for `X/B18/C`; Escape closes it |
 | history | click Back: the entry's snapshot shown before the answer; ⌘] forward |
-| busy-rule | a 500 ms engine: after 300 ms the bar shows and the previous grid is dimmed (169 cells); after the answer, neither |
+| busy-rule | a held engine (the query waits until the check has run, so there is no timing window): past 150 ms the bar shows, `BrowserNav.dim` is set and the model still shows the previous node with no new grid; once released and answered, neither |
 | root-key | ⌥⌘↑ → root |
 | save-sheet | ⌥⌘S → sheet; Escape cancels; again, click Save… → dialog → `u4a_nav.isol` |
-| browse-window | open `u4a_nav.isol`: browse mode, probe rows, memory line, banner; Build / Go disabled |
-| browse-vertical | ⌘↑ in the opened file |
-| edit-spot-as-new | an editable untitled spot window |
+| browse-window | File ▸ Open… (⌘O on the solved window, scripted dialog) `u4a_nav.isol`: a new browse-mode window, probe rows, memory line, banner shown; Build / Go disabled |
+| browse-vertical | in that window: node field `r:0:c:b18:c:8d` + Return, then ⌘↑ |
+| edit-spot-as-new | a pointer click on the banner's Edit Spot as New (`BrowserNav.edit-as-new` → `file.edit_as_new`) → an editable untitled spot window |
 
 Screenshots (macOS and Linux Xvfb): `u4a_vertical_browsing.png`, `u4a_card_picker.png`, `u4a_busy_dim.png`,
 `u4a_save_sheet.png`, `u4a_browse_window.png`.
@@ -131,10 +142,50 @@ Screenshots (macOS and Linux Xvfb): `u4a_vertical_browsing.png`, `u4a_card_picke
   gallery exits 0 and the gate has 61 PASS, 0 failures, exit 0 (the 13 U4a checks included; two S1 checks
   are macOS-only). Run on the tree before the last commit, whose only change is the history column's width
   and its "n/m" text (re-checked by the macOS gate).
+* **After the review fixes** (same tree as the final commit): macOS default preset ctest 22/22 (one
+  skipped); `build/gui` ctest 25/25 (one skipped), `gpusolver_app_tests` 95/95 (`app_solution_sheet_odd_header`
+  new; the history test extended); macOS gate 63 PASS, 0 failures, exit 0, three runs in a row; SMOKE PASS;
+  gallery exit 0; no iSolver process left, no `~/Documents/iSolver`. Linux arm64 (Docker, Xvfb): build
+  without new warnings, ctest 25/25, SMOKE PASS, gallery 0, gate 61 PASS, 0 failures, exit 0 (busy-rule,
+  browse-window, browse-vertical and edit-spot-as-new through the new input paths). Screenshots refreshed.
 * `api_gqos_harness_smoke` (macOS only, a timing test) failed intermittently during this work while the
   machine's load average was 20–40 (other builds). Interleaved runs of the base commit (e8410de) and this
   branch passed equally often (7/8 each), and one live `HuBackend::node` query (strategy + reach) takes
   about 0.02 ms, so the navigator does not hold the solver longer; it passed in the final ctest runs.
+
+### Review fixes
+
+* **Odd `.isol` headers** (major): `open_solution_info` / `browse_banner` used nlohmann `value()` on
+  members that may have another type; a header with `"provenance": null` threw `type_error.306` on the
+  event loop and aborted the app. They now read nested objects with `object_at` / `array_at` and strings
+  with `string_of`. New test `app_solution_sheet_odd_header` (fails before the fix: it patches the golden
+  file's header in place, same length, so the probe still succeeds).
+* **Snapshot bound**: the answer handler kept a snapshot for any current entry, so Back through a long
+  history re-attached one to every entry. It now stores only within the newest `kKeptSnapshots`; the
+  history test walks a history of more than 64 entries back and forward and checks the bound.
+* **Gate busy-rule timing**: replaced the 500 ms delay by `set_test_hold_queries` (no upper bound on when
+  the check runs); the step waits until the bar shows, then releases. The check no longer reads
+  `DocumentWindow.grid-dimmed` / `grid-cells` (which move to U4b's views) but `BrowserNav.dim` and the model.
+* **Browse-mode gate input path**: the `.isol` opens through ⌘O and the scripted dialog, the start node is
+  typed into the browse window's node field, Edit Spot as New is a pointer click on the banner button.
+* **Merge notes** for the integrator: see "Integration with s2/u3 and s2/u4b" below.
+
+## Integration with s2/u3 and s2/u4b
+
+* **Grid dimming (u4b)**: on s2/u4b the grid lives in `ui/browser/views.slint` and is dimmed by
+  `ViewsBridge.loading`, which `browser_views.cpp` sets with the old immediate rule
+  (`bm.loading() && s && s->node().header.path != bm.path()`); u4b's `document.cpp` also sets
+  `grid_dimmed` that way and no longer fills `DocumentWindow.grid-cells`. Resolution: in `views.slint`,
+  `dimmed: BrowserNav.dim;` (import `BrowserNav` from `nav_state.slint`; keep `ViewsBridge.loading` for the
+  "loading…" text if wanted), and in `document.cpp` keep U4a's `nav_->apply()` call (it writes
+  `BrowserNav.busy` / `dim` and re-arms the 150 ms re-check timer, which calls `apply_browser()`). The U4a
+  gate check reads `BrowserNav.dim`, the progress bar and the model, so it needs no change.
+* **`kOwners` in `shell_catalog.cpp` (u3)**: both branches edit the same line (U4a drops its nine entries,
+  u3 drops `file.save_range_as`), so git reports a conflict. Take U4a's `std::initializer_list<Owner>` form
+  with u3's entry removed; an empty `{}` list compiles (a deduced `std::array` would not).
+* **Banner instance (`browser_tab.slint`)**: `banner := BrowseBanner { visible: …; height: … }` replaces
+  the former `if … : BrowseBanner {}`; it stays above `NavBar` in U4a's block, and `DocumentWindow`
+  forwards `browse-edit-x/-y` and `browse-banner-visible` in U4a's delimited geometry block.
 
 ## Decisions
 
@@ -180,4 +231,5 @@ Screenshots (macOS and Linux Xvfb): `u4a_vertical_browsing.png`, `u4a_card_picke
 * The Save Solution sheet's "Full (v0.2)" / "No rivers / No turns (v0.3)" rows are shown disabled; wiring
   them is E7b / later.
 * `api_gqos_harness_smoke` is load-sensitive on a busy Mac (see Verification); unchanged by this branch.
+* Merge points with s2/u4b (grid dimming) and s2/u3 (`kOwners`): see "Integration with s2/u3 and s2/u4b".
 * No new third-party dependency.

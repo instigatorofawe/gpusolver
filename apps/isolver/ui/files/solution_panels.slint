@@ -143,6 +143,9 @@ export component OpenSolutionPanel inherits Rectangle {
 }
 
 export component BrowseBanner inherits Rectangle {
+    // The Edit Spot as New button's centre (window coordinates), for the gate's pointer click.
+    out property <length> edit-x: edit.absolute-position.x + edit.width / 2;
+    out property <length> edit-y: edit.absolute-position.y + edit.height / 2;
     height: 34px;
     background: #23324a;
     HorizontalLayout {
@@ -158,6 +161,6 @@ export component BrowseBanner inherits Rectangle {
             horizontal-stretch: 1;
             overflow: elide;
         }
-        Button { text: "Edit Spot as New"; clicked => { BrowserNav.edit-as-new(); } }
+        edit := Button { text: "Edit Spot as New"; clicked => { BrowserNav.edit-as-new(); } }
     }
 }

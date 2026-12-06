@@ -152,9 +152,10 @@ class BrowserModel {
     int recheck_ms = -1;
   };
   Busy busy(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) const;
-  // The gate's slow engine (iSolver --gate): every query waits this long on the query thread first, so the
-  // progress-bar-and-dim rule can be driven through the real window. 0 = off (always, outside the gate).
-  void set_test_query_delay_ms(int ms) { test_delay_ms_ = ms; }
+  // The gate's slow engine (iSolver --gate): while held, every query waits on the query thread until
+  // released, so the progress-bar-and-dim rule can be driven through the real window without a timing
+  // window. Off always, outside the gate; releasing wakes the waiting query.
+  void set_test_hold_queries(bool hold);
   // The history entry's kept snapshot (nullptr when none yet or older than the newest kKeptSnapshots).
   static constexpr size_t kKeptSnapshots = 64;
   const BrowserSnapshot* history_snapshot(size_t index) const;
@@ -186,7 +187,6 @@ class BrowserModel {
   uint64_t chance_ticket_ = 0;
   std::string notice_;
   std::chrono::steady_clock::time_point pending_since_{};  // when the newest request was sent
-  int test_delay_ms_ = 0;
   ViewState view_;
   GridAppearance appearance_;
   std::shared_ptr<const BrowserSnapshot> snapshot_;

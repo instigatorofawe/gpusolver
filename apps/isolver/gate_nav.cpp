@@ -45,6 +45,7 @@ struct State {
   Document* E = nullptr;  // Edit Spot as New from it
   std::string before, detail;
   uint64_t sent = 0;
+  size_t docs_before = 0;
   int updates = 0;
   bool ok = false;
 };
@@ -253,29 +254,38 @@ void add_u4a_steps(const GateHooks& hooks) {
                  st->ok && st->h.saw("command:nav.forward") && A->browser().path() == st->before,
                  st->detail + "; ⌘] -> " + A->browser().path() + "; history " +
                      std::string(A->window()->global<BrowserNav>().get_history_text()));
-    // The progress-bar-and-dim rule: a slow engine (500 ms per query) for one ⌘↑.
-    A->browser().set_test_query_delay_ms(500);
+    // The progress-bar-and-dim rule: a held engine (the query waits until the check has run) for one ⌘↑.
+    A->browser().set_test_hold_queries(true);
     st->updates = A->grid_updates();
     st->h.chord(win(A), find_shell_command("nav.rank_next")->shortcut);
     return true;
   });
   add("u4a-busy", [A, st, win] {
-    if (st->h.waited() < 2) return false;  // 300 ms: past the 150 ms threshold, before the answer
+    // The query is held, so there is no upper bound: wait at least two ticks (past the 150 ms threshold)
+    // and until the bar shows (a late timer only delays the check; a bar that never shows times out).
+    // The dim is read from BrowserNav.dim (U4a's global, which the browser content binds), the shown grid
+    // from the model: the views' own properties belong to the browser content (U4b).
     auto& w = *A->window();
-    st->ok = A->browser().loading() && w.get_nav_progress_visible() && w.get_grid_dimmed() &&
-             w.get_grid_cells()->row_count() == 169 && A->grid_updates() == st->updates;
-    st->detail = std::string("after 300 ms: progress bar ") + (w.get_nav_progress_visible() ? "shown" : "hidden") +
-                 ", grid " + (w.get_grid_dimmed() ? "dimmed" : "not dimmed") + " and still the previous node's (" +
-                 std::to_string(w.get_grid_cells()->row_count()) + " cells)";
+    if (st->h.waited() < 2 || !w.get_nav_progress_visible()) return false;
+    const auto& g = A->window()->global<BrowserNav>();
+    const auto* s = A->browser().snapshot();
+    const std::string shown = s ? s->node().header.path : std::string("(none)");
+    st->ok = A->browser().loading() && g.get_dim() && shown != A->browser().path() && A->grid_updates() == st->updates;
+    st->detail = std::string("held query, past 150 ms: progress bar ") +
+                 (w.get_nav_progress_visible() ? "shown" : "hidden") + ", grid " +
+                 (g.get_dim() ? "dimmed" : "not dimmed") + " and still the previous node's (" + shown + ", asked " +
+                 A->browser().path() + ")";
     st->h.shot(win(A), "u4a_busy_dim.png");
+    A->browser().set_test_hold_queries(false);  // the answer may land now
     return true;
   });
   add("u4a-busy-check", [A, st, win] {
+    A->browser().set_test_hold_queries(false);  // also when u4a-busy timed out
     if (A->browser().loading()) return false;
     auto& w = *A->window();
-    A->browser().set_test_query_delay_ms(0);
+    const auto& g = A->window()->global<BrowserNav>();
     st->h.record("busy-rule",
-                 st->ok && !w.get_nav_progress_visible() && !w.get_grid_dimmed() && A->grid_updates() > st->updates,
+                 st->ok && !w.get_nav_progress_visible() && !g.get_dim() && A->grid_updates() > st->updates,
                  st->detail + "; once answered: bar hidden, grid undimmed, new grid (" + A->browser().path() + ")");
     st->h.clear_events();
     st->h.chord(win(A), find_shell_command("nav.root")->shortcut);  // ⌥⌘↑
@@ -316,21 +326,30 @@ void add_u4a_steps(const GateHooks& hooks) {
     click(win(A), w.get_save_sheet_save_x(), w.get_save_sheet_save_y());
     return true;
   });
-  add("u4a-save-sheet-saved", [A, st] {
+  add("u4a-save-sheet-saved", [A, st, win, shortcut] {
     const fs::path f = st->h.docs / "u4a_nav.isol";
     std::error_code ec;
     if (A->saving_solution() || !fs::exists(f, ec)) return false;
     st->h.record("save-sheet", st->ok && st->h.saw("save-sheet:save"),
                  st->detail + "; Save… (pointer click) -> save dialog -> " + f.filename().string() + " (" +
                      std::to_string(fs::file_size(f, ec)) + " bytes)");
-    st->D = st->h.app->open_path(f);
+    // File ▸ Open… (⌘O through A's key path), the scripted open dialog answering the saved .isol.
+    st->docs_before = st->h.app->documents().size();
+    st->h.answer_dialog(f);
+    A->window()->invoke_focus_browser();
+    st->h.clear_events();
+    st->h.chord(win(A), shortcut("file.open"));
     return true;
   }, 200);
   // The browse-mode window of the saved .isol.
   add("u4a-browse-open", [st] {
-    Document* D = st->D;
-    if (!D) {
-      st->h.record("browse-window", false, "the .isol did not open");
+    const fs::path f = st->h.docs / "u4a_nav.isol";
+    const auto docs = st->h.app->documents();
+    if (docs.size() <= st->docs_before) return false;
+    Document* D = st->D = docs.back();
+    if (D->file() != f) {
+      st->h.record("browse-window", false, "File ▸ Open opened " + D->file().string() + ", not " + f.string());
+      st->D = nullptr;
       return true;
     }
     auto* ws = D->workspace();
@@ -342,20 +361,25 @@ void add_u4a_steps(const GateHooks& hooks) {
     for (size_t i = 0; i < r->row_count(); ++i)
       rows += (rows.empty() ? "" : ", ") + std::string(r->row_data(i)->label) + " " + std::string(r->row_data(i)->value);
     st->h.record("browse-window",
-                 D->browse_mode() && g.get_browse() && r->row_count() >= 4 && !std::string(g.get_open_memory()).empty() &&
-                     !ws->can("tree.build") && !ws->can("solver.go") && D->tab() == gs::app::Tab::kBrowser &&
+                 st->h.saw("command:file.open") && D->browse_mode() && g.get_browse() && r->row_count() >= 4 &&
+                     !std::string(g.get_open_memory()).empty() && !ws->can("tree.build") && !ws->can("solver.go") &&
+                     D->tab() == gs::app::Tab::kBrowser && D->window()->get_browse_banner_visible() &&
                      std::string(g.get_browse_banner()).find("read-only") != std::string::npos,
-                 "File ▸ Open u4a_nav.isol -> browse-mode window: probe [" + rows + "]; '" +
+                 "File ▸ Open… (⌘O, scripted dialog) u4a_nav.isol -> browse-mode window: probe [" + rows + "]; '" +
                      std::string(g.get_open_memory()) + "'; banner '" + std::string(g.get_browse_banner()) +
                      "'; Build / Go disabled (read-only Tree tab)");
     st->h.shot(D->window()->window(), "u4a_browse_window.png");
-    // Vertical browsing in the loaded solution too.
-    D->browser().go_to("X/B18/C/D8d");
+    // Vertical browsing in the loaded solution too, from a node typed into its node field.
+    D->window()->set_node_path("");
+    D->window()->invoke_focus_node_field();
+    type(D->window()->window(), "r:0:c:b18:c:8d");
+    key(D->window()->window(), kc::Return);
     return true;
   }, 200);
   add("u4a-browse-nav", [st, shortcut] {
     Document* D = st->D;
-    if (!D || D->browser().loading()) return false;
+    if (!D) return true;
+    if (D->browser().loading() || D->browser().path() != "X/B18/C/D8d") return false;
     D->window()->invoke_focus_browser();
     st->before = D->browser().path();
     st->h.chord(D->window()->window(), shortcut("nav.rank_next"));
@@ -363,22 +387,31 @@ void add_u4a_steps(const GateHooks& hooks) {
   });
   add("u4a-browse-nav-check", [st] {
     Document* D = st->D;
-    if (!D || D->browser().loading()) return false;
+    if (!D) return true;
+    if (D->browser().loading()) return false;
     st->h.record("browse-vertical",
                  st->before == "X/B18/C/D8d" && D->browser().path() == "X/B18/C/D9d" && D->browser().error().ok(),
-                 "in the opened .isol: " + st->before + " ⌘↑ -> " + D->browser().path());
-    st->E = st->h.app->edit_as_new(*D);
+                 "in the opened .isol: node field 'r:0:c:b18:c:8d' -> " + st->before + "; ⌘↑ -> " +
+                     D->browser().path());
+    // Edit Spot as New: a pointer click on the browse banner's button.
+    st->docs_before = st->h.app->documents().size();
+    st->h.clear_events();
+    auto& w = *D->window();
+    click(w.window(), w.get_browse_edit_x(), w.get_browse_edit_y());
     return true;
   });
   add("u4a-edit-as-new", [st] {
-    if (st->h.waited() < 2) return false;
-    Document* E = st->E;
+    if (!st->D) return true;
+    const auto docs = st->h.app->documents();
+    if (docs.size() <= st->docs_before || st->h.waited() < 2) return false;
+    Document* E = st->E = docs.back();
     st->h.record("edit-spot-as-new",
-                 E && !E->browse_mode() && E->workspace() && E->workspace()->can("tree.build"),
-                 "Edit Spot as New from the browse window -> an editable untitled spot window" +
-                     (E ? " ('" + E->display_name() + "')" : std::string()));
-    if (E) E->close_now();
-    if (st->D) st->D->close_now();
+                 st->h.saw("command:file.edit_as_new") && E != st->D && !E->browse_mode() && E->workspace() &&
+                     E->workspace()->can("tree.build"),
+                 "a click on the banner's Edit Spot as New -> an editable untitled spot window ('" +
+                     E->display_name() + "')");
+    E->close_now();
+    st->D->close_now();
     return true;
   });
 }

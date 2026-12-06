@@ -1,6 +1,8 @@
 #include "app/browser_model.hpp"
 
+#include <condition_variable>
 #include <limits>
+#include <mutex>
 #include <thread>
 
 namespace gs::app {
@@ -12,7 +14,18 @@ struct BrowserModel::Shared {
   std::atomic<uint64_t> watermark{0};  // newest epoch; older queued work returns at once
   BrowserModel* self = nullptr;        // UI thread only
   bool alive = true;                   // UI thread only
+  std::mutex hold_mu;                  // the gate's query hold (set_test_hold_queries)
+  std::condition_variable hold_cv;
+  bool hold = false;  // guarded by hold_mu
 };
+
+void BrowserModel::set_test_hold_queries(bool hold) {
+  {
+    std::lock_guard lk(shared_->hold_mu);
+    shared_->hold = hold;
+  }
+  shared_->hold_cv.notify_all();
+}
 
 std::string parent_path(const std::string& path) {
   const size_t slash = path.rfind('/');
@@ -61,6 +74,7 @@ BrowserModel::~BrowserModel() {
   shared_->alive = false;
   shared_->watermark.store(std::numeric_limits<uint64_t>::max());
   if (source_) source_->cancel_before(next_epoch_ + 1);  // wake a query waiting for a batch boundary
+  set_test_hold_queries(false);
   worker_.reset();
 }
 
@@ -126,9 +140,11 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
   const GridOptions opts = grid_options();
   const uint64_t view_gen = view_gen_;
   const auto t0 = Clock::now();
-  worker_->submit([src = source_, sh = shared_, post = post_, q, opts, view_gen, t0, fallback_step,
-                   delay = test_delay_ms_] {
-    if (delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+  worker_->submit([src = source_, sh = shared_, post = post_, q, opts, view_gen, t0, fallback_step] {
+    {
+      std::unique_lock lk(sh->hold_mu);
+      sh->hold_cv.wait(lk, [&] { return !sh->hold; });
+    }
     auto snap = std::make_shared<BrowserSnapshot>();
     snap->epoch = q.epoch;
     snap->fields = q.fields;
@@ -154,7 +170,10 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
           snap->latency_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
           m.snapshot_ = snap;
           m.error_ = {};
-          if (m.pos_ < m.history_.size() && m.history_[m.pos_] == path) m.history_snaps_[m.pos_] = snap;
+          // Only the newest kKeptSnapshots entries keep one: an older entry reached with Back re-queries.
+          if (m.pos_ < m.history_.size() && m.history_[m.pos_] == path &&
+              m.pos_ + kKeptSnapshots >= m.history_.size())
+            m.history_snaps_[m.pos_] = snap;
         } else if (status.code == Code::kNotFound && fallback_step >= 0 && m.pos_ < m.history_.size() &&
                    m.history_[m.pos_] == path) {
           // A card change the line does not survive (gui.md §2.8): stop at the deepest common node.

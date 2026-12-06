@@ -117,6 +117,9 @@ export component BrowserTab inherits Rectangle {
     out property <length> nav-picker-y: picker-slot.picker-y;
     out property <length> nav-picker-width: picker-slot.picker-width;
     out property <length> nav-picker-height: picker-slot.picker-height;
+    out property <length> browse-edit-x: banner.edit-x;
+    out property <length> browse-edit-y: banner.edit-y;
+    out property <bool> browse-banner-visible: banner.visible;
     public function focus-card-picker() { picker-slot.focus-picker(); }
     // ---- end U4a
     public function focus-node-field() { nav.focus-node-field(); }
@@ -149,7 +152,12 @@ export component BrowserTab inherits Rectangle {
 
         VerticalLayout {
             // ---- S2 U4a: browse-mode banner, then history, line view, progress bar and node field.
-            if BrowserNav.browse && has-source: BrowseBanner {}
+            // Always instantiated (zero height and hidden outside browse mode) so its button's position can be
+            // exported for the gate.
+            banner := BrowseBanner {
+                visible: BrowserNav.browse && has-source;
+                height: self.visible ? 34px : 0px;
+            }
             nav := NavBar {
                 height: 112px;
                 has-source: root.has-source;

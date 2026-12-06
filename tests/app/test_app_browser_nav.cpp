@@ -94,6 +94,41 @@ TEST(app_browser_nav_history_snapshots_and_busy) {
   }
   CHECK(b.history_snapshot(0) == nullptr);
   CHECK(b.history_snapshot(b.history().size() - 1) != nullptr);
+  // The bound holds while walking the whole history back and forth: old entries reached with Back
+  // re-query but do not keep their answer.
+  auto kept = [&] {
+    size_t n = 0;
+    for (size_t i = 0; i < b.history().size(); ++i) n += b.history_snapshot(i) != nullptr;
+    return n;
+  };
+  while (b.can_back()) {
+    b.back();
+    CHECK(settle(b, ui));
+  }
+  CHECK(b.history_snapshot(0) == nullptr);
+  while (b.can_forward()) {
+    b.forward();
+    CHECK(settle(b, ui));
+  }
+  CHECK(kept() <= BrowserModel::kKeptSnapshots);
+  CHECK(b.history_snapshot(b.history().size() - 1) != nullptr);
+  // The gate's query hold: the query waits (loading, no answer) until released; no timing involved.
+  b.set_test_hold_queries(true);
+  b.go_to(b.path() == "X" ? "-" : "X");
+  ui.drain();
+  CHECK(b.loading());
+  CHECK(b.snapshot()->node().header.path != b.path());
+  b.set_test_hold_queries(false);
+  CHECK(settle(b, ui));
+  CHECK(b.snapshot()->node().header.path == b.path());
+  // A model destroyed while a query is held does not hang (the destructor releases it).
+  {
+    BrowserModel held(ui.poster());
+    held.set_source(job->solution());
+    held.set_test_hold_queries(true);
+    held.go_to("X");
+  }
+  ui.drain();
 }
 
 TEST(app_browser_nav_vertical_browsing) {

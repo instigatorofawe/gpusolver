@@ -26,17 +26,30 @@ std::string string_of(const json& j, const char* key) {
   return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
+// The headers come from files on disk: a nested member of the wrong type reads as empty, never throws.
+json object_at(const json& j, const char* key) {
+  const auto it = j.is_object() ? j.find(key) : j.end();
+  return it != j.end() && it->is_object() ? *it : json::object();
+}
+
+json array_at(const json& j, const char* key) {
+  const auto it = j.is_object() ? j.find(key) : j.end();
+  return it != j.end() && it->is_array() ? *it : json::array();
+}
+
 // Spot facts of a gs.spot/1 object: board, pot, stacks.
 void spot_rows(const json& spot, std::vector<SheetRow>& rows) {
-  const json start = spot.value("start", json::object());
+  const json start = object_at(spot, "start");
   if (const std::string b = string_of(start, "board"); !b.empty()) rows.push_back({"Board", b});
   if (const double pot = number(start, "pot"); std::isfinite(pot)) rows.push_back({"Pot", NumberFormat::fixed(pot, 1)});
   std::string stacks;
-  for (const json& p : spot.value("players", json::array())) {
+  for (const json& p : array_at(spot, "players")) {
     if (!p.is_object()) continue;
     const double st = number(p, "stack");
     if (!std::isfinite(st)) continue;
-    stacks += (stacks.empty() ? "" : " / ") + p.value("id", std::string("?")) + " " + NumberFormat::fixed(st, 1);
+    std::string id = string_of(p, "id");
+    if (id.empty()) id = "?";
+    stacks += (stacks.empty() ? "" : " / ") + id + " " + NumberFormat::fixed(st, 1);
   }
   if (!stacks.empty()) rows.push_back({"Stacks", stacks});
 }
@@ -89,10 +102,10 @@ OpenSolutionInfo open_solution_info(const SolutionLoader& l) {
   const auto& probe = l.probe();
   if (!probe.status.ok() || probe.header_json.empty()) return o;
   const json h = parse_object(probe.header_json);
-  const json spot = h.value("spot", json::object());
-  const json prov = h.value("provenance", json::object());
-  const json metrics = prov.value("metrics", json::object());
-  if (spot.is_object()) spot_rows(spot, o.rows);
+  const json spot = object_at(h, "spot");
+  const json prov = object_at(h, "provenance");
+  const json metrics = object_at(prov, "metrics");
+  spot_rows(spot, o.rows);
   if (const double it = number(prov, "iterations"); std::isfinite(it))
     o.rows.push_back({"Solved", NumberFormat::thousands(int64_t(it)) + " iterations"});
   if (const double e = number(metrics, "exploitability_pct"); std::isfinite(e)) {
@@ -116,10 +129,10 @@ std::string browse_banner(const SolutionLoader& l) {
   const auto& probe = l.probe();
   if (probe.status.ok() && !probe.header_json.empty()) {
     const json h = parse_object(probe.header_json);
-    const json prov = h.value("provenance", json::object());
+    const json prov = object_at(h, "provenance");
     if (const double it = number(prov, "iterations"); std::isfinite(it))
       b += "  ·  it " + NumberFormat::thousands(int64_t(it));
-    if (const double e = number(prov.value("metrics", json::object()), "exploitability_pct"); std::isfinite(e))
+    if (const double e = number(object_at(prov, "metrics"), "exploitability_pct"); std::isfinite(e))
       b += "  ·  " + NumberFormat::fixed(e, 2) + "% pot";
   }
   return b;
