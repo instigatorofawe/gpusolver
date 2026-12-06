@@ -14,7 +14,7 @@
 //
 // Chosen from full exploitability trajectories (a check after every iteration; S1, S2, S3 QsJh2d / QsJh2h, R2,
 // targets down to 0.02% pot): window 4 and safety 0.5 reached every target at the same iteration as checking
-// after every iteration, with 35-72% fewer checks (eng_gpu_br.md §5).
+// after every iteration, with 45-74% fewer checks (eng_gpu_br.md §5).
 #pragma once
 
 #include <algorithm>
