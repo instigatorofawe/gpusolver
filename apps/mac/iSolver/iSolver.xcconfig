@@ -1,0 +1,30 @@
+// iSolver app target settings (gui.md §3.2, §6.2 U1). Personal app: no sandbox, no hardened runtime.
+//
+// Signing: ad-hoc ("-") by default, so the project builds on any machine and in CI. For a stable identity
+// (TCC grants survive rebuilds), create apps/mac/iSolver/Local.xcconfig (git-ignored) with:
+//   CODE_SIGN_STYLE = Automatic
+//   CODE_SIGN_IDENTITY = Apple Development
+//   DEVELOPMENT_TEAM = <your team id>
+
+PRODUCT_NAME = iSolver
+PRODUCT_BUNDLE_IDENTIFIER = local.gpusolver.isolver
+MARKETING_VERSION = 0.1
+CURRENT_PROJECT_VERSION = 1
+INFOPLIST_FILE = iSolver/Info.plist
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_KEY_NSHumanReadableCopyright = Personal use
+CODE_SIGN_ENTITLEMENTS = iSolver/iSolver.entitlements
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+ENABLE_HARDENED_RUNTIME = NO
+ENABLE_APP_SANDBOX = NO
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+MACOSX_DEPLOYMENT_TARGET = 26.0
+SWIFT_VERSION = 6.0
+SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor
+SWIFT_APPROACHABLE_CONCURRENCY = YES
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/../Frameworks
+COMBINE_HIDPI_IMAGES = YES
+
+#include? "Local.xcconfig"
