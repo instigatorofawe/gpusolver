@@ -280,7 +280,7 @@ std::optional<Walk> Navigator::walk_canonical(const std::string& p, api::Status&
     }
     const uint32_t node = w.nodes.back();
     const TreeNode& n = tree_->node(node);
-    if (tok[0] == 'D') {
+    if (tok[0] == 'D' && tok.find(':') == std::string::npos) {  // "D8d"; "DEALER:X" is a seat prefix
       const auto cards = parse_cards(std::string_view(tok).substr(1));
       bool lower_ok = true;  // canonical cards: rank upper case, suit lower case
       for (size_t i = 1; i < tok.size(); i += 2)
