@@ -259,17 +259,32 @@ void ValueEvaluator::eval(uint32_t node, int board, int p, const float* opp, dou
   const int nt = nh_[p], no = nh_[1 - p];
   switch (N.kind) {
     case NodeKind::kFold: {
-      const double pay = tree_.payoff(node, p);
+      // Rake (docs/design/rake.md, solver_common.cpp): the winner gets P / 2 - rake, the loser loses P / 2,
+      // with P = starting pot + 2 x the folder's commit.
+      double pay = tree_.payoff(node, p);
+      const TreeConfig& cfg = tree_.config();
+      if (cfg.raked() && pay > 0) pay -= cfg.rake_of(double(cfg.starting_pot + 2 * N.commit[N.player]));
       const std::vector<float> r(opp, opp + no);
       const std::vector<double> m = matchups(r, p, instance_mask(layout_, N.street, board));
       for (int i = 0; i < nt; ++i) out[i] = pay * m[size_t(i)];
       break;
     }
     case NodeKind::kShowdown: {
+      // Raked: win (P/2 - rake), tie -rake/2, lose -P/2 = (P/2 - rake/2) x (win - lose reach) - rake/2 x
+      // (all compatible opponent reach), as the engines evaluate it (solver_common.cpp).
+      const TreeConfig& cfg = tree_.config();
+      const double half_pot = tree_.payoff(node, p);  // P / 2
+      const double rake = cfg.raked() ? cfg.rake_of(2 * half_pot) : 0.0;
       const RiverTerminalIndex& ix = index(p);
       std::vector<float> tmp(static_cast<size_t>(nt));
-      showdown_sweep_f64(ix, river_board({node, board}), opp, float(tree_.payoff(node, p)), tmp.data());
-      for (int i = 0; i < nt; ++i) out[i] = tmp[size_t(i)];
+      showdown_sweep_f64(ix, river_board({node, board}), opp, float(half_pot - 0.5 * rake), tmp.data());
+      if (rake > 0) {
+        const std::vector<float> r(opp, opp + no);
+        const std::vector<double> m = matchups(r, p, instance_mask(layout_, N.street, board));
+        for (int i = 0; i < nt; ++i) out[i] = double(tmp[size_t(i)]) - 0.5 * rake * m[size_t(i)];
+      } else {
+        for (int i = 0; i < nt; ++i) out[i] = tmp[size_t(i)];
+      }
       break;
     }
     case NodeKind::kChance: {

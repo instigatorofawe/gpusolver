@@ -75,8 +75,11 @@ struct HuSpot {
   std::array<PrivateHands, 2> hands;  // private_hands(range, board)
   double chip_unit = 1, bb = 1;
   double pot = 0, effective_stack = 0;  // display units
-  // Rake (decision 4) passed through for E15: percent of the pot and cap in display chips (nullopt = none).
-  // The engine applies it once E15 adds its rake fields; until then check() warns at /game/rake/pct.
+  // start.committed per engine player (display units): chips put in before the spot root; when the spot
+  // gives none, half the pot each (the same rule as the normalized form).
+  std::array<double, 2> start_committed{};
+  // Rake (decision 4) as given: percent of the pot and cap in display chips (nullopt = none). Compiled into
+  // tree.rake_rate / tree.rake_cap (engine chips), which every HU backend applies (E15).
   double rake_pct = 0;
   std::optional<double> rake_cap;
 };
@@ -106,9 +109,6 @@ struct SpotError : std::invalid_argument {
   SpotError(std::string ptr, const std::string& msg) : std::invalid_argument(msg), pointer(std::move(ptr)) {}
 };
 HuSpot compile(const std::string& json_text);
-
-// Whether the HU engine applies rake (E15). While false, a non-zero rake is a warning ("rake ignored").
-inline constexpr bool kEngineAppliesRake = false;
 
 // ---------------------------------------------------------------------------------------------------------
 // HU engine registry entry, engine options and estimate()

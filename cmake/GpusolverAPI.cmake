@@ -52,7 +52,7 @@ add_library(gpusolver_gsol STATIC
   src/gsol/hu_spot.cpp
   src/gsol/json.cpp)
 target_link_libraries(gpusolver_gsol
-  PUBLIC  gpusolver_nav gpusolver_session gpusolver_core
+  PUBLIC  gpusolver_nav gpusolver_session gpusolver_spot gpusolver_core
   PRIVATE gpusolver_zstd gpusolver_options)
 
 # HU engine backend behind JobCore (E1 worker glue + E2 values; src/session/hu_*): the real engine for
@@ -61,7 +61,7 @@ add_library(gpusolver_hu STATIC
   src/session/hu_backend.cpp
   src/session/hu_queries.cpp
   src/session/hu_spot.cpp)
-target_link_libraries(gpusolver_hu PRIVATE gpusolver_options)
+target_link_libraries(gpusolver_hu PUBLIC gpusolver_spot PRIVATE gpusolver_options)
 if(GPUSOLVER_ENABLE_METAL)
   target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_metal)
 else()

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -193,9 +194,8 @@ CheckResult check(const std::string& text) {
         unknown_keys(c, *rake, "/game/rake", {"pct", "cap"});
         rake_pct = number(c, *rake, "pct", "/game/rake/pct", 0, 0, false, 100);
         if (member(*rake, "cap")) rake_cap = number(c, *rake, "cap", "/game/rake/cap", 0, 0, false);
-        if (rake_pct > 0 && !kEngineAppliesRake)
-          c.warn("/game/rake/pct",
-                 "rake ignored: the engine does not apply rake yet (E15); solving without rake");
+        if (rake_pct > 0 && rake_cap && *rake_cap == 0)
+          c.warn("/game/rake/cap", "cap 0 means no rake (postflop-solver rule); use null for no cap");
       }
     }
   }
@@ -649,6 +649,10 @@ CheckResult check(const std::string& text) {
   hs.pot = pot;
   hs.effective_stack = eff;
   hs.rake_pct = rake_pct;
+  for (int p = 0; p < 2; ++p) {
+    const std::string& id = seats[seat_of[p]].id;
+    hs.start_committed[p] = committed.empty() ? pot / 2 : (committed.count(id) ? committed.at(id) : 0.0);
+  }
   hs.rake_cap = rake_cap;
 
   // Effective Pio flags per street (streets before the start are dropped).
@@ -664,6 +668,9 @@ CheckResult check(const std::string& text) {
     tc.initial_street = Street(street);
     tc.starting_pot = int32_t(std::llround(pot / chip_unit));
     tc.effective_stack = int32_t(std::llround(eff / chip_unit));
+    // Rake (E15, docs/design/rake.md): gs.spot/1 pct -> rate, cap in display chips -> engine chips, null = none.
+    tc.rake_rate = rake_pct / 100;
+    tc.rake_cap = rake_cap ? *rake_cap / chip_unit : std::numeric_limits<double>::infinity();
     for (int st = street; st < 3; ++st) {
       for (int p = 0; p < 2; ++p) {
         const SeatSizesIn& in = sz[st][seat_of[p]];

@@ -16,7 +16,7 @@
 namespace gs::session {
 
 HuBackend::HuBackend(HuBackendOptions opts) : opts_(std::move(opts)) {
-  if (!opts_.compile) opts_.compile = compile_hu_spot_interim;
+  if (!opts_.compile) opts_.compile = compile_hu_spot;
 }
 
 HuBackend::~HuBackend() = default;

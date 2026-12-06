@@ -666,3 +666,48 @@ TEST(api_solver_runtime_threads_deterministic) {
 }
 
 }  // namespace gs::test
+
+namespace gs::test {
+
+// Rake (E15) in the value evaluator: the generic evaluator's fold / showdown payoffs follow the engines' raked
+// terminals. River: the generic pass at the root equals RefSolver's raked root_values(). Turn: the engine
+// capture (CpuSolver's raked traversal) and the generic evaluator agree at every instance.
+TEST(api_values_raked) {
+  {
+    Spot sp = river_spot();
+    TreeConfig c = sp.tree->config();
+    c.rake_rate = 0.05;
+    c.rake_cap = 7;  // binds above a pot of 140
+    sp.tree = std::make_unique<ActionTree>(c);
+    RefSolver s(*sp.tree, sp.board, sp.hands);
+    s.iterate(40);
+    ValueEvaluator ev(s);
+    ev.value_pass();
+    check_root(s, ev, 2e-4);
+    const RootValues rv = s.root_values();
+    CHECK(rv.game_value[0] + rv.game_value[1] < c.starting_pot - 1e-3);  // the expected rake is gone
+  }
+  {
+    Spot sp = turn_spot();
+    TreeConfig c = sp.tree->config();
+    c.rake_rate = 0.05;
+    c.rake_cap = 5;
+    sp.tree = std::make_unique<ActionTree>(c);
+    CpuSolverOptions o;
+    o.num_threads = 4;
+    CpuSolver cpu(*sp.tree, sp.board, sp.hands, o);
+    cpu.iterate(25);
+    ValueEvaluator cap(cpu, true), gen(cpu, false);
+    cap.value_pass();
+    gen.value_pass();
+    for (const NodeRef at : all_instances(cpu, false, 0))
+      for (int p = 0; p < 2; ++p) {
+        const NodeValues a = cap.node_values(at, p, ValueEvaluator::kValues | ValueEvaluator::kActionValues);
+        const NodeValues b = gen.node_values(at, p, ValueEvaluator::kValues | ValueEvaluator::kActionValues);
+        check_close(a, b, cpu.tree().config().starting_pot);
+      }
+    check_root(cpu, gen, 2e-4);
+  }
+}
+
+}  // namespace gs::test

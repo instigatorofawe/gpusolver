@@ -1,13 +1,8 @@
 // gs.spot/1 -> HU engine inputs (tree config, board, ranges, seats) for the gs.sol/1 load path (E7a).
 //
-// The real spot adapter is E4's (src/spot, built in parallel). Until E5 wires it in, `compile_hu_spot` is an
-// interim adapter that covers the fields the v0.1 templates use: kind "sizes" with Pio or engine size syntax,
-// donk sizes, add_allin_spr, force_allin_spr, merging and raise_cap (cap_mode "nl"). Every other non-default
-// option (Pio all-in threshold, add all-in, don't 3-bet, force flop, min bet, one size after a raise, rake,
-// tree edits, unequal stacks) is rejected with std::invalid_argument rather than silently ignored, and the
-// loader's tree fingerprint check catches any disagreement with the tree the file was solved on.
-//
-// E5 replaces the adapter with one assignment: `hu_spot_compiler() = &spot::compile_for_engine;` (or similar).
+// compile_hu_spot delegates to the real spot adapter (E4, src/spot/spot.hpp: spot::compile), so the load
+// path accepts exactly what check_spot accepts, including Pio's options, rake and the chip unit; the loader's
+// tree fingerprint check still catches any disagreement with the tree the file was solved on.
 #pragma once
 
 #include <array>

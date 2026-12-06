@@ -1,12 +1,7 @@
 // The HU engine's view of a spot: what HuBackend::build needs from gs.spot/1 (schemas/gs.spot.v1.json) and
 // from EngineOptions::engine_json.
 //
-// E1 ships an INTERIM compiler (compile_hu_spot_interim): board, pot, stacks, seats, ranges, per street and
-// seat bet / raise sizes in Pio or engine syntax, donk sizes, the engine thresholds and raise_cap. Pio's other
-// global options (allin_threshold_pct_stack, add_allin, dont_3bet, force_flop, min_bet,
-// one_size_after_raise, cap_mode "nl") are reported as warnings and ignored. E4 replaces it with the real
-// adapter (check_spot diagnostics, normalization, the full Pio size grammar and options) by passing its own
-// HuSpotCompiler to HuBackend; nothing else here changes.
+// compile_hu_spot is the real spot adapter (E4, src/spot) seen through this struct.
 #pragma once
 
 #include <array>
@@ -26,17 +21,14 @@ struct HuSpot {
   std::array<std::string, 2> seat_ids{"OOP", "IP"};
   std::array<std::string, 2> roles{"OOP", "IP"};
   std::array<double, 2> start_committed{};  // start.committed per seat (default: half the pot each)
-  std::string spot_json;                    // the gs.spot/1 text (E4: the normalized form)
-  std::vector<std::string> warnings;        // options the compiler ignored
+  std::string spot_json;                    // the normalized gs.spot/1 text
+  std::vector<std::string> warnings;        // check_spot warnings ("<pointer>: message")
 };
 
-// Throws std::invalid_argument (message names the field) for anything it cannot use.
+// Throws std::invalid_argument ("<JSON pointer>: message") for the first error check_spot reports; its
+// warnings are kept in `warnings`.
 using HuSpotCompiler = std::function<HuSpot(const std::string& spot_json)>;
-HuSpot compile_hu_spot_interim(const std::string& spot_json);
-
-// Pio size list -> engine size list (tree_config.hpp syntax): a bare number is % of the pot, other forms
-// (`20c`, `3x`, `e`, `2e`, `a`, engine forms) pass through. Exposed for tests.
-std::string pio_sizes_to_engine(const std::string& sizes);
+HuSpot compile_hu_spot(const std::string& spot_json);
 
 // EngineOptions::engine_json of the HU engine (EngineInfo::options_schema_json).
 struct HuEngineOptions {

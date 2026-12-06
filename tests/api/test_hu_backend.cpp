@@ -112,10 +112,9 @@ api::Code with_backend(const std::shared_ptr<JobCore>& job, const std::function<
 
 }  // namespace
 
-TEST(api_hu_spot_interim_golden) {
-  CHECK(session::pio_sizes_to_engine(" 33, 75,a, 3x , 20c,2e") == "33%,75%,a,3x,20c,2e");
+TEST(api_hu_spot_golden) {
   const session::HuSpot s =
-      session::compile_hu_spot_interim(read_file(std::string(GPUSOLVER_SOURCE_DIR) + "/schemas/examples/S3_QsJh2h.ispot"));
+      session::compile_hu_spot(read_file(std::string(GPUSOLVER_SOURCE_DIR) + "/schemas/examples/S3_QsJh2h.ispot"));
   CHECK(s.board == *parse_cards("QsJh2h"));
   CHECK_EQ(s.config.starting_pot, 55);
   CHECK_EQ(s.config.effective_stack, 975);
@@ -136,9 +135,9 @@ TEST(api_hu_spot_interim_golden) {
   // Errors name the field.
   bool threw = false;
   try {
-    session::compile_hu_spot_interim(R"({"schema":"gs.spot/1"})");
+    session::compile_hu_spot(R"({"schema":"gs.spot/1"})");
   } catch (const std::invalid_argument& e) {
-    threw = std::string(e.what()).find("/players") != std::string::npos;
+    threw = std::string(e.what()).rfind("/game: ", 0) == 0;  // check_spot reports /game first
   }
   CHECK(threw);
 }
@@ -288,7 +287,7 @@ TEST(api_hu_stop_continue_equivalence) {
             got.insert(got.end(), v.begin(), v.end());
           }
         }) == api::Code::kOk);
-  const session::HuSpot sp = session::compile_hu_spot_interim(kTurnSpot);
+  const session::HuSpot sp = session::compile_hu_spot(kTurnSpot);
   const ActionTree tree(sp.config);
   CpuSolverOptions co;
   co.use_isomorphism = true;

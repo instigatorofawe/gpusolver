@@ -184,7 +184,7 @@ TEST(spot_check_pointers) {
       {[](json& s) { s["game"]["variant"] = "plo"; }, "/game/variant", 2},
       {[](json& s) { s["game"]["bb"] = 0; }, "/game/bb", 2},
       {[](json& s) { s["game"]["rake"]["pct"] = 150; }, "/game/rake/pct", 2},
-      {[](json& s) { s["game"]["rake"]["pct"] = 5; }, "/game/rake/pct", 1},
+      {[](json& s) { s["game"]["rake"]["pct"] = 5; s["game"]["rake"]["cap"] = 0; }, "/game/rake/cap", 1},
       {[](json& s) { s["game"]["rake"]["cap"] = -1; }, "/game/rake/cap", 2},
       {[](json& s) { s["game"]["chip_unit"] = 0; }, "/game/chip_unit", 2},
       {[](json& s) { s["start"]["pot"] = 55.5; }, "/game/chip_unit", 2},

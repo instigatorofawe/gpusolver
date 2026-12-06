@@ -48,13 +48,9 @@ problem it finds (not only the first), at the pointers of schemas/diagnostics.md
 - A `gs.spotdoc/1` envelope: unknown top-level members, unknown `engine` members and `engine.options` that
   `parse_engine_json` rejects (HU engine) are **warnings** at their own (unprefixed) pointers; the envelope is
   the app's and does not enter the key (deviation E4-10). `targets`, `solutions` and `ui` are not checked.
-- Rake: a non-zero `rake.pct` is a warning "rake ignored" while `gs::spot::kEngineAppliesRake` is false. E15
-  flips that constant and copies `HuSpot::rake_pct` / `rake_cap` into its engine fields; nothing else changes.
-  **Integration step when gui/e4-spot and gui/e15-rake are both merged (E5 does it):** in `check()`'s compile
-  step set `tc.rake_rate = rake_pct / 100` and `tc.rake_cap = rake_cap.value_or(+infinity)` (E15's
-  `TreeConfig::rake_rate` / `rake_cap`; cap null = no cap), delete `kEngineAppliesRake` and its "rake ignored"
-  warning, and keep E15's diagnostics.md rows (it drops "rake ignored" and adds the `/game/rake/cap` warning
-  for pct > 0 with cap 0). Until then rake is parsed, normalized and passed through but not applied.
+- Rake: `check()`'s compile step sets `tc.rake_rate = rake_pct / 100` and `tc.rake_cap = cap / chip_unit`
+  (cap null = +infinity, no cap), which every HU backend applies (E15, docs/design/rake.md). `pct` > 0 with
+  `cap` = 0 is a warning at `/game/rake/cap`: postflop-solver's rule makes that an unraked solve.
   `TreeConfig::pio` sits after `set_sizes()` so that E15's fields, inserted after `max_raises`, merge
   without a textual conflict.
 

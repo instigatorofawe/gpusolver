@@ -36,7 +36,7 @@
 namespace gs::session {
 
 struct HuBackendOptions {
-  HuSpotCompiler compile = compile_hu_spot_interim;  // E4 passes its adapter
+  HuSpotCompiler compile = compile_hu_spot;
 };
 
 class HuBackend final : public SolveBackend {
