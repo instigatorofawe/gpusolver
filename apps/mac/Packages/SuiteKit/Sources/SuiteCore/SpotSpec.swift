@@ -174,6 +174,9 @@ public struct SpotDocument: Hashable, Sendable, Codable {
         public var mode: SaveMode?
         public var metric: Double?
         enum CodingKeys: String, CodingKey { case file, solutionID = "solution_id", mode, metric }
+        public init(file: String, solutionID: SolutionID, mode: SaveMode? = nil, metric: Double? = nil) {
+            self.file = file; self.solutionID = solutionID; self.mode = mode; self.metric = metric
+        }
     }
     public struct UIState: Hashable, Sendable, Codable {
         public var lastPath: NodePath?

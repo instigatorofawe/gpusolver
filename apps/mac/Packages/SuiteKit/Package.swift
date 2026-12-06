@@ -43,6 +43,7 @@ let package = Package(
         // (deviation U1-1, gui.md Appendix B). The Xcode app target (apps/mac/iSolver) is a thin @main.
         .target(name: "AppShell",
                 dependencies: ["SuiteCore", "SuiteCoreTesting", "PokerUI", "SpotSetupFeature", "BrowserFeature"],
+                resources: [.copy("Templates")],   // symlink to schemas/examples (built-in spot templates)
                 swiftSettings: ui),
         // Canvas redraw benchmark (gui.md §3.10): `swift run -c release GridBench`.
         .executableTarget(name: "GridBench", dependencies: ["PokerUI", "SuiteCore"], swiftSettings: ui),
