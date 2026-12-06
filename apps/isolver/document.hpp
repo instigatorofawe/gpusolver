@@ -31,6 +31,8 @@ namespace isolver {
 
 class App;
 class TreeTabController;  // S2 U3: Tab 1 (tree_tab.hpp)
+class NavController;            // S2 U4a: browser_nav.hpp
+class SolutionFilesController;  // S2 U4a: solution_files.hpp
 
 class Document {
  public:
@@ -91,6 +93,8 @@ class Document {
   TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed
 
  private:
+  friend class NavController;            // S2 U4a
+  friend class SolutionFilesController;  // S2 U4a
   void tick();
   void emit(const std::string& e);
   void bind_window();
@@ -162,6 +166,10 @@ class Document {
   int log_tick_ = 0;
   bool text_focused_ = false;
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
+  // ---- S2 U4a: browser navigation (history, card picker, typing, busy rule) and the solution-file panels.
+  std::unique_ptr<NavController> nav_;
+  std::unique_ptr<SolutionFilesController> files_;
+  // ---- end U4a
 };
 
 }  // namespace isolver

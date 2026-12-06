@@ -199,7 +199,11 @@ bool Workspace::can(std::string_view id) const {
   if (id == "nav.action") return source && settings_.shortcuts.number_keys_take_actions;
   if (id == "nav.root" || id == "nav.refresh" || id == "nav.go_to_node") return source;
   if (id == "nav.clear") return true;
-  if (id.starts_with("nav.")) return false;  // card navigation: S2 (U4a)
+  // ---- S2 U4a: card navigation (BrowserModel; card_nav.hpp).
+  if (const auto mv = card_move_for(id)) return source && browser_->can_move_card(mv->first, mv->second);
+  if (id == "nav.choose_card") return browser_->can_choose_card();  // the shell opens the picker
+  // ---- end U4a
+  if (id.starts_with("nav.")) return false;
   if (id == "tree.build") return !browse_mode_ && j.can(JobCommand::kBuild);
   if (id == "tree.copy_config") return true;
   if (id == "tree.paste_config") return !browse_mode_;
@@ -286,6 +290,7 @@ Outcome Workspace::perform(std::string_view id) {
   if (id == "nav.root") return browser_->root(), done();
   if (id == "nav.refresh") return browser_->refresh(true), done();
   if (id == "nav.action") return take_action_key(1);
+  if (const auto mv = card_move_for(id)) return browser_->move_card(mv->first, mv->second), done();  // S2 U4a
 
   if (id == "tree.build" || id == "solver.reset") {
     pending_ = id == "tree.build" ? Pending::kRebuild : Pending::kReset;

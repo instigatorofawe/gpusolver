@@ -1,0 +1,191 @@
+#include "browser_nav.hpp"
+
+#include <chrono>
+
+#include "app.hpp"
+#include "document.hpp"
+#include "shell_catalog.hpp"
+
+namespace isolver {
+
+namespace {
+slint::SharedString ss(const std::string& s) { return slint::SharedString(std::string_view(s)); }
+}  // namespace
+
+NavController::NavController(Document& doc) : doc_(doc) {
+  auto& g = doc_.window()->global<BrowserNav>();
+  g.set_pick_cards(pick_feed_.cards);
+  g.set_pick_descriptions(pick_feed_.descriptions);
+  g.set_pick_suit_colors(pick_feed_.suit_colors);
+  g.set_pick_header_suit_colors(pick_feed_.header_suit_colors);
+  g.on_back([this] { doc_.command("nav.back"); });
+  g.on_forward([this] { doc_.command("nav.forward"); });
+  g.on_pick([this](int card) {
+    gs::app::Workspace* ws = doc_.workspace();
+    if (!ws) return;
+    doc_.emit("nav-pick:" + gs::app::card_name(card));
+    typing_.reset();
+    if (!ws->browser().pick_card(card))
+      doc_.set_status(gs::app::card_face(card) + " cannot be dealt at this chance node (dead)");
+  });
+  g.on_typed([this](slint::SharedString t) { typed(std::string(t)); });
+  g.on_close_pick([this] {
+    if (gs::app::Workspace* ws = doc_.workspace()) ws->browser().close_chance_pick();
+    typing_.reset();
+    doc_.window()->invoke_focus_browser();
+  });
+}
+
+void NavController::open_pick(const std::string& chance_path, int box) {
+  gs::app::Workspace* ws = doc_.workspace();
+  if (!ws || !ws->browser().source()) return;
+  pick_box_ = box;
+  typing_.reset();
+  doc_.emit("nav-picker-open:" + chance_path);
+  ws->browser().open_chance_pick(chance_path);
+  doc_.window()->invoke_focus_card_picker();
+}
+
+void NavController::chance_clicked(int box) {
+  gs::app::Workspace* ws = doc_.workspace();
+  if (!ws) return;
+  const auto boxes = ws->browser().line_boxes();
+  if (box < 0 || size_t(box) >= boxes.size() || boxes[size_t(box)].kind != gs::app::LineBox::Kind::kChance) return;
+  open_pick(boxes[size_t(box)].path, box);
+}
+
+void NavController::choose_card() {
+  gs::app::Workspace* ws = doc_.workspace();
+  if (!ws) return;
+  const auto target = ws->browser().choose_card_target();
+  if (!target) {
+    doc_.set_status("Choose Card: no chance node on this line");
+    return;
+  }
+  ws->set_tab(gs::app::Tab::kBrowser);
+  int box = -1;
+  const auto boxes = ws->browser().line_boxes();
+  for (size_t i = 0; i < boxes.size(); ++i)
+    if (boxes[i].path == *target && boxes[i].kind == gs::app::LineBox::Kind::kChance) box = int(i);
+  open_pick(*target, box);
+}
+
+bool NavController::take_digit(int display) {
+  if (!doc_.window()->global<BrowserNav>().get_typing_active()) return false;
+  typed(std::to_string(display + 1));
+  return true;
+}
+
+void NavController::typed(const std::string& text) {
+  gs::app::Workspace* ws = doc_.workspace();
+  if (!ws) return;
+  const auto card = typing_.feed(text);
+  auto& g = doc_.window()->global<BrowserNav>();
+  g.set_typing_pending(ss(typing_.pending()));
+  if (!card) return;
+  doc_.emit("nav-typed:" + gs::app::card_name(*card));
+  if (!ws->browser().deal_typed_card(*card))
+    doc_.set_status(gs::app::card_face(*card) + " cannot be dealt here (on the board or dealt before)");
+}
+
+bool NavController::escape() {
+  gs::app::Workspace* ws = doc_.workspace();
+  if (!ws || !ws->browser().chance_pick()) return false;
+  ws->browser().close_chance_pick();
+  typing_.reset();
+  return true;
+}
+
+std::string NavController::card_hint() const {
+  const gs::app::Workspace* ws = doc_.workspace();
+  if (!ws || !ws->browser().source()) return {};
+  const auto& b = ws->browser();
+  if (b.chance_pick()) return {};
+  if (b.at_chance_node()) return "Chance node: type a card (8d) or click the box";
+  const auto deals = gs::app::deal_steps(b.path());
+  if (deals.empty()) return {};
+  // The keys as this platform shows them (⌘↑ on macOS, Ctrl+Up elsewhere).
+  const auto keys = [](std::string_view a, std::string_view b) {
+    const auto text = [](std::string_view id) {
+      const auto c = find_shell_command(id);
+      return c ? gs::app::shortcut_text(c->shortcut, gs::app::current_platform()) : std::string();
+    };
+    return text(a) + " " + text(b);
+  };
+  std::string h = keys("nav.rank_next", "nav.rank_prev") + " rank, " + keys("nav.suit_next", "nav.suit_prev") +
+                  " suit: " + gs::app::card_face(deals.back().card);
+  if (deals.size() >= 2)
+    h += "\n" + keys("nav.outer_rank_next", "nav.outer_rank_prev") + " outer card: " +
+         gs::app::card_face(deals[deals.size() - 2].card);
+  return h;
+}
+
+void NavController::apply_pick() {
+  const gs::app::Workspace* ws = doc_.workspace();
+  auto& g = doc_.window()->global<BrowserNav>();
+  const auto* p = ws ? ws->browser().chance_pick() : nullptr;
+  if (!p) {
+    pick_applied_ = nullptr;
+    if (pick_was_open_) {
+      pick_was_open_ = false;
+      g.set_pick_open(false);
+      typing_.reset();
+      g.set_typing_pending("");
+      if (doc_.tab() == gs::app::Tab::kBrowser) doc_.window()->invoke_focus_browser();
+    }
+    return;
+  }
+  pick_was_open_ = true;
+  g.set_pick_open(true);
+  g.set_pick_box(pick_box_);
+  g.set_pick_title(ss(p->title));
+  g.set_pick_loading(p->loading);
+  if (p == pick_applied_ && p->loading == pick_loading_applied_) return;
+  pick_applied_ = p;
+  pick_loading_applied_ = p->loading;
+  if (!p->loading && p->view.status.ok())
+    pick_feed_.apply(gs::app::picker_cards(p->view, p->current), doc_.app_.settings().appearance.four_colour_deck);
+  else
+    pick_feed_.apply({}, doc_.app_.settings().appearance.four_colour_deck);
+}
+
+bool NavController::apply() {
+  const gs::app::Workspace* ws = doc_.workspace();
+  if (!ws) return false;
+  const auto& b = ws->browser();
+  auto& g = doc_.window()->global<BrowserNav>();
+  g.set_can_back(b.can_back());
+  g.set_can_forward(b.can_forward());
+  g.set_history_text(b.history().size() > 1
+                         ? ss(std::to_string(b.history_pos() + 1) + "/" + std::to_string(b.history().size()))
+                         : slint::SharedString());
+  g.set_notice(ss(b.notice()));
+  if (b.notice() != shown_notice_) {  // gui.md §2.8: "the status bar says so"
+    shown_notice_ = b.notice();
+    if (!shown_notice_.empty()) doc_.set_status(shown_notice_);
+  }
+  apply_pick();
+  g.set_typing_active(b.source() && (b.at_chance_node() || b.chance_pick()));
+  if (!g.get_typing_active() && !typing_.pending().empty()) {
+    typing_.reset();
+    g.set_typing_pending("");
+  }
+  g.set_card_hint(ss(card_hint()));
+  const auto busy = b.busy();
+  g.set_busy(busy.progress);
+  g.set_dim(busy.dim);
+  busy_timer_.stop();
+  if (busy.recheck_ms >= 0) {
+    std::weak_ptr<bool> alive = doc_.alive_;
+    busy_timer_.start(slint::TimerMode::SingleShot, std::chrono::milliseconds(busy.recheck_ms + 5), [this, alive] {
+      if (alive.expired()) return;
+      doc_.apply_browser();
+    });
+  } else if (busy.progress) {
+    if (!was_busy_) doc_.emit("nav-busy");
+  }
+  was_busy_ = busy.progress;
+  return busy.dim;
+}
+
+}  // namespace isolver

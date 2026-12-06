@@ -3,7 +3,9 @@
 // action summary below, the combo detail and the dock (Log; Range Explorer and Runouts arrive in v0.2) at
 // the bottom. The components are the C10' ones bound per gui_s1_components.md §4.2: grid selection, keyboard
 // focus and the ⌥ freeze, the action filter (chip states, 25% alpha), the combo suit matrix and its sort,
-// the line view's re-branching. S2's U4a (card picker, vertical browsing) and U4b (view column) add to it.
+// the line view's re-branching. S2's U4a owns the navigation frame (ui/browser/: the bar with history, line
+// view, progress bar and node field; the card picker; typing a card at a chance node; the browse-mode panel
+// and banner of an opened .isol); U4b adds the view column (marked below).
 // The bare keys (1-9, Backspace, Escape, Space) live in this tab's FocusScope (gui_contracts.md §3.1 rule 3).
 import { Button, LineEdit, StandardTableView, Palette } from "std-widgets.slint";
 import { GridCellData, GridBandData, ActionChipData, ComboRowData } from "types.slint";
@@ -14,6 +16,12 @@ import { ComboDetail } from "components/combo_detail.slint";
 import { HeatLegend } from "components/heat_map.slint";
 import { LineView, LineBoxData } from "components/line_view.slint";
 import { LogPane } from "log_pane.slint";
+// ---- S2 U4a
+import { BrowserNav } from "browser/nav_state.slint";
+import { NavBar } from "browser/nav_bar.slint";
+import { NavCardPicker } from "browser/nav_card_picker.slint";
+import { OpenSolutionPanel, BrowseBanner } from "files/solution_panels.slint";
+// ---- end U4a
 
 export component BrowserTab inherits Rectangle {
     in property <bool> has-source;
@@ -95,11 +103,26 @@ export component BrowserTab inherits Rectangle {
     out property <length> grid-height: grid.height;
     out property <length> summary-x: summary.absolute-position.x;
     out property <length> summary-y: summary.absolute-position.y;
-    out property <length> line-x: line.absolute-position.x;
-    out property <length> line-y: line.absolute-position.y;
-    out property <length> line-box-width: line.box-width;
+    out property <length> line-x: nav.line-x;
+    out property <length> line-y: nav.line-y;
+    out property <length> line-box-width: nav.line-box-width;
     out property <bool> keys-focused: keys.has-focus;
-    public function focus-node-field() { node-field.focus(); }
+    // ---- S2 U4a: geometry for the gate's pointer clicks, the picker's focus.
+    out property <length> nav-back-x: nav.back-x;
+    out property <length> nav-back-y: nav.back-y;
+    out property <length> nav-forward-x: nav.forward-x;
+    out property <length> nav-forward-y: nav.forward-y;
+    out property <bool> nav-progress-visible: nav.progress-visible;
+    out property <length> nav-picker-x: picker-slot.picker-x;
+    out property <length> nav-picker-y: picker-slot.picker-y;
+    out property <length> nav-picker-width: picker-slot.picker-width;
+    out property <length> nav-picker-height: picker-slot.picker-height;
+    out property <length> browse-edit-x: banner.edit-x;
+    out property <length> browse-edit-y: banner.edit-y;
+    out property <bool> browse-banner-visible: banner.visible;
+    public function focus-card-picker() { picker-slot.focus-picker(); }
+    // ---- end U4a
+    public function focus-node-field() { nav.focus-node-field(); }
     public function focus-browser() { keys.focus(); }
     background: Theme.window-bg;
 
@@ -116,52 +139,39 @@ export component BrowserTab inherits Rectangle {
         KeyBinding { keys: @keys(Backspace); activated => { root.command("nav.up"); } }
         KeyBinding { keys: @keys(Escape); activated => { root.command("nav.clear"); } }
         KeyBinding { keys: @keys(Space); activated => { root.command("view.units"); } }
+        // S2 U4a: a card typed at a chance node ("8d"; gui.md §2.8). Digits arrive through take-action
+        // above (the C++ side routes them to the card while BrowserNav.typing-active); ranks T J Q K A and
+        // the suits come here. Escape closes an open picker first.
+        key-pressed(e) => {
+            if (!BrowserNav.typing-active || e.modifiers.control || e.modifiers.meta || e.modifiers.alt) { return reject; }
+            if (e.text == Key.Escape && BrowserNav.pick-open) { BrowserNav.close-pick(); return accept; }
+            if (e.text == "" || e.text <= " " || e.text == Key.Delete || (e.text >= "\u{E000}" && e.text < "\u{F900}")) { return reject; }
+            BrowserNav.typed(e.text);
+            return accept;
+        }
 
         VerticalLayout {
-            // ---- Line view and node field
-            Rectangle {
-                height: 112px;
-                background: Theme.panel-bg;
-                HorizontalLayout {
-                    padding-left: 4px;
-                    padding-right: 6px;
-                    padding-top: 3px;
-                    padding-bottom: 3px;
-                    spacing: 8px;
-                    line := LineView {
-                        horizontal-stretch: 1;
-                        boxes: line-boxes;
-                        action-clicked(b, a) => { root.line-action-clicked(b, a); }
-                        chance-clicked(b) => { root.line-chance-clicked(b); }
-                        box-clicked(b) => { root.line-box-clicked(b); }
-                    }
-                    VerticalLayout {
-                        width: 250px;
-                        spacing: 4px;
-                        alignment: start;
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Text { text: "Node"; color: Theme.text-dim; vertical-alignment: center; }
-                            node-field := LineEdit {
-                                enabled: has-source;
-                                text <=> root.node-path;
-                                placeholder-text: "r:0:c:b18 or X/B18";
-                                accepted(t) => { root.node-entered(t); keys.focus(); }
-                            }
-                        }
-                        HorizontalLayout {
-                            alignment: end;
-                            Button {
-                                text: "Copy Node ID";
-                                enabled: has-source;
-                                clicked => { root.command("browser.copy_node_id"); }
-                                Tooltip { text: @markdown("\{tip-copy-node}"); }
-                            }
-                        }
-                        if error-text != "": Text { text: error-text; color: #ff8a80; font-size: Theme.font-small; wrap: word-wrap; }
-                    }
-                }
+            // ---- S2 U4a: browse-mode banner, then history, line view, progress bar and node field.
+            // Always instantiated (zero height and hidden outside browse mode) so its button's position can be
+            // exported for the gate.
+            banner := BrowseBanner {
+                visible: BrowserNav.browse && has-source;
+                height: self.visible ? 34px : 0px;
             }
+            nav := NavBar {
+                height: 112px;
+                has-source: root.has-source;
+                line-boxes: root.line-boxes;
+                node-path <=> root.node-path;
+                error-text: root.error-text;
+                tip-copy-node: root.tip-copy-node;
+                command(id) => { root.command(id); }
+                node-entered(t) => { root.node-entered(t); keys.focus(); }
+                line-action-clicked(b, a) => { root.line-action-clicked(b, a); }
+                line-chance-clicked(b) => { root.line-chance-clicked(b); }
+                line-box-clicked(b) => { root.line-box-clicked(b); }
+            }
+            // ---- end U4a
             Rectangle {
                 vertical-stretch: 3;
                 HorizontalLayout {
@@ -223,8 +233,12 @@ export component BrowserTab inherits Rectangle {
                         }
                     }
                 }
+                // ---- U4b slot: the view column (view buttons, node panel, action table) above is U4b's.
+                // ---- S2 U4a: an .isol opening (or failed): the file's facts instead of the placeholder.
+                if !has-source && BrowserNav.browse: OpenSolutionPanel {}
+                // ---- end U4a
                 // No solution yet: a placeholder over the (empty) browser.
-                if !has-source: Rectangle {
+                if !has-source && !BrowserNav.browse: Rectangle {
                     background: Theme.window-bg;
                     TouchArea {}
                     VerticalLayout {
@@ -306,5 +320,14 @@ export component BrowserTab inherits Rectangle {
                 }
             }
         }
+        // ---- S2 U4a: the card picker under the chance box it belongs to (gui.md §2.5). Always instantiated
+        // (hidden when closed) so the gate and focus can reach it.
+        picker-slot := NavCardPicker {
+            visible: BrowserNav.pick-open;
+            x: Math.clamp(nav.line-x - root.absolute-position.x + 6px + Math.max(0, BrowserNav.pick-box) * (nav.line-box-width + 22px) - 20px,
+                          4px, root.width - self.width - 4px);
+            y: nav.y + nav.height - 4px;
+        }
+        // ---- end U4a
     }
 }

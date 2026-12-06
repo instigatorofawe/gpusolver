@@ -60,6 +60,7 @@ add_library(gpusolver_app STATIC
   src/app/node_path.cpp
   src/app/palette.cpp
   src/app/paths.cpp
+  src/app/card_nav.cpp src/app/solution_sheet.cpp  # S2 U4a (browser navigation, solution files)
   src/app/pk_cards.cpp src/app/pk_combo.cpp src/app/pk_grid.cpp src/app/pk_line.cpp src/app/pk_range.cpp src/app/pk_samples.cpp  # S1 components (PokerUI port)
   src/app/query_worker.cpp
   src/app/recent_files.cpp
@@ -95,6 +96,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_documents.cpp
     tests/app/test_app_threads.cpp
     tests/app/test_app_workspace.cpp
+    tests/app/test_app_card_nav.cpp tests/app/test_app_browser_nav.cpp tests/app/test_app_solution_sheet.cpp  # S2 U4a
     tests/app/test_app_app_model.cpp
     tests/app/test_app_tree_setup.cpp tests/app/test_app_tree_tab.cpp  # S2 U3
     tests/app/fixtures.cpp)
@@ -160,7 +162,8 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/gate.cpp
   apps/isolver/gate_tree.cpp apps/isolver/tree_tab.cpp  # S2 U3 (Tab 1)
   apps/isolver/menus.cpp
-  apps/isolver/png.cpp)
+  apps/isolver/png.cpp
+  apps/isolver/browser_nav.cpp apps/isolver/solution_files.cpp apps/isolver/gate_nav.cpp)  # S2 U4a
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's
 # Window::appkit_view() casts void* to NSView*, which ARC rejects); zenity / kdialog and xdg-open on other
 # Unix systems; no native dialog yet on Windows (the in-app path dialog; IFileDialog later, P5).

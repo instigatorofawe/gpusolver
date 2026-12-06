@@ -31,6 +31,7 @@ ThreadQos HuBackend::qos_for(api::Performance perf) {
 }
 
 void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const LogFn& log) {
+  nav_.reset();  // queries (hu_queries.cpp): the old tree and solver go below
   set_phase("tree");
   spot_ = opts_.compile(req.spot_json);
   eopt_ = parse_hu_engine_options(req.options.engine_json);
@@ -112,6 +113,7 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
   backend_name_ = solver_->backend();
   values_ = std::make_unique<ValueEvaluator>(*solver_);
   values_->reserve();  // D34: Build allocates; the value rows are part of the reported memory
+  attach_navigator();  // queries (hu_queries.cpp)
   measured_it_ = UINT32_MAX;
   have_ev_ = false;
 }

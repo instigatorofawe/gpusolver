@@ -58,6 +58,17 @@ class ValueSource {
   virtual bool values_estimated() const { return false; }
   // Fills `out` for the node instance; false when no values exist for it.
   virtual bool values(NodeRef at, InstanceValues& out) = 0;
+  // A source that fills the C5 value fields itself (the live engine's ValueEvaluator, E2: stale reads with
+  // the pass's own weights, river values on demand, a value pass when the query does not allow stale
+  // values, matchups). Called by node() / navigate() after the structural fields (header, present, reach,
+  // strategy, seat_combos, action_combos, action_freq, action_freq_real) are set, with the solved instance
+  // and the display -> solved suit permutation of the resolved path. It owns every value field of `v`
+  // (ev, equity, eqr, matchups, action_ev, seat_ev / _equity / _eqr, action_ev_avg, values_iteration /
+  // _stale / _estimated). false (the default): the navigator aggregates values() itself.
+  virtual bool fill(NodeRef /*at*/, const std::array<uint8_t, 4>& /*suit_perm*/, const api::NodeQuery& /*q*/,
+                    api::NodeView& /*v*/) {
+    return false;
+  }
 };
 
 // Root-only values from Solver::root_values() (cached at refresh()).
