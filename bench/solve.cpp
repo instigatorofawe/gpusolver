@@ -16,7 +16,8 @@
 //   --rake PCT[,CAP]        rake as % of the pot (gs.spot/1 game.rake.pct), capped at CAP chips (omitted = no
 //                           cap) (docs/design/rake.md); also overrides a --ref file's rake. Default: none.
 //                           With rake, exploitability is postflop-solver's raked definition and RESULT adds
-//                           rake_pct= rake_cap= (ev_oop + ev_ip = pot minus the expected rake)
+//                           rake_pct= rake_cap= (ev_oop + ev_ip = pot minus the expected rake). CAP 0 means
+//                           no rake (pfs rule; a warning is printed); an empty CAP is rejected
 // Solver:
 //   --backend cpu|hybrid|ref   cpu (default) = CpuSolver (M4); hybrid = HybridSolver (M6, CPU + GPU);
 //                              ref = RefSolver (M3, single-threaded)
@@ -119,12 +120,16 @@ int main(int argc, char** argv) {
   auto parse_rake = [&](const std::string& v) {  // PCT[,CAP]
     const size_t comma = v.find(',');
     char* e = nullptr;
-    rake_pct = std::strtod(v.substr(0, comma).c_str(), &e);
-    if (*e || !(rake_pct >= 0 && rake_pct <= 100)) usage("bad --rake percentage (0..100)");
+    const std::string pct_s = v.substr(0, comma);
+    rake_pct = std::strtod(pct_s.c_str(), &e);
+    if (pct_s.empty() || *e || !(rake_pct >= 0 && rake_pct <= 100)) usage("bad --rake percentage (0..100)");
     if (comma != std::string::npos) {
-      rake_cap = std::strtod(v.substr(comma + 1).c_str(), &e);
-      if (*e || !(rake_cap >= 0)) usage("bad --rake cap (chips >= 0)");
+      const std::string cap_s = v.substr(comma + 1);  // empty would parse as 0 (= no rake): reject it
+      rake_cap = std::strtod(cap_s.c_str(), &e);
+      if (cap_s.empty() || *e || !(rake_cap >= 0)) usage("bad --rake cap (chips >= 0; omit ',CAP' for no cap)");
     }
+    if (rake_pct > 0 && rake_cap == 0)
+      std::fprintf(stderr, "warning: --rake cap 0 means no rake (postflop-solver rule); omit ',CAP' for no cap\n");
     have_rake = true;
   };
 

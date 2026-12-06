@@ -80,15 +80,19 @@ loaded file, later the database. Consumers: U4a, U4b, E7a, `HandMath`, the fixtu
 - `eqr[s][c]` = ev / (equity × pot); undefined (NaN-free: 0) when equity = 0. v0.2 (E2b).
 - `seat_ev[s]` = Σ_c w[s][c]·ev[s][c] / Σ_c w[s][c]; `seat_equity[s]` likewise with `equity`;
   `seat_eqr[s]` = seat_ev[s] / (seat_equity[s] × pot) (0 when the equity is 0). With these weights
-  Σ_s seat_ev[s] equals the pot at the node (no rake), and at the root `seat_ev` equals
+  Σ_s seat_ev[s] equals the pot at the node (with rake: the pot minus the expected rake), and at the root `seat_ev` equals
   `RootValues.game_value` (solver.hpp) exactly, up to float summation order. v0.1 acceptance ("Root EVs
   equal root_values()") checks this identity.
 - **MES and exploitability** are progress metrics (`Progress.metrics`), not per-node fields. They use the
   same pot-share convention as `seat_ev`: `ev_seat<s>` = `RootValues.game_value[s]`, `mes_seat<s>` =
   `Solver::best_response_values()[s] + starting pot / 2` (the engine's best-response values are relative to
-  half the starting pot), so `mes_seat<s>` ≥ `ev_seat<s>` and `exploitability_chips` = (mes_seat0 +
-  mes_seat1 − starting pot) / 2 = (Σ_s mes − ev) / 2. gs.sol/1 `summary/root` stores the same numbers
-  (gsol_format.md §4.5).
+  half the starting pot), so `mes_seat<s>` ≥ `ev_seat<s>` and `exploitability_chips` =
+  `Solver::exploitability()` = ((mes_seat0 − ev_seat0) + (mes_seat1 − ev_seat1)) / 2, postflop-solver's
+  definition, the mean best-response gain. Without rake Σ_s ev_seat = starting pot, so this equals
+  (mes_seat0 + mes_seat1 − starting pot) / 2; **with rake** (E15) Σ_s ev_seat = starting pot − expected rake
+  and that shorter form would be too low by half the expected rake (negative near equilibrium), so producers
+  must use `Solver::exploitability()` (docs/design/rake.md §1). gs.sol/1 `summary/root` stores the same
+  numbers (gsol_format.md §4.5).
 
 ## 6. Staleness and estimation flags
 

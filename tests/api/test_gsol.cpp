@@ -125,10 +125,12 @@ TEST(api_gsol_golden_read_back) {
   // Summary: root EVs sum to the pot (no rake), exploitability small after 300 iterations.
   const auto sm = gs::test::json::parse(sec["summary/root"]);
   CHECK_NEAR(sm["ev"][0].num + sm["ev"][1].num, 100.0, 1e-3);
-  // MES in the same pot-share convention: MES >= EV per seat, and (Σ MES − pot) / 2 = exploitability.
+  // MES in the same pot-share convention: MES >= EV per seat, and exploitability = Σ_s (MES − EV) / 2, the
+  // general (raked or not) form of nodeview.md §5; it equals (Σ MES − pot) / 2 only without rake.
   CHECK(sm["mes"][0].num >= sm["ev"][0].num - 1e-6);
   CHECK(sm["mes"][1].num >= sm["ev"][1].num - 1e-6);
-  CHECK_NEAR((sm["mes"][0].num + sm["mes"][1].num - 100.0) / 2, sm["exploitability_chips"].num, 1e-6);
+  CHECK_NEAR(((sm["mes"][0].num - sm["ev"][0].num) + (sm["mes"][1].num - sm["ev"][1].num)) / 2,
+             sm["exploitability_chips"].num, 1e-5);
   CHECK(sm["exploitability_pct"].num < 1.0);
   CHECK_EQ(int(sm["iteration"].num), gsol::kGoldenIterations);
 }

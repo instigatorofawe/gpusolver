@@ -189,6 +189,18 @@ TEST(rake_hybrid_reproducible_and_converges_like_cpu) {
       rc.game_value[1]);
   CHECK(h.exploitability_pct() < 0.5);
   for (int p = 0; p < 2; ++p) CHECK_NEAR(rh.game_value[p], rc.game_value[p], 0.005 * pot);
+  // The expected rake (-(cur0 + cur1)) and the per-hand root EVs are far more sensitive to a GPU kernel that
+  // mishandles the rake term than the game values above: compare them tightly.
+  const auto cc = c.current_values(), ch = h.current_values();
+  const double rake_c = -(cc[0] + cc[1]), rake_h = -(ch[0] + ch[1]);
+  double ev_diff = 0;
+  for (int p = 0; p < 2; ++p)
+    for (size_t i = 0; i < rc.ev[p].size(); ++i) ev_diff = std::max(ev_diff, std::abs(double(rh.ev[p][i]) - rc.ev[p][i]));
+  std::printf("    raked 400 it: expected rake hybrid %.6f vs cpu %.6f; max per-hand root EV diff %.3e chips\n", rake_h,
+              rake_c, ev_diff);
+  CHECK(rake_c > 0);
+  CHECK_NEAR(rake_h, rake_c, 1e-4 * rake_c);  // measured 1e-5 relative
+  CHECK(ev_diff < 3e-3 * pot);  // measured 7e-4 pot (low-reach hands)
 }
 
 TEST(rake_hybrid_matches_pfs_R2_turn) {

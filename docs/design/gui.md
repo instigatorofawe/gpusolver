@@ -267,8 +267,10 @@ config-text area under the left two.
     confirmed from public examples in W0). Anything that cannot be mapped is reported line by line, never
     silently dropped.
   - Per-node add/remove line (the tree editor) stays in v0.2 (E8).
-- **Rake (decision 4).** Rake % and cap fields, defaulting to 0 (E15). With rake, Accuracy uses
-  postflop-solver's raked exploitability definition, which differs from the zero-sum (BR0 + BR1) / 2.
+- **Rake (decision 4).** Rake % and cap fields (E15): % defaults to 0, the cap defaults to empty = no cap
+  (`cap: null`). A cap of 0 means no rake at all (postflop-solver's rule), so `check_spot` warns when
+  % > 0 and cap = 0 (schemas/diagnostics.md). With rake, Accuracy uses postflop-solver's raked
+  exploitability definition, which differs from the zero-sum (BR0 + BR1) / 2.
 - **Calculation.** Accuracy = stop target in % of the starting pot with the chips equivalent shown. Max iter
   is a safety stop. Profile (§3.6) sets the default thread count. `hybrid` is greyed with the reason in a
   tooltip when Metal is unavailable or the arena exceeds `maxBufferLength`.
@@ -670,7 +672,7 @@ apps [R-ui §3.3(21)].
 
 | Quantity | Definition |
 |---|---|
-| EV (chips) | Chips the hand expects to win from the pot as it stands at this node, counting future bets; fold = 0. Range EVs of the two players sum to the pot (no rake). The engine normalizes this way at the root (solver.hpp `RootValues`); E2 must pin it at inner nodes, including the uncalled-bet bias |
+| EV (chips) | Chips the hand expects to win from the pot as it stands at this node, counting future bets; fold = 0. Range EVs of the two players sum to the pot (with rake: the pot minus the expected rake). The engine normalizes this way at the root (solver.hpp `RootValues`); E2 must pin it at inner nodes, including the uncalled-bet bias |
 | EV (% pot) | EV / pot at the node |
 | Equity | Showdown share against the opponent's range at the node, with card removal |
 | EQR | EV / (equity × pot) |
@@ -1391,7 +1393,7 @@ sections:                                                                     wr
 | Layer | Tests |
 |---|---|
 | C++ session / api | state machine (D34: Build allocates; `solution()` per state); stop/continue equivalence (k batches == one `iterate(n)`, iterate is deterministic); queries between batches; epoch cancellation; no exception escapes (fuzz `check_spot`, `parse_range`, `node` with garbage paths); hybrid → cpu fallback; 1326 scatter round trip; header hygiene |
-| Values (C5) | root == `root_values()`; inner nodes == brute force on `RefSolver(chunk 0, ring 0)`; comparisons with postflop-solver at non-root nodes via tools/pfs_baseline; range EVs sum to the pot |
+| Values (C5) | root == `root_values()`; inner nodes == brute force on `RefSolver(chunk 0, ring 0)`; comparisons with postflop-solver at non-root nodes via tools/pfs_baseline; range EVs sum to the pot (with rake: the pot minus the expected rake) |
 | Navigation (C4) | every live turn × river on a two-tone flop resolves; remapped strategy == non-isomorphic solve within tolerance; Pio id ↔ path round trip vectors; `navigate` == `line` + `node`; watermark: a query below it returns `kCancelled` in < 1 ms while a batch is running, queued or new |
 | Save / load (C9) | Standard round trip: every node's strategy within u16 quantization (≤ 1/65535 per action) and root values within 1e-4 pot; tree fingerprint mismatch → `kFormat`; truncated / corrupt file → error, never a crash (fuzz); golden v0.1 file stays readable by every later reader |
 | Swift ↔ C++ agreement | `HandMath` class grid, filtered summaries and range totals equal the C++ class helpers on recorded fixtures |
@@ -1476,7 +1478,7 @@ field, paste, UPI, export).
 
 ```json
 { "schema": "gs.spot/1",
-  "game": { "variant": "nlhe", "bb": 2, "ante": 0, "rake": { "pct": 0, "cap": 0 }, "chip_unit": 1 },
+  "game": { "variant": "nlhe", "bb": 2, "ante": 0, "rake": { "pct": 0, "cap": null }, "chip_unit": 1 },
   "players": [ { "id": "BB", "role": "OOP", "stack": 975 }, { "id": "BTN", "role": "IP", "stack": 975 } ],
   "start": { "street": "flop", "board": "QsJh2h", "pot": 55, "in_hand": ["BB", "BTN"], "to_act": "BB",
              "committed": { "BB": 27.5, "BTN": 27.5 } },

@@ -67,7 +67,9 @@ class SolveBackend {
   virtual void iterate(uint32_t n) = 0;                 // n >= 1 iterations; deterministic
   virtual uint32_t iteration() const = 0;
   // Metrics for the progress board, primary metric included (ids from EngineInfo::metrics; HU:
-  // exploitability_pct, exploitability_chips, ev_seat0/1, mes_seat0/1). Cost: one best response.
+  // exploitability_pct, exploitability_chips, ev_seat0/1, mes_seat0/1). Cost: one best response
+  // (+ one average-strategy traversal with rake); exploitability_chips = Solver::exploitability()
+  // (nodeview.md §5), never (mes0 + mes1 - pot) / 2, which is wrong with rake.
   virtual api::MetricVec measure() = 0;
   virtual std::string primary_metric() const = 0;
 
