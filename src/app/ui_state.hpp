@@ -41,6 +41,7 @@ struct DocumentUiState {
   std::string last_path;  // canonical node path
   std::string view;       // ViewState query string
   int64_t at = 0;         // seconds since the epoch (the oldest entries go first beyond the cap)
+  std::string panels;     // Workspace::Panels (Workspace::encode_panels), "" = never recorded
   bool operator==(const DocumentUiState&) const = default;
 };
 

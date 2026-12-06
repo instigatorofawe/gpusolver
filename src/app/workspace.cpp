@@ -48,6 +48,10 @@ Outcome kind(Outcome::Kind k) {
 
 bool has_solve(JobState s) { return s == JobState::kStopped || s == JobState::kFinished; }
 
+// Only an .ispot is written back in place: a spot opened from a bare gs.spot/1 .json keeps its schema for
+// other tools, so Save asks for an .ispot (as the Swift app's writableContentTypes [.ispot]).
+bool saves_in_place(const DocumentModel& d) { return !d.untitled() && d.file().extension() == ".ispot"; }
+
 constexpr std::array<std::pair<std::string_view, ViewMode>, 5> kModes = {{
     {"view.mode.strategy", ViewMode::kStrategy},
     {"view.mode.strategy_ev", ViewMode::kStrategyEv},
@@ -96,7 +100,7 @@ Workspace::Workspace(WorkspaceEnv env, const Settings& settings, SpotDocument do
       perf_(settings.solver.perf) {
   const SpotDocument& d = document_.doc();
   if (d.engine) perf_ = d.engine->perf;
-  job_ = std::make_unique<JobModel>(d.engine ? d.engine->engine_id : env_.engine_id);
+  job_ = std::make_unique<JobModel>(job_engine_id());
   browser_ = std::make_unique<BrowserModel>(env_.post_to_ui);
   ViewState v = d.view.empty() ? ViewState{} : ViewState::decode(d.view);
   if (d.view.empty()) v.units = settings.data.units;
@@ -237,7 +241,7 @@ Outcome Workspace::perform(std::string_view id) {
   if (!can(id)) return kind(Outcome::Kind::kDisabled);
 
   if (id == "file.close") return close(false);
-  if (id == "file.save") return document_.untitled() ? ask_save_spot(Pending::kNone) : done([&] {
+  if (id == "file.save") return !saves_in_place(document_) ? ask_save_spot(Pending::kNone) : done([&] {
     Status st = document_.save();
     set_status(st, "Save");
     if (st.ok() && env_.on_file_used) env_.on_file_used(document_.file());
@@ -320,10 +324,47 @@ Outcome Workspace::take_action_key(int n) {
 // Build / Go
 // ---------------------------------------------------------------------------------------------------------
 
+std::string Workspace::job_engine_id() const {
+  const SpotDocument& d = document_.doc();
+  return d.engine && !env_.force_engine_id ? d.engine->engine_id : env_.engine_id;
+}
+
 gs::api::EngineOptions Workspace::engine_options() const {
   gs::api::EngineOptions o = document_.doc().engine_options(settings_.engine_options());
   o.perf = perf_;
+  if (env_.adjust_options) env_.adjust_options(o);
+  if (env_.force_engine_id) o.engine_id = env_.engine_id;
   return o;
+}
+
+gs::api::Targets Workspace::go_targets() const {
+  gs::api::Targets t = document_.doc().effective_targets(settings_.targets());
+  if (env_.adjust_targets) env_.adjust_targets(t);
+  return t;
+}
+
+std::string Workspace::encode_panels(const Panels& p) {
+  std::string s;
+  for (const auto& [on, name] : {std::pair{p.node, "node"}, {p.combo, "combo"}, {p.dock, "dock"}, {p.log, "log"}})
+    if (on) s += (s.empty() ? "" : ",") + std::string(name);
+  return s.empty() ? "none" : s;
+}
+
+Workspace::Panels Workspace::decode_panels(std::string_view s) {
+  if (s.empty()) return Panels{};
+  Panels p{false, false, false, false};
+  size_t start = 0;
+  while (start <= s.size()) {
+    const size_t comma = s.find(',', start);
+    const std::string_view t = s.substr(start, comma == std::string_view::npos ? std::string_view::npos : comma - start);
+    p.node |= t == "node";
+    p.combo |= t == "combo";
+    p.dock |= t == "dock";
+    p.log |= t == "log";
+    if (comma == std::string_view::npos) break;
+    start = comma + 1;
+  }
+  return p;
 }
 
 Prompt Workspace::rebuild_prompt() const {
@@ -355,7 +396,7 @@ Outcome Workspace::build(bool confirmed) {
 }
 
 Outcome Workspace::go() {
-  Status st = job_->go(document_.doc().effective_targets(settings_.targets()));
+  Status st = job_->go(go_targets());
   set_status(st, "Go");
   if (st.ok()) finished_seen_ = false;
   return done(st);
@@ -417,7 +458,8 @@ std::filesystem::path Workspace::proposed_solution() const {
 }
 
 std::filesystem::path Workspace::proposed_spot() const {
-  if (!document_.untitled()) return document_.file();
+  if (saves_in_place(document_)) return document_.file();
+  if (!document_.untitled()) return document_.file().parent_path() / (document_.file().stem().string() + ".ispot");
   if (env_.library_root.empty()) return document_.display_name() + ".ispot";
   return proposed_spot_path(env_.library_root, document_.display_name());
 }
@@ -538,7 +580,7 @@ Outcome Workspace::answer(Answer a) {
         return done();
       }
       if (q->kind == Prompt::Kind::kCloseUnsaved && job_->has_unsaved_solve()) return ask_save_solution(Pending::kClose);
-      if (document_.untitled()) return ask_save_spot(Pending::kClose);
+      if (!saves_in_place(document_)) return ask_save_spot(Pending::kClose);
       Status st = document_.save();
       set_status(st, "Save");
       if (!st.ok()) return done(st);

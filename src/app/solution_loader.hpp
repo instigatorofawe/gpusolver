@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -30,8 +31,10 @@ class SolutionLoader {
     kFailed,              // error()
   };
 
-  SolutionLoader() = default;
-  ~SolutionLoader();  // waits for the helper thread (an open in progress finishes, then is released)
+  SolutionLoader();
+  // Never waits: a probe or open still running is abandoned (its thread finishes on its own and releases
+  // what it opened), so closing a window during a long open does not block the UI thread.
+  ~SolutionLoader();
   SolutionLoader(const SolutionLoader&) = delete;
   SolutionLoader& operator=(const SolutionLoader&) = delete;
 
@@ -55,19 +58,24 @@ class SolutionLoader {
   std::string status_text() const;
 
  private:
+  // Shared with the helper thread, which may outlive the loader (see the destructor).
+  struct Task {
+    std::mutex mu;
+    gs::api::SolutionProbe probe;          // guarded by mu
+    gs::api::Solution* opened = nullptr;   // guarded by mu; +1 reference until taken or released
+    gs::api::Status open_status;           // guarded by mu
+    bool abandoned = false;                // guarded by mu: the loader is gone, release what arrives
+    std::atomic<int> done{0};              // 1: probe result ready, 2: open result ready
+  };
   void run_open();
-  void join();
+  void finish_thread();  // joins a thread that has already posted its result (never blocks for long)
   std::filesystem::path file_;
   Phase phase_ = Phase::kIdle;
   gs::api::SolutionProbe probe_;
   SolutionRef solution_;
   gs::api::Status error_;
+  std::shared_ptr<Task> task_;
   std::thread thread_;
-  std::mutex mu_;
-  std::atomic<int> done_{0};  // 1: probe result ready, 2: open result ready
-  gs::api::SolutionProbe probe_result_;
-  gs::api::Solution* open_result_ = nullptr;
-  gs::api::Status open_status_;
 };
 
 }  // namespace gs::app

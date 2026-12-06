@@ -84,6 +84,12 @@ struct WorkspaceEnv {
   std::filesystem::path recovery_dir;  // recovery_dir() (paths.hpp); empty: no crash-recovery copies
   // Called after a solution or spot file was written or opened (File ▸ Open Recent, favorites' file hint).
   std::function<void(const std::filesystem::path&)> on_file_used;
+  // Launch overrides (the shell's --engine, --backend, --threads, --target, --max-iters, --measure): applied
+  // over the document and the settings to the options of every Build and the targets of every Go. With
+  // force_engine_id the job uses engine_id even when the document names another engine.
+  std::function<void(gs::api::EngineOptions&)> adjust_options;
+  std::function<void(gs::api::Targets&)> adjust_targets;
+  bool force_engine_id = false;
 };
 
 class Workspace {
@@ -113,11 +119,16 @@ class Workspace {
   // ---- Window state.
   Tab tab() const { return browser_->view().tab; }
   void set_tab(Tab t);
+  // View ▸ Panels and Solver ▸ Show Log. The log pane shows by default: the Tree tab's calculation
+  // column is read with it (gui.md §2.3).
   struct Panels {
-    bool node = true, combo = true, dock = true, log = false;
+    bool node = true, combo = true, dock = true, log = true;
     bool operator==(const Panels&) const = default;
   };
   const Panels& panels() const { return panels_; }
+  void set_panels(const Panels& p) { panels_ = p; }
+  static std::string encode_panels(const Panels& p);   // "node,combo,dock,log" (the ones shown)
+  static Panels decode_panels(std::string_view s);     // "" = the defaults
   int zoom() const { return zoom_; }  // -3 .. +3 steps (gui.md §2.13 "Zoom"); 0 = 100 %
   // U1-4: while a text field has focus, bare keys (⌫, 1-9, Esc, Space) are the field's, not commands.
   void set_text_input_active(bool on) { text_input_active_ = on; }
@@ -136,6 +147,11 @@ class Workspace {
   Outcome save_to(const std::filesystem::path& file);  // after kNeedsPath
   void cancel_pending();
   bool has_pending() const { return pending_ != Pending::kNone; }
+  // A save started from a prompt (or Stop and Save) will continue the pending action in tick(): Close,
+  // Rebuild or Reset. The shell keeps a Close or Quit waiting while this is true.
+  bool awaiting_save() const { return after_save_ != Pending::kNone || !pending_solution_path_.empty(); }
+  // The targets of the next Go (document, settings, launch overrides) and the Build options.
+  gs::api::Targets go_targets() const;
 
   // ---- Close guard (D25, U1-5). close_prompt() is what Close would ask now (nullopt: close freely).
   std::optional<Prompt> close_prompt() const;
@@ -178,6 +194,7 @@ class Workspace {
   void set_status(const gs::api::Status& st, const std::string& what);
   void attach_source(const SolutionRef& s, const std::string& path);
   gs::api::EngineOptions engine_options() const;
+  std::string job_engine_id() const;
   std::filesystem::path proposed_solution() const;
   std::filesystem::path proposed_spot() const;
   void set_backend(const std::string& backend);
