@@ -217,8 +217,8 @@ Consequences:
 ## 6. CLI
 
 `bench/solve` is the benchmark driver, with ad-hoc flags. The user-facing tool is `isolver` (name decided
-2026-12-05; `tools/isolver`, CMake target `isolver`, built with `GPUSOLVER_BUILD_API` on macOS and Linux). It
-uses only the `gs::api` facade (C1), the same path as the GUI: `include/gpusolver/api/*.hpp`, plus the vendored
+2026-12-05; `tools/isolver`, CMake target `isolver`, built with `GPUSOLVER_BUILD_API` on every platform;
+the Windows build is checked in P5, §8). It uses only the `gs::api` facade (C1), the same path as the GUI: `include/gpusolver/api/*.hpp`, plus the vendored
 JSON library for its own reports. The `isolver_includes` test rejects any other include.
 
 Final command set (P2, 2026-12-05):
@@ -234,10 +234,18 @@ isolver --version | help [COMMAND] | COMMAND --help
 ```
 
 * **Inputs.** `SPOT` is a gs.spot/1 file or a gs.spotdoc/1 (`.ispot`) document, `-` for stdin. An `.ispot`'s
-  `engine` options and `targets` are the defaults; flags override them.
+  `engine` settings and `targets` are the defaults of `solve` and of `check`'s estimate; flags override them.
+  `check_spot` only warns about the envelope, so isolver reports a `threads`, `perf` or `targets` value it
+  cannot use (wrong type, negative, too large for the API's `int32` threads or `uint32` iterations) as an
+  error at its pointer: `check` says invalid, `solve` stops before the build. Nothing wraps around.
 * **solve.**
   * Steps: `check_spot` (diagnostics with their JSON pointers, before anything is allocated), `estimate`,
-    `job_create("hu_postflop")`, `build`, `go`, then `Job::save`.
+    an output check (a probe file `<OUT>.tmp-probe-<random>` is created and removed next to `OUT`, so a
+    missing or unwritable directory fails before the build, not after the solve), `job_create("hu_postflop")`,
+    `build`, `go`, then `Job::save`.
+  * If the save still fails (the directory went away or the disk filled up during the solve), the solve
+    is saved to the temporary directory (`TMPDIR`) as `isolver-<random>-<name>.isol`, isolver names that
+    file, and the exit code is 1.
   * Defaults: target 0.3% of the pot, no iteration or time limit, all cores, `balanced`, isomorphism on.
   * Progress goes to stderr, at most one line per second, when a new exploitability measurement arrives
     (or every 10 s without one): elapsed time, iteration, exploitability in % pot and chips with the
@@ -255,11 +263,13 @@ isolver --version | help [COMMAND] | COMMAND --help
   v0.1 (C9). An unavailable mode fails right after the build, from `Solution::capabilities().save_modes`,
   not after the solve.
 * **Files.** The `.isol` is written by `Job::save` (`solfile::save_standard`: temporary file, fsync, rename,
-  directory fsync). `pio` outputs and spots go through a temporary file and a rename. Without `-o`, `pio`
-  writes to stdout.
+  directory fsync). `pio` outputs and spots go through a temporary file and `std::filesystem::rename`, which
+  replaces an existing file on every platform. Without `-o`, `pio` writes to stdout.
 * **Signals.** SIGINT / SIGTERM call `Job::stop` (stop at the next batch boundary, then the value pass); the
-  solve is saved as usual and the exit code is 0. The handler is one-shot: a second signal ends the process
-  without saving.
+  solve is saved as usual and the exit code is 0. A second signal, SIGINT or SIGTERM, ends the process with
+  that signal's default action, without saving. The handler counts signals (installed with `std::signal`,
+  no POSIX-only calls), so a Ctrl-C followed by a `kill` quits too. Two identical signals sent at the same
+  instant can merge into one pending signal, which then counts once.
 * **Exit codes.** 0 ok; 1 runtime error (invalid spot, unreadable file, build / solve / save failure, Pio
   text with errors); 2 usage error (unknown command or option, bad value, missing argument). Errors print
   the API's `Status` message, its location (JSON pointer or path token) and code. Pio diagnostics carry
@@ -297,26 +307,34 @@ opens on the Mac (§6.1).
     the golden river spot.
 * E5 keeps the rest: real-engine C7 fixtures, `request_value_pass` on `Job`, preflight.
 
-**Tests** (`tests/cli`, about 2 s; they run the built binary on `tests/fixtures/gsol/golden_river.spot.json`):
+**Tests** (`tests/cli`, about 4 s; they run the built binary on `tests/fixtures/gsol/golden_river.spot.json`):
 
 | Test | Checks |
 |---|---|
 | `isolver_usage` | exit 2 for no arguments, unknown command / option, bad values (`--backend gpu` / `ref`, `--threads many`, `--target -1`, `--save tiny`), missing `-o` or file; `--help` for every command; `--version` |
 | `isolver_check_valid` | text and `--json` (valid, spot key, estimate, normalized board); stdin |
 | `isolver_check_invalid` | exit 1 with the JSON pointer; `--json` with `estimate: null`; not JSON; missing file; `solve` of an invalid spot writes nothing; `info` on a non-`.isol` |
-| `isolver_solve_info` | `solve --backend cpu` → `info` / `info --json` (schema, iterations, backend, stored spot, exploitability) → `info --open` (root actor and actions); default backend (the fallback note on builds without Metal); overwrite; `--save full` fails; unwritable path |
-| `isolver_solve_spotdoc` | `.ispot` engine options and targets apply; a flag overrides them |
+| `isolver_solve_info` | `solve --backend cpu` → `info` / `info --json` (schema, iterations, backend, stored spot, exploitability) → `info --open` (root actor and actions); default backend (the fallback note on builds without Metal); overwrite; `--save full` fails; a missing output directory and a directory as output fail before the solve |
+| `isolver_solve_spotdoc` | `.ispot` engine options and targets apply; a flag overrides them; `check` estimates with the document's options (the same memory as `solve`; on S3 the document's `isomorphism: false` equals the flags); out-of-range or wrong-type `threads` / `perf` / `targets` values are errors at their pointer in `check` and `solve` |
 | `isolver_pio` | export (file and stdout) → import with the original as base gives the same spot key; import without a base gives a valid spot; errors with their lines, nothing written; `--tree-only` needs `--base` |
 | `isolver_includes` | `tools/isolver` includes only `gpusolver/api/*.hpp`, the JSON library and its own headers |
-| `isolver_sigint` | SIGINT on a running solve: "Stopped: user", the file is saved, exit 0, `info` reads it |
+| `isolver_sigint` | SIGINT on a running solve: "Stopped: user", the file is saved, exit 0, `info` reads it; SIGINT then SIGTERM: killed by the signal, nothing saved |
+| `isolver_rescue` | the output directory is removed during the solve: the save error, the solve saved under `TMPDIR`, exit 1, `info` reads it |
 
 **Results:**
 
 | Platform | Where | Tests |
 |---|---|---|
-| macOS arm64 | M4 Pro, Apple Clang 17, Metal | gpusolver_tests 226/226 (225 + `api_engine_hu_solve_save_open`); ctest 14: 13 passed, `gpusolver_schema_validate` skipped (no `jsonschema` here) |
-| Linux x86-64 | the Linux box (§5.6), clang 18 | gpusolver_tests 202/202; ctest 14: 13 passed, schema test skipped |
-| Linux arm64 | Ubuntu 24.04 container (colima), clang 18 | gpusolver_tests 202/202; ctest 14: 13 passed, schema test skipped |
+| macOS arm64 | M4 Pro, Apple Clang 17, Metal | gpusolver_tests 226/226 (225 + `api_engine_hu_solve_save_open`); ctest 15: 14 passed, `gpusolver_schema_validate` skipped (no `jsonschema` here) |
+| Linux x86-64 | the Linux box (§5.6), clang 18 | gpusolver_tests 202/202; ctest 15: 14 passed, schema test skipped |
+| Linux arm64 | Ubuntu 24.04 container (colima), clang 18 | gpusolver_tests 202/202; ctest 15: 14 passed, schema test skipped |
+
+**Review fixes** (2026-12-05): `solve` checks the output path before the build and saves a solve whose
+final save fails under `TMPDIR` (exit 1); `check` estimates with the `.ispot`'s engine options, as `solve`
+does; `.ispot` values that do not fit the API's integer types are errors instead of wrapping (4294967297
+iterations used to run 1); a second signal of either kind quits (before, SIGINT then SIGTERM still saved);
+`getpid`, `sigaction` and `std::rename` over an existing file are gone, so the code has no POSIX-only calls
+left, and the Windows items are on the P5 list (§8).
 
 **Portability, both directions:** a turn spot (QsJs2s8h, 72 nodes, 35 river boards) solved by `isolver` on the
 Linux box (cpu, after the hybrid fallback note) opens with `isolver info --open` on the Mac, and the Mac's
@@ -351,7 +369,7 @@ hybrid solve of the same spot opens on the box. The tree fingerprint, spot key a
 | P2b | SIMD lane width as a template parameter of the CPU kernels (§11.2) | one package + benchmarks on the Linux box | each width deterministic; AVX-512 gain measured on Zen 5 |
 | P3 | `HybridSolver<Device>` split into orchestration + the `GpuDevice` concept; Metal behind it | one package, strict review | Metal hybrid bitwise unchanged; ms/iter within noise |
 | P4 | `CudaDevice` with resident shards; CUDA kernels; tuning | one or two packages; needs NVIDIA hardware | CUDA hybrid passes the hybrid test suite (determinism, pfs convergence, rake); timings vs cpu on that box |
-| P5 | Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves, UTF-8 paths), clang-cl build, CUDA with MSVC host; CI on GitHub's Windows runners | one package | Windows (the box's dual boot): tests green; CUDA hybrid green on the RTX 5070 |
+| P5 | Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves, UTF-8 paths), clang-cl build, `isolver` (UTF-8 `argv` and paths through `wmain` or a UTF-8 code-page manifest; Ctrl-C through the CRT's SIGINT; Windows versions of the POSIX `sh` tests `isolver_sigint` and `isolver_rescue`), CUDA with MSVC host; CI on GitHub's Windows runners | one package | Windows (the box's dual boot): tests green; CUDA hybrid green on the RTX 5070 |
 | later | unified-memory CUDA mode (Grace/GB10); GPU best response | – | – |
 
 Ordering with the GUI work (decided 2026-12-05): **P1–P4 come before Waves 2–3.** E5 (packaging and
