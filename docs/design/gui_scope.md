@@ -176,8 +176,17 @@ are the largest.
 
 ## 6. Open decisions
 
-1. **Slint license:** GPL-3.0 (if the app will be open source), Royalty-free with attribution, or
-   commercial. This only matters at distribution.
+1. **Slint license: resolved.** This is personal, non-commercial software, so GPL-3.0 and Royalty-free both
+   impose nothing on private use; their obligations start only when the app is distributed. Revisit only if
+   it is ever shared: GPL-3.0 means sharing the source too, and Royalty-free means showing the Slint
+   attribution.
+   - Toolkit alternatives considered:
+     - Dear ImGui (MIT; best for dense custom visuals, fastest iteration);
+     - SwiftUI/AppKit (most native);
+     - Qt (LGPL; heavy);
+     - Tauri (web UI; GTO-Wizard look; more moving parts);
+     - wxWidgets.
+   - All of them would sit on the same SolveSession API (§4).
 2. **Timing:** start now, in parallel with the PoC wrap-up (A and B do not touch the solver internals), or
    after the PoC report.
 3. **Visual reference:** PioSolver's colour conventions (fold blue, check/call green, bets red to dark red
