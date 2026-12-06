@@ -69,6 +69,7 @@ class RefSolver final : public Solver {
 
   // ---- Evaluation of the current average strategy profile ----
   std::array<double, 2> best_response_values() override;
+  std::array<double, 2> current_values() override;
   RootValues root_values() override;
 
   // ---- Spot ----

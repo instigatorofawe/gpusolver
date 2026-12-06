@@ -22,7 +22,7 @@
           "additionalProperties": false,
           "properties": {
             "pct": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
-            "cap": { "type": ["number", "null"], "minimum": 0, "default": null, "description": "chips; null = no cap" }
+            "cap": { "type": ["number", "null"], "minimum": 0, "default": null, "description": "chips; null = no cap; 0 = no rake at all (postflop-solver rule)" }
           }
         },
         "chip_unit": { "type": "number", "exclusiveMinimum": 0, "default": 1, "description": "smallest chip; all amounts are multiples of it" }

@@ -12,6 +12,7 @@
 //                          "bet;raise" (both players) or "oop_bet;oop_raise;ip_bet;ip_raise",
 //                          pfs size syntax, '-' or empty = no sizes               [-;-]
 //   --thresholds A,F,M     add_allin, force_allin, merging thresholds             [1.5,0.15,0.1]
+//   --rake RATE,CAP        pfs rake_rate (0..1) and rake_cap (chips; "inf" = no cap)  [0,0 = none]
 //   --oop RANGE --ip RANGE pfs range strings                                      [SRP BTN vs BB]
 //   --max-iters N          iteration cap                                          [1000]
 //   --target-pct X         stop once exploitability <= X % of the starting pot    [0 = run to cap]
@@ -174,6 +175,13 @@ fn main() {
     if thr.len() != 3 {
         die("--thresholds needs 3 values");
     }
+    let rake: Vec<f64> = get("rake", "0,0")
+        .split(',')
+        .map(|t| t.trim().parse().unwrap_or_else(|_| die("bad --rake")))
+        .collect();
+    if rake.len() != 2 {
+        die("--rake needs RATE,CAP");
+    }
     let max_iters = num("max-iters", "1000") as u32;
     let target_pct = num("target-pct", "0") as f32;
     let check_every = (num("check-every", "10") as u32).max(1);
@@ -210,8 +218,8 @@ fn main() {
         initial_state: initial,
         starting_pot: pot,
         effective_stack: stack,
-        rake_rate: 0.0,
-        rake_cap: 0.0,
+        rake_rate: rake[0],
+        rake_cap: rake[1],
         flop_bet_sizes: bet_options(&sizes[0]),
         turn_bet_sizes: bet_options(&sizes[1]),
         river_bet_sizes: bet_options(&sizes[2]),
@@ -288,6 +296,10 @@ fn main() {
         let _ = writeln!(out, "{}", sizes_line(name, &sizes[s]));
     }
     let _ = writeln!(out, "thresholds {} {} {}", thr[0], thr[1], thr[2]);
+    if rake[0] != 0.0 || rake[1] != 0.0 {
+        // Optional record (absent = no rake), so unraked references stay byte-identical.
+        let _ = writeln!(out, "rake {} {}", rake[0], rake[1]);
+    }
     let _ = writeln!(out, "range oop {oop_range}");
     let _ = writeln!(out, "range ip {ip_range}");
     let names = ["oop", "ip"];

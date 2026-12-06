@@ -106,4 +106,12 @@ template <int W>
 void fold_scan(const RiverTerminalIndex& ix, int board, const float* const* reach, const float* payoff,
                float* const* out);
 
+// Raked showdown (docs/design/rake.md): out[w][i] = payoff[w] * (win - lose) + rake[w] * all, where win / lose
+// are the compatible opponent reach with lower / higher rank and `all` the whole compatible opponent reach
+// (ties included; the fold sum). With payoff = (P/2 - r/2) / N and rake = -r/2 / N this is postflop-solver's
+// raked showdown: win (P/2 - r) / N, tie -r/2 / N, lose -P/2 / N. Same aliasing rules as showdown_scan.
+template <int W>
+void showdown_scan_raked(const RiverTerminalIndex& ix, int board, const float* const* reach, const float* payoff,
+                         const float* rake, float* const* out);
+
 }  // namespace gs

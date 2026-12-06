@@ -13,6 +13,11 @@
 //   --{flop,turn,river}-{bet,raise} SIZES    both players (postflop-solver size syntax; "" = none)
 //   --thresholds A,F,M      add-all-in, force-all-in, merging (default 1.5,0.15,0.1)
 //   --oop-range R --ip-range R               default: the SRP ranges (tests/test_data.hpp)
+//   --rake PCT[,CAP]        rake as % of the pot (gs.spot/1 game.rake.pct), capped at CAP chips (omitted = no
+//                           cap) (docs/design/rake.md); also overrides a --ref file's rake. Default: none.
+//                           With rake, exploitability is postflop-solver's raked definition and RESULT adds
+//                           rake_pct= rake_cap= (ev_oop + ev_ip = pot minus the expected rake). CAP 0 means
+//                           no rake (pfs rule; a warning is printed); an empty CAP is rejected
 // Solver:
 //   --backend cpu|hybrid|ref   cpu (default) = CpuSolver (M4); hybrid = HybridSolver (M6, CPU + GPU);
 //                              ref = RefSolver (M3, single-threaded)
@@ -58,6 +63,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -109,6 +115,23 @@ int main(int argc, char** argv) {
   bool have_size[3] = {};
   std::string range[2] = {kSrpOop, kSrpIp};
   std::string spot_flag;
+  double rake_pct = 0, rake_cap = std::numeric_limits<double>::infinity();
+  bool have_rake = false;
+  auto parse_rake = [&](const std::string& v) {  // PCT[,CAP]
+    const size_t comma = v.find(',');
+    char* e = nullptr;
+    const std::string pct_s = v.substr(0, comma);
+    rake_pct = std::strtod(pct_s.c_str(), &e);
+    if (pct_s.empty() || *e || !(rake_pct >= 0 && rake_pct <= 100)) usage("bad --rake percentage (0..100)");
+    if (comma != std::string::npos) {
+      const std::string cap_s = v.substr(comma + 1);  // empty would parse as 0 (= no rake): reject it
+      rake_cap = std::strtod(cap_s.c_str(), &e);
+      if (cap_s.empty() || *e || !(rake_cap >= 0)) usage("bad --rake cap (chips >= 0; omit ',CAP' for no cap)");
+    }
+    if (rake_pct > 0 && rake_cap == 0)
+      std::fprintf(stderr, "warning: --rake cap 0 means no rake (postflop-solver rule); omit ',CAP' for no cap\n");
+    have_rake = true;
+  };
 
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -158,6 +181,7 @@ int main(int argc, char** argv) {
     else if (a == "--gpu-threads") gpu_threads = int_val();
     else if (a == "--gpu-lanes") gpu_lanes = int_val();
     else if (a == "--qos") qos_name = val();
+    else if (a == "--rake") parse_rake(val());
     else if (a == "--oop-range") range[0] = val();
     else if (a == "--ip-range") range[1] = val();
     else if (a == "--thresholds") {
@@ -227,6 +251,11 @@ int main(int argc, char** argv) {
       cfg.merging_threshold = merge;
       for (int s = street_index(cfg.initial_street); s < 3; ++s)
         if (have_size[s]) cfg.set_sizes(Street(s), BetSizeOptions::parse(bet[s], raise[s]));
+    }
+
+    if (have_rake) {  // gs.spot/1 game.rake {pct, cap}: rate = pct / 100, no cap = infinity
+      cfg.rake_rate = rake_pct / 100.0;
+      cfg.rake_cap = rake_cap;
     }
 
     const double t_build = now();
@@ -351,6 +380,10 @@ int main(int argc, char** argv) {
     std::snprintf(buf, sizeof buf, " ev_oop=%.6f ev_ip=%.6f mem_total_bytes=%zu peak_rss_bytes=%lld",
                   rv.game_value[0], rv.game_value[1], solver->memory_bytes(), peak_rss_bytes());
     result += buf;
+    if (cfg.raked()) {
+      std::snprintf(buf, sizeof buf, " rake_pct=%g rake_cap=%g", 100.0 * cfg.rake_rate, cfg.rake_cap);
+      result += buf;
+    }
 #if GPUSOLVER_HAS_METAL
     if (hybrid) {
       const HybridStats st = hybrid->stats();

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: make_refs.sh <pfs_dir> [spot ...]     (spots: S1 S2 S3; default all)
+# Usage: make_refs.sh <pfs_dir> [spot ...]     (spots: S1 S2 S3 R1 R2; default all)
 # Regenerates the postflop-solver reference files (.pfsref, format in README.md).
 # <pfs_dir> is a clean postflop-solver clone at 9d1509f; it is cloned there if absent.
 # Outputs <= 2 MB go to tests/data/pfs_ref/ (committed), larger ones to bench/data/pfs_ref/ (gitignored).
@@ -9,7 +9,7 @@ root=$(cd "$here/../.." && pwd)
 pfs=${1:?usage: make_refs.sh <pfs_dir> [spot ...]}
 shift
 spots=("$@")
-[ ${#spots[@]} -eq 0 ] && spots=(S1 S2 S3)
+[ ${#spots[@]} -eq 0 ] && spots=(S1 S2 S3 R1 R2)
 
 # References do not depend on the allocator: use the default (stable) build.
 CUSTOM_ALLOC=0 "$here/build_pfs.sh" "$pfs" dump_ref
@@ -32,6 +32,16 @@ spot_args() {  # sets the array ARGS
     # Flop small tree, rainbow: run to 0.3% pot, summary only, trace every 10 iterations.
     S3) ARGS=(--board QsJh2d --pot 55 --stack 975 --flop '33%;-' --turn '75%;3x' --river '75%;3x' \
              --max-iters 2000 --target-pct 0.3 --trace 10 --full 0) ;;
+    # Raked river (E15, docs/design/rake.md): S1's tree, rake 5% capped at 30 chips (the cap binds in pots
+    # above 600), 1000 iterations.
+    R1) ARGS=(--board QsJh2h8d3c --pot 200 --stack 900 --river '33%,75%;3x' --rake 0.05,30 \
+             --max-iters 1000 --trace 10 --full 1) ;;
+    # Raked turn: narrower ranges and no river raise so that the full dump stays under 2 MB; rake 4%
+    # without a cap; 400 iterations.
+    R2) ARGS=(--board QsJh2h8d --pot 120 --stack 940 --turn '75%;3x' --river '75%;-' --rake 0.04,inf \
+             --oop '99-22,AJs-A2s,KJs-K9s,QJs-Q9s,J9s+,T8s+,97s+,86s+,75s+,64s+,54s,AJo,KJo,QJo' \
+             --ip 'AA-22,AKs-A2s,KQs-KTs,QJs-QTs,JTs,T9s,98s,87s,76s,65s,AKo-ATo,KQo,KJo,QJo' \
+             --max-iters 400 --trace 10 --full 1) ;;
     *) echo "make_refs: unknown spot $1" >&2; exit 1 ;;
   esac
 }

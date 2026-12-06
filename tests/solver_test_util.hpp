@@ -237,17 +237,21 @@ class BruteForce {
       case NodeKind::kFold: {
         double sum = 0;
         for (int j = 0; j < no; ++j) sum += r[j];
-        return sum * tree_.payoff(node, p);
+        // Rake (written from the rule, not from the solver's coefficients): the winner gets half the pot minus
+        // the rake back; the loser loses its half.
+        const double half = std::fabs(tree_.payoff(node, p));
+        return sum * (n.player == p ? -half : half - rake(node));
       }
       case NodeKind::kShowdown: {
         const int b = river_board_.at(board);
         const int ri = p == 0 ? ranks_.trav_rank(b, i) : ranks_.opp_rank(b, i);
+        const double half = tree_.payoff(node, p), rk = rake(node);
         double sum = 0;
         for (int j = 0; j < no; ++j) {
           const int rj = p == 0 ? ranks_.opp_rank(b, j) : ranks_.trav_rank(b, j);
-          sum += r[j] * (ri > rj ? 1.0 : ri < rj ? -1.0 : 0.0);
+          sum += r[j] * (ri > rj ? half - rk : ri < rj ? -half : -0.5 * rk);
         }
-        return sum * tree_.payoff(node, p);
+        return sum;
       }
       case NodeKind::kChance: {
         const double prob = 1.0 / double(kNumCards - std::popcount(board) - 4);
@@ -283,6 +287,14 @@ class BruteForce {
       }
     }
     return 0;
+  }
+
+  // Rake at a terminal: rate x pot capped, pot = starting pot + 2 x the matched amount (0 without rake).
+  double rake(uint32_t node) const {
+    const TreeConfig& c = tree_.config();
+    if (!(c.rake_rate > 0 && c.rake_cap > 0)) return 0.0;
+    const double pot = 2.0 * std::fabs(tree_.payoff(node, 0));
+    return std::min(pot * c.rake_rate, c.rake_cap);
   }
 
   const ActionTree& tree_;

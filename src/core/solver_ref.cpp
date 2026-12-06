@@ -244,6 +244,15 @@ void RefSolver::terminal(uint32_t node, int board, int trav) {
     const int ub = layout_.river_unique_index(board);
     const float* r[1] = {reach};
     float* o[1] = {out};
+    if (spot_->raked && n.kind == NodeKind::kShowdown) {  // docs/design/rake.md
+      if (opts_.f64_terminals) {
+        detail::showdown_raked_f64(river_index_[trav], ub, reach, spot_->showdown_d[node], out, stage_.data());
+      } else {
+        const float rk = spot_->rake_pay[node];
+        showdown_scan_raked<1>(river_index_[trav], ub, r, &pay, &rk, o);  // in place
+      }
+      return;
+    }
     if (opts_.f64_terminals) {
       if (n.kind == NodeKind::kShowdown) showdown_f64(trav, ub, reach, spot_->payoff_d[trav][node], out);
       else
@@ -322,6 +331,15 @@ std::array<double, 2> RefSolver::best_response_values() {
     for (int i = 0; i < num_hands(p); ++i) br[p] += double(spot_->weights[p][i]) * double(root_cfv_[p][i]);
   }
   return br;
+}
+
+std::array<double, 2> RefSolver::current_values() {
+  std::array<double, 2> ev{};
+  for (int p = 0; p < 2; ++p) {
+    run(Mode::kAverage, p);
+    for (int i = 0; i < num_hands(p); ++i) ev[p] += double(spot_->weights[p][i]) * double(root_cfv_[p][i]);
+  }
+  return ev;
 }
 
 RootValues RefSolver::root_values() {

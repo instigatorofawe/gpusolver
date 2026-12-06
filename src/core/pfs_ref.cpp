@@ -48,6 +48,8 @@ TreeConfig PfsRef::tree_config() const {
   c.add_allin_threshold = add_allin;
   c.force_allin_threshold = force_allin;
   c.merging_threshold = merging;
+  c.rake_rate = rake_rate;
+  c.rake_cap = rake_cap;
   for (int s = street_index(initial); s < kNumStreets; ++s) {
     if (!has_sizes[s]) continue;
     for (int p = 0; p < 2; ++p)
@@ -157,6 +159,10 @@ PfsRef parse_pfsref(std::istream& in, bool with_nodes) {
       r.add_allin = to_double(t[1]);
       r.force_allin = to_double(t[2]);
       r.merging = to_double(t[3]);
+    } else if (key == "rake") {
+      if (t.size() != 3) fail("bad rake");
+      r.rake_rate = to_double(t[1]);
+      r.rake_cap = to_double(t[2]);  // "inf" = no cap
     } else if (key == "range") {
       const int p = t.size() == 3 ? player_of(t[1]) : -1;
       if (p < 0) fail("bad range");

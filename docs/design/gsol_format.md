@@ -136,11 +136,14 @@ chunk data
 (+ optional `equity`). **One convention for every value: the pot share** of nodeview.md §5, the same
 numbers as the Progress metrics (`ev_seat<s>`, `mes_seat<s>`, `exploitability_*`):
 
-- `ev[s]` = `RootValues.game_value[s]`; the two sum to the starting pot without rake.
+- `ev[s]` = `RootValues.game_value[s]`; the two sum to the starting pot without rake and to the starting
+  pot minus the expected rake with rake (E15).
 - `mes[s]` = `Solver::best_response_values()[s] + starting pot / 2` (the engine's best-response values are
   relative to half the starting pot); `mes[s] ≥ ev[s]`.
-- `exploitability_chips` = (mes[0] + mes[1] − starting pot) / 2; `exploitability_pct` = 100 × that /
-  starting pot.
+- `exploitability_chips` = `Solver::exploitability()` = ((mes[0] − ev[0]) + (mes[1] − ev[1])) / 2
+  (postflop-solver's definition, raked included); without rake this equals (mes[0] + mes[1] − starting
+  pot) / 2, with rake that shorter form is wrong (too low by half the expected rake).
+  `exploitability_pct` = 100 × that / starting pot.
 
 ### 4.6 Optional sections (v0.2+)
 

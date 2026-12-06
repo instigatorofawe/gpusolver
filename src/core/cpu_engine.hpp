@@ -70,6 +70,7 @@ class CpuEngine {
   struct Lanes {
     std::vector<uint32_t> in, out;  // workspace slots (reach, cfv)
     std::vector<float> pay;         // payoff / N
+    std::vector<float> rk;          // raked showdowns only: SpotData::rake_pay per lane (else empty)
     std::vector<std::pair<int, uint32_t>> groups;  // (W, first index)
   };
   struct Batch {
@@ -176,6 +177,7 @@ class CpuEngine {
   // ---- Solver operations ----
   void iterate(int n);
   std::array<double, 2> best_response_values();
+  std::array<double, 2> current_values();
   RootValues root_values();
   size_t memory_bytes() const;
 
