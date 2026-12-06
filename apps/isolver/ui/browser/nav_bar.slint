@@ -19,7 +19,7 @@ export component NavBar inherits Rectangle {
     callback line-action-clicked(int, int);
     callback line-chance-clicked(int);
     callback line-box-clicked(int);
-    out property <length> line-x: line.absolute-position.x;
+    out property <length> line-x: line.absolute-position.x - line.shift;  // box 0's origin, scrolled with the strip
     out property <length> line-y: line.absolute-position.y;
     out property <length> line-box-width: line.box-width;
     out property <length> back-x: back.absolute-position.x + back.width / 2;
