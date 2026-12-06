@@ -28,8 +28,3 @@ compile_commands.json
 # Python
 __pycache__/
 
-# iSolver app project (the generic *.xcodeproj rule above is for CMake-generated projects)
-!/apps/mac/iSolver.xcodeproj/
-/apps/mac/iSolver.xcodeproj/project.xcworkspace/xcuserdata/
-/apps/mac/iSolver.xcodeproj/xcuserdata/
-/apps/mac/iSolver/Local.xcconfig

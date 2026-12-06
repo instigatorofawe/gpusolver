@@ -230,8 +230,8 @@ on a Linux CUDA box opens in iSolver on the Mac. `bench/solve` stays as the benc
 ## 7. Build and CI
 
 * CMake presets: `macos`, `linux-clang`, `linux-clang-cuda`.
-* `GPUSOLVER_BUILD_API` splits into the portable libraries (api, session, spot, nav, gsol) and the
-  Apple-only xcframework packaging.
+* `GPUSOLVER_BUILD_API` builds the portable libraries (api, session, spot, nav, gsol). The xcframework
+  packaging was removed with the SwiftUI app (2026-12-05).
 * Linux x86-64 builds, tests and timings run natively on the Linux box (§5.6) over ssh. Linux arm64
   builds and tests run locally in a Docker container (colima is installed).
 * There is no CI today. A GitHub Actions matrix (macOS arm64, ubuntu x86-64) covers

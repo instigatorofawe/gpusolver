@@ -1,4 +1,4 @@
-// JSON form of gs::api value types (contract C7, apps/mac/Fixtures/README.md).
+// JSON form of gs::api value types (contract C7, tests/fixtures/api/README.md).
 // Field names are the C1 field names; enums are lowercase strings without the k prefix ("decision",
 // "flop", "kOk" -> "ok"); vectors are arrays; floats are printed with 7 significant digits. Swift decodes
 // these in SuiteCoreTesting (FixtureCodec). E5 extends the dumper to the real engine.

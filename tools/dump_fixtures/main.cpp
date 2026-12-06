@@ -1,7 +1,7 @@
-// dump_fixtures: runs a spot through gs::api and writes the C7 fixtures (apps/mac/Fixtures) as JSON.
+// dump_fixtures: runs a spot through gs::api and writes the C7 fixtures (tests/fixtures/api) as JSON.
 //   dump_fixtures <out_dir> [engine_id]
 // W0 runs it against the synthetic stub backend (src/api/stub); E5 runs it against the real engine and
-// commits the output in place of the seeds. File list and JSON form: apps/mac/Fixtures/README.md.
+// commits the output in place of the seeds. File list and JSON form: tests/fixtures/api/README.md.
 // Reproducible: the default engine id "hu_postflop_fixtures" is the stub with fixed 10-iteration batches and
 // simulated time (src/api/registry.cpp), so two runs write identical bytes; the running snapshot is taken at
 // exactly iteration 40 (the tool fails rather than write another iteration).
