@@ -22,7 +22,9 @@ DiscountFactors discount_factors(const DcfrParams& p, uint32_t t) {
 
 double Solver::exploitability() {
   const auto br = best_response_values();
-  return 0.5 * (br[0] + br[1]);
+  if (!tree().config().raked()) return 0.5 * (br[0] + br[1]);
+  const auto cur = current_values();
+  return 0.5 * ((br[0] - cur[0]) + (br[1] - cur[1]));
 }
 
 double Solver::exploitability_pct() { return 100.0 * exploitability() / tree().config().starting_pot; }

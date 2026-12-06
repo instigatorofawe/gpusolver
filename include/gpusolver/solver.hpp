@@ -51,6 +51,7 @@ struct RootValues {
   std::array<std::vector<float>, 2> ev;      // per hand, chips (0 for hands with no compatible opponent hand)
   std::array<std::vector<float>, 2> equity;  // per hand, in [0, 1] (0 for hands with no compatible hand)
   std::array<double, 2> game_value{};        // weighted average EV per player; sums to the starting pot
+                                             // (with rake: the starting pot minus the expected rake)
 };
 
 class Solver {
@@ -71,7 +72,13 @@ class Solver {
   // Best-response value of each player against the other's average strategy (pfs compute_mes_ev: the
   // sum over hands of initial weight x best-response cfv; chips, relative to half the starting pot).
   virtual std::array<double, 2> best_response_values() = 0;
-  // (br[0] + br[1]) / 2 in chips (pfs compute_exploitability, no rake).
+  // Value of each player when both play their average strategies (pfs compute_current_ev: the sum over hands
+  // of initial weight x cfv; chips, relative to half the starting pot). Sums to 0 without rake and to minus
+  // the expected rake with rake. One average-strategy traversal per player; does not allocate.
+  virtual std::array<double, 2> current_values() = 0;
+  // pfs compute_exploitability, in chips: (br[0] + br[1]) / 2 without rake; with rake (TreeConfig::raked())
+  // ((br[0] - cur[0]) + (br[1] - cur[1])) / 2 with cur = current_values(), the mean best-response gain (the
+  // raked game is not zero-sum, so the unraked form would subtract the expected rake).
   double exploitability();
   // 100 x exploitability / starting pot (profile_flop's "% pot").
   double exploitability_pct();

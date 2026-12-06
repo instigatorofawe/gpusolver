@@ -13,6 +13,7 @@
 #include "gpusolver/cards.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver.hpp"
+#include "gpusolver/terminal_eval.hpp"
 #include "gpusolver/tree_layout.hpp"
 
 namespace gs::detail {
@@ -25,8 +26,18 @@ struct SpotData {
   std::array<std::vector<double>, 2> compat_weight;  // [p][i]: sum of compatible opponent initial weights
   std::array<std::vector<int16_t>, 2> same_hand;     // [trav][i]: opponent index of the same combo or -1
   double num_combinations = 0;                       // N (pfs num_combinations)
-  std::array<std::vector<float>, 2> payoff;          // [trav][node]: terminal payoff / N (0 elsewhere)
+  // [trav][node]: terminal payoff / N (0 elsewhere). Folds: what trav wins (> 0) or loses (< 0), after rake.
+  // Showdowns: the coefficient of (win reach - lose reach): (P / 2 - rake / 2) / N (= P / 2 / N unraked).
+  std::array<std::vector<float>, 2> payoff;
   std::array<std::vector<double>, 2> payoff_d;
+  // Rake (TreeConfig::rake_rate / rake_cap; docs/design/rake.md). `rake_pay[node]` (showdowns only) is
+  // -rake / 2 / N, the coefficient of the compatible opponent reach (win + tie + lose): a raked showdown is
+  // payoff * (win - lose) + rake_pay * total, which equals pfs's win (P / 2 - rake) / N, tie -rake / 2 / N,
+  // lose -P / 2 / N. `showdown_d[node]` = pfs's f64 {amount_win, amount_tie, amount_lose} for the f64 sweep.
+  // All empty when the tree is not raked, so unraked solves run the unraked code unchanged.
+  bool raked = false;
+  std::vector<float> rake_pay;
+  std::vector<std::array<double, 3>> showdown_d;
 
   // Validates the hand lists (sizes, weights finite and > 0, at least one compatible pair); throws
   // std::invalid_argument with `who` as the message prefix.
@@ -64,6 +75,14 @@ inline void normalize_rows(const float* __restrict src, size_t src_stride, int k
 // `reach`; `stage` (>= num_hands(trav) floats) holds the same-combo reach meanwhile.
 void fold_f64(const SpotData& sd, int trav, CardMask board, const float* reach, double payoff, float* out,
               float* stage);
+
+// Raked river showdown with postflop-solver's 3-pass rounding (docs/design/rake.md): f64 opponent sums in
+// (rank, index) order (total with zero reach skipped; then running "rank < r" and "rank <= r" sums with
+// per-card sums), per traverser hand f32(win x W + tie x (T - W + same) + lose x (total - T)) with
+// amounts = {win, tie, lose}. 0 for hands blocked by the board, and for every hand when the opponent's
+// compatible reach is 0. `out` may alias `reach`; `stage` (>= n_opp floats) holds the reach meanwhile.
+void showdown_raked_f64(const RiverTerminalIndex& ix, int unique_board, const float* reach,
+                        const std::array<double, 3>& amounts, float* out, float* stage);
 
 // Strategy access on the TreeLayout arena (kRegret / kCumStrategy rows), identical for every backend.
 void arena_average_strategy(const TreeLayout& L, const Arena& arena, int num_hands, NodeRef at, float* out);

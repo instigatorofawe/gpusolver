@@ -12,7 +12,7 @@ Build). Messages are engine wording (e.g. `RangeParseError`'s token message); th
 | `/schema` | error | missing or not `gs.spot/1` |
 | `/game/variant` | error | not supported by the engine (HU engine: `nlhe`) |
 | `/game/bb` | error | ≤ 0 |
-| `/game/rake/pct`, `/game/rake/cap` | error / warning | out of range; warning "rake ignored" before E15 |
+| `/game/rake/pct`, `/game/rake/cap` | error | out of range (pct outside 0–100, cap < 0). E15 applies rake in every HU backend (docs/design/rake.md), so the earlier "rake ignored" warning is gone |
 | `/game/chip_unit` | error | ≤ 0, or amounts not multiples of it |
 | `/players` | error | not exactly 2 players (HU engine); duplicate ids |
 | `/players/<i>/stack` | error | ≤ 0; warning when stacks differ (the HU engine uses the effective stack) |

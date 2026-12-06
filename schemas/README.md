@@ -16,7 +16,9 @@ Status: **frozen in W0** (gui.md §5.1, §6.1 C2). JSON Schema draft 2020-12.
 - **Chips** are numbers in the spot's unit (`game.chip_unit`, default 1); `start.pot` includes all pre-spot
   money; `start.committed` records what each seat put in before the spot (the HU engine needs only the pot;
   multiway and preflop-rooted engines need the split).
-- **Rake** is `game.rake {pct, cap}` (cap in chips, null = none). The HU engine applies it from E15.
+- **Rake** is `game.rake {pct, cap}` (cap in chips, null = none). The HU engine applies it from E15 with
+  postflop-solver's semantics (docs/design/rake.md): `TreeConfig::rake_rate = pct / 100`, `rake_cap = cap`
+  (null = +infinity). As in pfs, `cap: 0` means no rake even when `pct > 0`.
 - **Tree** is a tagged union on `kind`: `sizes` (Pio-style size lists per street and seat, implemented) and
   `rules` (reserved for an MCCFR engine, D26). Inside `sizes`:
   - size strings use Pio syntax by default (`syntax: "pio"`): a bare number is % of the pot, `c` chips,

@@ -183,7 +183,7 @@ w_p)` in 4.1, and in the interpreter).
 ```
 pot        = starting_pot + 2*amount            # amount = matched per-player amount (section 0)
 half_pot   = pot / 2
-rake       = min(pot * rake_rate, rake_cap)     # 0 for us
+rake       = min(pot * rake_rate, rake_cap)     # 0 unless raked (rake.md)
 amount_win  = (half_pot - rake) / N
 amount_lose = -half_pot / N
 ```
@@ -220,7 +220,7 @@ The identical hand has equal strength, so it is never in either set and needs no
 contribute 0**: no rake, each player gets half_pot back, net 0 relative to the bias.
 Hands blocked by the board get v = 0.
 
-### 2.5 Rake (for completeness; we use none)
+### 2.5 Rake (implemented in E15, docs/design/rake.md)
 If `rake > 0`, a 3-pass version applies: win `(half_pot - rake)/N`, tie `-rake/2/N` (the
 same-hand-corrected tie reach), lose `-half_pot/N`. Fold also uses `half_pot - rake` for the winner.
 `is_raked()` requires both `rake_rate > 0` and `rake_cap > 0`. Rake changes the exploitability

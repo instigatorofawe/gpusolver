@@ -82,6 +82,22 @@ struct TreeConfig {
   // Extension (not in postflop-solver): maximum number of raises per street (after the opening bet);
   // -1 = unlimited. When reached, a player facing a bet can only fold or call.
   std::array<int, kNumStreets> max_raises{-1, -1, -1};
+  // Rake (postflop-solver's TreeConfig rake_rate / rake_cap; docs/design/rake.md). At a terminal whose pot is
+  // P = starting_pot + 2 x (the amount both players matched since the root; an uncalled bet is returned
+  // first), the winner gets P / 2 - min(P x rake_rate, rake_cap) back relative to its half of the pot, and
+  // a split pot costs each player half the rake. rake_rate in [0, 1]; rake_cap >= 0 chips, +infinity = no
+  // cap (gs.spot/1 `game.rake {pct, cap}`: rate = pct / 100, cap null = infinity). The tree itself does not
+  // depend on rake; only terminal values and the exploitability definition do (see raked()).
+  double rake_rate = 0;
+  double rake_cap = std::numeric_limits<double>::infinity();
+  // pfs is_raked(): rake_rate > 0 and rake_cap > 0. Then every terminal is raked (P > 0) and exploitability
+  // is ((mes_0 - ev_0) + (mes_1 - ev_1)) / 2 instead of (mes_0 + mes_1) / 2 (the game is not zero-sum).
+  bool raked() const { return rake_rate > 0 && rake_cap > 0; }
+  // Rake taken from a pot of `pot` chips (pfs evaluate_internal: min(pot * rate, cap), in f64).
+  double rake_of(double pot) const {
+    const double r = pot * rake_rate;
+    return r < rake_cap ? r : rake_cap;
+  }
 
   // Convenience: same sizes for both players on one street.
   void set_sizes(Street s, const BetSizeOptions& o) { sizes[street_index(s)] = {o, o}; }

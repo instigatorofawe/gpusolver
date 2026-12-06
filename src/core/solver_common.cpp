@@ -51,6 +51,38 @@ SpotData::SpotData(const ActionTree& tree, std::array<PrivateHands, 2> h, const 
       payoff[p][i] = float(payoff_d[p][i]);
     }
   }
+
+  // Rake: postflop-solver's evaluate_internal constants, in the same f64 operations (pot = starting pot +
+  // 2 x matched amount, half_pot = 0.5 x pot, rake = min(pot x rate, cap)).
+  const TreeConfig& cfg = tree.config();
+  raked = cfg.raked();
+  if (!raked) return;
+  rake_pay.assign(tree.size(), 0.f);
+  showdown_d.assign(tree.size(), {0.0, 0.0, 0.0});
+  const double n = num_combinations;
+  for (uint32_t i = 0; i < tree.size(); ++i) {
+    if (!tree.is_terminal(i)) continue;
+    const TreeNode& t = tree.node(i);
+    const int matched = t.kind == NodeKind::kFold ? t.commit[t.player] : t.commit[0];
+    const double pot = double(cfg.starting_pot + 2 * matched);
+    const double half_pot = 0.5 * pot;
+    const double rake = cfg.rake_of(pot);
+    const double win = (half_pot - rake) / n, lose = -half_pot / n, tie = -0.5 * rake / n;
+    if (t.kind == NodeKind::kFold) {
+      for (int p = 0; p < 2; ++p) {
+        payoff_d[p][i] = p == t.player ? lose : win;
+        payoff[p][i] = float(payoff_d[p][i]);
+      }
+    } else {
+      showdown_d[i] = {win, tie, lose};
+      // win W + tie T + lose L = (half_pot - rake / 2) / N x (W - L) - rake / 2 / N x (W + T + L).
+      for (int p = 0; p < 2; ++p) {
+        payoff_d[p][i] = (half_pot - 0.5 * rake) / n;
+        payoff[p][i] = float(payoff_d[p][i]);
+      }
+      rake_pay[i] = float(tie);
+    }
+  }
 }
 
 CardMask board_mask(const TreeLayout& L, Street s, int b) {
@@ -86,6 +118,73 @@ void fold_f64(const SpotData& sd, int trav, CardMask board, const float* reach, 
       continue;
     }
     out[i] = float(payoff * (total + double(stage[i]) - csum[th[i].c1] - csum[th[i].c2]));
+  }
+}
+
+void showdown_raked_f64(const RiverTerminalIndex& ix, int ub, const float* reach_in,
+                        const std::array<double, 3>& amounts, float* out, float* stage) {
+  const int nt = ix.n_trav(), nv = ix.n_valid_opp(ub), ntv = ix.n_valid_trav(ub);
+  float* reach = stage;
+  std::copy(reach_in, reach_in + ix.n_opp(), reach);
+  const uint16_t* opp = &ix.concat_order()[size_t(ub) * ix.concat_stride()];  // global segment: rank order
+  const uint16_t* ts = &ix.trav_sorted()[size_t(ub) * nt];
+  const auto& oh = ix.opp_holes();
+  const auto& th = ix.trav_holes();
+  const auto& same = ix.same_hand();
+  std::fill(out, out + nt, 0.f);
+
+  // Whole compatible reach (zero reach skipped, as pfs does in this pass only).
+  double sum = 0;
+  std::array<double, kNumCards> minus{};
+  for (int k = 0; k < nv; ++k) {
+    const int o = opp[k];
+    const float p = reach[o];
+    if (p != 0.f) {
+      sum += double(p);
+      minus[oh[o].c1] += double(p);
+      minus[oh[o].c2] += double(p);
+    }
+  }
+  if (sum == 0.0) return;
+
+  // Running sums over opponents with rank < r ("lt") and rank <= r ("le"), advanced per rank level of the
+  // traverser's hands; at a new level the "lt" state continues from the "le" state of the previous one.
+  double sum_lt = 0, sum_le = 0;
+  std::array<double, kNumCards> minus_lt{}, minus_le{};
+  int i_lt = 0, i_le = 0;
+  uint16_t level = 0;  // ranks are > 0
+  auto add = [&](double& s, std::array<double, kNumCards>& m, int o) {
+    const double p = double(reach[o]);
+    s += p;
+    m[oh[o].c1] += p;
+    m[oh[o].c2] += p;
+  };
+  const double a_win = amounts[0], a_tie = amounts[1], a_lose = amounts[2];
+  for (int k = 0; k < ntv; ++k) {
+    const int i = ts[k];
+    const uint16_t r = ix.trav_rank(ub, i);
+    if (r > level) {
+      level = r;
+      if (i_lt < i_le) {
+        sum_lt = sum_le;
+        minus_lt = minus_le;
+        i_lt = i_le;
+      }
+      while (i_lt < nv && ix.opp_rank(ub, opp[i_lt]) < r) add(sum_lt, minus_lt, opp[i_lt++]);
+      if (i_le < i_lt) {
+        sum_le = sum_lt;
+        minus_le = minus_lt;
+        i_le = i_lt;
+      }
+      while (i_le < nv && ix.opp_rank(ub, opp[i_le]) == r) add(sum_le, minus_le, opp[i_le++]);
+    }
+    const Card c1 = th[i].c1, c2 = th[i].c2;
+    const double total = sum - minus[c1] - minus[c2];
+    const double win = sum_lt - minus_lt[c1] - minus_lt[c2];
+    const double tie = sum_le - minus_le[c1] - minus_le[c2];
+    const double same_reach = same[i] >= 0 ? double(reach[same[i]]) : 0.0;
+    const double v = a_win * win + a_tie * (tie - win + same_reach) + a_lose * (total - tie);
+    out[i] = float(v);
   }
 }
 

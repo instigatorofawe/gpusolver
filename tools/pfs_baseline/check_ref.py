@@ -8,9 +8,10 @@ Checks, independently of postflop-solver:
   * range strings equal tests/test_data.hpp's kSrpOopRange / kSrpIpRange (when the file uses them);
   * hand lists equal our own expansion of the range strings minus board-blocked combos, in pfs order
     (ascending (low card id, high card id), card id = 4 * rank + suit, suits c < d < h < s), and agree
-    with bench/data/srp_btn_bb_QsJh2h.txt when the board starts with QsJh2h;
+    with bench/data/srp_btn_bb_QsJh2h.txt when the board starts with QsJh2h and the ranges are the SRP ones;
   * ev <p> == sum_i nw_i * hand_ev[p][i] / sum_i nw_i with nw_i = w_i * sum_{j compatible} w_j, and
-    ev oop + ev ip == pot; the same weighted averages of hand_eq sum to 1;
+    ev oop + ev ip == pot (with rake: pot minus a rake between that of the starting pot and that of the
+    largest pot); the same weighted averages of hand_eq sum to 1;
   * per hand: 0 <= hand_eq <= 1 and pot/2 - stack <= hand_ev <= pot/2 + stack; on a river board,
     hand_eq equals our own brute-force showdown equity (pins its normalization);
   * trace iterations increase; exploitability >= 0;
@@ -241,6 +242,13 @@ class Checker:
             if t[0] != st or len(t[1].split(";")) != 4:
                 self.err("bad sizes line for %s: %s" % (st, t))
         thr = [float(x) for x in take("thresholds", 3)]
+        rake_rate, rake_cap = 0.0, 0.0
+        if peek() == "rake":
+            t = take("rake", 2)
+            rake_rate, rake_cap = float(t[0]), float(t[1])  # cap "inf" = no cap
+            if not (0 <= rake_rate <= 1) or not rake_cap >= 0:
+                self.err("bad rake %s" % t)
+        raked = rake_rate > 0 and rake_cap > 0
         ranges = {}
         for p in ("oop", "ip"):
             t = take("range", 2)
@@ -289,7 +297,8 @@ class Checker:
                 self.err("hands %s differ from our range expansion (%d vs %d)" % (p, len(hands[p]), len(exp_s)))
             ids[p] = [tuple(sorted(parse_cards(h))) for h in hands[p]]
         bench = read_bench_hands()
-        if bench and board_s.startswith("QsJh2h"):
+        srp = ranges["oop"] == tr.get("kSrpOopRange") and ranges["ip"] == tr.get("kSrpIpRange")
+        if bench and srp and board_s.startswith("QsJh2h"):
             extra = set(board[3:])
             for p in ("oop", "ip"):
                 want = [h for h in bench[p] if not (set(parse_cards(h)) & extra)]
@@ -316,8 +325,17 @@ class Checker:
                 self.err("ev %s = %.6f but weighted hand_ev average = %.6f" % (p, ev[p], avg[p]))
             if any(not math.isfinite(v) for v in hand_ev[p] + hand_eq[p]):
                 self.err("non-finite hand values for %s" % p)
-        if abs(ev["oop"] + ev["ip"] - pot) > 1e-5 * pot:
-            self.err("ev oop + ev ip = %.6f != pot %d" % (ev["oop"] + ev["ip"], pot))
+        if not raked:
+            if abs(ev["oop"] + ev["ip"] - pot) > 1e-5 * pot:
+                self.err("ev oop + ev ip = %.6f != pot %d" % (ev["oop"] + ev["ip"], pot))
+        else:
+            # Raked: the EVs sum to the pot minus the expected rake, which is at least the rake of the
+            # smallest pot and at most that of the largest (pot + 2 stacks).
+            lo_rake = min(pot * rake_rate, rake_cap)
+            hi_rake = min((pot + 2 * stack) * rake_rate, rake_cap)
+            total = ev["oop"] + ev["ip"]
+            if not (pot - hi_rake - 1e-5 * pot <= total <= pot - lo_rake + 1e-5 * pot):
+                self.err("raked: ev oop + ev ip = %.6f outside [pot - %.4f, pot - %.4f]" % (total, hi_rake, lo_rake))
         eqsum = sum(sum(w * v for w, v in zip(nw[p], hand_eq[p])) / sum(nw[p]) for p in ("oop", "ip"))
         if abs(eqsum - 1.0) > 1e-5:
             self.err("weighted hand_eq averages sum to %.7f, not 1" % eqsum)

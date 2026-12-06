@@ -72,6 +72,7 @@ struct TermGroup {  // up to 4 terminals of one kind (lanes); padding lanes read
   uint in[4];
   uint out[4];
   float pay[4];
+  float rk[4];  // raked showdowns: -rake / 2 / N (0 otherwise)
 };
 
 constant constexpr uint kSegCount = 54;
@@ -111,7 +112,9 @@ template <> inline float4 lane_pay<4>(thread const float* p) { return float4(p[0
 
 inline float pos(float x) { return x > 0.0f ? x : 0.0f; }
 
-template <int L>
+// Raked (docs/design/rake.md): showdowns add rk x (compatible opponent reach); a separate pipeline
+// (river_train_rk_l<L>), so the unraked kernel carries no rake code.
+template <int L, bool Raked>
 kernel void river_train(device char* arena [[buffer(0)]],
                         device const SubtreeProg* progs [[buffer(1)]],
                         device const DecOp* decs [[buffer(2)]],
@@ -216,6 +219,27 @@ kernel void river_train(device char* arena [[buffer(0)]],
       threadgroup_barrier(mem_flags::mem_threadgroup);
       const V pay = lane_pay<L>(tgp.pay);
       const V total = P[len / 3];
+      if (Raked) {
+        // Raked: pay x (win - lose) + rk x (all compatible opponent reach: total - per-card sums + same hand).
+        // Reads the same hand's reach (another thread's entry), so raked showdowns never run in place.
+        const V rk = lane_pay<L>(tgp.rk);
+        for (uint i = tid; i < nt; i += T) {
+          const TravLookup Lk = lk[i];
+          V v = V(0.f);
+          if (Lk.valid) {
+            const V s1 = P[seg[1 + Lk.c1]], e1 = P[seg[2 + Lk.c1]];
+            const V s2 = P[seg[1 + Lk.c2]], e2 = P[seg[2 + Lk.c2]];
+            const V win = P[Lk.g_lt] - (P[Lk.c1_lt] - s1) - (P[Lk.c2_lt] - s2);
+            const V lose = (total - P[Lk.g_le]) - (e1 - P[Lk.c1_le]) - (e2 - P[Lk.c2_le]);
+            const short sh = same_hand[i];
+            const V same = sh >= 0 ? gather<L>(W, ss, tgp.in, uint(sh)) : V(0.f);
+            const V all = total - (e1 - s1) - (e2 - s2) + same;
+            v = pay * (win - lose) + rk * all;
+          }
+          scatter<L>(W, ss, tgp.out, i, v);
+        }
+        continue;
+      }
       for (uint i = tid; i < nt; i += T) {
         const TravLookup Lk = lk[i];
         V v = V(0.f);
@@ -312,12 +336,15 @@ kernel void river_train(device char* arena [[buffer(0)]],
   }
 }
 
-#define GS_INSTANTIATE_RIVER(L)                                                                             \
-  template [[host_name("river_train_l" #L)]] kernel void river_train<L>(                                  \
+#define GS_INSTANTIATE_RIVER_(L, RK, NAME)                                                                  \
+  template [[host_name(NAME)]] kernel void river_train<L, RK>(                                               \
       device char*, device const SubtreeProg*, device const DecOp*, device const uint2*, device const TermGroup*, \
       device const uint4*, device float*, device float*, device atomic_uint*, constant RiverParams&,         \
       device const ushort*, device const ushort*, device const TravLookup*, device const short*,             \
       device const ushort*, threadgroup typename LaneT<L>::T*, uint, uint, uint, uint, uint, uint);
+#define GS_INSTANTIATE_RIVER(L)                       \
+  GS_INSTANTIATE_RIVER_(L, false, "river_train_l" #L) \
+  GS_INSTANTIATE_RIVER_(L, true, "river_train_rk_l" #L)
 GS_INSTANTIATE_RIVER(1)
 GS_INSTANTIATE_RIVER(2)
 GS_INSTANTIATE_RIVER(4)

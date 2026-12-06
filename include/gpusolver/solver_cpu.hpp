@@ -64,6 +64,7 @@ class CpuSolver final : public Solver {
   uint32_t iterations() const override;
 
   std::array<double, 2> best_response_values() override;
+  std::array<double, 2> current_values() override;
   RootValues root_values() override;
 
   const ActionTree& tree() const override;

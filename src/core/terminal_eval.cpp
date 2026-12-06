@@ -378,15 +378,18 @@ struct alignas(64) ScanScratch {
   V4 R[plane_stride(kNumCombos + 1) * kMaxQuads];
   V4 P[plane_stride(kMaxConcat + 1) * kMaxQuads];
   V4 A[plane_stride(kNumCards) * kMaxQuads];
+  V4 B[plane_stride(kNumCards) * kMaxQuads];  // raked showdowns: per-card opponent reach - total / 2
 };
 ScanScratch& scan_scratch() {
   thread_local static ScanScratch s;
   return s;
 }
 
-template <int Q>
+// Raked = true (raked showdowns): out = payoff * (win - lose) + rake * (compatible opponent reach), the
+// second term from per-card sums of the same prefix array: total - csum[c1] - csum[c2] + reach[same hand].
+template <int Q, bool Raked>
 void showdown_lanes(const RiverTerminalIndex& ix, int b, const float* const* reach, const float* payoff,
-                    float* const* out) {
+                    const float* rake, float* const* out) {
   ScanScratch& S = scan_scratch();
   const int nt = ix.n_trav(), no = ix.n_opp(), nv = ix.n_valid_opp(b);
   const uint16_t* order = &ix.concat_order()[size_t(b) * ix.concat_stride()];
@@ -422,8 +425,18 @@ void showdown_lanes(const RiverTerminalIndex& ix, int b, const float* const* rea
     const V4 half_total = 0.5f * P.p[g][nv];
     for (int cc = 0; cc < kNumCards; ++cc) A.p[g][cc] = P.p[g][seg[1 + cc]] + P.p[g][seg[2 + cc]] - half_total;
   }
+  [[maybe_unused]] const int16_t* same = ix.same_hand().data();
+  [[maybe_unused]] const Planes<Q> B(S.B, plane_stride(kNumCards));
+  if constexpr (Raked) {
+    for (int g = 0; g < Q; ++g) {
+      const V4 half_total = 0.5f * P.p[g][nv];
+      for (int cc = 0; cc < kNumCards; ++cc)
+        B.p[g][cc] = (P.p[g][seg[2 + cc]] - P.p[g][seg[1 + cc]]) - half_total;
+    }
+  }
 
   const Lane<Q> pay = load_payoff<Q>(payoff);
+  [[maybe_unused]] const Lane<Q> rk = Raked ? load_payoff<Q>(rake) : zero_lane<Q>();
   auto hand = [&](int i) {
     const LookupFields L(lk[i]);
     Lane<Q> x;
@@ -432,7 +445,18 @@ void showdown_lanes(const RiverTerminalIndex& ix, int b, const float* const* rea
       x.q[g] = (Pg[L.g_lt()] + Pg[L.g_le()]) - (Pg[L.c1_lt()] + Pg[L.c1_le()]) - (Pg[L.c2_lt()] + Pg[L.c2_le()]) +
                (A.p[g][L.c1()] + A.p[g][L.c2()]);
     }
-    return masked_scale<Q>(x, pay, L.valid());
+    if constexpr (Raked) {
+      const int sh = same[i] >= 0 ? same[i] : no;  // R[no] is zero
+      const U4 m = U4(0u - uint32_t(L.valid() != 0));
+      Lane<Q> r;
+      for (int g = 0; g < Q; ++g) {
+        const V4 total = R.p[g][sh] - (B.p[g][L.c1()] + B.p[g][L.c2()]);
+        r.q[g] = V4(U4(x.q[g] * pay.q[g] + total * rk.q[g]) & m);
+      }
+      return r;
+    } else {
+      return masked_scale<Q>(x, pay, L.valid());
+    }
   };
   int i = 0;
   for (; i + 4 <= nt; i += 4) {
@@ -500,7 +524,10 @@ void fold_lanes(const RiverTerminalIndex& ix, int b, const float* const* reach, 
   for (; i < nt; ++i) store_one<Q>(out, i, hand(i));
 }
 
-void showdown_scan1(const RiverTerminalIndex& ix, int b, const float* reach, float payoff, float* out) {
+// Raked (rake != 0): adds rake * (compatible opponent reach); the same-hand reach is staged first, so out may
+// alias reach as in the unraked kernel.
+void showdown_scan1(const RiverTerminalIndex& ix, int b, const float* reach, float payoff, float* out,
+                    float rake = 0.f) {
   thread_local static float P[kMaxConcat + 1];  // exclusive prefix over concat order
   const int nt = ix.n_trav(), nv = ix.n_valid_opp(b);
   const uint16_t* order = &ix.concat_order()[size_t(b) * ix.concat_stride()];
@@ -514,6 +541,25 @@ void showdown_scan1(const RiverTerminalIndex& ix, int b, const float* reach, flo
   }
   P[len] = acc;
   const float total = P[nv];
+  if (rake != 0.f) {
+    thread_local static float sv[kNumCombos];
+    const auto& same = ix.same_hand();
+    for (int i = 0; i < nt; ++i) sv[i] = same[i] >= 0 ? reach[same[i]] : 0.f;
+    for (int i = 0; i < nt; ++i) {
+      const TravLookup L = lk[i];
+      float v = 0;
+      if (L.valid) {
+        const int s1 = seg[1 + L.c1], e1 = seg[2 + L.c1];
+        const int s2 = seg[1 + L.c2], e2 = seg[2 + L.c2];
+        const float win = P[L.g_lt] - (P[L.c1_lt] - P[s1]) - (P[L.c2_lt] - P[s2]);
+        const float lose = (total - P[L.g_le]) - (P[e1] - P[L.c1_le]) - (P[e2] - P[L.c2_le]);
+        const float all = total - (P[e1] - P[s1]) - (P[e2] - P[s2]) + sv[i];
+        v = payoff * (win - lose) + rake * all;
+      }
+      out[i] = v;
+    }
+    return;
+  }
   for (int i = 0; i < nt; ++i) {
     const TravLookup L = lk[i];
     float v = 0;
@@ -558,7 +604,14 @@ template <int W>
 void showdown_scan(const RiverTerminalIndex& ix, int b, const float* const* reach, const float* payoff,
                    float* const* out) {
   if constexpr (W == 1) showdown_scan1(ix, b, reach[0], payoff[0], out[0]);
-  else showdown_lanes<W / 4>(ix, b, reach, payoff, out);
+  else showdown_lanes<W / 4, false>(ix, b, reach, payoff, nullptr, out);
+}
+
+template <int W>
+void showdown_scan_raked(const RiverTerminalIndex& ix, int b, const float* const* reach, const float* payoff,
+                         const float* rake, float* const* out) {
+  if constexpr (W == 1) showdown_scan1(ix, b, reach[0], payoff[0], out[0], rake[0]);
+  else showdown_lanes<W / 4, true>(ix, b, reach, payoff, rake, out);
 }
 
 template <int W>
@@ -571,7 +624,9 @@ void fold_scan(const RiverTerminalIndex& ix, int b, const float* const* reach, c
 #define GS_INSTANTIATE_SCAN(W)                                                                              \
   template void showdown_scan<W>(const RiverTerminalIndex&, int, const float* const*, const float*,       \
                                  float* const*);                                                          \
-  template void fold_scan<W>(const RiverTerminalIndex&, int, const float* const*, const float*, float* const*);
+  template void fold_scan<W>(const RiverTerminalIndex&, int, const float* const*, const float*, float* const*); \
+  template void showdown_scan_raked<W>(const RiverTerminalIndex&, int, const float* const*, const float*,     \
+                                       const float*, float* const*);
 GS_INSTANTIATE_SCAN(1)
 GS_INSTANTIATE_SCAN(4)
 GS_INSTANTIATE_SCAN(8)

@@ -50,11 +50,12 @@ struct TermGroup {
   uint32_t in[4] = {};
   uint32_t out[4] = {};
   float pay[4] = {};
+  float rk[4] = {};  // raked showdowns: SpotData::rake_pay (0 otherwise)
 };
 static_assert(sizeof(RiverParams) == 64);
 static_assert(sizeof(SubtreeProg) == 48);
 static_assert(sizeof(DecOp) == 56);
-static_assert(sizeof(TermGroup) == 48);
+static_assert(sizeof(TermGroup) == 64);
 
 }  // namespace metal
 
@@ -205,11 +206,14 @@ void HybridSolver::Impl::build_program(int p, std::vector<metal::SubtreeProg>& P
                          tree.node(uint32_t(N.parent)).player == p;
       owner[n] = alias ? owner[uint32_t(N.parent)] : own[n];
     }
-    // cfv rows: a fold whose reach is in its own row gets a second row (the fold step reads the reach of the
-    // same combo while writing, so it never runs in place); everything else is in its own row.
+    // cfv rows: a fold (or, with rake, a showdown) whose reach is in its own row gets a second row (those steps
+    // read the reach of the same combo while writing, so they never run in place); everything else is in its
+    // own row.
+    const bool raked = eng.spot.raked;
     for (uint32_t n : nodes) {
       const TreeNode& N = tree.node(n);
-      cfv[n] = N.kind == NodeKind::kFold && owner[n] == own[n] ? rows++ : own[n];
+      const bool reads_same = N.kind == NodeKind::kFold || (raked && N.kind == NodeKind::kShowdown);
+      cfv[n] = reads_same && owner[n] == own[n] ? rows++ : own[n];
     }
     const uint32_t zero = rows, junk = rows + 1;
     max_rows = std::max(max_rows, rows + 2);
@@ -256,8 +260,9 @@ void HybridSolver::Impl::build_program(int p, std::vector<metal::SubtreeProg>& P
           g.in[l] = real ? owner[n] : zero;
           g.out[l] = real ? cfv[n] : junk;
           g.pay[l] = real ? eng.spot.payoff[size_t(p)][n] : 0.f;
-          if (real && nk == NodeKind::kFold && g.in[l] == g.out[l])
-            throw std::logic_error("HybridSolver: fold row aliasing");
+          g.rk[l] = real && raked && nk == NodeKind::kShowdown ? eng.spot.rake_pay[n] : 0.f;
+          if (real && (nk == NodeKind::kFold || raked) && g.in[l] == g.out[l])
+            throw std::logic_error("HybridSolver: terminal row aliasing");
         }
         TG.push_back(g);
       }
@@ -286,7 +291,8 @@ void HybridSolver::Impl::setup_gpu() {
   if (lanes == 0) lanes = fits(4) ? 4 : fits(2) ? 2 : 1;
   if (!fits(lanes))
     throw std::runtime_error("HybridSolver: threadgroup memory exceeds the device limit (use fewer gpu_lanes)");
-  pso = ctx->pipeline("river_train_l" + std::to_string(lanes));
+  // Raked spots use the kernel variant with raked showdowns (docs/design/rake.md).
+  pso = ctx->pipeline((eng.spot.raked ? "river_train_rk_l" : "river_train_l") + std::to_string(lanes));
   if (NSUInteger(threads) > pso.maxTotalThreadsPerThreadgroup)
     throw std::invalid_argument("HybridSolver: gpu_threads exceeds the kernel's limit (" +
                                 std::to_string(pso.maxTotalThreadsPerThreadgroup) + ")");
@@ -564,6 +570,7 @@ uint32_t HybridSolver::iterations() const { return impl_->eng.iteration; }
 
 void HybridSolver::iterate(int n) { impl_->eng.iterate(n); }
 std::array<double, 2> HybridSolver::best_response_values() { return impl_->eng.best_response_values(); }
+std::array<double, 2> HybridSolver::current_values() { return impl_->eng.current_values(); }
 RootValues HybridSolver::root_values() { return impl_->eng.root_values(); }
 
 const ActionTree& HybridSolver::tree() const { return *impl_->eng.tree; }

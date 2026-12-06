@@ -10,6 +10,7 @@
 //   stack <int>
 //   sizes <street> <oop_bet>;<oop_raise>;<ip_bet>;<ip_raise>   one per street from the initial one; '-' = none
 //   thresholds <add_allin> <force_allin> <merging>
+//   rake <rate> <cap>                  optional, absent = no rake; pfs rake_rate / rake_cap ("inf" = none)
 //   range oop <range>  /  range ip <range>
 //   hands oop <n> <hole> ...  /  hands ip <n> <hole> ...        pfs private_cards order
 //   iterations <n>
@@ -55,6 +56,7 @@ struct PfsRef {
   std::array<std::array<std::string, 4>, kNumStreets> sizes{};
   std::array<bool, kNumStreets> has_sizes{};
   double add_allin = 0, force_allin = 0, merging = 0;
+  double rake_rate = 0, rake_cap = 0;  // pfs TreeConfig fields (absent record: 0 / 0 = no rake)
   std::array<std::string, 2> range;
   std::array<std::vector<Hole>, 2> hands;
   int iterations = 0;
@@ -64,7 +66,8 @@ struct PfsRef {
   std::array<std::vector<float>, 2> hand_ev, hand_eq;
   std::vector<PfsRefNode> nodes;  // empty unless the file is a full dump (or nodes were skipped)
 
-  // The bet tree of the spot (sizes, thresholds; no donk sizes). Throws std::invalid_argument on bad sizes.
+  // The bet tree of the spot (sizes, thresholds, rake; no donk sizes). Throws std::invalid_argument on bad
+  // sizes.
   TreeConfig tree_config() const;
 };
 

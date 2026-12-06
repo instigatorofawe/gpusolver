@@ -175,6 +175,8 @@ void TreeConfig::validate() const {
   if (!(force_allin_threshold >= 0) || !std::isfinite(force_allin_threshold))
     bad("force_allin_threshold must be >= 0");
   if (!(merging_threshold >= 0) || !std::isfinite(merging_threshold)) bad("merging_threshold must be >= 0");
+  if (!(rake_rate >= 0 && rake_rate <= 1)) bad("rake_rate must be in [0, 1]");
+  if (!(rake_cap >= 0)) bad("rake_cap must be >= 0 (infinity = no cap)");
   // The same per-kind ranges the parser enforces, for sizes built in code.
   auto check_list = [&](const std::vector<BetSize>& list, bool for_raise, const std::string& where) {
     for (const BetSize& b : list) {

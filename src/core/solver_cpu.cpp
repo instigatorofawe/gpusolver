@@ -295,6 +295,7 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
             L.in.push_back(real ? owner[p][mine[i]] : zero);
             L.out.push_back(real ? slot[mine[i]] : junk);
             L.pay.push_back(real ? spot.payoff[p][mine[i]] : 0.f);
+            if (spot.raked && nk == NodeKind::kShowdown) L.rk.push_back(real ? spot.rake_pay[mine[i]] : 0.f);
           }
         }
       }
@@ -675,8 +676,14 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
         in[l] = row(L.in[first + l]);
         out[l] = row(L.out[first + l]);
       }
-      if (w == 8) showdown_scan<8>(ix, ub, in, &L.pay[first], out);
-      else showdown_scan<4>(ix, ub, in, &L.pay[first], out);
+      if (!L.rk.empty()) {  // raked (docs/design/rake.md)
+        if (w == 8) showdown_scan_raked<8>(ix, ub, in, &L.pay[first], &L.rk[first], out);
+        else showdown_scan_raked<4>(ix, ub, in, &L.pay[first], &L.rk[first], out);
+      } else if (w == 8) {
+        showdown_scan<8>(ix, ub, in, &L.pay[first], out);
+      } else {
+        showdown_scan<4>(ix, ub, in, &L.pay[first], out);
+      }
     }
   }
   {
@@ -878,6 +885,15 @@ std::array<double, 2> CpuEngine::best_response_values() {
   return br;
 }
 
+std::array<double, 2> CpuEngine::current_values() {
+  std::array<double, 2> ev{};
+  for (int p = 0; p < 2; ++p) {
+    traverse<Mode::kAverage>(p);
+    for (int i = 0; i < nh[p]; ++i) ev[p] += double(spot.weights[p][i]) * double(root_cfv[p][i]);
+  }
+  return ev;
+}
+
 RootValues CpuEngine::root_values() {
   if (equity[0].empty()) equity = detail::root_equities(spot, root_board);
   for (int p = 0; p < 2; ++p) traverse<Mode::kAverage>(p);
@@ -911,6 +927,7 @@ uint32_t CpuSolver::iterations() const { return impl_->iteration; }
 
 void CpuSolver::iterate(int n) { impl_->iterate(n); }
 std::array<double, 2> CpuSolver::best_response_values() { return impl_->best_response_values(); }
+std::array<double, 2> CpuSolver::current_values() { return impl_->current_values(); }
 RootValues CpuSolver::root_values() { return impl_->root_values(); }
 
 const ActionTree& CpuSolver::tree() const { return *impl_->tree; }
