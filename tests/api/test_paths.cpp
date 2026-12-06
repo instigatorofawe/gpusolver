@@ -32,7 +32,7 @@ std::string read_file(const std::string& p) {
 void run_vectors(const std::string& name, size_t min_matched) {
   const std::string spot_doc = read_file(fixture("schemas/examples/" + name + ".ispot"));
   Status st;
-  Job* job = job_create("hu_postflop", st);
+  Job* job = job_create("hu_postflop_stub", st);
   CHECK(job != nullptr);
   if (!job) return;
   CHECK(job->build(spot_doc, {}).ok());  // the stub's tolerant scanner reads board/pot/stack from the doc

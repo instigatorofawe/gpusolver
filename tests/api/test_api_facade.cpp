@@ -1,5 +1,7 @@
-// Contract C1 (facade over the W0 stub) and C8 (JobCore driven through the facade).
+// Contract C1 (facade over the W0 stub, engine id "hu_postflop_stub") and C8 (JobCore driven through the
+// facade). api_engine_hu_* drive the real HU engine ("hu_postflop") end to end.
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <thread>
 #include <unistd.h>
@@ -59,7 +61,7 @@ TEST(api_engines_registry) {
 
 TEST(api_job_lifecycle_build_go_stop) {
   Status st;
-  JobRef job(job_create("hu_postflop", st));
+  JobRef job(job_create("hu_postflop_stub", st));
   CHECK(st.ok());
   CHECK(bool(job));
   if (!job) return;
@@ -144,7 +146,7 @@ TEST(api_job_lifecycle_build_go_stop) {
 
 TEST(api_job_build_failure) {
   Status st;
-  JobRef job(job_create("hu_postflop", st));
+  JobRef job(job_create("hu_postflop_stub", st));
   CHECK(job->build(R"({"schema":"gs.spot/1","start":{"board":"QsQs2h"}})", {}).ok());
   Progress p = wait_for(*job.p, JobState::kFailed);
   CHECK(p.state == JobState::kFailed);
@@ -159,7 +161,7 @@ TEST(api_job_build_rejects_malformed_spot) {
   for (const char* bad : {"{not json", "[1,2]", R"({"schema":"gs.spot/1")", R"({"start":{"board":"QsJh2h"}})",
                           R"({"schema":"gs.spot/1"} trailing)"}) {
     Status st;
-    JobRef job(job_create("hu_postflop", st));
+    JobRef job(job_create("hu_postflop_stub", st));
     CHECK(job->build(bad, {}).ok());  // accepted; the worker fails the build
     Progress p = wait_for(*job.p, JobState::kFailed);
     CHECK(p.state == JobState::kFailed);
@@ -190,7 +192,7 @@ TEST(api_job_warming_phase_and_max_iterations) {
 
 TEST(api_solution_queries_and_paths) {
   Status st;
-  JobRef job(job_create("hu_postflop", st));
+  JobRef job(job_create("hu_postflop_stub", st));
   job->build("", {});
   wait_for(*job.p, JobState::kReady);
   SolRef sol(job->solution());
@@ -242,7 +244,7 @@ TEST(api_solution_queries_and_paths) {
 
 TEST(api_save_probe_open) {
   Status st;
-  JobRef job(job_create("hu_postflop", st));
+  JobRef job(job_create("hu_postflop_stub", st));
   job->build("", {});
   wait_for(*job.p, JobState::kReady);
   const std::string file = tmp_path("s.isol");
@@ -289,6 +291,61 @@ TEST(api_save_probe_open) {
   std::remove(bad.c_str());
 }
 
+// The facade's "hu_postflop" is the HU engine: Build -> Go -> Finished -> Standard save (E7a writer, atomic)
+// -> probe -> solution_open, on the tiny river spot of the gs.sol goldens. Default backend (hybrid: Metal where
+// built, else the logged cpu fallback).
+TEST(api_engine_hu_solve_save_open) {
+  std::string spot;
+  {
+    std::FILE* f = std::fopen(GPUSOLVER_SOURCE_DIR "/tests/fixtures/gsol/golden_river.spot.json", "rb");
+    CHECK(f != nullptr);
+    if (!f) return;
+    char buf[4096];
+    for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) spot.append(buf, n);
+    std::fclose(f);
+  }
+  Status st;
+  JobRef job(job_create("hu_postflop", st));
+  CHECK(st.ok() && bool(job));
+  if (!job) return;
+  CHECK(job->build(spot, {}).ok());
+  Progress p = wait_for(*job.p, JobState::kReady, 60);
+  CHECK(p.state == JobState::kReady);
+  CHECK(p.backend == "cpu" || p.backend == "hybrid");
+  SolRef live(job->solution());
+  CHECK(bool(live) && (live->capabilities().save_modes & (1u << uint32_t(SaveMode::kStandard))) != 0);
+  Targets t;
+  t.target_metric = 0;
+  t.max_iterations = 40;
+  CHECK(job->go(t).ok());
+  p = wait_for(*job.p, JobState::kFinished, 60);
+  CHECK(p.state == JobState::kFinished);
+  CHECK_EQ(p.iteration, uint32_t(40));
+  CHECK(p.stop_reason == "max iterations");
+  const std::string file = tmp_path("engine.isol");
+  CHECK(job->save(file, SaveMode::kNoRivers).status.code == Code::kUnsupported);
+  const SaveResult r = job->save(file, SaveMode::kStandard);
+  CHECK(r.status.ok());
+  if (!r.status.ok()) std::fprintf(stderr, "  save: %s\n", r.status.message.c_str());
+  CHECK(r.bytes > 0 && r.solution_id.size() == 36);
+  const SolutionProbe pr = probe_solution(file);
+  CHECK(pr.status.ok());
+  CHECK(pr.header_json.find("\"spot_key\":\"1:") != std::string::npos);
+  CHECK(pr.header_json.find("\"iterations\":40") != std::string::npos);
+  SolRef loaded(solution_open(file, 0, st));
+  CHECK(st.ok() && bool(loaded));
+  if (loaded) {
+    NodeQuery q;
+    q.path = "-";
+    const NavResult a = live->navigate(q), b = loaded->navigate(q);
+    CHECK(a.status.ok() && b.status.ok());
+    CHECK_EQ(a.node.strategy.size(), b.node.strategy.size());
+    for (size_t i = 0; i < a.node.strategy.size() && i < b.node.strategy.size(); ++i)
+      CHECK(std::fabs(a.node.strategy[i] - b.node.strategy[i]) <= 1.0 / 65535 + 1e-6);
+  }
+  std::remove(file.c_str());
+}
+
 TEST(api_store_stub) {
   Status st;
   StoreRef s(store_open("/tmp", st));
@@ -312,7 +369,7 @@ TEST(api_estimate) {
 // Release from another thread than the creator while running: no join on the releasing thread, no crash.
 TEST(api_job_release_while_running) {
   Status st;
-  Job* j = job_create("hu_postflop", st);
+  Job* j = job_create("hu_postflop_stub", st);
   j->build("", {});
   wait_for(*j, JobState::kReady);
   Solution* s = j->solution();

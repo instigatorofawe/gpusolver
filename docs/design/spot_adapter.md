@@ -185,9 +185,9 @@ solves it with `CpuSolver`.
 
 `engines()` returns `hu_engine_info()`: id `hu_postflop`, metrics, primary metric, capabilities, and
 `options_schema_json` for `engine_json` = `{"backend": "hybrid" | "cpu", "isomorphism": bool}` (unknown
-members are rejected by `parse_engine_json`). The version string stays `0.1.0-stub` while the backend factory
-still serves the W0 stub; E5 drops the suffix when it wires the HU backend (it regenerates the C7 fixtures
-anyway). The backend factory itself (`detail::backend_factory`) is unchanged: E1 / E5 own it.
+members are rejected by `parse_engine_json`). The version string was `0.1.0-stub` while the backend factory
+served the W0 stub; it is `0.1.0` since P2 registered the HU backend under `hu_postflop` (2026-12-05;
+multiplatform.md §6). The stub stays behind test engine ids (`hu_postflop_stub`, `hu_postflop_fixtures`).
 
 ## 9. Deviations from gui.md / the W0 contracts
 

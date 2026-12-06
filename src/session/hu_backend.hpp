@@ -20,7 +20,8 @@
 // Queries: the E1/E2 implementation in hu_queries.cpp reads instances the engine solved directly (canonical
 // engine paths, no isomorphic-card remapping, Pio ids printed but not parsed). E3 replaces resolve /
 // navigate / line / node / chance / canonical_path with the full C4 resolver; it builds on solver(),
-// values() and spot(), and on fill_values() for the C5 value fields. save() returns kUnsupported until E7a.
+// values() and spot(), and on fill_values() for the C5 value fields. save() writes a Standard gs.sol/1 file
+// through the E7a writer (solfile::save_solve).
 #pragma once
 
 #include <array>
@@ -90,6 +91,7 @@ class HuBackend final : public SolveBackend {
 
  private:
   api::NodeHeader header(NodeRef at) const;
+  std::string options_json() const;  // the engine options (provenance)
   std::optional<NodeRef> find(const std::string& path, api::Status& st) const;
 
   HuBackendOptions opts_;

@@ -1,0 +1,310 @@
+// isolver solve: check -> estimate -> Job build -> go -> progress on stderr -> save (Standard .isol).
+//
+// SIGINT / SIGTERM ask the job to stop at the next batch boundary (Job::stop); the solve is then saved as
+// usual. A second signal, either of the two, ends the process at once without saving.
+//
+// The output path is checked before the build; if the final save still fails (the directory went away, the
+// disk filled up), the solve is saved to the temporary directory instead and the command exits 1.
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <system_error>
+
+#include "cli.hpp"
+#include "engine_opts.hpp"
+#include "gpusolver/api/engine.hpp"
+
+namespace isolver {
+
+namespace {
+
+const char* const kHelp =
+    "usage: isolver solve SPOT -o OUT.isol [options]\n"
+    "\n"
+    "Solves a gs.spot/1 file (or an .ispot document, whose engine options and targets are the defaults;\n"
+    "'-' reads stdin) and saves the solution. Progress goes to stderr. Ctrl-C stops at the next batch\n"
+    "boundary and still saves; a second Ctrl-C (or SIGTERM) quits without saving.\n"
+    "\n"
+    "Options:\n"
+    "  -o, --output FILE     solution file to write (written atomically; its directory is checked before\n"
+    "                        the build, and a save that still fails goes to the temporary directory)\n"
+    "  --backend B           hybrid (default: GPU + CPU where the build has a GPU backend, otherwise the\n"
+    "                        engine falls back to cpu and says so) or cpu\n"
+    "  --target PCT          stop at this exploitability, % of the starting pot (default 0.3; '0.3%' works)\n"
+    "  --max-iters N         stop after N iterations (default: no limit)\n"
+    "  --max-seconds S       stop after S seconds of solving (default: no limit)\n"
+    "  --threads N           worker threads (default 0 = all cores)\n"
+    "  --perf P              background, balanced (default) or max: thread priority\n"
+    "  --no-isomorphism      solve without suit isomorphism\n"
+    "  --save MODE           standard (default); full, no-rivers and no-turns are not available yet\n"
+    "  -q, --quiet           only errors and the backend fallback note\n"
+    "  -v, --verbose         the engine's full log, including every exploitability measurement\n"
+    "  -h, --help            show this help\n"
+    "\n"
+    "Exit codes: 0 saved (also after Ctrl-C), 1 error, 2 usage error.\n";
+
+// Signals received while solving. The first asks for a stop; the handler answers any later one, SIGINT or
+// SIGTERM, with that signal's default action (the process ends, nothing is saved). Counting instead of
+// resetting the handlers makes "Ctrl-C, then kill" quit as well, even when the second signal interrupts the
+// handler of the first. Lock-free atomics, std::signal for the signal being handled and raise are
+// async-signal-safe (C++17 [support.signal], POSIX). On Windows the CRT resets SIGINT to the default before
+// calling the handler, so the second Ctrl-C ends the process there too.
+std::atomic<int> g_signals{0};
+static_assert(std::atomic<int>::is_always_lock_free);
+extern "C" void on_signal(int sig) {
+  if (g_signals.fetch_add(1) == 0) return;
+  std::signal(sig, SIG_DFL);
+  std::raise(sig);
+}
+
+// Installs the SIGINT / SIGTERM handlers; restores the previous ones on exit.
+class SignalScope {
+ public:
+  SignalScope() {
+    g_signals = 0;
+    old_int_ = std::signal(SIGINT, on_signal);
+    old_term_ = std::signal(SIGTERM, on_signal);
+  }
+  ~SignalScope() {
+    std::signal(SIGINT, old_int_ == SIG_ERR ? SIG_DFL : old_int_);
+    std::signal(SIGTERM, old_term_ == SIG_ERR ? SIG_DFL : old_term_);
+  }
+  SignalScope(const SignalScope&) = delete;
+  SignalScope& operator=(const SignalScope&) = delete;
+
+ private:
+  using Handler = void (*)(int);
+  Handler old_int_ = SIG_DFL, old_term_ = SIG_DFL;
+};
+
+// Where a solve goes when the output path fails at save time: the temporary directory, under a name that
+// does not replace anything there.
+std::string rescue_path(const std::string& out) {
+  std::error_code ec;
+  const std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
+  if (ec) return {};
+  const std::filesystem::path name = std::filesystem::path(out).filename();
+  return (dir / ("isolver-" + unique_suffix() + "-" + (name.empty() ? std::string("solve.isol") : name.string())))
+      .string();
+}
+
+// Owns the +1 reference from job_create; frees the arena (close) before the release.
+struct JobHolder {
+  gs::api::Job* job = nullptr;
+  ~JobHolder() {
+    if (!job) return;
+    job->close();
+    gs_api_job_release(job);
+  }
+};
+
+const gs::api::Metric* find_metric(const gs::api::MetricVec& v, const char* id) {
+  for (const auto& m : v)
+    if (m.id == id) return &m;
+  return nullptr;
+}
+
+bool terminal(gs::api::JobState s) {
+  return s == gs::api::JobState::kStopped || s == gs::api::JobState::kFinished || s == gs::api::JobState::kFailed ||
+         s == gs::api::JobState::kClosed;
+}
+
+// Engine log lines isolver replaces with its own output unless --verbose: the per-measurement lines ("t=..."),
+// the Go line and the final summary (printed from the last progress snapshot instead).
+bool own_output_replaces(const std::string& line) {
+  return line.rfind("t=", 0) == 0 || line.rfind("Go: ", 0) == 0 || line.rfind("Finished: ", 0) == 0 ||
+         line.rfind("Stopped: ", 0) == 0 || line.rfind("Results: ", 0) == 0;
+}
+
+}  // namespace
+
+int cmd_solve(int argc, char** argv, int first) {
+  using namespace gs::api;
+  const Args a = parse_args("solve", argc, argv, first,
+                            {{"output", true, "-o"},
+                             {"backend", true},
+                             {"target", true},
+                             {"max-iters", true},
+                             {"max-seconds", true},
+                             {"threads", true},
+                             {"perf", true},
+                             {"save", true},
+                             {"no-isomorphism", false},
+                             {"quiet", false, "-q"},
+                             {"verbose", false, "-v"}});
+  if (a.help) {
+    std::fputs(kHelp, stdout);
+    return kExitOk;
+  }
+  if (a.positional.size() != 1)
+    throw UsageError("solve", a.positional.empty() ? "missing the spot file" : "expected one spot file");
+  const auto out = a.get("output");
+  if (!out || out->empty()) throw UsageError("solve", "missing -o OUT.isol");
+  if (*out == "-") throw UsageError("solve", "-o: a solution needs a file, not stdout");
+  const bool quiet = a.flag("quiet"), verbose = a.flag("verbose") && !quiet;
+
+  // Settings: defaults < .ispot document < flags. Flags are validated before any work.
+  const std::string file = a.positional[0];
+  SolveSettings s;
+  std::optional<std::string> backend;
+  if (const auto v = a.get("backend")) backend = parse_backend("solve", *v);
+  std::optional<double> target, max_seconds;
+  std::optional<uint32_t> max_iters;
+  std::optional<int32_t> threads;
+  std::optional<Performance> perf;
+  if (const auto v = a.get("target")) target = parse_number("solve", "target", *v, 0);
+  if (const auto v = a.get("max-iters")) max_iters = parse_count("solve", "max-iters", *v);
+  if (const auto v = a.get("max-seconds")) max_seconds = parse_number("solve", "max-seconds", *v, 0);
+  if (const auto v = a.get("threads")) threads = int32_t(parse_count("solve", "threads", *v));
+  if (const auto v = a.get("perf")) perf = parse_perf("solve", *v);
+  if (const auto v = a.get("save")) s.save_mode = parse_save_mode("solve", *v);
+
+  const std::string text = read_input(file);
+  const DiagnosticVec doc_errors = apply_spotdoc_defaults(text, s);
+  if (backend) s.backend = *backend;
+  if (a.flag("no-isomorphism")) s.isomorphism = false;
+  if (target) s.targets.target_metric = *target;
+  if (max_iters) s.targets.max_iterations = *max_iters;
+  if (max_seconds) s.targets.max_seconds = *max_seconds;
+  if (threads) s.threads = *threads;
+  if (perf) s.perf = *perf;
+  const EngineOptions eo = engine_options(s);
+
+  // Check first: diagnostics with their JSON pointers, before anything is allocated.
+  const SpotCheck chk = check_spot(text);
+  const int errors = print_diagnostics(file, chk.diagnostics, !quiet, false) +
+                     print_diagnostics(file, doc_errors, false, false);
+  if (!chk.status.ok() && errors == 0) print_error(file + ": " + status_text(chk.status));
+  if (!chk.status.ok() || errors > 0) throw Failure(file + ": invalid spot");
+
+  const Estimate est = estimate(text, eo);
+  if (!est.status.ok()) throw Failure("estimate: " + status_text(est.status));
+  if (!quiet) {
+    std::fprintf(stderr, "Spot %s, memory %s (%s available)\n", chk.spot_key.c_str(), fmt_bytes(est.bytes).c_str(),
+                 fmt_bytes(est.bytes_available).c_str());
+    for (const auto& w : est.warnings) std::fprintf(stderr, "Estimate: %s\n", w.c_str());
+  }
+  if (!est.fits_ram) print_note("warning: the estimate exceeds the memory budget; the build may fail");
+
+  // The output path, before anything is built: a typo in the directory must not cost a long solve.
+  check_writable(*out);
+
+  Status st;
+  JobHolder h;
+  h.job = job_create(s.engine_id, st);
+  if (!h.job) throw Failure("job_create(" + s.engine_id + "): " + status_text(st));
+  Job& job = *h.job;
+  const SignalScope signals;
+
+  uint64_t seq = 0, cursor = 0;
+  auto poll = [&](int32_t timeout_ms) {
+    Progress p = job.wait_progress(seq, timeout_ms, cursor);
+    seq = p.seq;
+    cursor = p.log_cursor;
+    for (const std::string& line : p.log)
+      if (verbose || (!quiet && !own_output_replaces(line))) std::fprintf(stderr, "%s\n", line.c_str());
+    return p;
+  };
+
+  // ---- Build (tree, allocation).
+  st = job.build(text, eo);
+  if (!st.ok()) throw Failure("build: " + status_text(st));
+  Progress p;
+  for (;;) {
+    p = poll(200);
+    if (p.state == JobState::kReady || p.state == JobState::kFailed) break;
+    if (g_signals) throw Failure("interrupted while building; nothing to save");
+  }
+  if (p.state == JobState::kFailed) throw Failure("build failed: " + status_text(p.error));
+  if (s.backend == "hybrid" && p.backend != "hybrid")
+    print_note("note: the hybrid backend is not available here (see the log); solving on " + p.backend);
+  {
+    Solution* live = job.solution();
+    const uint32_t modes = live ? live->capabilities().save_modes : 0;
+    if (live) gs_api_solution_release(live);
+    if (!(modes & (1u << uint32_t(s.save_mode))))
+      throw Failure(std::string("save mode ") + save_mode_name(s.save_mode) +
+                    " is not supported by this engine (use --save standard)");
+  }
+
+  // ---- Solve.
+  st = job.go(s.targets);
+  if (!st.ok()) throw Failure("go: " + status_text(st));
+  if (!quiet) {
+    std::fprintf(stderr, "Solving: %s backend, %d threads, %s, target %g%% pot", p.backend.c_str(), int(p.threads),
+                 perf_name(s.perf), s.targets.target_metric);
+    if (s.targets.max_iterations > 0) std::fprintf(stderr, ", max %u iterations", s.targets.max_iterations);
+    if (s.targets.max_seconds > 0) std::fprintf(stderr, ", max %g s", s.targets.max_seconds);
+    std::fprintf(stderr, "\n");
+  }
+  using Clock = std::chrono::steady_clock;
+  auto last_line = Clock::now();
+  uint32_t last_it = 0, last_measured = 0;
+  bool stop_sent = false;
+  for (;;) {
+    p = poll(250);
+    if (g_signals && !stop_sent) {
+      stop_sent = true;
+      print_note("interrupted: stopping at the next batch boundary, then saving (Ctrl-C again quits without saving)");
+      const Status ss = job.stop();
+      if (!ss.ok() && !terminal(job.progress(UINT64_MAX).state)) throw Failure("stop: " + status_text(ss));
+    }
+    if (terminal(p.state)) break;
+    // At most one progress line per second: when a new measurement arrived, or every 10 s without one.
+    const auto now = Clock::now();
+    const double since = std::chrono::duration<double>(now - last_line).count();
+    const Metric* pct = find_metric(p.metrics, "exploitability_pct");
+    const bool fresh = pct && pct->at_iteration != last_measured;
+    if (!quiet && !verbose && p.iteration != last_it && since >= 1.0 && (fresh || since >= 10.0)) {
+      const Metric* chips = find_metric(p.metrics, "exploitability_chips");
+      if (pct && chips)
+        std::fprintf(stderr, "%8.1f s  it %7u  exploitability %.3f%% pot (%.3f chips, at it %u)  %.3g ms/it\n",
+                     p.elapsed_s, p.iteration, pct->value, chips->value, pct->at_iteration, p.ms_per_iteration);
+      else
+        std::fprintf(stderr, "%8.1f s  it %7u  %.3g ms/it\n", p.elapsed_s, p.iteration, p.ms_per_iteration);
+      last_line = now;
+      last_it = p.iteration;
+      if (pct) last_measured = pct->at_iteration;
+    }
+  }
+  if (p.state == JobState::kFailed) throw Failure("solve failed: " + status_text(p.error));
+  if (p.state == JobState::kClosed) throw Failure("the job closed unexpectedly");
+  if (verbose) {
+    poll(100);  // the engine's own "Finished: / Stopped:" and "Results:" lines follow the state change
+  } else {
+    const Metric* pct = find_metric(p.metrics, "exploitability_pct");
+    const Metric* chips = find_metric(p.metrics, "exploitability_chips");
+    const Metric* e0 = find_metric(p.metrics, "ev_seat0");
+    const Metric* e1 = find_metric(p.metrics, "ev_seat1");
+    if (!quiet) {
+      std::fprintf(stderr, "%s: %s after %u iterations, %.1f s\n",
+                   p.state == JobState::kFinished ? "Finished" : "Stopped",
+                   p.stop_reason.empty() ? "user" : p.stop_reason.c_str(), p.iteration, p.elapsed_s);
+      if (pct && chips)
+        std::fprintf(stderr, "Exploitability: %.4f%% pot (%.4f chips)\n", pct->value, chips->value);
+      if (e0 && e1) std::fprintf(stderr, "EV: OOP %.4f, IP %.4f chips\n", e0->value, e1->value);
+    }
+  }
+
+  // ---- Save (atomic: temporary file, fsync, rename; on the job's worker).
+  SaveResult r = job.save(*out, s.save_mode);
+  if (!r.status.ok()) {
+    print_error("save " + *out + ": " + status_text(r.status));
+    const std::string rescue = rescue_path(*out);
+    if (rescue.empty()) throw Failure("");
+    r = job.save(rescue, s.save_mode);
+    if (!r.status.ok()) throw Failure("save " + rescue + ": " + status_text(r.status));
+    print_note("saved the solve to " + (r.file.empty() ? rescue : r.file) + " instead (" + fmt_bytes(r.bytes) +
+               ", solution " + r.solution_id + ")");
+    throw Failure("");
+  }
+  if (!quiet)
+    std::fprintf(stderr, "Saved %s (%s, %s, solution %s)\n", r.file.empty() ? out->c_str() : r.file.c_str(),
+                 fmt_bytes(r.bytes).c_str(), save_mode_name(s.save_mode), r.solution_id.c_str());
+  return kExitOk;
+}
+
+}  // namespace isolver

@@ -65,6 +65,24 @@ CMake options:
 | `GPUSOLVER_NATIVE` | ON | `-mcpu=native` (arm64) / `-march=native` (x86-64) |
 | `GPUSOLVER_METAL_STD` | `metal3.2` | MSL standard for offline shader compilation |
 
+## Command line
+
+`isolver` (built with the library, `build/<preset>/isolver`) solves a spot and saves a `.isol` solution that the
+GUI opens. It drives the same `gs::api` facade as the GUI. Spots are gs.spot/1 JSON (`schemas/`) or `.ispot`
+documents.
+
+```sh
+isolver check spot.json                     # validate; tree size and memory estimate (--json for scripts)
+isolver solve spot.json -o out.isol         # hybrid backend (cpu without a GPU), 0.3% pot target, all cores
+isolver solve spot.json -o out.isol --backend cpu --target 0.5 --max-iters 1000 --threads 8
+isolver info out.isol                       # spot, settings, exploitability, EVs (--open: root strategy)
+isolver pio import config.txt -o spot.json  # PioSOLVER tree configuration text -> gs.spot/1
+isolver pio export spot.json -o config.txt  # and back
+```
+
+Progress goes to stderr. Ctrl-C stops at the next batch and still saves. Exit codes: 0 ok, 1 error, 2 usage
+error. `isolver <command> --help` lists the options; docs/design/multiplatform.md §6 has the details.
+
 ## How the Metal shaders are built
 
 `cmake/GpusolverMetal.cmake` compiles `src/metal/shaders/*.metal` into a `.metallib` and embeds it in the
@@ -82,5 +100,6 @@ src/metal/           Metal host code (Objective-C++) and shaders/
 cmake/               build helpers
 tests/               unit tests
 bench/               hardware probe and benchmarks
+tools/isolver/       the isolver command-line solver
 docs/                design and plan
 ```

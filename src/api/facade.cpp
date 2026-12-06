@@ -1,6 +1,6 @@
 // gs::api facade: Job, Solution and Store over session::JobCore (C1 over C8). Every entry point is noexcept
-// and catches everything. The backend factory (registry.cpp) decides which engine runs behind a job; in W0
-// it is the synthetic stub (src/api/stub), E5 switches it to the HU engine adapter.
+// and catches everything. The backend factory (registry.cpp) decides which engine runs behind a job: the HU
+// engine for "hu_postflop", the synthetic stub (src/api/stub) for the test ids.
 #include <atomic>
 #include <fstream>
 #include <mutex>

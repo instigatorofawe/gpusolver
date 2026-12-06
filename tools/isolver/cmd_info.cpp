@@ -1,0 +1,165 @@
+// isolver info: a solution file's header (probe_solution: reads the JSON header only) and, with --open, the
+// root of the loaded solution (solution_open: rebuilds the tree, checks the fingerprints, allocates the arena).
+#include <cstdio>
+#include <string>
+
+#include "cli.hpp"
+#include "gpusolver/api/engine.hpp"
+#include "nlohmann/json.hpp"
+
+namespace isolver {
+
+namespace {
+
+const char* const kHelp =
+    "usage: isolver info FILE.isol [--json] [--open]\n"
+    "\n"
+    "Shows a solution file's header: spot, engine settings, iterations, exploitability and EVs, and the memory\n"
+    "opening it needs. Reads the header only, unless --open.\n"
+    "\n"
+    "Options:\n"
+    "  --json        machine-readable report on stdout (the whole header, plus the probe results)\n"
+    "  --open        also load the solution (as the GUI does: rebuilds and checks the tree, allocates the\n"
+    "                arena) and show the root strategy and EVs\n"
+    "  -h, --help    show this help\n"
+    "\n"
+    "Exit codes: 0 ok, 1 not a readable gs.sol/1 file (or --open failed), 2 usage error.\n";
+
+using ojson = nlohmann::ordered_json;
+
+struct SolRef {
+  gs::api::Solution* p = nullptr;
+  ~SolRef() {
+    if (p) gs_api_solution_release(p);
+  }
+};
+
+// The root node of the loaded solution: actor, actions with range frequencies, seat EVs.
+ojson open_root(const std::string& file) {
+  gs::api::Status st;
+  SolRef s;
+  s.p = gs::api::solution_open(file, 0, st);
+  if (!s.p) throw Failure("open " + file + ": " + status_text(st));
+  gs::api::NodeQuery q;
+  q.path = "-";
+  q.fields = gs::api::kStrategy | gs::api::kValues;
+  q.with_line = false;
+  const gs::api::NodeView v = s.p->node(q);
+  if (!v.status.ok()) throw Failure("open " + file + ": root: " + status_text(v.status));
+  ojson r;
+  r["memory_bytes"] = s.p->memory_bytes();
+  r["iteration"] = v.iteration;
+  const int actor = v.header.actor;
+  r["actor"] = actor >= 0 && size_t(actor) < v.seats.size() ? v.seats[size_t(actor)].id : std::string();
+  ojson acts = ojson::array();
+  for (size_t i = 0; i < v.header.actions.size(); ++i)
+    acts.push_back({{"token", v.header.actions[i].token},
+                    {"label", v.header.actions[i].label},
+                    {"frequency", i < v.action_freq.size() ? v.action_freq[i] : 0.0}});
+  r["actions"] = acts;
+  ojson seats = ojson::array();
+  for (size_t i = 0; i < v.seats.size(); ++i) {
+    ojson o = {{"id", v.seats[i].id}, {"role", v.seats[i].role}};
+    if (i < v.seat_ev.size()) o["ev"] = v.seat_ev[i];
+    seats.push_back(o);
+  }
+  r["seats"] = seats;
+  return r;
+}
+
+std::string str(const ojson& j, const char* key) {
+  const auto it = j.find(key);
+  if (it == j.end()) return {};
+  return it->is_string() ? it->get<std::string>() : it->dump();
+}
+
+}  // namespace
+
+int cmd_info(int argc, char** argv, int first) {
+  const Args a = parse_args("info", argc, argv, first, {{"json", false}, {"open", false}});
+  if (a.help) {
+    std::fputs(kHelp, stdout);
+    return kExitOk;
+  }
+  if (a.positional.size() != 1) throw UsageError("info", "expected one solution file");
+  const std::string file = a.positional[0];
+  if (file == "-") throw UsageError("info", "a solution must be a file, not stdin");
+
+  const gs::api::SolutionProbe pr = gs::api::probe_solution(file);
+  if (!pr.status.ok()) throw Failure(file + ": " + status_text(pr.status));
+  const ojson h = ojson::parse(pr.header_json, nullptr, false);
+  if (h.is_discarded() || !h.is_object()) throw Failure(file + ": the header is not a JSON object");
+  ojson root;
+  if (a.flag("open")) root = open_root(file);
+
+  if (a.flag("json")) {
+    ojson r;
+    r["file"] = file;
+    r["open_bytes"] = pr.open_bytes;
+    r["fits_ram"] = pr.fits_ram;
+    r["header"] = h;
+    if (!root.is_null()) r["root"] = root;
+    std::printf("%s\n", r.dump(2).c_str());
+    return kExitOk;
+  }
+
+  const ojson empty = ojson::object();
+  const ojson& prov = h.contains("provenance") && h["provenance"].is_object() ? h["provenance"] : empty;
+  const ojson& spot = h.contains("spot") && h["spot"].is_object() ? h["spot"] : empty;
+  std::printf("%s: %s, save mode %s\n", file.c_str(), str(h, "schema").c_str(), str(h, "save_mode").c_str());
+  std::printf("  solution id   %s\n", str(h, "solution_id").c_str());
+  if (h.contains("spot_key")) std::printf("  spot key      %s\n", str(h, "spot_key").c_str());
+  if (spot.contains("start") && spot["start"].is_object()) {
+    const ojson& s = spot["start"];
+    std::printf("  spot          %s %s, pot %s", str(s, "street").c_str(), str(s, "board").c_str(),
+                str(s, "pot").c_str());
+    if (spot.contains("players") && spot["players"].is_array()) {
+      std::string players;
+      for (const ojson& pl : spot["players"])
+        if (pl.is_object())
+          players += (players.empty() ? "" : ", ") + str(pl, "id") + " (" + str(pl, "role") + ") stack " +
+                     str(pl, "stack");
+      std::printf("; %s", players.c_str());
+    }
+    std::printf("\n");
+  }
+  std::printf("  engine        %s %s, backend %s, options %s\n", str(prov, "engine").c_str(),
+              str(prov, "version").c_str(), str(prov, "backend").c_str(), str(prov, "options").c_str());
+  const double wall = prov.contains("wall_s") && prov["wall_s"].is_number() ? prov["wall_s"].get<double>() : 0.0;
+  std::printf("  solve         %s iterations, %.2f s, created %s on %s\n", str(prov, "iterations").c_str(), wall,
+              str(prov, "created").c_str(), str(prov, "machine").c_str());
+  if (prov.contains("metrics") && prov["metrics"].is_object()) {
+    const ojson& m = prov["metrics"];
+    auto num = [&](const char* k) { return m.contains(k) && m[k].is_number() ? m[k].get<double>() : 0.0; };
+    if (m.contains("exploitability_pct"))
+      std::printf("  exploitable   %.4f%% pot (%.4f chips)\n", num("exploitability_pct"), num("exploitability_chips"));
+    if (m.contains("ev_seat0"))
+      std::printf("  EV            OOP %.4f, IP %.4f chips (MES %.4f / %.4f)\n", num("ev_seat0"), num("ev_seat1"),
+                  num("mes_seat0"), num("mes_seat1"));
+  }
+  if (h.contains("tree") && h["tree"].is_object())
+    std::printf("  tree          %s nodes, %s\n", str(h["tree"], "nodes").c_str(), str(h["tree"], "fingerprint").c_str());
+  if (h.contains("layout") && h["layout"].is_object())
+    std::printf("  layout        isomorphism %s, quantization %s\n", str(h["layout"], "isomorphism").c_str(),
+                str(h["layout"], "quant").c_str());
+  std::printf("  open needs    %s (%s)\n", fmt_bytes(pr.open_bytes).c_str(),
+              pr.fits_ram ? "fits in memory" : "does NOT fit in memory");
+  if (!root.is_null()) {
+    std::printf("  root          %s to act:", root["actor"].get<std::string>().c_str());
+    for (const ojson& act : root["actions"])
+      std::printf("  %s %.1f%%", act["label"].get<std::string>().c_str(), 100.0 * act["frequency"].get<double>());
+    std::printf("\n");
+    std::string evs;
+    for (const ojson& s : root["seats"])
+      if (s.contains("ev")) {
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "%s%s %.4f", evs.empty() ? "" : ", ", s["id"].get<std::string>().c_str(),
+                      s["ev"].get<double>());
+        evs += buf;
+      }
+    if (!evs.empty()) std::printf("  root EV       %s chips\n", evs.c_str());
+  }
+  return kExitOk;
+}
+
+}  // namespace isolver
