@@ -902,9 +902,10 @@ void Document::apply_browser() {
   std::string info = "Board " + np.board + "    Pot " + np.pot + "\n";
   if (!np.stacks.empty()) info += "Stacks " + np.stacks + "\n";
   for (const auto& seat : np.seats) {
-    info += seat.name + (seat.acting ? " *" : "") + "   " + seat.combos + " combos";
-    if (!seat.ev.empty()) info += "   EV " + seat.ev;
-    if (!seat.equity.empty()) info += "   Eq " + seat.equity;
+    // The core's fields carry their labels ("372.0 combos", "EV 27.33", "Eq 49.5%", "EQR 98%").
+    info += seat.name + (seat.acting ? " *" : "") + "   " + seat.combos;
+    for (const std::string* v : {&seat.ev, &seat.equity, &seat.eqr})
+      if (!v->empty()) info += "   " + *v;
     info += "\n";
   }
   info += np.to_act + (np.values_note.empty() ? "" : "    " + np.values_note) + "    query " +

@@ -234,8 +234,17 @@ int main(int argc, char** argv) {
       o.library_root = fs::path(gate_dir) / "library";
       o.autostart = false;                          // the gate starts the first document's solve itself
     }
+    // A smoke run's own temporary config directory (settings, state, library) goes when the run ends,
+    // after the App (declared below, so destroyed first).
+    struct RemoveDir {
+      fs::path dir;
+      ~RemoveDir() {
+        std::error_code ec;
+        if (!dir.empty()) fs::remove_all(dir, ec);
+      }
+    } smoke_tmp;
     if (smoke) {
-      if (o.config_dir.empty()) o.config_dir = temp_config_dir("smoke");
+      if (o.config_dir.empty()) smoke_tmp.dir = o.config_dir = temp_config_dir("smoke");
       o.library_root = o.config_dir / "library";
       if (o.auto_quit_s <= 0) o.auto_quit_s = 90;
       o.autostart = true;

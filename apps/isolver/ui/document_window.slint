@@ -460,10 +460,13 @@ export component DocumentWindow inherits Window {
                 Button { text: "Rebuild"; clicked => { root.command("tree.build"); } }
             }
         }
-        // ---- The two tabs (both kept alive; only one is visible)
+        // ---- The two tabs (both kept alive; only one is visible). Each has the area's geometry explicitly, so
+        // neither adds its minimum size to the window's (the hidden browser's minimum height pushed the
+        // window past 840 px, and the log pane and status bar below the window's edge).
         Rectangle {
             vertical-stretch: 1;
             tree := TreeTab {
+                x: 0; y: 0; width: parent.width; height: parent.height;
                 visible: tab == 0;
                 browse-mode: root.browse-mode;
                 spot-name: root.spot-name;
@@ -483,6 +486,7 @@ export component DocumentWindow inherits Window {
                 command(id) => { root.command(id); }
             }
             browser := BrowserTab {
+                x: 0; y: 0; width: parent.width; height: parent.height;
                 visible: tab == 1;
                 has-source: root.has-source;
                 placeholder-text: root.browser-placeholder;

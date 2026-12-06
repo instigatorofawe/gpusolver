@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -616,6 +617,10 @@ void Gate::build_steps() {
   add("context-menu", [this] {
     events.clear();
     auto& w = *A->window();
+    // The tabs do not add their minimum heights to the window's: the log pane gets its full height.
+    record(
+        "log-pane-height", std::abs(w.get_log_height() - 150.0f) < 1.0f,
+        "Tree tab, log shown: the log pane is " + std::to_string(int(w.get_log_height())) + " px high (150)");
     click(win(A), w.get_log_x() + 60, w.get_log_y() + 40, slint::PointerEventButton::Right);
     return true;
   });
@@ -1067,8 +1072,13 @@ fs::path prepare_gate(const std::string& dir) {
   fs::create_directories(d / "docs");
   fs::create_directories(d / "config");
   const fs::path ex = fs::path(GPUSOLVER_SOURCE_DIR) / "schemas" / "examples";
-  for (const char* f : {"S3_QsJh2h.ispot", "S3_QsJh2d.ispot", "S4_QsJh2h.ispot"})
-    fs::copy_file(ex / f, d / "docs" / f, fs::copy_options::overwrite_existing);
+  // Read + write, not fs::copy_file: that copies the source's mode, which a read-only checkout or a
+  // container's host mount (Docker on macOS) refuses.
+  for (const char* f : {"S3_QsJh2h.ispot", "S3_QsJh2d.ispot", "S4_QsJh2h.ispot"}) {
+    const auto text = gs::app::read_file(ex / f);
+    if (!text || !gs::app::write_file_atomic(d / "docs" / f, *text))
+      throw std::runtime_error("gate: cannot copy " + (ex / f).string());
+  }
   return d / "docs" / "S3_QsJh2h.ispot";
 }
 
