@@ -1667,7 +1667,7 @@ field, paste, UPI, export).
 
 ```json
 { "schema": "gs.spot/1",
-  "game": { "variant": "nlhe", "bb": 2, "ante": 0, "rake": { "pct": 0, "cap": null }, "chip_unit": 1 },
+  "game": { "variant": "nlhe", "bb": 10, "ante": 0, "rake": { "pct": 0, "cap": null }, "chip_unit": 1 },
   "players": [ { "id": "BB", "role": "OOP", "stack": 975 }, { "id": "BTN", "role": "IP", "stack": 975 } ],
   "start": { "street": "flop", "board": "QsJh2h", "pot": 55, "in_hand": ["BB", "BTN"], "to_act": "BB",
              "committed": { "BB": 27.5, "BTN": 27.5 } },
