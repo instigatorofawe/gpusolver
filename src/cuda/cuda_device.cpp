@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -40,7 +41,8 @@ static_assert(std::is_trivially_copyable_v<hybrid::RiverParams> && std::is_trivi
 namespace {
 
 constexpr size_t kCounterBytes = 256;           // per part: the claim counter (own cache lines)
-constexpr size_t kStageMax = size_t(64) << 20;  // pinned staging chunk of the shard syncs
+constexpr size_t kStageMax = size_t(64) << 20;  // pinned staging buffer of the shard syncs
+constexpr size_t kSyncLanes = 4;                // its lanes (Impl::transfer_shards)
 // Clock calibration (Impl::calibrate): renewed when older than kCalPeriod, retried after kCalRetry when the
 // event did not complete within kCalMaxWait (the GPU busy with another context).
 constexpr double kCalPeriod = 1.0, kCalRetry = 0.05, kCalMaxWait = 2e-3;
@@ -140,7 +142,7 @@ struct CudaDevice::Impl {
   // Streams and events. Event sets alternate by traversal parity (slot), so the completion thread can lag one
   // traversal behind before a set is re-recorded.
   std::vector<cudaStream_t> streams;
-  cudaStream_t copy_stream = nullptr;
+  std::array<cudaStream_t, kSyncLanes> copy_streams{};  // shard syncs, one per lane
   std::array<std::vector<cudaEvent_t>, 2> ev_start, ev_end;  // [slot][part]
   uint64_t traversals = 0;                                   // submitted (part 0 submits)
   // GPU -> host clock (calibrate(); the completion thread's, and upload_tables' before it starts): event
@@ -176,7 +178,8 @@ struct CudaDevice::Impl {
     cv.notify_all();
     if (worker.joinable()) worker.join();
     for (cudaStream_t s : streams) cudaStreamDestroy(s);
-    if (copy_stream) cudaStreamDestroy(copy_stream);
+    for (cudaStream_t s : copy_streams)
+      if (s) cudaStreamDestroy(s);
     if (cal_stream) {
       cudaStreamSynchronize(cal_stream);
       cudaStreamDestroy(cal_stream);
@@ -266,31 +269,66 @@ struct CudaDevice::Impl {
   }
 
   // Strategy storage <-> arena through the pinned staging buffer, chunk by chunk (segments are contiguous in
-  // device order).
-  void transfer_shards(bool to_host) {
+  // device order). The staging buffer is split into kSyncLanes lanes that take every kSyncLanes-th chunk on
+  // their own thread and stream, so one lane's PCIe copy overlaps the others' host scatter / gather. The host
+  // side is the slow part (memcpy between pinned and pageable memory, DRAM-bound: S3's 2.6 GB took 187 ms with
+  // 4 lanes, 14% of it waiting for PCIe, vs ~220 ms with one; mp_p4b_tuning.md). Disjoint byte ranges, so the
+  // result does not depend on the order. Called outside iterate() (starts threads).
+  void transfer_lane(bool to_host, int lane, int lanes, size_t chunk) {
     const std::vector<hybrid::ShardSegment>& seg = lay.segments;
-    size_t i = 0;  // first segment overlapping the chunk
-    for (size_t c0 = 0; c0 < lay.strat_bytes; c0 += stage.n) {
-      const size_t c1 = std::min(lay.strat_bytes, c0 + stage.n);
+    const cudaStream_t s = copy_streams[size_t(lane)];
+    std::byte* buf = stage.p + size_t(lane) * chunk;
+    for (size_t c0 = size_t(lane) * chunk; c0 < lay.strat_bytes; c0 += size_t(lanes) * chunk) {
+      const size_t c1 = std::min(lay.strat_bytes, c0 + chunk);
       if (to_host) {
-        check(cudaMemcpyAsync(stage.p, strat.p + c0, c1 - c0, cudaMemcpyDeviceToHost, copy_stream), "copying shards");
-        check(cudaStreamSynchronize(copy_stream), "copying shards");
+        check(cudaMemcpyAsync(buf, strat.p + c0, c1 - c0, cudaMemcpyDeviceToHost, s), "copying shards");
+        check(cudaStreamSynchronize(s), "copying shards");
       }
-      for (size_t j = i; j < seg.size() && seg[j].dev_off < c1; ++j) {
+      // First segment overlapping [c0, c1): the last one starting at or before c0.
+      size_t j = size_t(std::upper_bound(seg.begin(), seg.end(), c0,
+                                         [](size_t x, const hybrid::ShardSegment& g) { return x < g.dev_off; }) -
+                        seg.begin());
+      if (j > 0) --j;
+      for (; j < seg.size() && seg[j].dev_off < c1; ++j) {
         const size_t a = std::max(seg[j].dev_off, c0), b = std::min(seg[j].dev_off + seg[j].bytes, c1);
+        if (a >= b) continue;
         std::byte* arena = host + seg[j].arena_off + (a - seg[j].dev_off);
         if (to_host) {
-          std::memcpy(arena, stage.p + (a - c0), b - a);
+          std::memcpy(arena, buf + (a - c0), b - a);
         } else {
-          std::memcpy(stage.p + (a - c0), arena, b - a);
+          std::memcpy(buf + (a - c0), arena, b - a);
         }
-        if (b == seg[j].dev_off + seg[j].bytes) i = j + 1;
       }
       if (!to_host) {
-        check(cudaMemcpyAsync(strat.p + c0, stage.p, c1 - c0, cudaMemcpyHostToDevice, copy_stream), "copying shards");
-        check(cudaStreamSynchronize(copy_stream), "copying shards");
+        check(cudaMemcpyAsync(strat.p + c0, buf, c1 - c0, cudaMemcpyHostToDevice, s), "copying shards");
+        check(cudaStreamSynchronize(s), "copying shards");
       }
     }
+  }
+  void transfer_shards(bool to_host) {
+    if (!lay.strat_bytes) return;
+    // Lanes of at least 1 MiB each (the whole buffer for small storage), 4 KiB aligned.
+    const int lanes = int(std::clamp<size_t>(stage.n >> 20, 1, kSyncLanes));
+    const size_t chunk = lanes == 1 ? stage.n : stage.n / size_t(lanes) / 4096 * 4096;
+    std::array<std::exception_ptr, kSyncLanes> err{};
+    std::array<std::thread, kSyncLanes> th;
+    for (int l = 1; l < lanes; ++l)
+      th[size_t(l)] = std::thread([&, l] {
+        try {
+          check(cudaSetDevice(0), "cudaSetDevice");
+          transfer_lane(to_host, l, lanes, chunk);
+        } catch (...) {
+          err[size_t(l)] = std::current_exception();
+        }
+      });
+    try {
+      transfer_lane(to_host, 0, lanes, chunk);
+    } catch (...) {
+      err[0] = std::current_exception();
+    }
+    for (int l = 1; l < lanes; ++l) th[size_t(l)].join();
+    for (const std::exception_ptr& e : err)
+      if (e) std::rethrow_exception(e);
   }
 };
 
@@ -393,7 +431,7 @@ void CudaDevice::upload_tables(const hybrid::RiverTables& T) {
   m.stage.alloc(std::min(m.lay.strat_bytes, kStageMax), m.host_bytes);
 
   // Streams (non-blocking: no implicit sync with the legacy default stream) and events.
-  check(cudaStreamCreateWithFlags(&m.copy_stream, cudaStreamNonBlocking), "creating streams");
+  for (cudaStream_t& s : m.copy_streams) check(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "creating streams");
   m.streams.assign(size_t(m.parts), nullptr);
   for (cudaStream_t& s : m.streams) check(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "creating streams");
   check(cudaStreamCreateWithFlags(&m.cal_stream, cudaStreamNonBlocking), "creating streams");

@@ -13,7 +13,7 @@
 //                   part's completion event follows the kernel, so poll(part) covers the writes.
 // One stream per part. The shards come back to the arena only before the host reads it
 // (sync_shards_to_host: evaluation, strategies, saving) and go forward after it wrote it
-// (sync_shards_to_device: set_average_strategy), in pinned chunks of at most 64 MiB.
+// (sync_shards_to_device: set_average_strategy), through 64 MiB of pinned staging in 4 parallel lanes.
 //
 // Completion: poll(part) is cudaEventQuery on the part's end event. A completion thread waits for every
 // submission in order (blocking-sync events, so it sleeps) and records its timings into the CompletionLog,
