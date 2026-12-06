@@ -10,7 +10,7 @@ Status: implemented on branch `eng/followups`. This package covers seven items:
 6. `peak_rss_bytes` on Linux.
 7. The intermittent macOS test failures under load.
 
-The CUDA box (RTX 5070) was not reachable during this package or its review fixes (see "Verification"). The CUDA code compiles and links with nvcc 13.0 (Docker arm64, sm_120, the CI cuda-compile job's packages) and its no-device paths pass, but it has not run on a GPU. **The box runs listed under "Still to do on the box" gate the CUDA half of this package.**
+The CUDA box (RTX 5070) was not reachable while this package and its review fixes were written; the CUDA code was first compiled with nvcc 13.0 in Docker arm64 only. When the box came back on Linux the CUDA half was built and run there (see "Verification", Linux box): every check passed, and the one regression found (the regrets-first layout, §4) was fixed during the S2 integration.
 
 ## 1. GPU limits are device-neutral; `estimate()` predicts the CUDA split
 
@@ -164,7 +164,7 @@ All on a Mac M4 Pro (12 threads, Metal, f = 0.35 default). Interleaved cpu/hybri
 
 ## 4. Per-half shard syncs
 
-* **Layout.** The resident layout (resident_layout.hpp) now stores all regrets first, then all cumulative strategies (`cum_begin`). Each half is therefore one device range (`half_span`). Values are unaffected, since only addresses change.
+* **Layout.** The resident layout (resident_layout.hpp) keeps each river node's regrets and cumulative strategy adjacent, as before the package. A half is one device range per node (`half_ranges`), and each segment records its half. The package first moved all regrets ahead of all cumulative strategies so each half was a single range; on the box that made S3 about 4% slower per iteration (33.0 -> 34.4 ms over 3 interleaved runs; with the old order back, 33.0), so the integration reverted the order (7289ea2).
 * **Device API.** Devices may offer `sync_shards_to_host(ShardHalves)` / `sync_shards_to_device(ShardHalves)` (gpu_device.hpp). The orchestration keeps `host_stale` / `device_stale` as bit masks per half:
   * `ensure_host_current(need)` syncs only the halves that are stale and needed.
   * `iterate()` pushes only the halves the host wrote.
@@ -173,7 +173,7 @@ All on a Mac M4 Pro (12 threads, Metal, f = 0.35 default). Interleaved cpu/hybri
   * The cumulative half only: best responses, `current_values`, `root_values`, `average_cfv`, `average_strategy`, and `set_average_strategy` (which then marks the cumulative half stale on the device).
   * The regrets only: `current_strategy`.
   * Everything: `arena()`.
-* **CudaDevice** transfers only the requested range through the existing 4-lane staging and counts `shard_bytes_to_host` / `_to_device`.
+* **CudaDevice** transfers only the requested halves through the existing 4-lane staging and counts `shard_bytes_to_host` / `_to_device`. The per-node ranges are packed into batches that fill one lane's staging chunk, so a batch is still one stream synchronization.
 
 **Proof that values are unchanged:**
 
@@ -181,12 +181,20 @@ All on a Mac M4 Pro (12 threads, Metal, f = 0.35 default). Interleaved cpu/hybri
   * Bitwise equal exploitability, root and current values, average and current strategies, and arena after training and writes.
   * Bytes moved: best response 350,208 of 700,416 (half). `current_strategy` moves the other half. `set_average_strategy` sends only the cumulative half. `arena()` moves the rest.
   * A mutation (best response syncing the regrets) is caught.
-* `cuda_hybrid_half_syncs` (CUDA) runs the same checks on the device against a solver whose host copy is always whole. Not run yet.
+* `cuda_hybrid_half_syncs` (CUDA) runs the same checks on the device against a solver whose host copy is always whole. Passes on the RTX 5070 (17.28 MB of 34.57 MB moved for a best response), with both layouts.
 * **Metal vs main (e8410de):** a scratch build of the merge base plus the same `bench/solve --bits` driver, 8 threads. The outputs of the two builds are identical, line for line:
   * Every check's exploitability (hex float), the root game values (hex), a FNV hash of the arena's regrets and cumulative strategies, and a hash of a current strategy plus per-hand root values.
   * Spots: S1 (river root, so the cpu path) 40 iterations; S2 turn 60; S3 flop 30; R2 (raked turn) 60. Hybrid f = 0.354 on all non-river spots, and also cpu on S1/S3.
 
-**Best-response time on the box (S3, before/after):** not measured, because the box was unreachable. Expected effect: S3's sync before a best response was 2.6 GB in 187 ms (mp_p4b_tuning.md), so about 1.3 GB and ~95 ms are saved per best response. Measure with `bench/solve --ref S3 --backend hybrid` (br_ms_per_call) after checking nvidia-smi.
+**Best-response time on the box (S3, measured after the box came back):** `bench/solve --ref tests/data/pfs_ref/S3.pfsref --backend hybrid`, GPU idle, interleaved runs:
+
+| Build | br_ms_per_call (60 it, check every 10) | ms/iteration (200 it, no checks; 3 runs) |
+|---|---|---|
+| main (e8410de) | 270.8 | 32.97-32.99 |
+| merged S2, regrets-first layout | 159.1 | 34.34-34.37 |
+| merged S2 + interleaved layout (7289ea2) | 157.8 | 32.99-33.02 |
+
+Exploitability, root EVs and final % are identical in all three. The best response is 42% faster (113 ms saved, a bit more than the ~95 ms expected) and the iteration time is main's.
 
 ## 5. Linux G-QoS: the solver runs below the UI thread
 
@@ -253,7 +261,7 @@ These were reproduced with 14 to 24 busy-loop processes on the 12-core Mac.
 
 1. **Linux: a lowered job never went back up (major, fixed).** Confirmed by the reviewer's Docker probes (Balanced then a Max rebuild: worker and pool at nice 3; Background then Max: nice 10 with SCHED_BATCH, while `Progress.perf` said Max). Fixed by raising through new threads (§5): the launcher, the JobCore hand-over, the ThreadPool respawn, device completion threads at the base. Tests: `api_hu_rebuild_raises_class`, `thread_pool_qos_raise_after_lowered`, `thread_start_at_base_priority_linux`, and `api_hu_set_performance_runtime` now expects Max on Linux too. Files outside the package's list: `src/session/job_core.cpp` (the hand-over, a dozen lines in `worker_main` and the thread start in `create`) and `cmake/GpusolverAPI.cmake` (gpusolver_session links gpusolver_core for the thread functions).
 2. **Spurious "GPU memory:" warning on CUDA (minor, fixed).** Confirmed: the floored share (43/48 = 0.896) was compared with 0.9. `plan_resident_hybrid` now rounds the requested share to the nearest board and reports `limited_by_budget`; the warning depends on that flag only (§1). Test: `spot_estimate_resident_memory_warning` (CUDA-independent, through the new `estimate(spot, opts, GpuLimits)` overload). `spot_resident_plan_matches_hybrid` is unchanged and passes.
-3. **CUDA half unbuilt and unrun (major, partly closed).** The box is still unreachable (changed host key: it is booted into Windows; host key checking was not bypassed). The CUDA code now compiles and links with nvcc 13.0 and passes its no-device paths in Docker arm64 (Verification). Running it on the GPU, the box's no-CUDA build and the S3 best-response timing remain open and gate the CUDA half: see "Still to do on the box".
+3. **CUDA half unbuilt and unrun (major, closed after the review).** The box was unreachable during the package (it was booted into Windows; host key checking was not bypassed); the CUDA code was compiled with nvcc 13.0 in Docker arm64 only. It has since been built and run on the box: see Verification, Linux box.
 
 ## Verification
 
@@ -269,18 +277,15 @@ These were reproduced with 14 to 24 busy-loop processes on the 12-core Mac.
   * macOS `ctest --preset macos -j4`: 22/22 (schema validator skipped). `build/gui` (GPUSOLVER_BUILD_GUI=ON): builds, 25/25. The GUI was not launched (no Apple behaviour changed: `start_thread_at_base_priority` is a plain `std::thread` there); no iSolver process left.
   * Docker arm64 without CUDA (gpusolver-dev:24.04, unprivileged): 22/22, then `gpusolver_tests` + `isolver_solve*` 3 more times at `-j4`, all green. The new Linux tests pass; `thread_qos_linux_nice` still prints "0 3 5 10 19; raising back refused (unprivileged)".
   * **CUDA compile (Docker arm64, gpusolver-dev:24.04 + cuda-nvcc-13-0 / cuda-cudart-dev-13-0 from NVIDIA's sbsa repo, `-DGPUSOLVER_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120`):** everything builds with no warnings, including gpu_limits_cuda.cpp, cuda_device.cpp, hybrid_cuda.cpp, the gpusolver_spot -> gpusolver_cuda_hybrid link and tests/cuda/test_cuda_hybrid.cpp. ctest 23/23 with gpusolver_cuda_tests skipped (exit 77, no device), as in CI's cuda-compile job; `CUDA_VISIBLE_DEVICES="" gpusolver_tests` 228/228. This closes "never compiled by nvcc/CMake", not "never run on a GPU".
-* **Linux box:** not reachable during this package or its review fixes (still a changed host key at review-fix time). Its SSH port answered with `OpenSSH_for_Windows_9.5` and a changed host key: it is dual-boot and was in Windows. Host key checking was not bypassed.
-  * **Still to do on the box (gating for the CUDA half; acceptance not yet met):**
-    1. `nvidia-smi` first (stop if another process uses the GPU).
-    2. CUDA build (`-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGPUSOLVER_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120`, `nice -n 10`, `-j4`), full ctest with `GPUSOLVER_PFS_REF_DIR=~/gpusolver/data`, including `cuda_hybrid_half_syncs`, `cuda_hybrid_device_memory_is_shared` and `api_hu_cuda_allocation_failure_falls_back`.
-    3. The no-CUDA build and ctest; `CUDA_VISIBLE_DEVICES=""` on the CUDA build.
-    4. S3 `br_ms_per_call` before (main) and after (`bench/solve --ref S3 --backend hybrid`), a few runs.
-    5. Check that the CUDA estimate shows no "GPU memory:" warning on S2/S3 with the GPU idle.
+* **Linux box** (after it came back on Linux; RTX 5070, nvidia-smi showed no other process; `nice -n 10`, `-j4`, `GPUSOLVER_PFS_REF_DIR=~/gpusolver/data`):
+  * eng/followups (6fde1b3), CUDA on: ctest 23/23 (schema validator skipped); gpusolver_cuda_tests 33/33 including `cuda_hybrid_half_syncs` and `cuda_hybrid_device_memory_is_shared`; `api_hu_cuda_allocation_failure_falls_back` passes. CUDA off: 22/22. `CUDA_VISIBLE_DEVICES=""` on the CUDA build: green, the CUDA test skipped.
+  * `isolver check` on the CUDA build: no "GPU memory:" warning on S3_QsJh2d / S3_QsJh2h; S4_QsJh2h warns "86% of the river boards on the GPU" (tuning measured f = 0.865). main said "no GPU device" there.
+  * S3 best-response time and iteration time: §4 (the layout regression and its fix). The merged branch with the fix (7289ea2): ctest 23/23, gpusolver_cuda_tests 33/33.
 
 ## Doc changes needed elsewhere (owned by the docs package)
 
 * **multiplatform.md:**
-  * §5.2 (resident shards): syncs are per half; the layout puts regrets before cumulative strategies; the process-wide setup gate and ledger.
+  * §5.2 (resident shards): syncs are per half (one device range per river node and half; the layout keeps a node's halves adjacent); the process-wide setup gate and ledger.
   * G-QoS on Linux: nice offsets per class; raising through new threads (`start_thread_at_base_priority`, the launcher thread, the job worker hand-over, the pool respawn).
   * `estimate()` on CUDA (GpuLimits, prediction).
   * The automatic backend rule.
