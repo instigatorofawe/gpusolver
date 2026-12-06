@@ -80,8 +80,9 @@ One small header with per-OS implementations (`platform_apple.cpp`, `platform_li
     so one set serves every platform (no per-platform directories). See §10.
   * What this covers: with the default DCFR parameters the only `pow` in the discount is
     `pow(t, 0) = 1`, which is exact everywhere. None of the five spots uses geometric sizes, so
-    `action_tree.cpp:83` is not covered by any reference. A spot with geometric sizes, or non-default
-    α/β/γ, needs a check on each platform before it becomes a reference.
+    `action_tree.cpp:83` is not covered by any reference, and neither is pfs's own `powf`
+    (`compute_geometric`, its only libm call). A spot with geometric sizes, or non-default α/β/γ,
+    needs a check on each platform before it becomes a reference.
 * **Cache-line and alignment assumptions** (128-byte M-series lines, `alignas(64)` scratch) are
   over-alignment on x86. They are harmless but should be one named constant.
 * **Endianness.** Every target is little-endian, so `.isol` (C9) needs nothing.
@@ -321,7 +322,7 @@ backend must report which GPU device it uses (Metal or CUDA).
 
 The pfs reference checks (`solver_*_matches_pfs_*`, which compare against the `.pfsref` files made on
 macOS) pass on both Linux targets. So the `std::pow` risk of §4 did not show up with glibc on these
-spots. P2 still regenerates the references on Linux to cover other spots.
+spots. P2 (below) regenerated the same five references on Linux to compare them directly.
 
 **P2: references made on Linux x86-64 (2026-12-05).** On the Linux box (Ryzen 7 9700X, Ubuntu 24.04,
 rustc 1.95.0), `tools/pfs_baseline/make_refs.sh` built pfs `9d1509f` with the pinned `pfs.Cargo.lock`
@@ -330,9 +331,13 @@ rustc 1.95.0), `tools/pfs_baseline/make_refs.sh` built pfs `9d1509f` with the pi
 * S1, S2, S3, R1, R2 are byte for byte identical (`cmp`, same SHA-256) to the macOS arm64 references
   (`tests/data/pfs_ref/`, and the gitignored `bench/data/pfs_ref/S2.pfsref`). Headers, traces, values
   and strategies all match. `check_ref.py` accepts every file.
-* So the CPU target (AVX-512 against NEON), the rayon thread count and libm changed no bit of pfs's
-  output on these spots. Rust does not reassociate float arithmetic, so a wider vector unit cannot
-  change pfs's sums.
+* So the CPU target (AVX-512 against NEON) and the rayon thread count changed no bit of pfs's output
+  on these spots. Rust does not reassociate float arithmetic, so a wider vector unit cannot change
+  pfs's sums.
+* This says nothing about glibc against Apple libm. pfs makes no libm call on these spots: its DCFR
+  discount uses `sqrt` and `powi(3)` (plain multiplication), and its only `powf` is in geometric bet
+  sizing (`compute_geometric`, `src/action_tree.rs:541`), which none of the five spots uses. The libm
+  limit is in §4.
 * Our tests on the box against the Linux-made files (`GPUSOLVER_PFS_REF_DIR` pointing at them, S2
   included): 201/201, ctest 5/5 + 1 skipped. That includes check 3 of `tests/test_solver_ref.cpp` (own
   solve with f64 terminals: same trace, max strategy difference 0 on S1, all 400 S1 trace points within
