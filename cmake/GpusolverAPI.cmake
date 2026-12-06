@@ -81,6 +81,7 @@ add_library(gpusolver_api STATIC
   src/api/poker.cpp
   src/api/registry.cpp
   src/api/spot_api.cpp
+  src/api/threads.cpp
   src/api/stub/stub_backend.cpp
   src/api/stub/stub_game.cpp)
 target_link_libraries(gpusolver_api
@@ -92,7 +93,7 @@ target_link_libraries(gpusolver_api
 # Hygiene checks (gui.md §3.9)
 # ---------------------------------------------------------------------------------------------------------
 if(GPUSOLVER_BUILD_TESTS)
-  foreach(_h types engine poker)
+  foreach(_h types engine poker threads)
     add_test(NAME gpusolver_api_header_check_${_h}
       COMMAND ${CMAKE_COMMAND}
         -DCXX=${CMAKE_CXX_COMPILER} -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
