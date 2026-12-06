@@ -1,0 +1,515 @@
+// The device-independent hybrid test bodies (M6, docs/design/m6.md; mp_p4b.md §4), templated on the solver
+// class H = hybrid::HybridSolver<Device>: H against CpuSolver (same iterates to f32 rounding, same evaluation),
+// postflop-solver references, isomorphism, determinism, fallbacks, and rake (E15). Registered for Metal by
+// tests/test_solver_hybrid.mm and tests/test_rake_hybrid.mm (names solver_hybrid_*, rake_hybrid_*) and for CUDA
+// by tests/cuda/test_cuda_hybrid.cpp (cuda_hybrid_*). The tolerances are the Metal-vs-CPU ones for every
+// device: a device's node arithmetic is the CPU's operation for operation, its terminal sums round differently.
+//
+// Every body takes `Make make` creating an H from (tree, board, hands, options), so a device's registration can
+// add options (none needed so far) and check per-solver limits (the CUDA tests cap device memory per solver).
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include "gpusolver/pfs_ref.hpp"
+#include "gpusolver/solver_cpu.hpp"
+#include "gpusolver/solver_hybrid.hpp"
+#include "solver_test_util.hpp"
+#include "test_framework.hpp"
+
+namespace gs::test::hybrid_suite {
+
+inline HybridSolverOptions hyb_opts(bool iso, double fraction = 0.5, int threads = 4, int lanes = 0,
+                                    int gpu_threads = 0, int tg = 0, int parts = 0) {
+  HybridSolverOptions o;
+  o.use_isomorphism = iso;
+  o.num_threads = threads;
+  o.gpu_fraction = fraction;
+  o.gpu_lanes = lanes;
+  o.gpu_threads = gpu_threads;
+  o.gpu_threadgroups = tg;
+  o.gpu_parts = parts;
+  return o;
+}
+inline CpuSolverOptions cpu_opts(bool iso, int threads = 4) {
+  CpuSolverOptions o;
+  o.use_isomorphism = iso;
+  o.num_threads = threads;
+  return o;
+}
+
+inline TreeConfig turn_config() {  // as test_solver_cpu.cpp: river raises too
+  TreeConfig c;
+  c.initial_street = Street::kTurn;
+  c.starting_pot = 100;
+  c.effective_stack = 400;
+  c.set_sizes(Street::kTurn, BetSizeOptions::parse("75%", "3x"));
+  c.set_sizes(Street::kRiver, BetSizeOptions::parse("50%", "3x"));
+  return c;
+}
+// Flop spot with bets and raises on every street (deeper river subtrees, more terminals per subtree).
+inline TreeConfig flop_config() {
+  TreeConfig c;
+  c.initial_street = Street::kFlop;
+  c.starting_pot = 60;
+  c.effective_stack = 300;
+  c.set_sizes(Street::kFlop, BetSizeOptions::parse("50%", ""));
+  c.set_sizes(Street::kTurn, BetSizeOptions::parse("75%", "3x"));
+  c.set_sizes(Street::kRiver, BetSizeOptions::parse("75%", "3x"));
+  return c;
+}
+// S2-like deep turn spot.
+inline TreeConfig deep_turn_config() {
+  TreeConfig cfg;
+  cfg.initial_street = Street::kTurn;
+  cfg.starting_pot = 120;
+  cfg.effective_stack = 940;
+  cfg.set_sizes(Street::kTurn, BetSizeOptions::parse("75%", "3x"));
+  cfg.set_sizes(Street::kRiver, BetSizeOptions::parse("75%", "3x"));
+  return cfg;
+}
+inline TreeConfig raked(TreeConfig c, double rate, double cap) {
+  c.rake_rate = rate;
+  c.rake_cap = cap;
+  return c;
+}
+inline constexpr const char* kTurnOop = "AA,KK,AK,KQs,T9s,A5s,87s,65s:0.5";
+inline constexpr const char* kTurnIp = "QQ-99,AQ,KJs,76s,A5s,JTs";
+inline constexpr const char* kWideOop =
+    "99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+";
+inline constexpr const char* kWideIp = "22+,A2s+,A2o+,K2s+,K8o+,Q5s+,Q9o+,J7s+,J9o+,T7s+,T9o,96s+,86s+,75s+,64s+,54s";
+
+// Largest |a - b| / max |b| over the regrets or cumulative strategies of two solvers with the same layout
+// (nodes of `player` only if it is 0 or 1).
+inline double max_rel_diff(const Arena& a, const Arena& b, const Solver& s, ArrayKind kind, int player = -1) {
+  const TreeLayout& L = s.layout();
+  double diff = 0, scale = 0;
+  for (const NodeRef r : s.decision_instances()) {
+    const TreeNode& n = s.tree().node(r.node);
+    if (player >= 0 && n.player != player) continue;
+    const int nh = s.num_hands(n.player);
+    const float* x = a.at<float>(L.offset(kind, r.node, r.board));
+    const float* y = b.at<float>(L.offset(kind, r.node, r.board));
+    const size_t st = size_t(L.strategy_stride(n.player));
+    for (int k = 0; k < n.num_children; ++k)
+      for (int i = 0; i < nh; ++i) {
+        diff = std::max(diff, std::fabs(double(x[size_t(k) * st + size_t(i)]) - double(y[size_t(k) * st + size_t(i)])));
+        scale = std::max(scale, std::fabs(double(y[size_t(k) * st + size_t(i)])));
+      }
+  }
+  return scale > 0 ? diff / scale : diff;
+}
+
+inline double max_ev_diff(const RootValues& a, const RootValues& b) {
+  double m = 0;
+  for (int p = 0; p < 2; ++p) m = std::max(m, max_abs_diff(a.ev[p], b.ev[p]));
+  return m;
+}
+
+// Regrets and cumulative strategies only (the scratch rows of the upper streets are rewritten every traversal).
+inline bool same_strategy_arrays(const Solver& s, const Arena& a, const Arena& b) {
+  const TreeLayout& L = s.layout();
+  for (const ArrayKind k : {ArrayKind::kRegret, ArrayKind::kCumStrategy})
+    if (std::memcmp(a.at<std::byte>(L.region_offset(k)), b.at<std::byte>(L.region_offset(k)), L.region_bytes(k)))
+      return false;
+  return true;
+}
+
+// The default factory: H's constructor.
+template <class H>
+struct Construct {
+  std::unique_ptr<H> operator()(const ActionTree& tree, const std::vector<Card>& board,
+                                const std::array<PrivateHands, 2>& hands, const HybridSolverOptions& o) const {
+    return std::make_unique<H>(tree, board, hands, o);
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Same iterates and evaluation as CpuSolver
+// ---------------------------------------------------------------------------
+
+template <class H, class Make = Construct<H>>
+void first_iterations_match_cpu(Make make = {}) {
+  // The device runs CpuSolver's node arithmetic operation for operation (IEEE, no contraction); its terminal
+  // scans sum in a different order, so values agree to f32 rounding. As for cpu vs ref (test_solver_cpu.cpp),
+  // regrets that are 0 in exact arithmetic (ties: hands that win / lose the same with every action) can get
+  // either sign by rounding, and regret matching jumps there. OOP's first traversal starts from all-zero
+  // regrets, so OOP's arrays after iteration 1 agree to 1e-4 relative on every spot; IP's traversal sees
+  // OOP's rounded regrets, so IP's arrays agree to 1e-4 only on spots without such ties within iteration 1
+  // (`all_exact`). The deep flop spot (all-ins on every river line) has them: there cpu vs ref differs by
+  // ~2e-3 just the same, and later iterations are compared through the exploitability.
+  struct Spot {
+    TreeConfig cfg;
+    const char* board;
+    const char* oop;
+    const char* ip;
+    bool all_exact;
+    double it2_tol;  // relative, exploitability after iteration 2
+  };
+  const Spot spots[] = {
+      {turn_config(), "Ks7s2s5h", kTurnOop, kTurnIp, true, 1e-4},
+      {brute_flop_config(), "QsJh2h", kBruteFlopOop, kBruteFlopIp, true, 1e-4},
+      {flop_config(), "QsJh2d", kTurnOop, kTurnIp, false, 1e-2},
+      {turn_config(), "QsJh2h8d", kWideOop, kWideIp, true, 1e-4},
+  };
+  struct Gpu {
+    double fraction;
+    int lanes, threads;
+  };
+  const Gpu gpus[] = {{0.5, 2, 512}, {1.0, 4, 128}, {0.3, 1, 64}};
+  int case_no = 0;
+  for (const Spot& sp : spots) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const double pot = sp.cfg.starting_pot;
+    for (const bool iso : {false, true}) {
+      const Gpu& g = gpus[size_t(case_no++) % 3];
+      CpuSolver cpu(tree, board, hands_for(sp.oop, sp.ip, board), cpu_opts(iso));
+      auto hp = make(tree, board, hands_for(sp.oop, sp.ip, board), hyb_opts(iso, g.fraction, 4, g.lanes, g.threads));
+      H& hyb = *hp;
+      CHECK(hyb.gpu_enabled());
+      cpu.iterate(1);
+      hyb.iterate(1);
+      const int pl = sp.all_exact ? -1 : 0;
+      const double dr = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kRegret, pl);
+      const double dc = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kCumStrategy, pl);
+      const double ec = cpu.exploitability(), eh = hyb.exploitability();
+      std::printf("    %s iso=%d gpu %.0f%% (L%d, %d thr): it 1 max rel diff (%s) regrets %.2e, cum %.2e | expl %.6f vs "
+                  "%.6f",
+                  sp.board, int(iso), 100 * hyb.gpu_fraction(), g.lanes, g.threads, sp.all_exact ? "all" : "OOP", dr,
+                  dc, eh, ec);
+      CHECK(dr < 1e-4);
+      CHECK(dc < 1e-4);
+      CHECK_NEAR(eh, ec, 1e-4 * std::max(ec, 1e-3 * pot));
+      CHECK(max_ev_diff(hyb.root_values(), cpu.root_values()) < 1e-4 * pot);
+      cpu.iterate(1);
+      hyb.iterate(1);
+      const double ec2 = cpu.exploitability(), eh2 = hyb.exploitability();
+      std::printf(" | it 2 expl %.6f vs %.6f\n", eh2, ec2);
+      CHECK_NEAR(eh2, ec2, sp.it2_tol * ec2);
+    }
+  }
+}
+
+template <class H, class Make = Construct<H>>
+void fixed_profile_equals_cpu(Make make = {}) {
+  // Evaluation runs CpuSolver's code: for the same profile, best response and root values are identical.
+  const auto board = cards("QsJh2d");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  CpuSolver c(tree, board, hands, cpu_opts(false));
+  auto hp = make(tree, board, hands, hyb_opts(false));
+  H& h = *hp;
+  load_pseudo_random_profile(c, 5);
+  load_pseudo_random_profile(h, 5);
+  const auto bc = c.best_response_values(), bh = h.best_response_values();
+  CHECK(bc[0] == bh[0] && bc[1] == bh[1]);
+  const RootValues rc = c.root_values(), rh = h.root_values();
+  for (int p = 0; p < 2; ++p) {
+    CHECK(rc.ev[p] == rh.ev[p]);
+    CHECK(rc.game_value[p] == rh.game_value[p]);
+  }
+  // And the brute-force evaluator agrees (small spot).
+  const auto fb = cards("QsJh2h");
+  const ActionTree ft(brute_flop_config());
+  const auto fh = hands_for(kBruteFlopOop, kBruteFlopIp, fb);
+  auto sp = make(ft, fb, fh, hyb_opts(false));
+  H& s = *sp;
+  load_pseudo_random_profile(s, 11);
+  BruteForce bf(ft, fb, fh);
+  bf.use_profile_of(s);
+  check_against_brute_force(s, bf, "hybrid flop random profile");
+}
+
+template <class H, class Make = Construct<H>>
+void converged_values_match_cpu(Make make = {}) {
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(turn_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const double pot = tree.config().starting_pot;
+  CpuSolver c(tree, board, hands, cpu_opts(true));
+  auto hp = make(tree, board, hands, hyb_opts(true, 0.5));
+  H& h = *hp;
+  c.iterate(400);
+  h.iterate(400);
+  const double ec = c.exploitability_pct(), eh = h.exploitability_pct();
+  const RootValues rc = c.root_values(), rh = h.root_values();
+  std::printf("    400 it: exploitability hybrid %.4f%% vs cpu %.4f%% pot, game value oop %.4f vs %.4f\n", eh, ec,
+              rh.game_value[0], rc.game_value[0]);
+  CHECK(eh < 0.5 && ec < 0.5);
+  for (int p = 0; p < 2; ++p) CHECK_NEAR(rh.game_value[p], rc.game_value[p], 0.005 * pot);
+}
+
+// ---------------------------------------------------------------------------
+// Determinism, isomorphism, fallbacks
+// ---------------------------------------------------------------------------
+
+template <class H, class Make = Construct<H>>
+void deterministic(Make make = {}) {
+  // Which boards run on the device depends only on gpu_fraction; each item is computed by one threadgroup with
+  // a fixed order; the CPU sums in a fixed order. So neither the CPU thread count nor the threadgroup count or
+  // the split into parts (command buffers / streams) changes a bit.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  auto a = make(tree, board, hands, hyb_opts(true, 0.5, 1, 2, 256, 64, 4));
+  auto b = make(tree, board, hands, hyb_opts(true, 0.5, 12, 2, 256, 7, 1));
+  auto c = make(tree, board, hands, hyb_opts(true, 0.5, 5, 2, 256, 200, 9));
+  // The default kernel shape (automatic lanes, threads per threadgroup, threadgroups, parts; all cores).
+  auto d = make(tree, board, hands, hyb_opts(true, 0.5, 0));
+  auto e = make(tree, board, hands, hyb_opts(true, 0.5, 3));
+  for (H* s : {a.get(), b.get(), c.get(), d.get(), e.get()}) s->iterate(10);
+  CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+  CHECK(same_strategy_arrays(*a, a->arena(), c->arena()));
+  CHECK(same_strategy_arrays(*d, d->arena(), e->arena()));
+  CHECK(a->exploitability() == b->exploitability());
+  CHECK(d->exploitability() == e->exploitability());
+}
+
+template <class H, class Make = Construct<H>>
+void reproducible_wide_ranges(Make make = {}) {
+  // The same configuration solved three times gives bitwise identical regrets and cumulative strategies: wide
+  // ranges (many hands per GPU thread, so threads of a threadgroup drift apart) on an S2-like turn spot, with
+  // the default GPU options and all cores. Catches cross-thread races in the GPU kernel (e.g. the fold step
+  // reading another hand's reach row while bottom-up already overwrites it with a cfv).
+  const auto board = cards("QsJh2h8d");
+  const ActionTree tree(deep_turn_config());
+  const auto hands = hands_for(kWideOop, kWideIp, board);
+  auto a = make(tree, board, hands, hyb_opts(false, 0.5, 0));
+  CHECK(a->gpu_enabled());
+  a->iterate(10);
+  for (int rep = 0; rep < 2; ++rep) {
+    auto b = make(tree, board, hands, hyb_opts(false, 0.5, 0));
+    b->iterate(10);
+    CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+  }
+}
+
+template <class H, class Make = Construct<H>>
+void isomorphism_equivalence(Make make = {}) {
+  // An iso hybrid solve's profile copied into a solver without isomorphism evaluates identically, and iso and
+  // full hybrid solves converge alike.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const double pot = tree.config().starting_pot;
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  auto ap = make(tree, board, hands, hyb_opts(true));
+  auto fp = make(tree, board, hands, hyb_opts(false));
+  H& a = *ap;
+  H& f = *fp;
+  CHECK(a.layout().num_boards(Street::kRiver) < f.layout().num_boards(Street::kRiver));
+  a.iterate(30);
+  CpuSolver g(tree, board, hands, cpu_opts(false));
+  copy_strategy_from_iso(a, g);
+  const double ea = a.exploitability(), eg = g.exploitability();
+  std::printf("    iso solve: exploitability %.7f vs copied into full %.7f\n", ea, eg);
+  CHECK(ea > 0);
+  CHECK_NEAR(ea, eg, 1e-6 * pot);
+  f.iterate(300);
+  a.iterate(270);
+  const RootValues ra = a.root_values(), rf = f.root_values();
+  std::printf("    300 it: exploitability iso %.4f%% vs full %.4f%%, game value %.4f vs %.4f\n", a.exploitability_pct(),
+              f.exploitability_pct(), ra.game_value[0], rf.game_value[0]);
+  for (int p = 0; p < 2; ++p) CHECK_NEAR(ra.game_value[p], rf.game_value[p], 0.005 * pot);
+}
+
+template <class H, class Make = Construct<H>>
+void falls_back_to_cpu(Make make = {}) {
+  // River root (no turn boards to split) and a fraction that rounds to no board: CPU-only, CpuSolver's results.
+  {
+    const auto board = cards("QsJh2h8d3c");
+    const ActionTree tree(river_config(100, 300, "50%,a", "60%"));
+    auto h = make(tree, board, hands_for(kTurnOop, kTurnIp, board), hyb_opts(false, 0.5));
+    CpuSolver c(tree, board, hands_for(kTurnOop, kTurnIp, board), cpu_opts(false));
+    CHECK(!h->gpu_enabled());
+    h->iterate(20);
+    c.iterate(20);
+    CHECK(same_strategy_arrays(c, c.arena(), h->arena()));
+  }
+  {
+    const auto board = cards("Ks7s2s5h");
+    const ActionTree tree(turn_config());
+    auto h = make(tree, board, hands_for(kTurnOop, kTurnIp, board), hyb_opts(false, 0.0));
+    CpuSolver c(tree, board, hands_for(kTurnOop, kTurnIp, board), cpu_opts(false));
+    CHECK(!h->gpu_enabled());
+    h->iterate(5);
+    c.iterate(5);
+    CHECK(same_strategy_arrays(c, c.arena(), h->arena()));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// postflop-solver references
+// ---------------------------------------------------------------------------
+
+template <class H, class Make = Construct<H>>
+void matches_pfs(const std::string& spot, int max_iters, bool expect_gpu, Make make = {}) {
+  const std::string path = find_ref(spot);
+  if (path.empty()) {
+    std::printf("    NOTE: %s.pfsref not found; skipped\n", spot.c_str());
+    return;
+  }
+  const PfsRef ref = read_pfsref(path);
+  const TreeConfig cfg = ref.tree_config();
+  const double pot = cfg.starting_pot;
+  const ActionTree tree(cfg);
+  std::array<PrivateHands, 2> hands;
+  for (int p = 0; p < 2; ++p) hands[p] = private_hands(Range::parse(ref.range[p]), mask_of(ref.board));
+  auto sp = make(tree, ref.board, hands, hyb_opts(false, 0.5, 0));
+  H& s = *sp;
+  CHECK_EQ(s.gpu_enabled(), expect_gpu);
+  const TraceResult t = follow_trace(ref, s, pot, max_iters);
+  const RootValues rv = s.root_values();
+  std::printf("    %s hybrid (gpu %d) solve (%d of %d it): exploitability %.5f vs %.5f, first trace point diff %.2e, "
+              "game value %.4f vs pfs %.4f\n",
+              spot.c_str(), int(s.gpu_enabled()), t.iterations, ref.iterations, t.expl, t.ref_expl, t.first_rel,
+              rv.game_value[0], ref.ev[0]);
+  if (!ref.trace.empty() && ref.trace.front().first <= 10) CHECK(t.first_rel < 2e-2);
+  CHECK(t.expl < 2.0 * t.ref_expl && t.ref_expl < 2.0 * t.expl);
+  if (t.complete)
+    for (int p = 0; p < 2; ++p) CHECK_NEAR(rv.game_value[p], ref.ev[p], 0.005 * pot);
+}
+
+// ---------------------------------------------------------------------------
+// Rake (E15, docs/design/rake.md): the river kernel's raked showdowns
+// ---------------------------------------------------------------------------
+
+template <class H, class Make = Construct<H>>
+void rake_first_iteration_matches_cpu(Make make = {}) {
+  // OOP's first traversal starts from zero regrets, so after iteration 1 OOP's regrets and cumulative
+  // strategy agree with CpuSolver's to f32 rounding on every spot (as in first_iterations_match_cpu); the
+  // exploitability (raked definition) agrees closely after iterations 1 and 2.
+  struct Spot {
+    TreeConfig cfg;
+    const char* board;
+  };
+  const Spot spots[] = {
+      {raked(turn_config(), 0.05, 15), "Ks7s2s5h"},
+      {raked(flop_config(), 0.05, std::numeric_limits<double>::infinity()), "QsJh2d"},
+  };
+  struct Gpu {
+    double fraction;
+    int lanes, threads;
+  };
+  const Gpu gpus[] = {{0.5, 2, 512}, {1.0, 4, 128}, {0.3, 1, 64}, {0.6, 4, 256}};
+  int case_no = 0;
+  for (const Spot& sp : spots) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const double pot = sp.cfg.starting_pot;
+    for (const bool iso : {false, true}) {
+      const Gpu& g = gpus[size_t(case_no++) % 4];
+      CpuSolver cpu(tree, board, hands_for(kTurnOop, kTurnIp, board), cpu_opts(iso));
+      auto hp = make(tree, board, hands_for(kTurnOop, kTurnIp, board), hyb_opts(iso, g.fraction, 4, g.lanes, g.threads));
+      H& hyb = *hp;
+      CHECK(hyb.gpu_enabled());
+      cpu.iterate(1);
+      hyb.iterate(1);
+      // OOP's arrays only (see above).
+      const double dr = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kRegret, 0);
+      const double dc = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kCumStrategy, 0);
+      const double ec = cpu.exploitability(), eh = hyb.exploitability();
+      cpu.iterate(1);
+      hyb.iterate(1);
+      const double ec2 = cpu.exploitability(), eh2 = hyb.exploitability();
+      std::printf("    %s iso=%d raked, gpu %.0f%% (L%d, %d thr): it 1 OOP rel diff regrets %.2e, cum %.2e | "
+                  "expl %.6f vs %.6f | it 2 %.6f vs %.6f\n",
+                  sp.board, int(iso), 100 * hyb.gpu_fraction(), g.lanes, g.threads, dr, dc, eh, ec, eh2, ec2);
+      CHECK(dr < 1e-4);
+      CHECK(dc < 1e-4);
+      CHECK_NEAR(eh, ec, 1e-4 * std::max(ec, 1e-3 * pot));
+      CHECK_NEAR(eh2, ec2, 1e-2 * ec2);
+    }
+  }
+}
+
+template <class H, class Make = Construct<H>>
+void rake_reproducible_and_converges_like_cpu(Make make = {}) {
+  // Wide ranges on an S2-like turn spot with rake: three solves bitwise identical (the raked showdown reads
+  // the same combo's reach from another thread's entry; any in-place race shows up here), independent of the
+  // CPU thread count; and the converged values match CpuSolver's.
+  const auto board = cards("QsJh2h8d");
+  const ActionTree tree(raked(deep_turn_config(), 0.05, 30));
+  const auto hands = hands_for(kWideOop, kWideIp, board);
+  auto a = make(tree, board, hands, hyb_opts(false, 0.5, 0));
+  CHECK(a->gpu_enabled());
+  a->iterate(10);
+  for (const int threads : {0, 3}) {
+    auto b = make(tree, board, hands, hyb_opts(false, 0.5, threads));
+    b->iterate(10);
+    CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+  }
+  const auto tb = cards("Ks7s2s5h");
+  const ActionTree small(raked(turn_config(), 0.05, 15));
+  const auto sh = hands_for(kTurnOop, kTurnIp, tb);
+  // 1600 iterations: around 400 the expected rake still wanders by ~2.5e-4 relative between checks (CpuSolver's
+  // own: 5.84763 at 200, 5.84617 at 400, 5.84669 at 800), so two trajectories that differ in the last bits can
+  // be 2e-4 apart there (CUDA: +1.2e-3 chips at 400, -7e-6 at 800, +4e-5 at 1600; mp_p4b.md §4).
+  constexpr int kIters = 1600;
+  CpuSolver c(small, tb, sh, cpu_opts(true));
+  auto hp = make(small, tb, sh, hyb_opts(true, 0.5));
+  H& h = *hp;
+  c.iterate(kIters);
+  h.iterate(kIters);
+  const RootValues rc = c.root_values(), rh = h.root_values();
+  const double pot = small.config().starting_pot;
+  std::printf(
+      "    raked %d it: exploitability hybrid %.4f%% vs cpu %.4f%% pot, game values %.4f / %.4f vs %.4f / "
+      "%.4f\n",
+      kIters,
+      h.exploitability_pct(), c.exploitability_pct(), rh.game_value[0], rh.game_value[1], rc.game_value[0],
+      rc.game_value[1]);
+  CHECK(h.exploitability_pct() < 0.5);
+  for (int p = 0; p < 2; ++p) CHECK_NEAR(rh.game_value[p], rc.game_value[p], 0.005 * pot);
+  // The expected rake (-(cur0 + cur1)) and the per-hand root EVs are far more sensitive to a GPU kernel that
+  // mishandles the rake term than the game values above: compare them tightly.
+  const auto cc = c.current_values(), ch = h.current_values();
+  const double rake_c = -(cc[0] + cc[1]), rake_h = -(ch[0] + ch[1]);
+  double ev_diff = 0;
+  for (int p = 0; p < 2; ++p)
+    for (size_t i = 0; i < rc.ev[p].size(); ++i) ev_diff = std::max(ev_diff, std::abs(double(rh.ev[p][i]) - rc.ev[p][i]));
+  std::printf("    raked %d it: expected rake hybrid %.6f vs cpu %.6f; max per-hand root EV diff %.3e chips\n", kIters,
+              rake_h, rake_c, ev_diff);
+  CHECK(rake_c > 0);
+  CHECK_NEAR(rake_h, rake_c, 1e-4 * rake_c);
+  CHECK(ev_diff < 3e-3 * pot);  // low-reach hands
+}
+
+template <class H, class Make = Construct<H>>
+void rake_matches_pfs_R2(Make make = {}) {
+  const std::string path = find_ref("R2");
+  if (path.empty()) {
+    std::printf("    NOTE: R2.pfsref not found; skipped\n");
+    return;
+  }
+  const PfsRef ref = read_pfsref(path, false);
+  const TreeConfig cfg = ref.tree_config();
+  CHECK(cfg.raked());
+  const double pot = cfg.starting_pot;
+  const ActionTree tree(cfg);
+  std::array<PrivateHands, 2> hands;
+  for (int p = 0; p < 2; ++p) hands[p] = private_hands(Range::parse(ref.range[p]), mask_of(ref.board));
+  auto sp = make(tree, ref.board, hands, hyb_opts(false, 0.5, 0));
+  H& s = *sp;
+  CHECK(s.gpu_enabled());
+  const TraceResult t = follow_trace(ref, s, pot, ref.iterations);
+  const RootValues rv = s.root_values();
+  std::printf(
+      "    R2 hybrid raked solve (%d it): exploitability %.5f vs pfs %.5f, first trace point diff %.2e, game "
+      "values %.4f / %.4f vs pfs %.4f / %.4f\n",
+      t.iterations, t.expl, t.ref_expl, t.first_rel, rv.game_value[0], rv.game_value[1], ref.ev[0], ref.ev[1]);
+  if (!ref.trace.empty() && ref.trace.front().first <= 10) CHECK(t.first_rel < 2e-2);
+  CHECK(t.expl < 3.0 * t.ref_expl + 1e-4 * pot);
+  for (int p = 0; p < 2; ++p) CHECK_NEAR(rv.game_value[p], ref.ev[p], std::max(4 * ref.exploitability, 1e-4 * pot));
+}
+
+}  // namespace gs::test::hybrid_suite

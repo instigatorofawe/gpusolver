@@ -32,6 +32,8 @@
 //   --gpu-parts N --gpu-tg N --gpu-threads N --gpu-lanes N   hybrid: command buffers per traversal (4),
 //                           persistent threadgroups (128), threads per threadgroup (256), terminal lanes
 //                           (0 = the most that fit, 4 for SRP ranges)
+//   --gpu-budget MIB        hybrid with CUDA: device memory the hybrid may use (gpu_memory_budget; lowers the
+//                           fraction to fit). Default: the free device memory less a reserve
 //   --qos interactive|initiated|utility   cpu / hybrid: QoS of the pool and the caller (default
 //                           user-interactive)
 // Run:
@@ -75,9 +77,7 @@
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_ref.hpp"
-#if GPUSOLVER_HAS_METAL
-#include "gpusolver/solver_hybrid.hpp"
-#endif
+#include "gpusolver/solver_hybrid.hpp"  // GPUSOLVER_HAS_GPU_DEVICE
 #include "gpusolver/thread_pool.hpp"
 
 namespace {
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
   std::string board_text, ref_path, backend = "cpu", targets_text = "1,0.5,0.3";
   int pot = 0, stack = 0, threads = 0, max_iters = 5000, check_every = 10, chunk = -1, ring = -1;
   int batch_rows = 0, segments = 0;
-  [[maybe_unused]] int gpu_parts = 0, gpu_tg = 0, gpu_threads = 0, gpu_lanes = 0;  // hybrid only
+  [[maybe_unused]] int gpu_parts = 0, gpu_tg = 0, gpu_threads = 0, gpu_lanes = 0, gpu_budget_mib = 0;  // hybrid only
   std::string qos_name;  // empty: the backend's default
   double add = 1.5, force = 0.15, merge = 0.1, fine_ratio = 1.5, gpu_fraction = -1;
   bool iso = true;
@@ -181,6 +181,7 @@ int main(int argc, char** argv) {
     else if (a == "--gpu-tg") gpu_tg = int_val();
     else if (a == "--gpu-threads") gpu_threads = int_val();
     else if (a == "--gpu-lanes") gpu_lanes = int_val();
+    else if (a == "--gpu-budget") gpu_budget_mib = int_val();
     else if (a == "--qos") qos_name = val();
     else if (a == "--rake") parse_rake(val());
     else if (a == "--oop-range") range[0] = val();
@@ -190,9 +191,9 @@ int main(int argc, char** argv) {
     } else usage(("unknown flag " + a).c_str());
   }
 
-#if !GPUSOLVER_HAS_METAL
+#if !GPUSOLVER_HAS_GPU_DEVICE
   if (backend == "hybrid") {
-    std::fprintf(stderr, "solve: --backend hybrid needs a build with Metal (GPUSOLVER_ENABLE_METAL)\n");
+    std::fprintf(stderr, "solve: --backend hybrid needs a build with a GPU device (Metal, or GPUSOLVER_ENABLE_CUDA)\n");
     return 2;
   }
 #endif
@@ -265,7 +266,7 @@ int main(int argc, char** argv) {
     for (int p = 0; p < 2; ++p) hands[p] = private_hands(Range::parse(range[p]), mask_of(board));
     std::unique_ptr<Solver> solver;
     std::string extra;
-#if GPUSOLVER_HAS_METAL
+#if GPUSOLVER_HAS_GPU_DEVICE
     HybridSolver* hybrid = nullptr;
 #endif
     if (backend == "ref") {
@@ -274,7 +275,7 @@ int main(int argc, char** argv) {
       o.chunk_size = chunk >= 0 ? chunk : 1;
       o.scratch_ring = ring >= 0 ? ring : 1;
       solver = std::make_unique<RefSolver>(tree, board, hands, o);
-#if GPUSOLVER_HAS_METAL
+#if GPUSOLVER_HAS_GPU_DEVICE
     } else if (backend == "hybrid") {
       HybridSolverOptions o;
       o.use_isomorphism = iso;
@@ -286,12 +287,13 @@ int main(int argc, char** argv) {
       o.gpu_threadgroups = gpu_tg;
       o.gpu_threads = gpu_threads;
       o.gpu_lanes = gpu_lanes;
+      o.gpu_memory_budget = size_t(gpu_budget_mib) << 20;
       o.qos = qos_or(o.qos);
       set_current_thread_qos(o.qos);  // the caller is pool participant 0
       auto s = std::make_unique<HybridSolver>(tree, board, hands, o);
       char buf[160];
-      std::snprintf(buf, sizeof buf, " gpu=%d gpu_fraction=%.4f gpu_lanes=%d gpu_buffers=%.3f GiB",
-                    int(s->gpu_enabled()), s->gpu_fraction(), s->gpu_lanes(),
+      std::snprintf(buf, sizeof buf, " gpu=%d gpu_device=\"%s\" gpu_fraction=%.4f gpu_lanes=%d gpu_buffers=%.3f GiB",
+                    int(s->gpu_enabled()), s->gpu_device().c_str(), s->gpu_fraction(), s->gpu_lanes(),
                     double(s->gpu_buffer_bytes()) / double(1u << 30));
       extra = buf;
       hybrid = s.get();
@@ -385,7 +387,7 @@ int main(int argc, char** argv) {
       std::snprintf(buf, sizeof buf, " rake_pct=%g rake_cap=%g", 100.0 * cfg.rake_rate, cfg.rake_cap);
       result += buf;
     }
-#if GPUSOLVER_HAS_METAL
+#if GPUSOLVER_HAS_GPU_DEVICE
     if (hybrid) {
       const HybridStats st = hybrid->stats();
       const double pool_s = st.river_wall_s * st.participants;

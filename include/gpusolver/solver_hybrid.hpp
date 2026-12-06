@@ -17,8 +17,10 @@
 //
 // Structure (docs/design/multiplatform.md §5.4, §11.3): hybrid::HybridSolver<Device> is the portable host
 // orchestration (src/hybrid/hybrid_solver_impl.hpp) over a GpuDevice (src/hybrid/gpu_device.hpp). Each
-// build has one native device; gs::HybridSolver is HybridSolver<NativeDevice> (Metal on macOS), available
-// when GPUSOLVER_HAS_METAL. Tests also instantiate it over hybrid::HostDevice (a CPU stand-in).
+// build has at most one native device: Metal on macOS (GPUSOLVER_HAS_METAL), CUDA with GPUSOLVER_ENABLE_CUDA
+// (GPUSOLVER_HAS_CUDA; the device keeps the offloaded boards' storage resident in its own memory, §5.2).
+// GPUSOLVER_HAS_GPU_DEVICE / gs::kHasGpuDevice say whether there is one; then gs::HybridSolver is
+// HybridSolver<NativeDevice>. Tests also instantiate it over hybrid::HostDevice (a CPU stand-in).
 #pragma once
 
 #include <array>
@@ -54,6 +56,13 @@ struct HybridSolverOptions {
   int gpu_threadgroups = 0;  // persistent threadgroups per command buffer; 0 = 128
   int gpu_threads = 0;       // threads per threadgroup (multiple of 32, 64..1024); 0 = 256
   int gpu_lanes = 0;         // terminals evaluated together (1, 2, 4); 0 = the most that fit in threadgroup memory
+  // Devices with their own memory (CUDA): bytes of device memory the hybrid may use (offloaded boards'
+  // storage, programs, items, outputs, workspaces). gpu_fraction is lowered to the largest share that fits
+  // (gpu_fraction() reports it); if not even one river board fits, the constructor throws std::runtime_error.
+  // 0 = the device's free memory at construction less a reserve (CudaDevice: max(256 MiB, 5% of the total)),
+  // which depends on what else runs on the GPU: set it for a reproducible board split. A budget above the free
+  // memory is capped to it. Ignored by Metal (unified memory: the arena is the GPU's buffer).
+  size_t gpu_memory_budget = 0;
 };
 inline constexpr double kDefaultGpuFraction = 0.35;
 
@@ -81,7 +90,7 @@ class HybridSolver final : public Solver {
  public:
   // Same arguments as CpuSolver. Throws std::invalid_argument on inconsistent inputs and std::runtime_error
   // if the device is unavailable or cannot hold the arena / shards (Metal: the device's maximum buffer
-  // length).
+  // length; CUDA: gpu_memory_budget or the free device memory holds no river board, or an allocation fails).
   HybridSolver(const ActionTree& tree, std::vector<Card> board, std::array<PrivateHands, 2> hands,
                HybridSolverOptions opts = {});
   HybridSolver(ActionTree&&, std::vector<Card>, std::array<PrivateHands, 2>, HybridSolverOptions = {}) = delete;
@@ -136,10 +145,27 @@ class HybridSolver final : public Solver {
 namespace metal {
 class MetalDevice;
 }
+namespace cuda {
+class CudaDevice;
+}
 
+// The build's native GPU device; its instantiation lives in the device's library (gpusolver_metal,
+// gpusolver_cuda_hybrid; CMake: link gpusolver_gpu). Metal and CUDA are never both on (CUDA is not supported
+// on macOS).
 #if defined(GPUSOLVER_HAS_METAL) && GPUSOLVER_HAS_METAL
-// The build's device (P4 adds CUDA); its instantiation lives in the device's library.
 using NativeDevice = metal::MetalDevice;
+#define GPUSOLVER_HAS_GPU_DEVICE 1
+#elif defined(GPUSOLVER_HAS_CUDA) && GPUSOLVER_HAS_CUDA
+using NativeDevice = cuda::CudaDevice;
+#define GPUSOLVER_HAS_GPU_DEVICE 1
+#else
+#define GPUSOLVER_HAS_GPU_DEVICE 0
+#endif
+// True if the build has a native GPU device (gs::HybridSolver exists). Whether the machine has one is known
+// only at run time: HybridSolver's constructor throws std::runtime_error without it (callers fall back to cpu).
+inline constexpr bool kHasGpuDevice = GPUSOLVER_HAS_GPU_DEVICE != 0;
+
+#if GPUSOLVER_HAS_GPU_DEVICE
 extern template class hybrid::HybridSolver<NativeDevice>;
 using HybridSolver = hybrid::HybridSolver<NativeDevice>;
 #endif

@@ -17,6 +17,7 @@
 #include "gpusolver/arena.hpp"
 #include "gpusolver/terminal_eval.hpp"
 #include "hybrid/hybrid_solver_impl.hpp"
+#include "hybrid/resident_layout.hpp"
 
 // Same rounding as CpuSolver (solver_cpu.cpp): no fused multiply-add in our own expressions.
 #pragma clang fp contract(off)
@@ -76,9 +77,13 @@ struct BasicHostDevice<Resident>::Impl {
 
   std::byte* host = nullptr;  // the arena
   size_t arena_size = 0;
-  Buffer dev_arena;           // Resident: the device's copy of the arena
-  std::byte* mem = nullptr;   // what the program runs on: the arena, or dev_arena
   ShardMap shards;
+  // Resident: CudaDevice's layout (resident_layout.hpp): the packed strategy storage and per-traverser reach
+  // rows, NaN wherever nothing was copied; the program runs on these with the layout's rebased tables.
+  ResidentLayout lay;
+  Buffer dev_strat;
+  std::array<Buffer, 2> dev_reach;
+  std::vector<ReachRow> reach_scratch;
   bool host_has_shards = true;  // Resident: the host's shard ranges are current (not poisoned)
   Buffer out_dev, out_host, ws;
 
@@ -142,10 +147,14 @@ struct BasicHostDevice<Resident>::Impl {
 
   // One item: CpuSolver's river_board() for one subtree on one board, as river_solve.metal does it.
   void run_item(int p, const RiverParams& prm, uint32_t item) {
-    const RiverItem I = items[item];
-    const uint32_t rb = I.river_board, turn = I.turn;
-    const SubtreeProg& pg = progs[size_t(p)][I.root];
-    const DecOp* D = decs[size_t(p)].data();
+    // As the kernels address it (cuda/kernels.h): reach rows at reach_base + parent_off + turn * parent_bs,
+    // regrets / cumulative strategies at strat_base + reg_off + slot * bs, terminal tables by river board.
+    const RiverItem I = Resident ? lay.items[item] : items[item];
+    const uint32_t rb = I.river_board, turn = I.turn, slot = I.slot;
+    const SubtreeProg& pg = (Resident ? lay.progs : progs)[size_t(p)][I.root];
+    const DecOp* D = (Resident ? lay.decs : decs)[size_t(p)].data();
+    const std::byte* reach_base = Resident ? dev_reach[size_t(p)].p : host;
+    std::byte* strat_base = Resident ? dev_strat.p : host;
     const uint32_t* C = child_rows[size_t(p)].data();
     const size_t ss = prm.ss;
     const uint32_t no = prm.n_opp, nt = prm.n_trav;
@@ -154,7 +163,7 @@ struct BasicHostDevice<Resident>::Impl {
 
     // 1. Root reach.
     {
-      const float* src = reinterpret_cast<const float*>(mem + pg.parent_off + size_t(turn) * pg.parent_bs);
+      const float* src = reinterpret_cast<const float*>(reach_base + pg.parent_off + size_t(turn) * pg.parent_bs);
       float* dst = row(pg.root_row);
       for (uint32_t j = 0; j < no; ++j) dst[j] = src[j] * prm.root_scale;
     }
@@ -162,7 +171,7 @@ struct BasicHostDevice<Resident>::Impl {
     for (uint32_t d = pg.dec_begin; d < pg.dec_end; ++d) {
       const DecOp& op = D[d];
       if (!op.opp) continue;
-      const float* R = reinterpret_cast<const float*>(mem + op.reg_off + size_t(rb) * op.bs);
+      const float* R = reinterpret_cast<const float*>(strat_base + op.reg_off + size_t(slot) * op.bs);
       const float* reach = row(op.reach_row);
       for (uint32_t j = 0; j < no; ++j) {
         float Dn = 0.0f;
@@ -217,8 +226,8 @@ struct BasicHostDevice<Resident>::Impl {
         }
         continue;
       }
-      float* R = reinterpret_cast<float*>(mem + op.reg_off + size_t(rb) * op.bs);
-      float* Cm = reinterpret_cast<float*>(mem + op.cum_off + size_t(rb) * op.bs);
+      float* R = reinterpret_cast<float*>(strat_base + op.reg_off + size_t(slot) * op.bs);
+      float* Cm = reinterpret_cast<float*>(strat_base + op.cum_off + size_t(slot) * op.bs);
       for (uint32_t i = 0; i < nt; ++i) {
         float Dn = 0.0f;
         for (uint32_t a = 0; a < op.k; ++a) {
@@ -248,9 +257,6 @@ struct BasicHostDevice<Resident>::Impl {
     std::memcpy(dst, row(pg.out_row), size_t(nt) * sizeof(float));
   }
 
-  void copy_ranges(std::byte* to, const std::byte* from, std::span<const ByteRange> ranges) {
-    for (const ByteRange& r : ranges) std::memcpy(to + r.offset, from + r.offset, r.bytes);
-  }
   void poison_host_shards() {
     for (const ByteRange& r : shards.ranges) std::memset(host + r.offset, 0xFF, r.bytes);  // NaN
     host_has_shards = false;
@@ -275,15 +281,7 @@ void BasicHostDevice<Resident>::allocate_shards(Arena& arena, const ShardMap& sh
   Impl& m = *impl_;
   m.host = arena.data();
   m.arena_size = arena.size();
-  m.shards = shards;
-  if constexpr (Resident) {
-    m.dev_arena = Buffer(m.arena_size);
-    std::memset(m.dev_arena.p, 0xFF, m.arena_size);  // NaN everywhere the device does not own
-    m.copy_ranges(m.dev_arena.p, m.host, m.shards.ranges);
-    m.mem = m.dev_arena.p;
-  } else {
-    m.mem = m.host;
-  }
+  m.shards = shards;  // Resident: copied into the packed storage by upload_tables (the layout needs the tables)
 }
 
 template <bool Resident>
@@ -308,6 +306,17 @@ void BasicHostDevice<Resident>::upload_tables(const RiverTables& T) {
   if constexpr (Resident) m.out_dev = Buffer(out_bytes);
   m.ws = Buffer(size_t(m.ws_floats) * sizeof(float));  // one threadgroup; the zero rows stay zero
   m.targets.assign(size_t(m.parts), 0);
+  if constexpr (Resident) {
+    m.lay = make_resident_layout(T, m.shards);
+    m.dev_strat = Buffer(m.lay.strat_bytes);
+    std::memset(m.dev_strat.p, 0xFF, m.dev_strat.n);  // NaN until copied
+    for (const ShardSegment& g : m.lay.segments) std::memcpy(m.dev_strat.p + g.dev_off, m.host + g.arena_off, g.bytes);
+    for (int p = 0; p < 2; ++p) {
+      m.dev_reach[size_t(p)] = Buffer(m.lay.reach_bytes[size_t(p)]);
+      std::memset(m.dev_reach[size_t(p)].p, 0xFF, m.dev_reach[size_t(p)].n);
+    }
+    m.reach_scratch.reserve(m.lay.max_reach_rows());
+  }
   m.worker = std::thread([&m] { m.run(); });
 }
 
@@ -316,7 +325,12 @@ double BasicHostDevice<Resident>::submit(int part, int p, const RiverParams& prm
   Impl& m = *impl_;
   if constexpr (Resident) {
     if (m.host_has_shards) m.poison_host_shards();  // the device owns them from now on
-    m.copy_ranges(m.dev_arena.p, m.host, reach);    // "host to device", before the part is queued
+    // "Host to device", before the part is queued: the part's reach rows that `reach` covers (others stay NaN).
+    uint32_t t0 = 0, t1 = 0;
+    size_t uncovered = 0;
+    m.lay.reach_rows(p, prm.item_begin, prm.item_end, prm.n_opp, reach, m.reach_scratch, t0, t1, uncovered);
+    for (const ReachRow& r : m.reach_scratch)
+      std::memcpy(m.dev_reach[size_t(p)].p + r.dev_off, m.host + r.arena_off, r.bytes);
   }
   const double commit = seconds_now();
   {
@@ -343,7 +357,7 @@ void BasicHostDevice<Resident>::sync_shards_to_host() {
   shard_syncs_to_host.fetch_add(1);
   Impl& m = *impl_;
   if constexpr (Resident) {
-    m.copy_ranges(m.host, m.dev_arena.p, m.shards.ranges);
+    for (const ShardSegment& g : m.lay.segments) std::memcpy(m.host + g.arena_off, m.dev_strat.p + g.dev_off, g.bytes);
     m.host_has_shards = true;
   }
 }
@@ -352,13 +366,15 @@ template <bool Resident>
 void BasicHostDevice<Resident>::sync_shards_to_device() {
   shard_syncs_to_device.fetch_add(1);
   Impl& m = *impl_;
-  if constexpr (Resident) m.copy_ranges(m.dev_arena.p, m.host, m.shards.ranges);
+  if constexpr (Resident)
+    for (const ShardSegment& g : m.lay.segments) std::memcpy(m.dev_strat.p + g.dev_off, m.host + g.arena_off, g.bytes);
 }
 
 template <bool Resident>
 size_t BasicHostDevice<Resident>::buffer_bytes() const {
   const Impl& m = *impl_;
-  return m.table_bytes + m.out_host.n + m.out_dev.n + m.ws.n + (Resident ? m.shards.bytes : 0);
+  return m.table_bytes + m.out_host.n + m.out_dev.n + m.ws.n +
+         (Resident ? m.lay.strat_bytes + m.lay.reach_bytes[0] + m.lay.reach_bytes[1] : 0);
 }
 
 template class BasicHostDevice<false>;

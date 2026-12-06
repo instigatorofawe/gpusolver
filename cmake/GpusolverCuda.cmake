@@ -1,6 +1,10 @@
-# CUDA kernels of the hybrid backend (docs/design/multiplatform.md §5.5; P4a: standalone kernels and tests).
+# CUDA hybrid backend (docs/design/multiplatform.md §5.2, §5.5; P4a: kernels, P4b: CudaDevice).
 #
-#   -DGPUSOLVER_ENABLE_CUDA=ON  builds gpusolver_cuda (src/cuda/*.cu) and, with tests, gpusolver_cuda_tests.
+#   -DGPUSOLVER_ENABLE_CUDA=ON  builds gpusolver_cuda (src/cuda/*.cu: kernels and their launch API),
+#   gpusolver_cuda_hybrid (CudaDevice and HybridSolver<CudaDevice>, host C++ compiled by clang; the build's
+#   native GPU device, linked through gpusolver_gpu) and, with tests, gpusolver_cuda_tests.
+#
+# Sets GPUSOLVER_HAS_GPU_DEVICE (ON with Metal or CUDA) for the CMake code after it (tests/cli).
 #
 # Toolchain choices (docs/design/mp_p4a.md):
 # * nvcc: CMAKE_CUDA_COMPILER, else /usr/local/cuda/bin/nvcc when it exists (the Linux box has no nvcc on PATH),
@@ -13,7 +17,12 @@
 #   math: the m6 "operation for operation" contract (results reproducible per configuration).
 # * Architectures: sm_80 / 86 / 89 / 90 (A100, Ampere and Ada consumer parts, H100) and sm_120 (Blackwell
 #   consumer: the RTX 5070), SASS for each plus PTX of the newest for forward compatibility.
-option(GPUSOLVER_ENABLE_CUDA "Build the CUDA kernels of the hybrid backend (Linux / Windows, NVIDIA)" OFF)
+option(GPUSOLVER_ENABLE_CUDA "Build the CUDA hybrid backend (Linux / Windows, NVIDIA)" OFF)
+if(GPUSOLVER_ENABLE_METAL OR GPUSOLVER_ENABLE_CUDA)
+  set(GPUSOLVER_HAS_GPU_DEVICE ON)
+else()
+  set(GPUSOLVER_HAS_GPU_DEVICE OFF)
+endif()
 
 if(NOT GPUSOLVER_ENABLE_CUDA)
   return()
@@ -50,6 +59,15 @@ target_include_directories(gpusolver_cuda PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 # The target has CUDA sources only, so the flags need no language guard.
 target_compile_options(gpusolver_cuda PRIVATE -fmad=false -prec-div=true -prec-sqrt=true -ftz=false -Xcompiler=-Wall)
 target_link_libraries(gpusolver_cuda PUBLIC CUDA::cudart)
+
+# CudaDevice and HybridSolver<CudaDevice>: plain C++ over the CUDA runtime API and cuda/launch.h (clang, like
+# the rest of the host code; the template never reaches nvcc).
+add_library(gpusolver_cuda_hybrid STATIC
+  src/cuda/cuda_device.cpp
+  src/cuda/hybrid_cuda.cpp)
+target_include_directories(gpusolver_cuda_hybrid PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(gpusolver_cuda_hybrid PUBLIC gpusolver_cuda gpusolver_core PRIVATE gpusolver_options)
+target_link_libraries(gpusolver_gpu INTERFACE gpusolver_cuda_hybrid)
 
 message(STATUS "gpusolver CUDA: nvcc ${CMAKE_CUDA_COMPILER_VERSION} (${CMAKE_CUDA_COMPILER}), host "
                "${CMAKE_CUDA_HOST_COMPILER}, architectures ${CMAKE_CUDA_ARCHITECTURES}")

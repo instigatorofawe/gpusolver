@@ -1,0 +1,449 @@
+#include "cuda/cuda_device.hpp"
+
+#include <cuda_runtime_api.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstring>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include "cuda/kernels.h"
+#include "cuda/launch.h"
+#include "gpusolver/arena.hpp"
+#include "gpusolver/terminal_eval.hpp"
+#include "hybrid/resident_layout.hpp"
+
+namespace gs::cuda {
+
+// The orchestration's PODs (hybrid/river_program.hpp) are the kernels' (cuda/kernels.h) byte for byte: tables
+// are uploaded as raw bytes.
+static_assert(sizeof(hybrid::RiverParams) == sizeof(GsRiverParams) && offsetof(hybrid::RiverParams, root_scale) ==
+                                                                          offsetof(GsRiverParams, root_scale));
+static_assert(sizeof(hybrid::SubtreeProg) == sizeof(GsSubtreeProg) &&
+              offsetof(hybrid::SubtreeProg, parent_bs) == offsetof(GsSubtreeProg, parent_bs));
+static_assert(sizeof(hybrid::DecOp) == sizeof(GsDecOp) && offsetof(hybrid::DecOp, bs) == offsetof(GsDecOp, bs));
+static_assert(sizeof(hybrid::TermGroup) == sizeof(GsTermGroup) && offsetof(hybrid::TermGroup, rk) == offsetof(GsTermGroup, rk));
+static_assert(sizeof(hybrid::RiverItem) == sizeof(GsRiverItem) && offsetof(hybrid::RiverItem, slot) == offsetof(GsRiverItem, slot));
+static_assert(sizeof(TravLookup) == sizeof(GsTravLookup));
+static_assert(std::is_trivially_copyable_v<hybrid::RiverParams> && std::is_trivially_copyable_v<TravLookup>);
+
+namespace {
+
+constexpr size_t kCounterBytes = 256;           // per part: the claim counter (own cache lines)
+constexpr size_t kStageMax = size_t(64) << 20;  // pinned staging chunk of the shard syncs
+
+double host_seconds() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+[[noreturn]] void fail(cudaError_t e, const std::string& what) {
+  throw std::runtime_error("HybridSolver (CUDA): " + what + ": " + cudaGetErrorName(e) + " (" + cudaGetErrorString(e) +
+                           ")");
+}
+void check(cudaError_t e, const char* what) {
+  if (e != cudaSuccess) fail(e, what);
+}
+std::string mib(size_t b) { return std::to_string((b + (size_t(1) << 20) - 1) >> 20) + " MiB"; }
+
+// Device memory (nullptr for 0 bytes).
+struct DevMem {
+  std::byte* p = nullptr;
+  size_t n = 0;
+  DevMem() = default;
+  DevMem(const DevMem&) = delete;
+  DevMem& operator=(const DevMem&) = delete;
+  ~DevMem() {
+    if (p) cudaFree(p);
+  }
+  void alloc(size_t bytes, size_t& total) {
+    if (!bytes) return;
+    if (const cudaError_t e = cudaMalloc(reinterpret_cast<void**>(&p), bytes)) {
+      (void)cudaGetLastError();
+      size_t free = 0, all = 0;
+      cudaMemGetInfo(&free, &all);
+      fail(e, "allocating " + mib(bytes) + " of device memory (" + mib(free) + " free)");
+    }
+    n = bytes;
+    total += bytes;
+  }
+  template <class T>
+  T* as() const {
+    return reinterpret_cast<T*>(p);
+  }
+};
+
+// Pinned host memory.
+struct HostMem {
+  std::byte* p = nullptr;
+  size_t n = 0;
+  HostMem() = default;
+  HostMem(const HostMem&) = delete;
+  HostMem& operator=(const HostMem&) = delete;
+  ~HostMem() {
+    if (p) cudaFreeHost(p);
+  }
+  void alloc(size_t bytes) {
+    if (!bytes) return;
+    check(cudaMallocHost(reinterpret_cast<void**>(&p), bytes), ("allocating " + mib(bytes) + " of pinned memory").c_str());
+    n = bytes;
+  }
+};
+
+}  // namespace
+
+struct CudaDevice::Impl {
+  hybrid::CompletionLog& log;
+  DeviceInfo info;
+  size_t memory_available = 0;
+  int lanes = 4;
+  bool raked = false;
+
+  // Arena and layout.
+  std::byte* host = nullptr;
+  hybrid::ShardMap shards;
+  hybrid::ResidentLayout lay;
+
+  // Device memory.
+  size_t bytes = 0;
+  DevMem strat;
+  std::array<DevMem, 2> reach, progs, decs, childs, terms, t_order, t_seg, t_lookups, t_same;
+  DevMem board_index, items, out, ws, counters;
+  // Pinned host memory.
+  HostMem out_host, stage;
+  std::array<HostMem, 2> reach_stage;
+  std::vector<hybrid::ReachRow> rows;  // submit's scratch
+
+  int threads = 256, n_tg = 128, parts = 1;
+  uint32_t ws_floats = 0, out_stride = 0;
+  std::array<uint32_t, 2> concat_stride{};
+
+  // Streams and events. Event sets alternate by traversal parity (slot), so the completion thread can lag one
+  // traversal behind before a set is re-recorded.
+  std::vector<cudaStream_t> streams;
+  cudaStream_t copy_stream = nullptr;
+  std::array<std::vector<cudaEvent_t>, 2> ev_start, ev_end;  // [slot][part]
+  std::array<cudaEvent_t, 2> ev_anchor{};                    // [slot]: recorded first on part 0's stream
+  std::array<double, 2> anchor_host{};                       // [slot]: host time of that record
+  uint64_t traversals = 0;                                   // submitted (part 0 submits)
+  std::unique_ptr<std::atomic<uint64_t>[]> submitted, recorded;  // [part]
+  std::atomic<bool> dead{false};
+
+  // Completion thread.
+  struct Pending {
+    int part, slot;
+    bool failed;
+  };
+  std::thread worker;
+  std::mutex mu;
+  std::condition_variable cv;
+  std::vector<Pending> ring;  // FIFO, fixed capacity (at most two traversals pending): no allocation per submit
+  size_t head = 0, count = 0;
+  bool stop = false;
+
+  explicit Impl(hybrid::CompletionLog& l) : log(l) {}
+
+  ~Impl() {
+    for (cudaStream_t s : streams) cudaStreamSynchronize(s);
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      stop = true;
+    }
+    cv.notify_all();
+    if (worker.joinable()) worker.join();
+    for (cudaStream_t s : streams) cudaStreamDestroy(s);
+    if (copy_stream) cudaStreamDestroy(copy_stream);
+    for (int sl = 0; sl < 2; ++sl) {
+      for (cudaEvent_t e : ev_start[size_t(sl)]) cudaEventDestroy(e);
+      for (cudaEvent_t e : ev_end[size_t(sl)]) cudaEventDestroy(e);
+      if (ev_anchor[size_t(sl)]) cudaEventDestroy(ev_anchor[size_t(sl)]);
+    }
+  }
+
+  void run() {
+    cudaSetDevice(0);
+    for (;;) {
+      Pending j;
+      {
+        std::unique_lock<std::mutex> lock(mu);
+        cv.wait(lock, [&] { return stop || count > 0; });
+        if (count == 0) return;  // stop, drained
+        j = ring[head];
+        head = (head + 1) % ring.size();
+        --count;
+      }
+      double start = 0, end = 0;
+      bool ok = false;
+      if (!j.failed) {
+        const size_t sl = size_t(j.slot), k = size_t(j.part);
+        ok = cudaEventSynchronize(ev_end[sl][k]) == cudaSuccess;
+        float ms0 = 0, ms1 = 0;
+        if (ok && cudaEventElapsedTime(&ms0, ev_anchor[sl], ev_start[sl][k]) == cudaSuccess &&
+            cudaEventElapsedTime(&ms1, ev_anchor[sl], ev_end[sl][k]) == cudaSuccess) {
+          start = anchor_host[sl] + 1e-3 * double(ms0);
+          end = anchor_host[sl] + 1e-3 * double(ms1);
+        }
+        if (!ok) dead.store(true, std::memory_order_release);
+      }
+      log.record(j.part, start, end, ok);
+      recorded[size_t(j.part)].fetch_add(1, std::memory_order_release);
+    }
+  }
+
+  void push(int part, int slot, bool failed) {
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      if (count == ring.size()) throw std::logic_error("HybridSolver (CUDA): completion queue overflow");
+      ring[(head + count++) % ring.size()] = {part, slot, failed};
+    }
+    cv.notify_one();
+  }
+
+  template <class T>
+  void upload(DevMem& m, const std::vector<T>& v) {
+    m.alloc(v.size() * sizeof(T), bytes);
+    if (m.n) check(cudaMemcpy(m.p, v.data(), m.n, cudaMemcpyHostToDevice), "uploading tables");
+  }
+
+  // Strategy storage <-> arena through the pinned staging buffer, chunk by chunk (segments are contiguous in
+  // device order).
+  void transfer_shards(bool to_host) {
+    const std::vector<hybrid::ShardSegment>& seg = lay.segments;
+    size_t i = 0;  // first segment overlapping the chunk
+    for (size_t c0 = 0; c0 < lay.strat_bytes; c0 += stage.n) {
+      const size_t c1 = std::min(lay.strat_bytes, c0 + stage.n);
+      if (to_host) {
+        check(cudaMemcpyAsync(stage.p, strat.p + c0, c1 - c0, cudaMemcpyDeviceToHost, copy_stream), "copying shards");
+        check(cudaStreamSynchronize(copy_stream), "copying shards");
+      }
+      for (size_t j = i; j < seg.size() && seg[j].dev_off < c1; ++j) {
+        const size_t a = std::max(seg[j].dev_off, c0), b = std::min(seg[j].dev_off + seg[j].bytes, c1);
+        std::byte* arena = host + seg[j].arena_off + (a - seg[j].dev_off);
+        if (to_host) {
+          std::memcpy(arena, stage.p + (a - c0), b - a);
+        } else {
+          std::memcpy(stage.p + (a - c0), arena, b - a);
+        }
+        if (b == seg[j].dev_off + seg[j].bytes) i = j + 1;
+      }
+      if (!to_host) {
+        check(cudaMemcpyAsync(strat.p + c0, stage.p, c1 - c0, cudaMemcpyHostToDevice, copy_stream), "copying shards");
+        check(cudaStreamSynchronize(copy_stream), "copying shards");
+      }
+    }
+  }
+};
+
+CudaDevice::CudaDevice(hybrid::CompletionLog& log) : impl_(std::make_unique<Impl>(log)) {
+  Impl& m = *impl_;
+  if (device_count() == 0) throw std::runtime_error("HybridSolver: no CUDA device");
+  check(device_info(0, &m.info), "querying device 0");
+  // Leave room for the CUDA context's own growth and other processes; deterministic budgets are the
+  // caller's (HybridSolverOptions::gpu_memory_budget).
+  const size_t reserve = std::max(size_t(256) << 20, m.info.total_bytes / 20);
+  m.memory_available = m.info.free_bytes > reserve ? m.info.free_bytes - reserve : 1;
+}
+
+CudaDevice::~CudaDevice() = default;
+
+std::string CudaDevice::name() const { return impl_->info.name; }
+
+hybrid::DeviceLimits CudaDevice::limits() const {
+  hybrid::DeviceLimits l;
+  // The orchestration keeps 4 KiB of the per-block shared memory for the kernel's fixed arrays (1.5-2.5 KB).
+  l.max_threadgroup_memory = impl_->info.max_smem_per_block;
+  l.resident = true;
+  l.memory_available = impl_->memory_available;
+  return l;
+}
+
+int CudaDevice::load_kernel(int lanes, bool raked) {
+  Impl& m = *impl_;
+  m.lanes = lanes;
+  m.raked = raked;
+  int threads = 0;
+  check(river_max_threads(lanes, raked, &threads), "querying the river kernel");
+  return std::min(threads, 1024);
+}
+
+void CudaDevice::allocate_shards(Arena& arena, const hybrid::ShardMap& shards) {
+  impl_->host = arena.data();
+  impl_->shards = shards;
+}
+
+void CudaDevice::upload_tables(const hybrid::RiverTables& T) {
+  Impl& m = *impl_;
+  check(cudaSetDevice(0), "cudaSetDevice");
+  m.lay = hybrid::make_resident_layout(T, m.shards);
+  m.threads = T.threads;
+  m.n_tg = T.threadgroups;
+  m.parts = T.parts;
+  m.ws_floats = T.ws_floats;
+  m.out_stride = T.out_stride;
+
+  // Tables: the layout's rebased programs, decision ops and items; the rest as built.
+  for (int p = 0; p < 2; ++p) {
+    const size_t q = size_t(p);
+    m.upload(m.progs[q], m.lay.progs[q]);
+    m.upload(m.decs[q], m.lay.decs[q]);
+    m.upload(m.childs[q], T.child_rows[q]);
+    m.upload(m.terms[q], T.terms[q]);
+    const RiverTerminalIndex& ix = *T.terminals[q];
+    m.upload(m.t_order[q], ix.concat_order());
+    m.upload(m.t_seg[q], ix.segments());
+    m.upload(m.t_lookups[q], ix.lookups());
+    m.upload(m.t_same[q], ix.same_hand());
+    m.concat_stride[q] = uint32_t(ix.concat_stride());
+  }
+  m.upload(m.board_index, T.board_index);
+  m.upload(m.items, m.lay.items);
+
+  // Outputs, workspaces (zero rows must stay zero: never written), counters, reach rows, shards.
+  const size_t out_bytes = T.items.size() * size_t(T.out_stride) * sizeof(float);
+  m.out.alloc(out_bytes, m.bytes);
+  m.out_host.alloc(out_bytes);
+  m.ws.alloc(size_t(m.parts) * size_t(m.n_tg) * m.ws_floats * sizeof(float), m.bytes);
+  if (m.ws.n) check(cudaMemset(m.ws.p, 0, m.ws.n), "clearing workspaces");
+  m.counters.alloc(size_t(m.parts) * kCounterBytes, m.bytes);
+  for (int p = 0; p < 2; ++p) {
+    m.reach[size_t(p)].alloc(m.lay.reach_bytes[size_t(p)], m.bytes);
+    m.reach_stage[size_t(p)].alloc(m.lay.reach_bytes[size_t(p)]);
+    if (m.reach_stage[size_t(p)].n) std::memset(m.reach_stage[size_t(p)].p, 0, m.reach_stage[size_t(p)].n);
+  }
+  m.rows.reserve(m.lay.max_reach_rows());
+  m.strat.alloc(m.lay.strat_bytes, m.bytes);
+  m.stage.alloc(std::min(m.lay.strat_bytes, kStageMax));
+
+  // Streams (non-blocking: no implicit sync with the legacy default stream) and events.
+  check(cudaStreamCreateWithFlags(&m.copy_stream, cudaStreamNonBlocking), "creating streams");
+  m.streams.assign(size_t(m.parts), nullptr);
+  for (cudaStream_t& s : m.streams) check(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "creating streams");
+  for (int sl = 0; sl < 2; ++sl) {
+    check(cudaEventCreate(&m.ev_anchor[size_t(sl)]), "creating events");
+    m.ev_start[size_t(sl)].assign(size_t(m.parts), nullptr);
+    m.ev_end[size_t(sl)].assign(size_t(m.parts), nullptr);
+    for (int k = 0; k < m.parts; ++k) {
+      check(cudaEventCreate(&m.ev_start[size_t(sl)][size_t(k)]), "creating events");
+      // Blocking sync: the completion thread sleeps in cudaEventSynchronize instead of spinning on a core
+      // the CPU pool needs; poll() queries it without blocking.
+      check(cudaEventCreateWithFlags(&m.ev_end[size_t(sl)][size_t(k)], cudaEventBlockingSync), "creating events");
+    }
+  }
+  m.submitted = std::make_unique<std::atomic<uint64_t>[]>(size_t(m.parts));
+  m.recorded = std::make_unique<std::atomic<uint64_t>[]>(size_t(m.parts));
+  m.ring.assign(2 * size_t(m.parts) + 2, {});
+
+  m.transfer_shards(false);  // the shards' initial contents
+  m.worker = std::thread([&m] { m.run(); });
+  out_ = reinterpret_cast<const float*>(m.out_host.p);
+  bytes_ = m.bytes;
+}
+
+double CudaDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::span<const hybrid::ByteRange> reach) {
+  Impl& m = *impl_;
+  const size_t q = size_t(p), K = size_t(k);
+  if (k == 0) ++m.traversals;
+  const int slot = int(m.traversals & 1);
+  const size_t sl = size_t(slot);
+  // The event set of this slot was last used two traversals ago: wait until its records are taken (normally
+  // long done; the previous traversal's parts all completed before this submit).
+  if (k == 0)
+    for (int j = 0; j < m.parts; ++j)
+      while (m.recorded[size_t(j)].load(std::memory_order_acquire) + 1 < m.submitted[size_t(j)].load(std::memory_order_relaxed))
+        std::this_thread::yield();
+  const double commit = host_seconds();
+  if (m.dead.load(std::memory_order_acquire)) {
+    m.submitted[K].fetch_add(1, std::memory_order_release);
+    m.push(k, slot, true);
+    return commit;
+  }
+  try {
+    check(cudaSetDevice(0), "cudaSetDevice");
+    const cudaStream_t s = m.streams[K];
+    if (k == 0) {
+      check(cudaEventRecord(m.ev_anchor[sl], s), "recording an event");
+      m.anchor_host[sl] = commit;
+    } else {
+      check(cudaStreamWaitEvent(s, m.ev_anchor[sl], 0), "ordering after the traversal's anchor");
+    }
+    // The part's reach rows: gather (the arena is pageable), one copy of the part's turn range.
+    uint32_t t0 = 0, t1 = 0;
+    size_t uncovered = 0;
+    m.lay.reach_rows(p, prm.item_begin, prm.item_end, prm.n_opp, reach, m.rows, t0, t1, uncovered);
+    if (uncovered)
+      throw std::logic_error("HybridSolver (CUDA): the reach ranges do not cover a part's parent reach rows");
+    std::byte* stage = m.reach_stage[q].p;
+    for (const hybrid::ReachRow& r : m.rows) std::memcpy(stage + r.dev_off, m.host + r.arena_off, r.bytes);
+    if (!m.rows.empty()) {
+      const auto [b0, b1] = m.lay.reach_span(t0, t1);
+      check(cudaMemcpyAsync(m.reach[q].p + b0, stage + b0, b1 - b0, cudaMemcpyHostToDevice, s), "copying reach rows");
+    }
+    check(cudaEventRecord(m.ev_start[sl][K], s), "recording an event");
+    GsRiverParams gp;
+    std::memcpy(&gp, &prm, sizeof gp);
+    GsRiverArgs a{};
+    a.reach_base = reinterpret_cast<const char*>(m.reach[q].p);
+    a.strat_base = reinterpret_cast<char*>(m.strat.p);
+    a.progs = m.progs[q].as<GsSubtreeProg>();
+    a.decs = m.decs[q].as<GsDecOp>();
+    a.child_rows = m.childs[q].as<uint32_t>();
+    a.terms = m.terms[q].as<GsTermGroup>();
+    a.items = m.items.as<GsRiverItem>();
+    a.out = m.out.as<float>();
+    a.workspace = m.ws.as<float>() + K * size_t(m.n_tg) * m.ws_floats;
+    a.counter = reinterpret_cast<uint32_t*>(m.counters.p + K * kCounterBytes);
+    a.concat_order = m.t_order[q].as<uint16_t>();
+    a.segments = m.t_seg[q].as<uint16_t>();
+    a.lookups = m.t_lookups[q].as<GsTravLookup>();
+    a.same_hand = m.t_same[q].as<int16_t>();
+    a.board_index = m.board_index.as<uint16_t>();
+    check(launch_river_train(m.lanes, m.raked, m.threads, m.n_tg, gp, a, s), "launching river_train");
+    const size_t row = size_t(m.out_stride) * sizeof(float);
+    if (prm.item_end > prm.item_begin)
+      check(cudaMemcpyAsync(m.out_host.p + prm.item_begin * row, m.out.p + prm.item_begin * row,
+                            size_t(prm.item_end - prm.item_begin) * row, cudaMemcpyDeviceToHost, s),
+            "copying output rows");
+    check(cudaEventRecord(m.ev_end[sl][K], s), "recording an event");
+  } catch (...) {
+    // The device is unusable from now on: this submission is recorded as failed (the orchestration's next
+    // wait or submit throws), and later submissions are not run.
+    m.dead.store(true, std::memory_order_release);
+    m.submitted[K].fetch_add(1, std::memory_order_release);
+    m.push(k, slot, true);
+    throw;
+  }
+  m.submitted[K].fetch_add(1, std::memory_order_release);
+  m.push(k, slot, false);
+  return commit;
+}
+
+bool CudaDevice::poll(int part) const {
+  const Impl& m = *impl_;
+  if (m.dead.load(std::memory_order_acquire)) return false;
+  const uint64_t n = m.submitted[size_t(part)].load(std::memory_order_acquire);
+  const cudaError_t e = cudaEventQuery(m.ev_end[size_t(n & 1)][size_t(part)]);
+  // An error other than "not ready" is a device failure: the completion thread records it.
+  return e == cudaSuccess;
+}
+
+void CudaDevice::sync_shards_to_host() {
+  shard_syncs_to_host.fetch_add(1);
+  check(cudaSetDevice(0), "cudaSetDevice");
+  impl_->transfer_shards(true);
+}
+
+void CudaDevice::sync_shards_to_device() {
+  shard_syncs_to_device.fetch_add(1);
+  check(cudaSetDevice(0), "cudaSetDevice");
+  impl_->transfer_shards(false);
+}
+
+}  // namespace gs::cuda

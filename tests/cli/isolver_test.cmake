@@ -1,6 +1,6 @@
 # isolver end-to-end tests (tests/cli/CMakeLists.txt): runs the built binary on the tiny river spot of the gs.sol
 # goldens. One case per ctest entry:
-#   cmake -DISOLVER=<exe> -DSOURCE_DIR=<repo> -DWORK_DIR=<dir> -DCASE=<case> [-DHAS_METAL=ON|OFF] -P isolver_test.cmake
+#   cmake -DISOLVER=<exe> -DSOURCE_DIR=<repo> -DWORK_DIR=<dir> -DCASE=<case> [-DHAS_GPU_DEVICE=ON|OFF] -P isolver_test.cmake
 # Cases: usage, check_valid, check_invalid, solve_info, solve_raked, solve_spotdoc, pio, includes. Signals and
 # the rescue save are shell scripts (isolver_sigint.sh, isolver_rescue.sh).
 cmake_minimum_required(VERSION 3.24)
@@ -179,9 +179,10 @@ elseif(CASE STREQUAL "solve_info")
   expect_eq("${na}" "2" "root actions")
   run(0 info --open river.isol)
   expect_contains("${OUT}" "BB to act" "info --open")
-  # Default backend (hybrid): Metal builds run it; others fall back to cpu and say so.
+  # Default backend (hybrid): builds with a GPU device (Metal, CUDA) run it (CPU-only on this river root);
+  # others fall back to cpu and say so.
   run(0 solve "${RIVER}" -o hybrid.isol --max-iters 20 --target 0 -q)
-  if(NOT HAS_METAL)
+  if(NOT HAS_GPU_DEVICE)
     expect_contains("${ERR}" "hybrid backend is not available" "fallback note")
   endif()
   run(0 info --json hybrid.isol)

@@ -4,7 +4,7 @@ foreach(_case usage check_valid check_invalid solve_info solve_raked solve_spotd
   add_test(NAME isolver_${_case}
     COMMAND ${CMAKE_COMMAND}
       -DISOLVER=$<TARGET_FILE:isolver> -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -DWORK_DIR=${_isolver_work}
-      -DCASE=${_case} -DHAS_METAL=${GPUSOLVER_ENABLE_METAL}
+      -DCASE=${_case} -DHAS_GPU_DEVICE=${GPUSOLVER_HAS_GPU_DEVICE}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/isolver_test.cmake)
 endforeach()
 # POSIX shell scripts (signals, a directory removed during the solve); Windows gets its own with P5.

@@ -20,14 +20,22 @@
       "inherits": "base",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
       "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
+    },
+    {
+      "name": "linux-clang-cuda",
+      "displayName": "Linux (Clang >= 17, CUDA >= 12.8 hybrid backend)",
+      "inherits": "linux-clang",
+      "cacheVariables": { "GPUSOLVER_ENABLE_CUDA": "ON" }
     }
   ],
   "buildPresets": [
     { "name": "macos", "configurePreset": "macos" },
-    { "name": "linux-clang", "configurePreset": "linux-clang" }
+    { "name": "linux-clang", "configurePreset": "linux-clang" },
+    { "name": "linux-clang-cuda", "configurePreset": "linux-clang-cuda" }
   ],
   "testPresets": [
     { "name": "macos", "configurePreset": "macos", "output": { "outputOnFailure": true } },
-    { "name": "linux-clang", "configurePreset": "linux-clang", "output": { "outputOnFailure": true } }
+    { "name": "linux-clang", "configurePreset": "linux-clang", "output": { "outputOnFailure": true } },
+    { "name": "linux-clang-cuda", "configurePreset": "linux-clang-cuda", "output": { "outputOnFailure": true } }
   ]
 }

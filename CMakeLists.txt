@@ -126,6 +126,7 @@ target_link_libraries(gpusolver_core
   PRIVATE gpusolver_options)
 target_compile_definitions(gpusolver_core PUBLIC
   GPUSOLVER_HAS_METAL=$<BOOL:${GPUSOLVER_ENABLE_METAL}>
+  GPUSOLVER_HAS_CUDA=$<BOOL:${GPUSOLVER_ENABLE_CUDA}>
   GPUSOLVER_HAS_ACCELERATE=$<BOOL:${GPUSOLVER_ENABLE_ACCELERATE}>)
 include(GpusolverSimd)  # GPUSOLVER_SIMD_WIDTH (CPU kernel vector width)
 
