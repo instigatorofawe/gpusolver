@@ -73,6 +73,10 @@ size_t river_smem_bytes(uint32_t concat_stride, int lanes);
 cudaError_t river_static_smem_bytes(int lanes, bool raked, size_t* bytes);
 // Most threads per block the river_train variant can launch with (its register use; at most 1024).
 cudaError_t river_max_threads(int lanes, bool raked, int* threads);
+// Blocks of `threads` threads of the river_train variant that fit on one multiprocessor at once (registers,
+// shared memory for prefix arrays of `concat_stride`: river_smem_bytes()); *blocks = 0 if none. Raises the
+// variant's dynamic shared memory limit as a launch would.
+cudaError_t river_blocks_per_sm(int lanes, bool raked, int threads, uint32_t concat_stride, int* blocks);
 
 // Persistent grid of `blocks` blocks of `threads` threads over items [params.item_begin, params.item_end).
 // First resets *args.counter to 0 on `stream` (cudaMemsetAsync), so one counter serves one launch at a time:

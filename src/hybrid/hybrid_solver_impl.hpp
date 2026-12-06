@@ -77,6 +77,22 @@ inline void coalesce(std::vector<ByteRange>& v) {
   v.resize(n);
 }
 
+// Device defaults (gpu_device.hpp, "Optional device defaults").
+template <class Device>
+constexpr double default_fraction() {
+  if constexpr (requires { Device::kDefaultGpuFraction; })
+    return double(Device::kDefaultGpuFraction);
+  else
+    return kDefaultGpuFraction;
+}
+template <class Device>
+constexpr int default_parts() {
+  if constexpr (requires { Device::kDefaultGpuParts; })
+    return int(Device::kDefaultGpuParts);
+  else
+    return 4;
+}
+
 }  // namespace impl
 
 template <class Device>
@@ -114,7 +130,7 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
 
   Impl(const ActionTree& t, std::vector<Card> board, std::array<PrivateHands, 2> hands, HybridSolverOptions o)
       : opts(o), eng(t, std::move(board), std::move(hands), impl::engine_options(o), "HybridSolver") {
-    const double f = opts.gpu_fraction < 0 ? kDefaultGpuFraction : opts.gpu_fraction;
+    const double f = opts.gpu_fraction < 0 ? impl::default_fraction<Device>() : opts.gpu_fraction;
     if (!(f >= 0 && f <= 1)) throw std::invalid_argument("HybridSolver: gpu_fraction must be in [0, 1]");
     lanes = opts.gpu_lanes;  // 0: chosen in setup_gpu()
     threads = opts.gpu_threads ? opts.gpu_threads : 256;
@@ -125,10 +141,11 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
       throw std::invalid_argument("HybridSolver: gpu_threads must be a multiple of 32 in [64, 1024]");
     if (n_tg < 1 || opts.gpu_parts < 0 || opts.gpu_parts > 64)
       throw std::invalid_argument("HybridSolver: gpu_threadgroups must be >= 1 and gpu_parts in [0, 64]");
-    eng.enable_offload(this, f, opts.gpu_parts ? opts.gpu_parts : 4);
+    eng.enable_offload(this, f, max_parts());
     if (eng.offload) setup_gpu();
   }
 
+  int max_parts() const { return opts.gpu_parts ? opts.gpu_parts : impl::default_parts<Device>(); }
   void setup_gpu();
   void build_program(int p, RiverTables& T, uint32_t& max_rows) const;
   size_t resident_bytes(const RiverTables& T, int64_t gpu_boards, int max_parts) const;
@@ -229,7 +246,8 @@ template <class Device>
 size_t HybridSolver<Device>::Impl::resident_bytes(const RiverTables& T, int64_t gpu_boards, int max_parts) const {
   // Device memory of a resident-shard device (the allocations of CudaDevice, resident_layout.hpp) with
   // `gpu_boards` river boards offloaded in `max_parts` parts (at most). Per offloaded board: its river regrets and
-  // cumulative strategies (every river decision node), and per subtree root an item and an output row. Fixed:
+  // cumulative strategies (every river decision node), and per subtree root an item and an output row (an upper
+  // bound for CudaDevice, whose output rows are mapped host memory: about 4% of a board's bytes on S3). Fixed:
   // programs, terminal tables, the board index, per-part workspaces and counters, and the reach rows
   // (per traverser, every turn board x root, one output row's width each).
   size_t per_board = size_t(eng.n_roots) * (sizeof(RiverItem) + size_t(out_stride) * sizeof(float));
@@ -257,7 +275,7 @@ void HybridSolver<Device>::Impl::fit_memory_budget(const DeviceLimits& lim, cons
   size_t budget = opts.gpu_memory_budget;
   if (lim.memory_available && (budget == 0 || budget > lim.memory_available)) budget = lim.memory_available;
   if (budget == 0) return;
-  const int max_parts = opts.gpu_parts ? opts.gpu_parts : 4;
+  const int max_parts = this->max_parts();
   const int nt = eng.layout.num_boards(Street::kTurn);
   // Device bytes at fraction f: CpuEngine::enable_offload's per-turn rounding and part count.
   auto bytes_at = [&](double f, int64_t* boards = nullptr) {
@@ -317,6 +335,16 @@ void HybridSolver<Device>::Impl::setup_gpu() {
   if (threads > max_threads)
     throw std::invalid_argument("HybridSolver: gpu_threads exceeds the kernel's limit (" +
                                 std::to_string(max_threads) + ")");
+  // Persistent threadgroups per part: the device's preference if it has one (CUDA: one wave of resident
+  // blocks). Values do not depend on it.
+  if constexpr (requires(Device& d) {
+                  { d.default_threadgroups(threads, uint32_t()) } -> std::convertible_to<int>;
+                }) {
+    if (!opts.gpu_threadgroups) {
+      const uint32_t cs = uint32_t(std::max(eng.rix[0].concat_stride(), eng.rix[1].concat_stride()));
+      if (const int n = int(dev->default_threadgroups(threads, cs)); n > 0) n_tg = n;
+    }
+  }
 
   // Programs per traverser (independent of the board split).
   RiverTables T;

@@ -8,11 +8,12 @@
 //   host -> device  the part's reach rows (parent turn chance nodes x the part's turn boards), gathered into a
 //                   pinned staging buffer and copied with one cudaMemcpyAsync (after the part's start event);
 //   kernel          river_train over the part's items (persistent blocks, its own workspace and counter);
-//   device -> host  the part's root cfv rows into a pinned buffer (out_rows()), then the part's completion
-//                   event, so poll(part) covers the copy.
+//   device -> host  the kernel writes the part's root cfv rows straight into pinned, mapped host memory
+//                   (out_rows(); zero-copy over PCIe while it runs, no copy at the end of the part), and the
+//                   part's completion event follows the kernel, so poll(part) covers the writes.
 // One stream per part. The shards come back to the arena only before the host reads it
 // (sync_shards_to_host: evaluation, strategies, saving) and go forward after it wrote it
-// (sync_shards_to_device: set_average_strategy), in pinned chunks of at most 64 MiB.
+// (sync_shards_to_device: set_average_strategy), through 64 MiB of pinned staging in 4 parallel lanes.
 //
 // Completion: poll(part) is cudaEventQuery on the part's end event. A completion thread waits for every
 // submission in order (blocking-sync events, so it sleeps) and records its timings into the CompletionLog,
@@ -30,6 +31,7 @@
 #include <span>
 #include <string>
 
+#include "gpusolver/solver_hybrid.hpp"  // kDefaultCudaGpuFraction
 #include "hybrid/gpu_device.hpp"
 
 namespace gs::cuda {
@@ -38,6 +40,11 @@ class CudaDevice {
  public:
   // Nothing maps the arena (the shards are copies), so one OS page is enough.
   static constexpr size_t kArenaAlignment = 4096;
+  // Defaults (docs/design/mp_p4b_tuning.md; RTX 5070 + Ryzen 9700X): a discrete GPU solves river boards
+  // several times faster than the CPU, so most of them go to it (gs::kDefaultCudaGpuFraction); 8 parts, so
+  // the CPU's sums of the first parts overlap the GPU's later ones.
+  static constexpr double kDefaultGpuFraction = kDefaultCudaGpuFraction;
+  static constexpr int kDefaultGpuParts = 8;
 
   // Device 0. Throws std::runtime_error if there is no usable CUDA device.
   explicit CudaDevice(hybrid::CompletionLog& log);
@@ -50,6 +57,10 @@ class CudaDevice {
   // construction less a reserve (max(256 MiB, 5% of the total)) as memory_available.
   hybrid::DeviceLimits limits() const;
   int load_kernel(int lanes, bool raked);
+  // Persistent blocks per part when the options leave it open: one wave, i.e. as many blocks of `threads`
+  // threads as fit on the GPU at once (multiprocessors x blocks per multiprocessor for the loaded kernel and
+  // its shared memory); 0 if unknown.
+  int default_threadgroups(int threads, uint32_t concat_stride) const;
   // Records the arena and the shard map; the device copy is made in upload_tables (the packing needs the
   // tables). Throws std::runtime_error if an allocation fails.
   void allocate_shards(Arena& arena, const hybrid::ShardMap& shards);

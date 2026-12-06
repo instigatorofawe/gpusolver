@@ -28,10 +28,12 @@
 //   --chunk N --ring N      scratch layout. ref: chunk / ring of its arena (default 1 / 1). cpu: accepted
 //                           and ignored (river rows live in per-thread workspaces; docs/design/m4.md)
 //   --batch-rows N --segments N   cpu / hybrid: river subtree batch size and river segments (0 = automatic)
-//   --gpu-fraction F        hybrid: share of each turn's river boards solved on the GPU (default 0.35)
-//   --gpu-parts N --gpu-tg N --gpu-threads N --gpu-lanes N   hybrid: command buffers per traversal (4),
-//                           persistent threadgroups (128), threads per threadgroup (256), terminal lanes
-//                           (0 = the most that fit, 4 for SRP ranges)
+//   --gpu-fraction F        hybrid: share of each turn's river boards solved on the GPU (default: Metal 0.35,
+//                           CUDA 0.9)
+//   --gpu-parts N --gpu-tg N --gpu-threads N --gpu-lanes N   hybrid: command buffers per traversal (Metal 4,
+//                           CUDA 8), persistent threadgroups per command buffer (Metal 128, CUDA one wave of
+//                           resident blocks), threads per threadgroup (256), terminal lanes (0 = the most that
+//                           fit, 4 for SRP ranges)
 //   --gpu-budget MIB        hybrid with CUDA: device memory the hybrid may use (gpu_memory_budget; lowers the
 //                           fraction to fit). Default: the free device memory less a reserve
 //   --qos interactive|initiated|utility   cpu / hybrid: QoS of the pool and the caller (default

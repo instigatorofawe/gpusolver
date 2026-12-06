@@ -170,4 +170,13 @@ concept GpuDevice =
       { cd.buffer_bytes() } -> std::convertible_to<size_t>;
     };
 
+// Optional device defaults (HybridSolver<D> uses them when present, else the generic ones in brackets):
+//   D::kDefaultGpuFraction   gpu_fraction when HybridSolverOptions::gpu_fraction < 0   [kDefaultGpuFraction]
+//   D::kDefaultGpuParts      gpu_parts when 0                                          [4]
+//   d.default_threadgroups(threads, concat_stride) -> int, after load_kernel: persistent threadgroups per part
+//                            when gpu_threadgroups is 0; concat_stride is the larger of the two traversers'
+//                            (threadgroup memory); <= 0 = no preference                [128]
+// None of them changes values: the board split is a function of the fraction, and items do not depend on the
+// threadgroup that runs them.
+
 }  // namespace gs::hybrid

@@ -251,14 +251,30 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
   }
 }
 
+// The variant's current dynamic shared memory limit (allow_dynamic_smem's cache; only grows).
+template <int L, bool Raked>
+std::atomic<size_t>& river_smem_limit() {
+  static std::atomic<size_t> limit{0};
+  return limit;
+}
+
 template <int L, bool Raked>
 cudaError_t river_l(int threads, int blocks, const GsRiverParams& prm, const GsRiverArgs& a, cudaStream_t s) {
-  static std::atomic<size_t> limit{0};
   const size_t smem = detail::prefix_bytes(prm.concat_stride, L);
-  if (const cudaError_t e = detail::allow_dynamic_smem((const void*)river_train_kernel<L, Raked>, smem, &limit))
+  if (const cudaError_t e = detail::allow_dynamic_smem((const void*)river_train_kernel<L, Raked>, smem,
+                                                       &river_smem_limit<L, Raked>()))
     return e;
   river_train_kernel<L, Raked><<<unsigned(blocks), unsigned(threads), smem, s>>>(prm, a);
   return cudaGetLastError();
+}
+
+template <int L, bool Raked>
+cudaError_t river_blocks_l(int threads, size_t smem, int* blocks) {
+  // The occupancy calculator counts dynamic shared memory only up to the kernel's current limit: raise it
+  // first, through the launch path's cache.
+  const void* k = (const void*)river_train_kernel<L, Raked>;
+  if (const cudaError_t e = detail::allow_dynamic_smem(k, smem, &river_smem_limit<L, Raked>())) return e;
+  return cudaOccupancyMaxActiveBlocksPerMultiprocessor(blocks, k, threads, smem);
 }
 
 }  // namespace
@@ -281,6 +297,21 @@ cudaError_t river_static_smem_bytes(int lanes, bool raked, size_t* bytes) {
   const cudaError_t e = cudaFuncGetAttributes(&attr, river_kernel(lanes, raked));
   *bytes = e == cudaSuccess ? attr.sharedSizeBytes : 0;
   return e;
+}
+
+cudaError_t river_blocks_per_sm(int lanes, bool raked, int threads, uint32_t concat_stride, int* blocks) {
+  if (!detail::valid_lanes(lanes) || !detail::valid_threads(threads) || !blocks || concat_stride > 0xFFFFu)
+    return cudaErrorInvalidValue;
+  *blocks = 0;
+  const size_t smem = detail::prefix_bytes(concat_stride, lanes);
+  switch (lanes * 2 + int(raked)) {
+    case 2: return river_blocks_l<1, false>(threads, smem, blocks);
+    case 3: return river_blocks_l<1, true>(threads, smem, blocks);
+    case 4: return river_blocks_l<2, false>(threads, smem, blocks);
+    case 5: return river_blocks_l<2, true>(threads, smem, blocks);
+    case 8: return river_blocks_l<4, false>(threads, smem, blocks);
+    default: return river_blocks_l<4, true>(threads, smem, blocks);
+  }
 }
 
 cudaError_t river_max_threads(int lanes, bool raked, int* threads) {
