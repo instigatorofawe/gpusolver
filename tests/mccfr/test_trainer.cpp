@@ -158,6 +158,33 @@ TEST(mccfr_hogwild_one_thread_reproducible_and_parallel_converges) {
   CHECK(nc < 0.15);
 }
 
+TEST(mccfr_set_pool_between_rounds) {
+  // Deterministic mode: changing the pool between rounds (mccfr.md §8) leaves the run bitwise unchanged.
+  LeducGame g;
+  TrainerOptions o = small_opts(Mode::kDeterministic, 1024);
+  o.batch = 128;
+  auto p1 = pool_of(1), p2 = pool_of(2), p3 = pool_of(3);
+  Trainer<LeducGame> straight(g, o, *p2);
+  straight.run_rounds(6);
+  Trainer<LeducGame> moved(g, o, *p3);
+  moved.run_rounds(2);
+  moved.set_pool(*p1);
+  CHECK(&moved.pool() == p1.get());
+  moved.run_rounds(2);
+  moved.set_pool(*p2);
+  moved.run_rounds(2);
+  CHECK_EQ(moved.store().hash(), straight.store().hash());
+  // Hogwild: at one thread, a move between one-thread pools changes nothing either.
+  o.mode = Mode::kHogwild;
+  auto q1 = pool_of(1);
+  Trainer<LeducGame> h(g, o, *p1), hm(g, o, *p1);
+  h.run_rounds(4);
+  hm.run_rounds(2);
+  hm.set_pool(*q1);
+  hm.run_rounds(2);
+  CHECK_EQ(hm.store().hash(), h.store().hash());
+}
+
 TEST(mccfr_checkpoint_resume_bitwise) {
   LeducGame g;
   for (Mode mode : {Mode::kDeterministic, Mode::kHogwild}) {

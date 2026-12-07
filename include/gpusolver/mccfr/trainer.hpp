@@ -206,6 +206,16 @@ class Trainer {
   // Runs n rounds (n * T MCCFR iterations) on the pool.
   void run_rounds(uint64_t n);
 
+  // Moves the trainer to another pool (mccfr.md §8: thread changes apply between batches) without touching
+  // the tables. Deterministic mode gives the same tables at any thread count, so a run that changes pools
+  // between rounds stays bitwise identical to one that does not; Hogwild stays statistically the same. The
+  // pool must outlive the trainer; not during run_rounds.
+  void set_pool(ThreadPool& pool) {
+    pool_ = &pool;
+    ensure_workers();
+  }
+  ThreadPool& pool() const { return *pool_; }
+
   const G& game() const { return game_; }
   const TrainerOptions& options() const { return opts_; }
   uint64_t iteration() const { return t_; }
@@ -258,14 +268,14 @@ class Trainer {
   void check_pass_prefix() const;
   void ensure_workers();
   size_t grain(size_t n) const {
-    const size_t g = n / (size_t(pool_.num_threads()) * 16);
+    const size_t g = n / (size_t(pool_->num_threads()) * 16);
     return std::clamp<size_t>(g, 1, 64);
   }
 
   const G& game_;
   const PublicTree& tree_;
   TrainerOptions opts_;
-  ThreadPool& pool_;
+  ThreadPool* pool_;
   Store store_;
   int players_;
   uint64_t t_ = 0;
@@ -281,7 +291,7 @@ class Trainer {
 
 template <Game G>
 Trainer<G>::Trainer(const G& game, TrainerOptions opts, ThreadPool& pool)
-    : game_(game), tree_(game.tree()), opts_(opts), pool_(pool), players_(game.num_players()) {
+    : game_(game), tree_(game.tree()), opts_(opts), pool_(&pool), players_(game.num_players()) {
   opts_.validate();
   tree_.validate(players_);
   check_pass_prefix();
@@ -311,7 +321,7 @@ void Trainer<G>::check_pass_prefix() const {
 
 template <Game G>
 void Trainer<G>::ensure_workers() {
-  const size_t n = size_t(pool_.num_threads());
+  const size_t n = size_t(pool_->num_threads());
   if (workers_.size() < n) workers_.resize(n);
   for (auto& w : workers_) w.log.by_owner.resize(n);
 }
@@ -412,7 +422,7 @@ void Trainer<G>::discount(double f) {
   GS_MCCFR_FP_CONTRACT_OFF  // the same roundings on every platform (fixture hashes)
   const auto& slots = store_.layout().slots;
   std::byte* base = store_.data();
-  pool_.parallel_for(0, slots.size(), 0, [&](size_t i, int) {
+  pool_->parallel_for(0, slots.size(), 0, [&](size_t i, int) {
     const auto& s = slots[i];
     for (uint32_t c = 0; c < s.classes; ++c) {
       std::byte* q = base + s.base + uint64_t(c) * s.stride;
@@ -448,17 +458,17 @@ void Trainer<G>::run_rounds(uint64_t n) {
   for (uint64_t r = 0; r < n; ++r) {
     const uint64_t t0 = t_;
     if (opts_.mode == Mode::kHogwild) {
-      pool_.parallel_for(0, T, grain(T), [&](size_t i, int w) {
+      pool_->parallel_for(0, T, grain(T), [&](size_t i, int w) {
         detail::DirectWriter wr;
         iteration(t0 + i, wr, workers_[size_t(w)].stats);
       });
     } else {
       const uint32_t b = opts_.batch;
-      const uint32_t owners = uint32_t(pool_.num_threads());
+      const uint32_t owners = uint32_t(pool_->num_threads());
       spans_.resize(size_t(b) * owners);
       std::byte* base = store_.data();
       for (uint64_t j = 0; j < T; j += b) {
-        pool_.parallel_for(0, b, grain(b), [&](size_t i, int w) {
+        pool_->parallel_for(0, b, grain(b), [&](size_t i, int w) {
           Worker& wk = workers_[size_t(w)];
           Span* sp = spans_.data() + i * owners;
           for (uint32_t o = 0; o < owners; ++o) sp[o] = {uint32_t(w), 0, wk.log.by_owner[o].size(), 0};
@@ -466,7 +476,7 @@ void Trainer<G>::run_rounds(uint64_t n) {
           iteration(t0 + j + i, wr, wk.stats);
           for (uint32_t o = 0; o < owners; ++o) sp[o].end = wk.log.by_owner[o].size();
         });
-        pool_.parallel_for(0, owners, 1, [&](size_t o, int) {
+        pool_->parallel_for(0, owners, 1, [&](size_t o, int) {
           for (uint32_t i = 0; i < b; ++i) {
             const Span& s = spans_[size_t(i) * owners + o];
             const auto& buf = workers_[s.worker].log.by_owner[o];
