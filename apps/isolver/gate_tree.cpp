@@ -937,10 +937,72 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     shot_light("l4_range_editor");
     return true;
   });
+  // Hovers the grid cell of class `name` (the grid's rows and columns: the class matrix).
+  auto hover_class = [=](const std::string& name) {
+    int cls = 0;
+    for (int k = 0; k < gs::app::kNumClasses; ++k)
+      if (gs::app::class_table()[size_t(k)].name == name) cls = k;
+    const float gx = probe(kSheetGrid), gy = probe(kSheetGrid + 1), gw = probe(kSheetGrid + 2);
+    const float cell = gw / float(gs::app::kGridSize);
+    win().dispatch_pointer_move_event(
+        slint::LogicalPosition(slint::Point<float>{gx + (float(cls % gs::app::kGridSize) + 0.5f) * cell,
+                                                   gy + (float(cls / gs::app::kGridSize) + 0.5f) * cell}));
+  };
+  // The tiles of `name` in the app core's grid and the Browser's tile order (tile_slot): `first` the first
+  // tile's cards, `second` the second's.
+  auto sheet_tiles_ok = [=](const std::string& name, const std::string& first, const std::string& second,
+                            std::string* detail) {
+    const auto tiles = tree().get_sheet_tiles();
+    const int n = int(tiles->row_count());
+    const gs::app::TileGrid g = gs::app::tile_grid(n);
+    std::string order;
+    for (int i = 0; i < n && i < 4; ++i)
+      order += (i ? " " : "") + std::string(tiles->row_data(size_t(i))->name);
+    *detail = "hover " + name + " -> " + std::to_string(n) + " tiles ('" +
+              std::string(tree().get_sheet_tiles_title()) + "') in " +
+              std::to_string(tree().get_sheet_tile_columns()) + " x " +
+              std::to_string(tree().get_sheet_tile_rows()) + ", first " + order;
+    return n >= 2 && std::string(tree().get_sheet_tiles_title()) == name &&
+           tree().get_sheet_tile_columns() == g.columns && tree().get_sheet_tile_rows() == g.rows &&
+           std::string(tiles->row_data(0)->name) == first && std::string(tiles->row_data(1)->name) == second;
+  };
   add("l4-sheet-dark", [=] {
     if (!alive()) return true;
     if (waited() < 2) return false;
     shot_dark("l4_range_editor");
+    hover_class("AKs");
+    return true;
+  });
+  // A suited class (2 x 2) and an offsuit one (4 x 3, a column per suit of the ace), both themes.
+  add("l4-sheet-tiles-suited", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    std::string d;
+    const bool ok = sheet_tiles_ok("AKs", "AsKs", "AhKh", &d) && tree().get_sheet_tiles()->row_count() == 4;
+    record("l4-sheet-tiles-suited", ok, d);
+    shot_light("l4_range_editor_suited");
+    return true;
+  });
+  add("l4-sheet-tiles-suited-dark", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    shot_dark("l4_range_editor_suited");
+    hover_class("AKo");
+    return true;
+  });
+  add("l4-sheet-tiles-offsuit", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    std::string d;
+    const bool ok = sheet_tiles_ok("AKo", "AsKh", "AhKs", &d) && tree().get_sheet_tiles()->row_count() == 12;
+    record("l4-sheet-tiles-offsuit", ok, d);
+    shot_light("l4_range_editor_offsuit");
+    return true;
+  });
+  add("l4-sheet-tiles-offsuit-dark", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    shot_dark("l4_range_editor_offsuit");
     win().dispatch_pointer_exit_event();
     at(kSheetSaveCurrent);
     return true;

@@ -197,8 +197,54 @@ struct Gate {
           return k;
     return -1;
   }
+  // How the combo tiles' lines fit (ComboTile line-fit, views_tile_fit): lines with their label, the short
+  // label, the swatch alone, the value elided (a failure), left for "+N", and shown lines never reported (a
+  // failure).
+  struct TileText {
+    int tiles = 0, label = 0, short_label = 0, swatch = 0, elided = 0, more = 0, unreported = 0;
+    bool ok() const { return elided == 0 && unreported == 0; }
+    std::string str() const {
+      return std::to_string(tiles) + " tiles: " + std::to_string(label) + " lines with the label, " +
+             std::to_string(short_label) + " short, " + std::to_string(swatch) + " swatch only, " +
+             std::to_string(elided) + " elided, " + std::to_string(more) + " in +N" +
+             (unreported ? ", " + std::to_string(unreported) + " NOT reported" : "");
+    }
+  };
+  TileText tile_text() const {
+    TileText r;
+    const auto tiles = vb().get_tiles();
+    r.tiles = int(tiles->row_count());
+    for (int i = 0; i < r.tiles && i < views_slot::kTileProbes; ++i) {
+      const auto t = tiles->row_data(size_t(i));
+      if (!t) continue;
+      for (int k = 0; k < int(t->lines->row_count()) && k < views_slot::kTileLineProbes; ++k)
+        switch (views_tile_fit(vb(), i, k)) {
+          case 0:
+            ++r.more;
+            break;
+          case 1:
+            ++r.label;
+            break;
+          case 2:
+            ++r.short_label;
+            break;
+          case 3:
+            ++r.swatch;
+            break;
+          case 4:
+            ++r.elided;
+            break;
+          default:
+            ++r.unreported;
+            break;
+        }
+    }
+    return r;
+  }
   // L2.
   int l2_cell = -1;
+  std::map<std::string, std::string> l2_text;  // theme -> the scenes' tile text
+  std::map<std::string, bool> l2_text_ok;
   bool l2_ok = false, l2_hover_before = true;
   std::string l2_detail, l2_turn_path = "X/X/D8d";
   std::optional<gs::app::UiTheme> l2_theme_before;
@@ -1624,6 +1670,11 @@ void Gate::build_steps() {
         {"tiles_suited", "view.data:strategy", "-", int(gs::app::ClassKind::kSuited)},
         {"tiles_pair", "view.data:strategy", "-", int(gs::app::ClassKind::kPair)},
         {"tiles_offsuit", "view.data:strategy", "-", int(gs::app::ClassKind::kOffsuit)},
+        // The smallest tiles (offsuit, 4 x 3) with the longest lines: each action's frequency and EV, and a
+        // node facing a bet (Fold, Call), where the EV line goes to "+N".
+        {"tiles_strategy_ev", "view.data:strategy_ev", "-", int(gs::app::ClassKind::kOffsuit)},
+        {"tiles_facing", "view.data:strategy_ev", "X/B18", int(gs::app::ClassKind::kOffsuit)},
+        {"tiles_ev", "@ev", "-", int(gs::app::ClassKind::kOffsuit)},
         {"turn", "view.data:strategy", "X/X/D8d"},  // last: the picker below opens at the turn
     };
     for (const gs::app::UiTheme theme : {gs::app::UiTheme::kLight, gs::app::UiTheme::kDark}) {
@@ -1657,10 +1708,30 @@ void Gate::build_steps() {
         add("l2-shot-" + tn + "-" + sc.name, [this, sc, tn] {
           if (A->browser().loading() || waited < 2) return false;
           shot(win(A), "l2_" + std::string(sc.name) + "_" + tn + ".png");
+          // Every tile line shows its label, its short label or (an action's) the swatch alone; no value is
+          // elided (no bare "…").
+          const TileText t = tile_text();
+          const std::string name = sc.name;
+          if (t.tiles > 0) {
+            l2_text[tn] += (l2_text[tn].empty() ? "" : "; ") + name + " " +
+                           std::string(vb().get_tiles_title()) + " " + t.str();
+            if (!l2_text_ok.contains(tn)) l2_text_ok[tn] = true;
+            l2_text_ok[tn] = l2_text_ok[tn] && t.ok();
+          }
+          if (name == "tiles_strategy_ev")
+            record("l2-tiles-strategy-ev-" + tn,
+                   t.ok() && t.tiles == 12 && t.label + t.short_label + t.swatch > 0,
+                   "Strategy+EV, hover " + std::string(vb().get_tiles_title()) + " (" +
+                       std::to_string(t.tiles) + " tiles " + std::to_string(vb().get_tiles_columns()) +
+                       " x " + std::to_string(vb().get_tiles_rows()) + "): " + t.str());
+          if (name == "tiles_facing")
+            info("l2-tiles-more-" + tn, "facing a bet (" + A->browser().path() + "), Strategy+EV, hover " +
+                                            std::string(vb().get_tiles_title()) + ": " + t.str());
           return true;
         });
       }
-      add("l2-picker-" + tn, [this] {
+      add("l2-picker-" + tn, [this, tn] {
+        record("l2-tiles-text-" + tn, l2_text_ok.contains(tn) && l2_text_ok[tn], l2_text[tn]);
         A->command("nav.choose_card");
         return true;
       });
@@ -1675,8 +1746,8 @@ void Gate::build_steps() {
     add("l2-themes-done", [this] {
       if (waited < 1) return false;
       record("l2-screens", A->window()->global<ThemeState>().get_id() == ThemeId::Dark,
-             "l2_{root,strategy_ev,ev,equity,range,tiles_suited,tiles_pair,tiles_offsuit,turn,"
-             "picker}_{light,dark}.png");
+             "l2_{root,strategy_ev,ev,equity,range,tiles_suited,tiles_pair,tiles_offsuit,tiles_strategy_ev,"
+             "tiles_facing,tiles_ev,turn,picker}_{light,dark}.png");
       auto s = app.settings();
       s.appearance.theme = l2_theme_before;
       app.set_settings(s);
