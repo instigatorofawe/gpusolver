@@ -245,6 +245,18 @@ No hybrid or CUDA files changed, so verification ran on macOS and Linux arm64 Do
 | macOS arm64 (Metal) | `cmake --preset macos -G Ninja -B build/inte10-fix`, `-j6` | `ctest`: 24 / 24 pass (`gpusolver_schema_validate` skipped); `gpusolver_tests`: 393 / 393 (Metal included); `dump_fixtures` byte-identical to `tests/fixtures/api` |
 | Linux arm64 (Docker `gpusolver-dev:24.04`, read-only mount, `/tmp/b`, `--rm`) | Clang 18.1.3, Release, Unix Makefiles, `-j6` | `ctest`: 24 / 24 pass (`gpusolver_schema_validate` skipped); zero warnings; `api_e10*`: 14 / 14; `api_job_core_target_seat_seeds_last_metric`: 1 / 1 |
 
+### 5.5 Review round and merge of main (`2f66b14`, eng/cpu-x86)
+
+The review fix (§3.7) and the merge of main (the cpu path's zero-reach skip in the opponent push meets the lock
+fix-up and constrained best responses in `solver_cpu.cpp`; no textual conflict) were verified on all three
+platforms:
+
+| Platform | Build | Result |
+|---|---|---|
+| macOS arm64 (Metal, GUI on) | Ninja, Release, `-j6` | `ctest`: 27 / 27 pass (`gpusolver_schema_validate` skipped); `gpusolver_tests`: 394 / 394; `ctest -R "gpusolver_app\|isolver"`: 15 / 15; `dump_fixtures` identical to `tests/fixtures/api` |
+| Linux arm64 (Docker `gpusolver-dev:24.04`, read-only mount, container-local build, `--rm`) | Clang, Release, Unix Makefiles, `-j6` | `ctest`: 24 / 24 pass (schema validation skipped); zero warnings; `gpusolver_tests`: 367 / 367 |
+| Linux x86-64 + RTX 5070 (CUDA 13.0) | `linux-clang-cuda` preset, Ninja, `-j16`, `GPUSOLVER_PFS_REF_DIR` set | `ctest`: 25 / 25 pass (schema validation skipped); zero warnings; `gpusolver_tests`: 372 / 372; `gpusolver_cuda_tests`: 39 / 39 |
+
 ## 6. Open issues (combined)
 
 From v02_e10.md §8 (E10's numbers in brackets), v02_wave_b.md §7 (still open; wave B's numbers), and this
