@@ -83,8 +83,7 @@ std::string combo_table_tsv(const ComboTable& t);
 // The hovered (or pinned) class as one small tile per combo, every combo at once (no paging; user decision at
 // the L2 + L4 integration): the cards, the combo's strategy bar (strategy views at the acting seat) or its
 // heat colour (value views), and a few short lines of numbers. The grid's shape is tile_grid(count): suited
-// 2 x 2, pairs 3 x 2, offsuit 4 x 3. Tile order: high card's suit ♠ ♥ ♦ ♣, then the low card's (the suit
-// matrix's).
+// 2 x 2, pairs 3 x 2, offsuit 4 x 3. Tile order: tile_slot().
 
 // Columns and rows of a tile grid holding `count` tiles in one view: rows = floor(√count), columns =
 // ceil(count / rows), so the grid is as square as it can be and wider than tall (4 → 2 x 2, 6 → 3 x 2, 12 →
@@ -104,6 +103,13 @@ struct TileLine {
   bool swatch = false;
   Rgb color{};
 };
+
+// A combo's place among its class's tiles (a sort key; the tiles fill tile_grid() row by row). Suited combos
+// and pairs follow the suit matrix (the high card's suit ♠ ♥ ♦ ♣, then the low card's). Offsuit combos are
+// grouped by the high card's suit, in columns: the key is (the low card's suit among the other three) x 4 +
+// (the high card's suit), so in the 4 x 3 grid each column is one suit of the high card (A♠J♥ A♥J♠ A♦J♠ A♣J♠
+// / A♠J♦ A♥J♦ A♦J♥ A♣J♥ / …). The Browser's tiles and the range editor's share it.
+int tile_slot(int combo);
 
 struct ComboTile {
   int combo = -1;

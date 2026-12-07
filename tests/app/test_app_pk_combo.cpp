@@ -200,6 +200,20 @@ TEST(app_pk_combo_tiles) {
   for (const auto& t : ako.tiles) seen.push_back(t.combo);
   std::sort(seen.begin(), seen.end());
   CHECK(std::adjacent_find(seen.begin(), seen.end()) == seen.end());
+  // Filled row by row, each of the 4 columns is one suit of the ace (♠ ♥ ♦ ♣), its rows the king's other
+  // three suits in the matrix's order: A♠K♥ A♥K♠ A♦K♠ A♣K♠ / A♠K♦ A♥K♦ A♦K♥ A♣K♥ / A♠K♣ A♥K♣ A♦K♣ A♣K♦.
+  for (size_t i = 0; i < ako.tiles.size(); ++i) {
+    const auto& c = ako.tiles[i].cards;
+    const int col = int(i) % ako.grid.columns, row = int(i) / ako.grid.columns;
+    CHECK_EQ(card_rank(c[0]), 12);
+    CHECK_EQ(card_suit(c[0]), 3 - col);
+    const int lo = 3 - card_suit(c[1]);  // 0 = ♠
+    CHECK_EQ(lo - (lo > col ? 1 : 0), row);
+  }
+  CHECK(ako.tiles[1].description.rfind("A♥K♠", 0) == 0);
+  // The pair's 3 x 2 keeps the matrix order: Q♠Q♥ Q♠Q♦ Q♠Q♣ / Q♥Q♦ Q♥Q♣ Q♦Q♣.
+  CHECK(card_suit(qq.tiles[0].cards[0]) == 3 && card_suit(qq.tiles[0].cards[1]) == 2);
+  CHECK(card_suit(qq.tiles[5].cards[0]) == 1 && card_suit(qq.tiles[5].cards[1]) == 0);
   // Strategy+EV: each action's line adds its EV to the frequency.
   o.mode = ViewMode::kStrategyEv;
   for (const auto& t : combo_tiles(n, n.header.actor, suited, o).tiles)

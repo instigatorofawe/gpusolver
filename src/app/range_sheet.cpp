@@ -1,10 +1,12 @@
 #include "app/range_sheet.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
+#include "app/pk_combo.hpp"
 #include "gpusolver/api/poker.hpp"
 
 namespace gs::app {
@@ -204,6 +206,9 @@ std::vector<RangeSheet::ComboTile> RangeSheet::combo_tiles(int cls) const {
     t.blocked = (combo_mask(t.combo) & board_) != 0;
     v.push_back(t);
   }
+  std::stable_sort(v.begin(), v.end(), [](const ComboTile& a, const ComboTile& b) {
+    return tile_slot(a.combo) < tile_slot(b.combo);
+  });
   return v;
 }
 

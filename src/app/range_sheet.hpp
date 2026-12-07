@@ -63,8 +63,9 @@ class RangeSheet {
   // then shows it formatted. An invalid text changes nothing and returns the parse error.
   FieldCheck replace_text(const std::string& text, const std::string& label);
 
-  // ---- L4: the combo tiles of one class (the hovered cell): one per combo in the engine's combo order
-  // within the class (4 suited, 6 pairs, 12 offsuit), its cards, weight and whether the board blocks it.
+  // ---- L4: the combo tiles of one class (the hovered cell): one per combo (4 suited, 6 pairs, 12 offsuit)
+  // in the Browser's tile order (tile_slot(), pk_combo.hpp), its cards, weight and whether the board blocks
+  // it.
   struct ComboTile {
     int combo = -1;
     std::vector<int> cards;  // the hand's cards, high card first (card indices, cards.hpp): 2 in hold'em

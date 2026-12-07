@@ -226,6 +226,13 @@ std::string combo_table_tsv(const ComboTable& t) {
 
 // ---- Combo tiles ---------------------------------------------------------------------------------------------
 
+int tile_slot(int combo) {
+  const ComboCards cc = combo_table()[size_t(combo)];
+  const int hi = 3 - card_suit(cc.hi), lo = 3 - card_suit(cc.lo);  // 0 = ♠ … 3 = ♣ (the matrix's order)
+  if (card_rank(cc.hi) == card_rank(cc.lo) || hi == lo) return matrix_slot(combo);
+  return (lo - (lo > hi ? 1 : 0)) * 4 + hi;
+}
+
 TileGrid tile_grid(int count) {
   if (count <= 0) return {};
   int rows = 1;
@@ -252,7 +259,7 @@ ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const C
   std::vector<const ComboRow*> rows;
   for (const ComboRow& r : d.rows) rows.push_back(&r);
   std::stable_sort(rows.begin(), rows.end(), [](const ComboRow* a, const ComboRow* b) {
-    return matrix_slot(a->combo) < matrix_slot(b->combo);
+    return tile_slot(a->combo) < tile_slot(b->combo);
   });
   t.grid = tile_grid(int(rows.size()));
 

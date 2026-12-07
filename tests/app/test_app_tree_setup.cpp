@@ -450,6 +450,13 @@ TEST(app_tree_range_sheet_l4_select_all_and_tiles) {
   for (const auto& x : p) blocked += x.blocked ? 1 : 0;
   CHECK_EQ(blocked, 3);  // Qs is on the board
   CHECK_EQ(s.combo_tiles(ako).size(), size_t(12));
+  // The Browser's tile order (tile_slot): ♠♠ ♥♥ ♦♦ ♣♣; the offsuit tiles in columns of the ace's suit.
+  for (size_t i = 0; i < t.size(); ++i) CHECK_EQ(card_suit(t[i].cards[0]), 3 - int(i));
+  {
+    const auto o = s.combo_tiles(ako);
+    for (size_t i = 1; i < o.size(); ++i) CHECK(tile_slot(o[i - 1].combo) < tile_slot(o[i].combo));
+    CHECK(card_suit(o[1].cards[0]) == 2 && card_suit(o[1].cards[1]) == 3);  // A♥K♠
+  }
   CHECK(s.combo_tiles(-1).empty() && s.combo_tiles(kNumClasses).empty());
   // Every combo at once in the shared tile grid (the Browser's rule): suited 2 x 2, pair 3 x 2,
   // offsuit 4 x 3.
