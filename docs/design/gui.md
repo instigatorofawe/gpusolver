@@ -171,7 +171,7 @@ apps/isolver/            (target isolver_gui; executable iSolver.app / isolver-g
 
 **S1 inputs from S0** (gui_s0.md §4, §6), and what S1 resolved (gui_s1_shell.md §6, gui_s1_core.md §3):
 * Not gated in S0, checked in S1:
-  * Context menus (`ContextMenuArea`): pass in the Linux gate (log pane ▸ Copy Log). On macOS Slint opens a
+  * Context menus (`ContextMenuArea`): pass in the Linux gate (the tree tab's log ▸ Copy Log). On macOS Slint opens a
     native NSMenu popup whose modal tracking loop the gate cannot drive; it works by hand.
   * Tooltips: pass on both platforms; the tooltips of the tab strip and of the status bar's Go / Stop show
     their shortcuts.
@@ -941,7 +941,7 @@ sit in View ▸ Window, since Pio has no Window menu). The gate checks the nativ
 | View | Browser ⌘1; Postflop Tree Building and Calculations ⌘2 (the tab strip's order, L1); Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (v0.2); Range ⌥⌘6; Compare EV ⌥⌘7 (v0.2); Grid Player ▸ Actor / OOP / IP / Both (v0.2), cycle ⌥⌘G; Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (v0.2); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (v0.2); Panels ▸ Node, Combo Detail, Dock tabs; Line Frequency Overlay (v0.2, U10); Runout Strip (v0.2); Layout ▸ Auto / Large / Small (v0.2); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F (F11 on Linux / Windows) |
 | Navigate | Back ⌘[; Forward ⌘]; Up One Node ⌫; Root ⌥⌘↑; Take Action 1–9; Next / Previous Rank ⌘↑ / ⌘↓; Next / Previous Suit ⌘→ / ⌘←; Outer Card Rank / Suit ⇧⌘+arrows; Choose Card… ⌘K; Go to Node… ⌘L; Refresh Values ⇧⌘R |
 | Tree | Build Tree ⌘B; Tree Editor… ⌥⌘E (v0.2); Copy Config ⇧⌘C; Paste Config ⇧⌘V; Templates ▸ |
-| Solver | Go ⌘R; Stop ⌘.; Reset Solution; Performance ▸ Background / Balanced / Max (also the status bar's profile link; the toolbar combo is gone, L1); Backend ▸ hybrid / cpu; Show Log |
+| Solver | Go ⌘R; Stop ⌘.; Reset Solution; Performance ▸ Background / Balanced / Max (also the status bar's profile link; the toolbar combo is gone, L1); Backend ▸ hybrid / cpu; Show Log (the Browser's bottom log pane while its dock is hidden; the tree-building tab always shows its log in the right column, L3) |
 | Analysis | Runouts (Hotness) ⇧⌘H (v0.2); Range Explorer ⇧⌘X (v0.2); Node Locking… ⇧⌘L (v0.3); Compare Nodes… (v0.3); Solve Subtree from Here… (v0.3); Round Strategies… (v0.3); Console ⌥⌘C (v0.3) |
 | Window (macOS; Linux: View ▸ Window) | Minimize ⌘M; Zoom; the open document windows; Library ⌥⌘L (v0.2); Job Queue ⌥⌘J (v0.3) |
 | Settings (Linux) | Settings… Ctrl+,; Theme ▸ Light / Dark |
