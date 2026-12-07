@@ -412,3 +412,9 @@ than before; the results file says where preflop / PLO plug in (§1.3).
 * **Pio's `#ExtraLines` / `#RemovedLines`** stay warnings on import and export (v02_wave_b.md §7 item 5).
 * Pio's runout-window filter syntax and the node-locking menus' item lists are not public; U10 and U11 propose
   their own.
+* **Open (user): compatibility labels that name Pio.** §1.2 allows no Pio name in the app except nominative
+  references such as "imports PioSolver configs". This plan has in-app labels that name Pio: Copy Node ID
+  "Pio / canonical / link" (§3.2), the Save Solution type "Standard (Pio: small)" and the Pio key column of the
+  shortcuts list (§3.7); the app already shows "Copy Pio" and "Pio syntax". Confirm with the user that these
+  compatibility labels (node-id format, save-type equivalents, config import / export, Pio key column) count
+  as allowed nominative references before L2 and L4 build them.

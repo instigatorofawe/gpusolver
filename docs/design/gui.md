@@ -93,7 +93,9 @@ changed. Revision 2 addresses an adversarial review; each finding and its resolu
     control placement and short functional labels. Longer option sentences, help text and docs are written in
     our own words. No Pio name, logo, icons, card art or screenshots in the repository, docs or app, nothing
     suggesting affiliation, no look-alike title, icon or splash; file and script formats only from public
-    docs. Design notes may cite Pio as the reference product (ui_layout_plan.md §1.2).
+    docs. Design notes may cite Pio as the reference product (ui_layout_plan.md §1.2). *Open (§7.2):* whether
+    in-app compatibility labels naming Pio (node-id format, save-type equivalents, config import / export, a
+    Pio key column) count as allowed nominative references like "imports PioSolver configs".
 18. **16-bit `cpu` storage, opt-in, after v0.2** (eng_cpu_x86.md §8 item 1). A follow-up package adds 16-bit
     strategy-state storage to the `cpu` path as an option; full precision (f32) stays the default (amends
     decision 10). Scope in eng_cpu_x86.md §8: cumulative strategies first, then regrets; accuracy checks
@@ -2124,6 +2126,12 @@ Go / Stop without Pause (D3); ⌘+arrows for vertical browsing (D9); visible lib
 UX sprint (decision 12 / D41, superseding D31); range painting in v0.1 (third on the cut list); Standard save
 and open in v0.1 (D33); Build allocates (D34). Later decisions (2026-12-06/07): D38–D47 and decisions 9–19
 under Revision 3.
+
+Open (2026-12-07, ui_layout_plan.md §6): do in-app compatibility labels that name Pio count as allowed
+nominative references under decision 17, like "imports PioSolver configs"? Planned or existing ones: Copy Node
+ID "Pio / canonical / link", the Save Solution type "Standard (Pio: small)", the Pio key column of the
+shortcuts list, config import / export, and today's "Copy Pio" and "Pio syntax". To confirm with the user
+before L2 and L4 build them.
 
 ---
 
