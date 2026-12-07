@@ -1,0 +1,189 @@
+// S2 U4b, L2: the state of the Browser's content views of one window (ui_layout_plan.md §3.2), as the
+// `ViewsBridge` global. apps/isolver/browser_views.cpp fills it per window (Slint globals are per component
+// instance; app.slint exports it so `window.global<ViewsBridge>()` reaches it) and handles its callbacks.
+// Everything here is display-ready (src/app/views.hpp, grid_model.hpp, pk_*.hpp); nothing interprets poker
+// data. Seat rows, data rows and board cards are lists from the model: nothing assumes two seats or a
+// street count (ui_layout_plan.md §1.3).
+import { GridCellData, GridBandData, ActionChipData, ComboRowData, MenuEntry } from "../types.slint";
+import { ComboTileData } from "../components/combo_detail.slint";
+
+// A button or option of the views (gs::app::ViewOption): a data button, an options checkbox.
+export struct ViewOptionData {
+    id: string,        // the command a click runs ("view.data:ev:0", "browser.option:refresh_on_click")
+    title: string,
+    shortcut: string,  // "⌥⌘1" / "Ctrl+Alt+1"
+    tip: string,
+    enabled: bool,
+    checked: bool,
+}
+
+// One seat row of "Select data to display" (gs::app::DataRow): "OOP (BB)" Range Equity EV.
+export struct DataRowData {
+    label: string,
+    buttons: [ViewOptionData],
+}
+
+// One seat row of the values table in the graph slot (gs::app::NodeSeatValues).
+export struct NodeSeatData {
+    name: string,
+    acting: bool,
+    shown: bool,       // the grid shows this seat
+    combos: string,
+    ev: string,
+    ev-pot: string,
+    equity: string,
+    eqr: string,
+}
+
+// A card of the node's board in the node info box: its face, suit colour, and the line box that dealt it
+// (-1: part of the spot's board, not dealt on this line).
+export struct BoardCardData {
+    label: string,     // "8♦"
+    color: color,
+    box: int,
+    tip: string,
+}
+
+// A tab of the right column (gs::app::DockTab).
+export struct DockTabData {
+    title: string,
+    enabled: bool,
+}
+
+// Window coordinates of a part, for the feature gate's pointer events.
+export struct ViewsRect { x: length, y: length, width: length, height: length }
+export struct ViewsGeometry {
+    grid: ViewsRect,
+    summary: ViewsRect,   // the action boxes
+    combo: ViewsRect,     // the Combos tab's table
+    tiles: ViewsRect,     // the combo tiles (2 x 2)
+    row: length,
+}
+
+export global ViewsBridge {
+    in property <bool> has-source;
+    // ---- Grid column.
+    in property <string> heading;
+    in property <[GridCellData]> grid-cells;
+    in property <[GridBandData]> grid-bands;
+    in property <[string]> grid-descriptions;
+    in property <[int]> grid-selected;
+    in property <[int]> grid-outlined;          // Show Folded Hands
+    in-out property <int> grid-focus-cell: -1;
+    in property <int> pinned-cell: -1;
+    in property <int> grid-columns: 13;         // the hand space's columns (169 classes today: 13)
+    in property <bool> grid-numbers: true;      // per-action numbers in wide cells (Settings ▸ action numbers)
+    in property <bool> show-heat;
+    in property <[color]> heat-stops;
+    in property <string> heat-low;
+    in property <string> heat-mid;
+    in property <string> heat-high;
+    in property <string> heat-description;
+    // Cell context menu, three groups (separators between them).
+    in property <[MenuEntry]> menu-copy;
+    in property <[MenuEntry]> menu-select;
+    in property <[MenuEntry]> menu-later;
+    // ---- Action boxes and filter (right column, top).
+    in property <[ActionChipData]> actions;
+    in property <[GridBandData]> mix-bands;
+    in property <[int]> chip-selected;
+    in property <[int]> chip-states;
+    in property <[string]> chip-descriptions;
+    // ---- Node info (top left) and the values table of the graph slot.
+    in property <bool> node-has-node;
+    in property <string> node-heading;          // "OOP (BB) Decision", "Turn card"
+    in property <[BoardCardData]> node-board-cards;
+    in property <string> node-board;            // "Qs Jh 2h" (accessibility, e2e)
+    in property <string> node-pot;
+    in property <string> node-pot-line;         // "Pot 55 (OOP 27 · IP 27)"
+    in property <string> node-stacks;
+    in property <string> node-stacks-line;      // "Stacks OOP 975 · IP 975"
+    in property <string> node-to-act;
+    in property <[NodeSeatData]> node-seats;
+    in property <string> node-ev-header: "EV";
+    in property <string> node-strategy-note;
+    in property <string> node-values-note;
+    in property <int> node-values-state;        // gs::app::ValuesState: 0 none, 1 unsolved, 2 current, 3 stale, 4 estimated
+    in property <bool> refresh-enabled;
+    in property <string> refresh-tip;
+    in property <string> node-description;
+    in property <string> board-tip;             // the Board button's tooltip (⌘K)
+    in property <string> node-id-tip;           // "Click to type a node id (⌘L); right-click to copy it"
+    in property <bool> can-copy-link;           // a saved solution: the node's isolver:// link can be copied
+    // ---- Select data to display, options (middle column).
+    in property <[ViewOptionData]> data-strategy;
+    in property <[DataRowData]> data-seats;
+    in property <[ViewOptionData]> options;
+    in property <[string]> suit-rows;  // one row per hole card (gs::app::suit_filter_rows)
+    in property <string> suit-tip;
+    // ---- Combo tiles (middle column, bottom).
+    in property <string> tiles-title;
+    in property <[ComboTileData]> tiles;
+    in property <string> tiles-pager;           // "1/3", "" for one page
+    in property <string> tiles-empty-text: "Hover a hand in the grid";
+    // ---- Combos tab (right column): the per-combo table.
+    in property <string> combo-title;
+    in property <string> combo-caption;
+    in property <[ComboRowData]> combo-rows;
+    in property <[string]> combo-columns;
+    in property <[int]> combo-matrix;
+    in property <[string]> combo-matrix-rows;
+    in property <[string]> combo-matrix-columns;
+    in property <ComboRowData> combo-class-row;
+    in property <[string]> combo-statuses;
+    in property <[string]> combo-descriptions;
+    in property <int> combo-sort-column: -1;
+    in property <bool> combo-sort-descending: true;
+    in property <string> combo-empty-text: "Hover or click a hand in the grid";
+    in property <bool> combo-frozen;
+    // ---- View ▸ Panels: the graph slot, the combo tiles, the right column's tabs.
+    in property <bool> show-node: true;
+    in property <bool> show-combo: true;
+    in property <bool> show-dock: true;
+    in property <[DockTabData]> dock-tabs;
+    in property <int> dock-tab: 1;
+    in property <string> range-explorer-text;
+    // ---- Written by BrowserViews; the gate's handles (probes-on: --gate, --e2e, --perf).
+    in-out property <ViewsGeometry> geometry;
+    in property <bool> probes-on;
+    in-out property <[ViewsRect]> probes;       // slots: apps/isolver/browser_views.hpp (views_slot)
+    in property <int> probe-epoch;
+
+    callback command(string);                   // a command id (view.data:*, nav.refresh, browser.*)
+    callback cell-hovered(int);
+    callback cell-clicked(int);
+    callback cell-toggled(int);
+    callback cell-activated(int);
+    callback focus-moved(int);
+    callback freeze-changed(bool);
+    callback context-cell(int);                 // the cell a right click would open the menu for
+    callback cell-menu(string);                 // a context-menu item (MenuEntry.id)
+    callback action-clicked(int, bool);
+    callback filter-cleared();
+    callback combo-sort-requested(int);
+    callback combo-copy-requested();
+    callback dock-tab-clicked(int);
+    callback tiles-page(int /* -1 previous, +1 next */);
+    callback board-card-clicked(int /* index into node-board-cards */);
+}
+
+// Gate geometry: an invisible element over its parent that writes the parent's window rectangle into
+// ViewsBridge.probes[slot] whenever it moves (the pattern of the tree tab's TreeProbeSlot). Only while
+// ViewsBridge.probes-on: in normal use nothing is tracked.
+export component ViewsProbe {
+    in property <int> slot;
+    width: 100%;
+    height: 100%;
+    property <ViewsRect> geo: ViewsBridge.probes-on ? {
+        x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height
+    } : { x: 0, y: 0, width: 0, height: 0 };
+    property <int> epoch: ViewsBridge.probe-epoch;
+    function report() {
+        if (ViewsBridge.probes-on && root.slot >= 0 && root.slot < ViewsBridge.probes.length) {
+            ViewsBridge.probes[root.slot] = root.geo;
+        }
+    }
+    init => { root.report(); }
+    changed geo => { root.report(); }
+    changed epoch => { root.report(); }
+}

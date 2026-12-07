@@ -1,17 +1,21 @@
-// S2 U4b: the browser's content views of one document window (gui.md §2.5-§2.7): the toolkit side of the
-// BrowserViews component (ui/browser/views.slint). It owns the views' state and models and feeds the
-// window's `ViewsBridge` global:
+// S2 U4b, L2: the Browser's content views of one document window (gui.md §2.5-§2.7; ui_layout_plan.md §3.2):
+// the toolkit side of the top row's node info box and of the BrowserViews component (ui/browser/views.slint).
+// It owns the views' state and models and feeds the window's `ViewsBridge` global:
 //
 //  * the strategy grid (StrategyGridFeed) with the hover / pin / selection / focus / ⌥ freeze interaction
 //    (GridInteraction), the action filter (ActionFilter, filter_view), the heat legend in the value views,
 //    the Show Folded Hands outlines and the cell context menu (copy range / combos, pin, selection);
-//  * the NODE values panel ("values @ it N", Refresh) and the VIEW column (modes, grid player, units);
-//  * the action summary, the combo detail (suit matrix, sort, Copy, ⌥ freeze) and the dock (Log).
+//  * the node info box (heading, board cards with the line box that dealt each, pot, stacks, "values @ it N",
+//    Refresh) and the graph slot's values table;
+//  * "Select data to display" (data_buttons: the strategy views and a Range / Equity / EV row per seat) and
+//    the options (refresh on click; the weight modes and suit rows disabled until U15 / U7);
+//  * the action boxes, the combo tiles of GridInteraction::detail_class() (paged, ⌥ freeze) and the right
+//    column's tabs, Range Explorer (a frame until U7) | Combos (the per-combo table: sort, Copy).
 //
 // The logic is the app core's (src/app/views.hpp, grid_model.hpp, pk_grid.hpp, pk_combo.hpp); this class
 // only converts and wires. The document window (document.cpp) calls bind() once and apply_*() when the
-// browser model or the view changed; clicks that are catalog commands (view.*, nav.refresh) go back to it
-// through Host::command, so menus, shortcuts and these controls share one path (Workspace::perform).
+// browser model or the view changed; clicks that are commands (view.data:*, nav.refresh, browser.option:*)
+// go back to it through Host::command, so menus, shortcuts and these controls share one path.
 // UI thread only.
 #pragma once
 
@@ -31,6 +35,33 @@
 
 namespace isolver {
 
+// ViewsBridge.probes slots (the Slint files write the same numbers): the gate's handles on the Browser's
+// controls, each reported by the control itself (ViewsProbe) wherever a repeater put it.
+namespace views_slot {
+enum : int {
+  kStrategy0 = 0,  // + i: Strategy, Strategy+EV, Strategy+React, Compare
+  kSeat0 = 10,     // + 3 seat + {0 Range, 1 Equity, 2 EV}
+  kOption0 = 40,   // + i: the options checkboxes
+  kSuit0 = 50,     // + 4 row + {♠ ♥ ♦ ♣}
+  kRefresh = 60, kBoardButton = 61, kNodeId = 62, kTilesPrev = 63, kTilesNext = 64,
+  kTab0 = 65,      // + i: Range Explorer, Combos
+  kFrameCombo = 70, kFrameRunouts = 71, kGraph = 72, kNodeInfo = 73, kLine = 74,
+  kBoardCard0 = 80,  // + i
+  kCount = 100,
+};
+}  // namespace views_slot
+
+// A probed rectangle in window coordinates (logical px); w = 0 = never reported.
+struct ViewsProbeRect {
+  float x = 0, y = 0, w = 0, h = 0;
+  float cx() const { return x + w / 2; }
+  float cy() const { return y + h / 2; }
+  bool valid() const { return w > 0 && h > 0; }
+};
+ViewsProbeRect views_probe(const ViewsBridge& b, int slot);
+// The gate, e2e and perf runs turn the probes on before any window opens (ViewsBridge.probes-on).
+void set_views_probes_enabled(bool on);
+
 class BrowserViews {
  public:
   struct Host {
@@ -39,7 +70,6 @@ class BrowserViews {
     std::function<void(const std::string&, const std::string&)> copy;  // text, what ("range of AKs")
     std::function<void(const std::string&)> status;                      // the status line
     std::function<const gs::app::Settings&()> settings;
-    std::function<void()> copy_log, copy_last_log, clear_log;
   };
 
   BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host host);
@@ -49,19 +79,17 @@ class BrowserViews {
   BrowserViews(const BrowserViews&) = delete;
   BrowserViews& operator=(const BrowserViews&) = delete;
 
-  // Binds the models and callbacks to the window's ViewsBridge. The dock's Log shows the window's log
-  // model through the frame's log-lines / log-scroll-tick (not the bridge: a LogPane's scroll timer driven
-  // by a global property fired after its window was destroyed on Linux).
+  // Binds the models and callbacks to the window's ViewsBridge.
   void bind(gs::app::Workspace* ws);
   void detach() { ws_ = nullptr; }  // the Workspace is gone (window closing): every call is a no-op
 
   // A new browser snapshot (navigation, refresh, a view change re-derived the grid): everything.
   void apply_snapshot();
-  // Source changes and view-state changes (mode, units, grid player, panels): the
-  // VIEW column, the panels' visibility, the NODE panel's Refresh state.
+  // Source changes and view-state changes (mode, units, grid seat, panels, settings): the data buttons and
+  // options, the panels' visibility, the node info and its Refresh state.
   void apply_state();
   void apply_grid();   // the grid, the summary, the heat legend and the context menu (interaction, filter)
-  void apply_combo();  // the combo detail of GridInteraction::detail_class()
+  void apply_combo();  // the combo tiles and the Combos table of GridInteraction::detail_class()
   // Esc (gui.md §2.12, gui_s1_integration.md): the pin and focus cell, then the selection, then the filter.
   void escape();
 
@@ -70,6 +98,7 @@ class BrowserViews {
   const gs::app::ComboTable& combo_table() const { return combo_table_; }
   int context_cell() const { return context_cell_; }
   int dock_tab() const { return dock_tab_; }
+  int tiles_page() const { return tiles_page_; }
   std::vector<int> folded() const { return folded_; }
 
   // The context menu's commands (also what the gate runs on macOS, where the menu is a native popup).
@@ -80,7 +109,7 @@ class BrowserViews {
   const gs::app::BrowserSnapshot* snapshot() const;
   void apply_menus();
   void apply_node();
-  void apply_column();
+  void apply_data();
   void update_folded();
 
   slint::ComponentHandle<DocumentWindow>& window_;
@@ -93,8 +122,12 @@ class BrowserViews {
   pk::HeatLegendFeed heat_;
   std::shared_ptr<slint::VectorModel<MenuEntry>> menu_copy_, menu_select_, menu_later_;
   std::shared_ptr<slint::VectorModel<NodeSeatData>> seats_;
-  std::shared_ptr<slint::VectorModel<ViewOptionData>> modes_, players_, units_, freqs_;
+  std::shared_ptr<slint::VectorModel<ViewOptionData>> data_strategy_, options_;
+  std::shared_ptr<slint::VectorModel<DataRowData>> data_seats_;
+  std::shared_ptr<slint::VectorModel<BoardCardData>> board_cards_;
+  std::shared_ptr<slint::VectorModel<ComboTileData>> tiles_;
   std::shared_ptr<slint::VectorModel<DockTabData>> dock_tabs_;
+  std::shared_ptr<slint::VectorModel<ViewsRect>> probes_;
   std::shared_ptr<slint::VectorModel<int>> outlined_;
 
   gs::app::GridInteraction interaction_;
@@ -105,6 +138,9 @@ class BrowserViews {
   gs::app::ComboTable combo_table_;  // the shown table (Copy, header clicks)
   int context_cell_ = -1;            // the cell a right click opens the menu for (the last hovered)
   int dock_tab_ = gs::app::kDockCombosTab;
+  int tiles_class_ = -1;  // the class the tiles show; a new class starts at page 0
+  int tiles_page_ = 0;
+  int probe_epoch_ = 0;
   std::vector<int> folded_;
   // Starting ranges per seat for Show Folded Hands, cached per source. A weak reference, not an address: a
   // later Solution may be allocated where a freed one was.

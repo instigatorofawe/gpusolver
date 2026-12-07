@@ -13,6 +13,7 @@
 #include "app/format.hpp"
 #include "app/line_view.hpp"
 #include "app/pk_line.hpp"
+#include "app/views.hpp"
 #include "browser_nav.hpp"     // S2 U4a
 #include "solution_files.hpp"  // S2 U4a
 #include "status_text.hpp"     // L1: the status bar
@@ -87,9 +88,6 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
                           [this](const std::string& text, const std::string& what) { copy_text(text, what); },
                           [this](const std::string& m) { set_status(m); },
                           [this]() -> const gs::app::Settings& { return app_.settings(); },
-                          [this] { window_->invoke_copy_log(); },
-                          [this] { window_->invoke_copy_last_log(); },
-                          [this] { window_->invoke_clear_log(); },
                       }) {
   autostart_ = app_.options().autostart && !ws.browse_mode();
   log_ = std::make_shared<slint::VectorModel<slint::SharedString>>();
@@ -310,10 +308,6 @@ void Document::apply_theme_menu() {
 
 void Document::apply_settings() {
   if (!ws_) return;
-  const auto& st = app_.settings();
-  window_->set_tip_copy_node(
-      ss("Copy the node id (" +
-         std::string(st.data.node_id == gs::app::NodeIdForm::kPio ? "Pio form" : "canonical") + ")"));
   apply_theme_menu();
   shown_path_.clear();  // re-show the node id in the new form
   applied_ = nullptr;
@@ -470,6 +464,27 @@ bool Document::shell_command(std::string_view id) {
     views_.escape();
   } else if (id == "browser.copy_node_id") {
     copy_text(node_id(), "node id");
+  } else if (id == "browser.copy_node_id:pio" || id == "browser.copy_node_id:canonical") {
+    // L2: the node id's context menu copies either form, whatever Settings ▸ Data presentation shows.
+    if (ws_->browser().snapshot()) {
+      const bool pio = id.ends_with(":pio");
+      copy_text(ws_->browser().node_id(pio ? gs::app::NodeIdForm::kPio : gs::app::NodeIdForm::kCanonical),
+                pio ? "node id (Pio form)" : "node id (canonical)");
+    }
+  } else if (id == "browser.copy_node_link") {
+    const std::string link = gs::app::node_link(ws_->solution_id(), w.document().file().filename().string(),
+                                                ws_->browser().node_id(gs::app::NodeIdForm::kCanonical));
+    if (link.empty())
+      set_status("Save the solution first: a link names a saved solution");
+    else
+      copy_text(link, "link to the node");
+  } else if (id == "browser.option:refresh_on_click") {
+    // L2 options: "Update the tiles on click only" is the refresh-on-hover setting, inverted.
+    auto s = app_.settings();
+    s.data.refresh_on_hover = !s.data.refresh_on_hover;
+    app_.set_settings(s);
+  } else if (id.starts_with("browser.option:")) {
+    set_status("That option arrives in v0.2");
   } else if (id == "edit.copy") {
     if (w.tab() == Tab::kBrowser && has_source())
       copy_text(node_id(), "node id");
@@ -793,7 +808,6 @@ void Document::apply_view() {
   auto& w = *window_;
   const gs::app::Workspace& ws = *ws_;
   const auto& v = ws.browser().view();
-  const auto& p = ws.panels();
   w.set_tab(ws.tab() == Tab::kBrowser ? 1 : 0);
   const auto tabs = document_tabs();
   for (size_t i = 0; i < tabs.size() && i < tabs_->row_count(); ++i) {
@@ -804,8 +818,6 @@ void Document::apply_view() {
     }
   }
   w.set_browse_mode(ws.browse_mode());
-  w.set_show_log(p.log);
-  w.set_show_dock(p.dock);
   w.set_zoom(1.0f + 0.1f * float(ws.zoom()));  // -3 .. +3 steps of 10 %
   w.set_profile_text(ws.browse_mode()                   ? ""
                      : ws.is_on("solver.perf.background") ? "Background"
