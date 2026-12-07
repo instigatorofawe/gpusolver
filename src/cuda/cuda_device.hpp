@@ -82,6 +82,16 @@ class CudaDevice {
   // (resident_layout.hpp), so an evaluation that reads only average strategies moves about half the bytes.
   void sync_shards_to_host(hybrid::ShardHalves halves);
   void sync_shards_to_device(hybrid::ShardHalves halves);
+  // Node locking (gpu_device.hpp, E10): the locked rows on this device's boards. set_locked_rows maps the arena
+  // ranges into the packed storage, uploads the locked values and a copy table once (into new buffers, swapped
+  // in when both uploaded: strong guarantee; counted in buffer_bytes() and the ledger, checked against `budget`,
+  // DeviceOutOfMemory when they do not fit), and writes them; apply_locked_rows (after every training
+  // traversal) re-runs the copy kernel on the device (no host transfer) and waits for it, so the next submit's
+  // kernels read the locked rows.
+  void set_locked_rows(std::span<const hybrid::ByteRange> rows, std::span<const float> values, size_t budget);
+  void apply_locked_rows();
+  static inline std::atomic<int64_t> locked_row_applies{0};  // apply_locked_rows calls with rows (tests)
+
   size_t buffer_bytes() const { return bytes_; }            // device memory (cudaMalloc)
   size_t host_buffer_bytes() const { return host_bytes_; }  // pinned host memory: staging and output buffers
 

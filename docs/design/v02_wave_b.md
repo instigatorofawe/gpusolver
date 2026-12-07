@@ -11,6 +11,10 @@ Branch `v02/integrate-b` from main 41186a3. It merges the three reviewed and fix
 All three branched from main 41186a3. E10 (node locking, `v02/e10`, from `v02/e7c`) is in progress elsewhere and is
 not part of this branch. Not pushed, not merged to main.
 
+*Later (2026-12-07):* E10 was integrated on top of this wave in `v02/integrate-e10`; see
+[v02_e10_integration.md](v02_e10_integration.md) (conflicts, E10 × E7c / E8 / E2b tests, results, combined open
+issues).
+
 ## 1. What the packages delivered (short)
 
 * **E7c** (closes v02_e7b.md open issues 1–3 and v02_wave_a.md open issues 3–6):

@@ -173,6 +173,63 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
   void settle() override;
   void wait_part(int part) override;
   const float* item_row(size_t item) const override { return out + item * out_stride; }
+  void locks_written(int p) override {
+    if constexpr (kLockHooks)
+      if (dev && dev_locked) dev->apply_locked_rows();
+  }
+
+  // ---- Node locking (E10) ----
+  static constexpr bool kLockHooks = requires(Device& d, std::span<const ByteRange> r, std::span<const float> v) {
+    d.set_locked_rows(r, v, size_t());
+    d.apply_locked_rows();
+  };
+  bool dev_locked = false;  // some locked rows lie on the device's boards
+  size_t mem_budget = 0;    // a resident device's memory budget (fit_memory_budget; 0 = none)
+  // True if the river instance (node, board) lies on the device's boards.
+  bool on_device(uint32_t node, int board) const {
+    if (!eng.offload || eng.tree->node(node).street != Street::kRiver || eng.river_root) return false;
+    const int t = eng.layout.parent_board(Street::kRiver, board);
+    return board < eng.oplan.gpu_end[size_t(t)];
+  }
+  // Strong guarantee (Solver::set_locks): the table is built and the device takes its copies (it may throw:
+  // memory) before the host's lock set and arena change; installing them cannot fail.
+  void set_locks(const std::vector<Solver::NodeLock>& l) {
+    gs::detail::LockTable t = eng.build_locks(l);
+    bool locked = false;
+    if (dev) {
+      std::vector<std::pair<size_t, size_t>> r;
+      std::vector<float> vals;
+      for (const auto& e : t.entries())
+        if (on_device(e.node, e.board)) t.ranges(e, r, &vals);
+      locked = !r.empty();
+      if constexpr (kLockHooks) {
+        std::vector<ByteRange> rows;
+        rows.reserve(r.size());
+        for (const auto& [off, bytes] : r) rows.push_back({off, bytes});
+        dev->set_locked_rows(std::span<const ByteRange>(rows), std::span<const float>(vals), mem_budget);
+      } else {
+        // Zero-copy devices work on the arena: the engine's writes are the device's. A resident device needs the
+        // hooks to keep its copies locked.
+        if (locked && dev->limits().resident)
+          throw std::logic_error("HybridSolver: this device cannot lock rows on its own boards");
+      }
+    }
+    eng.install_locks(std::move(t));
+    dev_locked = locked;
+  }
+  // Best responses respect the locks (CpuEngine's kBestResponse); the device's evaluation kernels do not know
+  // them, so with locked rows on the device's boards the best response runs every river board on the CPU (from
+  // the cumulative strategies synced back).
+  std::array<double, 2> best_response_values() {
+    if (!(device_eval && dev_locked)) return evaluate([this] { return eng.best_response_values(); });
+    ensure_host_current(kShardCumulative);
+    eng.offload_eval = false;
+    struct Restore {
+      Impl* m;
+      ~Restore() { m->eng.offload_eval = m->device_eval; }
+    } restore{this};
+    return eng.best_response_values();
+  }
 
   // ---- Shards ----
   static constexpr bool kHalfSyncs = requires(Device& d) {
@@ -333,6 +390,7 @@ void HybridSolver<Device>::Impl::fit_memory_budget(const DeviceLimits& lim, cons
   // gpu_memory_budget if set, at most the device's available memory. Deterministic for a given budget.
   size_t budget = opts.gpu_memory_budget;
   if (lim.memory_available && (budget == 0 || budget > lim.memory_available)) budget = lim.memory_available;
+  mem_budget = budget;  // node locking's device copies count against it too
   if (budget == 0) return;
   const int max_parts = this->max_parts();
   const int nt = eng.layout.num_boards(Street::kTurn);
@@ -625,7 +683,7 @@ void HybridSolver<Device>::iterate(int n) {
 }
 template <class Device>
 std::array<double, 2> HybridSolver<Device>::best_response_values() {
-  return impl_->evaluate([this] { return impl_->eng.best_response_values(); });
+  return impl_->best_response_values();
 }
 template <class Device>
 std::array<double, 2> HybridSolver<Device>::current_values() {
@@ -690,6 +748,15 @@ void HybridSolver<Device>::set_average_strategy(NodeRef at, const float* strateg
   auto& e = impl_->eng;
   gs::detail::arena_set_average_strategy(e.layout, e.arena, e.spot, at, strategy);
   impl_->host_wrote_arena(kShardCumulative);
+}
+
+template <class Device>
+void HybridSolver<Device>::set_locks(const std::vector<NodeLock>& locks) {
+  impl_->set_locks(locks);
+}
+template <class Device>
+size_t HybridSolver<Device>::locked_rows() const {
+  return impl_->eng.locks.rows();
 }
 
 template <class Device>

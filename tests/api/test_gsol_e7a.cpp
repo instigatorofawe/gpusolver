@@ -12,8 +12,8 @@
 #include <random>
 #include <sstream>
 #include <thread>
-#include <unistd.h>
 
+#include "../temp_dir.hpp"
 #include "../test_framework.hpp"
 #include "engine_test_backend.hpp"
 #include "golden.hpp"
@@ -38,7 +38,8 @@ std::string read_file(const std::string& p) {
 }
 void write_file(const std::string& p, const std::string& b) { std::ofstream(p, std::ios::binary) << b; }
 std::string tmp_path(const std::string& name) {
-  return "/tmp/gs_e7a_" + std::to_string(::getpid()) + "_" + name;
+  static const gs::test::ScopedTempDir d("gpusolver_e7a");
+  return d.file(name);
 }
 const std::string kGolden = std::string(GPUSOLVER_SOURCE_DIR) + "/tests/fixtures/gsol/golden_river.isol";
 

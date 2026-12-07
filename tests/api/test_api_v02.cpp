@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 
+#include "../temp_dir.hpp"
 #include "../test_framework.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/poker.hpp"
@@ -203,8 +204,8 @@ TEST(api_v02_stubs) {
 // The Store is real since E7b (tests/api/test_store.cpp); here: an empty library answers in the C11 shapes.
 TEST(api_v02_store_empty_library) {
   Status st;
-  const std::string root = (std::filesystem::temp_directory_path() / "gpusolver_v02_store").string();
-  std::filesystem::remove_all(root);
+  const gs::test::ScopedTempDir tmp("gpusolver_v02_store");
+  const std::string root = tmp.path().string();
   Ref<Store, gs_api_store_release> s(store_open(root, st));
   CHECK(st.ok() && bool(s));
   if (!s) return;
@@ -226,12 +227,12 @@ TEST(api_v02_store_empty_library) {
   CHECK(s->remove("0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b", false).code == Code::kNotFound);
   const tj::Value bad = tj::Parser(s->list_json("{")).parse();
   CHECK(bad["status"]["code"].str == "parse_error");
-  std::filesystem::remove_all(root);
 }
 
 // kLoadBrowseOnly is a hint: it opens (as kLoadDefault until E7b); the probe reports the new fields.
 TEST(api_v02_browse_only_open) {
   Status st;
+  const gs::test::ScopedTempDir tmp("gpusolver_v02_browse");
   Ref<Job, gs_api_job_release> job(job_create("hu_postflop_stub", st));
   job->build("", {});
   wait_state(*job.p, JobState::kReady);
@@ -240,7 +241,7 @@ TEST(api_v02_browse_only_open) {
   t.target_metric = 0;
   job->go(t);
   wait_state(*job.p, JobState::kFinished);
-  const std::string file = (std::filesystem::temp_directory_path() / "gpusolver_v02_browse.isol").string();
+  const std::string file = tmp.file("browse.isol");
   const SaveResult r = job->save(file, SaveMode::kStandard);
   CHECK(r.status.ok());
   const SolutionProbe p = probe_solution(file);

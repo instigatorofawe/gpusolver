@@ -1,5 +1,6 @@
 #include "gpusolver/solver_ref.hpp"
 
+#include "node_lock.hpp"
 #include "solver_common.hpp"
 
 #include <algorithm>
@@ -44,6 +45,7 @@ RefSolver::RefSolver(const ActionTree& tree, std::vector<Card> board, std::array
   chance_acc_.assign(size_t(tree.max_depth() + 1) * ss, 0.0);
   stage_.assign(ss, 0.f);
   for (int p = 0; p < 2; ++p) root_cfv_[p].assign(spot_->hands[p].size(), 0.f);
+  locks_ = std::make_unique<detail::LockTable>();
 }
 
 RefSolver::~RefSolver() = default;
@@ -87,6 +89,13 @@ void RefSolver::current_strategy(NodeRef at, float* out) const {
 void RefSolver::set_average_strategy(NodeRef at, const float* strategy) {
   detail::arena_set_average_strategy(layout_, arena_, *spot_, at, strategy);
 }
+
+void RefSolver::set_locks(const std::vector<NodeLock>& locks) {
+  locks_->build(layout_, *spot_, locks);
+  locks_->write_all(arena_);
+}
+
+size_t RefSolver::locked_rows() const { return locks_->rows(); }
 
 // ---------------------------------------------------------------------------
 // Traversal
@@ -152,6 +161,8 @@ void RefSolver::decision(uint32_t node, int board, int trav) {
         const float* __restrict c = cfv[a];
         for (int i = 0; i < nt; ++i) out[i] = out[i] > c[i] ? out[i] : c[i];
       }
+      if (const int32_t e = locks_->find(node, board); e >= 0)  // the constrained game (E10)
+        locks_->best_response(locks_->entry(e), cfv, out);
       return;
     } else {
       if constexpr (M == Mode::kTrain) regret_matching(node, board, sigma);
@@ -318,8 +329,10 @@ void RefSolver::showdown_f64(int trav, int ub, const float* reach_in, double amo
 void RefSolver::iterate(int n) {
   for (int k = 0; k < n; ++k) {
     df_ = discount_factors(opts_.dcfr, iteration_);
-    run(Mode::kTrain, 0);
-    run(Mode::kTrain, 1);
+    for (int p = 0; p < 2; ++p) {
+      run(Mode::kTrain, p);
+      if (!locks_->empty()) locks_->write(arena_, p);  // regret fix-up (E10)
+    }
     ++iteration_;
   }
 }

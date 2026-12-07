@@ -93,6 +93,15 @@ class LoadedSolution final : public session::SolveBackend {
     // Strategies, then one value pass (E2's per-node values, as a stopped solve has them).
     load_strategies(fi_, *cpu);
     summary_root_ = read_section(fi_, *fi_.find("summary/root"));
+    // Node locks of the solve (E10): kept for Solution::locks_json and Save As; the strategies hold them already.
+    if (const SectionRef* lk = fi_.find("locks")) {
+      locks_ = read_section(fi_, *lk);
+      try {
+        if (!json::parse(locks_).is_object()) throw FormatError("gs.sol: locks section is not a JSON object");
+      } catch (const json::ParseError& e) {
+        throw FormatError(std::string("gs.sol: locks section: ") + e.what());
+      }
+    }
     const json::Value summary = json::parse(summary_root_);
     iteration_ = uint32_t(summary["iteration"].as_int("summary/root.iteration"));
     for (const auto& [k, v] : summary.as_object()) {
@@ -137,6 +146,7 @@ class LoadedSolution final : public session::SolveBackend {
   uint32_t iteration() const override { return iteration_; }
   api::MetricVec measure() override { return metrics_; }
   std::string primary_metric() const override { return "exploitability_pct"; }
+  std::string locks_json() const override { return locks_; }
   void value_pass() override { values_->value_pass(); }
   uint32_t values_iteration() const override { return values_->has_values() ? values_->values_iteration() : 0; }
 
@@ -222,6 +232,7 @@ class LoadedSolution final : public session::SolveBackend {
           in.solution_id != solution_id_ && !solution_id_.empty() ? with_parent(provenance_, solution_id_) : provenance_;
       in.summary_root_json = summary_root_;  // keep the solve's iteration and metrics (consistent with provenance)
       in.optional = optional_sections(*this, *solver_, values_.get(), iteration_);
+      if (!locks_.empty()) in.optional.push_back({"locks", "json", "", locks_});
       if (mode == api::SaveMode::kFull) {
         in.save_mode = "full";
         in.state_json = std::move(state_json);
@@ -256,7 +267,7 @@ class LoadedSolution final : public session::SolveBackend {
   FileInfo fi_;
   HuSpot spot_;
   bool iso_ = false;
-  std::string save_mode_, spot_key_, solution_id_, provenance_, summary_root_;
+  std::string save_mode_, spot_key_, solution_id_, provenance_, summary_root_, locks_;
   uint32_t iteration_ = 0;
   api::MetricVec metrics_;
   std::unique_ptr<ActionTree> tree_;

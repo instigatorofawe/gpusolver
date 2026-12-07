@@ -28,6 +28,13 @@ const api::Metric* find_metric(const api::MetricVec& v, const std::string& id) {
     if (m.id == id) return &m;
   return nullptr;
 }
+// The metric checked against Targets::target_metric: seat N's best-response gain when target_seat is 0 / 1 and
+// reported by the backend, otherwise the primary metric.
+const api::Metric* stop_metric(const api::MetricVec& v, const std::string& primary, int32_t target_seat) {
+  if (target_seat == 0 || target_seat == 1)
+    if (const api::Metric* m = find_metric(v, "gain_pct_seat" + std::to_string(target_seat))) return m;
+  return find_metric(v, primary);
+}
 // The measurement as a log line: Pio's wording when the engine reports exploitability in chips and % pot
 // (HU), the primary metric otherwise.
 std::string metric_line(double elapsed, uint32_t it, const api::MetricVec& m, const std::string& primary,
@@ -191,7 +198,9 @@ api::Status JobCore::go(api::Targets targets) noexcept {
     if (targets.max_iterations > 0 && n > 0)
       n += std::snprintf(buf + n, sizeof buf - size_t(n), ", max %u iterations", targets.max_iterations);
     if (targets.max_seconds > 0 && n > 0)
-      std::snprintf(buf + n, sizeof buf - size_t(n), ", max %g s", targets.max_seconds);
+      n += std::snprintf(buf + n, sizeof buf - size_t(n), ", max %g s", targets.max_seconds);
+    if ((targets.target_seat == 0 || targets.target_seat == 1) && n > 0 && n < int(sizeof buf))
+      std::snprintf(buf + n, sizeof buf - size_t(n), ", seat %d's gain", int(targets.target_seat));
     go_log_ = buf;
   });
 }
@@ -273,6 +282,96 @@ api::SaveResult JobCore::save(const std::string& file, api::SaveMode mode, uint6
   return r;
 }
 
+api::LockResult JobCore::locks(const std::string& doc, bool apply) noexcept {
+  api::LockResult r;
+  try {
+    uint64_t gen;
+    {
+      std::lock_guard lk(mu_);
+      if (state_ == JobState::kClosed || shutdown_) {
+        r.status = {api::Code::kStale, "job closed", ""};
+        return r;
+      }
+      if (state_ == JobState::kBuilding || (apply && (state_ == JobState::kRunning || state_ == JobState::kStopping))) {
+        r.status = {api::Code::kBusy, "locks cannot change while " + std::string(name(state_)), ""};
+        return r;
+      }
+      if (!solution_available(state_)) {
+        r.status = {api::Code::kInvalidArgument, "no tree built", ""};
+        return r;
+      }
+      gen = generation_;
+    }
+    const api::Code c = query(gen, 0, [&](SolveBackend& b) {
+      if (apply) {
+        std::lock_guard lk(mu_);  // a Go accepted meanwhile: the run owns the solver now
+        if (state_ == JobState::kRunning || state_ == JobState::kStopping) {
+          r.status = {api::Code::kBusy, "locks cannot change while " + std::string(name(state_)), ""};
+          return;
+        }
+      }
+      r = b.set_locks(doc, apply);
+      if (!apply || !r.applied) return;
+      // The locked game is another game: its metrics are measured now and the check schedule starts over.
+      int32_t target_seat;
+      {
+        std::lock_guard lk(mu_);
+        target_seat = targets_.target_seat;
+      }
+      checks_.clear();
+      next_fine_it_ = 0;
+      next_fine_target_ = 0;
+      last_metric_.reset();
+      last_metrics_.clear();
+      last_metric_seat_ = target_seat;
+      const uint32_t it = b.iteration();
+      api::MetricVec metrics;
+      if (it > 0) {
+        metrics = b.measure();
+        last_measured_it_ = it;
+        last_metrics_ = metrics;
+        if (const api::Metric* m = stop_metric(metrics, b.primary_metric(), target_seat)) last_metric_ = m->value;
+      }
+      const uint32_t vit = b.values_iteration();
+      values_it_published_ = vit;
+      board_.update([&](api::Progress& p) {
+        if (it > 0) p.metrics = metrics;
+        p.values_iteration = vit;
+        p.eta_s = -1;
+      });
+      char buf[160];
+      if (r.locks == 0 || r.rows == 0)
+        std::snprintf(buf, sizeof buf, "Locks cleared");
+      else
+        std::snprintf(buf, sizeof buf, "Locked %d node(s): %lld instance(s), %lld rows", int(r.locks),
+                      (long long)r.instances, (long long)r.rows);
+      board_.append_log(buf);
+    });
+    if (c != api::Code::kOk) r.status = {c, "locks failed: " + std::string(code_name(c)), ""};
+  } catch (const std::exception& e) {
+    r.status = {api::Code::kInternal, e.what(), ""};
+  } catch (...) {
+    r.status = {api::Code::kInternal, "unknown error", ""};
+  }
+  return r;
+}
+
+std::string JobCore::locks_json() noexcept {
+  try {
+    std::string out;
+    uint64_t gen;
+    {
+      std::lock_guard lk(mu_);
+      if (state_ == JobState::kClosed || shutdown_ || !solution_available(state_)) return {};
+      gen = generation_;
+    }
+    query(gen, 0, [&](SolveBackend& b) { out = b.locks_json(); });
+    return out;
+  } catch (...) {
+    return {};
+  }
+}
+
 api::Progress JobCore::progress(uint64_t log_cursor) const noexcept { return board_.snapshot(log_cursor); }
 
 api::Progress JobCore::wait_progress(uint64_t after_seq, int32_t timeout_ms, uint64_t log_cursor) const noexcept {
@@ -349,6 +448,8 @@ void JobCore::do_build() noexcept {
   value_refresh_.reset_run();
   external_pass_s_ = 0;
   last_metric_.reset();
+  last_metrics_.clear();
+  last_metric_seat_ = -1;
   board_.update([](api::Progress& p) {
     const auto seq = p.seq;
     const auto state = p.state;
@@ -447,6 +548,15 @@ void JobCore::run_batch() noexcept {
       std::lock_guard lk(mu_);
       tg = targets_;
     }
+    if (tg.target_seat != last_metric_seat_) {
+      checks_.clear();
+      next_fine_it_ = 0;
+      next_fine_target_ = 0;
+      last_metric_seat_ = tg.target_seat;
+      last_metric_.reset();
+      if (const api::Metric* m = stop_metric(last_metrics_, backend_->primary_metric(), tg.target_seat))
+        last_metric_ = m->value;
+    }
     const uint32_t it0 = backend_->iteration();
     uint32_t k = opts_.fixed_batch > 0     ? opts_.fixed_batch
                  : ms_per_iteration_ > 0 ? uint32_t(std::max(1.0, std::round(opts_.batch_ms / ms_per_iteration_)))
@@ -532,7 +642,12 @@ void JobCore::run_batch() noexcept {
         run_elapsed_s_ += ms_s;  // wall time of the run: the UI's clock and the max_seconds limit
       }
       last_measured_it_ = it;
-      if (const api::Metric* m = find_metric(metrics, backend_->primary_metric())) {
+      last_metrics_ = metrics;
+      last_metric_seat_ = tg.target_seat;
+      // The stop metric: the primary one, or one seat's best-response gain (Targets::target_seat, E10: the
+      // unlocked seat of a locked solve) when the backend reports it.
+      const api::Metric* m = stop_metric(metrics, backend_->primary_metric(), tg.target_seat);
+      if (m) {
         last_metric_ = m->value;
         if (m->value <= tg.target_metric) reason = "accuracy reached";
         if (checks_.empty() || checks_.back().first < it) checks_.push_back({it, m->value});
@@ -622,11 +737,19 @@ void JobCore::finish_stop(bool finished) noexcept {
     const uint32_t vit = backend_->values_iteration();
     values_it_published_ = vit;
     value_refresh_.observe_external_pass(vit);
+    int32_t target_seat;
+    {
+      std::lock_guard lk(mu_);
+      target_seat = targets_.target_seat;
+    }
     api::MetricVec metrics;
     if (it > 0) {
       metrics = backend_->measure();
       last_measured_it_ = it;
-      if (const api::Metric* m = find_metric(metrics, backend_->primary_metric())) last_metric_ = m->value;
+      last_metrics_ = metrics;
+      last_metric_seat_ = target_seat;
+      last_metric_.reset();
+      if (const api::Metric* m = stop_metric(metrics, backend_->primary_metric(), target_seat)) last_metric_ = m->value;
     }
     board_.update([&](api::Progress& p) {
       p.values_iteration = vit;

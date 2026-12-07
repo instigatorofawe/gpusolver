@@ -196,6 +196,25 @@ concept GpuDevice =
 //                                it as the start of device ownership). Without it (Metal: zero-copy, nothing to
 //                                sync) evaluations run on the CPU.
 
+// Optional node-locking hooks (E10, docs/design/v02_e10.md), for devices with their own memory (resident):
+//   d.set_locked_rows(std::span<const ByteRange> rows, std::span<const float> values, size_t budget)
+//                            the arena ranges of the locked rows that lie in the shards (regrets and cumulative
+//                            strategies of locked (river instance, hand) rows on the device's boards) and their
+//                            values (bytes / 4 floats per range, in range order; the host arena does not hold
+//                            them yet). The device keeps a copy, writes them into its storage now and again at
+//                            every apply_locked_rows(). An empty span drops them. Between iterate calls. Strong
+//                            guarantee: on an exception the previous rows stay in effect. Its copies count in its
+//                            device bytes (buffer_bytes(), DeviceMemoryLedger); if they would take the device
+//                            bytes over `budget` (0 = no limit) or the allocation fails, it throws
+//                            DeviceOutOfMemory (a std::bad_alloc; device_memory.hpp).
+//   d.apply_locked_rows()    rewrites them in the device's storage, ordered after the traversal's parts (all
+//                            completed: CpuEngine::iterate calls it after traverse returns) and before the next
+//                            submit(); once per training traversal (the engine's regret fix-up).
+// HybridSolver<D> calls them when present; a resident device without them refuses locks on its boards. Zero-copy
+// devices (Metal, HostDevice) need neither: the engine's fix-up writes the arena they work on, before the next
+// submit (Metal: CPU writes to a shared, hazard-untracked buffer made before a command buffer's commit are visible
+// to it; tests/test_solver_hybrid.mm, solver_hybrid_lock_rows_reach_the_next_command_buffer).
+
 // Optional device defaults (HybridSolver<D> uses them when present, else the generic ones in brackets):
 //   D::kDefaultGpuFraction   gpu_fraction when HybridSolverOptions::gpu_fraction < 0   [kDefaultGpuFraction]
 //   D::kDefaultGpuParts      gpu_parts when 0                                          [4]

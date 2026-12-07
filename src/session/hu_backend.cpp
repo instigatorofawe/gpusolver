@@ -216,6 +216,20 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
   attach_navigator();  // queries (hu_queries.cpp)
   measured_it_ = UINT32_MAX;
   have_ev_ = false;
+  have_gain_ = false;
+  locks_json_.clear();
+  if (resume) {
+    // The file's node locks (E10): the state already holds them; the fix-up must go on holding them.
+    if (const solfile::SectionRef* lk = resume->find("locks")) {
+      std::string doc;
+      resume_step([&] { doc = solfile::read_section(*resume, *lk); });
+      const api::LockResult lr = set_locks(doc, true);
+      if (!lr.status.ok()) throw BuildError(api::Code::kFormat, "gs.sol: locks section: " + lr.status.message);
+      char buf[160];
+      std::snprintf(buf, sizeof buf, "Restored %d node lock(s): %lld locked rows", int(lr.locks), (long long)lr.rows);
+      log(buf);
+    }
+  }
 }
 
 uint64_t HuBackend::memory_bytes() const {
@@ -226,6 +240,7 @@ api::Capabilities HuBackend::capabilities() const {
   api::Capabilities c;
   c.exact_values = true;
   c.exploitability = true;
+  c.node_locking = true;  // E10
   c.resumable = true;
   c.isomorphism = eopt_.isomorphism;
   c.save_modes = (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kFull));
@@ -264,6 +279,9 @@ api::SaveResult HuBackend::save(const std::string& file, api::SaveMode mode, con
   } catch (const std::exception&) {  // the optional sections never block a save
     extras.optional.clear();
   }
+  // Node locks (E10; gsol_format.md §4.6 addition): the gs.locks/1 document in effect, so a continued Full save
+  // keeps solving the locked game and a loaded file reports its locks.
+  if (!locks_json_.empty()) extras.optional.push_back({"locks", "json", "", locks_json_});
   return solfile::save_solve(file, mode, *solver_, eopt_.isomorphism, spot_.spot_json,
                              spot::spot_key_v1(spot_.spot_json), ctx, backend_name_, options_json(), extras);
 }
@@ -298,11 +316,17 @@ api::MetricVec HuBackend::measure() {
     // Solver::exploitability() without a second best response: with rake the game is not zero-sum, so the
     // mean best-response gain subtracts the profile's own values (one average-strategy traversal per seat);
     // (br0 + br1) / 2 alone would be short by half the expected rake (nodeview.md §5).
+    // Locked solves (E10): best responses keep the locked rows, so this is the locked game's exploitability;
+    // per-seat gains (br_i - value_i) cost one average-strategy traversal, so they are reported only when it
+    // runs anyway (rake) or when locks make them the useful stop metric (Targets::target_seat).
     br_ = solver_->best_response_values();
     expl_chips_ = 0.5 * (br_[0] + br_[1]);
-    if (solver_->tree().config().raked()) {
+    have_gain_ = false;
+    if (solver_->tree().config().raked() || solver_->locked_rows() > 0) {
       const auto cur = solver_->current_values();
-      expl_chips_ = 0.5 * ((br_[0] - cur[0]) + (br_[1] - cur[1]));
+      if (solver_->tree().config().raked()) expl_chips_ = 0.5 * ((br_[0] - cur[0]) + (br_[1] - cur[1]));
+      gain_ = {br_[0] - cur[0], br_[1] - cur[1]};
+      have_gain_ = true;
     }
     measured_it_ = it;
   }
@@ -312,6 +336,10 @@ api::MetricVec HuBackend::measure() {
                       {"exploitability_chips", chips, it},
                       {"mes_seat0", br_[0] + 0.5 * pot, it},
                       {"mes_seat1", br_[1] + 0.5 * pot, it}};
+  if (have_gain_) {
+    m.push_back({"gain_pct_seat0", 100.0 * gain_[0] / pot, it});
+    m.push_back({"gain_pct_seat1", 100.0 * gain_[1] / pot, it});
+  }
   if (have_ev_) {
     m.push_back({"ev_seat0", ev_[0], ev_it_});
     m.push_back({"ev_seat1", ev_[1], ev_it_});

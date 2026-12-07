@@ -16,7 +16,8 @@ set(TEST_SOURCES
   test_tree_layout.cpp
   test_pio_tree.cpp
   test_hybrid_host.cpp
-  test_canon.cpp)
+  test_canon.cpp
+  test_node_lock.cpp)
 if(GPUSOLVER_ENABLE_METAL)
   list(APPEND TEST_SOURCES test_metal.mm test_solver_hybrid.mm test_rake_hybrid.mm test_terminal_pipeline.mm)
 endif()

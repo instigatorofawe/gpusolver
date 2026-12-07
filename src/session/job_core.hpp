@@ -84,6 +84,12 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   // Save hook (E7a): blocking, runs on the worker; Stopped / Finished only. generation != 0 (a live Solution's
   // save, E7c): kStale unless that build is still current.
   api::SaveResult save(const std::string& file, api::SaveMode mode, uint64_t generation = 0) noexcept;
+  // Node locking (E10; gui_contracts.md §4.13): a gs.locks/1 document checked (apply = false; any state with a
+  // tree, between batches) or applied (Ready / Stopped / Finished; kBusy while Building, Running or Stopping,
+  // kInvalidArgument without a tree, kStale when closed). Blocking: runs on the worker. An applied change
+  // re-measures the metrics at once (the locked game's) and restarts the check schedule.
+  api::LockResult locks(const std::string& locks_json, bool apply) noexcept;
+  std::string locks_json() noexcept;  // the document in effect ("" = none or no tree)
 
   // ---- Progress
   api::Progress progress(uint64_t log_cursor) const noexcept;
@@ -156,6 +162,8 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   uint32_t values_it_published_ = 0;
   uint64_t memory_published_ = 0;
   std::optional<double> last_metric_;
+  api::MetricVec last_metrics_;    // latest measurement's metrics (re-seeds last_metric_ if target_seat changes)
+  int32_t last_metric_seat_ = -1;  // target_seat that last_metric_ and checks_ correspond to
   std::string go_log_;               // "Go: ..." line for the next first batch
   ValueRefreshSchedule value_refresh_;
   double external_pass_s_ = 0;  // manual Refresh and query-triggered value_pass() time while Running

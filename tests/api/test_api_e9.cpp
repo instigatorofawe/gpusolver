@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "../temp_dir.hpp"
 #include "../test_data.hpp"
 #include "../test_framework.hpp"
 #include "compose_v02.hpp"
@@ -290,7 +291,8 @@ void check_against_composition(Solution& sol, const RunoutReport& r, const std::
 }
 
 std::string tmp_path(const std::string& name) {
-  return (std::filesystem::temp_directory_path() / ("gpusolver_e9_" + name)).string();
+  static const gs::test::ScopedTempDir d("gpusolver_e9");
+  return d.file(name);
 }
 
 }  // namespace
