@@ -144,18 +144,18 @@ C++ (`src/app/palette.cpp`) is the single source of truth for data colours.
 
 | Rule | Scope | Enforcement | Forbidden | Allowed |
 |---|---|---|---|---|
-| T1 colours | `apps/isolver/ui/**/*.slint` except `ui/tokens/` | Hard error (ratcheted for unmigrated legacy files during 2a → 0 in 2b, or see §5) | `#rgb[a]`, `#rrggbb[aa]`, `rgb(`, `rgba(`, `hsv(`, `Colors.*` | token references, `transparent` |
+| T1 colours | `apps/isolver/ui/**/*.slint` except `ui/tokens/` | Hard error (ratcheted for unmigrated legacy files during 2a → 0 in 2b, or see §5) | `#rgb[a]`, `#rrggbb[aa]`, `rgb(`, `rgba(`, `hsv(`, `oklch(`, `Colors.*`, bare CSS colour names (`red`) | token references, `transparent` |
 | T2 font sizes / style lengths | same | Hard error for `font-size`; ratchet for layout/style `px` | `px`/`pt`/`rem` literals in `font-size`, `letter-spacing`, `spacing`, `padding*`, `border-radius`, `border-width`, `stroke-width` | tokens, `0`, arithmetic on tokens |
 | T3 weights / families | same | Hard error | numeric `font-weight`, string `font-family` | `Type.*` |
 | T4 layout geometry `px` | same | Per-file ratchet (`tools/isolver/token_lint_baseline.json`) | `px` literals in `x`, `y`, `width`, `height`, `min-/max-/preferred-*` | `Size.*`, computed expressions, `Stroke.hairline` |
 | T5 colour scheme | same | Per-file ratchet (hard error after migration) | `Palette.color-scheme =` outside `ui/tokens/theme.slint` | |
 
-- **Escape hatch**: `// token-lint: allow(<reason>)` on the offending line. Counted and printed in tool output so hatches stay visible.
+- **Escape hatch**: `// token-lint: allow(<reason>)` in the line comment of the offending line (exempts that line from every rule). Hatches are counted per file in the baseline (key `allow`) and ratchet like the rules, so a new hatch needs an explicit baseline change.
 - **How to update the baseline**: after reducing raw layout `px` (or migrating a file in step 2b), run:
   ```sh
   python3 -I tools/isolver/lint_tokens.py --update-baseline
   ```
-  and commit the updated `tools/isolver/token_lint_baseline.json`. The lint fails whenever any file's count exceeds its baseline (or an unbaselined file introduces violations), and reports files whose counts dropped below baseline so the ratchet stays tight.
+  and commit the updated `tools/isolver/token_lint_baseline.json`. The lint fails whenever any file's count exceeds its baseline (or an unbaselined file introduces violations) and also when a count drops below it (stale baseline), so a removed literal cannot come back unnoticed. `--update-baseline` only lowers counts; raising one (a reviewed exception, e.g. merging a branch that predates the lint) needs `--update-baseline --allow-increase`, and the raised entries are printed for the PR description. Statements may span lines; lengths in `px`, `phx`, `rem` are counted; a length that reaches `font-size` through a custom property counts as `layout_px` (the lint has no type information).
 
 ---
 
@@ -277,14 +277,14 @@ Generated from the 43 `.slint` files under `apps/isolver/ui/` (`python3 -I tools
 | `apps/isolver/ui/browser/nav_bar.slint` | 2 | 0 | 14 | 0 |
 | `apps/isolver/ui/browser/nav_card_picker.slint` | 1 | 1 | 14 | 0 |
 | `apps/isolver/ui/browser/nav_state.slint` | 8 | 0 | 0 | 0 |
-| `apps/isolver/ui/browser/views.slint` | 1 | 6 | 74 | 0 |
+| `apps/isolver/ui/browser/views.slint` | 1 | 12 | 74 | 0 |
 | `apps/isolver/ui/browser_tab.slint` | 0 | 1 | 12 | 0 |
 | `apps/isolver/ui/components/action_summary.slint` | 0 | 1 | 24 | 0 |
 | `apps/isolver/ui/components/board.slint` | 4 | 3 | 6 | 0 |
 | `apps/isolver/ui/components/card_picker.slint` | 7 | 5 | 26 | 0 |
 | `apps/isolver/ui/components/combo_detail.slint` | 1 | 6 | 63 | 0 |
 | `apps/isolver/ui/components/heat_map.slint` | 0 | 0 | 9 | 0 |
-| `apps/isolver/ui/components/line_view.slint` | 1 | 4 | 32 | 0 |
+| `apps/isolver/ui/components/line_view.slint` | 1 | 6 | 32 | 0 |
 | `apps/isolver/ui/components/range_grid.slint` | 2 | 1 | 18 | 0 |
 | `apps/isolver/ui/components/sparkline.slint` | 0 | 0 | 8 | 0 |
 | `apps/isolver/ui/components/strategy_cell.slint` | 0 | 0 | 2 | 0 |
@@ -304,12 +304,12 @@ Generated from the 43 `.slint` files under `apps/isolver/ui/` (`python3 -I tools
 | `apps/isolver/ui/shortcuts_window.slint` | 0 | 0 | 2 | 1 |
 | `apps/isolver/ui/theme.slint` | 9 | 0 | 3 | 0 |
 | `apps/isolver/ui/tokens/*` (6 files) | 0 | 0 | 0 | 0 |
-| `apps/isolver/ui/tree/tree_overlays.slint` | 2 | 6 | 68 | 0 |
+| `apps/isolver/ui/tree/tree_overlays.slint` | 2 | 8 | 68 | 0 |
 | `apps/isolver/ui/tree/tree_state.slint` | 12 | 0 | 0 | 0 |
 | `apps/isolver/ui/tree/tree_widgets.slint` | 3 | 2 | 9 | 0 |
 | `apps/isolver/ui/tree_tab.slint` | 1 | 2 | 113 | 0 |
 | `apps/isolver/ui/types.slint` | 0 | 0 | 0 | 0 |
-| **Total (43 files)** | **73** | **54** | **765** | **9** |
+| **Total (43 files)** | **73** | **64** | **765** | **9** |
 
 ### 5.4 Test results
 
