@@ -1012,9 +1012,14 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (st->T->job().state() != gs::api::JobState::kReady) return false;
     record("u3-build", saw("command:tree.build") && tree().get_job_phase() == 2 && st->T->window()->get_can_go(),
            "Build Tree clicked -> Building -> Ready (state strip '" + std::string(tree().get_job_phase_text()) + "')");
-    shot_light("l3_tree_built");
     return true;
   }, 80);
+  add("l3-shot-built-light", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;  // the std widgets' colour animations after the theme switch settle
+    shot_light("l3_tree_built");
+    return true;
+  });
   add("l3-shot-built", [=] {
     if (!alive()) return true;
     if (waited() < 2) return false;
