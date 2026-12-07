@@ -36,7 +36,6 @@ export component NavCardPicker inherits Rectangle {
             title: BrowserNav.pick-loading ? BrowserNav.pick-title + " (loading…)" : BrowserNav.pick-title;
             descriptions: BrowserNav.pick-descriptions;
             suit-colors: BrowserNav.pick-suit-colors;
-            header-suit-colors: BrowserNav.pick-header-suit-colors;
             hint: "Type a card (8d) · Escape closes";
             picked(c) => { BrowserNav.pick(c); }
             typed(t) => { BrowserNav.typed(t); }

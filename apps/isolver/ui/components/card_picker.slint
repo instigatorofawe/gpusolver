@@ -4,8 +4,8 @@
 // Keyboard: arrows move the focus card, Return / Space pick it, other printable text goes to typed() (a card
 // is typed as "8d"; gs::app::CardTyping assembles it); modifier, function and editing keys are rejected.
 // Colouring by a metric is v0.2 (adds a `values` input). L4: on the design tokens (both themes); the suit
-// column draws each symbol on a card face, so the face colours (`suit-colors`) read in either theme and
-// `header-suit-colors` is no longer needed (kept as an input for its callers). The geometry is unchanged
+// column draws each symbol on a card face, so the face colours (`suit-colors`) read in either theme (the
+// panel-ink `header-suit-colors` input went at the L2 + L4 integration). The geometry is unchanged
 // (the gates and the gallery compute card centres from it: margin 6, suit column 18, title row 22, rank row
 // 16, hint row 22, gaps 3 logical px).
 import { CardData } from "../types.slint";
@@ -23,7 +23,6 @@ export component CardPicker inherits Rectangle {
     // S1 additions.
     in property <[string]> descriptions;   // 52, card-index order ("8♦: solved as 8♣")
     in property <[color]> suit-colors: DataColors.suits;  // by suit c d h s, on the card faces (gs::app::suit_color)
-    in property <[color]> header-suit-colors: DataColors.suits;  // unused since L4 (the column draws on faces)
     in property <[string]> suit-symbols: ["♣", "♦", "♥", "♠"];
     in property <string> hint: "Type a card: 8d";
     in-out property <int> focus-card: -1;

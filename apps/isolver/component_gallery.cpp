@@ -714,9 +714,10 @@ int run_tests(const std::string& snapshot_dir) {
       // L2: the light theme tints selected cells (GridColors.multi-select, yellow at 25 %).
       if (std::find(ia.selection.begin(), ia.selection.end(), c.cls) != ia.selection.end()) continue;
       if (c.state == app::CellState::kNotInRange) {
-        // L2: the grid greys of the light theme the testbed renders (GridColors.nir / nir-pair, pairs lighter).
-        const bool pair = c.cls % 13 == c.cls / 13;
-        sample(c.cls, x0 + gcw / 2, y1 - 5, *app::Rgb::from_hex(pair ? "#888888" : "#666666"));
+        // The grid greys of the testbed's theme (GridColors.nir / nir-pair; the model marks the lighter cells).
+        const auto& gc = tb->global<GridColors>();
+        const slint::Color grey = c.light_backdrop ? gc.get_nir_pair() : gc.get_nir();
+        sample(c.cls, x0 + gcw / 2, y1 - 5, app::Rgb{grey.red() / 255.0, grey.green() / 255.0, grey.blue() / 255.0});
         continue;
       }
       for (const auto& b : grid.bands) {
@@ -730,7 +731,7 @@ int run_tests(const std::string& snapshot_dir) {
   }
 
   // S2 U4b: value views colour the whole in-range cell (full-height heat, not the darkened backdrop), and
-  // Show Folded Hands outlines its classes (L2: GridColors.ink on the light theme's grey).
+  // Show Folded Hands outlines its classes (GridColors.folded, light on both themes' greys).
   {
     app::GridOptions vo;
     vo.mode = app::ViewMode::kEv;
@@ -754,16 +755,20 @@ int run_tests(const std::string& snapshot_dir) {
       ++checked;
       wrong += !near(pixel(int(x0 + gcw * 0.85f), int(y0 + gcw * 0.6f)), c.background, 4);  // clear of the label
     }
-    for (const int k : outlined) {
-      const float x0 = 10 + (k % 13) * gp, y0 = 10 + (k / 13) * gp;
-      // L2: the outline is GridColors.ink in the light theme (dark on the grey), GridColors.folded in the dark.
-      const Rgb8 e = pixel(int(x0 + 1.5f), int(y0 + gcw / 2));
-      edges += e.r < 70 && e.g < 70 && e.b < 70;
+    // The outline is GridColors.folded in both themes (a light outline on the not-in-range grey).
+    for (const ThemeId theme : {ThemeId::Light, ThemeId::Dark}) {
+      tb->global<ThemeState>().set_id(theme);
+      render();
+      const slint::Color f = tb->global<GridColors>().get_folded();
+      for (const int k : outlined) {
+        const float x0 = 10 + (k % 13) * gp, y0 = 10 + (k / 13) * gp;
+        edges += near(pixel(int(x0 + 1.5f), int(y0 + gcw / 2)), app::Rgb{f.red() / 255.0, f.green() / 255.0, f.blue() / 255.0}, 40);
+      }
     }
-    t.check(checked > 50 && wrong == 0 && edges == int(outlined.size()) && !outlined.empty(),
+    t.check(checked > 50 && wrong == 0 && edges == 2 * int(outlined.size()) && !outlined.empty(),
             "grid (U4b): EV view -> " + std::to_string(checked) + " in-range cells in full heat colour (" +
-                std::to_string(wrong) + " wrong); " + std::to_string(edges) + "/" + std::to_string(outlined.size()) +
-                " folded-hand outlines drawn");
+                std::to_string(wrong) + " wrong); " + std::to_string(edges) + "/" + std::to_string(2 * outlined.size()) +
+                " folded-hand outlines drawn (light and dark)");
     tb->set_grid_outlined(std::make_shared<slint::VectorModel<int>>());
     tb->set_grid_cells(gfeed.cells);
     tb->set_grid_bands(gfeed.bands);

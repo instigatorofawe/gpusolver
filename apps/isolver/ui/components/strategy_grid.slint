@@ -83,8 +83,6 @@ export component StrategyGrid inherits Rectangle {
     private property <length> number-size: Math.clamp(label-size * 0.75, Type.grid-num-min, Type.grid-num-max);
     private property <bool> numbers-fit: show-numbers && cw >= Space.s8 * 2;
     private property <length> inset: Stroke.thick + Stroke.hairline;
-    // Folded-hand outlines: the token's light grey would vanish on the light theme's not-in-range grey.
-    private property <color> folded-color: ThemeState.dark ? GridColors.folded : GridColors.ink;
 
     // Layer 1: cell backgrounds (and one accessibility node per cell).
     for cell[i] in cells: Rectangle {
@@ -93,7 +91,7 @@ export component StrategyGrid inherits Rectangle {
         width: cw;
         height: ch;
         // Pio's look: the part of an in-range cell above its weight is the not-in-range grey.
-        background: cell.state <= 1 ? (cell.light-backdrop ? GridColors.nir-pair : GridColors.nir) : Surface.control;
+        background: cell.state <= 1 ? (cell.light-backdrop ? GridColors.nir-pair : GridColors.nir) : GridColors.blocked;
         accessible-role: AccessibleRole.button;
         accessible-label: i < descriptions.length ? descriptions[i] : cell.label;
         accessible-item-selectable: true;
@@ -151,7 +149,7 @@ export component StrategyGrid inherits Rectangle {
                 text: cell.label;
                 font-size: label-size;
                 font-weight: Type.regular;
-                color: cell.state == 0 ? cell.text-color : GridColors.ink;
+                color: cell.state == 0 ? cell.text-color : cell.state == 2 ? GridColors.blocked-ink : GridColors.ink;
             }
             if numbers-fit && cell.state == 0 && cell.numbers != "": Text {
                 x: Stroke.thick + Stroke.hairline;
@@ -170,7 +168,7 @@ export component StrategyGrid inherits Rectangle {
                 text: cell.corner;
                 font-size: number-size;
                 font-weight: Type.regular;
-                color: cell.state == 0 ? cell.text-color : GridColors.ink;
+                color: cell.state == 0 ? cell.text-color : cell.state == 2 ? GridColors.blocked-ink : GridColors.ink;
             }
         }
     }
@@ -182,7 +180,7 @@ export component StrategyGrid inherits Rectangle {
         width: cw - 2 * Stroke.hairline;
         height: ch - 2 * Stroke.hairline;
         border-width: Stroke.hairline;
-        border-color: root.folded-color;
+        border-color: GridColors.folded;
     }
     for s in selected-cells: Rectangle {
         x: Math.mod(s, cols) * (cw + gap) + Stroke.hairline;

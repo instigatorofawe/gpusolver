@@ -213,12 +213,10 @@ std::vector<slint::Color> suit_colors(bool four_color, const gs::app::Rgb& ink) 
   for (int s = 0; s < 4; ++s) v.push_back(color(gs::app::suit_color(s, four_color, ink)));
   return v;
 }
-const gs::app::Rgb kLightInk{0.90, 0.90, 0.90};  // Theme.text on the dark panel
 }  // namespace
 
 CardPickerFeed::CardPickerFeed()
-    : cards(vec<CardData>()), descriptions(vec<slint::SharedString>()), suit_colors(vec<slint::Color>()),
-      header_suit_colors(vec<slint::Color>()) {}
+    : cards(vec<CardData>()), descriptions(vec<slint::SharedString>()), suit_colors(vec<slint::Color>()) {}
 
 void CardPickerFeed::apply(const std::vector<gs::app::PickerCard>& pc, bool four_color) {
   std::vector<CardData> cv;
@@ -235,7 +233,6 @@ void CardPickerFeed::apply(const std::vector<gs::app::PickerCard>& pc, bool four
   sync(*cards, cv);
   sync(*descriptions, dv);
   sync(*suit_colors, isolver::pk::suit_colors(four_color, gs::app::Rgb{0.07, 0.07, 0.07}));
-  sync(*header_suit_colors, isolver::pk::suit_colors(four_color, kLightInk));
 }
 
 BoardFeed::BoardFeed() : slots(vec<CardData>()), descriptions(vec<slint::SharedString>()), suit_colors(vec<slint::Color>()) {}

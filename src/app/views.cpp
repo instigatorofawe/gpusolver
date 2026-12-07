@@ -398,7 +398,7 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
   m.push_back({"cell.clear_selection", "Clear Selection", !interaction.selection.empty(), 1});
 
   m.push_back({"cell.range_explorer", "Show in Range Explorer (v0.2)", false, 2});
-  m.push_back({"cell.lock", "Lock Strategy… (v0.3)", false, 2});
+  m.push_back({"cell.lock", "Lock Strategy… (v0.2)", false, 2});
   return m;
 }
 

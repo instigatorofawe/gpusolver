@@ -78,7 +78,9 @@ export global GridColors {
     out property <color> pinned: Accent.base;
     out property <color> multi-select: ThemeState.dark ? Prim.teal : Prim.yellow-25;
     out property <color> taken: ThemeState.dark ? Prim.amber : Prim.yellow;
-    out property <color> folded: ThemeState.dark ? Prim.folded-dark : Prim.n600;
+    // Show Folded Hands: a 1 px outline. Light on both themes' not-in-range greys (where folded classes sit),
+    // and unlike the 2 px hover outline (black in light) and the black grid lines.
+    out property <color> folded: ThemeState.dark ? Prim.folded-dark : Prim.n0;
 }
 
 export global CardColors {

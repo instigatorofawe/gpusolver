@@ -14,7 +14,7 @@ export component StrategyCell inherits Rectangle {
     in property <string> description;        // accessibility text; default: the label
     in property <color> empty-color: Surface.control;  // in range without bands (e.g. a range-only cell)
 
-    background: state == 0 ? empty-color : GridColors.nir;
+    background: state == 0 ? empty-color : state == 2 ? GridColors.blocked : GridColors.nir;
     clip: true;
     opacity: dimmed ? Opacity.dimmed : 1;
     accessible-role: AccessibleRole.text;
@@ -37,7 +37,7 @@ export component StrategyCell inherits Rectangle {
     if label != "": Caption {
         x: Stroke.thick + Stroke.hairline;
         text: label;
-        color: state == 0 ? label-color : Ink.muted;
+        color: state == 0 ? label-color : state == 2 ? GridColors.blocked-ink : Ink.muted;
         vertical-alignment: center;
     }
 }

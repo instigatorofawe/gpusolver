@@ -7,18 +7,6 @@
     "apps/isolver/ui/browser/nav_card_picker.slint": {
       "layout_px": 2
     },
-    "apps/isolver/ui/components/board.slint": {
-      "color": 4,
-      "font": 3,
-      "layout_px": 6
-    },
-    "apps/isolver/ui/components/style.slint": {
-      "color": 7,
-      "layout_px": 1
-    },
-    "apps/isolver/ui/components/weight_bar.slint": {
-      "layout_px": 7
-    },
     "apps/isolver/ui/confirm_dialog.slint": {
       "layout_px": 2
     },
@@ -42,10 +30,6 @@
     },
     "apps/isolver/ui/shortcuts_window.slint": {
       "layout_px": 2
-    },
-    "apps/isolver/ui/theme.slint": {
-      "color": 9,
-      "layout_px": 3
     },
     "apps/isolver/ui/tree/tree_overlays.slint": {
       "layout_px": 1
