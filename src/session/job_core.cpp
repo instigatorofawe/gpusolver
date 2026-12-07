@@ -415,6 +415,12 @@ void JobCore::run_batch() noexcept {
     uint32_t k = opts_.fixed_batch > 0     ? opts_.fixed_batch
                  : ms_per_iteration_ > 0 ? uint32_t(std::max(1.0, std::round(opts_.batch_ms / ms_per_iteration_)))
                                          : 1;
+    // Near the target, a time-sized batch ends at the predicted check (check_schedule.hpp), so the check is not
+    // late by the rest of the batch, nor after an average restart that hides the crossing.
+    if (opts_.predict_checks && opts_.fixed_batch == 0 && last_metric_ &&
+        *last_metric_ <= opts_.fine_ratio * tg.target_metric && tg.target_metric == next_fine_target_ &&
+        next_fine_it_ > it0)
+      k = std::min(k, next_fine_it_ - it0);
     if (tg.max_iterations > 0) k = std::min(k, tg.max_iterations > it0 ? tg.max_iterations - it0 : 1u);
     {
       std::string go;

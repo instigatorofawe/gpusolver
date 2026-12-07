@@ -42,8 +42,8 @@ struct JobCoreOptions {
   double measure_budget = 0.1;   // ... while measuring has taken at most this share of the run time,
   bool predict_checks = true;    // ... and (near the target) once the predicted next check is due: a share of
                                  // the iterations a fit of the measurements predicts to the target
-                                 // (check_schedule.hpp; false: after every batch, the rule before
-                                 // docs/design/eng_gpu_br.md)
+                                 // (check_schedule.hpp; a time-sized batch ends there; false: after every
+                                 // batch, the rule before docs/design/eng_gpu_br.md)
   size_t max_trace_points = 4096;
   // Deterministic mode (fixture dumps, tests; never set by the app):
   uint32_t fixed_batch = 0;               // > 0: every batch is exactly this many iterations (no batch_ms sizing)
