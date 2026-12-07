@@ -44,49 +44,88 @@ endif()
 
 # Shared core split (docs/design/mc1.md, preflop_scope.md §7.1).
 # gs_core_header_check_*: gs_platform / gs_poker headers and sources include nothing from the HU engine (or
-# above their layer), and no third-party or GPU header. Both platform sources are scanned on every host.
+# above their layer, or elsewhere in the checkout outside include/), and no third-party or GPU header. The
+# lists come from CMakeLists.txt; the host's platform source is compiled, the other OS's is scanned as text.
 list(TRANSFORM GS_PLATFORM_HEADERS REPLACE "^include/" "" OUTPUT_VARIABLE _gs_platform_h)
 list(TRANSFORM GS_POKER_HEADERS REPLACE "^include/" "" OUTPUT_VARIABLE _gs_poker_h)
-set(_gs_platform_src
-  ${PROJECT_SOURCE_DIR}/src/core/arena.cpp ${PROJECT_SOURCE_DIR}/src/core/build_info.cpp
-  ${PROJECT_SOURCE_DIR}/src/core/thread_pool.cpp
-  ${PROJECT_SOURCE_DIR}/src/platform/platform_apple.cpp ${PROJECT_SOURCE_DIR}/src/platform/platform_linux.cpp)
+if(APPLE)
+  set(_gs_platform_src ${GS_PLATFORM_SOURCES_COMMON} ${GS_PLATFORM_SOURCES_APPLE})
+  set(_gs_platform_scan ${GS_PLATFORM_SOURCES_LINUX})
+else()
+  set(_gs_platform_src ${GS_PLATFORM_SOURCES_COMMON} ${GS_PLATFORM_SOURCES_LINUX})
+  set(_gs_platform_scan ${GS_PLATFORM_SOURCES_APPLE})
+endif()
+list(TRANSFORM _gs_platform_src PREPEND "${PROJECT_SOURCE_DIR}/")
+list(TRANSFORM _gs_platform_scan PREPEND "${PROJECT_SOURCE_DIR}/")
 list(TRANSFORM GS_POKER_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/" OUTPUT_VARIABLE _gs_poker_src)
 list(JOIN _gs_platform_h "|" _gs_platform_allowed)
 set(_gs_poker_allowed "${_gs_platform_allowed}")
 foreach(_h IN LISTS _gs_poker_h)
   string(APPEND _gs_poker_allowed "|${_h}")
 endforeach()
-# The script's arguments: library, allowed headers, headers to compile, sources to scan.
-function(gs_core_header_check name lib allowed headers sources)
+# gs_core_header_check(<test suffix> <library> <allowed> <headers> <sources compiled+scanned> <sources scanned>
+#                      [<third-party include dirs allowed in sources>]); lists are CMake lists.
+set(_gs_stub_inc ${PROJECT_SOURCE_DIR}/tests/api_header_check/include)  # stand-in omp/HandEvaluator.h
+function(gs_core_header_check name lib allowed headers sources scan)
   list(JOIN headers "|" _h)
   list(JOIN sources "|" _s)
+  list(JOIN scan "|" _scan)
+  list(JOIN ARGN "|" _tp)
   add_test(NAME gs_core_header_check_${name}
     COMMAND ${CMAKE_COMMAND}
       -DCXX=${CMAKE_CXX_COMPILER} -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
-      -DEXTRA_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/tests/api_header_check/include
-      -DLIB=${lib} -DALLOWED=${allowed} -DHEADERS=${_h} -DSOURCES=${_s}
+      -DEXTRA_INCLUDE_DIR=${_gs_stub_inc}
+      -DLIB=${lib} -DALLOWED=${allowed} -DHEADERS=${_h} -DSOURCES=${_s} -DSCAN_SOURCES=${_scan}
+      -DSOURCE_THIRD_PARTY=${_tp}
       -P ${PROJECT_SOURCE_DIR}/cmake/core_header_check.cmake)
 endfunction()
-gs_core_header_check(gs_platform gs_platform "${_gs_platform_allowed}" "${_gs_platform_h}" "${_gs_platform_src}")
-gs_core_header_check(gs_poker gs_poker "${_gs_poker_allowed}" "${_gs_poker_h}" "${_gs_poker_src}")
+gs_core_header_check(gs_platform gs_platform "${_gs_platform_allowed}" "${_gs_platform_h}" "${_gs_platform_src}"
+                     "${_gs_platform_scan}")
+gs_core_header_check(gs_poker gs_poker "${_gs_poker_allowed}" "${_gs_poker_h}" "${_gs_poker_src}" "")
 # The check must reject each layering break (fixtures in tests/core_header_check); the message decides, not
 # the exit code (CMake may wrap it at any blank).
 set(_fx ${PROJECT_SOURCE_DIR}/tests/core_header_check)
 set(_ws "[ \t\r\n]+")
-gs_core_header_check(negative_poker_hu gs_poker "${_gs_poker_allowed}" "${_fx}/poker_includes_hu.hpp" "")
-gs_core_header_check(negative_platform_poker gs_platform "${_gs_platform_allowed}" "${_fx}/platform_includes_poker.hpp" "")
-gs_core_header_check(negative_poker_ompeval gs_poker "${_gs_poker_allowed}" "${_fx}/poker_includes_ompeval.hpp" "")
-gs_core_header_check(negative_poker_source gs_poker "${_gs_poker_allowed}" "" "${_fx}/poker_source_includes_solver.cpp")
 set(_outside "includes${_ws}a${_ws}header${_ws}outside${_ws}")
-set_tests_properties(gs_core_header_check_negative_poker_hu PROPERTIES
-  PASS_REGULAR_EXPRESSION "${_outside}gs_poker${_ws}and${_ws}its${_ws}dependencies:${_ws}gpusolver/isomorphism\\.hpp")
-set_tests_properties(gs_core_header_check_negative_platform_poker PROPERTIES
-  PASS_REGULAR_EXPRESSION "${_outside}gs_platform${_ws}and${_ws}its${_ws}dependencies:${_ws}gpusolver/cards\\.hpp")
-set_tests_properties(gs_core_header_check_negative_poker_ompeval PROPERTIES
-  PASS_REGULAR_EXPRESSION "includes${_ws}a${_ws}third-party${_ws}or${_ws}GPU${_ws}header:${_ws}[^ \t\r\n]*/omp/HandEvaluator\\.h")
-set_tests_properties(gs_core_header_check_negative_poker_source PROPERTIES
-  PASS_REGULAR_EXPRESSION "${_outside}gs_poker${_ws}and${_ws}its${_ws}dependencies:${_ws}gpusolver/solver\\.hpp")
+set(_third "includes${_ws}a${_ws}third-party${_ws}or${_ws}GPU${_ws}header:${_ws}")
+function(gs_core_header_check_rejects name regex)
+  set_tests_properties(gs_core_header_check_${name} PROPERTIES PASS_REGULAR_EXPRESSION "${regex}")
+endfunction()
+# Headers (compiled, include closure).
+gs_core_header_check(negative_poker_hu gs_poker "${_gs_poker_allowed}" "${_fx}/poker_includes_hu.hpp" "" "")
+gs_core_header_check_rejects(negative_poker_hu
+  "${_outside}gs_poker${_ws}and${_ws}its${_ws}dependencies:${_ws}gpusolver/isomorphism\\.hpp")
+gs_core_header_check(negative_platform_poker gs_platform "${_gs_platform_allowed}"
+                     "${_fx}/platform_includes_poker.hpp" "" "")
+gs_core_header_check_rejects(negative_platform_poker
+  "${_outside}gs_platform${_ws}and${_ws}its${_ws}dependencies:${_ws}gpusolver/cards\\.hpp")
+gs_core_header_check(negative_poker_ompeval gs_poker "${_gs_poker_allowed}" "${_fx}/poker_includes_ompeval.hpp"
+                     "" "" omp)  # SOURCE_THIRD_PARTY never covers headers
+gs_core_header_check_rejects(negative_poker_ompeval "${_third}[^ \t\r\n]*/omp/HandEvaluator\\.h")
+gs_core_header_check(negative_poker_private gs_poker "${_gs_poker_allowed}" "${_fx}/poker_includes_private.hpp"
+                     "" "")
+gs_core_header_check_rejects(negative_poker_private
+  "repository${_ws}file${_ws}outside${_ws}include/:${_ws}/src/core/simd\\.hpp")
+# Sources compiled (include closure) and scanned.
+gs_core_header_check(negative_poker_source_closure gs_poker "${_gs_poker_allowed}" ""
+                     "${_fx}/poker_source_reaches_hu.cpp" "")
+gs_core_header_check_rejects(negative_poker_source_closure
+  "${_outside}gs_poker${_ws}and${_ws}its${_ws}dependencies:${_ws}gpusolver/isomorphism\\.hpp")
+gs_core_header_check(negative_poker_source_ompeval gs_poker "${_gs_poker_allowed}" ""
+                     "${_fx}/poker_source_includes_ompeval.cpp" "")
+gs_core_header_check_rejects(negative_poker_source_ompeval "${_third}omp/HandEvaluator\\.h")
+# The relaxation MC2 needs (mc1.md decision 4): with SOURCE_THIRD_PARTY=omp the same source passes.
+gs_core_header_check(poker_source_ompeval_allowed gs_poker "${_gs_poker_allowed}" ""
+                     "${_fx}/poker_source_includes_ompeval.cpp" "" omp)
+# Sources scanned only (text, comments removed).
+gs_core_header_check(negative_poker_source gs_poker "${_gs_poker_allowed}" "" ""
+                     "${_fx}/poker_source_includes_solver.cpp")
+gs_core_header_check_rejects(negative_poker_source
+  "${_outside}gs_poker${_ws}and${_ws}its${_ws}dependencies:${_ws}gpusolver/solver\\.hpp")
+gs_core_header_check(negative_poker_source_private gs_poker "${_gs_poker_allowed}" "" ""
+                     "${_fx}/poker_source_includes_private.cpp")
+gs_core_header_check_rejects(negative_poker_source_private
+  "${_outside}gs_poker${_ws}and${_ws}its${_ws}dependencies:${_ws}\\.\\./core/solver_common\\.hpp")
 
 # gs_core_link_check: a program that links gs_poker (and through it gs_platform) and nothing else, so a
 # shared-core source calling into the HU engine fails to link here.

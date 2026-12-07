@@ -139,11 +139,18 @@ set(GS_PLATFORM_HEADERS
   include/gpusolver/build_info.hpp
   include/gpusolver/platform.hpp
   include/gpusolver/thread_pool.hpp)
-set(GS_PLATFORM_SOURCES
+# Sources: the common ones, plus one OS file per host (the guard compiles the host's and scans the other).
+set(GS_PLATFORM_SOURCES_COMMON
   src/core/arena.cpp
   src/core/build_info.cpp
-  src/core/thread_pool.cpp
-  $<IF:$<BOOL:${APPLE}>,src/platform/platform_apple.cpp,src/platform/platform_linux.cpp>)
+  src/core/thread_pool.cpp)
+set(GS_PLATFORM_SOURCES_APPLE src/platform/platform_apple.cpp)
+set(GS_PLATFORM_SOURCES_LINUX src/platform/platform_linux.cpp)
+if(APPLE)
+  set(GS_PLATFORM_SOURCES ${GS_PLATFORM_SOURCES_COMMON} ${GS_PLATFORM_SOURCES_APPLE})
+else()
+  set(GS_PLATFORM_SOURCES ${GS_PLATFORM_SOURCES_COMMON} ${GS_PLATFORM_SOURCES_LINUX})
+endif()
 add_library(gs_platform STATIC ${GS_PLATFORM_SOURCES} ${GS_PLATFORM_HEADERS})
 target_include_directories(gs_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gs_platform PRIVATE gpusolver_options)
