@@ -14,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include "../temp_dir.hpp"
 #include "../test_framework.hpp"
 #include "gpusolver/api/engine.hpp"
 
@@ -84,7 +85,8 @@ bool run_to(Job& j, uint32_t iterations) {
 }
 
 std::string tmp_path(const std::string& name) {
-  return (std::filesystem::temp_directory_path() / ("gpusolver_wave_a_" + name)).string();
+  static const gs::test::ScopedTempDir d("gpusolver_wave_a");
+  return d.file(name);
 }
 
 // Exact equality (bitwise for finite doubles).

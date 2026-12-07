@@ -2,11 +2,11 @@
 // facade). api_engine_hu_* drive the real HU engine ("hu_postflop") end to end.
 #include <chrono>
 #include <cmath>
-#include <filesystem>
 #include <cstdio>
+#include <filesystem>
 #include <thread>
-#include <unistd.h>
 
+#include "../temp_dir.hpp"
 #include "../test_framework.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/poker.hpp"
@@ -44,7 +44,8 @@ Progress wait_for(Job& j, JobState s, double seconds = 10) {
 }
 
 std::string tmp_path(const char* name) {
-  return "/tmp/gpusolver_api_test_" + std::to_string(getpid()) + "_" + name;
+  static const gs::test::ScopedTempDir d("gpusolver_api_test");
+  return d.file(name);
 }
 
 }  // namespace
@@ -349,7 +350,8 @@ TEST(api_engine_hu_solve_save_open) {
 
 TEST(api_store_open) {
   Status st;
-  const std::string root = (std::filesystem::temp_directory_path() / "gpusolver_api_store_open").string();
+  const gs::test::ScopedTempDir tmp("gpusolver_api_store_open");
+  const std::string root = tmp.path().string();
   StoreRef s(store_open(root, st));
   CHECK(st.ok());
   CHECK(bool(s));
@@ -357,7 +359,6 @@ TEST(api_store_open) {
   if (s) CHECK(!s->list_json("{}").empty());
   StoreRef none(store_open("", st));
   CHECK(!none && st.code == Code::kInvalidArgument);
-  std::filesystem::remove_all(root);
 }
 
 // estimate() is real since E4 (the W0 stub accepted "" as the default spot); tests/api/test_spot.cpp has more.
