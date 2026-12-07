@@ -139,7 +139,8 @@ TEST(api_e7c_continue_hybrid_bitwise) {
     CHECK(run_to(*job.p, n2));
     CHECK(job->save(a, api::SaveMode::kFull).status.ok());
   }
-  if (backend != "hybrid") std::printf("    NOTE: no GPU here (backend %s): the hybrid rule is checked on cpu\n", backend.c_str());
+  if (backend != "hybrid")
+    std::printf("    NOTE: no GPU here (backend %s): the hybrid rule is checked on cpu\n", backend.c_str());
   {  // B: a new hybrid job continues the hybrid save (another thread count).
     JobRef job(api::job_create("hu_postflop", st));
     CHECK(job->build_from_file(full1, opts("hybrid", 2)).ok());
@@ -268,7 +269,8 @@ TEST(api_e7c_build_from_file_errors) {
   JobRef stub(api::job_create("hu_postflop_stub", st));
   CHECK(stub->build_from_file(tmp("no_such_file.isol"), {}).ok());
   CHECK(wait_state(*stub.p, api::JobState::kFailed).error.code == api::Code::kIo);
-  for (const char* f : {"err_std.isol", "err_full.isol", "err_garbage.isol", "err_damaged.isol"}) std::remove(tmp(f).c_str());
+  for (const char* f : {"err_std.isol", "err_full.isol", "err_garbage.isol", "err_damaged.isol"})
+    std::remove(tmp(f).c_str());
 }
 
 // ---- Solution::save (Save As).
@@ -573,8 +575,10 @@ TEST(api_e7c_job_core_typed_build_errors) {
     CHECK(core->build("", {}, [](session::BuildRequest& r) { r.spot_json = "{\"from\":\"prepare\"}"; }).ok());
     CHECK(wait_core(*core, api::JobState::kReady));
     CHECK(seen == "{\"from\":\"prepare\"}");
-    CHECK(core->build("", {}, [](session::BuildRequest&) { throw session::BuildError(api::Code::kIo, "cannot open x"); })
-              .ok());
+    const session::PrepareFn fail = [](session::BuildRequest&) {
+      throw session::BuildError(api::Code::kIo, "cannot open x");
+    };
+    CHECK(core->build("", {}, fail).ok());
     CHECK(wait_core(*core, api::JobState::kFailed));
     const api::Progress p = core->progress(0);
     CHECK(p.error.code == api::Code::kIo && p.error.message == "cannot open x");

@@ -386,7 +386,8 @@ TEST(hybrid_host_state_import_syncs_once) {
   a.iterate(4);
   b.iterate(1);
   const Arena& sa = a.arena();
-  const int64_t up0 = ResidentHostDevice::shard_syncs_to_host.load(), down0 = ResidentHostDevice::shard_syncs_to_device.load();
+  const int64_t up0 = ResidentHostDevice::shard_syncs_to_host.load();
+  const int64_t down0 = ResidentHostDevice::shard_syncs_to_device.load();
   Arena& dst = b.state_arena();  // b trained: its shards come back first (one sync), then the host owns them
   CHECK(ResidentHostDevice::shard_syncs_to_host.load() == up0 + 1);
   const TreeLayout& L = b.layout();

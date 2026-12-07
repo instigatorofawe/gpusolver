@@ -349,7 +349,8 @@ void JobCore::do_build() noexcept {
     }
     api::Status st;
     std::unique_ptr<SolveBackend> b = factory_(engine_id_, st);
-    if (!b) throw BuildError(st.ok() ? api::Code::kNotFound : st.code, st.message.empty() ? "unknown engine" : st.message);
+    if (!b)
+      throw BuildError(st.ok() ? api::Code::kNotFound : st.code, st.message.empty() ? "unknown engine" : st.message);
     const auto t0 = Clock::now();
     b->build(
         req, [this](const std::string& phase) { board_.update([&](api::Progress& p) { p.phase = phase; }); },

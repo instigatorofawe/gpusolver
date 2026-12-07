@@ -152,7 +152,8 @@ class LoadedSolution final : public session::SolveBackend {
     }
     if (mode == api::SaveMode::kFull && save_mode_ != "full") {
       r.status = {api::Code::kUnsupported,
-                  "only a Full file can be saved as Full (this file is " + save_mode_ + ": it has no solver state)", ""};
+                  "only a Full file can be saved as Full (this file is " + save_mode_ + ": no solver state)",
+                  ""};
       return r;
     }
     try {

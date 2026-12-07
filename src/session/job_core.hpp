@@ -7,7 +7,8 @@
 //   -> drain ALL pending queries (each one answered between batches)
 //   -> if Running: one batch of k iterations, k = max(1, round(batch_ms / ms_per_iteration))
 //   -> drain the queries that arrived during the batch (E7c: before the check, so a query waits at most for
-//      the batch, not for the batch plus a best response; queries never change the solver state, so results do not change)
+//      the batch, not for the batch plus a best response; queries never change the solver state, so results
+//      do not change)
 //   -> measure the primary metric on schedule, check the targets, publish progress
 // Commands never block (except save, which runs on the worker). State transitions follow job_state.hpp.
 //
@@ -140,7 +141,7 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   double ms_per_iteration_ = 0;
   double measure_s_ = 0;             // time spent in measure() (included in run_elapsed_s_)
   uint32_t last_measured_it_ = 0;
-  bool first_batch_ = true;          // the next batch is this build's first (GPU warm-up; not iteration 0 after a continue)
+  bool first_batch_ = true;          // the next batch is this build's first (GPU warm-up, also after a continue)
   uint32_t next_fine_it_ = 0;        // predict_checks: the next measurement near the target, not before this
   double next_fine_target_ = 0;      // ... computed for this target (a new Go's target measures at once)
   std::vector<std::pair<uint32_t, double>> checks_;  // (iteration, primary metric) of this build's measurements
