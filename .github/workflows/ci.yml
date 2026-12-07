@@ -9,6 +9,10 @@ on:
   pull_request:
     paths-ignore: ['docs/**', '**.md', 'results/**']
   workflow_dispatch:
+  # Once a day on main: refreshes the compiler caches that branch runs restore (main's runs after a merge
+  # are usually skipped, see skip-check) and re-checks main as a whole.
+  schedule:
+    - cron: '0 9 * * *'
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -20,11 +24,48 @@ permissions:
 env:
   # Hosted runners are 3-4 vCPU VMs: widen the timing windows of throughput tests (tests/test_framework.hpp).
   GPUSOLVER_TEST_TIME_SCALE: '4'
+  # ccache (hendrikmuhs/ccache-action in each job) through CMake's launcher variables.
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  CCACHE_SLOPPINESS: pch_defines,time_macros
 
 jobs:
+  # A merge pushed to main whose tree is exactly the tree of a branch tip that already passed CI needs no
+  # second run: skip=true then, and every job below is skipped. Any other event runs everything.
+  skip-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          skip=false
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ] \
+             && tip=$(git rev-parse -q --verify 'HEAD^2') \
+             && [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$tip^{tree}")" ]; then
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$tip&status=success" \
+                  --jq '.total_count')
+            if [ "${n:-0}" -gt 0 ]; then skip=true; fi
+            echo "merge of $tip: same tree, $n successful CI run(s) of the tip"
+          fi
+          echo "skip=$skip"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
   build-test:
     # A same-repo PR already ran on push; only fork PRs need the pull_request run.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    needs: skip-check
+    if: >
+      needs.skip-check.outputs.skip != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -62,6 +103,11 @@ jobs:
             xcrun -sdk macosx metal --version
           fi
 
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: build-test-${{ matrix.name }}
+          max-size: 500M
+
       - name: Configure
         run: cmake --preset ${{ matrix.preset }} -G Ninja -DPython3_EXECUTABLE="$(command -v python)"
 
@@ -85,7 +131,10 @@ jobs:
   # Builds all five architectures and runs ctest: gpusolver_cuda_tests exits 77 (skipped) without a device and
   # the hybrid paths fall back to cpu, so this checks the compile and the no-device paths.
   cuda-compile:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    needs: skip-check
+    if: >
+      needs.skip-check.outputs.skip != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
     name: cuda compile (linux x86-64 clang, CUDA 13.0)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -104,7 +153,14 @@ jobs:
           clang++ --version
           /usr/local/cuda/bin/nvcc --version
 
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: cuda-compile
+          max-size: 500M
+
       - name: Configure
+        env:
+          CMAKE_CUDA_COMPILER_LAUNCHER: ccache
         run: cmake --preset linux-clang-cuda -G Ninja
 
       - name: Build
@@ -117,7 +173,10 @@ jobs:
   # Corrosion (Rust >= 1.95), the app core tests (C3') and isolver_gui. Separate from build-test so a GUI
   # toolchain problem never hides an engine failure. Windows is deferred (multiplatform.md).
   gui:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    needs: skip-check
+    if: >
+      needs.skip-check.outputs.skip != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
     name: gui ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -162,6 +221,11 @@ jobs:
             ~/.cargo/git/db
             build/gui/cargo
           key: slint-${{ runner.os }}-${{ runner.arch }}-${{ env.SLINT_TAG }}-rust${{ env.RUSTC_VERSION }}
+
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: gui-${{ matrix.name }}
+          max-size: 500M
 
       # Portable baseline (-DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto):
       # x86-64-v3 on Linux x86-64, armv8.2-a on Linux arm64, -mcpu=apple-m1 on macOS arm64.
