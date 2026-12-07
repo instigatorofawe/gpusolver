@@ -82,4 +82,8 @@ struct Categories {
 // kInvalidArgument for another length, a repeated card or a card outside 0-51.
 Categories classify_board(const I32Vec& board) noexcept;  // v0.2
 
+// v0.2 (E10; gui_contracts.md §4.11): the lock editor's slider move (types.hpp LockAdjust). kInvalidArgument for
+// wrong sizes or a target that does not sum to a positive value.
+LockAdjustResult adjust_lock_strategy(const LockAdjust& in) noexcept;
+
 }  // namespace gs::api

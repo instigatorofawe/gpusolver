@@ -188,7 +188,46 @@ Solution* Job::solution() noexcept {
 
 SaveResult Job::save(const std::string& file, SaveMode mode) noexcept { return impl_->core->save(file, mode); }
 
-Status Job::set_locks(const std::string&) noexcept { return {Code::kUnsupported, "node locking is v0.3", ""}; }
+// Node locking (E10; gui_contracts.md §4.11): JobCore runs the document on the worker.
+Status Job::set_locks(const std::string& locks_json) noexcept {
+  try {
+    return apply_locks(locks_json).status;
+  } catch (...) {
+    return {Code::kInternal, "set_locks failed", ""};
+  }
+}
+LockResult Job::check_locks(const std::string& locks_json) noexcept {
+  try {
+    return impl_->core->locks(locks_json, false);
+  } catch (...) {
+    LockResult r;
+    r.status = {Code::kInternal, "check_locks failed", ""};
+    return r;
+  }
+}
+LockResult Job::apply_locks(const std::string& locks_json) noexcept {
+  try {
+    return impl_->core->locks(locks_json, true);
+  } catch (...) {
+    LockResult r;
+    r.status = {Code::kInternal, "apply_locks failed", ""};
+    return r;
+  }
+}
+Status Job::clear_locks() noexcept {
+  try {
+    return apply_locks(R"({"schema":"gs.locks/1","locks":[]})").status;
+  } catch (...) {
+    return {Code::kInternal, "clear_locks failed", ""};
+  }
+}
+std::string Job::get_locks() noexcept {
+  try {
+    return impl_->core->locks_json();
+  } catch (...) {
+    return {};
+  }
+}
 std::string Job::command(const std::string&) noexcept {
   try {
     return "error: the UPI interpreter is v0.3";
@@ -469,6 +508,16 @@ SaveResult Solution::save(const std::string& file, SaveMode mode) noexcept {
     r.status = {Code::kInternal, "save failed", ""};
   }
   return r;
+}
+
+std::string Solution::locks_json() noexcept {
+  try {
+    std::string out;
+    impl_->run(0, [&](session::SolveBackend& b) { out = b.locks_json(); });
+    return out;
+  } catch (...) {
+    return {};
+  }
 }
 
 uint64_t Solution::memory_bytes() const noexcept {

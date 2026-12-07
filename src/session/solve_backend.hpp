@@ -108,6 +108,18 @@ class SolveBackend {
 
   // ---- Save hook (E7a). Stopped / Finished only; on the worker; blocking.
   virtual api::SaveResult save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) = 0;
+
+  // ---- Node locking (E10; gui_contracts.md §4.11). A gs.locks/1 document: check only (apply = false) or
+  // replace the locks (apply = true; not while iterating: JobCore runs it between batches in a state without
+  // a run). Default: kUnsupported. locks_json(): the document in effect ("" = none).
+  virtual api::LockResult set_locks(const std::string& locks_json, bool apply) {
+    (void)locks_json;
+    (void)apply;
+    api::LockResult r;
+    r.status = {api::Code::kUnsupported, "this engine has no node locking", ""};
+    return r;
+  }
+  virtual std::string locks_json() const { return {}; }
 };
 
 // Creates the backend of an engine id (registry). Returns nullptr and sets `out` for an unknown id.

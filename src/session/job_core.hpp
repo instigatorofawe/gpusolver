@@ -78,6 +78,12 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   // Save hook (E7a): blocking, runs on the worker; Stopped / Finished only. generation != 0 (a live Solution's
   // save, E7c): kStale unless that build is still current.
   api::SaveResult save(const std::string& file, api::SaveMode mode, uint64_t generation = 0) noexcept;
+  // Node locking (E10; gui_contracts.md §4.11): a gs.locks/1 document checked (apply = false; any state with a
+  // tree, between batches) or applied (Ready / Stopped / Finished; kBusy while Building, Running or Stopping,
+  // kInvalidArgument without a tree, kStale when closed). Blocking: runs on the worker. An applied change
+  // re-measures the metrics at once (the locked game's) and restarts the check schedule.
+  api::LockResult locks(const std::string& locks_json, bool apply) noexcept;
+  std::string locks_json() noexcept;  // the document in effect ("" = none or no tree)
 
   // ---- Progress
   api::Progress progress(uint64_t log_cursor) const noexcept;

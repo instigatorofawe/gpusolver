@@ -81,7 +81,20 @@ class SWIFT_SHARED_REFERENCE(gs_api_job_retain, gs_api_job_release) SWIFT_UNCHEC
   // kEmpty / kBuilding / kFailed / kClosed: nullptr (Swift: nil).
   SaveResult save(const std::string& file, SaveMode) noexcept;
   // v0.1: kStandard only, when Stopped/Finished; runs on the worker; blocking, seconds. v0.2: kFull.
-  Status set_locks(const std::string& locks_json) noexcept;  // v0.3
+  // v0.2 (E10, node locking; gui_contracts.md §4.11). gs.locks/1 documents (types.hpp LockResult).
+  // check_locks: resolves and checks a document without changing anything (isomorphism conflicts, rows,
+  // memory of a rebuild without isomorphism); any state with a tree (kReady..kFinished; also while Running).
+  // apply_locks: replaces the job's locks (an empty "locks" array clears them) in kReady / kStopped /
+  // kFinished (kBusy while Building, Running or Stopping); the next Go re-solves with them, and the metrics are
+  // measured again at once (exploitability then means the locked game's: best responses keep locked rows).
+  // A rebuild drops the locks (build_from_file restores a Full save's). Both block until the worker answers.
+  // set_locks(json) == apply_locks(json).status; clear_locks() applies an empty document; get_locks() returns
+  // the document in effect ("" = none).
+  Status set_locks(const std::string& locks_json) noexcept;
+  LockResult check_locks(const std::string& locks_json) noexcept;
+  LockResult apply_locks(const std::string& locks_json) noexcept;
+  Status clear_locks() noexcept;
+  std::string get_locks() noexcept;
   std::string command(const std::string& upi_line) noexcept;  // v0.3, UPI-like
   ~Job();
 
@@ -122,6 +135,9 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   void cancel_before(uint64_t epoch) noexcept;
   uint64_t cancel_watermark() const noexcept;
   uint64_t memory_bytes() const noexcept;  // arena held by this Solution (0 for a live view)
+  // v0.2 (E10): the gs.locks/1 document the solve was locked with ("" = none): the live job's current locks, or
+  // a file's "locks" section (kept by Save As).
+  std::string locks_json() noexcept;
   // v0.2 (E7c; gui_contracts.md §4.10): Save As. A solution opened from a file re-saves as kStandard (required
   // sections equal to the file's, plus the v0.2 optional sections), or as kFull when the opened file is a Full
   // save (its solver state is copied unchanged, so the new file continues like the old one); the new file gets
