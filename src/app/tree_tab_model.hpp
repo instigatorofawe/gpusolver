@@ -33,6 +33,7 @@
 #include "app/spot_setup.hpp"
 #include "app/spot_templates.hpp"
 #include "app/workspace.hpp"
+#include "app/library.hpp"
 
 namespace gs::app {
 
@@ -77,9 +78,23 @@ class TreeTabModel {
   // Human-readable reason Build is blocked, including each invalid field's message ("" when can_build()).
   std::string build_block_reason() const;
 
-  // ---- Toggles: opt.add_allin, opt.dont_3bet, opt.cap_limit, calc.isomorphism, ui.same_sizes.
+  // ---- Toggles: opt.add_allin, opt.dont_3bet, opt.cap_limit, calc.isomorphism, ui.same_sizes (off by default
+  // since L3: Pio has no "same for both"; Copy from IP to OOP covers it), and from L3:
+  //  * the street boxes' opt.add_allin.<street>.<oop|ip> and opt.dont_3bet.<street> (SpotSetup::flag);
+  //  * force flop as two exclusive boxes, opt.force_flop.oop_bet and opt.force_flop.oop_check_ip_bet;
+  //  * option toggles with fields (is_toggle): opt.one_size.bet.on, opt.one_size.raise.on, opt.merging.on,
+  //    opt.cap.on (the betting cap's three bets fields), calc.accuracy.on, calc.max_seconds.on. A toggle is on
+  //    when its fields hold a value in the document (not empty, not 0) or the user turned it on. Off writes
+  //    the option's off value (one undo step) and parks the fields' texts, shown disabled; On restores them
+  //    (or Pio's defaults: 3 bets per street, 10% merging, the settings' accuracy), or just enables the
+  //    empty field;
+  //  * ui.tree_only: Pio's "change only betting structure when loading" (window state, not in the document):
+  //    loading a tree configuration (load_tree_config) then takes only its tree block.
   bool flag(std::string_view id) const;
   bool set_flag(std::string_view id, bool on);
+  static bool is_toggle(std::string_view id);
+  // The toggle that owns `field` ("" when none).
+  static std::string_view toggle_of(std::string_view field);
   // ---- Choices: opt.force_flop, tree.syntax, calc.backend (hybrid | cpu), calc.perf (balanced |
   // background | max).
   std::string choice(std::string_view id) const;
@@ -88,6 +103,7 @@ class TreeTabModel {
   // ---- Actions (each one undo step).
   bool swap_ranges();
   bool copy_sizes(int from_seat);  // Copy OOP -> IP (0) / IP -> OOP (1)
+  bool clear_sizes();              // Clear all: every bet, raise and donk size box emptied
   bool set_range(int seat, const std::string& text, const std::string& label);  // validated
   bool set_board(std::span<const int32_t> cards);
   int active_seat() const { return active_seat_; }  // the range field used last (File ▸ Load Range)
@@ -104,6 +120,31 @@ class TreeTabModel {
 
   // ---- Templates.
   bool apply_template(const SetupTemplate& t, std::string* error = nullptr);
+
+  // ---- Trees folder (L3, Pio's tree-configuration folder list): a "Templates" folder with the built-in
+  // setups and the bundled example spots, then the library's Trees folder as a tree (spot documents .ispot,
+  // and Pio tree configuration texts .txt). Loading one replaces the setup (one undo step) or, with
+  // ui.tree_only, only its tree block; "Save current parameters" writes the spot document to Trees.
+  struct TreeConfig {
+    enum class Kind : uint8_t { kFolder, kBuiltin, kSpot, kPioText };
+    std::string title;
+    int depth = 0;
+    Kind kind = Kind::kFolder;
+    std::filesystem::path file;  // kSpot, kPioText
+    std::string template_id;     // kBuiltin: SetupTemplate::id
+  };
+  static std::vector<TreeConfig> tree_configs(const std::vector<SpotTemplate>& bundled,
+                                              const std::filesystem::path& library_root);
+  // A saved configuration (.ispot) loaded whole also brings back the stop conditions and engine settings it
+  // was saved with (the parts it has); with ui.tree_only only its tree block is taken.
+  bool load_tree_config(const TreeConfig& c, std::string* message = nullptr, std::vector<std::string>* log = nullptr);
+  // An existing file is replaced only with `replace`; otherwise nullopt with `exists` set.
+  std::optional<std::filesystem::path> save_tree_config(const std::filesystem::path& library_root,
+                                                        const std::string& name, std::string* error = nullptr,
+                                                        bool replace = false, bool* exists = nullptr);
+  std::string proposed_config_name() const;
+  // The extra lines row: "No extra lines" or "2 added, 1 removed" (tree.edits, E8).
+  std::string extra_lines_text() const;
 
   // ---- Config text (gui.md §2.3 "Config text"): the spot's gs.spot/1 JSON (pretty), and Paste of a
   // gs.spot/1 / gs.spotdoc/1 JSON or Pio's tree configuration text (replaces the setup; one undo step).
@@ -145,6 +186,14 @@ class TreeTabModel {
 
  private:
   void reload(std::string_view keep);  // `keep`: the field whose draft produced the change
+  bool toggle_on(std::string_view toggle) const;
+  bool toggle_in_document(std::string_view toggle) const;
+  // Several fields in one undo step (spot fields chained through SpotSetup::apply; calc fields to targets).
+  bool set_values(const std::string& label, const std::vector<std::pair<std::string, std::string>>& values);
+  // Validates a whole new spot as Paste Config does and commits it as one undo step.
+  // `extra` changes the rest of the document in the same undo step (a loaded configuration's targets).
+  bool commit_checked(const std::string& spot, const std::string& label, std::string* message,
+                      std::vector<std::string>* log, const std::function<void(SpotDocument&)>& extra = {});
   bool commit(std::string_view id, const std::string& label, const std::string& new_spot);
   bool commit_doc(std::string_view id, const std::string& label, const std::function<void(SpotDocument&)>& change);
   std::string calc_value(std::string_view id) const;
@@ -166,7 +215,10 @@ class TreeTabModel {
   std::string editing_;           // the field of the current typing burst
   bool burst_has_step_ = false;   // the burst's undo step is on top of the stack
   size_t coalesce_revision_ = 0;  // the undo stack's revision right after this burst's last step
-  bool same_sizes_ = true;
+  bool same_sizes_ = false;
+  bool tree_only_ = false;
+  std::vector<std::pair<std::string, std::vector<std::string>>> park_;  // toggle -> its fields' texts
+  std::vector<std::string> ui_on_;                                     // toggles the user turned on
   int active_seat_ = 0;
   uint64_t revision_ = 0;
   std::string estimate_key_;

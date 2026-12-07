@@ -32,7 +32,7 @@ using Clock = std::chrono::steady_clock;
 namespace {
 
 constexpr int kTickMs = 20;
-constexpr int kBuild = 10, kGo = 12;          // TreeTab.probe indices (ui/tree_tab.slint), as gate_e2e.cpp
+constexpr int kBuild = tree_slot::kBuild, kGo = tree_slot::kGo;  // tree tab controls (tree_tab.hpp)
 constexpr double kNavPeriodS = 1.0;           // one navigation per second while solving (gui.md §3.6 G-QoS)
 constexpr double kPausedPeriodS = 0.25;       // paused: one every 250 ms
 constexpr double kNavTimeoutS = 3.0;          // a navigation not shown by then is a failure
@@ -205,12 +205,10 @@ struct Perf {
       if (x == A) return true;
     return false;
   }
-  float probe(int i) const {
-    const auto m = A->window()->get_tree_probe();
-    return i < int(m->row_count()) ? *m->row_data(size_t(i)) : -1.0f;
-  }
-  void click_probe(int i) {
-    const slint::LogicalPosition p(slint::Point<float>{probe(i), probe(i + 1)});
+  // A control of the tree tab (TreeState.control-probes, tree_tab.hpp tree_slot).
+  void click_probe(int slot) {
+    const auto r = tree_probe_rect(A->window()->global<TreeState>(), slot);
+    const slint::LogicalPosition p(slint::Point<float>{r.cx(), r.cy()});
     win().dispatch_pointer_move_event(p);
     win().dispatch_pointer_press_event(p, slint::PointerEventButton::Left);
     win().dispatch_pointer_release_event(p, slint::PointerEventButton::Left);

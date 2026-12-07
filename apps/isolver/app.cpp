@@ -15,6 +15,7 @@
 #include "png.hpp"
 #include "shell_catalog.hpp"
 #include "shell_store.hpp"
+#include "tree_tab.hpp"
 
 namespace isolver {
 
@@ -510,6 +511,9 @@ void App::reload_templates_and_ranges() {
 void App::reload_library() {
   reload_templates_and_ranges();
   refresh_dynamic_menus();
+  for (const auto& d : docs_)  // every window's Trees list (L3)
+    if (!d->closing())
+      if (auto* t = d->tree_tab()) t->reload_configs();
 }
 
 void App::refresh_dynamic_menus() {

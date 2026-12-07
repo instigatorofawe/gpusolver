@@ -36,7 +36,7 @@ constexpr int kSpotSolveTicks = 1000000, kSpotFileTicks = 4000;
 constexpr int kWindowTicks = 60;  // up to ~9 s for the window's first frame
 
 // TreeTab.probe indices (ui/tree_tab.slint): Build, Go and Stop centres.
-constexpr int kBuild = 10, kGo = 12, kStop = 14;
+constexpr int kBuild = tree_slot::kBuild, kGo = tree_slot::kGo, kStop = tree_slot::kStop;
 
 // A small flop spot: two-tone QsJh2h (diamonds and clubs are interchangeable, so a turn 7c is solved as 7d),
 // narrow ranges and the S3 sizes. Its tree and ranges are expressible with bench/solve's flags (the
@@ -220,11 +220,11 @@ struct E2E {
   void shortcut(Document* d, std::string_view id) {
     if (auto c = find_shell_command(id)) chord(win(d), c->shortcut);
   }
-  float probe(int i) const {
-    const auto m = A->window()->get_tree_probe();
-    return i < int(m->row_count()) ? *m->row_data(size_t(i)) : -1.0f;
+  // A control of the tree tab (TreeState.control-probes, tree_tab.hpp tree_slot).
+  void at(int slot) {
+    const auto r = tree_probe_rect(A->window()->global<TreeState>(), slot);
+    click(win(A), r.cx(), r.cy());
   }
-  void at(int i) { click(win(A), probe(i), probe(i + 1)); }
   const gs::api::NodeView* node(Document* d) const {
     const auto* s = d->browser().snapshot();
     return s && s->node().header.path == d->browser().path() && !d->browser().loading() ? &s->node() : nullptr;

@@ -9,6 +9,7 @@
 #include "app.hpp"
 #include "app/cards.hpp"
 #include "app/file_io.hpp"
+#include "app/format.hpp"
 #include "app/library.hpp"
 #include "app/spot_setup.hpp"
 #include "gpusolver/api/poker.hpp"
@@ -20,17 +21,33 @@ namespace isolver {
 
 namespace fs = std::filesystem;
 namespace kc = slint::platform::key_codes;
+using gs::app::NumberFormat;
 using nlohmann::json;
 
 namespace {
 
-// TreeTab.probe indices (ui/tree_tab.slint).
+// Probe keys: below 1000 an index of TreeTab.probe (the overlays, ui/tree_tab.slint); F(i) the setup field i's
+// text box (TreeState.field-probes), C(slot) a control (TreeState.control-probes, tree_tab.hpp tree_slot).
+// probe(k) / probe(k + 1) are a point's x / y (a control's or field's centre).
+constexpr int F(int field) { return 1000 + 2 * field; }
+constexpr int C(int slot) { return 3000 + 2 * slot; }
+namespace ts = tree_slot;
 enum Probe : int {
-  kOopField = 0, kIpField = 2, kBoardField = 4, kPotField = 6, kFlopOopBet = 8, kBuild = 10, kGo = 12,
-  kStop = 14, kOopEdit = 16, kOopLoad = 18, kOopSave = 20, kPick = 22, kUseTemplate = 24, kCopyJson = 26,
-  kPaste = 28, kSwap = 30, kSheetGrid = 32, kSheetInvert = 36, kSheetUndo = 38, kSheetOk = 40,
-  kPickerBox = 44, kPickerOk = 48, kLoadList = 50, kSaveName = 52, kSaveButton = 54, kMaxIter = 56,
-  kAccuracy = 58, kIpEdit = 60, kOopPreview = 62, kEditor = 66,
+  // the overlays
+  kSheetGrid = 0, kSheetInvert = 4, kSheetUndo = 6, kSheetOk = 8, kPickerBox = 16, kPickerOk = 20,
+  kLoadList = 24, kSaveName = 29, kSaveButton = 31,
+  // setup fields (src/app/spot_setup.cpp setup_fields())
+  kOopField = F(0), kIpField = F(1), kBoardField = F(2), kPotField = F(3), kTurnOopBet = F(13),
+  kAccuracy = F(35), kMaxIter = F(36), kCapFlop = F(38), kMaxSeconds = F(42),
+  // controls
+  kBuild = C(ts::kBuild), kEstimate = C(ts::kEstimate), kGo = C(ts::kGo), kStop = C(ts::kStop), kCalc = C(ts::kCalc),
+  kPick = C(ts::kBoardSelect), kSwap = C(ts::kSwap), kPaste = C(ts::kPaste), kCopyJson = C(ts::kCopyJson),
+  kTreeOnly = C(ts::kTreeOnly), kSizesHelp = C(ts::kSizesHelp), kCopyUp = C(ts::kCopyUp), kCap = C(ts::kCap),
+  kCapLimit = C(ts::kCapLimit), kForceOopBet = C(ts::kForceOopBet), kForceOopCheck = C(ts::kForceOopCheck),
+  kSaveConfig = C(ts::kSaveConfig), kMaxSecondsBox = C(ts::kMaxSeconds), kEstimateOk = C(ts::kEstimateOk),
+  kConfigName = C(ts::kConfigName), kConfigSave = C(ts::kConfigSave), kHelpClose = C(ts::kHelpClose),
+  kOopEdit = C(ts::kSeat0), kOopLoad = C(ts::kSeat0 + 1), kOopSave = C(ts::kSeat0 + 2), kIpEdit = C(ts::kSeat0 + 4),
+  kIpFlopAllin = C(ts::kBox0), kIpFlopDont3 = C(ts::kBox0 + 1),  // IP's row comes first
 };
 
 slint::SharedString u8(std::u8string_view s) { return slint::SharedString(s); }
@@ -134,10 +151,19 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   };
   auto win = [st]() -> slint::Window& { return st->T->window()->window(); };
   auto probe = [st](int i) -> float {
+    if (i >= 1000) {
+      const bool field = i < 3000;
+      const int k = i - (field ? 1000 : 3000);
+      const auto r = tree_probe_rect(st->T->window()->global<TreeState>(), k / 2, field);
+      if (r.x < 0) return -1.0f;
+      return k % 2 == 0 ? r.cx() : r.cy();
+    }
     const auto m = st->T->window()->get_tree_probe();
     const auto v = m ? m->row_data(size_t(i)) : std::nullopt;
     return v ? *v : -1.0f;
   };
+  // The parameters column's visible area (it scrolls).
+  auto editor = [st] { return tree_probe_rect(st->T->window()->global<TreeState>(), ts::kEditor); };
   auto at = [=](int i) { click(win(), probe(i), probe(i + 1)); };
   auto tree = [st]() -> const TreeState& { return st->T->window()->global<TreeState>(); };
   auto field = [tree](int i) {
@@ -156,18 +182,33 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (done) press(win(), u8(kc::Return));
   };
   auto unfocus = [st] { st->T->window()->invoke_focus_tree_tab(); };
+  // L3 screenshots of the tab in both themes: the light one now, the dark one in the next step (the std
+  // widgets follow the theme from a change handler, after this step).
+  auto theme = [st](bool dark) {
+    st->T->window()->global<ThemeState>().set_id(dark ? ThemeId::Dark : ThemeId::Light);
+  };
+  auto shot_light = [=](const std::string& stem) {
+    shot(win(), stem + "_light.png");
+    theme(true);
+  };
+  auto shot_dark = [=](const std::string& stem) {
+    shot(win(), stem + "_dark.png");
+    theme(false);
+  };
   // Tab 1's spot editor scrolls: whether the text field centred at probe `i` lies inside its visible area, and
   // a wheel turn over the editor that brings it there. With a font of taller lines (Noto Sans, a desktop
   // Linux's default) the bet-size rows of a 1280 x 840 window sit below the editor's visible area.
   auto in_editor = [=](int i) {
-    const float y = probe(i + 1), top = probe(kEditor + 1), bottom = top + probe(kEditor + 3);
+    const auto e = editor();
+    const float y = probe(i + 1), top = e.y, bottom = top + e.h;
     return y - 14 >= top && y + 14 <= bottom;
   };
   auto reveal = [=](int i) {
     if (in_editor(i)) return;
-    const float y = probe(i + 1), top = probe(kEditor + 1), bottom = top + probe(kEditor + 3);
+    const auto e = editor();
+    const float y = probe(i + 1), top = e.y, bottom = top + e.h;
     const float dy = y + 22 > bottom ? bottom - (y + 22) : top - (y - 22);  // the content moves by dy
-    const slint::LogicalPosition p(slint::Point<float>{probe(kEditor) + probe(kEditor + 2) / 2, (top + bottom) / 2});
+    const slint::LogicalPosition p(slint::Point<float>{e.cx(), (top + bottom) / 2});
     win().dispatch_pointer_move_event(p);
     win().dispatch_pointer_scroll_event(p, 0, dy);
     win().dispatch_pointer_exit_event();
@@ -252,15 +293,219 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
                "', disabled)");
     return true;
   });
+  // ---- L3: the tree options (layout.md §3.3), on the S3 flop spot; each change is taken back at once.
+  // A control of the scrolling parameters column: one step brings it into view, the next clicks it.
+  auto reveal_click = [=](const std::string& name, int key) {
+    add(name + "-reveal", [=] {
+      if (!alive()) return true;
+      reveal(key);
+      return true;
+    });
+    add(name + "-click", [=] {
+      if (!alive()) return true;
+      if (!in_editor(key) && waited() < 5) return false;
+      at(key);
+      return true;
+    });
+  };
+  auto undo = [=] { chord(win(), find_shell_command("edit.undo")->shortcut); };
+  // A box flag as the document states it (an IP flop Add allin may live in the global add_allin object, with
+  // the other boxes saying where they differ: SpotSetup::set_flag).
+  auto ip_flop = [=](const char* key) {
+    return st->T->tree_tab()->model().flag(std::string(key) == "add_allin" ? "opt.add_allin.flop.ip" : "opt.dont_3bet.flop");
+  };
+  reveal_click("l3-help", kSizesHelp);
+  add("l3-help", [=] {
+    if (!alive()) return true;
+    if (std::string(tree().get_help_text()).empty() && waited() < 3) return false;
+    st->detail = std::string(tree().get_help_title());
+    st->ok = std::string(tree().get_help_text()).find("pot") != std::string::npos;
+    press(win(), u8(kc::Escape));
+    return true;
+  });
+  add("l3-help-close", [=] {
+    if (!alive()) return true;
+    if (!std::string(tree().get_help_text()).empty() && waited() < 3) return false;
+    record("l3-help", st->ok && st->detail == "Setting bet sizes" && std::string(tree().get_help_text()).empty(),
+           "Setting betsizes -> the sheet '" + st->detail + "'; Escape hides it");
+    return true;
+  });
+  reveal_click("l3-box-allin", kIpFlopAllin);
+  add("l3-box-allin", [=] {
+    if (!alive()) return true;
+    st->ok = ip_flop("add_allin") && st->T->menus().title("edit.undo").starts_with("Undo ");
+    st->detail = st->T->menus().title("edit.undo");
+    return true;
+  });
+  reveal_click("l3-box-dont3", kIpFlopDont3);
+  add("l3-box-flags", [=] {
+    if (!alive()) return true;
+    const bool dont3 = ip_flop("dont_3bet");
+    const auto e = spot()["tree"]["sizes"]["flop"][1].dump();
+    undo();
+    undo();
+    const bool back = !ip_flop("add_allin") && !ip_flop("dont_3bet");
+    record("l3-box-flags", st->ok && dont3 && back,
+           "Flop IP box: Add allin and Don't 3-bet clicked -> " + e + " ('" + st->detail +
+               "'); two ⌘Z take both back");
+    return true;
+  });
+  reveal_click("l3-cap-on", kCap);
+  add("l3-cap-on", [=] {
+    if (!alive()) return true;
+    if (!tree().get_cap_on() && waited() < 3) return false;
+    st->detail = spot()["tree"]["raise_cap"].dump();
+    st->ok = st->detail == "[2,2,2]" && std::string(field(38).text) == "3";
+    reveal(kCapFlop);
+    return true;
+  });
+  add("l3-cap-type", [=] {
+    if (!alive()) return true;
+    if (!in_editor(kCapFlop) && waited() < 5) return false;
+    type_into(kCapFlop, "4", true);
+    unfocus();
+    return true;
+  });
+  reveal_click("l3-cap-limit", kCapLimit);
+  add("l3-cap-mode", [=] {
+    if (!alive()) return true;
+    if (!tree().get_cap_limit() && waited() < 3) return false;
+    const auto t = spot()["tree"];
+    st->ok = st->ok && t["raise_cap"].dump() == "[3,2,2]" && t.value("cap_mode", std::string()) == "limit";
+    st->detail = "cap box on -> bets 3/3/3 = raise_cap " + st->detail + "; flop 4 typed -> " + t["raise_cap"].dump() +
+                 "; LHE -> cap_mode " + t.value("cap_mode", std::string());
+    shot(win(), "l3_options.png");
+    at(C(ts::kCapNl));
+    return true;
+  });
+  add("l3-cap-off", [=] {
+    if (!alive()) return true;
+    if (tree().get_cap_limit() && waited() < 3) return false;
+    at(kCap);
+    return true;
+  });
+  add("l3-cap", [=] {
+    if (!alive()) return true;
+    if (tree().get_cap_on() && waited() < 3) return false;
+    const auto t = spot()["tree"];
+    record("l3-cap", st->ok && t["raise_cap"].is_null() && t.value("cap_mode", std::string()) == "nl" &&
+                         std::string(field(38).text) == "4" && !field(38).enabled,
+           st->detail + "; NL, box off -> raise_cap " + t["raise_cap"].dump() + " (the field keeps '" +
+               std::string(field(38).text) + "', greyed)");
+    return true;
+  });
+  reveal_click("l3-force-oop-bet", kForceOopBet);
+  add("l3-force-oop-bet", [=] {
+    if (!alive()) return true;
+    if (tree().get_force_flop() != 1 && waited() < 3) return false;
+    st->detail = spot()["tree"].value("force_flop", std::string());
+    at(kForceOopCheck);
+    return true;
+  });
+  add("l3-force-flop-other", [=] {
+    if (!alive()) return true;
+    if (tree().get_force_flop() != 2 && waited() < 3) return false;
+    st->detail += " -> " + spot()["tree"].value("force_flop", std::string());
+    at(kForceOopCheck);
+    return true;
+  });
+  add("l3-force-flop", [=] {
+    if (!alive()) return true;
+    if (tree().get_force_flop() != 0 && waited() < 3) return false;
+    const std::string ff = spot()["tree"].value("force_flop", std::string());
+    st->detail += " -> " + ff;
+    record("l3-force-flop", st->detail == "oop_bet -> oop_check_ip_bet -> none",
+           "Force OOP Bet, then Force OOP Check / IP Bet (the first turns off), then that one off: " + st->detail);
+    return true;
+  });
+  // More (iSolver): big blind, rake, SPR rules and the per-seat stacks, collapsed by default.
+  reveal_click("l3-more", C(ts::kMore));
+  add("l3-more", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    const int oop_stack = gs::app::field_index("stack.oop");
+    reveal(F(oop_stack));
+    return true;
+  });
+  add("l3-more-check", [=] {
+    if (!alive()) return true;
+    const int oop_stack = gs::app::field_index("stack.oop");
+    if (!in_editor(F(oop_stack)) && waited() < 5) return false;
+    record("l3-more", on_screen(F(6)) && on_screen(F(oop_stack)),
+           "More (iSolver) opens big blind, rake, the SPR rules and the per-seat stacks (OOP stack '" +
+               std::string(field(oop_stack).text) + "')");
+    shot(win(), "l3_more.png");
+    reveal(C(ts::kMore));
+    return true;
+  });
+  add("l3-more-close", [=] {
+    if (!alive()) return true;
+    if (!in_editor(C(ts::kMore)) && waited() < 5) return false;
+    at(C(ts::kMore));
+    at(kSaveConfig);
+    return true;
+  });
+  // Save current parameters -> Library/Trees/<name>.ispot, listed in the Trees column.
+  add("l3-config-save-type", [=] {
+    if (!alive()) return true;
+    if (!tree().get_config_save_open()) {
+      if (waited() < 3) return false;
+      record("l3-config-save", false, "Save current parameters did not open its sheet");
+      return true;
+    }
+    if (waited() < 1) return false;
+    type_into(kConfigName, "gate/l3 tree", false);
+    at(kConfigSave);
+    return true;
+  });
+  add("l3-config-save", [=] {
+    if (!alive()) return true;
+    if (tree().get_config_save_open() && waited() < 3) return false;
+    const fs::path f = app->model().library_root() / "Trees" / "gate" / "l3 tree.ispot";
+    bool listed = false;
+    for (const auto& c : st->T->tree_tab()->configs()) listed |= c.title == "l3 tree" && c.file == f;
+    record("l3-config-save", fs::exists(f) && listed && !tree().get_config_save_open(),
+           "Save current parameters -> name 'gate/l3 tree' -> " +
+               f.lexically_relative(app->model().library_root()).string() + (fs::exists(f) ? "" : " MISSING") +
+               (listed ? ", listed under gate in the Trees column" : ", NOT listed"));
+    // A file that appears outside the app (another window, the Finder) is listed once the tab is shown again.
+    std::error_code ec;
+    fs::copy_file(f, f.parent_path() / "l3 outside.ispot", fs::copy_options::overwrite_existing, ec);
+    st->T->command("view.tab.browser");
+    return true;
+  });
+  add("l3-trees-rescan-back", [=] {
+    if (!alive()) return true;
+    if (st->T->tab() != gs::app::Tab::kBrowser && waited() < 5) return false;
+    if (waited() < 1) return false;  // one tick with the tab hidden
+    st->T->command("view.tab.tree");
+    return true;
+  });
+  add("l3-trees-rescan", [=] {
+    if (!alive()) return true;
+    bool listed = false;
+    for (const auto& c : st->T->tree_tab()->configs()) listed |= c.title == "l3 outside";
+    if (!listed && waited() < 5) return false;
+    record("l3-trees-rescan", listed && st->T->tab() == gs::app::Tab::kTree,
+           std::string("a spot file copied into Trees/gate outside the app -> ") +
+               (listed ? "listed when the tab is shown again" : "NOT listed after the tab came back"));
+    // Back to the top of the parameters column for the U3 steps.
+    const auto e = editor();
+    const slint::LogicalPosition p(slint::Point<float>{e.cx(), e.cy()});
+    win().dispatch_pointer_move_event(p);
+    win().dispatch_pointer_scroll_event(p, 0, 20000);
+    win().dispatch_pointer_exit_event();
+    return true;
+  });
   add("u3-tab", [=] {
     if (!alive()) return true;
     if (waited() < 2) return false;
     const auto m = st->T->window()->get_tree_probe();
     int visible = 0;
-    for (int i : {kOopField, kIpField, kBoardField, kPotField, kFlopOopBet, kBuild, kGo, kStop, kOopEdit, kPick,
-                  kUseTemplate, kMaxIter, kAccuracy})
+    for (int i : {kOopField, kIpField, kBoardField, kPotField, kBuild, kGo, kStop, kOopEdit, kPick, kSaveConfig,
+                  kCalc, kMaxIter, kAccuracy})
       visible += on_screen(i);
-    record("u3-tab", st->T->tab() == gs::app::Tab::kTree && m && m->row_count() >= 66 && visible == 13 &&
+    record("u3-tab", st->T->tab() == gs::app::Tab::kTree && m && m->row_count() >= 33 && visible == 13 &&
                          field(0).text.size() > 10 && std::string(field(2).text) == "QsJh2h",
            "Tab 1 spot editor: " + std::to_string(visible) + "/13 probed controls on screen, OOP range '" +
                std::string(field(0).text).substr(0, 24) + "…', board '" + std::string(field(2).text) + "', " +
@@ -305,7 +550,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     const auto f = field(0);
     const std::string doc_range = spot()["ranges"].value("BB", std::string());
-    const std::string caption(tree().get_oop_grid().caption);
+    const std::string caption(tree().get_seats()->row_data(0)->grid.caption);
     record("u3-range-field",
            doc_range == "AA,KQs" && f.state == 0 && std::string(f.summary).find("combos") != std::string::npos &&
                caption == std::string(f.summary) && st->T->window()->get_can_build() && st->T->dirty(),
@@ -372,40 +617,61 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
            "Pick… -> 4 x 13 picker: clicked T♦ 9♦ 4♣ off and A♥ K♥ 7♠ 2♣ on -> '" + st->detail +
                "' -> OK -> board " + s["start"].value("board", std::string()) + " (street " +
                s["start"].value("street", std::string()) + ")");
-    reveal(kFlopOopBet);
+    st->detail = s["tree"]["sizes"]["turn"][1].value("bet", std::string());  // IP's, untouched by OOP's box
+    reveal(kTurnOopBet);
     return true;
   });
   add("u3-sizes-type", [=] {
     if (!alive()) return true;
-    if (!in_editor(kFlopOopBet)) {
+    if (!in_editor(kTurnOopBet)) {
       if (waited() < 5) return false;  // the wheel's scroll
-      record("u3-sizes", false, "the flop OOP bet field (y " + std::to_string(int(probe(kFlopOopBet + 1))) +
+      record("u3-sizes", false, "the flop OOP bet field (y " + std::to_string(int(probe(kTurnOopBet + 1))) +
                                     ") is outside the spot editor's visible area after a wheel turn");
     }
-    type_into(kFlopOopBet, "33, 75", false);
+    type_into(kTurnOopBet, "33, 75", false);
     return true;
   });
   add("u3-sizes", [=] {
     if (!alive()) return true;
     const auto s = spot();
-    const std::string oop = s["tree"]["sizes"]["flop"][0].value("bet", std::string());
-    const std::string ip = s["tree"]["sizes"]["flop"][1].value("bet", std::string());
-    const auto good = field(9);
+    const std::string ip_before = st->detail;
+    const std::string oop = s["tree"]["sizes"]["turn"][0].value("bet", std::string());
+    const std::string ip = s["tree"]["sizes"]["turn"][1].value("bet", std::string());
+    const auto good = field(13);
     type(win(), ", zz");
-    const auto bad = field(9);
+    const auto bad = field(13);
     std::string tip = std::string(good.tip).substr(0, 40);
     std::replace(tip.begin(), tip.end(), '\n', ' ');  // one line per record
     record("u3-sizes",
-           oop == "33, 75" && ip == "33, 75" && std::string(good.tip).find("Engine form") != std::string::npos &&
+           oop == "33, 75" && ip == ip_before && std::string(good.tip).find("Engine form") != std::string::npos &&
                bad.state == 3 && !std::string(bad.message).empty() &&
-               spot()["tree"]["sizes"]["flop"][0].value("bet", std::string()) == "33, 75",
-           "flop OOP bet '33, 75' -> OOP '" + oop + "', IP '" + ip + "' (Same sizes), tooltip '" + tip +
+               spot()["tree"]["sizes"]["turn"][0].value("bet", std::string()) == "33, 75" && !field(9).enabled,
+           "turn OOP bet '33, 75' -> OOP '" + oop + "', IP '" + ip + "' (its own box), tooltip '" + tip +
                "…'; then ', zz' -> field '" + std::string(bad.text) +
                "', red: '" + std::string(bad.message) + "', the document keeps '" +
-               spot()["tree"]["sizes"]["flop"][0].value("bet", std::string()) + "'");
+               spot()["tree"]["sizes"]["turn"][0].value("bet", std::string()) + "'; the flop boxes greyed (a turn spot)");
     for (int i = 0; i < 4; ++i) press(win(), u8(kc::Backspace));
     press(win(), u8(kc::Return));
     unfocus();
+    reveal(kCopyUp);
+    return true;
+  });
+  // L3: the street boxes' copy buttons: Copy from OOP to IP, one undo step.
+  add("l3-copy-sizes-click", [=] {
+    if (!alive()) return true;
+    if (!in_editor(kCopyUp) && waited() < 5) return false;
+    at(kCopyUp);
+    return true;
+  });
+  add("l3-copy-sizes", [=] {
+    if (!alive()) return true;
+    const auto s = spot();
+    const std::string ip = s["tree"]["sizes"]["turn"][1].value("bet", std::string());
+    const std::string ip_raise = s["tree"]["sizes"]["river"][1].value("raise", std::string());
+    const std::string title = st->T->menus().title("edit.undo");
+    record("l3-copy-sizes", ip == "33, 75" && title == "Undo Copy OOP Sizes to IP",
+           "Copy from OOP to IP -> IP turn bet '" + ip + "', river raise '" + ip_raise + "'; Edit ▸ '" + title + "'");
+    chord(win(), find_shell_command("edit.undo")->shortcut);
     at(kOopEdit);
     return true;
   });
@@ -546,9 +812,12 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     const std::string r = spot()["ranges"].value("BB", std::string());
     record("u3-load-range", r == "22+" && !tree().get_load_open() && std::string(field(0).text) == "22+",
            "Load ▾ -> Ranges folder list (subfolder 'gate') -> 'u3 pairs' -> OOP range '" + r + "' (one undo step)");
-    // Templates: the built-in 3-bet pot keeps the board.
-    st->T->window()->global<TreeState>().set_template_index(2);  // as the combo box's popup does
-    at(kUseTemplate);
+    // Templates (L3: the Trees list's Templates folder): the built-in 3-bet pot keeps the board.
+    st->detail = "-1";
+    const auto& rows = st->T->tree_tab()->configs();
+    for (size_t i = 0; i < rows.size(); ++i)
+      if (rows[i].title == "3-bet pot SB vs BTN 100bb" && rows[i].depth == 1) st->detail = std::to_string(i);
+    if (st->detail != "-1") at(C(ts::kConfig0 + std::stoi(st->detail)));
     return true;
   });
   add("u3-template", [=] {
@@ -556,11 +825,46 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     const auto s = spot();
     const bool applied = s["players"][0].value("id", std::string()) == "SB" &&
                          s["start"].value("board", std::string()) == "AhKh7s2c" && std::string(field(0).text).starts_with("QQ+");
+    const std::string title = st->T->menus().title("edit.undo");
     chord(win(), find_shell_command("edit.undo")->shortcut);
     const bool undone = spot()["players"][0].value("id", std::string()) == "BB";
-    record("u3-template", applied && undone,
-           "Template '3-bet pot SB vs BTN 100bb' + Use -> seats SB/BTN, pot " + s["start"]["pot"].dump() +
-               ", board kept (" + s["start"].value("board", std::string()) + "); ⌘Z takes it back");
+    record("u3-template", applied && undone && title == "Undo Load Tree Configuration",
+           "Trees list ▸ Templates ▸ '3-bet pot SB vs BTN 100bb' (row " + st->detail + ") -> seats SB/BTN, pot " +
+               s["start"]["pot"].dump() + ", board kept (" + s["start"].value("board", std::string()) + "); Edit ▸ '" +
+               title + "' takes it back");
+    // The same with "load only the betting structure": ranges, seats and pot stay.
+    st->ok = false;
+    at(kTreeOnly);
+    return true;
+  });
+  add("l3-tree-only-load", [=] {
+    if (!alive()) return true;
+    if (!tree().get_tree_only()) {
+      if (waited() < 3) return false;
+      record("l3-tree-only", false, "the betting-structure-only box did not turn on");
+      return true;
+    }
+    if (st->detail != "-1") at(C(ts::kConfig0 + std::stoi(st->detail)));
+    return true;
+  });
+  add("l3-tree-only", [=] {
+    if (!alive()) return true;
+    const auto s = spot();
+    const std::string title = st->T->menus().title("edit.undo");
+    const bool kept = s["players"][0].value("id", std::string()) == "BB" && s["ranges"].value("BB", std::string()) == "22+" &&
+                      s["start"].value("board", std::string()) == "AhKh7s2c";
+    record("l3-tree-only", kept && title == "Undo Load Betting Structure",
+           "betting structure only on, the same template -> seats " + s["players"][0].value("id", std::string()) +
+               ", OOP range '" + s["ranges"].value("BB", std::string()) + "' and the board kept, pot " +
+               s["start"]["pot"].dump() + ", turn sizes '" + s["tree"]["sizes"]["turn"][0].value("bet", std::string()) +
+               "'; Edit ▸ '" + title + "'");
+    chord(win(), find_shell_command("edit.undo")->shortcut);
+    at(kTreeOnly);  // off again
+    return true;
+  });
+  add("l3-tree-only-off", [=] {
+    if (!alive()) return true;
+    if (tree().get_tree_only() && waited() < 3) return false;
     at(kCopyJson);
     return true;
   });
@@ -625,17 +929,80 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     record("u3-estimate", (state == 2 || state == 3) && m->row_count() >= 3,
            "Tree block (gs::api::estimate on a worker, 150 ms debounce): '" + std::string(tree().get_est_headline()) +
                "': " + rows);
+    at(kEstimate);
+    return true;
+  }, 40);
+  add("l3-estimate-sheet", [=] {
+    if (!alive()) return true;
+    if (!tree().get_estimate_open()) {
+      if (waited() < 3) return false;
+      record("l3-estimate-sheet", false, "Estimate tree size did not open its sheet");
+      return true;
+    }
+    if (waited() < 1) return false;  // one frame for the sheet's layout
+    shot(win(), "l3_estimate.png");
+    at(kEstimateOk);
+    return true;
+  });
+  add("l3-estimate-sheet-close", [=] {
+    if (!alive()) return true;
+    record("l3-estimate-sheet", !tree().get_estimate_open(),
+           "Estimate tree size -> the sheet ('" + std::string(tree().get_est_headline()) + "', " +
+               std::to_string(tree().get_est_rows()->row_count()) + " rows); OK closes it");
+    // Stop after N seconds: the box, then the field -> the next Go's targets.max_seconds.
+    at(kMaxSecondsBox);
+    return true;
+  });
+  add("l3-max-seconds-type", [=] {
+    if (!alive()) return true;
+    if (!tree().get_max_seconds_on()) {
+      if (waited() < 3) return false;
+      record("l3-max-seconds", false, "the stop-after box did not turn on");
+      return true;
+    }
+    type_into(kMaxSeconds, "45", true);
+    unfocus();
+    return true;
+  });
+  add("l3-max-seconds", [=] {
+    if (!alive()) return true;
+    const double on = st->T->workspace()->go_targets().max_seconds;
+    const auto& t = st->T->workspace()->document().doc().targets;  // the document's targets block
+    const bool has = t && t->max_seconds == 45;
+    st->detail = "Stop after on, 45 typed -> the document's targets.max_seconds " +
+                 (t ? NumberFormat::fixed(t->max_seconds, 0) : std::string("-")) + " (next Go " + NumberFormat::fixed(on, 0) + " s)";
+    st->ok = on == 45 && has;
+    at(kMaxSecondsBox);  // off: the next Go has no time limit
+    return true;
+  });
+  add("l3-max-seconds-off", [=] {
+    if (!alive()) return true;
+    if (tree().get_max_seconds_on() && waited() < 3) return false;
+    const double off = st->T->workspace()->go_targets().max_seconds;
+    record("l3-max-seconds", st->ok && off == 0 && !tree().get_max_seconds_on() && field(42).enabled == false,
+           st->detail + "; box off -> " + NumberFormat::fixed(off, 0) + " (none), the field greyed with '" +
+               std::string(field(42).text) + "' kept");
     type_into(kMaxIter, "1000000", true);
     type_into(kAccuracy, "0", true);
     unfocus();
     return true;
-  }, 40);
+  });
   add("u3-calc-fields", [=] {
     if (!alive()) return true;
     const auto t = st->T->workspace()->go_targets();
-    record("u3-calc-fields", t.max_iterations == 1000000 && t.target_metric == 0 && std::string(field(35).summary) == "no accuracy stop",
+    // Accuracy 0 means no accuracy stop: its checkbox turns off once the field is committed.
+    const bool acc_off = !st->T->tree_tab()->model().flag("calc.accuracy.on") && !tree().get_accuracy_on();
+    record("u3-calc-fields", t.max_iterations == 1000000 && t.target_metric == 0 && acc_off,
            "Max iterations 1000000 and Accuracy 0 typed -> the next Go's targets (" + std::to_string(t.max_iterations) +
-               " it, " + std::to_string(t.target_metric) + "% pot)");
+               " it, " + std::to_string(t.target_metric) + "% pot); the accuracy stop's checkbox " +
+               (acc_off ? "off" : "still on"));
+    shot_light("l3_tree_empty");
+    return true;
+  });
+  add("l3-shot-empty", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    shot_dark("l3_tree_empty");
     events->clear();
     at(kBuild);
     return true;
@@ -645,18 +1012,42 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (st->T->job().state() != gs::api::JobState::kReady) return false;
     record("u3-build", saw("command:tree.build") && tree().get_job_phase() == 2 && st->T->window()->get_can_go(),
            "Build Tree clicked -> Building -> Ready (state strip '" + std::string(tree().get_job_phase_text()) + "')");
-    at(kGo);
     return true;
   }, 80);
+  add("l3-shot-built-light", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;  // the std widgets' colour animations after the theme switch settle
+    shot_light("l3_tree_built");
+    return true;
+  });
+  add("l3-shot-built", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    shot_dark("l3_tree_built");
+    at(kGo);
+    return true;
+  });
   add("u3-go", [=] {
     if (!alive()) return true;
     if (st->T->job().state() != gs::api::JobState::kRunning || st->T->job().progress().iteration == 0) return false;
     record("u3-go", saw("command:solver.go") && tree().get_job_phase() == 3 && st->T->window()->get_can_stop(),
            "Go clicked -> Running (iteration " + std::to_string(st->T->job().progress().iteration) + ")");
     shot(win(), "u3_running.png");
-    st->T->command("view.tab.browser");
     return true;
   }, 80);
+  add("l3-shot-solving", [=] {
+    if (!alive()) return true;
+    if (waited() < 3) return false;  // a trace point or two
+    shot_light("l3_tree_solving");
+    return true;
+  });
+  add("l3-shot-solving-dark", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    shot_dark("l3_tree_solving");
+    st->T->command("view.tab.browser");
+    return true;
+  });
   // Regression check (S3c M2): a user view-mode switch while solving must show the busy bar when held > 150 ms
   // (without dimming the same node) and apply as soon as its answer lands (in the BrowserModel notification
   // that delivers it), not deferred to a later tick like a passive live refresh.
@@ -727,10 +1118,41 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (st->T->job().state() != gs::api::JobState::kStopped) return false;
     record("u3-stop", saw("command:solver.stop") && tree().get_job_phase() == 5 && st->T->window()->get_can_go(),
            "Stop clicked -> Stopped at an iteration boundary; Go resumes ('" + std::string(tree().get_job_phase_text()) + "')");
+    events->clear();
+    st->ok = tree().get_can_calc() && std::string(tree().get_exploit_text()).find("% of the pot") != std::string::npos;
+    st->detail = std::string(tree().get_exploit_text());
+    at(kCalc);
+    return true;
+  }, 80);
+  add("l3-calc-results", [=] {
+    if (!alive()) return true;
+    record("l3-calc-results", st->ok && saw("command:nav.refresh"),
+           "Stopped: Calculate Results enabled and clicked -> nav.refresh (the values refresh); exploitability line '" +
+               st->detail + "'");
+    // Go again with a few more iterations allowed: the solve runs to its end ("finished" screenshots).
+    st->detail = std::to_string(st->T->job().progress().iteration + 200);
+    type_into(kMaxIter, st->detail, true);
+    unfocus();
+    at(kGo);
+    return true;
+  });
+  add("l3-finished", [=] {
+    if (!alive()) return true;
+    if (st->T->job().state() != gs::api::JobState::kFinished) return false;
+    record("l3-finished", tree().get_job_phase() == 5 && std::string(tree().get_exploit_text()).find("% of the pot") != std::string::npos,
+           "Max iterations " + st->detail + ", Go -> Finished; the exploitability line '" +
+               std::string(tree().get_exploit_text()) + "' (" + std::string(tree().get_exploit_detail()) + ")");
+    shot_light("l3_tree_finished");
+    return true;
+  }, 160);
+  add("l3-shot-finished", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    shot_dark("l3_tree_finished");
     type_into(kPotField, "60", true);
     unfocus();
     return true;
-  }, 80);
+  });
   add("u3-stale", [=] {
     if (!alive()) return true;
     record("u3-stale", st->T->job().stale() && st->T->window()->get_stale() && !st->T->window()->get_can_go(),

@@ -1,39 +1,83 @@
-// S2 U3: the small pieces of Tab 1's spot editor. A SetupField is one text field bound to TreeState.fields[i]:
-// typing reports every keystroke (field-edited), focus loss or Return closes the typing burst (field-done),
-// and the C++ side pushes a new text only by moving the row's `rev` (so the cursor never jumps while typing).
-// Error = red underline + the engine's message under the field; warning = amber; the tooltip carries the
-// normalized form and the syntax help.
-import { LineEdit, CheckBox, ComboBox, Button } from "std-widgets.slint";
+// S2 U3, L3: the small pieces of the Postflop Tree Building and Calculations tab, on the design tokens
+// (docs/design/ux_tokens.md). A SetupField is one text field bound to TreeState.fields[i]: typing reports
+// every keystroke (field-edited), focus loss or Return closes the typing burst (field-done), and the C++ side
+// pushes a new text only by moving the row's `rev` (so the cursor never jumps while typing). Error = red
+// underline + the engine's message under the field; warning = amber; the tooltip carries the normalized form
+// and the syntax help.
+import { LineEdit, CheckBox, ComboBox } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { TreeState, TreeFieldData } from "tree_state.slint";
+import {
+    Surface, Ink, Border, Accent, Status, Space, Radius, Stroke, Size, Opacity, Type,
+    Body, Caption, Emphasis, PanelHeader, Tone, PkButton, ButtonVariant
+} from "../tokens/tokens.slint";
+import { Prim } from "../tokens/primitives.slint";
+import { TreeState, TreeFieldData, TreeProbe } from "tree_state.slint";
 
+// The range sheet, board picker and Ranges overlays (tree_overlays.slint) still draw on the legacy dark
+// panels until L4 migrates them: their text colours stay legible there in both themes.
 export global TreeStyle {
-    out property <color> error: #e5534b;
-    out property <color> warning: #d4a72c;
-    out property <color> heading: #e6e6e6;
+    out property <color> error: Prim.red-300;
+    out property <color> warning: Prim.amber;
+    out property <color> heading: Theme.text;
 }
 
-export component SectionHeading inherits Text {
-    color: TreeStyle.heading;
-    font-size: 13px;
-    font-weight: 600;
+// Gate geometry: an invisible element over its parent that writes the parent's window rectangle into
+// TreeState.control-probes[slot] (or field-probes[slot] for a setup field) whenever it moves. Place it in a
+// Rectangle (not directly in a layout). Slots: apps/isolver/tree_tab.hpp (TreeSlot). Only while
+// TreeState.probes-on (the gate, e2e and perf runs): otherwise the rectangle is not even tracked.
+export component TreeProbeSlot {
+    in property <int> slot;
+    in property <bool> field;
+    width: 100%;
+    height: 100%;
+    property <TreeProbe> geo: TreeState.probes-on ? {
+        x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height
+    } : { x: 0, y: 0, width: 0, height: 0 };  // not tracked: report() writes nothing then
+    property <int> epoch: TreeState.probe-epoch;
+    // (Before the C++ side sets the models they are empty: nothing to write then; it bumps probe-epoch after.)
+    function report() {
+        if (!TreeState.probes-on) {
+            return;
+        }
+        if (root.field) {
+            if (root.slot >= 0 && root.slot < TreeState.field-probes.length) {
+                TreeState.field-probes[root.slot] = root.geo;
+            }
+        } else if (root.slot >= 0 && root.slot < TreeState.control-probes.length) {
+            TreeState.control-probes[root.slot] = root.geo;
+        }
+    }
+    init => { root.report(); }
+    changed geo => { root.report(); }
+    changed epoch => { root.report(); }
 }
 
-export component FieldLabel inherits Text {
-    color: Theme.text-dim;
-    font-size: Theme.font-normal;
+export component SectionHeading inherits Emphasis {
+    vertical-alignment: center;
+}
+
+export component FieldLabel inherits Body {
+    tone: Tone.muted;
     vertical-alignment: center;
     overflow: elide;
+}
+
+// A sentence part between inline fields ("% of the pot").
+export component SentenceText inherits Body {
+    vertical-alignment: center;
+    horizontal-stretch: 0;
 }
 
 export component SetupField inherits VerticalLayout {
     in property <int> index;
     in property <string> label;
-    in property <length> label-width: 80px;
+    in property <length> label-width: Space.xxxl * 2;
     in property <string> placeholder;
     in property <bool> show-summary: true;
-    in property <length> field-min-width: 60px;
-    in property <length> summary-width: 0px;   // 0: the summary goes under the field
+    in property <bool> inline-summary: false;   // the summary right of the field rather than under it
+    in property <length> field-min-width: Size.control-h * 2;
+    in property <length> field-width: 0;        // > 0: a fixed-width field (inline in a sentence)
+    in property <bool> show-message: true;      // the error / warning text under the field
     out property <bool> focused: le.has-focus;
     // Geometry for the gate (absolute centre of the text box).
     out property <length> box-x: le.absolute-position.x + le.width / 2;
@@ -52,59 +96,72 @@ export component SetupField inherits VerticalLayout {
         le.text = data.text;
     }
 
-    spacing: 1px;
+    horizontal-stretch: field-width > 0 ? 0 : 1;
+    spacing: Space.none;
     HorizontalLayout {
-        spacing: 6px;
+        spacing: Space.sm;
         if label != "": FieldLabel { text: label; width: label-width; }
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 0px;
-            le := LineEdit {
-                min-width: field-min-width;
-                min-height: 26px;
-                font-size: Theme.font-normal;
-                enabled: data.enabled && TreeState.editable;
-                placeholder-text: placeholder;
-                edited(t) => { TreeState.field-edited(index, t); }
-                accepted(t) => { TreeState.field-done(index); }
-                changed has-focus => { if (!self.has-focus) { TreeState.field-done(index); } }
-                Tooltip { text: @markdown("\{data.state == 3 || data.state == 2 ? data.message + "\n\n" : ""}\{data.tip}"); }
+        box := Rectangle {
+            horizontal-stretch: field-width > 0 ? 0 : 1;
+            min-width: field-width > 0 ? field-width : field-min-width;
+            preferred-width: field-width > 0 ? field-width : field-min-width;
+            VerticalLayout {
+                spacing: Space.none;
+                le := LineEdit {
+                    min-height: Size.control-h;
+                    min-width: Size.control-h;  // (the fluent LineEdit asks for a wide minimum otherwise)
+                    font-size: Type.body;
+                    enabled: data.enabled && TreeState.editable;
+                    placeholder-text: placeholder;
+                    edited(t) => { TreeState.field-edited(index, t); }
+                    accepted(t) => { TreeState.field-done(index); }
+                    changed has-focus => { if (!self.has-focus) { TreeState.field-done(index); } }
+                    Tooltip { text: @markdown("\{data.state == 3 || data.state == 2 ? data.message + "\n\n" : ""}\{data.tip}"); }
+                }
+                Rectangle {
+                    height: Stroke.thick;
+                    background: data.state == 3 ? Status.danger : data.state == 2 ? Status.warning : transparent;
+                }
             }
-            Rectangle {
-                height: 2px;
-                background: data.state == 3 ? TreeStyle.error : data.state == 2 ? TreeStyle.warning : transparent;
-            }
+            TreeProbeSlot { slot: index; field: true; }
         }
-        if summary-width > 0: Text {
-            width: summary-width;
-            text: show-summary ? data.summary : "";
-            color: Theme.text-dim;
-            font-size: Theme.font-small;
+        if inline-summary && show-summary: Caption {
+            text: data.summary;
             vertical-alignment: center;
-            overflow: elide;
+            horizontal-stretch: 0;
         }
     }
-    if (data.state == 3 || data.state == 2) && data.message != "": Text {
+    if show-message && (data.state == 3 || data.state == 2) && data.message != "": Caption {
         text: data.message;
-        color: data.state == 3 ? TreeStyle.error : TreeStyle.warning;
-        font-size: Theme.font-small;
+        color: data.state == 3 ? Status.danger : Status.warning;
         wrap: word-wrap;
     }
-    if summary-width == 0 && show-summary && data.summary != "" && data.state < 2: Text {
+    if !inline-summary && show-summary && data.summary != "" && data.state < 2: Caption {
         text: data.summary;
-        color: Theme.text-dim;
-        font-size: Theme.font-small;
+        overflow: elide;
     }
 }
 
-// A checkbox that follows TreeState (undo, paste) even after the user clicked it.
-export component FlagBox inherits CheckBox {
+// A checkbox that follows TreeState (undo, paste) even after the user clicked it; `slot` >= 0 reports its
+// geometry to the gate. (A wrapper: the std CheckBox takes no children.)
+export component FlagBox inherits Rectangle {
     in property <string> id;
     in property <bool> value;
-    changed value => { self.checked = value; }
-    init => { self.checked = value; }
-    enabled: TreeState.editable;
-    toggled => { TreeState.flag-toggled(id, self.checked); }
+    in property <string> text;
+    in property <bool> allowed: true;
+    in property <int> slot: -1;
+    out property <bool> checked: cb.checked;
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        cb := CheckBox {
+            text: root.text;
+            enabled: TreeState.editable && root.allowed;
+            init => { self.checked = root.value; }
+            toggled => { TreeState.flag-toggled(root.id, self.checked); }
+        }
+    }
+    changed value => { cb.checked = root.value; }
+    if slot >= 0: TreeProbeSlot { slot: root.slot; }
 }
 
 // A combo box that follows TreeState.
@@ -117,31 +174,95 @@ export component ChoiceBox inherits ComboBox {
     selected(v) => { TreeState.choice-set(id, self.current-index); }
 }
 
-// A flat text button (Load ▾, Save…, Edit…, Pick…).
+// A flat text button (Load ▾, Save…, Edit…, select…, how does it work?).
 export component LinkButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     in property <string> tip;
+    in property <int> slot: -1;
     callback clicked();
     out property <length> center-x: self.absolute-position.x + self.width / 2;
     out property <length> center-y: self.absolute-position.y + self.height / 2;
-    min-width: label.preferred-width + 12px;
-    height: 22px;
-    border-radius: 3px;
-    background: area.has-hover && enabled ? Theme.panel-border : transparent;
+    min-width: label.preferred-width + Space.lg;
+    height: Size.control-h;
+    border-radius: Radius.control;
+    background: area.has-hover && enabled ? Surface.control : transparent;
     accessible-role: AccessibleRole.button;
     accessible-label: text;
     accessible-action-default => { if (enabled) { root.clicked(); } }
-    label := Text {
+    label := Body {
         text: root.text;
-        color: enabled ? Theme.accent : Theme.text-dim;
-        font-size: Theme.font-normal;
+        tone: Tone.link;
+        opacity: root.enabled ? 1.0 : Opacity.disabled;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
     area := TouchArea {
         enabled: root.enabled;
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
     if tip != "": Tooltip { text: @markdown("\{tip}"); }
+    if slot >= 0: TreeProbeSlot { slot: root.slot; }
+}
+
+// A push button of the tab (PkButton) with a tooltip and a probe slot.
+export component TreeButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <ButtonVariant> variant: ButtonVariant.secondary;
+    in property <string> tip;
+    in property <int> slot: -1;
+    callback clicked();
+    HorizontalLayout {
+        PkButton {
+            text: root.text;
+            enabled: root.enabled;
+            variant: root.variant;
+            clicked => { root.clicked(); }
+        }
+    }
+    if tip != "": Tooltip { text: @markdown("\{tip}"); }
+    if slot >= 0: TreeProbeSlot { slot: root.slot; }
+}
+
+// The job's state machine (C8, D34) as a compact strip: Empty, Building, Ready, Running, Stopping, Done, the
+// current one filled with the accent (`phase` = TreeState.job-phase, −1 = none: failed or closed).
+export component JobStateStrip inherits HorizontalLayout {
+    in property <int> phase: -1;
+    spacing: Space.xxs;
+    for p[i] in ["Empty", "Building", "Ready", "Running", "Stopping", "Done"]: Rectangle {
+        min-height: Type.line-caption + Space.xs;
+        horizontal-stretch: 1;
+        border-radius: Radius.chip;
+        border-width: Stroke.hairline;
+        border-color: root.phase == i ? Accent.base : Border.subtle;
+        background: root.phase == i ? Accent.base : Surface.control;
+        accessible-role: text;
+        accessible-label: p + (root.phase == i ? " (current)" : "");
+        Caption {
+            text: p;
+            tone: root.phase == i ? Tone.on-accent : Tone.muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A titled group with a hairline frame (Pio's boxes: the street boxes, Betting cap).
+export component Group inherits Rectangle {
+    in property <string> title;
+    in property <bool> dimmed: false;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    border-radius: Radius.control;
+    background: Surface.raised;
+    opacity: dimmed ? Opacity.inactive : 1.0;
+    VerticalLayout {
+        padding: Space.sm;
+        spacing: Space.xs;
+        alignment: start;
+        if root.title != "": Emphasis { text: root.title; }
+        @children
+    }
 }
