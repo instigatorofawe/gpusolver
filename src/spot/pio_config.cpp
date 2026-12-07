@@ -607,8 +607,10 @@ PioExport export_pio_config(const std::string& spot_json) {
     line("CapEnabled", b(cap >= 0));
     line("CapMode", t["cap_mode"] == "limit" ? "Limit" : "NoLimit");
   }
-  line("RemovedLines", "");
+  const int rl_ln = line("RemovedLines", "");
   line("ExtraLines", "");
+  if (const json* ed = member(t, "edits"); ed && ed->is_array() && !ed->empty())
+    diag(1, rl_ln, "/tree/edits", "tree edits have no Pio config text form: left out");
   const int first = n["start"]["street"] == "flop" ? 0 : n["start"]["street"] == "turn" ? 1 : 2;
   const json& sz = t["sizes"];
   // Effective Pio flags.

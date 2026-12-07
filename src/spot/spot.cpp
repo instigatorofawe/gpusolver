@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 
 #include "gpusolver/action_tree.hpp"
 #include "spot/json.hpp"
@@ -112,6 +114,99 @@ struct DonkIn {
   bool given = false, none = false;
   std::vector<SizeExpr> sizes;
 };
+struct EditIn {
+  TreeEdit::Op op = TreeEdit::Op::kAddSize;
+  std::string engine_at;     // template path with optional "0:" / "1:" prefixes for actor checks
+  std::string canonical_at;  // canonical template path without seat prefixes
+  std::string note;
+  std::vector<SizeExpr> size;  // kAddSize (1 item)
+  std::string action;          // kRemoveAction
+  bool has_bet = false, has_raise = false;
+  std::vector<SizeExpr> bet, raise;  // kReplaceSizes
+  std::string seat_id;               // "" = both seats
+  int seat_idx = -1;                 // index into seats, or -1
+  std::array<bool, 3> streets{true, true, true};
+  TreeEdit::Scope scope = TreeEdit::Scope::kSubtree;
+  int cap = 0;  // kRaiseCap
+};
+
+bool valid_seat_id_chars(std::string_view s) {
+  if (s.empty() || !std::isalpha(static_cast<unsigned char>(s[0]))) return false;
+  for (char ch : s)
+    if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_' && ch != '+') return false;
+  return true;
+}
+
+bool valid_template_action(std::string_view a) {
+  if (a == "F" || a == "X" || a == "C") return true;
+  return is_removable_action_token(a);
+}
+
+// Parses a gs.spot/1 template_path into both an engine path (mapping seat prefixes to "0:" / "1:")
+// and a canonical path (seat prefixes stripped). Returns an error message, empty when ok.
+std::string parse_template_path(const std::string& path, bool hu, int oop,
+                                const std::function<int(const std::string&)>& seat_index,
+                                std::string& engine_out, std::string& canonical_out) {
+  engine_out.clear();
+  canonical_out.clear();
+  if (path.empty()) return "template path must not be empty";
+  if (path == "-") {
+    engine_out = "-";
+    canonical_out = "-";
+    return {};
+  }
+  size_t pos = 0;
+  for (;;) {
+    const size_t slash = path.find('/', pos);
+    const std::string_view step =
+        std::string_view(path).substr(pos, slash == std::string::npos ? std::string_view::npos : slash - pos);
+    if (step.empty()) return "empty step in template path \"" + path + "\"";
+    std::string e_step, c_step;
+    if (step == "D*") {
+      e_step = c_step = "D*";
+    } else if (step[0] == 'D' && step.find(':') == std::string_view::npos) {
+      return "template paths use D* for chance steps, not \"" + std::string(step) + "\"";
+    } else {
+      std::string_view act = step;
+      int eng_p = -1;
+      if (const size_t colon = step.find(':'); colon != std::string_view::npos) {
+        const std::string_view seat = step.substr(0, colon);
+        act = step.substr(colon + 1);
+        if (!valid_seat_id_chars(seat)) return "malformed seat prefix \"" + std::string(seat) + "\"";
+        if (hu) {
+          const int si = seat_index(std::string(seat));
+          if (si < 0) return "unknown seat id \"" + std::string(seat) + "\"";
+          if (oop >= 0) eng_p = (si == oop ? 0 : 1);
+        }
+      }
+      if (!valid_template_action(act)) return "malformed action step \"" + std::string(step) + "\"";
+      c_step = std::string(act);
+      e_step = eng_p >= 0 ? (std::to_string(eng_p) + ":" + c_step) : c_step;
+    }
+    if (!engine_out.empty()) {
+      engine_out += '/';
+      canonical_out += '/';
+    }
+    engine_out += e_step;
+    canonical_out += c_step;
+    if (slash == std::string::npos) break;
+    pos = slash + 1;
+  }
+  return {};
+}
+
+const char* edit_field_suffix(TreeEditError::Field f) {
+  switch (f) {
+    case TreeEditError::Field::kAt: return "/at";
+    case TreeEditError::Field::kSize: return "/size";
+    case TreeEditError::Field::kAction: return "/action";
+    case TreeEditError::Field::kBet: return "/bet";
+    case TreeEditError::Field::kRaise: return "/raise";
+    case TreeEditError::Field::kCap: return "/cap";
+    case TreeEditError::Field::kEdit: return "";
+  }
+  return "";
+}
 
 }  // namespace
 
@@ -432,6 +527,7 @@ CheckResult check(const std::string& text) {
   std::optional<std::array<int, 3>> raise_cap;
   std::string force_flop = "none";
   std::optional<std::pair<std::vector<SizeExpr>, std::vector<SizeExpr>>> after_raise;
+  std::vector<EditIn> edits_in;
   const json* tree = member(s, "tree");
   auto sizes_of = [&](const json& o, const char* key, const std::string& ptr,
                       bool raise) -> std::vector<SizeExpr> {
@@ -621,10 +717,141 @@ CheckResult check(const std::string& text) {
         }
       }
       if (const json* ed = member(t, "edits")) {
-        if (!ed->is_array())
+        if (!ed->is_array()) {
           c.err("/tree/edits", "must be an array");
-        else if (!ed->empty())
-          c.warn("/tree/edits", "tree edits are v0.2 (E8): ignored");
+        } else {
+          for (size_t i = 0; i < ed->size(); ++i) {
+            const json& e = (*ed)[i];
+            const std::string ep = "/tree/edits/" + std::to_string(i);
+            if (!e.is_object()) {
+              c.err(ep, "must be an object");
+              continue;
+            }
+            const json* op = member(e, "op");
+            if (!op || !op->is_string()) {
+              c.err(ep + "/op", "missing or not a string");
+              continue;
+            }
+            const std::string& ops = op->get_ref<const std::string&>();
+            EditIn ein;
+            if (ops == "add_size")
+              ein.op = TreeEdit::Op::kAddSize;
+            else if (ops == "remove_action")
+              ein.op = TreeEdit::Op::kRemoveAction;
+            else if (ops == "replace_sizes")
+              ein.op = TreeEdit::Op::kReplaceSizes;
+            else if (ops == "raise_cap")
+              ein.op = TreeEdit::Op::kRaiseCap;
+            else {
+              c.err(ep + "/op",
+                    "unknown edit op \"" + ops + "\" (expected add_size, remove_action, replace_sizes or raise_cap)");
+              continue;
+            }
+            if (const json* atv = member(e, "at"); !atv || !atv->is_string()) {
+              c.err(ep + "/at", "missing or not a template path string");
+            } else {
+              const std::string why = parse_template_path(atv->get_ref<const std::string&>(), hu, oop, seat_index,
+                                                          ein.engine_at, ein.canonical_at);
+              if (!why.empty()) c.err(ep + "/at", why);
+            }
+            if (const json* nt = member(e, "note")) {
+              if (!nt->is_string())
+                c.err(ep + "/note", "must be a string");
+              else
+                ein.note = nt->get<std::string>();
+            }
+            switch (ein.op) {
+              case TreeEdit::Op::kAddSize: {
+                unknown_keys(c, e, ep, {"op", "at", "size", "note"});
+                const json* sv = member(e, "size");
+                if (!sv || !sv->is_string() || sv->get_ref<const std::string&>().empty()) {
+                  c.err(ep + "/size", "missing or empty size expression");
+                } else {
+                  const SizeList l = parse_size_list(sv->get_ref<const std::string&>(), /*for_raise=*/true, pio);
+                  if (!l.ok())
+                    c.err(ep + "/size", l.error);
+                  else if (l.items.size() != 1)
+                    c.err(ep + "/size", "add_size expects exactly one size expression");
+                  else
+                    ein.size = l.items;
+                }
+                break;
+              }
+              case TreeEdit::Op::kRemoveAction: {
+                unknown_keys(c, e, ep, {"op", "at", "action", "note"});
+                const json* av = member(e, "action");
+                if (!av || !av->is_string() || !is_removable_action_token(av->get_ref<const std::string&>())) {
+                  c.err(ep + "/action", "must be a bet, raise or all-in token (e.g. B18, R54, A975)");
+                } else {
+                  ein.action = av->get<std::string>();
+                }
+                break;
+              }
+              case TreeEdit::Op::kReplaceSizes: {
+                unknown_keys(c, e, ep, {"op", "at", "bet", "raise", "seat", "streets", "scope", "note"});
+                ein.has_bet = member(e, "bet") != nullptr;
+                ein.has_raise = member(e, "raise") != nullptr;
+                if (!ein.has_bet && !ein.has_raise)
+                  c.err(ep, "replace_sizes must specify \"bet\" and/or \"raise\"");
+                if (ein.has_bet) ein.bet = sizes_of(e, "bet", ep + "/bet", false);
+                if (ein.has_raise) ein.raise = sizes_of(e, "raise", ep + "/raise", true);
+                if (const json* sv = member(e, "seat")) {
+                  if (!sv->is_string()) {
+                    c.err(ep + "/seat", "must be a seat id string");
+                  } else if (hu) {
+                    const int si = seat_index(sv->get_ref<const std::string&>());
+                    if (si < 0)
+                      c.err(ep + "/seat", "unknown seat id \"" + sv->get<std::string>() + "\"");
+                    else {
+                      ein.seat_id = sv->get<std::string>();
+                      ein.seat_idx = si;
+                    }
+                  }
+                }
+                if (const json* stv = member(e, "streets")) {
+                  if (!stv->is_array() || stv->empty()) {
+                    c.err(ep + "/streets", "must be a non-empty array of street names (flop, turn, river)");
+                  } else {
+                    ein.streets = {false, false, false};
+                    bool ok = true;
+                    for (const json& item : *stv) {
+                      const int si = item.is_string() ? street_of(item.get_ref<const std::string&>()) : -1;
+                      if (si < 0) {
+                        c.err(ep + "/streets", "entries must be \"flop\", \"turn\" or \"river\"");
+                        ok = false;
+                        break;
+                      }
+                      if (ein.streets[si]) {
+                        c.err(ep + "/streets", "duplicate street \"" + item.get<std::string>() + "\"");
+                        ok = false;
+                        break;
+                      }
+                      ein.streets[si] = true;
+                    }
+                    if (!ok) ein.streets = {true, true, true};
+                  }
+                }
+                if (const json* sc = member(e, "scope")) {
+                  if (!sc->is_string() || (*sc != "node" && *sc != "subtree"))
+                    c.err(ep + "/scope", "must be \"node\" or \"subtree\"");
+                  else
+                    ein.scope = *sc == "node" ? TreeEdit::Scope::kNode : TreeEdit::Scope::kSubtree;
+                }
+                break;
+              }
+              case TreeEdit::Op::kRaiseCap: {
+                unknown_keys(c, e, ep, {"op", "at", "cap", "note"});
+                const json* cv = member(e, "cap");
+                if (!cv || !cv->is_number_integer() || cv->get<int64_t>() < 0 || cv->get<int64_t>() > 1000)
+                  c.err(ep + "/cap", "must be an integer in [0, 1000]");
+                else
+                  ein.cap = int(cv->get<int64_t>());
+                break;
+              }
+            }
+            edits_in.push_back(std::move(ein));
+          }
+        }
       }
     }
   }
@@ -726,9 +953,55 @@ CheckResult check(const std::string& text) {
       }
       po.after_raise = std::move(o);
     }
+    bool has_raise_cap_edit = false;
+    for (size_t i = 0; i < edits_in.size(); ++i) {
+      const EditIn& ein = edits_in[i];
+      const std::string ep = "/tree/edits/" + std::to_string(i);
+      TreeEdit te;
+      te.op = ein.op;
+      te.at = ein.engine_at;
+      switch (ein.op) {
+        case TreeEdit::Op::kAddSize:
+          try {
+            auto bs = to_bet_sizes(ein.size, chip_unit);
+            if (!bs.empty()) te.size = bs[0];
+          } catch (const std::invalid_argument& e) {
+            c.err(ep + "/size", e.what());
+          }
+          break;
+        case TreeEdit::Op::kRemoveAction:
+          te.action = ein.action;
+          break;
+        case TreeEdit::Op::kReplaceSizes:
+          te.player = ein.seat_idx < 0 ? -1 : (ein.seat_idx == oop ? 0 : 1);
+          te.streets = ein.streets;
+          te.scope = ein.scope;
+          if (ein.has_bet) {
+            try {
+              te.bet = to_bet_sizes(ein.bet, chip_unit);
+            } catch (const std::invalid_argument& e) {
+              c.err(ep + "/bet", e.what());
+            }
+          }
+          if (ein.has_raise) {
+            try {
+              te.raise = to_bet_sizes(ein.raise, chip_unit);
+            } catch (const std::invalid_argument& e) {
+              c.err(ep + "/raise", e.what());
+            }
+          }
+          break;
+        case TreeEdit::Op::kRaiseCap:
+          te.cap = ein.cap;
+          has_raise_cap_edit = true;
+          break;
+      }
+      tc.edits.push_back(std::move(te));
+    }
+    po.cap_allin = (raise_cap.has_value() || has_raise_cap_edit) && cap_nl;
     if (c.errors == 0) {
-      // Validates and runs the builder's checks (kMaxActions, forced actions) without storing the tree, and
-      // gives up past kMaxTemplateNodes so that a pathological size grid costs milliseconds, not gigabytes.
+      // Validates and runs the builder's checks (kMaxActions, forced actions, edits) without storing the full
+      // solver, and gives up past kMaxTemplateNodes so that a pathological size grid costs milliseconds.
       const TreeCount cnt = count_tree_nodes(tc, kMaxTemplateNodes);
       if (cnt.exceeded) {
         res.tree_too_large = true;
@@ -738,6 +1011,8 @@ CheckResult check(const std::string& text) {
         res.template_nodes = cnt.nodes;
       }
     }
+  } catch (const TreeEditError& e) {
+    c.err("/tree/edits/" + std::to_string(e.index) + edit_field_suffix(e.field), e.what());
   } catch (const std::invalid_argument& e) {
     c.err("/tree", e.what());
   }
@@ -813,7 +1088,41 @@ CheckResult check(const std::string& text) {
   if (after_raise)
     t["one_size_after_raise"] = {{"bet", engine_text(after_raise->first)},
                                  {"raise", engine_text(after_raise->second)}};
-  t["edits"] = json::array();
+  json ed_arr = json::array();
+  for (const EditIn& ein : edits_in) {
+    json ej = json::object();
+    ej["at"] = ein.canonical_at;
+    if (!ein.note.empty()) ej["note"] = ein.note;
+    switch (ein.op) {
+      case TreeEdit::Op::kAddSize:
+        ej["op"] = "add_size";
+        ej["size"] = engine_text(ein.size);
+        break;
+      case TreeEdit::Op::kRemoveAction:
+        ej["op"] = "remove_action";
+        ej["action"] = ein.action;
+        break;
+      case TreeEdit::Op::kReplaceSizes:
+        ej["op"] = "replace_sizes";
+        if (ein.has_bet) ej["bet"] = engine_text(ein.bet);
+        if (ein.has_raise) ej["raise"] = engine_text(ein.raise);
+        if (!ein.seat_id.empty()) ej["seat"] = ein.seat_id;
+        if (!(ein.streets[0] && ein.streets[1] && ein.streets[2])) {
+          json st_arr = json::array();
+          for (int k = 0; k < 3; ++k)
+            if (ein.streets[k]) st_arr.push_back(kStreetNames[k]);
+          ej["streets"] = std::move(st_arr);
+        }
+        ej["scope"] = ein.scope == TreeEdit::Scope::kNode ? "node" : "subtree";
+        break;
+      case TreeEdit::Op::kRaiseCap:
+        ej["op"] = "raise_cap";
+        ej["cap"] = ein.cap;
+        break;
+    }
+    ed_arr.push_back(std::move(ej));
+  }
+  t["edits"] = std::move(ed_arr);
   n["tree"] = t;
   res.normalized_json = canonical(n);
   res.spot_key = spot_key_v1(res.normalized_json);

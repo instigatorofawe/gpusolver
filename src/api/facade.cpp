@@ -211,6 +211,7 @@ std::string Solution::provenance_json() const noexcept {
 Capabilities Solution::capabilities() const noexcept {
   Capabilities c = impl_->core ? impl_->core->capabilities() : impl_->caps;
   c.runouts = true;  // E9: runouts() works over every backend (v02_queries.cpp)
+  if (impl_->spot_tree_outline) c.tree_editing = true;  // E8: HU solutions support tree edits
   return c;
 }
 
@@ -394,6 +395,25 @@ TreeOutline spot_outline(const std::string& spot_json, const std::string& from_p
   }
 }
 
+TreeDescription describe_tree(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept {
+  TreeDescription d;
+  try {
+    return detail::describe_tree_impl(spot_json, from_path, depth);
+  } catch (const std::bad_alloc&) {
+    d.status = {Code::kOutOfMemory, "out of memory", ""};
+  } catch (const std::invalid_argument& e) {
+    d.status = {Code::kInvalidArgument, e.what(), ""};
+  } catch (const std::exception& e) {
+    d.status = {Code::kInternal, e.what(), ""};
+  } catch (...) {
+    d.status = {Code::kInternal, "describe_tree failed", ""};
+  }
+  d.outline.status = d.status;
+  return d;
+}
+
+TreeDescription describe_tree(const std::string& spot_json) noexcept { return describe_tree(spot_json, "-", -1); }
+
 std::string Solution::canonical_path(const std::string& any_form, Status& out) noexcept {
   std::string r;
   try {
@@ -445,6 +465,13 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     s->impl_->backend = std::move(backend);
     s->impl_->queue.set_inline(true);
     s->impl_->spot_tree_outline = !detail::is_stub_file(h);
+    if (s->impl_->spot_tree_outline) {
+      // E8: build the outline's template tree from the file's stored `tree` section (not from spot defaults),
+      // so outline() matches the opened solution even if the stored tree differs from default rules or the
+      // file is later unlinked.
+      Status tree_st;
+      s->impl_->tree = detail::spot_tree_from_file(h.file, tree_st);
+    }
     return s;
   } catch (const std::bad_alloc&) {
     out = {Code::kOutOfMemory, "out of memory opening " + file, ""};

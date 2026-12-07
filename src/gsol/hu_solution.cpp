@@ -52,11 +52,11 @@ class LoadedSolution final : public session::SolveBackend {
     if (const json::Value* p = fi_.header.find("provenance"); p && p->is_object()) provenance_ = json::canonical(*p);
     else provenance_ = "{}";
 
-    // Tree and hands: rebuilt from the spot, verified against the stored sections (v0.1 rule; E8 makes the tree
-    // section the source of truth).
-    tree_ = std::make_unique<ActionTree>(spot_.config);
+    // Tree and hands: E8 switches the load path to the stored `tree` section (verified against its header
+    // fingerprint) rather than rebuilding from the spot's default size rules.
+    tree_ = std::make_unique<ActionTree>(load_stored_tree(fi_, spot_.config));
     auto ph = spot_hands(spot_);
-    verify_tree_and_hands(fi_, *tree_, ph);
+    verify_hands(fi_, ph);
 
     // Solver (cpu backend; the full arena, gui.md §3.7, or without the regret region when browsing only).
     CpuSolverOptions so;
@@ -182,14 +182,53 @@ HuSpot compile_stored_spot(const FileInfo& fi) {
   }
 }
 
-void verify_tree_and_hands(const FileInfo& fi, const ActionTree& tree, const std::array<PrivateHands, 2>& ph) {
-  const std::string stored_tree = read_section(fi, *fi.find("tree"));
-  parse_tree(stored_tree);  // structural checks
+ActionTree load_stored_tree(const FileInfo& fi, const TreeConfig& config) {
+  const SectionRef* ts = fi.find("tree");
+  if (!ts) throw FormatError("gs.sol: missing required section tree");
+  const std::string stored_tree = read_section(fi, *ts);
   const std::string fp = fi.header["tree"]["fingerprint"].as_string("tree.fingerprint");
   if (fp != fingerprint(stored_tree)) throw FormatError("gs.sol: tree section does not match its fingerprint");
-  if (tree_section(tree) != stored_tree)
-    throw FormatError("gs.sol: tree fingerprint mismatch: the stored spot builds a different tree (" + fp + ")");
-  // Hands: the stored lists must be what the spot's ranges give on the board.
+  const std::vector<TreeRecord> recs = parse_tree(stored_tree);
+  if (const json::Value* nc = fi.header["tree"].find("nodes");
+      nc && nc->is_number() && nc->as_int("tree.nodes") != int64_t(recs.size()))
+    throw FormatError("gs.sol: tree section node count does not match header tree.nodes");
+  std::vector<StoredTreeNode> nodes;
+  nodes.reserve(recs.size());
+  for (size_t i = 0; i < recs.size(); ++i) {
+    const TreeRecord& r = recs[i];
+    if (r.kind > 3 || r.street < 1 || r.street > 3 || r.action > 7 || (r.flags & ~1u) != 0)
+      throw FormatError("gs.sol: bad tree record " + std::to_string(i));
+    StoredTreeNode s;
+    s.parent = r.parent == 0xFFFFFFFFu ? -1 : int32_t(r.parent);
+    s.kind = NodeKind(r.kind);
+    s.street = Street(r.street - 1);
+    if (s.kind == NodeKind::kDecision || s.kind == NodeKind::kFold) {
+      if (r.actor > 1) throw FormatError("gs.sol: bad tree record actor " + std::to_string(i));
+      s.player = r.actor;
+    } else {
+      if (r.actor != 0xFF) throw FormatError("gs.sol: bad tree record actor " + std::to_string(i));
+      s.player = 0;
+    }
+    s.action = {ActionKind(r.action), r.amount};
+    s.num_children = r.children;
+    s.runout = (r.flags & 1u) != 0;
+    s.child_index = r.child_index;
+    s.commit = {r.commit0, r.commit1};
+    s.pot = r.pot;
+    nodes.push_back(s);
+  }
+  try {
+    ActionTree tree = ActionTree::from_stored(config, nodes);
+    if (tree_section(tree) != stored_tree) throw FormatError("gs.sol: tree section does not round-trip cleanly");
+    return tree;
+  } catch (const FormatError&) {
+    throw;
+  } catch (const std::invalid_argument& e) {
+    throw FormatError(std::string("gs.sol: invalid stored tree: ") + e.what());
+  }
+}
+
+void verify_hands(const FileInfo& fi, const std::array<PrivateHands, 2>& ph) {
   const HandsData hd = parse_hands(read_section(fi, *fi.find("hands")));
   for (int p = 0; p < 2; ++p) {
     bool same = hd.combos[p].size() == ph[p].hands.size();
@@ -197,6 +236,16 @@ void verify_tree_and_hands(const FileInfo& fi, const ActionTree& tree, const std
       same = hd.combos[p][i] == combo_index(ph[p].hands[i]) && hd.weights[p][i] == ph[p].weights[i];
     if (!same) throw FormatError("gs.sol: hands section does not match the stored spot's ranges");
   }
+}
+
+void verify_tree_and_hands(const FileInfo& fi, const ActionTree& tree, const std::array<PrivateHands, 2>& ph) {
+  const std::string stored_tree = read_section(fi, *fi.find("tree"));
+  parse_tree(stored_tree);  // structural checks
+  const std::string fp = fi.header["tree"]["fingerprint"].as_string("tree.fingerprint");
+  if (fp != fingerprint(stored_tree)) throw FormatError("gs.sol: tree section does not match its fingerprint");
+  if (tree_section(tree) != stored_tree)
+    throw FormatError("gs.sol: tree fingerprint mismatch: the stored spot builds a different tree (" + fp + ")");
+  verify_hands(fi, ph);
 }
 
 void verify_boards(const FileInfo& fi, const ActionTree& tree, const TreeLayout& layout) {
@@ -235,7 +284,7 @@ std::unique_ptr<session::SolveBackend> open_solution(const std::string& path, ap
 
 uint64_t estimate_open_bytes(const FileInfo& fi, bool browse_only) {
   const HuSpot spot = compile_stored_spot(fi);
-  const ActionTree tree(spot.config);
+  const ActionTree tree = load_stored_tree(fi, spot.config);
   const auto ph = spot_hands(spot);
   const bool iso = fi.header["layout"]["isomorphism"].as_bool("layout.isomorphism");
   const TreeLayout layout(tree, spot.board, {ph[0].hands, ph[1].hands}, cpu_layout_options(iso, browse_only),

@@ -48,6 +48,7 @@ api::EngineInfo hu_engine_info() {
   e.id = kHuEngineId;
   e.name = "Heads-up postflop (CFR)";
   e.version = "0.1.0";
+  e.caps.tree_editing = true;  // E8: tree.edits applied by ActionTree; describe_tree / spot_outline
   e.caps.save_modes = 1u << uint32_t(api::SaveMode::kStandard);
   e.metrics = {{"exploitability_pct", "Exploitability", "% pot", true},
                {"exploitability_chips", "Exploitability", "chips", true},

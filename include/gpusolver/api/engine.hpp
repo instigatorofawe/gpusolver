@@ -35,10 +35,16 @@ namespace gs::api {
 
 EngineInfoVec engines() noexcept;                                                 // registry: ["hu_postflop"]
 Estimate estimate(const std::string& spot_json, const EngineOptions&) noexcept;  // tens of ms worst case
-// v0.2 (W1 contract, E9; gui_contracts.md §4.4): the template outline of a spot's tree (tree.edits applied once
-// E8 exists) without building a solver, for the tree editor before Build. Same shape as Solution::outline.
+// v0.2 (W1 contract, E9; gui_contracts.md §4.4): the template outline of a spot's tree (tree.edits applied)
+// without building a solver, for the tree editor before Build. Same shape as Solution::outline.
 // Errors as check_spot: kInvalidArgument with Status.location = the first diagnostic's JSON pointer.
 TreeOutline spot_outline(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept;
+
+// v0.2 (E8; gui.md §4): describes a spot's template tree (with tree.edits applied) without building a solver,
+// returning template node counts, per-street decision counts, normalized spot / spot_key and the pre-order
+// TreeOutline from `from_path` up to `depth` (< 0: all, capped at kOutlineMaxNodes).
+TreeDescription describe_tree(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept;
+TreeDescription describe_tree(const std::string& spot_json) noexcept;
 
 // solution_open load modes (gui_contracts.md §4.5).
 inline constexpr int32_t kLoadDefault = 0;     // v0.1 behaviour: the full arena

@@ -1,0 +1,514 @@
+// E8 facade, spot adapter, describe_tree and gs.sol/1 stored-tree tests (gui.md §4 E8, gui_contracts.md §4.7):
+//  - check_spot canonicalizes tree.edits (empty list unchanged; edits change spot_key v1 & v2 deterministically)
+//  - invalid edits rejected with path-specific JSON pointers (/tree/edits/<i>/<field>)
+//  - describe_tree(), spot_outline(), estimate(), and Capabilities.tree_editing
+//  - solve -> save (Standard & Full) -> probe -> open (default & browse-only) -> navigate / outline / continue
+//    with edited trees and suit isomorphism
+//  - opening an .isol whose stored tree section differs from spot defaults uses the stored tree section
+//  - Pio config export warns when tree.edits is non-empty
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../test_framework.hpp"
+#include "gpusolver/action_tree.hpp"
+#include "gpusolver/api/canon.hpp"
+#include "gpusolver/api/engine.hpp"
+#include "gpusolver/api/poker.hpp"
+#include "gpusolver/solver_cpu.hpp"
+#include "gsol/gsol.hpp"
+#include "gsol/hu_solution.hpp"
+#include "nlohmann/json.hpp"
+#include "spot/spot.hpp"
+#include "test_spot_util.hpp"
+
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+using gs::test_spot::read_file;
+using gs::test_spot::source_path;
+
+#define CHECK_STR_EQ(a, b)                                                                \
+  do {                                                                                    \
+    const std::string gs_x_ = (a), gs_y_ = (b);                                           \
+    if (gs_x_ != gs_y_)                                                                   \
+      ::gs::test::report(__FILE__, __LINE__,                                              \
+                         "CHECK_STR_EQ(" #a "): \"" + gs_x_ + "\" vs \"" + gs_y_ + "\""); \
+  } while (0)
+
+namespace {
+
+template <class T, void (*Release)(T*)>
+struct Ref {
+  T* p = nullptr;
+  explicit Ref(T* x = nullptr) : p(x) {}
+  Ref(const Ref&) = delete;
+  ~Ref() {
+    if (p) Release(p);
+  }
+  T* operator->() const { return p; }
+  explicit operator bool() const { return p != nullptr; }
+};
+using JobRef = Ref<gs::api::Job, gs_api_job_release>;
+using SolRef = Ref<gs::api::Solution, gs_api_solution_release>;
+
+json s3() { return json::parse(read_file(source_path("schemas/examples/S3_QsJh2h.ispot")))["spot"]; }
+
+json small_flop_spot() {
+  return json::parse(
+      R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
+      R"("players":[{"id":"BB","role":"OOP","stack":100},{"id":"BTN","role":"IP","stack":100}],)"
+      R"("start":{"street":"flop","board":"QsJh2h","pot":40},)"
+      R"("ranges":{"BB":"AA,KK,KQs,JTs,T9s,A5s","BTN":"QQ,JJ,AKs,98s,KJs,AK"},)"
+      R"("tree":{"kind":"sizes","syntax":"pio","sizes":{)"
+      R"("flop":[{"seat":"BB","bet":"50","raise":"3x"},{"seat":"BTN","bet":"50","raise":"3x"}],)"
+      R"("turn":[{"seat":"BB","bet":"50","raise":"3x"},{"seat":"BTN","bet":"50","raise":"3x"}],)"
+      R"("river":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}]},)"
+      R"("add_allin_spr":0,"force_allin_spr":0,"merging":0,"raise_cap":[2,1,0],"cap_mode":"limit"}})");
+}
+
+gs::api::Progress wait_state(gs::api::Job& j, gs::api::JobState target, double sec = 60) {
+  gs::api::Progress p;
+  const auto t0 = std::chrono::steady_clock::now();
+  while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < sec) {
+    p = j.progress(UINT64_MAX);
+    if (p.state == target || p.state == gs::api::JobState::kFailed) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  return p;
+}
+
+gs::api::EngineOptions cpu_opts(bool iso = true, int threads = 2) {
+  gs::api::EngineOptions o;
+  o.threads = threads;
+  o.engine_json = std::string(R"({"backend":"cpu","isomorphism":)") + (iso ? "true" : "false") + "}";
+  return o;
+}
+
+std::string tmp_file(const std::string& name) {
+  const fs::path dir = fs::temp_directory_path() / "gpusolver_e8";
+  fs::create_directories(dir);
+  return (dir / name).string();
+}
+
+const gs::api::Diagnostic* find_diag(const gs::api::DiagnosticVec& d, const std::string& ptr, int sev) {
+  for (const auto& x : d)
+    if (x.pointer == ptr && x.severity >= sev) return &x;
+  return nullptr;
+}
+
+}  // namespace
+
+TEST(api_e8_check_spot_normalization_and_spot_key) {
+  // 1) Empty edit list keeps S3 spot_key v1 and v2 byte-identical.
+  const json base = s3();
+  const auto c0 = gs::api::check_spot(base.dump());
+  CHECK(c0.status.ok());
+  CHECK_STR_EQ(c0.spot_key, "1:394a6d0198e185f18cfc5174502304f8");
+  const auto k2_0 = gs::api::spot_key_v2(base.dump());
+  CHECK(k2_0.status.ok());
+
+  json empty_explicit = base;
+  empty_explicit["tree"]["edits"] = json::array();
+  const auto c0b = gs::api::check_spot(empty_explicit.dump());
+  CHECK(c0b.status.ok());
+  CHECK_STR_EQ(c0b.normalized_json, c0.normalized_json);
+  CHECK_STR_EQ(c0b.spot_key, c0.spot_key);
+
+  // 2) Non-empty edits: normalized spot keeps canonical edits, changes spot_key v1 & v2 deterministically,
+  //    and normalizing again is an exact fixed point!
+  json e1 = base;
+  e1["tree"]["edits"] = json::array({
+      {{"op", "add_size"}, {"at", "BB:X/BTN:B18"}, {"size", "120c"}},
+      {{"op", "remove_action"}, {"at", "X"}, {"action", "B18"}, {"note", "no small flop stab"}},
+      {{"op", "replace_sizes"},
+       {"at", "B18/C/D*"},
+       {"bet", "50, 100"},
+       {"seat", "BB"},
+       {"streets", {"river", "turn"}},
+       {"scope", "subtree"}},
+      {{"op", "raise_cap"}, {"at", "B18/C/D*/X/B68"}, {"cap", 0}},
+  });
+  // Wait: edit 1 removes B18 at X AFTER edit 0 added 120c at X/B18 -> edit 0 runs first, then edit 1 removes
+  // X/B18! Both are valid sequentially!
+  const auto ce1 = gs::api::check_spot(e1.dump());
+  CHECK(ce1.status.ok());
+  CHECK(ce1.diagnostics.empty());  // no "ignored" warning!
+  CHECK(ce1.spot_key != c0.spot_key);
+  const auto k2_e1 = gs::api::spot_key_v2(e1.dump());
+  CHECK(k2_e1.status.ok() && k2_e1.spot_key != k2_0.spot_key);
+
+  // Idempotent normalization.
+  const auto ce1_again = gs::api::check_spot(ce1.normalized_json);
+  CHECK(ce1_again.status.ok());
+  CHECK_STR_EQ(ce1_again.normalized_json, ce1.normalized_json);
+  CHECK_STR_EQ(ce1_again.spot_key, ce1.spot_key);
+
+  // Equivalent spellings (no seat prefixes, engine syntax, sorted streets, explicit scope) give the exact same
+  // normalized JSON and spot_key.
+  json e2 = base;
+  e2["tree"]["syntax"] = "engine";
+  for (const char* st : {"flop", "turn", "river"})
+    for (json& row : e2["tree"]["sizes"][st]) {
+      std::string b = row["bet"];
+      if (!b.empty()) row["bet"] = b + "%";
+    }
+  e2["tree"]["edits"] = json::array({
+      {{"op", "add_size"}, {"at", "X/B18"}, {"size", "120c"}},
+      {{"op", "remove_action"}, {"at", "X"}, {"action", "B18"}, {"note", "no small flop stab"}},
+      {{"op", "replace_sizes"},
+       {"at", "B18/C/D*"},
+       {"bet", "50%,100%"},
+       {"seat", "BB"},
+       {"streets", {"turn", "river"}}},  // omitted scope defaults to "subtree"
+      {{"op", "raise_cap"}, {"at", "B18/C/D*/X/B68"}, {"cap", 0}},
+  });
+  const auto ce2 = gs::api::check_spot(e2.dump());
+  CHECK(ce2.status.ok());
+  CHECK_STR_EQ(ce2.normalized_json, ce1.normalized_json);
+  CHECK_STR_EQ(ce2.spot_key, ce1.spot_key);
+
+  // Normalized streets omits ["flop","turn","river"] identically to absent streets.
+  json e3a = small_flop_spot(), e3b = small_flop_spot();
+  e3a["tree"]["edits"] = json::array({{{"op", "replace_sizes"}, {"at", "-"}, {"bet", "33"}}});
+  e3b["tree"]["edits"] =
+      json::array({{{"op", "replace_sizes"}, {"at", "-"}, {"bet", "33"}, {"streets", {"river", "flop", "turn"}}}});
+  CHECK_STR_EQ(gs::api::check_spot(e3a.dump()).spot_key, gs::api::check_spot(e3b.dump()).spot_key);
+
+  // Non-unit chip_unit works with Nc edits.
+  json cu = small_flop_spot();
+  cu["game"]["chip_unit"] = 0.5;
+  cu["start"]["pot"] = 20.0;
+  cu["players"][0]["stack"] = 50.0;
+  cu["players"][1]["stack"] = 50.0;
+  cu["tree"]["edits"] = json::array({{{"op", "add_size"}, {"at", "-"}, {"size", "7.5c"}}});
+  const auto ccu = gs::api::check_spot(cu.dump());
+  CHECK(ccu.status.ok());
+  const auto desc = gs::api::describe_tree(cu.dump(), "-", 1);
+  CHECK(desc.status.ok());
+  // 7.5c / 0.5 = 15 engine chips (pot 40 engine chips -> 50% = B20), so root has X, B15, B20!
+  CHECK_EQ(desc.outline.nodes[0].actions.size(), size_t(3));
+  CHECK_STR_EQ(desc.outline.nodes[0].actions[1].token, "B15");
+  CHECK_STR_EQ(desc.outline.nodes[0].actions[2].token, "B20");
+}
+
+TEST(api_e8_invalid_edits_diagnostics) {
+  struct Case {
+    const char* name;
+    json edits;
+    std::string ptr;
+    std::function<void(json&)> prep = nullptr;
+  };
+  const std::vector<Case> cases = {
+      {"edits not array", json::object(), "/tree/edits"},
+      {"edit not object", json::array({123}), "/tree/edits/0"},
+      {"missing op", json::array({{{"at", "-"}}}), "/tree/edits/0/op"},
+      {"unknown op", json::array({{{"op", "insert"}, {"at", "-"}}}), "/tree/edits/0/op"},
+      {"missing at", json::array({{{"op", "add_size"}, {"size", "50"}}}), "/tree/edits/0/at"},
+      {"concrete card in at", json::array({{{"op", "add_size"}, {"at", "X/B20/C/D8d"}, {"size", "50"}}}),
+       "/tree/edits/0/at"},
+      {"non-canonical at", json::array({{{"op", "add_size"}, {"at", "X/b20"}, {"size", "50"}}}), "/tree/edits/0/at"},
+      {"unknown seat prefix", json::array({{{"op", "add_size"}, {"at", "SB:X"}, {"size", "50"}}}), "/tree/edits/0/at"},
+      {"wrong actor seat prefix", json::array({{{"op", "add_size"}, {"at", "BTN:X"}, {"size", "50"}}}),
+       "/tree/edits/0/at"},
+      {"nonexistent path", json::array({{{"op", "add_size"}, {"at", "X/B999"}, {"size", "50"}}}), "/tree/edits/0/at"},
+      {"chance node for add_size", json::array({{{"op", "add_size"}, {"at", "X/X"}, {"size", "50"}}}),
+       "/tree/edits/0/at"},
+      {"terminal node for remove_action", json::array({{{"op", "remove_action"}, {"at", "B20/F"}, {"action", "B20"}}}),
+       "/tree/edits/0/at"},
+      {"deleted path in second edit",
+       json::array({{{"op", "remove_action"}, {"at", "-"}, {"action", "B20"}},
+                    {{"op", "add_size"}, {"at", "B20"}, {"size", "a"}}}),
+       "/tree/edits/1/at"},
+      {"empty size", json::array({{{"op", "add_size"}, {"at", "-"}, {"size", ""}}}), "/tree/edits/0/size"},
+      {"multiple sizes in add_size", json::array({{{"op", "add_size"}, {"at", "-"}, {"size", "33, 75"}}}),
+       "/tree/edits/0/size"},
+      {"bad size syntax", json::array({{{"op", "add_size"}, {"at", "-"}, {"size", "7q"}}}), "/tree/edits/0/size"},
+      {"raise-only size at opening node", json::array({{{"op", "add_size"}, {"at", "-"}, {"size", "3x"}}}),
+       "/tree/edits/0/size"},
+      {"bad chip_unit constant", json::array({{{"op", "add_size"}, {"at", "-"}, {"size", "2.3c"}}}),
+       "/tree/edits/0/size"},
+      {"remove X forbidden", json::array({{{"op", "remove_action"}, {"at", "-"}, {"action", "X"}}}),
+       "/tree/edits/0/action"},
+      {"remove nonexistent action", json::array({{{"op", "remove_action"}, {"at", "-"}, {"action", "B99"}}}),
+       "/tree/edits/0/action"},
+      {"remove last legal action", json::array({{{"op", "remove_action"}, {"at", "-"}, {"action", "B20"}}}),
+       "/tree/edits/0/action", [](json& s) { s["tree"]["force_flop"] = "oop_bet"; }},
+      {"replace_sizes missing bet and raise", json::array({{{"op", "replace_sizes"}, {"at", "-"}}}), "/tree/edits/0"},
+      {"replace_sizes bad bet", json::array({{{"op", "replace_sizes"}, {"at", "-"}, {"bet", "3x"}}}),
+       "/tree/edits/0/bet"},
+      {"replace_sizes bad raise", json::array({{{"op", "replace_sizes"}, {"at", "-"}, {"raise", "1.5x"}}}),
+       "/tree/edits/0/raise"},
+      {"replace_sizes unknown seat", json::array({{{"op", "replace_sizes"}, {"at", "-"}, {"bet", "50"}, {"seat", "SB"}}}),
+       "/tree/edits/0/seat"},
+      {"replace_sizes bad street",
+       json::array({{{"op", "replace_sizes"}, {"at", "-"}, {"bet", "50"}, {"streets", {"preflop"}}}}),
+       "/tree/edits/0/streets"},
+      {"replace_sizes dup street",
+       json::array({{{"op", "replace_sizes"}, {"at", "-"}, {"bet", "50"}, {"streets", {"turn", "turn"}}}}),
+       "/tree/edits/0/streets"},
+      {"replace_sizes bad scope",
+       json::array({{{"op", "replace_sizes"}, {"at", "-"}, {"bet", "50"}, {"scope", "all"}}}), "/tree/edits/0/scope"},
+      {"replace_sizes node on chance",
+       json::array({{{"op", "replace_sizes"}, {"at", "X/X"}, {"bet", "50"}, {"scope", "node"}}}), "/tree/edits/0/at"},
+      {"replace_sizes subtree on terminal",
+       json::array({{{"op", "replace_sizes"}, {"at", "B20/F"}, {"bet", "50"}, {"scope", "subtree"}}}),
+       "/tree/edits/0/at"},
+      {"raise_cap negative", json::array({{{"op", "raise_cap"}, {"at", "-"}, {"cap", -1}}}), "/tree/edits/0/cap"},
+      {"raise_cap boolean", json::array({{{"op", "raise_cap"}, {"at", "-"}, {"cap", true}}}), "/tree/edits/0/cap"},
+      {"raise_cap on chance", json::array({{{"op", "raise_cap"}, {"at", "X/X"}, {"cap", 0}}}), "/tree/edits/0/at"},
+      {"unknown extra member", json::array({{{"op", "raise_cap"}, {"at", "-"}, {"cap", 1}, {"extra", 1}}}),
+       "/tree/edits/0/extra"},
+      {"non-string note", json::array({{{"op", "raise_cap"}, {"at", "-"}, {"cap", 1}, {"note", 42}}}),
+       "/tree/edits/0/note"},
+  };
+
+  for (const Case& tc : cases) {
+    json s = small_flop_spot();
+    if (tc.prep) tc.prep(s);
+    s["tree"]["edits"] = tc.edits;
+    const auto c = gs::api::check_spot(s.dump());
+    const bool ok = !c.status.ok() && find_diag(c.diagnostics, tc.ptr, 2) != nullptr;
+    if (!ok) {
+      std::fprintf(stderr, "  case \"%s\" expected error at %s, got status=%d loc=%s\n", tc.name, tc.ptr.c_str(),
+                   int(c.status.code), c.status.location.c_str());
+    }
+    CHECK(ok);
+  }
+}
+
+TEST(api_e8_describe_tree_outline_estimate_and_caps) {
+  // Capabilities.tree_editing is true on hu_postflop.
+  const auto es = gs::api::engines();
+  CHECK(!es.empty() && es[0].caps.tree_editing);
+
+  json s = small_flop_spot();
+  const auto d_base = gs::api::describe_tree(s.dump());
+  CHECK(d_base.status.ok());
+  CHECK_EQ(d_base.total_nodes, d_base.decision_nodes + d_base.chance_nodes + d_base.fold_nodes + d_base.showdown_nodes);
+  CHECK_EQ(d_base.streets.size(), size_t(3));
+  CHECK_EQ(d_base.outline.total_nodes, d_base.total_nodes);
+  CHECK_EQ(int64_t(d_base.outline.nodes.size()), d_base.total_nodes);
+  CHECK(d_base.max_depth > 0);
+
+  // Add an edit: remove B20 at root, add 100% (B40) at X, cap turn raises at X/X/D*/B20 to 0.
+  s["tree"]["edits"] = json::array({
+      {{"op", "remove_action"}, {"at", "-"}, {"action", "B20"}},
+      {{"op", "add_size"}, {"at", "X"}, {"size", "100"}},
+      {{"op", "raise_cap"}, {"at", "X/X/D*/B20"}, {"cap", 0}},
+  });
+  const auto d_ed = gs::api::describe_tree(s.dump());
+  CHECK(d_ed.status.ok());
+  CHECK(d_ed.total_nodes != d_base.total_nodes);
+  CHECK(d_ed.spot_key != d_base.spot_key);
+  // Matches spot_outline and estimate.
+  const auto out = gs::api::spot_outline(s.dump(), "-", 2);
+  const auto d_sub = gs::api::describe_tree(s.dump(), "-", 2);
+  CHECK(out.status.ok() && d_sub.status.ok());
+  CHECK_EQ(out.nodes.size(), d_sub.outline.nodes.size());
+  CHECK_EQ(out.total_nodes, d_ed.total_nodes);
+  CHECK_EQ(d_sub.outline.nodes[0].actions.size(), size_t(1));  // only X at root
+  CHECK_STR_EQ(d_sub.outline.nodes[0].actions[0].token, "X");
+
+  // estimate() matches real CpuSolver::arena_bytes() on the edited tree!
+  const auto est = gs::api::estimate(s.dump(), cpu_opts(true));
+  CHECK(est.status.ok());
+  CHECK_EQ(est.streets.size(), size_t(3));
+  for (size_t i = 0; i < 3; ++i) CHECK_EQ(est.streets[i].decisions, d_ed.streets[i].decisions);
+  const gs::spot::HuSpot hs = gs::spot::compile(s.dump());
+  const gs::ActionTree tree(hs.tree);
+  gs::CpuSolverOptions co;
+  co.use_isomorphism = true;
+  co.num_threads = 2;
+  gs::CpuSolver solver(tree, hs.board, hs.hands, co);
+  CHECK_EQ(uint64_t(solver.arena_bytes()), est.bytes);
+
+  // Error propagation on describe_tree.
+  CHECK(gs::api::describe_tree("{}").status.code == gs::api::Code::kInvalidArgument);
+  CHECK(gs::api::describe_tree(s.dump(), "B20", -1).status.code == gs::api::Code::kNotFound);  // B20 was removed!
+}
+
+TEST(api_e8_save_open_continue_and_stored_tree_truth) {
+  // Small two-tone flop with all 4 edit ops and suit isomorphism ON:
+  // QsJh2h -> 8d and 8c are isomorphic on the turn; edits on template paths apply to BOTH!
+  json s = small_flop_spot();
+  s["tree"]["edits"] = json::array({
+      {{"op", "add_size"}, {"at", "-"}, {"size", "100"}, {"note", "add pot flop lead"}},
+      {{"op", "remove_action"}, {"at", "X"}, {"action", "B20"}},
+      {{"op", "replace_sizes"}, {"at", "X/X/D*"}, {"bet", "100"}, {"streets", {"turn"}}, {"scope", "subtree"}},
+      {{"op", "raise_cap"}, {"at", "B40"}, {"cap", 0}},
+  });
+  const std::string spot_str = s.dump();
+  const auto chk = gs::api::check_spot(spot_str);
+  CHECK(chk.status.ok());
+
+  const std::string f_std = tmp_file("e8_std.isol");
+  const std::string f_full = tmp_file("e8_full.isol");
+  const std::string f_cont = tmp_file("e8_cont.isol");
+  const std::string f_strip = tmp_file("e8_stripped_spot.isol");
+
+  gs::api::Status st;
+  gs::api::NavResult live_root, live_iso_turn, live_b40;
+  gs::api::TreeOutline live_outline;
+  {
+    JobRef job(gs::api::job_create("hu_postflop", st));
+    CHECK(st.ok() && bool(job));
+    CHECK(job->build(spot_str, cpu_opts(true, 2)).ok());
+    CHECK(wait_state(*job.p, gs::api::JobState::kReady).state == gs::api::JobState::kReady);
+
+    gs::api::Targets t;
+    t.target_metric = 0;
+    t.max_iterations = 8;
+    CHECK(job->go(t).ok());
+    CHECK(wait_state(*job.p, gs::api::JobState::kFinished).state == gs::api::JobState::kFinished);
+
+    SolRef sol(job->solution());
+    CHECK(bool(sol) && sol->capabilities().tree_editing);
+    gs::api::NodeQuery q;
+    q.fields = gs::api::kStrategy | gs::api::kReach | gs::api::kValues;
+    q.path = "-";
+    live_root = sol->navigate(q);
+    CHECK(live_root.status.ok());
+    CHECK_EQ(live_root.node.header.actions.size(), size_t(3));  // X, B20, B40
+    CHECK_STR_EQ(live_root.node.header.actions[2].token, "B40");
+
+    // Isomorphic turn card 8d (resolved to 8c): inherits replace_sizes(bet=100% -> B40 at pot 40)!
+    q.path = "X/X/D8d";
+    live_iso_turn = sol->navigate(q);
+    CHECK(live_iso_turn.status.ok());
+    CHECK_STR_EQ(live_iso_turn.node.resolved_path, "X/X/D8c");
+    CHECK_EQ(live_iso_turn.node.header.actions.size(), size_t(2));
+    CHECK_STR_EQ(live_iso_turn.node.header.actions[1].token, "B40");  // 100% of 40 (not 50% B20)
+
+    // raise_cap 0 at B40: only F, C!
+    q.path = "B40";
+    live_b40 = sol->navigate(q);
+    CHECK(live_b40.status.ok() && live_b40.node.header.actions.size() == 2);
+
+    live_outline = sol->outline("-", -1);
+    CHECK(live_outline.status.ok());
+
+    CHECK(job->save(f_std, gs::api::SaveMode::kStandard).status.ok());
+    CHECK(job->save(f_full, gs::api::SaveMode::kFull).status.ok());
+  }
+
+  // Reopen Standard (both default and browse-only): strategies, EVs, outline, and isomorphic turn match!
+  for (int32_t mode : {gs::api::kLoadDefault, gs::api::kLoadBrowseOnly}) {
+    const auto pr = gs::api::probe_solution(f_std);
+    CHECK(pr.status.ok() && pr.open_bytes > 0 && pr.browse_bytes > 0 && pr.browse_bytes < pr.open_bytes);
+    SolRef loaded(gs::api::solution_open(f_std, mode, st));
+    CHECK(st.ok() && bool(loaded));
+    if (!loaded) continue;
+    CHECK(loaded->capabilities().tree_editing);
+    gs::api::NodeQuery q;
+    q.fields = gs::api::kStrategy | gs::api::kReach | gs::api::kValues;
+    q.path = "-";
+    const auto r = loaded->navigate(q);
+    CHECK(r.status.ok() && r.node.header.actions.size() == 3);
+    CHECK_STR_EQ(r.node.header.actions[2].token, "B40");
+    CHECK_NEAR(r.node.seat_ev[0], live_root.node.seat_ev[0], 1e-4 * 40);
+    CHECK_NEAR(r.node.seat_ev[1], live_root.node.seat_ev[1], 1e-4 * 40);
+    for (size_t i = 0; i < live_root.node.strategy.size(); ++i)
+      CHECK(std::fabs(r.node.strategy[i] - live_root.node.strategy[i]) <= 1.0 / 65535 + 1e-5);
+
+    q.path = "X/X/D8d";
+    const auto rt = loaded->navigate(q);
+    CHECK(rt.status.ok());
+    CHECK_STR_EQ(rt.node.resolved_path, "X/X/D8c");
+    CHECK_EQ(rt.node.header.actions.size(), size_t(2));
+    CHECK_STR_EQ(rt.node.header.actions[1].token, "B40");
+
+    // X/B20 was removed by edit 1: not found on loaded solution either!
+    q.path = "X/B20";
+    CHECK(loaded->navigate(q).status.code == gs::api::Code::kNotFound);
+
+    const auto lo = loaded->outline("-", -1);
+    CHECK(lo.status.ok() && lo.total_nodes == live_outline.total_nodes);
+    CHECK_EQ(lo.nodes.size(), live_outline.nodes.size());
+  }
+
+  // Continue Full save on edited tree via Job::build_from_file.
+  {
+    JobRef job(gs::api::job_create("hu_postflop", st));
+    CHECK(job->build_from_file(f_full, cpu_opts(true, 2)).ok());
+    const auto ready = wait_state(*job.p, gs::api::JobState::kReady);
+    CHECK(ready.state == gs::api::JobState::kReady && ready.iteration == 8);
+    gs::api::Targets t;
+    t.target_metric = 0;
+    t.max_iterations = 12;
+    CHECK(job->go(t).ok());
+    CHECK(wait_state(*job.p, gs::api::JobState::kFinished).state == gs::api::JobState::kFinished);
+    CHECK(job->save(f_cont, gs::api::SaveMode::kStandard).status.ok());
+    SolRef sol(job->solution());
+    gs::api::NodeQuery q;
+    q.path = "X/X/D8d";
+    const auto rt = sol->navigate(q);
+    CHECK(rt.status.ok() && rt.node.header.actions.size() == 2 && rt.node.header.actions[1].token == "B40");
+  }
+
+  // Stored-tree truth test: write a valid .isol whose stored `tree` section is the edited tree,
+  // while the header's `spot` has `tree.edits = []` (default unedited sizes!).
+  // Reopening MUST use the stored `tree` section, NOT rebuild from spot defaults!
+  {
+    const gs::spot::HuSpot hs_ed = gs::spot::compile(spot_str);
+    const gs::ActionTree tree_ed(hs_ed.tree);
+    gs::CpuSolverOptions co;
+    co.use_isomorphism = true;
+    co.num_threads = 2;
+    gs::CpuSolver solver(tree_ed, hs_ed.board, hs_ed.hands, co);
+    solver.iterate(6);
+
+    json unedited_spot = small_flop_spot();
+    unedited_spot["tree"]["edits"] = json::array();
+    gs::solfile::StandardInput in;
+    in.solver = &solver;
+    in.isomorphism = true;
+    in.spot_json = gs::api::check_spot(unedited_spot.dump()).normalized_json;
+    in.solution_id = "0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b";
+    CHECK(gs::solfile::save_standard(f_strip, in).status.ok());
+
+    const auto pr = gs::api::probe_solution(f_strip);
+    CHECK(pr.status.ok() && pr.open_bytes > 0);
+    SolRef loaded(gs::api::solution_open(f_strip, gs::api::kLoadDefault, st));
+    CHECK(st.ok() && bool(loaded));
+    if (loaded) {
+      // Stored tree has B40 at root (added by edit), no B20 at X (removed), and B40 at X/X/D8d (replaced),
+      // even though the header's spot JSON has edits=[]!
+      gs::api::NodeQuery q;
+      q.path = "-";
+      const auto r = loaded->navigate(q);
+      CHECK(r.status.ok() && r.node.header.actions.size() == 3);
+      CHECK_STR_EQ(r.node.header.actions[2].token, "B40");
+
+      q.path = "X/B20";
+      CHECK(loaded->navigate(q).status.code == gs::api::Code::kNotFound);
+
+      q.path = "X/X/D8d";
+      const auto rt = loaded->navigate(q);
+      CHECK(rt.status.ok() && rt.node.header.actions.size() == 2);
+      CHECK_STR_EQ(rt.node.header.actions[1].token, "B40");
+
+      // Solution::outline also reflects the stored tree section!
+      const auto lo = loaded->outline("-", -1);
+      CHECK(lo.status.ok() && lo.total_nodes == int64_t(tree_ed.size()));
+      CHECK_EQ(lo.nodes[0].actions.size(), size_t(3));
+      CHECK_STR_EQ(lo.nodes[0].actions[2].token, "B40");
+    }
+  }
+
+  for (const auto& f : {f_std, f_full, f_cont, f_strip}) std::remove(f.c_str());
+}
+
+TEST(api_e8_pio_export_warns_edits) {
+  json s = small_flop_spot();
+  s["tree"]["edits"] = json::array({{{"op", "add_size"}, {"at", "-"}, {"size", "100"}}});
+  const auto ex = gs::api::export_pio_config(s.dump());
+  CHECK(ex.status.ok());
+  CHECK(find_diag(ex.diagnostics, "/tree/edits", 1) != nullptr);
+}

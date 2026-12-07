@@ -5,8 +5,10 @@
 #include "api/v02_queries.hpp"
 
 #include <array>
+#include <cmath>
 #include <vector>
 
+#include "gsol/hu_solution.hpp"
 #include "nav/reach_mass.hpp"
 #include "spot/spot.hpp"
 
@@ -327,6 +329,61 @@ std::shared_ptr<const SpotTree> spot_tree(const std::string& spot_json, Status& 
   t->nav = std::make_unique<nav::Navigator>(*t->tree, t->spot.board, std::array<std::vector<Hole>, 2>{},
                                             std::array<std::vector<float>, 2>{}, false, std::move(meta));
   return t;
+}
+
+std::shared_ptr<const SpotTree> spot_tree_from_file(const std::string& file, Status& out) {
+  out = {};
+  const solfile::FileInfo fi = solfile::read_info(file);
+  const solfile::HuSpot hs = solfile::compile_stored_spot(fi);
+  auto t = std::make_shared<SpotTree>();
+  t->tree = std::make_unique<ActionTree>(solfile::load_stored_tree(fi, hs.config));
+  t->spot.config = t->tree->config();
+  t->spot.board = hs.board;
+  t->spot.spot_json = hs.canonical_json;
+  for (int s = 0; s < 2; ++s) {
+    t->spot.seat_ids[size_t(s)] = hs.meta.seats[size_t(s)].id;
+    t->spot.roles[size_t(s)] = hs.meta.seats[size_t(s)].role;
+    t->spot.start_committed[size_t(s)] = hs.meta.seats[size_t(s)].start_committed;
+  }
+  t->nav = std::make_unique<nav::Navigator>(*t->tree, hs.board, std::array<std::vector<Hole>, 2>{},
+                                            std::array<std::vector<float>, 2>{}, false, hs.meta);
+  return t;
+}
+
+TreeDescription describe_tree_impl(const std::string& spot_json, const std::string& from_path, int32_t depth) {
+  TreeDescription d;
+  d.outline.from_path = from_path;
+  const spot::CheckResult c = spot::check(spot_json);
+  if (const Diagnostic* e = c.first_error()) {
+    d.status = {Code::kInvalidArgument, e->message, e->pointer};
+    d.outline.status = d.status;
+    return d;
+  }
+  const spot::HuSpot& hs = *c.hu;
+  const ActionTree tree(hs.tree);
+  nav::SpotMeta meta;
+  for (int s = 0; s < 2; ++s) {
+    nav::SeatMeta& m = meta.seats[size_t(s)];
+    m.id = hs.seat_id[size_t(s)];
+    m.role = s == 0 ? "OOP" : "IP";
+    m.stack = tree.config().effective_stack;
+    m.start_committed = hs.start_committed[size_t(s)] / hs.chip_unit;
+  }
+  const nav::Navigator nav(tree, hs.board, std::array<std::vector<Hole>, 2>{}, std::array<std::vector<float>, 2>{},
+                           false, std::move(meta));
+  d.outline = nav.outline(from_path, depth);
+  d.status = d.outline.status;
+  d.total_nodes = int64_t(tree.size());
+  d.decision_nodes = int64_t(tree.count(gs::NodeKind::kDecision));
+  d.chance_nodes = int64_t(tree.count(gs::NodeKind::kChance));
+  d.fold_nodes = int64_t(tree.count(gs::NodeKind::kFold));
+  d.showdown_nodes = int64_t(tree.count(gs::NodeKind::kShowdown));
+  d.max_depth = int32_t(tree.max_depth());
+  for (int st = street_index(hs.tree.initial_street); st < kNumStreets; ++st)
+    d.streets.push_back({Street(st + 1), int64_t(tree.count(gs::Street(st), gs::NodeKind::kDecision)), 0});
+  d.spot_key = c.spot_key;
+  d.normalized_json = c.normalized_json;
+  return d;
 }
 
 }  // namespace gs::api::detail
