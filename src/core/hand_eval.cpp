@@ -57,6 +57,12 @@ HandRank evaluate_hand(CardMask cards) {
   return eval.evaluate(h);
 }
 
+BoardEval::BoardEval() {
+  evaluator();
+  const omp::Hand h = omp::Hand::empty();  // not all-zero bytes: OMPEval starts the suit counters at 3
+  std::memcpy(hand_, static_cast<const void*>(&h), sizeof h);
+}
+
 BoardEval::BoardEval(std::span<const Card> board) {
   assert(board.size() >= 3 && board.size() <= 5);
   evaluator();
@@ -76,7 +82,7 @@ HandRank BoardEval::rank(Card a, Card b) const {
 }
 
 void BoardEval::rank_all(std::span<const Hole> holes, std::span<HandRank> out) const {
-  assert(out.size() >= holes.size());
+  assert(size_ >= 3 && out.size() >= holes.size());
   const omp::HandEvaluator& eval = evaluator();
   const omp::Hand board = load(hand_);
   for (size_t i = 0; i < holes.size(); ++i) {

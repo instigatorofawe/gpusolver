@@ -49,22 +49,25 @@ HandRank evaluate_hand(CardMask cards);
 // About the cost of one table lookup per call; use it when several seats or combos share a board.
 class BoardEval {
  public:
-  BoardEval() = default;  // empty board
+  // An empty board: a valid OMPEval hand with no cards, so it can be held in arrays and assigned later. It
+  // ranks nothing; rank and rank_all need a board of 3 to 5 cards (assert, as below).
+  BoardEval();
   explicit BoardEval(std::span<const Card> board);
 
   CardMask board_mask() const { return mask_; }
   int board_size() const { return size_; }
 
-  // Rank of board + {a, b}; a, b distinct and not on the board (unchecked, as evaluate_hand).
+  // Rank of board + {a, b}; a, b distinct and not on the board, board of 3 to 5 cards (debug asserts only,
+  // as evaluate_hand).
   HandRank rank(Card a, Card b) const;
   HandRank rank(Hole h) const { return rank(h.c1, h.c2); }
   // kNoHandRank if the hole collides with the board, else rank(h).
   HandRank rank_or_none(Hole h) const { return (h.mask() & mask_) ? kNoHandRank : rank(h); }
-  // out[i] = rank_or_none(holes[i]); out.size() >= holes.size().
+  // out[i] = rank_or_none(holes[i]); out.size() >= holes.size(), board of 3 to 5 cards.
   void rank_all(std::span<const Hole> holes, std::span<HandRank> out) const;
 
  private:
-  alignas(16) unsigned char hand_[16] = {};  // omp::Hand of the board (layout checked in hand_eval.cpp)
+  alignas(16) unsigned char hand_[16];  // omp::Hand of the board (layout checked in hand_eval.cpp)
   CardMask mask_ = 0;
   int size_ = 0;
 };

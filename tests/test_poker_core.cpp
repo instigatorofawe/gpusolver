@@ -423,6 +423,20 @@ TEST(poker_eval_random_6_7_and_board_eval) {
   }
   CHECK_EQ(bad, 0);
 
+  // A default-constructed BoardEval is an empty board that can be held and assigned later (MC2 review fix).
+  {
+    std::array<BoardEval, 3> evals;  // default-constructed
+    CHECK_EQ(evals[0].board_size(), 0);
+    CHECK_EQ(evals[0].board_mask(), CardMask{0});
+    CardMask used = 0;
+    const std::vector<Card> board = deal(rng, 5, used);
+    const std::vector<Card> hc = deal(rng, 2, used);
+    evals[1] = BoardEval(board);
+    std::vector<Card> all = board;
+    all.insert(all.end(), hc.begin(), hc.end());
+    CHECK_EQ(evals[1].rank(hc[0], hc[1]), evaluate_hand(all));
+  }
+
   // Named hands.
   auto rank_of_str = [](const char* s) { return evaluate_hand(*parse_cards(s)); };
   CHECK(rank_category(rank_of_str("As2d3c4h5s")) == RankCategory::kStraight);
