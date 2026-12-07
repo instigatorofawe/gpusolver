@@ -156,6 +156,14 @@ inline int push_opp_v(int i, const float* src, size_t st, int kk, int no, const 
   constexpr int kCap = K ? K : kMaxActions;
   const VF<V> uv = 1.0f / float(kk);
   for (; i + V <= no; i += V) {
+    const VF<V> r = simd::load<V>(reach + i);
+    // Zero reach (+-0 in every lane): sigma_a * r == r for any finite sigma_a >= 0, so the children get r and
+    // the strategy rows are not read. On a bandwidth-bound machine this skips the regret / cumulative lines of
+    // hands that no longer reach the node (docs/design/eng_cpu_x86.md).
+    if (__builtin_reduce_or((simd::VU<V>)r << 1) == 0) {
+      for (int a = 0; a < kk; ++a) simd::store<V>(child[a] + i, r);
+      continue;
+    }
     VF<V> x[kCap];
     VF<V> D;
     for (int a = 0; a < kk; ++a) {
@@ -164,7 +172,6 @@ inline int push_opp_v(int i, const float* src, size_t st, int kk, int no, const 
       D = a == 0 ? x[a] : D + x[a];
     }
     const VI<V> z = (VI<V>)D == 0;  // +0 only (RefSolver: bit_cast(denom) == 0)
-    const VF<V> r = simd::load<V>(reach + i);
     for (int a = 0; a < kk; ++a) simd::store<V>(child[a] + i, sel<V>(z, uv, x[a] / D) * r);
   }
   return i;
