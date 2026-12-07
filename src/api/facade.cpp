@@ -9,6 +9,7 @@
 
 #include "api/internal.hpp"
 #include "api/v02_queries.hpp"
+#include "gsol/hu_solution.hpp"
 #include "gsol/json.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "session/job_core.hpp"
@@ -228,6 +229,7 @@ Capabilities Solution::capabilities() const noexcept {
     c = impl_->caps;
   }
   c.runouts = true;  // E9: runouts() works over every backend (v02_queries.cpp)
+  if (impl_->spot_tree_outline) c.tree_editing = true;  // E8: HU solutions support tree edits
   return c;
 }
 
@@ -362,6 +364,11 @@ TreeOutline Solution::outline(const std::string& from_path, int32_t depth) noexc
       if (c != Code::kOk) return failed_outline(from_path, {c, code_message(c), from_path});
       return r;
     }
+    // Loaded HU solution (m4): reuse the backend's already-loaded stored ActionTree and Navigator directly
+    // (no second file open, no duplicate tree build, no race with save-over-self).
+    if (!impl_->core && impl_->backend) {
+      if (auto o = solfile::loaded_outline(*impl_->backend, from_path, depth)) return *o;
+    }
     auto live_ok = [&] {
       return !impl_->core ||
              (impl_->core->generation() == impl_->generation && session::solution_available(impl_->core->state()));
@@ -410,6 +417,25 @@ TreeOutline spot_outline(const std::string& spot_json, const std::string& from_p
     return failed_outline(from_path, {Code::kInternal, "spot_outline failed", ""});
   }
 }
+
+TreeDescription describe_tree(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept {
+  TreeDescription d;
+  try {
+    return detail::describe_tree_impl(spot_json, from_path, depth);
+  } catch (const std::bad_alloc&) {
+    d.status = {Code::kOutOfMemory, "out of memory", ""};
+  } catch (const std::invalid_argument& e) {
+    d.status = {Code::kInvalidArgument, e.what(), ""};
+  } catch (const std::exception& e) {
+    d.status = {Code::kInternal, e.what(), ""};
+  } catch (...) {
+    d.status = {Code::kInternal, "describe_tree failed", ""};
+  }
+  d.outline.status = d.status;
+  return d;
+}
+
+TreeDescription describe_tree(const std::string& spot_json) noexcept { return describe_tree(spot_json, "-", -1); }
 
 std::string Solution::canonical_path(const std::string& any_form, Status& out) noexcept {
   std::string r;
@@ -493,6 +519,7 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     }
     auto backend = detail::open_backend(h, out, load_mode == kLoadBrowseOnly);
     if (!backend) return nullptr;
+    const bool use_spot_tree = !detail::is_stub_file(h);
     Solution* s = new Solution();
     s->impl_->spot = backend->spot_json();
     s->impl_->provenance = backend->provenance_json();
@@ -501,7 +528,7 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     if (detail::json_raw_value(h.header_json, "save_mode") != "\"full\"") s->impl_->caps.resumable = false;
     s->impl_->backend = std::move(backend);
     s->impl_->queue.set_inline(true);
-    s->impl_->spot_tree_outline = !detail::is_stub_file(h);
+    s->impl_->spot_tree_outline = use_spot_tree;
     return s;
   } catch (const std::bad_alloc&) {
     out = {Code::kOutOfMemory, "out of memory opening " + file, ""};

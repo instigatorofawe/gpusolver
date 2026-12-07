@@ -140,7 +140,7 @@
           "additionalProperties": false,
           "properties": { "bet": { "$ref": "#/$defs/size_list" }, "raise": { "$ref": "#/$defs/size_list" } }
         },
-        "edits": { "type": "array", "default": [], "description": "RESERVED for v0.2 tree edits (W1 contract, E8 implements; docs/design/gui_contracts.md section 4.7): ops applied in order, each keyed by a template path. Until E8, check_spot warns that a non-empty list is ignored", "items": { "$ref": "#/$defs/tree_edit" } }
+        "edits": { "type": "array", "default": [], "description": "Per-node and per-subtree tree edits (E8; docs/design/gui_contracts.md sections 4.7 and 4.11): ops applied in order, each keyed by a template path. Kept in canonical form in the normalized spot (edit notes are display-only and excluded from spot_key).", "items": { "$ref": "#/$defs/tree_edit" } }
       }
     },
     "template_path": {
@@ -201,7 +201,7 @@
           "properties": {
             "op": { "const": "raise_cap" },
             "at": { "$ref": "#/$defs/template_path" },
-            "cap": { "type": "integer", "minimum": 0 },
+            "cap": { "type": "integer", "minimum": 0, "maximum": 1000 },
             "note": { "$ref": "#/$defs/edit_note" }
           }
         }
