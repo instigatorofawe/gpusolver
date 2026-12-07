@@ -690,8 +690,8 @@ Recent landings (since S2):
   complete.**
 - **x86 `cpu` path** (`docs/design/eng_cpu_x86.md`): done — DRAM-bandwidth bound on the box (§0), zero-reach
   skip in the opponent push (bitwise, −1.2 to −1.8%), optional phase timers.
-- **S3b / S3c on macOS** (`docs/design/gui_s3b.md`): end to end on S3 / S4 passes (same iterations as
-  `bench/solve`, root EVs within 1e-4 chips); S3c redraws only on change (idle solving at the 10 Hz update rate,
+- **S3b / S3c on macOS** (`docs/design/gui_s3b.md`): end to end on S3 / S4 passes (same iterations as `bench/solve`
+  or within a few, root EVs within 1e-4 chips); S3c redraws only on change (idle solving at the 10 Hz update rate,
   S3 throughput 0.98–1.02× `bench/solve`); **user decision 2026-12-07:** the Default profile keeps all cores
   and S4's frame p95 of ~40 ms while solving is accepted (the ≤ 20 ms criterion holds for S3-sized arenas).
 - **UX-2a design tokens** (`docs/design/ux_tokens.md`): done — light / dark themes, the Warm action palette

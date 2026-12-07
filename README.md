@@ -61,10 +61,10 @@ multithreaded CPU implementation in **wall-clock time to a target exploitability
   navigation with history, the Save Solution sheet and browse mode, browser views (VIEW column, NODE panel,
   combo detail, cell menu), error paths (no GPU, OOM preflight and runtime recovery, invalid spots, corrupt
   `.isol`), the About box with full verbatim third-party notices, and portable macOS/Linux packaging in CI.
-  **S3b / S3c** are measured on macOS ([docs/design/gui_s3b.md](docs/design/gui_s3b.md)): the GUI solves S3 and
-  S4 in the same iterations as `bench/solve` with equal root EVs; since S3c it redraws only on change and keeps
-  0.98–1.02× of `bench/solve`'s throughput on S3; S4's ~40 ms frame p95 while solving is accepted (the Default
-  profile keeps all cores). The Linux / CUDA half is open. **UX-2a** design tokens are merged
+  **S3b / S3c** are measured on macOS ([docs/design/gui_s3b.md](docs/design/gui_s3b.md)): the GUI solves S3 and S4
+  in the same iterations as `bench/solve` or within a few, with equal root EVs; since S3c it redraws only on change
+  and keeps 0.98–1.02× of `bench/solve`'s throughput on S3; S4's ~40 ms frame p95 while solving is accepted (the
+  Default profile keeps all cores). The Linux / CUDA half is open. **UX-2a** design tokens are merged
   ([docs/design/ux_tokens.md](docs/design/ux_tokens.md)): light and dark themes, a Warm action palette and a
   red–green heat scale sampled from public PioSolver screenshots, a type scale, and a token lint. Next are the
   **layout packages L1–L4** ([docs/design/ui_layout_plan.md](docs/design/ui_layout_plan.md)), which give the
@@ -233,7 +233,7 @@ Measurement scenarios (S3b; they need a display and real timing, so they are run
   navigation latency while solving and stopped, bursts of ten ⌘↓, view switches, throughput); results with
   every sample in `perf_result.json`. `--perf-idle` measures solving with no input and no forced frames,
   `--perf-tab browser|tree` picks the tab for it.
-* `--profile balanced|max|background` overrides the documents' performance profile (balanced is the
+* `--profile balanced|default|max|background` overrides the documents' performance profile (balanced is the
   Default).
 * `isolver-components --gridbench S [--scale F] [--max-ms MS]`: GridBench, the strategy grid alone in a window
   redrawn with worst-case nodes; exits 1 when update p95 + render CPU p95 exceeds `--max-ms`.

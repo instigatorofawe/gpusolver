@@ -62,8 +62,9 @@ changed. Revision 2 addresses an adversarial review; each finding and its resolu
     *Status 2026-12-07:* the token sheet is approved and step 2a (tokens, Warm palette with per-action label
     ink, red–green heat, type scale, `ThemeSync`, the `isolver_token_lint` ratchet) is merged
     ([ux_tokens.md](ux_tokens.md), whose §1 decisions supersede §2.13 and D31). Step 2b, the per-screen
-    migration, is folded into the layout packages L1–L4 (decision 16), which also flip the defaults to the
-    light theme, Warm actions, red–green heat and the four-colour deck.
+    migration, is folded into the layout packages L1–L4 (decision 16), which also move the screens to the light
+    chrome (the theme setting already defaults to light) and flip the palette, heat and deck defaults to Warm,
+    Red–green and four-colour.
 13. **Signing (§3.9, S3a).** Ad-hoc code signing (`GPUSOLVER_CODESIGN_IDENTITY="-"`) by default; Apple
     Developer ID signing and notarization later via `GPUSOLVER_CODESIGN_IDENTITY` and
     `packaging/macos/notarize.sh` (built in S3a). Reason: no Developer ID certificate yet; ad-hoc packages run
@@ -164,7 +165,7 @@ apps/isolver/            (target isolver_gui; executable iSolver.app / isolver-g
 | S0 | contracts C3′ (app-core API) and C10′ (component properties / callbacks); Slint build integration; a prototype that renders the strategy grid at 60 fps while S3 solves on macOS and Linux (Windows deferred, decision 7) | Gate: Slint features (multi-window, menus, shortcuts, tables, text input) verified on macOS and Linux. **Done 2026-12-06** on macOS arm64 and Linux (arm64 Docker; x86-64 by CI): every gate check passes on both; render 1.5 ms CPU per frame on the Mac. Results in gui_s0.md, contracts in gui_contracts.md. Gaps: on-screen macOS frame times not measured (locked screen; offscreen numbers stand in), and no measurement on a GPU Linux desktop (only Xvfb with software GL, about 52 fps while solving) |
 | S1 | app core (port of the Swift `JobModel` / `BrowserModel` logic); shell (windows, menus, tabs, settings, About with Slint attribution); components (port of U2's PokerUI behaviour) | U1 / U2 Swift code (`git show b845c16:apps/mac/...`) and their review fixes (Appendix F) are the spec. **Done 2026-12-06**, verified on macOS arm64 and Linux arm64 (Docker); the CI `gui` job adds Linux x86-64: app core (`AppModel`, `Workspace`, documents, settings v2, G-QoS readout; gui_s1_core.md), shell (document windows, menu bar from one catalog, dialogs, settings, close guard, gate; gui_s1_shell.md), components (PokerUI behaviour in the C10′ components, `isolver-components` gallery and input tests; gui_s1_components.md), integration (the shell on `AppModel` / `Workspace`, components bound, Save Solution, CI; gui_s1_integration.md). At the merge: `gpusolver_app_tests` 85/85, `isolver_shell_tests` 7/7, gate 50 PASS on macOS and 48 on Linux arm64, 0 failures. Contracts: gui_contracts.md §2.2, §3.2. Accepted deviations: below the table |
 | S2 | U3 tree building tab; U4a navigation; U4b views, in Slint | as §6.2, minus the Swift-specific items. **Done 2026-12-06** (branch `s2/integrate`, with the engine follow-ups of eng_followups.md), verified on macOS arm64, Linux arm64 (Docker) and the Linux x86-64 box with CUDA: gate 96 PASS on macOS and 94 on Linux arm64, 0 failures; the end-to-end scenario (`--e2e`, real engine) passes on macOS (hybrid, Metal) and Linux arm64 (cpu), with root EVs within 2e-4 chips of `bench/solve`; `gpusolver_cuda_tests` 33/33 on the RTX 5070. Results: gui_s2_u3.md, gui_s2_u4a.md, gui_s2_u4b.md, gui_s2_integration.md. As built and open: below the table |
-| S3 | I1 integration: **S3a** (error paths, About dialog + notices, portable packaging, CI upload, timer bug report) + **S3b** (end-to-end S3 / S4 performance & latency measurements, memory/FPS benchmarks, G-QoS on macOS and Linux) | **S3a done 2026-12-06** (gui_s3a.md): error paths (no GPU fallback, OOM preflight `> 70%` / `> 95%` with host-side byte accounting + runtime `std::bad_alloc` recovery, invalid spot/ranges, corrupt `.isol`), About dialog with full verbatim third-party notices (SQLite added in wave A `f6e0097`), portable macOS `.app`/`.zip` (ad-hoc signed by default via `GPUSOLVER_CODESIGN_IDENTITY`, `notarize.sh` for Developer ID later) and Linux `.tar.gz` (`$ORIGIN` RPATH; AppImage omitted; no icon yet), CI portable packaging with signature / `--smoke` verification, and `slint_timer_bug.md`. **S3b measured on macOS 2026-12-07** (gui_s3b.md): end to end on S3 / S4 passes (same iterations as `bench/solve`, engine time 0.98–1.05×, root EVs within 1e-4 chips), GridBench, paused navigation and running navigation on S3 pass; S4 frames while solving (p95 ~40 ms) are accepted by decision 19; the S4 ⌘↓ burst and S4 `cpu` running navigation wait for a re-measure now that E7c answers queries before the check. **S3c** (redraw on change): idle solving redraws at the 10 Hz update rate and keeps ≥ 0.98× `bench/solve` throughput on S3. Open: the Linux / CUDA half (gui_s3b.md last section) and a Linux port of `tools/gqos` |
+| S3 | I1 integration: **S3a** (error paths, About dialog + notices, portable packaging, CI upload, timer bug report) + **S3b** (end-to-end S3 / S4 performance & latency measurements, memory/FPS benchmarks, G-QoS on macOS and Linux) | **S3a done 2026-12-06** (gui_s3a.md): error paths (no GPU fallback, OOM preflight `> 70%` / `> 95%` with host-side byte accounting + runtime `std::bad_alloc` recovery, invalid spot/ranges, corrupt `.isol`), About dialog with full verbatim third-party notices (SQLite added in wave A `f6e0097`), portable macOS `.app`/`.zip` (ad-hoc signed by default via `GPUSOLVER_CODESIGN_IDENTITY`, `notarize.sh` for Developer ID later) and Linux `.tar.gz` (`$ORIGIN` RPATH; AppImage omitted; no icon yet), CI portable packaging with signature / `--smoke` verification, and `slint_timer_bug.md`. **S3b measured on macOS 2026-12-07** (gui_s3b.md): end to end on S3 / S4 passes (same iterations as `bench/solve` or within a few, engine time 0.98–1.05×, root EVs within 1e-4 chips), GridBench, paused navigation and running navigation on S3 pass; S4 frames while solving (p95 ~40 ms) are accepted by decision 19; the S4 ⌘↓ burst and S4 `cpu` running navigation wait for a re-measure now that E7c answers queries before the check. **S3c** (redraw on change): idle solving redraws at the 10 Hz update rate and keeps ≥ 0.98× `bench/solve` throughput on S3. Open: the Linux / CUDA half (gui_s3b.md last section) and a Linux port of `tools/gqos` |
 | UX | UX consistency sprint (decision 12): **UX-2a** tokens, palette, lint; **UX-2b** screen migration | **UX-2a done 2026-12-07** (ux_tokens.md); UX-2b is folded into L1–L4 |
 | L | Pio-familiar layout (decision 16, ui_layout_plan.md): **L1** shell and chrome, **L2** Browser, **L3** tree-building tab, **L4** dialogs | next: L1, then L2 ∥ L3, then L4 (≈ 3.1 cycles); then the v0.2 UI packages in the order U7 / U10, U8, U6, U9, U11, U15, U5 (§6.3) |
 
@@ -1587,8 +1588,8 @@ public protocol SolutionLibrary: Sendable {      // v0.2, over gs::api::Store
   check that no worker holds a lock the main thread waits on.
 - **GPU.** River kernels are short; I1 re-checks frame times during river batches with Metal System Trace.
 - **Results (S3b and S3c on macOS, 2026-12-07; numbers in gui_s3b.md).** End to end on S3 / S4 passes (the GUI
-  stops at the same iterations as `bench/solve`, engine time 0.98–1.05×, root EVs within 1e-4 chips);
-  GridBench, paused navigation and running navigation on S3 pass; the harness puts Default at 1.006–1.041×
+  stops at the same iterations as `bench/solve` or within a few, engine time 0.98–1.05×, root EVs within 1e-4
+  chips); GridBench, paused navigation and running navigation on S3 pass; the harness puts Default at 1.006–1.041×
   Max (one round each). S4 frames while solving are about 40 ms at p95: **accepted by decision 19** (Default
   keeps all cores; the ≤ 20 ms criterion holds for S3-sized arenas). The S4 ⌘↓ burst and S4 `cpu` running
   navigation failed once each; since E7c (wave B) the worker answers queries that arrive during a batch before
@@ -2054,12 +2055,12 @@ opening a Standard file with the browse-only arena meets the ≥ 30% memory crit
 folders; favorites and links survive moving the Library folder (they resolve by `SolutionID`); the Pio-familiar
 layouts of ui_layout_plan.md (each L package: light and dark snapshots, every §2.12 shortcut still works, the
 token lint's colour, font and weight counts (T1–T3) and T5 entries at zero after L4, layout `px` (T4) a per-file
-ratchet per ux_tokens.md decision 15); double grid (Pio 3.5) and small layout (Pio 3.12); Range Explorer categories match
-`tests/fixtures/categories/vectors.json` (done in E6); tree edits with an empty list reproduce v0.1 trees bit for
-bit (done in E8); runouts equal per-card node queries (`tests/api/test_api_e9.cpp`, done in E9); the node-locking
-engine passes regret fix-up, lock-aware stop and isomorphism-conflict checks (done in E10 / E10b); locks set in
-the Node Locking window (U11) change the solve as the engine tests specify; EQR, Compare and Strategy+React
-views.
+ratchet per ux_tokens.md decision 15); double grid (Pio 3.5) and small layout (Pio 3.12); Range Explorer categories
+match `tests/fixtures/categories/vectors.json` (done in E6); tree edits with an empty list reproduce v0.1 trees bit
+for bit (done in E8); runouts equal per-card node queries (`tests/api/test_api_e9.cpp`, done in E9); the
+node-locking engine passes regret fix-up, lock-aware stop and isomorphism-conflict checks (done in E10 / E10b);
+locks set in the Node Locking window (U11) change the solve as the engine tests specify; EQR, Compare and
+Strategy+React views.
 
 ### 6.4 v0.3 and later
 
@@ -2069,7 +2070,7 @@ views.
 | E12 | No rivers / No turns saves with on-demand re-solve; strategy-only `SolutionModel` | E7b | 1.5 |
 | E13 + U13 | Solve Subtree from Here…; Round Strategies… with EV cost | E7b | 1.0 + 0.5 |
 | U14 | Job Queue window (boards × template, dry run, overnight batches) and Blockers panel | E7b, E11 | 1.0 |
-| 16-bit `cpu` storage | opt-in 16-bit strategy-state storage for the `cpu` path, f32 stays the default (decision 18; scope in eng_cpu_x86.md §8 item 1: cumulative strategies, then regrets; accuracy against f32 and the pfs references; format recorded in Full saves; hybrid f32 or 16-bit shards decided in the package) | v0.2 | not sized |
+| 16-bit `cpu` storage | opt-in 16-bit strategy-state storage for the `cpu` path, f32 stays the default (decision 18; scope in eng_cpu_x86.md §8 item 1: cumulative strategies, then regrets; accuracy against f32 and the pfs references; format recorded in Full saves; hybrid f32 or 16-bit shards decided in the package) | after v0.2 (E7b format) | not sized |
 
 **v0.3 ≈ 5.5 cycles** (engine 3.5, UI 2.0; was 8.25 before moving E10's 1.25 and U11's 1.5 to v0.2). **v0.4+ (suite,
 rough):** E14 canonicalizer, textures, 1,755-flop weights and `spot_key` v2 (**done 2026-12-06**, 1.0,

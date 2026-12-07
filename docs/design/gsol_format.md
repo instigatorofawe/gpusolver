@@ -256,7 +256,7 @@ damaged state fails the load (`kFormat`, the job `kFailed`) instead of continuin
    Since E8 the tree is built from the stored `tree` section (`ActionTree::from_stored`, structural
    validation; a bad fingerprint or structure → `kFormat`) instead of from the spot, so a spot with
    `tree.edits` opens as saved. Since E7c continuing runs on `cpu` or `hybrid` with the backend options of a
-   fresh solve, and refusals arrive through `Progress::error` with these codes (jobcore.md §3.1). Since E8b /
+   fresh solve, and refusals arrive through `Progress::error` with these codes (jobcore.md §3). Since E8b /
    E10 `tree_provenance` and `locks` are read when present (§4.6). Save As of an opened solution
    (`Solution::save`, E7c) writes a new file from the loaded strategies: Standard from any file, Full only
    from a Full file (its `state/<street>` sections and header `state` are copied unchanged after checking the
