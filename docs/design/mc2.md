@@ -309,3 +309,6 @@ Re-verification:
   39.4, `settle_pots` 2 / 6 / 10 seats 18.6 / 71.4 / 242, 6-max deal 709 ns. A targeted repeat right after
   ran into a load spike (3.3 → 4.4) and gave 3.25 / 1.51 for the two evaluator rows; the same-load A/B above
   settles it.
+* **Formatting:** a last commit runs clang-format over MC2's own sources, bench and tests (layout and include
+  order only). After it, on both machines: build clean (box 0 warnings), the ten `poker_*` tests and the 20
+  header and link guard tests pass.
