@@ -85,8 +85,8 @@ details in docs/design/mp_p4b_tuning.md §5.
   checks wall time to 0.3% pot was 25.5 s (1.17× `cpu`) and 17.34 s (1.73× `cpu`) after per-half syncs.
   - **Done (eng_gpu_br.md):** CUDA evaluations (best response, `current_values`, `root_values`, `average_cfv`)
     now run on the resident river shards with zero shard bytes moved, paired with a power-law predicted check
-    schedule (`CheckSchedule`, default `--check-rule predict`, skipping ~52% of checks across 17 trajectories
-    with 0 late crossings). On S3 QsJh2d `hybrid`: a best response drops from 138–164 ms to **21.4–21.6 ms**
+    schedule (`CheckSchedule`, default `--check-rule predict`, skipping ~52% of checks across 17 trajectories /
+    466 crossings with 0 late crossings — measured, not guaranteed). On S3 QsJh2d `hybrid`: a best response drops from 138–164 ms to **21.4–21.6 ms**
     (`cpu` 43 ms), ms/iteration is unchanged (32.85), wall time with checks to 1 / 0.5 / 0.3% pot drops from
     5.17 / 9.82 / 17.34 s to **2.89 / 4.31 / 6.40 s** (2.71×; **4.36×** `cpu`'s 27.91 s), and peak RSS drops
     from 2.06 GB to 0.78 GB (0.72 GiB). On S4 QsJh2h: best response 569 → **89 ms**, 0.3% pot with checks
@@ -111,11 +111,15 @@ details in docs/design/mp_p4b_tuning.md §5.
 - **x86 CPU finding (pfs_box.md §5).** On the box our `cpu` path only ties pfs in solve time (0.98–1.01× on
   S3, 153.8 vs 151.8 ms/it on S3 QsJh2d; 0.85–1.16× on S4), whereas on the M4 Pro it was 2.1–2.75× faster.
   pfs runs at nearly the same speed on both machines (fp32: 175.6 vs 161 ms/it on S3 QsJh2d), while our `cpu`
-  slows 2.15–2.25× (153.8 vs 68.5 ms/it). The discrete GPU has no shared-SoC interference, so `hybrid` is
-  ~1.7× faster than on the M4 Pro (33.0 vs 56.9 ms/it) and takes 90% of the river boards (86.5% on S4,
-  VRAM-capped). Profiling and optimizing our x86 CPU path (`eng/cpu-x86`) is scheduled after S3b. Small trees
-  fitting in L3 (S2) are slower on the hybrid (0.54×); how the gain depends on VRAM and tree size is in
-  multiplatform.md §5.7.
+  slows 2.15–2.25× (153.8 vs 68.5 ms/it). `pfs_box.md` §5's unprofiled hypothesis is memory bandwidth: our
+  SIMD kernels stream the arena (M4 Pro unified memory vs desktop DDR5), while pfs does more work per byte
+  (making 16-bit storage an open lever). Profiling and optimizing our x86 CPU path (`eng/cpu-x86`) is
+  scheduled after S3b.
+- **Other spots and discrete-GPU scaling.** The discrete GPU has no shared-SoC interference, so `hybrid` is
+  ~1.7× faster than on the M4 Pro (32.8–33.0 vs 56.9 ms/it on S3 QsJh2d) and takes 90% of the river boards.
+  Per-spot hybrid/cpu ratios on the box (solve only): S4 QsJh2h 4.47× (144.8 vs 647 ms/it; VRAM caps the GPU
+  share at 0.865), S3 QsJh2h 4.52×, while the small turn tree S2 is slower on the hybrid (0.54×) because its
+  arena fits in L3 cache. How the gain depends on VRAM and tree size is in multiplatform.md §5.7.
 
 ## 1. Goal
 
@@ -483,9 +487,10 @@ docs/                this plan, results
 * **Configurations**: cpu 1 thread, cpu 8 (P-cores), cpu 12, accel, metal, hybrid, and postflop-solver on the
   same spot.
 * **Procedure (updated 2026-12-06/07, user decision):** **one run per configuration by default** (after
-  warm-up, on AC power, watching thermals / load). Use repeated or interleaved runs (e.g. 3 rounds as in
-  poc_bench.md) only when a result is close to a decision threshold, when a number fails or looks disturbed,
-  or when a regression is suspected. (The original plan wrote "≥ 5 runs, report the median".)
+  warm-up, on AC power). Report sustained throughput, not burst (watch thermals on long runs). Use repeated or
+  interleaved runs (e.g. 3 rounds as in poc_bench.md) only when a result is close to a decision threshold, when
+  a number fails or looks disturbed, or when a regression is suspected. (The original plan wrote "≥ 5 runs,
+  report the median".)
 
 ## 7. Milestones
 
@@ -604,6 +609,8 @@ This repo's exact HU postflop engine is **one engine in a larger suite**:
   1,755 flops, `[4]` 16,432, `[3,1]` 63,193, `[5]` 134,459, `[3,1,1]` 2,554,656, `[2]` 169, `[2,3]`
   1,286,792, `[6]` 962,988, and against Burnside on all 18 PLO4/5/6 specs), 1,755-flop multiplicity weights,
   board-set texture tags and street-transition tags, and `spot_key` v2 (`gs::api::spot_key_v2`; v1 untouched).
+  M1's chance isomorphism was tested for agreement (`e14_canon.md §2.3`) and not re-expressed through it
+  (optional; M1's setup cost is under 1 ms per solve).
 - **Spot and tree description as data**: game format, positions, stacks, pot, rake, board, ranges and bet
   tree in a serializable, engine-neutral form. The same description drives solving, database keys and the
   browser.
@@ -661,24 +668,29 @@ Next items and user decisions (2026-12-06/07):
 1. **S3b (GUI measurements):** end-to-end S3/S4 latency, memory/FPS benchmarks, and G-QoS on macOS and Linux
    (one run per configuration by default unless near a threshold or disturbed; §6).
 2. **x86 CPU profiling and optimization (`eng/cpu-x86`, after S3b):** on the Linux box `cpu` only ties pfs
-   (153.8 vs 151.8 ms/it on S3 QsJh2d) while beating it 2.3× on the M4 Pro; pfs runs at almost the same speed
-   on both, so diagnose and optimize our x86 code path (`pfs_box.md` §5, `multiplatform.md` §8).
-3. **UX consistency sprint (after the current functional round):** design tokens (`primitive -> semantic ->
-   component styles`, no raw `px`/`#hex` outside token files, CI lint), fixed text scale, and Pio-consistent
-   colours and heat maps with a Pio-like light theme default and optional dark theme (`gui.md` decision 12).
-4. **v0.2 remainder (`gui.md` §6.3):**
-   - Engine: **E2b** (values v0.2), **E7c** (new package for E7b follow-ups: hybrid continuation of Full saves
-     including the `JobCore` warm-up check fix, public `Solution::save` for Save As, `JobCore` `build_from_file`
-     errors via `Progress`; note saved iteration at `kReady` already landed in wave A `6114d2f`), **E8** (tree
-     edits), **E10** (node locking — moved into v0.2 from v0.3 per user order), plus wave A follow-ups
-     (`summary/categories` contract & wiring, `Store` indexing of `spot_key` v2 and textures; `v02_wave_a.md`
-     §5). Browse-only open (−48% accounted/committed memory on S3, 0% RSS) is accepted as meeting v0.2's memory
-     criterion; Full saves remain full-precision `f32` (no 16-bit state option planned; 16-bit stays opt-in only
-     anywhere).
-   - UI: U5–U10, U15 (U9 and U10 are unblocked by E9; U9 still needs E8 for edits).
-5. **NLHE preflop MCCFR (M0–M5):** `docs/design/preflop_scope.md`.
-6. **PLO (`docs/design/plo_scope.md`):** starts **after** NLHE preflop M0–M5 (user decision, consistent with
-   `plo_scope.md` §0 and §1.3).
+   (153.8 vs 151.8 ms/it on S3 QsJh2d) while on the M4 Pro it is 2.35× faster per iteration (68.5 vs 161 ms/it,
+   S3 QsJh2d) and 2.1–2.75× to target; pfs runs at almost the same speed on both, so profile and optimize our
+   x86 code path (`pfs_box.md` §5, `multiplatform.md` §8).
+3. **UX consistency sprint (after the current functional round (S3b and wave B), in parallel with wave B's
+   later packages where files don't overlap):** design tokens (`primitive -> semantic -> component styles`, no
+   raw `px`/`#hex` outside token files, CI lint), fixed text scale, and Pio-consistent colours and heat maps
+   with a Pio-like light theme default and optional dark theme (`gui.md` decision 12).
+4. **v0.2 remainder (`gui.md` §6.3; v0.2 total = 12.0 cycles: engine 5.75, UI 6.0, contracts 0.25):**
+   - Engine: **E2b** (values v0.2), **E7c** (0.5 cycles, new package for E7b follow-ups: hybrid continuation of
+     Full saves ~0.25–0.3 including the `JobCore` warm-up check fix, public `Solution::save` for Save As
+     ~0.125, `JobCore` `build_from_file` errors via `Progress` ~0.125; note saved iteration at `kReady` already
+     landed in wave A `6114d2f`), **E8** (tree edits), **E10** (node locking — moved into v0.2 from v0.3 per
+     user order; U11 staying in v0.3 is proposed, to confirm with the user), plus wave A follow-ups
+     (`summary/categories` contract & wiring, `Store` indexing of `spot_key` v2 and textures, and a streaming
+     state writer for Full-save peak memory — S3 2.0 → 3.4 GB, `v02_e7b.md` open issue 4 — **not scheduled**;
+     `v02_wave_a.md` §5). Browse-only open (−48% accounted/committed memory on S3, 0% RSS) is accepted as
+     meeting v0.2's memory criterion; Full saves remain full-precision `f32` (no 16-bit state option planned;
+     16-bit stays opt-in only anywhere).
+   - UI: U5–U10, U15 (U9 and U10 are unblocked by E9; U9 still needs E8 for edits; per the orchestrator's plan,
+     2026-12-06, v0.2 UI packages start after the user approves the UX sprint's token sheet).
+5. **NLHE preflop MCCFR (`preflop_scope.md` M0–M5):** `docs/design/preflop_scope.md`.
+6. **PLO (`docs/design/plo_scope.md`):** starts **after** `preflop_scope.md` M0–M5 (user, 2026-12-06;
+   `plo_scope.md` §8.4, §9.1).
 7. **Later / deferred:** CUDA Graph replay (`multiplatform.md` §5.2), macOS Developer ID signing & notarization
    via `GPUSOLVER_CODESIGN_IDENTITY` and `packaging/macos/notarize.sh` (ad-hoc stays the default), Windows (P5,
    deprioritized).

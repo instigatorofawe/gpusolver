@@ -24,7 +24,7 @@ multithreaded CPU implementation in **wall-clock time to a target exploitability
   hybrid backend (P4b) keeps the GPU's river boards resident in VRAM, and CUDA best responses and evaluations
   run on those resident shards without copying back to the host ([docs/design/eng_gpu_br.md](docs/design/eng_gpu_br.md)).
   On an RTX 5070 + Ryzen 7 9700X (16 threads):
-  * S3 QsJh2d `hybrid` runs at 32.85–33.0 ms per iteration against `cpu`'s 153.8–154.0 ms (4.7×), with a best
+  * S3 QsJh2d `hybrid` runs at 32.85–33.0 ms per iteration against `cpu`'s 153.8–154.3 ms (4.7×), with a best
     response at ~21.5 ms per call (down from 138–164 ms before GPU best response; `cpu` is 43 ms). With the
     predicted check schedule, S3 `hybrid` reaches 0.3% pot in **6.40 s** wall time including checks (17.34 s
     before GPU best response; `cpu` 27.85–27.91 s: **4.35–4.36×** `cpu` with checks); S4 QsJh2h reaches 0.3%
@@ -44,11 +44,13 @@ multithreaded CPU implementation in **wall-clock time to a target exploitability
   navigation with history, the Save Solution sheet and browse mode, browser views (VIEW column, NODE panel,
   combo detail, cell menu), error paths (no GPU, OOM preflight and runtime recovery, invalid spots, corrupt
   `.isol`), the About box with full verbatim third-party notices, and portable macOS/Linux packaging in CI.
-  **S3b** (performance, memory/FPS and G-QoS measurements) is next, followed by a UX consistency sprint
-  (design tokens and Pio-consistent light theme default) and v0.2 UI waves ([docs/design/gui.md](docs/design/gui.md) R3.4).
+  **S3b** (performance, memory/FPS and G-QoS measurements) is next. A **UX consistency sprint** (design tokens
+  and Pio-consistent light theme default) runs after the current functional round (S3b and wave B), in parallel
+  with wave B's later packages where files don't overlap; per the orchestrator's plan (2026-12-06), v0.2 UI
+  packages start after the user approves the token sheet ([docs/design/gui.md](docs/design/gui.md) R3.4, §6.3).
 * **Roadmap.** Postflop GUI (S3b, UX sprint, v0.2 remainder including E7c, E8, E10 and UI waves) → NLHE
-  preflop MCCFR (M0–M5, [docs/design/preflop_scope.md](docs/design/preflop_scope.md)) → PLO starts after NLHE
-  preflop M0–M5 ([docs/design/plo_scope.md](docs/design/plo_scope.md)).
+  preflop MCCFR (`preflop_scope.md` M0–M5, [docs/design/preflop_scope.md](docs/design/preflop_scope.md)) → PLO
+  starts after `preflop_scope.md` M0–M5 (user, 2026-12-06; [docs/design/plo_scope.md](docs/design/plo_scope.md) §8.4, §9.1).
 
 ## Requirements
 
@@ -168,7 +170,7 @@ are done:
 * S3a: error paths (no GPU / hybrid fallback, OOM preflight `> 70%` / `> 95%` with host-side byte accounting
   and runtime `std::bad_alloc` recovery, invalid ranges and spot fields, corrupt/unsupported `.isol`), the
   About dialog with full verbatim third-party notices, portable macOS and Linux packaging, CI package upload,
-  and an upstream bug report for Slint 1.19.1's `TimerList` use-after-free ([docs/design/slint_timer_bug.md](docs/design/slint_timer_bug.md)).
+  and a bug report written for upstream (not filed yet) for Slint 1.19.1's `TimerList` use-after-free ([docs/design/slint_timer_bug.md](docs/design/slint_timer_bug.md)).
 
 It needs Rust (rustc >= 1.95 for Slint 1.19; Slint is fetched at a pinned tag) and, on Linux, fontconfig and
 xkbcommon headers. The first build compiles Slint (about 2 minutes on an M-series Mac).
@@ -214,11 +216,14 @@ tools/packaging/rust_notices.sh build/gui
 cpack --config build/gui/CPackConfig.cmake -G TGZ -B build/gui/dist
 ```
 
-On macOS, `iSolver.app` and `bin/isolver` are ad-hoc signed by default (`GPUSOLVER_CODESIGN_IDENTITY="-"`).
-For signed and notarized Developer ID releases, configure with
+On macOS, `iSolver.app` is ad-hoc signed by default (`GPUSOLVER_CODESIGN_IDENTITY="-"`) at build and
+install/cpack time, and `bin/isolver` is signed at install/cpack time (not in the build tree). Ad-hoc packages
+run on the build machine, while Gatekeeper rejects them on other Macs (`gui_s3a.md` open issue 2). For signed
+and notarized Developer ID releases, configure with
 `-DGPUSOLVER_CODESIGN_IDENTITY="Developer ID Application: ..."` and run `packaging/macos/notarize.sh` on the
-CPack `.zip` after `cpack` (it unpacks, signs with Hardened Runtime + timestamp, submits to `notarytool`,
-staples `iSolver.app`, and re-zips). Standard Linux packages are CPU-only (`GPUSOLVER_ENABLE_CUDA=OFF`).
+CPack `.zip` after `cpack` with `GPUSOLVER_CODESIGN_IDENTITY` and `GPUSOLVER_NOTARY_PROFILE` set in the
+environment (it unpacks, signs with Hardened Runtime + timestamp, submits to `notarytool`, staples
+`iSolver.app`, and re-zips). Standard Linux packages are CPU-only (`GPUSOLVER_ENABLE_CUDA=OFF`).
 
 ## How the Metal shaders are built
 
