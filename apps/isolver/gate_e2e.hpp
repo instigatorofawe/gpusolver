@@ -12,16 +12,27 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace isolver {
 
 class App;
 
-// Writes the scenario's spot (<dir>/docs/e2e_flop.ispot) and returns it.
-std::filesystem::path prepare_e2e(const std::string& dir);
+// S3b (I1 measurements): the scenario on a given spot. With `spot` (a gs.spotdoc/1 .ispot or a gs.spot/1
+// .json, e.g. schemas/examples/S4_QsJh2h.ispot) it solves that spot instead of the small flop, to each of
+// `targets` in turn (Go to the first; when it finishes, Tab 1's accuracy is set to the next and Go continues
+// the same solve), with no time limit on the solve; every target's iterations, exploitability, engine time
+// and wall time go to e2e_result.json. A flop without an isomorphic turn card (rainbow) browses a plain one.
+struct E2EOptions {
+  std::filesystem::path spot;   // empty: the built-in small flop (target 0.1% pot)
+  std::vector<double> targets;  // % pot; empty: 0.1 for the small flop, 1, 0.5, 0.3 for a given spot
+};
+
+// Writes the scenario's spot (<dir>/docs/e2e_flop.ispot, or <dir>/docs/<spot's stem>.ispot) and returns it.
+std::filesystem::path prepare_e2e(const std::string& dir, const E2EOptions& opts = {});
 
 // Starts the app and the scenario; quits the event loop when done. The counter holds the number of failed
 // checks once the event loop has returned (-1 if the scenario never finished).
-std::shared_ptr<int> run_e2e(App& app, const std::string& dir);
+std::shared_ptr<int> run_e2e(App& app, const std::string& dir, const E2EOptions& opts = {});
 
 }  // namespace isolver

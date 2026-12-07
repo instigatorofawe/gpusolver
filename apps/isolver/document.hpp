@@ -88,6 +88,8 @@ class Document {
   // ---- Instrumentation (gate, --measure).
   std::function<void()> on_first_grid;
   std::function<void(const std::string&)> on_event;  // every command / callback
+  // After a new browser snapshot is on the window (the grid and views applied; S3b's latency probe).
+  std::function<void(const gs::app::BrowserSnapshot&)> on_snapshot_applied;
   int grid_updates() const { return grid_updates_; }
   FrameProbe& probe() { return probe_; }
   void start_autostart();  // Build, then Go when Ready (--measure / gate / CLI flags)

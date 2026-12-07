@@ -2,10 +2,11 @@
 // .isol solutions in browse mode), the §2.12 menu bar, Settings, About, the keyboard-shortcut sheet; plus
 // the self-terminating smoke run, the feature gate and the component gallery for CI.
 //
-//   isolver-gui [FILE...] [--engine ID] [--backend B] [--threads N] [--target PCT] [--max-iters N]
-//               [--autostart] [--measure S] [--auto-quit S] [--snapshot FILE.png] [--report FILE]
-//               [--config-dir DIR] [--file-dialog KIND] [--no-restore]
-//               [--smoke] [--gate DIR] [--gallery]
+//   isolver-gui [FILE...] [--engine ID] [--backend B] [--threads N] [--profile P] [--target PCT]
+//               [--max-iters N] [--autostart] [--measure S] [--auto-quit S] [--snapshot FILE.png]
+//               [--report FILE] [--config-dir DIR] [--file-dialog KIND] [--no-restore]
+//               [--smoke] [--gate DIR] [--e2e DIR [--e2e-spot FILE] [--e2e-targets LIST]]
+//               [--perf DIR [--perf-spot FILE] [--perf-window S]] [--gallery]
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -22,6 +23,7 @@
 #include "document.hpp"
 #include "gate.hpp"
 #include "gate_e2e.hpp"
+#include "gate_perf.hpp"
 
 #if defined(_WIN32)
 #include <process.h>
@@ -41,6 +43,7 @@ const char* const kUsage =
     "  --engine ID          engine id (default hu_postflop; hu_postflop_stub for a synthetic solve)\n"
     "  --backend B          hybrid or cpu (default: the document's)\n"
     "  --threads N          solver threads (default: all)\n"
+    "  --profile P          performance profile: balanced (the Default), max or background\n"
     "  --target PCT         stop at this exploitability, %% of the pot\n"
     "  --max-iters N        iteration cap\n"
     "  --autostart          Build, then Go, in every opened spot\n"
@@ -56,6 +59,13 @@ const char* const kUsage =
     "  --gate DIR           run the S1 feature gate; screenshots and its config dir go to DIR\n"
     "  --e2e DIR            run the end-to-end scenario on a small flop (real engine): Build, Go, browse, save,\n"
     "                       reopen; screenshots, its config dir and e2e_result.json go to DIR\n"
+    "  --e2e-spot FILE      the e2e scenario on this spot (.ispot / gs.spot/1 .json) instead of the small flop,\n"
+    "                       solved to each --e2e-targets value in turn (default 1,0.5,0.3), no time limit\n"
+    "  --e2e-targets LIST   comma-separated targets, %% pot\n"
+    "  --perf DIR           the responsiveness scenario (frames, navigation latency while solving and stopped,\n"
+    "                       ⌘↓ bursts, throughput); perf_result.json goes to DIR\n"
+    "  --perf-spot FILE     its spot (default schemas/examples/S3_QsJh2h.ispot)\n"
+    "  --perf-window S      its measurement window while solving (default 30)\n"
     "  --gallery            show every C10' component with sample data\n";
 
 double num(const char* flag, const char* v) {
@@ -164,7 +174,9 @@ fs::path temp_config_dir(const char* what) {
 
 int main(int argc, char** argv) {
   isolver::LaunchOptions o;
-  std::string gate_dir, e2e_dir;
+  std::string gate_dir, e2e_dir, perf_dir;
+  isolver::E2EOptions e2e_opts;
+  isolver::PerfOptions perf_opts;
   bool gallery = false, smoke = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -208,6 +220,34 @@ int main(int argc, char** argv) {
       gate_dir = value("--gate");
     else if (a == "--e2e")
       e2e_dir = value("--e2e");
+    else if (a == "--e2e-spot")
+      e2e_opts.spot = fs::absolute(value("--e2e-spot"));
+    else if (a == "--e2e-targets") {
+      std::string list = value("--e2e-targets");
+      for (size_t p = 0; p <= list.size();) {
+        const size_t q = std::min(list.find(',', p), list.size());
+        if (q > p) e2e_opts.targets.push_back(num("--e2e-targets", list.substr(p, q - p).c_str()));
+        p = q + 1;
+      }
+    } else if (a == "--perf")
+      perf_dir = value("--perf");
+    else if (a == "--perf-spot")
+      perf_opts.spot = fs::absolute(value("--perf-spot"));
+    else if (a == "--perf-window")
+      perf_opts.window_s = num("--perf-window", value("--perf-window"));
+    else if (a == "--profile") {
+      const std::string p = value("--profile");
+      if (p == "balanced" || p == "default")
+        o.perf = gs::api::Performance::kBalanced;
+      else if (p == "max")
+        o.perf = gs::api::Performance::kMax;
+      else if (p == "background")
+        o.perf = gs::api::Performance::kBackground;
+      else {
+        std::fprintf(stderr, "isolver-gui: --profile: balanced, max or background, not %s\n", p.c_str());
+        return 2;
+      }
+    }
     else if (a == "--smoke")
       smoke = true;
     else if (a == "--gallery")
@@ -243,10 +283,21 @@ int main(int argc, char** argv) {
       fs::create_directories(e2e_dir);
       e2e_dir = fs::absolute(e2e_dir).lexically_normal().string();
       if (o.config_dir.empty()) o.config_dir = fs::path(e2e_dir) / "config";
-      if (o.auto_quit_s <= 0) o.auto_quit_s = 150;
+      if (o.auto_quit_s <= 0) o.auto_quit_s = e2e_opts.spot.empty() ? 150 : 3600;  // a large spot to 0.3%
       o.file_dialog = "inapp";
-      o.files = {isolver::prepare_e2e(e2e_dir)};
+      o.files = {isolver::prepare_e2e(e2e_dir, e2e_opts)};
       o.library_root = fs::path(e2e_dir) / "library";
+      o.autostart = false;
+      o.restore_state = false;
+    }
+    if (!perf_dir.empty()) {  // as the e2e scenario
+      fs::create_directories(perf_dir);
+      perf_dir = fs::absolute(perf_dir).lexically_normal().string();
+      if (o.config_dir.empty()) o.config_dir = fs::path(perf_dir) / "config";
+      if (o.auto_quit_s <= 0) o.auto_quit_s = 900 + perf_opts.window_s;
+      o.file_dialog = "inapp";
+      o.files = {isolver::prepare_perf(perf_dir, perf_opts)};
+      o.library_root = fs::path(perf_dir) / "library";
       o.autostart = false;
       o.restore_state = false;
     }
@@ -274,7 +325,9 @@ int main(int argc, char** argv) {
     if (!gate_dir.empty()) {
       gate_failures = isolver::run_gate(app, gate_dir);
     } else if (!e2e_dir.empty()) {
-      gate_failures = isolver::run_e2e(app, e2e_dir);
+      gate_failures = isolver::run_e2e(app, e2e_dir, e2e_opts);
+    } else if (!perf_dir.empty()) {
+      gate_failures = isolver::run_perf(app, perf_dir, perf_opts);
     } else {
       app.start();
     }
@@ -314,7 +367,7 @@ int main(int argc, char** argv) {
     }
     const int code = app.run();
     if (gate_failures && *gate_failures != 0) {
-      std::fprintf(stderr, "isolver-gui: %s %s\n", e2e_dir.empty() ? "gate" : "e2e",
+      std::fprintf(stderr, "isolver-gui: %s %s\n", !perf_dir.empty() ? "perf" : e2e_dir.empty() ? "gate" : "e2e",
                    *gate_failures < 0 ? "did not finish" : "failed");
       return 1;
     }

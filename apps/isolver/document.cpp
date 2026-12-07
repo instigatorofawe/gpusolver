@@ -896,6 +896,7 @@ void Document::apply_browser() {
   const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   probe_.note_update(ms);
   probe_.note_latency(s->latency_ms);
+  if (on_snapshot_applied) on_snapshot_applied(*s);
   if (!first_grid_) {
     first_grid_ = true;
     if (on_first_grid) on_first_grid();
