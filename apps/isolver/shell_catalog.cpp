@@ -345,7 +345,7 @@ std::string ShellCommand::menu_title() const {
   return t;
 }
 
-// The tab strip (L1, layout.md §3.1): short functional tab labels.
+// The tab strip (L1, gui.md §2.1 "Window chrome"): short functional tab labels.
 constexpr std::array kTabs = {
     DocumentTab{"view.tab.browser", gs::app::Tab::kBrowser, "Browser", "Browse the strategies of the tree"},
     DocumentTab{"view.tab.tree", gs::app::Tab::kTree, "Postflop Tree Building and Calculations",
@@ -466,11 +466,21 @@ bool shortcut_is_text_editing(const Shortcut& s) {
          (!s.shift || s.key == "Z" || s.key.find("Arrow") != std::string_view::npos);
 }
 
+std::string menu_path(std::string_view id, ShellMenu m, gs::app::Platform p) {
+  if (p != gs::app::Platform::kMac) {
+    if (id == "app.settings") return "Settings";
+    if (id == "app.quit") return "File";
+    if (id == "app.about") return "Help";
+    if (m == M::kWindow) return "View ▸ Window";
+  }
+  return std::string(shell_menu_title(m));
+}
+
 std::vector<CheatRow> cheat_rows(std::string_view filter, int column, bool ascending, gs::app::Platform p) {
   std::vector<CheatRow> rows;
   for (const auto& s : kSystem) {
     if (s.mac_only && p != gs::app::Platform::kMac) continue;
-    rows.push_back({std::string(shell_menu_title(s.menu)), std::string(s.title),
+    rows.push_back({menu_path("", s.menu, p), std::string(s.title),
                     gs::app::shortcut_text(s.shortcut, p), ""});
   }
   for (const auto& c : all_commands()) {
@@ -479,7 +489,7 @@ std::vector<CheatRow> cheat_rows(std::string_view filter, int column, bool ascen
     if (!c.extra_keys.empty() && c.id != "nav.action") keys += keys.empty() ? c.extra_keys : "  /  " + c.extra_keys;
     std::string title = c.title;
     if (c.later()) title += " (" + c.since + ")";
-    rows.push_back({std::string(shell_menu_title(c.menu)), title, keys, c.pio});
+    rows.push_back({menu_path(c.id, c.menu, p), title, keys, c.pio});
   }
   if (!filter.empty()) {
     const std::string f = lower(std::string(filter));

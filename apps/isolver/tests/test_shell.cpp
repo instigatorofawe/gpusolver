@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 #include <string_view>
@@ -60,7 +61,7 @@ TEST(shell_catalog_matches_core) {
   }
 }
 
-// L1 (layout.md §3.1): the menu bar in the familiar order (Favorites after Edit), and the tab strip with
+// L1 (gui.md §2.12 "Menu order"): the menu bar in the familiar order (Favorites after Edit), and the tab strip with
 // Browser first, its ⌘1 / ⌘2 in strip order.
 TEST(shell_menu_order_and_tabs) {
   std::string titles;
@@ -83,6 +84,51 @@ TEST(shell_menu_order_and_tabs) {
   for (const auto& slot : menu_layout())
     if (slot.menu == ShellMenu::kView) view.push_back(slot.id);
   CHECK(view.size() >= 2 && view[0] == "view.tab.browser" && view[1] == "view.tab.tree");
+}
+
+// L1: both menu bars of document_window.slint in the familiar order (the gate reads the native bar on macOS
+// only), and the Keyboard Shortcuts window naming the menus each platform shows.
+TEST(shell_menu_bar_per_platform) {
+  std::ifstream in(std::string(GPUSOLVER_SOURCE_DIR) + "/apps/isolver/ui/document_window.slint");
+  CHECK(in.good());
+  std::string line, mac, other, pending;
+  bool in_bar = false;
+  int pending_for = 0;  // 1 both, 2 macOS only, 3 others only
+  while (std::getline(in, line)) {
+    if (line == "    MenuBar {") in_bar = true;
+    else if (in_bar && line == "    }") break;
+    if (!in_bar) continue;
+    if (line.starts_with("        ") && !line.starts_with("         ") && line.ends_with("Menu {"))
+      pending_for = line.find("if !PlatformInfo.macos:") != std::string::npos ? 3
+                    : line.find("if PlatformInfo.macos:") != std::string::npos ? 2
+                                                                               : 1;
+    else if (pending_for && line.starts_with("            title: \"")) {
+      const size_t a = line.find('"') + 1;
+      const std::string t = line.substr(a, line.find('"', a) - a);
+      if (pending_for != 3) mac += t + " ";
+      if (pending_for != 2) other += t + " ";
+      pending_for = 0;
+    }
+  }
+  if (mac != "File Edit Favorites View Navigate Tree Solver Analysis Window Help ")
+    ::gs::test::report(__FILE__, __LINE__, "macOS menu bar: " + mac);
+  if (other != "File Edit Favorites View Navigate Tree Solver Analysis Settings Help ")
+    ::gs::test::report(__FILE__, __LINE__, "Linux menu bar: " + other);
+
+  auto menu_of = [](gs::app::Platform p, std::string_view title) {
+    for (const auto& r : cheat_rows("", -1, true, p))
+      if (r.title == title) return r.menu;
+    return std::string("?");
+  };
+  using gs::app::Platform;
+  CHECK(menu_of(Platform::kMac, "Settings...") == "iSolver");
+  CHECK(menu_of(Platform::kMac, "Quit iSolver") == "iSolver");
+  CHECK(menu_of(Platform::kMac, "Minimize") == "Window");
+  CHECK(menu_of(Platform::kOther, "Settings...") == "Settings");
+  CHECK(menu_of(Platform::kOther, "Quit iSolver") == "File");
+  CHECK(menu_of(Platform::kOther, "Minimize") == "View ▸ Window");
+  CHECK(menu_of(Platform::kOther, "Browser") == "View");
+  for (const auto& r : cheat_rows("", -1, true, Platform::kOther)) CHECK(r.menu != "iSolver" && r.menu != "Window");
 }
 
 // L1: the status bar's texts.
