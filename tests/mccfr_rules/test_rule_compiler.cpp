@@ -399,6 +399,32 @@ TEST(mccfr_rules_deep_lines) {
         has(endless.diagnostics, Diagnostic::kError, "/tree/preflop", "CompileOptions::max_depth"));
 }
 
+// A raise size past every stack (any number of digits is schema-valid) is dropped on every platform: no
+// out-of-range float-to-integer conversion.
+TEST(mccfr_rules_huge_size) {
+  const std::string spot =
+      R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":100,"sb":50},"seats":[{"id":"A","stack":10000},)"
+      R"({"id":"B","stack":10000}],"start":{"street":"preflop"},"tree":{"kind":"rules","preflop":[)"
+      R"({"when":{"level":0},"allow":["fold","call","check","raise"],"raise":["99999999999999999999999bb"]},)"
+      R"({"allow":["fold","call","check"]}]}})";
+  // The third: 1e308 bb per caller is inf in chips, and inf x 0 callers at the root is NaN.
+  for (const std::string& size :
+       {std::string("99999999999999999999999bb"), std::string("9999999999999999999999999999999999999x"),
+        "1c+1" + std::string(308, '0') + "bb/caller"}) {
+    std::string s = spot;
+    s.replace(s.find("99999999999999999999999bb"), 25, size);
+    const CompileResult r = compile_json(s);
+    CHECK(r.ok);
+    if (!r.ok) continue;
+    std::string root;
+    for (const Edge& e : r.tree.edges(0)) root += PreflopTree::token(e) + " ";
+    CHECK(root == "F C ");
+    const PathWalk w = r.tree.walk("C");
+    CHECK(w.error == PathWalk::kOk);
+    if (w.error == PathWalk::kOk) CHECK_EQ(r.tree.edges(w.line.back()).size(), size_t(1));
+  }
+}
+
 // Settings, not structure: open_limps and max_postflop_players change the tree of the same rule list.
 TEST(mccfr_rules_settings) {
   const json g = golden();

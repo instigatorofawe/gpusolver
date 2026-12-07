@@ -229,9 +229,16 @@ class RuleCompiler {
     return true;
   }
 
+  // Nearest multiple of the chip unit, halves up. A size beyond any stack (the schema allows any number of
+  // digits; inf or NaN from a huge value) saturates at 2^53 chips, past every effective all-in, so it is
+  // dropped as the interpreter drops it: never an out-of-range float-to-integer conversion (undefined
+  // behaviour that wraps on x86-64 and saturates on arm64).
   int64_t round_chips(double x) const {
+    constexpr double kHuge = 9007199254740992.0;  // 2^53
     const double unit = double(sp_.chip_unit);
-    return int64_t(std::floor(x / unit + 0.5)) * sp_.chip_unit;  // nearest multiple, halves up
+    const double q = std::floor(x / unit + 0.5);
+    if (!(q * unit < kHuge)) return int64_t(kHuge);
+    return int64_t(q) * sp_.chip_unit;
   }
 
   // rules_tree.py legal_actions: canonical order fold, check, call, raises ascending, all-in.
