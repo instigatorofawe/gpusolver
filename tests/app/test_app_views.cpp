@@ -45,7 +45,7 @@ TEST(app_views_view_column) {
   in.seats = {{0, "BB", "OOP"}, {1, "BTN", "IP"}};
   in.platform = Platform::kMac;
   const ViewColumn c = view_column(in);
-  // The seven view buttons in Pio's order with ours added (gui.md §2.5): EQR and Compare EV are v0.2.
+  // The seven view buttons in Pio's order with ours added (gui.md §2.5): EQR and Compare are v0.2.
   CHECK_EQ(c.modes.size(), size_t(7));
   const std::vector<std::string> ids = {"view.mode.strategy", "view.mode.strategy_ev", "view.mode.ev",
                                         "view.mode.equity",   "view.mode.eqr",         "view.mode.range",

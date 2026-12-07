@@ -51,7 +51,7 @@ struct ViewOption {
 };
 
 struct ViewColumn {
-  std::vector<ViewOption> modes;    // Strategy, Strategy+EV, EV, Equity, EQR (v0.2), Range, Compare EV (v0.2)
+  std::vector<ViewOption> modes;    // Strategy, Strategy+EV, EV, Equity, EQR (v0.2), Range, Compare (v0.2)
   std::vector<ViewOption> players;  // Actor, OOP, IP, Both (v0.2)
   std::vector<ViewOption> units;    // chips, % pot, bb
   std::vector<ViewOption> freqs;    // combo, real (both v0.2: the combo-weighted frequency is what v0.1 shows)

@@ -74,7 +74,7 @@ ViewColumn view_column(const ViewColumnInput& in) {
   mode("view.mode.equity", ViewMode::kEquity, "Equity heat map: showdown share against the opponent's range");
   c.modes.push_back(later("view.mode.eqr", "EQR", kAltPrimary("Digit5"), p));
   mode("view.mode.range", ViewMode::kRange, "Range: weight in range at this node");
-  c.modes.push_back(later("view.mode.compare_ev", "Compare EV", kAltPrimary("Digit7"), p));
+  c.modes.push_back(later("view.mode.compare_ev", "Compare", kAltPrimary("Digit7"), p));
 
   using K = GridSelection::Kind;
   const bool actor = v.grid.kind != K::kSeat;

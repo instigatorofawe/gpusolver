@@ -23,7 +23,7 @@ const char* mode_title(ViewMode m) {
     case ViewMode::kRange:
       return "Range";
     case ViewMode::kCompareEv:
-      return "Compare EV";
+      return "Compare";  // L2 B10: Pio's word
   }
   return "";
 }
