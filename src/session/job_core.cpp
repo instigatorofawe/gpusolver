@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "gpusolver/thread_pool.hpp"
+#include "session/check_schedule.hpp"
 #include "session/uuid.hpp"
 
 namespace gs::session {
@@ -323,6 +324,9 @@ void JobCore::do_build() noexcept {
   ms_per_iteration_ = 0;
   measure_s_ = 0;
   last_measured_it_ = 0;
+  next_fine_it_ = 0;
+  next_fine_target_ = 0;
+  checks_.clear();
   values_it_published_ = 0;
   last_metric_.reset();
   board_.update([](api::Progress& p) {
@@ -411,6 +415,12 @@ void JobCore::run_batch() noexcept {
     uint32_t k = opts_.fixed_batch > 0     ? opts_.fixed_batch
                  : ms_per_iteration_ > 0 ? uint32_t(std::max(1.0, std::round(opts_.batch_ms / ms_per_iteration_)))
                                          : 1;
+    // Near the target, a time-sized batch ends at the predicted check (check_schedule.hpp), so the check is not
+    // late by the rest of the batch, nor after an average restart that hides the crossing.
+    if (opts_.predict_checks && opts_.fixed_batch == 0 && last_metric_ &&
+        *last_metric_ <= opts_.fine_ratio * tg.target_metric && tg.target_metric == next_fine_target_ &&
+        next_fine_it_ > it0)
+      k = std::min(k, next_fine_it_ - it0);
     if (tg.max_iterations > 0) k = std::min(k, tg.max_iterations > it0 ? tg.max_iterations - it0 : 1u);
     {
       std::string go;
@@ -438,13 +448,17 @@ void JobCore::run_batch() noexcept {
     const uint32_t it = backend_->iteration();
 
     // Exploitability schedule (bench/solve's check rule with a time budget): every check_every iterations;
-    // near the target (metric <= fine_ratio x target) after every batch, as long as measuring has taken at most
-    // measure_budget of the run time, so a best response (~1 iteration of work) never dominates the solve.
+    // near the target (metric <= fine_ratio x target) after a batch, as long as measuring has taken at most
+    // measure_budget of the run time, so a best response (~1 iteration of work) never dominates the solve, and
+    // (predict_checks) once the iteration predicted from the measurements so far is reached
+    // (check_schedule.hpp: a share of the predicted distance to the target; every batch without a trend).
     const bool fine = last_metric_ && *last_metric_ <= opts_.fine_ratio * tg.target_metric;
     const bool in_budget = simulated || measure_s_ <= opts_.measure_budget * run_elapsed_s_;
+    const bool due = !opts_.predict_checks || it >= next_fine_it_ || tg.target_metric != next_fine_target_;
     const bool at_cap = tg.max_iterations > 0 && it >= tg.max_iterations;
     const bool timed_out = tg.max_seconds > 0 && run_elapsed_s_ >= tg.max_seconds;
-    const bool measure = (fine && in_budget) || at_cap || timed_out || it - last_measured_it_ >= opts_.check_every;
+    const bool measure =
+        (fine && in_budget && due) || at_cap || timed_out || it - last_measured_it_ >= opts_.check_every;
     api::MetricVec metrics;
     std::string reason;
     if (measure) {
@@ -459,6 +473,10 @@ void JobCore::run_batch() noexcept {
       if (const api::Metric* m = find_metric(metrics, backend_->primary_metric())) {
         last_metric_ = m->value;
         if (m->value <= tg.target_metric) reason = "accuracy reached";
+        if (checks_.empty() || checks_.back().first < it) checks_.push_back({it, m->value});
+        next_fine_target_ = tg.target_metric;
+        next_fine_it_ = it + CheckSchedule::step(checks_, it, tg.target_metric, CheckSchedule::kSafety,
+                                                 std::max<uint32_t>(opts_.check_every, 1));
       }
     }
     if (reason.empty() && at_cap) reason = "max iterations";

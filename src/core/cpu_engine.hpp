@@ -5,7 +5,8 @@
 // per-thread workspaces, f64 chance sums in a fixed order. The hybrid backend (docs/design/m6.md) adds a
 // RiverOffload: in training traversals a fixed share of the river boards of every turn board is solved by
 // another device (the GPU), whose per-(river board, subtree root) root values the engine then sums in f64
-// in board order like its own. Evaluation traversals (best response, root values) always run on the CPU.
+// in board order like its own. Evaluation traversals (best response, average-profile values) use the same
+// split when the device can run them (offload_eval; docs/design/eng_gpu_br.md), else the CPU alone.
 #pragma once
 
 #include <array>
@@ -47,13 +48,14 @@ struct VectorAlignedAllocator {
   }
 };
 
-// Another device that solves the river subtrees of some river boards in training traversals.
+// Another device that solves the river subtrees of some river boards in training traversals (and, with
+// CpuEngine::offload_eval, in evaluation traversals: mode kAverage / kBestResponse).
 class RiverOffload {
  public:
   virtual ~RiverOffload() = default;
-  // Called by one participant per training traversal of `p`, after the upper top-down levels (the turn
-  // chance nodes' reach rows are final) and before any task of the river level. Starts every part.
-  virtual void submit(int p) = 0;
+  // Called by one participant per offloaded traversal of `p` in `mode`, after the upper top-down levels (the
+  // turn chance nodes' reach rows are final) and before any task of the river level. Starts every part.
+  virtual void submit(int p, Mode mode) = 0;
   // Run by the first participant to reach the river level after submit(), while the others start the
   // river tasks: lets the device's submission path make progress (may block briefly).
   virtual void settle() {}
@@ -162,9 +164,13 @@ class CpuEngine {
   RiverPlan cpu_plan;  // every river board on the CPU (CpuSolver, and evaluation in the hybrid)
   RiverPlan off_plan;  // training traversals with an offload
   RiverOffload* offload = nullptr;
+  // Evaluation traversals (kAverage, kBestResponse) also hand the offloaded boards to `offload` (the device
+  // reads the river cumulative strategies it holds); false: they run every river board on the CPU (cpu_plan).
+  bool offload_eval = false;
   OffloadPlan oplan;
-  // Training traversals with an offload: per participant, time in CPU river tasks and in offload tasks
-  // (waiting for the device included); the master's wall time of the river level.
+  // Training traversals with an offload (evaluation traversals are not counted): per participant, time in CPU
+  // river tasks and in offload tasks (waiting for the device included); the master's wall time of the river
+  // level.
   struct alignas(kCacheLine) WorkerStats {
     int64_t river_ns = 0, offload_ns = 0;
   };

@@ -9,8 +9,11 @@
 //   iterations and on fixed profiles, compared on converged values beyond).
 // * Deterministic for a given configuration: which boards go to the GPU depends only on gpu_fraction and the
 //   tree, never on timing or the thread count.
-// * Best response, exploitability and root values run on the CPU (CpuSolver's code): for a fixed profile
-//   they are exactly CpuSolver's.
+// * Best response, exploitability and the average profile's values (current_values, root_values,
+//   average_cfv): on Metal they run on the CPU (CpuSolver's code), so for a fixed profile they are exactly
+//   CpuSolver's. On CUDA (a device that keeps the shards in its own memory) the device solves its river boards
+//   in these traversals too (gpu_evaluation, docs/design/eng_gpu_br.md), so no shard is copied back; the values
+//   then differ from CpuSolver's in the last bits like the training's (terminal sums).
 // * A river-root spot, or a fraction that rounds to no board, runs CPU-only (no device object is created).
 // * iterate() creates no device object other than the per-part submissions (Metal: one command buffer +
 //   encoder per part and traversal), and does not allocate on our side.
@@ -67,6 +70,12 @@ struct HybridSolverOptions {
   // which depends on what else runs on the GPU: set it for a reproducible board split. A budget above the free
   // memory is capped to it. Ignored by Metal (unified memory: the arena is the GPU's buffer).
   size_t gpu_memory_budget = 0;
+  // Evaluations under the average profile (best_response_values, current_values, root_values, average_cfv)
+  // run the GPU's river boards on the device when it can (CUDA: from the resident shards, so nothing is copied
+  // back; docs/design/eng_gpu_br.md); false, or a device without evaluation kernels (Metal), runs them on the
+  // CPU after syncing the shards' cumulative strategies back. Changes values only in the last bits
+  // (set_gpu_evaluation switches it between calls).
+  bool gpu_evaluation = true;
 };
 // Default share of the river boards on the GPU: Metal (unified memory; CPU and GPU share the SoC, m6.md §5),
 // and CUDA (a discrete GPU several times faster than the CPU on river subtrees; mp_p4b_tuning.md).
@@ -142,6 +151,10 @@ class HybridSolver final : public Solver {
   bool gpu_enabled() const;  // false: CPU-only (river root, or no board on the GPU)
   double gpu_fraction() const;  // effective: GPU river boards / all river boards
   int gpu_lanes() const;        // effective terminal lanes (0 if CPU-only)
+  // Evaluations on the device (HybridSolverOptions::gpu_evaluation): effective (false without a GPU or on a
+  // device without evaluation kernels); the setter applies from the next evaluation.
+  bool gpu_evaluation() const;
+  void set_gpu_evaluation(bool on);
   HybridStats stats() const;
   void reset_stats();
   // GPU buffers we allocate (programs, items, outputs, workspaces, tables; CUDA: also the resident shards and

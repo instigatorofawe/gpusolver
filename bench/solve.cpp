@@ -36,6 +36,13 @@
 //                           that fit, 4 for SRP ranges)
 //   --gpu-budget MIB        hybrid with CUDA: device memory the hybrid may use (gpu_memory_budget; lowers the
 //                           fraction to fit). Default: the free device memory less a reserve
+//   --cpu-eval              hybrid: best responses and values on the CPU after a shard sync (gpu_evaluation
+//                           off; the behaviour before docs/design/eng_gpu_br.md). Default: on the device when it
+//                           has evaluation kernels (CUDA); Metal always evaluates on the CPU
+//   --compare-eval          hybrid with device evaluations: at every check also compute the best responses
+//                           (and, raked, the values) on the CPU path, and the root values at the end; prints
+//                           "  cmp ..." lines and adds eval_cmp_br / eval_cmp_expl / eval_cmp_ev (largest
+//                           |device - cpu| / pot) to RESULT. Outside all timings
 //   --qos interactive|initiated|utility   cpu / hybrid: QoS of the pool and the caller (default
 //                           user-interactive)
 //   --bits                  also print every check's exploitability as a hex float, and at the end a BITS
@@ -46,14 +53,28 @@
 //   --targets 1,0.5,0.3     exploitability targets, % of the starting pot (tokens kept verbatim in RESULT)
 //   --max-iters N           default 5000
 //   --check-every N         default 10
-//   --fine-ratio R          default 1.5. Exploitability is computed every N iterations, and after every
-//                           iteration while the last value is <= R x the loosest target not reached yet;
-//                           stops when every target is reached or at max-iters (poc_flop.rs's rule).
+//   --fine-ratio R          default 1.5
+//   --check-rule predict|fine   when exploitability is computed (default predict). Both check every N
+//                           iterations (multiples of N) and stop when every target is reached or at max-iters.
+//                           Once the last value is <= R x the loosest target not reached yet ("fine zone"):
+//                           fine (poc_flop.rs's rule, the one before docs/design/eng_gpu_br.md): after every
+//                           iteration. predict (src/session/check_schedule.hpp): fits log(exploitability)
+//                           against log(iteration) over the checks since DCFR's last average restart
+//                           (iteration indices 1, 4, 16, 64, 256, ...: the exploitability jumps there): the
+//                           last 4, and those extended back until they span 20% of the iterations; in each one
+//                           standard error off the slope, a prediction from the last check; the earlier one
+//                           counts. Checks again after max(1, floor(S x the predicted iterations to that
+//                           target)) iterations, at most N and at most up to iteration 4^k before the next
+//                           restart; every iteration when no fit decreases, or 2 or fewer iterations are left
+//   --predict-safety S      predict: the share of the predicted distance to skip (default 0.5; smaller = more
+//                           checks, a smaller miss)
 // Best-response time is measured separately and excluded from solve time; setup (tree, layout, arena,
 // tables, thread pool) is build_s. Output: "  iter N  solve Xs  exploitability Y% pot" per check, then a
 // summary, and as the last line "RESULT key=value ..." with flop backend threads iso iters solve_s
-// ms_per_iter final_pct br_calls br_ms_per_call mem_bytes (arena) build_s check_every fine_ratio,
-// t_<tok> it_<tok> gap_<tok> per target token (-1 = not reached; gap = iterations since the previous check),
+// ms_per_iter final_pct br_calls br_ms_per_call mem_bytes (arena) build_s check_every fine_ratio
+// check_rule wall_s (solve + best responses),
+// t_<tok> it_<tok> gap_<tok> w_<tok> per target token (-1 = not reached; gap = iterations since the previous
+// check; w = wall time, solve plus best responses, when the target was seen),
 // plus ev_oop ev_ip (root game values in chips under the final average strategies, poc_flop.rs's keys:
 // sum to the starting pot; computed after the solve, outside solve_s), mem_total_bytes (arena + tables +
 // workspaces + GPU buffers) and peak_rss_bytes; hybrid adds gpu_fraction (effective share of river boards
@@ -84,6 +105,7 @@
 #include "gpusolver/solver_hybrid.hpp"  // GPUSOLVER_HAS_GPU_DEVICE
 #include "gpusolver/solver_ref.hpp"
 #include "gpusolver/thread_pool.hpp"
+#include "session/check_schedule.hpp"
 
 namespace {
 
@@ -113,6 +135,9 @@ int main(int argc, char** argv) {
   std::string qos_name;  // empty: the backend's default
   double add = 1.5, force = 0.15, merge = 0.1, fine_ratio = 1.5, gpu_fraction = -1;
   bool iso = true, bits = false;
+  [[maybe_unused]] bool cpu_eval = false, compare_eval = false;  // hybrid only
+  std::string check_rule = "predict";
+  double predict_safety = 0.5;
   std::string bet[3], raise[3];
   bool have_size[3] = {};
   std::string range[2] = {kSrpOop, kSrpIp};
@@ -185,6 +210,10 @@ int main(int argc, char** argv) {
     else if (a == "--gpu-threads") gpu_threads = int_val();
     else if (a == "--gpu-lanes") gpu_lanes = int_val();
     else if (a == "--gpu-budget") gpu_budget_mib = int_val();
+    else if (a == "--cpu-eval") cpu_eval = true;
+    else if (a == "--compare-eval") compare_eval = true;
+    else if (a == "--check-rule") check_rule = val();
+    else if (a == "--predict-safety") predict_safety = std::atof(val().c_str());
     else if (a == "--qos") qos_name = val();
     else if (a == "--rake") parse_rake(val());
     else if (a == "--oop-range") range[0] = val();
@@ -215,6 +244,9 @@ int main(int argc, char** argv) {
     usage(("--ref takes the whole spot from the file; drop " + spot_flag).c_str());
   if (max_iters < 1) usage("--max-iters must be >= 1");
   if (check_every < 1) check_every = 1;
+  if (check_rule != "predict" && check_rule != "fine") usage("--check-rule must be predict or fine");
+  if (!(predict_safety > 0 && predict_safety <= 1)) usage("--predict-safety must be in (0, 1]");
+  if (cpu_eval && compare_eval) usage("--compare-eval needs device evaluations (drop --cpu-eval)");
 
   // Targets: (token as given, value), loosest first (poc_flop.rs).
   std::vector<std::pair<std::string, double>> targets;
@@ -291,13 +323,15 @@ int main(int argc, char** argv) {
       o.gpu_threads = gpu_threads;
       o.gpu_lanes = gpu_lanes;
       o.gpu_memory_budget = size_t(gpu_budget_mib) << 20;
+      o.gpu_evaluation = !cpu_eval;
       o.qos = qos_or(o.qos);
       set_current_thread_qos(o.qos);  // the caller is pool participant 0
       auto s = std::make_unique<HybridSolver>(tree, board, hands, o);
-      char buf[160];
-      std::snprintf(buf, sizeof buf, " gpu=%d gpu_device=\"%s\" gpu_fraction=%.4f gpu_lanes=%d gpu_buffers=%.3f GiB",
+      char buf[192];
+      std::snprintf(buf, sizeof buf,
+                    " gpu=%d gpu_device=\"%s\" gpu_fraction=%.4f gpu_lanes=%d gpu_buffers=%.3f GiB gpu_eval=%d",
                     int(s->gpu_enabled()), s->gpu_device().c_str(), s->gpu_fraction(), s->gpu_lanes(),
-                    double(s->gpu_buffer_bytes()) / double(1u << 30));
+                    double(s->gpu_buffer_bytes()) / double(1u << 30), int(s->gpu_evaluation()));
       extra = buf;
       hybrid = s.get();
       solver = std::move(s);
@@ -330,36 +364,84 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
 
     const size_t nt = targets.size();
-    std::vector<double> cross_s(nt, -1.0);
+    std::vector<double> cross_s(nt, -1.0), cross_w(nt, -1.0);
     std::vector<long> cross_it(nt, -1), cross_gap(nt, -1);
     double solve_s = 0, br_s = 0, last_pct = std::nan("");
     int br_calls = 0, done = 0, last_check = 0;
+    // --check-rule predict (src/session/check_schedule.hpp): the checks so far (iteration, exploitability) and
+    // the iteration of the next check.
+    std::vector<session::CheckSchedule::Check> trend;
+    int next_check = check_every;
+    auto loosest_open = [&] {
+      for (size_t k = 0; k < nt; ++k)
+        if (cross_s[k] < 0) return targets[k].second;
+      return -1.0;
+    };
+    // Compare-eval maxima (|device - cpu path| / pot).
+    [[maybe_unused]] double cmp_br = 0, cmp_expl = 0, cmp_ev = 0;
+    [[maybe_unused]] int cmp_calls = 0;
     for (int t = 0; t < max_iters; ++t) {
       const double ts = now();
       solver->iterate(1);
       solve_s += now() - ts;
       done = t + 1;
-      double next = -1;
-      for (size_t k = 0; k < nt && next < 0; ++k)
-        if (cross_s[k] < 0) next = targets[k].second;
-      const bool fine = next > 0 && last_pct <= fine_ratio * next;  // false while last_pct is NaN
-      if (fine || done % check_every == 0 || done == max_iters) {
+      const double next = loosest_open();
+      bool check = done == max_iters || done % check_every == 0;
+      if (check_rule == "fine") {
+        check = check || (next > 0 && last_pct <= fine_ratio * next);  // false while last_pct is NaN
+      } else {
+        check = check || done >= next_check;
+      }
+      if (check) {
         const double tb = now();
         last_pct = solver->exploitability_pct();
         br_s += now() - tb;
         ++br_calls;
         std::printf("  iter %5d  solve %8.3fs  exploitability %.4f%% pot\n", done, solve_s, last_pct);
         if (bits) std::printf("  bits %5d  exploitability %a\n", done, last_pct);
+#if GPUSOLVER_HAS_GPU_DEVICE
+        if (compare_eval && hybrid && hybrid->gpu_evaluation()) {  // outside the timings
+          const double pot = cfg.starting_pot;
+          const bool raked = cfg.raked();
+          const auto bd = hybrid->best_response_values();
+          const auto cd = raked ? hybrid->current_values() : std::array<double, 2>{};
+          hybrid->set_gpu_evaluation(false);
+          const auto bc = hybrid->best_response_values();
+          const auto cc = raked ? hybrid->current_values() : std::array<double, 2>{};
+          hybrid->set_gpu_evaluation(true);
+          const double ed = 0.5 * ((bd[0] - cd[0]) + (bd[1] - cd[1])), ec = 0.5 * ((bc[0] - cc[0]) + (bc[1] - cc[1]));
+          double dbr = 0;
+          for (int p = 0; p < 2; ++p)
+            dbr = std::max({dbr, std::fabs(bd[size_t(p)] - bc[size_t(p)]) / pot,
+                            std::fabs(cd[size_t(p)] - cc[size_t(p)]) / pot});
+          const double dex = std::fabs(ed - ec) / pot;
+          cmp_br = std::max(cmp_br, dbr);
+          cmp_expl = std::max(cmp_expl, dex);
+          ++cmp_calls;
+          std::printf("  cmp  %5d  device vs cpu path |diff| / pot: best response %.2e, exploitability %.2e "
+                      "(%.7f%% vs %.7f%% pot)%s\n",
+                      done, dbr, dex, 100 * ed / pot, 100 * ec / pot, ed == ec && bd == bc ? " bitwise" : "");
+        }
+#endif
         std::fflush(stdout);
         for (size_t k = 0; k < nt; ++k) {
           if (cross_s[k] < 0 && last_pct <= targets[k].second) {
             cross_s[k] = solve_s;
+            cross_w[k] = solve_s + br_s;
             cross_it[k] = done;
             cross_gap[k] = done - last_check;
           }
         }
         last_check = done;
         if (std::all_of(cross_s.begin(), cross_s.end(), [](double s) { return s >= 0; })) break;
+        // The next check (predict): the next multiple of check_every, sooner in the fine zone.
+        trend.push_back({uint32_t(done), last_pct});
+        next_check = (done / check_every + 1) * check_every;
+        const double tg = loosest_open();
+        if (tg > 0 && last_pct <= fine_ratio * tg)
+          next_check = std::min(next_check, done + int(session::CheckSchedule::step(trend, uint32_t(done), tg,
+                                                                                   predict_safety,
+                                                                                   uint32_t(check_every))));
       }
     }
 
@@ -369,6 +451,21 @@ int main(int argc, char** argv) {
                 1e3 * br_s / std::max(br_calls, 1), double(peak_rss_bytes()) / double(1u << 30));
     // Root game values (pfs ev oop / ev ip), after the solve and outside the timings.
     const RootValues rv = solver->root_values();
+#if GPUSOLVER_HAS_GPU_DEVICE
+    if (compare_eval && hybrid && hybrid->gpu_evaluation()) {
+      hybrid->set_gpu_evaluation(false);
+      const RootValues rc = hybrid->root_values();
+      hybrid->set_gpu_evaluation(true);
+      for (int p = 0; p < 2; ++p) {
+        cmp_ev = std::max(cmp_ev, std::fabs(rv.game_value[p] - rc.game_value[p]) / cfg.starting_pot);
+        for (size_t i = 0; i < rv.ev[p].size(); ++i)
+          cmp_ev = std::max(cmp_ev, std::fabs(double(rv.ev[p][i]) - double(rc.ev[p][i])) / cfg.starting_pot);
+      }
+      std::printf("compare-eval: %d checks, largest |device - cpu path| / pot: best response %.2e, exploitability "
+                  "%.2e, root values (per hand) %.2e\n",
+                  cmp_calls, cmp_br, cmp_expl, cmp_ev);
+    }
+#endif
     if (bits) {
       const Arena* ar = nullptr;
       if (auto* c = dynamic_cast<CpuSolver*>(solver.get())) ar = &c->arena();
@@ -407,15 +504,16 @@ int main(int argc, char** argv) {
     char buf[512];
     std::snprintf(buf, sizeof buf,
                   "RESULT flop=%s backend=%s threads=%d iso=%d iters=%d solve_s=%.4f ms_per_iter=%.3f final_pct=%.5f "
-                  "br_calls=%d br_ms_per_call=%.3f mem_bytes=%zu build_s=%.3f check_every=%d fine_ratio=%g",
+                  "br_calls=%d br_ms_per_call=%.3f mem_bytes=%zu build_s=%.3f check_every=%d fine_ratio=%g "
+                  "check_rule=%s wall_s=%.4f",
                   board_text.c_str(), solver->backend(), solver->num_threads(), int(iso), done, solve_s,
                   1e3 * solve_s / std::max(done, 1), last_pct, br_calls, 1e3 * br_s / std::max(br_calls, 1),
-                  solver->arena_bytes(), build_s, check_every, fine_ratio);
+                  solver->arena_bytes(), build_s, check_every, fine_ratio, check_rule.c_str(), solve_s + br_s);
     result = buf;
     for (size_t k = 0; k < nt; ++k) {
       const std::string& tok = targets[k].first;
-      std::snprintf(buf, sizeof buf, " t_%s=%.4f it_%s=%ld gap_%s=%ld", tok.c_str(), cross_s[k], tok.c_str(),
-                    cross_it[k], tok.c_str(), cross_gap[k]);
+      std::snprintf(buf, sizeof buf, " t_%s=%.4f it_%s=%ld gap_%s=%ld w_%s=%.4f", tok.c_str(), cross_s[k],
+                    tok.c_str(), cross_it[k], tok.c_str(), cross_gap[k], tok.c_str(), cross_w[k]);
       result += buf;
     }
     std::snprintf(buf, sizeof buf, " ev_oop=%.6f ev_ip=%.6f mem_total_bytes=%zu peak_rss_bytes=%lld",
@@ -443,12 +541,16 @@ int main(int argc, char** argv) {
                   1e6 * st.gpu_start_latency_max_s, st.traversals ? 1e6 * st.submit_s / double(st.traversals) : 0.0);
       std::snprintf(buf, sizeof buf,
                     " gpu_fraction=%.4f gpu_busy=%.4f gpu_busy_river=%.4f cpu_idle=%.4f gpu_wait=%.4f "
-                    "gpu_start_lat_avg_ms=%.3f gpu_start_lat_max_ms=%.3f",
+                    "gpu_start_lat_avg_ms=%.3f gpu_start_lat_max_ms=%.3f gpu_eval=%d",
                     hybrid->gpu_fraction(), solve_s > 0 ? st.gpu_busy_s / solve_s : 0.0,
                     st.river_wall_s > 0 ? st.gpu_busy_s / st.river_wall_s : 0.0, idle, wait,
                     st.traversals ? 1e3 * st.gpu_start_latency_sum_s / double(st.traversals) : 0.0,
-                    1e3 * st.gpu_start_latency_max_s);
+                    1e3 * st.gpu_start_latency_max_s, int(hybrid->gpu_evaluation()));
       result += buf;
+      if (compare_eval && hybrid->gpu_evaluation()) {
+        std::snprintf(buf, sizeof buf, " eval_cmp_br=%.3e eval_cmp_expl=%.3e eval_cmp_ev=%.3e", cmp_br, cmp_expl, cmp_ev);
+        result += buf;
+      }
     }
 #endif
     std::printf("%s\n", result.c_str());

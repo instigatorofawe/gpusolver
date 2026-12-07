@@ -200,23 +200,166 @@ void first_iterations_match_cpu(Make make = {}) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Evaluations on the device (gpu_evaluation; docs/design/eng_gpu_br.md)
+// ---------------------------------------------------------------------------
+
+// A solver's evaluations on its two paths (set_gpu_evaluation true / false), for its current profile:
+// largest absolute differences in units of the starting pot, and whether everything is bitwise equal.
+struct EvalDiff {
+  double br = 0;    // best_response_values()
+  double expl = 0;  // exploitability (raked: the mean best-response gain over current_values())
+  double cur = 0;   // current_values()
+  double ev = 0;    // root_values(): per-hand EVs and game values
+  double cfv = 0;   // average_cfv() rows of both players
+  bool bitwise = true;
+  double max() const { return std::max({br, expl, cur, ev, cfv}); }
+  // The comparison rule (docs/design/eng_gpu_br.md §3): totals (best responses, exploitability, values) within
+  // `tol` x pot, per-hand rows (root EVs, average_cfv) within 5 x tol x pot; tol 0: bitwise.
+  bool within(double tol) const {
+    if (tol == 0) return bitwise;
+    return br <= tol && expl <= tol && cur <= tol && ev <= 5 * tol && cfv <= 5 * tol;
+  }
+};
+
+template <class H>
+EvalDiff compare_eval_paths(H& h) {
+  const double pot = h.tree().config().starting_pot;
+  struct Values {
+    std::array<double, 2> br{}, cur{};
+    double expl = 0;
+    RootValues rv;
+    std::vector<float> cfv;
+  };
+  auto eval = [&](bool on_device) {
+    h.set_gpu_evaluation(on_device);
+    Values v;
+    v.br = h.best_response_values();
+    v.cur = h.current_values();
+    v.expl = h.tree().config().raked() ? 0.5 * ((v.br[0] - v.cur[0]) + (v.br[1] - v.cur[1])) : 0.5 * (v.br[0] + v.br[1]);
+    v.rv = h.root_values();
+    for (int p = 0; p < 2; ++p)
+      h.average_cfv(p, [&](NodeRef at, const float* row) {
+        const int n = h.num_hands(p);
+        (void)at;
+        v.cfv.insert(v.cfv.end(), row, row + n);
+      });
+    return v;
+  };
+  const bool was = h.gpu_evaluation();
+  const Values d = eval(true), c = eval(false);
+  h.set_gpu_evaluation(was);
+  EvalDiff r;
+  auto upd = [&](double& m, double a, double b) {
+    m = std::max(m, std::fabs(a - b) / pot);
+    r.bitwise = r.bitwise && std::memcmp(&a, &b, sizeof a) == 0;
+  };
+  for (int p = 0; p < 2; ++p) {
+    upd(r.br, d.br[size_t(p)], c.br[size_t(p)]);
+    upd(r.cur, d.cur[size_t(p)], c.cur[size_t(p)]);
+    upd(r.ev, d.rv.game_value[size_t(p)], c.rv.game_value[size_t(p)]);
+    for (size_t i = 0; i < d.rv.ev[size_t(p)].size(); ++i) upd(r.ev, d.rv.ev[size_t(p)][i], c.rv.ev[size_t(p)][i]);
+  }
+  upd(r.expl, d.expl, c.expl);
+  if (d.cfv.size() != c.cfv.size()) {
+    r.cfv = 1e30;
+    r.bitwise = false;
+  }
+  for (size_t i = 0; i < std::min(d.cfv.size(), c.cfv.size()); ++i) upd(r.cfv, d.cfv[i], c.cfv[i]);
+  return r;
+}
+
+// Device evaluations equal the CPU path per EvalDiff::within(tol) (0: bitwise): early, mid and late in a solve, with
+// a partial and a full offload, unraked and raked (raked: the exploitability also needs current_values), and
+// after the host wrote a profile (set_average_strategy: the device's copy must be updated first). A device
+// without evaluation kernels (Metal) stays on the CPU path: gpu_evaluation() is false, values bitwise.
+template <class H, class Make = Construct<H>>
+void device_evaluation_matches_cpu_path(double tol, Make make = {}) {
+  struct Spot {
+    const char* name;
+    TreeConfig cfg;
+    const char* board;
+    const char* oop;
+    const char* ip;
+    bool iso;
+  };
+  const Spot spots[] = {
+      {"turn", turn_config(), "Ks7s2s5h", kTurnOop, kTurnIp, true},
+      {"turn raked wide", raked(deep_turn_config(), 0.05, 30), "QsJh2h8d", kWideOop, kWideIp, false},
+      {"flop", flop_config(), "QsJh2d", kTurnOop, kTurnIp, true},
+  };
+  double worst = 0;
+  for (const Spot& sp : spots) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const auto hands = hands_for(sp.oop, sp.ip, board);
+    for (const double f : {0.5, 1.0}) {
+      auto hp = make(tree, board, hands, hyb_opts(sp.iso, f));
+      H& h = *hp;
+      CHECK(h.gpu_enabled());
+      if (!h.gpu_evaluation()) {  // no evaluation kernels: the CPU path, whatever the setter says
+        h.set_gpu_evaluation(true);
+        CHECK(!h.gpu_evaluation());
+        h.iterate(2);
+        const EvalDiff d = compare_eval_paths(h);
+        CHECK(d.bitwise);
+        std::printf("    %s f=%.1f: evaluations on the CPU (device has no evaluation kernels)\n", sp.name, f);
+        continue;
+      }
+      int done = 0;
+      for (const int it : {1, 8, 40}) {
+        h.iterate(it - done);
+        done = it;
+        const EvalDiff d = compare_eval_paths(h);
+        worst = std::max(worst, d.max());
+        std::printf("    %s f=%.2f it %2d: device vs cpu path, max |diff| / pot: br %.2e expl %.2e cur %.2e ev %.2e "
+                    "cfv %.2e%s\n",
+                    sp.name, h.gpu_fraction(), it, d.br, d.expl, d.cur, d.ev, d.cfv, d.bitwise ? " (bitwise)" : "");
+        CHECK(d.within(tol));
+      }
+      if (!sp.iso) {  // a profile written by the host, then evaluated on the device
+        load_pseudo_random_profile(h, 7);
+        const EvalDiff d = compare_eval_paths(h);
+        worst = std::max(worst, d.max());
+        std::printf("    %s f=%.2f written profile: max |diff| / pot %.2e%s\n", sp.name, h.gpu_fraction(), d.max(),
+                    d.bitwise ? " (bitwise)" : "");
+        CHECK(d.within(tol));
+      }
+    }
+  }
+  std::printf("    worst |diff| / pot %.2e (tolerance %.0e)\n", worst, tol);
+}
+
 template <class H, class Make = Construct<H>>
 void fixed_profile_equals_cpu(Make make = {}) {
-  // Evaluation runs CpuSolver's code: for the same profile, best response and root values are identical.
+  // Evaluation on the CPU path runs CpuSolver's code: for the same profile, best response and root values are
+  // identical. On the device (gpu_evaluation) they agree to the terminal sums' rounding.
   const auto board = cards("QsJh2d");
   const ActionTree tree(flop_config());
   const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const double pot = tree.config().starting_pot;
   CpuSolver c(tree, board, hands, cpu_opts(false));
   auto hp = make(tree, board, hands, hyb_opts(false));
   H& h = *hp;
   load_pseudo_random_profile(c, 5);
   load_pseudo_random_profile(h, 5);
+  const bool on_device = h.gpu_evaluation();
+  h.set_gpu_evaluation(false);
   const auto bc = c.best_response_values(), bh = h.best_response_values();
   CHECK(bc[0] == bh[0] && bc[1] == bh[1]);
   const RootValues rc = c.root_values(), rh = h.root_values();
   for (int p = 0; p < 2; ++p) {
     CHECK(rc.ev[p] == rh.ev[p]);
     CHECK(rc.game_value[p] == rh.game_value[p]);
+  }
+  h.set_gpu_evaluation(on_device);
+  if (on_device) {
+    const auto bd = h.best_response_values();
+    const RootValues rd = h.root_values();
+    std::printf("    device evaluation: best response %.9f / %.9f vs cpu %.9f / %.9f, max ev diff %.2e\n", bd[0], bd[1],
+                bc[0], bc[1], max_ev_diff(rd, rc));
+    for (int p = 0; p < 2; ++p) CHECK_NEAR(bd[size_t(p)], bc[size_t(p)], 1e-5 * pot);  // EvalDiff::within(1e-5)
+    CHECK(max_ev_diff(rd, rc) < 5e-5 * pot);
   }
   // And the brute-force evaluator agrees (small spot).
   const auto fb = cards("QsJh2h");

@@ -12,9 +12,10 @@
 //   device -> host  the kernel writes the part's root cfv rows straight into pinned, mapped host memory
 //                   (out_rows(); zero-copy over PCIe while it runs, no copy at the end of the part), and the
 //                   part's completion event follows the kernel, so poll(part) covers the writes.
-// One stream per part. The shards come back to the arena only before the host reads it
-// (sync_shards_to_host: evaluation, strategies, saving; per half, so a best response moves only the
-// cumulative strategies) and go forward after it wrote it (sync_shards_to_device: set_average_strategy),
+// One stream per part. Evaluation traversals (best response, values) run the same way with an evaluation
+// kernel (RiverParams::mode) on the resident shards, so they move nothing but reach and output rows. The shards
+// come back to the arena only before the host reads it (sync_shards_to_host: strategies, saving, evaluations
+// with gpu_evaluation off; per half, so an evaluation moves only the cumulative strategies) and go forward after it wrote it (sync_shards_to_device: set_average_strategy),
 // through 64 MiB of pinned staging in 4 parallel lanes.
 //
 // Completion: poll(part) is cudaEventQuery on the part's end event. A completion thread waits for every
@@ -48,6 +49,9 @@ class CudaDevice {
   // the CPU's sums of the first parts overlap the GPU's later ones.
   static constexpr double kDefaultGpuFraction = kDefaultCudaGpuFraction;
   static constexpr int kDefaultGpuParts = 8;
+  // Best responses and average-profile values on the resident shards (gpu_device.hpp, evaluation modes): no
+  // shard sync for an evaluation (docs/design/eng_gpu_br.md).
+  static constexpr bool kEvaluationModes = true;
 
   // Device 0. Throws std::runtime_error if there is no usable CUDA device.
   explicit CudaDevice(hybrid::CompletionLog& log);

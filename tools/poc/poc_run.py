@@ -258,8 +258,9 @@ def ours_cmd(c, spot, flop, backend, warm):
            "--flop-bet", nospace(s["flop_bet"]), "--flop-raise", nospace(s["flop_raise"])]
     for street in ("turn", "river"):
         cmd += ["--%s-bet" % street, nospace(s["later_bet"]), "--%s-raise" % street, nospace(s["later_raise"])]
+    # poc_flop.rs's check rule (bench/solve defaults to its predicting rule, docs/design/eng_gpu_br.md)
     cmd += ["--thresholds", pc.THRESHOLDS, "--oop-range", pc.SRP_OOP, "--ip-range", pc.SRP_IP,
-            "--targets", ",".join(c["targets"])]
+            "--targets", ",".join(c["targets"]), "--check-rule", "fine"]
     if warm:  # at WARMUP_ITERS (10) exploitability is ~80% pot, so fine checks never trigger anyway
         cmd += ["--max-iters", str(c["warmup_iters"]), "--check-every", str(c["warmup_iters"]),
                 "--fine-ratio", c["fine_ratio"]]

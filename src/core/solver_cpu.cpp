@@ -874,7 +874,8 @@ inline int64_t now_ns() {
 template <Mode M>
 void CpuEngine::traverse(int p) {
   const int o = 1 - p;
-  const bool off = M == Mode::kTrain && offload != nullptr;
+  const bool off = offload != nullptr && (M == Mode::kTrain || offload_eval);
+  constexpr bool kStats = M == Mode::kTrain;  // HybridStats cover training traversals only
   const RiverPlan& plan = off ? off_plan : cpu_plan;
   if (!river_root) {
     float* r = scr(0, 0, 0);
@@ -891,27 +892,27 @@ void CpuEngine::traverse(int p) {
       });
     }
     if (off) {
-      team.single([&] { offload->submit(p); });
-      const int64_t t0 = team.worker() == 0 ? now_ns() : 0;
+      team.single([&] { offload->submit(p, M); });
+      const int64_t t0 = kStats && team.worker() == 0 ? now_ns() : 0;
       // Index 0: offload->settle(); then the tasks.
       team.for_each(0, plan.tasks.size() + 1, 1, [&](size_t i, int w) {
         if (i == 0) {
-          const int64_t a = now_ns();
+          const int64_t a = kStats ? now_ns() : 0;
           offload->settle();
-          wstats[size_t(w)].offload_ns += now_ns() - a;
+          if constexpr (kStats) wstats[size_t(w)].offload_ns += now_ns() - a;
           return;
         }
         const Task& task = plan.tasks[i - 1];
-        const int64_t a = now_ns();
+        const int64_t a = kStats ? now_ns() : 0;
         if (task.batch == kOffloadBatch) {
           offload_task(p, plan, task);
-          wstats[size_t(w)].offload_ns += now_ns() - a;
+          if constexpr (kStats) wstats[size_t(w)].offload_ns += now_ns() - a;
         } else {
           river_task<M>(p, plan, task, workspace(w));
-          wstats[size_t(w)].river_ns += now_ns() - a;
+          if constexpr (kStats) wstats[size_t(w)].river_ns += now_ns() - a;
         }
       });
-      if (team.worker() == 0) {
+      if (kStats && team.worker() == 0) {
         river_wall_ns += now_ns() - t0;
         ++offload_traversals;
       }

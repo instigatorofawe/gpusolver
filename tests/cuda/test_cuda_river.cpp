@@ -127,7 +127,7 @@ class CudaTestOffload final : public detail::RiverOffload {
   size_t device_bytes = 0;
   int parts = 0;
 
-  void submit(int p) override {
+  void submit(int p, detail::Mode) override {  // training only (the engine's offload_eval stays false)
     cur_p = p;
     ++seq;
     // The engine's upper levels just wrote the turn chance reach rows; regrets of the GPU boards are current

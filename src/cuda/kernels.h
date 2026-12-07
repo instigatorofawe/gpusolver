@@ -25,6 +25,9 @@ enum {
   GS_CUDA_MAX_LANES = 4   /* terminals per lane group (L = 1, 2, 4) */
 };
 
+/* GsRiverParams::mode (= gs::hybrid::kRiverTrain, kRiverAverage, kRiverBestResponse). */
+enum { GS_CUDA_RIVER_TRAIN = 0, GS_CUDA_RIVER_AVERAGE = 1, GS_CUDA_RIVER_BEST_RESPONSE = 2 };
+
 /* gs::TravLookup (include/gpusolver/terminal_eval.hpp), 16 bytes: per traverser hand and table board. */
 typedef struct GsTravLookup {
   uint16_t g_lt, g_le, c1_lt, c1_le, c2_lt, c2_le;
@@ -74,6 +77,10 @@ typedef struct GsTerminalArgs {
  * root reach = parent turn chance reach x root_scale; top-down opponent pushes; every showdown / fold lane
  * group; bottom-up traverser DCFR updates (regrets and cumulative strategy in place) and opponent sums; the
  * root's cfv row to out[item * out_stride].
+ * Evaluation modes (GsRiverParams::mode != GS_CUDA_RIVER_TRAIN; docs/design/eng_gpu_br.md): the same items
+ * under the average profile: opponent pushes and traverser averages read the cumulative strategies (no
+ * clamp), best response takes the max over the traverser's actions, and nothing but the workspace and out is
+ * written (the shards are read only).
  *
  * Addressing (generalizes Metal's single arena buffer so that the same kernel serves the zero-copy arena and
  * GPU-resident shards, §5.2):
@@ -92,7 +99,8 @@ typedef struct GsRiverParams { /* = gs::metal::RiverParams (64 bytes) */
   float alpha, beta, gamma;
   uint32_t keep;          /* gamma != 0: cum = cum * gamma + sigma, else cum = sigma */
   float root_scale;       /* 1 / 44 */
-  uint32_t pad0, pad1, pad2;
+  uint32_t mode;          /* GS_CUDA_RIVER_TRAIN / _AVERAGE / _BEST_RESPONSE (gs::hybrid::kRiver*) */
+  uint32_t pad1, pad2;
 } GsRiverParams;
 
 typedef struct GsSubtreeProg { /* per river subtree root, per traverser (48 bytes) */
