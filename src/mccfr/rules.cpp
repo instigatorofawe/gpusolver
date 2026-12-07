@@ -9,7 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
-namespace gs::mccfr {
+namespace gs::mccfr::rules {
 
 namespace {
 
@@ -509,4 +509,4 @@ ParsedSpot parse_rules_spot(std::string_view text) {
   return out;
 }
 
-}  // namespace gs::mccfr
+}  // namespace gs::mccfr::rules

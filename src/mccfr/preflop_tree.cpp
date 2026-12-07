@@ -4,7 +4,7 @@
 
 #include "gpusolver/mccfr/preflop_tree.hpp"
 
-namespace gs::mccfr {
+namespace gs::mccfr::rules {
 
 const Edge& PreflopTree::edge_into(int32_t id) const {
   const Node& nd = node(id);
@@ -183,4 +183,4 @@ uint64_t fnv1a64(std::span<const uint8_t> bytes) {
   return h;
 }
 
-}  // namespace gs::mccfr
+}  // namespace gs::mccfr::rules

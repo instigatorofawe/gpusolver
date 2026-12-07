@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace gs::mccfr::testing {
+namespace gs::mccfr::rules::testing {
 
 json case_spot(const json& golden, const json& c) {
   const int n = c.at("seats").get<int>();
@@ -266,4 +266,4 @@ std::string check_properties(const PreflopTree& t) {
   return {};
 }
 
-}  // namespace gs::mccfr::testing
+}  // namespace gs::mccfr::rules::testing

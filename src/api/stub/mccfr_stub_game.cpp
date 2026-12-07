@@ -18,15 +18,15 @@ namespace {
 
 using nlohmann::json;
 
-std::string first_error(const gs::mccfr::Diagnostics& d) {
+std::string first_error(const gs::mccfr::rules::Diagnostics& d) {
   for (const auto& x : d)
-    if (x.severity >= gs::mccfr::Diagnostic::kError) return x.pointer + ": " + x.message;
+    if (x.severity >= gs::mccfr::rules::Diagnostic::kError) return x.pointer + ": " + x.message;
   return "invalid spot";
 }
 
 }  // namespace
 
-std::vector<std::string> mc_position_names(int n) { return gs::mccfr::position_names(n); }
+std::vector<std::string> mc_position_names(int n) { return gs::mccfr::rules::position_names(n); }
 
 const std::string& default_mc_spot_json() {
   static const std::string s =
@@ -61,9 +61,9 @@ McSpot parse_mc_spot(const std::string& text) {
       throw std::invalid_argument("nlhe_mccfr_stub needs a preflop-rooted spot (start.street)");
     if (doc.at("tree").value("kind", "") != "rules") throw std::invalid_argument("nlhe_mccfr_stub needs tree.kind rules");
     // Game, seats and rules: the rule compiler's reader (its errors carry the spot_v2.md §8 pointers).
-    gs::mccfr::ParsedSpot parsed = gs::mccfr::parse_rules_spot(doc.dump());
+    gs::mccfr::rules::ParsedSpot parsed = gs::mccfr::rules::parse_rules_spot(doc.dump());
     if (!parsed.ok()) throw std::invalid_argument(first_error(parsed.diagnostics));
-    const gs::mccfr::RulesSpot& r = parsed.spot;
+    const gs::mccfr::rules::RulesSpot& r = parsed.spot;
     sp.n = r.seats();
     sp.ids = r.ids;
     sp.positions = mc_position_names(sp.n);
@@ -72,7 +72,7 @@ McSpot parse_mc_spot(const std::string& text) {
     sp.sb = r.sb;
     sp.ante = r.ante;
     sp.chip_unit = double(r.chip_unit);
-    sp.ante_mode = r.ante_mode == gs::mccfr::AnteMode::kEach ? "each" : r.ante_mode == gs::mccfr::AnteMode::kBb ? "bb" : "none";
+    sp.ante_mode = r.ante_mode == gs::mccfr::rules::AnteMode::kEach ? "each" : r.ante_mode == gs::mccfr::rules::AnteMode::kBb ? "bb" : "none";
     sp.max_post = r.max_postflop_players;
     sp.open_limps = r.open_limps;
     sp.rules = r;
@@ -103,7 +103,7 @@ int McNode::live() const {
 }
 
 McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
-  namespace mc = gs::mccfr;
+  namespace mc = gs::mccfr::rules;
   const McSpot& sp = spot_;
   const int n = sp.n;
   const int sb_seat = mc::sb_seat(n);

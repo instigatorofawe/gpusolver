@@ -8,7 +8,7 @@
 // RulesSpot into the public preflop tree.
 //
 // Standard library only (the JSON front end keeps nlohmann private), so the MCCFR engine, tools and the
-// stub can use it without the heads-up engine (CTest gs_core_header_check_gpusolver_mccfr_rules).
+// stub can use it without the heads-up engine (CTest gs_core_header_check_gs_mccfr_rules).
 #pragma once
 
 #include <cstdint>
@@ -16,7 +16,7 @@
 #include <string_view>
 #include <vector>
 
-namespace gs::mccfr {
+namespace gs::mccfr::rules {
 
 inline constexpr int kMinSeats = 2;
 inline constexpr int kMaxSeats = 10;
@@ -124,4 +124,4 @@ struct ParsedSpot {
 // rounded down to the chip unit.
 ParsedSpot parse_rules_spot(std::string_view json_text);
 
-}  // namespace gs::mccfr
+}  // namespace gs::mccfr::rules

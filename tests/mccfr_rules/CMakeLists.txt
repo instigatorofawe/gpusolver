@@ -6,7 +6,7 @@ target_sources(gpusolver_tests PRIVATE
   ${PROJECT_SOURCE_DIR}/src/mccfr/rules_testing.cpp)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gpusolver_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
-target_link_libraries(gpusolver_tests PRIVATE gpusolver_mccfr_rules)
+target_link_libraries(gpusolver_tests PRIVATE gs_mccfr_rules)
 
 set(_golden ${PROJECT_SOURCE_DIR}/tests/fixtures/mccfr/tree_counts.json)
 add_test(NAME gpusolver_mccfr_rules_goldens COMMAND mccfr_rules --check ${_golden})
@@ -22,16 +22,16 @@ endif()
 # The rule compiler stays independent of the heads-up engine and of every other gpusolver library: its headers
 # compile alone with the standard library only, its sources may add the vendored nlohmann JSON (third_party/json)
 # and nothing else (cmake/core_header_check.cmake, as gs_core_header_check_* for gs_platform / gs_poker). The
-# mccfr_rules tool links gpusolver_mccfr_rules alone, which is the link check.
+# mccfr_rules tool links gs_mccfr_rules alone, which is the link check.
 list(TRANSFORM GS_MCCFR_RULES_HEADERS REPLACE "^include/" "" OUTPUT_VARIABLE _rules_h)
 list(TRANSFORM GS_MCCFR_RULES_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/" OUTPUT_VARIABLE _rules_src)
 list(JOIN _rules_h "|" _rules_h_bar)
 list(JOIN _rules_src "|" _rules_src_bar)
-add_test(NAME gs_core_header_check_gpusolver_mccfr_rules
+add_test(NAME gs_core_header_check_gs_mccfr_rules
   COMMAND ${CMAKE_COMMAND}
     -DCXX=${CMAKE_CXX_COMPILER} -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
     -DEXTRA_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/third_party/json
-    -DLIB=gpusolver_mccfr_rules -DALLOWED=${_rules_h_bar} -DHEADERS=${_rules_h_bar} -DSOURCES=${_rules_src_bar}
+    -DLIB=gs_mccfr_rules -DALLOWED=${_rules_h_bar} -DHEADERS=${_rules_h_bar} -DSOURCES=${_rules_src_bar}
     -DSCAN_SOURCES= -DSOURCE_THIRD_PARTY=json
     -P ${PROJECT_SOURCE_DIR}/cmake/core_header_check.cmake)
 # ...and rejects nlohmann in a header even with SOURCE_THIRD_PARTY=json (fixture in tests/core_header_check).
@@ -39,7 +39,7 @@ add_test(NAME gs_core_header_check_negative_rules_json
   COMMAND ${CMAKE_COMMAND}
     -DCXX=${CMAKE_CXX_COMPILER} -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
     -DEXTRA_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/third_party/json
-    -DLIB=gpusolver_mccfr_rules -DALLOWED=${_rules_h_bar}
+    -DLIB=gs_mccfr_rules -DALLOWED=${_rules_h_bar}
     -DHEADERS=${PROJECT_SOURCE_DIR}/tests/core_header_check/rules_header_includes_json.hpp
     -DSOURCES= -DSCAN_SOURCES= -DSOURCE_THIRD_PARTY=json
     -P ${PROJECT_SOURCE_DIR}/cmake/core_header_check.cmake)

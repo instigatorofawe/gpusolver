@@ -20,7 +20,7 @@
 
 #include "mccfr/rules_testing.hpp"
 
-using namespace gs::mccfr;
+using namespace gs::mccfr::rules;
 using testing::json;
 
 namespace {

@@ -11,7 +11,7 @@
 
 #include "gpusolver/mccfr/preflop_tree.hpp"
 
-namespace gs::mccfr {
+namespace gs::mccfr::rules {
 
 namespace {
 
@@ -469,4 +469,4 @@ CompileResult compile_json(std::string_view spot_json, const CompileOptions& opt
   return res;
 }
 
-}  // namespace gs::mccfr
+}  // namespace gs::mccfr::rules

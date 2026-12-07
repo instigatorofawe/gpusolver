@@ -11,7 +11,7 @@
 
 #include "gpusolver/mccfr/preflop_tree.hpp"
 
-namespace gs::mccfr::testing {
+namespace gs::mccfr::rules::testing {
 
 using nlohmann::json;
 
@@ -44,4 +44,4 @@ json random_spot(uint64_t seed, uint64_t index, const FuzzOptions& o);
 // node's path walking back to it. Empty if all hold, else the first violation.
 std::string check_properties(const PreflopTree& t);
 
-}  // namespace gs::mccfr::testing
+}  // namespace gs::mccfr::rules::testing

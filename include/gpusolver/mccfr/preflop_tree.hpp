@@ -21,7 +21,7 @@
 
 #include "gpusolver/mccfr/rules.hpp"
 
-namespace gs::mccfr {
+namespace gs::mccfr::rules {
 
 enum class NodeKind : uint8_t { kDecision, kFold, kShowdown, kFlopRoot };
 enum class ActKind : uint8_t { kFold, kCheck, kCall, kRaise, kAllIn };
@@ -155,4 +155,4 @@ std::vector<uint8_t> tree_v2_bytes(const PreflopTree& tree);
 // FNV-1a 64 over bytes (gs.sol's tree fingerprint, "fnv1a64:<hex>").
 uint64_t fnv1a64(std::span<const uint8_t> bytes);
 
-}  // namespace gs::mccfr
+}  // namespace gs::mccfr::rules

@@ -33,7 +33,7 @@ struct McSpot {
   std::string ante_mode = "none";
   int max_post = 2;
   bool open_limps = false;  // tree.open_limps: limps beyond the SB completing when folded to (rule 4a)
-  gs::mccfr::RulesSpot rules;  // the spot as the rule compiler reads it (MC3)
+  gs::mccfr::rules::RulesSpot rules;  // the spot as the rule compiler reads it (MC3)
   std::vector<std::array<float, kNumCombos>> weights;  // per seat; absent range = every combo
   std::string spot_json;
 };
