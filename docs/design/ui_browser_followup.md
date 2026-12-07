@@ -67,7 +67,7 @@ C++ string literal in `apps/isolver`, `src/app`, `src/api`, `src/nav`, `src/spot
 | Help ▸ Keyboard Shortcuts | a fourth column "Pio" (the reference keys where ours differ) and a caption explaining it | the column is **dropped**: under a generic heading ("Reference key") it no longer says whose key it is. The keys are in gui.md §2.12. The catalog's `pio` field and `CheatRow::pio` are gone |
 | Grid cell menu | "Copy Range of AJs (Pio)" | "Copy Range of AJs (range text)" (the same text syntax as other solvers'; beside "Copy Combos of AJs (table)") |
 | Help ▸ What the Numbers Mean | "… as Pio does"; "Pio's form r:0:c:b18 … or ours X/B18" | "… measured from the start of the street's pot"; "in the r:0 form r:0:c:b18 … or the canonical form X/B18" |
-| About ▸ credits | "Interaction model after PioSOLVER" | "Interaction model after the established desktop solvers". **For the user:** this was an attribution, not a label. Restore it if you want the credit to name the product |
+| About ▸ credits | "Interaction model after PioSOLVER" | removed (user, 2026-12-07): the credits name only the algorithm and the licences |
 | Component gallery sample | "8 actions, classic palette (Pio full cell)" | "… (full cell)" |
 | Node field errors (engine, `src/api/poker.cpp`, `src/nav/navigator.cpp`) | "expected a Pio node id (r:0...)", "Pio node ids start with r:0" | "expected a node id in the r:0 form (r:0...)", "node ids in the r:0 form start with r:0" |
 
