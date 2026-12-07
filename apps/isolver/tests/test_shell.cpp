@@ -132,7 +132,7 @@ TEST(shell_about_info) {
   CHECK(a.license.find("Required Notice: Copyright 2026 Ran Liu") != std::string::npos);
   std::string joined;
   for (const auto& n : a.third_party) joined += n.component + " " + n.detail + "\n";
-  for (const char* must : {"OMPEval", "libdivide", "Eigen", "zstd", "nlohmann/json", "Slint", "CUDA",
+  for (const char* must : {"OMPEval", "libdivide", "Eigen", "zstd", "nlohmann/json", "SQLite", "Slint", "CUDA",
                            "Timo A.", "ridiculous_fish", "Meta Platforms", "Niels Lohmann", "SixtyFPS"})
     CHECK(joined.find(must) != std::string::npos);
 
@@ -146,6 +146,7 @@ TEST(shell_about_info) {
                            "Copyright (c) Meta Platforms, Inc. and affiliates.",
                            "Copyright (c) 2013-2022 Niels Lohmann",
                            "Slint Royalty-free Desktop, Mobile, and Web Applications License",
-                           "Permission is hereby granted, free of charge"})
+                           "Permission is hereby granted, free of charge",
+                           "The author disclaims copyright to this source code"})
     CHECK(full.find(must) != std::string::npos);
 }

@@ -136,6 +136,12 @@ A template replaces a `D` step by `D*`: `X/B18/C/D*/X` is "the node after OOP ch
 `Solution::runouts(template, fields)` returns one row per card in card-index order (unavailable cards
 flagged), plus a combo-weighted average row. At most one `D*` per template in v0.2.
 
+**Template paths** (W1): a path in which **every** chance step is `D*` names a node of the template tree
+(one node for all cards; amounts do not depend on cards). The tree outline (`Solution::outline`,
+`spot_outline`) and the tree edits of gs.spot/1 (`tree.edits[].at`) use them; a concrete path maps to its
+template by replacing each `D<cards>` step with `D*`. Semantics of runout reports, line frequency and outlines:
+docs/design/gui_contracts.md §4.3–§4.4.
+
 ## 5. Deep links (v0.2, E11 / U5)
 
 ```

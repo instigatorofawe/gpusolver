@@ -17,6 +17,21 @@ JSON. They lived in `apps/mac/Fixtures` until the SwiftUI app was removed (2026-
 | `chance_X_B18_C.json` | `ChanceView` | the turn chance node: 52 cards, 3 dead, isomorphic cards with representatives |
 | `line_X_B18_C_D8d_X.json` | `LineResult` | headers from the root to a turn node, `taken` filled |
 | `nav_error_not_found.json` | `NavResult` | an unknown path: `status.code` `not_found`, `location` = the bad token |
+| `category_defs.json` | `CategoryDefs` | v0.2 (W1): the hand category table (made categories, draw flags, draw classes; gui_contracts.md §4.2) |
+| `v02_runouts_X_B18_C_Dstar_X.json` | `RunoutReport` | v0.2 seed: every turn card after `X/B18/C`, target OOP's check; strategy, values, equity |
+| `v02_outline_root_d3.json` | `TreeOutline` | v0.2 seed: the template outline from the root, 3 levels (`D*` chance steps) |
+| `v02_nav_line_freq_X_B18_C_D8d_X.json` | `NavResult` | v0.2 seed: `kLineFreq`, `line_freq` on every header |
+| `v02_nav_categories_X_B18_C_D8d.json` | `NavResult` | v0.2 (E6, real classifier): `kCategories` at the turn node `X/B18/C/D8d` (`made_category`, `draw_flags` per combo, display suits) |
+
+The `v02_*` seeds were **composed** by W1 from v0.1 queries on the stub (`tools/dump_fixtures/compose_v02.cpp`:
+one `navigate` per card or line node), in the shapes E9's `runouts()`, `outline()` and `kLineFreq` return
+(gui_contracts.md §4.3–§4.4). Since E9, `dump_fixtures` writes them from `Solution::runouts`, `outline` and
+`navigate(kLineFreq)` and they are byte-identical to the compositions (`dump_fixtures --composed DIR` still
+writes the compositions; `tests/api/test_api_e9.cpp` compares the two on the stub and the real engine).
+`engines.json` has `caps.runouts: true` since E9. Since W1 every header carries `line_freq` (-1 = not
+computed). Related
+hand-written v0.2 fixtures: `tests/fixtures/categories/vectors.json` (E6's board suite) and
+`tests/fixtures/store/` (the Store's JSON, validated against `schemas/gs.store.v1.json`).
 
 ## JSON form
 
@@ -29,7 +44,8 @@ JSON. They lived in `apps/mac/Fixtures` until the SwiftUI app was removed (2026-
   (`{2c,2d}` = 0 … `{Ah,As}` = 1325); `present` is 0/1 bytes; cards are indices `4 × rank + suit`
   (`2c` = 0, `As` = 51). Empty vectors mean "not requested" (docs/design/nodeview.md).
 - `Capabilities.save_modes` is the bitmask `1 << SaveMode`.
-- Sentinels are kept: `actor`, `taken` and `representative` are -1 when absent, `eta_s` is -1 when unknown.
+- Sentinels are kept: `actor`, `taken` and `representative` are -1 when absent, `eta_s` is -1 when unknown,
+  `line_freq` is -1 when not computed, a runout report's `average.card` is -1.
 
 ## Provenance and regeneration
 

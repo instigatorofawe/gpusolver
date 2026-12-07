@@ -26,9 +26,13 @@ struct SolHeader {
   uint64_t body_offset = 0;
 };
 Status read_sol_header(const std::string& file, SolHeader& out);
+// Header-only files of the W0 stub ("stub": true or no sections) open on the stub backend (E9's outlines
+// compose through it); every other gs.sol/1 file is the HU engine's (E7a).
+bool is_stub_file(const SolHeader& h);
 // Backend serving a loaded solution (W0: the stub over the stored spot).
-std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out);
-uint64_t open_bytes_estimate(const SolHeader& h);
+// browse_only (kLoadBrowseOnly, E7b): the HU loader opens without the regret region; the stub ignores it.
+std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out, bool browse_only = false);
+uint64_t open_bytes_estimate(const SolHeader& h, bool browse_only = false);
 
 uint64_t physical_memory();
 // Value of a top-level-ish key in JSON text: the raw JSON value (object, array, string or scalar) following

@@ -8,6 +8,8 @@ Status: **frozen in W0** (gui.md §5.1, §6.1 C2). JSON Schema draft 2020-12.
 | `gs.spotdoc.v1.json` | `gs.spotdoc/1`: the `.ispot` document (`{spot, engine, targets, solutions, ui}`) | `SpotDocument` (Swift, `ReferenceFileDocument`), templates |
 | `examples/*.ispot` | goldens: S3 QsJh2h, S4 QsJh2h (gui.md "S3"/"S4" bench spots), S3 QsJh2d (rainbow) | round-trip tests |
 | `diagnostics.md` | the JSON pointers `check_spot` reports, with their conditions | E4, SpotSetupFeature (inline errors) |
+| `gs.store.v1.json` | v0.2 (W1, C11): the JSON crossing `gs::api::Store`: gs.store.query/1, gs.store.list/1, gs.store.tags/1, and `<library root>/tags.json` (gs.tags/1) | E7b, U5 (docs/design/gui_contracts.md §4.6) |
+| `gs.index.v1.sql` | v0.2 (W1, C11): the SQLite DDL of the library index (`.index/index.sqlite`, a rebuildable cache) | E7b (embeds it), checked by `tools/schemas/check_index.py` |
 
 ## 1. Shape and decisions
 
@@ -32,7 +34,9 @@ Status: **frozen in W0** (gui.md §5.1, §6.1 C2). JSON Schema draft 2020-12.
     (replacement sizes after a raise); E4 additions: per street and seat `add_allin` / `dont_3bet` overrides in
     `sizes.<street>[]` (Pio's flags are per street and player) and the donk size `"none"` (no leading bet,
     Pio's empty donk field; `""` keeps meaning "OOP's regular bet sizes");
-  - `edits` is reserved for tree edits (v0.2, E8).
+  - `edits` is reserved for tree edits (v0.2, E8). Since W1 its items have a schema: ops `add_size`,
+    `remove_action`, `replace_sizes`, `raise_cap`, each keyed by a template path (`D*` for chance steps;
+    docs/design/gui_contracts.md §4.7). `check_spot` still warns that a non-empty list is ignored until E8.
 - Unknown keys are rejected (`additionalProperties: false`) except under `engine.options` in the spotdoc
   (engine-specific JSON, D37) and `ui`.
 

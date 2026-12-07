@@ -7,6 +7,7 @@
 #                          (gpusolver_hu); the W0 synthetic stub (src/api/stub) serves the test engine ids.
 #   gpusolver_api_header_check (CTest)  each api header compiles alone with only std includes (+ swift bridging)
 #   gpusolver_api_noexcept_check (CTest) every gs::api function and method is noexcept
+#   gpusolver_index_schema (CTest)  the C11 library index DDL (schemas/gs.index.v1.sql) loads and holds its rules
 #   isolver                the command-line solver (tools/isolver), over the facade only
 #
 # Included from the top-level CMakeLists.txt when GPUSOLVER_BUILD_API is ON.
@@ -39,7 +40,8 @@ include(GpusolverGpuLimits)  # src/spot's GPU limits per device, hybrid predicti
 
 # E3 navigation (src/nav) and E7a gs.sol/1 reader / writer + loaded solutions (src/gsol).
 add_library(gpusolver_nav STATIC
-  src/nav/navigator.cpp)
+  src/nav/navigator.cpp
+  src/nav/outline.cpp)
 target_include_directories(gpusolver_nav PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(gpusolver_nav PUBLIC gpusolver_core PRIVATE gpusolver_options)
 
@@ -47,10 +49,28 @@ add_library(gpusolver_gsol STATIC
   src/gsol/gsol.cpp
   src/gsol/hu_solution.cpp
   src/gsol/hu_spot.cpp
-  src/gsol/json.cpp)
+  src/gsol/json.cpp
+  src/gsol/node_fill.cpp
+  src/gsol/summaries.cpp)
 target_link_libraries(gpusolver_gsol
   PUBLIC  gpusolver_nav gpusolver_session gpusolver_spot gpusolver_core
   PRIVATE gpusolver_zstd gpusolver_options)
+
+# E7b: the solution library index behind gs::api::Store (src/store; contract C11). SQLite is the pinned amalgamation
+# (cmake/GpusolverSqlite.cmake). The DDL is embedded from schemas/gs.index.v1.sql at configure time (the file is
+# the contract; it is never copied by hand).
+include(GpusolverSqlite)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/schemas/gs.index.v1.sql)
+file(READ ${PROJECT_SOURCE_DIR}/schemas/gs.index.v1.sql GPUSOLVER_INDEX_SQL)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/store/index_sql.inc
+  "// Generated from schemas/gs.index.v1.sql by cmake/GpusolverAPI.cmake. Do not edit.\n"
+  "static const char kIndexSql[] = R\"gsidx(${GPUSOLVER_INDEX_SQL})gsidx\";\n")
+add_library(gpusolver_store STATIC
+  src/store/library.cpp
+  src/store/search.cpp)
+target_include_directories(gpusolver_store PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+target_link_libraries(gpusolver_store PUBLIC gpusolver_gsol gpusolver_spot gpusolver_core
+  PRIVATE gpusolver_sqlite gpusolver_options)
 
 # HU engine backend behind JobCore (E1 worker glue + E2 values; src/session/hu_*): the facade's "hu_postflop"
 # engine (src/api/registry.cpp), also driven directly by tests and tools/gqos.
@@ -73,15 +93,18 @@ if(APPLE)
 endif()
 
 add_library(gpusolver_api STATIC
+  src/api/categories.cpp
   src/api/facade.cpp
   src/api/poker.cpp
   src/api/registry.cpp
   src/api/spot_api.cpp
+  src/api/store_api.cpp
   src/api/threads.cpp
+  src/api/v02_queries.cpp
   src/api/stub/stub_backend.cpp
   src/api/stub/stub_game.cpp)
 target_link_libraries(gpusolver_api
-  PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_core
+  PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_store gpusolver_core
   PRIVATE gpusolver_options)
 
 
@@ -139,11 +162,16 @@ if(GPUSOLVER_BUILD_TESTS)
     add_test(NAME gpusolver_schema_validate
       COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/schemas/validate.py)
     set_tests_properties(gpusolver_schema_validate PROPERTIES SKIP_RETURN_CODE 77)
+    # C11: the library index DDL (schemas/gs.index.v1.sql) loads and keeps its relational rules (stdlib sqlite3).
+    add_test(NAME gpusolver_index_schema
+      COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/schemas/check_index.py)
+    set_tests_properties(gpusolver_index_schema PROPERTIES SKIP_RETURN_CODE 77)
   endif()
 endif()
 
 # C7 fixture dumper (tools/dump_fixtures): W0 runs it on the stub, E5 on the real engine.
-add_executable(dump_fixtures tools/dump_fixtures/main.cpp tools/dump_fixtures/api_json.cpp)
+add_executable(dump_fixtures tools/dump_fixtures/main.cpp tools/dump_fixtures/api_json.cpp
+  tools/dump_fixtures/compose_v02.cpp)
 target_link_libraries(dump_fixtures PRIVATE gpusolver_api gpusolver_options)
 
 # isolver, the command-line solver (tools/isolver; multiplatform.md §6): the public gs::api facade only.

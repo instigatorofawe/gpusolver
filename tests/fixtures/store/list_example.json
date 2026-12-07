@@ -1,0 +1,64 @@
+{
+  "schema": "gs.store.list/1",
+  "status": {"code": "ok", "message": "", "location": ""},
+  "total": 2,
+  "offset": 0,
+  "records": [
+    {
+      "solution_id": "0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
+      "spot_key": "1:394a6d0198e185f18cfc5174502304f8",
+      "title": "BB vs BTN · QsJh2h · 97.5bb",
+      "save_mode": "standard",
+      "engine": "hu_postflop",
+      "engine_version": "0.1.0",
+      "backend": "hybrid",
+      "created": "2026-12-06T10:15:02Z",
+      "iterations": 370,
+      "wall_s": 6.2,
+      "metrics": {"exploitability_pct": 0.29, "exploitability_chips": 0.16},
+      "primary_metric": "exploitability_pct",
+      "exploitability_pct": 0.29,
+      "isomorphism": true,
+      "variant": "nlhe",
+      "board": "QsJh2h",
+      "street": "flop",
+      "pot": 55,
+      "eff_stack": 975,
+      "bb": 10,
+      "rake_pct": 0,
+      "seats": [
+        {"index": 0, "id": "BB", "role": "OOP", "ev": 24.1, "equity": 0.47, "mes": 24.3},
+        {"index": 1, "id": "BTN", "role": "IP", "ev": 30.9, "equity": 0.53, "mes": 31.0}
+      ],
+      "tags": ["srp"],
+      "files": [
+        {"path": "/Users/me/Documents/iSolver/Solutions/S3 QsJh2h.isol", "relative": "Solutions/S3 QsJh2h.isol", "bytes": 110812345, "mtime": "2026-12-06T10:15:04Z", "missing": false}
+      ],
+      "missing": false
+    },
+    {
+      "solution_id": "0193a1c0-0001-7abc-9def-000000000002",
+      "spot_key": "1:394a6d0198e185f18cfc5174502304f8",
+      "parent_id": "0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
+      "title": "BB vs BTN · QsJh2h · 97.5bb",
+      "save_mode": "full",
+      "engine": "hu_postflop",
+      "created": "2026-12-06T11:02:40Z",
+      "iterations": 900,
+      "board": "QsJh2h",
+      "street": "flop",
+      "pot": 55,
+      "eff_stack": 975,
+      "bb": 10,
+      "seats": [
+        {"index": 0, "id": "BB"},
+        {"index": 1, "id": "BTN"}
+      ],
+      "tags": [],
+      "files": [
+        {"path": "/Volumes/Archive/S3 full.isol", "bytes": 401000000, "mtime": "2026-12-06T11:02:55Z", "missing": true}
+      ],
+      "missing": true
+    }
+  ]
+}

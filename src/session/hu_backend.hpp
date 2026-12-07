@@ -21,8 +21,10 @@
 // Queries (hu_queries.cpp, E5): resolve / navigate / line / node / chance / canonical_path go through
 // nav::Navigator (E3, the full C4 resolver: canonical paths, Pio ids and links, isomorphic cards), built
 // over the tree and solver at the end of build(); the C5 value fields come from fill_values() through the
-// navigator's ValueSource::fill hook. save() writes a Standard gs.sol/1 file through the E7a writer
-// (solfile::save_solve).
+// navigator's ValueSource::fill hook. save() writes a Standard or Full gs.sol/1 file through the E7a writer
+// (solfile::save_solve) with the v0.2 optional sections (E7b). A build whose engine options carry
+// "_resume_file" (Job::build_from_file) continues a Full save: same checks as a load, then the regrets,
+// cumulative strategies and iteration count are restored into a CpuSolver (hybrid requests run on cpu).
 #pragma once
 
 #include <array>
@@ -92,9 +94,9 @@ class HuBackend final : public SolveBackend {
   static ThreadQos qos_for(api::Performance perf);
 
  private:
-  class NavValues;            // nav::ValueSource over fill_values() (hu_queries.cpp)
   void attach_navigator();    // (re)builds nav_ over tree_ / solver_ (hu_queries.cpp); end of build()
   std::string options_json() const;  // the engine options (provenance)
+  const Arena* state_arena() const;  // regrets + cumulative strategy of the solver (Full saves); null if none
 
   HuBackendOptions opts_;
   HuSpot spot_;
@@ -113,6 +115,7 @@ class HuBackend final : public SolveBackend {
   bool have_ev_ = false;
   std::array<double, 2> ev_{};
   uint32_t ev_it_ = 0;
+  std::string parent_solution_id_;  // continuing a Full save: the file's solution_id (provenance)
 };
 
 }  // namespace gs::session
