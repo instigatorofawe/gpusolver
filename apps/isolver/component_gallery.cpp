@@ -755,20 +755,31 @@ int run_tests(const std::string& snapshot_dir) {
       ++checked;
       wrong += !near(pixel(int(x0 + gcw * 0.85f), int(y0 + gcw * 0.6f)), c.background, 4);  // clear of the label
     }
-    // The outline is GridColors.folded in both themes (a light outline on the not-in-range grey).
+    // The outline is GridColors.folded in both themes (a light outline on the not-in-range grey), and it
+    // stands out from both not-in-range greys (WCAG non-text contrast, 3:1), so it is not merely the token
+    // read back.
+    auto rgb = [](const slint::Color& c) {
+      return app::Rgb{c.red() / 255.0, c.green() / 255.0, c.blue() / 255.0};
+    };
+    double folded_contrast = 21;
     for (const ThemeId theme : {ThemeId::Light, ThemeId::Dark}) {
       tb->global<ThemeState>().set_id(theme);
       render();
       const slint::Color f = tb->global<GridColors>().get_folded();
+      folded_contrast = std::min({folded_contrast, rgb(f).contrast(rgb(tb->global<GridColors>().get_nir())),
+                                  rgb(f).contrast(rgb(tb->global<GridColors>().get_nir_pair()))});
       for (const int k : outlined) {
         const float x0 = 10 + (k % 13) * gp, y0 = 10 + (k / 13) * gp;
         edges += near(pixel(int(x0 + 1.5f), int(y0 + gcw / 2)), app::Rgb{f.red() / 255.0, f.green() / 255.0, f.blue() / 255.0}, 40);
       }
     }
-    t.check(checked > 50 && wrong == 0 && edges == 2 * int(outlined.size()) && !outlined.empty(),
+    t.check(checked > 50 && wrong == 0 && edges == 2 * int(outlined.size()) && !outlined.empty() &&
+                folded_contrast >= 3.0,
             "grid (U4b): EV view -> " + std::to_string(checked) + " in-range cells in full heat colour (" +
-                std::to_string(wrong) + " wrong); " + std::to_string(edges) + "/" + std::to_string(2 * outlined.size()) +
-                " folded-hand outlines drawn (light and dark)");
+                std::to_string(wrong) + " wrong); " + std::to_string(edges) + "/" +
+                std::to_string(2 * outlined.size()) +
+                " folded-hand outlines drawn (light and dark), contrast to the not-in-range greys at least " +
+                std::to_string(folded_contrast).substr(0, 4) + ":1");
     tb->set_grid_outlined(std::make_shared<slint::VectorModel<int>>());
     tb->set_grid_cells(gfeed.cells);
     tb->set_grid_bands(gfeed.bands);
