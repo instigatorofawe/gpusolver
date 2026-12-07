@@ -4,7 +4,6 @@
 // ViewsBridge global) draws everything below the line: the strategy grid with the heat legend, the NODE and
 // VIEW columns, the action summary, the combo detail and the dock.
 // The bare keys (1-9, Backspace, Escape, Space) live in this tab's FocusScope (gui_contracts.md §3.1 rule 3).
-import { Button } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { LineBoxData } from "components/line_view.slint";
 // ---- S2 U4a
@@ -18,7 +17,6 @@ import { BrowserViews } from "browser/views.slint";  // S2 U4b: the content belo
 export component BrowserTab inherits Rectangle {
     in property <bool> has-source;
     in property <string> placeholder-text: "No tree yet. Build the tree to browse it; the unsolved tree shows uniform strategies.";
-    in property <bool> can-build;
     // Grid.
     // Heat legend (value modes).
     // Action summary and filter.
@@ -144,10 +142,6 @@ export component BrowserTab inherits Rectangle {
                         alignment: center;
                         spacing: 12px;
                         Text { text: placeholder-text; color: Theme.text-dim; horizontal-alignment: center; font-size: 14px; wrap: word-wrap; }
-                        HorizontalLayout {
-                            alignment: center;
-                            Button { text: "Build Tree"; enabled: can-build; clicked => { root.command("tree.build"); } }
-                        }
                     }
                 }
             }

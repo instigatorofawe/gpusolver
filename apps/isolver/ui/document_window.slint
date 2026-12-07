@@ -103,7 +103,7 @@ export component DocumentWindow inherits Window {
 
     // ---- Browser tab (S0's SpotWindow inputs).
     in property <bool> has-source;
-    in property <string> browser-placeholder: "No tree yet. Build the tree (Tree ▸ Build Tree) to browse it; the unsolved tree shows uniform strategies.";
+    in property <string> browser-placeholder: "No tree yet. Build it on the Postflop Tree Building and Calculations tab (or Tree ▸ Build Tree) to browse it; the unsolved tree shows uniform strategies.";
     in property <[LineBoxData]> line-boxes;
     in-out property <string> node-path;
     in property <string> error-text;
@@ -417,7 +417,6 @@ export component DocumentWindow inherits Window {
                 visible: tab == 1;
                 has-source: root.has-source;
                 placeholder-text: root.browser-placeholder;
-                can-build: root.can-build;
                 line-boxes: root.line-boxes;
                 node-path <=> root.node-path;
                 error-text: root.error-text;
