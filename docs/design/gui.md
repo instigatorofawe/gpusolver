@@ -625,13 +625,14 @@ was measured at, ETA, memory, backend, threads, profile). MES is `best_response_
 ### 2.4 Range editor (sheet; v0.1 core, L4 frame, v0.2 full)
 
 Since L4 (ui_layout_plan.md §3.4, ui_l4.md) the sheet has the reference product's layout, with today's
-functions working and the v0.2 parts (U6) drawn disabled with a tooltip:
+functions working and the v0.2 parts (U6) drawn disabled with a tooltip (the app says "v0.2", never the
+package code). The grid's column is as wide as the square grid; the editing column takes the rest of the width:
 
 ```
 +-- Range: OOP (BB) -------------------------------------------------------------------------------------+
 | File v  Copy / Paste v  Preflop orders v  Selection v  View v  Range Arithmetic v                       |
 | Select: [All] [None] [More presets… U6]      Arithmetic: [+] [-] [Max] [Min] (U6)                       |
-| +-- 13 x 13 RangeGrid (~62%) ----------------+  [♣][♦][♥][♠]  Suits (U6)                                |
+| +-- 13 x 13 RangeGrid (square) -------------+  [♣][♦][♥][♠]  Suits (v0.2)                              |
 | | AA 1 | AKs  | AQs 1| ...                    |  [♣][♦][♥][♠]                                            |
 | | AKo  | KK   | KQs 1| ...  weight number at  |  Weight for selection: [0.55] [-] [+]                    |
 | | ...                         bottom right    |  [=========o----]   [0] [25] [50] [75] [100]              |
@@ -656,8 +657,11 @@ functions working and the v0.2 parts (U6) drawn disabled with a tooltip:
   Range, Paste Range; Selection: Select All, Select None, Invert, Undo, Redo; View: Weights in Cells); Select
   All / None; weight numbers in the cells; the library's Ranges folder as a list beside Save current range
   (a click loads the file into the editor as one undo step; Save current range saves the editor's range, not
-  the document's); the hovered class's combo tiles (2 x 2, paged by four: pairs 6, offsuit 12; read-only);
-  From clipboard (one undo step; an invalid text changes nothing and says why).
+  the document's); the hovered class's combo tiles (2 x 2, paged by four: pairs 6, offsuit 12; read-only;
+  each tile takes the hand's cards, so a four-card hand fits the same tile); From clipboard (one undo step;
+  an invalid text changes nothing and says why). The menus, the weight field's − / + step and its parsing
+  live in the app core (`RangeSheet::menus()`, `step_brush`, `set_brush_text`), and board-blocked cells
+  have their own background (`GridColors.blocked`) under the hatch.
 - **v0.2 (U6):** suit toggles and editable tiles (per-combo weights, pin-to-paint, cell locks [GW S9]),
   Preflop orders and the top-X % / From–To slider over a hand order [GW S7], range arithmetic with the
   clipboard (+, −, Max, Min), more Select presets, Swap with the other seat inside the editor, the paste

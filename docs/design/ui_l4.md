@@ -11,7 +11,7 @@ existing "Pio form" node-id choice (open issue 1).
 
 | Scope item | As built |
 |---|---|
-| §3.4 Range editor frame | `tree/tree_overlays.slint` RangeSheet, in the wireframe's layout (gui.md §2.4 has the sketch): (1) pull-down menu buttons File / Copy / Paste / Preflop orders / Selection / View / Range Arithmetic, as an in-window dropdown (works the same on every OS, the gate drives it by pointer); (2) Select [All] [None] [More presets… U6] and Arithmetic [+] [−] [Max] [Min] (U6); (3) the RangeGrid at 62 / 38 of the width, with weight numbers (View ▸ Weights in Cells, on); (4) suit toggles (two rows, U6), "Weight for selection" field with − / + (0.05 steps), slider, presets 0 / 25 / 50 / 75 / 100; (5) Save current range over the library's Ranges list (a click loads that file into the editor); (6) Preflop hand orders (U6 placeholder) and the hovered class's combo tiles, 2 × 2 and paged by four (pairs 6, suited 4, offsuit 12), read-only; (7) From clipboard and the top-X % row (U6); the range text; (8) combos and %, Invert, Swap with the other seat (U6), Undo, Redo, Cancel, OK. U6 controls are disabled with a tooltip saying what they will do. |
+| §3.4 Range editor frame | `tree/tree_overlays.slint` RangeSheet, in the wireframe's layout (gui.md §2.4 has the sketch): (1) pull-down menu buttons File / Copy / Paste / Preflop orders / Selection / View / Range Arithmetic, as an in-window dropdown (works the same on every OS, the gate drives it by pointer); (2) Select [All] [None] [More presets… U6] and Arithmetic [+] [−] [Max] [Min] (U6); (3) the RangeGrid in a column as wide as the square grid (the editing column takes the rest; fix round), with weight numbers (View ▸ Weights in Cells, on); (4) suit toggles (one row per card of a hand, U6), "Weight for selection" field with − / + (0.05 steps), slider, presets 0 / 25 / 50 / 75 / 100; (5) Save current range over the library's Ranges list (a click loads that file into the editor); (6) Preflop hand orders (U6 placeholder) and the hovered class's combo tiles, 2 × 2 and paged by four (pairs 6, suited 4, offsuit 12), read-only; (7) From clipboard and the top-X % row (U6); the range text; (8) combos and %, Invert, Swap with the other seat (U6), Undo, Redo, Cancel, OK. U6 controls are disabled with a tooltip saying what they will do (the app says "v0.2", never the package code). |
 | App core for the frame | `RangeSheet::select_all()`, `combo_tiles(class)` (cards high first, weight, board-blocked) and `replace_text(text, label)` (a whole range from a file or the clipboard: one undo step, the box shows it formatted; an invalid text changes nothing and returns the parse error). `TreeTabModel::save_range` saves the editor's range while the editor is open on that seat (Save current range); the document changes only on OK. New TreeState: `sheet-tiles`, `sheet-tiles-title`, `sheet-hovered(class)`; actions `sheet.all`, `sheet.copy`, `sheet.paste`, `sheet.save`, `sheet.range:<row>`, `sheet.ranges_folder`. |
 | Fix on the way | File ▸ Load Range into an open editor (and the editor's own list / From clipboard) used `set_text`, which never told the text box: the box kept the old text. All three use `replace_text` now. |
 | §3.5 Card pickers | `components/card_picker.slint` keeps the 4 × 13 layout and its exact geometry (the gates compute card centres from it), now in tokens: suit column chips on `CardColors.face`, dead cards `CardColors.dead`, current `Accent.base`, focus `Accent.focus`, hover in the grid ink (the faces are light in both themes, so `GridColors.hover`, white in dark, vanished). The board field's link reads "select…" (L3 had renamed the label; L4 renames the remaining comments, the gate's messages and the model's comment). BoardPicker, LoadRanges and SaveRange sheets moved to the tokens (scrim, raised panel, PanelHeader, row height `Size.control-h`). |
@@ -94,8 +94,10 @@ L4 step passing; `--e2e` **0 failures, 14 PASS**.
 - The editor frame is hand-space neutral except for the grid: RangeGrid is one view (169 classes). A PLO or
   preflop-chart hand space supplies its own grid component in the left pane; the menus, Select / Arithmetic
   row, weight entry, Ranges list, text and bottom row do not change.
-- The combo tiles take any number of combos per class (`TreeState.sheet-tiles`, paged by four), so a PLO
-  class (many combos) pages the same way.
+- The combo tiles take any number of combos per class (`TreeState.sheet-tiles`, paged by four) and any
+  number of cards per combo (`TreeComboTile.cards`, `RangeSheet::ComboTile::cards` is a vector), so a PLO
+  class (many four-card combos) pages the same way. The suit-toggle rows follow `RangeSheet::hand_cards()`
+  (`TreeState.sheet-hand-cards`, 2 today).
 - Seat labels come from the model ("Range: OOP (BB)"); "Swap with the other seat" is worded for any seat list.
   The Save Solution modes and the Settings rows are engine-neutral.
 
@@ -103,14 +105,18 @@ L4 step passing; `--e2e` **0 failures, 14 PASS**.
 
 1. Nominative Pio labels in the app (decision 17, ui_layout_plan.md §6): the Save Solution brackets, the
    Shortcuts Pio column and Settings' "Pio form (r:0:c:b18)" node id. Built as nominative references; to
-   confirm with the user.
+   confirm with the user. (The Shortcuts caption no longer names the product: "the reference solver's key".)
 2. U6 fills the disabled parts of the editor (suits, editable tiles, presets, arithmetic, hand orders, top-X %,
    Swap inside the editor, paste importer). The weight numbers show only where a cell is at least 30 px wide.
 3. The Browser around the Save Solution sheet and the browse banner is still on the legacy dark colours in the
    light theme (L2's files).
 4. `--e2e` with the stub engine fails `e2e-iso-compare` before and after L4 (the stub does not solve isomorphic
    runouts alike); the default-engine e2e passes.
-5. `tree_overlays.slint` keeps 52 layout `px` in the lint: the probe arrays' `/ 1px` conversions.
+5. (Resolved in the fix round: the probes convert through one `Probe.px()` helper, 52 → 1 layout px.)
+6. **For the user: Save Solution names differ from the approved plan.** The plan reads "Standard (Pio:
+   small)"; the build has Standard with no bracket and maps Pio's small / very small saves to No rivers /
+   No turns (deviation 1: Pio's small save drops the rivers, which Standard does not). Keep the build's
+   mapping, or follow the plan's text?
 
 ## Merge notes (changes needed in L2's files)
 
@@ -122,9 +128,13 @@ L4 step passing; `--e2e` **0 failures, 14 PASS**.
    combo detail, action summary). Delete both once L2 no longer imports them; the lint baseline then drops
    their 16 colour entries.
 4. `browser/nav_card_picker.slint` can stop passing `header-suit-colors`: CardPicker now draws the suit
-   column from `suit-colors` (the property is kept, unused, so it still compiles).
+   column from `suit-colors` (the property is kept, unused, so it still compiles; L4's own callers no longer
+   pass it). Then the property, `BrowserNav.pick-header-suit-colors` and `PickFeed::header_suit_colors` can go.
 5. The gallery (`gallery.slint`) uses L2 component APIs (StrategyGrid, ActionSummary, ComboDetail, LineView,
    BoardSlots, HeatLegend, WeightBar); if L2 renames properties, the gallery follows.
+6. `components/strategy_grid.slint` / `strategy_cell.slint` (L2's branch) draw a blocked cell on
+   `Surface.control`; the fix round added `GridColors.blocked` (the same colour) and `GridColors.blocked-ink`
+   (muted label): switch to them so both grids keep one blocked look.
 
 ## Edits needed elsewhere
 
@@ -133,3 +143,54 @@ L4 step passing; `--e2e` **0 failures, 14 PASS**.
 - Data-colour defaults are unchanged (L2's).
 - gui.md revised here: §2.1 / §2.2 / §2.12 / §2.13 Node Locking v0.2, §2.4 the editor frame, §2.13 Settings
   and the Save Solution names, the open question on nominative labels, the L4 row of the plan table.
+
+## Fix round (independent review of e20c233)
+
+Commits (no trailers): `d9eac21` blocked cells, `eadeefd` grid column and tiles, `443ecf9` wording,
+`345f28e` menus and weight field in the core, `0cc9949` gallery, `7f0386a` blocked label, then this docs
+commit. Each fix-round commit that lowers the lint baseline carries its own baseline drop.
+
+| # | Finding | What was done |
+|---|---|---|
+| 1 (major) | Blocked cells invisible in RangeGrid | Verified (light: hatch n450 on nir-pair n450). New `GridColors.blocked` (= `Surface.control`, the colour L2's strategy grid uses) under the hatch, and `GridColors.blocked-ink` (muted) for the label, which the black grid ink made unreadable on the dark blocked cell. The testbed checks a blocked pair in both themes: the background is the blocked colour (not nir / nir-pair) and the hatch shows (contrast light 82, dark 52; the old grid fails all four checks, contrast 1 / 10). |
+| 2 | Tiles fixed at two cards | Fixed as suggested: `TreeComboTile { name, cards: [TreeTileCard] }`, `ComboTile::cards` a `std::vector<int>`, suit-toggle rows from `RangeSheet::hand_cards()`; the grid's minimum comes from `RangeGrid.columns` instead of a 13 in the sheet. |
+| 3 | Grid not filling its column (dead band) | Fixed: the grid's column is `min(grid height, sheet width − the editing column's minimum)` wide and the editing column stretches. The caption under the grid is one shorter line, so the column's height never depends on its width (no binding loop). At 1280 × 840 the grid spans x 146–637 and the editing column starts at 649 (was 748). |
+| 4 | Gallery raw spacing | Fixed: 27 `spacing: Npx` → `Space.*`; gallery layout px 115 → 88. The remaining px are sample sizes and the testbed's fixed geometry (its pixel checks compute from it). |
+| 5 | "PioSolver" in the Shortcuts caption | Fixed: "the reference solver's key". |
+| 6 | Save Solution vs the plan | Kept, and made a separate question for the user (open issue 6). |
+| 7 | Package codes in user text | Fixed in every L4 file, plus L3's two tree-editor tooltips and Settings' layout tooltip: "(v0.2)" / "in v0.2". A unit test checks that no menu title carries "(U". |
+| 8 | View logic in .slint | Fixed: `RangeSheet::step_brush`, `set_brush_text` (0..1; a number above 1 or with "%" is a percentage; an invalid text changes nothing), `brush_field_text` and `menus()` (titles, ids, enabled / checked), with `show_weights` in the core. The sheet draws `TreeState.sheet-menus` and calls `sheet-brush-step` / `sheet-brush-typed`. Unit test `app_tree_range_sheet_l4_weight_field_and_menus`. |
+| 9 | Commits before 03bc304 fail the lint ctest | Not rewritten: a history rewrite is the owner's call. The fix-round commits fold each baseline drop into the commit that earns it. |
+| nit | Dead plumbing | `sheet-brush-text` now feeds the weight field ("0.55"); L4's `header-suit-colors` / `picker-header-colors` passes are gone (tree overlays, TreeState, tree_tab.cpp, gallery); L2's stays (merge note 4). |
+| nit | Dropdown | One click on another menu button switches menus (the closing areas leave the menu row free); a click on the backdrop closes the menu. Gate step `l4-sheet-menu-switch`. |
+| nit | Gate | The menu row height is probed (`RangeSheet.probe[35]`, TreeTab probe 52), Copy Range is clicked in Copy / Paste ▾ by pointer (probe 53–54). Show Ranges Folder stays unexercised: it opens Finder / the file manager during the gate; it runs the shell's `file.ranges_folder`, as File ▸ Show Ranges Folder does. |
+| nit | "EV and equity maps" also drives Range | Renamed "EV, equity and range maps". |
+| nit | Range fill yellow | No change: §3.4 asks for yellow; noted for L2 (data colours). |
+
+Also: `tree_overlays.slint` layout px 52 → 1 (the probes convert through one `Probe.px()`). Lint totals now
+colour 35, font 31, layout px 407 (was 485), colour scheme 0.
+
+### Tests after the fix round
+
+macOS arm64 (build `build/l4`, incremental, -j6): no new warnings (the duplicate-library linker notes only);
+full `ctest` 29 / 29 (schema validation skipped, as on main); `ctest -R "gpusolver_app|isolver"` 17 / 17
+(`gpusolver_app_tests` 150 / 150 with the new weight-field / menus test); token lint OK (colour 35, font 31,
+layout px 407, colour scheme 0); `isolver-components --test` 53 / 53 (4 new blocked-pair pixel checks);
+`--gallery` 16 PNGs; `--smoke` PASS; `--e2e` (default engine) 0 failures, 14 PASS. Stub `--gate`: **0
+failures, 125 PASS** at 08:01 (load 2.3) on the fix-round code before `7f0386a` (that commit only changes a
+blocked cell's label colour; the testbed covers it). Two later runs of the final binary had 2 failures each
+(`log-pane`, and `u3-undo` / `u3-tab`) outside L4's steps: the AeroSpace tiling window manager had started
+tiling the gate's windows on the ultrawide display (every window 960 × 1367 instead of 1280 × 840; the
+main-tree build `build/gui` gets the same 960 × 1367 windows), so steps that assume the gate's window size
+fail; every L4 step passed in both runs, and the range editor shot at 960 wide shows the new layout at the
+minimum width (grid width-limited, editing column at its minimum).
+
+Linux arm64 (Docker `gpusolver-gui:24.04`, Xvfb, container-local build of `7f0386a`): build 543 s (the Mac
+was busy), no warnings from our code (Cargo's workspace-manifest note only); lint OK (same totals);
+`ctest -R "gpusolver_app|isolver"` 17 / 17; full `ctest` 29 / 29 (schema validation skipped); `--smoke`
+PASS; stub `--gate` **0 failures, 123 PASS** in 85 s, every L4 step passing (new: `l4-sheet-menu-switch`);
+`--e2e` **0 failures, 14 PASS**.
+
+Screenshots (scratchpad): `claude_l4/gate4/l4_*_{light,dark}.png` (macOS gate at 1280 × 840),
+`claude_l4/gate_fix/l4_*` (final binary, 960 × 1367 windows), `claude_l4/gallery_fix/` (gallery, both themes),
+`claude_l4/fix_crop_{light,dark}.png` (the blocked AA cell enlarged).
