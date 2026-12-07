@@ -477,6 +477,18 @@ TEST(app_tree_tab_l3_toggles) {
   CHECK(r.m.set_flag("calc.max_seconds.on", false));
   CHECK(r.ws.go_targets().max_seconds == 0);
   CHECK(r.m.field("calc.max_seconds").text == "30");
+  // A committed value that means "off" turns the checkbox off again.
+  CHECK(r.m.set_flag("calc.accuracy.on", true));
+  CHECK(r.m.flag("calc.accuracy.on"));
+  CHECK(r.m.edit("calc.accuracy", "0"));
+  CHECK(r.m.flag("calc.accuracy.on"));  // still typing
+  r.m.end_edit();
+  CHECK(!r.m.flag("calc.accuracy.on") && r.ws.go_targets().target_metric == 0);
+  CHECK(!r.m.field("calc.accuracy").enabled);
+  CHECK(r.m.edit("opt.one_size.raise", "50"));
+  CHECK(r.m.edit("opt.one_size.raise", ""));
+  r.m.end_edit();
+  CHECK(!r.m.flag("opt.one_size.raise.on"));
   // Force flop: two exclusive boxes.
   CHECK(r.m.set_flag("opt.force_flop.oop_bet", true));
   CHECK(r.m.flag("opt.force_flop.oop_bet") && !r.m.flag("opt.force_flop.oop_check_ip_bet"));

@@ -324,6 +324,10 @@ bool TreeTabModel::edit(std::string_view id, const std::string& text) {
 }
 
 void TreeTabModel::end_edit() {
+  // An option whose field was just committed with nothing that turns it on ("", "0") is off again: its
+  // checkbox follows the field, as typing a value turned it on.
+  if (const ToggleSpec* t = toggle_for_field(editing_); t && !toggle_in_document(t->id))
+    std::erase(ui_on_, std::string(t->id));
   editing_.clear();
   burst_has_step_ = false;
   for (auto& f : fields_)
