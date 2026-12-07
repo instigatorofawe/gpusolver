@@ -313,13 +313,13 @@ class StubBackend final : public session::SolveBackend {
         eq[p * kNumCombos + c] = float(e);
         ev[p * kNumCombos + c] = float(pot * e * (0.85 + 0.3 * unit(mix64(bh ^ uint64_t(c) * 17 ^ 99))));
       }
-    if (have_values && (q.fields & kValues)) {
-      v.ev = ev;
+    if (have_values && (q.fields & kValues)) v.ev = ev;
+    if (have_values && (q.fields & kEquity)) v.equity = eq;
+    if (have_values && !v.values_stale && (q.fields & kValues) && (q.fields & kEquity)) {
       v.eqr.resize(2 * kNumCombos);
       for (size_t i = 0; i < v.eqr.size(); ++i)
         v.eqr[i] = eq[i] > 0 && pot > 0 ? float(ev[i] / (double(eq[i]) * pot)) : 0.f;
     }
-    if (have_values && (q.fields & kEquity)) v.equity = eq;
     std::vector<float> aev;
     if (A > 0 && have_values) {
       aev.assign(size_t(A) * kNumCombos, 0.f);
@@ -368,7 +368,7 @@ class StubBackend final : public session::SolveBackend {
       if (have_values) {
         v.seat_ev.push_back(wsum > 0 ? evs / wsum : 0);
         v.seat_equity.push_back(wsum > 0 ? eqs / wsum : 0);
-        v.seat_eqr.push_back(wsum > 0 && eqs > 0 && pot > 0 ? evs / (eqs * pot) : 0);
+        if (!v.values_stale) v.seat_eqr.push_back(wsum > 0 && eqs > 0 && pot > 0 ? evs / (eqs * pot) : 0);
       }
     }
     if (A > 0) {

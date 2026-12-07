@@ -89,14 +89,15 @@ TEST(api_hu_nav_isomorphic_card_resolves) {
     for (size_t d = 0; d < C; ++d) {
       const size_t c = size_t(seat) * C + d;
       const size_t e = size_t(seat) * C + size_t(combo_index(permute_suit(combo_hole(int(d)), swap_cd)));
-      // Reach is the display combo's own along the display path; on the flop the c / d mirror combos are
-      // separate hands whose average strategies agree only up to float rounding.
+      // Reach and matchups are computed from the display combo's own reach along the display path (E2b), so on
+      // the flop the c / d mirror combos agree with the solved instance up to float rounding (while matchups x
+      // reach agrees exactly with action_freq_real).
       CHECK(v.present[c] == s.present[e]);
       CHECK_NEAR(v.reach[c], s.reach[e], 5e-3);  // measured: <= 6e-4 at 30 iterations
       CHECK(v.ev[c] == swapped.ev[c]);
       CHECK(v.ev[c] == s.ev[e]);
       CHECK(v.equity[c] == s.equity[e]);
-      CHECK(v.matchups[c] == s.matchups[e]);
+      CHECK_NEAR(v.matchups[c], s.matchups[e], 1e-2);
       if (seat == 0)
         for (size_t a = 0; a < k; ++a) {
           CHECK(v.strategy[a * C + d] == s.strategy[a * C + (e - size_t(seat) * C)]);

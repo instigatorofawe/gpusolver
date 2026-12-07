@@ -29,16 +29,20 @@ bool EvaluatorValueSource::fill(NodeRef at, const std::array<uint8_t, 4>& perm, 
   v.values_iteration = values_iteration();
   v.values_stale = v.values_iteration > 0 && v.values_iteration < solver_.iterations();
   fill_node_values(solver_, values_, at, q.fields, q.allow_stale_values, v, perm, run_pass_);
-  // EQR (nodeview.md §5) where both EV and equity were filled.
+  // EQR (nodeview.md §5) where both EV and equity were filled and values are fresh (stale EV comes from the
+  // last pass while equity comes from current reach, so their ratio matches neither profile).
   const double pot = double(v.header.pot);
-  if (!v.ev.empty() && v.ev.size() == v.equity.size()) {
-    v.eqr.assign(v.ev.size(), 0.f);
-    for (size_t i = 0; i < v.eqr.size(); ++i)
-      v.eqr[i] = v.equity[i] > 0 ? float(v.ev[i] / (double(v.equity[i]) * pot)) : 0.f;
+  if (!v.values_stale && pot > 0) {
+    if (!v.ev.empty() && v.ev.size() == v.equity.size()) {
+      v.eqr.assign(v.ev.size(), 0.f);
+      for (size_t i = 0; i < v.eqr.size(); ++i)
+        v.eqr[i] = v.equity[i] > 0 ? float(v.ev[i] / (double(v.equity[i]) * pot)) : 0.f;
+    }
+    if (v.seat_ev.size() == 2 && v.seat_equity.size() == 2)
+      for (int s = 0; s < 2; ++s)
+        v.seat_eqr.push_back(v.seat_equity[size_t(s)] > 0 ? v.seat_ev[size_t(s)] / (v.seat_equity[size_t(s)] * pot)
+                                                          : 0);
   }
-  if (v.seat_ev.size() == 2 && v.seat_equity.size() == 2)
-    for (int s = 0; s < 2; ++s)
-      v.seat_eqr.push_back(v.seat_equity[size_t(s)] > 0 ? v.seat_ev[size_t(s)] / (v.seat_equity[size_t(s)] * pot) : 0);
   return true;
 }
 

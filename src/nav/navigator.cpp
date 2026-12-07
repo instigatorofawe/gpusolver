@@ -713,12 +713,18 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
     v.header.action_freq = v.action_freq;
   }
 
-  // A source that fills the value fields itself (the live engine, E2).
-  if (values_ && values_->fill(NodeRef{node, w.boards[last]}, w.perms[last], q, v)) return;
-
   if (want_m) {
     v.matchups.reserve(2 * kNumCombos);
     for (int s = 0; s < 2; ++s) v.matchups.insert(v.matchups.end(), match[s].begin(), match[s].end());
+  }
+
+  // A source that fills the value fields itself (the live engine, E2). Matchups were already computed above
+  // from display reach so they agree with v.reach and v.action_freq_real on isomorphic cards; strip kMatchups
+  // so ValueSource::fill does not overwrite them with the solved instance's permuted reach.
+  if (values_) {
+    api::NodeQuery vq = q;
+    vq.fields &= ~uint32_t(api::kMatchups);
+    if (values_->fill(NodeRef{node, w.boards[last]}, w.perms[last], vq, v)) return;
   }
 
   // Values from InstanceValues (v0.1 loaded files: the root from root_values()).
@@ -750,7 +756,7 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
   const bool want_eq = (q.fields & api::kEquity) != 0;
   if (!ev.empty() && want_val) v.ev = ev;
   if (!eq.empty() && want_eq) v.equity = eq;
-  if (!v.ev.empty() && !v.equity.empty()) {
+  if (!v.values_stale && !v.ev.empty() && !v.equity.empty()) {
     v.eqr.assign(2 * kNumCombos, 0.f);
     for (size_t i = 0; i < v.eqr.size(); ++i)
       v.eqr[i] = v.equity[i] > 0 && pot > 0 ? float(v.ev[i] / (double(v.equity[i]) * pot)) : 0.f;
@@ -768,7 +774,7 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
     }
     if (!ev.empty() && want_val) v.seat_ev.push_back(wsum > 0 ? evs / wsum : 0);
     if (!eq.empty() && want_eq) v.seat_equity.push_back(wsum > 0 ? eqs / wsum : 0);
-    if (!ev.empty() && want_val && !eq.empty() && want_eq)
+    if (!v.values_stale && !ev.empty() && want_val && !eq.empty() && want_eq)
       v.seat_eqr.push_back(wsum > 0 && eqs > 0 && pot > 0 ? evs / (eqs * pot) : 0);
   }
   if (decision && !aev.empty()) {
