@@ -9,10 +9,12 @@
 
 #include "api/internal.hpp"
 #include "api/v02_queries.hpp"
+#include "gsol/hu_solution.hpp"
 #include "gsol/json.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "session/job_core.hpp"
 #include "session/query_queue.hpp"
+#include "session/uuid.hpp"
 
 namespace gs::api {
 
@@ -61,7 +63,10 @@ struct Solution::Impl {
   // ... or a loaded solution, served inline on the caller's thread.
   std::unique_ptr<session::SolveBackend> backend;
   session::QueryQueue queue;
-  std::string spot, provenance;
+  std::string spot;
+  // Facts of an opened file; a save over the file itself changes them (Solution::save), so meta_mu guards them.
+  mutable std::mutex meta_mu;
+  std::string provenance;
   Capabilities caps;
   // E9 outlines: true when the spot's own template tree is the solve's tree (the HU engine, live or loaded),
   // so outline() reads it without the worker; false for the W0 stub (composed through the backend).
@@ -103,39 +108,44 @@ Job* job_create(const std::string& engine_id, Status& out) noexcept {
 Status Job::build(const std::string& spot_json, const EngineOptions& o) noexcept {
   return guarded([&] { return impl_->core->build(spot_json, o); });
 }
-// Continuing a Full save (E7b, gui_contracts.md §4.5): a Build whose engine options name the file
-// ("_resume_file", read by the HU backend); the file's spot is the build's spot. The header is checked here,
-// so a file that is not a Full save (or not a gs.sol/1 file) answers at once and the job keeps its state.
+// Continuing a Full save (E7b, E7c; gui_contracts.md §4.5): a Build whose engine options name the file
+// ("_resume_file", read by the HU backend); the file's spot is the build's spot. The command only enqueues the
+// Build (C8 table codes); the header is read on the worker (BuildRequest::prepare), so every refusal reaches
+// Progress::error with its code, like any failed build: kIo (cannot read), kFormat (not a gs.sol/1 file, no
+// spot), kUnsupported (not a Full save), kInvalidArgument (engine options).
 Status Job::build_from_file(const std::string& file, const EngineOptions& o) noexcept {
   return guarded([&]() -> Status {
-    detail::SolHeader h;
-    Status st = detail::read_sol_header(file, h);
-    if (!st.ok()) return st;
-    solfile::json::Value header;
-    try {
-      header = solfile::json::parse(h.header_json);
-    } catch (const solfile::json::ParseError& e) {
-      return {Code::kFormat, std::string("gs.sol: header is not JSON: ") + e.what(), ""};
-    }
-    const solfile::json::Value* mode = header.find("save_mode");
-    const std::string m = mode && mode->is_string() ? mode->as_string() : std::string("standard");
-    if (m != "full")
-      return {Code::kUnsupported, "only Full saves can continue solving (this file is " + m + ")", ""};
-    const solfile::json::Value* spot = header.find("spot");
-    if (!spot || !spot->is_object()) return {Code::kFormat, "gs.sol: header has no spot", ""};
-    solfile::json::Value eo = solfile::json::Value::object();
-    if (!o.engine_json.empty()) {
+    session::PrepareFn prepare = [file](session::BuildRequest& req) {
+      using session::BuildError;
+      detail::SolHeader h;
+      const Status st = detail::read_sol_header(file, h);
+      if (!st.ok()) throw BuildError(st.code, st.message);
+      solfile::json::Value header;
       try {
-        eo = solfile::json::parse(o.engine_json);
+        header = solfile::json::parse(h.header_json);
       } catch (const solfile::json::ParseError& e) {
-        return {Code::kInvalidArgument, std::string("engine options: ") + e.what(), ""};
+        throw BuildError(Code::kFormat, std::string("gs.sol: header is not JSON: ") + e.what());
       }
-      if (!eo.is_object()) return {Code::kInvalidArgument, "engine options: a JSON object is required", ""};
-    }
-    eo.set("_resume_file", solfile::json::Value::string(file));
-    EngineOptions opts = o;
-    opts.engine_json = solfile::json::canonical(eo);
-    return impl_->core->build(solfile::json::canonical(*spot), opts);
+      const solfile::json::Value* mode = header.is_object() ? header.find("save_mode") : nullptr;
+      const std::string m = mode && mode->is_string() ? mode->as_string() : std::string("standard");
+      if (m != "full")
+        throw BuildError(Code::kUnsupported, "only Full saves can continue solving (this file is " + m + ")");
+      const solfile::json::Value* spot = header.find("spot");
+      if (!spot || !spot->is_object()) throw BuildError(Code::kFormat, "gs.sol: header has no spot");
+      solfile::json::Value eo = solfile::json::Value::object();
+      if (!req.options.engine_json.empty()) {
+        try {
+          eo = solfile::json::parse(req.options.engine_json);
+        } catch (const solfile::json::ParseError& e) {
+          throw BuildError(Code::kInvalidArgument, std::string("engine options: ") + e.what());
+        }
+        if (!eo.is_object()) throw BuildError(Code::kInvalidArgument, "engine options: a JSON object is required");
+      }
+      eo.set("_resume_file", solfile::json::Value::string(file));
+      req.options.engine_json = solfile::json::canonical(eo);
+      req.spot_json = solfile::json::canonical(*spot);
+    };
+    return impl_->core->build(std::string(), o, std::move(prepare));
   });
 }
 Status Job::go(const Targets& t) noexcept {
@@ -146,6 +156,9 @@ Status Job::stop() noexcept {
 }
 Status Job::set_performance(Performance p, int32_t threads) noexcept {
   return guarded([&] { return impl_->core->set_performance(p, threads); });
+}
+Status Job::set_value_refresh(const ValueRefreshOptions& o) noexcept {
+  return guarded([&] { return impl_->core->set_value_refresh(o); });
 }
 Status Job::close() noexcept {
   return guarded([&] { return impl_->core->close(); });
@@ -203,14 +216,23 @@ std::string Solution::spot_json() const noexcept {
 }
 std::string Solution::provenance_json() const noexcept {
   try {
-    return impl_->core ? impl_->core->provenance_json() : impl_->provenance;
+    if (impl_->core) return impl_->core->provenance_json();
+    std::lock_guard<std::mutex> lk(impl_->meta_mu);
+    return impl_->provenance;
   } catch (...) {
     return {};
   }
 }
 Capabilities Solution::capabilities() const noexcept {
-  Capabilities c = impl_->core ? impl_->core->capabilities() : impl_->caps;
+  Capabilities c;
+  if (impl_->core) {
+    c = impl_->core->capabilities();
+  } else {
+    std::lock_guard<std::mutex> lk(impl_->meta_mu);
+    c = impl_->caps;
+  }
   c.runouts = true;  // E9: runouts() works over every backend (v02_queries.cpp)
+  if (impl_->spot_tree_outline) c.tree_editing = true;  // E8: HU solutions support tree edits
   return c;
 }
 
@@ -345,6 +367,11 @@ TreeOutline Solution::outline(const std::string& from_path, int32_t depth) noexc
       if (c != Code::kOk) return failed_outline(from_path, {c, code_message(c), from_path});
       return r;
     }
+    // Loaded HU solution (m4): reuse the backend's already-loaded stored ActionTree and Navigator directly
+    // (no second file open, no duplicate tree build, no race with save-over-self).
+    if (!impl_->core && impl_->backend) {
+      if (auto o = solfile::loaded_outline(*impl_->backend, from_path, depth)) return *o;
+    }
     auto live_ok = [&] {
       return !impl_->core ||
              (impl_->core->generation() == impl_->generation && session::solution_available(impl_->core->state()));
@@ -394,6 +421,25 @@ TreeOutline spot_outline(const std::string& spot_json, const std::string& from_p
   }
 }
 
+TreeDescription describe_tree(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept {
+  TreeDescription d;
+  try {
+    return detail::describe_tree_impl(spot_json, from_path, depth);
+  } catch (const std::bad_alloc&) {
+    d.status = {Code::kOutOfMemory, "out of memory", ""};
+  } catch (const std::invalid_argument& e) {
+    d.status = {Code::kInvalidArgument, e.what(), ""};
+  } catch (const std::exception& e) {
+    d.status = {Code::kInternal, e.what(), ""};
+  } catch (...) {
+    d.status = {Code::kInternal, "describe_tree failed", ""};
+  }
+  d.outline.status = d.status;
+  return d;
+}
+
+TreeDescription describe_tree(const std::string& spot_json) noexcept { return describe_tree(spot_json, "-", -1); }
+
 std::string Solution::canonical_path(const std::string& any_form, Status& out) noexcept {
   std::string r;
   try {
@@ -414,6 +460,46 @@ void Solution::cancel_before(uint64_t epoch) noexcept {
 uint64_t Solution::cancel_watermark() const noexcept {
   return impl_->core ? impl_->core->cancel_watermark() : impl_->queue.watermark();
 }
+// E7c (gui_contracts.md §4.10): Save As. A live view saves through its job (Job::save's rules, kStale once the
+// job was rebuilt or closed); a loaded solution re-saves on the caller's thread through its backend with a new
+// SolutionID (the backend records the opened file's as provenance.parent_solution_id).
+SaveResult Solution::save(const std::string& file, SaveMode mode) noexcept {
+  SaveResult r;
+  try {
+    if (impl_->core) return impl_->core->save(file, mode, impl_->generation);
+    session::SaveContext ctx;
+    ctx.solution_id = session::make_uuid_v7();
+    const Code c = impl_->run(0, [&](session::SolveBackend& b) {
+      r = b.save(file, mode, ctx);
+      // Saved over the opened file itself: the backend now describes the new file (its provenance, and a
+      // Standard save over a Full file is no longer resumable nor saves as Full). A save never makes an opened
+      // solution resumable, so resumable only drops.
+      if (r.status.ok()) {
+        Capabilities caps = b.capabilities();
+        std::string prov = b.provenance_json();
+        std::lock_guard<std::mutex> lk(impl_->meta_mu);
+        caps.resumable = caps.resumable && impl_->caps.resumable;
+        impl_->caps = caps;
+        impl_->provenance = std::move(prov);
+      }
+    });
+    if (c != Code::kOk) {
+      r = SaveResult{};
+      r.status = {c, "save failed: " + code_message(c), ""};
+    }
+  } catch (const std::bad_alloc&) {
+    r = SaveResult{};
+    r.status = {Code::kOutOfMemory, "out of memory while saving", ""};
+  } catch (const std::exception& e) {
+    r = SaveResult{};
+    r.status = {Code::kInternal, e.what(), ""};
+  } catch (...) {
+    r = SaveResult{};
+    r.status = {Code::kInternal, "save failed", ""};
+  }
+  return r;
+}
+
 uint64_t Solution::memory_bytes() const noexcept {
   try {
     return impl_->backend ? impl_->backend->memory_bytes() : 0;
@@ -436,6 +522,7 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     }
     auto backend = detail::open_backend(h, out, load_mode == kLoadBrowseOnly);
     if (!backend) return nullptr;
+    const bool use_spot_tree = !detail::is_stub_file(h);
     Solution* s = new Solution();
     s->impl_->spot = backend->spot_json();
     s->impl_->provenance = backend->provenance_json();
@@ -444,7 +531,7 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     if (detail::json_raw_value(h.header_json, "save_mode") != "\"full\"") s->impl_->caps.resumable = false;
     s->impl_->backend = std::move(backend);
     s->impl_->queue.set_inline(true);
-    s->impl_->spot_tree_outline = !detail::is_stub_file(h);
+    s->impl_->spot_tree_outline = use_spot_tree;
     return s;
   } catch (const std::bad_alloc&) {
     out = {Code::kOutOfMemory, "out of memory opening " + file, ""};

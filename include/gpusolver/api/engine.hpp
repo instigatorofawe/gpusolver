@@ -35,10 +35,16 @@ namespace gs::api {
 
 EngineInfoVec engines() noexcept;                                                 // registry: ["hu_postflop"]
 Estimate estimate(const std::string& spot_json, const EngineOptions&) noexcept;  // tens of ms worst case
-// v0.2 (W1 contract, E9; gui_contracts.md §4.4): the template outline of a spot's tree (tree.edits applied once
-// E8 exists) without building a solver, for the tree editor before Build. Same shape as Solution::outline.
+// v0.2 (W1 contract, E9; gui_contracts.md §4.4): the template outline of a spot's tree (tree.edits applied)
+// without building a solver, for the tree editor before Build. Same shape as Solution::outline.
 // Errors as check_spot: kInvalidArgument with Status.location = the first diagnostic's JSON pointer.
 TreeOutline spot_outline(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept;
+
+// v0.2 (E8; gui.md §4): describes a spot's template tree (with tree.edits applied) without building a solver,
+// returning template node counts, per-street decision counts, normalized spot / spot_key and the pre-order
+// TreeOutline from `from_path` up to `depth` (< 0: all, capped at kOutlineMaxNodes).
+TreeDescription describe_tree(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept;
+TreeDescription describe_tree(const std::string& spot_json) noexcept;
 
 // solution_open load modes (gui_contracts.md §4.5).
 inline constexpr int32_t kLoadDefault = 0;     // v0.1 behaviour: the full arena
@@ -59,10 +65,12 @@ class SWIFT_SHARED_REFERENCE(gs_api_job_retain, gs_api_job_release) SWIFT_UNCHEC
   // A command that is not legal in the current state returns the C8 table code (kBusy, kInvalidArgument or
   // kStale; docs/design/jobcore.md §2).
   Status build(const std::string& spot_json, const EngineOptions&) noexcept;
-  // v0.2 (W1 contract, E7b; gui_contracts.md §4.5): Build from a Full save (save_mode "full"): the worker
-  // rebuilds the solver from the file's spot and tree, restores regrets and cumulative strategies, and
-  // reaches kReady at the saved iteration, so Go continues the solve. Same states and phases as build();
-  // a Standard file fails the build with kUnsupported (Progress::error). Until E7b: kUnsupported.
+  // v0.2 (W1 contract, E7b, E7c; gui_contracts.md §4.5): Build from a Full save (save_mode "full"): the worker
+  // reads the file, rebuilds the solver from its spot and tree, restores regrets and cumulative strategies,
+  // and reaches kReady at the saved iteration, so Go continues the solve (on cpu or hybrid, as the options
+  // say). Same states, phases and return codes as build(): the file is read on the worker, so a file that
+  // cannot be read fails the build with kIo, a file that is not gs.sol/1 (or is damaged, or does not match its
+  // spot) with kFormat, a Standard file with kUnsupported (Progress::error).
   Status build_from_file(const std::string& file, const EngineOptions&) noexcept;
   // Empty/Ready/Stopped/Finished/Failed -> kBuilding (phases "tree", "allocating") -> kReady / kFailed.
   // Build constructs the solver AND allocates the arena (D34). A rebuild makes the old Solution kStale.
@@ -71,6 +79,9 @@ class SWIFT_SHARED_REFERENCE(gs_api_job_retain, gs_api_job_release) SWIFT_UNCHEC
   Status stop() noexcept;              // stop at the next batch boundary; resumable (Pio "Stop");
                                        // the worker then runs one value pass (E2) before kStopped
   Status set_performance(Performance, int32_t threads) noexcept;  // applied between batches
+  // v0.2 (E2b, gui.md §3.6, gui_contracts.md §4.12): configure automatic in-run value passes while a value view
+  // is visible. Non-blocking; applied between batches (does not change job state; kStale when closed).
+  Status set_value_refresh(const ValueRefreshOptions&) noexcept;
   Status close() noexcept;  // free the arena now (does not wait for Swift's release)
   Progress progress(uint64_t log_cursor) const noexcept;  // atomic snapshot, microseconds
   Progress wait_progress(uint64_t after_seq, int32_t timeout_ms, uint64_t log_cursor) const noexcept;  // v0.3
@@ -120,6 +131,13 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   void cancel_before(uint64_t epoch) noexcept;
   uint64_t cancel_watermark() const noexcept;
   uint64_t memory_bytes() const noexcept;  // arena held by this Solution (0 for a live view)
+  // v0.2 (E7c; gui_contracts.md §4.10): Save As. A solution opened from a file re-saves as kStandard (required
+  // sections equal to the file's, plus the v0.2 optional sections), or as kFull when the opened file is a Full
+  // save (its solver state is copied unchanged, so the new file continues like the old one); the new file gets
+  // a new solution_id and provenance.parent_solution_id = the opened file's. capabilities().save_modes lists
+  // the modes. A live view saves like Job::save of its job (Stopped / Finished; kStale once the job was rebuilt
+  // or closed). Blocking (seconds for large files); call off the main thread.
+  SaveResult save(const std::string& file, SaveMode mode) noexcept;
   ~Solution();
 
  private:

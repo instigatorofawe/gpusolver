@@ -156,12 +156,13 @@ TEST(api_v02_category_vectors_consistent) {
 
 // The W1 stubs answered kUnsupported until E6 / E9 / E7b. E6's classifier and E9's queries answer
 // (tests/api/test_api_e6.cpp, test_api_e9.cpp have their semantics); build_from_file is E7b's: a missing file
-// is kIo (test_gsol_e7b.cpp has the rest).
+// fails the build with kIo in Progress::error since E7c (test_gsol_e7b.cpp, test_api_e7c.cpp have the rest).
 TEST(api_v02_stubs) {
   Status st;
   Ref<Job, gs_api_job_release> job(job_create("hu_postflop_stub", st));
   CHECK(bool(job));
-  CHECK(job->build_from_file("/nonexistent.isol", {}).code == Code::kIo);
+  CHECK(job->build_from_file("/nonexistent.isol", {}).ok());
+  CHECK(wait_state(*job.p, JobState::kFailed).error.code == Code::kIo);
   job->build("", {});
   wait_state(*job.p, JobState::kReady);
   Ref<Solution, gs_api_solution_release> sol(job->solution());

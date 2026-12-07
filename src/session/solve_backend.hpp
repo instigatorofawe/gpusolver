@@ -18,15 +18,36 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 #include "gpusolver/api/types.hpp"
 
 namespace gs::session {
 
+// A build failure with its status code (E7c). JobCore puts the code into Progress::error; other exceptions map
+// to std::bad_alloc -> kOutOfMemory, std::invalid_argument -> kInvalidArgument (a wrong spot or option), anything
+// else -> kInternal. Backends throw it for failures the caller can tell apart: a file that cannot be read (kIo),
+// is not a valid gs.sol/1 file or does not match its spot (kFormat), cannot be continued (kUnsupported).
+class BuildError : public std::runtime_error {
+ public:
+  BuildError(api::Code code, const std::string& message) : std::runtime_error(message), code_(code) {}
+  api::Code code() const noexcept { return code_; }
+
+ private:
+  api::Code code_;
+};
+
+struct BuildRequest;
+// Runs on the worker at the start of a Build, before the backend is created (phase "tree"): completes the
+// request (e.g. Job::build_from_file reads the file's header and fills in its spot). Throws to fail the build
+// (BuildError for a typed code).
+using PrepareFn = std::function<void(BuildRequest& req)>;
+
 struct BuildRequest {
   std::string spot_json;  // gs.spot/1 (schemas/gs.spot.v1.json)
   api::EngineOptions options;
+  PrepareFn prepare;  // optional (E7c)
 };
 
 // Display path -> solved instance (E3). Under suit isomorphism a dealt card may be solved through a

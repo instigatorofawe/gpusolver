@@ -362,6 +362,49 @@ TEST(hybrid_host_deterministic) {
   CHECK(same_bits(a.exploitability(), c.exploitability()));
 }
 
+// E7c: continuing from a saved state (HybridSolver::state_arena / set_iterations) on both memory models. The
+// resident model poisons the host's shard copies while the device owns them, so an import that skipped the
+// forward sync (or a host read that skipped the sync back) turns into NaN instead of passing.
+TEST(hybrid_host_continuation_is_bitwise) {
+  hybrid_suite::continuation_is_bitwise<HostHybrid<HostDevice>>();
+  const int64_t to_dev0 = ResidentHostDevice::shard_syncs_to_device.load();
+  hybrid_suite::continuation_is_bitwise<HostHybrid<ResidentHostDevice>>();
+  CHECK(ResidentHostDevice::shard_syncs_to_device.load() > to_dev0);  // the imports went to the device
+}
+TEST(hybrid_host_continuation_across_backends) {
+  hybrid_suite::continuation_across_backends<HostHybrid<HostDevice>>();
+  hybrid_suite::continuation_across_backends<HostHybrid<ResidentHostDevice>>();
+}
+TEST(hybrid_host_state_import_syncs_once) {
+  // An import marks both halves written: one forward sync before the next traversal, and none back (the host's
+  // copy is current). A second state_arena() before iterating moves nothing either.
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(hh_turn_config());
+  const auto hands = hands_for(kHhOop, kHhIp, board);
+  HostHybrid<ResidentHostDevice> a(tree, board, hands, host_opts(true, 0.5, 2));
+  HostHybrid<ResidentHostDevice> b(tree, board, hands, host_opts(true, 0.5, 2));
+  a.iterate(4);
+  b.iterate(1);
+  const Arena& sa = a.arena();
+  const int64_t up0 = ResidentHostDevice::shard_syncs_to_host.load();
+  const int64_t down0 = ResidentHostDevice::shard_syncs_to_device.load();
+  Arena& dst = b.state_arena();  // b trained: its shards come back first (one sync), then the host owns them
+  CHECK(ResidentHostDevice::shard_syncs_to_host.load() == up0 + 1);
+  const TreeLayout& L = b.layout();
+  for (const ArrayKind k : {ArrayKind::kRegret, ArrayKind::kCumStrategy})
+    std::memcpy(dst.at<std::byte>(L.region_offset(k)), sa.at<std::byte>(L.region_offset(k)), L.region_bytes(k));
+  (void)b.state_arena();
+  b.set_iterations(a.iterations());
+  CHECK(same_arrays(b, b.arena(), sa));  // host reads need no sync
+  CHECK(ResidentHostDevice::shard_syncs_to_host.load() == up0 + 1);
+  CHECK(ResidentHostDevice::shard_syncs_to_device.load() == down0);
+  a.iterate(2);
+  b.iterate(2);
+  CHECK(ResidentHostDevice::shard_syncs_to_device.load() == down0 + 1);
+  CHECK(same_bits(a.exploitability(), b.exploitability()));
+  CHECK(same_arrays(a, a.arena(), b.arena()));
+}
+
 TEST(hybrid_host_stats_and_fallbacks) {
   const auto board = cards("Ks7s2s5h");
   const ActionTree tree(hh_turn_config());

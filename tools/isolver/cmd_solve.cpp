@@ -43,7 +43,8 @@ const char* const kHelp =
     "  --save MODE           standard (default) or full (also the solver state, so --continue can resume\n"
     "                        it; much larger); no-rivers and no-turns are not available yet\n"
     "  --continue FILE       resume a Full save instead of solving a spot: the file's spot and isomorphism,\n"
-    "                        the iteration count goes on (--max-iters counts from the start); cpu backend\n"
+    "                        the iteration count goes on (--max-iters counts from the start); --backend as\n"
+    "                        for a spot (the same backend and GPU share continue bit for bit)\n"
     "  -q, --quiet           only errors and the backend fallback note\n"
     "  -v, --verbose         the engine's full log, including every exploitability measurement\n"
     "  -h, --help            show this help\n"
@@ -176,7 +177,6 @@ int cmd_solve(int argc, char** argv, int first) {
     const SolutionProbe pr = probe_solution(file);
     if (!pr.status.ok()) throw Failure(file + ": " + status_text(pr.status));
     if (!pr.resumable) throw Failure(file + ": not a Full save (save mode " + pr.save_mode + "); nothing to continue");
-    s.backend = "cpu";  // continuing restores into the cpu backend (the engine says so for hybrid)
   } else {
     text = read_input(file);
     doc_errors = apply_spotdoc_defaults(text, s);

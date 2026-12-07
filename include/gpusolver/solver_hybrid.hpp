@@ -144,6 +144,19 @@ class HybridSolver final : public Solver {
   // Host memory: arena + CPU tables / workspaces + the GPU device's host buffers (gpu_host_buffer_bytes()).
   size_t memory_bytes() const override;
 
+  // ---- Solver state (gs.sol/1 Full saves and continuing them, E7c; as CpuSolver's) ----
+  // The whole training state is the arena's kRegret and kCumStrategy regions (layout() offsets, f32 rows) plus
+  // the iteration counter. state_arena() returns the host arena for writing: current (a device with its own
+  // memory first copies its shards back, so a partial write keeps the rest) and marked as written, so the next
+  // iterate() or device evaluation sends the shards to the device first (Metal works on the arena in place).
+  // Write both regions through it, then set_iterations(t): the next iterate() continues as if the solve had
+  // never stopped (DCFR's discounts follow the counter; scratch rows are rewritten by every traversal), so a
+  // hybrid continuation equals the hybrid run that never stopped bitwise for the same configuration (board
+  // split, i.e. gpu_fraction and gpu_memory_budget). Between iterate calls; call state_arena() again after any
+  // iterate() before writing.
+  Arena& state_arena();
+  void set_iterations(uint32_t t);
+
   // ---- Introspection (tests, benchmarks) ----
   // The arena, current: with a device that keeps shards in its own memory, the evaluation and strategy
   // accessors above and arena() first copy them back (sync_shards_to_host; Metal works in place).

@@ -243,7 +243,7 @@ TEST(spot_check_pointers) {
        2},
       {[](json& s) { s["tree"]["one_size_after_raise"] = {{"raise", "1x"}}; },
        "/tree/one_size_after_raise/raise", 2},
-      {[](json& s) { s["tree"]["edits"] = json::array({json::object()}); }, "/tree/edits", 1},
+      {[](json& s) { s["tree"]["edits"] = json::array({json::object()}); }, "/tree/edits/0/op", 2},
       {[](json& s) { s["tree"]["unknown_option"] = true; }, "/tree/unknown_option", 2},
       {[](json& s) {
          s["start"]["street"] = "turn";

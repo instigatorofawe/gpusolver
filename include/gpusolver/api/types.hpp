@@ -147,6 +147,10 @@ struct Progress {
   Status error;             // when kFailed
   StringVec log;            // lines after the caller's log cursor (see Job::progress)
   uint64_t log_cursor = 0;  // pass back to the next progress() call
+  // v0.2 (E2b, gui_contracts.md §4.12): automatic in-run value refresh counters (for G-QoS gate / diagnostics).
+  uint32_t auto_value_passes = 0;    // automatic value passes completed in this build
+  double auto_value_pass_s = 0;      // cumulative seconds spent in automatic value passes in this build
+  double auto_value_pass_share = 0;  // share of enabled solve + auto-pass time in automatic passes [0, 1]
 };
 
 // ---- Node data ----
@@ -301,6 +305,23 @@ struct TreeOutline {  // template paths, no cards (v0.2)
 };
 inline constexpr int32_t kOutlineMaxNodes = 200000;
 
+// ---- Tree description (v0.2, E8: gui.md §4; for the tree editor before/after edits) ----
+// Summary of a spot's template tree (with tree.edits applied) without building a solver or arena:
+// overall and per-street template node counts plus the pre-order TreeOutline from `from_path`.
+struct TreeDescription {
+  Status status;
+  TreeOutline outline;          // pre-order template nodes from `from_path` up to `depth`
+  StreetCountVec streets;       // template decision counts per street present in the tree (boards = 0: no layout)
+  int64_t total_nodes = 0;      // template nodes in the whole tree
+  int64_t decision_nodes = 0;
+  int64_t chance_nodes = 0;
+  int64_t fold_nodes = 0;
+  int64_t showdown_nodes = 0;
+  int32_t max_depth = 0;
+  std::string spot_key;         // normalized spot_key v1 (includes canonical tree.edits)
+  std::string normalized_json;  // normalized gs.spot/1 JSON
+};
+
 // ---- Hand categories (v0.2: W1 contract; E6 classifies; gui_contracts.md §4.2) ----
 // Made categories are exclusive (one per combo, NodeView::made_category); draw flags are bits
 // (NodeView::draw_flags); draw classes are exclusive and derived from the flags (draw_class_of()). The values
@@ -367,6 +388,16 @@ struct StoreScan {  // result of Store::scan (and of add_file / rescan, through 
   int32_t failed = 0;         // == issues.size()
   StringVec solution_ids;     // of the added and updated files, in scan order
   ScanIssueVec issues;
+};
+
+// ---- Automatic in-run value refresh (v0.2: E2b; gui.md §3.6, gui_contracts.md §4.12) ----
+// Configures periodic value passes during a running solve when a value view is visible. Disabled by default so
+// headless / Strategy-view solves pay zero overhead.
+struct ValueRefreshOptions {
+  bool enabled = false;
+  double min_interval_s = 10.0;          // refresh when the last pass is at least this old in solve time (0: off)
+  double min_iteration_fraction = 0.10;  // refresh when iterations since last pass >= this fraction of it (0: off)
+  double max_time_share = 0.10;          // maximum share of solve + refresh time spent in automatic passes [0, 1]
 };
 
 }  // namespace gs::api

@@ -12,6 +12,7 @@ set(TEST_SOURCES
   test_terminal_eval.cpp
   test_thread_pool.cpp
   test_tree_config.cpp
+  test_tree_edits.cpp
   test_tree_layout.cpp
   test_pio_tree.cpp
   test_hybrid_host.cpp

@@ -669,3 +669,145 @@ the three `v02_*` seeds stayed byte-identical; E6 added `v02_nav_categories_X_B1
 | `api_v02_seed_shapes` | the seeds' structure (52 rows, weights sum to 1, outline parents and depths, line_freq monotone) |
 | `gpusolver_schema_validate` | `tree.edits` ops accept the examples and reject 11 malformed edits; the Store examples validate and 9 broken ones are rejected |
 | `gpusolver_index_schema` | the DDL loads; tables and columns; a file needs its solution; deleting a solution cascades to files, seats and nodes but keeps tags; several files per solution; tags unique ignoring case |
+
+### 4.10 E7c additions: `Solution::save`, continuing on hybrid, build errors (C1, C8; 2026-12-07)
+
+E7c (`v02_e7c.md`) closes E7b's follow-ups. Additive and `noexcept` like the rest of §4.
+
+* **`Solution::save(file, mode)`** (engine.hpp; Save As). A solution opened from a file re-saves as `kStandard`
+  (the required sections equal the file's byte for byte, plus the v0.2 optional sections), or as `kFull` when
+  the opened file is a Full save: the header's `state` and the `state/<street>` sections are copied unchanged,
+  so the new file continues exactly like the old one. Browse-only opens save the same way. Any other mode, or
+  `kFull` from a Standard file, is `kUnsupported`. The new file has a new `solution_id` and
+  `provenance.parent_solution_id` = the opened file's (W1's lineage rule, §4.6). `capabilities().save_modes`
+  of an opened solution lists Standard, plus Full for a Full file. A live view (`Job::solution()`) saves like
+  `Job::save` of its job (Stopped / Finished, else the C8 code, e.g. `kBusy` while running) and answers
+  `kStale` once the job was rebuilt or closed. Blocking (seconds for large files); call it off the main
+  thread. Saving over the opened file itself works (atomic replace); later saves of that `Solution` then
+  name the new file as their parent, and its `capabilities()` follow the mode just written (a Full file saved
+  over itself as Standard is Standard from then on: not resumable, `kFull` is `kUnsupported`). A `kFull`
+  Save As copies the state from the opened path, so it fails with `kIo` ("changed on disk") and writes
+  nothing when that file was replaced after it was opened (e.g. its job continued and saved over it): reopen
+  the file to save its new state.
+* **`Job::build_from_file` is a Build in every respect.** The call returns only the C8 command code (`ok`
+  when the Build was accepted); the file is read on the worker, so every refusal arrives as `kFailed` with
+  `Progress::error`: `kIo` (cannot read), `kFormat` (not a gs.sol/1 file, no spot, damaged state, tree /
+  hands / boards differ from the stored spot), `kUnsupported` (not a Full save), `kInvalidArgument` (engine
+  options). This replaces E7b's synchronous refusals (§4.5, "E7b behaviour"). Like any Build it releases the
+  job's previous solution first.
+* **Build error codes (C8).** `Progress::error.code` of a failed build is typed: `kOutOfMemory`,
+  `kInvalidArgument` (a wrong spot or option), the codes above for files, `kNotFound` (unknown engine), and
+  `kInternal` for anything else (was `kInvalidArgument` for every exception).
+* **Continuing runs on the backend the options name** (`hybrid` or `cpu`; E7b ran every continuation on
+  cpu). The state is backend-neutral. On the same backend and board split (`gpu_fraction`, and on CUDA the
+  device memory budget) a continuation equals the run that never stopped bit for bit (cpu, Metal, CUDA); a
+  cpu save continued on hybrid, or the reverse, is not bitwise but stays close to the run that made the state.
+  The first batch of every build shows phase "warming GPU" on hybrid, a continuation included.
+* **Query latency while solving (C8, jobcore.md §3).** The worker answers queries that arrived during a batch
+  before that batch's exploitability check, so a query waits at most for the rest of one batch (plus its own
+  work), not for the batch plus a best response. Results are unchanged.
+
+| Test | Checks |
+|---|---|
+| `api_e7c_continue_hybrid_bitwise` | hybrid Full save at 5 continued to 11 on hybrid = the same job going on = never stopped (`state/<street>` bytes); warm-up once on the continuation; cpu ⇄ hybrid continuations |
+| `api_e7c_build_from_file_errors` | the six refusals above through `Progress::error`, then a good file; a plain build's spot error; the stub engine |
+| `api_e7c_solution_save` | Standard and Full files (default and browse-only opens): sections, `state` copy, parent id, refusals, continuing the copy = continuing the original; saving over the opened file; live view (`kBusy`, `kStale`); the stub |
+| `api_e7c_queries_during_solve_change_nothing`, `api_e7c_job_core_query_answered_before_check` | a query posted during a batch is answered before the check; a solve hammered by queries saves the same state |
+| `api_e7c_job_core_typed_build_errors`, `api_e7c_job_core_warmup_on_first_batch_of_a_build` | the code mapping, `BuildRequest::prepare`; warm-up on a build's first batch at any iteration |
+| `*_hybrid_continuation_is_bitwise`, `*_hybrid_continuation_across_backends`, `hybrid_host_state_import_syncs_once` | `HybridSolver::state_arena` / `set_iterations` on Metal, CUDA and the host device models |
+
+### 4.11 Tree edits and `describe_tree` (E8)
+
+Implemented by E8 (`v02_e8.md`):
+
+* **Capabilities.** `engines()` (`hu_postflop`) and HU `Solution::capabilities()` set `tree_editing = true`.
+* **`check_spot` and `spot_key`.** `tree.edits` is validated and applied sequentially on the compiled template tree:
+  * Empty `tree.edits` takes the unmodified builder path bit for bit and keeps `spot_key` / `spot_key_v2` unchanged.
+  * Invalid edits produce `check_spot` errors with JSON-pointer locations `/tree/edits/<i>` or `/tree/edits/<i>/<field>` (prefixed with `/spot` for `gs.spotdoc/1` documents): `/op`, `/at`, `/size`, `/action`, `/bet`, `/raise`, `/seat`, `/streets`, `/scope`, `/cap`, or `/note`. A `replace_sizes` with `"scope": "node"` that matches nothing at `at` (wrong seat, street excluded by `streets`, bet-only at a facing node, or raise-only at an opening node) is an error at `/tree/edits/<i>`. An `add_size` obeys the spot's `force_allin_spr`, `allin_threshold_pct_stack`, `raise_cap`, `dont_3bet`, `cap_mode`, and `force_flop` rules, and reports subtree expansion failures at `/tree/edits/<i>/size`.
+  * Subtree-regenerating edits (`replace_sizes` with `"scope": "subtree"` and `raise_cap`) replay earlier edits whose `at` lies under the regenerated node (in order), so the resulting tree equals applying all edits in order.
+  * Note for U9: `raise_cap(at, 0)` at an unfaced decision node when `tree.cap_mode` is `"nl"` (`pio.cap_allin = true`) turns opening bets at and below `at` on that street into all-in (`A<stack>`), matching PioSOLVER's NL 1-bet cap rule.
+  * `normalized_json` keeps canonical `tree.edits` (`"scope"` is always written explicitly as `"node"` or `"subtree"`, default `"streets"` and `"seat"` are omitted, optional `seat:` prefixes are stripped from `at`, seat ids and size tokens are canonicalized, and display-only `note` is trimmed / whitespace-only dropped and **excluded** from `normalized_json` and `spot_key` v1 & v2 — `note` stays in the stored `.ispot` spot document for display). Edits deterministically change `spot_key` v1 and v2 and normalize idempotently.
+* **`describe_tree` (engine.hpp, types.hpp; `noexcept`).**
+  * `TreeDescription describe_tree(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept` and `describe_tree(spot_json)` (defaults `from_path = ""`, `depth = -1`).
+  * Validates the spot, builds the edited template `ActionTree` without allocating a solver or arena, and returns `TreeDescription`: `status`, `outline` (`TreeOutline` from `from_path` up to `depth`, capped at `kOutlineMaxNodes`), `streets` (template decision counts per street present in the tree; `boards = 0`), `total_nodes`, `decision_nodes`, `chance_nodes`, `fold_nodes`, `showdown_nodes`, `max_depth`, `spot_key`, and `normalized_json`.
+  * Spot validation errors return `kInvalidArgument` with `Status::location` set to the first error's JSON pointer; invalid `from_path` returns `kInvalidArgument` / `kNotFound` with the offending token (matching `spot_outline`).
+* **Stored-tree `.isol` loading.** `solution_open` and `probe_solution` construct the `ActionTree` from the file's stored `tree` section (`ActionTree::from_stored`) with full structural validation (amounts, kinds, commits, canonical child order, DFS ordering) rather than rebuilding from spot defaults; `Solution::outline` on an opened HU `.isol` reuses the loaded backend's in-memory `ActionTree` and `Navigator` directly (no second file read or tree build). Corrupt `tree.fingerprint` or malformed stored tree structure fails with `kFormat`.
+
+### 4.12 Values v0.2: `kMatchups` ("real" frequency), EQR fields and automatic in-run value refresh (C1 / C5, E2b, for U15)
+
+Additive C1 / C5 contract implemented by E2b (`docs/design/v02_e2b.md`) and consumed by U15's browser extras
+(real-frequency toggle, EQR view, auto-refresh while solving):
+
+* **`kMatchups` (`Fields::kMatchups = 32`) and "real" action frequency.**
+  * `NodeView::matchups` (`seats × 1326`, display suits, C1 combo order): filled when `q.fields & kMatchups`
+    is set (otherwise empty), for both live jobs, loaded `.isol` files, `nav::Navigator` (with or without a
+    `ValueSource`) and the synthetic stub (`hu_postflop_stub`). Each entry `matchups[s × 1326 + c]` is the sum
+    of seat `1 − s`'s display reach at the node over all opponent combos card-disjoint from combo `c` and the
+    board (0 for board-blocked combos or combos outside seat `s`'s starting range), including on isomorphic
+    (non-solved) cards so a UI recomputing real frequency from `reach × matchups × strategy` agrees with
+    `action_freq_real`. Matchups depend only on reach and are always current, even before any value pass.
+  * `NodeView::action_freq_real` (per action of the actor at decision nodes; empty at non-decisions):
+    `Σ_c (reach[actor][c] × matchups[actor][c] × strategy[a][c]) / Σ_c (reach[actor][c] × matchups[actor][c])`
+    (0 when the joint reach mass vanishes). Matches Pio's "real" frequency (card-removal weighted), sums to 1
+    over the actions, and recombines `action_ev_avg` into `seat_ev[actor]` (`Σ_a action_freq_real[a] ×
+    action_ev_avg[a] = seat_ev[actor]` when values are fresh).
+* **EQR fields (`NodeView::eqr`, `NodeView::seat_eqr`).**
+  * Filled by the HU engine (`HuBackend`, `LoadedSolution`), `nav::Navigator`, and the synthetic stub whenever
+    **both** `kValues` and `kEquity` are requested, values exist (`values_iteration > 0`), **and values are
+    fresh (`!values_stale`)** (and `pot > 0`). When values are stale (`values_stale == true`), `eqr` and
+    `seat_eqr` are left **empty** rather than dividing an earlier pass's EV by current reach-based equity (the
+    UI displays "–" and offers Refresh). On river nodes, EV is evaluated from the current profile
+    (`values_stale == false`) so EQR is filled; on flop/turn nodes after further iterations, `values_stale` is
+    `true` until the next value pass. The synthetic stub keeps filling `seat_eqr` on fresh nodes so C7 fixtures
+    stay unchanged, while gating per-combo `eqr` on `kValues | kEquity` and leaving both empty when stale.
+  * Per combo (`seats × 1326`): `eqr[s × 1326 + c] = ev / (equity × pot)` when `equity > 0` and `pot > 0`,
+    else `0` (always finite, NaN/Inf-free).
+  * Per seat (`seats`): `seat_eqr[s] = seat_ev[s] / (seat_equity[s] × pot)` when `seat_equity[s] > 0` and
+    `pot > 0`, else `0`. Without rake, `Σ_s seat_equity[s] × seat_eqr[s] = 1` on fresh values.
+* **Automatic in-run value refresh (`ValueRefreshOptions`, `Job::set_value_refresh`, `Progress` counters).**
+  * `struct ValueRefreshOptions` (`include/gpusolver/api/types.hpp`): `enabled` (default `false`),
+    `min_interval_s` (default `10.0` s; `0` disables the time trigger), `min_iteration_fraction` (default `0.10`;
+    `0` disables the iteration trigger), `max_time_share` (default `0.10`, in `[0, 1]`).
+  * `Status Job::set_value_refresh(const ValueRefreshOptions&) noexcept` (`include/gpusolver/api/engine.hpp`):
+    non-blocking, applied between batches without changing `JobState`. Validates finite non-negative fields and
+    `max_time_share ∈ [0, 1]` (`kInvalidArgument` otherwise); returns `kStale` after `close()`.
+  * Additive `Progress` counters (for the G-QoS gate and diagnostics; zero when disabled):
+    `auto_value_passes` (count of automatic passes in this build), `auto_value_pass_s` (cumulative seconds
+    spent in automatic passes), and `auto_value_pass_share` (share of enabled solve + auto-pass time in
+    `[0, 1]`).
+  * Scheduling, budgets and G-QoS rules (`gui.md §3.6`, `src/session/value_refresh.hpp`):
+    * Disabled by default (`enabled = false`): zero overhead for headless solves, Strategy-only browsing, and
+      C7 fixtures.
+    * When `enabled = true` and the job is `kRunning`, the worker runs an automatic `value_pass()` between
+      batches only when the last pass is stale (`iteration > values_iteration`), either at least
+      `min_interval_s` of solve+refresh time or at least `min_iteration_fraction × iteration` iterations have
+      elapsed since the last pass, and the projected share of this pass (plus any unpaid deficit from an
+      underestimated pass) against enabled solve time since the last pass does not exceed `max_time_share`
+      (≤ 10% by default). Solve time while disabled is not counted and surplus credit is not banked across
+      passes or disabled periods, so every window of `N` consecutive passes stays within `max_time_share`.
+      Before the first pass is timed, one pass is estimated at `1.5 × ms_per_iteration` (measured 1.2–1.5× on
+      CPU and Metal hybrid).
+    * **Decoupled budgets:** `max_time_share` bounds automatic value refreshes alone and `JobCoreOptions::measure_budget`
+      bounds exploitability measurement alone (`measure_budget = 0` does not disable refresh). `JobCore`
+      excludes all in-run value-pass time from the measurement base so value passes never distort measurement
+      budgeting. Near the target when both budgets are active at their defaults (10% + 10%), combined worst-case
+      non-iteration overhead is `((m/(1−m)) + (r/(1−r))) / (1 + m/(1−m) + r/(1−r))` ≈ 18.2% (bounded above by
+      `measure_budget + max_time_share` = 20%).
+    * **G-QoS and check-schedule respect:** never runs during GPU warm-up, when stopping/finishing, on a
+      sub-`check_every` batch that already ran `measure()`, or when `CheckSchedule` (recomputed after this
+      batch's `measure()`) expects a predicted fine check on the next batch (`next_fine_it <= it + next_k`).
+      When a user query is pending, auto refresh defers unless values have aged past `2 × min_interval_s` (or
+      `2 × min_iteration_fraction` when `min_interval_s == 0`), still within `max_time_share`, so continuous
+      queries cannot starve refresh.
+    * **Elapsed-time accounting:** any value pass run by the worker while `kRunning` (automatic pass, manual
+      `request_value_pass`, or query-triggered `allow_stale_values = false`, also when the query is answered in
+      the drain between a batch and its check, §4.10) counts toward `Progress::elapsed_s`
+      and `Targets::max_seconds` (wall time of the run); value passes run while paused / `kReady` / `kStopped`
+      / `kFinished` do not. Manual and query-triggered passes reset the staleness window without charging the
+      automatic pass budget. If a manual or automatic value pass throws, the worker logs an error line without
+      crashing.
+  * Verified by `tests/api/test_api_e2b.cpp` (`api_e2b_*`): S1/S2 brute-force `reach × matchups` checks
+    (including display-reach matchups on isomorphic cards), stale/fresh EQR consistency, and bounded refresh
+    rate, query-starvation escape, post-measure near-check guard, and elapsed-time accounting under a fake
+    clock. Across packages (wave B, `v02_wave_b.md`): `tests/api/test_api_wave_b.cpp` (`api_wave_b_*`) checks
+    E7c x E8 x E2b together (edited trees continued, saved as, refreshed and queried).

@@ -4,6 +4,7 @@ target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_facade.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_v02.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e6.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e8.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e9.cpp
   ${PROJECT_SOURCE_DIR}/tools/dump_fixtures/compose_v02.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_session.cpp
@@ -19,7 +20,10 @@ target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_gsol_e7b.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_store.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_wave_a.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/test_canon_api.cpp)
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e7c.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_canon_api.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e2b.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_api_wave_b.cpp)
 target_include_directories(gpusolver_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/gsol_golden)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/dump_fixtures)  # E9's oracle
