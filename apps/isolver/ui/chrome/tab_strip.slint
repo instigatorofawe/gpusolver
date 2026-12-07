@@ -1,0 +1,89 @@
+// The document window's tab strip (L1 shell; docs/design/gui.md §2.1, layout.md §3.1): text-sized tabs,
+// left aligned under the title bar, Browser first, in the style of a Windows tab control (layout.md §3.1). The
+// tabs are a model (TabEntry, filled by the shell from document_tabs()), so a Preflop tab or a game-specific
+// tree-building tab is one more row. A click calls selected(id) with the tab's command id; the highlight
+// follows the model's `active` flag only (the shell sets it from the window's tab), so clicks, ⌘1 / ⌘2 and the
+// View menu all move it the same way.
+//
+// geometry(index, x, y, width, height): each tab reports where it is in window coordinates whenever that
+// changes (the gate clicks the tabs with real pointer events; a repeated element cannot be read from outside).
+import { TabEntry } from "../types.slint";
+import { Border, Opacity, Size, Space, Stroke, Surface, Body, Tone } from "../tokens/tokens.slint";
+
+component TabItem inherits Rectangle {
+    in property <TabEntry> entry;
+    callback clicked();
+
+    property <bool> hovered: touch.has-hover;
+    background: root.entry.active ? Surface.raised : root.hovered && root.entry.enabled ? Surface.control : Surface.base;
+    border-width: root.entry.active ? Stroke.hairline : Space.none;
+    border-color: Border.control;
+    opacity: root.entry.enabled ? 1.0 : Opacity.disabled;
+
+    accessible-role: tab;
+    accessible-label: root.entry.title;
+    accessible-item-selected: root.entry.active;
+    accessible-enabled: root.entry.enabled;
+
+    HorizontalLayout {
+        padding-left: Space.lg;
+        padding-right: Space.lg;
+        Body {
+            text: root.entry.title;
+            tone: root.entry.active ? Tone.primary : Tone.muted;
+            vertical-alignment: center;
+        }
+    }
+    // The strip's baseline runs under the inactive tabs; the active tab opens into the content below it, its
+    // bottom edge covers the baseline.
+    if !root.entry.active: Rectangle {
+        y: parent.height - Stroke.hairline;
+        height: Stroke.hairline;
+        background: Border.control;
+    }
+    if root.entry.active: Rectangle {
+        x: Stroke.hairline;
+        y: parent.height - Stroke.hairline;
+        width: parent.width - 2 * Stroke.hairline;
+        height: Stroke.hairline;
+        background: Surface.raised;
+    }
+    touch := TouchArea {
+        enabled: root.entry.enabled;
+        mouse-cursor: default;
+        clicked => { root.clicked(); }
+    }
+    if root.entry.tip != "": Tooltip { text: @markdown("\{root.entry.tip}"); }
+}
+
+export component TabStrip inherits Rectangle {
+    in property <[TabEntry]> tabs;
+    callback selected(string /* command id */);
+    callback geometry(int, length, length, length, length);
+
+    height: Size.control-h + Space.xxs;
+    background: Surface.base;
+
+    // The baseline under the tabs; the active tab covers its part of it.
+    Rectangle {
+        y: parent.height - Stroke.hairline;
+        height: Stroke.hairline;
+        background: Border.control;
+    }
+    HorizontalLayout {
+        padding-left: Space.xs;
+        padding-top: Space.xxs;
+        spacing: Space.none;
+        alignment: start;
+        for t[i] in root.tabs: item := TabItem {
+            entry: t;
+            property <length> ax: self.absolute-position.x;
+            property <length> ay: self.absolute-position.y;
+            init => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
+            changed ax => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
+            changed ay => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
+            changed width => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
+            clicked => { root.selected(t.id); }
+        }
+    }
+}

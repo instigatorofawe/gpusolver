@@ -452,6 +452,11 @@ void App::app_command(std::string_view id, Document* from) {
     show_settings();
   } else if (id == "app.about") {
     show_about();
+  } else if (id == "app.theme.light" || id == "app.theme.dark") {  // L1: Linux Settings ▸ Theme
+    auto s = settings();
+    s.appearance.theme = id == "app.theme.dark" ? gs::app::UiTheme::kDark : gs::app::UiTheme::kLight;
+    if (!(s == settings())) set_settings(s);
+    for (const auto& d : docs_) d->apply_settings();  // the radio items follow even when nothing changed
   } else if (id == "file.new") {
     new_spot();
   } else if (id == "file.open") {
@@ -801,6 +806,7 @@ void App::fill_settings_window() {
   filling_settings_ = true;
   auto& w = **settings_win_;
   const auto& s = settings();
+  w.set_theme_index(s.appearance.theme == gs::app::UiTheme::kDark ? 1 : 0);  // L1: 0 Light, 1 Dark
   w.set_palette_index(int(s.appearance.palette));  // 0 Classic, 1 Colour-blind, 2 Warm
   w.set_shading_index(int(s.appearance.shading));
   w.set_band_order_index(int(s.appearance.band_order));
@@ -839,6 +845,7 @@ void App::apply_settings_window() {
   if (!settings_win_ || filling_settings_) return;
   auto& w = **settings_win_;
   auto s = settings();
+  s.appearance.theme = w.get_theme_index() == 1 ? gs::app::UiTheme::kDark : gs::app::UiTheme::kLight;
   s.appearance.palette = gs::app::PalettePreset(std::clamp(w.get_palette_index(), 0, 2));
   s.appearance.shading = gs::app::SizeShading(std::clamp(w.get_shading_index(), 0, 1));
   s.appearance.band_order = gs::app::BandOrder(std::clamp(w.get_band_order_index(), 0, 1));

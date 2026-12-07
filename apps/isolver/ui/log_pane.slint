@@ -5,7 +5,7 @@
 // Uses Flickable + a non-animated scrollbar instead of std-widgets ScrollView: Fluent's ScrollView animates
 // its scrollbar thumb height over 150 ms every time content-height grows, which kept the window redrawing at
 // ~40 Hz while a solve logged lines (S3c).
-import { Theme } from "theme.slint";
+import { Border, Ink, Radius, Space, Stroke, Surface, Type, Caption } from "tokens/tokens.slint";
 
 export component LogPane inherits Rectangle {
     in property <[string]> lines;
@@ -13,15 +13,15 @@ export component LogPane inherits Rectangle {
     callback copy-log();
     callback copy-last();
     callback clear-log();
-    background: Theme.panel-bg;
-    border-color: Theme.panel-border;
-    border-width: 1px;
+    background: Surface.sunken;
+    border-color: Border.subtle;
+    border-width: Stroke.hairline;
 
     // Keep the newest line in view (called by C++ after appending, unless the user scrolled up).
     // Rows have a fixed height and absolute positions, so the content height is known at once (a ListView
     // measures its rows lazily and clamps a scroll to the end to what it has measured). The owner keeps
     // the model short (the last few hundred lines).
-    property <length> row-height: 14px;
+    property <length> row-height: Type.line-caption + Stroke.hairline;
     property <length> total-height: lines.length * row-height;
     property <length> max-scroll: max(0px, total-height - list.height);
     public function scroll-to-end() {
@@ -33,7 +33,7 @@ export component LogPane inherits Rectangle {
     out property <length> scroll-y: list.content-y;
     out property <length> scroll-height: list.content-height;
     out property <length> scroll-visible: list.height;
-    out property <bool> at-end: list.content-y <= list.height - lines.length * row-height + 4px;
+    out property <bool> at-end: list.content-y <= list.height - lines.length * row-height + Space.xs;
 
     ContextMenuArea {
         Menu {
@@ -43,48 +43,48 @@ export component LogPane inherits Rectangle {
             MenuItem { title: "Clear"; activated => { root.clear-log(); } }
         }
         VerticalLayout {
-            padding: 4px;
-            spacing: 2px;
-            Text { text: title; color: Theme.text-dim; font-size: Theme.font-small; }
+            padding: Space.xs;
+            spacing: Space.xxs;
+            Caption { text: title; }
             Rectangle {
                 vertical-stretch: 1;
                 clip: true;
                 list := Flickable {
                     x: 0px;
                     y: 0px;
-                    width: parent.width - (root.max-scroll > 0px ? 10px : 0px);
+                    width: parent.width - (root.max-scroll > 0px ? Space.md + Space.xxs : 0px);
                     height: parent.height;
                     mouse-drag-pan-enabled: false;
                     content-height: root.total-height;
                     content-width: self.width;
                     for line[i] in lines: Text {
-                        x: 2px;
+                        x: Space.xxs;
                         y: i * root.row-height;
-                        width: list.width - 4px;
+                        width: list.width - Space.xs;
                         height: root.row-height;
                         vertical-alignment: center;
                         text: line;
-                        color: Theme.text;
-                        font-size: Theme.font-small;
-                        font-family: "Menlo";
+                        color: Ink.primary;
+                        font-size: Type.caption;
+                        font-family: Type.family-mono;
                         overflow: elide;
                     }
                 }
                 // Static vertical scrollbar (no 150 ms thumb-height animation).
                 if root.max-scroll > 0px: bar := Rectangle {
-                    x: parent.width - 8px;
+                    x: parent.width - Space.md;
                     y: 0px;
-                    width: 8px;
+                    width: Space.md;
                     height: parent.height;
-                    property <length> thumb-h: max(16px, bar.height * (list.height / max(1px, root.total-height)));
-                    property <length> track-h: max(1px, bar.height - thumb-h);
+                    property <length> thumb-h: max(Space.xl, bar.height * (list.height / max(Stroke.hairline, root.total-height)));
+                    property <length> track-h: max(Stroke.hairline, bar.height - thumb-h);
                     Rectangle {
-                        x: 2px;
-                        y: bar.track-h * (-list.content-y / max(1px, root.max-scroll));
-                        width: 4px;
+                        x: Space.xxs;
+                        y: bar.track-h * (-list.content-y / max(Stroke.hairline, root.max-scroll));
+                        width: Space.xs;
                         height: bar.thumb-h;
-                        border-radius: 2px;
-                        background: bar-area.has-hover || bar-area.pressed ? Theme.text-dim : Theme.panel-border;
+                        border-radius: Radius.chip;
+                        background: bar-area.has-hover || bar-area.pressed ? Ink.muted : Border.control;
                     }
                     bar-area := TouchArea {
                         property <length> press-y;

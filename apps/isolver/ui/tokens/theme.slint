@@ -53,6 +53,8 @@ export global Accent {
 
 export global Status {
     out property <color> danger: ThemeState.dark ? Prim.red-300 : Prim.red-600;
+    // Background of a warning bar (the stale-tree bar under the tab strip, L1); text on it is Ink.primary.
+    out property <color> warning-surface: ThemeState.dark ? Prim.amber-900 : Prim.amber-50;
 }
 
 export global GridColors {

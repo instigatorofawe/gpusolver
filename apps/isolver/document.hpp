@@ -17,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "app.h"
 #include "browser_views.hpp"
@@ -95,6 +96,12 @@ class Document {
   void start_autostart();  // Build, then Go when Ready (--measure / gate / CLI flags)
   void set_status(const std::string& message);
   TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed
+  // L1: where the tab strip drew a tab (window coordinates; the gate clicks it), nullopt before layout.
+  struct TabGeometry {
+    float x = 0, y = 0, width = 0, height = 0;
+  };
+  std::optional<TabGeometry> tab_geometry(gs::app::Tab t) const;
+  std::string connection() const;  // the status bar's "Connected: ..." text
 
  private:
   friend class NavController;            // S2 U4a
@@ -116,6 +123,7 @@ class Document {
   void apply_grid();
   void apply_combo();
   void apply_spot_summary();
+  void apply_theme_menu();  // L1: Linux Settings ▸ Theme
   void refresh_job_view(bool update_menus = true);
   bool passive_live_query() const { return passive_live_query_; }
   void update_title();
@@ -178,7 +186,11 @@ class Document {
     bool valid = false;
     bool operator==(const SparkKey&) const = default;
   };
-  SparkKey toolbar_spark_key_, calc_spark_key_;
+  SparkKey status_spark_key_, calc_spark_key_;
+  // L1: the tab strip's model and geometry, the Linux Settings ▸ Theme submenu.
+  std::shared_ptr<slint::VectorModel<TabEntry>> tabs_;
+  std::vector<TabGeometry> tab_geometry_;
+  std::shared_ptr<slint::VectorModel<MenuEntry>> theme_menu_;
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
   // ---- S2 U4a: browser navigation (history, card picker, typing, busy rule) and the solution-file panels.
   std::unique_ptr<NavController> nav_;
