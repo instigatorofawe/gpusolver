@@ -845,6 +845,36 @@ int run_tests(const std::string& snapshot_dir) {
     render();
     t.check(near(pixel(int(rcx(0)), int(rcy(0) + gcw / 2 - 2)), *app::Rgb::from_hex("#D6A84A")),
             "range pixels: AA filled with the fill colour");
+    // A board-blocked pair (88 here) keeps its own background, distinct from the not-in-range greys, and its
+    // hatch shows on it, in both themes (on a trips board the pair would otherwise read as not in range).
+    {
+      const int c88 = app::class_at(6, 6);
+      std::vector<bool> blocked(169, false);
+      blocked[size_t(c88)] = true;
+      tb->set_range_blocked(std::make_shared<slint::VectorModel<bool>>(blocked));
+      auto diff = [](Rgb8 a, slint::Color b) {
+        return std::max({std::abs(a.r - int(b.red())), std::abs(a.g - int(b.green())), std::abs(a.b - int(b.blue()))});
+      };
+      for (const ThemeId theme : {ThemeId::Light, ThemeId::Dark}) {
+        tb->global<ThemeState>().set_id(theme);
+        render();
+        const auto& gc = tb->global<GridColors>();
+        const float x0 = 410 + (c88 % 13) * gp, y0 = 10 + (c88 / 13) * gp;
+        // Background: near the bottom-right corner, between two hatch lines (viewbox 9, 9; lines at x + y = 10, 15).
+        const Rgb8 bg = pixel(int(x0 + gcw * 0.9f), int(y0 + gcw * 0.9f));
+        // Hatch: the strongest contrast along the diagonal x + y = 15 (anti-aliased, so take the best pixel).
+        int hatch = 0;
+        for (float u = 0.6f; u <= 0.9f; u += 0.05f)
+          for (int dx = -1; dx <= 1; ++dx) hatch = std::max(hatch, diff(pixel(int(x0 + gcw * u) + dx, int(y0 + gcw * (1.5f - u))), slint::Color::from_rgb_uint8(uint8_t(bg.r), uint8_t(bg.g), uint8_t(bg.b))));
+        const char* name = theme == ThemeId::Dark ? "dark" : "light";
+        t.check(diff(bg, gc.get_blocked()) <= 3 && diff(bg, gc.get_nir_pair()) > 20 && diff(bg, gc.get_nir()) > 20,
+                std::string("range pixels (") + name + "): a blocked pair has the blocked background, not a not-in-range grey");
+        t.check(hatch > 25, std::string("range pixels (") + name + "): the hatch on a blocked pair is visible (contrast " +
+                                std::to_string(hatch) + ")");
+      }
+      tb->global<ThemeState>().set_id(ThemeId::Dark);
+      tb->set_range_blocked(ed.feed.blocked);
+    }
     // A click on a class already at the brush weight clears it.
     click(rcx(1), rcy(1));
     t.check(cw_of(1) == 0 && undo_steps == 2, "range: click on AKs at the brush weight -> cleared (toggle), undo step 2");

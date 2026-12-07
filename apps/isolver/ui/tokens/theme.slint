@@ -67,6 +67,9 @@ export global GridColors {
     out property <color> nir: ThemeState.dark ? Prim.n750 : Prim.n600;
     out property <color> nir-pair: ThemeState.dark ? Prim.n680 : Prim.n450;
     out property <color> hatch: ThemeState.dark ? Prim.n650 : Prim.n450;
+    // A board-blocked class (every combo touches the board): its own background under the hatch, distinct from
+    // the not-in-range greys in both themes (the browser's strategy grid uses the same surface).
+    out property <color> blocked: Surface.control;
     // Ink on non-data colours of the grid and line view (taken chip, hatch, not-in-range labels). Cells and
     // chips filled with an action colour use that colour's label ink instead (DataColors.<key>.ink).
     out property <color> ink: Prim.n1000;

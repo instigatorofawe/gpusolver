@@ -11,9 +11,10 @@
 //
 // L4 (ui_layout_plan.md §3.4): on the design tokens, in the reference product's look: black grid lines, in-range
 // weight filled in the Range colour (the top of DataColors.range-ramp: yellow), not-in-range cells grey
-// (pairs lighter), regular-weight labels in the grid ink, and with `show-weights` the weight number at the
-// bottom right of each in-range cell ("1" for a full class, the class's weight text otherwise). The grid is
-// one hand-space view (169 classes, the app core's model); a PLO hand space supplies another component.
+// (pairs lighter), board-blocked cells on their own GridColors.blocked under the hatch, regular-weight labels
+// in the grid ink, and with `show-weights` the weight number at the bottom right of each in-range cell ("1"
+// for a full class, the class's weight text otherwise). The grid is one hand-space view (169 classes, the app
+// core's model); a PLO hand space supplies another component.
 import { GridColors, DataColors, Accent, Size, Stroke, Space, Type } from "../tokens/tokens.slint";
 
 export component RangeGrid inherits Rectangle {
@@ -64,7 +65,8 @@ export component RangeGrid inherits Rectangle {
         y: Math.floor(i / 13) * (ch + gap);
         width: cw;
         height: ch;
-        background: Math.floor(i / 13) == Math.mod(i, 13) ? GridColors.nir-pair : GridColors.nir;
+        background: i < blocked.length && blocked[i] ? GridColors.blocked
+            : Math.floor(i / 13) == Math.mod(i, 13) ? GridColors.nir-pair : GridColors.nir;
         clip: true;
         accessible-role: AccessibleRole.button;
         accessible-label: i < descriptions.length ? descriptions[i] : (i < labels.length ? labels[i] : "");

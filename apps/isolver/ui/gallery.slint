@@ -17,7 +17,7 @@ import {
     Surface, Ink, Border, Accent, Space, Radius, Stroke, Size, Type, ThemeSync, ThemeState, ThemeId, Body, Emphasis,
     Caption as Note, Tone
 } from "tokens/tokens.slint";
-export { ThemeState, ThemeId } from "tokens/theme.slint";  // the gallery's C++ side picks the theme
+export { ThemeState, ThemeId, GridColors } from "tokens/theme.slint";  // the C++ side picks the theme, reads grid colours
 import { StrategyGrid } from "components/strategy_grid.slint";
 import { StrategyCell } from "components/strategy_cell.slint";
 import { ActionSummary } from "components/action_summary.slint";
