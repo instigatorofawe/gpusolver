@@ -206,12 +206,42 @@ void add_u7_steps(const GateHooks& hooks) {
                            std::to_string(filtered) + " grid classes filtered out, " + std::to_string(marks) +
                            " markers; footer '" + std::string(u->vb().get_explorer_footer()) + "'"));
     u->h.shot(u->win(), "u7_row_filter.png");
+    // Emptying the field clears the row picks too (R8: the field shows the active filter).
+    u->views().filter_edited("");
+    return true;
+  });
+  add("u7-field-clear", [u] {
+    if (u->loading() || u->h.waited() < 1) return false;
+    u->start();
+    const auto* s = u->A->browser().snapshot();
+    u->need(u->filter().picks.empty() && u->filter().empty(), "no picks left");
+    const auto* a = u->row(u->row_id);
+    u->need(a && a->pick == 0, "no outline");
+    int filtered = 0;
+    for (const auto& c : s->grid.cells) filtered += c.filtered;
+    u->need(filtered == 0, "the grid unfiltered");
+    u->need(std::string(u->vb().get_explorer_footer()).find(": -") != std::string::npos, "footer '-'");
+    u->h.record("u7-field-clear", u->ok, u->verdict("an empty field after row clicks -> no filter"));
+    // The clicks again, for the hover steps.
+    u->A->command("explorer.row:" + u->row_id);
+    u->A->command("explorer.row_not:" + u->neg_id);
     return true;
   });
   // Hovering a row previews it: the graph marks its combos (with the filter), the boxes show its strategy.
   add("u7-row-hover", [u] {
-    const auto r = u->probe(views_slot::kExplorerRow0);  // the first made row (not necessarily selected)
-    if (!r.valid()) return true;
+    if (u->loading() || u->h.waited() < 1) return false;
+    // A draw row other than the excluded one that keeps some of the actor's hands under the filter.
+    const auto& x = u->views().explorer();
+    const int seat = x.actor >= 0 ? x.actor : 0;
+    for (const auto& g : x.groups)
+      for (const auto& r : g.rows)
+        if (g.id == "draw" && u->hover_id.empty() && r.id != u->neg_id && size_t(seat) < r.seats.size() &&
+            r.seats[size_t(seat)].combos > 0 && u->row_index(r.id) >= 0)
+          u->hover_id = r.id;
+    if (const auto r0 = u->probe(u->row_slot); r0.valid()) u->row_h = r0.h;
+    u->boxes_before = u->boxes();
+    const auto r = u->probe(views_slot::kExplorerRow0 + std::max(0, u->row_index(u->hover_id)));
+    if (u->hover_id.empty() || !r.valid()) return true;
     u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{r.cx(), r.cy()}));
     return true;
   });

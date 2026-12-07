@@ -681,8 +681,11 @@ void BrowserViews::filter_edited(const std::string& text) {
   }
   filter_error_.clear();
   bridge().set_filter_error(str(""));
-  gs::app::FilterSet f = t.empty() && !cur.typed.empty() ? gs::app::with_typed(cur, "") : cur;
-  if (!t.empty() && t != gs::app::filter_expression(cur)) f = gs::app::with_typed(cur, t);
+  // An empty field is no hand clause, whether the filter came from typing or from row clicks (with_typed
+  // drops the picks; the suit rows stay). Text equal to the active expression changes nothing.
+  const gs::app::FilterSet f = t.empty()                                   ? gs::app::with_typed(cur, "")
+                               : t != gs::app::filter_expression(cur) ? gs::app::with_typed(cur, t)
+                                                                        : cur;
   bridge().set_filter_text(str(text));
   set_filter(f, false);
 }
