@@ -135,6 +135,8 @@ class TreeTabModel {
   };
   static std::vector<TreeConfig> tree_configs(const std::vector<SpotTemplate>& bundled,
                                               const std::filesystem::path& library_root);
+  // A saved configuration (.ispot) loaded whole also brings back the stop conditions and engine settings it
+  // was saved with (the parts it has); with ui.tree_only only its tree block is taken.
   bool load_tree_config(const TreeConfig& c, std::string* message = nullptr, std::vector<std::string>* log = nullptr);
   // An existing file is replaced only with `replace`; otherwise nullopt with `exists` set.
   std::optional<std::filesystem::path> save_tree_config(const std::filesystem::path& library_root,
@@ -189,8 +191,9 @@ class TreeTabModel {
   // Several fields in one undo step (spot fields chained through SpotSetup::apply; calc fields to targets).
   bool set_values(const std::string& label, const std::vector<std::pair<std::string, std::string>>& values);
   // Validates a whole new spot as Paste Config does and commits it as one undo step.
+  // `extra` changes the rest of the document in the same undo step (a loaded configuration's targets).
   bool commit_checked(const std::string& spot, const std::string& label, std::string* message,
-                      std::vector<std::string>* log);
+                      std::vector<std::string>* log, const std::function<void(SpotDocument&)>& extra = {});
   bool commit(std::string_view id, const std::string& label, const std::string& new_spot);
   bool commit_doc(std::string_view id, const std::string& label, const std::function<void(SpotDocument&)>& change);
   std::string calc_value(std::string_view id) const;

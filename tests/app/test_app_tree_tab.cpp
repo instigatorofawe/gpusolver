@@ -516,6 +516,9 @@ TEST(app_tree_tab_l3_trees_folder) {
   bool exists = false;
   CHECK(r.m.edit("size.flop.oop.bet", "25"));
   r.m.end_edit();
+  CHECK(r.m.set_flag("calc.max_seconds.on", true));
+  CHECK(r.m.edit("calc.max_seconds", "45"));
+  r.m.end_edit();
   const auto saved = r.m.save_tree_config(lib, "mine/small cbet", &err);
   CHECK(saved && fs::exists(*saved) && saved->filename() == "small cbet.ispot");
   CHECK(!r.m.save_tree_config(lib, "mine/small cbet", &err, false, &exists) && exists);
@@ -548,8 +551,12 @@ TEST(app_tree_tab_l3_trees_folder) {
   CHECK(r.m.set_flag("ui.tree_only", false));
   CHECK(r.m.load_tree_config(*builtin3, &err));
   CHECK(r.spot()["players"][0]["id"] == "SB");
+  CHECK(r.m.edit("calc.max_seconds", "90"));
+  r.m.end_edit();
+  CHECK_NEAR(r.ws.go_targets().max_seconds, 90.0, 1e-12);
   CHECK(r.m.load_tree_config(*mine, &err));
   CHECK(r.spot()["players"][0]["id"] == "BB" && r.m.field("size.flop.oop.bet").text == "25");
+  CHECK_NEAR(r.ws.go_targets().max_seconds, 45.0, 1e-12);  // the saved stop conditions come back
   CHECK(r.ws.document().undo_stack().undo_title() == "Undo Load Tree Configuration");
   CHECK(!r.m.proposed_config_name().empty());
 }

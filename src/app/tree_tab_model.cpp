@@ -688,7 +688,7 @@ bool TreeTabModel::paste_config(const std::string& text, std::string* message, s
 }
 
 bool TreeTabModel::commit_checked(const std::string& spot, const std::string& label, std::string* message,
-                                  std::vector<std::string>* log) {
+                                  std::vector<std::string>* log, const std::function<void(SpotDocument&)>& extra) {
   std::string err;
   const auto parsed = SpotSetup::parse(spot, &err);
   if (!parsed) {
@@ -710,7 +710,10 @@ bool TreeTabModel::commit_checked(const std::string& spot, const std::string& la
     if (message) *message = first_err;
     return false;
   }
-  const bool changed = commit({}, label, spot);
+  const bool changed = commit_doc({}, label, [&](SpotDocument& d) {
+    d.spot_json = spot;
+    if (extra) extra(d);
+  });
   // Unchanged is not a failure: the message says so and the caller reports it.
   if (message) *message = changed ? "" : "the setup is the spot's already";
   return true;
@@ -739,14 +742,19 @@ bool TreeTabModel::load_tree_config(const TreeConfig& c, std::string* message, s
   end_edit();
   const std::string& cur = ws_.document().doc().spot_json;
   std::string spot, err;
+  std::optional<SpotDocument> saved;  // kSpot: the whole file
   if (c.kind == K::kBuiltin) {
     for (const auto& t : setup_templates({}))
       if (t.id == c.template_id)
         if (const auto next = apply_setup_template(cur, t, &err)) spot = *next;
   } else if (c.kind == K::kSpot) {
     gs::api::Status st;
-    if (const auto d = load_spot_document(c.file, &st)) spot = d->spot_json;
-    else err = st.message.empty() ? "cannot read " + c.file.filename().string() : st.message;
+    if (auto d = load_spot_document(c.file, &st)) {
+      spot = d->spot_json;
+      saved = std::move(*d);
+    } else {
+      err = st.message.empty() ? "cannot read " + c.file.filename().string() : st.message;
+    }
   } else {
     const auto text = read_file(c.file);
     if (!text) {
@@ -772,7 +780,13 @@ bool TreeTabModel::load_tree_config(const TreeConfig& c, std::string* message, s
     }
     spot = *merged;
   }
-  return commit_checked(spot, tree_only_ ? "Load Betting Structure" : "Load Tree Configuration", message, log);
+  if (tree_only_) return commit_checked(spot, "Load Betting Structure", message, log);
+  // Save current parameters wrote the whole document: its stop conditions and engine settings come back
+  // with it (a file without them, such as a bundled template, keeps the current ones).
+  return commit_checked(spot, "Load Tree Configuration", message, log, [&](SpotDocument& d) {
+    if (saved && saved->targets) d.targets = saved->targets;
+    if (saved && saved->engine) d.engine = saved->engine;
+  });
 }
 
 std::optional<std::filesystem::path> TreeTabModel::save_tree_config(const std::filesystem::path& library_root,
