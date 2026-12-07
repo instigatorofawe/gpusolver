@@ -1,6 +1,6 @@
 // S2 U4b: the browser's content views (src/app/views.hpp): the VIEW column, the NODE values panel, the grid
 // heading, the cell context menu and its clipboard texts, Show Folded Hands, the dock tabs; and the heat
-// palettes of the value views (C6 §3, the Pio heat preset) with full-cell heat colours.
+// palettes of the value views (C6 §3, the red–green heat preset) with full-cell heat colours.
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -368,10 +368,10 @@ TEST(app_views_heat_palettes) {
     CHECK_NEAR(c.fill, 1.0f, 1e-6f);
   }
   CHECK(in_range > 0);
-  // Pio heat: red -> yellow -> green from 0 to the pot; build_grid and the legend agree.
-  o.palette.heat = HeatScale::Palette::kPio;
+  // Red–green heat: red -> yellow -> green from 0 to the pot; build_grid and the legend agree.
+  o.palette.heat = HeatScale::Palette::kRedGreen;
   const HeatScale pio = value_scale(nav.node, o);
-  CHECK(pio.palette == HeatScale::Palette::kPio && pio.kind == HeatScale::Kind::kSequential);
+  CHECK(pio.palette == HeatScale::Palette::kRedGreen && pio.kind == HeatScale::Kind::kSequential);
   CHECK_NEAR(pio.lower, 0, 1e-12);
   CHECK_NEAR(pio.upper, double(nav.node.header.pot), 1e-9);
   CHECK(pio.color_at(0).hex() == "#EC2627" && pio.color_at(1).hex() == "#2AB44C");
@@ -382,7 +382,7 @@ TEST(app_views_heat_palettes) {
       CHECK(gp.cells[size_t(k)].background == pio.color(*agg[size_t(k)].ev));
   const HeatLegend l = heat_legend(pio, ViewMode::kEv, NumberFormat{}, double(nav.node.header.pot));
   CHECK(l.low == "0.00" && l.mid.empty());
-  // Equity under Pio heat: 0..100%. The Range view keeps the sequential map.
+  // Equity under red–green heat: 0..100%. The Range view keeps the sequential map.
   o.mode = ViewMode::kEquity;
   CHECK_NEAR(value_scale(nav.node, o).upper, 1.0, 1e-12);
   o.mode = ViewMode::kRange;

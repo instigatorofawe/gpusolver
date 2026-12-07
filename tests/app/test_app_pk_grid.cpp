@@ -170,7 +170,7 @@ TEST(app_pk_heat_legend) {
   l = heat_legend(seq, ViewMode::kRange, f, 50);
   CHECK(l.mid.empty() && l.low == "0.00" && l.high == "1.00");
   CHECK(l.description == "Scale from 0.00 to 1.00");
-  l = heat_legend(HeatScale{HeatScale::Kind::kDiverging, 0.2, 0.8, 0.5, HeatScale::Palette::kPio}, ViewMode::kEquity, f, 0);
+  l = heat_legend(HeatScale{HeatScale::Kind::kDiverging, 0.2, 0.8, 0.5, HeatScale::Palette::kRedGreen}, ViewMode::kEquity, f, 0);
   CHECK(l.low == "20%" && l.mid == "50%" && l.high == "80%");
 }
 

@@ -76,9 +76,9 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& options);
 // S2 (U4b): the heat scale of a value view (C6 §3), shared by build_grid() and value_scale() (pk_grid.hpp).
 // `values` are the in-range classes' values of `mode`; `range_ev` the seat's range EV (the EV centre, U2-6);
 // `pot` the node's pot. Standard palette: Range sequential 0..1, EV diverging around the range EV, Equity
-// around 50%, EQR around 1, each fitted to the node. Pio heat (palette.heat == kPio): red -> yellow -> green
-// on fixed scales, EV 0..pot, Equity 0..100%, EQR 0..200% (Pio's EV view, gui_presentation.md §7 item 4);
-// Range keeps the sequential map.
+// around 50%, EQR around 1, each fitted to the node. Red–green heat (palette.heat == kRedGreen): red ->
+// yellow -> green on fixed scales, EV 0..pot, Equity 0..100%, EQR 0..200% (Pio's EV view, gui_presentation.md
+// §7 item 4); Range keeps the sequential map.
 HeatScale value_heat_scale(ViewMode mode, const std::vector<double>& values, double range_ev, double pot,
                            HeatScale::Palette palette);
 bool shows_heat_map(ViewMode mode);  // EV, Equity, EQR, Range: heat maps without bands

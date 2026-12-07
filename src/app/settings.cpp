@@ -55,14 +55,16 @@ const json& section(const json& j, const char* key) {
   return it != j.end() && it->is_object() ? *it : empty;
 }
 
-constexpr std::array<const char*, 2> kThemes = {"pio-light", "dark"};
-constexpr std::array<const char*, 3> kPresets = {"classic", "colour_blind", "pio"};
+constexpr std::array<const char*, 2> kThemes = {"light", "dark"};
+constexpr std::array<const char*, 3> kPresets = {"classic", "colour_blind", "warm"};
 constexpr std::array<const char*, 2> kShading = {"absolute", "relative"};
 constexpr std::array<const char*, 2> kBandOrder = {"aggressive_first", "engine"};
 constexpr std::array<const char*, 3> kUnits = {"chips", "pct", "bb"};
 constexpr std::array<const char*, 2> kNodeId = {"pio", "canonical"};
 constexpr std::array<const char*, 3> kPerf = {"background", "balanced", "max"};
-constexpr std::array<const char*, 2> kHeat = {"standard", "pio"};
+constexpr std::array<const char*, 2> kHeat = {"standard", "red-green"};
+// Read-only aliases: S1/S2 wrote the red–green heat palette as "pio".
+constexpr std::array<const char*, 2> kHeatAliases = {"standard", "pio"};
 constexpr std::array<const char*, 4> kSaveModes = {"full", "standard", "no_rivers", "no_turns"};
 
 constexpr const char* kSchemaPrefix = "isolver.settings/";
@@ -185,6 +187,7 @@ Settings Settings::from_json(const std::string& text, std::string* error, LoadIn
   for (const auto& [k, v] : section(a, "palette_overrides").items())
     if (v.is_string())
       if (const auto c = Rgb::from_hex(v.get<std::string>())) s.appearance.palette_overrides[k] = *c;
+  read_enum(a, "heat_palette", s.appearance.heat_palette, kHeatAliases);
   read_enum(a, "heat_palette", s.appearance.heat_palette, kHeat);
   read(a, "four_colour_deck", s.appearance.four_colour_deck);
   read(a, "action_numbers", s.appearance.action_numbers);

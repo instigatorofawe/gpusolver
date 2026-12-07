@@ -73,18 +73,18 @@ const std::array<Rgb, kNumPaletteKeys>& preset_colors(PalettePreset p) {
   static const std::array<Rgb, kNumPaletteKeys> colour_blind = {
       hex("#0072B2"), hex("#009E73"), hex("#00745A"), hex("#F5C27A"), hex("#E69F00"),
       hex("#D55E00"), hex("#9E4A00"), hex("#6B3300"), hex("#3A2200")};
-  // Pio Classic (docs/design/ux_tokens.md §2.5, approved 2026-12-07): check/call #8FBC8B, fold #6DA2C0,
+  // Warm (docs/design/ux_tokens.md §2.5, approved 2026-12-07): check/call #8FBC8B, fold #6DA2C0,
   // bet buckets s0, s1, s3, s4, s5 (skipping s2 #CF7D65 so 33%/75% separate cleanly), all-in s6 #8F3027.
-  static const std::array<Rgb, kNumPaletteKeys> pio = {hex("#6DA2C0"), hex("#8FBC8B"), hex("#8FBC8B"),
-                                                       hex("#E9967A"), hex("#DD8A70"), hex("#C16D59"),
-                                                       hex("#B15B4A"), hex("#9F4236"), hex("#8F3027")};
+  static const std::array<Rgb, kNumPaletteKeys> warm = {hex("#6DA2C0"), hex("#8FBC8B"), hex("#8FBC8B"),
+                                                        hex("#E9967A"), hex("#DD8A70"), hex("#C16D59"),
+                                                        hex("#B15B4A"), hex("#9F4236"), hex("#8F3027")};
   switch (p) {
     case PalettePreset::kClassic:
       return classic;
     case PalettePreset::kColourBlind:
       return colour_blind;
-    case PalettePreset::kPio:
-      return pio;
+    case PalettePreset::kWarm:
+      return warm;
   }
   return classic;
 }
@@ -137,38 +137,37 @@ std::vector<int> band_permutation(const gs::api::ActionVec& actions, BandOrder o
 }
 
 PalettePreset default_palette_preset(UiTheme theme) {
-  return theme == UiTheme::kPioLight ? PalettePreset::kPio : PalettePreset::kClassic;
+  return theme == UiTheme::kLight ? PalettePreset::kWarm : PalettePreset::kClassic;
 }
 
 HeatScale::Palette default_heat_palette(UiTheme theme) {
-  return theme == UiTheme::kPioLight ? HeatScale::Palette::kPio : HeatScale::Palette::kStandard;
+  return theme == UiTheme::kLight ? HeatScale::Palette::kRedGreen : HeatScale::Palette::kStandard;
 }
 
-const std::array<Rgb, 6>& pio_bet_ramp() {
+const std::array<Rgb, 6>& warm_bet_ramp() {
   static const std::array<Rgb, 6> ramp = {hex("#E9967A"), hex("#DD8A70"), hex("#CF7D65"),
                                           hex("#C16D59"), hex("#B15B4A"), hex("#9F4236")};
   return ramp;
 }
 
-const std::array<Rgb, 9>& pio_heat_stops() {
+const std::array<Rgb, 9>& red_green_heat_stops() {
   static const std::array<Rgb, 9> stops = {hex("#EC2627"), hex("#F75F25"), hex("#FF8228"),
                                            hex("#FFC31D"), hex("#FFF205"), hex("#C2EC16"),
                                            hex("#68E71E"), hex("#4DCE39"), hex("#2AB44C")};
   return stops;
 }
 
-Rgb pio_range_in_color() { return hex("#FFFF00"); }
+Rgb yellow_range_in_color() { return hex("#FFFF00"); }
 
-Rgb not_in_range_color(UiTheme theme) {
-  return theme == UiTheme::kPioLight ? hex("#666666") : hex("#4A4A4A");
-}
+Rgb not_in_range_color(UiTheme theme) { return theme == UiTheme::kLight ? hex("#666666") : hex("#4A4A4A"); }
 
 Rgb not_in_range_pair_color(UiTheme theme) {
-  return theme == UiTheme::kPioLight ? hex("#888888") : hex("#5E5E5E");
+  return theme == UiTheme::kLight ? hex("#888888") : hex("#5E5E5E");
 }
 
-std::array<Rgb, 4> pio_suit_colors() {
-  return {hex("#0BAA29"), hex("#283AC4"), hex("#8B0901"), hex("#000000")};
+std::array<Rgb, 4> deck_suit_colors(bool four_colour) {
+  if (four_colour) return {hex("#0BAA29"), hex("#283AC4"), hex("#8B0901"), hex("#000000")};
+  return {hex("#000000"), hex("#D0312D"), hex("#D0312D"), hex("#000000")};
 }
 
 ActionPalette ActionPalette::for_theme(UiTheme theme) {
@@ -211,7 +210,7 @@ PaletteKey ActionPalette::key(const gs::api::Action& a) {
 std::vector<Rgb> ActionPalette::colors(const gs::api::ActionVec& actions) const {
   using gs::api::ActionKind;
   std::vector<PaletteKey> keys(actions.size());
-  std::vector<int> pio_step(actions.size(), -1);
+  std::vector<int> warm_step(actions.size(), -1);
   for (size_t i = 0; i < actions.size(); ++i) keys[i] = key(actions[i]);
   if (shading == SizeShading::kRelative) {
     std::vector<size_t> sized;
@@ -220,13 +219,13 @@ std::vector<Rgb> ActionPalette::colors(const gs::api::ActionVec& actions) const 
     std::stable_sort(sized.begin(), sized.end(),
                      [&](size_t a, size_t b) { return actions[a].street_to < actions[b].street_to; });
     const size_t n = sized.size();
-    if (preset == PalettePreset::kPio) {
+    if (preset == PalettePreset::kWarm) {
       // Decision 4 (user, 2026-12-07): spread over s0..s(max(3, n-1)) capped at s5 (1 -> s0; 2 -> s0, s3;
       // 6 -> s0..s5).
       const size_t hi = std::min<size_t>(5, std::max<size_t>(3, n > 0 ? n - 1 : 0));
       for (size_t rank = 0; rank < n; ++rank) {
         const size_t step = n == 1 ? 0 : size_t(std::lround(double(rank) * double(hi) / double(n - 1)));
-        pio_step[sized[rank]] = int(std::min<size_t>(5, step));
+        warm_step[sized[rank]] = int(std::min<size_t>(5, step));
       }
     } else {
       for (size_t rank = 0; rank < n; ++rank) {
@@ -237,7 +236,7 @@ std::vector<Rgb> ActionPalette::colors(const gs::api::ActionVec& actions) const 
     }
   }
   std::vector<Rgb> out(actions.size());
-  const auto& ramp = pio_bet_ramp();
+  const auto& ramp = warm_bet_ramp();
   for (size_t i = 0; i < actions.size(); ++i) {
     const auto& a = actions[i];
     if (a.kind == ActionKind::kBet || a.kind == ActionKind::kRaise || a.kind == ActionKind::kAllIn) {
@@ -247,8 +246,8 @@ std::vector<Rgb> ActionPalette::colors(const gs::api::ActionVec& actions) const 
         continue;
       }
     }
-    if (pio_step[i] >= 0) {
-      out[i] = ramp[size_t(pio_step[i])];
+    if (warm_step[i] >= 0) {
+      out[i] = ramp[size_t(warm_step[i])];
       continue;
     }
     out[i] = color(keys[i]);
@@ -293,16 +292,16 @@ Rgb HeatScale::color_at(double t) const {
   static const std::vector<Rgb> seq = {hex("#1B2A6B"), hex("#1F7A8C"), hex("#3FB59A"), hex("#F2D33B")};
   static const std::vector<Rgb> div = {hex("#5B2A86"), hex("#9A7CB8"), hex("#8E8E8E"), hex("#7DBE7A"),
                                        hex("#1F8A3B")};
-  static const std::vector<Rgb> pio = [] {
-    const auto& stops = pio_heat_stops();
+  static const std::vector<Rgb> red_green = [] {
+    const auto& stops = red_green_heat_stops();
     return std::vector<Rgb>(stops.begin(), stops.end());
   }();
-  static const std::vector<Rgb> pio_range = {hex("#999999"), hex("#B8B786"), hex("#D4D16F"), hex("#EAE853"),
-                                             hex("#FFFF00")};
-  const auto& s = palette == Palette::kPio        ? pio
-                  : palette == Palette::kPioRange ? pio_range
-                  : kind == Kind::kSequential     ? seq
-                                                  : div;
+  static const std::vector<Rgb> yellow_range = {hex("#999999"), hex("#B8B786"), hex("#D4D16F"),
+                                                hex("#EAE853"), hex("#FFFF00")};
+  const auto& s = palette == Palette::kRedGreen      ? red_green
+                  : palette == Palette::kYellowRange ? yellow_range
+                  : kind == Kind::kSequential        ? seq
+                                                     : div;
   const double x = std::clamp(t, 0.0, 1.0) * double(s.size() - 1);
   const size_t i = std::min(size_t(x), s.size() - 2);
   return s[i].mix(s[i + 1], x - double(i));

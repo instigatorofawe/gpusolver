@@ -45,14 +45,14 @@ HeatScale value_heat_scale(ViewMode mode, const std::vector<double>& values, dou
   using K = HeatScale::Kind;
   using P = HeatScale::Palette;
   if (mode == ViewMode::kRange) return {K::kSequential, 0, 1, 0, P::kStandard};
-  if (palette == P::kPio) {
+  if (palette == P::kRedGreen) {
     switch (mode) {
       case ViewMode::kEv:
-        return {K::kSequential, 0, pot > 0 ? pot : 1, 0, P::kPio};
+        return {K::kSequential, 0, pot > 0 ? pot : 1, 0, P::kRedGreen};
       case ViewMode::kEquity:
-        return {K::kSequential, 0, 1, 0, P::kPio};
+        return {K::kSequential, 0, 1, 0, P::kRedGreen};
       case ViewMode::kEqr:
-        return {K::kSequential, 0, 2, 1, P::kPio};
+        return {K::kSequential, 0, 2, 1, P::kRedGreen};
       default:
         break;
     }
