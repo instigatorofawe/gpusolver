@@ -392,16 +392,18 @@ std::string StubGame::pio_id(const Walk& w) const {
   return out;
 }
 
-std::string StubGame::resolved(const Walk& w) const {
-  if (w.steps.empty()) return "-";
+namespace {
+// Walks `w` mapping each dealt card through the permutation so far to its representative: the resolved
+// tokens and the final display -> solved suit permutation.
+template <typename F>
+std::array<uint8_t, 4> resolve_walk(const StubGame& g, const StubGame::Walk& w, F&& token) {
   std::array<uint8_t, 4> perm{0, 1, 2, 3};
-  std::vector<int> board = spot_.board;
-  std::string out;
+  std::vector<int> board = g.spot().board;
   for (const Step& s : w.steps) {
     std::string tok = s.token;
     if (s.card >= 0) {
       const int c = make_card(rank_of(Card(s.card)), perm[suit_of(Card(s.card))]);
-      const int r = representative(board, c);
+      const int r = g.representative(board, c);
       if (r != c) {
         const auto sw = suit_swap(suit_of(Card(c)), suit_of(Card(r)));
         std::array<uint8_t, 4> np{};
@@ -411,9 +413,21 @@ std::string StubGame::resolved(const Walk& w) const {
       board.push_back(r);
       tok = "D" + card_str(r);
     }
-    out += (out.empty() ? "" : "/") + tok;
+    token(tok);
   }
+  return perm;
+}
+}  // namespace
+
+std::string StubGame::resolved(const Walk& w) const {
+  if (w.steps.empty()) return "-";
+  std::string out;
+  resolve_walk(*this, w, [&](const std::string& tok) { out += (out.empty() ? "" : "/") + tok; });
   return out;
+}
+
+std::array<uint8_t, 4> StubGame::suit_perm(const Walk& w) const {
+  return resolve_walk(*this, w, [](const std::string&) {});
 }
 
 void StubGame::strategy(const std::string& prefix, int n, uint32_t iteration, int combo, float* out) const {

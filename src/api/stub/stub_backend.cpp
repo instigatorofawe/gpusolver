@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -106,8 +107,9 @@ class StubBackend final : public session::SolveBackend {
     LineResult r;
     auto w = game_->walk(path, r.status);
     if (!w) return r;
+    const Served sv = served(*w);
     r.nodes.reserve(w->states.size());
-    for (size_t i = 0; i < w->states.size(); ++i) r.nodes.push_back(header(*w, i));
+    for (size_t i = 0; i < w->states.size(); ++i) r.nodes.push_back(display_header(*w, sv, i));
     return r;
   }
 
@@ -115,7 +117,9 @@ class StubBackend final : public session::SolveBackend {
     NodeView v;
     auto w = game_->walk(q.path, v.status);
     if (!w) return v;
-    fill_node(*w, q, v);
+    const Served sv = served(*w);
+    fill_node(sv.solved, q, v);
+    to_display(*w, sv, v);
     return v;
   }
 
@@ -123,9 +127,11 @@ class StubBackend final : public session::SolveBackend {
     NavResult r;
     auto w = game_->walk(q.path, r.status);
     if (!w) return r;
+    const Served sv = served(*w);
     if (q.with_line)
-      for (size_t i = 0; i < w->states.size(); ++i) r.line.push_back(header(*w, i));
-    fill_node(*w, q, r.node);
+      for (size_t i = 0; i < w->states.size(); ++i) r.line.push_back(display_header(*w, sv, i));
+    fill_node(sv.solved, q, r.node);
+    to_display(*w, sv, r.node);
     return r;
   }
 
@@ -203,6 +209,56 @@ class StubBackend final : public session::SolveBackend {
   }
 
  private:
+  // Suit isomorphism as in the engine (nav/navigator.hpp): a node reached through an isomorphic card is its
+  // solved instance (the resolved path) seen in the display suits. Its data come from the solved walk, and
+  // display combo c reads the solved combo permute_suit(c, perm); the path, Pio id and board stay the
+  // display ones. Without this the stub served an isomorphic card its own pseudo-random strategies and
+  // values while reporting it "solved as" its representative.
+  struct Served {
+    StubGame::Walk solved;
+    std::array<uint8_t, 4> perm{0, 1, 2, 3};
+    bool permuted = false;
+  };
+  Served served(const StubGame::Walk& w) const {
+    Served sv;
+    if (iso_) sv.perm = game_->suit_perm(w);
+    sv.permuted = sv.perm != std::array<uint8_t, 4>{0, 1, 2, 3};
+    Status st;
+    std::optional<StubGame::Walk> solved;
+    if (sv.permuted) solved = game_->walk(game_->resolved(w), st);
+    sv.permuted = solved.has_value();
+    sv.solved = solved ? std::move(*solved) : w;
+    return sv;
+  }
+  NodeHeader display_header(const StubGame::Walk& w, const Served& sv, size_t i) const {
+    NodeHeader h = header(sv.solved, i);
+    if (!sv.permuted) return h;
+    StubGame::Walk sub;
+    sub.states.assign(w.states.begin(), w.states.begin() + long(i) + 1);
+    sub.steps.assign(w.steps.begin(), w.steps.begin() + long(i));
+    h.path = game_->canonical(sub);
+    h.pio_id = game_->pio_id(sub);
+    h.board.assign(w.states[i].board.begin(), w.states[i].board.end());
+    return h;
+  }
+  template <typename Vec>
+  static void permute_rows(Vec& x, const std::array<uint8_t, 4>& perm) {
+    if (x.empty() || x.size() % size_t(kNumCombos) != 0) return;
+    const Vec solved = x;
+    for (size_t row = 0; row < x.size(); row += size_t(kNumCombos))
+      for (int c = 0; c < kNumCombos; ++c)
+        x[row + size_t(c)] = solved[row + size_t(combo_index(permute_suit(combo_hole(c), perm)))];
+  }
+  void to_display(const StubGame::Walk& w, const Served& sv, NodeView& v) const {
+    if (!sv.permuted) return;
+    v.header = display_header(w, sv, w.states.size() - 1);
+    for (auto* x : {&v.reach, &v.strategy, &v.ev, &v.equity, &v.eqr, &v.action_ev, &v.matchups})
+      permute_rows(*x, sv.perm);
+    permute_rows(v.present, sv.perm);
+    permute_rows(v.made_category, sv.perm);
+    permute_rows(v.draw_flags, sv.perm);
+  }
+
   // Reach of `seat` per combo at state index `upto` of the walk.
   void reach(const StubGame::Walk& w, size_t upto, int seat, float* out) const {
     const auto& weights = game_->spot().weights[seat];

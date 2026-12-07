@@ -10,6 +10,8 @@
 #include "../test_framework.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/poker.hpp"
+#include "gpusolver/cards.hpp"
+#include "gpusolver/combos.hpp"
 #include "test_spot_util.hpp"
 
 using namespace gs::api;
@@ -242,6 +244,58 @@ TEST(api_solution_queries_and_paths) {
   CHECK(sol->runouts("X/X/D*", kStrategy).status.ok());
   CHECK(sol->outline("-", 2).status.ok());
   CHECK(sol->memory_bytes() == 0);  // live view
+}
+
+// The stub serves an isomorphic card as the engine does: the node is its solved instance (the representative's
+// node) in the display suits, so frequencies and seat values agree and each display combo carries the data of
+// its suit-swapped twin (8d's node: clubs <-> diamonds). The e2e scenario's e2e-iso-compare relies on it.
+TEST(api_stub_isomorphic_card_is_its_representative) {
+  Status st;
+  JobRef job(job_create("hu_postflop_stub", st));
+  job->build("", {});
+  wait_for(*job.p, JobState::kReady);
+  Targets t;
+  t.max_iterations = 30;
+  job->go(t);
+  wait_for(*job.p, JobState::kFinished);
+  SolRef sol(job->solution());
+  NodeQuery q;
+  q.fields = kStrategy | kReach | kValues | kEquity | kActionValues | kMatchups | kCategories;
+  q.path = "X/X/D8d";
+  const NavResult iso = sol->navigate(q);
+  q.path = "X/X/D8c";
+  const NavResult rep = sol->navigate(q);
+  CHECK(iso.status.ok() && rep.status.ok());
+  CHECK(iso.node.resolved_path == "X/X/D8c");
+  CHECK(iso.node.header.path == "X/X/D8d");  // the display path and board stay the dealt card's
+  CHECK(iso.node.header.board.back() == int(gs::make_card(6, 1)));
+  CHECK(iso.node.header.action_freq == rep.node.header.action_freq);
+  CHECK(iso.node.seat_ev == rep.node.seat_ev && !iso.node.seat_ev.empty());
+  CHECK(iso.node.seat_equity == rep.node.seat_equity);
+  CHECK(iso.node.action_freq == rep.node.action_freq);
+  CHECK_EQ(iso.line.size(), rep.line.size());
+  for (size_t i = 0; i < iso.line.size(); ++i) CHECK(iso.line[i].action_freq == rep.line[i].action_freq);
+  // Per combo: display combo c at 8d = combo swap(c) at 8c (suits 0 clubs and 1 diamonds exchanged).
+  const auto swap = gs::suit_swap(0, 1);
+  int mismatches = 0;
+  auto per_combo = [&](const auto& a, const auto& b) {
+    CHECK_EQ(a.size(), b.size());
+    for (size_t row = 0; row + gs::kNumCombos <= a.size(); row += gs::kNumCombos)
+      for (int c = 0; c < gs::kNumCombos; ++c)
+        mismatches += a[row + size_t(c)] != b[row + size_t(gs::combo_index(gs::permute_suit(gs::combo_hole(c), swap)))];
+  };
+  per_combo(iso.node.present, rep.node.present);
+  per_combo(iso.node.reach, rep.node.reach);
+  per_combo(iso.node.strategy, rep.node.strategy);
+  per_combo(iso.node.ev, rep.node.ev);
+  per_combo(iso.node.equity, rep.node.equity);
+  per_combo(iso.node.action_ev, rep.node.action_ev);
+  per_combo(iso.node.matchups, rep.node.matchups);
+  per_combo(iso.node.made_category, rep.node.made_category);
+  CHECK_EQ(mismatches, 0);
+  // 8d's own combos are blocked at 8d (not at 8c): the display arrays are the display board's.
+  const int c8d8h = gs::combo_index(gs::make_card(6, 1), gs::make_card(6, 2));
+  CHECK(iso.node.present[size_t(c8d8h)] == 0);
 }
 
 TEST(api_save_probe_open) {
