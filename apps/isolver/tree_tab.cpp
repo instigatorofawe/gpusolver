@@ -61,6 +61,8 @@ constexpr const char* kMergingHelp =
     "Y is dropped when (1 + X) / (1 + Y) is at most 1 plus the threshold. With 10 %, a 33 % and a 40 % bet "
     "become one 40 % bet, while 33 % and 75 % both stay. Merging runs after the all-in rules; 0 turns it off.";
 
+bool g_tree_probes = false;  // set_tree_probes_enabled
+
 int phase_of(gs::api::JobState s) {
   using S = gs::api::JobState;
   switch (s) {
@@ -167,6 +169,7 @@ void TreeTabController::bind() {
   g.set_configs(configs_model_);
   g.set_field_probes(field_probes_);
   g.set_control_probes(control_probes_);
+  g.set_probes_on(g_tree_probes);
   g.set_probe_epoch(++probe_epoch_);
   g.set_log_lines(window_.get_log_lines());  // the window's log model: the same lines as Copy Log
 
@@ -478,6 +481,8 @@ void TreeTabController::open_save(int seat) {
   g.set_save_open(true);
   g.set_save_rev(++save_rev_);
 }
+
+void set_tree_probes_enabled(bool on) { g_tree_probes = on; }
 
 TreeProbeRect tree_probe_rect(const TreeState& g, int slot, bool field) {
   const auto m = field ? g.get_field_probes() : g.get_control_probes();

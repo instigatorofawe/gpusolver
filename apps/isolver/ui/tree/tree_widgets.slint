@@ -23,18 +23,22 @@ export global TreeStyle {
 
 // Gate geometry: an invisible element over its parent that writes the parent's window rectangle into
 // TreeState.control-probes[slot] (or field-probes[slot] for a setup field) whenever it moves. Place it in a
-// Rectangle (not directly in a layout). Slots: apps/isolver/tree_tab.hpp (TreeSlot).
+// Rectangle (not directly in a layout). Slots: apps/isolver/tree_tab.hpp (TreeSlot). Only while
+// TreeState.probes-on (the gate, e2e and perf runs): otherwise the rectangle is not even tracked.
 export component TreeProbeSlot {
     in property <int> slot;
     in property <bool> field;
     width: 100%;
     height: 100%;
-    property <TreeProbe> geo: {
+    property <TreeProbe> geo: TreeState.probes-on ? {
         x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height
-    };
+    } : { x: -1px, y: -1px, width: 0px, height: 0px };
     property <int> epoch: TreeState.probe-epoch;
     // (Before the C++ side sets the models they are empty: nothing to write then; it bumps probe-epoch after.)
     function report() {
+        if (!TreeState.probes-on) {
+            return;
+        }
         if (root.field) {
             if (root.slot >= 0 && root.slot < TreeState.field-probes.length) {
                 TreeState.field-probes[root.slot] = root.geo;

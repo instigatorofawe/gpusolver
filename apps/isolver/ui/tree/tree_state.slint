@@ -141,6 +141,7 @@ export global TreeState {
     // L3: gate geometry (see TreeProbe). C++ sizes both models; control slots are TreeProbeSlot ids.
     in-out property <[TreeProbe]> field-probes;
     in-out property <[TreeProbe]> control-probes;
+    in property <bool> probes-on;            // gate / e2e / perf runs only (set_tree_probes_enabled)
     in property <int> probe-epoch;           // C++ bumps it after sizing the models: every slot reports
 
     // The board (each seat's range preview is in `seats`).
