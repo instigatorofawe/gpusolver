@@ -9,6 +9,7 @@
 
 #include "api/internal.hpp"
 #include "gpusolver/platform.hpp"
+#include "api/stub/mccfr_stub.hpp"
 #include "api/stub/stub_backend.hpp"
 #include "api/stub/stub_game.hpp"
 #include "gpusolver/api/engine.hpp"
@@ -27,6 +28,10 @@ session::BackendFactory backend_factory() {
     if (engine_id == "hu_postflop_stub") return stub::make_stub_backend();                 // tests
     if (engine_id == "hu_postflop_stub_warmup") return stub::make_stub_backend({8, true});  // tests
     if (engine_id == "hu_postflop_fixtures") return stub::make_stub_backend({15, false});  // dump_fixtures
+    // MC0 (docs/design/mccfr.md §9): the synthetic N-seat preflop engine; not listed by engines() (MC6 lists
+    // the real nlhe_mccfr). Tests and the GUI's preflop browser (MC7) use it; the fixtures id for dump_fixtures.
+    if (engine_id == "nlhe_mccfr_stub") return stub::make_mccfr_stub_backend();
+    if (engine_id == "nlhe_mccfr_fixtures") return stub::make_mccfr_stub_backend({15});
     out = {Code::kNotFound, "unknown engine id: " + engine_id, ""};
     return nullptr;
   };
@@ -34,7 +39,7 @@ session::BackendFactory backend_factory() {
 
 session::JobCoreOptions job_options(const std::string& engine_id) {
   session::JobCoreOptions o;
-  if (engine_id == "hu_postflop_fixtures") {
+  if (engine_id == "hu_postflop_fixtures" || engine_id == "nlhe_mccfr_fixtures") {
     // Reproducible dumps: batches of 10 (= check_every, so every batch is measured) and simulated time at the
     // stub's nominal 8 ms per iteration; the backend still sleeps 15 ms per iteration so a poller can catch a
     // given iteration while Running.

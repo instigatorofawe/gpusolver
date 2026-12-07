@@ -251,3 +251,15 @@ it to read the solved instance and to scatter per-hand data back to display suit
 (`Navigator(solver, root_board, isomorphism, meta)`, plus `set_value_source` for values) and forwards
 `resolve`, `navigate`, `line`, `node`, `chance` and `canonical_path` to it (`node` / `navigate` take the current
 iteration).
+
+## 9. Sampled engines (MCCFR addendum, MC0)
+
+The N-seat MCCFR engines (docs/design/mccfr.md) run behind JobCore unchanged; the state table and its
+fixture stay. What changes is in mccfr.md §8: `iterate(n)` runs n **rounds** of `traversals_per_iteration`
+MCCFR iterations; `iterate()` is bitwise deterministic in the engine's `deterministic` mode (and at one
+thread) and **statistical** in its `hogwild` mode (user decision 2026-12-07, preflop_scope.md §9.1 #7), which
+amends §3's "changing the thread count never changes results" for that mode only; `measure()` returns the
+cheap estimates (`avg_pos_regret_mbb`, `samples`, `ev_seat<s>`); and MC6 adds an autosave hook
+(`SolveBackend::checkpoint`, a Full gs.sol/2 written between batches while Running, without a state change).
+The internal engine id `nlhe_mccfr_fixtures` (the stub with batches of 10 and 8 ms per iteration) is what
+`dump_fixtures --mccfr` uses.

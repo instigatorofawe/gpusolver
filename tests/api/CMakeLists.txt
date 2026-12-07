@@ -25,7 +25,8 @@ target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_canon_api.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e2b.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_wave_b.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e10_integration.cpp)
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e10_integration.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_mccfr_stub.cpp)
 target_include_directories(gpusolver_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/gsol_golden)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/dump_fixtures)  # E9's oracle

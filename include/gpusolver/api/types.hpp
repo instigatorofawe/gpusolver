@@ -78,6 +78,10 @@ struct Capabilities {
        resumable = true, isomorphism = true, runouts = false, multiway = false, preflop = false;
   int32_t max_seats = 2;
   uint32_t save_modes = 0;  // bit (1 << SaveMode) per supported mode
+  // MC0 (docs/design/mccfr.md §7, C1 addendum): the solution uses a card abstraction somewhere (postflop
+  // buckets: combos in a bucket share a strategy; the "approximately abstracted" badge), and it is trained by sampling
+  // (values and metrics are estimates; NodeView::values_estimated is always true).
+  bool card_abstraction = false, sampled = false;
 };
 struct MetricDef {
   std::string id, label, unit;
@@ -237,6 +241,9 @@ struct ChanceView {
   std::string path;
   Street street = Street::kTurn;  // the street the card starts
   CardOutcomeVec cards;           // all 52 cards, in card-index order
+  // MC0 (mccfr.md §7, C1 addendum): cards one D step deals here: 1 (turn, river) or 3 (a flop dealt inside a
+  // preflop-rooted tree; its path step is "D" + 3 cards, e.g. DQsJh2h, node_paths.md §8).
+  int32_t cards_per_deal = 1;
 };
 
 // ---- Runout reports (v0.2: W1 contract, E9 implements; gui_contracts.md §4.3, node_paths.md §4) ----
