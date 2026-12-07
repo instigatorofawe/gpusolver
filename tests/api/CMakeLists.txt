@@ -3,6 +3,7 @@
 target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_facade.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_v02.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e6.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_session.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_paths.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_gsol.cpp

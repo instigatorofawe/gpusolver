@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "gpusolver/combos.hpp"
+#include "gpusolver/hand_categories.hpp"
 #include "gpusolver/tree_layout.hpp"
 
 namespace gs::nav {
@@ -618,6 +619,8 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
   for (int s = 0; s < 2; ++s) v.seats.push_back({s, meta_.seats[s].id, meta_.seats[s].role});
   v.resolved_path = resolved_path(w, w.steps.size());
   v.iteration = iteration;
+  // kCategories (E6): per combo at the node's board in display suits; needs no solver.
+  if (q.fields & api::kCategories) classify_into(v.header.board, v.made_category, v.draw_flags);
   if (!solver_) return;
 
   const auto& rc = reach[last];

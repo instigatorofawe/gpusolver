@@ -1,6 +1,7 @@
 // Hand category table (contract C1 v0.2, W1): stable ids, keys and labels of the made categories, draw flags
-// and draw classes (docs/design/gui_contracts.md §4.2). This is a fixed table, not the classifier: E6 writes
-// classify_board() and the kCategories fields against it, and tests/fixtures/categories/vectors.json.
+// and draw classes (docs/design/gui_contracts.md §4.2). This is a fixed table, not the classifier: E6's
+// classifier (include/gpusolver/hand_categories.hpp) fills classify_board() and the kCategories fields with
+// these ids, and reproduces tests/fixtures/categories/vectors.json.
 #include <new>
 
 #include "gpusolver/api/poker.hpp"
