@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -29,6 +30,7 @@ struct ComboTableOptions {
   BandOrder band_order = BandOrder::kAggressiveFirst;
   ActionPalette palette;
   NumberFormat format;  // EV units
+  std::shared_ptr<const HandFilter> filter;  // U7: combos it leaves out read "filtered" (not in range)
 };
 
 struct ComboTable {
@@ -143,6 +145,7 @@ struct ComboTileOptions {
   ActionPalette palette;
   NumberFormat format;
   HeatScale scale;  // value views: the grid's scale (value_scale()), so a tile matches its cell
+  std::shared_ptr<const HandFilter> filter;  // U7: combos it leaves out draw as not in range ("filtered")
 };
 ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const ComboTileOptions& options);
 

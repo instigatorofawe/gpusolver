@@ -5,9 +5,11 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "app/filter_set.hpp"
 #include "app/format.hpp"
 #include "app/hand_math.hpp"
 #include "app/palette.hpp"
@@ -46,6 +48,8 @@ struct GridCell {
   // The grid grey behind the cell (not in range, or above an in-range cell's weight) is the lighter shade:
   // Pio's pairs on the NLHE matrix. The hand space decides; the UI only picks the shade.
   bool light_backdrop = false;
+  // U7: the hand filter leaves none of the cell's combos (it draws as not in range: grid grey, label only).
+  bool filtered = false;
 };
 
 struct ActionChip {    // action summary (gui.md §2.6), display order
@@ -69,6 +73,8 @@ struct GridOptions {
   float min_band = 0.004f;     // bands narrower than this are dropped (sub-pixel)
   ActionPalette palette;
   NumberFormat format;
+  // U7: the hand filter (Range Explorer picks, typed expression, suit rows); null or inactive = every hand.
+  std::shared_ptr<const HandFilter> filter;
 };
 
 struct GridModel {
@@ -87,6 +93,14 @@ struct GridModel {
 };
 
 GridModel build_grid(const gs::api::NodeView& node, const GridOptions& options);
+
+// The action boxes of the node's actor (display order, the palette's colours): the strategy of the actor's
+// range, restricted to `mask` (the hand filter, a hovered explorer row) and scaled by `weights` (an action
+// selection's frequencies), each optional. Empty without a decision. build_grid() fills GridModel::actions
+// with the filter's mask; the Browser recomputes them for a selection or a hovered row (U7).
+std::vector<ActionChip> action_chips(const gs::api::NodeView& node, const GridOptions& options,
+                                     const std::vector<uint8_t>* mask = nullptr,
+                                     const std::vector<double>* weights = nullptr);
 
 // S2 (U4b): the heat scale of a value view (C6 §3), shared by build_grid() and value_scale() (pk_grid.hpp).
 // `values` are the in-range classes' values of `mode`; `range_ev` the seat's range EV (the EV centre, U2-6);

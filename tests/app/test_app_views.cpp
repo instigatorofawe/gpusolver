@@ -173,7 +173,9 @@ TEST(app_views_cell_menu) {
   CHECK(find(m, "cell.pin")->title == "Pin AJs");
   CHECK(find(m, "cell.select")->title == "Add AJs to Selection");
   CHECK(!find(m, "cell.clear_selection")->enabled);
-  CHECK(!find(m, "cell.range_explorer")->enabled && !find(m, "cell.lock")->enabled);
+  CHECK(find(m, "cell.range_explorer")->title == "Show AJs in Range Explorer");  // U7
+  CHECK(find(m, "cell.range_explorer")->enabled == (g.cells[size_t(aj)].state == CellState::kInRange));
+  CHECK(!find(m, "cell.lock")->enabled);
   CHECK(find(m, "cell.copy_action_range") == nullptr);  // no filter
   // Groups ascend (separators between them).
   for (size_t k = 1; k < m.size(); ++k) CHECK(m[k].group >= m[k - 1].group);
@@ -394,7 +396,7 @@ TEST(app_views_data_buttons) {
   v.grid = {GridSelection::Kind::kSeat, 1};
   d = data_buttons(v, seats, 1);
   CHECK(d.seats[1].buttons[2].checked && data_button_on(v, "view.data:ev:1", 1, 3) &&
-        data_button_on(ViewState{v.tab, v.mode, {}, v.units, {}}, "view.data:ev:1", 1, 3));
+        data_button_on(ViewState{v.tab, v.mode, {}, v.units, {}, {}}, "view.data:ev:1", 1, 3));
   // Strategy with the grid on a seat that does not act: Strategy is not on (the grid shows another seat).
   v.mode = ViewMode::kStrategy;
   v.grid = {GridSelection::Kind::kSeat, 2};

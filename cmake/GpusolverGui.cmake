@@ -71,6 +71,7 @@ add_library(gpusolver_app STATIC
   src/app/ui_state.cpp
   src/app/view_state.cpp
   src/app/views.cpp  # S2 U4b: browser content views
+  src/app/filter_set.cpp src/app/range_explorer.cpp src/app/range_graph.cpp src/app/node_export.cpp  # U7
   src/app/workspace.cpp)
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -102,6 +103,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_tree_setup.cpp tests/app/test_app_tree_tab.cpp  # S2 U3
     tests/app/test_app_views.cpp  # S2 U4b
     tests/app/test_app_errors.cpp  # S3a error paths
+    tests/app/test_app_filter_set.cpp tests/app/test_app_range_explorer.cpp  # U7
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)

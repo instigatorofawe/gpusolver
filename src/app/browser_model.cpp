@@ -36,12 +36,13 @@ std::string child_path(const std::string& path, const std::string& token) {
   return path.empty() || path == "-" ? token : path + "/" + token;
 }
 
-uint32_t BrowserModel::fields_for(ViewMode mode) {
+uint32_t BrowserModel::fields_for(ViewMode mode, uint32_t extra) {
   using namespace gs::api;
   // kValues in every mode: the NODE panel (U4b's node_values, gui.md §2.5) shows the seats' range EV whatever
   // the grid shows. A live engine fills seat_ev only when kValues is asked for (stale values allowed: no
-  // value pass is forced; S2 integration).
-  uint32_t f = kStrategy | kReach | kValues;
+  // value pass is forced; S2 integration). kCategories in every mode (U7: the Range Explorer's rows and the
+  // filter; 7-40 µs per node, v02_e6.md §2).
+  uint32_t f = kStrategy | kReach | kValues | kCategories | extra;
   switch (mode) {
     case ViewMode::kStrategyEv:
       f |= kValues | kActionValues;
@@ -98,7 +99,26 @@ GridOptions BrowserModel::grid_options() const {
   o.palette = appearance_.palette;
   o.format.units = view_.units;
   o.format.big_blind = appearance_.big_blind;
+  o.filter = filter_;
   return o;
+}
+
+uint32_t BrowserModel::query_fields() const { return fields_for(view_.mode, extra_fields_ | filter_->fields()); }
+
+void BrowserModel::compile_filter() {
+  filter_ = std::make_shared<HandFilter>(HandFilter::compile(view_.filter, custom_));
+}
+
+void BrowserModel::set_custom_groups(const CustomGroups& groups) {
+  if (groups == custom_) return;
+  custom_ = groups;
+  set_view(view_);
+}
+
+void BrowserModel::set_extra_fields(uint32_t fields) {
+  if (fields == extra_fields_) return;
+  extra_fields_ = fields;
+  if (needs_query(query_fields())) refresh();
 }
 
 void BrowserModel::notify() {
@@ -134,7 +154,7 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
   ++sent_;
   gs::api::NodeQuery q;
   q.path = path;
-  q.fields = fields_for(view_.mode);
+  q.fields = query_fields();
   latest_pending_ = true;
   latest_fields_ = q.fields;
   q.epoch = epoch;
@@ -376,16 +396,17 @@ BrowserModel::Busy BrowserModel::busy(Clock::time_point now) const {
   return b;
 }
 
-bool BrowserModel::needs_query(ViewMode mode) const {
+bool BrowserModel::needs_query(uint32_t fields) const {
   // The newest query's answer replaces the snapshot when it lands, so while it is in flight its fields
   // are what the view will get; otherwise the snapshot's.
-  if (latest_pending_) return (fields_for(mode) & ~latest_fields_) != 0;
-  return snapshot_ && (fields_for(mode) & ~snapshot_->fields) != 0;
+  if (latest_pending_) return (fields & ~latest_fields_) != 0;
+  return snapshot_ && (fields & ~snapshot_->fields) != 0;
 }
 
 void BrowserModel::set_view(const ViewState& v) {
-  const bool needs_query = this->needs_query(v.mode);
   view_ = v;
+  compile_filter();
+  const bool needs_query = this->needs_query(query_fields());
   ++view_gen_;
   if (needs_query) return refresh();
   if (snapshot_) {

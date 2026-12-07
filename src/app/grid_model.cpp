@@ -85,8 +85,10 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
   g.actor_shown = node.header.actor == seat && !actions.empty() &&
                   node.strategy.size() == actions.size() * size_t(kNumCombos);
 
-  const std::vector<ClassAggregate> agg = class_grid(node, seat);
-  const RangeSummary sum = range_summary(node, seat);
+  const bool filtered = o.filter && o.filter->active();
+  const std::vector<uint8_t> mask = filtered ? o.filter->mask(node, seat) : std::vector<uint8_t>{};
+  const std::vector<ClassAggregate> agg = class_grid(node, seat, nullptr, filtered ? &mask : nullptr);
+  const RangeSummary sum = range_summary(node, seat, filtered ? &mask : nullptr);
   g.combos = sum.combos;
   const std::vector<Rgb> colors = o.palette.colors(actions);
   const std::vector<int> order = band_permutation(actions, o.band_order);
@@ -126,6 +128,7 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     c.light_backdrop = class_table()[k].kind == ClassKind::kPair;
     c.combos = a.combos;
     c.state = a.blocked() ? CellState::kBlocked : a.in_range() ? CellState::kInRange : CellState::kNotInRange;
+    c.filtered = !a.blocked() && a.present_combos == 0 && a.filtered_combos > 0;
     // Value views colour the whole cell (S2 U4b: the fill height would hide the heat colour of a thin class,
     // and the Range view shows the weight as its value).
     c.fill = o.fill_by_weight && !value_mode && c.state == CellState::kInRange
@@ -177,25 +180,40 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
   // The node's actions (the action boxes, the number keys' order) are the actor's whichever seat the grid
   // shows: Pio keeps them on screen in every data view.
   const int actor = node.header.actor;
-  if (actor >= 0 && actor < nseats && !actions.empty() &&
-      node.strategy.size() == actions.size() * size_t(kNumCombos)) {
-    const RangeSummary asum = actor == seat ? sum : range_summary(node, actor);
-    for (const int ai : order) {
-      ActionChip chip;
-      chip.action = ai;
-      chip.label = sized_action_label(actions[size_t(ai)], o.format);
-      chip.color = colors[size_t(ai)];
-      chip.freq = ai < int(asum.action_freq.size()) ? asum.action_freq[size_t(ai)] : 0;
-      chip.combos = ai < int(asum.action_combos.size()) ? asum.action_combos[size_t(ai)] : 0;
-      if (ai < int(asum.action_ev.size())) chip.ev = asum.action_ev[size_t(ai)];
-      if (ai < int(node.action_freq_real.size())) chip.freq_real = node.action_freq_real[size_t(ai)];
-      g.actions.push_back(std::move(chip));
-    }
+  if (actor == seat) {
+    g.actions = action_chips(node, o, filtered ? &mask : nullptr);
+  } else if (actor >= 0 && actor < nseats) {
+    const std::vector<uint8_t> amask = filtered ? o.filter->mask(node, actor) : std::vector<uint8_t>{};
+    g.actions = action_chips(node, o, filtered ? &amask : nullptr);
   }
   const auto& s = node.seats[size_t(seat)];
   g.title = s.role + " (" + s.id + ")" + (g.actor_shown ? " to act" : "") + "   " + mode_title(o.mode) +
             "   " + NumberFormat::fixed(sum.combos, 1) + " combos";
   return g;
+}
+
+std::vector<ActionChip> action_chips(const gs::api::NodeView& node, const GridOptions& o,
+                                     const std::vector<uint8_t>* mask, const std::vector<double>* weights) {
+  std::vector<ActionChip> out;
+  const auto& actions = node.header.actions;
+  const int actor = node.header.actor;
+  if (actor < 0 || actor >= int(node.seats.size()) || actions.empty() ||
+      node.strategy.size() != actions.size() * size_t(kNumCombos))
+    return out;
+  const RangeSummary asum = range_summary(node, actor, mask, weights);
+  const std::vector<Rgb> colors = o.palette.colors(actions);
+  for (const int ai : band_permutation(actions, o.band_order)) {
+    ActionChip chip;
+    chip.action = ai;
+    chip.label = sized_action_label(actions[size_t(ai)], o.format);
+    chip.color = colors[size_t(ai)];
+    chip.freq = ai < int(asum.action_freq.size()) ? asum.action_freq[size_t(ai)] : 0;
+    chip.combos = ai < int(asum.action_combos.size()) ? asum.action_combos[size_t(ai)] : 0;
+    if (ai < int(asum.action_ev.size())) chip.ev = asum.action_ev[size_t(ai)];
+    if (ai < int(node.action_freq_real.size())) chip.freq_real = node.action_freq_real[size_t(ai)];
+    out.push_back(std::move(chip));
+  }
+  return out;
 }
 
 }  // namespace gs::app

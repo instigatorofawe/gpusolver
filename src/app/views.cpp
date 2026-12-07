@@ -402,7 +402,7 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
                valid, 1});
   m.push_back({"cell.clear_selection", "Clear Selection", !interaction.selection.empty(), 1});
 
-  m.push_back({"cell.range_explorer", "Show in Range Explorer (v0.2)", false, 2});
+  m.push_back({"cell.range_explorer", "Show " + what + " in Range Explorer", any_in_range && node, 2});
   m.push_back({"cell.lock", "Lock Strategy… (v0.2)", false, 2});
   return m;
 }
@@ -517,7 +517,7 @@ std::vector<int> folded_classes(const gs::api::NodeView& node, int seat, const s
 
 std::vector<DockTab> dock_tabs() {
   return {{"dock.range_explorer", "Range Explorer",
-           "The range explorer (hand categories, draws, blockers) arrives in v0.2", true},
+           "The ranges by made hand, draw, equity, EV and your own groups; click rows to filter the hands", true},
           {"dock.combos", "Combos", "Every combo of the hovered or pinned hand: strategy, EV, equity, weight", true}};
 }
 

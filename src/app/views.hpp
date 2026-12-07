@@ -8,7 +8,7 @@
 //  * the NODE values panel: board, pot, stacks, per-seat combos / EV / equity / EQR, the iteration stamps
 //    ("strategy @ it 412", "values @ it 400 (stale)") and the Refresh button's state (⇧⌘R, nav.refresh);
 //  * the grid heading, the cell context menu (copy the class range in Pio text, copy the combo table, pin,
-//    selection; Range Explorer v0.2 and locking v0.3 disabled) and the texts it copies;
+//    selection, Show in Range Explorer (U7); locking disabled) and the texts it copies;
 //  * the "Show folded hands" overlay: classes in the starting range whose reach is zero at the node;
 //  * the dock tabs (Log; Range Explorer, Runouts, Combos are v0.2).
 //
@@ -219,8 +219,8 @@ struct DockTab {
   std::string tip;
   bool enabled = true;
 };
-// Range Explorer (an empty frame until U7 fills it) | Combos (the hovered class's combo table). The log moved
-// to the Tree tab (Solver ▸ Show Log).
+// Range Explorer (U7; the default tab) | Combos (the hovered class's combo table). The log moved to the Tree tab
+// (Solver ▸ Show Log).
 std::vector<DockTab> dock_tabs();
 inline constexpr int kDockRangeExplorerTab = 0;
 inline constexpr int kDockCombosTab = 1;

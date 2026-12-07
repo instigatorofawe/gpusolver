@@ -1,4 +1,6 @@
-// C3' app core: the browser's view state (gui.md §5.1 `ViewState`): tab, view mode, grid selection, units.
+// C3' app core: the browser's view state (gui.md §5.1 `ViewState`): tab, view mode, grid selection, units and
+// (U7) the hand filter (FilterSet: "picks=made:top_pair,!draw:no_draw", "expr=<typed>", "suits=2,0"; the values
+// percent-encoded; empty parts are left out).
 // Encoded as a compact query string, the form .ispot documents store in `ui.view`
 // ("tab=browser&mode=strategy&grid=actor&units=chips"). The grid selection is `actor`, `all` or a seat
 // index, never "OOP"/"IP". Unknown keys are kept verbatim so a newer app's state survives a round trip.
@@ -11,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/filter_set.hpp"
 #include "app/format.hpp"
 #include "app/grid_model.hpp"
 
@@ -33,6 +36,7 @@ struct ViewState {
   ViewMode mode = ViewMode::kStrategy;
   GridSelection grid;
   Units units = Units::kChips;
+  FilterSet filter;  // U7: the Range Explorer's picks, a typed expression and the suit rows
   std::vector<std::pair<std::string, std::string>> extra;  // unknown keys, in order
   bool operator==(const ViewState&) const = default;
 
