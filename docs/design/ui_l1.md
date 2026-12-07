@@ -145,6 +145,10 @@ Linux arm64 (Docker `gpusolver-gui:24.04` on the Mac, clang 18, Release, portabl
   of resolving the JSON by hand.
 - The tree tab's "Suit isomorphism (chosen at Build)" checkbox label is dark grey on the dark panel when the
   user picks Light (std widgets follow the theme, the panel does not): L3's token migration of the tab fixes it.
+- Merging ui/l3-tree (9af1ca8) into this branch conflicts in three places, all keep-both: `primitives.slint`
+  (L1's `amber-50` / `amber-900` and L3's `amber-700`), `theme.slint` `Status` (L1's `warning-surface` and
+  L3's `warning`), and gui.md §2.3 (take L3's sparkline / Run details text, but end it "stay in the status
+  bar", not "toolbar").
 - The gate's `perf-popup` (Linux) clicks the status bar's profile link and `theme-switch` samples the tab
   strip's right end; neither depends on the tree tab.
 
