@@ -212,6 +212,7 @@ McSpot parse_mc_spot(const std::string& text) {
       for (int j = 0; j < i; ++j)
         if (sp.ids[size_t(i)] == sp.ids[size_t(j)]) throw std::invalid_argument("duplicate seat id " + sp.ids[size_t(i)]);
     sp.max_post = tree.value("max_postflop_players", 2);
+    sp.open_limps = tree.value("open_limps", false);
     for (const json& r : tree.at("preflop")) sp.rules.push_back(parse_rule(r));
   } catch (const json::exception& e) {
     throw std::invalid_argument(std::string("bad gs.spot/2 document: ") + e.what());
@@ -303,11 +304,28 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
     return true;
   };
 
+  // A limp (rule 4a, rules_tree.py is_limp): at level 0, a call or check by a seat other than the big blind
+  // after which the actor and at least one other live seat still have chips behind.
+  auto is_limp = [&](const St& s, int p, int64_t to) {
+    if (s.level != 0 || p == bb_seat || s.behind[size_t(p)] - (to - s.commit[size_t(p)]) <= 0) return false;
+    for (int q = 0; q < n; ++q)
+      if (q != p && !s.folded[size_t(q)] && s.behind[size_t(q)] > 0) return true;
+    return false;
+  };
+  // The actor is the small blind and every seat other than the two blinds has folded.
+  auto folded_to_sb = [&](const St& s, int p) {
+    if (p != sb_seat) return false;
+    for (int q = 0; q < n; ++q)
+      if (q != sb_seat && q != bb_seat && !s.folded[size_t(q)]) return false;
+    return true;
+  };
   // May the actor call or check to street bet-to `to`? Rules 4-6 of spot_v2.md §5.3 (rules_tree.py
   // passive_ok).
   auto passive_ok = [&](const St& s, int p, int64_t to, bool capped) {
+    // Rule 4a: without open_limps the only limp is the SB completing when folded to.
+    if (!sp.open_limps && is_limp(s, p, to) && !folded_to_sb(s, p)) return false;
     if (s.level == 0 && !s.counted(p)) {
-      // Rule 4: a limp or check counts every other live seat that has matched the bet and can still check.
+      // Rule 4b: a limp or check counts every other live seat that has matched the bet and can still check.
       int pending = 0;
       for (int q = 0; q < n; ++q)
         pending += q != p && !s.folded[size_t(q)] && !s.counted(q) && s.commit[size_t(q)] >= s.current_bet;

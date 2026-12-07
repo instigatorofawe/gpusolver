@@ -330,7 +330,63 @@
    }
   },
   "limps": {
-   "description": "semantics profile (MC0 fix round): every position may limp or check, iso-raises add 1bb per limper, facing an all-in only fold or call, and from the 3-bet level up only fold or raise 2.2x (no flat calls, so facing = allin is visible in the counts). Exercises rule 4 of spot_v2.md section 5.3 (a limp counts the big blind, which can always check) and facing = allin for a covering all-in that keeps chips behind",
+   "description": "semantics profile (MC0 fix round): open limps on (tree.open_limps, off by default; the default profiles never limp except the SB completing when folded to), every position may limp or check, iso-raises add 1bb per limper, facing an all-in only fold or call, and from the 3-bet level up only fold or raise 2.2x (no flat calls, so facing = allin is visible in the counts). Exercises rule 4b of spot_v2.md section 5.3 (a limp counts the big blind, which can always check), the general machinery kept for arbitrary trees, and facing = allin for a covering all-in that keeps chips behind",
+   "tree": {
+    "kind": "rules",
+    "max_postflop_players": 2,
+    "open_limps": true,
+    "preflop": [
+     {
+      "when": {
+       "facing": "allin"
+      },
+      "allow": [
+       "fold",
+       "call"
+      ]
+     },
+     {
+      "when": {
+       "level": 0
+      },
+      "allow": [
+       "fold",
+       "check",
+       "call",
+       "raise"
+      ],
+      "raise": [
+       "3bb+1bb/caller"
+      ]
+     },
+     {
+      "when": {
+       "level": 1
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "3x"
+      ]
+     },
+     {
+      "allow": [
+       "fold",
+       "raise"
+      ],
+      "raise": [
+       "2.2x"
+      ]
+     }
+    ]
+   }
+  },
+  "limps_off": {
+   "description": "the limps profile's rule list with open_limps at its default (false): the rules ask for limps everywhere, but rule 4a of spot_v2.md section 5.3 offers only the SB completing when folded to (user decision 2026-12-07: no open limping); a removed limp leaves fold (rule 7)",
    "tree": {
     "kind": "rules",
     "max_postflop_players": 2,
@@ -910,7 +966,7 @@
    "profile": "limps",
    "seats": 3,
    "stack_bb": 100,
-   "note": "every position may limp: a second limp would make a 3-way limped pot with the big blind's free check, so it is not offered (rule 4); iso-raises stay",
+   "note": "open limps on (the general machinery): a second limp would make a 3-way limped pot with the big blind's free check, so it is not offered (rule 4b); iso-raises stay",
    "source": "rules_tree.py (semantics case, MC0 fix round)",
    "expect": {
     "decision_nodes": 52,
@@ -936,7 +992,7 @@
    "profile": "limps",
    "seats": 6,
    "stack_bb": 100,
-   "note": "6-max with limps allowed everywhere: at most one limper plus the big blind reach a limped flop",
+   "note": "6-max, open limps on: at most one limper plus the big blind reach a limped flop (rule 4b)",
    "source": "rules_tree.py (semantics case, MC0 fix round)",
    "expect": {
     "decision_nodes": 773,
@@ -986,6 +1042,93 @@
     "flop_roots_by_pot_type": {
      "limped": 2,
      "srp": 6
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_off_3_100bb",
+   "profile": "limps_off",
+   "seats": 3,
+   "stack_bb": 100,
+   "note": "open limps off: BTN may not limp; the SB completes only when BTN has folded",
+   "source": "rules_tree.py (semantics case, user decision 2026-12-07: no open limping)",
+   "expect": {
+    "decision_nodes": 36,
+    "actions": 77,
+    "infosets": 6084,
+    "infoset_actions": 13013,
+    "fold_terminals": 25,
+    "allin_terminals": 12,
+    "allin_terminals_by_players": {
+     "2": 9,
+     "3": 3
+    },
+    "flop_roots": 5,
+    "flop_roots_by_pot_type": {
+     "limped": 1,
+     "srp": 4
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_off_6_100bb",
+   "profile": "limps_off",
+   "seats": 6,
+   "stack_bb": 100,
+   "note": "6-max, open limps off: the only limped flop is the SB's completion and the BB's check",
+   "source": "rules_tree.py (semantics case, user decision 2026-12-07: no open limping)",
+   "expect": {
+    "decision_nodes": 521,
+    "actions": 1059,
+    "infosets": 88049,
+    "infoset_actions": 178971,
+    "fold_terminals": 126,
+    "allin_terminals": 396,
+    "allin_terminals_by_players": {
+     "2": 146,
+     "3": 147,
+     "4": 77,
+     "5": 23,
+     "6": 3
+    },
+    "flop_roots": 17,
+    "flop_roots_by_pot_type": {
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_off_4_short_co",
+   "profile": "limps_off",
+   "seats": 4,
+   "stacks_bb": [
+    100,
+    100,
+    0.6,
+    100
+   ],
+   "note": "a 0.6bb CO's all-in call is not a limp (it keeps no chips) and is offered; BTN may then not limp behind it, and the SB may not complete (not folded to: the CO is live)",
+   "source": "rules_tree.py (semantics case, user decision 2026-12-07: no open limping)",
+   "expect": {
+    "decision_nodes": 47,
+    "actions": 99,
+    "infosets": 7943,
+    "infoset_actions": 16731,
+    "fold_terminals": 25,
+    "allin_terminals": 23,
+    "allin_terminals_by_players": {
+     "2": 15,
+     "3": 7,
+     "4": 1
+    },
+    "flop_roots": 5,
+    "flop_roots_by_pot_type": {
+     "limped": 1,
+     "srp": 4
     },
     "max_actions": 4
    }

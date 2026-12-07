@@ -129,9 +129,14 @@ the game-definition and architecture scouts propose the same definition; adopted
 - A non-all-in call is legal under the cap only if no other live player with chips behind has already
   matched the bet (otherwise two deep stacks calling a short jam would reach a multiway flop through a side
   pot): the first deep stack may call, a later one may only fold or go all-in (§9.1 #15). The MC0
-  review added the other passive cases (spot_v2.md §5.3 rules 4-7): a limp counts the big blind, which can
-  always check, so a second limp is not offered; a capped all-in call needs at most one other seat that has
-  matched the bet with chips behind. A short big blind still makes the others call the full big blind.
+  review added the other passive cases (spot_v2.md §5.3 rules 4-7): with open limps (a setting, off by
+  default) a limp counts the big blind, which can always check, so a second limp is not offered; a capped
+  all-in call needs at most one other seat that has matched the bet with chips behind. A short big blind
+  still makes the others call the full big blind.
+- **No open limping (user decision 2026-12-07, §9.1 #16).** The only limp in the tree is the SB completing
+  when folded to (the BB may then check or raise); non-blind seats do not open-limp and nobody over-limps.
+  This is the setting `tree.open_limps: false`, the default (spot_v2.md §5.3 rule 4a), not a structural
+  assumption: a short stack's all-in call is not a limp and stays available.
 - Legal NL rules enforced whatever the rule list says: minimum raise = last raise increment; an
   incomplete all-in raise does not reopen betting to players who already acted; side pots; HU seat
   order (SB is the button, first preflop, last postflop).
@@ -145,6 +150,14 @@ only fold or jam; BB overcalls and squeeze-calls do not exist. Every line with a
 commercial 6-max charts for that reason alone. This is why the 2-vs-3 cap ablation (§2.5) is scheduled
 early.
 
+**Arbitrary trees are a later goal (user, 2026-12-07).** "We will want to support arbitrary trees later but
+for our test cases we will keep it simple." The strict heads-up cap and the absence of open limps are both
+settings of the gs.spot/2 rules tree, at their defaults in every profile and test case: `max_postflop_players`
+(2; 3 is MC14's limited 3-way postflop, larger values need a multiway postflop engine) and `open_limps`
+(false; true allows open limps and over-limps wherever the rules do). The general machinery (the level-0
+counting of rule 4b, `limpers_gte`, per-caller iso sizes, the cap value) stays in the rule layer and in the
+goldens (spot_v2.md §5.8).
+
 ### 2.2 v1 preflop profile and conventions
 
 **Resolved:** the scouts used three slightly different reference menus (6-max: 522, 580 and 580 decision
@@ -154,7 +167,9 @@ reproduces the scratch enumerator; the architecture scout's 580/5,394/10,980 men
 level, 3-bet 3x everywhere) is kept as a second golden profile.
 
 - Blinds 0.5/1, no ante, 100bb, rake off (rake is a per-spot parameter).
-- Open 2.5bb (SB 3bb); SB may complete when folded to; BB raises 4x over a limp.
+- Open 2.5bb (SB 3bb); SB may complete when folded to; BB checks or raises 4x over the SB's limp. **No open
+  limping:** non-blind seats only fold or raise when unopened, and nobody over-limps (§9.1 #16; the
+  `open_limps` setting stays off).
 - 3-bet 3x in position, 4x from the blinds; 4-bet 2.2x; 5-bet = all-in; all-in allowed from the 3-bet
   level up; open-jam only when the effective stack is at or below a threshold.
 - **Chip unit:** `game.bb` = 100 chips for preflop spots, so 2.2bb, 2.25bb and 0.5bb are integers.
@@ -760,10 +775,11 @@ deleted outright** (no converter, no back-compat). The contract is docs/design/s
   spots, sizes tree unchanged).
 - `tree.kind` `rules`: `max_postflop_players`, `preflop` rules (`when` predicates `level`, `level_gte/lte`,
   `facing`, `position`, `seat`, `ip_vs_aggressor`, `in_pot_after_gte/lte`, `limpers_gte`, `callers_gte`,
-  `eff_bb_lte/gte`; sizes `Nbb`, `Nx`, `Nc`, `+Mbb/caller`), `postflop` trees per pot type, `leaf_model`
-  (reserved for MC8). Names changed from §2.1: `seat_in` → `seat`, `eff_stack_bb_*` → `eff_bb_*`; added
+  `eff_bb_lte/gte`; sizes `Nbb`, `Nx`, `Nc`, `+Mbb/caller`), `open_limps`, `postflop` trees per pot type,
+  `leaf_model` (reserved for MC8). Names changed from §2.1: `seat_in` → `seat`, `eff_stack_bb_*` → `eff_bb_*`; added
   `position`, `level_lte`, `in_pot_after_lte`. The capped non-all-in call rule of §2.1 is spot_v2.md §5.3
-  rule 5 (golden `v1_3_short_bb` exercises it); rules 4, 6 and 7 cover limps and all-in calls.
+  rule 5 (golden `v1_3_short_bb` exercises it); rules 4, 6 and 7 cover limps and all-in calls; the tree
+  setting `open_limps` (default false: only the SB completes when folded to) is rule 4a.
 - The bet abstraction is part of the spot (and its key, version 3); the card abstraction and solver
   parameters go in `engine_json` (mccfr.md §6) and provenance.
 - UI presets (open size per seat, 3-bet IP/OOP, 4-bet, limp permission) compile to the normalized rule
@@ -982,6 +998,18 @@ closes.
     limited to fold or all-in (here fold only: the incomplete raise does not reopen betting to it). Of the
     goldens only `v1_3_short_bb` and its path vector changed (22 decision nodes, 50 actions, 12 all-in
     terminals instead of 21, 48, 11); the 50,000-spot fuzz still finds no multiway flop.
+16. **Open limping** (MC0 review: iso-raises over a limper were kept legal, and whether every later seat
+    should instead be limited to fold or all-in once someone limps was asked). **Decided (user,
+    2026-12-07): no open limping is modeled.** The only limp is the SB completing when folded to (kept, as
+    #3 decided); the BB may check or raise after it; non-blind seats cannot open-limp and nobody
+    over-limps. It is the gs.spot/2 setting `tree.open_limps: false`, the default (spot_v2.md §5.3 rule
+    4a), so the iso-raise question is **moot**: the only limper is the SB and the only seat that can raise
+    over it is the BB. The user added: "We will want to support arbitrary trees later but for our test
+    cases we will keep it simple": `open_limps: true` keeps the general machinery (rule 4b's counting,
+    iso-raises, the golden profile `limps`), and the heads-up cap stays a setting (`max_postflop_players`),
+    §2.1. Goldens: `limps_3_100bb`, `limps_6_100bb` and `limps_3_covering_jam` moved behind
+    `open_limps: true` (counts unchanged); `limps_off_3_100bb`, `limps_off_6_100bb` and
+    `limps_off_4_short_co` added for the default; every other golden is unchanged.
 
 ### 9.2 Risks
 

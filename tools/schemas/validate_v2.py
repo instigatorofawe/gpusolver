@@ -91,6 +91,7 @@ bad = [
     (SIX, ["seats"], [{"id": "S%d" % i, "stack": 100} for i in range(11)]),
     (SIX, ["tree", "preflop"], []),
     (SIX, ["tree", "max_postflop_players"], 4),
+    (SIX, ["tree", "open_limps"], "yes"),
     (SIX, ["tree", "preflop", 0, "allow"], ["limp"]),
     (SIX, ["tree", "preflop", 0, "allow"], []),
     (SIX, ["tree", "preflop", 0, "raise"], ["2.5"]),   # a unit is required
@@ -134,6 +135,7 @@ good = [
     (SIX, ["game", "rake"], {"pct": 5, "cap": 300, "no_flop_no_drop": True,
                              "cap_tiers": {"by": "dealt", "tiers": [{"players_gte": 2, "cap": 50}, {"players_gte": 5, "cap": 300}]}}),
     (SIX, ["tree", "leaf_model"], {"kind": "eqr", "params": {"ip": 1.05}}),
+    (SIX, ["tree", "open_limps"], True),
     (HU, ["tree", "edits"], [{"op": "add_size", "at": "X/B18", "size": "120c"}]),
 ]
 for name, path, value in good:

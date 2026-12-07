@@ -46,6 +46,7 @@ struct McSpot {
   double chip_unit = 1;
   std::string ante_mode = "none";
   int max_post = 2;
+  bool open_limps = false;  // tree.open_limps: limps beyond the SB completing when folded to (rule 4a)
   std::vector<McRule> rules;
   std::vector<std::array<float, kNumCombos>> weights;  // per seat; absent range = every combo
   std::string spot_json;

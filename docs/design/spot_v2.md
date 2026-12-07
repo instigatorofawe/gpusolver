@@ -158,13 +158,25 @@ seats) / bb). An absent `when` matches every node.
 Rules 4-6 restrict the passive actions (call, check), capped or not as stated; together with rule 1 they
 guarantee that no flop root has more than `max_postflop_players` live seats (§5.5):
 
-4. **Passive entry at level 0:** a limp (a call at level 0, all-in or not, the SB completing included) or a
-   check by a seat not counted yet counts as in every other live seat that is not counted yet and has
-   matched the current bet, because such a seat can still check: the big blind (and the SB when sb = bb).
-   The limp or check is offered only if in_pot_after plus those seats is at most `max_postflop_players`.
-   Example (golden `limps_3_100bb`): after one limp a second limp would make a 3-way limped flop with the
-   big blind's free check, so it is not offered; an iso-raise is (in_pot_after = 2; the big blind then faces
-   a raise and the cap).
+4. **Limps and passive entry at level 0.**
+   a. **Open limps (`tree.open_limps`, default false).** A *limp* is a call or check at level 0 by a seat
+      other than the big blind after which the actor and at least one other live seat still have chips
+      behind (so it could lead to a flop). Without `open_limps` the only limp offered is the **SB
+      completing when folded to** (the actor is the SB and every seat other than the two blinds has folded);
+      the big blind may then check or raise. No other seat open-limps and nobody over-limps, whatever the
+      rules allow (user decision 2026-12-07, preflop_scope.md §9.1 #16). An all-in call for at most the big
+      blind (a stack too short to raise) and a call against seats that are all in are not limps: they cannot
+      lead to a flop and stay available. Example (golden `limps_off_4_short_co`): a 0.6bb CO calls all-in;
+      BTN may not limp behind it and the SB may not complete (the CO is live). With `open_limps` true every
+      limp the rules allow is offered, subject to 4b.
+   b. **Counting at level 0:** a limp (all-in or not) or a check by a seat not counted yet counts as in
+      every other live seat that is not counted yet and has matched the current bet, because such a seat can
+      still check: the big blind (and the SB when sb = bb). The limp or check is offered only if
+      in_pot_after plus those seats is at most `max_postflop_players`. Example (golden `limps_3_100bb`, open
+      limps on): after one limp a second limp would make a 3-way limped flop with the big blind's free check,
+      so it is not offered; an iso-raise is (in_pot_after = 2; the big blind then faces a raise and the cap).
+      General machinery for open limps; with open limps off it still binds, but only on level-0 all-in calls
+      and on calls that no other seat can follow (the fuzz's census), never on the SB's completion.
 5. **Capped calls and checks that keep chips:** under the cap, a call or check that leaves the actor with
    chips behind is legal only if no other live seat with chips behind has already matched the current bet
    (behind > 0 and commit ≥ current_bet). Otherwise a short all-in (an incomplete raise that does not reopen
@@ -189,7 +201,7 @@ From `allow`, in this order, each only where legal:
 |---|---|---|
 | fold | `F` | to_call > 0 |
 | check | `X` | to_call = 0 (the BB's option) |
-| call | `C` | to_call > 0; at level 0 a limp or the SB completing. Also produced by an allowed `allin` that does not exceed the current bet, or when the actor may not raise (§5.1 reopening): the all-in *is* the call. A call for less than to_call is an all-in call. Amount: §5.1 |
+| call | `C` | to_call > 0; at level 0 the SB completing (or a limp, with `open_limps`; rule 4a). Also produced by an allowed `allin` that does not exceed the current bet, or when the actor may not raise (§5.1 reopening): the all-in *is* the call. A call for less than to_call is an all-in call. Amount: §5.1 |
 | raise | `R<to>` | the actor may raise and its effective all-in exceeds the current bet; one action per size, ascending |
 | allin | `A<to>` | the actor may raise and the effective all-in exceeds the current bet (it may be an incomplete raise) |
 
@@ -219,9 +231,11 @@ abstraction (buckets), sampling and solver parameters are engine options (mccfr.
 
 ### 5.7 Profiles in the goldens
 
-`tests/fixtures/mccfr/tree_counts.json` holds five profiles as rule lists: `pushfold` (one rule: fold or
+`tests/fixtures/mccfr/tree_counts.json` holds six profiles as rule lists: `pushfold` (one rule: fold or
 all-in), `v1` (preflop_scope.md §2.2: the user's first 6-max game), `v1_2sizes`, `alt` (the second golden
-profile) and `limps` (a semantics profile: limps from every position, a `facing: allin` rule). The `v1` list, which also is `schemas/examples/v2/6max_100bb.ispot`:
+profile), `limps` (a semantics profile with `open_limps: true`: limps from every position, a `facing: allin`
+rule) and `limps_off` (the same rules with open limps at the default: only the SB completes). Every profile
+but `limps` leaves `open_limps` and `max_postflop_players` at their defaults (no open limps, heads-up flops). The `v1` list, which also is `schemas/examples/v2/6max_100bb.ispot`:
 
 ```json
 [ {"when": {"facing": "unopened", "position": ["SB"]}, "allow": ["fold","call","raise"], "raise": ["3bb"]},
@@ -235,6 +249,22 @@ profile) and `limps` (a semantics profile: limps from every position, a `facing:
 
 An open-jam threshold is one more rule before the second: `{"when": {"facing": "unopened", "eff_bb_lte": 15},
 "allow": ["fold","raise","allin"], "raise": ["2bb"]}`.
+
+### 5.8 Settings and arbitrary trees (a later goal)
+
+The profiles and test cases are kept simple (user, 2026-12-07): only heads-up pots see a flop, and nobody
+limps except the SB completing when folded to. Both are **settings of the rules tree**, not structural
+assumptions of the format, the interpreter or the stub:
+
+| Setting | Default (every profile and golden case except `limps`) | Enables later |
+|---|---|---|
+| `max_postflop_players` | 2: the cap (rule 1) and rules 4b-6 keep every flop root heads-up | 3: 3-way postflop pots (MC14; the schema maximum today). Larger values (multiway postflop) need a higher schema maximum and a multiway postflop engine; rules 1 and 4-6 are written for any value, the fuzz checks 2 and 3 |
+| `open_limps` | false: the SB completes when folded to, nobody else limps (rule 4a) | true: open limps and over-limps wherever the rules allow them, kept within the cap by rule 4b; iso-raise sizes (`+Mbb/caller`) and `limpers_gte` address them (golden profile `limps`) |
+
+**Arbitrary trees** (open limps, multiway postflop pots, later also straddles and per-node menus) are a later
+goal. The machinery they need stays in the rule layer and is tested while the default profiles do not use
+it: rule 4b, `limpers_gte`, per-caller sizes and the cap value, with the `limps_*` goldens and the fuzz
+(random `open_limps` and caps 2 and 3).
 
 ## 6. Postflop-rooted HU spots
 
@@ -260,6 +290,7 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
 
 - Canonical JSON exactly as schemas/README.md §3 (nulls dropped, sorted keys, shortest numbers).
 - Normalization fills every default explicitly (`chip_unit`, `sb`, `ante`, `rake`, `max_postflop_players`,
+  `open_limps: false`,
   `postflop: []`, `leaf_model {kind: equity}` for rules trees; the sizes defaults of spot_adapter.md §4),
   writes ranges in the engine's compact form (a full range stays absent), sorts flop cards, writes preflop
   sizes in canonical text (`2.5bb`, `3x`, `250c`, shortest numbers) and drops rule `note`s (display only).
@@ -311,7 +342,7 @@ ViewState string of node_paths.md §6).
 | `tests/fixtures/mccfr/tree_counts.json` | tree-count goldens (preflop_scope.md §2.3) as rule profiles × seat counts |
 | `tests/fixtures/path/preflop/*.json` | gs.pathvectors/2: every node of 7 small trees (node_paths.md §8) |
 | `tools/mccfr/rules_tree.py` | the reference interpreter (`--check`, `--counts`, `--paths`, `--case-paths`, `--check-paths`, `--spot`) |
-| `tools/schemas/validate_v2.py` | validates the goldens, every golden profile and path-vector spot, rejects 42 broken variants |
+| `tools/schemas/validate_v2.py` | validates the goldens, every golden profile and path-vector spot, rejects 43 broken variants |
 
 CTests: `gpusolver_schema_validate_v2` (skipped without `jsonschema`), `gpusolver_mccfr_tree_counts`,
 `gpusolver_mccfr_path_vectors`; C++ `api_mccfr_stub_tree_counts` / `_path_vectors` (the stub's C++ port of

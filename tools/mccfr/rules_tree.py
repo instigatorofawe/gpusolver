@@ -16,7 +16,8 @@ Usage:
   rules_tree.py --case-paths tests/fixtures/mccfr/tree_counts.json CASE   gs.pathvectors/2 of a golden case
   rules_tree.py --check-paths DIR tests/fixtures/mccfr/tree_counts.json   DIR/<case>.json are up to date
   rules_tree.py --fuzz SEED N                                       N random profiles, stacks, blinds and antes: no
-                                                                    multiway flop and no empty decision (section 5.5)
+                                                                    multiway flop, no empty decision (section 5.5) and,
+                                                                    without open_limps, no limp but the SB's completion
 
 Standard library only. Chips are integers (spot chip units).
 """
@@ -113,6 +114,7 @@ class Spot:
         self.positions = position_names(self.n)
         self.start_stack = [s["stack"] for s in self.seats]  # before blinds and antes
         self.max_post = tree.get("max_postflop_players", 2)
+        self.open_limps = tree.get("open_limps", False)
         self.rules = tree.get("preflop", [])
         self.sb_seat, self.bb_seat = blind_seats(self.n)
 
@@ -195,15 +197,31 @@ def call_to(spot, st, p):
 def entry_after(spot, st, p):
     """in_pot_after for a passive entry at level 0 (a limp, or a check by a blind that has matched the bet): every
     other live seat that has matched the bet and is not counted yet can still check, so it counts as in
-    (spot_v2.md section 5.3, rule 4). Normally that is the big blind; also the SB when sb = bb."""
+    (spot_v2.md section 5.3, rule 4b). Normally that is the big blind; also the SB when sb = bb."""
     pending = sum(1 for q in st.live() if q != p and not st.counted(q) and st.commit[q] >= st.current_bet)
     return st.in_pot_after(p) + pending
 
 
+def is_limp(spot, st, p, to):
+    """A limp (spot_v2.md section 5.3, rule 4a): at level 0, a call or check by a seat other than the big blind after
+    which the actor and at least one other live seat still have chips behind. An all-in call for at most the big
+    blind, or a call against seats that are all in, is not a limp: it cannot lead to a flop."""
+    if st.level != 0 or p == spot.bb_seat or st.behind[p] - (to - st.commit[p]) <= 0:
+        return False
+    return any(st.behind[q] > 0 for q in st.live() if q != p)
+
+
+def folded_to_sb(spot, st, p):
+    """The actor is the small blind and every seat other than the two blinds has folded."""
+    return p == spot.sb_seat and all(st.folded[q] for q in range(st.n) if q not in (spot.sb_seat, spot.bb_seat))
+
+
 def passive_ok(spot, st, p, to, capped):
     """May the actor call or check (street bet-to `to`)? Rules 4-6 of spot_v2.md section 5.3."""
+    if not spot.open_limps and is_limp(spot, st, p, to) and not folded_to_sb(spot, st, p):
+        return False  # rule 4a: without open_limps the only limp is the SB completing when folded to
     if st.level == 0 and not st.counted(p) and entry_after(spot, st, p) > spot.max_post:
-        return False  # rule 4: a limp or check that, with the seats that can still check, makes too many
+        return False  # rule 4b: a limp or check that, with the seats that can still check, makes too many
     if not capped:
         return True
     others = [q for q in st.live() if q != p]
@@ -553,12 +571,13 @@ def vectors_text(golden_file, case_name):
 
 
 # ---------------------------------------------------------------------------------------------------------
-# Property check: rules 1 and 4-7 keep every flop root heads-up (spot_v2.md section 5.5)
+# Property check: rules 1 and 4-7 keep every flop root within the cap (spot_v2.md section 5.5); without open_limps
+# the only limp is the SB completing when folded to (rule 4a)
 # ---------------------------------------------------------------------------------------------------------
 def random_spot(r):
     """A random preflop-rooted spot: 2-6 seats, stacks from 0.1bb to 200bb, sb up to bb, antes that can put a
-    seat all-in, max_postflop_players 2 or 3, and random rule lists. Every rule allows fold and check, so an
-    empty decision would be a semantics bug, not a profile that offers nothing."""
+    seat all-in, max_postflop_players 2 or 3, open_limps on or off, and random rule lists. Every rule allows fold
+    and check, so an empty decision would be a semantics bug, not a profile that offers nothing."""
     acts = ["fold", "check", "call", "raise", "allin"]
 
     def rule():
@@ -586,7 +605,7 @@ def random_spot(r):
            "game": {"variant": "nlhe", "chip_unit": 1, "bb": 100, "sb": r.choice([50, 50, 100, 40])},
            "seats": [{"id": "s%d" % i, "stack": int(round(r.choice(stacks) * 100))} for i in range(n)],
            "start": {"street": "preflop"},
-           "tree": {"kind": "rules", "max_postflop_players": r.choice([2, 2, 3]),
+           "tree": {"kind": "rules", "max_postflop_players": r.choice([2, 2, 3]), "open_limps": r.random() < 0.3,
                     "preflop": [rule() for _ in range(r.randint(1, 4))] + [{"allow": ["call", "check", "fold"]}]}}
     ante = r.choice([None, None, ("each", r.choice([10, 50, 100, 300])), ("bb", r.choice([50, 100, 300]))])
     if ante:
@@ -594,22 +613,40 @@ def random_spot(r):
     return doc
 
 
+def limp_violation(spot, kind, st, actor, acts):
+    """Without open_limps: a limp other than the SB completing when folded to (rule 4a), or a limped flop root
+    with a live seat other than the two blinds. None if the node is fine."""
+    if spot.open_limps:
+        return None
+    if kind == "flop" and st.level == 0 and set(st.live()) != {spot.sb_seat, spot.bb_seat}:
+        return "limped flop with seats %s at %s" % (st.live(), "/".join(st.path))
+    if kind == "decision":
+        for tok, k, to in acts:
+            if k in ("call", "check") and is_limp(spot, st, actor, to) and not folded_to_sb(spot, st, actor):
+                return "limp %s by seat %d at %s" % (tok, actor, "/".join(st.path) or "-")
+    return None
+
+
 def fuzz(seed, count, max_nodes=3000):
     r = random.Random(seed)
     bad = done = 0
     while done < count:
         doc = random_spot(r)
+        spot = Spot(doc)
         seen = [0]
 
         class Big(Exception):
             pass
 
-        def visit(*_):
+        def visit(kind, st, actor, acts):
             seen[0] += 1
             if seen[0] > max_nodes:
                 raise Big()
+            why = limp_violation(spot, kind, st, actor, acts)
+            if why:
+                raise TreeError(why, "/tree/preflop")
         try:
-            walk(Spot(doc), visit)
+            walk(spot, visit)
         except Big:
             continue  # too large to be quick; draw another
         except TreeError as e:
