@@ -4,6 +4,8 @@ target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_facade.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_v02.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e6.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e9.cpp
+  ${PROJECT_SOURCE_DIR}/tools/dump_fixtures/compose_v02.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_session.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_paths.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_gsol.cpp
@@ -16,6 +18,7 @@ target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_hu_nav.cpp)
 target_include_directories(gpusolver_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/gsol_golden)
+target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/dump_fixtures)  # E9's oracle
 target_link_libraries(gpusolver_tests PRIVATE gpusolver_api gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_zstd)
 if(APPLE)
   target_link_libraries(gpusolver_tests PRIVATE gqos_harness)

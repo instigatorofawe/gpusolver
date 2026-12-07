@@ -1,7 +1,7 @@
 // W1: the v0.2 contract additions to C1 (docs/design/gui_contracts.md §4). Compile and link checks for every
 // new declaration, the category table and draw-class rule (implemented in W1), consistency of the E6 vectors
-// (tests/fixtures/categories) with the table, the stubs' answers until E6 / E7b / E9, and the shapes of the
-// C7 v0.2 seeds (tests/fixtures/api/v02_*.json, category_defs.json). E6 implemented the classifier since.
+// (tests/fixtures/categories) with the table, the stubs' answers until E7b (E6's classifier and E9's queries
+// answer since), and the shapes of the C7 v0.2 seeds (tests/fixtures/api/v02_*.json, category_defs.json).
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -165,7 +165,8 @@ TEST(api_v02_category_vectors_consistent) {
   CHECK_EQ(int(made_seen.size()), kNumMadeCategories);  // every made category has a vector
 }
 
-// Until E6 / E7b / E9 the new functions answer kUnsupported (or the documented hint behaviour).
+// Until E6 / E7b the new functions answer kUnsupported (or the documented hint behaviour); E9's queries answer
+// (tests/api/test_api_e9.cpp has their semantics).
 TEST(api_v02_stubs) {
   Status st;
   Ref<Job, gs_api_job_release> job(job_create("hu_postflop_stub", st));
@@ -180,22 +181,26 @@ TEST(api_v02_stubs) {
   rq.fields = kStrategy | kValues;
   rq.epoch = 7;
   RunoutReport rr = sol->runouts(rq);
-  CHECK(rr.status.code == Code::kUnsupported);
-  CHECK(rr.template_path == rq.path_template);
-  CHECK(sol->runouts("X/B18/C/D*/X", kStrategy).status.code == Code::kUnsupported);
+  CHECK(rr.status.ok());  // E9
+  CHECK(rr.template_path == rq.path_template && rr.rows.size() == 52);
+  CHECK(sol->runouts("X/B18/C/D*/X", kStrategy).status.ok());
   sol->cancel_before(10);
   CHECK(sol->runouts(rq).status.code == Code::kCancelled);  // epoch 7 < watermark 10
   TreeOutline o = sol->outline("X/B18/C/D*", 2);
-  CHECK(o.status.code == Code::kUnsupported);
+  CHECK(o.status.ok());  // E9
   CHECK(o.from_path == "X/B18/C/D*");
-  CHECK(spot_outline("{}", "-", -1).status.code == Code::kUnsupported);
-  // kLineFreq is accepted; the stub does not compute it (-1 = not computed).
+  CHECK(spot_outline("{}", "-", -1).status.code == Code::kInvalidArgument);  // E9: check_spot's first error
+  // kLineFreq (E9): every header of the answer; -1 when not asked.
   NodeQuery q;
   q.path = "X/B18";
   q.fields = kStrategy | kReach | kLineFreq;
   q.epoch = 11;
   NavResult n = sol->navigate(q);
   CHECK(n.status.ok());
+  CHECK(n.node.header.line_freq > 0 && n.node.header.line_freq < 1);
+  for (const NodeHeader& h : n.line) CHECK(h.line_freq > 0 && h.line_freq <= 1);
+  q.fields = kStrategy | kReach;
+  n = sol->navigate(q);
   CHECK(n.node.header.line_freq == -1.0);
   for (const NodeHeader& h : n.line) CHECK(h.line_freq == -1.0);
   // Categories: E6's classifier answers (tests/api/test_api_e6.cpp has the details).

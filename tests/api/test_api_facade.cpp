@@ -236,9 +236,9 @@ TEST(api_solution_queries_and_paths) {
   CHECK(sol->navigate(q).status.code == Code::kCancelled);
   q.epoch = 10;
   CHECK(sol->navigate(q).status.ok());
-  // v0.2+ stubs
-  CHECK(sol->runouts("X/X/D*", kStrategy).status.code == Code::kUnsupported);
-  CHECK(sol->outline("-", 2).status.code == Code::kUnsupported);
+  // v0.2 (E9; semantics in test_api_e9.cpp)
+  CHECK(sol->runouts("X/X/D*", kStrategy).status.ok());
+  CHECK(sol->outline("-", 2).status.ok());
   CHECK(sol->memory_bytes() == 0);  // live view
 }
 
