@@ -969,9 +969,12 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   add("u3-calc-fields", [=] {
     if (!alive()) return true;
     const auto t = st->T->workspace()->go_targets();
-    record("u3-calc-fields", t.max_iterations == 1000000 && t.target_metric == 0 && std::string(field(35).summary) == "no accuracy stop",
+    // Accuracy 0 means no accuracy stop: its checkbox turns off once the field is committed.
+    const bool acc_off = !st->T->tree_tab()->model().flag("calc.accuracy.on") && !tree().get_accuracy_on();
+    record("u3-calc-fields", t.max_iterations == 1000000 && t.target_metric == 0 && acc_off,
            "Max iterations 1000000 and Accuracy 0 typed -> the next Go's targets (" + std::to_string(t.max_iterations) +
-               " it, " + std::to_string(t.target_metric) + "% pot)");
+               " it, " + std::to_string(t.target_metric) + "% pot); the accuracy stop's checkbox " +
+               (acc_off ? "off" : "still on"));
     shot_light("l3_tree_empty");
     return true;
   });
