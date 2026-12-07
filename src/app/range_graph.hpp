@@ -1,4 +1,4 @@
-// C3' app core, U7: the graph in the Browser's middle column (docs/design/ui_u7.md §1): per shown seat and
+// C3' app core, U7: the graph in the Browser's middle column (docs/design/ui_u7.md §1.1): per shown seat and
 // metric, the seat's range as a sorted-value curve (x = the combo's position in the seat's range, 0-100 %;
 // y = its equity in %, or its EV in % of the node's pot), every combo a round marker on the line. Weights are
 // the matchup weights reach x matchups (C5), so the area under an Equity curve is the seat's range equity.
@@ -30,6 +30,7 @@ struct GraphSettings {
 struct GraphTick {
   std::string label;
   float at = 0;  // 0..1 along the axis (x: left to right; y: bottom to top)
+  bool operator==(const GraphTick&) const = default;
 };
 struct GraphSeries {
   int seat = 0;
@@ -43,17 +44,21 @@ struct GraphSeries {
   // The points in data units (x 0-100, y in % / % of the pot), ascending, and their weights (shares of the
   // seat's range summing to 1): the tests' handle.
   std::vector<double> xs, ys, ws;
+  std::vector<int> combos;          // per point: the combo (set_graph_hover's handle)
   std::vector<double> mark_radius;  // per point: 0 = no marker (tests)
+  bool operator==(const GraphSeries&) const = default;
 };
 struct GraphLegendLine {
   std::string text;  // "IP EQ: 45.42", "IP EV: 88.31" (EV in the current units)
   int tone = 0;
   std::string tip;   // "IP (BTN): 172.4 combos · EQR 95%"
+  bool operator==(const GraphLegendLine&) const = default;
 };
 struct GraphSeatBox {
   std::string name;  // "OOP"
   int seat = 0;
   bool on = true;
+  bool operator==(const GraphSeatBox&) const = default;
 };
 struct RangeGraph {
   double view_width = 160, view_height = 100;  // the paths' viewbox (view_width = 100 x the plot's aspect)
@@ -66,6 +71,8 @@ struct RangeGraph {
   bool equity = true, ev = false;
   std::string note;         // "No equity at this node", "No values yet: Refresh (⇧⌘R)"
   std::string description;  // one line for screen readers
+  double pad = 0, hover_radius = 0;  // viewbox units: the plot's inset, a hover marker's radius
+  bool operator==(const RangeGraph&) const = default;
 };
 
 struct GraphInput {
@@ -78,6 +85,9 @@ struct GraphInput {
   std::string refresh_shortcut = "⇧⌘R";
 };
 RangeGraph range_graph(const gs::api::NodeView* node, const GraphInput& in);
+// Re-marks the hovered explorer row on a graph range_graph() made (`hover` as GraphInput::hover; nullptr =
+// none): the hover preview without recomputing the curves, for the same node, filter and plot.
+void set_graph_hover(RangeGraph& g, const std::vector<std::vector<uint8_t>>* hover);
 
 // G5: the value of the grid's seat in a value view: "OOP Equity: 50.14", "OOP EV: 96.69" (current units),
 // Range "172.4 combos · 14.66 %" (the seat's combos and their share of the combos the board leaves); "" in the

@@ -57,6 +57,10 @@ TEST(app_filter_parse_forms) {
   }
   CHECK(!parse_filter("", custom).expr.has_value());
   CHECK(parse_filter("   ", custom).ok());
+  // Ranks are upper case: "t" (the start of "top_pair") is not tens.
+  CHECK(parse_filter("T", custom).ok());
+  CHECK(!parse_filter("t", custom).ok());
+  CHECK(!parse_filter("a", custom).ok());
 }
 
 TEST(app_filter_parse_errors) {

@@ -26,6 +26,7 @@ struct NumberFormat {
   std::string amount(double chips, double pot) const;
   // An EV in the current units (2 decimals in chips, 1 in % pot / bb).
   std::string ev(double chips, double pot) const;
+  bool operator==(const NumberFormat&) const = default;
 };
 
 // Chips per big blind of a spot: game.bb of a gs.spot/1 document (or of the "spot" of a gs.spotdoc/1).

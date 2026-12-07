@@ -1,4 +1,4 @@
-// C3' app core, U7: the Range Explorer (the Browser's right column, first tab; docs/design/ui_u7.md §2): the
+// C3' app core, U7: the Range Explorer (the Browser's right column, first tab; docs/design/ui_u7.md §1.1): the
 // node's ranges split into groups of rows (made hands, draws, equity buckets, EV buckets, custom groups), each
 // row a bar per seat with its combos (or its share of the range), the acting seat's bar split by action.
 // Clicking rows builds the hand filter (filter_set.hpp). Toolkit-free display model the Slint
@@ -46,6 +46,7 @@ struct ExplorerSegment {  // one action's part of the acting seat's bar, fractio
   int action = 0;         // engine index
   float x0 = 0, x1 = 0;
   Rgb color;
+  bool operator==(const ExplorerSegment&) const = default;
 };
 struct ExplorerCell {
   double combos = 0;  // weighted combos counted (reach x pass x action weight)
@@ -55,6 +56,7 @@ struct ExplorerCell {
   bool blank = false;  // an action selection blanks the seats that do not act
   bool split = false;  // the acting seat: `segments` colour the bar; else the bar is grey
   std::vector<ExplorerSegment> segments;
+  bool operator==(const ExplorerCell&) const = default;
 };
 struct ExplorerRow {
   std::string id;     // the pick id ("made:top_pair", "eq:75-", "custom:TRASH"; filter_set.hpp RowPick)
@@ -62,10 +64,12 @@ struct ExplorerRow {
   std::string tip;    // "top_pair: click to select, right-click to exclude"
   int pick = 0;       // 0 none, 1 selected (green outline), 2 negated (red outline)
   std::vector<ExplorerCell> seats;  // node seat order
+  bool operator==(const ExplorerRow&) const = default;
 };
 struct ExplorerGroup {
   std::string id, title;  // "made" / "Made hands", "draw", "eq", "ev", "custom"
   std::vector<ExplorerRow> rows;
+  bool operator==(const ExplorerGroup&) const = default;
 };
 struct RangeExplorer {
   std::vector<ExplorerGroup> groups;
@@ -74,8 +78,12 @@ struct RangeExplorer {
   bool weighted = false;                // an action selection weights the actor's rows
   bool filtered = false;                // a hand filter is active
   std::vector<std::string> footer;      // per seat: "34.1c (12.0%)", or "-" without a filter
+  // The footer line: with two seats "OOP: 3.0c (0.8%)   Filtered   IP: 9.0c (1.9%)" (the label stays without a
+  // filter, the amounts read "-"); with another seat count "Filtered   S0: …   S1: …   S2: …".
+  std::string footer_line;
   std::string empty_text;               // "No node" / "No hands at this node"
   size_t row_count() const;
+  bool operator==(const RangeExplorer&) const = default;
 };
 
 struct ExplorerInput {

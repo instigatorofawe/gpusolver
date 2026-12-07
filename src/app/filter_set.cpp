@@ -241,13 +241,6 @@ FilterSet with_typed(const FilterSet& f, std::string text) {
   return out;
 }
 
-FilterSet without_hand_clauses(const FilterSet& f) {
-  FilterSet out = f;
-  out.picks.clear();
-  out.typed.clear();
-  return out;
-}
-
 // ---- Parser -------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -329,9 +322,10 @@ FilterNode term_node(FilterTerm t) {
   return n;
 }
 
+// Upper case only: a lower-case letter is the start of a name ("t" while typing "top_pair").
 int rank_of_char(char c) {
   static constexpr std::string_view kRanks = "23456789TJQKA";
-  const size_t p = kRanks.find(char(std::toupper(static_cast<unsigned char>(c))));
+  const size_t p = kRanks.find(c);
   return p == std::string_view::npos ? -1 : int(p);
 }
 

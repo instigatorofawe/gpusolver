@@ -308,3 +308,150 @@ TEST(app_browser_fields_u7) {
   fs.typed = "top_pair";
   CHECK((HandFilter::compile(fs, {}).fields() & api::kEquity) == 0);
 }
+
+namespace {
+
+// The node as a chance node: no actor, no actions (the explorer and the graph on the pre-deal board).
+api::NodeView chance_node() {
+  api::NodeView n = cat_node();
+  n.header.actor = -1;
+  n.header.actions.clear();
+  n.strategy.clear();
+  n.action_ev.clear();
+  return n;
+}
+
+// A synthetic third seat (a copy of seat 0's rows): the panels' list form and seat order.
+api::NodeView three_seat_node() {
+  api::NodeView n = cat_node();
+  auto add = [](auto& v) {
+    if (v.size() == 2 * size_t(kNumCombos)) v.insert(v.end(), v.begin(), v.begin() + kNumCombos);
+  };
+  add(n.present);
+  add(n.reach);
+  add(n.ev);
+  add(n.equity);
+  add(n.eqr);
+  add(n.matchups);
+  auto add1 = [](auto& v) {
+    if (v.size() == 2) v.push_back(v.front());
+  };
+  add1(n.seat_combos);
+  add1(n.seat_equity);
+  add1(n.seat_ev);
+  add1(n.seat_eqr);
+  api::Seat s = n.seats.front();
+  s.role = "S3";
+  s.id = "S3";
+  n.seats.push_back(s);
+  return n;
+}
+
+}  // namespace
+
+TEST(app_explorer_chance_node) {
+  const api::NodeView n = chance_node();
+  const RangeExplorer x = range_explorer(&n, ExplorerInput{});
+  CHECK_EQ(x.actor, -1);
+  CHECK(!x.groups.empty());
+  for (const auto& g : x.groups)
+    for (const auto& r : g.rows) {
+      CHECK_EQ(r.seats.size(), size_t(2));
+      for (const auto& c : r.seats) CHECK(!c.split && c.segments.empty() && !c.blank);
+    }
+  // Both curves, no action markers; the action boxes are empty.
+  const RangeGraph g = range_graph(&n, GraphInput{});
+  CHECK_EQ(g.series.size(), size_t(2));
+  CHECK(g.note.empty());
+  CHECK(action_chips(n, GridOptions{}).empty());
+}
+
+TEST(app_explorer_three_seats) {
+  const api::NodeView n = three_seat_node();
+  FilterSet fs = toggled_pick({}, "made:top_pair", false);
+  const HandFilter h = HandFilter::compile(fs, {});
+  ExplorerInput in;
+  in.filter = &h;
+  in.state = &fs;
+  const RangeExplorer x = range_explorer(&n, in);
+  CHECK_EQ(x.seat_names.size(), size_t(3));
+  CHECK_EQ(x.footer.size(), size_t(3));
+  CHECK(x.footer_line.starts_with("Filtered   OOP: "));
+  CHECK(x.footer_line.find("   S3: ") != std::string::npos);
+  for (const auto& g : x.groups)
+    for (const auto& r : g.rows) CHECK_EQ(r.seats.size(), size_t(3));
+  // Seat 2 is a copy of seat 0: the same counts.
+  const ExplorerRow* tp = row(x, "made:top_pair");
+  CHECK(tp != nullptr);
+  if (tp) CHECK_NEAR(tp->seats[2].combos, tp->seats[0].combos, 1e-9);
+  // The graph: one curve per seat, the last seat first; tones run past the two-seat palette (the UI wraps).
+  const RangeGraph g = range_graph(&n, GraphInput{});
+  CHECK_EQ(g.series.size(), size_t(3));
+  CHECK_EQ(g.seats.size(), size_t(3));
+  if (g.series.size() == 3) {
+    CHECK_EQ(g.series[0].seat, 2);
+    CHECK_EQ(g.series[2].seat, 0);
+    CHECK_EQ(g.series[0].tone, 4);
+  }
+}
+
+TEST(app_explorer_footer_line) {
+  const api::NodeView n = cat_node();
+  CHECK_STR(range_explorer(&n, ExplorerInput{}).footer_line, std::string("OOP: -   Filtered   IP: -"));
+  FilterSet fs = toggled_pick({}, "made:top_pair", false);
+  const HandFilter h = HandFilter::compile(fs, {});
+  ExplorerInput in;
+  in.filter = &h;
+  const RangeExplorer x = range_explorer(&n, in);
+  CHECK_STR(x.footer_line, "OOP: " + x.footer[0] + "   Filtered   IP: " + x.footer[1]);
+}
+
+TEST(app_graph_hover_only) {
+  // set_graph_hover re-marks a graph exactly as range_graph does with the hover in its input.
+  const api::NodeView n = cat_node();
+  std::vector<std::vector<uint8_t>> hover = {explorer_row_mask(n, 0, "made:top_pair", {}),
+                                             explorer_row_mask(n, 1, "made:top_pair", {})};
+  GraphInput hv;
+  hv.hover = &hover;
+  const RangeGraph want = range_graph(&n, hv);
+  RangeGraph g = range_graph(&n, GraphInput{});
+  for (const auto& s : g.series) CHECK(s.hover.empty() && s.hover_count == 0);
+  set_graph_hover(g, &hover);
+  CHECK(g == want);
+  set_graph_hover(g, nullptr);
+  CHECK(g == range_graph(&n, GraphInput{}));
+}
+
+TEST(app_graph_y_steps) {
+  // Above 100: 25, 50, 100, 250, 500, 1000, 2500, … so at most 13 ticks.
+  const api::NodeView base = test::load_nav("nav_X_B18_C_D8d").node;
+  GraphInput in;
+  in.settings.equity = false;
+  in.settings.ev = true;
+  double top0 = 0;
+  for (const auto& s : range_graph(&base, in).series)
+    for (const double y : s.ys) top0 = std::max(top0, y);
+  CHECK(top0 > 0);
+  for (const double want : {300.0, 600.0, 1200.0, 2400.0, 5000.0, 12000.0}) {
+    api::NodeView n = base;
+    for (float& v : n.ev) v *= float(want / top0);
+    const RangeGraph g = range_graph(&n, in);
+    CHECK(g.y_ticks.size() <= 13 && g.y_ticks.size() >= 3);
+    const double step = g.y_max / double(g.y_ticks.size() - 1);
+    bool known = false;
+    for (const double s : {25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0}) known = known || std::abs(step - s) < 1e-6;
+    CHECK(known);
+  }
+}
+
+TEST(app_action_chips_real_frequency) {
+  // The engine's real frequency is the whole range's: a part of the range (filter, selection) has none.
+  const api::NodeView n = cat_node();
+  const auto all = action_chips(n, GridOptions{});
+  CHECK(!all.empty());
+  for (const auto& c : all) CHECK(c.freq_real.has_value() == !n.action_freq_real.empty());
+  const std::vector<uint8_t> mask = explorer_row_mask(n, n.header.actor, "made:top_pair", {});
+  for (const auto& c : action_chips(n, GridOptions{}, &mask)) CHECK(!c.freq_real.has_value());
+  const std::vector<double> w = action_weights(n, n.header.actor, {0});
+  for (const auto& c : action_chips(n, GridOptions{}, nullptr, &w)) CHECK(!c.freq_real.has_value());
+}

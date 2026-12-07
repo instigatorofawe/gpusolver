@@ -253,6 +253,13 @@ RangeExplorer range_explorer(const gs::api::NodeView* node, const ExplorerInput&
     const std::string pc = NumberFormat::percent(t > 0 ? c / t : 0, 1), cc = NumberFormat::fixed(c, 1) + "c";
     x.footer.push_back(aw && s != x.actor ? "-" : st.percent ? pc + " (" + cc + ")" : cc + " (" + pc + ")");
   }
+  for (size_t i = 0; i < x.footer.size(); ++i) {
+    const std::string cell = x.seat_names[i] + ": " + x.footer[i];
+    if (x.footer.size() == 2)
+      x.footer_line += i == 0 ? cell + "   Filtered   " : cell;
+    else
+      x.footer_line += (i == 0 ? "Filtered   " : "   ") + cell;
+  }
   if (x.groups.empty()) x.empty_text = "No hands at this node";
   return x;
 }

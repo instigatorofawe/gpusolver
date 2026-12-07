@@ -97,7 +97,8 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& options);
 // The action boxes of the node's actor (display order, the palette's colours): the strategy of the actor's
 // range, restricted to `mask` (the hand filter, a hovered explorer row) and scaled by `weights` (an action
 // selection's frequencies), each optional. Empty without a decision. build_grid() fills GridModel::actions
-// with the filter's mask; the Browser recomputes them for a selection or a hovered row (U7).
+// with the filter's mask; the Browser recomputes them for a selection or a hovered row (U7). The engine's real
+// (matchup-weighted) frequency is the whole range's, so a chip has `freq_real` only without mask and weights.
 std::vector<ActionChip> action_chips(const gs::api::NodeView& node, const GridOptions& options,
                                      const std::vector<uint8_t>* mask = nullptr,
                                      const std::vector<double>* weights = nullptr);

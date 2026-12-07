@@ -210,7 +210,8 @@ std::vector<ActionChip> action_chips(const gs::api::NodeView& node, const GridOp
     chip.freq = ai < int(asum.action_freq.size()) ? asum.action_freq[size_t(ai)] : 0;
     chip.combos = ai < int(asum.action_combos.size()) ? asum.action_combos[size_t(ai)] : 0;
     if (ai < int(asum.action_ev.size())) chip.ev = asum.action_ev[size_t(ai)];
-    if (ai < int(node.action_freq_real.size())) chip.freq_real = node.action_freq_real[size_t(ai)];
+    // The engine's real frequency is the whole range's: left out for a part of it (a filter, a selection).
+    if (!mask && !weights && ai < int(node.action_freq_real.size())) chip.freq_real = node.action_freq_real[size_t(ai)];
     out.push_back(std::move(chip));
   }
   return out;

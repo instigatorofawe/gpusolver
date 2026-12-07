@@ -117,7 +117,6 @@ RangeGraph range_graph(const gs::api::NodeView* node, const GraphInput& in) {
   const int actor = n.header.actor;
   const bool weighted = in.action_weights && in.action_weights->size() == size_t(kNumCombos) && actor >= 0;
   const bool filtered = in.filter && int(in.filter->size()) == nseats;
-  const bool hovering = in.hover && int(in.hover->size()) == nseats;
 
   // Series in legend order: the in-position seat first (reverse node order), EQ before EV.
   struct Pending {
@@ -148,12 +147,12 @@ RangeGraph range_graph(const gs::api::NodeView* node, const GraphInput& in) {
   double vmax = 0;
   for (const auto& p : pend)
     for (const double y : p.pts.ys) vmax = std::max(vmax, y);
-  // Above 100 the axis grows in steps of 25, coarser (50, 100, 250, …) when that would make more than 12 ticks.
-  int ystep = 10;
+  // Above 100 the axis grows in steps of 25, coarser (50, 100, 250, 500, 1000, 2500, …) when that would make
+  // more than 12 ticks.
+  long long ystep = 10;
   if (vmax > 100.0 + 1e-9) {
     ystep = 25;
-    for (const int m : {2, 2, 5, 2, 2, 5, 2, 2, 5, 2, 2, 5})
-      if (vmax / double(ystep) > 12.0) ystep *= m;
+    for (int k = 0; k < 18 && vmax / double(ystep) > 12.0; ++k) ystep = k % 3 == 2 ? ystep * 5 / 2 : ystep * 2;
   }
   g.y_max = vmax <= 100.0 + 1e-9 ? 100.0 : std::ceil(vmax / double(ystep)) * double(ystep);
   const double tick_px = double(ph) * double(ystep) / g.y_max;
@@ -164,7 +163,9 @@ RangeGraph range_graph(const gs::api::NodeView* node, const GraphInput& in) {
   const double W = g.view_width, H = g.view_height;
   auto X = [&](double x) { return pad + x / 100.0 * (W - 2 * pad); };
   auto Y = [&](double y) { return H - pad - std::clamp(y, 0.0, g.y_max) / g.y_max * (H - 2 * pad); };
-  const double r0 = kMarkPx / unit_px, rmax = kWeightedMaxPx / unit_px, rh = kHoverPx / unit_px;
+  const double r0 = kMarkPx / unit_px, rmax = kWeightedMaxPx / unit_px;
+  g.pad = pad;
+  g.hover_radius = kHoverPx / unit_px;
 
   const double pot = double(n.header.pot);
   NumberFormat f = in.format;
@@ -176,6 +177,7 @@ RangeGraph range_graph(const gs::api::NodeView* node, const GraphInput& in) {
     s.xs = p.pts.xs;
     s.ys = p.pts.ys;
     s.ws = p.pts.ws;
+    s.combos = p.pts.combos;
     s.thin = filtered || weighted;
     // The line, thinned to the points that move it by a third of a unit (a few hundred per curve).
     double lx = -1e9, ly = -1e9;
@@ -198,7 +200,6 @@ RangeGraph range_graph(const gs::api::NodeView* node, const GraphInput& in) {
     // Markers: every combo, the filter's, or the action selection's (the actor's curve only).
     s.mark_radius.assign(np, 0);
     double mx = -1e9, my = -1e9, mr = 0;
-    double hx = -1e9, hy = -1e9;
     for (size_t i = 0; i < np; ++i) {
       const int c = p.pts.combos[i];
       const bool pass = !filtered || (*in.filter)[size_t(p.seat)][size_t(c)];
@@ -218,13 +219,6 @@ RangeGraph range_graph(const gs::api::NodeView* node, const GraphInput& in) {
             std::abs(r - mr) > 0.25 * r0 || i + 1 == np) {
           append_circle(s.marks, x, y, r);
           mx = x, my = y, mr = r;
-        }
-      }
-      if (hovering && (*in.hover)[size_t(p.seat)][size_t(c)]) {
-        ++s.hover_count;
-        if (std::abs(x - hx) >= 0.45 * rh || std::abs(y - hy) >= 0.45 * rh || i + 1 == np) {
-          append_circle(s.hover, x, y, rh);
-          hx = x, hy = y;
         }
       }
     }
@@ -254,7 +248,30 @@ RangeGraph range_graph(const gs::api::NodeView* node, const GraphInput& in) {
   g.description = "Graph";
   for (const auto& l : g.legend) g.description += ", " + l.text;
   if (!g.note.empty()) g.description += "; " + g.note;
+  set_graph_hover(g, in.hover);
   return g;
+}
+
+void set_graph_hover(RangeGraph& g, const std::vector<std::vector<uint8_t>>* hover) {
+  const double W = g.view_width, H = g.view_height, pad = g.pad, rh = g.hover_radius;
+  for (auto& s : g.series) {
+    s.hover.clear();
+    s.hover_count = 0;
+    if (!hover || size_t(s.seat) >= hover->size() || (*hover)[size_t(s.seat)].size() != size_t(kNumCombos)) continue;
+    const std::vector<uint8_t>& m = (*hover)[size_t(s.seat)];
+    double hx = -1e9, hy = -1e9;
+    const size_t np = s.combos.size();
+    for (size_t i = 0; i < np; ++i) {
+      if (!m[size_t(s.combos[i])]) continue;
+      ++s.hover_count;
+      const double x = pad + s.xs[i] / 100.0 * (W - 2 * pad);
+      const double y = H - pad - std::clamp(s.ys[i], 0.0, g.y_max) / g.y_max * (H - 2 * pad);
+      if (std::abs(x - hx) >= 0.45 * rh || std::abs(y - hy) >= 0.45 * rh || i + 1 == np) {
+        append_circle(s.hover, x, y, rh);
+        hx = x, hy = y;
+      }
+    }
+  }
 }
 
 std::string value_readout(const gs::api::NodeView* node, ViewMode mode, int seat, const NumberFormat& f) {

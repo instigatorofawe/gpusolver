@@ -6,7 +6,7 @@
 // The state (FilterSet) is what the user did: explorer picks (outlined rows), or a typed expression (no
 // outlines), plus the suit rows. HandFilter is its compiled form, a predicate over one seat's combos at a node.
 //
-// Expression syntax (the reference product's visible forms, ui_u7.md §3):
+// Expression syntax (the reference product's visible forms, ui_u7.md §1.1):
 //   expr  := and ('||' and)*            and := unary ('&&' unary)*
 //   unary := '!' unary | '(' expr ')' | term
 //   term  := key | 'made:'key | 'draw:'key | 'flag:'key | ('eq' | 'ev') cmp N | '"'custom group'"'
@@ -88,7 +88,6 @@ FilterSet toggled_pick(const FilterSet& f, std::string_view row_id, bool negated
 FilterSet toggled_suit(const FilterSet& f, int row, int suit, bool additive, int rows);
 // A typed expression replaces the picks.
 FilterSet with_typed(const FilterSet& f, std::string text);
-FilterSet without_hand_clauses(const FilterSet& f);  // Clear: no picks, no typed expression (suits stay)
 
 // ---- Compiled form -------------------------------------------------------------------------------------------
 
