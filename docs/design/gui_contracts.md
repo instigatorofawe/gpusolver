@@ -669,3 +669,18 @@ the three `v02_*` seeds stayed byte-identical; E6 added `v02_nav_categories_X_B1
 | `api_v02_seed_shapes` | the seeds' structure (52 rows, weights sum to 1, outline parents and depths, line_freq monotone) |
 | `gpusolver_schema_validate` | `tree.edits` ops accept the examples and reject 11 malformed edits; the Store examples validate and 9 broken ones are rejected |
 | `gpusolver_index_schema` | the DDL loads; tables and columns; a file needs its solution; deleting a solution cascades to files, seats and nodes but keeps tags; several files per solution; tags unique ignoring case |
+
+### 4.10 Tree edits and `describe_tree` (E8)
+
+Implemented by E8 (`v02_e8.md`):
+
+* **Capabilities.** `engines()` (`hu_postflop`) and HU `Solution::capabilities()` set `tree_editing = true`.
+* **`check_spot` and `spot_key`.** `tree.edits` is validated and applied sequentially on the compiled template tree:
+  * Empty `tree.edits` takes the unmodified builder path bit for bit and keeps `spot_key` / `spot_key_v2` unchanged.
+  * Invalid edits produce `check_spot` errors with JSON-pointer locations `/tree/edits/<i>/<field>` (prefixed with `/spot` for `gs.spotdoc/1` documents): `/op`, `/at`, `/size`, `/action`, `/bet`, `/raise`, `/seat`, `/streets`, `/scope`, `/cap`, or `/note`.
+  * `normalized_json` keeps canonical `tree.edits` (omitting default optional fields such as `"scope": "subtree"`, stripping optional `seat:` prefixes from `at`, trimming `note`, canonicalizing seat ids and size tokens, and omitting empty `note`), so edits deterministically change `spot_key` v1 and v2 and normalize idempotently.
+* **`describe_tree` (engine.hpp, types.hpp; `noexcept`).**
+  * `TreeDescription describe_tree(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept` and `describe_tree(spot_json)` (defaults `from_path = ""`, `depth = -1`).
+  * Validates the spot, builds the edited template `ActionTree` without allocating a solver or arena, and returns `TreeDescription`: `status`, `outline` (`TreeOutline` from `from_path` up to `depth`, capped at `kOutlineMaxNodes`), `streets` (template decision counts per street present in the tree; `boards = 0`), `total_nodes`, `decision_nodes`, `chance_nodes`, `fold_nodes`, `showdown_nodes`, `max_depth`, `spot_key`, and `normalized_json`.
+  * Spot validation errors return `kInvalidArgument` with `Status::location` set to the first error's JSON pointer; invalid `from_path` returns `kInvalidArgument` / `kNotFound` with the offending token (matching `spot_outline`).
+* **Stored-tree `.isol` loading.** `solution_open` and `probe_solution` construct the `ActionTree` from the file's stored `tree` section (`ActionTree::from_stored`) rather than rebuilding from spot defaults; `Solution::outline` on an opened HU `.isol` walks that stored tree. Corrupt `tree.fingerprint` or malformed stored tree structure fails with `kFormat`.
