@@ -92,9 +92,15 @@ river keep their place), streets before `start.street` and donk entries that can
 per-seat overrides otherwise). Normalizing a normalized spot is the identity (tested on the goldens and on
 `tests/fixtures/spot/pio_options.normalized.json`), and the tree built from either is identical.
 
-`spot_key` = `"1:" + first 32 hex digits of SHA-256(normalized_json)` (CommonCrypto). S3 QsJh2h:
-`1:394a6d0198e185f18cfc5174502304f8` (pinned by `spot_key_v1_stable_and_format_independent`). Engine options
-are not in the spot, so the `.ispot` engine block never changes the key.
+`spot_key` = `"1:" + first 32 hex digits of SHA-256(normalized_json)` (portable FIPS 180-4 implementation in
+`src/spot/canonical.cpp`). S3 QsJh2h: `1:394a6d0198e185f18cfc5174502304f8` (pinned by
+`spot_key_v1_stable_and_format_independent`). Engine options are not in the spot, so the `.ispot` engine
+block never changes the key.
+
+**`spot_key` v2 (E14, `docs/design/e14_canon.md §5`).** `src/spot/spot_key_v2.{hpp,cpp}` (`gs::api::spot_key_v2`)
+computes `"2:" + 32 hex` over a suit-canonicalized `(board, live ranges)` pair with dead combos stripped,
+board-stabilizer tie-breaking and role-canonical (OOP/IP) seat ordering. `spot_key` v1 remains unchanged and
+byte-identical.
 
 ## 5. Pio global options (E4b)
 

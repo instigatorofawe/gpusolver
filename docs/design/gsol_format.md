@@ -38,7 +38,7 @@ offsets are relative to `data_start` so the header never depends on its own leng
 | Key | Type | Content |
 |---|---|---|
 | `schema` | string | `"gs.sol/1"` |
-| `solution_id` | string | UUIDv7, lowercase, generated per solve (JobCore at save). Identity of the file (D36) |
+| `solution_id` | string | UUIDv7, lowercase, generated **per save** (JobCore draws a fresh ID on each save; `v02_w1.md §3`). Identity of the file (D36) |
 | `save_mode` | string | `standard` (v0.1), `full`, `no_rivers`, `no_turns` |
 | `spot` | object | the normalized `gs.spot/1` the tree was built from (schemas/gs.spot.v1.json) |
 | `spot_key` | string | `"<v>:<hex>"` index key (D36); omitted when not computed |
@@ -156,7 +156,7 @@ numbers as the Progress metrics (`ev_seat<s>`, `mes_seat<s>`, `exploitability_*`
 |---|---|---|
 | `summary/nodes` | top-K node summaries (per-action freq / EV, per-seat EV / equity / EQR), json | v0.2 (E7b) |
 | `summary/turns` | every turn card at the first decisions (flop spots), json | v0.2 (E7b) |
-| `summary/categories` | per-category frequency and share | v0.2 (after E6; the writer has the hook, writes nothing yet) |
+| `summary/categories` | per-category frequency and share | v0.2 (hook in E7b; contract and encoding still open, `v02_wave_a.md §3.7`) |
 | `values/<street>` | chunked: per seat f32 scale, i16 EV, u16 equity (flop / turn) | v0.2 (E7b) |
 | `state/<street>` | Full saves only: regrets + cumulative strategy, f32, chunked | v0.2 (E7b) |
 
@@ -190,7 +190,9 @@ demand and not stored.
 
 **`state/<street>`** (chunked, record kind 3, zstd level 1): one record per decision instance (as
 `strategy/<street>`): the regret rows of actions `0 … k−1`, then the cumulative-strategy rows of actions
-`0 … k−1`, each `f32[nh]` of the actor's hands (the arena rows without their stride padding). With the
+`0 … k−1`, each `f32[nh]` of the actor's hands (the arena rows without their stride padding). Full saves stay
+full-precision `f32` (user decision 2026-12-06/07: S3 ~730 MiB at 3 iterations is expected; no 16-bit state
+option is planned, though `state.dtype` stays in the header). With the
 header's `state.iteration`, the regrets and cumulative strategies are the whole DCFR training state:
 discount factors are recomputed from the iteration, scratch rows are rewritten every traversal. Loading
 it into a `CpuSolver` and iterating on reproduces the run that never stopped, bit for bit (E7b tests,
