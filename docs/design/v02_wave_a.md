@@ -2,7 +2,8 @@
 
 Branch `v02/integrate` from main 9c9acce (after the Gemini S2-leftovers merge 070aa06 and the GPU
 best-response package eng/gpu-br), with main merged again at 6fecbb9 (E14 canonicalizer and spot_key v2, the
-Metal fallback fix). It merges the four reviewed and fixed packages of wave A:
+Metal fallback fix) and at 60396b2 (S3a: error paths, About box, packages, license notices). It merges the
+four reviewed and fixed packages of wave A:
 
 | Package | Branch (head) | Results | What |
 |---|---|---|---|
@@ -25,7 +26,10 @@ E6, E9 and E7b branched from W1. Not pushed, not merged to main.
 | 6114d2f | JobCore: Ready progress shows the backend's iteration (§3.2) |
 | a445d0d | tests: wave A cross-package checks, `tests/api/test_api_wave_a.cpp` (§3.3) |
 | 10dd5c8 | Merge main 6fecbb9 (E14, Metal fallback fix; 1 conflict, §2) |
-| (this file) | docs: v02_wave_a.md |
+| 9ff5f60 | docs: this file (first version) |
+| b50cf26 | Merge main 60396b2 (S3a; no conflict) |
+| f6e0097 | Notices: SQLite in THIRD_PARTY_NOTICES.txt and the About box (§3.6) |
+| (last) | docs: this file, final numbers |
 
 ## 2. Textual conflicts
 
@@ -115,7 +119,16 @@ can now be done, but it changes C11 (the key the GUI queries by, `spots` columns
 open issue 2, not an integration fix. E14's board textures and E6's per-combo categories do not overlap in
 code (E14 classifies boards, E6 hands on a board).
 
-### 3.6 summary/categories (left open)
+### 3.6 S3a (merged from main at the end; fixed: SQLite notices)
+
+S3a merged without conflict. Its stub change (`_test_fail_oom`) leaves the C7 fixtures byte-identical. Its
+license notices did not know E7b's dependency: SQLite 3.54.1 is linked statically into `gpusolver_store`, so
+into `isolver` and iSolver, but `packaging/THIRD_PARTY_NOTICES.txt` and the About box (`about_info.cpp`) listed
+only OMPEval, libdivide, Eigen, zstd, nlohmann/json and Slint. Added: SQLite as item 7 of the summary and a
+section with the public-domain dedication quoted verbatim from `sqlite3.c` (the Rust-crates section is now 8),
+an About-box row, and both strings in `shell_about_info`'s checks.
+
+### 3.7 summary/categories (left open)
 
 E7b left a `summary/categories` hook (`src/gsol/summaries.cpp`) for E6's classifier. Not wired: the section's
 content is only sketched (`[[id, freq, share]…]` per seat at the summary nodes, gui.md §3.8) and "freq" is
@@ -130,26 +143,26 @@ categories live through `kCategories`). Defining it is a contract decision, so i
 | Run | Result |
 |---|---|
 | `cmake --preset macos -G Ninja -B build/int && cmake --build build/int -j6` | builds; no new warnings. The only ones are pre-existing: OMPEval's `cmake_minimum_required` deprecation at configure, and `ld: ignoring duplicate libraries` when linking `gpusolver_tests` (the same list on main's build; E14 added `libgpusolver_canon.a` to it on main) |
-| `ctest --test-dir build/int` | before the second main merge: 23 / 23; after it: 24 / 24 pass (E14 added a test), `gpusolver_schema_validate` skipped (no jsonschema in the system Python) |
-| `build/int/tests/gpusolver_tests` | 302 / 302 before, 316 / 316 after the second main merge (Metal and hybrid tests included; the offline Metal toolchain was present) |
+| `ctest --test-dir build/int` | before the main merges: 23 / 23; after them: 24 / 24 pass (E14 added a test), `gpusolver_schema_validate` skipped (no jsonschema in the system Python) |
+| `build/int/tests/gpusolver_tests` | 302 / 302 before, 316 / 316 after the main merges (Metal and hybrid tests included; the offline Metal toolchain was present) |
 | `tools/schemas/validate.py` in a venv with jsonschema; `check_index.py` | schema checks: ok; index schema: ok |
 | `dump_fixtures` ×2, `--composed` | identical to `tests/fixtures/api` and to each other |
 | E7b continuation bitwise: `api_e7b_continue_bitwise_s1` (7 → 16), `_s2` (5 → 11), `_r2` (5 → 11), `api_e7b_cpu_state_restore_bitwise` | pass |
 | E9 runouts equal per-card queries: `api_e9_runouts_flop_live`, `api_e9_turn_s2_sized`, `api_e9_river_s1_sized`, `api_e9_opened_isol`, `api_e9_stub` (and `api_e9_line_freq_flop`) | pass (`api_e9` 10 / 10, `api_e7b` 10 / 10) |
 | `api_wave_a_*` | 2 / 2 |
 | GUI: `cmake --preset macos -G Ninja -B build/int-gui -DGPUSOLVER_BUILD_GUI=ON`, build `-j6` | builds; warnings only `ld: ignoring duplicate libraries: '-lSystem'` on `isolver-components` and `iSolver` (Slint's Rust static library; no GUI or GUI link change in wave A) and the `gpusolver_tests` one above |
-| `ctest --test-dir build/int-gui` | 26 / 26 before, 27 / 27 after the second main merge; `gpusolver_schema_validate` skipped |
-| `iSolver --engine hu_postflop_stub --gate DIR --auto-quit 60` | exit 0, 96 PASS, 0 failures (run before and after the second main merge) |
-| `iSolver --e2e DIR` | exit 0, 14 PASS, 0 failures; Go finished after 439 iterations at 0.100% pot on hybrid (both runs) |
+| `ctest --test-dir build/int-gui` | 26 / 26 before, 27 / 27 after the main merges; `gpusolver_schema_validate` skipped; `shell_about_info` checks the SQLite strings (§3.6) |
+| `iSolver --engine hu_postflop_stub --gate DIR --auto-quit 60` | exit 0, 96 PASS, 0 failures (run three times: before the main merges, after E14, after S3a) |
+| `iSolver --e2e DIR` | exit 0, 14 PASS, 0 failures; Go finished after 439 iterations at 0.100% pot on hybrid (all three runs) |
 
 The GUI runs used scratch directories; no iSolver process was left and `~/Documents/iSolver` was not created.
-The "after" numbers, the fixture and schema checks, the named E7b / E9 tests and both GUI runs were repeated on
-the final tree (10dd5c8; only this file follows).
+The "after" numbers, the fixture check, the named E7b / E9 tests and both GUI runs are from the final tree
+(f6e0097; only this file follows). The schema checks ran after the E14 merge; S3a changed no schema or fixture.
 
 ### 4.2 Linux arm64 (Docker `gpusolver-dev:24.04`)
 
-On the final tree (10dd5c8): worktree mounted read-only, container-local build dir (`/tmp/b`), clang, Release,
-`-j4` (the Docker VM has 4 CPUs), container `gs-v02int-linux` removed after the run.
+On the final tree (f6e0097): worktree mounted read-only, container-local build dir (`/tmp/b`), clang, Release,
+`-j4` (the Docker VM has 4 CPUs), container removed after the run (`--rm`).
 
 | Run | Result |
 |---|---|
@@ -168,7 +181,7 @@ benchmark and was not used).
 
 From the packages (numbers are the results files'), plus the integration's own (marked *new*):
 
-1. **summary/categories** (E7b 7, *new* §3.6): define the section (meaning of freq / share, nodes, encoding in
+1. **summary/categories** (E7b 7, *new* §3.7): define the section (meaning of freq / share, nodes, encoding in
    gsol_format.md §4.6), then wire E6's `classify_all` into the hook with a test.
 2. **Store and spot_key v2** (E14 §8, *new* §3.5): `Store::rescan` could index `spot_key_v2` (`spot_key_v = 2`),
    the canonical board, `board_index` and texture tags (transition tags from the street-ordered board only).
@@ -228,8 +241,9 @@ this branch's to edit, and gui_contracts.md's §4 status pass belongs to the nex
   per save, lineage via `parent_solution_id`; §6 contract table rows C1, C2, C7, C11 (W1); §6.3 W1, E6, E9,
   E7b done, E9's acceptance is `test_api_e9.cpp`, U9 / U10 unblocked by E9 (U9 still needs E8); item 13
   (category names) is W1's table, unchanged.
-* **README.md**: status (wave A: categories, runouts, line frequency, outline, Full saves and continuing,
-  browse-only, the Store); third-party table: SQLite 3.54.1 amalgamation, public domain, `gpusolver_store`,
+* **README.md** (and gui_s3a.md's component list, if it repeats it): SQLite is now a bundled component
+  (packaging notices and About box, §3.6). Status (wave A: categories, runouts, line frequency, outline,
+  Full saves and continuing, browse-only, the Store); third-party table: SQLite 3.54.1 amalgamation, public domain, `gpusolver_store`,
   FetchContent pinned by SHA-256 `0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9`
   (`cmake/GpusolverSqlite.cmake`); OMPEval row "hand evaluation and hand categories"; Layout: `src/core` holds
   `hand_categories`, `src/store`; CLI: `isolver solve --save full`, `--continue FULL.isol`,
