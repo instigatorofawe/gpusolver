@@ -822,7 +822,8 @@ Settled by the W0 checklist (§2.14 items 1–2; contract C6, docs/design/gui_pr
 - **Accessibility.** `accessibilityChildren`: one element per cell ("AKs: check 38%, bet 30 62%, 4 combos").
 
 **Action summary.** One chip per action in its colour: label and size (chips and % pot), range frequency
-(combo-weighted; the "real", card-removal-adjusted mode and View ▸ Frequencies are v0.2, research v2 item 4
+(combo-weighted; the box's hover line also shows the "real", card-removal-adjusted frequency since the Browser
+follow-up, §2.5; the "real" mode in the boxes and the grid, View ▸ Frequencies, is v0.2, research v2 item 4
 [Pio S4]), combos and average EV of the hands taking it. A thin bar shows the whole range's mix. Clicking a
 chip filters the grid to hands that take that action (others at 25%), ⌘-click adds actions, Esc clears
 it once the pin, focus and selection are cleared (§2.5) [GW S1] (first item on the cut list, §6.2).
@@ -1117,6 +1118,14 @@ turns; Standard (every strategy, no regrets) has no Pio equivalent. No product n
 | Floating tool windows | range editor = sheet; tree editor = sheet; node lock = window; Range Explorer, Runouts, Combos, Log = dock panels | Pio 3.3+ itself moved to docked panels [Pio S8]; window sprawl is a complaint [Pio S12] |
 | Classic and modern menu layouts | one task-oriented layout | Nothing to stay compatible with |
 | Windows-only, dated look [Pio S20] | native, dark mode, HiDPI, adaptive layout | The reason the app exists |
+| Action box label "B 96 (51.9%)" (3.8) | the line chip's label, "Bet 18 (32.7%)" (Browser follow-up) | One label for chips and boxes; it fits our boxes. The abbreviated form for narrow boxes is backlog B1 (ui_browser_followup.md) |
+| Action box hover line "CALL 242.9 combos (61.08%) real 59.58 %" (3.8) | "Call  242.9 combos (61.08%)  ·  real 59.58%" in the strategy bar's place; elided when the column is narrow | Our wording, the box's label; the narrow case is backlog B7 |
+| Selected action box: a lighter green outline on the box's edge (3.8) | a 2 px ring a hairline outside the box in `Accent.selection` (green), apart from the keyboard focus border | An outline on the edge would vanish on our green Check box |
+| Bet size in % of pot for raises (3.8; how it is computed is not visible in the footage) | the engine's `pot_fraction` (raise-to ÷ pot after calling), as the chips' tooltips | Backlog B6 checks it against a frame with a raise |
+| Box labels in chips with the % share | box labels follow View ▸ Units like the chips; in % pot units "Bet 33%", with no chip amount and no share added | One units setting for chips and boxes; the share would repeat the label |
+| Combo tiles draw the strategy as the tile's background | a strategy bar per tile; at the default window the offsuit tiles (108 × 56) leave the bar out so every action's line shows | Each line's swatch and frequency carry the mix; suited and pair tiles keep the bar |
+| Blockers data button per seat (3.8) | shown, disabled ("arrives in a later version") | The view's semantics are not public (backlog B3) |
+| Save types full / small / very small; node ids "Pio form"; a Pio key column in the shortcuts | Full, No rivers (small), No turns (very small); "r:0 form"; no reference key column | Decision 17: no other product's name in app labels |
 
 **Verification checklist** (decision 1: settle each item from screenshots and videos available on the web, in
 W0, before U3/U4a/U4b freeze their visuals; record the source per item; each item keeps a setting so a wrong

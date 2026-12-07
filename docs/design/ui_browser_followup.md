@@ -17,7 +17,12 @@ instead of built.
 | `b32343b` | Combo tiles: suited 2 × 2, pairs 3 × 2, offsuit 3 wide × 4 high; the reference tile order; short tiles drop the bar before a line |
 | `517e256` | No other product's name in the app's text (save types, node-id label, shortcuts column, grid menu, help texts) |
 | `67a870b` | Browser: bet size in % of pot on chips and boxes, the action-box hover line, the selection ring, S+R / Eq / Blockers |
-| (docs) | This file; gui.md §2.5, §2.12, §2.13, §2.14 and decision 17; ui_layout_plan.md; ux_tokens.md |
+| `619e66a` | This file; gui.md status, decision 17, §2.4, §2.5, §2.12, §2.13; ui_layout_plan.md; ux_tokens.md. (It said the §2.14 deviation register too; that came in the fix round below) |
+| `c3424b3` | Fix round: the configuration text importer's diagnostics name the format, not the product |
+| `c44f9db` | Fix round: a new action count clears the action-box hover; gate step `fu-box-hover-node` |
+| `657f6c5` | Fix round: Settings ▸ Data presentation's v0.2 note names the real-frequency display |
+| `429fb10` | Fix round: the seat probe slots stop below the options' (7 seats), with a `static_assert` |
+| (docs) | Fix round: gui.md §2.6 and the §2.14 deviation register; ui_layout_plan.md; this file |
 
 Both intermediate code commits were built and passed `ctest -R "gpusolver_app|isolver"` on their own.
 
@@ -72,14 +77,10 @@ All of these come from the tree configuration text importer / exporter or the sp
 format it reads or writes.
 
 1. **Tree ▸ Paste Config, Tree ▸ Copy Config and loading a configuration `.txt` from the Trees list.** The
-   importer's and exporter's diagnostics go to the log and the status bar (`src/spot/pio_config.cpp`):
-   - line 242: "no PioSOLVER tree configuration found (expected #TreeBuilding#V2 lines)";
-   - line 297: "1326-weight vectors are not supported (Pio hand order)";
-   - line 345: "PioSOLVER's configuration has no such engine threshold";
-   - line 549: "committed amounts are not part of Pio's configuration";
-   - lines 583, 585, 606, 613, 626: "Pio has one list / one cap …", "has no Pio form", "no Pio config text
-     form";
-   - line 676: "… has no equivalent in Pio's configuration: the Pio tree differs".
+   importer's and exporter's diagnostics go to the log and the status bar (`src/spot/pio_config.cpp`). Only
+   line 242 still names the product, because it names the format the text is not: "no PioSOLVER tree
+   configuration found (expected #TreeBuilding#V2 lines)". The fix round reworded the others to "the
+   configuration text" (for example "the configuration text has one cap for all streets: wrote 3 bets").
 2. **Spot JSON validation** (an invalid hand-edited `.ispot` / pasted JSON). `src/spot/spot.cpp:562`:
    `/tree/syntax must be "pio" or "engine"`. The value `"pio"` is the stored format key of the size syntax.
 3. **Tree option validation.** `src/core/tree_config.cpp:271–282`: "pio.allin_threshold …", "pio.min_bet …",
@@ -88,8 +89,7 @@ format it reads or writes.
 4. **The command-line tool** (not the GUI): `isolver pio import|export` and its usage text "convert PioSOLVER
    tree configuration text …" (`tools/isolver/main.cpp:33–34`).
 
-If these should change too, item 1 is the only one a user meets in normal use. It would be about 0.01 with
-the importer's tests.
+Items 2–4 are stored keys, internal option names or the command-line tool, not GUI labels.
 
 ## 3. The 3.8 deltas (L2 follow-up "now" list)
 
@@ -132,6 +132,13 @@ the importer's tests.
   chips' tooltips already showed. How 3.8 computes it for raises is not visible in the footage (backlog B6).
 - **Pair tile order** changed to the reference product's along with the shape (not asked for explicitly).
 - **Shortcuts column dropped**, not renamed (the brief allowed either).
+- **Offsuit tiles without the bar at the default size.** The reference product draws a tile's strategy as its
+  background. Ours is a bar, which the 108 × 56 offsuit tiles at 1280 × 840 leave out so every action's line
+  shows; the lines' swatches and frequencies carry the mix. Suited and pair tiles keep the bar.
+- **Box labels in % pot units lose the chip amount** ("Bet 33%"; before "Bet 18 (33%)"), a side effect of the
+  boxes following View ▸ Units. Kept: one units setting for chips and boxes.
+
+These deviations are in gui.md §2.14's register (since the fix round).
 - **About's credit line generalised** (see the table above; the user may restore it).
 
 ## Backlog (not built; size guesses in cycles)
@@ -144,10 +151,10 @@ the importer's tests.
 | B4 | 3.8's "Strat+EV" short label for Strategy+EV (not in this brief's list) | 0.005 |
 | B5 | A tile view for classes with many combos (PLO: scrolling or summarised tiles); `tile_grid` caps at 3 columns and the gate's probes stop at 64 tiles | 0.05 |
 | B6 | Check 3.8's % for raises against a frame with a raise, and match it if it differs | 0.005 |
-| B7 | Line columns sized to their longest chip (today a fixed 110 px; a "Raise to 1250 (152.4%)" chip would elide) | 0.01 |
+| B7 | Line columns sized to their longest chip (today a fixed 110 px; a "Raise to 1250 (152.4%)" chip would elide). The action-box hover line has the same limit: one elided caption (about 312 px at 1280 × 840), so a long line ("Raise to 1250 (152.4%)  242.9 combos (61.08%)  ·  real 59.58%") cuts off the "real" value. Options: a second line, a shorter label in the line, or the line in a tooltip-like popup | 0.02 |
 | B8 | The hover line for a hovered Range Explorer row and for a selection (∧ filter), as the reference product shows: U7's N5 / N6 | in U7 |
 | B9 | Bind the reference keys (Ctrl+↑ / ↓ / ← / → on macOS, Ctrl+H) as extra keys, so the dropped column's information becomes a working alias | 0.01, a user decision |
-| B10 | Rename the configuration importer's diagnostics (format places 1 above) | 0.01 |
+| B10 | ~~Rename the configuration importer's diagnostics~~: done in the fix round | – |
 
 ## Tests
 
@@ -177,6 +184,8 @@ New and changed:
   - new `fu-box-select`: a click selects box 0; the pixel 2 px left of it is `Accent.selection` in dark and
     light, and box 1's edge is not;
   - new `fu-data-buttons`;
+  - new `fu-box-hover-node` (fix round): the pointer on box 0, then the turn's deal (0 boxes), the pointer
+    elsewhere and back to the root gives `hovered-box` -1 (no stale hover line);
   - the action boxes report their rectangles (`views_slot::kBox0`).
 
 | Check | macOS (build/uxfu) | Linux arm64 Docker gpusolver-gui:24.04, xvfb 1600 × 1000 |
@@ -190,18 +199,47 @@ New and changed:
 | Stub / real `--e2e` | 16 / 16 PASS, iso-compare 0.000000 on both | 16 / 16 PASS, 0.000000 on both |
 | Stub `--smoke` | PASS | PASS |
 
+## Fix round (review of 619e66a)
+
+The review found no blocker or major issue: 4 minor findings and 5 nits. Each was checked against the code
+first.
+
+| # | Finding | Done |
+|---|---|---|
+| Minor 1 | gui.md §2.14's deviation register had no rows for this work (the commit and this file said it had); §2.6, ui_layout_plan.md (data buttons, Save Solution names, shortcuts list) stale | **Fixed** (docs): eight register rows (box label, hover line, ring, % for raises, units in the boxes, offsuit tiles without the bar, Blockers, the labels decision); §2.6 says the hover line shows the real frequency and View ▸ Frequencies is v0.2; the plan's rows, including "Copy Node ID: r:0 form / canonical / link"; the commit table above corrected |
+| Minor 2 | The importer's diagnostics named the product | **Fixed** (`c3424b3`): "the configuration text …" everywhere; line 242 keeps the product's name because it names the format the text is not. No test matched the old wording. B10 closed |
+| Minor 3 | The hover line could stick after a node change by key (a box removed under the pointer sends no exit event) | **Reproduced and fixed** (`c44f9db`): `changed n => { hovered-chip = -1; }` in ActionSummary. The new gate step `fu-box-hover-node` fails without the fix (hovered box 0 at the deal and back at the root; `fu-box-hover` then failed too) and passes with it |
+| Minor 4 | Settings ▸ Data presentation said real frequencies come in v0.2 | **Fixed** (`657f6c5`): "Coming in v0.2: real-frequency display in the boxes and grid (View ▸ Frequencies), line memory and refreshing while solving." One line on macOS; two on Linux (Noto Sans), wrapped cleanly |
+| Nit 1 | Seat probe slots fit 7 seats, the 8th would overwrite the options' | **Fixed** (`429fb10`): `views_slot::kSeatProbeSeats` = (kOption0 − kSeat0) / kSeatButtons with a `static_assert`; a seat past it reports slot -1 (nothing) in views.slint. Moving the later slots was not needed for two seats |
+| Nit 2 | A long hover line elides the "real" value | **Backlog** (B7, now 0.02): a tooltip on the line cannot help, the line is gone once the pointer leaves the box; the fix is a layout choice (second line or shorter label) |
+| Nit 3 | % pot units drop the chip amount from the boxes | **Documented** (Deviations, §2.14), not changed: one units setting for chips and boxes, as before for the chips |
+| Nit 4 | Pair tile reorder not asked for | No change (it matches the reference frame and is listed) |
+| Nit 5 | The offsuit tiles' missing bar was only in §1 | **Fixed** (docs): in Deviations and §2.14 |
+
+Re-verified on the final code (`429fb10`):
+
+| Check | macOS (build/uxfu) | Linux arm64 Docker gpusolver-gui:24.04, xvfb 1600 × 1000 |
+|---|---|---|
+| Build | no new warnings (ld's duplicate `-lSystem` note) | clean in 346 s; only the Slint workspace's cargo manifest warning |
+| Full ctest | 29/29 (schema_validate skipped) | 29/29 (same skip) |
+| `ctest -R "gpusolver_app\|isolver"` | 17/17 | 17/17 |
+| Lint `--strict` | OK: colour 0, font 0, layout_px 117, colour scheme 0 | OK, the same |
+| Stub `--gate` | rc 0, 149 PASS, 0 failures, 124 s, load below 3 | rc 0, 147 PASS, 0 failures, 119 s |
+| Stub / real `--e2e` | 16 / 16 PASS each, iso-compare 0.000000 | 16 / 16 PASS each, 0.000000 |
+| Stub `--smoke` | PASS | PASS |
+
 ## Screenshots (session scratchpad only, never committed)
 
 `/private/tmp/claude-501/s/590796259784/scratchpad/uxfu/shots/`. Each file comes in `_light` and `_dark`,
-from the final macOS gate:
+from the fix round's macOS gate:
 - Browser: `browser_root` (chips, boxes, data buttons), `browser_turn`, `browser_tiles_{suited,pair,offsuit}`,
   `browser_tiles_{strategy_ev,facing,ev}`, `browser_strategy_ev`, `browser_range`, `browser_big` (1920 × 1080),
   `browser_box_hover` and `browser_box_selected`;
 - dialogs: `range_editor_{offsuit,suited}`, `save_sheet`, `settings_data` (node id), `settings_files`,
   `shortcuts`, `about` and `numbers`;
-- `linux/`: a set from the Linux gate.
+- `linux/`: a set from the fix round's Linux gate (with `l4_settings_data_{light,dark}`).
 
 ## Open issues
 
-1. The About credit and the importer's diagnostics (above) wait for the user's call.
+1. The About credit (above) waits for the user's call.
 2. `tile_grid`'s 3-column cap is tuned for hold'em classes; another hand space needs B5.
