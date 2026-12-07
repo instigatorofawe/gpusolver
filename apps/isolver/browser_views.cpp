@@ -104,7 +104,6 @@ BrowserViews::~BrowserViews() {
   b.on_combo_sort_requested([](int) {});
   b.on_combo_copy_requested([] {});
   b.on_dock_tab_clicked([](int) {});
-  b.on_tiles_page([](int) {});
   b.on_board_card_clicked([](int) {});
 }
 
@@ -238,12 +237,6 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
     if (i < 0 || size_t(i) >= tabs.size() || !tabs[size_t(i)].enabled) return;
     dock_tab_ = i;
     bridge().set_dock_tab(i);
-  });
-  // Combo tiles: the pager.
-  b.on_tiles_page([this](int d) {
-    host_.emit("tiles-page:" + std::to_string(d));
-    tiles_page_ = std::max(0, tiles_page_ + d);
-    apply_combo();
   });
   // A card of the spot's own board (no chance node on this line): it is changed on the tree tab.
   b.on_board_card_clicked([this](int i) {
@@ -492,28 +485,23 @@ void BrowserViews::apply_combo() {
   const int seat = s ? (s->grid.seat >= 0 ? s->grid.seat : s->node().header.actor) : 0;
   const int cls = s ? interaction_.detail_class() : -1;
 
-  // Tiles: a new class starts on its first page.
-  if (cls != tiles_class_) {
-    tiles_class_ = cls;
-    tiles_page_ = 0;
-  }
+  // Tiles: every combo of the class at once, in the app core's grid.
   gs::app::ComboTileOptions to;
   to.mode = bm.view().mode;
   to.band_order = bm.appearance().band_order;
   to.palette = bm.appearance().palette;
   to.format = bm.number_format();
-  to.page = tiles_page_;
   if (s && gs::app::shows_heat_map(to.mode)) to.scale = gs::app::value_scale(node, bm.grid_options());
   const gs::app::ComboTiles tiles = gs::app::combo_tiles(node, seat, cls, to);
-  tiles_page_ = tiles.page;
   const bool four = host_.settings().appearance.four_colour_deck;
   std::vector<ComboTileData> tv;
   for (const auto& t : tiles.tiles) {
     ComboTileData d{};
-    d.high = str(gs::app::card_face(t.high));
-    d.high_color = pk::color(gs::app::suit_color(gs::app::card_suit(t.high), four));
-    d.low = str(gs::app::card_face(t.low));
-    d.low_color = pk::color(gs::app::suit_color(gs::app::card_suit(t.low), four));
+    std::vector<TileCardData> cards;
+    for (const int c : t.cards)
+      cards.push_back(
+          {str(gs::app::card_face(c)), pk::color(gs::app::suit_color(gs::app::card_suit(c), four))});
+    d.cards = std::make_shared<slint::VectorModel<TileCardData>>(cards);
     d.state = t.state;
     d.status = str(t.status);
     std::vector<GridBandData> bands;
@@ -522,15 +510,16 @@ void BrowserViews::apply_combo() {
     d.heat = t.heat;
     d.fill = pk::color(t.fill);
     d.ink = pk::color(t.fill.legible_text());
-    std::vector<slint::SharedString> lines;
-    for (const auto& l : t.lines) lines.push_back(str(l));
-    d.lines = std::make_shared<slint::VectorModel<slint::SharedString>>(lines);
+    std::vector<TileLineData> lines;
+    for (const auto& l : t.lines) lines.push_back({str(l.label), str(l.value), l.swatch, pk::color(l.color)});
+    d.lines = std::make_shared<slint::VectorModel<TileLineData>>(lines);
     d.description = str(t.description);
     tv.push_back(d);
   }
   tiles_->set_vector(tv);
   b.set_tiles_title(str(tiles.title));
-  b.set_tiles_pager(str(tiles.pager));
+  b.set_tiles_columns(tiles.grid.columns);
+  b.set_tiles_rows(tiles.grid.rows);
   b.set_tiles_empty_text(str(tiles.empty_text.empty() ? "Hover a hand in the grid" : tiles.empty_text));
 
   gs::app::ComboTableOptions o;

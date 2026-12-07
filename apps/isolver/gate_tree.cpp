@@ -11,6 +11,7 @@
 #include "app/file_io.hpp"
 #include "app/format.hpp"
 #include "app/library.hpp"
+#include "app/pk_combo.hpp"
 #include "app/spot_setup.hpp"
 #include "gpusolver/api/poker.hpp"
 #include "document.hpp"
@@ -923,11 +924,16 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   add("l4-sheet-tiles", [=] {
     if (!alive()) return true;
     if (waited() < 2) return false;  // the hover's change handler, then the tiles' push
+    // Every combo at once in the app core's grid (a pair: 3 x 2), no pager.
     const auto tiles = tree().get_sheet_tiles();
-    const bool ok = tiles->row_count() == 6 && std::string(tree().get_sheet_tiles_title()) == "AA";
+    const gs::app::TileGrid g = gs::app::tile_grid(6);
+    const bool ok = tiles->row_count() == 6 && std::string(tree().get_sheet_tiles_title()) == "AA" &&
+                    tree().get_sheet_tile_columns() == g.columns && tree().get_sheet_tile_rows() == g.rows;
     record("l4-sheet-weight-tiles", st->ok && ok,
            st->detail + "; hover AA -> " + std::to_string(tiles->row_count()) + " combo tiles ('" +
-               std::string(tree().get_sheet_tiles_title()) + "')");
+               std::string(tree().get_sheet_tiles_title()) + "') in " +
+               std::to_string(tree().get_sheet_tile_columns()) + " x " +
+               std::to_string(tree().get_sheet_tile_rows()));
     shot_light("l4_range_editor");
     return true;
   });

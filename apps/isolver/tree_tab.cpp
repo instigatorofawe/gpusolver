@@ -7,6 +7,7 @@
 #include "app.hpp"
 #include "app/format.hpp"
 #include "app/library.hpp"
+#include "app/pk_combo.hpp"
 #include "gpusolver/api/poker.hpp"
 
 namespace isolver {
@@ -875,7 +876,7 @@ void TreeTabController::push_sheet_menus(const gs::app::RangeSheet& s) {
   sheet_menus_->set_vector(std::move(v));
 }
 
-// L4: the combo tiles of the hovered class (the editor's 2x2 tiles; read-only until U6 makes them editable).
+// L4: the combo tiles of the hovered class, all at once (read-only until U6 makes them editable).
 void TreeTabController::push_sheet_tiles() {
   auto& g = window_.global<TreeState>();
   const gs::app::RangeSheet* s = model_->sheet();
@@ -901,6 +902,9 @@ void TreeTabController::push_sheet_tiles() {
   }
   pk::sync(*sheet_tiles_, tiles);
   g.set_sheet_tiles_title(ss(title));
+  const gs::app::TileGrid grid = gs::app::tile_grid(int(tiles.size()));  // every combo at once
+  g.set_sheet_tile_columns(grid.columns);
+  g.set_sheet_tile_rows(grid.rows);
   if (s) g.set_sheet_hand_cards(s->hand_cards());
 }
 

@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "app/pk_combo.hpp"
 #include "app/range_sheet.hpp"
 #include "app/spot_document.hpp"
 #include "app/spot_estimate.hpp"
@@ -450,6 +451,11 @@ TEST(app_tree_range_sheet_l4_select_all_and_tiles) {
   CHECK_EQ(blocked, 3);  // Qs is on the board
   CHECK_EQ(s.combo_tiles(ako).size(), size_t(12));
   CHECK(s.combo_tiles(-1).empty() && s.combo_tiles(kNumClasses).empty());
+  // Every combo at once in the shared tile grid (the Browser's rule): suited 2 x 2, pair 3 x 2,
+  // offsuit 4 x 3.
+  CHECK(tile_grid(int(t.size())) == (TileGrid{2, 2}));
+  CHECK(tile_grid(int(p.size())) == (TileGrid{3, 2}));
+  CHECK(tile_grid(int(s.combo_tiles(ako).size())) == (TileGrid{4, 3}));
   // A whole range from a file or the clipboard: one undo step, the box shows it formatted.
   const uint32_t rev = s.text_revision();
   CHECK(s.replace_text("QQ,KK,AA", "Load Range").ok());

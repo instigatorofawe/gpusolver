@@ -5,7 +5,7 @@
 //  * the middle column (x 47–74 %): "Select data to display" (the strategy views, then a Range / Equity / EV
 //    row per seat of the node), the options (refresh on click; the weight modes and the suit filter rows
 //    shown disabled until U15 / U7), the graph slot (today's node values per seat until U7's graph), and the
-//    combo tiles of the hovered class (2 x 2, paged for pairs and offsuit hands, ⌥ freezes);
+//    combo tiles of the hovered class (every combo at once in the app core's grid, ⌥ freezes);
 //  * the right column (x 74–100 %): the action boxes with the range's strategy bar, then the tabs Range
 //    Explorer (a frame until U7) | Combos (the per-combo table).
 //
@@ -260,10 +260,17 @@ export component BrowserViews inherits Rectangle {
                 visible: ViewsBridge.show-combo;
                 title: ViewsBridge.tiles-title;
                 tiles: ViewsBridge.tiles;
-                pager: ViewsBridge.tiles-pager;
+                columns: ViewsBridge.tiles-columns;
+                rows: ViewsBridge.tiles-rows;
                 frozen: ViewsBridge.combo-frozen;
                 empty-text: ViewsBridge.tiles-empty-text;
-                page-requested(d) => { ViewsBridge.tiles-page(d); root.return-focus(); }
+                // Each tile's rectangle for the gate (ViewsProbe slots 100 + i, browser_views.hpp kTile0).
+                report: ViewsBridge.probes-on;
+                tile-placed(i, x, y, w, h) => {
+                    if (ViewsBridge.probes-on && 100 + i < ViewsBridge.probes.length) {
+                        ViewsBridge.probes[100 + i] = { x: x, y: y, width: w, height: h };
+                    }
+                }
             }
         }
         // ---- Right column (x 74–100 %)
@@ -328,20 +335,5 @@ export component BrowserViews inherits Rectangle {
                 }
             }
         }
-    }
-    // The tiles' pager buttons for the gate's clicks (ViewsProbe slots 63, 64): small rectangles centred on them.
-    if ViewsBridge.probes-on && ViewsBridge.tiles-pager != "": Rectangle {
-        x: tiles.previous-x - root.absolute-position.x - Space.xs;
-        y: tiles.pager-y - root.absolute-position.y - Space.xs;
-        width: Space.md;
-        height: Space.md;
-        ViewsProbe { slot: 63; }
-    }
-    if ViewsBridge.probes-on && ViewsBridge.tiles-pager != "": Rectangle {
-        x: tiles.next-x - root.absolute-position.x - Space.xs;
-        y: tiles.pager-y - root.absolute-position.y - Space.xs;
-        width: Space.md;
-        height: Space.md;
-        ViewsProbe { slot: 64; }
     }
 }

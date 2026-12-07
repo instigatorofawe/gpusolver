@@ -7,9 +7,11 @@
 // are gs::app::combo_table() / combo_table_tsv() (pk_combo.hpp). Since L2 it is the Browser's Combos tab
 // (right column), without the suit matrix there (the combo tiles show the suits).
 //
-// L2 ComboTiles: the hovered class as one tile per combo, two by two (ui_layout_plan.md §3.2, Pio's hover
-// tiles): the two cards, the combo's strategy bar or heat colour, and short lines of numbers; pairs and
-// offsuit classes page through their combos (`pager` "1/3", page-requested(±1)). gs::app::combo_tiles().
+// L2 ComboTiles: the hovered class as one tile per combo (ui_layout_plan.md §3.2, Pio's hover tiles), every
+// combo at once in the grid the app core chooses (`columns` x `rows`, gs::app::tile_grid(): suited 2 x 2,
+// pairs 3 x 2, offsuit 4 x 3): the cards, the combo's strategy bar or heat colour, and short lines of numbers.
+// Tiles shrink to fit the panel; small tiles step down the type scale, then show as many lines as fit and a
+// "+N" mark for the rest (the tooltip and the accessible text carry them all). gs::app::combo_tiles().
 // Both on the design tokens (ux_tokens.md).
 import { ScrollView } from "std-widgets.slint";
 import { ComboRowData, GridBandData } from "../types.slint";
@@ -19,19 +21,30 @@ import {
 } from "../tokens/tokens.slint";
 import { StrategyCell } from "strategy_cell.slint";
 
+// One card of a combo tile: its face and the deck's colour for its suit.
+export struct TileCardData {
+    text: string,          // "K♠"
+    color: color,
+}
+
+// One line of numbers on a tile (gs::app::TileLine): the label may be elided, the value is kept whole.
+export struct TileLineData {
+    label: string,         // "Bet 18", "EV"
+    value: string,         // "52%", "52%  24.10"
+    swatch: bool,          // an action's line: `color` is the action colour
+    color: color,
+}
+
 // One combo tile (gs::app::ComboTile).
 export struct ComboTileData {
-    high: string,          // "K♠"
-    high-color: color,
-    low: string,           // "8♠"
-    low-color: color,
+    cards: [TileCardData], // the hand's cards, as many as the hand space has
     state: int,            // 0 present, 1 not in range, 2 board-blocked
     status: string,        // "not in range", "blocked by Q♠"
     bands: [GridBandData], // strategy views: the combo's mix
     heat: bool,            // value views: filled with `fill`, text in `ink`
     fill: color,
     ink: color,
-    lines: [string],       // "Bet 18  52%", "EV 24.10"
+    lines: [TileLineData], // Bet 18 52%, EV 24.10
     description: string,
 }
 
@@ -274,41 +287,113 @@ export component ComboDetail inherits Rectangle {
     }
 }
 
-// One tile: the two cards on a small face, the strategy bar (or the heat fill), the lines.
+// One tile: the cards on a small face, the strategy bar (or the heat fill), the lines. Its size is set by
+// ComboTiles; the content adapts: Body type when every line fits at that size, else Caption; then as many
+// lines as fit, and "+N" after the cards for the lines left out (the tooltip lists them all).
 component ComboTile inherits Rectangle {
     in property <ComboTileData> tile;
     border-radius: Radius.chip;
     border-width: Stroke.hairline;
     border-color: Border.subtle;
-    background: tile.state != 0 ? Surface.control : tile.heat ? tile.fill : Surface.raised;
+    background: tile.state == 2 ? GridColors.blocked : tile.state != 0 ? Surface.control : tile.heat ? tile.fill : Surface.raised;
     clip: true;
     accessible-role: AccessibleRole.text;
     accessible-label: tile.description;
     property <color> ink: tile.heat && tile.state == 0 ? tile.ink : Ink.primary;
+    property <bool> has-bar: tile.bands.length > 0;
+    property <length> pad: Space.xs;
+    property <length> gap: Space.xxs;
+    // Body when the cards, the bar and every line fit at Body's line height, else Caption.
+    property <bool> large: root.height >= 2 * pad + Type.line-body + 2 * gap
+        + (has-bar ? Space.lg + gap : 0px) + gap + tile.lines.length * Type.line-body
+        && root.width >= Size.control-h * 4;
+    property <length> line-h: large ? Type.line-body : Type.line-caption;
+    property <length> type-size: large ? Type.body : Type.caption;
+    property <length> chip-h: line-h + 2 * gap;
+    property <length> bar-h: has-bar ? (large ? Space.lg : Space.sm) : 0px;
+    property <int> fit: Math.max(0, Math.floor((root.height - 2 * pad - chip-h - gap - (has-bar ? bar-h + gap : 0px)) / line-h));
+    property <int> shown: Math.min(fit, tile.lines.length);
+    property <int> hidden: tile.lines.length - shown;
     VerticalLayout {
-        padding: Space.xs;
-        spacing: Space.xxs;
+        padding: pad;
+        spacing: gap;
         alignment: start;
         HorizontalLayout {
+            height: chip-h;
             spacing: Space.xxs;
-            alignment: start;
-            for c in [{ t: tile.high, c: tile.high-color }, { t: tile.low, c: tile.low-color }]: Rectangle {
-                width: Size.control-h + Space.xs;
-                height: Size.control-h;
+            Rectangle {
+                width: cards-row.preferred-width + 2 * Space.xs;
                 border-radius: Radius.chip;
                 border-width: Stroke.hairline;
                 border-color: Border.control;
                 background: CardColors.face;
-                Emphasis { text: c.t; color: c.c; horizontal-alignment: center; vertical-alignment: center; }
+                cards-row := HorizontalLayout {
+                    x: Space.xs;
+                    for c in tile.cards: Text {
+                        text: c.text;
+                        color: c.color;
+                        font-size: type-size;
+                        font-weight: Type.semibold;
+                        vertical-alignment: center;
+                    }
+                }
             }
-            if tile.state != 0: Caption { text: tile.status; vertical-alignment: center; overflow: elide; }
+            Rectangle { horizontal-stretch: 1; }
+            if hidden > 0: Text {
+                text: "+" + hidden;
+                color: root.ink;
+                font-size: Type.caption;
+                vertical-alignment: center;
+            }
         }
-        if tile.bands.length > 0: StrategyCell {
-            height: Space.lg;
+        if has-bar: StrategyCell {
+            height: bar-h;
             bands: tile.bands;
             border-radius: Radius.chip;
         }
-        for l in tile.lines: Caption { text: l; color: root.ink; overflow: elide; }
+        if tile.state != 0: Text {
+            text: tile.status;
+            color: tile.state == 2 ? GridColors.blocked-ink : Ink.muted;
+            font-size: Type.caption;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        VerticalLayout {
+            spacing: 0px;
+            for l[k] in tile.lines: Rectangle {
+                height: k < shown ? line-h : 0px;
+                if k < shown: HorizontalLayout {
+                    spacing: Space.xxs;
+                    if l.swatch: Rectangle {
+                        width: Space.sm;
+                        Rectangle {
+                            width: Space.sm;
+                            height: Space.sm;
+                            background: l.color;
+                            border-width: Stroke.hairline;
+                            border-color: Border.control;
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: l.label;
+                        color: root.ink;
+                        font-size: type-size;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: l.value;
+                        color: root.ink;
+                        font-size: type-size;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
     }
     if tile.state == 2: Path {
         viewbox-width: 10;
@@ -317,18 +402,19 @@ component ComboTile inherits Rectangle {
         stroke: GridColors.hatch.with-alpha(Opacity.overlay);
         stroke-width: Stroke.hairline;
     }
+    Tooltip { text: @markdown("\{tile.description}"); }
 }
 
 export component ComboTiles inherits Rectangle {
     in property <string> title;            // "AKs"
-    in property <[ComboTileData]> tiles;   // this page (up to 4)
-    in property <string> pager;            // "1/3"; "" when everything fits one page
+    in property <[ComboTileData]> tiles;   // every combo of the class
+    in property <int> columns: 0;          // the app core's grid (gs::app::tile_grid); 0 = none
+    in property <int> rows: 0;
     in property <bool> frozen: false;      // ⌥ holds the tiles
     in property <string> empty-text: "Hover a hand in the grid";
-    callback page-requested(int /* -1 previous, +1 next */);
-    out property <length> previous-x: prev.absolute-position.x + prev.width / 2;
-    out property <length> next-x: next.absolute-position.x + next.width / 2;
-    out property <length> pager-y: prev.absolute-position.y + prev.height / 2;
+    // Each tile's window rectangle (logical px) as it is laid out: for the gate's probes when `report` is on.
+    in property <bool> report: false;
+    callback tile-placed(int /* index */, length /* x */, length /* y */, length /* width */, length /* height */);
 
     background: Surface.raised;
     border-radius: Radius.panel;
@@ -340,8 +426,10 @@ export component ComboTiles inherits Rectangle {
 
     private property <length> head-h: Size.control-h;
     private property <length> gap: Space.xs;
-    private property <length> tw: (root.width - 3 * gap) / 2;
-    private property <length> th: (root.height - head-h - 3 * gap) / 2;
+    private property <int> cols: Math.max(1, columns);
+    private property <int> rws: Math.max(1, rows);
+    private property <length> tw: (root.width - (cols + 1) * gap) / cols;
+    private property <length> th: (root.height - head-h - (rws + 1) * gap) / rws;
 
     HorizontalLayout {
         x: gap;
@@ -356,25 +444,6 @@ export component ComboTiles inherits Rectangle {
             color: Status.warning;
             vertical-alignment: center;
         }
-        prev := Rectangle {
-            width: Size.control-h;
-            visible: pager != "";
-            accessible-role: AccessibleRole.button;
-            accessible-label: "Previous combos";
-            accessible-action-default => { root.page-requested(-1); }
-            Body { text: "‹"; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { clicked => { root.page-requested(-1); } }
-        }
-        Caption { visible: pager != ""; text: pager; vertical-alignment: center; }
-        next := Rectangle {
-            width: Size.control-h;
-            visible: pager != "";
-            accessible-role: AccessibleRole.button;
-            accessible-label: "Next combos";
-            accessible-action-default => { root.page-requested(1); }
-            Body { text: "›"; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { clicked => { root.page-requested(1); } }
-        }
     }
     if tiles.length == 0: Body {
         y: head-h;
@@ -385,10 +454,15 @@ export component ComboTiles inherits Rectangle {
         vertical-alignment: center;
     }
     for t[i] in tiles: ComboTile {
-        x: gap + Math.mod(i, 2) * (tw + gap);
-        y: head-h + gap + Math.floor(i / 2) * (th + gap);
+        x: gap + Math.mod(i, cols) * (tw + gap);
+        y: head-h + gap + Math.floor(i / cols) * (th + gap);
         width: tw;
         height: th;
         tile: t;
+        property <{x: length, y: length, w: length, h: length}> geo: root.report ? {
+            x: self.absolute-position.x, y: self.absolute-position.y, w: self.width, h: self.height
+        } : { x: 0, y: 0, w: 0, h: 0 };
+        init => { if (root.report) { root.tile-placed(i, geo.x, geo.y, geo.w, geo.h); } }
+        changed geo => { if (root.report) { root.tile-placed(i, geo.x, geo.y, geo.w, geo.h); } }
     }
 }

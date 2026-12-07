@@ -9,8 +9,8 @@
 //    Refresh) and the graph slot's values table;
 //  * "Select data to display" (data_buttons: the strategy views and a Range / Equity / EV row per seat) and
 //    the options (refresh on click; the weight modes and suit rows disabled until U15 / U7);
-//  * the action boxes, the combo tiles of GridInteraction::detail_class() (paged, ⌥ freeze) and the right
-//    column's tabs, Range Explorer (a frame until U7) | Combos (the per-combo table: sort, Copy).
+//  * the action boxes, the combo tiles of GridInteraction::detail_class() (all at once, ⌥ freeze) and the
+//    right column's tabs, Range Explorer (a frame until U7) | Combos (the per-combo table: sort, Copy).
 //
 // The logic is the app core's (src/app/views.hpp, grid_model.hpp, pk_grid.hpp, pk_combo.hpp); this class
 // only converts and wires. The document window (document.cpp) calls bind() once and apply_*() when the
@@ -43,11 +43,13 @@ enum : int {
   kSeat0 = 10,     // + 3 seat + {0 Range, 1 Equity, 2 EV}
   kOption0 = 40,   // + i: the options checkboxes
   kSuit0 = 50,     // + 4 row + {♠ ♥ ♦ ♣}
-  kRefresh = 60, kBoardButton = 61, kNodeId = 62, kTilesPrev = 63, kTilesNext = 64,
+  kRefresh = 60, kBoardButton = 61, kNodeId = 62,
   kTab0 = 65,      // + i: Range Explorer, Combos
   kFrameCombo = 70, kFrameRunouts = 71, kGraph = 72, kNodeInfo = 73, kLine = 74,
   kBoardCard0 = 80,  // + i
-  kCount = 100,
+  kTile0 = 100,      // + i: the combo tiles, as laid out (ComboTiles.tile-placed); up to kTileProbes
+  kTileProbes = 64,
+  kCount = kTile0 + kTileProbes,
 };
 }  // namespace views_slot
 
@@ -98,7 +100,6 @@ class BrowserViews {
   const gs::app::ComboTable& combo_table() const { return combo_table_; }
   int context_cell() const { return context_cell_; }
   int dock_tab() const { return dock_tab_; }
-  int tiles_page() const { return tiles_page_; }
   std::vector<int> folded() const { return folded_; }
 
   // The context menu's commands (also what the gate runs on macOS, where the menu is a native popup).
@@ -138,8 +139,6 @@ class BrowserViews {
   gs::app::ComboTable combo_table_;  // the shown table (Copy, header clicks)
   int context_cell_ = -1;            // the cell a right click opens the menu for (the last hovered)
   int dock_tab_ = gs::app::kDockCombosTab;
-  int tiles_class_ = -1;  // the class the tiles show; a new class starts at page 0
-  int tiles_page_ = 0;
   int probe_epoch_ = 0;
   std::vector<int> folded_;
   // Starting ranges per seat for Show Folded Hands, cached per source. A weak reference, not an address: a

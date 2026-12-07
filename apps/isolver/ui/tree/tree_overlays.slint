@@ -11,11 +11,12 @@
 //   SaveRange    Save… (and the editor's Save current range): the file name in the Ranges folder
 // Each is always present and only visible when open, so its geometry can be probed. On the design tokens
 // (both themes). The grid is one hand-space view (RangeGrid, 169 classes); the tiles take any number of
-// combos per class (pairs 6, suited 4, offsuit 12, paged by four), so another hand space plugs in here.
+// combos per class, all at once in the app core's grid (suited 2 x 2, pairs 3 x 2, offsuit 4 x 3;
+// gs::app::tile_grid), so another hand space plugs in here.
 import { LineEdit, TextEdit, ScrollView, Slider } from "std-widgets.slint";
 import {
     Surface, Ink, Border, Accent, Status, GridColors, CardColors, DataColors, Space, Radius, Stroke, Size, Type,
-    Opacity, Body, Caption, Emphasis, PanelHeader, Title, Tone, PkButton, PkTab, ButtonVariant, LegendBar
+    Opacity, Body, Caption, Emphasis, PanelHeader, Tone, PkButton, PkTab, ButtonVariant, LegendBar
 } from "../tokens/tokens.slint";
 import { RangeGrid } from "../components/range_grid.slint";
 import { CardPicker } from "../components/card_picker.slint";
@@ -93,9 +94,15 @@ component SquareButton inherits PkButton {
     width: Size.control-h + Space.xs;
 }
 
-// One combo tile: its cards in the suit colours, filled from the bottom by the weight (as the grid).
+// One combo tile: its cards in the suit colours, filled from the bottom by the weight (as the grid). The
+// type steps down with the tile (Title, Body, Caption) so the cards and the weight line always fit.
 component ComboTile inherits Rectangle {
     in property <TreeComboTile> tile;
+    property <length> pad: Space.sm;
+    property <int> step: root.height >= 2 * pad + Type.line-title + Type.line-body ? 2
+                       : root.height >= 2 * Space.xs + Type.line-body + Type.line-caption ? 1 : 0;
+    property <length> card-size: step == 2 ? Type.title : step == 1 ? Type.body : Type.caption;
+    property <length> text-size: step == 0 ? Type.caption : Type.body;
     background: tile.blocked ? GridColors.blocked : GridColors.nir;
     border-width: Stroke.hairline;
     border-color: GridColors.line;
@@ -108,17 +115,29 @@ component ComboTile inherits Rectangle {
         background: DataColors.range-ramp.length > 0 ? DataColors.range-ramp[DataColors.range-ramp.length - 1] : GridColors.taken;
     }
     VerticalLayout {
-        padding: Space.sm;
+        padding: step == 2 ? pad : Space.xs;
         alignment: space-between;
         HorizontalLayout {
             alignment: start;
             for c in tile.cards: HorizontalLayout {
-                Title { text: c.rank; color: GridColors.ink; }
-                Title { text: ["♣", "♦", "♥", "♠"][c.suit]; color: c.suit < DataColors.suits.length ? DataColors.suits[c.suit] : GridColors.ink; }
+                Text { text: c.rank; color: GridColors.ink; font-size: card-size; font-weight: Type.semibold; }
+                Text {
+                    text: ["♣", "♦", "♥", "♠"][c.suit];
+                    color: c.suit < DataColors.suits.length ? DataColors.suits[c.suit] : GridColors.ink;
+                    font-size: card-size;
+                    font-weight: Type.semibold;
+                }
             }
         }
-        Body { text: tile.blocked ? "blocked" : "weight " + tile.text; color: GridColors.ink; }
+        Text {
+            text: tile.blocked ? "blocked" : "weight " + tile.text;
+            color: GridColors.ink;
+            font-size: text-size;
+            overflow: elide;
+        }
     }
+    property <string> tip: tile.name + ": " + (tile.blocked ? "blocked by the board" : "weight " + tile.text);
+    Tooltip { text: @markdown("\{root.tip}"); }
 }
 
 export component RangeSheet inherits Backdrop {
@@ -152,10 +171,6 @@ export component RangeSheet inherits Backdrop {
 
     // The open pull-down (-1 = none).
     in-out property <int> open-menu: -1;
-    private property <int> tile-page: 0;
-    private property <int> tile-pages: Math.max(1, Math.ceil(TreeState.sheet-tiles.length / 4));
-    private property <string> tiles-title: TreeState.sheet-tiles-title;
-    changed tiles-title => { root.tile-page = 0; }
 
     private property <int> text-rev: TreeState.sheet-text-rev;
     changed text-rev => { te.text = TreeState.sheet-text; }
@@ -408,7 +423,7 @@ export component RangeSheet inherits Backdrop {
                             }
                         }
                     }
-                    // The hovered class's combo tiles (2 x 2, paged).
+                    // The hovered class's combo tiles, all at once in the app core's grid.
                     VerticalLayout {
                         spacing: Space.xs;
                         HorizontalLayout {
@@ -419,9 +434,6 @@ export component RangeSheet inherits Backdrop {
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
                             }
-                            if root.tile-pages > 1: SquareButton { text: "‹"; enabled: root.tile-page > 0; clicked => { root.tile-page -= 1; } }
-                            if root.tile-pages > 1: Caption { text: (root.tile-page + 1) + "/" + root.tile-pages; vertical-alignment: center; }
-                            if root.tile-pages > 1: SquareButton { text: "›"; enabled: root.tile-page + 1 < root.tile-pages; clicked => { root.tile-page += 1; } }
                         }
                         tiles := Rectangle {
                             height: Size.control-h * 7;
@@ -433,13 +445,13 @@ export component RangeSheet inherits Backdrop {
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
+                            property <int> cols: Math.max(1, TreeState.sheet-tile-columns);
+                            property <int> rws: Math.max(1, TreeState.sheet-tile-rows);
                             for t[i] in TreeState.sheet-tiles: ComboTile {
-                                private property <int> k: i - root.tile-page * 4;
-                                visible: k >= 0 && k < 4;
-                                x: Math.mod(Math.max(k, 0), 2) * parent.width / 2;
-                                y: Math.floor(Math.max(k, 0) / 2) * parent.height / 2;
-                                width: parent.width / 2;
-                                height: parent.height / 2;
+                                x: Math.mod(i, parent.cols) * parent.width / parent.cols;
+                                y: Math.floor(i / parent.cols) * parent.height / parent.rws;
+                                width: parent.width / parent.cols;
+                                height: parent.height / parent.rws;
                                 tile: t;
                             }
                         }

@@ -15,6 +15,7 @@
 #include "app/cards.hpp"
 #include "app/commands.hpp"
 #include "app/file_io.hpp"
+#include "app/pk_combo.hpp"
 #include "app/settings.hpp"
 #include "app/spot_document.hpp"
 #include "app/views.hpp"
@@ -174,6 +175,18 @@ struct Gate {
   std::string u4b_folded_path = "X/B18";
   int u4b_row = 0, u4b_other = 1, u4b_palette_before = 0;
   ViewsProbeRect probe(int slot) const { return views_probe(vb(), slot); }
+  // Moves the pointer to the centre of grid cell `cell` (the grid's columns from the model, rows from the
+  // count).
+  void hover_cell(int cell) {
+    if (cell < 0) return;
+    const auto& v = vb();
+    const auto gr = v.get_geometry().grid;
+    const int cols = std::max(1, int(v.get_grid_columns()));
+    const int rows = std::max(1, (int(v.get_grid_cells()->row_count()) + cols - 1) / cols);
+    win(A).dispatch_pointer_move_event(slint::LogicalPosition(
+        slint::Point<float>{gr.x + (float(cell % cols) + 0.5f) * gr.width / float(cols),
+                            gr.y + (float(cell / cols) + 0.5f) * gr.height / float(rows)}));
+  }
   // L2.
   int l2_cell = -1;
   bool l2_ok = false, l2_hover_before = true;
@@ -1303,8 +1316,8 @@ void Gate::build_steps() {
   // ---- end S2 U4b ----------------------------------------------------------------------------------------
   // ---- L2: the Browser layout (ui_layout_plan.md §3.2) ---------------------------------------------------
   // The three columns and the top row where Pio puts them, the node info box (heading, node id, Board, pot,
-  // stacks, Refresh), the data buttons and options, the combo tiles with their pager, the board's card chips,
-  // the node id's copies; then screenshots of each data view, the turn and the picker in both themes.
+  // stacks, Refresh), the data buttons and options, the combo tiles (every combo at once), the board's card
+  // chips, the node id's copies; then screenshots of each data view, the turn and the picker in both themes.
   // The proportions are checked at the gate's usual 1280 x 840 whatever size the window manager gave the
   // window (a tiling manager such as AeroSpace tiles it to half a screen); the size is restored after L2.
   add("l2-size", [this] {
@@ -1435,42 +1448,97 @@ void Gate::build_steps() {
     info("l2-node-link", linked ? "Copy Link to Node '" + link + "'"
                                 : "Copy Link to Node: no saved solution in the gate's job (status message instead)");
     A->window()->invoke_copy_to_clipboard(slint::SharedString(saved_clipboard));
-    // Tiles: hover an offsuit class in the range (12 combos: three pages of four).
-    const auto& v = vb();
-    const auto cells = v.get_grid_cells();
-    l2_cell = -1;
-    for (int k = 0; k < int(cells->row_count()) && l2_cell < 0; ++k)
-      if (gs::app::class_table()[size_t(k)].kind == gs::app::ClassKind::kOffsuit && cells->row_data(size_t(k))->state == 0)
-        l2_cell = k;
-    const auto gr = v.get_geometry().grid;
-    const int n = v.get_grid_columns();
-    if (l2_cell >= 0)
-      win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{
-          gr.x + (float(l2_cell % n) + 0.5f) * gr.width / float(n), gr.y + (float(l2_cell / n) + 0.5f) * gr.height / float(n)}));
     return true;
   });
-  add("l2-tiles", [this] {
+  // Combo tiles: every combo of the hovered class in one grid (user decision at the L2 + L4 integration), in
+  // the app core's shape (gs::app::tile_grid: suited 2 x 2, pair 3 x 2, offsuit 4 x 3). Hover a class of each
+  // kind in the acting range; each tile (ViewsProbe kTile0 + i, as laid out) must lie inside the tiles panel
+  // and not overlap another. Then ⌥: the tiles stay on the class while the pointer moves to another one.
+  for (const gs::app::ClassKind kind :
+       {gs::app::ClassKind::kSuited, gs::app::ClassKind::kPair, gs::app::ClassKind::kOffsuit}) {
+    const std::string kn = kind == gs::app::ClassKind::kSuited ? "suited"
+                           : kind == gs::app::ClassKind::kPair ? "pair"
+                                                               : "offsuit";
+    add("l2-tiles-hover-" + kn, [this, kind] {
+      const auto& v = vb();
+      const auto cells = v.get_grid_cells();
+      l2_cell = -1;
+      for (int k = 0; k < int(cells->row_count()) && l2_cell < 0; ++k)
+        if (gs::app::class_table()[size_t(k)].kind == kind && cells->row_data(size_t(k))->state == 0)
+          l2_cell = k;
+      for (int k = 0; k < int(cells->row_count()) && l2_cell < 0; ++k)  // none in range: any of the kind
+        if (gs::app::class_table()[size_t(k)].kind == kind) l2_cell = k;
+      hover_cell(l2_cell);
+      return true;
+    });
+    add("l2-tiles-" + kn, [this, kn] {
+      if (waited < 2) return false;
+      const auto& v = vb();
+      const std::string name = l2_cell >= 0 ? gs::app::class_table()[size_t(l2_cell)].name : "-";
+      const int n = int(v.get_tiles()->row_count());
+      const int want = l2_cell >= 0 ? gs::app::class_table()[size_t(l2_cell)].count : -1;
+      const gs::app::TileGrid g = gs::app::tile_grid(want);
+      const auto panel = v.get_geometry().tiles;
+      int inside = 0, overlaps = 0;
+      float tw = 0, th = 0;
+      std::vector<ViewsProbeRect> rects;
+      for (int i = 0; i < n && i < views_slot::kTileProbes; ++i) {
+        const ViewsProbeRect r = probe(views_slot::kTile0 + i);
+        rects.push_back(r);
+        tw = r.w, th = r.h;
+        inside += r.valid() && r.x >= panel.x - 0.5f && r.y >= panel.y - 0.5f &&
+                  r.x + r.w <= panel.x + panel.width + 0.5f && r.y + r.h <= panel.y + panel.height + 0.5f;
+      }
+      for (size_t a = 0; a < rects.size(); ++a)
+        for (size_t b = a + 1; b < rects.size(); ++b)
+          overlaps +=
+              rects[a].x + rects[a].w > rects[b].x + 0.5f && rects[b].x + rects[b].w > rects[a].x + 0.5f &&
+              rects[a].y + rects[a].h > rects[b].y + 0.5f && rects[b].y + rects[b].h > rects[a].y + 0.5f;
+      const bool ok = l2_cell >= 0 && std::string(v.get_tiles_title()) == name && n == want &&
+                      v.get_tiles_columns() == g.columns && v.get_tiles_rows() == g.rows && inside == n &&
+                      overlaps == 0;
+      record("l2-tiles-" + kn, ok,
+             "hover " + name + " -> " + std::to_string(n) + " tiles of " + std::to_string(want) + " in " +
+                 std::to_string(v.get_tiles_columns()) + " x " + std::to_string(v.get_tiles_rows()) +
+                 " (core " + std::to_string(g.columns) + " x " + std::to_string(g.rows) + "), " +
+                 std::to_string(inside) + " inside the panel " + std::to_string(int(panel.width)) + " x " +
+                 std::to_string(int(panel.height)) + ", " + std::to_string(overlaps) + " overlapping; tile " +
+                 std::to_string(int(tw)) + " x " + std::to_string(int(th)));
+      shot(win(A), "l2_tiles_" + kn + ".png");
+      if (kn == "offsuit") l2_ok = true;
+      return true;
+    });
+  }
+  // ⌥ freeze: with Alt held the pointer moves to another class and the tiles stay; let go, they follow.
+  add("l2-tiles-freeze", [this] {
+    l2_detail = gs::app::class_table()[size_t(std::max(l2_cell, 0))].name;
+    events.clear();
+    win(A).dispatch_key_press_event(u8(kc::Alt));
+    hover_cell(l2_cell == 0 ? 1 : 0);  // AA (or AKs)
+    return true;
+  });
+  add("l2-tiles-frozen", [this] {
     if (waited < 2) return false;
     const auto& v = vb();
-    const std::string name = l2_cell >= 0 ? gs::app::class_table()[size_t(l2_cell)].name : "-";
-    l2_ok = l2_cell >= 0 && std::string(v.get_tiles_title()).starts_with(name) && v.get_tiles()->row_count() > 0 &&
-            v.get_tiles()->row_count() <= 4;
-    l2_detail = "hover " + name + " -> tiles '" + std::string(v.get_tiles_title()) + "', " +
-                std::to_string(v.get_tiles()->row_count()) + " on page '" + std::string(v.get_tiles_pager()) + "'";
-    shot(win(A), "l2_tiles_hover.png");
-    events.clear();
-    const auto next = probe(views_slot::kTilesNext);
-    if (std::string(v.get_tiles_pager()).empty() || !next.valid()) return true;
-    click(win(A), next.cx(), next.cy());
+    const std::string held(v.get_tiles_title());
+    const bool marked = v.get_combo_frozen();  // the tiles' "frozen (⌥)" note
+    const bool frozen = marked && held == l2_detail && v.get_tiles()->row_count() > 0;
+    win(A).dispatch_key_release_event(u8(kc::Alt));
+    hover_cell(l2_cell == 0 ? 1 : 0);
+    l2_ok = frozen;
+    l2_detail = "⌥ held, pointer on " + gs::app::class_table()[size_t(l2_cell == 0 ? 1 : 0)].name +
+                " -> tiles '" + held + "' (" + (marked ? "frozen" : "NOT frozen") + ")";
     return true;
   });
-  add("l2-tiles-page", [this] {
-    if (waited < 1) return false;
+  add("l2-tiles-unfrozen", [this] {
+    if (waited < 2) return false;
     const auto& v = vb();
-    const bool paged = std::string(v.get_tiles_pager()).empty() ||
-                       (saw("tiles-page:1") && A->views().tiles_page() == 1 && std::string(v.get_tiles_pager()).starts_with("2/"));
-    record("l2-tiles", l2_ok && paged, l2_detail + (std::string(v.get_tiles_pager()).empty() ? "" : "; next -> page '" +
-                                                    std::string(v.get_tiles_pager()) + "'"));
+    const std::string want = gs::app::class_table()[size_t(l2_cell == 0 ? 1 : 0)].name;
+    const bool follows = !v.get_combo_frozen() && std::string(v.get_tiles_title()) == want;
+    record("l2-tiles-freeze", l2_ok && follows,
+           l2_detail + "; ⌥ let go -> tiles '" + std::string(v.get_tiles_title()) + "' (" +
+               std::to_string(v.get_tiles()->row_count()) + " tiles, " +
+               std::to_string(v.get_tiles_columns()) + " x " + std::to_string(v.get_tiles_rows()) + ")");
     // Options: "Update the tiles on click only" is the refresh-on-hover setting, inverted.
     l2_hover_before = app.settings().data.refresh_on_hover;
     events.clear();
