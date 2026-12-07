@@ -370,6 +370,25 @@ TEST(hand_rank_matches_categories) {
     threw = true;
   }
   CHECK(threw);
+  // A mask bit at 52 or above is rejected (it would index past OMPEval's card table), as are 8 cards.
+  for (const gs::CardMask bad : {gs::CardMask{1} << 52, gs::CardMask{1} << 60, gs::CardMask{1} << 63,
+                                 gs::card_bit(0) | (gs::CardMask{1} << 55), gs::CardMask{0xFF}}) {
+    threw = false;
+    try {
+      gs::hand_rank(bad);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    CHECK(threw);
+  }
+  threw = false;
+  try {
+    const std::array<Card, 1> out_of_range = {Card(52)};
+    gs::hand_rank(std::span<const Card>(out_of_range));
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
 }
 
 TEST(hand_categories_straight_windows) {

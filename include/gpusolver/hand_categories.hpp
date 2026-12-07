@@ -23,6 +23,7 @@ namespace gs {
 // ---- Hand ranks (OMPEval) ----
 // 16-bit hand value of 0 to 7 distinct cards: higher is better; hands with fewer than five cards count a
 // missing card as the worst kicker (K < KQJT8 < A < AK < ...). Categories: hand_class(rank).
+// std::invalid_argument for more than 7 cards, a mask bit at 52 or above, or (span) a repeated card.
 uint16_t hand_rank(CardMask cards);
 uint16_t hand_rank(std::span<const Card> cards);
 enum class HandClass : uint8_t {  // OMPEval's categories (rank / 4096); no cards rank as the lowest high card

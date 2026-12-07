@@ -78,8 +78,8 @@ struct Categories {
   // v0.2 additions (W1)
   U8Vec draw_class;  // 1326: draw_class_of(draws) (kNoCategory for blocked combos)
 };
-// Classifies every combo on a 3-5 card board (card indices, display suits); kInvalidArgument for another
-// length or a repeated card. E6 implements it; until then kUnsupported.
+// Classifies every combo on a 3-5 card board (card indices, display suits). Implemented (E6);
+// kInvalidArgument for another length, a repeated card or a card outside 0-51.
 Categories classify_board(const I32Vec& board) noexcept;  // v0.2
 
 }  // namespace gs::api

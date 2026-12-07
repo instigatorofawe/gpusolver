@@ -62,6 +62,7 @@ std::vector<Card> to_cards(const std::vector<int32_t>& board) {
 // Hand ranks
 // ---------------------------------------------------------------------------------------------------------
 uint16_t hand_rank(CardMask cards) {
+  if (cards >> kNumCards) throw std::invalid_argument("hand_rank: a card bit outside 0-51");
   if (std::popcount(cards) > 7) throw std::invalid_argument("hand_rank: more than 7 cards");
   omp::Hand h = omp::Hand::empty();
   for (CardMask m = cards; m; m &= m - 1) h += omp::Hand(unsigned(std::countr_zero(m)));

@@ -223,7 +223,17 @@ TEST(api_e6_nodeview_categories_hu) {
   const NodeView d8 = b->node(q);
   check_categories(c8, "turn 8c");
   check_categories(d8, "turn 8d");
-  CHECK(c8.resolved_path != d8.resolved_path || c8.header.path != d8.header.path);
+  // Both resolve to the same solved instance (so one of them is reached through the isomorphism), while each
+  // header keeps its own display card: the categories below come from the display board, not the solved one.
+  CHECK(!c8.resolved_path.empty());
+  CHECK(d8.resolved_path == c8.resolved_path);
+  CHECK(c8.header.path != c8.resolved_path || d8.header.path != d8.resolved_path);
+  CHECK_EQ(c8.header.board.size(), size_t(4));
+  CHECK_EQ(d8.header.board.size(), size_t(4));
+  if (c8.header.board.size() == 4 && d8.header.board.size() == 4) {
+    CHECK_EQ(int(c8.header.board[3]), int(*gs::parse_card("8c")));
+    CHECK_EQ(int(d8.header.board[3]), int(*gs::parse_card("8d")));
+  }
   const std::array<uint8_t, 4> swap_cd = {1, 0, 2, 3};
   int bad = 0;
   if (c8.made_category.size() == size_t(kNumCombos) && d8.made_category.size() == size_t(kNumCombos))
