@@ -46,7 +46,7 @@ Three layers. **Only layer 1 holds literals.** Layer 2 maps the active theme (`T
 | Group | Tokens |
 |---|---|
 | Neutrals | `n0 #FFFFFF`, `n50 #F7F7F7`, `n100 #F0F0F0`, `n125 #E6E6E6`, `n150 #E1E1E1`, `n200 #D5D5D5`, `n300 #ADADAD`, `n400 #9A9A9A`, `n450 #888888`, `n500 #7A7A7A`, `n550 #6D6D6D`, `n600 #666666`, `n650 #6A6A6A`, `n680 #5E5E5E`, `n700 #5A5A5A`, `n750 #4A4A4A`, `n800 #3A3A3A`, `n850 #303030`, `n900 #262626`, `n950 #1E1E1E`, `n975 #171717`, `n1000 #000000` |
-| Brand / status | `blue-win #0078D7`, `blue-link #0066CC`, `blue-ios #4C8DFF`, `yellow #FFFF00`, `yellow-25 #FFFF0040`, `amber #FFD54A`, `teal #2AD4C8`, `red-600 #C42B1C`, `red-300 #FF8A80`, `card-face #ECECEC`, `folded-dark #C8C8C8` |
+| Brand / status | `blue-win #0078D7`, `blue-link #0066CC`, `blue-ios #4C8DFF`, `yellow #FFFF00`, `yellow-25 #FFFF0040`, `amber #FFD54A`, `amber-50 #FFF4CE` (L1), `amber-700 #8A6100` (L3), `amber-900 #5A4A1E` (L1), `teal #2AD4C8`, `red-600 #C42B1C`, `red-300 #FF8A80`, `card-face #ECECEC`, `folded-dark #C8C8C8` |
 | Data-colour defaults (placeholders until C++ pushes `DataColors`) | `warm-fold`, `warm-check`, `warm-bet-s0..s5`, `warm-allin`; `heat-red-green-0..8`; `heat-yellow-range-0..3` (+ `yellow`); `suit4-club/diamond/heart/spade` |
 | Type sizes | `size-10 10px`, `size-12 12px`, `size-14 14px`, `size-18 18px`, `size-24 24px` (5 levels) |
 | Weights | `regular 400`, `semibold 600` (700 reserved; existing 700 uses migrate to 600) |
@@ -55,7 +55,7 @@ Three layers. **Only layer 1 holds literals.** Layer 2 maps the active theme (`T
 | Radii | `r0 0px`, `r1 2px`, `r2 4px`, `r3 6px` (plus pill = `height / 2`, computed) |
 | Strokes | `hairline 1px`, `thick 2px` |
 | Sizes | `control-h 22px` (Pio buttons ≈ 23), `row-h 20px`, `toolbar-h 28px`, `icon 16px`, `cell-gap 1px` |
-| Opacity | `dimmed 0.25`, `disabled 0.4`, `overlay 0.25` |
+| Opacity | `dimmed 0.25`, `disabled 0.4`, `overlay 0.25`, `inactive 0.6` (L3: a group that does not apply, such as a street box before the board's street) |
 
 Data colours (action presets, heat ramps, suits) stay in C++ (`src/app/palette.cpp`, §2.5) because they depend on presets, user overrides, and node actions.
 
@@ -67,6 +67,7 @@ Data colours (action presets, heat ramps, suits) stay in C++ (`src/app/palette.c
 | `Surface.raised` | `#FFFFFF` | `#262626` | separated panels, popovers, cards |
 | `Surface.sunken` | `#FFFFFF` | `#171717` | fields, lists, log, tables |
 | `Surface.control` | `#E1E1E1` | `#303030` | buttons, chips |
+| `Surface.scrim` / `Surface.shadow` | `#000000` @ 25% | `#000000` @ 25% | L3: the dimming behind an in-window sheet, a sheet's drop shadow |
 | `Ink.primary` | `#000000` | `#E6E6E6` | primary text |
 | `Ink.muted` | `#6D6D6D` | `#9A9A9A` | captions, secondary labels |
 | `Ink.link` | `#0066CC` | `#4C8DFF` | links |
@@ -77,6 +78,8 @@ Data colours (action presets, heat ramps, suits) stay in C++ (`src/app/palette.c
 | `Accent.base` | `#0078D7` | `#4C8DFF` | primary button, selection, pinned outline |
 | `Accent.focus` | `#0078D7` | `#FFD54A` | keyboard focus ring |
 | `Status.danger` | `#C42B1C` | `#FF8A80` | validation errors, danger buttons |
+| `Status.warning` | `#8A6100` | `#FFD54A` | L3: warning text and the amber underline of a field accepted with a note (4.9:1 on `#F0F0F0`) |
+| `Status.warning-surface` | `#FFF4CE` | `#5A4A1E` | L1: background of a warning bar (the stale-tree bar); text on it is `Ink.primary` |
 | `GridColors.line` | `#000000` | `#000000` | 1 px grid lines in both themes |
 | `GridColors.nir` | `#666666` | `#4A4A4A` | not-in-range non-pair cells |
 | `GridColors.nir-pair` | `#888888` | `#5E5E5E` | not-in-range pocket pair cells |
