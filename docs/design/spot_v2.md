@@ -87,6 +87,9 @@ A rule naming a position the seat count does not have never matches (check_spot 
   be an optional list after the blinds.
 - **Antes** `ante {mode, amount}`: `each` = every seat posts `amount`; `bb` = the big blind posts it (a short
   BB posts the ante first). Antes are dead money: in the pot, never part of a street bet, never returned.
+  Settlement (`gs::settle_pots`, mc2.md §4) puts all antes in the main pot, which every live seat may win,
+  including a seat all-in for part of its own ante: right for `bb` antes; for `each` antes standard side-pot
+  treatment would let that seat win only what it matched from each opponent (open, mc2.md §7 question 4).
 - **Rake** `rake {pct, cap, no_flop_no_drop, cap_tiers}`. Default none: the reference game is rake-free (user
   decision 2026-12-07, §9.1 #3). `cap` null = uncapped (0 means no rake, naturally). With
   `no_flop_no_drop` (default true) a hand that ends preflop by folds is not raked; a preflop all-in that sees a

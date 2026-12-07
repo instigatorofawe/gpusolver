@@ -294,7 +294,7 @@ Games" (NIPS).
 - One iteration = one traversal per seat in fixed seat order (2 / 6 / 9 / 10 traversals).
 - Each traversal draws a **fresh full deal**: all n hole-card pairs and 5 board cards from one deck. Card
   removal between all players, folders included, is exact. Per deal: n 7-card ranks (OMPEval through
-  `gs::BoardEval`, measured 2.5 ns each) and up to 3n hand indices for the bucket lookups (Waugh, 38-45 ns
+  `gs::BoardEval`, measured about 2 ns each) and up to 3n hand indices for the bucket lookups (Waugh, 38-45 ns
   each), computed once; a whole 6-max deal with all 18 indices costs 0.72-0.78 µs on one core (mc2.md §5.2).
 - Traverser nodes: every unpruned action. Other seats: one action sampled from the current strategy.
   Chance: sampled (the deal). Early exit when the traverser folds (utility −commit).
@@ -427,7 +427,7 @@ visits/s that is 0.5-2.8 h of table access alone; the 1.5-5 h shown adds deals, 
 bucket lookups (6 deals per iteration) and margin. The other rows are scaled the same way and are
 deliberately on the slow side of that arithmetic. Measured by MC2 (mc2.md §5.2): 6 deals with every rank and
 all 18 hand indices take about 4.5 µs per iteration on one core, about 1.25 core-hours for 1e9 iterations
-(5-6 minutes on 12-16 threads), a small share of the 1.5-5 h; a traversal indexes only the seats and
+(about 5-6 minutes on 12-16 threads), a small share of the 1.5-5 h; a traversal indexes only the seats and
 streets it reaches, so less in practice.
 
 These assume flat arrays, prefetch of children at traverser nodes, no hashing; a hashed implementation
