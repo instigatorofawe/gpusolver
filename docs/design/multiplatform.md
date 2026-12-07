@@ -182,14 +182,20 @@ therefore never need to be on the host during training.
     `--cpu-eval` reverts to the CPU path, bitwise unchanged). The CUDA river kernel gains evaluation modes
     (`GS_CUDA_RIVER_AVERAGE` and `GS_CUDA_RIVER_BEST_RESPONSE`), returning per-hand river-root rows for the CPU
     to sum in f64 while the CPU solves its own boards. Device evaluations match the CPU path within 1e-5 × pot
-    for totals and 5e-5 × pot per hand (measured ≤ 1.7e-6 in tests, ≤ 6.5e-8 over whole solves).
+    for totals and 5e-5 × pot per hand (measured for totals ≤ 1.7e-6 in tests, ≤ 6.5e-8 over whole solves;
+    per-hand ≤ 4.1e-6 in tests, ≤ 3.2e-7 over whole solves; `eng_gpu_br.md` §3, §6.3).
   * **On Metal:** evaluations stay on the CPU (unified memory is zero-copy, so a hybrid best response already
     costs what `cpu`'s does, ~50 ms on S3, and keeping it on the CPU leaves Metal bitwise unchanged).
   * **Per-half syncs remain for host-only reads** (`eng_followups.md §4`): `average_strategy` syncs the
-    cumulative half, `current_strategy` the regrets, `arena()` (saving `.isol`) both, and `set_average_strategy`
-    pushes the cumulative half to the device before a device evaluation. The resident layout keeps each river
-    node's regrets and cumulative strategy adjacent (`resident_layout.hpp`; separating them slowed S3 by ~4%
-    per iteration and was reverted in `7289ea2`).
+    cumulative half, `current_strategy` the regrets, `arena()` (saving `.isol`, including CUDA Full saves;
+    `v02_wave_a.md §3.2`) both, and `set_average_strategy` pushes the cumulative half to the device before a
+    device evaluation. The resident layout keeps each river node's regrets and cumulative strategy adjacent
+    (`resident_layout.hpp`; separating them slowed S3 by ~4% per iteration and was reverted in `7289ea2`).
+    * Whole-shard sync cost (still applies to `arena()`, measured on the box in `mp_p4b_tuning.md §6`): S3 at
+      f = 0.9 is 2.6 GB in 14,308 segments and takes ~187 ms with 4 parallel staging lanes (~220 ms with one).
+      PCIe is not the limit (~50 GB/s, ~1.3 ms per 64 MiB); the host `memcpy` between pinned staging and the
+      pageable arena is (DRAM-bound). The plan's "S4 at f = 0.35, about 4 GiB, roughly 0.2 s at PCIe speed"
+      underestimated it for the same reason.
   * **History and measured speedup on the box (`eng_gpu_br.md §6`):**
     * P4b (whole-shard sync of 2.6 GB on S3, DRAM-bound host memcpy): 235–271 ms per check; S3 wall time to
       0.3% pot with the PoC's 85 checks was 25.5 s (1.17× `cpu`'s 30.0 s).
@@ -198,7 +204,7 @@ therefore never need to be on the host during training.
     * **GPU best response + predicted check schedule (`eng_gpu_br.md`):** S3 QsJh2d best response **21.4–21.6 ms**
       per call (6.4–7.7× faster than main's 138–164 ms; 2× faster than `cpu`'s 43 ms), ms/iteration unchanged
       (32.85). Combined with `CheckSchedule` (power-law prediction skipping ~52% of checks across 17 runs /
-      466 crossings with 0 late crossings), S3 wall time with checks to 1 / 0.5 / 0.3% pot drops from
+      466 crossings with 0 late crossings — measured, not guaranteed), S3 wall time with checks to 1 / 0.5 / 0.3% pot drops from
       5.17 / 9.82 / 17.34 s to **2.89 / 4.31 / 6.40 s** (2.71×; **4.36×** `cpu`'s 27.91 s), and peak RSS
       drops from 2.06 GB to 0.78 GB (0.72 GiB) because the host copy of GPU boards is never touched. S4 QsJh2h:
       best response 569 → **89 ms**, 0.3% pot with checks 120.4 → **51.6 s** (2.33×), peak RSS 7.57 → 2.68 GiB.
@@ -481,8 +487,10 @@ PoC method (median of 3 interleaved runs on S3, 1 run on S4; "best pfs" = faster
   `cpu` path only ties pfs (153.8 vs 151.8 ms/it on S3 QsJh2d; 0.98–1.01× on S3, 0.85–1.16× on S4), whereas
   on the M4 Pro it is 2.1–2.75× faster. pfs runs at almost the same speed on both machines (fp32: 175.6 vs
   161 ms/it on S3 QsJh2d), while our `cpu` path runs 2.15–2.25× slower on the box (`pfs_box.md §5`). So the
-  regression is in our x86 code path. Scheduled after S3b: **x86 CPU profiling and optimization
-  (`eng/cpu-x86`, §8)**.
+  gap is specific to our code on this x86 machine. `pfs_box.md §5`'s unprofiled hypothesis is memory
+  bandwidth: our SIMD kernels stream the arena (M4 Pro unified memory vs desktop DDR5), while pfs does more
+  work per byte (making 16-bit storage an open lever). `eng/cpu-x86` profiles it after S3b (§8; user decision
+  2026-12-06/07).
 * **Measurement rule (user decision 2026-12-06/07, PLAN.md §6):** future measurements use **one run per
   configuration by default**, reserving repeated or interleaved runs for numbers close to a decision threshold,
   failing or disturbed runs, or suspected regressions.
@@ -682,7 +690,7 @@ hybrid solve of the same spot opens on the box. The tree fingerprint, spot key a
 | P5 | **Deprioritized (2026-12-06); after P4b and the first Slint waves.** Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves — wrapping the pre-existing POSIX-only `fsync` / `F_FULLFSYNC` in `src/gsol/gsol.cpp`, UTF-8 paths), clang-cl build, `isolver` (UTF-8 `argv` and paths through `wmain` or a UTF-8 code-page manifest; Ctrl-C through the CRT's SIGINT; Windows versions of the POSIX `sh` tests `isolver_sigint` and `isolver_rescue`), CUDA with MSVC host; CI on GitHub's Windows runners. SQLite builds from source everywhere (FetchContent amalgamation, no system package) and the `Store` already handles MSVC's `clock_cast<system_clock>` under `_WIN32` (`v02_e7b.md`) | one package | Windows (the box's dual boot): tests green; CUDA hybrid green on the RTX 5070 |
 | Engine follow-ups | CUDA `spot::estimate`, the automatic cpu/hybrid rule, process-wide device memory, per-half shard syncs, Linux nice-based G-QoS, `peak_rss_bytes` on Linux, load-sensitive macOS tests | one package (eng/followups) | **Done 2026-12-06** (eng_followups.md), merged with the GUI's S2: on the box `gpusolver_cuda_tests` 33/33 including the half-sync and shared-memory tests; S3 best response 270.8 → 157.8 ms per call, ms/iteration unchanged; Metal bitwise identical to main on S1-S3 and R2 |
 | GPU best response | CUDA evaluations (`best_response`, `current_values`, `root_values`, `average_cfv`) on resident shards (§5.2), `CheckSchedule` predicted check schedule in `bench/solve` and `JobCore` | one package (`eng/gpu-br`) | **Done 2026-12-06** (`eng_gpu_br.md`): S3 best response 138–164 → 21.4–21.6 ms (0 shard bytes moved), S3 wall time with checks to 0.3% pot 17.34 → 6.40 s (4.36× `cpu`), S4 120.4 → 51.6 s; `gpusolver_cuda_tests` 35/35, `gpusolver_tests` 237/237; Metal bitwise unchanged |
-| next (`eng/cpu-x86`) | **x86 CPU profiling and optimization** (added 2026-12-06/07, after S3b): on the Linux box `cpu` only ties postflop-solver (153.8 vs 151.8 ms/it on S3 QsJh2d) while beating it 2.3× on the M4 Pro; pfs runs at almost the same speed on both (`pfs_box.md §5`), so profile and optimize our x86 code path | one package | Profile breakdown on Ryzen 7 9700X; measurable speedup over `pfs` on S3/S4 |
+| next (`eng/cpu-x86`) | **x86 CPU profiling and optimization** (added 2026-12-06/07, after S3b): on the Linux box `cpu` only ties postflop-solver (153.8 vs 151.8 ms/it on S3 QsJh2d) while on the M4 Pro it is 2.35× faster per iteration (68.5 vs 161 ms/it, S3 QsJh2d) and 2.1–2.75× to target; pfs runs at almost the same speed on both (`pfs_box.md §5`), so profile and optimize our x86 code path | one package | A profile of S3 and S4 on the box; a target set with the user (proposed) |
 | later | **CUDA Graph replay** (§5.2, still a follow-up); unified-memory CUDA mode (Grace/GB10); adaptive CPU/GPU split and out-of-core streaming (§5.7, deferred); 16-bit GPU storage (§5.7, opt-in only); measured CUDA thresholds for the automatic backend (§5.7); a self-hosted CUDA runner if the box becomes always-on | – | – |
 
 Ordering with the GUI work (decided 2026-12-05): **P1–P4 come before Waves 2–3.** Changed 2026-12-06: the

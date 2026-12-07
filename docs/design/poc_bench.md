@@ -28,13 +28,14 @@ setting; `ISO=0` exists for experiments). Spots S3 / S4 on QsJh2d / QsJh2h.
   rotated by one position each run so no contender always follows the same predecessor. Each config gets
   `WARMUP` (1) discarded short runs right before its first timed run (binary in page cache, Metal shader
   cache, rayon start-up).
-- **Median, min kept (and 2026-12-06/07 default measurement policy).** For full PoC runs, the driver takes
-  the median over `RUNS` (3) as the headline (robust to one disturbed run) and keeps the min in parentheses
-  and in `speedups.csv` (`*_min`) as the "best achievable" view. A target not reached in some run makes the
-  median `n/r` (not reached), never a silently shorter median. **Project-wide default (user decision
-  2026-12-06/07, PLAN.md §6):** run **one run per configuration by default**, and use repeated or interleaved
-  runs only when close to a decision threshold, when a number fails or looks disturbed, or when a regression
-  is suspected (`pfs_box.md` used 3 interleaved rounds on S3 and 1 run on S4).
+- **Median, min kept (and 2026-12-06/07 default measurement policy).** `tools/poc/poc_run.py` defaults to
+  `RUNS=3`, which is the **PoC record's setting**: for full PoC runs, the driver takes the median over 3 runs
+  as the headline (robust to one disturbed run) and keeps the min in parentheses and in `speedups.csv`
+  (`*_min`) as the "best achievable" view. A target not reached in some run makes the median `n/r` (not
+  reached), never a silently shorter median. **Project-wide default for new measurements (user decision
+  2026-12-06/07, PLAN.md §6):** pass `RUNS=1` (**one run per configuration by default**), and use repeated or
+  interleaved runs only when close to a decision threshold, when a number fails or looks disturbed, or when a
+  regression is suspected (`pfs_box.md` used 3 interleaved rounds on S3 and 1 run on S4).
 - **Best pfs per target.** PLAN §0 says "best of fp32 and compressed": we pick the faster median per
   (spot, flop, target), and name it in the verdict table.
 - **Machine guards.** Before each timed run the driver waits until the 1-minute load average is below
