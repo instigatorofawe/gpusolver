@@ -448,8 +448,10 @@ struct TreeConfig { ...; std::vector<TreeEdit> edits; };  // empty = today's beh
 locks, `check_locks` / `apply_locks` / `clear_locks` / `get_locks`, Pio-2.0-style sliders
 (`adjust_lock_strategy`), lock-aware best responses with per-seat gains, isomorphism conflicts with a rebuild
 offer, locks in `.isol`; E10b adds setting a strategy without locking it (`"lock": false`, Pio's
-`set_strategy`) and exact symmetrization of locks under isomorphism. The design notes below are the research
-state of 2026-12-05; file:line references may have moved.*
+`set_strategy`) and exact symmetrization of locks under isomorphism. The stop rule is the primary metric or a
+seat's gain (`gain_pct_seat<i>`, `Targets::target_seat`) from constrained (lock-aware) best responses, not the
+unlocked player's exploitability (Interactions below). The design notes below are the research state of
+2026-12-05; file:line references may have moved.*
 
 **Need (Pio `lock_node`, `combo_lock_node`, `set_strategy`, `lock_line`):** fix a node's strategy for all
 hands or for selected combos, then re-solve.
