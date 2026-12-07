@@ -1,8 +1,11 @@
-// S2 U3: the toolkit side of Tab 1, "Tree building & calculation" (gui.md §2.3, §2.4 v0.1). One per
-// DocumentWindow; the Document owns it. It binds the window's TreeState global (ui/tree/tree_state.slint)
-// to the app core's TreeTabModel (src/app/tree_tab_model.hpp): fields, toggles, previews (RangeGridFeed),
+// S2 U3, L3: the toolkit side of the "Postflop Tree Building and Calculations" tab (gui.md §2.3, §2.4 v0.1).
+// One per DocumentWindow; the Document owns it. It binds the window's TreeState global
+// (ui/tree/tree_state.slint) to the app core's TreeTabModel (src/app/tree_tab_model.hpp): fields, toggles,
+// the seat rows and street boxes (built from the setup's seat and street lists), previews (RangeGridFeed),
 // the board picker (CardPickerFeed / BoardFeed), the range editor sheet, Load ▾ / Save… over the library's
-// Ranges folder, templates, Copy / Paste config, the Tree block's estimate and the state machine strip.
+// Ranges folder, the Trees folder list with Save current parameters, Copy / Paste config, the estimate (and
+// its Estimate tree size sheet), the job's state text, the exploitability line and the log of the right
+// column (the window's log model, shared).
 //
 // Commands it takes first (Document::command gives it first refusal): file.save_range_as, file.range:N
 // (into the active range field, or into the sheet when it is open), edit.undo / edit.redo while the sheet
@@ -25,6 +28,33 @@
 namespace isolver {
 
 class App;
+
+// TreeState.control-probes slots (ui/tree_tab.slint lists the same numbers): the gate's handles on the tab's
+// controls, each written by the control itself (TreeProbeSlot) wherever a repeated row put it.
+namespace tree_slot {
+enum : int {
+  kBuild = 0, kEstimate = 1, kGo = 2, kStop = 3, kCalc = 4, kBoardSelect = 5, kSwap = 6, kCopyConfig = 7,
+  kPaste = 8, kCopyJson = 9, kClearAll = 10, kTreeOnly = 11, kSizesHelp = 12, kCopyDown = 13, kCopyUp = 14,
+  kPreview = 15, kMerging = 16, kMergingHelp = 17, kCap = 18, kCapNl = 19, kCapLimit = 20, kForceOopBet = 21,
+  kForceOopCheck = 22, kOneBet = 23, kOneRaise = 24, kExtraEdit = 25, kMore = 26, kEditor = 27, kSaveConfig = 28,
+  kConfigList = 29, kAccuracy = 30, kMaxSeconds = 31, kBackend = 32, kProfile = 33, kIsomorphism = 34,
+  kClearLog = 35, kCopyLog = 36, kEstimateOk = 37, kConfigName = 38, kConfigSave = 39, kConfigCancel = 40,
+  kHelpClose = 41, kRunDetails = 42,
+  kSeat0 = 50,     // + 4 seat + {0 Edit…, 1 Load ▾, 2 Save…, 3 thumbnail}
+  kBox0 = 100,     // + 2 box + {0 Add allin, 1 Don't 3-bet}; boxes row by row (IP's row first)
+  kConfig0 = 200,  // + Trees list row
+  kCount = 500,
+};
+}  // namespace tree_slot
+
+// A probed rectangle of the tab in window coordinates (logical px); x < 0 = never reported.
+struct TreeProbeRect {
+  float x = -1, y = -1, w = 0, h = 0;
+  float cx() const { return x + w / 2; }
+  float cy() const { return y + h / 2; }
+};
+// TreeState.control-probes[slot], or field-probes[slot] (a setup field's text box) when `field`.
+TreeProbeRect tree_probe_rect(const TreeState& g, int slot, bool field = false);
 
 class TreeTabController {
  public:
@@ -55,6 +85,8 @@ class TreeTabController {
 
   gs::app::TreeTabModel& model() { return *model_; }
   const std::vector<std::filesystem::path>& load_files() const { return load_files_; }  // Load ▾ rows
+  const std::vector<gs::app::TreeTabModel::TreeConfig>& configs() const { return configs_; }  // Trees list rows
+  void reload_configs();  // the Trees folder changed (a save, the library location)
 
  private:
   void bind();
@@ -65,7 +97,9 @@ class TreeTabController {
   void push_picker();
   void push_estimate();
   void push_job();
+  void push_layout();  // seats and street boxes
   void open_load(int seat);
+  void open_config_save();
   void open_save(int seat);
   void action(const std::string& id);
   void status(const std::string& s) { if (host_.status) host_.status(s); }
@@ -84,10 +118,18 @@ class TreeTabController {
   pk::CardPickerFeed picker_;
   std::shared_ptr<slint::VectorModel<TreeRangeNode>> load_nodes_;
   std::shared_ptr<slint::VectorModel<TreeEstimateRow>> est_rows_;
+  std::shared_ptr<slint::VectorModel<TreeSeat>> seats_;
+  std::shared_ptr<slint::VectorModel<TreeSizeRow>> size_rows_;
+  std::vector<std::shared_ptr<slint::VectorModel<TreeSizeBox>>> size_boxes_;  // one per row
+  std::shared_ptr<slint::VectorModel<TreeConfigRow>> configs_model_;
+  std::shared_ptr<slint::VectorModel<TreeProbe>> field_probes_, control_probes_;
+  std::vector<gs::app::TreeTabModel::TreeConfig> configs_;
+  std::string config_confirm_name_;
+  uint64_t config_selected_rev_ = 0;  // the model's revision when the marked Trees row was loaded  // Save current parameters found this name taken: the next Save replaces it
   std::shared_ptr<slint::VectorModel<slint::SharedString>> est_warnings_, notes_, templates_model_;
   std::vector<gs::app::SetupTemplate> templates_;
   std::vector<std::filesystem::path> load_files_;
-  int load_seat_ = 0, save_seat_ = 0, save_rev_ = 0;
+  int load_seat_ = 0, save_seat_ = 0, save_rev_ = 0, config_save_rev_ = 0, probe_epoch_ = 0;
   uint64_t pushed_ = ~uint64_t(0);
   std::string preview_key_[2];
   std::string picker_typed_;

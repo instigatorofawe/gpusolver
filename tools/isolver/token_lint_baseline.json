@@ -130,19 +130,6 @@
       "color": 2,
       "font": 8,
       "layout_px": 68
-    },
-    "apps/isolver/ui/tree/tree_state.slint": {
-      "color": 12
-    },
-    "apps/isolver/ui/tree/tree_widgets.slint": {
-      "color": 3,
-      "font": 2,
-      "layout_px": 9
-    },
-    "apps/isolver/ui/tree_tab.slint": {
-      "color": 1,
-      "font": 2,
-      "layout_px": 113
     }
   }
 }

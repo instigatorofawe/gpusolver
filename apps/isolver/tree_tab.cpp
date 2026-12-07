@@ -1,6 +1,7 @@
 #include "tree_tab.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 
 #include "app.hpp"
@@ -41,6 +42,25 @@ std::vector<float> parsed_weights(const std::string& text) {
   return std::vector<float>(size_t(gs::app::kNumCombos), 0.0f);
 }
 
+// The seat's field ids (the HU setup's seats are OOP = 0 and IP = 1).
+const char* seat_key(int seat) { return seat == 0 ? "oop" : "ip"; }
+constexpr std::array<const char*, 3> kStreetIds = {"flop", "turn", "river"};
+constexpr std::array<const char*, 3> kStreetTitles = {"Flop", "Turn", "River"};
+
+constexpr const char* kSizesHelp =
+    "Each box takes a list of sizes separated by commas. A plain number is a share of the pot in percent "
+    "(33 = a third of the pot). Add c for an amount in chips (20c), x for a multiple of the bet being raised "
+    "(3x; raises only, 2x is the smallest legal raise), e for the geometric size that gets the stacks in by "
+    "the river (2e spreads it over two streets), and a for all-in. The engine's own forms (33%, 3e75%) work "
+    "too. Hover a box to see how the engine reads it; a box that cannot be read turns red and blocks Build.\n\n"
+    "Donk sizes are OOP's leading bets after calling on the street before: empty = OOP's bet sizes, none = no "
+    "leading bet. Add allin adds an all-in wherever the box has a size, within the limit set below the boxes.";
+constexpr const char* kMergingHelp =
+    "When sizes of one list end up close together, only the larger one is kept. Two sizes are compared by "
+    "what they add to the pot: with X the larger and Y the smaller (both as a share of the pot after a call), "
+    "Y is dropped when (1 + X) / (1 + Y) is at most 1 plus the threshold. With 10 %, a 33 % and a 40 % bet "
+    "become one 40 % bet, while 33 % and 75 % both stay. Merging runs after the all-in rules; 0 turns it off.";
+
 int phase_of(gs::api::JobState s) {
   using S = gs::api::JobState;
   switch (s) {
@@ -72,7 +92,13 @@ TreeTabController::TreeTabController(App& app, gs::app::Workspace& ws, DocumentW
   est_warnings_ = vec<slint::SharedString>();
   notes_ = vec<slint::SharedString>();
   templates_model_ = vec<slint::SharedString>();
+  seats_ = vec<TreeSeat>();
+  size_rows_ = vec<TreeSizeRow>();
+  configs_model_ = vec<TreeConfigRow>();
+  field_probes_ = std::make_shared<slint::VectorModel<TreeProbe>>(std::vector<TreeProbe>(size_t(gs::app::kNumSetupFields)));
+  control_probes_ = std::make_shared<slint::VectorModel<TreeProbe>>(std::vector<TreeProbe>(size_t(tree_slot::kCount)));
   bind();
+  reload_configs();
   push();
 }
 
@@ -93,7 +119,24 @@ void TreeTabController::apply_settings() {
   preview_key_[0].clear();
   preview_key_[1].clear();
   pushed_ = ~uint64_t(0);
+  reload_configs();  // the library location may have moved
   push();
+}
+
+void TreeTabController::reload_configs() {
+  if (!ws_ || !model_) return;
+  configs_ = gs::app::TreeTabModel::tree_configs(app_.templates(), app_.model().library_root());
+  using K = gs::app::TreeTabModel::TreeConfig::Kind;
+  std::vector<TreeConfigRow> rows;
+  for (const auto& c : configs_) {
+    TreeConfigRow r{};
+    r.title = ss(c.title);
+    r.depth = c.depth;
+    r.folder = c.kind == K::kFolder;
+    r.kind = ss(c.kind == K::kBuiltin ? "template" : c.kind == K::kSpot ? "spot" : c.kind == K::kPioText ? "pio" : "");
+    rows.push_back(r);
+  }
+  pk::sync(*configs_model_, rows);
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -114,6 +157,13 @@ void TreeTabController::bind() {
   g.set_picker_suit_colors(picker_.suit_colors);
   g.set_picker_header_colors(picker_.header_suit_colors);
   g.set_suit_colors(board_.suit_colors);
+  g.set_seats(seats_);
+  g.set_size_rows(size_rows_);
+  g.set_configs(configs_model_);
+  g.set_field_probes(field_probes_);
+  g.set_control_probes(control_probes_);
+  g.set_probe_epoch(++probe_epoch_);
+  g.set_log_lines(window_.get_log_lines());  // the window's log model: the same lines as Copy Log
 
   std::weak_ptr<bool> alive = alive_;
   auto live = [this, alive] { return alive.lock() && ws_ && model_; };
@@ -141,8 +191,10 @@ void TreeTabController::bind() {
     static const char* kForce[] = {"none", "oop_bet", "oop_check_ip_bet"};
     static const char* kSyntax[] = {"pio", "engine"};
     static const char* kBackend[] = {"hybrid", "cpu"};
+    static const char* kPerf[] = {"balanced", "background", "max"};
     const std::string k(id);
     const char* v = nullptr;
+    if (k == "calc.perf" && index >= 0 && index < 3) v = kPerf[index];
     if (k == "opt.force_flop" && index >= 0 && index < 3) v = kForce[index];
     if (k == "tree.syntax" && index >= 0 && index < 2) v = kSyntax[index];
     if (k == "calc.backend" && index >= 0 && index < 2) v = kBackend[index];
@@ -153,6 +205,58 @@ void TreeTabController::bind() {
   });
   g.on_action([this, live](slint::SharedString id) {
     if (live()) action(std::string(id));
+  });
+  g.on_copy_log([this, live] {
+    if (live()) window_.invoke_copy_log();
+  });
+  g.on_clear_log([this, live] {
+    if (live()) window_.invoke_clear_log();
+  });
+  g.on_config_chosen([this, live](int row) {
+    if (!live() || row < 0 || size_t(row) >= configs_.size()) return;
+    const auto c = configs_[size_t(row)];  // a copy: the list may be rebuilt below
+    if (c.kind == gs::app::TreeTabModel::TreeConfig::Kind::kFolder) return;
+    event("tree-config:" + c.title);
+    std::string msg;
+    std::vector<std::string> notes;
+    const bool ok = model_->load_tree_config(c, &msg, &notes);
+    for (const auto& n : notes)
+      if (host_.log) host_.log("[Load Configuration] " + n);
+    const std::string what = model_->flag("ui.tree_only") ? "betting structure of “" : "“";
+    if (ok && msg.empty())
+      status("Loaded the " + what + c.title + "” (Undo takes it back)");
+    else
+      status("Load configuration: " + (msg.empty() ? std::string("nothing changed") : msg));
+    event(std::string("tree-config-load:") + (ok ? "ok" : "fail"));
+    refresh();
+    // The row stays marked until the setup changes again (an edit, Undo).
+    window_.global<TreeState>().set_config_selected(ok && msg.empty() ? row : -1);
+    config_selected_rev_ = model_->revision();
+  });
+  g.on_config_save_accepted([this, live](slint::SharedString name) {
+    if (!live()) return;
+    auto& g = window_.global<TreeState>();
+    const bool replace = g.get_config_save_replace() && std::string(name) == config_confirm_name_;
+    std::string err;
+    bool exists = false;
+    const auto p = model_->save_tree_config(app_.model().library_root(), std::string(name), &err, replace, &exists);
+    if (!p) {
+      if (exists) {
+        config_confirm_name_ = std::string(name);
+        g.set_config_save_replace(true);
+        err += ": Replace overwrites it";
+        event("tree-config-exists");
+      }
+      g.set_config_save_message(ss(err));
+      return;
+    }
+    g.set_config_save_replace(false);
+    config_confirm_name_.clear();
+    g.set_config_save_open(false);
+    event("tree-config-save:" + p->filename().string());
+    app_.reload_library();  // New from Template lists it too
+    reload_configs();
+    status("Saved the parameters to " + p->string());
   });
   g.on_template_apply([this, live](int index) {
     if (!live() || index < 0 || size_t(index) >= templates_.size()) return;
@@ -268,6 +372,27 @@ void TreeTabController::action(const std::string& id) {
     model_->swap_ranges();
   } else if (id.starts_with("copy-sizes:")) {
     model_->copy_sizes(seat_of(11));
+  } else if (id == "clear-sizes") {
+    model_->clear_sizes();
+  } else if (id == "estimate.open" || id == "estimate.close") {
+    g.set_estimate_open(id == "estimate.open");
+    return;
+  } else if (id == "help:sizes" || id == "help:merging") {
+    g.set_help_title(id == "help:sizes" ? "Setting bet sizes" : "How merging works");
+    g.set_help_text(id == "help:sizes" ? kSizesHelp : kMergingHelp);
+    return;
+  } else if (id == "help.close") {
+    g.set_help_text("");
+    return;
+  } else if (id == "config.save") {
+    open_config_save();
+    return;
+  } else if (id == "config.save.cancel") {
+    g.set_config_save_open(false);
+    return;
+  } else if (id == "log.copy_last") {
+    window_.invoke_copy_last_log();
+    return;
   } else if (id.starts_with("sheet:")) {
     model_->open_sheet(seat_of(6));
   } else if (id == "sheet.invert" || id == "sheet.clear" || id == "sheet.undo" || id == "sheet.redo") {
@@ -359,6 +484,23 @@ void TreeTabController::open_save(int seat) {
   g.set_save_rev(++save_rev_);
 }
 
+TreeProbeRect tree_probe_rect(const TreeState& g, int slot, bool field) {
+  const auto m = field ? g.get_field_probes() : g.get_control_probes();
+  const auto r = m && slot >= 0 ? m->row_data(size_t(slot)) : std::nullopt;
+  if (!r || (r->width <= 0 && r->height <= 0)) return {};
+  return {r->x, r->y, r->width, r->height};
+}
+
+void TreeTabController::open_config_save() {
+  auto& g = window_.global<TreeState>();
+  g.set_config_save_name(ss(model_->proposed_config_name()));
+  g.set_config_save_message("");
+  g.set_config_save_replace(false);
+  config_confirm_name_.clear();
+  g.set_config_save_open(true);
+  g.set_config_save_rev(++config_save_rev_);
+}
+
 bool TreeTabController::command(std::string_view id) {
   if (!ws_ || !model_) return false;
   if (id == "file.save_range_as") {
@@ -440,6 +582,8 @@ void TreeTabController::refresh() {
 void TreeTabController::tick() {
   if (!ws_ || !model_) return;
   model_->tick();
+  // The right column's log follows the window's (the same model; Slint skips an unchanged tick).
+  window_.global<TreeState>().set_log_scroll_tick(window_.get_log_scroll_tick());
   push();
 }
 
@@ -464,6 +608,20 @@ void TreeTabController::push() {
   g.set_force_flop(ff == "oop_bet" ? 1 : ff == "oop_check_ip_bet" ? 2 : 0);
   g.set_syntax(model_->choice("tree.syntax") == "engine" ? 1 : 0);
   g.set_backend(model_->choice("calc.backend") == "cpu" ? 1 : 0);
+  const std::string perf = model_->choice("calc.perf");
+  g.set_perf(perf == "background" ? 1 : perf == "max" ? 2 : 0);
+  g.set_tree_only(model_->flag("ui.tree_only"));
+  g.set_one_size_bet(model_->flag("opt.one_size.bet.on"));
+  g.set_one_size_raise(model_->flag("opt.one_size.raise.on"));
+  g.set_merging_on(model_->flag("opt.merging.on"));
+  g.set_cap_on(model_->flag("opt.cap.on"));
+  g.set_accuracy_on(model_->flag("calc.accuracy.on"));
+  g.set_max_seconds_on(model_->flag("calc.max_seconds.on"));
+  g.set_force_flop_allowed(s && s->start_street() == 0);
+  g.set_extra_lines_text(ss(model_->extra_lines_text()));
+  g.set_spot_title(ss(ws_->document().doc().title()));
+  push_layout();
+  if (g.get_config_selected() >= 0 && model_->revision() != config_selected_rev_) g.set_config_selected(-1);
   std::vector<slint::SharedString> notes;
   for (const auto& n : model_->notes()) notes.push_back(ss(n));
   pk::sync(*notes_, notes);
@@ -480,7 +638,14 @@ void TreeTabController::push() {
 
 void TreeTabController::push_fields() {
   std::vector<TreeFieldData> rows;
-  for (const auto& f : model_->fields()) {
+  const auto* setup = model_->setup();
+  const int first = setup ? setup->start_street() : 0;
+  for (size_t i = 0; i < model_->fields().size(); ++i) {
+    const auto& f = model_->fields()[i];
+    const std::string_view id = gs::app::setup_fields()[i].id;
+    bool street_ok = true;  // a size box of a street before the board's is not in the tree
+    for (int st = 0; st < first; ++st)
+      if (id.starts_with("size." + std::string(kStreetIds[size_t(st)]) + ".")) street_ok = false;
     TreeFieldData d{};
     d.text = ss(f.text);
     d.rev = int(f.rev);
@@ -488,12 +653,60 @@ void TreeTabController::push_fields() {
     d.message = ss(f.check.message);
     d.summary = ss(f.check.summary);
     d.tip = ss(f.check.tip);
-    d.enabled = f.enabled;
+    d.enabled = f.enabled && street_ok;
     rows.push_back(d);
   }
   pk::sync(*fields_, rows);
   const std::string reason = model_->build_block_reason();
   window_.global<TreeState>().set_blocked_text(ss(reason.empty() ? "" : "Build blocked: " + reason));
+}
+
+void TreeTabController::push_layout() {
+  const auto* s = model_->setup();
+  const int seats = s ? s->seat_count() : 2;
+  const int first = s ? s->start_street() : 0;
+  // Seat rows, in seat order (OOP first); the thumbnails are set by push_previews.
+  std::vector<TreeSeat> seat_rows;
+  for (int seat = 0; seat < seats; ++seat) {
+    TreeSeat r = seats_->row_count() > size_t(seat) ? *seats_->row_data(size_t(seat)) : TreeSeat{};
+    r.label = ss(s ? s->seat_label(seat) : std::string(seat_key(seat)));
+    r.range_field = gs::app::field_index(std::string("range.") + seat_key(seat));
+    r.stack_field = gs::app::field_index(std::string("stack.") + seat_key(seat));
+    seat_rows.push_back(r);
+  }
+  pk::sync(*seats_, seat_rows);
+  // Street boxes: one row per seat, the last to act on top (IP's row first, as the common layout draws it).
+  if (size_boxes_.size() != size_t(seats)) {
+    size_boxes_.clear();
+    std::vector<TreeSizeRow> rows;
+    for (int i = 0; i < seats; ++i) {
+      size_boxes_.push_back(vec<TreeSizeBox>());
+      TreeSizeRow r{};
+      r.boxes = size_boxes_.back();
+      rows.push_back(r);
+    }
+    pk::sync(*size_rows_, rows);
+  }
+  for (int row = 0; row < seats; ++row) {
+    const int seat = seats - 1 - row;
+    const std::string k = seat_key(seat);
+    std::vector<TreeSizeBox> boxes;
+    for (size_t st = 0; st < kStreetIds.size(); ++st) {
+      const std::string street = kStreetIds[st];
+      TreeSizeBox b{};
+      b.title = ss(std::string(kStreetTitles[st]) + " " + (seat == 0 ? "OOP" : "IP"));
+      b.bet_field = gs::app::field_index("size." + street + "." + k + ".bet");
+      b.raise_field = gs::app::field_index("size." + street + "." + k + ".raise");
+      b.donk_field = seat == 0 && st > 0 ? gs::app::field_index("size." + street + ".donk") : -1;
+      b.allin_id = ss("opt.add_allin." + street + "." + k);
+      b.allin = model_->flag("opt.add_allin." + street + "." + k);
+      b.dont3_id = ss(seat == 1 ? "opt.dont_3bet." + street : std::string());
+      b.dont3 = seat == 1 && model_->flag("opt.dont_3bet." + street);
+      b.enabled = int(st) >= first;
+      boxes.push_back(b);
+    }
+    pk::sync(*size_boxes_[size_t(row)], boxes);
+  }
 }
 
 void TreeTabController::push_previews() {
@@ -511,6 +724,11 @@ void TreeTabController::push_previews() {
       g.set_oop_grid(grid_data(feed));
     else
       g.set_ip_grid(grid_data(feed));
+    if (seats_->row_count() > size_t(seat)) {
+      TreeSeat r = *seats_->row_data(size_t(seat));
+      r.grid = grid_data(feed);
+      seats_->set_row_data(size_t(seat), r);
+    }
   }
   const auto b = s ? s->board() : std::vector<int32_t>{};
   board_.apply(b, 5, app_.settings().appearance.four_colour_deck);
@@ -608,7 +826,9 @@ void TreeTabController::push_job() {
     case gs::api::JobState::kRunning: t = "Solving: Stop pauses at the next iteration boundary."; break;
     case gs::api::JobState::kStopping: t = "Stopping at the next iteration boundary…"; break;
     case gs::api::JobState::kStopped: t = "Stopped: Go resumes; the strategies are browsable."; break;
-    case gs::api::JobState::kFinished: t = "Finished: the target was reached."; break;
+    case gs::api::JobState::kFinished:
+      t = job.progress().stop_reason.empty() ? "Finished." : "Finished: " + job.progress().stop_reason + ".";
+      break;
     case gs::api::JobState::kFailed:
       t = "Failed: " + job.progress().error.message +
           (job.progress().error.code == gs::api::Code::kOutOfMemory
@@ -621,6 +841,18 @@ void TreeTabController::push_job() {
   auto& g = window_.global<TreeState>();
   g.set_job_phase(phase);
   g.set_job_phase_text(ss(t));
+  // The big line under the buttons: the last measured exploitability, with the iteration and time.
+  const auto pct = job.metric("exploitability_pct");
+  const auto& pr = job.progress();
+  const bool solved_state = st == gs::api::JobState::kRunning || st == gs::api::JobState::kStopping ||
+                            st == gs::api::JobState::kStopped || st == gs::api::JobState::kFinished;
+  g.set_exploit_text(ss(pct && solved_state ? "Exploitable for " + NumberFormat::fixed(*pct, 3) + " % of the pot per hand"
+                                            : std::string()));
+  g.set_exploit_detail(ss(pct && solved_state ? "it " + std::to_string(pr.iteration) + " · " +
+                                                    NumberFormat::seconds(pr.elapsed_s) +
+                                                    (pr.stop_reason.empty() ? "" : " · " + pr.stop_reason)
+                                              : std::string()));
+  g.set_can_calc(ws_->can("nav.refresh"));
   // Build waits for valid fields (Slint's Property::set already skips equal values).
   window_.set_can_build(ws_->can("tree.build") && model_->can_build());
 }

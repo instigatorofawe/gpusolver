@@ -1,75 +1,230 @@
-// Tab 1, "Tree building & calculation" (gui.md §2.3; S2 U3): the spot editor on the left (template and
-// config, ranges with previews and the range editor sheet, board, pot and stacks, bet sizes, options) and
-// the calculation column on the right (the Tree block's estimate, threads / accuracy / iterations, the
-// Build / Go / Stop state machine, the stats block and the sparkline). The editor's state is the TreeState
-// global (ui/tree/tree_state.slint), filled by apps/isolver/tree_tab.cpp from the app core's TreeTabModel.
-// In browse mode (an .isol) the tab is read-only and offers Edit Spot as New.
-import { Button, ScrollView, Palette, ComboBox, CheckBox } from "std-widgets.slint";
+// The "Postflop Tree Building and Calculations" tab (gui.md §2.3; S2 U3, rebuilt in L3 after layout.md §3.3):
+// three columns in the order and placement users of the common desktop solvers know.
+//  * Left: "Tree building parameters" (scrolls): one range row per seat, board, Starting Pot, Effective
+//    Stacks, Clear all, the betting-structure-only load option, the street boxes (one row per seat, IP's on
+//    top, Copy between the rows), the tree options in the documented order, the betting cap group, force flop,
+//    the extra lines row and our own options under "More (iSolver)". Under it, the button row Build tree /
+//    Estimate tree size / Go / Stop / Calculate Results and the big exploitability line.
+//  * Centre: "Save current parameters" over the Trees folder list (bundled templates as a folder).
+//  * Right: stop conditions, our engine and tree group (backend, threads, profile, isomorphism, the live
+//    estimate), the sparkline and the log.
+// Seats, streets and boxes come from TreeState's models (C++: apps/isolver/tree_tab.cpp from the app core's
+// TreeTabModel), so a preflop or PLO tab adds rows and boxes without a new layout. Option sentences and help
+// texts are our own wording. In browse mode (an .isol) the tab is read-only and offers Edit Spot as New.
+import { ScrollView } from "std-widgets.slint";
 import { InfoRow, SparkData } from "types.slint";
-import { Theme } from "theme.slint";
+import {
+    ThemeSync, Surface, Ink, Border, Accent, Status, Space, Radius, Stroke, Size, Type, Opacity,
+    Body, Caption, Emphasis, PanelHeader, Title, Tone, ButtonVariant
+} from "tokens/tokens.slint";
 import { Sparkline } from "components/sparkline.slint";
 import { RangeGrid } from "components/range_grid.slint";
 import { BoardSlots } from "components/board.slint";
-import { TreeState, TreeRangeGrid } from "tree/tree_state.slint";
-import { SetupField, FlagBox, ChoiceBox, LinkButton, SectionHeading, FieldLabel, TreeStyle } from "tree/tree_widgets.slint";
+import { LogPane } from "log_pane.slint";
+import { TreeState, TreeSeat, TreeSizeBox, TreeConfigRow } from "tree/tree_state.slint";
+import {
+    SetupField, FlagBox, ChoiceBox, LinkButton, TreeButton, SectionHeading, FieldLabel, SentenceText, Group,
+    TreeProbeSlot
+} from "tree/tree_widgets.slint";
 import { RangeSheet, BoardPicker, LoadRanges, SaveRange } from "tree/tree_overlays.slint";
+import { EstimateSheet, ConfigSaveSheet, HelpSheet } from "tree/tree_dialogs.slint";
 
-component KeyValues inherits VerticalLayout {
-    in property <[InfoRow]> rows;
-    in property <length> label-width: 110px;
-    spacing: 3px;
-    for r in rows: HorizontalLayout {
-        spacing: 8px;
-        Text { text: r.label; color: Theme.text-dim; width: label-width; font-size: Theme.font-normal; }
-        Text { text: r.value; color: Theme.text; font-size: Theme.font-normal; wrap: word-wrap; horizontal-stretch: 1; }
-    }
+// Control slots of TreeState.control-probes (apps/isolver/tree_tab.hpp TreeSlot mirrors them).
+// 0 Build tree, 1 Estimate tree size, 2 Go, 3 Stop, 4 Calculate Results, 5 board select…, 6 Swap,
+// 7 Copy to clipboard, 8 Paste, 9 Copy JSON, 10 Clear all, 11 betting-structure-only box, 12 Setting betsizes,
+// 13 copy IP -> OOP, 14 copy OOP -> IP, 15 Preview Tree, 16 merging box, 17 how does it work?, 18 cap box,
+// 19 NL radio, 20 LHE radio, 21 Force OOP Bet, 22 Force OOP Check / IP Bet, 23 one bet size box, 24 one raise
+// size box, 25 extra lines Edit…, 26 More (iSolver), 27 parameters viewport, 28 Save current parameters,
+// 29 Trees list viewport, 30 accuracy box, 31 stop-after box, 32 backend, 33 profile, 34 isomorphism,
+// 35 Clear log, 36 Copy log, 37-41 sheets (tree_dialogs.slint), 42 Run details;
+// 50 + 4 seat + {0 Edit…, 1 Load ▾, 2 Save…, 3 thumbnail}; 100 + 2 box + {0 Add allin, 1 Don't 3-bet};
+// 200 + row: Trees list rows.
+
+component Column inherits Rectangle {
+    background: Surface.raised;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    border-radius: Radius.panel;
+    clip: true;
 }
 
-component Heading inherits Text {
-    color: Theme.text;
-    font-size: 14px;
-    font-weight: 600;
-}
-
-component Section inherits Rectangle {
-    background: Theme.panel-bg;
-    border-radius: 4px;
-}
-
-// One seat's range: header with Edit… / Load ▾ / Save…, the text field, and the preview grid.
-component RangeColumn inherits VerticalLayout {
-    in property <int> seat;
-    in property <string> title;
-    in property <TreeRangeGrid> grid;
-    out property <[float]> probe: [field.box-x / 1px, field.box-y / 1px, edit.center-x / 1px, edit.center-y / 1px,
-        load.center-x / 1px, load.center-y / 1px, save.center-x / 1px, save.center-y / 1px,
-        preview.absolute-position.x / 1px, preview.absolute-position.y / 1px, preview.width / 1px, preview.height / 1px];
-    spacing: 4px;
-    horizontal-stretch: 1;
+// A radio button on the tokens (the cap mode pair).
+component TreeRadio inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <int> slot: -1;
+    callback clicked();
+    min-height: Size.row-h;
+    accessible-role: AccessibleRole.radio-button;
+    accessible-label: text;
+    accessible-checked: checked;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+    opacity: enabled ? 1.0 : Opacity.disabled;
     HorizontalLayout {
-        spacing: 4px;
-        SectionHeading { text: title; vertical-alignment: center; horizontal-stretch: 1; }
-        edit := LinkButton { text: "Edit…"; enabled: TreeState.editable; tip: "Open the range editor"; clicked => { TreeState.action("sheet:" + seat); } }
-        load := LinkButton { text: "Load ▾"; enabled: TreeState.editable; tip: "Load a range from the library's Ranges folder"; clicked => { TreeState.action("load:" + seat); } }
-        save := LinkButton { text: "Save…"; tip: "Save this range to the library's Ranges folder"; clicked => { TreeState.action("save:" + seat); } }
+        spacing: Space.sm;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: Size.icon;
+                height: Size.icon;
+                border-radius: self.width / 2;
+                border-width: Stroke.hairline;
+                border-color: root.checked ? Accent.base : Border.field;
+                background: Surface.sunken;
+                if root.checked: Rectangle {
+                    width: parent.width / 2;
+                    height: parent.height / 2;
+                    border-radius: self.width / 2;
+                    background: Accent.base;
+                }
+            }
+        }
+        Body { text: root.text; vertical-alignment: center; }
     }
-    field := SetupField { index: seat; label: ""; placeholder: "AA,KK,AKs,QQ:0.5"; }
-    preview := RangeGrid {
-        width: 220px;
-        height: 220px;
-        editable: false;
-        weights: grid.weights;
-        labels: grid.labels;
-        blocked: grid.blocked;
-        weight-texts: grid.texts;
-        descriptions: grid.descriptions;
-        caption: grid.caption;
+    TouchArea {
+        enabled: root.enabled && TreeState.editable;
+        clicked => { root.clicked(); }
+    }
+    if slot >= 0: TreeProbeSlot { slot: root.slot; }
+}
+
+// One seat's range: the 13 x 13 thumbnail (click = range editor), the label with the combo count, Edit… /
+// Load ▾ / Save…, and the text field.
+component SeatRow inherits HorizontalLayout {
+    in property <int> seat;
+    in property <TreeSeat> data;
+    spacing: Space.md;
+    Rectangle {
+        width: Size.control-h * 4;
+        height: self.width;
+        RangeGrid {
+            width: parent.width;
+            height: parent.height;
+            editable: false;
+            weights: data.grid.weights;
+            labels: [];
+            blocked: data.grid.blocked;
+            weight-texts: [];
+            descriptions: data.grid.descriptions;
+            caption: data.grid.caption;
+        }
         TouchArea {
             enabled: TreeState.editable;
             mouse-cursor: pointer;
             clicked => { TreeState.action("sheet:" + seat); }
         }
+        TreeProbeSlot { slot: 50 + seat * 4 + 3; }
     }
+    VerticalLayout {
+        spacing: Space.xs;
+        alignment: start;
+        horizontal-stretch: 1;
+        HorizontalLayout {
+            spacing: Space.xs;
+            Emphasis { text: data.label; vertical-alignment: center; }
+            Caption {
+                text: TreeState.fields[data.range-field].summary;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            LinkButton {
+                text: "Edit…";
+                enabled: TreeState.editable;
+                tip: "Open the range editor";
+                slot: 50 + seat * 4;
+                clicked => { TreeState.action("sheet:" + seat); }
+            }
+            LinkButton {
+                text: "Load ▾";
+                enabled: TreeState.editable;
+                tip: "Load a range from the library's Ranges folder";
+                slot: 50 + seat * 4 + 1;
+                clicked => { TreeState.action("load:" + seat); }
+            }
+            LinkButton {
+                text: "Save…";
+                tip: "Save this range to the library's Ranges folder";
+                slot: 50 + seat * 4 + 2;
+                clicked => { TreeState.action("save:" + seat); }
+            }
+        }
+        SetupField { index: data.range-field; label: ""; placeholder: "AA,KK,AKs,QQ:0.5"; show-summary: false; }
+    }
+}
+
+// One street box: Bet sizes / (Donk sizes) / Raise sizes, Add allin and, in IP's boxes, Don't 3-bet.
+component SizeBoxView inherits Group {
+    in property <TreeSizeBox> box;
+    in property <int> box-index;
+    title: box.title;
+    dimmed: !box.enabled;
+    SetupField { index: box.bet-field; label: "Bet sizes:"; label-width: Size.control-h * 3; show-summary: false; }
+    if box.donk-field >= 0: SetupField {
+        index: box.donk-field;
+        label: "Donk sizes:";
+        label-width: Size.control-h * 3;
+        show-summary: false;
+        placeholder: "= bet sizes";
+    }
+    SetupField { index: box.raise-field; label: "Raise sizes:"; label-width: Size.control-h * 3; show-summary: false; }
+    FlagBox {
+        id: box.allin-id;
+        value: box.allin;
+        text: "Add allin";
+        allowed: box.enabled;
+        slot: 100 + box-index * 2;
+    }
+    if box.dont3-id != "": FlagBox {
+        id: box.dont3-id;
+        value: box.dont3;
+        text: "Don't 3-bet";
+        allowed: box.enabled;
+        slot: 100 + box-index * 2 + 1;
+    }
+}
+
+// One row of the Trees folder list.
+component ConfigRowView inherits Rectangle {
+    in property <TreeConfigRow> entry;
+    in property <int> index;
+    in property <bool> selected;
+    height: Size.row-h;
+    background: selected ? Accent.base : area.has-hover && !entry.folder ? Surface.control : transparent;
+    accessible-role: AccessibleRole.button;
+    accessible-label: entry.title;
+    accessible-action-default => { if (!entry.folder) { TreeState.config-chosen(index); } }
+    HorizontalLayout {
+        padding-left: Space.xs + Space.lg * entry.depth;
+        padding-right: Space.xs;
+        spacing: Space.xs;
+        if entry.folder: Emphasis {
+            text: "▾ " + entry.title;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if !entry.folder: Body {
+            text: entry.title;
+            tone: selected ? Tone.on-accent : Tone.primary;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if !entry.folder && entry.kind == "pio": Caption {
+            text: "text";
+            tone: selected ? Tone.on-accent : Tone.muted;
+            vertical-alignment: center;
+        }
+    }
+    area := TouchArea {
+        enabled: !entry.folder && TreeState.editable;
+        mouse-cursor: pointer;
+        clicked => { TreeState.config-chosen(index); }
+    }
+    TreeProbeSlot { slot: 200 + index; }
 }
 
 export component TreeTab inherits Rectangle {
@@ -81,7 +236,7 @@ export component TreeTab inherits Rectangle {
     in property <string> sizes-text;
     in property <[InfoRow]> stats-rows;
     in property <SparkData> spark;
-    out property <float> spark-aspect: spark-view.width / Math.max(1px, spark-view.height);
+    out property <float> spark-aspect: spark-view.width / Math.max(Stroke.hairline, spark-view.height);
     in property <bool> can-build;
     in property <bool> can-go;
     in property <bool> can-stop;
@@ -90,314 +245,578 @@ export component TreeTab inherits Rectangle {
     in property <string> tip-go;
     in property <string> tip-stop;
     callback command(string);
-    // Geometry for the gate (logical px; centres unless noted), see apps/isolver/gate_tree.cpp.
+    // The overlays' geometry for the gate (tree_overlays.slint; logical px): 0 the range sheet (16 values),
+    // 16 the board picker (8), 24 the Ranges list (5), 29 the range name sheet (4). The tab's own controls
+    // report through TreeState.control-probes / field-probes (TreeProbeSlot).
     out property <[float]> probe: [
-        oop.probe[0], oop.probe[1], ip.probe[0], ip.probe[1],                                   // 0 oop field, 2 ip field
-        board-field.box-x / 1px, board-field.box-y / 1px, pot-field.box-x / 1px, pot-field.box-y / 1px,  // 4 board, 6 pot
-        flop-oop-bet.box-x / 1px, flop-oop-bet.box-y / 1px,                                       // 8 size.flop.oop.bet
-        (build.absolute-position.x + build.width / 2) / 1px, (build.absolute-position.y + build.height / 2) / 1px,  // 10
-        (go.absolute-position.x + go.width / 2) / 1px, (go.absolute-position.y + go.height / 2) / 1px,              // 12
-        (stop.absolute-position.x + stop.width / 2) / 1px, (stop.absolute-position.y + stop.height / 2) / 1px,      // 14
-        oop.probe[2], oop.probe[3], oop.probe[4], oop.probe[5], oop.probe[6], oop.probe[7],     // 16 edit, 18 load, 20 save
-        pick.center-x / 1px, pick.center-y / 1px,                                                // 22 Pick…
-        (use-template.absolute-position.x + use-template.width / 2) / 1px, (use-template.absolute-position.y + use-template.height / 2) / 1px,  // 24
-        copy-json.center-x / 1px, copy-json.center-y / 1px, paste.center-x / 1px, paste.center-y / 1px,  // 26 copy, 28 paste
-        swap.center-x / 1px, swap.center-y / 1px,                                                // 30 swap
-        sheet.probe[0], sheet.probe[1], sheet.probe[2], sheet.probe[3],                          // 32 sheet grid x y w h
-        sheet.probe[4], sheet.probe[5], sheet.probe[6], sheet.probe[7], sheet.probe[8], sheet.probe[9],  // 36 invert, 38 undo, 40 ok
-        sheet.probe[10], sheet.probe[11],                                                        // 42 sheet text
-        picker.probe[0], picker.probe[1], picker.probe[2], picker.probe[3], picker.probe[4], picker.probe[5],  // 44 picker x y w h, 48 ok
-        loader.probe[0], loader.probe[1],                                                        // 50 load list x y
-        saver.probe[0], saver.probe[1], saver.probe[2], saver.probe[3],                          // 52 name, 54 save
-        max-iter.box-x / 1px, max-iter.box-y / 1px, accuracy.box-x / 1px, accuracy.box-y / 1px,  // 56 max iter, 58 accuracy
-        ip.probe[2], ip.probe[3],                                                                // 60 ip edit
-        oop.probe[8], oop.probe[9], oop.probe[10], oop.probe[11],                                // 62 oop preview x y w h
-        editor.absolute-position.x / 1px, editor.absolute-position.y / 1px, editor.width / 1px, editor.height / 1px];  // 66 spot editor's visible area x y w h
-    background: Theme.window-bg;
+        sheet.probe[0], sheet.probe[1], sheet.probe[2], sheet.probe[3], sheet.probe[4], sheet.probe[5],
+        sheet.probe[6], sheet.probe[7], sheet.probe[8], sheet.probe[9], sheet.probe[10], sheet.probe[11],
+        sheet.probe[12], sheet.probe[13], sheet.probe[14], sheet.probe[15],
+        picker.probe[0], picker.probe[1], picker.probe[2], picker.probe[3], picker.probe[4], picker.probe[5],
+        picker.probe[6], picker.probe[7],
+        loader.probe[0], loader.probe[1], loader.probe[2], loader.probe[3], loader.probe[4],
+        saver.probe[0], saver.probe[1], saver.probe[2], saver.probe[3]];
+    background: Surface.base;
+
+    private property <bool> more-open;
+    private property <bool> details-open;
+
+    ThemeSync {}
 
     HorizontalLayout {
-        padding: 10px;
-        spacing: 10px;
-        // ---- Spot editor
-        Section {
-            horizontal-stretch: 1;
-            editor := ScrollView {
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 10px;
-                    alignment: start;
-                    if browse-mode: Rectangle {
-                        background: Theme.panel-border;
-                        border-radius: 4px;
-                        height: 40px;
-                        HorizontalLayout {
-                            padding: 6px;
-                            spacing: 8px;
-                            Text { text: "Browse mode: this solution is read-only."; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
-                            Button { text: "Edit Spot as New..."; enabled: can-edit-as-new; clicked => { root.command("file.edit_as_new"); } }
-                        }
-                    }
-                    // Template and config.
-                    Heading { text: spot-name == "" ? "Spot" : spot-name; overflow: elide; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        FieldLabel { text: "Template"; }
-                        template := ComboBox {
-                            min-width: 180px;
-                            horizontal-stretch: 1;
-                            enabled: TreeState.editable;
-                            model: TreeState.templates;
-                            current-index <=> TreeState.template-index;
-                        }
-                        use-template := Button {
-                            text: "Use";
-                            enabled: TreeState.editable;
-                            clicked => { TreeState.template-apply(TreeState.template-index); }
-                            Tooltip { text: @markdown("A built-in setup keeps the board; a spot file replaces the whole setup. Undo takes it back."); }
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 4px;
-                        alignment: start;
-                        FieldLabel { text: "Config:"; }
-                        copy-json := LinkButton { text: "Copy JSON"; tip: "Copy the setup as gs.spot/1 JSON (as written: Pio-syntax sizes kept)"; clicked => { TreeState.action("config.copy_json"); } }
-                        LinkButton { text: "Copy Pio"; tip: "Copy the tree configuration in PioSOLVER's format (Tree ▸ Copy Config)"; clicked => { root.command("tree.copy_config"); } }
-                        paste := LinkButton { text: "Paste"; enabled: TreeState.editable; tip: "Paste a gs.spot/1 JSON or a PioSOLVER tree configuration (one undo step)"; clicked => { TreeState.action("config.paste"); } }
-                    }
-                    // Ranges.
-                    HorizontalLayout {
-                        spacing: 10px;
-                        oop := RangeColumn { seat: 0; title: TreeState.oop-label; grid: TreeState.oop-grid; }
+        padding: Space.md;
+        spacing: Space.md;
+        // ---- Left: tree building parameters, then the button row and the exploitability line.
+        Column {
+            horizontal-stretch: 52;
+            min-width: Size.control-h * 26;
+            VerticalLayout {
+                Rectangle {
+                    vertical-stretch: 1;
+                    editor := ScrollView {
+                        width: parent.width;
+                        height: parent.height;
                         VerticalLayout {
-                            alignment: center;
-                            width: 40px;
-                            swap := LinkButton { text: "Swap"; enabled: TreeState.editable; tip: "Swap the two ranges"; clicked => { TreeState.action("swap"); } }
-                        }
-                        ip := RangeColumn { seat: 1; title: TreeState.ip-label; grid: TreeState.ip-grid; }
-                    }
-                    // Board, pot, stacks.
-                    SectionHeading { text: "Board, pot and stacks"; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        board-field := SetupField { index: 2; label: "Board"; label-width: 70px; placeholder: "QsJh2h"; field-min-width: 120px; }
-                        BoardSlots {
-                            slots: TreeState.board-slots;
-                            editable: TreeState.editable;
-                            suit-colors: TreeState.suit-colors;
-                            card-width: 24px;
-                            card-height: 32px;
-                            slot-clicked(i) => { TreeState.action("picker"); }
-                        }
-                        VerticalLayout {
+                            padding: Space.lg;
+                            spacing: Space.md;
                             alignment: start;
-                            pick := LinkButton { text: "Pick…"; enabled: TreeState.editable; tip: "Choose the board cards"; clicked => { TreeState.action("picker"); } }
-                        }
-                    }
-                    GridLayout {
-                        spacing: 8px;
-                        Row {
-                            pot-field := SetupField { index: 3; label: "Pot"; label-width: 70px; }
-                            SetupField { index: 4; label: "OOP stack"; label-width: 70px; }
-                            SetupField { index: 5; label: "IP stack"; label-width: 70px; }
-                        }
-                        Row {
-                            SetupField { index: 6; label: "Big blind"; label-width: 70px; }
-                            SetupField { index: 7; label: "Rake %"; label-width: 70px; }
-                            SetupField { index: 8; label: "Rake cap"; label-width: 70px; placeholder: "none"; }
-                        }
-                    }
-                    Text { text: TreeState.spr-text; color: Theme.text-dim; font-size: Theme.font-normal; }
-                    // Bet sizes.
-                    HorizontalLayout {
-                        spacing: 10px;
-                        SectionHeading { text: "Bet sizes"; vertical-alignment: center; }
-                        ChoiceBox { id: "tree.syntax"; value: TreeState.syntax; model: ["Pio syntax", "Engine syntax"]; width: 140px; }
-                        FlagBox { id: "ui.same_sizes"; value: TreeState.same-sizes; text: "Same for both"; }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-                        LinkButton { text: "Copy OOP → IP"; enabled: TreeState.editable; clicked => { TreeState.action("copy-sizes:0"); } }
-                        LinkButton { text: "Copy IP → OOP"; enabled: TreeState.editable; clicked => { TreeState.action("copy-sizes:1"); } }
-                    }
-                    GridLayout {
-                        spacing: 6px;
-                        Row {
-                            Text { text: ""; }
-                            FieldLabel { text: "OOP bet"; }
-                            FieldLabel { text: "OOP raise"; }
-                            FieldLabel { text: "IP bet"; }
-                            FieldLabel { text: "IP raise"; }
-                            FieldLabel { text: "Donk (OOP)"; }
-                        }
-                        Row {
-                            FieldLabel { text: "Flop"; width: 40px; }
-                            flop-oop-bet := SetupField { index: 9; label: ""; show-summary: false; }
-                            SetupField { index: 11; label: ""; show-summary: false; }
-                            SetupField { index: 10; label: ""; show-summary: false; }
-                            SetupField { index: 12; label: ""; show-summary: false; }
-                            Text { text: ""; }
-                        }
-                        Row {
-                            FieldLabel { text: "Turn"; }
-                            SetupField { index: 13; label: ""; show-summary: false; }
-                            SetupField { index: 15; label: ""; show-summary: false; }
-                            SetupField { index: 14; label: ""; show-summary: false; }
-                            SetupField { index: 16; label: ""; show-summary: false; }
-                            SetupField { index: 17; label: ""; show-summary: false; placeholder: "= bet"; }
-                        }
-                        Row {
-                            FieldLabel { text: "River"; }
-                            SetupField { index: 18; label: ""; show-summary: false; }
-                            SetupField { index: 20; label: ""; show-summary: false; }
-                            SetupField { index: 19; label: ""; show-summary: false; }
-                            SetupField { index: 21; label: ""; show-summary: false; }
-                            SetupField { index: 22; label: ""; show-summary: false; placeholder: "= bet"; }
-                        }
-                    }
-                    Text {
-                        text: "Pio syntax: 33 = 33% pot, 20c chips, 3x raise multiple, e geometric, a all-in; several sizes comma-separated. Hover a field for its engine form.";
-                        color: Theme.text-dim;
-                        font-size: Theme.font-small;
-                        wrap: word-wrap;
-                    }
-                    // Options.
-                    SectionHeading { text: "Options"; }
-                    GridLayout {
-                        spacing: 8px;
-                        Row {
-                            FlagBox { id: "opt.add_allin"; value: TreeState.add-allin; text: "Add all-in"; }
-                            SetupField { index: 24; label: "up to % pot"; label-width: 80px; placeholder: "any"; }
-                            SetupField { index: 23; label: "All-in at % stack"; label-width: 110px; placeholder: "off"; }
-                        }
-                        Row {
-                            SetupField { index: 29; label: "Add all-in SPR"; label-width: 100px; }
-                            SetupField { index: 30; label: "Force all-in SPR"; label-width: 100px; }
-                            SetupField { index: 25; label: "Merging"; label-width: 80px; }
-                        }
-                        Row {
-                            SetupField { index: 26; label: "Raise cap flop"; label-width: 100px; placeholder: "none"; }
-                            SetupField { index: 27; label: "turn"; label-width: 40px; placeholder: "none"; }
-                            SetupField { index: 28; label: "river"; label-width: 40px; placeholder: "none"; }
-                        }
-                        Row {
-                            FlagBox { id: "opt.cap_limit"; value: TreeState.cap-limit; text: "Limit cap"; }
-                            FlagBox { id: "opt.dont_3bet"; value: TreeState.dont-3bet; text: "Don't 3-bet"; }
-                            SetupField { index: 31; label: "Min bet"; label-width: 60px; placeholder: "1 bb"; }
-                        }
-                        Row {
-                            HorizontalLayout {
-                                spacing: 6px;
-                                FieldLabel { text: "Force flop"; }
-                                ChoiceBox { id: "opt.force_flop"; value: TreeState.force-flop; model: ["No", "OOP bets", "OOP checks, IP bets"]; }
+                            if browse-mode: Rectangle {
+                                background: Surface.control;
+                                border-radius: Radius.control;
+                                HorizontalLayout {
+                                    padding: Space.sm;
+                                    spacing: Space.md;
+                                    Body {
+                                        text: "Browse mode: this solution is read-only.";
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    TreeButton {
+                                        text: "Edit Spot as New...";
+                                        enabled: can-edit-as-new;
+                                        clicked => { root.command("file.edit_as_new"); }
+                                    }
+                                }
                             }
-                            SetupField { index: 32; label: "After a raise: bet"; label-width: 110px; placeholder: "all sizes"; }
-                            SetupField { index: 33; label: "raise"; label-width: 40px; placeholder: "all sizes"; }
+                            HorizontalLayout {
+                                spacing: Space.md;
+                                PanelHeader { text: "Tree building parameters"; vertical-alignment: center; }
+                                Caption {
+                                    text: TreeState.spot-title;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                            }
+                            // 1. Ranges (one row per seat), config text, board.
+                            for seat[i] in TreeState.seats: SeatRow { seat: i; data: seat; }
+                            HorizontalLayout {
+                                spacing: Space.xs;
+                                alignment: start;
+                                if TreeState.seats.length == 2: LinkButton {
+                                    text: "<> Swap";
+                                    enabled: TreeState.editable;
+                                    tip: "Swap the two ranges";
+                                    slot: 6;
+                                    clicked => { TreeState.action("swap"); }
+                                }
+                                LinkButton {
+                                    text: "Copy to clipboard";
+                                    tip: "Copy the tree configuration as text (Tree ▸ Copy Config)";
+                                    slot: 7;
+                                    clicked => { root.command("tree.copy_config"); }
+                                }
+                                LinkButton {
+                                    text: "Paste";
+                                    enabled: TreeState.editable;
+                                    tip: "Paste a tree configuration text or a gs.spot/1 JSON (one undo step)";
+                                    slot: 8;
+                                    clicked => { TreeState.action("config.paste"); }
+                                }
+                                LinkButton {
+                                    text: "Copy JSON";
+                                    tip: "Copy the setup as gs.spot/1 JSON (sizes as written)";
+                                    slot: 9;
+                                    clicked => { TreeState.action("config.copy_json"); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                SentenceText { text: "Board:"; }
+                                SetupField { index: 2; label: ""; placeholder: "QsJh2h"; field-width: Size.control-h * 5; show-summary: false; }
+                                BoardSlots {
+                                    slots: TreeState.board-slots;
+                                    editable: TreeState.editable;
+                                    suit-colors: TreeState.suit-colors;
+                                    card-width: Size.control-h;
+                                    card-height: Size.control-h + Space.sm;
+                                    slot-clicked(i) => { TreeState.action("picker"); }
+                                }
+                                LinkButton {
+                                    text: "select…";
+                                    enabled: TreeState.editable;
+                                    tip: "Choose the board cards";
+                                    slot: 5;
+                                    clicked => { TreeState.action("picker"); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            // 2. Pot and stacks.
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                SentenceText { text: "Starting Pot:"; }
+                                SetupField { index: 3; label: ""; field-width: Size.control-h * 3; inline-summary: true; }
+                                Rectangle { width: Space.md; }
+                                SentenceText { text: "Effective Stacks:"; }
+                                SetupField { index: 37; label: ""; field-width: Size.control-h * 3; inline-summary: true; }
+                                Rectangle { horizontal-stretch: 1; }
+                                LinkButton {
+                                    text: "Clear all";
+                                    enabled: TreeState.editable;
+                                    tip: "Empty every bet, raise and donk size box (one undo step)";
+                                    slot: 10;
+                                    clicked => { TreeState.action("clear-sizes"); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                FlagBox {
+                                    id: "ui.tree_only";
+                                    value: TreeState.tree-only;
+                                    text: "Load only the betting structure from configurations";
+                                    slot: 11;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                LinkButton {
+                                    text: "Setting betsizes";
+                                    tip: "How to write sizes";
+                                    slot: 12;
+                                    clicked => { TreeState.action("help:sizes"); }
+                                }
+                            }
+                            // 3. The street boxes: one row per seat (IP's on top), copy buttons between the first two.
+                            for row[r] in TreeState.size-rows: VerticalLayout {
+                                spacing: Space.md;
+                                HorizontalLayout {
+                                    spacing: Space.md;
+                                    for b[c] in row.boxes: SizeBoxView {
+                                        box: b;
+                                        box-index: r * row.boxes.length + c;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                                if r == 0 && TreeState.size-rows.length > 1: HorizontalLayout {
+                                    spacing: Space.md;
+                                    TreeButton {
+                                        text: TreeState.copy-down-label;
+                                        enabled: TreeState.editable;
+                                        tip: "Every street's bet and raise sizes of the upper row into the lower row (one undo step)";
+                                        slot: 13;
+                                        horizontal-stretch: 1;
+                                        clicked => { TreeState.action("copy-sizes:1"); }
+                                    }
+                                    TreeButton {
+                                        text: TreeState.copy-up-label;
+                                        enabled: TreeState.editable;
+                                        tip: "Every street's bet and raise sizes of the lower row into the upper row (one undo step)";
+                                        slot: 14;
+                                        horizontal-stretch: 1;
+                                        clicked => { TreeState.action("copy-sizes:0"); }
+                                    }
+                                }
+                            }
+                            // 4. Options, in the documented order.
+                            TreeButton {
+                                text: "Preview Tree";
+                                enabled: false;
+                                tip: "The tree preview with its line editor comes with the tree editor (U9)";
+                                slot: 15;
+                            }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                SentenceText { text: "All-in threshold:"; }
+                                SetupField { index: 23; label: ""; field-width: Size.control-h * 2; placeholder: "off"; show-summary: false; }
+                                SentenceText { text: "% of the starting stack"; }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                SentenceText { text: "Add allin only below"; }
+                                SetupField { index: 24; label: ""; field-width: Size.control-h * 2; placeholder: "any"; show-summary: false; }
+                                SentenceText { text: "% of the pot"; }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                SentenceText { text: "Minimum bet (chips):"; }
+                                SetupField { index: 31; label: ""; field-width: Size.control-h * 2; placeholder: "none"; show-summary: false; }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                FlagBox { id: "opt.one_size.bet.on"; value: TreeState.one-size-bet; text: "After an earlier raise, bet only"; slot: 23; }
+                                SetupField { index: 32; label: ""; field-width: Size.control-h * 4; placeholder: "e.g. 50"; show-summary: false; }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                FlagBox { id: "opt.one_size.raise.on"; value: TreeState.one-size-raise; text: "After an earlier raise, raise only"; slot: 24; }
+                                SetupField { index: 33; label: ""; field-width: Size.control-h * 4; placeholder: "e.g. 3x"; show-summary: false; }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                FlagBox { id: "opt.merging.on"; value: TreeState.merging-on; text: "Merge sizes that lie within"; slot: 16; }
+                                SetupField { index: 41; label: ""; field-width: Size.control-h * 2; placeholder: "10"; show-summary: false; }
+                                SentenceText { text: "% of each other"; }
+                                LinkButton {
+                                    text: "how does it work?";
+                                    slot: 17;
+                                    clicked => { TreeState.action("help:merging"); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Group {
+                                title: "Betting cap";
+                                FlagBox { id: "opt.cap.on"; value: TreeState.cap-on; text: "Limit the bets and raises on each street"; slot: 18; }
+                                HorizontalLayout {
+                                    spacing: Space.sm;
+                                    SentenceText { text: "Flop"; }
+                                    SetupField { index: 38; label: ""; field-width: Size.control-h * 2; placeholder: "-"; show-summary: false; }
+                                    SentenceText { text: "Turn"; }
+                                    SetupField { index: 39; label: ""; field-width: Size.control-h * 2; placeholder: "-"; show-summary: false; }
+                                    SentenceText { text: "River"; }
+                                    SetupField { index: 40; label: ""; field-width: Size.control-h * 2; placeholder: "-"; show-summary: false; }
+                                    SentenceText { text: "bets"; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                TreeRadio {
+                                    text: "The last allowed raise goes all-in (NL)";
+                                    checked: !TreeState.cap-limit;
+                                    enabled: TreeState.cap-on;
+                                    slot: 19;
+                                    clicked => { TreeState.flag-toggled("opt.cap_limit", false); }
+                                }
+                                TreeRadio {
+                                    text: "After the last allowed bet, only a call (LHE)";
+                                    checked: TreeState.cap-limit;
+                                    enabled: TreeState.cap-on;
+                                    slot: 20;
+                                    clicked => { TreeState.flag-toggled("opt.cap_limit", true); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.md;
+                                SentenceText { text: "Force flop actions:"; }
+                                FlagBox {
+                                    id: "opt.force_flop.oop_bet";
+                                    value: TreeState.force-flop == 1;
+                                    allowed: TreeState.force-flop-allowed;
+                                    text: "Force OOP Bet";
+                                    slot: 21;
+                                }
+                                FlagBox {
+                                    id: "opt.force_flop.oop_check_ip_bet";
+                                    value: TreeState.force-flop == 2;
+                                    allowed: TreeState.force-flop-allowed;
+                                    text: "Force OOP Check / IP Bet";
+                                    slot: 22;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                SentenceText { text: "Extra lines:"; }
+                                Body { text: TreeState.extra-lines-text; vertical-alignment: center; }
+                                LinkButton {
+                                    text: "Edit…";
+                                    enabled: false;
+                                    tip: "Adding and removing single lines comes with the tree editor (U9); edits from a loaded or pasted configuration are kept and counted here";
+                                    slot: 25;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            // 5. Ours, collapsed.
+                            HorizontalLayout {
+                                alignment: start;
+                                LinkButton {
+                                    text: (root.more-open ? "▾" : "▸") + " More (iSolver)";
+                                    tip: "Big blind, rake, the SPR all-in rules and per-seat stacks";
+                                    slot: 26;
+                                    clicked => { root.more-open = !root.more-open; }
+                                }
+                            }
+                            if root.more-open: VerticalLayout {
+                                spacing: Space.sm;
+                                HorizontalLayout {
+                                    spacing: Space.md;
+                                    SetupField { index: 6; label: "Big blind"; label-width: Size.control-h * 4; }
+                                    SetupField { index: 7; label: "Rake %"; label-width: Size.control-h * 3; }
+                                    SetupField { index: 8; label: "Rake cap"; label-width: Size.control-h * 3; placeholder: "none"; }
+                                }
+                                HorizontalLayout {
+                                    spacing: Space.md;
+                                    SetupField { index: 29; label: "Add all-in SPR"; label-width: Size.control-h * 4; }
+                                    SetupField { index: 30; label: "Force all-in SPR"; label-width: Size.control-h * 4; }
+                                }
+                                for seat in TreeState.seats: SetupField {
+                                    index: seat.stack-field;
+                                    label: seat.label + " stack";
+                                    label-width: Size.control-h * 4;
+                                }
+                            }
+                            for n in TreeState.notes: Caption {
+                                text: n;
+                                color: Status.warning;
+                                wrap: word-wrap;
+                            }
                         }
                     }
-                    for n in TreeState.notes: Text {
-                        text: n;
-                        color: TreeStyle.warning;
-                        font-size: Theme.font-small;
+                    TreeProbeSlot { slot: 27; }
+                }
+                Rectangle { height: Stroke.hairline; background: Border.subtle; }
+                VerticalLayout {
+                    padding: Space.md;
+                    spacing: Space.sm;
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        TreeButton {
+                            text: "Build tree";
+                            enabled: can-build;
+                            tip: tip-build;
+                            slot: 0;
+                            horizontal-stretch: 1;
+                            clicked => { root.command("tree.build"); }
+                        }
+                        TreeButton {
+                            text: "Estimate tree size";
+                            enabled: !browse-mode;
+                            tip: "Memory and tree size of the setup as it is now";
+                            slot: 1;
+                            horizontal-stretch: 1;
+                            clicked => { TreeState.action("estimate.open"); }
+                        }
+                        TreeButton {
+                            text: "Go";
+                            enabled: can-go;
+                            tip: tip-go;
+                            slot: 2;
+                            horizontal-stretch: 1;
+                            clicked => { root.command("solver.go"); }
+                        }
+                        TreeButton {
+                            text: "Stop";
+                            enabled: can-stop;
+                            tip: tip-stop;
+                            slot: 3;
+                            horizontal-stretch: 1;
+                            clicked => { root.command("solver.stop"); }
+                        }
+                        TreeButton {
+                            text: "Calculate Results";
+                            enabled: TreeState.can-calc;
+                            tip: "Refresh the EVs, equities and exploitability of the current strategies (⇧⌘R)";
+                            slot: 4;
+                            horizontal-stretch: 1;
+                            clicked => { root.command("nav.refresh"); }
+                        }
+                    }
+                    if TreeState.blocked-text != "": Caption {
+                        text: TreeState.blocked-text;
+                        color: Status.danger;
                         wrap: word-wrap;
+                    }
+                    Caption { text: TreeState.job-phase-text; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: Space.md;
+                        Title { text: TreeState.exploit-text; vertical-alignment: bottom; overflow: elide; }
+                        Caption { text: TreeState.exploit-detail; vertical-alignment: bottom; horizontal-stretch: 1; }
                     }
                 }
             }
         }
-        // ---- Calculation
-        Section {
-            width: 330px;
-            ScrollView {
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
-                    alignment: start;
-                    Heading { text: "Tree"; }
-                    Text {
-                        text: TreeState.est-headline;
-                        color: TreeState.est-state >= 3 ? TreeStyle.error : TreeState.est-state == 1 ? Theme.text-dim : Theme.text;
-                        font-size: Theme.font-normal;
+        // ---- Centre: Save current parameters over the Trees folder list.
+        Column {
+            horizontal-stretch: 20;
+            min-width: Size.control-h * 9;
+            VerticalLayout {
+                padding: Space.md;
+                spacing: Space.sm;
+                TreeButton {
+                    text: "Save current parameters";
+                    enabled: !browse-mode;
+                    tip: "Save the setup to the library's Trees folder";
+                    slot: 28;
+                    clicked => { TreeState.action("config.save"); }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Surface.sunken;
+                    border-width: Stroke.hairline;
+                    border-color: Border.field;
+                    ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: Space.xxs;
+                            for c[i] in TreeState.configs: ConfigRowView {
+                                entry: c;
+                                index: i;
+                                selected: TreeState.config-selected == i;
+                            }
+                        }
+                    }
+                    TreeProbeSlot { slot: 29; }
+                }
+                Caption {
+                    text: TreeState.tree-only
+                        ? "Click a configuration to load its betting structure (ranges, board, pot and stacks stay)."
+                        : "Click a configuration to load it (Undo takes it back).";
+                    wrap: word-wrap;
+                }
+            }
+        }
+        // ---- Right: stop conditions, engine and tree, sparkline, log.
+        Column {
+            horizontal-stretch: 28;
+            min-width: Size.control-h * 13;
+            VerticalLayout {
+                padding: Space.md;
+                spacing: Space.sm;
+                SectionHeading { text: "Stop conditions"; }
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    FlagBox { id: "calc.accuracy.on"; value: TreeState.accuracy-on; text: "Stop at"; slot: 30; }
+                    SetupField { index: 35; label: ""; field-width: Size.control-h * 2 + Space.md; show-summary: false; }
+                    SentenceText { text: "% of the pot exploitability"; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if TreeState.accuracy-on && TreeState.fields[35].summary != "": Caption {
+                    text: TreeState.fields[35].summary;
+                }
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    FlagBox { id: "calc.max_seconds.on"; value: TreeState.max-seconds-on; text: "Stop after"; slot: 31; }
+                    SetupField { index: 42; label: ""; field-width: Size.control-h * 2 + Space.md; show-summary: false; }
+                    SentenceText { text: "seconds"; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                SetupField { index: 36; label: "Max iterations"; label-width: Size.control-h * 4; placeholder: "none"; show-summary: false; }
+                Rectangle { height: Space.xs; }
+                SectionHeading { text: "Engine and tree"; }
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    FieldLabel { text: "Backend"; width: Size.control-h * 4; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-height: Size.control-h;
+                        ChoiceBox {
+                            width: parent.width;
+                            height: parent.height;
+                            id: "calc.backend";
+                            value: TreeState.backend;
+                            model: ["Hybrid (GPU)", "CPU"];
+                        }
+                        TreeProbeSlot { slot: 32; }
+                    }
+                }
+                SetupField { index: 34; label: "Threads"; label-width: Size.control-h * 4; placeholder: "auto"; show-summary: false; }
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    FieldLabel { text: "Profile"; width: Size.control-h * 4; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-height: Size.control-h;
+                        ChoiceBox {
+                            width: parent.width;
+                            height: parent.height;
+                            id: "calc.perf";
+                            value: TreeState.perf;
+                            model: ["Balanced", "Background", "Max"];
+                        }
+                        TreeProbeSlot { slot: 33; }
+                    }
+                }
+                FlagBox { id: "calc.isomorphism"; value: TreeState.isomorphism; text: "Suit isomorphism (chosen at Build)"; slot: 34; }
+                Body {
+                    text: TreeState.est-headline;
+                    color: TreeState.est-state >= 3 ? Status.danger : TreeState.est-state == 1 ? Ink.muted : Ink.primary;
+                    wrap: word-wrap;
+                }
+                for r in TreeState.est-rows: HorizontalLayout {
+                    spacing: Space.sm;
+                    Caption { text: r.label; width: Size.control-h * 4; }
+                    Caption {
+                        text: r.value;
+                        color: r.warn ? Status.danger : Ink.primary;
+                        horizontal-stretch: 1;
                         wrap: word-wrap;
                     }
-                    for r in TreeState.est-rows: HorizontalLayout {
-                        spacing: 8px;
-                        Text { text: r.label; color: Theme.text-dim; width: 110px; font-size: Theme.font-normal; }
-                        Text { text: r.value; color: r.warn ? TreeStyle.error : Theme.text; font-size: Theme.font-normal; horizontal-stretch: 1; wrap: word-wrap; }
+                }
+                for w in TreeState.est-warnings: Caption { text: w; color: Status.warning; wrap: word-wrap; }
+                spark-view := Sparkline {
+                    height: Size.control-h * 3;
+                    background: Surface.sunken;
+                    tint: Accent.base;
+                    commands: spark.commands;
+                    view-width: spark.view-width;
+                    last-x: spark.last-x;
+                    last-y: spark.last-y;
+                    target-y: spark.target-y;
+                    description: spark.description;
+                    empty-text: "No trace yet";
+                }
+                Caption {
+                    text: "Exploitability in % of the starting pot vs time (log scale); the line is the target";
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    LinkButton {
+                        text: (root.details-open ? "▾" : "▸") + " Run details";
+                        slot: 42;
+                        clicked => { root.details-open = !root.details-open; }
                     }
-                    for w in TreeState.est-warnings: Text { text: w; color: TreeStyle.warning; font-size: Theme.font-small; wrap: word-wrap; }
-                    Heading { text: "Calculation"; }
-                    SetupField { index: 34; label: "Threads"; label-width: 100px; placeholder: "auto"; }
-                    accuracy := SetupField { index: 35; label: "Accuracy % pot"; label-width: 100px; }
-                    max-iter := SetupField { index: 36; label: "Max iterations"; label-width: 100px; placeholder: "none"; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        FieldLabel { text: "Backend"; width: 100px; }
-                        ChoiceBox { id: "calc.backend"; value: TreeState.backend; model: ["Hybrid (GPU)", "CPU"]; }
+                }
+                if root.details-open: VerticalLayout {
+                    spacing: Space.xxs;
+                    for r in stats-rows: HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: r.label; width: Size.control-h * 4; }
+                        Caption { text: r.value; color: Ink.primary; wrap: word-wrap; horizontal-stretch: 1; }
                     }
-                    FlagBox { id: "calc.isomorphism"; value: TreeState.isomorphism; text: "Suit isomorphism (chosen at Build)"; }
-                    // The state machine (C8, D34): Empty → Building → Ready → Running → Stopped / Finished.
-                    HorizontalLayout {
-                        spacing: 3px;
-                        for p[i] in ["Empty", "Building", "Ready", "Running", "Stopping", "Done"]: Rectangle {
-                            height: 20px;
-                            horizontal-stretch: 1;
-                            border-radius: 3px;
-                            background: TreeState.job-phase == i ? Theme.accent.with-alpha(0.45) : Theme.window-bg;
-                            border-width: 1px;
-                            border-color: TreeState.job-phase == i ? Theme.accent : Theme.panel-border;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: p;
-                            Text { text: p; color: TreeState.job-phase == i ? Theme.text : Theme.text-dim; font-size: Theme.font-small; horizontal-alignment: center; vertical-alignment: center; }
-                        }
-                    }
-                    Text { text: TreeState.job-phase-text; color: Theme.text-dim; font-size: Theme.font-small; wrap: word-wrap; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        build := Button {
-                            text: "Build Tree";
-                            enabled: can-build;
-                            clicked => { root.command("tree.build"); }
-                            Tooltip { text: @markdown("\{tip-build}"); }
-                        }
-                        go := Button {
-                            text: "Go";
-                            primary: true;
-                            enabled: can-go;
-                            clicked => { root.command("solver.go"); }
-                            Tooltip { text: @markdown("\{tip-go}"); }
-                        }
-                        stop := Button {
-                            text: "Stop";
-                            enabled: can-stop;
-                            clicked => { root.command("solver.stop"); }
-                            Tooltip { text: @markdown("\{tip-stop}"); }
-                        }
-                    }
-                    if TreeState.blocked-text != "": Text { text: TreeState.blocked-text; color: TreeStyle.error; font-size: Theme.font-small; wrap: word-wrap; }
-                    KeyValues { rows: stats-rows; label-width: 100px; }
-                    spark-view := Sparkline {
-                        height: 90px;
-                        background: Theme.window-bg;
-                        commands: spark.commands;
-                        view-width: spark.view-width;
-                        last-x: spark.last-x;
-                        last-y: spark.last-y;
-                        target-y: spark.target-y;
-                        description: spark.description;
-                        empty-text: "No trace yet";
-                    }
-                    Text { text: spark.description; color: Theme.text-dim; font-size: Theme.font-small; }
-                    Text { text: "Exploitability, % of the starting pot (log scale) vs time; grey = target"; color: #7a7a7a; font-size: Theme.font-small; wrap: word-wrap; }
+                }
+                HorizontalLayout {
+                    spacing: Space.xs;
+                    SectionHeading { text: "Log"; }
+                    Rectangle { horizontal-stretch: 1; }
+                    LinkButton { text: "Clear log"; slot: 35; clicked => { TreeState.clear-log(); } }
+                    LinkButton { text: "Copy"; tip: "Copy the whole log"; slot: 36; clicked => { TreeState.copy-log(); } }
+                }
+                LogPane {
+                    vertical-stretch: 1;
+                    min-height: Size.control-h * 5;
+                    title: "";
+                    lines: TreeState.log-lines;
+                    scroll-tick: TreeState.log-scroll-tick;
+                    copy-log => { TreeState.copy-log(); }
+                    copy-last => { TreeState.action("log.copy_last"); }
+                    clear-log => { TreeState.clear-log(); }
                 }
             }
         }
     }
     // Takes the keyboard focus off the text fields (the shell's Esc, the gate): the menus' shortcuts come back.
     public function focus-tab() { tab-focus.focus(); }
-    tab-focus := FocusScope { x: 0; y: 0; width: 1px; height: 1px; }
+    tab-focus := FocusScope { x: 0; y: 0; width: Stroke.hairline; height: Stroke.hairline; }
     // ---- Overlays (modal within the tab)
     sheet := RangeSheet { x: 0; y: 0; width: parent.width; height: parent.height; }
     picker := BoardPicker { x: 0; y: 0; width: parent.width; height: parent.height; }
     loader := LoadRanges { x: 0; y: 0; width: parent.width; height: parent.height; }
     saver := SaveRange { x: 0; y: 0; width: parent.width; height: parent.height; }
+    EstimateSheet { x: 0; y: 0; width: parent.width; height: parent.height; }
+    ConfigSaveSheet { x: 0; y: 0; width: parent.width; height: parent.height; }
+    HelpSheet { x: 0; y: 0; width: parent.width; height: parent.height; }
 }

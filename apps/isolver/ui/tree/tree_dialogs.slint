@@ -1,0 +1,141 @@
+// L3: the tree tab's own modal sheets, drawn inside the window like the S2 overlays (tree_overlays.slint) so
+// they behave the same on every OS and the gate can drive them with pointer events:
+//   EstimateSheet    Estimate tree size: memory and tree requirements from the live estimate
+//   ConfigSaveSheet  Save current parameters: the file name in the library's Trees folder
+//   HelpSheet        Setting betsizes and "how does it work?" (merging): a short text in our own words
+// Each is always present and only visible when open.
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, Status, Space, Radius, Stroke, Size, Type, Opacity,
+    Body, Caption, Emphasis, PanelHeader, Tone, ButtonVariant
+} from "../tokens/tokens.slint";
+import { Prim } from "../tokens/primitives.slint";
+import { TreeState } from "tree_state.slint";
+import { TreeButton, TreeProbeSlot } from "tree_widgets.slint";
+
+component Scrim inherits Rectangle {
+    background: Prim.n1000.with-alpha(Opacity.overlay);
+    TouchArea { }  // the tab underneath takes no clicks while a sheet is open
+}
+
+component Sheet inherits Rectangle {
+    background: Surface.raised;
+    border-width: Stroke.hairline;
+    border-color: Border.control;
+    border-radius: Radius.panel;
+    drop-shadow-blur: Space.lg;
+    drop-shadow-color: Prim.n1000.with-alpha(Opacity.overlay);
+}
+
+export component EstimateSheet inherits Scrim {
+    visible: TreeState.estimate-open;
+    Sheet {
+        width: Math.min(parent.width - Space.xxl, Size.control-h * 22);
+        height: Math.min(parent.height - Space.xxl, content.preferred-height);
+        content := VerticalLayout {
+            padding: Space.lg;
+            spacing: Space.sm;
+            PanelHeader { text: "Memory and tree size"; }
+            Body {
+                text: TreeState.est-headline;
+                color: TreeState.est-state >= 3 ? Status.danger : Ink.primary;
+                wrap: word-wrap;
+            }
+            for r in TreeState.est-rows: HorizontalLayout {
+                spacing: Space.md;
+                Body { text: r.label; tone: Tone.muted; width: Size.control-h * 6; }
+                Body { text: r.value; color: r.warn ? Status.danger : Ink.primary; wrap: word-wrap; horizontal-stretch: 1; }
+            }
+            for w in TreeState.est-warnings: Caption { text: w; color: Status.warning; wrap: word-wrap; }
+            Caption {
+                text: "Estimated from the setup as it is now; Build tree allocates it.";
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                TreeButton {
+                    text: "OK";
+                    variant: ButtonVariant.primary;
+                    slot: 37;
+                    clicked => { TreeState.action("estimate.close"); }
+                }
+            }
+        }
+    }
+}
+
+export component ConfigSaveSheet inherits Scrim {
+    visible: TreeState.config-save-open;
+    private property <int> rev: TreeState.config-save-rev;
+    changed rev => {
+        name.text = TreeState.config-save-name;
+        name.select-all();
+        name.focus();
+    }
+    Sheet {
+        width: Math.min(parent.width - Space.xxl, Size.control-h * 20);
+        height: content.preferred-height;
+        content := VerticalLayout {
+            padding: Space.lg;
+            spacing: Space.sm;
+            PanelHeader { text: "Save current parameters"; }
+            Caption {
+                text: "The setup is saved as a spot file in the library's Trees folder. Use / for subfolders.";
+                wrap: word-wrap;
+            }
+            Rectangle {
+                min-height: Size.control-h;
+                name := LineEdit {
+                    width: parent.width;
+                    height: parent.height;
+                    font-size: Type.body;
+                    edited(t) => { TreeState.config-save-replace = false; }
+                    accepted(t) => { TreeState.config-save-accepted(self.text); }
+                }
+                TreeProbeSlot { slot: 38; }
+            }
+            if TreeState.config-save-message != "": Caption {
+                text: TreeState.config-save-message;
+                color: Status.danger;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: Space.sm;
+                TreeButton {
+                    text: "Cancel";
+                    slot: 40;
+                    clicked => { TreeState.action("config.save.cancel"); }
+                }
+                TreeButton {
+                    text: TreeState.config-save-replace ? "Replace" : "Save";
+                    variant: ButtonVariant.primary;
+                    slot: 39;
+                    clicked => { TreeState.config-save-accepted(name.text); }
+                }
+            }
+        }
+    }
+}
+
+export component HelpSheet inherits Scrim {
+    visible: TreeState.help-text != "";
+    Sheet {
+        width: Math.min(parent.width - Space.xxl, Size.control-h * 24);
+        height: Math.min(parent.height - Space.xxl, content.preferred-height);
+        content := VerticalLayout {
+            padding: Space.lg;
+            spacing: Space.sm;
+            PanelHeader { text: TreeState.help-title; }
+            Body { text: TreeState.help-text; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: end;
+                TreeButton {
+                    text: "Close";
+                    slot: 41;
+                    clicked => { TreeState.action("help.close"); }
+                }
+            }
+        }
+    }
+}

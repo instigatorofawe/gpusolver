@@ -1,7 +1,10 @@
-// S2 U3: the state of Tab 1's spot editor (gui.md §2.3, §2.4), one instance per DocumentWindow (a global:
-// C++ reaches it as window->global<TreeState>(), apps/isolver/tree_tab.cpp). The app core's TreeTabModel
-// (src/app/tree_tab_model.hpp) decides everything; this only carries what it shows and what the user did.
+// S2 U3, L3: the state of the Postflop Tree Building and Calculations tab (gui.md §2.3, §2.4), one instance per
+// DocumentWindow (a global: C++ reaches it as window->global<TreeState>(), apps/isolver/tree_tab.cpp). The
+// app core's TreeTabModel (src/app/tree_tab_model.hpp) decides everything; this only carries what it shows
+// and what the user did. Seats, streets and the street boxes are models (L3: no two-seat or three-street
+// layout constant; preflop and PLO add rows and boxes through the same lists).
 import { CardData } from "../types.slint";
+import { DataColors } from "../tokens/tokens.slint";
 
 // One text field (index = gs::app::setup_fields(): 0 OOP range, 1 IP range, 2 board, 3 pot, ...).
 export struct TreeFieldData {
@@ -37,6 +40,49 @@ export struct TreeEstimateRow {
     warn: bool,
 }
 
+// L3: one seat's row in the parameters column (ranges in seat order, OOP first).
+export struct TreeSeat {
+    label: string,         // "OOP (BB)"
+    range-field: int,      // the range's row in `fields`
+    stack-field: int,      // the per-seat stack (More (iSolver))
+    grid: TreeRangeGrid,   // the 13 x 13 thumbnail
+}
+
+// L3: one street box ("Flop IP": Bet sizes, Donk sizes, Raise sizes, Add allin, Don't 3-bet).
+export struct TreeSizeBox {
+    title: string,
+    bet-field: int,
+    donk-field: int,       // -1: no donk sizes in this box
+    raise-field: int,
+    allin-id: string,      // flag id of the box's Add allin
+    allin: bool,
+    dont3-id: string,      // "": the box has no Don't 3-bet
+    dont3: bool,
+    enabled: bool,         // false: the street is not in the tree (a turn or river spot)
+}
+
+// L3: a row of street boxes (one seat, IP's row on top as Pio draws it).
+export struct TreeSizeRow {
+    boxes: [TreeSizeBox],
+}
+
+// L3: one row of the Trees folder list (folders are headers, files load on click).
+export struct TreeConfigRow {
+    title: string,
+    depth: int,
+    folder: bool,
+    kind: string,          // "template", "spot", "pio" ("" for folders)
+}
+
+// L3: geometry of a control or field for the gate (window coordinates, logical px). Each probed element
+// writes its own row when it moves (TreeProbeSlot), so the gate can find controls inside repeated rows.
+export struct TreeProbe {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
 export global TreeState {
     in property <[TreeFieldData]> fields;
     in property <bool> editable: true;
@@ -55,12 +101,59 @@ export global TreeState {
     in property <int> force-flop;            // 0 none, 1 oop_bet, 2 oop_check_ip_bet
     in property <int> syntax;                // 0 pio, 1 engine
     in property <int> backend;               // 0 hybrid, 1 cpu
+    in property <int> perf;                  // 0 balanced, 1 background, 2 max (L3: the Profile combo)
+    // L3: option toggles with fields (TreeTabModel::is_toggle) and window state.
+    in property <bool> tree-only;            // change only the betting structure when loading
+    in property <bool> one-size-bet;
+    in property <bool> one-size-raise;
+    in property <bool> merging-on;
+    in property <bool> cap-on;
+    in property <bool> accuracy-on;
+    in property <bool> max-seconds-on;
+    in property <bool> force-flop-allowed: true;   // the tree starts on the flop
+
+    // L3: seats, streets and boxes (models; the HU engine gives two seats and three streets).
+    in property <[TreeSeat]> seats;
+    in property <[TreeSizeRow]> size-rows;
+    in property <string> copy-down-label: "Copy from IP to OOP";   // between the first two box rows
+    in property <string> copy-up-label: "Copy from OOP to IP";
+    in property <string> spot-title;         // the document's name, beside the column heading
+    in property <string> extra-lines-text;   // "No extra lines", "2 added, 1 removed"
+
+    // L3: the bottom row and the big exploitability line.
+    in property <bool> can-calc;             // Calculate Results (a value refresh)
+    in property <string> exploit-text;       // "Exploitable for 0.10 % of the pot per hand"
+    in property <string> exploit-detail;     // "it 439 · 4.7 s"
+
+    // L3: the Trees folder column.
+    in property <[TreeConfigRow]> configs;
+    in property <int> config-selected: -1;
+    // "Save current parameters": the name sheet (the button reads Replace while the name is taken).
+    in property <bool> config-save-open;
+    in property <string> config-save-name;
+    in property <int> config-save-rev;
+    in property <string> config-save-message;
+    in-out property <bool> config-save-replace;
+
+    // L3: the Estimate tree size sheet and the help popovers (Setting betsizes, how merging works).
+    in property <bool> estimate-open;
+    in property <string> help-title;
+    in property <string> help-text;          // "" = closed
+
+    // L3: the log in the right column (the window's log model and its scroll tick).
+    in property <[string]> log-lines;
+    in property <int> log-scroll-tick;
+
+    // L3: gate geometry (see TreeProbe). C++ sizes both models; control slots are TreeProbeSlot ids.
+    in-out property <[TreeProbe]> field-probes;
+    in-out property <[TreeProbe]> control-probes;
+    in property <int> probe-epoch;           // C++ bumps it after sizing the models: every slot reports
 
     // Range previews (OOP, IP) and the board.
     in property <TreeRangeGrid> oop-grid;
     in property <TreeRangeGrid> ip-grid;
     in property <[CardData]> board-slots;
-    in property <[color]> suit-colors: [#111111, #d0312d, #d0312d, #111111];
+    in property <[color]> suit-colors: DataColors.suits;
 
     // Templates.
     in property <[string]> templates;
@@ -93,8 +186,8 @@ export global TreeState {
     in property <bool> picker-open;
     in property <[CardData]> picker-cards;
     in property <[string]> picker-descriptions;
-    in property <[color]> picker-suit-colors: [#111111, #d0312d, #d0312d, #111111];
-    in property <[color]> picker-header-colors: [#e6e6e6, #d0312d, #d0312d, #e6e6e6];
+    in property <[color]> picker-suit-colors: DataColors.suits;
+    in property <[color]> picker-header-colors: DataColors.suits;
     in property <string> picker-text;
     in property <bool> picker-ok;
 
@@ -117,6 +210,10 @@ export global TreeState {
     callback choice-set(string /* id */, int /* index */);
     callback action(string /* id */);         // swap, copy-sizes:0, sheet:0, picker, load:0, save:1, ...
     callback template-apply(int);
+    callback config-chosen(int /* configs row */);
+    callback config-save-accepted(string /* name */);
+    callback copy-log();
+    callback clear-log();
     callback load-chosen(int /* load-nodes row */);
     callback save-accepted(string /* name */);
     // Sheet.
