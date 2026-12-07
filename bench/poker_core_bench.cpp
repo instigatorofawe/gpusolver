@@ -1,6 +1,6 @@
 // poker_core_bench (docs/design/mc2.md §5): single-thread cost of the gs_poker primitives the MCCFR
-// traversal calls per deal: 7-card ranks (gs::hand_eval against OMPEval called directly, the heads-up engine's
-// code path), Waugh hand indices for each street, N-seat pot settlement, and a whole 6-max deal.
+// traversal calls per deal: 7-card ranks (gs::hand_eval against OMPEval called directly, the heads-up
+// engine's code path), Waugh hand indices for each street, N-seat pot settlement, and a whole 6-max deal.
 // Usage: poker_core_bench [millions of operations per measurement, default 20]
 #include <omp/HandEvaluator.h>
 
@@ -147,7 +147,10 @@ int main(int argc, char** argv) {
     });
     char label[96];
     std::snprintf(label, sizeof label, "RoundIndexer::index [2%s] (%llu classes)",
-                  board == 0 ? "" : board == 3 ? ",3" : board == 4 ? ",4" : ",5",
+                  board == 0   ? ""
+                  : board == 3 ? ",3"
+                  : board == 4 ? ",4"
+                               : ",5",
                   (unsigned long long)ix.total_classes());
     std::printf("%-58s %8.2f ns\n", label, t);
   }

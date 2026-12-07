@@ -2,8 +2,6 @@
 // only this file includes it (mc1.md decision 4).
 #include "gpusolver/hand_eval.hpp"
 
-#include "gpusolver/combos.hpp"
-
 #include <omp/HandEvaluator.h>
 
 #include <bit>
@@ -11,6 +9,8 @@
 #include <cstring>
 #include <new>
 #include <type_traits>
+
+#include "gpusolver/combos.hpp"
 
 namespace gs {
 
@@ -77,7 +77,8 @@ BoardEval::BoardEval(std::span<const Card> board) {
 }
 
 HandRank BoardEval::rank(Card a, Card b) const {
-  assert(size_ >= 3 && a != b && a < kNumCards && b < kNumCards && !has_card(mask_, a) && !has_card(mask_, b));
+  assert(size_ >= 3 && a != b && a < kNumCards && b < kNumCards && !has_card(mask_, a) &&
+         !has_card(mask_, b));
   return evaluator().evaluate(load(hand_) + omp::Hand(unsigned(a)) + omp::Hand(unsigned(b)));
 }
 
@@ -87,9 +88,9 @@ void BoardEval::rank_all(std::span<const Hole> holes, std::span<HandRank> out) c
   const omp::Hand board = load(hand_);
   for (size_t i = 0; i < holes.size(); ++i) {
     const Hole h = holes[i];
-    out[i] = (h.mask() & mask_) ? kNoHandRank
-                                : HandRank(eval.evaluate(board + omp::Hand(unsigned(h.c1)) +
-                                                         omp::Hand(unsigned(h.c2))));
+    out[i] = (h.mask() & mask_)
+                 ? kNoHandRank
+                 : HandRank(eval.evaluate(board + omp::Hand(unsigned(h.c1)) + omp::Hand(unsigned(h.c2))));
   }
 }
 

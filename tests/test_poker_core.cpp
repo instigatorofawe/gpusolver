@@ -55,15 +55,24 @@ uint32_t brute5(const Card* c) {
     if (cnt[size_t(r)]) groups.push_back({cnt[size_t(r)], r});
   std::stable_sort(groups.begin(), groups.end(), [](auto a, auto b) { return a.first > b.first; });
   int cat;
-  if (straight >= 0 && suits_equal) cat = 9;
-  else if (groups[0].first == 4) cat = 8;
-  else if (groups[0].first == 3 && groups[1].first == 2) cat = 7;
-  else if (suits_equal) cat = 6;
-  else if (straight >= 0) cat = 5;
-  else if (groups[0].first == 3) cat = 4;
-  else if (groups[0].first == 2 && groups[1].first == 2) cat = 3;
-  else if (groups[0].first == 2) cat = 2;
-  else cat = 1;
+  if (straight >= 0 && suits_equal)
+    cat = 9;
+  else if (groups[0].first == 4)
+    cat = 8;
+  else if (groups[0].first == 3 && groups[1].first == 2)
+    cat = 7;
+  else if (suits_equal)
+    cat = 6;
+  else if (straight >= 0)
+    cat = 5;
+  else if (groups[0].first == 3)
+    cat = 4;
+  else if (groups[0].first == 2 && groups[1].first == 2)
+    cat = 3;
+  else if (groups[0].first == 2)
+    cat = 2;
+  else
+    cat = 1;
   uint32_t key = uint32_t(cat) << 20;
   if (cat == 9 || cat == 5) return key | uint32_t(straight) << 16;
   int shift = 16;
@@ -101,9 +110,9 @@ std::vector<Card> deal(std::mt19937_64& rng, int n, CardMask& used) {
 
 // ---------------------------------------------------------------------------------------------------------
 // Burnside count of S_4-orbits of round-structured hands: rounds of n_r cards, disjoint, each a set. A suit
-// permutation with cycle type (l_1, ...) acts on the 52 cards in 13 cycles of length l per suit cycle; a fixed
-// hand is a union of whole card cycles, each assigned to one round or none. The number of fixed hands is the
-// coefficient of prod x_r^{n_r} in prod over card cycles of (1 + sum_r x_r^l).
+// permutation with cycle type (l_1, ...) acts on the 52 cards in 13 cycles of length l per suit cycle; a
+// fixed hand is a union of whole card cycles, each assigned to one round or none. The number of fixed hands
+// is the coefficient of prod x_r^{n_r} in prod over card cycles of (1 + sum_r x_r^l).
 // ---------------------------------------------------------------------------------------------------------
 uint64_t burnside_classes(const std::vector<int>& rounds) {
   const int R = int(rounds.size());
@@ -314,7 +323,8 @@ TEST(poker_eval_5card_exhaustive) {
   CHECK_EQ(bad, 0);
   CHECK_EQ(distinct, 7462);
   CHECK(pairs.front().second > kNoHandRank);
-  std::printf("  [poker] 5-card exhaustive: 2,598,960 hands, %d ranks (%.2fs)\n", distinct, seconds_since(t0));
+  std::printf("  [poker] 5-card exhaustive: 2,598,960 hands, %d ranks (%.2fs)\n", distinct,
+              seconds_since(t0));
 }
 
 // Every 7-card hand: category counts and the number of distinct ranks (the classic table: 41,584 straight
@@ -347,8 +357,8 @@ TEST(poker_eval_7card_exhaustive_counts) {
   int distinct = 0;
   for (uint8_t s : seen) distinct += s;
   CHECK_EQ(distinct, 4824);
-  std::printf("  [poker] 7-card exhaustive: %llu hands, %d ranks (%.2fs)\n", (unsigned long long)total, distinct,
-              seconds_since(t0));
+  std::printf("  [poker] 7-card exhaustive: %llu hands, %d ranks (%.2fs)\n", (unsigned long long)total,
+              distinct, seconds_since(t0));
 }
 
 // Random 6- and 7-card hands: the rank is the best 5-card subset's (OMPEval 5-card ranks are proven exact
@@ -443,8 +453,9 @@ TEST(poker_eval_random_6_7_and_board_eval) {
   CHECK(rank_of_str("As2d3c4h5s") < rank_of_str("2s3d4c5h6s"));
   CHECK(rank_category(rank_of_str("AsKsQsJsTs9d9c")) == RankCategory::kStraightFlush);
   CHECK(rank_of_str("AhAd2c3s7h8d9c") == rank_of_str("AcAs2d3h7s8c9h"));  // suits never matter
-  CHECK(rank_of_str("KhKd2c3s7h8dTc") < rank_of_str("KcKs2d3h7s8cJh"));    // kicker
-  CHECK_EQ(int(rank_of_str("7s5d4c3h2s")), 4143);  // the weakest 5-card hand (OMPEval also ranks shorter hands)
+  CHECK(rank_of_str("KhKd2c3s7h8dTc") < rank_of_str("KcKs2d3h7s8cJh"));   // kicker
+  CHECK_EQ(int(rank_of_str("7s5d4c3h2s")),
+           4143);  // the weakest 5-card hand (OMPEval also ranks shorter hands)
 }
 
 // ===========================================================================================================
@@ -481,8 +492,8 @@ TEST(poker_indexer_burnside_counts) {
   CHECK(threw);
 }
 
-// Preflop: a bijection between the 169 indices and the suit orbits of the 1,326 combos, and the same partition
-// as the 13x13 grid classes of hand_classes.hpp (the 1326 -> 169 mapping of V0).
+// Preflop: a bijection between the 169 indices and the suit orbits of the 1,326 combos, and the same
+// partition as the 13x13 grid classes of hand_classes.hpp (the 1326 -> 169 mapping of V0).
 TEST(poker_indexer_preflop_bijection) {
   const RoundIndexer& ix = preflop_hand_indexer();
   std::array<int, 169> index_to_class;
@@ -545,7 +556,8 @@ TEST(poker_indexer_flop_bijection_by_orbits) {
       for (size_t k = 0; k < 5; ++k) h[k] = permute_suit(u.canonical[k], p);
       std::array<Card, 3> f{h[2], h[3], h[4]};
       std::sort(f.begin(), f.end());
-      const uint64_t raw = uint64_t(combo_index(h[0], h[1])) * kFlops + bin[f[0]][1] + bin[f[1]][2] + bin[f[2]][3];
+      const uint64_t raw =
+          uint64_t(combo_index(h[0], h[1])) * kFlops + bin[f[0]][1] + bin[f[1]][2] + bin[f[2]][3];
       uint64_t& word = hit[raw / 64];
       const uint64_t bit = uint64_t{1} << (raw % 64);
       if (word & bit) continue;  // same hand from another permutation (stabilizer)
@@ -564,7 +576,8 @@ TEST(poker_indexer_flop_bijection_by_orbits) {
 
 // Turn [2, 4] and river [2, 5] (too large to enumerate in CI): random hands index inside the range, invariant
 // under all 24 suit permutations and under card order within a round; unindex gives a hand of the same orbit
-// (so no two sampled orbits share an index); canonicalize agrees; index(unindex(j)) == j for random classes j.
+// (so no two sampled orbits share an index); canonicalize agrees; index(unindex(j)) == j for random classes
+// j.
 TEST(poker_indexer_turn_river_sampled) {
   std::mt19937_64 rng(7);
   const auto perms = suit_perms();
@@ -683,8 +696,8 @@ TEST(poker_showdown_hand_picked) {
     CHECK_EQ(s.won[1], Chips(0));
     CHECK_EQ(s.won[2], Chips(100));
   }
-  // Odd chips: 100 split three ways -> 34 / 33 / 33, the odd chip to the first seat in seat order; in units of
-  // 5 chips: 35 / 35 / 30; a part unit (pot 101) goes to the first winner.
+  // Odd chips: 100 split three ways -> 34 / 33 / 33, the odd chip to the first seat in seat order; in units
+  // of 5 chips: 35 / 35 / 30; a part unit (pot 101) goes to the first winner.
   {
     PotInput in = make_input(4, {1, 33, 33, 33}, /*folded=*/0b0001);
     const HandRank r[4] = {0, 8000, 8000, 8000};
@@ -703,8 +716,8 @@ TEST(poker_showdown_hand_picked) {
     CHECK_EQ(s.won[2], Chips(30));
     CHECK_EQ(s.won[3], Chips(30));
   }
-  // Antes are dead money in the main pot and never returned: BB ante 100, BB posts 100 + 100; SB all-in for its
-  // 50 blind and wins; the BB's uncalled 50 comes back, its ante does not.
+  // Antes are dead money in the main pot and never returned: BB ante 100, BB posts 100 + 100; SB all-in for
+  // its 50 blind and wins; the BB's uncalled 50 comes back, its ante does not.
   {
     PotInput in = make_input(2, {50, 100}, 0, {0, 100});
     const HandRank r[2] = {9000, 1000};
@@ -849,8 +862,8 @@ TEST(poker_showdown_random_vs_reference) {
         }
       }
       if (std::fabs(got.rake - want.rake) > 1e-9) ++bad;
-      if (in_total != out_total) ++bad;                    // chips are conserved
-      if (std::fabs(net_sum + got.rake) > 1e-9) ++bad;     // zero-sum up to the rake
+      if (in_total != out_total) ++bad;                 // chips are conserved
+      if (std::fabs(net_sum + got.rake) > 1e-9) ++bad;  // zero-sum up to the rake
       // Without rake, a live seat holding the best live hand never loses chips.
       if (got.rake == 0) {
         HandRank best = 0;

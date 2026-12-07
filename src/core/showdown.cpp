@@ -173,8 +173,8 @@ Settlement settle_pots(const PotInput& in, std::span<const HandRank> ranks, cons
   }
 
   for (int s = 0; s < n; ++s)
-    out.net[size_t(s)] = double(out.won[size_t(s)] - in.committed[size_t(s)] - in.dead[size_t(s)]) -
-                         out.rake_paid[size_t(s)];
+    out.net[size_t(s)] =
+        double(out.won[size_t(s)] - in.committed[size_t(s)] - in.dead[size_t(s)]) - out.rake_paid[size_t(s)];
   return out;
 }
 

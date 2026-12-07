@@ -15,9 +15,9 @@
 //     same eligible seats are one pot. `dead` money (antes) is never part of a bet: it joins the main pot,
 //     which every live seat may win, and is never returned. Antes are not layered: a seat all-in for part of
 //     its ante still contests every ante (right for a big-blind ante; for per-seat antes standard side-pot
-//     treatment would cap its share, an open question in mc2.md §7). A layer only one live seat paid into (and no
-//     other seat) is uncalled and is returned to it (never raked). A layer no live seat reached (only folded
-//     seats paid into it; cannot happen with legal betting) joins the pot below it.
+//     treatment would cap its share, an open question in mc2.md §7). A layer only one live seat paid into
+//     (and no other seat) is uncalled and is returned to it (never raked). A layer no live seat reached (only
+//     folded seats paid into it; cannot happen with legal betting) joins the pot below it.
 //  2. Winners of a pot: its eligible seats with the highest rank (all of them on a tie). With one live seat
 //     the ranks are not read.
 //  3. Odd chips: a pot of A chips shared by k winners gives each floor(A / (k u)) units of u =
@@ -92,16 +92,16 @@ struct Pot {
 };
 
 struct Pots {
-  int count = 0;                               // pots, main first
-  std::array<Pot, kMaxSeats + 1> pots{};       // + 1: a dead-money pot below every live commitment
-  std::array<Chips, kMaxSeats> returned{};     // uncalled chips returned per seat
-  Chips total = 0;                             // chips in the pots (dead included, returned excluded)
+  int count = 0;                            // pots, main first
+  std::array<Pot, kMaxSeats + 1> pots{};    // + 1: a dead-money pot below every live commitment
+  std::array<Chips, kMaxSeats> returned{};  // uncalled chips returned per seat
+  Chips total = 0;                          // chips in the pots (dead included, returned excluded)
 };
 
 struct Settlement {
-  std::array<Chips, kMaxSeats> won{};          // chips received (pots won and returned chips), before rake
+  std::array<Chips, kMaxSeats> won{};  // chips received (pots won and returned chips), before rake
   std::array<double, kMaxSeats> rake_paid{};
-  std::array<double, kMaxSeats> net{};         // the seat's utility in chips
+  std::array<double, kMaxSeats> net{};  // the seat's utility in chips
   double rake = 0;
   Pots pots;
 };
