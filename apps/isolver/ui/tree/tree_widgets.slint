@@ -222,6 +222,29 @@ export component TreeButton inherits Rectangle {
     if slot >= 0: TreeProbeSlot { slot: root.slot; }
 }
 
+// The job's state machine (C8, D34) as a compact strip: Empty, Building, Ready, Running, Stopping, Done, the
+// current one filled with the accent (`phase` = TreeState.job-phase, −1 = none: failed or closed).
+export component JobStateStrip inherits HorizontalLayout {
+    in property <int> phase: -1;
+    spacing: Space.xxs;
+    for p[i] in ["Empty", "Building", "Ready", "Running", "Stopping", "Done"]: Rectangle {
+        min-height: Type.line-caption + Space.xs;
+        horizontal-stretch: 1;
+        border-radius: Radius.chip;
+        border-width: Stroke.hairline;
+        border-color: root.phase == i ? Accent.base : Border.subtle;
+        background: root.phase == i ? Accent.base : Surface.control;
+        accessible-role: text;
+        accessible-label: p + (root.phase == i ? " (current)" : "");
+        Caption {
+            text: p;
+            tone: root.phase == i ? Tone.on-accent : Tone.muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
 // A titled group with a hairline frame (Pio's boxes: the street boxes, Betting cap).
 export component Group inherits Rectangle {
     in property <string> title;
