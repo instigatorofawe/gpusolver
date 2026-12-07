@@ -6,11 +6,15 @@
 //   * the static board split and the part planning (CpuEngine::enable_offload; parts are contiguous turn
 //     ranges), the river training program (build_program), the item list, the shard map and the per-part
 //     reach ranges;
-//   * the RiverOffload hooks the engine calls in training traversals: submit (all parts of a traversal),
+//   * the RiverOffload hooks the engine calls in offloaded traversals (training; evaluations too with
+//     device evaluations, below): submit (all parts of a traversal),
 //     settle, wait_part (poll + spin / sleep), item_row; the offload tasks and the f64 sums into partial
 //     slot 0 are the engine's (CpuEngine::offload_task);
-//   * statistics (completion timings folded per traversal) and the evaluation hooks: before the host reads
-//     the arena the device's shards are synced back, after it writes the arena they are synced forward.
+//   * statistics (completion timings folded per training traversal) and the evaluation hooks: before the host
+//     reads the arena the device's shards are synced back, after it writes the arena they are synced forward;
+//   * evaluations on the device (best response, average-profile values; docs/design/eng_gpu_br.md): with a
+//     device that declares kEvaluationModes, those traversals hand the offloaded boards to the device too
+//     (RiverParams::mode), so they need no shard sync; the CPU solves the other boards and the upper streets.
 // What the device does (GpuDevice, gpu_device.hpp): memory, uploads, submission and completion.
 #pragma once
 
@@ -119,6 +123,15 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
   unsigned device_stale = 0;
 
   uint64_t traversal_seq = 0;  // GPU traversals submitted
+  // Evaluation traversals on the device (eng.offload_eval mirrors it): a device with kEvaluationModes and
+  // HybridSolverOptions::gpu_evaluation / set_gpu_evaluation.
+  static constexpr bool kDeviceEval = requires { requires bool(Device::kEvaluationModes); };
+  bool device_eval = false;
+  // Per traversal ordinal (mod the completion ring): an evaluation traversal (not folded into the statistics).
+  std::array<bool, CompletionLog::kRing> eval_trav{};
+  // Device time, submissions and CPU waits (settle / wait_part) of evaluation traversals since the last reset
+  // (subtracted from the log's and from wait_ns).
+  int64_t eval_exec_ns = 0, eval_submissions = 0, eval_wait_ns = 0;
 
   // Statistics. Per-traversal timings are folded in by fold_timings() (submitting participant, or stats()
   // between iterate calls).
@@ -144,6 +157,7 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
       throw std::invalid_argument("HybridSolver: gpu_threadgroups must be >= 1 and gpu_parts in [0, 64]");
     eng.enable_offload(this, f, max_parts());
     if (eng.offload) setup_gpu();
+    set_device_eval(opts.gpu_evaluation);
   }
 
   int max_parts() const { return opts.gpu_parts ? opts.gpu_parts : impl::default_parts<Device>(); }
@@ -155,7 +169,7 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
   void plan_reach_rows();
 
   // ---- RiverOffload ----
-  void submit(int p) override;
+  void submit(int p, gs::detail::Mode mode) override;
   void settle() override;
   void wait_part(int part) override;
   const float* item_row(size_t item) const override { return out + item * out_stride; }
@@ -180,21 +194,47 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
       host_stale.store(0, std::memory_order_release);
     }
   }
+  // Sends the halves the host wrote to the device (they are current on the host: set_average_strategy synced
+  // before writing).
+  void push_device_stale() {
+    if (!dev || !device_stale) return;
+    if constexpr (kHalfSyncs) {
+      dev->sync_shards_to_device(ShardHalves(device_stale));
+    } else {
+      ensure_host_current();  // the whole-shard copy also sends the other half: make it current first
+      dev->sync_shards_to_device();
+    }
+    device_stale = 0;
+  }
   void iterate(int n) {
     if (dev) {
-      if (device_stale) {  // those halves are current on the host (set_average_strategy synced before
-                           // writing)
-        if constexpr (kHalfSyncs) {
-          dev->sync_shards_to_device(ShardHalves(device_stale));
-        } else {
-          ensure_host_current();  // the whole-shard copy also sends the other half: make it current first
-          dev->sync_shards_to_device();
-        }
-        device_stale = 0;
-      }
+      push_device_stale();
       host_stale.store(kShardsAll, std::memory_order_release);
     }
     eng.iterate(n);
+  }
+  void set_device_eval(bool on) {
+    device_eval = kDeviceEval && on && dev.has_value();
+    eng.offload_eval = device_eval;
+  }
+  // An evaluation under the average profile (best response, values, average_cfv): on the device's boards by
+  // the device (it holds their cumulative strategies; nothing is synced back), else on the CPU after the
+  // cumulative half is synced back. Its device work is kept out of the training statistics.
+  template <class F>
+  auto evaluate(F&& f) {
+    if (!device_eval) {
+      ensure_host_current(kShardCumulative);  // the opponents play the average strategy
+      return f();
+    }
+    push_device_stale();
+    fold_timings(traversal_seq, true);  // the training traversals' records first
+    const int64_t e0 = log.exec_ns(), s0 = log.submissions(), w0 = wait_ns.load(std::memory_order_relaxed);
+    auto r = f();  // no training runs meanwhile: every wait in it is the evaluation's
+    fold_timings(traversal_seq, true);  // waits for the evaluation's records
+    eval_exec_ns += log.exec_ns() - e0;
+    eval_submissions += log.submissions() - s0;
+    eval_wait_ns += wait_ns.load(std::memory_order_relaxed) - w0;
+    return r;
   }
   void host_wrote_arena(unsigned halves) {
     if (dev) device_stale |= halves;
@@ -415,7 +455,8 @@ void HybridSolver<Device>::Impl::setup_gpu() {
 // ---------------------------------------------------------------------------------------------------------
 
 template <class Device>
-void HybridSolver<Device>::Impl::submit(int p) {
+void HybridSolver<Device>::Impl::submit(int p, gs::detail::Mode mode) {
+  using gs::detail::Mode;
   if (log.failed()) throw std::runtime_error("HybridSolver: a GPU command buffer failed; the solver is unusable");
   const int64_t t0 = impl::now_ns();
   // The timing slots of traversal traversal_seq - kRing are reused below.
@@ -423,6 +464,7 @@ void HybridSolver<Device>::Impl::submit(int p) {
   fold_timings(traversal_seq + 1 > kRing ? traversal_seq + 1 - kRing : 0, true);
   fold_timings(traversal_seq, false);
   const uint64_t ord = traversal_seq++;
+  eval_trav[ord % kRing] = mode != Mode::kTrain;
   const gs::detail::OffloadPlan& op = eng.oplan;
   RiverParams prm;
   prm.n_trav = uint32_t(eng.nh[size_t(p)]);
@@ -436,13 +478,14 @@ void HybridSolver<Device>::Impl::submit(int p) {
   prm.gamma = eng.df.gamma;
   prm.keep = eng.df.gamma != 0.f;
   prm.root_scale = 1.0f / float(kNumCards - 4 - 4);
+  prm.mode = mode == Mode::kTrain ? kRiverTrain : mode == Mode::kAverage ? kRiverAverage : kRiverBestResponse;
   for (int k = 0; k < parts; ++k) {
     prm.item_begin = uint32_t(op.part_begin[size_t(k)]);
     prm.item_end = uint32_t(op.part_begin[size_t(k) + 1]);
     const auto& reach = reach_rows[size_t(p)][size_t(k)];
     log.timing(k, ord).commit = double(dev->submit(k, p, prm, std::span<const ByteRange>(reach)));
   }
-  submit_ns += impl::now_ns() - t0;
+  if (mode == Mode::kTrain) submit_ns += impl::now_ns() - t0;
 }
 
 template <class Device>
@@ -481,6 +524,7 @@ void HybridSolver<Device>::Impl::fold_timings(uint64_t until, bool wait) const {
       if (!wait) return;
       while (log.handled(k) <= folded) std::this_thread::yield();
     }
+    if (eval_trav[folded % CompletionLog::kRing]) continue;  // an evaluation: not in the training statistics
     // GPU busy time of the traversal: the union of its parts' execution intervals (parts may overlap).
     std::array<std::pair<double, double>, 64> iv;
     const int n = std::min(parts, int(iv.size()));
@@ -521,12 +565,12 @@ HybridStats HybridSolver<Device>::Impl::stats() const {
   s.river_wall_s = double(eng.river_wall_ns - base_wall) * 1e-9;
   s.cpu_river_s = double(river - base_cpu.river_ns) * 1e-9;
   s.cpu_offload_s = double(offl - base_cpu.offload_ns) * 1e-9;
-  s.cpu_wait_s = double(wait_ns.load()) * 1e-9;
-  s.gpu_exec_s = double(log.exec_ns()) * 1e-9;
+  s.cpu_wait_s = double(wait_ns.load() - eval_wait_ns) * 1e-9;
+  s.gpu_exec_s = double(log.exec_ns() - eval_exec_ns) * 1e-9;
   s.gpu_busy_s = double(gpu_busy_ns) * 1e-9;
   s.gpu_start_latency_sum_s = double(start_lat_sum_ns) * 1e-9;
   s.gpu_start_latency_max_s = double(start_lat_max_ns) * 1e-9;
-  s.command_buffers = log.submissions();
+  s.command_buffers = log.submissions() - eval_submissions;
   s.submit_s = double(submit_ns) * 1e-9;
   s.gpu_boards = eng.oplan.gpu_boards;
   s.total_boards = eng.oplan.total_boards;
@@ -545,6 +589,9 @@ void HybridSolver<Device>::Impl::reset_stats() {
   wait_ns = 0;
   if (eng.offload) fold_timings(traversal_seq, true);
   log.reset_counters();
+  eval_exec_ns = 0;
+  eval_submissions = 0;
+  eval_wait_ns = 0;
   gpu_busy_ns = 0;
   start_lat_sum_ns = 0;
   start_lat_max_ns = 0;
@@ -578,18 +625,15 @@ void HybridSolver<Device>::iterate(int n) {
 }
 template <class Device>
 std::array<double, 2> HybridSolver<Device>::best_response_values() {
-  impl_->ensure_host_current(kShardCumulative);  // the opponents play the average strategy
-  return impl_->eng.best_response_values();
+  return impl_->evaluate([this] { return impl_->eng.best_response_values(); });
 }
 template <class Device>
 std::array<double, 2> HybridSolver<Device>::current_values() {
-  impl_->ensure_host_current(kShardCumulative);  // the average profile's values
-  return impl_->eng.current_values();
+  return impl_->evaluate([this] { return impl_->eng.current_values(); });  // the average profile's values
 }
 template <class Device>
 RootValues HybridSolver<Device>::root_values() {
-  impl_->ensure_host_current(kShardCumulative);
-  return impl_->eng.root_values();
+  return impl_->evaluate([this] { return impl_->eng.root_values(); });
 }
 template <class Device>
 void HybridSolver<Device>::set_num_threads(int n) {
@@ -601,9 +645,10 @@ void HybridSolver<Device>::set_qos(ThreadQos qos) {
 }
 template <class Device>
 bool HybridSolver<Device>::average_cfv(int player, const CfvSink& sink) {
-  impl_->ensure_host_current(kShardCumulative);
-  impl_->eng.average_cfv(player, sink);
-  return true;
+  return impl_->evaluate([&] {
+    impl_->eng.average_cfv(player, sink);
+    return true;
+  });
 }
 
 template <class Device>
@@ -669,6 +714,14 @@ template <class Device>
 double HybridSolver<Device>::gpu_fraction() const {
   const auto& op = impl_->eng.oplan;
   return op.total_boards ? double(op.gpu_boards) / double(op.total_boards) : 0.0;
+}
+template <class Device>
+void HybridSolver<Device>::set_gpu_evaluation(bool on) {
+  impl_->set_device_eval(on);
+}
+template <class Device>
+bool HybridSolver<Device>::gpu_evaluation() const {
+  return impl_->device_eval;
 }
 template <class Device>
 int HybridSolver<Device>::gpu_lanes() const {

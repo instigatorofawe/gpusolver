@@ -1,10 +1,17 @@
 // Contract C8: job state table, query queue with watermark, progress board.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <limits>
+#include <span>
 #include <thread>
+#include <vector>
 
 #include "../test_framework.hpp"
 #include "mini_json.hpp"
+#include "session/check_schedule.hpp"
+#include "session/job_core.hpp"
 #include "session/job_state.hpp"
 #include "session/progress_board.hpp"
 #include "session/query_queue.hpp"
@@ -15,6 +22,18 @@ using session::JobEvent;
 using session::QueryQueue;
 
 namespace {
+// S1's exploitability (% pot) after 1..80 iterations (bench/solve --backend cpu, a check after every
+// iteration): the average restarts at index 64, so it jumps from 0.4306 (64) to 3.6940 (65).
+constexpr double kS1[81] = {0,
+    76.9587, 91.4656, 54.0509, 42.6531, 43.2673, 12.9061, 11.6185, 9.1817, 12.6764, 13.7022,
+    6.9611, 6.3436, 5.2730, 7.7171, 5.9121, 5.3598, 5.5974, 4.7630, 5.3358, 7.3511,
+    6.3139, 5.5403, 4.9763, 4.6974, 6.2761, 4.5471, 3.1271, 3.1881, 3.1803, 2.7260,
+    3.0307, 2.5984, 2.2951, 2.0416, 1.8308, 1.3265, 1.3226, 1.3360, 1.3159, 1.3065,
+    1.1577, 1.0042, 0.9269, 0.9375, 0.9720, 0.9731, 0.8805, 0.7811, 0.7375, 0.7189,
+    0.7041, 0.6398, 0.6909, 0.7000, 0.5947, 0.5473, 0.5237, 0.5494, 0.5095, 0.5845,
+    0.5807, 0.5262, 0.4516, 0.4306, 3.6940, 4.7540, 2.7904, 1.8329, 1.5092, 1.2181,
+    0.7145, 0.6966, 0.8522, 0.6914, 0.5624, 0.6321, 0.6023, 0.4569, 0.4111, 0.3587};
+
 std::string fixture(const std::string& rel) { return std::string(GPUSOLVER_SOURCE_DIR) + "/tests/fixtures/" + rel; }
 }  // namespace
 
@@ -161,4 +180,164 @@ TEST(api_uuid_v7) {
   CHECK(session::is_uuid_v7(a));
   CHECK(a != b);
   CHECK(!session::is_uuid_v7("not-a-uuid"));
+}
+
+// The check schedule near a target (check_schedule.hpp; docs/design/eng_gpu_br.md §5): a power-law trajectory
+// is predicted exactly; the step is a share of the predicted distance, at least 1 and at most max_step; checks
+// before DCFR's last average restart (iteration indices 1, 4, 16, 64, ...) are ignored; the earlier of a near
+// (last 4 checks) and a wide (span 20%) fit counts; no trend means every iteration.
+TEST(api_check_schedule_predicts_power_law) {
+  using session::CheckSchedule;
+  auto metric = [](uint32_t it) { return 100.0 * std::pow(double(it), -1.5); };  // 1.0 at it ~21.5
+  std::vector<CheckSchedule::Check> c;
+  for (uint32_t it : {10u, 12u, 14u, 16u}) c.push_back({it, metric(it)});
+  // Only 16 is after the restart at index 16 (iteration 17 on): the checks before it do not count.
+  CHECK(CheckSchedule::crossing(c, 17, 1.0) < 0);
+  CHECK_EQ(CheckSchedule::step(c, 17, 1.0), 1u);
+  // Within one restart period (16 < it <= 64, last index < 64): exact (the slope's standard error is 0).
+  c.clear();
+  for (uint32_t it : {17u, 18u, 19u}) c.push_back({it, metric(it)});
+  const double want = std::pow(100.0, 1 / 1.5);
+  CHECK(std::fabs(CheckSchedule::crossing(c, 19, 1.0) - want) < 1e-9 * want);
+  CHECK_EQ(CheckSchedule::step(c, 19, 1.0), 1u);   // 2.5 left: floor(0.5 x 2.5) = 1
+  CHECK_EQ(CheckSchedule::step(c, 19, 0.5), 7u);   // 0.5 at ~34.2: floor(0.5 x 15.2)
+  CHECK_EQ(CheckSchedule::step(c, 19, 0.1), 10u);  // 0.1 at ~100: capped at max_step
+  CHECK_EQ(CheckSchedule::step(c, 19, 0.1, 0.5, 30), 30u);
+  CHECK_EQ(CheckSchedule::step(c, 19, 0.5, 0.25), 3u);
+  // The windows: the last 4 checks, which here span 20% of the iterations (an older, different trend does not
+  // count) ...
+  c = {{20, 1e6}, {21, 1e6}};
+  for (uint32_t it : {40u, 44u, 48u, 52u}) c.push_back({it, metric(it)});
+  CHECK(std::fabs(CheckSchedule::crossing(c, 52, 0.1) - 100.0) < 1e-9 * 100.0);
+  // ... else also a wide window extended back until they do: 40..43 span 7.5%, so 20 and 21 count there and
+  // its trend is much steeper.
+  c = {{20, 1e6}, {21, 1e6}};
+  for (uint32_t it : {40u, 41u, 42u, 43u}) c.push_back({it, metric(it)});
+  CHECK(CheckSchedule::crossing(c, 43, 0.1) < 50);
+  c.erase(c.begin(), c.begin() + 2);
+  CHECK(std::fabs(CheckSchedule::crossing(c, 43, 0.1) - 100.0) < 1e-9 * 100.0);  // all there is since 16
+  // A noisy plateau (R1, checks after every iteration from 30; the fine rule reaches 1.5% pot at 36): the four
+  // checks 30..33 alone fit a nearly flat line (a step of 9 without the standard-error margin, 4 with it); with
+  // the check at 20 the wide fit (span 20%) predicts ~36, so the next check is the next iteration.
+  std::vector<CheckSchedule::Check> r1 = {{30, 1.8589}, {31, 1.9131}, {32, 1.8650}, {33, 1.7889}};
+  CHECK_EQ(CheckSchedule::step(r1, 33, 1.5), 4u);
+  r1.insert(r1.begin(), {20, 4.1904});
+  CHECK_EQ(CheckSchedule::step(r1, 33, 1.5), 1u);
+  // A plateau, then faster (Kh8h3h deep, hybrid, checks of a bench/solve run; the fine rule reaches 0.3% pot at
+  // 347): the wide fit (from 283, span 20%) still sees the plateau and predicts 0.3% pot at ~361, a step of 10
+  // past the crossing; the near fit (317..340) predicts ~347, so the next check is at 343.
+  const std::vector<CheckSchedule::Check> kh = {
+      {281, 0.4429}, {282, 0.4484}, {283, 0.4402}, {284, 0.4342}, {285, 0.4298}, {286, 0.4275}, {287, 0.4250},
+      {288, 0.4225}, {289, 0.4201}, {290, 0.4160}, {291, 0.4171}, {292, 0.4175}, {293, 0.4155}, {294, 0.4143},
+      {295, 0.4146}, {296, 0.4143}, {297, 0.4135}, {298, 0.4135}, {299, 0.4166}, {300, 0.4183}, {301, 0.4198},
+      {302, 0.4195}, {303, 0.4204}, {305, 0.4209}, {307, 0.4194}, {309, 0.4163}, {310, 0.4155}, {312, 0.4113},
+      {313, 0.4088}, {314, 0.4073}, {315, 0.4053}, {316, 0.4024}, {317, 0.3999}, {320, 0.3920}, {330, 0.3569},
+      {340, 0.3211}};
+  CHECK(CheckSchedule::fit_crossing(std::span(kh).subspan(2), 0.3) > 360);
+  CHECK(std::fabs(CheckSchedule::crossing(kh, 340, 0.3) - 347) < 1);
+  CHECK_EQ(CheckSchedule::step(kh, 340, 0.3), 3u);
+  // Flat or rising: no trend, every iteration.
+  std::vector<CheckSchedule::Check> flat = {{20, 1.2}, {21, 1.2}, {22, 1.3}};
+  CHECK(CheckSchedule::crossing(flat, 22, 1.0) < 0);
+  CHECK_EQ(CheckSchedule::step(flat, 22, 1.0), 1u);
+  // Nearly flat: a crossing far away (even infinite) is a capped step, not an overflow.
+  std::vector<CheckSchedule::Check> slow = {{20, 1.2}, {40, 1.2 * (1 - 1e-15)}};
+  CHECK_EQ(CheckSchedule::step(slow, 40, 1e-300, 0.5, 10), 10u);
+}
+
+// The step stops at the last iteration before the next average restart (index 4^k, so after 4^k iterations):
+// the exploitability jumps right after it, and a crossing just before it would be seen only much later.
+TEST(api_check_schedule_stops_before_a_restart) {
+  using session::CheckSchedule;
+  CHECK_EQ(CheckSchedule::next_restart(1), 1u);
+  CHECK_EQ(CheckSchedule::next_restart(17), 64u);
+  CHECK_EQ(CheckSchedule::next_restart(64), 64u);
+  CHECK_EQ(CheckSchedule::next_restart(65), 256u);
+  for (uint32_t done : {55u, 60u, 62u, 63u, 64u, 250u, 256u}) {
+    const std::vector<CheckSchedule::Check> c = {{done - 20, 10.0}, {done, 1.0}};  // a crossing far away
+    const uint32_t want = done == 64 || done == 256 ? 10 : std::min(10u, uint32_t(CheckSchedule::next_restart(done) - done));
+    CHECK_EQ(CheckSchedule::step(c, done, 1e-3), want);
+  }
+  // S1 (kS1): 0.5262% pot after 62 iterations, 0.4516 after 63, 0.4306 after 64, 3.6940 after 65. Replaying bench/solve's predict rule (a
+  // check every 10 iterations, after the predicted step once <= 1.5 x the next target) finds 0.7 and 0.5% pot at
+  // 52 and 63 as the fine rule does; stepping past 64 found 0.5% pot at 80.
+  const double targets[2] = {0.7, 0.5};
+  int reached[2] = {-1, -1}, checks = 0;
+  std::vector<CheckSchedule::Check> trend;
+  uint32_t next_check = 10;
+  for (uint32_t done = 1; done <= 80 && reached[1] < 0; ++done) {
+    if (done % 10 != 0 && done < next_check) continue;
+    ++checks;
+    for (int k = 0; k < 2; ++k)
+      if (reached[k] < 0 && kS1[done] <= targets[k]) reached[k] = int(done);
+    trend.push_back({done, kS1[done]});
+    next_check = (done / 10 + 1) * 10;
+    const double tg = reached[0] < 0 ? targets[0] : targets[1];
+    if (kS1[done] <= 1.5 * tg) next_check = std::min(next_check, done + CheckSchedule::step(trend, done, tg));
+  }
+  CHECK_EQ(reached[0], 52);
+  CHECK_EQ(reached[1], 63);
+  std::printf("    S1 to 0.7 / 0.5%% pot: %d checks (the fine rule: 18)\n", checks);
+  CHECK(checks < 18);  // the fine rule: 10, 20, 30, 40, then every iteration from 50 (<= 1.05) to 63
+}
+
+// JobCore near the target: a time-sized batch ends at the predicted check, so a GUI solve of S1's trajectory
+// stops at 63 (0.4516 <= 0.5% pot), before the restart at index 64 hides the crossing until 80.
+namespace {
+class TrajectoryBackend final : public session::SolveBackend {
+ public:
+  void build(const session::BuildRequest&, const PhaseFn&, const LogFn&) override {}
+  std::string backend_name() const override { return "cpu"; }
+  uint64_t memory_bytes() const override { return 0; }
+  api::Capabilities capabilities() const override { return {}; }
+  std::string spot_json() const override { return "{}"; }
+  std::string provenance_json() const override { return "{}"; }
+  void set_performance(api::Performance, int32_t) override {}
+  int32_t threads() const override { return 1; }
+  void iterate(uint32_t n) override { it_ += n; }
+  uint32_t iteration() const override { return it_; }
+  api::MetricVec measure() override { return {{"exploitability_pct", it_ <= 80 ? kS1[it_] : 0.3, it_}}; }
+  std::string primary_metric() const override { return "exploitability_pct"; }
+  void value_pass() override {}
+  uint32_t values_iteration() const override { return it_; }
+  session::PathResolution resolve(const std::string&) override { return {}; }
+  api::NavResult navigate(const api::NodeQuery&) override { return {}; }
+  api::LineResult line(const std::string&) override { return {}; }
+  api::NodeView node(const api::NodeQuery&) override { return {}; }
+  api::ChanceView chance(const std::string&) override { return {}; }
+  std::string canonical_path(const std::string&, api::Status&) override { return {}; }
+  api::SaveResult save(const std::string&, api::SaveMode, const session::SaveContext&) override { return {}; }
+
+ private:
+  uint32_t it_ = 0;
+};
+}  // namespace
+
+TEST(api_job_core_predicted_check_ends_the_batch) {
+  session::JobCoreOptions o;
+  o.simulated_ms_per_iteration = 1;
+  o.batch_ms = 8;  // 8 iterations per batch (the first: 1)
+  api::Status st;
+  auto job = session::JobCore::create(
+      "trajectory", [](const std::string&, api::Status&) { return std::make_unique<TrajectoryBackend>(); }, st, o);
+  CHECK(st.ok());
+  CHECK(job->build("{}", {}).ok());
+  auto wait = [&](api::JobState s) {
+    for (int i = 0; i < 5000 && job->progress(UINT64_MAX).state != s; ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return job->progress(UINT64_MAX).state == s;
+  };
+  CHECK(wait(api::JobState::kReady));
+  api::Targets t;
+  t.target_metric = 0.5;
+  t.max_iterations = 200;
+  CHECK(job->go(t).ok());
+  CHECK(wait(api::JobState::kFinished));
+  const api::Progress p = job->progress(0);
+  CHECK(p.stop_reason == "accuracy reached");
+  // Batches of 8 iterations end at 57 (0.5237) and 65 (3.6940, after the restart), so a check after every batch
+  // (predict_checks = false, the rule before) or one that waits for the batch's end first sees 0.5% pot at 81.
+  std::printf("    stopped at %u after %zu measurements\n", p.iteration, p.trace_value.size());
+  CHECK_EQ(p.iteration, 63u);
+  job->close();
 }

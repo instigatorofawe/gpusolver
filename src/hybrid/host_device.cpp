@@ -184,22 +184,25 @@ struct BasicHostDevice<Resident>::Impl {
       float* dst = row(pg.root_row);
       for (uint32_t j = 0; j < no; ++j) dst[j] = src[j] * prm.root_scale;
     }
-    // 2. Top-down: opponent nodes push sigma * reach into their children.
+    // 2. Top-down: opponent nodes push sigma * reach into their children (training: regret matching;
+    // evaluation: the cumulative strategy as it is).
+    const bool train = prm.mode == kRiverTrain;
     for (uint32_t d = pg.dec_begin; d < pg.dec_end; ++d) {
       const DecOp& op = D[d];
       if (!op.opp) continue;
-      const float* R = reinterpret_cast<const float*>(strat_base + op.reg_off + size_t(slot) * op.bs);
+      const float* R =
+          reinterpret_cast<const float*>(strat_base + (train ? op.reg_off : op.cum_off) + size_t(slot) * op.bs);
       const float* reach = row(op.reach_row);
       for (uint32_t j = 0; j < no; ++j) {
         float Dn = 0.0f;
         for (uint32_t a = 0; a < op.k; ++a) {
-          const float x = pos(R[a * op.st + j]);
+          const float x = train ? pos(R[a * op.st + j]) : R[a * op.st + j];
           Dn = a == 0 ? x : Dn + x;
         }
         const bool z = std::bit_cast<uint32_t>(Dn) == 0u;
         const float rj = reach[j];
         for (uint32_t a = 0; a < op.k; ++a) {
-          const float x = pos(R[a * op.st + j]);
+          const float x = train ? pos(R[a * op.st + j]) : R[a * op.st + j];
           row(C[2 * (op.child + a)])[j] = (z ? op.u : x / Dn) * rj;
         }
       }
@@ -239,6 +242,33 @@ struct BasicHostDevice<Resident>::Impl {
         for (uint32_t i = 0; i < nt; ++i) {
           float o = row(C[2 * op.child + 1])[i];
           for (uint32_t a = 1; a < op.k; ++a) o = o + row(C[2 * (op.child + a) + 1])[i];
+          O[i] = o;
+        }
+        continue;
+      }
+      if (prm.mode == kRiverBestResponse) {  // CpuSolver: O = (O > C).select(O, C) in action order
+        for (uint32_t i = 0; i < nt; ++i) {
+          float o = row(C[2 * op.child + 1])[i];
+          for (uint32_t a = 1; a < op.k; ++a) {
+            const float c = row(C[2 * (op.child + a) + 1])[i];
+            o = o > c ? o : c;
+          }
+          O[i] = o;
+        }
+        continue;
+      }
+      if (prm.mode == kRiverAverage) {  // CpuSolver's trav_k<Train = false> on the cumulative strategy
+        const float* Cm = reinterpret_cast<const float*>(strat_base + op.cum_off + size_t(slot) * op.bs);
+        for (uint32_t i = 0; i < nt; ++i) {
+          float Dn = 0.0f;
+          for (uint32_t a = 0; a < op.k; ++a) Dn = a == 0 ? Cm[a * op.st + i] : Dn + Cm[a * op.st + i];
+          const bool z = std::bit_cast<uint32_t>(Dn) == 0u;
+          float o = 0.0f;
+          for (uint32_t a = 0; a < op.k; ++a) {
+            const float s = z ? op.u : Cm[a * op.st + i] / Dn;
+            const float c = row(C[2 * (op.child + a) + 1])[i];
+            o = a == 0 ? s * c : o + s * c;
+          }
           O[i] = o;
         }
         continue;
@@ -372,7 +402,9 @@ template <bool Resident>
 double BasicHostDevice<Resident>::submit(int part, int p, const RiverParams& prm, std::span<const ByteRange> reach) {
   Impl& m = *impl_;
   if constexpr (Resident) {
-    if (m.host_has) m.poison_host_shards();
+    // A training part takes the shards over (the host's copies are stale from now on); an evaluation part only
+    // reads the cumulative strategies, so the host's copies stay valid.
+    if (m.host_has && prm.mode == kRiverTrain) m.poison_host_shards();
     // "Host to device", before the part is queued: the part's reach rows that `reach` covers (others stay NaN).
     uint32_t t0 = 0, t1 = 0;
     size_t uncovered = 0;
