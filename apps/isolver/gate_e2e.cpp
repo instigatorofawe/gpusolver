@@ -124,8 +124,8 @@ std::string fmt(double v, int decimals = 4) {
 std::string spot_stem(const E2EOptions& o) { return o.spot.empty() ? "e2e_flop" : o.spot.stem().string(); }
 
 std::vector<double> spot_targets(const E2EOptions& o) {
-  if (!o.targets.empty()) return o.targets;
   if (o.spot.empty()) return {kTargetPct};
+  if (!o.targets.empty()) return o.targets;
   return {1.0, 0.5, 0.3};
 }
 

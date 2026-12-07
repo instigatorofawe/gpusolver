@@ -473,7 +473,6 @@ export component DocumentWindow inherits Window {
                 show-dock: root.show-dock;
                 log-lines: root.log-lines;
                 log-scroll-tick: root.log-scroll-tick;
-                frame-probe: root.frame-probe;
                 tip-copy-node: root.tip-copy-node;
                 command(id) => { root.command(id); }
                 node-entered(t) => { root.node-entered(t); }
@@ -484,6 +483,19 @@ export component DocumentWindow inherits Window {
                 copy-log => { root.copy-log(); }
                 copy-last-log => { root.copy-last-log(); }
                 clear-log => { root.clear-log(); }
+            }
+            // Continuous redraw while measuring (--measure, --perf's FrameProbe) on either tab: a strip over the
+            // tab area's bottom edge moves every frame.
+            if root.frame-probe: Rectangle {
+                x: 0;
+                y: parent.height - 3px;
+                width: parent.width;
+                height: 3px;
+                Rectangle {
+                    x: (parent.width - 40px) * Math.mod(animation-tick() / 1ms, 1000) / 1000;
+                    width: 40px;
+                    background: Theme.accent;
+                }
             }
         }
         // ---- Log / console pane (Solver ▸ Show Log)

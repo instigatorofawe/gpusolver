@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
   std::string gate_dir, e2e_dir, perf_dir;
   isolver::E2EOptions e2e_opts;
   isolver::PerfOptions perf_opts;
-  bool gallery = false, smoke = false;
+  bool gallery = false, smoke = false, perf_tab_set = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto value = [&](const char* flag) -> const char* {
@@ -240,6 +240,7 @@ int main(int argc, char** argv) {
     else if (a == "--perf-idle")
       perf_opts.idle = true;
     else if (a == "--perf-tab") {
+      perf_tab_set = true;
       const std::string t = value("--perf-tab");
       if (t == "tree")
         perf_opts.tree_tab = true;
@@ -280,6 +281,14 @@ int main(int argc, char** argv) {
     } else
       o.files.emplace_back(a);
   }
+  if (int(!gate_dir.empty()) + int(!e2e_dir.empty()) + int(!perf_dir.empty()) > 1) {
+    std::fprintf(stderr, "isolver-gui: --gate, --e2e and --perf are mutually exclusive\n");
+    return 2;
+  }
+  if (!e2e_opts.targets.empty() && e2e_opts.spot.empty())
+    std::fprintf(stderr, "isolver-gui: warning: --e2e-targets is ignored without --e2e-spot\n");
+  if (perf_tab_set && !perf_opts.idle)
+    std::fprintf(stderr, "isolver-gui: warning: --perf-tab is ignored without --perf-idle\n");
   try {
     if (gallery) return run_gallery(o.auto_quit_s, o.snapshot);
     if (!gate_dir.empty()) {

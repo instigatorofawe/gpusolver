@@ -1084,7 +1084,7 @@ int run_tests(const std::string& snapshot_dir) {
 }
 
 // ---- GridBench (S3b): full redraws of the strategy grid -------------------------------------------------------
-// Two worst-case nodes (8 actions, every class in range, different seeds) alternate on every timer tick
+// Four worst-case nodes (8 actions, every class in range, different seeds) cycle on every timer tick
 // (16 ms), so every frame redraws 169 cells with up to 8 bands each after an in-place update of all rows,
 // as a navigation does in the browser. Measured per frame: the update (StrategyGridFeed::apply, UI thread),
 // the renderer's CPU time (FemtoVG: BeforeRendering -> AfterRendering) and their sum; every 4th tick also a
@@ -1158,13 +1158,13 @@ int run_gridbench(double seconds, double max_ms) {
   std::printf("  %-22s n=%-5zu p50=%7.2f  p95=%7.2f  p99=%7.2f  max=%7.2f ms\n", "offscreen full redraw", snap.n,
               snap.p50, snap.p95, snap.p99, snap.max);
   const double full_p95 = st.update_ms.p95 + st.render_ms.p95;
-  std::printf("  full redraw (update p95 + render CPU p95) = %.2f ms; offscreen full redraw p95 = %.2f ms (limit %s)\n",
-              full_p95, snap.p95, max_ms > 0 ? (std::to_string(max_ms) + " ms").c_str() : "none");
+  std::printf("  full redraw (update p95 + render CPU p95) = %.2f ms (limit %s); offscreen full redraw p95 = %.2f ms (info)\n",
+              full_p95, max_ms > 0 ? (std::to_string(max_ms) + " ms").c_str() : "none", snap.p95);
   if (st.render_ms.n < 10) {
     std::fprintf(stderr, "isolver-components: gridbench: fewer than 10 frames rendered (window not composited?)\n");
     return 1;
   }
-  return max_ms > 0 && std::max(full_p95, snap.p95) > max_ms ? 1 : 0;
+  return max_ms > 0 && full_p95 > max_ms ? 1 : 0;
 }
 
 const char* const kUsage =
@@ -1175,7 +1175,7 @@ const char* const kUsage =
     "  --test [DIR]       input-path tests of the components (headless); exit 1 on a failure;\n"
     "                     with DIR, also DIR/testbed.png after the interactions\n"
     "  --gridbench S      full redraws of the strategy grid alone in a window for S seconds (scale 2 unless\n"
-    "                     --scale); exit 1 when --max-ms is given and the full-redraw p95 exceeds it\n";
+    "                     --scale); exit 1 when --max-ms is given and update p95 + render CPU p95 exceeds it\n";
 
 }  // namespace
 

@@ -115,7 +115,7 @@ export component OpenSolutionPanel inherits Rectangle {
                         text: BrowserNav.open-phase;
                         color: BrowserNav.open-failed ? #ff8a80 : Theme.text-dim;
                     }
-                    if BrowserNav.open-busy && root.visible: Rectangle {
+                    if BrowserNav.open-busy: Rectangle {
                         height: 3px;
                         clip: true;
                         background: Theme.panel-border;
