@@ -184,12 +184,10 @@ bool NavController::apply() {
   }
   g.set_card_hint(ss(card_hint()));
   // Only show the animated busy progress bar (100 Hz animation-tick) while on the Browser tab and waiting
-  // on a real navigation, initial load, or explicit Refresh — never for passive live-refresh ticks of the
-  // already-displayed node while solving (S3c).
+  // on a user-initiated query (navigation, initial load, view-mode query, explicit Refresh) — never for
+  // passive live-refresh ticks while solving (S3c).
   const bool on_browser = doc_.tab() == gs::app::Tab::kBrowser;
-  const bool track_busy =
-      on_browser && (b.snapshot() == nullptr || b.snapshot()->node().header.path != b.path() ||
-                     doc_.explicit_refresh_pending());
+  const bool track_busy = on_browser && !doc_.passive_live_query();
   const auto busy = track_busy ? b.busy() : gs::app::BrowserModel::Busy{};
   g.set_busy(busy.progress);
   g.set_dim(busy.dim);

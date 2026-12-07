@@ -1,6 +1,7 @@
 #include "gate_tree.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -89,6 +90,14 @@ struct State {
   bool gone_reported = false;
   bool range_invalid_refused = false;
   bool range_invalid_stayed_blocked = true;
+  bool view_switch_sent = false;
+  bool view_busy_ok = false;
+  bool view_equity_applied = false;
+  bool view_applied_with_answer = false;  // shown from the answer's own notification, not a later tick
+  bool in_browser_notify = false;
+  std::function<void()> browser_on_changed;  // the document's BrowserModel::on_changed, wrapped by the check
+  double view_apply_ms = -1;
+  std::chrono::steady_clock::time_point view_released{};
 };
 
 }  // namespace
@@ -645,9 +654,74 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     record("u3-go", saw("command:solver.go") && tree().get_job_phase() == 3 && st->T->window()->get_can_stop(),
            "Go clicked -> Running (iteration " + std::to_string(st->T->job().progress().iteration) + ")");
     shot(win(), "u3_running.png");
-    at(kStop);
+    st->T->command("view.tab.browser");
     return true;
   }, 80);
+  // Regression check (S3c M2): a user view-mode switch while solving must show the busy bar when held > 150 ms
+  // (without dimming the same node) and apply as soon as its answer lands (in the BrowserModel notification
+  // that delivers it), not deferred to a later tick like a passive live refresh.
+  add("u3-running-view-busy", [=] {
+    if (!alive()) return true;
+    if (!st->view_switch_sent) {
+      if (st->T->tab() != gs::app::Tab::kBrowser || st->T->grid_updates() == 0 || st->T->browser().loading())
+        return false;
+      st->T->on_snapshot_applied = [st](const gs::app::BrowserSnapshot& s) {
+        if (!st->view_equity_applied && (s.fields & gs::api::kEquity) != 0) {
+          st->view_equity_applied = true;
+          st->view_applied_with_answer = st->in_browser_notify;
+          st->view_apply_ms =
+              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - st->view_released).count();
+        }
+      };
+      st->browser_on_changed = st->T->browser().on_changed;
+      st->T->browser().on_changed = [st] {
+        st->in_browser_notify = true;
+        if (st->browser_on_changed) st->browser_on_changed();
+        st->in_browser_notify = false;
+      };
+      st->T->browser().set_test_hold_queries(true);
+      st->T->command("view.mode.equity");
+      st->view_switch_sent = true;
+      return false;
+    }
+    auto& w = *st->T->window();
+    if (!w.get_nav_progress_visible()) return false;
+    const auto& g = w.global<BrowserNav>();
+    st->view_busy_ok = st->T->job().state() == gs::api::JobState::kRunning && st->T->browser().loading() &&
+                       w.get_nav_progress_visible() && !g.get_dim();
+    st->view_released = std::chrono::steady_clock::now();
+    st->T->browser().set_test_hold_queries(false);
+    return true;
+  }, 40);
+  add("u3-running-view-switch", [=] {
+    if (!alive()) return true;
+    if (st->view_released == std::chrono::steady_clock::time_point{})  // the bar never showed: release now
+      st->view_released = std::chrono::steady_clock::now();
+    st->T->browser().set_test_hold_queries(false);
+    if (!st->view_equity_applied && waited() < 15) return false;
+    st->T->on_snapshot_applied = nullptr;
+    if (st->browser_on_changed) st->T->browser().on_changed = std::move(st->browser_on_changed);
+    auto& w = *st->T->window();
+    const bool ok = st->view_busy_ok && st->view_equity_applied && st->view_applied_with_answer &&
+                    !w.get_nav_progress_visible() && st->T->browser().view().mode == gs::app::ViewMode::kEquity;
+    record("u3-running-view-switch", ok,
+           std::string("view.mode.equity while Running: busy bar ") + (st->view_busy_ok ? "shown" : "NOT shown") +
+               " while held (undimmed); answer " +
+               (!st->view_equity_applied        ? "never shown"
+                : st->view_applied_with_answer ? "shown as it landed"
+                                               : "deferred to a later tick") +
+               ", " + std::to_string(int(std::lround(st->view_apply_ms))) + " ms after release");
+    st->T->command("view.mode.strategy");
+    st->T->command("view.tab.tree");
+    return true;
+  }, 40);
+  add("u3-running-stop-click", [=] {
+    if (!alive()) return true;
+    if (st->T->tab() != gs::app::Tab::kTree) return false;
+    events->clear();
+    at(kStop);
+    return true;
+  });
   add("u3-stop", [=] {
     if (!alive()) return true;
     if (st->T->job().state() != gs::api::JobState::kStopped) return false;

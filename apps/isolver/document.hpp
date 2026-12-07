@@ -117,7 +117,7 @@ class Document {
   void apply_combo();
   void apply_spot_summary();
   void refresh_job_view(bool update_menus = true);
-  bool explicit_refresh_pending() const { return explicit_refresh_pending_; }
+  bool passive_live_query() const { return passive_live_query_; }
   void update_title();
   void append_log(const std::string& line);
   void flush_pending_logs();
@@ -164,12 +164,12 @@ class Document {
   int log_tick_ = 0;
   bool text_focused_ = false;
   bool shown_heat_ = false;  // the last view mode was a value view (its snapshot re-applies on a change)
-  bool pending_live_browser_ = false;     // deferred background live-refresh snapshot, coalesced into tick()
-  bool pending_job_progress_ = false;     // deferred readout/stats/sparkline update while Running
-  bool explicit_refresh_pending_ = false; // user pressed Refresh (nav.refresh): show busy bar if > 150 ms
-  bool tree_job_dirty_ = false;           // stats_rows / calc_spark skipped while on Browser tab
-  std::chrono::steady_clock::time_point last_live_ui_flush_{};
-  std::vector<std::string> pending_logs_; // job log lines buffered until the next live UI flush (≤ 4 Hz)
+  bool pending_live_browser_ = false;  // deferred background live-refresh snapshot, coalesced into tick()
+  bool in_live_tick_ = false;          // true while Document::tick() is running ws_->tick()
+  bool passive_live_query_ = false;    // latest BrowserModel query was a passive live refresh while Running
+  uint64_t last_queries_sent_ = 0;     // BrowserModel::queries_sent() last seen by apply_browser()
+  bool tree_job_dirty_ = false;        // stats_rows / calc_spark skipped while on Browser tab
+  std::vector<std::string> pending_logs_;  // job log lines buffered until the next 100 ms tick (≤ 10 Hz)
   gs::app::ViewState shown_view_;
   struct SparkKey {
     size_t n = 0;

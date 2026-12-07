@@ -93,6 +93,7 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
   log_ = std::make_shared<slint::VectorModel<slint::SharedString>>();
   stats_rows_ = std::make_shared<slint::VectorModel<InfoRow>>();
   spot_rows_ = std::make_shared<slint::VectorModel<InfoRow>>();
+  last_queries_sent_ = ws.browser().queries_sent();
   ws.browser().on_changed = [this] { apply_browser(); };
   bind_window();
   tree_ = std::make_unique<TreeTabController>(app_, ws, *window_, TreeTabController::Host{
@@ -395,7 +396,6 @@ void Document::command(std::string_view id) {
   }
   if (id == "tree.build" || id == "solver.reset") went_ = false;
   if (id == "solver.go") went_ = true;
-  if (id == "nav.refresh") explicit_refresh_pending_ = true;
   if (!shell_command(id)) {
     const Outcome o = ws_->perform(id);
     if (o.kind == Outcome::Kind::kUnhandled) set_status(std::string(id) + ": not available");
@@ -643,9 +643,10 @@ void Document::close_now() {
 void Document::tick() {
   if (!ws_ || closing_) return;
   const auto now = Clock::now();
+  in_live_tick_ = true;
   const auto t = ws_->tick(now);
+  in_live_tick_ = false;
   const auto state = ws_->job().state();
-  const bool running = state == JobState::kRunning;
   if (t.job.new_log_lines) {
     const auto& log = ws_->job().log();
     const size_t n = std::min(t.job.new_log_lines, log.size());
@@ -676,19 +677,13 @@ void Document::tick() {
   if (!ws_ || closing_) return;
   const bool job_menus_changed =
       t.job.state_changed || t.job.saved || t.job.save_failed || t.loader_changed || t.job.rebuilt;
-  if (t.job.progressed || t.job.new_log_lines) pending_job_progress_ = true;
-  // Coalesce passive UI progress updates (readout, stats, sparkline, log lines, live grid) while Running to
-  // ≤ 4 Hz (250 ms) so all visible updates land in one redraw and GPU contention with Metal river kernels
-  // stays minimal. State transitions, saves, stops, finishes and user interactions flush immediately (S3c).
-  constexpr auto kLiveFlushInterval = std::chrono::milliseconds(250);
-  const bool flush_now = !running || job_menus_changed || (now - last_live_ui_flush_) >= kLiveFlushInterval;
-  if (flush_now && (job_menus_changed || pending_job_progress_ || pending_live_browser_ || !pending_logs_.empty())) {
-    last_live_ui_flush_ = now;
+  const bool job_ui_changed = job_menus_changed || t.job.progressed || t.job.new_log_lines;
+  // Coalesce passive UI progress updates (readout, stats, sparkline, log lines, live grid) into this
+  // 100 ms poll tick (≤ 10 Hz, gui.md D5) so all visible updates land in one redraw. State transitions,
+  // saves, stops, finishes and all user-issued commands apply immediately.
+  if (job_ui_changed || pending_live_browser_ || !pending_logs_.empty()) {
     flush_pending_logs();
-    if (job_menus_changed || pending_job_progress_) {
-      pending_job_progress_ = false;
-      refresh_job_view(job_menus_changed);
-    }
+    if (job_ui_changed) refresh_job_view(job_menus_changed);
     if (pending_live_browser_) {
       pending_live_browser_ = false;
       apply_browser_now();
@@ -956,13 +951,19 @@ void Document::apply_spot_summary() {
 void Document::apply_browser() {
   if (!ws_) return;
   const gs::app::BrowserModel& b = ws_->browser();
+  const uint64_t q = b.queries_sent();
+  if (q != last_queries_sent_) {
+    last_queries_sent_ = q;
+    passive_live_query_ = in_live_tick_ && ws_->job().state() == JobState::kRunning && first_grid_;
+  }
   const gs::app::BrowserSnapshot* s = b.snapshot();
   // Coalesce passive background live-refresh updates while solving into Document::tick() so progress text,
   // log lines and the grid redraw together at most once per tick (≤ 10 Hz) instead of triggering an extra
-  // async redraw between ticks. Any navigation, view change, error, chance picker, explicit refresh, initial
-  // grid or stopped state applies immediately with zero added latency (S3c).
+  // async redraw between ticks. Only plain live ticks started by Workspace::tick() are deferred; answers to
+  // user-issued commands (navigation, view/grid/units/freq changes, explicit refresh), errors, chance picker,
+  // initial grid or stopped state apply immediately with zero added latency (S3c).
   const bool background_live =
-      ws_->job().state() == JobState::kRunning && first_grid_ && !explicit_refresh_pending_ && b.error().ok() &&
+      passive_live_query_ && ws_->job().state() == JobState::kRunning && first_grid_ && b.error().ok() &&
       !b.chance_pick() && b.path() == shown_path_ && (!s || s->node().header.path == shown_path_) &&
       b.view() == shown_view_;
   if (background_live) {
@@ -978,7 +979,7 @@ void Document::apply_browser_now() {
   const auto t0 = Clock::now();
   auto& w = *window_;
   const gs::app::BrowserModel& b = ws_->browser();
-  if (!b.loading()) explicit_refresh_pending_ = false;
+  if (!b.loading()) passive_live_query_ = false;
   if (nav_) nav_->apply();  // S2 U4a: BrowserNav.busy / dim, the progress-bar-and-dim rule (> 150 ms)
   const gs::api::Status& err = b.error();
   w.set_error_text(err.ok() ? slint::SharedString() : ss(err.message));

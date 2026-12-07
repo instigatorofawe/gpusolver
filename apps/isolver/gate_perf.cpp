@@ -159,6 +159,21 @@ struct Perf {
   bool burst_active = false;
   Clock::time_point burst_last;
 
+  // ---- View-mode switches while solving (command -> applied, command -> first frame)
+  struct ViewSwitch {
+    std::string mode;
+    uint32_t want = 0;
+    double apply_ms = -1, frame_ms = -1;
+  };
+  struct PendingView {
+    bool active = false, applied = false;
+    ViewSwitch sw;
+    Clock::time_point t0, t_apply;
+  } pending_view;
+  std::vector<ViewSwitch> view_switches;
+  int view_switch_i = 0;
+  Clock::time_point next_view_switch;
+
   // ---- Throughput over the window
   uint32_t it0 = 0, it1 = 0;
   double el0 = 0, el1 = 0, wall_s = 0;
@@ -277,6 +292,11 @@ struct Perf {
       pending.t_apply = now;
       pending.nav.apply_ms = ms_between(pending.t0, now);
     }
+    if (pending_view.active && !pending_view.applied && (s.fields & pending_view.sw.want) == pending_view.sw.want) {
+      pending_view.applied = true;
+      pending_view.t_apply = now;
+      pending_view.sw.apply_ms = ms_between(pending_view.t0, now);
+    }
     if (burst_active && burst_left == 0 && !bursts.empty() && bursts.back().settle_apply_ms < 0 &&
         s.node().header.path == bursts.back().to)
       bursts.back().settle_apply_ms = ms_between(burst_last, now);
@@ -285,6 +305,8 @@ struct Perf {
     *rendered = true;
     const auto now = Clock::now();
     if (pending.active && pending.applied && pending.nav.frame_ms < 0) pending.nav.frame_ms = ms_between(pending.t0, now);
+    if (pending_view.active && pending_view.applied && pending_view.sw.frame_ms < 0)
+      pending_view.sw.frame_ms = ms_between(pending_view.t0, now);
     if (burst_active && !bursts.empty() && bursts.back().settle_apply_ms >= 0 && bursts.back().settle_frame_ms < 0)
       bursts.back().settle_frame_ms = ms_between(burst_last, now);
   }
@@ -481,7 +503,41 @@ void Perf::build_steps() {
       return false;
     };
   };
-  if (!opts.idle) add("perf-burst-running", bursts_step(true), 120);
+  if (!opts.idle) {
+    add("perf-burst-running", bursts_step(true), 120);
+    add("perf-view-switch", [this] {
+      const auto now = Clock::now();
+      if (pending_view.active) {
+        if (pending_view.applied &&
+            (pending_view.sw.frame_ms >= 0 || ms_between(pending_view.t_apply, now) > kFrameWaitS * 1000)) {
+          view_switches.push_back(pending_view.sw);
+          pending_view.active = false;
+          next_view_switch = now + std::chrono::milliseconds(350);
+        } else if (!pending_view.applied && ms_between(pending_view.t0, now) > kNavTimeoutS * 1000) {
+          record("perf-view-switch", false,
+                 pending_view.sw.mode + ": not applied after " + fmt(kNavTimeoutS, 1) + " s");
+          pending_view.active = false;
+          next_view_switch = now + std::chrono::milliseconds(350);
+        } else {
+          return false;
+        }
+      }
+      if (int(view_switches.size()) >= opts.view_switches) {
+        A->command("view.mode.strategy");
+        return true;
+      }
+      if (view_switch_i == 0 && !node()) return false;
+      if (view_switch_i > 0 && now < next_view_switch) return false;
+      const bool eq = (view_switch_i++ % 2) == 0;
+      pending_view = {};
+      pending_view.active = true;
+      pending_view.sw.mode = eq ? "view.mode.equity" : "view.mode.strategy_ev";
+      pending_view.sw.want = eq ? gs::api::kEquity : gs::api::kActionValues;
+      pending_view.t0 = Clock::now();
+      A->command(pending_view.sw.mode);
+      return false;
+    }, 120);
+  }
   add("perf-stop", [this] {
     if (A->job().state() == JobState::kStopped || A->job().state() == JobState::kFinished) return true;
     if (A->job().state() == JobState::kRunning && !stop_sent) {
@@ -581,6 +637,20 @@ void Perf::report() {
   for (const auto& n : navs)
     nav_arr.push_back({{"how", n.how}, {"from", n.from}, {"to", n.to}, {"running", n.running},
                        {"applied_ms", n.apply_ms}, {"frame_ms", n.frame_ms}});
+  nlohmann::json view_arr = nlohmann::json::array();
+  std::vector<double> vw_apply, vw_frame;
+  for (const auto& sw : view_switches) {
+    vw_apply.push_back(sw.apply_ms);
+    const double e2e = sw.frame_ms >= 0 ? sw.frame_ms : sw.apply_ms;
+    vw_frame.push_back(e2e);
+    view_arr.push_back({{"mode", sw.mode}, {"applied_ms", sw.apply_ms}, {"frame_ms", sw.frame_ms}});
+  }
+  const Pct va = pct(vw_apply), vf = pct(vw_frame);
+  if (!view_switches.empty()) {
+    info("perf-view-switch", std::to_string(va.n) + " view-mode switches while solving: command -> applied p50 " +
+                                 fmt(va.p50) + " / p95 " + fmt(va.p95) + " / max " + fmt(va.max) +
+                                 " ms; end to end p50 " + fmt(vf.p50) + " / p95 " + fmt(vf.p95) + " ms");
+  }
   nlohmann::json r = {
       {"spot", opts.spot.string()},
       {"idle", opts.idle},
@@ -609,6 +679,8 @@ void Perf::report() {
       {"paused", summarize(false, "perf-nav-paused")},
       {"bursts_running", burst_json(true, "perf-burst-running")},
       {"bursts_paused", burst_json(false, "perf-burst-paused")},
+      {"view_switches_running",
+       {{"applied_ms", to_json(va)}, {"end_to_end_ms", to_json(vf)}, {"switches", view_arr}}},
       {"navigations", nav_arr},
       {"failures", failures}};
   std::ofstream(fs::path(dir) / "perf_result.json") << r.dump(2) << "\n";
