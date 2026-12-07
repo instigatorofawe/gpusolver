@@ -4,7 +4,11 @@ Status: design approved 2026-12-07; step 2a (token foundation, palette, lint) im
 
 **Summary.** PioSolver's default palette has been unchanged from 1.0 to 3.x and is built from Windows/.NET named colours: check **and** call `#8FBC8B` (DarkSeaGreen), fold `#6DA2C0`, and bets/raises on a six-step salmon ramp from `#E9967A` (DarkSalmon) to `#9F4236` (plus extrapolated all-in `#8F3027`). Classes not in range are `#666666`, except pocket pairs `#888888`. The EV legend runs red → orange → yellow → green over `0 → pot` (nine sampled stops), and Range view paints in-range cells solid `#FFFF00`. Light chrome follows the Windows system palette (`#F0F0F0` window, `#FFFFFF` fields, `#E1E1E1` buttons, black text).
 
-iSolver's token system has three layers: primitives (`Prim`), semantic globals (`Surface`, `Ink`, `Border`, `Accent`, `Status`, `GridColors`, `CardColors`, `Type`, `Space`, `Radius`, `Stroke`, `Size`, `Opacity`, plus `DataColors` populated from C++), and styled components (`Caption`, `Body`, `Emphasis`, `PanelHeader`, `Title`, `Display`, `Numeric`, `Panel`, `PkButton`, `PkField`, `PkTab`, `TableRow`, `ActionChip`, `LegendBar`, `TreeChip`). Two themes are supported: **Pio Classic (light)** as the default, and **Dark** (iSolver's existing dark chrome, tokenised). A ctest lint (`isolver_token_lint`) rejects raw hex colours and raw font sizes/weights outside the token files (hard error) and ratchets raw layout `px` per file against a checked-in baseline.
+iSolver's token system has three layers: primitives (`Prim`), semantic globals (`Surface`, `Ink`, `Border`, `Accent`, `Status`, `GridColors`, `CardColors`, `Type`, `Space`, `Radius`, `Stroke`, `Size`, `Opacity`, plus `DataColors` populated from C++), and styled components (`Caption`, `Body`, `Emphasis`, `PanelHeader`, `Title`, `Display`, `Numeric`, `Panel`, `PkButton`, `PkField`, `PkTab`, `TableRow`, `ActionChip`, `LegendBar`, `TreeChip`). Two themes are supported: **Light** (settings value `light`, the approved sheet's light chrome) as the default, and **Dark** (`dark`, iSolver's existing dark chrome, tokenised).
+
+**Naming (2026-12-07, after the 2a review).** The colours were sampled from public PioSolver screenshots (research notes in §4), but nothing in the tokens, the settings file or the UI carries that product's name: the theme is `light` / `dark` (`ThemeId.light`, `UiTheme::kLight`), the action preset is **Warm** (`PalettePreset::kWarm`, settings `"warm"`), the 9-stop heat ramp is **Red–green** (`HeatScale::Palette::kRedGreen`, settings `"red-green"`; the S2 value `"pio"` is still read as an alias and rewritten), the grey→yellow Range ramp is `kYellowRange`, and the primitives are `Prim.warm-*`, `Prim.heat-red-green-*`, `Prim.heat-yellow-range-*`, `Prim.suit4-*`.
+
+**Defaults until the layout packages (L1–L4).** Settings keep `palette: classic` and `heat_palette: standard` (and the two-colour deck) so that today's dark screens look unchanged; Warm is selectable in Settings ▸ Appearance ▸ Action colours. The layout packages switch the screens to the light chrome and then flip the defaults to Warm, Red–green and the four-colour deck (decisions 1, 5, 12) and say so. A ctest lint (`isolver_token_lint`) rejects raw hex colours and raw font sizes/weights outside the token files (hard error) and ratchets raw layout `px` per file against a checked-in baseline.
 
 ---
 
@@ -14,10 +18,10 @@ The token sheet ([ux_tokens_sheet.png](ux_tokens_sheet.png)) was approved as dra
 
 1. **Size shading default (user, 2026-12-07).** Bet shading by pot fraction (absolute buckets as drawn in sheet §A) with Pio's colours is the default; Pio's rank-at-node relative shading remains available as an option (`SizeShading::kRelative`).
 2. **All-in colour (user, explicit, 2026-12-07).** `#8F3027` (extrapolated s6 step of Pio's salmon ramp).
-3. **Check and call share green (user, 2026-12-07).** Both `check` and `call` use `#8FBC8B` in the Pio Classic preset (they never appear at the same node).
+3. **Check and call share green (user, 2026-12-07).** Both `check` and `call` use `#8FBC8B` in the Warm preset (they never appear at the same node).
 4. **Relative shading rule for 3–5 and >6 sizes (user, 2026-12-07).** Spread over `s0..s(max(3, n-1))`, capped at `s5` (with `n = 1` → `s0`, `n = 2` → `s0, s3`, `n = 6` → `s0..s5`).
-5. **EV / Equity heat default (user, 2026-12-07).** Pio's 9-stop red → yellow → green ramp is the default in the Pio light theme (`HeatScale::Palette::kPio`); the existing `kStandard` purple–grey–green / blue–teal–yellow ramps stay available as an option.
-6. **Range view (user, 2026-12-07).** Pio's solid `#FFFF00` cells (legend `#999999 → #FFFF00`), with weight shown by square/fill size, in the Pio preset.
+5. **EV / Equity heat default (user, 2026-12-07).** Pio's 9-stop red → yellow → green ramp is the default in the light theme (`HeatScale::Palette::kRedGreen`, "Red–green"); the existing `kStandard` purple–grey–green / blue–teal–yellow ramps stay available as an option.
+6. **Range view (user, 2026-12-07).** Pio's solid `#FFFF00` cells (legend `#999999 → #FFFF00`), with weight shown by square/fill size, in the light theme (`HeatScale::Palette::kYellowRange` legend; wired by L2).
 7. **Equity heat (user, 2026-12-07).** Uses the Pio EV ramp over `0–100%` (marked as an assumption — no Equity-view Pio screenshot was found).
 8. **Dark theme (user, 2026-12-07).** Keep iSolver's existing dark chrome (`#1E1E1E` base), tokenised.
 9. **Not-in-range cells (user, 2026-12-07).** `#666666` for non-pairs and `#888888` for pocket pairs in light theme (`#4A4A4A` / `#5E5E5E` in dark theme).
@@ -39,8 +43,9 @@ Three layers. **Only layer 1 holds literals.** Layer 2 maps the active theme (`T
 
 | Group | Tokens |
 |---|---|
-| Neutrals | `n0 #FFFFFF`, `n50 #F7F7F7`, `n100 #F0F0F0`, `n125 #E6E6E6`, `n150 #E1E1E1`, `n200 #D5D5D5`, `n300 #ADADAD`, `n400 #9A9A9A`, `n450 #888888`, `n500 #7A7A7A`, `n550 #6D6D6D`, `n600 #666666`, `n650 #6A6A6A`, `n680 #5E5E5E`, `n700 #5A5A5A`, `n750 #4A4A4A`, `n800 #3A3A3A`, `n850 #303030`, `n900 #262626`, `n950 #1E1E1E`, `n975 #171717`, `n1000 #000000`; `pio-dark-bg #3C4242` |
+| Neutrals | `n0 #FFFFFF`, `n50 #F7F7F7`, `n100 #F0F0F0`, `n125 #E6E6E6`, `n150 #E1E1E1`, `n200 #D5D5D5`, `n300 #ADADAD`, `n400 #9A9A9A`, `n450 #888888`, `n500 #7A7A7A`, `n550 #6D6D6D`, `n600 #666666`, `n650 #6A6A6A`, `n680 #5E5E5E`, `n700 #5A5A5A`, `n750 #4A4A4A`, `n800 #3A3A3A`, `n850 #303030`, `n900 #262626`, `n950 #1E1E1E`, `n975 #171717`, `n1000 #000000` |
 | Brand / status | `blue-win #0078D7`, `blue-link #0066CC`, `blue-ios #4C8DFF`, `yellow #FFFF00`, `yellow-25 #FFFF0040`, `amber #FFD54A`, `teal #2AD4C8`, `red-600 #C42B1C`, `red-300 #FF8A80`, `card-face #ECECEC`, `folded-dark #C8C8C8` |
+| Data-colour defaults (placeholders until C++ pushes `DataColors`) | `warm-fold`, `warm-check`, `warm-bet-s0..s5`, `warm-allin`; `heat-red-green-0..8`; `heat-yellow-range-0..3` (+ `yellow`); `suit4-club/diamond/heart/spade` |
 | Type sizes | `size-10 10px`, `size-12 12px`, `size-14 14px`, `size-18 18px`, `size-24 24px` (5 levels) |
 | Weights | `regular 400`, `semibold 600` (700 reserved; existing 700 uses migrate to 600) |
 | Line heights (row pitch) | `line-13 13px`, `line-16 16px`, `line-18 18px`, `line-24 24px`, `line-30 30px` |
@@ -54,7 +59,7 @@ Data colours (action presets, heat ramps, suits) stay in C++ (`src/app/palette.c
 
 ### 2.2 Layer 2: semantic tokens (`apps/isolver/ui/tokens/theme.slint`)
 
-| Token | Pio Classic (light, default) | Dark | Note |
+| Token | Light (default) | Dark | Note |
 |---|---|---|---|
 | `Surface.base` | `#F0F0F0` | `#1E1E1E` | window, toolbars, panels |
 | `Surface.raised` | `#FFFFFF` | `#262626` | separated panels, popovers, cards |
@@ -74,16 +79,18 @@ Data colours (action presets, heat ramps, suits) stay in C++ (`src/app/palette.c
 | `GridColors.nir` | `#666666` | `#4A4A4A` | not-in-range non-pair cells |
 | `GridColors.nir-pair` | `#888888` | `#5E5E5E` | not-in-range pocket pair cells |
 | `GridColors.hatch` | `#888888` | `#6A6A6A` | board-blocked cells |
-| `GridColors.ink` | `#000000` | `#000000` | default cell label ink (per-action ink comes from C++) |
+| `GridColors.ink` | `#000000` | `#000000` | ink on non-data colours (taken chip, hatch, not-in-range labels); cells and chips filled with an action colour use that colour's label ink (`DataColors.<key>.ink`) |
 | `GridColors.hover` | `#000000` | `#FFFFFF` | 2 px hover outline |
 | `GridColors.pinned` | `Accent.base` | `Accent.base` | pinned cell outline |
 | `GridColors.multi-select` | `#FFFF00` @ 25% | `#2AD4C8` | multi-selection / node-lock highlight |
 | `GridColors.taken` | `#FFFF00` | `#FFD54A` | taken action highlight in line view |
 | `CardColors.face` / `CardColors.dead` | `#FFFFFF` / `#ADADAD` | `#ECECEC` / `#3A3A3A` | card picker / board slots |
-| `Radius.control` / `Radius.panel` / `Radius.chip` | `2px` / `0px` / `2px` | `4px` / `6px` / `3px` | Pio Classic is square |
-| Std widgets | `ColorScheme.light` | `ColorScheme.dark` | `ThemeState.color-scheme` synced to `Palette.color-scheme` |
+| `Radius.control` / `Radius.panel` / `Radius.chip` | `2px` / `0px` / `2px` | `4px` / `6px` / `3px` | the light chrome is square |
+| Std widgets | `ColorScheme.light` | `ColorScheme.dark` | `ThemeState.color-scheme`, applied to `Palette.color-scheme` by one `ThemeSync {}` per window |
 
-Semantic scale globals exported alongside the colour globals: `Type`, `Space`, `Radius`, `Stroke`, `Size`, `Opacity`, and `DataColors` (populated from C++).
+Semantic scale globals exported alongside the colour globals: `Type`, `Space`, `Radius`, `Stroke`, `Size`, `Opacity`, and `DataColors` (populated from C++: one `ActionColor {fill, ink}` per action key `fold`, `check`, `call`, `bet-le25`, `bet-le50`, `bet-le80`, `bet-le125`, `bet-over`, `allin` from the active preset with its overrides; `ev-ramp` (9 samples) and `range-ramp` (5 samples) of the scales the EV/Equity and Range views use with the current heat palette; `suits` of the deck setting).
+
+`ThemeSync` (component, `theme.slint`): place `ThemeSync {}` once in every window that uses the tokens. It sets `Palette.color-scheme` from `ThemeState` when the window is created and on every theme switch; it is the only token-side writer of `Palette.color-scheme` (lint T5).
 
 ### 2.3 Layer 3a: text styles (`apps/isolver/ui/tokens/text.slint`)
 
@@ -96,6 +103,8 @@ Semantic scale globals exported alongside the colour globals: `Type`, `Space`, `
 | `Title` | `18px` / `24px` | `600` | `Tone.primary` | dialog titles, combo-detail class, summary values |
 | `Display` | `24px` / `30px` | `600` | `Tone.primary` | hover combo (`K♠8♠`), About name |
 | `Numeric` | `12px` / `16px` | `400` | `Tone.primary` | tables and numbers (`Type.family-mono` until tabular digits are supported) |
+
+Line pitch: Slint 1.19 `Text` has no line-height length, so each style sets `min-height` to its line height (`Type.line-*`); `line-height-factor` stays `1.0`.
 | Grid (computed) | label `clamp(0.30 × cell-h, 9px, 18px)`; numbers `clamp(0.75 × label, 8px, 13px)` | `400` | per-action ink | computed sizes only in `strategy_grid` / `range_grid` / `heat_map` |
 
 ### 2.4 Layer 3b: component styles (`apps/isolver/ui/tokens/controls.slint`)
@@ -115,7 +124,7 @@ C++ (`src/app/palette.cpp`) is the single source of truth for data colours.
 
 #### Action presets
 
-| Key | `kPio` (Pio Classic, light default) | Label ink (`kPio`) | `kClassic` (iSolver) | `kColourBlind` (Okabe-Ito) |
+| Key | `kWarm` ("Warm", light theme) | Label ink (`kWarm`) | `kClassic` (current default) | `kColourBlind` (Okabe-Ito) |
 |---|---|---|---|---|
 | `fold` | `#6DA2C0` | `#000000` (7.6:1 vs 2.8:1) | `#3B78C9` | `#0072B2` |
 | `check` | `#8FBC8B` | `#000000` (9.7:1 vs 2.2:1) | `#3DA35D` | `#009E73` |
@@ -127,17 +136,17 @@ C++ (`src/app/palette.cpp`) is the single source of truth for data colours.
 | `bet.over` | `#9F4236` (s5) | `#FFFFFF` (3.3:1 vs 6.4:1) | `#7A1420` | `#6B3300` |
 | `allin` | `#8F3027` (s6, extrapolated) | `#FFFFFF` (2.6:1 vs 8.0:1) | `#4A0A12` | `#3A2200` |
 
-- `bet.le80` skips `s2` (`#CF7D65`) so common 33% / 66–75% pairs get `s1`/`s3` (ΔE 9.4) instead of neighbours (ΔE 4.1). `s2` remains in Pio's 6-step ramp (`s0..s5`) for relative shading (`SizeShading::kRelative`, spreading `n` sizes over `s0..s(max(3, n-1))` capped at `s5`, giving `n = 1 → s0`, `n = 2 → s0, s3`, `n = 6 → s0..s5`).
+- `bet.le80` skips `s2` (`#CF7D65`) so common 33% / 66–75% pairs get `s1`/`s3` (ΔE 9.4) instead of neighbours (ΔE 4.1). `s2` remains in the 6-step warm ramp (`warm_bet_ramp()`, `s0..s5`) for relative shading (`SizeShading::kRelative`, spreading `n` sizes over `s0..s(max(3, n-1))` capped at `s5`, giving `n = 1 → s0`, `n = 2 → s0, s3`, `n = 6 → s0..s5`).
 - Per-action label ink (`ActionPalette::label_ink(PaletteKey)`, `ActionPalette::label_inks(ActionVec)`, `Rgb::legible_text()`): black unless white has strictly higher WCAG relative-luminance contrast ratio, recomputed dynamically whenever the preset or any key/size override changes.
-- Non-range grid colours: `kPioNotInRange #666666`, `kPioNotInRangePair #888888`.
-- Pio four-colour suit hues: `♣ #0BAA29`, `♦ #283AC4`, `♥ #8B0901`, `♠ #000000`.
+- Non-range grid colours: `not_in_range_color(UiTheme)` `#666666` / `#4A4A4A`, `not_in_range_pair_color(UiTheme)` `#888888` / `#5E5E5E`.
+- Suits (`deck_suit_colors(four_colour)`): four-colour `♣ #0BAA29`, `♦ #283AC4`, `♥ #8B0901`, `♠ #000000`; two-colour black and the card components' red `#D0312D`.
 
 #### Heat ramps
 
-- **Pio EV / Equity (`HeatScale::Palette::kPio`)**: 9 sampled stops `t = 0, 0.125, …, 1`:
+- **Red–green EV / Equity (`HeatScale::Palette::kRedGreen`, settings `"red-green"`)**: 9 sampled stops `t = 0, 0.125, …, 1`:
   `#EC2627`, `#F75F25`, `#FF8228`, `#FFC31D`, `#FFF205`, `#C2EC16`, `#68E71E`, `#4DCE39`, `#2AB44C`
   (Equity uses the same ramp over `0–100%`, marked as an assumption).
-- **Pio Range (`HeatScale::Palette::kPio` with `Kind::kSequential` / Range)**: in-range cells `#FFFF00`, legend ramp `#999999 → #FFFF00` (`#9C9C97`, `#B8B786`, `#D4D16F`, `#EAE853`, `#FFFF00`).
+- **Yellow range (`HeatScale::Palette::kYellowRange`, light theme's Range view; wired by L2)**: in-range cells `#FFFF00`, legend ramp `#999999 → #FFFF00` (`#9C9C97`, `#B8B786`, `#D4D16F`, `#EAE853`, `#FFFF00`).
 - **`HeatScale::Palette::kStandard`** (kept as option): diverging `#5B2A86 → #9A7CB8 → #8E8E8E → #7DBE7A → #1F8A3B`; sequential `#1B2A6B → #1F7A8C → #3FB59A → #F2D33B`.
 
 ### 2.6 Lint rules (`tools/isolver/lint_tokens.py`, ctest `isolver_token_lint`)
@@ -161,7 +170,7 @@ C++ (`src/app/palette.cpp`) is the single source of truth for data colours.
 
 ## 3. Migration plan
 
-Step **2a** (this package) builds the token foundation, Pio Classic action palette and label ink, theme setting plumbing, and `isolver_token_lint` without modifying existing screen `.slint` files (to avoid conflicts with parallel GUI work).
+Step **2a** (this package) builds the token foundation, the Warm action palette and label ink, theme setting plumbing, and `isolver_token_lint` without modifying existing screen `.slint` files (to avoid conflicts with parallel GUI work).
 
 Step **2b** (screen migration, after 2a and S3c merge):
 
@@ -235,9 +244,9 @@ Verified with `slint-compiler 1.19.1` (`--edition 1.19 --style fluent`) and veri
 
 | Capability | Status in Slint 1.19.1 | Details / Workaround |
 |---|---|---|
-| Runtime theme switch via global (`ThemeState`) | **Works natively** | `ThemeState.id` (`ThemeId.pio-light` / `ThemeId.dark`) drives ternary bindings in semantic globals (`Surface`, `Ink`, `Border`, `Accent`, `Status`, `GridColors`, `CardColors`, `Radius`). `changed id => { ... }` inside `ThemeState` uses Slint's `ChangeTracker` to sync `Palette.color-scheme` on runtime switches. Caveats: `changed` runs asynchronously on property evaluation (not during `init`), so migrated windows also set `Palette.color-scheme = ThemeState.color-scheme;` in `init =>`; globals are per-window in C++, so `App` pushes `ThemeState.id` to each open window. During 2a, `ThemeState.sync-palette` defaults to `false` so unmigrated dark windows keep dark `std-widgets` until step 2b. |
+| Runtime theme switch via global (`ThemeState`) | **Works natively** | `ThemeState.id` (`ThemeId.light` / `ThemeId.dark`) drives ternary bindings in semantic globals (`Surface`, `Ink`, `Border`, `Accent`, `Status`, `GridColors`, `CardColors`, `Radius`). Globals are per window in C++, so `App` pushes `ThemeState.id` (and `DataColors`) to every open window. The std widgets follow through `ThemeSync {}` (one per window): it writes `Palette.color-scheme = ThemeState.color-scheme` in `init` (a `changed` handler alone never fires for the initial value) and in `changed`. Windows that are not migrated yet keep their own `init` assignment (counted in the lint baseline, T5) and their dark std widgets. |
 | Text styles as small components (`Body inherits ToneText`, `ToneText inherits Text`) | **Works natively** | Multi-level inheritance from `Text` compiles with zero warnings/infos when imported from `ui/tokens/text.slint`, preserves all `Text` properties (`horizontal-alignment`, `vertical-alignment`, `wrap`, `overflow`, `max-lines`, `font-italic`), and allows callers to override `tone` or `color`. |
-| Line height or equivalent | **Partial (workaround)** | `Text` has **no** `line-height` (`length`) property (`error: Unknown property line-height in Text`). However, Slint 1.19.1 **does** expose `in property <float> line-height-factor: 1` (unitless multiplier on the font's natural line height). Workaround: bind `line-height-factor: Type.line-factor` in `ToneText` for multi-line wrapped paragraphs, and use `Type.line-*` (`13px / 16px / 18px / 24px / 30px`) for single-line row pitch / container `min-height` (`TableRow`, `Size.row-h`). |
+| Line height or equivalent | **Workaround** | `Text` has **no** `line-height` length (`error: Unknown property line-height in Text`); Slint 1.19.1 has `line-height-factor` (a multiplier on the font's natural line height). The text styles set `min-height: Type.line-*` (13 / 16 / 18 / 24 / 30 px, the single-line row pitch) and leave `line-height-factor` at `1.0`; `TableRow` uses `Size.row-h`. |
 | Pinning one widget style (`fluent`) on every OS | **Works natively** | Slint's CMake (`api/cpp/CMakeLists.txt`) reads `SLINT_STYLE` and passes `--style fluent` to `slint-compiler` via `SlintMacro.cmake`. Setting `set(SLINT_STYLE "fluent" CACHE STRING "The Slint Widget Style" FORCE)` in `cmake/GpusolverGui.cmake` before `FetchContent_MakeAvailable(Slint)` pins `fluent` on macOS, Linux, and Windows. |
 | Per-action label ink | **Works natively** | `export struct ActionColor { fill: color, ink: color }` and `export global DataColors` compile cleanly to C++ setters in `app.h`, letting C++ push both fill and WCAG contrast-computed ink (`ActionPalette::swatch` / `label_ink`) whenever the preset or any override changes. |
 
@@ -247,27 +256,28 @@ Added:
 - `docs/design/ux_tokens.md` (this design doc + 2a results)
 - `docs/design/ux_tokens_sheet.png` (approved token sheet)
 - `apps/isolver/ui/tokens/primitives.slint` (Layer 1 literals)
-- `apps/isolver/ui/tokens/theme.slint` (Layer 2 semantic globals, `ThemeId`, `ThemeState`, `ActionColor`, `DataColors`)
+- `apps/isolver/ui/tokens/theme.slint` (Layer 2 semantic globals, `ThemeId`, `ThemeState`, `ThemeSync`, `ActionColor`, `DataColors`)
 - `apps/isolver/ui/tokens/text.slint` (Layer 3a text styles: `Tone`, `Caption`, `Body`, `Emphasis`, `PanelHeader`, `Title`, `Display`, `Numeric`)
 - `apps/isolver/ui/tokens/controls.slint` (Layer 3b styled controls: `Panel`, `ButtonVariant`, `PkButton`, `PkField`, `PkTab`, `TableRow`, `ActionChip`, `LegendBar`, `TreeChip`)
 - `apps/isolver/ui/tokens/tokens.slint` (barrel re-export)
-- `apps/isolver/ui/tokens/token_check.slint` (headless test window instantiating every Layer 2/3 token)
+- `apps/isolver/tests/token_check.slint` (headless test window instantiating every Layer 2/3 token; a test file, outside `ui/`)
 - `apps/isolver/tests/test_tokens.cpp` (headless C++ runtime test, CTest `isolver_token_tests`)
 - `tools/isolver/lint_tokens.py` (Python stdlib linter + self-tests, CTest `isolver_token_lint`)
 - `tools/isolver/token_lint_baseline.json` (checked-in per-file ratchet baseline)
 
 Modified (ownership + minimal additive plumbing):
-- `src/app/palette.hpp`, `src/app/palette.cpp`: added `UiTheme`, `PalettePreset::kPio`, `HeatScale::Palette::kPioRange`, 9-stop Pio EV/Equity ramp (`#EC2627` .. `#2AB44C`), Pio bet ramp + relative shading rule (decision 4), `not_in_range_color` / `not_in_range_pair_color` / `pio_range_in_color` / `pio_suit_colors`, `ActionSwatch`, `ActionPalette::for_theme`, `label_ink`, `label_inks`, `swatch`, `swatches`.
-- `src/app/settings.hpp`, `src/app/settings.cpp`: added `Settings::Appearance::theme` (`UiTheme::kPioLight` default, `"pio-light"` / `"dark"` in JSON), defaulted light-theme `palette` to `PalettePreset::kPio` (`"pio"`) and `heat_palette` to `HeatScale::Palette::kPio`.
-- `tests/app/test_app_palette.cpp`, `tests/app/test_app_settings.cpp`: unit tests for Pio preset, all 9 label inks (white on `#B15B4A`, `#9F4236`, `#8F3027`; black elsewhere), dynamic ink recomputation on key/size overrides, Pio relative shading, 9-stop heat ramp, range yellow, and theme settings round-trip.
-- `tests/app/test_app_views.cpp`: updated 1 line (L377) for the new Pio heat endpoints (`#EC2627` .. `#2AB44C`).
+- `src/app/palette.hpp`, `src/app/palette.cpp`: added `UiTheme` (`kLight`, `kDark`), `PalettePreset::kWarm`, `HeatScale::Palette::kYellowRange`, renamed the 9-stop heat palette to `HeatScale::Palette::kRedGreen` (`#EC2627` .. `#2AB44C`), the warm bet ramp + relative shading rule (decision 4), `not_in_range_color` / `not_in_range_pair_color` / `yellow_range_in_color` / `deck_suit_colors`, `ActionSwatch`, `ActionPalette::for_theme`, `label_ink`, `label_inks`, `swatch`, `swatches`.
+- `src/app/settings.hpp`, `src/app/settings.cpp`: added `Settings::Appearance::theme` (`UiTheme::kLight` default, `"light"` / `"dark"` in JSON), the preset value `"warm"`, and the heat value `"red-green"` (S2's `"pio"` read as an alias). Defaults stay `palette: classic`, `heat_palette: standard`, two-colour deck until the layout packages.
+- `tests/app/test_app_palette.cpp`, `tests/app/test_app_settings.cpp`: unit tests for the Warm preset, all 9 label inks (white on `#B15B4A`, `#9F4236`, `#8F3027`; black elsewhere), dynamic ink recomputation on key/size overrides, warm relative shading, the 9-stop heat ramp, the yellow range, deck suit colours, theme settings round-trip, the neutral persisted names and the `"pio"` heat alias.
+- `tests/app/test_app_views.cpp`: updated 1 line (L377) for the new red–green heat endpoints (`#EC2627` .. `#2AB44C`; the old guess was `#C8302C` .. `#3A9A3E`), plus comments and the enum name.
 - `apps/isolver/ui/app.slint`: added 1 export line exposing `ThemeId`, `ThemeState`, `ActionColor`, `DataColors`.
-- `apps/isolver/app.hpp`, `apps/isolver/app.cpp`: minimal additive plumbing pushing `ThemeState` and `DataColors` to windows on creation and settings changes, and preserving `PalettePreset::kPio` through the unmigrated 2-entry Settings combo box.
-- `cmake/GpusolverGui.cmake`: pinned `SLINT_STYLE` to `fluent`, registered `isolver_token_lint` and `isolver_token_tests`.
+- `apps/isolver/ui/settings_window.slint`: the Action colours combo gains a third entry, "Warm" (index = `PalettePreset`).
+- `apps/isolver/app.hpp`, `apps/isolver/app.cpp`: plumbing that pushes `ThemeState` and `DataColors` (per-key swatches, view heat ramps, deck suits) to every window on creation and on settings changes; the Settings combo maps its index straight to `PalettePreset`.
+- `cmake/GpusolverGui.cmake`: pinned `SLINT_STYLE` to `fluent`, registered `isolver_token_lint` (Python 3 required for a GUI build; elsewhere a missing interpreter registers a failing test with a message) and `isolver_token_tests`.
 
 ### 5.3 Lint baseline counts per file (`tools/isolver/token_lint_baseline.json`)
 
-Generated from the 43 `.slint` files under `apps/isolver/ui/` (`python3 -I tools/isolver/lint_tokens.py --update-baseline`). All 6 files under `apps/isolver/ui/tokens/` have **0** violations (with 3 explicit `// token-lint: allow(test-harness)` escape hatches in `token_check.slint`).
+Generated from the 42 `.slint` files under `apps/isolver/ui/` (`python3 -I tools/isolver/lint_tokens.py --update-baseline`). All files under `apps/isolver/ui/tokens/` have **0** violations and no escape hatches (the test window `token_check.slint` moved to `apps/isolver/tests/`).
 
 | File | `color` | `font` | `layout_px` | `color_scheme` |
 |---|---:|---:|---:|---:|
@@ -309,7 +319,7 @@ Generated from the 43 `.slint` files under `apps/isolver/ui/` (`python3 -I tools
 | `apps/isolver/ui/tree/tree_widgets.slint` | 3 | 2 | 9 | 0 |
 | `apps/isolver/ui/tree_tab.slint` | 1 | 2 | 113 | 0 |
 | `apps/isolver/ui/types.slint` | 0 | 0 | 0 | 0 |
-| **Total (43 files)** | **73** | **64** | **765** | **9** |
+| **Total (42 files)** | **73** | **64** | **765** | **9** |
 
 ### 5.4 Test results
 
@@ -318,7 +328,7 @@ Generated from the 43 `.slint` files under `apps/isolver/ui/` (`python3 -I tools
   - `ctest -R "gpusolver_app|isolver"`: **17/17** passed (`gpusolver_app_tests` 139/139, `gpusolver_app_include_check`, `isolver_token_lint`, `isolver_shell_tests` 8/8, `isolver_token_tests`, `isolver_components_input`, `isolver_components_gallery`, and all 10 `isolver_*` CLI tests).
   - `iSolver --engine hu_postflop_stub --smoke --auto-quit 60`: **SMOKE PASS** (2 grid updates, state finished).
   - `iSolver --engine hu_postflop_stub --gate`: **96 PASS, 0 failures** (46 s).
-  - `iSolver --e2e`: **14 PASS, 0 failures** (11 s, hybrid Metal backend, 9-stop Pio EV heat map verified).
+  - `iSolver --e2e`: **14 PASS, 0 failures** (11 s, hybrid Metal backend).
 - **Linux arm64 (`gpusolver-dev:24.04` Docker, Clang 18.1.3)**:
   - Full `ctest`: **25/25** passed (1 skipped: `gpusolver_schema_validate`), 0 failures (`gpusolver_app_tests`, `gpusolver_app_include_check`, `isolver_token_lint`, `gpusolver_tests`, and all CLI tests).
 - **Linux arm64 GUI (`gpusolver-gui:24.04` Docker, Clang 18.1.3, Rust 1.100.1, Slint v1.19.1, `SLINT_STYLE=fluent`)**:
@@ -326,3 +336,20 @@ Generated from the 43 `.slint` files under `apps/isolver/ui/` (`python3 -I tools
   - `ctest -R "gpusolver_app|isolver"`: **17/17** passed (7.19 s, 0 failures), including `isolver_token_lint`, `isolver_token_tests`, `isolver_components_input`, and `isolver_components_gallery`.
   - Note: `xvfb-run` `--smoke` inside the Linux arm64 container timed out (exit 137) after the 17/17 ctest pass; headless Slint software rendering (`isolver_token_tests`, `isolver_components_input`, `isolver_components_gallery`) passed cleanly.
 
+
+### 5.5 Review fixes (2026-12-07)
+
+An adversarial review of 2a led to these changes on `ux/tokens` (orchestrator decisions M1–M4):
+
+- **Lint** (`72b898c`): whole-file scan (statements across lines), `phx`, `oklch()`, bare CSS colour names, integer literals anywhere in a `font-weight` expression, `Colors.rgb()` counted once; a hatch only counts in the line comment. Baseline: a count below the baseline fails (stale entry), hatches ratchet per file (`allow`), `--update-baseline` only lowers counts unless `--allow-increase`. The old regex had missed 10 `font-weight` literals (views.slint, line_view.slint, tree_overlays.slint), now in the baseline.
+- **M1 defaults**: Settings keep `palette: classic`, `heat_palette: standard` and the two-colour deck, so today's dark screens are unchanged; Warm is selectable in Settings ▸ Appearance ▸ Action colours (third entry). The layout packages flip the defaults.
+- **M2 names**: see "Naming" at the top; old settings files keep loading (`"pio"` heat read as `red-green`).
+- **M3 DataColors**: per-key swatches from `ActionPalette::swatch` (presets and overrides honoured), `ev-ramp` / `range-ramp` sampled from `value_heat_scale` for the EV and Range views with the current heat palette, `suits` from the deck setting.
+- **M4 ThemeSync**: one `ThemeSync {}` per window replaces `ThemeState.sync-palette`; it sets `Palette.color-scheme` in `init` and on `changed`, inside `theme.slint` (lint T5).
+- **Minors**: text styles set `min-height` to their line heights; `GridColors.ink` documented as ink on non-data colours; `push_theme_and_data_colors` defined once and the confirm dialog included; Python 3 required for a GUI build (otherwise a failing `isolver_token_lint` with a message); `token_check.slint` moved to `apps/isolver/tests/`; the test's use of `slint::cbindgen_private::ColorScheme` (internal API) is commented.
+
+Results after the fixes, on `ux/tokens` merged with `main` (2f66b14):
+
+- **macOS arm64** (Apple Clang, Metal, `-j6`): full `ctest` 29/29 (`gpusolver_schema_validate` skipped), `ctest -R "gpusolver_app|isolver"` 17/17 (`gpusolver_app_tests` 139/139, `isolver_token_tests` all checks), `--engine hu_postflop_stub --smoke --auto-quit 60` SMOKE PASS, `--gate` 96 PASS / 0 failures, `--e2e` 14 PASS / 0 failures (screens look as on `main`: Classic actions, standard diverging EV heat).
+- **Linux arm64 GUI** (`gpusolver-gui:24.04`, Clang 18, `docker run --init --rm`, container-local build): full `ctest` 29/29 (schema skipped), `ctest -R "gpusolver_app|isolver"` 17/17, and the CI-form headless runs: `xvfb-run -a -s '-screen 0 1600x1000x24' timeout 120 isolver-gui --engine hu_postflop_stub --smoke --auto-quit 60` SMOKE PASS (1 s), `--gallery --auto-quit 2` exit 0, `timeout 420 … --gate DIR` 94 PASS / 0 failures (39 s), `timeout 240 … --e2e DIR` 14 PASS / 0 failures (17 s).
+- The earlier `--smoke` hang in the GUI image did not reproduce (main and this branch both pass in 1–2 s); run the headless checks in the CI form above (`xvfb-run -a`, inner `timeout`, `--auto-quit`, `docker run --init`).
