@@ -13,11 +13,12 @@ using namespace gs::app;
 
 TEST(app_settings_round_trip) {
   Settings s;
-  // UX-2a: Light theme; Classic actions and Standard heat until the layout packages switch the chrome.
-  CHECK(s.appearance.theme == UiTheme::kLight);
+  // Dark theme, Classic actions and Standard heat until the layout packages have migrated every screen (L4
+  // makes Light the default).
+  CHECK(s.appearance.theme == UiTheme::kDark);
   CHECK(s.appearance.palette == PalettePreset::kClassic);
   CHECK(s.appearance.heat_palette == HeatScale::Palette::kStandard);
-  s.appearance.theme = UiTheme::kDark;
+  s.appearance.theme = UiTheme::kLight;
   s.appearance.palette = PalettePreset::kColourBlind;
   s.appearance.shading = SizeShading::kRelative;
   s.appearance.palette_overrides["bet:75%"] = *Rgb::from_hex("#112233");
@@ -31,9 +32,9 @@ TEST(app_settings_round_trip) {
   const Settings t = Settings::from_json(s.to_json(), &err);
   CHECK(err.empty());
   CHECK(t == s);
-  // Unknown theme falls back to the Light default.
+  // Unknown theme falls back to the default.
   const Settings bad_theme = Settings::from_json(R"({"appearance":{"theme":"neon","palette":"classic"}})");
-  CHECK(bad_theme.appearance.theme == UiTheme::kLight);
+  CHECK(bad_theme.appearance.theme == Settings{}.appearance.theme);
   CHECK(bad_theme.appearance.palette == PalettePreset::kClassic);
   // Persisted names carry no product name: "light" / "dark", "warm", "red-green".
   Settings w;
@@ -49,7 +50,7 @@ TEST(app_settings_round_trip) {
   // An S2 file (no theme key, heat palette written as "pio") still loads: the old name is an alias.
   const Settings s2 = Settings::from_json(
       R"({"schema":"isolver.settings/2","appearance":{"palette":"colour_blind","heat_palette":"pio"}})");
-  CHECK(s2.appearance.theme == UiTheme::kLight);
+  CHECK(s2.appearance.theme == Settings{}.appearance.theme);
   CHECK(s2.appearance.palette == PalettePreset::kColourBlind);
   CHECK(s2.appearance.heat_palette == HeatScale::Palette::kRedGreen);
   CHECK(s2.to_json().find("\"heat_palette\": \"red-green\"") != std::string::npos);

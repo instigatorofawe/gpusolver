@@ -27,8 +27,9 @@ inline constexpr int kSettingsVersion = 2;  // 1: S0; 2: S1 (deck, heat palette,
 
 struct Settings {
   struct Appearance {
-    // UX-2a: "light" (default) or "dark"; drives only the token layer (ui/tokens/) so far.
-    UiTheme theme = UiTheme::kLight;
+    // UX-2a: "light" or "dark". Dark by default until every screen is on the tokens (L1 migrated the window
+    // chrome only; the tabs and dialogs still draw dark): the layout package L4 makes Light the default.
+    UiTheme theme = UiTheme::kDark;
     // Classic until the layout packages switch the screens to the light chrome (then Warm, decision 1).
     PalettePreset palette = PalettePreset::kClassic;
     SizeShading shading = SizeShading::kAbsolute;
