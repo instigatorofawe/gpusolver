@@ -96,6 +96,41 @@ void seed_library_root(const LaunchOptions& o, const fs::path& settings_file) {
   if (!gs::app::save_settings(s, settings_file, &err)) std::fprintf(stderr, "isolver-gui: %s\n", err.c_str());
 }
 
+// Push Settings theme and action-palette data colours (with WCAG label inks) to one window's globals.
+template <class W>
+void push_theme_and_data_colors(W& w, const gs::app::Settings& s) {
+  w.template global<ThemeState>().set_id(s.appearance.theme == gs::app::UiTheme::kDark ? ThemeId::Dark
+                                                                                       : ThemeId::PioLight);
+  const gs::app::ActionPalette pal = s.action_palette();
+  auto sw = [&](gs::app::PaletteKey k) {
+    const auto x = pal.swatch(k);
+    return ActionColor{to_slint(x.fill), to_slint(x.ink)};
+  };
+  auto& dc = w.template global<DataColors>();
+  dc.set_fold(sw(gs::app::PaletteKey::kFold));
+  dc.set_check(sw(gs::app::PaletteKey::kCheck));
+  dc.set_call(sw(gs::app::PaletteKey::kCall));
+  dc.set_allin(sw(gs::app::PaletteKey::kAllIn));
+  auto ramp = std::make_shared<slint::VectorModel<ActionColor>>();
+  for (const auto& c : gs::app::pio_bet_ramp())
+    ramp->push_back(ActionColor{to_slint(c), to_slint(c.legible_text())});
+  dc.set_bet_ramp(ramp);
+  auto ev = std::make_shared<slint::VectorModel<slint::Color>>();
+  const gs::app::HeatScale ev_scale{gs::app::HeatScale::Kind::kSequential, 0, 1, 0, pal.heat};
+  for (int i = 0; i < 9; ++i) ev->push_back(to_slint(ev_scale.color_at(double(i) / 8.0)));
+  dc.set_ev_ramp(ev);
+  auto rr = std::make_shared<slint::VectorModel<slint::Color>>();
+  const gs::app::HeatScale range_scale{gs::app::HeatScale::Kind::kSequential, 0, 1, 0,
+                                       pal.heat == gs::app::HeatScale::Palette::kPio ? gs::app::HeatScale::Palette::kPioRange
+                                                                                     : gs::app::HeatScale::Palette::kStandard};
+  for (int i = 0; i < 5; ++i) rr->push_back(to_slint(range_scale.color_at(double(i) / 4.0)));
+  dc.set_range_ramp(rr);
+  dc.set_range_in(to_slint(gs::app::pio_range_in_color()));
+  auto suits = std::make_shared<slint::VectorModel<slint::Color>>();
+  for (const auto& c : gs::app::pio_suit_colors()) suits->push_back(to_slint(c));
+  dc.set_suits(suits);
+}
+
 }  // namespace
 
 App::App(LaunchOptions o, fs::path executable)
@@ -265,6 +300,7 @@ bool App::any_document_saving() const {
 
 Document* App::add_document(gs::app::Workspace* ws) {
   auto d = std::make_unique<Document>(*this, *ws, next_serial_++);
+  push_theme_and_data_colors(*d->window(), settings());
   Document* p = d.get();
   docs_.push_back(std::move(d));
   // The last closed Spot window's frame (UiStateStore "spot"), cascaded while another window sits there.
@@ -496,6 +532,7 @@ void App::refresh_dynamic_menus() {
 
 template <class W>
 void App::attach_app_menus(W& w, std::function<void()> close) {
+  push_theme_and_data_colors(w, settings());
   const auto& g = w.template global<AppMenu>();
   g.set_file(am_file_);
   g.set_recent(am_recent_);
@@ -759,7 +796,7 @@ void App::fill_settings_window() {
   filling_settings_ = true;
   auto& w = **settings_win_;
   const auto& s = settings();
-  w.set_palette_index(int(s.appearance.palette));
+  w.set_palette_index(s.appearance.palette == gs::app::PalettePreset::kColourBlind ? 1 : 0);
   w.set_shading_index(int(s.appearance.shading));
   w.set_band_order_index(int(s.appearance.band_order));
   w.set_fill_index(s.appearance.fill_by_weight ? 0 : 1);
@@ -797,7 +834,10 @@ void App::apply_settings_window() {
   if (!settings_win_ || filling_settings_) return;
   auto& w = **settings_win_;
   auto s = settings();
-  s.appearance.palette = gs::app::PalettePreset(std::clamp(w.get_palette_index(), 0, 1));
+  if (w.get_palette_index() == 1)
+    s.appearance.palette = gs::app::PalettePreset::kColourBlind;
+  else if (s.appearance.palette == gs::app::PalettePreset::kColourBlind)
+    s.appearance.palette = gs::app::default_palette_preset(s.appearance.theme);
   s.appearance.shading = gs::app::SizeShading(std::clamp(w.get_shading_index(), 0, 1));
   s.appearance.band_order = gs::app::BandOrder(std::clamp(w.get_band_order_index(), 0, 1));
   s.appearance.fill_by_weight = w.get_fill_index() == 0;
@@ -837,12 +877,57 @@ void App::apply_settings_window() {
   w.set_swatches(sw);
 }
 
+void App::apply_theme_to_windows() {
+  const auto& s = settings();
+  for (const auto& d : docs_) push_theme_and_data_colors(*d->window(), s);
+  if (settings_win_) push_theme_and_data_colors(**settings_win_, s);
+  if (about_) push_theme_and_data_colors(**about_, s);
+  if (shortcuts_) push_theme_and_data_colors(**shortcuts_, s);
+  if (numbers_) push_theme_and_data_colors(**numbers_, s);
+}
+
 void App::set_settings(const gs::app::Settings& s) {
   const fs::path root_before = model_.library_root();
   model_.update_settings(s);  // saved; pushed to every Workspace; on_settings_applied redraws
+  apply_theme_to_windows();
   event("settings-changed");
   if (model_.library_root() != root_before) reload_templates_and_ranges();
   refresh_dynamic_menus();  // menu states that read settings (number keys, folded hands)
+}
+
+// Push Settings theme and action-palette data colours (with WCAG label inks) to one window's globals.
+template <class W>
+void push_theme_and_data_colors(W& w, const gs::app::Settings& s) {
+  w.template global<ThemeState>().set_id(s.appearance.theme == gs::app::UiTheme::kDark ? ThemeId::Dark
+                                                                                       : ThemeId::PioLight);
+  const gs::app::ActionPalette pal = s.action_palette();
+  auto sw = [&](gs::app::PaletteKey k) {
+    const auto x = pal.swatch(k);
+    return ActionColor{to_slint(x.fill), to_slint(x.ink)};
+  };
+  auto& dc = w.template global<DataColors>();
+  dc.set_fold(sw(gs::app::PaletteKey::kFold));
+  dc.set_check(sw(gs::app::PaletteKey::kCheck));
+  dc.set_call(sw(gs::app::PaletteKey::kCall));
+  dc.set_allin(sw(gs::app::PaletteKey::kAllIn));
+  auto ramp = std::make_shared<slint::VectorModel<ActionColor>>();
+  for (const auto& c : gs::app::pio_bet_ramp())
+    ramp->push_back(ActionColor{to_slint(c), to_slint(c.legible_text())});
+  dc.set_bet_ramp(ramp);
+  auto ev = std::make_shared<slint::VectorModel<slint::Color>>();
+  const gs::app::HeatScale ev_scale{gs::app::HeatScale::Kind::kSequential, 0, 1, 0, pal.heat};
+  for (int i = 0; i < 9; ++i) ev->push_back(to_slint(ev_scale.color_at(double(i) / 8.0)));
+  dc.set_ev_ramp(ev);
+  auto rr = std::make_shared<slint::VectorModel<slint::Color>>();
+  const gs::app::HeatScale range_scale{gs::app::HeatScale::Kind::kSequential, 0, 1, 0,
+                                       pal.heat == gs::app::HeatScale::Palette::kPio ? gs::app::HeatScale::Palette::kPioRange
+                                                                                     : gs::app::HeatScale::Palette::kStandard};
+  for (int i = 0; i < 5; ++i) rr->push_back(to_slint(range_scale.color_at(double(i) / 4.0)));
+  dc.set_range_ramp(rr);
+  dc.set_range_in(to_slint(gs::app::pio_range_in_color()));
+  auto suits = std::make_shared<slint::VectorModel<slint::Color>>();
+  for (const auto& c : gs::app::pio_suit_colors()) suits->push_back(to_slint(c));
+  dc.set_suits(suits);
 }
 
 }  // namespace isolver

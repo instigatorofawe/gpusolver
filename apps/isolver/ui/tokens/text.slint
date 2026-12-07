@@ -1,0 +1,52 @@
+// Layer 3a text-style components (UX-2a, docs/design/ux_tokens.md §2.3).
+// Five fixed sizes and two weights (400 / 600); callers choose a semantic style rather than raw px/weight.
+import { Ink, Status, Type } from "theme.slint";
+
+export enum Tone { primary, muted, link, danger, on-accent }
+
+component ToneText inherits Text {
+    in property <Tone> tone: Tone.primary;
+    line-height-factor: Type.line-factor;
+    color: tone == Tone.muted     ? Ink.muted
+         : tone == Tone.link      ? Ink.link
+         : tone == Tone.danger    ? Status.danger
+         : tone == Tone.on-accent ? Ink.on-accent
+                                  : Ink.primary;
+}
+
+export component Caption inherits ToneText {
+    font-size: Type.caption;
+    font-weight: Type.regular;
+    tone: Tone.muted;
+}
+
+export component Body inherits ToneText {
+    font-size: Type.body;
+    font-weight: Type.regular;
+}
+
+export component Emphasis inherits ToneText {
+    font-size: Type.body;
+    font-weight: Type.semibold;
+}
+
+export component PanelHeader inherits ToneText {
+    font-size: Type.panel-header;
+    font-weight: Type.semibold;
+}
+
+export component Title inherits ToneText {
+    font-size: Type.title;
+    font-weight: Type.semibold;
+}
+
+export component Display inherits ToneText {
+    font-size: Type.display;
+    font-weight: Type.semibold;
+}
+
+export component Numeric inherits ToneText {
+    font-size: Type.body;
+    font-weight: Type.regular;
+    font-family: Type.family-mono;
+}

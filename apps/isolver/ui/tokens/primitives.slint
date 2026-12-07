@@ -1,0 +1,133 @@
+// Layer 1 design-token primitives (UX-2a, docs/design/ux_tokens.md §2.1).
+// This is the ONLY .slint file allowed to contain raw colour, font-size, weight, spacing, radius, or stroke
+// literals. Layer 2 (theme.slint) maps themes onto these primitives; Layer 3 (text.slint, controls.slint)
+// builds components from Layer 2.
+export global Prim {
+    // Neutrals (light -> dark)
+    out property <color> n0: #ffffff;
+    out property <color> n50: #f7f7f7;
+    out property <color> n100: #f0f0f0;
+    out property <color> n125: #e6e6e6;
+    out property <color> n150: #e1e1e1;
+    out property <color> n200: #d5d5d5;
+    out property <color> n300: #adadad;
+    out property <color> n400: #9a9a9a;
+    out property <color> n450: #888888;
+    out property <color> n500: #7a7a7a;
+    out property <color> n550: #6d6d6d;
+    out property <color> n600: #666666;
+    out property <color> n650: #6a6a6a;
+    out property <color> n680: #5e5e5e;
+    out property <color> n700: #5a5a5a;
+    out property <color> n750: #4a4a4a;
+    out property <color> n800: #3a3a3a;
+    out property <color> n850: #303030;
+    out property <color> n900: #262626;
+    out property <color> n950: #1e1e1e;
+    out property <color> n975: #171717;
+    out property <color> n1000: #000000;
+    out property <color> pio-dark-bg: #3c4242;
+
+    // Brand, accent, status, and card chrome
+    out property <color> blue-win: #0078d7;
+    out property <color> blue-link: #0066cc;
+    out property <color> blue-ios: #4c8dff;
+    out property <color> yellow: #ffff00;
+    out property <color> yellow-25: #ffff0040;
+    out property <color> amber: #ffd54a;
+    out property <color> teal: #2ad4c8;
+    out property <color> red-600: #c42b1c;
+    out property <color> red-300: #ff8a80;
+    out property <color> card-face: #ececec;
+    out property <color> folded-dark: #c8c8c8;
+
+    // Pio Classic data-colour defaults (C++ src/app/palette.cpp is the source of truth at runtime)
+    out property <color> pio-fold: #6da2c0;
+    out property <color> pio-check: #8fbc8b;
+    out property <color> pio-bet-s0: #e9967a;
+    out property <color> pio-bet-s1: #dd8a70;
+    out property <color> pio-bet-s2: #cf7d65;
+    out property <color> pio-bet-s3: #c16d59;
+    out property <color> pio-bet-s4: #b15b4a;
+    out property <color> pio-bet-s5: #9f4236;
+    out property <color> pio-allin: #8f3027;
+    out property <color> pio-ev-0: #ec2627;
+    out property <color> pio-ev-1: #f75f25;
+    out property <color> pio-ev-2: #ff8228;
+    out property <color> pio-ev-3: #ffc31d;
+    out property <color> pio-ev-4: #fff205;
+    out property <color> pio-ev-5: #c2ec16;
+    out property <color> pio-ev-6: #68e71e;
+    out property <color> pio-ev-7: #4dce39;
+    out property <color> pio-ev-8: #2ab44c;
+    out property <color> pio-range-0: #999999;
+    out property <color> pio-range-1: #b8b786;
+    out property <color> pio-range-2: #d4d16f;
+    out property <color> pio-range-3: #eae853;
+    out property <color> pio-suit-club: #0baa29;
+    out property <color> pio-suit-diamond: #283ac4;
+    out property <color> pio-suit-heart: #8b0901;
+    out property <color> pio-suit-spade: #000000;
+
+    // Type scale (5 fixed levels + grid clamp bounds)
+    out property <length> size-10: 10px;
+    out property <length> size-12: 12px;
+    out property <length> size-14: 14px;
+    out property <length> size-18: 18px;
+    out property <length> size-24: 24px;
+    out property <length> grid-label-min: 9px;
+    out property <length> grid-label-max: 18px;
+    out property <length> grid-num-min: 8px;
+    out property <length> grid-num-max: 13px;
+
+    // Font weights (two levels; 700 reserved)
+    out property <int> regular: 400;
+    out property <int> semibold: 600;
+
+    // Line heights (row pitch) and Slint 1.19 line-height-factor
+    out property <length> line-13: 13px;
+    out property <length> line-16: 16px;
+    out property <length> line-18: 18px;
+    out property <length> line-24: 24px;
+    out property <length> line-30: 30px;
+    out property <float> line-factor-default: 1.0;
+
+    // Font families
+    out property <string> family-sans: "";
+    out property <string> family-mono: "monospace";
+
+    // Spacing (2/4 grid)
+    out property <length> s0: 0px;
+    out property <length> s1: 2px;
+    out property <length> s2: 4px;
+    out property <length> s3: 6px;
+    out property <length> s4: 8px;
+    out property <length> s5: 12px;
+    out property <length> s6: 16px;
+    out property <length> s7: 24px;
+    out property <length> s8: 32px;
+
+    // Radii
+    out property <length> r0: 0px;
+    out property <length> r1: 2px;
+    out property <length> r1-5: 3px;
+    out property <length> r2: 4px;
+    out property <length> r3: 6px;
+
+    // Strokes
+    out property <length> hairline: 1px;
+    out property <length> thick: 2px;
+
+    // Component sizes
+    out property <length> control-h: 22px;
+    out property <length> row-h: 20px;
+    out property <length> toolbar-h: 28px;
+    out property <length> icon: 16px;
+    out property <length> cell-gap: 1px;
+    out property <length> legend-h: 14px;
+
+    // Opacity
+    out property <float> dimmed: 0.25;
+    out property <float> disabled: 0.4;
+    out property <float> overlay: 0.25;
+}
