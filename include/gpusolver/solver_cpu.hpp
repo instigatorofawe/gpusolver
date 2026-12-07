@@ -91,6 +91,8 @@ class CpuSolver final : public Solver {
   void average_strategy(NodeRef at, float* out) const override;
   void current_strategy(NodeRef at, float* out) const override;
   void set_average_strategy(NodeRef at, const float* strategy) override;
+  void set_locks(const std::vector<NodeLock>& locks) override;  // Solver::set_locks (E10)
+  size_t locked_rows() const override;
 
   size_t arena_bytes() const override;
   size_t memory_bytes() const override;

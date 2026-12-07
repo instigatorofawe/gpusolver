@@ -525,6 +525,54 @@ TEST(api_hu_automatic_backend) {
 }
 
 #if GPUSOLVER_HAS_CUDA
+// E10: a device allocation failure while apply_locks uploads the device's copies of the locked rows is
+// kOutOfMemory and changes nothing (get_locks empty, the device memory as before); the same document then
+// applies.
+TEST(api_hu_cuda_lock_allocation_failure_changes_nothing) {
+  auto& ledger = hybrid::DeviceMemoryLedger::process();
+  const size_t start = ledger.in_use();
+  auto job = make_job();
+  api::EngineOptions eo = cpu_options(2);
+  eo.engine_json = R"({"backend":"hybrid"})";
+  CHECK(job->build(kTurnSpot, eo).ok());
+  CHECK(wait_state(job, api::JobState::kReady));
+  if (job->progress(0).backend != "hybrid") {
+    std::printf("  (skipped: no CUDA device)\n");
+    job->close();
+    return;
+  }
+  // Every instance of OOP's first river decision, 50 / 50 (check, bet) with every combo.
+  std::string row = "[";
+  for (int c = 0; c < int(api::kNumCombos); ++c) row += c ? ",1" : "1";
+  row += "]";
+  const std::string doc = R"({"schema":"gs.locks/1","locks":[{"path":"X/X/D*","all_runouts":true,"strategy":[)" +
+                          row + "," + row + "]}]}";
+  const size_t before = ledger.in_use();
+  ledger.fail_after = 0;
+  const api::LockResult r = job->locks(doc, true);
+  ledger.fail_after = -1;
+  std::printf("    refused: %d %s\n", int(r.status.code), r.status.message.c_str());
+  CHECK(r.status.code == api::Code::kOutOfMemory);
+  CHECK(!r.applied);
+  CHECK(job->locks_json().empty());
+  CHECK_EQ(ledger.in_use(), before);
+  const api::LockResult ok = job->locks(doc, true);
+  CHECK(ok.status.ok() && ok.applied);
+  CHECK(!job->locks_json().empty());
+  CHECK(ledger.in_use() > before);
+  api::Targets t;
+  t.target_metric = 1e-9;
+  t.max_iterations = 4;
+  CHECK(job->go(t).ok());
+  CHECK(wait_state(job, api::JobState::kFinished));
+  job->close();
+  job.reset();
+  // The solver goes with the job (and its worker): wait for its device memory, so the next test starts from the
+  // same ledger.
+  for (int i = 0; i < 1000 && ledger.in_use() != start; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  CHECK_EQ(ledger.in_use(), start);
+}
+
 // A device allocation failure while the hybrid is set up (another process took the memory) falls back to cpu
 // cleanly: the job builds and solves, the failed solver's device memory is returned (the process ledger is
 // back where it was), the setup gate is released, and the next hybrid build gets the GPU (device_memory.hpp).

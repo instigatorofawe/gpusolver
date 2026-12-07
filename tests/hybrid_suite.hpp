@@ -17,6 +17,7 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <new>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -24,6 +25,7 @@
 #include "gpusolver/pfs_ref.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_hybrid.hpp"
+#include "lock_test_util.hpp"
 #include "solver_test_util.hpp"
 #include "test_framework.hpp"
 
@@ -783,6 +785,138 @@ void rake_matches_pfs_R2(Make make = {}) {
   if (!ref.trace.empty() && ref.trace.front().first <= 10) CHECK(t.first_rel < 2e-2);
   CHECK(t.expl < 3.0 * t.ref_expl + 1e-4 * pot);
   for (int p = 0; p < 2; ++p) CHECK_NEAR(rv.game_value[p], ref.ev[p], std::max(4 * ref.exploitability, 1e-4 * pot));
+}
+
+// ---------------------------------------------------------------------------
+// Node locking (E10, docs/design/v02_e10.md)
+// ---------------------------------------------------------------------------
+
+// A lock set that puts many rows on the device's boards: every instance of every OOP river decision (alternate
+// hands, half of them pure), every instance of IP's first river decision (every hand), and the root.
+inline std::vector<Solver::NodeLock> device_locks(const Solver& s, uint64_t seed) {
+  const ActionTree& t = s.tree();
+  uint32_t ip_river = UINT32_MAX;
+  for (uint32_t n = 0; n < t.size() && ip_river == UINT32_MAX; ++n)
+    if (t.node(n).kind == NodeKind::kDecision && t.node(n).street == Street::kRiver && t.node(n).player == 1)
+      ip_river = n;
+  std::vector<Solver::NodeLock> all = make_locks(s, [](uint32_t n) { return n == 0; }, nullptr, seed);
+  for (auto& l : make_locks(
+           s, [&](uint32_t n) { return t.node(n).street == Street::kRiver && t.node(n).player == 0; },
+           alternate_hands, seed + 1, 2))
+    all.push_back(l);
+  for (auto& l : make_locks(s, [&](uint32_t n) { return n == ip_river; }, nullptr, seed + 2)) all.push_back(l);
+  return all;
+}
+
+// Locked solves on the device equal CpuSolver's: the locked rows stay bitwise as locked (read back through the
+// device's sync for resident devices), the unlocked rows train as on the CPU (iteration 1 arrays to 1e-4
+// relative, as first_iterations_match_cpu; later the exploitability), which they would not if a device
+// traversal read a locked row's trained values instead of the lock (Metal: the CPU's fix-up after traversal p
+// must reach the next command buffer; CUDA: the copy kernel must rewrite the resident rows). Best responses
+// respect the locks (CPU path when locked rows are on the device): the same with and without device evaluation.
+template <class H, class Make = Construct<H>>
+void locked_solve_matches_cpu(Make make = {}) {
+  struct Spot {
+    TreeConfig cfg;
+    const char* board;
+    const char* oop;
+    const char* ip;
+    bool all_exact;
+  };
+  const Spot spots[] = {
+      {turn_config(), "Ks7s2s5h", kTurnOop, kTurnIp, true},
+      {brute_flop_config(), "QsJh2h", kBruteFlopOop, kBruteFlopIp, false},
+  };
+  int case_no = 0;
+  for (const Spot& sp : spots) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const double pot = sp.cfg.starting_pot;
+    for (const bool iso : {false, true}) {
+      const double frac = case_no++ % 2 ? 1.0 : 0.5;
+      CpuSolver cpu(tree, board, hands_for(sp.oop, sp.ip, board), cpu_opts(iso));
+      auto hp = make(tree, board, hands_for(sp.oop, sp.ip, board), hyb_opts(iso, frac, 4));
+      H& hyb = *hp;
+      CHECK(hyb.gpu_enabled());
+      const auto locks = device_locks(cpu, 41);
+      cpu.set_locks(locks);
+      hyb.set_locks(locks);
+      CHECK_EQ(hyb.locked_rows(), cpu.locked_rows());
+      const LockedView v0 = locked_view(hyb, locks);
+      CHECK(same_floats(v0.avg, locked_view(cpu, locks).avg));
+      cpu.iterate(1);
+      hyb.iterate(1);
+      const int pl = sp.all_exact ? -1 : 0;
+      const double dr = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kRegret, pl);
+      const double dc = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kCumStrategy, pl);
+      cpu.iterate(5);
+      hyb.iterate(5);
+      const LockedView v1 = locked_view(hyb, locks);
+      const double ec = cpu.exploitability(), eh = hyb.exploitability();
+      const EvalDiff ed = compare_eval_paths(hyb);
+      std::printf("    %s iso=%d gpu %.0f%%: %zu locked rows; it 1 max rel diff regrets %.2e, cum %.2e | it 6 locked "
+                  "rows bitwise %d / %d, expl %.6f vs cpu %.6f, br device vs cpu path bitwise %d\n",
+                  sp.board, int(iso), 100 * hyb.gpu_fraction(), hyb.locked_rows(), dr, dc,
+                  int(same_floats(v0.avg, v1.avg)), int(same_floats(v0.cur, v1.cur)), eh, ec, int(ed.br == 0));
+      CHECK(dr < 1e-4);
+      CHECK(dc < 1e-4);
+      CHECK(same_floats(v0.avg, v1.avg));
+      CHECK(same_floats(v0.cur, v1.cur));
+      CHECK_NEAR(eh, ec, 1e-2 * std::max(ec, 1e-3 * pot));
+      CHECK(ed.br == 0);  // locked rows on the device: the best response runs on the CPU either way
+      CHECK(ed.within(1e-4));
+    }
+  }
+}
+
+// A lock set the device cannot hold is refused as a whole (Solver::set_locks: a refused set changes nothing), for
+// devices with their own memory: `fail_next()` makes the device's next allocation fail (DeviceMemoryLedger::
+// fail_after), `in_use()` reads the process's device bytes (DeviceMemoryLedger::in_use). The device's copies of
+// the locked rows count in gpu_buffer_bytes() and the ledger. After the refusal the previous locks hold on the
+// host and on the device (training goes on as CpuSolver's with only them); clearing returns the bytes.
+template <class H, class Make, class FailNext, class InUse>
+void refused_locks_change_nothing(Make make, FailNext fail_next, InUse in_use) {
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(turn_config());
+  const double pot = tree.config().starting_pot;
+  CpuSolver cpu(tree, board, hands_for(kTurnOop, kTurnIp, board), cpu_opts(true));
+  auto hp = make(tree, board, hands_for(kTurnOop, kTurnIp, board), hyb_opts(true, 1.0, 4));
+  H& hyb = *hp;
+  CHECK(hyb.gpu_enabled());
+  const size_t dev0 = hyb.gpu_buffer_bytes(), led0 = in_use();
+  const auto a = device_locks(cpu, 5), b = device_locks(cpu, 6);
+  cpu.set_locks(a);
+  hyb.set_locks(a);
+  const size_t dev_a = hyb.gpu_buffer_bytes();
+  CHECK(dev_a > dev0);
+  CHECK_EQ(in_use() - led0, dev_a - dev0);
+  cpu.iterate(2);
+  hyb.iterate(2);
+  fail_next();
+  std::string err;
+  try {
+    hyb.set_locks(b);
+  } catch (const std::bad_alloc& e) {
+    err = e.what();
+  }
+  std::printf("    refused: %s\n", err.c_str());
+  CHECK(!err.empty());
+  CHECK_EQ(hyb.locked_rows(), cpu.locked_rows());
+  CHECK_EQ(hyb.gpu_buffer_bytes(), dev_a);
+  CHECK_EQ(in_use() - led0, dev_a - dev0);
+  CHECK(same_floats(locked_view(hyb, a).avg, locked_view(cpu, a).avg));  // b's values reached nothing
+  cpu.iterate(3);
+  hyb.iterate(3);
+  const LockedView vh = locked_view(hyb, a), vc = locked_view(cpu, a);
+  const double ec = cpu.exploitability(), eh = hyb.exploitability();
+  std::printf("    after the refusal: locked rows bitwise %d / %d; expl %.6f vs cpu %.6f\n",
+              int(same_floats(vh.avg, vc.avg)), int(same_floats(vh.cur, vc.cur)), eh, ec);
+  CHECK(same_floats(vh.avg, vc.avg));
+  CHECK(same_floats(vh.cur, vc.cur));
+  CHECK_NEAR(eh, ec, 1e-2 * std::max(ec, 1e-3 * pot));
+  hyb.clear_locks();
+  CHECK_EQ(hyb.gpu_buffer_bytes(), dev0);
+  CHECK_EQ(in_use(), led0);
 }
 
 }  // namespace gs::test::hybrid_suite

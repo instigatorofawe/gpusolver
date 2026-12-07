@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -161,6 +162,12 @@ class BruteForce {
     }
   }
 
+  // Node locking (E10): in best responses, hand i of the instance's actor plays the profile's strategy there
+  // (the lock) instead of the best action, for every nonzero flag (the constrained game's best response).
+  void lock_rows(NodeRef r, std::vector<uint8_t> hands) { locked_[{r.node, r.board}] = std::move(hands); }
+  // Replaces the profile's strategy at one instance (num_actions x num_hands(actor), action-major).
+  void set_strategy(NodeRef r, std::vector<float> s) { profile_[r.node][size_t(r.board)] = std::move(s); }
+
   struct Result {
     std::array<std::vector<double>, 2> ev;  // per hand, pfs normalization (cfv / W_i + pot / 2)
     std::array<double, 2> br{};             // best-response value, RefSolver::best_response_values units
@@ -269,14 +276,19 @@ class BruteForce {
       case NodeKind::kDecision: {
         const int k = n.num_children;
         if (n.player == p) {
+          bool lk = false;
+          if (br && !locked_.empty()) {
+            const auto it = locked_.find({node, inst});
+            lk = it != locked_.end() && it->second[size_t(i)];
+          }
           double best = -1e300, avg = 0;
           for (int a = 0; a < k; ++a) {
             std::copy(r.begin(), r.begin() + no, next.begin());
             const double v = value(kids[a], board, inst, p, i, depth + 1, br);
             best = std::max(best, v);
-            if (!br) avg += sigma(node, inst, a, k, p, i) * v;
+            if (!br || lk) avg += sigma(node, inst, a, k, p, i) * v;
           }
-          return br ? best : avg;
+          return br && !lk ? best : avg;
         }
         double sum = 0;
         for (int a = 0; a < k; ++a) {
@@ -308,6 +320,7 @@ class BruteForce {
   std::vector<std::vector<std::vector<float>>>
       profile_;                             // [node][board] -> k x n (action-major); empty = uniform
   std::vector<std::vector<double>> reach_;  // [depth][opponent hand]
+  std::map<std::pair<uint32_t, int>, std::vector<uint8_t>> locked_;  // (node, instance) -> locked hands
 };
 
 // Deterministic, hand- and board-dependent strategy at every decision instance of `s` (no isomorphism).

@@ -55,6 +55,20 @@ TEST(cuda_hybrid_isomorphism_equivalence) { isomorphism_equivalence<CudaHybrid>(
 TEST(cuda_hybrid_falls_back_to_cpu) { falls_back_to_cpu<CudaHybrid>(MakeCuda{}); }
 TEST(cuda_hybrid_continuation_is_bitwise) { continuation_is_bitwise<CudaHybrid>(MakeCuda{}); }
 TEST(cuda_hybrid_continuation_across_backends) { continuation_across_backends<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_locked_solve_matches_cpu) {
+  // E10: locked rows in the resident shards are rewritten by the copy kernel after every training traversal.
+  const int64_t a0 = cuda::CudaDevice::locked_row_applies.load();
+  locked_solve_matches_cpu<CudaHybrid>(MakeCuda{});
+  CHECK(cuda::CudaDevice::locked_row_applies.load() > a0);
+}
+TEST(cuda_hybrid_refused_locks_change_nothing) {
+  // E10: a cudaMalloc failure (injected) while set_locks uploads the locked rows' table is refused as a whole
+  // (std::bad_alloc); the tables are counted in buffer_bytes() and the ledger.
+  auto& ledger = hybrid::DeviceMemoryLedger::process();
+  refused_locks_change_nothing<CudaHybrid>(MakeCuda{}, [&] { ledger.fail_after = 0; },
+                                           [&] { return ledger.in_use(); });
+  CHECK_EQ(ledger.fail_after.load(), -1);
+}
 TEST(cuda_hybrid_matches_pfs_S1_river) { matches_pfs<CudaHybrid>("S1", 4000, false, MakeCuda{}); }
 TEST(cuda_hybrid_matches_pfs_S2_turn) { matches_pfs<CudaHybrid>("S2", 1000, true, MakeCuda{}); }
 TEST(cuda_hybrid_rake_first_iteration_matches_cpu) { rake_first_iteration_matches_cpu<CudaHybrid>(MakeCuda{}); }

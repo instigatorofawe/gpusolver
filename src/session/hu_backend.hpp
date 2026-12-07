@@ -78,6 +78,13 @@ class HuBackend final : public SolveBackend {
 
   api::SaveResult save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) override;
 
+  // Node locking (E10, hu_locks.cpp): gs.locks/1 -> Solver::set_locks. Isomorphism conflicts: a specific-card
+  // lock on an instance that stands for several cards, or an all-runouts lock that differs between isomorphic
+  // runouts. "reject" (default) refuses such a document with the conflicts and the rebuild offer;
+  // "apply_to_class" locks the instances anyway (the isomorphic cards get the lock too, suit-permuted).
+  api::LockResult set_locks(const std::string& locks_json, bool apply) override;
+  std::string locks_json() const override { return locks_json_; }
+
   // ---- For E3 / E7a / tests (worker thread only)
   Solver& solver() { return *solver_; }
   ValueEvaluator& values() { return *values_; }
@@ -118,6 +125,9 @@ class HuBackend final : public SolveBackend {
   std::array<double, 2> ev_{};
   uint32_t ev_it_ = 0;
   std::string parent_solution_id_;  // continuing a Full save: the file's solution_id (provenance)
+  std::string locks_json_;          // the gs.locks/1 document in effect (normalized); "" = none
+  bool have_gain_ = false;          // per-seat best-response gains measured (locked or raked solves)
+  std::array<double, 2> gain_{};
 };
 
 }  // namespace gs::session

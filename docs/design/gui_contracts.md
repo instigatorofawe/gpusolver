@@ -811,3 +811,98 @@ Additive C1 / C5 contract implemented by E2b (`docs/design/v02_e2b.md`) and cons
     rate, query-starvation escape, post-measure near-check guard, and elapsed-time accounting under a fake
     clock. Across packages (wave B, `v02_wave_b.md`): `tests/api/test_api_wave_b.cpp` (`api_wave_b_*`) checks
     E7c x E8 x E2b together (edited trees continued, saved as, refreshed and queried).
+
+### 4.13 E10 additions: node locking (C1, C8, gs.sol; 2026-12-07)
+
+E10 (`v02_e10.md`) implements node locking for the HU engine on every backend (cpu, Metal hybrid, CUDA hybrid;
+`RefSolver` for tests). Additive and `noexcept` like the rest of §4. `Capabilities.node_locking` is **true**
+for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio interface 2.0) by capability.
+
+* **`Job::check_locks(json)` / `apply_locks(json)` → `LockResult`; `clear_locks()`, `get_locks()`;
+  `set_locks(json)` = `apply_locks(json).status`** (engine.hpp; was `kUnsupported` "v0.3"). The argument is a
+  gs.locks/1 document:
+  `{"schema":"gs.locks/1", "isomorphism":"reject"|"apply_to_class", "locks":[{"path", "all_runouts",
+  "actions", "strategy", "combos"}]}`.
+  - `path`: one decision node instance (canonical path, Pio node id or link; isomorphic cards resolve as in
+    every query), or with `"all_runouts":true` a canonical path whose deal steps may be `D*`. All its deal steps
+    read as `D*`: the lock holds on every instance of the template node (Pio's "Lock on: all runouts").
+  - `strategy`: one row of 1326 values per action, in the node's action order, display suits, combos.hpp
+    order. Each locked combo's row is normalized. A combo whose row is all zero is not locked, so rows copied
+    from a `NodeView` need no mask. Values must be finite and ≥ 0 as 32-bit floats (a value above FLT_MAX is
+    refused), and each combo's row sum, added in float in action order, must stay finite; otherwise
+    `kInvalidArgument` at `/locks/i/strategy/a/c`. `check_locks` makes the same checks, so a document it accepts
+    `apply_locks` accepts too, unless the solve lacks the memory.
+  - `combos` (optional): 1326 flags (0/1 or booleans) restricting the lock (Pio `combo_lock_node`).
+  - `actions` (optional): must equal the node's tokens. Use it to guard against a document written for
+    another tree.
+  - Later locks override earlier ones on the same instance and combo. Blocked combos are ignored.
+* **States (C8).** `check_locks` works in any state with a tree: kReady..kFinished, and also while Running,
+  between batches. `apply_locks` works in kReady / kStopped / kFinished and returns `kBusy` while Building,
+  Running or Stopping. Both return `kInvalidArgument` without a tree and `kStale` once the job is closed. Both
+  block until the worker answers.
+* **After an applied change**, the job re-measures its metrics at once (Progress shows the locked game's
+  numbers), restarts the exploitability check schedule, runs a value pass if values existed, and logs one line.
+  The next Go re-solves from the current state (Pio's "Save and Close", then Go). A rebuild drops the locks;
+  `build_from_file` restores a Full save's locks.
+* **`LockResult`** (types.hpp):
+  - `locks`: entries in the document.
+  - `instances`, `rows`: the locked (node, board) instances and (instance, hand) rows.
+  - `conflicts`: `LockConflict{lock, path, solved_path, runouts, reason}`.
+  - `rebuild_offer`, plus `bytes` and `bytes_without_isomorphism`: the arena now, and after a rebuild without
+    isomorphism.
+  - `applied`.
+  - Malformed documents are `kInvalidArgument` with `Status.location` = a JSON pointer such as
+    `/locks/0/strategy/1/100`. An unknown action or card is `kNotFound` at `/locks/i/path`.
+  - `apply_locks` is all or nothing: a refused document leaves the previous locks in effect (`get_locks`
+    unchanged). `kOutOfMemory` means the solve could not hold the lock set. On the hybrid backend with CUDA, the
+    device's copies of the locked rows on its boards count against the device memory budget; when they do not
+    fit, apply returns `kOutOfMemory` with the bytes needed and left, and nothing changes.
+* **Isomorphism conflicts.** These exist only for solves built with isomorphism; without it nothing conflicts.
+  There are two cases:
+  - A specific lock whose path deals a card that is solved together with other cards. `runouts` lists those
+    other cards in display suits, e.g. `["3d"]` for `X/X/D3c` on Ks7s2s5h.
+  - An all-runouts lock whose strategy differs between isomorphic runouts. `runouts` is empty, and `reason`
+    names the suits.
+
+  How a conflict is handled depends on `"isomorphism"`:
+  - `"reject"` (the default) refuses the document with `kInvalidArgument`. The result still carries the
+    conflicts, `rebuild_offer = true` and both byte counts. The UI offers "Rebuild without isomorphism (+X MB)",
+    then re-applies the document to the new build.
+  - `"apply_to_class"` applies the document anyway. The isomorphic cards share the lock, suit-permuted, and the
+    conflicts are still reported.
+* **Lock-aware stop rule.** Best responses respect locks: a locked row of the best-responding seat plays its
+  lock. So `exploitability_pct` / `_chips` / `mes_seat*` are the locked game's, and they converge to 0 at the
+  constrained equilibrium.
+  - New metrics `gain_pct_seat0` / `gain_pct_seat1` give each seat's best-response gain (br − value, % of the
+    starting pot). They are reported when the solve has locks, or rake (one average-strategy traversal), and
+    are absent otherwise. The registry lists them in `EngineInfo::metrics`.
+  - **`Targets::target_seat`** (new field, default −1) is the stop metric: 0 / 1 stops on that seat's gain,
+    e.g. the unlocked seat. The trace then shows that metric.
+  - The iteration and time caps (`max_iterations`, `max_seconds`) are unchanged.
+* **`Solution::locks_json()`** returns the document in effect: the live job's, or the file's `locks` section.
+  It is empty when there are no locks.
+* **gs.sol `locks` section** (optional, codec `json`, gsol_format.md §4.6 addition). This is the normalized
+  gs.locks/1 document (compact, floats `%.9g`).
+  - Every save of a locked job writes it.
+  - `build_from_file` re-applies it after restoring the state, so a continued locked Full save equals the job
+    that went on, bit for bit.
+  - Save As of an opened file keeps it.
+  - The strategy sections already hold the locked strategies; the section records which rows are locked.
+* **`adjust_lock_strategy(LockAdjust)` → `LockAdjustResult`** (poker.hpp; stateless) implements the lock
+  editor's sliders with Pio 2.0 semantics:
+  - It moves the selected combos towards target action frequencies (reach-weighted over the selection).
+  - Each step serves the action with the largest deficit from the combos and donor actions whose EV loss
+    (`ev_donor − ev_receiver`) is smallest.
+  - Entries within `mixing_threshold` chips of that smallest loss move together, proportionally.
+  - `dont_touch` actions keep every combo's frequency.
+  - The result is the adjusted k × 1326 strategy, the achieved frequencies, and two reach-weighted mean EV
+    figures over the selection, both ≥ 0: `ev_loss`, what moves to lower-EV actions give up, and `ev_gain`,
+    what moves to higher-EV actions win (an unconverged solve, a dominated action). The net EV change is
+    `ev_gain − ev_loss`. Without EVs both are 0 and every move is proportional.
+  - It returns `kInvalidArgument` for wrong sizes.
+
+| Test | Checks |
+|---|---|
+| `node_lock_*` (`tests/test_node_lock.cpp`) | locked rows bitwise stable on cpu and ref (flop / turn / river, hand subsets, iso), merge and blocked hands, refusals; constrained best responses = brute force; IP's exploit of a fixed OOP strategy = brute force on S1 and S2; hand-computed river best responses (toy river, S1); a converged lock is a fixed point |
+| `hybrid_host_locked_*`, `solver_hybrid_lock_rows_reach_the_next_command_buffer`, `cuda_hybrid_locked_solve_matches_cpu` | host models bitwise = cpu (full offload); Metal / CUDA locked solves = cpu (iteration-1 arrays to 1e-4, locked rows bitwise, best responses on the CPU path) |
+| `api_e10_*` (`tests/api/test_api_e10.cpp`) | the calls above on cpu and hybrid, states, malformed documents, conflicts and the rebuild offer, Full save and continue with locks (bitwise), `target_seat`, `adjust_lock_strategy` |
