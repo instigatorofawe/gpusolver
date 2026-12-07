@@ -1,17 +1,16 @@
-// Help ▸ Keyboard Shortcuts (⌘/; gui.md §1.2 principle 8): every command of the C3' catalog with its
-// platform glyphs. A second top-level window (multi-window gate) holding a StandardTableView (table gate).
-import { StandardTableView, LineEdit, VerticalBox, Palette } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+// Help ▸ Keyboard Shortcuts (⌘/; gui.md §1.2 principle 8, §2.12): every command of the C3' catalog with its
+// platform glyphs, and the reference product's key in the last column where it differs (the cheat sheet's
+// "Pio" column, a nominative compatibility label). A second top-level window (multi-window gate) holding a
+// StandardTableView (table gate). L4: on the design tokens (both themes).
+import { StandardTableView, LineEdit } from "std-widgets.slint";
+import { Surface, Space, ThemeSync, Caption } from "tokens/tokens.slint";
 import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
 export component ShortcutsWindow inherits AppWindowBase {
-    // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
-    // without an XDG portal, Slint falls back to light).
-    init => { Palette.color-scheme = ColorScheme.dark; }
     title: "Keyboard Shortcuts";
     preferred-width: 680px;
     preferred-height: 640px;
-    background: Theme.window-bg;
+    background: Surface.base;
     in property <[[StandardListViewItem]]> rows;   // Menu | Command | Shortcut | Pio (where it differs)
     in-out property <string> filter;
     callback filter-edited(string);
@@ -20,7 +19,10 @@ export component ShortcutsWindow inherits AppWindowBase {
     out property <length> table-x: table.absolute-position.x;
     out property <length> table-y: table.absolute-position.y;
     out property <length> table-width: table.width;
-    VerticalBox {
+    ThemeSync {}
+    VerticalLayout {
+        padding: Space.md;
+        spacing: Space.sm;
         LineEdit {
             placeholder-text: "Filter";
             text <=> root.filter;
@@ -32,6 +34,10 @@ export component ShortcutsWindow inherits AppWindowBase {
             rows: rows;
             sort-ascending(c) => { root.sort(c, true); }
             sort-descending(c) => { root.sort(c, false); }
+        }
+        Caption {
+            text: "The last column gives PioSolver's key where it differs from ours; menus are disabled, never hidden, until their feature ships.";
+            wrap: word-wrap;
         }
     }
 }

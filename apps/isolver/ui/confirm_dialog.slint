@@ -1,16 +1,15 @@
 // A three-button question (Slint has no message box): the close guard of D25 ("Save Solution... /
 // Cancel / Don't Save", "Stop and Save..." while solving), unsaved spot edits, and Build over an unsaved
-// solve ("Save Solution... / Cancel / Discard and Rebuild").
-import { Button, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+// solve ("Save Solution... / Cancel / Discard and Rebuild"). L4: on the design tokens (both themes).
+import { Button } from "std-widgets.slint";
+import { Surface, Space, ThemeSync, Body, Emphasis, Tone } from "tokens/tokens.slint";
 import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
 export component ConfirmDialog inherits AppWindowBase {
-    init => { Palette.color-scheme = ColorScheme.dark; }
     title: dialog-title;
     preferred-width: 460px;
     min-width: 400px;
-    background: Theme.window-bg;
+    background: Surface.base;
     in property <string> dialog-title: "iSolver";
     in property <string> message;
     in property <string> detail;
@@ -26,11 +25,14 @@ export component ConfirmDialog inherits AppWindowBase {
     out property <length> destructive-x: destructive.absolute-position.x + destructive.width / 2;
     out property <length> destructive-y: destructive.absolute-position.y + destructive.height / 2;
 
-    VerticalBox {
-        Text { text: message; color: Theme.text; font-weight: 600; wrap: word-wrap; }
-        Text { text: detail; color: Theme.text-dim; wrap: word-wrap; }
-        HorizontalBox {
-            padding: 0;
+    ThemeSync {}
+    VerticalLayout {
+        padding: Space.xl;
+        spacing: Space.md;
+        Emphasis { text: message; wrap: word-wrap; }
+        Body { text: detail; tone: Tone.muted; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: Space.md;
             destructive := Button { visible: destructive-text != ""; text: destructive-text; clicked => { root.answered(2); } }
             Rectangle { horizontal-stretch: 1; }
             cancel := Button { visible: cancel-text != ""; text: cancel-text; clicked => { root.answered(1); } }
