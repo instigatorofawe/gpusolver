@@ -340,6 +340,51 @@ void put_size(Json& j, const std::array<std::string, 2>& ids, const SizeRef& r, 
     arr.push_back(e);
 }
 
+// Per street (flop, turn, river) and seat (0 OOP, 1 IP): Add all-in on in that box.
+using AddAllinBoxes = std::array<std::array<bool, 2>, 3>;
+
+// Writes the boxes' Add all-in values in the canonical form the engine's normalizer writes (spot.cpp): the
+// global tree.add_allin object (it holds the "only below % of the pot" limit) is the default and a street
+// entry states add_allin only where its box differs. The global is created when a box is on and kept while it
+// exists; with drop_unused it goes when no box is on and it holds no limit. Every street from `first` on gets
+// an entry for each seat, so an override has somewhere to live.
+void write_add_allin(Json& j, const std::array<std::string, 2>& ids, const AddAllinBoxes& eff, int first,
+                     bool drop_unused) {
+  for (int st = first; st < 3; ++st)
+    for (int seat = 0; seat < 2; ++seat) {
+      bool has = false;
+      const Json& tr = j["tree"];
+      if (tr.contains("sizes") && tr["sizes"].is_object()) {
+        const auto a = tr["sizes"].find(std::string(kStreets[size_t(st)]));
+        if (a != tr["sizes"].end() && a->is_array())
+          for (const auto& e : *a) has = has || (e.is_object() && e.value("seat", std::string()) == ids[size_t(seat)]);
+      }
+      if (!has) put_size(j, ids, SizeRef{st, seat, false, false}, "");
+    }
+  Json& tr = j["tree"];
+  bool any = false;
+  for (int st = first; st < 3; ++st) any = any || eff[size_t(st)][0] || eff[size_t(st)][1];
+  bool g = tr.contains("add_allin") && tr["add_allin"].is_object();
+  if (any && !g) {
+    tr["add_allin"] = Json{{"max_pot_pct", nullptr}};
+    g = true;
+  } else if (!any && g && drop_unused && tr["add_allin"].value("max_pot_pct", Json(nullptr)).is_null()) {
+    tr["add_allin"] = nullptr;
+    g = false;
+  }
+  for (int st = 0; st < 3; ++st)
+    for (auto& e : tr["sizes"][std::string(kStreets[size_t(st)])]) {
+      if (!e.is_object()) continue;
+      const std::string sid = e.value("seat", std::string());
+      const int seat = sid == ids[0] ? 0 : sid == ids[1] ? 1 : -1;
+      if (seat < 0) continue;
+      if (eff[size_t(st)][size_t(seat)] == g)
+        e.erase("add_allin");
+      else
+        e["add_allin"] = eff[size_t(st)][size_t(seat)];
+    }
+}
+
 FieldCheck number_check(FieldKind k, const std::string& text) {
   FieldCheck c;
   bool empty = false;
@@ -735,9 +780,13 @@ std::optional<std::string> SpotSetup::apply(std::string_view field, const std::s
   } else if (field == "opt.allin_threshold") {
     tree()["allin_threshold_pct_stack"] = empty ? Json(nullptr) : number_json(*num);
   } else if (field == "opt.add_allin_max_pot") {
+    // The limit lives in the global add_allin object; creating that object must not turn any box on, so the
+    // boxes' effective values are written back canonically around it.
+    const AddAllinBoxes eff = add_allin_boxes();
     Json& a = tree()["add_allin"];
-    if (!a.is_object()) a = Json::object();  // a limit turns Add all-in on
+    if (!a.is_object()) a = Json{{"max_pot_pct", nullptr}};
     a["max_pot_pct"] = empty ? Json(nullptr) : number_json(*num);
+    write_add_allin(j, m.ids, eff, start_street(), /*drop_unused=*/true);
   } else if (field == "opt.merging") {
     tree()["merging"] = empty ? Json(0) : number_json(*num);
   } else if (field.starts_with("opt.raise_cap.")) {
@@ -770,6 +819,14 @@ int SpotSetup::start_street() const {
 
 bool SpotSetup::stacks_differ() const { return stack(0) != stack(1); }
 
+std::array<std::array<bool, 2>, 3> SpotSetup::add_allin_boxes() const {
+  std::array<std::array<bool, 2>, 3> eff{};
+  for (int st = 0; st < 3; ++st)
+    for (int seat = 0; seat < 2; ++seat)
+      eff[size_t(st)][size_t(seat)] = flag("opt.add_allin." + std::string(kStreets[size_t(st)]) + (seat ? ".ip" : ".oop"));
+  return eff;
+}
+
 bool SpotSetup::flag(std::string_view id) const {
   const Json& t = impl_->tree();
   if (const auto b = box_flag(id)) {
@@ -792,13 +849,15 @@ std::optional<std::string> SpotSetup::set_flag(std::string_view id, bool on) con
   if (const auto b = box_flag(id)) {
     // The effective values of every box, this one changed, written back canonically.
     const bool is_add = id.starts_with("opt.add_allin.");
-    std::array<std::array<bool, 2>, 3> eff{};
-    for (int st = 0; st < 3; ++st)
-      for (int seat = 0; seat < 2; ++seat)
-        eff[size_t(st)][size_t(seat)] =
-            is_add ? flag("opt.add_allin." + std::string(kStreets[size_t(st)]) + (seat ? ".ip" : ".oop"))
-                   : seat == 1 && flag("opt.dont_3bet." + std::string(kStreets[size_t(st)]));
-    eff[size_t(b->first)][size_t(b->second)] = on;
+    if (is_add) {
+      AddAllinBoxes eff = add_allin_boxes();
+      eff[size_t(b->first)][size_t(b->second)] = on;
+      write_add_allin(j, impl_->ids, eff, start_street(), /*drop_unused=*/false);
+      return j.dump();
+    }
+    std::array<bool, 3> eff{};
+    for (int st = 0; st < 3; ++st) eff[size_t(st)] = flag("opt.dont_3bet." + std::string(kStreets[size_t(st)]));
+    eff[size_t(b->first)] = on;
     const int first = start_street();
     Json& sizes = t["sizes"];
     if (!sizes.is_object()) sizes = Json::object();
@@ -810,39 +869,15 @@ std::optional<std::string> SpotSetup::set_flag(std::string_view id, bool on) con
           put_size(j, impl_->ids, r, "");
         }
     Json& tr = j["tree"];
-    if (is_add) {
-      bool any = false;
-      for (int st = first; st < 3; ++st) any = any || eff[size_t(st)][0] || eff[size_t(st)][1];
-      const bool global_on = tr.contains("add_allin") && tr["add_allin"].is_object();
-      // The global object holds the "only if less than" limit: kept while it exists, created when a box
-      // turns on; every box then states where it differs from it.
-      bool g = global_on;
-      if (any && !global_on) {
-        tr["add_allin"] = Json{{"max_pot_pct", nullptr}};
-        g = true;
+    bool all = true;
+    for (int st = first; st < 3; ++st) all = all && eff[size_t(st)];
+    tr["dont_3bet"] = all;
+    for (int st = 0; st < 3; ++st)
+      for (auto& e : tr["sizes"][std::string(kStreets[size_t(st)])]) {
+        if (!e.is_object()) continue;
+        e.erase("dont_3bet");
+        if (!all && e.value("seat", std::string()) == impl_->ids[1] && eff[size_t(st)]) e["dont_3bet"] = true;
       }
-      for (int st = 0; st < 3; ++st)
-        for (auto& e : tr["sizes"][std::string(kStreets[size_t(st)])]) {
-          if (!e.is_object()) continue;
-          const std::string sid = e.value("seat", std::string());
-          const int seat = sid == impl_->ids[0] ? 0 : sid == impl_->ids[1] ? 1 : -1;
-          if (seat < 0) continue;
-          if (eff[size_t(st)][size_t(seat)] == g)
-            e.erase("add_allin");
-          else
-            e["add_allin"] = eff[size_t(st)][size_t(seat)];
-        }
-    } else {
-      bool all = true;
-      for (int st = first; st < 3; ++st) all = all && eff[size_t(st)][1];
-      tr["dont_3bet"] = all;
-      for (int st = 0; st < 3; ++st)
-        for (auto& e : tr["sizes"][std::string(kStreets[size_t(st)])]) {
-          if (!e.is_object()) continue;
-          e.erase("dont_3bet");
-          if (!all && e.value("seat", std::string()) == impl_->ids[1] && eff[size_t(st)][1]) e["dont_3bet"] = true;
-        }
-    }
     return j.dump();
   }
   if (id == "opt.add_allin") {

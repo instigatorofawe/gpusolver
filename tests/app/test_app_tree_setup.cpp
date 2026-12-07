@@ -463,6 +463,23 @@ TEST(app_tree_setup_l3_box_flags) {
   // The limit field keeps every box as it was.
   const auto lim = sa.apply("opt.add_allin_max_pot", "500");
   CHECK(lim && SpotSetup::parse(*lim)->flag("opt.add_allin.turn.ip") && !SpotSetup::parse(*lim)->flag("opt.add_allin.flop.oop"));
+  // Every box off and no global: a limit must not turn any box on, and clearing it drops the global again.
+  CHECK(!j_of(s.json())["tree"].contains("add_allin") || j_of(s.json())["tree"]["add_allin"].is_null());
+  const auto lim0 = s.apply("opt.add_allin_max_pot", "500");
+  CHECK(lim0);
+  const SpotSetup sl = *SpotSetup::parse(*lim0);
+  for (const char* st : {"flop", "turn", "river"})
+    for (const char* seat : {"oop", "ip"}) CHECK(!sl.flag(std::string("opt.add_allin.") + st + "." + seat));
+  CHECK(j_of(*lim0)["tree"]["add_allin"]["max_pot_pct"] == 500);
+  CHECK(sl.value("opt.add_allin_max_pot") == "500");
+  CHECK(api::check_spot(*lim0).status.ok());
+  const auto unlim = sl.apply("opt.add_allin_max_pot", "");
+  CHECK(unlim);
+  const SpotSetup su = *SpotSetup::parse(*unlim);
+  CHECK(j_of(*unlim)["tree"]["add_allin"].is_null());
+  CHECK(j_of(*unlim)["tree"]["sizes"]["flop"][0].count("add_allin") == 0);
+  for (const char* st : {"flop", "turn", "river"})
+    for (const char* seat : {"oop", "ip"}) CHECK(!su.flag(std::string("opt.add_allin.") + st + "." + seat));
   // All boxes on: no overrides left.
   std::string all = *a;
   for (const char* st : {"flop", "turn", "river"})

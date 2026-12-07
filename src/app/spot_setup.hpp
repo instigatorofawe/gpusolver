@@ -147,6 +147,8 @@ class SpotSetup {
   std::string field_for_pointer(std::string_view pointer) const;
 
  private:
+  // Every box's effective Add all-in ([street][seat], flop..river, OOP / IP).
+  std::array<std::array<bool, 2>, 3> add_allin_boxes() const;
   struct Impl;
   std::shared_ptr<const Impl> impl_;
 };
