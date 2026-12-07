@@ -1,6 +1,6 @@
 # iSolver: GUI design (PioSolver UX, suite-ready)
 
-Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Delivery: S0, S1, S2 and S3a done 2026-12-06; S3b / S3c measured on macOS 2026-12-07 (gui_s3b.md; Linux / CUDA half open); UX-2a design tokens done 2026-12-07 (ux_tokens.md) (R3.4). The v0.2 engine is complete: wave A (W1, E6, E7b, E9; v02_wave_a.md), wave B (E7c, E8, E2b; v02_wave_b.md), E10 node locking (v02_e10_integration.md) and E8b / E10b (v02_e8b_e10b.md), plus E14 (e14_canon.md). Next: the layout packages L1–L4 (ui_layout_plan.md, decision 16), then the revised v0.2 UI packages (§6.3). Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
+Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Delivery: S0, S1, S2 and S3a done 2026-12-06; S3b / S3c measured on macOS 2026-12-07 (gui_s3b.md; Linux / CUDA half open); UX-2a design tokens done 2026-12-07 (ux_tokens.md) (R3.4). The v0.2 engine is complete: wave A (W1, E6, E7b, E9; v02_wave_a.md), wave B (E7c, E8, E2b; v02_wave_b.md), E10 node locking (v02_e10_integration.md) and E8b / E10b (v02_e8b_e10b.md), plus E14 (e14_canon.md). The layout packages L1–L4 are done 2026-12-07 (ui_layout_plan.md, decision 16; integrations ui_l1_l3_integration.md and ui_l2_l4_integration.md): Pio's layouts, every screen on the design tokens, Light the default theme. Next: the revised v0.2 UI packages (§6.3). Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
 GUI design. It keeps gui_scope's version split (v0.1 MVP, v0.2 Pio parity, v0.3+), switches the toolkit to
 SwiftUI and re-plans the engine gaps and work packages. Research and design only; nothing in the repo was
 changed. Revision 2 addresses an adversarial review; each finding and its resolution is in Appendix A.
@@ -657,7 +657,7 @@ package code). The grid's column is as wide as the square grid; the editing colu
   Range, Paste Range; Selection: Select All, Select None, Invert, Undo, Redo; View: Weights in Cells); Select
   All / None; weight numbers in the cells; the library's Ranges folder as a list beside Save current range
   (a click loads the file into the editor as one undo step; Save current range saves the editor's range, not
-  the document's); the hovered class's combo tiles (2 x 2, paged by four: pairs 6, offsuit 12; read-only;
+  the document's); the hovered class's combo tiles (every combo at once: suited 2 x 2, pairs 3 x 2, offsuit 4 x 3; read-only;
   each tile takes the hand's cards, so a four-card hand fits the same tile); From clipboard (one undo step;
   an invalid text changes nothing and says why). The menus, the weight field's − / + step and its parsing
   live in the app core (`RangeSheet::menus()`, `step_brush`, `set_brush_text`), and board-blocked cells
@@ -695,9 +695,9 @@ the action summary below and a combo detail and dock at the bottom.
 |                                           | 1st card  ♠ ♥ ♦ ♣   2nd card ♠ ♥ ♦ ♣ (v0.2)  +-----------------------+|
 |                                           | Values (graph slot, U7):        | AKs 3.50 combos  [Copy]          |
 |                                           |   combos  EV  Eq  EQR per seat  | combo strategy  Bet30 Check  EV  |
-|                                           | AKs                  ‹ 1/3 ›    | AsKs [=====|===]  52%   48% 51.2 |
-|                                           | [A♠K♠][A♥K♥]   2 x 2 combo      | ...                              |
-|                                           | [A♦K♦][A♣K♣]   tiles, ⌥ freezes | class                            |
+|                                           | AKs                             | AsKs [=====|===]  52%   48% 51.2 |
+|                                           | [A♠K♠][A♥K♥]   all combo tiles  | ...                              |
+|                                           | [A♦K♦][A♣K♣]   at once, ⌥ fixes | class                            |
 +-------------------------------------------+---------------------------------+----------------------------------+
 | status bar: engine | messages | it N · exploitability · time · state   sparkline [Go] [Stop]                       |
 +--------------------------------------------------------------------------------------------------------------------+
@@ -725,9 +725,12 @@ the action summary below and a combo detail and dock at the bottom.
   rows (one per hole card, U7) are shown disabled with a tooltip.
 - **Graph slot** (U7's distribution graph): until then the node values per seat (combos, EV, equity, EQR)
   with the values note.
-- **Combo tiles.** The hovered (or pinned) class as 2 × 2 tiles: the cards, the strategy bar and the
-  per-action frequencies (plus EV in Strategy+EV, EV / equity / EQR / weight in the value views); pairs
-  and offsuit hands page through ‹ ›; ⌥ freezes them; blocked combos are hatched with the reason.
+- **Combo tiles.** Every combo of the hovered (or pinned) class at once, no paging (L2 + L4 integration):
+  suited 2 × 2, pairs 3 × 2, offsuit 4 × 3 (the app core's `gs::app::tile_grid`). Each tile: the cards, the
+  strategy bar and the per-action frequencies (plus EV in Strategy+EV, EV / equity / EQR / weight in the
+  value views). The tiles share the panel and shrink with it, stepping the type down (Body, then Caption);
+  lines that still do not fit end in a "+N" mark with the full text in the tile's tooltip. ⌥ freezes them;
+  blocked combos are hatched with the reason. The range editor's tiles follow the same rule.
 - **Right column.** The action boxes (filled with the action colour: label, combos, frequency, EV in
   Strategy+EV) with the range's strategy bar under them; a click filters the grid, ⌘-click adds. Under them
   the tabs Range Explorer (U7; a frame until then) | Combos (the per-combo table, §2.6).

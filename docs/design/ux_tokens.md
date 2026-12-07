@@ -84,6 +84,8 @@ Data colours (action presets, heat ramps, suits) stay in C++ (`src/app/palette.c
 | `GridColors.nir` | `#666666` | `#4A4A4A` | not-in-range non-pair cells |
 | `GridColors.nir-pair` | `#888888` | `#5E5E5E` | not-in-range pocket pair cells |
 | `GridColors.hatch` | `#888888` | `#6A6A6A` | board-blocked cells |
+| `GridColors.blocked` / `GridColors.blocked-ink` | `Surface.control` / `Ink.muted` | `Surface.control` / `Ink.muted` | background and label of a board-blocked cell or combo tile under the hatch (range grid, strategy grid, strategy cell, tiles; L4, used everywhere since the L2 + L4 integration) |
+| `GridColors.folded` | `#FFFFFF` (`Prim.n0`) | `#C8C8C8` (`Prim.folded-dark`) | Show Folded Hands outline (1 px); light on both themes' not-in-range greys, distinct from the black light-theme hover outline and grid lines (L2 + L4 integration) |
 | `GridColors.ink` | `#000000` | `#000000` | ink on non-data colours (taken chip, hatch, not-in-range labels); cells and chips filled with an action colour use that colour's label ink (`DataColors.<key>.ink`) |
 | `GridColors.hover` | `#000000` | `#FFFFFF` | 2 px hover outline |
 | `GridColors.pinned` | `Accent.base` | `Accent.base` | pinned cell outline |

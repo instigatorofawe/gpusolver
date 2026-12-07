@@ -45,6 +45,8 @@ Screenshots, logs and the side-by-side with the wireframe are in the session scr
     - 2 × 2 tiles of the hovered or pinned class: cards, strategy bar, and per-action frequencies (plus EV in Strategy+EV; EV / Eq / EQR / Weight in the value views, heat-filled).
     - Blocked combos are hatched with the reason.
     - Pairs and offsuit hands page with ‹ ›. A new class starts on page 1, and ⌥ freezes the tiles.
+    - *Superseded at the L2 + L4 integration (ui_l2_l4_integration.md):* no paging; every combo at once in
+      the app core's grid (suited 2 × 2, pairs 3 × 2, offsuit 4 × 3), tiles shrink to fit.
 - **Right column:**
   - Action boxes (`components/action_summary.slint`), always the actor's actions whichever seat the grid shows, filled with the action colour: label, combos, frequency, and EV in Strategy+EV. The range's strategy bar sits under them.
   - Click filters the grid, ⌘-click adds, and keyboard focus and Escape behave as before.

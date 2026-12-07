@@ -94,6 +94,8 @@ L4 step passing; `--e2e` **0 failures, 14 PASS**.
 - The editor frame is hand-space neutral except for the grid: RangeGrid is one view (169 classes). A PLO or
   preflop-chart hand space supplies its own grid component in the left pane; the menus, Select / Arithmetic
   row, weight entry, Ranges list, text and bottom row do not change.
+- (Paging superseded at the L2 + L4 integration: every combo at once in `gs::app::tile_grid`'s shape,
+  `TreeState.sheet-tile-columns` / `-rows`; ui_l2_l4_integration.md.)
 - The combo tiles take any number of combos per class (`TreeState.sheet-tiles`, paged by four) and any
   number of cards per combo (`TreeComboTile.cards`, `RangeSheet::ComboTile::cards` is a vector), so a PLO
   class (many four-card combos) pages the same way. The suit-toggle rows follow `RangeSheet::hand_cards()`

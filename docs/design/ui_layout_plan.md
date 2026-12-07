@@ -1,8 +1,10 @@
 # iSolver layout plan: PioSolver-familiar screens (L1–L4) and the revised v0.2 UI packages
 
 Status: **approved by the user on 2026-12-07** (the six decisions, the package plan L1–L4, the extensibility
-constraints, and the goal and IP rules in §1). Design only; the packages record what they built in their own
-results files (`ui_l1.md`, `ui_l2.md`, `ui_l3.md`, `ui_l4.md`). Colours are not part of this plan: they come
+constraints, and the goal and IP rules in §1). **L1–L4 done 2026-12-07** (integrated in
+`ui_l1_l3_integration.md` and `ui_l2_l4_integration.md`; Light is the default theme, the token lint is strict).
+Design only; the packages record what they built in their own results files (`ui_l1.md`, `ui_l2.md`,
+`ui_l3.md`, `ui_l4.md`). Colours are not part of this plan: they come
 from the approved token sheet ([ux_tokens.md](ux_tokens.md), UX-2a), which applies to every screen below.
 
 This document is the in-repo version of the layout audit that was approved. It compares each iSolver screen
@@ -213,7 +215,7 @@ compact Go / Stop. The performance profile moves to the tree tab and Solver ▸ 
 | Select data to display | middle column x 47–74%, ~95 px | two rows: `Strategy`, `Strategy+EV`, `OOP:` `Range` `Equity` `EV`; `Strategy+React`, `Compare`, `IP:` `Range` `Equity` `EV` (the player rows come from the seat list, §1.3). EQR (ours) in View ▸, and as a third row only if wanted on screen. `Blockers` in v0.3. ⌥⌘1–7 stay, mapped to the same modes |
 | Options | ~100 px | refresh on new selection (our refresh-on-hover setting, inverted), square size ∝ weight, normalize squares, bar width ∝ weight (C6 weight modes; none on by default), two rows of suit toggles |
 | Graph | ~250 px | U7's equity / EV distribution with legend values and show checkboxes; until U7 it shows today's NODE values (combos, EV, Eq, EQR per seat, `values @ it N`, Refresh) |
-| Combo tiles | ~260 px | 2x2 tiles of the hovered class (Strategy: bands + per-action frequency; Strategy+EV: per-action EV; value views: heat); pairs (6) and offsuit (12) page with a small `1/3` control; ⌥ freezes (ours) |
+| Combo tiles | ~260 px | every combo of the hovered class at once (Strategy: bands + per-action frequency; Strategy+EV: per-action EV; value views: heat): suited 2x2, pairs 3x2, offsuit 4x3 from the app core, tiles shrink to fit (no paging; user decision at the L2 + L4 integration); ⌥ freezes (ours) |
 | Action boxes + bar | right column x 74–100%, ~110 px | three-line boxes (action, combos, %); click filters the grid, ⌘-click adds (ours) |
 | Right column | rest | tabs `Range Explorer | Combos` (Combos = today's per-combo table) |
 | Status bar | 22 px | §3.1 |
