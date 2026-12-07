@@ -1,0 +1,11 @@
+[package]
+name = "slint-timer-repro"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# No backend or renderer needed: the repro installs its own headless Platform.
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2"] }
+# Current master instead:
+# slint = { git = "https://github.com/slint-ui/slint", default-features = false, features = ["std", "compat-1-2"] }
