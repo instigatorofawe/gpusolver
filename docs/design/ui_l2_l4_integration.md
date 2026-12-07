@@ -190,7 +190,11 @@ The tolerance is unchanged. The stub e2e now passes at max diff 0.000000.
 | macOS `--gate` (stub) | 0 failures, 137 PASS (window 1280 × 840; AeroSpace did not tile it) |
 | macOS `--e2e` | stub 16 PASS, real engine 16 PASS; e2e-iso-compare max diff 0.000000 on both |
 | macOS `--smoke` (stub) | PASS |
-| Linux arm64 Docker (gpusolver-gui:24.04, xvfb 1600 × 1000) | see the report of this integration's run |
+| Linux arm64 Docker build | clean in 332 s; no warnings from our code (one cargo manifest warning from the Slint workspace, as before) |
+| Linux full ctest / `ctest -R` / lint | 29/29 (schema_validate skipped) / 17/17 / `--strict` OK |
+| Linux `--smoke` (stub) | PASS |
+| Linux `--gate` (stub, xvfb 1600 × 1000) | rc 0, 135 PASS, 0 failures; the tile steps as on macOS (same tile sizes) |
+| Linux `--e2e` | real engine 16 PASS, stub 16 PASS; e2e-iso-compare max diff 0.000000 on both |
 
 ## Screenshots (session scratchpad only, never committed)
 
