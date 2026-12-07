@@ -87,6 +87,8 @@ struct State {
   bool ok = false;
   std::string saved_range;
   bool gone_reported = false;
+  bool range_invalid_refused = false;
+  bool range_invalid_stayed_blocked = true;
 };
 
 }  // namespace
@@ -263,15 +265,26 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   add("u3-range-invalid", [=] {
     if (!alive()) return true;
     const auto f = field(0);
-    const std::string doc_range = spot()["ranges"].value("BB", std::string());
-    const bool blocked = !st->T->window()->get_can_build() && std::string(tree().get_blocked_text()).find("OOP") != std::string::npos;
-    events->clear();
-    st->T->command("tree.build");  // the menu's Build Tree is refused with the reason
-    record("u3-range-invalid",
-           f.state == 3 && std::string(f.message).find("KQx") != std::string::npos && doc_range != "AA,KQx" &&
-               blocked && saw("tree-build-blocked") && st->T->job().state() == gs::api::JobState::kEmpty,
-           "typed 'AA,KQx' -> red field, engine message '" + std::string(f.message) +
-               "', the document keeps its range, Build disabled and refused ('" + std::string(tree().get_blocked_text()) + "')");
+    if (!st->range_invalid_refused) {
+      const std::string doc_range = spot()["ranges"].value("BB", std::string());
+      const bool blocked =
+          !st->T->window()->get_can_build() && std::string(tree().get_blocked_text()).find("OOP") != std::string::npos;
+      events->clear();
+      st->T->command("tree.build");  // the menu's Build Tree is refused with the reason
+      st->ok = f.state == 3 && std::string(f.message).find("KQx") != std::string::npos && doc_range != "AA,KQx" &&
+               blocked && saw("tree-build-blocked") && st->T->job().state() == gs::api::JobState::kEmpty;
+      st->detail = "typed 'AA,KQx' -> red field, engine message '" + std::string(f.message) +
+                   "', the document keeps its range, Build disabled and refused ('" +
+                   std::string(tree().get_blocked_text()) + "')";
+      st->range_invalid_refused = true;
+      st->range_invalid_stayed_blocked = !st->T->window()->get_can_build();
+      return false;
+    }
+    st->range_invalid_stayed_blocked &= !st->T->window()->get_can_build();
+    if (waited() < 5) return false;
+    record("u3-range-invalid", st->ok && st->range_invalid_stayed_blocked && !st->T->window()->get_can_build(),
+           st->detail + "; can-build stayed false for " + std::to_string(waited()) + " ticks (now " +
+               (st->T->window()->get_can_build() ? "true" : "false") + ")");
     shot(win(), "u3_range_error.png");
     // Fix it: Backspace the bad token, type a good one, Return.
     for (int i = 0; i < 3; ++i) press(win(), u8(kc::Backspace));

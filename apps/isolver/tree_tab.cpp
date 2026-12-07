@@ -618,17 +618,11 @@ void TreeTabController::push_job() {
     default: break;
   }
   if (job.stale()) t += " The setup changed since the build: Rebuild to apply it.";
-  const bool can_build = ws_->can("tree.build") && model_->can_build();
-  if (have_job_pushed_ && phase == last_job_phase_ && t == last_job_text_ && can_build == last_can_build_) return;
-  have_job_pushed_ = true;
-  last_job_phase_ = phase;
-  last_job_text_ = t;
-  last_can_build_ = can_build;
   auto& g = window_.global<TreeState>();
   g.set_job_phase(phase);
   g.set_job_phase_text(ss(t));
-  // Build waits for valid fields (the window's own can-build follows the Workspace).
-  window_.set_can_build(can_build);
+  // Build waits for valid fields (Slint's Property::set already skips equal values).
+  window_.set_can_build(ws_->can("tree.build") && model_->can_build());
 }
 
 }  // namespace isolver

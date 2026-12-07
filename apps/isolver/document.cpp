@@ -798,7 +798,7 @@ void Document::refresh_job_view(bool update_menus) {
   auto& w = *window_;
   const gs::app::Workspace& ws = *ws_;
   const gs::app::JobModel& job = ws.job();
-  w.set_can_build(ws.can("tree.build"));
+  w.set_can_build(ws.can("tree.build") && (!tree_ || tree_->model().can_build()));
   w.set_can_go(ws.can("solver.go"));
   w.set_can_stop(ws.can("solver.stop"));
   w.set_can_edit_as_new(ws.browse_mode() && ws.can("file.edit_as_new"));
