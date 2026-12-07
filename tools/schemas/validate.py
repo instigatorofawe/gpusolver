@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Validates the C2 golden examples against schemas/gs.spotdoc.v1.json (and gs.spot.v1.json), the reserved
-tree edits (W1), and the C11 Store JSON examples (tests/fixtures/store) against schemas/gs.store.v1.json, and
-checks that sets of deliberately broken variants are rejected.
+tree edits (W1), the C11 Store JSON examples (tests/fixtures/store) against schemas/gs.store.v1.json, gs.locks/1
+documents (E10) and the gs.sol/1 tree_provenance section (E8b), and checks that sets of deliberately broken
+variants are rejected.
 
 Usage: python3 tools/schemas/validate.py            (needs the `jsonschema` package; without it, exits
                                                      77, which CTest reports as "Skipped", not "Passed")
@@ -152,5 +153,62 @@ for doc in bad_store:
     if v_store.is_valid(doc):
         print(f"NOT REJECTED (store): {json.dumps(doc)[:120]}")
         failures += 1
+# E10 / E10b (gui_contracts.md section 4.13): gs.locks/1 documents validate, broken ones are rejected.
+locks_schema = load(SCHEMAS / "gs.locks.v1.json")
+jsonschema.Draft202012Validator.check_schema(locks_schema)
+v_locks = jsonschema.Draft202012Validator(locks_schema)
+row0, row1 = [0.0] * 1326, [1.0] * 1326
+good_locks = [
+    {"schema": "gs.locks/1", "locks": []},
+    {"schema": "gs.locks/1", "isomorphism": "apply_to_class",
+     "locks": [{"path": "X/X/D*", "all_runouts": True, "actions": ["X", "B75"], "strategy": [row1, row0]},
+               {"path": "X/X/D8c", "lock": False, "strategy": [row0, row1], "combos": [1] * 1326}]},
+]
+for i, d in enumerate(good_locks):
+    for e in v_locks.iter_errors(d):
+        print(f"locks example {i}: {e.json_path}: {e.message}")
+        failures += 1
+bad_locks = [
+    {"schema": "gs.locks/2", "locks": []},
+    {"schema": "gs.locks/1"},
+    {"schema": "gs.locks/1", "isomorphism": "ignore", "locks": []},
+    {"schema": "gs.locks/1", "locks": [{"strategy": [row1]}]},
+    {"schema": "gs.locks/1", "locks": [{"path": "-", "strategy": [row1[:10]]}]},
+    {"schema": "gs.locks/1", "locks": [{"path": "-", "strategy": [[-1.0] * 1326]}]},
+    {"schema": "gs.locks/1", "locks": [{"path": "-", "lock": "no", "strategy": [row1]}]},
+    {"schema": "gs.locks/1", "locks": [{"path": "-", "strategy": [row1], "combos": [2] * 1326}]},
+]
+for d in bad_locks:
+    if v_locks.is_valid(d):
+        print(f"NOT REJECTED (locks): {json.dumps(d)[:120]}")
+        failures += 1
+
+# E8b (gui_contracts.md section 4.11.1): the gs.sol/1 tree_provenance section.
+prov_schema = load(SCHEMAS / "gs.tree_provenance.v1.json")
+jsonschema.Draft202012Validator.check_schema(prov_schema)
+v_prov = jsonschema.Draft202012Validator(prov_schema)
+good_prov = {"schema": "gs.tree_provenance/1", "nodes": [-1, -1, 0, 1, -1], "pool": [
+    {"merging_threshold": 0.1, "sources": [{"expr": "50", "kind": "config_bet", "seat": 0, "street": "flop"},
+                                           {"expr": "52", "kind": "config_bet", "merged": True, "original_amount": 52, "seat": 0, "street": "flop"}]},
+    {"sources": [{"kind": "allin_threshold", "original_amount": 180, "seat": 1, "street": "turn"},
+                 {"edit_index": 0, "expr": "a", "kind": "edit_add_size", "street": "turn"}]}]}
+for e in v_prov.iter_errors(good_prov):
+    print(f"tree_provenance example: {e.json_path}: {e.message}")
+    failures += 1
+bad_prov = []
+for mutate in (lambda d: d.update(schema="gs.tree_provenance/2"),
+               lambda d: d["nodes"].append(-2),
+               lambda d: d["pool"][0]["sources"][0].update(kind="config_check"),
+               lambda d: d["pool"][0]["sources"][0].update(street="preflop"),
+               lambda d: d["pool"][0]["sources"][0].update(seat=2),
+               lambda d: d["pool"][0].update(extra=1)):
+    d = copy.deepcopy(good_prov)
+    mutate(d)
+    bad_prov.append(d)
+for d in bad_prov:
+    if v_prov.is_valid(d):
+        print(f"NOT REJECTED (tree_provenance): {json.dumps(d)[:120]}")
+        failures += 1
+
 print("schema checks:", "FAILED" if failures else "ok")
 sys.exit(1 if failures else 0)

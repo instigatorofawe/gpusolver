@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isolver.local/schemas/gs.tree_provenance.v1.json",
+  "title": "gs.tree_provenance/1: bet-size provenance of a built tree (E8b)",
+  "description": "docs/design/gui_contracts.md section 4.11.1. The optional gs.sol/1 section `tree_provenance` (codec json): per tree node (pre-order, as the `tree` section), the provenance of the action leading to it, interned in a pool. A file without the section loads with unknown provenance. Members with their default value are omitted. Additive changes only: new optional members.",
+  "type": "object",
+  "required": ["schema", "nodes", "pool"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "gs.tree_provenance/1" },
+    "nodes": { "type": "array", "items": { "type": "integer", "minimum": -1 }, "description": "one entry per tree node: an index into pool, or -1 (no provenance: the root, chance children, fold / check / call)" },
+    "pool": { "type": "array", "items": { "$ref": "#/$defs/provenance" } }
+  },
+  "$defs": {
+    "provenance": {
+      "type": "object",
+      "required": ["sources"],
+      "additionalProperties": false,
+      "properties": {
+        "merging_threshold": { "type": "number", "exclusiveMinimum": 0, "description": "the merging threshold in effect when a source was merged" },
+        "sources": { "type": "array", "items": { "$ref": "#/$defs/source" } }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["kind", "street"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["config_bet", "config_raise", "config_donk", "after_raise_bet", "after_raise_raise", "add_allin", "add_allin_spr", "allin_threshold", "force_allin_spr", "raise_cap_allin", "edit_add_size", "edit_replace_sizes"] },
+        "street": { "enum": ["flop", "turn", "river"] },
+        "seat": { "enum": [0, 1], "description": "0 = OOP, 1 = IP; absent = not applicable" },
+        "expr": { "type": "string", "minLength": 1, "description": "the size expression as entered (\"52\", \"e\", \"3x\", \"2.8x\")" },
+        "merged": { "const": true, "description": "merged into this action from a smaller candidate" },
+        "original_amount": { "type": "integer", "minimum": 1, "maximum": 2147483647, "description": "street-to chips before merging / all-in promotion" },
+        "edit_index": { "type": "integer", "minimum": 0, "description": "index into tree.edits" },
+        "clamped_min": { "const": true, "description": "raised to the minimum bet / raise" }
+      }
+    }
+  }
+}
