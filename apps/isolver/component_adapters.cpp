@@ -55,6 +55,7 @@ size_t StrategyGridFeed::apply(const gs::app::GridModel& g, const gs::app::Filte
     d.text_color = color(c.text_color, dim ? 0.45f : 1.0f);
     d.corner = str(c.corner);
     d.numbers = str(c.numbers);
+    d.light_backdrop = c.light_backdrop;
     cv.push_back(d);
   }
   std::vector<GridBandData> bv;

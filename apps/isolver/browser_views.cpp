@@ -122,7 +122,6 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.set_grid_descriptions(grid_.descriptions);
   b.set_grid_selected(grid_.selected);
   b.set_grid_outlined(outlined_);
-  b.set_grid_columns(gs::app::kGridSize);
   b.set_actions(summary_.actions);
   b.set_mix_bands(summary_.mix);
   b.set_chip_selected(summary_.selected);
@@ -409,6 +408,7 @@ void BrowserViews::apply_grid() {
   }
   const gs::app::FilterView fv = gs::app::filter_view(g, filter_);
   grid_.apply(g, fv);
+  if (b.get_grid_columns() != g.columns) b.set_grid_columns(g.columns);
   grid_.set_selection(interaction_.selection);
   summary_.apply(g, fv, filter_);
   b.set_pinned_cell(interaction_.pinned);

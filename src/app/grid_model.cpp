@@ -111,6 +111,7 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
   }
 
   g.cells.resize(kNumClasses);
+  g.columns = kGridSize;
   g.bands.reserve(size_t(kNumClasses) * std::max<size_t>(1, actions.size()));
   const Rgb grey = *Rgb::from_hex("#3A3A3A");
   for (int k = 0; k < kNumClasses; ++k) {
@@ -118,6 +119,7 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     GridCell& c = g.cells[size_t(k)];
     c.cls = k;
     c.label = class_table()[k].name;
+    c.light_backdrop = class_table()[k].kind == ClassKind::kPair;
     c.combos = a.combos;
     c.state = a.blocked() ? CellState::kBlocked : a.in_range() ? CellState::kInRange : CellState::kNotInRange;
     // Value views colour the whole cell (S2 U4b: the fill height would hide the heat colour of a thin class,

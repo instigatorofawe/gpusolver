@@ -10,6 +10,7 @@ export struct GridCellData {
     text-color: color,   // legible on the cell's dominant colour
     corner: string,      // value overlay ("24.60"), may be empty
     numbers: string,     // L2: per-action numbers, one line per action ("Bet 18 0.52"); drawn in wide cells
+    light-backdrop: bool, // L2: the lighter grid grey behind the cell (GridCell::light_backdrop: NLHE pairs)
 }
 
 // One action stripe of one cell (gs::app::GridBand), flattened over the grid in cell order.

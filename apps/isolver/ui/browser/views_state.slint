@@ -71,7 +71,7 @@ export global ViewsBridge {
     in property <[int]> grid-outlined;          // Show Folded Hands
     in-out property <int> grid-focus-cell: -1;
     in property <int> pinned-cell: -1;
-    in property <int> grid-columns: 13;         // the hand space's columns (169 classes today: 13)
+    in property <int> grid-columns: 0;          // the hand space's columns (GridModel::columns; 0 = square)
     in property <bool> grid-numbers: true;      // per-action numbers in wide cells (Settings ▸ action numbers)
     in property <bool> show-heat;
     in property <[color]> heat-stops;

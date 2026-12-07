@@ -11,7 +11,8 @@
 //
 // L2 cell anatomy (ux_tokens.md): black 1 px grid lines, the class label top left in the regular weight
 // (clamp(0.30 x cell height, 9, 18) px), the per-action numbers (`numbers`, one line per action) in cells
-// at least 64 px wide (clamp(0.75 x label, 8, 13) px), not-in-range cells in the grid greys (pairs lighter),
+// at least 64 px wide (clamp(0.75 x label, 8, 13) px), not-in-range cells in the grid greys (the lighter one
+// where the model sets `light-backdrop`: the pairs),
 // board-blocked cells hatched; outlines from the tokens (hover, pin, multi-selection, keyboard focus, folded).
 //
 // The action filter (gs::app::filter_view) reaches the grid as colours: dimmed bands and cells carry 25%
@@ -40,7 +41,8 @@ export component StrategyGrid inherits Rectangle {
     // S2 (U4b) addition.
     in property <[int]> outlined-cells;      // Show Folded Hands: classes folded earlier on the line (thin outline)
     // L2 additions.
-    in property <int> columns: 13;           // cells per row (the NLHE class matrix: 13)
+    in property <int> columns: 0;            // cells per row (GridModel::columns); 0 = a square of the cells
+    out property <bool> numbers-shown: numbers-fit;  // the cells are wide enough for the numbers (gate)
     in property <bool> show-numbers: true;   // per-action numbers in wide cells (GridCellData.numbers)
 
     callback cell-hovered(int);              // -1 when the pointer leaves the grid
@@ -72,7 +74,7 @@ export component StrategyGrid inherits Rectangle {
     accessible-role: AccessibleRole.table;
     accessible-label: "Hand grid";
 
-    private property <int> cols: Math.max(1, columns);
+    private property <int> cols: columns > 0 ? columns : Math.max(1, Math.ceil(Math.sqrt(cells.length)));
     private property <int> rows: Math.max(1, Math.ceil(cells.length / cols));
     private property <length> gap: Size.cell-gap;
     private property <length> cw: (self.width - (cols - 1) * gap) / cols;
@@ -91,8 +93,7 @@ export component StrategyGrid inherits Rectangle {
         width: cw;
         height: ch;
         // Pio's look: the part of an in-range cell above its weight is the not-in-range grey.
-        background: cell.state <= 1 ? (Math.floor(i / cols) == Math.mod(i, cols) ? GridColors.nir-pair : GridColors.nir)
-            : Surface.control;
+        background: cell.state <= 1 ? (cell.light-backdrop ? GridColors.nir-pair : GridColors.nir) : Surface.control;
         accessible-role: AccessibleRole.button;
         accessible-label: i < descriptions.length ? descriptions[i] : cell.label;
         accessible-item-selectable: true;

@@ -43,6 +43,9 @@ struct GridCell {
   // Strategy views at the acting seat: one line per action in display order, "Bet 18 0.52" (frequency in
   // the class mix); the grid prints them in cells wide enough (C6 §5, ux_tokens.md cell anatomy).
   std::string numbers;
+  // The grid grey behind the cell (not in range, or above an in-range cell's weight) is the lighter shade:
+  // Pio's pairs on the NLHE matrix. The hand space decides; the UI only picks the shade.
+  bool light_backdrop = false;
 };
 
 struct ActionChip {    // action summary (gui.md §2.6), display order

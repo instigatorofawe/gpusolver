@@ -150,6 +150,10 @@ TEST(app_grid_model_value_modes) {
   for (size_t i = 0; i < own.actions.size() && i < other.actions.size(); ++i)
     CHECK(other.actions[i].action == own.actions[i].action && other.actions[i].label == own.actions[i].label &&
           other.actions[i].freq == own.actions[i].freq && other.actions[i].combos == own.actions[i].combos);
+  // The pair shade and the column count come from the model.
+  CHECK_EQ(own.columns, kGridSize);
+  CHECK(own.cells[size_t(class_at(0, 0))].light_backdrop && !own.cells[size_t(class_at(0, 1))].light_backdrop &&
+        !own.cells[size_t(class_at(1, 0))].light_backdrop && own.cells[size_t(class_at(12, 12))].light_backdrop);
 }
 
 TEST(app_view_state_codec) {
