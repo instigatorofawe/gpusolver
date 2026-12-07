@@ -175,7 +175,7 @@ export global ViewsBridge {
     in property <int> filter-epoch;                // bumped when filter-text must replace the field's text
     in property <string> filter-error;             // "" = parses
     in property <string> filter-help;              // the ? tooltip (gs::app::filter_syntax_help)
-    in property <[int]> suit-on;                   // per suit row: the suit mask (0 = any)
+    in property <[int]> suit-on;                   // per suit row x 4 suits (card_suit order): 1 = allowed
     in property <bool> customize-open;
     in property <string> customize-text;
     in property <string> customize-errors;

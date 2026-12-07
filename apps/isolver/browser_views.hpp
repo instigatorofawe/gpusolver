@@ -152,7 +152,10 @@ class BrowserViews {
   void apply_node();
   void apply_data();
   void update_folded();
-  void apply_panels();   // the explorer and the graph
+  void apply_panels();    // the suit rows, the filter's state, the explorer and the graph
+  void apply_explorer();  // writes only when the model changed
+  void apply_graph();     // recomputes when its inputs changed; a hover re-marks only
+  std::vector<std::vector<uint8_t>> hover_masks(const std::vector<std::vector<uint8_t>>& masks) const;
   void apply_summary();  // the action boxes: the row hover preview, the weighted selection, else the grid's
   void set_filter(const gs::app::FilterSet& f, bool show_text);
   void update_extra_fields();
@@ -184,7 +187,8 @@ class BrowserViews {
   std::shared_ptr<slint::VectorModel<GraphSeatData>> graph_seats_;
   std::shared_ptr<slint::VectorModel<ExplorerRowData>> explorer_rows_;
   std::shared_ptr<slint::VectorModel<slint::SharedString>> explorer_seats_;
-  std::shared_ptr<slint::VectorModel<int>> suit_on_;
+  std::shared_ptr<slint::VectorModel<int>> suit_on_;  // per suit row x 4 suits (card_suit order): 1 = allowed
+  int suit_rows_ = gs::app::kHoldemHandCards;  // the hand's card count (the only place that names hold'em)
 
   gs::app::GridInteraction interaction_;
   gs::app::ActionFilter filter_;
@@ -195,7 +199,21 @@ class BrowserViews {
   int context_cell_ = -1;            // the cell a right click opens the menu for (the last hovered)
   int dock_tab_ = gs::app::kDockRangeExplorerTab;  // U7: the explorer is the default tab
   gs::app::RangeExplorer explorer_;
+  bool explorer_pushed_ = false;  // explorer_ is what the Slint rows show
   gs::app::RangeGraph graph_;
+  // What graph_ was computed from (the hovered row apart): an unchanged key skips the recompute.
+  struct GraphKey {
+    std::shared_ptr<const gs::api::NavResult> nav;  // held: a new answer never reuses the address
+    gs::app::GraphSettings settings;
+    gs::app::NumberFormat format;
+    gs::app::CustomGroups custom;
+    float w = 0, h = 0;
+    std::vector<std::vector<uint8_t>> masks;
+    std::vector<double> weights;
+    bool operator==(const GraphKey&) const = default;
+  };
+  std::optional<GraphKey> graph_key_;
+  std::string graph_hover_;  // the row graph_ marks
   std::string hovered_row_;
   float graph_w_ = 300, graph_h_ = 180;
   int filter_epoch_ = 0;

@@ -188,7 +188,7 @@ void add_u7_steps(const GateHooks& hooks) {
           if (r.id != u->row_id)
             for (const auto& c : r.seats) zeros = zeros && c.combos < 1e-9;
     u->need(zeros, "rows outside the selection read 0.0c");
-    u->need(std::string(u->vb().get_explorer_footer()).find("Filtered") != std::string::npos, "footer 'Filtered'");
+    u->need(std::string(u->vb().get_explorer_footer()).find(": -") == std::string::npos, "footer counts");
     // The grid: classes the filter empties draw as out of range.
     int filtered = 0;
     for (size_t i = 0; i < s->grid.cells.size(); ++i) filtered += s->grid.cells[i].filtered;
@@ -316,7 +316,9 @@ void add_u7_steps(const GateHooks& hooks) {
     u->need(f.suits.size() >= 1 && f.suits[0] == 8, "row 0 = spades only");
     u->need(gs::app::filter_expression(f).empty(), "suits stay out of the expression");
     const auto on = u->vb().get_suit_on();
-    u->need(on && on->row_count() >= 1 && on->row_data(0).value_or(0) == 8, "the chips show it");
+    bool chips = on && on->row_count() >= 4;
+    for (int suit = 0; chips && suit < 4; ++suit) chips = on->row_data(size_t(suit)).value_or(-1) == (suit == 3 ? 1 : 0);
+    u->need(chips, "the chips show it");
     int filtered = 0;
     for (const auto& c : u->A->browser().snapshot()->grid.cells) filtered += c.filtered;
     u->need(filtered > 0, "hands without a spade drop out of the grid");

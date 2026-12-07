@@ -173,7 +173,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.set_tiles(tiles_);
   {
     std::vector<slint::SharedString> rows;
-    for (const auto& r : gs::app::suit_filter_rows(gs::app::kHoldemHandCards)) rows.push_back(str(r));
+    for (const auto& r : gs::app::suit_filter_rows(suit_rows_)) rows.push_back(str(r));
     b.set_suit_rows(std::make_shared<slint::VectorModel<slint::SharedString>>(rows));
   }
   b.set_suit_tip(str("Click: only this suit; again: any suit; ⌘-click: add or remove a suit"));
@@ -695,7 +695,7 @@ void BrowserViews::hover_row(const std::string& id) {
   hovered_row_ = id;
   host_.emit("explorer-hover:" + id);
   apply_summary();
-  apply_panels();
+  apply_graph();  // the explorer's rows do not change on hover
 }
 
 std::vector<double> BrowserViews::selection_weights() const {
@@ -764,129 +764,183 @@ void BrowserViews::apply_panels() {
   if (!ws_) return;
   const ViewsBridge& b = bridge();
   const gs::app::BrowserModel& bm = ws_->browser();
-  const auto* s = bm.snapshot();
-  const gs::api::NodeView* node = s ? &s->node() : nullptr;
-  const auto& st = host_.settings().data;
-  const auto& p = ws_->panels();
-  const std::vector<double> weights = selection_weights();
-  const std::vector<std::vector<uint8_t>> masks = filter_masks();
-  const auto& hf = bm.hand_filter();
 
-  // Suit rows and the field (the field's text only on a change from elsewhere: set_filter).
+  // Suit rows, the Clear button, and a filter the current custom groups no longer compile (a renamed group
+  // still picked or typed): the field says so (the field's own text only on a change from elsewhere: set_filter).
   {
     const gs::app::FilterSet& f = bm.view().filter;
     std::vector<int> on;
-    for (size_t r = 0; r < size_t(gs::app::kHoldemHandCards); ++r) on.push_back(r < f.suits.size() ? f.suits[r] : 0);
+    for (int r = 0; r < suit_rows_; ++r)
+      for (int suit = 0; suit < 4; ++suit) {
+        const uint8_t m = size_t(r) < f.suits.size() ? f.suits[size_t(r)] : 0;
+        on.push_back(m == 0 || (m >> suit & 1) ? 1 : 0);
+      }
     pk::sync(*suit_on_, on);
     b.set_explorer_filtered(!f.empty());
+    const auto& hf = bm.hand_filter();
+    const std::string err = !filter_error_.empty()             ? filter_error_
+                            : hf && !hf->error().empty() ? "Filter off: " + hf->error()
+                                                         : std::string();
+    if (std::string_view(b.get_filter_error()) != err) b.set_filter_error(str(err));
   }
+  apply_explorer();
+  apply_graph();
+}
 
-  // The Range Explorer (only while its tab shows).
-  if (p.dock && dock_tab_ == gs::app::kDockRangeExplorerTab) {
-    gs::app::ExplorerInput in;
-    in.filter = hf.get();
-    in.state = &bm.view().filter;
-    in.action_weights = weights.empty() ? nullptr : &weights;
-    in.settings = st.explorer;
-    in.settings.custom = bm.custom_groups();
-    in.palette = bm.appearance().palette;
-    in.band_order = bm.appearance().band_order;
-    explorer_ = gs::app::range_explorer(node, in);
+// The Range Explorer (only while its tab shows). Rows are written only when the model changed, and in place
+// when the row count is the same (the Repeater keeps the rows' TouchAreas: a hover survives an update).
+void BrowserViews::apply_explorer() {
+  if (!ws_) return;
+  const auto& p = ws_->panels();
+  if (!p.dock || dock_tab_ != gs::app::kDockRangeExplorerTab) return;
+  const ViewsBridge& b = bridge();
+  const gs::app::BrowserModel& bm = ws_->browser();
+  const auto* s = bm.snapshot();
+  const auto& st = host_.settings().data;
+  const std::vector<double> weights = selection_weights();
+  gs::app::ExplorerInput in;
+  in.filter = bm.hand_filter().get();
+  in.state = &bm.view().filter;
+  in.action_weights = weights.empty() ? nullptr : &weights;
+  in.settings = st.explorer;
+  in.settings.custom = bm.custom_groups();
+  in.palette = bm.appearance().palette;
+  in.band_order = bm.appearance().band_order;
+  gs::app::RangeExplorer next = gs::app::range_explorer(s ? &s->node() : nullptr, in);
+  if (explorer_pushed_ && next == explorer_) return;
+
+  using Flat = std::vector<std::pair<const gs::app::ExplorerRow*, const std::string*>>;  // row, group title
+  auto flatten = [](const gs::app::RangeExplorer& x) {
+    static const std::string kNone;
+    Flat out;
+    for (const auto& g : x.groups)
+      for (size_t i = 0; i < g.rows.size(); ++i) out.emplace_back(&g.rows[i], i == 0 ? &g.title : &kNone);
+    return out;
+  };
+  auto row_data = [](const gs::app::ExplorerRow& r, const std::string& title) {
+    ExplorerRowData d{};
+    d.id = str(r.id);
+    d.label = str(r.label);
+    d.tip = str(r.tip);
+    d.pick = r.pick;
+    d.group_title = str(title);
+    std::vector<ExplorerCellData> cells;
+    for (const auto& c : r.seats) {
+      ExplorerCellData x{};
+      x.text = str(c.text);
+      x.bar = c.bar;
+      x.blank = c.blank;
+      x.split = c.split;
+      std::vector<ExplorerSegmentData> segs;
+      for (const auto& sg : c.segments) segs.push_back({sg.x0, sg.x1, pk::color(sg.color)});
+      x.segments = std::make_shared<slint::VectorModel<ExplorerSegmentData>>(segs);
+      cells.push_back(x);
+    }
+    d.cells = std::make_shared<slint::VectorModel<ExplorerCellData>>(cells);
+    return d;
+  };
+  const Flat old_rows = flatten(explorer_), new_rows = flatten(next);
+  if (!explorer_pushed_ || old_rows.size() != new_rows.size() || explorer_rows_->row_count() != new_rows.size()) {
     std::vector<ExplorerRowData> rows;
-    for (const auto& g : explorer_.groups)
-      for (size_t i = 0; i < g.rows.size(); ++i) {
-        const auto& r = g.rows[i];
-        ExplorerRowData d{};
-        d.id = str(r.id);
-        d.label = str(r.label);
-        d.tip = str(r.tip);
-        d.pick = r.pick;
-        d.group_title = str(i == 0 ? g.title : std::string());
-        std::vector<ExplorerCellData> cells;
-        for (const auto& c : r.seats) {
-          ExplorerCellData x{};
-          x.text = str(c.text);
-          x.bar = c.bar;
-          x.blank = c.blank;
-          x.split = c.split;
-          std::vector<ExplorerSegmentData> segs;
-          for (const auto& sg : c.segments) segs.push_back({sg.x0, sg.x1, pk::color(sg.color)});
-          x.segments = std::make_shared<slint::VectorModel<ExplorerSegmentData>>(segs);
-          cells.push_back(x);
-        }
-        d.cells = std::make_shared<slint::VectorModel<ExplorerCellData>>(cells);
-        rows.push_back(d);
-      }
+    for (const auto& [r, title] : new_rows) rows.push_back(row_data(*r, *title));
     explorer_rows_->set_vector(rows);
-    std::vector<slint::SharedString> names;
-    for (const auto& n : explorer_.seat_names) names.push_back(str(n));
-    pk::sync(*explorer_seats_, names);
-    std::string footer;
-    for (size_t i = 0; i < explorer_.footer.size(); ++i) {
-      if (i == 1 && explorer_.footer.size() == 2) footer += explorer_.filtered ? "   Filtered   " : "   ";
-      else if (i) footer += "   ";
-      footer += explorer_.seat_names[i] + ": " + explorer_.footer[i];
-    }
-    b.set_explorer_footer(str(footer));
-    b.set_explorer_empty_text(str(explorer_.empty_text));
-    b.set_explorer_full_bars(st.explorer.full_bars);
-    b.set_explorer_percent(st.explorer.percent);
+  } else {
+    for (size_t i = 0; i < new_rows.size(); ++i)
+      if (!(*old_rows[i].first == *new_rows[i].first) || *old_rows[i].second != *new_rows[i].second)
+        explorer_rows_->set_row_data(i, row_data(*new_rows[i].first, *new_rows[i].second));
   }
+  explorer_ = std::move(next);
+  explorer_pushed_ = true;
+  std::vector<slint::SharedString> names;
+  for (const auto& n : explorer_.seat_names) names.push_back(str(n));
+  pk::sync(*explorer_seats_, names);
+  b.set_explorer_footer(str(explorer_.footer_line));
+  b.set_explorer_empty_text(str(explorer_.empty_text));
+  b.set_explorer_full_bars(st.explorer.full_bars);
+  b.set_explorer_percent(st.explorer.percent);
+}
 
-  // The graph.
-  if (p.node) {
-    std::vector<std::vector<uint8_t>> hover;
-    if (node && !hovered_row_.empty()) {
-      for (int seat = 0; seat < int(node->seats.size()); ++seat) {
-        std::vector<uint8_t> m = gs::app::explorer_row_mask(*node, seat, hovered_row_, bm.custom_groups());
-        if (m.empty()) {
-          hover.clear();
-          break;
-        }
-        if (size_t(seat) < masks.size())
-          for (size_t c = 0; c < m.size(); ++c) m[c] = m[c] && masks[size_t(seat)][c];
-        hover.push_back(std::move(m));
-      }
-    }
+// Per seat: the hovered explorer row's combos with the filter (`masks`); empty without a hover.
+std::vector<std::vector<uint8_t>> BrowserViews::hover_masks(const std::vector<std::vector<uint8_t>>& masks) const {
+  std::vector<std::vector<uint8_t>> hover;
+  const auto* s = snapshot();
+  if (!s || hovered_row_.empty()) return hover;
+  const gs::api::NodeView& node = s->node();
+  for (int seat = 0; seat < int(node.seats.size()); ++seat) {
+    std::vector<uint8_t> m = gs::app::explorer_row_mask(node, seat, hovered_row_, ws_->browser().custom_groups());
+    if (m.empty()) return {};
+    if (size_t(seat) < masks.size())
+      for (size_t c = 0; c < m.size(); ++c) m[c] = m[c] && masks[size_t(seat)][c];
+    hover.push_back(std::move(m));
+  }
+  return hover;
+}
+
+// The graph: recomputed when what it draws changed (node, filter, selection, boxes, units, size); a new hovered
+// row only re-marks its combos (set_graph_hover). Only changed rows reach Slint.
+void BrowserViews::apply_graph() {
+  if (!ws_ || !ws_->panels().node) return;
+  const ViewsBridge& b = bridge();
+  const gs::app::BrowserModel& bm = ws_->browser();
+  const auto* s = bm.snapshot();
+  const gs::api::NodeView* node = s ? &s->node() : nullptr;
+  const std::string readout =
+      s ? gs::app::value_readout(node, bm.view().mode, s->grid.seat, bm.number_format()) : std::string();
+  if (std::string_view(b.get_graph_readout()) != readout) b.set_graph_readout(str(readout));
+  GraphKey key;
+  key.nav = s ? s->nav : nullptr;
+  key.settings = host_.settings().data.graph;
+  key.format = bm.number_format();
+  key.custom = bm.custom_groups();
+  key.w = graph_w_;
+  key.h = graph_h_;
+  key.masks = filter_masks();
+  key.weights = selection_weights();
+  const bool same = graph_key_ && *graph_key_ == key;
+  if (same && graph_hover_ == hovered_row_) return;
+  const std::vector<std::vector<uint8_t>> hover = hover_masks(key.masks);
+  if (same) {
+    gs::app::set_graph_hover(graph_, hover.empty() ? nullptr : &hover);
+  } else {
     gs::app::GraphInput in;
-    in.settings = st.graph;
-    in.format = bm.number_format();
+    in.settings = key.settings;
+    in.format = key.format;
     in.plot_width = graph_w_;
     in.plot_height = graph_h_;
-    in.filter = masks.empty() ? nullptr : &masks;
-    in.action_weights = weights.empty() ? nullptr : &weights;
+    in.filter = key.masks.empty() ? nullptr : &key.masks;
+    in.action_weights = key.weights.empty() ? nullptr : &key.weights;
     in.hover = hover.empty() ? nullptr : &hover;
     if (const auto* c = gs::app::find_command("nav.refresh"); c && !c->shortcut.empty())
       in.refresh_shortcut = gs::app::shortcut_text(c->shortcut, gs::app::current_platform());
     graph_ = gs::app::range_graph(node, in);
-    const int tones = 6;  // ChartColors.series
-    std::vector<GraphSeriesData> series;
-    for (const auto& x : graph_.series)
-      series.push_back({str(x.line), str(x.marks), str(x.hover), x.tone % tones, x.thin});
-    graph_series_->set_vector(series);
-    std::vector<GraphLegendData> legend;
-    for (const auto& l : graph_.legend) legend.push_back({str(l.text), l.tone % tones, str(l.tip)});
-    pk::sync(*graph_legend_, legend);
-    auto ticks = [](const std::vector<gs::app::GraphTick>& t) {
-      std::vector<GraphTickData> out;
-      for (const auto& x : t) out.push_back({str(x.label), x.at});
-      return out;
-    };
-    pk::sync(*graph_x_, ticks(graph_.x_ticks));
-    pk::sync(*graph_y_, ticks(graph_.y_ticks));
-    std::vector<GraphSeatData> seats;
-    for (const auto& x : graph_.seats) seats.push_back({str(x.name), x.on});
-    pk::sync(*graph_seats_, seats);
-    b.set_graph_view_width(float(graph_.view_width));
-    b.set_graph_pad_x(graph_.pad_x);
-    b.set_graph_pad_y(graph_.pad_y);
-    b.set_graph_equity(graph_.equity);
-    b.set_graph_ev(graph_.ev);
-    b.set_graph_note(str(graph_.note));
-    b.set_graph_description(str(graph_.description));
-    b.set_graph_readout(str(s ? gs::app::value_readout(node, bm.view().mode, s->grid.seat, bm.number_format())
-                              : std::string()));
+    graph_key_ = std::move(key);
   }
+  graph_hover_ = hovered_row_;
+  const int tones = 6;  // ChartColors.series
+  std::vector<GraphSeriesData> series;
+  for (const auto& x : graph_.series) series.push_back({str(x.line), str(x.marks), str(x.hover), x.tone % tones, x.thin});
+  pk::sync(*graph_series_, series);
+  if (same) return;
+  std::vector<GraphLegendData> legend;
+  for (const auto& l : graph_.legend) legend.push_back({str(l.text), l.tone % tones, str(l.tip)});
+  pk::sync(*graph_legend_, legend);
+  auto ticks = [](const std::vector<gs::app::GraphTick>& t) {
+    std::vector<GraphTickData> out;
+    for (const auto& x : t) out.push_back({str(x.label), x.at});
+    return out;
+  };
+  pk::sync(*graph_x_, ticks(graph_.x_ticks));
+  pk::sync(*graph_y_, ticks(graph_.y_ticks));
+  std::vector<GraphSeatData> seats;
+  for (const auto& x : graph_.seats) seats.push_back({str(x.name), x.on});
+  pk::sync(*graph_seats_, seats);
+  b.set_graph_view_width(float(graph_.view_width));
+  b.set_graph_pad_x(graph_.pad_x);
+  b.set_graph_pad_y(graph_.pad_y);
+  b.set_graph_equity(graph_.equity);
+  b.set_graph_ev(graph_.ev);
+  b.set_graph_note(str(graph_.note));
+  b.set_graph_description(str(graph_.description));
 }
 
 bool BrowserViews::command(std::string_view id) {
@@ -945,8 +999,8 @@ bool BrowserViews::command(std::string_view id) {
     const size_t c = rest.find(':');
     const int suit = c == std::string::npos ? -1 : std::atoi(rest.c_str() + c + 1);
     const bool add = rest.ends_with(":add");
-    if (row < 0 || suit < 0 || suit > 3) return true;
-    set_filter(gs::app::toggled_suit(cur, row, suit, add, gs::app::kHoldemHandCards), true);
+    if (row < 0 || row >= suit_rows_ || suit < 0 || suit > 3) return true;
+    set_filter(gs::app::toggled_suit(cur, row, suit, add, suit_rows_), true);
   } else if (id.starts_with("browser.copy_box_range:")) {
     const int box = std::atoi(std::string(id.substr(23)).c_str());
     const auto* snap = snapshot();
