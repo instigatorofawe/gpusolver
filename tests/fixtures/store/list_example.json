@@ -6,8 +6,8 @@
   "records": [
     {
       "solution_id": "0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
-      "spot_key": "1:74ad722b5cf2dcc96b818f781a35ceb8",
-      "title": "BB vs BTN · QsJh2h · 487.5bb",
+      "spot_key": "1:394a6d0198e185f18cfc5174502304f8",
+      "title": "BB vs BTN · QsJh2h · 97.5bb",
       "save_mode": "standard",
       "engine": "hu_postflop",
       "engine_version": "0.1.0",
@@ -24,7 +24,7 @@
       "street": "flop",
       "pot": 55,
       "eff_stack": 975,
-      "bb": 2,
+      "bb": 10,
       "rake_pct": 0,
       "seats": [
         {"index": 0, "id": "BB", "role": "OOP", "ev": 24.1, "equity": 0.47, "mes": 24.3},
@@ -38,9 +38,9 @@
     },
     {
       "solution_id": "0193a1c0-0001-7abc-9def-000000000002",
-      "spot_key": "1:74ad722b5cf2dcc96b818f781a35ceb8",
+      "spot_key": "1:394a6d0198e185f18cfc5174502304f8",
       "parent_id": "0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
-      "title": "BB vs BTN · QsJh2h · 487.5bb",
+      "title": "BB vs BTN · QsJh2h · 97.5bb",
       "save_mode": "full",
       "engine": "hu_postflop",
       "created": "2026-12-06T11:02:40Z",
@@ -49,7 +49,7 @@
       "street": "flop",
       "pot": 55,
       "eff_stack": 975,
-      "bb": 2,
+      "bb": 10,
       "seats": [
         {"index": 0, "id": "BB"},
         {"index": 1, "id": "BTN"}

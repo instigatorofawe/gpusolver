@@ -60,7 +60,7 @@ for t, cols in EXPECTED.items():
 lst = json.loads((ROOT / "tests" / "fixtures" / "store" / "list_example.json").read_text())
 db.execute("INSERT INTO meta VALUES ('schema', 'gs.index/1'), ('spot_key_v', '1')")
 r0, r1 = lst["records"]
-db.execute("INSERT INTO spots VALUES (?, 1, 'nlhe', 'flop', 'QsJh2h', 'QJ2', 55, 975, 2, 'BB,BTN', 0, '{}')",
+db.execute("INSERT INTO spots VALUES (?, 1, 'nlhe', 'flop', 'QsJh2h', 'QJ2', 55, 975, 10, 'BB,BTN', 0, '{}')",
            (r0["spot_key"],))
 for r in (r0, r1):
     db.execute("INSERT INTO solutions (solution_id, spot_key, parent_id, save_mode, engine, created, iterations,"

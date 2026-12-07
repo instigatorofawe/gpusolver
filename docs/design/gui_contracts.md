@@ -563,7 +563,7 @@ per-seat JSON arrays); `tags` (copy of tags.json; case-insensitive; kept when th
 `documents` (`.ispot` under Trees: the Library's "Spots without solution"); `scan_errors` (files that failed,
 with the status code, so an unchanged broken file is not read again). Seats are rows or arrays, never
 "OOP"/"IP" columns. Titles are generated as `"<seat ids joined by ' vs '> · <board> · <effective stack / bb>bb"`
-(`BB vs BTN · QsJh2h · 487.5bb`); the Library shows the file name next to it.
+(`BB vs BTN · QsJh2h · 97.5bb`); the Library shows the file name next to it.
 
 **Store API** (engine.hpp; every method blocks on disk, so call it off the UI thread; thread-safe).
 * `store_open(root)`: opens or creates `.index/index.sqlite` (WAL, `foreign_keys`, a busy timeout), rebuilding
