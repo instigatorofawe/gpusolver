@@ -25,7 +25,7 @@
     },
     "apps/isolver/ui/browser_tab.slint": {
       "font": 1,
-      "layout_px": 12
+      "layout_px": 9
     },
     "apps/isolver/ui/components/action_summary.slint": {
       "font": 1,
@@ -86,7 +86,7 @@
       "color": 1,
       "color_scheme": 1,
       "font": 1,
-      "layout_px": 21
+      "layout_px": 25
     },
     "apps/isolver/ui/files/solution_panels.slint": {
       "color": 6,
@@ -95,13 +95,13 @@
     },
     "apps/isolver/ui/gallery.slint": {
       "color": 1,
-      "color_scheme": 2,
+      "color_scheme": 3,
       "font": 1,
-      "layout_px": 121
+      "layout_px": 122
     },
     "apps/isolver/ui/log_pane.slint": {
       "font": 1,
-      "layout_px": 7
+      "layout_px": 17
     },
     "apps/isolver/ui/numbers_window.slint": {
       "color_scheme": 1,
