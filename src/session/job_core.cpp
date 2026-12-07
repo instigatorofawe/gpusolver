@@ -489,7 +489,23 @@ void JobCore::run_batch() noexcept {
     // Queries that arrived during the batch are answered now, before a check (a best response: ~220 ms on S4)
     // can delay them further (gui_s3b.md, Failures 2). Queries never change the solver state, so the iterations
     // and the check's numbers stay bitwise the same.
+    // A query with allow_stale_values = false may run a value pass here: as in the worker loop's drain (E2b),
+    // its time is wall time of the run (elapsed_s, max_seconds), stays out of the measurement base, and resets
+    // the automatic refresh's staleness window without charging its budget.
+    const uint32_t vit_before_drain = backend_->values_iteration();
+    const double t_drain0 = simulated ? 0.0 : now_seconds();
     queries_.drain();
+    const uint32_t vit_after_drain = backend_->values_iteration();
+    const bool drain_pass = vit_after_drain > vit_before_drain;
+    if (drain_pass) {
+      if (!simulated) {
+        const double pass_dt = std::max(0.0, now_seconds() - t_drain0);
+        run_elapsed_s_ += pass_dt;
+        external_pass_s_ += pass_dt;
+      }
+      value_refresh_.observe_external_pass(vit_after_drain);
+      values_it_published_ = vit_after_drain;
+    }
 
     // Exploitability schedule (bench/solve's check rule with a time budget): every check_every iterations;
     // near the target (metric <= fine_ratio x target) after a batch, as long as measuring has taken at most
@@ -538,6 +554,7 @@ void JobCore::run_batch() noexcept {
       p.ms_per_iteration = msit;
       p.eta_s = eta;
       p.auto_value_pass_share = auto_share;
+      if (drain_pass) p.values_iteration = vit_after_drain;
       if (warming) p.phase.clear();
       if (measure) {
         for (auto& m : metrics)
