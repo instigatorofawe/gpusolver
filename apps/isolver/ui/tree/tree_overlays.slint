@@ -120,10 +120,12 @@ component ComboTile inherits Rectangle {
         HorizontalLayout {
             alignment: start;
             for c in tile.cards: HorizontalLayout {
-                Text { text: c.rank; color: GridColors.ink; font-size: card-size; font-weight: Type.semibold; }
+                // A blocked tile is muted throughout (its background is Surface-dark in the dark theme, where
+                // the grid ink and the deck's dark suits vanish), as the grid's blocked cells are.
+                Text { text: c.rank; color: tile.blocked ? GridColors.blocked-ink : GridColors.ink; font-size: card-size; font-weight: Type.semibold; }
                 Text {
                     text: ["♣", "♦", "♥", "♠"][c.suit];
-                    color: c.suit < DataColors.suits.length ? DataColors.suits[c.suit] : GridColors.ink;
+                    color: tile.blocked ? GridColors.blocked-ink : c.suit < DataColors.suits.length ? DataColors.suits[c.suit] : GridColors.ink;
                     font-size: card-size;
                     font-weight: Type.semibold;
                 }
@@ -131,7 +133,7 @@ component ComboTile inherits Rectangle {
         }
         Text {
             text: tile.blocked ? "blocked" : "weight " + tile.text;
-            color: GridColors.ink;
+            color: tile.blocked ? GridColors.blocked-ink : GridColors.ink;
             font-size: text-size;
             overflow: elide;
         }
