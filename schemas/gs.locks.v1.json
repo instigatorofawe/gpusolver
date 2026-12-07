@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isolver.local/schemas/gs.locks.v1.json",
+  "title": "gs.locks/1: a node-lock document (E10, E10b)",
+  "description": "docs/design/gui_contracts.md section 4.13. The argument of Job::check_locks / apply_locks, the answer of get_locks() and the gs.sol/1 `locks` section (which keep lock:true entries only, normalized: compact, keys sorted, floats %.9g). Additive changes only: new optional members.",
+  "type": "object",
+  "required": ["schema", "locks"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "gs.locks/1" },
+    "isomorphism": { "enum": ["reject", "apply_to_class"], "default": "reject", "description": "a lock on a dealt card that an isomorphic solve shares with other cards: refused, or applied to the whole class" },
+    "locks": { "type": "array", "items": { "$ref": "#/$defs/lock" }, "description": "later entries override earlier ones on the same instance and combo" }
+  },
+  "$defs": {
+    "row": { "type": "array", "minItems": 1326, "maxItems": 1326, "items": { "type": "number", "minimum": 0 } },
+    "lock": {
+      "type": "object",
+      "required": ["path", "strategy"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "description": "a decision node instance (canonical path, Pio node id or isolver:// link), or with all_runouts a canonical path whose deal steps may be D*" },
+        "all_runouts": { "type": "boolean", "default": false, "description": "the lock holds on every instance of the template node" },
+        "lock": { "type": "boolean", "default": true, "description": "E10b: false writes the rows into the strategy once without locking the node (never kept by get_locks() or saved files)" },
+        "actions": { "type": "array", "items": { "type": "string" }, "description": "guard: must equal the node's action tokens" },
+        "strategy": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/row" }, "description": "one row of 1326 values per action (node action order, display suits, combos.hpp order); a combo whose row is all zero is not locked; rows are normalized per combo" },
+        "combos": { "type": "array", "minItems": 1326, "maxItems": 1326, "items": { "anyOf": [{ "type": "boolean" }, { "enum": [0, 1] }] }, "description": "optional mask restricting the lock to these combos" }
+      }
+    }
+  }
+}

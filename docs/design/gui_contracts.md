@@ -733,6 +733,38 @@ Implemented by E8 (`v02_e8.md`):
   * Spot validation errors return `kInvalidArgument` with `Status::location` set to the first error's JSON pointer; invalid `from_path` returns `kInvalidArgument` / `kNotFound` with the offending token (matching `spot_outline`).
 * **Stored-tree `.isol` loading.** `solution_open` and `probe_solution` construct the `ActionTree` from the file's stored `tree` section (`ActionTree::from_stored`) with full structural validation (amounts, kinds, commits, canonical child order, DFS ordering) rather than rebuilding from spot defaults; `Solution::outline` on an opened HU `.isol` reuses the loaded backend's in-memory `ActionTree` and `Navigator` directly (no second file read or tree build). Corrupt `tree.fingerprint` or malformed stored tree structure fails with `kFormat`.
 
+#### 4.11.1 Bet-size provenance (E8b, for U9)
+
+Additive C1 / gs.sol contract (`docs/design/v02_e8b_e10b.md`) reporting every input that produced each bet / raise / all-in action in a built tree (e.g., Pio's *"This betsize has been added by: 2.8x, 45, e"*):
+
+* **Types (`include/gpusolver/api/types.hpp`).**
+  * `SizeSourceKind`: `kConfigBet` (`tree.sizes[street][seat].bet`), `kConfigRaise` (`tree.sizes[street][seat].raise`), `kConfigDonk` (`tree.sizes.donk[street]`), `kAfterRaiseBet` / `kAfterRaiseRaise` (`tree.one_size_after_raise`), `kAddAllIn` (`tree.add_allin` / per-seat `add_allin`), `kAddAllInSpr` (`tree.add_allin_spr`), `kAllInThreshold` (`tree.allin_threshold_pct_stack` promotion), `kForceAllInSpr` (`tree.force_allin_spr` promotion), `kRaiseCapAllIn` (`tree.cap_mode: "nl"` converting the last allowed bet/raise to all-in), `kEditAddSize` (`tree.edits[edit_index]` op `"add_size"`), `kEditReplaceSizes` (`tree.edits[edit_index]` op `"replace_sizes"`).
+  * `SizeSource`: `{kind, street, seat, expr, merged, original_amount, edit_index, clamped_min}`.
+    * `expr` preserves the trimmed size expression text as entered (e.g. `"52"`, `"e"`, `"3x"`, `"2.8x"`, `"100%"`; empty for rule-only sources such as `kAddAllIn` / `kAddAllInSpr` / `kAllInThreshold` / `kForceAllInSpr` / `kRaiseCapAllIn`).
+      The text is that of the spot document the tree was built from: as entered for a live build and in files
+      written since E8b (their `tree_provenance` section keeps it), but the normalized engine syntax (`"52%"`
+      for Pio `"52"`) when a tree is built from a normalized spot (`check_spot`'s `normalized_json`, the spot
+      stored in a `.isol`, as when `build_from_file` continues a file written before E8b; that continuation
+      reports and saves the rebuilt provenance as known). The kinds and amounts do not depend on the syntax.
+    * `original_amount` (street-to chips, at most the stack): for expression sources the amount after the
+      minimum clamp and before merging / all-in promotion; for `kAddAllIn`, `kAddAllInSpr` and `kRaiseCapAllIn`
+      the stack; `0` for `kAllInThreshold` / `kForceAllInSpr` (their expression source carries the amount).
+    * `merged` is `true` when the candidate was merged into this action from a smaller candidate amount under `tree.merging` (`merging_threshold`), with `original_amount` holding the pre-merge (or pre-promotion) street-to chip amount in engine units.
+    * `edit_index` is the 0-based index into `tree.edits` for `kEditAddSize`, `kEditReplaceSizes`, or a `kRaiseCapAllIn` triggered by a `raise_cap` edit (`-1` otherwise).
+    * `clamped_min` is `true` when the candidate was raised to `min_bet` / min-raise (also when that minimum is
+      the stack or more and the action is the all-in).
+  * A `replace_sizes` edit at a node replaces the provenance of the bet actions it keeps there (earlier sources at
+    that node, such as an `add_size` edit, are dropped: the replace alone keeps the action); a later `add_size`
+    of an existing amount adds its source.
+  * `ActionProvenance`: `{SizeSourceVec sources; double merging_threshold = 0;}`. Multiple inputs (two expressions resolving to the same chips, merged expressions, an all-in rule plus an expression, or a duplicate `add_size` edit) all appear in `sources`. Non-bet actions (`Fold`, `Check`, `Call`) have empty `sources`.
+* **Exposure on `OutlineNode` (`OutlineNode::action_provenance`).**
+  * Returned by `describe_tree`, `spot_outline`, live `Solution::outline`, and loaded `Solution::outline` (and core `describe_tree()` on `TreeNodeSummary::action_provenance`).
+  * When provenance is known, `action_provenance.size() == actions.size()` on every decision node (`action_provenance[a]` describes `actions[a]`) and is empty on non-decision nodes.
+  * When provenance is **unknown** (trees loaded from older `.isol` files without `tree_provenance`, or stub backends), `action_provenance` is **empty** even on decision nodes.
+* **gs.sol `tree_provenance` section (optional, codec `json`, schema `gs.tree_provenance/1`).**
+  * Written by `HuBackend::save` (all save modes) whenever the built `ActionTree` has provenance, kept by Save As of an opened `.isol`, and loaded by `LoadedSolution` and `HuBackend::build_from_file`.
+  * Stores the deduplicated interned `pool` of `ActionProvenance` entries and per-node `nodes` index array (`-1` for non-bet / non-provenance nodes). Does not alter the `tree` section or `tree.fingerprint`. Absent in older `.isol` files, which load cleanly with `action_provenance` empty.
+
 ### 4.12 Values v0.2: `kMatchups` ("real" frequency), EQR fields and automatic in-run value refresh (C1 / C5, E2b, for U15)
 
 Additive C1 / C5 contract implemented by E2b (`docs/design/v02_e2b.md`) and consumed by U15's browser extras
@@ -821,11 +853,30 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
 * **`Job::check_locks(json)` / `apply_locks(json)` → `LockResult`; `clear_locks()`, `get_locks()`;
   `set_locks(json)` = `apply_locks(json).status`** (engine.hpp; was `kUnsupported` "v0.3"). The argument is a
   gs.locks/1 document:
-  `{"schema":"gs.locks/1", "isomorphism":"reject"|"apply_to_class", "locks":[{"path", "all_runouts",
+  `{"schema":"gs.locks/1", "isomorphism":"reject"|"apply_to_class", "locks":[{"path", "all_runouts", "lock",
   "actions", "strategy", "combos"}]}`.
   - `path`: one decision node instance (canonical path, Pio node id or link; isomorphic cards resolve as in
     every query), or with `"all_runouts":true` a canonical path whose deal steps may be `D*`. All its deal steps
     read as `D*`: the lock holds on every instance of the template node (Pio's "Lock on: all runouts").
+  - `lock` (optional boolean, default `true`; E10b): when `false`, the rows are written once into the strategy
+    without keeping the node locked (U11 "change strategy without locking"). For each written `(instance, hand)`
+    row with normalized strategy `v[a]`, the solver writes `cum_strategy[a] = v[a]` and
+    `regret[a] = reg_scale * v[a]`, where `reg_scale` is a power-of-2 near `starting_pot / num_combinations`
+    (clamped to `[2^-24, 1.0]`). The exact exponent shift makes `current_strategy()` and `average_strategy()`
+    bitwise equal to `v[a]` immediately after applying (and node values equal the values of the set strategy).
+    The next iteration plays `v`; the regrets are small next to one iteration's regret at a reached node
+    (counterfactual values are in units of `starting_pot / num_combinations` times the opponent's reach), and the
+    cumulative strategy has the weight of one iteration, so the row has little inertia and then follows the solve.
+    `lock: false` entries are **dropped** from `get_locks()` and the `.isol` `locks` section
+    (their rows are already in `strategy/<street>` and `state/<street>`); if a later `lock: false` entry
+    overrides combos of an earlier `lock: true` entry on the same instance or template node, those overridden
+    combos are cleared from the stored `lock: true` entry's `combos` mask (dropping it if empty), so the kept set
+    re-applies to exactly the locked rows. A single-board `lock: false` that would release combos an earlier
+    `all_runouts` `lock: true` entry holds on that board cannot be kept that way (the `all_runouts` entry holds on
+    every runout) and is an error (`kInvalidArgument` at `/locks/j/lock`) unless a later `lock: true` entry locks
+    those combos again; apply it with `all_runouts`, or take the combos out of the `all_runouts` lock. Works on
+    `cpu` and `hybrid` (including resident devices, which sync the updated shards without allocating persistent
+    device lock tables).
   - `strategy`: one row of 1326 values per action, in the node's action order, display suits, combos.hpp
     order. Each locked combo's row is normalized. A combo whose row is all zero is not locked, so rows copied
     from a `NodeView` need no mask. Values must be finite and ≥ 0 as 32-bit floats (a value above FLT_MAX is
@@ -835,7 +886,8 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
   - `combos` (optional): 1326 flags (0/1 or booleans) restricting the lock (Pio `combo_lock_node`).
   - `actions` (optional): must equal the node's tokens. Use it to guard against a document written for
     another tree.
-  - Later locks override earlier ones on the same instance and combo. Blocked combos are ignored.
+  - Later locks override earlier ones on the same instance and combo (both strategy values and `lock` state).
+    Blocked combos are ignored.
 * **States (C8).** `check_locks` works in any state with a tree: kReady..kFinished, and also while Running,
   between batches. `apply_locks` works in kReady / kStopped / kFinished and returns `kBusy` while Building,
   Running or Stopping. Both return `kInvalidArgument` without a tree and `kStale` once the job is closed. Both
@@ -846,46 +898,59 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
   `build_from_file` restores a Full save's locks.
 * **`LockResult`** (types.hpp):
   - `locks`: entries in the document.
-  - `instances`, `rows`: the locked (node, board) instances and (instance, hand) rows.
+  - `instances`, `rows`, `unlocked_rows`: affected `(node, board)` instances, persistently locked (`lock: true`)
+    `(instance, hand)` rows, and one-shot unlocked (`lock: false`) `(instance, hand)` rows (after later-entry
+    overrides).
   - `conflicts`: `LockConflict{lock, path, solved_path, runouts, reason}`.
   - `rebuild_offer`, plus `bytes` and `bytes_without_isomorphism`: the arena now, and after a rebuild without
     isomorphism.
   - `applied`.
   - `errors`: `LockError{lock, status}` listing every failing lock in document order (both parse-time and
     tree-resolution errors; `lock = -1` for document-level errors), each with its JSON pointer in
-    `status.location` (such as `/locks/0/strategy/1/100` or `/locks/2/path`). When `errors` is non-empty,
-    `status` holds the first error (`errors[0].status`). Malformed documents are `kInvalidArgument`; an unknown
-    action or card is `kNotFound` at `/locks/i/path`.
+    `status.location` (such as `/locks/0/strategy/1/100`, `/locks/0/lock`, or `/locks/2/path`). **Errors-only
+    contract (E10b):** when `errors` is non-empty, `status` holds `errors[0].status`, and `conflicts` and
+    `max_symmetry_adjustment` are empty, `rebuild_offer = false`, `bytes = bytes_without_isomorphism = 0`, and
+    `instances = rows = unlocked_rows = 0` (no partial conflict list or rebuild offer alongside document errors).
+    Malformed documents are `kInvalidArgument`; an unknown action or card is `kNotFound` at `/locks/i/path`.
+  - `max_symmetry_adjustment` (E10b): `DoubleVec` of length `locks` (empty when `errors` is non-empty) giving
+    the largest `|symmetrized - input|` normalized probability adjustment applied to lock `i` under isomorphism
+    (`0.0` when already bit-for-bit symmetric or without isomorphism).
   - `apply_locks` is all or nothing: a refused document leaves the previous locks in effect (`get_locks`
     unchanged). `kOutOfMemory` means the solve could not hold the lock set. On the hybrid backend with CUDA, the
     device's copies of the locked rows on its boards count against the device memory budget; when they do not
     fit, apply returns `kOutOfMemory` with the bytes needed and left, and nothing changes.
-* **Isomorphism conflicts.** These exist only for solves built with isomorphism; without it nothing conflicts.
-  There are three cases:
+* **Isomorphism conflicts and exact symmetry (E10b).** These exist only for solves built with isomorphism;
+  without it nothing conflicts. There are three cases:
   - A specific lock whose path deals a card that is solved together with other cards. `runouts` lists those
     other cards in display suits, e.g. `["3d"]` for `X/X/D3c` on Ks7s2s5h.
   - An all-runouts lock whose strategy differs between isomorphic runouts above the node. `runouts` is empty,
     and `reason` names the suits.
-  - Any lock (specific or all-runouts, on any street) whose rows or locked combo mask are not invariant under a
-    suit swap that the solve treats as a symmetry on the lock's own board (two suits still interchangeable
-    there, e.g. c and d on QsJh2h, and on QsJh2h 8s 7h). Such a lock makes the reach into isomorphic, shared
-    runouts asymmetric (directly below it, or through the strategies above it). `runouts` is empty, and
-    `reason` names the suits in display suits.
+  - Any lock (specific or all-runouts, on any street) whose rows or locked combo mask are not invariant under the
+    suit-symmetry group that the solve exploits on the lock's own board (suits still interchangeable there, e.g.
+    `{c, d}` on QsJh2h and QsJh2h 8s 7h, or `{c, d, h}` with $|G|=6$ on monotone QsJs2s). Such a lock makes the
+    reach into isomorphic, shared runouts asymmetric (directly below it, or through the strategies above it).
+    `runouts` is empty, and `reason` names the suits in display suits.
 
-  Rows count as symmetric when each combo's normalized frequencies and its suit-swapped twin's differ by at
-  most 0.05: a solve's own strategy is close to, not exactly, suit-symmetric (float rounding grows through
-  regret matching, with or without isomorphism; about 1e-3 after a few hundred iterations, more in the first
-  few dozen), so a lock copied from a node view passes. The combo masks must match exactly.
+  Locked combo masks must match exactly across each suit-permutation orbit. Rows are accepted when every orbit's
+  normalized probability diameter (`max - min` across the full orbit) is at most 0.05 (so a lock copied from a
+  solve's own strategy passes despite float rounding drift). **Exact symmetrization (E10b):** before storing and
+  applying any accepted lock under isomorphism, each non-exact orbit is averaged in `double` (in sorted combo
+  order), renormalized in `float` in action order, and written identically to every combo in the orbit. Stored
+  rows (in the solver and in `get_locks()` / `.isol`) are therefore bit-for-bit symmetric; re-checking
+  `get_locks()` reports `0.0` adjustment; the largest adjustment per lock is returned in
+  `LockResult::max_symmetry_adjustment`.
 
   How a conflict is handled depends on `"isomorphism"`:
-  - `"reject"` (the default) refuses any conflict with `kInvalidArgument`. The result still carries the
-    conflicts, `rebuild_offer = true` and both byte counts. The UI offers "Rebuild without isomorphism (+X MB)",
-    then re-applies the document to the new build.
+  - `"reject"` (the default) refuses any conflict with `kInvalidArgument`, naming the first conflicting lock in
+    `status.location` (`/locks/i/path`). The result still carries `conflicts`, `rebuild_offer = true` and both
+    byte counts. The UI offers "Rebuild without isomorphism (+X MB)", then re-applies the document to the new build.
   - `"apply_to_class"` applies locks whose conflicts are only on deals **above** the locked node (cases 1 and 2:
     the isomorphic cards share the lock, suit-permuted, and the conflicts are still reported). Case 3
     (rows or combo mask not symmetric on the lock's board) is **still refused** under `"apply_to_class"` with
-    `kInvalidArgument` and `rebuild_offer = true`: sharing subtrees below an asymmetric lock violates
-    isomorphism and cannot be made exact by applying to a class, so a rebuild without isomorphism is required.
+    `kInvalidArgument` and `rebuild_offer = true`. **Refused-conflict status (E10b):** when `"apply_to_class"`
+    refuses a document that also contains resolvable dealt-card conflicts, `status.message` counts only the
+    refused board-symmetry conflicts and `status.location` points to the first refused lock (`/locks/j/path`),
+    not an earlier resolvable dealt-card conflict.
 * **Lock-aware stop rule.** Best responses respect locks: a locked row of the best-responding seat plays its
   lock. So `exploitability_pct` / `_chips` / `mes_seat*` are the locked game's, and they converge to 0 at the
   constrained equilibrium.
@@ -919,8 +984,8 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
 
 | Test | Checks |
 |---|---|
-| `node_lock_*` (`tests/test_node_lock.cpp`) | locked rows bitwise stable on cpu and ref (flop / turn / river, hand subsets, iso), merge and blocked hands, refusals; constrained best responses = brute force; IP's exploit of a fixed OOP strategy = brute force on S1 and S2; hand-computed river best responses (toy river, S1); a converged lock is a fixed point |
-| `hybrid_host_locked_*`, `solver_hybrid_lock_rows_reach_the_next_command_buffer`, `cuda_hybrid_locked_solve_matches_cpu` | host models bitwise = cpu (full offload); Metal / CUDA locked solves = cpu (iteration-1 arrays to 1e-4, locked rows bitwise, best responses on the CPU path) |
-| `api_e10_*` (`tests/api/test_api_e10.cpp`) | the calls above on cpu and hybrid, states, malformed documents, all failing locks reported in order (`LockResult::errors`), conflicts and the rebuild offer, Full save and continue with locks (bitwise), `target_seat`, `adjust_lock_strategy` |
-| `api_e10_int_*` (`tests/api/test_api_e10_integration.cpp`) | with wave B (`v02_e10_integration.md`): locks on an edited tree (E8), automatic value refresh during a locked solve and real frequency / EQR at locked nodes (E2b), Save As and continuation of a locked edited Full file (E7c), queries and lock commands during a locked solve's batches, isomorphism conflicts of locks that are not symmetric on their board (every street; own-strategy locks pass) and rebuild without isomorphism |
+| `node_lock_*` (`tests/test_node_lock.cpp`) | locked rows bitwise stable on cpu and ref (flop / turn / river, hand subsets, iso), merge and blocked hands, refusals; constrained best responses = brute force; IP's exploit of a fixed OOP strategy = brute force on S1 and S2; hand-computed river best responses (toy river, S1); a converged lock is a fixed point; E10b `locked = false` writes once and evolves freely (cpu and ref, mixed overrides) |
+| `hybrid_host_locked_*`, `hybrid_host_unlocked_*`, `solver_hybrid_lock_rows_reach_the_next_command_buffer`, `solver_hybrid_unlocked_rows_apply_and_evolve`, `cuda_hybrid_locked_solve_matches_cpu`, `cuda_hybrid_unlocked_rows_apply_and_evolve` | host models bitwise = cpu (full offload, both locked and unlocked); Metal / CUDA locked and unlocked solves = cpu (iteration-1 arrays to 1e-4, locked rows bitwise, unlocked rows evolve freely with zero device lock copies, best responses on the CPU path) |
+| `api_e10_*`, `api_e10b_*` (`tests/api/test_api_e10.cpp`) | the calls above on cpu and hybrid, states, malformed documents, all failing locks reported in order (`LockResult::errors`), conflicts and the rebuild offer, Full save and continue with locks (bitwise), `target_seat`, `adjust_lock_strategy`; E10b `"lock": false` (values match set strategy, dropped from `get_locks()` / `.isol`, evolves freely, mixed `lock:true` + `lock:false` combo override, bitwise Full continuation), errors-only result, and `"apply_to_class"` refused-conflict pointer |
+| `api_e10_int_*`, `api_e10b_exact_symmetry_and_monotone_orbit` (`tests/api/test_api_e10_integration.cpp`) | with wave B (`v02_e10_integration.md`): locks on an edited tree (E8), automatic value refresh during a locked solve and real frequency / EQR at locked nodes (E2b), Save As and continuation of a locked edited Full file (E7c), queries and lock commands during a locked solve's batches, isomorphism conflicts of locks that are not symmetric on their board (every street; own-strategy locks pass), E10b exact orbit symmetrization (bit-for-bit symmetric stored rows, `max_symmetry_adjustment`, gains vs exploitability and iso vs non-iso agreement, monotone $S_3$ orbit and 3-cycle rejection) |
 | `api_job_core_target_seat_seeds_last_metric` (`tests/api/test_session.cpp`) | `JobCore` seeds `last_metric_` from `gain_pct_seat<target_seat>` after a stop or lock change |

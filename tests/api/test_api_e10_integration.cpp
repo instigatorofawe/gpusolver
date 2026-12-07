@@ -398,7 +398,12 @@ TEST(api_e10_int_locks_resolve_on_edited_tree) {
     CHECK_EQ(r.errors[1].lock, 2);
     CHECK(r.errors[1].status.code == api::Code::kNotFound && r.errors[1].status.location == "/locks/2/path");
   }
-  CHECK_EQ(r.instances, int64_t(1));
+  // E10b review minor (a): when a document has errors, LockResult carries errors only (no conflict list,
+  // rebuild_offer, bytes, counts, or symmetry adjustments).
+  CHECK_EQ(r.instances, int64_t(0));
+  CHECK_EQ(r.rows, int64_t(0));
+  CHECK(r.conflicts.empty() && !r.rebuild_offer && r.bytes == 0 && r.bytes_without_isomorphism == 0);
+  CHECK(r.max_symmetry_adjustment.empty());
   CHECK(job->check_locks(doc({lock_entry("X/X/D8s", turn, false, {"X", "B40"})})).status.ok());  // still there
   std::printf("    after the edit: %s\n", job->check_locks(doc({lock_entry("B20", resp)})).status.message.c_str());
 }
@@ -976,4 +981,198 @@ TEST(api_e10_int_lock_symmetry_on_every_street) {
   const api::LockResult c7_cls = job->apply_locks(doc({lock_entry("X/X/D8s/X/X/D7c", r7c)}, "apply_to_class"));
   CHECK(c7_cls.status.ok() && c7_cls.applied && c7_cls.conflicts.size() == 1);
   CHECK(job->clear_locks().ok());
+}
+
+// (g) E10b exact symmetry under isomorphism: accepted rows within kSymmetryTolerance are averaged over the full
+// suit-permutation orbit and renormalized in float before applying and storing; max_symmetry_adjustment reports the
+// largest per-lock change; stored rows are bit-for-bit symmetric; per-seat gains vs exploitability agree and match
+// an iso=false solve using the same symmetrized locks; monotone flops (3 interchangeable suits, |G|=6) symmetrize
+// across the full S_3 orbit and reject 3-cycle violations.
+TEST(api_e10b_exact_symmetry_and_monotone_orbit) {
+  const std::string spot = flop_spot();  // QsJh2h: clubs (0) and diamonds (1) interchangeable
+  api::Status st;
+  JobRef job(api::job_create("hu_postflop", st));
+  CHECK(st.ok() && bool(job));
+  CHECK(job->build(spot, opts("cpu", 2, true)).ok());
+  CHECK(wait_state(*job.p, api::JobState::kReady).state == api::JobState::kReady);
+  CHECK(run_to(*job.p, 200));
+
+  // 1. Copy own strategies on flop, turn, and river; add a 0.02 c/d perturbation at root (within 0.05 tolerance).
+  const std::vector<std::string> paths = {"-", "B40", "X/X/D8s", "X/X/D8s/X/X/D7h"};
+  std::vector<std::string> entries;
+  {
+    SolRef sol(job->solution());
+    CHECK(bool(sol));
+    for (size_t idx = 0; idx < paths.size(); ++idx) {
+      api::NodeQuery q;
+      q.path = paths[idx];
+      q.fields = api::kStrategy | api::kReach;
+      const api::NodeView v = sol->node(q);
+      CHECK(v.status.ok());
+      const size_t A = v.header.actions.size();
+      Rows rows(A, std::vector<float>(size_t(kNumCombos), 0.f));
+      for (size_t a = 0; a < A; ++a)
+        for (size_t c = 0; c < size_t(kNumCombos); ++c) rows[a][c] = v.strategy[a * size_t(kNumCombos) + c];
+      if (idx == 0) {
+        // Perturb club-only combos by +0.02 on action 0 (or -0.02 if near 1) so root definitely needs symmetrization.
+        for (int c = 0; c < kNumCombos; ++c) {
+          if (v.reach[size_t(c)] <= 0) continue;
+          const Hole h = combo_hole(c);
+          const bool has_c = suit_of(h.c1) == 0 || suit_of(h.c2) == 0;
+          const bool has_d = suit_of(h.c1) == 1 || suit_of(h.c2) == 1;
+          if (!has_c || has_d) continue;
+          const float delta = rows[0][size_t(c)] <= 0.9f ? 0.02f : -0.02f;
+          rows[0][size_t(c)] += delta;
+          if (rows[1][size_t(c)] >= delta && delta > 0) rows[1][size_t(c)] -= delta;
+          else if (rows[2][size_t(c)] >= delta && delta > 0) rows[2][size_t(c)] -= delta;
+          else if (delta < 0) rows[1][size_t(c)] -= delta;
+        }
+      }
+      entries.push_back(lock_entry(paths[idx], rows));
+    }
+  }
+  const api::LockResult chk = job->check_locks(doc(entries));
+  CHECK(chk.status.ok() && chk.conflicts.empty());
+  CHECK_EQ(chk.max_symmetry_adjustment.size(), paths.size());
+  CHECK(chk.max_symmetry_adjustment[0] > 0.005 && chk.max_symmetry_adjustment[0] <= 0.025);
+
+  const api::LockResult app = job->apply_locks(doc(entries));
+  CHECK(app.status.ok() && app.applied && app.conflicts.empty());
+  CHECK_EQ(app.max_symmetry_adjustment.size(), paths.size());
+  CHECK_NEAR(app.max_symmetry_adjustment[0], chk.max_symmetry_adjustment[0], 1e-12);
+
+  // Stored rows in the solver are bit-for-bit symmetric across c <-> d on every locked street.
+  const auto cd_swap = suit_swap(0, 1);
+  {
+    SolRef sol(job->solution());
+    for (const std::string& p : paths) {
+      api::NodeQuery q;
+      q.path = p;
+      q.fields = api::kStrategy | api::kReach;
+      const api::NodeView v = sol->node(q);
+      CHECK(v.status.ok());
+      const size_t A = v.header.actions.size();
+      const int actor = v.header.actor;
+      for (int c = 0; c < kNumCombos; ++c) {
+        if (v.reach[size_t(actor) * size_t(kNumCombos) + size_t(c)] <= 0) continue;
+        const int d = combo_index(permute_suit(combo_hole(c), cd_swap));
+        if (v.reach[size_t(actor) * size_t(kNumCombos) + size_t(d)] <= 0) continue;
+        for (size_t a = 0; a < A; ++a)
+          CHECK(v.strategy[a * size_t(kNumCombos) + size_t(c)] == v.strategy[a * size_t(kNumCombos) + size_t(d)]);
+      }
+    }
+  }
+
+  // Re-checking the stored normalized document reports 0.0 symmetry adjustment on every lock.
+  const std::string sym_doc = job->get_locks();
+  const api::LockResult rechk = job->check_locks(sym_doc);
+  CHECK(rechk.status.ok() && rechk.conflicts.empty());
+  CHECK_EQ(rechk.max_symmetry_adjustment.size(), paths.size());
+  for (double adj : rechk.max_symmetry_adjustment) CHECK(adj == 0.0);
+
+  // Solving from iteration 0 with iso=true vs iso=false using the exact same symmetrized locks: per-seat gains and
+  // exploitability agree tightly both internally and across iso=true / iso=false.
+  auto find_m = [](const api::Progress& p, const char* id) -> double {
+    for (const api::Metric& m : p.metrics)
+      if (m.id == id) return m.value;
+    return -1.0;
+  };
+  double expl[2]{}, g0[2]{}, g1[2]{};
+  for (int use_iso : {0, 1}) {
+    JobRef j(api::job_create("hu_postflop", st));
+    CHECK(j->build(spot, opts("cpu", 2, use_iso != 0)).ok());
+    CHECK(wait_state(*j.p, api::JobState::kReady).state == api::JobState::kReady);
+    CHECK(j->apply_locks(sym_doc).applied);
+    CHECK(run_to(*j.p, 1));
+    {
+      const api::Progress p1 = j->progress(UINT64_MAX);
+      const double e1 = find_m(p1, "exploitability_pct");
+      const double a1 = find_m(p1, "gain_pct_seat0");
+      const double b1 = find_m(p1, "gain_pct_seat1");
+      std::printf("    use_iso=%d it=1: expl=%.8f |mean-expl|=%.3e\n", use_iso, e1, std::fabs(0.5 * (a1 + b1) - e1));
+      CHECK(std::fabs(0.5 * (a1 + b1) - e1) < 1e-5 * std::max(1.0, e1));
+    }
+    CHECK(run_to(*j.p, 300));
+    const api::Progress p = j->progress(UINT64_MAX);
+    expl[use_iso] = find_m(p, "exploitability_pct");
+    g0[use_iso] = find_m(p, "gain_pct_seat0");
+    g1[use_iso] = find_m(p, "gain_pct_seat1");
+    CHECK(expl[use_iso] >= 0 && g0[use_iso] >= 0 && g1[use_iso] >= 0);
+    std::printf("    use_iso=%d it=300: expl=%.8f g0=%.8f g1=%.8f |mean-expl|=%.3e\n", use_iso, expl[use_iso],
+                g0[use_iso], g1[use_iso], std::fabs(0.5 * (g0[use_iso] + g1[use_iso]) - expl[use_iso]));
+    CHECK(std::fabs(0.5 * (g0[use_iso] + g1[use_iso]) - expl[use_iso]) <
+          (use_iso ? 1e-4 : 1e-5) * std::max(1.0, expl[use_iso]));
+  }
+  std::printf("    symmetrized 4-street lock (300 it): iso expl %.4f%% (%.4f/%.4f) vs no-iso %.4f%% (%.4f/%.4f)\n",
+              expl[1], g0[1], g1[1], expl[0], g0[0], g1[0]);
+  CHECK(std::fabs(expl[1] - expl[0]) < 0.02);
+  CHECK(std::fabs(g0[1] - g0[0]) < 0.02);
+  CHECK(std::fabs(g1[1] - g1[0]) < 0.02);
+
+  // 2. Monotone flop QsJs2s: {c, d, h} are interchangeable (|G| = 6, S_3 orbit).
+  const std::string mono =
+      R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
+      R"("players":[{"id":"BB","role":"OOP","stack":100},{"id":"BTN","role":"IP","stack":100}],)"
+      R"("start":{"street":"flop","board":"QsJs2s","pot":40},)"
+      R"("ranges":{"BB":"AK,AA,KK","BTN":"QQ,JJ,AK"},)"
+      R"("tree":{"kind":"sizes","syntax":"pio","sizes":{)"
+      R"("flop":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}],)"
+      R"("turn":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}],)"
+      R"("river":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}]},)"
+      R"("add_allin_spr":0,"force_allin_spr":0,"merging":0,"raise_cap":[1,1,1],"cap_mode":"limit"}})";
+  JobRef mjob(api::job_create("hu_postflop", st));
+  CHECK(mjob->build(mono, opts("cpu", 2, true)).ok());
+  CHECK(wait_state(*mjob.p, api::JobState::kReady).state == api::JobState::kReady);
+
+  // The 6 offsuit AK combos using {c, d, h} form one S_3 orbit: AcKd, AdKc, AcKh, AhKc, AdKh, AhKd.
+  const int c_orbit[6] = {
+      combo_index(Hole{make_card(12, 0), make_card(11, 1)}),  // AcKd
+      combo_index(Hole{make_card(12, 1), make_card(11, 0)}),  // AdKc
+      combo_index(Hole{make_card(12, 0), make_card(11, 2)}),  // AcKh
+      combo_index(Hole{make_card(12, 2), make_card(11, 0)}),  // AhKc
+      combo_index(Hole{make_card(12, 1), make_card(11, 2)}),  // AdKh
+      combo_index(Hole{make_card(12, 2), make_card(11, 1)}),  // AhKd
+  };
+  const float vals[6] = {0.48f, 0.49f, 0.50f, 0.50f, 0.51f, 0.52f};  // diameter 0.04 <= 0.05, mean = 0.50
+  Rows mrows(2, std::vector<float>(size_t(kNumCombos), 0.5f));
+  for (int j = 0; j < 6; ++j) {
+    mrows[0][size_t(c_orbit[j])] = vals[j];
+    mrows[1][size_t(c_orbit[j])] = 1.f - vals[j];
+  }
+  const api::LockResult mapp = mjob->apply_locks(doc({lock_entry("-", mrows)}));
+  CHECK(mapp.status.ok() && mapp.applied && mapp.conflicts.empty());
+  CHECK_EQ(mapp.max_symmetry_adjustment.size(), size_t(1));
+  CHECK_NEAR(mapp.max_symmetry_adjustment[0], 0.02, 1e-5);
+  {
+    SolRef msol(mjob->solution());
+    api::NodeQuery q;
+    q.path = "-";
+    q.fields = api::kStrategy;
+    const api::NodeView v = msol->node(q);
+    CHECK(v.status.ok());
+    for (int j = 0; j < 6; ++j) {
+      CHECK(v.strategy[size_t(c_orbit[j])] == v.strategy[size_t(c_orbit[0])]);
+      CHECK(v.strategy[size_t(kNumCombos) + size_t(c_orbit[j])] == v.strategy[size_t(kNumCombos) + size_t(c_orbit[0])]);
+      CHECK_NEAR(v.strategy[size_t(c_orbit[j])], 0.5, 1e-6);
+    }
+  }
+  const api::LockResult mrechk = mjob->check_locks(mjob->get_locks());
+  CHECK(mrechk.status.ok() && mrechk.max_symmetry_adjustment.size() == 1 && mrechk.max_symmetry_adjustment[0] == 0.0);
+
+  // 3-cycle violation: every single transposition differs by 0.03 <= 0.05, while AcKd (0.47) vs AdKh (0.53) differ
+  // by 0.06 > 0.05 (related by 3-cycle (c d h)). Must be rejected as unresolvable board-symmetry conflict!
+  // Graph edges (single transpositions):
+  //   c<->d: AcKd(0.47) <-> AdKc(0.50), AcKh(0.50) <-> AdKh(0.53), AhKc(0.50) <-> AhKd(0.50)
+  //   c<->h: AcKd(0.47) <-> AhKd(0.50), AcKh(0.50) <-> AhKc(0.50), AdKc(0.50) <-> AdKh(0.53)
+  //   d<->h: AcKd(0.47) <-> AcKh(0.50), AdKc(0.50) <-> AhKc(0.50), AdKh(0.53) <-> AhKd(0.50)
+  // Every transposition diff <= 0.03, yet orbit diameter = 0.53 - 0.47 = 0.06 > 0.05!
+  const float cyc[6] = {0.47f, 0.50f, 0.50f, 0.50f, 0.53f, 0.50f};
+  for (int j = 0; j < 6; ++j) {
+    mrows[0][size_t(c_orbit[j])] = cyc[j];
+    mrows[1][size_t(c_orbit[j])] = 1.f - cyc[j];
+  }
+  const api::LockResult cyc_chk = mjob->check_locks(doc({lock_entry("-", mrows)}, "apply_to_class"));
+  CHECK(cyc_chk.status.code == api::Code::kInvalidArgument);
+  CHECK_EQ(cyc_chk.conflicts.size(), size_t(1));
+  CHECK(cyc_chk.rebuild_offer);
 }

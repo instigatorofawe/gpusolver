@@ -937,3 +937,245 @@ TEST(tree_edits_from_stored_fuzz_and_mislabeled_m3) {
   }
   CHECK_EQ(accepted_different, 0);
 }
+
+// E8b: bet-size provenance for multi-expression sizes, merging, donk, after_raise, and min-bet clamping.
+TEST(tree_provenance_config_merge_and_multi_source) {
+  TreeConfig c;
+  c.initial_street = Street::kTurn;
+  c.starting_pot = 100;
+  c.effective_stack = 400;
+  // On turn pot 100, stack 400:
+  //   50% -> 50, 50c -> 50 (two direct sources!), 45% -> 45 (merged into 50 since (1+0.5)/(1+0.45)=1.034 <= 1.15).
+  c.sizes[1][0] = BetSizeOptions::parse("50%, 50c, 45%", "3x");
+  c.sizes[1][1] = BetSizeOptions::parse("50%", "2.8x, 45%, e");
+  c.sizes[2][0] = BetSizeOptions::parse("50%", "");
+  c.sizes[2][1] = BetSizeOptions::parse("50%", "");
+  c.donk_sizes[2] = parse_bet_sizes("33%", false);
+  c.pio.after_raise = BetSizeOptions::parse("75%", "2.5x");
+  c.pio.min_bet = 10;
+  c.add_allin_threshold = 0;
+  c.force_allin_threshold = 0;
+  c.merging_threshold = 0.15;
+  c.max_raises = {-1, 2, 1};
+
+  const ActionTree tree(c);
+  CHECK(tree.has_provenance());
+  const TreeSummary sum = describe_tree(tree);
+  auto find_node = [&](const std::string& path) -> const TreeNodeSummary* {
+    for (const TreeNodeSummary& n : sum.nodes)
+      if (n.path == path) return &n;
+    return nullptr;
+  };
+
+  // Root "-": X, B50 (from 50%, 50c direct + 45% merged).
+  const TreeNodeSummary* root = find_node("-");
+  CHECK(root != nullptr);
+  CHECK_EQ(root->actions.size(), size_t(2));
+  CHECK_EQ(root->action_provenance.size(), size_t(2));
+  CHECK(root->action_provenance[0].sources.empty());  // Check has no bet-size provenance
+  const ActionProvenance& b50 = root->action_provenance[1];
+  CHECK_NEAR(b50.merging_threshold, 0.15, 1e-12);
+  CHECK_EQ(b50.sources.size(), size_t(3));
+  CHECK(b50.sources[0].kind == SizeSourceKind::kConfigBet && b50.sources[0].street == Street::kTurn &&
+        b50.sources[0].seat == 0 && b50.sources[0].expr == "50%" && !b50.sources[0].merged &&
+        b50.sources[0].original_amount == 50 && b50.sources[0].edit_index == -1);
+  CHECK(b50.sources[1].kind == SizeSourceKind::kConfigBet && b50.sources[1].expr == "50c" && !b50.sources[1].merged &&
+        b50.sources[1].original_amount == 50);
+  CHECK(b50.sources[2].kind == SizeSourceKind::kConfigBet && b50.sources[2].expr == "45%" && b50.sources[2].merged &&
+        b50.sources[2].original_amount == 45);
+
+  // Facing B50: IP raise list "2.8x, 45%, e" at pot_after_call=200, stack_after_call=350, prev=50:
+  //   2.8x -> 140, 45% -> 50 + 90 = 140, e (2 streets: ratio=(200+700)/200=4.5, f=(sqrt(4.5)-1)/2=0.5607) -> 50+112=162.
+  //   (1 + 112/200) / (1 + 90/200) = 1.56 / 1.45 = 1.0758 <= 1.15 -> BOTH 2.8x and 45% (140) merge into e (162)!
+  const TreeNodeSummary* b50_node = find_node("B50");
+  CHECK(b50_node != nullptr);
+  CHECK_EQ(b50_node->actions.size(), size_t(3));  // F, C, R162
+  CHECK_STR_EQ(to_string(b50_node->actions[2]), "R162");
+  const ActionProvenance& r162 = b50_node->action_provenance[2];
+  CHECK_NEAR(r162.merging_threshold, 0.15, 1e-12);
+  CHECK_EQ(r162.sources.size(), size_t(3));
+  CHECK(r162.sources[0].kind == SizeSourceKind::kConfigRaise && r162.sources[0].seat == 1 &&
+        r162.sources[0].expr == "e" && !r162.sources[0].merged && r162.sources[0].original_amount == 162);
+  CHECK(r162.sources[1].expr == "2.8x" && r162.sources[1].merged && r162.sources[1].original_amount == 140);
+  CHECK(r162.sources[2].expr == "45%" && r162.sources[2].merged && r162.sources[2].original_amount == 140);
+
+  // Donk bet on river after X/B50/C/D* (OOP called IP's turn bet -> donk_sizes[river] "33%"):
+  const TreeNodeSummary* donk_node = find_node("X/B50/C/D*");
+  CHECK(donk_node != nullptr && donk_node->actions.size() == 2);
+  CHECK(donk_node->action_provenance[1].sources.size() == 1);
+  CHECK(donk_node->action_provenance[1].sources[0].kind == SizeSourceKind::kConfigDonk &&
+        donk_node->action_provenance[1].sources[0].street == Street::kRiver &&
+        donk_node->action_provenance[1].sources[0].seat == 0 &&
+        donk_node->action_provenance[1].sources[0].expr == "33%");
+
+  // After a turn raise (B50/R162/C/D*), pio.after_raise replaces the river bet list ("75%"):
+  const TreeNodeSummary* after_raise_node = find_node("B50/R162/C/D*");
+  CHECK(after_raise_node != nullptr && after_raise_node->actions.size() == 2);
+  CHECK(after_raise_node->action_provenance[1].sources.size() == 1);
+  CHECK(after_raise_node->action_provenance[1].sources[0].kind == SizeSourceKind::kAfterRaiseBet &&
+        after_raise_node->action_provenance[1].sources[0].expr == "75%");
+}
+
+// E8b: bet-size provenance for all-in rules (add_allin, add_allin_spr, allin_threshold, force_allin_spr, cap_allin).
+TEST(tree_provenance_min_clamp) {
+  // A size below the minimum bet / raise is raised to it (clamped_min); when that minimum is the stack or more the
+  // action is the all-in, still clamped_min, with original_amount at most the stack.
+  auto action_prov = [](const TreeSummary& sum, const std::string& path, const std::string& act) -> const ActionProvenance* {
+    for (const TreeNodeSummary& n : sum.nodes)
+      if (n.path == path)
+        for (size_t a = 0; a < n.actions.size(); ++a)
+          if (to_string(n.actions[a]) == act) return &n.action_provenance[a];
+    return nullptr;
+  };
+  {
+    TreeConfig c = river(100, 300, "5%", "");
+    c.pio.min_bet = 10;
+    const TreeSummary sum = describe_tree(ActionTree(c));
+    const ActionProvenance* p = action_prov(sum, "-", "B10");
+    CHECK(p != nullptr);
+    if (p) {
+      CHECK_EQ(p->sources.size(), size_t(1));
+      CHECK(p->sources[0].expr == "5%" && p->sources[0].clamped_min && p->sources[0].original_amount == 10);
+    }
+  }
+  {
+    const TreeSummary sum = describe_tree(ActionTree(river(100, 90, "55%", "1.5x")));  // min-raise to 110 > 90
+    const ActionProvenance* p = action_prov(sum, "B55", "A90");
+    CHECK(p != nullptr);
+    if (p) {
+      CHECK_EQ(p->sources.size(), size_t(1));
+      CHECK(p->sources[0].kind == SizeSourceKind::kConfigRaise && p->sources[0].expr == "1.5x");
+      CHECK(p->sources[0].clamped_min && p->sources[0].original_amount == 90);
+    }
+  }
+}
+
+TEST(tree_provenance_allin_rules) {
+  auto has_kind = [](const ActionProvenance& p, SizeSourceKind k, int32_t edit_idx = -1) {
+    for (const SizeSource& s : p.sources)
+      if (s.kind == k && s.edit_index == edit_idx) return true;
+    return false;
+  };
+
+  // 1) allin_threshold promotes "75%" (75 > 67% of stack 100) to A100.
+  {
+    TreeConfig c = river(100, 100, "75%", "");
+    c.pio.allin_threshold = 0.67;
+    const TreeSummary sum = describe_tree(ActionTree(c));
+    CHECK_EQ(sum.nodes[0].actions.size(), size_t(2));
+    CHECK_STR_EQ(to_string(sum.nodes[0].actions[1]), "A100");
+    const ActionProvenance& p = sum.nodes[0].action_provenance[1];
+    CHECK(has_kind(p, SizeSourceKind::kConfigBet));
+    CHECK(has_kind(p, SizeSourceKind::kAllInThreshold));
+    CHECK_EQ(p.sources[0].original_amount, 75);
+  }
+
+  // 2) force_allin_threshold promotes "80%" (stack left 20 <= 0.15 * 260 = 39) to A100.
+  {
+    TreeConfig c = river(100, 100, "80%", "");
+    c.force_allin_threshold = 0.15;
+    const TreeSummary sum = describe_tree(ActionTree(c));
+    CHECK_STR_EQ(to_string(sum.nodes[0].actions[1]), "A100");
+    const ActionProvenance& p = sum.nodes[0].action_provenance[1];
+    CHECK(has_kind(p, SizeSourceKind::kConfigBet));
+    CHECK(has_kind(p, SizeSourceKind::kForceAllInSpr));
+    CHECK_EQ(p.sources[0].original_amount, 80);
+  }
+
+  // 3) Pio add_allin + add_allin_threshold both add A100 alongside B50.
+  {
+    TreeConfig c = river(100, 100, "50%", "");
+    c.pio.add_allin[2][0] = true;
+    c.add_allin_threshold = 1.5;
+    const TreeSummary sum = describe_tree(ActionTree(c));
+    CHECK_EQ(sum.nodes[0].actions.size(), size_t(3));  // X, B50, A100
+    const ActionProvenance& p = sum.nodes[0].action_provenance[2];
+    CHECK(has_kind(p, SizeSourceKind::kAddAllIn));
+    CHECK(has_kind(p, SizeSourceKind::kAddAllInSpr));
+  }
+
+  // 4) NL cap_allin converts last raise to all-in (both top-level max_raises and raise_cap edit).
+  {
+    TreeConfig c = river(100, 300, "50%", "2.5x");
+    c.max_raises[2] = 1;
+    c.pio.cap_allin = true;
+    const TreeSummary sum = describe_tree(ActionTree(c));
+    const TreeNodeSummary* b50 = nullptr;
+    for (const auto& n : sum.nodes)
+      if (n.path == "B50") b50 = &n;
+    CHECK(b50 != nullptr && b50->actions.size() == 3);
+    CHECK_STR_EQ(to_string(b50->actions[2]), "A300");
+    CHECK(has_kind(b50->action_provenance[2], SizeSourceKind::kConfigRaise));
+    CHECK(has_kind(b50->action_provenance[2], SizeSourceKind::kRaiseCapAllIn, -1));
+  }
+  {
+    TreeConfig c = river(100, 300, "50%", "2.5x");
+    c.pio.cap_allin = true;
+    c.edits.push_back(TreeEdit::raise_cap("B50", 1));
+    const TreeSummary sum = describe_tree(ActionTree(c));
+    const TreeNodeSummary* b50 = nullptr;
+    for (const auto& n : sum.nodes)
+      if (n.path == "B50") b50 = &n;
+    CHECK(b50 != nullptr && b50->actions.size() == 3);
+    CHECK_STR_EQ(to_string(b50->actions[2]), "A300");
+    CHECK(has_kind(b50->action_provenance[2], SizeSourceKind::kRaiseCapAllIn, 0));
+  }
+}
+
+// E8b: tree-edit provenance (add_size new & duplicate, replace_sizes node & subtree) and from_stored unknown/restore.
+TEST(tree_provenance_edits_and_from_stored) {
+  TreeConfig c = river(100, 300, "50%", "2.5x");
+  BetSize s100 = BetSize::pot(1.0);
+  s100.text = "100";
+  BetSize s50 = BetSize::pot(0.5);
+  s50.text = "50";
+  BetSize s75 = BetSize::pot(0.75);
+  s75.text = "75";
+  c.edits.push_back(TreeEdit::add_size("-", s100));                                            // edit 0: new B100
+  c.edits.push_back(TreeEdit::add_size("-", s50));                                             // edit 1: dup B50
+  c.edits.push_back(TreeEdit::replace_sizes("X", std::vector<BetSize>{s75}, std::nullopt, -1,  // edit 2: node replace
+                                            {true, true, true}, TreeEdit::Scope::kNode));
+
+  const ActionTree tree(c);
+  const TreeSummary sum = describe_tree(tree);
+  // Root "-": X, B50 (config "50%" + edit 1 "50"), B100 (edit 0 "100").
+  CHECK_EQ(sum.nodes[0].actions.size(), size_t(3));
+  CHECK_EQ(sum.nodes[0].action_provenance[1].sources.size(), size_t(2));
+  CHECK(sum.nodes[0].action_provenance[1].sources[0].kind == SizeSourceKind::kConfigBet);
+  CHECK(sum.nodes[0].action_provenance[1].sources[1].kind == SizeSourceKind::kEditAddSize &&
+        sum.nodes[0].action_provenance[1].sources[1].edit_index == 1 &&
+        sum.nodes[0].action_provenance[1].sources[1].expr == "50");
+  CHECK_EQ(sum.nodes[0].action_provenance[2].sources.size(), size_t(1));
+  CHECK(sum.nodes[0].action_provenance[2].sources[0].kind == SizeSourceKind::kEditAddSize &&
+        sum.nodes[0].action_provenance[2].sources[0].edit_index == 0 &&
+        sum.nodes[0].action_provenance[2].sources[0].expr == "100");
+
+  // Node "X": X, B75 (edit 2 "75").
+  const TreeNodeSummary* xnode = nullptr;
+  for (const auto& n : sum.nodes)
+    if (n.path == "X") xnode = &n;
+  CHECK(xnode != nullptr && xnode->actions.size() == 2 && to_string(xnode->actions[1]) == "B75");
+  CHECK_EQ(xnode->action_provenance[1].sources.size(), size_t(1));
+  CHECK(xnode->action_provenance[1].sources[0].kind == SizeSourceKind::kEditReplaceSizes &&
+        xnode->action_provenance[1].sources[0].edit_index == 2 &&
+        xnode->action_provenance[1].sources[0].expr == "75");
+
+  // from_stored without provenance -> has_provenance() == false, describe_tree leaves action_provenance empty.
+  ActionTree stored = ActionTree::from_stored(c, export_stored(tree));
+  CHECK(!stored.has_provenance());
+  const TreeSummary stored_sum = describe_tree(stored);
+  CHECK(stored_sum.nodes[0].action_provenance.empty());
+
+  // set_provenance restores it identically; bad sizes / indices throw.
+  bool bad_size = false;
+  try {
+    stored.set_provenance(tree.provenance_pool(), {});
+  } catch (const std::invalid_argument&) {
+    bad_size = true;
+  }
+  CHECK(bad_size);
+  stored.set_provenance(tree.provenance_pool(), tree.node_provenance_ids());
+  CHECK(stored.has_provenance());
+  const TreeSummary restored_sum = describe_tree(stored);
+  CHECK(restored_sum.nodes[0].action_provenance == sum.nodes[0].action_provenance);
+}

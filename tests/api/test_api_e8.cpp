@@ -755,3 +755,174 @@ TEST(api_e8_crafted_isol_rejected_and_outline_reuses_backend_m3_m4) {
 
   for (const auto& f : {f_ok, f_amt, f_allin, f_swap}) std::remove(f.c_str());
 }
+
+// E8b: bet-size provenance through describe_tree, spot_outline, live Job::solution()->outline,
+// Standard/Full save/load, Save As, build_from_file resume, and older files without tree_provenance.
+TEST(api_e8b_bet_size_provenance_and_save_load_roundtrip) {
+  auto eq_src = [](const gs::api::SizeSource& a, const gs::api::SizeSource& b) {
+    return a.kind == b.kind && a.street == b.street && a.seat == b.seat && a.expr == b.expr &&
+           a.merged == b.merged && a.original_amount == b.original_amount && a.edit_index == b.edit_index &&
+           a.clamped_min == b.clamped_min;
+  };
+  auto eq_prov = [&](const gs::api::ActionProvenance& a, const gs::api::ActionProvenance& b) {
+    if (a.merging_threshold != b.merging_threshold || a.sources.size() != b.sources.size()) return false;
+    for (size_t i = 0; i < a.sources.size(); ++i)
+      if (!eq_src(a.sources[i], b.sources[i])) return false;
+    return true;
+  };
+  auto find_outline_node = [](const gs::api::TreeOutline& o, const std::string& path) -> const gs::api::OutlineNode* {
+    for (const auto& n : o.nodes)
+      if (n.path == path) return &n;
+    return nullptr;
+  };
+
+  // Turn spot (pot 100, stack 400):
+  //  - OOP turn bet "50, 50c, 45" with merging 0.15 -> B50 from "50" & "50c" direct + "45" merged!
+  //  - IP turn raise "2.8x, 45, e" -> R162 from "e" direct + "2.8x" & "45" merged!
+  //  - Edit 0: add_size "75" at "-" -> B75 (kEditAddSize, edit_index 0, expr "75")!
+  //  - Edit 1: replace_sizes "70" at "X" (scope node) with allin_threshold_pct_stack = 67 -> A400? Wait:
+  //    at stack 400, 67% = 268, so "300" (300 chips > 268) becomes A400 via kAllInThreshold!
+  //  - Also test river allin_threshold_pct_stack = 67 where "80" on pot 200 (after B50/C) -> 160 + 50 = 210,
+  //    or at X/B200/C/D* (pot 500, stack 200) -> 80% = 400 >= 200, and at "-" with edit 1 "280c" -> 280 > 268 -> A400!
+  json s = json::parse(
+      R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
+      R"("players":[{"id":"BB","role":"OOP","stack":400},{"id":"BTN","role":"IP","stack":400}],)"
+      R"("start":{"street":"turn","board":"QsJh2h8d","pot":100},)"
+      R"("ranges":{"BB":"AA,KK,KQs,JTs","BTN":"QQ,JJ,AKs,98s"},)"
+      R"("tree":{"kind":"sizes","syntax":"pio","sizes":{)"
+      R"("turn":[{"seat":"BB","bet":"50, 50c, 45","raise":"3x"},{"seat":"BTN","bet":"50","raise":"2.8x, 45, e"}],)"
+      R"("river":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}]},)"
+      R"("add_allin_spr":0,"force_allin_spr":0,"merging":0.15,"allin_threshold_pct_stack":67,)"
+      R"("raise_cap":[2,1,1],"cap_mode":"limit",)"
+      R"("edits":[{"op":"add_size","at":"-","size":"75"},)"
+      R"({"op":"replace_sizes","at":"X","bet":"280c","scope":"node"}]}})");
+  const std::string spot_str = s.dump();
+
+  const auto desc = gs::api::describe_tree(spot_str, "-", -1);
+  CHECK(desc.status.ok());
+  const auto* root = find_outline_node(desc.outline, "-");
+  CHECK(root != nullptr);
+  CHECK_EQ(root->actions.size(), size_t(3));  // X, B50, B75
+  CHECK_EQ(root->action_provenance.size(), size_t(3));
+  CHECK(root->action_provenance[0].sources.empty());  // X
+  // B50: two direct expressions ("50", "50c") + one merged expression ("45") with merging_threshold 0.15!
+  const auto& b50 = root->action_provenance[1];
+  CHECK_NEAR(b50.merging_threshold, 0.15, 1e-12);
+  CHECK_EQ(b50.sources.size(), size_t(3));
+  CHECK(b50.sources[0].kind == gs::api::SizeSourceKind::kConfigBet && b50.sources[0].street == gs::api::Street::kTurn &&
+        b50.sources[0].seat == 0 && b50.sources[0].expr == "50" && !b50.sources[0].merged &&
+        b50.sources[0].original_amount == 50 && b50.sources[0].edit_index == -1);
+  CHECK(b50.sources[1].expr == "50c" && !b50.sources[1].merged && b50.sources[1].original_amount == 50);
+  CHECK(b50.sources[2].expr == "45" && b50.sources[2].merged && b50.sources[2].original_amount == 45);
+  // B75: E8-added line (edit 0, expr "75")!
+  const auto& b75 = root->action_provenance[2];
+  CHECK_EQ(b75.sources.size(), size_t(1));
+  CHECK(b75.sources[0].kind == gs::api::SizeSourceKind::kEditAddSize && b75.sources[0].expr == "75" &&
+        b75.sources[0].edit_index == 0 && b75.sources[0].original_amount == 75);
+
+  // B50 -> IP facing B50: R162 from "e" + merged "2.8x", "45"!
+  const auto* b50_node = find_outline_node(desc.outline, "B50");
+  CHECK(b50_node != nullptr && b50_node->actions.size() == 3 && b50_node->actions[2].token == "R162");
+  const auto& r162 = b50_node->action_provenance[2];
+  CHECK_NEAR(r162.merging_threshold, 0.15, 1e-12);
+  CHECK_EQ(r162.sources.size(), size_t(3));
+  CHECK(r162.sources[0].kind == gs::api::SizeSourceKind::kConfigRaise && r162.sources[0].seat == 1 &&
+        r162.sources[0].expr == "e" && !r162.sources[0].merged);
+  CHECK(r162.sources[1].expr == "2.8x" && r162.sources[1].merged && r162.sources[1].original_amount == 140);
+  CHECK(r162.sources[2].expr == "45" && r162.sources[2].merged && r162.sources[2].original_amount == 140);
+
+  // X -> IP replaced sizes with "280c" (edit 1), promoted to A400 by allin_threshold_pct_stack (67% of 400 = 268)!
+  const auto* x_node = find_outline_node(desc.outline, "X");
+  CHECK(x_node != nullptr && x_node->actions.size() == 2 && x_node->actions[1].token == "A400");
+  const auto& a400 = x_node->action_provenance[1];
+  CHECK_EQ(a400.sources.size(), size_t(2));
+  CHECK(a400.sources[0].kind == gs::api::SizeSourceKind::kEditReplaceSizes && a400.sources[0].expr == "280c" &&
+        a400.sources[0].edit_index == 1 && a400.sources[0].original_amount == 280);
+  CHECK(a400.sources[1].kind == gs::api::SizeSourceKind::kAllInThreshold && a400.sources[1].expr.empty());
+
+  // Round-trip through build -> live outline -> Standard & Full save -> open (default & browse-only) -> Save As ->
+  // Full continue -> outline: every single node's action_provenance matches describe_tree identically!
+  const std::string f_std = tmp_file("e8b_std.isol");
+  const std::string f_full = tmp_file("e8b_full.isol");
+  const std::string f_saveas = tmp_file("e8b_saveas.isol");
+  const std::string f_legacy = tmp_file("e8b_legacy.isol");
+
+  auto check_outline_matches = [&](const gs::api::TreeOutline& got) {
+    CHECK(got.status.ok() && got.nodes.size() == desc.outline.nodes.size());
+    for (size_t i = 0; i < got.nodes.size() && i < desc.outline.nodes.size(); ++i) {
+      CHECK_EQ(got.nodes[i].action_provenance.size(), desc.outline.nodes[i].action_provenance.size());
+      for (size_t a = 0; a < got.nodes[i].action_provenance.size(); ++a)
+        CHECK(eq_prov(got.nodes[i].action_provenance[a], desc.outline.nodes[i].action_provenance[a]));
+    }
+  };
+
+  gs::api::Status st;
+  {
+    JobRef job(gs::api::job_create("hu_postflop", st));
+    CHECK(st.ok() && bool(job));
+    CHECK(job->build(spot_str, cpu_opts(true, 2)).ok());
+    CHECK(wait_state(*job.p, gs::api::JobState::kReady).state == gs::api::JobState::kReady);
+    gs::api::Targets t;
+    t.target_metric = 0;
+    t.max_iterations = 4;
+    CHECK(job->go(t).ok());
+    CHECK(wait_state(*job.p, gs::api::JobState::kFinished).state == gs::api::JobState::kFinished);
+    SolRef live(job->solution());
+    CHECK(bool(live));
+    check_outline_matches(live->outline("-", -1));
+    CHECK(job->save(f_std, gs::api::SaveMode::kStandard).status.ok());
+    CHECK(job->save(f_full, gs::api::SaveMode::kFull).status.ok());
+  }
+
+  for (const std::string& f : {f_std, f_full}) {
+    for (int32_t mode : {gs::api::kLoadDefault, gs::api::kLoadBrowseOnly}) {
+      SolRef loaded(gs::api::solution_open(f, mode, st));
+      CHECK(st.ok() && bool(loaded));
+      if (loaded) check_outline_matches(loaded->outline("-", -1));
+    }
+  }
+  // Save As preserves tree_provenance.
+  {
+    SolRef loaded(gs::api::solution_open(f_full, gs::api::kLoadDefault, st));
+    CHECK(bool(loaded) && loaded->save(f_saveas, gs::api::SaveMode::kStandard).status.ok());
+    SolRef reopened(gs::api::solution_open(f_saveas, gs::api::kLoadBrowseOnly, st));
+    CHECK(bool(reopened));
+    if (reopened) check_outline_matches(reopened->outline("-", -1));
+  }
+  // Full continue via build_from_file preserves entered expression text ("50", "45", "2.8x", "e") too!
+  {
+    JobRef job(gs::api::job_create("hu_postflop", st));
+    CHECK(job->build_from_file(f_full, cpu_opts(true, 2)).ok());
+    CHECK(wait_state(*job.p, gs::api::JobState::kReady).state == gs::api::JobState::kReady);
+    SolRef resumed(job->solution());
+    CHECK(bool(resumed));
+    if (resumed) check_outline_matches(resumed->outline("-", -1));
+  }
+
+  // Older file without `tree_provenance` optional section -> action_provenance is empty ("unknown").
+  {
+    const gs::spot::HuSpot hs = gs::spot::compile(spot_str);
+    const gs::ActionTree tree(hs.tree);
+    gs::CpuSolverOptions co;
+    co.use_isomorphism = true;
+    co.num_threads = 2;
+    gs::CpuSolver solver(tree, hs.board, hs.hands, co);
+    solver.iterate(4);
+    gs::solfile::StandardInput in;
+    in.solver = &solver;
+    in.isomorphism = true;
+    in.spot_json = gs::api::check_spot(spot_str).normalized_json;
+    in.solution_id = "0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2d";
+    CHECK(gs::solfile::save_standard(f_legacy, in).status.ok());
+
+    SolRef legacy(gs::api::solution_open(f_legacy, gs::api::kLoadBrowseOnly, st));
+    CHECK(st.ok() && bool(legacy));
+    if (legacy) {
+      const auto lo = legacy->outline("-", -1);
+      CHECK(lo.status.ok() && lo.nodes.size() == desc.outline.nodes.size());
+      for (const auto& n : lo.nodes) CHECK(n.action_provenance.empty());  // absent = unknown
+    }
+  }
+
+  for (const auto& f : {f_std, f_full, f_saveas, f_legacy}) std::remove(f.c_str());
+}

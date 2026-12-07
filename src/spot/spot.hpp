@@ -33,6 +33,7 @@ struct SizeExpr {
   double num = 0;  // kPotRelative: percent; kPrevBetRelative: multiple; kConstant: chips (display units);
                    // kGeometric: cap in percent (0 = uncapped)
   int count = 0;   // kGeometric: streets (0 = street default); kConstant: per-size raise cap (0 = none)
+  std::string text;  // trimmed expression as entered ("52", "e", "3x", "2.8x", ...) for provenance (E8b)
 };
 struct SizeList {
   std::vector<SizeExpr> items;

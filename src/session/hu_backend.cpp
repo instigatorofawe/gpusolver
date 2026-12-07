@@ -114,7 +114,14 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
       throw std::invalid_argument("/ranges/" + spot_.seat_ids[size_t(p)] + ": no combo left on this board");
   }
 
-  if (resume) resume_step([&] { solfile::verify_tree_and_hands(*resume, *tree_, hands); });
+  if (resume) {
+    resume_step([&] {
+      solfile::verify_tree_and_hands(*resume, *tree_, hands);
+      // Restore stored bet-size provenance (E8b) if present so entered size texts survive resume/re-save.
+      if (const solfile::SectionRef* tp = resume->find("tree_provenance"))
+        solfile::load_tree_provenance(solfile::read_section(*resume, *tp), *tree_);
+    });
+  }
   {
     // Tree statistics before the (possibly multi-second) allocation; the river board count is the layout's
     // (canonical boards with isomorphism), enumerated without building the solver.
@@ -260,6 +267,10 @@ std::string HuBackend::provenance_json() const {
   return s + "}";
 }
 
+std::string HuBackend::tree_provenance_json() const {
+  return tree_ && tree_->has_provenance() ? solfile::tree_provenance_section(*tree_) : std::string();
+}
+
 // Save hook (E7a writer): Standard only; atomic (solfile::save_standard). The provenance records the effective
 // backend and the engine options as requested.
 api::SaveResult HuBackend::save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) {
@@ -278,6 +289,11 @@ api::SaveResult HuBackend::save(const std::string& file, api::SaveMode mode, con
     throw;
   } catch (const std::exception&) {  // the optional sections never block a save
     extras.optional.clear();
+  }
+  // Bet-size provenance (E8b; gs.tree_provenance/1): optional section so reopened files keep provenance.
+  if (tree_ && tree_->has_provenance()) {
+    std::string tp = solfile::tree_provenance_section(*tree_);
+    if (!tp.empty()) extras.optional.push_back({"tree_provenance", "json", "", std::move(tp)});
   }
   // Node locks (E10; gsol_format.md §4.6 addition): the gs.locks/1 document in effect, so a continued Full save
   // keeps solving the locked game and a loaded file reports its locks.

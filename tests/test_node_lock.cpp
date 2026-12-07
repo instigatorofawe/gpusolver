@@ -485,3 +485,108 @@ TEST(node_lock_converged_strategy_is_a_fixed_point) {
   CHECK(e1 <= e0 + 1e-6 * pot);
   CHECK(e2 < std::max(2 * e0, 1e-3 * pot));
 }
+
+TEST(node_lock_unlocked_sets_strategy_and_evolves) {
+  // E10b: locked = false writes a strategy once (cum + CFV-scaled regrets) without holding rows locked.
+  // 1. Turn spot on cpu and ref (iso = false, true): right after set_locks, average and current strategies match
+  //    the set strategy bitwise, locked_rows() == 0, current_values() and unconstrained best_response_values()
+  //    match brute force; after further iterations the unlocked rows evolve.
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(brute_turn_config());
+  const auto hands = hands_for(kBruteOop, kBruteIp, board);
+  const double pot = tree.config().starting_pot;
+  for (const bool iso : {false, true}) {
+    for (const bool use_ref : {false, true}) {
+      std::unique_ptr<Solver> s;
+      if (use_ref) s = std::make_unique<RefSolver>(tree, board, hands, lk_ref(iso));
+      else s = std::make_unique<CpuSolver>(tree, board, hands, lk_cpu(iso));
+      s->iterate(4);  // start from non-zero state
+      std::vector<Solver::NodeLock> edits = make_locks(*s, [](uint32_t n) { return n == 0; }, nullptr, 101);
+      for (auto& e : make_locks(*s, [&](uint32_t n) { return tree.node(n).street == Street::kRiver && tree.node(n).player == 1; },
+                                alternate_hands, 102))
+        edits.push_back(std::move(e));
+      for (auto& e : edits) e.locked = false;
+      s->set_locks(edits);
+      CHECK_EQ(s->locked_rows(), size_t(0));
+      const LockedView v0 = locked_view(*s, edits);
+      CHECK(same_floats(v0.avg, v0.cur));
+      CHECK(lock_input_diff(*s, edits) < 1e-6);
+      if (!iso) {
+        BruteForce bf(tree, board, hands);
+        bf.use_profile_of(*s);
+        const BruteForce::Result want = bf.evaluate();
+        const RootValues rv = s->root_values();
+        const auto br = s->best_response_values();
+        for (int p = 0; p < 2; ++p) {
+          double worst_ev = 0;
+          for (size_t i = 0; i < rv.ev[size_t(p)].size(); ++i)
+            worst_ev = std::max(worst_ev, std::fabs(double(rv.ev[size_t(p)][i]) - want.ev[size_t(p)][i]));
+          CHECK(worst_ev < 2e-5 * pot);
+        }
+        CHECK_NEAR(br[0], want.br[0], 2e-6 * pot);
+        CHECK_NEAR(br[1], want.br[1], 2e-6 * pot);
+      }
+      s->iterate(12);
+      const LockedView v1 = locked_view(*s, edits);
+      CHECK_EQ(s->locked_rows(), size_t(0));
+      CHECK(!same_floats(v0.avg, v1.avg));
+      CHECK(!same_floats(v0.cur, v1.cur));
+      double max_move = 0;
+      for (size_t i = 0; i < v0.avg.size(); ++i) max_move = std::max(max_move, std::fabs(double(v1.avg[i]) - v0.avg[i]));
+      CHECK(max_move > 1e-2);
+    }
+  }
+  // 2. Mixed locked = true and locked = false on the same node: later entry overrides both values and lock state.
+  CpuSolver s(tree, board, hands, lk_cpu(false));
+  const NodeRef root{0, 0};
+  const int k = tree.node(0).num_children, nh = s.num_hands(0);
+  const std::vector<uint8_t> alt = alternate_hands(0, nh);
+  size_t n_alt = 0;
+  for (uint8_t x : alt) n_alt += x != 0;
+  Solver::NodeLock a{root, lock_strategy(k, nh, 11), {}, true};
+  Solver::NodeLock b{root, lock_strategy(k, nh, 12), alt, false};
+  s.set_locks({a, b});
+  CHECK_EQ(s.locked_rows(), size_t(nh) - n_alt);
+  auto cur_strat = [&](NodeRef at) {
+    std::vector<float> out(size_t(k) * size_t(nh));
+    s.current_strategy(at, out.data());
+    return out;
+  };
+  const std::vector<float> avg0 = s.average_strategy(root), cur0 = cur_strat(root);
+  CHECK(same_floats(avg0, cur0));
+  s.iterate(15);
+  const std::vector<float> avg1 = s.average_strategy(root), cur1 = cur_strat(root);
+  bool unlocked_moved = false;
+  for (int i = 0; i < nh; ++i) {
+    for (int x = 0; x < k; ++x) {
+      const size_t idx = size_t(x) * nh + i;
+      if (!alt[size_t(i)]) {
+        CHECK(avg1[idx] == avg0[idx]);
+        CHECK(cur1[idx] == cur0[idx]);
+      } else if (std::fabs(avg1[idx] - avg0[idx]) > 1e-3f) {
+        unlocked_moved = true;
+      }
+    }
+  }
+  CHECK(unlocked_moved);
+  // Reverse order: locked = false first, then locked = true on alt hands.
+  a.locked = false;
+  b.locked = true;
+  s.set_locks({a, b});
+  CHECK_EQ(s.locked_rows(), n_alt);
+  const std::vector<float> avg2 = s.average_strategy(root);
+  s.iterate(15);
+  const std::vector<float> avg3 = s.average_strategy(root);
+  bool unlocked_moved2 = false;
+  for (int i = 0; i < nh; ++i) {
+    for (int x = 0; x < k; ++x) {
+      const size_t idx = size_t(x) * nh + i;
+      if (alt[size_t(i)]) {
+        CHECK(avg3[idx] == avg2[idx]);
+      } else if (std::fabs(avg3[idx] - avg2[idx]) > 1e-3f) {
+        unlocked_moved2 = true;
+      }
+    }
+  }
+  CHECK(unlocked_moved2);
+}

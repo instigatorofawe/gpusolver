@@ -49,6 +49,10 @@ void quantize_u16(const float* p, size_t stride, int k, uint16_t* q);
 
 // ---- Sections
 std::string tree_section(const ActionTree& tree);
+// Bet-size provenance optional section (E8b; codec "json", gs.tree_provenance/1). Empty when !tree.has_provenance().
+std::string tree_provenance_section(const ActionTree& tree);
+// Parses gs.tree_provenance/1 JSON and attaches it to `tree` (validates schema, pool, node count). Throws FormatError.
+void load_tree_provenance(const std::string& bytes, ActionTree& tree);
 std::string hands_section(const std::array<std::vector<Hole>, 2>& hands, const std::array<std::vector<float>, 2>& weights);
 // Board instances (§4.3); empty for a river-rooted tree (no chance nodes).
 std::string boards_section(const TreeLayout& layout);

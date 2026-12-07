@@ -3,10 +3,15 @@
 //
 // Document (JSON):
 //   {"schema":"gs.locks/1", "isomorphism":"reject" | "apply_to_class",
-//    "locks":[{"path":..., "all_runouts":false, "actions":[...], "strategy":[[1326], ...], "combos":[1326]}]}
+//    "locks":[{"path":..., "all_runouts":false, "lock":true, "actions":[...], "strategy":[[1326], ...],
+//              "combos":[1326]}]}
 // - path: a concrete path (canonical, Pio node id or isolver:// link; resolved like every query, through
 //   isomorphic cards) naming one decision node instance, or with all_runouts a canonical path whose deal steps
 //   may be "D*" (every deal step reads as D*: every instance of the template node).
+// - lock (optional, default true): when false, the strategy is written once (cumulative strategy and regrets set
+//   consistently so the next iterations start from it and evolve freely) and is not kept in get_locks() or the
+//   saved file's locks section (combos it releases are cut from earlier lock:true entries; a single-board
+//   lock:false releasing combos of an earlier all_runouts lock:true is an error: the kept set could not say it).
 // - strategy: one row of 1326 values per action (the node's action order, display suits, combos.hpp order);
 //   each locked combo's row is normalized. A combo whose row is all zero is not locked (so a row block copied
 //   from a node view, with zeros for combos out of range or blocked, needs no mask).
@@ -23,9 +28,11 @@
 //      the solve treats as a symmetry on the lock instance's board (board_swaps; any street, river included): the
 //      reach into isomorphic, shared subtrees would become asymmetric, violating the solver's symmetry premise.
 //      Refused under both "reject" and "apply_to_class".
-//   Rows count as invariant when normalized frequencies differ by at most kSymmetryTolerance (a solve's own
-//   strategy is that close to symmetric, not bitwise).
-// Either way the result reports the conflicts and the arena bytes of a rebuild without isomorphism.
+//   Rows within kSymmetryTolerance across an interchangeable suit orbit are accepted and symmetrized exactly
+//   (averaged across the full suit-permutation orbit and renormalized in float) before storing and applying; the
+//   largest adjustment per lock is reported in LockResult::max_symmetry_adjustment.
+// Either way the result reports the conflicts and the arena bytes of a rebuild without isomorphism (unless the
+// document has errors, in which case only errors are returned).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -56,6 +63,7 @@ struct DocError : std::invalid_argument {
 struct ParsedLock {
   std::string path;
   bool all_runouts = false;
+  bool lock = true;                      // false = write once without locking (E10b)
   std::vector<std::string> actions;      // optional guard
   std::vector<std::vector<float>> rows;  // k x 1326
   std::vector<uint8_t> combos;           // 1326 or empty
@@ -76,6 +84,10 @@ ParsedLock parse_lock_entry(const json::Value& l, const std::string& at) {
   if (const json::Value* ar = l.opt("all_runouts")) {
     if (!ar->is_bool()) throw DocError("gs.locks: all_runouts must be a boolean", at + "/all_runouts");
     p.all_runouts = ar->b;
+  }
+  if (const json::Value* lk = l.opt("lock")) {
+    if (!lk->is_bool()) throw DocError("gs.locks: lock must be a boolean", at + "/lock");
+    p.lock = lk->b;
   }
   if (const json::Value* acts = l.opt("actions")) {
     if (!acts->is_array()) throw DocError("gs.locks: actions must be an array of strings", at + "/actions");
@@ -289,10 +301,30 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
   }
 
   std::vector<Solver::NodeLock> out;
-  std::map<std::pair<uint32_t, int>, std::vector<uint8_t>> rows_by_instance;  // locked hands per instance
-  bool unresolvable_conflict = false;
+  // Final per-hand state per instance: 0 = untouched, 1 = locked (lock: true), 2 = unlocked (lock: false).
+  std::map<std::pair<uint32_t, int>, std::vector<uint8_t>> rows_by_instance;
+  struct ResolvedMeta {
+    uint32_t node = UINT32_MAX;
+    int board = -1;
+    std::array<uint8_t, 4> perm{0, 1, 2, 3};
+    bool all_runouts = false;
+    bool lock = true;
+    bool valid = false;
+  };
+  std::vector<ResolvedMeta> meta(doc.locks.size());
+  r.max_symmetry_adjustment.assign(doc.locks.size(), 0.0);
+  int32_t first_unresolvable_lock = -1;
+  size_t unresolvable_count = 0;
+
+  auto locked_combo_of = [](const ParsedLock& pl, int c) -> bool {
+    if (!pl.combos.empty() && !pl.combos[size_t(c)]) return false;
+    double sum = 0;
+    for (size_t a = 0; a < pl.rows.size(); ++a) sum += pl.rows[a][size_t(c)];
+    return sum > 0;
+  };
+
   for (size_t li = 0; li < doc.locks.size(); ++li) {
-    const ParsedLock& pl = doc.locks[li];
+    ParsedLock& pl = doc.locks[li];
     const std::string at = "/locks/" + std::to_string(li);
     if (pl.error) {
       r.errors.push_back({int32_t(li), *pl.error});
@@ -389,6 +421,10 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
         continue;
       }
     }
+    meta[li] = {node, insts.size() == 1 && !pl.all_runouts ? insts[0].board : -1,
+                insts.size() == 1 && !pl.all_runouts ? insts[0].perm : std::array<uint8_t, 4>{0, 1, 2, 3},
+                pl.all_runouts, pl.lock, true};
+
     // Conflicts (specific lock): a dealt card whose solved instance also stands for other cards.
     if (walk && iso) {
       for (size_t s = 0; s < walk->steps.size(); ++s) {
@@ -417,35 +453,84 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
         break;  // one dealt-card conflict per lock
       }
     }
-    auto locked_combo = [&](int c) {
-      if (!pl.combos.empty() && !pl.combos[size_t(c)]) return false;
-      double sum = 0;
-      for (int a = 0; a < k; ++a) sum += pl.rows[size_t(a)][size_t(c)];
-      return sum > 0;
-    };
+    auto locked_combo = [&](int c) { return locked_combo_of(pl, c); };
+
     // Invariance under the suit swaps that the solve treats as symmetries on the instance's board: asymmetric rows or
     // combo masks would make the reach into isomorphic (shared) subtrees asymmetric, which "apply_to_class" cannot
-    // resolve.
+    // resolve. Accepted rows (within kSymmetryTolerance across each suit-permutation orbit) are symmetrized exactly
+    // by averaging over the full orbit and renormalizing in float before storing and applying (E10b).
     bool board_conflict = false;
+    std::set<std::pair<int, int>> board_pair_set;
     if (iso) {
       constexpr std::array<uint8_t, 4> kId{0, 1, 2, 3};
+      std::array<int, 4> cls{0, 1, 2, 3};
       for (const Inst& in : insts) {
         const auto swaps = board_swaps(L, n.street, in.board);
         if (swaps.empty()) continue;
         const auto inv = inverse(in.perm);
-        const CardMask bm = instance_mask(L, n.street, in.board);
         for (const auto& [s1, s2] : swaps) {
-          const auto sw = suit_swap(s1, s2);
+          int ds1 = inv[size_t(s1)], ds2 = inv[size_t(s2)];
+          if (ds1 > ds2) std::swap(ds1, ds2);
+          const int x = cls[size_t(ds1)], y = cls[size_t(ds2)];
+          if (x != y)
+            for (int& v : cls)
+              if (v == y) v = x;
+        }
+      }
+      std::vector<std::pair<int, int>> all_pairs;
+      for (int a = 0; a < 4; ++a)
+        for (int z = a + 1; z < 4; ++z)
+          if (cls[size_t(a)] == cls[size_t(z)]) {
+            all_pairs.push_back({a, z});
+            board_pair_set.insert({a, z});
+          }
+      if (!all_pairs.empty()) {
+        std::vector<std::array<uint8_t, 4>> group;
+        std::array<uint8_t, 4> p{0, 1, 2, 3};
+        do {
+          bool ok = true;
+          for (int s = 0; s < 4; ++s) ok = ok && cls[size_t(p[size_t(s)])] == cls[size_t(s)];
+          if (ok) group.push_back(p);
+        } while (std::next_permutation(p.begin(), p.end()));
+
+        // Display-suit board mask and range check for this lock.
+        CardMask display_bm = mask_of(spot_.board);
+        std::array<uint8_t, 4> disp_to_solved = kId;
+        if (!pl.all_runouts && !insts.empty()) {
+          disp_to_solved = insts[0].perm;
+          const auto inv = inverse(disp_to_solved);
+          display_bm = 0;
+          const BoardInstance& bi = L.board(n.street, insts[0].board);
+          for (int j = 0; j < bi.num_cards; ++j) display_bm |= card_bit(permute_suit(bi.cards[j], inv));
+        }
+        auto in_range_display = [&](int d) -> bool {
+          const Hole h = combo_hole(d);
+          const Hole sh = disp_to_solved == kId ? h : permute_suit(h, disp_to_solved);
+          return hidx[size_t(actor)][size_t(combo_index(sh))] >= 0;
+        };
+        auto record_board_conflict = [&](int ds1, int ds2) {
+          if (ds1 > ds2) std::swap(ds1, ds2);
+          api::LockConflict c;
+          c.lock = int32_t(li);
+          c.path = pl.path;
+          c.solved_path = solved_path;
+          c.reason = std::string("the strategy differs between suits ") + "cdhs"[ds1] + " and " + "cdhs"[ds2] +
+                     ", which this isomorphic solve treats as interchangeable here (rebuild without isomorphism)";
+          r.conflicts.push_back(std::move(c));
+          board_conflict = true;
+          if (first_unresolvable_lock < 0) first_unresolvable_lock = int32_t(li);
+          ++unresolvable_count;
+        };
+
+        // 1. Check single transpositions first (identifies the exact disagreeing pair of display suits).
+        for (const auto& [ds1, ds2] : all_pairs) {
+          const auto sw = suit_swap(ds1, ds2);
           bool same = true;
-          for (int i = 0; i < nh && same; ++i) {
-            const Hole h = solver_->hands(actor)[size_t(i)];
-            if (overlaps(h.mask(), bm)) continue;
-            const Hole h2 = permute_suit(h, sw);
-            if (overlaps(h2.mask(), bm) || hidx[size_t(actor)][size_t(combo_index(h2))] < 0) continue;
-            const int d1 = combo_index(in.perm == kId ? h : permute_suit(h, inv));
-            const int d2 = combo_index(in.perm == kId ? h2 : permute_suit(h2, inv));
-            if (d1 == d2) continue;
-            const bool lc = locked_combo(d1), ld = locked_combo(d2);
+          for (int c = 0; c < kNumCombos && same; ++c) {
+            if (overlaps(combo_mask(c), display_bm) || !in_range_display(c)) continue;
+            const int d = combo_index(permute_suit(combo_hole(c), sw));
+            if (d == c || overlaps(combo_mask(d), display_bm) || !in_range_display(d)) continue;
+            const bool lc = locked_combo(c), ld = locked_combo(d);
             if (lc != ld) {
               same = false;
               break;
@@ -453,35 +538,130 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
             if (!lc) continue;
             double sc = 0, sd = 0;
             for (int a = 0; a < k; ++a) {
-              sc += pl.rows[size_t(a)][size_t(d1)];
-              sd += pl.rows[size_t(a)][size_t(d2)];
+              sc += pl.rows[size_t(a)][size_t(c)];
+              sd += pl.rows[size_t(a)][size_t(d)];
             }
             for (int a = 0; a < k && same; ++a)
-              same = std::fabs(pl.rows[size_t(a)][size_t(d1)] / sc - pl.rows[size_t(a)][size_t(d2)] / sd) <=
+              same = std::fabs(pl.rows[size_t(a)][size_t(c)] / sc - pl.rows[size_t(a)][size_t(d)] / sd) <=
                      kSymmetryTolerance;
           }
           if (!same) {
-            int ds1 = inv[size_t(s1)], ds2 = inv[size_t(s2)];
-            if (ds1 > ds2) std::swap(ds1, ds2);
-            api::LockConflict c;
-            c.lock = int32_t(li);
-            c.path = pl.path;
-            c.solved_path = solved_path;
-            c.reason = std::string("the strategy differs between suits ") + "cdhs"[ds1] + " and " + "cdhs"[ds2] +
-                       ", which this isomorphic solve treats as interchangeable here (rebuild without isomorphism)";
-            r.conflicts.push_back(std::move(c));
-            board_conflict = true;
-            unresolvable_conflict = true;
+            record_board_conflict(ds1, ds2);
             break;
           }
         }
-        if (board_conflict) break;
+
+        // 2. Check full orbit diameter (catches 3-cycles on monotone boards) and symmetrize accepted orbits.
+        if (!board_conflict) {
+          std::array<uint8_t, kNumCombos> visited{};
+          double max_adj = 0.0;
+          std::vector<double> avg(size_t(k), 0.0);
+          std::vector<float> sym_f(size_t(k), 0.f);
+          std::vector<std::vector<double>> p_orig;
+          p_orig.reserve(group.size());
+
+          // First verify full orbit diameters before mutating pl.rows.
+          for (int c = 0; c < kNumCombos && !board_conflict; ++c) {
+            if (visited[size_t(c)] || overlaps(combo_mask(c), display_bm) || !in_range_display(c)) continue;
+            int orbit[24];
+            int n_orb = 0;
+            for (const auto& g : group) {
+              const int d = combo_index(permute_suit(combo_hole(c), g));
+              if (overlaps(combo_mask(d), display_bm) || !in_range_display(d)) continue;
+              bool seen = false;
+              for (int j = 0; j < n_orb; ++j)
+                if (orbit[j] == d) {
+                  seen = true;
+                  break;
+                }
+              if (!seen) orbit[n_orb++] = d;
+            }
+            for (int j = 0; j < n_orb; ++j) visited[size_t(orbit[j])] = 1;
+            if (n_orb <= 1) continue;
+            const bool lc0 = locked_combo(orbit[0]);
+            for (int j = 1; j < n_orb && !board_conflict; ++j)
+              if (locked_combo(orbit[j]) != lc0) record_board_conflict(all_pairs[0].first, all_pairs[0].second);
+            if (board_conflict || !lc0) continue;
+            for (int a = 0; a < k && !board_conflict; ++a) {
+              double lo = 1e300, hi = -1e300;
+              for (int j = 0; j < n_orb; ++j) {
+                const int d = orbit[j];
+                double sc = 0;
+                for (int x = 0; x < k; ++x) sc += pl.rows[size_t(x)][size_t(d)];
+                const double pv = double(pl.rows[size_t(a)][size_t(d)]) / sc;
+                lo = std::min(lo, pv);
+                hi = std::max(hi, pv);
+              }
+              if (hi - lo > kSymmetryTolerance) record_board_conflict(all_pairs[0].first, all_pairs[0].second);
+            }
+          }
+
+          // Exact orbit symmetrization for accepted locks.
+          if (!board_conflict) {
+            visited.fill(0);
+            for (int c = 0; c < kNumCombos; ++c) {
+              if (visited[size_t(c)] || overlaps(combo_mask(c), display_bm) || !in_range_display(c)) continue;
+              int orbit[24];
+              int n_orb = 0;
+              for (const auto& g : group) {
+                const int d = combo_index(permute_suit(combo_hole(c), g));
+                if (overlaps(combo_mask(d), display_bm) || !in_range_display(d)) continue;
+                bool seen = false;
+                for (int j = 0; j < n_orb; ++j)
+                  if (orbit[j] == d) {
+                    seen = true;
+                    break;
+                  }
+                if (!seen) orbit[n_orb++] = d;
+              }
+              std::sort(orbit, orbit + n_orb);
+              for (int j = 0; j < n_orb; ++j) visited[size_t(orbit[j])] = 1;
+              if (n_orb <= 1 || !locked_combo(orbit[0])) continue;
+
+              // Fast path: already bit-for-bit identical across the orbit -> zero adjustment.
+              bool already_exact = true;
+              for (int j = 1; j < n_orb && already_exact; ++j)
+                for (int a = 0; a < k && already_exact; ++a)
+                  already_exact = pl.rows[size_t(a)][size_t(orbit[j])] == pl.rows[size_t(a)][size_t(orbit[0])];
+              if (already_exact) continue;
+
+              p_orig.assign(size_t(n_orb), std::vector<double>(size_t(k), 0.0));
+              std::fill(avg.begin(), avg.end(), 0.0);
+              for (int j = 0; j < n_orb; ++j) {
+                const int d = orbit[j];
+                double sc = 0;
+                for (int a = 0; a < k; ++a) sc += double(pl.rows[size_t(a)][size_t(d)]);
+                for (int a = 0; a < k; ++a) {
+                  p_orig[size_t(j)][size_t(a)] = double(pl.rows[size_t(a)][size_t(d)]) / sc;
+                  avg[size_t(a)] += p_orig[size_t(j)][size_t(a)];
+                }
+              }
+              float fsum = 0;
+              for (int a = 0; a < k; ++a) {
+                sym_f[size_t(a)] = float(avg[size_t(a)] / double(n_orb));
+                fsum += sym_f[size_t(a)];
+              }
+              if (fsum > 0)
+                for (int a = 0; a < k; ++a) sym_f[size_t(a)] /= fsum;
+              for (int j = 0; j < n_orb; ++j) {
+                const int d = orbit[j];
+                for (int a = 0; a < k; ++a) {
+                  pl.rows[size_t(a)][size_t(d)] = sym_f[size_t(a)];
+                  max_adj = std::max(max_adj, std::fabs(double(sym_f[size_t(a)]) - p_orig[size_t(j)][size_t(a)]));
+                }
+              }
+            }
+            r.max_symmetry_adjustment[li] = max_adj;
+          }
+        }
       }
     }
-    // All-runouts invariance under the swaps of isomorphic runouts above the node.
+    // All-runouts invariance under the swaps of isomorphic runouts above the node (for swaps not already covered
+    // by board_swaps).
     if (pl.all_runouts && iso && !board_conflict) {
       const CardMask root = mask_of(spot_.board);
       for (const auto& [s1, s2] : swaps_above[size_t(street_index(n.street))]) {
+        if (board_pair_set.count({s1, s2})) continue;
         const auto sw = suit_swap(s1, s2);
         bool same = true;
         for (int c = 0; c < kNumCombos && same; ++c) {
@@ -521,6 +701,7 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
       lk.at = {node, in.board};
       lk.strategy.assign(size_t(k) * size_t(nh), 0.f);
       lk.hands.assign(size_t(nh), 0);
+      lk.locked = pl.lock;
       const auto inv = inverse(in.perm);
       const CardMask bm = instance_mask(L, n.street, in.board);
       auto& rows = rows_by_instance[{node, in.board}];
@@ -532,19 +713,97 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
         const int d = combo_index(in.perm == std::array<uint8_t, 4>{0, 1, 2, 3} ? h : permute_suit(h, inv));
         if (!locked_combo(d)) continue;
         lk.hands[size_t(i)] = 1;
-        rows[size_t(i)] = 1;
+        rows[size_t(i)] = pl.lock ? uint8_t(1) : uint8_t(2);
         any = true;
         for (int a = 0; a < k; ++a) lk.strategy[size_t(a) * size_t(nh) + size_t(i)] = pl.rows[size_t(a)][size_t(d)];
       }
       if (any) out.push_back(std::move(lk));
     }
   }
+  // The persistent lock set, kept for get_locks() and saved files: the lock:true entries, with the combos a later
+  // lock:false entry releases on the same instance / template node cut from their combos (dropped when none is
+  // left); lock:false entries are dropped (their rows are written into the solver's state once). Re-applied, it
+  // must lock exactly the rows this document locks. One case cannot be kept that way: a single-board lock:false
+  // releasing combos that an earlier all_runouts lock:true holds (an all_runouts entry holds on every runout, and
+  // expanding it into one entry per runout would store a strategy block per board): refused as an error.
+  ParsedDoc persistent;
+  persistent.apply_to_class = doc.apply_to_class;
+  if (r.errors.empty()) {
+    constexpr std::array<uint8_t, 4> kId{0, 1, 2, 3};
+    for (size_t i = 0; i < doc.locks.size(); ++i) {
+      if (!meta[i].valid || !meta[i].lock) continue;
+      ParsedLock kept = doc.locks[i];
+      bool modified_mask = false;
+      for (size_t j = i + 1; j < doc.locks.size(); ++j) {
+        if (!meta[j].valid || meta[j].lock) continue;
+        if (meta[j].node != meta[i].node) continue;
+        const bool covers = meta[j].all_runouts || (!meta[i].all_runouts && meta[j].board == meta[i].board);
+        if (!covers) continue;
+        if (!modified_mask) {
+          std::vector<uint8_t> mask(size_t(kNumCombos), 0);
+          for (int c = 0; c < kNumCombos; ++c) mask[size_t(c)] = locked_combo_of(kept, c) ? 1 : 0;
+          kept.combos = std::move(mask);
+          modified_mask = true;
+        }
+        const auto inv_j = inverse(meta[j].perm);
+        for (int ci = 0; ci < kNumCombos; ++ci) {
+          if (!kept.combos[size_t(ci)]) continue;
+          Hole h = combo_hole(ci);
+          if (meta[i].perm != kId) h = permute_suit(h, meta[i].perm);
+          if (inv_j != kId) h = permute_suit(h, inv_j);
+          if (locked_combo_of(doc.locks[j], combo_index(h))) kept.combos[size_t(ci)] = 0;
+        }
+      }
+      if (modified_mask && std::find(kept.combos.begin(), kept.combos.end(), uint8_t(1)) == kept.combos.end()) continue;
+      // A single-board lock:false after this all_runouts entry: its instance's rows that end released (state 2)
+      // but that this entry (solved suits: all_runouts rows apply without a permutation) still locks.
+      if (meta[i].all_runouts) {
+        for (size_t j = i + 1; j < doc.locks.size(); ++j) {
+          if (!meta[j].valid || meta[j].lock || meta[j].all_runouts || meta[j].node != meta[i].node) continue;
+          const auto it = rows_by_instance.find({meta[j].node, meta[j].board});
+          if (it == rows_by_instance.end()) continue;
+          const int actor = tree.node(meta[j].node).player;
+          bool clash = false;
+          for (size_t h = 0; h < it->second.size() && !clash; ++h)
+            clash = it->second[h] == 2 && locked_combo_of(kept, combo_index(solver_->hands(actor)[h]));
+          if (clash)
+            r.errors.push_back(
+                {int32_t(j),
+                 {api::Code::kInvalidArgument,
+                  "gs.locks: lock " + std::to_string(j) + ": \"lock\": false on one runout cannot release combos that " +
+                      "the all_runouts lock " + std::to_string(i) +
+                      " holds on every runout (apply it to all runouts, or remove those combos from lock " +
+                      std::to_string(i) + ")",
+                  "/locks/" + std::to_string(j) + "/lock"}});
+        }
+      }
+      persistent.locks.push_back(std::move(kept));
+    }
+  }
+  // Review minor (a) (E10b): when a document has errors, return errors only (no conflict list, rebuild offer,
+  // byte estimates, counts, or symmetry adjustments).
+  if (!r.errors.empty()) {
+    r.status = r.errors.front().status;
+    r.instances = 0;
+    r.rows = 0;
+    r.unlocked_rows = 0;
+    r.conflicts.clear();
+    r.rebuild_offer = false;
+    r.bytes = 0;
+    r.bytes_without_isomorphism = 0;
+    r.max_symmetry_adjustment.clear();
+    return r;
+  }
   for (const auto& [key, rows] : rows_by_instance) {
-    int64_t n = 0;
-    for (const uint8_t x : rows) n += x;
-    if (n > 0) {
+    int64_t n_locked = 0, n_unlocked = 0;
+    for (const uint8_t x : rows) {
+      if (x == 1) ++n_locked;
+      else if (x == 2) ++n_unlocked;
+    }
+    if (n_locked + n_unlocked > 0) {
       ++r.instances;
-      r.rows += n;
+      r.rows += n_locked;
+      r.unlocked_rows += n_unlocked;
     }
   }
   if (!r.conflicts.empty()) {
@@ -559,21 +818,25 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
   } else {
     r.bytes = solver_->arena_bytes();
   }
-  if (!r.errors.empty()) {
-    r.status = r.errors.front().status;
-    return r;
-  }
-  if (!r.conflicts.empty() && (!doc.apply_to_class || unresolvable_conflict)) {
-    const std::string msg =
-        unresolvable_conflict
-            ? std::to_string(r.conflicts.size()) +
-                  " lock(s) differ between suits that the isomorphic solve treats as interchangeable: rebuild without "
-                  "isomorphism"
-            : std::to_string(r.conflicts.size()) +
-                  " lock(s) distinguish isomorphic cards: rebuild without isomorphism, or apply to the class "
-                  "(\"isomorphism\":\"apply_to_class\")";
-    r.status = {api::Code::kInvalidArgument, msg,
-                "/locks/" + std::to_string(r.conflicts.front().lock) + "/path"};
+  if (!r.conflicts.empty() && (!doc.apply_to_class || unresolvable_count > 0)) {
+    // Review minor (b) (E10b): under "apply_to_class", status and JSON pointer name the unresolvable conflict
+    // that the policy actually refused, not an earlier resolvable dealt-card conflict.
+    const bool by_unresolvable = unresolvable_count > 0 && doc.apply_to_class;
+    const int32_t bad_lock = by_unresolvable ? first_unresolvable_lock : r.conflicts.front().lock;
+    std::string msg;
+    if (by_unresolvable || unresolvable_count == r.conflicts.size()) {
+      msg = std::to_string(unresolvable_count) +
+            " lock(s) differ between suits that the isomorphic solve treats as interchangeable: rebuild without "
+            "isomorphism";
+    } else if (unresolvable_count > 0) {
+      msg = std::to_string(r.conflicts.size()) + " lock(s) have isomorphism conflicts (" +
+            std::to_string(unresolvable_count) + " differ between interchangeable suits): rebuild without isomorphism";
+    } else {
+      msg = std::to_string(r.conflicts.size()) +
+            " lock(s) distinguish isomorphic cards: rebuild without isomorphism, or apply to the class "
+            "(\"isomorphism\":\"apply_to_class\")";
+    }
+    r.status = {api::Code::kInvalidArgument, msg, "/locks/" + std::to_string(bad_lock) + "/path"};
     return r;
   }
   if (!apply) return r;
@@ -591,7 +854,7 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
   }
   r.applied = true;
   r.rows = int64_t(solver_->locked_rows());
-  locks_json_ = out.empty() ? std::string() : normalized_json(doc);
+  locks_json_ = persistent.locks.empty() || r.rows == 0 ? std::string() : normalized_json(persistent);
   measured_it_ = UINT32_MAX;  // the next measurement is the locked game's
   have_gain_ = false;
   if (values_ && values_->has_values()) value_pass();  // the locked strategies change the node values

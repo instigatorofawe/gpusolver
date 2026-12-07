@@ -191,16 +191,27 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
     const int t = eng.layout.parent_board(Street::kRiver, board);
     return board < eng.oplan.gpu_end[size_t(t)];
   }
-  // Strong guarantee (Solver::set_locks): the table is built and the device takes its copies (it may throw:
-  // memory) before the host's lock set and arena change; installing them cannot fail.
+  // Strong guarantee (Solver::set_locks): the tables are built and the device takes its persistent lock copies
+  // (it may throw: memory) before the host's lock set and arena change; installing them cannot fail.
+  // Unlocked one-shot writes (E10b, locked == false) on device boards sync shards to host first so untouched
+  // rows are preserved, write into the host arena, and mark device_stale (pushed before the next traversal or
+  // device evaluation).
   void set_locks(const std::vector<Solver::NodeLock>& l) {
-    gs::detail::LockTable t = eng.build_locks(l);
+    gs::detail::CpuEngine::BuiltLocks b = eng.build_locks(l);
     bool locked = false;
+    bool unlocked_on_dev = false;
     if (dev) {
+      for (const auto& e : b.unlocked.entries()) {
+        if (on_device(e.node, e.board)) {
+          unlocked_on_dev = true;
+          break;
+        }
+      }
+      if (unlocked_on_dev) ensure_host_current(kShardsAll);
       std::vector<std::pair<size_t, size_t>> r;
       std::vector<float> vals;
-      for (const auto& e : t.entries())
-        if (on_device(e.node, e.board)) t.ranges(e, r, &vals);
+      for (const auto& e : b.locked.entries())
+        if (on_device(e.node, e.board)) b.locked.ranges(e, r, &vals);
       locked = !r.empty();
       if constexpr (kLockHooks) {
         std::vector<ByteRange> rows;
@@ -214,8 +225,9 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
           throw std::logic_error("HybridSolver: this device cannot lock rows on its own boards");
       }
     }
-    eng.install_locks(std::move(t));
+    eng.install_locks(std::move(b));
     dev_locked = locked;
+    if (unlocked_on_dev) host_wrote_arena(kShardsAll);
   }
   // Best responses respect the locks (CpuEngine's kBestResponse); the device's evaluation kernels do not know
   // them, so with locked rows on the device's boards the best response runs every river board on the CPU (from

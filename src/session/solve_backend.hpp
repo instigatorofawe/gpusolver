@@ -80,6 +80,8 @@ class SolveBackend {
   virtual api::Capabilities capabilities() const = 0;
   virtual std::string spot_json() const = 0;        // normalized gs.spot/1
   virtual std::string provenance_json() const = 0;  // gs.sol/1 provenance object
+  // Bet-size provenance section (E8b; gs.tree_provenance/1 JSON, empty when unknown/unsupported).
+  virtual std::string tree_provenance_json() const { return {}; }
 
   // ---- Solve (Running state; between batches).
   virtual void set_performance(api::Performance perf, int32_t threads) = 0;
