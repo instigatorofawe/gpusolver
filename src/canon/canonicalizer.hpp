@@ -32,13 +32,17 @@ struct RoundSpec {
 
   constexpr RoundSpec() = default;
   constexpr RoundSpec(std::initializer_list<uint8_t> list) {
+    num_rounds = uint8_t(list.size() > 255 ? 255 : list.size());
+    size_t i = 0;
     for (uint8_t n : list) {
-      if (num_rounds < kMaxRounds) sizes[num_rounds++] = n;
+      if (i < kMaxRounds) sizes[i] = n;
+      ++i;
     }
   }
   constexpr int total_cards() const {
     int sum = 0;
-    for (int r = 0; r < num_rounds; ++r) sum += sizes[r];
+    const int n = num_rounds <= kMaxRounds ? int(num_rounds) : kMaxRounds;
+    for (int r = 0; r < n; ++r) sum += sizes[size_t(r)];
     return sum;
   }
 };

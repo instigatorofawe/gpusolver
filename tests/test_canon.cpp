@@ -566,22 +566,51 @@ TEST(canon_agrees_with_core_isomorphism) {
 }
 
 TEST(canon_error_handling_and_timing) {
-  auto expect_throw = [](auto&& fn) {
+  auto expect_invalid = [](auto&& fn) {
     bool threw = false;
     try {
       fn();
-    } catch (const std::exception&) {
+    } catch (const std::invalid_argument&) {
       threw = true;
     }
     CHECK(threw);
   };
-  expect_throw([] { canonicalize_board(std::vector<Card>{0, 1}); });          // too short
-  expect_throw([] { canonicalize_board(std::vector<Card>{0, 1, 2, 3, 4, 5}); });  // too long
-  expect_throw([] { canonicalize_board(std::vector<Card>{5, 5, 10}); });      // duplicate
-  expect_throw([] { canonicalize_board(std::vector<Card>{0, 1, 52}); });      // out of range
-  expect_throw([] { board_from_index(3, 1755); });                             // index out of range
-  expect_throw([] { board_from_index(2, 0); });                                // bad num_cards
-  expect_throw([] { flop_weight(1755); });                                     // out of range
+  auto expect_out_of_range = [](auto&& fn) {
+    bool threw = false;
+    try {
+      fn();
+    } catch (const std::out_of_range&) {
+      threw = true;
+    }
+    CHECK(threw);
+  };
+  auto expect_overflow = [](auto&& fn) {
+    bool threw = false;
+    try {
+      fn();
+    } catch (const std::overflow_error&) {
+      threw = true;
+    }
+    CHECK(threw);
+  };
+  expect_invalid([] { canonicalize_board(std::vector<Card>{0, 1}); });          // too short
+  expect_invalid([] { canonicalize_board(std::vector<Card>{0, 1, 2, 3, 4, 5}); });  // too long
+  expect_invalid([] { canonicalize_board(std::vector<Card>{5, 5, 10}); });      // duplicate
+  expect_invalid([] { canonicalize_board(std::vector<Card>{0, 1, 52}); });      // out of range
+  expect_out_of_range([] { board_from_index(3, 1755); });                       // index out of range
+  expect_invalid([] { board_from_index(2, 0); });                               // bad num_cards
+  expect_out_of_range([] { flop_weight(1755); });                               // out of range
+
+  // RoundSpec / RoundIndexer validation: 0 rounds, > 4 rounds, 0-sized round, > 52 cards, uint64 overflow.
+  expect_invalid([] { (void)RoundIndexer(RoundSpec{}); });
+  expect_invalid([] { (void)RoundIndexer(RoundSpec{3, 0}); });
+  expect_invalid([] { (void)RoundIndexer(RoundSpec{3, 1, 1, 1, 1}); });          // 5 rounds (must not truncate!)
+  expect_invalid([] { (void)RoundIndexer(RoundSpec{53}); });                     // > 52 cards
+  expect_invalid([] { (void)RoundIndexer(RoundSpec{20, 20, 13}); });             // sum = 53 > 52
+  expect_overflow([] { (void)RoundIndexer(RoundSpec{13, 13, 13, 13}); });        // block_card / total overflow
+  expect_overflow([] { (void)RoundIndexer(RoundSpec{4, 4, 4, 4}); });            // total_classes overflow
+  // Single-round 52-card deck is valid (1 class: the whole deck).
+  CHECK_EQ(RoundIndexer(RoundSpec{52}).total_classes(), uint64_t(1));
 
   // Quick informational throughput timing (not a CI assertion).
   const RoundIndexer& fidx = flop_indexer();

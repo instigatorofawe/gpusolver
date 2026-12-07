@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -13,7 +14,21 @@ namespace gs::canon {
 
 namespace {
 
-// Exact C(n, k) in uint64_t without overflow for any poker domain size.
+uint64_t checked_mul_u64(uint64_t a, uint64_t b) {
+  if (a != 0 && b > std::numeric_limits<uint64_t>::max() / a) {
+    throw std::overflow_error("RoundIndexer: class count overflows uint64_t");
+  }
+  return a * b;
+}
+
+uint64_t checked_add_u64(uint64_t a, uint64_t b) {
+  if (b > std::numeric_limits<uint64_t>::max() - a) {
+    throw std::overflow_error("RoundIndexer: class count overflows uint64_t");
+  }
+  return a + b;
+}
+
+// Exact C(n, k) in uint64_t, throwing std::overflow_error on overflow.
 uint64_t binom_u64(uint64_t n, int k) {
   if (k < 0 || uint64_t(k) > n) return 0;
   if (k == 0 || uint64_t(k) == n) return 1;
@@ -23,7 +38,7 @@ uint64_t binom_u64(uint64_t n, int k) {
     const uint64_t num = n - uint64_t(k - i);
     const uint64_t den = uint64_t(i);
     const uint64_t g = std::gcd(res, den);
-    res = (res / g) * (num / (den / g));
+    res = checked_mul_u64(res / g, num / (den / g));
   }
   return res;
 }
@@ -237,14 +252,14 @@ void RoundIndexer::build_configs() {
       for (int r = 0; r < R; ++r) {
         const int nr = chosen[size_t(s)][size_t(r)];
         round_cards[size_t(r)] = kSmallBinom[size_t(13 - used)][size_t(nr)];
-        dom *= round_cards[size_t(r)];
+        dom = checked_mul_u64(dom, round_cards[size_t(r)]);
         used += nr;
       }
       cfg.suit_domain[size_t(s)] = dom;
       uint64_t stride = 1;
       for (int r = R - 1; r >= 0; --r) {
         cfg.round_stride[size_t(s)][size_t(r)] = stride;
-        stride *= round_cards[size_t(r)];
+        stride = checked_mul_u64(stride, round_cards[size_t(r)]);
       }
     }
     cfg.key = pack_config_key(sk);
@@ -262,12 +277,12 @@ void RoundIndexer::build_configs() {
       cfg.block_start[b] = uint8_t(s);
       cfg.block_len[b] = uint8_t(len);
       cfg.block_card[b] = card;
-      cfg_size *= card;
+      cfg_size = checked_mul_u64(cfg_size, card);
       s = e;
     }
     cfg.offset = total_classes_;
     cfg.size = cfg_size;
-    total_classes_ += cfg_size;
+    total_classes_ = checked_add_u64(total_classes_, cfg_size);
     configs_.push_back(cfg);
   };
 
