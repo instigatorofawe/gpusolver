@@ -147,7 +147,7 @@ src/api/stub/mccfr_stub_backend.cpp). None of these enter the spot key; all ente
 | `batch` | 1,024 | deterministic mode: MCCFR iterations per batch; T must be a multiple of it (§4) |
 | `traversals_per_iteration` | 16,384 | T, MCCFR iterations per round (§4) |
 | `discount` | `{kind: linear, epoch_iterations: E, until: null}` | §3. E is a multiple of T; default T (16,384) for trees without a flop root, 64 T (1,048,576: about 1,000 epochs at 1e9 iterations) otherwise. A sweep costs about 20 ms per GB of tables, so short epochs only pay on small tables |
-| `average` | `{preflop: pass, postflop: swa, pass_every: P}` | §3. ~~P is a multiple of T; default T (one pass per seat per round; Pluribus used 10,000 iterations)~~ **MC4 proposal (mc4.md §4, open question 1): P any positive count, default 16** (one pass per seat every 16 MCCFR iterations: about +20% time preflop-only, +3% on a blueprint; P = T gave too few samples per infoset) |
+| `average` | `{preflop: pass, postflop: swa, pass_every: P}` | §3. ~~P is a multiple of T; default T (one pass per seat per round; Pluribus used 10,000 iterations)~~ **MC4 proposal (mc4.md §4, open question 1): P any positive count, default 16** (one pass per seat every 16 MCCFR iterations: measured: +25% time preflop-only, +9% on the 6-max B = 1,000 blueprint; P = T gave too few samples per infoset) |
 | `pruning` | off until MC10 | scope §3.4 |
 | `buckets` | `{flop: 1000, turn: 1000, river: 1000}` | MC9/MC10 (200 for bring-up) |
 | `abstraction` | – | `{fingerprint, file_hint}` of the gs.abs/1 file (scope §5.4) |
