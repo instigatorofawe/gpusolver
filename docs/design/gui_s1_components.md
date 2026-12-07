@@ -235,7 +235,7 @@ because the exported `Gallery` uses them. Suggested wiring, all in `controller.c
 ## 5. Gallery and tests
 
 * **`isolver-components --gallery DIR`** renders pages 0–7 offscreen into
-  `DIR/gallery_p<N>_<name>.png`.
+  `DIR/gallery_p<N>_<name>_{light,dark}.png` (both themes since L4).
   * Rendering uses a custom `slint::platform::Platform` with the software renderer, so it needs no window
     system or display. It takes 0.3 s.
   * It moves the pointer over a grid cell, a range cell and a card on the pages that show hover.

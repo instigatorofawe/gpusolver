@@ -13,14 +13,15 @@ using namespace gs::app;
 
 TEST(app_settings_round_trip) {
   Settings s;
-  // No theme picked: the transitional default (Dark until L4 has migrated every screen), not stored. Classic
-  // actions and Standard heat until the layout packages switch the screens.
+  // No theme picked: the default, Light since the L2 + L4 integration (Dark while the screens were being
+  // migrated), not stored. Warm actions, Red–green heat and the four-colour deck since L2 (settings schema 4).
   CHECK(!s.appearance.theme.has_value());
   CHECK(s.appearance.ui_theme() == kDefaultUiTheme);
-  CHECK(kDefaultUiTheme == UiTheme::kDark);
+  CHECK(kDefaultUiTheme == UiTheme::kLight);
   CHECK(s.to_json().find("\"theme\"") == std::string::npos);
-  CHECK(s.appearance.palette == PalettePreset::kClassic);
-  CHECK(s.appearance.heat_palette == HeatScale::Palette::kStandard);
+  CHECK(s.appearance.palette == PalettePreset::kWarm);
+  CHECK(s.appearance.heat_palette == HeatScale::Palette::kRedGreen);
+  CHECK(s.appearance.four_colour_deck);
   s.appearance.theme = UiTheme::kLight;
   s.appearance.palette = PalettePreset::kColourBlind;
   s.appearance.shading = SizeShading::kRelative;
@@ -37,9 +38,9 @@ TEST(app_settings_round_trip) {
   CHECK(t == s);
   CHECK(t.appearance.ui_theme() == UiTheme::kLight);
   // An unknown theme counts as not picked.
-  const Settings bad_theme = Settings::from_json(R"({"appearance":{"theme":"neon","palette":"classic"}})");
+  const Settings bad_theme = Settings::from_json(R"({"appearance":{"theme":"neon","palette":"colour_blind"}})");
   CHECK(!bad_theme.appearance.theme.has_value());
-  CHECK(bad_theme.appearance.palette == PalettePreset::kClassic);
+  CHECK(bad_theme.appearance.palette == PalettePreset::kColourBlind);
   // Persisted names carry no product name: "light" / "dark", "warm", "red-green". A picked theme is stored
   // even when it equals the default, so a later change of the default leaves that user's choice alone.
   Settings w;
@@ -69,6 +70,48 @@ TEST(app_settings_round_trip) {
   }
   CHECK(Settings::from_json(R"({"schema":"isolver.settings/2","appearance":{"palette":"warm"}})").appearance.palette ==
         PalettePreset::kWarm);
+  // v3 -> v4 (L2): v3 builds stored the old data-colour defaults on every save, so a stored Classic / Standard /
+  // two-colour deck takes the new default; every other value was a choice and stays.
+  const Settings old = Settings::from_json(
+      R"({"schema":"isolver.settings/3","appearance":{"palette":"classic","heat_palette":"standard","four_colour_deck":false}})");
+  CHECK(old.appearance.palette == PalettePreset::kWarm);
+  CHECK(old.appearance.heat_palette == HeatScale::Palette::kRedGreen);
+  CHECK(old.appearance.four_colour_deck);
+  const Settings chosen = Settings::from_json(
+      R"({"schema":"isolver.settings/3","appearance":{"palette":"colour_blind","heat_palette":"red-green","four_colour_deck":true}})");
+  CHECK(chosen.appearance.palette == PalettePreset::kColourBlind);
+  CHECK(chosen.appearance.heat_palette == HeatScale::Palette::kRedGreen);
+  CHECK(chosen.appearance.four_colour_deck);
+  // A v4 file is read as written: Classic, Standard and the two-colour deck stay selectable.
+  Settings classic;
+  classic.appearance.palette = PalettePreset::kClassic;
+  classic.appearance.heat_palette = HeatScale::Palette::kStandard;
+  classic.appearance.four_colour_deck = false;
+  CHECK(Settings::from_json(classic.to_json()) == classic);
+  CHECK(migrate_settings_json(R"({"schema":"isolver.settings/3","appearance":{"palette":"classic"}})")
+            .find("isolver.settings/4") != std::string::npos);
+}
+
+// The default theme's flip to Light (L2 + L4 integration): files of every schema keep an explicit choice and
+// give everyone else the new default. v3 and v4 store the theme only once picked, so a stored value is a
+// choice (also "dark", the old default); v2 wrote it on every save, so a v2 value is not (2 -> 3 drops it).
+TEST(app_settings_theme_default_flip_keeps_a_choice) {
+  for (const char* picked_dark : {R"({"schema":"isolver.settings/3","appearance":{"theme":"dark"}})",
+                                  R"({"schema":"isolver.settings/4","appearance":{"theme":"dark"}})"}) {
+    const Settings m = Settings::from_json(picked_dark);
+    CHECK(m.appearance.theme == UiTheme::kDark && m.appearance.ui_theme() == UiTheme::kDark);
+    CHECK(m.to_json().find("\"theme\": \"dark\"") != std::string::npos);  // saved back as a choice
+  }
+  CHECK(Settings::from_json(R"({"schema":"isolver.settings/4","appearance":{"theme":"light"}})").appearance.theme ==
+        UiTheme::kLight);
+  for (const char* unpicked : {R"({"schema":"isolver.settings/4","appearance":{"palette":"warm"}})",
+                               R"({"schema":"isolver.settings/3","appearance":{}})",
+                               R"({"schema":"isolver.settings/2","appearance":{"theme":"dark"}})", "{}"}) {
+    const Settings m = Settings::from_json(unpicked);
+    CHECK(!m.appearance.theme.has_value());
+    CHECK(m.appearance.ui_theme() == UiTheme::kLight);
+    CHECK(m.to_json().find("\"theme\"") == std::string::npos);  // still not stored: it follows the default
+  }
 }
 
 TEST(app_settings_lenient) {
@@ -116,9 +159,9 @@ TEST(app_settings_schema_versions) {
   CHECK_EQ(settings_schema_version("isolver.settings/2"), 2);
   CHECK_EQ(settings_schema_version("isolver.settings/x"), 0);
   CHECK_EQ(settings_schema_version("other/1"), 0);
-  // v1 -> v3: memory_warning given as a percentage becomes a fraction; new keys take their defaults.
+  // v1 -> v4: memory_warning given as a percentage becomes a fraction; new keys take their defaults.
   const std::string v1 = R"({"schema":"isolver.settings/1","solver":{"memory_warning":80,"max_iterations":5}})";
-  CHECK(migrate_settings_json(v1).find("isolver.settings/3") != std::string::npos);
+  CHECK(migrate_settings_json(v1).find("isolver.settings/4") != std::string::npos);
   Settings::LoadInfo info;
   std::string err;
   const Settings s = Settings::from_json(v1, &err, &info);
@@ -142,10 +185,10 @@ TEST(app_settings_schema_versions) {
   CHECK_NEAR(bad.solver.memory_warning, 0.7, 1e-12);
   CHECK_EQ(bad.files.autosave_interval_s, 30);
   CHECK(bad.files.default_save_mode == gs::api::SaveMode::kStandard);  // v0.1: Standard only
-  CHECK(!bad.appearance.four_colour_deck);
+  CHECK(bad.appearance.four_colour_deck);  // not a bool: the default (four colours since L2)
   // v2 keys round-trip.
   Settings v2;
-  v2.appearance.four_colour_deck = true;
+  v2.appearance.four_colour_deck = false;
   v2.appearance.heat_palette = HeatScale::Palette::kRedGreen;
   v2.files.autosave_solution = true;
   v2.files.autosave_interval_s = 120;

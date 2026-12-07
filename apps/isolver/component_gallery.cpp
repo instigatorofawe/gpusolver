@@ -2,7 +2,7 @@
 // docs/design/gui_s1_components.md).
 //
 //   isolver-components --gallery DIR        render every gallery page offscreen (Slint's software renderer
-//                                           on a headless platform: no window), one PNG per page into DIR
+//                                           on a headless platform: no window), one PNG per page and theme into DIR
 //   isolver-components --window S [DIR]    show the gallery in a real window, flip through the pages in S
 //                                           seconds (snapshots into DIR when given), then quit
 //   isolver-components --test              drive ComponentTestbed through the real input path (pointer and
@@ -18,6 +18,7 @@
 // blocked classes, an empty range). Headless runs need no display, so the tests run in CI without Xvfb.
 #include <slint-platform.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -179,7 +180,8 @@ GridSample value_sample(const std::string& title, const api::NodeView& n, app::G
   return grid_sample(title, g, {}, {}, -1, -1, &l);
 }
 
-RangeSample range_sample(const std::string& title, const std::vector<float>& w, app::CardMask board, int focus = -1) {
+RangeSample range_sample(const std::string& title, const std::vector<float>& w, app::CardMask board, int focus = -1,
+                         bool show_weights = false) {
   RangeGridFeed f;
   f.apply(w, board);
   const app::Rgb fill = *app::Rgb::from_hex("#D6A84A");
@@ -194,6 +196,7 @@ RangeSample range_sample(const std::string& title, const std::vector<float>& w, 
   s.fill_text = fill_text_color(fill);
   s.caption = str(f.caption);
   s.focus = focus;
+  s.show_weights = show_weights;
   return s;
 }
 
@@ -244,7 +247,6 @@ PickerSample picker_sample(const std::string& title, const std::vector<app::Pick
   s.cards = f.cards;
   s.descriptions = f.descriptions;
   s.suit_colors = f.suit_colors;
-  s.header_colors = f.header_suit_colors;
   s.focus = focus;
   return s;
 }
@@ -360,7 +362,7 @@ void fill_gallery(Gallery& g, const Data& d) {
     for (int k = 0; k < app::kNumClasses; ++k)
       if (k % 7 == 3) app::paint_class(w, k, 0.5f, 0);
       else if (k % 11 == 5) app::paint_class(w, k, 0.25f, 0);
-    v.push_back(range_sample("Full range, partial weights, keyboard focus", w, 0, app::class_at(1, 0)));
+    v.push_back(range_sample("Full range, partial weights, keyboard focus, weights shown", w, 0, app::class_at(1, 0), true));
     const std::vector<int32_t> aces{card("Ac"), card("Ad"), card("Ah")};
     std::vector<float> top(size_t(app::kNumCombos), 0.0f);
     for (int k = 0; k < app::kNumClasses; ++k)
@@ -477,18 +479,23 @@ int run_gallery_headless(const std::string& dir) {
   win->set_size(slint::PhysicalSize(slint::Size<uint32_t>{1280, 860}));
   std::filesystem::create_directories(dir);
   int failures = 0;
-  for (int p = 0; p < kPages; ++p) {
-    g->set_page(p);
-    win->render_rgba();  // lay out the page, so the hover targets are known
-    hover_for_page(*g, p);
-    const auto rgba = win->render_rgba();
-    const std::string file = dir + "/gallery_p" + std::to_string(p) + "_" + kPageNames[p] + ".png";
-    std::string err;
-    if (!isolver::write_png_rgba(file, rgba.data(), win->size_.width, win->size_.height, &err)) {
-      std::fprintf(stderr, "isolver-components: %s: %s\n", file.c_str(), err.c_str());
-      ++failures;
-    } else {
-      std::printf("wrote %s\n", file.c_str());
+  // L4: every page in both themes (gallery_p<N>_<name>_light.png, _dark.png).
+  for (const ThemeId theme : {ThemeId::Light, ThemeId::Dark}) {
+    g->global<ThemeState>().set_id(theme);
+    const char* const suffix = theme == ThemeId::Dark ? "_dark" : "_light";
+    for (int p = 0; p < kPages; ++p) {
+      g->set_page(p);
+      win->render_rgba();  // lay out the page, so the hover targets are known
+      hover_for_page(*g, p);
+      const auto rgba = win->render_rgba();
+      const std::string file = dir + "/gallery_p" + std::to_string(p) + "_" + kPageNames[p] + suffix + ".png";
+      std::string err;
+      if (!isolver::write_png_rgba(file, rgba.data(), win->size_.width, win->size_.height, &err)) {
+        std::fprintf(stderr, "isolver-components: %s: %s\n", file.c_str(), err.c_str());
+        ++failures;
+      } else {
+        std::printf("wrote %s\n", file.c_str());
+      }
     }
   }
   g->hide();
@@ -545,6 +552,10 @@ int run_tests(const std::string& snapshot_dir) {
   Data d;
   const api::NodeView& root = d.root.node;
   auto tb = ComponentTestbed::create();
+  // The pixel checks below sample the dark theme's colours (pinned, whatever the default theme is) and
+  // the range grid's fill as the gallery's samples set it.
+  tb->global<ThemeState>().set_id(ThemeId::Dark);
+  tb->set_range_fill(slint::Color::from_rgb_uint8(0xD6, 0xA8, 0x4A));
   tb->show();
   HeadlessWindow* win = platform->last;
   win->set_size(slint::PhysicalSize(slint::Size<uint32_t>{1000, 1000}));
@@ -700,8 +711,13 @@ int run_tests(const std::string& snapshot_dir) {
     };
     for (const auto& c : grid.cells) {
       const float x0 = 10 + (c.cls % 13) * gp, y1 = 10 + (c.cls / 13) * gp + gcw;
+      // L2: the light theme tints selected cells (GridColors.multi-select, yellow at 25 %).
+      if (std::find(ia.selection.begin(), ia.selection.end(), c.cls) != ia.selection.end()) continue;
       if (c.state == app::CellState::kNotInRange) {
-        sample(c.cls, x0 + gcw / 2, y1 - 5, *app::Rgb::from_hex("#4A4A4A"));  // C6 §5 (PkStyle.not-in-range)
+        // The grid greys of the testbed's theme (GridColors.nir / nir-pair; the model marks the lighter cells).
+        const auto& gc = tb->global<GridColors>();
+        const slint::Color grey = c.light_backdrop ? gc.get_nir_pair() : gc.get_nir();
+        sample(c.cls, x0 + gcw / 2, y1 - 5, app::Rgb{grey.red() / 255.0, grey.green() / 255.0, grey.blue() / 255.0});
         continue;
       }
       for (const auto& b : grid.bands) {
@@ -715,7 +731,7 @@ int run_tests(const std::string& snapshot_dir) {
   }
 
   // S2 U4b: value views colour the whole in-range cell (full-height heat, not the darkened backdrop), and
-  // Show Folded Hands outlines its classes (PkStyle.folded, #C8C8C8).
+  // Show Folded Hands outlines its classes (GridColors.folded, light on both themes' greys).
   {
     app::GridOptions vo;
     vo.mode = app::ViewMode::kEv;
@@ -732,30 +748,49 @@ int run_tests(const std::string& snapshot_dir) {
     render();
     int checked = 0, wrong = 0, edges = 0;
     for (const auto& c : heat.cells) {
-      if (c.state != app::CellState::kInRange) continue;
+      if (c.state != app::CellState::kInRange ||
+          std::find(ia.selection.begin(), ia.selection.end(), c.cls) != ia.selection.end())
+        continue;
       const float x0 = 10 + (c.cls % 13) * gp, y0 = 10 + (c.cls / 13) * gp;
       ++checked;
-      wrong += !near(pixel(int(x0 + gcw * 0.85f), int(y0 + gcw * 0.3f)), c.background, 4);
+      wrong += !near(pixel(int(x0 + gcw * 0.85f), int(y0 + gcw * 0.6f)), c.background, 4);  // clear of the label
     }
-    for (const int k : outlined) {
-      const float x0 = 10 + (k % 13) * gp, y0 = 10 + (k / 13) * gp;
-      const Rgb8 e = pixel(int(x0 + 1.5f), int(y0 + gcw / 2));
-      edges += e.r > 150 && e.g > 150 && e.b > 150;
+    // The outline is GridColors.folded in both themes (a light outline on the not-in-range grey), and it
+    // stands out from both not-in-range greys (WCAG non-text contrast, 3:1), so it is not merely the token
+    // read back.
+    auto rgb = [](const slint::Color& c) {
+      return app::Rgb{c.red() / 255.0, c.green() / 255.0, c.blue() / 255.0};
+    };
+    double folded_contrast = 21;
+    for (const ThemeId theme : {ThemeId::Light, ThemeId::Dark}) {
+      tb->global<ThemeState>().set_id(theme);
+      render();
+      const slint::Color f = tb->global<GridColors>().get_folded();
+      folded_contrast = std::min({folded_contrast, rgb(f).contrast(rgb(tb->global<GridColors>().get_nir())),
+                                  rgb(f).contrast(rgb(tb->global<GridColors>().get_nir_pair()))});
+      for (const int k : outlined) {
+        const float x0 = 10 + (k % 13) * gp, y0 = 10 + (k / 13) * gp;
+        edges += near(pixel(int(x0 + 1.5f), int(y0 + gcw / 2)), app::Rgb{f.red() / 255.0, f.green() / 255.0, f.blue() / 255.0}, 40);
+      }
     }
-    t.check(checked > 50 && wrong == 0 && edges == int(outlined.size()) && !outlined.empty(),
+    t.check(checked > 50 && wrong == 0 && edges == 2 * int(outlined.size()) && !outlined.empty() &&
+                folded_contrast >= 3.0,
             "grid (U4b): EV view -> " + std::to_string(checked) + " in-range cells in full heat colour (" +
-                std::to_string(wrong) + " wrong); " + std::to_string(edges) + "/" + std::to_string(outlined.size()) +
-                " folded-hand outlines drawn");
+                std::to_string(wrong) + " wrong); " + std::to_string(edges) + "/" +
+                std::to_string(2 * outlined.size()) +
+                " folded-hand outlines drawn (light and dark), contrast to the not-in-range greys at least " +
+                std::to_string(folded_contrast).substr(0, 4) + ":1");
     tb->set_grid_outlined(std::make_shared<slint::VectorModel<int>>());
     tb->set_grid_cells(gfeed.cells);
     tb->set_grid_bands(gfeed.bands);
   }
 
   // ---- ActionSummary at (10, 600), 780 x 64: filter loop -----------------------------------------------------
-  // Chips (display order: Bet 18, Check) are laid out left to right from x = 16, y = 600 + 6 + 8 + 6.
+  // L2 action boxes (display order: Bet 18, Check), up to four per row sharing the width: 6 px padding and
+  // gaps, 50 px high, so with two actions box k spans x 16 + k * 387 .. + 381 from y 606.
   render();
   {
-    const float chip_y = 600 + 6 + 8 + 6 + 19;
+    const float chip_y = 600 + 6 + 25;
     events.clear();
     click(40, chip_y);  // the first chip: Bet 18 (engine index 1)
     const bool first = saw("action:1") && filter == app::ActionFilter{1} && !tb->get_summary_has_focus();
@@ -774,7 +809,7 @@ int run_tests(const std::string& snapshot_dir) {
     t.check(total > 10 && dimmed == total, "grid pixels: " + std::to_string(dimmed) + " of " + std::to_string(total) +
                                                " Check bands dimmed by the filter");
     events.clear();
-    with(key_codes::Control, [&] { click(200, chip_y); });  // second chip (Check) with Ctrl: add
+    with(key_codes::Control, [&] { click(600, chip_y); });  // second box (Check) with Ctrl: add
     t.check(saw("action:0+") && filter == (app::ActionFilter{0, 1}), "summary: Ctrl-click Check -> action-clicked(0, add) -> filter {0, 1}");
     // A click does not focus the summary: Space (units) and Esc (unpin, then filters) reach the window.
     events.clear();
@@ -834,6 +869,36 @@ int run_tests(const std::string& snapshot_dir) {
     render();
     t.check(near(pixel(int(rcx(0)), int(rcy(0) + gcw / 2 - 2)), *app::Rgb::from_hex("#D6A84A")),
             "range pixels: AA filled with the fill colour");
+    // A board-blocked pair (88 here) keeps its own background, distinct from the not-in-range greys, and its
+    // hatch shows on it, in both themes (on a trips board the pair would otherwise read as not in range).
+    {
+      const int c88 = app::class_at(6, 6);
+      std::vector<bool> blocked(169, false);
+      blocked[size_t(c88)] = true;
+      tb->set_range_blocked(std::make_shared<slint::VectorModel<bool>>(blocked));
+      auto diff = [](Rgb8 a, slint::Color b) {
+        return std::max({std::abs(a.r - int(b.red())), std::abs(a.g - int(b.green())), std::abs(a.b - int(b.blue()))});
+      };
+      for (const ThemeId theme : {ThemeId::Light, ThemeId::Dark}) {
+        tb->global<ThemeState>().set_id(theme);
+        render();
+        const auto& gc = tb->global<GridColors>();
+        const float x0 = 410 + (c88 % 13) * gp, y0 = 10 + (c88 / 13) * gp;
+        // Background: near the bottom-right corner, between two hatch lines (viewbox 9, 9; lines at x + y = 10, 15).
+        const Rgb8 bg = pixel(int(x0 + gcw * 0.9f), int(y0 + gcw * 0.9f));
+        // Hatch: the strongest contrast along the diagonal x + y = 15 (anti-aliased, so take the best pixel).
+        int hatch = 0;
+        for (float u = 0.6f; u <= 0.9f; u += 0.05f)
+          for (int dx = -1; dx <= 1; ++dx) hatch = std::max(hatch, diff(pixel(int(x0 + gcw * u) + dx, int(y0 + gcw * (1.5f - u))), slint::Color::from_rgb_uint8(uint8_t(bg.r), uint8_t(bg.g), uint8_t(bg.b))));
+        const char* name = theme == ThemeId::Dark ? "dark" : "light";
+        t.check(diff(bg, gc.get_blocked()) <= 3 && diff(bg, gc.get_nir_pair()) > 20 && diff(bg, gc.get_nir()) > 20,
+                std::string("range pixels (") + name + "): a blocked pair has the blocked background, not a not-in-range grey");
+        t.check(hatch > 25, std::string("range pixels (") + name + "): the hatch on a blocked pair is visible (contrast " +
+                                std::to_string(hatch) + ")");
+      }
+      tb->global<ThemeState>().set_id(ThemeId::Dark);
+      tb->set_range_blocked(ed.feed.blocked);
+    }
     // A click on a class already at the brush weight clears it.
     click(rcx(1), rcy(1));
     t.check(cw_of(1) == 0 && undo_steps == 2, "range: click on AKs at the brush weight -> cleared (toggle), undo step 2");
@@ -1064,9 +1129,10 @@ int run_tests(const std::string& snapshot_dir) {
     tb->on_line_action_clicked([&](int b, int a) { got.push_back("action:" + std::to_string(b) + ":" + std::to_string(a)); });
     tb->on_line_chance_clicked([&](int b) { got.push_back("chance:" + std::to_string(b)); });
     render();
-    const float pitch = 128 + 22;
-    click(10 + 6 + 0 * pitch + 40, 880 + 4 + 20 + 1 * 17 + 8);  // box 0, second entry (Check, engine 0)
-    click(10 + 6 + 3 * pitch + 64, 880 + 4 + 22 + 22);          // box 3: the turn card
+    // L2 chip columns: pad 4, the Root chip 44, gap 6, then columns of 88 + 6; chips from y 19, 20 high + 2.
+    const float x0 = 10 + 4 + 44 + 6, pitch = 88 + 6, top = 880 + 19;
+    click(x0 + 0 * pitch + 40, top + 1 * 22 + 10);  // box 0, second entry (Check, engine 0)
+    click(x0 + 3 * pitch + 22, top + 21);           // box 3: the turn's card chip (44 x 42)
     t.check(got == std::vector<std::string>{"action:0:0", "chance:3"},
             "line: click Check in the root box -> action-clicked(0, 0); click the turn card -> chance-clicked(3)");
   }
@@ -1170,7 +1236,8 @@ int run_gridbench(double seconds, double max_ms) {
 const char* const kUsage =
     "usage: isolver-components --gallery DIR | --window SECONDS [DIR] | --test [DIR] |\n"
     "                          --gridbench SECONDS [--scale F] [--max-ms MS]\n"
-    "  --gallery DIR      render every gallery page offscreen into DIR/gallery_p<N>_<name>.png\n"
+    "  --gallery DIR      render every gallery page offscreen, light and dark, into\n"
+    "                     DIR/gallery_p<N>_<name>_{light,dark}.png\n"
     "  --window S [DIR]   show the gallery window, flip through the pages in S seconds, then quit\n"
     "  --test [DIR]       input-path tests of the components (headless); exit 1 on a failure;\n"
     "                     with DIR, also DIR/testbed.png after the interactions\n"

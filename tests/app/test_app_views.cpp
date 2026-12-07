@@ -45,7 +45,7 @@ TEST(app_views_view_column) {
   in.seats = {{0, "BB", "OOP"}, {1, "BTN", "IP"}};
   in.platform = Platform::kMac;
   const ViewColumn c = view_column(in);
-  // The seven view buttons in Pio's order with ours added (gui.md §2.5): EQR and Compare EV are v0.2.
+  // The seven view buttons in Pio's order with ours added (gui.md §2.5): EQR and Compare are v0.2.
   CHECK_EQ(c.modes.size(), size_t(7));
   const std::vector<std::string> ids = {"view.mode.strategy", "view.mode.strategy_ev", "view.mode.ev",
                                         "view.mode.equity",   "view.mode.eqr",         "view.mode.range",
@@ -347,10 +347,124 @@ TEST(app_views_folded_hands) {
 }
 
 TEST(app_views_dock_tabs) {
+  // L2: the right column's tabs; the log moved to the Tree tab.
   const auto t = dock_tabs();
-  CHECK_EQ(t.size(), size_t(4));
-  CHECK(t[kDockLogTab].id == "dock.log" && t[kDockLogTab].enabled);
-  for (int i = 0; i < kDockLogTab; ++i) CHECK(!t[size_t(i)].enabled && t[size_t(i)].title.find("v0.2") != std::string::npos);
+  CHECK_EQ(t.size(), size_t(2));
+  CHECK(t[kDockRangeExplorerTab].id == "dock.range_explorer" && t[kDockRangeExplorerTab].title == "Range Explorer");
+  CHECK(t[kDockCombosTab].id == "dock.combos" && t[kDockCombosTab].title == "Combos");
+  for (const auto& tab : t) CHECK(tab.enabled && !tab.tip.empty());
+}
+
+TEST(app_views_data_buttons) {
+  // L2 "Select data to display": the strategy views, then one Range / Equity / EV row per seat of the node,
+  // in the node's seat order (three seats here: nothing assumes two).
+  const api::SeatVec seats = {{0, "SB", "OOP"}, {1, "BB", "MP"}, {2, "BTN", "IP"}};
+  ViewState v;
+  v.mode = ViewMode::kStrategy;
+  DataButtons d = data_buttons(v, seats, 1);
+  CHECK_EQ(d.strategy.size(), size_t(4));
+  CHECK(d.strategy[0].id == "view.data:strategy" && d.strategy[0].checked && d.strategy[0].enabled);
+  CHECK(d.strategy[0].shortcut == "⌥⌘1" && d.strategy[1].shortcut == "⌥⌘2");
+  CHECK(d.strategy[1].title == "Strategy+EV" && !d.strategy[1].checked);
+  CHECK(d.strategy[2].title == "Strategy+React" && !d.strategy[2].enabled && d.strategy[2].tip.find("v0.2") != std::string::npos);
+  CHECK(d.strategy[3].title == "Compare" && !d.strategy[3].enabled);
+  CHECK_EQ(d.seats.size(), size_t(3));
+  CHECK(d.seats[0].label == "OOP (SB)" && d.seats[2].label == "IP (BTN)" && d.seats[1].seat == 1);
+  for (const auto& r : d.seats) {
+    CHECK_EQ(r.buttons.size(), size_t(3));
+    CHECK(r.buttons[0].title == "Range" && r.buttons[1].title == "Equity" && r.buttons[2].title == "EV");
+    for (const auto& b : r.buttons) CHECK(!b.checked && b.enabled);
+  }
+  CHECK(d.seats[2].buttons[2].id == "view.data:ev:2");
+
+  // EV of the actor (grid = actor): the actor's EV button is the checked one.
+  v.mode = ViewMode::kEv;
+  d = data_buttons(v, seats, 1);
+  CHECK(d.seats[1].buttons[2].checked && !d.seats[0].buttons[2].checked && !d.strategy[0].checked);
+
+  // The grid names the actor by its index: the same button is on (Workspace::is_on agrees, data_button_on).
+  v.grid = {GridSelection::Kind::kSeat, 1};
+  d = data_buttons(v, seats, 1);
+  CHECK(d.seats[1].buttons[2].checked && data_button_on(v, "view.data:ev:1", 1, 3) &&
+        data_button_on(ViewState{v.tab, v.mode, {}, v.units, {}}, "view.data:ev:1", 1, 3));
+  // Strategy with the grid on a seat that does not act: Strategy is not on (the grid shows another seat).
+  v.mode = ViewMode::kStrategy;
+  v.grid = {GridSelection::Kind::kSeat, 2};
+  d = data_buttons(v, seats, 1);
+  CHECK(!d.strategy[0].checked && !data_button_on(v, "view.data:strategy", 1, 3));
+  v.grid = {GridSelection::Kind::kSeat, 1};
+  CHECK(data_buttons(v, seats, 1).strategy[0].checked && data_button_on(v, "view.data:strategy", 1, 3));
+  CHECK(!data_button_on(v, "view.data:compare", 1, 3) && !data_button_on(v, "view.mode.strategy", 1, 3));
+  v.mode = ViewMode::kEv;
+  v.grid = {};
+
+  // Applying a button: mode and grid seat at once; Strategy goes back to the actor; tab and units stay.
+  v.tab = Tab::kBrowser;
+  v.units = Units::kBigBlinds;
+  const auto eq = data_button_view(v, "view.data:equity:2", 3);
+  CHECK(eq && eq->mode == ViewMode::kEquity && eq->grid == (GridSelection{GridSelection::Kind::kSeat, 2}));
+  CHECK(eq->tab == Tab::kBrowser && eq->units == Units::kBigBlinds);
+  CHECK(data_buttons(*eq, seats, 1).seats[2].buttons[1].checked);
+  const auto st = data_button_view(*eq, "view.data:strategy_ev", 3);
+  CHECK(st && st->mode == ViewMode::kStrategyEv && st->grid.kind == GridSelection::Kind::kActor);
+  const auto rg = data_button_view(v, "view.data:range:0", 3);
+  CHECK(rg && rg->mode == ViewMode::kRange && rg->grid.seat == 0);
+  for (const char* bad : {"view.data:ev:3", "view.data:ev:", "view.data:ev:x", "view.data:eqr:0", "view.data:strategy_react",
+                          "view.data:compare", "view.mode.ev", "view.data:ev:-1"})
+    CHECK(!data_button_view(v, bad, 3));
+}
+
+TEST(app_views_options) {
+  // L2 options: refresh on click (the refresh-on-hover setting inverted), then three disabled v0.2 options.
+  Settings s;
+  s.data.refresh_on_hover = true;
+  std::vector<ViewOption> o = view_options(s);
+  CHECK_EQ(o.size(), size_t(4));
+  CHECK(o[0].id == "browser.option:refresh_on_click" && o[0].enabled && !o[0].checked);
+  CHECK(o[0].title == "Update the tiles on click only" && !o[0].tip.empty());
+  for (size_t i = 1; i < o.size(); ++i)
+    CHECK(o[i].id == "browser.option:later:" + std::to_string(i - 1) && !o[i].enabled && !o[i].checked &&
+          o[i].since == "v0.2" && o[i].tip.find("v0.2") != std::string::npos);
+  CHECK(o[1].title == "Square size by weight" && o[2].title == "Normalize squares" &&
+        o[3].title == "Bar width by weight");
+  s.data.refresh_on_hover = false;
+  CHECK(view_options(s)[0].checked);
+}
+
+TEST(app_views_node_info) {
+  // L2 node info box: heading, board cards, pot with each seat's chips in front on this street, stacks.
+  const api::NavResult root = test::load_nav("nav_root");
+  const NodeValues v = node_values(&root.node, NumberFormat{}, 0, true, Platform::kMac, root.line);
+  CHECK(v.heading == "OOP (BB) Decision");
+  CHECK(v.board_cards == (std::vector<int>{43, 38, 2}));
+  // The root's committed 27 / 27 is the pre-spot share: nothing is in front on the flop yet.
+  CHECK(v.pot_line == "Pot 55 (OOP 0 · IP 0)");
+  CHECK(v.stacks_line == "Stacks OOP 975 · IP 975");
+  // Without the line the per-seat part is left out rather than guessed.
+  CHECK(node_values(&root.node, NumberFormat{}, 0, true).pot_line == "Pot 55");
+  // X/B18: IP has bet 18 on the flop (committed 27 / 45 since the start of the hand).
+  const api::NavResult bet = test::load_nav("nav_X_B18");
+  CHECK(node_values(&bet.node, NumberFormat{}, -1, true, Platform::kMac, bet.line).pot_line ==
+        "Pot 73 (OOP 0 · IP 18)");
+  CHECK(street_chips(bet.line) == (std::vector<int64_t>{0, 18}));
+  // The flop's chance node and the turn: the bets went into the pot, the new street has none in front.
+  const api::NavResult turn = test::load_nav("nav_X_B18_C_D8d");
+  const NodeValues t = node_values(&turn.node, NumberFormat{}, -1, true, Platform::kMac, turn.line);
+  CHECK_EQ(t.board_cards.size(), size_t(4));
+  CHECK(t.board_cards.back() == turn.node.header.board.back());
+  CHECK(!t.heading.empty());
+  CHECK(t.pot_line == "Pot 91 (OOP 0 · IP 0)");
+  api::NodeHeaderVec to_chance(turn.line.begin(), turn.line.end() - 1);  // root .. X/B18/C (the deal)
+  CHECK(to_chance.back().kind == api::NodeKind::kChance);
+  CHECK(street_chips(to_chance) == (std::vector<int64_t>{0, 0}));
+  // A bet on the turn counts from the deal: the turn's first node is the baseline, not the root.
+  api::NodeHeaderVec turn_bet = turn.line;
+  api::NodeHeader b = turn_bet.back();
+  b.path += "/B30";
+  b.committed = {45, 75};
+  turn_bet.push_back(b);
+  CHECK(street_chips(turn_bet) == (std::vector<int64_t>{0, 30}));
+  CHECK(street_chips({}).empty());
 }
 
 TEST(app_views_heat_palettes) {
@@ -382,10 +496,20 @@ TEST(app_views_heat_palettes) {
       CHECK(gp.cells[size_t(k)].background == pio.color(*agg[size_t(k)].ev));
   const HeatLegend l = heat_legend(pio, ViewMode::kEv, NumberFormat{}, double(nav.node.header.pot));
   CHECK(l.low == "0.00" && l.mid.empty());
-  // Equity under red–green heat: 0..100%. The Range view keeps the sequential map.
+  // Equity under red–green heat: 0..100%. The Range view takes the grey -> yellow range scale with it
+  // (ux_tokens.md decision 6), in the grid and the legend alike; under the standard heat the sequential map.
   o.mode = ViewMode::kEquity;
   CHECK_NEAR(value_scale(nav.node, o).upper, 1.0, 1e-12);
   o.mode = ViewMode::kRange;
+  const HeatScale yr = value_scale(nav.node, o);
+  CHECK(yr.palette == HeatScale::Palette::kYellowRange);
+  CHECK(yr.color_at(0).hex() == "#999999" && yr.color_at(1).hex() == "#FFFF00");
+  const GridModel gr = build_grid(nav.node, o);
+  const auto ragg = class_grid(nav.node, gr.seat);
+  for (int k = 0; k < kNumClasses; ++k)
+    if (gr.cells[size_t(k)].state == CellState::kInRange)
+      CHECK(gr.cells[size_t(k)].background == yr.color(ragg[size_t(k)].weight));
+  o.palette.heat = HeatScale::Palette::kStandard;
   CHECK(value_scale(nav.node, o).palette == HeatScale::Palette::kStandard);
   // Strategy views keep the range-height fill (C6 §5): below the root, part of the range has gone.
   const api::NavResult deeper = test::load_nav("nav_X_B18");
@@ -418,4 +542,25 @@ TEST(app_views_palette_presets_reach_the_grid) {
       CHECK(classic.actions[i].color.hex() == "#3DA35D");
       CHECK(cb.actions[i].color.hex() == "#009E73");
     }
+}
+
+TEST(app_views_board_cards_and_link) {
+  // The turn of X/B18/C/D8d was dealt by the line's chance box; the flop cards are the spot's own.
+  const api::NavResult turn = test::load_nav("nav_X_B18_C_D8d");
+  LineOptions lo;
+  lo.seats = turn.node.seats;
+  const std::vector<LineBox> line = build_line(turn.line, lo);
+  const std::vector<int> board(turn.node.header.board.begin(), turn.node.header.board.end());
+  const std::vector<int> boxes = board_card_boxes(board, line);
+  CHECK_EQ(boxes.size(), size_t(4));
+  CHECK(boxes[0] == -1 && boxes[1] == -1 && boxes[2] == -1);
+  CHECK(boxes[3] >= 0 && line[size_t(boxes[3])].kind == LineBox::Kind::kChance);
+  // The node link: percent-encoded values; none without a solution id.
+  CHECK(node_link("", "x.isol", "X") == "");
+  CHECK(node_link("abc123", "My Spot.isol", "X/B18/C/D8d") ==
+        "isolver://open?sol=abc123&file=My%20Spot.isol&path=X/B18/C/D8d");
+  CHECK(node_link("abc", "", "") == "isolver://open?sol=abc&path=-");
+  // The suit filter's rows follow the hand size (hold'em 2, PLO 4).
+  CHECK(suit_filter_rows(kHoldemHandCards) == std::vector<std::string>({"1st card", "2nd card"}));
+  CHECK_EQ(suit_filter_rows(4).size(), size_t(4));
 }

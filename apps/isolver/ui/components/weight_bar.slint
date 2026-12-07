@@ -1,8 +1,8 @@
-// C10' WeightBar: the range editor's brush weight (gui.md §2.4: "Weight [====|----] 50%  [0] [25] [50]
-// [75] [100]"). Reports the chosen weight; the editor owns it (gs::app::brush_preset for the 0-4 keys).
+// C10' WeightBar: a brush weight row (gui.md §2.4: "Weight [====|----] 50%  [0] [25] [50] [75] [100]").
+// Reports the chosen weight; the owner keeps it (gs::app::brush_preset for the 0-4 keys). Since L4 the range
+// editor has its own weight entry; the component gallery still shows and tests this one. On the design tokens.
 import { Slider } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
-import { PkStyle } from "style.slint";
+import { Surface, Border, Accent, Radius, Size, Space, Stroke, Opacity, Body, Caption, Tone } from "../tokens/tokens.slint";
 
 export component WeightBar inherits HorizontalLayout {
     in property <float> weight: 1;           // 0..1, the current brush
@@ -14,42 +14,45 @@ export component WeightBar inherits HorizontalLayout {
     // and Slint drops the binding), so later preset keys would not move it: re-assign on every change.
     changed weight => { slider.value = root.weight * 100; }
 
-    spacing: 6px;
+    spacing: Space.sm;
     alignment: start;
-    Text {
+    Body {
         text: "Weight";
-        color: Theme.text-dim;
-        font-size: Theme.font-normal;
+        tone: Tone.muted;
         vertical-alignment: center;
     }
     slider := Slider {
-        width: 140px;
+        width: Size.control-h * 6;
         minimum: 0;
         maximum: 100;
         value: root.weight * 100;
         accessible-label: "Brush weight";
         changed(v) => { root.weight-changed(Math.round(v) / 100); }
     }
-    Text {
-        min-width: 38px;
+    Body {
+        min-width: Size.control-h * 2;
         text: weight-text;
-        color: Theme.text;
-        font-size: Theme.font-normal;
         vertical-alignment: center;
     }
     for p in [0, 25, 50, 75, 100]: Rectangle {
-        width: 34px;
-        height: 22px;
-        border-radius: 3px;
-        background: Math.abs(root.weight * 100 - p) < 0.5 ? Theme.accent.with-alpha(0.35) : area.has-hover ? Theme.panel-border : PkStyle.chip-bg;
-        border-width: 1px;
-        border-color: Math.abs(root.weight * 100 - p) < 0.5 ? Theme.accent : Theme.panel-border;
+        property <bool> on: Math.abs(root.weight * 100 - p) < 0.5;
+        width: Size.control-h + Space.sm * 2;
+        height: Size.control-h;
+        border-radius: Radius.control;
+        background: on ? Accent.base : area.has-hover ? Surface.base : Surface.control;
+        border-width: Stroke.hairline;
+        border-color: on ? Accent.base : Border.control;
         accessible-role: AccessibleRole.button;
         accessible-label: "Weight " + p + "%";
         accessible-checkable: true;
-        accessible-checked: Math.abs(root.weight * 100 - p) < 0.5;
+        accessible-checked: on;
         accessible-action-default => { root.weight-changed(p / 100); }
-        Text { text: p; color: Theme.text; font-size: Theme.font-small; horizontal-alignment: center; vertical-alignment: center; }
+        Caption {
+            text: p;
+            tone: on ? Tone.on-accent : Tone.primary;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
         area := TouchArea { clicked => { root.weight-changed(p / 100); } }
     }
 }

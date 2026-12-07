@@ -1,6 +1,6 @@
 # iSolver: GUI design (PioSolver UX, suite-ready)
 
-Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Delivery: S0, S1, S2 and S3a done 2026-12-06; S3b / S3c measured on macOS 2026-12-07 (gui_s3b.md; Linux / CUDA half open); UX-2a design tokens done 2026-12-07 (ux_tokens.md) (R3.4). The v0.2 engine is complete: wave A (W1, E6, E7b, E9; v02_wave_a.md), wave B (E7c, E8, E2b; v02_wave_b.md), E10 node locking (v02_e10_integration.md) and E8b / E10b (v02_e8b_e10b.md), plus E14 (e14_canon.md). Next: the layout packages L1–L4 (ui_layout_plan.md, decision 16), then the revised v0.2 UI packages (§6.3). Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
+Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Delivery: S0, S1, S2 and S3a done 2026-12-06; S3b / S3c measured on macOS 2026-12-07 (gui_s3b.md; Linux / CUDA half open); UX-2a design tokens done 2026-12-07 (ux_tokens.md) (R3.4). The v0.2 engine is complete: wave A (W1, E6, E7b, E9; v02_wave_a.md), wave B (E7c, E8, E2b; v02_wave_b.md), E10 node locking (v02_e10_integration.md) and E8b / E10b (v02_e8b_e10b.md), plus E14 (e14_canon.md). The layout packages L1–L4 are done 2026-12-07 (ui_layout_plan.md, decision 16; integrations ui_l1_l3_integration.md and ui_l2_l4_integration.md): Pio's layouts, every screen on the design tokens, Light the default theme. Next: the revised v0.2 UI packages (§6.3). Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
 GUI design. It keeps gui_scope's version split (v0.1 MVP, v0.2 Pio parity, v0.3+), switches the toolkit to
 SwiftUI and re-plans the engine gaps and work packages. Research and design only; nothing in the repo was
 changed. Revision 2 addresses an adversarial review; each finding and its resolution is in Appendix A.
@@ -408,7 +408,7 @@ is one more entry. Results: docs/design/ui_l1.md.
 | View buttons on the right | the same, as a vertical button group |
 | Range Explorer | **Range Explorer** dock panel (v0.2) |
 | Hotness / runout comparison | **Runouts** dock panel (v0.2), ⇧⌘H |
-| Node locking window (interface 2.0) | **Node Locking** window (v0.3) |
+| Node locking window (interface 2.0) | **Node Locking** window (v0.2, U11; moved from v0.3 with E10) |
 | PioViewer console (UPI) | **Console** window (v0.3) |
 | Job queue / script generation | **Job Queue** window (v0.3; seed of the suite batch pipeline) |
 | Favorites menu, URI links | **Favorites** menu, `isolver://` deep links (v0.2) |
@@ -422,7 +422,7 @@ App (one process)
  |- .isol viewer scene             -> Spot window in browse mode (Tree tab read-only)             v0.1
  |     DocumentGroup(viewing: .isol) (W0 prototype passed, D24)
  |- Window "Library"   (⌥⌘L)      -> library index over the folders                               v0.2
- |- Window "Node Locking"          -> per Spot window, Pio 2.0 workflow                            v0.3
+ |- Window "Node Locking"          -> per Spot window, Pio 2.0 workflow                            v0.2
  |- Window "Console"   (⌥⌘C)      -> UPI-like commands against the key Spot window                v0.3
  |- Window "Job Queue" (⌥⌘J)      -> boards x template batches                                    v0.3
  |- WindowGroup(id: "study")       -> GTO-Wizard-style study browser over the library              v0.4+
@@ -622,114 +622,149 @@ collapsed **Run details** (iteration, elapsed, it/s, exploitability in % pot and
 was measured at, ETA, memory, backend, threads, profile). MES is `best_response_values()` + starting pot / 2
 (the pot-share convention of the EVs, nodeview.md §5), shown at stop. While the Browser tab is showing, a compact readout and Go/Stop stay in the status bar (L1; there is no toolbar).
 
-### 2.4 Range editor (sheet; v0.1 core, v0.2 full)
+### 2.4 Range editor (sheet; v0.1 core, L4 frame, v0.2 full)
+
+Since L4 (ui_layout_plan.md §3.4, ui_l4.md) the sheet has the reference product's layout, with today's
+functions working and the v0.2 parts (U6) drawn disabled with a tooltip (the app says "v0.2", never the
+package code). The grid's column is as wide as the square grid; the editing column takes the rest of the width:
 
 ```
-+-- Range: OOP (BB) ---------------------------------------------------------------------------------------+
-| LIBRARY (v0.2)        | 13 x 13 (Canvas)                                          | SUITS for AKs (v0.2)  |
-| v 100bb cash          |    A    K    Q    J    T  ...                             |  [AsKs] 1.00          |
-|   v BB vs BTN         | A [AA ][AKs][AQs][AJs][ATs] ...                           |  [AhKh] 1.00          |
-|       BB call         | K [AKo][KK ][KQs][KJs] ...                                |  [AdKd] 0.50          |
-|       BB 3bet         | ...                                                       |  [AcKc] 1.00          |
-| [+ Folder] [Save as..]| click = set weight, drag = paint, Opt-drag = erase,       |  click a combo to set |
-|                       | Shift-drag = rectangle; fill height = weight              |  it; pin = lock (v0.2)|
-+-----------------------+-----------------------------------------------------------+-----------------------+
-| Weight [=====|-----] 50%   [0] [25] [50] [75] [100]        From-To [--|------] top 22.4% (v0.2)            |
-| Text [22+,A2s+,K9s+,Q9s+,J9s+,T8s+,97s+,86s+,76s,65s,54s,AJo+,KQo:0.5                                ]      |
-| 412.0 combos (31.1%)   [Invert] [Clear] [Swap with IP]  [Paste importer: Pio/GTO+/pfs]  [Cancel] [OK]    |
-+----------------------------------------------------------------------------------------------------------+
++-- Range: OOP (BB) -------------------------------------------------------------------------------------+
+| File v  Copy / Paste v  Preflop orders v  Selection v  View v  Range Arithmetic v                       |
+| Select: [All] [None] [More presets… U6]      Arithmetic: [+] [-] [Max] [Min] (U6)                       |
+| +-- 13 x 13 RangeGrid (square) -------------+  [♣][♦][♥][♠]  Suits (v0.2)                              |
+| | AA 1 | AKs  | AQs 1| ...                    |  [♣][♦][♥][♠]                                            |
+| | AKo  | KK   | KQs 1| ...  weight number at  |  Weight for selection: [0.55] [-] [+]                    |
+| | ...                         bottom right    |  [=========o----]   [0] [25] [50] [75] [100]              |
+| |                                             |  [Save current range]    Preflop hand orders (U6)         |
+| |                                             |  gate /                  best .. worst                    |
+| |                                             |    u3 oop                default                          |
+| |                                             |    u3 pairs              equity vs random                 |
+| |                                             |  AA                                  [<] 1/2 [>]         |
+| |                                             |  [A♦A♣ weight 1.00] [A♥A♣ blocked]                       |
+| +---------------------------------------------+  [A♠A♣ weight 1.00] [A♥A♦ blocked]                       |
+| [From clipboard]   Top [100] % [-] [------------o] [+]   (U6)                                            |
+| [AA,QQ-99,KQs                                                                                    ]     |
+| 30.0 combos (2.7%)        [Invert] [Swap with the other seat (U6)] [Undo] [Redo]   [Cancel] [OK]        |
++--------------------------------------------------------------------------------------------------------+
 ```
 
-- **v0.1:** paint with click / drag / ⌥-drag, weight slider and presets, text box synced both ways (C++
-  formatter, exact round trip, range.hpp), combo count, Invert, Clear, undo. Range entry tedium is a top
-  complaint about Pio [Pio S23], so painting is in v0.1.
-- **v0.2:** library tree mirroring Pio's Ranges folder; per-combo suit sub-grid with pin-to-paint and cell
-  locks [GW S9]; From–To width slider over a preflop ordering [GW S7]; paste importer.
-- The grid is the shared `RangeGrid` component (§5.2), later the suite's preflop chart editor.
+- **Working since v0.1:** paint with click / drag / ⌥-drag / ⇧-rectangle and the keys 0–4, the weight for
+  the selection (field, −/+ by 0.05, slider, presets 0 / 25 / 50 / 75 / 100), the text box synced both ways
+  (C++ formatter, exact round trip, range.hpp), combo count, Invert, the sheet's own undo / redo. Range entry
+  tedium is a top complaint about Pio [Pio S23], so painting is in v0.1.
+- **Added in L4:** the pull-down menus (File: Save Current Range…, Show Ranges Folder; Copy / Paste: Copy
+  Range, Paste Range; Selection: Select All, Select None, Invert, Undo, Redo; View: Weights in Cells); Select
+  All / None; weight numbers in the cells; the library's Ranges folder as a list beside Save current range
+  (a click loads the file into the editor as one undo step; Save current range saves the editor's range, not
+  the document's); the hovered class's combo tiles (every combo at once: suited 2 x 2, pairs 3 x 2, offsuit 4 x 3; read-only;
+  each tile takes the hand's cards, so a four-card hand fits the same tile); From clipboard (one undo step;
+  an invalid text changes nothing and says why). The menus, the weight field's − / + step and its parsing
+  live in the app core (`RangeSheet::menus()`, `step_brush`, `set_brush_text`), and board-blocked cells
+  have their own background (`GridColors.blocked`) under the hatch.
+- **v0.2 (U6):** suit toggles and editable tiles (per-combo weights, pin-to-paint, cell locks [GW S9]),
+  Preflop orders and the top-X % / From–To slider over a hand order [GW S7], range arithmetic with the
+  clipboard (+, −, Max, Min), more Select presets, Swap with the other seat inside the editor, the paste
+  importer.
+- The grid is the shared `RangeGrid` component (§5.2), later the suite's preflop chart editor; the tiles
+  take any number of combos per class, so another hand space (PLO) supplies its own grid and keeps the frame.
 
 ### 2.5 Tab 2: Browser (large layout)
 
+Revised by L2 (2026-12-07; ui_layout_plan.md §3.2, results in ui_l2.md): Pio's three-column layout on the
+design tokens. Before L2 the Browser had a line strip on top, the grid with NODE and VIEW columns beside it,
+the action summary below and a combo detail and dock at the bottom.
+
 ```
-+----------------------------------------------------------------------------------------------------------------------+
-| [ Tree building & calculation | Browser ]  [Go][Stop] it 412 0.27%   < > ⌘[ ⌘]   Node [r:0:c:b18:c:8d      ] [Copy] ★ |
-+----------------------------------------------------------------------------------------------------------------------+
-| LINE   QsJh2h   pot 55                                                                                               |
-|  +-OOP 55-------+     +-IP 55--------+     +-OOP 73-------+     +-TURN-----+     +-OOP 91 (current)-+               |
-|  |>Check   61%  |---->| Check   38%  |     | Fold    22%  |     |  [8d] v  |---->| Check     52.1%  |               |
-|  | Bet 18  27%  |     |>Bet 18  44%  |---->|>Call    63%  |---->|  (8c ~)  |     | Bet 30    31.0%  |               |
-|  | Bet 41  12%  |     | Bet 41  18%  |     | Raise 54 15% |     +----------+     | Bet 91    16.9%  |               |
-|  +--------------+     | All-in 975   |     | All-in 975   |                      +------------------+               |
-|                       +--------------+     +--------------+                                                         |
-+-------------------------------------------------------------+-----------------------------------+--------------------+
-| OOP (BB) to act     Strategy      287.3 of 412.0 combos      | NODE                              | VIEW               |
-|      A    K    Q    J    T    9    8    7  ...              |  Board QsJh2h 8d    Pot 91        | (o) Strategy   ⌥⌘1 |
-|  A [##|=][==|=][#=|.][##..][==..][=...][=...] ...            |  Stacks 943 / 943                 | ( ) Strat+EV   ⌥⌘2 |
-|  K [=|##][##|=][##..][=#..] ...                              |  OOP EV 24.6  Eq 47.2%  EQR 95%   | ( ) EV         ⌥⌘3 |
-|  Q  ...                                                      |  IP  EV 66.4  Eq 52.8%  EQR 138%  | ( ) Equity     ⌥⌘4 |
-|  ...   cell = action bands; fill height = weight in range    |  values @ it 400 (stale) [Refresh]| ( ) EQR   v0.2 ⌥⌘5 |
-|        (Canvas; hover = detail, click = pin)                 |                                   | ( ) Range      ⌥⌘6 |
-|                                                              |                                   | ( ) Cmp EV v0.2⌥⌘7 |
-|                                                              |                                   |   A [Check   v]    |
-|                                                              |                                   |   B [Bet 30  v]    |
-|                                                              |                                   | Grid  Actor v  ⌥⌘G |
-|                                                              |                                   | Units chips|%|bb   |
-|                                                              |                                   | Freq combo|real 0.2|
-|                                                              |                                   | [ ] Folded hands   |
-+-------------------------------------------------------------+-----------------------------------+--------------------+
-| ACTIONS  [==========|=======|====]  (click filters grid; ⌘-click several; Esc clears)                                |
-|  [green Check 52.1% 214.6c EV 24.10]  [coral Bet 30 (33%) 31.0% 127.7c EV 25.02]  [red Bet 91 (100%) 16.9% ...]     |
-+-------------------------------------------------------+--------------------------------------------------------------+
-| COMBO DETAIL  AKs (hover; hold ⌥ to freeze)  [Copy]    | DOCK  [Range Explorer v0.2] [Runouts v0.2] [Combos v0.2] [Log]|
-|  (suit matrix + per-combo rows, §2.6)                  |  (selected panel)                                            |
-+-------------------------------------------------------+--------------------------------------------------------------+
++--------------------------------------------------------------------------------------------------------------------+
+| [ Browser ] [ Postflop Tree Building and Calculations ]                                                  (tab strip) |
++-------------------------+-------------------------------------------------------+-----------------+-----------------+
+| OOP (BB) Decision       | [Root] OOP 55     IP 55      TURN    OOP 91           | Frequencies vs  | Frequency across|
+| r:0:c:b18:c:8d  (click) |        [Bet 18 ]  [Bet 18 ]  +----+  [Bet 30 ]        | one combo       | runouts         |
+| [Board] Q♠ J♥ 2♥ 8♦     |        [Check  ]  [Call   ]  | 8♦ |  [Check  ]        | (U10)           | (U10)           |
+| Pot 91 (OOP 0 · IP 0)   |        taken = yellow        +----+                   |                 |                 |
+| Stacks OOP 943 · IP 943 |  hint / notice / error line                           |                 |                 |
+| strategy @ it N · values @ it N            [Refresh]   |                       |                 |                 |
++-------------------------+-------------------------------------------------------+-----------------+-----------------+
+| OOP (BB) to act  Strategy  287.3 combos   | Select data to display          | [Bet 30 (33%)] [Check        ]   |
+|      A    K    Q    J    T  ...           | [Strategy][Strategy+EV][+React][Compare] | 127.7 combos   214.6 combos |
+|  A [AA  ][AKs ][AQs ] ...                 | OOP (BB): [Range][Equity][EV]   | 31.0%           52.1%            |
+|  K [AKo ][KK  ] ...                       | IP (BTN): [Range][Equity][EV]   | [=========|=============]        |
+|  ...  13 x 13, near-square cells,         | [ ] Update the tiles on click only  +-----------------+-------------+|
+|       x 0-47 % of the window              | [ ] Square size / Normalize / Bar width (v0.2) | Range Explorer | Combos ||
+|                                           | 1st card  ♠ ♥ ♦ ♣   2nd card ♠ ♥ ♦ ♣ (v0.2)  +-----------------------+|
+|                                           | Values (graph slot, U7):        | AKs 3.50 combos  [Copy]          |
+|                                           |   combos  EV  Eq  EQR per seat  | combo strategy  Bet30 Check  EV  |
+|                                           | AKs                             | AsKs [=====|===]  52%   48% 51.2 |
+|                                           | [A♠K♠][A♥K♥]   all combo tiles  | ...                              |
+|                                           | [A♦K♦][A♣K♣]  at once, ⌥ freezes| class                            |
++-------------------------------------------+---------------------------------+----------------------------------+
+| status bar: engine | messages | it N · exploitability · time · state   sparkline [Go] [Stop]                       |
++--------------------------------------------------------------------------------------------------------------------+
 ```
 
-- **Arrangement** follows Pio's large layout [Pio S8][GK]: line on top, grid(s) in the centre, view buttons
-  on the right, action summary and detail below. Splitters persist per window and across launches (Pio 3.12
-  [Pio S12]). SwiftUI exposes no split positions, so the three main splits are an `NSSplitViewController`
-  wrapper with `autosaveName` (U1, AppKit bridge, v0.1); View ▸ Panels toggles each panel.
-- **Grid player.** The acting player by default; ⌥⌘G cycles Actor → OOP → IP (v0.1) → Both (v0.2). "Both"
-  is the double grid (Pio 3.5 [Pio S9]), OOP left and IP right, each with its own view mode. In data the
-  selection is `actor`, `all` or a seat index, never "OOP"/"IP" (§5.1).
+- **Arrangement** follows Pio's large layout [Pio S8][GK]: the node info box top left, the line beside it,
+  two framed regions top right; under them the grid (x 0–47 %), a middle column (x 47–74 %) and a right
+  column. View ▸ Panels hides the graph slot, the combo tiles and the right column's tabs. Splitters are
+  not built (U1 left them for later; the proportions are fixed).
+- **Node info box** (top left). The decision ("OOP (BB) Decision", or the street being dealt at a chance
+  node), the node id as text (Pio form `r:0:c:b18:c:8d` by default, canonical `X/B18/C/D8d` by setting; a
+  click or ⌘L turns it into a field that accepts either form; a right click copies it in either form or as
+  an `isolver://` link to a saved solution), the Board button and the board's cards in the deck's colours
+  (the button and a card dealt on this line open the card picker at that deal; a card of the spot's own
+  board points to the tree-building tab; with no deal above, the Board button says so), the pot with each
+  seat's chips in front on this street (0 · 18 after a bet of 18; `gs::app::street_chips`), the stacks, and the muted
+  stamps "strategy @ it N · values @ it N" with [Refresh] (⇧⌘R). Seats and cards come from the model.
+- **Data buttons** ("Select data to display"): Strategy, Strategy+EV, Strategy+React (v0.2) and Compare
+  (v0.2), then one row per seat of the node with Range, Equity and EV. A seat's button shows that seat's
+  grid in that view; Strategy and Strategy+EV (buttons, ⌥⌘1–2 or the View menu) go back to the actor. The action
+  boxes keep the actor's actions in every view. ⌥⌘1–7 and the View menu stay. Units
+  (Space, View ▸ Units), View ▸ Frequencies and View ▸ Show Folded Hands are menu and key commands only.
+- **Options.** "Update the tiles on click only" (the refresh-on-hover setting, inverted: Pio's "refresh on
+  new selection"); square size, normalize and bar width by weight (C6 weight modes, U15) and the suit filter
+  rows (one per hole card, U7) are shown disabled with a tooltip.
+- **Graph slot** (U7's distribution graph): until then the node values per seat (combos, EV, equity, EQR)
+  with the values note.
+- **Combo tiles.** Every combo of the hovered (or pinned) class at once, no paging (L2 + L4 integration):
+  suited 2 × 2, pairs 3 × 2, offsuit 4 × 3 (the app core's `gs::app::tile_grid`). Each tile: the cards, the
+  strategy bar and the per-action frequencies (plus EV in Strategy+EV, EV / equity / EQR / weight in the
+  value views). The tiles share the panel and shrink with it, stepping the type down (Body, then Caption);
+  a line too narrow for its label shows the short label (the action's token: B18, X), and an action's line
+  too narrow for that shows the swatch alone, never a bare "…"; lines that still do not fit end in a "+N"
+  mark with the full text in the tile's tooltip. Tile order (`gs::app::tile_slot`): suited and pairs as the
+  suit matrix; offsuit in columns, one per suit of the high card. ⌥ freezes them; blocked combos are hatched
+  with the reason. The range editor's tiles follow the same rule and order.
+- **Right column.** The action boxes (filled with the action colour: label, combos, frequency, EV in
+  Strategy+EV) with the range's strategy bar under them; a click filters the grid, ⌘-click adds. Under them
+  the tabs Range Explorer (U7; a frame until then) | Combos (the per-combo table, §2.6).
+- **Log.** The Browser has none; Solver ▸ Show Log brings up the tree-building tab, whose right column holds
+  it.
 - **Browsing while solving** is allowed. Strategy and range data carry an iteration stamp; the browser
   re-queries on navigation and on Refresh (⇧⌘R). **Values while solving (v0.1)** come from the last value
-  pass: one runs automatically at Stop / Finish, and Refresh (⇧⌘R) requests one while running (about one
-  iteration of solve time; the view shows "values @ it N"). v0.2 adds automatic refresh while a value view
-  is visible (§3.6) and "Auto-refresh every 5 s". Whether Pio allows browsing during a solve is [GK]; it is
-  strictly more capable either way.
-- **NODE panel** (as built, S2): board, pot, stacks, the actor, and per seat combos, EV, equity and EQR,
-  with "strategy @ it N" and the values note ("values @ it N", "(stale)", "≈ … (estimated)", "no values
-  yet: Refresh computes them", "not solved yet"). EV is shown in every view: the browser asks for values
-  (stale allowed, no pass forced) whatever the grid shows. Equity and EQR need the Equity view on a live
-  solve (the live engine computes equity only when asked, and it is expensive at flop nodes), so in the
-  Strategy view they show "–". Whether that stays is open (R3.5).
-- **Node field** shows the current node in Pio form (`r:0:c:b18:c:8d`) by default, or our canonical form
-  (`X/B18/C/D8d`) by setting; it accepts either form (and a `isolver://` link from v0.2; ⌘L focuses it).
-  [Copy] copies the shown form; ⌥-click copies the other. ★ adds a favorite (⌘D, v0.2).
+  pass: one runs automatically at Stop / Finish, and Refresh requests one while running (the stamps show
+  "values @ it N", "(stale)", "≈ … (estimated)", "no values yet: Refresh computes them", "not solved yet").
+  EV is shown in every view; equity and EQR need the Equity view on a live solve (they are expensive at flop
+  nodes), so in the Strategy view they show "–". v0.2 adds automatic refresh while a value view is visible
+  (§3.6).
 
-**Line view (Pio's tree view)**
+**Line view (Pio's chip line)**
 
 ```
- +-OOP 55-------+   header: actor and pot before acting (chips; % stack on hover)
- |>Check   61%  |   '>' = action taken on this line; % = range frequency of each action at that node
- | Bet 18  27%  |   click any action in ANY box: re-branch there, keeping the rest of the line where it is
- | Bet 41  12%  |     still legal ("line memory", setting; otherwise cut)
- +--------------+   right-click: Copy node id (Pio / canonical / link) | Copy range here (Pio text) |
- +-TURN---------+     Open runouts (v0.2) | Add favorite
- |  [8d] v      |   chance box: the dealt card; click opens the card picker (§2.8);
- |  (8c ~)      |     an isomorphic card shows "~" and "solved as 8c" in its tooltip
- +--------------+
+ [Root]  OOP 55     IP 55      TURN     OOP 91        header: actor and pot before acting
+         [Bet 18 ]  [Bet 18 ]  +----+   [Bet 30 ]     one chip per action, no frequencies;
+         [Check  ]  [Call   ]  | 8♦ |~  [Check  ]     the action taken on this line in yellow
+                    [Raise  ]  +----+                 card chip: the dealt card ("~" = solved as an
+                                                       isomorphic card); click opens the card picker (§2.8)
 ```
 
-- Labels: "Check", "Call", "Fold", "Bet 18", "Raise to 54", "All-in 975"; size suffix in chips or % pot per
-  View ▸ Units.
-- Long lines scroll horizontally, keeping the current box in view; earlier streets can collapse into a
-  summary chip ("Flop: X B18 C").
-- Keyboard: 1–9 take action *n*; ⌫ up one node; ⌘[ / ⌘] history; ⌥⌘↑ root; at a chance node, typing a card
-  ("8d") deals it. **Esc** clears one level per press: first the pinned cell and the keyboard focus cell, then
-  the multi-selection, then the action filter (as built in S1: `GridInteraction::clear()`, then the filter;
-  gui_s1_integration.md). An Esc with nothing to clear goes on.
-- **v0.1 re-branching** cuts the line below the clicked action (Pio-like [GK]); line memory is v0.2 (D15).
+- Click any action in any column to re-branch there (v0.1 cuts the line below, D15); the Root chip goes to
+  the root. Labels: "Check", "Call", "Fold", "Bet 18", "Raise to 54", "All-in 975"; size suffix per View ▸
+  Units. Long lines scroll horizontally and keep the current column in view. Back / Forward are ⌘[ / ⌘]
+  and the Navigate menu (no on-screen buttons since L2).
+- Keyboard: 1–9 take action *n*; ⌫ up one node; ⌥⌘↑ root; at a chance node, typing a card ("8d") deals it.
+  **Esc** clears one level per press: first the pinned cell and the keyboard focus cell, then the
+  multi-selection, then the action filter (`GridInteraction::clear()`, then the filter). An Esc with nothing
+  to clear goes on.
 
 ### 2.6 Strategy grid, action summary, combo detail
 
@@ -762,8 +797,8 @@ Settled by the W0 checklist (§2.14 items 1–2; contract C6, docs/design/gui_pr
   the number in the cell. *Range*: weight in range at the node, either player. **v0.2:** *EQR* heat map and
   *Compare EV* (diverging colour by EV(A) − EV(B) [GW S1]). As built (S2): in the value views an in-range
   cell is coloured whole (a heat colour at weight height was unreadable for small weights; Pio colours EV
-  and Equity cells fully); the strategy views keep the fill-by-weight height. Not in range is `#4A4A4A`
-  (C6 §5).
+  and Equity cells fully); the strategy views keep the fill-by-weight height. Not in range, and the part of an in-range cell above
+  its weight, are the grid greys (`GridColors.nir` / `nir-pair`, pairs lighter; ux_tokens.md decision 9).
 - **Interaction.** Hover highlights and drives the combo detail and summary preview ("refresh on click" is
   Pio's alternative, a setting [Pio S7]). Click pins; ⇧/⌘-click multi-select (copy, export, later locking).
   Hold ⌥ to freeze the detail [Pio S3]. Arrow keys move a focus cell when the grid has focus. ⌘+ / ⌘− zoom.
@@ -875,7 +910,7 @@ detail below. Tab, splitters and panel visibility persist separately per layout.
 
 Edits live in the spot (`tree.edits`, keyed by template path), so they survive rebuilds, saves and paste.
 
-**Node Locking (v0.3; Pio interface 2.0 [Pio S3])**
+**Node Locking (v0.2, U11; Pio interface 2.0 [Pio S3])**
 
 ```
 +-- Node Locking: r:0:c:b18:c:8d  (OOP to act)  [Util v] [Select v] [View v] [Copy] [Paste] -------+
@@ -938,11 +973,11 @@ sit in View ▸ Window, since Pio has no Window menu). The gate checks the nativ
 | File | New Spot ⌘N; New from Template ▸ (the bundled templates; the ⇧⌘N chooser is not built yet: S2's U3 put templates in Tab 1); Open… ⌘O; Open Recent ▸ (Clear Menu); Close ⌘W; Save Spot ⌘S; Save Spot As… ⇧⌘S; Revert to Saved; Save Solution… ⌥⌘S (v0.1: Standard; v0.2: Full; v0.3: No rivers / No turns); Edit Spot as New…; Load Range ▸ (the library's ranges, Show Ranges Folder); Save Range As… (U3); Export ▸ Node as CSV… ⇧⌘E (v0.2, U7), Grid Image… (v0.2, U7). Changed in S1 for the Slint shell: no `DocumentGroup`, so no Duplicate / Rename, and Save Spot As… takes ⇧⌘S (accepted, R3.4); a bare gs.spot/1 `.json` is never overwritten: Save goes through Save As with `<stem>.ispot` |
 | Edit | Undo / Redo (setup, range painting, tree edits); Cut / Copy / Paste (in range fields: Pio text; in the browser: Copy = the selected action's range at the node in Pio text); Copy Node Table (TSV, v0.2); Select All |
 | Favorites (v0.2) | Add Current Node ⌘D; Add Current Spot; the favorites list; Manage Favorites… |
-| View | Browser ⌘1; Postflop Tree Building and Calculations ⌘2 (the tab strip's order, L1); Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (v0.2); Range ⌥⌘6; Compare EV ⌥⌘7 (v0.2); Grid Player ▸ Actor / OOP / IP / Both (v0.2), cycle ⌥⌘G; Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (v0.2); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (v0.2); Panels ▸ Node, Combo Detail, Dock tabs; Line Frequency Overlay (v0.2, U10); Runout Strip (v0.2); Layout ▸ Auto / Large / Small (v0.2); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F (F11 on Linux / Windows) |
+| View | Browser ⌘1; Postflop Tree Building and Calculations ⌘2 (the tab strip's order, L1); Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (v0.2); Range ⌥⌘6; Compare ⌥⌘7 (v0.2; Compare EV before L2, B10); Grid Player ▸ Actor / OOP / IP / Both and its cycle ⌥⌘G (disabled since L2: the data buttons pick the seat, and Strategy / Strategy+EV bring the grid back to the actor; U8 drops the submenu and gives ⌥⌘G to Double Grid, D44); Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (v0.2); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (v0.2); Panels ▸ Graph, Combo Tiles, Range Explorer and Combos (L2); Line Frequency Overlay (v0.2, U10); Runout Strip (v0.2); Layout ▸ Auto / Large / Small (v0.2); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F (F11 on Linux / Windows) |
 | Navigate | Back ⌘[; Forward ⌘]; Up One Node ⌫; Root ⌥⌘↑; Take Action 1–9; Next / Previous Rank ⌘↑ / ⌘↓; Next / Previous Suit ⌘→ / ⌘←; Outer Card Rank / Suit ⇧⌘+arrows; Choose Card… ⌘K; Go to Node… ⌘L; Refresh Values ⇧⌘R |
 | Tree | Build Tree ⌘B; Tree Editor… ⌥⌘E (v0.2); Copy Config ⇧⌘C; Paste Config ⇧⌘V; Templates ▸ |
-| Solver | Go ⌘R; Stop ⌘.; Reset Solution; Performance ▸ Background / Balanced / Max (also the status bar's profile link; the toolbar combo is gone, L1); Backend ▸ hybrid / cpu; Show Log (the Browser's bottom log pane while its dock is hidden; the tree-building tab always shows its log in the right column, L3) |
-| Analysis | Runouts (Hotness) ⇧⌘H (v0.2); Range Explorer ⇧⌘X (v0.2); Node Locking… ⇧⌘L (v0.3); Compare Nodes… (v0.3); Solve Subtree from Here… (v0.3); Round Strategies… (v0.3); Console ⌥⌘C (v0.3) |
+| Solver | Go ⌘R; Stop ⌘.; Reset Solution; Performance ▸ Background / Balanced / Max (also the status bar's profile link; the toolbar combo is gone, L1); Backend ▸ hybrid / cpu; Show Log (brings up the tree-building tab, whose right column holds the log, L3; the Browser has no log since L2) |
+| Analysis | Runouts (Hotness) ⇧⌘H (v0.2); Range Explorer ⇧⌘X (v0.2); Node Locking… ⇧⌘L (v0.2); Compare Nodes… (v0.2); Solve Subtree from Here… (v0.3); Round Strategies… (v0.3); Console ⌥⌘C (v0.3) |
 | Window (macOS; Linux: View ▸ Window) | Minimize ⌘M; Zoom; the open document windows; Library ⌥⌘L (v0.2); Job Queue ⌥⌘J (v0.3) |
 | Settings (Linux) | Settings… Ctrl+,; Theme ▸ Light / Dark |
 | Help | gpusolver Help; Keyboard Shortcuts ⌘/; What the Numbers Mean |
@@ -954,10 +989,11 @@ sit in View ▸ Window, since Pio has no Window menu). The gate checks the nativ
   ("Pio: Ctrl+↑").
 - **Esc**: one level per press: unpin the cell and drop the focus cell, then clear the selection, then
   clear the action filter (§2.5). **Context menus** on cells (copy combos / class range, show in
-  Range Explorer, lock… v0.3) and on line boxes (§2.5). The cell menu as built (S2, U4b): Copy Range of AJs
+  Range Explorer, lock… v0.2) and on line boxes (§2.5). The cell menu as built (S2, U4b): Copy Range of AJs
   (Pio); Copy Range of AJs Taking `<filtered actions>` (only while a filter is set and the grid shows the
   actor); Copy Combos of AJs; Pin / Unpin; Add to / Remove from Selection; Clear Selection; Range Explorer
-  (v0.2) and Lock Strategy (v0.3), disabled. A right click inside the multi-selection applies to all of it.
+  (v0.2) and Lock Strategy (v0.2 with U11), disabled. A right click inside the multi-selection applies to
+  all of it.
 - **Drag and drop**: `.ispot`/`.isol` on the Dock icon open (S1: through the kAEOpenDocuments Apple Event).
   Drops into a window are not delivered by Slint's winit backend (accepted, R3.4), which also limits "range
   text dropped on a range field" (U3) to text dragged inside the app.
@@ -986,7 +1022,7 @@ check/call, red family = bet/raise, darker = larger, blue = fold [Pio S24][GK]. 
 Colour is a function of **(action kind, size as a fraction of the pot)**, never of list position, so a 75%
 bet has the same colour at every node, in every solution and in both suite apps [R-ui §3.3(21)].
 
-| Action | Classic (default) | Colour-blind preset (Okabe–Ito based) |
+| Action | Classic (the default until L2; Warm since, ux_tokens.md) | Colour-blind preset (Okabe–Ito based) |
 |---|---|---|
 | Fold | blue `#3B78C9` | blue `#0072B2` |
 | Check | green `#3DA35D` | bluish green `#009E73` |
@@ -1005,7 +1041,7 @@ bet has the same colour at every node, in every solution and in both suite apps 
 - **Value heat maps**: sequential (dark blue → teal → yellow) for Range; diverging (purple ← grey → green)
   for EV (centred 0), Equity (50%), EQR (1.0) and Compare EV (0). Scale per node by default, fixed by option.
 - **States**: not in range = empty; board-blocked = diagonal hatch; hover = 2 pt white outline; pinned = 2 pt
-  accent outline; filtered out = 25% opacity; locked (v0.3) = padlock + dashed border. All swatches ≥ 3:1
+  accent outline; filtered out = 25% opacity; locked (v0.2) = padlock + dashed border. All swatches ≥ 3:1
   contrast on light and dark backgrounds. Optional four-colour deck for cards.
 
 **Numbers** (Help ▸ What the Numbers Mean, our own text after Pio's numbers page [Pio S4]):
@@ -1023,13 +1059,20 @@ bet has the same colour at every node, in every solution and in both suite apps 
 
 Formatting: chips 2 decimals for EV, 1 for amounts; percentages 1 decimal; one shared `NumberFormat`.
 
-**Settings** (Pio's grouping [Pio S12]): *Appearance* (layout, cell fill mode, band order, deck, palette and
-overrides, heat palettes); *Data presentation* (units, refresh on hover/click, folded hands, decimals,
-node id form; v0.2: frequency mode, line memory, auto-refresh while solving); *Solver* (backend, profile, threads,
-accuracy, max iterations, isomorphism, memory warning threshold); *Files* (library location, default save
-mode); *Shortcuts* (⌘ vs ⌃ for vertical browsing; number keys for actions on/off). After S2 the Settings
-window has no heat-palette control (the setting is read from the settings file only), and its ⌘ / ⌃ choice
-for vertical browsing has no effect yet (§2.8).
+**Settings** (Pio's grouping [Pio S12]; as built in L4, ui_l4.md): *Appearance* opens with the theme
+(Light / Dark), then the browser layout (Auto / Large / Small: shown, disabled at Large until U8), then the
+colours: action colours with their swatches, size shading, band order, cell fill, EV, equity and range maps (Standard
+/ Red–green), cards (two- or four-colour deck); per-size overrides stay in the settings file. *Data
+presentation* (units, combo tiles refresh on hover / click, node id form, folded hands; v0.2: frequency mode,
+line memory, auto-refresh while solving); *Solver* (backend, profile, threads, accuracy, max iterations,
+isomorphism, memory warning threshold); *Files* (library location with Choose… / Reveal / Default, the folder
+layout, the default save mode: disabled while Standard is the only one, listing the Save Solution names);
+*Shortcuts* (⌘ vs ⌃ for vertical browsing; number keys for actions on/off). Its ⌘ / ⌃ choice for vertical
+browsing has no effect yet (§2.8).
+
+**Save Solution names** (L4): Standard; Full (Pio: full save), v0.2; No rivers / No turns (Pio: small / very
+small save), v0.3. The bracket names the reference product's save type where one matches (decision 17,
+nominative); Standard (every strategy, no regrets) has none.
 
 ### 2.14 PioSolver mapping: deviation register and verification checklist
 
@@ -2088,7 +2131,7 @@ Pio-shaped specs and new sizes. The v0.2 engine is complete.
 | L1 | `ui/l1-shell` | shell and chrome: tab strip (Browser first), no toolbar, status bar with backend, readout and compact Go / Stop, menu order; gui.md §2.1 / §2.12 / §2.14 (ui_layout_plan.md §3.1, §5) | UX-2a | C10′ | 0.25 |
 | L2 | TBD | Browser layout: node info with Board button and cards, chip line view, three columns, data buttons, Pio checkboxes and suit rows, 2x2 tiles, action boxes, Combos tab, empty U7 / U10 frames (ui_layout_plan.md §3.2) | L1 | C3, C6, C10′ | 1.25 |
 | L3 | `ui/l3-tree` | tree-building tab: the six bet-size boxes, options in Pio's order, More (iSolver), bottom button row and exploitability readout, Estimate tree size, Trees folder column, right column with stop conditions, engine group and log (ui_layout_plan.md §3.3) | L1 | C2, C3, C10′ | 1.1 |
-| L4 | TBD | dialogs: range editor frame, pickers, Settings tabs, Save Solution, Numbers, Shortcuts, About, path dialog; end of the token migration (aliases deleted, lint T1–T3 and T5 at zero, layout `px` stays a per-file ratchet) (ui_layout_plan.md §3.4–§3.7) | L2, L3 | C6, C10′ | 0.5 |
+| L4 | `ui/l4-dialogs` (ui_l4.md) | dialogs: range editor frame, pickers, Settings tabs, Save Solution, Numbers, Shortcuts, About, path dialog; end of the token migration (aliases deleted, lint T1–T3 and T5 at zero, layout `px` stays a per-file ratchet) (ui_layout_plan.md §3.4–§3.7) | L2, L3 | C6, C10′ | 0.5 |
 | U7 | `gui/u7-explorer` | Range Explorer as the Browser's right column (groups, two-sided rows, filter expression), the equity / EV **graph** in the middle column, Combos tab, suit toggles wired to `FilterSet`, CSV / clipboard export, **grid image export** (File ▸ Export ▸ Grid Image…), copy range per action, size grouping (All / Bucket / Simple) | L2 / E6 | C1+, C3 | 1.25 |
 | U10 | `gui/u10-runouts` | runout windows (per player and metric, 13 × 4 heat cells, filters; the sortable table as a tab), card-picker colouring, the Browser's two top-right boxes (frequencies vs one combo, frequency across runouts), the **line frequency overlay** on the chips (View ▸ Line Frequency Overlay) | L2 / E9 | C1+ | 0.6 |
 | U8 | `gui/u8-layout` | double grid = Pio 3.5 (two grids, one data selection per player, View ▸ Double Grid ⌥⌘G), small layout = Pio 3.12's two main tabs, persistent splitters, panel toggles | L2 | C6 | 0.6 |
@@ -2188,7 +2231,8 @@ under Revision 3.
 
 Open (2026-12-07, ui_layout_plan.md §6): do in-app compatibility labels that name Pio count as allowed
 nominative references under decision 17, like "imports PioSolver configs"? Planned or existing ones: Copy Node
-ID "Pio / canonical / link", the Save Solution type "Standard (Pio: small)", the Pio key column of the
+ID "Pio / canonical / link", the Save Solution types (built in L4 as "Full (Pio: full save)" and "No rivers /
+No turns (Pio: small / very small save)"; Standard has no Pio equivalent), the Pio key column of the
 shortcuts list, config import / export, and today's "Copy Pio" and "Pio syntax". To confirm with the user
 before L2 and L4 build them.
 

@@ -15,6 +15,7 @@
 #include "app/cards.hpp"
 #include "app/commands.hpp"
 #include "app/file_io.hpp"
+#include "app/pk_combo.hpp"
 #include "app/settings.hpp"
 #include "app/spot_document.hpp"
 #include "app/views.hpp"
@@ -172,6 +173,110 @@ struct Gate {
   bool u4b_ok = false;
   float u4b_menu_x = 0, u4b_menu_y = 0;
   std::string u4b_folded_path = "X/B18";
+  int u4b_row = 0, u4b_other = 1, u4b_palette_before = 0;
+  ViewsProbeRect probe(int slot) const { return views_probe(vb(), slot); }
+  // Moves the pointer to the centre of grid cell `cell` (the grid's columns from the model, rows from the
+  // count).
+  void hover_cell(int cell) {
+    if (cell < 0) return;
+    const auto& v = vb();
+    const auto gr = v.get_geometry().grid;
+    const int cols = std::max(1, int(v.get_grid_columns()));
+    const int rows = std::max(1, (int(v.get_grid_cells()->row_count()) + cols - 1) / cols);
+    win(A).dispatch_pointer_move_event(slint::LogicalPosition(
+        slint::Point<float>{gr.x + (float(cell % cols) + 0.5f) * gr.width / float(cols),
+                            gr.y + (float(cell / cols) + 0.5f) * gr.height / float(rows)}));
+  }
+  // The first grid cell of a class of `kind` in the shown range (any of the kind when none is).
+  int cell_of_kind(gs::app::ClassKind kind) const {
+    const auto cells = vb().get_grid_cells();
+    for (const bool in_range : {true, false})
+      for (int k = 0; k < int(cells->row_count()); ++k)
+        if (gs::app::class_table()[size_t(k)].kind == kind &&
+            (!in_range || cells->row_data(size_t(k))->state == 0))
+          return k;
+    return -1;
+  }
+  // How the combo tiles' lines fit (ComboTile line-fit, views_tile_fit): lines with their label, the short
+  // label, the swatch alone, the value elided (a failure), left for "+N", and shown lines never reported (a
+  // failure).
+  struct TileText {
+    int tiles = 0, label = 0, short_label = 0, swatch = 0, elided = 0, more = 0, unreported = 0;
+    bool ok() const { return elided == 0 && unreported == 0; }
+    std::string str() const {
+      return std::to_string(tiles) + " tiles: " + std::to_string(label) + " lines with the label, " +
+             std::to_string(short_label) + " short, " + std::to_string(swatch) + " swatch only, " +
+             std::to_string(elided) + " elided, " + std::to_string(more) + " in +N" +
+             (unreported ? ", " + std::to_string(unreported) + " NOT reported" : "");
+    }
+  };
+  TileText tile_text() const {
+    TileText r;
+    const auto tiles = vb().get_tiles();
+    r.tiles = int(tiles->row_count());
+    for (int i = 0; i < r.tiles && i < views_slot::kTileProbes; ++i) {
+      const auto t = tiles->row_data(size_t(i));
+      if (!t) continue;
+      for (int k = 0; k < int(t->lines->row_count()) && k < views_slot::kTileLineProbes; ++k)
+        switch (views_tile_fit(vb(), i, k)) {
+          case 0:
+            ++r.more;
+            break;
+          case 1:
+            ++r.label;
+            break;
+          case 2:
+            ++r.short_label;
+            break;
+          case 3:
+            ++r.swatch;
+            break;
+          case 4:
+            ++r.elided;
+            break;
+          default:
+            ++r.unreported;
+            break;
+        }
+    }
+    return r;
+  }
+  // L2.
+  int l2_cell = -1;
+  std::map<std::string, std::string> l2_text;  // theme -> the scenes' tile text
+  std::map<std::string, bool> l2_text_ok;
+  bool l2_ok = false, l2_hover_before = true;
+  std::string l2_detail, l2_turn_path = "X/X/D8d";
+  std::optional<gs::app::UiTheme> l2_theme_before;
+  slint::PhysicalSize l2_size{}, l2_size0{};
+  // The window has a size the gate did not ask for (a tiling window manager such as AeroSpace overrides
+  // set_size): the requested logical size is l2_want.
+  float l2_want_w = 1280, l2_want_h = 840;
+  bool l2_wm_sized() {
+    const float sf = win(A).scale_factor(), W = float(win(A).size().width) / sf,
+                H = float(win(A).size().height) / sf;
+    return std::abs(W - l2_want_w) > 2 || std::abs(H - l2_want_h) > 2;
+  }
+  // The Browser's proportions (ui_layout_plan.md §3.2): square cells, the top row about 120 px whatever the
+  // window's height (the grid takes the rest). "" when they hold, else what is off.
+  std::string l2_proportions(float* cw_out = nullptr, float* ch_out = nullptr, float* row_out = nullptr) {
+    const auto& v = vb();
+    const auto g = v.get_geometry();
+    const int n = std::max(1, v.get_grid_columns());
+    const float cw = g.grid.width / float(n),
+                ch = g.grid.height / float(std::max(1, (int(v.get_grid_cells()->row_count()) + n - 1) / n));
+    const auto info_box = probe(views_slot::kNodeInfo);
+    if (cw_out) *cw_out = cw;
+    if (ch_out) *ch_out = ch;
+    if (row_out) *row_out = info_box.h;
+    // Square cells need a landscape window like the gate's 1280 x 840 (a window manager may keep another
+    // shape: the caller then reports the cells as INFO); the top row's height holds at any size.
+    std::string bad;
+    if (!(ch > 0 && cw / ch > 0.85f && cw / ch < 1.15f) && !l2_wm_sized()) bad += "square cells (0.85-1.15)";
+    if (!info_box.valid() || info_box.h > 140.0f)
+      bad += std::string(bad.empty() ? "" : ", ") + "top row <= 140 px";
+    return bad;
+  }
   // L1: the tab strip's highlighted tab (its command id) and the checked Solver ▸ Performance item.
   std::string strip_active() const {
     const auto tabs = A->window()->get_tabs();
@@ -187,6 +292,16 @@ struct Gate {
     return out;
   }
   std::optional<gs::app::UiTheme> theme_before;
+  // L4: the app's dialogs in both themes (screens, shots written, failures).
+  struct L4Screen {
+    std::string name;
+    std::function<bool(bool dark)> open;           // shows it in that theme; false = not there yet
+    std::function<const slint::Window*()> window;
+    std::function<void()> close;
+  };
+  std::vector<L4Screen> l4_screens;
+  std::vector<std::string> l4_shots, l4_missing;
+  bool path_dark = false;
   PxBox perf_popup;
   bool theme_ok = false;
   std::string theme_detail;
@@ -303,14 +418,13 @@ void Gate::build_steps() {
       record("log-pane", w.get_log_lines()->row_count() > 5 && h > v && std::abs(y - (v - h)) < 1.5f,
              std::to_string(w.get_log_lines()->row_count()) + " job log lines in the tab's log, scrolled to the "
                  "newest (offset " + std::to_string(int(y)) + " of " + std::to_string(int(v - h)) + ")");
-      // L3 + L1: the log lives in the tab's right column; the window's bottom pane is not shown on this tab.
+      // L3 + L1: the log lives in the tab's right column (since L2 the window has no other log pane).
       const float width = float(win(A).size().width) / win(A).scale_factor();
       record("log-pane-place",
-             w.get_bottom_log_height() < 0.5f && w.get_log_x() > 0.6f * width && w.get_log_height() >= 100.0f &&
+             w.get_log_x() > 0.6f * width && w.get_log_height() >= 100.0f &&
                  w.get_log_y() + w.get_log_height() <= w.get_status_y() + 0.5f,
              "tab log at x " + std::to_string(int(w.get_log_x())) + " of " + std::to_string(int(width)) + ", " +
-                 std::to_string(int(w.get_log_height())) + " px high, above the status bar; window's bottom pane " +
-                 std::to_string(int(w.get_bottom_log_height())) + " px");
+                 std::to_string(int(w.get_log_height())) + " px high, above the status bar");
     }
     shot(win(A), "s1_tree_tab.png");
     events.clear();
@@ -838,35 +952,190 @@ void Gate::build_steps() {
     return true;
   });
 
-  // ---- S2 U4b: the browser's content views (ui/browser/views.slint, browser_views.cpp) -------------------
-  // Driven through pointer and key events on the window: the VIEW column (mode rows, grid player and units
-  // segments, Show Folded Hands), the NODE panel's Refresh, the dock tabs, the cell context menu (a real
-  // right click on Linux) and the Okabe-Ito preset through the Settings window.
+  // ---- L4 (ui_layout_plan.md §3.7): the app windows and dialogs in both themes -----------------------------
+  // Settings (each tab), About, Keyboard Shortcuts, What the Numbers Mean and the confirmation dialog, each
+  // switched to Light and to Dark on its own window (globals are per window; the stored setting is not
+  // touched), with a screenshot of each: l4_<screen>_{light,dark}.png. Then the new Settings controls.
+  {
+    auto theme_of = [](auto& handle, bool dark) {
+      handle->template global<ThemeState>().set_id(dark ? ThemeId::Dark : ThemeId::Light);
+    };
+    const char* const tabs[] = {"appearance", "data", "solver", "files", "shortcuts"};
+    for (int t = 0; t < 5; ++t)
+      l4_screens.push_back({std::string("settings_") + tabs[t],
+                            [this, t, theme_of](bool dark) {
+                              app.show_settings(t);
+                              auto* s = app.settings_window();
+                              if (!s) return false;
+                              (*s)->set_select_tab(t);
+                              theme_of(*s, dark);
+                              return true;
+                            },
+                            [this]() -> const slint::Window* {
+                              auto* s = app.settings_window();
+                              return s ? &(*s)->window() : nullptr;
+                            },
+                            [this] {
+                              if (auto* s = app.settings_window()) (*s)->hide();
+                            }});
+    l4_screens.push_back({"about",
+                          [this, theme_of](bool dark) {
+                            app.show_about();
+                            auto* a = app.about_window();
+                            if (!a) return false;
+                            theme_of(*a, dark);
+                            return true;
+                          },
+                          [this]() -> const slint::Window* {
+                            auto* a = app.about_window();
+                            return a ? &(*a)->window() : nullptr;
+                          },
+                          [this] {
+                            if (auto* a = app.about_window()) (*a)->hide();
+                          }});
+    l4_screens.push_back({"shortcuts",
+                          [this, theme_of](bool dark) {
+                            app.show_shortcuts();
+                            auto* w = app.shortcuts_window();
+                            if (!w) return false;
+                            theme_of(*w, dark);
+                            return true;
+                          },
+                          [this]() -> const slint::Window* {
+                            auto* w = app.shortcuts_window();
+                            return w ? &(*w)->window() : nullptr;
+                          },
+                          [this] {
+                            if (auto* w = app.shortcuts_window()) (*w)->hide();
+                          }});
+    l4_screens.push_back({"numbers",
+                          [this, theme_of](bool dark) {
+                            app.show_numbers();
+                            auto* w = app.numbers_window();
+                            if (!w) return false;
+                            theme_of(*w, dark);
+                            return true;
+                          },
+                          [this]() -> const slint::Window* {
+                            auto* w = app.numbers_window();
+                            return w ? &(*w)->window() : nullptr;
+                          },
+                          [this] {
+                            if (auto* w = app.numbers_window()) (*w)->hide();
+                          }});
+    l4_screens.push_back({"confirm",
+                          [this, theme_of](bool dark) {
+                            if (!app.confirm_dialog() || !(*app.confirm_dialog())->window().is_visible()) {
+                              ConfirmSpec spec;
+                              spec.message = "Do you want to save the changes to “gate”?";
+                              spec.detail = "Your changes are lost if you don't save them.";
+                              app.confirm(spec, [](DialogChoice) {});
+                            }
+                            auto* c = app.confirm_dialog();
+                            if (!c) return false;
+                            theme_of(*c, dark);
+                            return true;
+                          },
+                          [this]() -> const slint::Window* {
+                            auto* c = app.confirm_dialog();
+                            return c ? &(*c)->window() : nullptr;
+                          },
+                          [this] { app.answer_confirm(DialogChoice::kCancel); }});
+  }
+  for (const bool dark : {false, true}) {
+    for (size_t i = 0; i < l4_screens.size(); ++i) {
+      const std::string stem = "l4_" + l4_screens[i].name + (dark ? "_dark" : "_light");
+      add("l4-open-" + stem, [this, i, dark] { return l4_screens[i].open(dark); });
+      add("l4-shot-" + stem, [this, i, stem] {
+        if (waited < 2) return false;  // the std widgets' colour animations after the theme switch settle
+        const slint::Window* w = l4_screens[i].window();
+        if (w && w->is_visible() && shot(*w, stem + ".png"))
+          l4_shots.push_back(stem);
+        else
+          l4_missing.push_back(stem);
+        l4_screens[i].close();
+        return true;
+      });
+    }
+  }
+  add("l4-dialog-themes", [this] {
+    std::string shots;
+    for (const auto& s : l4_shots) shots += (shots.empty() ? "" : ", ") + s;
+    std::string missing;
+    for (const auto& s : l4_missing) missing += (missing.empty() ? "" : ", ") + s;
+    record("l4-dialog-themes", l4_missing.empty() && l4_shots.size() == 2 * l4_screens.size(),
+           std::to_string(l4_shots.size()) + " screenshots in light and dark (" + shots + ")" +
+               (missing.empty() ? std::string() : "; NOT taken: " + missing));
+    app.set_settings(app.settings());  // every window back on the stored theme
+    app.show_settings(0);
+    return true;
+  });
+  // The new Settings controls (Appearance: EV, equity and range maps, Cards; Files: the save modes) reach the
+  // stored settings; the browser layout row is the U8 placeholder (Large, disabled).
+  add("l4-settings-controls", [this] {
+    auto* s = app.settings_window();
+    if (!s) return false;
+    if (waited < 2) return false;
+    const gs::app::Settings before = app.settings();
+    auto& w = **s;
+    const bool layout = w.get_layout_index() == 1;
+    const auto names = w.get_save_mode_names();
+    const bool modes = names->row_count() == 3 && std::string(*names->row_data(1)) == "Full (Pio: full save)";
+    w.set_heat_index(1);
+    w.set_deck_index(before.appearance.four_colour_deck ? 0 : 1);
+    w.invoke_apply();
+    const auto saved = gs::app::load_settings(app.model().paths().settings_file);
+    const bool heat = app.settings().appearance.heat_palette == gs::app::HeatScale::Palette::kRedGreen &&
+                      saved.appearance.heat_palette == gs::app::HeatScale::Palette::kRedGreen;
+    const bool deck = app.settings().appearance.four_colour_deck != before.appearance.four_colour_deck &&
+                      saved.appearance.four_colour_deck != before.appearance.four_colour_deck;
+    record("l4-settings-controls", layout && modes && heat && deck,
+           std::string("Appearance: browser layout ") + (layout ? "Large (U8 placeholder)" : "NOT Large") +
+               "; EV, equity and range maps -> Red–green " + (heat ? "stored" : "NOT stored") + "; Cards -> " +
+               (deck ? "the other deck, stored" : "NOT stored") + "; Files: default save mode lists " +
+               std::to_string(names->row_count()) + " modes (" + (modes ? "Pio names in brackets" : "WRONG names") + ")");
+    app.set_settings(before);
+    w.hide();
+    return true;
+  });
+
+  // ---- S2 U4b, L2: the browser's content views (ui/browser/views.slint, browser_views.cpp) ---------------
+  // Driven through pointer and key events on the window: the data buttons (a seat's EV, a seat's Range, the
+  // strategy view), the node info box's Refresh, the right column's tabs, the cell context menu (a real right
+  // click on Linux) and the Okabe-Ito preset through the Settings window. Controls are found through their
+  // ViewsBridge probes (browser_views.hpp views_slot). Units and Show Folded Hands have no on-screen control
+  // since L2: they run through their commands (View menu, Space).
   add("u4b-view-column", [this] {
-    if (A->browser().loading()) return false;
+    const auto* s = A->browser().snapshot();
+    if (A->browser().loading() || !s) return false;
     A->window()->invoke_focus_browser();
-    const auto g = vb().get_geometry();
+    u4b_row = 0;
+    for (size_t r = 0; r < s->node().seats.size(); ++r)
+      if (s->node().seats[r].index == s->node().header.actor) u4b_row = int(r);
+    const auto p = probe(views_slot::kSeat0 + 3 * u4b_row + 2);  // the acting seat's EV
     events.clear();
-    click(win(A), g.modes.x + 40, g.modes.y + 2.5f * g.row);  // the third row: EV
+    click(win(A), p.cx(), p.cy());
     return true;
   });
   add("u4b-view-column-check", [this] {
     if (A->browser().loading() || waited < 2) return false;
     const auto& v = vb();
-    const auto ev = v.get_modes()->row_data(2);
-    const bool mode = saw("command:view.mode.ev") && A->browser().view().mode == gs::app::ViewMode::kEv &&
+    const auto row = v.get_data_seats()->row_data(size_t(u4b_row));
+    const auto ev = row ? row->buttons->row_data(2) : std::nullopt;
+    const bool mode = saw_prefix("command:view.data:ev:") && A->browser().view().mode == gs::app::ViewMode::kEv &&
                       ev && ev->checked && v.get_show_heat();
     // Value views colour the whole in-range cell with its heat colour (not the darkened backdrop).
     int checked = 0, wrong = 0;
     if (const auto px = grab(win(A))) {
       const float sc = win(A).scale_factor();
       const auto gr = v.get_geometry().grid;
-      const float cw = gr.width / 13, ch = gr.height / 13;
+      const int n = v.get_grid_columns();
       const auto cells = v.get_grid_cells();
-      for (int k = 0; k < 169; ++k) {
+      const float cw = gr.width / float(n), ch = gr.height / float((int(cells->row_count()) + n - 1) / n);
+      for (int k = 0; k < int(cells->row_count()); ++k) {
         const auto c = cells->row_data(size_t(k));
         if (!c || c->state != 0) continue;
-        const int x = int((gr.x + (k % 13 + 0.85f) * cw) * sc), y = int((gr.y + (k / 13 + 0.45f) * ch) * sc);
+        const int x = int((gr.x + (k % n + 0.85f) * cw) * sc), y = int((gr.y + (k / n + 0.45f) * ch) * sc);
         if (x < 0 || y < 0 || x >= px->width || y >= px->height) continue;
         const size_t i = (size_t(y) * size_t(px->width) + size_t(x)) * 4;
         ++checked;
@@ -876,7 +1145,7 @@ void Gate::build_steps() {
       }
     }
     record("u4b-view-column", mode && checked > 20 && wrong == 0,
-           "click on the VIEW column's EV row -> view.mode.ev, the row checked, the heat legend shown; " +
+           "click on the acting seat's EV data button -> view.data:ev, the button checked, the heat legend shown; " +
                std::to_string(checked) + " in-range cells sampled in full heat colour, " + std::to_string(wrong) +
                " wrong");
     shot(win(A), "u4b_ev_view.png");
@@ -888,42 +1157,50 @@ void Gate::build_steps() {
   add("u4b-units", [this] {
     if (A->browser().loading() || waited < 1) return false;
     const auto& v = vb();
-    const auto pct = v.get_units()->row_data(1);
-    const bool space = saw("command:view.units") && A->browser().view().units == gs::app::Units::kPotPercent &&
-                       pct && pct->checked && std::string(v.get_node_ev_header()) == "EV (% pot)";
-    const auto g = v.get_geometry();
+    u4b_ok = saw("command:view.units") && A->browser().view().units == gs::app::Units::kPotPercent &&
+             std::string(v.get_node_ev_header()) == "EV (% pot)";
     events.clear();
-    click(win(A), g.units.x + g.units.width * (0.5f / 3), g.units.y + g.units.height / 2);  // chips
-    u4b_ok = space;
+    A->command("view.units.chips");  // View ▸ Units ▸ Chips (the on-screen segment went with L2)
     return true;
   });
   add("u4b-units-check", [this] {
     if (A->browser().loading() || waited < 1) return false;
-    const auto chips = vb().get_units()->row_data(0);
-    record("u4b-units", u4b_ok && saw("command:view.units.chips") && chips && chips->checked &&
-                            A->browser().view().units == gs::app::Units::kChips,
-           "Space in the browser -> view.units (% pot, NODE header 'EV (% pot)'); click on the 'chips' segment -> "
-           "view.units.chips");
-    const auto g = vb().get_geometry();
+    record("u4b-units", u4b_ok && saw("command:view.units.chips") && A->browser().view().units == gs::app::Units::kChips &&
+                            std::string(vb().get_node_ev_header()) != "EV (% pot)",
+           "Space in the browser -> view.units (% pot, values header 'EV (% pot)'); View ▸ Units ▸ Chips -> chips");
+    const auto* s = A->browser().snapshot();
+    u4b_other = 1;
+    for (size_t r = 0; s && r < s->node().seats.size(); ++r)
+      if (s->node().seats[r].index != s->node().header.actor) u4b_other = int(r);
+    const auto p = probe(views_slot::kSeat0 + 3 * u4b_other);  // the other seat's Range
     events.clear();
-    click(win(A), g.players.x + g.players.width * (2.5f / 4), g.players.y + g.players.height / 2);  // IP
+    click(win(A), p.cx(), p.cy());
     return true;
   });
   add("u4b-grid-player", [this] {
     const auto* s = A->browser().snapshot();
     if (A->browser().loading() || !s || waited < 1) return false;
     const auto& v = vb();
-    const auto ip = v.get_players()->row_data(2);
-    const auto seat = v.get_node_seats()->row_data(1);
-    record("u4b-grid-player", saw("command:view.grid.ip") && ip && ip->checked && s->grid.seat == 1 && seat &&
-                                  seat->shown && std::string(v.get_heading()).find("IP") == 0,
-           "click on the grid player's IP segment -> view.grid.ip, the grid shows seat 1 ('" +
-               std::string(v.get_heading()).substr(0, 40) + "'), the NODE panel marks it");
-    const auto g = v.get_geometry();
-    click(win(A), g.players.x + g.players.width * (0.5f / 4), g.players.y + g.players.height / 2);  // Actor
-    A->command("view.mode.strategy");
+    const int seat_index = s->node().seats[size_t(u4b_other)].index;
+    const auto row = v.get_data_seats()->row_data(size_t(u4b_other));
+    const auto range = row ? row->buttons->row_data(0) : std::nullopt;
+    const auto seat = v.get_node_seats()->row_data(size_t(u4b_other));
+    const std::string name = s->node().seats[size_t(u4b_other)].role;
+    record("u4b-grid-player",
+           saw("command:view.data:range:" + std::to_string(seat_index)) && range && range->checked &&
+               A->browser().view().mode == gs::app::ViewMode::kRange && s->grid.seat == seat_index && seat &&
+               seat->shown && std::string(v.get_heading()).find(name) == 0 &&
+               v.get_actions()->row_count() == s->node().header.actions.size(),
+           "click on " + name + "'s Range data button -> view.data:range, the grid shows seat " +
+               std::to_string(seat_index) + " ('" + std::string(v.get_heading()).substr(0, 40) +
+               "'), the values table marks it, the action boxes keep the actor's " +
+               std::to_string(v.get_actions()->row_count()) + " actions");
+    shot(win(A), "u4b_range_view.png");
+    const auto p = probe(views_slot::kStrategy0);  // Strategy: back to the actor
+    click(win(A), p.cx(), p.cy());
     events.clear();
-    click(win(A), g.refresh.x + g.refresh.width / 2, g.refresh.y + g.refresh.height / 2);
+    const auto r = probe(views_slot::kRefresh);
+    click(win(A), r.cx(), r.cy());
     return true;
   });
   add("u4b-refresh", [this] {
@@ -931,18 +1208,20 @@ void Gate::build_steps() {
     if (A->browser().loading() || !s || waited < 2) return false;
     const auto& v = vb();
     const std::string note(v.get_node_values_note());
+    record("u4b-strategy-button", A->browser().view().mode == gs::app::ViewMode::kStrategy && A->browser().view().grid.kind == gs::app::GridSelection::Kind::kActor &&
+                                      v.get_data_strategy()->row_data(0)->checked,
+           "click on Strategy -> the strategy view of the acting seat, the button checked");
     record("u4b-refresh", saw("command:nav.refresh") && note == "values @ it " + std::to_string(s->node().iteration) &&
                               v.get_node_values_state() == int(gs::app::ValuesState::kCurrent) && v.get_refresh_enabled(),
-           "click on the NODE panel's Refresh -> nav.refresh -> '" + note + "'");
+           "click on the node info box's Refresh -> nav.refresh -> '" + note + "'");
     A->browser().go_to(u4b_folded_path);
     return true;
   });
   add("u4b-folded", [this] {
     const auto* s = A->browser().snapshot();
     if (A->browser().loading() || !s || s->node().header.path != u4b_folded_path) return false;
-    const auto g = vb().get_geometry();
     events.clear();
-    click(win(A), g.folded.x + 30, g.folded.y + g.folded.height / 2);
+    A->command("view.folded_hands");  // View ▸ Show Folded Hands (the checkbox went with L2)
     return true;
   });
   add("u4b-folded-check", [this] {
@@ -955,35 +1234,48 @@ void Gate::build_steps() {
     const auto init = gs::app::initial_weights(A->browser().source()->spot_json(), s->node().seats);
     const auto want = seat >= 0 && size_t(seat) < init.size() ? gs::app::folded_classes(s->node(), seat, init[size_t(seat)])
                                                               : std::vector<int>{};
-    const bool on = saw("command:view.folded_hands") && app.settings().data.show_folded_hands && v.get_folded().checked;
+    const bool on = saw("command:view.folded_hands") && app.settings().data.show_folded_hands;
     // The stub engine's strategies are never pure, so its lines fold no class completely: the outline count
     // is then 0 (the drawing of outlined cells is checked by the component testbed, --gallery).
     record("u4b-folded-hands", on && outlined == want.size() && A->views().folded() == want,
-           "click on 'Folded hands' at " + u4b_folded_path + " -> the setting on, " + std::to_string(outlined) +
+           "View ▸ Show Folded Hands at " + u4b_folded_path + " -> the setting on, " + std::to_string(outlined) +
                " classes outlined = the app core's folded_classes of the grid's seat" +
                (want.empty() ? " (none: the stub engine never folds a class completely)" : ""));
     shot(win(A), "u4b_folded_hands.png");
-    const auto g = v.get_geometry();
-    click(win(A), g.folded.x + 30, g.folded.y + g.folded.height / 2);  // off again
+    A->command("view.folded_hands");  // off again
     A->command("nav.root");
     return true;
   });
   add("u4b-dock", [this] {
     if (A->browser().loading() || waited < 1) return false;
     const auto& v = vb();
-    const bool off = !app.settings().data.show_folded_hands && v.get_grid_outlined()->row_count() == 0;
-    const auto g = v.get_geometry();
+    u4b_ok = !app.settings().data.show_folded_hands && v.get_grid_outlined()->row_count() == 0;
     events.clear();
-    const float tw = g.dock_tabs.width / 4;
-    click(win(A), g.dock_tabs.x + 1.5f * tw, g.dock_tabs.y + g.dock_tabs.height / 2);  // Runouts (v0.2)
-    const bool disabled = !saw_prefix("dock-tab:") && v.get_dock_tab() == gs::app::kDockLogTab;
-    click(win(A), g.dock_tabs.x + 3.5f * tw, g.dock_tabs.y + g.dock_tabs.height / 2);  // Log
-    record("u4b-dock", off && disabled && saw("dock-tab:3") && v.get_dock_tab() == gs::app::kDockLogTab &&
-                           g.log.height > 60 && A->window()->get_log_lines()->row_count() > 5,
-           "Folded hands off again; dock: the v0.2 Runouts tab ignores the click, the Log tab shows " +
-               std::to_string(A->window()->get_log_lines()->row_count()) + " lines in " + std::to_string(int(g.log.height)) + " px");
+    const auto re = probe(views_slot::kTab0 + gs::app::kDockRangeExplorerTab);
+    click(win(A), re.cx(), re.cy());
+    u4b_ok = u4b_ok && saw("dock-tab:0") && v.get_dock_tab() == gs::app::kDockRangeExplorerTab;
+    shot(win(A), "l2_range_explorer.png");
+    const auto co = probe(views_slot::kTab0 + gs::app::kDockCombosTab);
+    click(win(A), co.cx(), co.cy());
+    u4b_ok = u4b_ok && saw("dock-tab:1") && v.get_dock_tab() == gs::app::kDockCombosTab;
+    A->command("solver.show_log");  // the log lives on the tree-building tab since L2
+    return true;
+  });
+  add("u4b-dock-check", [this] {
+    if (waited < 1) return false;
+    const auto& w = *A->window();
+    const bool tree = A->tab() == gs::app::Tab::kTree && w.get_log_height() > 60 && w.get_log_lines()->row_count() > 5;
+    record("u4b-dock", u4b_ok && tree,
+           "Folded hands off again; right column: Range Explorer, then Combos; Solver ▸ Show Log -> the tree "
+           "tab's log, " + std::to_string(w.get_log_lines()->row_count()) + " lines in " +
+               std::to_string(int(w.get_log_height())) + " px");
+    A->command("view.tab.browser");
+    return true;
+  });
+  add("u4b-cell-menu-hover", [this] {
+    if (waited < 2) return false;
     // Cell context menu: hover AJs (the menu is for the cell under the pointer).
-    const auto gr = g.grid;
+    const auto gr = vb().get_geometry().grid;
     win(A).dispatch_pointer_move_event(
         slint::LogicalPosition(slint::Point<float>{gr.x + 3.5f * gr.width / 13, gr.y + 0.5f * gr.height / 13}));
     saved_clipboard = std::string(A->window()->invoke_paste_from_clipboard());
@@ -1048,6 +1340,7 @@ void Gate::build_steps() {
   add("u4b-palette", [this] {
     auto* s = app.settings_window();
     if (!s) return false;
+    u4b_palette_before = (*s)->get_palette_index();
     (*s)->set_palette_index(1);
     (*s)->invoke_apply();
     return true;
@@ -1070,13 +1363,474 @@ void Gate::build_steps() {
                " grid bands in #009E73 (gui.md §2.13)");
     shot(win(A), "u4b_okabe_ito.png");
     if (auto* s = app.settings_window()) {
-      (*s)->set_palette_index(0);
+      (*s)->set_palette_index(u4b_palette_before);  // back to the default (Warm since L2)
       (*s)->invoke_apply();
       (*s)->hide();
     }
     return true;
   });
   // ---- end S2 U4b ----------------------------------------------------------------------------------------
+  // ---- L2: the Browser layout (ui_layout_plan.md §3.2) ---------------------------------------------------
+  // The three columns and the top row where Pio puts them, the node info box (heading, node id, Board, pot,
+  // stacks, Refresh), the data buttons and options, the combo tiles (every combo at once), the board's card
+  // chips, the node id's copies; then screenshots of each data view, the turn and the picker in both themes.
+  // The proportions are checked at the gate's usual 1280 x 840 whatever size the window manager gave the
+  // window (a tiling manager such as AeroSpace tiles it to half a screen); the size is restored after L2.
+  add("l2-size", [this] {
+    l2_size0 = win(A).size();
+    l2_want_w = 1280;
+    l2_want_h = 840;
+    win(A).set_size(slint::LogicalSize({l2_want_w, l2_want_h}));
+    return true;
+  });
+  add("l2-layout", [this] {
+    const auto* s = A->browser().snapshot();
+    if (A->browser().loading() || !s || A->browser().path() != "-" || waited < 2) return false;
+    const auto& v = vb();
+    const auto g = v.get_geometry();
+    const float W = float(win(A).size().width) / win(A).scale_factor();
+    float cw = 0, ch = 0, row = 0;
+    const std::string proportions = l2_proportions(&cw, &ch, &row);
+    const auto info_box = probe(views_slot::kNodeInfo), line = probe(views_slot::kLine),
+               f1 = probe(views_slot::kFrameCombo), f2 = probe(views_slot::kFrameRunouts),
+               graph = probe(views_slot::kGraph), strat = probe(views_slot::kStrategy0),
+               board = probe(views_slot::kBoardButton), id = probe(views_slot::kNodeId),
+               refresh = probe(views_slot::kRefresh);
+    std::string bad;
+    const auto need = [&bad](bool ok, const char* what) {
+      if (!ok) bad += std::string(bad.empty() ? "" : ", ") + what;
+    };
+    need(g.grid.x < 0.03f * W && g.grid.x + g.grid.width > 0.40f * W && g.grid.x + g.grid.width < 0.50f * W, "grid x 0-47%");
+    need(proportions.empty(), proportions.c_str());
+    need(info_box.valid() && info_box.x < 0.05f * W && info_box.y + info_box.h <= g.grid.y, "node info top left");
+    need(line.valid() && line.x > info_box.x + info_box.w - 1 && line.y < g.grid.y, "line right of the node info");
+    need(f1.valid() && f2.valid() && f1.x > line.x + line.w - 1 && f2.x > f1.x, "two frames right of the line");
+    need(board.valid() && id.valid() && refresh.valid(), "Board, node id, Refresh");
+    need(strat.valid() && strat.x > g.grid.x + g.grid.width && strat.x < 0.75f * W, "data buttons in the middle column");
+    need(graph.valid() && graph.x > g.grid.x + g.grid.width && graph.x < 0.75f * W, "graph slot in the middle column");
+    need(g.summary.x > 0.72f * W && g.combo.x > 0.72f * W, "action boxes and Combos in the right column");
+    need(g.tiles.x > g.grid.x + g.grid.width && g.tiles.x < 0.75f * W && g.tiles.height > 100, "combo tiles in the middle");
+    // Data buttons: the strategy views, then Range / Equity / EV per seat of the node (no fixed seat count).
+    const auto ds = v.get_data_strategy();
+    need(ds->row_count() == 4 && ds->row_data(0)->enabled && ds->row_data(1)->enabled && !ds->row_data(2)->enabled &&
+             !ds->row_data(3)->enabled, "Strategy, Strategy+EV on; +React, Compare later");
+    bool rows = v.get_data_seats()->row_count() == s->node().seats.size();
+    for (size_t r = 0; rows && r < v.get_data_seats()->row_count(); ++r) {
+      rows = v.get_data_seats()->row_data(r)->buttons->row_count() == 3;
+      for (int k = 0; rows && k < 3; ++k) rows = probe(views_slot::kSeat0 + 3 * int(r) + k).valid();
+    }
+    need(rows, "a Range / Equity / EV row per seat");
+    const auto op = v.get_options();
+    need(op->row_count() == 4 && op->row_data(0)->enabled && !op->row_data(1)->enabled, "options");
+    need(v.get_suit_rows()->row_count() == 2 && probe(views_slot::kSuit0).valid(), "suit rows");
+    // Node info texts.
+    need(std::string(v.get_node_heading()).find("Decision") != std::string::npos, "heading '... Decision'");
+    need(std::string(v.get_node_pot_line()).starts_with("Pot ") && std::string(v.get_node_stacks_line()).starts_with("Stacks "),
+         "pot and stacks lines");
+    need(v.get_node_board_cards()->row_count() == s->node().header.board.size() &&
+             probe(views_slot::kBoardCard0).valid(), "board cards");
+    need(v.get_dock_tabs()->row_count() == 2 && v.get_dock_tab() == gs::app::kDockCombosTab, "tabs Range Explorer | Combos");
+    if (l2_wm_sized())
+      info("l2-proportions", "the window manager kept the window at " + std::to_string(int(W)) + " x " +
+                                 std::to_string(int(float(win(A).size().height) / win(A).scale_factor())) +
+                                 " instead of 1280 x 840: cells " + std::to_string(int(cw)) + "x" +
+                                 std::to_string(int(ch)) + " not checked for squareness (top row " +
+                                 std::to_string(int(row)) + " px still checked)");
+    record("l2-layout", bad.empty(),
+           bad.empty()
+               ? "grid " + std::to_string(int(g.grid.x)) + "-" +
+                     std::to_string(int(g.grid.x + g.grid.width)) + " of " + std::to_string(int(W)) +
+                     " px, cells " + std::to_string(int(cw)) + "x" + std::to_string(int(ch)) + ", top row " +
+                     std::to_string(int(row)) +
+                     " px; node info, line, two frames on top; data buttons, options, "
+                     "graph, tiles in the middle; action boxes, tabs on the right; heading '" +
+                     std::string(v.get_node_heading()) + "', '" + std::string(v.get_node_pot_line()) + "'"
+               : "wrong: " + bad + " (grid " + std::to_string(int(g.grid.width)) + "x" +
+                     std::to_string(int(g.grid.height)) + " at y " + std::to_string(int(g.grid.y)) +
+                     ", cells " + std::to_string(int(cw)) + "x" + std::to_string(int(ch)) + ", top row " +
+                     std::to_string(int(row)) + " px, window " + std::to_string(int(W)) + " wide)");
+    // The node id: a click turns the text into a field.
+    events.clear();
+    click(win(A), id.cx(), id.cy());
+    return true;
+  });
+  add("l2-node-id", [this] {
+    if (waited < 1) return false;
+    l2_ok = A->window()->get_node_field_focused();
+    A->window()->invoke_focus_browser();
+    saved_clipboard = std::string(A->window()->invoke_paste_from_clipboard());
+    A->window()->invoke_copy_to_clipboard(slint::SharedString(""));
+    events.clear();
+#ifndef __APPLE__
+    // Right click on the node id ▸ its first item, Copy Node ID (r:0 form), through the real menu.
+    const auto id = probe(views_slot::kNodeId);
+    u4b_menu_x = id.x + 16.0f;
+    u4b_menu_y = id.cy();
+    click(win(A), u4b_menu_x, u4b_menu_y, slint::PointerEventButton::Right);
+#else
+    // macOS: the menu is a native NSMenu popup (modal tracking loop); its item runs as a command here.
+    A->command("browser.copy_node_id:pio");
+#endif
+    return true;
+  });
+#ifndef __APPLE__
+  add("l2-node-id-menu", [this] {
+    if (waited < 1) return false;
+    shot(win(A), "l2_node_id_menu.png");
+    click(win(A), u4b_menu_x + 30, u4b_menu_y + 14);  // the first item
+    return true;
+  });
+#endif
+  add("l2-node-id-check", [this] {
+    if (waited < 1) return false;
+    const bool focused = l2_ok;
+    const std::string pio(A->window()->invoke_paste_from_clipboard());
+    const bool via_menu = saw("command:browser.copy_node_id:pio");
+    A->command("browser.copy_node_id:canonical");
+    const std::string canon(A->window()->invoke_paste_from_clipboard());
+    A->command("browser.copy_node_link");
+    const std::string link(A->window()->invoke_paste_from_clipboard());
+    const bool linked = link.starts_with("isolver://open?sol=");
+    record("l2-node-id",
+           focused && via_menu && pio == A->browser().node_id(gs::app::NodeIdForm::kPio) &&
+               canon == A->browser().node_id(gs::app::NodeIdForm::kCanonical),
+           std::string("click on the node id -> the field ") + (focused ? "focused" : "NOT focused") +
+#ifndef __APPLE__
+               "; right click ▸ Copy Node ID (r:0 form) '" +
+#else
+               "; Copy Node ID (r:0 form; macOS: the native menu's item as a command) '" +
+#endif
+               pio + "', (canonical) '" + canon + "'");
+    info("l2-node-link", linked ? "Copy Link to Node '" + link + "'"
+                                : "Copy Link to Node: no saved solution in the gate's job (status message instead)");
+    A->window()->invoke_copy_to_clipboard(slint::SharedString(saved_clipboard));
+    return true;
+  });
+  // Combo tiles: every combo of the hovered class in one grid (user decision at the L2 + L4 integration), in
+  // the app core's shape (gs::app::tile_grid: suited 2 x 2, pair 3 x 2, offsuit 4 x 3). Hover a class of each
+  // kind in the acting range; each tile (ViewsProbe kTile0 + i, as laid out) must lie inside the tiles panel
+  // and not overlap another. Then ⌥: the tiles stay on the class while the pointer moves to another one.
+  for (const gs::app::ClassKind kind :
+       {gs::app::ClassKind::kSuited, gs::app::ClassKind::kPair, gs::app::ClassKind::kOffsuit}) {
+    const std::string kn = kind == gs::app::ClassKind::kSuited ? "suited"
+                           : kind == gs::app::ClassKind::kPair ? "pair"
+                                                               : "offsuit";
+    add("l2-tiles-hover-" + kn, [this, kind] {
+      l2_cell = cell_of_kind(kind);
+      hover_cell(l2_cell);
+      return true;
+    });
+    add("l2-tiles-" + kn, [this, kn] {
+      if (waited < 2) return false;
+      const auto& v = vb();
+      const std::string name = l2_cell >= 0 ? gs::app::class_table()[size_t(l2_cell)].name : "-";
+      const int n = int(v.get_tiles()->row_count());
+      const int want = l2_cell >= 0 ? gs::app::class_table()[size_t(l2_cell)].count : -1;
+      const gs::app::TileGrid g = gs::app::tile_grid(want);
+      const auto panel = v.get_geometry().tiles;
+      int inside = 0, overlaps = 0;
+      float tw = 0, th = 0;
+      std::vector<ViewsProbeRect> rects;
+      for (int i = 0; i < n && i < views_slot::kTileProbes; ++i) {
+        const ViewsProbeRect r = probe(views_slot::kTile0 + i);
+        rects.push_back(r);
+        tw = r.w, th = r.h;
+        inside += r.valid() && r.x >= panel.x - 0.5f && r.y >= panel.y - 0.5f &&
+                  r.x + r.w <= panel.x + panel.width + 0.5f && r.y + r.h <= panel.y + panel.height + 0.5f;
+      }
+      for (size_t a = 0; a < rects.size(); ++a)
+        for (size_t b = a + 1; b < rects.size(); ++b)
+          overlaps +=
+              rects[a].x + rects[a].w > rects[b].x + 0.5f && rects[b].x + rects[b].w > rects[a].x + 0.5f &&
+              rects[a].y + rects[a].h > rects[b].y + 0.5f && rects[b].y + rects[b].h > rects[a].y + 0.5f;
+      const bool ok = l2_cell >= 0 && std::string(v.get_tiles_title()) == name && n == want &&
+                      v.get_tiles_columns() == g.columns && v.get_tiles_rows() == g.rows && inside == n &&
+                      overlaps == 0;
+      record("l2-tiles-" + kn, ok,
+             "hover " + name + " -> " + std::to_string(n) + " tiles of " + std::to_string(want) + " in " +
+                 std::to_string(v.get_tiles_columns()) + " x " + std::to_string(v.get_tiles_rows()) +
+                 " (core " + std::to_string(g.columns) + " x " + std::to_string(g.rows) + "), " +
+                 std::to_string(inside) + " inside the panel " + std::to_string(int(panel.width)) + " x " +
+                 std::to_string(int(panel.height)) + ", " + std::to_string(overlaps) + " overlapping; tile " +
+                 std::to_string(int(tw)) + " x " + std::to_string(int(th)));
+      shot(win(A), "l2_tiles_" + kn + ".png");
+      if (kn == "offsuit") l2_ok = true;
+      return true;
+    });
+  }
+  // ⌥ freeze: with Alt held the pointer moves to another class and the tiles stay; let go, they follow.
+  add("l2-tiles-freeze", [this] {
+    l2_detail = gs::app::class_table()[size_t(std::max(l2_cell, 0))].name;
+    events.clear();
+    win(A).dispatch_key_press_event(u8(kc::Alt));
+    hover_cell(l2_cell == 0 ? 1 : 0);  // AA (or AKs)
+    return true;
+  });
+  add("l2-tiles-frozen", [this] {
+    if (waited < 2) return false;
+    const auto& v = vb();
+    const std::string held(v.get_tiles_title());
+    const bool marked = v.get_combo_frozen();  // the tiles' "frozen (⌥)" note
+    const bool frozen = marked && held == l2_detail && v.get_tiles()->row_count() > 0;
+    win(A).dispatch_key_release_event(u8(kc::Alt));
+    hover_cell(l2_cell == 0 ? 1 : 0);
+    l2_ok = frozen;
+    l2_detail = "⌥ held, pointer on " + gs::app::class_table()[size_t(l2_cell == 0 ? 1 : 0)].name +
+                " -> tiles '" + held + "' (" + (marked ? "frozen" : "NOT frozen") + ")";
+    return true;
+  });
+  add("l2-tiles-unfrozen", [this] {
+    if (waited < 2) return false;
+    const auto& v = vb();
+    const std::string want = gs::app::class_table()[size_t(l2_cell == 0 ? 1 : 0)].name;
+    const bool follows = !v.get_combo_frozen() && std::string(v.get_tiles_title()) == want;
+    record("l2-tiles-freeze", l2_ok && follows,
+           l2_detail + "; ⌥ let go -> tiles '" + std::string(v.get_tiles_title()) + "' (" +
+               std::to_string(v.get_tiles()->row_count()) + " tiles, " +
+               std::to_string(v.get_tiles_columns()) + " x " + std::to_string(v.get_tiles_rows()) + ")");
+    // Options: "Update the tiles on click only" is the refresh-on-hover setting, inverted.
+    l2_hover_before = app.settings().data.refresh_on_hover;
+    events.clear();
+    const auto o = probe(views_slot::kOption0);
+    click(win(A), o.cx(), o.cy());
+    return true;
+  });
+  add("l2-option", [this] {
+    if (waited < 1) return false;
+    const auto o = vb().get_options()->row_data(0);
+    const bool on = saw("command:browser.option:refresh_on_click") &&
+                    app.settings().data.refresh_on_hover == !l2_hover_before && o && o->checked == l2_hover_before;
+    record("l2-option", on, std::string("click on 'Update the tiles on click only' -> refresh on hover ") +
+                                (app.settings().data.refresh_on_hover ? "on" : "off") + ", the box " +
+                                (o && o->checked ? "checked" : "clear"));
+    auto s = app.settings();
+    s.data.refresh_on_hover = l2_hover_before;
+    app.set_settings(s);
+    A->browser().go_to(l2_turn_path);
+    return true;
+  });
+  // The turn: the board's fourth card was dealt on this line; its chip opens the picker at that chance node.
+  add("l2-turn", [this] {
+    const auto* s = A->browser().snapshot();
+    if (A->browser().loading() || !s || A->browser().path() != l2_turn_path || waited < 2) return false;
+    const auto& v = vb();
+    const auto cards = v.get_node_board_cards();
+    l2_ok = cards->row_count() == 4 && cards->row_data(3)->box >= 0 && cards->row_data(0)->box < 0;
+    l2_detail = std::to_string(cards->row_count()) + " board cards, the turn's chip -> line box " +
+                std::to_string(cards->row_count() == 4 ? cards->row_data(3)->box : -1);
+    shot(win(A), "l2_turn.png");
+    const auto c = probe(views_slot::kBoardCard0 + 3);
+    events.clear();
+    click(win(A), c.cx(), c.cy());
+    return true;
+  });
+  add("l2-turn-picker", [this] {
+    const auto* p = A->browser().chance_pick();
+    if (!p || p->loading || waited < 2) return false;
+    l2_ok = l2_ok && A->window()->global<BrowserNav>().get_pick_open();
+    shot(win(A), "l2_picker.png");
+    A->window()->global<BrowserNav>().invoke_close_pick();
+    events.clear();
+    const auto b = probe(views_slot::kBoardButton);
+    click(win(A), b.cx(), b.cy());
+    return true;
+  });
+  add("l2-board-button", [this] {
+    const auto* p = A->browser().chance_pick();
+    if (!p || p->loading || waited < 1) return false;
+    l2_ok = l2_ok && saw("command:nav.choose_card") && A->window()->global<BrowserNav>().get_pick_open();
+    A->window()->global<BrowserNav>().invoke_close_pick();
+    events.clear();
+    const auto c = probe(views_slot::kBoardCard0);  // a card of the spot's own board
+    click(win(A), c.cx(), c.cy());
+    return true;
+  });
+  add("l2-board", [this] {
+    if (waited < 1) return false;
+    record("l2-board", l2_ok && saw("board-card:0") && !A->browser().chance_pick(),
+           l2_detail + " (picker open); Board button -> nav.choose_card -> picker; a flop card -> a status note");
+    l2_theme_before = app.settings().appearance.theme;
+    return true;
+  });
+  // Screens in both themes: each data view at the root (with the tiles of a hovered class), the turn, the
+  // tiles of a suited class, a pair and an offsuit class (Strategy at the root), and the picker.
+  {
+    struct Scene {
+      const char* name;
+      const char* command;  // "" = none; "@ev" = the actor's EV, "@range" = the other seat's Range
+      const char* path;
+      int hover = -1;  // -1: the class of the tiles steps (l2_cell); else a gs::app::ClassKind
+    };
+    static const Scene kScenes[] = {
+        {"root", "view.data:strategy", "-"},
+        {"strategy_ev", "view.data:strategy_ev", "-"},
+        {"ev", "@ev", "-"},
+        {"equity", "@equity", "-"},
+        {"range", "@range", "-"},
+        {"tiles_suited", "view.data:strategy", "-", int(gs::app::ClassKind::kSuited)},
+        {"tiles_pair", "view.data:strategy", "-", int(gs::app::ClassKind::kPair)},
+        {"tiles_offsuit", "view.data:strategy", "-", int(gs::app::ClassKind::kOffsuit)},
+        // The smallest tiles (offsuit, 4 x 3) with the longest lines: each action's frequency and EV, and a
+        // node facing a bet (Fold, Call), where the EV line goes to "+N".
+        {"tiles_strategy_ev", "view.data:strategy_ev", "-", int(gs::app::ClassKind::kOffsuit)},
+        {"tiles_facing", "view.data:strategy_ev", "X/B18", int(gs::app::ClassKind::kOffsuit)},
+        {"tiles_ev", "@ev", "-", int(gs::app::ClassKind::kOffsuit)},
+        {"turn", "view.data:strategy", "X/X/D8d"},  // last: the picker below opens at the turn
+    };
+    for (const gs::app::UiTheme theme : {gs::app::UiTheme::kLight, gs::app::UiTheme::kDark}) {
+      const std::string tn = theme == gs::app::UiTheme::kDark ? "dark" : "light";
+      add("l2-theme-" + tn, [this, theme] {
+        auto s = app.settings();
+        s.appearance.theme = theme;
+        app.set_settings(s);
+        return true;
+      });
+      for (const Scene& sc : kScenes) {
+        add("l2-scene-" + tn + "-" + sc.name, [this, sc] {
+          if (A->browser().loading() || waited < 1) return false;
+          if (A->browser().path() != sc.path) {
+            A->browser().go_to(sc.path);
+            return false;
+          }
+          const auto* s = A->browser().snapshot();
+          if (!s) return false;
+          std::string cmd = sc.command;
+          int actor = std::max(0, s->node().header.actor), other = actor;
+          for (const auto& seat : s->node().seats)
+            if (seat.index != actor) other = seat.index;
+          if (cmd == "@ev") cmd = "view.data:ev:" + std::to_string(actor);
+          if (cmd == "@equity") cmd = "view.data:equity:" + std::to_string(actor);
+          if (cmd == "@range") cmd = "view.data:range:" + std::to_string(other);
+          A->command(cmd);
+          hover_cell(sc.hover < 0 ? std::max(0, l2_cell) : cell_of_kind(gs::app::ClassKind(sc.hover)));
+          return true;
+        });
+        add("l2-shot-" + tn + "-" + sc.name, [this, sc, tn] {
+          if (A->browser().loading() || waited < 2) return false;
+          shot(win(A), "l2_" + std::string(sc.name) + "_" + tn + ".png");
+          // Every tile line shows its label, its short label or (an action's) the swatch alone; no value is
+          // elided (no bare "…").
+          const TileText t = tile_text();
+          const std::string name = sc.name;
+          if (t.tiles > 0) {
+            l2_text[tn] += (l2_text[tn].empty() ? "" : "; ") + name + " " +
+                           std::string(vb().get_tiles_title()) + " " + t.str();
+            if (!l2_text_ok.contains(tn)) l2_text_ok[tn] = true;
+            l2_text_ok[tn] = l2_text_ok[tn] && t.ok();
+          }
+          if (name == "tiles_strategy_ev")
+            record("l2-tiles-strategy-ev-" + tn,
+                   t.ok() && t.tiles == 12 && t.label + t.short_label + t.swatch > 0,
+                   "Strategy+EV, hover " + std::string(vb().get_tiles_title()) + " (" +
+                       std::to_string(t.tiles) + " tiles " + std::to_string(vb().get_tiles_columns()) +
+                       " x " + std::to_string(vb().get_tiles_rows()) + "): " + t.str());
+          if (name == "tiles_facing")
+            info("l2-tiles-more-" + tn, "facing a bet (" + A->browser().path() + "), Strategy+EV, hover " +
+                                            std::string(vb().get_tiles_title()) + ": " + t.str());
+          return true;
+        });
+      }
+      add("l2-picker-" + tn, [this, tn] {
+        record("l2-tiles-text-" + tn, l2_text_ok.contains(tn) && l2_text_ok[tn], l2_text[tn]);
+        A->command("nav.choose_card");
+        return true;
+      });
+      add("l2-picker-shot-" + tn, [this, tn] {
+        const auto* p = A->browser().chance_pick();
+        if (!p || p->loading || waited < 2) return false;
+        shot(win(A), "l2_picker_" + tn + ".png");
+        A->window()->global<BrowserNav>().invoke_close_pick();
+        return true;
+      });
+    }
+    add("l2-themes-done", [this] {
+      if (waited < 1) return false;
+      record("l2-screens", A->window()->global<ThemeState>().get_id() == ThemeId::Dark,
+             "l2_{root,strategy_ev,ev,equity,range,tiles_suited,tiles_pair,tiles_offsuit,tiles_strategy_ev,"
+             "tiles_facing,tiles_ev,turn,picker}_{light,dark}.png");
+      auto s = app.settings();
+      s.appearance.theme = l2_theme_before;
+      app.set_settings(s);
+      A->command("view.data:strategy");
+      A->browser().go_to("-");
+      return true;
+    });
+    add("l2-back-to-root", [this] {
+      return !A->browser().loading() && A->browser().path() == "-" && waited >= 1;
+    });
+    // A 1920 x 1080 window: the top row keeps its height, the grid takes the rest with square cells, and the
+    // per-action numbers fit the cells (the grid measures their widest lines; Strategy at the root). Then the
+    // same window in the dark theme.
+    add("l2-big", [this] {
+      l2_size = win(A).size();
+      l2_want_w = 1920;
+      l2_want_h = 1080;
+      win(A).set_size(slint::LogicalSize({l2_want_w, l2_want_h}));
+      return true;
+    });
+    add("l2-big-check", [this] {
+      if (A->browser().loading() || waited < 2) return false;
+      const auto& v = vb();
+      const float sf = win(A).scale_factor(), W = float(win(A).size().width) / sf,
+                  H = float(win(A).size().height) / sf;
+      float cw = 0, ch = 0, row = 0;
+      const std::string bad = l2_proportions(&cw, &ch, &row);
+      const auto cells = v.get_grid_cells();
+      int with_numbers = 0;
+      for (size_t k = 0; k < cells->row_count(); ++k)
+        with_numbers += !std::string(cells->row_data(k)->numbers).empty();
+      const std::string detail =
+          std::to_string(int(W)) + " x " + std::to_string(int(H)) + ": cells " + std::to_string(int(cw)) +
+          "x" + std::to_string(int(ch)) + ", top row " + std::to_string(int(row)) + " px, grid from y " +
+          std::to_string(int(v.get_geometry().grid.y)) + "; per-action numbers " +
+          (v.get_geometry().numbers ? "fit, shown" : "do NOT fit") + " at " +
+          std::to_string(int(v.get_geometry().numbers_font)) + " px (" + std::to_string(with_numbers) +
+          " cells carry them); tiles " + tile_text().str();
+      shot(win(A), "l2_big.png");
+      if (W < 1900 || H < 1060)
+        info("l2-big", "the window did not take 1920 x 1080 (" + detail +
+                           "); proportions checked at the default size only");
+      else
+        record(
+            "l2-big",
+            bad.empty() && v.get_geometry().numbers && with_numbers > 0 && row <= 140.0f && tile_text().ok(),
+            bad.empty() ? detail : "wrong: " + bad + "; " + detail);
+      l2_theme_before = app.settings().appearance.theme;
+      auto s = app.settings();
+      s.appearance.theme = gs::app::UiTheme::kDark;
+      app.set_settings(s);
+      return true;
+    });
+    add("l2-big-dark", [this] {
+      if (waited < 2) return false;
+      shot(win(A), "l2_big_dark.png");
+      auto s = app.settings();
+      s.appearance.theme = l2_theme_before;
+      app.set_settings(s);
+      win(A).set_size(l2_size);
+      return true;
+    });
+    add("l2-big-restored", [this] {
+      if (waited < 2) return false;
+      // The Board button on the flop's root: no deal above, so a note instead of the picker.
+      events.clear();
+      const auto b = probe(views_slot::kBoardButton);
+      click(win(A), b.cx(), b.cy());
+      return true;
+    });
+    add("l2-board-root", [this] {
+      if (waited < 1) return false;
+      record("l2-board-root",
+             A->browser().path() == "-" && !vb().get_can_choose_card() && saw("board-card:-1") &&
+                 !saw("command:nav.choose_card") && !A->browser().chance_pick(),
+             "Board button at the root (no deal above) -> the note that the board is the spot's, no picker; "
+             "tooltip '" +
+                 std::string(vb().get_board_tip()).substr(0, 60) + "'");
+      win(A).set_size(l2_size0);
+      return true;
+    });
+  }
+  // ---- end L2 ---------------------------------------------------------------------------------------------
 #ifndef __APPLE__
   add("context-menu-tab", [this] {
     A->command("view.tab.tree");  // the tab's log (right column)
@@ -1085,9 +1839,8 @@ void Gate::build_steps() {
   add("context-menu", [this] {
     events.clear();
     auto& w = *A->window();
-    record("log-pane-height", w.get_log_height() >= 100.0f && w.get_bottom_log_height() < 0.5f,
-           "Tree tab: its log is " + std::to_string(int(w.get_log_height())) +
-               " px high, the window's bottom pane " + std::to_string(int(w.get_bottom_log_height())) + " px");
+    record("log-pane-height", w.get_log_height() >= 100.0f,
+           "Tree tab: its log is " + std::to_string(int(w.get_log_height())) + " px high");
     click(win(A), w.get_log_x() + 60, w.get_log_y() + 40, slint::PointerEventButton::Right);
     return true;
   });
@@ -1293,6 +2046,16 @@ void Gate::build_steps() {
     shot(path_dialog->window(), "s1_path_dialog.png");
     const size_t entries = path_dialog->get_entries()->row_count();
     info("path-dialog-list", std::string(path_dialog->get_directory()) + ": " + std::to_string(entries) + " entries");
+    // L4: the dialog in the other theme too (l4_path_dialog_{light,dark}.png with s1_path_dialog.png).
+    path_dark = path_dialog->global<ThemeState>().get_id() == ThemeId::Dark;
+    path_dialog->global<ThemeState>().set_id(path_dark ? ThemeId::Light : ThemeId::Dark);
+    return true;
+  });
+  add("l4-path-dialog-theme", [this] {
+    if (!path_dialog) return true;
+    if (waited < 2) return false;
+    shot(path_dialog->window(), path_dark ? "l4_path_dialog_light.png" : "l4_path_dialog_dark.png");
+    path_dialog->global<ThemeState>().set_id(path_dark ? ThemeId::Dark : ThemeId::Light);
     const std::string f = (docs / "S3_QsJh2d.ispot").string();
     path_dialog->set_file_name(slint::SharedString(f));
     path_dialog->invoke_accept(slint::SharedString(f));
@@ -1307,7 +2070,7 @@ void Gate::build_steps() {
     win(C).set_size(slint::LogicalSize({1010.0f, 690.0f}));
     win(C).set_position(slint::LogicalPosition({70.0f, 90.0f}));
     C->command("view.tab.browser");
-    C->command("solver.show_log");  // hide the log pane: restored too
+    C->command("view.panel.combo");  // hide the combo tiles: restored too
     return true;
   });
   add("window-state-close", [this] {
@@ -1336,11 +2099,11 @@ void Gate::build_steps() {
         std::abs(now.width - c_frame.width) <= 2 && std::abs(now.height - c_frame.height) <= 2;
     const bool pos_ok = std::abs(now.x - c_frame.x) <= 4 && std::abs(now.y - c_frame.y) <= 40;
     const bool browser = C->tab() == gs::app::Tab::kBrowser;
-    const bool log_hidden = C->workspace() && !C->workspace()->panels().log;
+    const bool log_hidden = C->workspace() && !C->workspace()->panels().combo;  // the combo tiles hidden
     record("window-state", size_ok && browser && log_hidden,
            "close + reopen restores size " + std::to_string(now.width) + "x" + std::to_string(now.height) +
                " (was " + std::to_string(c_frame.width) + "x" + std::to_string(c_frame.height) + "), tab " +
-               (browser ? "browser" : "tree") + ", log pane " + (log_hidden ? "hidden" : "shown") +
+               (browser ? "browser" : "tree") + ", combo tiles " + (log_hidden ? "hidden" : "shown") +
                " (AppModel UiStateStore)");
     info("window-position", "position " + std::to_string(now.x) + "," + std::to_string(now.y) + " (was " +
                                 std::to_string(c_frame.x) + "," + std::to_string(c_frame.y) + ")" +
@@ -1558,6 +2321,15 @@ void Gate::build_steps() {
   h.chord = [](slint::Window& w, const gs::app::Shortcut& s) { chord(w, s); };
   h.answer_dialog = [this](fs::path p) {
     if (scripted) scripted->answers.push_back(std::move(p));
+  };
+  auto snaps = std::make_shared<std::map<int, Pixels>>();
+  h.grab = [snaps](const slint::Window& w, int slot) {
+    if (auto p = grab(w)) (*snaps)[slot] = std::move(*p);
+  };
+  h.differ = [snaps](const slint::Window& w, int a, int b, float x0, float y0, float x1, float y1) {
+    if (!snaps->contains(a) || !snaps->contains(b)) return -1;
+    const float sc = w.scale_factor();
+    return differing(snaps->at(a), snaps->at(b), int(x0 * sc), int(y0 * sc), int(x1 * sc), int(y1 * sc));
   };
   add_u4a_steps(h);
   // ---- end U4a

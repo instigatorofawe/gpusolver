@@ -621,7 +621,9 @@ std::optional<std::filesystem::path> TreeTabModel::save_range(int seat, const st
       return std::nullopt;
     }
   }
-  return save_range_file(library_root, n, setup_->range(seat), error);
+  // L4: while the range editor is open on this seat, its range is the one saved (Save Current Range).
+  const std::string text = sheet_ && sheet_->seat() == seat ? sheet_->result() : setup_->range(seat);
+  return save_range_file(library_root, n, text, error);
 }
 
 std::string TreeTabModel::proposed_range_name(int seat) const {

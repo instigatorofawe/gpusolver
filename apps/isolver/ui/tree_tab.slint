@@ -261,7 +261,12 @@ export component TreeTab inherits Rectangle {
         picker.probe[0], picker.probe[1], picker.probe[2], picker.probe[3], picker.probe[4], picker.probe[5],
         picker.probe[6], picker.probe[7],
         loader.probe[0], loader.probe[1], loader.probe[2], loader.probe[3], loader.probe[4],
-        saver.probe[0], saver.probe[1], saver.probe[2], saver.probe[3]];
+        saver.probe[0], saver.probe[1], saver.probe[2], saver.probe[3],
+        // L4 (33–54): the range editor frame's new controls, RangeSheet.probe 16–37 (tree_overlays.slint).
+        sheet.probe[16], sheet.probe[17], sheet.probe[18], sheet.probe[19], sheet.probe[20], sheet.probe[21],
+        sheet.probe[22], sheet.probe[23], sheet.probe[24], sheet.probe[25], sheet.probe[26], sheet.probe[27],
+        sheet.probe[28], sheet.probe[29], sheet.probe[30], sheet.probe[31], sheet.probe[32], sheet.probe[33],
+        sheet.probe[34], sheet.probe[35], sheet.probe[36], sheet.probe[37]];
     background: Surface.base;
 
     private property <bool> more-open;
@@ -438,7 +443,7 @@ export component TreeTab inherits Rectangle {
                             TreeButton {
                                 text: "Preview Tree";
                                 enabled: false;
-                                tip: "The tree preview with its line editor comes with the tree editor (U9)";
+                                tip: "The tree preview with its line editor comes with the tree editor in v0.2";
                                 slot: 15;
                             }
                             HorizontalLayout {
@@ -540,7 +545,7 @@ export component TreeTab inherits Rectangle {
                                 LinkButton {
                                     text: "Edit…";
                                     enabled: false;
-                                    tip: "Adding and removing single lines comes with the tree editor (U9); edits from a loaded or pasted configuration are kept and counted here";
+                                    tip: "Adding and removing single lines comes with the tree editor in v0.2; edits from a loaded or pasted configuration are kept and counted here";
                                     slot: 25;
                                 }
                                 Rectangle { horizontal-stretch: 1; }

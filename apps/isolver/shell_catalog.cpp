@@ -53,7 +53,7 @@ constexpr std::array kExtras = {
     Extra{"edit.copy_node_table", M::kEdit, "Copy Node Table", None(), false, "v0.2"},
     // View
     Extra{"view.mode.eqr", M::kView, "EQR", PA("Digit5"), false, "v0.2"},
-    Extra{"view.mode.compare_ev", M::kView, "Compare EV", PA("Digit7"), false, "v0.2"},
+    Extra{"view.mode.compare_ev", M::kView, "Compare", PA("Digit7"), false, "v0.2"},
     Extra{"view.grid.both", M::kView, "Both", None(), false, "v0.2", "", true},
     Extra{"view.freq.combo", M::kView, "Combo", None(), false, "v0.2", "", true},
     Extra{"view.freq.real", M::kView, "Real", None(), false, "v0.2", "", true},
@@ -69,8 +69,9 @@ constexpr std::array kExtras = {
     // Analysis
     Extra{"analysis.runouts", M::kAnalysis, "Runouts (Hotness)", PS("H"), false, "v0.2", "", false, "Ctrl+H"},
     Extra{"analysis.range_explorer", M::kAnalysis, "Range Explorer", PS("X"), false, "v0.2"},
-    Extra{"analysis.node_locking", M::kAnalysis, "Node Locking...", PS("L"), false, "v0.3"},
-    Extra{"analysis.compare_nodes", M::kAnalysis, "Compare Nodes...", None(), false, "v0.3"},
+    // Node locking (U11) and its Compare Nodes moved to v0.2 with the engine's E10 (gui.md §6.3).
+    Extra{"analysis.node_locking", M::kAnalysis, "Node Locking...", PS("L"), false, "v0.2"},
+    Extra{"analysis.compare_nodes", M::kAnalysis, "Compare Nodes...", None(), false, "v0.2"},
     Extra{"analysis.solve_subtree", M::kAnalysis, "Solve Subtree from Here...", None(), false, "v0.3"},
     Extra{"analysis.round_strategies", M::kAnalysis, "Round Strategies...", None(), false, "v0.3"},
     Extra{"analysis.console", M::kAnalysis, "Console", PA("C"), false, "v0.3"},

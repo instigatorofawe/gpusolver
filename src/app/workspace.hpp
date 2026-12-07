@@ -123,8 +123,8 @@ class Workspace {
   // ---- Window state.
   Tab tab() const { return browser_->view().tab; }
   void set_tab(Tab t);
-  // View ▸ Panels and Solver ▸ Show Log. The log pane shows by default: the Tree tab's calculation
-  // column is read with it (gui.md §2.3).
+  // View ▸ Panels (L2: Graph, Combo Tiles, Right Column of the Browser). `log` is kept for the stored window
+  // state of older builds; since L2 the log is always on the Tree tab and Solver ▸ Show Log switches to it.
   struct Panels {
     bool node = true, combo = true, dock = true, log = true;
     bool operator==(const Panels&) const = default;
@@ -140,6 +140,8 @@ class Workspace {
   std::string window_title() const;  // "QsJh2h — Edited", "QsJh2h.isol" in browse mode
 
   // ---- Commands (catalog ids, commands.hpp).
+  // Besides the catalog: "view.data:<what>[:<seat>]", the Browser's "Select data to display" buttons
+  // (views.hpp data_buttons()): mode and grid seat in one step.
   bool can(std::string_view id) const;
   bool is_on(std::string_view id) const;
   Outcome perform(std::string_view id);
@@ -192,6 +194,8 @@ class Workspace {
   std::string favorite_title() const;  // "QsJh2h  X/B18"
 
  private:
+  std::optional<ViewState> data_view(std::string_view id) const;  // "view.data:…" at the shown node
+  bool data_view_on(std::string_view id) const;                   // data_button_on at the shown node
   enum class Pending : uint8_t { kNone, kRebuild, kReset, kClose, kSaveSpot, kSaveSolution, kOpenLarge, kBuildMemory };
   Outcome build(bool confirmed_unsaved, bool confirmed_memory = false);
   Outcome go();

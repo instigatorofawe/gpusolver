@@ -163,7 +163,7 @@ std::vector<std::string> cell_descriptions(const GridModel& g) {
 
 HeatScale value_scale(const gs::api::NodeView& node, const GridOptions& o) {
   if (o.mode == ViewMode::kRange || node.seats.empty())
-    return {HeatScale::Kind::kSequential, 0, 1, 0, HeatScale::Palette::kStandard};
+    return value_heat_scale(ViewMode::kRange, {}, 0, double(node.header.pot), o.palette.heat);
   int seat = o.seat >= 0 ? o.seat : node.header.actor;
   if (seat < 0 || seat >= int(node.seats.size())) seat = 0;
   std::vector<double> vals;

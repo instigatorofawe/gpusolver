@@ -17,7 +17,6 @@ NavController::NavController(Document& doc) : doc_(doc) {
   g.set_pick_cards(pick_feed_.cards);
   g.set_pick_descriptions(pick_feed_.descriptions);
   g.set_pick_suit_colors(pick_feed_.suit_colors);
-  g.set_pick_header_suit_colors(pick_feed_.header_suit_colors);
   g.on_back([this] { doc_.command("nav.back"); });
   g.on_forward([this] { doc_.command("nav.forward"); });
   g.on_pick([this](int card) {
@@ -147,6 +146,7 @@ void NavController::apply_pick() {
     }
     return;
   }
+  if (!pick_was_open_) doc_.drop_hover();  // the picker opens over the control under the pointer
   pick_was_open_ = true;
   g.set_pick_open(true);
   g.set_pick_box(pick_box_);

@@ -131,7 +131,6 @@ struct CardPickerFeed {
   Vec<CardData> cards;
   Vec<slint::SharedString> descriptions;
   Vec<slint::Color> suit_colors;         // on the light card faces
-  Vec<slint::Color> header_suit_colors;  // the suit column, on the dark panel
 };
 
 struct BoardFeed {

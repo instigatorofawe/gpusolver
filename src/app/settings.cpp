@@ -118,6 +118,18 @@ std::string migrate_settings_json(const std::string& text) {
     if (auto a = j.find("appearance"); a != j.end() && a->is_object()) a->erase("theme");
     v = 3;
   }
+  // 3 -> 4: L2 flips the data-colour defaults (Classic -> Warm actions, Standard -> Red–green heat, two- ->
+  // four-colour deck; ux_tokens.md "Defaults until the layout packages"). v3 builds wrote all three on every
+  // save, so a stored old default cannot be told apart from a value nobody chose: drop it and take the new
+  // default. Any other value (Colour-blind, Warm, Red–green, the four-colour deck) was a choice and stays.
+  if (v == 3) {
+    if (auto a = j.find("appearance"); a != j.end() && a->is_object()) {
+      if (auto p = a->find("palette"); p != a->end() && *p == "classic") a->erase(p);
+      if (auto h = a->find("heat_palette"); h != a->end() && *h == "standard") a->erase(h);
+      if (auto d = a->find("four_colour_deck"); d != a->end() && *d == false) a->erase(d);
+    }
+    v = 4;
+  }
   j["schema"] = kSchemaPrefix + std::to_string(v);
   return j.dump();
 }

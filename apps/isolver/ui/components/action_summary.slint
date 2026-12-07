@@ -1,15 +1,18 @@
-// C10' ActionSummary: one chip per action plus a bar of the whole range's mix (gui.md §2.6). Clicking a chip
-// filters the grid to that action, ⌘ / Ctrl-click adds or removes one (v0.1 cut-list item, §6.2). The
-// component reports clicks and draws the state it is given; the filter itself is gs::app::toggled() /
-// filter_view() in the app core.
+// C10' ActionSummary: the node's actions as large boxes (action, combos, frequency) filled with the action
+// colour, with the whole range's mix as a bar under them (gui.md §2.6; since L2 Pio's action boxes at the top
+// of the Browser's right column, ui_layout_plan.md §3.2). Clicking a box filters the grid to that action,
+// ⌘ / Ctrl-click adds or removes one (v0.1 cut-list item, §6.2). The component reports clicks and draws the
+// state it is given; the filter itself is gs::app::toggled() / filter_view() in the app core. Up to four
+// boxes share a row; more actions wrap onto further rows. On the design tokens (ux_tokens.md).
 //
-// Focus: a pointer click does not take keyboard focus (like a macOS button), so after a chip click Space
+// Focus: a pointer click does not take keyboard focus (like a macOS button), so after a box click Space
 // (units) and Esc (unpin, then clear the filter: gui.md §2.12) still reach the window's browser keys. Only
-// Tab or focus-summary() focus the summary; then ← → move the focus chip, Space / Return toggle it and Esc
+// Tab or focus-summary() focus the summary; then ← → move the focus box, Space / Return toggle it and Esc
 // clears the filter (Swift ActionSummary.onKeyPress(.escape) applied only while the view had focus).
 import { ActionChipData, GridBandData } from "../types.slint";
-import { Theme } from "../theme.slint";
-import { PkStyle } from "style.slint";
+import {
+    Accent, Border, GridColors, Opacity, Radius, Space, Stroke, Type, Body, Caption, Emphasis, Tone
+} from "../tokens/tokens.slint";
 import { StrategyCell } from "strategy_cell.slint";
 
 export component ActionSummary inherits Rectangle {
@@ -19,18 +22,28 @@ export component ActionSummary inherits Rectangle {
     callback action-clicked(int /* engine index */, bool /* add (⌘ / Ctrl) */);
 
     // S1 additions.
-    in property <[int]> chip-states;          // per chip (display order): 0 normal, 1 selected, 2 dimmed (gs::app::FilterView)
-    in property <[string]> descriptions;      // per chip, accessibility ("Bet 18 (33%), 52.1%, 214.6 combos")
+    in property <[int]> chip-states;          // per box (display order): 0 normal, 1 selected, 2 dimmed (gs::app::FilterView)
+    in property <[string]> descriptions;      // per box, accessibility ("Bet 18 (33%), 52.1%, 214.6 combos")
     in property <string> empty-text: "No actions at this node";
     in-out property <int> focus-chip: -1;     // keyboard focus (display index)
     callback filter-cleared();                // Esc while the summary has keyboard focus and a filter is active
     out property <bool> has-keyboard-focus: fs.has-focus;
+    // L2 addition: boxes per row before wrapping.
+    in property <int> per-row: 4;
 
     public function focus-summary() { fs.focus(); }
-    // Many actions (up to 8): the frequency moves to the second line, so the labels keep their room.
-    private property <bool> compact: actions.length > 4;
 
-    background: Theme.panel-bg;
+    private property <int> n: actions.length;
+    private property <int> cols: Math.max(1, Math.min(n, per-row));
+    private property <int> rows: Math.max(1, Math.ceil(n / cols));
+    private property <length> gap: Space.sm;
+    private property <length> pad: Space.sm;
+    private property <length> box-w: (root.width - 2 * pad - (cols - 1) * gap) / cols;
+    private property <length> box-h: Type.line-body + 2 * Type.line-caption + 2 * Space.xs;
+    // The boxes' block, then the bar.
+    out property <length> boxes-height: rows * box-h + (rows - 1) * gap;
+    preferred-height: 2 * pad + boxes-height + gap + Space.md;
+
     accessible-role: AccessibleRole.list;
     accessible-label: "Actions";
 
@@ -54,79 +67,57 @@ export component ActionSummary inherits Rectangle {
             return reject;
         }
 
-        VerticalLayout {
-            padding: 6px;
-            spacing: 6px;
-            StrategyCell {
-                height: 8px;
-                bands: mix-bands;
-                border-radius: 3px;
-                description: "Range mix";
+        if actions.length == 0: Body {
+            x: pad;
+            y: pad;
+            height: box-h;
+            text: root.empty-text;
+            tone: Tone.muted;
+            vertical-alignment: center;
+        }
+        for chip[i] in actions: Rectangle {
+            private property <int> st: i < chip-states.length ? chip-states[i] : 0;
+            private property <bool> focused: i == root.focus-chip && fs.has-focus;
+            x: pad + Math.mod(i, cols) * (box-w + gap);
+            y: pad + Math.floor(i / cols) * (box-h + gap);
+            width: box-w;
+            height: box-h;
+            border-radius: Radius.chip;
+            background: chip.color;
+            border-width: st == 1 || focused ? Stroke.thick : Stroke.hairline;
+            border-color: st == 1 ? Accent.focus : focused ? Accent.focus
+                : chip-area.has-hover ? GridColors.hover : Border.control;
+            opacity: st == 2 ? Opacity.disabled : 1;
+            accessible-role: AccessibleRole.button;
+            accessible-label: i < descriptions.length ? descriptions[i] : chip.label + ", " + chip.freq-text;
+            accessible-checkable: true;
+            accessible-checked: st == 1;
+            accessible-action-default => { root.action-clicked(chip.action, false); }
+            VerticalLayout {
+                padding-left: Space.sm;
+                padding-right: Space.sm;
+                padding-top: Space.xs;
+                padding-bottom: Space.xs;
+                Emphasis { text: chip.label; color: chip.text-color; overflow: elide; }
+                Caption { text: chip.combos-text; color: chip.text-color; overflow: elide; }
+                Caption { text: chip.freq-text + (chip.ev-text == "" ? "" : "   " + chip.ev-text); color: chip.text-color; overflow: elide; }
             }
-            if actions.length == 0: Text {
-                text: root.empty-text;
-                color: Theme.text-dim;
-                font-size: Theme.font-normal;
-                vertical-alignment: center;
-            }
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                for chip[i] in actions: Rectangle {
-                    private property <int> st: i < chip-states.length ? chip-states[i] : 0;
-                    min-width: compact ? 52px : 72px;
-                    preferred-width: Math.max(top.preferred-width, bottom.preferred-width) + 28px;
-                    horizontal-stretch: 1;
-                    max-width: 220px;
-                    height: 38px;
-                    border-radius: PkStyle.radius;
-                    background: st == 1 ? chip.color.with-alpha(0.3) : PkStyle.chip-bg;
-                    border-width: st == 1 ? 2px : (i == root.focus-chip && fs.has-focus) ? 1.5px : 1px;
-                    border-color: st == 1 ? chip.color : (i == root.focus-chip && fs.has-focus) ? PkStyle.focus
-                        : chip-area.has-hover ? Theme.hover-outline : Theme.panel-border;
-                    opacity: st == 2 ? 0.5 : 1;
-                    accessible-role: AccessibleRole.button;
-                    accessible-label: i < descriptions.length ? descriptions[i] : chip.label + ", " + chip.freq-text;
-                    accessible-checkable: true;
-                    accessible-checked: st == 1;
-                    accessible-action-default => { root.action-clicked(chip.action, false); }
-                    Rectangle {  // colour swatch
-                        x: 6px;
-                        y: 6px;
-                        width: 8px;
-                        height: parent.height - 12px;
-                        border-radius: 2px;
-                        background: chip.color;
-                    }
-                    top := Text {
-                        x: 20px;
-                        y: 4px;
-                        width: parent.width - 24px;
-                        text: compact ? chip.label : chip.label + "  " + chip.freq-text;
-                        color: Theme.text;
-                        font-size: Theme.font-normal;
-                        font-weight: 600;
-                        overflow: elide;
-                    }
-                    bottom := Text {
-                        x: 20px;
-                        y: parent.height - self.height - 4px;
-                        width: parent.width - 24px;
-                        text: compact ? chip.freq-text + "  " + chip.combos-text
-                            : chip.combos-text + (chip.ev-text == "" ? "" : "  " + chip.ev-text);
-                        color: Theme.text-dim;
-                        font-size: Theme.font-small;
-                        overflow: elide;
-                    }
-                    chip-area := TouchArea {
-                        pointer-event(e) => {
-                            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.has-hover) {
-                                root.action-clicked(chip.action, e.modifiers.control || e.modifiers.meta);
-                            }
-                        }
+            chip-area := TouchArea {
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.has-hover) {
+                        root.action-clicked(chip.action, e.modifiers.control || e.modifiers.meta);
                     }
                 }
             }
+        }
+        StrategyCell {
+            x: pad;
+            y: pad + boxes-height + gap;
+            width: root.width - 2 * pad;
+            height: Space.md;
+            bands: mix-bands;
+            border-radius: Radius.chip;
+            description: "Range mix";
         }
     }
 }

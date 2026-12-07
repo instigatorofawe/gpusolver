@@ -76,6 +76,10 @@ class StubGame {
   std::string canonical(const Walk& w) const;
   std::string pio_id(const Walk& w) const;
   std::string resolved(const Walk& w) const;  // dealt cards replaced by their solved representatives
+  // The display -> solved suit permutation of resolved(w) (identity when no dealt card is isomorphic): the
+  // node at `w` is served from its solved instance, display combo c reading the solved combo with every
+  // suit s replaced by perm[s] (as the engine's navigator does).
+  std::array<uint8_t, 4> suit_perm(const Walk& w) const;
 
   // `board` starts with the spot board (the root); later cards were dealt after it.
   int representative(const std::vector<int>& board, int card) const;

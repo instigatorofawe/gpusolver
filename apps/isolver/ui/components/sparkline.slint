@@ -1,8 +1,9 @@
-// C10' Sparkline: a small trend line (gui.md §2.3: exploitability per iteration in the calculation column
-// and the toolbar). The geometry is gs::app::sparkline_path() (pk_line.hpp): SVG commands in a
+// C10' Sparkline: a small trend line (gui.md §2.3: exploitability per iteration in the tree tab's right
+// column and the status bar). The geometry is gs::app::sparkline_path() (pk_line.hpp): SVG commands in a
 // view-width x 100 viewbox (y down; view-width = 100 x width / height, since a Path keeps the viewbox's
-// aspect ratio), the last point and an optional target line on the same scale.
-import { Theme } from "../theme.slint";
+// aspect ratio), the last point and an optional target line on the same scale. L4: on the design tokens
+// (the line and the dot in the accent, the target line muted; both themes).
+import { Accent, Ink, Opacity, Stroke, Caption } from "../tokens/tokens.slint";
 
 export component Sparkline inherits Rectangle {
     in property <string> commands;       // "M 0 99 L 50 40 L 100 1"; "" = no data
@@ -10,7 +11,7 @@ export component Sparkline inherits Rectangle {
     in property <float> last-x: -1;      // viewbox coordinates of the last point (-1 = none)
     in property <float> last-y: -1;
     in property <float> target-y: -1;    // the target line (-1 = none)
-    in property <color> tint: Theme.accent;
+    in property <color> tint: Accent.base;
     in property <string> description;    // "Trend, latest 0.512"
     in property <string> empty-text: "No data";
 
@@ -18,30 +19,30 @@ export component Sparkline inherits Rectangle {
     accessible-label: description;
     clip: true;
 
+    private property <length> dot: Stroke.thick * 2 + Stroke.hairline;  // the last point's diameter
+
     if target-y >= 0: Rectangle {
-        y: root.height * target-y / 100 - 0.5px;
-        height: 1px;
-        background: Theme.text-dim.with-alpha(0.6);
+        y: root.height * target-y / 100 - Stroke.hairline / 2;
+        height: Stroke.hairline;
+        background: Ink.muted.with-alpha(Opacity.inactive);
     }
     if commands != "": Path {
         viewbox-width: root.view-width;
         viewbox-height: 100;
         commands: root.commands;
         stroke: root.tint;
-        stroke-width: 1.5px;
+        stroke-width: Stroke.hairline * 1.5;
     }
     if last-x >= 0: Rectangle {
-        x: root.width * last-x / root.view-width - 2.5px;
-        y: root.height * last-y / 100 - 2.5px;
-        width: 5px;
-        height: 5px;
-        border-radius: 2.5px;
+        x: root.width * last-x / root.view-width - root.dot / 2;
+        y: root.height * last-y / 100 - root.dot / 2;
+        width: root.dot;
+        height: root.dot;
+        border-radius: root.dot / 2;
         background: root.tint;
     }
-    if commands == "": Text {
+    if commands == "": Caption {
         text: empty-text;
-        color: Theme.text-dim;
-        font-size: Theme.font-small;
         vertical-alignment: center;
     }
 }

@@ -1,0 +1,158 @@
+// L2: the Browser's node info box, top left (ui_layout_plan.md §3.2 B3, B7; Pio's block above the grid): who
+// decides here ("OOP (BB) Decision", or the street dealt at a chance node), the node id as text (a click or
+// ⌘L turns it into a field; a right click copies it in either form or as a link), the Board button with the
+// board's cards in the deck's suit colours (the button and a dealt card open the card picker), the pot with
+// the chips each seat has put in, the stacks, and our iteration stamps with Refresh. Seats and board cards
+// are lists from the model (no fixed seat or street count).
+import { LineEdit } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, Status, CardColors, Radius, Size, Space, Stroke, Type, Body, Caption, Emphasis, Tone
+} from "../tokens/tokens.slint";
+import { ViewsBridge, ViewsProbe } from "views_state.slint";
+import { SmallButton } from "browser_widgets.slint";
+
+export component NodeInfo inherits Rectangle {
+    in property <bool> has-source;
+    in-out property <string> node-path;
+    callback node-entered(string);
+    callback command(string);
+    callback chance-clicked(int /* line box */);
+    callback return-focus();
+    public function focus-node-field() {
+        field.focus();
+        field.select-all();
+    }
+    out property <bool> field-focused: field.has-focus;
+
+    background: Surface.raised;
+    border-radius: Radius.panel;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    clip: true;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Node: " + ViewsBridge.node-description;
+
+    VerticalLayout {
+        padding: Space.sm;
+        spacing: Space.xxs;
+        alignment: start;
+        Emphasis {
+            text: ViewsBridge.node-has-node ? ViewsBridge.node-heading : has-source ? "Loading the node…" : "No solution";
+            overflow: elide;
+        }
+        // The node id: a text that turns into a field on a click (or ⌘L).
+        Rectangle {
+            height: Size.control-h;
+            field := LineEdit {
+                width: parent.width;
+                height: parent.height;
+                enabled: has-source;
+                text <=> root.node-path;
+                font-size: Type.body;
+                placeholder-text: "r:0:c:b18 or X/B18";
+                accepted(t) => { root.node-entered(t); }
+            }
+            if !field.has-focus: Rectangle {
+                background: Surface.raised;
+                ContextMenuArea {
+                    Menu {
+                        MenuItem { title: "Copy Node ID (r:0 form)"; enabled: has-source; activated => { root.command("browser.copy_node_id:pio"); } }
+                        MenuItem { title: "Copy Node ID (canonical)"; enabled: has-source; activated => { root.command("browser.copy_node_id:canonical"); } }
+                        MenuItem { title: "Copy Link to Node"; enabled: has-source && ViewsBridge.can-copy-link; activated => { root.command("browser.copy_node_link"); } }
+                    }
+                    Caption {
+                        x: Space.xxs;
+                        width: parent.width - Space.xxs;
+                        text: root.node-path == "" ? "–" : root.node-path;
+                        tone: Tone.primary;
+                        font-family: Type.family-mono;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    TouchArea {
+                        enabled: has-source;
+                        mouse-cursor: text;
+                        clicked => { root.focus-node-field(); }
+                    }
+                }
+                Tooltip { text: @markdown("\{ViewsBridge.node-id-tip}"); }
+                ViewsProbe { slot: 62; }
+            }
+        }
+        // Board button and the board's cards.
+        HorizontalLayout {
+            spacing: Space.xxs;
+            alignment: start;
+            SmallButton {
+                text: "Board";
+                enabled: has-source;
+                tip: ViewsBridge.board-tip;
+                slot: 61;
+                // No deal above (the flop's root): the board is the spot's, and a note says where it changes.
+                clicked => {
+                    if (ViewsBridge.can-choose-card) {
+                        root.command("nav.choose_card");
+                    } else {
+                        ViewsBridge.board-card-clicked(-1);
+                        root.return-focus();
+                    }
+                }
+            }
+            Rectangle { width: Space.xs; }
+            for c[i] in ViewsBridge.node-board-cards: Rectangle {
+                width: Size.control-h;
+                height: Size.row-h;
+                border-radius: Radius.chip;
+                border-width: Stroke.hairline;
+                border-color: card-area.has-hover ? Ink.primary : Border.control;
+                background: CardColors.face;
+                accessible-role: AccessibleRole.button;
+                accessible-label: c.tip;
+                accessible-action-default => {
+                    if (c.box >= 0) { root.chance-clicked(c.box); } else { ViewsBridge.board-card-clicked(i); }
+                }
+                Caption {
+                    text: c.label;
+                    color: c.color;
+                    font-weight: Type.semibold;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                card-area := TouchArea {
+                    clicked => {
+                        if (c.box >= 0) {
+                            root.chance-clicked(c.box);
+                        } else {
+                            ViewsBridge.board-card-clicked(i);
+                            root.return-focus();
+                        }
+                    }
+                }
+                Tooltip { text: @markdown("\{c.tip}"); }
+                ViewsProbe { slot: 80 + Math.min(i, 9); }
+            }
+        }
+        Caption { text: ViewsBridge.node-pot-line; tone: Tone.primary; overflow: elide; }
+        Caption { text: ViewsBridge.node-stacks-line; tone: Tone.primary; overflow: elide; }
+        HorizontalLayout {
+            spacing: Space.xs;
+            Caption {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                text: ViewsBridge.node-strategy-note == "" ? ViewsBridge.node-values-note
+                    : ViewsBridge.node-strategy-note + " · " + ViewsBridge.node-values-note;
+                // Stale or estimated values stand out (gui.md §2.5 "values @ it 400 (stale)").
+                color: ViewsBridge.node-values-state >= 3 ? Status.warning : Ink.muted;
+                overflow: elide;
+            }
+            SmallButton {
+                text: "Refresh";
+                enabled: ViewsBridge.refresh-enabled;
+                tip: ViewsBridge.refresh-tip;
+                slot: 60;
+                clicked => { root.command("nav.refresh"); root.return-focus(); }
+            }
+        }
+    }
+    ViewsProbe { slot: 73; }
+}

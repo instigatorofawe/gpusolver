@@ -1,23 +1,22 @@
 // C10' StrategyCell: one cell's action bands (a class, a combo or a whole range), used by the combo detail's
-// suit matrix and rows and the action summary's range bar. Same band semantics as StrategyGrid.
+// suit matrix and rows, the combo tiles and the action boxes' range bar. Same band semantics as
+// StrategyGrid. On the design tokens since L2 (ux_tokens.md).
 import { GridBandData } from "../types.slint";
-import { Theme } from "../theme.slint";
-import { PkStyle } from "style.slint";
+import { Surface, Ink, GridColors, Stroke, Opacity, Caption } from "../tokens/tokens.slint";
 
 export component StrategyCell inherits Rectangle {
     in property <[GridBandData]> bands;      // x0 / x1 fractions of the width (the `cell` field is ignored)
     in property <float> fill: 1;             // height fraction
     in property <string> label;
-    in property <color> label-color: Theme.text;
+    in property <color> label-color: Ink.primary;
     in property <int> state: 0;              // 0 in range, 1 not in range, 2 board-blocked
-    // S1 additions.
     in property <bool> dimmed: false;        // filtered out: 25% opacity (C6 §5)
     in property <string> description;        // accessibility text; default: the label
-    in property <color> empty-color: Theme.panel-bg;  // in range without bands (e.g. a range-only cell)
+    in property <color> empty-color: Surface.control;  // in range without bands (e.g. a range-only cell)
 
-    background: state == 0 ? empty-color : Theme.not-in-range;
+    background: state == 0 ? empty-color : state == 2 ? GridColors.blocked : GridColors.nir;
     clip: true;
-    opacity: dimmed ? 0.25 : 1;
+    opacity: dimmed ? Opacity.dimmed : 1;
     accessible-role: AccessibleRole.text;
     accessible-label: description != "" ? description : label;
 
@@ -32,14 +31,13 @@ export component StrategyCell inherits Rectangle {
         viewbox-width: 10;
         viewbox-height: 10;
         commands: "M 0 10 L 10 0 M 0 5 L 5 0 M 5 10 L 10 5";
-        stroke: PkStyle.hatch;
-        stroke-width: 1px;
+        stroke: GridColors.hatch;
+        stroke-width: Stroke.hairline;
     }
-    if label != "": Text {
-        x: 3px;
+    if label != "": Caption {
+        x: Stroke.thick + Stroke.hairline;
         text: label;
-        color: state == 0 ? label-color : Theme.text-dim;
-        font-size: Theme.font-small;
+        color: state == 0 ? label-color : state == 2 ? GridColors.blocked-ink : Ink.muted;
         vertical-alignment: center;
     }
 }

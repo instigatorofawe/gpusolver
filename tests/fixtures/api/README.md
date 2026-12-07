@@ -13,7 +13,7 @@ JSON. They lived in `apps/mac/Fixtures` until the SwiftUI app was removed (2026-
 | `nav_root_ready.json` | `NavResult` | root at iteration 0 (uniform strategy, no values) |
 | `nav_root.json` | `NavResult` | root after the solve, all fields (`kStrategy`…`kEquity`) |
 | `nav_X_B18.json` | `NavResult` | OOP facing a bet (fold / call), line of 2 |
-| `nav_X_B18_C_D8d.json` | `NavResult` | first turn decision through an isomorphic card: `resolved_path` `X/B18/C/D8c` |
+| `nav_X_B18_C_D8d.json` | `NavResult` | first turn decision through an isomorphic card: `resolved_path` `X/B18/C/D8c`; the data are D8c's node in the display suits (clubs and diamonds swapped), as the engine serves it (the stub does so since the L2 + L4 integration, which regenerated the D8d and runout seeds) |
 | `chance_X_B18_C.json` | `ChanceView` | the turn chance node: 52 cards, 3 dead, isomorphic cards with representatives |
 | `line_X_B18_C_D8d_X.json` | `LineResult` | headers from the root to a turn node, `taken` filled |
 | `nav_error_not_found.json` | `NavResult` | an unknown path: `status.code` `not_found`, `location` = the bad token |

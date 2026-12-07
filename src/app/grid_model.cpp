@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "app/pk_combo.hpp"
+
 namespace gs::app {
 
 namespace {
@@ -21,7 +23,7 @@ const char* mode_title(ViewMode m) {
     case ViewMode::kRange:
       return "Range";
     case ViewMode::kCompareEv:
-      return "Compare EV";
+      return "Compare";  // L2 B10: Pio's word
   }
   return "";
 }
@@ -44,7 +46,9 @@ HeatScale value_heat_scale(ViewMode mode, const std::vector<double>& values, dou
                            HeatScale::Palette palette) {
   using K = HeatScale::Kind;
   using P = HeatScale::Palette;
-  if (mode == ViewMode::kRange) return {K::kSequential, 0, 1, 0, P::kStandard};
+  // Range: the weight 0..1. With the red–green heat (the light theme's data colours) Pio's grey -> yellow
+  // range scale (ux_tokens.md decision 6, wired by L2); otherwise the standard sequential map.
+  if (mode == ViewMode::kRange) return {K::kSequential, 0, 1, 0, palette == P::kRedGreen ? P::kYellowRange : P::kStandard};
   if (palette == P::kRedGreen) {
     switch (mode) {
       case ViewMode::kEv:
@@ -87,6 +91,9 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
   const std::vector<Rgb> colors = o.palette.colors(actions);
   const std::vector<int> order = band_permutation(actions, o.band_order);
   const double pot = double(node.header.pot);
+  std::vector<std::string> short_names;
+  short_names.reserve(actions.size());
+  for (const auto& act : actions) short_names.push_back(short_action(act));
 
   // Value modes: one scale per node (C6 §3); EV diverging around the seat's range EV (U2-6).
   const bool value_mode = shows_heat_map(o.mode);
@@ -103,7 +110,12 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     scale = value_heat_scale(o.mode, vals, sum.ev.value_or(0), pot, o.palette.heat);
   }
 
+  if (g.actor_shown && !value_mode)
+    for (const int ai : order)
+      g.numbers_sample += (g.numbers_sample.empty() ? "" : "\n") + short_names[size_t(ai)] + " " +
+                          NumberFormat::fixed(0.0, 2);
   g.cells.resize(kNumClasses);
+  g.columns = kGridSize;
   g.bands.reserve(size_t(kNumClasses) * std::max<size_t>(1, actions.size()));
   const Rgb grey = *Rgb::from_hex("#3A3A3A");
   for (int k = 0; k < kNumClasses; ++k) {
@@ -111,6 +123,7 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     GridCell& c = g.cells[size_t(k)];
     c.cls = k;
     c.label = class_table()[k].name;
+    c.light_backdrop = class_table()[k].kind == ClassKind::kPair;
     c.combos = a.combos;
     c.state = a.blocked() ? CellState::kBlocked : a.in_range() ? CellState::kInRange : CellState::kNotInRange;
     // Value views colour the whole cell (S2 U4b: the fill height would hide the heat colour of a thin class,
@@ -148,6 +161,8 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     for (const int ai : order) {
       const double w = a.mix[size_t(ai)];
       if (w > best) best = w, c.text_color = colors[size_t(ai)].legible_text();
+      // Per-action numbers (C6 §5; drawn only in cells wide enough): "Bet 18 0.52" per line, display order.
+      c.numbers += (c.numbers.empty() ? "" : "\n") + short_names[size_t(ai)] + " " + NumberFormat::fixed(std::max(0.0, w), 2);
       if (w < o.min_band) {
         x += std::max(0.0, w);
         continue;
@@ -159,15 +174,20 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     if (o.mode == ViewMode::kStrategyEv && a.ev) c.corner = o.format.ev(*a.ev, pot);
   }
 
-  if (g.actor_shown) {
+  // The node's actions (the action boxes, the number keys' order) are the actor's whichever seat the grid
+  // shows: Pio keeps them on screen in every data view.
+  const int actor = node.header.actor;
+  if (actor >= 0 && actor < nseats && !actions.empty() &&
+      node.strategy.size() == actions.size() * size_t(kNumCombos)) {
+    const RangeSummary asum = actor == seat ? sum : range_summary(node, actor);
     for (const int ai : order) {
       ActionChip chip;
       chip.action = ai;
       chip.label = action_label(actions[size_t(ai)], pot, o.format);
       chip.color = colors[size_t(ai)];
-      chip.freq = ai < int(sum.action_freq.size()) ? sum.action_freq[size_t(ai)] : 0;
-      chip.combos = ai < int(sum.action_combos.size()) ? sum.action_combos[size_t(ai)] : 0;
-      if (ai < int(sum.action_ev.size())) chip.ev = sum.action_ev[size_t(ai)];
+      chip.freq = ai < int(asum.action_freq.size()) ? asum.action_freq[size_t(ai)] : 0;
+      chip.combos = ai < int(asum.action_combos.size()) ? asum.action_combos[size_t(ai)] : 0;
+      if (ai < int(asum.action_ev.size())) chip.ev = asum.action_ev[size_t(ai)];
       g.actions.push_back(std::move(chip));
     }
   }

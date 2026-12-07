@@ -8,15 +8,21 @@
 //                  key-painted(focus, true); 0-4: brush-preset-requested(0..4)
 // The S0 callback paint(class, weight) still fires on the press and on every class entered (weight = the
 // brush, 0 with ⌥), for hosts that need no toggle or rectangle logic.
-import { Theme } from "../theme.slint";
-import { PkStyle } from "style.slint";
+//
+// L4 (ui_layout_plan.md §3.4): on the design tokens, in the reference product's look: black grid lines, in-range
+// weight filled in the Range colour (the top of DataColors.range-ramp: yellow), not-in-range cells grey
+// (pairs lighter), board-blocked cells on their own GridColors.blocked under the hatch, regular-weight labels
+// in the grid ink, and with `show-weights` the weight number at the bottom right of each in-range cell ("1"
+// for a full class, the class's weight text otherwise). The grid is one hand-space view (169 classes, the app
+// core's model); a PLO hand space supplies another component.
+import { GridColors, DataColors, Accent, Size, Stroke, Space, Type } from "../tokens/tokens.slint";
 
 export component RangeGrid inherits Rectangle {
     in property <[float]> weights;           // 169 class weights 0..1 (grid order), the class's mean weight
     in property <[string]> labels;           // 169 class names
     in property <bool> editable: false;
     in property <float> brush-weight: 1;     // weight a click / drag paints
-    in property <color> fill-color: #d6a84a;
+    in property <color> fill-color: DataColors.range-ramp.length > 0 ? DataColors.range-ramp[DataColors.range-ramp.length - 1] : GridColors.taken;
     callback paint(int /* class */, float /* weight */);           // click or drag over a cell
     callback paint-finished();                                       // end of a stroke: one undo step
 
@@ -24,7 +30,8 @@ export component RangeGrid inherits Rectangle {
     in property <[bool]> blocked;            // 169: every combo touches the board (hatched, not paintable)
     in property <[string]> weight-texts;     // 169: "0.50" for partial weights, else ""
     in property <[string]> descriptions;     // 169 accessibility texts ("AKs: weight 50.0%, 2.0 of 4 combos")
-    in property <color> fill-text-color: #111111;  // labels on a (nearly) full fill: legible on fill-color
+    in property <color> fill-text-color: GridColors.ink;  // labels on a (nearly) full fill: legible on fill-color
+    in property <bool> show-weights: false;  // L4: the weight number in each in-range cell (the range editor)
     in property <string> caption;            // "412.0 combos (31.1%)" (accessible label of the grid)
     in-out property <int> focus-cell: -1;
     in property <bool> show-focus: false;     // draw the focus ring without keyboard focus (gallery)
@@ -34,17 +41,22 @@ export component RangeGrid inherits Rectangle {
     callback key-painted(int /* class */, bool /* erase */);
     callback brush-preset-requested(int /* 0..4 */);
 
+    // The hand space's columns (13 ranks): hosts size their minimum from it instead of repeating the constant.
+    out property <int> columns: 13;
+
     public function focus-grid() { fs.focus(); }
 
-    background: Theme.window-bg;
+    background: GridColors.line;
     clip: true;
     accessible-role: AccessibleRole.table;
     accessible-label: caption != "" ? "Range grid, " + caption : "Range grid";
 
-    private property <length> gap: Theme.cell-gap;
+    private property <length> gap: Size.cell-gap;
     private property <length> cw: (self.width - 12 * gap) / 13;
     private property <length> ch: (self.height - 12 * gap) / 13;
-    private property <length> label-size: Math.clamp(ch * 0.3, 8px, 15px);
+    private property <length> label-size: Math.clamp(ch * 0.3, Type.grid-label-min, Type.grid-label-max);
+    private property <length> number-size: Math.clamp(label-size * 0.75, Type.grid-num-min, Type.grid-num-max);
+    private property <length> inset: Stroke.thick + Stroke.hairline;  // label inset from the cell's corner
     private property <float> brush: Math.clamp(brush-weight, 0, 1);
     private property <bool> stroking: false;
     private property <bool> stroke-erase: false;
@@ -56,7 +68,8 @@ export component RangeGrid inherits Rectangle {
         y: Math.floor(i / 13) * (ch + gap);
         width: cw;
         height: ch;
-        background: (i < blocked.length && blocked[i]) ? Theme.blocked : Theme.not-in-range;
+        background: i < blocked.length && blocked[i] ? GridColors.blocked
+            : Math.floor(i / 13) == Math.mod(i, 13) ? GridColors.nir-pair : GridColors.nir;
         clip: true;
         accessible-role: AccessibleRole.button;
         accessible-label: i < descriptions.length ? descriptions[i] : (i < labels.length ? labels[i] : "");
@@ -71,41 +84,44 @@ export component RangeGrid inherits Rectangle {
             viewbox-width: 10;
             viewbox-height: 10;
             commands: "M 0 10 L 10 0 M 0 5 L 5 0 M 5 10 L 10 5";
-            stroke: PkStyle.hatch;
-            stroke-width: 1px;
+            stroke: GridColors.hatch;
+            stroke-width: Stroke.hairline;
         }
         Text {
-            x: 3px;
-            y: 2px;
+            x: inset;
+            y: Stroke.thick;
             text: i < labels.length ? labels[i] : "";
             font-size: label-size;
-            font-weight: 600;
-            color: w >= 0.8 ? fill-text-color : Theme.text;
+            font-weight: Type.regular;
+            color: i < blocked.length && blocked[i] ? GridColors.blocked-ink : w >= 0.8 ? fill-text-color : GridColors.ink;
         }
-        if i < weight-texts.length && weight-texts[i] != "" && cw >= 30px: Text {
-            x: parent.width - self.width - 3px;
-            y: parent.height - self.height - 2px;
-            text: weight-texts[i];
-            font-size: label-size * 0.8;
-            color: w >= 0.2 ? fill-text-color : Theme.text;
+        // The weight number: the class's text for a partial weight, "1" for a full class (show-weights only),
+        // where the cell is wide enough for it.
+        if (show-weights || (i < weight-texts.length && weight-texts[i] != "")) && w > 0 && cw >= Size.control-h + Space.md: Text {
+            x: parent.width - self.width - inset;
+            y: parent.height - self.height - Stroke.thick;
+            text: i < weight-texts.length && weight-texts[i] != "" ? weight-texts[i] : "1";
+            font-size: number-size;
+            font-weight: Type.regular;
+            color: w >= 0.2 ? fill-text-color : GridColors.ink;
         }
     }
 
     if focus-cell >= 0 && (fs.has-focus || show-focus): Rectangle {
-        x: Math.mod(focus-cell, 13) * (cw + gap) + 2px;
-        y: Math.floor(focus-cell / 13) * (ch + gap) + 2px;
-        width: cw - 4px;
-        height: ch - 4px;
-        border-width: 1.5px;
-        border-color: PkStyle.focus;
+        x: Math.mod(focus-cell, 13) * (cw + gap) + Stroke.thick;
+        y: Math.floor(focus-cell / 13) * (ch + gap) + Stroke.thick;
+        width: cw - 2 * Stroke.thick;
+        height: ch - 2 * Stroke.thick;
+        border-width: Stroke.hairline * 1.5;
+        border-color: Accent.focus;
     }
     if hovered-cell >= 0: Rectangle {
-        x: Math.mod(hovered-cell, 13) * (cw + gap) - 1px;
-        y: Math.floor(hovered-cell / 13) * (ch + gap) - 1px;
-        width: cw + 2px;
-        height: ch + 2px;
-        border-width: 2px;
-        border-color: Theme.hover-outline;
+        x: Math.mod(hovered-cell, 13) * (cw + gap) - Stroke.hairline;
+        y: Math.floor(hovered-cell / 13) * (ch + gap) - Stroke.hairline;
+        width: cw + 2 * Stroke.hairline;
+        height: ch + 2 * Stroke.hairline;
+        border-width: Stroke.thick;
+        border-color: GridColors.hover;
     }
 
     fs := FocusScope {

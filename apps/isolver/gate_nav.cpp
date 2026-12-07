@@ -48,6 +48,7 @@ struct State {
   size_t docs_before = 0;
   int updates = 0;
   bool ok = false;
+  bool was_dark = false;  // L4: the window's theme before a light / dark screenshot pair
 };
 
 }  // namespace
@@ -153,9 +154,10 @@ void add_u4a_steps(const GateHooks& hooks) {
       return true;
     }
     auto& w = *A->window();
-    const float bw = w.get_line_box_width();
     st->h.clear_events();
-    click(win(A), w.get_line_x() + 6 + float(box) * (bw + 22) + bw / 2, w.get_line_y() + 4 + 22 + 22);
+    // L2: chip columns; the card chip is the column's first chip.
+    click(win(A), w.get_line_x() + float(box) * w.get_line_pitch() + w.get_line_card_width() / 2,
+          w.get_line_y() + w.get_line_chip_top() + w.get_line_card_height() / 2);
     return true;
   });
   add("u4a-picker-loaded", [A, st, win] {
@@ -225,19 +227,19 @@ void add_u4a_steps(const GateHooks& hooks) {
     key(win(A), kc::Escape);
     return true;
   });
-  add("u4a-choose-card-check", [A, st, win] {
+  add("u4a-choose-card-check", [A, st, win, shortcut] {
     if (st->h.waited() < 1) return false;
     st->h.record("choose-card",
                  st->ok && !A->browser().chance_pick() && !A->window()->global<BrowserNav>().get_pick_open(),
                  st->detail + "; Escape " + (A->browser().chance_pick() ? "did not close it" : "closes it"));
-    // History: a pointer click on Back shows the entry's kept snapshot at once.
+    // History: Back (⌘[; the ‹ button went with L2) shows the entry's kept snapshot at once.
     st->before = A->browser().path();
-    auto& w = *A->window();
     st->h.clear_events();
-    click(win(A), w.get_nav_back_x(), w.get_nav_back_y());
+    A->window()->invoke_focus_browser();
+    st->h.chord(win(A), shortcut("nav.back"));
     const auto* s = A->browser().snapshot();
     st->ok = s && s->node().header.path == A->browser().path() && A->browser().path() != st->before;
-    st->detail = "Back (button) from " + st->before + " -> " + A->browser().path() +
+    st->detail = "Back (⌘[) from " + st->before + " -> " + A->browser().path() +
                  (st->ok ? ", its kept snapshot shown before the answer" : ", no snapshot shown at once");
     return true;
   });
@@ -295,6 +297,25 @@ void add_u4a_steps(const GateHooks& hooks) {
     if (A->browser().loading()) return false;
     st->h.record("root-key", st->h.saw("command:nav.root") && A->browser().path() == "-",
                  "⌥⌘↑ (Navigate ▸ Root) -> " + A->browser().path());
+    // A sheet over a control's tooltip: rest the pointer on the status bar's Go button until its tooltip
+    // shows (snapshot 0 before, with the pointer on the status bar's empty middle; 1 with the tooltip), then
+    // open the Save Solution sheet with the keyboard.
+    auto& w = *A->window();
+    win(A).dispatch_pointer_move_event(
+        slint::LogicalPosition(slint::Point<float>{w.get_go_x() / 2, w.get_go_y() + w.get_go_height() / 2}));
+    return true;
+  });
+  add("u4a-tooltip-before", [A, st, win] {
+    if (st->h.waited() < 2) return false;
+    st->h.grab(win(A), 0);
+    auto& w = *A->window();
+    win(A).dispatch_pointer_move_event(slint::LogicalPosition(
+        slint::Point<float>{w.get_go_x() + w.get_go_width() / 2, w.get_go_y() + w.get_go_height() / 2}));
+    return true;
+  });
+  add("u4a-tooltip-up", [A, st, win] {
+    if (st->h.waited() < 10) return false;  // the tooltip's delay
+    st->h.grab(win(A), 1);
     // File ▸ Save Solution… (⌥⌘S): the sheet, Escape cancels.
     st->h.clear_events();
     st->h.chord(win(A), find_shell_command("file.save_solution")->shortcut);
@@ -308,14 +329,50 @@ void add_u4a_steps(const GateHooks& hooks) {
     st->detail = "⌥⌘S -> sheet '" + std::string(g.get_save_message()) + "' (" +
                  std::to_string(g.get_save_rows()->row_count()) + " rows; Standard selected, Full v0.2 disabled)";
     st->h.shot(win(A), "u4a_save_sheet.png");
+    // L4: the sheet in both themes, and the save names with the reference product's in brackets.
+    const auto modes = g.get_save_modes();
+    std::string names;
+    for (size_t i = 0; i < modes->row_count(); ++i) names += (i ? " | " : "") + std::string(modes->row_data(i)->label);
+    st->h.record("l4-save-modes",
+                 modes->row_count() == 3 && std::string(modes->row_data(0)->label) == "Standard" &&
+                     std::string(modes->row_data(1)->label) == "Full (Pio: full save)" &&
+                     names.find("(Pio: small / very small save)") != std::string::npos,
+                 "Save Solution sheet modes: " + names);
+    auto& theme = A->window()->global<ThemeState>();
+    st->was_dark = theme.get_id() == ThemeId::Dark;
+    theme.set_id(st->was_dark ? ThemeId::Light : ThemeId::Dark);
+    return true;
+  });
+  add("l4-save-sheet-themes", [A, st, win] {
+    if (st->h.waited() < 2) return false;  // the std widgets' colour animations settle
+    st->h.shot(win(A), st->was_dark ? "l4_save_sheet_light.png" : "l4_save_sheet_dark.png");
+    A->window()->global<ThemeState>().set_id(st->was_dark ? ThemeId::Dark : ThemeId::Light);
     key(win(A), kc::Escape);
     return true;
   });
-  add("u4a-save-sheet-cancel", [A, st] {
-    if (st->h.waited() < 1) return false;
+  add("u4a-save-sheet-cancel", [A, st, win] {
+    if (st->h.waited() < 3) return false;  // the sheet gone and the theme back, redrawn
     auto& g = A->window()->global<BrowserNav>();
     st->ok = st->ok && st->h.saw("save-sheet:cancel") && !g.get_save_open();
     st->detail += "; Escape cancels";
+    {
+      // The Go button's tooltip opens above or beside it at the window's bottom edge (the gate's tooltip
+      // step). The sheet dropped the hover: with the sheet gone (and the pointer not moved since), the window
+      // there is as before the tooltip (snapshot 2 vs 0); a kept hover would still show the tooltip.
+      auto& w = *A->window();
+      st->h.grab(win(A), 2);
+      const float x0 = w.get_go_x() - 320, x1 = w.get_go_x() + 320, top = w.get_go_y(),
+                  bottom = w.get_go_y() + w.get_go_height();
+      auto around = [&](int a, int b) {
+        return st->h.differ(win(A), a, b, x0, top - 80, x1, top - 1) +
+               st->h.differ(win(A), a, b, x0, bottom + 1, x1, bottom + 80);
+      };
+      const int shown = around(0, 1), left = around(0, 2);
+      st->h.record("sheet-drops-tooltip", shown > 30 && left >= 0 && left <= 30,
+                   "pointer resting on Go: its tooltip up (" + std::to_string(shown) +
+                       " pixels changed around the button), ⌥⌘S -> the Save Solution sheet, Escape -> " +
+                       std::to_string(left) + " pixels differ from before the tooltip (the hover was dropped)");
+    }
     A->command("file.save_solution");
     return true;
   });
@@ -369,6 +426,18 @@ void add_u4a_steps(const GateHooks& hooks) {
                      std::string(g.get_open_memory()) + "'; banner '" + std::string(g.get_browse_banner()) +
                      "'; Build / Go disabled (read-only Tree tab)");
     st->h.shot(D->window()->window(), "u4a_browse_window.png");
+    // L4: the browse banner (and the window around it) in the other theme too.
+    auto& theme = D->window()->global<ThemeState>();
+    st->was_dark = theme.get_id() == ThemeId::Dark;
+    theme.set_id(st->was_dark ? ThemeId::Light : ThemeId::Dark);
+    return true;
+  }, 200);
+  add("l4-browse-banner-themes", [st] {
+    Document* D = st->D;
+    if (!D) return true;
+    if (st->h.waited() < 2) return false;
+    st->h.shot(D->window()->window(), st->was_dark ? "l4_browse_window_light.png" : "l4_browse_window_dark.png");
+    D->window()->global<ThemeState>().set_id(st->was_dark ? ThemeId::Dark : ThemeId::Light);
     // Vertical browsing in the loaded solution too, from a node typed into its node field.
     D->window()->set_node_path("");
     D->window()->invoke_focus_node_field();

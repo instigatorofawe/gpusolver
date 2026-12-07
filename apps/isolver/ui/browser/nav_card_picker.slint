@@ -2,11 +2,11 @@
 // chance box that was clicked (or ⌘K, Navigate ▸ Choose Card…). Cards are drawn available, isomorphic ("~",
 // solved through their representative), dead (board and earlier deals) and current; picking one re-deals
 // that chance node and keeps the line below. Typing "8d" picks too; Escape or the close button closes it.
-import { Button } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
+import { Surface, Ink, Border, Accent, Radius, Space, Stroke, Size, Type, Body, Tone } from "../tokens/tokens.slint";
 import { CardPicker } from "../components/card_picker.slint";
 import { BrowserNav } from "nav_state.slint";
 
+// L2: the frame is on the design tokens; the CardPicker inside is L4's component as it is.
 export component NavCardPicker inherits Rectangle {
     out property <length> picker-x: picker.absolute-position.x;
     out property <length> picker-y: picker.absolute-position.y;
@@ -15,12 +15,12 @@ export component NavCardPicker inherits Rectangle {
     public function focus-picker() { picker.focus-picker(); }
     width: 470px;
     height: 230px;
-    background: Theme.window-bg;
-    border-width: 1px;
-    border-color: Theme.accent;
-    border-radius: 4px;
-    drop-shadow-blur: 12px;
-    drop-shadow-color: #00000080;
+    background: Surface.raised;
+    border-width: Stroke.hairline;
+    border-color: Accent.base;
+    border-radius: Radius.control;
+    drop-shadow-blur: Space.lg;
+    drop-shadow-color: Surface.shadow;
     TouchArea {}  // clicks on the frame stay in the popover
 
     // Escape (which the CardPicker passes on) closes the popover before the browser's nav.clear sees it.
@@ -28,31 +28,30 @@ export component NavCardPicker inherits Rectangle {
         focus-on-click: false;
         KeyBinding { keys: @keys(Escape); activated => { BrowserNav.close-pick(); } }
         picker := CardPicker {
-            x: 4px;
-            y: 4px;
-            width: parent.width - 8px;
-            height: parent.height - 8px;
+            x: Space.xs;
+            y: Space.xs;
+            width: parent.width - 2 * Space.xs;
+            height: parent.height - 2 * Space.xs;
             cards: BrowserNav.pick-cards;
             title: BrowserNav.pick-loading ? BrowserNav.pick-title + " (loading…)" : BrowserNav.pick-title;
             descriptions: BrowserNav.pick-descriptions;
             suit-colors: BrowserNav.pick-suit-colors;
-            header-suit-colors: BrowserNav.pick-header-suit-colors;
             hint: "Type a card (8d) · Escape closes";
             picked(c) => { BrowserNav.pick(c); }
             typed(t) => { BrowserNav.typed(t); }
         }
     }
     Rectangle {
-        x: parent.width - 26px;
-        y: 4px;
-        width: 22px;
-        height: 18px;
-        border-radius: 3px;
-        background: close-area.has-hover ? Theme.panel-border : transparent;
+        x: parent.width - self.width - Space.xs;
+        y: Space.xs;
+        width: Size.control-h;
+        height: Size.row-h - Space.xxs;
+        border-radius: Radius.chip;
+        background: close-area.has-hover ? Surface.control : transparent;
         accessible-role: AccessibleRole.button;
         accessible-label: "Close the card picker";
         accessible-action-default => { BrowserNav.close-pick(); }
-        Text { text: "×"; font-size: 15px; color: Theme.text-dim; horizontal-alignment: center; vertical-alignment: center; }
+        Body { text: "×"; font-size: Type.panel-header; tone: Tone.muted; horizontal-alignment: center; vertical-alignment: center; }
         close-area := TouchArea { clicked => { BrowserNav.close-pick(); } }
     }
 }

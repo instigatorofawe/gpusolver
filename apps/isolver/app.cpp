@@ -9,6 +9,7 @@
 #include "adapters.hpp"
 #include "app/grid_model.hpp"
 #include "app/paths.hpp"
+#include "app/solution_sheet.hpp"
 #include "document.hpp"
 #include "menus.hpp"
 #include "platform.hpp"
@@ -774,6 +775,10 @@ void App::show_settings(int tab) {
     w.set_control_name("Super");
 #endif
     w.on_apply([this] { apply_settings_window(); });
+    // L4: Settings ▸ Files lists the Save Solution sheet's modes with their equivalents in brackets.
+    auto modes = std::make_shared<slint::VectorModel<slint::SharedString>>();
+    for (const auto& m : gs::app::save_solution_modes()) modes->push_back(ss(gs::app::save_mode_title(m)));
+    w.set_save_mode_names(modes);
     // The theme is stored only when picked (an unpicked theme follows the default, which L4 changes), so the
     // combo sends the choice itself instead of going through apply_settings_window().
     w.on_theme_picked([this](int i) {
@@ -822,6 +827,8 @@ void App::fill_settings_window() {
   w.set_shading_index(int(s.appearance.shading));
   w.set_band_order_index(int(s.appearance.band_order));
   w.set_fill_index(s.appearance.fill_by_weight ? 0 : 1);
+  w.set_heat_index(s.appearance.heat_palette == gs::app::HeatScale::Palette::kRedGreen ? 1 : 0);  // L4
+  w.set_deck_index(s.appearance.four_colour_deck ? 1 : 0);                                        // L4
   auto sw = std::make_shared<slint::VectorModel<slint::Color>>();
   auto names = std::make_shared<slint::VectorModel<slint::SharedString>>();
   const auto pal = s.action_palette();
@@ -860,6 +867,12 @@ void App::apply_settings_window() {
   s.appearance.shading = gs::app::SizeShading(std::clamp(w.get_shading_index(), 0, 1));
   s.appearance.band_order = gs::app::BandOrder(std::clamp(w.get_band_order_index(), 0, 1));
   s.appearance.fill_by_weight = w.get_fill_index() == 0;
+  // L4: the heat maps and the deck (both existed in the settings file only).
+  if (w.get_heat_index() == 1)
+    s.appearance.heat_palette = gs::app::HeatScale::Palette::kRedGreen;
+  else if (s.appearance.heat_palette == gs::app::HeatScale::Palette::kRedGreen)
+    s.appearance.heat_palette = gs::app::HeatScale::Palette::kStandard;
+  s.appearance.four_colour_deck = w.get_deck_index() == 1;
   s.data.units = gs::app::Units(std::clamp(w.get_units_index(), 0, 2));
   s.data.node_id = gs::app::NodeIdForm(std::clamp(w.get_node_id_index(), 0, 1));
   s.data.refresh_on_hover = w.get_refresh_index() == 0;

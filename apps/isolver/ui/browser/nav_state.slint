@@ -4,6 +4,7 @@
 // C++ side (apps/isolver/browser_nav.cpp, solution_files.cpp) writes it and handles its callbacks;
 // app.slint exports it so `window.global<BrowserNav>()` reaches it.
 import { CardData, InfoRow } from "../types.slint";
+import { DataColors, Ink } from "../tokens/tokens.slint";
 
 export global BrowserNav {
     // ---- History (Back / Forward over node paths, each with its last snapshot; gui.md D8).
@@ -30,8 +31,7 @@ export global BrowserNav {
     in property <string> pick-title;
     in property <[CardData]> pick-cards;
     in property <[string]> pick-descriptions;
-    in property <[color]> pick-suit-colors: [#111111, #d0312d, #d0312d, #111111];
-    in property <[color]> pick-header-suit-colors: [#e6e6e6, #d0312d, #d0312d, #e6e6e6];
+    in property <[color]> pick-suit-colors: DataColors.suits;  // C++ sets the deck's colours
     // ---- Browse mode (an opened .isol): the file's facts while it opens and the banner once open.
     in property <bool> browse;
     in property <string> browse-banner;    // "S3_QsJh2h.isol · read-only · it 370 · 0.29% pot"

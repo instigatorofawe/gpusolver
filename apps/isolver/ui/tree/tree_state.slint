@@ -34,6 +34,37 @@ export struct TreeRangeNode {
     folder: bool,
 }
 
+// L4: one card of a combo tile: rank text and suit index (0 c, 1 d, 2 h, 3 s, for DataColors.suits).
+export struct TreeTileCard {
+    rank: string,
+    suit: int,
+}
+
+// L4: one combo tile of the range editor (the hovered class's combos, ui_layout_plan.md §3.4): its cards (as
+// many as the hand space's hands have: two in hold'em, four in PLO), its name ("AsKs"), the weight and its
+// text, board-blocked.
+export struct TreeComboTile {
+    name: string,
+    cards: [TreeTileCard],
+    weight: float,
+    text: string,          // "1", "0.5", "0"
+    blocked: bool,
+}
+
+// L4: the range editor's pull-down menus (gs::app::RangeSheet::menus(): titles, TreeState action ids, enabled
+// and checked states come from the app core).
+export struct SheetMenuItem {
+    title: string,
+    id: string,
+    enabled: bool,
+    checked: bool,
+}
+
+export struct SheetMenu {
+    title: string,
+    items: [SheetMenuItem],
+}
+
 export struct TreeEstimateRow {
     label: string,
     value: string,
@@ -164,20 +195,28 @@ export global TreeState {
     in property <string> sheet-title;
     in property <TreeRangeGrid> sheet-grid;
     in property <float> sheet-brush: 1;
-    in property <string> sheet-brush-text: "100%";
+    in property <string> sheet-brush-text: "1";  // the weight field: "1", "0.55" (RangeSheet::brush_field_text)
     in property <string> sheet-text;
     in property <int> sheet-text-rev;
     in property <int> sheet-text-state;
     in property <string> sheet-message;
     in property <bool> sheet-can-undo;
     in property <bool> sheet-can-redo;
+    // L4: the editor frame. The hovered class's combo tiles ("" title = none hovered); the Ranges list is
+    // load-nodes (filled when the editor opens; a click loads the file into the editor).
+    in property <[TreeComboTile]> sheet-tiles;
+    in property <string> sheet-tiles-title;
+    in property <int> sheet-tile-columns;   // the app core's tile grid (gs::app::tile_grid): every combo at once
+    in property <int> sheet-tile-rows;
+    in property <int> sheet-hand-cards: 2;  // cards per hand in the editor's hand space: one suit-toggle row each
+    in property <[SheetMenu]> sheet-menus;   // File, Copy / Paste, Preflop orders, Selection, View, Range Arithmetic
+    in property <bool> sheet-show-weights: true;  // View ▸ Weights in Cells
 
     // The board picker.
     in property <bool> picker-open;
     in property <[CardData]> picker-cards;
     in property <[string]> picker-descriptions;
     in property <[color]> picker-suit-colors: DataColors.suits;
-    in property <[color]> picker-header-colors: DataColors.suits;
     in property <string> picker-text;
     in property <bool> picker-ok;
 
@@ -212,8 +251,11 @@ export global TreeState {
     callback sheet-key-painted(int, bool);
     callback sheet-brush-preset(int);
     callback sheet-brush-changed(float);
+    callback sheet-brush-step(int /* -1 / +1 */);       // L4: the weight field's − / +
+    callback sheet-brush-typed(string /* the field */);  // L4: the weight field's text (RangeSheet parses it)
     callback sheet-text-edited(string);
     callback sheet-text-done();
+    callback sheet-hovered(int /* class, -1 = none */);  // L4: the combo tiles follow the hovered cell
     // Picker.
     callback picker-picked(int);
     callback picker-typed(string);

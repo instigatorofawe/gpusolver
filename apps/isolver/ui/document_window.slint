@@ -1,8 +1,8 @@
 // The document window (gui.md §2.2, R3.3: one window per document). L1 shell (gui.md §2.1 "Window chrome", decisions of
 // 2026-12-07): the §2.12 menu bar (native NSMenu on macOS, drawn by Slint in the window elsewhere), a tab strip under
 // the title bar with Browser first (chrome/tab_strip.slint, ⌘1 Browser / ⌘2 tree building), the stale-tree bar, the
-// tabs, the Browser's bottom log pane (only while its dock is hidden; the tree-building tab shows the log in its
-// right column, L3) and a status bar with the engine, messages, the solve readout and compact Go / Stop
+// tabs (the log lives in the tree-building tab's right column, L3; since L2 the Browser has none, and
+// Solver ▸ Show Log switches to that tab) and a status bar with the engine, messages, the solve readout and compact Go / Stop
 // (chrome/status_bar.slint). There is no toolbar: Build Tree / Go / Stop live on the tree-building tab, in the Tree and
 // Solver menus (⌘B, ⌘R, ⌘.) and, Go / Stop, in the status bar.
 //
@@ -19,7 +19,6 @@ import { TabStrip } from "chrome/tab_strip.slint";
 import { StatusBar } from "chrome/status_bar.slint";
 import { TreeTab } from "tree_tab.slint";
 import { BrowserTab } from "browser_tab.slint";
-import { LogPane } from "log_pane.slint";
 import { LineBoxData } from "components/line_view.slint";
 import { SaveSolutionSheet } from "files/solution_panels.slint";  // S2 U4a
 import { BrowserNav } from "browser/nav_state.slint";              // S2 U4a
@@ -83,13 +82,11 @@ export component DocumentWindow inherits Window {
     out property <float> spark-aspect: status.spark-aspect;
     in property <string> status-message;
     in property <bool> busy;                  // building / stopping / saving / opening
-    in property <bool> show-log: true;
     in property <[string]> log-lines;
     in property <int> log-scroll-tick;
     in property <string> tip-build;
     in property <string> tip-go;
     in property <string> tip-stop;
-    in property <string> tip-copy-node;
     callback copy-log();
     callback copy-last-log();
     callback clear-log();
@@ -107,7 +104,6 @@ export component DocumentWindow inherits Window {
     in property <[LineBoxData]> line-boxes;
     in-out property <string> node-path;
     in property <string> error-text;
-    in property <bool> show-dock: true;
     in property <bool> frame-probe: false;
     callback node-entered(string);
     callback line-action-clicked(int, int);
@@ -167,18 +163,19 @@ export component DocumentWindow inherits Window {
     out property <length> log-scroll-y: tree.log-scroll-y;
     out property <length> log-content-height: tree.log-content-height;
     out property <length> log-visible-height: tree.log-visible-height;
-    out property <length> bottom-log-height: bottom-log.height;  // the window's own pane (0 on the tree tab)
     out property <bool> browser-keys-focused: browser.keys-focused;
     out property <length> summary-x: browser.summary-x;
     out property <length> summary-y: browser.summary-y;
     out property <length> line-x: browser.line-x;
     out property <length> line-y: browser.line-y;
     out property <length> line-box-width: browser.line-box-width;
+    out property <length> line-pitch: browser.line-pitch;            // L2: the line's chip columns
+    out property <length> line-chip-top: browser.line-chip-top;
+    out property <length> line-chip-height: browser.line-chip-height;
+    out property <length> line-card-height: browser.line-card-height;
+    out property <length> line-card-width: browser.line-card-width;
+    out property <bool> node-field-focused: browser.node-field-focused;
     // ---- S2 U4a: browser navigation and the Save Solution sheet (gate geometry, focus).
-    out property <length> nav-back-x: browser.nav-back-x;
-    out property <length> nav-back-y: browser.nav-back-y;
-    out property <length> nav-forward-x: browser.nav-forward-x;
-    out property <length> nav-forward-y: browser.nav-forward-y;
     out property <bool> nav-progress-visible: browser.nav-progress-visible && browser.visible;
     out property <length> nav-picker-x: browser.nav-picker-x;
     out property <length> nav-picker-y: browser.nav-picker-y;
@@ -420,19 +417,12 @@ export component DocumentWindow inherits Window {
                 line-boxes: root.line-boxes;
                 node-path <=> root.node-path;
                 error-text: root.error-text;
-                show-dock: root.show-dock;
-                log-lines: root.log-lines;
-                log-scroll-tick: root.log-scroll-tick;
-                tip-copy-node: root.tip-copy-node;
                 command(id) => { root.command(id); }
                 node-entered(t) => { root.node-entered(t); }
                 line-action-clicked(b, a) => { root.line-action-clicked(b, a); }
                 line-chance-clicked(b) => { root.line-chance-clicked(b); }
                 line-box-clicked(b) => { root.line-box-clicked(b); }
                 take-action(i) => { root.take-action(i); }
-                copy-log => { root.copy-log(); }
-                copy-last-log => { root.copy-last-log(); }
-                clear-log => { root.clear-log(); }
             }
             // Continuous redraw while measuring (--measure, --perf's FrameProbe) on either tab: a strip over the
             // tab area's bottom edge moves every frame.
@@ -447,17 +437,6 @@ export component DocumentWindow inherits Window {
                     background: Accent.base;
                 }
             }
-        }
-        // ---- Log / console pane (Solver ▸ Show Log): the Browser's, while its dock (which has the same log) is
-        // hidden. The tree-building tab has the log in its right column (L3), so this pane is never shown there.
-        bottom-log := LogPane {
-            height: show-log && tab == 1 && !show-dock ? 150px : 0px;
-            visible: show-log && tab == 1 && !show-dock;
-            lines: log-lines;
-            scroll-tick: root.log-scroll-tick;
-            copy-log => { root.copy-log(); }
-            copy-last => { root.copy-last-log(); }
-            clear-log => { root.clear-log(); }
         }
         // ---- Status bar: engine | messages | readout, sparkline, Go / Stop
         status := StatusBar {

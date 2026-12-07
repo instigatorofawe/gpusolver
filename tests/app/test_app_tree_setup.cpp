@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "app/pk_combo.hpp"
 #include "app/range_sheet.hpp"
 #include "app/spot_document.hpp"
 #include "app/spot_estimate.hpp"
@@ -415,6 +416,100 @@ TEST(app_tree_range_sheet) {
   RangeSheet bad(1, "Range: IP", "AA,zz", board);
   CHECK(bad.text_check().state == FieldState::kError);
   CHECK(bad.result().empty());
+}
+
+// L4: Select All and the hovered class's combo tiles (ui_layout_plan.md §3.4).
+TEST(app_tree_range_sheet_l4_select_all_and_tiles) {
+  const CardMask board = board_mask(*parse_board_text("QsJh2h"));
+  RangeSheet s(0, "Range: OOP (BB)", "AKs:0.5,QQ", board);
+  CHECK(s.select_all());
+  CHECK(s.undo_title() == "Undo Select All");
+  CHECK(api::parse_range(s.result()).combos > 1325.9);
+  CHECK(s.undo());
+  const auto names = api::class_names();
+  int aks = -1, qq = -1, ako = -1;
+  for (size_t i = 0; i < names.size(); ++i) {
+    if (names[i] == "AKs") aks = int(i);
+    if (names[i] == "QQ") qq = int(i);
+    if (names[i] == "AKo") ako = int(i);
+  }
+  CHECK(aks >= 0 && qq >= 0 && ako >= 0);
+  const auto t = s.combo_tiles(aks);
+  CHECK_EQ(t.size(), size_t(4));
+  CHECK_EQ(s.hand_cards(), 2);
+  for (const auto& x : t) {
+    CHECK_EQ(x.cards.size(), size_t(s.hand_cards()));
+    CHECK_NEAR(x.weight, 0.5, 1e-6);
+    CHECK(card_rank(x.cards[0]) > card_rank(x.cards[1]));  // high card first
+    CHECK(card_suit(x.cards[0]) == card_suit(x.cards[1]));
+    CHECK(!x.blocked);
+  }
+  const auto p = s.combo_tiles(qq);
+  CHECK_EQ(p.size(), size_t(6));
+  int blocked = 0;
+  for (const auto& x : p) blocked += x.blocked ? 1 : 0;
+  CHECK_EQ(blocked, 3);  // Qs is on the board
+  CHECK_EQ(s.combo_tiles(ako).size(), size_t(12));
+  // The Browser's tile order (tile_slot): ♠♠ ♥♥ ♦♦ ♣♣; the offsuit tiles in columns of the ace's suit.
+  for (size_t i = 0; i < t.size(); ++i) CHECK_EQ(card_suit(t[i].cards[0]), 3 - int(i));
+  {
+    const auto o = s.combo_tiles(ako);
+    for (size_t i = 1; i < o.size(); ++i) CHECK(tile_slot(o[i - 1].combo) < tile_slot(o[i].combo));
+    CHECK(card_suit(o[1].cards[0]) == 2 && card_suit(o[1].cards[1]) == 3);  // A♥K♠
+  }
+  CHECK(s.combo_tiles(-1).empty() && s.combo_tiles(kNumClasses).empty());
+  // Every combo at once in the shared tile grid (the Browser's rule): suited 2 x 2, pair 3 x 2,
+  // offsuit 4 x 3.
+  CHECK(tile_grid(int(t.size())) == (TileGrid{2, 2}));
+  CHECK(tile_grid(int(p.size())) == (TileGrid{3, 2}));
+  CHECK(tile_grid(int(s.combo_tiles(ako).size())) == (TileGrid{4, 3}));
+  // A whole range from a file or the clipboard: one undo step, the box shows it formatted.
+  const uint32_t rev = s.text_revision();
+  CHECK(s.replace_text("QQ,KK,AA", "Load Range").ok());
+  CHECK(s.text() == "QQ+" && s.text_revision() != rev);
+  CHECK(s.undo_title() == "Undo Load Range");
+  CHECK(!s.replace_text("AA,zz", "Paste Range").ok());
+  CHECK(s.result() == "QQ+");
+  CHECK(s.undo() && api::parse_range(s.result()).combos < 10);
+}
+
+// L4: the weight field's − / + and typed text, and the editor's menus (from the app core, not the view).
+TEST(app_tree_range_sheet_l4_weight_field_and_menus) {
+  RangeSheet s(0, "Range: OOP (BB)", "AA", board_mask(*parse_board_text("QsJh2h")));
+  s.set_brush(0.5f);
+  s.step_brush(1);
+  CHECK_NEAR(s.brush(), 0.55, 1e-6);
+  CHECK(s.brush_field_text() == "0.55");
+  s.set_brush(0.98f);
+  s.step_brush(1);
+  CHECK_NEAR(s.brush(), 1.0, 1e-6);  // clamped
+  CHECK(s.brush_field_text() == "1");
+  s.set_brush(0.02f);
+  s.step_brush(-1);
+  CHECK_NEAR(s.brush(), 0.0, 1e-6);
+  CHECK(s.brush_field_text() == "0");
+  CHECK(s.set_brush_text("0.3") && std::abs(s.brush() - 0.3f) < 1e-6f);
+  CHECK(s.set_brush_text(" 50 ") && std::abs(s.brush() - 0.5f) < 1e-6f);  // above 1: a percentage
+  CHECK(s.set_brush_text("75%") && std::abs(s.brush() - 0.75f) < 1e-6f);
+  CHECK(s.set_brush_text("1") && std::abs(s.brush() - 1.0f) < 1e-6f);
+  CHECK(s.set_brush_text("250") && std::abs(s.brush() - 1.0f) < 1e-6f);  // clamped
+  CHECK(!s.set_brush_text("abc") && !s.set_brush_text("") && !s.set_brush_text("0.5x"));
+  CHECK(std::abs(s.brush() - 1.0f) < 1e-6f);  // unchanged by invalid text
+  const auto menus = s.menus();
+  CHECK_EQ(menus.size(), size_t(6));
+  CHECK(menus[0].title == "File" && menus[1].title == "Copy / Paste" && menus[2].title == "Preflop orders" &&
+        menus[3].title == "Selection" && menus[4].title == "View" && menus[5].title == "Range Arithmetic");
+  for (const auto& m : menus)
+    for (const auto& it : m.items) {
+      CHECK(it.title.find("(U") == std::string::npos);  // no package codes in user-visible text
+      if (it.id.empty()) CHECK(!it.enabled && it.title.ends_with(" (v0.2)"));  // a later package's item
+    }
+  CHECK(menus[3].items[3].id == "sheet.undo" && !menus[3].items[3].enabled);  // nothing to undo yet
+  CHECK(menus[4].items[0].id == "sheet.weights" && menus[4].items[0].checked && s.show_weights());
+  CHECK(s.select_all());
+  s.toggle_show_weights();
+  const auto after = s.menus();
+  CHECK(after[3].items[3].enabled && !after[4].items[0].checked && !s.show_weights());
 }
 
 // L3: the Pio-familiar tree tab's fields and flags over the same spot.

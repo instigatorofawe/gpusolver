@@ -1,6 +1,7 @@
 #include "app/views.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -73,7 +74,7 @@ ViewColumn view_column(const ViewColumnInput& in) {
   mode("view.mode.equity", ViewMode::kEquity, "Equity heat map: showdown share against the opponent's range");
   c.modes.push_back(later("view.mode.eqr", "EQR", kAltPrimary("Digit5"), p));
   mode("view.mode.range", ViewMode::kRange, "Range: weight in range at this node");
-  c.modes.push_back(later("view.mode.compare_ev", "Compare EV", kAltPrimary("Digit7"), p));
+  c.modes.push_back(later("view.mode.compare_ev", "Compare", kAltPrimary("Digit7"), p));
 
   using K = GridSelection::Kind;
   const bool actor = v.grid.kind != K::kSeat;
@@ -104,10 +105,126 @@ ViewColumn view_column(const ViewColumnInput& in) {
   return c;
 }
 
+// ---- Select data to display --------------------------------------------------------------------------------
+
+namespace {
+constexpr std::string_view kDataPrefix = "view.data:";
+struct DataKind {
+  std::string_view key;
+  ViewMode mode;
+  const char* title;
+};
+constexpr DataKind kSeatData[] = {{"range", ViewMode::kRange, "Range"},
+                                  {"equity", ViewMode::kEquity, "Equity"},
+                                  {"ev", ViewMode::kEv, "EV"}};
+}  // namespace
+
+DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int actor, Platform p) {
+  DataButtons d;
+  auto top = [&](std::string_view key, std::string_view mode_cmd, ViewMode, std::string tip) {
+    ViewOption o = option(mode_cmd, "", std::move(tip), p, false);
+    o.id = std::string(kDataPrefix) + std::string(key);
+    o.checked = data_button_on(v, o.id, actor, seats.size());
+    d.strategy.push_back(std::move(o));
+  };
+  top("strategy", "view.mode.strategy", ViewMode::kStrategy, "Strategy of the player to act: each hand's action mix");
+  top("strategy_ev", "view.mode.strategy_ev", ViewMode::kStrategyEv,
+      "Strategy of the player to act, with each hand's EV");
+  d.strategy.push_back(later(std::string(kDataPrefix) + "strategy_react", "Strategy+React", {}, p));
+  d.strategy.back().tip = "Strategy next to the opponent's response arrives in v0.2";
+  d.strategy.push_back(later(std::string(kDataPrefix) + "compare", "Compare", {}, p));
+  d.strategy.back().tip = "Comparing the EV of two actions arrives in v0.2";
+
+  for (size_t s = 0; s < seats.size(); ++s) {
+    DataRow r;
+    r.seat = int(s);
+    r.label = seat_label(seats, int(s), "Seat");
+    for (const DataKind& k : kSeatData) {
+      ViewOption o;
+      o.id = std::string(kDataPrefix) + std::string(k.key) + ":" + std::to_string(s);
+      o.title = k.title;
+      o.checked = data_button_on(v, o.id, actor, seats.size());
+      o.tip = std::string(k.title) + " of " + r.label + " as a heat map";
+      r.buttons.push_back(std::move(o));
+    }
+    d.seats.push_back(std::move(r));
+  }
+  return d;
+}
+
+std::optional<ViewState> data_button_view(const ViewState& view, std::string_view id, size_t num_seats) {
+  if (!id.starts_with(kDataPrefix)) return std::nullopt;
+  id.remove_prefix(kDataPrefix.size());
+  ViewState v = view;
+  if (id == "strategy" || id == "strategy_ev") {
+    v.mode = id == "strategy" ? ViewMode::kStrategy : ViewMode::kStrategyEv;
+    v.grid = {};
+    return v;
+  }
+  const size_t colon = id.find(':');
+  if (colon == std::string_view::npos) return std::nullopt;
+  const std::string_view key = id.substr(0, colon), num = id.substr(colon + 1);
+  if (num.empty() || num.size() > 3 || num.find_first_not_of("0123456789") != std::string_view::npos)
+    return std::nullopt;
+  const size_t seat = size_t(std::stoi(std::string(num)));
+  if (seat >= num_seats) return std::nullopt;
+  for (const DataKind& k : kSeatData) {
+    if (k.key != key) continue;
+    v.mode = k.mode;
+    v.grid = {GridSelection::Kind::kSeat, int(seat)};
+    return v;
+  }
+  return std::nullopt;
+}
+
+bool data_button_on(const ViewState& view, std::string_view id, int actor, size_t num_seats) {
+  const std::optional<ViewState> to = data_button_view(view, id, num_seats);
+  return to && to->mode == view.mode && to->grid.resolve(actor) == view.grid.resolve(actor);
+}
+
+std::vector<ViewOption> view_options(const Settings& st) {
+  std::vector<ViewOption> opts(1);
+  opts[0].id = "browser.option:refresh_on_click";
+  opts[0].title = "Update the tiles on click only";
+  opts[0].tip =
+      "When on, the combo tiles and the Combos tab change only when you click a hand, not while the "
+      "pointer moves over the grid (Settings ▸ Data presentation)";
+  opts[0].checked = !st.data.refresh_on_hover;
+  static constexpr const char* kLater[][2] = {
+      {"Square size by weight", "Drawing each hand's square in proportion to its weight arrives in v0.2"},
+      {"Normalize squares", "Scaling the squares to the largest weight arrives in v0.2"},
+      {"Bar width by weight", "Drawing each hand's bar in proportion to its weight arrives in v0.2"}};
+  for (size_t i = 0; i < std::size(kLater); ++i) {
+    ViewOption o;
+    o.id = "browser.option:later:" + std::to_string(i);
+    o.title = kLater[i][0];
+    o.tip = kLater[i][1];
+    o.since = "v0.2";
+    o.enabled = false;
+    opts.push_back(std::move(o));
+  }
+  return opts;
+}
+
 // ---- NODE values ---------------------------------------------------------------------------------------------
 
+std::vector<int64_t> street_chips(const gs::api::NodeHeaderVec& line) {
+  if (line.empty()) return {};
+  const gs::api::NodeHeader& h = line.back();
+  const gs::api::NodeHeader* start = &line.front();
+  for (size_t i = line.size(); i-- > 0;)
+    if (line[i].kind == gs::api::NodeKind::kChance) {
+      start = &line[i];
+      break;
+    }
+  std::vector<int64_t> out(h.committed.size(), 0);
+  for (size_t s = 0; s < out.size(); ++s)
+    out[s] = std::max<int64_t>(0, h.committed[s] - (s < start->committed.size() ? start->committed[s] : 0));
+  return out;
+}
+
 NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int shown_seat, bool can_refresh,
-                       Platform platform) {
+                       Platform platform, const gs::api::NodeHeaderVec& line) {
   NodeValues v;
   const Command* refresh = find_command("nav.refresh");
   const std::string sc = refresh ? shortcut_text(refresh->shortcut, platform) : std::string();
@@ -127,6 +244,24 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
   v.pot = panel.pot;
   v.stacks = panel.stacks;
   v.to_act = panel.to_act;
+  v.heading = h.kind == gs::api::NodeKind::kDecision ? seat_label(n.seats, h.actor, "Seat") + " Decision"
+                                                     : panel.to_act;
+  v.board_cards.assign(h.board.begin(), h.board.end());
+  // "Pot 73 (OOP 0 · IP 18)": the pot, then each seat's chips in front on this street (Pio's per-seat
+  // numbers), not the totals since the root (NodeHeader::committed).
+  v.pot_line = "Pot " + panel.pot;
+  const std::vector<int64_t> chips =
+      !line.empty() && line.back().path == h.path ? street_chips(line) : std::vector<int64_t>{};
+  if (!chips.empty()) {
+    v.pot_line += " (";
+    for (size_t s = 0; s < chips.size(); ++s)
+      v.pot_line +=
+          (s ? " · " : "") + seat_name(n.seats, int(s)) + " " + f.amount(double(chips[s]), double(h.pot));
+    v.pot_line += ")";
+  }
+  v.stacks_line = "Stacks";
+  for (size_t s = 0; s < h.stacks.size(); ++s)
+    v.stacks_line += (s ? " · " : " ") + seat_name(n.seats, int(s)) + " " + f.amount(double(h.stacks[s]), double(h.pot));
 
   const double pot = double(h.pot);
   bool any_ev = false;  // equity needs no value pass (nodeview.md §5), so only EVs count as values
@@ -183,6 +318,39 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
   return v;
 }
 
+std::vector<std::string> suit_filter_rows(int hand_cards) {
+  static constexpr const char* kOrdinal[] = {"1st", "2nd", "3rd", "4th", "5th", "6th"};
+  std::vector<std::string> out;
+  for (int i = 0; i < hand_cards && i < 6; ++i) out.push_back(std::string(kOrdinal[i]) + " card");
+  return out;
+}
+
+std::vector<int> board_card_boxes(const std::vector<int>& board, const std::vector<LineBox>& line) {
+  std::vector<int> out(board.size(), -1);
+  for (size_t i = 0; i < board.size(); ++i)
+    for (size_t b = 0; b < line.size(); ++b)
+      if (line[b].kind == LineBox::Kind::kChance && line[b].card_index == board[i]) out[i] = int(b);
+  return out;
+}
+
+std::string node_link(const std::string& solution_id, const std::string& file_hint, const std::string& path) {
+  if (solution_id.empty()) return "";
+  auto enc = [](const std::string& v) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string o;
+    for (const unsigned char c : v) {
+      if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~' || c == '/' || c == ':')
+        o += char(c);
+      else
+        o += '%', o += kHex[c >> 4], o += kHex[c & 15];
+    }
+    return o;
+  };
+  std::string link = "isolver://open?sol=" + enc(solution_id);
+  if (!file_hint.empty()) link += "&file=" + enc(file_hint);
+  return link + "&path=" + enc(path.empty() ? "-" : path);
+}
+
 // ---- Grid heading ---------------------------------------------------------------------------------------------
 
 std::string grid_heading(const GridModel& g, ViewMode mode, Units units) {
@@ -230,7 +398,7 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
   m.push_back({"cell.clear_selection", "Clear Selection", !interaction.selection.empty(), 1});
 
   m.push_back({"cell.range_explorer", "Show in Range Explorer (v0.2)", false, 2});
-  m.push_back({"cell.lock", "Lock Strategy… (v0.3)", false, 2});
+  m.push_back({"cell.lock", "Lock Strategy… (v0.2)", false, 2});
   return m;
 }
 
@@ -343,10 +511,9 @@ std::vector<int> folded_classes(const gs::api::NodeView& node, int seat, const s
 // ---- Dock ------------------------------------------------------------------------------------------------------
 
 std::vector<DockTab> dock_tabs() {
-  return {{"dock.range_explorer", "Range Explorer (v0.2)", false},
-          {"dock.runouts", "Runouts (v0.2)", false},
-          {"dock.combos", "Combos (v0.2)", false},
-          {"dock.log", "Log", true}};
+  return {{"dock.range_explorer", "Range Explorer",
+           "The range explorer (hand categories, draws, blockers) arrives in v0.2", true},
+          {"dock.combos", "Combos", "Every combo of the hovered or pinned hand: strategy, EV, equity, weight", true}};
 }
 
 }  // namespace gs::app

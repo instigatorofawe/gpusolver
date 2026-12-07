@@ -30,6 +30,10 @@ struct GateHooks {
   std::function<int()> waited;  // ticks the current step has waited
   std::function<void(slint::Window&, const gs::app::Shortcut&)> chord;
   std::function<void(std::filesystem::path)> answer_dialog;  // the next file dialog's answer (scripted)
+  // Window snapshots: grab(w, slot) keeps one; differ(w, a, b, x0, y0, x1, y1) counts the pixels of the
+  // logical rectangle that differ between snapshots a and b (-1 when one is missing).
+  std::function<void(const slint::Window&, int)> grab;
+  std::function<int(const slint::Window&, int, int, float, float, float, float)> differ;
 };
 
 void add_u4a_steps(const GateHooks& h);

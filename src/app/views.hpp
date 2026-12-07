@@ -12,18 +12,27 @@
 //  * the "Show folded hands" overlay: classes in the starting range whose reach is zero at the node;
 //  * the dock tabs (Log; Range Explorer, Runouts, Combos are v0.2).
 //
+// L2 (ui_layout_plan.md §3.2) keeps these models and adds the "Select data to display" buttons and the node
+// info box's lines; the VIEW and NODE columns and the log dock are gone from the screen (the View menu and
+// Settings keep the units, frequency and folded-hands controls), and the dock became the right column's
+// Range Explorer | Combos tabs.
+//
 // UI thread; microseconds per node (one pass over the 1326 arrays at most).
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "app/commands.hpp"
 #include "app/format.hpp"
 #include "app/grid_model.hpp"
+#include "app/line_view.hpp"
 #include "app/pk_combo.hpp"
 #include "app/pk_grid.hpp"
+#include "app/settings.hpp"
 #include "app/view_state.hpp"
 #include "gpusolver/api/types.hpp"
 
@@ -42,7 +51,7 @@ struct ViewOption {
 };
 
 struct ViewColumn {
-  std::vector<ViewOption> modes;    // Strategy, Strategy+EV, EV, Equity, EQR (v0.2), Range, Compare EV (v0.2)
+  std::vector<ViewOption> modes;    // Strategy, Strategy+EV, EV, Equity, EQR (v0.2), Range, Compare (v0.2)
   std::vector<ViewOption> players;  // Actor, OOP, IP, Both (v0.2)
   std::vector<ViewOption> units;    // chips, % pot, bb
   std::vector<ViewOption> freqs;    // combo, real (both v0.2: the combo-weighted frequency is what v0.1 shows)
@@ -58,6 +67,33 @@ struct ViewColumnInput {
   Platform platform = Platform::kMac;
 };
 ViewColumn view_column(const ViewColumnInput& in);
+
+// ---- "Select data to display" (L2: the Browser's middle column, ui_layout_plan.md §3.2 B6) -------------------
+// Pio's order: the strategy views first (Strategy, Strategy+EV, Strategy+React, Compare), then one row per
+// seat of the node, in the node's seat order, with that seat's Range, Equity and EV. A per-seat button sets
+// the view mode and the grid seat in one step; Strategy and Strategy+EV show the player to act. The button
+// ids are "view.data:<what>[:<seat>]" (data_button_view() applies them); Strategy+React and Compare are later
+// versions (shown, disabled, with the version in the tooltip).
+
+struct DataRow {
+  std::string label;                // "OOP (BB)"
+  int seat = 0;
+  std::vector<ViewOption> buttons;  // Range, Equity, EV
+};
+struct DataButtons {
+  std::vector<ViewOption> strategy;  // Strategy, Strategy+EV, Strategy+React (v0.2), Compare (v0.2)
+  std::vector<DataRow> seats;        // one per seat of the node
+};
+// `actor` is the node's actor (-1 at chance / terminal nodes: the grid then shows seat 0 unless a seat is picked).
+DataButtons data_buttons(const ViewState& view, const gs::api::SeatVec& seats, int actor,
+                         Platform platform = Platform::kMac);
+// The view a data button gives (mode and grid seat; tab and units unchanged); nullopt for an unknown, disabled
+// or out-of-range id (seat >= num_seats).
+std::optional<ViewState> data_button_view(const ViewState& view, std::string_view id, size_t num_seats);
+// Whether data button `id` is on: the current mode is its mode and the grid shows its seat (the actor for
+// Strategy and Strategy+EV), whichever way the view names that seat (Actor or the seat index). The buttons'
+// checked state and Workspace::is_on both use it.
+bool data_button_on(const ViewState& view, std::string_view id, int actor, size_t num_seats);
 
 // ---- NODE values panel (gui.md §2.5, §2.7; C5 values) -------------------------------------------------------
 
@@ -82,6 +118,13 @@ struct NodeValues {
   std::string pot;     // current units
   std::string stacks;  // "OOP 943 / IP 943"
   std::string to_act;  // "OOP (BB) to act", "Turn card", "Showdown"
+  // L2's node info box (ui_layout_plan.md §3.2 B1): "OOP (BB) Decision", or the street dealt at a chance node
+  // ("Turn card"), "Fold", "Showdown"; the board as card indices (display suits) for the card chips; the pot
+  // with each seat's chips in front on this street; the stacks.
+  std::string heading;
+  std::vector<int> board_cards;
+  std::string pot_line;     // "Pot 73 (OOP 0 · IP 18)" (street_chips)
+  std::string stacks_line;  // "Stacks OOP 943 · IP 925"
   std::vector<NodeSeatValues> seats;
   std::string ev_header;      // "EV" / "EV (% pot)" / "EV (bb)": the column title in the current units
   std::string strategy_note;  // "strategy @ it 412"
@@ -91,9 +134,35 @@ struct NodeValues {
   std::string refresh_tip;       // "Refresh Values (⇧⌘R): a value pass at the current iteration"
   std::string description;       // one line for screen readers
 };
-// `shown_seat` is the seat the grid shows (GridModel::seat), -1 for none.
+// `shown_seat` is the seat the grid shows (GridModel::seat), -1 for none. `line` is the navigation's line
+// (NavResult::line, root .. node): the pot line's chips in front come from it (street_chips); without it (or
+// when it ends elsewhere) the pot line has no per-seat part.
 NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int shown_seat, bool can_refresh,
-                       Platform platform = Platform::kMac);
+                       Platform platform = Platform::kMac, const gs::api::NodeHeaderVec& line = {});
+
+// Each seat's chips in front at the line's last node: what it has put in on the node's street. The street
+// began at the line's last chance node (dealing moves no chips; at a chance node the new street has none in
+// front yet) or, before any deal, at the spot root, whose `committed` holds the pre-spot share
+// (nodeview.md §1). Per seat in the node's seat order; empty for an empty line.
+std::vector<int64_t> street_chips(const gs::api::NodeHeaderVec& line);
+
+// L2 options under the data buttons (Pio's checkboxes, in our words), ids "browser.option:…":
+// "Update the tiles on click only" (refresh_on_click: Settings::data.refresh_on_hover inverted, wired), then
+// Square size by weight, Normalize squares and Bar width by weight ("browser.option:later:<n>", disabled
+// until U15, the version in the tooltip).
+std::vector<ViewOption> view_options(const Settings& settings);
+
+// L2 options: the suit filter's rows, one per hole card of a hand ("1st card", "2nd card"; PLO passes 4).
+// The game's hand size comes from the caller (hold'em: kHoldemHandCards).
+inline constexpr int kHoldemHandCards = 2;
+std::vector<std::string> suit_filter_rows(int hand_cards);
+
+// L2 node info: per card of the node's board (display suits), the index of the line box (gs::app::build_line)
+// whose chance node dealt it, or -1 for a card of the spot's own board (no chance node on this line).
+std::vector<int> board_card_boxes(const std::vector<int>& board, const std::vector<LineBox>& line);
+// Right-click ▸ Copy Link to Node: "isolver://open?sol=<solution_id>&file=<hint>&path=<canonical>"
+// (node_paths.md, gui.md D36), the values percent-encoded; "" without a solution id.
+std::string node_link(const std::string& solution_id, const std::string& file_hint, const std::string& path);
 
 // ---- Grid heading ------------------------------------------------------------------------------------------
 
@@ -141,14 +210,18 @@ std::vector<std::vector<float>> initial_weights(const std::string& spot_json, co
 // earlier on the line. Ascending class indices; empty when `initial` is not 1326 long.
 std::vector<int> folded_classes(const gs::api::NodeView& node, int seat, const std::vector<float>& initial);
 
-// ---- Dock (gui.md §2.5, D18) -------------------------------------------------------------------------------
+// ---- Right column tabs (L2, ui_layout_plan.md §3.2 B10; the S2 dock's successor) -----------------------------
 
 struct DockTab {
-  std::string id;     // "dock.log"
-  std::string title;  // "Log", "Range Explorer (v0.2)"
+  std::string id;     // "dock.range_explorer", "dock.combos"
+  std::string title;  // "Range Explorer", "Combos"
+  std::string tip;
   bool enabled = true;
 };
-std::vector<DockTab> dock_tabs();  // Range Explorer, Runouts, Combos (v0.2, disabled), Log
-inline constexpr int kDockLogTab = 3;
+// Range Explorer (an empty frame until U7 fills it) | Combos (the hovered class's combo table). The log moved
+// to the Tree tab (Solver ▸ Show Log).
+std::vector<DockTab> dock_tabs();
+inline constexpr int kDockRangeExplorerTab = 0;
+inline constexpr int kDockCombosTab = 1;
 
 }  // namespace gs::app

@@ -129,3 +129,107 @@ TEST(app_pk_combo_table_sorting) {
   CHECK(tsv.find("\nclass\t") != std::string::npos);
   CHECK(short_action(n.header.actions[1]) == "Bet 18");
 }
+
+// The tile grid's shape comes from the combo count alone: hold'em's suited, pair and offsuit classes, and the
+// shape a larger class (a PLO hand space) would get.
+TEST(app_pk_combo_tile_grid) {
+  CHECK(tile_grid(4) == (TileGrid{2, 2}));
+  CHECK(tile_grid(6) == (TileGrid{3, 2}));
+  CHECK(tile_grid(12) == (TileGrid{4, 3}));
+  CHECK(tile_grid(0) == (TileGrid{0, 0}));
+  CHECK(tile_grid(-3) == (TileGrid{0, 0}));
+  CHECK(tile_grid(1) == (TileGrid{1, 1}));
+  CHECK(tile_grid(16) == (TileGrid{4, 4}));
+  CHECK(tile_grid(24) == (TileGrid{6, 4}));
+  // Every count fits its grid, with less than one row to spare, and is never taller than wide.
+  for (int n = 1; n <= 300; ++n) {
+    const TileGrid g = tile_grid(n);
+    CHECK(g.columns * g.rows >= n && g.columns * (g.rows - 1) < n && g.columns >= g.rows);
+  }
+}
+
+// L2: the combo tiles of the Browser's middle column, every combo of the class in one grid.
+TEST(app_pk_combo_tiles) {
+  const api::NavResult nav = test::load_nav("nav_root");
+  const api::NodeView& n = nav.node;
+  ComboTileOptions o;
+  // A suited class in the acting range (AKs is not: BB 3-bet it before the flop): four tiles in 2 x 2,
+  // ♠♠ ♥♥ ♦♦ ♣♣, each with its strategy bar and one line per action.
+  const int suited = class_at(4, 5);  // T9s
+  const ComboTiles aks = combo_tiles(n, n.header.actor, suited, o);
+  CHECK(aks.title == "T9s");
+  CHECK(aks.grid == (TileGrid{2, 2}));
+  CHECK_EQ(aks.tiles.size(), size_t(4));
+  int present = 0;
+  for (size_t i = 0; i < aks.tiles.size(); ++i) {
+    const ComboTile& t = aks.tiles[i];
+    CHECK_EQ(t.cards.size(), size_t(2));
+    CHECK_EQ(card_suit(t.cards[0]), 3 - int(i));
+    CHECK_EQ(card_suit(t.cards[1]), 3 - int(i));
+    CHECK_EQ(card_rank(t.cards[0]), 8);
+    if (t.state != 0) {
+      CHECK(t.status == "not in range" && t.lines.empty() && t.bands.empty());
+      continue;
+    }
+    ++present;
+    CHECK(!t.bands.empty() && !t.heat);
+    CHECK_EQ(t.lines.size(), n.header.actions.size());
+    // Display order (the bet first); action lines carry the action's colour, the value is the frequency.
+    CHECK(t.lines.front().label == "Bet 18" && t.lines.front().swatch);
+    CHECK(t.lines.front().short_label == "B18");  // the action's token, for a narrow tile
+    CHECK(t.lines.front().value.ends_with("%"));
+    CHECK(t.lines.front().color == t.bands.front().color);
+  }
+  CHECK(present > 0);
+  CHECK(aks.tiles[0].description.rfind("T♠9♠", 0) == 0);
+  // QQ on QsJh2h: all six combos at once (3 x 2); the Q♠ ones are blocked and say so.
+  const ComboTiles qq = combo_tiles(n, n.header.actor, class_at(2, 2), o);
+  CHECK(qq.grid == (TileGrid{3, 2}));
+  CHECK_EQ(qq.tiles.size(), size_t(6));
+  int blocked = 0;
+  for (const auto& t : qq.tiles)
+    if (t.state == 2) {
+      ++blocked;
+      CHECK(t.status == "blocked by Q♠" && t.lines.empty() && t.bands.empty());
+    }
+  CHECK_EQ(blocked, 3);
+  // AKo: all twelve at once (4 x 3), each combo once.
+  const ComboTiles ako = combo_tiles(n, n.header.actor, class_at(1, 0), o);
+  CHECK(ako.grid == (TileGrid{4, 3}));
+  CHECK_EQ(ako.tiles.size(), size_t(12));
+  std::vector<int> seen;
+  for (const auto& t : ako.tiles) seen.push_back(t.combo);
+  std::sort(seen.begin(), seen.end());
+  CHECK(std::adjacent_find(seen.begin(), seen.end()) == seen.end());
+  // Filled row by row, each of the 4 columns is one suit of the ace (♠ ♥ ♦ ♣), its rows the king's other
+  // three suits in the matrix's order: A♠K♥ A♥K♠ A♦K♠ A♣K♠ / A♠K♦ A♥K♦ A♦K♥ A♣K♥ / A♠K♣ A♥K♣ A♦K♣ A♣K♦.
+  for (size_t i = 0; i < ako.tiles.size(); ++i) {
+    const auto& c = ako.tiles[i].cards;
+    const int col = int(i) % ako.grid.columns, row = int(i) / ako.grid.columns;
+    CHECK_EQ(card_rank(c[0]), 12);
+    CHECK_EQ(card_suit(c[0]), 3 - col);
+    const int lo = 3 - card_suit(c[1]);  // 0 = ♠
+    CHECK_EQ(lo - (lo > col ? 1 : 0), row);
+  }
+  CHECK(ako.tiles[1].description.rfind("A♥K♠", 0) == 0);
+  // The pair's 3 x 2 keeps the matrix order: Q♠Q♥ Q♠Q♦ Q♠Q♣ / Q♥Q♦ Q♥Q♣ Q♦Q♣.
+  CHECK(card_suit(qq.tiles[0].cards[0]) == 3 && card_suit(qq.tiles[0].cards[1]) == 2);
+  CHECK(card_suit(qq.tiles[5].cards[0]) == 1 && card_suit(qq.tiles[5].cards[1]) == 0);
+  // Strategy+EV: each action's line adds its EV to the frequency.
+  o.mode = ViewMode::kStrategyEv;
+  for (const auto& t : combo_tiles(n, n.header.actor, suited, o).tiles)
+    if (t.state == 0 && !t.lines.empty()) CHECK(t.lines.front().value.find("%  ") != std::string::npos);
+  // The EV view: heat-filled tiles on the grid's scale with the EV line (no swatch).
+  o.mode = ViewMode::kEv;
+  o.scale = HeatScale{HeatScale::Kind::kSequential, 0, double(n.header.pot), 0, HeatScale::Palette::kRedGreen};
+  const ComboTiles ev = combo_tiles(n, n.header.actor, suited, o);
+  for (const auto& t : ev.tiles) {
+    if (t.state != 0) continue;
+    CHECK(t.heat && t.bands.empty());
+    CHECK(!t.lines.empty() && t.lines.front().label == "EV" && !t.lines.front().swatch);
+    for (const auto& l : t.lines) CHECK(!l.short_label.empty() && l.short_label.size() <= l.label.size());
+  }
+  // No class: the hint, an empty grid.
+  const ComboTiles none = combo_tiles(n, 0, -1, o);
+  CHECK(none.tiles.empty() && none.grid == (TileGrid{0, 0}) && !none.empty_text.empty());
+}

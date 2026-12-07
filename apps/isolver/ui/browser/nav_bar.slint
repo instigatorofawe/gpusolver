@@ -1,123 +1,118 @@
-// S2 U4a: the browser's navigation bar (gui.md §2.5 "Line view", "Node field"): Back / Forward over the
-// history, the line view (re-branch by clicking an action in any box, a chance box opens the card picker),
-// the thin progress bar of the progress-bar-and-dim rule (§3.6: a navigation pending > 150 ms), the node
-// field (Pio "r:0:c:b18" or canonical "X/B18", per Settings) with Copy Node ID, the vertical-browsing hint
-// and the last card navigation's note or error.
-import { Button, LineEdit } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
+// S2 U4a, L2: the Browser's top row (ui_layout_plan.md §3.2): the node info box at the top left (node_info.slint:
+// heading, node id, Board button and cards, pot, stacks, iteration stamps with Refresh), the line view as Pio's
+// chip columns (re-branch by clicking an action in any column, a card chip opens the card picker) with the last
+// card navigation's note, the typing hint or an error under it, and the two framed regions U10 fills
+// ("frequencies vs one combo", "frequency across runouts"). Under the row the thin progress bar of the
+// progress-bar-and-dim rule (§3.6: a navigation pending > 150 ms). Back / Forward are ⌘[ ⌘] and the Navigate
+// menu (the ‹ › buttons went with L2).
+import {
+    Surface, Ink, Border, Accent, Status, Radius, Size, Space, Stroke, Type, Caption, Tone
+} from "../tokens/tokens.slint";
 import { LineView, LineBoxData } from "../components/line_view.slint";
 import { BrowserNav } from "nav_state.slint";
+import { ViewsProbe } from "views_state.slint";
+import { NodeInfo } from "node_info.slint";
+import { FramedRegion } from "browser_widgets.slint";
 
 export component NavBar inherits Rectangle {
     in property <bool> has-source;
     in property <[LineBoxData]> line-boxes;
     in-out property <string> node-path;
     in property <string> error-text;
-    in property <string> tip-copy-node;
     callback command(string);
     callback node-entered(string);
     callback line-action-clicked(int, int);
     callback line-chance-clicked(int);
     callback line-box-clicked(int);
-    out property <length> line-x: line.absolute-position.x - line.shift;  // box 0's origin, scrolled with the strip
+    callback return-focus();
+    // Line geometry (window coordinates): column `box` starts at line-x + box * line-pitch; its first chip
+    // at line-y + line-chip-top (a card chip is line-card-height high).
+    out property <length> line-x: line.origin-x;
     out property <length> line-y: line.absolute-position.y;
     out property <length> line-box-width: line.box-width;
-    out property <length> back-x: back.absolute-position.x + back.width / 2;
-    out property <length> back-y: back.absolute-position.y + back.height / 2;
-    out property <length> forward-x: fwd.absolute-position.x + fwd.width / 2;
-    out property <length> forward-y: fwd.absolute-position.y + fwd.height / 2;
+    out property <length> line-pitch: line.pitch;
+    out property <length> line-chip-top: line.chip-top;
+    out property <length> line-chip-height: line.chip-height;
+    out property <length> line-card-height: line.card-chip-height;
+    out property <length> line-card-width: line.card-chip-width;
     out property <bool> progress-visible: BrowserNav.busy;
-    public function focus-node-field() { node-field.focus(); }
-    background: Theme.panel-bg;
+    out property <bool> node-field-focused: info.field-focused;
+    public function focus-node-field() { info.focus-node-field(); }
+    background: Surface.base;
+
+    private property <length> row-h: Space.s8 * 3 + Space.s7 + Space.xs;
+    private property <string> message: error-text != "" ? error-text
+        : BrowserNav.notice != "" ? BrowserNav.notice
+        : BrowserNav.card-hint != "" ? BrowserNav.card-hint + (BrowserNav.typing-pending != "" ? "   typed " + BrowserNav.typing-pending + "…" : "")
+        : "";
 
     VerticalLayout {
         HorizontalLayout {
-            vertical-stretch: 1;
-            padding-left: 4px;
-            padding-right: 6px;
-            padding-top: 3px;
-            padding-bottom: 1px;
-            spacing: 6px;
-            VerticalLayout {
-                width: 34px;  // "17/17" fits
-                spacing: 4px;
-                alignment: start;
-                back := Button {
-                    text: "‹";
-                    enabled: BrowserNav.can-back;
-                    clicked => { BrowserNav.back(); }
-                    accessible-label: "Back";
-                    Tooltip { text: @markdown("Back (Navigate ▸ Back)"); }
-                }
-                fwd := Button {
-                    text: "›";
-                    enabled: BrowserNav.can-forward;
-                    clicked => { BrowserNav.forward(); }
-                    accessible-label: "Forward";
-                    Tooltip { text: @markdown("Forward (Navigate ▸ Forward)"); }
-                }
-                Text {
-                    text: BrowserNav.history-text;
-                    color: Theme.text-dim;
-                    font-size: Theme.font-small;
-                    horizontal-alignment: center;
-                }
-            }
-            line := LineView {
-                horizontal-stretch: 1;
-                boxes: line-boxes;
-                action-clicked(b, a) => { root.line-action-clicked(b, a); }
+            min-height: row-h;  // grows with the node info box (font size, heading lines)
+            vertical-stretch: 0;
+            padding: Space.xs;
+            spacing: Space.sm;
+            info := NodeInfo {
+                horizontal-stretch: 15;
+                min-width: Size.control-h * 10;
+                has-source: root.has-source;
+                node-path <=> root.node-path;
+                node-entered(t) => { root.node-entered(t); }
+                command(id) => { root.command(id); }
                 chance-clicked(b) => { root.line-chance-clicked(b); }
-                box-clicked(b) => { root.line-box-clicked(b); }
+                return-focus => { root.return-focus(); }
             }
-            VerticalLayout {
-                width: 250px;
-                spacing: 4px;
-                alignment: start;
-                HorizontalLayout {
-                    spacing: 6px;
-                    Text { text: "Node"; color: Theme.text-dim; vertical-alignment: center; }
-                    node-field := LineEdit {
-                        enabled: has-source;
-                        text <=> root.node-path;
-                        placeholder-text: "r:0:c:b18 or X/B18";
-                        accepted(t) => { root.node-entered(t); }
+            Rectangle {
+                horizontal-stretch: 65;
+                background: Surface.raised;
+                border-radius: Radius.panel;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                clip: true;
+                VerticalLayout {
+                    line := LineView {
+                        vertical-stretch: 1;
+                        boxes: line-boxes;
+                        action-clicked(b, a) => { root.line-action-clicked(b, a); }
+                        chance-clicked(b) => { root.line-chance-clicked(b); }
+                        box-clicked(b) => { root.line-box-clicked(b); }
+                    }
+                    if message != "": HorizontalLayout {
+                        padding-left: Space.sm;
+                        padding-right: Space.sm;
+                        padding-bottom: Space.xxs;
+                        Caption {
+                            text: message;
+                            color: error-text != "" ? Status.danger : BrowserNav.notice != "" ? Status.warning : Ink.muted;
+                            overflow: elide;
+                        }
                     }
                 }
-                HorizontalLayout {
-                    alignment: end;
-                    Button {
-                        text: "Copy Node ID";
-                        enabled: has-source;
-                        clicked => { root.command("browser.copy_node_id"); }
-                        Tooltip { text: @markdown("\{tip-copy-node}"); }
-                    }
-                }
-                if BrowserNav.card-hint != "": Text {
-                    text: BrowserNav.card-hint + (BrowserNav.typing-pending != "" ? "   typed " + BrowserNav.typing-pending + "…" : "");
-                    color: Theme.text-dim;
-                    font-size: Theme.font-small;
-                    wrap: word-wrap;
-                }
-                if error-text != "": Text { text: error-text; color: #ff8a80; font-size: Theme.font-small; wrap: word-wrap; }
-                if error-text == "" && BrowserNav.notice != "": Text {
-                    text: BrowserNav.notice;
-                    color: #ffd27f;
-                    font-size: Theme.font-small;
-                    wrap: word-wrap;
-                }
+                ViewsProbe { slot: 74; }
+            }
+            FramedRegion {
+                horizontal-stretch: 10;
+                heading: "Frequencies vs one combo";
+                note: "Arrives in v0.2";
+                slot: 70;
+            }
+            FramedRegion {
+                horizontal-stretch: 10;
+                heading: "Frequency across runouts";
+                note: "Arrives in v0.2";
+                slot: 71;
             }
         }
-        // The progress bar (gui.md §3.6): thin, under the line view, only while a navigation waits > 150 ms.
+        // The progress bar (gui.md §3.6): thin, under the top row, only while a navigation waits > 150 ms.
         Rectangle {
-            height: 3px;
+            height: Stroke.thick + Stroke.hairline;
             clip: true;
             if BrowserNav.busy: Rectangle {
                 accessible-role: AccessibleRole.progress-indicator;
                 accessible-label: "Loading node";
-                x: (parent.width + 120px) * Math.mod(animation-tick() / 1ms, 900) / 900 - 120px;
-                width: 120px;
-                background: Theme.accent;
+                x: (parent.width + Space.s8 * 4) * Math.mod(animation-tick() / 1ms, 900) / 900 - Space.s8 * 4;
+                width: Space.s8 * 4;
+                background: Accent.base;
             }
         }
     }

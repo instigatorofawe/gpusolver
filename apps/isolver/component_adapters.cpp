@@ -54,6 +54,8 @@ size_t StrategyGridFeed::apply(const gs::app::GridModel& g, const gs::app::Filte
     d.background = color(c.background, a);
     d.text_color = color(c.text_color, dim ? 0.45f : 1.0f);
     d.corner = str(c.corner);
+    d.numbers = str(c.numbers);
+    d.light_backdrop = c.light_backdrop;
     cv.push_back(d);
   }
   std::vector<GridBandData> bv;
@@ -84,7 +86,7 @@ void ActionSummaryFeed::apply(const gs::app::GridModel& g, const gs::app::Filter
   for (size_t i = 0; i < g.actions.size(); ++i) {
     const auto& a = g.actions[i];
     const std::string freq = NumberFormat::percent(a.freq);
-    const std::string combos = NumberFormat::fixed(a.combos, 1) + "c";
+    const std::string combos = NumberFormat::fixed(a.combos, 1) + " combos";
     const std::string ev = a.ev ? "EV " + NumberFormat::fixed(*a.ev, 2) : "";
     ActionChipData d{};
     d.action = a.action;
@@ -211,12 +213,10 @@ std::vector<slint::Color> suit_colors(bool four_color, const gs::app::Rgb& ink) 
   for (int s = 0; s < 4; ++s) v.push_back(color(gs::app::suit_color(s, four_color, ink)));
   return v;
 }
-const gs::app::Rgb kLightInk{0.90, 0.90, 0.90};  // Theme.text on the dark panel
 }  // namespace
 
 CardPickerFeed::CardPickerFeed()
-    : cards(vec<CardData>()), descriptions(vec<slint::SharedString>()), suit_colors(vec<slint::Color>()),
-      header_suit_colors(vec<slint::Color>()) {}
+    : cards(vec<CardData>()), descriptions(vec<slint::SharedString>()), suit_colors(vec<slint::Color>()) {}
 
 void CardPickerFeed::apply(const std::vector<gs::app::PickerCard>& pc, bool four_color) {
   std::vector<CardData> cv;
@@ -233,7 +233,6 @@ void CardPickerFeed::apply(const std::vector<gs::app::PickerCard>& pc, bool four
   sync(*cards, cv);
   sync(*descriptions, dv);
   sync(*suit_colors, isolver::pk::suit_colors(four_color, gs::app::Rgb{0.07, 0.07, 0.07}));
-  sync(*header_suit_colors, isolver::pk::suit_colors(four_color, kLightInk));
 }
 
 BoardFeed::BoardFeed() : slots(vec<CardData>()), descriptions(vec<slint::SharedString>()), suit_colors(vec<slint::Color>()) {}

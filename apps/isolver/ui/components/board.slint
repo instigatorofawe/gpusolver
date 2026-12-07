@@ -1,8 +1,9 @@
 // C10' BoardSlots: the spot's board as card slots (gui.md §2.3 "Board", §5.2): flop, turn, river with a gap
 // before the turn and the river; empty slots are outlined. Clicking a slot (filled or empty) reports it.
+// On the design tokens (the faces are CardColors.face in both themes, so the deck's suit colours keep their
+// contrast).
 import { CardData } from "../types.slint";
-import { Theme } from "../theme.slint";
-import { PkStyle } from "style.slint";
+import { Ink, Border, Accent, CardColors, DataColors, Radius, Size, Space, Stroke, Type } from "../tokens/tokens.slint";
 
 export component BoardSlots inherits HorizontalLayout {
     in property <[CardData]> slots;   // 5 entries (3 for a flop picker); card -1 = empty
@@ -12,15 +13,15 @@ export component BoardSlots inherits HorizontalLayout {
     // S1 additions.
     in property <int> highlighted: -1;       // the slot being chosen (accent ring)
     in property <[string]> descriptions;     // per slot ("Turn: 8♦", "River: empty")
-    in property <[color]> suit-colors: [#111111, #d0312d, #d0312d, #111111];  // by suit c d h s
-    in property <length> card-width: 30px;
-    in property <length> card-height: 40px;
+    in property <[color]> suit-colors: DataColors.suits;  // by suit c d h s
+    in property <length> card-width: Size.control-h + Space.sm;
+    in property <length> card-height: Size.control-h * 2 - Space.xs;
 
-    spacing: 4px;
+    spacing: Space.xs;
     alignment: start;
     for s[i] in slots: Rectangle {
         // A gap before the turn and the river.
-        width: card-width + (i == 3 || i == 4 ? 6px : 0px);
+        width: card-width + (i == 3 || i == 4 ? Space.sm : Space.none);
         height: card-height;
         accessible-role: AccessibleRole.button;
         accessible-enabled: root.editable;
@@ -30,15 +31,15 @@ export component BoardSlots inherits HorizontalLayout {
             x: parent.width - card-width;
             width: card-width;
             height: card-height;
-            border-radius: PkStyle.radius;
-            border-width: i == root.highlighted ? 2px : 1px;
-            border-color: i == root.highlighted ? Theme.accent : s.card < 0 ? Theme.text-dim.with-alpha(0.6) : Theme.panel-border;
-            background: s.card < 0 ? transparent : PkStyle.card-face;
+            border-radius: Radius.chip;
+            border-width: i == root.highlighted ? Stroke.thick : Stroke.hairline;
+            border-color: i == root.highlighted ? Accent.base : s.card < 0 ? Border.field : Border.control;
+            background: s.card < 0 ? transparent : CardColors.face;
             Text {
                 text: s.card < 0 ? "" : s.label;
-                color: s.card < 0 ? Theme.text-dim : suit-colors[Math.mod(s.card, 4)];
-                font-size: Math.clamp(card-height * 0.38, 10px, 22px);
-                font-weight: 700;
+                color: s.card < 0 ? Ink.muted : suit-colors[Math.mod(s.card, 4)];
+                font-size: Math.clamp(card-height * 0.38, Type.caption, Type.display);
+                font-weight: Type.semibold;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }

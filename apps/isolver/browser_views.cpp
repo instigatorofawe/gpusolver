@@ -5,6 +5,8 @@
 #include "app/cards.hpp"
 #include "app/commands.hpp"
 #include "app/grid_model.hpp"
+#include "app/palette.hpp"
+#include "app/pk_cards.hpp"
 
 namespace isolver {
 
@@ -12,6 +14,8 @@ using gs::app::GridModel;
 using pk::str;
 
 namespace {
+
+bool g_views_probes = false;  // set_views_probes_enabled
 
 template <class T>
 std::shared_ptr<slint::VectorModel<T>> vec() {
@@ -41,7 +45,40 @@ std::string class_names(const std::vector<int>& classes) {
   return std::to_string(classes.size()) + " hands";
 }
 
+GridBandData band_data(const gs::app::GridBand& b) {
+  GridBandData d{};
+  d.cell = b.cell;
+  d.x0 = b.x0;
+  d.x1 = b.x1;
+  d.color = pk::color(b.color);
+  return d;
+}
+
+std::string with_shortcut(std::string_view id, const std::string& text) {
+  if (const auto* c = gs::app::find_command(id); c && !c->shortcut.empty())
+    return text + "  (" + gs::app::shortcut_text(c->shortcut, gs::app::current_platform()) + ")";
+  return text;
+}
+
 }  // namespace
+
+void set_views_probes_enabled(bool on) { g_views_probes = on; }
+
+int views_tile_fit(const ViewsBridge& b, int tile, int line) {
+  const auto m = b.get_tile_fits();
+  const int i = tile * views_slot::kTileLineProbes + line;
+  if (!m || tile < 0 || line < 0 || line >= views_slot::kTileLineProbes || size_t(i) >= m->row_count())
+    return -1;
+  return m->row_data(size_t(i)).value_or(-1);
+}
+
+ViewsProbeRect views_probe(const ViewsBridge& b, int slot) {
+  const auto m = b.get_probes();
+  if (!m || slot < 0 || size_t(slot) >= m->row_count()) return {};
+  const auto r = m->row_data(size_t(slot));
+  if (!r) return {};
+  return {r->x, r->y, r->width, r->height};
+}
 
 BrowserViews::BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host host)
     : window_(window),
@@ -50,11 +87,16 @@ BrowserViews::BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host 
       menu_select_(vec<MenuEntry>()),
       menu_later_(vec<MenuEntry>()),
       seats_(vec<NodeSeatData>()),
-      modes_(vec<ViewOptionData>()),
-      players_(vec<ViewOptionData>()),
-      units_(vec<ViewOptionData>()),
-      freqs_(vec<ViewOptionData>()),
+      data_strategy_(vec<ViewOptionData>()),
+      options_(vec<ViewOptionData>()),
+      data_seats_(vec<DataRowData>()),
+      board_cards_(vec<BoardCardData>()),
+      tiles_(vec<ComboTileData>()),
       dock_tabs_(vec<DockTabData>()),
+      probes_(std::make_shared<slint::VectorModel<ViewsRect>>(
+          std::vector<ViewsRect>(size_t(views_slot::kCount)))),
+      tile_fits_(std::make_shared<slint::VectorModel<int>>(
+          std::vector<int>(size_t(views_slot::kTileProbes * views_slot::kTileLineProbes), -1))),
       outlined_(vec<int>()) {}
 
 BrowserViews::~BrowserViews() {
@@ -73,9 +115,7 @@ BrowserViews::~BrowserViews() {
   b.on_combo_sort_requested([](int) {});
   b.on_combo_copy_requested([] {});
   b.on_dock_tab_clicked([](int) {});
-  b.on_copy_log([] {});
-  b.on_copy_last_log([] {});
-  b.on_clear_log([] {});
+  b.on_board_card_clicked([](int) {});
 }
 
 const ViewsBridge& BrowserViews::bridge() const { return window_->global<ViewsBridge>(); }
@@ -109,17 +149,34 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.set_menu_select(menu_select_);
   b.set_menu_later(menu_later_);
   b.set_node_seats(seats_);
-  b.set_modes(modes_);
-  b.set_players(players_);
-  b.set_units(units_);
-  b.set_freqs(freqs_);
+  b.set_node_board_cards(board_cards_);
+  b.set_data_strategy(data_strategy_);
+  b.set_data_seats(data_seats_);
+  b.set_options(options_);
+  b.set_tiles(tiles_);
+  {
+    std::vector<slint::SharedString> rows;
+    for (const auto& r : gs::app::suit_filter_rows(gs::app::kHoldemHandCards)) rows.push_back(str(r));
+    b.set_suit_rows(std::make_shared<slint::VectorModel<slint::SharedString>>(rows));
+  }
+  b.set_suit_tip(str("Showing only hands of chosen suits arrives in v0.2"));
+  b.set_range_explorer_text(
+      str("Hand categories (made hands, draws, blockers) with their frequencies and EV arrive in v0.2. The "
+          "Combos tab lists every combo of the hovered hand."));
+  b.set_node_id_tip(str(with_shortcut("nav.go_to_node", "Click to type a node id") +
+                        "; right-click to copy it in either form or as a link"));
   {
     std::vector<DockTabData> tabs;
-    for (const auto& t : gs::app::dock_tabs()) tabs.push_back(DockTabData{str(t.title), t.enabled});
+    for (const auto& t : gs::app::dock_tabs())
+      tabs.push_back(DockTabData{str(t.title), t.enabled, str(t.tip)});
     dock_tabs_->set_vector(tabs);
     b.set_dock_tabs(dock_tabs_);
     b.set_dock_tab(dock_tab_);
   }
+  b.set_probes(probes_);
+  b.set_tile_fits(tile_fits_);
+  b.set_probes_on(g_views_probes);
+  b.set_probe_epoch(++probe_epoch_);
 
   b.on_command([this](slint::SharedString id) {
     if (host_.command) host_.command(std::string_view(id));
@@ -173,7 +230,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
     filter_.clear();
     apply_grid();
   });
-  // Combo detail.
+  // Combos tab.
   b.on_combo_sort_requested([this](int col) {
     host_.emit("combo-sort:" + std::to_string(col));
     if (const auto c = gs::app::sort_on_click(combo_table_, col, combo_.sort_column, combo_.descending)) {
@@ -185,26 +242,21 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.on_combo_copy_requested([this] {
     if (!combo_table_.rows.empty()) host_.copy(gs::app::combo_table_tsv(combo_table_), "combo table");
   });
-  // Dock.
+  // Right column tabs.
   b.on_dock_tab_clicked([this](int i) {
     host_.emit("dock-tab:" + std::to_string(i));
     const auto tabs = gs::app::dock_tabs();
-    if (i < 0 || size_t(i) >= tabs.size()) return;
-    if (!tabs[size_t(i)].enabled) {
-      host_.status(tabs[size_t(i)].title + ": coming later");
-      return;
-    }
+    if (i < 0 || size_t(i) >= tabs.size() || !tabs[size_t(i)].enabled) return;
     dock_tab_ = i;
     bridge().set_dock_tab(i);
   });
-  b.on_copy_log([this] {
-    if (host_.copy_log) host_.copy_log();
-  });
-  b.on_copy_last_log([this] {
-    if (host_.copy_last_log) host_.copy_last_log();
-  });
-  b.on_clear_log([this] {
-    if (host_.clear_log) host_.clear_log();
+  // A card of the spot's own board (no chance node on this line): it is changed on the tree tab.
+  b.on_board_card_clicked([this](int i) {
+    host_.emit("board-card:" + std::to_string(i));
+    host_.status(
+        i < 0
+            ? "No card is dealt above this node: the board is the spot's, change it on the tree-building tab"
+            : "That card is part of the spot's board: change the board on the tree-building tab");
   });
 }
 
@@ -220,46 +272,82 @@ void BrowserViews::apply_state() {
   b.set_show_combo(p.combo);
   b.set_show_dock(p.dock);
   b.set_show_heat(gs::app::shows_heat_map(bm.view().mode));
-  apply_column();
+  b.set_grid_numbers(host_.settings().appearance.action_numbers);
+  b.set_can_copy_link(!ws_->solution_id().empty());
+  // The Board button: the picker of the nearest deal above, or (none, e.g. on the flop) a note.
+  const bool can_choose = ws_->can("nav.choose_card");
+  b.set_can_choose_card(can_choose);
+  b.set_board_tip(
+      str(can_choose ? with_shortcut("nav.choose_card", "Choose the card of the nearest deal above this node")
+                     : std::string("No card is dealt above this node: the board is the spot's (change it on "
+                                   "the tree-building tab)")));
+  apply_data();
   apply_node();
 }
 
-void BrowserViews::apply_column() {
+void BrowserViews::apply_data() {
   if (!ws_) return;
   const auto* s = snapshot();
-  gs::app::ViewColumnInput in;
-  in.view = ws_->browser().view();
-  if (s) in.seats = s->node().seats;
-  in.show_folded_hands = host_.settings().data.show_folded_hands;
-  in.platform = gs::app::current_platform();
-  const gs::app::ViewColumn c = gs::app::view_column(in);
-  pk::sync(*modes_, options(c.modes));
-  pk::sync(*players_, options(c.players));
-  pk::sync(*units_, options(c.units));
-  pk::sync(*freqs_, options(c.freqs));
-  const ViewsBridge& b = bridge();
-  b.set_folded(option_data(c.folded));
-  b.set_player_cycle(str(c.player_cycle));
-  b.set_units_cycle(str(c.units_cycle));
+  const auto platform = gs::app::current_platform();
+  const gs::app::DataButtons d = gs::app::data_buttons(ws_->browser().view(), s ? s->node().seats : gs::api::SeatVec{},
+                                                       s ? s->node().header.actor : -1, platform);
+  pk::sync(*data_strategy_, options(d.strategy));
+  std::vector<DataRowData> rows;
+  for (const auto& r : d.seats) {
+    DataRowData row{};
+    row.label = str(r.label);
+    row.buttons = std::make_shared<slint::VectorModel<ViewOptionData>>(options(r.buttons));
+    rows.push_back(row);
+  }
+  // Rows carry their own models: replace them only when a title or state moved.
+  bool same = data_seats_->row_count() == rows.size();
+  for (size_t i = 0; same && i < rows.size(); ++i) {
+    const auto old = data_seats_->row_data(i);
+    same = old && old->label == rows[i].label && old->buttons->row_count() == d.seats[i].buttons.size();
+    for (size_t k = 0; same && k < d.seats[i].buttons.size(); ++k)
+      same = old->buttons->row_data(k) == options(d.seats[i].buttons)[k];
+  }
+  if (!same) data_seats_->set_vector(rows);
+
+  // Options (gs::app::view_options): refresh on click is wired; the weight modes are U15's.
+  pk::sync(*options_, options(gs::app::view_options(host_.settings())));
 }
 
 void BrowserViews::apply_node() {
   if (!ws_) return;
   const auto* s = snapshot();
   const gs::app::BrowserModel& bm = ws_->browser();
-  const gs::app::NodeValues v = gs::app::node_values(s ? &s->node() : nullptr, bm.number_format(),
-                                                     s ? s->grid.seat : -1, ws_->can("nav.refresh"),
-                                                     gs::app::current_platform());
+  const gs::app::NodeValues v = gs::app::node_values(
+      s ? &s->node() : nullptr, bm.number_format(), s ? s->grid.seat : -1, ws_->can("nav.refresh"),
+      gs::app::current_platform(), s ? s->nav->line : gs::api::NodeHeaderVec{});
   std::vector<NodeSeatData> seats;
   for (const auto& x : v.seats)
     seats.push_back(NodeSeatData{str(x.name), x.acting, x.shown, str(x.combos), str(x.ev), str(x.ev_pot),
                                  str(x.equity), str(x.eqr)});
   pk::sync(*seats_, seats);
+  // Board cards: the face in the deck's colours and the line box that dealt each (the picker's target).
+  const bool four = host_.settings().appearance.four_colour_deck;
+  const std::vector<int> boxes = gs::app::board_card_boxes(v.board_cards, bm.line_boxes());
+  std::vector<BoardCardData> cards;
+  for (size_t i = 0; i < v.board_cards.size(); ++i) {
+    const int c = v.board_cards[i];
+    BoardCardData d{};
+    d.label = str(gs::app::card_face(c));
+    d.color = pk::color(gs::app::suit_color(gs::app::card_suit(c), four));
+    d.box = boxes[i];
+    d.tip = str(gs::app::card_face(c) + (boxes[i] >= 0 ? ": click to choose another card here"
+                                                       : ": part of the spot's board (tree-building tab)"));
+    cards.push_back(d);
+  }
+  pk::sync(*board_cards_, cards);
   const ViewsBridge& b = bridge();
   b.set_node_has_node(v.has_node);
+  b.set_node_heading(str(v.heading));
   b.set_node_board(str(v.board));
   b.set_node_pot(str(v.pot));
+  b.set_node_pot_line(str(v.pot_line));
   b.set_node_stacks(str(v.stacks));
+  b.set_node_stacks_line(str(v.stacks_line));
   b.set_node_to_act(str(v.to_act));
   b.set_node_ev_header(str(v.ev_header));
   b.set_node_strategy_note(str(v.strategy_note));
@@ -316,6 +404,9 @@ void BrowserViews::apply_grid() {
   }
   const gs::app::FilterView fv = gs::app::filter_view(g, filter_);
   grid_.apply(g, fv);
+  if (b.get_grid_columns() != g.columns) b.set_grid_columns(g.columns);
+  if (std::string_view(b.get_grid_numbers_sample()) != g.numbers_sample)
+    b.set_grid_numbers_sample(str(g.numbers_sample));
   grid_.set_selection(interaction_.selection);
   summary_.apply(g, fv, filter_);
   b.set_pinned_cell(interaction_.pinned);
@@ -397,21 +488,69 @@ void BrowserViews::cell_menu(std::string_view id) {
   }
 }
 
-// The combo detail of GridInteraction::detail_class().
+// The combo tiles and the Combos table of GridInteraction::detail_class().
 void BrowserViews::apply_combo() {
   if (!ws_) return;
   const ViewsBridge& b = bridge();
   const gs::app::BrowserModel& bm = ws_->browser();
   const auto* s = bm.snapshot();
+  static const gs::api::NodeView kNoNode;
+  const gs::api::NodeView& node = s ? s->node() : kNoNode;
+  const int seat = s ? (s->grid.seat >= 0 ? s->grid.seat : s->node().header.actor) : 0;
+  const int cls = s ? interaction_.detail_class() : -1;
+
+  // Tiles: every combo of the class at once, in the app core's grid.
+  gs::app::ComboTileOptions to;
+  to.mode = bm.view().mode;
+  to.band_order = bm.appearance().band_order;
+  to.palette = bm.appearance().palette;
+  to.format = bm.number_format();
+  if (s && gs::app::shows_heat_map(to.mode)) to.scale = gs::app::value_scale(node, bm.grid_options());
+  const gs::app::ComboTiles tiles = gs::app::combo_tiles(node, seat, cls, to);
+  const bool four = host_.settings().appearance.four_colour_deck;
+  std::vector<ComboTileData> tv;
+  for (const auto& t : tiles.tiles) {
+    ComboTileData d{};
+    std::vector<TileCardData> cards;
+    for (const int c : t.cards)
+      cards.push_back(
+          {str(gs::app::card_face(c)), pk::color(gs::app::suit_color(gs::app::card_suit(c), four))});
+    d.cards = std::make_shared<slint::VectorModel<TileCardData>>(cards);
+    d.state = t.state;
+    d.status = str(t.status);
+    std::vector<GridBandData> bands;
+    for (const auto& x : t.bands) bands.push_back(band_data(x));
+    d.bands = std::make_shared<slint::VectorModel<GridBandData>>(bands);
+    d.heat = t.heat;
+    d.fill = pk::color(t.fill);
+    d.ink = pk::color(t.fill.legible_text());
+    std::vector<TileLineData> lines;
+    for (const auto& l : t.lines) {
+      TileLineData x{};
+      x.label = str(l.label);
+      x.value = str(l.value);
+      x.swatch = l.swatch;
+      x.color = pk::color(l.color);
+      x.short_label = str(l.short_label);
+      lines.push_back(x);
+    }
+    d.lines = std::make_shared<slint::VectorModel<TileLineData>>(lines);
+    d.description = str(t.description);
+    tv.push_back(d);
+  }
+  tiles_->set_vector(tv);
+  b.set_tiles_title(str(tiles.title));
+  b.set_tiles_columns(tiles.grid.columns);
+  b.set_tiles_rows(tiles.grid.rows);
+  b.set_tiles_empty_text(str(tiles.empty_text.empty() ? "Hover a hand in the grid" : tiles.empty_text));
+
   gs::app::ComboTableOptions o;
   o.sort = combo_sort_;
   o.descending = combo_descending_;
   o.band_order = bm.appearance().band_order;
   o.palette = bm.appearance().palette;
   o.format = bm.number_format();
-  static const gs::api::NodeView kNoNode;
-  const int seat = s ? (s->grid.seat >= 0 ? s->grid.seat : s->node().header.actor) : 0;
-  combo_table_ = gs::app::combo_table(s ? s->node() : kNoNode, seat, s ? interaction_.detail_class() : -1, o);
+  combo_table_ = gs::app::combo_table(node, seat, cls, o);
   if (!combo_.apply(combo_table_, combo_sort_, combo_descending_)) return;
   b.set_combo_title(str(combo_.title));
   b.set_combo_caption(str(combo_.caption));
@@ -427,7 +566,5 @@ void BrowserViews::escape() {
   apply_grid();
   apply_combo();
 }
-
-
 
 }  // namespace isolver

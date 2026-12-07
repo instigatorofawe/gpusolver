@@ -1,15 +1,22 @@
-// C10' LineView: Pio's tree strip (gui.md §2.5 "Line view"). One box per node on the line: decision boxes
-// list every action with its range frequency and mark the action taken; chance boxes show the dealt card
-// ("~" when it was solved through an isomorphic one); the current node is highlighted. Clicking an action
-// in any box reports (box, engine action) for re-branching; clicking a chance box opens the card picker.
-// Boxes come from gs::app::line_boxes() (pk_line.hpp). Component-only structs live here, not in types.slint.
-import { Theme } from "../theme.slint";
-import { PkStyle } from "style.slint";
+// C10' LineView: the tree line as chip columns (gui.md §2.5 "Line view"; since L2 Pio's compact chips,
+// ui_layout_plan.md §3.2 B6). A `Root` chip, then one column per node on the line: a decision column stacks
+// every action of the node as a chip, the action taken on the line highlighted (GridColors.taken, yellow); a
+// chance column shows the dealt card as a card chip ("~" when it was solved through an isomorphic one, "?"
+// before a card is chosen); the last column is the current node. No frequencies (U10's overlay shows them).
+// Clicking an action in any column reports (box, engine action) for re-branching, clicking a card chip
+// opens the card picker, clicking a column's caption or `Root` selects that node. The strip scrolls
+// horizontally and keeps its end in view when the line changes. Boxes come from gs::app::build_line()
+// (line_view.hpp) through pk::LineFeed; streets and seats are whatever the line holds (no fixed counts).
+// Component-only structs live here, not in types.slint. On the design tokens (ux_tokens.md).
+import {
+    Surface, Ink, Border, Accent, GridColors, CardColors, Space, Radius, Stroke, Size, Type, Caption, Emphasis,
+    Tone
+} from "../tokens/tokens.slint";
 
 export struct LineEntryData {
     action: int,        // engine index
     label: string,      // "Bet 18"
-    freq-text: string,  // "52%"
+    freq-text: string,  // "52%" (not drawn since L2; kept for the gallery and accessibility)
     color: color,
     taken: bool,
 }
@@ -27,107 +34,156 @@ export struct LineBoxData {
 
 export component LineView inherits Rectangle {
     in property <[LineBoxData]> boxes;
-    in property <length> box-width: 128px;
+    in property <length> box-width: Size.control-h * 4;  // a column's width
     callback action-clicked(int /* box */, int /* engine action */);
     callback chance-clicked(int /* box */);
     callback box-clicked(int /* box */);
 
-    background: Theme.window-bg;
     clip: true;
     accessible-role: AccessibleRole.list;
     accessible-label: "Line";
 
-    private property <length> row-h: 17px;
-    private property <length> pitch: box-width + 22px;
-    // Keep the current (last) box in view: shift the strip left when it is longer than the view. Box i starts at
-    // 6px + i * (box-width + 22px) - shift (exported for the card picker's placement and the gate's clicks).
-    out property <length> shift: Math.max(0px, boxes.length * pitch - 22px + 12px - root.width);
+    private property <length> col-gap: Space.sm;
+    private property <length> root-w: Size.control-h * 2;
+    private property <length> pad: Space.xs;
+    // Column geometry (exported for the card picker's placement and the gate's clicks): column i starts at
+    // origin-x + i * pitch in window coordinates; its first chip at chip-top below the strip's top.
+    out property <length> pitch: box-width + col-gap;
+    out property <length> chip-top: pad + Type.line-caption + Space.xxs;
+    out property <length> chip-height: Size.row-h;
+    out property <length> card-chip-height: Size.row-h + Size.control-h;
+    out property <length> card-chip-width: Size.control-h * 2;
+    out property <length> origin-x: flick.absolute-position.x + flick.content-x + pad + root-w + col-gap;
+    out property <length> shift: -flick.content-x;  // how far the strip is scrolled left
+    private property <length> content-w: pad + root-w + col-gap + boxes.length * pitch + pad;
+    private property <length> avail-h: root.height - chip-top - pad;
 
-    for b[i] in boxes: Rectangle {
-        x: 6px + i * pitch - shift;
-        y: 4px;
-        width: box-width;
-        height: root.height - 8px;
-        border-radius: PkStyle.radius;
-        background: Theme.panel-bg;
-        border-width: b.current ? 2px : 1px;
-        border-color: b.current ? Theme.accent : Theme.panel-border;
-        accessible-role: AccessibleRole.groupbox;
-        accessible-label: b.description;
+    function keep-end() { flick.content-x = Math.min(0px, flick.width - content-w); }
+    changed content-w => { root.keep-end(); }
+    changed width => { root.keep-end(); }
+    init => { root.keep-end(); }
 
-        Text {
-            x: 6px;
-            y: 3px;
-            text: b.title;
-            color: Theme.text;
-            font-size: Theme.font-small;
-            font-weight: 700;
-        }
-        for e[j] in b.entries: Rectangle {
-            x: 3px;
-            y: 20px + j * row-h;
-            width: parent.width - 6px;
-            height: row-h;
-            border-radius: 2px;
-            background: e.taken ? e.color.with-alpha(0.3) : entry-area.has-hover ? Theme.panel-border : transparent;
+    flick := Flickable {
+        content-width: content-w;
+        content-height: root.height;
+
+        // Root: the spot's first node.
+        Rectangle {
+            x: pad;
+            y: chip-top;
+            width: root-w;
+            height: chip-height;
+            border-radius: Radius.chip;
+            border-width: Stroke.hairline;
+            border-color: root-area.has-hover ? GridColors.hover : Border.control;
+            background: Surface.control;
             accessible-role: AccessibleRole.button;
-            accessible-label: e.label + " " + e.freq-text + (e.taken ? ", taken" : "");
-            accessible-action-default => { root.action-clicked(i, e.action); }
-            Rectangle { x: 2px; y: 3px; width: 4px; height: parent.height - 6px; background: e.color; }
-            Text {
-                x: 10px;
-                text: (e.taken ? "› " : "") + e.label;
-                color: Theme.text;
-                font-size: Theme.font-small;
-                font-weight: e.taken ? 700 : 400;
-                vertical-alignment: center;
-            }
-            Text {
-                x: parent.width - self.width - 4px;
-                text: e.freq-text;
-                color: Theme.text-dim;
-                font-size: Theme.font-small;
-                vertical-alignment: center;
-            }
-            entry-area := TouchArea { clicked => { root.action-clicked(i, e.action); } }
+            accessible-label: "Root";
+            accessible-action-default => { root.box-clicked(0); }
+            Emphasis { text: "Root"; horizontal-alignment: center; vertical-alignment: center; }
+            root-area := TouchArea { clicked => { root.box-clicked(0); } }
         }
-        if b.kind == 1: Rectangle {
-            x: (parent.width - 36px) / 2;
-            y: 22px;
-            width: 36px;
-            height: 44px;
-            border-radius: PkStyle.radius;
-            background: b.card == "" ? transparent : PkStyle.card-face;
-            border-width: 1px;
-            border-color: card-area.has-hover ? Theme.hover-outline : Theme.panel-border;
-            accessible-role: AccessibleRole.button;
-            accessible-label: b.description;
-            accessible-action-default => { root.chance-clicked(i); }
-            Text {
-                text: b.card == "" ? "?" : b.card;
-                color: b.card == "" ? Theme.text-dim : b.card-color;
-                font-size: 15px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            if b.isomorphic: Text { x: parent.width - self.width - 2px; y: 0px; text: "~"; color: #555555; font-size: Theme.font-small; font-weight: 700; }
-            card-area := TouchArea { clicked => { root.chance-clicked(i); } }
-        }
-        TouchArea {  // the title row selects the node
+
+        for b[i] in boxes: Rectangle {
+            private property <int> k: Math.max(1, b.entries.length);
+            // Many actions: the chips get lower so the column fits the strip (down to a caption's line).
+            private property <length> ch: Math.max(Type.line-caption, Math.min(chip-height, (avail-h - (k - 1) * Space.xxs) / k));
+            x: pad + root-w + col-gap + i * pitch;
             y: 0px;
-            width: parent.width;
-            height: 20px;
-            clicked => { root.box-clicked(i); }
+            width: box-width;
+            height: root.height;
+            accessible-role: AccessibleRole.groupbox;
+            accessible-label: b.description;
+
+            // Caption: who acts and the pot, or the street; it selects the node.
+            Caption {
+                x: 0px;
+                y: pad;
+                width: parent.width;
+                text: b.title;
+                tone: b.current ? Tone.primary : Tone.muted;
+                font-weight: b.current ? Type.semibold : Type.regular;
+                overflow: elide;
+                TouchArea { clicked => { root.box-clicked(i); } }
+            }
+            if b.current: Rectangle {
+                x: 0px;
+                y: chip-top - Space.xxs;
+                width: parent.width;
+                height: Stroke.thick;
+                background: Accent.base;
+            }
+            for e[j] in b.entries: Rectangle {
+                x: 0px;
+                y: chip-top + j * (ch + Space.xxs);
+                width: parent.width;
+                height: ch;
+                border-radius: Radius.chip;
+                border-width: Stroke.hairline;
+                border-color: e.taken ? GridColors.line : entry-area.has-hover ? GridColors.hover : Border.control;
+                background: e.taken ? GridColors.taken : Surface.control;
+                accessible-role: AccessibleRole.button;
+                accessible-label: e.label + (e.taken ? ", taken" : "");
+                accessible-action-default => { root.action-clicked(i, e.action); }
+                Rectangle {  // the action's colour
+                    x: Space.xxs;
+                    y: Space.xxs;
+                    width: Space.xs;
+                    height: parent.height - 2 * Space.xxs;
+                    border-radius: Stroke.hairline;
+                    background: e.color;
+                }
+                Caption {
+                    x: Space.md;
+                    width: parent.width - Space.md - Space.xxs;
+                    text: e.label;
+                    color: e.taken ? GridColors.ink : Ink.primary;
+                    font-weight: e.taken ? Type.semibold : Type.regular;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                entry-area := TouchArea { clicked => { root.action-clicked(i, e.action); } }
+            }
+            if b.kind == 1: Rectangle {  // the card chip
+                x: 0px;
+                y: chip-top;
+                width: card-chip-width;
+                height: card-chip-height;
+                border-radius: Radius.chip;
+                border-width: b.card != "" ? Stroke.thick : Stroke.hairline;
+                border-color: b.card != "" ? GridColors.taken : card-area.has-hover ? GridColors.hover : Border.field;
+                background: b.card == "" ? Surface.control : CardColors.face;
+                accessible-role: AccessibleRole.button;
+                accessible-label: b.description;
+                accessible-action-default => { root.chance-clicked(i); }
+                Text {
+                    text: b.card == "" ? "?" : b.card;
+                    color: b.card == "" ? Ink.muted : b.card-color;
+                    font-size: Type.panel-header;
+                    font-weight: Type.semibold;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if b.isomorphic: Caption {
+                    x: parent.width - self.width - Space.xxs;
+                    y: 0px;
+                    text: "~";
+                    color: GridColors.ink;
+                    font-weight: Type.semibold;
+                }
+                card-area := TouchArea { clicked => { root.chance-clicked(i); } }
+            }
+            if b.kind == 2: Rectangle {  // fold / showdown: the end of the line
+                x: 0px;
+                y: chip-top;
+                width: parent.width;
+                height: chip-height;
+                border-radius: Radius.chip;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                background: Surface.base;
+                Caption { text: b.title; horizontal-alignment: center; vertical-alignment: center; }
+            }
         }
-    }
-    // Arrows between the boxes.
-    for b[i] in boxes: Text {
-        visible: i + 1 < boxes.length;
-        x: 6px + i * pitch + box-width + 4px - shift;
-        y: 18px;
-        text: "→";
-        color: Theme.text-dim;
-        font-size: Theme.font-normal;
     }
 }

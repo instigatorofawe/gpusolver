@@ -1,19 +1,29 @@
 // About iSolver (app menu on macOS, Help ▸ About iSolver elsewhere). Carries the PolyForm Noncommercial
 // 1.0.0 license with Required Notice, third-party notices with full license texts, and Slint's required
 // attribution (the Royalty-free License 2.0 asks for an "About Slint" notice, provided by AboutSlint).
-import { AboutSlint, Button, VerticalBox, HorizontalBox, ScrollView, Palette } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+// L4: on the design tokens (both themes); the name in Display type, the facts in Body / Caption.
+import { AboutSlint, Button, ScrollView } from "std-widgets.slint";
 import { InfoRow } from "types.slint";
+import {
+    Surface, Border, Radius, Space, Stroke, Type, ThemeSync, Body, Caption, Display, Emphasis, Tone
+} from "tokens/tokens.slint";
 import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
+// A framed block of the window (license, Slint notice, third-party list).
+component Block inherits Rectangle {
+    background: Surface.raised;
+    border-color: Border.subtle;
+    border-width: Stroke.hairline;
+    border-radius: Radius.panel;
+}
+
 export component AboutWindow inherits AppWindowBase {
-    init => { Palette.color-scheme = ColorScheme.dark; }
     title: "About iSolver";
     preferred-width: 600px;
     preferred-height: 700px;
     min-width: 480px;
     min-height: 540px;
-    background: Theme.window-bg;
+    background: Surface.base;
     in property <string> app-name: "iSolver";
     in property <string> version;
     in property <string> summary;
@@ -28,56 +38,37 @@ export component AboutWindow inherits AppWindowBase {
     callback open-notices-clicked();
     callback ok-clicked();
 
-    VerticalBox {
-        spacing: 8px;
-        Text { text: app-name; color: Theme.text; font-size: 26px; font-weight: 700; horizontal-alignment: center; vertical-stretch: 0; }
-        Text { text: "Version " + version; color: Theme.text-dim; horizontal-alignment: center; vertical-stretch: 0; }
-        Text {
-            text: summary;
-            color: Theme.text;
-            wrap: word-wrap;
-            horizontal-alignment: center;
+    ThemeSync {}
+    VerticalLayout {
+        padding: Space.lg;
+        spacing: Space.md;
+        Display { text: app-name; horizontal-alignment: center; vertical-stretch: 0; }
+        Body { text: "Version " + version; tone: Tone.muted; horizontal-alignment: center; vertical-stretch: 0; }
+        Body { text: summary; wrap: word-wrap; horizontal-alignment: center; vertical-stretch: 0; }
+        Caption { text: engines; horizontal-alignment: center; wrap: word-wrap; vertical-stretch: 0; }
+        Caption { text: build-info; horizontal-alignment: center; wrap: word-wrap; vertical-stretch: 0; }
+        Block {
             vertical-stretch: 0;
-        }
-        Text { text: engines; color: Theme.text-dim; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.font-small; vertical-stretch: 0; }
-        Text { text: build-info; color: Theme.text-dim; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.font-small; vertical-stretch: 0; }
-        Rectangle {
-            vertical-stretch: 0;
-            background: Theme.panel-bg;
-            border-color: Theme.panel-border;
-            border-width: 1px;
-            border-radius: 6px;
             VerticalLayout {
-                padding: 8px;
-                Text {
-                    text: license;
-                    color: Theme.text;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                    font-size: Theme.font-small;
-                }
+                padding: Space.md;
+                Caption { text: license; tone: Tone.primary; horizontal-alignment: center; wrap: word-wrap; }
             }
         }
-        Rectangle {
+        Block {
             vertical-stretch: 0;
             height: 140px;
-            background: Theme.panel-bg;
-            border-radius: 6px;
             AboutSlint {}
         }
         HorizontalLayout {
             vertical-stretch: 0;
-            spacing: 8px;
+            spacing: Space.md;
             alignment: space-between;
-            Text {
+            Emphasis {
                 text: show-full-notices ? "Full Third-Party License Texts" : "Third-Party Notices";
-                color: Theme.text;
-                font-weight: 600;
-                font-size: Theme.font-small;
                 vertical-alignment: center;
             }
             HorizontalLayout {
-                spacing: 6px;
+                spacing: Space.sm;
                 if full-notices != "": Button {
                     text: show-full-notices ? "Summary" : "Full License Texts";
                     clicked => { root.show-full-notices = !root.show-full-notices; }
@@ -88,36 +79,28 @@ export component AboutWindow inherits AppWindowBase {
                 }
             }
         }
-        Rectangle {
+        Block {
             vertical-stretch: 1;
             min-height: 140px;
-            background: Theme.panel-bg;
-            border-color: Theme.panel-border;
-            border-width: 1px;
-            border-radius: 6px;
+            background: Surface.sunken;
             ScrollView {
                 VerticalLayout {
-                    padding: 8px;
-                    spacing: 6px;
+                    padding: Space.md;
+                    spacing: Space.sm;
                     if !show-full-notices: VerticalLayout {
-                        spacing: 6px;
+                        spacing: Space.sm;
                         for row in third-party: VerticalLayout {
-                            spacing: 1px;
-                            Text { text: row.label; color: Theme.text; font-weight: 600; font-size: Theme.font-small; wrap: word-wrap; }
-                            Text { text: row.value; color: Theme.text-dim; font-size: Theme.font-small; wrap: word-wrap; }
+                            spacing: Space.xxs;
+                            Caption { text: row.label; tone: Tone.primary; font-weight: Type.semibold; wrap: word-wrap; }
+                            Caption { text: row.value; wrap: word-wrap; }
                         }
                     }
-                    if show-full-notices: Text {
-                        text: full-notices;
-                        color: Theme.text-dim;
-                        font-size: Theme.font-small;
-                        wrap: word-wrap;
-                    }
+                    if show-full-notices: Caption { text: full-notices; wrap: word-wrap; }
                 }
             }
         }
-        Text { text: credits; color: Theme.text-dim; wrap: word-wrap; font-size: Theme.font-small; vertical-stretch: 0; }
-        HorizontalBox {
+        Caption { text: credits; wrap: word-wrap; vertical-stretch: 0; }
+        HorizontalLayout {
             vertical-stretch: 0;
             alignment: end;
             Button { text: "OK"; primary: true; clicked => { root.ok-clicked(); } }

@@ -1,31 +1,60 @@
-// Settings (⌘, ; gui.md §2.13 "Settings", Pio's grouping): Appearance, Data presentation, Solver, Files,
-// Shortcuts. One window for the app. Every change calls apply(); the C++ side reads the properties into
-// gs::app::Settings, saves them and pushes them to every open document window at once.
-import { TabWidget, ComboBox, CheckBox, SpinBox, LineEdit, Button, GroupBox, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+// Settings (⌘, ; gui.md §2.13 "Settings"): tabs Appearance, Data presentation, Solver, Files, Shortcuts, in
+// the reference product's grouping (Appearance opens with the theme and the browser layout, then the colours;
+// one Data presentation tab). One window for the app. Every change calls apply(); the C++ side reads the
+// properties into gs::app::Settings, saves them and pushes them to every open window at once.
+// L4: on the design tokens (both themes); the browser layout row is a placeholder until the adaptive
+// layouts (U8).
+import { TabWidget, ComboBox, CheckBox, SpinBox, LineEdit, Button } from "std-widgets.slint";
+import {
+    Space, Size, Radius, Stroke, Border, Surface, ThemeSync, Body, Caption, Emphasis, Tone
+} from "tokens/tokens.slint";
 import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
+// One labelled row: the label in a fixed column, the control(s) after it.
 component Row inherits HorizontalLayout {
     in property <string> label;
-    spacing: 10px;
-    Text { text: label; color: Theme.text; width: 200px; vertical-alignment: center; }
+    in property <bool> enabled: true;
+    spacing: Space.lg;
+    Body {
+        text: label;
+        tone: root.enabled ? Tone.primary : Tone.muted;
+        width: Space.xxxl * 6;
+        vertical-alignment: center;
+        overflow: elide;
+    }
     @children
 }
 
-component Note inherits Text {
-    color: Theme.text-dim;
-    font-size: Theme.font-small;
+component Note inherits Caption {
     wrap: word-wrap;
 }
 
+// A control with a tooltip (a Tooltip cannot sit in a layout itself).
+component Tip inherits Rectangle {
+    in property <string> tip;
+    HorizontalLayout { @children }
+    Tooltip { text: @markdown("\{root.tip}"); }
+}
+
+// A group heading inside a tab ("Colours").
+component Heading inherits Emphasis {
+    vertical-alignment: center;
+}
+
+// The content of one tab: rows from the top, the tab's padding and row spacing.
+component TabPage inherits VerticalLayout {
+    padding: Space.lg;
+    spacing: Space.md;
+    alignment: start;
+}
+
 export component SettingsWindow inherits AppWindowBase {
-    init => { Palette.color-scheme = ColorScheme.dark; }
     title: "Settings";
-    preferred-width: 620px;
-    preferred-height: 470px;
-    min-width: 560px;
-    min-height: 420px;
-    background: Theme.window-bg;
+    preferred-width: 640px;
+    preferred-height: 520px;
+    min-width: 580px;
+    min-height: 460px;
+    background: Surface.base;
 
     callback apply();
     callback choose-library();
@@ -34,16 +63,19 @@ export component SettingsWindow inherits AppWindowBase {
     callback theme-picked(int);                // L1: 0 light, 1 dark (stored once picked; not part of apply)
 
     // Appearance
-    in-out property <int> theme-index;         // L1: 0 light, 1 dark (the migrated screens follow it)
+    in-out property <int> theme-index;         // L1: 0 light, 1 dark (every screen follows it since L4)
+    in-out property <int> layout-index: 1;     // L4: 0 auto, 1 large, 2 small (U8; shown, not editable yet)
     in-out property <int> palette-index;       // 0 classic, 1 colour-blind, 2 warm
-    in-out property <int> shading-index;       // 0 absolute, 1 relative (Pio)
-    in-out property <int> band-order-index;    // 0 aggressive first (Pio), 1 engine order
-    in-out property <int> fill-index;          // 0 range height, 1 full cell (Pio)
+    in-out property <int> heat-index;          // L4: 0 standard, 1 red-green (EV / Equity / Range maps)
+    in-out property <int> deck-index;          // L4: 0 two-colour, 1 four-colour
+    in-out property <int> shading-index;       // 0 absolute, 1 relative to the node
+    in-out property <int> band-order-index;    // 0 aggressive first, 1 engine order
+    in-out property <int> fill-index;          // 0 range height, 1 full cell
     in property <[color]> swatches;
     in property <[string]> swatch-names;
     // Data presentation
     in-out property <int> units-index;         // 0 chips, 1 % pot, 2 bb
-    in-out property <int> node-id-index;       // 0 Pio form, 1 canonical
+    in-out property <int> node-id-index;       // 0 the reference product's form, 1 canonical
     in-out property <int> refresh-index;       // 0 hover, 1 click
     in-out property <bool> folded-hands;
     // Solver
@@ -58,6 +90,7 @@ export component SettingsWindow inherits AppWindowBase {
     in property <string> solver-error;
     // Files
     in-out property <string> library-root;
+    in property <[string]> save-mode-names: ["Standard"];  // L4: the Save Solution sheet's names (C++)
     // Shortcuts
     in-out property <int> vertical-index;      // 0 ⌘ + arrows, 1 ⌃ + arrows
     in-out property <bool> number-keys;
@@ -68,47 +101,85 @@ export component SettingsWindow inherits AppWindowBase {
     in-out property <int> select-tab: 0;
     changed select-tab => { tabs.current-index = select-tab; }
 
+    ThemeSync {}
     tabs := TabWidget {
         Tab {
             title: "Appearance";
-            VerticalBox {
-                alignment: start;
-                Row { label: "Theme"; ComboBox { model: ["Light", "Dark"]; current-index <=> theme-index; selected => { root.theme-picked(self.current-index); } } }
-                Row { label: "Action colours"; ComboBox { model: ["Classic", "Colour-blind (Okabe-Ito)", "Warm"]; current-index <=> palette-index; selected => { root.apply(); } } }
+            TabPage {
+                Row {
+                    label: "Theme";
+                    ComboBox {
+                        model: ["Light", "Dark"];
+                        current-index <=> theme-index;
+                        selected => { root.theme-picked(self.current-index); }
+                    }
+                }
+                Row {
+                    label: "Browser layout";
+                    enabled: false;
+                    Tip {
+                        tip: "The Browser has one layout today (Large). Auto and Small come with the adaptive layouts in v0.2.";
+                        ComboBox { model: ["Auto", "Large", "Small"]; current-index <=> layout-index; enabled: false; }
+                    }
+                }
+                Heading { text: "Colours"; }
+                Row {
+                    label: "Action colours";
+                    ComboBox { model: ["Classic", "Colour-blind (Okabe-Ito)", "Warm"]; current-index <=> palette-index; selected => { root.apply(); } }
+                }
                 Row {
                     HorizontalLayout {
-                        spacing: 3px;
+                        spacing: Space.xxs;
                         alignment: start;
                         for c[i] in swatches: Rectangle {
-                            width: 28px;
-                            height: 16px;
-                            border-radius: 3px;
+                            width: Size.icon * 2;
+                            height: Size.icon;
+                            border-radius: Radius.chip;
+                            border-width: Stroke.hairline;
+                            border-color: Border.subtle;
                             background: c;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: i < swatch-names.length ? swatch-names[i] : "";
                             Tooltip { text: @markdown("\{i < swatch-names.length ? swatch-names[i] : ""}"); }
                         }
                     }
                 }
-                Row { label: "Size shading"; ComboBox { model: ["Absolute (by % pot)", "Relative to the node (Pio)"]; current-index <=> shading-index; selected => { root.apply(); } } }
-                Row { label: "Band order"; ComboBox { model: ["Aggressive first (Pio)", "Passive first (engine order)"]; current-index <=> band-order-index; selected => { root.apply(); } } }
-                Row { label: "Cell fill"; ComboBox { model: ["Range height", "Full cell (Pio)"]; current-index <=> fill-index; selected => { root.apply(); } } }
-                Note { text: "Per-size colour overrides are read from the settings file (appearance.palette_overrides); their editor comes with S2."; }
+                Row {
+                    label: "Size shading";
+                    ComboBox { model: ["Absolute (by % pot)", "Relative to the node"]; current-index <=> shading-index; selected => { root.apply(); } }
+                }
+                Row {
+                    label: "Band order";
+                    ComboBox { model: ["Aggressive first", "Passive first (engine order)"]; current-index <=> band-order-index; selected => { root.apply(); } }
+                }
+                Row {
+                    label: "Cell fill";
+                    ComboBox { model: ["Range height", "Full cell"]; current-index <=> fill-index; selected => { root.apply(); } }
+                }
+                Row {
+                    label: "EV, equity and range maps";
+                    ComboBox { model: ["Standard", "Red–green"]; current-index <=> heat-index; selected => { root.apply(); } }
+                }
+                Row {
+                    label: "Cards";
+                    ComboBox { model: ["Two-colour deck", "Four-colour deck"]; current-index <=> deck-index; selected => { root.apply(); } }
+                }
+                Note { text: "Per-size colour overrides are read from the settings file (appearance.palette_overrides)."; }
             }
         }
         Tab {
-            title: "Data";
-            VerticalBox {
-                alignment: start;
+            title: "Data presentation";
+            TabPage {
                 Row { label: "Units"; ComboBox { model: ["Chips", "% pot", "Big blinds"]; current-index <=> units-index; selected => { root.apply(); } } }
-                Row { label: "Combo detail refreshes on"; ComboBox { model: ["Hover", "Click (Pio option)"]; current-index <=> refresh-index; selected => { root.apply(); } } }
+                Row { label: "Combo tiles refresh on"; ComboBox { model: ["Hover", "Click"]; current-index <=> refresh-index; selected => { root.apply(); } } }
                 Row { label: "Node id"; ComboBox { model: ["Pio form (r:0:c:b18)", "Canonical (X/B18)"]; current-index <=> node-id-index; selected => { root.apply(); } } }
                 Row { CheckBox { text: "Show folded hands"; checked <=> folded-hands; toggled => { root.apply(); } } }
-                Note { text: "v0.2: real frequencies, line memory, auto-refresh while solving."; }
+                Note { text: "Coming in v0.2: real frequencies, line memory and refreshing while solving."; }
             }
         }
         Tab {
             title: "Solver";
-            VerticalBox {
-                alignment: start;
+            TabPage {
                 Row { label: "Backend"; ComboBox { model: ["hybrid (CPU + GPU)", "cpu"]; current-index <=> backend-index; selected => { root.apply(); } } }
                 Row { label: "Performance"; ComboBox { model: ["Balanced (all cores, below the UI)", "Background (other apps first)", "Max"]; current-index <=> perf-index; selected => { root.apply(); } } }
                 Row { label: "Threads (0 = profile default)"; SpinBox { minimum: 0; maximum: max-threads; value <=> threads; edited => { root.apply(); } } }
@@ -116,29 +187,35 @@ export component SettingsWindow inherits AppWindowBase {
                 Row { label: "Max iterations (0 = none)"; LineEdit { text <=> max-iterations-text; input-type: number; edited => { root.apply(); } } }
                 Row { CheckBox { text: "Suit isomorphism"; checked <=> isomorphism; toggled => { root.apply(); } } }
                 Row { label: "Memory warning above (% available)"; SpinBox { minimum: 10; maximum: 100; value <=> memory-warning; edited => { root.apply(); } } }
-                if solver-error != "": Text { text: solver-error; color: #ff8a80; }
+                if solver-error != "": Body { text: solver-error; tone: Tone.danger; wrap: word-wrap; }
                 Note { text: "Defaults for new solves; an .ispot's own engine options and targets take precedence."; }
             }
         }
         Tab {
             title: "Files";
-            VerticalBox {
-                alignment: start;
-                Row { label: "Library folder"; Text { text: library-root; color: Theme.text-dim; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; } }
-                HorizontalBox {
+            TabPage {
+                Row { label: "Library folder"; Body { text: library-root; tone: Tone.muted; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; } }
+                HorizontalLayout {
+                    spacing: Space.md;
                     alignment: end;
-                    Button { text: "Choose..."; clicked => { root.choose-library(); } }
+                    Button { text: "Choose…"; clicked => { root.choose-library(); } }
                     Button { text: "Reveal"; clicked => { root.reveal-library(); } }
                     Button { text: "Default"; clicked => { root.default-library(); } }
                 }
-                Note { text: "Spots in Trees/, ranges in Ranges/, solutions in Solutions/ (Pio-like folders)."; }
-                Row { label: "Default save mode"; ComboBox { model: ["Standard", "Full (v0.2)"]; current-index: 0; enabled: false; } }
+                Note { text: "Spots in Trees/, ranges in Ranges/, solutions in Solutions/."; }
+                Row {
+                    label: "Default save mode";
+                    enabled: false;
+                    Tip {
+                        tip: "Standard is the only save mode in v0.1; File ▸ Save Solution… lists them all.";
+                        ComboBox { model: save-mode-names; current-index: 0; enabled: false; }
+                    }
+                }
             }
         }
         Tab {
             title: "Shortcuts";
-            VerticalBox {
-                alignment: start;
+            TabPage {
                 Row { label: "Vertical browsing"; ComboBox { model: [primary-name + " + arrows", control-name + " + arrows (conflicts with Mission Control on macOS)"]; current-index <=> vertical-index; selected => { root.apply(); } } }
                 Row { CheckBox { text: "Number keys 1-9 take actions in the browser"; checked <=> number-keys; toggled => { root.apply(); } } }
                 Note { text: "Every shortcut is listed in Help ▸ Keyboard Shortcuts."; }
