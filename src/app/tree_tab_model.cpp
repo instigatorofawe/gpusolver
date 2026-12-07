@@ -38,7 +38,11 @@ FieldCheck merge(FieldCheck own, const std::vector<std::pair<std::string, FieldC
 TreeTabModel::TreeTabModel(Workspace& ws, const Settings& settings, UiPoster post)
     : ws_(ws), settings_(settings), estimator_(std::make_unique<EstimateWorker>(std::move(post))),
       fields_(size_t(kNumSetupFields)) {
-  estimator_->on_result = [this](const gs::api::Estimate& e) {
+  estimator_->on_result = [this](const std::string& spot, const gs::api::EngineOptions& opts,
+                                 const gs::api::Estimate& e) {
+    // Drop answers for superseded requests (e.g. a result arriving during the next edit's 150 ms debounce).
+    if (estimate_cache_key(spot, opts) != estimate_key_) return;
+    ws_.note_estimate(spot, opts, e);
     const gs::api::Targets t = ws_.go_targets();
     estimate_ = present_estimate(e, settings_.solver.memory_warning, &t);
     ++revision_;
@@ -91,6 +95,8 @@ void TreeTabModel::reload(std::string_view keep) {
   setup_ = SpotSetup::parse(d.spot_json, &err);
   diags_.clear();
   notes_.clear();
+  has_unmapped_error_ = false;
+  unmapped_error_.clear();
   if (setup_) {
     const gs::api::SpotCheck chk = gs::api::check_spot(d.spot_json);
     for (const auto& g : chk.diagnostics) {
@@ -102,11 +108,18 @@ void TreeTabModel::reload(std::string_view keep) {
         c.message = g.message;
         diags_.emplace_back(f, c);
       } else {
+        if (g.severity >= 2) {
+          has_unmapped_error_ = true;
+          if (unmapped_error_.empty())
+            unmapped_error_ = (g.pointer.empty() ? std::string() : g.pointer + ": ") + g.message;
+        }
         notes_.push_back(std::string(g.severity >= 2 ? "Error: " : g.severity == 1 ? "Warning: " : "Note: ") + g.message +
                          (g.pointer.empty() ? "" : "  (" + g.pointer + ")"));
       }
     }
   } else {
+    has_unmapped_error_ = true;
+    unmapped_error_ = err;
     notes_.push_back("Error: " + err);
   }
   const bool ro = read_only();
@@ -201,6 +214,18 @@ std::vector<std::string> TreeTabModel::invalid_fields() const {
   for (size_t i = 0; i < fields_.size(); ++i)
     if (fields_[i].check.state == FieldState::kError) v.emplace_back(setup_fields()[i].label);
   return v;
+}
+
+std::string TreeTabModel::build_block_reason() const {
+  std::string out;
+  for (size_t i = 0; i < fields_.size(); ++i) {
+    if (fields_[i].check.state != FieldState::kError) continue;
+    if (!out.empty()) out += "; ";
+    out += std::string(setup_fields()[i].label);
+    if (!fields_[i].check.message.empty()) out += ": " + fields_[i].check.message;
+  }
+  if (out.empty() && has_unmapped_error_) out = unmapped_error_;
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -449,8 +474,24 @@ bool TreeTabModel::paste_config(const std::string& text, std::string* message, s
     notes = r.diagnostics.size();
   }
   std::string err;
-  if (!SpotSetup::parse(spot, &err)) {
+  const auto parsed = SpotSetup::parse(spot, &err);
+  if (!parsed) {
     if (message) *message = err;
+    return false;
+  }
+  const gs::api::SpotCheck chk = gs::api::check_spot(spot);
+  std::string first_err;
+  for (const auto& d : chk.diagnostics) {
+    if (d.severity < 2) continue;
+    const std::string fid = parsed->field_for_pointer(d.pointer);
+    const FieldSpec* fs = fid.empty() ? nullptr : find_field(fid);
+    const std::string where = fs ? std::string(fs->label) : d.pointer;
+    const std::string line = where.empty() ? d.message : where + ": " + d.message;
+    if (first_err.empty()) first_err = line;
+    if (log) log->push_back("Error: " + line);
+  }
+  if (!first_err.empty()) {
+    if (message) *message = first_err;
     return false;
   }
   const bool changed = commit({}, "Paste Config", spot);
@@ -473,7 +514,7 @@ std::string TreeTabModel::spr_text() const {
 
 void TreeTabModel::request_estimate() {
   const gs::api::EngineOptions o = ws_.build_options();
-  const std::string key = seen_.spot_json + "\n" + o.engine_id + "\n" + o.engine_json;
+  const std::string key = estimate_cache_key(seen_.spot_json, o);
   if (key == estimate_key_) return;
   estimate_key_ = key;
   estimator_->request(seen_.spot_json, o);

@@ -13,6 +13,39 @@ std::string estimate_engine_id(const std::string& engine_id) {
   return engine_id.starts_with("hu_postflop") ? std::string("hu_postflop") : engine_id;
 }
 
+std::string estimate_cache_key(const std::string& spot_json, const gs::api::EngineOptions& options) {
+  return spot_json + "\n" + estimate_engine_id(options.engine_id) + "\n" + options.engine_json;
+}
+
+uint64_t estimate_host_bytes(const gs::api::Estimate& e) {
+  uint64_t total = e.bytes;
+  const auto d = nlohmann::json::parse(e.details_json.empty() ? "{}" : e.details_json, nullptr, false);
+  if (!d.is_object()) return total;
+  auto u64 = [](const nlohmann::json& obj, const char* key) -> uint64_t {
+    const auto it = obj.find(key);
+    return it != obj.end() && it->is_number_unsigned() ? it->get<uint64_t>() : 0;
+  };
+  if (const auto it = d.find("gpu"); it != d.end() && it->is_object()) {
+    const uint64_t gpu_host = u64(*it, "host_bytes");
+    if (gpu_host > 0)
+      total = std::max(total, gpu_host);
+    else
+      total += u64(*it, "host_pinned_bytes");
+  }
+  total += u64(d, "tree_bytes");
+  total += u64(d, "value_bytes");
+  total = std::max(total, u64(d, "host_bytes"));
+  return total;
+}
+
+MemoryCheck check_memory(uint64_t bytes, uint64_t available, double warn_fraction) {
+  if (available == 0) return MemoryCheck::kOk;
+  const double share = double(bytes) / double(available);
+  if (share > kMemoryRefuseFraction) return MemoryCheck::kExceeds;
+  if (share > warn_fraction) return MemoryCheck::kWarn;
+  return MemoryCheck::kOk;
+}
+
 EstimateView present_estimate(const gs::api::Estimate& e, double memory_warning, const gs::api::Targets* targets) {
   EstimateView v;
   v.warnings = e.warnings;
@@ -36,11 +69,19 @@ EstimateView present_estimate(const gs::api::Estimate& e, double memory_warning,
     v.rows.push_back({"decisions " + streets, decisions, false});
     v.rows.push_back({"boards", boards, false});
   }
-  const double share = e.bytes_available > 0 ? double(e.bytes) / double(e.bytes_available) : 0.0;
-  const bool ram_red = e.bytes_available > 0 && share > memory_warning;
-  v.rows.push_back({"memory", NumberFormat::bytes(e.bytes) + " (fp32)", ram_red});
-  if (e.bytes_available > 0)
-    v.rows.push_back({"available", NumberFormat::bytes(e.bytes_available) + (ram_red ? "  too much" : "  OK"), ram_red});
+  const uint64_t host_bytes = estimate_host_bytes(e);
+  const MemoryCheck mem = check_memory(host_bytes, e.bytes_available, memory_warning);
+  const bool ram_red = mem != MemoryCheck::kOk;
+  std::string mem_text = NumberFormat::bytes(e.bytes) + " (fp32)";
+  if (host_bytes > e.bytes) mem_text += " + host " + NumberFormat::bytes(host_bytes - e.bytes) + " = " + NumberFormat::bytes(host_bytes);
+  v.rows.push_back({"memory", std::move(mem_text), ram_red});
+  if (e.bytes_available > 0) {
+    const char* tag = mem == MemoryCheck::kExceeds
+                          ? (host_bytes > e.bytes_available ? "  exceeds RAM" : "  exceeds 95% limit")
+                          : mem == MemoryCheck::kWarn ? "  too much"
+                                                      : "  OK";
+    v.rows.push_back({"available", NumberFormat::bytes(e.bytes_available) + tag, ram_red});
+  }
   // The backend and the GPU check (eng_followups.md §1): details_json {"backend", "gpu_device", "gpu_resident",
   // "gpu_max_buffer", "fits_gpu", "gpu_used", "gpu": {"fraction", "device_bytes", "memory_available", ...}}.
   // Metal shares the RAM and has a per-buffer limit; a resident device (CUDA) holds a share of the river boards
@@ -85,9 +126,12 @@ EstimateView present_estimate(const gs::api::Estimate& e, double memory_warning,
     v.rows.push_back({"est. time", t + " (rough)", false});
   }
   v.state = ram_red || gpu_red ? EstimateView::State::kWarning : EstimateView::State::kOk;
-  v.headline = NumberFormat::bytes(e.bytes) + (ram_red ? ", too large for the available memory"
-                                               : gpu_red ? ", exceeds the GPU buffer (hybrid)"
-                                                         : ", fits");
+  v.headline = NumberFormat::bytes(host_bytes) +
+               (mem == MemoryCheck::kExceeds
+                    ? (host_bytes > e.bytes_available ? ", exceeds available memory" : ", exceeds 95% of available memory")
+                : mem == MemoryCheck::kWarn ? ", too large for the available memory"
+                : gpu_red                   ? ", exceeds the GPU buffer (hybrid)"
+                                            : ", fits");
   return v;
 }
 
@@ -134,11 +178,11 @@ bool EstimateWorker::tick(Clock::time_point now) {
     gs::api::Estimate e = gs::api::estimate(spot, options);
     --sh->running;
     if (!post) return;
-    post([weak, seq, e = std::move(e), this]() {
+    post([weak, seq, spot = std::move(spot), options = std::move(options), e = std::move(e), this]() {
       auto s = weak.lock();
       if (!s || !s->alive || s->latest.load() != seq) return;  // the worker is gone, or a newer one runs
       ++answered_;
-      if (on_result) on_result(e);
+      if (on_result) on_result(spot, options, e);
     });
   });
   return true;
