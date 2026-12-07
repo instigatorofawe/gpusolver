@@ -60,12 +60,12 @@
 //                           fine (poc_flop.rs's rule, the one before docs/design/eng_gpu_br.md): after every
 //                           iteration. predict (src/session/check_schedule.hpp): fits log(exploitability)
 //                           against log(iteration) over the checks since DCFR's last average restart
-//                           (iteration indices 1, 4, 16, 64, 256, ...: the exploitability jumps there), the
-//                           last 4 or more until they span 20% of the iterations, 2 at least; takes one
-//                           standard error off the slope, predicts from the last check, and checks again after
-//                           max(1, floor(S x the predicted iterations to that target)) iterations, at most N
-//                           and at most up to iteration 4^k before the next restart; every iteration when the
-//                           fit predicts no decrease, or 2 or fewer iterations left
+//                           (iteration indices 1, 4, 16, 64, 256, ...: the exploitability jumps there): the
+//                           last 4, and those extended back until they span 20% of the iterations; in each one
+//                           standard error off the slope, a prediction from the last check; the earlier one
+//                           counts. Checks again after max(1, floor(S x the predicted iterations to that
+//                           target)) iterations, at most N and at most up to iteration 4^k before the next
+//                           restart; every iteration when no fit decreases, or 2 or fewer iterations are left
 //   --predict-safety S      predict: the share of the predicted distance to skip (default 0.5; smaller = more
 //                           checks, a smaller miss)
 // Best-response time is measured separately and excluded from solve time; setup (tree, layout, arena,

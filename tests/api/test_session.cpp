@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -183,8 +184,8 @@ TEST(api_uuid_v7) {
 
 // The check schedule near a target (check_schedule.hpp; docs/design/eng_gpu_br.md §5): a power-law trajectory
 // is predicted exactly; the step is a share of the predicted distance, at least 1 and at most max_step; checks
-// before DCFR's last average restart (iteration indices 1, 4, 16, 64, ...) are ignored; no trend means every
-// iteration.
+// before DCFR's last average restart (iteration indices 1, 4, 16, 64, ...) are ignored; the earlier of a near
+// (last 4 checks) and a wide (span 20%) fit counts; no trend means every iteration.
 TEST(api_check_schedule_predicts_power_law) {
   using session::CheckSchedule;
   auto metric = [](uint32_t it) { return 100.0 * std::pow(double(it), -1.5); };  // 1.0 at it ~21.5
@@ -203,12 +204,13 @@ TEST(api_check_schedule_predicts_power_law) {
   CHECK_EQ(CheckSchedule::step(c, 19, 0.1), 10u);  // 0.1 at ~100: capped at max_step
   CHECK_EQ(CheckSchedule::step(c, 19, 0.1, 0.5, 30), 30u);
   CHECK_EQ(CheckSchedule::step(c, 19, 0.5, 0.25), 3u);
-  // The window: the last 4 checks when they span 20% of the iterations (an older, different trend does not
+  // The windows: the last 4 checks, which here span 20% of the iterations (an older, different trend does not
   // count) ...
   c = {{20, 1e6}, {21, 1e6}};
   for (uint32_t it : {40u, 44u, 48u, 52u}) c.push_back({it, metric(it)});
   CHECK(std::fabs(CheckSchedule::crossing(c, 52, 0.1) - 100.0) < 1e-9 * 100.0);
-  // ... else extended back until they do: 40..43 span 7.5%, so 20 and 21 count and the trend is much steeper.
+  // ... else also a wide window extended back until they do: 40..43 span 7.5%, so 20 and 21 count there and
+  // its trend is much steeper.
   c = {{20, 1e6}, {21, 1e6}};
   for (uint32_t it : {40u, 41u, 42u, 43u}) c.push_back({it, metric(it)});
   CHECK(CheckSchedule::crossing(c, 43, 0.1) < 50);
@@ -216,11 +218,24 @@ TEST(api_check_schedule_predicts_power_law) {
   CHECK(std::fabs(CheckSchedule::crossing(c, 43, 0.1) - 100.0) < 1e-9 * 100.0);  // all there is since 16
   // A noisy plateau (R1, checks after every iteration from 30; the fine rule reaches 1.5% pot at 36): the four
   // checks 30..33 alone fit a nearly flat line (a step of 9 without the standard-error margin, 4 with it); with
-  // the check at 20 (span 20%) as well the next check is the next iteration.
+  // the check at 20 the wide fit (span 20%) predicts ~36, so the next check is the next iteration.
   std::vector<CheckSchedule::Check> r1 = {{30, 1.8589}, {31, 1.9131}, {32, 1.8650}, {33, 1.7889}};
   CHECK_EQ(CheckSchedule::step(r1, 33, 1.5), 4u);
   r1.insert(r1.begin(), {20, 4.1904});
   CHECK_EQ(CheckSchedule::step(r1, 33, 1.5), 1u);
+  // A plateau, then faster (Kh8h3h deep, hybrid, checks of a bench/solve run; the fine rule reaches 0.3% pot at
+  // 347): the wide fit (from 283, span 20%) still sees the plateau and predicts 0.3% pot at ~361, a step of 10
+  // past the crossing; the near fit (317..340) predicts ~347, so the next check is at 343.
+  const std::vector<CheckSchedule::Check> kh = {
+      {281, 0.4429}, {282, 0.4484}, {283, 0.4402}, {284, 0.4342}, {285, 0.4298}, {286, 0.4275}, {287, 0.4250},
+      {288, 0.4225}, {289, 0.4201}, {290, 0.4160}, {291, 0.4171}, {292, 0.4175}, {293, 0.4155}, {294, 0.4143},
+      {295, 0.4146}, {296, 0.4143}, {297, 0.4135}, {298, 0.4135}, {299, 0.4166}, {300, 0.4183}, {301, 0.4198},
+      {302, 0.4195}, {303, 0.4204}, {305, 0.4209}, {307, 0.4194}, {309, 0.4163}, {310, 0.4155}, {312, 0.4113},
+      {313, 0.4088}, {314, 0.4073}, {315, 0.4053}, {316, 0.4024}, {317, 0.3999}, {320, 0.3920}, {330, 0.3569},
+      {340, 0.3211}};
+  CHECK(CheckSchedule::fit_crossing(std::span(kh).subspan(2), 0.3) > 360);
+  CHECK(std::fabs(CheckSchedule::crossing(kh, 340, 0.3) - 347) < 1);
+  CHECK_EQ(CheckSchedule::step(kh, 340, 0.3), 3u);
   // Flat or rising: no trend, every iteration.
   std::vector<CheckSchedule::Check> flat = {{20, 1.2}, {21, 1.2}, {22, 1.3}};
   CHECK(CheckSchedule::crossing(flat, 22, 1.0) < 0);
