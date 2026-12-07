@@ -323,7 +323,8 @@ void BrowserViews::apply_node() {
   const gs::app::BrowserModel& bm = ws_->browser();
   const gs::app::NodeValues v = gs::app::node_values(s ? &s->node() : nullptr, bm.number_format(),
                                                      s ? s->grid.seat : -1, ws_->can("nav.refresh"),
-                                                     gs::app::current_platform());
+                                                     gs::app::current_platform(),
+                                                     s ? s->nav->line : gs::api::NodeHeaderVec{});
   std::vector<NodeSeatData> seats;
   for (const auto& x : v.seats)
     seats.push_back(NodeSeatData{str(x.name), x.acting, x.shown, str(x.combos), str(x.ev), str(x.ev_pot),

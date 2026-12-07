@@ -118,7 +118,7 @@ struct NodeValues {
   // with each seat's chips in front on this street; the stacks.
   std::string heading;
   std::vector<int> board_cards;
-  std::string pot_line;     // "Pot 55 (OOP 0 · IP 18)"
+  std::string pot_line;     // "Pot 73 (OOP 0 · IP 18)" (street_chips)
   std::string stacks_line;  // "Stacks OOP 943 · IP 925"
   std::vector<NodeSeatValues> seats;
   std::string ev_header;      // "EV" / "EV (% pot)" / "EV (bb)": the column title in the current units
@@ -129,9 +129,17 @@ struct NodeValues {
   std::string refresh_tip;       // "Refresh Values (⇧⌘R): a value pass at the current iteration"
   std::string description;       // one line for screen readers
 };
-// `shown_seat` is the seat the grid shows (GridModel::seat), -1 for none.
+// `shown_seat` is the seat the grid shows (GridModel::seat), -1 for none. `line` is the navigation's line
+// (NavResult::line, root .. node): the pot line's chips in front come from it (street_chips); without it (or
+// when it ends elsewhere) the pot line has no per-seat part.
 NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int shown_seat, bool can_refresh,
-                       Platform platform = Platform::kMac);
+                       Platform platform = Platform::kMac, const gs::api::NodeHeaderVec& line = {});
+
+// Each seat's chips in front at the line's last node: what it has put in on the node's street. The street
+// began at the line's last chance node (dealing moves no chips; at a chance node the new street has none in
+// front yet) or, before any deal, at the spot root, whose `committed` holds the pre-spot share
+// (nodeview.md §1). Per seat in the node's seat order; empty for an empty line.
+std::vector<int64_t> street_chips(const gs::api::NodeHeaderVec& line);
 
 // L2 options: the suit filter's rows, one per hole card of a hand ("1st card", "2nd card"; PLO passes 4).
 // The game's hand size comes from the caller (hold'em: kHoldemHandCards).

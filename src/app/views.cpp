@@ -179,8 +179,23 @@ std::optional<ViewState> data_button_view(const ViewState& view, std::string_vie
 
 // ---- NODE values ---------------------------------------------------------------------------------------------
 
+std::vector<int64_t> street_chips(const gs::api::NodeHeaderVec& line) {
+  if (line.empty()) return {};
+  const gs::api::NodeHeader& h = line.back();
+  const gs::api::NodeHeader* start = &line.front();
+  for (size_t i = line.size(); i-- > 0;)
+    if (line[i].kind == gs::api::NodeKind::kChance) {
+      start = &line[i];
+      break;
+    }
+  std::vector<int64_t> out(h.committed.size(), 0);
+  for (size_t s = 0; s < out.size(); ++s)
+    out[s] = std::max<int64_t>(0, h.committed[s] - (s < start->committed.size() ? start->committed[s] : 0));
+  return out;
+}
+
 NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int shown_seat, bool can_refresh,
-                       Platform platform) {
+                       Platform platform, const gs::api::NodeHeaderVec& line) {
   NodeValues v;
   const Command* refresh = find_command("nav.refresh");
   const std::string sc = refresh ? shortcut_text(refresh->shortcut, platform) : std::string();
@@ -203,12 +218,15 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
   v.heading = h.kind == gs::api::NodeKind::kDecision ? seat_label(n.seats, h.actor, "Seat") + " Decision"
                                                      : panel.to_act;
   v.board_cards.assign(h.board.begin(), h.board.end());
+  // "Pot 73 (OOP 0 · IP 18)": the pot, then each seat's chips in front on this street (Pio's per-seat
+  // numbers), not the totals since the root (NodeHeader::committed).
   v.pot_line = "Pot " + panel.pot;
-  if (!h.committed.empty()) {
+  const std::vector<int64_t> chips =
+      !line.empty() && line.back().path == h.path ? street_chips(line) : std::vector<int64_t>{};
+  if (!chips.empty()) {
     v.pot_line += " (";
-    for (size_t s = 0; s < h.committed.size(); ++s)
-      v.pot_line += (s ? " · " : "") + seat_name(n.seats, int(s)) + " " +
-                    f.amount(double(h.committed[s]), double(h.pot));
+    for (size_t s = 0; s < chips.size(); ++s)
+      v.pot_line += (s ? " · " : "") + seat_name(n.seats, int(s)) + " " + f.amount(double(chips[s]), double(h.pot));
     v.pot_line += ")";
   }
   v.stacks_line = "Stacks";

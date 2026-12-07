@@ -399,18 +399,38 @@ TEST(app_views_data_buttons) {
 }
 
 TEST(app_views_node_info) {
-  // L2 node info box: heading, board cards, pot with the chips each seat has put in, stacks.
+  // L2 node info box: heading, board cards, pot with each seat's chips in front on this street, stacks.
   const api::NavResult root = test::load_nav("nav_root");
-  const NodeValues v = node_values(&root.node, NumberFormat{}, 0, true);
+  const NodeValues v = node_values(&root.node, NumberFormat{}, 0, true, Platform::kMac, root.line);
   CHECK(v.heading == "OOP (BB) Decision");
   CHECK(v.board_cards == (std::vector<int>{43, 38, 2}));
-  CHECK(v.pot_line == "Pot 55 (OOP 27 · IP 27)");
+  // The root's committed 27 / 27 is the pre-spot share: nothing is in front on the flop yet.
+  CHECK(v.pot_line == "Pot 55 (OOP 0 · IP 0)");
   CHECK(v.stacks_line == "Stacks OOP 975 · IP 975");
+  // Without the line the per-seat part is left out rather than guessed.
+  CHECK(node_values(&root.node, NumberFormat{}, 0, true).pot_line == "Pot 55");
+  // X/B18: IP has bet 18 on the flop (committed 27 / 45 since the start of the hand).
+  const api::NavResult bet = test::load_nav("nav_X_B18");
+  CHECK(node_values(&bet.node, NumberFormat{}, -1, true, Platform::kMac, bet.line).pot_line == "Pot 73 (OOP 0 · IP 18)");
+  CHECK(street_chips(bet.line) == (std::vector<int64_t>{0, 18}));
+  // The flop's chance node and the turn: the bets went into the pot, the new street has none in front.
   const api::NavResult turn = test::load_nav("nav_X_B18_C_D8d");
-  const NodeValues t = node_values(&turn.node, NumberFormat{}, -1, true);
+  const NodeValues t = node_values(&turn.node, NumberFormat{}, -1, true, Platform::kMac, turn.line);
   CHECK_EQ(t.board_cards.size(), size_t(4));
   CHECK(t.board_cards.back() == turn.node.header.board.back());
   CHECK(!t.heading.empty());
+  CHECK(t.pot_line == "Pot 91 (OOP 0 · IP 0)");
+  api::NodeHeaderVec to_chance(turn.line.begin(), turn.line.end() - 1);  // root .. X/B18/C (the deal)
+  CHECK(to_chance.back().kind == api::NodeKind::kChance);
+  CHECK(street_chips(to_chance) == (std::vector<int64_t>{0, 0}));
+  // A bet on the turn counts from the deal: the turn's first node is the baseline, not the root.
+  api::NodeHeaderVec turn_bet = turn.line;
+  api::NodeHeader b = turn_bet.back();
+  b.path += "/B30";
+  b.committed = {45, 75};
+  turn_bet.push_back(b);
+  CHECK(street_chips(turn_bet) == (std::vector<int64_t>{0, 30}));
+  CHECK(street_chips({}).empty());
 }
 
 TEST(app_views_heat_palettes) {
