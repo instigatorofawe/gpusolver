@@ -11,8 +11,8 @@ frequency, EQR and in-run value refresh; v02_wave_b.md), E10 node locking (v02_e
 E10b (bet-size provenance, set-without-lock, exact lock symmetry; v02_e8b_e10b.md). The x86 `cpu` path was
 diagnosed as DRAM-bandwidth bound (eng_cpu_x86.md). The GUI (§9) is iSolver in Slint, with S0–S2 and S3a done,
 S3b / S3c measured on macOS and the UX-2a design tokens merged (docs/design/gui.md R3.4, gui_s3b.md,
-ux_tokens.md); the layout packages L1–L4 (ui_layout_plan.md) are next. Next items and roadmap: end of §10. The sections below keep the original plan and research; the design notes in docs/design/ record what was
-built.
+ux_tokens.md); the layout packages L1–L4 (ui_layout_plan.md) are next. Next items and roadmap: end of §10. The
+sections below keep the original plan and research; the design notes in docs/design/ record what was built.
 
 ## 0. Current priority: proof of concept
 
@@ -559,7 +559,8 @@ toolkit list below is the original plan. **Layout and IP rules (user, 2026-12-07
 PioSolver's layouts for familiarity (docs/design/ui_layout_plan.md: Browser first, Pio's 3.3+ three-column
 Browser, the tree-building tab in Pio's order; gui.md decisions 16–17). We replicate structure, workflow,
 control placement and short labels; longer option text, help and docs are our own words; no Pio names, logos,
-icons, card art or screenshots in the repository, docs or app.
+icons, card art or screenshots in the repository, docs or app, except that design notes may cite Pio as the
+reference product (gui.md decision 17, ui_layout_plan.md §1.2).
 
 Goal: a native desktop GUI that follows **PioSolver's UX as closely as possible**, since that is the gold
 standard serious players already know. We emulate its workflows, layout conventions and interaction model,
