@@ -812,15 +812,33 @@ TEST(canon_textures_hand_picked_flops) {
 
 TEST(canon_textures_turn_river_and_invariance) {
   auto tex = [](const char* s) { return classify_texture(*parse_cards(s)); };
+  auto trans = [](const char* s) { return classify_transitions(*parse_cards(s)); };
+  auto tex_equal = [](const TextureInfo& a, const TextureInfo& b) {
+    return a.suitedness == b.suitedness && a.pairedness == b.pairedness &&
+           a.connectedness == b.connectedness && a.high_card == b.high_card &&
+           a.wetness == b.wetness && a.high_rank == b.high_rank &&
+           a.broadway_count == b.broadway_count && a.min_gap == b.min_gap &&
+           a.total_gap == b.total_gap && a.straight_windows_3 == b.straight_windows_3 &&
+           a.straight_windows_2 == b.straight_windows_2 && a.flags == b.flags &&
+           a.wetness_score == b.wetness_score && a.tags == b.tags;
+  };
 
-  // Turn completes flush: QsJh2h + 8h -> three-flush, turn-completes-flush.
+  // Flop has no street transitions.
+  {
+    const TransitionInfo tr = trans("QsJh2h");
+    CHECK_EQ(tr.flags, uint32_t(0));
+    CHECK(tr.tags.empty());
+  }
+
+  // Turn completes flush: QsJh2h + 8h -> three-flush (board-set) + turn-completes-flush (transition).
   {
     const TextureInfo t = tex("QsJh2h8h");
     CHECK(t.suitedness == Suitedness::kThreeFlush);
     CHECK((t.flags & kTexFlushPossible) != 0);
-    CHECK((t.flags & kTexTurnCompletesFlush) != 0);
-    CHECK((t.flags & kTexTurnAddsFlushDraw) == 0);
-    CHECK((t.flags & kTexTurnPairsBoard) == 0);
+    const TransitionInfo tr = trans("QsJh2h8h");
+    CHECK((tr.flags & kTransTurnCompletesFlush) != 0);
+    CHECK((tr.flags & kTransTurnAddsFlushDraw) == 0);
+    CHECK((tr.flags & kTransTurnPairsBoard) == 0);
   }
   // Turn adds second flush draw (double-suited 2-2): QsJh2h + 8s.
   {
@@ -828,21 +846,44 @@ TEST(canon_textures_turn_river_and_invariance) {
     CHECK(t.suitedness == Suitedness::kDoubleSuited);
     CHECK((t.flags & kTexFlushPossible) == 0);
     CHECK((t.flags & kTexFlushDrawPossible) != 0);
-    CHECK((t.flags & kTexTurnAddsFlushDraw) != 0);
-    CHECK((t.flags & kTexTurnCompletesFlush) == 0);
+    const TransitionInfo tr = trans("QsJh2h8s");
+    CHECK((tr.flags & kTransTurnAddsFlushDraw) != 0);
+    CHECK((tr.flags & kTransTurnCompletesFlush) == 0);
+  }
+  // Reviewer counterexample: QsJh2h8d vs its unordered canonical board QdJc8h2c.
+  // Board-set textures MUST be identical; street transitions differ because canonicalization
+  // sorts cards descending and loses street order.
+  {
+    const std::vector<Card> raw = *parse_cards("QsJh2h8d");
+    const CanonicalResult cb = canonicalize_board(raw, false);
+    const TextureInfo t_raw = classify_texture(raw);
+    const TextureInfo t_can = classify_texture(cb.canonical);
+    CHECK(tex_equal(t_raw, t_can));
+    CHECK_EQ(t_raw.flags, uint32_t(kTexFlushDrawPossible | kTexStraightPossible));
+
+    const TransitionInfo tr_raw = classify_transitions(raw);
+    CHECK_EQ(tr_raw.flags, uint32_t(0));
+    CHECK(tr_raw.tags.empty());
+    // Ordered canonical board preserves street boundaries so transitions match the original.
+    const CanonicalResult cb_ord = canonicalize_board(raw, true);
+    const TransitionInfo tr_ord = classify_transitions(cb_ord.canonical);
+    CHECK_EQ(tr_ord.flags, tr_raw.flags);
+    CHECK(tr_ord.tags == tr_raw.tags);
   }
   // Rainbow turn (1-1-1-1): QsJh2d + 8c -> rainbow, no flush draw.
   {
     const TextureInfo t = tex("QsJh2d8c");
     CHECK(t.suitedness == Suitedness::kRainbow);
     CHECK((t.flags & kTexFlushDrawPossible) == 0);
-    CHECK((t.flags & kTexTurnAddsFlushDraw) == 0);
+    const TransitionInfo tr = trans("QsJh2d8c");
+    CHECK((tr.flags & kTransTurnAddsFlushDraw) == 0);
   }
   // Turn pairs board & creates two-pair: AsAd7c + 7h.
   {
     const TextureInfo t = tex("AsAd7c7h");
     CHECK(t.pairedness == Pairedness::kTwoPair);
-    CHECK((t.flags & kTexTurnPairsBoard) != 0);
+    const TransitionInfo tr = trans("AsAd7c7h");
+    CHECK((tr.flags & kTransTurnPairsBoard) != 0);
   }
   // Turn quads + monotone 4-flush + four-to-straight.
   {
@@ -852,11 +893,12 @@ TEST(canon_textures_turn_river_and_invariance) {
     CHECK((mono4.flags & kTexFourToFlush) != 0);
     CHECK((mono4.flags & kTexFourToStraight) != 0);
   }
-  // River: full house, straight-on-board, river-completes-flush, four-flush, 5-flush monotone.
+  // River: full house, straight-on-board, wheel river (A-2-3-4-5), river-completes-flush, four-flush, 5-flush monotone.
   {
     const TextureInfo fh = tex("AsAd7c7h7s");
     CHECK(fh.pairedness == Pairedness::kFullHouse);
-    CHECK((fh.flags & kTexRiverPairsBoard) != 0);
+    const TransitionInfo fh_tr = trans("AsAd7c7h7s");
+    CHECK((fh_tr.flags & kTransRiverPairsBoard) != 0);
 
     const TextureInfo str = tex("Ts9h8d7c6s");
     CHECK((str.flags & kTexStraightOnBoard) != 0);
@@ -864,10 +906,29 @@ TEST(canon_textures_turn_river_and_invariance) {
     CHECK((str.flags & kTexFlushPossible) == 0);
     CHECK((str.flags & kTexFlushDrawPossible) == 0);  // river has no future street!
 
+    // Wheel river (A-2-3-4-5 across the five cards): Ace counts low for straight-on-board!
+    const TextureInfo wheel = tex("As2d3c4h5s");
+    CHECK(wheel.suitedness == Suitedness::kTwoTone);
+    CHECK(wheel.pairedness == Pairedness::kUnpaired);
+    CHECK(wheel.connectedness == Connectedness::kHighlyConnected);
+    CHECK(wheel.high_card == HighCardClass::kAceHigh);
+    CHECK_EQ(wheel.min_gap, int8_t(0));
+    CHECK_EQ(wheel.total_gap, int8_t(0));
+    CHECK_EQ(wheel.straight_windows_3, uint8_t(3));  // A2345 (5), 23456 (4), 34567 (3)
+    CHECK_EQ(wheel.straight_windows_2, uint8_t(1));  // 45678 (2)
+    CHECK((wheel.flags & kTexStraightPossible) != 0);
+    CHECK((wheel.flags & kTexFourToStraight) != 0);
+    CHECK((wheel.flags & kTexStraightOnBoard) != 0);
+    CHECK((wheel.flags & kTexFlushDrawPossible) == 0);
+    CHECK(std::find(wheel.tags.begin(), wheel.tags.end(), "straight-on-board") != wheel.tags.end());
+    const std::vector<Card> wheel_cards = *parse_cards("As2d3c4h5s");
+    CHECK(tex_equal(wheel, classify_texture(canonicalize_board(wheel_cards, false).canonical)));
+
     const TextureInfo rflush = tex("QsJh2h8d5h");
     CHECK(rflush.suitedness == Suitedness::kThreeFlush);
-    CHECK((rflush.flags & kTexRiverCompletesFlush) != 0);
-    CHECK((rflush.flags & kTexTurnCompletesFlush) == 0);
+    const TransitionInfo rf_tr = trans("QsJh2h8d5h");
+    CHECK((rf_tr.flags & kTransRiverCompletesFlush) != 0);
+    CHECK((rf_tr.flags & kTransTurnCompletesFlush) == 0);
 
     CHECK(tex("AsKsQsJs2c").suitedness == Suitedness::kFourFlush);
     CHECK(tex("AsKsQsJsTs").suitedness == Suitedness::kMonotone);
@@ -885,36 +946,53 @@ TEST(canon_textures_turn_river_and_invariance) {
     std::sort(p.begin(), p.end());
     do {
       const TextureInfo tp = classify_texture(p);
-      CHECK(tp.suitedness == t0.suitedness && tp.pairedness == t0.pairedness &&
-            tp.connectedness == t0.connectedness && tp.high_card == t0.high_card &&
-            tp.wetness == t0.wetness && tp.flags == t0.flags &&
-            tp.wetness_score == t0.wetness_score && tp.tags == t0.tags);
+      CHECK(tex_equal(tp, t0));
     } while (std::next_permutation(p.begin(), p.end()));
   }
 
-  // Strict suit-permutation invariance over all 24 permutations in S_4 for flops, turns, and rivers!
+  // Strict suit-permutation invariance over all 24 permutations in S_4 for both board-set textures
+  // and street transitions (plus flop-order invariance for transitions).
   for (const char* bs : {"QsJh2h", "Ks7d2c", "AsKsQs", "7c7d7h", "QsJh2h8h", "QsJh2h8s",
-                         "AsAd7c7h", "QsJh2h8d5h", "AsKsQsJs2c", "Ts9h8d7c6s"}) {
+                         "QsJh2h8d", "AsAd7c7h", "QsJh2h8d5h", "AsKsQsJs2c", "Ts9h8d7c6s",
+                         "As2d3c4h5s"}) {
     const std::vector<Card> base = *parse_cards(bs);
     const TextureInfo ref = classify_texture(base);
+    const TransitionInfo ref_tr = classify_transitions(base);
     for (const auto& p : all_suit_perms()) {
       std::vector<Card> pb(base.size());
       for (size_t i = 0; i < base.size(); ++i) pb[i] = permute_suit(base[i], p);
-      const TextureInfo got = classify_texture(pb);
-      CHECK(got.suitedness == ref.suitedness);
-      CHECK(got.pairedness == ref.pairedness);
-      CHECK(got.connectedness == ref.connectedness);
-      CHECK(got.high_card == ref.high_card);
-      CHECK(got.wetness == ref.wetness);
-      CHECK_EQ(got.high_rank, ref.high_rank);
-      CHECK_EQ(got.broadway_count, ref.broadway_count);
-      CHECK_EQ(got.min_gap, ref.min_gap);
-      CHECK_EQ(got.total_gap, ref.total_gap);
-      CHECK_EQ(got.straight_windows_3, ref.straight_windows_3);
-      CHECK_EQ(got.straight_windows_2, ref.straight_windows_2);
-      CHECK_EQ(got.flags, ref.flags);
-      CHECK_EQ(got.wetness_score, ref.wetness_score);
-      CHECK(got.tags == ref.tags);
+      CHECK(tex_equal(classify_texture(pb), ref));
+      const TransitionInfo got_tr = classify_transitions(pb);
+      CHECK_EQ(got_tr.flags, ref_tr.flags);
+      CHECK(got_tr.tags == ref_tr.tags);
+    }
+    // Reordering the flop cards [0..2] must not change transition tags.
+    std::vector<Card> fperm = base;
+    std::sort(fperm.begin(), fperm.begin() + 3);
+    do {
+      const TransitionInfo got_tr = classify_transitions(fperm);
+      CHECK_EQ(got_tr.flags, ref_tr.flags);
+      CHECK(got_tr.tags == ref_tr.tags);
+    } while (std::next_permutation(fperm.begin(), fperm.begin() + 3));
+  }
+
+  // Random boards (3, 4, and 5 cards): board-set texture (all fields, flags, tags) MUST be equal
+  // for a board, its unordered canonical form, its ordered canonical form, and random card shuffles.
+  std::mt19937 rng(20261206u);
+  std::array<Card, kNumCards> deck{};
+  for (int i = 0; i < kNumCards; ++i) deck[size_t(i)] = Card(i);
+  for (int n : {3, 4, 5}) {
+    for (int trial = 0; trial < 500; ++trial) {
+      std::shuffle(deck.begin(), deck.end(), rng);
+      std::vector<Card> b(deck.begin(), deck.begin() + n);
+      const TextureInfo t_raw = classify_texture(b);
+      const CanonicalResult cb_unord = canonicalize_board(b, false);
+      const CanonicalResult cb_ord = canonicalize_board(b, true);
+      CHECK(tex_equal(t_raw, classify_texture(cb_unord.canonical)));
+      CHECK(tex_equal(t_raw, classify_texture(cb_ord.canonical)));
+      std::vector<Card> shuf = b;
+      std::shuffle(shuf.begin(), shuf.end(), rng);
+      CHECK(tex_equal(t_raw, classify_texture(shuf)));
     }
   }
 }

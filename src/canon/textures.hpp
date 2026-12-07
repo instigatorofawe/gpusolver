@@ -1,5 +1,12 @@
-// Deterministic, suit-permutation-invariant board texture classification for 3-, 4- and 5-card boards.
+// Deterministic board texture classification for 3-, 4- and 5-card boards.
 // Definitions and score table: docs/design/e14_canon.md.
+//
+// Board-set textures (classify_texture / TextureInfo / TextureFlags) depend ONLY on the unordered
+// set of board cards and are strictly invariant under BOTH suit permutation (S_4) and card order.
+// Street-transition tags (classify_transitions / TransitionInfo / TransitionFlags) interpret
+// board[0..2] as flop, board[3] as turn, and board[4] as river; they are invariant under suit
+// permutation and flop-card order, and MUST be computed from an original street-ordered board,
+// never from an unordered canonical board.
 #pragma once
 
 #include <cstdint>
@@ -51,18 +58,23 @@ enum class Wetness : uint8_t {
   kWet
 };
 
+// Order-free board-set flags (invariant under suit permutation and card order).
 enum TextureFlags : uint32_t {
-  kTexFlushPossible       = 1u << 0,
-  kTexFourToFlush         = 1u << 1,
-  kTexFlushDrawPossible   = 1u << 2,
-  kTexStraightPossible    = 1u << 3,
-  kTexFourToStraight      = 1u << 4,
-  kTexStraightOnBoard     = 1u << 5,
-  kTexTurnCompletesFlush  = 1u << 6,
-  kTexTurnAddsFlushDraw   = 1u << 7,
-  kTexTurnPairsBoard      = 1u << 8,
-  kTexRiverCompletesFlush = 1u << 9,
-  kTexRiverPairsBoard     = 1u << 10
+  kTexFlushPossible     = 1u << 0,
+  kTexFourToFlush       = 1u << 1,
+  kTexFlushDrawPossible = 1u << 2,
+  kTexStraightPossible  = 1u << 3,
+  kTexFourToStraight    = 1u << 4,
+  kTexStraightOnBoard   = 1u << 5
+};
+
+// Street-transition flags (depend on street order: flop = [0..2], turn = [3], river = [4]).
+enum TransitionFlags : uint32_t {
+  kTransTurnCompletesFlush  = 1u << 0,
+  kTransTurnAddsFlushDraw   = 1u << 1,
+  kTransTurnPairsBoard      = 1u << 2,
+  kTransRiverCompletesFlush = 1u << 3,
+  kTransRiverPairsBoard     = 1u << 4
 };
 
 struct TextureInfo {
@@ -77,13 +89,25 @@ struct TextureInfo {
   int8_t total_gap = -1;           // min (hi - lo - 2) over 3 distinct ranks (Ace high/low); -1 if < 3 ranks
   uint8_t straight_windows_3 = 0;  // 5-card straight windows with >= 3 distinct board ranks
   uint8_t straight_windows_2 = 0;  // 5-card straight windows with == 2 distinct board ranks
-  uint32_t flags = 0;              // TextureFlags bitmask
+  uint32_t flags = 0;              // TextureFlags bitmask (board-set flags only)
   int32_t wetness_score = 0;       // S + C + P integer score driving `wetness`
-  std::vector<std::string> tags;   // stable lowercase tag strings for FilterSet / UI chips
+  std::vector<std::string> tags;   // stable lowercase board-set tag strings for FilterSet / UI chips
 };
 
-// Classifies a 3-, 4-, or 5-card board. Throws std::invalid_argument on invalid board size,
+struct TransitionInfo {
+  uint32_t flags = 0;             // TransitionFlags bitmask (0 on 3-card flops)
+  std::vector<std::string> tags;  // stable lowercase street-transition tag strings ("turn-*", "river-*")
+};
+
+// Classifies the unordered board-set texture of a 3-, 4-, or 5-card board. Strictly invariant under
+// both suit permutation and card order. Throws std::invalid_argument on invalid board size,
 // out-of-range card (>= 52), or duplicate card.
 TextureInfo classify_texture(std::span<const Card> board);
+
+// Classifies street-transition events (turn-*, river-*) for a street-ordered 3-, 4-, or 5-card
+// board (board[0..2] = flop, board[3] = turn, board[4] = river). Must be called on an original
+// street-ordered board, never on an unordered canonical board. Throws std::invalid_argument on
+// invalid board size, out-of-range card (>= 52), or duplicate card.
+TransitionInfo classify_transitions(std::span<const Card> ordered_board);
 
 }  // namespace gs::canon

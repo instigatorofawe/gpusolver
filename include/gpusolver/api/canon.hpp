@@ -62,7 +62,7 @@ I32Vec flop_weights() noexcept;
 int32_t flop_weight(int32_t flop_index) noexcept;
 
 // ---------------------------------------------------------------------------
-// Board texture tags (deterministic, invariant under suit permutation)
+// Board texture tags (board-set tags vs street-transition tags)
 // ---------------------------------------------------------------------------
 
 enum class Suitedness : uint8_t {
@@ -105,19 +105,25 @@ enum class Wetness : uint8_t {
   kWet
 };
 
-// Bit flags for BoardTexture::flags (unscoped bit flags, matching Fields in types.hpp).
+// Order-free board-set flags for BoardTexture::flags (unscoped bit flags, matching Fields in types.hpp).
+// Strictly invariant under both suit permutation and card order.
 enum TextureFlags : uint32_t {
-  kTexFlushPossible       = 1u << 0,
-  kTexFourToFlush         = 1u << 1,
-  kTexFlushDrawPossible   = 1u << 2,
-  kTexStraightPossible    = 1u << 3,
-  kTexFourToStraight      = 1u << 4,
-  kTexStraightOnBoard     = 1u << 5,
-  kTexTurnCompletesFlush  = 1u << 6,
-  kTexTurnAddsFlushDraw   = 1u << 7,
-  kTexTurnPairsBoard      = 1u << 8,
-  kTexRiverCompletesFlush = 1u << 9,
-  kTexRiverPairsBoard     = 1u << 10
+  kTexFlushPossible     = 1u << 0,
+  kTexFourToFlush       = 1u << 1,
+  kTexFlushDrawPossible = 1u << 2,
+  kTexStraightPossible  = 1u << 3,
+  kTexFourToStraight    = 1u << 4,
+  kTexStraightOnBoard   = 1u << 5
+};
+
+// Street-transition flags for BoardTransitions::flags (depend on street order:
+// flop = board[0..2], turn = board[3], river = board[4]).
+enum TransitionFlags : uint32_t {
+  kTransTurnCompletesFlush  = 1u << 0,
+  kTransTurnAddsFlushDraw   = 1u << 1,
+  kTransTurnPairsBoard      = 1u << 2,
+  kTransRiverCompletesFlush = 1u << 3,
+  kTransRiverPairsBoard     = 1u << 4
 };
 
 struct BoardTexture {
@@ -133,13 +139,29 @@ struct BoardTexture {
   int8_t total_gap = -1;           // min (hi - lo - 2) over 3 distinct ranks (Ace high/low); -1 if < 3 ranks
   uint8_t straight_windows_3 = 0;  // 5-card straight windows with >= 3 distinct board ranks
   uint8_t straight_windows_2 = 0;  // 5-card straight windows with == 2 distinct board ranks
-  uint32_t flags = 0;              // TextureFlags bitmask
+  uint32_t flags = 0;              // TextureFlags bitmask (board-set flags only)
   int32_t wetness_score = 0;       // S + C + P integer score driving `wetness`
-  StringVec tags;                  // stable lowercase tag strings for FilterSet / UI chips
+  StringVec tags;                  // stable lowercase board-set tag strings for FilterSet / UI chips
 };
 
-// Computes deterministic, suit-permutation-invariant texture tags for a 3-, 4- or 5-card board.
+struct BoardTransitions {
+  Status status;
+  uint32_t flags = 0;  // TransitionFlags bitmask (0 on 3-card flops)
+  StringVec tags;      // stable lowercase street-transition tag strings ("turn-*", "river-*")
+};
+
+// Computes deterministic board-set texture tags for a 3-, 4- or 5-card board.
+// Strictly invariant under BOTH suit permutation and card order: produces identical results on a
+// raw board and its canonical form (safe to cache next to spot_key v2).
 BoardTexture board_texture(const I32Vec& board) noexcept;
+
+// Computes street-transition tags ("turn-*", "river-*") interpreting ordered_board[0..2] as flop,
+// ordered_board[3] as turn, and ordered_board[4] as river (empty on 3-card flops).
+// Invariant under suit permutation and flop-card order, NOT arbitrary card order.
+// IMPORTANT: transition tags MUST be computed from the original street-ordered board, never from a
+// canonical board (canonicalize_board with kUnordered and spot_key_v2 sort all cards descending and
+// destroy street order).
+BoardTransitions board_transitions(const I32Vec& ordered_board) noexcept;
 
 // ---------------------------------------------------------------------------
 // spot_key v2 (canonical-board spot key; pure function for index rescans)

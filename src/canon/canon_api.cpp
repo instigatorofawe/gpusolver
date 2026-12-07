@@ -15,6 +15,64 @@ namespace gs::api {
 
 namespace {
 
+// Tie gs::api texture enums and flags strictly to gs::canon::textures so static_cast cannot drift.
+static_assert(static_cast<uint8_t>(Suitedness::kRainbow) == static_cast<uint8_t>(canon::Suitedness::kRainbow));
+static_assert(static_cast<uint8_t>(Suitedness::kTwoTone) == static_cast<uint8_t>(canon::Suitedness::kTwoTone));
+static_assert(static_cast<uint8_t>(Suitedness::kDoubleSuited) ==
+              static_cast<uint8_t>(canon::Suitedness::kDoubleSuited));
+static_assert(static_cast<uint8_t>(Suitedness::kThreeFlush) ==
+              static_cast<uint8_t>(canon::Suitedness::kThreeFlush));
+static_assert(static_cast<uint8_t>(Suitedness::kFourFlush) == static_cast<uint8_t>(canon::Suitedness::kFourFlush));
+static_assert(static_cast<uint8_t>(Suitedness::kMonotone) == static_cast<uint8_t>(canon::Suitedness::kMonotone));
+
+static_assert(static_cast<uint8_t>(Pairedness::kUnpaired) == static_cast<uint8_t>(canon::Pairedness::kUnpaired));
+static_assert(static_cast<uint8_t>(Pairedness::kPaired) == static_cast<uint8_t>(canon::Pairedness::kPaired));
+static_assert(static_cast<uint8_t>(Pairedness::kTwoPair) == static_cast<uint8_t>(canon::Pairedness::kTwoPair));
+static_assert(static_cast<uint8_t>(Pairedness::kTrips) == static_cast<uint8_t>(canon::Pairedness::kTrips));
+static_assert(static_cast<uint8_t>(Pairedness::kFullHouse) == static_cast<uint8_t>(canon::Pairedness::kFullHouse));
+static_assert(static_cast<uint8_t>(Pairedness::kQuads) == static_cast<uint8_t>(canon::Pairedness::kQuads));
+
+static_assert(static_cast<uint8_t>(Connectedness::kDisconnected) ==
+              static_cast<uint8_t>(canon::Connectedness::kDisconnected));
+static_assert(static_cast<uint8_t>(Connectedness::kSemiConnected) ==
+              static_cast<uint8_t>(canon::Connectedness::kSemiConnected));
+static_assert(static_cast<uint8_t>(Connectedness::kConnected) ==
+              static_cast<uint8_t>(canon::Connectedness::kConnected));
+static_assert(static_cast<uint8_t>(Connectedness::kHighlyConnected) ==
+              static_cast<uint8_t>(canon::Connectedness::kHighlyConnected));
+
+static_assert(static_cast<uint8_t>(HighCardClass::kAceHigh) ==
+              static_cast<uint8_t>(canon::HighCardClass::kAceHigh));
+static_assert(static_cast<uint8_t>(HighCardClass::kKingHigh) ==
+              static_cast<uint8_t>(canon::HighCardClass::kKingHigh));
+static_assert(static_cast<uint8_t>(HighCardClass::kQueenHigh) ==
+              static_cast<uint8_t>(canon::HighCardClass::kQueenHigh));
+static_assert(static_cast<uint8_t>(HighCardClass::kJackHigh) ==
+              static_cast<uint8_t>(canon::HighCardClass::kJackHigh));
+static_assert(static_cast<uint8_t>(HighCardClass::kTenHigh) ==
+              static_cast<uint8_t>(canon::HighCardClass::kTenHigh));
+static_assert(static_cast<uint8_t>(HighCardClass::kLow) == static_cast<uint8_t>(canon::HighCardClass::kLow));
+
+static_assert(static_cast<uint8_t>(Wetness::kDry) == static_cast<uint8_t>(canon::Wetness::kDry));
+static_assert(static_cast<uint8_t>(Wetness::kMedium) == static_cast<uint8_t>(canon::Wetness::kMedium));
+static_assert(static_cast<uint8_t>(Wetness::kWet) == static_cast<uint8_t>(canon::Wetness::kWet));
+
+static_assert(static_cast<uint32_t>(kTexFlushPossible) == static_cast<uint32_t>(canon::kTexFlushPossible));
+static_assert(static_cast<uint32_t>(kTexFourToFlush) == static_cast<uint32_t>(canon::kTexFourToFlush));
+static_assert(static_cast<uint32_t>(kTexFlushDrawPossible) == static_cast<uint32_t>(canon::kTexFlushDrawPossible));
+static_assert(static_cast<uint32_t>(kTexStraightPossible) == static_cast<uint32_t>(canon::kTexStraightPossible));
+static_assert(static_cast<uint32_t>(kTexFourToStraight) == static_cast<uint32_t>(canon::kTexFourToStraight));
+static_assert(static_cast<uint32_t>(kTexStraightOnBoard) == static_cast<uint32_t>(canon::kTexStraightOnBoard));
+
+static_assert(static_cast<uint32_t>(kTransTurnCompletesFlush) ==
+              static_cast<uint32_t>(canon::kTransTurnCompletesFlush));
+static_assert(static_cast<uint32_t>(kTransTurnAddsFlushDraw) ==
+              static_cast<uint32_t>(canon::kTransTurnAddsFlushDraw));
+static_assert(static_cast<uint32_t>(kTransTurnPairsBoard) == static_cast<uint32_t>(canon::kTransTurnPairsBoard));
+static_assert(static_cast<uint32_t>(kTransRiverCompletesFlush) ==
+              static_cast<uint32_t>(canon::kTransRiverCompletesFlush));
+static_assert(static_cast<uint32_t>(kTransRiverPairsBoard) == static_cast<uint32_t>(canon::kTransRiverPairsBoard));
+
 bool to_cards(const I32Vec& in, std::vector<Card>& out, Status& st) {
   out.clear();
   out.reserve(in.size());
@@ -152,6 +210,26 @@ BoardTexture board_texture(const I32Vec& board) noexcept {
     out.status = {Code::kInternal, std::string("board_texture failed: ") + e.what(), ""};
   } catch (...) {
     out.status = {Code::kInternal, "board_texture failed", ""};
+  }
+  return out;
+}
+
+BoardTransitions board_transitions(const I32Vec& ordered_board) noexcept {
+  BoardTransitions out;
+  try {
+    std::vector<Card> cards;
+    if (!to_cards(ordered_board, cards, out.status)) return out;
+    canon::TransitionInfo t = canon::classify_transitions(cards);
+    out.flags = t.flags;
+    out.tags = std::move(t.tags);
+  } catch (const std::invalid_argument& e) {
+    out.status = {Code::kInvalidArgument, e.what(), ""};
+  } catch (const std::bad_alloc&) {
+    out.status = {Code::kOutOfMemory, "out of memory", ""};
+  } catch (const std::exception&) {
+    out.status = {Code::kInternal, "board_transitions failed", ""};
+  } catch (...) {
+    out.status = {Code::kInternal, "board_transitions failed", ""};
   }
   return out;
 }

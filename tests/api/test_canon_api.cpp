@@ -137,10 +137,43 @@ TEST(api_canon_board_texture) {
         s3p.connectedness == s3.connectedness && s3p.high_card == s3.high_card &&
         s3p.wetness == s3.wetness && s3p.flags == s3.flags && s3p.tags == s3.tags);
 
+  // Order-free board-set texture matches on a turn board and its canonical form (QsJh2h8d vs QdJc8h2c),
+  // while board_transitions() captures street-ordered turn/river events separately.
+  const I32Vec turn_raw = cards_i32("QsJh2h8d");
+  const CanonicalBoard turn_can = canonicalize_board(turn_raw, BoardOrder::kUnordered);
+  CHECK(turn_can.status.ok());
+  const BoardTexture tt_raw = board_texture(turn_raw);
+  const BoardTexture tt_can = board_texture(turn_can.canonical);
+  CHECK(tt_raw.status.ok() && tt_can.status.ok());
+  CHECK(tt_raw.flags == tt_can.flags && tt_raw.tags == tt_can.tags);
+
+  const BoardTransitions tr_flop = board_transitions(cards_i32("QsJh2h"));
+  CHECK(tr_flop.status.ok() && tr_flop.flags == 0 && tr_flop.tags.empty());
+  const BoardTransitions tr_turn = board_transitions(turn_raw);
+  CHECK(tr_turn.status.ok() && tr_turn.flags == 0 && tr_turn.tags.empty());
+  const BoardTransitions tr_turn_fd = board_transitions(cards_i32("QsJh2h8s"));
+  CHECK(tr_turn_fd.status.ok() && (tr_turn_fd.flags & kTransTurnAddsFlushDraw) != 0);
+  const BoardTransitions tr_riv = board_transitions(cards_i32("QsJh2h8d5h"));
+  CHECK(tr_riv.status.ok() && (tr_riv.flags & kTransRiverCompletesFlush) != 0);
+
+  // Wheel river case through the facade (A-2-3-4-5 across the five cards).
+  const BoardTexture wheel = board_texture(cards_i32("As2d3c4h5s"));
+  CHECK(wheel.status.ok());
+  CHECK((wheel.flags & kTexStraightOnBoard) != 0);
+  CHECK((wheel.flags & kTexFourToStraight) != 0);
+  CHECK(wheel.connectedness == Connectedness::kHighlyConnected);
+  const CanonicalBoard wheel_can = canonicalize_board(cards_i32("As2d3c4h5s"));
+  CHECK(wheel_can.status.ok());
+  const BoardTexture wheel_c = board_texture(wheel_can.canonical);
+  CHECK(wheel_c.status.ok() && wheel_c.flags == wheel.flags && wheel_c.tags == wheel.tags);
+
   // Error paths.
   CHECK(!board_texture({0, 1}).status.ok());
   CHECK(!board_texture({5, 5, 10}).status.ok());
   CHECK(!board_texture({0, 1, 99}).status.ok());
+  CHECK(!board_transitions({0, 1}).status.ok());
+  CHECK(!board_transitions({5, 5, 10}).status.ok());
+  CHECK(!board_transitions({0, 1, 99}).status.ok());
 }
 
 TEST(api_canon_spot_key_v2_isomorphism_and_v1_preserved) {

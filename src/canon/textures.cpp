@@ -82,22 +82,29 @@ const char* wetness_tag(Wetness w) {
   return "";
 }
 
-}  // namespace
-
-TextureInfo classify_texture(std::span<const Card> board) {
+void validate_board(std::span<const Card> board) {
   const size_t n = board.size();
   if (n < 3 || n > 5) {
     throw std::invalid_argument("board must have 3, 4, or 5 cards (got " + std::to_string(n) + ")");
   }
   CardMask seen = 0;
+  for (Card c : board) {
+    if (c >= kNumCards) throw std::invalid_argument("card index out of range (>= 52)");
+    if (has_card(seen, c)) throw std::invalid_argument("duplicate card on board");
+    seen |= card_bit(c);
+  }
+}
+
+}  // namespace
+
+TextureInfo classify_texture(std::span<const Card> board) {
+  validate_board(board);
+  const size_t n = board.size();
   std::array<uint8_t, 4> suit_cnt{};
   std::array<uint8_t, 13> rank_cnt{};
   uint16_t rank_mask = 0;
 
   for (Card c : board) {
-    if (c >= kNumCards) throw std::invalid_argument("card index out of range (>= 52)");
-    if (has_card(seen, c)) throw std::invalid_argument("duplicate card on board");
-    seen |= card_bit(c);
     ++suit_cnt[size_t(suit_of(c))];
     ++rank_cnt[size_t(rank_of(c))];
     rank_mask |= uint16_t(1u << rank_of(c));
@@ -125,31 +132,6 @@ TextureInfo classify_texture(std::span<const Card> board) {
   if (sc[0] >= 3) out.flags |= kTexFlushPossible;
   if (sc[0] >= 4) out.flags |= kTexFourToFlush;
   if (n < 5 && sc[0] >= 2) out.flags |= kTexFlushDrawPossible;
-
-  // Street-transition flags (flop = board[0..2], turn = board[3], river = board[4]).
-  if (n >= 4) {
-    std::array<uint8_t, 4> flop_sc{};
-    uint16_t flop_rm = 0;
-    for (int i = 0; i < 3; ++i) {
-      ++flop_sc[size_t(suit_of(board[size_t(i)]))];
-      flop_rm |= uint16_t(1u << rank_of(board[size_t(i)]));
-    }
-    const int ts = suit_of(board[3]);
-    const int tr = rank_of(board[3]);
-    if (flop_sc[size_t(ts)] == 2) out.flags |= kTexTurnCompletesFlush;
-    if (flop_sc[size_t(ts)] == 1) out.flags |= kTexTurnAddsFlushDraw;
-    if ((flop_rm >> tr) & 1u) out.flags |= kTexTurnPairsBoard;
-
-    if (n == 5) {
-      std::array<uint8_t, 4> turn_sc = flop_sc;
-      ++turn_sc[size_t(ts)];
-      const uint16_t turn_rm = uint16_t(flop_rm | (1u << tr));
-      const int rs = suit_of(board[4]);
-      const int rr = rank_of(board[4]);
-      if (turn_sc[size_t(rs)] == 2) out.flags |= kTexRiverCompletesFlush;
-      if ((turn_rm >> rr) & 1u) out.flags |= kTexRiverPairsBoard;
-    }
-  }
 
   // ---- Pairedness ----
   std::array<uint8_t, 13> rc = rank_cnt;
@@ -267,8 +249,8 @@ TextureInfo classify_texture(std::span<const Card> board) {
     out.wetness = Wetness::kWet;
   }
 
-  // ---- Stable lowercase tag strings ----
-  out.tags.reserve(12);
+  // ---- Stable lowercase board-set tag strings ----
+  out.tags.reserve(11);
   out.tags.emplace_back(suitedness_tag(out.suitedness));
   out.tags.emplace_back(pairedness_tag(out.pairedness));
   out.tags.emplace_back(connectedness_tag(out.connectedness));
@@ -280,12 +262,44 @@ TextureInfo classify_texture(std::span<const Card> board) {
   if (out.flags & kTexStraightPossible) out.tags.emplace_back("straight-possible");
   if (out.flags & kTexFourToStraight) out.tags.emplace_back("four-to-straight");
   if (out.flags & kTexStraightOnBoard) out.tags.emplace_back("straight-on-board");
-  if (out.flags & kTexTurnCompletesFlush) out.tags.emplace_back("turn-completes-flush");
-  if (out.flags & kTexTurnAddsFlushDraw) out.tags.emplace_back("turn-adds-flush-draw");
-  if (out.flags & kTexTurnPairsBoard) out.tags.emplace_back("turn-pairs-board");
-  if (out.flags & kTexRiverCompletesFlush) out.tags.emplace_back("river-completes-flush");
-  if (out.flags & kTexRiverPairsBoard) out.tags.emplace_back("river-pairs-board");
 
+  return out;
+}
+
+TransitionInfo classify_transitions(std::span<const Card> ordered_board) {
+  validate_board(ordered_board);
+  TransitionInfo out;
+  const size_t n = ordered_board.size();
+  if (n < 4) return out;
+
+  std::array<uint8_t, 4> flop_sc{};
+  uint16_t flop_rm = 0;
+  for (int i = 0; i < 3; ++i) {
+    ++flop_sc[size_t(suit_of(ordered_board[size_t(i)]))];
+    flop_rm |= uint16_t(1u << rank_of(ordered_board[size_t(i)]));
+  }
+  const int ts = suit_of(ordered_board[3]);
+  const int tr = rank_of(ordered_board[3]);
+  if (flop_sc[size_t(ts)] == 2) out.flags |= kTransTurnCompletesFlush;
+  if (flop_sc[size_t(ts)] == 1) out.flags |= kTransTurnAddsFlushDraw;
+  if ((flop_rm >> tr) & 1u) out.flags |= kTransTurnPairsBoard;
+
+  if (n == 5) {
+    std::array<uint8_t, 4> turn_sc = flop_sc;
+    ++turn_sc[size_t(ts)];
+    const uint16_t turn_rm = uint16_t(flop_rm | (1u << tr));
+    const int rs = suit_of(ordered_board[4]);
+    const int rr = rank_of(ordered_board[4]);
+    if (turn_sc[size_t(rs)] == 2) out.flags |= kTransRiverCompletesFlush;
+    if ((turn_rm >> rr) & 1u) out.flags |= kTransRiverPairsBoard;
+  }
+
+  out.tags.reserve(5);
+  if (out.flags & kTransTurnCompletesFlush) out.tags.emplace_back("turn-completes-flush");
+  if (out.flags & kTransTurnAddsFlushDraw) out.tags.emplace_back("turn-adds-flush-draw");
+  if (out.flags & kTransTurnPairsBoard) out.tags.emplace_back("turn-pairs-board");
+  if (out.flags & kTransRiverCompletesFlush) out.tags.emplace_back("river-completes-flush");
+  if (out.flags & kTransRiverPairsBoard) out.tags.emplace_back("river-pairs-board");
   return out;
 }
 
