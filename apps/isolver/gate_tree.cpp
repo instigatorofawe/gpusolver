@@ -973,7 +973,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     hover_class("AKs");
     return true;
   });
-  // A suited class (2 x 2) and an offsuit one (4 x 3, a column per suit of the ace), both themes.
+  // A suited class (2 x 2) and an offsuit one (3 x 4, a row per suit of the ace), both themes.
   add("l4-sheet-tiles-suited", [=] {
     if (!alive()) return true;
     if (waited() < 2) return false;
@@ -994,7 +994,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     if (waited() < 2) return false;
     std::string d;
-    const bool ok = sheet_tiles_ok("AKo", "AsKh", "AhKs", &d) && tree().get_sheet_tiles()->row_count() == 12;
+    const bool ok = sheet_tiles_ok("AKo", "AsKh", "AsKd", &d) && tree().get_sheet_tiles()->row_count() == 12;
     record("l4-sheet-tiles-offsuit", ok, d);
     shot_light("l4_range_editor_offsuit");
     return true;

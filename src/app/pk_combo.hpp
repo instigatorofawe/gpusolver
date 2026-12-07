@@ -83,12 +83,17 @@ std::string combo_table_tsv(const ComboTable& t);
 // The hovered (or pinned) class as one small tile per combo, every combo at once (no paging; user decision at
 // the L2 + L4 integration): the cards, the combo's strategy bar (strategy views at the acting seat) or its
 // heat colour (value views), and a few short lines of numbers. The grid's shape is tile_grid(count): suited
-// 2 x 2, pairs 3 x 2, offsuit 4 x 3. Tile order: tile_slot().
+// 2 x 2, pairs 3 x 2, offsuit 3 x 4 (columns x rows, as the reference product's 3.8 browser). Tile order:
+// tile_slot().
 
-// Columns and rows of a tile grid holding `count` tiles in one view: rows = floor(√count), columns =
-// ceil(count / rows), so the grid is as square as it can be and wider than tall (4 → 2 x 2, 6 → 3 x 2, 12 →
-// 4 x 3, 16 → 4 x 4, 24 → 6 x 4). It depends only on the class's combo count, so a hand space with larger
-// classes (PLO) gets its own shape here, not in the UI. count <= 0 gives 0 x 0.
+// Columns and rows of a tile grid holding `count` tiles in one view: columns = ceil(√count), but at most
+// kTileMaxColumns, and as many rows as the count needs (4 → 2 x 2, 6 → 3 x 2, 12 → 3 x 4, 9 → 3 x 3, 24 → 3 x
+// 8). The cap keeps a tile about a third of the panel wide, room for one line of numbers ("Bet 18  52%") beside
+// the swatch; a taller grid only costs lines per tile, which the tile folds into "+N". The shape depends only
+// on the class's combo count, never on a hand kind or the 13 x 13 grid. A hand space with many combos per
+// class (PLO: hundreds) needs another view (scrolling or summarised tiles), not a bigger grid here; count <= 0
+// gives 0 x 0.
+inline constexpr int kTileMaxColumns = 3;
 struct TileGrid {
   int columns = 0, rows = 0;
   bool operator==(const TileGrid&) const = default;
@@ -106,11 +111,11 @@ struct TileLine {
   std::string short_label;  // "B18", "X", "EV", "Eq", "W"
 };
 
-// A combo's place among its class's tiles (a sort key; the tiles fill tile_grid() row by row). Suited combos
-// and pairs follow the suit matrix (the high card's suit ♠ ♥ ♦ ♣, then the low card's). Offsuit combos are
-// grouped by the high card's suit, in columns: the key is (the low card's suit among the other three) x 4 +
-// (the high card's suit), so in the 4 x 3 grid each column is one suit of the high card (A♠J♥ A♥J♠ A♦J♠ A♣J♠
-// / A♠J♦ A♥J♦ A♦J♥ A♣J♥ / …). The Browser's tiles and the range editor's share it.
+// A combo's place among its class's tiles (a sort key; the tiles fill tile_grid() row by row), as the reference
+// product lays them out. Suited: ♠♠ ♥♥ / ♦♦ ♣♣. Pairs: by the second suit, then the first (Q♠Q♥ Q♠Q♦ Q♥Q♦ /
+// Q♠Q♣ Q♥Q♣ Q♦Q♣). Offsuit: one row per suit of the high card (♠ ♥ ♦ ♣), its columns the low card's other
+// three suits in that order (A♠J♥ A♠J♦ A♠J♣ / A♥J♠ A♥J♦ A♥J♣ / …). The Browser's tiles and the range editor's
+// share it.
 int tile_slot(int combo);
 
 struct ComboTile {

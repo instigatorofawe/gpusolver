@@ -450,19 +450,20 @@ TEST(app_tree_range_sheet_l4_select_all_and_tiles) {
   for (const auto& x : p) blocked += x.blocked ? 1 : 0;
   CHECK_EQ(blocked, 3);  // Qs is on the board
   CHECK_EQ(s.combo_tiles(ako).size(), size_t(12));
-  // The Browser's tile order (tile_slot): ♠♠ ♥♥ ♦♦ ♣♣; the offsuit tiles in columns of the ace's suit.
+  // The Browser's tile order (tile_slot): ♠♠ ♥♥ ♦♦ ♣♣; the offsuit tiles in rows of the ace's suit.
   for (size_t i = 0; i < t.size(); ++i) CHECK_EQ(card_suit(t[i].cards[0]), 3 - int(i));
   {
     const auto o = s.combo_tiles(ako);
     for (size_t i = 1; i < o.size(); ++i) CHECK(tile_slot(o[i - 1].combo) < tile_slot(o[i].combo));
-    CHECK(card_suit(o[1].cards[0]) == 2 && card_suit(o[1].cards[1]) == 3);  // A♥K♠
+    CHECK(card_suit(o[1].cards[0]) == 3 && card_suit(o[1].cards[1]) == 1);  // A♠K♦
+    CHECK(card_suit(o[3].cards[0]) == 2 && card_suit(o[3].cards[1]) == 3);  // A♥K♠ opens the second row
   }
   CHECK(s.combo_tiles(-1).empty() && s.combo_tiles(kNumClasses).empty());
   // Every combo at once in the shared tile grid (the Browser's rule): suited 2 x 2, pair 3 x 2,
-  // offsuit 4 x 3.
+  // offsuit 3 x 4 (columns x rows).
   CHECK(tile_grid(int(t.size())) == (TileGrid{2, 2}));
   CHECK(tile_grid(int(p.size())) == (TileGrid{3, 2}));
-  CHECK(tile_grid(int(s.combo_tiles(ako).size())) == (TileGrid{4, 3}));
+  CHECK(tile_grid(int(s.combo_tiles(ako).size())) == (TileGrid{3, 4}));
   // A whole range from a file or the clipboard: one undo step, the box shows it formatted.
   const uint32_t rev = s.text_revision();
   CHECK(s.replace_text("QQ,KK,AA", "Load Range").ok());

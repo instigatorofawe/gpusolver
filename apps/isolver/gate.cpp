@@ -1507,7 +1507,7 @@ void Gate::build_steps() {
     return true;
   });
   // Combo tiles: every combo of the hovered class in one grid (user decision at the L2 + L4 integration), in
-  // the app core's shape (gs::app::tile_grid: suited 2 x 2, pair 3 x 2, offsuit 4 x 3). Hover a class of each
+  // the app core's shape (gs::app::tile_grid: suited 2 x 2, pair 3 x 2, offsuit 3 x 4). Hover a class of each
   // kind in the acting range; each tile (ViewsProbe kTile0 + i, as laid out) must lie inside the tiles panel
   // and not overlap another. Then ⌥: the tiles stay on the class while the pointer moves to another one.
   for (const gs::app::ClassKind kind :
@@ -1543,11 +1543,28 @@ void Gate::build_steps() {
           overlaps +=
               rects[a].x + rects[a].w > rects[b].x + 0.5f && rects[b].x + rects[b].w > rects[a].x + 0.5f &&
               rects[a].y + rects[a].h > rects[b].y + 0.5f && rects[b].y + rects[b].h > rects[a].y + 0.5f;
+      // The reference product's order, read off the tiles' cards: offsuit one row per suit of the high card
+      // (A♠K♥ A♠K♦ A♠K♣ / A♥K♠ …), pairs by the second suit (Q♠Q♥ Q♠Q♦ Q♥Q♦ / Q♠Q♣ …), suited ♠ ♥ / ♦ ♣.
+      auto card = [&](int i, int k) {
+        const auto t = v.get_tiles()->row_data(size_t(i));
+        const auto c = t && size_t(k) < t->cards->row_count() ? t->cards->row_data(size_t(k)) : std::nullopt;
+        return c ? std::string(c->text) : std::string("?");
+      };
+      std::string first_row;
+      for (int i = 0; i < n && i < g.columns; ++i) first_row += (i ? " " : "") + card(i, 0) + card(i, 1);
+      bool order = n == want && n >= 4;
+      if (order && kn == "offsuit")
+        for (int i = 0; i < n; ++i) order = order && card(i, 0) == card((i / g.columns) * g.columns, 0) &&
+                                            (i % g.columns != 0 || i == 0 || card(i, 0) != card(i - 1, 0));
+      if (order && kn == "pair")  // Q♠Q♥ Q♠Q♦ Q♥Q♦: the second card's suit rises along the first row
+        order = card(0, 0) == card(1, 0) && card(2, 0) == card(0, 1) && card(1, 1) == card(2, 1);
+      if (order && kn == "suited") order = card(0, 0) != card(1, 0) && card(1, 0) != card(2, 0);
       const bool ok = l2_cell >= 0 && std::string(v.get_tiles_title()) == name && n == want &&
                       v.get_tiles_columns() == g.columns && v.get_tiles_rows() == g.rows && inside == n &&
-                      overlaps == 0;
+                      overlaps == 0 && order;
       record("l2-tiles-" + kn, ok,
-             "hover " + name + " -> " + std::to_string(n) + " tiles of " + std::to_string(want) + " in " +
+             "hover " + name + " -> first row " + first_row + (order ? "" : " (WRONG order)") + ", " +
+                 std::to_string(n) + " tiles of " + std::to_string(want) + " in " +
                  std::to_string(v.get_tiles_columns()) + " x " + std::to_string(v.get_tiles_rows()) +
                  " (core " + std::to_string(g.columns) + " x " + std::to_string(g.rows) + "), " +
                  std::to_string(inside) + " inside the panel " + std::to_string(int(panel.width)) + " x " +
@@ -1670,7 +1687,7 @@ void Gate::build_steps() {
         {"tiles_suited", "view.data:strategy", "-", int(gs::app::ClassKind::kSuited)},
         {"tiles_pair", "view.data:strategy", "-", int(gs::app::ClassKind::kPair)},
         {"tiles_offsuit", "view.data:strategy", "-", int(gs::app::ClassKind::kOffsuit)},
-        // The smallest tiles (offsuit, 4 x 3) with the longest lines: each action's frequency and EV, and a
+        // The smallest tiles (offsuit, 3 x 4) with the longest lines: each action's frequency and EV, and a
         // node facing a bet (Fold, Call), where the EV line goes to "+N".
         {"tiles_strategy_ev", "view.data:strategy_ev", "-", int(gs::app::ClassKind::kOffsuit)},
         {"tiles_facing", "view.data:strategy_ev", "X/B18", int(gs::app::ClassKind::kOffsuit)},

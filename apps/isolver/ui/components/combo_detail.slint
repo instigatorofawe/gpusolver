@@ -9,7 +9,7 @@
 //
 // L2 ComboTiles: the hovered class as one tile per combo (ui_layout_plan.md §3.2, Pio's hover tiles), every
 // combo at once in the grid the app core chooses (`columns` x `rows`, gs::app::tile_grid(): suited 2 x 2,
-// pairs 3 x 2, offsuit 4 x 3): the cards, the combo's strategy bar or heat colour, and short lines of numbers.
+// pairs 3 x 2, offsuit 3 x 4): the cards, the combo's strategy bar or heat colour, and short lines of numbers.
 // Tiles shrink to fit the panel; small tiles step down the type scale, then show as many lines as fit and a
 // "+N" mark for the rest (the tooltip and the accessible text carry them all). gs::app::combo_tiles().
 // Both on the design tokens (ux_tokens.md).
@@ -290,10 +290,12 @@ export component ComboDetail inherits Rectangle {
 }
 
 // One tile: the cards on a small face, the strategy bar (or the heat fill), the lines. Its size is set by
-// ComboTiles; the content adapts: Body type when every line fits at that size, else Caption; then as many
-// lines as fit, and "+N" after the cards for the lines left out (the tooltip lists them all). Each line shows
-// its label when label and value fit side by side (measured at the tile's type size), else the short label,
-// else (an action's line) the swatch alone.
+// ComboTiles; the content adapts: Body type when every line fits at that size, else Caption; a tile too short
+// for every line leaves the strategy bar out when that shows more lines (the lines' swatches and frequencies
+// carry the mix; the 3 x 4 offsuit tiles at the default window size); then as many lines as fit, and "+N"
+// after the cards for the lines left out (the tooltip lists them all). Each line shows its label when label and
+// value fit side by side (measured at the tile's type size), else the short label, else (an action's line) the
+// swatch alone.
 component ComboTile inherits Rectangle {
     in property <ComboTileData> tile;
     // How each line fits, for the gate's probes when `report` is on: 1 the label, 2 the short label, 3 the
@@ -318,8 +320,14 @@ component ComboTile inherits Rectangle {
     property <length> line-h: large ? Type.line-body : Type.line-caption;
     property <length> type-size: large ? Type.body : Type.caption;
     property <length> chip-h: line-h + 2 * gap;
-    property <length> bar-h: has-bar ? (large ? Space.lg : Space.sm) : 0px;
-    property <int> fit: Math.max(0, Math.floor((root.height - 2 * pad - chip-h - gap - (has-bar ? bar-h + gap : 0px)) / line-h));
+    property <length> bar-want: large ? Space.lg : Space.sm;
+    property <length> lines-room: root.height - 2 * pad - chip-h - gap;
+    property <int> fit-with-bar: Math.max(0, Math.floor((lines-room - bar-want - gap) / line-h));
+    property <int> fit-without-bar: Math.max(0, Math.floor(lines-room / line-h));
+    property <bool> show-bar: has-bar && (fit-with-bar >= tile.lines.length
+        || Math.min(fit-without-bar, tile.lines.length) == Math.min(fit-with-bar, tile.lines.length));
+    property <length> bar-h: show-bar ? bar-want : 0px;
+    property <int> fit: show-bar ? fit-with-bar : fit-without-bar;
     property <int> shown: Math.min(fit, tile.lines.length);
     property <int> hidden: tile.lines.length - shown;
     VerticalLayout {
@@ -354,7 +362,7 @@ component ComboTile inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        if has-bar: StrategyCell {
+        if show-bar: StrategyCell {
             height: bar-h;
             bands: tile.bands;
             border-radius: Radius.chip;
