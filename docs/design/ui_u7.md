@@ -257,15 +257,19 @@ axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 t
 
 ### 3.3 Results
 
-| Check | macOS (arm64) | Linux arm64 (Docker 24.04) |
+| Check | macOS (arm64, this Mac) | Linux arm64 (Docker, Ubuntu 24.04, Xvfb) |
 |---|---|---|
-| Build, no new warnings | yes | see the final report |
-| `ctest -R "gpusolver_app\|isolver"` | 17 / 17 | see the final report |
-| full ctest | 29 / 29 (schema validate skipped, as before) | n/a |
-| token lint `--strict` | OK, baseline unchanged | n/a |
-| gate, stub engine | 0 failures | see the final report |
-| e2e, stub engine | 0 failures | see the final report |
-| e2e, real engine | 0 failures (macOS only, this Mac) | n/a |
+| Build, no new warnings | yes | yes (Slint's own Cargo manifest warning only, as before) |
+| `ctest -R "gpusolver_app\|isolver"` | 17 / 17 | 17 / 17 |
+| full ctest | 29 / 29 (schema validate skipped, as before) | not run |
+| token lint `--strict` | OK, layout_px 117 (unchanged) | OK |
+| smoke | not run (`--gate` covers it) | PASS |
+| gate, stub engine | 0 failures | 0 failures (127 s) |
+| e2e, stub engine | 0 failures | 0 failures |
+| e2e, real engine | 0 failures | 0 failures |
+
+`u7-cost` on Linux: `range_explorer` 46 µs and `range_graph` 245 µs. The macOS in-app figure (4–5 ms) is
+higher than both the unit fixture there and Linux. It was not investigated further (backlog U7-b5).
 
 ## 4. Where preflop and PLO plug in
 
@@ -297,6 +301,7 @@ axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 t
 | T10 | Faceted counts as an option | 0.03 |
 | U7-b1 | Dashed stale EV curves (needs a dash-capable path or segmenting) | 0.02 |
 | U7-b2 | PLO: hand text in filter expressions and the four-card suit rule (`FilterTerm::kCombos`, `suits_pass`) | 0.05 |
+| U7-b5 | Profile `range_graph` inside the macOS app (4–5 ms per call vs 0.25 ms on Linux) | 0.01 |
 | U7-b4 | Explorer keyboard navigation (rows are pointer-only; the accessible default action toggles) | 0.02 |
 | notes §3(b) | (backlog as before; not built) | – |
 
