@@ -21,4 +21,16 @@ std::vector<std::filesystem::path> template_dirs(const std::filesystem::path& ex
 std::filesystem::path builtin_templates_dir(const std::filesystem::path& executable,
                                             const std::filesystem::path& source_dir);
 
+// Where THIRD_PARTY_NOTICES.txt / THIRD_PARTY_NOTICES_RUST.txt live: macOS Contents/Resources, Linux
+// ../share/doc/isolver or package root, or the source/build tree in development builds.
+std::filesystem::path notices_file(const std::filesystem::path& executable,
+                                   const std::filesystem::path& source_dir);
+std::filesystem::path rust_notices_file(const std::filesystem::path& executable,
+                                        const std::filesystem::path& source_dir);
+// Reads THIRD_PARTY_NOTICES.txt (empty if not found), recording the resolved notice paths if requested.
+std::string load_full_notices(const std::filesystem::path& executable,
+                              const std::filesystem::path& source_dir,
+                              std::filesystem::path* notices_path = nullptr,
+                              std::filesystem::path* rust_notices_path = nullptr);
+
 }  // namespace isolver

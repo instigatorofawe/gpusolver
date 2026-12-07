@@ -663,6 +663,13 @@ void App::show_about() {
     auto tp = std::make_shared<slint::VectorModel<InfoRow>>();
     for (const auto& n : info.third_party) tp->push_back(InfoRow{ss(n.component), ss(n.detail)});
     a.set_third_party(tp);
+    fs::path notices_path, rust_path;
+    const std::string full = load_full_notices(exe_, effective_source_dir(GPUSOLVER_SOURCE_DIR), &notices_path, &rust_path);
+    a.set_full_notices(ss(full));
+    a.set_has_notices_file(!notices_path.empty());
+    a.on_open_notices_clicked([notices_path] {
+      if (!notices_path.empty()) reveal_in_file_manager(notices_path);
+    });
     a.set_credits(ss(info.credits));
     a.on_ok_clicked([this] { (*about_)->hide(); });
   }

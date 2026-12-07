@@ -1,6 +1,6 @@
 // About iSolver (app menu on macOS, Help ▸ About iSolver elsewhere). Carries the PolyForm Noncommercial
-// 1.0.0 license with Required Notice, third-party notices (README.md), and Slint's required attribution
-// (the Royalty-free License 2.0 asks for an "About Slint" notice, provided by std-widgets' AboutSlint).
+// 1.0.0 license with Required Notice, third-party notices with full license texts, and Slint's required
+// attribution (the Royalty-free License 2.0 asks for an "About Slint" notice, provided by AboutSlint).
 import { AboutSlint, Button, VerticalBox, HorizontalBox, ScrollView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { InfoRow } from "types.slint";
@@ -9,8 +9,8 @@ import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS
 export component AboutWindow inherits AppWindowBase {
     init => { Palette.color-scheme = ColorScheme.dark; }
     title: "About iSolver";
-    preferred-width: 580px;
-    preferred-height: 680px;
+    preferred-width: 600px;
+    preferred-height: 700px;
     min-width: 480px;
     min-height: 540px;
     background: Theme.window-bg;
@@ -20,24 +20,29 @@ export component AboutWindow inherits AppWindowBase {
     in property <string> engines;        // "Engine: hu_postflop ..."
     in property <string> build-info;     // "UI: Slint 1.19.1, clang ..., release build"
     in property <string> license;        // PolyForm Noncommercial 1.0.0 + Required Notice
-    in property <[InfoRow]> third-party; // README's third-party table
+    in property <[InfoRow]> third-party; // Third-party summary with copyright lines
+    in property <string> full-notices;   // Verbatim THIRD_PARTY_NOTICES.txt
+    in property <bool> has-notices-file: false;
+    in-out property <bool> show-full-notices: false;
     in property <string> credits;
+    callback open-notices-clicked();
     callback ok-clicked();
 
     VerticalBox {
-        alignment: start;
         spacing: 8px;
-        Text { text: app-name; color: Theme.text; font-size: 26px; font-weight: 700; horizontal-alignment: center; }
-        Text { text: "Version " + version; color: Theme.text-dim; horizontal-alignment: center; }
+        Text { text: app-name; color: Theme.text; font-size: 26px; font-weight: 700; horizontal-alignment: center; vertical-stretch: 0; }
+        Text { text: "Version " + version; color: Theme.text-dim; horizontal-alignment: center; vertical-stretch: 0; }
         Text {
             text: summary;
             color: Theme.text;
             wrap: word-wrap;
             horizontal-alignment: center;
+            vertical-stretch: 0;
         }
-        Text { text: engines; color: Theme.text-dim; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.font-small; }
-        Text { text: build-info; color: Theme.text-dim; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.font-small; }
+        Text { text: engines; color: Theme.text-dim; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.font-small; vertical-stretch: 0; }
+        Text { text: build-info; color: Theme.text-dim; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.font-small; vertical-stretch: 0; }
         Rectangle {
+            vertical-stretch: 0;
             background: Theme.panel-bg;
             border-color: Theme.panel-border;
             border-width: 1px;
@@ -54,15 +59,38 @@ export component AboutWindow inherits AppWindowBase {
             }
         }
         Rectangle {
-            height: 150px;
+            vertical-stretch: 0;
+            height: 140px;
             background: Theme.panel-bg;
             border-radius: 6px;
             AboutSlint {}
         }
-        Text { text: "Third-Party Notices"; color: Theme.text; font-weight: 600; font-size: Theme.font-small; }
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 8px;
+            alignment: space-between;
+            Text {
+                text: show-full-notices ? "Full Third-Party License Texts" : "Third-Party Notices";
+                color: Theme.text;
+                font-weight: 600;
+                font-size: Theme.font-small;
+                vertical-alignment: center;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                if full-notices != "": Button {
+                    text: show-full-notices ? "Summary" : "Full License Texts";
+                    clicked => { root.show-full-notices = !root.show-full-notices; }
+                }
+                if has-notices-file: Button {
+                    text: "Show File…";
+                    clicked => { root.open-notices-clicked(); }
+                }
+            }
+        }
         Rectangle {
             vertical-stretch: 1;
-            min-height: 120px;
+            min-height: 140px;
             background: Theme.panel-bg;
             border-color: Theme.panel-border;
             border-width: 1px;
@@ -71,16 +99,26 @@ export component AboutWindow inherits AppWindowBase {
                 VerticalLayout {
                     padding: 8px;
                     spacing: 6px;
-                    for row in third-party: VerticalLayout {
-                        spacing: 1px;
-                        Text { text: row.label; color: Theme.text; font-weight: 600; font-size: Theme.font-small; wrap: word-wrap; }
-                        Text { text: row.value; color: Theme.text-dim; font-size: Theme.font-small; wrap: word-wrap; }
+                    if !show-full-notices: VerticalLayout {
+                        spacing: 6px;
+                        for row in third-party: VerticalLayout {
+                            spacing: 1px;
+                            Text { text: row.label; color: Theme.text; font-weight: 600; font-size: Theme.font-small; wrap: word-wrap; }
+                            Text { text: row.value; color: Theme.text-dim; font-size: Theme.font-small; wrap: word-wrap; }
+                        }
+                    }
+                    if show-full-notices: Text {
+                        text: full-notices;
+                        color: Theme.text-dim;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
                     }
                 }
             }
         }
-        Text { text: credits; color: Theme.text-dim; wrap: word-wrap; font-size: Theme.font-small; }
+        Text { text: credits; color: Theme.text-dim; wrap: word-wrap; font-size: Theme.font-small; vertical-stretch: 0; }
         HorizontalBox {
+            vertical-stretch: 0;
             alignment: end;
             Button { text: "OK"; primary: true; clicked => { root.ok-clicked(); } }
         }

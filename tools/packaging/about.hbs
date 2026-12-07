@@ -1,0 +1,24 @@
+iSolver — Third-Party Rust Crate Notices (Slint static library dependencies)
+============================================================================
+
+Generated automatically with cargo-about from Slint's Cargo dependency tree
+for the slint-cpp static library linked into isolver-gui / iSolver.app.
+
+Summary of Rust Crates
+----------------------
+{{#each overview}}
+* {{{name}}} ({{count}} crate(s))
+{{/each}}
+
+{{#each licenses}}
+==============================================================================
+License: {{{name}}} ({{{id}}})
+Used by:
+{{#each used_by}}
+  - {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+==============================================================================
+
+{{{text}}}
+
+{{/each}}

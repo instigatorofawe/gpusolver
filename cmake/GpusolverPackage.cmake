@@ -40,6 +40,10 @@ if(TARGET isolver_gui)
     endif()
 
     install(TARGETS isolver_gui BUNDLE DESTINATION . COMPONENT isolver)
+    # Include generated Rust crate notices (tools/packaging/rust_notices.sh) inside the bundle when present,
+    # BEFORE re-signing so the signature seals it.
+    install(FILES "${CMAKE_BINARY_DIR}/THIRD_PARTY_NOTICES_RUST.txt"
+      DESTINATION iSolver.app/Contents/Resources COMPONENT isolver OPTIONAL)
     if(NOT GPUSOLVER_CODESIGN_IDENTITY STREQUAL "")
       # Re-sign the staged bundle during install / CPack so any copied resources and permissions are sealed.
       set(_gs_install_sign_opts "--force --deep")
@@ -75,6 +79,8 @@ if(TARGET isolver_gui)
       "${PROJECT_SOURCE_DIR}/LICENSE.md"
       "${PROJECT_SOURCE_DIR}/packaging/THIRD_PARTY_NOTICES.txt"
       DESTINATION share/doc/isolver COMPONENT isolver)
+    install(FILES "${CMAKE_BINARY_DIR}/THIRD_PARTY_NOTICES_RUST.txt"
+      DESTINATION share/doc/isolver COMPONENT isolver OPTIONAL)
   endif()
 endif()
 
@@ -104,6 +110,8 @@ install(FILES
   "${PROJECT_SOURCE_DIR}/LICENSE.md"
   "${PROJECT_SOURCE_DIR}/packaging/THIRD_PARTY_NOTICES.txt"
   DESTINATION . COMPONENT isolver)
+install(FILES "${CMAKE_BINARY_DIR}/THIRD_PARTY_NOTICES_RUST.txt"
+  DESTINATION . COMPONENT isolver OPTIONAL)
 
 # CPack configuration: package ONLY our `isolver` component (never fetched third-party headers/libs).
 set(CPACK_PACKAGE_NAME "iSolver")

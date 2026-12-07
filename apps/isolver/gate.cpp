@@ -973,13 +973,15 @@ void Gate::build_steps() {
     if (!a) return false;
     const std::string ver((*a)->get_version());
     const std::string lic((*a)->get_license());
+    const std::string full((*a)->get_full_notices());
     const size_t tp_rows = (*a)->get_third_party() ? (*a)->get_third_party()->row_count() : 0;
     const bool ok = (*a)->window().is_visible() && !ver.empty() &&
                     lic.find("PolyForm Noncommercial") != std::string::npos &&
-                    lic.find("Required Notice: Copyright 2026 Ran Liu") != std::string::npos && tp_rows >= 6;
+                    lic.find("Required Notice: Copyright 2026 Ran Liu") != std::string::npos && tp_rows >= 6 &&
+                    full.find("BSD License") != std::string::npos && full.find("MIT License") != std::string::npos;
     record("about", ok,
            "About iSolver (" + ver + ", PolyForm + Required Notice, " + std::to_string(tp_rows) +
-               " third-party notices, Slint AboutSlint)");
+               " third-party notices, full license texts " + std::to_string(full.size()) + " B, Slint AboutSlint)");
     shot((*a)->window(), "s1_about.png");
     (*a)->hide();
     app.show_shortcuts();

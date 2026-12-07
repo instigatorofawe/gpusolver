@@ -206,6 +206,7 @@ jobs:
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
+          tools/packaging/rust_notices.sh build/gui
           cpack --config build/gui/CPackConfig.cmake -G ZIP -B build/gui/dist
           ls -lh build/gui/dist
           rm -rf "$RUNNER_TEMP/pkg-test"
@@ -217,6 +218,7 @@ jobs:
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
+          tools/packaging/rust_notices.sh build/gui
           cpack --config build/gui/CPackConfig.cmake -G TGZ -B build/gui/dist
           ls -lh build/gui/dist
           rm -rf "$RUNNER_TEMP/pkg-test"

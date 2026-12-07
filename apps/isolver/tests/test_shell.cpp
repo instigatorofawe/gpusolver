@@ -132,6 +132,20 @@ TEST(shell_about_info) {
   CHECK(a.license.find("Required Notice: Copyright 2026 Ran Liu") != std::string::npos);
   std::string joined;
   for (const auto& n : a.third_party) joined += n.component + " " + n.detail + "\n";
-  for (const char* must : {"OMPEval", "libdivide", "Eigen", "zstd", "nlohmann/json", "Slint", "CUDA"})
+  for (const char* must : {"OMPEval", "libdivide", "Eigen", "zstd", "nlohmann/json", "Slint", "CUDA",
+                           "Timo A.", "ridiculous_fish", "Meta Platforms", "Niels Lohmann", "SixtyFPS"})
     CHECK(joined.find(must) != std::string::npos);
+
+  // Full notices file: contains verbatim license texts and copyright notices for every bundled dependency.
+  fs::path nf;
+  const std::string full = load_full_notices("/opt/x/bin/isolver-gui", GPUSOLVER_SOURCE_DIR, &nf);
+  CHECK(!nf.empty());
+  for (const char* must : {"Copyright (c) 2016, Timo A.",
+                           "Copyright (C) 2010 ridiculous_fish",
+                           "Mozilla Public License Version 2.0",
+                           "Copyright (c) Meta Platforms, Inc. and affiliates.",
+                           "Copyright (c) 2013-2022 Niels Lohmann",
+                           "Slint Royalty-free Desktop, Mobile, and Web Applications License",
+                           "Permission is hereby granted, free of charge"})
+    CHECK(full.find(must) != std::string::npos);
 }
