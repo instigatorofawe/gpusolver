@@ -53,15 +53,76 @@ struct DocError : std::invalid_argument {
 struct ParsedLock {
   std::string path;
   bool all_runouts = false;
-  std::vector<std::string> actions;   // optional guard
+  std::vector<std::string> actions;      // optional guard
   std::vector<std::vector<float>> rows;  // k x 1326
-  std::vector<uint8_t> combos;        // 1326 or empty
+  std::vector<uint8_t> combos;           // 1326 or empty
+  std::optional<api::Status> error;      // set if this lock entry failed parsing
 };
 
 struct ParsedDoc {
   bool apply_to_class = false;
   std::vector<ParsedLock> locks;
 };
+
+ParsedLock parse_lock_entry(const json::Value& l, const std::string& at) {
+  if (!l.is_object()) throw DocError("gs.locks: a lock must be an object", at);
+  ParsedLock p;
+  const json::Value* path = l.opt("path");
+  if (!path || !path->is_string()) throw DocError("gs.locks: path must be a string", at + "/path");
+  p.path = path->str;
+  if (const json::Value* ar = l.opt("all_runouts")) {
+    if (!ar->is_bool()) throw DocError("gs.locks: all_runouts must be a boolean", at + "/all_runouts");
+    p.all_runouts = ar->b;
+  }
+  if (const json::Value* acts = l.opt("actions")) {
+    if (!acts->is_array()) throw DocError("gs.locks: actions must be an array of strings", at + "/actions");
+    for (const json::Value& a : acts->arr) {
+      if (!a.is_string()) throw DocError("gs.locks: actions must be an array of strings", at + "/actions");
+      p.actions.push_back(a.str);
+    }
+  }
+  const json::Value* st = l.opt("strategy");
+  if (!st || !st->is_array() || st->arr.empty())
+    throw DocError("gs.locks: strategy must be an array of action rows", at + "/strategy");
+  for (size_t a = 0; a < st->arr.size(); ++a) {
+    const json::Value& row = st->arr[a];
+    const std::string rp = at + "/strategy/" + std::to_string(a);
+    if (!row.is_array() || row.arr.size() != size_t(kNumCombos))
+      throw DocError("gs.locks: a strategy row must have 1326 numbers", rp);
+    std::vector<float> r(static_cast<size_t>(kNumCombos), 0.f);
+    for (int c = 0; c < kNumCombos; ++c) {
+      const json::Value& x = row.arr[size_t(c)];
+      // Finite as the solver stores them (float): a double above FLT_MAX would become +inf.
+      if (!x.is_number() || !std::isfinite(x.num) || x.num < 0 || !std::isfinite(float(x.num)))
+        throw DocError("gs.locks: strategy values must be finite (as float) and >= 0",
+                       rp + "/" + std::to_string(c));
+      r[size_t(c)] = float(x.num);
+    }
+    p.rows.push_back(std::move(r));
+  }
+  // Each combo's row sum, in float and action order as Solver::set_locks normalizes it, must stay finite.
+  for (int c = 0; c < kNumCombos; ++c) {
+    float sum = 0;
+    for (size_t a = 0; a < p.rows.size(); ++a) {
+      sum = a == 0 ? p.rows[a][size_t(c)] : sum + p.rows[a][size_t(c)];
+      if (!std::isfinite(sum))
+        throw DocError("gs.locks: a combo's strategy values must sum to a finite float",
+                       at + "/strategy/" + std::to_string(a) + "/" + std::to_string(c));
+    }
+  }
+  if (const json::Value* cm = l.opt("combos")) {
+    if (!cm->is_array() || cm->arr.size() != size_t(kNumCombos))
+      throw DocError("gs.locks: combos must have 1326 flags", at + "/combos");
+    p.combos.resize(size_t(kNumCombos));
+    for (int c = 0; c < kNumCombos; ++c) {
+      const json::Value& x = cm->arr[size_t(c)];
+      if (x.is_bool()) p.combos[size_t(c)] = x.b;
+      else if (x.is_number() && (x.num == 0 || x.num == 1)) p.combos[size_t(c)] = x.num != 0;
+      else throw DocError("gs.locks: combos flags must be 0 / 1 or booleans", at + "/combos/" + std::to_string(c));
+    }
+  }
+  return p;
+}
 
 ParsedDoc parse_doc(const std::string& text) {
   json::Value v;
@@ -83,65 +144,14 @@ ParsedDoc parse_doc(const std::string& text) {
   const json::Value* locks = v.opt("locks");
   if (!locks || !locks->is_array()) throw DocError("gs.locks: locks must be an array", "/locks");
   for (size_t i = 0; i < locks->arr.size(); ++i) {
-    const json::Value& l = locks->arr[i];
     const std::string at = "/locks/" + std::to_string(i);
-    if (!l.is_object()) throw DocError("gs.locks: a lock must be an object", at);
-    ParsedLock p;
-    const json::Value* path = l.opt("path");
-    if (!path || !path->is_string()) throw DocError("gs.locks: path must be a string", at + "/path");
-    p.path = path->str;
-    if (const json::Value* ar = l.opt("all_runouts")) {
-      if (!ar->is_bool()) throw DocError("gs.locks: all_runouts must be a boolean", at + "/all_runouts");
-      p.all_runouts = ar->b;
+    try {
+      d.locks.push_back(parse_lock_entry(locks->arr[i], at));
+    } catch (const DocError& e) {
+      ParsedLock bad;
+      bad.error = api::Status{api::Code::kInvalidArgument, e.what(), e.pointer};
+      d.locks.push_back(std::move(bad));
     }
-    if (const json::Value* acts = l.opt("actions")) {
-      if (!acts->is_array()) throw DocError("gs.locks: actions must be an array of strings", at + "/actions");
-      for (const json::Value& a : acts->arr) {
-        if (!a.is_string()) throw DocError("gs.locks: actions must be an array of strings", at + "/actions");
-        p.actions.push_back(a.str);
-      }
-    }
-    const json::Value* st = l.opt("strategy");
-    if (!st || !st->is_array() || st->arr.empty())
-      throw DocError("gs.locks: strategy must be an array of action rows", at + "/strategy");
-    for (size_t a = 0; a < st->arr.size(); ++a) {
-      const json::Value& row = st->arr[a];
-      const std::string rp = at + "/strategy/" + std::to_string(a);
-      if (!row.is_array() || row.arr.size() != size_t(kNumCombos))
-        throw DocError("gs.locks: a strategy row must have 1326 numbers", rp);
-      std::vector<float> r(static_cast<size_t>(kNumCombos), 0.f);
-      for (int c = 0; c < kNumCombos; ++c) {
-        const json::Value& x = row.arr[size_t(c)];
-        // Finite as the solver stores them (float): a double above FLT_MAX would become +inf.
-        if (!x.is_number() || !std::isfinite(x.num) || x.num < 0 || !std::isfinite(float(x.num)))
-          throw DocError("gs.locks: strategy values must be finite (as float) and >= 0",
-                         rp + "/" + std::to_string(c));
-        r[size_t(c)] = float(x.num);
-      }
-      p.rows.push_back(std::move(r));
-    }
-    // Each combo's row sum, in float and action order as Solver::set_locks normalizes it, must stay finite.
-    for (int c = 0; c < kNumCombos; ++c) {
-      float sum = 0;
-      for (size_t a = 0; a < p.rows.size(); ++a) {
-        sum = a == 0 ? p.rows[a][size_t(c)] : sum + p.rows[a][size_t(c)];
-        if (!std::isfinite(sum))
-          throw DocError("gs.locks: a combo's strategy values must sum to a finite float",
-                         at + "/strategy/" + std::to_string(a) + "/" + std::to_string(c));
-      }
-    }
-    if (const json::Value* cm = l.opt("combos")) {
-      if (!cm->is_array() || cm->arr.size() != size_t(kNumCombos))
-        throw DocError("gs.locks: combos must have 1326 flags", at + "/combos");
-      p.combos.resize(size_t(kNumCombos));
-      for (int c = 0; c < kNumCombos; ++c) {
-        const json::Value& x = cm->arr[size_t(c)];
-        if (x.is_bool()) p.combos[size_t(c)] = x.b;
-        else if (x.is_number() && (x.num == 0 || x.num == 1)) p.combos[size_t(c)] = x.num != 0;
-        else throw DocError("gs.locks: combos flags must be 0 / 1 or booleans", at + "/combos/" + std::to_string(c));
-      }
-    }
-    d.locks.push_back(std::move(p));
   }
   return d;
 }
@@ -254,6 +264,7 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
     doc = parse_doc(doc_text);
   } catch (const DocError& e) {
     r.status = {api::Code::kInvalidArgument, e.what(), e.pointer};
+    r.errors.push_back({-1, r.status});
     return r;
   }
   r.locks = int32_t(doc.locks.size());
@@ -287,6 +298,10 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
   for (size_t li = 0; li < doc.locks.size(); ++li) {
     const ParsedLock& pl = doc.locks[li];
     const std::string at = "/locks/" + std::to_string(li);
+    if (pl.error) {
+      r.errors.push_back({int32_t(li), *pl.error});
+      continue;
+    }
     // ---- The template node and its instances (with the display -> solved suit permutation).
     struct Inst {
       int board;
@@ -295,45 +310,20 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
     uint32_t node = 0;
     std::string solved_path = pl.path;
     std::vector<Inst> insts;
+    std::optional<nav::Walk> walk;
+    bool path_ok = true;
     if (!pl.all_runouts) {
       api::Status err;
-      const std::optional<nav::Walk> w = nav_->walk(pl.path, err);
-      if (!w) {
-        r.status = {err.code == api::Code::kOk ? api::Code::kInvalidArgument : err.code,
-                    "gs.locks: lock " + std::to_string(li) + ": " + err.message, at + "/path"};
-        return r;
+      walk = nav_->walk(pl.path, err);
+      if (!walk) {
+        r.errors.push_back({int32_t(li),
+                            {err.code == api::Code::kOk ? api::Code::kInvalidArgument : err.code,
+                             "gs.locks: lock " + std::to_string(li) + ": " + err.message, at + "/path"}});
+        continue;
       }
-      node = w->nodes.back();
-      solved_path = nav_->resolved_path(*w, w->size() - 1);
-      insts.push_back({w->boards.back(), w->perms.back()});
-      // Conflicts: a dealt card whose solved instance also stands for other cards.
-      if (iso) {
-        for (size_t k = 0; k < w->steps.size(); ++k) {
-          const nav::Step& stp = w->steps[k];
-          if (!stp.deal) continue;
-          const ChanceOutcomes& o = L.outcomes(tree.node(w->nodes[k]).street, w->boards[k]);
-          const auto it = std::find(o.dealt.begin(), o.dealt.end(), stp.solved);
-          if (it == o.dealt.end()) continue;
-          const uint8_t rep = uint8_t(it - o.dealt.begin());
-          const auto inv = inverse(w->perms[k]);
-          api::LockConflict c;
-          for (const IsoChild& ic : o.iso)
-            if (ic.rep == rep) c.runouts.push_back(card_string(permute_suit(ic.card, inv)));
-          if (stp.solved != stp.display) c.runouts.push_back(card_string(permute_suit(stp.solved, inv)));
-          if (c.runouts.empty()) continue;
-          std::sort(c.runouts.begin(), c.runouts.end());
-          c.runouts.erase(std::unique(c.runouts.begin(), c.runouts.end()), c.runouts.end());
-          c.runouts.erase(std::remove(c.runouts.begin(), c.runouts.end(), card_string(stp.display)), c.runouts.end());
-          if (c.runouts.empty()) continue;
-          c.lock = int32_t(li);
-          c.path = pl.path;
-          c.solved_path = solved_path;
-          c.reason = "card " + card_string(stp.display) + " is solved together with " + std::to_string(c.runouts.size()) +
-                     " isomorphic card(s): the lock would hold on them too";
-          r.conflicts.push_back(std::move(c));
-          break;  // one conflict per lock
-        }
-      }
+      node = walk->nodes.back();
+      solved_path = nav_->resolved_path(*walk, walk->size() - 1);
+      insts.push_back({walk->boards.back(), walk->perms.back()});
     } else {
       // Template walk: canonical action tokens (an optional "seat:" prefix), every deal step D*.
       size_t b = 0;
@@ -345,9 +335,12 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
           const TreeNode& n = tree.node(node);
           if (!tok.empty() && tok[0] == 'D' && tok.find(':') == std::string::npos) {
             if (n.kind != NodeKind::kChance) {
-              r.status = {api::Code::kNotFound, "gs.locks: lock " + std::to_string(li) + ": no chance node at " + tok,
-                          at + "/path"};
-              return r;
+              r.errors.push_back(
+                  {int32_t(li),
+                   {api::Code::kNotFound, "gs.locks: lock " + std::to_string(li) + ": no chance node at " + tok,
+                    at + "/path"}});
+              path_ok = false;
+              break;
             }
             node = tree.children(node)[0];
           } else {
@@ -357,9 +350,11 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
               for (int a = 0; a < n.num_children && found < 0; ++a)
                 if (to_string(tree.action(node, a)) == tok) found = a;
             if (found < 0) {
-              r.status = {api::Code::kNotFound, "gs.locks: lock " + std::to_string(li) + ": no action " + tok,
-                          at + "/path"};
-              return r;
+              r.errors.push_back({int32_t(li),
+                                  {api::Code::kNotFound, "gs.locks: lock " + std::to_string(li) + ": no action " + tok,
+                                   at + "/path"}});
+              path_ok = false;
+              break;
             }
             node = tree.children(node)[size_t(found)];
           }
@@ -367,30 +362,63 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
           b = e + 1;
         }
       }
+      if (!path_ok) continue;
       if (tree.node(node).kind == NodeKind::kDecision)
         for (int bi = 0; bi < L.num_boards(tree.node(node).street); ++bi) insts.push_back({bi, {0, 1, 2, 3}});
     }
     const TreeNode& n = tree.node(node);
     if (n.kind != NodeKind::kDecision) {
-      r.status = {api::Code::kInvalidArgument, "gs.locks: lock " + std::to_string(li) + ": not a decision node",
-                  at + "/path"};
-      return r;
+      r.errors.push_back({int32_t(li),
+                          {api::Code::kInvalidArgument, "gs.locks: lock " + std::to_string(li) + ": not a decision node",
+                           at + "/path"}});
+      continue;
     }
     const int k = n.num_children, actor = n.player, nh = solver_->num_hands(actor);
     if (int(pl.rows.size()) != k) {
-      r.status = {api::Code::kInvalidArgument,
-                  "gs.locks: lock " + std::to_string(li) + ": strategy has " + std::to_string(pl.rows.size()) +
-                      " rows, the node has " + std::to_string(k) + " actions",
-                  at + "/strategy"};
-      return r;
+      r.errors.push_back({int32_t(li),
+                          {api::Code::kInvalidArgument,
+                           "gs.locks: lock " + std::to_string(li) + ": strategy has " + std::to_string(pl.rows.size()) +
+                               " rows, the node has " + std::to_string(k) + " actions",
+                           at + "/strategy"}});
+      continue;
     }
     if (!pl.actions.empty()) {
       bool same = int(pl.actions.size()) == k;
       for (int a = 0; same && a < k; ++a) same = pl.actions[size_t(a)] == to_string(tree.action(node, a));
       if (!same) {
-        r.status = {api::Code::kInvalidArgument,
-                    "gs.locks: lock " + std::to_string(li) + ": actions differ from the node's", at + "/actions"};
-        return r;
+        r.errors.push_back({int32_t(li),
+                            {api::Code::kInvalidArgument,
+                             "gs.locks: lock " + std::to_string(li) + ": actions differ from the node's",
+                             at + "/actions"}});
+        continue;
+      }
+    }
+    // Conflicts (specific lock): a dealt card whose solved instance also stands for other cards.
+    if (walk && iso) {
+      for (size_t s = 0; s < walk->steps.size(); ++s) {
+        const nav::Step& stp = walk->steps[s];
+        if (!stp.deal) continue;
+        const ChanceOutcomes& o = L.outcomes(tree.node(walk->nodes[s]).street, walk->boards[s]);
+        const auto it = std::find(o.dealt.begin(), o.dealt.end(), stp.solved);
+        if (it == o.dealt.end()) continue;
+        const uint8_t rep = uint8_t(it - o.dealt.begin());
+        const auto inv = inverse(walk->perms[s]);
+        api::LockConflict c;
+        for (const IsoChild& ic : o.iso)
+          if (ic.rep == rep) c.runouts.push_back(card_string(permute_suit(ic.card, inv)));
+        if (stp.solved != stp.display) c.runouts.push_back(card_string(permute_suit(stp.solved, inv)));
+        if (c.runouts.empty()) continue;
+        std::sort(c.runouts.begin(), c.runouts.end());
+        c.runouts.erase(std::unique(c.runouts.begin(), c.runouts.end()), c.runouts.end());
+        c.runouts.erase(std::remove(c.runouts.begin(), c.runouts.end(), card_string(stp.display)), c.runouts.end());
+        if (c.runouts.empty()) continue;
+        c.lock = int32_t(li);
+        c.path = pl.path;
+        c.solved_path = solved_path;
+        c.reason = "card " + card_string(stp.display) + " is solved together with " + std::to_string(c.runouts.size()) +
+                   " isomorphic card(s): the lock would hold on them too";
+        r.conflicts.push_back(std::move(c));
+        break;  // one dealt-card conflict per lock
       }
     }
     auto locked_combo = [&](int c) {
@@ -535,6 +563,10 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
   } else {
     r.bytes = solver_->arena_bytes();
   }
+  if (!r.errors.empty()) {
+    r.status = r.errors.front().status;
+    return r;
+  }
   if (!r.conflicts.empty() && (!doc.apply_to_class || unresolvable_conflict)) {
     const std::string msg =
         unresolvable_conflict
@@ -554,6 +586,7 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
     solver_->set_locks(out);
   } catch (const std::invalid_argument& e) {
     r.status = {api::Code::kInvalidArgument, e.what(), "/locks"};
+    r.errors.push_back({-1, r.status});
     return r;
   } catch (const std::bad_alloc& e) {
     r.status = {api::Code::kOutOfMemory, std::string("set_locks: the locks were not applied: ") + e.what(), ""};

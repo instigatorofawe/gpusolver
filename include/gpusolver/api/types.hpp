@@ -419,6 +419,11 @@ struct LockConflict {
   std::string reason;
 };
 using LockConflictVec = std::vector<LockConflict>;
+struct LockError {
+  int32_t lock = -1;  // index into the document's "locks" (-1 for a document-level error)
+  Status status;      // error code, message and JSON pointer (e.g. "/locks/1/path")
+};
+using LockErrorVec = std::vector<LockError>;
 struct LockResult {
   Status status;            // kInvalidArgument: a malformed document, or conflicts under "reject"
   int32_t locks = 0;        // lock entries in the document
@@ -429,6 +434,7 @@ struct LockResult {
   uint64_t bytes = 0;                      // the solve's arena now ...
   uint64_t bytes_without_isomorphism = 0;  // ... and after a rebuild without isomorphism (0 = not computed)
   bool applied = false;     // apply_locks: the locks are in effect (Go re-solves with them)
+  LockErrorVec errors;      // every failing lock (in document order), each with its JSON pointer in status.location
 };
 
 // Strategy redistribution for the lock editor (Pio 2.0 sliders; E10): moves the selected combos' strategy

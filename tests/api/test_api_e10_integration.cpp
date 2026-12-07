@@ -389,6 +389,16 @@ TEST(api_e10_int_locks_resolve_on_edited_tree) {
   CHECK(r.status.code == api::Code::kNotFound && r.status.location == "/locks/1/path");
   r = job->check_locks(d);
   CHECK(r.status.code == api::Code::kInvalidArgument && r.status.location == "/locks/0/strategy");
+  // Open issue 13: check_locks reports both failing locks (root row count at /locks/0/strategy and removed B20
+  // at /locks/2/path) in document order, while X/X/D8s (lock 1) still resolves.
+  CHECK_EQ(r.errors.size(), size_t(2));
+  if (r.errors.size() == 2) {
+    CHECK_EQ(r.errors[0].lock, 0);
+    CHECK(r.errors[0].status.code == api::Code::kInvalidArgument && r.errors[0].status.location == "/locks/0/strategy");
+    CHECK_EQ(r.errors[1].lock, 2);
+    CHECK(r.errors[1].status.code == api::Code::kNotFound && r.errors[1].status.location == "/locks/2/path");
+  }
+  CHECK_EQ(r.instances, int64_t(1));
   CHECK(job->check_locks(doc({lock_entry("X/X/D8s", turn, false, {"X", "B40"})})).status.ok());  // still there
   std::printf("    after the edit: %s\n", job->check_locks(doc({lock_entry("B20", resp)})).status.message.c_str());
 }

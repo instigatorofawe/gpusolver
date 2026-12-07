@@ -289,6 +289,53 @@ TEST(api_e10_malformed_documents) {
   CHECK(job->get_locks().empty());
 }
 
+TEST(api_e10_check_locks_reports_all_failing_locks) {
+  // Open issue 13: check_locks / apply_locks report every failing lock in document order, each with its JSON
+  // pointer, rather than stopping at the first error (mixing parse-time and tree-resolution errors alongside
+  // valid locks).
+  api::Status st;
+  JobRef job(api::job_create("hu_postflop", st));
+  build(*job.p, "cpu", false);
+  const std::vector<float> one(size_t(kNumCombos), 1.f);
+  std::vector<float> neg = one;
+  neg[42] = -1.f;
+  // Lock 0: wrong row count (/locks/0/strategy)
+  // Lock 1: valid lock at root (not reported in errors)
+  // Lock 2: unknown path (/locks/2/path, kNotFound)
+  // Lock 3: malformed strategy value (/locks/3/strategy/1/42, kInvalidArgument)
+  // Lock 4: wrong actions guard (/locks/4/actions, kInvalidArgument)
+  const std::string mixed = doc({
+      lock_entry("-", {one}),
+      lock_entry("-", {one, one}),
+      lock_entry("X/B999", {one, one}),
+      lock_entry("-", {one, neg}),
+      lock_entry("-", {one, one}, false, R"(,"actions":["F","C"])"),
+  });
+  for (const bool apply : {false, true}) {
+    const api::LockResult r = apply ? job->apply_locks(mixed) : job->check_locks(mixed);
+    CHECK(!r.applied);
+    CHECK_EQ(r.locks, 5);
+    CHECK(r.status.code == api::Code::kInvalidArgument);
+    CHECK(r.status.location == "/locks/0/strategy");
+    CHECK_EQ(r.errors.size(), size_t(4));
+    if (r.errors.size() == 4) {
+      CHECK_EQ(r.errors[0].lock, 0);
+      CHECK(r.errors[0].status.code == api::Code::kInvalidArgument);
+      CHECK(r.errors[0].status.location == "/locks/0/strategy");
+      CHECK_EQ(r.errors[1].lock, 2);
+      CHECK(r.errors[1].status.code == api::Code::kNotFound);
+      CHECK(r.errors[1].status.location == "/locks/2/path");
+      CHECK_EQ(r.errors[2].lock, 3);
+      CHECK(r.errors[2].status.code == api::Code::kInvalidArgument);
+      CHECK(r.errors[2].status.location == "/locks/3/strategy/1/42");
+      CHECK_EQ(r.errors[3].lock, 4);
+      CHECK(r.errors[3].status.code == api::Code::kInvalidArgument);
+      CHECK(r.errors[3].status.location == "/locks/4/actions");
+    }
+  }
+  CHECK(job->get_locks().empty());
+}
+
 TEST(api_e10_isomorphism_conflicts) {
   // Ks7s2s5h: river clubs and diamonds are solved together. "X/X/D3c" locks the instance that 3d shares.
   api::Status st;
