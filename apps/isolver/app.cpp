@@ -103,8 +103,8 @@ void seed_library_root(const LaunchOptions& o, const fs::path& settings_file) {
 template <class W>
 void push_theme_and_data_colors(W& w, const gs::app::Settings& s) {
   using gs::app::PaletteKey;
-  w.template global<ThemeState>().set_id(s.appearance.theme == gs::app::UiTheme::kDark ? ThemeId::Dark
-                                                                                       : ThemeId::Light);
+  w.template global<ThemeState>().set_id(s.appearance.ui_theme() == gs::app::UiTheme::kDark ? ThemeId::Dark
+                                                                                          : ThemeId::Light);
   const gs::app::ActionPalette pal = s.action_palette();
   auto sw = [&](PaletteKey k) {
     const auto x = pal.swatch(k);
@@ -452,11 +452,13 @@ void App::app_command(std::string_view id, Document* from) {
     show_settings();
   } else if (id == "app.about") {
     show_about();
-  } else if (id == "app.theme.light" || id == "app.theme.dark") {  // L1: Linux Settings ▸ Theme
+  } else if (id == "app.theme.light" || id == "app.theme.dark") {  // L1: Settings ▸ Theme / Appearance
     auto s = settings();
     s.appearance.theme = id == "app.theme.dark" ? gs::app::UiTheme::kDark : gs::app::UiTheme::kLight;
-    if (!(s == settings())) set_settings(s);
-    for (const auto& d : docs_) d->apply_settings();  // the radio items follow even when nothing changed
+    if (!(s == settings()))
+      set_settings(s);  // every window's apply_settings() redraws, the radio items with it
+    else
+      for (const auto& d : docs_) d->apply_theme_menu();  // the clicked item toggled itself: set it back
   } else if (id == "file.new") {
     new_spot();
   } else if (id == "file.open") {
@@ -768,6 +770,11 @@ void App::show_settings(int tab) {
     w.set_control_name("Super");
 #endif
     w.on_apply([this] { apply_settings_window(); });
+    // The theme is stored only when picked (an unpicked theme follows the default, which L4 changes), so the
+    // combo sends the choice itself instead of going through apply_settings_window().
+    w.on_theme_picked([this](int i) {
+      if (!filling_settings_) app_command(i == 1 ? "app.theme.dark" : "app.theme.light", nullptr);
+    });
     w.on_choose_library([this] {
       DialogRequest r;
       r.kind = DialogKind::kFolder;
@@ -806,7 +813,7 @@ void App::fill_settings_window() {
   filling_settings_ = true;
   auto& w = **settings_win_;
   const auto& s = settings();
-  w.set_theme_index(s.appearance.theme == gs::app::UiTheme::kDark ? 1 : 0);  // L1: 0 Light, 1 Dark
+  w.set_theme_index(s.appearance.ui_theme() == gs::app::UiTheme::kDark ? 1 : 0);  // L1: 0 Light, 1 Dark
   w.set_palette_index(int(s.appearance.palette));  // 0 Classic, 1 Colour-blind, 2 Warm
   w.set_shading_index(int(s.appearance.shading));
   w.set_band_order_index(int(s.appearance.band_order));
@@ -845,7 +852,6 @@ void App::apply_settings_window() {
   if (!settings_win_ || filling_settings_) return;
   auto& w = **settings_win_;
   auto s = settings();
-  s.appearance.theme = w.get_theme_index() == 1 ? gs::app::UiTheme::kDark : gs::app::UiTheme::kLight;
   s.appearance.palette = gs::app::PalettePreset(std::clamp(w.get_palette_index(), 0, 2));
   s.appearance.shading = gs::app::SizeShading(std::clamp(w.get_shading_index(), 0, 1));
   s.appearance.band_order = gs::app::BandOrder(std::clamp(w.get_band_order_index(), 0, 1));

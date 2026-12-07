@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -23,13 +24,21 @@
 
 namespace gs::app {
 
-inline constexpr int kSettingsVersion = 2;  // 1: S0; 2: S1 (deck, heat palette, Files ▸ save / autosave)
+// 1: S0; 2: S1 (deck, heat palette, Files ▸ save / autosave); 3: L1 (the theme is stored only once chosen).
+inline constexpr int kSettingsVersion = 3;
+
+// The theme of a user who has not picked one. Dark while the screens are being moved onto the design tokens:
+// since L1 the window chrome follows the theme, the tab contents and dialogs still draw dark. The layout
+// package L4 makes it Light once every screen is migrated; because an unpicked theme is not stored, that
+// change reaches everyone who never chose.
+inline constexpr UiTheme kDefaultUiTheme = UiTheme::kDark;
 
 struct Settings {
   struct Appearance {
-    // UX-2a: "light" or "dark". Dark by default until every screen is on the tokens (L1 migrated the window
-    // chrome only; the tabs and dialogs still draw dark): the layout package L4 makes Light the default.
-    UiTheme theme = UiTheme::kDark;
+    // UX-2a: "light" or "dark", set (and stored) only when the user picks one (Settings ▸ Appearance ▸ Theme,
+    // Linux Settings ▸ Theme); unset means kDefaultUiTheme. Read it through ui_theme().
+    std::optional<UiTheme> theme;
+    UiTheme ui_theme() const { return theme.value_or(kDefaultUiTheme); }
     // Classic until the layout packages switch the screens to the light chrome (then Warm, decision 1).
     PalettePreset palette = PalettePreset::kClassic;
     SizeShading shading = SizeShading::kAbsolute;

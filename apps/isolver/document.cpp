@@ -298,7 +298,7 @@ gs::app::WindowFrame Document::current_frame() const {
 
 // Linux Settings ▸ Theme: Light / Dark as radio items (macOS: Settings ▸ Appearance ▸ Theme only).
 void Document::apply_theme_menu() {
-  const bool dark = app_.settings().appearance.theme == gs::app::UiTheme::kDark;
+  const bool dark = app_.settings().appearance.ui_theme() == gs::app::UiTheme::kDark;
   const std::vector<MenuEntry> theme = {make_entry("app.theme.light", "Light", true, true, !dark),
                                         make_entry("app.theme.dark", "Dark", true, true, dark)};
   if (theme_menu_->row_count() != theme.size()) {

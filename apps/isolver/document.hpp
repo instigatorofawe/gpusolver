@@ -81,6 +81,9 @@ class Document {
 
   // ---- Settings changed (AppModel pushed them to the Workspace): redraw what depends on them.
   void apply_settings();
+  // Linux Settings ▸ Theme's radio items from the setting (also after a click that changed nothing: Slint
+  // toggles a clicked checkable item itself).
+  void apply_theme_menu();
 
   bool has_unsaved_solve() const { return ws_ && ws_->job().has_unsaved_solve(); }
   bool solving() const;  // Building, Running or Stopping
@@ -123,7 +126,6 @@ class Document {
   void apply_grid();
   void apply_combo();
   void apply_spot_summary();
-  void apply_theme_menu();  // L1: Linux Settings ▸ Theme
   void refresh_job_view(bool update_menus = true);
   bool passive_live_query() const { return passive_live_query_; }
   void update_title();

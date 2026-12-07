@@ -164,8 +164,30 @@ struct Gate {
       if (items->row_data(i)->checked) out += std::string(items->row_data(i)->title);
     return out;
   }
-  gs::app::UiTheme theme_before = gs::app::UiTheme::kLight;
+  std::optional<gs::app::UiTheme> theme_before;
   bool theme_ok = false;
+  std::string theme_detail;
+  // The tab strip's background right of the last tab against the theme's Surface.base: "#rrggbb (want
+  // #rrggbb)", with "MISMATCH" when a channel is off by more than 4.
+  std::string chrome_sample() {
+    auto& w = *A->window();
+    const auto px = grab(win(A));
+    const float sc = win(A).scale_factor();
+    const slint::Color want = w.get_chrome_base();
+    if (!px) return "MISMATCH (no snapshot)";
+    const int x = px->width - int(24 * sc), y = int((w.get_tab_strip_y() + w.get_tab_strip_height() / 2) * sc);
+    if (x < 0 || y < 0 || y >= px->height) return "MISMATCH (outside)";
+    const size_t i = (size_t(y) * size_t(px->width) + size_t(x)) * 4;
+    auto hex = [](int r, int g, int b) {
+      char buf[8];
+      std::snprintf(buf, sizeof buf, "#%02x%02x%02x", r, g, b);
+      return std::string(buf);
+    };
+    const bool ok = std::abs(px->rgba[i] - want.red()) <= 4 && std::abs(px->rgba[i + 1] - want.green()) <= 4 &&
+                    std::abs(px->rgba[i + 2] - want.blue()) <= 4;
+    return hex(px->rgba[i], px->rgba[i + 1], px->rgba[i + 2]) + " (want " + hex(want.red(), want.green(), want.blue()) +
+           ")" + (ok ? "" : " MISMATCH");
+  }
   bool tab_clicks_ok = false;
   std::string tab_clicks_detail;
   Document* J = nullptr;  // bare_spot.json (gs.spot/1): File ▸ Save goes through Save As
@@ -670,13 +692,17 @@ void Gate::build_steps() {
                " pixels changed around it; see s1_tooltip.png)");
     win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{5, 400}));
     theme_before = app.settings().appearance.theme;
-    A->command("app.theme.dark");  // Linux: Settings ▸ Theme ▸ Dark (macOS: Settings ▸ Appearance ▸ Theme)
+    A->command("app.theme.dark");  // Linux: Settings ▸ Theme ▸ Dark
     return true;
   }, 30);
-  // L1: the chrome in both themes (tab strip, status bar, menus on Linux, log pane), on both tabs.
+  // L1: the chrome in both themes (tab strip, status bar, menus on Linux, log pane), on both tabs. Dark through
+  // the theme command (Linux Settings ▸ Theme), Light through Settings ▸ Appearance ▸ Theme (the only theme
+  // control on macOS). The tab strip's empty right end must show Surface.base of the theme.
   add("l1-dark-browser", [this] {
     if (waited < 2) return false;
-    theme_ok = A->window()->global<ThemeState>().get_id() == ThemeId::Dark;
+    theme_ok = A->window()->global<ThemeState>().get_id() == ThemeId::Dark &&
+               app.settings().appearance.theme == gs::app::UiTheme::kDark;
+    theme_detail = "dark: " + chrome_sample();
     shot(win(A), "l1_browser_dark.png");
     A->command("view.tab.tree");
     return true;
@@ -684,12 +710,24 @@ void Gate::build_steps() {
   add("l1-dark-tree", [this] {
     if (waited < 2) return false;
     shot(win(A), "l1_tree_dark.png");
-    A->command("app.theme.light");
+    app.show_settings(0);
+    return true;
+  });
+  add("l1-settings-light", [this] {
+    auto* s = app.settings_window();
+    if (!s) return false;
+    theme_ok = theme_ok && (*s)->get_theme_index() == 1;  // the combo shows the current theme
+    (*s)->set_theme_index(0);
+    (*s)->invoke_theme_picked(0);
+    (*s)->hide();
     return true;
   });
   add("l1-light-tree", [this] {
     if (waited < 2) return false;
-    theme_ok = theme_ok && A->window()->global<ThemeState>().get_id() == ThemeId::Light;
+    theme_ok = theme_ok && A->window()->global<ThemeState>().get_id() == ThemeId::Light &&
+               app.settings().appearance.theme == gs::app::UiTheme::kLight &&
+               gs::app::load_settings(app.model().paths().settings_file).appearance.theme == gs::app::UiTheme::kLight;
+    theme_detail += "; light: " + chrome_sample();
     shot(win(A), "l1_tree_light.png");
     A->command("view.tab.browser");
     return true;
@@ -697,10 +735,12 @@ void Gate::build_steps() {
   add("l1-light-browser", [this] {
     if (waited < 2) return false;
     shot(win(A), "l1_browser_light.png");
-    record("theme-switch", theme_ok && app.settings().appearance.theme == gs::app::UiTheme::kLight,
-           "app.theme.dark / app.theme.light (Settings ▸ Theme) -> the window's ThemeState follows; "
-           "l1_{browser,tree}_{dark,light}.png");
-    A->command(theme_before == gs::app::UiTheme::kDark ? "app.theme.dark" : "app.theme.light");
+    record("theme-switch", theme_ok && theme_detail.find("MISMATCH") == std::string::npos,
+           "app.theme.dark, then Settings ▸ Appearance ▸ Theme ▸ Light -> ThemeState and the stored setting "
+           "follow; tab strip background vs Surface.base: " + theme_detail + "; l1_{browser,tree}_{dark,light}.png");
+    auto s = app.settings();  // put back exactly what was there (an unpicked theme stays unpicked)
+    s.appearance.theme = theme_before;
+    app.set_settings(s);
     return true;
   });
 
