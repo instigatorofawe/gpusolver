@@ -272,7 +272,7 @@ counts per target stay estimates until MC6/MC10 runs.
 | `mccfr_bench_smoke` | builds the 3-handed benchmark game (its zero-sum self-check runs) and trains 0.2 s |
 | `gs_core_header_check_gs_mccfr` | gs_mccfr headers and sources include only gs_platform headers and their own |
 | macOS, full CTest (`macos` preset, Metal, `-j3` build) | 45 tests: 43 passed, the 2 schema-validation tests skipped as on main; build without new warnings |
-| Linux box, full CTest incl. CUDA (`linux-clang-cuda`, `-j6`) | 45 tests: 43 passed incl. `gpusolver_cuda_tests` (RTX 5070 idle beforehand), the same 2 skipped; no warnings in the MC4 targets |
+| Linux box, full CTest incl. CUDA (`linux-clang-cuda`, `-j6`) | 46 tests (the Mac's 45 plus `gpusolver_cuda_tests`): 44 passed incl. the CUDA tests (RTX 5070 idle beforehand), the same 2 skipped; no build warnings |
 | HU engine unchanged | No HU or shared-core source changed (only `CMakeLists.txt` gained one `include`). On the box, main `67f172f` and this branch built side by side: the 21 non-CUDA objects of `gpusolver_core`, `gs_platform`, `gs_poker`, the hybrid backend and `bench/solve` are byte-identical; the three CUDA objects differ only in nvcc's path-derived `_GLOBAL__N__` hash (host disassembly and SASS identical after masking it), as in mc1.md §4.1. So no `bench/solve` timing run was needed |
 
 ## 6. Open questions for the user
