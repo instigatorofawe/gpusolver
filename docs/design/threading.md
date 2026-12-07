@@ -183,6 +183,15 @@ several chunks together first (§5.1).
 The regret-matching level reaches ~280 GB/s at 12 threads, above the 211 GB/s STREAM figure, because the
 28 MB working set is mostly served from the two 16 MB P-cluster L2s and the SLC.
 
+**Other platforms (2026-12-07).** `default_thread_count()` is the platform layer's logical CPU count
+(`cpu_topology().logical_cpus`: `hw.ncpu` on macOS; on Linux the CPUs the process may use, capped by a cgroup
+quota), so on an SMT x86 machine it counts hardware threads, not cores. On the Linux box (Zen 5, 8 cores /
+16 threads) the `cpu` backend on S3 is DRAM-bandwidth bound: the memory system saturates at 6–8 threads, and
+8 threads give the 16-thread speed at half the CPU time; SMT adds nothing there (eng_cpu_x86.md §3.4). Smaller
+spots whose state fits in L3 may still gain from SMT, so the default is unchanged. A default of physical cores
+for `cpu` on x86 is a proposal for the user, not decided (eng_cpu_x86.md §8 item 2). The GUI's Default
+profile keeps all cores (gui.md decisions 2 and 19).
+
 ### 3.5 The master participates
 
 The calling thread is participant 0 and works like any worker; a pool of N runs N − 1 OS threads. The
