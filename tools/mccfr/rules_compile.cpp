@@ -6,7 +6,8 @@
 //   mccfr_rules --check GOLDEN                 every case of tests/fixtures/mccfr/tree_counts.json
 //   mccfr_rules --batch SPOTS.jsonl [MAX]      one line per spot: {"counts", "vectors"} or {"diagnostics"};
 //                                              MAX nodes (default 3000), past it {"too_large": true}
-//   mccfr_rules --fuzz SEED N [SEATS [CAP]]    N random spots (2..SEATS seats, caps 2..CAP): every tree has the
+//   mccfr_rules --fuzz SEED N [SEATS [CAP]]    N random spots (2..SEATS seats, caps 2..CAP): every tree has
+//   the
 //                                              properties of spot_v2.md §5.3-5.5 (rules_testing.hpp)
 //   mccfr_rules --emit SEED N [SEATS [CAP]]    the --fuzz spots as JSON lines
 //   mccfr_rules --bench SPOT [REPS]            compile time (median of REPS, default 20)
@@ -74,9 +75,13 @@ int batch(const std::string& file, size_t max_nodes) {
     if (line.empty()) continue;
     const CompileResult r = compile_json(line, o);
     json out;
-    if (r.too_large) out = {{"too_large", true}};
-    else if (!r.ok) out = {{"diagnostics", testing::diagnostics_json(r.diagnostics)}};
-    else out = {{"counts", testing::counts_json(r.tree.counts())}, {"vectors", testing::path_vectors(r.tree, "")["nodes"]}};
+    if (r.too_large)
+      out = {{"too_large", true}};
+    else if (!r.ok)
+      out = {{"diagnostics", testing::diagnostics_json(r.diagnostics)}};
+    else
+      out = {{"counts", testing::counts_json(r.tree.counts())},
+             {"vectors", testing::path_vectors(r.tree, "")["nodes"]}};
     std::cout << out.dump() << "\n";
   }
   return 0;
@@ -99,8 +104,10 @@ int fuzz(uint64_t seed, uint64_t count, const testing::FuzzOptions& fo, bool emi
       continue;
     }
     std::string why;
-    if (!r.ok) why = testing::diagnostics_json(r.diagnostics).dump();
-    else why = testing::check_properties(r.tree);
+    if (!r.ok)
+      why = testing::diagnostics_json(r.diagnostics).dump();
+    else
+      why = testing::check_properties(r.tree);
     if (!why.empty()) {
       ++bad;
       std::printf("FAIL %s: %s\n", why.c_str(), doc.dump().c_str());
@@ -111,10 +118,11 @@ int fuzz(uint64_t seed, uint64_t count, const testing::FuzzOptions& fo, bool emi
   }
   if (emit) return 0;
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-  std::printf("%llu random spots (%llu with a cap above 2, %llu skipped past 200k nodes), %llu nodes, %.2f s: "
-              "%llu failures\n",
-              (unsigned long long)count, (unsigned long long)multiway_caps, (unsigned long long)large,
-              (unsigned long long)nodes, s, (unsigned long long)bad);
+  std::printf(
+      "%llu random spots (%llu with a cap above 2, %llu skipped past 200k nodes), %llu nodes, %.2f s: "
+      "%llu failures\n",
+      (unsigned long long)count, (unsigned long long)multiway_caps, (unsigned long long)large,
+      (unsigned long long)nodes, s, (unsigned long long)bad);
   return bad ? 1 : 0;
 }
 
@@ -131,7 +139,8 @@ int bench(const std::string& file, int reps) {
     nodes = r.tree.size();
   }
   std::sort(ms.begin(), ms.end());
-  std::printf("%zu nodes: median %.3f ms, min %.3f ms over %d compiles\n", nodes, ms[ms.size() / 2], ms[0], reps);
+  std::printf("%zu nodes: median %.3f ms, min %.3f ms over %d compiles\n", nodes, ms[ms.size() / 2], ms[0],
+              reps);
   return 0;
 }
 
@@ -143,8 +152,12 @@ int main(int argc, char** argv) {
     if (a.size() >= 2 && (a[0] == "--counts" || a[0] == "--paths")) {
       const CompileResult r = compile_json(read_file(a[1]));
       if (!r.ok) return print_diagnostics(r.diagnostics);
-      if (a[0] == "--counts") std::cout << testing::counts_json(r.tree.counts()).dump(1) << "\n";
-      else std::cout << testing::path_vectors(r.tree, a.size() >= 4 && a[2] == "--name" ? a[3] : stem(a[1])).dump() << "\n";
+      if (a[0] == "--counts")
+        std::cout << testing::counts_json(r.tree.counts()).dump(1) << "\n";
+      else
+        std::cout
+            << testing::path_vectors(r.tree, a.size() >= 4 && a[2] == "--name" ? a[3] : stem(a[1])).dump()
+            << "\n";
       return 0;
     }
     if (a.size() >= 2 && a[0] == "--check") return check(a[1]);
@@ -161,7 +174,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   std::fprintf(stderr,
-               "usage: mccfr_rules --counts SPOT | --paths SPOT [--name N] | --check GOLDEN | --batch SPOTS.jsonl [MAX]"
+               "usage: mccfr_rules --counts SPOT | --paths SPOT [--name N] | --check GOLDEN | --batch "
+               "SPOTS.jsonl [MAX]"
                " | --fuzz SEED N [SEATS [CAP]] | --emit SEED N [SEATS [CAP]] | --bench SPOT [REPS]\n");
   return 2;
 }

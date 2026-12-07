@@ -39,16 +39,16 @@ inline constexpr int16_t kRuleDefault = -1;  // Node::rule: no rule matched (rul
 
 struct Node {
   int32_t parent = -1;
-  int32_t first_edge = 0;       // decisions: edges [first_edge, first_edge + num_edges)
+  int32_t first_edge = 0;  // decisions: edges [first_edge, first_edge + num_edges)
   uint8_t num_edges = 0;
   uint8_t index_in_parent = 0xFF;
   NodeKind kind = NodeKind::kDecision;
-  int8_t actor = -1;            // decisions
-  uint8_t level = 0;            // raises so far (spot_v2.md §5.1)
+  int8_t actor = -1;  // decisions
+  uint8_t level = 0;  // raises so far (spot_v2.md §5.1)
   Facing facing = Facing::kUnopened;
   PotType pot_type = PotType::kLimped;  // flop roots
-  uint8_t live = 0;             // seats not folded
-  uint16_t live_mask = 0;       // bit s: seat s not folded
+  uint8_t live = 0;                     // seats not folded
+  uint16_t live_mask = 0;               // bit s: seat s not folded
   int16_t rule = kRuleDefault;  // decisions: index of the tree.preflop rule that gave the menu, or kRule*
   int16_t postflop = -1;        // flop roots: first matching tree.postflop entry; -1 = a leaf (leaf_model)
   int32_t decision = -1;        // decisions: dense index 0 .. decisions-1 in node-id order
@@ -93,7 +93,9 @@ class PreflopTree {
   const Edge& edge_into(int32_t id) const;  // not for the root
 
   // Per seat: street commitment at the node (blinds and bets), dead money (antes, constant), chips behind.
-  std::span<const int64_t> commit(int32_t id) const { return {commit_.data() + size_t(id) * size_t(n_), size_t(n_)}; }
+  std::span<const int64_t> commit(int32_t id) const {
+    return {commit_.data() + size_t(id) * size_t(n_), size_t(n_)};
+  }
   std::span<const int64_t> dead() const { return dead_; }
   int64_t behind(int32_t id, int seat) const {
     return spot_.stacks[size_t(seat)] - dead_[size_t(seat)] - commit(id)[size_t(seat)];
@@ -137,9 +139,10 @@ struct CompileOptions {
 
 struct CompileResult {
   bool ok = false;
-  bool too_large = false;   // stopped at CompileOptions::max_nodes (the /tree/preflop diagnostic says so)
-  PreflopTree tree;         // valid when ok
-  Diagnostics diagnostics;  // validate()'s errors if any, else the tree's (errors, and info for rules no node uses)
+  bool too_large = false;  // stopped at CompileOptions::max_nodes (the /tree/preflop diagnostic says so)
+  PreflopTree tree;        // valid when ok
+  Diagnostics
+      diagnostics;  // validate()'s errors if any, else the tree's (errors, and info for rules no node uses)
 };
 
 // Compiles a RulesSpot. Runs validate() first and stops on its errors (its warnings are not repeated here:

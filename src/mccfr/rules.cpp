@@ -1,12 +1,11 @@
-// gs.spot/2 rule layer: positions, sizes, validation and the JSON front end (MC3; docs/design/spot_v2.md §3-5,
-// §8). The semantics live in rule_compiler.cpp; this file only reads and checks the spot.
+// gs.spot/2 rule layer: positions, sizes, validation and the JSON front end (MC3; docs/design/spot_v2.md
+// §3-5, §8). The semantics live in rule_compiler.cpp; this file only reads and checks the spot.
 #include "gpusolver/mccfr/rules.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <limits>
-
 #include <nlohmann/json.hpp>
 
 namespace gs::mccfr::rules {
@@ -15,10 +14,12 @@ namespace {
 
 using nlohmann::json;
 
-const char* const kCanonicalPositions[] = {"SB", "BB", "BTN", "CO", "HJ", "LJ", "UTG", "UTG+1", "UTG+2", "UTG+3"};
+const char* const kCanonicalPositions[] = {"SB", "BB",  "BTN",   "CO",    "HJ",
+                                           "LJ", "UTG", "UTG+1", "UTG+2", "UTG+3"};
 
 bool is_canonical_position(const std::string& s) {
-  return std::find(std::begin(kCanonicalPositions), std::end(kCanonicalPositions), s) != std::end(kCanonicalPositions);
+  return std::find(std::begin(kCanonicalPositions), std::end(kCanonicalPositions), s) !=
+         std::end(kCanonicalPositions);
 }
 
 // A positive decimal number as the schema writes it: [1-9][0-9]*(\.[0-9]+)? or 0\.[0-9]*[1-9][0-9]*.
@@ -76,7 +77,8 @@ bool as_integer(const json& j, int64_t& out) {
 struct Reader {
   Diagnostics& d;
 
-  bool integer(const json& obj, const char* key, const std::string& ptr, int64_t& out, int64_t lo, int64_t hi) {
+  bool integer(const json& obj, const char* key, const std::string& ptr, int64_t& out, int64_t lo,
+               int64_t hi) {
     if (!obj.contains(key)) return false;
     int64_t v = 0;
     if (!as_integer(obj[key], v) || v < lo || v > hi) {
@@ -125,11 +127,13 @@ void parse_when(const json& w, const std::string& ptr, When& out, Reader& rd) {
     add(rd.d, Diagnostic::kError, ptr, "`when` must be an object");
     return;
   }
-  static const char* const kKeys[] = {"level", "level_gte", "level_lte", "facing", "position", "seat",
-                                      "ip_vs_aggressor", "in_pot_after_gte", "in_pot_after_lte", "limpers_gte",
-                                      "callers_gte", "eff_bb_lte", "eff_bb_gte"};
+  static const char* const kKeys[] = {
+      "level",       "level_gte",       "level_lte",        "facing",           "position",
+      "seat",        "ip_vs_aggressor", "in_pot_after_gte", "in_pot_after_lte", "limpers_gte",
+      "callers_gte", "eff_bb_lte",      "eff_bb_gte"};
   for (const auto& [k, v] : w.items())
-    if (std::find_if(std::begin(kKeys), std::end(kKeys), [&](const char* x) { return k == x; }) == std::end(kKeys))
+    if (std::find_if(std::begin(kKeys), std::end(kKeys), [&](const char* x) { return k == x; }) ==
+        std::end(kKeys))
       add(rd.d, Diagnostic::kError, ptr + "/" + k, "unknown predicate `" + k + "`");
   rd.integer(w, "level", ptr, out.level, 0, 10);
   rd.integer(w, "level_gte", ptr, out.level_gte, 0, 10);
@@ -148,7 +152,8 @@ void parse_when(const json& w, const std::string& ptr, When& out, Reader& rd) {
         for (int k = 0; k < 4; ++k)
           if (f[i] == facing_name(Facing(k))) bit = k;
         if (bit < 0)
-          add(rd.d, Diagnostic::kError, ptr + "/facing" + (w["facing"].is_array() ? "/" + std::to_string(i) : ""),
+          add(rd.d, Diagnostic::kError,
+              ptr + "/facing" + (w["facing"].is_array() ? "/" + std::to_string(i) : ""),
               "unknown facing `" + f[i] + "` (unopened, limp, raise, allin)");
         else
           out.facing |= uint8_t(1u << bit);
@@ -157,7 +162,8 @@ void parse_when(const json& w, const std::string& ptr, When& out, Reader& rd) {
   if (w.contains("position") && rd.strings(w["position"], ptr + "/position", out.position))
     for (size_t i = 0; i < out.position.size(); ++i)
       if (!is_canonical_position(out.position[i]))
-        add(rd.d, Diagnostic::kError, ptr + "/position" + (w["position"].is_array() ? "/" + std::to_string(i) : ""),
+        add(rd.d, Diagnostic::kError,
+            ptr + "/position" + (w["position"].is_array() ? "/" + std::to_string(i) : ""),
             "unknown position `" + out.position[i] + "` (spot_v2.md §3)");
   if (w.contains("seat")) rd.strings(w["seat"], ptr + "/seat", out.seat);
   if (w.contains("ip_vs_aggressor")) {
@@ -243,8 +249,8 @@ void parse_postflop_rule(const json& r, const std::string& ptr, PostflopRule& ou
       rd.integer(w, "players", ptr + "/when", out.players, 2, kMaxSeats);
     }
   }
-  // The sizes tree is the postflop engine's (MC10); one rule-layer check: rules.postflop trees serve many seat
-  // pairs, so their entries name roles, never seats (spot_v2.md §8).
+  // The sizes tree is the postflop engine's (MC10); one rule-layer check: rules.postflop trees serve many
+  // seat pairs, so their entries name roles, never seats (spot_v2.md §8).
   if (!r.contains("tree") || !r["tree"].is_object()) {
     add(rd.d, Diagnostic::kError, ptr + "/tree", "a postflop entry needs a sizes `tree`");
     return;
@@ -262,7 +268,8 @@ void parse_postflop_rule(const json& r, const std::string& ptr, PostflopRule& ou
 }  // namespace
 
 bool has_error(const Diagnostics& d) {
-  return std::any_of(d.begin(), d.end(), [](const Diagnostic& x) { return x.severity >= Diagnostic::kError; });
+  return std::any_of(d.begin(), d.end(),
+                     [](const Diagnostic& x) { return x.severity >= Diagnostic::kError; });
 }
 
 std::vector<std::string> position_names(int n) {
@@ -284,21 +291,30 @@ std::vector<std::string> position_names(int n) {
 
 const char* facing_name(Facing f) {
   switch (f) {
-    case Facing::kUnopened: return "unopened";
-    case Facing::kLimp: return "limp";
-    case Facing::kRaise: return "raise";
-    case Facing::kAllIn: return "allin";
+    case Facing::kUnopened:
+      return "unopened";
+    case Facing::kLimp:
+      return "limp";
+    case Facing::kRaise:
+      return "raise";
+    case Facing::kAllIn:
+      return "allin";
   }
   return "?";
 }
 
 const char* pot_type_name(PotType t) {
   switch (t) {
-    case PotType::kLimped: return "limped";
-    case PotType::kSrp: return "srp";
-    case PotType::k3bp: return "3bp";
-    case PotType::k4bp: return "4bp";
-    case PotType::k5bpPlus: return "5bp+";
+    case PotType::kLimped:
+      return "limped";
+    case PotType::kSrp:
+      return "srp";
+    case PotType::k3bp:
+      return "3bp";
+    case PotType::k4bp:
+      return "4bp";
+    case PotType::k5bpPlus:
+      return "5bp+";
   }
   return "?";
 }
@@ -347,13 +363,15 @@ Diagnostics validate(const RulesSpot& sp) {
   Diagnostics d;
   const int n = sp.seats();
   if (n < kMinSeats || n > kMaxSeats)
-    add(d, Diagnostic::kError, "/seats", "the rule layer needs 2 to 10 seats (got " + std::to_string(n) + ")");
+    add(d, Diagnostic::kError, "/seats",
+        "the rule layer needs 2 to 10 seats (got " + std::to_string(n) + ")");
   if (sp.ids.size() != sp.stacks.size()) add(d, Diagnostic::kError, "/seats", "one id per seat");
   for (size_t i = 0; i < sp.ids.size(); ++i) {
     if (sp.ids[i].empty()) add(d, Diagnostic::kError, "/seats/" + std::to_string(i) + "/id", "empty seat id");
     for (size_t j = 0; j < i; ++j)
       if (sp.ids[i] == sp.ids[j])
-        add(d, Diagnostic::kError, "/seats/" + std::to_string(i) + "/id", "duplicate seat id `" + sp.ids[i] + "`");
+        add(d, Diagnostic::kError, "/seats/" + std::to_string(i) + "/id",
+            "duplicate seat id `" + sp.ids[i] + "`");
   }
   // Chips: integers, and every amount a node can carry (a commitment, the pot) fits gs.sol/2's i32.
   int64_t total = 0;
@@ -381,7 +399,8 @@ Diagnostics validate(const RulesSpot& sp) {
     if (rule.raise.size() > size_t(kMaxRaiseSizes))
       add(d, Diagnostic::kError, ptr + "/raise", "at most 8 raise sizes per rule");
     if (!rule.raise.empty() && !(rule.allow & kAllowRaise))
-      add(d, Diagnostic::kWarning, ptr + "/raise", "raise sizes without `raise` in `allow` are never offered");
+      add(d, Diagnostic::kWarning, ptr + "/raise",
+          "raise sizes without `raise` in `allow` are never offered");
     for (const std::string& pos : rule.when.position) {
       const bool alias = n == 2 && pos == "BTN";  // HU: BTN is the SB
       if (!alias && std::find(names.begin(), names.end(), pos) == names.end())
@@ -441,11 +460,16 @@ ParsedSpot parse_rules_spot(std::string_view text) {
   if (g.contains("ante")) {
     const json& a = g["ante"];
     const std::string mode = a.is_object() ? a.value("mode", "") : "";
-    if (mode == "none") sp.ante_mode = AnteMode::kNone;
-    else if (mode == "each") sp.ante_mode = AnteMode::kEach;
-    else if (mode == "bb") sp.ante_mode = AnteMode::kBb;
-    else add(d, Diagnostic::kError, gp + "/ante/mode", "ante mode must be none, each or bb");
-    if (sp.ante_mode != AnteMode::kNone && a.is_object()) rd.integer(a, "amount", gp + "/ante", sp.ante, 0, kBig);
+    if (mode == "none")
+      sp.ante_mode = AnteMode::kNone;
+    else if (mode == "each")
+      sp.ante_mode = AnteMode::kEach;
+    else if (mode == "bb")
+      sp.ante_mode = AnteMode::kBb;
+    else
+      add(d, Diagnostic::kError, gp + "/ante/mode", "ante mode must be none, each or bb");
+    if (sp.ante_mode != AnteMode::kNone && a.is_object())
+      rd.integer(a, "amount", gp + "/ante", sp.ante, 0, kBig);
   }
 
   // seats
@@ -464,8 +488,10 @@ ParsedSpot parse_rules_spot(std::string_view text) {
       sp.ids.push_back(s["id"].get<std::string>());
     }
     int64_t stack = 0;
-    if (!s.is_object() || !s.contains("stack")) add(d, Diagnostic::kError, ptr + "/stack", "a seat needs a stack");
-    else rd.integer(s, "stack", ptr, stack, 1, kBig);
+    if (!s.is_object() || !s.contains("stack"))
+      add(d, Diagnostic::kError, ptr + "/stack", "a seat needs a stack");
+    else
+      rd.integer(s, "stack", ptr, stack, 1, kBig);
     sp.stacks.push_back(stack);
   }
 
@@ -473,13 +499,15 @@ ParsedSpot parse_rules_spot(std::string_view text) {
   const json& t = doc["tree"];
   const std::string tp = base + "/tree";
   for (const auto& [k, v] : t.items())
-    if (k != "kind" && k != "max_postflop_players" && k != "open_limps" && k != "preflop" && k != "postflop" &&
-        k != "leaf_model")
+    if (k != "kind" && k != "max_postflop_players" && k != "open_limps" && k != "preflop" &&
+        k != "postflop" && k != "leaf_model")
       add(d, Diagnostic::kError, tp + "/" + k, "unknown member `" + k + "` of a rules tree");
   rd.integer(t, "max_postflop_players", tp, sp.max_postflop_players, 2, kMaxSeats);
   if (t.contains("open_limps")) {
-    if (!t["open_limps"].is_boolean()) add(d, Diagnostic::kError, tp + "/open_limps", "open_limps must be true or false");
-    else sp.open_limps = t["open_limps"].get<bool>();
+    if (!t["open_limps"].is_boolean())
+      add(d, Diagnostic::kError, tp + "/open_limps", "open_limps must be true or false");
+    else
+      sp.open_limps = t["open_limps"].get<bool>();
   }
   if (!t.contains("preflop") || !t["preflop"].is_array()) {
     add(d, Diagnostic::kError, tp + "/preflop", "a rules tree needs a `preflop` rule list");

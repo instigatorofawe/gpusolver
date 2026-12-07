@@ -1,8 +1,8 @@
 // PreflopTree accessors, C4 paths (node_paths.md §8) and the gs.sol/2 tree/v2 encoding (gsol_format.md §8.2)
 // of the compiled preflop tree (MC3).
-#include <algorithm>
-
 #include "gpusolver/mccfr/preflop_tree.hpp"
+
+#include <algorithm>
 
 namespace gs::mccfr::rules {
 
@@ -20,9 +20,15 @@ int64_t PreflopTree::pot(int32_t id) const {
 
 void PreflopTree::append_token(std::string& out, const Edge& e) {
   switch (e.kind) {
-    case ActKind::kFold: out += 'F'; break;
-    case ActKind::kCheck: out += 'X'; break;
-    case ActKind::kCall: out += 'C'; break;
+    case ActKind::kFold:
+      out += 'F';
+      break;
+    case ActKind::kCheck:
+      out += 'X';
+      break;
+    case ActKind::kCall:
+      out += 'C';
+      break;
     case ActKind::kRaise:
       out += 'R';
       out += std::to_string(e.to);
@@ -85,7 +91,7 @@ PathWalk PreflopTree::walk(std::string_view path) const {
       step = step.substr(colon + 1);
     }
     if (!step.empty() && step[0] == 'D') {
-      w.error = cur.kind == NodeKind::kFlopRoot ? PathWalk::kPastFlop
+      w.error = cur.kind == NodeKind::kFlopRoot   ? PathWalk::kPastFlop
                 : cur.kind == NodeKind::kDecision ? PathWalk::kNotChance
                                                   : PathWalk::kPastTerminal;
       return w;
@@ -140,19 +146,24 @@ std::vector<uint8_t> tree_v2_bytes(const PreflopTree& t) {
   for (int32_t id = 0; id < int32_t(t.size()); ++id) {
     const Node& nd = t.node(id);
     put_u32(b, nd.parent < 0 ? 0xFFFFFFFFu : uint32_t(nd.parent));
-    const uint8_t kind = nd.kind == NodeKind::kDecision ? 0 : nd.kind == NodeKind::kFold ? 2
-                         : nd.kind == NodeKind::kShowdown ? 3 : 4;  // 4: a flop-root leaf (preflop_only)
+    const uint8_t kind = nd.kind == NodeKind::kDecision   ? 0
+                         : nd.kind == NodeKind::kFold     ? 2
+                         : nd.kind == NodeKind::kShowdown ? 3
+                                                          : 4;  // 4: a flop-root leaf (preflop_only)
     put_u8(b, kind);
     put_u8(b, 0);  // street: preflop
     put_u8(b, nd.kind == NodeKind::kDecision ? uint32_t(nd.actor)
-              : nd.kind == NodeKind::kFold    ? 0xFFu
-                                              : uint32_t(nd.live));
+              : nd.kind == NodeKind::kFold   ? 0xFFu
+                                             : uint32_t(nd.live));
     uint32_t in_kind = 0;  // gsol_format.md §4.1 codes: 0 none, 2 fold, 3 check, 4 call, 6 raise, 7 all-in
     int64_t in_amount = 0;
     if (nd.parent >= 0) {
       const Edge& e = t.edge_into(id);
-      in_kind = e.kind == ActKind::kFold ? 2 : e.kind == ActKind::kCheck ? 3 : e.kind == ActKind::kCall ? 4
-                : e.kind == ActKind::kRaise ? 6 : 7;
+      in_kind = e.kind == ActKind::kFold    ? 2
+                : e.kind == ActKind::kCheck ? 3
+                : e.kind == ActKind::kCall  ? 4
+                : e.kind == ActKind::kRaise ? 6
+                                            : 7;
       if (e.kind == ActKind::kRaise || e.kind == ActKind::kAllIn) in_amount = e.to;
     }
     put_u8(b, in_kind);

@@ -2,7 +2,8 @@
 // tree-count golden (tests/fixtures/mccfr/tree_counts.json) and every preflop path vector
 // (tests/fixtures/path/preflop) written by the reference interpreter tools/mccfr/rules_tree.py, the push/fold
 // trees for 2-10 seats, the diagnostics of spot_v2.md §8, and the rule layer's guarantees on random spots.
-// The node-for-node comparison with the interpreter on random spots is the CTest gpusolver_mccfr_compiler_diff.
+// The node-for-node comparison with the interpreter on random spots is the CTest
+// gpusolver_mccfr_compiler_diff.
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -43,24 +44,30 @@ json golden_case_spot(const std::string& name) {
   return {};
 }
 
-CompileResult compile_doc(const json& doc, const CompileOptions& o = {}) { return compile_json(doc.dump(), o); }
+CompileResult compile_doc(const json& doc, const CompileOptions& o = {}) {
+  return compile_json(doc.dump(), o);
+}
 
 bool has(const Diagnostics& d, int32_t severity, const std::string& pointer, const std::string& text = "") {
   for (const Diagnostic& x : d)
-    if (x.severity == severity && x.pointer == pointer && x.message.find(text) != std::string::npos) return true;
+    if (x.severity == severity && x.pointer == pointer && x.message.find(text) != std::string::npos)
+      return true;
   return false;
 }
 
 void dump(const Diagnostics& d) {
-  for (const Diagnostic& x : d) std::cerr << "    [" << x.severity << "] " << x.pointer << ": " << x.message << "\n";
+  for (const Diagnostic& x : d)
+    std::cerr << "    [" << x.severity << "] " << x.pointer << ": " << x.message << "\n";
 }
 
 // A 3-handed 100bb spot with the given tree members (JSON text without braces).
 std::string spot3(const std::string& tree, const std::string& seats = "") {
   return R"({"schema":"gs.spot/2","game":{"variant":"nlhe","chip_unit":1,"bb":100,"sb":50},)"
          R"("start":{"street":"preflop"},"seats":)" +
-         (seats.empty() ? std::string(R"([{"id":"SB","stack":10000},{"id":"BB","stack":10000},{"id":"BTN","stack":10000}])")
-                        : seats) +
+         (seats.empty()
+              ? std::string(
+                    R"([{"id":"SB","stack":10000},{"id":"BB","stack":10000},{"id":"BTN","stack":10000}])")
+              : seats) +
          R"(,"tree":{"kind":"rules",)" + tree + "}}";
 }
 
@@ -80,14 +87,16 @@ TEST(mccfr_rules_position_names) {
 
 TEST(mccfr_rules_raise_sizes) {
   RaiseSize s;
-  CHECK(parse_raise_size("2.5bb", s) && s.unit == RaiseSize::Unit::kBb && s.value == 2.5 && s.per_caller_bb == 0);
-  CHECK(parse_raise_size("3x+1bb/caller", s) && s.unit == RaiseSize::Unit::kTimes && s.value == 3 && s.per_caller_bb == 1);
+  CHECK(parse_raise_size("2.5bb", s) && s.unit == RaiseSize::Unit::kBb && s.value == 2.5 &&
+        s.per_caller_bb == 0);
+  CHECK(parse_raise_size("3x+1bb/caller", s) && s.unit == RaiseSize::Unit::kTimes && s.value == 3 &&
+        s.per_caller_bb == 1);
   CHECK(parse_raise_size("250c", s) && s.unit == RaiseSize::Unit::kChips && s.value == 250);
   CHECK(parse_raise_size("0.5bb", s) && s.value == 0.5);
   CHECK(raise_size_text(s) == "0.5bb");
   CHECK(parse_raise_size("2.20x+0.5bb/caller", s) && raise_size_text(s) == "2.2x+0.5bb/caller");
-  for (const char* bad : {"", "bb", "0bb", "0.0x", "02bb", "-1bb", "1e2bb", "2.bb", "2.5", "2.5BB", "3x+1bb", "3x+0bb/caller",
-                          " 3x", "3x ", "inf x", "3xx"})
+  for (const char* bad : {"", "bb", "0bb", "0.0x", "02bb", "-1bb", "1e2bb", "2.bb", "2.5", "2.5BB", "3x+1bb",
+                          "3x+0bb/caller", " 3x", "3x ", "inf x", "3xx"})
     CHECK(!parse_raise_size(bad, s));
 }
 
@@ -125,8 +134,8 @@ TEST(mccfr_rules_path_vectors) {
     for (size_t i = 0; i < got["nodes"].size() && i < doc["nodes"].size(); ++i)
       if (got["nodes"][i] != doc["nodes"][i]) {
         CHECK(got["nodes"][i] == doc["nodes"][i]);
-        std::cerr << "    " << entry.path().filename() << " node " << i << ": " << got["nodes"][i].dump() << " vs "
-                  << doc["nodes"][i].dump() << "\n";
+        std::cerr << "    " << entry.path().filename() << " node " << i << ": " << got["nodes"][i].dump()
+                  << " vs " << doc["nodes"][i].dump() << "\n";
         break;
       }
   }
@@ -139,11 +148,12 @@ TEST(mccfr_rules_pushfold_2_to_10) {
   for (int n = 2; n <= 10; ++n) {
     json seats = json::array();
     for (const std::string& id : position_names(n)) seats.push_back({{"id", id}, {"stack", 1000}});
-    const json doc = {{"schema", "gs.spot/2"},
-                      {"game", {{"variant", "nlhe"}, {"bb", 100}, {"sb", 50}}},
-                      {"seats", seats},
-                      {"start", {{"street", "preflop"}}},
-                      {"tree", {{"kind", "rules"}, {"preflop", json::array({{{"allow", {"fold", "allin"}}}})}}}};
+    const json doc = {
+        {"schema", "gs.spot/2"},
+        {"game", {{"variant", "nlhe"}, {"bb", 100}, {"sb", 50}}},
+        {"seats", seats},
+        {"start", {{"street", "preflop"}}},
+        {"tree", {{"kind", "rules"}, {"preflop", json::array({{{"allow", {"fold", "allin"}}}})}}}};
     const CompileResult r = compile_doc(doc);
     CHECK(r.ok);
     const TreeCounts& c = r.tree.counts();
@@ -212,7 +222,9 @@ TEST(mccfr_rules_tree_v2) {
   const std::vector<uint8_t> b = tree_v2_bytes(r.tree);
   const size_t rec = 32 + 4 * 6;
   CHECK_EQ(b.size(), 12 + r.tree.size() * rec);
-  auto u32 = [&](size_t o) { return uint32_t(b[o]) | uint32_t(b[o + 1]) << 8 | uint32_t(b[o + 2]) << 16 | uint32_t(b[o + 3]) << 24; };
+  auto u32 = [&](size_t o) {
+    return uint32_t(b[o]) | uint32_t(b[o + 1]) << 8 | uint32_t(b[o + 2]) << 16 | uint32_t(b[o + 3]) << 24;
+  };
   auto u64 = [&](size_t o) { return uint64_t(u32(o)) | uint64_t(u32(o + 4)) << 32; };
   CHECK_EQ(u32(0), uint32_t(r.tree.size()));
   CHECK_EQ(u32(4), 6u);
@@ -241,7 +253,8 @@ TEST(mccfr_rules_tree_v2) {
   // Deterministic, and pinned.
   CHECK(tree_v2_bytes(compile_json(text).tree) == b);
   const uint64_t fp = fnv1a64(b);
-  std::cerr << "    6-max v1 tree/v2: " << b.size() << " bytes, fnv1a64 " << std::hex << fp << std::dec << "\n";
+  std::cerr << "    6-max v1 tree/v2: " << b.size() << " bytes, fnv1a64 " << std::hex << fp << std::dec
+            << "\n";
   CHECK_EQ(fp, uint64_t(0xe915a633469c2ef3ull));
 }
 
@@ -260,19 +273,23 @@ TEST(mccfr_rules_diagnostics) {
   bad_doc["spot"]["game"]["sb"] = 200;
   CHECK(has(compile_json(bad_doc.dump()).diagnostics, Diagnostic::kError, "/spot/game/sb", "sb > bb"));
   CHECK(has(diags(spot3(pf, R"([{"id":"A","stack":100}])")), Diagnostic::kError, "/seats"));
-  CHECK(has(diags(spot3(pf, R"([{"id":"A","stack":100},{"id":"A","stack":100}])")), Diagnostic::kError, "/seats/1/id",
-            "duplicate"));
+  CHECK(has(diags(spot3(pf, R"([{"id":"A","stack":100},{"id":"A","stack":100}])")), Diagnostic::kError,
+            "/seats/1/id", "duplicate"));
   CHECK(has(diags(spot3(pf, R"([{"id":"A","stack":100},{"id":"B","stack":10.5}])")), Diagnostic::kError,
             "/seats/1/stack"));
-  CHECK(has(diags(spot3(pf, R"([{"id":"A","stack":2000000000},{"id":"B","stack":2000000000}])")), Diagnostic::kError,
-            "/seats", "32 bits"));
-  CHECK(has(diags(spot3(R"("max_postflop_players":1,)" + pf)), Diagnostic::kError, "/tree/max_postflop_players"));
+  CHECK(has(diags(spot3(pf, R"([{"id":"A","stack":2000000000},{"id":"B","stack":2000000000}])")),
+            Diagnostic::kError, "/seats", "32 bits"));
+  CHECK(has(diags(spot3(R"("max_postflop_players":1,)" + pf)), Diagnostic::kError,
+            "/tree/max_postflop_players"));
   CHECK(has(diags(spot3(R"("open_limp":true,)" + pf)), Diagnostic::kError, "/tree/open_limp"));
-  CHECK(has(diags(spot3(R"("preflop":[{"allow":["fold","shove"]}])")), Diagnostic::kError, "/tree/preflop/0/allow/1"));
+  CHECK(has(diags(spot3(R"("preflop":[{"allow":["fold","shove"]}])")), Diagnostic::kError,
+            "/tree/preflop/0/allow/1"));
   CHECK(has(diags(spot3(R"("preflop":[{"allow":["raise"],"raise":["3x","2.5"]}])")), Diagnostic::kError,
             "/tree/preflop/0/raise/1"));
-  CHECK(has(diags(spot3(R"("preflop":[{"allow":["raise"],"raise":["2bb","3bb","4bb","5bb","6bb","7bb","8bb","9bb","10bb"]}])")),
-            Diagnostic::kError, "/tree/preflop/0/raise", "at most 8"));
+  CHECK(has(
+      diags(spot3(
+          R"("preflop":[{"allow":["raise"],"raise":["2bb","3bb","4bb","5bb","6bb","7bb","8bb","9bb","10bb"]}])")),
+      Diagnostic::kError, "/tree/preflop/0/raise", "at most 8"));
   CHECK(has(diags(spot3(R"("preflop":[{"when":{"levels":1},"allow":["fold"]}])")), Diagnostic::kError,
             "/tree/preflop/0/when/levels"));
   CHECK(has(diags(spot3(R"("preflop":[{"when":{"facing":["open"]},"allow":["fold"]}])")), Diagnostic::kError,
@@ -282,9 +299,13 @@ TEST(mccfr_rules_diagnostics) {
   CHECK(has(diags(spot3(R"("preflop":[{"allow":["fold"],"rasie":["3x"]}])")), Diagnostic::kError,
             "/tree/preflop/0/rasie"));
   CHECK(has(diags(spot3(R"("preflop":[],"postflop":[])")), Diagnostic::kError, "/tree/preflop"));
-  CHECK(has(diags(spot3(pf + R"(,"postflop":[{"when":{"pot_type":["srp"]},"tree":{"kind":"sizes","sizes":{"flop":[{"seat":"BB","bet":"33"}]}}}])")),
-            Diagnostic::kError, "/tree/postflop/0/tree/sizes/flop/0/seat"));
-  // Warnings: a position the seat count lacks, an unreachable rule, sizes without `raise`; the tree still builds.
+  CHECK(has(
+      diags(spot3(
+          pf +
+          R"(,"postflop":[{"when":{"pot_type":["srp"]},"tree":{"kind":"sizes","sizes":{"flop":[{"seat":"BB","bet":"33"}]}}}])")),
+      Diagnostic::kError, "/tree/postflop/0/tree/sizes/flop/0/seat"));
+  // Warnings: a position the seat count lacks, an unreachable rule, sizes without `raise`; the tree still
+  // builds.
   const CompileResult w = compile_json(
       spot3(R"("preflop":[{"when":{"position":["CO"]},"allow":["fold","call","check"],"raise":["3x"]},)"
             R"({"allow":["fold","allin"]},{"when":{"level":1},"allow":["fold","call"]}])"));
@@ -296,9 +317,10 @@ TEST(mccfr_rules_diagnostics) {
   CHECK(!has(w.diagnostics, Diagnostic::kInfo, "/tree/preflop/1"));
   // HU: BTN is an alias of the SB, no warning.
   const std::string hu_seats = R"([{"id":"BB","stack":10000},{"id":"SB","stack":10000}])";
-  const CompileResult alias = compile_json(spot3(R"("preflop":[{"when":{"position":["BTN"]},"allow":["fold","allin"]},)"
-                                                 R"({"allow":["fold","call","check"]}])",
-                                                 hu_seats));
+  const CompileResult alias =
+      compile_json(spot3(R"("preflop":[{"when":{"position":["BTN"]},"allow":["fold","allin"]},)"
+                         R"({"allow":["fold","call","check"]}])",
+                         hu_seats));
   CHECK(alias.ok && !has(alias.diagnostics, Diagnostic::kWarning, "/tree/preflop/0/when/position"));
   CHECK(alias.ok && alias.tree.edges(0).back().kind == ActKind::kAllIn);
   // Only `check`: facing the blinds nothing is legal (the message names the path).
@@ -308,7 +330,8 @@ TEST(mccfr_rules_diagnostics) {
   CompileOptions tiny;
   tiny.max_nodes = 10;
   const CompileResult big = compile_json(doc.dump(), tiny);
-  CHECK(!big.ok && big.too_large && has(big.diagnostics, Diagnostic::kError, "/tree/preflop", "more than 10 nodes"));
+  CHECK(!big.ok && big.too_large &&
+        has(big.diagnostics, Diagnostic::kError, "/tree/preflop", "more than 10 nodes"));
 }
 
 // Settings, not structure: open_limps and max_postflop_players change the tree of the same rule list.
@@ -339,15 +362,18 @@ TEST(mccfr_rules_settings) {
 TEST(mccfr_rules_postflop_match) {
   json s = golden_case_spot("v1_2_100bb");
   const json tree = {{"kind", "sizes"}, {"sizes", json::object()}};
-  s["tree"]["postflop"] = json::array({{{"when", {{"pot_type", {"srp"}}}}, {"tree", tree}},
-                                       {{"when", {{"pot_type", {"3bp", "4bp"}}, {"players", 2}}}, {"tree", tree}}});
+  s["tree"]["postflop"] =
+      json::array({{{"when", {{"pot_type", {"srp"}}}}, {"tree", tree}},
+                   {{"when", {{"pot_type", {"3bp", "4bp"}}, {"players", 2}}}, {"tree", tree}}});
   const CompileResult r = compile_doc(s);
   CHECK(r.ok);
   int seen = 0;
   for (const Node& nd : r.tree.nodes()) {
     if (nd.kind != NodeKind::kFlopRoot) continue;
     ++seen;
-    const int want = nd.pot_type == PotType::kSrp ? 0 : (nd.pot_type == PotType::k3bp || nd.pot_type == PotType::k4bp) ? 1 : -1;
+    const int want = nd.pot_type == PotType::kSrp                                     ? 0
+                     : (nd.pot_type == PotType::k3bp || nd.pot_type == PotType::k4bp) ? 1
+                                                                                      : -1;
     CHECK_EQ(int(nd.postflop), want);
   }
   CHECK_EQ(seen, 7);
@@ -366,7 +392,8 @@ TEST(mccfr_rules_fuzz) {
     const CompileResult r = compile_doc(doc, o);
     if (r.too_large) continue;
     ++done;
-    const std::string why = r.ok ? testing::check_properties(r.tree) : testing::diagnostics_json(r.diagnostics).dump();
+    const std::string why =
+        r.ok ? testing::check_properties(r.tree) : testing::diagnostics_json(r.diagnostics).dump();
     if (!why.empty() && failed++ < 3) std::cerr << "    " << why << "\n    " << doc.dump() << "\n";
   }
   CHECK_EQ(failed, 0);

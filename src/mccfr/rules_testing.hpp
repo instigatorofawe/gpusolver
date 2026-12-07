@@ -1,13 +1,12 @@
-// Test support for the rule compiler (MC3): the golden-case spots, the interpreter's JSON shapes (counts, path
-// vectors) and the random spots and tree properties of the fuzz. Compiled into gpusolver_tests and the
+// Test support for the rule compiler (MC3): the golden-case spots, the interpreter's JSON shapes (counts,
+// path vectors) and the random spots and tree properties of the fuzz. Compiled into gpusolver_tests and the
 // mccfr_rules tool only, never into the library (it uses nlohmann in its interface).
 #pragma once
 
 #include <cstdint>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
-
-#include <nlohmann/json.hpp>
 
 #include "gpusolver/mccfr/preflop_tree.hpp"
 
@@ -31,9 +30,9 @@ struct FuzzOptions {
   double open_limps_p = 0.3;  // probability of open_limps: true
 };
 // A deterministic random preflop-rooted spot (index-th of the stream `seed`), the shape of rules_tree.py
-// random_spot with more seats, caps and predicates: stacks 0.1-200bb, sb up to bb, antes that can put seats
-// all-in, random rule lists in which every rule allows fold and check (so an empty decision is a semantics
-// bug) and a final catch-all. Portable: the same spots on every platform.
+// random_spot with more seats, caps, predicates and chip units (1, 10, 25): stacks 0.1-200bb, sb up to bb,
+// antes that can put seats all-in, random rule lists in which every rule allows fold and check (so an empty
+// decision is a semantics bug) and a final catch-all. Portable: the same spots on every platform.
 json random_spot(uint64_t seed, uint64_t index, const FuzzOptions& o);
 
 // The guarantees of spot_v2.md §5.3-5.5 on a compiled tree, checked node by node: chips never negative, fold

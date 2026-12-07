@@ -15,7 +15,8 @@ namespace gs::mccfr::rules {
 
 namespace {
 
-// The betting state while the tree is expanded (rules_tree.py State). Antes are constant (PreflopTree::dead_).
+// The betting state while the tree is expanded (rules_tree.py State). Antes are constant
+// (PreflopTree::dead_).
 struct State {
   std::array<int64_t, kMaxSeats> commit{}, behind{};
   uint16_t folded = 0, vol = 0, acted = 0, can_raise = 0;
@@ -93,7 +94,8 @@ class RuleCompiler {
   void unused_rules(Diagnostics& d) const {
     for (size_t r = 0; r < rule_used_.size(); ++r)
       if (!rule_used_[r])
-        d.push_back({Diagnostic::kInfo, "/tree/preflop/" + std::to_string(r), "no decision of this spot uses the rule"});
+        d.push_back({Diagnostic::kInfo, "/tree/preflop/" + std::to_string(r),
+                     "no decision of this spot uses the rule"});
   }
 
  private:
@@ -165,8 +167,8 @@ class RuleCompiler {
     return in_pot_after(s, p) + pending;
   }
 
-  // rules_tree.py is_limp (rule 4a): a level-0 call or check by a seat other than the big blind after which the
-  // actor and at least one other live seat keep chips.
+  // rules_tree.py is_limp (rule 4a): a level-0 call or check by a seat other than the big blind after which
+  // the actor and at least one other live seat keep chips.
   bool is_limp(const State& s, int p, int64_t to) const {
     if (s.level != 0 || p == bb_ || s.behind[size_t(p)] - (to - s.commit[size_t(p)]) <= 0) return false;
     for (int q = 0; q < n_; ++q)
@@ -260,7 +262,8 @@ class RuleCompiler {
     bool check_ok = (allow & kAllowCheck) && to_call == 0;
     // A call, or an allowed all-in that does not exceed the current bet (the all-in *is* the call); when
     // betting is not reopened for the actor an allowed all-in degrades to the call as well.
-    bool call_ok = to_call > 0 && ((allow & kAllowCall) || ((allow & kAllowAllIn) && (allin_to <= cur || !can_raise)));
+    bool call_ok =
+        to_call > 0 && ((allow & kAllowCall) || ((allow & kAllowAllIn) && (allin_to <= cur || !can_raise)));
     bool allin_ok = (allow & kAllowAllIn) && can_raise && allin_to > cur;
     const int64_t to = call_to(s, p);
     // Rules 4-6 remove a passive action; rule 7 keeps the cap's options: fold facing a bet, else the all-in.
@@ -290,7 +293,8 @@ class RuleCompiler {
         for (int i = first; i < k; ++i) dup |= acts[size_t(i)].to == t;
         if (!dup) acts[size_t(k++)] = {ActKind::kRaise, t};
       }
-      std::sort(acts.begin() + first, acts.begin() + k, [](const Act& a, const Act& b) { return a.to < b.to; });
+      std::sort(acts.begin() + first, acts.begin() + k,
+                [](const Act& a, const Act& b) { return a.to < b.to; });
     }
     if (allin_ok) acts[size_t(k++)] = {ActKind::kAllIn, allin_to};  // may be an incomplete raise
     return k;
@@ -310,9 +314,11 @@ class RuleCompiler {
         const int64_t inc = a.to - s.current_bet;
         const bool full = inc >= s.min_raise_inc;
         const uint16_t others = uint16_t(all_ & ~pb);
-        if (full) s.can_raise |= others;
-        else s.can_raise &= uint16_t(~(s.acted & others));  // no reopening for those who already acted
-        s.acted &= pb;                                        // everyone else has to respond
+        if (full)
+          s.can_raise |= others;
+        else
+          s.can_raise &= uint16_t(~(s.acted & others));  // no reopening for those who already acted
+        s.acted &= pb;                                   // everyone else has to respond
         if (full) s.min_raise_inc = inc;
         ++s.level;
         s.last_aggressor = p;
@@ -341,8 +347,9 @@ class RuleCompiler {
 
   int32_t new_node(const State& s, int32_t parent, uint8_t index) {
     if (t_.nodes_.size() >= opts_.max_nodes)
-      throw TreeError{"/tree/preflop", "the preflop tree has more than " + std::to_string(opts_.max_nodes) +
-                                           " nodes (CompileOptions::max_nodes); fewer raise sizes per rule",
+      throw TreeError{"/tree/preflop",
+                      "the preflop tree has more than " + std::to_string(opts_.max_nodes) +
+                          " nodes (CompileOptions::max_nodes); fewer raise sizes per rule",
                       true};
     const int32_t id = int32_t(t_.nodes_.size());
     Node nd;
@@ -385,7 +392,8 @@ class RuleCompiler {
         return;
       }
       if (nd.live > sp_.max_postflop_players)
-        throw TreeError{"/tree", "a flop root with " + std::to_string(nd.live) + " live seats under max_postflop_players " +
+        throw TreeError{"/tree", "a flop root with " + std::to_string(nd.live) +
+                                     " live seats under max_postflop_players " +
                                      std::to_string(sp_.max_postflop_players) + " at " + t_.path(id) +
                                      " (internal error: spot_v2.md §5.5)"};
       nd.kind = NodeKind::kFlopRoot;

@@ -20,7 +20,8 @@ namespace gs::mccfr::rules {
 
 inline constexpr int kMinSeats = 2;
 inline constexpr int kMaxSeats = 10;
-inline constexpr int kMaxRaiseSizes = 8;  // gs.spot/2 `raise` maxItems (gs.sol/2 tree/v2 stores u8 child counts)
+inline constexpr int kMaxRaiseSizes =
+    8;  // gs.spot/2 `raise` maxItems (gs.sol/2 tree/v2 stores u8 child counts)
 
 // A finding about a spot, addressed by a JSON pointer into the gs.spot/2 document (spot_v2.md §8); the same
 // fields as gs::api::Diagnostic, so check_spot can forward them unchanged (MC6).
@@ -51,7 +52,13 @@ const char* pot_type_name(PotType t);
 inline PotType pot_type_of_level(int level) { return PotType(level < 4 ? level : 4); }
 
 // Action kinds a rule may allow (bit set over `allow`).
-enum AllowBit : uint8_t { kAllowFold = 1, kAllowCheck = 2, kAllowCall = 4, kAllowRaise = 8, kAllowAllIn = 16 };
+enum AllowBit : uint8_t {
+  kAllowFold = 1,
+  kAllowCheck = 2,
+  kAllowCall = 4,
+  kAllowRaise = 8,
+  kAllowAllIn = 16
+};
 
 // A raise-to size (spot_v2.md §5.4): N big blinds, N times the current bet or N chips, plus M bb per caller.
 struct RaiseSize {
