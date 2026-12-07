@@ -43,6 +43,9 @@ enum : int {
   kSeat0 = 10,     // + kSeatButtons seat + {0 Range, 1 Eq, 2 EV, 3 Blockers}
   kSeatButtons = 4,
   kOption0 = 40,   // + i: the options checkboxes
+  // Seats with probe slots (7): a seat past them reports none (views.slint), so the gate probes at most
+  // this many seats' buttons. Raise kOption0 and the later slots for more.
+  kSeatProbeSeats = (kOption0 - kSeat0) / kSeatButtons,
   kSuit0 = 50,     // + 4 row + {♠ ♥ ♦ ♣}
   kRefresh = 60, kBoardButton = 61, kNodeId = 62,
   kTab0 = 65,      // + i: Range Explorer, Combos
@@ -55,6 +58,7 @@ enum : int {
   kCount = kTile0 + kTileProbes,
   kTileLineProbes = 8,  // ViewsBridge.tile-fits: tile i, line k at i * kTileLineProbes + k
 };
+static_assert(kSeat0 + kSeatButtons * kSeatProbeSeats <= kOption0, "seat probe slots overlap the options'");
 }  // namespace views_slot
 
 // A probed rectangle in window coordinates (logical px); w = 0 = never reported.

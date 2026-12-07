@@ -213,7 +213,9 @@ export component BrowserViews inherits Rectangle {
                     }
                     for o[k] in r.buttons: DataButton {
                         option: o;
-                        slot: 10 + s * 4 + k;  // views_slot::kSeat0 + kSeatButtons * seat + k
+                        // views_slot::kSeat0 + kSeatButtons * seat + k, below kOption0 (kSeatProbeSeats seats);
+                        // a seat past that limit reports nothing rather than overwrite the options' slots.
+                        slot: 10 + s * 4 + k < 40 ? 10 + s * 4 + k : -1;
                         run(id) => { root.run(id); }
                     }
                 }
