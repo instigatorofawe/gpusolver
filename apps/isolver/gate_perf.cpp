@@ -377,10 +377,27 @@ void Perf::build_steps() {
                                                                           : "Balanced (Default)") +
                            ", iteration " + std::to_string(p.iteration) + ", " + fmt(p.ms_per_iteration, 1) +
                            " ms/iteration");
-    shortcut("view.tab.browser");
+    if (!(opts.idle && opts.tree_tab)) shortcut("view.tab.browser");
     return true;
   }, 600);
   add("perf-browser", [this] {
+    if (opts.idle) {
+      if (!opts.tree_tab) {
+        const auto* n = node();
+        if (A->tab() != gs::app::Tab::kBrowser || !n || A->browser().path() != "-") return false;
+      }
+      if (!notifier) record("perf-frames", false, "frame probe: the renderer reports no frames");
+      // Idle solve: no frame-probe strip, no hover timer, no navigation. Only count natural redraws.
+      A->probe().start();
+      const auto& p = A->job().progress();
+      it0 = last_it_seen = p.iteration;
+      el0 = p.elapsed_s;
+      window_start = Clock::now();
+      info("perf-window-start", "measuring IDLE (" + std::string(opts.tree_tab ? "tree" : "browser") +
+                                    " tab) for " + fmt(opts.window_s, 0) + " s from iteration " +
+                                    std::to_string(it0));
+      return true;
+    }
     const auto* n = node();
     if (A->tab() != gs::app::Tab::kBrowser || !n || A->browser().path() != "-" || n->header.actions.empty()) return false;
     // A turn decision node: the first two checks (the e2e spots' root starts with Check), then a 9 or a 7.
@@ -431,7 +448,7 @@ void Perf::build_steps() {
       if (!solving()) record("perf-running", false, "the solve stopped during the window");
       return true;
     }
-    if (Clock::now() >= next_nav) {
+    if (!opts.idle && Clock::now() >= next_nav) {
       for (int tries = 0; tries < 6 && !navigate_once(true); ++tries) {
       }
       next_nav += std::chrono::milliseconds(int64_t(kNavPeriodS * 1000));
@@ -464,7 +481,7 @@ void Perf::build_steps() {
       return false;
     };
   };
-  add("perf-burst-running", bursts_step(true), 120);
+  if (!opts.idle) add("perf-burst-running", bursts_step(true), 120);
   add("perf-stop", [this] {
     if (A->job().state() == JobState::kStopped || A->job().state() == JobState::kFinished) return true;
     if (A->job().state() == JobState::kRunning && !stop_sent) {
@@ -473,6 +490,7 @@ void Perf::build_steps() {
     }
     return false;
   }, 600);
+  if (!opts.idle) {
   add("perf-paused-root", [this] {
     if (A->browser().path() != "-") {
       A->browser().go_to("-");
@@ -501,6 +519,7 @@ void Perf::build_steps() {
     return false;
   }, 300);
   add("perf-burst-paused", bursts_step(false), 120);
+  }
   add("perf-report", [this] {
     report();
     return true;
@@ -554,7 +573,7 @@ void Perf::report() {
                           fmt(frames.interval_ms.max, 2) + " ms; render CPU p50 " + fmt(frames.render_ms.p50, 2) +
                           " / p95 " + fmt(frames.render_ms.p95, 2) + " ms; " + std::to_string(hover_moves) +
                           " hover moves");
-  if (frames.interval_ms.n < 10) record("perf-frames", false, "fewer than 10 frames in the window");
+  if (!opts.idle && frames.interval_ms.n < 10) record("perf-frames", false, "fewer than 10 frames in the window");
   info("perf-throughput", std::to_string(it1 - it0) + " iterations in " + fmt(wall_s, 1) + " s: " + fmt(ips_wall, 3) +
                               " it/s (wall, with the exploitability checks and the queries), " + fmt(ips_engine, 3) +
                               " it/s (engine clock); engine ms/iteration p50 " + fmt(mpi.p50, 1));
@@ -564,6 +583,8 @@ void Perf::report() {
                        {"applied_ms", n.apply_ms}, {"frame_ms", n.frame_ms}});
   nlohmann::json r = {
       {"spot", opts.spot.string()},
+      {"idle", opts.idle},
+      {"tab", opts.idle && opts.tree_tab ? "tree" : "browser"},
       {"backend", p.backend},
       {"threads", p.threads},
       {"profile", p.perf == gs::api::Performance::kMax          ? "max"

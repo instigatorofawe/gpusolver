@@ -66,6 +66,8 @@ const char* const kUsage =
     "                       ⌘↓ bursts, throughput); perf_result.json goes to DIR\n"
     "  --perf-spot FILE     its spot (default schemas/examples/S3_QsJh2h.ispot)\n"
     "  --perf-window S      its measurement window while solving (default 30)\n"
+    "  --perf-idle          measure solving with no input and no continuous frame-probe strip\n"
+    "  --perf-tab TAB       tab during --perf-idle: browser (default) or tree\n"
     "  --gallery            show every C10' component with sample data\n";
 
 double num(const char* flag, const char* v) {
@@ -235,6 +237,19 @@ int main(int argc, char** argv) {
       perf_opts.spot = fs::absolute(value("--perf-spot"));
     else if (a == "--perf-window")
       perf_opts.window_s = num("--perf-window", value("--perf-window"));
+    else if (a == "--perf-idle")
+      perf_opts.idle = true;
+    else if (a == "--perf-tab") {
+      const std::string t = value("--perf-tab");
+      if (t == "tree")
+        perf_opts.tree_tab = true;
+      else if (t == "browser")
+        perf_opts.tree_tab = false;
+      else {
+        std::fprintf(stderr, "isolver-gui: --perf-tab: tree or browser, not %s\n", t.c_str());
+        return 2;
+      }
+    }
     else if (a == "--profile") {
       const std::string p = value("--profile");
       if (p == "balanced" || p == "default")

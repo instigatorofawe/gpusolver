@@ -30,6 +30,8 @@ struct PerfOptions {
   double warmup_s = 3;         // after the solve is Running (GPU warm-up done) and before the window
   int bursts = 6;              // ⌘↓ / ⌘↑ bursts while running, and as many paused
   int paused_navigations = 36;
+  bool idle = false;           // --perf-idle: no frame-probe strip, no hover, no navigation (measure idle redraws + throughput)
+  bool tree_tab = false;       // --perf-tab tree: stay on Tab 1 instead of switching to Browser
 };
 
 // Writes the spot to <dir>/docs/<stem>.ispot with no accuracy stop and returns it.
