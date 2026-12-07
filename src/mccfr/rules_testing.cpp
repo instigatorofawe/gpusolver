@@ -1,0 +1,269 @@
+// Test support for the rule compiler (MC3). See rules_testing.hpp.
+#include "mccfr/rules_testing.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace gs::mccfr::testing {
+
+json case_spot(const json& golden, const json& c) {
+  const int n = c.at("seats").get<int>();
+  const double bb = golden.at("game").at("bb").get<double>();
+  const std::vector<std::string> names = position_names(n);
+  json seats = json::array();
+  for (int i = 0; i < n; ++i) {
+    const double s = c.contains("stacks_bb") ? c["stacks_bb"][size_t(i)].get<double>() : c.at("stack_bb").get<double>();
+    seats.push_back({{"id", names[size_t(i)]}, {"stack", std::llround(s * bb)}});
+  }
+  json game = golden.at("game");
+  if (c.contains("ante_bb"))
+    game["ante"] = {{"mode", c.value("ante_mode", "each")}, {"amount", std::llround(c["ante_bb"].get<double>() * bb)}};
+  return {{"schema", "gs.spot/2"},
+          {"game", game},
+          {"seats", seats},
+          {"start", {{"street", "preflop"}}},
+          {"tree", golden.at("profiles").at(c.at("profile").get<std::string>()).at("tree")}};
+}
+
+json counts_json(const TreeCounts& c) {
+  json by_players = json::object(), by_type = json::object();
+  for (size_t k = 0; k < c.allin_by_players.size(); ++k)
+    if (c.allin_by_players[k]) by_players[std::to_string(k)] = c.allin_by_players[k];
+  for (int t = 0; t < kPotTypes; ++t)
+    if (c.flop_by_pot_type[size_t(t)]) by_type[pot_type_name(PotType(t))] = c.flop_by_pot_type[size_t(t)];
+  return {{"decision_nodes", c.decisions},
+          {"actions", c.actions},
+          {"infosets", c.decisions * 169},
+          {"infoset_actions", c.actions * 169},
+          {"fold_terminals", c.fold_terminals},
+          {"allin_terminals", c.allin_terminals},
+          {"allin_terminals_by_players", by_players},
+          {"flop_roots", c.flop_roots},
+          {"flop_roots_by_pot_type", by_type},
+          {"max_actions", c.max_actions}};
+}
+
+json path_vectors(const PreflopTree& t, const std::string& name) {
+  json nodes = json::array();
+  const int n = t.seats();
+  for (int32_t id = 0; id < int32_t(t.size()); ++id) {
+    const Node& nd = t.node(id);
+    json committed = json::array(), stacks = json::array(), live = json::array();
+    for (int q = 0; q < n; ++q) {
+      committed.push_back(t.commit(id)[size_t(q)] + t.dead()[size_t(q)]);
+      stacks.push_back(t.behind(id, q));
+      live.push_back(t.is_live(id, q) ? 1 : 0);
+    }
+    const char* kind = nd.kind == NodeKind::kDecision ? "N"
+                       : nd.kind == NodeKind::kFold   ? "F"
+                       : nd.kind == NodeKind::kShowdown ? "S"
+                                                        : "D";
+    json v = {{"path", t.path(id)}, {"kind", kind}, {"pot", t.pot(id)}, {"committed", committed},
+              {"stacks", stacks}, {"live", live}};
+    if (nd.kind == NodeKind::kDecision) {
+      v["actor"] = nd.actor;
+      json acts = json::array();
+      for (const Edge& e : t.edges(id)) acts.push_back(PreflopTree::token(e));
+      v["actions"] = acts;
+    }
+    if (nd.kind == NodeKind::kFlopRoot) v["pot_type"] = pot_type_name(nd.pot_type);
+    nodes.push_back(std::move(v));
+  }
+  return {{"schema", "gs.pathvectors/2"}, {"name", name}, {"seats", t.spot().ids}, {"positions", t.positions()},
+          {"nodes", nodes}};
+}
+
+json diagnostics_json(const Diagnostics& d) {
+  json out = json::array();
+  for (const Diagnostic& x : d)
+    out.push_back({{"severity", x.severity == Diagnostic::kError ? "error" : x.severity == Diagnostic::kWarning ? "warning" : "info"},
+                   {"pointer", x.pointer},
+                   {"message", x.message}});
+  return out;
+}
+
+std::vector<std::string> compare_expect(const json& expect, const json& got) {
+  std::vector<std::string> out;
+  for (const auto& [k, v] : expect.items())
+    if (!got.contains(k) || got[k] != v)
+      out.push_back(k + ": expected " + v.dump() + ", got " + (got.contains(k) ? got[k].dump() : "nothing"));
+  return out;
+}
+
+namespace {
+
+// splitmix64: a portable stream (std:: distributions differ between standard libraries).
+struct Rng {
+  uint64_t s;
+  uint64_t next() {
+    uint64_t z = (s += 0x9e3779b97f4a7c15ull);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+  }
+  double uniform() { return double(next() >> 11) * 0x1.0p-53; }
+  int range(int lo, int hi) { return lo + int(next() % uint64_t(hi - lo + 1)); }  // inclusive
+  template <class T>
+  const T& pick(const std::vector<T>& v) { return v[next() % v.size()]; }
+  template <class T>
+  std::vector<T> sample(std::vector<T> v, int k) {  // k distinct elements, random order
+    for (int i = 0; i < k; ++i) std::swap(v[size_t(i)], v[size_t(i) + next() % (v.size() - size_t(i))]);
+    v.resize(size_t(k));
+    return v;
+  }
+};
+
+}  // namespace
+
+json random_spot(uint64_t seed, uint64_t index, const FuzzOptions& o) {
+  Rng r{seed * 0x100000001b3ull ^ (index + 1) * 0x9e3779b97f4a7c15ull};
+  r.next();
+  const std::vector<std::string> acts{"fold", "check", "call", "raise", "allin"};
+  const std::vector<std::string> facings{"unopened", "limp", "raise", "allin"};
+  const std::vector<std::string> positions{"SB", "BB", "BTN", "CO", "HJ", "LJ", "UTG", "UTG+1", "UTG+2", "UTG+3"};
+  const std::vector<std::string> sizes{"2bb", "2.5bb", "3x", "4x", "2.2x", "3x+1bb/caller", "1c", "250c", "2.25bb"};
+  std::vector<int> seat_counts;
+  for (int n = 2; n <= std::max(2, o.max_seats); ++n)
+    for (int w = 0; w < (n <= 4 ? 2 : 1); ++w) seat_counts.push_back(n);  // small tables twice as often
+  const int n = r.pick(seat_counts);
+  auto rule = [&]() {
+    json w = json::object();
+    if (r.uniform() < 0.5) w["level"] = r.range(0, 3);
+    if (r.uniform() < 0.1) w["level_gte"] = r.range(1, 3);
+    if (r.uniform() < 0.3) w["facing"] = r.sample(facings, r.range(1, 2));
+    if (r.uniform() < 0.2) w["position"] = r.sample(positions, r.range(1, 3));
+    if (r.uniform() < 0.05) w["seat"] = json::array({"s" + std::to_string(r.range(0, n - 1))});
+    if (r.uniform() < 0.1) w["ip_vs_aggressor"] = r.uniform() < 0.5;
+    if (r.uniform() < 0.1) w["in_pot_after_lte"] = r.range(1, 3);
+    if (r.uniform() < 0.05) w["in_pot_after_gte"] = r.range(2, 3);
+    if (r.uniform() < 0.05) w["limpers_gte"] = r.range(1, 2);
+    if (r.uniform() < 0.05) w["callers_gte"] = r.range(1, 2);
+    if (r.uniform() < 0.05) w["eff_bb_lte"] = r.pick(std::vector<double>{2, 10, 25.5});
+    if (r.uniform() < 0.05) w["eff_bb_gte"] = r.pick(std::vector<double>{1, 20, 100});
+    std::vector<std::string> allow = r.sample(acts, r.range(1, 5));
+    allow.push_back("fold");
+    allow.push_back("check");
+    std::sort(allow.begin(), allow.end());
+    allow.erase(std::unique(allow.begin(), allow.end()), allow.end());
+    json x = {{"allow", allow}};
+    if (!w.empty()) x["when"] = w;
+    if (std::find(allow.begin(), allow.end(), "raise") != allow.end()) x["raise"] = r.sample(sizes, r.range(1, 2));
+    return x;
+  };
+  const std::vector<double> stacks{0.1, 0.3, 0.5, 0.6, 0.9, 1, 1.2, 1.5, 2, 2.5, 3.5, 6, 12, 40, 100, 100, 200};
+  json seats = json::array();
+  for (int i = 0; i < n; ++i) seats.push_back({{"id", "s" + std::to_string(i)}, {"stack", std::llround(r.pick(stacks) * 100)}});
+  json preflop = json::array();
+  const int k = r.range(1, 4);
+  for (int i = 0; i < k; ++i) preflop.push_back(rule());
+  preflop.push_back({{"allow", {"call", "check", "fold"}}});
+  const int cap = r.uniform() < 0.5 ? 2 : r.range(2, std::max(2, o.max_cap));
+  json doc = {{"schema", "gs.spot/2"},
+              {"game", {{"variant", "nlhe"}, {"chip_unit", 1}, {"bb", 100}, {"sb", r.pick(std::vector<int>{50, 50, 100, 40})}}},
+              {"seats", seats},
+              {"start", {{"street", "preflop"}}},
+              {"tree", {{"kind", "rules"}, {"max_postflop_players", cap}, {"open_limps", r.uniform() < o.open_limps_p},
+                        {"preflop", preflop}}}};
+  const int ante = r.range(0, 3);
+  if (ante == 2) doc["game"]["ante"] = {{"mode", "each"}, {"amount", r.pick(std::vector<int>{10, 50, 100, 300})}};
+  if (ante == 3) doc["game"]["ante"] = {{"mode", "bb"}, {"amount", r.pick(std::vector<int>{50, 100, 300})}};
+  return doc;
+}
+
+std::string check_properties(const PreflopTree& t) {
+  const RulesSpot& sp = t.spot();
+  const int n = t.seats();
+  const int sb = sb_seat(n), bb = bb_seat(n);
+  auto where = [&](int32_t id, const std::string& what) { return what + " at " + t.path(id); };
+  for (int32_t id = 0; id < int32_t(t.size()); ++id) {
+    const Node& nd = t.node(id);
+    const auto c = t.commit(id);
+    int64_t cur = sp.bb, max_live = 0, pot = 0;
+    int live = 0, with_chips = 0;
+    for (int q = 0; q < n; ++q) {
+      if (t.behind(id, q) < 0) return where(id, "negative stack of seat " + std::to_string(q));
+      cur = std::max(cur, c[size_t(q)]);
+      pot += c[size_t(q)] + t.dead()[size_t(q)];
+      if (t.is_live(id, q)) {
+        ++live;
+        max_live = std::max(max_live, c[size_t(q)]);
+        with_chips += t.behind(id, q) > 0;
+      }
+    }
+    if (live != nd.live || pot != t.pot(id)) return where(id, "inconsistent live count or pot");
+    if (id > 0) {
+      const Node& par = t.node(nd.parent);
+      if (nd.parent >= id || nd.index_in_parent >= par.num_edges || t.edges(nd.parent)[nd.index_in_parent].child != id)
+        return where(id, "broken parent link");
+    }
+    const PathWalk w = t.walk(t.path(id));
+    if (w.error != PathWalk::kOk || w.line.back() != id) return where(id, "the path does not walk back to the node");
+    switch (nd.kind) {
+      case NodeKind::kFold:
+        if (live != 1) return where(id, "fold terminal with " + std::to_string(live) + " live seats");
+        break;
+      case NodeKind::kShowdown:
+        if (live < 2 || with_chips > 1) return where(id, "showdown with more than one seat with chips");
+        break;
+      case NodeKind::kFlopRoot:
+        if (live > sp.max_postflop_players) return where(id, "multiway flop root");
+        if (with_chips < 2) return where(id, "flop root with fewer than two seats with chips");
+        for (int q = 0; q < n; ++q)
+          if (t.is_live(id, q) && t.behind(id, q) > 0 && c[size_t(q)] != max_live)
+            return where(id, "flop root before every seat with chips has matched");
+        if (!sp.open_limps && nd.level == 0 && nd.live_mask != uint16_t((1u << sb) | (1u << bb)))
+          return where(id, "limped flop beyond the blinds without open_limps");
+        break;
+      case NodeKind::kDecision: {
+        const int p = nd.actor;
+        if (p < 0 || !t.is_live(id, p) || t.behind(id, p) <= 0) return where(id, "the actor cannot act");
+        if (nd.num_edges == 0) return where(id, "empty decision");
+        int64_t other = 0;  // the effective all-in
+        bool others_with_chips = false;
+        for (int q = 0; q < n; ++q)
+          if (q != p && t.is_live(id, q)) {
+            other = std::max(other, c[size_t(q)] + t.behind(id, q));
+            others_with_chips |= t.behind(id, q) > 0;
+          }
+        const int64_t allin_to = std::min(c[size_t(p)] + t.behind(id, p), other);
+        const int64_t to_call = cur - c[size_t(p)];
+        int last_kind = -1;
+        int64_t last_raise = cur;
+        for (const Edge& e : t.edges(id)) {
+          if (int(e.kind) < last_kind || (int(e.kind) == last_kind && e.kind != ActKind::kRaise))
+            return where(id, "actions out of canonical order");
+          last_kind = int(e.kind);
+          switch (e.kind) {
+            case ActKind::kFold:
+              if (to_call <= 0) return where(id, "fold without a bet to face");
+              break;
+            case ActKind::kCheck:
+              if (to_call != 0) return where(id, "check facing a bet");
+              break;
+            case ActKind::kCall:
+              if (to_call <= 0 || e.to > cur || e.to <= c[size_t(p)] || e.to > allin_to) return where(id, "bad call amount");
+              break;
+            case ActKind::kRaise:
+              if (e.to <= last_raise || e.to >= allin_to) return where(id, "raise outside (bet, all-in)");
+              last_raise = e.to;
+              break;
+            case ActKind::kAllIn:
+              if (e.to != allin_to || e.to <= cur) return where(id, "bad all-in amount");
+              break;
+          }
+          if (!sp.open_limps && (e.kind == ActKind::kCall || e.kind == ActKind::kCheck) && nd.level == 0 && p != bb) {
+            // rules_tree.py is_limp / folded_to_sb (rule 4a)
+            const bool keeps = t.behind(id, p) - (e.to - c[size_t(p)]) > 0;
+            bool folded_to = p == sb;
+            for (int q = 0; q < n; ++q) folded_to &= q == sb || q == bb || !t.is_live(id, q);
+            if (keeps && others_with_chips && !folded_to) return where(id, "a limp without open_limps");
+          }
+        }
+        break;
+      }
+    }
+  }
+  return {};
+}
+
+}  // namespace gs::mccfr::testing

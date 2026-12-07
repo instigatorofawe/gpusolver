@@ -1,0 +1,127 @@
+// gs.spot/2 rule layer: the preflop-rooted spot as the rule compiler sees it (docs/design/spot_v2.md §3-5).
+//
+// MC3 (docs/design/mc3.md). A RulesSpot is the game (blinds, antes, chip unit), the seats (ids and starting
+// stacks, in postflop action order with the button last) and the `tree` object of a preflop-rooted gs.spot/2
+// document with tree.kind "rules": the settings (`max_postflop_players`, `open_limps`), the preflop rule list
+// and the postflop matchers. Nothing here assumes a seat count: 2 to 10 seats, any cap, open limps on or off.
+// The executable reference of the semantics is tools/mccfr/rules_tree.py; preflop_tree.hpp compiles a
+// RulesSpot into the public preflop tree.
+//
+// Standard library only (the JSON front end keeps nlohmann private), so the MCCFR engine, tools and the
+// stub can use it without the heads-up engine (CTest gs_core_header_check_gpusolver_mccfr_rules).
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace gs::mccfr {
+
+inline constexpr int kMinSeats = 2;
+inline constexpr int kMaxSeats = 10;
+inline constexpr int kMaxRaiseSizes = 8;  // gs.spot/2 `raise` maxItems (gs.sol/2 tree/v2 stores u8 child counts)
+
+// A finding about a spot, addressed by a JSON pointer into the gs.spot/2 document (spot_v2.md §8); the same
+// fields as gs::api::Diagnostic, so check_spot can forward them unchanged (MC6).
+struct Diagnostic {
+  enum Severity : int32_t { kInfo = 0, kWarning = 1, kError = 2 };
+  int32_t severity = kError;
+  std::string pointer;
+  std::string message;
+};
+using Diagnostics = std::vector<Diagnostic>;
+bool has_error(const Diagnostics& d);
+
+// Canonical position names in seat order (spot_v2.md §3): HU [BB, SB]; N >= 3: SB, BB, then the non-blind
+// seats from early to late, the button last. Empty outside 2..10.
+std::vector<std::string> position_names(int seats);
+// Blind seats as seat indices: HU the button (seat 1) posts the small blind; N >= 3 seats 0 and 1.
+inline int sb_seat(int seats) { return seats == 2 ? 1 : 0; }
+inline int bb_seat(int seats) { return seats == 2 ? 0 : 1; }
+
+// What the actor faces (spot_v2.md §5.1).
+enum class Facing : uint8_t { kUnopened, kLimp, kRaise, kAllIn };
+const char* facing_name(Facing f);
+
+// A flop root's pot type is its level: 0 limped, 1 srp, 2 3bp, 3 4bp, >= 4 5bp+ (spot_v2.md §5.5).
+enum class PotType : uint8_t { kLimped, kSrp, k3bp, k4bp, k5bpPlus };
+inline constexpr int kPotTypes = 5;
+const char* pot_type_name(PotType t);
+inline PotType pot_type_of_level(int level) { return PotType(level < 4 ? level : 4); }
+
+// Action kinds a rule may allow (bit set over `allow`).
+enum AllowBit : uint8_t { kAllowFold = 1, kAllowCheck = 2, kAllowCall = 4, kAllowRaise = 8, kAllowAllIn = 16 };
+
+// A raise-to size (spot_v2.md §5.4): N big blinds, N times the current bet or N chips, plus M bb per caller.
+struct RaiseSize {
+  enum class Unit : uint8_t { kBb, kTimes, kChips };
+  Unit unit = Unit::kBb;
+  double value = 0;          // > 0
+  double per_caller_bb = 0;  // the optional "+Mbb/caller" suffix; 0 = none
+};
+// "2.5bb", "3x", "250c", each optionally followed by "+1bb/caller"; the schema's grammar exactly (positive
+// decimal numbers without exponent or leading zeros). False for anything else.
+bool parse_raise_size(std::string_view text, RaiseSize& out);
+// Canonical text ("2.5bb", "3x+1bb/caller"; shortest round-trip numbers), the form spot normalization writes.
+std::string raise_size_text(const RaiseSize& s);
+
+// `when` of a preflop rule (spot_v2.md §5.2): every predicate given must hold; unset fields are -1 / empty.
+struct When {
+  int level = -1, level_gte = -1, level_lte = -1;
+  uint8_t facing = 0;                 // bit (1 << Facing); 0 = any
+  std::vector<std::string> position;  // canonical names (spot_v2.md §3); empty = any
+  std::vector<std::string> seat;      // seat ids; empty = any
+  int ip_vs_aggressor = -1;           // -1 unset, 0 false, 1 true
+  int in_pot_after_gte = -1, in_pot_after_lte = -1, limpers_gte = -1, callers_gte = -1;
+  double eff_bb_lte = -1, eff_bb_gte = -1;
+  bool always() const;  // no predicate: matches every node
+};
+
+struct PreflopRule {
+  When when;
+  uint8_t allow = 0;  // AllowBit set
+  std::vector<RaiseSize> raise;
+};
+
+// `when` of a tree.postflop entry; the sizes tree itself belongs to the postflop engine (MC10).
+struct PostflopRule {
+  uint8_t pot_types = 0;  // bit (1 << PotType); 0 = any
+  int players = 0;        // 0 = any
+};
+
+enum class AnteMode : uint8_t { kNone, kEach, kBb };
+
+struct RulesSpot {
+  // game (chips are integers for preflop-rooted spots; bb = 100 chips in the preflop profiles)
+  int64_t chip_unit = 1, bb = 100, sb = 50, ante = 0;
+  AnteMode ante_mode = AnteMode::kNone;
+  // seats, in postflop action order (the button last)
+  std::vector<std::string> ids;
+  std::vector<int64_t> stacks;  // chips at the start of the hand, before blinds and antes
+  // tree (kind "rules"); the two settings default to the user's decisions of 2026-12-07
+  int max_postflop_players = 2;  // the cap of rule 1; 3 is MC14's option, larger values a later goal
+  bool open_limps = false;       // rule 4a: false = only the SB completes when folded to
+  std::vector<PreflopRule> preflop;
+  std::vector<PostflopRule> postflop;
+  int seats() const { return int(stacks.size()); }
+};
+
+// Semantic checks of a RulesSpot that a JSON Schema cannot express (spot_v2.md §8, the rule-layer rows):
+// errors for a seat count outside 2..10, duplicate ids, sb > bb, non-positive amounts, a cap below 2, more
+// than 8 raise sizes, chips beyond 32 bits (gs.sol/2 tree/v2); warnings for a position the seat count does
+// not have, a rule after an unconditional one (unreachable) and raise sizes without `raise` in `allow`.
+Diagnostics validate(const RulesSpot& spot);
+
+struct ParsedSpot {
+  RulesSpot spot;
+  Diagnostics diagnostics;  // structural errors (pointer to the offending member) and validate()'s findings
+  bool ok() const { return !has_error(diagnostics); }
+};
+// Reads a preflop-rooted gs.spot/2 document with a rules tree, or a gs.spotdoc/2 holding one. Never throws
+// for bad input: everything is a diagnostic (not JSON, wrong schema or shape, unknown keys of the rules tree,
+// a bad size or predicate, then validate()). Absent settings take their defaults; sb defaults to bb / 2
+// rounded down to the chip unit.
+ParsedSpot parse_rules_spot(std::string_view json_text);
+
+}  // namespace gs::mccfr
