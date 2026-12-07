@@ -9,10 +9,10 @@ package U7 merges). Ran in parallel with MC1 (`mc/mc1-core-split`) and U7.
 | Scope item (§8 row MC0, §7.3, §7.4) | Result | Files |
 |---|---|---|
 | MCCFR contract | docs/design/mccfr.md: engines, game model (true card removal), ES-MCCFR spec, rounds vs MCCFR iterations, Hogwild and deterministic modes, storage and checkpoint state, engine options, C1 and C8 addenda, the stub | `docs/design/mccfr.md` |
-| gs.spot/2 (replaces gs.spot/1) | Contract with normative rule semantics; JSON Schemas for spots and spot documents; four goldens (HU postflop S3, 6-max 100bb, push/fold 6-max with antes, HU blueprint with role-keyed postflop trees); a validator that also rejects 34 broken variants | `docs/design/spot_v2.md`, `schemas/gs.spot.v2.json`, `schemas/gs.spotdoc.v2.json`, `schemas/examples/v2/`, `tools/schemas/validate_v2.py` |
+| gs.spot/2 (replaces gs.spot/1) | Contract with normative rule semantics; JSON Schemas for spots and spot documents; four goldens (HU postflop S3, 6-max 100bb, push/fold 6-max with antes, HU blueprint with role-keyed postflop trees); a validator that also rejects 34 broken variants | `docs/design/spot_v2.md`, `schemas/gs.spot.v2.json`, `schemas/gs.spotdoc.v2.json`, `schemas/examples/v2/`, `tools/schemas/validate_v2.py` (42 broken variants after §7) |
 | Rule semantics, executable | Reference interpreter (tree walk, counts, path vectors) | `tools/mccfr/rules_tree.py` |
-| Tree-count goldens (§2.3) | 22 cases over four rule profiles: every number of §2.3 and of the second scoping enumerator, from gs.spot/2 rule lists, plus four semantics cases | `tests/fixtures/mccfr/tree_counts.json` |
-| C4 addendum | Preflop paths, `gs.pathvectors/2`, five vector files | `docs/design/node_paths.md` §8, `tests/fixtures/path/preflop/` |
+| Tree-count goldens (§2.3) | 22 cases over four rule profiles: every number of §2.3 and of the second scoping enumerator, from gs.spot/2 rule lists, plus four semantics cases (31 cases over five profiles after the fix round, §7) | `tests/fixtures/mccfr/tree_counts.json` |
+| C4 addendum | Preflop paths, `gs.pathvectors/2`, five vector files (seven after §7) | `docs/design/node_paths.md` §8, `tests/fixtures/path/preflop/` |
 | C1 addendum | Code: `Capabilities::card_abstraction`, `Capabilities::sampled`, `ChanceView::cards_per_deal` (additive). Semantics for N seats in mccfr.md §7 | `include/gpusolver/api/types.hpp`, `tools/dump_fixtures/api_json.cpp` |
 | C8 addendum | Rounds, statistical vs bitwise determinism, the autosave hook (MC6) | `docs/design/jobcore.md` §9, mccfr.md §8 |
 | C9 addendum | gs.sol/2 header, `tree/v2` record layout, sections, save modes, reading rules; recommendation on HU | `docs/design/gsol_format.md` §8 |
@@ -100,3 +100,69 @@ terminals, 49 flop roots", the §2.3 numbers; its memory estimate is 1,125 × 16
   U7 adds C1 fields, rerun `dump_fixtures --mccfr tests/fixtures/mccfr/api` too.
 - **Order afterwards:** MC0b after U7 (and MC1); MC3 can start at once against the goldens; MC7 can start on
   the stub when S2 constraints allow.
+
+## 7. Fix round (review of `25160ea`, 2026-12-07)
+
+The review found no blockers and four major findings, three of them in the rule semantics MC3 must match.
+Each finding was first reproduced against the code. While fixing findings 1 and 2 a third hole of the same
+kind turned up: in the plain v1 profile with a 2bb CO (UTG opens, HJ calls), the CO could call all-in and
+UTG and HJ reached a 3-way flop with a side pot (`R250/C/C/F/F/F`). Three commits: `09af1a2` (rule layer),
+`38fa1ec` (schemas, stub), `8f581dc` (contract text).
+
+### 7.1 Per finding
+
+| # | Finding | Done |
+|---|---|---|
+| 1 | BB check into a 3-way limped pot | Fixed. spot_v2.md §5.3 rule 4: a limp, or a check by a seat not yet counted, at level 0 counts every other live seat that has matched the bet and can still check (the BB; the SB too when sb = bb, which the fuzz found) as in. The second limp is not offered; an **iso-raise stays legal**, where the review proposed capping the whole decision to fold or all-in: §2.1 counts the BB only once it checks, and an iso-raise leads to a heads-up pot through the cap anyway. A rule-4 removal leaves fold available (rule 7). Golden profile `limps` (every position may limp), cases `limps_3_100bb`, `limps_6_100bb`. The interpreter's `--counts` / `--paths` print a `/tree` diagnostic instead of a traceback; spot_v2.md §8 says check_spot reports it, never throws |
+| 2 | Seats all-in from a blind or ante not counted | Fixed. `in_pot` counts live all-in seats. The bet to call stays the full big blind when the BB is short (spot_v2.md §5.1), and a call never puts in more than another live seat can match (HU against a 0.6bb BB the SB calls 60). Cases `v1_3_bb_1bb`, `v1_3_bb_short`, `v1_2_bb_short`, `v1_3_ante_allin`, `v1_3_bb_ante_short` |
+| – | Short all-in call behind an open and a call (found here) | Fixed. Rule 6: a capped all-in call is legal only if at most one other live seat that has matched the bet keeps chips behind. Rule 5 (the old rule 4) also covers checks and ignores seats that cannot keep chips after matching the bet. Case `v1_6_short_co` |
+| 3 | Sequential conditional draws are not exact | Fixed in mccfr.md §2.2: rejection sampling is the reference; sequential dealing only for full equal-weight ranges (a partial shuffle) or with exact conditional marginals; the review's counter-example is quoted |
+| 4 | MC0b missing from the dependency graph | Fixed in preflop_scope.md §8: MC0b in MC6's and MC7's Depends; M1 ≈ 3.25 critical path plus any wait for U7 (MC0 → MC0b → MC6); M3 ≈ 5.75; MC2, MC3 and MC4 need neither U7 nor MC0b, so the Monte Carlo lanes start now |
+| 5 | `facing` for covering all-ins | Fixed: `facing = allin` is set by the all-in action (`A<to>`), also when the covering stack keeps chips. Case `limps_3_covering_jam` (its counts differ from the old reading: 112 vs 110 actions) |
+| 6 | Rule 4 (now 5) restricts whoever acts first | Not changed: a user decision, recorded as preflop_scope.md §9.1 #15. The alternative (forbid the call only if another live seat with chips has already matched) also passes the random-profile check and changes only golden `v1_3_short_bb` of the 31 |
+| 7 | Round / batch / epoch alignment | Fixed in mccfr.md §4 and §6: E and P multiples of T, T a multiple of b in deterministic mode, validated at build; defaults E = T without flop roots, 64 T otherwise; P = T |
+| 8 | No formula for `avg_pos_regret_mbb` | Fixed in mccfr.md §7: per seat, Σ over infosets of max_a R⁺, divided by the discounted iteration weight W, × 1000 / bb |
+| 9 | gs.sol/2 offset, sizes, MC0c | Fixed: u64 first-value offset in values (record 32 + 4N bytes); bucket section ≈ 0.20 GB (scope §7.4 too, Full ≈ 1.2 GB); the HU fold is part of MC0b |
+| 10 | gs.spotdoc/2 not engine-aware | Fixed: `preflop_only` added; `engine_id` and `target_metric` defaults removed and described per spot shape and engine (spot_v2.md §9) |
+| 11 | Schema vs stub gaps | Fixed: integer chips for preflop-rooted spots, no `committed` there, positive sizes in the schema and the interpreter (as the stub) |
+| 12 | `cap_tiers` description | Fixed: ascending tiers, the last matching tier applies (schema and spot_v2.md §4) |
+| 13 | Flop `D` step order | Fixed in node_paths.md §8: descending card order, readers accept any order, writers emit the sorted form |
+| 14 | MC0b file list | Fixed: re-derived from both greps (104 files); `tools/isolver/cmd_info.cpp` and `tests/api/test_paths.cpp` added |
+| 15 | Deterministic mode by string find | Fixed: the stub parses `engine_json` (invalid JSON or a non-object is `kInvalidArgument`) |
+| 16 | `float s[64]` and unbounded `raise` | Fixed: vectors in the stub; `raise` maxItems 8 (gs.sol/2's u8 child count noted) |
+| 17 | MC0 marked Done | Fixed: "written and reviewed; done when merged" |
+| 18 | mccfr.md wording | Fixed: random numbers vs sampled actions under Hogwild; push/fold detected as a tree without flop roots; the Philox counter layout |
+| 19 | spot_v2.md §4 ranges | Fixed: infosets are always the 169 classes; weights only change dealing |
+| 20 | Merge risk | No change needed: already in §6. The MCCFR `engines.json` seed was regenerated in this round (options schema text) |
+
+### 7.2 Tests
+
+| Platform | Result |
+|---|---|
+| macOS (`build/mc0`, -j4) | full ctest 30/30 passed (2 schema validators skipped: no `jsonschema` in the system Python), new `gpusolver_mccfr_rules_fuzz` 1.4 s. Validators run with the jsonschema 4.26 venv: `validate_v2.py` all ok (4 examples, 31 golden cases, 7 path-vector spots, 6 good variants; 42 broken variants rejected), `validate.py` ok |
+| Linux box (`linux-clang-cuda`, -j16, `~/gpusolver/mc0`) | HEAD `8f581dc` synced and rebuilt; full ctest 31/31 passed (validators skipped), `gpusolver_cuda_tests` 17.3 s; GPU idle before (0 %, 108 MiB) |
+
+Other checks: the 22 original goldens and 5 path vectors are unchanged (the fix changes no tree the review
+had pinned; the three example spots still give 522 / 1,125 / 49, 14 / 39 / 7 and 62 / 124). The interpreter's
+`--fuzz` (random 2-6 seat profiles, stacks 0.1-200bb, sb up to bb, antes that put seats all-in, cap 2 or 3)
+passed 50,000 spots with no multiway flop and no empty decision; the C++ stub reproduced the interpreter node
+for node on 2,400 random spots (path vectors written to the fixture directory temporarily, then deleted).
+`dump_fixtures --mccfr` regenerates the MCCFR seeds byte for byte except `engines.json` (committed). No solver,
+bench or HU code changed, so no bench gate was run.
+
+### 7.3 Open questions added for the user
+
+1. **preflop_scope.md §9.1 #15:** after a short all-in, restrict the first deep stack to act (today) or the
+   later one (the alternative)?
+2. **Iso-raises over a limper:** kept legal (rule 4 removes only the second limp). The review's reading would
+   leave every later seat only fold or all-in once someone limps. Say if you prefer that.
+
+### 7.4 Merge notes (additions to §6)
+
+- Nine commits on `mc/mc0-contracts`; not pushed, not merged.
+- MC3 builds against `tree_counts.json` (31 cases, profile `limps` included), the 7 path vectors and the
+  CTest `gpusolver_mccfr_rules_fuzz`, which its compiler should also pass (rules 1-7 of spot_v2.md §5.3).
+- If the user picks the §9.1 #15 alternative, `v1_3_short_bb` and its path vector are regenerated (the
+  case's expected counts from `rules_tree.py --spot` and `--counts`, the vector with `--case-paths`), and the
+  stub's `passive_ok` changes with the interpreter's.
+
