@@ -7,7 +7,13 @@ tuning** (§5, §8; mp_p4b.md, mp_p4b_tuning.md): the CUDA hybrid is 4.7× `cpu`
 Linux box. P5 (Windows) deprioritized; no CUDA CI runner (§7). **Engine follow-ups** (eng_followups.md,
 merged with the GUI's S2 on 2026-12-06): `estimate()` on CUDA (§5.5), the automatic cpu/hybrid rule (§5.7),
 process-wide device memory (§5.2), per-half shard syncs (§5.2) and Linux thread priorities through nice
-values (§3).
+values (§3). **GPU best response + predicted check schedule done 2026-12-06** (eng_gpu_br.md, §5.2): CUDA
+evaluations run on the resident shards (S3 best response 21.5 ms, wall time with checks to 0.3% pot 6.40 s,
+4.36× `cpu`). **Same-machine Linux box comparison against postflop-solver done 2026-12-06** (pfs_box.md,
+§5.8): CUDA hybrid beats pfs by 4.1–5.3× solve time and 4.6–6.7× with checks, while our `cpu` path only ties
+pfs on x86, queuing **x86 CPU profiling and optimization (`eng/cpu-x86`)** after S3b. Also merged: Metal
+runtime-shader fallback fix (`GPUSOLVER_METAL_RUNTIME_SHADERS`), S3a portable CI packaging (§7), and v0.2
+engine wave A (SQLite `Store` built from source, Full saves, CLI extensions; v02_wave_a.md).
 
 ## 0. Goal and non-goals
 
@@ -39,7 +45,7 @@ excluded, they stay Apple-only):
 | `src/core/thread_pool.cpp` | mach timebase + `THREAD_TIME_CONSTRAINT_POLICY`, `pthread_set_qos_class_self_np`, `pthread_setname_np(name)`, `__builtin_arm_isb` spin, `hw.perflevel{0,1}` P/E counts | §3 platform layer |
 | `src/core/arena.cpp` | `mmap(MAP_ANON)` | Linux: as is |
 | `src/api/registry.cpp`, `src/spot/engine.cpp` | `sysctlbyname("hw.memsize")` | `sysconf(_SC_PHYS_PAGES)` |
-| `src/gsol/gsol.cpp` | `hw.model`; `F_FULLFSYNC`/`fsync` + `std::rename` for crash-safe saves | Linux: `fsync` the file **and its directory** after the rename |
+| `src/gsol/gsol.cpp` | `hw.model`; `F_FULLFSYNC`/`fsync` + `std::rename` for crash-safe saves | Linux: `fsync` the file **and its directory** after the rename; note: `fsync`/`F_FULLFSYNC` in `gsol.cpp` is pre-existing POSIX-only code that the Windows port (P5) must wrap |
 | `src/spot/gpu_limits.mm` (in `gpusolver_spot`) | `MTLDevice.maxBufferLength` | `gpu_limits.cpp`: 0 without a GPU, `cudaDeviceProp` with CUDA |
 | `tests/test_thread_pool.cpp`, `tests/api/test_hu_backend.cpp` | assert `qos_class_self()` values | assert through the platform layer's own getter, or skip off-Apple |
 | `tools/gqos` | measures the GUI's QoS separation | Apple-only (GUI tool) |
@@ -47,7 +53,10 @@ excluded, they stay Apple-only):
 The backend selection is gated: `src/session/hu_backend.cpp` compiles the hybrid path only under
 `GPUSOLVER_HAS_GPU_DEVICE` (since P4b; it was `GPUSOLVER_HAS_METAL`, §5.4), `tests/CMakeLists.txt` and
 `bench/CMakeLists.txt` add the `.mm` files only with Metal. Third-party code is portable (OMPEval with SSE4
-off, Eigen, zstd, vendored json).
+off, Eigen, zstd, vendored json, and SQLite 3.54.1 amalgamation fetched from source via
+`cmake/GpusolverSqlite.cmake` — no system `libsqlite3` needed on Linux or Windows). The `Store` (`src/store/`,
+E7b) uses `std::filesystem` only, converting file times through `file_clock::to_sys` on libc++ / libstdc++
+and `std::chrono::clock_cast<system_clock>` under `_WIN32` / `_MSC_VER` (`v02_e7b.md §7`).
 
 ## 2. Compiler policy: Clang everywhere
 
@@ -167,39 +176,39 @@ therefore never need to be on the host during training.
     (~45 MB at 0.35), not "833 items ≈ 4.4 MB".
   * As built after the tuning, the kernel writes the rows straight into mapped pinned host memory, so they
     cross PCIe while the part runs (~7 GB/s on S3, well under the link) and no copy follows the kernel.
-* **Evaluation** (best response, exploitability, node values, saving `.isol`) runs on the CPU over the
-  whole arena. Before each evaluation, the shards are copied back to their arena slots.
-  * Measured on the box (mp_p4b_tuning.md §6): S3 at f = 0.9 is 2.6 GB in 14308 segments and takes
-    ~187 ms with 4 parallel staging lanes (~220 ms with one). PCIe is not the limit (~50 GB/s, ~1.3 ms per
-    64 MiB); the host memcpy between pinned staging and the pageable arena is (DRAM-bound). The plan's
-    "S4 at f = 0.35, about 4 GiB, roughly 0.2 s at PCIe speed" underestimated it for the same reason.
-  * It is paid once per check, not per iteration, but with frequent checks it dominates wall time: a check
-    costs 235 ms on the hybrid against 43 ms on `cpu` (S3).
-  * **Per-half syncs** (engine follow-ups, eng_followups.md §4). A device may offer
-    `sync_shards_to_host(ShardHalves)` / `sync_shards_to_device(ShardHalves)`, and the orchestration keeps
-    stale bits per half (regrets, cumulative strategies), so a host read syncs only the halves it needs and
-    `iterate()` pushes only the halves the host wrote. Best responses, values, `average_strategy` and
-    `set_average_strategy` move the cumulative half; `current_strategy` the regrets; `arena()` both. Metal
-    keeps the whole-sync path (zero-copy, nothing to sync).
-  * The resident layout keeps each river node's regrets and cumulative strategy adjacent
-    (`resident_layout.hpp`), so a half is one device range per node (`half_ranges`), packed into batches that
-    fill one staging lane's chunk. A first version put all regrets ahead of all cumulative strategies (one
-    range per half); on the box that made S3 about 4% slower per iteration, so the S2 integration reverted
-    the order (7289ea2).
-  * Measured on the box (S3 QsJh2d, hybrid, GPU idle): a best response 270.8 → 157.8 ms per call (17.28 of
-    34.57 MB moved per sync in `cuda_hybrid_half_syncs`); ms/iteration unchanged (32.97-32.99 on main,
-    32.99-33.02 after); exploitability and root EVs identical.
-  * Next (scheduled 2026-12-06, after S2): the **GPU best-response package**. Best response and
-    exploitability on the resident shards (CUDA and Metal), so no copy back to the host; checked against
-    the CPU best response on S1/S2/S3/R2 (bitwise where the arithmetic order allows, else a stated
-    tolerance); fewer checks near the target (predict the iterations left instead of checking every
-    iteration); timed on the box and the Mac (per check, and wall time to target with checks; S3 with
-    the PoC's 85 checks is 1.17× today). Possible later follow-up in the same area: **CUDA Graph replay**
-    of an iteration's kernel sequence (Li & Huang 2026, "GPU-CFR: 80x Faster Counterfactual Regret
-    Minimization by Compiling the Game to Static Dataflow and CUDA Graph Replay", arXiv:2609.11923), to
-    cut launch and synchronization overhead where it dominates: small trees (S2 turn runs at 0.54× of
-    cpu) and the ~1.4 ms per traversal of serial submits on S4. Little gain expected on large trees,
-    whose river kernels are bandwidth-bound.
+* **Evaluation** (best response, exploitability, `current_values`, `root_values`, `average_cfv`):
+  * **On CUDA (done 2026-12-06, `eng_gpu_br.md`):** evaluations run directly on the GPU's resident river shards
+    with **zero shard bytes copied back to the host** (`HybridSolverOptions::gpu_evaluation` default true;
+    `--cpu-eval` reverts to the CPU path, bitwise unchanged). The CUDA river kernel gains evaluation modes
+    (`GS_CUDA_RIVER_AVERAGE` and `GS_CUDA_RIVER_BEST_RESPONSE`), returning per-hand river-root rows for the CPU
+    to sum in f64 while the CPU solves its own boards. Device evaluations match the CPU path within 1e-5 × pot
+    for totals and 5e-5 × pot per hand (measured ≤ 1.7e-6 in tests, ≤ 6.5e-8 over whole solves).
+  * **On Metal:** evaluations stay on the CPU (unified memory is zero-copy, so a hybrid best response already
+    costs what `cpu`'s does, ~50 ms on S3, and keeping it on the CPU leaves Metal bitwise unchanged).
+  * **Per-half syncs remain for host-only reads** (`eng_followups.md §4`): `average_strategy` syncs the
+    cumulative half, `current_strategy` the regrets, `arena()` (saving `.isol`) both, and `set_average_strategy`
+    pushes the cumulative half to the device before a device evaluation. The resident layout keeps each river
+    node's regrets and cumulative strategy adjacent (`resident_layout.hpp`; separating them slowed S3 by ~4%
+    per iteration and was reverted in `7289ea2`).
+  * **History and measured speedup on the box (`eng_gpu_br.md §6`):**
+    * P4b (whole-shard sync of 2.6 GB on S3, DRAM-bound host memcpy): 235–271 ms per check; S3 wall time to
+      0.3% pot with the PoC's 85 checks was 25.5 s (1.17× `cpu`'s 30.0 s).
+    * Engine follow-ups (per-half sync): best response dropped to 157.8 ms (138–164 ms on main before GPU BR);
+      S3 wall time with 85 checks was 17.34 s (1.73× `cpu`).
+    * **GPU best response + predicted check schedule (`eng_gpu_br.md`):** S3 QsJh2d best response **21.4–21.6 ms**
+      per call (6.4–7.7× faster than main's 138–164 ms; 2× faster than `cpu`'s 43 ms), ms/iteration unchanged
+      (32.85). Combined with `CheckSchedule` (power-law prediction skipping ~52% of checks across 17 runs /
+      466 crossings with 0 late crossings), S3 wall time with checks to 1 / 0.5 / 0.3% pot drops from
+      5.17 / 9.82 / 17.34 s to **2.89 / 4.31 / 6.40 s** (2.71×; **4.36×** `cpu`'s 27.91 s), and peak RSS
+      drops from 2.06 GB to 0.78 GB (0.72 GiB) because the host copy of GPU boards is never touched. S4 QsJh2h:
+      best response 569 → **89 ms**, 0.3% pot with checks 120.4 → **51.6 s** (2.33×), peak RSS 7.57 → 2.68 GiB.
+      The predicted schedule applies on Metal too (~48 of 87 checks skipped on S3).
+  * **Possible later follow-up: CUDA Graph replay** of an iteration's kernel sequence (Li & Huang 2026,
+    "GPU-CFR: 80x Faster Counterfactual Regret Minimization by Compiling the Game to Static Dataflow and CUDA
+    Graph Replay", arXiv:2609.11923), not attempted in `eng_gpu_br.md`. Intended to cut launch and
+    synchronization overhead where it dominates: small trees (S2 turn runs at 0.54× of `cpu`) and the ~1.4 ms
+    per traversal of serial submits on S4. Little gain expected on large trees, whose river kernels are
+    bandwidth-bound.
 * **Capacity** (as built, mp_p4b.md §3): `HybridSolverOptions::gpu_memory_budget` (0 = automatic) bounds
   the device memory. The automatic budget is the free device memory at construction minus a reserve of
   max(256 MiB, 5% of the total); an explicit budget is capped to it. A model of every device allocation
@@ -268,8 +277,10 @@ are in §5.7.
   * The planned `fetch_out(part)` became a contract instead: once `poll(part)` is true, the part's rows
     in `out_rows()` are host-visible (`CudaDevice`'s kernel writes them into mapped host memory, §5.2).
   * `sync_shards_to_device()` is needed because `set_average_strategy` writes the host arena.
-  * The orchestration tracks when the host copy is stale and syncs before host reads (best response,
-    values, strategies, `arena()`); for Metal both syncs are no-ops.
+  * The orchestration tracks when each half (regrets, cumulative strategies) is stale on the host and syncs
+    only what a host read needs (`average_strategy`, `current_strategy`, `arena()`); devices declaring
+    `kEvaluationModes = true` (`CudaDevice`, `ResidentHostDevice`) run evaluations on the device without
+    syncing shards (`eng_gpu_br.md §2.2`). For Metal both syncs are no-ops.
 * **Devices.** `MetalDevice` (zero-copy; alignment 16 KiB). `cuda::CudaDevice` (resident shards, §5.2;
   alignment one OS page; P4b, `src/cuda/cuda_device.{hpp,cpp}`, plain C++ compiled by clang).
   `HostDevice` and `ResidentHostDevice` (alignment 64) exist for tests only; `ResidentHostDevice` packs
@@ -448,6 +459,34 @@ ms per iteration ≈ max( CPU: ~9 + 145·(1 − f),  GPU: ~37·f )
     ~2.2-2.5× at 4× VRAM; the report's 6.85× assumes 4-8× compression (16/8-bit storage, against the
     full-precision default) and a streaming rate 5× the CPU's.
 
+### 5.8 Same-machine comparison against postflop-solver on the Linux box (`pfs_box.md`, 2026-12-06)
+
+Timed postflop-solver (`9d1509f`, `CUSTOM_ALLOC=1`, fp32 and 16-bit compressed), `cpu` and CUDA `hybrid`
+(`b7e1cce`, with GPU best response and predicted check schedule) on the Linux box at 16 threads using the
+PoC method (median of 3 interleaved runs on S3, 1 run on S4; "best pfs" = faster of fp32 and c16 per cell):
+
+| Spot (to 0.3% pot) | best pfs | `cpu` | `hybrid` (CUDA) | cpu vs pfs | hybrid vs pfs | hybrid vs cpu |
+|---|---:|---:|---:|---:|---:|---:|
+| S3 QsJh2d — solve only | 25.96 s (c16) | 26.15 s | 5.58 s | 0.99× | **4.65×** | 4.69× |
+| S3 QsJh2d — with checks | 37.34 s (c16, fine) | 27.85 s (predict) | 6.40 s (predict) | 1.34× | **5.84×** | 4.35× |
+| S3 QsJh2h — solve only | 18.27 s (c16) | 18.62 s | 4.06 s | 0.98× | **4.50×** | 4.59× |
+| S3 QsJh2h — with checks | 25.89 s (c16, fine) | 19.50 s (predict) | 4.61 s (predict) | 1.33× | **5.62×** | 4.23× |
+| S4 QsJh2h (1 run) — solve only | 245.7 s (fp32) | 212.9 s | 46.5 s | 1.15× | **5.29×** | 4.58× |
+| S4 QsJh2h (1 run) — with checks | 342.9 s (fp32, fine) | 223.9 s (predict) | 51.6 s (predict) | 1.53× | **6.65×** | 4.34× |
+
+* **CUDA `hybrid` beats postflop-solver by 4.1–5.3×** in solve time across 1 / 0.5 / 0.3% pot, and **4.6–6.7×**
+  including best-response checks (pfs's best response costs 130 ms on S3 and 600 ms on S4, 6–7× our hybrid's
+  21.6 / 89.4 ms). Root EVs agree across all solvers within 0.0104% pot (≤ 0.0034% on S3 QsJh2d and S4).
+* **x86 CPU finding and new package (`eng/cpu-x86`, user decision 2026-12-06/07):** on the Linux box our
+  `cpu` path only ties pfs (153.8 vs 151.8 ms/it on S3 QsJh2d; 0.98–1.01× on S3, 0.85–1.16× on S4), whereas
+  on the M4 Pro it is 2.1–2.75× faster. pfs runs at almost the same speed on both machines (fp32: 175.6 vs
+  161 ms/it on S3 QsJh2d), while our `cpu` path runs 2.15–2.25× slower on the box (`pfs_box.md §5`). So the
+  regression is in our x86 code path. Scheduled after S3b: **x86 CPU profiling and optimization
+  (`eng/cpu-x86`, §8)**.
+* **Measurement rule (user decision 2026-12-06/07, PLAN.md §6):** future measurements use **one run per
+  configuration by default**, reserving repeated or interleaved runs for numbers close to a decision threshold,
+  failing or disturbed runs, or suspected regressions.
+
 ## 6. CLI
 
 `bench/solve` is the benchmark driver, with ad-hoc flags. The user-facing tool is `isolver` (name decided
@@ -459,9 +498,10 @@ Final command set (P2, 2026-12-05):
 
 ```
 isolver solve SPOT -o OUT.isol [--backend hybrid|cpu] [--target PCT] [--max-iters N] [--max-seconds S]
-              [--threads N] [--perf background|balanced|max] [--no-isomorphism] [--save standard] [-q | -v]
+              [--threads N] [--perf background|balanced|max] [--no-isomorphism] [--save standard|full] [-q | -v]
+isolver solve --continue FULL.isol -o OUT.isol [options]
 isolver check SPOT [--json] [--backend hybrid|cpu] [--no-isomorphism]
-isolver info  FILE.isol [--json] [--open]
+isolver info  FILE.isol [--json] [--open [--browse-only]]
 isolver pio   import CONFIG [--base SPOT] [--tree-only] [-o SPOT.json]
 isolver pio   export SPOT [-o CONFIG.txt]
 isolver --version | help [COMMAND] | COMMAND --help
@@ -495,9 +535,10 @@ isolver --version | help [COMMAND] | COMMAND --help
     river-rooted spot `hybrid` runs CPU-only (an `estimate` warning, printed before the build).
   * `ref` is rejected with a usage error. The f64 reference solver is a correctness oracle, not an engine
     backend; `bench/solve --backend ref` still runs it.
-* **Save modes.** `--save` takes `standard`, `full`, `no-rivers`, `no-turns`, but only `standard` exists in
-  v0.1 (C9). An unavailable mode fails right after the build, from `Solution::capabilities().save_modes`,
-  not after the solve.
+* **Save modes and continuing (updated in E7b, `v02_e7b.md`).** `--save` supports `standard` (default) and
+  `full` (adds `state/<street>` in f32 with CRC-32 so `--continue FULL.isol` can resume it; continuations run
+  on `cpu` until E7c). `no-rivers` and `no-turns` remain unavailable (v0.3) and fail right after the build
+  from `Solution::capabilities().save_modes`.
 * **Files.** The `.isol` is written by `Job::save` (`solfile::save_standard`: temporary file, fsync, rename,
   directory fsync). `pio` outputs and spots go through a temporary file and `std::filesystem::rename`, which
   replaces an existing file on every platform. Without `-o`, `pio` writes to stdout.
@@ -512,11 +553,11 @@ isolver --version | help [COMMAND] | COMMAND --help
   their line.
 * **Machine-readable output.** `check --json`: validity, status, spot key, diagnostics, estimate (streets,
   bytes, warnings, engine details) and the normalized spot. `info --json`: the whole header, `open_bytes`,
-  `fits_ram`, and with `--open` the root (actor, actions with frequencies, seat EVs). stdout carries only
-  these reports and the `pio` text.
+  `fits_ram`, `browse_bytes`, `browse_fits_ram`, `resumable` (since E7b), and with `--open` the root (actor,
+  actions with frequencies, seat EVs). stdout carries only these reports and the `pio` text.
 * **info --open** loads the file the way the GUI does (`solution_open`: tree fingerprint, hands, boards,
-  strategies; full arena) and shows the root strategy and EVs. Without it, `info` reads the header only
-  (`probe_solution`).
+  strategies; full arena, or without the regret region when `--browse-only` is passed, since E7b) and shows
+  the root strategy and EVs. Without it, `info` reads the header only (`probe_solution`).
 
 Changes from the proposal: `pio` has `import` and `export` subcommands (export is the reverse direction);
 `--backend ref` is gone (above); `--max-seconds`, `--perf`, `--no-isomorphism`, `--save`, `-q` / `-v`,
@@ -594,14 +635,26 @@ hybrid solve of the same spot opens on the box. The tree fingerprint, spot key a
   `isolver` end-to-end tests (§6.1), so every runner exercises the CLI, and the GUI's app-core tests
   (`gpusolver_app_tests`, `gpusolver_app_include_check`), which are built whenever the API is on. macOS needs
   Xcode 26 (Xcode 16's libc++ has no floating-point `std::from_chars`), so the matrix has no macOS 15.
-* CI job `gui` (2026-12-06, S0; extended by the S1 integration, gui_s1_integration.md): on macos-26 and
-  ubuntu-24.04 (x86-64) it installs Rust and the Slint dependencies, configures with `GPUSOLVER_BUILD_GUI=ON`,
-  builds `gpusolver_app_tests`, `isolver_gui`, `isolver_shell_tests`, `isolver_components` and `isolver`, and
-  runs `ctest -R "gpusolver_app|isolver"` (app core, shell, component input and gallery tests, the CLI
-  tests); on Linux it also runs the smoke run, the gallery and the feature gate under Xvfb on the stub
-  engine (the gate's own limit is 300 s, CI's `timeout` 420 s since S2). The cargo registry and Slint's
-  build are cached. The GUI's end-to-end scenario with the real engine (`--e2e`, about 11 s on the M4 Pro)
-  is not in CI yet (gui_s2_integration.md).
+* CI job `gui` (2026-12-06, S0; extended in S1, S2, `gem/s2-leftovers`, and S3a, `gui_s3a.md`): on macos-26
+  and ubuntu-24.04 (x86-64) it installs Rust and the Slint dependencies, configures with the portable CPU
+  baseline (`-DGPUSOLVER_BUILD_GUI=ON -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto`: `-mcpu=apple-m1`
+  on macOS arm64, `-march=x86-64-v3` on Linux x86-64, `-march=armv8.2-a` on Linux arm64), builds
+  `gpusolver_app_tests`, `isolver_gui`, `isolver_shell_tests`, `isolver_components` and `isolver`, and runs
+  `ctest -R "gpusolver_app|isolver"` (app core, shell, component input and gallery tests, CLI tests). On Linux
+  it also runs the smoke run, the gallery, the feature gate on the stub engine (300 s gate limit, 420 s CI
+  timeout) and the real-engine end-to-end scenario (`--e2e`, 240 s timeout) under Xvfb. Then on both platforms
+  it runs `tools/packaging/rust_notices.sh build/gui` (optional `cargo-about` transitive Rust crate notices)
+  and packages via CPack (`ZIP` on macOS, `TGZ` on Linux): macOS unpacks the `.zip` and verifies
+  `codesign --verify --deep --strict` on `iSolver.app` and `bin/isolver` (ad-hoc signed by default via
+  `GPUSOLVER_CODESIGN_IDENTITY="-"`; Developer ID signing and notarization later via
+  `GPUSOLVER_CODESIGN_IDENTITY` and `packaging/macos/notarize.sh`, decided 2026-12-06/07); Linux extracts the
+  `.tar.gz` and runs `--smoke` with `ISOLVER_NO_SOURCE_FALLBACK=1` so broken bundled-template resolution fails
+  CI. Both archives upload via `actions/upload-artifact@v4`. The cargo registry and Slint's build are cached.
+* **Metal runtime-shader fallback (`edd74f3`, 2026-12-06):** when the offline Metal toolchain is missing,
+  CMake concatenates the `.metal` sources for runtime compilation. Duplicate definitions (`TravLookup`,
+  `kSegCount`, `kMaxSimdGroups`, `LaneT`) between `terminal_eval.metal` and `river_solve.metal` are now
+  macro-guarded; `GPUSOLVER_METAL_RUNTIME_SHADERS=ON` forces the runtime path for testing (`gpusolver_tests`
+  257/257 with it).
 * CI job `cuda-compile` (P4b, mp_p4b.md §7.1): ubuntu-24.04 x86-64 with clang, ninja and NVIDIA's CUDA 13.0
   compiler and runtime headers (no driver, no GPU); the `linux-clang-cuda` preset, a full build and ctest.
   Without a driver `gpusolver_cuda_tests` exits 77 (skipped) and the hybrid paths fall back, so the job
@@ -626,10 +679,11 @@ hybrid solve of the same spot opens on the box. The tree fingerprint, spot key a
 | P3 | `HybridSolver<Device>` split into orchestration + the `GpuDevice` concept; Metal behind it | one package, strict review | **Done 2026-12-06** (mp_p3.md, §5.4): Metal hybrid bitwise identical to main on S1-S3, ms/iter within noise; `HostDevice` tests run the orchestration on every platform; the x86-64 partial-sum alignment bug fixed (§4) |
 | P4a | CUDA kernels, standalone: ports of `terminal_eval` and `river_train`, POD interface, launch API, CMake option, tests | one package; needs NVIDIA hardware | **Done 2026-12-06** (mp_p4a.md, §5.5): `GPUSOLVER_ENABLE_CUDA`; on the RTX 5070 the river kernel matches `CpuSolver` (cumulative strategies bitwise, regrets within 8.3e-6 relative), deterministic, sanitizers clean; no benchmarks |
 | P4b | `CudaDevice` under the P3 concept, with resident shards (§5.2); `gpu_memory_budget`; a "has native GPU device" switch replacing the `GPUSOLVER_HAS_METAL` checks in `src/session/hu_backend.cpp`, `bench/solve.cpp` and the tests; the program builder from P3 instead of the copy in `tests/cuda/test_cuda_river.cpp`; tuning. GPU benchmarks only when the user says the GPU is free | one package + a tuning package; needs NVIDIA hardware | **Done 2026-12-06** (mp_p4b.md, mp_p4b_tuning.md, §5): the hybrid suite passes on CUDA (`cuda_hybrid_*`, 18 tests; `gpusolver_cuda_tests` 31/31, `gpusolver_tests` 216/216 on the box); Metal bitwise unchanged; `GPUSOLVER_HAS_GPU_DEVICE`, `linux-clang-cuda`, CI `cuda-compile`. Tuned defaults: f = 0.9, 8 parts, one wave of blocks per part, output rows in mapped host memory, 4-lane shard syncs. S3: 4.7× `cpu` per iteration and to 0.3% pot (best responses excluded), S4 4.5× |
-| P5 | **Deprioritized (2026-12-06); after P4b and the first Slint waves.** Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves, UTF-8 paths), clang-cl build, `isolver` (UTF-8 `argv` and paths through `wmain` or a UTF-8 code-page manifest; Ctrl-C through the CRT's SIGINT; Windows versions of the POSIX `sh` tests `isolver_sigint` and `isolver_rescue`), CUDA with MSVC host; CI on GitHub's Windows runners | one package | Windows (the box's dual boot): tests green; CUDA hybrid green on the RTX 5070 |
+| P5 | **Deprioritized (2026-12-06); after P4b and the first Slint waves.** Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves — wrapping the pre-existing POSIX-only `fsync` / `F_FULLFSYNC` in `src/gsol/gsol.cpp`, UTF-8 paths), clang-cl build, `isolver` (UTF-8 `argv` and paths through `wmain` or a UTF-8 code-page manifest; Ctrl-C through the CRT's SIGINT; Windows versions of the POSIX `sh` tests `isolver_sigint` and `isolver_rescue`), CUDA with MSVC host; CI on GitHub's Windows runners. SQLite builds from source everywhere (FetchContent amalgamation, no system package) and the `Store` already handles MSVC's `clock_cast<system_clock>` under `_WIN32` (`v02_e7b.md`) | one package | Windows (the box's dual boot): tests green; CUDA hybrid green on the RTX 5070 |
 | Engine follow-ups | CUDA `spot::estimate`, the automatic cpu/hybrid rule, process-wide device memory, per-half shard syncs, Linux nice-based G-QoS, `peak_rss_bytes` on Linux, load-sensitive macOS tests | one package (eng/followups) | **Done 2026-12-06** (eng_followups.md), merged with the GUI's S2: on the box `gpusolver_cuda_tests` 33/33 including the half-sync and shared-memory tests; S3 best response 270.8 → 157.8 ms per call, ms/iteration unchanged; Metal bitwise identical to main on S1-S3 and R2 |
-| next | GPU best response (§5.2), after S2; CUDA Graph replay as a possible follow-up | one package | – |
-| later | unified-memory CUDA mode (Grace/GB10); adaptive CPU/GPU split and out-of-core streaming (§5.7, deferred); 16-bit GPU storage (§5.7); measured CUDA thresholds for the automatic backend (§5.7); a self-hosted CUDA runner if the box becomes always-on | – | – |
+| GPU best response | CUDA evaluations (`best_response`, `current_values`, `root_values`, `average_cfv`) on resident shards (§5.2), `CheckSchedule` predicted check schedule in `bench/solve` and `JobCore` | one package (`eng/gpu-br`) | **Done 2026-12-06** (`eng_gpu_br.md`): S3 best response 138–164 → 21.4–21.6 ms (0 shard bytes moved), S3 wall time with checks to 0.3% pot 17.34 → 6.40 s (4.36× `cpu`), S4 120.4 → 51.6 s; `gpusolver_cuda_tests` 35/35, `gpusolver_tests` 237/237; Metal bitwise unchanged |
+| next (`eng/cpu-x86`) | **x86 CPU profiling and optimization** (added 2026-12-06/07, after S3b): on the Linux box `cpu` only ties postflop-solver (153.8 vs 151.8 ms/it on S3 QsJh2d) while beating it 2.3× on the M4 Pro; pfs runs at almost the same speed on both (`pfs_box.md §5`), so profile and optimize our x86 code path | one package | Profile breakdown on Ryzen 7 9700X; measurable speedup over `pfs` on S3/S4 |
+| later | **CUDA Graph replay** (§5.2, still a follow-up); unified-memory CUDA mode (Grace/GB10); adaptive CPU/GPU split and out-of-core streaming (§5.7, deferred); 16-bit GPU storage (§5.7, opt-in only); measured CUDA thresholds for the automatic backend (§5.7); a self-hosted CUDA runner if the box becomes always-on | – | – |
 
 Ordering with the GUI work (decided 2026-12-05): **P1–P4 come before Waves 2–3.** Changed 2026-12-06: the
 Slint GUI's S0 ran alongside P2b, P3 and P4a (gui.md decision 8). E5 (packaging and
