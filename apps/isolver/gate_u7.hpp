@@ -1,4 +1,4 @@
-// U7: the gate's graph and Range Explorer steps (gate_u7.cpp; docs/design/ui_u7.md §5).
+// U7: the gate's graph and Range Explorer steps (gate_u7.cpp; docs/design/ui_u7.md §3.2).
 #pragma once
 
 #include "gate_nav.hpp"

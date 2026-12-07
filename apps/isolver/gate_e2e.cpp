@@ -439,7 +439,7 @@ void E2E::build_steps() {
           for (const auto& r : grp.rows) sum += r.seats[0].combos;
       if (s && !s->node().seat_combos.empty()) total = s->node().seat_combos[0];
       record("e2e-u7-panels",
-             !x.groups.empty() && x.groups.front().id == "made" && g.series.size() == 2 && g.note.empty() &&
+             s && !x.groups.empty() && x.groups.front().id == "made" && g.series.size() == 2 && g.note.empty() &&
                  (s->fields & gs::api::kCategories) && std::abs(sum - total) <= 1e-3 * std::max(1.0, total),
              std::to_string(x.row_count()) + " explorer rows (made hands sum " + fmt(sum) + " = OOP's " +
                  fmt(total) + " combos), " + std::to_string(g.series.size()) + " equity curves, legend '" +

@@ -1,4 +1,4 @@
-// U7: the gate's graph and Range Explorer checks (iSolver --gate; docs/design/ui_u7.md §5). Driven through the
+// U7: the gate's graph and Range Explorer checks (iSolver --gate; docs/design/ui_u7.md §3.2). Driven through the
 // window's input path where the control is a plain Slint element (row clicks and right clicks, the action
 // boxes, the suit chips, row hover), through the field's callback for typed expressions, and through the
 // catalog for menu items (⇧⌘X, ⇧⌘E with a scripted save dialog). gate.cpp calls add_u7_steps after its
@@ -11,6 +11,7 @@
 #include <memory>
 
 #include "app.hpp"
+#include "app/cards.hpp"
 #include "app/view_state.hpp"
 #include "browser_views.hpp"
 #include "document.hpp"
@@ -33,10 +34,17 @@ struct U7 {
   GateHooks h;
   Document* A = nullptr;
   std::string row_id, neg_id;  // the rows clicked
+  std::string hover_id;        // a draw row the filter leaves hands in (the hover preview)
+  std::string boxes_before;    // the action boxes before the hover
   int row_slot = -1, neg_slot = -1;
+  float row_h = 0;             // a two-sided row's height
+  float field_y = 0;           // the filter field's top before the syntax help opens
+  std::shared_ptr<slint::Model<ExplorerRowData>> rows_before;
+  std::shared_ptr<slint::Model<slint::SharedString>> seats_before;
   std::vector<gs::app::GridCell> cells_before;
   fs::path csv;
   gs::app::Settings settings_before;
+  std::unique_ptr<FileDialogs> dialogs_before;
   bool ok = true;
   std::string why;
 
@@ -46,6 +54,15 @@ struct U7 {
   ViewsProbeRect probe(int slot) { return views_probe(vb(), slot); }
   bool loading() { return A->browser().loading() || !A->browser().snapshot(); }
   const gs::app::FilterSet& filter() { return A->browser().view().filter; }
+  // The action boxes as text (labels, frequencies, combos).
+  std::string boxes() {
+    std::string t;
+    const auto m = vb().get_actions();
+    for (size_t i = 0; m && i < m->row_count(); ++i)
+      if (const auto c = m->row_data(i))
+        t += std::string(c->label) + "|" + std::string(c->freq_text) + "|" + std::string(c->combos_text) + ";";
+    return t;
+  }
   void need(bool c, const std::string& what) {
     if (!c) {
       ok = false;
@@ -122,7 +139,7 @@ void add_u7_steps(const GateHooks& hooks) {
                            (g.legend.empty() ? "" : g.legend.front().text) + "'"));
     u->h.shot(u->win(), "u7_layout.png");
     {
-      // The panels' cost on the UI thread (one measurement; ui_u7.md §4): the explorer and the graph models.
+      // The panels' cost on the UI thread (one measurement; ui_u7.md §0): the explorer and the graph models.
       const auto t0 = std::chrono::steady_clock::now();
       constexpr int kRuns = 20;
       for (int i = 0; i < kRuns; ++i) (void)gs::app::range_explorer(&s->node(), gs::app::ExplorerInput{});
@@ -135,6 +152,31 @@ void add_u7_steps(const GateHooks& hooks) {
       u->h.info("u7-cost", "range_explorer " + us(t1 - t0) + " µs, range_graph (Equity + EV, 4 curves) " +
                                us(t2 - t1) + " µs per call at the root");
     }
+    return true;
+  });
+  // Without a filter, hovering the first row previews its strategy in the action boxes.
+  add("u7-row-preview", [u] {
+    const auto r = u->probe(views_slot::kExplorerRow0);
+    u->boxes_before = u->boxes();
+    if (r.valid()) u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{r.cx(), r.cy()}));
+    return true;
+  });
+  add("u7-row-preview-check", [u] {
+    if (u->h.waited() < 1) return false;
+    u->start();
+    const std::string hovered = u->views().hovered_row();
+    const std::string during = u->boxes();
+    u->need(!hovered.empty() && during != u->boxes_before, "the action boxes show the hovered row's strategy");
+    const auto g = u->vb().get_geometry().grid;
+    u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{g.x + 2, g.y + 2}));
+    u->h.record("u7-row-preview", u->ok, u->verdict("hover " + hovered + ": boxes '" + u->boxes_before + "' -> '" + during + "'"));
+    return true;
+  });
+  add("u7-row-preview-end", [u] {
+    if (u->h.waited() < 1) return false;
+    u->start();
+    u->need(u->views().hovered_row().empty() && u->boxes() == u->boxes_before, "the boxes return");
+    if (!u->ok) u->h.record("u7-row-preview-end", false, u->verdict("pointer off the explorer"));
     return true;
   });
   // A click selects a row (green outline), a right click excludes one (red): AND across groups.
@@ -230,16 +272,20 @@ void add_u7_steps(const GateHooks& hooks) {
   // Hovering a row previews it: the graph marks its combos (with the filter), the boxes show its strategy.
   add("u7-row-hover", [u] {
     if (u->loading() || u->h.waited() < 1) return false;
-    // A draw row other than the excluded one that keeps some of the actor's hands under the filter.
+    // A draw row other than the excluded one that keeps hands under the filter, on screen (above the footer
+    // and the field: the list scrolls, and the fonts differ per platform).
     const auto& x = u->views().explorer();
-    const int seat = x.actor >= 0 ? x.actor : 0;
+    const float bottom = u->probe(views_slot::kFilterField).y - u->probe(u->row_slot).h;
     for (const auto& g : x.groups)
-      for (const auto& r : g.rows)
-        if (g.id == "draw" && u->hover_id.empty() && r.id != u->neg_id && size_t(seat) < r.seats.size() &&
-            r.seats[size_t(seat)].combos > 0 && u->row_index(r.id) >= 0)
+      for (const auto& r : g.rows) {
+        double any = 0;
+        for (const auto& c : r.seats) any += c.combos;
+        const int i = u->row_index(r.id);
+        if (g.id == "draw" && u->hover_id.empty() && r.id != u->neg_id && any > 0 && i >= 0 &&
+            u->probe(views_slot::kExplorerRow0 + i).cy() < bottom)
           u->hover_id = r.id;
+      }
     if (const auto r0 = u->probe(u->row_slot); r0.valid()) u->row_h = r0.h;
-    u->boxes_before = u->boxes();
     const auto r = u->probe(views_slot::kExplorerRow0 + std::max(0, u->row_index(u->hover_id)));
     if (u->hover_id.empty() || !r.valid()) return true;
     u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{r.cx(), r.cy()}));
@@ -247,11 +293,18 @@ void add_u7_steps(const GateHooks& hooks) {
   });
   add("u7-row-hover-check", [u] {
     if (u->h.waited() < 1) return false;
+    // The list may still be laying out after the clicks (Xvfb): move onto the row's current rectangle again.
+    if (!u->hover_id.empty() && u->views().hovered_row() != u->hover_id && u->h.waited() < 8) {
+      const auto r = u->probe(views_slot::kExplorerRow0 + std::max(0, u->row_index(u->hover_id)));
+      if (r.valid()) u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{r.cx(), r.cy()}));
+      return false;
+    }
     u->start();
     const std::string hovered = u->views().hovered_row();
     int marked = 0;
     for (const auto& x : u->views().graph().series) marked += x.hover_count;
-    u->need(!hovered.empty(), "a row is hovered");
+    u->need(!u->hover_id.empty() && hovered == u->hover_id, "the draw row (" + u->hover_id + ") is hovered");
+    u->need(marked > 0, "its combos marked on the graph");
     u->h.shot(u->win(), "u7_row_hover.png");
     // Hover the selected row: its combos are the filter's, so the graph marks them.
     const auto sel = u->probe(u->row_slot);
@@ -272,6 +325,86 @@ void add_u7_steps(const GateHooks& hooks) {
     u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{g.x + 2, g.y + 2}));
     u->h.record("u7-row-hover-selected", u->ok,
                 u->verdict("hover " + hovered + " (selected) -> " + std::to_string(marked) + " marked"));
+    return true;
+  });
+  // The graph's side boxes: EV adds a curve per seat, a seat box removes that seat's curves.
+  add("u7-graph-boxes", [u] {
+    if (u->h.waited() < 1) return false;
+    u->start();
+    const size_t eq = u->views().graph().series.size();
+    u->A->command("graph.ev");
+    const auto& g = u->views().graph();
+    int evs = 0;
+    for (const auto& l : g.legend) evs += l.text.find(" EV: ") != std::string::npos;
+    u->need(g.ev && g.series.size() == 2 * eq && evs == int(eq), "EV adds a curve per seat");
+    u->need(g.y_max >= 100 && g.y_ticks.size() <= 13, "the y axis holds the EV curves");
+    const double y_max = g.y_max;
+    u->A->command("graph.seat:0");
+    bool none = !u->views().graph().series.empty();
+    for (const auto& x : u->views().graph().series) none = none && x.seat != 0;
+    u->need(none, "the seat box removes its curves");
+    u->A->command("graph.seat:0");
+    u->A->command("graph.ev");
+    u->need(u->views().graph().series.size() == eq, "both boxes back");
+    u->h.record("u7-graph-boxes", u->ok,
+                u->verdict("EV -> " + std::to_string(2 * eq) + " curves (y to " + std::to_string(int(y_max)) +
+                           "), seat 0 off -> its curves gone"));
+    return true;
+  });
+  // The explorer's header boxes: c / % and Full bars.
+  add("u7-explorer-boxes", [u] {
+    if (u->h.waited() < 1) return false;
+    u->start();
+    u->A->command("explorer.percent");
+    bool pct = false;
+    for (const auto& g : u->views().explorer().groups)
+      for (const auto& r : g.rows)
+        for (const auto& c : r.seats) pct = pct || (!c.text.empty() && c.text.back() == '%');
+    u->need(pct && u->vb().get_explorer_percent(), "c / % shows shares");
+    u->A->command("explorer.percent");
+    u->A->command("explorer.full_bars");
+    bool full = true;
+    int bars = 0;
+    for (const auto& g : u->views().explorer().groups)
+      for (const auto& r : g.rows)
+        for (const auto& c : r.seats)
+          if (!c.blank && c.combos > 0) full = full && c.bar > 0.999f, ++bars;
+    u->need(full && bars > 0 && u->vb().get_explorer_full_bars(), "Full bars fills every non-empty bar");
+    u->A->command("explorer.full_bars");
+    u->h.record("u7-explorer-boxes", u->ok, u->verdict("c / % and Full bars (" + std::to_string(bars) + " bars)"));
+    return true;
+  });
+  // Another seat count draws the list form (one line per seat): the bridge gets three-seat rows for a frame.
+  add("u7-three-seats", [u] {
+    if (u->h.waited() < 1) return false;
+    const auto& v = u->vb();
+    u->rows_before = v.get_explorer_rows();
+    u->seats_before = v.get_explorer_seats();
+    std::vector<ExplorerRowData> rows;
+    for (size_t i = 0; u->rows_before && i < u->rows_before->row_count() && rows.size() < 6; ++i) {
+      ExplorerRowData d = *u->rows_before->row_data(i);
+      std::vector<ExplorerCellData> cells;
+      for (size_t k = 0; d.cells && k < d.cells->row_count(); ++k) cells.push_back(*d.cells->row_data(k));
+      if (!cells.empty()) cells.push_back(cells.front());
+      d.cells = std::make_shared<slint::VectorModel<ExplorerCellData>>(cells);
+      rows.push_back(d);
+    }
+    v.set_explorer_rows(std::make_shared<slint::VectorModel<ExplorerRowData>>(rows));
+    v.set_explorer_seats(std::make_shared<slint::VectorModel<slint::SharedString>>(
+        std::vector<slint::SharedString>{"S1", "S2", "S3"}));
+    return true;
+  });
+  add("u7-three-seats-check", [u] {
+    if (u->h.waited() < 2) return false;
+    u->start();
+    const auto r = u->probe(views_slot::kExplorerRow0);
+    u->need(r.valid() && u->row_h > 0 && r.h > 2 * u->row_h, "a row is a name line plus a line per seat");
+    u->h.shot(u->win(), "u7_three_seats.png");
+    u->vb().set_explorer_rows(u->rows_before);
+    u->vb().set_explorer_seats(u->seats_before);
+    u->h.record("u7-three-seats", u->ok,
+                u->verdict("list form: row " + std::to_string(int(r.h)) + " px tall (two-sided " +
+                           std::to_string(int(u->row_h)) + " px)"));
     return true;
   });
   // An action box: the explorer weights the acting seat's rows and blanks the other side; the graph sizes
@@ -379,6 +512,25 @@ void add_u7_steps(const GateHooks& hooks) {
     u->A->command("analysis.range_explorer");
     u->need(u->vb().get_dock_tab() == gs::app::kDockRangeExplorerTab, "⇧⌘X back on the explorer");
     u->h.record("u7-menu-explorer", u->ok, u->verdict("Analysis ▸ Range Explorer -> the explorer tab"));
+    // The cell menu is for the cell under the pointer: the grid's first cell.
+    const auto g = u->vb().get_geometry().grid;
+    const float cell = g.width / float(u->A->browser().snapshot()->grid.columns);
+    u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{g.x + cell / 2, g.y + cell / 2}));
+    return true;
+  });
+  add("u7-cell-menu", [u] {
+    if (u->h.waited() < 2) return false;
+    u->start();
+    const auto* s = u->A->browser().snapshot();
+    const auto co = u->probe(views_slot::kTab0 + gs::app::kDockCombosTab);
+    press(u->win(), co.cx(), co.cy(), slint::PointerEventButton::Left);  // from another tab
+    u->vb().invoke_cell_menu("cell.range_explorer");
+    const int c = u->views().context_cell();
+    const std::string name = c >= 0 && c < gs::app::kNumClasses && s ? gs::app::class_table()[size_t(c)].name : "";
+    u->need(!name.empty() && u->filter().typed == name, "the filter is the hand ('" + u->filter().typed + "')");
+    u->need(u->vb().get_dock_tab() == gs::app::kDockRangeExplorerTab, "the explorer tab shows");
+    u->h.record("u7-cell-menu", u->ok, u->verdict("Show " + name + " in Range Explorer"));
+    u->A->command("filter.clear");
     return true;
   });
   // Customize…: the sheet, errors block OK, a group becomes a row.
@@ -415,11 +567,12 @@ void add_u7_steps(const GateHooks& hooks) {
     u->csv = u->h.docs / "u7_node.csv";
     std::error_code ec;
     fs::remove(u->csv, ec);
-    // A scripted save dialog (the platform panels are checked by hand); later steps install their own.
+    // A scripted save dialog (the platform panels are checked by hand); the check restores the previous ones.
     auto sd = std::make_unique<ScriptedDialogs>();
     sd->answers.push_back(u->csv);
-    u->h.app->set_dialogs(std::move(sd));
+    u->dialogs_before = u->h.app->set_dialogs(std::move(sd));
     u->h.clear_events();
+    u->A->command("browser.copy_box_range:0");  // the action box's menu: Copy Range Taking <action>
     u->A->command("explorer.row:custom:TRASH");
     u->A->command("file.export.csv");
     u->A->command("explorer.copy");
@@ -440,13 +593,18 @@ void add_u7_steps(const GateHooks& hooks) {
     u->need(fs::exists(u->csv, ec) && rows > 0 && header.starts_with("seat,combo,class"), "the CSV file");
     u->need(comments == 4, "its header names the filter");
     u->need(u->h.saw_prefix("copied:"), "Copy put the filtered range on the clipboard");
+    u->need(u->h.saw_prefix("status:Copied the range taking "), "Copy Range Taking the box's action");
+    if (u->dialogs_before) u->h.app->set_dialogs(std::move(u->dialogs_before));
     u->h.record("u7-exports", u->ok,
                 u->verdict("Node as CSV -> " + std::to_string(rows) + " rows, filter in the header; Copy -> range text"));
     return true;
   }, 60);
   // Screens: the explorer with a filter and a hover, light and dark.
   add("u7-screens", [u] {
-    // The pointer over the grid's corner: no tooltip in the shots.
+    // The syntax help open under the field ("?"), then the pointer over the grid's corner: no tooltip in the shots.
+    u->field_y = u->probe(views_slot::kFilterField).y;
+    if (const auto q = u->probe(views_slot::kFilterHelp); q.valid())
+      press(u->win(), q.cx(), q.cy(), slint::PointerEventButton::Left);
     const auto g = u->vb().get_geometry().grid;
     u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{g.x + 2, g.y + 2}));
     auto s = u->h.app->settings();
@@ -465,10 +623,27 @@ void add_u7_steps(const GateHooks& hooks) {
   add("u7-screens-dark", [u] {
     if (u->h.waited() < 2) return false;
     const bool ok = u->h.shot(u->win(), "u7_browser_dark.png");
-    u->h.record("u7-screens", ok, "the Browser with the TRASH filter in light and dark (u7_browser_*.png)");
-    // Restore: the theme, no custom groups, no filter.
+    // The help pushes the field up (it opens under it); "?" again closes it.
+    const float y = u->probe(views_slot::kFilterField).y;
+    const bool help = y < u->field_y - 1;
+    u->h.record("u7-screens", ok && help,
+                std::string(help ? "" : "wrong: the syntax help did not open (") +
+                    "the Browser with the TRASH filter and the syntax help in light and dark (u7_browser_*.png)" +
+                    (help ? "" : ")"));
+    if (const auto q = u->probe(views_slot::kFilterHelp); q.valid())
+      press(u->win(), q.cx(), q.cy(), slint::PointerEventButton::Left);
+    // Restore the theme and drop the custom groups while TRASH is still picked: the field says the filter is off.
     u->h.app->set_settings(u->settings_before);
+    return true;
+  });
+  add("u7-stale-group", [u] {
+    if (u->h.waited() < 1) return false;
+    u->start();
+    const std::string err(u->vb().get_filter_error());
+    u->need(err.find("TRASH") != std::string::npos, "the field names the missing group");
     u->A->command("filter.clear");
+    u->need(std::string(u->vb().get_filter_error()).empty(), "Clear ends it");
+    u->h.record("u7-stale-group", u->ok, u->verdict("TRASH removed while picked -> '" + err + "'"));
     u->A->command("nav.root");
     return true;
   });
