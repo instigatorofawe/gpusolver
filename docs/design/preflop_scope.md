@@ -1,6 +1,8 @@
 # Preflop and full-game MCCFR: scope and design (2 → 6 → 9-10 players)
 
-Status: **scoping document, 2026-12-06. No code yet.** It merges five scout reports (algorithm, game
+Status: **scoping document, 2026-12-06; MC0 contracts written 2026-12-07** (docs/design/mccfr.md,
+docs/design/spot_v2.md, the addenda listed in docs/design/mc0.md; the user's decisions of 2026-12-07 are in
+§9.1, and §5.3, §7.3, §7.4 and §8 were updated for them; MC1, the core split, is done: mc1.md). It merges five scout reports (algorithm, game
 definition and terminal values, postflop abstraction, validation, architecture), then one adversarial
 review (arithmetic redone, citations and codebase references checked, work packages re-sized). Where the
 scouts disagreed, the choice and the reason are stated in place, marked **Resolved:**. Every size in it
@@ -105,6 +107,7 @@ safe/nested re-solving, a GPU MCCFR trainer, Windows.
 | Exact HU engine is the reference; portfolio push/fold and lookups; HRC/ICMIZER cross-checks | §6 |
 | Full precision by default | f32 regrets + f64 averages; f32 stored strategies (§3.6) |
 | Windows deprioritized; PolyForm Noncommercial | No new dependency; portfolio code is MIT (compatible, keep the notice) |
+| 2026-12-07: §9.1 items 2, 3, 5, 7, 8, 10 (in part) and 12 decided | True card removal; first 6-max game 100bb 0.5/1, no ante, open 2.5bb, SB limps, rake-free; long runs on the Linux box; Hogwild + deterministic mode; **gs.spot/2, gs.spot/1 deleted** (MC0b); M1a first |
 
 ## 2. Game scope
 
@@ -115,26 +118,45 @@ blinds counted, every open would make a 3-way pot and the cap would turn the gam
 the game-definition and architecture scouts propose the same definition; adopted:
 
 - **in_pot** = seats that have not folded and have entered **voluntarily** (limp, call, raise, or the BB
-  checking its option). Posted blinds and antes alone do not count.
+  checking its option). Posted blinds and antes alone do not count, except that a seat all-in from posting
+  them counts (it is live to the showdown; MC0 review).
 - **in_pot_after** = in_pot + 1 if the actor is not yet in. **Cap rule**, built in and evaluated first: if
   in_pot_after > `max_postflop_players` (default 2), the actor may only fold or go all-in. This is
   stricter than a literal "once 3+ are in" reading (which would let a third player call and reach a
   3-way flop) and is the reading that matches the user's "only HU pots go postflop".
 - **Effective all-in** = min(own stack, largest stack among other live players). If it is no more than the
   amount to call, the all-in *is* the call (one action).
-- A non-all-in call is legal under the cap only if afterwards at most one live player has chips behind
-  (otherwise two deep stacks calling a short jam would reach a multiway flop through a side pot).
+- A non-all-in call is legal under the cap only if no other live player with chips behind has already
+  matched the bet (otherwise two deep stacks calling a short jam would reach a multiway flop through a side
+  pot): the first deep stack may call, a later one may only fold or go all-in (§9.1 #15). The MC0
+  review added the other passive cases (spot_v2.md §5.3 rules 4-7): with open limps (a setting, off by
+  default) a limp counts the big blind, which can always check, so a second limp is not offered; a capped
+  all-in call needs at most one other seat that has matched the bet with chips behind. A short big blind
+  still makes the others call the full big blind.
+- **No open limping (user decision 2026-12-07, §9.1 #16).** The only limp in the tree is the SB completing
+  when folded to (the BB may then check or raise); non-blind seats do not open-limp and nobody over-limps.
+  This is the setting `tree.open_limps: false`, the default (spot_v2.md §5.3 rule 4a), not a structural
+  assumption: a short stack's all-in call is not a limp and stays available.
 - Legal NL rules enforced whatever the rule list says: minimum raise = last raise increment; an
   incomplete all-in raise does not reopen betting to players who already acted; side pots; HU seat
   order (SB is the button, first preflop, last postflop).
 - **level** counts raises (0 unopened, 1 open or iso-raise, 2 3-bet, …); **facing** ∈ {unopened, limp,
   raise, all-in}. Further predicates: `ip_vs_aggressor`, `seat_in`, `eff_stack_bb_lte/gte`,
-  `limpers_gte`, `callers_gte`.
+  `limpers_gte`, `callers_gte`. (gs.spot/2 names them `seat`, `eff_bb_lte/gte` and adds `position`;
+  spot_v2.md §5 is now the normative text, `tools/mccfr/rules_tree.py` its executable form.)
 
 **Consequence of the strict cap (users should see this).** Facing an open plus a cold call, the blinds can
 only fold or jam; BB overcalls and squeeze-calls do not exist. Every line with a cold call differs from
 commercial 6-max charts for that reason alone. This is why the 2-vs-3 cap ablation (§2.5) is scheduled
 early.
+
+**Arbitrary trees are a later goal (user, 2026-12-07).** "We will want to support arbitrary trees later but
+for our test cases we will keep it simple." The strict heads-up cap and the absence of open limps are both
+settings of the gs.spot/2 rules tree, at their defaults in every profile and test case: `max_postflop_players`
+(2; 3 is MC14's limited 3-way postflop, larger values need a multiway postflop engine) and `open_limps`
+(false; true allows open limps and over-limps wherever the rules do). The general machinery (the level-0
+counting of rule 4b, `limpers_gte`, per-caller iso sizes, the cap value) stays in the rule layer and in the
+goldens (spot_v2.md §5.8).
 
 ### 2.2 v1 preflop profile and conventions
 
@@ -145,7 +167,9 @@ reproduces the scratch enumerator; the architecture scout's 580/5,394/10,980 men
 level, 3-bet 3x everywhere) is kept as a second golden profile.
 
 - Blinds 0.5/1, no ante, 100bb, rake off (rake is a per-spot parameter).
-- Open 2.5bb (SB 3bb); SB may complete when folded to; BB raises 4x over a limp.
+- Open 2.5bb (SB 3bb); SB may complete when folded to; BB checks or raises 4x over the SB's limp. **No open
+  limping:** non-blind seats only fold or raise when unopened, and nobody over-limps (§9.1 #16; the
+  `open_limps` setting stays off).
 - 3-bet 3x in position, 4x from the blinds; 4-bet 2.2x; 5-bet = all-in; all-in allowed from the 3-bet
   level up; open-jam only when the effective stack is at or below a threshold.
 - **Chip unit:** `game.bb` = 100 chips for preflop spots, so 2.2bb, 2.25bb and 0.5bb are integers.
@@ -548,7 +572,8 @@ class (equity vs a reference SRP / 3BP / 4BP range: uniform-random equity separa
 - Flop bets {33%, 75%}; turn and river {50%, 100%}; one raise size (3x); cap 3 bets/raises per street
   (then all-in only); all-in always available; bets ≥ 67% of the stack merge into all-in; donk bets use
   the same sizes.
-- **Written in gs.spot/1 `sizes` grammar per pot class and built by the HU engine's `TreeConfig` /
+- **Written in the `sizes` grammar (gs.spot/2 `rules.postflop` trees, seat entries by role; spot_v2.md
+  §5.6) per pot class and built by the HU engine's `TreeConfig` /
   `ActionTree`** (same bet-to amounts, integer chip rounding, all-in thresholds). **Resolved:** the
   scouts' menus differed (25/50/100 vs 33/75 vs config B); config B was sized in most detail and is
   street-specific; a 1-size tree (config A, SRP 308 sequences) and a 3-size tree (config C, 4,800) are
@@ -687,19 +712,29 @@ random 1,000-entry subset. Deterministic-mode hashes for Kuhn/Leduc in `tests/fi
 
 ### 7.1 Shared poker core extraction
 
-Headers stay where they are (no include changes, hot loops untouched):
+**MC1** (docs/design/mc1.md; done 2026-12-07): headers stay where they are
+(no include changes, hot loops untouched; identical object code). Header and source ownership is listed
+once in `CMakeLists.txt` (`GS_PLATFORM_HEADERS`, `GS_POKER_HEADERS`, `GS_*_SOURCES*`).
 
-- `gs_platform` (static): platform, `thread_pool`, `arena`, `build_info`.
-- `gs_poker` (static): `cards`, `combos`, `hand_classes`, `range`; new `hand_eval` (7-card rank over
-  OMPEval, shared with GUI E6), `hand_indexer` (Waugh, = E14), `showdown` (N-seat payoffs with side pots
-  and rake), `equity` (§4.2).
+- `gs_platform` (static): platform, `thread_pool`, `arena`, `build_info`; carries the
+  `GPUSOLVER_HAS_*` build definitions (`arena.hpp` needs `GPUSOLVER_HAS_METAL`).
+- `gs_poker` (static, links `gs_platform` PUBLIC: platform below poker, never the reverse): `cards`,
+  `combos`, `hand_classes`, `range`; new in MC2: `hand_eval` (7-card rank over OMPEval, shared with GUI
+  E6; OMPEval PRIVATE, in the .cpp only), `hand_indexer` (Waugh, = E14), `showdown` (N-seat payoffs with
+  side pots and rake), `equity` (§4.2). `hand_categories` stays in `gpusolver_core` until `hand_eval`
+  exists (it includes OMPEval and the `gs::api` category enum; mc1.md open question 2).
 - `gpusolver_core` links both PUBLIC, so every consumer compiles unchanged.
 - **Stays HU:** `isomorphism`/`chance` (M1's chance isomorphism, 2 hand lists), `action_tree`,
   `tree_config`, `tree_layout`, `terminal_eval`, solvers, `node_values`, `pfs_ref`. `ActionTree` /
   `TreeConfig` being HU-only is right for the blueprint's postflop: **reuse, do not fork**.
-- Guard: a CTest like `cmake/api_header_check.cmake` failing if a gs_poker header includes HU headers
-  (PLAN §10: nothing in the core assumes two players). Gate: `bench/solve` on S3 before/after shows
-  identical bits and ms/iteration within noise.
+- Guard (MC1): `gs_core_header_check_*` (`cmake/core_header_check.cmake`) compiles each gs_platform /
+  gs_poker header alone and each library source, and fails if an include closure reaches an HU header, a
+  header of a higher layer, any other repository file outside `include/` (e.g. `src/core/*.hpp`), or a
+  third-party / GPU header (PLAN §10: nothing in the core assumes two players); source `#include` lines
+  are also checked as text against an allowlist (the other OS's platform file is only scanned); negative
+  fixtures in `tests/core_header_check/`. `gs_core_link_check` links gs_poker alone,
+  so a shared-core source calling into the HU engine fails to link. Gate: `bench/solve` S1-S3
+  before/after: identical bits, ms/iteration within noise, identical object code (mc1.md §4.1).
 - New: `gpusolver_mccfr` (`src/mccfr/`: rule compiler, game, store, traverser, terminals, evaluators),
   `gpusolver_abstraction` (`src/abstraction/`, `tools/abstraction/`), `src/session/mccfr_backend.*`,
   `src/gsol/bp_*.cpp`.
@@ -727,46 +762,50 @@ Headers stay where they are (no include changes, hot loops untouched):
 
 ### 7.3 Spot schema (C2) and the rule layer
 
-The reserved `rules` tree kind (D26) is unused, so its shape can still change at no cost. Proposed
-(additive for everything else; `sizes` untouched; the HU engine keeps rejecting `rules`):
+**Changed by the user's decision of 2026-12-07 (§9.1 #8): a new format, gs.spot/2, and gs.spot/1 is
+deleted outright** (no converter, no back-compat). The contract is docs/design/spot_v2.md with
+`schemas/gs.spot.v2.json`; the semantics of §2.1 are normative there (§5) and executable in
+`tools/mccfr/rules_tree.py`. In short:
 
-```json
-"tree": {
-  "kind": "rules",
-  "max_postflop_players": 2,
-  "preflop": [ { "when": { "level": 1, "facing": "raise", "ip_vs_aggressor": true }, "allow": ["fold","call","raise","allin"], "raise": ["3x"] } ],
-  "postflop": [ { "when": { "pot_type": "srp", "players": 2 }, "tree": { "kind": "sizes", "...": "existing sizes_tree" } } ]
-}
-```
-
-- `when` adds `level`, `level_gte`, `facing`, `in_pot_after_gte`, `ip_vs_aggressor`, `seat_in`,
-  `eff_bb_lte/gte`, `limpers_gte`, `callers_gte`; first match wins after the built-in cap rule.
-- Size grammar adds `Nbb` (raise-to in bb) and `+Nbb/caller`; amounts are raise-to (node_paths' "street
-  bet-to"), blinds count as street commitment.
-- Game fields: `players.maxItems` 9 → 10, `game.sb`, `game.bb_ante` / `ante_mode`,
-  `rake.no_flop_no_drop` (default true), later `straddles`, `payouts`. Preflop `start.pot`/`committed`
-  derived from blinds and antes and checked.
-- The bet abstraction is part of the spot (and its key); the card abstraction and solver parameters
-  (buckets, discount, pruning, seed, threads, checkpoint interval) go in `engine_json` and provenance.
+- `seats[]` (2-10) in postflop action order, the button last (HU: `[BB, SB]`), with `stack`, optional
+  `range` and (postflop-rooted) `committed`; canonical position names are derived (spot_v2.md §3).
+- `game`: `bb`, `sb`, `chip_unit`, `ante {mode: none / each / bb, amount}`, `rake {pct, cap,
+  no_flop_no_drop, cap_tiers}` (cap tiers reserved until the user supplies site structures, §9.1 #3).
+- `start.street` `preflop` (everything derived) or a postflop street with board and pot (the HU engine's
+  spots, sizes tree unchanged).
+- `tree.kind` `rules`: `max_postflop_players`, `preflop` rules (`when` predicates `level`, `level_gte/lte`,
+  `facing`, `position`, `seat`, `ip_vs_aggressor`, `in_pot_after_gte/lte`, `limpers_gte`, `callers_gte`,
+  `eff_bb_lte/gte`; sizes `Nbb`, `Nx`, `Nc`, `+Mbb/caller`), `open_limps`, `postflop` trees per pot type,
+  `leaf_model` (reserved for MC8). Names changed from §2.1: `seat_in` → `seat`, `eff_stack_bb_*` → `eff_bb_*`; added
+  `position`, `level_lte`, `in_pot_after_lte`. The capped non-all-in call rule of §2.1 is spot_v2.md §5.3
+  rule 5 (golden `v1_3_short_bb` exercises it); rules 4, 6 and 7 cover limps and all-in calls; the tree
+  setting `open_limps` (default false: only the SB completes when folded to) is rule 4a.
+- The bet abstraction is part of the spot (and its key, version 3); the card abstraction and solver
+  parameters go in `engine_json` (mccfr.md §6) and provenance.
 - UI presets (open size per seat, 3-bet IP/OOP, 4-bet, limp permission) compile to the normalized rule
   list, which feeds the spot key.
+- Until MC0b both versions exist: the code reads v1; v2 is read only by `nlhe_mccfr_stub` and the tools.
 
 ### 7.4 Solution format (C9) and node paths (C4)
 
-- **gs.sol/2 for blueprints**, same container; **HU keeps writing v1 byte for byte** (goldens untouched).
-  Header adds `game: "nlhe_full"`, `seats`, `abstraction {id, fingerprint, file_hint}`,
+- **gs.sol/2 for blueprints**, same container (contract: gsol_format.md §8). gs.spot/1's deletion means
+  gs.sol/1 headers (which embed a v1 spot) cannot stay as they are: **decided (user, 2026-12-07;
+  gsol_format.md §8.6 option B):** one gs.sol/2 for every engine, HU included, done with MC0b; gs.sol/1
+  reading is deleted with gs.spot/1. Header adds
+  `game: "nlhe_preflop"` / `"nlhe_blueprint"`, `seats`, `abstraction {id, fingerprint, file_hint}`,
   `rules_fingerprint`, `seed`, sampling mode. Sections: `tree/v2` (N × i32 commits per node; node kinds
   k-way all-in showdown and flop-root leaf), `strategy/preflop` (169 × (k−1) **f32** per node; `quant`
   gains `f32`), `strategy/<street>/buckets` (per root, node, bucket; chunked), `summary/preflop` (whole
   chart, 6-max (1,125 − 522) × 169 × 4 B = 0.41 MB, always present so the library never opens postflop
   payloads), `state/*` in Full mode (regrets, averages, RNG counters) for resume, optional `ev/preflop`.
-  New `SaveMode::kPreflopOnly`. File sizes (average strategy only, f32): 6-max B = 1,000 is
-  83.2M × 4 B = 0.33 GB; Full adds f32 regrets and f64 averages, about 4× that.
+  New `SaveMode::kPreflopOnly`. File sizes (average strategy only, f32, k − 1 values per infoset): 6-max
+  B = 1,000 is (83,040 − 31,892) × 1,000 × 4 B ≈ 0.20 GB postflop (preflop 0.41 MB); Full adds f32 regrets and
+  f64 averages for every infoset-action, 83.2M × 12 B ≈ 1.0 GB, so about 1.2 GB in all (before zstd).
 - **Node paths:** the grammar already covers preflop; normal form without `seat:` prefixes (actor implied
   by the tree). Example (bb = 100 chips): `F/F/F/R250/F/C/DQsJh2h/X/B110`. Blinds count as bets: the first
   voluntary raise is `R`, a limp `C`, BB's option `X`, a call of an all-in `C`. For abstracted engines
-  `resolved_path` = display path. `ChanceView` gains `cards_per_deal`. Push/fold path fixtures
-  `tests/fixtures/path/pushfold_N{2,3,6}.json`.
+  `resolved_path` = display path. `ChanceView` gains `cards_per_deal` (done in MC0). Path vectors
+  `tests/fixtures/path/preflop/*.json` (`gs.pathvectors/2`, node_paths.md §8).
 - Provenance: seed, sampler, deterministic flag, abstraction and table hashes, metrics in explicit units
   (HU `exploitability_pct` is undefined for multiway).
 
@@ -810,15 +849,16 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 
 | ID | Content | Size | Depends | Parallel |
 |---|---|---:|---|---|
-| MC0 | Contracts: `docs/design/mccfr.md`; rules schema (§7.3), maxItems 10; C4, C1, C8, C9 addenda; gs.sol/2 sections; `nlhe_mccfr_stub` + C7 fixtures; tree-count goldens | 0.75 | – | with MC1 |
-| MC1 | Core split `gs_platform`/`gs_poker`, header guard, bench gate | 0.5 | – | with MC0 |
+| MC0 | Contracts: `docs/design/mccfr.md`; gs.spot/2 (§7.3, spot_v2.md); C4, C1, C8, C9 addenda; gs.sol/2 sections; `nlhe_mccfr_stub` + C7 fixtures; tree-count goldens. Written and reviewed 2026-12-07 (docs/design/mc0.md); done when merged | 0.75 | – | with MC1 |
+| MC0b | Migrate everything to gs.spot/2 and delete gs.spot/1 (list below); HU solutions move to gs.sol/2 and gs.sol/1 reading is deleted with gs.spot/1 (gsol_format.md §8.6 option B, decided by the user 2026-12-07) | 1.0 (+0.25 gs.sol) | MC0, MC1; after U7 merges | with MC2, MC3, MC4; before MC6, MC7 |
+| MC1 | Core split `gs_platform`/`gs_poker`, header guard, bench gate (done 2026-12-07; mc1.md) | 0.5 | – | with MC0 |
 | MC2 | Poker core: hand_eval, N-seat showdown (side pots, rake), Waugh indexer (Burnside counts as tests) | 1.0 | MC1 | lane |
 | MC2t | Equity tables: f64 HU class + deal counts, combo HU, 3-way tensor + E2\|k via the board-major generator, ColexIndex port, portfolio cross-check (V0) | 0.75 | MC2 | lane |
 | MC3 | Rule compiler → N-seat preflop public tree (ids, actors, commits, C4 tokens, terminal kinds, diagnostics, goldens) | 1.0 | MC0, MC1 | lane |
 | MC4 | MCCFR core: ES over a `Game` interface, dense Arena store, epoch discounting, SWA + the preflop average pass (§3.5), Philox, Hogwild + deterministic mode, checkpoint state; Kuhn/Leduc; **ES visits/s microbenchmark** (pruning moved to MC10: it is postflop-only and gated by V7) | 1.25 | MC1 | lane |
 | MC5 | Exact references: `pushfold_exact` (2-3 seats, compat + exact), N-seat NashConv evaluator (exact 2/3-way, MC 4+), `tools/pushfold_ref` + `.pfref` fixtures | 0.75 | MC2t, MC3 | |
-| MC6 | Backend, registry table, gs.sol/2, autosave/resume, CLI (`--engine-json`, `chart`) | 1.25 | MC0, MC3, MC4 | |
-| MC7 | GUI preflop browser (SpotSelector, seat selector, capability column, presets, app-core N-seat fixes), on the stub first | 1.25 | MC0; after S2 | lane |
+| MC6 | Backend, registry table, gs.sol/2, autosave/resume, CLI (`--engine-json`, `chart`) | 1.25 | MC0, MC0b, MC3, MC4 | |
+| MC7 | GUI preflop browser (SpotSelector, seat selector, capability column, presets, app-core N-seat fixes), on the stub first | 1.25 | MC0, MC0b; after S2 | lane |
 | MC8 | EQR leaf model; relaxed-cap (3-way) preflop ablation with EQR leaves | 0.75 | MC6 | |
 | MC9 | Abstraction pipeline + `gs.abs/1` | 1.5 | MC2 | after MC2 |
 | MC10 | Postflop in the blueprint: per-root HU subtrees via `TreeConfig`/`ActionTree`, node × bucket index, turn/river dealing and bucket lookups in the traversal, negative-regret pruning (§3.4), bucket sections, NodeView expansion, tree-parity tests (V3 precondition) | 1.5 | MC6, MC9 | |
@@ -839,21 +879,52 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 |---|---|---|---|
 | M0 foundations | MC0, MC1, MC2, MC4 microbench | bench/solve unchanged; measured ES visits/s replaces §3.8 estimates | ≈ 2 critical path |
 | M1a exact push/fold charts | MC2t, MC3 (push/fold), MC5; charts as text/CSV from `tools/pushfold_ref` (the `isolver chart` command and the `pushfold_exact` engine registration come with MC6) | V0, V1, V5 compat | ≈ 2.5 serial |
-| M1 MCCFR push/fold 2-10 seats | MC4, MC6 (MC7 lands when S2 has merged; it does not gate M1) | V2, V5 ES, V6 | ≈ 3 critical path (MC0 → MC3 → MC6, MC1 → MC4 → MC6 and MC1 → MC2 → MC2t → MC5 are each 3.0) |
+| M1 MCCFR push/fold 2-10 seats | MC4, MC6 (MC7 lands when S2 has merged; it does not gate M1) | V2, V5 ES, V6 | ≈ 3.25 critical path plus any wait for U7: MC0 → MC0b (with the gs.sol fold) → MC6 is 3.25 and MC0b cannot start before U7 merges; MC0 → MC3 → MC6, MC1 → MC4 → MC6 and MC1 → MC2 → MC2t → MC5 are each 3.0 |
 | M2 100bb preflop, EQR leaves | MC8 (+ MC7 for browsing) | HU leaf preflop within 0.5 mbb of full width; 6-max gain_s ≤ 5 mbb; cap ablation reported → MC14 decision | +0.75 |
 | **M3 HU blueprint (validated heads-up)** | MC9, MC10, MC11, MC11b, MC12a | V3, V4, V7 | +5.5 (sum) |
 | M4 6-max blueprint | MC12b, MC17 | V8 | +1.0 |
 | M5 full ring | MC16 | V9 | +0.75 |
 
-Core total ≈ 16.5 cycles excluding the options (review: MC10 1.25 → 1.5 and pruning moved into it; MC12
-split into MC12a/b; MC13 made an option; MC17 added for the 6-max run and report). Critical path to M3:
-MC1 (0.5) → MC4 (1.25) → MC6 (1.25) → MC10 (1.5) → MC11 (1.0) ≈ 5.5 cycles; MC1 → MC2 → MC9 (3.0) runs
-alongside and is ready when MC6 is. MC7 depends on S2, which is outside this plan: if S2 slips, only
+Core total ≈ 17.75 cycles excluding the options (review: MC10 1.25 → 1.5 and pruning moved into it; MC12
+split into MC12a/b; MC13 made an option; MC17 added for the 6-max run and report; MC0 added MC0b, 1.25 with
+the gs.sol fold). Critical path to M3: MC0 (0.75) → MC0b (1.25) → MC6 (1.25) → MC10 (1.5) → MC11 (1.0) ≈ 5.75
+cycles plus any wait for U7 (MC1 (0.5) → MC4 (1.25) → MC6 is 0.25 shorter); MC1 → MC2 → MC9 (3.0) runs
+alongside and is ready when MC6 is. **MC2, MC3 and MC4 need neither U7 nor MC0b:** they start as soon as MC0
+(MC3) and MC1 (MC2, MC4) merge, in parallel with MC0b. MC7 depends on S2, which is outside this plan: if S2 slips, only
 the browser slips.
 
+**MC0b, the gs.spot/1 → gs.spot/2 migration (added by MC0, user decision §9.1 #8).** Order: after the
+GUI package U7 (range explorer; it edits the app core's spot handling) has merged, and after MC1 (both touch
+CMake); before MC6 (the registry routes engines on gs.spot/2) and MC7 (the browser opens v2 documents).
+MC2, MC3 and MC4 do not wait: MC3 compiles the `tree` object of a gs.spot/2 spot and is tested against the
+goldens, MC2 and MC4 touch no spot code.
+Approach: change the JSON layer only. The internal structs (`SpotSpec`, `TreeConfig`, the sizes grammar)
+stay; `check_spot` parses a postflop-rooted gs.spot/2 (spot_v2.md §6 mapping) into them, refuses gs.spot/1
+with `kFormat` ("gs.spot/1 is no longer supported"), and computes key version 3; preflop-rooted spots get a
+diagnostics pass and are routed to the MCCFR engines (which MC6 registers). Files, about 104 outside docs (the union of
+`git grep -l 'gs\.spot/1\|gs\.spotdoc/1'` and `git grep -l '"players"'`, which finds v1-shaped spots without
+the schema string; re-derive both at the start of MC0b):
+
+| Area | Files | Change |
+|---|---|---|
+| Spot layer | `src/spot/{spot,canonical,pio_config,engine,spot_key_v2}.{hpp,cpp}`, `src/spot/README.md`, `src/api/spot_api.cpp`, `src/canon/canon_api.cpp`, `include/gpusolver/api/{types,canon,poker}.hpp` (comments, `SpotKeyV2` → version 3), `include/gpusolver/tree_config.hpp` (comment) | parse / normalize / key the v2 spot; delete the v1 parser and keys 1 and 2 |
+| Engines, files | `src/api/stub/stub_game.cpp` (+ `stub_backend`), `src/api/v02_queries.hpp`, `src/session/{hu_spot.hpp,json_lite.hpp,solve_backend.hpp,hu_backend.cpp}`, `src/gsol/{gsol,hu_spot,hu_solution}.{hpp,cpp}`, `src/store/{library,search}` | v2 input; the gs.sol header spot (gsol_format.md §8.6); index key version 3 and a rescan |
+| App core and app | `src/app/{format,solution_loader,solution_sheet,spot_document,spot_setup,spot_templates,tree_tab_model,views,workspace}`, `apps/isolver/{main,gate,gate_e2e,gate_perf,gate_tree,tree_tab}.cpp`, `apps/isolver/ui/tree_tab.slint` (two tooltips) | gs.spotdoc/2 documents, the fallback spot and templates, paste / copy JSON |
+| CLI, tools, bench | `tools/isolver/{main,cmd_check,cmd_info,cmd_pio,cmd_solve,engine_opts}`, `tools/schemas/{validate,canonicalize}.py` (fold `validate_v2.py` in), `tools/gsol_golden/*`, `bench/solve.cpp` | v2 spots; `pio` import writes v2 |
+| Schemas, fixtures | delete `schemas/gs.spot.v1.json`, `gs.spotdoc.v1.json`; `schemas/examples/*.ispot` replaced by `examples/v2/`; `schemas/{README.md,diagnostics.md,gs.store.v1.json,gs.index.v1.sql}`; `tests/fixtures/spot/*.json`, `tests/fixtures/store/*`, `tests/fixtures/gsol/*` (regenerated) | goldens in v2 |
+| Tests | about 20 in `tests/api` (inline spots, `test_paths.cpp` included: move them onto `tests/api/test_spot_util.hpp` helpers first), 8 in `tests/app`, `tests/cli/isolver_test.cmake`, `cmake/GpusolverAPI.cmake` | v2 inputs; v1 refusal tests |
+| Docs | C2 references in gui.md, gui_contracts.md, spot_adapter.md, gsol_format.md, README.md | point to spot_v2.md |
+
+Risks: the HU engine's numbers must not move (S3/S4 canonical fixtures change text, never the tree:
+compare tree fingerprints and a short solve before and after); the user's existing `.ispot` and `.isol`
+files stop opening (accepted with #8; the app says so in its error). Doing the gs.sol/2 HU fold in the
+same package avoids a second break and the interim state in which gs.sol/1 headers hold a spot no parser
+reads.
+
 **Suggested first workflow:** MC0 ∥ MC1 (contracts and the split, no engine code), then four lanes in
-separate worktrees: MC2 (+ MC2t), MC3, MC4 (with the microbenchmark as its first deliverable), MC7 on
-the stub (only after S2 merges; otherwise MC7 waits and the fourth lane is MC2t). Then MC5 and MC6
+separate worktrees: MC2 (+ MC2t), MC3, MC4 (with the microbenchmark as its first deliverable), and MC0b as
+soon as U7 has merged (MC7 on the stub follows MC0b, and only after S2 merges; until then the fourth lane is
+MC2t). The Monte Carlo lanes MC3 and MC4 (and MC2) do not wait for U7 or MC0b. Then MC5 and MC6
 integrate into M1a/M1. MC9 starts when MC2 merges, so the abstraction pipeline is ready by the time M2
 closes.
 
@@ -863,31 +934,54 @@ closes.
 
 1. **Strict cap or limited 3-way postflop?** Strict (v1 recommendation) forces the blinds to fold or jam
    against open + cold call. Coarse 3-way SRP option: +0.7 GB / about 2-5× compute for 6-max, no exact
-   reference. Proposed: decide after the M2 ablation.
+   reference. Proposed: decide after the M2 ablation. **Open (after M2).**
 2. **Card-removal reference for 6-max:** true game (folded hands dead; recommended default) with an
    `independent_classes` validation mode, or the portfolio/chart convention? Measured differences up to
    1.9 pp (HU after folders) and 3.7 pp (3-way).
+   **Decided (user, 2026-12-07): true card removal (folded hands dead) is the reference.**
+   `independent_classes` stays a validation option (mccfr.md §2.3), never part of the spot.
 3. **Game defaults for the first 6-max blueprint:** stack depth, blinds, ante structure (per-player vs BB
    ante), open size (2.5 vs 2.2-2.3bb), SB limp, rake structure and cap tiers.
+   **Decided (user, 2026-12-07): 100bb, blinds 0.5/1, no ante, open 2.5bb, SB limping included** (the §2.2
+   profile; `schemas/examples/v2/6max_100bb.ispot`, golden `v1_6_100bb`). **Rake: the reference is
+   rake-free**; low- and high-rake online structures come later, copied from reference solutions the user
+   will supply (the structures are user input; gs.spot/2 reserves `rake.cap_tiers` for them).
 4. **Preflop size variants** per level (flop roots, memory and time grow about linearly: 49 → 225 roots
-   with 2 sizes).
+   with 2 sizes). **Open** (the goldens pin both: `v1_6_100bb` and `v1_2sizes_6_100bb`).
 5. **Compute budget and buckets:** hours (B = 1,000, 1.5-5 h estimated) or days (B = 2,000-5,000, richer
    trees)? May long runs and a 16-thread benchmark use the Linux box (needs your OK)?
+   **Decided (user, 2026-12-07): runs of hours to days are fine; long runs and benchmarks use the Linux
+   box.** The bucket count (B) itself is still chosen after M2 / MC9 measurements.
 6. **"Reasonably good" targets** of §0: accept as a provisional starting point, or supply absolute numbers?
+   **Open.**
 7. **Determinism contract:** Hogwild (statistical, bitwise at 1 thread) for blueprints and bitwise
    batch-synchronous mode for small games and tests, with C8 amended accordingly?
+   **Decided (user, 2026-12-07): yes, both modes.** Contract: mccfr.md §4 (`mode: hogwild |
+   deterministic`), C8 amended in jobcore.md §9 and mccfr.md §8.
 8. **Formats:** redesign the reserved `rules` kind inside gs.spot/1 and widen maxItems to 10 (additive),
    or gs.spot/2? gs.sol version 2 for blueprints (HU stays v1) with f32 strategies by default?
+   **Decided (user, 2026-12-07): a new spot format gs.spot/2, a clean redesign; gs.spot/1 support is
+   deleted outright (no converter, no back-compat).** Contract spot_v2.md; migration package MC0b (§8).
+   gs.sol: blueprints get gs.sol/2 (gsol_format.md §8, f32 strategies by default). Whether heads-up
+   postflop solutions fold into gs.sol/2 too was left open by MC0. **Decided (user, 2026-12-07):
+   gsol_format.md §8.6 option B, one gs.sol/2 for every engine;** HU solutions move to gs.sol/2 in MC0b
+   (+0.25 cycle, goldens regenerated) and gs.sol/1 reading is deleted with gs.spot/1 (existing `.isol`
+   files stop opening, as with #8).
 9. **Postflop bet abstraction restricted to the `sizes` grammar** (needed for exact measurement; rules out
-   arbitrary per-node menus)?
+   arbitrary per-node menus)? **Open** (gs.spot/2 assumes yes: `rules.postflop` holds sizes trees).
 10. **External references:** do you have HRC/ICMIZER exports (3/6/9-handed chipEV, which ante structure,
     folded-card removal on or off)? Which 6-max/full-ring preflop solutions do you trust for loose
     comparison? May `tools/pushfold_ref` build portfolio at e5e558b in a scratch clone?
+    **Decided in part (user, 2026-12-07): the user will find some external references (simple preflop
+    solutions); none is available yet.** V5's chart comparisons wait for them; the portfolio question
+    stays open.
 11. **Browser:** blueprint postflop by default with "≈" and "Solve exactly", or automatic exact
-    re-solve? Which roots and flop subset to precompute?
+    re-solve? Which roots and flop subset to precompute? **Open (after M2).**
 12. **Schedule:** M1a (exact push/fold charts) first, as proposed? Preflop GUI after S2, in the document
     window or the Study scene (gui.md §2.11)? Nightly validation on GitHub Actions (CPU, 6 h limit) or
     the Linux box?
+    **Decided (user, 2026-12-07): the order as proposed, M1a (exact push/fold charts) first.** Where the
+    preflop GUI lives and where nightly validation runs are still open.
 13. **PCS on the GPU deferred:** you listed public chance sampling "where it fits the GPU path"; this
     plan trains on the CPU in v1 and keeps the HU PCS trainer as option MC15 (it does not extend to
     multiway joint hands). Accept, or pull MC15 into M3?
@@ -896,7 +990,28 @@ closes.
     in NLHE (MC15) and PLO (PL14). ES stays the engine for preflop and multiway; whether the HU postflop
     trainer is PCS is decided by that result. When the A/B runs is part of the full plan.
 14. **Database seam (MC13)** moved to the options: it depends on the GUI's E7b, which is not scheduled.
-    Agree?
+    Agree? **Open.**
+15. **Who is restricted when a short all-in leaves two deep stacks** (MC0 review)? MC0 first restricted
+    whoever acts *first* (a capped call that keeps chips was legal only if no other live seat could keep
+    chips: in golden `v1_3_short_bb`, BTN opens, SB calls, a 3.5bb BB jams, BTN could only fold while the SB
+    could call). Alternative: forbid such a call only if another live seat with chips has already matched the
+    current bet. **Decided (user, 2026-12-07): the alternative, the later player is restricted.** spot_v2.md
+    §5.3 rule 5, `rules_tree.py` and the stub implement it; in `v1_3_short_bb` BTN may call and the SB is
+    limited to fold or all-in (here fold only: the incomplete raise does not reopen betting to it). Of the
+    goldens only `v1_3_short_bb` and its path vector changed (22 decision nodes, 50 actions, 12 all-in
+    terminals instead of 21, 48, 11); the 50,000-spot fuzz still finds no multiway flop.
+16. **Open limping** (MC0 review: iso-raises over a limper were kept legal, and whether every later seat
+    should instead be limited to fold or all-in once someone limps was asked). **Decided (user,
+    2026-12-07): no open limping is modeled.** The only limp is the SB completing when folded to (kept, as
+    #3 decided); the BB may check or raise after it; non-blind seats cannot open-limp and nobody
+    over-limps. It is the gs.spot/2 setting `tree.open_limps: false`, the default (spot_v2.md §5.3 rule
+    4a), so the iso-raise question is **moot**: the only limper is the SB and the only seat that can raise
+    over it is the BB. The user added: "We will want to support arbitrary trees later but for our test
+    cases we will keep it simple": `open_limps: true` keeps the general machinery (rule 4b's counting,
+    iso-raises, the golden profile `limps`), and the heads-up cap stays a setting (`max_postflop_players`),
+    §2.1. Goldens: `limps_3_100bb`, `limps_6_100bb` and `limps_3_covering_jam` moved behind
+    `open_limps: true` (counts unchanged); `limps_off_3_100bb`, `limps_off_6_100bb` and
+    `limps_off_4_short_co` added for the default; every other golden is unchanged.
 
 ### 9.2 Risks
 
@@ -916,7 +1031,8 @@ closes.
 - **Pruning bias** and Hogwild races at blueprint scale are untested; A/B and statistical tests.
 - **Contract churn:** additive changes to C1/C2/C4/C8/C9 and new enum values must have default paths in
   every UI switch; the engines()-size tests and engines.json fixture change.
-- **Core split** could perturb inlining in hot loops: no source changes in MC1, bench gate.
+- **Core split** could perturb inlining in hot loops: no source changes in MC1, bench gate. Retired by
+  MC1 once merged: object code identical on macOS and Linux, bits identical on S1-S3 (mc1.md §4.1).
 - **Conflicts with S2** in the app core; schedule MC7 after S2.
 - **Unprototyped pieces:** the board-major 3-way tensor generator, the T0 bucket-tied mode (tied
   regrets under DCFR may oscillate; fallback: ES restricted to one root), the PCS GPU trainer.

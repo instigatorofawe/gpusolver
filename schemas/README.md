@@ -76,3 +76,15 @@ The spot key is `"<version>:<hex digest of normalized_json>"`; E4 fixed the dige
 of SHA-256 (`1:394a6d0198e185f18cfc5174502304f8` for S3 QsJh2h); only the `<version>:` prefix is contract,
 since keys are an index column (D36). The full normalization rules are in docs/design/spot_adapter.md §4. Normalization never changes meaning: the
 tree built from the original and from the normalized spot is identical (tree fingerprint, gsol_format.md).
+
+## 5. gs.spot/2 and gs.spotdoc/2 (MC0, 2026-12-07)
+
+`gs.spot.v2.json` and `gs.spotdoc.v2.json` are the clean redesign for 2 to 10 seats (contract:
+docs/design/spot_v2.md). Per the user's decision of 2026-12-07 there is **no converter**: gs.spot/1 is
+deleted outright by package MC0b (docs/design/preflop_scope.md §8) after the GUI package U7 merges; until
+then v1 is what the code reads and §2's "converter" sentence does not apply. Goldens: `examples/v2/`
+(S3 QsJh2h as a postflop-rooted HU spot, the 6-max 100bb game, push/fold 6-max 10bb with antes, an HU 100bb
+blueprint). `tools/schemas/validate_v2.py` validates them, every spot of `tests/fixtures/mccfr/tree_counts.json`
+and of `tests/fixtures/path/preflop`, and checks that broken variants are rejected (CTest
+`gpusolver_schema_validate_v2`, skipped without the `jsonschema` package). Canonical form is §3's; gs.spot/2 keys are
+version 3, `3:<hex>` (spot_v2.md §7; versions 1 and 2 are gs.spot/1's).

@@ -1,0 +1,208 @@
+{
+  "schema": "gs.spotdoc/2",
+  "name": "HU 100bb blueprint: v1 preflop profile, postflop config B in every pot type",
+  "spot": {
+    "schema": "gs.spot/2",
+    "game": {
+      "variant": "nlhe",
+      "chip_unit": 1,
+      "bb": 100,
+      "sb": 50
+    },
+    "seats": [
+      {
+        "id": "BB",
+        "stack": 10000
+      },
+      {
+        "id": "SB",
+        "stack": 10000
+      }
+    ],
+    "start": {
+      "street": "preflop"
+    },
+    "tree": {
+      "kind": "rules",
+      "max_postflop_players": 2,
+      "preflop": [
+        {
+          "when": {
+            "facing": "unopened",
+            "position": [
+              "SB"
+            ]
+          },
+          "allow": [
+            "fold",
+            "call",
+            "raise"
+          ],
+          "raise": [
+            "3bb"
+          ]
+        },
+        {
+          "when": {
+            "facing": "unopened"
+          },
+          "allow": [
+            "fold",
+            "raise"
+          ],
+          "raise": [
+            "2.5bb"
+          ]
+        },
+        {
+          "when": {
+            "facing": "limp",
+            "position": [
+              "BB"
+            ]
+          },
+          "allow": [
+            "check",
+            "raise"
+          ],
+          "raise": [
+            "4x"
+          ]
+        },
+        {
+          "when": {
+            "level": 1,
+            "position": [
+              "SB",
+              "BB"
+            ]
+          },
+          "allow": [
+            "fold",
+            "call",
+            "raise",
+            "allin"
+          ],
+          "raise": [
+            "4x"
+          ]
+        },
+        {
+          "when": {
+            "level": 1
+          },
+          "allow": [
+            "fold",
+            "call",
+            "raise",
+            "allin"
+          ],
+          "raise": [
+            "3x"
+          ]
+        },
+        {
+          "when": {
+            "level": 2
+          },
+          "allow": [
+            "fold",
+            "call",
+            "raise",
+            "allin"
+          ],
+          "raise": [
+            "2.2x"
+          ]
+        },
+        {
+          "allow": [
+            "fold",
+            "call",
+            "allin"
+          ]
+        }
+      ],
+      "postflop": [
+        {
+          "when": {
+            "pot_type": [
+              "limped",
+              "srp",
+              "3bp",
+              "4bp"
+            ],
+            "players": 2
+          },
+          "tree": {
+            "kind": "sizes",
+            "syntax": "pio",
+            "sizes": {
+              "flop": [
+                {
+                  "role": "OOP",
+                  "bet": "33,75",
+                  "raise": "3x"
+                },
+                {
+                  "role": "IP",
+                  "bet": "33,75",
+                  "raise": "3x"
+                }
+              ],
+              "turn": [
+                {
+                  "role": "OOP",
+                  "bet": "50,100",
+                  "raise": "3x"
+                },
+                {
+                  "role": "IP",
+                  "bet": "50,100",
+                  "raise": "3x"
+                }
+              ],
+              "river": [
+                {
+                  "role": "OOP",
+                  "bet": "50,100",
+                  "raise": "3x"
+                },
+                {
+                  "role": "IP",
+                  "bet": "50,100",
+                  "raise": "3x"
+                }
+              ]
+            },
+            "allin_threshold_pct_stack": 67,
+            "add_allin": {
+              "max_pot_pct": null
+            },
+            "raise_cap": [
+              2,
+              2,
+              2
+            ],
+            "cap_mode": "nl"
+          }
+        }
+      ]
+    }
+  },
+  "engine": {
+    "engine_id": "nlhe_mccfr",
+    "options": {
+      "mode": "hogwild",
+      "seed": 1,
+      "buckets": {
+        "flop": 1000,
+        "turn": 1000,
+        "river": 1000
+      },
+      "abstraction": {
+        "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  }
+}
