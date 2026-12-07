@@ -1052,7 +1052,7 @@ Contract only for the GUI side (MC7, the preflop browser, consumes it); the engi
 | C4 | docs/design/node_paths.md §8 | preflop paths and `gs.pathvectors/2` vectors |
 | C7 | `tests/fixtures/mccfr/api/` (README there) | N-seat seeds from `nlhe_mccfr_fixtures` |
 | C8 | docs/design/jobcore.md §9, mccfr.md §8 | rounds, Hogwild vs deterministic, autosave hook |
-| C9 | docs/design/gsol_format.md §8 | gs.sol/2 sections; the HU question (§8.6) is open |
+| C9 | docs/design/gsol_format.md §8 | gs.sol/2 sections; HU solutions move to gs.sol/2 in MC0b and gs.sol/1 reading is deleted (§8.6 option B, user decision 2026-12-07) |
 
 UI rules that follow: a preflop browser is driven by `caps.preflop` / `caps.multiway`, never by the engine
 id; it shows `Seat::role`; it badges `caps.sampled` values as estimates and `caps.card_abstraction` solutions as

@@ -314,8 +314,8 @@ and loaded solutions); the JobCore worker save hook followed by `solution_open`;
 
 Status: **contract, MC0 (2026-12-07); no writer or reader yet.** gs.sol/2 is the file of the MCCFR engines
 (docs/design/mccfr.md): N seats, a preflop-rooted gs.spot/2, preflop strategies per class and, for
-blueprints, abstracted postflop strategies per bucket. Whether heads-up postflop solutions move to it too
-(and gs.sol/1 goes away with gs.spot/1) is open: §8.6 gives the recommendation and its costs. The `nlhe_mccfr_stub`
+blueprints, abstracted postflop strategies per bucket. Heads-up postflop solutions move to it too and
+gs.sol/1 goes away with gs.spot/1 (user decision 2026-12-07, §8.6 option B, done in MC0b). The `nlhe_mccfr_stub`
 does not save (mccfr.md §9).
 
 ### 8.1 Container and header
@@ -327,7 +327,7 @@ chunk tables with the CRC-32 flag). Header keys (§3's, with these changes):
 | Key | Content |
 |---|---|
 | `schema` | `"gs.sol/2"` |
-| `game` | `"nlhe_preflop"` (preflop-rooted, flop roots are leaves) or `"nlhe_blueprint"` (with abstracted HU postflop); `"hu_postflop"` is reserved for §8.6 |
+| `game` | `"nlhe_preflop"` (preflop-rooted, flop roots are leaves) or `"nlhe_blueprint"` (with abstracted HU postflop); `"hu_postflop"` for heads-up postflop solutions (§8.6, from MC0b) |
 | `seats` | N (2-10) |
 | `spot`, `spot_key` | the normalized gs.spot/2 and its version-3 key `3:<hex>` (spot_v2.md §7) |
 | `save_mode` | `full`, `standard`, `preflop_only` |
@@ -401,7 +401,7 @@ fingerprint (`kUnsupported` otherwise) and the same terminal model. Browsing pos
 (`probe_solution` reports whether `file_hint` or the library holds it); without it, preflop browses and
 postflop nodes answer `kUnsupported` with the message "abstraction file not found".
 
-### 8.6 Heads-up postflop solutions: gs.sol/1 or gs.sol/2? (open, recommendation)
+### 8.6 Heads-up postflop solutions: gs.sol/1 or gs.sol/2? (decided: option B)
 
 The user decided that gs.spot/1 is deleted outright (preflop_scope.md §9.1 #8). Every gs.sol/1 header embeds
 a gs.spot/1 spot (§3), so after MC0b a gs.sol/1 file can only be read if a v1 spot parser survives somewhere.
@@ -413,5 +413,8 @@ Options:
 | **B. One gs.sol/2 for every engine (recommended)** | HU solutions are gs.sol/2 with `game: "hu_postflop"` and §4's section set, encodings unchanged (`tree`, `hands`, `boards`, `strategy/<street>`, `summary/root`, every §4.6 section); `spot` is gs.spot/2; gs.sol/1 reading is deleted with gs.spot/1 | src/gsol writer and reader (version, schema string, spot handling; the sections are untouched): about 0.25 cycle. Regenerate `golden_river.isol`, `golden_turn.isol` and `tools/gsol_golden` (byte-exact tests keep their meaning). Probe, open and the Store index accept only v2; the index rebuilds (spot keys move to version 3 anyway). **Existing `.isol` files stop opening** (no converter, the same policy as #8); the user re-solves what they want to keep |
 | C. Keep a hidden v1 reader | gs.sol/1 files open through an in-memory v1 → v2 spot conversion | Keeps the v1 spot parser alive, contradicting #8; about 0.25 cycle plus its tests |
 
-Recommendation: **B**, folded into MC0b (+0.25 cycle, preflop_scope.md §8): one breaking change instead of
-two. Decision needed from the user (mc0.md "Open questions").
+**Decided (user, 2026-12-07): option B.** One gs.sol/2 for every engine: HU postflop solutions move to
+gs.sol/2 (`game: "hu_postflop"`, §4's sections unchanged) in MC0b (+0.25 cycle, preflop_scope.md §8), and
+gs.sol/1 reading is deleted together with gs.spot/1: one breaking change instead of two. Sections 1-7 stay
+the description of the section encodings that gs.sol/2 reuses for HU; MC0b updates the status line and the
+golden files (`golden_river.isol`, `golden_turn.isol`, `tools/gsol_golden`).

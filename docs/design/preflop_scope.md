@@ -789,8 +789,9 @@ deleted outright** (no converter, no back-compat). The contract is docs/design/s
 ### 7.4 Solution format (C9) and node paths (C4)
 
 - **gs.sol/2 for blueprints**, same container (contract: gsol_format.md §8). gs.spot/1's deletion means
-  gs.sol/1 headers (which embed a v1 spot) cannot stay as they are: recommendation (gsol_format.md §8.6,
-  decision open) is one gs.sol/2 for every engine, HU included, done with MC0b. Header adds
+  gs.sol/1 headers (which embed a v1 spot) cannot stay as they are: **decided (user, 2026-12-07;
+  gsol_format.md §8.6 option B):** one gs.sol/2 for every engine, HU included, done with MC0b; gs.sol/1
+  reading is deleted with gs.spot/1. Header adds
   `game: "nlhe_preflop"` / `"nlhe_blueprint"`, `seats`, `abstraction {id, fingerprint, file_hint}`,
   `rules_fingerprint`, `seed`, sampling mode. Sections: `tree/v2` (N × i32 commits per node; node kinds
   k-way all-in showdown and flop-root leaf), `strategy/preflop` (169 × (k−1) **f32** per node; `quant`
@@ -849,7 +850,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | ID | Content | Size | Depends | Parallel |
 |---|---|---:|---|---|
 | MC0 | Contracts: `docs/design/mccfr.md`; gs.spot/2 (§7.3, spot_v2.md); C4, C1, C8, C9 addenda; gs.sol/2 sections; `nlhe_mccfr_stub` + C7 fixtures; tree-count goldens. Written and reviewed 2026-12-07 (docs/design/mc0.md); done when merged | 0.75 | – | with MC1 |
-| MC0b | Migrate everything to gs.spot/2 and delete gs.spot/1 (list below); with the gs.sol decision (gsol_format.md §8.6 option B) also HU gs.sol/2 | 1.0 (+0.25 gs.sol) | MC0, MC1; after U7 merges | with MC2, MC3, MC4; before MC6, MC7 |
+| MC0b | Migrate everything to gs.spot/2 and delete gs.spot/1 (list below); HU solutions move to gs.sol/2 and gs.sol/1 reading is deleted with gs.spot/1 (gsol_format.md §8.6 option B, decided by the user 2026-12-07) | 1.0 (+0.25 gs.sol) | MC0, MC1; after U7 merges | with MC2, MC3, MC4; before MC6, MC7 |
 | MC1 | Core split `gs_platform`/`gs_poker`, header guard, bench gate (done 2026-12-07; mc1.md) | 0.5 | – | with MC0 |
 | MC2 | Poker core: hand_eval, N-seat showdown (side pots, rake), Waugh indexer (Burnside counts as tests) | 1.0 | MC1 | lane |
 | MC2t | Equity tables: f64 HU class + deal counts, combo HU, 3-way tensor + E2\|k via the board-major generator, ColexIndex port, portfolio cross-check (V0) | 0.75 | MC2 | lane |
@@ -961,10 +962,11 @@ closes.
    or gs.spot/2? gs.sol version 2 for blueprints (HU stays v1) with f32 strategies by default?
    **Decided (user, 2026-12-07): a new spot format gs.spot/2, a clean redesign; gs.spot/1 support is
    deleted outright (no converter, no back-compat).** Contract spot_v2.md; migration package MC0b (§8).
-   gs.sol: blueprints get gs.sol/2 (gsol_format.md §8, f32 strategies by default). **Still open:** whether
-   heads-up postflop solutions fold into gs.sol/2 too, dropping gs.sol/1; recommended yes, with MC0b
-   (gsol_format.md §8.6 option B: about 0.25 cycle, goldens regenerated, existing `.isol` files stop
-   opening).
+   gs.sol: blueprints get gs.sol/2 (gsol_format.md §8, f32 strategies by default). Whether heads-up
+   postflop solutions fold into gs.sol/2 too was left open by MC0. **Decided (user, 2026-12-07):
+   gsol_format.md §8.6 option B, one gs.sol/2 for every engine;** HU solutions move to gs.sol/2 in MC0b
+   (+0.25 cycle, goldens regenerated) and gs.sol/1 reading is deleted with gs.spot/1 (existing `.isol`
+   files stop opening, as with #8).
 9. **Postflop bet abstraction restricted to the `sizes` grammar** (needed for exact measurement; rules out
    arbitrary per-node menus)? **Open** (gs.spot/2 assumes yes: `rules.postflop` holds sizes trees).
 10. **External references:** do you have HRC/ICMIZER exports (3/6/9-handed chipEV, which ante structure,
