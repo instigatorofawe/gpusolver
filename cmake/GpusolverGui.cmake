@@ -115,11 +115,21 @@ if(GPUSOLVER_BUILD_TESTS)
   gs_header_union(gpusolver_app_tests "${PROJECT_SOURCE_DIR}/src/app" "app" app_headers_union.cpp)
   add_test(NAME gpusolver_app_include_check
     COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/app -P ${PROJECT_SOURCE_DIR}/cmake/app_include_check.cmake)
-  find_package(Python3 COMPONENTS Interpreter QUIET)
+  # UX-2a design-token lint (stdlib Python 3). A GUI build needs Python 3; elsewhere a missing interpreter
+  # registers a test that fails with a message instead of dropping the lint silently.
+  if(GPUSOLVER_BUILD_GUI)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  else()
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+  endif()
   if(Python3_FOUND)
     add_test(NAME isolver_token_lint
       COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/isolver/lint_tokens.py
               --root ${PROJECT_SOURCE_DIR} --run-self-tests)
+  else()
+    add_test(NAME isolver_token_lint
+      COMMAND ${CMAKE_COMMAND} -E echo "isolver_token_lint: Python 3 not found at configure time; install python3 and reconfigure")
+    set_tests_properties(isolver_token_lint PROPERTIES WILL_FAIL ON)
   endif()
 endif()
 
