@@ -176,7 +176,7 @@ jobs:
       # input tests (headless: Slint's software renderer) and the isolver CLI, whose end-to-end tests
       # (isolver_*) the ctest filter below also selects.
       - name: Build
-        run: cmake --build build/gui --target gpusolver_app_tests isolver_gui isolver_shell_tests isolver_components isolver
+        run: cmake --build build/gui --target gpusolver_app_tests isolver_gui isolver_shell_tests isolver_components isolver_token_tests isolver
 
       - name: App core, shell, component and CLI tests
         run: ctest --test-dir build/gui -R "gpusolver_app|isolver" --output-on-failure
