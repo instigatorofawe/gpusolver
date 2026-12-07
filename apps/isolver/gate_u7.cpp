@@ -5,6 +5,7 @@
 // follow-up steps, on the solved first document A.
 #include "gate_u7.hpp"
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -120,6 +121,20 @@ void add_u7_steps(const GateHooks& hooks) {
                            " groups, " + std::to_string(g.series.size()) + " curves, legend '" +
                            (g.legend.empty() ? "" : g.legend.front().text) + "'"));
     u->h.shot(u->win(), "u7_layout.png");
+    {
+      // The panels' cost on the UI thread (one measurement; ui_u7.md §4): the explorer and the graph models.
+      const auto t0 = std::chrono::steady_clock::now();
+      constexpr int kRuns = 20;
+      for (int i = 0; i < kRuns; ++i) (void)gs::app::range_explorer(&s->node(), gs::app::ExplorerInput{});
+      const auto t1 = std::chrono::steady_clock::now();
+      gs::app::GraphInput gi;
+      gi.settings.ev = true;
+      for (int i = 0; i < kRuns; ++i) (void)gs::app::range_graph(&s->node(), gi);
+      const auto t2 = std::chrono::steady_clock::now();
+      auto us = [](auto d) { return std::to_string(int(std::chrono::duration<double, std::micro>(d).count() / kRuns)); };
+      u->h.info("u7-cost", "range_explorer " + us(t1 - t0) + " µs, range_graph (Equity + EV, 4 curves) " +
+                               us(t2 - t1) + " µs per call at the root");
+    }
     return true;
   });
   // A click selects a row (green outline), a right click excludes one (red): AND across groups.

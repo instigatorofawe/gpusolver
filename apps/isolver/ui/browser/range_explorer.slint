@@ -342,8 +342,12 @@ export component ExplorerCustomizeSheet inherits Rectangle {
                     wrap: word-wrap;
                 }
                 HorizontalLayout {
-                    alignment: end;
                     spacing: Space.sm;
+                    SmallButton {
+                        text: "?";
+                        tip: ViewsBridge.filter-help;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                     SmallButton {
                         text: "Cancel";
                         slot: 194;

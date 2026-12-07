@@ -48,6 +48,7 @@ Three layers. **Only layer 1 holds literals.** Layer 2 maps the active theme (`T
 | Neutrals | `n0 #FFFFFF`, `n50 #F7F7F7`, `n100 #F0F0F0`, `n125 #E6E6E6`, `n150 #E1E1E1`, `n200 #D5D5D5`, `n300 #ADADAD`, `n400 #9A9A9A`, `n450 #888888`, `n500 #7A7A7A`, `n550 #6D6D6D`, `n600 #666666`, `n650 #6A6A6A`, `n680 #5E5E5E`, `n700 #5A5A5A`, `n750 #4A4A4A`, `n800 #3A3A3A`, `n850 #303030`, `n900 #262626`, `n950 #1E1E1E`, `n975 #171717`, `n1000 #000000` |
 | Brand / status | `blue-win #0078D7`, `blue-link #0066CC`, `blue-ios #4C8DFF`, `yellow #FFFF00`, `yellow-25 #FFFF0040`, `amber #FFD54A`, `amber-50 #FFF4CE` (L1), `amber-700 #8A6100` (L3), `amber-900 #5A4A1E` (L1), `teal #2AD4C8`, `red-600 #C42B1C`, `red-300 #FF8A80`, `card-face #ECECEC`, `folded-dark #C8C8C8` |
 | Data-colour defaults (placeholders until C++ pushes `DataColors`) | `warm-fold`, `warm-check`, `warm-bet-s0..s5`, `warm-allin`; `heat-red-green-0..8`; `heat-yellow-range-0..3` (+ `yellow`); `suit4-club/diamond/heart/spade` |
+| Chart series (U7; Okabe–Ito hues, no red / green pair) | light: `series-blue #0072B2`, `series-blue-ev #56B4E9`, `series-orange #D55E00`, `series-orange-ev #E69F00`, `series-purple #882E72`, `series-purple-ev #CC79A7`; dark: `series-blue-dark #56B4E9`, `series-blue-ev-dark #A6D8F5`, `series-orange-dark #FF9A3C`, `series-orange-ev-dark #FFD280`, `series-purple-dark #E08FCF`, `series-purple-ev-dark #F2C4E6` |
 | Type sizes | `size-10 10px`, `size-12 12px`, `size-14 14px`, `size-18 18px`, `size-24 24px` (5 levels) |
 | Weights | `regular 400`, `semibold 600` (700 reserved; existing 700 uses migrate to 600) |
 | Line heights (row pitch) | `line-13 13px`, `line-16 16px`, `line-18 18px`, `line-24 24px`, `line-30 30px` |
@@ -92,6 +93,11 @@ Data colours (action presets, heat ramps, suits) stay in C++ (`src/app/palette.c
 | `GridColors.pinned` | `Accent.base` | `Accent.base` | pinned cell outline |
 | `GridColors.multi-select` | `#FFFF00` @ 25% | `#2AD4C8` | multi-selection / node-lock highlight |
 | `GridColors.taken` | `#FFFF00` | `#FFD54A` | taken action highlight in line view |
+| `ChartColors.series` (U7) | `[series-blue, series-blue-ev, series-orange, series-orange-ev, series-purple, series-purple-ev]` | the `-dark` tones in the same order | the graph's curves and markers: index = seat × 2 + (EV ? 1 : 0) (`gs::app::GraphSeries::tone`, reduced modulo the length for more seats); the legend's text |
+| `ChartColors.highlight` (U7) | `#000000` | `#FFFFFF` | the graph's markers of the hovered Range Explorer row (the reference product's cream would vanish on the light plot) |
+| `ChartColors.track` / `ChartColors.bar` (U7) | `#D5D5D5` / `#9A9A9A` | `#4A4A4A` / `#7A7A7A` | the graph's grid lines / the explorer's grey bars (seats that do not act) |
+| `ChartColors.axis` (U7) | `Border.control` | `Border.control` | reserved for axis lines |
+| `ChartColors.pick-in` / `ChartColors.pick-out` (U7) | `#1F8A3A` / `#C42B1C` | `#5FD47A` / `#FF8A80` | the outline of a selected / excluded explorer row (reuse `green-700` / `green-300`, `red-600` / `red-300`) |
 | `CardColors.face` / `CardColors.dead` | `#FFFFFF` / `#ADADAD` | `#ECECEC` / `#3A3A3A` | card picker / board slots |
 | `Radius.control` / `Radius.panel` / `Radius.chip` | `2px` / `0px` / `2px` | `4px` / `6px` / `3px` | the light chrome is square |
 | Std widgets | `ColorScheme.light` | `ColorScheme.dark` | `ThemeState.color-scheme`, applied to `Palette.color-scheme` by one `ThemeSync {}` per window |
