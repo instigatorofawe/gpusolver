@@ -289,8 +289,10 @@ arrays with no copies.
 
 ```
 include/gpusolver/      public headers; api/ is the gs::api facade (C1) the CLI and the GUI use
-src/core/               platform-neutral C++ (cards, ranges, tree, CPU solvers, hand_categories)
-src/canon/              Waugh-style multi-round canonicalizer, 1,755-flop weights, board textures (E14)
+src/core/               platform-neutral C++ (cards, ranges, tree, CPU solvers, hand_categories; in gs_poker
+                        also hand_eval, hand_indexer, showdown: MC2)
+src/canon/              1,755-flop weights, board textures (E14); the Waugh canonicalizer moved to gs_poker
+                        (hand_indexer, MC2; canonicalizer.hpp forwards)
 src/platform/           per-OS services (memory, thread QoS, topology): platform_{apple,linux}.cpp
 src/hybrid/             portable hybrid orchestration HybridSolver<Device> and the GpuDevice concept
 src/metal/              Metal host code (Objective-C++), MetalDevice, and shaders/

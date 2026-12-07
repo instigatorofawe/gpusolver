@@ -32,3 +32,7 @@ if(APPLE)  # QoS / Mach timing experiments (docs/design/threading.md)
   target_link_libraries(thread_bench PRIVATE gpusolver_core gpusolver_options)
   target_compile_definitions(thread_bench PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 endif()
+
+# MC2 poker core (docs/design/mc2.md §5): gs_poker alone, plus OMPEval directly for the comparison rows.
+add_executable(poker_core_bench poker_core_bench.cpp)
+target_link_libraries(poker_core_bench PRIVATE gs_poker ompeval gpusolver_options)
