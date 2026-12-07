@@ -42,7 +42,7 @@ offsets are relative to `data_start` so the header never depends on its own leng
 | `save_mode` | string | `standard` (v0.1), `full`, `no_rivers`, `no_turns` |
 | `spot` | object | the normalized `gs.spot/1` the tree was built from (schemas/gs.spot.v1.json) |
 | `spot_key` | string | `"<v>:<hex>"` index key (D36); omitted when not computed |
-| `provenance` | object | `engine`, `version`, `git`, `backend`, `options` (engine JSON), `iterations`, `metrics` (id → value), `trace` (array of `[iteration, seconds, value]`), `wall_s`, `machine`, `created` (RFC 3339 UTC) |
+| `provenance` | object | `engine`, `version`, `git`, `backend`, `options` (engine JSON), `iterations`, `metrics` (id → value), `trace` (array of `[iteration, seconds, value]`), `wall_s`, `machine`, `created` (RFC 3339 UTC); optional (v0.2, W1): `parent_solution_id`, the solution this one re-saves or continues (gui_contracts.md §4.5–§4.6) |
 | `tree` | object | `fingerprint` (`"fnv1a64:<16 hex>"` over the `tree` section bytes), `nodes`, `section` (`"tree"`) |
 | `layout` | object | `hand_order` (`"engine"`: hands section order), `isomorphism` (bool), `quant` (`u16` / `u8`), `boards_fingerprint` (`"fnv1a64:<hex>"` over the `boards` section; omitted without chance nodes) |
 | `sections` | array | `{name, offset, length, codec, required, street?}` in file order |

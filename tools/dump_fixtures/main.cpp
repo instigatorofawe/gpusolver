@@ -1,4 +1,5 @@
-// dump_fixtures: runs a spot through gs::api and writes the C7 fixtures (tests/fixtures/api) as JSON.
+// dump_fixtures: runs a spot through gs::api and writes the C7 fixtures (tests/fixtures/api) as JSON, with
+// the v0.2 seeds of W1 (category_defs.json, v02_*.json; gui_contracts.md §4.8).
 //   dump_fixtures <out_dir> [engine_id]
 // W0 runs it against the synthetic stub backend (src/api/stub); E5 runs it against the real engine and
 // commits the output in place of the seeds. File list and JSON form: tests/fixtures/api/README.md.
@@ -12,7 +13,9 @@
 #include <thread>
 
 #include "api_json.hpp"
+#include "compose_v02.hpp"
 #include "gpusolver/api/engine.hpp"
+#include "gpusolver/api/poker.hpp"
 
 using namespace gs::api;
 
@@ -85,6 +88,17 @@ int main(int argc, char** argv) {
   write(dir, "line_X_B18_C_D8d_X.json", json::to_json(sol->line("X/B18/C/D8d/X")));
   q.path = "X/B99";
   write(dir, "nav_error_not_found.json", json::to_json(sol->navigate(q)));
+
+  // v0.2 (W1, gui_contracts.md §4.8): the category table (real), and seeds composed from v0.1 queries
+  // (tools/dump_fixtures/compose_v02.hpp) in the shapes E9 must answer.
+  write(dir, "category_defs.json", json::to_json(category_defs()));
+  write(dir, "v02_runouts_X_B18_C_Dstar_X.json",
+        json::to_json(compose::runouts(*sol, "X/B18/C/D*/X", kStrategy | kValues | kEquity)));
+  write(dir, "v02_outline_root_d3.json", json::to_json(compose::outline(*sol, "-", 3)));
+  NodeQuery lq;
+  lq.path = "X/B18/C/D8d/X";
+  lq.fields = kStrategy | kReach | kLineFreq;
+  write(dir, "v02_nav_line_freq_X_B18_C_D8d_X.json", json::to_json(compose::navigate_with_line_freq(*sol, lq)));
   gs_api_solution_release(sol);
   gs_api_job_release(job);
   return 0;

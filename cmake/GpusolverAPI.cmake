@@ -7,6 +7,7 @@
 #                          (gpusolver_hu); the W0 synthetic stub (src/api/stub) serves the test engine ids.
 #   gpusolver_api_header_check (CTest)  each api header compiles alone with only std includes (+ swift bridging)
 #   gpusolver_api_noexcept_check (CTest) every gs::api function and method is noexcept
+#   gpusolver_index_schema (CTest)  the C11 library index DDL (schemas/gs.index.v1.sql) loads and holds its rules
 #   isolver                the command-line solver (tools/isolver), over the facade only
 #
 # Included from the top-level CMakeLists.txt when GPUSOLVER_BUILD_API is ON.
@@ -73,6 +74,7 @@ if(APPLE)
 endif()
 
 add_library(gpusolver_api STATIC
+  src/api/categories.cpp
   src/api/facade.cpp
   src/api/poker.cpp
   src/api/registry.cpp
@@ -139,11 +141,16 @@ if(GPUSOLVER_BUILD_TESTS)
     add_test(NAME gpusolver_schema_validate
       COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/schemas/validate.py)
     set_tests_properties(gpusolver_schema_validate PROPERTIES SKIP_RETURN_CODE 77)
+    # C11: the library index DDL (schemas/gs.index.v1.sql) loads and keeps its relational rules (stdlib sqlite3).
+    add_test(NAME gpusolver_index_schema
+      COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/schemas/check_index.py)
+    set_tests_properties(gpusolver_index_schema PROPERTIES SKIP_RETURN_CODE 77)
   endif()
 endif()
 
 # C7 fixture dumper (tools/dump_fixtures): W0 runs it on the stub, E5 on the real engine.
-add_executable(dump_fixtures tools/dump_fixtures/main.cpp tools/dump_fixtures/api_json.cpp)
+add_executable(dump_fixtures tools/dump_fixtures/main.cpp tools/dump_fixtures/api_json.cpp
+  tools/dump_fixtures/compose_v02.cpp)
 target_link_libraries(dump_fixtures PRIVATE gpusolver_api gpusolver_options)
 
 # isolver, the command-line solver (tools/isolver; multiplatform.md §6): the public gs::api facade only.

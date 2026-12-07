@@ -35,6 +35,15 @@ namespace gs::api {
 
 EngineInfoVec engines() noexcept;                                                 // registry: ["hu_postflop"]
 Estimate estimate(const std::string& spot_json, const EngineOptions&) noexcept;  // tens of ms worst case
+// v0.2 (W1 contract, E9; gui_contracts.md §4.4): the template outline of a spot's tree (tree.edits applied once
+// E8 exists) without building a solver, for the tree editor before Build. Same shape as Solution::outline.
+// Errors as check_spot: kInvalidArgument with Status.location = the first diagnostic's JSON pointer.
+TreeOutline spot_outline(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept;
+
+// solution_open load modes (gui_contracts.md §4.5).
+inline constexpr int32_t kLoadDefault = 0;     // v0.1 behaviour: the full arena
+inline constexpr int32_t kLoadBrowseOnly = 1;  // v0.2 (E7b): no regret region; never continued. A hint: an engine
+                                               // that cannot shrink the arena opens as kLoadDefault
 
 // Factories. Each returns a +1 reference (released by Swift's ARC, or by gs_api_*_release in C++), or
 // nullptr with `out` describing why.
@@ -50,6 +59,11 @@ class SWIFT_SHARED_REFERENCE(gs_api_job_retain, gs_api_job_release) SWIFT_UNCHEC
   // A command that is not legal in the current state returns the C8 table code (kBusy, kInvalidArgument or
   // kStale; docs/design/jobcore.md §2).
   Status build(const std::string& spot_json, const EngineOptions&) noexcept;
+  // v0.2 (W1 contract, E7b; gui_contracts.md §4.5): Build from a Full save (save_mode "full"): the worker
+  // rebuilds the solver from the file's spot and tree, restores regrets and cumulative strategies, and
+  // reaches kReady at the saved iteration, so Go continues the solve. Same states and phases as build();
+  // a Standard file fails the build with kUnsupported (Progress::error). Until E7b: kUnsupported.
+  Status build_from_file(const std::string& file, const EngineOptions&) noexcept;
   // Empty/Ready/Stopped/Finished/Failed -> kBuilding (phases "tree", "allocating") -> kReady / kFailed.
   // Build constructs the solver AND allocates the arena (D34). A rebuild makes the old Solution kStale.
   Status go(const Targets&) noexcept;  // kReady/kStopped/kFinished -> kRunning (Pio "Go");
@@ -94,6 +108,11 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   ChanceView chance(const std::string& path) noexcept;
   RunoutReport runouts(const std::string& path_template, uint32_t fields) noexcept;  // "X/B18/C/D*/X", v0.2
   TreeOutline outline(const std::string& from_path, int32_t depth) noexcept;         // v0.2
+  // v0.2 (W1 contract, E9; gui_contracts.md §4.3): the runout report with an epoch (one worker round trip,
+  // cancelled below the watermark like navigate). runouts(t, f) == runouts(RunoutQuery{t, f, 0, true}).
+  RunoutReport runouts(const RunoutQuery&) noexcept;
+  // outline(from_path, depth): from_path may be a template ("X/B18/C/D*") or a concrete path (its cards
+  // read as D*); depth < 0 = the whole subtree; at most kOutlineMaxNodes nodes (TreeOutline::truncated).
   std::string canonical_path(const std::string& any_form, Status& out) noexcept;   // Pio id / path / link
   // Cancellation watermark (monotonic: a lower value is ignored). Every query whose epoch < watermark
   // returns kCancelled immediately: one already waiting in the worker queue is woken and answered at once,
@@ -114,23 +133,45 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
 };
 
 // v0.1: Standard files; rebuilds the solver and bulk-loads strategies, so it allocates the full arena
-// (E7a, gui.md §3.7). Call probe_solution first for the memory preflight. load_mode: 0 = default.
+// (E7a, gui.md §3.7). Call probe_solution first for the memory preflight. load_mode: kLoadDefault or
+// kLoadBrowseOnly (v0.2 hint, gui_contracts.md §4.5); anything else is kUnsupported.
 struct SolutionProbe {
   Status status;
   std::string header_json;
   uint64_t open_bytes = 0;
   bool fits_ram = false;
+  // v0.2 additions (W1; gui_contracts.md §4.5)
+  uint64_t browse_bytes = 0;  // memory to open with kLoadBrowseOnly (== open_bytes until E7b shrinks it)
+  bool browse_fits_ram = false;
+  std::string solution_id;  // from the header
+  std::string save_mode;    // "standard" | "full" | "no_rivers" | "no_turns"
+  bool resumable = false;   // a Full save: Job::build_from_file can continue it
 };
 SolutionProbe probe_solution(const std::string& file) noexcept;  // reads the JSON header only, ms
 
-// v0.2: index over library folders (SQLite cache; files are the source of truth).
+// v0.2: index over library folders (SQLite cache; files are the source of truth). Contract C11:
+// docs/design/gui_contracts.md §4.6, schemas/gs.index.v1.sql, schemas/gs.store.v1.json. Every method blocks
+// on disk I/O (call it off the UI thread) and is thread-safe. W1: store_open succeeds; the rest answers
+// kUnsupported (list_json / get_json: a gs.store.list/1 document whose status says so) until E7b.
 class SWIFT_SHARED_REFERENCE(gs_api_store_retain, gs_api_store_release) SWIFT_UNCHECKED_SENDABLE Store {
  public:
-  std::string list_json(const std::string& query_json) noexcept;  // records as JSON
-  Status add_file(const std::string& path) noexcept;               // index an existing .isol
-  Status rescan() noexcept;                                        // rebuild index from folders
-  Status set_tags(const std::string& solution_id, const StringVec& tags) noexcept;
+  // gs.store.query/1 -> gs.store.list/1 (records, total, status). Never throws away an error: a bad query
+  // answers a document with status kInvalidArgument.
+  std::string list_json(const std::string& query_json) noexcept;
+  Status add_file(const std::string& path) noexcept;  // index one .isol (anywhere): scan(path).status
+  Status rescan() noexcept;                           // the whole library root: scan("").status
+  Status set_tags(const std::string& solution_id, const StringVec& tags) noexcept;  // replaces; <root>/tags.json
   Status remove(const std::string& solution_id, bool delete_file) noexcept;
+  // v0.2 additions (W1)
+  // One solution by SolutionID: a gs.store.list/1 document with 0 or 1 record (kNotFound when absent);
+  // the record carries its spot and provenance. Favorites and links resolve through this (D36).
+  std::string get_json(const std::string& solution_id) noexcept;
+  // Index a file or a folder (recursively: *.isol, and *.ispot under Trees/); "" = the library root, which
+  // also drops rows of files that have gone. Unchanged files (path, size, mtime) are not read again.
+  StoreScan scan(const std::string& path) noexcept;
+  // Every tag in use with its solution count: {"schema":"gs.store.tags/1","status":{...},"tags":[{"tag","count"}]}.
+  std::string tags_json() noexcept;
+  std::string library_root() const noexcept;
   ~Store();
 
  private:

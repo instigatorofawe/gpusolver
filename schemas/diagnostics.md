@@ -40,6 +40,8 @@ Build). Messages are engine wording (e.g. `RangeParseError`'s token message); th
 | `/tree/min_bet` | error | negative or above the effective stack |
 | `/tree/one_size_after_raise/bet`, `/tree/one_size_after_raise/raise` | error | parse error |
 | `/tree/edits` | warning | non-empty before v0.2 (ignored) |
+| `/tree/edits/<i>/at`, `/tree/edits/<i>/action` | error | reserved for E8 (gui_contracts.md §4.7): the template path or action does not exist on the tree with the earlier edits applied |
+| `/tree/edits/<i>/size`, `/tree/edits/<i>/bet`, `/tree/edits/<i>/raise` | error | reserved for E8: size expression parse error |
 | `/tree` | warning | estimated tree too large for RAM (also in `Estimate.warnings`) |
 | `/tree` | error | the tree builder rejects the configuration (more than 16 actions at a node, a forced flop action without sizes) (E4) |
 | `<any>/<member>` | error | unknown member (`additionalProperties: false`) (E4) |
