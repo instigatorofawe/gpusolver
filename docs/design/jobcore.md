@@ -162,8 +162,8 @@ heads-up postflop engine; E5 registers it in the facade.
 
 The G-QoS harness (`tools/gqos`, gui.md §3.6) drives a `HuBackend` job: interleaved rounds over the
 performance configurations, iterations/s per window, a simulated user-interactive 60 Hz thread (p95 frame
-interval) and a 1 Hz navigation load (p95 latency). `api_gqos_harness_smoke` is its test hook. It is
-macOS-only so far (no Linux port; gui_s3b.md, "What still needs the Linux box").
+interval) and a 1 Hz navigation load (p95 latency). `api_gqos_harness_smoke` is its test hook. It runs
+on macOS and Linux (Linux timers via clock_nanosleep, nice-based classes; gui_s3b.md, "Linux / CUDA results").
 
 ### 3.2 Node locks (E10, E10b)
 

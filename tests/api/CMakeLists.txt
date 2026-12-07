@@ -31,6 +31,6 @@ target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/g
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/dump_fixtures)  # E9's oracle
 target_link_libraries(gpusolver_tests PRIVATE gpusolver_api gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_zstd
   gpusolver_store)
-if(APPLE)
+if(TARGET gqos_harness)
   target_link_libraries(gpusolver_tests PRIVATE gqos_harness)
 endif()
