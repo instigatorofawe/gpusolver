@@ -25,11 +25,14 @@ using namespace metal;
 #pragma METAL fp math_mode(safe)
 #pragma METAL fp contract(off)
 
+#ifndef GS_METAL_TRAV_LOOKUP  // shared with the other shaders; guarded for the runtime-compiled bundle
+#define GS_METAL_TRAV_LOOKUP
 struct TravLookup {  // must match gs::TravLookup (16 bytes)
   ushort g_lt, g_le, c1_lt, c1_le, c2_lt, c2_le;
   uchar c1, c2;
   ushort valid;
 };
+#endif  // GS_METAL_TRAV_LOOKUP
 
 // Must match gs::hybrid::RiverParams (src/hybrid/river_program.hpp).
 struct RiverParams {
@@ -75,11 +78,20 @@ struct TermGroup {  // up to 4 terminals of one kind (lanes); padding lanes read
   float rk[4];  // raked showdowns: -rake / 2 / N (0 otherwise)
 };
 
+#ifndef GS_METAL_SEG_COUNT  // shared with the other shaders; guarded for the runtime-compiled bundle
+#define GS_METAL_SEG_COUNT
 constant constexpr uint kSegCount = 54;
+#endif  // GS_METAL_SEG_COUNT
+#ifndef GS_METAL_MAX_SIMD_GROUPS  // shared with the other shaders; guarded for the runtime-compiled bundle
+#define GS_METAL_MAX_SIMD_GROUPS
 constant constexpr uint kMaxSimdGroups = 32;
+#endif  // GS_METAL_MAX_SIMD_GROUPS
 
+#ifndef GS_METAL_LANE_T  // shared with the other shaders; guarded for the runtime-compiled bundle
+#define GS_METAL_LANE_T
 template <int L> struct LaneT { typedef vec<float, L> T; };
 template <> struct LaneT<1> { typedef float T; };
+#endif  // GS_METAL_LANE_T
 
 template <int L> inline typename LaneT<L>::T gather(device const float* W, uint ss, thread const uint* in, uint j);
 template <> inline float gather<1>(device const float* W, uint ss, thread const uint* in, uint j) {
