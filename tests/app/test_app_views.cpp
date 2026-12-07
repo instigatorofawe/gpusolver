@@ -414,6 +414,22 @@ TEST(app_views_data_buttons) {
     CHECK(!data_button_view(v, bad, 3));
 }
 
+TEST(app_views_options) {
+  // L2 options: refresh on click (the refresh-on-hover setting inverted), then three disabled v0.2 options.
+  Settings s;
+  s.data.refresh_on_hover = true;
+  std::vector<ViewOption> o = view_options(s);
+  CHECK_EQ(o.size(), size_t(4));
+  CHECK(o[0].id == "browser.option:refresh_on_click" && o[0].enabled && !o[0].checked);
+  CHECK(o[0].title == "Update the tiles on click only" && !o[0].tip.empty());
+  for (size_t i = 1; i < o.size(); ++i)
+    CHECK(o[i].id == "browser.option:later:" + std::to_string(i - 1) && !o[i].enabled && !o[i].checked &&
+          o[i].since == "v0.2" && o[i].tip.find("v0.2") != std::string::npos);
+  CHECK(o[1].title == "Square size by weight" && o[2].title == "Normalize squares" && o[3].title == "Bar width by weight");
+  s.data.refresh_on_hover = false;
+  CHECK(view_options(s)[0].checked);
+}
+
 TEST(app_views_node_info) {
   // L2 node info box: heading, board cards, pot with each seat's chips in front on this street, stacks.
   const api::NavResult root = test::load_nav("nav_root");

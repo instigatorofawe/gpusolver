@@ -182,6 +182,29 @@ bool data_button_on(const ViewState& view, std::string_view id, int actor, size_
   return to && to->mode == view.mode && to->grid.resolve(actor) == view.grid.resolve(actor);
 }
 
+std::vector<ViewOption> view_options(const Settings& st) {
+  std::vector<ViewOption> opts(1);
+  opts[0].id = "browser.option:refresh_on_click";
+  opts[0].title = "Update the tiles on click only";
+  opts[0].tip = "When on, the combo tiles and the Combos tab change only when you click a hand, not while the "
+                "pointer moves over the grid (Settings ▸ Data presentation)";
+  opts[0].checked = !st.data.refresh_on_hover;
+  static constexpr const char* kLater[][2] = {
+      {"Square size by weight", "Drawing each hand's square in proportion to its weight arrives in v0.2"},
+      {"Normalize squares", "Scaling the squares to the largest weight arrives in v0.2"},
+      {"Bar width by weight", "Drawing each hand's bar in proportion to its weight arrives in v0.2"}};
+  for (size_t i = 0; i < std::size(kLater); ++i) {
+    ViewOption o;
+    o.id = "browser.option:later:" + std::to_string(i);
+    o.title = kLater[i][0];
+    o.tip = kLater[i][1];
+    o.since = "v0.2";
+    o.enabled = false;
+    opts.push_back(std::move(o));
+  }
+  return opts;
+}
+
 // ---- NODE values ---------------------------------------------------------------------------------------------
 
 std::vector<int64_t> street_chips(const gs::api::NodeHeaderVec& line) {

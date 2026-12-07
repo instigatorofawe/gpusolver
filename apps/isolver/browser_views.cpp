@@ -300,26 +300,8 @@ void BrowserViews::apply_data() {
   }
   if (!same) data_seats_->set_vector(rows);
 
-  // Options (Pio's checkboxes, in our words): refresh on click is the refresh-on-hover setting inverted; the
-  // weight modes are C6's (U15) and the suit filter rows U7's.
-  const gs::app::Settings& st = host_.settings();
-  std::vector<gs::app::ViewOption> opts(4);
-  opts[0].id = "browser.option:refresh_on_click";
-  opts[0].title = "Update the tiles on click only";
-  opts[0].tip = "When on, the combo tiles and the Combos tab change only when you click a hand, not while the "
-                "pointer moves over the grid (Settings ▸ Data presentation)";
-  opts[0].checked = !st.data.refresh_on_hover;
-  const char* later[][2] = {
-      {"Square size by weight", "Drawing each hand's square in proportion to its weight arrives in v0.2"},
-      {"Normalize squares", "Scaling the squares to the largest weight arrives in v0.2"},
-      {"Bar width by weight", "Drawing each hand's bar in proportion to its weight arrives in v0.2"}};
-  for (int i = 0; i < 3; ++i) {
-    opts[size_t(i + 1)].id = std::string("browser.option:later:") + std::to_string(i);
-    opts[size_t(i + 1)].title = later[i][0];
-    opts[size_t(i + 1)].tip = later[i][1];
-    opts[size_t(i + 1)].enabled = false;
-  }
-  pk::sync(*options_, options(opts));
+  // Options (gs::app::view_options): refresh on click is wired; the weight modes are U15's.
+  pk::sync(*options_, options(gs::app::view_options(host_.settings())));
 }
 
 void BrowserViews::apply_node() {
