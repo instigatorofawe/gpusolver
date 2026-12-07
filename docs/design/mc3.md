@@ -188,6 +188,12 @@ target, and `gpusolver_api` links it for the stub.
   preflop_scope.md, not these lines.
 - **After merging with MC4:** compile one translation unit that includes `gpusolver/mccfr/game.hpp` and
   `gpusolver/mccfr/preflop_tree.hpp` (MC6's preflop game will); the namespaces keep them apart.
+- **Names (MC4's merge note, carried for MC6):** `gs::mccfr::rules::NodeKind` (kDecision, kFold, kShowdown,
+  kFlopRoot) sits beside MC4's `gs::mccfr::NodeKind` (kDecision, kChance, kTerminal); inside
+  `gs::mccfr::rules` the unqualified name means this package's. The MC6 code that turns a `PreflopTree` into
+  a `PublicTree` writes `rules::NodeKind` and `mccfr::NodeKind` in full. At the MC2-MC4 merge
+  (`mc/int-mc2-mc4`) no such code exists yet: MC4's benchmark game reads the stub's `McTree` (`McKind`), not
+  `PreflopTree`, so nothing was renamed or requalified. The list for MC6 is in preflop_scope.md §8.
 - **For MC6:** build the NLHE `Game` over `PreflopTree` (decisions → `PublicNode` with 169 classes, `exited`
   = the folded seats, `~live_mask`; terminals and flop roots → terminals or chance nodes; utilities from
   `commit()` + `dead()`); route check_spot's preflop diagnostics through `parse_rules_spot` + `compile`

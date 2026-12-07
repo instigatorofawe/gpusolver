@@ -953,6 +953,32 @@ MC2t). The Monte Carlo lanes MC3 and MC4 (and MC2) do not wait for U7 or MC0b. T
 integrate into M1a/M1. MC9 starts when MC2 merges, so the abstraction pipeline is ready by the time M2
 closes.
 
+**MC6 merge notes (from the MC2, MC3 and MC4 merge, 2026-12-07).** Collected from mc2.md §8, mc3.md §7 and
+mc4.md §7 (the details are there):
+
+- **Tree.** Build the NLHE `Game` over MC3's `PreflopTree` directly and retire the stub's `McTree`:
+  decisions → `PublicNode` with 169 classes, `exited` = the folded seats (`~live_mask`), fold and all-in
+  terminals and flop roots → terminals or chance nodes, utilities from `commit()` + `dead()`. Number every
+  preflop node first, then each flop root's postflop subtree, so store order equals tree/v2 order (the
+  benchmark game does not). Write and check `tree/v2` with `tree_v2_bytes` / `fnv1a64`.
+- **Names.** The conversion code sees `gs::mccfr::rules::NodeKind` (MC3), `gs::mccfr::NodeKind` (MC4) and,
+  with postflop, `gs::NodeKind` (the HU `ActionTree`): write `rules::NodeKind` and `mccfr::NodeKind` in full.
+  The first translation unit that sees both seat limits adds
+  `static_assert(gs::mccfr::rules::kMaxSeats == gs::kMaxSeats)` (rules.hpp stays standard-library-only).
+- **Terminals.** Route every fold and all-in terminal through `gs::settle_pots` (antes in `dead`, `saw_flop`,
+  `players_saw_flop`, the traverser's `net`), one `BoardEval` per deal for every live seat; the benchmark's
+  own side-pot code is not the rule (no rake, no odd chips).
+- **Diagnostics.** `check_spot`'s preflop diagnostics go through `parse_rules_spot` + `compile` (never throws,
+  small stack: a GUI worker may run it on rules-editor input).
+- **State and options.** `TrainerState` and `Store::export_*` map to gs.sol/2's `state` header and `state/*`
+  sections; `avg_pos_regret_mbb` = 1000 / bb × mean of `Trainer::avg_pos_regret()`; `samples` =
+  `iteration() × num_players()`. `estimate()` reports `StoreLayout::of(tree).bytes` (the stub's 12 B per
+  infoset-action fixtures regenerate). The options schema follows mc4.md open question 1 (average-pass
+  interval). The weighted-range sampler (rejection, mccfr.md §2.2) belongs to the NLHE game.
+- **Engine.** Keep the NLHE game in a library of its own (`gs_mccfr` turns FP contraction off in every
+  target that links it); `Trainer::set_pool` changes threads between rounds; log
+  `Trainer::swa_multiparty_nodes()` at build, and use the pass where an SWA node has no other player in.
+
 ## 9. Risks and open questions for the user
 
 ### 9.1 Decisions needed

@@ -260,7 +260,9 @@ orbits 0.94 s, settlement 0.81 s, at load 5.3 from other packages); the guard te
   = 10` (bench/mccfr_bench_nlhe.hpp). Nested namespaces, so no ODR clash, but three sources of truth. At
   merge: MC4's bench constant becomes `using gs::kMaxSeats;` (the bench already reaches gs_poker through
   gpusolver_api); MC3 keeps its standard-library-only header and the first translation unit that sees both
-  (MC6) adds `static_assert(gs::mccfr::rules::kMaxSeats == gs::kMaxSeats)`.
+  (MC6) adds `static_assert(gs::mccfr::rules::kMaxSeats == gs::kMaxSeats)`. Applied at the MC2-MC4 merge
+  (`mc/int-mc2-mc4`): bench/mccfr_bench_nlhe.hpp has `using gs::kMaxSeats;` and includes showdown.hpp; the
+  `static_assert` stays with MC6 (preflop_scope.md §8).
 * **For MC4/MC6 terminals:** fold and all-in terminals call `settle_pots` with the line's commitments
   (antes in `dead`), `saw_flop` and `players_saw_flop` as in §4 and the traverser's `net`; one `BoardEval`
   per deal ranks every live seat. MC4's `NlheBenchGame::showdown` (bench/mccfr_bench_nlhe.cpp) has its own

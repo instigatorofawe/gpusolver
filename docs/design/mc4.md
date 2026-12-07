@@ -336,6 +336,9 @@ counts per target stay estimates until MC6/MC10 runs.
   MC4's `gs::mccfr::NodeKind` (kDecision, kChance, kTerminal). Legal, but inside `gs::mccfr::rules` the
   unqualified name means MC3's: the MC6 code that turns a rules tree into a `PublicTree` should write
   `rules::NodeKind` and `mccfr::NodeKind` in full. Not renamed here (each package stays in its own files).
+  At the MC2-MC4 merge (`mc/int-mc2-mc4`) no code converts a `PreflopTree` yet (the benchmark game reads the
+  stub's `McTree`), so the note is carried for MC6 (preflop_scope.md §8). The same merge made the benchmark's
+  `kMaxSeats` a `using gs::kMaxSeats;` (mc2.md §8); its showdown still uses its own side-pot code.
 * **Expected conflicts** (trial merges with `git merge-tree`, 2026-12-07): into main `8b2b7e9`, none. With MC3
   (`27fba49`): `docs/design/preflop_scope.md` (status line and the §8 rows: keep both packages' entries).
   With MC2 (`fedfb1b`): the same file and `bench/CMakeLists.txt` (both append a block at the end: keep both).

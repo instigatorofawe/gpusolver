@@ -32,10 +32,11 @@
 #include "gpusolver/action_tree.hpp"
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/mccfr/game.hpp"
+#include "gpusolver/showdown.hpp"
 
 namespace gs::mccfr::bench {
 
-inline constexpr int kMaxSeats = 10;
+using gs::kMaxSeats;  // gs_poker's seat limit (showdown.hpp), one source of truth (mc2.md §8)
 
 struct NlheBenchOptions {
   std::string profile = "v1";  // "v1" (preflop_scope.md §2.2) or "pushfold"
