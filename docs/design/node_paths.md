@@ -207,7 +207,10 @@ Status: **contract, MC0 (2026-12-07)**; additive, the grammar of §1 is unchange
   2.5 bb and `A10000` an all-in for 100 bb.
 - A flop root is a chance node whose step deals the three flop cards in one `D` step (`DQsJh2h`, §1). Board
   cards in preflop-rooted trees are never isomorphic-resolved at the flop: all 52 cards are `dealt` in
-  ChanceView (no hole cards are public). Turn and river follow as single-card `D` steps (blueprints, MC10).
+  ChanceView (no hole cards are public). **Normal form of the 3-card step:** the cards in descending card
+  order (rank, then suit s > h > d > c), the order spot normalization gives `start.board` (`DQsJh2h`, never
+  `D2hJhQs`). Readers accept the three cards in any order; `canonical_path`, `resolved_path` and every writer
+  (favourites, links, fixtures) emit the sorted form, so paths compare as strings. Turn and river follow as single-card `D` steps (blueprints, MC10).
 - In a solution without postflop, navigating past a flop root answers `kNotFound`, `location` = the `D`
   step, message "postflop is not part of this solution" (fixture
   `tests/fixtures/mccfr/api/nav_error_postflop.json`).
@@ -219,7 +222,9 @@ Status: **contract, MC0 (2026-12-07)**; additive, the grammar of §1 is unchange
 
 **Vectors (`tests/fixtures/path/preflop/<name>.json`, `gs.pathvectors/2`).** Written by
 `tools/mccfr/rules_tree.py --case-paths` from the golden cases of `tests/fixtures/mccfr/tree_counts.json`:
-`pushfold_2_10bb`, `pushfold_3_10bb`, `pushfold_6_10bb`, `v1_2_100bb`, `v1_3_short_bb`. Top level: `schema`,
+`pushfold_2_10bb`, `pushfold_3_10bb`, `pushfold_6_10bb`, `v1_2_100bb`, `v1_3_short_bb`, and since the MC0
+review `v1_3_bb_short` (a big blind all-in for less) and `limps_3_covering_jam` (limps, a covering all-in).
+Top level: `schema`,
 `name`, `spot` (the gs.spot/2 spot), `seats`, `positions`, `nodes`. One entry per node in depth-first order
 with children in action order: `path`, `kind` (`N` decision, `F` fold terminal, `S` all-in showdown, `D` flop
 root), `pot` (antes included), `committed` (per seat since the hand began, antes included), `stacks` (behind),

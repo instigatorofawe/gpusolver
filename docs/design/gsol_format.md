@@ -340,7 +340,7 @@ chunk tables with the CRC-32 flag). Header keys (§3's, with these changes):
 
 ### 8.2 Required sections
 
-**`tree/v2`** (raw): `u32 node_count`, `u32 seats` (N), `u32 record_size` (= 24 + 4N), then one record per
+**`tree/v2`** (raw): `u32 node_count`, `u32 seats` (N), `u32 record_size` (= 32 + 4N), then one record per
 node of the template tree in node-id order: the preflop tree in depth-first pre-order with children in
 action order (the order of `tools/mccfr/rules_tree.py`), then, for blueprints, each flop root's postflop
 template (§4.1's order within the root; turn and river chance nodes once). Record:
@@ -352,14 +352,15 @@ template (§4.1's order within the root; turn and river chance nodes once). Reco
 | 5 | u8 | street (0 preflop … 3 river; a chance node: the street it ends) |
 | 6 | u8 | actor (decision) or the number of live seats (showdown, flop root); `0xFF` otherwise |
 | 7 | u8 | incoming action kind (§4.1's codes) |
-| 8 | u8 | number of children |
+| 8 | u8 | number of children (preflop at most 12: gs.spot/2 caps `raise` at 8 sizes; a chance node at most 49 cards) |
 | 9 | u8 | child index in the parent (`0xFF` root) |
 | 10 | u8 | flags: bit 0 all-in runout chance node, bit 1 cards per deal is 3 (a flop), bits 2-4 pot type at a flop root (0 limped, 1 srp, 2 3bp, 3 4bp, 4 5bp+) |
 | 11 | u8 | reserved 0 |
 | 12 | i32 | incoming amount: street bet-to for raise / all-in, else 0 |
 | 16 | i32 | pot after the incoming action (antes included) |
-| 20 | u32 | first infoset-action offset of a decision node in its strategy section, else 0 |
-| 24 | N × i32 | commitment of each seat since the hand began (blinds and bets; antes are in `spot`) |
+| 20 | u32 | reserved 0 |
+| 24 | u64 | decision nodes: index of the node's first **value** (one f32 or u16 entry) in its strategy section's uncompressed payload (`strategy/preflop` for preflop nodes, `strategy/<street>/buckets` for postflop ones: the values of all earlier nodes of that section, 169 × (k − 1) or B × (k − 1) each); else 0. u64 because rich blueprints pass 2^32 values (scope §2.4: about 5.9e9 infoset-actions at B = 5,000) |
+| 32 | N × i32 | commitment of each seat since the hand began (blinds and bets; antes are in `spot`) |
 
 Node paths (node_paths.md §8) are rebuilt from kinds, amounts and the seat order; the reader checks the
 preflop part against the rule compiler's tree of `spot` (count, fingerprint) like §5 rule 5.
@@ -371,7 +372,8 @@ packing: every class is stored. Size for 6-max v1: (1,125 − 522) × 169 × 4 B
 
 **`strategy/<street>/buckets`** (blueprints; chunked): per flop root in node-id order, per postflop decision
 node of that street in node-id order, per bucket `0 … B−1`, `k − 1` values. One record = one decision node
-(all its buckets). 6-max at B = 1,000: 83.2M actions × 4 B ≈ 0.33 GB.
+(all its buckets). 6-max at B = 1,000: (83,040 − 31,892) × 1,000 values × 4 B ≈ 0.20 GB (k − 1 values per
+node and bucket).
 
 **`summary/root`** (json): `{"ev": [N values, mbb/hand], "iteration": rounds, "samples": n, "metrics": {...}}`.
 
@@ -411,5 +413,5 @@ Options:
 | **B. One gs.sol/2 for every engine (recommended)** | HU solutions are gs.sol/2 with `game: "hu_postflop"` and §4's section set, encodings unchanged (`tree`, `hands`, `boards`, `strategy/<street>`, `summary/root`, every §4.6 section); `spot` is gs.spot/2; gs.sol/1 reading is deleted with gs.spot/1 | src/gsol writer and reader (version, schema string, spot handling; the sections are untouched): about 0.25 cycle. Regenerate `golden_river.isol`, `golden_turn.isol` and `tools/gsol_golden` (byte-exact tests keep their meaning). Probe, open and the Store index accept only v2; the index rebuilds (spot keys move to version 3 anyway). **Existing `.isol` files stop opening** (no converter, the same policy as #8); the user re-solves what he wants to keep |
 | C. Keep a hidden v1 reader | gs.sol/1 files open through an in-memory v1 → v2 spot conversion | Keeps the v1 spot parser alive, contradicting #8; about 0.25 cycle plus its tests |
 
-Recommendation: **B**, as package MC0c right after MC0b (or folded into it: one breaking change instead of
-two). Decision needed from the user (mc0.md "Open questions").
+Recommendation: **B**, folded into MC0b (+0.25 cycle, preflop_scope.md §8): one breaking change instead of
+two. Decision needed from the user (mc0.md "Open questions").

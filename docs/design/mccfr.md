@@ -37,7 +37,18 @@ User decision 2026-12-07 (scope §9.1 #2): the reference game is the **true** ga
 fresh full deal from one deck: N hole-card pairs and 5 board cards. Card removal between all seats, folded
 seats included, is exact; folded hands are dead cards. Ranges are the seats' initial weights (gs.spot/2
 `range`, uniform when absent); a deal is drawn with probability proportional to the product of the seats'
-weights of their combos (rejection sampling or sequential conditional draws; both are exact).
+weights of their combos, over deals without shared cards.
+
+- **Reference sampler: rejection.** Draw each seat's combo independently from its weights (alias tables),
+  restart the whole deal on any card conflict, then draw the board uniformly from the remaining cards. Exact
+  for any weights.
+- **Sequential dealing** (seat by seat, each from its weights renormalized over the combos still possible) is
+  **not** exact for weighted ranges: seat 1 = {a, b}, seat 2 = {a, c} (combos a, b, c; a conflicts with
+  itself), all weights 1: the target is 1/3 on each of (a,c), (b,a), (b,c); sequential dealing gives 1/2,
+  1/4, 1/4. It is allowed only when every range is full with equal weights (then it is a partial
+  Fisher-Yates shuffle of one deck, exact and cheaper than rejection, which needs about 3.5 tries per deal at
+  6-max and about 56 at 10-max with full ranges), or with exact conditional marginals.
+- Preflop infosets are always the 169 classes; per-combo weights only change how often each combo is dealt.
 
 ### 2.3 Terminals and utilities
 
@@ -83,9 +94,19 @@ report names its unit.
 board work unchanged; the metric `samples` counts traversals (rounds × T × N). Discount epochs, the average
 pass and checkpoints are scheduled in MCCFR iterations and happen at round boundaries.
 
-**RNG.** Counter-based Philox4x32-10 (Salmon et al. 2011), written in-repo: key = the 64-bit `seed`; counter =
-(t, seat, draw index). Every sample is a pure function of (seed, t, seat), independent of the thread that
-draws it.
+**Alignment (validated at build, `kInvalidArgument` naming the option):** the epoch length E
+(`discount.epoch_iterations`) and the average-pass interval P (`average.pass_every`) are multiples of T; in
+deterministic mode T is a multiple of the batch b (`batch`), so a round is a whole number of batches. Then
+`iterate(n)` always ends on a round, batch, epoch-or-not and pass-or-not boundary, every schedule is a function
+of t alone, and N rounds + checkpoint + N rounds = 2N rounds bit for bit (deterministic mode).
+
+**RNG.** Counter-based Philox4x32-10 (Salmon et al. 2011), written in-repo. Key = the 64-bit `seed` (low word,
+high word). Counter, four u32 words: (draw index, seat | purpose << 8, low word of t, high word of t), with
+purpose 0 for the traversal of that seat, 1 for its average pass, 2 for value passes; each call returns four
+u32 and advances the draw index; a uniform in [0, 1) takes 53 bits from two words. Every **random number** is
+a pure function of (seed, t, seat, purpose, draw index), independent of the thread that draws it. The sampled
+*actions* also depend on the strategy they are drawn from, which under Hogwild is the shared, concurrently
+updated table: only in deterministic mode (and at one thread) are the samples themselves reproducible.
 
 **Two modes** (engine option `mode`; provenance records mode, seed, threads, batch):
 
@@ -117,12 +138,12 @@ src/api/stub/mccfr_stub_backend.cpp). None of these enter the spot key; all ente
 
 | Key | Default | Meaning |
 |---|---|---|
-| `mode` | `hogwild` (`deterministic` for push/fold spots) | §4 |
+| `mode` | `hogwild`; `deterministic` for spots whose public tree has no flop root (push/fold and any tree that ends in folds and all-ins only; known after the tree is built) | §4 |
 | `seed` | 1 | Philox key |
-| `batch` | 1,024 | deterministic mode: MCCFR iterations per batch |
+| `batch` | 1,024 | deterministic mode: MCCFR iterations per batch; T must be a multiple of it (§4) |
 | `traversals_per_iteration` | 16,384 | T, MCCFR iterations per round (§4) |
-| `discount` | `{kind: linear, epoch_iterations: E, until: null}` | §3; E chosen for 100-1,000 epochs per run |
-| `average` | `{preflop: pass, postflop: swa, pass_every: 10000}` | §3 |
+| `discount` | `{kind: linear, epoch_iterations: E, until: null}` | §3. E is a multiple of T; default T (16,384) for trees without a flop root, 64 T (1,048,576: about 1,000 epochs at 1e9 iterations) otherwise. A sweep costs about 20 ms per GB of tables, so short epochs only pay on small tables |
+| `average` | `{preflop: pass, postflop: swa, pass_every: P}` | §3. P is a multiple of T; default T (one pass per seat per round; Pluribus used 10,000 iterations) |
 | `pruning` | off until MC10 | scope §3.4 |
 | `buckets` | `{flop: 1000, turn: 1000, river: 1000}` | MC9/MC10 (200 for bring-up) |
 | `abstraction` | – | `{fingerprint, file_hint}` of the gs.abs/1 file (scope §5.4) |
@@ -141,10 +162,21 @@ Code changes in MC0 (additive, `include/gpusolver/api/types.hpp`):
 
 Semantics (no code change; MC6 and MC7 implement, the stub already does):
 
+**`avg_pos_regret_mbb`** = (1000 / bb) × (1 / N) × Σ_s Σ_{I ∈ 𝓘_s} max_a R⁺(I, a) / W, in mbb per hand per seat.
+𝓘_s = the infosets of seat s (preflop: decision node × class; postflop: decision node × bucket); R(I, a) = the
+stored cumulative regret (chips, discounted as stored); R⁺ = max(R, 0); one term per **infoset** (the max over
+its actions), not per infoset-action, with no further reach weighting (ES's sampled regrets already estimate
+counterfactual regrets, opponents' and chance's reach included); W = the total iteration weight under the
+same discounting (a scalar that counts 1 per MCCFR iteration and is multiplied by k / (k + 1) with the
+tables), so without discounting W = t. Σ_I max_a R⁺(I, a) / W bounds seat s's average regret (Zinkevich,
+Johanson, Bowling & Piccione 2007, "Regret Minimization in Games with Incomplete Information", NIPS); for two
+seats the sum over seats, 2 × the metric, bounds NashConv. Multiway it is a convergence proxy only, and sampling noise
+biases it upward. The stub reports a synthetic decaying number in the same unit.
+
 | Item | N-seat / preflop rule |
 |---|---|
 | `Capabilities` of `nlhe_mccfr` | `exact_values` false, `exploitability` false, `node_locking` false, `tree_editing` false, `resumable` true, `isomorphism` true (169 classes, lossless), `runouts` false, `multiway` true, `preflop` true, `max_seats` 10, `save_modes` Full + Standard (+ `kPreflopOnly`, added by MC6 as a new last enumerator; every UI switch keeps a default), `card_abstraction` true once postflop is abstracted (MC10), `sampled` true. `pushfold_exact`: `exact_values` and `exploitability` true, `sampled` false, `max_seats` 3 |
-| Metrics (`EngineInfo::metrics`) | `avg_pos_regret_mbb` (primary; mbb/hand; average positive regret per infoset, a convergence proxy), `samples` (traversals; higher is better), `pruned_pct`, `nashconv_mbb` (only where exact: push/fold N ≤ 3), `ev_seat<s>` for s < 10 (mbb/hand per seat, estimates, zero-sum without rake); MC11 adds `hu_subgame_expl_pct` (expensive, from the eval tool or the 10% measure budget) |
+| Metrics (`EngineInfo::metrics`) | `avg_pos_regret_mbb` (primary; mbb/hand per seat; formula below), `samples` (traversals; higher is better), `pruned_pct`, `nashconv_mbb` (only where exact: push/fold N ≤ 3), `ev_seat<s>` for s < 10 (mbb/hand per seat, estimates, zero-sum without rake); MC11 adds `hu_subgame_expl_pct` (expensive, from the eval tool or the 10% measure budget) |
 | `Targets` | `target_metric` applies to the primary metric (0 = never reached: stop by `max_seconds` / `max_iterations`, the usual case); `target_seat` unused |
 | `NodeView::seats` | N entries in seat order; `Seat::role` = the canonical position name (spot_v2.md §3) instead of OOP / IP |
 | `NodeHeader` | `street` = kPreflop at preflop nodes; `board` empty; `pot`, `stacks`, `committed` per seat for the whole hand (committed includes the seat's blinds and antes); `pio_id` empty for every node of a preflop-rooted tree |
