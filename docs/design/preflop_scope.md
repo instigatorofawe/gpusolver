@@ -2,7 +2,8 @@
 
 Status: **scoping document, 2026-12-06; MC0 contracts written 2026-12-07** (docs/design/mccfr.md,
 docs/design/spot_v2.md, the addenda listed in docs/design/mc0.md; the user's decisions of 2026-12-07 are in
-§9.1, and §5.3, §7.3, §7.4 and §8 were updated for them; MC1, the core split, is done: mc1.md). It merges five scout reports (algorithm, game
+§9.1, and §5.3, §7.3, §7.4 and §8 were updated for them; MC1, the core split, is done: mc1.md; MC2, the poker
+core, is on branch `mc/mc2-poker-core`, pending merge: mc2.md). It merges five scout reports (algorithm, game
 definition and terminal values, postflop abstraction, validation, architecture), then one adversarial
 review (arithmetic redone, citations and codebase references checked, work packages re-sized). Where the
 scouts disagreed, the choice and the reason are stated in place, marked **Resolved:**. Every size in it
@@ -292,8 +293,9 @@ Games" (NIPS).
 
 - One iteration = one traversal per seat in fixed seat order (2 / 6 / 9 / 10 traversals).
 - Each traversal draws a **fresh full deal**: all n hole-card pairs and 5 board cards from one deck. Card
-  removal between all players, folders included, is exact. Per deal: n 7-card ranks (OMPEval, about
-  25 ns each) and 3n bucket lookups, computed once.
+  removal between all players, folders included, is exact. Per deal: n 7-card ranks (OMPEval through
+  `gs::BoardEval`, measured 2.5 ns each) and up to 3n hand indices for the bucket lookups (Waugh, 38-45 ns
+  each), computed once; a whole 6-max deal with all 18 indices costs 0.72-0.78 µs on one core (mc2.md §5.2).
 - Traverser nodes: every unpruned action. Other seats: one action sampled from the current strategy.
   Chance: sampled (the deal). Early exit when the traverser folds (utility −commit).
 - Terminals: fold = chip delta; showdown = dealt-board result with general k-way side pots and rake (§4).
@@ -423,7 +425,10 @@ visits.
 Arithmetic for the 6-max row: 1e9 iterations × 360-560 visits = 3.6-5.6e11 visits; at 5.5e7-2.2e8
 visits/s that is 0.5-2.8 h of table access alone; the 1.5-5 h shown adds deals, 7-card evaluations,
 bucket lookups (6 deals per iteration) and margin. The other rows are scaled the same way and are
-deliberately on the slow side of that arithmetic.
+deliberately on the slow side of that arithmetic. Measured by MC2 (mc2.md §5.2): 6 deals with every rank and
+all 18 hand indices take about 4.5 µs per iteration on one core, about 1.25 core-hours for 1e9 iterations
+(5-6 minutes on 12-16 threads), a small share of the 1.5-5 h; a traversal indexes only the seats and
+streets it reaches, so less in practice.
 
 These assume flat arrays, prefetch of children at traverser nodes, no hashing; a hashed implementation
 is 3-10× slower. A 16-thread Zen 5 desktop is expected within ±30% (not measured; Linux box needs the
@@ -719,10 +724,12 @@ once in `CMakeLists.txt` (`GS_PLATFORM_HEADERS`, `GS_POKER_HEADERS`, `GS_*_SOURC
 - `gs_platform` (static): platform, `thread_pool`, `arena`, `build_info`; carries the
   `GPUSOLVER_HAS_*` build definitions (`arena.hpp` needs `GPUSOLVER_HAS_METAL`).
 - `gs_poker` (static, links `gs_platform` PUBLIC: platform below poker, never the reverse): `cards`,
-  `combos`, `hand_classes`, `range`; new in MC2: `hand_eval` (7-card rank over OMPEval, shared with GUI
-  E6; OMPEval PRIVATE, in the .cpp only), `hand_indexer` (Waugh, = E14), `showdown` (N-seat payoffs with
-  side pots and rake), `equity` (§4.2). `hand_categories` stays in `gpusolver_core` until `hand_eval`
-  exists (it includes OMPEval and the `gs::api` category enum; mc1.md open question 2).
+  `combos`, `hand_classes`, `range`; added by MC2 (mc2.md; on branch `mc/mc2-poker-core`, pending merge):
+  `hand_eval` (7-card rank over OMPEval, shared with GUI E6; OMPEval PRIVATE, in the .cpp only),
+  `hand_indexer` (E14's Waugh `RoundIndexer`, moved from `src/canon`), `showdown` (`build_pots` /
+  `settle_pots`: N-seat payoffs with side pots and rake); `equity` (§4.2) comes with MC2t.
+  `hand_categories` stays in `gpusolver_core` (it includes OMPEval and the `gs::api` category enum; mc1.md
+  open question 2, still open).
 - `gpusolver_core` links both PUBLIC, so every consumer compiles unchanged.
 - **Stays HU:** `isomorphism`/`chance` (M1's chance isomorphism, 2 hand lists), `action_tree`,
   `tree_config`, `tree_layout`, `terminal_eval`, solvers, `node_values`, `pfs_ref`. `ActionTree` /
@@ -852,7 +859,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | MC0 | Contracts: `docs/design/mccfr.md`; gs.spot/2 (§7.3, spot_v2.md); C4, C1, C8, C9 addenda; gs.sol/2 sections; `nlhe_mccfr_stub` + C7 fixtures; tree-count goldens. Written and reviewed 2026-12-07 (docs/design/mc0.md); done when merged | 0.75 | – | with MC1 |
 | MC0b | Migrate everything to gs.spot/2 and delete gs.spot/1 (list below); HU solutions move to gs.sol/2 and gs.sol/1 reading is deleted with gs.spot/1 (gsol_format.md §8.6 option B, decided by the user 2026-12-07) | 1.0 (+0.25 gs.sol) | MC0, MC1; after U7 merges | with MC2, MC3, MC4; before MC6, MC7 |
 | MC1 | Core split `gs_platform`/`gs_poker`, header guard, bench gate (done 2026-12-07; mc1.md) | 0.5 | – | with MC0 |
-| MC2 | Poker core: hand_eval, N-seat showdown (side pots, rake), Waugh indexer (Burnside counts as tests) | 1.0 | MC1 | lane |
+| MC2 | Poker core: hand_eval, N-seat showdown (side pots, rake), Waugh indexer (Burnside counts as tests) (on branch `mc/mc2-poker-core`, pending merge; mc2.md) | 1.0 | MC1 | lane |
 | MC2t | Equity tables: f64 HU class + deal counts, combo HU, 3-way tensor + E2\|k via the board-major generator, ColexIndex port, portfolio cross-check (V0) | 0.75 | MC2 | lane |
 | MC3 | Rule compiler → N-seat preflop public tree (ids, actors, commits, C4 tokens, terminal kinds, diagnostics, goldens) | 1.0 | MC0, MC1 | lane |
 | MC4 | MCCFR core: ES over a `Game` interface, dense Arena store, epoch discounting, SWA + the preflop average pass (§3.5), Philox, Hogwild + deterministic mode, checkpoint state; Kuhn/Leduc; **ES visits/s microbenchmark** (pruning moved to MC10: it is postflop-only and gated by V7) | 1.25 | MC1 | lane |
