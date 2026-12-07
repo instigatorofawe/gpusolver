@@ -39,6 +39,16 @@
 #include "gpusolver/mccfr/store.hpp"
 #include "gpusolver/thread_pool.hpp"
 
+// Floating-point contraction off in the trainer arithmetic, so a fused multiply-add on one CPU and not on
+// another cannot change the deterministic hashes. Belt and braces: gs_mccfr also passes -ffp-contract=off to
+// everything that links it (cmake/GsMccfr.cmake), which covers the game code; GCC needs no pragma (that flag,
+// and ISO C++ mode, already turn contraction off there) and would warn about Clang's.
+#if defined(__clang__)
+#define GS_MCCFR_FP_CONTRACT_OFF _Pragma("clang fp contract(off)")
+#else
+#define GS_MCCFR_FP_CONTRACT_OFF
+#endif
+
 namespace gs::mccfr {
 
 enum class Mode : uint8_t { kHogwild, kDeterministic };
@@ -91,7 +101,7 @@ inline void store_relaxed(T* p, T v) {
 
 // Regret matching: sigma(a) = R+(a) / sum R+, uniform when no regret is positive.
 inline void regret_match(const float* r, uint32_t k, double* sigma) {
-  #pragma clang fp contract(off)  // the same roundings on every platform (fixture hashes)
+  GS_MCCFR_FP_CONTRACT_OFF  // the same roundings on every platform (fixture hashes)
   double sum = 0;
   for (uint32_t a = 0; a < k; ++a) {
     const double x = load_relaxed(r + a);
@@ -321,7 +331,7 @@ TrainerStats Trainer<G>::stats() const {
 template <Game G>
 template <class W>
 double Trainer<G>::traverse(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, TrainerStats& st) {
-  #pragma clang fp contract(off)  // the same roundings on every platform (fixture hashes)
+  GS_MCCFR_FP_CONTRACT_OFF  // the same roundings on every platform (fixture hashes)
   for (;;) {
     const PublicNode& n = tree_.nodes[node];
     ++st.node_visits;
@@ -399,7 +409,7 @@ void Trainer<G>::iteration(uint64_t t, W& wr, TrainerStats& st) {
 
 template <Game G>
 void Trainer<G>::discount(double f) {
-  #pragma clang fp contract(off)  // the same roundings on every platform (fixture hashes)
+  GS_MCCFR_FP_CONTRACT_OFF  // the same roundings on every platform (fixture hashes)
   const auto& slots = store_.layout().slots;
   std::byte* base = store_.data();
   pool_.parallel_for(0, slots.size(), 0, [&](size_t i, int) {
@@ -478,7 +488,7 @@ void Trainer<G>::current_strategy(uint32_t node, uint32_t cls, double* out) cons
 
 template <Game G>
 void Trainer<G>::average_strategy(uint32_t node, uint32_t cls, double* out) const {
-  #pragma clang fp contract(off)  // the same roundings on every platform (fixture hashes)
+  GS_MCCFR_FP_CONTRACT_OFF  // the same roundings on every platform (fixture hashes)
   const uint32_t k = tree_.node(node).num_children;
   const double* s = store_.averages(node, cls);
   double sum = 0;
