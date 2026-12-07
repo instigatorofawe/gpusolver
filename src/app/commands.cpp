@@ -88,9 +88,9 @@ constexpr std::array kCommands = {
     CHK(C("view.folded_hands", M::kView, "Show Folded Hands", {}, 3)),
     SUB("view.cell.range_height", M::kView, "Cell Fill", "Range Height", 3),
     SUB("view.cell.full", M::kView, "Cell Fill", "Full Cell", 3),
-    SUB("view.panel.node", M::kView, "Panels", "Node", 3),
-    SUB("view.panel.combo", M::kView, "Panels", "Combo Detail", 3),
-    SUB("view.panel.dock", M::kView, "Panels", "Dock", 3),
+    SUB("view.panel.node", M::kView, "Panels", "Graph", 3),
+    SUB("view.panel.combo", M::kView, "Panels", "Combo Tiles", 3),
+    SUB("view.panel.dock", M::kView, "Panels", "Range Explorer and Combos", 3),
     C("view.zoom_in", M::kView, "Zoom In", P("Plus"), 3),
     C("view.zoom_out", M::kView, "Zoom Out", P("HyphenMinus"), 3),
 
@@ -124,7 +124,7 @@ constexpr std::array kCommands = {
     SUB("solver.perf.max", M::kSolver, "Performance", "Max", 1),
     SUB("solver.backend.hybrid", M::kSolver, "Backend", "hybrid", 1),
     SUB("solver.backend.cpu", M::kSolver, "Backend", "cpu", 1),
-    CHK(C("solver.show_log", M::kSolver, "Show Log", {}, 2)),
+    C("solver.show_log", M::kSolver, "Show Log", {}, 2),
 
     C("help.help", M::kHelp, "iSolver Help", {}, 0),
     C("help.shortcuts", M::kHelp, "Keyboard Shortcuts", P("Slash"), 0),

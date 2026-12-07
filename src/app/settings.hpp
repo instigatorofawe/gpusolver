@@ -24,8 +24,9 @@
 
 namespace gs::app {
 
-// 1: S0; 2: S1 (deck, heat palette, Files ▸ save / autosave); 3: L1 (the theme is stored only once chosen).
-inline constexpr int kSettingsVersion = 3;
+// 1: S0; 2: S1 (deck, heat palette, Files ▸ save / autosave); 3: L1 (the theme is stored only once chosen);
+// 4: L2 (the data-colour defaults flip to Warm, Red–green and the four-colour deck; migrate_settings_json).
+inline constexpr int kSettingsVersion = 4;
 
 // The theme of a user who has not picked one. Dark while the screens are being moved onto the design tokens:
 // since L1 the window chrome follows the theme, the tab contents and dialogs still draw dark. The layout
@@ -39,18 +40,18 @@ struct Settings {
     // Linux Settings ▸ Theme); unset means kDefaultUiTheme. Read it through ui_theme().
     std::optional<UiTheme> theme;
     UiTheme ui_theme() const { return theme.value_or(kDefaultUiTheme); }
-    // Classic until the layout packages switch the screens to the light chrome (then Warm, decision 1).
-    PalettePreset palette = PalettePreset::kClassic;
+    // Warm since L2 (ux_tokens.md decision 1, "Defaults until the layout packages"); Classic before.
+    PalettePreset palette = PalettePreset::kWarm;
     SizeShading shading = SizeShading::kAbsolute;
     BandOrder band_order = BandOrder::kAggressiveFirst;
     bool fill_by_weight = true;                                 // v0.1 "fill height"; false = Pio's full cell
     std::map<std::string, Rgb, std::less<>> palette_overrides;  // key name or "bet:75%" -> colour
     // v2
-    // Value heat maps (C6 §3): "standard" or "red-green" (read: also "pio", the S2 name). Standard until the
-    // layout packages switch to the light chrome (then Red–green, decision 5).
-    HeatScale::Palette heat_palette = HeatScale::Palette::kStandard;
-    // Cards (gui.md §2.13 "States"); the layout packages flip the default (decision 12).
-    bool four_colour_deck = false;
+    // Value heat maps (C6 §3): "standard" or "red-green" (read: also "pio", the S2 name). Red–green since L2
+    // (decision 5); with it the Range view uses the yellow range scale (decision 6).
+    HeatScale::Palette heat_palette = HeatScale::Palette::kRedGreen;
+    // Cards (gui.md §2.13 "States"): the four-colour deck since L2 (decision 12).
+    bool four_colour_deck = true;
     bool action_numbers = true;  // per-action numbers in wide cells (C6 §5)
     bool operator==(const Appearance&) const = default;
   } appearance;

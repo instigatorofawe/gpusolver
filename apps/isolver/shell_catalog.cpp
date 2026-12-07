@@ -53,7 +53,7 @@ constexpr std::array kExtras = {
     Extra{"edit.copy_node_table", M::kEdit, "Copy Node Table", None(), false, "v0.2"},
     // View
     Extra{"view.mode.eqr", M::kView, "EQR", PA("Digit5"), false, "v0.2"},
-    Extra{"view.mode.compare_ev", M::kView, "Compare EV", PA("Digit7"), false, "v0.2"},
+    Extra{"view.mode.compare_ev", M::kView, "Compare", PA("Digit7"), false, "v0.2"},
     Extra{"view.grid.both", M::kView, "Both", None(), false, "v0.2", "", true},
     Extra{"view.freq.combo", M::kView, "Combo", None(), false, "v0.2", "", true},
     Extra{"view.freq.real", M::kView, "Real", None(), false, "v0.2", "", true},

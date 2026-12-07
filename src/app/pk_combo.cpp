@@ -1,6 +1,7 @@
 #include "app/pk_combo.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 
 #include "app/cards.hpp"
@@ -221,6 +222,87 @@ std::string combo_table_tsv(const ComboTable& t) {
   for (const auto& r : t.rows) line(r);
   if (!t.rows.empty()) line(t.class_row);
   return s;
+}
+
+// ---- Combo tiles ---------------------------------------------------------------------------------------------
+
+ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const ComboTileOptions& o) {
+  ComboTiles t;
+  if (cls < 0 || cls >= kNumClasses || node.seats.empty()) {
+    t.empty_text = "Hover a hand in the grid";
+    return t;
+  }
+  if (seat < 0 || seat >= int(node.seats.size())) seat = 0;
+  const ClassDetail d = class_detail(node, seat, cls);
+  const auto& actions = node.header.actions;
+  const bool actor = node.header.actor == seat && !actions.empty();
+  const std::vector<Rgb> colors = o.palette.colors(actions);
+  const std::vector<int> order = actor ? band_permutation(actions, o.band_order) : std::vector<int>{};
+  const double pot = double(node.header.pot);
+  const bool value_view = shows_heat_map(o.mode);
+  t.title = class_table()[size_t(cls)].name;
+
+  std::vector<const ComboRow*> rows;
+  for (const ComboRow& r : d.rows) rows.push_back(&r);
+  std::stable_sort(rows.begin(), rows.end(), [](const ComboRow* a, const ComboRow* b) {
+    return matrix_slot(a->combo) < matrix_slot(b->combo);
+  });
+  t.count = int(rows.size());
+  const int per = std::max(1, o.per_page);
+  t.pages = std::max(1, (t.count + per - 1) / per);
+  t.page = std::clamp(o.page, 0, t.pages - 1);
+  if (t.pages > 1) t.pager = std::to_string(t.page + 1) + "/" + std::to_string(t.pages);
+
+  for (int i = t.page * per; i < std::min(t.count, (t.page + 1) * per); ++i) {
+    const ComboRow& r = *rows[size_t(i)];
+    ComboTile tile;
+    tile.combo = r.combo;
+    const ComboCards cc = combo_table()[size_t(r.combo)];
+    tile.high = cc.hi;
+    tile.low = cc.lo;
+    tile.state = r.state == ComboRow::State::kPresent ? 0 : r.state == ComboRow::State::kNotInRange ? 1 : 2;
+    if (r.state == ComboRow::State::kNotInRange) tile.status = "not in range";
+    if (r.state == ComboRow::State::kBoardBlocked) tile.status = "blocked by " + card_face(r.blocker);
+    const std::string name = card_face(cc.hi) + card_face(cc.lo);
+    if (tile.state != 0) {
+      tile.description = name + ": " + tile.status;
+      t.tiles.push_back(std::move(tile));
+      continue;
+    }
+    std::optional<double> value;
+    if (o.mode == ViewMode::kEv) value = r.ev;
+    if (o.mode == ViewMode::kEquity) value = r.equity;
+    if (o.mode == ViewMode::kEqr) value = r.eqr;
+    if (o.mode == ViewMode::kRange) value = r.reach;
+    if (value_view) {
+      if (value && std::isfinite(*value)) {
+        tile.heat = true;
+        tile.fill = o.scale.color(*value);
+      }
+    } else if (actor) {
+      tile.bands = mix_bands(r.strategy, order, colors);
+    }
+    // Numbers: the strategy views list the mix (Strategy+EV adds each action's EV); the value views their value.
+    if (!value_view && actor) {
+      for (const int a : order) {
+        if (size_t(a) >= r.strategy.size()) continue;
+        std::string line = short_action(actions[size_t(a)]) + "  " + NumberFormat::percent(r.strategy[size_t(a)], 0);
+        if (o.mode == ViewMode::kStrategyEv && size_t(a) < r.action_ev.size())
+          line += "  " + o.format.ev(r.action_ev[size_t(a)], pot);
+        tile.lines.push_back(std::move(line));
+      }
+    }
+    if (o.mode == ViewMode::kStrategyEv || o.mode == ViewMode::kEv || (!actor && !value_view))
+      if (r.ev) tile.lines.push_back("EV " + o.format.ev(*r.ev, pot));
+    if (o.mode == ViewMode::kEquity || o.mode == ViewMode::kEv || (!actor && !value_view))
+      if (r.equity) tile.lines.push_back("Eq " + NumberFormat::percent(*r.equity));
+    if (o.mode == ViewMode::kEqr && r.eqr) tile.lines.push_back("EQR " + NumberFormat::percent(*r.eqr, 0));
+    if (o.mode == ViewMode::kRange) tile.lines.push_back("Weight " + NumberFormat::fixed(r.reach, 2));
+    tile.description = name;
+    for (size_t k = 0; k < tile.lines.size(); ++k) tile.description += (k ? ", " : ": ") + tile.lines[k];
+    t.tiles.push_back(std::move(tile));
+  }
+  return t;
 }
 
 }  // namespace gs::app

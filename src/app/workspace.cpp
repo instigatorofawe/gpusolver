@@ -11,6 +11,7 @@
 #include "app/grid_model.hpp"
 #include "app/node_path.hpp"
 #include "app/spot_estimate.hpp"
+#include "app/views.hpp"
 #include "gpusolver/api/poker.hpp"
 
 namespace gs::app {
@@ -58,6 +59,7 @@ bool has_solve(JobState s) { return s == JobState::kStopped || s == JobState::kF
 // other tools, so Save asks for an .ispot (as the Swift app's writableContentTypes [.ispot]).
 bool saves_in_place(const DocumentModel& d) { return !d.untitled() && d.file().extension() == ".ispot"; }
 
+constexpr std::string_view kStrategyData[] = {"view.data:strategy", "view.data:strategy_ev"};
 constexpr std::array<std::pair<std::string_view, ViewMode>, 5> kModes = {{
     {"view.mode.strategy", ViewMode::kStrategy},
     {"view.mode.strategy_ev", ViewMode::kStrategyEv},
@@ -90,6 +92,7 @@ const T* lookup(const std::array<std::pair<std::string_view, T>, N>& table, std:
 }  // namespace
 
 bool is_window_command(std::string_view id) {
+  if (id.starts_with("view.data:")) return true;  // L2: the data buttons (data_buttons), not catalog entries
   if (!find_command(id)) return false;
   return !(id.starts_with("app.") || id.starts_with("help.") || id == "file.new" || id == "file.open" ||
          id == kOpenRecentId || id == kTemplatesId || id == kLoadRangeId || id == "file.save_range_as" ||
@@ -200,10 +203,13 @@ bool Workspace::can(std::string_view id) const {
   if (id == "file.close") return true;
   if (id == "edit.undo") return !text_input_active_ && document_.undo_stack().can_undo();
   if (id == "edit.redo") return !text_input_active_ && document_.undo_stack().can_redo();
-  if (id.starts_with("view.tab.") || id.starts_with("view.mode.") || id.starts_with("view.grid") ||
-      id.starts_with("view.units") || id.starts_with("view.panel.") || id.starts_with("view.cell.") ||
-      id == "view.folded_hands")
+  // L2: the data buttons pick the grid's seat; View ▸ Grid Player and ⌥⌘G wait for U8's double grid
+  // (ui_layout_plan.md decision 4: ⌥⌘G becomes View ▸ Double Grid).
+  if (id.starts_with("view.grid")) return false;
+  if (id.starts_with("view.tab.") || id.starts_with("view.mode.") || id.starts_with("view.units") ||
+      id.starts_with("view.panel.") || id.starts_with("view.cell.") || id == "view.folded_hands")
     return true;
+  if (id.starts_with("view.data:")) return data_view(id).has_value();
   if (id == "view.zoom_in") return zoom_ < 3;
   if (id == "view.zoom_out") return zoom_ > -3;
   if (id == "nav.back") return source && browser_->can_back();
@@ -233,7 +239,12 @@ bool Workspace::is_on(std::string_view id) const {
   const ViewState& v = browser_->view();
   if (id == "view.tab.tree") return v.tab == Tab::kTree;
   if (id == "view.tab.browser") return v.tab == Tab::kBrowser;
-  if (const ViewMode* m = lookup(kModes, id)) return v.mode == *m;
+  if (const ViewMode* m = lookup(kModes, id)) {
+    // The strategy views show the actor (as their data buttons do).
+    if (*m == ViewMode::kStrategy || *m == ViewMode::kStrategyEv)
+      return data_view_on(kStrategyData[*m == ViewMode::kStrategyEv ? 1 : 0]);
+    return v.mode == *m;
+  }
   if (const Units* u = lookup(kUnitIds, id)) return v.units == *u;
   using K = GridSelection::Kind;
   if (id == "view.grid.actor") return v.grid.kind != K::kSeat;
@@ -245,7 +256,8 @@ bool Workspace::is_on(std::string_view id) const {
   if (id == "view.panel.node") return panels_.node;
   if (id == "view.panel.combo") return panels_.combo;
   if (id == "view.panel.dock") return panels_.dock;
-  if (id == "solver.show_log") return panels_.log;
+  if (id == "solver.show_log") return false;  // L2: a plain command (the log lives on the Tree tab)
+  if (id.starts_with("view.data:")) return data_view_on(id);
   if (const Performance* p = lookup(kPerfIds, id)) return perf_ == *p;
   if (const std::string_view* b = lookup(kBackendIds, id)) {
     const json o = json::parse(engine_options().engine_json, nullptr, false);
@@ -276,7 +288,18 @@ Outcome Workspace::perform(std::string_view id) {
 
   if (id == "view.tab.tree") return set_tab(Tab::kTree), done();
   if (id == "view.tab.browser") return set_tab(Tab::kBrowser), done();
-  if (const ViewMode* m = lookup(kModes, id)) return browser_->set_mode(*m), done();
+  if (const ViewMode* m = lookup(kModes, id)) {
+    // Strategy and Strategy+EV are the actor's (Pio; the data buttons): they bring the grid back to the
+    // actor.
+    if (*m == ViewMode::kStrategy || *m == ViewMode::kStrategyEv) {
+      ViewState v = browser_->view();
+      v.mode = *m;
+      v.grid = {};
+      browser_->set_view(v);
+      return done();
+    }
+    return browser_->set_mode(*m), done();
+  }
   if (const Units* u = lookup(kUnitIds, id)) return browser_->set_units(*u), done();
   if (id == "view.units") return browser_->cycle_units(), done();
   if (id == "view.grid_player") return browser_->cycle_grid(), done();
@@ -293,7 +316,14 @@ Outcome Workspace::perform(std::string_view id) {
   if (id == "view.panel.node") return panels_.node = !panels_.node, done();
   if (id == "view.panel.combo") return panels_.combo = !panels_.combo, done();
   if (id == "view.panel.dock") return panels_.dock = !panels_.dock, done();
-  if (id == "solver.show_log") return panels_.log = !panels_.log, done();
+  // L2: the Browser has no log pane any more; Show Log brings up the Tree tab, whose right column holds it.
+  if (id == "solver.show_log") return set_tab(Tab::kTree), done();
+  if (id.starts_with("view.data:")) {
+    const auto v = data_view(id);
+    if (!v) return done(Status{Code::kInvalidArgument, "no such data view", std::string(id)});
+    browser_->set_view(*v);
+    return done();
+  }
   if (id == "view.zoom_in") return ++zoom_, done();
   if (id == "view.zoom_out") return --zoom_, done();
 
@@ -364,6 +394,18 @@ gs::api::Targets Workspace::go_targets() const {
   gs::api::Targets t = document_.doc().effective_targets(settings_.targets());
   if (env_.adjust_targets) env_.adjust_targets(t);
   return t;
+}
+
+std::optional<ViewState> Workspace::data_view(std::string_view id) const {
+  const BrowserSnapshot* snap = browser_->snapshot();
+  const size_t seats = snap ? snap->node().seats.size() : 0;
+  return data_button_view(browser_->view(), id, seats);
+}
+
+bool Workspace::data_view_on(std::string_view id) const {
+  const BrowserSnapshot* snap = browser_->snapshot();
+  return data_button_on(browser_->view(), id, snap ? snap->node().header.actor : -1,
+                        snap ? snap->node().seats.size() : 0);
 }
 
 std::string Workspace::encode_panels(const Panels& p) {

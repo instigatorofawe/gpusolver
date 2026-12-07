@@ -40,6 +40,12 @@ struct GridCell {
   Rgb text_color;      // legible on the cell's dominant colour
   std::string corner;  // value overlay (Strategy+EV: class EV; value modes: the number), may be empty
   double combos = 0;
+  // Strategy views at the acting seat: one line per action in display order, "Bet 18 0.52" (frequency in
+  // the class mix); the grid prints them in cells wide enough (C6 §5, ux_tokens.md cell anatomy).
+  std::string numbers;
+  // The grid grey behind the cell (not in range, or above an in-range cell's weight) is the lighter shade:
+  // Pio's pairs on the NLHE matrix. The hand space decides; the UI only picks the shade.
+  bool light_backdrop = false;
 };
 
 struct ActionChip {    // action summary (gui.md §2.6), display order
@@ -62,8 +68,9 @@ struct GridOptions {
 
 struct GridModel {
   std::vector<GridCell> cells;  // 169, grid order (empty = no node)
+  int columns = 0;              // cells per row (the NLHE class matrix: kGridSize); 0 = no node
   std::vector<GridBand> bands;  // flattened, grouped by cell in grid order
-  std::vector<ActionChip> actions;
+  std::vector<ActionChip> actions;  // the actor's, whichever seat the grid shows (empty: no decision)
   int seat = -1;             // the seat shown
   bool actor_shown = false;  // the shown seat acts here (strategy bands exist)
   uint32_t iteration = 0;
@@ -78,7 +85,7 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& options);
 // `pot` the node's pot. Standard palette: Range sequential 0..1, EV diverging around the range EV, Equity
 // around 50%, EQR around 1, each fitted to the node. Red–green heat (palette.heat == kRedGreen): red ->
 // yellow -> green on fixed scales, EV 0..pot, Equity 0..100%, EQR 0..200% (Pio's EV view, gui_presentation.md
-// §7 item 4); Range keeps the sequential map.
+// §7 item 4), and Range on the grey -> yellow range scale (kYellowRange, L2).
 HeatScale value_heat_scale(ViewMode mode, const std::vector<double>& values, double range_ev, double pot,
                            HeatScale::Palette palette);
 bool shows_heat_map(ViewMode mode);  // EV, Equity, EQR, Range: heat maps without bands

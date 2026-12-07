@@ -10,7 +10,7 @@ iSolver's token system has three layers: primitives (`Prim`), semantic globals (
 
 **Theme default during the layout packages (L1, 2026-12-07).** L1 moved the window chrome onto the tokens, so the theme setting now changes what the user sees; the screens not migrated yet draw dark and are only readable on the dark std-widget scheme. A user who has not picked a theme therefore gets **Dark** (`kDefaultUiTheme` in `src/app/settings.hpp`) until L4 has migrated the last screen and makes Light the default. The theme is stored only once picked (`Settings::Appearance::theme` is optional; Settings ▸ Appearance ▸ Theme, Linux Settings ▸ Theme), so L4's change reaches everyone who never chose; settings schema 3 drops the theme that v2 builds wrote on every save. A user who picks Light before L4 gets the light chrome around tab contents that still draw dark. L1 also added `Status.warning-surface` (`Prim.amber-50 #FFF4CE` light, `Prim.amber-900 #5A4A1E` dark: the stale-tree bar).
 
-**Defaults until the layout packages (L1–L4).** Settings keep `palette: classic` and `heat_palette: standard` (and the two-colour deck) so that today's dark screens look unchanged; Warm is selectable in Settings ▸ Appearance ▸ Action colours. The layout packages switch the screens to the light chrome and then flip the defaults to Warm, Red–green and the four-colour deck (decisions 1, 5, 12) and say so. A ctest lint (`isolver_token_lint`) rejects raw hex colours and raw font sizes/weights outside the token files (hard error) and ratchets raw layout `px` per file against a checked-in baseline.
+**Defaults until the layout packages (L1–L4).** Settings keep `palette: classic` and `heat_palette: standard` (and the two-colour deck) so that today's dark screens look unchanged; Warm is selectable in Settings ▸ Appearance ▸ Action colours. The layout packages switch the screens to the light chrome and then flip the defaults to Warm, Red–green and the four-colour deck (decisions 1, 5, 12) and say so. **L2 flipped them (2026-12-07):** settings schema 4 makes Warm, Red–green and the four-colour deck the defaults; the v3→v4 migration drops a stored `classic`, `standard` or two-colour deck (values written by earlier builds on every save, not picked), so the new defaults reach everyone (ui_l2.md). A ctest lint (`isolver_token_lint`) rejects raw hex colours and raw font sizes/weights outside the token files (hard error) and ratchets raw layout `px` per file against a checked-in baseline.
 
 ---
 
@@ -129,7 +129,7 @@ C++ (`src/app/palette.cpp`) is the single source of truth for data colours.
 
 #### Action presets
 
-| Key | `kWarm` ("Warm", light theme) | Label ink (`kWarm`) | `kClassic` (current default) | `kColourBlind` (Okabe-Ito) |
+| Key | `kWarm` ("Warm", the default since L2) | Label ink (`kWarm`) | `kClassic` (the default until L2) | `kColourBlind` (Okabe-Ito) |
 |---|---|---|---|---|
 | `fold` | `#6DA2C0` | `#000000` (7.6:1 vs 2.8:1) | `#3B78C9` | `#0072B2` |
 | `check` | `#8FBC8B` | `#000000` (9.7:1 vs 2.2:1) | `#3DA35D` | `#009E73` |

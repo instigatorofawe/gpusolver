@@ -1,38 +1,37 @@
 // C10' heat map pieces (gui.md §2.13 "Value heat maps", C6 §3). The value grid itself is StrategyGrid with
 // no bands (cells carry the heat colour, gs::app::build_grid in a value mode); HeatLegend is the scale bar
-// under it (gs::app::heat_legend: 9 stops and the formatted ends / centre).
-import { Theme } from "../theme.slint";
+// under it (gs::app::heat_legend: 9 stops and the formatted ends / centre). On the design tokens since L2.
+import { Radius, Size, Space, Stroke, Caption } from "../tokens/tokens.slint";
 
 export component HeatLegend inherits Rectangle {
     in property <[color]> stops;      // the scale's colour stops, low to high (gs::app::HeatScale)
     in property <string> low-label;   // "-12.4"
     in property <string> mid-label;   // "24.6" (diverging centre) or ""
     in property <string> high-label;
-    // S1 addition.
     in property <string> description; // "Scale from 12.40 to 48.10, centre 24.60"
-    height: 28px;
+    private property <length> bar-h: Space.md + Space.xxs;
+    height: bar-h + Space.xxs + Size.legend-h + Space.xxs;
     accessible-role: AccessibleRole.image;
     accessible-label: description != "" ? description : "Scale from " + low-label + " to " + high-label;
 
-    // Nine stops (gs::app::kLegendStops): one smooth gradient. Any other count: equal bars.
     if stops.length == 9: Rectangle {
         y: 0;
-        height: 10px;
-        border-radius: 3px;
+        height: bar-h;
+        border-radius: Radius.chip;
         background: @linear-gradient(90deg, stops[0] 0%, stops[1] 12.5%, stops[2] 25%, stops[3] 37.5%, stops[4] 50%,
                                      stops[5] 62.5%, stops[6] 75%, stops[7] 87.5%, stops[8] 100%);
     }
     if stops.length != 9: Rectangle {
         y: 0;
-        height: 10px;
+        height: bar-h;
         for s[i] in stops: Rectangle {
             x: i * root.width / Math.max(1, stops.length);
-            width: root.width / Math.max(1, stops.length) + 1px;
-            height: 10px;
+            width: root.width / Math.max(1, stops.length) + Stroke.hairline;
+            height: bar-h;
             background: s;
         }
     }
-    Text { x: 0; y: 12px; text: low-label; color: Theme.text-dim; font-size: Theme.font-small; }
-    Text { x: (root.width - self.width) / 2; y: 12px; text: mid-label; color: Theme.text-dim; font-size: Theme.font-small; }
-    Text { x: root.width - self.width; y: 12px; text: high-label; color: Theme.text-dim; font-size: Theme.font-small; }
+    Caption { x: 0; y: bar-h + Space.xxs; text: low-label; }
+    Caption { x: (root.width - self.width) / 2; y: bar-h + Space.xxs; text: mid-label; }
+    Caption { x: root.width - self.width; y: bar-h + Space.xxs; text: high-label; }
 }

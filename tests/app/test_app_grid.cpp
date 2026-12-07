@@ -114,6 +114,18 @@ TEST(app_grid_model_strategy_bands) {
   }
   CHECK_EQ(i, g.bands.size());
   CHECK(g.bands.size() <= size_t(kNumClasses) * 8);
+  // L2: per-action numbers for the wide cells, one line per action in display order ("Bet 18 0.52").
+  for (const GridCell& c : g.cells) {
+    if (c.state != CellState::kInRange) {
+      CHECK(c.numbers.empty());
+      continue;
+    }
+    CHECK(c.numbers.rfind("Bet 18 ", 0) == 0);
+    CHECK(c.numbers.find("\nCheck ") != std::string::npos);
+  }
+  // The non-acting seat has no numbers.
+  o.seat = 1 - nav.node.header.actor;
+  for (const GridCell& c : build_grid(nav.node, o).cells) CHECK(c.numbers.empty());
 }
 
 TEST(app_grid_model_value_modes) {
@@ -126,11 +138,25 @@ TEST(app_grid_model_value_modes) {
   for (const auto& c : ev.cells) with_value += c.state == CellState::kInRange && !c.corner.empty();
   CHECK(with_value > 0);
   o.mode = ViewMode::kStrategy;
-  o.seat = 1 - nav.node.header.actor;  // the other seat: range only, no bands, no chips
+  o.seat = 1 - nav.node.header.actor;  // the other seat: range only, no bands
   const GridModel other = build_grid(nav.node, o);
   CHECK(!other.actor_shown);
   CHECK(other.bands.empty());
-  CHECK(other.actions.empty());
+  // The action boxes stay the actor's: the same chips as with the actor shown.
+  o.seat = -1;
+  const GridModel own = build_grid(nav.node, o);
+  CHECK(own.actor_shown && !own.actions.empty());
+  CHECK_EQ(other.actions.size(), own.actions.size());
+  for (size_t i = 0; i < own.actions.size() && i < other.actions.size(); ++i)
+    CHECK(other.actions[i].action == own.actions[i].action &&
+          other.actions[i].label == own.actions[i].label && other.actions[i].freq == own.actions[i].freq &&
+          other.actions[i].combos == own.actions[i].combos);
+  // The pair shade and the column count come from the model.
+  CHECK_EQ(own.columns, kGridSize);
+  CHECK(own.cells[size_t(class_at(0, 0))].light_backdrop &&
+        !own.cells[size_t(class_at(0, 1))].light_backdrop &&
+        !own.cells[size_t(class_at(1, 0))].light_backdrop &&
+        own.cells[size_t(class_at(12, 12))].light_backdrop);
 }
 
 TEST(app_view_state_codec) {

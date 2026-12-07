@@ -15,6 +15,7 @@
 #include "app/cards.hpp"
 #include "app/file_io.hpp"
 #include "app/line_view.hpp"
+#include "app/views.hpp"
 #include "document.hpp"
 #include "file_dialog.hpp"
 #include "platform.hpp"
@@ -156,6 +157,7 @@ struct E2E {
   uint32_t go_iteration = 0;
   std::chrono::steady_clock::time_point build_clicked, go_clicked;
   double build_wall_s = 0, save_wall_s = 0, reopen_wall_s = 0;
+  std::string saved_link;  // L2: Copy Link to Node after the save (the live window), then in the reopened one
   std::chrono::steady_clock::time_point save_clicked, open_clicked;
   std::vector<std::string> events, lines;
   int failures = 0;
@@ -440,7 +442,8 @@ void E2E::build_steps() {
     return true;
   });
   add("e2e-actions", [this] {
-    if (!node(A) || A->browser().path() != "X/X") return false;
+    // Two frames on the node: the line's columns are laid out and scrolled to the end (L2) before the click.
+    if (!node(A) || A->browser().path() != "X/X" || waited < 2) return false;
     const auto boxes = A->browser().line_boxes();
     int box = -1;
     for (size_t i = 0; i < boxes.size(); ++i)
@@ -448,9 +451,13 @@ void E2E::build_steps() {
     record("e2e-actions", box >= 0, "number keys: Check, Check -> " + A->browser().path() + " (the turn's chance node)");
     if (box < 0) return true;
     auto& w = *A->window();
-    const float bw = w.get_line_box_width();
+    // The screenshot renders the window: the new column's card chip exists (a lazily built repeater
+    // instance) before the click is hit-tested.
+    shot(A, "e2e_chance.png");
     events.clear();
-    click(win(A), w.get_line_x() + 6 + float(box) * (bw + 22) + bw / 2, w.get_line_y() + 4 + 22 + 22);
+    // L2: chip columns; the card chip is the column's first chip.
+    click(win(A), w.get_line_x() + float(box) * w.get_line_pitch() + w.get_line_card_width() / 2,
+          w.get_line_y() + w.get_line_chip_top() + w.get_line_card_height() / 2);
     return true;
   });
   add("e2e-picker", [this] {
@@ -633,6 +640,18 @@ void E2E::build_steps() {
     record("e2e-save", saw("save-sheet:save"),
            "⌥⌘S -> Save Solution sheet (Standard) -> Save… -> " + f.filename().string() + " (" +
                std::to_string(fs::file_size(f, ec)) + " bytes, " + fmt(save_wall_s, 2) + " s)");
+    // L2: the node id's Copy Link to Node now names the saved solution and its file.
+    {
+      const std::string before(A->window()->invoke_paste_from_clipboard());
+      A->command("browser.copy_node_link");
+      saved_link = std::string(A->window()->invoke_paste_from_clipboard());
+      A->window()->invoke_copy_to_clipboard(slint::SharedString(before));
+      const std::string sol = A->workspace() ? A->workspace()->solution_id() : std::string();
+      record("e2e-node-link",
+             !sol.empty() && saved_link == gs::app::node_link(sol, f.filename().string(), "-") &&
+                 saved_link.find("&file=" + f.filename().string()) != std::string::npos,
+             "after the save, Copy Link to Node at the root -> '" + saved_link + "'");
+    }
     docs_before = app.documents().size();
     scripted->answers.push_back(f);
     A->window()->invoke_focus_browser();
@@ -657,6 +676,15 @@ void E2E::build_steps() {
                fmt(reopened_ev[0]) + ", IP " + fmt(reopened_ev[1]) + " (live solve: " +
                (root_ev.size() == 2 ? fmt(root_ev[0]) + ", " + fmt(root_ev[1]) : "-") + "; max diff " + fmt(d, 6) + ")");
     shot(D, "e2e_reopened.png");
+    {
+      const std::string before(D->window()->invoke_paste_from_clipboard());
+      D->command("browser.copy_node_link");
+      const std::string link(D->window()->invoke_paste_from_clipboard());
+      D->window()->invoke_copy_to_clipboard(slint::SharedString(before));
+      record(
+          "e2e-node-link-reopened", !saved_link.empty() && link == saved_link,
+          "the reopened .isol (browse mode) at the root: Copy Link to Node -> the same link '" + link + "'");
+    }
     return true;
   }, spot_mode ? kSpotFileTicks : 300);
   add("e2e-report", [this] {

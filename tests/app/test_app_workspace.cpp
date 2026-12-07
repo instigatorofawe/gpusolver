@@ -89,9 +89,16 @@ TEST(app_workspace_build_go_browse) {
   CHECK(w.is_on("view.units.pct"));
   CHECK(w.perform("view.units.bb").ok());
   CHECK(w.is_on("view.units.bb"));
-  CHECK(w.perform("view.grid.ip").ok());
-  CHECK(w.is_on("view.grid.ip") && !w.is_on("view.grid.actor"));
-  CHECK(w.perform("view.mode.ev").ok() && w.is_on("view.mode.ev"));
+  // L2: the data buttons pick the seat; View ▸ Grid Player and ⌥⌘G wait for U8's double grid.
+  CHECK(!w.can("view.grid.ip") && !w.can("view.grid_player") && !w.perform("view.grid.ip").ok());
+  CHECK(w.perform("view.data:range:1").ok());
+  CHECK(w.is_on("view.data:range:1") && w.is_on("view.mode.range") && !w.is_on("view.data:range:0"));
+  // Strategy (menu or button) brings the grid back to the actor; both agree on what is checked.
+  CHECK(w.perform("view.mode.strategy").ok());
+  CHECK(w.browser().view().grid.kind == GridSelection::Kind::kActor);
+  CHECK(w.is_on("view.mode.strategy") && w.is_on("view.data:strategy"));
+  CHECK(w.perform("view.data:range:1").ok());
+  CHECK(w.perform("view.mode.ev").ok() && w.is_on("view.mode.ev") && w.is_on("view.data:ev:1"));
   CHECK(w.browser().go_to_input("r:0:c"));
   CHECK(run_until(w, h.ui, 10, [&](const auto&) { return !w.browser().loading(); }));
   CHECK(w.browser().path() == "X");
@@ -135,6 +142,14 @@ TEST(app_workspace_build_go_browse) {
   w.apply_settings(Settings{});
   CHECK(w.can("nav.action"));
 
+  // L2: Solver ▸ Show Log is a plain command that brings up the Tree tab (the log's home); the data buttons
+  // need a node with that seat.
+  w.set_tab(Tab::kBrowser);
+  CHECK(w.can("solver.show_log") && !w.is_on("solver.show_log"));
+  CHECK(w.perform("solver.show_log").ok() && w.tab() == Tab::kTree);
+  CHECK(!w.can("view.data:ev:9") && !w.perform("view.data:ev:9").ok());
+  // The data buttons are window commands (not catalog entries): disabled here, never "unhandled".
+  CHECK(w.perform("view.data:ev:9").kind == K::kDisabled && w.perform("view.data:strategy").kind != K::kUnhandled);
   // Panels and zoom.
   CHECK(w.is_on("view.panel.node"));
   CHECK(w.perform("view.panel.node").ok() && !w.is_on("view.panel.node"));
@@ -378,7 +393,7 @@ TEST(app_workspace_edits_settings_and_catalog) {
   t.appearance.palette = PalettePreset::kColourBlind;
   CHECK(w.apply_settings(t));
   CHECK(!w.apply_settings(t));
-  t.appearance.four_colour_deck = true;
+  t.appearance.four_colour_deck = !t.appearance.four_colour_deck;
   CHECK(w.apply_settings(t));
   t.solver.max_iterations = 5;  // not a presentation value
   CHECK(!w.apply_settings(t));

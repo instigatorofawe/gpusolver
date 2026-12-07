@@ -54,6 +54,8 @@ size_t StrategyGridFeed::apply(const gs::app::GridModel& g, const gs::app::Filte
     d.background = color(c.background, a);
     d.text_color = color(c.text_color, dim ? 0.45f : 1.0f);
     d.corner = str(c.corner);
+    d.numbers = str(c.numbers);
+    d.light_backdrop = c.light_backdrop;
     cv.push_back(d);
   }
   std::vector<GridBandData> bv;
@@ -84,7 +86,7 @@ void ActionSummaryFeed::apply(const gs::app::GridModel& g, const gs::app::Filter
   for (size_t i = 0; i < g.actions.size(); ++i) {
     const auto& a = g.actions[i];
     const std::string freq = NumberFormat::percent(a.freq);
-    const std::string combos = NumberFormat::fixed(a.combos, 1) + "c";
+    const std::string combos = NumberFormat::fixed(a.combos, 1) + " combos";
     const std::string ev = a.ev ? "EV " + NumberFormat::fixed(*a.ev, 2) : "";
     ActionChipData d{};
     d.action = a.action;
