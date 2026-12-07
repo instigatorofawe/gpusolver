@@ -179,6 +179,24 @@ struct Gate {
   bool l2_ok = false, l2_hover_before = true;
   std::string l2_detail, l2_turn_path = "X/X/D8d";
   std::optional<gs::app::UiTheme> l2_theme_before;
+  slint::PhysicalSize l2_size{};
+  // The Browser's proportions (ui_layout_plan.md §3.2): square cells, the top row about 120 px whatever the
+  // window's height (the grid takes the rest). "" when they hold, else what is off.
+  std::string l2_proportions(float* cw_out = nullptr, float* ch_out = nullptr, float* row_out = nullptr) const {
+    const auto& v = vb();
+    const auto g = v.get_geometry();
+    const int n = std::max(1, v.get_grid_columns());
+    const float cw = g.grid.width / float(n),
+                ch = g.grid.height / float(std::max(1, (int(v.get_grid_cells()->row_count()) + n - 1) / n));
+    const auto info_box = probe(views_slot::kNodeInfo);
+    if (cw_out) *cw_out = cw;
+    if (ch_out) *ch_out = ch;
+    if (row_out) *row_out = info_box.h;
+    std::string bad;
+    if (!(ch > 0 && cw / ch > 0.85f && cw / ch < 1.15f)) bad += "square cells (0.85-1.15)";
+    if (!info_box.valid() || info_box.h > 140.0f) bad += std::string(bad.empty() ? "" : ", ") + "top row <= 140 px";
+    return bad;
+  }
   // L1: the tab strip's highlighted tab (its command id) and the checked Solver ▸ Performance item.
   std::string strip_active() const {
     const auto tabs = A->window()->get_tabs();
@@ -1124,8 +1142,8 @@ void Gate::build_steps() {
     const auto& v = vb();
     const auto g = v.get_geometry();
     const float W = float(win(A).size().width) / win(A).scale_factor();
-    const int n = v.get_grid_columns();
-    const float cw = g.grid.width / float(n), ch = g.grid.height / float((int(v.get_grid_cells()->row_count()) + n - 1) / n);
+    float cw = 0, ch = 0, row = 0;
+    const std::string proportions = l2_proportions(&cw, &ch, &row);
     const auto info_box = probe(views_slot::kNodeInfo), line = probe(views_slot::kLine),
                f1 = probe(views_slot::kFrameCombo), f2 = probe(views_slot::kFrameRunouts),
                graph = probe(views_slot::kGraph), strat = probe(views_slot::kStrategy0),
@@ -1136,7 +1154,7 @@ void Gate::build_steps() {
       if (!ok) bad += std::string(bad.empty() ? "" : ", ") + what;
     };
     need(g.grid.x < 0.03f * W && g.grid.x + g.grid.width > 0.40f * W && g.grid.x + g.grid.width < 0.50f * W, "grid x 0-47%");
-    need(cw / ch > 0.6f && cw / ch < 1.7f, "near-square cells");
+    need(proportions.empty(), proportions.c_str());
     need(info_box.valid() && info_box.x < 0.05f * W && info_box.y + info_box.h <= g.grid.y, "node info top left");
     need(line.valid() && line.x > info_box.x + info_box.w - 1 && line.y < g.grid.y, "line right of the node info");
     need(f1.valid() && f2.valid() && f1.x > line.x + line.w - 1 && f2.x > f1.x, "two frames right of the line");
@@ -1168,7 +1186,8 @@ void Gate::build_steps() {
     record("l2-layout", bad.empty(),
            bad.empty() ? "grid " + std::to_string(int(g.grid.x)) + "-" + std::to_string(int(g.grid.x + g.grid.width)) +
                              " of " + std::to_string(int(W)) + " px, cells " + std::to_string(int(cw)) + "x" +
-                             std::to_string(int(ch)) + "; node info, line, two frames on top; data buttons, options, "
+                             std::to_string(int(ch)) + ", top row " + std::to_string(int(row)) +
+                             " px; node info, line, two frames on top; data buttons, options, "
                              "graph, tiles in the middle; action boxes, tabs on the right; heading '" +
                              std::string(v.get_node_heading()) + "', '" + std::string(v.get_node_pot_line()) + "'"
                        : "wrong: " + bad);
@@ -1373,6 +1392,39 @@ void Gate::build_steps() {
     add("l2-back-to-root", [this] {
       return !A->browser().loading() && A->browser().path() == "-" && waited >= 1;
     });
+    // A 1920 x 1080 window: the top row keeps its height, the grid takes the rest with square cells, and the
+    // cells are wide enough for the per-action numbers (Strategy at the root).
+    add("l2-big", [this] {
+      l2_size = win(A).size();
+      win(A).set_size(slint::LogicalSize({1920.0f, 1080.0f}));
+      return true;
+    });
+    add("l2-big-check", [this] {
+      if (A->browser().loading() || waited < 2) return false;
+      const auto& v = vb();
+      const float sf = win(A).scale_factor(), W = float(win(A).size().width) / sf,
+                  H = float(win(A).size().height) / sf;
+      float cw = 0, ch = 0, row = 0;
+      const std::string bad = l2_proportions(&cw, &ch, &row);
+      const auto cells = v.get_grid_cells();
+      int with_numbers = 0;
+      for (size_t k = 0; k < cells->row_count(); ++k) with_numbers += !std::string(cells->row_data(k)->numbers).empty();
+      const std::string detail = std::to_string(int(W)) + " x " + std::to_string(int(H)) + ": cells " +
+                                 std::to_string(int(cw)) + "x" + std::to_string(int(ch)) + ", top row " +
+                                 std::to_string(int(row)) + " px, grid from y " +
+                                 std::to_string(int(v.get_geometry().grid.y)) + "; per-action numbers " +
+                                 (v.get_geometry().numbers ? "shown" : "NOT shown") + " (" +
+                                 std::to_string(with_numbers) + " cells carry them)";
+      shot(win(A), "l2_big.png");
+      if (W < 1900 || H < 1060)
+        info("l2-big", "the window did not take 1920 x 1080 (" + detail + "); proportions checked at the default size only");
+      else
+        record("l2-big", bad.empty() && v.get_geometry().numbers && with_numbers > 0 && row <= 140.0f,
+               bad.empty() ? detail : "wrong: " + bad + "; " + detail);
+      win(A).set_size(l2_size);
+      return true;
+    });
+    add("l2-big-restored", [this] { return waited >= 2; });
   }
   // ---- end L2 ---------------------------------------------------------------------------------------------
 #ifndef __APPLE__

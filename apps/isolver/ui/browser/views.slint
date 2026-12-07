@@ -94,6 +94,7 @@ export component BrowserViews inherits Rectangle {
         combo: { x: combo.absolute-position.x, y: combo.absolute-position.y, width: combo.width, height: combo.height },
         tiles: { x: tiles.absolute-position.x, y: tiles.absolute-position.y, width: tiles.width, height: tiles.height },
         row: Size.row-h,
+        numbers: grid.numbers-shown,
     };
     changed geometry => { ViewsBridge.geometry = self.geometry; }
     init => { ViewsBridge.geometry = self.geometry; }

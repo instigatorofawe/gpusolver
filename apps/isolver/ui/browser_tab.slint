@@ -93,7 +93,9 @@ export component BrowserTab inherits Rectangle {
                 visible: BrowserNav.browse && has-source;
                 height: self.visible ? Space.s8 + Space.xxs : 0px;
             }
+            // Its own height only: the content under it takes every extra pixel of a taller window.
             nav := NavBar {
+                vertical-stretch: 0;
                 has-source: root.has-source;
                 line-boxes: root.line-boxes;
                 node-path <=> root.node-path;
