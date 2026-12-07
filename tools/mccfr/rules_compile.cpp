@@ -6,9 +6,8 @@
 //   mccfr_rules --check GOLDEN                 every case of tests/fixtures/mccfr/tree_counts.json
 //   mccfr_rules --batch SPOTS.jsonl [MAX]      one line per spot: {"counts", "vectors"} or {"diagnostics"};
 //                                              MAX nodes (default 3000), past it {"too_large": true}
-//   mccfr_rules --fuzz SEED N [SEATS [CAP]]    N random spots (2..SEATS seats, caps 2..CAP): every tree has
-//   the
-//                                              properties of spot_v2.md §5.3-5.5 (rules_testing.hpp)
+//   mccfr_rules --fuzz SEED N [SEATS [CAP]]    N random spots (2..SEATS seats, caps 2..CAP): every tree
+//                                              has the properties of spot_v2.md §5.3-5.5 (rules_testing.hpp)
 //   mccfr_rules --emit SEED N [SEATS [CAP]]    the --fuzz spots as JSON lines
 //   mccfr_rules --bench SPOT [REPS]            compile time (median of REPS, default 20)
 // SPOT may be a gs.spot/2 or gs.spotdoc/2 file. Exit 0 = ok, 1 = a mismatch, violation or spot error.

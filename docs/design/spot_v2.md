@@ -327,6 +327,7 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
 | `/tree` | a multiway flop root under `max_postflop_players` (an internal error: §5.5 guarantees it cannot happen; reported as a diagnostic, never thrown) |
 | `/tree/preflop` | a decision with no legal action (the matching rule offers nothing legal there, e.g. only `check` facing a bet); the message names the path |
 | `/tree/leaf_model` | an unknown model for the engine |
+| `/tree/preflop/<r>` | info: no decision of this spot uses the rule (MC3's compiler; the rules editor may grey it out) |
 
 ## 9. gs.spotdoc/2
 
