@@ -3,7 +3,7 @@
 //   mccfr_bench --game kuhn2|kuhn3|leduc|nlhe [nlhe: --profile v1|pushfold --seats N --stack BB
 //               --postflop --buckets B --swa-preflop] [--threads N] [--mode hogwild|deterministic]
 //               [--batch b] [--round T] [--epoch E] [--pass-every P] [--seconds S] [--warmup S] [--seed s]
-//               [--describe]
+//               [--describe] [--report N] [--iterations N]
 //
 // Runs whole rounds for --warmup seconds, then for --seconds, and reports the measured part: MCCFR
 // iterations, traversals and node visits per second (a visit = a node entered by a traversal: decision,
@@ -18,6 +18,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 #include "gpusolver/build_info.hpp"
 #include "gpusolver/mccfr/test_games.hpp"
@@ -42,6 +43,8 @@ struct Args {
   double seconds = 10, warmup = 2;
   uint64_t seed = 1;
   bool describe = false;
+  int report = 0;               // print the average strategy of the first N preflop decision nodes (nlhe)
+  uint64_t iterations = 0;      // stop the measured part after this many MCCFR iterations (0: by --seconds)
 };
 
 double load_average() {
@@ -78,7 +81,8 @@ int run(const G& game, const Args& a, const std::string& label, bool has_flop_ro
   t0 = Clock::now();
   double el = 0;
   uint64_t rounds = 0;
-  while ((el = std::chrono::duration<double>(Clock::now() - t0).count()) < a.seconds || rounds == 0) {
+  while (a.iterations ? tr.iteration() - it0 < a.iterations
+                      : (el = std::chrono::duration<double>(Clock::now() - t0).count()) < a.seconds || rounds == 0) {
     tr.run_rounds(1);
     ++rounds;
   }
@@ -106,6 +110,25 @@ int run(const G& game, const Args& a, const std::string& label, bool has_flop_ro
               label.c_str(), pool.num_threads(), mode_name(a.mode), (unsigned long long)a.round, a.batch,
               (unsigned long long)a.pass_every, el, build_s, double(l.bytes) / 1e6, its, trav, visits, per_iter, dec,
               pass, 1e9 * pool.num_threads() / (visits + pass), load_before, load_after);
+  if constexpr (std::is_same_v<G, bench::NlheBenchGame>) {
+    // Range-weighted average strategy (combos out of 1326) at the first preflop decision nodes.
+    int shown = 0;
+    for (uint32_t i = 0; i < game.tree().size() && shown < a.report; ++i) {
+      const PublicNode& n = game.tree().node(i);
+      if (n.kind != NodeKind::kDecision || n.num_classes != 169) continue;
+      double f[kMaxActions] = {};
+      for (uint32_t c = 0; c < 169; ++c) {
+        double sg[kMaxActions];
+        tr.average_strategy(i, c, sg);
+        for (uint32_t k = 0; k < n.num_children; ++k) f[k] += sg[k] * gs::hand_class_size(int(c)) / 1326.0;
+      }
+      std::printf("  node %u seat %d:", i, int(n.actor));
+      for (uint32_t k = 0; k < n.num_children; ++k) std::printf(" %.2f%%", 100 * f[k]);
+      std::printf("\n");
+      ++shown;
+    }
+    std::printf("  MCCFR iterations %llu\n", (unsigned long long)tr.iteration());
+  }
   return 0;
 }
 
@@ -114,7 +137,7 @@ int usage() {
                "usage: mccfr_bench --game kuhn2|kuhn3|leduc|nlhe [--profile v1|pushfold] [--seats N] [--stack BB]\n"
                "       [--postflop] [--buckets B] [--swa-preflop] [--threads N] [--mode hogwild|deterministic]\n"
                "       [--batch b] [--round T] [--epoch E] [--pass-every P] [--seconds S] [--warmup S] [--seed s]\n"
-               "       [--describe]\n");
+               "       [--describe] [--report N] [--iterations N]\n");
   return 2;
 }
 
@@ -151,6 +174,8 @@ int main(int argc, char** argv) {
       else if (k == "--warmup") a.warmup = std::stod(next());
       else if (k == "--seed") a.seed = std::stoull(next());
       else if (k == "--describe") a.describe = true;
+      else if (k == "--report") a.report = std::stoi(next());
+      else if (k == "--iterations") a.iterations = std::stoull(next());
       else return usage();
     } catch (const std::exception& e) {
       std::fprintf(stderr, "%s\n", e.what());
