@@ -149,13 +149,24 @@ TEST(mccfr_hogwild_one_thread_reproducible_and_parallel_converges) {
   a.run_rounds(4);
   b.run_rounds(4);
   CHECK_EQ(a.store().hash(), b.store().hash());
-  // Hogwild at several threads: statistically the same algorithm.
+  // Hogwild at several threads against one thread, a few seeds each (4e5 iterations). Not the same
+  // distribution on a table this small: lost updates on the 288 shared infosets cost some convergence (16
+  // threads on the box: mean NashConv 0.042 against 0.034, mc4.md §8), so the bound is a ratio of means.
   auto pn = pool_of(hw_threads());
-  Trainer<LeducGame> c(g, o, *pn);
-  c.run_rounds(100);
-  const double nc = exact_average(c).nash_conv;
-  std::cout << "    leduc hogwild " << pn->num_threads() << " threads, 4e5 it: NashConv " << nc << "\n";
-  CHECK(nc < 0.15);
+  double one = 0, many = 0;
+  const int seeds = 4;
+  for (int s = 0; s < seeds; ++s) {
+    o.seed = 100 + uint64_t(s);
+    Trainer<LeducGame> c1(g, o, *p1), cn(g, o, *pn);
+    c1.run_rounds(100);
+    cn.run_rounds(100);
+    one += exact_average(c1).nash_conv / seeds;
+    many += exact_average(cn).nash_conv / seeds;
+  }
+  std::cout << "    leduc hogwild 4e5 it, mean NashConv over " << seeds << " seeds: 1 thread " << one << ", "
+            << pn->num_threads() << " threads " << many << " (ratio " << many / one << ")\n";
+  CHECK(one < 0.1);
+  CHECK(many < 1.5 * one);
 }
 
 TEST(mccfr_set_pool_between_rounds) {

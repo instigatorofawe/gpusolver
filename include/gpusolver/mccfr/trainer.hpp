@@ -18,7 +18,8 @@
 //   Passes run inside iteration t (t % P == 0), after its traversals, through the same writer (so they are
 //   logged and merged in deterministic mode); P need not be a multiple of T (mc4.md §4, deviation).
 // * Modes (mccfr.md §4): kHogwild, workers run whole iterations on the shared tables with relaxed atomic loads
-//   and stores (lost updates tolerated; bitwise reproducible at one thread). kDeterministic, batch-synchronous:
+//   and stores (lost updates tolerated; bitwise reproducible at one thread; on a small, heavily shared table the
+//   lost updates measurably slow convergence, mc4.md §8). kDeterministic, batch-synchronous:
 //   within a batch of b iterations every traversal reads the tables as of the batch start and logs its
 //   updates; the logs are applied in iteration order at the batch end, partitioned by table address over the
 //   workers, so the result is bitwise identical for every thread count.
