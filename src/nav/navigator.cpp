@@ -6,7 +6,9 @@
 #include <stdexcept>
 
 #include "gpusolver/combos.hpp"
+#include "gpusolver/hand_categories.hpp"
 #include "gpusolver/tree_layout.hpp"
+#include "nav/reach_mass.hpp"
 
 namespace gs::nav {
 
@@ -84,6 +86,21 @@ std::vector<std::string> split(std::string_view s, char sep, std::vector<size_t>
     if (offsets) offsets->push_back(p);
     if (q == std::string_view::npos) break;
     p = q + 1;
+  }
+  return out;
+}
+
+// line_freq of every state of a walk (E9, gui_contracts.md §4.3): M(state) / M(root) x the probability of
+// every deal above the state, M = joint reach mass (reach_mass.hpp). 1 at the root.
+std::vector<double> line_freqs(const ActionTree& tree, const Walk& w,
+                               const std::vector<std::array<std::vector<float>, 2>>& reach) {
+  std::vector<double> out(w.size(), 0.0);
+  const double root = joint_reach_mass(reach[0][0].data(), reach[0][1].data());
+  double chance = 1;
+  for (size_t i = 0; i < w.size(); ++i) {
+    const double m = joint_reach_mass(reach[i][0].data(), reach[i][1].data());
+    out[i] = root > 0 ? m / root * chance : 0;
+    if (tree.node(w.nodes[i]).kind == NodeKind::kChance) chance /= deal_outcomes(w.display_boards[i].size());
   }
   return out;
 }
@@ -618,7 +635,10 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
   for (int s = 0; s < 2; ++s) v.seats.push_back({s, meta_.seats[s].id, meta_.seats[s].role});
   v.resolved_path = resolved_path(w, w.steps.size());
   v.iteration = iteration;
+  // kCategories (E6): per combo at the node's board in display suits; needs no solver.
+  if (q.fields & api::kCategories) classify_into(v.header.board, v.made_category, v.draw_flags);
   if (!solver_) return;
+  if (q.fields & api::kLineFreq) v.header.line_freq = line_freqs(*tree_, w, reach).back();  // E9
 
   const auto& rc = reach[last];
   v.present.assign(2 * kNumCombos, 0);
@@ -767,6 +787,10 @@ api::NavResult Navigator::navigate(const api::NodeQuery& q, uint32_t iteration) 
   std::vector<std::array<std::vector<float>, 2>> reach;
   if (solver_) reaches(*w, reach);
   if (q.with_line) r.line = line_headers(*w, reach);  // one walk, one reach pass (D35)
+  if (q.with_line && solver_ && (q.fields & api::kLineFreq)) {  // E9
+    const std::vector<double> f = line_freqs(*tree_, *w, reach);
+    for (size_t i = 0; i < r.line.size() && i < f.size(); ++i) r.line[i].line_freq = f[i];
+  }
   fill_node(*w, q, iteration, reach, r.node);
   r.node.status = r.status;
   return r;

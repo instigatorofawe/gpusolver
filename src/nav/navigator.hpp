@@ -147,6 +147,13 @@ class Navigator {
   // Pio id <-> canonical without a solve-specific state beyond the tree (convert_path).
   std::string to_pio(const std::string& path, api::Status& out) const;
 
+  // v0.2 (E9, gui_contracts.md §4.3-§4.4). node() / navigate() fill NodeHeader::line_freq when the query asks
+  // api::kLineFreq (needs a solver; -1 in tree-only mode). outline() lists the template tree under
+  // `from_path` (a template "X/B18/C/D*" or a concrete path, whose cards read as D*) in pre-order down to
+  // `depth` levels (< 0: all), at most api::kOutlineMaxNodes nodes; tree only, so it works without a solver
+  // (src/nav/outline.cpp).
+  api::TreeOutline outline(const std::string& from_path, int32_t depth) const;
+
   // Per-hand helpers (exposed for tests): solver-order vector of `seat` at a state -> 1326 display order.
   void scatter(const Walk& w, size_t state, int seat, const float* solver_order, float* out1326) const;
 

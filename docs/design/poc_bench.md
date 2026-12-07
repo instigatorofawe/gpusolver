@@ -28,9 +28,14 @@ setting; `ISO=0` exists for experiments). Spots S3 / S4 on QsJh2d / QsJh2h.
   rotated by one position each run so no contender always follows the same predecessor. Each config gets
   `WARMUP` (1) discarded short runs right before its first timed run (binary in page cache, Metal shader
   cache, rayon start-up).
-- **Median, min kept.** Median over `RUNS` (3) is the headline (robust to one disturbed run); min is shown
-  in parentheses and in `speedups.csv` (`*_min`) as the "best achievable" view. A target not reached in
-  some run makes the median `n/r` (not reached), never a silently shorter median.
+- **Median, min kept (and 2026-12-06/07 default measurement policy).** `tools/poc/poc_run.py` defaults to
+  `RUNS=3`, which is the **PoC record's setting**: for full PoC runs, the driver takes the median over 3 runs
+  as the headline (robust to one disturbed run) and keeps the min in parentheses and in `speedups.csv`
+  (`*_min`) as the "best achievable" view. A target not reached in some run makes the median `n/r` (not
+  reached), never a silently shorter median. **Project-wide default for new measurements (user decision
+  2026-12-06/07, PLAN.md §6):** pass `RUNS=1` (**one run per configuration by default**), and use repeated or
+  interleaved runs only when close to a decision threshold, when a number fails or looks disturbed, or when a
+  regression is suspected (`pfs_box.md` used 3 interleaved rounds on S3 and 1 run on S4).
 - **Best pfs per target.** PLAN §0 says "best of fp32 and compressed": we pick the faster median per
   (spot, flop, target), and name it in the verdict table.
 - **Machine guards.** Before each timed run the driver waits until the 1-minute load average is below
@@ -77,9 +82,14 @@ setting; `ISO=0` exists for experiments). Spots S3 / S4 on QsJh2d / QsJh2h.
 ## 3. Solver interface
 
 Ours: the `bench/solve` contract (flags as `bench/solve_ref.cpp` plus `--backend`, `--threads`,
-`--iso`/`--no-iso`, `--targets`, `--max-iters`, `--check-every`, `--fine-ratio`, `--chunk`, `--ring`; last
-stdout line `RESULT key=value ...`). The driver always passes the full spot explicitly (board, pot, stack,
-all six size strings, thresholds, both ranges), so it does not depend on the CLI's defaults.
+`--iso`/`--no-iso`, `--targets`, `--max-iters`, `--check-every`, `--fine-ratio`, `--chunk`, `--ring`, and
+since `eng_gpu_br.md`: `--check-rule predict|fine` (default `predict`; `tools/poc/poc_run.py` pins
+`--check-rule fine` so PoC comparisons keep their rule), `--predict-safety S` (default `0.5`), `--cpu-eval`
+(force CPU evaluation on CUDA), `--compare-eval` (evaluate every check on both paths); last stdout line
+`RESULT key=value ...`, which since `eng_gpu_br.md` also includes `check_rule`, `wall_s` (solve plus best
+responses), `w_<target>` (wall time including checks to each target), `gpu_eval`, and with `--compare-eval`
+`eval_cmp_br` / `eval_cmp_expl` / `eval_cmp_ev`). The driver always passes the full spot explicitly (board,
+pot, stack, all six size strings, thresholds, both ranges), so it does not depend on the CLI's defaults.
 
 **Optional keys `ev_oop`, `ev_ip`** (added by this track; not in the original contract): the root game
 values in chips under the final average strategies, i.e. the state when the run stops (first check at or

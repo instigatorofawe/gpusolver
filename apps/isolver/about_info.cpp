@@ -31,6 +31,7 @@ AboutInfo about_info() {
        ".isol compression — BSD-3-Clause (Copyright (c) Meta Platforms, Inc. and affiliates)"},
       {"nlohmann/json 3.11.3",
        "JSON parsing (vendored) — MIT (Copyright (c) 2013-2023 Niels Lohmann)"},
+      {"SQLite 3.54.1", "Solution library index (linked statically) — public domain"},
       {"Slint v1.19.1",
        "GUI toolkit (linked statically) — Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0 "
        "(Copyright © SixtyFPS GmbH; requires the \"About Slint\" attribution above)"},

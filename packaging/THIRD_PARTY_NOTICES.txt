@@ -20,6 +20,7 @@ Summary of Bundled Third-Party Components
 6. Slint v1.19.1             Slint Royalty-free License 2.0
                                                (source files: api/cpp/include/slint.h,
                                                 LICENSES/LicenseRef-Slint-Royalty-free-2.0.md)
+7. SQLite 3.54.1             Public domain     (source file: sqlite-src/sqlite3.c)
 
 Transitive Rust crates statically linked into isolver-gui through Slint are
 documented in THIRD_PARTY_NOTICES_RUST.txt when generated with
@@ -591,7 +592,22 @@ Unless required by law, SixtyFPS won't be liable for any direct, indirect, incid
 
 
 ==============================================================================
-7. Slint Transitive Rust Crates (THIRD_PARTY_NOTICES_RUST.txt)
+7. SQLite 3.54.1
+   Source: https://www.sqlite.org (amalgamation sqlite-amalgamation-3540100.zip)
+   Usage:  the solution library index (linked statically)
+   License: public domain (https://www.sqlite.org/copyright.html); header of sqlite3.c:
+==============================================================================
+
+The author disclaims copyright to this source code.  In place of
+a legal notice, here is a blessing:
+
+   May you do good and not evil.
+   May you find forgiveness for yourself and forgive others.
+   May you share freely, never taking more than you give.
+
+
+==============================================================================
+8. Slint Transitive Rust Crates (THIRD_PARTY_NOTICES_RUST.txt)
 ==============================================================================
 
 Slint's static library (libslint_cpp.a) is compiled from Rust sources via Cargo

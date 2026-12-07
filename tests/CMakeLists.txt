@@ -2,6 +2,7 @@ set(TEST_SOURCES
   test_main.cpp
   alloc_counter.cpp
   test_action_tree.cpp
+  test_hand_categories.cpp
   test_isomorphism.cpp
   test_ranges.cpp
   test_smoke.cpp

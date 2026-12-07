@@ -99,7 +99,7 @@ MemoryEstimate estimate_impl(const ActionTree& tree, std::array<int, 2> num_hand
   for (const TreeNode& n : tree.nodes()) {
     const int s = street_index(n.street);
     const size_t b = size_t(boards[s]), sb = size_t(scratch_boards[s]);
-    raw[int(ArrayKind::kRegret)] += sz.bytes(ArrayKind::kRegret, n) * b;
+    if (!opts.alias_regrets) raw[int(ArrayKind::kRegret)] += sz.bytes(ArrayKind::kRegret, n) * b;
     raw[int(ArrayKind::kCumStrategy)] += sz.bytes(ArrayKind::kCumStrategy, n) * b;
     raw[int(ArrayKind::kScratch)] += sz.bytes(ArrayKind::kScratch, n) * sb;
     m.scratch_by_kind[int(n.kind)] += sz.bytes(ArrayKind::kScratch, n) * sb;
@@ -309,6 +309,10 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
   mem_ = estimate_impl(tree, {num_hands(0), num_hands(1)}, counts, scratch_counts, opts_);
   size_t off = 0;
   for (int k = 0; k < kNumArrayKinds; ++k) {
+    // Aliased regrets (LayoutOptions::alias_regrets): the empty kRegret region starts where the cumulative
+    // strategy starts, and its blocks are laid out like the cumulative strategy's (same sizes), so every
+    // regret offset is the cumulative-strategy offset of the same instance.
+    const bool alias = opts_.alias_regrets && k == int(ArrayKind::kRegret);
     region_offset_[k] = off;
     size_t at = off;
     for (int s = 0; s < kNumStreets; ++s) {
@@ -326,6 +330,7 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
         at += street_bpb[k][s] * (cbeg[c + 1] - cbeg[c]);
       }
     }
+    if (alias) continue;  // 0 bytes; offsets equal the cumulative strategy's (computed from the same `off`)
     if (round_up(at - off, kArenaPageSize) != mem_.bytes[k]) bad("internal: layout and estimate disagree");
     off += mem_.bytes[k];
   }

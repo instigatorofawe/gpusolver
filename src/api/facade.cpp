@@ -1,4 +1,4 @@
-// gs::api facade: Job, Solution and Store over session::JobCore (C1 over C8). Every entry point is noexcept
+// gs::api facade: Job and Solution over session::JobCore (C1 over C8; Store: store_api.cpp). Every entry point is noexcept
 // and catches everything. The backend factory (registry.cpp) decides which engine runs behind a job: the HU
 // engine for "hu_postflop", the synthetic stub (src/api/stub) for the test ids.
 #include <atomic>
@@ -8,6 +8,8 @@
 #include <stdexcept>
 
 #include "api/internal.hpp"
+#include "api/v02_queries.hpp"
+#include "gsol/json.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "session/job_core.hpp"
 #include "session/query_queue.hpp"
@@ -48,6 +50,7 @@ struct Job::Impl {
   std::mutex mu;
   Solution* live = nullptr;  // cached live Solution of generation live_gen (holds one reference)
   uint64_t live_gen = 0;
+  std::string engine_id;
 };
 
 struct Solution::Impl {
@@ -60,6 +63,11 @@ struct Solution::Impl {
   session::QueryQueue queue;
   std::string spot, provenance;
   Capabilities caps;
+  // E9 outlines: true when the spot's own template tree is the solve's tree (the HU engine, live or loaded),
+  // so outline() reads it without the worker; false for the W0 stub (composed through the backend).
+  bool spot_tree_outline = false;
+  std::mutex tree_mu;
+  std::shared_ptr<const detail::SpotTree> tree;  // built on the first outline()
 
   Code run(uint64_t epoch, const std::function<void(session::SolveBackend&)>& fn) noexcept {
     if (core) return core->query(generation, epoch, fn);
@@ -82,6 +90,7 @@ Job* job_create(const std::string& engine_id, Status& out) noexcept {
     if (!core) return nullptr;
     Job* j = new Job();
     j->impl_->core = std::move(core);
+    j->impl_->engine_id = engine_id;
     return j;
   } catch (const std::bad_alloc&) {
     out = {Code::kOutOfMemory, "out of memory", ""};
@@ -93,6 +102,41 @@ Job* job_create(const std::string& engine_id, Status& out) noexcept {
 
 Status Job::build(const std::string& spot_json, const EngineOptions& o) noexcept {
   return guarded([&] { return impl_->core->build(spot_json, o); });
+}
+// Continuing a Full save (E7b, gui_contracts.md §4.5): a Build whose engine options name the file
+// ("_resume_file", read by the HU backend); the file's spot is the build's spot. The header is checked here,
+// so a file that is not a Full save (or not a gs.sol/1 file) answers at once and the job keeps its state.
+Status Job::build_from_file(const std::string& file, const EngineOptions& o) noexcept {
+  return guarded([&]() -> Status {
+    detail::SolHeader h;
+    Status st = detail::read_sol_header(file, h);
+    if (!st.ok()) return st;
+    solfile::json::Value header;
+    try {
+      header = solfile::json::parse(h.header_json);
+    } catch (const solfile::json::ParseError& e) {
+      return {Code::kFormat, std::string("gs.sol: header is not JSON: ") + e.what(), ""};
+    }
+    const solfile::json::Value* mode = header.find("save_mode");
+    const std::string m = mode && mode->is_string() ? mode->as_string() : std::string("standard");
+    if (m != "full")
+      return {Code::kUnsupported, "only Full saves can continue solving (this file is " + m + ")", ""};
+    const solfile::json::Value* spot = header.find("spot");
+    if (!spot || !spot->is_object()) return {Code::kFormat, "gs.sol: header has no spot", ""};
+    solfile::json::Value eo = solfile::json::Value::object();
+    if (!o.engine_json.empty()) {
+      try {
+        eo = solfile::json::parse(o.engine_json);
+      } catch (const solfile::json::ParseError& e) {
+        return {Code::kInvalidArgument, std::string("engine options: ") + e.what(), ""};
+      }
+      if (!eo.is_object()) return {Code::kInvalidArgument, "engine options: a JSON object is required", ""};
+    }
+    eo.set("_resume_file", solfile::json::Value::string(file));
+    EngineOptions opts = o;
+    opts.engine_json = solfile::json::canonical(eo);
+    return impl_->core->build(solfile::json::canonical(*spot), opts);
+  });
 }
 Status Job::go(const Targets& t) noexcept {
   return guarded([&] { return impl_->core->go(t); });
@@ -122,6 +166,7 @@ Solution* Job::solution() noexcept {
       Solution* s = new Solution();
       s->impl_->core = impl_->core;
       s->impl_->generation = gen;
+      s->impl_->spot_tree_outline = impl_->engine_id == "hu_postflop";
       impl_->live = s;
       impl_->live_gen = gen;
     }
@@ -164,13 +209,19 @@ std::string Solution::provenance_json() const noexcept {
   }
 }
 Capabilities Solution::capabilities() const noexcept {
-  return impl_->core ? impl_->core->capabilities() : impl_->caps;
+  Capabilities c = impl_->core ? impl_->core->capabilities() : impl_->caps;
+  c.runouts = true;  // E9: runouts() works over every backend (v02_queries.cpp)
+  return c;
 }
 
 NavResult Solution::navigate(const NodeQuery& q) noexcept {
   NavResult r;
   try {
-    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) { r = b.navigate(q); });
+    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) {
+      r = b.navigate(q);
+      // E9: line_freq for a backend that does not compute it (the HU navigator does), same round trip.
+      if ((q.fields & kLineFreq) && r.status.ok() && r.node.header.line_freq < 0) detail::fill_line_freq(b, q.path, r);
+    });
     if (c != Code::kOk) r = NavResult{{c, code_message(c), q.path}, {}, {}};
     r.node.status = r.status;
   } catch (...) {
@@ -193,7 +244,10 @@ LineResult Solution::line(const std::string& path) noexcept {
 NodeView Solution::node(const NodeQuery& q) noexcept {
   NodeView r;
   try {
-    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) { r = b.node(q); });
+    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) {
+      r = b.node(q);
+      if ((q.fields & kLineFreq) && r.status.ok() && r.header.line_freq < 0) detail::fill_line_freq(b, q.path, r);
+    });
     if (c != Code::kOk) {
       r = NodeView{};
       r.status = {c, code_message(c), q.path};
@@ -218,25 +272,126 @@ ChanceView Solution::chance(const std::string& path) noexcept {
   return r;
 }
 
-RunoutReport Solution::runouts(const std::string& path_template, uint32_t) noexcept {
+RunoutReport Solution::runouts(const std::string& path_template, uint32_t fields) noexcept {
+  RunoutQuery q;
+  try {
+    q.path_template = path_template;
+  } catch (...) {
+    RunoutReport r;
+    r.status.code = Code::kOutOfMemory;
+    return r;
+  }
+  q.fields = fields;
+  return runouts(q);
+}
+
+// E9 (gui_contracts.md §4.3): one worker round trip (live and running: at the next batch boundary), composed
+// from the backend's own queries (v02_queries.cpp); the watermark is checked before and between cards.
+RunoutReport Solution::runouts(const RunoutQuery& q) noexcept {
   RunoutReport r;
   try {
-    r.template_path = path_template;
-    r.status = {Code::kUnsupported, "runout reports are v0.2 (E9)", ""};
+    r.template_path = q.path_template;
+    auto cancelled = [&]() noexcept { return q.epoch != 0 && q.epoch < cancel_watermark(); };
+    if (cancelled()) {
+      r.status = {Code::kCancelled, code_message(Code::kCancelled), q.path_template};
+      return r;
+    }
+    Status err;
+    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) {
+      try {
+        r = detail::runout_report(b, q, cancelled);
+      } catch (const std::bad_alloc&) {
+        err = {Code::kOutOfMemory, "out of memory", q.path_template};
+      } catch (const std::exception& e) {
+        err = {Code::kInternal, e.what(), q.path_template};
+      }
+    });
+    if (c != Code::kOk) err = {c, code_message(c), q.path_template};
+    if (!err.ok()) {
+      r = RunoutReport{};
+      r.template_path = q.path_template;
+      r.status = std::move(err);
+    }
+  } catch (const std::bad_alloc&) {
+    r = RunoutReport{};
+    r.status = {Code::kOutOfMemory, "out of memory", ""};
   } catch (...) {
-    r.status.code = Code::kInternal;
+    r = RunoutReport{};
+    r.status = {Code::kInternal, "runouts failed", ""};
   }
   return r;
 }
 
-TreeOutline Solution::outline(const std::string&, int32_t) noexcept {
+namespace {
+TreeOutline failed_outline(const std::string& from_path, Status st) noexcept {
   TreeOutline r;
-  r.status.code = Code::kUnsupported;
+  r.status.code = st.code;
   try {
-    r.status.message = "tree outline is v0.2 (E9)";
+    r.status = std::move(st);
+    r.from_path = from_path;
   } catch (...) {
   }
   return r;
+}
+}  // namespace
+
+// E9 (gui_contracts.md §4.4): the HU engine's outline is the spot's template tree, read on the caller's thread
+// (no worker round trip, so it never waits for a batch); the stub's is composed through its backend.
+TreeOutline Solution::outline(const std::string& from_path, int32_t depth) noexcept {
+  try {
+    if (!impl_->spot_tree_outline) {
+      TreeOutline r;
+      const Code c = impl_->run(0, [&](session::SolveBackend& b) { r = detail::compose_outline(b, from_path, depth); });
+      if (c != Code::kOk) return failed_outline(from_path, {c, code_message(c), from_path});
+      return r;
+    }
+    auto live_ok = [&] {
+      return !impl_->core ||
+             (impl_->core->generation() == impl_->generation && session::solution_available(impl_->core->state()));
+    };
+    std::shared_ptr<const detail::SpotTree> t;
+    {
+      std::lock_guard lk(impl_->tree_mu);
+      if (!impl_->tree) {
+        if (!live_ok()) return failed_outline(from_path, {Code::kStale, code_message(Code::kStale), from_path});
+        const std::string spot = spot_json();
+        // A rebuild accepted between the check above and the read bumps the generation (monotonic) and may
+        // already have cleared or replaced the core's spot text: check again, so the text is known to belong
+        // to impl_->generation, and never cache a tree built from another generation's (or an empty) spot.
+        if (!live_ok()) return failed_outline(from_path, {Code::kStale, code_message(Code::kStale), from_path});
+        Status st;
+        std::shared_ptr<const detail::SpotTree> built = detail::spot_tree(spot, st);
+        if (!built) return failed_outline(from_path, st);
+        impl_->tree = std::move(built);
+      }
+      t = impl_->tree;
+    }
+    if (!live_ok()) return failed_outline(from_path, {Code::kStale, code_message(Code::kStale), from_path});
+    return t->nav->outline(from_path, depth);
+  } catch (const std::bad_alloc&) {
+    return failed_outline(from_path, {Code::kOutOfMemory, "out of memory", ""});
+  } catch (const std::exception& e) {
+    return failed_outline(from_path, {Code::kInternal, e.what(), ""});
+  } catch (...) {
+    return failed_outline(from_path, {Code::kInternal, "outline failed", ""});
+  }
+}
+
+TreeOutline spot_outline(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept {
+  try {
+    Status st;
+    const std::shared_ptr<const detail::SpotTree> t = detail::spot_tree(spot_json, st);
+    if (!t) return failed_outline(from_path, st);
+    return t->nav->outline(from_path, depth);
+  } catch (const std::bad_alloc&) {
+    return failed_outline(from_path, {Code::kOutOfMemory, "out of memory", ""});
+  } catch (const std::invalid_argument& e) {
+    return failed_outline(from_path, {Code::kInvalidArgument, e.what(), ""});
+  } catch (const std::exception& e) {
+    return failed_outline(from_path, {Code::kInternal, e.what(), ""});
+  } catch (...) {
+    return failed_outline(from_path, {Code::kInternal, "spot_outline failed", ""});
+  }
 }
 
 std::string Solution::canonical_path(const std::string& any_form, Status& out) noexcept {
@@ -273,19 +428,23 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     detail::SolHeader h;
     out = detail::read_sol_header(file, h);
     if (!out.ok()) return nullptr;
-    if (load_mode != 0) {
+    // kLoadBrowseOnly (gui_contracts.md §4.5, E7b): the HU loader allocates no regret region; the stub opens as
+    // kLoadDefault (the flag is a hint).
+    if (load_mode != kLoadDefault && load_mode != kLoadBrowseOnly) {
       out = {Code::kUnsupported, "load_mode " + std::to_string(load_mode) + " is not supported", ""};
       return nullptr;
     }
-    auto backend = detail::open_backend(h, out);
+    auto backend = detail::open_backend(h, out, load_mode == kLoadBrowseOnly);
     if (!backend) return nullptr;
     Solution* s = new Solution();
     s->impl_->spot = backend->spot_json();
     s->impl_->provenance = backend->provenance_json();
     s->impl_->caps = backend->capabilities();
-    s->impl_->caps.resumable = false;  // Standard files cannot be continued (gui.md §2.2)
+    // resumable: only a Full file continues (Job::build_from_file); Standard files never do (gui.md §2.2).
+    if (detail::json_raw_value(h.header_json, "save_mode") != "\"full\"") s->impl_->caps.resumable = false;
     s->impl_->backend = std::move(backend);
     s->impl_->queue.set_inline(true);
+    s->impl_->spot_tree_outline = !detail::is_stub_file(h);
     return s;
   } catch (const std::bad_alloc&) {
     out = {Code::kOutOfMemory, "out of memory opening " + file, ""};
@@ -306,6 +465,16 @@ SolutionProbe probe_solution(const std::string& file) noexcept {
     p.header_json = h.header_json;
     p.open_bytes = detail::open_bytes_estimate(h);
     p.fits_ram = p.open_bytes < uint64_t(0.7 * double(detail::physical_memory()));
+    // E7b: the arena without the regret region (gui_contracts.md §4.5).
+    p.browse_bytes = detail::open_bytes_estimate(h, true);
+    p.browse_fits_ram = p.browse_bytes < uint64_t(0.7 * double(detail::physical_memory()));
+    auto str = [&](const char* key) {
+      std::string v = detail::json_raw_value(h.header_json, key);
+      return v.size() >= 2 && v.front() == '"' && v.back() == '"' ? v.substr(1, v.size() - 2) : std::string();
+    };
+    p.solution_id = str("solution_id");
+    p.save_mode = str("save_mode");
+    p.resumable = p.save_mode == "full";
   } catch (const std::bad_alloc&) {
     p.status = {Code::kOutOfMemory, "out of memory", ""};
   } catch (const std::exception& e) {  // the stored spot or tree cannot be rebuilt (E7a)
@@ -316,41 +485,6 @@ SolutionProbe probe_solution(const std::string& file) noexcept {
   }
   return p;
 }
-
-// ---------------------------------------------------------------------------------------------------------
-// Store (v0.2): opens, then every operation is kUnsupported until E7b.
-// ---------------------------------------------------------------------------------------------------------
-struct Store::Impl {
-  std::atomic<int32_t> rc{1};
-  std::string root;
-};
-Store::Store() : impl_(new Impl) {}
-Store::~Store() { delete impl_; }
-
-Store* store_open(const std::string& library_root, Status& out) noexcept {
-  try {
-    out = {};
-    Store* s = new Store();
-    s->impl_->root = library_root;
-    return s;
-  } catch (...) {
-    out = {Code::kOutOfMemory, "store_open failed", ""};
-    return nullptr;
-  }
-}
-std::string Store::list_json(const std::string&) noexcept {
-  try {
-    return R"({"records":[],"status":"unsupported"})";
-  } catch (...) {
-    return {};
-  }
-}
-Status Store::add_file(const std::string&) noexcept { return {Code::kUnsupported, "the library index is v0.2", ""}; }
-Status Store::rescan() noexcept { return {Code::kUnsupported, "the library index is v0.2", ""}; }
-Status Store::set_tags(const std::string&, const StringVec&) noexcept {
-  return {Code::kUnsupported, "the library index is v0.2", ""};
-}
-Status Store::remove(const std::string&, bool) noexcept { return {Code::kUnsupported, "the library index is v0.2", ""}; }
 
 }  // namespace gs::api
 
@@ -367,11 +501,5 @@ void gs_api_solution_retain(gs::api::Solution* s) noexcept {
   if (s) s->impl_->rc.fetch_add(1, std::memory_order_relaxed);
 }
 void gs_api_solution_release(gs::api::Solution* s) noexcept {
-  if (s && s->impl_->rc.fetch_sub(1, std::memory_order_acq_rel) == 1) delete s;
-}
-void gs_api_store_retain(gs::api::Store* s) noexcept {
-  if (s) s->impl_->rc.fetch_add(1, std::memory_order_relaxed);
-}
-void gs_api_store_release(gs::api::Store* s) noexcept {
   if (s && s->impl_->rc.fetch_sub(1, std::memory_order_acq_rel) == 1) delete s;
 }

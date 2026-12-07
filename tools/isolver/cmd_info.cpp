@@ -12,7 +12,7 @@ namespace isolver {
 namespace {
 
 const char* const kHelp =
-    "usage: isolver info FILE.isol [--json] [--open]\n"
+    "usage: isolver info FILE.isol [--json] [--open [--browse-only]]\n"
     "\n"
     "Shows a solution file's header: spot, engine settings, iterations, exploitability and EVs, and the memory\n"
     "opening it needs. Reads the header only, unless --open.\n"
@@ -21,6 +21,7 @@ const char* const kHelp =
     "  --json        machine-readable report on stdout (the whole header, plus the probe results)\n"
     "  --open        also load the solution (as the GUI does: rebuilds and checks the tree, allocates the\n"
     "                arena) and show the root strategy and EVs\n"
+    "  --browse-only with --open: open for browsing only (no regret region: less memory, never continued)\n"
     "  -h, --help    show this help\n"
     "\n"
     "Exit codes: 0 ok, 1 not a readable gs.sol/1 file (or --open failed), 2 usage error.\n";
@@ -35,10 +36,10 @@ struct SolRef {
 };
 
 // The root node of the loaded solution: actor, actions with range frequencies, seat EVs.
-ojson open_root(const std::string& file) {
+ojson open_root(const std::string& file, bool browse_only) {
   gs::api::Status st;
   SolRef s;
-  s.p = gs::api::solution_open(file, 0, st);
+  s.p = gs::api::solution_open(file, browse_only ? gs::api::kLoadBrowseOnly : gs::api::kLoadDefault, st);
   if (!s.p) throw Failure("open " + file + ": " + status_text(st));
   gs::api::NodeQuery q;
   q.path = "-";
@@ -48,6 +49,8 @@ ojson open_root(const std::string& file) {
   if (!v.status.ok()) throw Failure("open " + file + ": root: " + status_text(v.status));
   ojson r;
   r["memory_bytes"] = s.p->memory_bytes();
+  r["browse_only"] = browse_only;
+  r["resumable"] = s.p->capabilities().resumable;
   r["iteration"] = v.iteration;
   const int actor = v.header.actor;
   r["actor"] = actor >= 0 && size_t(actor) < v.seats.size() ? v.seats[size_t(actor)].id : std::string();
@@ -76,7 +79,7 @@ std::string str(const ojson& j, const char* key) {
 }  // namespace
 
 int cmd_info(int argc, char** argv, int first) {
-  const Args a = parse_args("info", argc, argv, first, {{"json", false}, {"open", false}});
+  const Args a = parse_args("info", argc, argv, first, {{"json", false}, {"open", false}, {"browse-only", false}});
   if (a.help) {
     std::fputs(kHelp, stdout);
     return kExitOk;
@@ -90,13 +93,17 @@ int cmd_info(int argc, char** argv, int first) {
   const ojson h = ojson::parse(pr.header_json, nullptr, false);
   if (h.is_discarded() || !h.is_object()) throw Failure(file + ": the header is not a JSON object");
   ojson root;
-  if (a.flag("open")) root = open_root(file);
+  if (a.flag("browse-only") && !a.flag("open")) throw UsageError("info", "--browse-only needs --open");
+  if (a.flag("open")) root = open_root(file, a.flag("browse-only"));
 
   if (a.flag("json")) {
     ojson r;
     r["file"] = file;
     r["open_bytes"] = pr.open_bytes;
     r["fits_ram"] = pr.fits_ram;
+    r["browse_bytes"] = pr.browse_bytes;
+    r["browse_fits_ram"] = pr.browse_fits_ram;
+    r["resumable"] = pr.resumable;
     r["header"] = h;
     if (!root.is_null()) r["root"] = root;
     std::printf("%s\n", r.dump(2).c_str());
@@ -144,6 +151,9 @@ int cmd_info(int argc, char** argv, int first) {
                 str(h["layout"], "quant").c_str());
   std::printf("  open needs    %s (%s)\n", fmt_bytes(pr.open_bytes).c_str(),
               pr.fits_ram ? "fits in memory" : "does NOT fit in memory");
+  std::printf("  browse needs  %s (%s)%s\n", fmt_bytes(pr.browse_bytes).c_str(),
+              pr.browse_fits_ram ? "fits in memory" : "does NOT fit in memory",
+              pr.resumable ? "; a Full save: isolver solve --continue resumes it" : "");
   if (!root.is_null()) {
     std::printf("  root          %s to act:", root["actor"].get<std::string>().c_str());
     for (const ojson& act : root["actions"])

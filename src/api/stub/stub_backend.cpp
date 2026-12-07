@@ -11,6 +11,7 @@
 #include "api/stub/stub_game.hpp"
 #include "gpusolver/cards.hpp"
 #include "gpusolver/combos.hpp"
+#include "gpusolver/hand_categories.hpp"
 
 namespace gs::api::stub {
 
@@ -171,7 +172,7 @@ class StubBackend final : public session::SolveBackend {
       return r;
     }
     // The stub writes a header-only gs.sol/1 file (no sections): enough for probe_solution and recents.
-    const std::string header = R"({"schema":"gs.sol/1","solution_id":")" + ctx.solution_id +
+    const std::string header = R"({"schema":"gs.sol/1","save_mode":"standard","solution_id":")" + ctx.solution_id +
                                R"(","stub":true,"spot":)" + spot_json_ + R"(,"provenance":)" + provenance_json() +
                                R"(,"sections":[]})";
     std::ofstream f(file, std::ios::binary);
@@ -279,6 +280,7 @@ class StubBackend final : public session::SolveBackend {
     v.iteration = iteration_;
     v.values_iteration = values_iteration_;
     v.values_stale = values_iteration_ < iteration_;
+    if (q.fields & kCategories) classify_into(v.header.board, v.made_category, v.draw_flags);  // E6
     const int A = int(v.header.actions.size());
     std::vector<float> rch(2 * kNumCombos);
     for (int p = 0; p < 2; ++p) reach(w, last, p, rch.data() + p * kNumCombos);

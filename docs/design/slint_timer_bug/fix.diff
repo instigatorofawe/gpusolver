@@ -1,0 +1,25 @@
+diff --git a/internal/core/timers.rs b/internal/core/timers.rs
+index 2f30176..4aff342 100644
+--- a/internal/core/timers.rs
++++ b/internal/core/timers.rs
+@@ -416,10 +416,18 @@ pub(crate) fn activate_expired(timers: &RefCell<Self>, now: Instant) -> bool {
+ 
+                 // have to release the borrow on `timers` before invoking the callback,
+                 // so here we temporarily move the callback out of its permanent place
+-                core::mem::replace(
++                let callback = core::mem::replace(
+                     &mut timers.timers[active_timer.id].callback,
+                     CallbackVariant::Empty,
+-                )
++                );
++                // An earlier callback of this pass dropped this timer: skip it.
++                if timers.timers[active_timer.id].removed {
++                    timers.timers.remove(active_timer.id);
++                    drop(timers); // dropping the callback may drop other timers
++                    drop(callback);
++                    continue;
++                }
++                callback
+             };
+ 
+             match callback {

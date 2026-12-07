@@ -1,15 +1,19 @@
 // gs::api poker services (poker.hpp). Ranges and class tables are real (range.hpp, combos.hpp); sizes,
-// check_spot and Pio configuration text live in spot_api.cpp (E4); classify_board is v0.2 (E6).
+// check_spot and Pio configuration text live in spot_api.cpp (E4); classify_board is the E6 classifier
+// (src/core/hand_categories.cpp) with the W1 table (categories.cpp).
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <new>
 #include <stdexcept>
+#include <string>
 
 #include "api/internal.hpp"
 #include "api/stub/stub_backend.hpp"
 #include "api/stub/stub_game.hpp"
 #include "gpusolver/api/poker.hpp"
 #include "gpusolver/combos.hpp"
+#include "gpusolver/hand_categories.hpp"
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/tree_config.hpp"
@@ -106,12 +110,38 @@ std::string convert_path(const std::string& spot_json, const std::string& path, 
   return {};
 }
 
-Categories classify_board(const I32Vec&) noexcept {
+Categories classify_board(const I32Vec& board) noexcept {
   Categories c;
-  c.status.code = Code::kUnsupported;
   try {
-    c.status.message = "hand categories are v0.2 (E6)";
+    if (board.size() < 3 || board.size() > 5) {
+      c.status = {Code::kInvalidArgument, "a board has 3 to 5 cards", ""};
+      return c;
+    }
+    CardMask seen = 0;
+    for (int32_t card : board) {
+      if (card < 0 || card >= kNumCards) {
+        c.status = {Code::kInvalidArgument, "board card outside 0-51", std::to_string(card)};
+        return c;
+      }
+      if (seen & card_bit(Card(card))) {
+        c.status = {Code::kInvalidArgument, "repeated board card", card_string(Card(card))};
+        return c;
+      }
+      seen |= card_bit(Card(card));
+    }
+    classify_into(board, c.made, c.draws);
+    c.draw_class.resize(c.made.size());
+    for (size_t i = 0; i < c.made.size(); ++i)
+      c.draw_class[i] = c.made[i] == kNoCategory ? kNoCategory : uint8_t(draw_class_of(c.draws[i]));
+    const CategoryDefs defs = category_defs();
+    for (const CategoryDef& d : defs.made) c.made_names.push_back(d.key);
+    for (const CategoryDef& d : defs.draw_flags) c.draw_names.push_back(d.key);
+  } catch (const std::bad_alloc&) {
+    c = Categories{};
+    c.status.code = Code::kOutOfMemory;
   } catch (...) {
+    c = Categories{};
+    c.status.code = Code::kInternal;
   }
   return c;
 }

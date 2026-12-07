@@ -1,6 +1,7 @@
 #include "session/hu_backend.hpp"
 
 #include <cstdio>
+#include <optional>
 #include <stdexcept>
 
 #include "gpusolver/build_info.hpp"
@@ -11,6 +12,7 @@
 #include "gpusolver/solver_hybrid.hpp"  // GPUSOLVER_HAS_GPU_DEVICE
 #include "gpusolver/thread_pool.hpp"
 #include "gsol/hu_solution.hpp"
+#include "gsol/summaries.hpp"
 #include "session/json_lite.hpp"
 #include "spot/spot.hpp"
 
@@ -50,8 +52,26 @@ ThreadQos HuBackend::qos_for(api::Performance perf) {
 void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const LogFn& log) {
   nav_.reset();  // queries (hu_queries.cpp): the old tree and solver go below
   set_phase("tree");
-  spot_ = opts_.compile(req.spot_json);
   eopt_ = parse_hu_engine_options(req.options.engine_json);
+  parent_solution_id_.clear();
+  // Continuing a Full save (Job::build_from_file, E7b): the file's spot and isomorphism, checked like a load.
+  std::optional<solfile::FileInfo> resume;
+  if (!eopt_.resume_file.empty()) {
+    resume = solfile::read_info(eopt_.resume_file);
+    const solfile::json::Value* mode = resume->header.find("save_mode");
+    if (!mode || !mode->is_string() || mode->as_string() != "full")
+      throw std::invalid_argument("not a Full save (save_mode " +
+                                  (mode && mode->is_string() ? mode->as_string() : std::string("standard")) +
+                                  "): only Full saves can continue solving");
+    eopt_.isomorphism = resume->header["layout"]["isomorphism"].as_bool("layout.isomorphism");
+    if (const solfile::json::Value* id = resume->header.find("solution_id"); id && id->is_string())
+      parent_solution_id_ = id->as_string();
+    const solfile::json::Value* sp = resume->header.find("spot");
+    if (!sp || !sp->is_object()) throw solfile::FormatError("gs.sol: header has no spot");
+    spot_ = opts_.compile(solfile::json::canonical(*sp));
+  } else {
+    spot_ = opts_.compile(req.spot_json);
+  }
   for (const std::string& w : spot_.warnings) log("Warning: " + w);
   tree_ = std::make_unique<ActionTree>(spot_.config);
   std::array<PrivateHands, 2> hands;
@@ -61,6 +81,7 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
       throw std::invalid_argument("/ranges/" + spot_.seat_ids[size_t(p)] + ": no combo left on this board");
   }
 
+  if (resume) solfile::verify_tree_and_hands(*resume, *tree_, hands);
   {
     // Tree statistics before the (possibly multi-second) allocation; the river board count is the layout's
     // (canonical boards with isomorphism), enumerated without building the solver.
@@ -85,6 +106,12 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
     log("Warning: could not set the solver's thread priority");
   const int threads = req.options.threads;  // 0 = all cores
   std::string fallback;
+  if (resume && eopt_.backend == "hybrid") {
+    // The hybrid backend cannot restore a solver state (its river shards and iteration counter live in
+    // src/hybrid); the state is backend-neutral, so the continuation runs on cpu (docs/design/v02_e7b.md §2).
+    log("Continuing a Full save on cpu (the hybrid backend cannot restore solver state)");
+    eopt_.backend = "cpu";
+  }
 #if GPUSOLVER_HAS_GPU_DEVICE
   bool hybrid = eopt_.backend == "hybrid";
   if (hybrid && !backend_given(req.options.engine_json)) {  // automatic choice (spot::auto_backend)
@@ -133,7 +160,17 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
     o.use_isomorphism = eopt_.isomorphism;
     o.num_threads = threads;
     o.qos = qos;
-    solver_ = std::make_unique<CpuSolver>(*tree_, spot_.board, hands, o);
+    auto cpu = std::make_unique<CpuSolver>(*tree_, spot_.board, hands, o);
+    if (resume) {
+      solfile::verify_boards(*resume, *tree_, cpu->layout());
+      const uint32_t it = solfile::state_iteration(*resume);
+      solfile::load_state(*resume, *tree_, cpu->layout(), cpu->state_arena());
+      cpu->set_iterations(it);
+      char buf[160];
+      std::snprintf(buf, sizeof buf, "Restored the solver state at iteration %u", it);
+      log(buf);
+    }
+    solver_ = std::move(cpu);
     gpu_ = false;
   }
   backend_name_ = solver_->backend();
@@ -154,7 +191,7 @@ api::Capabilities HuBackend::capabilities() const {
   c.exploitability = true;
   c.resumable = true;
   c.isomorphism = eopt_.isomorphism;
-  c.save_modes = 1u << uint32_t(api::SaveMode::kStandard);
+  c.save_modes = (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kFull));
   return c;
 }
 
@@ -167,6 +204,7 @@ std::string HuBackend::provenance_json() const {
   std::string s = "{\"engine\":\"hu_postflop\",\"version\":" + json::quote(build_info()) +
                   ",\"backend\":" + json::quote(backend_name_) + ",\"options\":" + options_json();
   if (solver_) s += ",\"iterations\":" + std::to_string(solver_->iterations());
+  if (!parent_solution_id_.empty()) s += ",\"parent_solution_id\":" + json::quote(parent_solution_id_);
   return s + "}";
 }
 
@@ -178,8 +216,28 @@ api::SaveResult HuBackend::save(const std::string& file, api::SaveMode mode, con
     r.status = {api::Code::kInvalidArgument, "nothing to save: no solve", ""};
     return r;
   }
+  solfile::SaveExtras extras;
+  extras.parent_solution_id = parent_solution_id_;
+  if (mode == api::SaveMode::kFull) extras.state = state_arena();
+  try {
+    // Optional summaries and values (gsol_format.md §4.6), from the stopped solve's last value pass.
+    extras.optional = solfile::optional_sections(*this, *solver_, values_.get(), solver_->iterations());
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (const std::exception&) {  // the optional sections never block a save
+    extras.optional.clear();
+  }
   return solfile::save_solve(file, mode, *solver_, eopt_.isomorphism, spot_.spot_json,
-                             spot::spot_key_v1(spot_.spot_json), ctx, backend_name_, options_json());
+                             spot::spot_key_v1(spot_.spot_json), ctx, backend_name_, options_json(), extras);
+}
+
+const Arena* HuBackend::state_arena() const {
+  if (const auto* c = dynamic_cast<const CpuSolver*>(solver_.get())) return &c->arena();
+#if GPUSOLVER_HAS_GPU_DEVICE
+  // HybridSolver::arena() copies the device's river shards back first (CUDA); Metal works in place.
+  if (const auto* h = dynamic_cast<const HybridSolver*>(solver_.get())) return &h->arena();
+#endif
+  return nullptr;
 }
 
 void HuBackend::set_performance(api::Performance perf, int32_t threads) {

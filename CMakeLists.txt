@@ -133,6 +133,7 @@ add_library(gpusolver_core STATIC
   src/core/action_tree.cpp
   src/core/arena.cpp
   src/core/build_info.cpp
+  src/core/hand_categories.cpp
   src/core/isomorphism.cpp
   src/core/node_values.cpp
   src/core/pfs_ref.cpp

@@ -36,6 +36,9 @@ struct HuEngineOptions {
   bool isomorphism = true;
   double gpu_fraction = -1;        // hybrid: < 0 = default
   bool test_fail_hybrid = false;   // "_test_fail_hybrid": tests of the hybrid -> cpu fallback
+  // "_resume_file" (internal, set by Job::build_from_file, gui_contracts.md §4.5): continue the Full save at this
+  // path instead of starting from zero; the file's spot and isomorphism win over the request's.
+  std::string resume_file;
 };
 HuEngineOptions parse_hu_engine_options(const std::string& engine_json);
 

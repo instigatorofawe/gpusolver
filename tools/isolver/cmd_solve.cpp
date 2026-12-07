@@ -23,6 +23,7 @@ namespace {
 
 const char* const kHelp =
     "usage: isolver solve SPOT -o OUT.isol [options]\n"
+    "       isolver solve --continue FULL.isol -o OUT.isol [options]\n"
     "\n"
     "Solves a gs.spot/1 file (or an .ispot document, whose engine options and targets are the defaults;\n"
     "'-' reads stdin) and saves the solution. Progress goes to stderr. Ctrl-C stops at the next batch\n"
@@ -39,7 +40,10 @@ const char* const kHelp =
     "  --threads N           worker threads (default 0 = all cores)\n"
     "  --perf P              background, balanced (default) or max: thread priority\n"
     "  --no-isomorphism      solve without suit isomorphism\n"
-    "  --save MODE           standard (default); full, no-rivers and no-turns are not available yet\n"
+    "  --save MODE           standard (default) or full (also the solver state, so --continue can resume\n"
+    "                        it; much larger); no-rivers and no-turns are not available yet\n"
+    "  --continue FILE       resume a Full save instead of solving a spot: the file's spot and isomorphism,\n"
+    "                        the iteration count goes on (--max-iters counts from the start); cpu backend\n"
     "  -q, --quiet           only errors and the backend fallback note\n"
     "  -v, --verbose         the engine's full log, including every exploitability measurement\n"
     "  -h, --help            show this help\n"
@@ -132,6 +136,7 @@ int cmd_solve(int argc, char** argv, int first) {
                              {"threads", true},
                              {"perf", true},
                              {"save", true},
+                             {"continue", true},
                              {"no-isomorphism", false},
                              {"quiet", false, "-q"},
                              {"verbose", false, "-v"}});
@@ -139,7 +144,9 @@ int cmd_solve(int argc, char** argv, int first) {
     std::fputs(kHelp, stdout);
     return kExitOk;
   }
-  if (a.positional.size() != 1)
+  const auto cont = a.get("continue");
+  if (cont && !a.positional.empty()) throw UsageError("solve", "--continue replaces the spot file");
+  if (!cont && a.positional.size() != 1)
     throw UsageError("solve", a.positional.empty() ? "missing the spot file" : "expected one spot file");
   const auto out = a.get("output");
   if (!out || out->empty()) throw UsageError("solve", "missing -o OUT.isol");
@@ -147,7 +154,7 @@ int cmd_solve(int argc, char** argv, int first) {
   const bool quiet = a.flag("quiet"), verbose = a.flag("verbose") && !quiet;
 
   // Settings: defaults < .ispot document < flags. Flags are validated before any work.
-  const std::string file = a.positional[0];
+  const std::string file = cont ? *cont : a.positional[0];
   SolveSettings s;
   std::optional<std::string> backend;
   if (const auto v = a.get("backend")) backend = parse_backend("solve", *v);
@@ -162,8 +169,18 @@ int cmd_solve(int argc, char** argv, int first) {
   if (const auto v = a.get("perf")) perf = parse_perf("solve", *v);
   if (const auto v = a.get("save")) s.save_mode = parse_save_mode("solve", *v);
 
-  const std::string text = read_input(file);
-  const DiagnosticVec doc_errors = apply_spotdoc_defaults(text, s);
+  std::string text;
+  DiagnosticVec doc_errors;
+  if (cont) {
+    // A Full save: the probe (header only) gives the spot and the memory; the build checks the rest.
+    const SolutionProbe pr = probe_solution(file);
+    if (!pr.status.ok()) throw Failure(file + ": " + status_text(pr.status));
+    if (!pr.resumable) throw Failure(file + ": not a Full save (save mode " + pr.save_mode + "); nothing to continue");
+    s.backend = "cpu";  // continuing restores into the cpu backend (the engine says so for hybrid)
+  } else {
+    text = read_input(file);
+    doc_errors = apply_spotdoc_defaults(text, s);
+  }
   if (backend) s.backend = *backend;
   if (a.flag("no-isomorphism")) s.isomorphism = false;
   if (target) s.targets.target_metric = *target;
@@ -173,24 +190,28 @@ int cmd_solve(int argc, char** argv, int first) {
   if (perf) s.perf = *perf;
   const EngineOptions eo = engine_options(s);
 
-  // Check first: diagnostics with their JSON pointers, before anything is allocated.
-  const SpotCheck chk = check_spot(text);
-  const int errors = print_diagnostics(file, chk.diagnostics, !quiet, false) +
-                     print_diagnostics(file, doc_errors, false, false);
-  if (!chk.status.ok() && errors == 0) print_error(file + ": " + status_text(chk.status));
-  if (!chk.status.ok() || errors > 0) throw Failure(file + ": invalid spot");
+  if (cont) {
+    check_writable(*out);
+  } else {
+    // Check first: diagnostics with their JSON pointers, before anything is allocated.
+    const SpotCheck chk = check_spot(text);
+    const int errors = print_diagnostics(file, chk.diagnostics, !quiet, false) +
+                       print_diagnostics(file, doc_errors, false, false);
+    if (!chk.status.ok() && errors == 0) print_error(file + ": " + status_text(chk.status));
+    if (!chk.status.ok() || errors > 0) throw Failure(file + ": invalid spot");
 
-  const Estimate est = estimate(text, eo);
-  if (!est.status.ok()) throw Failure("estimate: " + status_text(est.status));
-  if (!quiet) {
-    std::fprintf(stderr, "Spot %s, memory %s (%s available)\n", chk.spot_key.c_str(), fmt_bytes(est.bytes).c_str(),
-                 fmt_bytes(est.bytes_available).c_str());
-    for (const auto& w : est.warnings) std::fprintf(stderr, "Estimate: %s\n", w.c_str());
+    const Estimate est = estimate(text, eo);
+    if (!est.status.ok()) throw Failure("estimate: " + status_text(est.status));
+    if (!quiet) {
+      std::fprintf(stderr, "Spot %s, memory %s (%s available)\n", chk.spot_key.c_str(), fmt_bytes(est.bytes).c_str(),
+                   fmt_bytes(est.bytes_available).c_str());
+      for (const auto& w : est.warnings) std::fprintf(stderr, "Estimate: %s\n", w.c_str());
   }
   if (!est.fits_ram) print_note("warning: the estimate exceeds the memory budget; the build may fail");
 
   // The output path, before anything is built: a typo in the directory must not cost a long solve.
   check_writable(*out);
+  }
 
   Status st;
   JobHolder h;
@@ -210,7 +231,7 @@ int cmd_solve(int argc, char** argv, int first) {
   };
 
   // ---- Build (tree, allocation).
-  st = job.build(text, eo);
+  st = cont ? job.build_from_file(file, eo) : job.build(text, eo);
   if (!st.ok()) throw Failure("build: " + status_text(st));
   Progress p;
   for (;;) {

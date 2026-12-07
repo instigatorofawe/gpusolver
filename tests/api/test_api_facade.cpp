@@ -2,6 +2,7 @@
 // facade). api_engine_hu_* drive the real HU engine ("hu_postflop") end to end.
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <cstdio>
 #include <thread>
 #include <unistd.h>
@@ -236,9 +237,9 @@ TEST(api_solution_queries_and_paths) {
   CHECK(sol->navigate(q).status.code == Code::kCancelled);
   q.epoch = 10;
   CHECK(sol->navigate(q).status.ok());
-  // v0.2+ stubs
-  CHECK(sol->runouts("X/X/D*", kStrategy).status.code == Code::kUnsupported);
-  CHECK(sol->outline("-", 2).status.code == Code::kUnsupported);
+  // v0.2 (E9; semantics in test_api_e9.cpp)
+  CHECK(sol->runouts("X/X/D*", kStrategy).status.ok());
+  CHECK(sol->outline("-", 2).status.ok());
   CHECK(sol->memory_bytes() == 0);  // live view
 }
 
@@ -346,13 +347,17 @@ TEST(api_engine_hu_solve_save_open) {
   std::remove(file.c_str());
 }
 
-TEST(api_store_stub) {
+TEST(api_store_open) {
   Status st;
-  StoreRef s(store_open("/tmp", st));
+  const std::string root = (std::filesystem::temp_directory_path() / "gpusolver_api_store_open").string();
+  StoreRef s(store_open(root, st));
   CHECK(st.ok());
   CHECK(bool(s));
-  CHECK(s->rescan().code == Code::kUnsupported);
-  CHECK(!s->list_json("{}").empty());
+  if (s) CHECK(s->rescan().ok());
+  if (s) CHECK(!s->list_json("{}").empty());
+  StoreRef none(store_open("", st));
+  CHECK(!none && st.code == Code::kInvalidArgument);
+  std::filesystem::remove_all(root);
 }
 
 // estimate() is real since E4 (the W0 stub accepted "" as the default spot); tests/api/test_spot.cpp has more.
@@ -422,5 +427,6 @@ TEST(api_poker_services) {
   SpotCheck sc = check_spot("{}");
   CHECK(!sc.status.ok());
   CHECK(sc.diagnostics[0].pointer == "/schema");
-  CHECK(classify_board({0, 1, 2}).status.code == Code::kUnsupported);
+  CHECK(classify_board({0, 1, 2}).status.ok());                                  // E6
+  CHECK(classify_board({0, 1}).status.code == Code::kInvalidArgument);
 }

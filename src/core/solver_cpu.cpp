@@ -232,6 +232,7 @@ LayoutOptions CpuEngine::layout_options(const CpuSolverOptions& o) {
   l.use_isomorphism = o.use_isomorphism;
   l.terminal_lanes = 1;
   l.river_scratch = false;
+  l.alias_regrets = o.browse_only;
   return l;
 }
 
@@ -936,6 +937,7 @@ void CpuEngine::traverse(int p) {
 }
 
 void CpuEngine::iterate(int n) {
+  if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot iterate");
   for (int k = 0; k < n; ++k) {
     df = discount_factors(opts.dcfr, iteration);
     traverse<Mode::kTrain>(0);
@@ -1024,6 +1026,7 @@ void CpuSolver::average_strategy(NodeRef at, float* out) const {
   detail::arena_average_strategy(impl_->layout, impl_->arena, num_hands(tree().node(at.node).player), at, out);
 }
 void CpuSolver::current_strategy(NodeRef at, float* out) const {
+  if (impl_->opts.browse_only) throw std::logic_error("browse-only solver: no regrets, no current strategy");
   detail::arena_current_strategy(impl_->layout, impl_->arena, num_hands(tree().node(at.node).player), at, out);
 }
 void CpuSolver::set_average_strategy(NodeRef at, const float* strategy) {
@@ -1034,6 +1037,14 @@ size_t CpuSolver::arena_bytes() const { return impl_->arena.size(); }
 size_t CpuSolver::memory_bytes() const { return impl_->memory_bytes(); }
 
 const Arena& CpuSolver::arena() const { return impl_->arena; }
+Arena& CpuSolver::state_arena() {
+  if (impl_->opts.browse_only) throw std::logic_error("browse-only solver: no training state");
+  return impl_->arena;
+}
+void CpuSolver::set_iterations(uint32_t t) {
+  impl_->iteration = t;  // also browse-only: the loaded solution's iteration, for the views
+}
+bool CpuSolver::browse_only() const { return impl_->opts.browse_only; }
 int CpuSolver::num_river_batches() const { return int(impl_->batches.size()); }
 int CpuSolver::river_segments() const { return impl_->segments; }
 int CpuSolver::simd_width() const { return impl_->opts.simd_width; }

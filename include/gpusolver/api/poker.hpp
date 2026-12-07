@@ -62,12 +62,24 @@ inline constexpr int32_t kPathCanonical = 0, kPathPio = 1;
 std::string convert_path(const std::string& spot_json, const std::string& path, int32_t from_fmt, int32_t to_fmt,
                          Status& out) noexcept;  // canonical <-> Pio r:0:c:b30
 
+// ---- Hand categories (v0.2; contract: docs/design/gui_contracts.md §4.2, vectors tests/fixtures/categories) ----
+// The category table: stable ids, keys and labels (W1; a fixed table, implemented). Any thread, microseconds.
+CategoryDefs category_defs() noexcept;
+// The exclusive draw class of a combo's draw flags (the Range Explorer's Draws rows): the first that holds of
+// combo_draw, nut_flush_draw, flush_draw, 8out_straight_draw, 4out_straight_draw, backdoor, overcards,
+// no_draw. Implemented (W1). Returns a DrawClass value.
+int32_t draw_class_of(uint16_t draw_flags) noexcept;
+
 struct Categories {
   Status status;
-  StringVec made_names, draw_names;
-  U8Vec made;
-  U16Vec draws;
+  StringVec made_names, draw_names;  // CategoryDef keys indexed by id: made, then draw flags by bit
+  U8Vec made;    // 1326: MadeCategory (kNoCategory for combos that conflict with the board)
+  U16Vec draws;  // 1326: DrawFlag bits
+  // v0.2 additions (W1)
+  U8Vec draw_class;  // 1326: draw_class_of(draws) (kNoCategory for blocked combos)
 };
+// Classifies every combo on a 3-5 card board (card indices, display suits). Implemented (E6);
+// kInvalidArgument for another length, a repeated card or a card outside 0-51.
 Categories classify_board(const I32Vec& board) noexcept;  // v0.2
 
 }  // namespace gs::api
