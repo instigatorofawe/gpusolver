@@ -242,7 +242,7 @@ underneath, where they are invisible to a Pio user.
 | # | Topic | PF | SF | **Decision** | Why |
 |---|---|---|---|---|---|
 | D1 | App structure | One app; Spot windows; later scenes | One app; Solve, Library, Jobs, Study scenes | **One app, several scenes**: Spot windows (v0.1), Library (v0.2), Job Queue (v0.3), Study (v0.4+) | Both agree; one process gives one library, one engine registry, one link scheme, one settings pane |
-| D2 | Main window | Two tabs as toolbar segmented control, ⌘1/⌘2 | Same | **Same** | Pio's "Tree building and calculation" / "Browser" split [Pio S1] |
+| D2 | Main window | Two tabs as toolbar segmented control, ⌘1/⌘2 | Same | **Same** | Pio's "Tree building and calculation" / "Browser" split [Pio S1]. **Superseded by L1 (2026-12-07):** a tab strip with Browser first, ⌘1 Browser / ⌘2 tree building, no toolbar (§2.1) |
 | D3 | Run controls | Go / Stop (resumable) | Go / Pause / Stop | **Go / Stop only**; Stop is resumable; Go continues | Pio has only Go/Stop [Pio S1]; a resumable Stop makes Pause redundant |
 | D4 | C++ facade shape | One `Session` reference type | `Job` + `Solution` + `Store` reference types | **`Job` + `Solution` (v0.1) + `Store` (v0.2)** | A saved `.isol`, the database and a live solve must answer the same queries; with one `Session` a file can only be browsed by building a session |
 | D5 | Progress delivery | Polled at 10 Hz | Long-poll thread → `AsyncStream` | **Polled at 10 Hz** from the main actor (µs read); `wait_progress` also offered for the headless CLI | Simplest verified option [R-tech §1.3]; no extra thread; no C++→Swift calls |
@@ -336,11 +336,24 @@ underneath, where they are invisible to a Pio user.
 
 ### 2.1 Concept mapping (PioViewer → this app)
 
+**Window chrome (L1, 2026-12-07).** The window chrome follows the Pio-familiar layout spec (`layout.md` §3.1;
+decisions of 2026-12-07, all six recommendations approved): a tab strip under the title bar with **Browser
+first** (`Browser | Postflop Tree Building and Calculations`, ⌘1 / ⌘2 in that order), **no toolbar** (Build tree
+/ Go / Stop on the tree-building tab, in the Tree / Solver menus and, Go / Stop, in the status bar), the
+menus in PioSolver 3.12's order (§2.12) and a status bar with the engine where Pio names its solver process
+(`Connected: hybrid (CPU + Apple M4 Pro), 12 threads, Balanced`), status messages in the middle, and the solve
+readout (`it 439 · 0.10% pot · 4.7 s · Finished`), a small sparkline and compact Go / Stop on the right. A new
+spot opens on the tree-building tab, a loaded solution on the Browser. The tab strip is a list of tabs
+(`document_tabs()` in `apps/isolver/shell_catalog.hpp`), so a Preflop tab or a game-specific tree-building tab
+is one more entry. Results: docs/design/ui_l1.md.
+
 | PioSolver | gpusolver |
 |---|---|
 | One PioViewer instance, one tree | One **Spot window** per spot (`.ispot` document); macOS window tabs give several trees in one frame |
-| Tab "Tree building and calculation" | Tab **Tree building & calculation** (⌘1) |
-| Tab "Browser" | Tab **Browser** (⌘2) |
+| Tab "Browser" (Pio's first tab) | Tab **Browser** (⌘1), first in the tab strip |
+| Tab "Postflop Tree Building and Calculations" (3.x; 1.x "Tree building and calculation") | Tab **Postflop Tree Building and Calculations** (⌘2) |
+| No toolbar; Build tree / Go / Stop on the tree-building tab | the same, plus Go / Stop, the readout and a sparkline in the status bar (browse while solving) |
+| Status bar "Connected to <solver>" … "Done" | "Connected: <backend>, N threads, <profile>" … solve readout, Go / Stop |
 | Tree-building config (TreeBuilding folder), copy config to clipboard | `.ispot` in `Library/Trees/`; Tree ▸ Copy Config (⇧⌘C) / Paste Config (⇧⌘V) |
 | Ranges folder | `Library/Ranges/` (Pio-syntax `.txt`, folders) |
 | `.cfr` saves: full / small / very small | `.isol`: Standard (v0.1), Full (v0.2), No rivers / No turns (v0.3) in `Library/Solutions/` |
@@ -375,7 +388,7 @@ App (one process)
  File > New Spot (⌘N) / New from Template (⇧⌘N)        File > Open (⌘O), Finder, isolver:// link
           |                                                 |.ispot                  |.isol (v0.1)
           v                                                 v                         v
- [Tree building & calculation] <------- ⌘1 / ⌘2 -------> [Browser] <----------- loaded solution
+ [Postflop Tree Building ...] <------- ⌘2 / ⌘1 -------> [Browser] <----------- loaded solution
    edit ranges / board / sizes                            line view, grid, panels
    Build tree (⌘B) -> "Build tree OK!"                      ^  browse while solving
    Go (⌘R) / Stop (⌘.) ---- auto-stop at target -----------+  (data stamped with iteration)
@@ -527,7 +540,7 @@ Results: 10.9 s | EV OOP 24.60 | EV IP 30.40 | MES OOP 24.77 | MES IP 30.55 | ex
 Above the log, a **stats block** (iteration, elapsed, it/s, exploitability in % pot and chips with the
 iteration it was measured at, ETA, memory, backend, threads, profile) and a **sparkline** (Swift Charts,
 exploitability % pot vs seconds, log y axis, dashed target line). MES is `best_response_values()` + starting pot / 2
-(the pot-share convention of the EVs, nodeview.md §5), shown at stop. While the Browser tab is showing, a compact readout and Go/Stop stay in the toolbar.
+(the pot-share convention of the EVs, nodeview.md §5), shown at stop. While the Browser tab is showing, a compact readout and Go/Stop stay in the status bar (L1; there is no toolbar).
 
 ### 2.4 Range editor (sheet; v0.1 core, v0.2 full)
 
@@ -833,18 +846,25 @@ Menus follow Pio 3.12's task grouping [Pio S12] mapped onto the macOS menu bar. 
 hidden**, so every shortcut stays discoverable. Each version ships only the items it implements; a work
 package that adds a feature adds its menu items (version tags below).
 
+**Menu order (L1, layout.md §3.1, decisions of 2026-12-07)**: Pio 3.12's order. macOS: `iSolver | File | Edit |
+Favorites | View | Navigate | Tree | Solver | Analysis | Window | Help` (Edit and Window because macOS expects
+them; Settings… in the app menu). Linux, drawn in the window: `File | Edit | Favorites | View | Navigate | Tree |
+Solver | Analysis | Settings | Help` as Pio (Settings holds Settings… and Theme ▸ Light / Dark; the Window items
+sit in View ▸ Window, since Pio has no Window menu). The gate checks the native order on macOS (`menu-order`).
+
 | Menu | Items (shortcut) |
 |---|---|
-| iSolver (app menu) | About iSolver; Settings… ⌘,; Hide ⌘H (system); Quit iSolver ⌘Q. On Linux these three sit in Help, Edit and File |
+| iSolver (app menu, macOS) | About iSolver; Settings… ⌘,; Hide ⌘H (system); Quit iSolver ⌘Q. On Linux About sits in Help, Settings… in Settings and Quit in File |
 | File | New Spot ⌘N; New from Template ▸ (the bundled templates; the ⇧⌘N chooser is not built yet: S2's U3 put templates in Tab 1); Open… ⌘O; Open Recent ▸ (Clear Menu); Close ⌘W; Save Spot ⌘S; Save Spot As… ⇧⌘S; Revert to Saved; Save Solution… ⌥⌘S (v0.1: Standard; v0.2: Full; v0.3: No rivers / No turns); Edit Spot as New…; Load Range ▸ (the library's ranges, Show Ranges Folder); Save Range As… (U3); Export ▸ Node as CSV… ⇧⌘E (v0.2, U7), Grid Image… (v0.2, U7). Changed in S1 for the Slint shell: no `DocumentGroup`, so no Duplicate / Rename, and Save Spot As… takes ⇧⌘S (accepted, R3.4); a bare gs.spot/1 `.json` is never overwritten: Save goes through Save As with `<stem>.ispot` |
 | Edit | Undo / Redo (setup, range painting, tree edits); Cut / Copy / Paste (in range fields: Pio text; in the browser: Copy = the selected action's range at the node in Pio text); Copy Node Table (TSV, v0.2); Select All |
-| View | Tree building & calculation ⌘1; Browser ⌘2; Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (v0.2); Range ⌥⌘6; Compare EV ⌥⌘7 (v0.2); Grid Player ▸ Actor / OOP / IP / Both (v0.2), cycle ⌥⌘G; Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (v0.2); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (v0.2); Panels ▸ Node, Combo Detail, Dock tabs; Line Frequency Overlay (v0.2, U10); Runout Strip (v0.2); Layout ▸ Auto / Large / Small (v0.2); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F (F11 on Linux / Windows) |
+| Favorites (v0.2) | Add Current Node ⌘D; Add Current Spot; the favorites list; Manage Favorites… |
+| View | Browser ⌘1; Postflop Tree Building and Calculations ⌘2 (the tab strip's order, L1); Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (v0.2); Range ⌥⌘6; Compare EV ⌥⌘7 (v0.2); Grid Player ▸ Actor / OOP / IP / Both (v0.2), cycle ⌥⌘G; Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (v0.2); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (v0.2); Panels ▸ Node, Combo Detail, Dock tabs; Line Frequency Overlay (v0.2, U10); Runout Strip (v0.2); Layout ▸ Auto / Large / Small (v0.2); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F (F11 on Linux / Windows) |
 | Navigate | Back ⌘[; Forward ⌘]; Up One Node ⌫; Root ⌥⌘↑; Take Action 1–9; Next / Previous Rank ⌘↑ / ⌘↓; Next / Previous Suit ⌘→ / ⌘←; Outer Card Rank / Suit ⇧⌘+arrows; Choose Card… ⌘K; Go to Node… ⌘L; Refresh Values ⇧⌘R |
 | Tree | Build Tree ⌘B; Tree Editor… ⌥⌘E (v0.2); Copy Config ⇧⌘C; Paste Config ⇧⌘V; Templates ▸ |
-| Solver | Go ⌘R; Stop ⌘.; Reset Solution; Performance ▸ Background / Balanced / Max; Backend ▸ hybrid / cpu; Show Log |
+| Solver | Go ⌘R; Stop ⌘.; Reset Solution; Performance ▸ Background / Balanced / Max (also the status bar's profile link; the toolbar combo is gone, L1); Backend ▸ hybrid / cpu; Show Log |
 | Analysis | Runouts (Hotness) ⇧⌘H (v0.2); Range Explorer ⇧⌘X (v0.2); Node Locking… ⇧⌘L (v0.3); Compare Nodes… (v0.3); Solve Subtree from Here… (v0.3); Round Strategies… (v0.3); Console ⌥⌘C (v0.3) |
-| Favorites (v0.2) | Add Current Node ⌘D; Add Current Spot; the favorites list; Manage Favorites… |
-| Window | Minimize ⌘M; Zoom; the open document windows; Library ⌥⌘L (v0.2); Job Queue ⌥⌘J (v0.3) |
+| Window (macOS; Linux: View ▸ Window) | Minimize ⌘M; Zoom; the open document windows; Library ⌥⌘L (v0.2); Job Queue ⌥⌘J (v0.3) |
+| Settings (Linux) | Settings… Ctrl+,; Theme ▸ Light / Dark |
 | Help | gpusolver Help; Keyboard Shortcuts ⌘/; What the Numbers Mean |
 
 - **Routing** (Slint shell): every item calls the window's `Workspace::can` / `is_on` / `perform` with the
@@ -940,8 +960,11 @@ for vertical browsing has no effect yet (§2.8).
 | Ctrl+↑/↓ rank, Ctrl+←/→ suit (vertical browsing) | ⌘+arrows; ⌃ by setting; ⇧⌘ for the outer card | ⌃↑ = Mission Control, ⌃↓ = app windows [Apple]; ⌃←/→ switch Spaces by default [GK]; ⌘ is the Mac counterpart of Ctrl |
 | Ctrl+H runout comparison | ⇧⌘H | ⌘H hides the app [Apple] |
 | Ctrl+T trainer | not offered | ⌘T = new tab [Apple]; trainer is out of scope |
-| Settings menu in the menu bar | App menu ▸ Settings… ⌘, | macOS convention [Apple]; Pio's grouping kept inside |
-| Windows tab strip; **Browser is the first tab** (W0 checklist, screenshots) | toolbar segmented control, ⌘1 Tree building / ⌘2 Browser; a new spot opens on Tree building, a loaded solution on Browser | Native; same two tabs. The tab with content opens first, so Pio's order buys nothing |
+| Settings menu in the menu bar | macOS: App menu ▸ Settings… ⌘,; Linux: a Settings menu as Pio (L1) | macOS convention [Apple]; Pio's grouping kept inside |
+| Windows tab strip; **Browser is the first tab** (W0 checklist, screenshots) | **Same since L1** (decision of 2026-12-07): tab strip `Browser \| Postflop Tree Building and Calculations`, ⌘1 Browser / ⌘2 tree building; a new spot opens on the tree-building tab, a loaded solution on Browser | Superseded the S1 toolbar segmented control (Tree building first) for Pio familiarity |
+| No toolbar; Build tree / Go / Stop only on the tree-building tab | **Same since L1** (toolbar removed, 2026-12-07), plus compact Go / Stop, the solve readout and a sparkline in the status bar, and Build Tree ⌘B / Go ⌘R / Stop ⌘. in the Tree / Solver menus | Watching and stopping a solve while browsing is ours (additive) |
+| Menu bar `File Favorites View Navigate Tree Solver Analysis Trainer Settings Help` (3.12) | same order (L1); macOS adds the app menu, Edit and Window; Linux keeps Settings and puts the window list in View ▸ Window; no Trainer | Platform conventions; the trainer is out of scope |
+| Status bar `Connected to <solver executable>` … `Done` | `Connected: <backend>, N threads, <profile>` (profile is a link to Solver ▸ Performance) … `it N · x% pot · t s · State` | The engine runs in-process; the readout replaces "Done" |
 | Size shading relative to the sizes at the node (W0 checklist item 4) | absolute by pot fraction (C6); "relative (Pio)" as a setting | One colour per size across nodes, solutions and apps (§2.13) |
 | EV heat red → yellow → green (W0 checklist item 4) | S0–S2: diverging purple ← grey → green; "Pio heat" preset (**superseded 2026-12-06/07, decision 12 / D41:** UX sprint adopts Pio's actual action colours and heat maps as default) | Originally avoided red colliding with bets; superseded for Pio consistency |
 | Text log only | log **plus** stats block and exploitability sparkline | Speed is our advantage; the log is kept |

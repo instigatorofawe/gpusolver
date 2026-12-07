@@ -192,8 +192,8 @@ Shared structs live in `types.slint`, and C++ sees them as generated classes in 
 | `ComboDetail` | `title`, `rows: [ComboRowData]`, `columns: [string]`, `frozen` | `copy-requested()` | Stub (no sorting or ⌥-freeze) |
 
 Windows (`app.slint` exports them). S1 replaced S0's `SpotWindow` with `DocumentWindow`
-(`document_window.slint`: toolbar, tree and browser tabs, log pane, status bar, the menu bar from the merged
-catalog) and added `SettingsWindow`, `AboutWindow` (with `AboutSlint`), `NumbersWindow`, `PathDialog`,
+(`document_window.slint`: tree and browser tabs, log pane, status bar, the menu bar from the merged
+catalog; since L1 a tab strip and no toolbar, `ui/chrome/`) and added `SettingsWindow`, `AboutWindow` (with `AboutSlint`), `NumbersWindow`, `PathDialog`,
 `ConfirmDialog` and the `AppMenu` global; the app windows inherit `AppWindowBase`
 (`ui/platform/{macos,other}/`), which on macOS carries their own menu bar (gui_s1_shell.md §3). The S0
 `SpotWindow` description below is kept as the record of S0:
