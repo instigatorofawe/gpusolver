@@ -32,3 +32,11 @@ if(APPLE)  # QoS / Mach timing experiments (docs/design/threading.md)
   target_link_libraries(thread_bench PRIVATE gpusolver_core gpusolver_options)
   target_compile_definitions(thread_bench PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 endif()
+
+# ES-MCCFR throughput microbenchmark (docs/design/mc4.md §3). The NLHE benchmark game borrows the
+# nlhe_mccfr_stub's preflop tree (gpusolver_api) and the HU ActionTree; the MCCFR core itself is gs_mccfr.
+if(GPUSOLVER_BUILD_API)
+  add_executable(mccfr_bench mccfr_bench.cpp mccfr_bench_nlhe.cpp)
+  target_link_libraries(mccfr_bench PRIVATE gs_mccfr gpusolver_api gpusolver_options)
+  target_include_directories(mccfr_bench PRIVATE ${PROJECT_SOURCE_DIR}/src)
+endif()
