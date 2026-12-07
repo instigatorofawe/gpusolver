@@ -367,6 +367,11 @@ void JobCore::do_build() noexcept {
     const uint64_t mem = b->memory_bytes();
     const std::string backend = b->backend_name();
     const int32_t nthreads = b->threads();
+    // 0 for a new tree; a continued Full save (Job::build_from_file, E7b) starts at the saved iteration, so the
+    // Ready progress shows it before the first batch. Checks and the predicted schedule (check_schedule.hpp)
+    // use this absolute counter too: the average restarts at 4^k of it, and the first batch of a continuation
+    // measures (last_measured_it_ is 0), so it reports where the file stands.
+    const uint32_t built_it = b->iteration();
     backend_ = std::move(b);
     char buf[160];
     std::snprintf(buf, sizeof buf, "Allocated %s (%s, %d threads) in %.1f s", fmt_bytes(mem).c_str(),
@@ -378,6 +383,7 @@ void JobCore::do_build() noexcept {
       p.backend = backend;
       p.threads = nthreads;
       p.perf = perf;
+      p.iteration = built_it;
       p.phase.clear();
     });
     if (worker_event(JobEvent::kBuilt)) {
