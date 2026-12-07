@@ -28,6 +28,13 @@ const api::Metric* find_metric(const api::MetricVec& v, const std::string& id) {
     if (m.id == id) return &m;
   return nullptr;
 }
+// The metric checked against Targets::target_metric: seat N's best-response gain when target_seat is 0 / 1 and
+// reported by the backend, otherwise the primary metric.
+const api::Metric* stop_metric(const api::MetricVec& v, const std::string& primary, int32_t target_seat) {
+  if (target_seat == 0 || target_seat == 1)
+    if (const api::Metric* m = find_metric(v, "gain_pct_seat" + std::to_string(target_seat))) return m;
+  return find_metric(v, primary);
+}
 // The measurement as a log line: Pio's wording when the engine reports exploitability in chips and % pot
 // (HU), the primary metric otherwise.
 std::string metric_line(double elapsed, uint32_t it, const api::MetricVec& m, const std::string& primary,
@@ -172,11 +179,11 @@ bool JobCore::worker_event(JobEvent e) noexcept {
   return ok;
 }
 
-api::Status JobCore::build(std::string spot_json, api::EngineOptions options) noexcept {
+api::Status JobCore::build(std::string spot_json, api::EngineOptions options, PrepareFn prepare) noexcept {
   return command(JobEvent::kBuild, [&] {
     perf_ = options.perf;  // the build's options are the latest performance intent
     threads_ = options.threads;
-    build_req_ = BuildRequest{std::move(spot_json), std::move(options)};
+    build_req_ = BuildRequest{std::move(spot_json), std::move(options), std::move(prepare)};
     build_pending_ = true;
     ++generation_;  // every Solution of the previous build is stale from now on
   });
@@ -191,7 +198,9 @@ api::Status JobCore::go(api::Targets targets) noexcept {
     if (targets.max_iterations > 0 && n > 0)
       n += std::snprintf(buf + n, sizeof buf - size_t(n), ", max %u iterations", targets.max_iterations);
     if (targets.max_seconds > 0 && n > 0)
-      std::snprintf(buf + n, sizeof buf - size_t(n), ", max %g s", targets.max_seconds);
+      n += std::snprintf(buf + n, sizeof buf - size_t(n), ", max %g s", targets.max_seconds);
+    if ((targets.target_seat == 0 || targets.target_seat == 1) && n > 0 && n < int(sizeof buf))
+      std::snprintf(buf + n, sizeof buf - size_t(n), ", seat %d's gain", int(targets.target_seat));
     go_log_ = buf;
   });
 }
@@ -230,12 +239,29 @@ api::Status JobCore::request_value_pass() noexcept {
   return {};
 }
 
-api::SaveResult JobCore::save(const std::string& file, api::SaveMode mode) noexcept {
+api::Status JobCore::set_value_refresh(const api::ValueRefreshOptions& opts) noexcept {
+  const api::Status valid = validate_value_refresh(opts);
+  if (!valid.ok()) return valid;
+  {
+    std::lock_guard lk(mu_);
+    if (state_ == JobState::kClosed || shutdown_) return {api::Code::kStale, "job closed", ""};
+    value_refresh_opts_ = opts;
+    value_refresh_pending_ = true;
+  }
+  cv_.notify_all();
+  return {};
+}
+
+api::SaveResult JobCore::save(const std::string& file, api::SaveMode mode, uint64_t generation) noexcept {
   api::SaveResult r;
   try {
     uint64_t gen;
     {
       std::lock_guard lk(mu_);
+      if (generation != 0 && (generation != generation_ || state_ == JobState::kClosed || shutdown_)) {
+        r.status = {api::Code::kStale, "solution is stale (rebuilt or closed)", ""};
+        return r;
+      }
       const Transition t = transition(state_, JobEvent::kSave);
       if (!t.accepted()) {
         r.status = {t.code, "save is not possible while " + std::string(name(state_)), ""};
@@ -254,6 +280,96 @@ api::SaveResult JobCore::save(const std::string& file, api::SaveMode mode) noexc
     r.status = {api::Code::kInternal, "unknown error", ""};
   }
   return r;
+}
+
+api::LockResult JobCore::locks(const std::string& doc, bool apply) noexcept {
+  api::LockResult r;
+  try {
+    uint64_t gen;
+    {
+      std::lock_guard lk(mu_);
+      if (state_ == JobState::kClosed || shutdown_) {
+        r.status = {api::Code::kStale, "job closed", ""};
+        return r;
+      }
+      if (state_ == JobState::kBuilding || (apply && (state_ == JobState::kRunning || state_ == JobState::kStopping))) {
+        r.status = {api::Code::kBusy, "locks cannot change while " + std::string(name(state_)), ""};
+        return r;
+      }
+      if (!solution_available(state_)) {
+        r.status = {api::Code::kInvalidArgument, "no tree built", ""};
+        return r;
+      }
+      gen = generation_;
+    }
+    const api::Code c = query(gen, 0, [&](SolveBackend& b) {
+      if (apply) {
+        std::lock_guard lk(mu_);  // a Go accepted meanwhile: the run owns the solver now
+        if (state_ == JobState::kRunning || state_ == JobState::kStopping) {
+          r.status = {api::Code::kBusy, "locks cannot change while " + std::string(name(state_)), ""};
+          return;
+        }
+      }
+      r = b.set_locks(doc, apply);
+      if (!apply || !r.applied) return;
+      // The locked game is another game: its metrics are measured now and the check schedule starts over.
+      int32_t target_seat;
+      {
+        std::lock_guard lk(mu_);
+        target_seat = targets_.target_seat;
+      }
+      checks_.clear();
+      next_fine_it_ = 0;
+      next_fine_target_ = 0;
+      last_metric_.reset();
+      last_metrics_.clear();
+      last_metric_seat_ = target_seat;
+      const uint32_t it = b.iteration();
+      api::MetricVec metrics;
+      if (it > 0) {
+        metrics = b.measure();
+        last_measured_it_ = it;
+        last_metrics_ = metrics;
+        if (const api::Metric* m = stop_metric(metrics, b.primary_metric(), target_seat)) last_metric_ = m->value;
+      }
+      const uint32_t vit = b.values_iteration();
+      values_it_published_ = vit;
+      board_.update([&](api::Progress& p) {
+        if (it > 0) p.metrics = metrics;
+        p.values_iteration = vit;
+        p.eta_s = -1;
+      });
+      char buf[160];
+      if (r.locks == 0 || r.rows == 0)
+        std::snprintf(buf, sizeof buf, "Locks cleared");
+      else
+        std::snprintf(buf, sizeof buf, "Locked %d node(s): %lld instance(s), %lld rows", int(r.locks),
+                      (long long)r.instances, (long long)r.rows);
+      board_.append_log(buf);
+    });
+    if (c != api::Code::kOk) r.status = {c, "locks failed: " + std::string(code_name(c)), ""};
+  } catch (const std::exception& e) {
+    r.status = {api::Code::kInternal, e.what(), ""};
+  } catch (...) {
+    r.status = {api::Code::kInternal, "unknown error", ""};
+  }
+  return r;
+}
+
+std::string JobCore::locks_json() noexcept {
+  try {
+    std::string out;
+    uint64_t gen;
+    {
+      std::lock_guard lk(mu_);
+      if (state_ == JobState::kClosed || shutdown_ || !solution_available(state_)) return {};
+      gen = generation_;
+    }
+    query(gen, 0, [&](SolveBackend& b) { out = b.locks_json(); });
+    return out;
+  } catch (...) {
+    return {};
+  }
 }
 
 api::Progress JobCore::progress(uint64_t log_cursor) const noexcept { return board_.snapshot(log_cursor); }
@@ -324,11 +440,16 @@ void JobCore::do_build() noexcept {
   ms_per_iteration_ = 0;
   measure_s_ = 0;
   last_measured_it_ = 0;
+  first_batch_ = true;
   next_fine_it_ = 0;
   next_fine_target_ = 0;
   checks_.clear();
   values_it_published_ = 0;
+  value_refresh_.reset_run();
+  external_pass_s_ = 0;
   last_metric_.reset();
+  last_metrics_.clear();
+  last_metric_seat_ = -1;
   board_.update([](api::Progress& p) {
     const auto seq = p.seq;
     const auto state = p.state;
@@ -338,9 +459,14 @@ void JobCore::do_build() noexcept {
     p.phase = "tree";
   });
   try {
+    if (req.prepare) {  // Job::build_from_file: the file's header, read here (E7c)
+      PrepareFn prepare = std::move(req.prepare);
+      prepare(req);
+    }
     api::Status st;
     std::unique_ptr<SolveBackend> b = factory_(engine_id_, st);
-    if (!b) throw std::runtime_error(st.message.empty() ? "unknown engine" : st.message);
+    if (!b)
+      throw BuildError(st.ok() ? api::Code::kNotFound : st.code, st.message.empty() ? "unknown engine" : st.message);
     const auto t0 = Clock::now();
     b->build(
         req, [this](const std::string& phase) { board_.update([&](api::Progress& p) { p.phase = phase; }); },
@@ -398,8 +524,13 @@ void JobCore::do_build() noexcept {
     worker_event(JobEvent::kBuildFailed);
   } catch (const std::exception& e) {
     backend_.reset();
+    // Typed codes (E7c): BuildError carries its own; a wrong spot or option is std::invalid_argument; anything
+    // else is the engine's fault.
+    api::Code code = api::Code::kInternal;
+    if (const auto* be = dynamic_cast<const BuildError*>(&e)) code = be->code();
+    else if (dynamic_cast<const std::invalid_argument*>(&e)) code = api::Code::kInvalidArgument;
     const std::string msg = e.what();
-    board_.update([&](api::Progress& p) { p.error = {api::Code::kInvalidArgument, msg, ""}; });
+    board_.update([&](api::Progress& p) { p.error = {code, msg, ""}; });
     board_.append_log("Build failed: " + msg);
     worker_event(JobEvent::kBuildFailed);
   } catch (...) {
@@ -416,6 +547,15 @@ void JobCore::run_batch() noexcept {
     {
       std::lock_guard lk(mu_);
       tg = targets_;
+    }
+    if (tg.target_seat != last_metric_seat_) {
+      checks_.clear();
+      next_fine_it_ = 0;
+      next_fine_target_ = 0;
+      last_metric_seat_ = tg.target_seat;
+      last_metric_.reset();
+      if (const api::Metric* m = stop_metric(last_metrics_, backend_->primary_metric(), tg.target_seat))
+        last_metric_ = m->value;
     }
     const uint32_t it0 = backend_->iteration();
     uint32_t k = opts_.fixed_batch > 0     ? opts_.fixed_batch
@@ -436,14 +576,18 @@ void JobCore::run_batch() noexcept {
       }
       if (!go.empty()) board_.append_log(go);
     }
-    const bool warming = it0 == 0 && backend_->needs_warmup();
+    // The first batch of this build warms the GPU (pipelines, first-touch of the shards): also after a
+    // continuation, which starts at the saved iteration, not 0.
+    const bool warming = first_batch_ && backend_->needs_warmup();
+    first_batch_ = false;
     if (warming) board_.update([](api::Progress& p) { p.phase = "warming GPU"; });  // one log line, at the end
     const bool simulated = opts_.simulated_ms_per_iteration > 0;
-    const auto t0 = Clock::now();
+    const double t0 = now_seconds();
     backend_->iterate(k);
     const double dt = simulated ? opts_.simulated_ms_per_iteration * k / 1000.0
-                                : std::chrono::duration<double>(Clock::now() - t0).count();
+                                : std::max(0.0, now_seconds() - t0);
     run_elapsed_s_ += dt;
+    value_refresh_.record_solve(dt);
     if (warming) {
       char buf[64];
       std::snprintf(buf, sizeof buf, "Warming GPU... done in %.1f s", dt);
@@ -452,6 +596,26 @@ void JobCore::run_batch() noexcept {
     const double ms = dt * 1000.0 / k;
     ms_per_iteration_ = ms_per_iteration_ > 0 && !warming ? 0.7 * ms_per_iteration_ + 0.3 * ms : ms;
     const uint32_t it = backend_->iteration();
+    // Queries that arrived during the batch are answered now, before a check (a best response: ~220 ms on S4)
+    // can delay them further (gui_s3b.md, Failures 2). Queries never change the solver state, so the iterations
+    // and the check's numbers stay bitwise the same.
+    // A query with allow_stale_values = false may run a value pass here: as in the worker loop's drain (E2b),
+    // its time is wall time of the run (elapsed_s, max_seconds), stays out of the measurement base, and resets
+    // the automatic refresh's staleness window without charging its budget.
+    const uint32_t vit_before_drain = backend_->values_iteration();
+    const double t_drain0 = simulated ? 0.0 : now_seconds();
+    queries_.drain();
+    const uint32_t vit_after_drain = backend_->values_iteration();
+    const bool drain_pass = vit_after_drain > vit_before_drain;
+    if (drain_pass) {
+      if (!simulated) {
+        const double pass_dt = std::max(0.0, now_seconds() - t_drain0);
+        run_elapsed_s_ += pass_dt;
+        external_pass_s_ += pass_dt;
+      }
+      value_refresh_.observe_external_pass(vit_after_drain);
+      values_it_published_ = vit_after_drain;
+    }
 
     // Exploitability schedule (bench/solve's check rule with a time budget): every check_every iterations;
     // near the target (metric <= fine_ratio x target) after a batch, as long as measuring has taken at most
@@ -459,7 +623,9 @@ void JobCore::run_batch() noexcept {
     // (predict_checks) once the iteration predicted from the measurements so far is reached
     // (check_schedule.hpp: a share of the predicted distance to the target; every batch without a trend).
     const bool fine = last_metric_ && *last_metric_ <= opts_.fine_ratio * tg.target_metric;
-    const bool in_budget = simulated || measure_s_ <= opts_.measure_budget * run_elapsed_s_;
+    const double measure_base_s =
+        std::max(0.0, run_elapsed_s_ - value_refresh_.state().refresh_s - external_pass_s_);
+    const bool in_budget = simulated || measure_s_ <= opts_.measure_budget * measure_base_s;
     const bool due = !opts_.predict_checks || it >= next_fine_it_ || tg.target_metric != next_fine_target_;
     const bool at_cap = tg.max_iterations > 0 && it >= tg.max_iterations;
     const bool timed_out = tg.max_seconds > 0 && run_elapsed_s_ >= tg.max_seconds;
@@ -468,15 +634,20 @@ void JobCore::run_batch() noexcept {
     api::MetricVec metrics;
     std::string reason;
     if (measure) {
-      const auto tm = Clock::now();
+      const double tm = now_seconds();
       metrics = backend_->measure();
       if (!simulated) {
-        const double ms_s = std::chrono::duration<double>(Clock::now() - tm).count();
+        const double ms_s = std::max(0.0, now_seconds() - tm);
         measure_s_ += ms_s;
         run_elapsed_s_ += ms_s;  // wall time of the run: the UI's clock and the max_seconds limit
       }
       last_measured_it_ = it;
-      if (const api::Metric* m = find_metric(metrics, backend_->primary_metric())) {
+      last_metrics_ = metrics;
+      last_metric_seat_ = tg.target_seat;
+      // The stop metric: the primary one, or one seat's best-response gain (Targets::target_seat, E10: the
+      // unlocked seat of a locked solve) when the backend reports it.
+      const api::Metric* m = stop_metric(metrics, backend_->primary_metric(), tg.target_seat);
+      if (m) {
         last_metric_ = m->value;
         if (m->value <= tg.target_metric) reason = "accuracy reached";
         if (checks_.empty() || checks_.back().first < it) checks_.push_back({it, m->value});
@@ -491,11 +662,14 @@ void JobCore::run_batch() noexcept {
     const double elapsed = run_elapsed_s_;
     const double msit = ms_per_iteration_;
     const double eta = eta_seconds(tg.target_metric);
+    const double auto_share = value_refresh_.time_share();
     const auto publish = [&](api::Progress& p) {
       p.iteration = it;
       p.elapsed_s = elapsed;
       p.ms_per_iteration = msit;
       p.eta_s = eta;
+      p.auto_value_pass_share = auto_share;
+      if (drain_pass) p.values_iteration = vit_after_drain;
       if (warming) p.phase.clear();
       if (measure) {
         for (auto& m : metrics)
@@ -528,6 +702,19 @@ void JobCore::run_batch() noexcept {
       }
       if (accepted) publish_state();
     }
+    // Recompute near-check state AFTER measure() so an auto pass never lands immediately before a predicted
+    // check on the next batch (including the first batch that enters the fine zone).
+    const bool fine_now = last_metric_ && *last_metric_ <= opts_.fine_ratio * tg.target_metric;
+    const double measure_base_now =
+        std::max(0.0, run_elapsed_s_ - value_refresh_.state().refresh_s - external_pass_s_);
+    const bool in_budget_now = simulated || measure_s_ <= opts_.measure_budget * measure_base_now;
+    const uint32_t next_k = opts_.fixed_batch > 0 ? opts_.fixed_batch
+                            : ms_per_iteration_ > 0
+                                ? uint32_t(std::max(1.0, std::round(opts_.batch_ms / ms_per_iteration_)))
+                                : 1;
+    const bool near_check = opts_.predict_checks && fine_now && in_budget_now &&
+                            (tg.target_metric != next_fine_target_ || next_fine_it_ <= it + next_k);
+    maybe_auto_value_pass(it, k, measure, warming, !reason.empty(), near_check, simulated);
   } catch (const std::exception& e) {
     const std::string msg = e.what();
     board_.update([&](api::Progress& p) { p.error = {api::Code::kInternal, msg, ""}; });
@@ -549,11 +736,20 @@ void JobCore::finish_stop(bool finished) noexcept {
     publish_memory();
     const uint32_t vit = backend_->values_iteration();
     values_it_published_ = vit;
+    value_refresh_.observe_external_pass(vit);
+    int32_t target_seat;
+    {
+      std::lock_guard lk(mu_);
+      target_seat = targets_.target_seat;
+    }
     api::MetricVec metrics;
     if (it > 0) {
       metrics = backend_->measure();
       last_measured_it_ = it;
-      if (const api::Metric* m = find_metric(metrics, backend_->primary_metric())) last_metric_ = m->value;
+      last_metrics_ = metrics;
+      last_metric_seat_ = target_seat;
+      last_metric_.reset();
+      if (const api::Metric* m = stop_metric(metrics, backend_->primary_metric(), target_seat)) last_metric_ = m->value;
     }
     board_.update([&](api::Progress& p) {
       p.values_iteration = vit;
@@ -591,7 +787,7 @@ void JobCore::worker_main(std::shared_ptr<JobCore> self) noexcept {
     {
       std::unique_lock lk(mu_);
       cv_.wait(lk, [&] {
-        return shutdown_ || build_pending_ || perf_pending_ || queries_.has_pending() ||
+        return shutdown_ || build_pending_ || perf_pending_ || value_refresh_pending_ || queries_.has_pending() ||
                state_ == JobState::kRunning || state_ == JobState::kStopping ||
                (value_pass_pending_ && backend_) || (state_ == JobState::kClosed && backend_);
       });
@@ -616,6 +812,10 @@ void JobCore::worker_main(std::shared_ptr<JobCore> self) noexcept {
       value_pass_pending_ = false;
       do_perf = perf_pending_;
       perf_pending_ = false;
+      if (value_refresh_pending_) {
+        value_refresh_.set_options(value_refresh_opts_);
+        value_refresh_pending_ = false;
+      }
     }
     if (s == JobState::kClosed) {
       backend_.reset();
@@ -643,16 +843,33 @@ void JobCore::worker_main(std::shared_ptr<JobCore> self) noexcept {
       } catch (...) {
       }
     }
+    const bool simulated = opts_.simulated_ms_per_iteration > 0;
+    const uint32_t vit_before_drain = backend_ ? backend_->values_iteration() : 0;
+    const double t_drain0 = (s == JobState::kRunning && !simulated && backend_) ? now_seconds() : 0.0;
     queries_.drain();
+    double in_run_pass_dt = 0.0;
+    if (s == JobState::kRunning && !simulated && backend_ && backend_->values_iteration() > vit_before_drain) {
+      in_run_pass_dt += std::max(0.0, now_seconds() - t_drain0);
+    }
     if (do_values && backend_) {
+      const double tv0 = (s == JobState::kRunning && !simulated) ? now_seconds() : 0.0;
       try {
         backend_->value_pass();
+        if (s == JobState::kRunning && !simulated) in_run_pass_dt += std::max(0.0, now_seconds() - tv0);
+      } catch (const std::exception& e) {
+        board_.append_log(std::string("Value pass failed: ") + e.what());
       } catch (...) {
+        board_.append_log("Value pass failed: unknown error");
       }
     }
-    publish_values_iteration();  // a Refresh, or a query with allow_stale_values = false, ran a pass
-    publish_memory();            // value passes and queries may have built the evaluator's tables
+    if (in_run_pass_dt > 0.0) {
+      run_elapsed_s_ += in_run_pass_dt;
+      external_pass_s_ += in_run_pass_dt;
+    }
+    publish_values_iteration(in_run_pass_dt > 0.0);  // a Refresh, or a query with allow_stale_values = false, ran a pass
+    publish_memory();                                // value passes and queries may have built the evaluator's tables
     if (!backend_) continue;
+    if (in_run_pass_dt > 0.0 && s == JobState::kRunning && check_max_seconds()) s = JobState::kStopping;
     if (s == JobState::kRunning) {
       run_batch();
     } else if (s == JobState::kStopping) {
@@ -680,13 +897,92 @@ void JobCore::publish_memory() noexcept {
   }
 }
 
-void JobCore::publish_values_iteration() noexcept {
+double JobCore::now_seconds() const noexcept {
+  if (opts_.clock_seconds) {
+    try {
+      return opts_.clock_seconds();
+    } catch (...) {
+    }
+  }
+  return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+}
+
+bool JobCore::check_max_seconds() noexcept {
+  bool accepted = false;
+  {
+    std::lock_guard lk(mu_);
+    if (state_ == JobState::kRunning && targets_.max_seconds > 0 && run_elapsed_s_ >= targets_.max_seconds) {
+      const Transition t = transition(state_, JobEvent::kLimitReached);
+      if (t.accepted()) {
+        state_ = t.next;
+        stop_finished_ = true;
+        stop_reason_ = "max seconds";
+        accepted = true;
+      }
+    }
+  }
+  if (accepted) publish_state();
+  return accepted;
+}
+
+void JobCore::maybe_auto_value_pass(uint32_t it, uint32_t batch_k, bool ran_measure, bool warming, bool stopping,
+                                    bool near_check, bool simulated) noexcept {
+  if (!backend_ || warming || stopping) return;
+  {
+    std::lock_guard lk(mu_);
+    if (value_refresh_pending_) {
+      value_refresh_.set_options(value_refresh_opts_);
+      value_refresh_pending_ = false;
+    }
+    if (state_ != JobState::kRunning || shutdown_ || build_pending_) return;
+  }
+  const bool defer_for_measure = ran_measure && batch_k < opts_.check_every;
+  const bool query_pending = queries_.has_pending();
+  try {
+    const uint32_t cur_vit = backend_->values_iteration();
+    if (!value_refresh_.should_refresh(it, cur_vit, ms_per_iteration_, defer_for_measure, stopping, near_check,
+                                       query_pending))
+      return;
+    const double tv0 = now_seconds();
+    backend_->value_pass();
+    const double pass_dt =
+        simulated ? opts_.simulated_ms_per_iteration / 1000.0 : std::max(0.0, now_seconds() - tv0);
+    if (!simulated) run_elapsed_s_ += pass_dt;
+    const uint32_t vit = backend_->values_iteration();
+    value_refresh_.record_auto_pass(vit, pass_dt);
+    values_it_published_ = vit;
+    const double elapsed = run_elapsed_s_;
+    const uint32_t auto_passes = value_refresh_.state().auto_passes;
+    const double auto_pass_s = value_refresh_.state().refresh_s;
+    const double auto_share = value_refresh_.time_share();
+    board_.update([&](api::Progress& p) {
+      p.values_iteration = vit;
+      p.elapsed_s = elapsed;
+      p.auto_value_passes = auto_passes;
+      p.auto_value_pass_s = auto_pass_s;
+      p.auto_value_pass_share = auto_share;
+    });
+    publish_memory();
+    if (!simulated && pass_dt > 0.0) check_max_seconds();
+  } catch (const std::exception& e) {
+    board_.append_log(std::string("Auto value pass failed: ") + e.what());
+  } catch (...) {
+    board_.append_log("Auto value pass failed: unknown error");
+  }
+}
+
+void JobCore::publish_values_iteration(bool elapsed_changed) noexcept {
   if (!backend_) return;
   try {
     const uint32_t vit = backend_->values_iteration();
-    if (vit == values_it_published_) return;
+    value_refresh_.observe_external_pass(vit);
+    if (vit == values_it_published_ && !elapsed_changed) return;
     values_it_published_ = vit;
-    board_.update([&](api::Progress& p) { p.values_iteration = vit; });
+    const double elapsed = run_elapsed_s_;
+    board_.update([&](api::Progress& p) {
+      p.values_iteration = vit;
+      if (elapsed_changed) p.elapsed_s = elapsed;
+    });
   } catch (...) {
   }
 }

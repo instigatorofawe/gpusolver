@@ -19,6 +19,94 @@
 // Same rounding as RefSolver / postflop-solver: no fused multiply-add in our own expressions.
 #pragma clang fp contract(off)
 
+// Diagnostic per-phase timers of training traversals (docs/design/eng_cpu_x86.md): off by default. Build with
+// -DGPUSOLVER_CPU_PHASE_TIMERS=1 to print, at exit, per-participant busy time per phase (river: opponent push,
+// showdowns, folds, bottom-up node updates, f64 board sums) and the master's wall time per traversal stage.
+#if defined(GPUSOLVER_CPU_PHASE_TIMERS) && GPUSOLVER_CPU_PHASE_TIMERS
+#include <atomic>
+#include <cstdio>
+namespace gs::phase {
+enum : int { kTop, kPush, kShow, kFold, kNode, kAcc, kFin, kReduce, kBot, kN };
+inline const char* const kName[kN] = {"top items", "river push", "river showdown", "river fold",
+                                      "river node update", "river f64 sums", "river finalize", "reduce",
+                                      "bottom items"};
+enum : int { kWTop, kWRiver, kWReduce, kWBot, kWN };
+inline const char* const kWName[kWN] = {"top levels", "river level", "reduce level", "bottom levels"};
+struct alignas(128) Slot {
+  int64_t ns[kN] = {};
+};
+struct Totals {
+  Slot w[64];
+  int64_t wall[kWN] = {};
+  int64_t traversals = 0;
+  ~Totals() {
+    if (!traversals) return;
+    const double it = double(traversals) / 2;
+    std::fprintf(stderr, "phase timers: %lld training traversals (%.0f iterations), ms per iteration\n",
+                 (long long)traversals, it);
+    double busy = 0;
+    for (int k = 0; k < kN; ++k) {
+      double s = 0;
+      for (const Slot& x : w) s += double(x.ns[k]);
+      busy += s;
+      std::fprintf(stderr, "  busy %-18s %9.2f (thread-ms, summed over participants)\n", kName[k], s / it / 1e6);
+    }
+    std::fprintf(stderr, "  busy total              %9.2f\n", busy / it / 1e6);
+    double wsum = 0;
+    for (int k = 0; k < kWN; ++k) {
+      wsum += double(wall[k]);
+      std::fprintf(stderr, "  wall %-18s %9.2f\n", kWName[k], double(wall[k]) / it / 1e6);
+    }
+    std::fprintf(stderr, "  wall total              %9.2f\n", wsum / it / 1e6);
+  }
+};
+inline Totals g;
+inline std::atomic<int> g_next{0};
+inline Slot& mine() {
+  thread_local Slot* s = &g.w[g_next.fetch_add(1) & 63];
+  return *s;
+}
+inline int64_t now() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+}  // namespace gs::phase
+#define GS_PT_ON 1
+#else
+#define GS_PT_ON 0
+namespace gs::phase {
+enum : int { kTop, kPush, kShow, kFold, kNode, kAcc, kFin, kReduce, kBot, kN };
+enum : int { kWTop, kWRiver, kWReduce, kWBot, kWN };
+}  // namespace gs::phase
+#endif
+// Phase timer of a training traversal: PT_BEGIN(name) starts, PT_LAP(name, phase) adds the time since the last
+// mark to `phase` and restarts. No code without GPUSOLVER_CPU_PHASE_TIMERS.
+#if GS_PT_ON
+#define GS_PT_BEGIN(t) int64_t t = M == Mode::kTrain ? phase::now() : 0
+#define GS_PT_LAP(t, k)                                \
+  do {                                                 \
+    if constexpr (M == Mode::kTrain) {                 \
+      const int64_t pt_now_ = phase::now();            \
+      phase::mine().ns[k] += pt_now_ - t;              \
+      t = pt_now_;                                     \
+    }                                                  \
+  } while (0)
+#define GS_PT_WALL(t, k)                               \
+  do {                                                 \
+    if constexpr (M == Mode::kTrain) {                 \
+      if (team.worker() == 0) {                        \
+        const int64_t pt_now_ = phase::now();          \
+        phase::g.wall[k] += pt_now_ - t;               \
+        t = pt_now_;                                   \
+      }                                                \
+    }                                                  \
+  } while (0)
+#else
+#define GS_PT_BEGIN(t) ((void)0)
+#define GS_PT_LAP(t, k) ((void)0)
+#define GS_PT_WALL(t, k) ((void)0)
+#endif
+
 namespace gs {
 
 namespace {
@@ -68,6 +156,14 @@ inline int push_opp_v(int i, const float* src, size_t st, int kk, int no, const 
   constexpr int kCap = K ? K : kMaxActions;
   const VF<V> uv = 1.0f / float(kk);
   for (; i + V <= no; i += V) {
+    const VF<V> r = simd::load<V>(reach + i);
+    // Zero reach (+-0 in every lane): sigma_a * r == r for any finite sigma_a >= 0, so the children get r and
+    // the strategy rows are not read. On a bandwidth-bound machine this skips the regret / cumulative lines of
+    // hands that no longer reach the node (docs/design/eng_cpu_x86.md).
+    if (__builtin_reduce_or((simd::VU<V>)r << 1) == 0) {
+      for (int a = 0; a < kk; ++a) simd::store<V>(child[a] + i, r);
+      continue;
+    }
     VF<V> x[kCap];
     VF<V> D;
     for (int a = 0; a < kk; ++a) {
@@ -76,7 +172,6 @@ inline int push_opp_v(int i, const float* src, size_t st, int kk, int no, const 
       D = a == 0 ? x[a] : D + x[a];
     }
     const VI<V> z = (VI<V>)D == 0;  // +0 only (RefSolver: bit_cast(denom) == 0)
-    const VF<V> r = simd::load<V>(reach + i);
     for (int a = 0; a < kk; ++a) simd::store<V>(child[a] + i, sel<V>(z, uv, x[a] / D) * r);
   }
   return i;
@@ -686,10 +781,12 @@ void CpuEngine::bot_item(int p, const Item& it, const Workspace& ws) {
       const float* cfv[kMaxActions];
       for (int a = 0; a < N.num_children; ++a) cfv[a] = upper_cfv(kids[a], b);
       float* out = scr(n, b, 0);
-      if (N.player == p)
+      if (N.player == p) {
         trav_update<M>(opts.simd_width, reg(n, b), cum(n, b), size_t(layout.strategy_stride(p)), N.num_children, nt,
                        cfv, out, df);
-      else
+        if constexpr (M == Mode::kBestResponse)  // the constrained game: locked rows play the lock (E10)
+          if (const int32_t e = locks.find(n, b); e >= 0) locks.best_response(locks.entry(e), cfv, out);
+      } else
         opp_sum(N.num_children, nt, cfv, out);
       return;
     }
@@ -701,6 +798,7 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
   const int o = 1 - p, nt = nh[p], no = nh[o];
   float* rows = ws.rows;
   auto row = [&](uint32_t s) { return rows + size_t(s) * ss; };
+  GS_PT_BEGIN(pt);
 
   // Roots: reach from the turn chance node (scaled by 1/44), or the opponent's initial weights.
   for (size_t j = 0; j < B.roots.size(); ++j) {
@@ -725,6 +823,7 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
     const float* src = M == Mode::kTrain ? reg(n, rb) : cum(n, rb);
     push_opp<M>(opts.simd_width, src, st_o, N.num_children, no, row(owner[p][n]), child);
   }
+  GS_PT_LAP(pt, phase::kPush);
 
   // Terminals: lanes across the batch's showdowns / folds on this board.
   const int ub = layout.river_unique_index(rb);
@@ -754,6 +853,7 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
       }
     }
   }
+  GS_PT_LAP(pt, phase::kShow);
   {
     const Lanes& L = B.fd[p];
     const float* in[16];
@@ -768,6 +868,7 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
       else fold_scan<4>(ix, ub, in, &L.pay[first], out, sw);
     }
   }
+  GS_PT_LAP(pt, phase::kFold);
 
   // Bottom-up.
   const size_t st_p = size_t(layout.strategy_stride(p));
@@ -778,11 +879,14 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
     const float* cfv[kMaxActions];
     for (int a = 0; a < N.num_children; ++a) cfv[a] = row(slot[kids[a]]);
     float* out = row(slot[n]);
-    if (N.player == p)
+    if (N.player == p) {
       trav_update<M>(opts.simd_width, reg(n, rb), cum(n, rb), st_p, N.num_children, nt, cfv, out, df);
-    else
+      if constexpr (M == Mode::kBestResponse)
+        if (const int32_t e = locks.find(n, rb); e >= 0) locks.best_response(locks.entry(e), cfv, out);
+    } else
       opp_sum(N.num_children, nt, cfv, out);
   }
+  GS_PT_LAP(pt, phase::kNode);
 }
 
 template <Mode M>
@@ -803,13 +907,16 @@ void CpuEngine::river_task(int p, const RiverPlan& plan, const Task& task, const
   const auto& cg = child_grps[1];
   for (int rb = task.rb0; rb < task.rb1; ++rb) {
     river_board<M>(p, B, rb, t, ws);
+    GS_PT_BEGIN(pt);
     for (size_t j = 0; j < B.roots.size(); ++j) {
       const auto v = CMapF(ws.rows + size_t(slot[B.roots[j]]) * ss, nt).cast<double>();
       double* acc = ws.acc + j * root_stride;
       MapD(acc, nt) += v;
       for (uint8_t g : cg[size_t(rb)]) MapD(acc + (1 + g) * ss, nt) += v;
     }
+    GS_PT_LAP(pt, phase::kAcc);
   }
+  GS_PT_BEGIN(ptf);
   for (size_t j = 0; j < B.roots.size(); ++j) {
     const double* acc = ws.acc + j * root_stride;
     if (task.slot < 0) {
@@ -819,6 +926,7 @@ void CpuEngine::river_task(int p, const RiverPlan& plan, const Task& task, const
       for (size_t g = 0; g < groups; ++g) std::memcpy(dst + g * ss, acc + g * ss, size_t(nt) * sizeof(double));
     }
   }
+  GS_PT_LAP(ptf, phase::kFin);
 }
 
 void CpuEngine::offload_task(int p, const RiverPlan& plan, const Task& task) {
@@ -884,14 +992,21 @@ void CpuEngine::traverse(int p) {
   }
   const auto& tp = top[p];
   const auto& bp = bot[p];
+#if GS_PT_ON
+  if constexpr (M == Mode::kTrain) ++phase::g.traversals;
+#endif
   pool->team([&](Team& team) {
+    GS_PT_BEGIN(ptw);
     for (const auto& level : tp) {
       if (level.empty()) continue;
       team.for_each(0, level.size(), 0, [&](size_t b, size_t e, int w) {
         const Workspace ws = workspace(w);
+        GS_PT_BEGIN(pt);
         for (size_t i = b; i < e; ++i) top_item<M>(p, level[i], ws);
+        GS_PT_LAP(pt, phase::kTop);
       });
     }
+    GS_PT_WALL(ptw, phase::kWTop);
     if (off) {
       team.single([&] { offload->submit(p, M); });
       const int64_t t0 = kStats && team.worker() == 0 ? now_ns() : 0;
@@ -921,17 +1036,25 @@ void CpuEngine::traverse(int p) {
       team.for_each(0, plan.tasks.size(), 1,
                     [&](size_t i, int w) { river_task<M>(p, plan, plan.tasks[i], workspace(w)); });
     }
+    GS_PT_WALL(ptw, phase::kWRiver);
     if (!plan.reduce_items.empty())
-      team.for_each(0, plan.reduce_items.size(), 0,
-                    [&](size_t i, int) { reduce_item(p, plan, plan.reduce_items[i]); });
+      team.for_each(0, plan.reduce_items.size(), 0, [&](size_t i, int) {
+        GS_PT_BEGIN(pt);
+        reduce_item(p, plan, plan.reduce_items[i]);
+        GS_PT_LAP(pt, phase::kReduce);
+      });
+    GS_PT_WALL(ptw, phase::kWReduce);
     for (auto lv = bp.rbegin(); lv != bp.rend(); ++lv) {
       const auto& level = *lv;
       if (level.empty()) continue;
       team.for_each(0, level.size(), 0, [&](size_t b, size_t e, int w) {
         const Workspace ws = workspace(w);
+        GS_PT_BEGIN(pt);
         for (size_t i = b; i < e; ++i) bot_item<M>(p, level[i], ws);
+        GS_PT_LAP(pt, phase::kBot);
       });
     }
+    GS_PT_WALL(ptw, phase::kWBot);
   });
   if (!river_root) std::memcpy(root_cfv[p].data(), upper_cfv(0, 0), size_t(nh[p]) * sizeof(float));
 }
@@ -940,11 +1063,30 @@ void CpuEngine::iterate(int n) {
   if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot iterate");
   for (int k = 0; k < n; ++k) {
     df = discount_factors(opts.dcfr, iteration);
-    traverse<Mode::kTrain>(0);
-    traverse<Mode::kTrain>(1);
+    for (int p = 0; p < 2; ++p) {
+      traverse<Mode::kTrain>(p);
+      if (!locks.empty()) {  // regret fix-up (E10): p's locked rows back to the lock before the next traversal
+        locks.write(arena, p);
+        if (offload) offload->locks_written(p);
+      }
+    }
     ++iteration;
   }
 }
+
+detail::LockTable CpuEngine::build_locks(const std::vector<Solver::NodeLock>& l) const {
+  if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot lock nodes");
+  LockTable t;
+  t.build(layout, spot, l);
+  return t;
+}
+
+void CpuEngine::install_locks(detail::LockTable&& t) noexcept {
+  locks = std::move(t);
+  locks.write_all(arena);
+}
+
+void CpuEngine::set_locks(const std::vector<Solver::NodeLock>& l) { install_locks(build_locks(l)); }
 
 std::array<double, 2> CpuEngine::best_response_values() {
   std::array<double, 2> br{};
@@ -1032,6 +1174,8 @@ void CpuSolver::current_strategy(NodeRef at, float* out) const {
 void CpuSolver::set_average_strategy(NodeRef at, const float* strategy) {
   detail::arena_set_average_strategy(impl_->layout, impl_->arena, impl_->spot, at, strategy);
 }
+void CpuSolver::set_locks(const std::vector<NodeLock>& locks) { impl_->set_locks(locks); }
+size_t CpuSolver::locked_rows() const { return impl_->locks.rows(); }
 
 size_t CpuSolver::arena_bytes() const { return impl_->arena.size(); }
 size_t CpuSolver::memory_bytes() const { return impl_->memory_bytes(); }

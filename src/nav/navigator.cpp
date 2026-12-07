@@ -658,6 +658,9 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
 
   // Matchup weights (nodeview.md §5): w[s][c] = reach[s][c] x opponent reach compatible with c.
   std::array<std::vector<double>, 2> wgt;
+  const bool want_m = (q.fields & api::kMatchups) != 0;
+  std::array<std::vector<float>, 2> match;
+  const CardMask bm = mask_of(w.display_boards[last]);
   for (int s = 0; s < 2; ++s) {
     const auto& opp = rc[1 - s];
     double total = 0;
@@ -670,11 +673,16 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
       per_card[h.c2] += opp[size_t(d)];
     }
     wgt[s].assign(kNumCombos, 0.0);
+    if (want_m) match[s].assign(kNumCombos, 0.f);
     for (int c = 0; c < kNumCombos; ++c) {
-      if (rc[s][size_t(c)] <= 0.f) continue;
+      const bool has_reach = rc[s][size_t(c)] > 0.f;
+      const bool need_m =
+          want_m && !overlaps(combo_mask(c), bm) && hidx_[s][size_t(solved_combo(c, w.perms[last]))] >= 0;
+      if (!has_reach && !need_m) continue;
       const Hole h = combo_hole(c);
       const double m = std::max(0.0, total - per_card[h.c1] - per_card[h.c2] + double(opp[size_t(c)]));
-      wgt[s][size_t(c)] = double(rc[s][size_t(c)]) * m;
+      if (has_reach) wgt[s][size_t(c)] = double(rc[s][size_t(c)]) * m;
+      if (need_m) match[s][size_t(c)] = float(m);
     }
   }
 
@@ -705,8 +713,19 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
     v.header.action_freq = v.action_freq;
   }
 
-  // A source that fills the value fields itself (the live engine, E2).
-  if (values_ && values_->fill(NodeRef{node, w.boards[last]}, w.perms[last], q, v)) return;
+  if (want_m) {
+    v.matchups.reserve(2 * kNumCombos);
+    for (int s = 0; s < 2; ++s) v.matchups.insert(v.matchups.end(), match[s].begin(), match[s].end());
+  }
+
+  // A source that fills the value fields itself (the live engine, E2). Matchups were already computed above
+  // from display reach so they agree with v.reach and v.action_freq_real on isomorphic cards; strip kMatchups
+  // so ValueSource::fill does not overwrite them with the solved instance's permuted reach.
+  if (values_) {
+    api::NodeQuery vq = q;
+    vq.fields &= ~uint32_t(api::kMatchups);
+    if (values_->fill(NodeRef{node, w.boards[last]}, w.perms[last], vq, v)) return;
+  }
 
   // Values from InstanceValues (v0.1 loaded files: the root from root_values()).
   InstanceValues iv;
@@ -733,14 +752,15 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
       scatter(w, last, actor, iv.action_ev.data() + size_t(a) * nh, aev.data() + size_t(a) * kNumCombos);
   }
   const double pot = double(v.header.pot);
-  if (!ev.empty() && (q.fields & api::kValues)) {
-    v.ev = ev;
-    if (!eq.empty()) {
-      v.eqr.assign(2 * kNumCombos, 0.f);
-      for (size_t i = 0; i < v.eqr.size(); ++i) v.eqr[i] = eq[i] > 0 ? float(ev[i] / (eq[i] * pot)) : 0.f;
-    }
+  const bool want_val = (q.fields & api::kValues) != 0;
+  const bool want_eq = (q.fields & api::kEquity) != 0;
+  if (!ev.empty() && want_val) v.ev = ev;
+  if (!eq.empty() && want_eq) v.equity = eq;
+  if (!v.values_stale && !v.ev.empty() && !v.equity.empty()) {
+    v.eqr.assign(2 * kNumCombos, 0.f);
+    for (size_t i = 0; i < v.eqr.size(); ++i)
+      v.eqr[i] = v.equity[i] > 0 && pot > 0 ? float(v.ev[i] / (double(v.equity[i]) * pot)) : 0.f;
   }
-  if (!eq.empty() && (q.fields & api::kEquity)) v.equity = eq;
   if (!aev.empty() && (q.fields & api::kActionValues)) v.action_ev = aev;
 
   for (int s = 0; s < 2; ++s) {
@@ -752,9 +772,10 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
       if (!ev.empty()) evs += wc * ev[i];
       if (!eq.empty()) eqs += wc * eq[i];
     }
-    if (!ev.empty()) v.seat_ev.push_back(wsum > 0 ? evs / wsum : 0);
-    if (!eq.empty()) v.seat_equity.push_back(wsum > 0 ? eqs / wsum : 0);
-    if (!ev.empty() && !eq.empty()) v.seat_eqr.push_back(wsum > 0 && eqs > 0 ? evs / (eqs * pot) : 0);
+    if (!ev.empty() && want_val) v.seat_ev.push_back(wsum > 0 ? evs / wsum : 0);
+    if (!eq.empty() && want_eq) v.seat_equity.push_back(wsum > 0 ? eqs / wsum : 0);
+    if (!v.values_stale && !ev.empty() && want_val && !eq.empty() && want_eq)
+      v.seat_eqr.push_back(wsum > 0 && eqs > 0 && pot > 0 ? evs / (eqs * pot) : 0);
   }
   if (decision && !aev.empty()) {
     for (int a = 0; a < A; ++a) {

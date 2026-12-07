@@ -55,10 +55,32 @@ struct TreeNode {
   std::array<int32_t, 2> commit{};  // chips put in by each player since the root
 };
 
+// Stored template record for reconstructing an ActionTree directly from a gs.sol/1 `tree` section
+// (E8; docs/design/gsol_format.md §4.1). Mirrors the binary record fields in host types so core stays
+// independent of gsol.
+struct StoredTreeNode {
+  int32_t parent = -1;               // -1 for root (0xFFFFFFFF in gs.sol/1)
+  NodeKind kind = NodeKind::kDecision;
+  Street street = Street::kFlop;
+  uint8_t player = 0;                // decision actor or fold player; 0 otherwise
+  Action action;                     // incoming action from parent
+  uint8_t num_children = 0;
+  bool runout = false;
+  uint8_t child_index = 0xFF;        // index among parent's children; 0xFF for root
+  std::array<int32_t, 2> commit{};   // cumulative chips since root
+  int32_t pot = 0;                   // starting_pot + commit[0] + commit[1]
+};
+
 class ActionTree {
  public:
-  // Validates `config` (throws std::invalid_argument) and builds the tree.
+  // Validates `config` (throws std::invalid_argument / TreeEditError) and builds the tree (applying
+  // config.edits in order when non-empty; empty list takes the exact unedited code path).
   explicit ActionTree(TreeConfig config);
+
+  // Reconstructs an ActionTree directly from stored template records (e.g. a gs.sol/1 `tree` section)
+  // without rebuilding from config.sizes / config.edits. Validates every structural invariant and throws
+  // std::invalid_argument on malformed records.
+  static ActionTree from_stored(TreeConfig config, std::span<const StoredTreeNode> records);
 
   const TreeConfig& config() const { return config_; }
   size_t size() const { return nodes_.size(); }
@@ -88,12 +110,39 @@ class ActionTree {
   std::string line(uint32_t i) const;
 
  private:
+  ActionTree() = default;
   TreeConfig config_;
   std::vector<TreeNode> nodes_;
   std::vector<uint32_t> child_ids_;
   std::array<std::array<int, 4>, kNumStreets> counts_{};
   int max_depth_ = 0;
 };
+
+// Template-tree summary for the tree editor and memory previews without building a layout or solver (E8).
+struct TreeNodeSummary {
+  uint32_t id = 0;                  // engine ActionTree node id
+  int32_t parent = -1;              // index into TreeSummary::nodes (-1 for root)
+  int32_t index_in_parent = -1;     // parent's child index (-1 for root)
+  NodeKind kind = NodeKind::kDecision;
+  Street street = Street::kFlop;
+  uint8_t player = 0;               // decision actor or fold player; 0 otherwise
+  uint16_t depth = 0;
+  bool runout = false;
+  int32_t pot = 0;
+  std::array<int32_t, 2> commit{};
+  std::string path;                 // canonical template path ("-", "X/B18", "X/B18/C/D*")
+  std::vector<Action> actions;      // decision nodes only, in action order
+};
+
+struct TreeSummary {
+  std::vector<TreeNodeSummary> nodes;  // pre-order (root first, children in action order)
+  std::array<int64_t, kNumStreets> decisions{};
+  int64_t total_nodes = 0;
+  int max_depth = 0;
+};
+
+TreeSummary describe_tree(const ActionTree& tree);
+TreeSummary describe_tree(const TreeConfig& config);
 
 // Counts the template nodes ActionTree(config) would build, without storing any, and stops early once the
 // count passes `max_nodes` (exceeded = true; nodes = max_nodes + 1). Validates `config` and runs the
@@ -103,6 +152,8 @@ struct TreeCount {
   int64_t nodes = 0;
   std::array<int64_t, kNumStreets> decisions{};  // decision nodes per street (complete unless exceeded)
   bool exceeded = false;
+  // Number of sparse edit nodes materialized during counting (0 when edits is empty; O(edits) with edits).
+  int64_t materialized_nodes = 0;
 };
 TreeCount count_tree_nodes(const TreeConfig& config, int64_t max_nodes);
 

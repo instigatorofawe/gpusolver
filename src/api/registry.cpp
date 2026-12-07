@@ -155,6 +155,11 @@ EngineInfoVec engines() noexcept {
   try {
     EngineInfo e = spot::hu_engine_info();
     e.caps.runouts = true;  // E9: Solution::runouts (src/api/v02_queries.cpp)
+    // E10: node locking (Job::check_locks / apply_locks) and the per-seat best-response gains of locked solves
+    // (Targets::target_seat).
+    e.caps.node_locking = true;
+    e.metrics.push_back({"gain_pct_seat0", "Best-response gain seat 0", "% pot", true});
+    e.metrics.push_back({"gain_pct_seat1", "Best-response gain seat 1", "% pot", true});
     return {e};
   } catch (...) {
     return {};

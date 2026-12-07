@@ -483,7 +483,7 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
   for (const char* k : {"RemovedLines", "ExtraLines"})
     if (const Val* v = get(k); v && !trim(v->value).empty())
       diag(1, v->line, "/tree/edits",
-           std::string("#") + k + " not imported: per-line tree edits are v0.2 (E8)");
+           std::string("#") + k + " not imported into tree.edits");
   {
     const auto en = want_bool("Rake.Enabled");
     const auto frac = want_num("Rake.Fraction");
@@ -607,8 +607,10 @@ PioExport export_pio_config(const std::string& spot_json) {
     line("CapEnabled", b(cap >= 0));
     line("CapMode", t["cap_mode"] == "limit" ? "Limit" : "NoLimit");
   }
-  line("RemovedLines", "");
+  const int rl_ln = line("RemovedLines", "");
   line("ExtraLines", "");
+  if (const json* ed = member(t, "edits"); ed && ed->is_array() && !ed->empty())
+    diag(1, rl_ln, "/tree/edits", "tree edits have no Pio config text form: left out");
   const int first = n["start"]["street"] == "flop" ? 0 : n["start"]["street"] == "turn" ? 1 : 2;
   const json& sz = t["sizes"];
   // Effective Pio flags.

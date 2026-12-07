@@ -17,6 +17,7 @@
 #include "hybrid/device_memory.hpp"
 #include "hybrid/host_device.hpp"
 #include "hybrid_suite.hpp"
+#include "lock_test_util.hpp"
 #include "solver_test_util.hpp"
 #include "test_framework.hpp"
 
@@ -111,6 +112,125 @@ TEST(hybrid_host_full_offload_is_cpu_bitwise) {
       CHECK(same);
     }
   }
+}
+
+TEST(hybrid_host_locked_full_offload_is_cpu_bitwise) {
+  // E10: with every river board on the device, a locked solve is bitwise CpuSolver's locked solve (one river
+  // segment), for both memory models: the zero-copy device sees the engine's fix-up in the arena, the resident one
+  // rewrites its copies (apply_locked_rows). Best responses respect the locks on the CPU path.
+  for (const Spot& sp : spots()) {
+    if (sp.cfg.raked()) continue;
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const auto hands = hands_for(sp.oop, sp.ip, board);
+    for (const bool iso : {false, true}) {
+      CpuSolverOptions co;
+      co.use_isomorphism = iso;
+      co.num_threads = 4;
+      co.river_segments = 1;
+      CpuSolver cpu(tree, board, hands, co);
+      HostHybrid<HostDevice> a(tree, board, hands, host_opts(iso, 1.0, 3, 2));
+      HostHybrid<ResidentHostDevice> b(tree, board, hands, host_opts(iso, 1.0, 5, 3));
+      const auto locks = hybrid_suite::device_locks(cpu, 9);
+      cpu.set_locks(locks);
+      a.set_locks(locks);
+      b.set_locks(locks);
+      const int64_t applies0 = ResidentHostDevice::locked_row_applies.load();
+      bool same = true;
+      for (int round = 0; round < 3; ++round) {
+        cpu.iterate(3);
+        a.iterate(3);
+        b.iterate(3);
+        const double e = cpu.exploitability();
+        same = same && same_bits(e, a.exploitability()) && same_bits(e, b.exploitability());
+      }
+      same = same && same_arrays(cpu, cpu.arena(), a.arena()) && same_arrays(cpu, cpu.arena(), b.arena());
+      const int64_t applies = ResidentHostDevice::locked_row_applies.load() - applies0;
+      std::printf("    %s iso=%d: %zu locked rows, expl %.6f; hybrid(host, resident) == cpu bitwise: %d; resident "
+                  "rewrites %lld\n",
+                  sp.name, int(iso), cpu.locked_rows(), cpu.exploitability(), int(same), (long long)applies);
+      CHECK(same);
+      CHECK_EQ(applies, int64_t(2 * 9));  // once per training traversal
+      // Clearing drops the device's copies too: training goes on bitwise.
+      cpu.clear_locks();
+      b.clear_locks();
+      cpu.iterate(2);
+      b.iterate(2);
+      CHECK(same_arrays(cpu, cpu.arena(), b.arena()));
+      CHECK_EQ(ResidentHostDevice::locked_row_applies.load() - applies0, int64_t(2 * 9));
+    }
+  }
+}
+
+TEST(hybrid_host_locked_solve_matches_cpu) {
+  hybrid_suite::locked_solve_matches_cpu<HostHybrid<HostDevice>>();
+  hybrid_suite::locked_solve_matches_cpu<HostHybrid<ResidentHostDevice>>();
+}
+
+TEST(hybrid_host_refused_locks_change_nothing) {
+  // E10: a device allocation failure during set_locks (the resident model honours the ledger's fail_after) is
+  // refused as a whole; the device's copies of the locked rows are counted.
+  auto& ledger = hybrid::DeviceMemoryLedger::process();
+  hybrid_suite::refused_locks_change_nothing<HostHybrid<ResidentHostDevice>>(
+      hybrid_suite::Construct<HostHybrid<ResidentHostDevice>>{}, [&] { ledger.fail_after = 0; },
+      [&] { return ledger.in_use(); });
+  CHECK_EQ(ledger.fail_after.load(), -1);
+}
+
+TEST(hybrid_host_locked_rows_respect_the_memory_budget) {
+  // E10: the device's copies of the locked rows count against the memory budget the offload was sized to
+  // (gpu_memory_budget): a lock set whose copies do not fit is refused (std::bad_alloc, nothing changes), one
+  // with no rows on the device's boards (the root) is applied.
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(hybrid_suite::turn_config());
+  const auto hands = hands_for(hybrid_suite::kTurnOop, hybrid_suite::kTurnIp, board);
+  size_t base = 0, need = 0;
+  std::vector<Solver::NodeLock> locks;
+  {
+    HostHybrid<ResidentHostDevice> h(tree, board, hands, host_opts(true, 1.0, 2));
+    locks = hybrid_suite::device_locks(h, 3);
+    base = h.gpu_buffer_bytes();
+    h.set_locks(locks);
+    need = h.gpu_buffer_bytes() - base;
+  }
+  CHECK(need > 0);
+  // The smallest budget that keeps every board on the device, found by bisection on the fit (resident_bytes is
+  // an upper bound of the actual bytes).
+  size_t lo = 1, hi = base * 2;  // hi keeps fraction 1
+  while (lo + 1 < hi) {
+    const size_t mid = lo + (hi - lo) / 2;
+    bool full = false;
+    try {
+      HybridSolverOptions o = host_opts(true, 1.0, 2);
+      o.gpu_memory_budget = mid;
+      full = HostHybrid<ResidentHostDevice>(tree, board, hands, o).gpu_fraction() == 1.0;
+    } catch (const std::runtime_error&) {
+    }
+    (full ? hi : lo) = mid;
+  }
+  HybridSolverOptions o = host_opts(true, 1.0, 2);
+  o.gpu_memory_budget = hi;
+  HostHybrid<ResidentHostDevice> h(tree, board, hands, o);
+  CHECK(h.gpu_fraction() == 1.0);
+  std::printf("    device bytes %zu, budget %zu (headroom %zu), locked rows need %zu\n", h.gpu_buffer_bytes(), hi,
+              hi - h.gpu_buffer_bytes(), need);
+  CHECK(h.gpu_buffer_bytes() + need > hi);  // the copies do not fit in the headroom
+  std::string err;
+  try {
+    h.set_locks(locks);
+  } catch (const std::bad_alloc& e) {
+    err = e.what();
+  }
+  CHECK(err.find("budget") != std::string::npos);
+  CHECK_EQ(h.locked_rows(), size_t(0));
+  CHECK_EQ(h.gpu_buffer_bytes(), base);
+  std::vector<Solver::NodeLock> root;
+  for (const Solver::NodeLock& l : locks)
+    if (l.at.node == 0) root.push_back(l);
+  CHECK(!root.empty());
+  h.set_locks(root);
+  CHECK(h.locked_rows() > 0);
+  CHECK_EQ(h.gpu_buffer_bytes(), base);
 }
 
 TEST(hybrid_host_resident_equals_shared) {
@@ -360,6 +480,49 @@ TEST(hybrid_host_deterministic) {
   CHECK(same_arrays(a, a.arena(), c.arena()));
   CHECK(same_bits(a.exploitability(), b.exploitability()));
   CHECK(same_bits(a.exploitability(), c.exploitability()));
+}
+
+// E7c: continuing from a saved state (HybridSolver::state_arena / set_iterations) on both memory models. The
+// resident model poisons the host's shard copies while the device owns them, so an import that skipped the
+// forward sync (or a host read that skipped the sync back) turns into NaN instead of passing.
+TEST(hybrid_host_continuation_is_bitwise) {
+  hybrid_suite::continuation_is_bitwise<HostHybrid<HostDevice>>();
+  const int64_t to_dev0 = ResidentHostDevice::shard_syncs_to_device.load();
+  hybrid_suite::continuation_is_bitwise<HostHybrid<ResidentHostDevice>>();
+  CHECK(ResidentHostDevice::shard_syncs_to_device.load() > to_dev0);  // the imports went to the device
+}
+TEST(hybrid_host_continuation_across_backends) {
+  hybrid_suite::continuation_across_backends<HostHybrid<HostDevice>>();
+  hybrid_suite::continuation_across_backends<HostHybrid<ResidentHostDevice>>();
+}
+TEST(hybrid_host_state_import_syncs_once) {
+  // An import marks both halves written: one forward sync before the next traversal, and none back (the host's
+  // copy is current). A second state_arena() before iterating moves nothing either.
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(hh_turn_config());
+  const auto hands = hands_for(kHhOop, kHhIp, board);
+  HostHybrid<ResidentHostDevice> a(tree, board, hands, host_opts(true, 0.5, 2));
+  HostHybrid<ResidentHostDevice> b(tree, board, hands, host_opts(true, 0.5, 2));
+  a.iterate(4);
+  b.iterate(1);
+  const Arena& sa = a.arena();
+  const int64_t up0 = ResidentHostDevice::shard_syncs_to_host.load();
+  const int64_t down0 = ResidentHostDevice::shard_syncs_to_device.load();
+  Arena& dst = b.state_arena();  // b trained: its shards come back first (one sync), then the host owns them
+  CHECK(ResidentHostDevice::shard_syncs_to_host.load() == up0 + 1);
+  const TreeLayout& L = b.layout();
+  for (const ArrayKind k : {ArrayKind::kRegret, ArrayKind::kCumStrategy})
+    std::memcpy(dst.at<std::byte>(L.region_offset(k)), sa.at<std::byte>(L.region_offset(k)), L.region_bytes(k));
+  (void)b.state_arena();
+  b.set_iterations(a.iterations());
+  CHECK(same_arrays(b, b.arena(), sa));  // host reads need no sync
+  CHECK(ResidentHostDevice::shard_syncs_to_host.load() == up0 + 1);
+  CHECK(ResidentHostDevice::shard_syncs_to_device.load() == down0);
+  a.iterate(2);
+  b.iterate(2);
+  CHECK(ResidentHostDevice::shard_syncs_to_device.load() == down0 + 1);
+  CHECK(same_bits(a.exploitability(), b.exploitability()));
+  CHECK(same_arrays(a, a.arena(), b.arena()));
 }
 
 TEST(hybrid_host_stats_and_fallbacks) {

@@ -76,6 +76,7 @@ target_link_libraries(gpusolver_store PUBLIC gpusolver_gsol gpusolver_spot gpuso
 # engine (src/api/registry.cpp), also driven directly by tests and tools/gqos.
 add_library(gpusolver_hu STATIC
   src/session/hu_backend.cpp
+  src/session/hu_locks.cpp
   src/session/hu_queries.cpp
   src/session/hu_spot.cpp)
 target_link_libraries(gpusolver_hu PUBLIC gpusolver_spot gpusolver_gsol PRIVATE gpusolver_options)
@@ -95,6 +96,7 @@ endif()
 add_library(gpusolver_api STATIC
   src/api/categories.cpp
   src/api/facade.cpp
+  src/api/lock_adjust.cpp
   src/api/poker.cpp
   src/api/registry.cpp
   src/api/spot_api.cpp

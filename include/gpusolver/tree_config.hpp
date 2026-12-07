@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -94,6 +95,60 @@ struct PioTreeOptions {
   std::optional<BetSizeOptions> after_raise;
 };
 
+// Per-node / per-subtree tree edit applied in order during ActionTree construction (E8; contract C2
+// schemas/gs.spot.v1.json $defs/tree_edit, docs/design/gui_contracts.md §4.7).
+//
+// `at` is a canonical template path (node_paths.md §4: "-" for the root, "/" between steps, "D*" for chance
+// steps). An optional engine-player prefix ("0:" = OOP, "1:" = IP) on an action step is checked against the
+// acting player at that decision node.
+struct TreeEdit {
+  enum class Op : uint8_t { kAddSize, kRemoveAction, kReplaceSizes, kRaiseCap };
+  enum class Scope : uint8_t { kSubtree, kNode };
+
+  Op op = Op::kAddSize;
+  std::string at;  // canonical template path, e.g. "-", "X/B18", "X/B18/C/D*"
+
+  // kAddSize: one bet or raise size to add at decision node `at`.
+  BetSize size;
+
+  // kRemoveAction: canonical action token ("B18", "R54", "A975") to remove at decision node `at`.
+  std::string action;
+
+  // kReplaceSizes: replacement bet / raise size lists at `at` (kNode) or `at` and below (kSubtree).
+  std::optional<std::vector<BetSize>> bet;
+  std::optional<std::vector<BetSize>> raise;
+  int player = -1;  // -1 = both players, 0 = OOP, 1 = IP
+  std::array<bool, kNumStreets> streets{true, true, true};
+  Scope scope = Scope::kSubtree;
+
+  // kRaiseCap: raises still allowed on `at`'s street from `at` onward (>= 0).
+  int cap = 0;
+
+  static TreeEdit add_size(std::string at, BetSize size);
+  static TreeEdit remove_action(std::string at, std::string action);
+  static TreeEdit replace_sizes(std::string at, std::optional<std::vector<BetSize>> bet,
+                                std::optional<std::vector<BetSize>> raise, int player = -1,
+                                std::array<bool, kNumStreets> streets = {true, true, true},
+                                Scope scope = Scope::kSubtree);
+  static TreeEdit raise_cap(std::string at, int cap);
+
+  bool operator==(const TreeEdit&) const = default;
+};
+
+// Thrown by TreeConfig::validate / ActionTree / count_tree_nodes when an edit at `index` is invalid.
+// Inherits std::invalid_argument so callers catching std::invalid_argument still catch it, while spot::check
+// maps (index, field) to a JSON pointer (/tree/edits/<i>/<field>).
+struct TreeEditError : std::invalid_argument {
+  enum class Field : uint8_t { kEdit, kAt, kSize, kAction, kBet, kRaise, kCap };
+  size_t index = 0;
+  Field field = Field::kEdit;
+  TreeEditError(size_t idx, Field f, const std::string& msg)
+      : std::invalid_argument(msg), index(idx), field(f) {}
+};
+
+// True iff `s` is a canonical bet / raise / all-in action token ("B18", "R54", "A975").
+bool is_removable_action_token(std::string_view s);
+
 struct TreeConfig {
   Street initial_street = Street::kFlop;
   int32_t starting_pot = 0;     // chips in the pot before the first postflop action (> 0)
@@ -136,7 +191,11 @@ struct TreeConfig {
   // that the parallel rake fields of E15, inserted after max_raises, merge without a conflict.)
   PioTreeOptions pio;
 
-  // Throws std::invalid_argument describing the first problem found.
+  // Per-node / per-subtree tree edits applied in order (E8). An empty list reproduces unedited trees bit for
+  // bit.
+  std::vector<TreeEdit> edits;
+
+  // Throws std::invalid_argument (or TreeEditError for edit errors) describing the first problem found.
   void validate() const;
 };
 

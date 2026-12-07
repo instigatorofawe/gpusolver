@@ -164,6 +164,54 @@ BetSizeOptions BetSizeOptions::parse(std::string_view bet, std::string_view rais
   return {parse_bet_sizes(bet, false), parse_bet_sizes(raise, true)};
 }
 
+TreeEdit TreeEdit::add_size(std::string at, BetSize size) {
+  TreeEdit e;
+  e.op = Op::kAddSize;
+  e.at = std::move(at);
+  e.size = size;
+  return e;
+}
+
+TreeEdit TreeEdit::remove_action(std::string at, std::string action) {
+  TreeEdit e;
+  e.op = Op::kRemoveAction;
+  e.at = std::move(at);
+  e.action = std::move(action);
+  return e;
+}
+
+TreeEdit TreeEdit::replace_sizes(std::string at, std::optional<std::vector<BetSize>> bet,
+                                 std::optional<std::vector<BetSize>> raise, int player,
+                                 std::array<bool, kNumStreets> streets, Scope scope) {
+  TreeEdit e;
+  e.op = Op::kReplaceSizes;
+  e.at = std::move(at);
+  e.bet = std::move(bet);
+  e.raise = std::move(raise);
+  e.player = player;
+  e.streets = streets;
+  e.scope = scope;
+  return e;
+}
+
+TreeEdit TreeEdit::raise_cap(std::string at, int cap) {
+  TreeEdit e;
+  e.op = Op::kRaiseCap;
+  e.at = std::move(at);
+  e.cap = cap;
+  return e;
+}
+
+bool is_removable_action_token(std::string_view s) {
+  if (s.size() < 2) return false;
+  if (s[0] != 'B' && s[0] != 'R' && s[0] != 'A') return false;
+  const std::string_view d = s.substr(1);
+  if (d.size() > 15 || (d.size() > 1 && d[0] == '0')) return false;
+  for (char c : d)
+    if (c < '0' || c > '9') return false;
+  return true;
+}
+
 void TreeConfig::validate() const {
   auto bad = [](const std::string& m) { throw std::invalid_argument("TreeConfig: " + m); };
   if (starting_pot <= 0) bad("starting_pot must be > 0");
@@ -178,32 +226,33 @@ void TreeConfig::validate() const {
   if (!(rake_rate >= 0 && rake_rate <= 1)) bad("rake_rate must be in [0, 1]");
   if (!(rake_cap >= 0)) bad("rake_cap must be >= 0 (infinity = no cap)");
   // The same per-kind ranges the parser enforces, for sizes built in code.
-  auto check_list = [&](const std::vector<BetSize>& list, bool for_raise, const std::string& where) {
-    for (const BetSize& b : list) {
-      const std::string what = where + ": '" + to_string(b) + "' ";
-      const bool raise_only =
-          b.kind == BetSize::Kind::kPrevBetRelative || (b.kind == BetSize::Kind::kConstant && b.count);
-      if (raise_only && !for_raise) bad(what + "is raise-only");
-      switch (b.kind) {
-        case BetSize::Kind::kPotRelative:
-          if (!std::isfinite(b.value) || !(b.value > 0)) bad(what + "needs a finite pot fraction > 0");
-          break;
-        case BetSize::Kind::kPrevBetRelative:
-          if (!std::isfinite(b.value) || !(b.value > 1)) bad(what + "needs a finite multiple > 1");
-          break;
-        case BetSize::Kind::kConstant:
-          if (!(b.value >= 1) || b.value > double(1 << 30) || b.value != std::floor(b.value))
-            bad(what + "needs a positive integer chip count");
-          if (b.count < 0) bad(what + "needs a raise cap >= 0");
-          break;
-        case BetSize::Kind::kGeometric:
-          if (std::isnan(b.value) || !(b.value > 0)) bad(what + "needs a maximum pot fraction > 0");
-          if (b.count < 0) bad(what + "needs a street count >= 0");
-          break;
-        case BetSize::Kind::kAllIn:
-          break;
-      }
+  auto check_one = [&](const BetSize& b, bool for_raise, const std::string& where, auto&& on_err) {
+    const std::string what = where + ": '" + to_string(b) + "' ";
+    const bool raise_only =
+        b.kind == BetSize::Kind::kPrevBetRelative || (b.kind == BetSize::Kind::kConstant && b.count);
+    if (raise_only && !for_raise) on_err(what + "is raise-only");
+    switch (b.kind) {
+      case BetSize::Kind::kPotRelative:
+        if (!std::isfinite(b.value) || !(b.value > 0)) on_err(what + "needs a finite pot fraction > 0");
+        break;
+      case BetSize::Kind::kPrevBetRelative:
+        if (!std::isfinite(b.value) || !(b.value > 1)) on_err(what + "needs a finite multiple > 1");
+        break;
+      case BetSize::Kind::kConstant:
+        if (!(b.value >= 1) || b.value > double(1 << 30) || b.value != std::floor(b.value))
+          on_err(what + "needs a positive integer chip count");
+        if (b.count < 0) on_err(what + "needs a raise cap >= 0");
+        break;
+      case BetSize::Kind::kGeometric:
+        if (std::isnan(b.value) || !(b.value > 0)) on_err(what + "needs a maximum pot fraction > 0");
+        if (b.count < 0) on_err(what + "needs a street count >= 0");
+        break;
+      case BetSize::Kind::kAllIn:
+        break;
     }
+  };
+  auto check_list = [&](const std::vector<BetSize>& list, bool for_raise, const std::string& where) {
+    for (const BetSize& b : list) check_one(b, for_raise, where, bad);
   };
   for (int s = 0; s < kNumStreets; ++s) {
     if (max_raises[s] < -1) bad("max_raises must be >= -1");
@@ -229,6 +278,43 @@ void TreeConfig::validate() const {
   if (pio.after_raise) {
     check_list(pio.after_raise->bet, false, "pio.after_raise bet sizes");
     check_list(pio.after_raise->raise, true, "pio.after_raise raise sizes");
+  }
+  // Tree edits (E8).
+  for (size_t i = 0; i < edits.size(); ++i) {
+    const TreeEdit& e = edits[i];
+    auto bad_edit = [&](TreeEditError::Field f, const std::string& m) { throw TreeEditError(i, f, m); };
+    if (e.at.empty()) bad_edit(TreeEditError::Field::kAt, "edit path must not be empty");
+    switch (e.op) {
+      case TreeEdit::Op::kAddSize:
+        // Raise-only check depends on whether `at` faces a bet (checked when resolved in ActionTree).
+        check_one(e.size, true, "edit add_size",
+                  [&](const std::string& m) { bad_edit(TreeEditError::Field::kSize, m); });
+        break;
+      case TreeEdit::Op::kRemoveAction:
+        if (!is_removable_action_token(e.action))
+          bad_edit(TreeEditError::Field::kAction,
+                   "remove_action requires a bet, raise or all-in token (e.g. B18, R54, A975)");
+        break;
+      case TreeEdit::Op::kReplaceSizes:
+        if (!e.bet && !e.raise)
+          bad_edit(TreeEditError::Field::kEdit, "replace_sizes needs bet and/or raise sizes");
+        if (e.player < -1 || e.player > 1)
+          bad_edit(TreeEditError::Field::kEdit, "replace_sizes player must be -1, 0 or 1");
+        if (!e.streets[0] && !e.streets[1] && !e.streets[2])
+          bad_edit(TreeEditError::Field::kEdit, "replace_sizes must apply to at least one street");
+        if (e.bet)
+          for (const BetSize& b : *e.bet)
+            check_one(b, false, "edit replace_sizes bet",
+                      [&](const std::string& m) { bad_edit(TreeEditError::Field::kBet, m); });
+        if (e.raise)
+          for (const BetSize& b : *e.raise)
+            check_one(b, true, "edit replace_sizes raise",
+                      [&](const std::string& m) { bad_edit(TreeEditError::Field::kRaise, m); });
+        break;
+      case TreeEdit::Op::kRaiseCap:
+        if (e.cap < 0) bad_edit(TreeEditError::Field::kCap, "raise_cap must be >= 0");
+        break;
+    }
   }
 }
 

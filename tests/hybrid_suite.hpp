@@ -14,8 +14,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <memory>
+#include <new>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -23,6 +25,7 @@
 #include "gpusolver/pfs_ref.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_hybrid.hpp"
+#include "lock_test_util.hpp"
 #include "solver_test_util.hpp"
 #include "test_framework.hpp"
 
@@ -491,6 +494,135 @@ void falls_back_to_cpu(Make make = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// Continuing a solve from a saved state (E7c: state_arena() / set_iterations(), the gs.sol/1 Full-save path)
+// ---------------------------------------------------------------------------
+
+// Copies the training state (regret and cumulative-strategy regions, then the iteration counter) of `src` (its
+// current arena: a hybrid's arena() syncs its shards) into `dst` through dst.state_arena(), as
+// solfile::load_state does. Both solvers have the same tree, board, hands and isomorphism, so the same layout.
+template <class Src, class Dst>
+void copy_state(const Src& src, const Arena& src_arena, Dst& dst) {
+  const TreeLayout& Ls = src.layout();
+  const TreeLayout& Ld = dst.layout();
+  Arena& a = dst.state_arena();
+  for (const ArrayKind k : {ArrayKind::kRegret, ArrayKind::kCumStrategy}) {
+    CHECK(Ls.region_bytes(k) == Ld.region_bytes(k));
+    std::memcpy(a.at<std::byte>(Ld.region_offset(k)), src_arena.at<std::byte>(Ls.region_offset(k)),
+                std::min(Ls.region_bytes(k), Ld.region_bytes(k)));
+  }
+  dst.set_iterations(src.iterations());
+}
+
+template <class H, class Make = Construct<H>>
+void continuation_is_bitwise(Make make = {}) {
+  // The state of a hybrid solve stopped at iteration 6, imported into a new hybrid solver (another thread count:
+  // the split into boards depends only on gpu_fraction), continues to 13 exactly like the solve that never
+  // stopped: regrets, cumulative strategies and the exploitability bit for bit. Also imported into a solver that
+  // has already trained on its own (the device's shards are stale and must be replaced), and continued in two
+  // steps with an evaluation in between (raked spot: the evaluation uses current_values too).
+  struct Spot {
+    const char* name;
+    TreeConfig cfg;
+    const char* board;
+    bool iso;
+  };
+  const Spot spots[] = {{"flop", flop_config(), "QsJh2h", true},
+                        {"turn raked", raked(turn_config(), 0.05, 3), "QsJh2h8d", false}};
+  for (const Spot& sp : spots) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const auto hands = hands_for(kTurnOop, kTurnIp, board);
+    auto never = make(tree, board, hands, hyb_opts(sp.iso, 0.5, 4));
+    CHECK(never->gpu_enabled());
+    never->iterate(13);
+    auto saved = make(tree, board, hands, hyb_opts(sp.iso, 0.5, 3));
+    saved->iterate(6);
+    const double e6 = saved->exploitability();
+
+    auto fresh = make(tree, board, hands, hyb_opts(sp.iso, 0.5, 2));
+    copy_state(*saved, saved->arena(), *fresh);
+    CHECK(fresh->iterations() == 6u);
+    CHECK(same_strategy_arrays(*fresh, fresh->arena(), saved->arena()));
+    const double f6 = fresh->exploitability();  // evaluates the imported profile (on the device where it can)
+    CHECK(std::memcmp(&f6, &e6, sizeof f6) == 0);
+    fresh->iterate(4);
+    (void)fresh->exploitability();
+    fresh->iterate(3);
+
+    auto trained = make(tree, board, hands, hyb_opts(sp.iso, 0.5, 0));
+    trained->iterate(2);
+    copy_state(*saved, saved->arena(), *trained);
+    trained->iterate(7);
+
+    const double en = never->exploitability(), ef = fresh->exploitability(), et = trained->exploitability();
+    std::printf("    %s: exploitability at 6 %.9g; at 13: never stopped %.9g, continued %.9g, imported into a trained "
+                "solver %.9g\n",
+                sp.name, e6, en, ef, et);
+    CHECK(fresh->iterations() == 13u && trained->iterations() == 13u);
+    CHECK(same_strategy_arrays(*never, never->arena(), fresh->arena()));
+    CHECK(same_strategy_arrays(*never, never->arena(), trained->arena()));
+    CHECK(std::memcmp(&en, &ef, sizeof en) == 0);
+    CHECK(std::memcmp(&en, &et, sizeof en) == 0);
+  }
+}
+
+template <class H, class Make = Construct<H>>
+void continuation_across_backends(Make make = {}) {
+  // The state is backend-neutral: a cpu solve continues on hybrid and a hybrid solve on cpu. What holds:
+  // * the import is exact: right after it, the importing solver holds the same arrays (bit for bit) and, on the
+  //   CPU evaluation path, the same exploitability bit for bit (fixed_profile_equals_cpu); with evaluations on
+  //   the device, within the device-evaluation tolerance (1e-5 x pot);
+  // * from there each backend iterates with its own rounding (hybrid and cpu round the river terminal sums
+  //   differently, first_iterations_match_cpu), so a mixed continuation is not bitwise equal to either pure run.
+  //   It stays close to the pure run of the backend that made the state: at iteration 40 its exploitability is
+  //   within kRel of that run's. (The two pure runs can be much further apart: the first iterations' rounding
+  //   flips regret-matching ties and the trajectories separate; Metal, this spot: 0.667% vs 1.169% pot at 40.)
+  constexpr double kRel = 1e-2;  // measured 1.0e-4 (cpu -> hybrid) and 4.5e-5 (hybrid -> cpu) on Metal, v02_e7c.md
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(turn_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const double pot = tree.config().starting_pot;
+  constexpr int k = 10, n = 40;
+  CpuSolver cpu_pure(tree, board, hands, cpu_opts(true));
+  auto hyb_pure = make(tree, board, hands, hyb_opts(true, 0.5));
+  CHECK(hyb_pure->gpu_enabled());
+  cpu_pure.iterate(k);
+  hyb_pure->iterate(k);
+  const double cpu_k = cpu_pure.exploitability(), hyb_k = hyb_pure->exploitability();
+
+  // cpu -> hybrid
+  auto h = make(tree, board, hands, hyb_opts(true, 0.5));
+  copy_state(cpu_pure, cpu_pure.arena(), *h);
+  CHECK(same_strategy_arrays(*h, h->arena(), cpu_pure.arena()));
+  const bool dev = h->gpu_evaluation();
+  h->set_gpu_evaluation(false);
+  const double h_cpu_path = h->exploitability();
+  CHECK(std::memcmp(&h_cpu_path, &cpu_k, sizeof h_cpu_path) == 0);
+  h->set_gpu_evaluation(dev);
+  if (dev) CHECK_NEAR(h->exploitability(), cpu_k, 1e-5 * pot);
+  // hybrid -> cpu
+  CpuSolver c(tree, board, hands, cpu_opts(true, 3));
+  copy_state(*hyb_pure, hyb_pure->arena(), c);
+  CHECK(same_strategy_arrays(c, c.arena(), hyb_pure->arena()));
+  hyb_pure->set_gpu_evaluation(false);
+  const double c_k = c.exploitability(), hyb_k_cpu_path = hyb_pure->exploitability();
+  hyb_pure->set_gpu_evaluation(dev);
+  CHECK(std::memcmp(&c_k, &hyb_k_cpu_path, sizeof c_k) == 0);
+  if (dev) CHECK_NEAR(c_k, hyb_k, 1e-5 * pot);
+
+  for (Solver* s : std::initializer_list<Solver*>{&cpu_pure, hyb_pure.get(), h.get(), &c}) s->iterate(n - k);
+  const double ec = cpu_pure.exploitability_pct(), eh = hyb_pure->exploitability_pct(),
+               ech = h->exploitability_pct(), ehc = c.exploitability_pct();
+  std::printf("    it %d -> %d: exploitability %% pot: cpu %.6f, hybrid %.6f, cpu then hybrid %.6f, hybrid then cpu "
+              "%.6f (at %d: cpu %.6f, hybrid %.6f)\n",
+              k, n, ec, eh, ech, ehc, k, 100 * cpu_k / pot, 100 * hyb_k / pot);
+  CHECK(c.iterations() == uint32_t(n) && h->iterations() == uint32_t(n));
+  CHECK(ech < 100 * cpu_k / pot && ehc < 100 * hyb_k / pot);  // the continuations went on solving
+  CHECK(std::fabs(ech - ec) <= kRel * ec);
+  CHECK(std::fabs(ehc - eh) <= kRel * eh);
+}
+
+// ---------------------------------------------------------------------------
 // postflop-solver references
 // ---------------------------------------------------------------------------
 
@@ -653,6 +785,138 @@ void rake_matches_pfs_R2(Make make = {}) {
   if (!ref.trace.empty() && ref.trace.front().first <= 10) CHECK(t.first_rel < 2e-2);
   CHECK(t.expl < 3.0 * t.ref_expl + 1e-4 * pot);
   for (int p = 0; p < 2; ++p) CHECK_NEAR(rv.game_value[p], ref.ev[p], std::max(4 * ref.exploitability, 1e-4 * pot));
+}
+
+// ---------------------------------------------------------------------------
+// Node locking (E10, docs/design/v02_e10.md)
+// ---------------------------------------------------------------------------
+
+// A lock set that puts many rows on the device's boards: every instance of every OOP river decision (alternate
+// hands, half of them pure), every instance of IP's first river decision (every hand), and the root.
+inline std::vector<Solver::NodeLock> device_locks(const Solver& s, uint64_t seed) {
+  const ActionTree& t = s.tree();
+  uint32_t ip_river = UINT32_MAX;
+  for (uint32_t n = 0; n < t.size() && ip_river == UINT32_MAX; ++n)
+    if (t.node(n).kind == NodeKind::kDecision && t.node(n).street == Street::kRiver && t.node(n).player == 1)
+      ip_river = n;
+  std::vector<Solver::NodeLock> all = make_locks(s, [](uint32_t n) { return n == 0; }, nullptr, seed);
+  for (auto& l : make_locks(
+           s, [&](uint32_t n) { return t.node(n).street == Street::kRiver && t.node(n).player == 0; },
+           alternate_hands, seed + 1, 2))
+    all.push_back(l);
+  for (auto& l : make_locks(s, [&](uint32_t n) { return n == ip_river; }, nullptr, seed + 2)) all.push_back(l);
+  return all;
+}
+
+// Locked solves on the device equal CpuSolver's: the locked rows stay bitwise as locked (read back through the
+// device's sync for resident devices), the unlocked rows train as on the CPU (iteration 1 arrays to 1e-4
+// relative, as first_iterations_match_cpu; later the exploitability), which they would not if a device
+// traversal read a locked row's trained values instead of the lock (Metal: the CPU's fix-up after traversal p
+// must reach the next command buffer; CUDA: the copy kernel must rewrite the resident rows). Best responses
+// respect the locks (CPU path when locked rows are on the device): the same with and without device evaluation.
+template <class H, class Make = Construct<H>>
+void locked_solve_matches_cpu(Make make = {}) {
+  struct Spot {
+    TreeConfig cfg;
+    const char* board;
+    const char* oop;
+    const char* ip;
+    bool all_exact;
+  };
+  const Spot spots[] = {
+      {turn_config(), "Ks7s2s5h", kTurnOop, kTurnIp, true},
+      {brute_flop_config(), "QsJh2h", kBruteFlopOop, kBruteFlopIp, false},
+  };
+  int case_no = 0;
+  for (const Spot& sp : spots) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const double pot = sp.cfg.starting_pot;
+    for (const bool iso : {false, true}) {
+      const double frac = case_no++ % 2 ? 1.0 : 0.5;
+      CpuSolver cpu(tree, board, hands_for(sp.oop, sp.ip, board), cpu_opts(iso));
+      auto hp = make(tree, board, hands_for(sp.oop, sp.ip, board), hyb_opts(iso, frac, 4));
+      H& hyb = *hp;
+      CHECK(hyb.gpu_enabled());
+      const auto locks = device_locks(cpu, 41);
+      cpu.set_locks(locks);
+      hyb.set_locks(locks);
+      CHECK_EQ(hyb.locked_rows(), cpu.locked_rows());
+      const LockedView v0 = locked_view(hyb, locks);
+      CHECK(same_floats(v0.avg, locked_view(cpu, locks).avg));
+      cpu.iterate(1);
+      hyb.iterate(1);
+      const int pl = sp.all_exact ? -1 : 0;
+      const double dr = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kRegret, pl);
+      const double dc = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kCumStrategy, pl);
+      cpu.iterate(5);
+      hyb.iterate(5);
+      const LockedView v1 = locked_view(hyb, locks);
+      const double ec = cpu.exploitability(), eh = hyb.exploitability();
+      const EvalDiff ed = compare_eval_paths(hyb);
+      std::printf("    %s iso=%d gpu %.0f%%: %zu locked rows; it 1 max rel diff regrets %.2e, cum %.2e | it 6 locked "
+                  "rows bitwise %d / %d, expl %.6f vs cpu %.6f, br device vs cpu path bitwise %d\n",
+                  sp.board, int(iso), 100 * hyb.gpu_fraction(), hyb.locked_rows(), dr, dc,
+                  int(same_floats(v0.avg, v1.avg)), int(same_floats(v0.cur, v1.cur)), eh, ec, int(ed.br == 0));
+      CHECK(dr < 1e-4);
+      CHECK(dc < 1e-4);
+      CHECK(same_floats(v0.avg, v1.avg));
+      CHECK(same_floats(v0.cur, v1.cur));
+      CHECK_NEAR(eh, ec, 1e-2 * std::max(ec, 1e-3 * pot));
+      CHECK(ed.br == 0);  // locked rows on the device: the best response runs on the CPU either way
+      CHECK(ed.within(1e-4));
+    }
+  }
+}
+
+// A lock set the device cannot hold is refused as a whole (Solver::set_locks: a refused set changes nothing), for
+// devices with their own memory: `fail_next()` makes the device's next allocation fail (DeviceMemoryLedger::
+// fail_after), `in_use()` reads the process's device bytes (DeviceMemoryLedger::in_use). The device's copies of
+// the locked rows count in gpu_buffer_bytes() and the ledger. After the refusal the previous locks hold on the
+// host and on the device (training goes on as CpuSolver's with only them); clearing returns the bytes.
+template <class H, class Make, class FailNext, class InUse>
+void refused_locks_change_nothing(Make make, FailNext fail_next, InUse in_use) {
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(turn_config());
+  const double pot = tree.config().starting_pot;
+  CpuSolver cpu(tree, board, hands_for(kTurnOop, kTurnIp, board), cpu_opts(true));
+  auto hp = make(tree, board, hands_for(kTurnOop, kTurnIp, board), hyb_opts(true, 1.0, 4));
+  H& hyb = *hp;
+  CHECK(hyb.gpu_enabled());
+  const size_t dev0 = hyb.gpu_buffer_bytes(), led0 = in_use();
+  const auto a = device_locks(cpu, 5), b = device_locks(cpu, 6);
+  cpu.set_locks(a);
+  hyb.set_locks(a);
+  const size_t dev_a = hyb.gpu_buffer_bytes();
+  CHECK(dev_a > dev0);
+  CHECK_EQ(in_use() - led0, dev_a - dev0);
+  cpu.iterate(2);
+  hyb.iterate(2);
+  fail_next();
+  std::string err;
+  try {
+    hyb.set_locks(b);
+  } catch (const std::bad_alloc& e) {
+    err = e.what();
+  }
+  std::printf("    refused: %s\n", err.c_str());
+  CHECK(!err.empty());
+  CHECK_EQ(hyb.locked_rows(), cpu.locked_rows());
+  CHECK_EQ(hyb.gpu_buffer_bytes(), dev_a);
+  CHECK_EQ(in_use() - led0, dev_a - dev0);
+  CHECK(same_floats(locked_view(hyb, a).avg, locked_view(cpu, a).avg));  // b's values reached nothing
+  cpu.iterate(3);
+  hyb.iterate(3);
+  const LockedView vh = locked_view(hyb, a), vc = locked_view(cpu, a);
+  const double ec = cpu.exploitability(), eh = hyb.exploitability();
+  std::printf("    after the refusal: locked rows bitwise %d / %d; expl %.6f vs cpu %.6f\n",
+              int(same_floats(vh.avg, vc.avg)), int(same_floats(vh.cur, vc.cur)), eh, ec);
+  CHECK(same_floats(vh.avg, vc.avg));
+  CHECK(same_floats(vh.cur, vc.cur));
+  CHECK_NEAR(eh, ec, 1e-2 * std::max(ec, 1e-3 * pot));
+  hyb.clear_locks();
+  CHECK_EQ(hyb.gpu_buffer_bytes(), dev0);
+  CHECK_EQ(in_use(), led0);
 }
 
 }  // namespace gs::test::hybrid_suite

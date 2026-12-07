@@ -27,8 +27,23 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <new>
+#include <stdexcept>
+#include <string>
 
 namespace gs::hybrid {
+
+// A device allocation that does not fit (a budget, or the device's memory), where the caller can carry on
+// unchanged (node locking's device copies, gpu_device.hpp). A std::bad_alloc, so callers that know nothing of
+// devices report it as out of memory; what() says which device and how much.
+class DeviceOutOfMemory : public std::bad_alloc {
+ public:
+  explicit DeviceOutOfMemory(const std::string& m) : msg_(m) {}
+  const char* what() const noexcept override { return msg_.what(); }
+
+ private:
+  std::runtime_error msg_;  // a reference-counted message: copies do not throw
+};
 
 class DeviceMemoryLedger {
  public:
