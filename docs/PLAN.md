@@ -675,18 +675,18 @@ Next items and user decisions (2026-12-06/07):
    later packages where files don't overlap):** design tokens (`primitive -> semantic -> component styles`, no
    raw `px`/`#hex` outside token files, CI lint), fixed text scale, and Pio-consistent colours and heat maps
    with a Pio-like light theme default and optional dark theme (`gui.md` decision 12).
-4. **v0.2 remainder (`gui.md` §6.3; v0.2 total = 12.0 cycles: engine 5.75, UI 6.0, contracts 0.25):**
+4. **v0.2 remainder (`gui.md` §6.3; v0.2 total = 13.5 cycles: engine 5.75, UI 7.5, contracts 0.25):**
    - Engine: **E2b** (values v0.2), **E7c** (0.5 cycles, new package for E7b follow-ups: hybrid continuation of
      Full saves ~0.25–0.3 including the `JobCore` warm-up check fix, public `Solution::save` for Save As
      ~0.125, `JobCore` `build_from_file` errors via `Progress` ~0.125; note saved iteration at `kReady` already
      landed in wave A `6114d2f`), **E8** (tree edits), **E10** (node locking — moved into v0.2 from v0.3 per
-     user order; U11 staying in v0.3 is proposed, to confirm with the user), plus wave A follow-ups
+     user order; its UI U11 moves with it, user 2026-12-07), plus wave A follow-ups
      (`summary/categories` contract & wiring, `Store` indexing of `spot_key` v2 and textures, and a streaming
      state writer for Full-save peak memory — S3 2.0 → 3.4 GB, `v02_e7b.md` open issue 4 — **not scheduled**;
      `v02_wave_a.md` §5). Browse-only open (−48% accounted/committed memory on S3, 0% RSS) is accepted as
      meeting v0.2's memory criterion; Full saves remain full-precision `f32` (no 16-bit state option planned;
      16-bit stays opt-in only anywhere).
-   - UI: U5–U10, U15 (U9 and U10 are unblocked by E9; U9 still needs E8 for edits; per the orchestrator's plan,
+   - UI: U5–U11, U15 (U9 and U10 are unblocked by E9; U9 still needs E8 for edits; per the orchestrator's plan,
      2026-12-06, v0.2 UI packages start after the user approves the UX sprint's token sheet).
 5. **NLHE preflop MCCFR (`preflop_scope.md` M0–M5):** `docs/design/preflop_scope.md`.
 6. **PLO (`docs/design/plo_scope.md`):** starts **after** `preflop_scope.md` M0–M5 (user, 2026-12-06;

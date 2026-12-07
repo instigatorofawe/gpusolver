@@ -45,8 +45,8 @@ changed. Revision 2 addresses an adversarial review; each finding and its resolu
     package **E7c** (0.5 cycles: hybrid continuation of Full saves ~0.25–0.3, public `Solution::save` / Save As
     ~0.125, `JobCore` `build_from_file` errors via `Progress` ~0.125; note that `Progress::iteration` showing
     the saved iteration at `kReady` was also requested and already landed in wave A integration `6114d2f`).
-    **E10** (node locking engine) moves from v0.3 into **v0.2** per the user's order; U11 (Node Locking UI)
-    stays in v0.3 (proposed; to confirm with the user).
+    **E10** (node locking engine) moves from v0.3 into **v0.2** per the user's order, and **U11** (Node Locking
+    UI) moves with it (user, 2026-12-07), so v0.2 ships node locking usable from the app.
 12. **UX consistency sprint after the current functional round (S3b and wave B), in parallel with wave B's
     later packages where files don't overlap (supersedes §2.13 and D31).** Build a three-tier design-token
     system (`primitive -> semantic -> component styles`; no raw `px` or `#hex` literals outside token files,
@@ -280,7 +280,7 @@ underneath, where they are invisible to a Pio user.
 | D37 | Engine-specific options | Typed fields | Typed fields | **Generic fields typed** (engine id, threads, performance); **engine-specific options and estimate details as JSON** (`engine_json`, `details_json`) described by `EngineInfo` | Keeps backend, isomorphism and GPU limits out of the frozen shared contract (review finding 8) |
 | D38 | Browse-only open (2026-12-06/07) | – | – | See **decision 9** under Revision 3 (accepted for v0.2 memory criterion, `v02_e7b.md` §3) | Cuts accounted / committed memory 48% on S3 (969 vs 1,864 MB); RSS was already low because a default open never faults the regret pages |
 | D39 | Full-save precision (2026-12-06/07) | – | – | See **decision 10** under Revision 3 (full-precision f32; no 16-bit state option) | S3 ~730 MiB at 3 iterations is expected; 16-bit remains opt-in only anywhere; streaming state writer stays unscheduled |
-| D40 | v0.2 engine scope (2026-12-06/07) | – | – | See **decision 11** under Revision 3 (add E7c 0.5 cycles; move E10 into v0.2) | User order; U11 (Node Locking UI) staying in v0.3 is proposed (to confirm with the user) |
+| D40 | v0.2 engine scope (2026-12-06/07) | – | – | See **decision 11** under Revision 3 (add E7c 0.5 cycles; move E10 and U11 into v0.2) | User order (U11 with E10: user, 2026-12-07) |
 | D41 | UX consistency & tokens (2026-12-06/07) | – | – | See **decision 12** under Revision 3 (supersedes §2.13 and D31) | Pio users recognise the colours at first glance; tokens keep screens consistent and are lint-checked |
 | D42 | Signing (2026-12-06/07) | – | – | See **decision 13** under Revision 3 (ad-hoc default; Developer ID later) | No Developer ID certificate yet; ad-hoc packages run on the build machine, Gatekeeper rejects them on other Macs (`gui_s3a.md` open issue 2) |
 | D43 | Measurement runs (2026-12-06/07) | – | – | See **decision 14** under Revision 3 (one run by default; PLAN §6, `poc_bench.md`) | Avoids unnecessary multi-run cost when numbers are well clear of thresholds |
@@ -1966,15 +1966,17 @@ Wave 3 : I1 (real engine, gates, packaging)                                     
 | U9 | `gui/u9-treeeditor` | Tree editor sheet (§2.11), Pio options in Tab 1 | W1 / E8, E9 (outline) | C2+ | 1.0 |
 | U10 | `gui/u10-runouts` | Runouts panel (⇧⌘H), card-picker colouring, optional runout strip, **line frequency overlay** (View ▸ Line Frequency Overlay) | W1 / E9 | C1+ | 0.5 |
 | U15 | `gui/u15-browser-extras` | items moved out of v0.1: EQR and Compare EV views, real-frequency toggle (E2b), full-height and opacity cell fills (after checklist item 2), line memory (D15), `NodeCache` + prefetch (D8), auto-refresh while solving | v0.1 / E2b | C5+, C6 | 0.75 |
+| U11 | `gui/u11-nodelock` (moved from v0.3 with E10, user 2026-12-07) | Pio 2.0-style Node Locking window, Compare Nodes (before / after) | E10 | C1+ | 1.5 |
 
-**v0.2 total ≈ 12.0 cycles** (engine `5.75`, UI `6.0`, contracts `0.25`; wave A — W1, E6, E7b, E9,
+**v0.2 total ≈ 13.5 cycles** (engine `5.75`, UI `7.5`, contracts `0.25`; wave A — W1, E6, E7b, E9,
 2.75 cycles — is integrated in `v02_wave_a.md`, 2026-12-06). Remaining engine work: E2b, E7c, E8, E10 (plus
 wave A follow-ups `summary/categories`, `Store` indexing of `spot_key` v2 / textures, and the unscheduled
 streaming state writer for Full-save peak memory). Unblocked UI work: U5, U6, U7, U8, U10 (U9 still needs E8;
-U15 still needs E2b). Per the orchestrator's plan (2026-12-06), the v0.2 UI packages (U5–U10, U15; and U11)
+U15 still needs E2b). Per the orchestrator's plan (2026-12-06), the v0.2 UI packages (U5–U11, U15)
 start after the user approves the UX consistency sprint's token sheet (the sprint itself runs after the
 current functional round (S3b and wave B), in parallel with wave B's later packages where files don't
-overlap). Critical path from here ≈ E8 1.25 → U9 1.0 ≈ 2.25 elapsed.
+overlap). Critical path from here ≈ E7c 0.5 → E10 1.25 → U11 1.5 ≈ 3.25 elapsed (E8 1.25 → U9 1.0 ≈ 2.25
+runs alongside).
 
 **v0.2 acceptance:** save Full (f32; decision 10 / D39) and continue solving after reopening (cpu done in E7b;
 hybrid in E7c); a v0.1 Standard file opens unchanged and gains optional summaries when re-saved; opening a
@@ -1984,19 +1986,19 @@ favorites and links survive moving the Library folder (they resolve by `Solution
 layout; Range Explorer categories match `tests/fixtures/categories/vectors.json` (done in E6); tree edits
 with an empty list reproduce v0.1 trees bit for bit; runouts panel equals per-card node queries
 (`tests/api/test_api_e9.cpp`, done in E9); E10 node locking engine passes regret fix-up, lock-aware stop and
-isomorphism-conflict checks (proposed; to confirm with the user); EQR and Compare EV views.
+isomorphism-conflict checks (acceptance detail proposed, set in E10's brief); locks set in the Node Locking
+window (U11) change the solve as the engine tests specify; EQR and Compare EV views.
 
 ### 6.4 v0.3 and later
 
 | WP | Content | Depends | Size |
 |---|---|---|---|
-| U11 | Pio 2.0-style Node Locking window, Compare Nodes (before / after) (engine E10 moved to v0.2, decision 11; U11 staying in v0.3 is proposed, to confirm with the user) | E10 (v0.2) | 1.5 |
 | E11 + U12 | UPI interpreter, `gsupi` CLI, Console window | v0.2 | 1.0 + 0.5 |
 | E12 | No rivers / No turns saves with on-demand re-solve; strategy-only `SolutionModel` | E7b | 1.5 |
 | E13 + U13 | Solve Subtree from Here…; Round Strategies… with EV cost | E7b | 1.0 + 0.5 |
 | U14 | Job Queue window (boards × template, dry run, overnight batches) and Blockers panel | E7b, E11 | 1.0 |
 
-**v0.3 ≈ 7.0 cycles** (engine 3.5, UI 3.5; was 8.25 before moving E10's 1.25 to v0.2). **v0.4+ (suite,
+**v0.3 ≈ 5.5 cycles** (engine 3.5, UI 2.0; was 8.25 before moving E10's 1.25 and U11's 1.5 to v0.2). **v0.4+ (suite,
 rough):** E14 canonicalizer, textures, 1,755-flop weights and `spot_key` v2 (**done 2026-12-06**, 1.0,
 `e14_canon.md`); Study module (library source, spot selector, aggregate reports, compare reports) ≈ 3–4;
 first MCCFR engine with a `rules` spot editor: its own plan (PLAN §10, `preflop_scope.md`, followed by PLO

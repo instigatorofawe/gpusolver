@@ -1,136 +1,156 @@
-# Upstream bug report draft: `TimerList::activate_expired` invokes timers removed by an earlier callback in the same pass (use-after-free)
+# Slint timer bug: upstream report draft (shelved)
 
-*(Draft text for filing against `slint-ui/slint`. Not filed.)*
+**Status: shelved (user, 2026-12-07).** Not filed. The user may file it manually after further
+investigation. Revised to Slint's bug-report template (issue #8408 guide, `.github/ISSUE_TEMPLATE/1-bug-report.yaml`);
+no existing issue or PR covers it (searched 2026-12-07; related: #6187, #6505, PR #6549, PR #13508).
+
+- Reproduction (verified on Ubuntu 24.04 x86_64, rustc 1.96.0; 10/10 runs each): `slint_timer_bug/`
+  (`Cargo.toml`, `src/main.rs`, `fix.diff`). B fires on Slint 1.19.1 and master `117e5c9`; never with `fix.diff`.
+  Needs rustc ≥ 1.96 (a 1.19.1 dependency, `parlance` via fontique, requires it). Not built by our CMake.
+- Open points for further investigation: the `stop()` variant (B still fires when A stops it instead of
+  dropping it; `fix.diff` does not cover it); whether the original crash used FemtoVG or the software
+  renderer fallback; the Product Impact sentence is a placeholder.
+- iSolver's workarounds (`apps/isolver/app.cpp` `App::document_closed`, `apps/isolver/document.cpp`
+  `Document::~Document`) defer destruction to `slint::invoke_from_event_loop`; keep them until a fixed Slint ships.
 
 ---
 
-## Summary
+**Title:** Timer dropped by an earlier timer callback in the same pass still fires (use-after-free in C++)
 
-In Slint `v1.19.1`, `TimerList::activate_expired` marks every due timer in the pass with `being_activated = true` up front, then iterates through them invoking each callback without checking whether an earlier callback in the same pass called `remove_timer` (dropped a `Timer` or a component containing a `.slint` `Timer`). Because `remove_timer` sees `being_activated == true`, it only sets `t.removed = true` and leaves `t.callback` intact; the loop then invokes that callback on the already-destroyed component / C++ object, causing a use-after-free (`SIGSEGV`).
+<!-- Paste each section below into the matching field of the "Bug Report" form. -->
 
-## Environment / Versions
+### Bug Description
 
-* **Slint:** `v1.19.1` (commit `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`), C++ API (`api/cpp`, static library via Corrosion)
-* **Rust:** `rustc 1.95.0` / `1.96.0`
-* **Observed crash:** Linux arm64 (Ubuntu 24.04 container, Clang 18, winit + Xvfb/Mesa) — `SIGSEGV` inside `slint_callback_call` invoked from a `.slint` `Timer` lambda (`LogPane_root_1::update_timers`) after the window component owning that `LogPane` had been destroyed by a `Timer::single_shot(0ms, ...)` callback in the same `activate_expired` pass. The code path in `internal/core/timers.rs` is platform-independent (affects all platforms and both Rust and C++ APIs).
+When several timers expire in the same `update_timers_and_animations()` pass, and the callback of an earlier one drops a later one (directly, or by dropping the component that owns it), the dropped timer's callback still runs in that pass.
 
-## Root Cause (`internal/core/timers.rs`)
+**Expected:** a timer that has been dropped never fires again.
+**Actual:** it fires once more, after its owner is gone. In Rust this runs a closure whose owner no longer exists. In C++ it is a use-after-free: the code generated for a `Timer` element captures the raw component pointer (`self->timer.start(..., [self] { ... })` in `update_timers`), so the callback runs on a freed component.
 
-In `internal/core/timers.rs` (Slint `v1.19.1`, `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`):
+**Steps to reproduce:** run the program below. Timer A (single-shot) drops the owner of timer B. Timer B has the same interval and is started just after A. After both deadlines pass, a single `update_timers_and_animations()` call runs A, then B. The result is deterministic.
 
-1. **Lines 390–393 (`TimerList::activate_expired`):** Every timer whose deadline `<= now` has `timer.being_activated = true` set before *any* callback in the batch runs:
-   ```rust
-   for expired_timer in expired_timers {
-       let timer = &mut timers.timers[expired_timer.id];
-       assert!(!timer.being_activated);
-       timer.being_activated = true;
-       ...
-   }
-   ```
-2. **Lines 512–520 (`TimerList::remove_timer`):** When an earlier callback in the batch drops a `Timer` (or destroys a component whose generated code owns a `.slint` `Timer`), `Timer::drop` calls `remove_timer(slot)`:
-   ```rust
-   fn remove_timer(&mut self, id: usize) -> CallbackVariant {
-       self.deactivate_timer(id);
-       let t = &mut self.timers[id];
-       if t.being_activated {
-           t.removed = true;
-           CallbackVariant::Empty
-       } else {
-           self.timers.remove(id).callback
-       }
-   }
-   ```
-   Because `t.being_activated` is already `true` for every timer in the batch (not only the single timer currently executing), `remove_timer` defers deletion by setting `t.removed = true` and leaves `t.callback` in place.
-3. **Lines 413–451 (`TimerList::activate_expired`):** The dispatch loop moves out and invokes `timers.timers[active_timer.id].callback` **before** checking `t.removed` (which is only checked *after* the callback returns, at line 446):
-   ```rust
-   for active_timer in expired_timers.into_iter() {
-       let mut callback = {
-           let mut timers = timers.borrow_mut();
-           core::mem::replace(
-               &mut timers.timers[active_timer.id].callback,
-               CallbackVariant::Empty,
-           )
-       };
+**How we hit it (C++):** a window was destroyed from a `slint::Timer::single_shot(0ms, ...)` callback. In the same pass, a `Timer { interval: 30ms; ... }` inside that window had also expired. The result was an intermittent SIGSEGV on window close. Under gdb:
 
-       match callback {
-           CallbackVariant::Empty => (),
-           CallbackVariant::MultiFire(ref mut cb) => cb(),
-           CallbackVariant::SingleShot(cb) => {
-               cb();
-               timers.borrow_mut().timers.remove(active_timer.id);
-               continue;
-           }
-       };
-       ...
-       let t = &mut timers.timers[active_timer.id];
-       if t.removed {
-           timers.timers.remove(active_timer.id);
-       } else { ... }
-   }
-   ```
-   Consequently, if callback A destroys an object or component owning timer B while both A and B are in `expired_timers`, timer B's callback still executes after timer B's owner has been freed.
+```
+SIGSEGV in slint_callback_call   (target address already freed)
+  <- timer lambda generated in LogPane_root_1::update_timers
+  <- i_slint_core::timers::TimerList::activate_expired
+```
 
-*(Related note: if callback A calls `timer_b.stop()` on a timer B that is also in `expired_timers`, `deactivate_timer` only scans `self.active_timers`, which was already drained at line 382, so a stopped timer in the same batch also still fires unless `running` / a cancelled flag is checked before invoking.)*
+**Root cause** (`internal/core/timers.rs`; the file is identical in v1.19.1 and master 117e5c9, so the line numbers apply to both):
 
-## Minimal Reproduction Outline
+- L390–393: `activate_expired` sets `being_activated = true` on every expired timer of the pass before it runs any callback.
+- L512–520: `remove_timer` (called from `Timer::drop`) sees `being_activated` and only sets `removed = true`. It leaves the callback in place.
+- L413–423 take the callback out and L425–433 invoke it. `removed` is only checked afterwards, at L446.
 
-Any test (Rust unit test against `TimerList` or C++ app with two timers) that puts two expired timers in the same `activate_expired` pass where the first drops the second triggers it deterministically:
+**Suggested fix:** skip timers that were removed earlier in the pass. With the patch below applied to master, the repro passes. The callback is dropped after the borrow is released, because dropping it can drop other timers.
 
-### Rust (directly against `i-slint-core`)
+```diff
+--- a/internal/core/timers.rs
++++ b/internal/core/timers.rs
+@@ -416,10 +416,18 @@ pub(crate) fn activate_expired(timers: &RefCell<Self>, now: Instant) -> bool {
+ 
+                 // have to release the borrow on `timers` before invoking the callback,
+                 // so here we temporarily move the callback out of its permanent place
+-                core::mem::replace(
++                let callback = core::mem::replace(
+                     &mut timers.timers[active_timer.id].callback,
+                     CallbackVariant::Empty,
+-                )
++                );
++                // An earlier callback of this pass dropped this timer: skip it.
++                if timers.timers[active_timer.id].removed {
++                    timers.timers.remove(active_timer.id);
++                    drop(timers); // dropping the callback may drop other timers
++                    drop(callback);
++                    continue;
++                }
++                callback
+             };
+ 
+             match callback {
+```
+
+This is a remaining case of #6187 (the panic in the same situation). #6549 fixed that panic by adding the `removed` flag, but the flag is not checked before the callback runs.
+
+A related case, not covered by this fix: if the earlier callback calls `timer_b.stop()` instead of dropping it, B also still fires in that pass. We checked this with the same program on master.
+
+### Reproducible Code (if applicable)
+
+<!-- Paste the code below without the surrounding fences (the field already renders it as code). -->
 
 ```rust
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::time::Duration;
+// Cargo.toml:
+//   [dependencies]
+//   slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2"] }
+//   # master: slint = { git = "https://github.com/slint-ui/slint", default-features = false, features = ["std", "compat-1-2"] }
+use slint::platform::{Platform, WindowAdapter};
+use slint::{PlatformError, Timer, TimerMode};
+use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
 
-// 1. Create a component or struct owning a `slint::Timer` B (e.g. a `.slint` `Timer`
-//    with `interval: 10ms` whose `triggered` accesses component state, or a Rust/C++
-//    `Timer` whose callback dereferences a raw pointer owned by the struct and freed on Drop).
-// 2. Start timer A as `Timer::single_shot(Duration::from_millis(10), ...)` that drops
-//    the owner of timer B (e.g. `owner.borrow_mut().take()`).
-// 3. Start timer B with the same deadline (or advance the clock past both deadlines before
-//    calling `TimerList::maybe_activate_timers(now)` so both A and B are in `expired_timers`
-//    with A ordered before B).
-// 4. Run one `maybe_activate_timers(now)` pass.
+// Headless platform: only timers are needed, no window.
+struct Headless;
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Err(PlatformError::NoPlatform)
+    }
+}
+
+// Stands in for a component that owns a Timer (like a `Timer` element in a .slint file).
+struct Owner {
+    timer_b: Timer,
+}
+
+fn main() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let interval = Duration::from_millis(10);
+    let slot: Rc<RefCell<Option<Rc<Owner>>>> = Rc::new(RefCell::new(None));
+
+    // Timer A: drops the owner of timer B, and with it timer B.
+    let s = slot.clone();
+    Timer::single_shot(interval, move || {
+        s.borrow_mut().take();
+        println!("A: dropped B's owner");
+    });
+
+    // Timer B: same interval, started just after A, so both expire in the same pass.
+    let b_runs = Rc::new(Cell::new(0));
+    let owner = Rc::new(Owner { timer_b: Timer::default() });
+    let (runs, weak_owner) = (b_runs.clone(), Rc::downgrade(&owner));
+    owner.timer_b.start(TimerMode::Repeated, interval, move || {
+        runs.set(runs.get() + 1);
+        println!("B: callback ran, owner alive: {}", weak_owner.upgrade().is_some());
+    });
+    *slot.borrow_mut() = Some(owner);
+
+    std::thread::sleep(interval * 5); // both deadlines pass
+    slint::platform::update_timers_and_animations(); // one pass: A, then B
+
+    println!("expected: B ran 0 times; actual: B ran {} times", b_runs.get());
+    std::process::exit(if b_runs.get() == 0 { 0 } else { 1 });
+}
+
+// Output with Slint 1.19.1 and with master 117e5c9905d0 (same on 10 out of 10 runs; exit code 1):
+//   A: dropped B's owner
+//   B: callback ran, owner alive: false
+//   expected: B ran 0 times; actual: B ran 1 times
 //
-// Expected: A drops B's owner; B's callback does NOT run.
-// Actual (v1.19.1): A drops B's owner (`remove_timer` sets `removed = true`), then the loop
-// still invokes B's callback (with raw component pointer -> UAF / SIGSEGV under ASan or in C++).
+// Output with master + the fix above (10 out of 10 runs; exit code 0):
+//   A: dropped B's owner
+//   expected: B ran 0 times; actual: B ran 0 times
 ```
 
-### C++ (Slint `.slint` component)
+### Environment Details
 
-1. Define a `.slint` `Window` containing a `Timer { interval: 30ms; running: root.pending; triggered => { ... } }`.
-2. Trigger `pending = true` on `win` (arming the 30 ms component timer).
-3. Schedule `slint::Timer::single_shot(0ms, [&] { win.reset(); })` (or destroy `win` from a timer callback) such that both the single-shot timer and the 30 ms timer are expired in the same `activate_expired` pass (e.g. after a > 30 ms stall on the UI thread, such as file I/O or a slow frame).
-4. In the single-shot callback, drop the last `slint::ComponentHandle<Win>`.
-5. Immediately afterwards in the same `activate_expired` loop, the destroyed window's `.slint` `Timer` fires its generated `update_timers` lambda on the freed component -> `SIGSEGV`.
+- Slint Version: 1.19.1, and master at 117e5c9905d0e909f5560027a45a82e2b17baeda. As far as we know this is not a regression: the code path has been there since #6549.
+- Platform/OS:
+  - Crash (C++ app): Linux arm64, Ubuntu 24.04 container, X11 via Xvfb (no desktop environment).
+  - Repro (Rust): Ubuntu 24.04 x86_64, rustc 1.96.0.
+  - The affected code is platform-independent.
+- Programming Language: C++ for the crash, Rust for the repro.
+- Backend/Renderer:
+  - Crash: winit backend with Slint's default renderer, FemtoVG, on Mesa's software OpenGL.
+  - Repro: a custom headless `Platform` with no window and no renderer.
 
-## Suggested Fix
+### Product Impact
 
-In `TimerList::activate_expired` (`internal/core/timers.rs`, before lines 414–423):
-
-```rust
-for active_timer in expired_timers.into_iter() {
-    let mut callback = {
-        let mut timers = timers.borrow_mut();
-        let t = &mut timers.timers[active_timer.id];
-        if t.removed {
-            timers.timers.remove(active_timer.id);
-            continue;
-        }
-        core::mem::replace(&mut t.callback, CallbackVariant::Empty)
-    };
-    ...
-```
-
-(And if `remove_timer` is called while `t.being_activated` is true for a timer that is *not* the currently executing one, or once checked as above, dropping `t.callback` when removing the slab entry avoids holding captured state past the loop.)
-
-## Workarounds Currently in `gpusolver` (`iSolver`)
-
-We keep two workarounds in `apps/isolver/` until an upstream fix ships:
-
-1. **Destroy closed `Document` objects from the event loop queue, not a timer (`apps/isolver/app.cpp`, `App::document_closed`):**
-   Instead of `slint::Timer::single_shot(0ms, ...)`, `App::document_closed` posts cleanup via `slint::invoke_from_event_loop(...)` so document and timer destruction never runs inside a `TimerList::activate_expired` pass.
-2. **Defer releasing `DocumentWindow`'s `ComponentHandle` to the event loop queue (`apps/isolver/document.cpp`, `Document::~Document`):**
-   `~Document()` unbinds all window callbacks and moves a copy of `window_` (`slint::ComponentHandle<DocumentWindow>`) into a no-op `slint::invoke_from_event_loop([w = window_] {})` closure, guaranteeing the Slint component (including `LogPane`'s 30 ms `Timer` in `apps/isolver/ui/log_pane.slint`) outlives any timer pass that might be in progress.
+_[Placeholder: one sentence on what we're building with Slint.]_ The bug caused an intermittent crash when a document window closed. We now work around it by deferring the destruction to `slint::invoke_from_event_loop`, so it is not a blocker for us.
