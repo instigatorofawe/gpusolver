@@ -31,7 +31,7 @@ radio items (`app.theme.light` / `app.theme.dark`). Both apply to every open win
 | c5a4294 | Dark stays the default theme until every screen is migrated (§4) |
 | 0abeb68 | e2e message names ⌘1 for the Browser |
 | 5e5e93e | Gate: the status-bar check allows Linux's in-window menu bar above the tab strip |
-| (docs) | gui.md, gui_contracts.md, ux_tokens.md, this file |
+| bac36dd | gui.md, gui_contracts.md, ux_tokens.md, this file |
 
 ## 3. Screenshots
 
