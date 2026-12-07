@@ -139,6 +139,11 @@ class HybridSolver final : public Solver {
   void average_strategy(NodeRef at, float* out) const override;
   void current_strategy(NodeRef at, float* out) const override;
   void set_average_strategy(NodeRef at, const float* strategy) override;
+  // Solver::set_locks (E10): the engine's regret fix-up on the host arena (Metal works on it in place); a device
+  // with its own memory (CUDA) rewrites its copies of the locked rows on its boards after every training
+  // traversal. Best responses with locked rows on such a device's boards run on the CPU.
+  void set_locks(const std::vector<NodeLock>& locks) override;
+  size_t locked_rows() const override;
 
   size_t arena_bytes() const override;
   // Host memory: arena + CPU tables / workspaces + the GPU device's host buffers (gpu_host_buffer_bytes()).

@@ -34,6 +34,7 @@ namespace gs {
 
 namespace detail {
 struct SpotData;
+class LockTable;
 }
 
 struct RefSolverOptions {
@@ -84,6 +85,8 @@ class RefSolver final : public Solver {
   void average_strategy(NodeRef at, float* out) const override;
   void current_strategy(NodeRef at, float* out) const override;
   void set_average_strategy(NodeRef at, const float* strategy) override;
+  void set_locks(const std::vector<NodeLock>& locks) override;  // Solver::set_locks (E10)
+  size_t locked_rows() const override;
 
   size_t arena_bytes() const override { return arena_.size(); }
   const Arena& arena() const { return arena_; }  // regrets and cumulative strategy (tests)
@@ -125,6 +128,7 @@ class RefSolver final : public Solver {
   uint32_t iteration_ = 0;
 
   std::array<std::vector<float>, 2> equity_;  // lazily computed (weights only)
+  std::unique_ptr<detail::LockTable> locks_;  // node locking (E10); never null
 };
 
 }  // namespace gs

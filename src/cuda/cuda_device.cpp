@@ -72,6 +72,12 @@ struct DevMem {
   ~DevMem() {
     if (p) cudaFree(p);
   }
+  void release(size_t& total) {
+    if (p) cudaFree(p);
+    total -= n;
+    p = nullptr;
+    n = 0;
+  }
   void alloc(size_t bytes, size_t& total) {
     if (!bytes) return;
     if (hybrid::DeviceMemoryLedger::process().take_allocation_failure())  // test hook
@@ -139,6 +145,8 @@ struct CudaDevice::Impl {
   DevMem strat;
   std::array<DevMem, 2> reach, progs, decs, childs, terms, t_order, t_seg, t_lookups, t_same;
   DevMem board_index, items, ws, counters;
+  DevMem lock_table, lock_vals;  // node locking (E10): copy table (3 x u64 per row) and the locked values
+  uint32_t lock_rows = 0;
   // Pinned host memory.
   HostMem out_host, stage;
   std::array<HostMem, 2> reach_stage;
@@ -606,6 +614,58 @@ bool CudaDevice::poll(int part) const {
   const cudaError_t e = cudaEventQuery(m.ev_end[size_t(n & 1)][size_t(part)]);
   // An error other than "not ready" is a device failure: the completion thread records it.
   return e == cudaSuccess;
+}
+
+void CudaDevice::set_locked_rows(std::span<const hybrid::ByteRange> rows) {
+  Impl& m = *impl_;
+  check(cudaSetDevice(0), "cudaSetDevice");
+  m.lock_table.release(m.bytes);
+  m.lock_vals.release(m.bytes);
+  m.lock_rows = 0;
+  if (rows.empty()) {
+    bytes_ = m.bytes;
+    return;
+  }
+  // Arena offset -> packed storage through the segments (a row lies inside one segment: one board of one node's
+  // half), the values from the host arena now.
+  std::vector<const hybrid::ShardSegment*> by_arena;
+  for (const hybrid::ShardSegment& g : m.lay.segments) by_arena.push_back(&g);
+  std::sort(by_arena.begin(), by_arena.end(),
+            [](const hybrid::ShardSegment* a, const hybrid::ShardSegment* b) { return a->arena_off < b->arena_off; });
+  std::vector<uint64_t> table;
+  std::vector<float> vals;
+  table.reserve(rows.size() * 3);
+  for (const hybrid::ByteRange& r : rows) {
+    auto it = std::upper_bound(by_arena.begin(), by_arena.end(), r.offset,
+                               [](size_t o, const hybrid::ShardSegment* g) { return o < g->arena_off; });
+    if (it == by_arena.begin() || r.offset + r.bytes > (*(it - 1))->arena_off + (*(it - 1))->bytes ||
+        r.offset % sizeof(float) || r.bytes % sizeof(float))
+      throw std::logic_error("HybridSolver (CUDA): a locked row is not in the shards");
+    const hybrid::ShardSegment& g = **(it - 1);
+    table.push_back((g.dev_off + (r.offset - g.arena_off)) / sizeof(float));
+    table.push_back(vals.size());
+    table.push_back(r.bytes / sizeof(float));
+    const float* src = reinterpret_cast<const float*>(m.host + r.offset);
+    vals.insert(vals.end(), src, src + r.bytes / sizeof(float));
+  }
+  m.upload(m.lock_table, table);
+  m.upload(m.lock_vals, vals);
+  m.lock_rows = uint32_t(rows.size());
+  bytes_ = m.bytes;
+  apply_locked_rows();
+}
+
+void CudaDevice::apply_locked_rows() {
+  Impl& m = *impl_;
+  if (!m.lock_rows) return;
+  locked_row_applies.fetch_add(1);
+  check(cudaSetDevice(0), "cudaSetDevice");
+  // Every part completed (the traversal's waits); the copy runs on part 0's stream and is waited for, so every
+  // later submit on any stream reads the locked rows.
+  const cudaStream_t s = m.streams[0];
+  check(launch_copy_rows(m.lock_table.as<uint64_t>(), m.lock_rows, m.lock_vals.as<float>(), m.strat.as<float>(), s),
+        "launching copy_rows");
+  check(cudaStreamSynchronize(s), "rewriting locked rows");
 }
 
 void CudaDevice::sync_shards_to_host(hybrid::ShardHalves halves) {

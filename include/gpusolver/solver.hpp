@@ -141,6 +141,30 @@ class Solver {
   // evaluator. Overwrites the backend's scratch rows, like root_values().
   using CfvSink = std::function<void(NodeRef at, const float* cfv)>;
   virtual bool average_cfv(int player, const CfvSink& sink) { return false; }
+
+  // ---- Node locking (E10; docs/design/v02_e10.md) ----
+  // A locked row (decision node instance, hand of its actor) plays a fixed strategy. set_locks() writes the
+  // lock into the row's regrets and cumulative strategy, and every training traversal of the actor rewrites
+  // them afterwards (regret fix-up, research_engine_api.md §2.8), so the current and the average strategy of
+  // the row stay exactly the lock through any number of iterations while every other row trains against it:
+  // CFR in the constrained game. Best responses respect the locks: a best-responding player plays its own
+  // locked rows as locked (and maximizes elsewhere), so best_response_values() and exploitability() measure the
+  // constrained game and reach 0 at its equilibrium; without locks nothing changes.
+  struct NodeLock {
+    NodeRef at;                    // a decision node instance
+    std::vector<float> strategy;   // num_actions x num_hands(actor), action-major (as average_strategy)
+    std::vector<uint8_t> hands;    // num_hands(actor) flags, nonzero = locked; empty = every hand
+  };
+  // Replaces the whole lock set (an empty list clears it). Locked rows are renormalized (x_a / sum_a x_a, summed
+  // in action order); hands blocked by the instance's board are ignored; when two locks name the same instance,
+  // the later one wins for the hands both lock. Rows that are no longer locked keep the last locked values as
+  // the start of their training. Throws std::invalid_argument (not a decision instance, wrong sizes, a locked
+  // row with a negative or non-finite entry or a zero sum) and std::logic_error on a backend that cannot lock
+  // (the default; browse-only solvers). Between iterate() calls.
+  virtual void set_locks(const std::vector<NodeLock>& locks);
+  void clear_locks() { set_locks({}); }
+  // Locked (instance, hand) rows of the current lock set.
+  virtual size_t locked_rows() const { return 0; }
 };
 
 }  // namespace gs

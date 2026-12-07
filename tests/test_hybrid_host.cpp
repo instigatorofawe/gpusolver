@@ -17,6 +17,7 @@
 #include "hybrid/device_memory.hpp"
 #include "hybrid/host_device.hpp"
 #include "hybrid_suite.hpp"
+#include "lock_test_util.hpp"
 #include "solver_test_util.hpp"
 #include "test_framework.hpp"
 
@@ -111,6 +112,59 @@ TEST(hybrid_host_full_offload_is_cpu_bitwise) {
       CHECK(same);
     }
   }
+}
+
+TEST(hybrid_host_locked_full_offload_is_cpu_bitwise) {
+  // E10: with every river board on the device, a locked solve is bitwise CpuSolver's locked solve (one river
+  // segment), for both memory models: the zero-copy device sees the engine's fix-up in the arena, the resident one
+  // rewrites its copies (apply_locked_rows). Best responses respect the locks on the CPU path.
+  for (const Spot& sp : spots()) {
+    if (sp.cfg.raked()) continue;
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const auto hands = hands_for(sp.oop, sp.ip, board);
+    for (const bool iso : {false, true}) {
+      CpuSolverOptions co;
+      co.use_isomorphism = iso;
+      co.num_threads = 4;
+      co.river_segments = 1;
+      CpuSolver cpu(tree, board, hands, co);
+      HostHybrid<HostDevice> a(tree, board, hands, host_opts(iso, 1.0, 3, 2));
+      HostHybrid<ResidentHostDevice> b(tree, board, hands, host_opts(iso, 1.0, 5, 3));
+      const auto locks = hybrid_suite::device_locks(cpu, 9);
+      cpu.set_locks(locks);
+      a.set_locks(locks);
+      b.set_locks(locks);
+      const int64_t applies0 = ResidentHostDevice::locked_row_applies.load();
+      bool same = true;
+      for (int round = 0; round < 3; ++round) {
+        cpu.iterate(3);
+        a.iterate(3);
+        b.iterate(3);
+        const double e = cpu.exploitability();
+        same = same && same_bits(e, a.exploitability()) && same_bits(e, b.exploitability());
+      }
+      same = same && same_arrays(cpu, cpu.arena(), a.arena()) && same_arrays(cpu, cpu.arena(), b.arena());
+      const int64_t applies = ResidentHostDevice::locked_row_applies.load() - applies0;
+      std::printf("    %s iso=%d: %zu locked rows, expl %.6f; hybrid(host, resident) == cpu bitwise: %d; resident "
+                  "rewrites %lld\n",
+                  sp.name, int(iso), cpu.locked_rows(), cpu.exploitability(), int(same), (long long)applies);
+      CHECK(same);
+      CHECK_EQ(applies, int64_t(2 * 9));  // once per training traversal
+      // Clearing drops the device's copies too: training goes on bitwise.
+      cpu.clear_locks();
+      b.clear_locks();
+      cpu.iterate(2);
+      b.iterate(2);
+      CHECK(same_arrays(cpu, cpu.arena(), b.arena()));
+      CHECK_EQ(ResidentHostDevice::locked_row_applies.load() - applies0, int64_t(2 * 9));
+    }
+  }
+}
+
+TEST(hybrid_host_locked_solve_matches_cpu) {
+  hybrid_suite::locked_solve_matches_cpu<HostHybrid<HostDevice>>();
+  hybrid_suite::locked_solve_matches_cpu<HostHybrid<ResidentHostDevice>>();
 }
 
 TEST(hybrid_host_resident_equals_shared) {

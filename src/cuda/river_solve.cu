@@ -388,6 +388,24 @@ cudaError_t river_max_threads(int lanes, bool raked, int* threads) {
   return cudaSuccess;
 }
 
+namespace {
+// Node locking (E10): one block per entry (grid-stride), threads over its floats.
+__global__ void copy_rows_kernel(const uint64_t* table, uint32_t n, const float* vals, float* strat) {
+  for (uint32_t e = blockIdx.x; e < n; e += gridDim.x) {
+    const uint64_t dst = table[3 * size_t(e)], src = table[3 * size_t(e) + 1], cnt = table[3 * size_t(e) + 2];
+    for (uint64_t i = threadIdx.x; i < cnt; i += blockDim.x) strat[dst + i] = vals[src + i];
+  }
+}
+}  // namespace
+
+cudaError_t launch_copy_rows(const uint64_t* table, uint32_t n, const float* vals, float* strat, cudaStream_t stream) {
+  if (n == 0) return cudaSuccess;
+  if (!table || !vals || !strat) return cudaErrorInvalidValue;
+  const uint32_t blocks = n < 4096u ? n : 4096u;
+  copy_rows_kernel<<<blocks, 128, 0, stream>>>(table, n, vals, strat);
+  return cudaGetLastError();
+}
+
 cudaError_t launch_river_train(int lanes, bool raked, int threads, int blocks, const GsRiverParams& prm,
                                const GsRiverArgs& a, cudaStream_t stream) {
   if (!detail::valid_lanes(lanes) || !detail::valid_threads(threads) || blocks < 1 || !a.counter ||

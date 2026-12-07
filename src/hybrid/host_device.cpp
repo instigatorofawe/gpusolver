@@ -88,6 +88,9 @@ struct BasicHostDevice<Resident>::Impl {
   std::vector<ReachRow> reach_scratch;
   // Resident: per half (ShardHalves bit), the host's shard ranges are current (not poisoned).
   unsigned host_has = kShardsAll;
+  // Resident: locked rows (E10): packed-storage byte ranges and the locked values.
+  std::vector<std::pair<size_t, size_t>> locked;  // (dev_off, bytes), values at the same running offset
+  std::vector<std::byte> locked_vals;
   Buffer out_dev, out_host, ws;
 
   // Worker and completion.
@@ -454,6 +457,49 @@ size_t BasicHostDevice<Resident>::buffer_bytes() const {
   const Impl& m = *impl_;
   return m.table_bytes + m.out_host.n + m.out_dev.n + m.ws.n +
          (Resident ? m.lay.strat_bytes + m.lay.reach_bytes[0] + m.lay.reach_bytes[1] : 0);
+}
+
+template <bool Resident>
+void BasicHostDevice<Resident>::set_locked_rows(std::span<const ByteRange> rows) {
+  if constexpr (Resident) {
+    Impl& m = *impl_;
+    m.locked.clear();
+    m.locked_vals.clear();
+    // Arena offset -> packed storage through the segments (each row lies inside one segment: one board of one
+    // node's half).
+    std::vector<const ShardSegment*> by_arena;
+    for (const ShardSegment& g : m.lay.segments) by_arena.push_back(&g);
+    std::sort(by_arena.begin(), by_arena.end(),
+              [](const ShardSegment* a, const ShardSegment* b) { return a->arena_off < b->arena_off; });
+    for (const ByteRange& r : rows) {
+      auto it = std::upper_bound(by_arena.begin(), by_arena.end(), r.offset,
+                                 [](size_t o, const ShardSegment* g) { return o < g->arena_off; });
+      if (it == by_arena.begin()) throw std::logic_error("HybridSolver (host): a locked row is not in the shards");
+      const ShardSegment& g = **(it - 1);
+      if (r.offset + r.bytes > g.arena_off + g.bytes)
+        throw std::logic_error("HybridSolver (host): a locked row is not in the shards");
+      m.locked.push_back({g.dev_off + (r.offset - g.arena_off), r.bytes});
+      const std::byte* src = m.host + r.offset;
+      m.locked_vals.insert(m.locked_vals.end(), src, src + r.bytes);
+    }
+    apply_locked_rows();
+  } else {
+    (void)rows;
+  }
+}
+
+template <bool Resident>
+void BasicHostDevice<Resident>::apply_locked_rows() {
+  if constexpr (Resident) {
+    Impl& m = *impl_;
+    if (m.locked.empty()) return;
+    locked_row_applies.fetch_add(1);
+    size_t v = 0;
+    for (const auto& [off, bytes] : m.locked) {
+      std::memcpy(m.dev_strat.p + off, m.locked_vals.data() + v, bytes);
+      v += bytes;
+    }
+  }
 }
 
 template class BasicHostDevice<false>;

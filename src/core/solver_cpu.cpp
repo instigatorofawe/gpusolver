@@ -686,10 +686,12 @@ void CpuEngine::bot_item(int p, const Item& it, const Workspace& ws) {
       const float* cfv[kMaxActions];
       for (int a = 0; a < N.num_children; ++a) cfv[a] = upper_cfv(kids[a], b);
       float* out = scr(n, b, 0);
-      if (N.player == p)
+      if (N.player == p) {
         trav_update<M>(opts.simd_width, reg(n, b), cum(n, b), size_t(layout.strategy_stride(p)), N.num_children, nt,
                        cfv, out, df);
-      else
+        if constexpr (M == Mode::kBestResponse)  // the constrained game: locked rows play the lock (E10)
+          if (const int32_t e = locks.find(n, b); e >= 0) locks.best_response(locks.entry(e), cfv, out);
+      } else
         opp_sum(N.num_children, nt, cfv, out);
       return;
     }
@@ -778,9 +780,11 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
     const float* cfv[kMaxActions];
     for (int a = 0; a < N.num_children; ++a) cfv[a] = row(slot[kids[a]]);
     float* out = row(slot[n]);
-    if (N.player == p)
+    if (N.player == p) {
       trav_update<M>(opts.simd_width, reg(n, rb), cum(n, rb), st_p, N.num_children, nt, cfv, out, df);
-    else
+      if constexpr (M == Mode::kBestResponse)
+        if (const int32_t e = locks.find(n, rb); e >= 0) locks.best_response(locks.entry(e), cfv, out);
+    } else
       opp_sum(N.num_children, nt, cfv, out);
   }
 }
@@ -940,10 +944,21 @@ void CpuEngine::iterate(int n) {
   if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot iterate");
   for (int k = 0; k < n; ++k) {
     df = discount_factors(opts.dcfr, iteration);
-    traverse<Mode::kTrain>(0);
-    traverse<Mode::kTrain>(1);
+    for (int p = 0; p < 2; ++p) {
+      traverse<Mode::kTrain>(p);
+      if (!locks.empty()) {  // regret fix-up (E10): p's locked rows back to the lock before the next traversal
+        locks.write(arena, p);
+        if (offload) offload->locks_written(p);
+      }
+    }
     ++iteration;
   }
+}
+
+void CpuEngine::set_locks(const std::vector<Solver::NodeLock>& l) {
+  if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot lock nodes");
+  locks.build(layout, spot, l);
+  locks.write_all(arena);
 }
 
 std::array<double, 2> CpuEngine::best_response_values() {
@@ -1032,6 +1047,8 @@ void CpuSolver::current_strategy(NodeRef at, float* out) const {
 void CpuSolver::set_average_strategy(NodeRef at, const float* strategy) {
   detail::arena_set_average_strategy(impl_->layout, impl_->arena, impl_->spot, at, strategy);
 }
+void CpuSolver::set_locks(const std::vector<NodeLock>& locks) { impl_->set_locks(locks); }
+size_t CpuSolver::locked_rows() const { return impl_->locks.rows(); }
 
 size_t CpuSolver::arena_bytes() const { return impl_->arena.size(); }
 size_t CpuSolver::memory_bytes() const { return impl_->memory_bytes(); }

@@ -24,6 +24,7 @@
 #include "gpusolver/terminal_eval.hpp"
 #include "gpusolver/thread_pool.hpp"
 #include "gpusolver/tree_layout.hpp"
+#include "node_lock.hpp"
 #include "solver_common.hpp"
 
 namespace gs::detail {
@@ -64,6 +65,9 @@ class RiverOffload {
   virtual void wait_part(int part) = 0;
   // Root cfv row of `item` (OffloadPlan item numbering) of the current traversal: num_hands(p) floats.
   virtual const float* item_row(size_t item) const = 0;
+  // Node locking (E10): the engine has just rewritten p's locked rows in the arena after p's training traversal
+  // (CpuEngine::iterate), before the next submit(). A device with its own memory rewrites its copies here.
+  virtual void locks_written(int p) {}
 };
 
 // Which river boards the offload device takes, and the numbering of its items. Items are
@@ -187,6 +191,9 @@ class CpuEngine {
   size_t ws_rows = 0, ws_stage = 0, ws_acc = 0, ws_bytes = 0;
 
   std::array<std::vector<float>, 2> root_cfv;
+  // Node locking (E10, node_lock.hpp): the locked rows, rewritten after every training traversal of their
+  // player; kBestResponse plays them as locked.
+  LockTable locks;
   DiscountFactors df;
   uint32_t iteration = 0;
   std::array<std::vector<float>, 2> equity;
@@ -212,6 +219,8 @@ class CpuEngine {
   void set_qos(ThreadQos qos);
   // Solver::average_cfv: an average-profile traversal of p, then sink() over every flop / turn instance.
   void average_cfv(int p, const Solver::CfvSink& sink);
+  // Solver::set_locks: builds the table and writes every locked row into the arena (browse-only: refused).
+  void set_locks(const std::vector<Solver::NodeLock>& l);
 
   // ---- Addressing ----
   float* scr(uint32_t n, int b, int row) {
