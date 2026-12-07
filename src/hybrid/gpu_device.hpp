@@ -194,11 +194,10 @@ concept GpuDevice =
 //                            sync_shards_to_host (every submitted part has completed). HybridSolver<D> uses it
 //                            for strategy reads (average_strategy / current_strategy), so a read of an instance
 //                            the host owns copies nothing and one on the device's boards copies its row only; it
-//                            remembers the rows it holds until the next training, and after kRowSyncLimit row
-//                            copies of a half in one iteration copies the whole half instead (a walk over every
-//                            instance: saves, value passes on the CPU). Without it a strategy read of a device
-//                            instance syncs its whole half (Metal: no-op).
-inline constexpr int kRowSyncLimit = 1024;
+//                            remembers the rows it holds until the next training, and after
+//                            HybridSolver::kRowSyncLimit row copies of a half in one iteration copies the whole
+//                            half instead (a walk over every instance: saves, value passes on the CPU). Without
+//                            it a strategy read of a device instance syncs its whole half (Metal: no-op).
 
 // Optional evaluation modes (docs/design/eng_gpu_br.md):
 //   D::kEvaluationModes = true   submit() also runs RiverParams::mode kRiverAverage / kRiverBestResponse

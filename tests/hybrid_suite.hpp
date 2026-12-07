@@ -26,7 +26,6 @@
 #include "gpusolver/pfs_ref.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_hybrid.hpp"
-#include "hybrid/gpu_device.hpp"  // kRowSyncLimit
 #include "lock_test_util.hpp"
 #include "solver_test_util.hpp"
 #include "test_framework.hpp"
@@ -1087,9 +1086,9 @@ void strategy_reads_copy_only_their_rows(Counters counters, Make make = {}) {
   // (c)
   for (const NodeRef r : dev) same = same && read_strategies(*a, r) == read_strategies(*b, r);
   CHECK(same);
-  const int64_t n = int64_t(dev.size()), rows = std::min<int64_t>(n, hybrid::kRowSyncLimit);
+  const int64_t n = int64_t(dev.size()), rows = std::min<int64_t>(n, H::kRowSyncLimit);
   const auto c3 = counters();
-  CHECK_EQ(c3[0] - c0[0], n > hybrid::kRowSyncLimit ? 2 : 0);
+  CHECK_EQ(c3[0] - c0[0], n > H::kRowSyncLimit ? 2 : 0);
   CHECK_EQ(c3[1] - c0[1], 2 * rows);
   std::printf("    %zu instances on the host, %lld on the device: %lld rows copied, %lld whole-half syncs; one row "
               "read %.3f ms (%lld B), a forced whole sync %.3f ms\n",
