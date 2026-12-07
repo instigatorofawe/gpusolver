@@ -341,3 +341,160 @@ TEST(api_job_core_predicted_check_ends_the_batch) {
   CHECK_EQ(p.iteration, 63u);
   job->close();
 }
+
+// Open issue 14: after a stop or a lock change, JobCore seeds last_metric_ from the metric the check actually
+// compares (gain_pct_seat<target_seat> when target_seat is 0/1 and reported, else primary_metric), not always
+// primary_metric.
+namespace {
+class SeatMetricBackend final : public session::SolveBackend {
+ public:
+  struct Shared {
+    std::mutex mu;
+    std::vector<uint32_t> measured_at;
+    std::function<api::MetricVec(uint32_t)> metrics;
+  };
+  explicit SeatMetricBackend(std::shared_ptr<Shared> s) : s_(std::move(s)) {}
+  void build(const session::BuildRequest&, const PhaseFn&, const LogFn&) override {}
+  std::string backend_name() const override { return "cpu"; }
+  uint64_t memory_bytes() const override { return 0; }
+  api::Capabilities capabilities() const override { return {}; }
+  std::string spot_json() const override { return "{}"; }
+  std::string provenance_json() const override { return "{}"; }
+  void set_performance(api::Performance, int32_t) override {}
+  int32_t threads() const override { return 1; }
+  void iterate(uint32_t n) override { it_ += n; }
+  uint32_t iteration() const override { return it_; }
+  api::MetricVec measure() override {
+    std::lock_guard lk(s_->mu);
+    s_->measured_at.push_back(it_);
+    return s_->metrics(it_);
+  }
+  std::string primary_metric() const override { return "exploitability_pct"; }
+  void value_pass() override {}
+  uint32_t values_iteration() const override { return it_; }
+  session::PathResolution resolve(const std::string&) override { return {}; }
+  api::NavResult navigate(const api::NodeQuery&) override { return {}; }
+  api::LineResult line(const std::string&) override { return {}; }
+  api::NodeView node(const api::NodeQuery&) override { return {}; }
+  api::ChanceView chance(const std::string&) override { return {}; }
+  std::string canonical_path(const std::string&, api::Status&) override { return {}; }
+  api::SaveResult save(const std::string&, api::SaveMode, const session::SaveContext&) override { return {}; }
+  api::LockResult set_locks(const std::string&, bool apply) override {
+    api::LockResult r;
+    r.locks = 1;
+    r.instances = 1;
+    r.rows = 1;
+    r.applied = apply;
+    return r;
+  }
+
+ private:
+  std::shared_ptr<Shared> s_;
+  uint32_t it_ = 0;
+};
+}  // namespace
+
+TEST(api_job_core_target_seat_seeds_last_metric) {
+  auto make = [](std::shared_ptr<SeatMetricBackend::Shared> sh) {
+    session::JobCoreOptions o;
+    o.fixed_batch = 1;
+    o.check_every = 10;
+    o.fine_ratio = 1.5;
+    o.simulated_ms_per_iteration = 1;
+    o.predict_checks = true;
+    api::Status st;
+    auto job = session::JobCore::create(
+        "seat_metric", [sh](const std::string&, api::Status&) { return std::make_unique<SeatMetricBackend>(sh); }, st,
+        o);
+    CHECK(st.ok() && bool(job));
+    CHECK(job->build("{}", {}).ok());
+    for (int i = 0; i < 5000 && job->progress(UINT64_MAX).state != api::JobState::kReady; ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(job->progress(UINT64_MAX).state == api::JobState::kReady);
+    return job;
+  };
+  auto wait_state = [](session::JobCore& job, api::JobState s) {
+    for (int i = 0; i < 5000 && job.progress(UINT64_MAX).state != s; ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return job.progress(UINT64_MAX).state == s;
+  };
+
+  // (1) After a stop (finish_stop): primary metric is 5.0 (far from target 1.0), seat 1 gain is 1.2 (in fine zone
+  // <= 1.5) at it 5 and crosses to 0.8 at it 6. Next Go must enter fine checking and stop at it 6, not 8.
+  {
+    auto sh = std::make_shared<SeatMetricBackend::Shared>();
+    sh->metrics = [](uint32_t it) -> api::MetricVec {
+      const double g1 = it <= 5 ? 1.2 : 0.8;
+      return {{"exploitability_pct", 5.0, it}, {"gain_pct_seat0", 8.8, it}, {"gain_pct_seat1", g1, it}};
+    };
+    auto job = make(sh);
+    api::Targets t;
+    t.target_metric = 1.0;
+    t.target_seat = 1;
+    t.max_iterations = 5;
+    CHECK(job->go(t).ok());
+    CHECK(wait_state(*job, api::JobState::kFinished));
+    t.max_iterations = 8;
+    CHECK(job->go(t).ok());
+    CHECK(wait_state(*job, api::JobState::kFinished));
+    const api::Progress p = job->progress(UINT64_MAX);
+    CHECK(p.stop_reason == "accuracy reached");
+    CHECK_EQ(p.iteration, 6u);
+    job->close();
+  }
+
+  // (2) After a lock change: both when target_seat was already 1 and when target_seat switches from -1 to 1 on
+  // the next Go.
+  for (const int32_t prev_seat : {1, -1}) {
+    auto sh = std::make_shared<SeatMetricBackend::Shared>();
+    sh->metrics = [](uint32_t it) -> api::MetricVec {
+      const double g1 = it <= 5 ? 1.2 : 0.8;
+      return {{"exploitability_pct", 5.0, it}, {"gain_pct_seat0", 8.8, it}, {"gain_pct_seat1", g1, it}};
+    };
+    auto job = make(sh);
+    api::Targets t;
+    t.target_metric = 1.0;
+    t.target_seat = prev_seat;
+    t.max_iterations = 5;
+    CHECK(job->go(t).ok());
+    CHECK(wait_state(*job, api::JobState::kFinished));
+    CHECK(job->locks("{}", true).applied);
+    t.target_seat = 1;
+    t.max_iterations = 8;
+    CHECK(job->go(t).ok());
+    CHECK(wait_state(*job, api::JobState::kFinished));
+    const api::Progress p = job->progress(UINT64_MAX);
+    CHECK(p.stop_reason == "accuracy reached");
+    CHECK_EQ(p.iteration, 6u);
+    job->close();
+  }
+
+  // (3) Reverse direction: primary metric is 0.5 (would look fine for target 1.0) while seat 1 gain is 5.0 (far).
+  // After stop + lock change, Go(target_seat = 1) must NOT run spurious fine checks at it 6 or 7.
+  {
+    auto sh = std::make_shared<SeatMetricBackend::Shared>();
+    sh->metrics = [](uint32_t it) -> api::MetricVec {
+      return {{"exploitability_pct", 0.5, it}, {"gain_pct_seat0", 0.0, it}, {"gain_pct_seat1", 5.0, it}};
+    };
+    auto job = make(sh);
+    api::Targets t;
+    t.target_metric = 1.0;
+    t.target_seat = 1;
+    t.max_iterations = 5;
+    CHECK(job->go(t).ok());
+    CHECK(wait_state(*job, api::JobState::kFinished));
+    CHECK(job->locks("{}", true).applied);
+    {
+      std::lock_guard lk(sh->mu);
+      sh->measured_at.clear();
+    }
+    t.max_iterations = 8;
+    CHECK(job->go(t).ok());
+    CHECK(wait_state(*job, api::JobState::kFinished));
+    std::lock_guard lk(sh->mu);
+    const bool measured_early = std::find(sh->measured_at.begin(), sh->measured_at.end(), 6u) != sh->measured_at.end() ||
+                                std::find(sh->measured_at.begin(), sh->measured_at.end(), 7u) != sh->measured_at.end();
+    CHECK(!measured_early);
+    job->close();
+  }
+}

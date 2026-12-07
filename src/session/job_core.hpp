@@ -162,6 +162,8 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   uint32_t values_it_published_ = 0;
   uint64_t memory_published_ = 0;
   std::optional<double> last_metric_;
+  api::MetricVec last_metrics_;    // latest measurement's metrics (re-seeds last_metric_ if target_seat changes)
+  int32_t last_metric_seat_ = -1;  // target_seat that last_metric_ and checks_ correspond to
   std::string go_log_;               // "Go: ..." line for the next first batch
   ValueRefreshSchedule value_refresh_;
   double external_pass_s_ = 0;  // manual Refresh and query-triggered value_pass() time while Running

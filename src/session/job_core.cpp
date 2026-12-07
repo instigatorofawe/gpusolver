@@ -28,6 +28,13 @@ const api::Metric* find_metric(const api::MetricVec& v, const std::string& id) {
     if (m.id == id) return &m;
   return nullptr;
 }
+// The metric checked against Targets::target_metric: seat N's best-response gain when target_seat is 0 / 1 and
+// reported by the backend, otherwise the primary metric.
+const api::Metric* stop_metric(const api::MetricVec& v, const std::string& primary, int32_t target_seat) {
+  if (target_seat == 0 || target_seat == 1)
+    if (const api::Metric* m = find_metric(v, "gain_pct_seat" + std::to_string(target_seat))) return m;
+  return find_metric(v, primary);
+}
 // The measurement as a log line: Pio's wording when the engine reports exploitability in chips and % pot
 // (HU), the primary metric otherwise.
 std::string metric_line(double elapsed, uint32_t it, const api::MetricVec& m, const std::string& primary,
@@ -306,16 +313,24 @@ api::LockResult JobCore::locks(const std::string& doc, bool apply) noexcept {
       r = b.set_locks(doc, apply);
       if (!apply || !r.applied) return;
       // The locked game is another game: its metrics are measured now and the check schedule starts over.
+      int32_t target_seat;
+      {
+        std::lock_guard lk(mu_);
+        target_seat = targets_.target_seat;
+      }
       checks_.clear();
       next_fine_it_ = 0;
       next_fine_target_ = 0;
       last_metric_.reset();
+      last_metrics_.clear();
+      last_metric_seat_ = target_seat;
       const uint32_t it = b.iteration();
       api::MetricVec metrics;
       if (it > 0) {
         metrics = b.measure();
         last_measured_it_ = it;
-        if (const api::Metric* m = find_metric(metrics, b.primary_metric())) last_metric_ = m->value;
+        last_metrics_ = metrics;
+        if (const api::Metric* m = stop_metric(metrics, b.primary_metric(), target_seat)) last_metric_ = m->value;
       }
       const uint32_t vit = b.values_iteration();
       values_it_published_ = vit;
@@ -433,6 +448,8 @@ void JobCore::do_build() noexcept {
   value_refresh_.reset_run();
   external_pass_s_ = 0;
   last_metric_.reset();
+  last_metrics_.clear();
+  last_metric_seat_ = -1;
   board_.update([](api::Progress& p) {
     const auto seq = p.seq;
     const auto state = p.state;
@@ -531,6 +548,15 @@ void JobCore::run_batch() noexcept {
       std::lock_guard lk(mu_);
       tg = targets_;
     }
+    if (tg.target_seat != last_metric_seat_) {
+      checks_.clear();
+      next_fine_it_ = 0;
+      next_fine_target_ = 0;
+      last_metric_seat_ = tg.target_seat;
+      last_metric_.reset();
+      if (const api::Metric* m = stop_metric(last_metrics_, backend_->primary_metric(), tg.target_seat))
+        last_metric_ = m->value;
+    }
     const uint32_t it0 = backend_->iteration();
     uint32_t k = opts_.fixed_batch > 0     ? opts_.fixed_batch
                  : ms_per_iteration_ > 0 ? uint32_t(std::max(1.0, std::round(opts_.batch_ms / ms_per_iteration_)))
@@ -616,12 +642,11 @@ void JobCore::run_batch() noexcept {
         run_elapsed_s_ += ms_s;  // wall time of the run: the UI's clock and the max_seconds limit
       }
       last_measured_it_ = it;
+      last_metrics_ = metrics;
+      last_metric_seat_ = tg.target_seat;
       // The stop metric: the primary one, or one seat's best-response gain (Targets::target_seat, E10: the
       // unlocked seat of a locked solve) when the backend reports it.
-      const api::Metric* m = nullptr;
-      if (tg.target_seat == 0 || tg.target_seat == 1)
-        m = find_metric(metrics, "gain_pct_seat" + std::to_string(tg.target_seat));
-      if (!m) m = find_metric(metrics, backend_->primary_metric());
+      const api::Metric* m = stop_metric(metrics, backend_->primary_metric(), tg.target_seat);
       if (m) {
         last_metric_ = m->value;
         if (m->value <= tg.target_metric) reason = "accuracy reached";
@@ -712,11 +737,19 @@ void JobCore::finish_stop(bool finished) noexcept {
     const uint32_t vit = backend_->values_iteration();
     values_it_published_ = vit;
     value_refresh_.observe_external_pass(vit);
+    int32_t target_seat;
+    {
+      std::lock_guard lk(mu_);
+      target_seat = targets_.target_seat;
+    }
     api::MetricVec metrics;
     if (it > 0) {
       metrics = backend_->measure();
       last_measured_it_ = it;
-      if (const api::Metric* m = find_metric(metrics, backend_->primary_metric())) last_metric_ = m->value;
+      last_metrics_ = metrics;
+      last_metric_seat_ = target_seat;
+      last_metric_.reset();
+      if (const api::Metric* m = stop_metric(metrics, backend_->primary_metric(), target_seat)) last_metric_ = m->value;
     }
     board_.update([&](api::Progress& p) {
       p.values_iteration = vit;
