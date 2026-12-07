@@ -187,7 +187,7 @@ TEST(api_canon_spot_key_v2_isomorphism_and_v1_preserved) {
   // Verify v1 pinned value is completely unchanged.
   const SpotCheck v1_s3 = check_spot(s3_json);
   CHECK(v1_s3.status.ok());
-  CHECK(v1_s3.spot_key == "1:74ad722b5cf2dcc96b818f781a35ceb8");
+  CHECK(v1_s3.spot_key == "1:394a6d0198e185f18cfc5174502304f8");  // the bb 10 example spot (main 070aa06)
 
   // Basic v2 key format: "2:<32 lowercase hex>".
   const SpotKeyV2 k2_s3 = spot_key_v2(s3_json);

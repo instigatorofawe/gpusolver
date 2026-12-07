@@ -197,7 +197,7 @@ Implemented in `src/spot/spot_key_v2.{hpp,cpp}` and exposed via `gs::api::spot_k
    - This guarantees that two spots with suit-specific range tokens (e.g. `AsKh:0.5`) on symmetric boards (two-tone, paired, monotone, trips, quads) yield the exact same `spot_key` v2 **if and only if** the `(board, live ranges)` pairs are suit-isomorphic.
 5. Canonicalize all seat-ordered arrays (`players`, `start.in_hand`, `tree.sizes.<street>`) by role (`OOP` first, `IP` second) regardless of input order; replace `start.board` with $B^*$ (descending `Card` order) and `ranges[seat]` with the canonical permuted live `Range::to_string()`, dump via `gs::spot::canonical()`, and return `"2:" + sha256_hex(canonical_json).substr(0, 32)`.
 6. Idempotent: passing `canonical_json` back to `spot_key_v2()` returns the identical key, `canonical_json`, and identity suit permutation `{0,1,2,3}`.
-7. `spot_key` v1 (`1:74ad722b5cf2dcc96b818f781a35ceb8` for S3 `QsJh2h`) is completely untouched and byte-identical.
+7. `spot_key` v1 (`1:394a6d0198e185f18cfc5174502304f8` for the S3 `QsJh2h` example since its bb became 10) is completely untouched and byte-identical.
 
 ---
 
