@@ -268,6 +268,9 @@ TEST(app_error_build_oom_not_fatal) {
 TEST(app_error_invalid_ranges_and_spot_fields) {
   test::TempDir tmp("err_invalid");
   ManualPoster ui;
+  Settings seed;
+  seed.files.library_root = (tmp / "lib").string();
+  CHECK(save_settings(seed, tmp / "cfg/settings.json"));
   AppModel app(AppPaths::under(tmp / "cfg"), ui.poster(), "hu_postflop_stub");
   app.load();
 
@@ -356,6 +359,9 @@ TEST(app_error_invalid_ranges_and_spot_fields) {
 TEST(app_error_corrupt_and_unsupported_isol) {
   test::TempDir tmp("err_isol");
   ManualPoster ui;
+  Settings seed;
+  seed.files.library_root = (tmp / "lib").string();
+  CHECK(save_settings(seed, tmp / "cfg/settings.json"));
   AppModel app(AppPaths::under(tmp / "cfg"), ui.poster(), "hu_postflop_stub");
   app.load();
 
