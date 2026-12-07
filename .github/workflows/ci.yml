@@ -73,8 +73,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macOS needs Xcode 26: Xcode 16's libc++ has no floating-point std::from_chars.
-          - { name: macos-26 arm64,        os: macos-26,         preset: macos }
+          # macOS runs in the gui job below (one macOS runner per run: GitHub's macOS arm64 capacity is short).
           - { name: linux x86-64 clang,    os: ubuntu-24.04,     preset: linux-clang }
           - { name: linux arm64 clang,     os: ubuntu-24.04-arm, preset: linux-clang }
     steps:
@@ -92,16 +91,6 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends clang ninja-build
           clang++ --version
-
-      - name: Install tools (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install ninja
-          xcodebuild -version
-          if ! xcrun -sdk macosx metal --version; then
-            xcodebuild -downloadComponent MetalToolchain
-            xcrun -sdk macosx metal --version
-          fi
 
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
@@ -169,6 +158,9 @@ jobs:
       - name: Test
         run: ctest --preset linux-clang-cuda
 
+  # macOS: this job is also the macOS engine job (full build incl. bench, full ctest, schemas, C7 fixtures),
+  # so a run needs one macOS runner. macOS needs Xcode 26: Xcode 16's libc++ has no floating-point
+  # std::from_chars.
   # The Slint GUI (docs/design/gui_s0.md): GPUSOLVER_BUILD_GUI=ON builds Slint 1.x from source through
   # Corrosion (Rust >= 1.95), the app core tests (C3') and isolver_gui. Separate from build-test so a GUI
   # toolchain problem never hides an engine failure. Windows is deferred (multiplatform.md).
@@ -177,19 +169,26 @@ jobs:
     if: >
       needs.skip-check.outputs.skip != 'true' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
-    name: gui ${{ matrix.name }}
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-26 arm64,     os: macos-26,     preset: macos }
-          - { name: linux x86-64 clang, os: ubuntu-24.04, preset: linux-clang }
+          - { name: macos-26 arm64 (engine + gui), os: macos-26,     preset: macos }
+          - { name: gui linux x86-64 clang,        os: ubuntu-24.04, preset: linux-clang }
     env:
       SLINT_TAG: v1.19.1  # keep in step with GPUSOLVER_SLINT_TAG in cmake/GpusolverGui.cmake
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        if: runner.os == 'macOS'
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'macOS'
+        run: python -m pip install -q jsonschema
 
       - name: Install tools (Linux)
         if: runner.os == 'Linux'
@@ -204,7 +203,11 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install ninja
-          if ! xcrun -sdk macosx metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
+          xcodebuild -version
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          fi
 
       - name: Rust toolchain
         run: |
@@ -233,17 +236,41 @@ jobs:
       - name: Configure
         run: >
           cmake --preset ${{ matrix.preset }} -B build/gui -G Ninja
-          -DGPUSOLVER_BUILD_GUI=ON -DGPUSOLVER_BUILD_BENCH=OFF
+          -DGPUSOLVER_BUILD_GUI=ON -DGPUSOLVER_BUILD_BENCH=${{ runner.os == 'macOS' && 'ON' || 'OFF' }}
           -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto
+          ${{ runner.os == 'macOS' && '-DPython3_EXECUTABLE="$(command -v python)"' || '' }}
 
       # The app core and its tests, the shell (isolver_gui), its pure C++ tests, the components' gallery and
       # input tests (headless: Slint's software renderer) and the isolver CLI, whose end-to-end tests
       # (isolver_*) the ctest filter below also selects.
       - name: Build
+        if: runner.os == 'Linux'
         run: cmake --build build/gui --target gpusolver_app_tests isolver_gui isolver_shell_tests isolver_components isolver_token_tests isolver
 
       - name: App core, shell, component and CLI tests
+        if: runner.os == 'Linux'
         run: ctest --test-dir build/gui -R "gpusolver_app|isolver" --output-on-failure
+
+      # macOS: everything (engine, bench, GUI) in one build, then the full ctest, which includes the
+      # app core, shell, component and CLI tests.
+      - name: Build (macOS, all targets)
+        if: runner.os == 'macOS'
+        run: cmake --build build/gui
+
+      - name: Test (macOS, full ctest)
+        if: runner.os == 'macOS'
+        run: ctest --test-dir build/gui --output-on-failure
+
+      - name: Validate JSON schemas (macOS)
+        if: runner.os == 'macOS'
+        run: python -I tools/schemas/validate.py
+
+      - name: C7 fixtures reproduce (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ./build/gui/dump_fixtures tests/fixtures/api
+          git status --porcelain tests/fixtures/api
+          git diff --exit-code --stat tests/fixtures/api
 
       # Headless runs on Linux (Xvfb + Mesa; no frame-timing assertions, though the e2e steps have
       # tick-count timeouts: Build 60 s, reopen 45 s): the self-terminating smoke run, the component
