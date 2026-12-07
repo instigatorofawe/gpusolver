@@ -563,7 +563,8 @@ TEST(poker_indexer_flop_bijection_by_orbits) {
 }
 
 // Turn [2, 4] and river [2, 5] (too large to enumerate in CI): random hands index inside the range, invariant
-// under all 24 suit permutations and under card order within a round; unindex gives a hand of the same orbit.
+// under all 24 suit permutations and under card order within a round; unindex gives a hand of the same orbit
+// (so no two sampled orbits share an index); canonicalize agrees; index(unindex(j)) == j for random classes j.
 TEST(poker_indexer_turn_river_sampled) {
   std::mt19937_64 rng(7);
   const auto perms = suit_perms();
@@ -601,6 +602,14 @@ TEST(poker_indexer_turn_river_sampled) {
         found |= r0 == c0 && r1 == c1;
       }
       if (!found) ++bad;
+      // canonicalize() agrees with index(), and its canonical form indexes to the same class.
+      const CanonicalResult c = ix.canonicalize(h);
+      if (c.index != i || ix.index(c.canonical) != i) ++bad;
+      // index(unindex(j)) == j for uniformly random classes (reaches classes that random hands rarely hit).
+      // With the orbit check above (unindex(i) lies in the sampled hand's orbit, so two orbits can never
+      // share an index without one of them failing it), this covers both directions of the bijection.
+      const uint64_t j = rng() % ix.total_classes();
+      if (ix.index(ix.unindex(j).canonical) != j) ++bad;
     }
   }
   CHECK_EQ(bad, 0);
