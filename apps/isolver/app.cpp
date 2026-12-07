@@ -884,6 +884,7 @@ void App::apply_theme_to_windows() {
   if (about_) push_theme_and_data_colors(**about_, s);
   if (shortcuts_) push_theme_and_data_colors(**shortcuts_, s);
   if (numbers_) push_theme_and_data_colors(**numbers_, s);
+  if (confirm_) push_theme_and_data_colors(**confirm_, s);
 }
 
 void App::set_settings(const gs::app::Settings& s) {
@@ -893,41 +894,6 @@ void App::set_settings(const gs::app::Settings& s) {
   event("settings-changed");
   if (model_.library_root() != root_before) reload_templates_and_ranges();
   refresh_dynamic_menus();  // menu states that read settings (number keys, folded hands)
-}
-
-// Push Settings theme and action-palette data colours (with WCAG label inks) to one window's globals.
-template <class W>
-void push_theme_and_data_colors(W& w, const gs::app::Settings& s) {
-  w.template global<ThemeState>().set_id(s.appearance.theme == gs::app::UiTheme::kDark ? ThemeId::Dark
-                                                                                       : ThemeId::PioLight);
-  const gs::app::ActionPalette pal = s.action_palette();
-  auto sw = [&](gs::app::PaletteKey k) {
-    const auto x = pal.swatch(k);
-    return ActionColor{to_slint(x.fill), to_slint(x.ink)};
-  };
-  auto& dc = w.template global<DataColors>();
-  dc.set_fold(sw(gs::app::PaletteKey::kFold));
-  dc.set_check(sw(gs::app::PaletteKey::kCheck));
-  dc.set_call(sw(gs::app::PaletteKey::kCall));
-  dc.set_allin(sw(gs::app::PaletteKey::kAllIn));
-  auto ramp = std::make_shared<slint::VectorModel<ActionColor>>();
-  for (const auto& c : gs::app::pio_bet_ramp())
-    ramp->push_back(ActionColor{to_slint(c), to_slint(c.legible_text())});
-  dc.set_bet_ramp(ramp);
-  auto ev = std::make_shared<slint::VectorModel<slint::Color>>();
-  const gs::app::HeatScale ev_scale{gs::app::HeatScale::Kind::kSequential, 0, 1, 0, pal.heat};
-  for (int i = 0; i < 9; ++i) ev->push_back(to_slint(ev_scale.color_at(double(i) / 8.0)));
-  dc.set_ev_ramp(ev);
-  auto rr = std::make_shared<slint::VectorModel<slint::Color>>();
-  const gs::app::HeatScale range_scale{gs::app::HeatScale::Kind::kSequential, 0, 1, 0,
-                                       pal.heat == gs::app::HeatScale::Palette::kPio ? gs::app::HeatScale::Palette::kPioRange
-                                                                                     : gs::app::HeatScale::Palette::kStandard};
-  for (int i = 0; i < 5; ++i) rr->push_back(to_slint(range_scale.color_at(double(i) / 4.0)));
-  dc.set_range_ramp(rr);
-  dc.set_range_in(to_slint(gs::app::pio_range_in_color()));
-  auto suits = std::make_shared<slint::VectorModel<slint::Color>>();
-  for (const auto& c : gs::app::pio_suit_colors()) suits->push_back(to_slint(c));
-  dc.set_suits(suits);
 }
 
 }  // namespace isolver
