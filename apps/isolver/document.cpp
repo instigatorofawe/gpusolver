@@ -104,7 +104,7 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
         apply_spot_summary();
         update_title();
       },
-      [this] { refresh_menus(); }});
+      [this] { refresh_menus(); }, [this] { drop_hover(); }});
   nav_ = std::make_unique<NavController>(*this);              // S2 U4a
   files_ = std::make_unique<SolutionFilesController>(*this);  // S2 U4a
   if (app_.options().measure_s > 0) {
@@ -117,6 +117,13 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
   update_title();
   refresh_job_view();
   apply_browser();
+}
+
+void Document::drop_hover() {
+  slint::ComponentWeakHandle<DocumentWindow> weak(window_);
+  slint::invoke_from_event_loop([weak] {
+    if (auto w = weak.lock()) (*w)->window().dispatch_pointer_exit_event();
+  });
 }
 
 Document::~Document() {

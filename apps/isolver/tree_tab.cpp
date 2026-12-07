@@ -540,6 +540,7 @@ void TreeTabController::open_load(int seat) {
   const auto* s = model_->setup();
   g.set_load_title(ss("Load Range into " + (s ? s->seat_label(seat) : std::string(seat ? "IP" : "OOP"))));
   g.set_load_open(true);
+  if (host_.covered) host_.covered();
 }
 
 void TreeTabController::open_save(int seat) {
@@ -554,6 +555,7 @@ void TreeTabController::open_save(int seat) {
   save_confirm_name_.clear();
   g.set_save_open(true);
   g.set_save_rev(++save_rev_);
+  if (host_.covered) host_.covered();
 }
 
 void set_tree_probes_enabled(bool on) { g_tree_probes = on; }
@@ -573,6 +575,7 @@ void TreeTabController::open_config_save() {
   config_confirm_name_.clear();
   g.set_config_save_open(true);
   g.set_config_save_rev(++config_save_rev_);
+  if (host_.covered) host_.covered();
 }
 
 bool TreeTabController::command(std::string_view id) {
@@ -822,6 +825,7 @@ void TreeTabController::menu_state(std::string_view id, MenuState& m) const {
 void TreeTabController::push_sheet() {
   auto& g = window_.global<TreeState>();
   const gs::app::RangeSheet* s = model_->sheet();
+  if (s && !g.get_sheet_open() && host_.covered) host_.covered();  // the range editor opens
   g.set_sheet_open(s != nullptr);
   // Edit ▸ Undo / Redo follow the sheet while it is open (menu_state), and the document again once it closes.
   const std::string menu_key = s ? s->undo_title() + "\n" + s->redo_title() : std::string();
@@ -910,6 +914,7 @@ void TreeTabController::push_sheet_tiles() {
 
 void TreeTabController::push_picker() {
   auto& g = window_.global<TreeState>();
+  if (model_->board_picker_open() && !g.get_picker_open() && host_.covered) host_.covered();
   g.set_picker_open(model_->board_picker_open());
   if (!model_->board_picker_open()) return;
   picker_.apply(model_->picker_cards(), app_.settings().appearance.four_colour_deck);

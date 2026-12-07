@@ -68,6 +68,7 @@ class TreeTabController {
     std::function<void(std::string_view)> command;   // a window command (e.g. tree.copy_config)
     std::function<void()> changed;                   // the document changed here: title, menus, job view
     std::function<void()> menus;                     // the sheet's undo state moved: Edit ▸ Undo / Redo
+    std::function<void()> covered;                   // a sheet or picker opened: Document::drop_hover
   };
   TreeTabController(App& app, gs::app::Workspace& ws, DocumentWindow& window, Host host);
   ~TreeTabController();

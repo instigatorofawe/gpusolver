@@ -2322,6 +2322,15 @@ void Gate::build_steps() {
   h.answer_dialog = [this](fs::path p) {
     if (scripted) scripted->answers.push_back(std::move(p));
   };
+  auto snaps = std::make_shared<std::map<int, Pixels>>();
+  h.grab = [snaps](const slint::Window& w, int slot) {
+    if (auto p = grab(w)) (*snaps)[slot] = std::move(*p);
+  };
+  h.differ = [snaps](const slint::Window& w, int a, int b, float x0, float y0, float x1, float y1) {
+    if (!snaps->contains(a) || !snaps->contains(b)) return -1;
+    const float sc = w.scale_factor();
+    return differing(snaps->at(a), snaps->at(b), int(x0 * sc), int(y0 * sc), int(x1 * sc), int(y1 * sc));
+  };
   add_u4a_steps(h);
   // ---- end U4a
 }

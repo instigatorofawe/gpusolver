@@ -61,6 +61,7 @@ bool SolutionFilesController::show_save_sheet() {
   g.set_save_note(ss(s.note));
   g.set_save_can(s.can_save);
   g.set_save_open(true);
+  doc_.drop_hover();  // no tooltip of the control under the pointer over the sheet
   doc_.window()->invoke_focus_save_sheet();
   doc_.emit("save-sheet:open");
   return true;

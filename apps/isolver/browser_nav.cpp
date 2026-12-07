@@ -146,6 +146,7 @@ void NavController::apply_pick() {
     }
     return;
   }
+  if (!pick_was_open_) doc_.drop_hover();  // the picker opens over the control under the pointer
   pick_was_open_ = true;
   g.set_pick_open(true);
   g.set_pick_box(pick_box_);

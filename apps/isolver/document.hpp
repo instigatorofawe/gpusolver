@@ -61,6 +61,11 @@ class Document {
   const gs::app::GridInteraction& interaction() const { return views_.interaction(); }
   const gs::app::ActionFilter& filter() const { return views_.filter(); }
   BrowserViews& views() { return views_; }  // S2 U4b: the browser's content views
+  // A sheet, dialog or picker opened inside the window over the control under the pointer: the window gets no
+  // pointer event, so that control keeps its hover and its tooltip stays up over the sheet until the pointer
+  // moves. This sends a pointer exit on the next turn of the event loop (never inside the handler that opened
+  // the sheet); the next pointer move hovers what is under the pointer, the sheet.
+  void drop_hover();
 
   // ---- Commands (menu bar, status bar, tab strip, keys; gui.md §2.12). App-level ids are forwarded to the App.
   void command(std::string_view id);

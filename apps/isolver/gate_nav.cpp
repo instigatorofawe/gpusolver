@@ -297,11 +297,27 @@ void add_u4a_steps(const GateHooks& hooks) {
     if (A->browser().loading()) return false;
     st->h.record("root-key", st->h.saw("command:nav.root") && A->browser().path() == "-",
                  "⌥⌘↑ (Navigate ▸ Root) -> " + A->browser().path());
+    // A sheet over a control's tooltip: rest the pointer on the status bar's Go button until its tooltip
+    // shows (snapshot 0 before, with the pointer on the status bar's empty middle; 1 with the tooltip), then
+    // open the Save Solution sheet with the keyboard.
+    auto& w = *A->window();
+    win(A).dispatch_pointer_move_event(
+        slint::LogicalPosition(slint::Point<float>{w.get_go_x() / 2, w.get_go_y() + w.get_go_height() / 2}));
+    return true;
+  });
+  add("u4a-tooltip-before", [A, st, win] {
+    if (st->h.waited() < 2) return false;
+    st->h.grab(win(A), 0);
+    auto& w = *A->window();
+    win(A).dispatch_pointer_move_event(slint::LogicalPosition(
+        slint::Point<float>{w.get_go_x() + w.get_go_width() / 2, w.get_go_y() + w.get_go_height() / 2}));
+    return true;
+  });
+  add("u4a-tooltip-up", [A, st, win] {
+    if (st->h.waited() < 10) return false;  // the tooltip's delay
+    st->h.grab(win(A), 1);
     // File ▸ Save Solution… (⌥⌘S): the sheet, Escape cancels.
     st->h.clear_events();
-    // The pointer off the Browser's options first: a tooltip shown for the control under it would stay up
-    // over the sheet's buttons in the screenshots (the window gets no pointer event when the sheet appears).
-    win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{8.f, 8.f}));
     st->h.chord(win(A), find_shell_command("file.save_solution")->shortcut);
     return true;
   });
@@ -334,11 +350,29 @@ void add_u4a_steps(const GateHooks& hooks) {
     key(win(A), kc::Escape);
     return true;
   });
-  add("u4a-save-sheet-cancel", [A, st] {
-    if (st->h.waited() < 1) return false;
+  add("u4a-save-sheet-cancel", [A, st, win] {
+    if (st->h.waited() < 3) return false;  // the sheet gone and the theme back, redrawn
     auto& g = A->window()->global<BrowserNav>();
     st->ok = st->ok && st->h.saw("save-sheet:cancel") && !g.get_save_open();
     st->detail += "; Escape cancels";
+    {
+      // The Go button's tooltip opens above or beside it at the window's bottom edge (the gate's tooltip
+      // step). The sheet dropped the hover: with the sheet gone (and the pointer not moved since), the window
+      // there is as before the tooltip (snapshot 2 vs 0); a kept hover would still show the tooltip.
+      auto& w = *A->window();
+      st->h.grab(win(A), 2);
+      const float x0 = w.get_go_x() - 320, x1 = w.get_go_x() + 320, top = w.get_go_y(),
+                  bottom = w.get_go_y() + w.get_go_height();
+      auto around = [&](int a, int b) {
+        return st->h.differ(win(A), a, b, x0, top - 80, x1, top - 1) +
+               st->h.differ(win(A), a, b, x0, bottom + 1, x1, bottom + 80);
+      };
+      const int shown = around(0, 1), left = around(0, 2);
+      st->h.record("sheet-drops-tooltip", shown > 30 && left >= 0 && left <= 30,
+                   "pointer resting on Go: its tooltip up (" + std::to_string(shown) +
+                       " pixels changed around the button), ⌥⌘S -> the Save Solution sheet, Escape -> " +
+                       std::to_string(left) + " pixels differ from before the tooltip (the hover was dropped)");
+    }
     A->command("file.save_solution");
     return true;
   });
