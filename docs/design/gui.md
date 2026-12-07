@@ -660,7 +660,7 @@ the action summary below and a combo detail and dock at the bottom.
 | OOP (BB) Decision       | [Root] OOP 55     IP 55      TURN    OOP 91           | Frequencies vs  | Frequency across|
 | r:0:c:b18:c:8d  (click) |        [Bet 18 ]  [Bet 18 ]  +----+  [Bet 30 ]        | one combo       | runouts         |
 | [Board] Q♠ J♥ 2♥ 8♦     |        [Check  ]  [Call   ]  | 8♦ |  [Check  ]        | (U10)           | (U10)           |
-| Pot 91 (OOP 18 · IP 18) |        taken = yellow        +----+                   |                 |                 |
+| Pot 91 (OOP 0 · IP 0)   |        taken = yellow        +----+                   |                 |                 |
 | Stacks OOP 943 · IP 943 |  hint / notice / error line                           |                 |                 |
 | strategy @ it N · values @ it N            [Refresh]   |                       |                 |                 |
 +-------------------------+-------------------------------------------------------+-----------------+-----------------+
@@ -690,11 +690,13 @@ the action summary below and a combo detail and dock at the bottom.
   click or ⌘L turns it into a field that accepts either form; a right click copies it in either form or as
   an `isolver://` link to a saved solution), the Board button and the board's cards in the deck's colours
   (the button and a card dealt on this line open the card picker at that deal; a card of the spot's own
-  board points to the tree-building tab), the pot with each seat's chips in it, the stacks, and the muted
+  board points to the tree-building tab; with no deal above, the Board button says so), the pot with each
+  seat's chips in front on this street (0 · 18 after a bet of 18; `gs::app::street_chips`), the stacks, and the muted
   stamps "strategy @ it N · values @ it N" with [Refresh] (⇧⌘R). Seats and cards come from the model.
 - **Data buttons** ("Select data to display"): Strategy, Strategy+EV, Strategy+React (v0.2) and Compare
   (v0.2), then one row per seat of the node with Range, Equity and EV. A seat's button shows that seat's
-  grid in that view; Strategy and Strategy+EV go back to the actor. ⌥⌘1–7 and the View menu stay. Units
+  grid in that view; Strategy and Strategy+EV (buttons, ⌥⌘1–2 or the View menu) go back to the actor. The action
+  boxes keep the actor's actions in every view. ⌥⌘1–7 and the View menu stay. Units
   (Space, View ▸ Units), View ▸ Frequencies and View ▸ Show Folded Hands are menu and key commands only.
 - **Options.** "Update the tiles on click only" (the refresh-on-hover setting, inverted: Pio's "refresh on
   new selection"); square size, normalize and bar width by weight (C6 weight modes, U15) and the suit filter
