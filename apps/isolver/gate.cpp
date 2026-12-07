@@ -115,14 +115,14 @@ int differing(const Pixels& a, const Pixels& b, int x0, int y0, int x1, int y1) 
   return n;
 }
 
-// The bounding box of the pixels that differ (physical pixels); empty (x1 <= x0) when none do.
+// The bounding box of the pixels that differ below row y_min (physical pixels); empty (x1 <= x0) when none do.
 struct PxBox {
   int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
 };
-[[maybe_unused]] PxBox differing_box(const Pixels& a, const Pixels& b) {
+[[maybe_unused]] PxBox differing_box(const Pixels& a, const Pixels& b, int y_min = 0) {
   PxBox r{a.width, a.height, 0, 0};
   if (a.width != b.width || a.height != b.height) return {};
-  for (int y = 0; y < a.height; ++y)
+  for (int y = std::max(0, y_min); y < a.height; ++y)
     for (int x = 0; x < a.width; ++x) {
       const size_t i = (size_t(y) * size_t(a.width) + size_t(x)) * 4;
       if (std::abs(a.rgba[i] - b.rgba[i]) + std::abs(a.rgba[i + 1] - b.rgba[i + 1]) +
@@ -371,7 +371,15 @@ void Gate::build_steps() {
 #ifndef __APPLE__
   // L1: the status bar's profile link opens Solver ▸ Performance as a Slint popup, kept inside the window
   // (it opens at the link, at the window's bottom edge); a click on its Max item picks the profile.
+  // The pointer goes onto the link first, so hover changes elsewhere (the tab strip) are not part of the diff.
   add("perf-popup", [this] {
+    auto& w = *A->window();
+    win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{
+        w.get_profile_x() + w.get_profile_width() / 2, w.get_profile_y() + w.get_profile_height() / 2}));
+    return true;
+  });
+  add("perf-popup-click", [this] {
+    if (waited < 2) return false;
     auto& w = *A->window();
     events.clear();
     before = grab(win(A));
@@ -382,7 +390,10 @@ void Gate::build_steps() {
     if (waited < 2) return false;
     const auto after = grab(win(A));
     shot(win(A), "l1_perf_popup.png");
-    perf_popup = before && after ? differing_box(*before, *after) : PxBox{};
+    // Only the area around the link counts (the popup opens there; the snapshot is the window, so whatever
+    // shows in it is inside the window).
+    const int top = int((A->window()->get_status_y() - 200) * win(A).scale_factor());
+    perf_popup = before && after ? differing_box(*before, *after, top) : PxBox{};
     const auto items = A->window()->get_sub_perf();
     int max_row = -1;
     for (size_t i = 0; i < items->row_count(); ++i)
