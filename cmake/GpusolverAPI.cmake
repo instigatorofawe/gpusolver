@@ -110,7 +110,7 @@ add_library(gpusolver_api STATIC
 target_include_directories(gpusolver_api SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # MC0 stub, MIT
 target_link_libraries(gpusolver_api
   PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_store gpusolver_core
-  PRIVATE gpusolver_options)
+  PRIVATE gpusolver_mccfr_rules gpusolver_options)  # MC3: the stub's tree comes from the rule compiler
 
 
 # ---------------------------------------------------------------------------------------------------------
