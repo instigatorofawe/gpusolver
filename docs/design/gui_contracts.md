@@ -354,8 +354,9 @@ Rules added by S1:
   `ThemeState` at creation and on every theme switch, and is the only token-side writer of it.
 * **Widget style pinned:** `SLINT_STYLE` is `fluent` on every OS (`cmake/GpusolverGui.cmake`).
 * **Lint (`isolver_token_lint`, `tools/isolver/lint_tokens.py`).** Outside `ui/tokens/`: raw colours (T1), raw
-  `font-size` (T2) and numeric weights or string families (T3) are errors; raw layout `px` (T4) and
-  `Palette.color-scheme` assignments (T5) are ratcheted per file against
+  `font-size` (T2) and numeric weights or string families (T3) are errors (files present before UX-2a carry
+  per-file baseline counts for these too, which may only go down and reach zero in L1–L4); raw layout `px`
+  (T4) and `Palette.color-scheme` assignments (T5) are ratcheted per file against
   `tools/isolver/token_lint_baseline.json` (a count above or below its baseline fails; `--update-baseline`
   only lowers counts). Escape hatch: `// token-lint: allow(<reason>)`, counted per file. Rule for every later
   package: new or rewritten `.slint` code uses tokens, and the baseline only goes down. The existing screens

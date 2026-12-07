@@ -202,8 +202,9 @@ are done, S3b / S3c are measured on macOS, and the UX-2a design tokens are in:
 * UX-2a ([docs/design/ux_tokens.md](docs/design/ux_tokens.md)): design tokens in `apps/isolver/ui/tokens/`
   (light and dark themes, Warm action palette with per-action label ink, red–green heat, type scale, one
   `ThemeSync` per window) and the ctest `isolver_token_lint` (`tools/isolver/lint_tokens.py`): raw colours and
-  font sizes / weights outside the token files are errors, raw layout `px` is ratcheted per file against
-  `tools/isolver/token_lint_baseline.json`. Until the layout packages migrate the screens, the defaults keep
+  font sizes / weights outside the token files are errors (files present before UX-2a carry per-file baseline
+  counts for these too, which may only go down and reach zero in L1–L4), raw layout `px` is ratcheted per
+  file against `tools/isolver/token_lint_baseline.json`. Until the layout packages migrate the screens, the defaults keep
   today's look (Classic actions, standard heat, two-colour deck); Warm is selectable in Settings ▸ Appearance.
 
 It needs Rust (rustc >= 1.95 for Slint 1.19; Slint is fetched at a pinned tag) and, on Linux, fontconfig and
