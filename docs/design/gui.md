@@ -697,7 +697,7 @@ the action summary below and a combo detail and dock at the bottom.
 |                                           |   combos  EV  Eq  EQR per seat  | combo strategy  Bet30 Check  EV  |
 |                                           | AKs                             | AsKs [=====|===]  52%   48% 51.2 |
 |                                           | [A♠K♠][A♥K♥]   all combo tiles  | ...                              |
-|                                           | [A♦K♦][A♣K♣]   at once, ⌥ fixes | class                            |
+|                                           | [A♦K♦][A♣K♣]  at once, ⌥ freezes| class                            |
 +-------------------------------------------+---------------------------------+----------------------------------+
 | status bar: engine | messages | it N · exploitability · time · state   sparkline [Go] [Stop]                       |
 +--------------------------------------------------------------------------------------------------------------------+
@@ -729,8 +729,11 @@ the action summary below and a combo detail and dock at the bottom.
   suited 2 × 2, pairs 3 × 2, offsuit 4 × 3 (the app core's `gs::app::tile_grid`). Each tile: the cards, the
   strategy bar and the per-action frequencies (plus EV in Strategy+EV, EV / equity / EQR / weight in the
   value views). The tiles share the panel and shrink with it, stepping the type down (Body, then Caption);
-  lines that still do not fit end in a "+N" mark with the full text in the tile's tooltip. ⌥ freezes them;
-  blocked combos are hatched with the reason. The range editor's tiles follow the same rule.
+  a line too narrow for its label shows the short label (the action's token: B18, X), and an action's line
+  too narrow for that shows the swatch alone, never a bare "…"; lines that still do not fit end in a "+N"
+  mark with the full text in the tile's tooltip. Tile order (`gs::app::tile_slot`): suited and pairs as the
+  suit matrix; offsuit in columns, one per suit of the high card. ⌥ freezes them; blocked combos are hatched
+  with the reason. The range editor's tiles follow the same rule and order.
 - **Right column.** The action boxes (filled with the action colour: label, combos, frequency, EV in
   Strategy+EV) with the range's strategy bar under them; a click filters the grid, ⌘-click adds. Under them
   the tabs Range Explorer (U7; a frame until then) | Combos (the per-combo table, §2.6).
@@ -989,7 +992,8 @@ sit in View ▸ Window, since Pio has no Window menu). The gate checks the nativ
   Range Explorer, lock… v0.2) and on line boxes (§2.5). The cell menu as built (S2, U4b): Copy Range of AJs
   (Pio); Copy Range of AJs Taking `<filtered actions>` (only while a filter is set and the grid shows the
   actor); Copy Combos of AJs; Pin / Unpin; Add to / Remove from Selection; Clear Selection; Range Explorer
-  (v0.2) and Lock Strategy (v0.2 with U11; the menu still says v0.3 until L2 fixes `views.cpp`), disabled. A right click inside the multi-selection applies to all of it.
+  (v0.2) and Lock Strategy (v0.2 with U11), disabled. A right click inside the multi-selection applies to
+  all of it.
 - **Drag and drop**: `.ispot`/`.isol` on the Dock icon open (S1: through the kAEOpenDocuments Apple Event).
   Drops into a window are not delivered by Slint's winit backend (accepted, R3.4), which also limits "range
   text dropped on a range field" (U3) to text dragged inside the app.
