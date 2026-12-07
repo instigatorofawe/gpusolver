@@ -12,6 +12,7 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <stdexcept>
@@ -166,23 +167,22 @@ std::string boards_section(const TreeLayout& L) {
   return b;
 }
 
-std::string strategy_section(const Solver& s, Street street) {
-  const ActionTree& tree = s.tree();
-  const TreeLayout& L = s.layout();
-  const auto nodes = decision_nodes(tree, street);
-  if (nodes.empty()) return {};
-  const int nb = L.num_boards(street);
+std::vector<uint32_t> street_decisions(const ActionTree& t, Street street) { return decision_nodes(t, street); }
+const char* section_street(Street s) { return street_key(s); }
+
+std::string chunked_section(uint8_t kind, uint64_t records, const RecordWriter& record, int level) {
   struct Chunk {
     std::string data;
     uint64_t raw_len = 0;
     uint32_t first_record = 0;
     uint8_t codec = 0;
   };
+  if (records > 0xFFFFFFFFull) throw std::invalid_argument("gs.sol: too many records in one section");
   std::vector<Chunk> chunks;
   std::string cur, rec, comp;
   // A chunk opens with record 0 or with the record that did not fit into the previous chunk; zero-byte records
   // never open one (they stay in the open chunk, leading ones included), so chunk 0 always has first_record 0.
-  uint32_t record = 0, cur_first = 0;
+  uint32_t cur_first = 0;
   bool open = false;
   auto flush = [&] {
     if (!open) return;
@@ -192,7 +192,7 @@ std::string strategy_section(const Solver& s, Street street) {
     c.first_record = cur_first;
     if (cur.size() >= kChunkMinCompress) {
       comp.resize(ZSTD_compressBound(cur.size()));
-      const size_t n = ZSTD_compress(comp.data(), comp.size(), cur.data(), cur.size(), kZstdLevel);
+      const size_t n = ZSTD_compress(comp.data(), comp.size(), cur.data(), cur.size(), level);
       if (ZSTD_isError(n)) throw std::runtime_error(std::string("zstd: ") + ZSTD_getErrorName(n));
       if (n < cur.size()) {
         c.data.assign(comp.data(), n);
@@ -203,39 +203,23 @@ std::string strategy_section(const Solver& s, Street street) {
     chunks.push_back(std::move(c));
     cur.clear();
   };
-  std::vector<float> st;
-  for (uint32_t node : nodes) {
-    const TreeNode& n = tree.node(node);
-    const int k = n.num_children, actor = n.player;
-    const auto& hands = s.hands(actor);
-    const int nh = int(hands.size());
-    st.resize(size_t(k) * size_t(nh));
-    for (int b = 0; b < nb; ++b) {
-      s.average_strategy(NodeRef{node, b}, st.data());
-      const CardMask bm = instance_mask(L, street, b);
-      rec.clear();
-      uint16_t q[256];
-      for (int h = 0; h < nh; ++h) {
-        if (hands[size_t(h)].mask() & bm) continue;  // presence packing
-        quantize_u16(st.data() + h, size_t(nh), k, q);
-        for (int a = 0; a + 1 < k; ++a) put_le<uint16_t>(rec, q[a]);
-      }
-      if (open && !cur.empty() && cur.size() + rec.size() > kChunkMaxRaw) flush();
-      if (!open) {
-        open = true;
-        cur_first = record;
-      }
-      cur += rec;
-      ++record;
+  for (uint64_t r = 0; r < records; ++r) {
+    rec.clear();
+    record(r, rec);
+    if (open && !cur.empty() && cur.size() + rec.size() > kChunkMaxRaw) flush();
+    if (!open) {
+      open = true;
+      cur_first = uint32_t(r);
     }
+    cur += rec;
   }
   flush();
   std::string b;
-  put_le<uint8_t>(b, 1);  // quant u16
+  put_le<uint8_t>(b, kind);
   put_le<uint8_t>(b, 0);
   put_le<uint8_t>(b, 0);
   put_le<uint8_t>(b, 0);
-  put_le<uint32_t>(b, record);
+  put_le<uint32_t>(b, uint32_t(records));
   put_le<uint32_t>(b, uint32_t(chunks.size()));
   put_le<uint32_t>(b, 0);
   uint64_t off = 16 + 32 * uint64_t(chunks.size());
@@ -250,8 +234,74 @@ std::string strategy_section(const Solver& s, Street street) {
     put_le<uint8_t>(b, 0);
     off += c.data.size();
   }
-  for (const Chunk& c : chunks) b += c.data;
+  b.reserve(size_t(off));
+  for (Chunk& c : chunks) {  // freed as copied: the section is in memory about once, not twice
+    b += c.data;
+    std::string().swap(c.data);
+  }
   return b;
+}
+
+std::string strategy_section(const Solver& s, Street street) {
+  const ActionTree& tree = s.tree();
+  const TreeLayout& L = s.layout();
+  const auto nodes = decision_nodes(tree, street);
+  if (nodes.empty()) return {};
+  const uint64_t nb = uint64_t(L.num_boards(street));
+  std::vector<float> st;
+  return chunked_section(1, uint64_t(nodes.size()) * nb, [&](uint64_t r, std::string& rec) {
+    const uint32_t node = nodes[size_t(r / nb)];
+    const int b = int(r % nb);
+    const TreeNode& n = tree.node(node);
+    const int k = n.num_children, actor = n.player;
+    const auto& hands = s.hands(actor);
+    const int nh = int(hands.size());
+    st.resize(size_t(k) * size_t(nh));
+    s.average_strategy(NodeRef{node, b}, st.data());
+    const CardMask bm = instance_mask(L, street, b);
+    uint16_t q[256];
+    for (int h = 0; h < nh; ++h) {
+      if (hands[size_t(h)].mask() & bm) continue;  // presence packing
+      quantize_u16(st.data() + h, size_t(nh), k, q);
+      for (int a = 0; a + 1 < k; ++a) put_le<uint16_t>(rec, q[a]);
+    }
+  });
+}
+
+std::string state_section(const Solver& s, const Arena& arena, Street street) {
+  const ActionTree& tree = s.tree();
+  const TreeLayout& L = s.layout();
+  if (L.options().strategy_type != StorageType::kF32) throw std::invalid_argument("gs.sol: state needs f32 rows");
+  if (L.options().alias_regrets) throw std::invalid_argument("gs.sol: a browse-only solver has no state");
+  const auto nodes = decision_nodes(tree, street);
+  if (nodes.empty()) return {};
+  const uint64_t nb = uint64_t(L.num_boards(street));
+  return chunked_section(kChunkKindState, uint64_t(nodes.size()) * nb,
+                         [&](uint64_t r, std::string& rec) {
+                           const uint32_t node = nodes[size_t(r / nb)];
+                           const int b = int(r % nb);
+                           const TreeNode& n = tree.node(node);
+                           const size_t nh = s.hands(n.player).size(), st = size_t(L.strategy_stride(n.player));
+                           for (ArrayKind kind : {ArrayKind::kRegret, ArrayKind::kCumStrategy}) {
+                             const float* row = arena.at<float>(L.offset(kind, node, b));
+                             for (int a = 0; a < n.num_children; ++a) put(rec, row + size_t(a) * st, nh * sizeof(float));
+                           }
+                         },
+                         kZstdLevelState);
+}
+
+std::string state_header_json(uint32_t iteration) {
+  const DcfrParams d;
+  json::Value dcfr = json::Value::object();
+  dcfr.set("alpha", json::Value::number(d.alpha));
+  dcfr.set("beta", json::Value::number(d.beta));
+  dcfr.set("gamma", json::Value::number(d.gamma));
+  dcfr.set("reset_at_powers_of_4", json::Value::boolean(d.reset_at_powers_of_4));
+  json::Value v = json::Value::object();
+  v.set("dcfr", dcfr);
+  v.set("dtype", json::Value::string("f32"));
+  v.set("iteration", json::Value::number(double(iteration)));
+  return json::canonical(v);
 }
 
 std::string summary_root(Solver& s) {
@@ -282,7 +332,10 @@ std::string summary_root(Solver& s) {
 namespace {
 struct OutSection {
   std::string name, codec, street;
-  std::string bytes;
+  std::string own;                      // the bytes, or
+  const std::string* ext = nullptr;     // the caller's (optional sections: a Full save's state is not copied)
+  bool required = true;
+  const std::string& bytes() const { return ext ? *ext : own; }
 };
 
 std::string assemble_header(const StandardInput& in, const std::vector<OutSection>& secs, const std::string& tree_fp,
@@ -290,7 +343,8 @@ std::string assemble_header(const StandardInput& in, const std::vector<OutSectio
   json::Value h = json::Value::object();
   h.set("schema", json::Value::string("gs.sol/1"));
   h.set("solution_id", json::Value::string(in.solution_id));
-  h.set("save_mode", json::Value::string("standard"));
+  h.set("save_mode", json::Value::string(in.save_mode.empty() ? std::string("standard") : in.save_mode));
+  if (!in.state_json.empty()) h.set("state", json::parse(in.state_json));
   h.set("spot", json::parse(in.spot_json));
   if (!in.spot_key.empty()) h.set("spot_key", json::Value::string(in.spot_key));
   json::Value layout = json::Value::object();
@@ -313,13 +367,13 @@ std::string assemble_header(const StandardInput& in, const std::vector<OutSectio
     off = (off + kAlign - 1) / kAlign * kAlign;
     json::Value e = json::Value::object();
     e.set("codec", json::Value::string(s.codec));
-    e.set("length", json::Value::number(double(s.bytes.size())));
+    e.set("length", json::Value::number(double(s.bytes().size())));
     e.set("name", json::Value::string(s.name));
     e.set("offset", json::Value::number(double(off)));
-    e.set("required", json::Value::boolean(true));
+    e.set("required", json::Value::boolean(s.required));
     if (!s.street.empty()) e.set("street", json::Value::string(s.street));
     table.mutable_array().push_back(e);
-    off += s.bytes.size();
+    off += s.bytes().size();
   }
   h.set("sections", table);
   return json::canonical(h);
@@ -330,12 +384,12 @@ std::vector<OutSection> build_sections(const StandardInput& in, std::string& tre
   Solver& s = *in.solver;
   std::vector<OutSection> secs;
   secs.push_back({"tree", "raw", "", tree_section(s.tree())});
-  tree_fp = fingerprint(secs.back().bytes);
+  tree_fp = fingerprint(secs.back().bytes());
   secs.push_back({"hands", "raw", "",
                   hands_section({s.hands(0), s.hands(1)}, {s.initial_weights(0), s.initial_weights(1)})});
   if (has_boards_section(s.tree())) {
     secs.push_back({"boards", "raw", "", boards_section(s.layout())});
-    boards_fp = fingerprint(secs.back().bytes);
+    boards_fp = fingerprint(secs.back().bytes());
   }
   for (Street st : {Street::kFlop, Street::kTurn, Street::kRiver}) {
     std::string b = strategy_section(s, st);
@@ -343,6 +397,11 @@ std::vector<OutSection> build_sections(const StandardInput& in, std::string& tre
   }
   secs.push_back({"summary/root", "json", "",
                   in.summary_root_json.empty() ? summary_root(s) : json::canonical(json::parse(in.summary_root_json))});
+  for (const OptionalSection& o : in.optional) {
+    for (const OutSection& x : secs)
+      if (x.name == o.name) throw std::invalid_argument("gs.sol: duplicate section " + o.name);
+    secs.push_back({o.name, o.codec, o.street, {}, &o.bytes, false});
+  }
   return secs;
 }
 
@@ -359,8 +418,8 @@ void write_all(std::ostream& o, const std::string& header, const std::vector<Out
   for (const OutSection& s : secs) {
     const uint64_t aligned = (off + kAlign - 1) / kAlign * kAlign;
     o.write(zeros, std::streamsize(aligned - off));
-    o.write(s.bytes.data(), std::streamsize(s.bytes.size()));
-    off = aligned + s.bytes.size();
+    o.write(s.bytes().data(), std::streamsize(s.bytes().size()));
+    off = aligned + s.bytes().size();
   }
 }
 }  // namespace
@@ -737,6 +796,149 @@ void load_strategies(const FileInfo& fi, Solver& solver) {
     if (!s) throw FormatError("gs.sol: missing required section " + name);
     read_strategy(fi, *s, solver, [&](NodeRef at, const float* p) { solver.set_average_strategy(at, p); });
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// v0.2 reading (E7b)
+// ---------------------------------------------------------------------------------------------------------
+void read_chunked(const FileInfo& fi, const SectionRef& s, uint8_t kind, uint64_t expected, const RecordSize& record_bytes,
+                  const RecordReader& consume) {
+  if (s.codec != "chunked") throw FormatError("gs.sol: " + s.name + " must be chunked");
+  std::ifstream f(fi.path, std::ios::binary);
+  if (!f) throw std::runtime_error("cannot open " + fi.path);
+  if (s.length < 16) throw FormatError("gs.sol: " + s.name + " too short");
+  std::string head(16, '\0');
+  read_at(f, fi.data_start + s.offset, head.data(), 16, fi.path);
+  if (get_le<uint8_t>(head, 0) != kind) throw FormatError("gs.sol: unexpected record kind in " + s.name);
+  const uint32_t records = get_le<uint32_t>(head, 4), nchunks = get_le<uint32_t>(head, 8);
+  if (records != expected)
+    throw FormatError("gs.sol: " + s.name + " has " + std::to_string(records) + " records, the tree needs " +
+                      std::to_string(expected));
+  if (uint64_t(nchunks) * 32 > s.length - 16) throw FormatError("gs.sol: chunk table outside " + s.name);
+  std::string table(size_t(nchunks) * 32, '\0');
+  if (nchunks) read_at(f, fi.data_start + s.offset + 16, table.data(), table.size(), fi.path);
+  uint64_t rec = 0;
+  std::string stored, raw;
+  for (uint32_t c = 0; c < nchunks; ++c) {
+    const size_t e = size_t(c) * 32;
+    const uint64_t off = get_le<uint64_t>(table, e), slen = get_le<uint64_t>(table, e + 8),
+                   rlen = get_le<uint64_t>(table, e + 16);
+    const uint32_t first = get_le<uint32_t>(table, e + 24);
+    const uint8_t codec = get_le<uint8_t>(table, e + 28);
+    if (off > s.length || slen > s.length - off) throw FormatError("gs.sol: chunk outside " + s.name);
+    if (rlen > kMaxChunkRaw || first != rec || codec > 1 || (codec == 0 && slen != rlen))
+      throw FormatError("gs.sol: bad chunk " + std::to_string(c) + " in " + s.name);
+    stored.resize(size_t(slen));
+    if (slen) read_at(f, fi.data_start + s.offset + off, stored.data(), slen, fi.path);
+    if (codec == 1) {
+      const unsigned long long fcs = ZSTD_getFrameContentSize(stored.data(), stored.size());
+      if (fcs == ZSTD_CONTENTSIZE_ERROR || (fcs != ZSTD_CONTENTSIZE_UNKNOWN && fcs != rlen))
+        throw FormatError("gs.sol: bad zstd frame in " + s.name);
+      raw.resize(size_t(rlen));
+      const size_t n = ZSTD_decompress(raw.data(), raw.size(), stored.data(), stored.size());
+      if (ZSTD_isError(n) || n != rlen) throw FormatError("gs.sol: zstd chunk does not decompress in " + s.name);
+    } else {
+      raw.swap(stored);
+    }
+    size_t pos = 0;
+    while (rec < expected) {
+      const size_t need = record_bytes(rec);
+      if (need > 0 && pos == raw.size()) break;
+      if (raw.size() - pos < need) throw FormatError("gs.sol: record crosses a chunk boundary in " + s.name);
+      consume(rec, raw.data() + pos);
+      pos += need;
+      ++rec;
+    }
+    if (pos != raw.size()) throw FormatError("gs.sol: extra data in " + s.name);
+  }
+  while (rec < expected && record_bytes(rec) == 0) consume(rec++, nullptr);
+  if (rec != expected) throw FormatError("gs.sol: " + s.name + " ends early");
+}
+
+uint32_t state_iteration(const FileInfo& fi) {
+  const json::Value* st = fi.header.find("state");
+  if (!st || !st->is_object()) throw FormatError("gs.sol: not a Full save (no state in the header)");
+  try {
+    if ((*st)["dtype"].as_string("state.dtype") != "f32") throw FormatError("gs.sol: unknown state dtype");
+    const int64_t it = (*st)["iteration"].as_int("state.iteration");
+    if (it < 0 || it > int64_t(0xFFFFFFFF)) throw FormatError("gs.sol: bad state.iteration");
+    if (const json::Value* d = st->find("dcfr"); d && d->is_object()) {
+      const DcfrParams def;
+      if ((*d)["alpha"].as_number("dcfr.alpha") != def.alpha || (*d)["beta"].as_number("dcfr.beta") != def.beta ||
+          (*d)["gamma"].as_number("dcfr.gamma") != def.gamma ||
+          (*d)["reset_at_powers_of_4"].as_bool("dcfr.reset_at_powers_of_4") != def.reset_at_powers_of_4)
+        throw FormatError("gs.sol: the state was solved with other DCFR parameters");
+    }
+    return uint32_t(it);
+  } catch (const std::invalid_argument& e) {
+    throw FormatError(std::string("gs.sol: bad state header: ") + e.what());
+  }
+}
+
+void load_state(const FileInfo& fi, const ActionTree& tree, const TreeLayout& L, Arena& arena) {
+  if (L.options().strategy_type != StorageType::kF32 || L.options().alias_regrets)
+    throw std::invalid_argument("gs.sol: the solver cannot hold a training state");
+  for (Street street : {Street::kFlop, Street::kTurn, Street::kRiver}) {
+    const auto nodes = decision_nodes(tree, street);
+    const std::string name = std::string("state/") + street_key(street);
+    const SectionRef* s = fi.find(name);
+    if (nodes.empty()) {
+      if (s) throw FormatError("gs.sol: " + name + " for a street without decisions");
+      continue;
+    }
+    if (!s) throw FormatError("gs.sol: missing section " + name + " (a Full save needs one per street)");
+    const uint64_t nb = uint64_t(L.num_boards(street));
+    auto bytes = [&](uint64_t r) {
+      const TreeNode& n = tree.node(nodes[size_t(r / nb)]);
+      return 2 * size_t(n.num_children) * size_t(L.num_hands(n.player)) * sizeof(float);
+    };
+    read_chunked(fi, *s, kChunkKindState, uint64_t(nodes.size()) * nb, bytes, [&](uint64_t r, const char* p) {
+      const uint32_t node = nodes[size_t(r / nb)];
+      const int b = int(r % nb);
+      const TreeNode& n = tree.node(node);
+      const size_t nh = size_t(L.num_hands(n.player)), st = size_t(L.strategy_stride(n.player));
+      for (ArrayKind kind : {ArrayKind::kRegret, ArrayKind::kCumStrategy}) {
+        float* row = arena.at<float>(L.offset(kind, node, b));
+        for (int a = 0; a < n.num_children; ++a, p += nh * sizeof(float)) std::memcpy(row + size_t(a) * st, p, nh * sizeof(float));
+      }
+    });
+  }
+}
+
+void read_values(const FileInfo& fi, const SectionRef& s, const Solver& solver, const ValuesSink& sink) {
+  Street street;
+  if (s.name == "values/flop") street = Street::kFlop;
+  else if (s.name == "values/turn") street = Street::kTurn;
+  else throw FormatError("gs.sol: unknown values section " + s.name);
+  const ActionTree& tree = solver.tree();
+  const auto nodes = decision_nodes(tree, street);
+  const uint64_t nb = uint64_t(solver.layout().num_boards(street));
+  const std::array<size_t, 2> nh{solver.hands(0).size(), solver.hands(1).size()};
+  const size_t bytes = 2 * 4 + (nh[0] + nh[1]) * 4;  // per seat: f32 scale, i16 EV, u16 equity
+  std::vector<float> ev, eq;
+  read_chunked(fi, s, kChunkKindValues, uint64_t(nodes.size()) * nb, [&](uint64_t) { return bytes; },
+               [&](uint64_t r, const char* p) {
+                 const NodeRef at{nodes[size_t(r / nb)], int(r % nb)};
+                 for (int seat = 0; seat < 2; ++seat) {
+                   float scale;
+                   std::memcpy(&scale, p, 4);
+                   p += 4;
+                   const size_t n = nh[size_t(seat)];
+                   ev.resize(n);
+                   eq.resize(n);
+                   for (size_t h = 0; h < n; ++h, p += 2) {
+                     int16_t q;
+                     std::memcpy(&q, p, 2);
+                     ev[h] = q == kNoValueI16 ? std::numeric_limits<float>::quiet_NaN() : float(double(q) * scale);
+                   }
+                   for (size_t h = 0; h < n; ++h, p += 2) {
+                     uint16_t q;
+                     std::memcpy(&q, p, 2);
+                     eq[h] = float(double(q) / 65535.0);
+                   }
+                   sink(at, seat, ev.data(), eq.data());
+                 }
+               });
 }
 
 }  // namespace gs::solfile

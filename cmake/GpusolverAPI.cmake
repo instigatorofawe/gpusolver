@@ -48,10 +48,28 @@ add_library(gpusolver_gsol STATIC
   src/gsol/gsol.cpp
   src/gsol/hu_solution.cpp
   src/gsol/hu_spot.cpp
-  src/gsol/json.cpp)
+  src/gsol/json.cpp
+  src/gsol/node_fill.cpp
+  src/gsol/summaries.cpp)
 target_link_libraries(gpusolver_gsol
   PUBLIC  gpusolver_nav gpusolver_session gpusolver_spot gpusolver_core
   PRIVATE gpusolver_zstd gpusolver_options)
+
+# E7b: the solution library index behind gs::api::Store (src/store; contract C11). SQLite is the pinned amalgamation
+# (cmake/GpusolverSqlite.cmake). The DDL is embedded from schemas/gs.index.v1.sql at configure time (the file is
+# the contract; it is never copied by hand).
+include(GpusolverSqlite)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/schemas/gs.index.v1.sql)
+file(READ ${PROJECT_SOURCE_DIR}/schemas/gs.index.v1.sql GPUSOLVER_INDEX_SQL)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/store/index_sql.inc
+  "// Generated from schemas/gs.index.v1.sql by cmake/GpusolverAPI.cmake. Do not edit.\n"
+  "static const char kIndexSql[] = R\"gsidx(${GPUSOLVER_INDEX_SQL})gsidx\";\n")
+add_library(gpusolver_store STATIC
+  src/store/library.cpp
+  src/store/search.cpp)
+target_include_directories(gpusolver_store PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+target_link_libraries(gpusolver_store PUBLIC gpusolver_gsol gpusolver_spot gpusolver_core
+  PRIVATE gpusolver_sqlite gpusolver_options)
 
 # HU engine backend behind JobCore (E1 worker glue + E2 values; src/session/hu_*): the facade's "hu_postflop"
 # engine (src/api/registry.cpp), also driven directly by tests and tools/gqos.
@@ -79,11 +97,12 @@ add_library(gpusolver_api STATIC
   src/api/poker.cpp
   src/api/registry.cpp
   src/api/spot_api.cpp
+  src/api/store_api.cpp
   src/api/threads.cpp
   src/api/stub/stub_backend.cpp
   src/api/stub/stub_game.cpp)
 target_link_libraries(gpusolver_api
-  PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_core
+  PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_store gpusolver_core
   PRIVATE gpusolver_options)
 
 

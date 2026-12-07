@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "gpusolver/action_tree.hpp"
+#include "gpusolver/arena.hpp"
 #include "gpusolver/api/types.hpp"
 #include "gpusolver/cards.hpp"
 #include "gpusolver/solver.hpp"
@@ -57,6 +58,42 @@ std::string strategy_section(const Solver& s, Street street);
 // Bytes of the summary/root JSON from the solver's current average strategy (§4.5).
 std::string summary_root(Solver& s);
 
+// ---- v0.2 sections (E7b; gsol_format.md §4.6)
+// Chunked sections share strategy/<street>'s layout (§4.4): a 16-byte head (u8 kind, 3 reserved bytes,
+// u32 record_count, u32 chunk_count, u32 reserved), the chunk table, the chunk data. `kind`: 1 u16 strategy,
+// 2 u8 strategy, 3 f32 solver state (state/<street>), 4 values (values/<street>).
+inline constexpr uint8_t kChunkKindState = 3, kChunkKindValues = 4;
+inline constexpr int kZstdLevelState = 1;  // state sections are large and compress little: the fastest level
+inline constexpr int16_t kNoValueI16 = -32768;  // values/<street>: a hand without a value (blocked, no matchups)
+// Writes `records` records (record(i, out) appends record i to `out`), whole records per chunk of at most
+// kChunkMaxRaw raw bytes (the §4.4 rule), zstd at `level` unless the chunk is small or does not shrink.
+using RecordWriter = std::function<void(uint64_t record, std::string& out)>;
+std::string chunked_section(uint8_t kind, uint64_t records, const RecordWriter& record, int level = kZstdLevel);
+// Reads a chunked section of `kind` with `records` records of record_bytes(i) bytes each and calls
+// consume(i, bytes) in order; every check of §5 rule 4. Throws FormatError.
+using RecordSize = std::function<size_t(uint64_t record)>;
+using RecordReader = std::function<void(uint64_t record, const char* bytes)>;
+struct FileInfo;
+struct SectionRef;
+void read_chunked(const FileInfo& f, const SectionRef& s, uint8_t kind, uint64_t records, const RecordSize& record_bytes,
+                  const RecordReader& consume);
+
+// Decision node ids of a street (node-id order: the record order of every per-street section).
+std::vector<uint32_t> street_decisions(const ActionTree& tree, Street street);
+const char* section_street(Street s);  // "flop" | "turn" | "river"
+
+// state/<street> (Full saves): per decision node instance (node-major, layout board order), the regrets then the
+// cumulative strategy, each k x num_hands(actor) f32, action-major, every hand (blocked ones included), read
+// from `arena` at s.layout()'s kRegret / kCumStrategy offsets. Empty when the street has no decision nodes.
+std::string state_section(const Solver& s, const Arena& arena, Street street);
+// The header's "state" member of a Full save: {"dtype":"f32","iteration":n,"dcfr":{...}}.
+std::string state_header_json(uint32_t iteration);
+
+struct OptionalSection {
+  std::string name, codec, street;
+  std::string bytes;
+};
+
 // ---- Writing
 struct StandardInput {
   Solver* solver = nullptr;            // the solve (strategies, root values, best responses)
@@ -70,6 +107,11 @@ struct StandardInput {
   // from the dequantized strategy, so recomputing would record iteration 0 and metrics that differ from the
   // provenance.
   std::string summary_root_json;
+  // v0.2 (E7b): "standard" or "full"; the header member "state" (Full saves: state_header_json()); optional
+  // sections written after the required ones (required = false), in this order.
+  std::string save_mode = "standard";
+  std::string state_json;
+  std::vector<OptionalSection> optional;
 };
 // The whole file (tests; small spots).
 std::string standard_bytes(const StandardInput& in);
@@ -119,5 +161,16 @@ using StrategySink = std::function<void(NodeRef at, const float* strategy)>;
 void read_strategy(const FileInfo& f, const SectionRef& s, const Solver& solver, const StrategySink& sink);
 // Loads every strategy section into the solver (set_average_strategy per decision node instance).
 void load_strategies(const FileInfo& f, Solver& solver);
+
+// ---- v0.2 reading (E7b)
+// The stored state of a Full save: the header's state.iteration (FormatError without a Full header).
+uint32_t state_iteration(const FileInfo& f);
+// Restores every state/<street> section into `arena` at `layout`'s offsets (tree and hands must match the file:
+// check them first). Throws FormatError when a street's section is missing or malformed.
+void load_state(const FileInfo& f, const ActionTree& tree, const TreeLayout& layout, Arena& arena);
+// Decodes values/<street> (gsol_format.md §4.6): sink(at, seat, ev, equity) per record and seat, num_hands(seat)
+// floats each; ev is NaN for hands without a value.
+using ValuesSink = std::function<void(NodeRef at, int seat, const float* ev, const float* equity)>;
+void read_values(const FileInfo& f, const SectionRef& s, const Solver& solver, const ValuesSink& sink);
 
 }  // namespace gs::solfile

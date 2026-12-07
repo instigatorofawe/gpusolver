@@ -122,9 +122,13 @@ bool stub_file(const SolHeader& h) {
 }
 }  // namespace
 
-std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out) {
+std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out, bool browse_only) {
   out = {};
-  if (!stub_file(h)) return solfile::open_solution(h.file, out);
+  if (!stub_file(h)) {
+    solfile::OpenOptions o;
+    o.browse_only = browse_only;
+    return solfile::open_solution(h.file, out, o);
+  }
   std::string spot = json_raw_value(h.header_json, "spot");
   if (spot.empty() || spot.front() != '{') spot = stub::default_stub_spot_json();
   uint32_t it = 200;
@@ -137,8 +141,8 @@ std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& 
   }
 }
 
-uint64_t open_bytes_estimate(const SolHeader& h) {
-  if (!stub_file(h)) return solfile::estimate_open_bytes(solfile::read_info(h.file));
+uint64_t open_bytes_estimate(const SolHeader& h, bool browse_only) {
+  if (!stub_file(h)) return solfile::estimate_open_bytes(solfile::read_info(h.file), browse_only);
   Status st;
   auto b = open_backend(h, st);
   return b ? b->memory_bytes() : 0;

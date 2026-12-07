@@ -56,6 +56,7 @@ HuEngineOptions parse_hu_engine_options(const std::string& text) {
   if (const Value* i = v.opt("isomorphism"); i && i->is_bool()) o.isomorphism = i->b;
   if (const Value* f = v.opt("gpu_fraction"); f && f->is_number()) o.gpu_fraction = f->num;
   if (const Value* t = v.opt("_test_fail_hybrid"); t && t->is_bool()) o.test_fail_hybrid = t->b;
+  if (const Value* r = v.opt("_resume_file"); r && r->is_string()) o.resume_file = r->str;
   return o;
 }
 

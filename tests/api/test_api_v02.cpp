@@ -24,17 +24,6 @@ namespace {
 
 const std::string kSrc = GPUSOLVER_SOURCE_DIR;
 
-std::string read_text(const std::string& file) {
-  std::ifstream f(file, std::ios::binary);
-  std::stringstream ss;
-  ss << f.rdbuf();
-  return ss.str();
-}
-std::string trim(std::string s) {
-  while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
-  return s;
-}
-
 template <class T, void (*Release)(T*)>
 struct Ref {
   T* p = nullptr;
@@ -165,12 +154,13 @@ TEST(api_v02_category_vectors_consistent) {
   CHECK_EQ(int(made_seen.size()), kNumMadeCategories);  // every made category has a vector
 }
 
-// Until E6 / E7b / E9 the new functions answer kUnsupported (or the documented hint behaviour).
+// Until E6 / E9 these functions answer kUnsupported (or the documented hint behaviour). build_from_file is
+// E7b's: a missing file is kIo (test_gsol_e7b.cpp has the rest).
 TEST(api_v02_stubs) {
   Status st;
   Ref<Job, gs_api_job_release> job(job_create("hu_postflop_stub", st));
   CHECK(bool(job));
-  CHECK(job->build_from_file("/nonexistent.isol", {}).code == Code::kUnsupported);
+  CHECK(job->build_from_file("/nonexistent.isol", {}).code == Code::kIo);
   job->build("", {});
   wait_state(*job.p, JobState::kReady);
   Ref<Solution, gs_api_solution_release> sol(job->solution());
@@ -204,25 +194,33 @@ TEST(api_v02_stubs) {
   CHECK(c.draw_class.empty());
 }
 
-TEST(api_v02_store_stub) {
+// The Store is real since E7b (tests/api/test_store.cpp); here: an empty library answers in the C11 shapes.
+TEST(api_v02_store_empty_library) {
   Status st;
   const std::string root = (std::filesystem::temp_directory_path() / "gpusolver_v02_store").string();
+  std::filesystem::remove_all(root);
   Ref<Store, gs_api_store_release> s(store_open(root, st));
   CHECK(st.ok() && bool(s));
+  if (!s) return;
   CHECK(s->library_root() == root);
-  const std::string expected = trim(read_text(kSrc + "/tests/fixtures/store/unsupported_list.json"));
-  CHECK(s->list_json(R"({"schema":"gs.store.query/1"})") == expected);  // validated by gs.store.v1.json
-  CHECK(s->get_json("0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b") == expected);
+  CHECK(std::filesystem::exists(root + "/.index/index.sqlite"));
+  const tj::Value l = tj::Parser(s->list_json(R"({"schema":"gs.store.query/1"})")).parse();
+  CHECK(l["schema"].str == "gs.store.list/1" && l["status"]["code"].str == "ok" && l["total"].num == 0);
+  const tj::Value g = tj::Parser(s->get_json("0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b")).parse();
+  CHECK(g["status"]["code"].str == "not_found");
   const tj::Value tags = tj::Parser(s->tags_json()).parse();
   CHECK(tags["schema"].str == "gs.store.tags/1");
-  CHECK(tags["status"]["code"].str == "unsupported");
+  CHECK(tags["status"]["code"].str == "ok" && tags["tags"].size() == 0);
   StoreScan sc = s->scan("");
-  CHECK(sc.status.code == Code::kUnsupported);
+  CHECK(sc.status.ok());
   CHECK(sc.added == 0 && sc.issues.empty());
-  CHECK(s->add_file(root + "/x.isol").code == Code::kUnsupported);
-  CHECK(s->rescan().code == Code::kUnsupported);
-  CHECK(s->set_tags("0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b", {"srp"}).code == Code::kUnsupported);
-  CHECK(s->remove("0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b", false).code == Code::kUnsupported);
+  CHECK(s->add_file(root + "/x.isol").code == Code::kNotFound);
+  CHECK(s->rescan().ok());
+  CHECK(s->set_tags("0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b", {"srp"}).ok());
+  CHECK(s->remove("0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b", false).code == Code::kNotFound);
+  const tj::Value bad = tj::Parser(s->list_json("{")).parse();
+  CHECK(bad["status"]["code"].str == "parse_error");
+  std::filesystem::remove_all(root);
 }
 
 // kLoadBrowseOnly is a hint: it opens (as kLoadDefault until E7b); the probe reports the new fields.
