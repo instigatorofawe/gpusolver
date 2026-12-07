@@ -166,12 +166,13 @@ guarantee that no flop root has more than `max_postflop_players` live seats (§5
    big blind's free check, so it is not offered; an iso-raise is (in_pot_after = 2; the big blind then faces
    a raise and the cap).
 5. **Capped calls and checks that keep chips:** under the cap, a call or check that leaves the actor with
-   chips behind is legal only if no other live seat could still have chips behind after matching the
-   current bet (commit + behind > current_bet). Otherwise a short all-in (an incomplete raise that does not
-   reopen betting) would let two deep stacks call into a multiway flop through a side pot. Example (golden
-   `v1_3_short_bb`): BTN opens, SB calls, a 3.5bb BB jams; BTN may not re-raise and may not call (the SB still
-   has chips), so BTN's only action is fold. Whether instead the *later* deep stack should be restricted is
-   open (preflop_scope.md §9.1 #15).
+   chips behind is legal only if no other live seat with chips behind has already matched the current bet
+   (behind > 0 and commit ≥ current_bet). Otherwise a short all-in (an incomplete raise that does not reopen
+   betting) would let two deep stacks call into a multiway flop through a side pot. The first deep stack to
+   act may call; a later one is restricted (user decision 2026-12-07, preflop_scope.md §9.1 #15). Example
+   (golden `v1_3_short_bb`): BTN opens, SB calls, a 3.5bb BB jams; BTN may not re-raise but may call; the SB
+   may then not call (BTN has matched with chips behind) and, since the incomplete raise does not reopen
+   betting to it, its only action is fold (with betting reopened it would be fold or all-in).
 6. **Capped all-in calls:** under the cap, an all-in call is legal only if at most one other live seat that
    has already matched the current bet keeps chips behind (two would close the betting into a multiway flop
    with a side pot; seats that still owe chips are capped themselves). Example (golden `v1_6_short_co`):

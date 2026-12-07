@@ -209,9 +209,10 @@ def passive_ok(spot, st, p, to, capped):
     others = [q for q in st.live() if q != p]
     if st.commit[p] + st.behind[p] > to:
         # Rule 5: a capped call or check that leaves the actor with chips behind is legal only if no other live
-        # seat could still have chips behind after matching the current bet (else a short all-in would let two
-        # deep stacks reach a multiway flop through a side pot).
-        return not any(st.commit[q] + st.behind[q] > st.current_bet for q in others)
+        # seat with chips behind has already matched the current bet (else a short all-in would let two deep
+        # stacks reach a multiway flop through a side pot). The first deep stack may call; a later one may then
+        # only fold or go all-in (user decision, preflop_scope.md section 9.1 #15).
+        return not any(st.behind[q] > 0 and st.commit[q] >= st.current_bet for q in others)
     # Rule 6: a capped all-in call is legal only if at most one other live seat that has already matched the
     # current bet keeps chips behind (two would close the betting into a multiway flop with a side pot; seats
     # that still owe chips are capped themselves).

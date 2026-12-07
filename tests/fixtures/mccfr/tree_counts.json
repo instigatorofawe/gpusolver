@@ -848,15 +848,15 @@
     3.5,
     100
    ],
-   "note": "a 3.5bb BB: incomplete all-in raise (no reopening) and the capped non-all-in call rule (a seat forced to fold)",
+   "note": "a 3.5bb BB: incomplete all-in raise (no reopening) and the capped non-all-in call rule: after BTN opens and the SB calls, the BB jams; BTN (the first deep stack) may call, then the SB may only fold (rule 5: BTN has matched with chips behind; its all-in would re-raise, which the incomplete raise does not reopen)",
    "source": "rules_tree.py (semantics case)",
    "expect": {
-    "decision_nodes": 21,
-    "actions": 48,
+    "decision_nodes": 22,
+    "actions": 50,
     "fold_terminals": 11,
-    "allin_terminals": 11,
+    "allin_terminals": 12,
     "allin_terminals_by_players": {
-     "2": 9,
+     "2": 10,
      "3": 2
     },
     "flop_roots": 6,

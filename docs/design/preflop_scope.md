@@ -126,8 +126,9 @@ the game-definition and architecture scouts propose the same definition; adopted
   3-way flop) and is the reading that matches the user's "only HU pots go postflop".
 - **Effective all-in** = min(own stack, largest stack among other live players). If it is no more than the
   amount to call, the all-in *is* the call (one action).
-- A non-all-in call is legal under the cap only if afterwards at most one live player has chips behind
-  (otherwise two deep stacks calling a short jam would reach a multiway flop through a side pot). The MC0
+- A non-all-in call is legal under the cap only if no other live player with chips behind has already
+  matched the bet (otherwise two deep stacks calling a short jam would reach a multiway flop through a side
+  pot): the first deep stack may call, a later one may only fold or go all-in (§9.1 #15). The MC0
   review added the other passive cases (spot_v2.md §5.3 rules 4-7): a limp counts the big blind, which can
   always check, so a second limp is not offered; a capped all-in call needs at most one other seat that has
   matched the bet with chips behind. A short big blind still makes the others call the full big blind.
@@ -972,14 +973,15 @@ closes.
     trainer is PCS is decided by that result. When the A/B runs is part of the full plan.
 14. **Database seam (MC13)** moved to the options: it depends on the GUI's E7b, which is not scheduled.
     Agree? **Open.**
-15. **Who is restricted when a short all-in leaves two deep stacks** (MC0 review)? Today (spot_v2.md §5.3
-    rule 5) a capped call that keeps chips is legal only if no other live seat could keep chips, which
-    restricts whoever acts *first*: in golden `v1_3_short_bb` (BTN opens, SB calls, a 3.5bb BB jams) BTN may
-    only fold, while the SB, acting later, may call. Alternative: forbid such a call only if another live seat
-    with chips has already matched the current bet; BTN may then call and the SB is limited to fold or
-    all-in. Both prevent multiway flops (both pass the same 600-6,000 random-profile check); the alternative is
-    closer to what a player would do. Of the 31 goldens it changes only `v1_3_short_bb` (and its path
-    vector). **Open.**
+15. **Who is restricted when a short all-in leaves two deep stacks** (MC0 review)? MC0 first restricted
+    whoever acts *first* (a capped call that keeps chips was legal only if no other live seat could keep
+    chips: in golden `v1_3_short_bb`, BTN opens, SB calls, a 3.5bb BB jams, BTN could only fold while the SB
+    could call). Alternative: forbid such a call only if another live seat with chips has already matched the
+    current bet. **Decided (user, 2026-12-07): the alternative, the later player is restricted.** spot_v2.md
+    §5.3 rule 5, `rules_tree.py` and the stub implement it; in `v1_3_short_bb` BTN may call and the SB is
+    limited to fold or all-in (here fold only: the incomplete raise does not reopen betting to it). Of the
+    goldens only `v1_3_short_bb` and its path vector changed (22 decision nodes, 50 actions, 12 all-in
+    terminals instead of 21, 48, 11); the 50,000-spot fuzz still finds no multiway flop.
 
 ### 9.2 Risks
 

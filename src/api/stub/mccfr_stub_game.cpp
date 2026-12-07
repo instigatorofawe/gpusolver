@@ -315,9 +315,10 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
     }
     if (!capped) return true;
     if (s.commit[size_t(p)] + s.behind[size_t(p)] > to) {
-      // Rule 5: keeping chips needs every other live seat unable to keep chips after matching the bet.
+      // Rule 5: keeping chips needs no other live seat with chips behind that has already matched the bet
+      // (the later deep stack is restricted; preflop_scope.md §9.1 #15).
       for (int q = 0; q < n; ++q)
-        if (q != p && !s.folded[size_t(q)] && s.commit[size_t(q)] + s.behind[size_t(q)] > s.current_bet)
+        if (q != p && !s.folded[size_t(q)] && s.behind[size_t(q)] > 0 && s.commit[size_t(q)] >= s.current_bet)
           return false;
       return true;
     }
