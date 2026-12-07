@@ -18,6 +18,7 @@
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
+#include "gpusolver/solver_hybrid.hpp"  // kHasGpuDevice
 #include "gpusolver/tree_layout.hpp"
 #include "gsol/gsol.hpp"
 #include "gsol/hu_solution.hpp"
@@ -394,12 +395,17 @@ TEST(api_e7b_full_probe_open_and_refusals) {
     }
   }
   JobRef job(api::job_create("hu_postflop", st));
-  CHECK(job->build_from_file(standard, cpu(2)).code == api::Code::kUnsupported);
-  CHECK(job->progress(0).state == api::JobState::kEmpty);  // refused before any build
-  CHECK(job->build_from_file(tmp("no_such_file.isol"), cpu(2)).code == api::Code::kIo);
+  // E7c: build_from_file is a Build; the file is read on the worker, so refusals arrive in Progress::error.
+  auto refused = [&](const std::string& file, api::Code code) {
+    CHECK(job->build_from_file(file, cpu(2)).ok());
+    const api::Progress p = wait_state(*job.p, api::JobState::kFailed);
+    CHECK(p.state == api::JobState::kFailed && p.error.code == code);
+  };
+  refused(standard, api::Code::kUnsupported);
+  refused(tmp("no_such_file.isol"), api::Code::kIo);
   {
     std::ofstream(tmp("garbage.isol")) << "not a solution";
-    CHECK(job->build_from_file(tmp("garbage.isol"), cpu(2)).code == api::Code::kFormat);
+    refused(tmp("garbage.isol"), api::Code::kFormat);
   }
   // A Full file whose state is damaged fails the build (kFailed), not the process.
   {
@@ -418,7 +424,7 @@ TEST(api_e7b_full_probe_open_and_refusals) {
       std::ofstream(tmp("damaged.isol"), std::ios::binary) << bytes;
       CHECK(job->build_from_file(tmp("damaged.isol"), cpu(2)).ok());
       const api::Progress p = wait_state(*job.p, api::JobState::kFailed);
-      CHECK(p.state == api::JobState::kFailed);
+      CHECK(p.state == api::JobState::kFailed && p.error.code == api::Code::kFormat);
       CHECK(p.error.message.find("record kind") != std::string::npos);
       // A flipped byte inside the state data (the last chunk's last byte) fails the build too.
       bytes[size_t(fi.data_start + s->offset)] = char(solfile::kChunkKindState);
@@ -432,15 +438,17 @@ TEST(api_e7b_full_probe_open_and_refusals) {
       CHECK(q.error.message.find("record kind") == std::string::npos);  // this build's error, not the last one's
     }
   }
-  // hybrid requested: the continuation runs on cpu and says so.
+  // hybrid requested: since E7c the continuation runs on hybrid (cpu where there is no GPU) and says so.
   {
     api::EngineOptions o = cpu(2);
     o.engine_json = R"({"backend":"hybrid"})";
     CHECK(job->build_from_file(full, o).ok());
     const api::Progress p = wait_state(*job.p, api::JobState::kReady);
-    CHECK(p.state == api::JobState::kReady && p.backend == "cpu");
+    CHECK(p.state == api::JobState::kReady);
+    if (!kHasGpuDevice) CHECK(p.backend == "cpu");
     bool said = false;
-    for (const std::string& l : job->progress(0).log) said = said || l.find("Continuing a Full save on cpu") == 0;
+    for (const std::string& l : job->progress(0).log)
+      said = said || l.find("Restored the solver state at iteration 4 (" + p.backend + ")") == 0;
     CHECK(said);
     CHECK(run_to(*job.p, 6));  // continues from 4
   }

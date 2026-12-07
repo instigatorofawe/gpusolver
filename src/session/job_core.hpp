@@ -6,6 +6,9 @@
 //   -> apply pending commands (build, value-pass request, performance)
 //   -> drain ALL pending queries (each one answered between batches)
 //   -> if Running: one batch of k iterations, k = max(1, round(batch_ms / ms_per_iteration))
+//   -> drain the queries that arrived during the batch (E7c: before the check, so a query waits at most for
+//      the batch, not for the batch plus a best response; queries never change the solver state, so results
+//      do not change)
 //   -> measure the primary metric on schedule, check the targets, publish progress
 // Commands never block (except save, which runs on the worker). State transitions follow job_state.hpp.
 //
@@ -61,7 +64,9 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   JobCore& operator=(const JobCore&) = delete;
 
   // ---- Commands (any thread; never block)
-  api::Status build(std::string spot_json, api::EngineOptions options) noexcept;
+  // `prepare` (optional, E7c) runs on the worker before the backend is built and may complete or fail the
+  // request (Job::build_from_file reads the file there, so its errors reach Progress::error like any build's).
+  api::Status build(std::string spot_json, api::EngineOptions options, PrepareFn prepare = {}) noexcept;
   api::Status go(api::Targets targets) noexcept;
   api::Status stop() noexcept;
   api::Status set_performance(api::Performance perf, int32_t threads) noexcept;
@@ -70,8 +75,9 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   void shutdown() noexcept;
   // Value-pass request (Refresh, ⇧⌘R): one pass at the next batch boundary (or now when quiet).
   api::Status request_value_pass() noexcept;
-  // Save hook (E7a): blocking, runs on the worker; Stopped / Finished only.
-  api::SaveResult save(const std::string& file, api::SaveMode mode) noexcept;
+  // Save hook (E7a): blocking, runs on the worker; Stopped / Finished only. generation != 0 (a live Solution's
+  // save, E7c): kStale unless that build is still current.
+  api::SaveResult save(const std::string& file, api::SaveMode mode, uint64_t generation = 0) noexcept;
 
   // ---- Progress
   api::Progress progress(uint64_t log_cursor) const noexcept;
@@ -86,6 +92,7 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   // available, kCancelled below the watermark, kInternal if fn threw.
   api::Code query(uint64_t generation, uint64_t epoch, const std::function<void(SolveBackend&)>& fn) noexcept;
   void cancel_before(uint64_t epoch) noexcept { queries_.cancel_before(epoch); }
+  bool queries_pending() const noexcept { return queries_.has_pending(); }  // tests: a query waits for the worker
   uint64_t cancel_watermark() const noexcept { return queries_.watermark(); }
 
   // Immutable facts of the current build (empty before the first successful build).
@@ -134,6 +141,7 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   double ms_per_iteration_ = 0;
   double measure_s_ = 0;             // time spent in measure() (included in run_elapsed_s_)
   uint32_t last_measured_it_ = 0;
+  bool first_batch_ = true;          // the next batch is this build's first (GPU warm-up, also after a continue)
   uint32_t next_fine_it_ = 0;        // predict_checks: the next measurement near the target, not before this
   double next_fine_target_ = 0;      // ... computed for this target (a new Go's target measures at once)
   std::vector<std::pair<uint32_t, double>> checks_;  // (iteration, primary metric) of this build's measurements

@@ -702,6 +702,19 @@ size_t HybridSolver<Device>::memory_bytes() const {
 }
 
 template <class Device>
+Arena& HybridSolver<Device>::state_arena() {
+  if (impl_->dev) {
+    impl_->ensure_host_current();          // the host's copy is whole before the caller writes (part of) it
+    impl_->host_wrote_arena(kShardsAll);  // sent to the device before its next traversal
+  }
+  return impl_->eng.arena;
+}
+template <class Device>
+void HybridSolver<Device>::set_iterations(uint32_t t) {
+  impl_->eng.iteration = t;  // iterate() derives the DCFR discounts (CPU and RiverParams) from it
+}
+
+template <class Device>
 const Arena& HybridSolver<Device>::arena() const {
   impl_->ensure_host_current();
   return impl_->eng.arena;

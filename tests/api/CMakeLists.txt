@@ -19,6 +19,7 @@ target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_gsol_e7b.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_store.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_wave_a.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e7c.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_canon_api.cpp)
 target_include_directories(gpusolver_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/gsol_golden)

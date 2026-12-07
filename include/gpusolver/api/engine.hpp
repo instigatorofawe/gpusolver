@@ -59,10 +59,12 @@ class SWIFT_SHARED_REFERENCE(gs_api_job_retain, gs_api_job_release) SWIFT_UNCHEC
   // A command that is not legal in the current state returns the C8 table code (kBusy, kInvalidArgument or
   // kStale; docs/design/jobcore.md §2).
   Status build(const std::string& spot_json, const EngineOptions&) noexcept;
-  // v0.2 (W1 contract, E7b; gui_contracts.md §4.5): Build from a Full save (save_mode "full"): the worker
-  // rebuilds the solver from the file's spot and tree, restores regrets and cumulative strategies, and
-  // reaches kReady at the saved iteration, so Go continues the solve. Same states and phases as build();
-  // a Standard file fails the build with kUnsupported (Progress::error). Until E7b: kUnsupported.
+  // v0.2 (W1 contract, E7b, E7c; gui_contracts.md §4.5): Build from a Full save (save_mode "full"): the worker
+  // reads the file, rebuilds the solver from its spot and tree, restores regrets and cumulative strategies,
+  // and reaches kReady at the saved iteration, so Go continues the solve (on cpu or hybrid, as the options
+  // say). Same states, phases and return codes as build(): the file is read on the worker, so a file that
+  // cannot be read fails the build with kIo, a file that is not gs.sol/1 (or is damaged, or does not match its
+  // spot) with kFormat, a Standard file with kUnsupported (Progress::error).
   Status build_from_file(const std::string& file, const EngineOptions&) noexcept;
   // Empty/Ready/Stopped/Finished/Failed -> kBuilding (phases "tree", "allocating") -> kReady / kFailed.
   // Build constructs the solver AND allocates the arena (D34). A rebuild makes the old Solution kStale.
@@ -120,6 +122,13 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   void cancel_before(uint64_t epoch) noexcept;
   uint64_t cancel_watermark() const noexcept;
   uint64_t memory_bytes() const noexcept;  // arena held by this Solution (0 for a live view)
+  // v0.2 (E7c; gui_contracts.md §4.10): Save As. A solution opened from a file re-saves as kStandard (required
+  // sections equal to the file's, plus the v0.2 optional sections), or as kFull when the opened file is a Full
+  // save (its solver state is copied unchanged, so the new file continues like the old one); the new file gets
+  // a new solution_id and provenance.parent_solution_id = the opened file's. capabilities().save_modes lists
+  // the modes. A live view saves like Job::save of its job (Stopped / Finished; kStale once the job was rebuilt
+  // or closed). Blocking (seconds for large files); call off the main thread.
+  SaveResult save(const std::string& file, SaveMode mode) noexcept;
   ~Solution();
 
  private:
