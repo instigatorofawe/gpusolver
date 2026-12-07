@@ -4,11 +4,14 @@ Status: 2026-12-07. M0–M6 and the PoC are done (§0, §7). The engine runs on 
 hybrid backend tuned on an RTX 5070, GPU-side best responses and predicted check schedule, and a same-machine
 comparison against postflop-solver on the Linux box (docs/design/multiplatform.md, eng_gpu_br.md, pfs_box.md;
 Windows, P5, is deprioritized). E14 (Waugh canonicalizer, 1,755-flop weights, textures, `spot_key` v2;
-e14_canon.md), the Metal runtime-shader fallback fix, and v0.2 engine wave A (W1 contracts, E6 categories, E9
-runouts/outline/line frequency, E7b Full saves, browse-only open, SQLite `Store`; v02_wave_a.md) are merged.
-The GUI (§9) is iSolver in Slint, with S0–S2 and S3a done (error paths, About box with full license notices,
-portable signed packages, CI packaging; docs/design/gui.md R3.4, gui_s3a.md). Next items and roadmap: end of
-§10. The sections below keep the original plan and research; the design notes in docs/design/ record what was
+e14_canon.md), the Metal runtime-shader fallback fix, and the whole v0.2 engine are merged: wave A (W1
+contracts, E6 categories, E9 runouts/outline/line frequency, E7b Full saves, browse-only open, SQLite `Store`;
+v02_wave_a.md), wave B (E7c hybrid continuation, Save As and typed build errors, E8 tree edits, E2b real
+frequency, EQR and in-run value refresh; v02_wave_b.md), E10 node locking (v02_e10_integration.md) and E8b /
+E10b (bet-size provenance, set-without-lock, exact lock symmetry; v02_e8b_e10b.md). The x86 `cpu` path was
+diagnosed as DRAM-bandwidth bound (eng_cpu_x86.md). The GUI (§9) is iSolver in Slint, with S0–S2 and S3a done,
+S3b / S3c measured on macOS and the UX-2a design tokens merged (docs/design/gui.md R3.4, gui_s3b.md,
+ux_tokens.md); the layout packages L1–L4 (ui_layout_plan.md) are next. Next items and roadmap: end of §10. The sections below keep the original plan and research; the design notes in docs/design/ record what was
 built.
 
 ## 0. Current priority: proof of concept
@@ -108,13 +111,17 @@ details in docs/design/mp_p4b_tuning.md §5.
 
   Across 1 / 0.5 / 0.3% pot, CUDA `hybrid` beats pfs by **4.1–5.3×** in solve time and **4.6–6.7×** with
   checks. Root EVs agree within 0.0104% pot (≤ 0.0034% on S3 QsJh2d and S4).
-- **x86 CPU finding (pfs_box.md §5).** On the box our `cpu` path only ties pfs in solve time (0.98–1.01× on
-  S3, 153.8 vs 151.8 ms/it on S3 QsJh2d; 0.85–1.16× on S4), whereas on the M4 Pro it was 2.1–2.75× faster.
-  pfs runs at nearly the same speed on both machines (fp32: 175.6 vs 161 ms/it on S3 QsJh2d), while our `cpu`
-  slows 2.15–2.25× (153.8 vs 68.5 ms/it). `pfs_box.md` §5's unprofiled hypothesis is memory bandwidth: our
-  SIMD kernels stream the arena (M4 Pro unified memory vs desktop DDR5), while pfs does more work per byte
-  (making 16-bit storage an open lever). Profiling and optimizing our x86 CPU path (`eng/cpu-x86`) is
-  scheduled after S3b.
+- **x86 CPU finding (pfs_box.md §5; diagnosed in docs/design/eng_cpu_x86.md).** On the box our `cpu` path
+  only ties pfs in solve time (0.98–1.01× on S3, 153.8 vs 151.8 ms/it on S3 QsJh2d; 0.85–1.16× on S4), whereas
+  on the M4 Pro it was 2.1–2.75× faster. **Cause (measured, `eng/cpu-x86`, merged):** the `cpu` path is bound
+  by DRAM bandwidth on the box: one S3 iteration moves 7.36 GB of regrets and cumulative strategies, 47.9 GB/s
+  at 153.8 ms against a measured roof of about 48 GB/s for that read/write mix (the M4 Pro reaches 237 GB/s, so
+  there the iteration is compute-bound). Build flags, the x86 kernels (AVX-512 / AVX2 vector code at W = 8) and
+  threading are ruled out; the compute floor with the state in cache is 41 ms/it. The one result-preserving
+  change, skipping the strategy rows of zero-reach hands in the opponent push, is bitwise identical and saves
+  1.2–1.8% (eng_cpu_x86.md §6.1 has the new box numbers). The remaining lever is 16-bit storage (estimated
+  ~1.9× on the box), which changes results: **user decision 2026-12-07: an opt-in option in a package after
+  v0.2, f32 stays the default** (eng_cpu_x86.md §8 item 1). The tables above predate the change.
 - **Other spots and discrete-GPU scaling.** The discrete GPU has no shared-SoC interference, so `hybrid` is
   ~1.7× faster than on the M4 Pro (32.8–33.0 vs 56.9 ms/it on S3 QsJh2d) and takes 90% of the river boards.
   Per-spot hybrid/cpu ratios on the box (solve only): S4 QsJh2h 4.47× (144.8 vs 647 ms/it; VRAM caps the GPU
@@ -548,7 +555,11 @@ Follow-ups recorded at the M1/M2 merge (not blocking the PoC unless noted):
 
 Designed in docs/design/gui.md, research in docs/design/gui_research/. **Toolkit decided (2026-12-05): Slint**
 (C++ API) on macOS, Linux and later Windows (gui.md "Revision 3"); the SwiftUI prototype was retired. The
-toolkit list below is the original plan.
+toolkit list below is the original plan. **Layout and IP rules (user, 2026-12-07):** the screens follow
+PioSolver's layouts for familiarity (docs/design/ui_layout_plan.md: Browser first, Pio's 3.3+ three-column
+Browser, the tree-building tab in Pio's order; gui.md decisions 16–17). We replicate structure, workflow,
+control placement and short labels; longer option text, help and docs are our own words; no Pio names, logos,
+icons, card art or screenshots in the repository, docs or app.
 
 Goal: a native desktop GUI that follows **PioSolver's UX as closely as possible**, since that is the gold
 standard serious players already know. We emulate its workflows, layout conventions and interaction model,
@@ -663,34 +674,56 @@ Recent landings (since S2):
   hand categories (`v02_e6.md`), E9 runouts / outline / line frequency (`v02_e9.md`), E7b Full saves,
   continuing, optional sections, browse-only open and SQLite `Store` (`v02_e7b.md`).
 - **Linux box postflop-solver comparison** (`docs/design/pfs_box.md`): done.
+- **v0.2 engine wave B** (`docs/design/v02_wave_b.md`): done and integrated — E7c (Full saves continue on
+  `cpu` or `hybrid`, bitwise on the same backend and board split; `Solution::save` for Save As; typed build
+  errors through `Progress::error`; queries answered before the exploitability check), E8 (`TreeEdit` ops,
+  `describe_tree`, canonical edits in `spot_key`, stored-tree load; `tree_editing` true), E2b (`kMatchups` and
+  real frequency, EQR fields, automatic in-run value refresh).
+- **E10 node locking** (`docs/design/v02_e10.md`, integrated with wave B in `v02_e10_integration.md`): done on
+  cpu, Metal hybrid and CUDA hybrid — `check_locks` / `apply_locks` / `clear_locks` / `get_locks`, combo masks
+  and all-runout locks, `adjust_lock_strategy` (Pio-2.0-style sliders), lock-aware best responses with per-seat
+  gains and `Targets::target_seat`, isomorphism conflicts with a rebuild offer, locks saved in `.isol` and
+  restored on continue; `node_locking` true.
+- **E8b / E10b** (`docs/design/v02_e8b_e10b.md`): done — bet-size provenance for the tree editor (the
+  `tree_provenance` section), `"lock": false` (set a strategy without locking it), exact symmetrization of locks
+  under isomorphism, `schemas/gs.locks.v1.json` and `gs.tree_provenance.v1.json`. **The v0.2 engine is
+  complete.**
+- **x86 `cpu` path** (`docs/design/eng_cpu_x86.md`): done — DRAM-bandwidth bound on the box (§0), zero-reach
+  skip in the opponent push (bitwise, −1.2 to −1.8%), optional phase timers.
+- **S3b / S3c on macOS** (`docs/design/gui_s3b.md`): end to end on S3 / S4 passes (same iterations as
+  `bench/solve`, root EVs within 1e-4 chips); S3c redraws only on change (idle solving at the 10 Hz update rate,
+  S3 throughput 0.98–1.02× `bench/solve`); **user decision 2026-12-07:** the Default profile keeps all cores
+  and S4's frame p95 of ~40 ms while solving is accepted (the ≤ 20 ms criterion holds for S3-sized arenas).
+- **UX-2a design tokens** (`docs/design/ux_tokens.md`): done — light / dark themes, the Warm action palette
+  with per-action label ink, red–green heat, type scale, `ThemeSync`, the `isolver_token_lint` ratchet. The
+  defaults flip to the light theme and Warm colours in the layout packages.
 
 Next items and user decisions (2026-12-06/07):
-1. **S3b (GUI measurements):** end-to-end S3/S4 latency, memory/FPS benchmarks, and G-QoS on macOS and Linux
-   (one run per configuration by default unless near a threshold or disturbed; §6).
-2. **x86 CPU profiling and optimization (`eng/cpu-x86`, after S3b):** on the Linux box `cpu` only ties pfs
-   (153.8 vs 151.8 ms/it on S3 QsJh2d) while on the M4 Pro it is 2.35× faster per iteration (68.5 vs 161 ms/it,
-   S3 QsJh2d) and 2.1–2.75× to target; pfs runs at almost the same speed on both, so profile and optimize our
-   x86 code path (`pfs_box.md` §5, `multiplatform.md` §8).
-3. **UX consistency sprint (after the current functional round (S3b and wave B), in parallel with wave B's
-   later packages where files don't overlap):** design tokens (`primitive -> semantic -> component styles`, no
-   raw `px`/`#hex` outside token files, CI lint), fixed text scale, and Pio-consistent colours and heat maps
-   with a Pio-like light theme default and optional dark theme (`gui.md` decision 12).
-4. **v0.2 remainder (`gui.md` §6.3; v0.2 total = 13.5 cycles: engine 5.75, UI 7.5, contracts 0.25):**
-   - Engine: **E2b** (values v0.2), **E7c** (0.5 cycles, new package for E7b follow-ups: hybrid continuation of
-     Full saves ~0.25–0.3 including the `JobCore` warm-up check fix, public `Solution::save` for Save As
-     ~0.125, `JobCore` `build_from_file` errors via `Progress` ~0.125; note saved iteration at `kReady` already
-     landed in wave A `6114d2f`), **E8** (tree edits), **E10** (node locking — moved into v0.2 from v0.3 per
-     user order; its UI U11 moves with it, user 2026-12-07), plus wave A follow-ups
-     (`summary/categories` contract & wiring, `Store` indexing of `spot_key` v2 and textures, and a streaming
-     state writer for Full-save peak memory — S3 2.0 → 3.4 GB, `v02_e7b.md` open issue 4 — **not scheduled**;
-     `v02_wave_a.md` §5). Browse-only open (−48% accounted/committed memory on S3, 0% RSS) is accepted as
-     meeting v0.2's memory criterion; Full saves remain full-precision `f32` (no 16-bit state option planned;
-     16-bit stays opt-in only anywhere).
-   - UI: U5–U11, U15 (U9 and U10 are unblocked by E9; U9 still needs E8 for edits; per the orchestrator's plan,
-     2026-12-06, v0.2 UI packages start after the user approves the UX sprint's token sheet).
-5. **NLHE preflop MCCFR (`preflop_scope.md` M0–M5):** `docs/design/preflop_scope.md`.
-6. **PLO (`docs/design/plo_scope.md`):** starts **after** `preflop_scope.md` M0–M5 (user, 2026-12-06;
-   `plo_scope.md` §8.4, §9.1).
-7. **Later / deferred:** CUDA Graph replay (`multiplatform.md` §5.2), macOS Developer ID signing & notarization
+1. **Layout packages L1–L4** (`docs/design/ui_layout_plan.md`, approved 2026-12-07; gui.md decision 16): L1
+   shell and chrome (0.25) → L2 Browser (1.25) ∥ L3 tree-building tab (1.1) → L4 dialogs (0.5); each migrates
+   its screens to the tokens (UX step 2b). Goal and IP rules: gui.md decision 17.
+2. **v0.2 UI packages with the revised specs** (`gui.md` §6.3; v0.2 total ≈ 17.15 cycles, engine and
+   contracts done): **U7** Range Explorer and **U10** runouts first (they fill L2's frames), then **U8**
+   double grid / small layout, **U6** range editor, **U9** tree editor (E8, E8b), **U11** node locking (E10,
+   E10b), **U15** browser extras, **U5** library.
+3. **S3b leftovers:** re-measure the S4 ⌘↓ burst and S4 `cpu` running navigation now that E7c answers queries
+   before the check (v02_wave_b.md §7 item 1); the Linux / CUDA half of S3b and a Linux port of `tools/gqos`
+   (gui_s3b.md last section). One run per configuration (§6).
+4. **16-bit strategy-state storage for the `cpu` path** (user decision 2026-12-07; eng_cpu_x86.md §8 item 1):
+   an opt-in option after v0.2, f32 stays the default; cumulative strategies first, then regrets; accuracy
+   against f32 and the pfs references; memory and speed on the box (bandwidth-bound) and the M4 Pro
+   (compute-bound); the format recorded in Full saves. Proposal for the user, not decided: a default of physical
+   cores for `cpu` on SMT x86 (8 threads give the box's 16-thread speed, eng_cpu_x86.md §8 item 2).
+5. **Engine follow-ups** (not scheduled): wave A's `summary/categories` contract and wiring and `Store`
+   indexing of `spot_key` v2 / textures; the streaming state writer for Full-save peak memory (S3 2.0 →
+   3.4 GB, `v02_e7b.md` open issue 4); the open issues of v02_wave_b.md §7, v02_e10_integration.md §6 (e.g. a
+   lock-aware CUDA best-response kernel, locks dropped on rebuild, compact CUDA lock tables) and
+   v02_e8b_e10b.md §8.2. Browse-only open (−48% accounted/committed memory on S3, 0% RSS) is accepted as
+   meeting v0.2's memory criterion.
+6. **NLHE preflop MCCFR (`preflop_scope.md` M0–M5):** `docs/design/preflop_scope.md`. M0 waits for the user's
+   decisions in `preflop_scope.md` §9.1.
+7. **PLO (`docs/design/plo_scope.md`):** starts **after** `preflop_scope.md` M0–M5 (user, 2026-12-06;
+   `plo_scope.md` §8.4, §9.1). The layouts are built to extend to preflop and PLO (ui_layout_plan.md §1.3).
+8. **Later / deferred:** CUDA Graph replay (`multiplatform.md` §5.2), macOS Developer ID signing & notarization
    via `GPUSOLVER_CODESIGN_IDENTITY` and `packaging/macos/notarize.sh` (ad-hoc stays the default), Windows (P5,
    deprioritized).
