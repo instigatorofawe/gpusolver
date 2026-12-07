@@ -569,3 +569,310 @@ TEST(api_e10_adjust_lock_strategy_reports_gains_apart) {
   CHECK_NEAR(r.ev_loss, 1.5, 1e-9);
   CHECK_NEAR(r.ev_gain, 2.5, 1e-9);
 }
+
+TEST(api_e10b_unlocked_strategy_sets_once_and_evolves) {
+  // E10b: "lock": false writes rows once into the strategy without locking them. Values right after applying equal
+  // the values of the set strategy; get_locks() and saved files do not keep lock:false entries; after further
+  // iterations the node evolves; Full save + continue is bitwise identical on cpu and hybrid.
+  for (const char* backend : {"cpu", "hybrid"}) {
+    // 1. Compare values right after lock:false against an identical solver locked with lock:true at the same state.
+    api::Status st;
+    JobRef job_u(api::job_create("hu_postflop", st));
+    JobRef job_l(api::job_create("hu_postflop", st));
+    CHECK(st.ok() && bool(job_u) && bool(job_l));
+    build(*job_u.p, backend, true);
+    build(*job_l.p, backend, true);
+    CHECK(run_to(*job_u.p, 10));
+    CHECK(run_to(*job_l.p, 10));
+
+    SolRef sol_u(job_u->solution()), sol_l(job_l->solution());
+    api::NodeQuery q;
+    q.path = "-";
+    q.fields = api::kStrategy | api::kValues | api::kReach;
+    const api::NodeView before = sol_u->node(q);
+    CHECK(before.status.ok());
+    const int k = int(before.header.actions.size());
+    const int bet = action_index(before, api::ActionKind::kBet);
+    CHECK(k >= 2 && bet >= 0);
+
+    // Malformed "lock" field must fail at /locks/0/lock.
+    const std::string bad_lock = doc({lock_entry("-", pure_rows(k, bet), false, R"(,"lock":"yes")")});
+    const api::LockResult bad_r = job_u->check_locks(bad_lock);
+    CHECK(bad_r.status.code == api::Code::kInvalidArgument);
+    CHECK(bad_r.status.location == "/locks/0/lock");
+
+    const std::string d_unlocked = doc({lock_entry("-", pure_rows(k, bet), false, R"(,"lock":false)")});
+    const std::string d_locked = doc({lock_entry("-", pure_rows(k, bet), false, R"(,"lock":true)")});
+    const api::LockResult chk = job_u->check_locks(d_unlocked);
+    CHECK(chk.status.ok() && !chk.applied && chk.locks == 1 && chk.instances == 1);
+    CHECK_EQ(chk.rows, int64_t(0));
+    CHECK(chk.unlocked_rows > 0);
+
+    const api::LockResult app_u = job_u->apply_locks(d_unlocked);
+    const api::LockResult app_l = job_l->apply_locks(d_locked);
+    CHECK(app_u.status.ok() && app_u.applied && app_u.rows == 0 && app_u.unlocked_rows == chk.unlocked_rows);
+    CHECK(app_l.status.ok() && app_l.applied && app_l.rows == chk.unlocked_rows && app_l.unlocked_rows == 0);
+    CHECK(job_u->get_locks().empty());  // lock:false is NOT kept as a lock
+
+    // Immediately after applying: strategy and values match the set strategy exactly.
+    const api::NodeView vu0 = sol_u->node(q);
+    const api::NodeView vl0 = sol_l->node(q);
+    CHECK(vu0.status.ok() && vl0.status.ok());
+    double worst_strat = 0;
+    for (int c = 0; c < kNumCombos; ++c) {
+      if (!vu0.present.empty() && !vu0.present[size_t(c)]) continue;
+      if (vu0.reach[size_t(c)] <= 0) continue;
+      for (int a = 0; a < k; ++a)
+        worst_strat = std::max(worst_strat,
+                               std::fabs(double(vu0.strategy[size_t(a) * kNumCombos + size_t(c)]) - (a == bet ? 1.0 : 0.0)));
+    }
+    CHECK(worst_strat == 0.0);
+    CHECK_EQ(vu0.seat_ev.size(), size_t(2));
+    CHECK_NEAR(vu0.seat_ev[0], vl0.seat_ev[0], 1e-6);
+    CHECK_NEAR(vu0.seat_ev[1], vl0.seat_ev[1], 1e-6);
+
+    // Saved file right after lock:false must have no "locks" section.
+    const std::string f0 = tmp(std::string("e10b_u0_") + backend + ".isol");
+    CHECK(job_u->save(f0, api::SaveMode::kFull).status.ok());
+    {
+      const solfile::FileInfo fi = solfile::read_info(f0);
+      CHECK(fi.find("locks") == nullptr);
+      SolRef opened(api::solution_open(f0, api::kLoadDefault, st));
+      CHECK(st.ok() && bool(opened) && opened->locks_json().empty());
+    }
+
+    // After further iterations the unlocked node evolves freely, and Full save + continue is bitwise identical.
+    CHECK(run_to(*job_u.p, 15));
+    const std::string f1 = tmp(std::string("e10b_u1_") + backend + ".isol");
+    CHECK(job_u->save(f1, api::SaveMode::kFull).status.ok());
+    CHECK(run_to(*job_u.p, 25));
+    const std::string fa = tmp(std::string("e10b_ua_") + backend + ".isol");
+    CHECK(job_u->save(fa, api::SaveMode::kFull).status.ok());
+    const api::NodeView vu1 = sol_u->node(q);
+    double max_move = 0;
+    for (int c = 0; c < kNumCombos; ++c) {
+      if (!vu1.present.empty() && !vu1.present[size_t(c)]) continue;
+      if (vu1.reach[size_t(c)] <= 0) continue;
+      for (int a = 0; a < k; ++a)
+        max_move = std::max(max_move,
+                            std::fabs(double(vu1.strategy[size_t(a) * kNumCombos + size_t(c)]) - (a == bet ? 1.0 : 0.0)));
+    }
+    std::printf("    %s unlocked: max strategy move after 15 it = %.4f\n", backend, max_move);
+    CHECK(max_move > 0.05);
+    CHECK(job_u->get_locks().empty());
+
+    // Continue from f1 -> 25: bitwise identical state and strategies.
+    JobRef cont(api::job_create("hu_postflop", st));
+    api::EngineOptions co;
+    co.threads = 2;
+    co.engine_json = std::string(R"({"backend":")") + backend + R"(","isomorphism":true})";
+    CHECK(cont->build_from_file(f1, co).ok());
+    CHECK(wait_state(*cont.p, api::JobState::kReady).state == api::JobState::kReady);
+    CHECK(cont->get_locks().empty());
+    CHECK(run_to(*cont.p, 25));
+    const std::string fb = tmp(std::string("e10b_ub_") + backend + ".isol");
+    CHECK(cont->save(fb, api::SaveMode::kFull).status.ok());
+    {
+      const solfile::FileInfo fia = solfile::read_info(fa), fib = solfile::read_info(fb);
+      for (const char* sec : {"state/turn", "state/river", "strategy/turn", "strategy/river"}) {
+        const auto* sa = fia.find(sec);
+        const auto* sb = fib.find(sec);
+        CHECK((sa == nullptr) == (sb == nullptr));
+        if (sa && sb) CHECK(solfile::read_section(fia, *sa) == solfile::read_section(fib, *sb));
+      }
+    }
+
+    // 2. Mixed lock:true + later lock:false overriding pocket pairs on the same node:
+    //    only the remaining lock:true combos stay locked and persist in get_locks() / .isol.
+    JobRef mix(api::job_create("hu_postflop", st));
+    build(*mix.p, backend, true);
+    std::string pair_mask = R"(,"lock":false,"combos":[)";
+    for (int c = 0; c < kNumCombos; ++c) {
+      const Hole h = combo_hole(c);
+      pair_mask += std::string(c ? "," : "") + (rank_of(h.c1) == rank_of(h.c2) ? "1" : "0");
+    }
+    pair_mask += "]";
+    const std::string d_mix = doc({lock_entry("-", pure_rows(k, bet)), lock_entry("-", pure_rows(k, 0), false, pair_mask)});
+    const api::LockResult mr = mix->apply_locks(d_mix);
+    CHECK(mr.status.ok() && mr.applied && mr.rows > 0 && mr.unlocked_rows > 0);
+    CHECK_EQ(mr.rows + mr.unlocked_rows, chk.unlocked_rows);
+    const std::string kept_locks = mix->get_locks();
+    CHECK(!kept_locks.empty());
+    CHECK(kept_locks.find("\"lock\":false") == std::string::npos);
+    CHECK(run_to(*mix.p, 10));
+    const std::string mf1 = tmp(std::string("e10b_m1_") + backend + ".isol");
+    CHECK(mix->save(mf1, api::SaveMode::kFull).status.ok());
+    CHECK(run_to(*mix.p, 20));
+    const std::string mfa = tmp(std::string("e10b_ma_") + backend + ".isol");
+    CHECK(mix->save(mfa, api::SaveMode::kFull).status.ok());
+    SolRef msol(mix->solution());
+    const api::NodeView mv = msol->node(q);
+    double pair_move = 0, nonpair_err = 0;
+    for (int c = 0; c < kNumCombos; ++c) {
+      if (!mv.present.empty() && !mv.present[size_t(c)]) continue;
+      if (mv.reach[size_t(c)] <= 0) continue;
+      const Hole h = combo_hole(c);
+      if (rank_of(h.c1) == rank_of(h.c2)) {
+        pair_move = std::max(pair_move, std::fabs(double(mv.strategy[size_t(c)]) - 1.0));
+      } else {
+        for (int a = 0; a < k; ++a)
+          nonpair_err = std::max(nonpair_err,
+                                 std::fabs(double(mv.strategy[size_t(a) * kNumCombos + size_t(c)]) - (a == bet ? 1.0 : 0.0)));
+      }
+    }
+    CHECK(nonpair_err == 0.0);
+    CHECK(pair_move > 0.01);
+    JobRef mcont(api::job_create("hu_postflop", st));
+    CHECK(mcont->build_from_file(mf1, co).ok());
+    CHECK(wait_state(*mcont.p, api::JobState::kReady).state == api::JobState::kReady);
+    CHECK(mcont->get_locks() == kept_locks);
+    CHECK(run_to(*mcont.p, 20));
+    const std::string mfb = tmp(std::string("e10b_mb_") + backend + ".isol");
+    CHECK(mcont->save(mfb, api::SaveMode::kFull).status.ok());
+    {
+      const solfile::FileInfo fia = solfile::read_info(mfa), fib = solfile::read_info(mfb);
+      for (const char* sec : {"state/turn", "state/river", "strategy/turn", "strategy/river"}) {
+        const auto* sa = fia.find(sec);
+        const auto* sb = fib.find(sec);
+        CHECK((sa == nullptr) == (sb == nullptr));
+        if (sa && sb) CHECK(solfile::read_section(fia, *sa) == solfile::read_section(fib, *sb));
+      }
+    }
+  }
+}
+
+TEST(api_e10b_errors_clear_conflicts_and_apply_to_class_pointer) {
+  // E10b review minor (a): a document with errors returns errors only (no conflict list, rebuild_offer, bytes,
+  // counts, or max_symmetry_adjustment).
+  api::Status st;
+  JobRef job(api::job_create("hu_postflop", st));
+  CHECK(st.ok() && bool(job));
+  build(*job.p, "cpu", true);  // Ks7s2s5h: river 3c/3d isomorphic
+  SolRef sol(job->solution());
+  api::NodeQuery q;
+  q.path = "X/X/D3c";
+  const int k3c = int(sol->node(q).header.actions.size());
+  CHECK(k3c >= 2);
+  const std::string conflict_plus_err = doc({lock_entry("X/X/D3c", pure_rows(k3c, 0)),
+                                             lock_entry("X/B999", pure_rows(2, 0))});
+  for (const bool apply : {false, true}) {
+    const api::LockResult r = apply ? job->apply_locks(conflict_plus_err) : job->check_locks(conflict_plus_err);
+    CHECK(!r.applied);
+    CHECK(r.status.code == api::Code::kNotFound);
+    CHECK(r.status.location == "/locks/1/path");
+    CHECK_EQ(r.errors.size(), size_t(1));
+    CHECK(r.conflicts.empty());
+    CHECK(!r.rebuild_offer);
+    CHECK_EQ(r.bytes, uint64_t(0));
+    CHECK_EQ(r.bytes_without_isomorphism, uint64_t(0));
+    CHECK_EQ(r.instances, int64_t(0));
+    CHECK_EQ(r.rows, int64_t(0));
+    CHECK_EQ(r.unlocked_rows, int64_t(0));
+    CHECK(r.max_symmetry_adjustment.empty());
+  }
+
+  // E10b review minor (b): under "apply_to_class", status and JSON pointer name the unresolvable conflict the
+  // policy actually refused, not an earlier resolvable dealt-card conflict.
+  const std::string flop =
+      R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
+      R"("players":[{"id":"BB","role":"OOP","stack":100},{"id":"BTN","role":"IP","stack":100}],)"
+      R"("start":{"street":"flop","board":"QsJh2h","pot":40},)"
+      R"("ranges":{"BB":"AA,KK,KQs,JTs,T9s,A5s","BTN":"QQ,JJ,AKs,98s,KJs,AK"},)"
+      R"("tree":{"kind":"sizes","syntax":"pio","sizes":{)"
+      R"("flop":[{"seat":"BB","bet":"50","raise":"3x"},{"seat":"BTN","bet":"50","raise":"3x"}],)"
+      R"("turn":[{"seat":"BB","bet":"50","raise":"3x"},{"seat":"BTN","bet":"50","raise":"3x"}],)"
+      R"("river":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}]},)"
+      R"("add_allin_spr":0,"force_allin_spr":0,"merging":0,"raise_cap":[2,1,0],"cap_mode":"limit"}})";
+  JobRef fjob(api::job_create("hu_postflop", st));
+  api::EngineOptions o;
+  o.threads = 2;
+  o.engine_json = R"({"backend":"cpu","isomorphism":true})";
+  CHECK(fjob->build(flop, o).ok());
+  CHECK(wait_state(*fjob.p, api::JobState::kReady).state == api::JobState::kReady);
+
+  // Lock 0: X/X/D8d (resolvable dealt-card conflict with 8c).
+  // Lock 1: "-" with club/diamond asymmetric rows (unresolvable board-symmetry conflict).
+  std::vector<std::vector<float>> asym_root(2, std::vector<float>(size_t(kNumCombos), 0.5f));
+  for (int c = 0; c < kNumCombos; ++c) {
+    const Hole h = combo_hole(c);
+    const bool has_c = suit_of(h.c1) == 0 || suit_of(h.c2) == 0;
+    const bool has_d = suit_of(h.c1) == 1 || suit_of(h.c2) == 1;
+    if (has_c && !has_d) {
+      asym_root[0][size_t(c)] = 0.f;
+      asym_root[1][size_t(c)] = 1.f;
+    } else if (has_d && !has_c) {
+      asym_root[0][size_t(c)] = 1.f;
+      asym_root[1][size_t(c)] = 0.f;
+    }
+  }
+  const std::string d_cls =
+      doc({lock_entry("X/X/D8d", pure_rows(2, 0)), lock_entry("-", asym_root)}, "apply_to_class");
+  const std::string d_rej =
+      doc({lock_entry("X/X/D8d", pure_rows(2, 0)), lock_entry("-", asym_root)}, "reject");
+  for (const bool apply : {false, true}) {
+    const api::LockResult r_cls = apply ? fjob->apply_locks(d_cls) : fjob->check_locks(d_cls);
+    CHECK(!r_cls.applied);
+    CHECK(r_cls.status.code == api::Code::kInvalidArgument);
+    CHECK(r_cls.status.location == "/locks/1/path");
+    CHECK(r_cls.status.message.rfind("1 lock(s) differ between suits", 0) == 0);
+    CHECK_EQ(r_cls.conflicts.size(), size_t(2));
+    CHECK(r_cls.rebuild_offer);
+
+    const api::LockResult r_rej = apply ? fjob->apply_locks(d_rej) : fjob->check_locks(d_rej);
+    CHECK(!r_rej.applied);
+    CHECK(r_rej.status.code == api::Code::kInvalidArgument);
+    CHECK(r_rej.status.location == "/locks/0/path");
+    CHECK(r_rej.status.message.rfind("2 lock(s)", 0) == 0);
+    CHECK_EQ(r_rej.conflicts.size(), size_t(2));
+    CHECK(r_rej.rebuild_offer);
+  }
+}
+
+TEST(api_e10b_unlocked_entries_keep_saved_locks_exact) {
+  // E10b: the lock set kept for get_locks() and saved files (lock:true entries; lock:false ones dropped, and the
+  // combos they release cut from earlier lock:true entries) re-applies to exactly the solver's locked rows. A
+  // single-board lock:false after an all_runouts lock:true that would release combos on that board only cannot be
+  // kept that way (an all_runouts entry holds on every runout) and is refused as an error at its "lock" member.
+  api::Status st;
+  JobRef job(api::job_create("hu_postflop", st));
+  CHECK(st.ok() && bool(job));
+  build(*job.p, "cpu", false);
+  SolRef sol(job->solution());
+  api::NodeQuery q;
+  q.path = "X/X/D8c";
+  const int k = int(sol->node(q).header.actions.size());
+  CHECK(k >= 2);
+  // Re-applies get_locks() on a fresh job and compares the locked rows.
+  auto relocked_rows = [&](const std::string& kept) {
+    JobRef fresh(api::job_create("hu_postflop", st));
+    build(*fresh.p, "cpu", false);
+    if (kept.empty()) return int64_t(0);
+    const api::LockResult r = fresh->apply_locks(kept);
+    CHECK(r.status.ok() && r.applied);
+    return r.rows;
+  };
+  const std::string all_true = lock_entry("X/X/D*", pure_rows(k, 0), true);
+  const std::string one_false = lock_entry("X/X/D8c", pure_rows(k, 1), false, R"(,"lock":false)");
+  const std::string all_false = lock_entry("X/X/D*", pure_rows(k, 1), true, R"(,"lock":false)");
+  const std::string one_true = lock_entry("X/X/D8c", pure_rows(k, 0));
+
+  // Refused: the all_runouts lock would come back on 8c from the saved set.
+  for (const bool apply : {false, true}) {
+    const std::string d = doc({all_true, one_false});
+    const api::LockResult r = apply ? job->apply_locks(d) : job->check_locks(d);
+    CHECK(!r.applied && r.status.code == api::Code::kInvalidArgument);
+    CHECK(r.status.location == "/locks/1/lock");
+    CHECK_EQ(r.errors.size(), size_t(1));
+  }
+  CHECK(job->get_locks().empty());
+  // Accepted: a later lock:true entry locks the released combos again; all_runouts lock:false releases a single-board
+  // lock:true; the reverse order (lock:false first) keeps the later lock:true.
+  for (const auto& entries : std::vector<std::vector<std::string>>{
+           {all_true, one_false, one_true}, {one_true, all_false}, {one_false, all_true}, {all_false, one_true}}) {
+    const api::LockResult r = job->apply_locks(doc(entries));
+    CHECK(r.status.ok() && r.applied);
+    std::printf("    %zu entries: %lld locked rows, %lld unlocked rows written\n", entries.size(),
+                static_cast<long long>(r.rows), static_cast<long long>(r.unlocked_rows));
+    CHECK_EQ(relocked_rows(job->get_locks()), r.rows);
+  }
+}

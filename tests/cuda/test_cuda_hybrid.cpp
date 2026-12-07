@@ -61,6 +61,11 @@ TEST(cuda_hybrid_locked_solve_matches_cpu) {
   locked_solve_matches_cpu<CudaHybrid>(MakeCuda{});
   CHECK(cuda::CudaDevice::locked_row_applies.load() > a0);
 }
+TEST(cuda_hybrid_unlocked_rows_apply_and_evolve) {
+  const int64_t a0 = cuda::CudaDevice::locked_row_applies.load();
+  unlocked_rows_apply_and_evolve<CudaHybrid>(MakeCuda{});
+  CHECK_EQ(cuda::CudaDevice::locked_row_applies.load(), a0);
+}
 TEST(cuda_hybrid_refused_locks_change_nothing) {
   // E10: a cudaMalloc failure (injected) while set_locks uploads the locked rows' table is refused as a whole
   // (std::bad_alloc); the tables are counted in buffer_bytes() and the ledger.

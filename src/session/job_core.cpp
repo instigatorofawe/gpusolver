@@ -339,12 +339,18 @@ api::LockResult JobCore::locks(const std::string& doc, bool apply) noexcept {
         p.values_iteration = vit;
         p.eta_s = -1;
       });
-      char buf[160];
-      if (r.locks == 0 || r.rows == 0)
+      char buf[192];
+      if (r.locks == 0 || (r.rows == 0 && r.unlocked_rows == 0))
         std::snprintf(buf, sizeof buf, "Locks cleared");
-      else
+      else if (r.rows == 0)
+        std::snprintf(buf, sizeof buf, "Set strategy on %lld row(s) across %lld instance(s) (unlocked)",
+                      (long long)r.unlocked_rows, (long long)r.instances);
+      else if (r.unlocked_rows == 0)
         std::snprintf(buf, sizeof buf, "Locked %d node(s): %lld instance(s), %lld rows", int(r.locks),
                       (long long)r.instances, (long long)r.rows);
+      else
+        std::snprintf(buf, sizeof buf, "Locked %lld row(s) and set %lld unlocked row(s) across %lld instance(s)",
+                      (long long)r.rows, (long long)r.unlocked_rows, (long long)r.instances);
       board_.append_log(buf);
     });
     if (c != api::Code::kOk) r.status = {c, "locks failed: " + std::string(code_name(c)), ""};
@@ -421,6 +427,14 @@ std::string JobCore::provenance_json() const noexcept {
     return {};
   }
 }
+std::string JobCore::tree_provenance_json() const noexcept {
+  std::lock_guard lk(mu_);
+  try {
+    return tree_provenance_json_;
+  } catch (...) {
+    return {};
+  }
+}
 api::Capabilities JobCore::capabilities() const noexcept {
   std::lock_guard lk(mu_);
   return caps_;
@@ -434,6 +448,7 @@ void JobCore::do_build() noexcept {
     build_pending_ = false;
     spot_json_.clear();
     provenance_json_.clear();
+    tree_provenance_json_.clear();
   }
   backend_.reset();  // free the previous arena before allocating the next
   run_elapsed_s_ = 0;
@@ -488,6 +503,7 @@ void JobCore::do_build() noexcept {
       std::lock_guard lk(mu_);
       spot_json_ = b->spot_json();
       provenance_json_ = b->provenance_json();
+      tree_provenance_json_ = b->tree_provenance_json();
       caps_ = b->capabilities();
     }
     const uint64_t mem = b->memory_bytes();

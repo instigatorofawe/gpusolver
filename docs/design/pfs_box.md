@@ -221,7 +221,9 @@ The box's `cpu` and `hybrid` numbers match the earlier box measurements:
 
 So the change is in the comparison, not in our binary.
 
-Why pfs keeps its speed was not profiled here. The likely reason is how memory-bound each solver is:
+Why pfs keeps its speed was not profiled here. The likely reason is how memory-bound each solver is
+(*measured since, for our side:* the `cpu` path is DRAM-bandwidth bound on the box, 47.9 of about 48 GB/s;
+see eng_cpu_x86.md):
 * Our `cpu` path streams its arena with wide SIMD kernels. Its 2.2× slowdown follows the memory system, as
   PLAN §0 already noted (M4 Pro unified memory against desktop DDR5).
 * pfs does more work per byte (per-node scratch, less vectorized loops) and so depends less on memory
@@ -242,7 +244,8 @@ less bandwidth-bound (e.g. 16-bit storage as pfs does) is an open lever there.
 * No CPU or GPU thermal monitoring (a desktop with no pressure API in the driver). Run-to-run spread gives no
   sign of throttling.
 * 16 threads on 8 SMT cores, for everyone. Thread-count tuning (e.g. 8 threads for a bandwidth-bound solver)
-  was not explored for either side.
+  was not explored for either side. *Measured since for `cpu`:* 8 threads run at the same speed as 16 on the
+  box (eng_cpu_x86.md §3.4); pfs is still untested.
 * pfs's "including checks" times are estimated from its check count × its mean best-response cost (§3).
 * Peak memory is RSS only. The hybrid's device memory is in the solver total, not measured from outside.
 * The driver is a patched copy outside the repo (`~/gpusolver/pfsbox/poc/`). Its measurement logic is

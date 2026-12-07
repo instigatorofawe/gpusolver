@@ -40,17 +40,20 @@ struct BetSize {
   // kGeometric: number of streets (0 = street default: flop 3, turn 2, river 1).
   // kConstant: per-size raise cap (0 = none).
   int count = 0;
+  // Original size expression text as entered (e.g. "52", "e", "3x", "2.8x", "50%", "120c") for bet-size
+  // provenance (E8b). Empty when constructed in code; ignored by semantic equality below.
+  std::string text;
 
-  static BetSize pot(double fraction) { return {Kind::kPotRelative, fraction, 0}; }
-  static BetSize prev(double multiple) { return {Kind::kPrevBetRelative, multiple, 0}; }
+  static BetSize pot(double fraction) { return {Kind::kPotRelative, fraction, 0, {}}; }
+  static BetSize prev(double multiple) { return {Kind::kPrevBetRelative, multiple, 0, {}}; }
   static BetSize constant(int chips, int raise_cap = 0) {
-    return {Kind::kConstant, double(chips), raise_cap};
+    return {Kind::kConstant, double(chips), raise_cap, {}};
   }
   static BetSize geometric(int streets = 0, double max_pot = std::numeric_limits<double>::infinity()) {
-    return {Kind::kGeometric, max_pot, streets};
+    return {Kind::kGeometric, max_pot, streets, {}};
   }
-  static BetSize all_in() { return {Kind::kAllIn, 0, 0}; }
-  bool operator==(const BetSize&) const = default;
+  static BetSize all_in() { return {Kind::kAllIn, 0, 0, {}}; }
+  bool operator==(const BetSize& o) const { return kind == o.kind && value == o.value && count == o.count; }
 };
 
 // Parses a comma-separated size list. `for_raise` enables "x" and "r" forms. Empty / all-whitespace input

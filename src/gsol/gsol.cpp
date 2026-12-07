@@ -153,6 +153,231 @@ std::string tree_section(const ActionTree& tree) {
   return b;
 }
 
+namespace {
+
+const char* source_kind_name(SizeSourceKind k) {
+  switch (k) {
+    case SizeSourceKind::kConfigBet: return "config_bet";
+    case SizeSourceKind::kConfigRaise: return "config_raise";
+    case SizeSourceKind::kConfigDonk: return "config_donk";
+    case SizeSourceKind::kAfterRaiseBet: return "after_raise_bet";
+    case SizeSourceKind::kAfterRaiseRaise: return "after_raise_raise";
+    case SizeSourceKind::kAddAllIn: return "add_allin";
+    case SizeSourceKind::kAddAllInSpr: return "add_allin_spr";
+    case SizeSourceKind::kAllInThreshold: return "allin_threshold";
+    case SizeSourceKind::kForceAllInSpr: return "force_allin_spr";
+    case SizeSourceKind::kRaiseCapAllIn: return "raise_cap_allin";
+    case SizeSourceKind::kEditAddSize: return "edit_add_size";
+    case SizeSourceKind::kEditReplaceSizes: return "edit_replace_sizes";
+  }
+  return "config_bet";
+}
+
+bool parse_source_kind(const std::string& s, SizeSourceKind& out) {
+  if (s == "config_bet") { out = SizeSourceKind::kConfigBet; return true; }
+  if (s == "config_raise") { out = SizeSourceKind::kConfigRaise; return true; }
+  if (s == "config_donk") { out = SizeSourceKind::kConfigDonk; return true; }
+  if (s == "after_raise_bet") { out = SizeSourceKind::kAfterRaiseBet; return true; }
+  if (s == "after_raise_raise") { out = SizeSourceKind::kAfterRaiseRaise; return true; }
+  if (s == "add_allin") { out = SizeSourceKind::kAddAllIn; return true; }
+  if (s == "add_allin_spr") { out = SizeSourceKind::kAddAllInSpr; return true; }
+  if (s == "allin_threshold") { out = SizeSourceKind::kAllInThreshold; return true; }
+  if (s == "force_allin_spr") { out = SizeSourceKind::kForceAllInSpr; return true; }
+  if (s == "raise_cap_allin") { out = SizeSourceKind::kRaiseCapAllIn; return true; }
+  if (s == "edit_add_size") { out = SizeSourceKind::kEditAddSize; return true; }
+  if (s == "edit_replace_sizes") { out = SizeSourceKind::kEditReplaceSizes; return true; }
+  return false;
+}
+
+bool parse_prov_street(const std::string& s, Street& out) {
+  if (s == "flop") { out = Street::kFlop; return true; }
+  if (s == "turn") { out = Street::kTurn; return true; }
+  if (s == "river") { out = Street::kRiver; return true; }
+  return false;
+}
+
+void append_json_string(std::string& o, const std::string& s) {
+  o.push_back('"');
+  for (unsigned char c : s) {
+    switch (c) {
+      case '"': o += "\\\""; break;
+      case '\\': o += "\\\\"; break;
+      case '\b': o += "\\b"; break;
+      case '\f': o += "\\f"; break;
+      case '\n': o += "\\n"; break;
+      case '\r': o += "\\r"; break;
+      case '\t': o += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof buf, "\\u%04x", c);
+          o += buf;
+        } else {
+          o.push_back(char(c));
+        }
+    }
+  }
+  o.push_back('"');
+}
+
+}  // namespace
+
+std::string tree_provenance_section(const ActionTree& tree) {
+  if (!tree.has_provenance()) return {};
+  const auto& pool = tree.provenance_pool();
+  const auto& ids = tree.node_provenance_ids();
+  std::string o;
+  o.reserve(64 + pool.size() * 96 + ids.size() * 4);
+  o += "{\"nodes\":[";
+  for (size_t i = 0; i < ids.size(); ++i) {
+    if (i) o.push_back(',');
+    if (ids[i] == ActionTree::kNoProvenance)
+      o += "-1";
+    else
+      o += std::to_string(ids[i]);
+  }
+  o += "],\"pool\":[";
+  char numbuf[32];
+  for (size_t pi = 0; pi < pool.size(); ++pi) {
+    if (pi) o.push_back(',');
+    const ActionProvenance& ap = pool[pi];
+    o.push_back('{');
+    bool first = true;
+    if (ap.merging_threshold > 0) {
+      std::snprintf(numbuf, sizeof numbuf, "%.17g", ap.merging_threshold);
+      o += "\"merging_threshold\":";
+      o += numbuf;
+      first = false;
+    }
+    if (!first) o.push_back(',');
+    o += "\"sources\":[";
+    for (size_t si = 0; si < ap.sources.size(); ++si) {
+      if (si) o.push_back(',');
+      const SizeSource& s = ap.sources[si];
+      o.push_back('{');
+      bool sf = true;
+      auto sep = [&] {
+        if (!sf) o.push_back(',');
+        sf = false;
+      };
+      if (s.clamped_min) {
+        sep();
+        o += "\"clamped_min\":true";
+      }
+      if (s.edit_index >= 0) {
+        sep();
+        o += "\"edit_index\":" + std::to_string(s.edit_index);
+      }
+      if (!s.expr.empty()) {
+        sep();
+        o += "\"expr\":";
+        append_json_string(o, s.expr);
+      }
+      sep();
+      o += "\"kind\":\"";
+      o += source_kind_name(s.kind);
+      o.push_back('"');
+      if (s.merged) {
+        sep();
+        o += "\"merged\":true";
+      }
+      if (s.original_amount != 0) {
+        sep();
+        o += "\"original_amount\":" + std::to_string(s.original_amount);
+      }
+      if (s.seat >= 0) {
+        sep();
+        o += "\"seat\":" + std::to_string(int(s.seat));
+      }
+      sep();
+      o += "\"street\":\"";
+      o += street_key(s.street);
+      o += "\"}";
+    }
+    o += "]}";
+  }
+  o += "],\"schema\":\"gs.tree_provenance/1\"}";
+  return o;
+}
+
+void load_tree_provenance(const std::string& bytes, ActionTree& tree) {
+  json::Value root;
+  try {
+    root = json::parse(bytes);
+  } catch (const json::ParseError& e) {
+    throw FormatError(std::string("gs.sol: tree_provenance section: ") + e.what());
+  }
+  if (!root.is_object()) throw FormatError("gs.sol: tree_provenance section is not a JSON object");
+  try {
+    if (root["schema"].as_string("schema") != "gs.tree_provenance/1")
+      throw FormatError("gs.sol: unsupported tree_provenance schema");
+    const auto& pool_arr = root["pool"].as_array("pool");
+    const auto& nodes_arr = root["nodes"].as_array("nodes");
+    if (nodes_arr.size() != tree.size())
+      throw FormatError("gs.sol: tree_provenance nodes length does not match tree size");
+    std::vector<ActionProvenance> pool;
+    pool.reserve(pool_arr.size());
+    for (size_t pi = 0; pi < pool_arr.size(); ++pi) {
+      const json::Value& pe = pool_arr[pi];
+      if (!pe.is_object()) throw FormatError("gs.sol: tree_provenance pool entry is not an object");
+      ActionProvenance ap;
+      if (const json::Value* mt = pe.find("merging_threshold")) {
+        const double v = mt->as_number("merging_threshold");
+        if (!std::isfinite(v) || v < 0) throw FormatError("gs.sol: invalid tree_provenance merging_threshold");
+        ap.merging_threshold = v;
+      }
+      const auto& srcs = pe["sources"].as_array("sources");
+      ap.sources.reserve(srcs.size());
+      for (const json::Value& se : srcs) {
+        if (!se.is_object()) throw FormatError("gs.sol: tree_provenance source is not an object");
+        SizeSource s;
+        if (!parse_source_kind(se["kind"].as_string("kind"), s.kind))
+          throw FormatError("gs.sol: unknown tree_provenance source kind");
+        if (!parse_prov_street(se["street"].as_string("street"), s.street))
+          throw FormatError("gs.sol: unknown tree_provenance source street");
+        if (const json::Value* v = se.find("seat")) {
+          const int64_t si = v->as_int("seat");
+          if (si < -1 || si > 1) throw FormatError("gs.sol: tree_provenance seat out of range");
+          s.seat = int8_t(si);
+        }
+        if (const json::Value* v = se.find("expr")) s.expr = v->as_string("expr");
+        if (const json::Value* v = se.find("merged")) s.merged = v->as_bool("merged");
+        if (const json::Value* v = se.find("original_amount")) {
+          const int64_t oa = v->as_int("original_amount");
+          if (oa < 0 || oa > int64_t(std::numeric_limits<int32_t>::max()))
+            throw FormatError("gs.sol: tree_provenance original_amount out of range");
+          s.original_amount = int32_t(oa);
+        }
+        if (const json::Value* v = se.find("edit_index")) {
+          const int64_t ei = v->as_int("edit_index");
+          if (ei < -1 || ei > int64_t(std::numeric_limits<int32_t>::max()))
+            throw FormatError("gs.sol: tree_provenance edit_index out of range");
+          s.edit_index = int32_t(ei);
+        }
+        if (const json::Value* v = se.find("clamped_min")) s.clamped_min = v->as_bool("clamped_min");
+        ap.sources.push_back(std::move(s));
+      }
+      pool.push_back(std::move(ap));
+    }
+    std::vector<uint32_t> node_ids(nodes_arr.size(), ActionTree::kNoProvenance);
+    for (size_t i = 0; i < nodes_arr.size(); ++i) {
+      const int64_t idx = nodes_arr[i].as_int("nodes[i]");
+      if (idx == -1) {
+        node_ids[i] = ActionTree::kNoProvenance;
+      } else if (idx >= 0 && uint64_t(idx) < pool.size()) {
+        node_ids[i] = uint32_t(idx);
+      } else {
+        throw FormatError("gs.sol: tree_provenance node index out of range");
+      }
+    }
+    tree.set_provenance(std::move(pool), std::move(node_ids));
+  } catch (const FormatError&) {
+    throw;
+  } catch (const std::invalid_argument& e) {
+    throw FormatError(std::string("gs.sol: tree_provenance section: ") + e.what());
+  }
+}
+
 std::string hands_section(const std::array<std::vector<Hole>, 2>& hands, const std::array<std::vector<float>, 2>& weights) {
   std::string b;
   for (int p = 0; p < 2; ++p) {

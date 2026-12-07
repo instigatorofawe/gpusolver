@@ -3,7 +3,9 @@
 Status: **frozen in W0** (gui.md §6.1 C8). Code: `src/session/` (`job_state.hpp`, `job_core.{hpp,cpp}`,
 `query_queue.{hpp,cpp}`, `progress_board.{hpp,cpp}`, `solve_backend.hpp`). Consumers: E1 (worker
 internals), E2 (value pass), E3 (queries), E7a (save hook), E5 (facade glue), U3 (`JobModel` via the Swift
-mirror `SuiteCore.JobStateMachine`).
+mirror `SuiteCore.JobStateMachine`). Additive since: E7b / E7c (continuing Full saves, typed build errors, the
+second drain, save generations; §3, §7), E2b (automatic value refresh, §5) and E10 / E10b (the locks command,
+§3.2).
 
 JobCore is UI-agnostic: the facade (`gs::api::Job`, live `gs::api::Solution`), the CLI and the UPI
 interpreter (v0.3) drive it. One worker thread per job owns the `SolveBackend` (tree, solver, arena).
@@ -70,11 +72,13 @@ loop:
   if running:
      run one batch of k iterations, k = max(1, round(batch_ms / ms_per_iteration))   (batch_ms = 120;
        near the target with predict_checks, a time-sized batch ends at the predicted check)
-     first batch on a GPU backend: phase "warming GPU"
-     measure the primary metric every check_every (10) iterations, and once the metric is
+     first batch of every build on a GPU backend (also a continuation): phase "warming GPU"
+     drain ALL pending queries again (E7c: queries that arrived during the batch are answered before the check)
+     measure the stop metric (the primary one, or seat N's gain with Targets::target_seat, E10) every check_every (10) iterations, and once the metric is
        <= fine_ratio (1.5) x target while measuring has used <= measure_budget (10%) of the run time
        and the predicted check is due (JobCoreOptions::predict_checks, default true, check_schedule.hpp;
        with predict_checks = false: after every batch); append to the trace (<= 4096 points)
+     maybe run an automatic value pass (E2b, set_value_refresh; never on a warming, stopping or check batch, §5)
      targets: metric <= target -> limit_reached ("accuracy reached"); iteration >= max -> "max iterations";
        elapsed >= max_seconds -> "max seconds"; memory pressure -> "memory pressure" (stopped, resumable)
   stopping: run one value pass, then a final measurement (so it carries the pass's EVs), then stop_done
@@ -85,14 +89,23 @@ loop:
 - **Build** (`do_build`): phases `tree` then `allocating`; logs `Allocated <n> MB` and `Build tree OK!`
   (Pio's wording) on success, publishes `Progress::iteration = backend->iteration()` at `kReady` (0 for a
   fresh tree, the saved iteration for a continued Full save; wave A integration `6114d2f`, `v02_wave_a.md
-  §3.2`), and logs the exception text on failure (`build_failed`, `Progress.error`).
+  §3.2`), and logs the exception text on failure (`build_failed`, `Progress.error`). Since E7c the error is
+  typed: a `BuildError` carries its own code (file refusals `kIo` / `kFormat` / `kUnsupported`, an unknown
+  engine `kNotFound`), `std::invalid_argument` (a wrong spot or option) is `kInvalidArgument`,
+  `std::bad_alloc` is `kOutOfMemory` ("Build failed: out of memory"), anything else `kInternal`. A
+  `BuildRequest` may carry a `prepare` step that runs on the worker before the backend is created:
+  `Job::build_from_file` reads the file's header there, so its refusals arrive through `Progress::error`
+  like any build error (gui_contracts.md §4.10).
 - **Predicted checks** (`eng_gpu_br.md §5`): near the target, `CheckSchedule` (`src/session/check_schedule.hpp`)
   predicts the crossing from two power-law windows since DCFR's last average restart (4^k) and stops at
   iteration 4^k before the next restart. A time-sized batch (`batch_ms`) ends at the predicted check so it
   cannot overshoot a restart; `fixed_batch` (fixtures, tests) keeps exact batches. A new Go target measures at
   once.
 - A query waits at most one batch (S3 ~0.12 s, S4 ~0.3 s) plus a value pass only if it asked for fresh
-  values. Commands never wait for a batch.
+  values. Since E7c the second drain answers queries that arrived during a batch before that batch's check (a
+  best response, ~220 ms on S4), so a check no longer adds to the wait; queries never change the solver
+  state, so iterations and check numbers stay bitwise the same (gui_s3b.md, "Failures" 2; the S4 re-measure is
+  v02_wave_b.md §7 item 1). Commands never wait for a batch.
 - **Time** (E1, E2b): `elapsed_s` is the wall time of iterations **plus** measurements **plus** any value pass
   (automatic, manual `request_value_pass`, or query-triggered `allow_stale_values = false`) run by the worker
   while the job is `kRunning` (the UI's clock and the `max_seconds` limit); value passes while paused (`kReady`,
@@ -138,14 +151,38 @@ heads-up postflop engine; E5 registers it in the facade.
   `at_iteration` (a measurement does not pay for an average-profile traversal).
 - **value_pass()**: `ValueEvaluator::value_pass()` (one average-profile traversal per player on cpu /
   hybrid, capturing every flop and turn node; nodeview.md §5) and the root seat EVs.
-- **needs_warmup()** = the hybrid with the GPU enabled. **save()** returns `kUnsupported` until E7a.
+- **needs_warmup()** = the hybrid with the GPU enabled. **save()** writes Standard and Full files (E7a,
+  E7b; §7). **build_from_file** continues a Full save on `cpu` or `hybrid` (E7c), restores the file's
+  `tree_provenance` (E8b) and re-applies its `locks` section after restoring the state, logging
+  `Restored <n> node lock(s): <m> locked rows` (E10; gsol_format.md §4.6). Any build drops the previous
+  locks.
 - **Queries** (interim, `hu_queries.cpp`): canonical engine paths only (no isomorphic remapping, no Pio-id
   parsing); headers, frequencies, strategy, reach and the C5 value fields. E3 replaces resolve / navigate /
   line / node / chance / canonical_path and keeps `fill_values()`.
 
 The G-QoS harness (`tools/gqos`, gui.md §3.6) drives a `HuBackend` job: interleaved rounds over the
 performance configurations, iterations/s per window, a simulated user-interactive 60 Hz thread (p95 frame
-interval) and a 1 Hz navigation load (p95 latency). `api_gqos_harness_smoke` is its test hook.
+interval) and a 1 Hz navigation load (p95 latency). `api_gqos_harness_smoke` is its test hook. It runs
+on macOS and Linux (Linux timers via clock_nanosleep, nice-based classes; gui_s3b.md, "Linux / CUDA results").
+
+### 3.2 Node locks (E10, E10b)
+
+`JobCore::locks(doc, apply)` serves `Job::check_locks` (apply = false) and `apply_locks` / `clear_locks`
+(apply = true; gui_contracts.md §4.13). It runs on the worker through the query queue (epoch 0). Refused with
+`kBusy` while Building, and for an apply while Running or Stopping (checked again on the worker, since a Go may
+be accepted meanwhile); `kInvalidArgument` without a built tree; `kStale` after close. After an applied
+change the locked game is another game: the worker clears the check schedule, measures the metrics at once
+(when the iteration is > 0) and seeds the stop metric from them (the primary metric, or seat N's
+`gain_pct_seat<N>` when `Targets::target_seat` is 0 / 1), publishes them, and logs one of:
+
+- `Locks cleared` (no locks left, or nothing set);
+- `Set strategy on <n> row(s) across <i> instance(s) (unlocked)` (only `"lock": false` entries, E10b);
+- `Locked <l> node(s): <i> instance(s), <r> rows`;
+- `Locked <r> row(s) and set <u> unlocked row(s) across <i> instance(s)` (both kinds).
+
+A Go that changes `target_seat` re-seeds the stop metric from the last measured metrics and clears the check
+schedule; the Go log line adds `, seat N's gain`. `values_iteration` does not move on a lock change, so
+views re-query after an applied lock (v02_e10_integration.md §3.2, open issue 12 in §6).
 
 ## 4. Query queue and the cancellation watermark (D7)
 
@@ -173,7 +210,10 @@ pass before `stopped` / `finished`, so a stopped solution has fresh values. Afte
 republishes `Progress.values_iteration` when a query's pass changed it. Any value pass executed while the job is
 `kRunning` (automatic refresh via `set_value_refresh`, manual `request_value_pass`, or a query with
 `allow_stale_values = false`) counts toward `Progress::elapsed_s` and `Targets::max_seconds`; passes while not
-running do not (`gui_contracts.md §4.12`).
+running do not (`gui_contracts.md §4.12`). **Automatic refresh (E2b):** `Job::set_value_refresh` (validated
+`ValueRefreshOptions`, applied at the next batch boundary) lets the worker run a pass on its own while
+running, after a batch; never on the warming batch, while stopping, or just before a predicted check.
+`Progress::auto_value_pass*` report its time and share; the rules are in gui_contracts.md §4.12.
 Note: C1's `gs::api::Job` does not expose `request_value_pass` yet (gui.md Appendix B, W0 deviations);
 SolverKit uses the `allow_stale_values = false` route until E5 adds it.
 
@@ -186,12 +226,16 @@ blocks until `seq > after_seq`.
 
 ## 7. Save hook (E7a)
 
-`save(file, mode)` is accepted in stopped / finished only (table column `save`). It runs on the worker
+`save(file, mode, generation)` is accepted in stopped / finished only (table column `save`). Since E7c a
+non-zero `generation` (the build generation of the live `Solution` that saves) is refused with `kStale` when
+the job was rebuilt or closed since, so a stale document never saves another build's solve. It runs on the worker
 through the query queue with epoch 0 (never cancelled), blocking the caller, and calls
 `SolveBackend::save(file, mode, SaveContext{progress, solution_id})` with a fresh UUIDv7 `solution_id`.
 The backend writes `gs.sol/1` (docs/design/gsol_format.md) atomically (temp file + rename). v0.1 supported
 `kStandard` only; v0.2 (E7b, `v02_e7b.md`) added `kFull` (regrets + cumulative strategies in f32 with CRC-32)
-and optional summary/value sections, while `no-rivers` and `no-turns` still return `kUnsupported`. E7a's
+and optional summary/value sections, E8b / E10 the `tree_provenance` and `locks` sections, while `no-rivers`
+and `no-turns` still return `kUnsupported`. Save As of an opened file is `Solution::save` (E7c), which needs no
+job (gsol_format.md §5 rule 5). E7a's
 implementation for the HU engine is
 `solfile::save_solve(file, mode, solver, isomorphism, spot_json, spot_key, ctx, backend, options_json)`
 (`src/gsol/hu_solution.hpp`): the live backend (E1) calls it from `SolveBackend::save`; the provenance comes

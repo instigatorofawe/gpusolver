@@ -128,7 +128,9 @@ std::vector<BetSize> parse_bet_sizes(std::string_view s, bool for_raise) {
     std::string compact;  // allow inner whitespace like "33 %"
     for (char c : elem)
       if (!std::isspace(static_cast<unsigned char>(c))) compact += c;
-    out.push_back(parse_one(compact, for_raise));
+    BetSize parsed = parse_one(compact, for_raise);
+    parsed.text = std::string(elem);
+    out.push_back(std::move(parsed));
     if (comma == std::string_view::npos) break;
     pos = comma + 1;
   }

@@ -15,11 +15,25 @@ multithreaded CPU implementation in **wall-clock time to a target exploitability
 
 * **Engine.** The proof of concept holds on an M4 Pro: `cpu` reaches 1 / 0.5 / 0.3% pot exploitability
   2.1–2.75× faster than postflop-solver (Desktop Postflop's engine) on the same spots, `hybrid` (Metal)
-  2.45–3.4×, and `hybrid` is 1.07–1.36× faster than `cpu` ([docs/PLAN.md](docs/PLAN.md) §0). v0.2 engine wave A
-  is integrated ([docs/design/v02_wave_a.md](docs/design/v02_wave_a.md)): hand categories (E6), runout reports,
-  tree outlines and line frequency (E9), Full saves with continuing, optional sections, browse-only open and
-  the SQLite library `Store` (E7b). The Waugh-style multi-round canonicalizer, 1,755-flop weights, board
-  textures and `spot_key` v2 are implemented (E14, [docs/design/e14_canon.md](docs/design/e14_canon.md)).
+  2.45–3.4×, and `hybrid` is 1.07–1.36× faster than `cpu` ([docs/PLAN.md](docs/PLAN.md) §0). **The v0.2 engine
+  is complete** (engine and `gs::api`; the GUI windows for the new features are the v0.2 UI packages):
+  * wave A ([docs/design/v02_wave_a.md](docs/design/v02_wave_a.md)): hand categories (E6), runout reports, tree
+    outlines and line frequency (E9), Full saves with continuing, optional sections, browse-only open and the
+    SQLite library `Store` (E7b);
+  * wave B ([docs/design/v02_wave_b.md](docs/design/v02_wave_b.md)): Full saves continue on `cpu` or `hybrid`
+    (bitwise on the same backend and board split), Save As of an opened solution (`Solution::save`), typed
+    build errors, queries answered before the exploitability check (E7c); tree edits in the spot
+    (`tree.edits`: add a size, remove an action, replace sizes, raise cap) and `describe_tree` (E8); "real"
+    (card-removal weighted) frequency, EQR and automatic value refresh while solving (E2b);
+  * node locking on every backend (E10, [docs/design/v02_e10_integration.md](docs/design/v02_e10_integration.md)):
+    gs.locks/1 documents with combo masks and all-runout locks, Pio-2.0-style slider redistribution, lock-aware
+    best responses with per-seat gains and a per-seat stop target, isomorphism conflicts with a rebuild offer,
+    locks saved in `.isol` and restored on continue (capability `node_locking`); setting a strategy without
+    locking it and exact lock symmetry under isomorphism (E10b), and bet-size provenance for the tree editor
+    (E8b) ([docs/design/v02_e8b_e10b.md](docs/design/v02_e8b_e10b.md)).
+
+  The Waugh-style multi-round canonicalizer, 1,755-flop weights, board textures and `spot_key` v2 are
+  implemented (E14, [docs/design/e14_canon.md](docs/design/e14_canon.md)).
 * **Linux and CUDA.** The engine, the `isolver` CLI and the GUI build on Linux x86-64 and arm64. The CUDA
   hybrid backend (P4b) keeps the GPU's river boards resident in VRAM, and CUDA best responses and evaluations
   run on those resident shards without copying back to the host ([docs/design/eng_gpu_br.md](docs/design/eng_gpu_br.md)).
@@ -34,7 +48,10 @@ multithreaded CPU implementation in **wall-clock time to a target exploitability
     solve time and **4.6–6.7×** including checks (S3 QsJh2d to 0.3% pot: 5.58 vs 25.96 s solve, 6.40 vs 37.34 s
     with checks; S4 QsJh2h: 46.5 vs 245.7 s solve, 51.6 vs 342.9 s with checks). On that x86 box our `cpu` path
     only ties pfs (153.8 vs 151.8 ms/it on S3 QsJh2d; 0.98–1.01× on S3, 0.85–1.16× on S4) while beating it
-    2.1–2.75× on the M4 Pro; x86 CPU profiling and optimization (`eng/cpu-x86`) is queued after S3b.
+    2.1–2.75× on the M4 Pro. The reason is measured: on the box the `cpu` path is bound by DRAM bandwidth
+    (about 48 GB/s; the M4 Pro has 237 GB/s), not by flags, kernels or threading
+    ([docs/design/eng_cpu_x86.md](docs/design/eng_cpu_x86.md)). An opt-in 16-bit storage option for `cpu`, the
+    lever there, follows after v0.2; f32 stays the default.
   * Small trees that fit in the L3 cache are faster on `cpu`; the engine picks `cpu` for them when the options
     name no backend, but `isolver` and the GUI always name one ([docs/design/mp_p4b_tuning.md](docs/design/mp_p4b_tuning.md),
     [docs/design/eng_followups.md](docs/design/eng_followups.md),
@@ -44,13 +61,21 @@ multithreaded CPU implementation in **wall-clock time to a target exploitability
   navigation with history, the Save Solution sheet and browse mode, browser views (VIEW column, NODE panel,
   combo detail, cell menu), error paths (no GPU, OOM preflight and runtime recovery, invalid spots, corrupt
   `.isol`), the About box with full verbatim third-party notices, and portable macOS/Linux packaging in CI.
-  **S3b** (performance, memory/FPS and G-QoS measurements) is next. A **UX consistency sprint** (design tokens
-  and Pio-consistent light theme default) runs after the current functional round (S3b and wave B), in parallel
-  with wave B's later packages where files don't overlap; per the orchestrator's plan (2026-12-06), v0.2 UI
-  packages start after the user approves the token sheet ([docs/design/gui.md](docs/design/gui.md) R3.4, §6.3).
-* **Roadmap.** Postflop GUI (S3b, UX sprint, v0.2 remainder including E7c, E8, E10 and UI waves) → NLHE
-  preflop MCCFR (`preflop_scope.md` M0–M5, [docs/design/preflop_scope.md](docs/design/preflop_scope.md)) → PLO
-  starts after `preflop_scope.md` M0–M5 (user, 2026-12-06; [docs/design/plo_scope.md](docs/design/plo_scope.md) §8.4, §9.1).
+  **S3b / S3c** are measured on macOS ([docs/design/gui_s3b.md](docs/design/gui_s3b.md)): the GUI solves S3 and S4
+  in the same iterations as `bench/solve` or within a few, with equal root EVs; since S3c it redraws only on change
+  and keeps 0.98–1.02× of `bench/solve`'s throughput on S3; S4's ~40 ms frame p95 while solving is accepted (the
+  Default profile keeps all cores). The Linux / CUDA half is open. **UX-2a** design tokens are merged
+  ([docs/design/ux_tokens.md](docs/design/ux_tokens.md)): light and dark themes, a Warm action palette and a
+  red–green heat scale sampled from public PioSolver screenshots, a type scale, and a token lint. Next are the
+  **layout packages L1–L4** ([docs/design/ui_layout_plan.md](docs/design/ui_layout_plan.md)), which give the
+  screens PioSolver's layouts for familiarity (Browser first, three-column Browser, the tree-building tab in
+  Pio's order) and switch them to the tokens, then the v0.2 UI packages (Range Explorer, runouts, double grid,
+  range editor, tree editor, node locking window, browser extras, library;
+  [docs/design/gui.md](docs/design/gui.md) §6.3).
+* **Roadmap.** Postflop GUI (L1–L4, then the v0.2 UI packages); after v0.2, the opt-in 16-bit `cpu` storage
+  package. NLHE preflop MCCFR (`preflop_scope.md` M0–M5, [docs/design/preflop_scope.md](docs/design/preflop_scope.md);
+  M0 waits for the decisions in its §9.1) → PLO starts after `preflop_scope.md` M0–M5 (user, 2026-12-06;
+  [docs/design/plo_scope.md](docs/design/plo_scope.md) §8.4, §9.1).
 
 ## Requirements
 
@@ -142,7 +167,7 @@ isolver check spot.json                     # validate; tree size and memory est
 isolver solve spot.json -o out.isol         # hybrid backend (cpu without a GPU), 0.3% pot target, all cores
 isolver solve spot.json -o out.isol --backend cpu --target 0.5 --max-iters 1000 --threads 8
 isolver solve spot.json -o full.isol --save full          # Full save (includes regrets/cumulative state)
-isolver solve --continue full.isol -o out.isol            # continue a Full save (runs on cpu)
+isolver solve --continue full.isol -o out.isol            # continue a Full save (same --backend options as a spot)
 isolver info out.isol                       # spot, settings, exploitability, EVs, browse_bytes, resumable
 isolver info out.isol --open --browse-only  # open without regret region (less accounted memory)
 isolver pio import config.txt -o spot.json  # PioSOLVER tree configuration text -> gs.spot/1
@@ -155,7 +180,7 @@ error. `isolver <command> --help` lists the options; docs/design/multiplatform.m
 ## GUI
 
 iSolver is written in Slint (C++ API) on top of a toolkit-free app core (`src/app`). Waves S1, S2 and S3a
-are done:
+are done, S3b / S3c are measured on macOS, and the UX-2a design tokens are in:
 
 * S1: one window per document (a spot `.ispot` / gs.spot/1 `.json`, or a solution `.isol` in browse mode),
   the full menu bar from one command catalog (later items disabled, never hidden), Build / Go / Stop with the
@@ -171,6 +196,16 @@ are done:
   and runtime `std::bad_alloc` recovery, invalid ranges and spot fields, corrupt/unsupported `.isol`), the
   About dialog with full verbatim third-party notices, portable macOS and Linux packaging, CI package upload,
   and a bug report written for upstream (not filed yet) for Slint 1.19.1's `TimerList` use-after-free ([docs/design/slint_timer_bug.md](docs/design/slint_timer_bug.md)).
+* S3b / S3c ([docs/design/gui_s3b.md](docs/design/gui_s3b.md)): measurement scenarios for the real engine
+  (below) and their macOS results; the app redraws only when something changes (idle solving at the 10 Hz
+  update rate) and passive live queries pause while the tree tab is shown.
+* UX-2a ([docs/design/ux_tokens.md](docs/design/ux_tokens.md)): design tokens in `apps/isolver/ui/tokens/`
+  (light and dark themes, Warm action palette with per-action label ink, red–green heat, type scale, one
+  `ThemeSync` per window) and the ctest `isolver_token_lint` (`tools/isolver/lint_tokens.py`): raw colours and
+  font sizes / weights outside the token files are errors (files present before UX-2a carry per-file baseline
+  counts for these too, which may only go down and reach zero in L1–L4), raw layout `px` is ratcheted per
+  file against `tools/isolver/token_lint_baseline.json`. Until the layout packages migrate the screens, the defaults keep
+  today's look (Classic actions, standard heat, two-colour deck); Warm is selectable in Settings ▸ Appearance.
 
 It needs Rust (rustc >= 1.95 for Slint 1.19; Slint is fetched at a pinned tag) and, on Linux, fontconfig and
 xkbcommon headers. The first build compiles Slint (about 2 minutes on an M-series Mac).
@@ -187,11 +222,28 @@ the self-checks CI runs on Linux under Xvfb; each uses its own settings and libr
 after 300 s unless `--auto-quit` says otherwise (it takes about 45 s on an M4 Pro). `--e2e DIR` runs the
 end-to-end scenario with the real engine on a small flop (estimate, Build, Go, browsing, an isomorphic card,
 the value views, save and reopen; about 11 s on the M4 Pro) and writes screenshots and `e2e_result.json` to
-DIR. `isolver-components --test` runs the component input tests headless. Design:
+DIR. `isolver-components --test` runs the component input tests headless.
+
+Measurement scenarios (S3b; they need a display and real timing, so they are run by hand, not in CI):
+
+* `--e2e DIR --e2e-spot FILE [--e2e-targets 1,0.5,0.3]`: the end-to-end scenario on a given spot (e.g.
+  `schemas/examples/S4_QsJh2h.ispot`), solved to each target in turn, continuing the same solve; per target the
+  iterations, exploitability, engine and wall time go to `e2e_result.json`.
+* `--perf DIR [--perf-spot FILE] [--perf-window S]`: the responsiveness scenario (frame interval while solving,
+  navigation latency while solving and stopped, bursts of ten ⌘↓, view switches, throughput); results with
+  every sample in `perf_result.json`. `--perf-idle` measures solving with no input and no forced frames,
+  `--perf-tab browser|tree` picks the tab for it.
+* `--profile balanced|default|max|background` overrides the documents' performance profile (balanced is the
+  Default).
+* `isolver-components --gridbench S [--scale F] [--max-ms MS]`: GridBench, the strategy grid alone in a window
+  redrawn with worst-case nodes; exits 1 when update p95 + render CPU p95 exceeds `--max-ms`.
+
+`--gate`, `--e2e` and `--perf` are mutually exclusive. Design:
 [docs/design/gui.md](docs/design/gui.md); contracts:
 [docs/design/gui_contracts.md](docs/design/gui_contracts.md); results: gui_s0.md, gui_s1_core.md,
 gui_s1_shell.md, gui_s1_components.md, gui_s1_integration.md, gui_s2_u3.md, gui_s2_u4a.md, gui_s2_u4b.md,
-gui_s2_integration.md, gui_s3a.md (all in `docs/design/`).
+gui_s2_integration.md, gui_s3a.md, gui_s3b.md, ux_tokens.md (all in `docs/design/`); the layout plan for the
+next packages: [docs/design/ui_layout_plan.md](docs/design/ui_layout_plan.md).
 
 ### Packaging and releases
 

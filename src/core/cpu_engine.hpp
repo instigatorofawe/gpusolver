@@ -219,12 +219,16 @@ class CpuEngine {
   void set_qos(ThreadQos qos);
   // Solver::average_cfv: an average-profile traversal of p, then sink() over every flop / turn instance.
   void average_cfv(int p, const Solver::CfvSink& sink);
-  // Solver::set_locks: builds the table and writes every locked row into the arena (browse-only: refused).
-  // In two steps for callers with more to prepare (HybridSolver: the device's copies): build_locks validates and
-  // builds a table without changing anything (throws as Solver::set_locks); install_locks makes it the lock set
-  // and writes its rows (cannot fail).
-  LockTable build_locks(const std::vector<Solver::NodeLock>& l) const;
-  void install_locks(LockTable&& t) noexcept;
+  // Solver::set_locks: builds the persistent lock table and one-shot unlocked write table, then writes every
+  // affected row into the arena (browse-only: refused). In two steps for callers with more to prepare
+  // (HybridSolver: the device's copies): build_locks validates and builds both tables without changing anything
+  // (throws as Solver::set_locks); install_locks makes `locked` the lock set and writes both tables (cannot fail).
+  struct BuiltLocks {
+    LockTable locked;
+    LockTable unlocked;
+  };
+  BuiltLocks build_locks(const std::vector<Solver::NodeLock>& l) const;
+  void install_locks(BuiltLocks&& b) noexcept;
   void set_locks(const std::vector<Solver::NodeLock>& l);
 
   // ---- Addressing ----

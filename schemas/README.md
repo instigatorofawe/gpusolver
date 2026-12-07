@@ -10,6 +10,8 @@ Status: **frozen in W0** (gui.md §5.1, §6.1 C2). JSON Schema draft 2020-12.
 | `diagnostics.md` | the JSON pointers `check_spot` reports, with their conditions | E4, SpotSetupFeature (inline errors) |
 | `gs.store.v1.json` | v0.2 (W1, C11): the JSON crossing `gs::api::Store`: gs.store.query/1, gs.store.list/1, gs.store.tags/1, and `<library root>/tags.json` (gs.tags/1) | E7b, U5 (docs/design/gui_contracts.md §4.6) |
 | `gs.index.v1.sql` | v0.2 (W1, C11): the SQLite DDL of the library index (`.index/index.sqlite`, a rebuildable cache) | E7b (embeds it), checked by `tools/schemas/check_index.py` |
+| `gs.locks.v1.json` | v0.2 (E10, E10b): `gs.locks/1`, the node-lock document of `Job::check_locks` / `apply_locks` / `get_locks` and the gs.sol/1 `locks` section | E10, U11 (docs/design/gui_contracts.md §4.13) |
+| `gs.tree_provenance.v1.json` | v0.2 (E8b): `gs.tree_provenance/1`, the optional gs.sol/1 `tree_provenance` section (bet-size provenance per tree node) | E8b, U9 (docs/design/gui_contracts.md §4.11.1) |
 
 ## 1. Shape and decisions
 

@@ -127,7 +127,7 @@ TEST(tree_config_validate) {
   // Sizes built in code get the parser's range checks.
   for (BetSize b : {BetSize::pot(-0.5), BetSize::pot(0), BetSize::pot(std::nan("")),
                     BetSize::pot(std::numeric_limits<double>::infinity()), BetSize::constant(0),
-                    BetSize{BetSize::Kind::kConstant, 2.5, 0}, BetSize::geometric(-1),
+                    BetSize{BetSize::Kind::kConstant, 2.5, 0, {}}, BetSize::geometric(-1),
                     BetSize::geometric(2, 0), BetSize::geometric(2, std::nan(""))}) {
     z = c;
     z.sizes[1][0].bet = {b};

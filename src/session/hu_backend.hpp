@@ -57,6 +57,7 @@ class HuBackend final : public SolveBackend {
   api::Capabilities capabilities() const override;
   std::string spot_json() const override { return spot_.spot_json; }
   std::string provenance_json() const override;
+  std::string tree_provenance_json() const override;
 
   void set_performance(api::Performance perf, int32_t threads) override;
   int32_t threads() const override;

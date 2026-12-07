@@ -91,7 +91,9 @@ void RefSolver::set_average_strategy(NodeRef at, const float* strategy) {
 }
 
 void RefSolver::set_locks(const std::vector<NodeLock>& locks) {
-  locks_->build(layout_, *spot_, locks);
+  detail::LockTable unlocked;
+  locks_->build(layout_, *spot_, locks, /*regrets=*/true, &unlocked);
+  unlocked.write_all(arena_);
   locks_->write_all(arena_);
 }
 

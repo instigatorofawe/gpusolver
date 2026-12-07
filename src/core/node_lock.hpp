@@ -43,9 +43,12 @@ class LockTable {
 
   // Builds the table (replacing the previous one) without touching the arena. `regrets`: the layout has a
   // regret region of its own (false for a browse-only layout, whose regrets alias the cumulative strategy:
-  // only the cumulative half is written). Throws std::invalid_argument as Solver::set_locks, or std::bad_alloc;
-  // on any exception the previous table is unchanged.
-  void build(const TreeLayout& L, const SpotData& sd, const std::vector<Solver::NodeLock>& locks, bool regrets = true);
+  // only the cumulative half is written). When `unlocked_out` is non-null, rows whose final entry in `locks`
+  // has `locked == false` are collected there for a one-shot write (with power-of-2 CFV-scaled regrets) rather
+  // than kept as persistent locks. Throws std::invalid_argument as Solver::set_locks, or std::bad_alloc; on
+  // any exception neither `*this` nor `*unlocked_out` changes.
+  void build(const TreeLayout& L, const SpotData& sd, const std::vector<Solver::NodeLock>& locks, bool regrets = true,
+             LockTable* unlocked_out = nullptr);
   void clear();
 
   bool empty() const { return entries_.empty(); }
@@ -80,6 +83,7 @@ class LockTable {
   std::array<std::vector<uint32_t>, 2> by_player_;
   std::vector<std::vector<int32_t>> at_;  // [node][board] -> entry, only for locked nodes
   bool regrets_ = true;
+  float reg_scale_ = 1.0f;  // power-of-2 regret scale (1.0 for persistent locks; CFV-scale for one-shot unlocked writes)
 };
 
 }  // namespace gs::detail

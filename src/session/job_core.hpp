@@ -110,6 +110,7 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   // Immutable facts of the current build (empty before the first successful build).
   std::string spot_json() const noexcept;
   std::string provenance_json() const noexcept;
+  std::string tree_provenance_json() const noexcept;
   api::Capabilities capabilities() const noexcept;
 
  private:
@@ -143,7 +144,7 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   api::Performance perf_ = api::Performance::kBalanced;
   int32_t threads_ = 0;
   api::ValueRefreshOptions value_refresh_opts_;
-  std::string spot_json_, provenance_json_;
+  std::string spot_json_, provenance_json_, tree_provenance_json_;
   api::Capabilities caps_;
 
   std::unique_ptr<SolveBackend> backend_;  // touched by the worker only (and by queries it runs)
