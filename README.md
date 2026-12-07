@@ -11,25 +11,46 @@ multithreaded CPU implementation in **wall-clock time to a target exploitability
   GPU that solves whole river subtrees for a share of the river boards: Metal on macOS, CUDA on Linux).
 * Hand evaluation: [OMPEval](https://github.com/instigatorofawe/OMPEval), used to precompute river rank tables.
 
-**Status (2026-12-06).**
+**Status (2026-12-07).**
 
 * **Engine.** The proof of concept holds on an M4 Pro: `cpu` reaches 1 / 0.5 / 0.3% pot exploitability
   2.1–2.75× faster than postflop-solver (Desktop Postflop's engine) on the same spots, `hybrid` (Metal)
-  2.45–3.4×, and `hybrid` is 1.07–1.36× faster than `cpu` ([docs/PLAN.md](docs/PLAN.md) §0).
+  2.45–3.4×, and `hybrid` is 1.07–1.36× faster than `cpu` ([docs/PLAN.md](docs/PLAN.md) §0). v0.2 engine wave A
+  is integrated ([docs/design/v02_wave_a.md](docs/design/v02_wave_a.md)): hand categories (E6), runout reports,
+  tree outlines and line frequency (E9), Full saves with continuing, optional sections, browse-only open and
+  the SQLite library `Store` (E7b). The Waugh-style multi-round canonicalizer, 1,755-flop weights, board
+  textures and `spot_key` v2 are implemented (E14, [docs/design/e14_canon.md](docs/design/e14_canon.md)).
 * **Linux and CUDA.** The engine, the `isolver` CLI and the GUI build on Linux x86-64 and arm64. The CUDA
-  hybrid backend (P4b) keeps the GPU's river boards resident in VRAM. On an RTX 5070 + Ryzen 7 9700X it runs
-  S3 QsJh2d at 32.8 ms per iteration against `cpu`'s 154 ms (4.7×) and reaches 0.3% pot in 5.6 s against
-  26.2 s, with best responses excluded as in the PoC. A best response copies back only the cumulative
-  strategies now (S3: 158 ms per call instead of 271). Small trees that fit in the L3 cache are faster on
-  `cpu`; the engine picks `cpu` for them when the options name no backend, but `isolver` and the GUI always
-  name one ([docs/design/mp_p4b_tuning.md](docs/design/mp_p4b_tuning.md),
-  [docs/design/eng_followups.md](docs/design/eng_followups.md),
-  [docs/design/multiplatform.md](docs/design/multiplatform.md)). Windows is deprioritized (P5).
-* **GUI.** iSolver (Slint, C++) is at wave S2, integrated 2026-12-06: document windows, menus, settings,
-  the tree-building tab (spot editor, range editor, live estimate), card navigation with history, the Save
-  Solution sheet and browse mode for opened solutions, and the browser views (VIEW column, NODE panel,
-  combo detail, cell menu). S3 (I1: end-to-end gates on each platform, packaging) is next
-  ([docs/design/gui.md](docs/design/gui.md) R3.4).
+  hybrid backend (P4b) keeps the GPU's river boards resident in VRAM, and CUDA best responses and evaluations
+  run on those resident shards without copying back to the host ([docs/design/eng_gpu_br.md](docs/design/eng_gpu_br.md)).
+  On an RTX 5070 + Ryzen 7 9700X (16 threads):
+  * S3 QsJh2d `hybrid` runs at 32.85–33.0 ms per iteration against `cpu`'s 153.8–154.3 ms (4.7×), with a best
+    response at ~21.5 ms per call (down from 138–164 ms before GPU best response; `cpu` is 43 ms). With the
+    predicted check schedule, S3 `hybrid` reaches 0.3% pot in **6.40 s** wall time including checks (17.34 s
+    before GPU best response; `cpu` 27.85–27.91 s: **4.35–4.36×** `cpu` with checks); S4 QsJh2h reaches 0.3%
+    pot with checks in **51.6 s** (down from 120.4 s; best response 89 ms vs 569 ms).
+  * Same-machine comparison against postflop-solver ([docs/design/pfs_box.md](docs/design/pfs_box.md), 16
+    threads, faster of pfs fp32 and 16-bit compressed per cell): CUDA `hybrid` beats pfs by **4.1–5.3×** in
+    solve time and **4.6–6.7×** including checks (S3 QsJh2d to 0.3% pot: 5.58 vs 25.96 s solve, 6.40 vs 37.34 s
+    with checks; S4 QsJh2h: 46.5 vs 245.7 s solve, 51.6 vs 342.9 s with checks). On that x86 box our `cpu` path
+    only ties pfs (153.8 vs 151.8 ms/it on S3 QsJh2d; 0.98–1.01× on S3, 0.85–1.16× on S4) while beating it
+    2.1–2.75× on the M4 Pro; x86 CPU profiling and optimization (`eng/cpu-x86`) is queued after S3b.
+  * Small trees that fit in the L3 cache are faster on `cpu`; the engine picks `cpu` for them when the options
+    name no backend, but `isolver` and the GUI always name one ([docs/design/mp_p4b_tuning.md](docs/design/mp_p4b_tuning.md),
+    [docs/design/eng_followups.md](docs/design/eng_followups.md),
+    [docs/design/multiplatform.md](docs/design/multiplatform.md)). Windows is deprioritized (P5).
+* **GUI.** iSolver (Slint, C++) has completed waves S0–S2 and **S3a** ([docs/design/gui_s3a.md](docs/design/gui_s3a.md)):
+  document windows, menus, settings, the tree-building tab (spot editor, range editor, live estimate), card
+  navigation with history, the Save Solution sheet and browse mode, browser views (VIEW column, NODE panel,
+  combo detail, cell menu), error paths (no GPU, OOM preflight and runtime recovery, invalid spots, corrupt
+  `.isol`), the About box with full verbatim third-party notices, and portable macOS/Linux packaging in CI.
+  **S3b** (performance, memory/FPS and G-QoS measurements) is next. A **UX consistency sprint** (design tokens
+  and Pio-consistent light theme default) runs after the current functional round (S3b and wave B), in parallel
+  with wave B's later packages where files don't overlap; per the orchestrator's plan (2026-12-06), v0.2 UI
+  packages start after the user approves the token sheet ([docs/design/gui.md](docs/design/gui.md) R3.4, §6.3).
+* **Roadmap.** Postflop GUI (S3b, UX sprint, v0.2 remainder including E7c, E8, E10 and UI waves) → NLHE
+  preflop MCCFR (`preflop_scope.md` M0–M5, [docs/design/preflop_scope.md](docs/design/preflop_scope.md)) → PLO
+  starts after `preflop_scope.md` M0–M5 (user, 2026-12-06; [docs/design/plo_scope.md](docs/design/plo_scope.md) §8.4, §9.1).
 
 ## Requirements
 
@@ -38,10 +59,11 @@ multithreaded CPU implementation in **wall-clock time to a target exploitability
 * or Linux (x86-64 or arm64): Clang ≥ 17 (GCC is not supported), CMake ≥ 3.24. For the CUDA hybrid backend
   also the CUDA toolkit ≥ 12.8 (nvcc; sm_120 needs it). See [docs/design/multiplatform.md](docs/design/multiplatform.md).
 * Recommended: the offline Metal toolchain, `xcodebuild -downloadComponent MetalToolchain`. Without it, the
-  shaders are embedded as source and compiled at runtime. Re-run CMake after installing it.
-* Network access on first configure: CMake `FetchContent` pulls OMPEval, zstd and (unless an Eigen >= 5 is
-  installed) Eigen at pinned versions, and Slint for the GUI. To build offline, point CMake at local copies,
-  e.g. `-DFETCHCONTENT_SOURCE_DIR_OMPEVAL=/path/to/OMPEval`.
+  shaders are embedded as source and compiled at runtime (`GPUSOLVER_METAL_RUNTIME_SHADERS=ON` forces that
+  path for testing). Re-run CMake after installing it.
+* Network access on first configure: CMake `FetchContent` pulls OMPEval, zstd, SQLite (amalgamation) and
+  (unless an Eigen >= 5 is installed) Eigen at pinned versions, and Slint for the GUI. To build offline, point
+  CMake at local copies, e.g. `-DFETCHCONTENT_SOURCE_DIR_OMPEVAL=/path/to/OMPEval`.
 
 ## Build and test
 
@@ -85,7 +107,7 @@ CI (`.github/workflows/ci.yml`) runs on every push except docs-only ones:
 |---|---|---|
 | `build-test` | macOS 26 arm64 (Metal), Ubuntu 24.04 x86-64 and arm64 (clang 18) | the presets, ctest, the schema validator, and a check that the C7 fixtures (`tests/fixtures/api`) reproduce |
 | `cuda-compile` | Ubuntu 24.04 x86-64, CUDA 13.0 compiler and headers, no GPU | `linux-clang-cuda`: builds every CUDA architecture and runs ctest (CUDA tests skip without a device) |
-| `gui` | macOS 26 arm64, Ubuntu 24.04 x86-64 | builds the GUI (`GPUSOLVER_BUILD_GUI=ON`), runs `ctest -R "gpusolver_app\|isolver"` (app core, shell, components, CLI); on Linux also the smoke run, the gallery and the feature gate under Xvfb (the gate's own limit is 300 s, CI's `timeout` 420 s) |
+| `gui` | macOS 26 arm64, Ubuntu 24.04 x86-64 | configures with the portable CPU baseline (`GPUSOLVER_NATIVE=OFF`, `GPUSOLVER_PORTABLE_ARCH=auto`), builds the GUI (`GPUSOLVER_BUILD_GUI=ON`), runs `ctest -R "gpusolver_app\|isolver"` (app core, shell, components, CLI); on Linux also runs the smoke run, gallery, feature gate (420 s timeout) and real-engine `--e2e` under Xvfb; generates Rust crate notices, builds and verifies the portable packages (macOS `.zip` `codesign` check; Linux `.tar.gz` `--smoke` with `ISOLVER_NO_SOURCE_FALLBACK=1`) and uploads them as artifacts |
 
 There is no GPU runner: the CUDA tests run by hand on the Linux box (decided 2026-12-06,
 multiplatform.md §7).
@@ -99,11 +121,15 @@ CMake options:
 | `GPUSOLVER_BUILD_TESTS` | ON | Unit tests |
 | `GPUSOLVER_BUILD_BENCH` | ON | Benchmarks and `hw_probe` |
 | `GPUSOLVER_NATIVE` | ON | `-mcpu=native` (arm64) / `-march=native` (x86-64) |
+| `GPUSOLVER_PORTABLE_ARCH` | `""` | Portable CPU baseline (requires `GPUSOLVER_NATIVE=OFF`): `auto` picks `-mcpu=apple-m1` (macOS arm64), `-march=x86-64-v3` (Linux x86-64), or `-march=armv8.2-a` (Linux arm64), or pass an explicit arch |
 | `GPUSOLVER_METAL_STD` | `metal3.2` | MSL standard for offline shader compilation |
+| `GPUSOLVER_METAL_RUNTIME_SHADERS` | OFF (macOS only) | Force embedding Metal shader source for runtime compilation (the fallback used when the offline Metal toolchain is missing) |
 | `GPUSOLVER_SIMD_WIDTH` | `0` | CPU kernel vector width in floats: 0 = automatic from the target (4 on NEON / SSE2, 8 on AVX2 / AVX-512), or 4, 8, 16. Every width gives bitwise identical results; see docs/design/mp_p2b.md |
 | `GPUSOLVER_BUILD_API` | ON | `gs::api` facade, session layer, `isolver`, and the GUI's app core (`src/app`) |
 | `GPUSOLVER_ENABLE_CUDA` | OFF (Linux only) | The CUDA hybrid backend: kernels (`gpusolver_cuda`), `CudaDevice` (`gpusolver_cuda_hybrid`) and `tests/cuda`; needs nvcc from CUDA >= 12.8. See docs/design/mp_p4a.md, mp_p4b.md, mp_p4b_tuning.md |
 | `GPUSOLVER_BUILD_GUI` | OFF | The Slint GUI, `isolver_gui` (`iSolver.app` on macOS, `isolver-gui` on Linux). Fetches Slint and needs a Rust toolchain; needs `GPUSOLVER_BUILD_API` |
+| `GPUSOLVER_CODESIGN_IDENTITY` | `"-"` (macOS only) | Code-signing identity for `iSolver.app` and `bin/isolver`: `"-"` for ad-hoc signing (default), `""` to skip, or a `Developer ID Application: ...` identity |
+| `GPUSOLVER_CODESIGN_HARDENED_RUNTIME` | OFF (macOS only) | Enable Hardened Runtime (`--options runtime`) during code signing; enabled automatically for non-ad-hoc identities |
 
 ## Command line
 
@@ -115,7 +141,10 @@ documents.
 isolver check spot.json                     # validate; tree size and memory estimate (--json for scripts)
 isolver solve spot.json -o out.isol         # hybrid backend (cpu without a GPU), 0.3% pot target, all cores
 isolver solve spot.json -o out.isol --backend cpu --target 0.5 --max-iters 1000 --threads 8
-isolver info out.isol                       # spot, settings, exploitability, EVs (--open: root strategy)
+isolver solve spot.json -o full.isol --save full          # Full save (includes regrets/cumulative state)
+isolver solve --continue full.isol -o out.isol            # continue a Full save (runs on cpu)
+isolver info out.isol                       # spot, settings, exploitability, EVs, browse_bytes, resumable
+isolver info out.isol --open --browse-only  # open without regret region (less accounted memory)
 isolver pio import config.txt -o spot.json  # PioSOLVER tree configuration text -> gs.spot/1
 isolver pio export spot.json -o config.txt  # and back
 ```
@@ -125,8 +154,8 @@ error. `isolver <command> --help` lists the options; docs/design/multiplatform.m
 
 ## GUI
 
-iSolver is written in Slint (C++ API) on top of a toolkit-free app core (`src/app`). Waves S1 and S2 are
-done:
+iSolver is written in Slint (C++ API) on top of a toolkit-free app core (`src/app`). Waves S1, S2 and S3a
+are done:
 
 * S1: one window per document (a spot `.ispot` / gs.spot/1 `.json`, or a solution `.isol` in browse mode),
   the full menu bar from one command catalog (later items disabled, never hidden), Build / Go / Stop with the
@@ -138,6 +167,10 @@ done:
   card picker, vertical browsing, number keys); the Save Solution sheet and the browse-mode window; and the
   browser views (view modes, grid player, units, NODE values with Refresh, action summary filter, combo
   detail, cell context menu, Show Folded Hands, the Log dock).
+* S3a: error paths (no GPU / hybrid fallback, OOM preflight `> 70%` / `> 95%` with host-side byte accounting
+  and runtime `std::bad_alloc` recovery, invalid ranges and spot fields, corrupt/unsupported `.isol`), the
+  About dialog with full verbatim third-party notices, portable macOS and Linux packaging, CI package upload,
+  and a bug report written for upstream (not filed yet) for Slint 1.19.1's `TimerList` use-after-free ([docs/design/slint_timer_bug.md](docs/design/slint_timer_bug.md)).
 
 It needs Rust (rustc >= 1.95 for Slint 1.19; Slint is fetched at a pinned tag) and, on Linux, fontconfig and
 xkbcommon headers. The first build compiles Slint (about 2 minutes on an M-series Mac).
@@ -149,16 +182,48 @@ ctest --test-dir build/gui -R "gpusolver_app|isolver"
 build/gui/iSolver.app/Contents/MacOS/iSolver      # Linux: build/gui/isolver-gui
 ```
 
-`isolver-gui --help` lists the options. `--smoke` and `--engine hu_postflop_stub --gate DIR` are the
-self-checks CI runs; both use their own settings and library folders. The gate quits after 300 s unless
-`--auto-quit` says otherwise (it takes about 45 s on an M4 Pro). `--e2e DIR` runs the end-to-end scenario with
-the real engine on a small flop (estimate, Build, Go, browsing, an isomorphic card, the value views, save and
-reopen; about 11 s on the M4 Pro); it writes screenshots and `e2e_result.json` to DIR and is not in CI.
-`isolver-components --test` runs the component input tests headless. Design:
+`isolver-gui --help` lists the options. `--smoke`, `--engine hu_postflop_stub --gate DIR` and `--e2e DIR` are
+the self-checks CI runs on Linux under Xvfb; each uses its own settings and library folders. The gate quits
+after 300 s unless `--auto-quit` says otherwise (it takes about 45 s on an M4 Pro). `--e2e DIR` runs the
+end-to-end scenario with the real engine on a small flop (estimate, Build, Go, browsing, an isomorphic card,
+the value views, save and reopen; about 11 s on the M4 Pro) and writes screenshots and `e2e_result.json` to
+DIR. `isolver-components --test` runs the component input tests headless. Design:
 [docs/design/gui.md](docs/design/gui.md); contracts:
 [docs/design/gui_contracts.md](docs/design/gui_contracts.md); results: gui_s0.md, gui_s1_core.md,
 gui_s1_shell.md, gui_s1_components.md, gui_s1_integration.md, gui_s2_u3.md, gui_s2_u4a.md, gui_s2_u4b.md,
-gui_s2_integration.md (all in `docs/design/`).
+gui_s2_integration.md, gui_s3a.md (all in `docs/design/`).
+
+### Packaging and releases
+
+Portable distribution packages build with `-DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto` (`-mcpu=apple-m1`
+on macOS arm64, `-march=x86-64-v3` on Linux x86-64, `-march=armv8.2-a` on Linux arm64), generate transitive
+Rust crate notices via `tools/packaging/rust_notices.sh` (optional, uses `cargo-about`), and archive only the
+`isolver` component via CPack (`ZIP` on macOS, `TGZ` on Linux; [docs/design/gui_s3a.md](docs/design/gui_s3a.md)):
+
+```sh
+# macOS (ZIP: iSolver.app + bin/isolver + notices)
+cmake --preset macos -B build/gui -G Ninja \
+  -DGPUSOLVER_BUILD_GUI=ON -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto
+cmake --build build/gui --target isolver_gui isolver -j4
+tools/packaging/rust_notices.sh build/gui
+cpack --config build/gui/CPackConfig.cmake -G ZIP -B build/gui/dist
+
+# Linux (relocatable TGZ: bin/isolver-gui, bin/isolver, templates, .desktop, notices)
+cmake --preset linux-clang -B build/gui -G Ninja \
+  -DGPUSOLVER_BUILD_GUI=ON -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto
+cmake --build build/gui --target isolver_gui isolver -j4
+tools/packaging/rust_notices.sh build/gui
+cpack --config build/gui/CPackConfig.cmake -G TGZ -B build/gui/dist
+```
+
+On macOS, `iSolver.app` is ad-hoc signed by default (`GPUSOLVER_CODESIGN_IDENTITY="-"`) at build and
+install/cpack time, and `bin/isolver` is signed at install/cpack time (not in the build tree). Ad-hoc packages
+run on the build machine, while Gatekeeper rejects them on other Macs (`gui_s3a.md` open issue 2). For signed
+and notarized Developer ID releases, configure with
+`-DGPUSOLVER_CODESIGN_IDENTITY="Developer ID Application: ..."` and run `packaging/macos/notarize.sh` on the
+CPack `.zip` after `cpack` with `GPUSOLVER_CODESIGN_IDENTITY` and `GPUSOLVER_NOTARY_PROFILE` set in the
+environment (it unpacks, signs with Hardened Runtime + timestamp, submits to `notarytool`, staples
+`iSolver.app`, and re-zips). Standard Linux packages are CPU-only (`GPUSOLVER_ENABLE_CUDA=OFF`).
 
 ## How the Metal shaders are built
 
@@ -172,21 +237,23 @@ arrays with no copies.
 
 ```
 include/gpusolver/      public headers; api/ is the gs::api facade (C1) the CLI and the GUI use
-src/core/               platform-neutral C++ (cards, ranges, tree, CPU solvers)
+src/core/               platform-neutral C++ (cards, ranges, tree, CPU solvers, hand_categories)
+src/canon/              Waugh-style multi-round canonicalizer, 1,755-flop weights, board textures (E14)
 src/platform/           per-OS services (memory, thread QoS, topology): platform_{apple,linux}.cpp
 src/hybrid/             portable hybrid orchestration HybridSolver<Device> and the GpuDevice concept
 src/metal/              Metal host code (Objective-C++), MetalDevice, and shaders/
 src/cuda/               CUDA kernels, their launch API and CudaDevice (GPUSOLVER_ENABLE_CUDA)
 src/api/, src/session/  the facade and the HU engine behind it (HuBackend, jobs, queries)
-src/spot/, src/nav/     spot schema (gs.spot/1), estimates; node navigation
-src/gsol/               .isol solution files (gs.sol/1)
+src/spot/, src/nav/     spot schema (gs.spot/1), estimates, spot_key v2; node navigation, outline
+src/gsol/, src/store/   .isol solution files (gs.sol/1); SQLite library index (Store, C11)
 src/app/                GUI app core (C3'): toolkit-free models over gs::api
 apps/isolver/           Slint GUI (GPUSOLVER_BUILD_GUI): shell, ui/*.slint, components, gate
-schemas/                JSON schemas and example spots (the GUI's templates)
+packaging/              THIRD_PARTY_NOTICES.txt, macOS notarize.sh, Linux .desktop and README.txt
+schemas/                JSON schemas, index SQL DDL and example spots (the GUI's templates)
 cmake/                  build helpers
 tests/                  unit tests (tests/app: app core, tests/cuda: CUDA, tests/cli: isolver)
 bench/                  hardware probe and benchmarks (bench/solve: the benchmark driver)
-tools/                  isolver CLI, pfs baseline and references, PoC driver, schema and fixture tools
+tools/                  isolver CLI, pfs baseline and references, PoC driver, schema, fixture and packaging tools
 docs/                   plan and design notes
 ```
 
@@ -201,16 +268,19 @@ Third-party components keep their own licenses:
 
 | Component | How it is used | License |
 |---|---|---|
-| [OMPEval](https://github.com/instigatorofawe/OMPEval) (fork), with libdivide | fetched at configure time; hand evaluation | ISC; libdivide: zlib |
-| [Eigen](https://eigen.tuxfamily.org) | fetched at configure time | MPL-2.0 |
-| [zstd](https://github.com/facebook/zstd) | fetched at configure time; `.isol` compression | BSD-3-Clause |
-| [nlohmann/json](https://github.com/nlohmann/json) | vendored in `third_party/json` | MIT |
-| [Slint](https://slint.dev) | fetched when `GPUSOLVER_BUILD_GUI=ON`, linked statically into the GUI | Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0 (requires the "About Slint" attribution, shown in the About box) |
+| [OMPEval](https://github.com/instigatorofawe/OMPEval) (fork), with libdivide | fetched at configure time; hand evaluation and hand categories | ISC; libdivide: zlib |
+| [Eigen](https://eigen.tuxfamily.org) | fetched at configure time (5.0.1) | MPL-2.0 |
+| [zstd](https://github.com/facebook/zstd) | fetched at configure time (1.5.7); `.isol` compression | BSD-3-Clause |
+| [SQLite](https://www.sqlite.org) 3.54.1 (amalgamation) | fetched at configure time via `cmake/GpusolverSqlite.cmake` (pinned URL + SHA-256 `0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9`; sqlite.org lists SHA3-256 next to downloads); library index (`gpusolver_store`), linked statically | Public domain |
+| [nlohmann/json](https://github.com/nlohmann/json) | vendored in `third_party/json` (3.11.3) | MIT |
+| [Slint](https://slint.dev) | fetched when `GPUSOLVER_BUILD_GUI=ON` (v1.19.1), linked statically into the GUI | Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0 (requires the "About Slint" attribution, shown in the About box) |
 | CUDA runtime (`cudart`) | from the installed CUDA toolkit when `GPUSOLVER_ENABLE_CUDA=ON`; linked, not included here | NVIDIA CUDA Toolkit EULA |
 
-Slint is built from source with cargo, so the GUI binary also contains the Rust crates Slint depends on, under
-their own licenses. They have not been audited one by one yet; a binary release needs that list. The platform
-frameworks (Metal, Accelerate, AppKit; fontconfig on Linux) are system libraries.
+Verbatim license texts for the bundled components are shipped in `packaging/THIRD_PARTY_NOTICES.txt` and shown
+in the About dialog. Slint is built from source with cargo, so the GUI binary also contains the Rust crates
+Slint depends on; `tools/packaging/rust_notices.sh` uses the optional build-time tool `cargo-about`
+(MIT/Apache-2.0) to generate `THIRD_PARTY_NOTICES_RUST.txt` for distribution packages (run by CI). The
+platform frameworks (Metal, Accelerate, AppKit; fontconfig, freetype, xkbcommon on Linux) are system libraries.
 
 [postflop-solver](https://github.com/b-inary/postflop-solver) (AGPL-3.0) is used only as an external
 benchmark and reference: `tools/pfs_baseline` clones and builds it outside this repository, and none of its

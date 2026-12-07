@@ -68,11 +68,13 @@ loop:
   apply commands: build (-> do_build), performance (between batches), value-pass request
   drain ALL pending queries (each runs fn(backend) on the worker; results written by the caller's closure)
   if running:
-     run one batch of k iterations, k = max(1, round(batch_ms / ms_per_iteration))   (batch_ms = 120)
+     run one batch of k iterations, k = max(1, round(batch_ms / ms_per_iteration))   (batch_ms = 120;
+       near the target with predict_checks, a time-sized batch ends at the predicted check)
      first batch on a GPU backend: phase "warming GPU"
-     measure the primary metric every check_every (10) iterations, and after every batch once the metric is
-       <= fine_ratio (1.5) x target while measuring has used <= measure_budget (10%) of the run time;
-       append to the trace (<= 4096 points)
+     measure the primary metric every check_every (10) iterations, and once the metric is
+       <= fine_ratio (1.5) x target while measuring has used <= measure_budget (10%) of the run time
+       and the predicted check is due (JobCoreOptions::predict_checks, default true, check_schedule.hpp;
+       with predict_checks = false: after every batch); append to the trace (<= 4096 points)
      targets: metric <= target -> limit_reached ("accuracy reached"); iteration >= max -> "max iterations";
        elapsed >= max_seconds -> "max seconds"; memory pressure -> "memory pressure" (stopped, resumable)
   stopping: run one value pass, then a final measurement (so it carries the pass's EVs), then stop_done
@@ -81,7 +83,14 @@ loop:
 ```
 
 - **Build** (`do_build`): phases `tree` then `allocating`; logs `Allocated <n> MB` and `Build tree OK!`
-  (Pio's wording) on success, the exception text on failure (`build_failed`, `Progress.error`).
+  (Pio's wording) on success, publishes `Progress::iteration = backend->iteration()` at `kReady` (0 for a
+  fresh tree, the saved iteration for a continued Full save; wave A integration `6114d2f`, `v02_wave_a.md
+  §3.2`), and logs the exception text on failure (`build_failed`, `Progress.error`).
+- **Predicted checks** (`eng_gpu_br.md §5`): near the target, `CheckSchedule` (`src/session/check_schedule.hpp`)
+  predicts the crossing from two power-law windows since DCFR's last average restart (4^k) and stops at
+  iteration 4^k before the next restart. A time-sized batch (`batch_ms`) ends at the predicted check so it
+  cannot overshoot a restart; `fixed_batch` (fixtures, tests) keeps exact batches. A new Go target measures at
+  once.
 - A query waits at most one batch (S3 ~0.12 s, S4 ~0.3 s) plus a value pass only if it asked for fresh
   values. Commands never wait for a batch.
 - **Time** (E1): `elapsed_s` is the wall time of iterations **plus** measurements (the UI's clock and the
@@ -174,8 +183,10 @@ blocks until `seq > after_seq`.
 `save(file, mode)` is accepted in stopped / finished only (table column `save`). It runs on the worker
 through the query queue with epoch 0 (never cancelled), blocking the caller, and calls
 `SolveBackend::save(file, mode, SaveContext{progress, solution_id})` with a fresh UUIDv7 `solution_id`.
-The backend writes `gs.sol/1` (docs/design/gsol_format.md) atomically (temp file + rename). v0.1 supports
-`kStandard` only; other modes return `kUnsupported`. E7a's implementation for the HU engine is
+The backend writes `gs.sol/1` (docs/design/gsol_format.md) atomically (temp file + rename). v0.1 supported
+`kStandard` only; v0.2 (E7b, `v02_e7b.md`) added `kFull` (regrets + cumulative strategies in f32 with CRC-32)
+and optional summary/value sections, while `no-rivers` and `no-turns` still return `kUnsupported`. E7a's
+implementation for the HU engine is
 `solfile::save_solve(file, mode, solver, isomorphism, spot_json, spot_key, ctx, backend, options_json)`
 (`src/gsol/hu_solution.hpp`): the live backend (E1) calls it from `SolveBackend::save`; the provenance comes
 from `ctx.progress` (metrics, trace, elapsed). `tests/api/engine_test_backend.hpp` shows the wiring and

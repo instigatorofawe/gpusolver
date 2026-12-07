@@ -79,8 +79,7 @@ K-card card-removal kernels, the flush-dead suit index, PLO features, pot-limit 
 grammar and grouped hand views.
 
 **Where it slots in.** Now, at almost no cost: six contract choices inside MC0, MC2/E14 and E6 (§8.1).
-Earliest: PLO-A after M0 as a lane that would otherwise be idle; PLO-B and PLO-C after M3; PLO-D after
-M4 and the MC14 decision. Default, if lanes are not idle: after M5. **Effort:** about 15 agent-cycles
+PLO starts after `preflop_scope.md` M0–M5 (user, 2026-12-06; §8.4, §9.1). **Effort:** about 15 agent-cycles
 for the core (PLO-A to PLO-C), plus options (PLO-D about 1 on top of MC14's 2-2.5; PLO-E 0.75; GPU
 kernel 0.75; PCS trainer 1.25).
 
