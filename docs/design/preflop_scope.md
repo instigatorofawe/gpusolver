@@ -879,7 +879,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | MC1 | Core split `gs_platform`/`gs_poker`, header guard, bench gate (done 2026-12-07; mc1.md) | 0.5 | – | with MC0 |
 | MC2 | Poker core: hand_eval, N-seat showdown (side pots, rake), Waugh indexer (Burnside counts as tests) (done; mc2.md) | 1.0 | MC1 | lane |
 | MC2t | Equity tables: f64 HU class + deal counts, combo HU, 3-way tensor + E2\|k via the board-major generator, ColexIndex port, portfolio cross-check (V0) | 0.75 | MC2 | lane |
-| MC3 | Rule compiler → N-seat preflop public tree (ids, actors, commits, C4 tokens, terminal kinds, diagnostics, goldens) (done; mc3.md: library `gs_mccfr_rules`, rule 4b limited to limps and checks, push/fold goldens for 2-10 seats, the stub's tree from the compiler) | 1.0 | MC0, MC1 | lane |
+| MC3 | Rule compiler → N-seat preflop public tree (ids, actors, commits, C4 tokens, terminal kinds, diagnostics, goldens) (done; mc3.md: library `gs_mccfr_rules`, rule 4b limited to limps and checks with open limps off (user decision 2026-12-07: the hybrid), push/fold goldens for 2-10 seats, the stub's tree from the compiler) | 1.0 | MC0, MC1 | lane |
 | MC4 | MCCFR core: ES over a `Game` interface, dense Arena store, epoch discounting, SWA + the preflop average pass (§3.5), Philox, Hogwild + deterministic mode, checkpoint state; Kuhn/Leduc; **ES visits/s microbenchmark** (pruning moved to MC10: it is postflop-only and gated by V7). Done (mc4.md): library `gs_mccfr`, measured rates in §3.8 | 1.25 | MC1 | lane |
 | MC5 | Exact references: `pushfold_exact` (2-3 seats, compat + exact), N-seat NashConv evaluator (exact 2/3-way, MC 4+), `tools/pushfold_ref` + `.pfref` fixtures | 0.75 | MC2t, MC3 | |
 | MC6 | Backend, registry table, gs.sol/2, autosave/resume, CLI (`--engine-json`, `chart`) | 1.25 | MC0, MC0b, MC3, MC4 | |
@@ -1064,7 +1064,10 @@ mc4.md §7 (the details are there):
     iso-raises, the golden profile `limps`), and the heads-up cap stays a setting (`max_postflop_players`),
     §2.1. Goldens: `limps_3_100bb`, `limps_6_100bb` and `limps_3_covering_jam` moved behind
     `open_limps: true` (counts unchanged); `limps_off_3_100bb`, `limps_off_6_100bb` and
-    `limps_off_4_short_co` added for the default; every other golden is unchanged.
+    `limps_off_4_short_co` added for the default; every other golden is unchanged. Rule 4b (user,
+    2026-12-07, mc3.md §3 and open question 1): with `open_limps: true` every level-0 passive entry counts
+    the big blind's free check (MC0's reading); with the default only limps and checks do (MC3's), so short
+    stacks keep their all-in calls and the big blind is never left with only a jam behind a limp.
 
 ### 9.2 Risks
 

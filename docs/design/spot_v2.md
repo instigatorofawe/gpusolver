@@ -173,18 +173,24 @@ guarantee that no flop root has more than `max_postflop_players` live seats (§5
       lead to a flop and stay available. Example (golden `limps_off_4_short_co`): a 0.6bb CO calls all-in;
       BTN may not limp behind it and the SB may not complete (the CO is live). With `open_limps` true every
       limp the rules allow is offered, subject to 4b.
-   b. **Counting at level 0:** a limp or a check by a seat not counted yet counts as in every other live
-      seat that is not counted yet and has matched the current bet, because such a seat can still check: the
-      big blind (and the SB when sb = bb). The limp or check is offered only if in_pot_after plus those seats
-      is at most `max_postflop_players`. Example (golden `limps_3_100bb`, open limps on): after one limp a
-      second limp would make a 3-way limped flop with the big blind's free check, so it is not offered; an
-      iso-raise is (in_pot_after = 2; the big blind then faces a raise and the cap). Only limps and checks
-      (MC3, mc3.md §3): an all-in call, or a call no other seat can follow, cannot open a flop itself, and
-      every seat that could open one later is held by rule 1, rules 5-6 or this rule on its own check.
-      Example (golden `pushfold_3_short_sb_btn`): a 0.9bb BTN calls all-in, then the 0.9bb SB may call all-in
-      too, into a 3-way all-in against the covering big blind (MC0 counted the big blind there and left the
-      SB only fold). General machinery for open limps: with open limps off it never binds (MC3's census of
-      20,000 random spots), since the only limp then is the SB's completion into a heads-up pot.
+   b. **Counting at level 0:** a passive entry (a call or a check) by a seat not counted yet counts as in
+      every other live seat that is not counted yet and has matched the current bet, because such a seat can
+      still check: the big blind (and the SB when sb = bb). The entry is offered only if in_pot_after plus
+      those seats is at most `max_postflop_players`. Example (golden `limps_3_100bb`, open limps on): after
+      one limp a second limp would make a 3-way limped flop with the big blind's free check, so it is not
+      offered; an iso-raise is (in_pot_after = 2; the big blind then faces a raise and the cap). Which entries
+      count depends on `open_limps` (user decision 2026-12-07, mc3.md §3 and §6):
+      * **Open limps off:** only limps and checks. An all-in call, or a call no other seat can follow, cannot
+        open a flop itself, and every seat that could open one later is held by rule 1, rules 5-6 or this
+        rule on its own check. Example (golden `pushfold_3_short_sb_btn`): a 0.9bb BTN calls all-in, then the
+        0.9bb SB may call all-in too, into a 3-way all-in against the covering big blind. With open limps off
+        this rule never binds (MC3's census of 20,000 random spots), since the only limp then is the SB's
+        completion into a heads-up pot.
+      * **Open limps on:** every passive entry, all-in calls and calls nobody can follow included. Otherwise
+        a short all-in call behind a limp would leave the big blind's level-0 check to this rule and the big
+        blind with only its all-in (rule 7). Example (profile `limps`; SB, BB and CO 100bb, BTN 0.5bb): the
+        CO limps, and the BTN may only fold, because its all-in call with the big blind's free check would
+        make three.
 5. **Capped calls and checks that keep chips:** under the cap, a call or check that leaves the actor with
    chips behind is legal only if no other live seat with chips behind has already matched the current bet
    (behind > 0 and commit ≥ current_bet). Otherwise a short all-in (an incomplete raise that does not reopen

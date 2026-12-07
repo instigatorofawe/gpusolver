@@ -15,7 +15,7 @@ main `67f172f` (MC0 + MC1 merged). Ran in parallel with MC2 (`mc/mc2-poker-core`
 | Goldens: the 34 cases and 7 path vectors of MC0 | All reproduced, every count and every node field for field (`mccfr_rules_tree_counts`, `mccfr_rules_path_vectors`, CTest `gpusolver_mccfr_rules_goldens`) | `tests/mccfr_rules/` |
 | Push/fold trees for N = 2..10 as goldens | Cases `pushfold_{4,5,7,8}_10bb` added (2, 3, 6, 9, 10 existed): 2^N − 2 decisions, 2^N − 1 terminals (N folds, C(N, k) k-way all-ins); a unit test checks the formula for every N | `tests/fixtures/mccfr/tree_counts.json` |
 | Fuzz guarantees (rules 1-7 incl. 4a/4b, open_limps, the cap) against the interpreter | Node for node against `tools/mccfr/rules_tree.py` on random spots (`tools/mccfr/compiler_diff.py`, CTest `gpusolver_mccfr_compiler_diff`): 2-10 seats, caps 2-5, open limps on and off, antes, short blinds, chip units 1/10/25, profiles that offer nothing legal. A C++ property fuzz checks the guarantees on every node (`check_properties`, CTest `gpusolver_mccfr_rules_fuzz_cpp`) | `tools/mccfr/compiler_diff.py`, `src/mccfr/rules_testing.{hpp,cpp}`, `tools/mccfr/rules_compile.cpp` |
-| mc0.md's open note on rule 4b | Decided with evidence: rule 4b applies to limps and checks only (§3). Interpreter, compiler and spot_v2.md changed; no MC0 golden changed (trees with short stacks do change, §3); new semantics case `pushfold_3_short_sb_btn` with its path vector | `tools/mccfr/rules_tree.py`, `docs/design/spot_v2.md` §5.3 |
+| mc0.md's open note on rule 4b | Decided with evidence: rule 4b applies to limps and checks only (§3); with open limps on, MC0's reading stays (user decision 2026-12-07, §3, §6). Interpreter, compiler and spot_v2.md changed; no MC0 golden changed (trees with short stacks do change, §3); new semantics case `pushfold_3_short_sb_btn` with its path vector | `tools/mccfr/rules_tree.py`, `docs/design/spot_v2.md` §5.3 |
 | Arbitrary trees later | Restrictions stay settings: `max_postflop_players` 2-10 (the schema allows 3 today) and `open_limps` are spot fields; the compiler holds no seat count, no HU case beyond the blind seats of spot_v2.md §3, and is fuzzed with caps up to 5 | |
 | The stub | `nlhe_mccfr_stub`'s tree now comes from the compiler (its own port of the semantics is gone); C7 seeds reproduce byte for byte | `src/api/stub/mccfr_stub*.{hpp,cpp}` |
 | Extra for MC6 | gs.sol/2 `tree/v2` bytes of the preflop tree (gsol_format.md §8.2, preflop_only form) and the FNV-1a fingerprint, pinned for 6-max v1 | `tree_v2_bytes()`, `fnv1a64()` |
@@ -106,14 +106,29 @@ So 294 of MC3's all-in-only decisions are new, 137 of them the big blind at leve
 With open limps off every all-in-only decision (MC0's and MC3's alike) is a small blind with sb = bb whose
 level-0 check is a limp that rule 4a removes when it is not folded to (the random spots draw sb = bb a
 quarter of the time); none is a big blind. The hybrid gives MC3's trees with open limps off and MC0's with
-them on; it is a one-line condition in the interpreter and the compiler, not implemented (open question 1).
+them on; it is a one-line condition in the interpreter and the compiler.
+
+**Decided (user, 2026-12-07): the hybrid** (open question 1, option (c)), applied on `mc/int-mc2-mc4`: rule
+4b counts every passive entry with open limps on (MC0) and only limps and checks with them off (MC3), in
+`rules_tree.py` (the arbiter), `rule_compiler.cpp` and spot_v2.md §5.3. No golden or path vector changed
+(the open-limps goldens are MC0's trees; `pushfold_3_short_sb_btn` has open limps off). Checks after the
+change (Mac): `rules_tree.py --check` and `mccfr_rules --check` 39 cases, 0 mismatches; `--check-paths` up to
+date; compiler vs interpreter 2 × 4,000 spots (about 30 % with open limps on) plus 2,000 with 34 % wide spots,
+0 mismatches in 1.3 million nodes; compiler property fuzz 50,000 spots, 0 failures; interpreter fuzz
+2 × 10,000 spots, 0 failures. Census (every spot interpreted with open limps off and on, 2 × 4,000 spots,
+seeds 7 and 8, `random_spot` and 20 % `wide_spot`): with open limps off the hybrid's tree equals MC3's in
+every spot (it differs from MC0's in 875 and 901); with open limps on it equals MC0's in every spot (it
+differs from MC3's in 1,178 and 1,219). Big-blind decisions at level 0 whose check rules 4b-6 removed, leaving
+only the all-in: hybrid 0 and 0, MC3 776 and 682, MC0 0 and 0. The other all-in-only big-blind decisions
+at level 0 (a few per run, identical in all three readings) come from `wide_spot` profiles whose matching
+rule allows only the all-in.
 
 ## 4. Deviations from the plan
 
 | Plan | Now | Why |
 |---|---|---|
 | §7.1: the rule compiler inside `gpusolver_mccfr` (`src/mccfr/`) | Its own library `gs_mccfr_rules`, namespace `gs::mccfr::rules`, sources still in `src/mccfr/` | Narrowest dependency (std only, no link deps, guarded); MC4 named its core `gs_mccfr` and uses `gs::mccfr` short names |
-| spot_v2.md rule 4b as MC0 wrote it | Limps and checks only | §3 |
+| spot_v2.md rule 4b as MC0 wrote it | Limps and checks only with open limps off; MC0's reading with them on (user decision 2026-12-07) | §3 |
 | tree/v2 encoding: MC6 | `tree_v2_bytes()` in MC3 | gsol_format.md §8.2 says the reader checks the preflop part against the compiler's tree; one encoder next to the tree avoids a second copy |
 | — | `rules_tree.py`: an absent `sb` defaults to bb / 2 rounded down to the chip unit (was bb // 2) | spot_v2.md §4's text; no golden or fuzz spot omits `sb` with a chip unit above 1 |
 | — | Five golden cases (39) and one path vector (8) added; MC0's files otherwise unchanged | push/fold for every N; the rule 4b case |
@@ -161,7 +176,8 @@ target, and `gpusolver_api` links it for the stub.
 
 ## 6. Open questions for the user
 
-1. **Rule 4b** (§3): limited to limps and checks, so a short stack may always call all-in for less, and a deep
+1. **Rule 4b** (§3). **Decided (user, 2026-12-07): (c), the hybrid**, applied at the MC2-MC4 merge (§3).
+   The question was: limited to limps and checks, so a short stack may always call all-in for less, and a deep
    stack may call seats that are all in. No MC0 golden changed, but default-setting trees with short stacks
    gain calls (708 of 2,799 random limps-off spots differ). The cost: with open limps on, the big blind can be
    left with only a jam behind a limp and a short all-in call (137 such decisions in 1,191 random limps-on

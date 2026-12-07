@@ -220,11 +220,14 @@ def passive_ok(spot, st, p, to, capped):
     """May the actor call or check (street bet-to `to`)? Rules 4-6 of spot_v2.md section 5.3."""
     if not spot.open_limps and is_limp(spot, st, p, to) and not folded_to_sb(spot, st, p):
         return False  # rule 4a: without open_limps the only limp is the SB completing when folded to
-    if st.level == 0 and not st.counted(p) and (to == st.commit[p] or is_limp(spot, st, p, to)) \
+    if st.level == 0 and not st.counted(p) \
+            and (spot.open_limps or to == st.commit[p] or is_limp(spot, st, p, to)) \
             and entry_after(spot, st, p) > spot.max_post:
-        # Rule 4b: a limp or check that, with the seats that can still check, makes too many. Only limps and
-        # checks (MC3, mc3.md section 3): an all-in call or a call nobody can follow cannot open a flop itself, and
-        # whoever could open one later is held by the cap, rules 5-6 or this rule on its own check.
+        # Rule 4b: a passive entry that, with the seats that can still check, makes too many. Without open limps
+        # only limps and checks count (MC3, mc3.md section 3): an all-in call or a call nobody can follow cannot
+        # open a flop itself, and whoever could open one later is held by the cap, rules 5-6 or this rule on its
+        # own check. With open limps every passive entry counts (MC0's reading), so a short all-in call behind a
+        # limp cannot leave the big blind with only a jam (user decision 2026-12-07, mc3.md section 6).
         return False
     if not capped:
         return True

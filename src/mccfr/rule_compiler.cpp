@@ -186,9 +186,11 @@ class RuleCompiler {
   bool passive_ok(const State& s, int p, int64_t to, bool capped) const {
     // Rule 4a: without open_limps the only limp is the SB completing when folded to.
     if (!sp_.open_limps && is_limp(s, p, to) && !folded_to_sb(s, p)) return false;
-    // Rule 4b: a limp or check at level 0 counts the seats that can still check. Only limps and checks (MC3,
-    // mc3.md §3): an all-in call or a call nobody can follow cannot open a flop itself.
-    if (s.level == 0 && !s.counted(p) && (to == s.commit[size_t(p)] || is_limp(s, p, to)) &&
+    // Rule 4b: a passive entry at level 0 counts the seats that can still check. Without open limps only
+    // limps and checks (MC3, mc3.md §3): an all-in call or a call nobody can follow cannot open a flop
+    // itself. With open limps every passive entry (MC0's reading), so the big blind is never left with only a
+    // jam behind a limp and a short all-in call (user decision 2026-12-07, mc3.md §6).
+    if (s.level == 0 && !s.counted(p) && (sp_.open_limps || to == s.commit[size_t(p)] || is_limp(s, p, to)) &&
         entry_after(s, p) > sp_.max_postflop_players)
       return false;
     if (!capped) return true;
