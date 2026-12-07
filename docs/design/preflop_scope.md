@@ -3,9 +3,10 @@
 Status: **scoping document, 2026-12-06; MC0 contracts written 2026-12-07** (docs/design/mccfr.md,
 docs/design/spot_v2.md, the addenda listed in docs/design/mc0.md; the user's decisions of 2026-12-07 are in
 §9.1, and §5.3, §7.3, §7.4 and §8 were updated for them; MC1, the core split, is done: mc1.md; MC2, the poker
-core, is on branch `mc/mc2-poker-core`, pending merge: mc2.md). It merges five scout reports (algorithm, game
-definition and terminal values, postflop abstraction, validation, architecture), then one adversarial
-review (arithmetic redone, citations and codebase references checked, work packages re-sized). Where the
+core, MC3, the rule compiler, and MC4, the MCCFR core and the ES microbenchmark, are done: mc2.md, mc3.md,
+mc4.md, and §3.8 holds MC4's measurements; notes for MC6 from their merge are collected in §8). It merges
+five scout reports (algorithm, game definition and terminal values, postflop abstraction, validation,
+architecture), then one adversarial review (arithmetic redone, citations and codebase references checked, work packages re-sized). Where the
 scouts disagreed, the choice and the reason are stated in place, marked **Resolved:**. Every size in it
 depends on the bet menus of §2.2 and §5.3; change a menu and the numbers move.
 
@@ -361,7 +362,8 @@ first betting round only, that samples the updating player's own action and enum
 player's actions, so an infoset is visited with probability equal to its own reach times chance: unbiased
 for any n. v1 therefore uses that pass **preflop** (cheap: the preflop tree is small) and SWA postflop,
 where enumerating the opponent's postflop actions would cost a large share of a traversal; an A/B of
-SWA against the pass on HU subgames (T1) belongs to V7. **Resolved:** Pluribus kept an average only
+SWA against the pass on HU subgames (T1) belongs to V7. (MC4: the pass runs inside the iterations, every P = 16
+iterations by default rather than every round; mc4.md §4.) **Resolved:** Pluribus kept an average only
 preflop; here the postflop strategy is the product (browser, exact evaluation), so all three scouts
 agree on a true postflop average. The current (last-iterate) strategy is not reliable under sampling:
 on HU push/fold at 6.7e7 iterations it was better than the average on two seeds (0.0052 / 0.0066 vs
@@ -405,39 +407,49 @@ steady across seeds.
 - Epoch discounting and checkpoints run at batch barriers. Threads come from `gs::ThreadPool::parallel_for`
   with per-worker scratch.
 
-### 3.8 Throughput, iterations, wall time (estimates unless marked)
+### 3.8 Throughput, iterations, wall time (throughput measured by MC4; iteration counts still estimates)
 
-Measured: dependent random visits on GB tables 138-217 ns per thread, 49-54 ns with 4 independent chains;
-12 threads 5.5e7-2.2e8 visits/s; cache-resident preflop tables 15-40 ns. One 6-max iteration is about
-360-560 node visits (70 preflop, 4.9 HU subgames entered); 9-max 474-692. From push/fold, 1e3 visits per
-infoset gives about 2 mbb and 5e4 about 0.2 mbb; a main-line river infoset at B = 1,000 is reached with
-probability about 0.05 × 0.05 × 1e-3 = 2.5e-6 per iteration, so it needs 4e8-4e9 iterations for 1e3-1e4
-visits.
+**Measured (MC4, mc4.md §3; replaces this section's first estimates).** ES-MCCFR on the real public preflop
+trees with true card removal, OMPEval showdowns, and for blueprints a config-B HU postflop per flop root with
+B buckets (synthetic bucket loads from tables of the real size; the Waugh indexer's own cost is not
+included). One run per configuration; short runs from zero tables (early-run visit counts).
 
-| Game | Iterations | Wall time (M4 Pro, 12 threads) | Memory |
+| Game | Tables | Visits per iteration | M4 Pro, 12 threads (iterations/s) | Ryzen 9700X, 16 threads (iterations/s) |
+|---|---:|---:|---:|---:|
+| HU push/fold 10bb (pass every iteration) | 338 infosets | 7.2 | 2.2e7 | 3.0e7 |
+| 6-max push/fold 10bb (pass every iteration) | 0.2 MB | 48 | 2.5e6 | 3.0e6 |
+| 6-max v1 100bb preflop-only (flop roots as leaves) | 2.3 MB | 66-70 | 4.7e6 | 5.6e6 |
+| 9-max v1 100bb preflop-only | 20 MB | 134-147 | 1.1e6 | 1.4e6 |
+| HU blueprint, B = 1,000 | 0.19 GB | 157-176 | 2.0e6 | 2.2e6 |
+| 6-max blueprint, B = 200 | 0.21 GB | 167-220 | 1.9e6 | 2.4e6 |
+| **6-max blueprint, B = 1,000** | **1.04 GB** | **193-252** | **1.3e6** | **1.6e6** |
+
+Per visit and thread: 9-16 ns on cache-resident preflop tables, 27-38 ns on 0.2-1 GB tables (one thread).
+A visit is any node a traversal enters; the average pass every 16 iterations lowers iterations/s by about 21%
+preflop-only and 8% on the blueprint (§3.5, mc4.md §4). Deterministic mode costs 10-40% on 1 GB tables and about nothing on small ones.
+Steady state (box, 6-max B = 1,000, 16 threads, after 300 s: 6.6e8 iterations): **2.14e6 iterations/s,
+159 visits per iteration** (the short runs above are early-run numbers, with more branches still alive).
+
+Wall time at those rates (iteration counts are the earlier estimates; add the indexer and real-leaf costs,
+perhaps 20-50%, and the drift of visits per iteration):
+
+| Game | Iterations | Wall time, Mac (12 threads) / box (16 threads) | Memory |
 |---|---|---|---|
-| HU push/fold | full width 64-256; ES 4e6-6.7e7 | 2-8 ms; ES 0.3-5 s on 1 thread (measured) | KB |
-| 6-max preflop-only (leaf values) | ES 1e8-1e9 | 20 s - 7 min | 2.3 MB |
-| 9-max preflop-only | ES 1e9-3e9 | 15 min - 1.5 h | 20 MB |
-| HU blueprint, B = 1,000 | 3e8-1e9 | 15 min - 2 h | 0.2 GB |
-| **6-max blueprint, B = 1,000** | about 1e9 | **1.5-5 h** | 1.0 GB |
-| 9/10-max blueprint, B = 1,000 | about 2e9 | 4-12 h (10-max: same order, extrapolated) | 2.2-2.8 GB |
-| 6-max, B = 5,000 or rich trees | 2-5e9 | 10-40 h | 5-13 GB |
-| 6-max with coarse 3-way option | 2-5e9 | 2-5× the HU-only run (3-25 h) | 1.7 GB |
+| HU push/fold | full width 64-256; ES 4e6-6.7e7 | 2-8 ms; ES 0.2-3 s / 0.1-2 s | KB |
+| 6-max preflop-only (leaf values) | ES 1e8-1e9 | 21 s - 3.5 min / 18 s - 3 min | 2.3 MB |
+| 9-max preflop-only | ES 1e9-3e9 | 15-45 min / 12-36 min | 20 MB |
+| HU blueprint, B = 1,000 | 3e8-1e9 | 2.5-8.5 min / 2.3-7.6 min | 0.2 GB |
+| **6-max blueprint, B = 1,000** | about 1e9 | **13 min / 8 min** (box: steady-state rate) | 1.0 GB |
+| 9/10-max blueprint, B = 1,000 | about 2e9 | about 1 h (extrapolated: 2-3× the 6-max cost per iteration) | 2.2-2.8 GB |
+| 6-max, B = 5,000 or rich trees | 2-5e9 | about 0.5-2 h (extrapolated; larger tables cost more per visit) | 5-13 GB |
+| 6-max with coarse 3-way option | 2-5e9 | 2-5× the HU-only run | 1.7 GB |
 
-Arithmetic for the 6-max row: 1e9 iterations × 360-560 visits = 3.6-5.6e11 visits; at 5.5e7-2.2e8
-visits/s that is 0.5-2.8 h of table access alone; the 1.5-5 h shown adds deals, 7-card evaluations,
-bucket lookups (6 deals per iteration) and margin. The other rows are scaled the same way and are
-deliberately on the slow side of that arithmetic. Measured by MC2 (mc2.md §5.2): 6 deals with every rank and
+So the first estimates (1.5-5 h for a 6-max blueprint) were 7-35× too slow: throughput will not limit v1.
+What limits it is the number of iterations each target needs (unmeasured until MC6/MC10 runs exist) and
+sampling of rare roots. Measured by MC2 (mc2.md §5.2), not in the rates above: 6 deals with every rank and
 all 18 hand indices take about 4.5 µs per iteration on one core, about 1.25 core-hours for 1e9 iterations
-(about 5-6 minutes on 12-16 threads), a small share of the 1.5-5 h; a traversal indexes only the seats and
-streets it reaches, so less in practice.
-
-These assume flat arrays, prefetch of children at traverser nodes, no hashing; a hashed implementation
-is 3-10× slower. A 16-thread Zen 5 desktop is expected within ±30% (not measured; Linux box needs the
-user's OK). For scale, Pluribus' blueprint took 8 days on 64 cores, about 12,400 core-hours, under 512 GB
-(from memory, to verify). **The first engine milestone replaces these numbers by a measured ES
-microbenchmark.**
+(about 5-6 minutes on 12-16 threads); a traversal indexes only the seats and streets it reaches, so less in
+practice. Pluribus' blueprint took 8 days on 64 cores, about 12,400 core-hours (from memory, to verify).
 
 ### 3.9 Deferred
 
@@ -727,7 +739,7 @@ once in `CMakeLists.txt` (`GS_PLATFORM_HEADERS`, `GS_POKER_HEADERS`, `GS_*_SOURC
 - `gs_platform` (static): platform, `thread_pool`, `arena`, `build_info`; carries the
   `GPUSOLVER_HAS_*` build definitions (`arena.hpp` needs `GPUSOLVER_HAS_METAL`).
 - `gs_poker` (static, links `gs_platform` PUBLIC: platform below poker, never the reverse): `cards`,
-  `combos`, `hand_classes`, `range`; added by MC2 (mc2.md; on branch `mc/mc2-poker-core`, pending merge):
+  `combos`, `hand_classes`, `range`; added by MC2 (done; mc2.md):
   `hand_eval` (7-card rank over OMPEval, shared with GUI E6; OMPEval PRIVATE, in the .cpp only),
   `hand_indexer` (E14's Waugh `RoundIndexer`, moved from `src/canon`), `showdown` (`build_pots` /
   `settle_pots`: N-seat payoffs with side pots and rake); `equity` (§4.2) comes with MC2t.
@@ -865,10 +877,10 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | MC0 | Contracts: `docs/design/mccfr.md`; gs.spot/2 (§7.3, spot_v2.md); C4, C1, C8, C9 addenda; gs.sol/2 sections; `nlhe_mccfr_stub` + C7 fixtures; tree-count goldens. Written and reviewed 2026-12-07 (docs/design/mc0.md); done when merged | 0.75 | – | with MC1 |
 | MC0b | Migrate everything to gs.spot/2 and delete gs.spot/1 (list below); HU solutions move to gs.sol/2 and gs.sol/1 reading is deleted with gs.spot/1 (gsol_format.md §8.6 option B, decided by the user 2026-12-07) | 1.0 (+0.25 gs.sol) | MC0, MC1; after U7 merges | with MC2, MC3, MC4; before MC6, MC7 |
 | MC1 | Core split `gs_platform`/`gs_poker`, header guard, bench gate (done 2026-12-07; mc1.md) | 0.5 | – | with MC0 |
-| MC2 | Poker core: hand_eval, N-seat showdown (side pots, rake), Waugh indexer (Burnside counts as tests) (on branch `mc/mc2-poker-core`, pending merge; mc2.md) | 1.0 | MC1 | lane |
+| MC2 | Poker core: hand_eval, N-seat showdown (side pots, rake), Waugh indexer (Burnside counts as tests) (done; mc2.md) | 1.0 | MC1 | lane |
 | MC2t | Equity tables: f64 HU class + deal counts, combo HU, 3-way tensor + E2\|k via the board-major generator, ColexIndex port, portfolio cross-check (V0) | 0.75 | MC2 | lane |
-| MC3 | Rule compiler → N-seat preflop public tree (ids, actors, commits, C4 tokens, terminal kinds, diagnostics, goldens) (on branch `mc/mc3-rule-compiler`, pending merge; mc3.md: library `gs_mccfr_rules`, rule 4b limited to limps and checks, push/fold goldens for 2-10 seats, the stub's tree from the compiler) | 1.0 | MC0, MC1 | lane |
-| MC4 | MCCFR core: ES over a `Game` interface, dense Arena store, epoch discounting, SWA + the preflop average pass (§3.5), Philox, Hogwild + deterministic mode, checkpoint state; Kuhn/Leduc; **ES visits/s microbenchmark** (pruning moved to MC10: it is postflop-only and gated by V7) | 1.25 | MC1 | lane |
+| MC3 | Rule compiler → N-seat preflop public tree (ids, actors, commits, C4 tokens, terminal kinds, diagnostics, goldens) (done; mc3.md: library `gs_mccfr_rules`, rule 4b limited to limps and checks, push/fold goldens for 2-10 seats, the stub's tree from the compiler) | 1.0 | MC0, MC1 | lane |
+| MC4 | MCCFR core: ES over a `Game` interface, dense Arena store, epoch discounting, SWA + the preflop average pass (§3.5), Philox, Hogwild + deterministic mode, checkpoint state; Kuhn/Leduc; **ES visits/s microbenchmark** (pruning moved to MC10: it is postflop-only and gated by V7). Done (mc4.md): library `gs_mccfr`, measured rates in §3.8 | 1.25 | MC1 | lane |
 | MC5 | Exact references: `pushfold_exact` (2-3 seats, compat + exact), N-seat NashConv evaluator (exact 2/3-way, MC 4+), `tools/pushfold_ref` + `.pfref` fixtures | 0.75 | MC2t, MC3 | |
 | MC6 | Backend, registry table, gs.sol/2, autosave/resume, CLI (`--engine-json`, `chart`) | 1.25 | MC0, MC0b, MC3, MC4 | |
 | MC7 | GUI preflop browser (SpotSelector, seat selector, capability column, presets, app-core N-seat fixes), on the stub first | 1.25 | MC0, MC0b; after S2 | lane |
@@ -964,7 +976,9 @@ closes.
 5. **Compute budget and buckets:** hours (B = 1,000, 1.5-5 h estimated) or days (B = 2,000-5,000, richer
    trees)? May long runs and a 16-thread benchmark use the Linux box (needs your OK)?
    **Decided (user, 2026-12-07): runs of hours to days are fine; long runs and benchmarks use the Linux
-   box.** The bucket count (B) itself is still chosen after M2 / MC9 measurements.
+   box.** The bucket count (B) itself is still chosen after M2 / MC9 measurements. (MC4 measured the
+   throughput: about 8-13 min per 1e9 iterations of the 6-max B = 1,000 blueprint, §3.8; mc4.md open
+   question 2.)
 6. **"Reasonably good" targets** of §0: accept as a provisional starting point, or supply absolute numbers?
    **Open.**
 7. **Determinism contract:** Hogwild (statistical, bitwise at 1 thread) for blueprints and bitwise
@@ -1039,7 +1053,8 @@ closes.
 - **Rule ambiguity** silently changes the game (blinds counted as in the pot turns 6-max into push/fold).
   Mitigation: §2.1 semantics + golden tree counts.
 - **Throughput estimates ±3×** (loaded machine, extrapolated threads); rare roots under-sampled.
-  Mitigation: M0 microbenchmark, per-root reports, targeted root iterations.
+  Mitigation: M0 microbenchmark, per-root reports, targeted root iterations. (MC4: throughput measured, §3.8;
+  the open number is now iterations per target.)
 - **Variance of sampled multiway all-ins** (4+-way terminals common at full ring).
 - **Pruning bias** and Hogwild races at blueprint scale are untested; A/B and statistical tests.
 - **Contract churn:** additive changes to C1/C2/C4/C8/C9 and new enum values must have default paths in

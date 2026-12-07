@@ -145,3 +145,6 @@ gs_core_header_check_rejects(negative_poker_source_private
 add_executable(gs_core_link_check core_link_check.cpp)
 target_link_libraries(gs_core_link_check PRIVATE gs_poker gpusolver_options)
 add_test(NAME gs_core_link_check COMMAND gs_core_link_check)
+
+# MCCFR core (docs/design/mc4.md): gs_mccfr_tests, gs_core_header_check_gs_mccfr.
+add_subdirectory(mccfr)
