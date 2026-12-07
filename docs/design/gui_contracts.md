@@ -1,16 +1,18 @@
-# GUI contracts C3′ and C10′ (S0, 2026-12-06; S1 and S2 additions 2026-12-06); v0.2 contracts (W1)
+# GUI contracts C3′ and C10′ (S0–S3a, 2026-12-06); v0.2 contracts (W1, wave A status 2026-12-06)
 
-This file is S0's contract deliverable for revision 3 of the GUI (gui.md R3.2–R3.4), updated with what S1
-added. It covers C3′, the toolkit-free app core in `src/app/`, and C10′, the Slint component interfaces in
-`apps/isolver/ui/`. The headers and `.slint` files are the source of truth. This page lists what they promise
-and the rules that later waves build on. Measurements and the feature gate are in [gui_s0.md](gui_s0.md); the S1
-packages are in gui_s1_core.md, gui_s1_shell.md, gui_s1_components.md and gui_s1_integration.md; the S2
-packages in gui_s2_u3.md, gui_s2_u4a.md, gui_s2_u4b.md and gui_s2_integration.md (§2.3, §3.3).
+This file is S0's contract deliverable for revision 3 of the GUI (gui.md R3.2–R3.4), updated with what S1,
+S2 and S3a added. It covers C3′, the toolkit-free app core in `src/app/`, and C10′, the Slint component
+interfaces in `apps/isolver/ui/`. The headers and `.slint` files are the source of truth. This page lists
+what they promise and the rules that later waves build on. Measurements and the feature gate are in
+[gui_s0.md](gui_s0.md); the S1 packages are in gui_s1_core.md, gui_s1_shell.md, gui_s1_components.md and
+gui_s1_integration.md; the S2 packages in gui_s2_u3.md, gui_s2_u4a.md, gui_s2_u4b.md and
+gui_s2_integration.md (§2.3, §3.3); S3a in [gui_s3a.md](gui_s3a.md).
 
 §4 holds the **v0.2 engine contracts** written by W1 (gui.md §6.3): the C1 additions for hand categories,
 runouts, line frequency, the tree outline, the browse-only open mode and the `Store`; C2's reserved
-`tree.edits`; the C7 additions; and C11, the library index. E6, E7b, E8 and E9 implement them; U5, U7, U9 and
-U10 consume them. W1's results are in [v02_w1.md](v02_w1.md).
+`tree.edits`; the C7 additions; and C11, the library index. E6, E7b and E9 are implemented and integrated in
+v0.2 wave A ([v02_wave_a.md](v02_wave_a.md)); E8 remains. U5, U7, U9 and U10 consume them. W1's results are
+in [v02_w1.md](v02_w1.md).
 
 ## 1. Layering
 
@@ -103,8 +105,8 @@ above).
 | Header | Contents | Notes |
 |---|---|---|
 | `app_model.hpp` | `AppPaths` (`settings_file`, `recent_file`, `state_file`, `recovery_dir`, `templates_dir`; `defaults()`, `under(dir)`); `AppModel(paths, poster, engine_id)`: `load`, `load_errors`, `settings()`, `recent()`, `ui_state()`, `favorites()`, `library_root()`; windows `new_window`, `new_from_template`, `open` (`.ispot` / `.json` → spot window, `.isol` → browse window; an open file returns its window), `find`, `close_window`, `windows`, `edit_as_new`; `quit_review`, `save_state`, `documents_to_reopen`, `recoveries`, `restore_recovery`; `update_settings`; callbacks `on_settings_applied`, `on_recent_changed`, `customize_env`; `add_favorite`, `is_favorite` | The app: one `Workspace` per window. `AppPaths` is filled before construction. `open()` restores the document's last node, view and panels from `UiStateStore`. A new library root moves the favorites and every window's proposed paths (U1-8) |
-| `workspace.hpp` | `Workspace`, the model of one document window: `document()`, `job()`, `browser()`, `loader()`; browse mode (`open_solution`, `browse_mode`, `solution_file`, `solution_id`, `spot_as_new`); `tab` / `set_tab`, `Panels{node, combo, dock, log}` (all on by default) with `set_panels`, `encode_panels`, `decode_panels`; `zoom`; `set_text_input_active` (U1-4); `window_title`; commands `can(id)`, `is_on(id)`, `perform(id)`, `take_action_key(n)`; `answer(Answer)`, `save_to(path)`, `cancel_pending`, `has_pending`, `awaiting_save`, `go_targets`; `close_prompt`, `request_close`; `edit_spot`; `apply_settings`; `tick(now)` → `Tick{job, loader_changed, autosaved, solution_autosaved, prompt, close, next}`; `status_message`; `remember_ui_state`, `favorite_title`. Free function `is_window_command(id)` | `perform` never blocks: it returns an `Outcome{kind, status, prompt, save_kind, proposed}` with kind `kDone`, `kUnhandled` (an app-level id: the shell's), `kDisabled`, `kPrompt` (show `Prompt{kind, title, message, buttons, discard_title}`, then `answer`), `kNeedsPath` (save dialog for `SaveKind::kSpot` / `kSolution`, then `save_to` or `cancel_pending`) or `kClose`. One action pends at a time. The close guard covers unsaved and running solves and unsaved edits (D25, U1-5) |
-| `workspace.hpp`: `WorkspaceEnv` | `engine_id`, `post_to_ui`, `library_root`, `recovery_dir`, `on_file_used`; launch overrides `adjust_options`, `adjust_targets`, `force_engine_id` | Filled by `AppModel`; the shell's `--engine`, `--backend`, `--threads`, `--target`, `--max-iters`, `--measure` go through `customize_env` |
+| `workspace.hpp` | `Workspace`, the model of one document window: `document()`, `job()`, `browser()`, `loader()`; browse mode (`open_solution`, `browse_mode`, `solution_file`, `solution_id`, `spot_as_new`); `tab` / `set_tab`, `Panels{node, combo, dock, log}` (all on by default) with `set_panels`, `encode_panels`, `decode_panels`; `zoom`; `set_text_input_active` (U1-4); `window_title`; commands `can(id)`, `is_on(id)`, `perform(id)`, `take_action_key(n)`; `answer(Answer)`, `save_to(path)`, `cancel_pending`, `has_pending`, `awaiting_save`, `go_targets`; `close_prompt`, `request_close`; `edit_spot`; `apply_settings`; `tick(now)` → `Tick{job, loader_changed, autosaved, solution_autosaved, prompt, close, next}`; `status_message`; `remember_ui_state`, `favorite_title`. Free function `is_window_command(id)`. S3a (`gui_s3a.md`): `Prompt::Kind::kBuildLargeMemory` / `Answer::kBuildAnyway` (Build memory preflight `> memory_warning` and `<= 95%` of available RAM) | `perform` never blocks: it returns an `Outcome{kind, status, prompt, save_kind, proposed}` with kind `kDone`, `kUnhandled` (an app-level id: the shell's), `kDisabled`, `kPrompt` (show `Prompt{kind, title, message, buttons, discard_title}`, then `answer`), `kNeedsPath` (save dialog for `SaveKind::kSpot` / `kSolution`, then `save_to` or `cancel_pending`) or `kClose`. One action pends at a time. The close guard covers unsaved and running solves and unsaved edits (D25, U1-5); Build preflight chains `kRebuildUnsaved` before `kBuildLargeMemory` and refuses `> 95%` with `kOutOfMemory` |
+| `workspace.hpp`: `WorkspaceEnv` | `engine_id`, `post_to_ui`, `library_root`, `recovery_dir`, `on_file_used`; launch overrides `adjust_options`, `adjust_targets`, `force_engine_id`; S3a: optional `preflight_estimate` hook (overrides `gs::api::estimate()` for Build's memory preflight in tests) | Filled by `AppModel`; the shell's `--engine`, `--backend`, `--threads`, `--target`, `--max-iters`, `--measure` go through `customize_env` |
 | `spot_document.hpp` | `SpotDocument` (gs.spotdoc/1 `.ispot`; a bare gs.spot/1 also loads; `SavedSolution` list), `load_spot_document`, `save_spot_document` (stable pretty JSON), `solution_file_ref` / `resolve_solution_file`, `default_spot_document`; crash recovery `RecoveryEntry`, `list_recoveries`, `discard_recovery`; `DocumentModel` (undoable edits, Edited from the undo clean mark, save / save as with relative solution references re-based, recovery copies, `add_solution`, `reset`) | Only an `.ispot` saves in place; a `.json` goes through Save As (`<stem>.ispot`) |
 | `ui_state.hpp` | `WindowFrame`, `ScreenRect`, `fit_to_screens`, `cascade`; `DocumentUiState{last_path, view, at, panels}`; `UiStateStore` (`frame` / `set_frame` per window kind, `split` / `set_split`, `document` / `set_document` per path, capped at 200, `open_documents`, `load`, `save`) | One `state.json` in the settings directory. `panels` is `Workspace::encode_panels` ("" = never recorded). `fit_to_screens` is unused by the shell (Slint has no screens API) |
 | `solution_loader.hpp` | `SolutionLoader`: `start(file)` (probe, then open on a helper thread), `poll`, `phase()` (`kIdle`, `kProbing`, `kNeedsConfirmation`, `kOpening`, `kOpen`, `kFailed`), `confirm_open`, `cancel`, `probe`, `solution`, `error`, `solution_id`, `spot_json`, `status_text` | Browse mode (D24, §3.7: a file that does not fit in RAM waits for confirmation). **The destructor never waits**: a running probe or open is abandoned and its thread releases what it opened |
@@ -137,7 +139,7 @@ Additive unless noted; UI-thread only unless noted.
 | `spot_setup.hpp` (U3) | the Tab 1 field table (37 text fields; the index is the Slint `fields[]` index), field ↔ gs.spot/1 mapping, validation, flags and choices, swap, copy sizes, `check_spot` pointer → field | |
 | `tree_tab_model.hpp` (U3) | `TreeTabModel` over a `Workspace`: drafts and revisions, coalesced undo (one typing burst = one step), sync, calculation fields (threads ≤ 1024, iterations ≤ 2³²−1), Load / Save range (`save_range(…, replace, &exists)` asks before replacing), templates, config text (`paste_config(text, log)` reports every importer note), board picker, the sheet, the estimate | Invalid drafts survive unrelated edits and block Build |
 | `range_sheet.hpp` (U3) | `RangeSheet`: the §2.4 v0.1 editor with its own `UndoStack`; `close_sheet(true)` refuses an empty range (`sheet_error()`) | |
-| `spot_estimate.hpp` (U3; integration) | `present_estimate` → `EstimateView{state, headline, rows, warnings}`, `EstimateWorker` (estimate on a worker thread, debounced, latest wins), `estimate_engine_id` (stub ids estimate as `hu_postflop`) | Rows: decisions, boards, memory, available, then with hybrid **GPU buffer** (Metal) or **GPU memory** (CUDA) and **backend**, from the engine's `details_json` (below) |
+| `spot_estimate.hpp` (U3; integration; S3a) | `present_estimate` → `EstimateView{state, headline, rows, warnings}`, `EstimateWorker` (estimate on a worker thread, debounced, latest wins, carries request key to drop stale answers), `estimate_engine_id` (stub ids estimate as `hu_postflop`); S3a: `MemoryCheck { kOk, kWarn, kExceeds }`, `kMemoryRefuseFraction = 0.95`, `check_memory`, `estimate_host_bytes` (accounts for arena + `gpu.host_bytes`/`host_pinned_bytes`, `tree_bytes`, `value_bytes`) | Rows: decisions, boards, memory, available, then with hybrid **GPU buffer** (Metal) or **GPU memory** (CUDA) and **backend**, from the engine's `details_json` (below) |
 | `spot_templates.hpp` (U3) | built-in setups (keep board and rake) and file templates (replace everything) | |
 | `card_nav.hpp` (U4a) | pure functions over canonical paths: `card_move_for`, `vertical_path` (innermost or, with `outer`, the earlier dealt card; wraps, skips dead cards, keeps the line below), `deal_path`, `choose_card_target`, `cut_at_token` | |
 | `solution_sheet.hpp` (U4a) | display data of the Save Solution sheet (Standard; Full v0.2 and No rivers / No turns v0.3 disabled) and of an opened `.isol` (probe facts, memory line, browse banner) | Header members of the wrong type read as missing, never throw |
@@ -319,32 +321,33 @@ Rules added by S1:
   * `Document::load_range` (the S1 clipboard placeholder) is gone; Tab 1 handles `file.range:N`.
   * `shell_catalog.cpp`: `kOwners` is empty; every v0.1 core command is live.
 
-## 4. v0.2 engine contracts (W1, 2026-12-06)
+## 4. v0.2 engine contracts (W1, 2026-12-06; wave A status pass 2026-12-06)
 
-W1 (gui.md §6.3) freezes what the v0.2 engine packages implement and the v0.2 UI packages consume. The
-headers in `include/gpusolver/api/` are the source of truth for names and types; this section gives the
-semantics. Every addition is additive (new fields at the end of a struct, new functions), `noexcept`, and
-covered by `gpusolver_api_header_check_*` and `gpusolver_api_noexcept_check`. Until its package lands, each
-function answers `kUnsupported` (or an empty / documented answer). A change to anything here goes first as
-a small PR to this section and its tests, as for C1–C9 (gui.md §6).
+W1 (gui.md §6.3) freezes what the v0.2 engine packages implement and the v0.2 UI packages consume. Wave A
+(`v02_wave_a.md`, 2026-12-06) implemented E6, E9 and E7b; E8 remains. The headers in `include/gpusolver/api/`
+are the source of truth for names and types; this section gives the semantics. Every addition is additive
+(new fields at the end of a struct, new functions), `noexcept`, and covered by `gpusolver_api_header_check_*`
+and `gpusolver_api_noexcept_check`. A change to anything here goes first as a small PR to this section and its
+tests, as for C1–C9 (gui.md §6).
 
 ### 4.1 Summary
 
-| Addition | Where | W1 state | Implements | Consumes |
+| Addition | Where | State (after wave A) | Implements | Consumes |
 |---|---|---|---|---|
-| `CategoryDefs`, `CategoryDef`, `CategoryKind`, `MadeCategory`, `DrawFlag`, `DrawClass`, `kNoCategory`; `category_defs()`, `draw_class_of()` | types.hpp, poker.hpp | **implemented** (a fixed table, `src/api/categories.cpp`) | – | U7, E7b (`summary/categories`) |
-| `Categories::draw_class`; `classify_board`; `kCategories` in `NodeView` (`made_category`, `draw_flags`) | poker.hpp, types.hpp | stub (`kUnsupported`; `NodeView` vectors empty) | E6 | U7 |
-| `RunoutQuery`; `RunoutRow` / `RunoutReport` fields; `Solution::runouts(const RunoutQuery&)` | types.hpp, engine.hpp | stub (`kUnsupported`; `kCancelled` below the watermark) | E9 | U10 |
-| `Fields::kLineFreq`, `NodeHeader::line_freq` | types.hpp | accepted, not computed (`-1`) | E9 | U10 |
-| `OutlineNode` / `TreeOutline` fields, `kOutlineMaxNodes`; `spot_outline()` | types.hpp, engine.hpp | stub (`kUnsupported`, `from_path` echoed) | E9 (E8 applies `tree.edits` first) | U9 |
-| `kLoadDefault`, `kLoadBrowseOnly`; `SolutionProbe` fields; `Job::build_from_file()` | engine.hpp | browse-only accepted as a hint (opens as default); probe fields filled; `build_from_file` stub | E7b | U4a's open sheet, U5 |
-| `Store::get_json`, `scan`, `tags_json`, `library_root`; `StoreScan`, `ScanIssue`; JSON documents | engine.hpp, types.hpp, `schemas/gs.store.v1.json` | stubs (gs.store.list/1 with status `unsupported`) | E7b | U5, Study |
-| C11 index schema | `schemas/gs.index.v1.sql` | DDL frozen, checked by `gpusolver_index_schema` | E7b | U5 (through `Store`), Study |
+| `CategoryDefs`, `CategoryDef`, `CategoryKind`, `MadeCategory`, `DrawFlag`, `DrawClass`, `kNoCategory`; `category_defs()`, `draw_class_of()` | types.hpp, poker.hpp | **implemented (W1)** (a fixed table, `src/api/categories.cpp`) | – | U7, E7b (`summary/categories`) |
+| `Categories::draw_class`; `classify_board`; `kCategories` in `NodeView` (`made_category`, `draw_flags`) | poker.hpp, types.hpp | **implemented (E6)** (`v02_e6.md`) | E6 | U7 |
+| `RunoutQuery`; `RunoutRow` / `RunoutReport` fields; `Solution::runouts(const RunoutQuery&)` | types.hpp, engine.hpp | **implemented (E9)** (`v02_e9.md`) | E9 | U10 |
+| `Fields::kLineFreq`, `NodeHeader::line_freq` | types.hpp | **implemented (E9)** (`v02_e9.md`; filled by `navigate()` and `node()`) | E9 | U10 |
+| `OutlineNode` / `TreeOutline` fields, `kOutlineMaxNodes`; `spot_outline()` | types.hpp, engine.hpp | **implemented (E9)** (`v02_e9.md`; E8 still to apply `tree.edits`) | E9 (E8 applies `tree.edits` first) | U9 |
+| `kLoadDefault`, `kLoadBrowseOnly`; `SolutionProbe` fields; `Job::build_from_file()` | engine.hpp | **implemented (E7b)** (`v02_e7b.md`; continuations run on `cpu` until E7c) | E7b (E7c for hybrid) | U4a's open sheet, U5 |
+| `Store::get_json`, `scan`, `tags_json`, `library_root`; `StoreScan`, `ScanIssue`; JSON documents | engine.hpp, types.hpp, `schemas/gs.store.v1.json` | **implemented (E7b)** (`v02_e7b.md`) | E7b | U5, Study |
+| C11 index schema | `schemas/gs.index.v1.sql` | **implemented (E7b)** (DDL frozen in W1, checked by `gpusolver_index_schema`, built in `src/store/`) | E7b | U5 (through `Store`), Study |
 | C2 `tree.edits` ops | `schemas/gs.spot.v1.json` | schema only; `check_spot` still warns and ignores | E8 | U9 |
-| C7 additions | `tests/fixtures/{api,categories,store}` | dumped / hand-written (§4.8) | E6, E9 replace seeds by engine output | UI tests, previews |
+| C7 additions | `tests/fixtures/{api,categories,store}` | **updated (E6, E9)**: `v02_nav_categories_X_B18_C_D8d.json` (real) and `dump_fixtures` calling E9's queries (§4.8) | E6, E9 | UI tests, previews |
 
-`Capabilities.runouts` becomes true with E9 and `tree_editing` with E8; the UI enables Analysis ▸ Runouts,
-View ▸ Line Frequency Overlay and Tree ▸ Tree Editor… by capability, never by engine id (gui.md §5.3).
+`Capabilities.runouts` is **true** (since E9); `tree_editing` stays false until E8. The UI enables
+Analysis ▸ Runouts, View ▸ Line Frequency Overlay and Tree ▸ Tree Editor… by capability, never by engine id
+(gui.md §5.3).
 
 ### 4.2 Hand categories (C1, for E6 and U7)
 
@@ -422,15 +425,17 @@ flags a made category below `flush`.
 | 1 | `overcards` | Overcards | `overcards` |
 | 0 | `no_draw` (Pio) | No draw | otherwise |
 
-**Where they appear.**
+**Where they appear (implemented in E6, `include/gpusolver/hand_categories.hpp` / `src/core/hand_categories.cpp`).**
 * `NodeView::made_category` and `draw_flags` (query `kCategories`): 1326 each, combo order, display suits, the
-  node's board (a chance node: the board before its deal). They do not depend on the seat, so there is one row,
-  not `seats × 1326`. The Range Explorer's per-category rows (share of range, frequency and EV per action) are
-  aggregated in the app core from these and the 1326 arrays it already has (D6), not by the engine.
+  node's board (a chance node uses the board before its deal; tested in `api_e6_nodeview_categories_hu`). They
+  do not depend on the seat, so there is one row, not `seats × 1326`. The Range Explorer's per-category rows
+  (share of range, frequency and EV per action) are aggregated in the app core from these and the 1326 arrays
+  it already has (D6), not by the engine.
 * `classify_board(board)` (any thread, no job): the same three per-combo vectors, `made_names` /
   `draw_names` = the keys by id / bit, and `draw_class` = `draw_class_of(draws)` per combo. A board of another
   length, a repeated card or a card outside 0–51 gives `kInvalidArgument`.
-* `summary/categories` (gs.sol/1, E7b after E6) stores ids of scheme `nlhe/1`.
+* `summary/categories` (gs.sol/1, hook in E7b; contract still open, `v02_wave_a.md §3.7`) will store ids of
+  scheme `nlhe/1`.
 
 **Verification.** `tests/fixtures/categories/vectors.json` is the hand-written board suite of gui.md §6.3's
 acceptance (38 vectors; every made category, every flag and class, the board-plays rule, the river rule,
@@ -449,17 +454,19 @@ node kind.
 `Solution::runouts(const RunoutQuery&)` answers in **one worker round trip** (live and running: at the next
 batch boundary, like `navigate`) and honours the cancellation watermark: `epoch` below it gives `kCancelled`.
 The two-argument form is the same query with epoch 0. `fields`: `kStrategy` → `action_freq`; `kValues` →
-`seat_ev`, `action_ev_avg` (stale values allowed unless `allow_stale_values = false`, as `NodeQuery`);
-`kEquity` → `seat_equity`. Errors: no `D*` or more than one → `kInvalidArgument` (location = the template);
-a step that does not exist → `kNotFound` (location = the token); the chance path is not a chance node →
-`kInvalidArgument`.
+`seat_ev`, `action_ev_avg` (internally includes `kActionValues` so `action_ev_avg` is filled; stale values
+allowed unless `allow_stale_values = false`, as `NodeQuery`); `kEquity` → `seat_equity`. Opened `.isol` files
+also carry per-node values and equity since E7b (`v02_wave_a.md §3.3`). Errors: no `D*` or more than one →
+`kInvalidArgument` (location = the template); a step that does not exist → `kNotFound` (location = the
+token); the chance path is not a chance node → `kInvalidArgument`.
 
 `RunoutReport`: `rows` has **52 rows in card-index order**. A dead card (on the board or dealt earlier on the
 path) has `available = false`, `state = kDead`, an empty `path` and empty vectors. An available card has
-`state` and `representative` as `ChanceView` at the chance node; an isomorphic card's numbers are its
-representative's (the range-level values are suit-symmetric). `actions`, `target_kind`, `actor`, `seats`,
-`iteration`, `values_iteration`, `values_stale`, `values_estimated` describe the targets (the same for every
-card). Per row:
+`state` and `representative` as `ChanceView` at the chance node; **each card's numbers are its own
+`navigate()`** (an isomorphic card's equal its representative's only within the solve's suit symmetry, i.e.
+float drift of separately solved suit-swapped hands, `v02_e9.md §2.3`). `actions`, `target_kind`, `actor`,
+`seats`, `iteration`, `values_iteration`, `values_stale`, `values_estimated` describe the targets (the same
+for every card). Per row:
 
 * `path`: the target in display suits; the UI navigates there on a click.
 * `action_freq`, `seat_ev`, `seat_equity`, `action_ev_avg`, `seat_combos`: exactly the `NodeView` fields of
@@ -469,24 +476,29 @@ card). Per row:
   **`M(x)` = Σ over card-disjoint combo pairs (h0, h1), both present at x, of reach0(h0) × reach1(h1)** (the joint
   reach mass; reach as nodeview.md §3, which has no chance factors). The available rows' weights sum to 1.
 * `target_freq`: the probability of reaching the target from the chance node given the card,
-  `M(target) / M(chance path + D<c>)` (1 when the target is the node right after the deal).
+  `M(target) / M(chance path + D<c>) = Π action_freq_real` along the steps after `D*` (`v02_e9.md §2.5`; 1
+  when the target is the node right after the deal).
 
 `average` has `card = -1`, `available = true`, `state = kDealt`, `representative = -1`, `path` = the template,
 `weight = 1`, `target_freq = Σ weight × target_freq`, `seat_combos = Σ weight × seat_combos`, and for
 `action_freq`, `seat_ev`, `seat_equity` and `action_ev_avg` the mean over the available rows weighted by
 `weight × target_freq` (∝ `M(target)`). For `seat_ev` and `seat_equity` that is exactly the matchup-weighted
-range value over all cards given that the target is reached; for frequencies it is the joint-reach-weighted
-mean of the per-card combo frequencies.
+range value over all cards given that the target is reached; for a template ending at `D*` with fresh values
+(`values_iteration == iteration`), `average.seat_ev[s] = seat_ev[s]` and
+`average.seat_equity[s] = seat_equity[s]` at the chance node, and `average.target_freq = 1` (`v02_e9.md §2.4`).
+For frequencies `average.action_freq` is the joint-reach-weighted mean of the per-card combo frequencies.
 
-**Line frequency.** With `kLineFreq` in `NodeQuery::fields`, `navigate()` fills `NodeHeader::line_freq` on
-every header of the answer (the line and the node's own header): the probability that the hand reaches the
-node from the spot root, under both seats' average strategies and the deal,
+**Line frequency.** With `kLineFreq` in `NodeQuery::fields`, `navigate()` and `node()` fill
+`NodeHeader::line_freq` on every header of the answer (the line and the node's own header; filling `node()`
+is additive, `v02_e9.md §2.7`): the probability that the hand reaches the node from the spot root, under both
+seats' average strategies and the deal,
 
 > `line_freq(x) = M(x) / M(root) × Π over the deals on the path to x of 1 / (52 − cards on the board before the deal − 4)`
+> `= Π action_freq_real(taken) × Π weight(card)` along the path (`v02_e9.md §2.7`)
 
 (the root is 1; a chance node itself carries no factor for its own deal; children carry it). `-1` means not
-computed: every header without `kLineFreq`, `line()` (which has no fields), and every source before E9. U10's
-overlay shows it on the line boxes.
+computed: every header without `kLineFreq` and `line()` (which has no fields). U10's overlay shows it on the
+line boxes.
 
 **Reference.** `tools/dump_fixtures/compose_v02.{hpp,cpp}` builds both answers from v0.1 queries (one
 `navigate` per card, per line node) and writes the C7 seeds (§4.8). It is E9's oracle: E9's `runouts()` and
@@ -509,27 +521,37 @@ come back as `check_spot` reports them (`kInvalidArgument`, `location` = the fir
 `OutlineNode`: `path` (template), `kind`, `street`, `actor`, `pot`, `stacks`, `committed` (NodeHeader
 semantics, nodeview.md §1), `actions` (decisions only, the C1 `Action` with tokens and pot fractions),
 `depth` (0 = `from_path`), `parent` (index into `nodes`, -1 for the first), `index_in_parent` (the parent's
-action index; 0 below a chance node) and `child_count` (children in the full tree: decisions their actions,
-chance nodes 1, terminals 0; more than are listed when `depth` cut them, so the editor can show an expander).
+action index; 0 below a chance node; -1 for the first node, `v02_e9.md §2.8`) and `child_count` (children in
+the full tree: decisions their actions, chance nodes 1, terminals 0; more than are listed when `depth` cut
+them, so the editor can show an expander).
 
-### 4.5 Browse-only open mode and continuing Full saves (C1, for E7b; gui.md §3.7)
+### 4.5 Browse-only open mode and continuing Full saves (C1, implemented in E7b; gui.md §3.7)
 
-* `solution_open(file, kLoadBrowseOnly, out)`: open for browsing only, without the regret region (or with it
-  aliased), so a Standard file needs less memory. **It is a hint:** an engine that cannot shrink the arena, or
-  a file kind it cannot shrink, opens as `kLoadDefault`, so callers can always pass it for browsing. Every
-  query answers as with `kLoadDefault`; a browse-only `Solution` is never continued. W1 already accepts it
-  (and opens as default); any other `load_mode` is `kUnsupported`.
-* `SolutionProbe` gains `browse_bytes` / `browse_fits_ram` (the memory for `kLoadBrowseOnly`; equal to
-  `open_bytes` / `fits_ram` until E7b), and from the header `solution_id`, `save_mode` and `resumable` (a Full
-  save). The open sheet shows `browse_bytes` when it opens browse-only.
+* `solution_open(file, kLoadBrowseOnly, out)`: open for browsing only, aliasing the regret region to the
+  cumulative strategy (`LayoutOptions::alias_regrets`), so a Standard file needs less accounted / committed
+  memory. **It is a hint:** an engine that cannot shrink the arena, or a file kind it cannot shrink, opens as
+  `kLoadDefault`, so callers can always pass it for browsing. Every query answers identically to
+  `kLoadDefault`; a browse-only `Solution` refuses `iterate` and `current_strategy` and is never continued.
+  Any other `load_mode` is `kUnsupported`.
+* `SolutionProbe` gains `browse_bytes` / `browse_fits_ram` (the memory for `kLoadBrowseOnly`; differs from
+  `open_bytes` / `fits_ram` since E7b: S3 QsJh2h 1,022 MB vs 2,007 MB, −49%), and from the header
+  `solution_id`, `save_mode` and `resumable` (a Full save). The open sheet shows `browse_bytes` when it opens
+  browse-only.
 * `Job::build_from_file(file, options)`: continue a Full save. It is a Build (same states, phases and
   `JobModel` table, C8): the worker rebuilds the solver from the file's spot and stored tree, restores the
-  regrets and cumulative strategies, and reaches `kReady` at the saved iteration; Go continues, and the new
-  solve's provenance records `parent_solution_id` = the file's `solution_id`. A Standard file fails the build
-  with `kUnsupported` in `Progress::error`. `Capabilities.resumable` of an opened `Solution` says whether its
-  file can be continued this way.
-* E7b measures the saving (gui.md §6.3 acceptance: at least 30% less memory, or a note why the flag was
-  dropped; then the hint stays and opens as default).
+  regrets and cumulative strategies, and reaches `kReady` with `Progress::iteration` equal to the saved
+  iteration (fixed in wave A integration `6114d2f`, `v02_wave_a.md §3.2`); Go continues, and the new solve's
+  provenance records `parent_solution_id` = the file's `solution_id`.
+  * **E7b behaviour (until E7c):** header-level refusals (missing file `kIo`, non-`gs.sol/1` `kFormat`,
+    non-Full / missing spot `kUnsupported`) are returned **synchronously** by `build_from_file` (leaving the
+    job `kEmpty`), rather than through `Progress::error`; damaged state data fails on the worker (`kFailed`).
+    Continuations currently run on **`cpu`** (bitwise deterministic); hybrid continuation and `JobCore`
+    error-code propagation via `Progress::error` are planned in E7c (`gui.md §6.3`).
+  * `Capabilities.resumable` of an opened `Solution` says whether its file can be continued this way.
+* **Measured saving (`v02_e7b.md §3`, accepted 2026-12-06/07, gui.md decision 9 / D38):** on S3 QsJh2h,
+  browse-only cuts `Solution::memory_bytes` by **48%** (969 MB vs 1,864 MB) and commit charge on Windows,
+  while resident memory (RSS) is unchanged (991 vs 992 MB on macOS/Linux) because a default open never faults
+  the regret pages. Accepted as meeting the v0.2 memory criterion.
 
 ### 4.6 C11: the library index and the `Store` (for E7b, U5, Study)
 
@@ -559,7 +581,7 @@ backend, created, iterations, wall time, primary metric and exploitability, tree
 generated title, the header without the spot); `files` (path, path relative to the root, size, mtime,
 missing); `solution_seats` (root EV, equity, MES per seat index, from `summary/root`); `nodes` (node summaries
 from `summary/root`, `summary/nodes`, `summary/turns`: path, kind, actor, pot, `line_freq`, and per-action /
-per-seat JSON arrays); `tags` (copy of tags.json; case-insensitive; kept when the solution's files are gone);
+per-seat JSON arrays; returned root first, then ordered by source and path, `v02_e7b.md §5`); `tags` (copy of tags.json; case-insensitive; kept when the solution's files are gone);
 `documents` (`.ispot` under Trees: the Library's "Spots without solution"); `scan_errors` (files that failed,
 with the status code, so an unchanged broken file is not read again). Seats are rows or arrays, never
 "OOP"/"IP" columns. Titles are generated as `"<seat ids joined by ' vs '> · <board> · <effective stack / bb>bb"`
@@ -581,7 +603,8 @@ with the status code, so an unchanged broken file is not read again). Seats are 
   is the Library's search field and is parsed by the Store, so the GUI and a future CLI agree: `board:K72`
   (ranks, any suits) or `board:Ks7d2c` (exact), `tag:srp`, `spot:<key>`, `engine:<id>`, `mode:full`,
   `explo<0.5` / `explo<=0.5`, `is:missing`, and bare words matching the title or a file name. A bad query or
-  token answers a list with status `invalid_argument` and `location` = the token. Records carry identity,
+  token answers a list with status `invalid_argument` and `location` = the token (list answers with an error
+  status omit `offset`, `v02_e7b.md §5`). Records carry identity,
   provenance summary, spot facts, seats, tags and files (existing first).
 * `get_json(solution_id)`: a gs.store.list/1 with 0 or 1 record (status `not_found` when absent), always with
   `spot` and `provenance`.
@@ -592,9 +615,9 @@ with the status code, so an unchanged broken file is not read again). Seats are 
   A file inside the library folders that is forgotten but not deleted comes back at the next root scan.
 * `library_root()`.
 
-All JSON out of the Store is canonical (schemas/README.md §3). **SQLite** comes as the amalgamation through
-CMake `FetchContent` at a pinned version, statically linked (public domain; no system library, so Windows
-builds too); E7b adds it and its row to README's third-party table.
+All JSON out of the Store is canonical (schemas/README.md §3). **SQLite** 3.54.1 comes as the amalgamation
+through CMake `FetchContent` (`cmake/GpusolverSqlite.cmake`, SHA-256 pinned, statically linked, public domain;
+no system library, so Windows builds too); implemented in E7b (`v02_e7b.md`).
 
 ### 4.7 C2: `tree.edits` (reserved for E8, U9)
 
@@ -622,16 +645,17 @@ reports Pio's per-line edits (`RemovedLines`, `ExtraLines`) as not imported unti
 | File | Type | Content | Made by |
 |---|---|---|---|
 | `tests/fixtures/api/category_defs.json` | `CategoryDefs` | the table of §4.2 | `dump_fixtures` (real) |
-| `tests/fixtures/api/v02_runouts_X_B18_C_Dstar_X.json` | `RunoutReport` | every turn after X/B18/C, OOP's check (fields strategy, values, equity) | `dump_fixtures`, composed from per-card queries on the stub (§4.3 reference) |
-| `tests/fixtures/api/v02_outline_root_d3.json` | `TreeOutline` | the stub tree's template outline, 3 levels | `dump_fixtures`, composed |
-| `tests/fixtures/api/v02_nav_line_freq_X_B18_C_D8d_X.json` | `NavResult` | a turn decision with `line_freq` on every header | `dump_fixtures`, composed |
+| `tests/fixtures/api/v02_nav_categories_X_B18_C_D8d.json` | `NavResult` | `kCategories` at a turn node reached through an isomorphic card | `dump_fixtures` (real, E6) |
+| `tests/fixtures/api/v02_runouts_X_B18_C_Dstar_X.json` | `RunoutReport` | every turn after X/B18/C, OOP's check (fields strategy, values, equity) | `dump_fixtures` via `Solution::runouts` (E9; byte-identical to W1's `--composed` seed) |
+| `tests/fixtures/api/v02_outline_root_d3.json` | `TreeOutline` | the stub tree's template outline, 3 levels | `dump_fixtures` via `Solution::outline` (E9; byte-identical to `--composed`) |
+| `tests/fixtures/api/v02_nav_line_freq_X_B18_C_D8d_X.json` | `NavResult` | a turn decision with `line_freq` on every header | `dump_fixtures` via `Solution::navigate(kLineFreq)` (E9; byte-identical to `--composed`) |
 | every `nav_*.json`, `line_*.json` | | gain `"line_freq": -1` in each header | `dump_fixtures` |
 | `tests/fixtures/categories/vectors.json` | gs.categoryvectors/1 | E6's board suite (§4.2) | hand-written |
-| `tests/fixtures/store/*.json` | gs.store.* / gs.tags/1 | query examples, a list with two records (one missing file, a parent), a tags answer, a tags.json, the stub's answer | hand-written; validated against `schemas/gs.store.v1.json` |
+| `tests/fixtures/store/*.json` | gs.store.* / gs.tags/1 | query examples, a list with two records (one missing file, a parent), a tags answer, a tags.json, and `unsupported_list.json` (kept only as a schema example for an error status now that the Store is real) | hand-written; validated against `schemas/gs.store.v1.json` |
 
-The dump stays byte-reproducible (CI's fixture check covers the new files). When E9 lands, `dump_fixtures`
-calls `Solution::runouts` / `outline` / `kLineFreq` instead of the compositions and the seeds must not change
-beyond float tolerance; E6 adds a `kCategories` node fixture.
+The dump stays byte-reproducible (CI's fixture check covers the new files). Since E9 landed, `dump_fixtures`
+calls `Solution::runouts`, `outline` and `kLineFreq` directly (with `--composed` kept for W1's oracle) and
+the three `v02_*` seeds stayed byte-identical; E6 added `v02_nav_categories_X_B18_C_D8d.json`.
 
 ### 4.9 Verification (W1)
 

@@ -1,6 +1,6 @@
 # iSolver: GUI design (PioSolver UX, suite-ready)
 
-Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Delivery: S0, S1 and S2 done 2026-12-06 (R3.4). Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
+Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Delivery: S0, S1, S2 and S3a done 2026-12-06 (R3.4); v0.2 engine wave A (W1, E6, E7b, E9; v02_wave_a.md) and E14 (e14_canon.md) done 2026-12-06. Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
 GUI design. It keeps gui_scope's version split (v0.1 MVP, v0.2 Pio parity, v0.3+), switches the toolkit to
 SwiftUI and re-plans the engine gaps and work packages. Research and design only; nothing in the repo was
 changed. Revision 2 addresses an adversarial review; each finding and its resolution is in Appendix A.
@@ -29,6 +29,36 @@ changed. Revision 2 addresses an adversarial review; each finding and its resolu
    Windows follows with multiplatform.md's P5, and the code avoids needless POSIX-only assumptions meanwhile.
 8. **Order:** the multi-platform / CUDA phases (multiplatform.md §8) come before the GUI waves. **Changed
    2026-12-06:** S0 runs alongside P2b, P3 and P4a.
+
+**User decisions (2026-12-06 / 2026-12-07), applied below; they override anything earlier that disagrees:**
+
+9. **Browse-only open accepted for v0.2 memory criterion (§3.7, §6.3).** E7b's `kLoadBrowseOnly` cuts
+   accounted / committed memory by 48% on S3 (969 MB vs 1,864 MB; probe 1,022 vs 2,007 MB, −49%), while
+   resident memory (RSS) is unchanged (~991 vs 992 MB on macOS/Linux) because a default open never touches
+   the regret pages. Accepted as meeting the v0.2 ≥ 30% memory criterion.
+10. **Full saves stay full-precision f32 (§3.8).** S3 Full save size (~730 MiB at 3 iterations, 937 MiB at 5)
+    is expected; no 16-bit state option is planned (16-bit remains opt-in only anywhere).
+11. **v0.2 scope additions: E7c and E10 (§4, §6.3, §6.4).** E7b's follow-ups are wanted in v0.2 as a new
+    package **E7c** (hybrid continuation of Full saves, public `Solution::save` / Save As, `JobCore`
+    `build_from_file` errors via `Progress`; note that `Progress::iteration` showing the saved iteration at
+    `kReady` was also requested and already landed in wave A integration `6114d2f`). **E10** (node locking
+    engine) moves from v0.3 into **v0.2** per the user's order; U11 (Node Locking UI) stays in v0.3.
+12. **UX consistency sprint after the current functional round (supersedes §2.13 and D31).** Build a
+    three-tier design-token system (`primitive -> semantic -> component styles`; no raw `px` or `#hex`
+    literals outside token files, enforced by a CI lint), a small fixed set of text levels, and colours
+    consistent with PioSolver: Pio's actual action colours and heat maps, a Pio-like light theme as the
+    default, and an optional dark theme (colours sourced from public screenshots). This supersedes §2.13's
+    "Pio's semantics, hues are ours" and D31's default palette; §2.13's table will be replaced by the
+    sprint's token sheet.
+13. **Signing (§3.9, S3a).** Ad-hoc code signing (`GPUSOLVER_CODESIGN_IDENTITY="-"`) by default; Apple
+    Developer ID signing and notarization later via `GPUSOLVER_CODESIGN_IDENTITY` and
+    `packaging/macos/notarize.sh` (built in S3a).
+14. **Measurements (§3.6, §6.2; PLAN.md §6).** One run per configuration by default; repeated or interleaved
+    runs only when close to a decision threshold, when a number fails or looks disturbed, or when a
+    regression is suspected.
+15. **Engine roadmap items (PLAN.md §10, multiplatform.md §8).** After S3b, add x86 CPU profiling and
+    optimization (`eng/cpu-x86`, `pfs_box.md`). PLO starts after NLHE preflop work (M0–M5), consistent with
+    `plo_scope.md`.
 
 Slint is "desktop-ready" as of 1.17 (June 2026), with drag and drop, tray icons and tooltips. `MenuBar`
 and context menus arrived in 1.10, and `MenuItem` shortcuts and keyboard shortcuts in 1.16. Multiple
@@ -90,7 +120,7 @@ apps/isolver/            (target isolver_gui; executable iSolver.app / isolver-g
 | S0 | contracts C3′ (app-core API) and C10′ (component properties / callbacks); Slint build integration; a prototype that renders the strategy grid at 60 fps while S3 solves on macOS and Linux (Windows deferred, decision 7) | Gate: Slint features (multi-window, menus, shortcuts, tables, text input) verified on macOS and Linux. **Done 2026-12-06** on macOS arm64 and Linux (arm64 Docker; x86-64 by CI): every gate check passes on both; render 1.5 ms CPU per frame on the Mac. Results in gui_s0.md, contracts in gui_contracts.md. Gaps: on-screen macOS frame times not measured (locked screen; offscreen numbers stand in), and no measurement on a GPU Linux desktop (only Xvfb with software GL, about 52 fps while solving) |
 | S1 | app core (port of the Swift `JobModel` / `BrowserModel` logic); shell (windows, menus, tabs, settings, About with Slint attribution); components (port of U2's PokerUI behaviour) | U1 / U2 Swift code (`git show b845c16:apps/mac/...`) and their review fixes (Appendix F) are the spec. **Done 2026-12-06**, verified on macOS arm64 and Linux arm64 (Docker); the CI `gui` job adds Linux x86-64: app core (`AppModel`, `Workspace`, documents, settings v2, G-QoS readout; gui_s1_core.md), shell (document windows, menu bar from one catalog, dialogs, settings, close guard, gate; gui_s1_shell.md), components (PokerUI behaviour in the C10′ components, `isolver-components` gallery and input tests; gui_s1_components.md), integration (the shell on `AppModel` / `Workspace`, components bound, Save Solution, CI; gui_s1_integration.md). At the merge: `gpusolver_app_tests` 85/85, `isolver_shell_tests` 7/7, gate 50 PASS on macOS and 48 on Linux arm64, 0 failures. Contracts: gui_contracts.md §2.2, §3.2. Accepted deviations: below the table |
 | S2 | U3 tree building tab; U4a navigation; U4b views, in Slint | as §6.2, minus the Swift-specific items. **Done 2026-12-06** (branch `s2/integrate`, with the engine follow-ups of eng_followups.md), verified on macOS arm64, Linux arm64 (Docker) and the Linux x86-64 box with CUDA: gate 96 PASS on macOS and 94 on Linux arm64, 0 failures; the end-to-end scenario (`--e2e`, real engine) passes on macOS (hybrid, Metal) and Linux arm64 (cpu), with root EVs within 2e-4 chips of `bench/solve`; `gpusolver_cuda_tests` 33/33 on the RTX 5070. Results: gui_s2_u3.md, gui_s2_u4a.md, gui_s2_u4b.md, gui_s2_integration.md. As built and open: below the table |
-| S3 | I1 integration: end-to-end S3 / S4 on each platform, G-QoS on each platform, packaging (`.app`, Linux tarball / AppImage, Windows installer or zip) | |
+| S3 | I1 integration: **S3a** (error paths, About dialog + notices, portable packaging, CI upload, timer bug report) + **S3b** (end-to-end S3 / S4 performance & latency measurements, memory/FPS benchmarks, G-QoS on macOS and Linux) | **S3a done 2026-12-06** (gui_s3a.md): error paths (no GPU fallback, OOM preflight `> 70%` / `> 95%` with host-side byte accounting + runtime `std::bad_alloc` recovery, invalid spot/ranges, corrupt `.isol`), About dialog with full verbatim third-party notices (SQLite added in wave A `f6e0097`), portable macOS `.app`/`.zip` (ad-hoc signed by default via `GPUSOLVER_CODESIGN_IDENTITY`, `notarize.sh` for Developer ID later) and Linux `.tar.gz` (`$ORIGIN` RPATH; AppImage omitted; no icon yet), CI portable packaging with signature / `--smoke` verification, and `slint_timer_bug.md`. **S3b remaining** (next). After the current functional round: **UX consistency sprint** (decision 12) and v0.2 UI waves; `eng/cpu-x86` runs after S3b (decision 15) |
 
 **S1 inputs from S0** (gui_s0.md §4, §6), and what S1 resolved (gui_s1_shell.md §6, gui_s1_core.md §3):
 * Not gated in S0, checked in S1:
@@ -235,13 +265,19 @@ underneath, where they are invisible to a Pio user.
 | D28 | Performance profiles | Quiet / Balanced (all cores, user-initiated) / Max | Background / Balanced (cores − 1, user-initiated) / Max | **Background (cores − 1, utility) / Balanced (cores − 1, user-initiated) / Max (all, user-interactive)**; Balanced is the default **if it passes gate G-QoS** | Keeps one core for the main thread and WindowServer; measurements conflict (§3.6) |
 | D29 | Range editor container | Utility window | Sheet | **Sheet** with OK / Cancel and its own undo | Pio's range selector is a modal dialog [GK]; clear undo scope |
 | D30 | Combo table (all 1,326 combos) | v0.2 | v0.1 dock | **v0.2**, with CSV export | Keeps v0.1 on the Pio core |
-| D31 | Colours | Pio-like default; colour-blind preset | Same | **Classic (Pio-like semantics) default**, Okabe–Ito preset, per-size overrides | Pio semantics [Pio S24], Pio 3.8 per-size colours [Pio S10] |
+| D31 | Colours | Pio-like default; colour-blind preset | Same | **Superseded (2026-12-06/07, decision 12):** originally Classic (Pio-like semantics, our hues) default, Okabe–Ito preset, per-size overrides. Replaced by the UX consistency sprint: Pio's actual action colours and heat maps from public screenshots, Pio-like light theme default, dark theme optional, via design tokens | Pio familiarity on first glance; consistency across screens via tokens |
 | D32 | Favorites naming | Favorites | Bookmarks | **Favorites** | Pio 3.12 menu name [Pio S12] |
 | D33 | Saving in v0.1 | v0.2 | v0.2 | **v0.1 saves and opens `gs.sol/1` Standard** (spot, explicit tree, u16 strategies, summary with root values). Full / resumable, value sections, node and category summaries, and the SQLite index follow in v0.2. C9 (file format) freezes in W0 with the later sections marked optional | Pio's core loop is solve, save, reopen, browse [Pio S6]; research v1 item 11. The earlier reason (format depends on E2/E6) does not hold: those sections are optional and recomputable (review finding 1) |
 | D34 | What "Build tree" does | Build, then allocate on Go | – | **Build constructs the solver and allocates the arena**; "Build tree OK!" is logged after allocation; the unsolved tree is browsable at Ready (uniform strategies); Go shows a "warming GPU" phase for Metal's first submission | Pio puts the tree in memory at Build [Pio S1]; one state machine for E1 and U3 (review finding 5) |
 | D35 | Navigation round trips | `line` then `node` | same | **One combined `Solution::navigate(NodeQuery)`** returning the line headers and the node view in one worker round trip | Two queries meant two batch waits while solving (review finding 3) |
 | D36 | Identity in favorites and links | SpotKey or SolutionID | SpotKey | **Favorites and links store `SolutionID` (+ file hint) and a canonical path**; `SpotKey` is versioned (`spot_key_v`) and used only as a rebuildable index column | SpotKey becomes canonical (Waugh boards) only in E14; stored keys must not break when it does (review finding 8) |
 | D37 | Engine-specific options | Typed fields | Typed fields | **Generic fields typed** (engine id, threads, performance); **engine-specific options and estimate details as JSON** (`engine_json`, `details_json`) described by `EngineInfo` | Keeps backend, isomorphism and GPU limits out of the frozen shared contract (review finding 8) |
+| D38 | Browse-only open (2026-12-06/07) | – | – | **Accepted as meeting v0.2 memory criterion** (decision 9, `v02_e7b.md` §3) | Cuts accounted / committed memory 48% on S3 (969 vs 1,864 MB); RSS was already low because a default open never faults the regret pages |
+| D39 | Full-save precision (2026-12-06/07) | – | – | **Full saves stay full-precision f32**; no 16-bit state option planned (decision 10) | S3 ~730 MiB at 3 iterations is expected; 16-bit remains opt-in only anywhere |
+| D40 | v0.2 engine scope (2026-12-06/07) | – | – | **Add E7c** (E7b follow-ups) and **move E10** (node locking engine) into v0.2 (decision 11) | User order; U11 (Node Locking UI) stays in v0.3 |
+| D41 | UX consistency & tokens (2026-12-06/07) | – | – | **UX consistency sprint after current functional round**: `primitive -> semantic -> component` tokens, CI lint forbidding raw `px`/`#hex` outside token files, fixed text scale, Pio-consistent colours and light theme default, dark theme optional (decision 12, supersedes §2.13 and D31) | Eliminates ad-hoc styling and matches PioSolver's visual language |
+| D42 | Signing (2026-12-06/07) | – | – | **Ad-hoc signing by default** (`GPUSOLVER_CODESIGN_IDENTITY="-"`); Developer ID and notarization later via the S3a switch and `packaging/macos/notarize.sh` (decision 13) | Builds and packages cleanly everywhere without a paid certificate |
+| D43 | Measurement runs (2026-12-06/07) | – | – | **One run per configuration by default**; repeated/interleaved runs only near a decision threshold, on a failure/disturbed run, or when a regression is suspected (decision 14; PLAN §6, `poc_bench.md`) | Avoids unnecessary multi-run cost when numbers are well clear of thresholds |
 
 ---
 
@@ -828,10 +864,18 @@ package that adds a feature adds its menu items (version tags below).
 
 ### 2.13 Colours, numbers, settings
 
-**Action palette.** Pio's semantics: green = check/call, red family = bet/raise, darker = larger, blue =
-fold [Pio S24][GK]. Hues are ours. Colour is a function of **(action kind, size as a fraction of the pot)**,
-never of list position, so a 75% bet has the same colour at every node, in every solution and in both suite
-apps [R-ui §3.3(21)].
+> **Superseded (2026-12-06/07, decision 12 / D31 / D41):** "Pio's semantics, hues are ours" and the palette
+> table below are **to be replaced by the UX consistency sprint's design-token sheet** (scheduled after the
+> current functional round). That sprint introduces three-tier tokens (`primitive -> semantic -> component
+> styles`, with a CI lint forbidding raw `px` or `#hex` literals outside token files), a small fixed set of
+> text levels, and colours consistent with PioSolver: Pio's actual action colours and heat maps sourced from
+> public screenshots, a Pio-like light theme as the default, and an optional dark theme. The table below is
+> kept as the S0–S2 baseline until the token sheet lands.
+
+**Action palette (S0–S2 baseline; to be replaced by the UX sprint token sheet).** Pio's semantics: green =
+check/call, red family = bet/raise, darker = larger, blue = fold [Pio S24][GK]. Hues were ours in S0–S2.
+Colour is a function of **(action kind, size as a fraction of the pot)**, never of list position, so a 75%
+bet has the same colour at every node, in every solution and in both suite apps [R-ui §3.3(21)].
 
 | Action | Classic (default) | Colour-blind preset (Okabe–Ito based) |
 |---|---|---|
@@ -890,7 +934,7 @@ for vertical browsing has no effect yet (§2.8).
 | Settings menu in the menu bar | App menu ▸ Settings… ⌘, | macOS convention [Apple]; Pio's grouping kept inside |
 | Windows tab strip; **Browser is the first tab** (W0 checklist, screenshots) | toolbar segmented control, ⌘1 Tree building / ⌘2 Browser; a new spot opens on Tree building, a loaded solution on Browser | Native; same two tabs. The tab with content opens first, so Pio's order buys nothing |
 | Size shading relative to the sizes at the node (W0 checklist item 4) | absolute by pot fraction (C6); "relative (Pio)" as a setting | One colour per size across nodes, solutions and apps (§2.13) |
-| EV heat red → yellow → green (W0 checklist item 4) | diverging purple ← grey → green; "Pio heat" preset | Red collides with the bet family |
+| EV heat red → yellow → green (W0 checklist item 4) | S0–S2: diverging purple ← grey → green; "Pio heat" preset (**superseded 2026-12-06/07, decision 12 / D41:** UX sprint adopts Pio's actual action colours and heat maps as default) | Originally avoided red colliding with bets; superseded for Pio consistency |
 | Text log only | log **plus** stats block and exploitability sparkline | Speed is our advantage; the log is kept |
 | Accuracy in chips or % pot | % pot field with chips shown live | Both units visible |
 | Range-level action summary | same, and clicking an action filters the grid | Additive; inactive until clicked [GW S1] |
@@ -923,7 +967,7 @@ docs/design/gui_presentation.md §7. Summary:
 | 10 | Tree building tab: field order, "Build tree OK!" flow (does Build allocate? D34), what is greyed when; browsing during a solve | U3, U4a, C8 | **Settled**: pot, stacks; IP boxes (flop/turn/river) above OOP boxes with "Copy from IP to OOP"; bet / raise / donk sizes, Add allin, Don't 3-bet; Preview Tree; all-in threshold (% of initial effective stack) and "Add allin only if less than … % of pot". Build runs the memory check (consistent with D34). Greying / browsing while solving open |
 | 11 | Full hotkey list from the 3.12 menus | U1 menus | **Open** (no public list) |
 | 12 | Raise-size semantics of bare numbers, `c`, `x`, `e` | E4 | **Settled**: % pot, chips, multiple of the bet faced (2x minimum), geometric, all-in |
-| 13 | Range Explorer category names and grouping | E6 | **Partly** (UPI examples; E6 completes) |
+| 13 | Range Explorer category names and grouping | E6 | **Settled** in W1 (`gui_contracts.md §4.2` table; Pio's published names flagged, ours in the same style elsewhere) and implemented unchanged by E6 (`v02_e6.md`) |
 | 14 | Node locking window details | U12 | **Settled** from the manual |
 
 ---
@@ -933,24 +977,22 @@ docs/design/gui_presentation.md §7. Summary:
 ### 3.1 Repository layout (additive; existing directories unchanged)
 
 ```
-include/gpusolver/api/types.hpp, engine.hpp, poker.hpp   C1: the ONLY headers Swift sees (std + <swift/bridging>)
+include/gpusolver/api/types.hpp, engine.hpp, poker.hpp, threads.hpp, canon.hpp   C1 facade (std-only, noexcept; threads.hpp S1, canon.hpp E14)
+src/core/         platform-neutral core + hand_categories.cpp (E6; header include/gpusolver/hand_categories.hpp; not a separate src/poker/)
+src/canon/        (E14) Waugh-style multi-round canonicalizer, 1,755-flop weights, board textures
 src/session/      gs::JobCore: worker thread, batches, command/query queues, progress (UI-agnostic; CLI/UPI use it)
-src/spot/         gs.spot/1 JSON parse + checks + HU adapter -> TreeConfig (+ TreeEdits in v0.2)
+src/spot/         gs.spot/1 JSON parse + checks + HU adapter -> TreeConfig (+ spot_key_v2 in E14; TreeEdits in E8)
 src/api/          gs::api facade: noexcept wrappers, solver-order <-> 1326 scatter, iso remap, Status mapping
-src/store/        .isol writer/reader (v0.1 Standard; v0.2 Full, values, summaries), SQLite index (v0.2, system libsqlite3)
-src/poker/        (v0.2) hand_rank + category classifier (shared poker core, player-count independent)
-third_party/json/ vendored MIT single-header JSON (v0.1); zstd (BSD) via FetchContent (v0.1, for .isol sections)
-schemas/          gs.spot.v1.json, gs.spotdoc.v1.json (+ examples/S3_QsJh2h.ispot, S4_QsJh2h.ispot, S3_QsJh2d.ispot);
-                  docs/design/gsol_format.md (C9) and a golden small .isol under tests/fixtures/gsol/
-cmake/GpusolverXCFramework.cmake   target gpusolver_xcframework -> build/xcf/GpusolverAPI.xcframework
-tests/api/        facade C++ tests;  tests/fixtures/{spot,path,nodeview,gsol}/  shared C++/Swift golden files
-tools/dump_fixtures/   run a spot, dump NodeView/ChanceView/Line/Progress fixtures as JSON
+src/gsol/         .isol writer/reader (v0.1 Standard; v0.2 Full, values, summaries; E7a/E7b)
+src/store/        SQLite library index (v0.2 E7b, C11: SQLite 3.54.1 amalgamation via CMake FetchContent, public domain, not system libsqlite3)
+third_party/json/ vendored MIT single-header JSON (v0.1); zstd (BSD) and SQLite (public domain) via FetchContent
+schemas/          gs.spot.v1.json, gs.spotdoc.v1.json, gs.store.v1.json, gs.index.v1.sql (+ examples/S3_QsJh2h.ispot, S4_QsJh2h.ispot, S3_QsJh2d.ispot);
+                  docs/design/gsol_format.md (C9) and golden .isol files under tests/fixtures/gsol/
+cmake/GpusolverXCFramework.cmake   (removed with SwiftUI in R3.2; Slint packaging is cmake/GpusolverPackage.cmake)
+tests/api/        facade C++ tests;  tests/fixtures/{spot,path,nodeview,gsol,api,categories,store}/  shared fixtures
+tools/dump_fixtures/   run a spot, dump NodeView/ChanceView/Line/Progress/v0.2 fixtures as JSON
 tools/gsupi/      (v0.3) UPI-like CLI
-apps/mac/
-  iSolver.xcodeproj            thin app target (iSolver/Sources/iSolverApp.swift): @main App over AppShell's scenes,
-                               Info.plist (UTTypes .ispot/.isol), no sandbox, no hardened runtime (U1-2, U1-3)
-  Packages/SuiteKit/Package.swift   swift-tools 6.2+, Swift 6 mode, macOS 26
-  scripts/build-engine.sh      cmake --preset release && cmake --build --target gpusolver_xcframework
+apps/isolver/     Slint GUI (R3.2, replacing apps/mac/; historical Swift layout below retired 2026-12-05)
 ```
 
 ### 3.2 Swift modules (packages `SuiteKit` and `EngineKit`)
@@ -994,7 +1036,11 @@ Rules (from the verified interop findings [R-tech §1] and the engine report [R-
    Nothing returns pointers or spans into engine memory. No callbacks from C++ into Swift.
 5. Small structured data (spot, locks, provenance, store records) crosses as versioned JSON; hot data as flat
    vectors.
-6. Additive changes only after v1 (new fields at the end, new functions).
+6. Additive changes only after v1 (new fields at the end, new functions). Additive headers added after W0:
+   `include/gpusolver/api/threads.hpp` (S1, thread QoS/priority classes; `gui_contracts.md §2.2`) and
+   `include/gpusolver/api/canon.hpp` (E14, board canonicalizer, 1,755-flop weights, board textures &
+   transitions, `spot_key_v2`; `docs/design/e14_canon.md §6`), both covered by `gpusolver_api_header_check_*`
+   and `gpusolver_api_noexcept_check`.
 
 ```cpp
 // include/gpusolver/api/types.hpp  (C1 v1)
@@ -1489,10 +1535,16 @@ public protocol SolutionLibrary: Sendable {      // v0.2, over gs::api::Store
 
 ### 3.7 Memory policy
 
-- **Before Build:** `estimate()` bytes vs `host_statistics64` free + inactive + purgeable + speculative pages
-  (`os_proc_available_memory` is iOS-only, verified). > 70% of available: warning and confirmation;
-  > 95%: refused with hints (close windows, fewer sizes, `cpu`). `hybrid` above `maxBufferLength`: hybrid
-  disabled, `cpu` offered.
+- **Before Build (implemented in S3a, `gui_s3a.md`):** `estimate_host_bytes()` compares total host-side bytes
+  (arena plus `gpu.host_bytes` / `host_pinned_bytes`, `tree_bytes`, `value_bytes` when reported in
+  `details_json`) against available memory (`host_statistics64` free + inactive + purgeable + speculative
+  pages on macOS; `/proc/meminfo` on Linux). `> memory_warning` (default 70%) and `<= 95%`: warning and
+  confirmation (`Prompt::Kind::kBuildLargeMemory`, `"Build Anyway"`); `> 95%`: refused with
+  `Code::kOutOfMemory` and hints (the isomorphism hint shown only when isomorphism is off). If `std::bad_alloc`
+  still occurs during Build (`JobCore::do_build`), the job transitions to `kFailed` (`Code::kOutOfMemory`),
+  the error and hints surface in the status bar, log and Tree tab strip, and the window stays usable to retry
+  a smaller tree. `hybrid` above `maxBufferLength` (Metal) or when free VRAM holds no river board (CUDA):
+  falls back to `cpu` with a warning.
 - **`SolverRegistry`:** at most **one job solving at a time** (Go in a second window offers to stop the
   first). Finished arenas may stay alive within a budget (default 60% of RAM); beyond it the user is asked to
   close one (v0.1), or the oldest unfocused one is **parked** (saved Standard to a cache, arena freed,
@@ -1503,10 +1555,13 @@ public protocol SolutionLibrary: Sendable {      // v0.2, over gs::api::Store
   100–200 MB file. Rules: `probe_solution()` reads the header and returns `open_bytes`; the same preflight
   thresholds as Build apply; a loaded solution counts against the registry budget like a finished solve; the
   open sheet shows the memory ("Opening needs 11.9 GB"). Shrinking it is planned work, not a promise:
-  - **v0.2 (E7b): browse-only arena.** A construction flag that does not allocate the regret region (or
-    aliases it to the cumulative-strategy region) for loaded Standard files, whose Go is disabled anyway.
-    Regrets are about half of the non-scratch arena [R-eng §2.6], so roughly a 35–45% saving; E7b measures
-    it and keeps the flag only if every query path is proven not to touch regrets.
+  - **v0.2 (E7b, done 2026-12-06): browse-only arena.** `LayoutOptions::alias_regrets` / `kLoadBrowseOnly`
+    omits the regret region and aliases regret rows to the cumulative strategy (`CpuSolver` refuses `iterate`
+    and `current_strategy`). Measured on S3 QsJh2h (`v02_e7b.md §3`): **accounted / committed memory drops
+    48%** (`Solution::memory_bytes` 969 MB vs 1,864 MB; probe `browse_bytes` 1,022 MB vs `open_bytes` 2,007 MB,
+    −49%), while resident memory (max RSS) is unchanged (991 vs 992 MB on macOS/Linux) because the arena is an
+    anonymous `mmap` and a default open never faults the regret pages. **User decision (2026-12-06/07,
+    decision 9 / D38):** accepted as meeting the v0.2 memory criterion.
   - **v0.3 (E12): strategy-only `SolutionModel`** with a standalone value evaluator, ~1/4–1/8 of the arena
     [R-eng §2.6]; this is also the database browsing path.
 - **Pressure:** `DispatchSource.makeMemoryPressureSource([.warning, .critical])`; on critical the running
@@ -1524,7 +1579,7 @@ public protocol SolutionLibrary: Sendable {      // v0.2, over gs::api::Store
 | `.isol` solution (UTI `local.gpusolver.solution`) | `gs.sol/1` (C9, below; frozen in W0) | C++ only (`Job::save`, `probe_solution`, `solution_open`); Swift opens it in a browse-mode window (D24): `DocumentGroup(viewing:)` only if the W0 prototype shows that a 1 GB `.isol` reaches `init(configuration:)` without its body being read or mapped through `FileWrapper`; otherwise `WindowGroup(for: URL.self)` + `NSOpenPanel` + `NSDocumentController.noteNewRecentDocumentURL` (Open Recent) + `onOpenURL` for Finder opens | `.cfr` saves |
 | Ranges | Pio-syntax `.txt` in `Library/Ranges/**` | Swift via `parse_range` | Ranges folder |
 | Templates | `.ispot` files in `Library/Trees/` + built-in S3/S4 templates | Swift | TreeBuilding folder |
-| Library index (v0.2, C11) | `Library/.index/index.sqlite` (tables `spots`, `solutions`, `nodes` (summary), `tags`); rebuildable from the files; `spot_key` and `spot_key_v` are plain columns, so a key change is a rescan | C++ `gs::api::Store` | – (suite DB seed) |
+| Library index (v0.2, C11; **implemented in E7b**) | `Library/.index/index.sqlite` (tables `spots`, `solutions`, `files`, `solution_seats`, `nodes`, `tags`, `documents`, `scan_errors`; `schemas/gs.index.v1.sql`, SQLite 3.54.1 amalgamation via FetchContent); rebuildable from the files; `spot_key` and `spot_key_v` are plain columns, so a key change is a rescan | C++ `gs::api::Store` (real since E7b, `v02_e7b.md`; `add_file` after save / open as planned) | – (suite DB seed) |
 | Favorites (v0.2), recents (v0.1: system Open Recent) | JSON in `Library/`; each favorite = `SolutionID` + file hint + canonical path + `ViewState` (D36) | Swift | Favorites menu |
 | Deep links (v0.2) | `isolver://open?sol=<solution_id>&file=<hint>&path=<canonical>&v=<ViewState>`; `isolver://solve?spec=<base64url gs.spot JSON>`; never a `SpotKey` (D36) | Swift `onOpenURL` → `DeepLinkRouter` | PioViewer URI links [Pio S2b] |
 
@@ -1552,9 +1607,9 @@ sections:                                                                     wr
    summary/nodes     optional top-K node summaries (per-action freq / EV,         v0.2 (E7b)
                      per-seat EV / eq / EQR)
    summary/turns     optional every turn card at the first decisions              v0.2 (E7b)
-   summary/categories optional per-category freq and share                        v0.2 (after E6)
-   values/<street>   optional i16 + per-node scale EV, u16 equity (flop / turn)   v0.2 (E7b)
-   state/<street>    optional, Full only: regrets + cumulative strategy           v0.2 (E7b)
+   summary/categories optional per-category freq and share                        v0.2 (hook in E7b; contract open, v02_wave_a.md §3.7)
+   values/<street>   optional i16 + per-node scale EV, u16 equity (flop / turn)   v0.2 (E7b, done)
+   state/<street>    optional, Full only: regrets + cumulative strategy (f32)     v0.2 (E7b, done)
 ```
 
   Optional summaries are recomputable from the required sections (R8), so a v0.1 file gains them by being
@@ -1563,16 +1618,19 @@ sections:                                                                     wr
   stored tree section is the source of truth.
 
   Save modes follow Pio [Pio S6]: Standard (v0.1: strategies; browse; re-solve via Edit Spot as New),
-  Full (v0.2: resumable), No rivers (v0.3: rivers re-solved on demand, Pio's ~200 ms recalc behaviour
-  [Pio S7]), No turns (v0.3).
-  Rough sizes (estimates; measured in E7a): S3 Standard 100–200 MB; No rivers a few to tens of MB.
+  Full (v0.2, done in E7b: resumable; **full-precision f32 by user decision 2026-12-06/07**, decision 10 / D39:
+  no 16-bit state option is planned, 16-bit stays opt-in only anywhere), No rivers (v0.3: rivers re-solved on
+  demand, Pio's ~200 ms recalc behaviour [Pio S7]), No turns (v0.3).
+  Measured sizes (S3 QsJh2h): Standard 110.8 MB at 100 iterations (E7a) / 33.7 MiB at 3 iterations (E7b); Full
+  730 MiB at 3 iterations (`state/river` 725 MB) / 937 MiB at 5 iterations (E7b, `v02_e7b.md §3`); No rivers
+  (estimate) a few to tens of MB.
 
 ### 3.9 Build integration
 
 | Step | What happens |
 |---|---|
-| CMake (primary, engine unchanged) | `option(GPUSOLVER_BUILD_API ON)` on Apple adds `gpusolver_session`, `gpusolver_spot`, `gpusolver_api` (+ `gpusolver_store`, `gpusolver_poker` in v0.2). Engine always built **Release** (`-O3`, native), even for Debug app builds |
-| Packaging | `cmake/GpusolverXCFramework.cmake`: `gpusolver_xcframework` merges api + session + spot + store + zstd (v0.1) (+ poker, sqlite index in v0.2) + core + metal (embedded metallib) + OMPEval with `libtool -static`, then `xcodebuild -create-xcframework -library … -headers include/gpusolver/api` with `module GpusolverAPI { header "engine.hpp" header "poker.hpp" requires cplusplus; export *; link framework "Metal"; link framework "Foundation"; link framework "Accelerate"; link "sqlite3" /* v0.2 */ }` (autolink verified [R-tech §2.1]) |
+| CMake (primary, engine unchanged) | `option(GPUSOLVER_BUILD_API ON)` adds `gpusolver_session`, `gpusolver_spot`, `gpusolver_api`, `gpusolver_gsol`, `gpusolver_store` (SQLite 3.54.1 amalgamation via CMake FetchContent in `cmake/GpusolverSqlite.cmake`, public domain — not system `libsqlite3`), `gpusolver_canon` (E14). Hand categories live in `gpusolver_core` (`src/core/hand_categories.cpp`), not a separate `gpusolver_poker`. Engine built Release (`-O3`, native by default; `-DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto` for portable release packages) |
+| Packaging (Slint, S3a) | `cmake/GpusolverPackage.cmake` (replaces the removed `GpusolverXCFramework.cmake`): CPack `ZIP` on macOS (`iSolver.app` + `bin/isolver` + notices) and relocatable `TGZ` on Linux (`bin/isolver-gui`, `bin/isolver`, templates, `.desktop`, notices). macOS signing defaults to ad-hoc (`GPUSOLVER_CODESIGN_IDENTITY="-"`; decision 13); Developer ID signing and notarization later via `GPUSOLVER_CODESIGN_IDENTITY` and `packaging/macos/notarize.sh` (`gui_s3a.md`) |
 | Swift packages | `apps/mac/Packages/SuiteKit` (pure Swift) and `apps/mac/Packages/EngineKit` with `.binaryTarget(name: "GpusolverAPI", path: "../../../../build/xcf/GpusolverAPI.xcframework")` (W0: the path is relative to the package directory, four levels below the repo root); only `SolverKit` (and the `SolverKitSmoke` test executable) get `.interoperabilityMode(.Cxx)`, C++20 via `cxxLanguageStandard`; SolverKit also `-enable-library-evolution` so its `internal import GpusolverAPI` hides C++ from importers; Swift 6 mode; `.defaultIsolation(MainActor.self)` on UI modules only. Verified with `swift build` / `swift test` / `swift run SolverKitSmoke` in W0 |
 | Xcode app | thin project; a Run Script pre-build phase calls `scripts/build-engine.sh` with the xcframework declared as output (skipped when up to date). Deployment target macOS 26.0 (host 26.7.3; Xcode 27 SDK); a lint forbids `@available(macOS 27)` APIs. Signing: free personal team "Apple Development" (stable identity, so TCC grants survive rebuilds); no sandbox, no hardened runtime [R-tech §5.3]. Ignore xcodebuild's harmless CoreDevice errors |
 | CI / no-Xcode fallback | `GPUSOLVER_BUILD_MAC_APP` builds the `.app` with CMake + Ninja (Swift enabled, `-parse-as-library`; verified) for headless smoke tests; `swift test` for SuiteKit |
@@ -1606,23 +1664,25 @@ From [R-eng §2], merged across both proposals and renumbered. "Cycle" = agent-c
 | E4 | Spot spec + HU adapter | `gs.spot/1` / `gs.spotdoc/1` parse (vendored JSON); `check_spot` with JSON-pointer diagnostics (incl. `allin_threshold_pct_stack`, `start.committed`); Pio size-expression grammar in full (% pot, `c`, `x`, `e`, `a`) and Pio's % starting-stack all-in threshold (decision 3); import/export of Pio tree configuration text with line-by-line diagnostics; compile `tree.kind = "sizes"` to `TreeConfig`; per-seat stacks checked equal; HU `engine_json` (backend, isomorphism) and `details_json` (GPU limits); river-root solve if missing; `estimate()` per street with exact iso board counts and RAM checks (time model only once measured); `spot_key` v1 (hash of the normalized spot, `spot_key_v = 1`); engine registry | v0.1 | – | 0.75 |
 | E5 | Packaging + SolverKit | xcframework target and module map; hygiene and noexcept tests; stubs returning `kUnsupported` for v0.2+ functions; `tools/dump_fixtures` (C7); **SolverKit**: conversions, query queue with watermark, typed errors, `SolverRegistry` preflight and pressure source, Swift smoke test that calls every factory. Facade bodies live in E1–E4 and E7a (each owns its `src/api/*.cpp` slice against C1) | v0.1 | C1, C8; E1–E4, E7a as they merge | 0.5 |
 | E7a | Solution file, Standard | `gs.sol/1` writer for the required sections (tree, strategy u16 + zstd, summary/root) on the worker; `probe_solution`; `solution_open`: rebuild a `CpuSolver` from the stored spot (cpu backend), verify the tree and board-instance fingerprints, bulk `set_average_strategies`, one value pass; `Solution` from file; round-trip and fuzz tests | v0.1 | E1 (worker), E3 (instances) | 0.75 |
-| E7b | Solution file, rest + index | Full mode (regrets + cumulative strategy) with continue-solving; optional sections (values, node / turn summaries; category summaries after E6); **browse-only arena** flag (§3.7); `gs::api::Store` (SQLite index C11, add, rescan, tags) | v0.2 | E7a (E6 for category summaries) | 0.75 |
-| E6 | Hand categories | public `hand_rank()` over OMPEval; `classify()` / `classify_all()` (made class, draw flags, Pio-like names agreed up front); `kCategories` in `NodeView`; `classify_board`; blocker masks | v0.2 | E3 | 1.0 |
+| E7b | Solution file, rest + index (**done 2026-12-06**, `v02_e7b.md`) | Full mode (regrets + cumulative strategy, f32, CRC-32) with continue-solving on `cpu`; optional sections (`summary/nodes`, `summary/turns`, `values/flop`, `values/turn`, unwired `summary/categories` hook); per-node values on opened files; **browse-only arena** (`alias_regrets`, −48% accounted/committed memory on S3, accepted decision 9); `gs::api::Store` (SQLite 3.54.1 amalgamation via FetchContent, C11) | v0.2 | E7a | 0.75 |
+| E7c | E7b follow-ups (added 2026-12-06/07, decision 11) | Hybrid continuation of Full saves (state import + iteration setter in `src/hybrid`, plus `JobCore::run_batch` warm-up check fixed from `it0 == 0` to "first batch of this build"); public `Solution::save` (W-level C1 addition for Save As of an opened file); `JobCore` `build_from_file` error propagation through `Progress::error` (note: `Progress::iteration` at `kReady` already landed in wave A `6114d2f`) | v0.2 | E7b | TBD |
+| E6 | Hand categories (**done 2026-12-06**, `v02_e6.md`) | public `hand_rank()` over OMPEval; `classify()` / `classify_all()` (`include/gpusolver/hand_categories.hpp`, `src/core/hand_categories.cpp`); `kCategories` in `NodeView`; `classify_board`; blocker masks; all 38 W1 vectors + brute-force cross-check | v0.2 | E3 | 1.0 |
 | E4b | Pio tree options | Global tree-builder rules in `TreeConfig` / `ActionTree`: Don't 3-bet, Force flop actions, Min bet, One size after a raise, raise cap. Moved from E8, which keeps per-node edits. Golden node counts against hand-built trees; default options reproduce today's trees bit for bit | v0.1 | E4 | 0.5 |
 | E15 | Rake | Rake % and cap at fold and showdown terminals in RefSolver, CpuSolver (fold/showdown scans with separate win and lose weights) and HybridSolver (GPU river kernels); best response, values and postflop-solver's raked exploitability definition; `.pfsref` references made with rake by `tools/pfs_baseline`; f64 RefSolver bit-identical to pfs with rake; cpu/hybrid within the f32 criteria (PLAN §5); no slowdown at rake 0 | v0.1 | – | 1.0 |
 | E8 | Tree edits | `TreeEdit` ops (add bet, remove action, replace sizes below, raise cap below) in `TreeConfig`; `describe_tree()`; (Pio global options moved to E4b); load path switches to the stored tree section; **an empty edit list reproduces today's trees bit for bit** | v0.2 | E4, E7a | 1.25 |
-| E9 | Runouts, outline, line frequency | `runouts()` (first decision below each next card: range mix, EV, equity; isomorphic cards via E3; combo-weighted average row); runout templates `D*`; `outline()` (for the tree editor); **line frequency** (probability of reaching each node, for U10's overlay) | v0.2 | E2, E3 | 0.75 |
-| E10 | Node locking | regret fix-up after each traverser's `traverse<kTrain>` in `CpuEngine`, `RefSolver` and `HybridSolver` (no kernel change [R-eng §2.8]); `set_locks` with combo masks and all-runout locks; EV-aware redistribution helper (Pio 2.0 slider semantics); lock-aware stop rule (per-player BR, iteration / time caps); isomorphism-conflict detection with a rebuild offer; ordering test for CPU writes vs the next Metal command buffer (hazard-untracked buffers) | v0.3 | E1, E2, E3 | 1.25 |
+| E9 | Runouts, outline, line frequency (**done 2026-12-06**, `v02_e9.md`) | `runouts()` (first decision below each next card: range mix, EV, equity; isomorphic cards queried via E3; joint-reach-weighted average row); runout templates `D*`; `outline()` and `spot_outline()` (for the tree editor); **line frequency** (`kLineFreq`, for U10's overlay); `Capabilities.runouts` true | v0.2 | E2, E3 | 0.75 |
+| E10 | Node locking (moved to v0.2, 2026-12-06/07, decision 11) | regret fix-up after each traverser's `traverse<kTrain>` in `CpuEngine`, `RefSolver` and `HybridSolver` (no kernel change [R-eng §2.8]); `set_locks` with combo masks and all-runout locks; EV-aware redistribution helper (Pio 2.0 slider semantics); lock-aware stop rule (per-player BR, iteration / time caps); isomorphism-conflict detection with a rebuild offer; ordering test for CPU writes vs the next Metal command buffer (hazard-untracked buffers) | v0.2 | E1, E2, E3 | 1.25 |
 | E11 | UPI-like interpreter | `gs::upi::Interpreter` over `gs::api`; `gsupi` CLI (+ `wait_progress`); Pio hand order (sorted by the higher card) and node-id conversion; core command subset [R-eng §2.9] | v0.3 | E5 (+ E7b, E8, E10 for their commands) | 1.0 |
 | E12 | Small saves + lazy model | No rivers / No turns with on-demand re-solve of dropped streets; strategy-only `SolutionModel` with a standalone value evaluator (~1/4–1/8 of the arena; the DB browsing path) | v0.3 | E2, E7b | 1.5 |
 | E13 | Subtree re-solve + rounding | "Solve Subtree from Here…" (new spot from the node's reach, pot, stacks, `start.committed`; Pio's subtree configs [Pio S19]); strategy rounding to 0/25/50/75/100 with the EV cost via `set_average_strategy` + `best_response_values` | v0.3 | E2, E4, E7b | 1.0 |
-| E14 | Suite core extras | Waugh-style canonicalizer; texture tags; 1,755-flop multiplicity weights; `spot_key_v = 2` (canonical boards) computed by an index rescan; nothing stored outside the index changes, because favorites and links hold `SolutionID`s (D36) | v0.4 | – | 1.0 |
+| E14 | Suite core extras (**done 2026-12-06**, `e14_canon.md`) | Waugh-style multi-round canonicalizer (`src/canon/`); board-set texture tags and street-transition tags; 1,755-flop multiplicity weights; `spot_key` v2 (`gs::api::spot_key_v2`, canonical boards; Store rescan integration deferred to open issue 2 of `v02_wave_a.md`); nothing stored outside the index changes, because favorites and links hold `SolutionID`s (D36) | v0.4 (done early) | – | 1.0 |
 
-Engine totals: **v0.1 3.75** (E1 0.75, E2 0.75, E3 0.5, E4 0.5, E5 0.5, E7a 0.75), v0.2 4.0 (E2b, E6, E7b,
-E8, E9), v0.3 4.75, v0.4 1.0 cycles. The v0.1 engine sizes are smaller than revision 1's because scope moved
-out (outline, runout templates, matchups, in-run value refresh, build cancellation, the CLI wait) and the
-facade bodies are written by the package that owns the behaviour, not by a separate wrapper package; save
-and load (0.75) moved in.
+Engine totals: **v0.1 3.75** pre-decision (5.5 with E4+0.25, E4b 0.5, E15 1.0; all done), **v0.2 5.25 + E7c**
+(E2b 0.25, E6 1.0 done, E7b 0.75 done, E7c TBD, E8 1.25, E9 0.75 done, E10 1.25 moved from v0.3), **v0.3 3.5**
+(E11 1.0, E12 1.5, E13 1.0), **v0.4 1.0** (E14, done). The v0.1 engine sizes are smaller than revision 1's
+because scope moved out (outline, runout templates, matchups, in-run value refresh, build cancellation, the
+CLI wait) and the facade bodies are written by the package that owns the behaviour, not by a separate wrapper
+package; save and load (0.75) moved in.
 
 Engine WPs must leave the PoC numbers unchanged when GUI features are unused (`bench/solve` before/after),
 and keep `gs::api` std-only.
@@ -1645,8 +1705,8 @@ and keep `gs::api` std-only.
 | `NodeHeaderSnapshot`, `NodeSnapshot`, `ChanceSnapshot`, `RunoutSnapshot`, `TreeOutlineSnapshot` | Swift mirrors of C1 | produced by any `SolutionSource` |
 | `ProgressSnapshot` | state, iteration, elapsed, **named metrics**, primary-metric trace, log | MCCFR engines publish e.g. `avg_regret`, `samples` |
 | `SpotSpec` | Codable `gs.spot/1` | engine-neutral; tree is a tagged union |
-| `GameSpec`, `SpotKey`, `SolutionID`, `Provenance` | game rules; `SpotKey` = (`spot_key_v`, hash): v1 hashes the normalized spot, v2 (E14) the canonical-board spot, engine options excluded; `SolutionID` = UUIDv7 per solve | game / spot / solution kept separate [R-ui §4.1]; SpotKey is an index column only, so its version can change by rescan |
-| `FilterSet` | made / draw categories, high / low suits, actions, equity range, exact combo, texture (reports) | Codable, encodable into deep links; same type in both apps |
+| `GameSpec`, `SpotKey`, `SolutionID`, `Provenance` | game rules; `SpotKey` = (`spot_key_v`, hash): v1 hashes the normalized spot, v2 (E14, `e14_canon.md §5`) the canonical-board spot, engine options excluded; `SolutionID` = UUIDv7 drawn **per save** (`JobCore::save`), with lineage via `provenance.parent_solution_id` (W1, `gui_contracts.md §4.6`) | game / spot / solution kept separate [R-ui §4.1]; SpotKey is an index column only, so its version can change by rescan |
+| `FilterSet` | made / draw categories, high / low suits, actions, equity range, exact combo, `texture` (reports: E14 order-free board-set tags from `gs::api::board_texture` — suitedness `monotone`/`four-flush`/`three-flush`/`double-suited`/`two-tone`/`rainbow`, pairedness `quads`/`full-house`/`trips`/`two-pair`/`paired`/`unpaired`, connectedness `highly-connected`/`connected`/`semi-connected`/`disconnected`, high-card `a-high`..`low`, wetness `dry`/`medium`/`wet`, board-set flags `flush-possible`/`four-to-flush`/`flush-draw`/`straight-possible`/`four-to-straight`/`straight-on-board`; street-ordered transitions `turn-*`/`river-*` from `gs::api::board_transitions`; `e14_canon.md §4`) | Codable, encodable into deep links; same type in both apps |
 | `ViewState` | tab, view mode, grid selection (`actor` \| `all` \| seat index), units, `FilterSet`, dock tab | compact query string; never encodes "OOP"/"IP" |
 | `Capabilities` | exactValues, exploitability, nodeLocking, treeEditing, resumable, isomorphism, runouts, multiway, preflop, saveModes | UI enables / hides by capability, never by engine id |
 | `EngineOptions`, `TreeEstimate` | generic fields (engine id, threads, performance; bytes, fits, per-street counts as `[Street: (decisions, boards)]`) + engine JSON (`engine_json`, `details_json`) | the HU calculation column decodes its own JSON (backend, isomorphism, GPU limits) (D37) |
@@ -1773,16 +1833,16 @@ changes go first as a small PR to the contract, then dependants rebase.
 
 | ID | Contract | Artifact | Owner | Consumers | Verified by |
 |---|---|---|---|---|---|
-| C1 | Facade API v1 | `include/gpusolver/api/{types,engine,poker}.hpp` (as §3.3, compilable, with friend factories) + stub library returning fixtures | W0 | E1–E5, E7a, SolverKit | a Swift 6 smoke target that **calls** every factory (`job_create`, `solution()`, `solution_open`, `probe_solution`; `store_open` stub), `navigate`, `cancel_before`, and copies a vector through `__dataUnsafe` (not only `import`); hygiene + noexcept checks |
-| C2 | Spot schema | `schemas/gs.spot.v1.json`, `gs.spotdoc.v1.json`, golden `examples/*.ispot` (S3/S4 QsJh2h, S3 QsJh2d), list of diagnostic pointers, reserved `rules` kind, `start.committed`, reserved `allin_threshold_pct_stack` | W0 | E4, SpotSetupFeature, Library | C++ parser and Swift Codable round-trip the goldens byte-identically after canonicalization |
-| C3 | Swift core | `SuiteCore` types (§5.1) and protocols (§3.4), `SolverError` | W0 | every Swift module | `swift build`; `MockEngine` conforms |
-| C4 | Node paths and links | `docs/design/node_paths.md`: grammar, display-suit rule, Pio-form mapping (`r:0:` prefix, cumulative amounts, cards), runout templates, deep-link and `ViewState` grammar | W0 | E3, E11, SuiteCore, Library | `tests/fixtures/path/*` vectors (path → resolved path + permutation; Pio ↔ canonical) in C++ and Swift |
-| C5 | NodeView semantics | units (chips relative to the spot root), EV convention, 1326 order, `present`, stale / estimated flags, per-action EV, real vs combo frequency | W0 (text) + E2 (numbers) | U4a, U4b, E7a, HandMath | numeric fixtures from a small river spot solved by `RefSolver` |
-| C6 | Presentation spec | `docs/design/gui_presentation.md`: palette (§2.13), buckets, number formats, cell anatomy, band order | W0 | PokerUI, features | snapshot tests |
-| C7 | Fixtures | `apps/mac/Fixtures/README.md`: JSON for NodeView / ChanceView / Line / Progress mirroring C1; hand-written seeds, replaced by `tools/dump_fixtures` output | W0, then E5 | Mocks, UI tests, previews | fixtures decode in Swift; dumper output validates |
-| C8 | Internal `JobCore` | C++ interface between worker and facade: state machine of §2.3 (Build allocates, D34; `solution()` per state), command / query queue API with the watermark, value-pass request, iso resolver, save hook | W0 | E1, E2, E3, E7a ↔ E5 | E5 compiles and passes against stubs; a state-machine table test shared by E1 and U3's `JobModel` |
-| C9 | Solution file | `docs/design/gsol_format.md` (`gs.sol/1`): magic, header JSON, section table, required sections (tree, strategy, summary/root) and the optional ones of §3.8 with their encodings | **W0** | E7a, E7b, E12, Library, Study | a golden small file written by a hand-made writer in W0, read back by E7a; E7a's writer output equals it byte for byte on the same input |
-| C11 | Library index | SQLite schema (`spots`, `solutions`, `nodes`, `tags`; `spot_key_v` column) | W1 | E7b, U5, Study | rescan of a folder of golden files gives the expected rows |
+| C1 | Facade API v1 | `include/gpusolver/api/{types,engine,poker}.hpp` (as §3.3, compilable, with friend factories) + stub library returning fixtures; **v0.2 additions frozen by W1** (`gui_contracts.md §4`, implemented by E6/E9/E7b); additive `threads.hpp` (S1) and `canon.hpp` (E14) | W0, W1 | E1–E5, E6, E7a/b, E9, E14, app core | hygiene + noexcept checks (`gpusolver_api_header_check_*`, `gpusolver_api_noexcept_check`) and facade tests |
+| C2 | Spot schema | `schemas/gs.spot.v1.json`, `gs.spotdoc.v1.json`, golden `examples/*.ispot` (S3/S4 QsJh2h, S3 QsJh2d), list of diagnostic pointers, reserved `rules` kind, `start.committed`, `allin_threshold_pct_stack`; **`tree.edits` ops reserved by W1** (`gui_contracts.md §4.7`) | W0, W1 | E4, E8, SpotSetupFeature, Library | C++ parser and schema validator (`tools/schemas/validate.py`) round-trip goldens and validate `tree.edits` |
+| C3 | Swift core | `SuiteCore` types (§5.1) and protocols (§3.4), `SolverError` (replaced by C3′ `src/app/` in R3.2, `gui_contracts.md §2`) | W0 | every UI module | `gpusolver_app_tests`, `gpusolver_app_include_check` |
+| C4 | Node paths and links | `docs/design/node_paths.md`: grammar, display-suit rule, Pio-form mapping (`r:0:` prefix, cumulative amounts, cards), runout templates, deep-link and `ViewState` grammar | W0 | E3, E11, app core, Library | `tests/fixtures/path/*` vectors (path → resolved path + permutation; Pio ↔ canonical) |
+| C5 | NodeView semantics | units (chips relative to the spot root), EV convention, 1326 order, `present`, stale / estimated flags, per-action EV, real vs combo frequency | W0 (text) + E2 (numbers) | U4a, U4b, E7a/b, HandMath | numeric fixtures from a small river spot solved by `RefSolver` |
+| C6 | Presentation spec | `docs/design/gui_presentation.md`: palette (§2.13; to be replaced by UX sprint token sheet, decision 12), buckets, number formats, cell anatomy, band order | W0 | components, features | component and gate tests |
+| C7 | Fixtures | `tests/fixtures/api/README.md`: JSON for NodeView / ChanceView / Line / Progress mirroring C1, dumped by `tools/dump_fixtures`; **v0.2 seeds and category vectors added by W1** (`gui_contracts.md §4.8`), E6 real categories fixture and E9 live queries | W0, E5, W1 | Mocks, UI tests, previews | CI fixture reproduction check (`dump_fixtures` diff) |
+| C8 | Internal `JobCore` | C++ interface between worker and facade: state machine of §2.3 (Build allocates, D34; `solution()` per state), command / query queue API with the watermark, value-pass request, iso resolver, save hook | W0 | E1, E2, E3, E7a/b ↔ E5 | state-machine table test shared by `JobCore` and `JobModel` |
+| C9 | Solution file | `docs/design/gsol_format.md` (`gs.sol/1`): magic, header JSON, section table, required sections (tree, strategy, summary/root) and the optional ones of §3.8 with their encodings | **W0** | E7a, E7b, E12, Library, Study | golden files read back and reproduced byte for byte; E7b Full/optional sections tested |
+| C11 | Library index | **Frozen by W1** (`gui_contracts.md §4.6`, `schemas/gs.index.v1.sql`, `schemas/gs.store.v1.json`); **implemented by E7b** (`v02_e7b.md`, `src/store/`) | W1 | E7b, U5, Study | `gpusolver_index_schema`, `test_store.cpp`, `validate.py` |
 | C10 | PokerUI component APIs | public initializers of §5.2 components | U2 | U3, U4a, U4b, later features | previews on `MockSolution` |
 
 ### 6.2 v0.1: Pio-familiar solve, browse, save and reopen one spot (single grid)
@@ -1812,11 +1872,12 @@ registry UI and multi-seat layouts are not built until v0.2+.
 | U3 | `gui/u3-treebuild` | Tab 1 (§2.3–2.4 v0.1): range fields with live parse, previews, range editor sheet (v0.1 scope), **Ranges folder: Load ▾ / Save over `Library/Ranges/` (plain `.txt`)**, board picker, size grid with diagnostics, options, built-in templates, live estimate block, Build / Go / Stop state machine (C8 table), stats, log, sparkline, config copy / paste, stale bar, undo | U1, U2 / E5 for real data | C2, C3, C6, C8, C10 | 1.0 |
 | U4a | `gui/u4a-navigation` | Browser frame and navigation (§2.5, §2.8): `BrowserModel`, line view with frequencies (cut on re-branch), node field (Pio / canonical), history with snapshots, card picker, vertical browsing (⌘ / ⇧⌘ arrows), 1–9 / ⌫ / ⌥⌘↑ keys, progress-bar-and-dim rule; **files**: Save Solution sheet (Standard), browse-mode window for an opened `.isol` (probe, memory line, read-only Tree tab, Edit Spot as New) | U1, U2 / E5 | C3, C4, C9, C10 | 0.75 |
 | U4b | `gui/u4b-views` | Browser content (§2.6–2.7): grid area and view column (Strategy, Strategy+EV, EV, Equity, Range), grid player Actor / OOP / IP, units toggle, action summary (+ click filter, cut-list item 1), combo detail with suit matrix and ⌥ freeze, node values panel with "values @ it N" and Refresh, Log dock tab, context menus on cells | U1, U2 / E5; U4a's `BrowserModel` surface (frozen in C3) | C3, C5, C6, C10 | 0.75 |
-| I1 | `gui/i1-integration` | real engine in U3/U4a/U4b; end-to-end S3 and S4; **G-QoS gate** (§3.6) and latency numbers measured and recorded in docs/design/gui.md; error paths (no Metal, out of memory, invalid ranges, corrupt `.isol`); About box; `.app` packaging and signing; smoke script (build S3, solve to 1%, browse a turn node through an isomorphic card, save Standard, quit, reopen, compare root EV with `bench/solve`) | all above | – | 0.5 |
+| I1 | `s3/a` (done), `s3/b` (next) | **S3a done 2026-12-06 (`gui_s3a.md`):** error paths (no GPU fallback, OOM preflight `> 70%` / `> 95%` + runtime `std::bad_alloc`, invalid ranges/spots, corrupt `.isol`), About box with full verbatim third-party notices (SQLite added in wave A `f6e0097`), portable macOS `.app`/`.zip` (ad-hoc signed by default, `notarize.sh`) and Linux `.tar.gz` packaging, CI package upload and verification, `slint_timer_bug.md`. **S3b remaining:** end-to-end S3/S4 performance & latency measurements, memory/FPS benchmarks, G-QoS gate on macOS and Linux | all above | – | 0.5 |
 
 **Status (Slint, R3.4).** U1 and U2 became S1. U3, U4a and U4b were built in S2 (`s2/u3`, `s2/u4a`,
 `s2/u4b`) and integrated on 2026-12-06 (gui_s2_integration.md), with E5's remainder done in U4a: the live
-engine navigates through `src/nav` (isomorphic cards, Pio ids, `action_freq_real`, EQR). I1 is S3.
+engine navigates through `src/nav` (isomorphic cards, Pio ids, `action_freq_real`, EQR). I1 split into S3a
+(**done 2026-12-06**, `gui_s3a.md`) and S3b (measurements / G-QoS, next).
 
 **v0.1 total ≈ 10.5 cycles of work after the 2026-12-05 decisions** (+0.25 Pio threshold and config text in E4, +0.5 E4b, +1.0 E15 rake, all parallel engine work in Wave 1 off the critical path, so elapsed time stays ≈ 3 cycles). The pre-decision breakdown was 8.75: engine 3.75 (E1 0.75, E2 0.75, E3 0.5, E4 0.5, E5 0.5, E7a 0.75), UI
 3.75 (U1 0.5, U2 0.75, U3 1.0, U4a 0.75, U4b 0.75), contracts and integration 1.25 (W0 0.75, I1 0.5).
@@ -1864,7 +1925,9 @@ Wave 3 : I1 (real engine, gates, packaging)                                     
 - **Latency** (measured in I1 and recorded): stopped or loaded navigation ≤ 50 ms end to end; running
   navigation p95 S3 ≤ 0.2 s and S4 ≤ 0.4 s without a value refresh, S4 ≤ 0.7 s with one; a burst of 10 ⌘↓
   on S4 settles ≤ 0.4 s after the last press.
-- G-QoS passed (or the fallback chosen per §3.6) with ≥ 3 runs per configuration, recorded.
+- G-QoS passed (or the fallback chosen per §3.6), recorded (measurement policy updated 2026-12-06/07, decision
+  14 / D43: one run per configuration by default; repeated / interleaved runs only when close to a threshold,
+  on a failure or disturbed run, or when a regression is suspected).
 - Splitter positions survive relaunch; the menu bar has no repeated key equivalents (`MenuAudit`).
 - No feature module imports `SolverKit`; no exception can cross the facade (fuzz test green, including
   corrupt `.isol` files).
@@ -1876,44 +1939,53 @@ Wave 3 : I1 (real engine, gates, packaging)                                     
 
 | WP | Branch | Content | Depends | Contracts | Size |
 |---|---|---|---|---|---|
-| W1 | `gui/w1-contracts-v02` | C11 (index); C1 additions (categories, runouts, outline, Store bodies, browse-only open mode); C2 additions (`tree.edits`); C7 additions; `CategoryDefs` names and ids | v0.1 merged | C1+, C2+, C7+, C11 | 0.25 |
+| W1 | `v02/w1` (**done 2026-12-06**, `v02_w1.md`) | C11 (index); C1 additions (categories, runouts, outline, Store bodies, browse-only open mode); C2 additions (`tree.edits`); C7 additions; `CategoryDefs` names and ids | v0.1 merged | C1+, C2+, C7+, C11 | 0.25 |
 | E2b | `gui/e2b-values` | §4 E2b | W1 | C5+ | 0.25 |
-| E7b | `gui/e7b-gsol-full` | §4 E7b | W1 | C9 (optional sections), C11 | 0.75 |
-| E6 | `gui/e6-categories` | §4 E6 | W1 | C1+ | 1.0 |
+| E7b | `v02/e7b` (**done 2026-12-06**, `v02_e7b.md`) | §4 E7b (Full saves, cpu continuing, optional sections, per-node values on open, browse-only arena, SQLite `Store`) | W1 | C9 (optional sections), C11 | 0.75 |
+| E7c | TBD (added 2026-12-06/07, decision 11) | §4 E7c: hybrid continuation of Full saves (incl. `JobCore` warm-up check fix), public `Solution::save` / Save As, `JobCore` `build_from_file` errors via `Progress` (saved iteration at Ready already fixed in `6114d2f`) | E7b | C1+, C8 | TBD |
+| E6 | `v02/e6` (**done 2026-12-06**, `v02_e6.md`) | §4 E6 (acceptance: all 38 `tests/fixtures/categories/vectors.json` + brute-force cross-check) | W1 | C1+ | 1.0 |
 | E8 | `gui/e8-treeedits` | §4 E8 | W1 | C2+ | 1.25 |
-| E9 | `gui/e9-runouts` | §4 E9 | W1 | C1+ | 0.75 |
+| E9 | `v02/e9` (**done 2026-12-06**, `v02_e9.md`) | §4 E9 (acceptance: `tests/api/test_api_e9.cpp` against `tools/dump_fixtures/compose_v02.cpp`; unblocks U9 and U10, though U9 still needs E8 for edits) | W1 | C1+ | 0.75 |
+| E10 | `gui/e10-nodelock` (moved from v0.3, 2026-12-06/07, decision 11) | §4 E10 (node locking engine: regret fix-up, `set_locks`, EV-aware redistribution helper, lock-aware stop rule, isomorphism-conflict detection) | E1, E2, E3 | C1+ | 1.25 |
 | U5 | `gui/u5-library` | Save Full; Library window over `Store`; favorites (⌘D, `SolutionID`-based, D36) and `isolver://` links with `DeepLinkRouter`; registry parking | W1 / E7b | C4, C9, C11 | 0.75 |
 | U6 | `gui/u6-rangeeditor` | full range editor (§2.4 v0.2): library tree, suit sub-grid with pins and locks, From–To slider, Swap, paste importer (incl. GTO+ bracket weights) | W1 | C3 | 1.0 |
-| U7 | `gui/u7-explorer` | Range Explorer (Made / Draws / Breakdown), `FilterSet` UI and codec, Combos table, Ranges panel with EquityChart, CSV / clipboard export, **grid image export** (File ▸ Export ▸ Grid Image…, `ImageRenderer`), copy range per action, size grouping (All / Bucket / Simple) | W1 / E6 | C1+, C3 | 1.25 |
+| U7 | `gui/u7-explorer` | Range Explorer (Made / Draws / Breakdown), `FilterSet` UI and codec, Combos table, Ranges panel with EquityChart, CSV / clipboard export, **grid image export** (File ▸ Export ▸ Grid Image…), copy range per action, size grouping (All / Bucket / Simple) | W1 / E6 | C1+, C3 | 1.25 |
 | U8 | `gui/u8-layout` | double grid (Both), per-grid view modes, adaptive large / small layouts, splitters per layout, panel toggles | v0.1 | C6 | 0.75 |
 | U9 | `gui/u9-treeeditor` | Tree editor sheet (§2.11), Pio options in Tab 1 | W1 / E8, E9 (outline) | C2+ | 1.0 |
 | U10 | `gui/u10-runouts` | Runouts panel (⇧⌘H), card-picker colouring, optional runout strip, **line frequency overlay** (View ▸ Line Frequency Overlay) | W1 / E9 | C1+ | 0.5 |
 | U15 | `gui/u15-browser-extras` | items moved out of v0.1: EQR and Compare EV views, real-frequency toggle (E2b), full-height and opacity cell fills (after checklist item 2), line memory (D15), `NodeCache` + prefetch (D8), auto-refresh while solving | v0.1 / E2b | C5+, C6 | 0.75 |
 
-**v0.2 total ≈ 10.25 cycles** (engine 4.0, UI 6.0, contracts 0.25). Order: W1 → {E2b, E6, E7b, E8, E9, U6,
-U8} → {U5 (E7b), U7 (E6), U9 (E8, E9), U10 (E9), U15 (E2b)}. Critical path ≈ W1 0.25 → E8 1.25 → U9 1.0 ≈
-2.5 elapsed.
+**v0.2 total ≈ 11.5 cycles + E7c** (engine `5.25 + E7c`, UI `6.0`, contracts `0.25`; wave A — W1, E6, E7b, E9,
+2.75 cycles — is integrated in `v02_wave_a.md`, 2026-12-06). Remaining engine work: E2b, E7c, E8, E10 (plus
+wave A follow-ups `summary/categories` and `Store` indexing of `spot_key` v2 / textures). Unblocked UI work:
+U5, U6, U7, U8, U10 (U9 still needs E8; U15 still needs E2b). Critical path from here ≈ E8 1.25 → U9 1.0 ≈
+2.25 elapsed (U5–U10 parallel once UX sprint tokens are in place).
 
-**v0.2 acceptance:** save Full and continue solving after reopening; a v0.1 Standard file opens unchanged
-and gains optional summaries when re-saved; opening a Standard file with the browse-only arena uses at least
-30% less memory than v0.1 (or E7b documents why the flag was dropped); library index rebuilds from folders;
+**v0.2 acceptance:** save Full (f32; decision 10 / D39) and continue solving after reopening (cpu done in E7b;
+hybrid in E7c); a v0.1 Standard file opens unchanged and gains optional summaries when re-saved; opening a
+Standard file with the browse-only arena meets the ≥ 30% memory criterion (**accepted 2026-12-06/07**,
+decision 9 / D38: −48% accounted/committed memory on S3, 0% RSS); library index rebuilds from folders;
 favorites and links survive moving the Library folder (they resolve by `SolutionID`); double grid and small
-layout; Range Explorer categories match a hand-written board suite; tree edits with an empty list reproduce
-v0.1 trees bit for bit; runouts panel equals per-card node queries; EQR and Compare EV views.
+layout; Range Explorer categories match `tests/fixtures/categories/vectors.json` (done in E6); tree edits
+with an empty list reproduce v0.1 trees bit for bit; runouts panel equals per-card node queries
+(`tests/api/test_api_e9.cpp`, done in E9); E10 node locking engine passes regret fix-up, lock-aware stop and
+isomorphism-conflict checks; EQR and Compare EV views.
 
 ### 6.4 v0.3 and later
 
 | WP | Content | Depends | Size |
 |---|---|---|---|
-| E10 + U11 | Node locking engine + Pio 2.0-style Node Locking window, Compare Nodes (before / after) | v0.2 | 1.25 + 1.5 |
+| U11 | Pio 2.0-style Node Locking window, Compare Nodes (before / after) (engine E10 moved to v0.2, decision 11) | E10 (v0.2) | 1.5 |
 | E11 + U12 | UPI interpreter, `gsupi` CLI, Console window | v0.2 | 1.0 + 0.5 |
 | E12 | No rivers / No turns saves with on-demand re-solve; strategy-only `SolutionModel` | E7b | 1.5 |
 | E13 + U13 | Solve Subtree from Here…; Round Strategies… with EV cost | E7b | 1.0 + 0.5 |
 | U14 | Job Queue window (boards × template, dry run, overnight batches) and Blockers panel | E7b, E11 | 1.0 |
 
-**v0.3 ≈ 8.25 cycles.** **v0.4+ (suite, rough):** E14 canonicalizer, textures and flop weights ≈ 1; Study
-module (library source, spot selector, aggregate reports, compare reports) ≈ 3–4; first MCCFR engine with a
-`rules` spot editor: its own plan (PLAN §10); optional XPC engine process ≈ 1.
+**v0.3 ≈ 7.0 cycles** (engine 3.5, UI 3.5; was 8.25 before moving E10's 1.25 to v0.2). **v0.4+ (suite,
+rough):** E14 canonicalizer, textures, 1,755-flop weights and `spot_key` v2 (**done 2026-12-06**, 1.0,
+`e14_canon.md`); Study module (library source, spot selector, aggregate reports, compare reports) ≈ 3–4;
+first MCCFR engine with a `rules` spot editor: its own plan (PLAN §10, `preflop_scope.md`, followed by PLO
+after M0–M5 per `plo_scope.md`); optional XPC engine process ≈ 1.
 
 ### 6.5 Rules for work packages
 
@@ -1933,7 +2005,7 @@ module (library source, spot selector, aggregate reports, compare reports) ≈ 3
 |---|---|---|---|
 | R1 | **Unverified Pio details** ([GK]: band order, fill vs opacity, button set, hotkeys, two-chance-node browsing). A "faithful" UI that is subtly wrong feels worse | high / medium | checklist §2.14 settled from web screenshots and videos in W0 (decision 1); every such default behind a setting; v0.1 ships one cell-fill mode, so a wrong guess there is a one-setting fix |
 | R2 | **Query latency while solving big spots**: one batch plus an optional value pass (S4: ≤ ~0.3 s per navigation, ≤ ~0.6 s with a value refresh; §3.6) | certain / medium | one round trip per navigation (D35); cancellation watermark so bursts cost one wait (D7); dimmed previous grid + progress bar after 150 ms; values at Stop and on request only in v0.1; cache and prefetch when stopped (v0.2); filters in Swift; I1 latency acceptance numbers |
-| R3 | **UI stutter while solving** | low / high | workers one QoS level below the main thread on all cores (decision 2); the G-QoS verification test with ≥ 3 runs; a failure is a bug, not a trade-off |
+| R3 | **UI stutter while solving** | low / high | workers one QoS level below the main thread on all cores (decision 2); the G-QoS verification test (one run by default, repeated only near a threshold or on disturbance: decision 14 / D43); a failure is a bug, not a trade-off |
 | R4 | **Swift/C++ interop fragility** (Swift 6.4 newer than its docs; exceptions abort) | medium / high | std-only `noexcept` facade, hygiene and noexcept checks, fuzzing; W0 smoke import from day one; Objective-C++ fallback inside SolverKit |
 | R5 | **Memory**: 2–19 GiB arenas across windows; swapping; **opening a saved S4 solution allocates a full 12–15 GiB arena in v0.1** | medium / high | estimate gates and `probe_solution` preflight, registry budget counting loaded solutions, one solving job, pressure stop; browse-only arena (v0.2, E7b) and strategy-only model (v0.3, E12) shrink loads; parking from v0.2 |
 | R6 | **Our numbers differ from Pio's** (inner-node EV convention, SPR vs % stack thresholds, raise-size meaning, combo vs real frequency) | medium / medium | C5 pins the conventions; honest labels; Help ▸ What the Numbers Mean; Pio threshold field reserved in C2; Q3 |
@@ -1960,8 +2032,10 @@ Revision 3's open questions are in R3.5. None of revision 2's is open: Q1–Q5 w
 
 Decided here and not asked again (reverse any of them if you disagree): one app for the whole suite (D1);
 Go / Stop without Pause (D3); ⌘+arrows for vertical browsing (D9); visible library folders in
-`~/Documents/iSolver` with a rebuildable index (D21); Classic Pio-like colours by default (D31); range
-painting in v0.1 (third on the cut list); Standard save and open in v0.1 (D33); Build allocates (D34).
+`~/Documents/iSolver` with a rebuildable index (D21); Pio-consistent colours and light theme default via the
+UX sprint (decision 12 / D41, superseding D31); range painting in v0.1 (third on the cut list); Standard save
+and open in v0.1 (D33); Build allocates (D34). Later decisions (2026-12-06/07): D38–D43 and decisions 9–15
+under Revision 3.
 
 ---
 
@@ -2110,7 +2184,7 @@ Recorded by `gui/e1e2-session`.
 | # | Area | Deviation | Reason |
 |---|---|---|---|
 | E1-1 | Progress metrics (§3.6, nodeview.md §5) | `ev_seat0/1` come from the last **value pass** (their `at_iteration` = `values_iteration`), not from every measurement; exploitability and MES from a best response cached per iteration. The final measurement after Stop / Finish follows the pass, so finished jobs report EVs of the last iteration | an EV per measurement would cost one extra average-profile traversal every check; JobCore now keeps a metric's non-zero `at_iteration` |
-| E1-2 | Exploitability schedule (§3.6) | Near the target (≤ 1.5 × target) JobCore measures after every batch only while measurements have used ≤ 10% of the run time (`measure_budget`); `elapsed_s` and `max_seconds` include measurement time; `eta_s` from a power-law fit of the trace | bench's per-iteration rule would spend ~50% of the time in best responses near the target on S4; the UI clock must be wall time |
+| E1-2 | Exploitability schedule (§3.6) | Near the target (≤ 1.5 × target) JobCore measures only while measurements have used ≤ 10% of the run time (`measure_budget`) **and** once the predicted check is due (`JobCoreOptions::predict_checks`, default true, `src/session/check_schedule.hpp`; `eng_gpu_br.md`); a time-sized batch near the target ends at that predicted check so it cannot cross a DCFR 4^k restart. `elapsed_s` and `max_seconds` include measurement time; `eta_s` from a power-law fit of the trace | bench's per-iteration rule would spend ~50% of the time in best responses near the target on S4; the predicted schedule skips ~52% of checks without overshooting restarts; the UI clock must be wall time |
 | E1-3 | Metal submitter QoS (§3.6 Default row) | No engine change: the hybrid commits command buffers from the pool participant that reaches the GPU slice (running at the profile's QoS); Metal's own submission and completion threads are user-interactive, so they stay above a user-initiated pool | Metal owns those threads; raising a participant's QoS per command buffer would add a syscall per commit for no measured gain. G-QoS (I1) checks it with Metal System Trace |
 | E1-4 | Engine profiles | `Performance::kMax` = all cores at user-interactive (bench's setting) is kept as a third, hidden profile for benchmarking; Default = `kBalanced` | C1 already has the enum value; decision 2 has two user-visible profiles |
 | E1-5 | Interim spot adapter and queries | `HuBackend` takes an injectable `HuSpotCompiler`; E1 ships a minimal gs.spot/1 reader (Pio sizes: a bare number is % pot; thresholds default to 0 when absent; empty donk = the regular sizes; `raise_cap` applied as `max_raises` with `cap_mode` "limit"; other Pio options warned and ignored) and canonical-path-only queries (`hu_queries.cpp`). E4 and E3 replace them; E3 keeps `HuBackend::fill_values()` | E1/E2 need the real engine behind JobCore before E3 / E4 land; the seams avoid merge conflicts |
