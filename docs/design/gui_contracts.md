@@ -741,9 +741,21 @@ Additive C1 / gs.sol contract (`docs/design/v02_e8b_e10b.md`) reporting every in
   * `SizeSourceKind`: `kConfigBet` (`tree.sizes[street][seat].bet`), `kConfigRaise` (`tree.sizes[street][seat].raise`), `kConfigDonk` (`tree.sizes.donk[street]`), `kAfterRaiseBet` / `kAfterRaiseRaise` (`tree.one_size_after_raise`), `kAddAllIn` (`tree.add_allin` / per-seat `add_allin`), `kAddAllInSpr` (`tree.add_allin_spr`), `kAllInThreshold` (`tree.allin_threshold_pct_stack` promotion), `kForceAllInSpr` (`tree.force_allin_spr` promotion), `kRaiseCapAllIn` (`tree.cap_mode: "nl"` converting the last allowed bet/raise to all-in), `kEditAddSize` (`tree.edits[edit_index]` op `"add_size"`), `kEditReplaceSizes` (`tree.edits[edit_index]` op `"replace_sizes"`).
   * `SizeSource`: `{kind, street, seat, expr, merged, original_amount, edit_index, clamped_min}`.
     * `expr` preserves the trimmed size expression text as entered (e.g. `"52"`, `"e"`, `"3x"`, `"2.8x"`, `"100%"`; empty for rule-only sources such as `kAddAllIn` / `kAddAllInSpr` / `kAllInThreshold` / `kForceAllInSpr` / `kRaiseCapAllIn`).
+      The text is that of the spot document the tree was built from: as entered for a live build and in files
+      written since E8b (their `tree_provenance` section keeps it), but the normalized engine syntax (`"52%"`
+      for Pio `"52"`) when a tree is built from a normalized spot (`check_spot`'s `normalized_json`, the spot
+      stored in a `.isol`, as when `build_from_file` continues a file written before E8b; that continuation
+      reports and saves the rebuilt provenance as known). The kinds and amounts do not depend on the syntax.
+    * `original_amount` (street-to chips, at most the stack): for expression sources the amount after the
+      minimum clamp and before merging / all-in promotion; for `kAddAllIn`, `kAddAllInSpr` and `kRaiseCapAllIn`
+      the stack; `0` for `kAllInThreshold` / `kForceAllInSpr` (their expression source carries the amount).
     * `merged` is `true` when the candidate was merged into this action from a smaller candidate amount under `tree.merging` (`merging_threshold`), with `original_amount` holding the pre-merge (or pre-promotion) street-to chip amount in engine units.
     * `edit_index` is the 0-based index into `tree.edits` for `kEditAddSize`, `kEditReplaceSizes`, or a `kRaiseCapAllIn` triggered by a `raise_cap` edit (`-1` otherwise).
-    * `clamped_min` is `true` when the candidate was raised to `min_bet` / min-raise.
+    * `clamped_min` is `true` when the candidate was raised to `min_bet` / min-raise (also when that minimum is
+      the stack or more and the action is the all-in).
+  * A `replace_sizes` edit at a node replaces the provenance of the bet actions it keeps there (earlier sources at
+    that node, such as an `add_size` edit, are dropped: the replace alone keeps the action); a later `add_size`
+    of an existing amount adds its source.
   * `ActionProvenance`: `{SizeSourceVec sources; double merging_threshold = 0;}`. Multiple inputs (two expressions resolving to the same chips, merged expressions, an all-in rule plus an expression, or a duplicate `add_size` edit) all appear in `sources`. Non-bet actions (`Fold`, `Check`, `Call`) have empty `sources`.
 * **Exposure on `OutlineNode` (`OutlineNode::action_provenance`).**
   * Returned by `describe_tree`, `spot_outline`, live `Solution::outline`, and loaded `Solution::outline` (and core `describe_tree()` on `TreeNodeSummary::action_provenance`).
