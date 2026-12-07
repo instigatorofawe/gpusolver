@@ -422,5 +422,6 @@ TEST(api_poker_services) {
   SpotCheck sc = check_spot("{}");
   CHECK(!sc.status.ok());
   CHECK(sc.diagnostics[0].pointer == "/schema");
-  CHECK(classify_board({0, 1, 2}).status.code == Code::kUnsupported);
+  CHECK(classify_board({0, 1, 2}).status.ok());                                  // E6
+  CHECK(classify_board({0, 1}).status.code == Code::kInvalidArgument);
 }

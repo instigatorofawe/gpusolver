@@ -88,6 +88,11 @@ int main(int argc, char** argv) {
   write(dir, "line_X_B18_C_D8d_X.json", json::to_json(sol->line("X/B18/C/D8d/X")));
   q.path = "X/B99";
   write(dir, "nav_error_not_found.json", json::to_json(sol->navigate(q)));
+  // v0.2 (E6): kCategories at a turn node reached through an isomorphic card (categories in display suits).
+  NodeQuery cq;
+  cq.path = "X/B18/C/D8d";
+  cq.fields = kStrategy | kReach | kCategories;
+  write(dir, "v02_nav_categories_X_B18_C_D8d.json", json::to_json(sol->navigate(cq)));
 
   // v0.2 (W1, gui_contracts.md §4.8): the category table (real), and seeds composed from v0.1 queries
   // (tools/dump_fixtures/compose_v02.hpp) in the shapes E9 must answer.

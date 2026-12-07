@@ -21,6 +21,7 @@ JSON. They lived in `apps/mac/Fixtures` until the SwiftUI app was removed (2026-
 | `v02_runouts_X_B18_C_Dstar_X.json` | `RunoutReport` | v0.2 seed: every turn card after `X/B18/C`, target OOP's check; strategy, values, equity |
 | `v02_outline_root_d3.json` | `TreeOutline` | v0.2 seed: the template outline from the root, 3 levels (`D*` chance steps) |
 | `v02_nav_line_freq_X_B18_C_D8d_X.json` | `NavResult` | v0.2 seed: `kLineFreq`, `line_freq` on every header |
+| `v02_nav_categories_X_B18_C_D8d.json` | `NavResult` | v0.2 (E6, real classifier): `kCategories` at the turn node `X/B18/C/D8d` (`made_category`, `draw_flags` per combo, display suits) |
 
 The `v02_*` seeds are **composed** from v0.1 queries on the stub (`tools/dump_fixtures/compose_v02.cpp`: one
 `navigate` per card or line node), in the shapes E9's `runouts()`, `outline()` and `kLineFreq` must return

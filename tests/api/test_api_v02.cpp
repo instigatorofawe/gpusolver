@@ -1,7 +1,7 @@
 // W1: the v0.2 contract additions to C1 (docs/design/gui_contracts.md §4). Compile and link checks for every
 // new declaration, the category table and draw-class rule (implemented in W1), consistency of the E6 vectors
 // (tests/fixtures/categories) with the table, the stubs' answers until E6 / E7b / E9, and the shapes of the
-// C7 v0.2 seeds (tests/fixtures/api/v02_*.json, category_defs.json).
+// C7 v0.2 seeds (tests/fixtures/api/v02_*.json, category_defs.json). E6 implemented the classifier since.
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -198,10 +198,10 @@ TEST(api_v02_stubs) {
   CHECK(n.status.ok());
   CHECK(n.node.header.line_freq == -1.0);
   for (const NodeHeader& h : n.line) CHECK(h.line_freq == -1.0);
-  // Categories: the classifier is E6's.
+  // Categories: E6's classifier answers (tests/api/test_api_e6.cpp has the details).
   Categories c = classify_board({0, 1, 2});
-  CHECK(c.status.code == Code::kUnsupported);
-  CHECK(c.draw_class.empty());
+  CHECK(c.status.ok());
+  CHECK_EQ(c.draw_class.size(), size_t(kNumCombos));
 }
 
 TEST(api_v02_store_stub) {
