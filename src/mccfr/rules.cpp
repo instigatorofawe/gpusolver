@@ -48,6 +48,14 @@ size_t scan_positive(std::string_view s, double& v) {
   return i;
 }
 
+// The schema's seat id: ^[A-Za-z][A-Za-z0-9_+]{0,15}$ (no ':' or '/': C4 paths prefix steps with it).
+bool valid_seat_id(std::string_view id) {
+  const auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
+  if (id.empty() || id.size() > 16 || !letter(id[0])) return false;
+  return std::all_of(id.begin() + 1, id.end(),
+                     [&](char c) { return letter(c) || (c >= '0' && c <= '9') || c == '_' || c == '+'; });
+}
+
 std::string shortest(double v) {
   char buf[64];
   const auto r = std::to_chars(buf, buf + sizeof buf, v);
@@ -72,6 +80,13 @@ bool as_integer(const json& j, int64_t& out) {
     }
   }
   return false;
+}
+
+// obj[key] is the string v. Never throws (nlohmann's value(key, "") throws when the key holds another type).
+bool is_str(const json& obj, const char* key, std::string_view v) {
+  if (!obj.is_object()) return false;
+  const auto it = obj.find(key);
+  return it != obj.end() && it->is_string() && it->get_ref<const std::string&>() == v;
 }
 
 struct Reader {
@@ -101,9 +116,9 @@ struct Reader {
     }
     out = obj[key].get<double>();
   }
-  // A string or an array of strings (the schema wants an array for most; a single string is accepted).
-  bool strings(const json& j, const std::string& ptr, std::vector<std::string>& out) {
-    if (j.is_string()) {
+  // A non-empty array of strings; a single string too where the schema allows one (`facing` only).
+  bool strings(const json& j, const std::string& ptr, std::vector<std::string>& out, bool single_ok = false) {
+    if (single_ok && j.is_string()) {
       out.push_back(j.get<std::string>());
       return true;
     }
@@ -117,7 +132,9 @@ struct Reader {
       }
       return true;
     }
-    add(d, Diagnostic::kError, ptr, "expected a non-empty list of strings");
+    add(d, Diagnostic::kError, ptr,
+        single_ok ? "expected a string or a non-empty list of strings"
+                  : "expected a non-empty list of strings");
     return false;
   }
 };
@@ -146,7 +163,7 @@ void parse_when(const json& w, const std::string& ptr, When& out, Reader& rd) {
   rd.number(w, "eff_bb_gte", ptr, out.eff_bb_gte);
   if (w.contains("facing")) {
     std::vector<std::string> f;
-    if (rd.strings(w["facing"], ptr + "/facing", f))
+    if (rd.strings(w["facing"], ptr + "/facing", f, /*single_ok=*/true))
       for (size_t i = 0; i < f.size(); ++i) {
         int bit = -1;
         for (int k = 0; k < 4; ++k)
@@ -162,8 +179,7 @@ void parse_when(const json& w, const std::string& ptr, When& out, Reader& rd) {
   if (w.contains("position") && rd.strings(w["position"], ptr + "/position", out.position))
     for (size_t i = 0; i < out.position.size(); ++i)
       if (!is_canonical_position(out.position[i]))
-        add(rd.d, Diagnostic::kError,
-            ptr + "/position" + (w["position"].is_array() ? "/" + std::to_string(i) : ""),
+        add(rd.d, Diagnostic::kError, ptr + "/position/" + std::to_string(i),
             "unknown position `" + out.position[i] + "` (spot_v2.md §3)");
   if (w.contains("seat")) rd.strings(w["seat"], ptr + "/seat", out.seat);
   if (w.contains("ip_vs_aggressor")) {
@@ -367,7 +383,10 @@ Diagnostics validate(const RulesSpot& sp) {
         "the rule layer needs 2 to 10 seats (got " + std::to_string(n) + ")");
   if (sp.ids.size() != sp.stacks.size()) add(d, Diagnostic::kError, "/seats", "one id per seat");
   for (size_t i = 0; i < sp.ids.size(); ++i) {
-    if (sp.ids[i].empty()) add(d, Diagnostic::kError, "/seats/" + std::to_string(i) + "/id", "empty seat id");
+    if (!valid_seat_id(sp.ids[i]))
+      add(d, Diagnostic::kError, "/seats/" + std::to_string(i) + "/id",
+          "seat id `" + sp.ids[i] +
+              "`: a letter, then at most 15 letters, digits, _ or + (node paths use it)");
     for (size_t j = 0; j < i; ++j)
       if (sp.ids[i] == sp.ids[j])
         add(d, Diagnostic::kError, "/seats/" + std::to_string(i) + "/id",
@@ -426,19 +445,19 @@ ParsedSpot parse_rules_spot(std::string_view text) {
     return out;
   }
   std::string base;  // pointer prefix: "" for a spot, "/spot" inside a gs.spotdoc/2
-  if (doc.is_object() && doc.value("schema", "") == "gs.spotdoc/2" && doc.contains("spot")) {
+  if (is_str(doc, "schema", "gs.spotdoc/2") && doc.contains("spot")) {
     doc = json(doc["spot"]);
     base = "/spot";
   }
-  if (!doc.is_object() || !doc.contains("schema") || doc["schema"] != "gs.spot/2") {
+  if (!is_str(doc, "schema", "gs.spot/2")) {
     add(d, Diagnostic::kError, base + "/schema", "not a gs.spot/2 document");
     return out;
   }
-  if (!doc.contains("start") || !doc["start"].is_object() || doc["start"].value("street", "") != "preflop") {
+  if (!doc.contains("start") || !is_str(doc["start"], "street", "preflop")) {
     add(d, Diagnostic::kError, base + "/start/street", "the rule compiler needs a preflop-rooted spot");
     return out;
   }
-  if (!doc.contains("tree") || !doc["tree"].is_object() || doc["tree"].value("kind", "") != "rules") {
+  if (!doc.contains("tree") || !is_str(doc["tree"], "kind", "rules")) {
     add(d, Diagnostic::kError, base + "/tree/kind", "the rule compiler needs tree.kind \"rules\"");
     return out;
   }
@@ -459,12 +478,11 @@ ParsedSpot parse_rules_spot(std::string_view text) {
   rd.integer(g, "sb", gp, sp.sb, 0, kBig);
   if (g.contains("ante")) {
     const json& a = g["ante"];
-    const std::string mode = a.is_object() ? a.value("mode", "") : "";
-    if (mode == "none")
+    if (is_str(a, "mode", "none"))
       sp.ante_mode = AnteMode::kNone;
-    else if (mode == "each")
+    else if (is_str(a, "mode", "each"))
       sp.ante_mode = AnteMode::kEach;
-    else if (mode == "bb")
+    else if (is_str(a, "mode", "bb"))
       sp.ante_mode = AnteMode::kBb;
     else
       add(d, Diagnostic::kError, gp + "/ante/mode", "ante mode must be none, each or bb");

@@ -329,6 +329,35 @@ TEST(mccfr_rules_diagnostics) {
   // Only `check`: facing the blinds nothing is legal (the message names the path).
   const CompileResult none = compile_json(spot3(R"("preflop":[{"allow":["check"]}])"));
   CHECK(!none.ok && has(none.diagnostics, Diagnostic::kError, "/tree/preflop", "no legal action at -"));
+  // Wrong-typed members are diagnostics, never exceptions (nlohmann's value() would throw).
+  CHECK(has(diags(R"({"schema":5})"), Diagnostic::kError, "/schema"));
+  CHECK(has(diags(R"({"schema":"gs.spotdoc/2","spot":{"schema":"gs.spot/2","start":{"street":7}}})"),
+            Diagnostic::kError, "/spot/start/street"));
+  CHECK(has(diags(R"({"schema":"gs.spot/2","start":{"street":"preflop"},"tree":{"kind":3}})"),
+            Diagnostic::kError, "/tree/kind"));
+  {
+    json a = json::parse(spot3(pf));
+    a["game"]["ante"] = {{"mode", 1}, {"amount", 10}};
+    CHECK(has(diags(a.dump()), Diagnostic::kError, "/game/ante/mode"));
+  }
+  // Arrays where the schema wants arrays (a string `allow` would be a set of characters to the interpreter);
+  // `facing` may be a single string.
+  CHECK(has(diags(spot3(R"("preflop":[{"allow":"fold"}])")), Diagnostic::kError, "/tree/preflop/0/allow"));
+  CHECK(has(diags(spot3(R"("preflop":[{"when":{"position":"BTN"},"allow":["fold"]},{"allow":["fold"]}])")),
+            Diagnostic::kError, "/tree/preflop/0/when/position"));
+  CHECK(has(diags(spot3(R"("preflop":[{"when":{"seat":"BTN"},"allow":["fold"]},{"allow":["fold"]}])")),
+            Diagnostic::kError, "/tree/preflop/0/when/seat"));
+  CHECK(has(
+      diags(spot3(pf + R"(,"postflop":[{"when":{"pot_type":"srp"},"tree":{"kind":"sizes","sizes":{}}}])")),
+      Diagnostic::kError, "/tree/postflop/0/when/pot_type"));
+  CHECK(compile_json(spot3(R"("preflop":[{"when":{"facing":"limp"},"allow":["fold","check"]},)"
+                           R"({"allow":["fold","call","check"]}])"))
+            .ok);
+  // Seat ids follow the schema's pattern: node paths prefix steps with "<id>:".
+  for (const char* id : {"A:B", "A/B", "1A", "", "ABCDEFGHIJKLMNOPQ"})
+    CHECK(has(diags(spot3(pf, std::string(R"([{"id":")") + id + R"(","stack":100},{"id":"B","stack":100}])")),
+              Diagnostic::kError, "/seats/0/id", "a letter"));
+  CHECK(compile_json(spot3(pf, R"([{"id":"UTG+1","stack":100},{"id":"b_2","stack":100}])")).ok);
   // Too large for the node budget.
   CompileOptions tiny;
   tiny.max_nodes = 10;
