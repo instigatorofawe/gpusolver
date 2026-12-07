@@ -13,6 +13,10 @@ using namespace gs::app;
 
 TEST(app_settings_round_trip) {
   Settings s;
+  CHECK(s.appearance.theme == UiTheme::kPioLight);
+  CHECK(s.appearance.palette == PalettePreset::kPio);
+  CHECK(s.appearance.heat_palette == HeatScale::Palette::kPio);
+  s.appearance.theme = UiTheme::kDark;
   s.appearance.palette = PalettePreset::kColourBlind;
   s.appearance.shading = SizeShading::kRelative;
   s.appearance.palette_overrides["bet:75%"] = *Rgb::from_hex("#112233");
@@ -26,6 +30,10 @@ TEST(app_settings_round_trip) {
   const Settings t = Settings::from_json(s.to_json(), &err);
   CHECK(err.empty());
   CHECK(t == s);
+  // Unknown theme falls back to Pio Classic light default.
+  const Settings bad_theme = Settings::from_json(R"({"appearance":{"theme":"neon","palette":"classic"}})");
+  CHECK(bad_theme.appearance.theme == UiTheme::kPioLight);
+  CHECK(bad_theme.appearance.palette == PalettePreset::kClassic);
 }
 
 TEST(app_settings_lenient) {

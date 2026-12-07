@@ -374,7 +374,7 @@ TEST(app_views_heat_palettes) {
   CHECK(pio.palette == HeatScale::Palette::kPio && pio.kind == HeatScale::Kind::kSequential);
   CHECK_NEAR(pio.lower, 0, 1e-12);
   CHECK_NEAR(pio.upper, double(nav.node.header.pot), 1e-9);
-  CHECK(pio.color_at(0).hex() == "#C8302C" && pio.color_at(1).hex() == "#3A9A3E");
+  CHECK(pio.color_at(0).hex() == "#EC2627" && pio.color_at(1).hex() == "#2AB44C");
   const GridModel gp = build_grid(nav.node, o);
   const auto agg = class_grid(nav.node, gp.seat);
   for (int k = 0; k < kNumClasses; ++k)

@@ -55,7 +55,8 @@ const json& section(const json& j, const char* key) {
   return it != j.end() && it->is_object() ? *it : empty;
 }
 
-constexpr std::array<const char*, 2> kPresets = {"classic", "colour_blind"};
+constexpr std::array<const char*, 2> kThemes = {"pio-light", "dark"};
+constexpr std::array<const char*, 3> kPresets = {"classic", "colour_blind", "pio"};
 constexpr std::array<const char*, 2> kShading = {"absolute", "relative"};
 constexpr std::array<const char*, 2> kBandOrder = {"aggressive_first", "engine"};
 constexpr std::array<const char*, 3> kUnits = {"chips", "pct", "bb"};
@@ -119,7 +120,8 @@ std::string Settings::to_json() const {
   json j = {
       {"schema", kSchemaPrefix + std::to_string(kSettingsVersion)},
       {"appearance",
-       {{"palette", enum_name(appearance.palette, kPresets)},
+       {{"theme", enum_name(appearance.theme, kThemes)},
+        {"palette", enum_name(appearance.palette, kPresets)},
         {"shading", enum_name(appearance.shading, kShading)},
         {"band_order", enum_name(appearance.band_order, kBandOrder)},
         {"fill_by_weight", appearance.fill_by_weight},
@@ -175,6 +177,7 @@ Settings Settings::from_json(const std::string& text, std::string* error, LoadIn
   if (version > 0 && version < kSettingsVersion) j = json::parse(migrate_settings_json(j.dump()));
 
   const json& a = section(j, "appearance");
+  read_enum(a, "theme", s.appearance.theme, kThemes);
   read_enum(a, "palette", s.appearance.palette, kPresets);
   read_enum(a, "shading", s.appearance.shading, kShading);
   read_enum(a, "band_order", s.appearance.band_order, kBandOrder);

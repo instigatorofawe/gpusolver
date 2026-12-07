@@ -80,4 +80,110 @@ TEST(app_palette_heat_scale) {
   CHECK(s.upper > s.lower);
   CHECK(s.color_at(0).hex() == "#1B2A6B");
   CHECK(s.color_at(1).hex() == "#F2D33B");
+  // Pio EV/Equity 9-stop sampled ramp (docs/design/ux_tokens.md §2.5).
+  const HeatScale pio{HeatScale::Kind::kSequential, 0, 100, 0, HeatScale::Palette::kPio};
+  const char* const want_stops[9] = {"#EC2627", "#F75F25", "#FF8228", "#FFC31D", "#FFF205",
+                                     "#C2EC16", "#68E71E", "#4DCE39", "#2AB44C"};
+  for (int i = 0; i < 9; ++i) CHECK(pio.color_at(double(i) / 8.0).hex() == want_stops[i]);
+  // Pio Range ramp: grey -> #FFFF00.
+  const HeatScale pr{HeatScale::Kind::kSequential, 0, 1, 0, HeatScale::Palette::kPioRange};
+  CHECK(pr.color_at(0).hex() == "#999999");
+  CHECK(pr.color_at(1).hex() == "#FFFF00");
+  CHECK(pio_range_in_color().hex() == "#FFFF00");
+}
+
+TEST(app_palette_pio_preset_and_label_ink) {
+  // Default for light theme is Pio Classic + Pio heat; dark keeps Classic + Standard.
+  CHECK(default_palette_preset(UiTheme::kPioLight) == PalettePreset::kPio);
+  CHECK(default_heat_palette(UiTheme::kPioLight) == HeatScale::Palette::kPio);
+  CHECK(default_palette_preset(UiTheme::kDark) == PalettePreset::kClassic);
+  CHECK(default_heat_palette(UiTheme::kDark) == HeatScale::Palette::kStandard);
+
+  ActionPalette p = ActionPalette::for_theme(UiTheme::kPioLight);
+  CHECK(p.preset == PalettePreset::kPio);
+  CHECK(p.heat == HeatScale::Palette::kPio);
+
+  // Approved Pio Classic preset colours and per-action label ink (user decision 10, 2026-12-07).
+  struct Case {
+    PaletteKey key;
+    const char* fill;
+    const char* ink;
+  };
+  const Case cases[kNumPaletteKeys] = {
+      {PaletteKey::kFold, "#6DA2C0", "#000000"},
+      {PaletteKey::kCheck, "#8FBC8B", "#000000"},
+      {PaletteKey::kCall, "#8FBC8B", "#000000"},
+      {PaletteKey::kBetLE25, "#E9967A", "#000000"},
+      {PaletteKey::kBetLE50, "#DD8A70", "#000000"},
+      {PaletteKey::kBetLE80, "#C16D59", "#000000"},
+      {PaletteKey::kBetLE125, "#B15B4A", "#FFFFFF"},
+      {PaletteKey::kBetOver, "#9F4236", "#FFFFFF"},
+      {PaletteKey::kAllIn, "#8F3027", "#FFFFFF"},
+  };
+  for (const auto& c : cases) {
+    CHECK(p.color(c.key).hex() == c.fill);
+    CHECK(p.label_ink(c.key).hex() == c.ink);
+    const ActionSwatch sw = p.swatch(c.key);
+    CHECK(sw.fill.hex() == c.fill);
+    CHECK(sw.ink.hex() == c.ink);
+  }
+  // Full 6-step Pio bet ramp (including s2 #CF7D65): s0..s3 -> black, s4..s5 -> white.
+  const auto& ramp = pio_bet_ramp();
+  CHECK(ramp[2].hex() == "#CF7D65");
+  CHECK(ramp[2].legible_text().hex() == "#000000");
+
+  // Not-in-range and suit tokens.
+  CHECK(not_in_range_color(UiTheme::kPioLight).hex() == "#666666");
+  CHECK(not_in_range_pair_color(UiTheme::kPioLight).hex() == "#888888");
+  CHECK(not_in_range_color(UiTheme::kDark).hex() == "#4A4A4A");
+  CHECK(not_in_range_pair_color(UiTheme::kDark).hex() == "#5E5E5E");
+  const auto suits = pio_suit_colors();
+  CHECK(suits[0].hex() == "#0BAA29");  // clubs
+  CHECK(suits[1].hex() == "#283AC4");  // diamonds
+  CHECK(suits[2].hex() == "#8B0901");  // hearts
+  CHECK(suits[3].hex() == "#000000");  // spades
+
+  // ActionVec swatches & dynamic ink recomputation on key and per-size overrides.
+  const api::ActionVec acts = {
+      act(api::ActionKind::kFold, 0, 0),       act(api::ActionKind::kCall, 10, 0),
+      act(api::ActionKind::kBet, 15, 0.25),    act(api::ActionKind::kBet, 25, 0.50),
+      act(api::ActionKind::kBet, 40, 0.75),    act(api::ActionKind::kBet, 60, 1.00),
+      act(api::ActionKind::kBet, 100, 1.50),   act(api::ActionKind::kAllIn, 500, 5.0),
+  };
+  const auto sws = p.swatches(acts);
+  CHECK_EQ(sws.size(), acts.size());
+  CHECK(sws[0].ink.hex() == "#000000");
+  CHECK(sws[4].fill.hex() == "#C16D59" && sws[4].ink.hex() == "#000000");
+  CHECK(sws[5].fill.hex() == "#B15B4A" && sws[5].ink.hex() == "#FFFFFF");
+  CHECK(sws[6].fill.hex() == "#9F4236" && sws[6].ink.hex() == "#FFFFFF");
+  CHECK(sws[7].fill.hex() == "#8F3027" && sws[7].ink.hex() == "#FFFFFF");
+
+  // Key override: dark fold flips ink to white; light all-in flips ink to black.
+  p.overrides["fold"] = *Rgb::from_hex("#101010");
+  p.overrides["allin"] = *Rgb::from_hex("#FFFF00");
+  CHECK(p.label_ink(PaletteKey::kFold).hex() == "#FFFFFF");
+  CHECK(p.label_ink(PaletteKey::kAllIn).hex() == "#000000");
+  // Exact-size override recomputes ink too.
+  p.overrides["bet:75%"] = *Rgb::from_hex("#220000");
+  const auto inks = p.label_inks(acts);
+  CHECK(inks[0].hex() == "#FFFFFF");  // overridden fold
+  CHECK(inks[4].hex() == "#FFFFFF");  // overridden bet:75%
+  CHECK(inks[7].hex() == "#000000");  // overridden allin
+
+  // Pio relative shading (decision 4): 1 -> s0; 2 -> s0, s3; 6 -> s0..s5.
+  ActionPalette rel = ActionPalette::for_theme(UiTheme::kPioLight);
+  rel.shading = SizeShading::kRelative;
+  const api::ActionVec one = {act(api::ActionKind::kCheck, 0, 0), act(api::ActionKind::kBet, 50, 0.5)};
+  CHECK(rel.colors(one)[1].hex() == "#E9967A");
+  const api::ActionVec two = {act(api::ActionKind::kBet, 72, 0.4), act(api::ActionKind::kBet, 121, 0.67)};
+  CHECK(rel.colors(two)[0].hex() == "#E9967A");
+  CHECK(rel.colors(two)[1].hex() == "#C16D59");
+  const api::ActionVec six = {act(api::ActionKind::kBet, 11, 0.1),  act(api::ActionKind::kBet, 18, 0.2),
+                              act(api::ActionKind::kBet, 28, 0.3),  act(api::ActionKind::kBet, 47, 0.5),
+                              act(api::ActionKind::kBet, 85, 0.9),  act(api::ActionKind::kBet, 180, 1.8)};
+  const auto six_cols = rel.colors(six);
+  for (size_t i = 0; i < 6; ++i) CHECK(six_cols[i] == ramp[i]);
+  rel.overrides["bet:30%"] = *Rgb::from_hex("#123456");
+  CHECK(rel.colors(six)[2].hex() == "#123456");
+  CHECK(rel.label_inks(six)[2].hex() == "#FFFFFF");
 }
