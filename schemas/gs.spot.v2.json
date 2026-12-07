@@ -1,0 +1,360 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isolver.local/schemas/gs.spot.v2.json",
+  "title": "gs.spot/2: one poker spot, 2 to 10 seats (engine-neutral)",
+  "description": "Contract C2, version 2 (docs/design/spot_v2.md; MC0, 2026-12-07). Replaces gs.spot/1, which is deleted without a converter (MC0b). A spot is either preflop-rooted (start.street = preflop, tree.kind = rules: the N-seat rule layer) or postflop-rooted (start.street = flop/turn/river, tree.kind = sizes: the heads-up postflop bet tree). Chips are numbers in chip units. Engine-specific settings (backend, isomorphism, buckets, seeds, threads) live in the spotdoc's engine block, never here, so the spot key depends only on the game. Constraints JSON Schema cannot express (unique seat ids, board length per street, seat counts per engine, position names per seat count) are check_spot diagnostics listed in spot_v2.md section 8.",
+  "type": "object",
+  "required": ["schema", "game", "seats", "start", "tree"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "gs.spot/2" },
+    "game": { "$ref": "#/$defs/game" },
+    "seats": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 10,
+      "description": "Seats in POSTFLOP ACTION ORDER; the last seat is the button. Preflop-rooted: every seat dealt in, SB first (HU: [BB, SB], the SB is the button and acts first preflop). Postflop-rooted: the seats in the hand, first to act first (HU: [OOP, IP]). Seat ids are labels; rules address positions by canonical name (spot_v2.md section 3).",
+      "items": { "$ref": "#/$defs/seat" }
+    },
+    "start": {
+      "oneOf": [ { "$ref": "#/$defs/start_preflop" }, { "$ref": "#/$defs/start_postflop" } ]
+    },
+    "tree": {
+      "oneOf": [ { "$ref": "#/$defs/sizes_tree" }, { "$ref": "#/$defs/rules_tree" } ]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "start": { "properties": { "street": { "const": "preflop" } } } } },
+      "then": {
+        "description": "preflop-rooted: integer chips (the rule layer's node-path tokens are integers, node_paths.md section 8); no committed",
+        "properties": {
+          "tree": { "properties": { "kind": { "const": "rules" } } },
+          "game": {
+            "properties": {
+              "chip_unit": { "type": "integer", "minimum": 1 },
+              "bb": { "type": "integer" },
+              "sb": { "type": "integer" },
+              "ante": { "properties": { "amount": { "type": "integer" } } }
+            }
+          },
+          "seats": { "items": { "properties": { "stack": { "type": "integer" }, "committed": false } } }
+        }
+      },
+      "else": {
+        "properties": {
+          "tree": { "properties": { "kind": { "const": "sizes" } } },
+          "seats": { "items": { "required": ["range"] } }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "chips": { "type": "number", "minimum": 0 },
+    "game": {
+      "type": "object",
+      "required": ["variant", "bb"],
+      "additionalProperties": false,
+      "properties": {
+        "variant": { "enum": ["nlhe"] },
+        "chip_unit": { "type": "number", "exclusiveMinimum": 0, "default": 1, "description": "smallest chip; every amount is a multiple of it" },
+        "bb": { "type": "number", "exclusiveMinimum": 0, "description": "big blind in chips: posted in preflop-rooted spots; the bb display unit everywhere. Preflop profiles use 100 chips per bb so 2.2bb and 0.5bb are integers" },
+        "sb": { "type": "number", "minimum": 0, "description": "small blind in chips (preflop-rooted spots); default bb / 2 rounded down to chip_unit" },
+        "ante": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "description": "dead money posted before the blinds; never part of a street bet. Default {mode: none}",
+          "properties": {
+            "mode": { "enum": ["none", "each", "bb"], "description": "each: every seat posts `amount`; bb: the big blind posts `amount` (a short BB posts the ante before the blind)" },
+            "amount": { "$ref": "#/$defs/chips", "default": 0 }
+          }
+        },
+        "rake": { "$ref": "#/$defs/rake" }
+      }
+    },
+    "rake": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Rake as a percentage of the pot, capped. Default: no rake (the reference game is rake-free; user decision 2026-12-07). Real online structures are user input copied from reference solutions (preflop_scope.md section 9.1 #3); cap_tiers is the reserved shape for them.",
+      "properties": {
+        "pct": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
+        "cap": { "type": ["number", "null"], "minimum": 0, "default": null, "description": "chips; null = uncapped" },
+        "no_flop_no_drop": { "type": "boolean", "default": true, "description": "preflop-rooted spots: a hand that ends before the flop (folds) is not raked; preflop all-ins that see a board are raked" },
+        "cap_tiers": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["by", "tiers"],
+          "description": "RESERVED (preflop_scope.md section 2.2): site cap tiers, in ascending players_gte. The last tier whose players_gte is <= the count applies; `cap` is used when none does",
+          "properties": {
+            "by": { "enum": ["dealt", "saw_flop"], "description": "what is counted: players dealt in, or players who saw the flop" },
+            "tiers": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["players_gte", "cap"],
+                "properties": {
+                  "players_gte": { "type": "integer", "minimum": 2, "maximum": 10 },
+                  "cap": { "$ref": "#/$defs/chips" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "seat": {
+      "type": "object",
+      "required": ["id", "stack"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_+]{0,15}$", "description": "seat label shown in the UI and used by node paths' optional seat prefix, e.g. BTN, UTG+1" },
+        "stack": { "type": "number", "exclusiveMinimum": 0, "description": "preflop-rooted: chips at the start of the hand, before blinds and antes (100bb = 100 x game.bb); postflop-rooted: chips behind at the start of the spot" },
+        "range": { "type": "string", "description": "range text (Pio / postflop-solver syntax with :w weights, range.hpp). Required for postflop-rooted spots; preflop-rooted: absent = every hand (weight 1)" },
+        "committed": { "$ref": "#/$defs/chips", "description": "postflop-rooted only: chips this seat put into start.pot before the spot (display; dead money = pot - sum). Default: equal shares of the pot" }
+      }
+    },
+    "start_preflop": {
+      "type": "object",
+      "required": ["street"],
+      "additionalProperties": false,
+      "description": "the hand starts before the deal: blinds and antes are posted from game; the pot is derived",
+      "properties": {
+        "street": { "const": "preflop" }
+      }
+    },
+    "start_postflop": {
+      "type": "object",
+      "required": ["street", "board", "pot"],
+      "additionalProperties": false,
+      "properties": {
+        "street": { "enum": ["flop", "turn", "river"], "description": "must match the board length (3 / 4 / 5)" },
+        "board": { "type": "string", "pattern": "^([2-9TJQKA][cdhs]){3,5}$", "description": "display suits, e.g. QsJh2h" },
+        "pot": { "type": "number", "exclusiveMinimum": 0, "description": "chips in the pot at the start of the spot" }
+      }
+    },
+    "size_list": {
+      "type": "string",
+      "description": "comma-separated postflop size expressions in tree.syntax (pio: 33 = 33% pot, 20c chips, 3x raise multiple, e geometric, a all-in; engine: tree_config.hpp). Empty = none."
+    },
+    "seat_sizes": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "sizes for one seat, addressed by seat id (postflop-rooted spots) or by postflop role (rules.postflop trees, whose seats vary by root)",
+      "oneOf": [ { "required": ["seat"] }, { "required": ["role"] } ],
+      "properties": {
+        "seat": { "type": "string" },
+        "role": { "enum": ["OOP", "IP"] },
+        "bet": { "$ref": "#/$defs/size_list" },
+        "raise": { "$ref": "#/$defs/size_list" },
+        "add_allin": { "type": ["boolean", "null"], "default": null, "description": "per street and seat override of tree.add_allin; null = tree.add_allin != null" },
+        "dont_3bet": { "type": ["boolean", "null"], "default": null, "description": "per street override of tree.dont_3bet for the IP seat; null = tree.dont_3bet" }
+      }
+    },
+    "street_sizes": { "type": "array", "items": { "$ref": "#/$defs/seat_sizes" } },
+    "nullable_count": { "type": ["integer", "null"], "minimum": 0 },
+    "sizes_tree": {
+      "type": "object",
+      "required": ["kind", "sizes"],
+      "additionalProperties": false,
+      "description": "the heads-up postflop bet tree, gs.spot/1's sizes tree unchanged except that seat entries may name a role (spot_v2.md section 6)",
+      "properties": {
+        "kind": { "const": "sizes" },
+        "syntax": { "enum": ["pio", "engine"], "default": "pio" },
+        "sizes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "flop": { "$ref": "#/$defs/street_sizes" },
+            "turn": { "$ref": "#/$defs/street_sizes" },
+            "river": { "$ref": "#/$defs/street_sizes" },
+            "donk": {
+              "type": "object",
+              "description": "OOP's leading bet sizes after calling a bet on the previous street; absent or empty = OOP's regular bet sizes; \"none\" = no leading bet",
+              "additionalProperties": false,
+              "properties": { "turn": { "$ref": "#/$defs/size_list" }, "river": { "$ref": "#/$defs/size_list" } }
+            }
+          }
+        },
+        "add_allin_spr": { "type": "number", "minimum": 0, "default": 0 },
+        "force_allin_spr": { "type": "number", "minimum": 0, "default": 0 },
+        "merging": { "type": "number", "minimum": 0, "default": 0 },
+        "allin_threshold_pct_stack": { "type": ["number", "null"], "minimum": 0, "maximum": 100, "default": null },
+        "add_allin": {
+          "type": ["object", "null"],
+          "default": null,
+          "additionalProperties": false,
+          "properties": { "max_pot_pct": { "type": ["number", "null"], "minimum": 0 } }
+        },
+        "raise_cap": {
+          "type": ["array", "null"],
+          "default": null,
+          "prefixItems": [ { "$ref": "#/$defs/nullable_count" }, { "$ref": "#/$defs/nullable_count" }, { "$ref": "#/$defs/nullable_count" } ],
+          "items": false
+        },
+        "cap_mode": { "enum": ["nl", "limit"], "default": "nl" },
+        "dont_3bet": { "type": "boolean", "default": false },
+        "force_flop": { "enum": ["none", "oop_bet", "oop_check_ip_bet"], "default": "none" },
+        "min_bet": { "type": ["number", "null"], "minimum": 0, "default": null },
+        "one_size_after_raise": {
+          "type": ["object", "null"],
+          "default": null,
+          "additionalProperties": false,
+          "properties": { "bet": { "$ref": "#/$defs/size_list" }, "raise": { "$ref": "#/$defs/size_list" } }
+        },
+        "edits": { "type": "array", "default": [], "items": { "$ref": "#/$defs/tree_edit" } }
+      }
+    },
+    "template_path": {
+      "type": "string",
+      "pattern": "^(-|(([A-Za-z][A-Za-z0-9_+]*:)?(F|X|C|[BRA](0|[1-9][0-9]{0,14}))|D\\*)(/(([A-Za-z][A-Za-z0-9_+]*:)?(F|X|C|[BRA](0|[1-9][0-9]{0,14}))|D\\*))*)$",
+      "description": "canonical node path (node_paths.md) with every chance step written D*; - is the root"
+    },
+    "edit_note": { "type": "string" },
+    "tree_edit": {
+      "description": "one tree edit (gs.spot/1 semantics, gui_contracts.md sections 4.7 and 4.11)",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op", "at", "size"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "add_size" },
+            "at": { "$ref": "#/$defs/template_path" },
+            "size": { "type": "string", "minLength": 1 },
+            "note": { "$ref": "#/$defs/edit_note" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "at", "action"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "remove_action" },
+            "at": { "$ref": "#/$defs/template_path" },
+            "action": { "type": "string", "pattern": "^[BRA](0|[1-9][0-9]{0,14})$" },
+            "note": { "$ref": "#/$defs/edit_note" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "at"],
+          "anyOf": [ { "required": ["bet"] }, { "required": ["raise"] } ],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "replace_sizes" },
+            "at": { "$ref": "#/$defs/template_path" },
+            "bet": { "$ref": "#/$defs/size_list" },
+            "raise": { "$ref": "#/$defs/size_list" },
+            "seat": { "type": "string" },
+            "streets": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["flop", "turn", "river"] } },
+            "scope": { "enum": ["node", "subtree"], "default": "subtree" },
+            "note": { "$ref": "#/$defs/edit_note" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "at", "cap"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "raise_cap" },
+            "at": { "$ref": "#/$defs/template_path" },
+            "cap": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "note": { "$ref": "#/$defs/edit_note" }
+          }
+        }
+      ]
+    },
+    "position": {
+      "enum": ["SB", "BB", "BTN", "CO", "HJ", "LJ", "UTG", "UTG+1", "UTG+2", "UTG+3"],
+      "description": "canonical position names (spot_v2.md section 3); HU: BB and SB, BTN is an alias of the SB"
+    },
+    "count": { "type": "integer", "minimum": 0, "maximum": 10 },
+    "facing": { "enum": ["unopened", "limp", "raise", "allin"] },
+    "preflop_size": {
+      "type": "string",
+      "pattern": "^([1-9][0-9]*(\\.[0-9]+)?|0\\.[0-9]*[1-9][0-9]*)(bb|x|c)(\\+([1-9][0-9]*(\\.[0-9]+)?|0\\.[0-9]*[1-9][0-9]*)bb/caller)?$",
+      "description": "raise-to amount, N > 0: Nbb (big blinds), Nx (times the current bet), Nc (chips); optional +Mbb/caller adds M bb per caller of the current bet (limpers at level 0). Rounded to chip_unit; below the minimum raise -> the minimum raise; at or above the effective all-in -> dropped (spot_v2.md section 5.4)"
+    },
+    "preflop_when": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "all given predicates must hold (spot_v2.md section 5.2); an empty or absent `when` matches every node",
+      "properties": {
+        "level": { "$ref": "#/$defs/count", "description": "raises so far this hand: 0 unopened or limped, 1 open / iso-raise, 2 3-bet, 3 4-bet, ... (every action that raises the current bet counts, all-ins and incomplete raises included)" },
+        "level_gte": { "$ref": "#/$defs/count" },
+        "level_lte": { "$ref": "#/$defs/count" },
+        "facing": {
+          "oneOf": [ { "$ref": "#/$defs/facing" }, { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/facing" } } ]
+        },
+        "position": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/position" }, "description": "the actor's canonical position is one of these" },
+        "seat": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" }, "description": "the actor's seat id is one of these" },
+        "ip_vs_aggressor": { "type": "boolean", "description": "the actor acts after the last aggressor postflop (true) or before it (false); never matches at level 0" },
+        "in_pot_after_gte": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "in_pot_after_lte": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "limpers_gte": { "$ref": "#/$defs/count" },
+        "callers_gte": { "$ref": "#/$defs/count" },
+        "eff_bb_lte": { "type": "number", "minimum": 0, "description": "effective stack at the start of the hand, in bb: min(own stack, largest stack among the other live seats)" },
+        "eff_bb_gte": { "type": "number", "minimum": 0 }
+      }
+    },
+    "preflop_rule": {
+      "type": "object",
+      "required": ["allow"],
+      "additionalProperties": false,
+      "properties": {
+        "when": { "$ref": "#/$defs/preflop_when" },
+        "allow": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["fold", "check", "call", "raise", "allin"] },
+          "description": "action kinds offered where legal: fold only facing a bet, check only when not, call (at level 0 the SB completing, or a limp with open_limps), raise (the sizes in `raise`), allin (the effective all-in; when it does not exceed the bet faced it is the call)"
+        },
+        "raise": { "type": "array", "uniqueItems": true, "maxItems": 8, "items": { "$ref": "#/$defs/preflop_size" }, "default": [] },
+        "note": { "type": "string", "description": "free text for the rules editor; not part of the spot key" }
+      }
+    },
+    "postflop_rule": {
+      "type": "object",
+      "required": ["tree"],
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pot_type": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["limped", "srp", "3bp", "4bp", "5bp+"] } },
+            "players": { "type": "integer", "minimum": 2, "maximum": 3 }
+          }
+        },
+        "tree": { "$ref": "#/$defs/sizes_tree", "description": "the HU postflop tree of the matching flop roots; seat entries use `role`" }
+      }
+    },
+    "rules_tree": {
+      "type": "object",
+      "required": ["kind", "preflop"],
+      "additionalProperties": false,
+      "description": "the N-seat rule layer (spot_v2.md section 5; preflop_scope.md sections 2.1, 7.3)",
+      "properties": {
+        "kind": { "const": "rules" },
+        "max_postflop_players": { "type": "integer", "minimum": 2, "maximum": 3, "default": 2, "description": "the built-in cap rule (spot_v2.md section 5.3): an actor whose entry would put more than this many seats in the pot (entered voluntarily, or all-in) may only fold, check or go all-in; a limp also counts the big blind. A setting, not a structural assumption: 2 = only heads-up pots see a flop (the default and every profile so far); 3 is the reserved MC14 option; larger values are a later goal (arbitrary trees)" },
+        "open_limps": { "type": "boolean", "default": false, "description": "limps beyond the small blind completing when folded to (spot_v2.md section 5.3, rule 4a). false (the default; user decision 2026-12-07): no open limps and no over-limps, whatever the rules allow; the SB may still complete when every other non-blind seat has folded, and the big blind may check or raise. true: every limp the rules allow, kept within the cap by rule 4b (general machinery for arbitrary trees, a later goal)" },
+        "preflop": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/preflop_rule" }, "description": "first matching rule wins, after the cap rule; no match = fold / check / call only" },
+        "postflop": { "type": "array", "default": [], "items": { "$ref": "#/$defs/postflop_rule" }, "description": "first match wins per flop root; a root without a match is a leaf (valued by leaf_model)" },
+        "leaf_model": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "description": "RESERVED for MC8: the value of a flop root that is a leaf. Default {kind: equity} (the pot shared by all-in equity)",
+          "properties": {
+            "kind": { "enum": ["equity", "eqr"] },
+            "params": { "type": "object", "description": "model parameters (MC8 defines them)" }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1039,3 +1039,21 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
 | `api_e10_*`, `api_e10b_*` (`tests/api/test_api_e10.cpp`) | the calls above on cpu and hybrid, states, malformed documents, all failing locks reported in order (`LockResult::errors`), conflicts and the rebuild offer, Full save and continue with locks (bitwise), `target_seat`, `adjust_lock_strategy`; E10b `"lock": false` (values match set strategy, dropped from `get_locks()` / `.isol`, evolves freely, mixed `lock:true` + `lock:false` combo override, bitwise Full continuation), errors-only result, and `"apply_to_class"` refused-conflict pointer |
 | `api_e10_int_*`, `api_e10b_exact_symmetry_and_monotone_orbit` (`tests/api/test_api_e10_integration.cpp`) | with wave B (`v02_e10_integration.md`): locks on an edited tree (E8), automatic value refresh during a locked solve and real frequency / EQR at locked nodes (E2b), Save As and continuation of a locked edited Full file (E7c), queries and lock commands during a locked solve's batches, isomorphism conflicts of locks that are not symmetric on their board (every street; own-strategy locks pass), E10b exact orbit symmetrization (bit-for-bit symmetric stored rows, `max_symmetry_adjustment`, gains vs exploitability and iso vs non-iso agreement, monotone $S_3$ orbit and 3-cycle rejection) |
 | `api_job_core_target_seat_seeds_last_metric` (`tests/api/test_session.cpp`) | `JobCore` seeds `last_metric_` from `gain_pct_seat<target_seat>` after a stop or lock change |
+
+### 4.14 MC0 additions: N-seat and preflop engines (C1, C2, C4, C8, C9; 2026-12-07)
+
+Contract only for the GUI side (MC7, the preflop browser, consumes it); the engines come with MC4-MC6.
+
+| Contract | Where | What |
+|---|---|---|
+| C1 (code, additive) | `include/gpusolver/api/types.hpp` | `Capabilities::card_abstraction`, `Capabilities::sampled`, `ChanceView::cards_per_deal`; the HU fixtures `tests/fixtures/api/engines.json` and `chance_X_B18_C.json` gained the keys (false, false; 1) |
+| C1 (semantics) | docs/design/mccfr.md §7 | seats in postflop order with position roles, folded seats keep reach, estimated values, mbb/hand metrics, flop roots as 3-card chance nodes, `kNotFound` past a flop root without postflop, no Pio ids |
+| C2 | docs/design/spot_v2.md, `schemas/gs.spot.v2.json`, `schemas/gs.spotdoc.v2.json` | gs.spot/2; gs.spot/1 is deleted outright by MC0b (after U7) |
+| C4 | docs/design/node_paths.md §8 | preflop paths and `gs.pathvectors/2` vectors |
+| C7 | `tests/fixtures/mccfr/api/` (README there) | N-seat seeds from `nlhe_mccfr_fixtures` |
+| C8 | docs/design/jobcore.md §9, mccfr.md §8 | rounds, Hogwild vs deterministic, autosave hook |
+| C9 | docs/design/gsol_format.md §8 | gs.sol/2 sections; HU solutions move to gs.sol/2 in MC0b and gs.sol/1 reading is deleted (§8.6 option B, user decision 2026-12-07) |
+
+UI rules that follow: a preflop browser is driven by `caps.preflop` / `caps.multiway`, never by the engine
+id; it shows `Seat::role`; it badges `caps.sampled` values as estimates and `caps.card_abstraction` solutions as
+abstracted; it does not offer runouts, locks, tree editing or Pio paths when the capabilities say so.

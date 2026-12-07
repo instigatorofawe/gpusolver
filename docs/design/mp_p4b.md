@@ -45,7 +45,8 @@ that meant "has a hybrid backend":
   and `gpu_device="..."` in the result line), `tests/api/test_hu_backend.cpp`, `tests/api/test_node_values.cpp`.
 * CMake: `tests/cli/CMakeLists.txt` / `isolver_test.cmake` (`HAS_GPU_DEVICE`); `gpusolver_hu`, `solve` and
   `gpusolver_tests` link `gpusolver_gpu` instead of `if(METAL) gpusolver_metal`.
-* `build_info()` reports `cuda=on|off` (compile definition `GPUSOLVER_HAS_CUDA` on `gpusolver_core`).
+* `build_info()` reports `cuda=on|off` (compile definition `GPUSOLVER_HAS_CUDA`, on `gpusolver_core` then;
+  since MC1 on `gs_platform`, PUBLIC, re-exported by `gpusolver_core`: mc1.md §1).
 * Metal-specific uses stay: `src/spot/gpu_limits.mm`, the `.mm` tests, `include/gpusolver/arena.hpp`'s
   16 KiB alignment (comment updated), `src/metal/**`.
 

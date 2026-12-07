@@ -1,0 +1,171 @@
+{
+  "schema": "gs.spotdoc/2",
+  "name": "6-max 100bb, blinds 0.5/1, no ante, open 2.5bb, SB limps, rake-free (preflop with flop-root leaves)",
+  "spot": {
+    "schema": "gs.spot/2",
+    "game": {
+      "variant": "nlhe",
+      "chip_unit": 1,
+      "bb": 100,
+      "sb": 50,
+      "ante": {
+        "mode": "none"
+      },
+      "rake": {
+        "pct": 0
+      }
+    },
+    "seats": [
+      {
+        "id": "SB",
+        "stack": 10000
+      },
+      {
+        "id": "BB",
+        "stack": 10000
+      },
+      {
+        "id": "UTG",
+        "stack": 10000
+      },
+      {
+        "id": "HJ",
+        "stack": 10000
+      },
+      {
+        "id": "CO",
+        "stack": 10000
+      },
+      {
+        "id": "BTN",
+        "stack": 10000
+      }
+    ],
+    "start": {
+      "street": "preflop"
+    },
+    "tree": {
+      "kind": "rules",
+      "max_postflop_players": 2,
+      "preflop": [
+        {
+          "when": {
+            "facing": "unopened",
+            "position": [
+              "SB"
+            ]
+          },
+          "allow": [
+            "fold",
+            "call",
+            "raise"
+          ],
+          "raise": [
+            "3bb"
+          ]
+        },
+        {
+          "when": {
+            "facing": "unopened"
+          },
+          "allow": [
+            "fold",
+            "raise"
+          ],
+          "raise": [
+            "2.5bb"
+          ]
+        },
+        {
+          "when": {
+            "facing": "limp",
+            "position": [
+              "BB"
+            ]
+          },
+          "allow": [
+            "check",
+            "raise"
+          ],
+          "raise": [
+            "4x"
+          ]
+        },
+        {
+          "when": {
+            "level": 1,
+            "position": [
+              "SB",
+              "BB"
+            ]
+          },
+          "allow": [
+            "fold",
+            "call",
+            "raise",
+            "allin"
+          ],
+          "raise": [
+            "4x"
+          ]
+        },
+        {
+          "when": {
+            "level": 1
+          },
+          "allow": [
+            "fold",
+            "call",
+            "raise",
+            "allin"
+          ],
+          "raise": [
+            "3x"
+          ]
+        },
+        {
+          "when": {
+            "level": 2
+          },
+          "allow": [
+            "fold",
+            "call",
+            "raise",
+            "allin"
+          ],
+          "raise": [
+            "2.2x"
+          ]
+        },
+        {
+          "allow": [
+            "fold",
+            "call",
+            "allin"
+          ]
+        }
+      ]
+    }
+  },
+  "engine": {
+    "engine_id": "nlhe_mccfr",
+    "threads": 0,
+    "perf": "balanced",
+    "options": {
+      "mode": "hogwild",
+      "seed": 1,
+      "traversals_per_iteration": 16384,
+      "discount": {
+        "kind": "linear",
+        "epoch_iterations": 1000000
+      },
+      "terminal_model": "true_game",
+      "checkpoint_every_s": 1800
+    }
+  },
+  "targets": {
+    "target_metric": 0,
+    "max_iterations": 0,
+    "max_seconds": 3600
+  }
+}

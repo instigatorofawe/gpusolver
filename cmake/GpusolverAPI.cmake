@@ -104,7 +104,10 @@ add_library(gpusolver_api STATIC
   src/api/threads.cpp
   src/api/v02_queries.cpp
   src/api/stub/stub_backend.cpp
-  src/api/stub/stub_game.cpp)
+  src/api/stub/stub_game.cpp
+  src/api/stub/mccfr_stub_backend.cpp
+  src/api/stub/mccfr_stub_game.cpp)
+target_include_directories(gpusolver_api SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # MC0 stub, MIT
 target_link_libraries(gpusolver_api
   PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_store gpusolver_core
   PRIVATE gpusolver_options)
@@ -164,6 +167,23 @@ if(GPUSOLVER_BUILD_TESTS)
     add_test(NAME gpusolver_schema_validate
       COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/schemas/validate.py)
     set_tests_properties(gpusolver_schema_validate PROPERTIES SKIP_RETURN_CODE 77)
+    # MC0 (docs/design/spot_v2.md): the gs.spot/2 goldens validate and broken variants are rejected (skipped
+    # without jsonschema, like the v1 check); the reference rule interpreter reproduces the tree-count goldens
+    # of preflop_scope.md §2.3 and the preflop path vectors are current (standard library only).
+    add_test(NAME gpusolver_schema_validate_v2
+      COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/schemas/validate_v2.py)
+    set_tests_properties(gpusolver_schema_validate_v2 PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME gpusolver_mccfr_tree_counts
+      COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/rules_tree.py
+              --check ${PROJECT_SOURCE_DIR}/tests/fixtures/mccfr/tree_counts.json)
+    add_test(NAME gpusolver_mccfr_path_vectors
+      COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/rules_tree.py
+              --check-paths ${PROJECT_SOURCE_DIR}/tests/fixtures/path/preflop
+              ${PROJECT_SOURCE_DIR}/tests/fixtures/mccfr/tree_counts.json)
+    # MC0 review: random profiles, stacks, blinds and antes never produce a multiway flop root or an empty
+    # decision (spot_v2.md §5.5); a fixed seed, about 2 s.
+    add_test(NAME gpusolver_mccfr_rules_fuzz
+      COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/rules_tree.py --fuzz 1 5000)
     # C11: the library index DDL (schemas/gs.index.v1.sql) loads and keeps its relational rules (stdlib sqlite3).
     add_test(NAME gpusolver_index_schema
       COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/schemas/check_index.py)
@@ -175,6 +195,13 @@ endif()
 add_executable(dump_fixtures tools/dump_fixtures/main.cpp tools/dump_fixtures/api_json.cpp
   tools/dump_fixtures/compose_v02.cpp)
 target_link_libraries(dump_fixtures PRIVATE gpusolver_api gpusolver_options)
+if(GPUSOLVER_BUILD_TESTS)
+  # MC0: the nlhe_mccfr_stub seeds (tests/fixtures/mccfr/api) are byte-reproducible: dump into the build tree
+  # and compare (CI's "C7 fixtures reproduce" step covers tests/fixtures/api only).
+  add_test(NAME gpusolver_mccfr_fixtures_reproduce
+    COMMAND ${CMAKE_COMMAND} -DDUMP=$<TARGET_FILE:dump_fixtures> -DOUT=${CMAKE_CURRENT_BINARY_DIR}/mccfr_fixtures
+            -DREF=${PROJECT_SOURCE_DIR}/tests/fixtures/mccfr/api -P ${PROJECT_SOURCE_DIR}/cmake/mccfr_fixtures_check.cmake)
+endif()
 
 # isolver, the command-line solver (tools/isolver; multiplatform.md §6): the public gs::api facade only.
 add_executable(isolver
