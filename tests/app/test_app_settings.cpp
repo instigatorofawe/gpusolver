@@ -13,11 +13,11 @@ using namespace gs::app;
 
 TEST(app_settings_round_trip) {
   Settings s;
-  // No theme picked: the transitional default (Dark until L4 has migrated every screen), not stored. Warm
-  // actions, Red–green heat and the four-colour deck since L2 (settings schema 4).
+  // No theme picked: the default, Light since the L2 + L4 integration (Dark while the screens were being
+  // migrated), not stored. Warm actions, Red–green heat and the four-colour deck since L2 (settings schema 4).
   CHECK(!s.appearance.theme.has_value());
   CHECK(s.appearance.ui_theme() == kDefaultUiTheme);
-  CHECK(kDefaultUiTheme == UiTheme::kDark);
+  CHECK(kDefaultUiTheme == UiTheme::kLight);
   CHECK(s.to_json().find("\"theme\"") == std::string::npos);
   CHECK(s.appearance.palette == PalettePreset::kWarm);
   CHECK(s.appearance.heat_palette == HeatScale::Palette::kRedGreen);
@@ -90,6 +90,28 @@ TEST(app_settings_round_trip) {
   CHECK(Settings::from_json(classic.to_json()) == classic);
   CHECK(migrate_settings_json(R"({"schema":"isolver.settings/3","appearance":{"palette":"classic"}})")
             .find("isolver.settings/4") != std::string::npos);
+}
+
+// The default theme's flip to Light (L2 + L4 integration): files of every schema keep an explicit choice and
+// give everyone else the new default. v3 and v4 store the theme only once picked, so a stored value is a
+// choice (also "dark", the old default); v2 wrote it on every save, so a v2 value is not (2 -> 3 drops it).
+TEST(app_settings_theme_default_flip_keeps_a_choice) {
+  for (const char* picked_dark : {R"({"schema":"isolver.settings/3","appearance":{"theme":"dark"}})",
+                                  R"({"schema":"isolver.settings/4","appearance":{"theme":"dark"}})"}) {
+    const Settings m = Settings::from_json(picked_dark);
+    CHECK(m.appearance.theme == UiTheme::kDark && m.appearance.ui_theme() == UiTheme::kDark);
+    CHECK(m.to_json().find("\"theme\": \"dark\"") != std::string::npos);  // saved back as a choice
+  }
+  CHECK(Settings::from_json(R"({"schema":"isolver.settings/4","appearance":{"theme":"light"}})").appearance.theme ==
+        UiTheme::kLight);
+  for (const char* unpicked : {R"({"schema":"isolver.settings/4","appearance":{"palette":"warm"}})",
+                               R"({"schema":"isolver.settings/3","appearance":{}})",
+                               R"({"schema":"isolver.settings/2","appearance":{"theme":"dark"}})", "{}"}) {
+    const Settings m = Settings::from_json(unpicked);
+    CHECK(!m.appearance.theme.has_value());
+    CHECK(m.appearance.ui_theme() == UiTheme::kLight);
+    CHECK(m.to_json().find("\"theme\"") == std::string::npos);  // still not stored: it follows the default
+  }
 }
 
 TEST(app_settings_lenient) {

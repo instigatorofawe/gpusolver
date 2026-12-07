@@ -28,11 +28,12 @@ namespace gs::app {
 // 4: L2 (the data-colour defaults flip to Warm, Red–green and the four-colour deck; migrate_settings_json).
 inline constexpr int kSettingsVersion = 4;
 
-// The theme of a user who has not picked one. Dark while the screens are being moved onto the design tokens:
-// since L1 the window chrome follows the theme, the tab contents and dialogs still draw dark. The layout
-// package L4 makes it Light once every screen is migrated; because an unpicked theme is not stored, that
-// change reaches everyone who never chose.
-inline constexpr UiTheme kDefaultUiTheme = UiTheme::kDark;
+// The theme of a user who has not picked one: Light (the approved token sheet's default) since the L2 + L4
+// integration, when the last screen moved onto the design tokens (Dark from L1 until then, while tab contents
+// still drew dark). The flip needs no new schema step: since schema 3 the theme is stored only once picked
+// (the 2 -> 3 step drops the value v2 builds wrote on every save), so a stored "light" or "dark" is the user's
+// choice and stays, and everyone who never chose gets the new default.
+inline constexpr UiTheme kDefaultUiTheme = UiTheme::kLight;
 
 struct Settings {
   struct Appearance {

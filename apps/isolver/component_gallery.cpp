@@ -552,7 +552,7 @@ int run_tests(const std::string& snapshot_dir) {
   Data d;
   const api::NodeView& root = d.root.node;
   auto tb = ComponentTestbed::create();
-  // The pixel checks below sample the dark theme's colours (the default theme until the switch to light) and
+  // The pixel checks below sample the dark theme's colours (pinned, whatever the default theme is) and
   // the range grid's fill as the gallery's samples set it.
   tb->global<ThemeState>().set_id(ThemeId::Dark);
   tb->set_range_fill(slint::Color::from_rgb_uint8(0xD6, 0xA8, 0x4A));

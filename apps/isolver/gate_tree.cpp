@@ -194,8 +194,8 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   auto unfocus = [st] { st->T->window()->invoke_focus_tree_tab(); };
   // L3 screenshots of the tab in both themes: the light one now, the dark one in the next step (the std
   // widgets follow the theme from a change handler, after this step). The window is switched to Light before
-  // the first pair (the default is Dark until L4, settings.hpp kDefaultUiTheme) and stays Light between the
-  // pairs; the theme it had before is restored after the last pair.
+  // the first pair (whatever theme the settings give it; Light is the default since the L2 + L4 integration)
+  // and stays Light between the pairs; the theme it had before is restored after the last pair.
   auto theme = [st](bool dark) {
     st->T->window()->global<ThemeState>().set_id(dark ? ThemeId::Dark : ThemeId::Light);
   };
