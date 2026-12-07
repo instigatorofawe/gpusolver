@@ -440,7 +440,8 @@ void E2E::build_steps() {
     return true;
   });
   add("e2e-actions", [this] {
-    if (!node(A) || A->browser().path() != "X/X") return false;
+    // Two frames on the node: the line's columns are laid out and scrolled to the end (L2) before the click.
+    if (!node(A) || A->browser().path() != "X/X" || waited < 2) return false;
     const auto boxes = A->browser().line_boxes();
     int box = -1;
     for (size_t i = 0; i < boxes.size(); ++i)
@@ -448,9 +449,13 @@ void E2E::build_steps() {
     record("e2e-actions", box >= 0, "number keys: Check, Check -> " + A->browser().path() + " (the turn's chance node)");
     if (box < 0) return true;
     auto& w = *A->window();
-    const float bw = w.get_line_box_width();
+    // The screenshot renders the window: the new column's card chip exists (a lazily built repeater
+    // instance) before the click is hit-tested.
+    shot(A, "e2e_chance.png");
     events.clear();
-    click(win(A), w.get_line_x() + 6 + float(box) * (bw + 22) + bw / 2, w.get_line_y() + 4 + 22 + 22);
+    // L2: chip columns; the card chip is the column's first chip.
+    click(win(A), w.get_line_x() + float(box) * w.get_line_pitch() + w.get_line_card_width() / 2,
+          w.get_line_y() + w.get_line_chip_top() + w.get_line_card_height() / 2);
     return true;
   });
   add("e2e-picker", [this] {

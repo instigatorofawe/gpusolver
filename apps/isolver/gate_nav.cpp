@@ -153,9 +153,10 @@ void add_u4a_steps(const GateHooks& hooks) {
       return true;
     }
     auto& w = *A->window();
-    const float bw = w.get_line_box_width();
     st->h.clear_events();
-    click(win(A), w.get_line_x() + 6 + float(box) * (bw + 22) + bw / 2, w.get_line_y() + 4 + 22 + 22);
+    // L2: chip columns; the card chip is the column's first chip.
+    click(win(A), w.get_line_x() + float(box) * w.get_line_pitch() + w.get_line_card_width() / 2,
+          w.get_line_y() + w.get_line_chip_top() + w.get_line_card_height() / 2);
     return true;
   });
   add("u4a-picker-loaded", [A, st, win] {
@@ -225,19 +226,19 @@ void add_u4a_steps(const GateHooks& hooks) {
     key(win(A), kc::Escape);
     return true;
   });
-  add("u4a-choose-card-check", [A, st, win] {
+  add("u4a-choose-card-check", [A, st, win, shortcut] {
     if (st->h.waited() < 1) return false;
     st->h.record("choose-card",
                  st->ok && !A->browser().chance_pick() && !A->window()->global<BrowserNav>().get_pick_open(),
                  st->detail + "; Escape " + (A->browser().chance_pick() ? "did not close it" : "closes it"));
-    // History: a pointer click on Back shows the entry's kept snapshot at once.
+    // History: Back (⌘[; the ‹ button went with L2) shows the entry's kept snapshot at once.
     st->before = A->browser().path();
-    auto& w = *A->window();
     st->h.clear_events();
-    click(win(A), w.get_nav_back_x(), w.get_nav_back_y());
+    A->window()->invoke_focus_browser();
+    st->h.chord(win(A), shortcut("nav.back"));
     const auto* s = A->browser().snapshot();
     st->ok = s && s->node().header.path == A->browser().path() && A->browser().path() != st->before;
-    st->detail = "Back (button) from " + st->before + " -> " + A->browser().path() +
+    st->detail = "Back (⌘[) from " + st->before + " -> " + A->browser().path() +
                  (st->ok ? ", its kept snapshot shown before the answer" : ", no snapshot shown at once");
     return true;
   });
