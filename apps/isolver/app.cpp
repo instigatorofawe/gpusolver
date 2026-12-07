@@ -82,7 +82,7 @@ namespace {
 gs::app::AppPaths app_paths(const LaunchOptions& o, const fs::path& exe) {
   gs::app::AppPaths p =
       o.config_dir.empty() ? gs::app::AppPaths::defaults() : gs::app::AppPaths::under(o.config_dir);
-  p.templates_dir = builtin_templates_dir(exe, GPUSOLVER_SOURCE_DIR);
+  p.templates_dir = builtin_templates_dir(exe, effective_source_dir(GPUSOLVER_SOURCE_DIR));
   return p;
 }
 

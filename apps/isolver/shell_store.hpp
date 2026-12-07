@@ -9,6 +9,10 @@
 
 namespace isolver {
 
+// Returns `compiled_source_dir` unless ISOLVER_NO_SOURCE_FALLBACK is set to a non-empty value other than "0"
+// (used by packaged smoke tests so a broken bundled share/isolver/templates lookup cannot silently fall back).
+std::filesystem::path effective_source_dir(const std::filesystem::path& compiled_source_dir);
+
 // Where the built-in templates may be: next to the executable (Linux: <exe dir>/templates; macOS bundle:
 // Contents/Resources/Templates), then the source tree's schemas/examples (development builds).
 std::vector<std::filesystem::path> template_dirs(const std::filesystem::path& executable,

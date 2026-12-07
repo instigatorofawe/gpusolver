@@ -1,10 +1,18 @@
 #include "shell_store.hpp"
 
+#include <cstdlib>
+#include <string_view>
 #include <system_error>
 
 namespace isolver {
 
 namespace fs = std::filesystem;
+
+fs::path effective_source_dir(const fs::path& compiled_source_dir) {
+  const char* no_fallback = std::getenv("ISOLVER_NO_SOURCE_FALLBACK");
+  if (no_fallback && *no_fallback && std::string_view(no_fallback) != "0") return {};
+  return compiled_source_dir;
+}
 
 std::vector<fs::path> template_dirs(const fs::path& executable, const fs::path& source_dir) {
   std::vector<fs::path> dirs;

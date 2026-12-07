@@ -231,7 +231,7 @@ elseif(UNIX)
   target_link_libraries(isolver_gui PRIVATE PkgConfig::GS_FONTCONFIG ${CMAKE_DL_LIBS})
 endif()
 # Not gpusolver_options: Slint's headers (and the generated app.h) are not -Wpedantic clean.
-target_compile_options(isolver_gui PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_compile_options(isolver_gui PRIVATE -Wall -Wextra -Wno-unused-parameter ${GPUSOLVER_CPU_FLAG})
 target_compile_definitions(isolver_gui PRIVATE
   ISOLVER_VERSION="${PROJECT_VERSION}"
   ISOLVER_VERSION_DISPLAY="${GPUSOLVER_VERSION_DISPLAY}"

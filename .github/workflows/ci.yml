@@ -163,8 +163,14 @@ jobs:
             build/gui/cargo
           key: slint-${{ runner.os }}-${{ runner.arch }}-${{ env.SLINT_TAG }}-rust${{ env.RUSTC_VERSION }}
 
+      # Portable baseline (-DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto):
+      # x86-64-v3 on Linux x86-64, armv8.2-a on Linux arm64, -mcpu=apple-m1 on macOS arm64.
+      # The exact portable binaries tested here are the ones packaged and uploaded below (zero extra build cost).
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -B build/gui -G Ninja -DGPUSOLVER_BUILD_GUI=ON -DGPUSOLVER_BUILD_BENCH=OFF
+        run: >
+          cmake --preset ${{ matrix.preset }} -B build/gui -G Ninja
+          -DGPUSOLVER_BUILD_GUI=ON -DGPUSOLVER_BUILD_BENCH=OFF
+          -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto
 
       # The app core and its tests, the shell (isolver_gui), its pure C++ tests, the components' gallery and
       # input tests (headless: Slint's software renderer) and the isolver CLI, whose end-to-end tests
@@ -201,17 +207,22 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           cpack --config build/gui/CPackConfig.cmake -G ZIP -B build/gui/dist
-          codesign --verify --deep --strict --verbose=2 build/gui/iSolver.app
           ls -lh build/gui/dist
+          rm -rf "$RUNNER_TEMP/pkg-test"
+          mkdir -p "$RUNNER_TEMP/pkg-test"
+          ditto -x -k build/gui/dist/iSolver-*.zip "$RUNNER_TEMP/pkg-test"
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP"/pkg-test/iSolver-*/iSolver.app
+          codesign --verify --strict --verbose=2 "$RUNNER_TEMP"/pkg-test/iSolver-*/bin/isolver
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
           cpack --config build/gui/CPackConfig.cmake -G TGZ -B build/gui/dist
           ls -lh build/gui/dist
+          rm -rf "$RUNNER_TEMP/pkg-test"
           mkdir -p "$RUNNER_TEMP/pkg-test"
           tar -xzf build/gui/dist/iSolver-*.tar.gz -C "$RUNNER_TEMP/pkg-test"
-          xvfb-run -a -s '-screen 0 1600x1000x24' timeout 120 \
+          ISOLVER_NO_SOURCE_FALLBACK=1 xvfb-run -a -s '-screen 0 1600x1000x24' timeout 120 \
             "$RUNNER_TEMP"/pkg-test/iSolver-*/bin/isolver-gui --engine hu_postflop_stub --smoke --auto-quit 60
 
       - name: Upload package artifact

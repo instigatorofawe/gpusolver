@@ -2,6 +2,7 @@
 // hand-off, the cheat sheet and the template locations.
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -109,6 +110,18 @@ TEST(shell_templates) {
   std::error_code ec;
   CHECK(fs::equivalent(d, kExamples, ec));
   CHECK(builtin_templates_dir("/opt/x/bin/isolver-gui", "").empty());
+
+  // ISOLVER_NO_SOURCE_FALLBACK disables the source-tree fallback.
+  const char* prev = std::getenv("ISOLVER_NO_SOURCE_FALLBACK");
+  const std::string saved = prev ? prev : "";
+  ::setenv("ISOLVER_NO_SOURCE_FALLBACK", "1", 1);
+  CHECK(effective_source_dir(GPUSOLVER_SOURCE_DIR).empty());
+  ::setenv("ISOLVER_NO_SOURCE_FALLBACK", "0", 1);
+  CHECK(effective_source_dir(GPUSOLVER_SOURCE_DIR) == fs::path(GPUSOLVER_SOURCE_DIR));
+  if (prev)
+    ::setenv("ISOLVER_NO_SOURCE_FALLBACK", saved.c_str(), 1);
+  else
+    ::unsetenv("ISOLVER_NO_SOURCE_FALLBACK");
 }
 
 TEST(shell_about_info) {

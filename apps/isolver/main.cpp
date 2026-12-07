@@ -279,6 +279,11 @@ int main(int argc, char** argv) {
       app.start();
     }
     if (smoke) {
+      if (app.templates().empty()) {
+        std::fprintf(stderr, "isolver-gui: smoke: no bundled templates found (templates_dir='%s')\n",
+                     app.model().paths().templates_dir.string().c_str());
+        return 1;
+      }
       auto docs = app.documents();
       if (docs.empty()) {
         std::fprintf(stderr, "isolver-gui: smoke: no document window\n");
