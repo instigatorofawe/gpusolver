@@ -152,6 +152,8 @@ struct TreeCount {
   int64_t nodes = 0;
   std::array<int64_t, kNumStreets> decisions{};  // decision nodes per street (complete unless exceeded)
   bool exceeded = false;
+  // Number of sparse edit nodes materialized during counting (0 when edits is empty; O(edits) with edits).
+  int64_t materialized_nodes = 0;
 };
 TreeCount count_tree_nodes(const TreeConfig& config, int64_t max_nodes);
 

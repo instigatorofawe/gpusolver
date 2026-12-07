@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -447,14 +448,23 @@ TEST(tree_edits_pio_interactions) {
   // Edit replaces turn bet sizes on that subtree to 75% (overrides after_raise!) -> B300.
   c.edits.push_back(TreeEdit::replace_sizes("B50/R150/C/D*", parse_bet_sizes("75%", false), std::nullopt, -1,
                                             {false, true, false}, TreeEdit::Scope::kSubtree));
-  // Explicit add_size at X/B50/R150 (where dont_3bet blocked IP's 3-bet) adds A1000!
-  c.edits.push_back(TreeEdit::add_size("X/B50/R150", BetSize::all_in()));
   // Explicit add_size of 10c at "-" respects min_bet = 20 -> B20.
   c.edits.push_back(TreeEdit::add_size("-", BetSize::constant(10)));
   const ActionTree t(c);
   CHECK_STR_EQ(actions_at(t, "-"), "X B20 B50");
   CHECK_STR_EQ(actions_at(t, "B50/R150/C/D*"), "X B300");
-  CHECK_STR_EQ(actions_at(t, "X/B50/R150"), "F C A1000");
+  CHECK_STR_EQ(actions_at(t, "X/B50/R150"), "F C");  // dont_3bet blocks IP's 3-bet
+
+  // m1: add_size at X/B50/R150 obeys dont_3bet and is rejected with TreeEditError at kAt.
+  TreeConfig d3 = c;
+  d3.edits.push_back(TreeEdit::add_size("X/B50/R150", BetSize::all_in()));
+  bool caught_d3 = false;
+  try {
+    (void)ActionTree(d3);
+  } catch (const TreeEditError& e) {
+    caught_d3 = (e.index == 2 && e.field == TreeEditError::Field::kAt);
+  }
+  CHECK(caught_d3);
 }
 
 TEST(tree_edits_isomorphism) {
@@ -600,4 +610,330 @@ TEST(tree_edits_describe_tree_core) {
     CHECK(s1.nodes[i].parent >= 0 && s1.nodes[i].parent < int32_t(i));
     CHECK_EQ(s1.nodes[i].depth, uint16_t(s1.nodes[size_t(s1.nodes[i].parent)].depth + 1));
   }
+}
+
+// M1: subtree edits (replace_sizes subtree, raise_cap) replay earlier edits under the regenerated node in order.
+TEST(tree_edits_subtree_replay_m1) {
+  // Repro 1: remove X/B50, then replace_sizes at "-" with raise sizes only -> X stays X B100, B50 gets R100.
+  {
+    TreeConfig c = river(100, 300, "50%, 100%", "3x");
+    c.edits = {TreeEdit::remove_action("X", "B50"),
+               TreeEdit::replace_sizes("-", std::nullopt, parse_bet_sizes("2x", true))};
+    const ActionTree t(c);
+    CHECK_STR_EQ(actions_at(t, "X"), "X B100");
+    CHECK_STR_EQ(actions_at(t, "B50"), "F C R100");
+  }
+  // Repro 2: raise_cap B50=0, then replace_sizes at "-" with same bet sizes -> B50 keeps cap 0 (F C).
+  {
+    TreeConfig c = river(100, 10000, "50%", "3x");
+    c.edits = {TreeEdit::raise_cap("B50", 0), TreeEdit::replace_sizes("-", parse_bet_sizes("50%", false), std::nullopt)};
+    const ActionTree t(c);
+    CHECK_STR_EQ(actions_at(t, "B50"), "F C");
+    CHECK_STR_EQ(actions_at(t, "X/B50"), "F C R150");
+  }
+  // Repro 3: add X/B200, then raise_cap at "-" -> X keeps B200.
+  {
+    TreeConfig c = river(100, 10000, "50%", "3x");
+    c.edits = {TreeEdit::add_size("X", BetSize::pot(2.0)), TreeEdit::raise_cap("-", 3)};
+    const ActionTree t(c);
+    CHECK_STR_EQ(actions_at(t, "X"), "X B50 B200");
+  }
+  // Child raise_cap survives ancestor raise_cap; later same-node raise_cap supersedes earlier same-node raise_cap.
+  {
+    TreeConfig c = river(100, 10000, "50%", "3x");
+    c.edits = {TreeEdit::raise_cap("B50", 0), TreeEdit::raise_cap("-", 5)};
+    CHECK_STR_EQ(actions_at(ActionTree(c), "B50"), "F C");
+    CHECK_STR_EQ(actions_at(ActionTree(c), "X/B50"), "F C R150");
+
+    TreeConfig same = river(100, 10000, "50%", "3x");
+    same.edits = {TreeEdit::raise_cap("B50", 0), TreeEdit::raise_cap("B50", 1)};
+    CHECK_STR_EQ(actions_at(ActionTree(same), "B50"), "F C R150");
+    CHECK_STR_EQ(actions_at(ActionTree(same), "B50/R150"), "F C");
+  }
+  // Earlier edit on a path legitimately replaced by a later ancestor replace_sizes is skipped cleanly during replay.
+  {
+    TreeConfig c = river(100, 10000, "50%", "3x");
+    c.edits = {TreeEdit::remove_action("B50", "R150"),
+               TreeEdit::replace_sizes("-", parse_bet_sizes("100%", false), std::nullopt)};
+    const ActionTree t(c);
+    CHECK_STR_EQ(actions_at(t, "-"), "X B100");
+    CHECK_STR_EQ(actions_at(t, "B50"), "<missing>");
+    CHECK_STR_EQ(actions_at(t, "B100"), "F C R300");
+  }
+  // Mixed sequence: add_size + remove_action + raise_cap + node-scope replace_sizes, followed by subtree edits.
+  {
+    TreeConfig c = river(100, 10000, "50%, 100%", "3x");
+    c.edits = {
+        TreeEdit::remove_action("-", "B100"),               // root: X B50
+        TreeEdit::add_size("X", BetSize::pot(2.0)),         // X: X B50 B100 B200
+        TreeEdit::remove_action("X", "B50"),                // X: X B100 B200
+        TreeEdit::raise_cap("B50", 0),                      // B50: F C
+        TreeEdit::replace_sizes("X/B100", std::nullopt, parse_bet_sizes("2.5x", true), -1, {true, true, true},
+                                TreeEdit::Scope::kNode),    // X/B100: F C R250
+        TreeEdit::replace_sizes("-", std::nullopt, parse_bet_sizes("2x", true)),  // subtree raises = 2x
+        TreeEdit::raise_cap("-", 4),                        // root street cap = 4
+    };
+    const ActionTree t(c);
+    CHECK_STR_EQ(actions_at(t, "-"), "X B50");           // same-node remove_action survived raise-only replace + cap
+    CHECK_STR_EQ(actions_at(t, "X"), "X B100 B200");     // add + remove under "-" both survived
+    CHECK_STR_EQ(actions_at(t, "B50"), "F C");           // B50 cap=0 survived
+    CHECK_STR_EQ(actions_at(t, "X/B100"), "F C R250");   // node-scope raise replace survived
+    CHECK_STR_EQ(actions_at(t, "X/B200"), "F C R400");   // new subtree raise=2x applied to B200
+  }
+}
+
+// M2: count_tree_nodes materializes only sparse edit-path nodes (O(edits)) and accepts trees pruned below the limit.
+TEST(tree_edits_sparse_counting_and_pruning_m2) {
+  // (1) ~200k-node flop tree with 1 edit: materialized_nodes stays tiny (<< total nodes) and count is exact.
+  {
+    TreeConfig c = cfg3(Street::kFlop, 55, 975,
+                        {"25%, 33%, 50%, 75%, 100%, 150%", "2.5x, 4x", "25%, 33%, 50%, 75%, 100%, 150%", "2.5x, 4x",
+                         "25%, 33%, 50%, 75%, 100%, 150%", "2.5x, 4x"});
+    c.max_raises = {3, 3, 3};
+    c.pio.cap_allin = true;
+    const TreeCount base = count_tree_nodes(c, 1'000'000);
+    CHECK(!base.exceeded && base.nodes > 100'000);
+    CHECK_EQ(base.materialized_nodes, 0);
+
+    TreeConfig e1 = c;
+    e1.edits = {TreeEdit::raise_cap("-", 3)};
+    const TreeCount ce1 = count_tree_nodes(e1, 1'000'000);
+    CHECK(!ce1.exceeded);
+    CHECK_EQ(ce1.nodes, base.nodes);
+    CHECK(ce1.materialized_nodes <= 4);
+
+    TreeConfig e2 = c;
+    e2.edits = {TreeEdit::remove_action("X", "B14")};
+    const TreeCount ce2 = count_tree_nodes(e2, 1'000'000);
+    CHECK(!ce2.exceeded && ce2.nodes < base.nodes);
+    CHECK(ce2.materialized_nodes <= 32);
+  }
+  // (2) >1M-node tree with a no-op raise_cap: rejected early with <= 4 materialized nodes.
+  {
+    TreeConfig big = cfg3(Street::kFlop, 55, 975,
+                          {"20%, 25%, 33%, 50%, 75%, 100%, 125%, 150%", "2.5x, 3x, 4x",
+                           "20%, 25%, 33%, 50%, 75%, 100%, 125%, 150%", "2.5x, 3x, 4x",
+                           "20%, 25%, 33%, 50%, 75%, 100%, 125%, 150%", "2.5x, 3x, 4x"});
+    big.max_raises = {3, 3, 3};
+    big.pio.cap_allin = true;
+    CHECK(count_tree_nodes(big, 1'000'000).exceeded);
+
+    TreeConfig big_noop = big;
+    big_noop.edits = {TreeEdit::raise_cap("-", 3)};
+    const TreeCount cb = count_tree_nodes(big_noop, 1'000'000);
+    CHECK(cb.exceeded);
+    CHECK(cb.materialized_nodes <= 4);
+
+    // (3) Same >1M-node base tree, pruned below 1M by edits -> ACCEPTED (not rejected on unedited tree!).
+    TreeConfig big_pruned = big;
+    big_pruned.edits = {TreeEdit::replace_sizes("-", parse_bet_sizes("50%", false), parse_bet_sizes("3x", true))};
+    const TreeCount cp = count_tree_nodes(big_pruned, 1'000'000);
+    CHECK(!cp.exceeded && cp.nodes > 0 && cp.nodes < 1'000'000);
+    CHECK(cp.materialized_nodes <= 4);
+  }
+}
+
+// m1: add_size obeys force_allin_threshold, pio.allin_threshold, raise cap, don't-3bet, cap_allin, force_flop.
+TEST(tree_edits_add_size_rules_m1) {
+  // force_allin_threshold 0.5 + 200% on river pot 100 stack 300 -> A300 (same as putting 200% in sizes list).
+  {
+    TreeConfig c = cfg3(Street::kRiver, 100, 300, {"", "", "", "", "50%", "3x"}, 0, 0.5, 0);
+    c.edits = {TreeEdit::add_size("-", BetSize::pot(2.0))};
+    CHECK_STR_EQ(actions_at(ActionTree(c), "-"), "X B50 A300");
+
+    TreeConfig ref = cfg3(Street::kRiver, 100, 300, {"", "", "", "", "50%", "3x"}, 0, 0.5, 0);
+    ref.sizes[2][0].bet = parse_bet_sizes("50%, 200%", false);
+    CHECK_EQ(tree_hash(ActionTree(c)), tree_hash(ActionTree(ref)));
+  }
+  // pio.allin_threshold 0.5 + 200% -> A300.
+  {
+    TreeConfig c = river(100, 300, "50%", "3x");
+    c.pio.allin_threshold = 0.5;
+    c.edits = {TreeEdit::add_size("-", BetSize::pot(2.0))};
+    CHECK_STR_EQ(actions_at(ActionTree(c), "-"), "X B50 A300");
+  }
+  // Raise cap 1: add_size at B50/R150 (num_raises == 1 == cap) rejected.
+  {
+    TreeConfig c = river(100, 10000, "50%", "3x");
+    c.max_raises[2] = 1;
+    c.edits = {TreeEdit::add_size("B50/R150", BetSize::prev(3.0))};
+    bool caught = false;
+    try {
+      (void)ActionTree(c);
+    } catch (const TreeEditError& e) {
+      caught = (e.index == 0 && e.field == TreeEditError::Field::kAt);
+    }
+    CHECK(caught);
+  }
+  // NL cap mode (cap_allin): add_size on the last allowed raise turns into all-in.
+  {
+    TreeConfig c = river(100, 300, "50%", "");
+    c.max_raises[2] = 1;
+    c.pio.cap_allin = true;
+    c.edits = {TreeEdit::add_size("B50", BetSize::prev(2.0))};
+    CHECK_STR_EQ(actions_at(ActionTree(c), "B50"), "F C A300");
+  }
+  // force_flop kOopCheckIpBet forbids adding a bet at OOP flop root.
+  {
+    TreeConfig c = cfg3(Street::kFlop, 100, 1000, {"50%", "", "50%", "", "50%", ""});
+    c.pio.force_flop = PioTreeOptions::ForceFlop::kOopCheckIpBet;
+    c.edits = {TreeEdit::add_size("-", BetSize::pot(0.5))};
+    bool caught = false;
+    try {
+      (void)ActionTree(c);
+    } catch (const TreeEditError& e) {
+      caught = (e.index == 0 && e.field == TreeEditError::Field::kAt);
+    }
+    CHECK(caught);
+  }
+}
+
+// m2: node-scope replace_sizes matching nothing throws TreeEditError(idx, kEdit).
+TEST(tree_edits_node_replace_noop_errors_m2) {
+  auto expect_kedit = [](const TreeConfig& c) {
+    bool caught = false;
+    try {
+      (void)ActionTree(c);
+    } catch (const TreeEditError& e) {
+      caught = (e.index == 0 && e.field == TreeEditError::Field::kEdit);
+    }
+    CHECK(caught);
+  };
+  // Wrong seat (IP at OOP node "-").
+  {
+    TreeConfig c = river(100, 300, "50%", "3x");
+    c.edits = {TreeEdit::replace_sizes("-", parse_bet_sizes("75%", false), std::nullopt, /*player=*/1,
+                                       {true, true, true}, TreeEdit::Scope::kNode)};
+    expect_kedit(c);
+  }
+  // Street not in `streets` (flop-only at river node "-").
+  {
+    TreeConfig c = river(100, 300, "50%", "3x");
+    c.edits = {TreeEdit::replace_sizes("-", parse_bet_sizes("75%", false), std::nullopt, -1,
+                                       /*streets=*/{true, false, false}, TreeEdit::Scope::kNode)};
+    expect_kedit(c);
+  }
+  // Bet-only at facing node "B50".
+  {
+    TreeConfig c = river(100, 300, "50%", "3x");
+    c.edits = {TreeEdit::replace_sizes("B50", parse_bet_sizes("75%", false), std::nullopt, -1, {true, true, true},
+                                       TreeEdit::Scope::kNode)};
+    expect_kedit(c);
+  }
+  // Raise-only at opening node "-".
+  {
+    TreeConfig c = river(100, 300, "50%", "3x");
+    c.edits = {TreeEdit::replace_sizes("-", std::nullopt, parse_bet_sizes("2x", true), -1, {true, true, true},
+                                       TreeEdit::Scope::kNode)};
+    expect_kedit(c);
+  }
+}
+
+// Nit: add_size whose newly added child subtree fails expansion (kMaxActions overflow) reports TreeEditError at kSize.
+TEST(tree_edits_add_size_subtree_expand_error) {
+  TreeConfig c = cfg3(Street::kRiver, 100, 10000,
+                      {"", "", "", "", "10%", "50%,60%,70%,80%,90%,100%,110%,120%,130%,140%,150%,160%,170%,180%"},
+                      3.0, 0, 0);
+  c.max_raises[2] = 1;
+  // Base tree is valid: at B10, pot_after_call=120, 10+3*120=370 < 10000 so add_allin doesn't fire (16 actions).
+  CHECK(ActionTree(c).size() > 0);
+  // Adding B2000 makes pot_after_call=4100 -> 14 distinct raises in [4050, 9380] plus add_allin A10000 -> 17 actions!
+  c.edits = {TreeEdit::add_size("-", BetSize::constant(2000))};
+  bool caught = false;
+  try {
+    (void)ActionTree(c);
+  } catch (const TreeEditError& e) {
+    caught = (e.index == 0 && e.field == TreeEditError::Field::kSize);
+  }
+  CHECK(caught);
+}
+
+// m3: ActionTree::from_stored rejects mislabeled amounts, kinds, non-canonical child order, and fuzzed mutations.
+TEST(tree_edits_from_stored_fuzz_and_mislabeled_m3) {
+  TreeConfig c = cfg3(Street::kTurn, 100, 200, {"", "", "50%", "3x", "50%, a", "2x"});
+  const ActionTree orig(c);
+  const auto recs = export_stored(orig);
+  TreeConfig minimal;
+  minimal.initial_street = c.initial_street;
+  minimal.starting_pot = c.starting_pot;
+  minimal.effective_stack = c.effective_stack;
+
+  auto expect_reject = [&](const std::vector<StoredTreeNode>& b) {
+    bool threw = false;
+    try {
+      (void)ActionTree::from_stored(minimal, b);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    CHECK(threw);
+  };
+
+  // Explicit mislabel checks: wrong amount, bet->allin, bet->raise, swapped root children, swapped F/C.
+  size_t bet_idx = 0;
+  for (size_t i = 1; i < recs.size(); ++i)
+    if (recs[i].action.kind == ActionKind::kBet) {
+      bet_idx = i;
+      break;
+    }
+  CHECK(bet_idx > 0);
+  {
+    auto b = recs;
+    b[bet_idx].action.amount += 1;  // amount != street commit
+    expect_reject(b);
+  }
+  {
+    auto b = recs;
+    b[bet_idx].action.kind = ActionKind::kAllIn;  // commit < effective_stack
+    expect_reject(b);
+  }
+  {
+    auto b = recs;
+    b[bet_idx].action.kind = ActionKind::kRaise;  // not facing a bet
+    expect_reject(b);
+  }
+  {
+    auto b = recs;
+    std::vector<size_t> root_kids;
+    for (size_t i = 1; i < b.size(); ++i)
+      if (b[i].parent == 0) root_kids.push_back(i);
+    CHECK(root_kids.size() >= 2);
+    std::swap(b[root_kids[0]].child_index, b[root_kids[1]].child_index);
+    expect_reject(b);
+  }
+
+  // Deterministic fuzz loop modeled on fuzz_stored.cpp: every differing mutation must be rejected.
+  std::mt19937 rng(12345);
+  int accepted_different = 0;
+  for (int it = 0; it < 2000; ++it) {
+    auto b = recs;
+    const size_t i = rng() % b.size();
+    StoredTreeNode& r = b[i];
+    const int field = int(rng() % 10);
+    const int delta = int(rng() % 7) - 3;
+    switch (field) {
+      case 0: r.parent += delta; break;
+      case 1: r.kind = NodeKind(rng() % 4); break;
+      case 2: r.street = Street(rng() % 3); break;
+      case 3: r.player = uint8_t(rng() % 2); break;
+      case 4: r.action.kind = ActionKind(rng() % 8); break;
+      case 5: r.action.amount += delta * 10; break;
+      case 6: r.child_index = uint8_t(rng() % 4); break;
+      case 7:
+        r.commit[rng() % 2] += delta * 10;
+        r.pot = minimal.starting_pot + r.commit[0] + r.commit[1];
+        break;
+      case 8: r.runout = !r.runout; break;
+      case 9: {
+        const size_t j = rng() % b.size();
+        if (b[j].parent == r.parent) std::swap(b[j].child_index, r.child_index);
+        break;
+      }
+    }
+    try {
+      const ActionTree t = ActionTree::from_stored(minimal, b);
+      if (tree_hash(t) != tree_hash(orig)) ++accepted_different;
+    } catch (const std::invalid_argument&) {
+    }
+  }
+  CHECK_EQ(accepted_different, 0);
 }
