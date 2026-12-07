@@ -28,7 +28,8 @@ The question (pfs_box.md §5): our `cpu` backend runs S3 QsJh2d at 153.8 ms/iter
 * **No other result-preserving lever is left on this machine.** The traffic is the minimum for f32 state with
   alternating updates (§4). The large lever is fewer bytes per iteration, i.e. 16-bit storage as pfs c16
   does: halving the state's bytes would put the bandwidth floor at ~77 ms/it (2×), above the 41 ms compute
-  floor. That changes results and needs its own package and accuracy work (§8).
+  floor. That changes results; **the user decided (2026-12-07) to add it as an opt-in option in a follow-up
+  package after v0.2, f32 staying the default** (§8 item 1).
 
 ## 2. Machines and method
 
@@ -229,6 +230,34 @@ PENDING
    0.3%; S4 385 vs 325, pfs_box.md §4.1). On the M4 Pro (compute-bound, 107 of 237 GB/s) the gain would be
    small or negative, so it would be a per-machine choice. It needs accuracy work against RefSolver and the pfs
    references, and an arena format decision (saves, `.gsol`).
+
+   **Decision (user, 2026-12-07): "Add 16 bit as an option, yes."** A follow-up package, scheduled after v0.2,
+   adds 16-bit strategy-state storage to the `cpu` path as an **opt-in option; full precision (f32) stays the
+   default**. Scope sketch:
+   * **Arrays.** Cumulative strategies first (written once per iteration, never feeds back into the current
+     strategy, so its rounding only affects the average strategy); regrets as the second step (they drive
+     regret matching and the discounts, so their rounding feeds back into the trajectory). Measure both
+     "cum only" (~1.25× on the box) and "both" (~1.9×). Workspaces, f64 chance sums and the upper-street
+     scratch stay as they are.
+   * **Encoding.** Candidates: pfs c16 (i16 / u16 with one f32 scale per node and board, rescaled when the
+     maximum grows: regrets signed, cumulative strategies unsigned); IEEE fp16 (simple, hardware conversion on
+     NEON and F16C / AVX-512 FP16, but 5 exponent bits and denormals); bf16 (wide range, 8-bit mantissa, likely
+     too coarse for regrets). Per-row scales and stochastic rounding are alternatives to evaluate only if the
+     simple ones fall short. The kernels widen to f32 on load and round on store, so the arithmetic (and the
+     no-FMA rule) is unchanged.
+   * **Accuracy checks.** Exploitability trajectories (every 10 iterations) and iterations to 1 / 0.5 / 0.3%
+     pot against f32 on S1–S4 (several flops, raked and unraked); final root values, per-node strategies and
+     best responses against f32 and against the pfs references (`GPUSOLVER_PFS_REF_DIR`); an explicit tolerance
+     for the option in the tests (the f32 path keeps its bitwise tests unchanged).
+   * **Memory and speed.** Arena bytes, peak RSS, ms/iteration and time to target on the box (bandwidth-bound,
+     where the gain is) and on the M4 Pro (compute-bound, where it may cost), one run per configuration; the
+     result decides whether the GUI offers it per machine or recommends it on x86 desktops.
+   * **Hybrid.** Either the hybrid keeps f32 (the option is `cpu`-only at first) or the CUDA / Metal river
+     kernels read the same 16-bit shards (halves device memory too, raising the GPU share under VRAM caps, e.g.
+     S4's 0.865); the decision and the device kernels' accuracy belong to the package.
+   * **Full saves and continuation.** The storage format must be recorded in saves (`.gsol` / Full saves) so a
+     continued solve resumes in the same format, or converts explicitly (f32 → 16-bit lossy, 16-bit → f32
+     exact); browse-only opening and the average-strategy views must read both formats.
 2. **Thread count on SMT x86.** On the box, 8 threads give the `cpu` path's 16-thread speed (§3.4) at half the
    CPU time; a GUI solving on 8 would leave the other 8 hardware threads free at no cost. Not changed: smaller
    spots whose state fits in L3 (S2) may still gain from SMT, and pfs_box.md's comparisons used 16 for everyone.
@@ -264,6 +293,9 @@ PENDING
   measured ~48 GB/s roof for its read/write mix; M4 Pro 237 GB/s), not a flags, kernel or threading issue;
   compute floor 41 ms/it; `eng/cpu-x86` done with a bitwise-identical −1.2 to −1.8%; 16-bit storage
   (~1.9× estimated on the box) is the open lever and a user decision.
+* **PLAN.md (next items / v0.2+ schedule) and multiplatform.md §8 phases:** add the decided follow-up package
+  "16-bit strategy-state storage for the `cpu` path, opt-in, f32 default, after v0.2" (user decision
+  2026-12-07, scope in §8 item 1 here).
 * **pfs_box.md §5:** its "likely reason" (memory bound) is now measured; point to this document. Its §6
   caveat "thread-count tuning was not explored": 8 = 16 threads for `cpu` on the box.
 * **README / PLAN performance tables:** the box `cpu` numbers change by 1–2% (S3 QsJh2d 151.9 ms/it, 25.83 s
