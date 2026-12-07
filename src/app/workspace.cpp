@@ -11,6 +11,7 @@
 #include "app/grid_model.hpp"
 #include "app/node_path.hpp"
 #include "app/spot_estimate.hpp"
+#include "app/views.hpp"
 #include "gpusolver/api/poker.hpp"
 
 namespace gs::app {
@@ -204,6 +205,7 @@ bool Workspace::can(std::string_view id) const {
       id.starts_with("view.units") || id.starts_with("view.panel.") || id.starts_with("view.cell.") ||
       id == "view.folded_hands")
     return true;
+  if (id.starts_with("view.data:")) return data_view(id).has_value();
   if (id == "view.zoom_in") return zoom_ < 3;
   if (id == "view.zoom_out") return zoom_ > -3;
   if (id == "nav.back") return source && browser_->can_back();
@@ -245,7 +247,11 @@ bool Workspace::is_on(std::string_view id) const {
   if (id == "view.panel.node") return panels_.node;
   if (id == "view.panel.combo") return panels_.combo;
   if (id == "view.panel.dock") return panels_.dock;
-  if (id == "solver.show_log") return panels_.log;
+  if (id == "solver.show_log") return false;  // L2: a plain command (the log lives on the Tree tab)
+  if (id.starts_with("view.data:")) {
+    const auto v = data_view(id);
+    return v && v->mode == browser_->view().mode && v->grid == browser_->view().grid;
+  }
   if (const Performance* p = lookup(kPerfIds, id)) return perf_ == *p;
   if (const std::string_view* b = lookup(kBackendIds, id)) {
     const json o = json::parse(engine_options().engine_json, nullptr, false);
@@ -293,7 +299,14 @@ Outcome Workspace::perform(std::string_view id) {
   if (id == "view.panel.node") return panels_.node = !panels_.node, done();
   if (id == "view.panel.combo") return panels_.combo = !panels_.combo, done();
   if (id == "view.panel.dock") return panels_.dock = !panels_.dock, done();
-  if (id == "solver.show_log") return panels_.log = !panels_.log, done();
+  // L2: the Browser has no log pane any more; Show Log brings up the Tree tab, whose right column holds it.
+  if (id == "solver.show_log") return set_tab(Tab::kTree), done();
+  if (id.starts_with("view.data:")) {
+    const auto v = data_view(id);
+    if (!v) return done(Status{Code::kInvalidArgument, "no such data view", std::string(id)});
+    browser_->set_view(*v);
+    return done();
+  }
   if (id == "view.zoom_in") return ++zoom_, done();
   if (id == "view.zoom_out") return --zoom_, done();
 
@@ -364,6 +377,12 @@ gs::api::Targets Workspace::go_targets() const {
   gs::api::Targets t = document_.doc().effective_targets(settings_.targets());
   if (env_.adjust_targets) env_.adjust_targets(t);
   return t;
+}
+
+std::optional<ViewState> Workspace::data_view(std::string_view id) const {
+  const BrowserSnapshot* snap = browser_->snapshot();
+  const size_t seats = snap ? snap->node().seats.size() : 0;
+  return data_button_view(browser_->view(), id, seats);
 }
 
 std::string Workspace::encode_panels(const Panels& p) {

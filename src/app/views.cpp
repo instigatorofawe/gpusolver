@@ -104,6 +104,78 @@ ViewColumn view_column(const ViewColumnInput& in) {
   return c;
 }
 
+// ---- Select data to display --------------------------------------------------------------------------------
+
+namespace {
+constexpr std::string_view kDataPrefix = "view.data:";
+struct DataKind {
+  std::string_view key;
+  ViewMode mode;
+  const char* title;
+};
+constexpr DataKind kSeatData[] = {{"range", ViewMode::kRange, "Range"},
+                                  {"equity", ViewMode::kEquity, "Equity"},
+                                  {"ev", ViewMode::kEv, "EV"}};
+}  // namespace
+
+DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int actor, Platform p) {
+  DataButtons d;
+  const int shown = v.grid.resolve(actor);
+  auto top = [&](std::string_view key, std::string_view mode_cmd, ViewMode m, std::string tip) {
+    ViewOption o = option(mode_cmd, "", std::move(tip), p, v.mode == m);
+    o.id = std::string(kDataPrefix) + std::string(key);
+    d.strategy.push_back(std::move(o));
+  };
+  top("strategy", "view.mode.strategy", ViewMode::kStrategy, "Strategy of the player to act: each hand's action mix");
+  top("strategy_ev", "view.mode.strategy_ev", ViewMode::kStrategyEv,
+      "Strategy of the player to act, with each hand's EV");
+  d.strategy.push_back(later(std::string(kDataPrefix) + "strategy_react", "Strategy+React", {}, p));
+  d.strategy.back().tip = "Strategy next to the opponent's response arrives in v0.2";
+  d.strategy.push_back(later(std::string(kDataPrefix) + "compare", "Compare", {}, p));
+  d.strategy.back().tip = "Comparing the EV of two actions arrives in v0.2";
+
+  for (size_t s = 0; s < seats.size(); ++s) {
+    DataRow r;
+    r.seat = int(s);
+    r.label = seat_label(seats, int(s), "Seat");
+    for (const DataKind& k : kSeatData) {
+      ViewOption o;
+      o.id = std::string(kDataPrefix) + std::string(k.key) + ":" + std::to_string(s);
+      o.title = k.title;
+      o.checked = v.mode == k.mode && shown == int(s);
+      o.tip = std::string(k.title) + " of " + r.label + " as a heat map";
+      r.buttons.push_back(std::move(o));
+    }
+    d.seats.push_back(std::move(r));
+  }
+  return d;
+}
+
+std::optional<ViewState> data_button_view(const ViewState& view, std::string_view id, size_t num_seats) {
+  if (!id.starts_with(kDataPrefix)) return std::nullopt;
+  id.remove_prefix(kDataPrefix.size());
+  ViewState v = view;
+  if (id == "strategy" || id == "strategy_ev") {
+    v.mode = id == "strategy" ? ViewMode::kStrategy : ViewMode::kStrategyEv;
+    v.grid = {};
+    return v;
+  }
+  const size_t colon = id.find(':');
+  if (colon == std::string_view::npos) return std::nullopt;
+  const std::string_view key = id.substr(0, colon), num = id.substr(colon + 1);
+  if (num.empty() || num.size() > 3 || num.find_first_not_of("0123456789") != std::string_view::npos)
+    return std::nullopt;
+  const size_t seat = size_t(std::stoi(std::string(num)));
+  if (seat >= num_seats) return std::nullopt;
+  for (const DataKind& k : kSeatData) {
+    if (k.key != key) continue;
+    v.mode = k.mode;
+    v.grid = {GridSelection::Kind::kSeat, int(seat)};
+    return v;
+  }
+  return std::nullopt;
+}
+
 // ---- NODE values ---------------------------------------------------------------------------------------------
 
 NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int shown_seat, bool can_refresh,
@@ -127,6 +199,20 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
   v.pot = panel.pot;
   v.stacks = panel.stacks;
   v.to_act = panel.to_act;
+  v.heading = h.kind == gs::api::NodeKind::kDecision ? seat_label(n.seats, h.actor, "Seat") + " Decision"
+                                                     : panel.to_act;
+  v.board_cards.assign(h.board.begin(), h.board.end());
+  v.pot_line = "Pot " + panel.pot;
+  if (!h.committed.empty()) {
+    v.pot_line += " (";
+    for (size_t s = 0; s < h.committed.size(); ++s)
+      v.pot_line += (s ? " · " : "") + seat_name(n.seats, int(s)) + " " +
+                    f.amount(double(h.committed[s]), double(h.pot));
+    v.pot_line += ")";
+  }
+  v.stacks_line = "Stacks";
+  for (size_t s = 0; s < h.stacks.size(); ++s)
+    v.stacks_line += (s ? " · " : " ") + seat_name(n.seats, int(s)) + " " + f.amount(double(h.stacks[s]), double(h.pot));
 
   const double pot = double(h.pot);
   bool any_ev = false;  // equity needs no value pass (nodeview.md §5), so only EVs count as values
@@ -343,10 +429,9 @@ std::vector<int> folded_classes(const gs::api::NodeView& node, int seat, const s
 // ---- Dock ------------------------------------------------------------------------------------------------------
 
 std::vector<DockTab> dock_tabs() {
-  return {{"dock.range_explorer", "Range Explorer (v0.2)", false},
-          {"dock.runouts", "Runouts (v0.2)", false},
-          {"dock.combos", "Combos (v0.2)", false},
-          {"dock.log", "Log", true}};
+  return {{"dock.range_explorer", "Range Explorer",
+           "The range explorer (hand categories, draws, blockers) arrives in v0.2", true},
+          {"dock.combos", "Combos", "Every combo of the hovered or pinned hand: strategy, EV, equity, weight", true}};
 }
 
 }  // namespace gs::app

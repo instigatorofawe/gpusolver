@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "app/pk_combo.hpp"
+
 namespace gs::app {
 
 namespace {
@@ -44,7 +46,9 @@ HeatScale value_heat_scale(ViewMode mode, const std::vector<double>& values, dou
                            HeatScale::Palette palette) {
   using K = HeatScale::Kind;
   using P = HeatScale::Palette;
-  if (mode == ViewMode::kRange) return {K::kSequential, 0, 1, 0, P::kStandard};
+  // Range: the weight 0..1. With the red–green heat (the light theme's data colours) Pio's grey -> yellow
+  // range scale (ux_tokens.md decision 6, wired by L2); otherwise the standard sequential map.
+  if (mode == ViewMode::kRange) return {K::kSequential, 0, 1, 0, palette == P::kRedGreen ? P::kYellowRange : P::kStandard};
   if (palette == P::kRedGreen) {
     switch (mode) {
       case ViewMode::kEv:
@@ -87,6 +91,9 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
   const std::vector<Rgb> colors = o.palette.colors(actions);
   const std::vector<int> order = band_permutation(actions, o.band_order);
   const double pot = double(node.header.pot);
+  std::vector<std::string> short_names;
+  short_names.reserve(actions.size());
+  for (const auto& act : actions) short_names.push_back(short_action(act));
 
   // Value modes: one scale per node (C6 §3); EV diverging around the seat's range EV (U2-6).
   const bool value_mode = shows_heat_map(o.mode);
@@ -148,6 +155,8 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     for (const int ai : order) {
       const double w = a.mix[size_t(ai)];
       if (w > best) best = w, c.text_color = colors[size_t(ai)].legible_text();
+      // Per-action numbers (C6 §5; drawn only in cells wide enough): "Bet 18 0.52" per line, display order.
+      c.numbers += (c.numbers.empty() ? "" : "\n") + short_names[size_t(ai)] + " " + NumberFormat::fixed(std::max(0.0, w), 2);
       if (w < o.min_band) {
         x += std::max(0.0, w);
         continue;

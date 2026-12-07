@@ -114,6 +114,18 @@ TEST(app_grid_model_strategy_bands) {
   }
   CHECK_EQ(i, g.bands.size());
   CHECK(g.bands.size() <= size_t(kNumClasses) * 8);
+  // L2: per-action numbers for the wide cells, one line per action in display order ("Bet 18 0.52").
+  for (const GridCell& c : g.cells) {
+    if (c.state != CellState::kInRange) {
+      CHECK(c.numbers.empty());
+      continue;
+    }
+    CHECK(c.numbers.rfind("Bet 18 ", 0) == 0);
+    CHECK(c.numbers.find("\nCheck ") != std::string::npos);
+  }
+  // The non-acting seat has no numbers.
+  o.seat = 1 - nav.node.header.actor;
+  for (const GridCell& c : build_grid(nav.node, o).cells) CHECK(c.numbers.empty());
 }
 
 TEST(app_grid_model_value_modes) {

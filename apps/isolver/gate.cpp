@@ -976,9 +976,9 @@ void Gate::build_steps() {
     events.clear();
     const float tw = g.dock_tabs.width / 4;
     click(win(A), g.dock_tabs.x + 1.5f * tw, g.dock_tabs.y + g.dock_tabs.height / 2);  // Runouts (v0.2)
-    const bool disabled = !saw_prefix("dock-tab:") && v.get_dock_tab() == gs::app::kDockLogTab;
+    const bool disabled = !saw_prefix("dock-tab:") && v.get_dock_tab() == gs::app::kDockCombosTab;
     click(win(A), g.dock_tabs.x + 3.5f * tw, g.dock_tabs.y + g.dock_tabs.height / 2);  // Log
-    record("u4b-dock", off && disabled && saw("dock-tab:3") && v.get_dock_tab() == gs::app::kDockLogTab &&
+    record("u4b-dock", off && disabled && saw("dock-tab:3") && v.get_dock_tab() == gs::app::kDockCombosTab &&
                            g.log.height > 60 && A->window()->get_log_lines()->row_count() > 5,
            "Folded hands off again; dock: the v0.2 Runouts tab ignores the click, the Log tab shows " +
                std::to_string(A->window()->get_log_lines()->row_count()) + " lines in " + std::to_string(int(g.log.height)) + " px");

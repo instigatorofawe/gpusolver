@@ -135,6 +135,12 @@ TEST(app_workspace_build_go_browse) {
   w.apply_settings(Settings{});
   CHECK(w.can("nav.action"));
 
+  // L2: Solver ▸ Show Log is a plain command that brings up the Tree tab (the log's home); the data buttons
+  // need a node with that seat.
+  w.set_tab(Tab::kBrowser);
+  CHECK(w.can("solver.show_log") && !w.is_on("solver.show_log"));
+  CHECK(w.perform("solver.show_log").ok() && w.tab() == Tab::kTree);
+  CHECK(!w.can("view.data:ev:9") && !w.perform("view.data:ev:9").ok());
   // Panels and zoom.
   CHECK(w.is_on("view.panel.node"));
   CHECK(w.perform("view.panel.node").ok() && !w.is_on("view.panel.node"));
@@ -378,7 +384,7 @@ TEST(app_workspace_edits_settings_and_catalog) {
   t.appearance.palette = PalettePreset::kColourBlind;
   CHECK(w.apply_settings(t));
   CHECK(!w.apply_settings(t));
-  t.appearance.four_colour_deck = true;
+  t.appearance.four_colour_deck = !t.appearance.four_colour_deck;
   CHECK(w.apply_settings(t));
   t.solver.max_iterations = 5;  // not a presentation value
   CHECK(!w.apply_settings(t));

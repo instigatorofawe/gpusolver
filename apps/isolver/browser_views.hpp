@@ -104,7 +104,7 @@ class BrowserViews {
   bool combo_descending_ = true;
   gs::app::ComboTable combo_table_;  // the shown table (Copy, header clicks)
   int context_cell_ = -1;            // the cell a right click opens the menu for (the last hovered)
-  int dock_tab_ = gs::app::kDockLogTab;
+  int dock_tab_ = gs::app::kDockCombosTab;
   std::vector<int> folded_;
   // Starting ranges per seat for Show Folded Hands, cached per source. A weak reference, not an address: a
   // later Solution may be allocated where a freed one was.

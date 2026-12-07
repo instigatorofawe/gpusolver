@@ -79,4 +79,42 @@ int column_for_sort(const ComboTable& t, ComboSort sort);
 // Tab-separated text of the table with a header line (Copy, gui.md §2.6).
 std::string combo_table_tsv(const ComboTable& t);
 
+// ---- Combo tiles (L2: the Browser's middle column, ui_layout_plan.md §3.2 B8) ---------------------------------
+// The hovered (or pinned) class as one small tile per combo, two by two: the two cards, the combo's strategy
+// bar (strategy views at the acting seat) or its heat colour (value views), and a few short lines of numbers.
+// Suited classes fit one page (4 tiles); pairs (6) and offsuit classes (12) page through `per_page` tiles.
+// Tile order: high card's suit ♠ ♥ ♦ ♣, then the low card's, the suit matrix's order.
+
+struct ComboTile {
+  int combo = -1;
+  int high = -1, low = -1;      // card indices (cards.hpp): the higher rank first, for a pair the higher suit
+  int state = 0;                // 0 present, 1 not in range, 2 board-blocked (as ComboTable::Row)
+  std::string status;           // "", "not in range", "blocked by Q♠"
+  std::vector<GridBand> bands;  // strategy views at the acting seat: the combo's mix, display order
+  bool heat = false;            // value views: the tile is filled with `fill`
+  Rgb fill{};
+  std::vector<std::string> lines;  // "Bet 18  52%", "EV 24.10", "Eq 61.2%"; empty when not present
+  std::string description;         // accessibility
+};
+
+struct ComboTiles {
+  std::string title;         // "AKs"
+  std::vector<ComboTile> tiles;  // this page only
+  int page = 0, pages = 0;   // pages = 0 without a class
+  int count = 0;             // combos of the class (4, 6 or 12)
+  std::string pager;         // "1/3"; "" when everything fits one page
+  std::string empty_text;    // "Hover a hand in the grid" without a class
+};
+
+struct ComboTileOptions {
+  ViewMode mode = ViewMode::kStrategy;
+  BandOrder band_order = BandOrder::kAggressiveFirst;
+  ActionPalette palette;
+  NumberFormat format;
+  HeatScale scale;  // value views: the grid's scale (value_scale()), so a tile matches its cell
+  int per_page = 4;
+  int page = 0;     // clamped to the pages there are
+};
+ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const ComboTileOptions& options);
+
 }  // namespace gs::app

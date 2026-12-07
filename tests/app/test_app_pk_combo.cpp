@@ -129,3 +129,73 @@ TEST(app_pk_combo_table_sorting) {
   CHECK(tsv.find("\nclass\t") != std::string::npos);
   CHECK(short_action(n.header.actions[1]) == "Bet 18");
 }
+
+// L2: the 2 x 2 combo tiles of the Browser's middle column.
+TEST(app_pk_combo_tiles) {
+  const api::NavResult nav = test::load_nav("nav_root");
+  const api::NodeView& n = nav.node;
+  ComboTileOptions o;
+  // A suited class in the acting range (AKs is not: BB 3-bet it before the flop): one page of four,
+  // ♠♠ ♥♥ ♦♦ ♣♣, each with its strategy bar and one line per action.
+  const int suited = class_at(4, 5);  // T9s
+  const ComboTiles aks = combo_tiles(n, n.header.actor, suited, o);
+  CHECK(aks.title == "T9s");
+  CHECK_EQ(aks.count, 4);
+  CHECK_EQ(aks.pages, 1);
+  CHECK(aks.pager.empty());
+  CHECK_EQ(aks.tiles.size(), size_t(4));
+  int present = 0;
+  for (size_t i = 0; i < aks.tiles.size(); ++i) {
+    const ComboTile& t = aks.tiles[i];
+    CHECK_EQ(card_suit(t.high), 3 - int(i));
+    CHECK_EQ(card_suit(t.low), 3 - int(i));
+    CHECK_EQ(card_rank(t.high), 8);
+    if (t.state != 0) {
+      CHECK(t.status == "not in range" && t.lines.empty() && t.bands.empty());
+      continue;
+    }
+    ++present;
+    CHECK(!t.bands.empty() && !t.heat);
+    CHECK_EQ(t.lines.size(), n.header.actions.size());
+    CHECK(t.lines.front().rfind("Bet 18  ", 0) == 0);  // display order: the bet first
+  }
+  CHECK(present > 0);
+  CHECK(aks.tiles[0].description.rfind("T♠9♠", 0) == 0);
+  // QQ on QsJh2h: six combos over two pages; the Q♠ ones are blocked and say so.
+  o.page = 1;
+  const ComboTiles qq = combo_tiles(n, n.header.actor, class_at(2, 2), o);
+  CHECK_EQ(qq.count, 6);
+  CHECK_EQ(qq.pages, 2);
+  CHECK(qq.pager == "2/2");
+  CHECK_EQ(qq.tiles.size(), size_t(2));
+  o.page = 0;
+  const ComboTiles qq0 = combo_tiles(n, n.header.actor, class_at(2, 2), o);
+  CHECK(qq0.pager == "1/2");
+  int blocked = 0;
+  for (const auto* page : {&qq0, &qq})
+    for (const auto& t : page->tiles)
+      if (t.state == 2) {
+        ++blocked;
+        CHECK(t.status == "blocked by Q♠" && t.lines.empty() && t.bands.empty());
+      }
+  CHECK_EQ(blocked, 3);
+  // AKo: twelve over three pages; the page index is clamped.
+  o.page = 9;
+  const ComboTiles ako = combo_tiles(n, n.header.actor, class_at(1, 0), o);
+  CHECK_EQ(ako.pages, 3);
+  CHECK_EQ(ako.page, 2);
+  CHECK(ako.pager == "3/3");
+  // The EV view: heat-filled tiles on the grid's scale with the EV line.
+  o.page = 0;
+  o.mode = ViewMode::kEv;
+  o.scale = HeatScale{HeatScale::Kind::kSequential, 0, double(n.header.pot), 0, HeatScale::Palette::kRedGreen};
+  const ComboTiles ev = combo_tiles(n, n.header.actor, suited, o);
+  for (const auto& t : ev.tiles) {
+    if (t.state != 0) continue;
+    CHECK(t.heat && t.bands.empty());
+    CHECK(!t.lines.empty() && t.lines.front().rfind("EV ", 0) == 0);
+  }
+  // No class: the hint, no pages.
+  const ComboTiles none = combo_tiles(n, 0, -1, o);
+  CHECK(none.tiles.empty() && none.pages == 0 && !none.empty_text.empty());
+}

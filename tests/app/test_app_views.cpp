@@ -347,10 +347,70 @@ TEST(app_views_folded_hands) {
 }
 
 TEST(app_views_dock_tabs) {
+  // L2: the right column's tabs; the log moved to the Tree tab.
   const auto t = dock_tabs();
-  CHECK_EQ(t.size(), size_t(4));
-  CHECK(t[kDockLogTab].id == "dock.log" && t[kDockLogTab].enabled);
-  for (int i = 0; i < kDockLogTab; ++i) CHECK(!t[size_t(i)].enabled && t[size_t(i)].title.find("v0.2") != std::string::npos);
+  CHECK_EQ(t.size(), size_t(2));
+  CHECK(t[kDockRangeExplorerTab].id == "dock.range_explorer" && t[kDockRangeExplorerTab].title == "Range Explorer");
+  CHECK(t[kDockCombosTab].id == "dock.combos" && t[kDockCombosTab].title == "Combos");
+  for (const auto& tab : t) CHECK(tab.enabled && !tab.tip.empty());
+}
+
+TEST(app_views_data_buttons) {
+  // L2 "Select data to display": the strategy views, then one Range / Equity / EV row per seat of the node,
+  // in the node's seat order (three seats here: nothing assumes two).
+  const api::SeatVec seats = {{0, "SB", "OOP"}, {1, "BB", "MP"}, {2, "BTN", "IP"}};
+  ViewState v;
+  v.mode = ViewMode::kStrategy;
+  DataButtons d = data_buttons(v, seats, 1);
+  CHECK_EQ(d.strategy.size(), size_t(4));
+  CHECK(d.strategy[0].id == "view.data:strategy" && d.strategy[0].checked && d.strategy[0].enabled);
+  CHECK(d.strategy[0].shortcut == "⌥⌘1" && d.strategy[1].shortcut == "⌥⌘2");
+  CHECK(d.strategy[1].title == "Strategy+EV" && !d.strategy[1].checked);
+  CHECK(d.strategy[2].title == "Strategy+React" && !d.strategy[2].enabled && d.strategy[2].tip.find("v0.2") != std::string::npos);
+  CHECK(d.strategy[3].title == "Compare" && !d.strategy[3].enabled);
+  CHECK_EQ(d.seats.size(), size_t(3));
+  CHECK(d.seats[0].label == "OOP (SB)" && d.seats[2].label == "IP (BTN)" && d.seats[1].seat == 1);
+  for (const auto& r : d.seats) {
+    CHECK_EQ(r.buttons.size(), size_t(3));
+    CHECK(r.buttons[0].title == "Range" && r.buttons[1].title == "Equity" && r.buttons[2].title == "EV");
+    for (const auto& b : r.buttons) CHECK(!b.checked && b.enabled);
+  }
+  CHECK(d.seats[2].buttons[2].id == "view.data:ev:2");
+
+  // EV of the actor (grid = actor): the actor's EV button is the checked one.
+  v.mode = ViewMode::kEv;
+  d = data_buttons(v, seats, 1);
+  CHECK(d.seats[1].buttons[2].checked && !d.seats[0].buttons[2].checked && !d.strategy[0].checked);
+
+  // Applying a button: mode and grid seat at once; Strategy goes back to the actor; tab and units stay.
+  v.tab = Tab::kBrowser;
+  v.units = Units::kBigBlinds;
+  const auto eq = data_button_view(v, "view.data:equity:2", 3);
+  CHECK(eq && eq->mode == ViewMode::kEquity && eq->grid == (GridSelection{GridSelection::Kind::kSeat, 2}));
+  CHECK(eq->tab == Tab::kBrowser && eq->units == Units::kBigBlinds);
+  CHECK(data_buttons(*eq, seats, 1).seats[2].buttons[1].checked);
+  const auto st = data_button_view(*eq, "view.data:strategy_ev", 3);
+  CHECK(st && st->mode == ViewMode::kStrategyEv && st->grid.kind == GridSelection::Kind::kActor);
+  const auto rg = data_button_view(v, "view.data:range:0", 3);
+  CHECK(rg && rg->mode == ViewMode::kRange && rg->grid.seat == 0);
+  for (const char* bad : {"view.data:ev:3", "view.data:ev:", "view.data:ev:x", "view.data:eqr:0", "view.data:strategy_react",
+                          "view.data:compare", "view.mode.ev", "view.data:ev:-1"})
+    CHECK(!data_button_view(v, bad, 3));
+}
+
+TEST(app_views_node_info) {
+  // L2 node info box: heading, board cards, pot with the chips each seat has put in, stacks.
+  const api::NavResult root = test::load_nav("nav_root");
+  const NodeValues v = node_values(&root.node, NumberFormat{}, 0, true);
+  CHECK(v.heading == "OOP (BB) Decision");
+  CHECK(v.board_cards == (std::vector<int>{43, 38, 2}));
+  CHECK(v.pot_line == "Pot 55 (OOP 27 · IP 27)");
+  CHECK(v.stacks_line == "Stacks OOP 975 · IP 975");
+  const api::NavResult turn = test::load_nav("nav_X_B18_C_D8d");
+  const NodeValues t = node_values(&turn.node, NumberFormat{}, -1, true);
+  CHECK_EQ(t.board_cards.size(), size_t(4));
+  CHECK(t.board_cards.back() == turn.node.header.board.back());
+  CHECK(!t.heading.empty());
 }
 
 TEST(app_views_heat_palettes) {
@@ -382,10 +442,20 @@ TEST(app_views_heat_palettes) {
       CHECK(gp.cells[size_t(k)].background == pio.color(*agg[size_t(k)].ev));
   const HeatLegend l = heat_legend(pio, ViewMode::kEv, NumberFormat{}, double(nav.node.header.pot));
   CHECK(l.low == "0.00" && l.mid.empty());
-  // Equity under red–green heat: 0..100%. The Range view keeps the sequential map.
+  // Equity under red–green heat: 0..100%. The Range view takes the grey -> yellow range scale with it
+  // (ux_tokens.md decision 6), in the grid and the legend alike; under the standard heat the sequential map.
   o.mode = ViewMode::kEquity;
   CHECK_NEAR(value_scale(nav.node, o).upper, 1.0, 1e-12);
   o.mode = ViewMode::kRange;
+  const HeatScale yr = value_scale(nav.node, o);
+  CHECK(yr.palette == HeatScale::Palette::kYellowRange);
+  CHECK(yr.color_at(0).hex() == "#999999" && yr.color_at(1).hex() == "#FFFF00");
+  const GridModel gr = build_grid(nav.node, o);
+  const auto ragg = class_grid(nav.node, gr.seat);
+  for (int k = 0; k < kNumClasses; ++k)
+    if (gr.cells[size_t(k)].state == CellState::kInRange)
+      CHECK(gr.cells[size_t(k)].background == yr.color(ragg[size_t(k)].weight));
+  o.palette.heat = HeatScale::Palette::kStandard;
   CHECK(value_scale(nav.node, o).palette == HeatScale::Palette::kStandard);
   // Strategy views keep the range-height fill (C6 §5): below the root, part of the range has gone.
   const api::NavResult deeper = test::load_nav("nav_X_B18");
