@@ -1,0 +1,7 @@
+{"schema":"gs.pathvectors/2","name":"pushfold_2_10bb","seats":["BB","SB"],"positions":["BB","SB"],"spot":{"schema":"gs.spot/2","game":{"variant":"nlhe","chip_unit":1,"bb":100,"sb":50},"seats":[{"id":"BB","stack":1000},{"id":"SB","stack":1000}],"start":{"street":"preflop"},"tree":{"kind":"rules","max_postflop_players":2,"preflop":[{"allow":["fold","allin"]}]}},"nodes":[
+{"path":"-","kind":"N","pot":150,"committed":[100,50],"stacks":[900,950],"live":[1,1],"actor":1,"actions":["F","A1000"]},
+{"path":"F","kind":"F","pot":150,"committed":[100,50],"stacks":[900,950],"live":[1,0]},
+{"path":"A1000","kind":"N","pot":1100,"committed":[100,1000],"stacks":[900,0],"live":[1,1],"actor":0,"actions":["F","C"]},
+{"path":"A1000/F","kind":"F","pot":1100,"committed":[100,1000],"stacks":[900,0],"live":[0,1]},
+{"path":"A1000/C","kind":"S","pot":2000,"committed":[1000,1000],"stacks":[0,0],"live":[1,1]}
+]}
