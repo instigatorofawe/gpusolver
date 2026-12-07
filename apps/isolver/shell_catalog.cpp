@@ -104,8 +104,6 @@ constexpr std::array kNotes = {
     Note{"nav.rank_prev", "Ctrl+Down", ""},
     Note{"nav.suit_next", "Ctrl+Right", ""},
     Note{"nav.suit_prev", "Ctrl+Left", ""},
-    Note{"view.tab.tree", "tab (Browser is Pio's first tab)", ""},
-    Note{"view.tab.browser", "tab (Browser is Pio's first tab)", ""},
     Note{"view.units", "", "Space (browser)"},
     Note{"nav.action", "", "1 ... 9 (browser)"},
     Note{"nav.choose_card", "", "type a card, e.g. 8d (at a chance node)"},
@@ -142,9 +140,13 @@ constexpr std::array kLayout = {
     MenuSlot{"edit.paste", M::kEdit, "s1"},
     MenuSlot{"edit.select_all", M::kEdit, "s1"},
     MenuSlot{"edit.copy_node_table", M::kEdit, "s2"},
+    // Favorites
+    MenuSlot{"fav.add_node", M::kFavorites, "s0"},
+    MenuSlot{"fav.add_spot", M::kFavorites, "s0"},
+    MenuSlot{"fav.manage", M::kFavorites, "s1"},
     // View
-    MenuSlot{"view.tab.tree", M::kView, "s0"},
     MenuSlot{"view.tab.browser", M::kView, "s0"},
+    MenuSlot{"view.tab.tree", M::kView, "s0"},
     MenuSlot{"view.mode.strategy", M::kView, "s1"},
     MenuSlot{"view.mode.strategy_ev", M::kView, "s1"},
     MenuSlot{"view.mode.ev", M::kView, "s1"},
@@ -220,10 +222,6 @@ constexpr std::array kLayout = {
     MenuSlot{"analysis.solve_subtree", M::kAnalysis, "s1"},
     MenuSlot{"analysis.round_strategies", M::kAnalysis, "s1"},
     MenuSlot{"analysis.console", M::kAnalysis, "s1"},
-    // Favorites
-    MenuSlot{"fav.add_node", M::kFavorites, "s0"},
-    MenuSlot{"fav.add_spot", M::kFavorites, "s0"},
-    MenuSlot{"fav.manage", M::kFavorites, "s1"},
     // Window (s1 is the dynamic window list)
     MenuSlot{"window.minimize", M::kWindow, "s0"},
     MenuSlot{"window.zoom", M::kWindow, "s0"},
@@ -254,7 +252,8 @@ constexpr std::array kSubmenus = {
 };
 
 // Sections per menu in the .slint shape (s0 .. s<N-1>).
-constexpr std::array<int, size_t(M::kCount)> kSections = {1, 5, 3, 8, 5, 2, 2, 2, 2, 3, 1};
+// App, File, Edit, Favorites, View, Navigate, Tree, Solver, Analysis, Window, Help.
+constexpr std::array<int, size_t(M::kCount)> kSections = {1, 5, 3, 2, 8, 5, 2, 2, 2, 3, 1};
 
 // System items the platform provides (cheat sheet and duplicate audit).
 struct SystemItem {
@@ -305,7 +304,7 @@ bool same_shortcut(const Shortcut& a, const Shortcut& b) {
 
 std::string_view shell_menu_title(ShellMenu m) {
   static constexpr std::array<std::string_view, size_t(M::kCount)> kTitles = {
-      "iSolver", "File", "Edit", "View", "Navigate", "Tree", "Solver", "Analysis", "Favorites", "Window",
+      "iSolver", "File", "Edit", "Favorites", "View", "Navigate", "Tree", "Solver", "Analysis", "Window",
       "Help"};
   return size_t(m) < kTitles.size() ? kTitles[size_t(m)] : "?";
 }
@@ -345,6 +344,15 @@ std::string ShellCommand::menu_title() const {
   if (later()) t += " (" + since + ")";
   return t;
 }
+
+// The tab strip (L1, layout.md §3.1): short functional tab labels.
+constexpr std::array kTabs = {
+    DocumentTab{"view.tab.browser", gs::app::Tab::kBrowser, "Browser", "Browse the strategies of the tree"},
+    DocumentTab{"view.tab.tree", gs::app::Tab::kTree, "Postflop Tree Building and Calculations",
+                "Spot setup, tree building and the solve"},
+};
+
+std::span<const DocumentTab> document_tabs() { return kTabs; }
 
 std::span<const MenuSlot> menu_layout() { return kLayout; }
 std::span<const SubmenuInfo> submenus() { return kSubmenus; }

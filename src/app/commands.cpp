@@ -69,8 +69,9 @@ constexpr std::array kCommands = {
     C("edit.paste", M::kEdit, "Paste", P("V"), 1),
     C("edit.select_all", M::kEdit, "Select All", P("A"), 1),
 
-    CHK(C("view.tab.tree", M::kView, "Tree Building & Calculation", P("Digit1"), 0)),
-    CHK(C("view.tab.browser", M::kView, "Browser", P("Digit2"), 0)),
+    // The tab strip's order (L1, layout.md §3.1): Browser first, ⌘1 / ⌘2 follow it.
+    CHK(C("view.tab.browser", M::kView, "Browser", P("Digit1"), 0)),
+    CHK(C("view.tab.tree", M::kView, "Postflop Tree Building and Calculations", P("Digit2"), 0)),
     CHK(C("view.mode.strategy", M::kView, "Strategy", PA("Digit1"), 1)),
     CHK(C("view.mode.strategy_ev", M::kView, "Strategy+EV", PA("Digit2"), 1)),
     CHK(C("view.mode.ev", M::kView, "EV", PA("Digit3"), 1)),

@@ -6,10 +6,13 @@
 #include <filesystem>
 #include <set>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "about_info.hpp"
 #include "shell_catalog.hpp"
 #include "shell_store.hpp"
+#include "status_text.hpp"
 #include "test_framework.hpp"
 
 using namespace isolver;
@@ -55,6 +58,64 @@ TEST(shell_catalog_matches_core) {
     const auto s = find_shell_command(c.id);
     CHECK(s && s->checkable == c.checkable);
   }
+}
+
+// L1 (layout.md §3.1): the menu bar in the familiar order (Favorites after Edit), and the tab strip with
+// Browser first, its ⌘1 / ⌘2 in strip order.
+TEST(shell_menu_order_and_tabs) {
+  std::string titles;
+  for (int m = 0; m < int(ShellMenu::kCount); ++m) titles += std::string(shell_menu_title(ShellMenu(m))) + " ";
+  if (titles != "iSolver File Edit Favorites View Navigate Tree Solver Analysis Window Help ")
+    ::gs::test::report(__FILE__, __LINE__, "menu order: " + titles);
+  const auto tabs = document_tabs();
+  CHECK(tabs.size() == 2);
+  CHECK(tabs[0].command == "view.tab.browser" && tabs[0].tab == gs::app::Tab::kBrowser && tabs[0].title == "Browser");
+  CHECK(tabs[1].command == "view.tab.tree" && tabs[1].tab == gs::app::Tab::kTree &&
+        tabs[1].title == "Postflop Tree Building and Calculations");
+  for (size_t i = 0; i < tabs.size(); ++i) {
+    const auto c = find_shell_command(tabs[i].command);
+    CHECK(c && c->menu == ShellMenu::kView && c->title == tabs[i].title);
+    CHECK(c && c->shortcut.primary && !c->shortcut.shift && !c->shortcut.alt &&
+          c->shortcut.key == "Digit" + std::to_string(i + 1));
+  }
+  // The View menu lists the tabs in strip order, first.
+  std::vector<std::string_view> view;
+  for (const auto& slot : menu_layout())
+    if (slot.menu == ShellMenu::kView) view.push_back(slot.id);
+  CHECK(view.size() >= 2 && view[0] == "view.tab.browser" && view[1] == "view.tab.tree");
+}
+
+// L1: the status bar's texts.
+TEST(shell_status_texts) {
+  using gs::api::JobState;
+  ConnectionInput c;
+  c.planned_backend = "hybrid";
+  CHECK(connection_text(c) == "Connected: hybrid,");
+  c.estimate_backend = "hybrid (CPU + Apple M4 Pro)";
+  CHECK(connection_text(c) == "Connected: hybrid (CPU + Apple M4 Pro),");
+  c.job_backend = "hybrid";
+  c.job_threads = 12;
+  CHECK(connection_text(c) == "Connected: hybrid (CPU + Apple M4 Pro), 12 threads,");
+  c.job_backend = "cpu";  // a CPU fallback at Build: the estimate's GPU description no longer applies
+  CHECK(connection_text(c) == "Connected: cpu, 12 threads,");
+  c = {};
+  c.planned_backend = "cpu";
+  c.planned_threads = 1;
+  CHECK(connection_text(c) == "Connected: cpu, 1 thread,");
+
+  ReadoutInput r;
+  r.state = JobState::kEmpty;
+  r.status_line = "No tree";
+  CHECK(solve_readout(r) == "No tree");
+  r.state = JobState::kFinished;
+  r.iteration = "439";
+  r.exploitability = "0.10% pot";
+  r.elapsed = "4.7 s";
+  CHECK(solve_readout(r) == "it 439 · 0.10% pot · 4.7 s · Finished");
+  r.state = JobState::kRunning;
+  r.phase = "warm-up";
+  r.saving = true;
+  CHECK(solve_readout(r) == "it 439 · 0.10% pot · 4.7 s · Running (warm-up) · saving");
 }
 
 TEST(shell_catalog_no_duplicate_shortcuts) {

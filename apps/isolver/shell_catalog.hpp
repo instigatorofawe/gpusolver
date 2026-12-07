@@ -20,20 +20,23 @@
 #include <vector>
 
 #include "app/commands.hpp"
+#include "app/view_state.hpp"  // gs::app::Tab
 
 namespace isolver {
 
-// Top-level menus in menu-bar order (the core's MenuId lacks Analysis and Favorites).
+// Top-level menus in menu-bar order (the core's MenuId lacks Analysis and Favorites). L1 (layout.md §3.1):
+// Favorites follows Edit (the familiar order); the macOS bar ends Window | Help, the Linux bar (drawn in the
+// window) Settings | Help, with the Window items in View ▸ Window (document_window.slint).
 enum class ShellMenu : uint8_t {
   kApp,
   kFile,
   kEdit,
+  kFavorites,
   kView,
   kNavigate,
   kTree,
   kSolver,
   kAnalysis,
-  kFavorites,
   kWindow,
   kHelp,
   kCount
@@ -102,6 +105,17 @@ std::vector<std::pair<std::string, std::string>> merged_duplicate_shortcuts();
 // equivalents come first anyway), so while a text field has focus the shell drops these shortcuts from
 // the menu models and the key reaches the field (gui.md D9, U1-4).
 bool shortcut_is_text_editing(const gs::app::Shortcut& s);
+
+// The document window's tabs in tab-strip order (L1, layout.md §3.1: Browser first, ⌘1 / ⌘2 in that order).
+// The strip is drawn from this list (Document::apply_view), so a Preflop tab or a game-specific tree-building
+// tab is one more row here, a gs::app::Tab value and a pane in document_window.slint.
+struct DocumentTab {
+  std::string_view command;  // the View-menu command that selects it ("view.tab.browser")
+  gs::app::Tab tab;
+  std::string_view title;    // the strip's label (the View-menu item says the same)
+  std::string_view tip;      // tooltip text; the shell appends the shortcut
+};
+std::span<const DocumentTab> document_tabs();
 
 // Rows of the Keyboard Shortcuts window: menu, title (+ version), keys, Pio equivalent; filtered by a
 // case-insensitive substring over all columns; sorted by `column` (-1 = menu order).
