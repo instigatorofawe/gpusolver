@@ -16,6 +16,10 @@
 # The payload is embedded with `.incbin`, so binaries are self-contained and
 # tests/benches can run from any working directory.
 
+# GPUSOLVER_METAL_RUNTIME_SHADERS=ON forces the runtime-compiled source bundle (the fallback used when
+# the offline Metal toolchain is missing), so the fallback can be tested on a machine that has it.
+option(GPUSOLVER_METAL_RUNTIME_SHADERS "Embed Metal shader source and compile it at runtime" OFF)
+
 function(gpusolver_embed_metal_library target)
   cmake_parse_arguments(ARG "" "STD" "SOURCES" ${ARGN})
   if(NOT ARG_STD)
@@ -44,7 +48,7 @@ function(gpusolver_embed_metal_library target)
     COMMAND xcrun -sdk macosx metal --version
     RESULT_VARIABLE metal_rc OUTPUT_QUIET ERROR_QUIET)
 
-  if(metal_rc EQUAL 0)
+  if(metal_rc EQUAL 0 AND NOT GPUSOLVER_METAL_RUNTIME_SHADERS)
     set(is_source 0)
     set(air_files "")
     foreach(abs IN LISTS abs_sources)
@@ -78,8 +82,12 @@ function(gpusolver_embed_metal_library target)
       DEPENDS ${abs_sources} ${shader_headers}
       COMMENT "Bundling Metal shader source for runtime compilation"
       VERBATIM)
-    message(WARNING "Metal offline toolchain not found; shaders will be compiled at runtime. "
-                    "Run `xcodebuild -downloadComponent MetalToolchain` and re-run CMake to enable offline compilation.")
+    if(GPUSOLVER_METAL_RUNTIME_SHADERS)
+      message(STATUS "Metal: runtime shader compilation (GPUSOLVER_METAL_RUNTIME_SHADERS)")
+    else()
+      message(WARNING "Metal offline toolchain not found; shaders will be compiled at runtime. "
+                      "Run `xcodebuild -downloadComponent MetalToolchain` and re-run CMake to enable offline compilation.")
+    endif()
   endif()
 
   set(embed_c "${out_dir}/${target}_embed.c")
