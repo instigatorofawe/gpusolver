@@ -17,6 +17,7 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <new>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -866,6 +867,56 @@ void locked_solve_matches_cpu(Make make = {}) {
       CHECK(ed.within(1e-4));
     }
   }
+}
+
+// A lock set the device cannot hold is refused as a whole (Solver::set_locks: a refused set changes nothing), for
+// devices with their own memory: `fail_next()` makes the device's next allocation fail (DeviceMemoryLedger::
+// fail_after), `in_use()` reads the process's device bytes (DeviceMemoryLedger::in_use). The device's copies of
+// the locked rows count in gpu_buffer_bytes() and the ledger. After the refusal the previous locks hold on the
+// host and on the device (training goes on as CpuSolver's with only them); clearing returns the bytes.
+template <class H, class Make, class FailNext, class InUse>
+void refused_locks_change_nothing(Make make, FailNext fail_next, InUse in_use) {
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(turn_config());
+  const double pot = tree.config().starting_pot;
+  CpuSolver cpu(tree, board, hands_for(kTurnOop, kTurnIp, board), cpu_opts(true));
+  auto hp = make(tree, board, hands_for(kTurnOop, kTurnIp, board), hyb_opts(true, 1.0, 4));
+  H& hyb = *hp;
+  CHECK(hyb.gpu_enabled());
+  const size_t dev0 = hyb.gpu_buffer_bytes(), led0 = in_use();
+  const auto a = device_locks(cpu, 5), b = device_locks(cpu, 6);
+  cpu.set_locks(a);
+  hyb.set_locks(a);
+  const size_t dev_a = hyb.gpu_buffer_bytes();
+  CHECK(dev_a > dev0);
+  CHECK_EQ(in_use() - led0, dev_a - dev0);
+  cpu.iterate(2);
+  hyb.iterate(2);
+  fail_next();
+  std::string err;
+  try {
+    hyb.set_locks(b);
+  } catch (const std::bad_alloc& e) {
+    err = e.what();
+  }
+  std::printf("    refused: %s\n", err.c_str());
+  CHECK(!err.empty());
+  CHECK_EQ(hyb.locked_rows(), cpu.locked_rows());
+  CHECK_EQ(hyb.gpu_buffer_bytes(), dev_a);
+  CHECK_EQ(in_use() - led0, dev_a - dev0);
+  CHECK(same_floats(locked_view(hyb, a).avg, locked_view(cpu, a).avg));  // b's values reached nothing
+  cpu.iterate(3);
+  hyb.iterate(3);
+  const LockedView vh = locked_view(hyb, a), vc = locked_view(cpu, a);
+  const double ec = cpu.exploitability(), eh = hyb.exploitability();
+  std::printf("    after the refusal: locked rows bitwise %d / %d; expl %.6f vs cpu %.6f\n",
+              int(same_floats(vh.avg, vc.avg)), int(same_floats(vh.cur, vc.cur)), eh, ec);
+  CHECK(same_floats(vh.avg, vc.avg));
+  CHECK(same_floats(vh.cur, vc.cur));
+  CHECK_NEAR(eh, ec, 1e-2 * std::max(ec, 1e-3 * pot));
+  hyb.clear_locks();
+  CHECK_EQ(hyb.gpu_buffer_bytes(), dev0);
+  CHECK_EQ(in_use(), led0);
 }
 
 }  // namespace gs::test::hybrid_suite

@@ -955,11 +955,19 @@ void CpuEngine::iterate(int n) {
   }
 }
 
-void CpuEngine::set_locks(const std::vector<Solver::NodeLock>& l) {
+detail::LockTable CpuEngine::build_locks(const std::vector<Solver::NodeLock>& l) const {
   if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot lock nodes");
-  locks.build(layout, spot, l);
+  LockTable t;
+  t.build(layout, spot, l);
+  return t;
+}
+
+void CpuEngine::install_locks(detail::LockTable&& t) noexcept {
+  locks = std::move(t);
   locks.write_all(arena);
 }
+
+void CpuEngine::set_locks(const std::vector<Solver::NodeLock>& l) { install_locks(build_locks(l)); }
 
 std::array<double, 2> CpuEngine::best_response_values() {
   std::array<double, 2> br{};

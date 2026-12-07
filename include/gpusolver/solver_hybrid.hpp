@@ -141,7 +141,9 @@ class HybridSolver final : public Solver {
   void set_average_strategy(NodeRef at, const float* strategy) override;
   // Solver::set_locks (E10): the engine's regret fix-up on the host arena (Metal works on it in place); a device
   // with its own memory (CUDA) rewrites its copies of the locked rows on its boards after every training
-  // traversal. Best responses with locked rows on such a device's boards run on the CPU.
+  // traversal. Best responses with locked rows on such a device's boards run on the CPU. The device's copies
+  // count against the device memory budget (gpu_memory_budget, at most the device's available memory); when
+  // they do not fit, set_locks throws std::bad_alloc and nothing changes.
   void set_locks(const std::vector<NodeLock>& locks) override;
   size_t locked_rows() const override;
 

@@ -69,8 +69,9 @@ void LockTable::build(const TreeLayout& L, const SpotData& sd, const std::vector
     }
   }
 
-  clear();
-  regrets_ = regrets;
+  // The new table is built aside and swapped in: an exception (allocation) leaves this one as it was.
+  LockTable t;
+  t.regrets_ = regrets;
   for (const auto& [key, d] : merged) {
     const auto [node, board] = key;
     const TreeNode& n = tree.node(node);
@@ -83,21 +84,22 @@ void LockTable::build(const TreeLayout& L, const SpotData& sd, const std::vector
     e.stride = uint32_t(L.strategy_stride(n.player));
     e.reg_off = L.offset(ArrayKind::kRegret, node, board);
     e.cum_off = L.offset(ArrayKind::kCumStrategy, node, board);
-    e.h0 = uint32_t(hands_.size());
+    e.h0 = uint32_t(t.hands_.size());
     for (int i = 0; i < nh; ++i)
-      if (d.locked[size_t(i)]) hands_.push_back(uint16_t(i));
-    e.h1 = uint32_t(hands_.size());
+      if (d.locked[size_t(i)]) t.hands_.push_back(uint16_t(i));
+    e.h1 = uint32_t(t.hands_.size());
     if (e.h1 == e.h0) continue;  // every hand blocked or unlocked: nothing to hold
-    e.vals = vals_.size();
+    e.vals = t.vals_.size();
     for (int a = 0; a < k; ++a)
-      for (uint32_t j = e.h0; j < e.h1; ++j) vals_.push_back(d.vals[size_t(a) * size_t(nh) + hands_[j]]);
-    if (at_.empty()) at_.resize(tree.size());
-    auto& per_board = at_[node];
+      for (uint32_t j = e.h0; j < e.h1; ++j) t.vals_.push_back(d.vals[size_t(a) * size_t(nh) + t.hands_[j]]);
+    if (t.at_.empty()) t.at_.resize(tree.size());
+    auto& per_board = t.at_[node];
     if (per_board.empty()) per_board.assign(size_t(L.num_boards(n.street)), -1);
-    per_board[size_t(board)] = int32_t(entries_.size());
-    by_player_[size_t(n.player)].push_back(uint32_t(entries_.size()));
-    entries_.push_back(e);
+    per_board[size_t(board)] = int32_t(t.entries_.size());
+    t.by_player_[size_t(n.player)].push_back(uint32_t(t.entries_.size()));
+    t.entries_.push_back(e);
   }
+  *this = std::move(t);
 }
 
 void LockTable::write(Arena& arena, int player) const {
@@ -143,7 +145,8 @@ void LockTable::best_response(const Entry& e, const float* const* cfv, float* ou
   }
 }
 
-void LockTable::ranges(const Entry& e, std::vector<std::pair<size_t, size_t>>& out) const {
+void LockTable::ranges(const Entry& e, std::vector<std::pair<size_t, size_t>>& out, std::vector<float>* values) const {
+  const size_t n = e.h1 - e.h0;
   for (int half = 0; half < 2; ++half) {
     if (half == 0 && !regrets_) continue;
     const size_t base = half == 0 ? e.reg_off : e.cum_off;
@@ -153,6 +156,10 @@ void LockTable::ranges(const Entry& e, std::vector<std::pair<size_t, size_t>>& o
         uint32_t j1 = j + 1;
         while (j1 < e.h1 && hands_[j1] == hands_[j1 - 1] + 1) ++j1;
         out.push_back({row + size_t(hands_[j]) * sizeof(float), size_t(j1 - j) * sizeof(float)});
+        if (values) {
+          const float* v = vals_.data() + e.vals + size_t(a) * n + (j - e.h0);
+          values->insert(values->end(), v, v + (j1 - j));
+        }
         j = j1;
       }
     }

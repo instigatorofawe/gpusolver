@@ -167,6 +167,72 @@ TEST(hybrid_host_locked_solve_matches_cpu) {
   hybrid_suite::locked_solve_matches_cpu<HostHybrid<ResidentHostDevice>>();
 }
 
+TEST(hybrid_host_refused_locks_change_nothing) {
+  // E10: a device allocation failure during set_locks (the resident model honours the ledger's fail_after) is
+  // refused as a whole; the device's copies of the locked rows are counted.
+  auto& ledger = hybrid::DeviceMemoryLedger::process();
+  hybrid_suite::refused_locks_change_nothing<HostHybrid<ResidentHostDevice>>(
+      hybrid_suite::Construct<HostHybrid<ResidentHostDevice>>{}, [&] { ledger.fail_after = 0; },
+      [&] { return ledger.in_use(); });
+  CHECK_EQ(ledger.fail_after.load(), -1);
+}
+
+TEST(hybrid_host_locked_rows_respect_the_memory_budget) {
+  // E10: the device's copies of the locked rows count against the memory budget the offload was sized to
+  // (gpu_memory_budget): a lock set whose copies do not fit is refused (std::bad_alloc, nothing changes), one
+  // with no rows on the device's boards (the root) is applied.
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(hybrid_suite::turn_config());
+  const auto hands = hands_for(hybrid_suite::kTurnOop, hybrid_suite::kTurnIp, board);
+  size_t base = 0, need = 0;
+  std::vector<Solver::NodeLock> locks;
+  {
+    HostHybrid<ResidentHostDevice> h(tree, board, hands, host_opts(true, 1.0, 2));
+    locks = hybrid_suite::device_locks(h, 3);
+    base = h.gpu_buffer_bytes();
+    h.set_locks(locks);
+    need = h.gpu_buffer_bytes() - base;
+  }
+  CHECK(need > 0);
+  // The smallest budget that keeps every board on the device, found by bisection on the fit (resident_bytes is
+  // an upper bound of the actual bytes).
+  size_t lo = 1, hi = base * 2;  // hi keeps fraction 1
+  while (lo + 1 < hi) {
+    const size_t mid = lo + (hi - lo) / 2;
+    bool full = false;
+    try {
+      HybridSolverOptions o = host_opts(true, 1.0, 2);
+      o.gpu_memory_budget = mid;
+      full = HostHybrid<ResidentHostDevice>(tree, board, hands, o).gpu_fraction() == 1.0;
+    } catch (const std::runtime_error&) {
+    }
+    (full ? hi : lo) = mid;
+  }
+  HybridSolverOptions o = host_opts(true, 1.0, 2);
+  o.gpu_memory_budget = hi;
+  HostHybrid<ResidentHostDevice> h(tree, board, hands, o);
+  CHECK(h.gpu_fraction() == 1.0);
+  std::printf("    device bytes %zu, budget %zu (headroom %zu), locked rows need %zu\n", h.gpu_buffer_bytes(), hi,
+              hi - h.gpu_buffer_bytes(), need);
+  CHECK(h.gpu_buffer_bytes() + need > hi);  // the copies do not fit in the headroom
+  std::string err;
+  try {
+    h.set_locks(locks);
+  } catch (const std::bad_alloc& e) {
+    err = e.what();
+  }
+  CHECK(err.find("budget") != std::string::npos);
+  CHECK_EQ(h.locked_rows(), size_t(0));
+  CHECK_EQ(h.gpu_buffer_bytes(), base);
+  std::vector<Solver::NodeLock> root;
+  for (const Solver::NodeLock& l : locks)
+    if (l.at.node == 0) root.push_back(l);
+  CHECK(!root.empty());
+  h.set_locks(root);
+  CHECK(h.locked_rows() > 0);
+  CHECK_EQ(h.gpu_buffer_bytes(), base);
+}
+
 TEST(hybrid_host_resident_equals_shared) {
   // A partial offload with interleaved evaluation, strategy reads and set_average_strategy: the resident
   // model syncs its shards back before every host read and forward after the host wrote; it must produce

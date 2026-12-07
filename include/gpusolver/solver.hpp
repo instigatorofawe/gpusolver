@@ -159,8 +159,10 @@ class Solver {
   // in action order); hands blocked by the instance's board are ignored; when two locks name the same instance,
   // the later one wins for the hands both lock. Rows that are no longer locked keep the last locked values as
   // the start of their training. Throws std::invalid_argument (not a decision instance, wrong sizes, a locked
-  // row with a negative or non-finite entry or a zero sum) and std::logic_error on a backend that cannot lock
-  // (the default; browse-only solvers). Between iterate() calls.
+  // row with a negative or non-finite entry or a zero sum), std::logic_error on a backend that cannot lock
+  // (the default; browse-only solvers) and std::bad_alloc when the memory for the lock set is not available
+  // (host, or a device's copies: HybridSolver). A refused set, whatever the exception, changes nothing: the
+  // previous locks stay in effect. Between iterate() calls.
   virtual void set_locks(const std::vector<NodeLock>& locks);
   void clear_locks() { set_locks({}); }
   // Locked (instance, hand) rows of the current lock set.

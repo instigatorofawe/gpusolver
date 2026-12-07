@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <new>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -107,11 +108,23 @@ ParsedDoc parse_doc(const std::string& text) {
       std::vector<float> r(static_cast<size_t>(kNumCombos), 0.f);
       for (int c = 0; c < kNumCombos; ++c) {
         const json::Value& x = row.arr[size_t(c)];
-        if (!x.is_number() || !std::isfinite(x.num) || x.num < 0)
-          throw DocError("gs.locks: strategy values must be finite and >= 0", rp + "/" + std::to_string(c));
+        // Finite as the solver stores them (float): a double above FLT_MAX would become +inf.
+        if (!x.is_number() || !std::isfinite(x.num) || x.num < 0 || !std::isfinite(float(x.num)))
+          throw DocError("gs.locks: strategy values must be finite (as float) and >= 0",
+                         rp + "/" + std::to_string(c));
         r[size_t(c)] = float(x.num);
       }
       p.rows.push_back(std::move(r));
+    }
+    // Each combo's row sum, in float and action order as Solver::set_locks normalizes it, must stay finite.
+    for (int c = 0; c < kNumCombos; ++c) {
+      float sum = 0;
+      for (size_t a = 0; a < p.rows.size(); ++a) {
+        sum = a == 0 ? p.rows[a][size_t(c)] : sum + p.rows[a][size_t(c)];
+        if (!std::isfinite(sum))
+          throw DocError("gs.locks: a combo's strategy values must sum to a finite float",
+                         at + "/strategy/" + std::to_string(a) + "/" + std::to_string(c));
+      }
     }
     if (const json::Value* cm = l.opt("combos")) {
       if (!cm->is_array() || cm->arr.size() != size_t(kNumCombos))
@@ -425,10 +438,15 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
     return r;
   }
   if (!apply) return r;
+  // A refused set changes nothing (Solver::set_locks). The document checks above leave the solver nothing to
+  // refuse but its own resources: a device that cannot hold the locked rows (std::bad_alloc).
   try {
     solver_->set_locks(out);
   } catch (const std::invalid_argument& e) {
-    r.status = {api::Code::kInvalidArgument, e.what(), ""};
+    r.status = {api::Code::kInvalidArgument, e.what(), "/locks"};
+    return r;
+  } catch (const std::bad_alloc& e) {
+    r.status = {api::Code::kOutOfMemory, std::string("set_locks: the locks were not applied: ") + e.what(), ""};
     return r;
   }
   r.applied = true;

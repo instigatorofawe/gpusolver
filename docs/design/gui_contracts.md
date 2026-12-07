@@ -732,7 +732,10 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
     read as `D*`: the lock holds on every instance of the template node (Pio's "Lock on: all runouts").
   - `strategy`: one row of 1326 values per action, in the node's action order, display suits, combos.hpp
     order. Each locked combo's row is normalized. A combo whose row is all zero is not locked, so rows copied
-    from a `NodeView` need no mask. Values must be finite and ≥ 0.
+    from a `NodeView` need no mask. Values must be finite and ≥ 0 as 32-bit floats (a value above FLT_MAX is
+    refused), and each combo's row sum, added in float in action order, must stay finite; otherwise
+    `kInvalidArgument` at `/locks/i/strategy/a/c`. `check_locks` makes the same checks, so a document it accepts
+    `apply_locks` accepts too, unless the solve lacks the memory.
   - `combos` (optional): 1326 flags (0/1 or booleans) restricting the lock (Pio `combo_lock_node`).
   - `actions` (optional): must equal the node's tokens. Use it to guard against a document written for
     another tree.
@@ -754,6 +757,10 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
   - `applied`.
   - Malformed documents are `kInvalidArgument` with `Status.location` = a JSON pointer such as
     `/locks/0/strategy/1/100`. An unknown action or card is `kNotFound` at `/locks/i/path`.
+  - `apply_locks` is all or nothing: a refused document leaves the previous locks in effect (`get_locks`
+    unchanged). `kOutOfMemory` means the solve could not hold the lock set. On the hybrid backend with CUDA, the
+    device's copies of the locked rows on its boards count against the device memory budget; when they do not
+    fit, apply returns `kOutOfMemory` with the bytes needed and left, and nothing changes.
 * **Isomorphism conflicts.** These exist only for solves built with isomorphism; without it nothing conflicts.
   There are two cases:
   - A specific lock whose path deals a card that is solved together with other cards. `runouts` lists those
@@ -792,8 +799,10 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
     (`ev_donor − ev_receiver`) is smallest.
   - Entries within `mixing_threshold` chips of that smallest loss move together, proportionally.
   - `dont_touch` actions keep every combo's frequency.
-  - The result is the adjusted k × 1326 strategy, the achieved frequencies and the mean EV given up. Without
-    EVs every move is proportional.
+  - The result is the adjusted k × 1326 strategy, the achieved frequencies, and two reach-weighted mean EV
+    figures over the selection, both ≥ 0: `ev_loss`, what moves to lower-EV actions give up, and `ev_gain`,
+    what moves to higher-EV actions win (an unconverged solve, a dominated action). The net EV change is
+    `ev_gain − ev_loss`. Without EVs both are 0 and every move is proportional.
   - It returns `kInvalidArgument` for wrong sizes.
 
 | Test | Checks |

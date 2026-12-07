@@ -43,7 +43,8 @@ class LockTable {
 
   // Builds the table (replacing the previous one) without touching the arena. `regrets`: the layout has a
   // regret region of its own (false for a browse-only layout, whose regrets alias the cumulative strategy:
-  // only the cumulative half is written). Throws std::invalid_argument as Solver::set_locks.
+  // only the cumulative half is written). Throws std::invalid_argument as Solver::set_locks, or std::bad_alloc;
+  // on any exception the previous table is unchanged.
   void build(const TreeLayout& L, const SpotData& sd, const std::vector<Solver::NodeLock>& locks, bool regrets = true);
   void clear();
 
@@ -68,8 +69,9 @@ class LockTable {
   void best_response(const Entry& e, const float* const* cfv, float* out) const;
 
   // Arena byte ranges [offset, offset + bytes) of an entry's locked values: per half and action, one range per
-  // run of consecutive locked hands. Appended to `out`.
-  void ranges(const Entry& e, std::vector<std::pair<size_t, size_t>>& out) const;
+  // run of consecutive locked hands. Appended to `out`; with `values`, the floats write() puts there (bytes / 4
+  // per range, in range order) are appended to it.
+  void ranges(const Entry& e, std::vector<std::pair<size_t, size_t>>& out, std::vector<float>* values = nullptr) const;
 
  private:
   std::vector<Entry> entries_;  // ascending (node, board)

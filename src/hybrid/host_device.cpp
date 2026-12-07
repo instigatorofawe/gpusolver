@@ -10,6 +10,7 @@
 #include <mutex>
 #include <new>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -91,6 +92,7 @@ struct BasicHostDevice<Resident>::Impl {
   // Resident: locked rows (E10): packed-storage byte ranges and the locked values.
   std::vector<std::pair<size_t, size_t>> locked;  // (dev_off, bytes), values at the same running offset
   std::vector<std::byte> locked_vals;
+  size_t locked_bytes = 0;  // their modelled device bytes (CudaDevice's table and values), in buffer_bytes()
   Buffer out_dev, out_host, ws;
 
   // Worker and completion.
@@ -456,35 +458,61 @@ template <bool Resident>
 size_t BasicHostDevice<Resident>::buffer_bytes() const {
   const Impl& m = *impl_;
   return m.table_bytes + m.out_host.n + m.out_dev.n + m.ws.n +
-         (Resident ? m.lay.strat_bytes + m.lay.reach_bytes[0] + m.lay.reach_bytes[1] : 0);
+         (Resident ? m.lay.strat_bytes + m.lay.reach_bytes[0] + m.lay.reach_bytes[1] + m.locked_bytes : 0);
 }
 
 template <bool Resident>
-void BasicHostDevice<Resident>::set_locked_rows(std::span<const ByteRange> rows) {
+void BasicHostDevice<Resident>::set_locked_rows(std::span<const ByteRange> rows, std::span<const float> values,
+                                                size_t budget) {
   if constexpr (Resident) {
     Impl& m = *impl_;
-    m.locked.clear();
-    m.locked_vals.clear();
+    // Built aside and swapped in (strong guarantee), as CudaDevice.
+    std::vector<std::pair<size_t, size_t>> locked;
+    std::vector<std::byte> locked_vals;
     // Arena offset -> packed storage through the segments (each row lies inside one segment: one board of one
     // node's half).
     std::vector<const ShardSegment*> by_arena;
     for (const ShardSegment& g : m.lay.segments) by_arena.push_back(&g);
     std::sort(by_arena.begin(), by_arena.end(),
               [](const ShardSegment* a, const ShardSegment* b) { return a->arena_off < b->arena_off; });
+    size_t v = 0;
     for (const ByteRange& r : rows) {
       auto it = std::upper_bound(by_arena.begin(), by_arena.end(), r.offset,
                                  [](size_t o, const ShardSegment* g) { return o < g->arena_off; });
       if (it == by_arena.begin()) throw std::logic_error("HybridSolver (host): a locked row is not in the shards");
       const ShardSegment& g = **(it - 1);
-      if (r.offset + r.bytes > g.arena_off + g.bytes)
+      if (r.offset + r.bytes > g.arena_off + g.bytes || r.bytes % sizeof(float) ||
+          v + r.bytes / sizeof(float) > values.size())
         throw std::logic_error("HybridSolver (host): a locked row is not in the shards");
-      m.locked.push_back({g.dev_off + (r.offset - g.arena_off), r.bytes});
-      const std::byte* src = m.host + r.offset;
-      m.locked_vals.insert(m.locked_vals.end(), src, src + r.bytes);
+      locked.push_back({g.dev_off + (r.offset - g.arena_off), r.bytes});
+      const std::byte* src = reinterpret_cast<const std::byte*>(values.data() + v);
+      locked_vals.insert(locked_vals.end(), src, src + r.bytes);
+      v += r.bytes / sizeof(float);
     }
+    if (v != values.size()) throw std::logic_error("HybridSolver (host): locked values do not match the rows");
+    // The modelled device memory: CudaDevice's table (3 x u64 per row) and values.
+    const size_t old = m.locked_bytes;
+    const size_t need = rows.empty() ? 0 : rows.size() * 3 * sizeof(uint64_t) + locked_vals.size();
+    const size_t base = buffer_bytes() - old;
+    if (need > 0) {
+      if (budget && base + need > budget)
+        throw DeviceOutOfMemory("HybridSolver (host): the locked rows need " + std::to_string(need) +
+                                " bytes of device memory; the budget has " +
+                                std::to_string(budget > base ? budget - base : 0) + " left");
+      if (DeviceMemoryLedger::process().take_allocation_failure())
+        throw DeviceOutOfMemory("HybridSolver (host): test-induced device allocation failure (locked rows)");
+    }
+    m.locked.swap(locked);
+    m.locked_vals.swap(locked_vals);
+    m.locked_bytes = need;
+    if (need > old) DeviceMemoryLedger::process().allocated(need - old);
+    else if (old > need) DeviceMemoryLedger::process().freed(old - need);
+    m.counted = m.counted + need - old;
     apply_locked_rows();
   } else {
     (void)rows;
+    (void)values;
+    (void)budget;
   }
 }
 

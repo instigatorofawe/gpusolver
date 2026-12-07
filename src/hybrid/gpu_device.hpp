@@ -197,11 +197,16 @@ concept GpuDevice =
 //                                sync) evaluations run on the CPU.
 
 // Optional node-locking hooks (E10, docs/design/v02_e10.md), for devices with their own memory (resident):
-//   d.set_locked_rows(std::span<const ByteRange> rows)  the arena ranges of the locked rows that lie in the
-//                            shards (regrets and cumulative strategies of locked (river instance, hand) rows on
-//                            the device's boards); their host bytes hold the locked values when it is called. The
-//                            device keeps a copy of those bytes, writes them into its storage now and again at
-//                            every apply_locked_rows(). An empty span drops them. Between iterate calls.
+//   d.set_locked_rows(std::span<const ByteRange> rows, std::span<const float> values, size_t budget)
+//                            the arena ranges of the locked rows that lie in the shards (regrets and cumulative
+//                            strategies of locked (river instance, hand) rows on the device's boards) and their
+//                            values (bytes / 4 floats per range, in range order; the host arena does not hold
+//                            them yet). The device keeps a copy, writes them into its storage now and again at
+//                            every apply_locked_rows(). An empty span drops them. Between iterate calls. Strong
+//                            guarantee: on an exception the previous rows stay in effect. Its copies count in its
+//                            device bytes (buffer_bytes(), DeviceMemoryLedger); if they would take the device
+//                            bytes over `budget` (0 = no limit) or the allocation fails, it throws
+//                            DeviceOutOfMemory (a std::bad_alloc; device_memory.hpp).
 //   d.apply_locked_rows()    rewrites them in the device's storage, ordered after the traversal's parts (all
 //                            completed: CpuEngine::iterate calls it after traverse returns) and before the next
 //                            submit(); once per training traversal (the engine's regret fix-up).

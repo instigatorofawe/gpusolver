@@ -616,42 +616,72 @@ bool CudaDevice::poll(int part) const {
   return e == cudaSuccess;
 }
 
-void CudaDevice::set_locked_rows(std::span<const hybrid::ByteRange> rows) {
+void CudaDevice::set_locked_rows(std::span<const hybrid::ByteRange> rows, std::span<const float> values,
+                                 size_t budget) {
   Impl& m = *impl_;
   check(cudaSetDevice(0), "cudaSetDevice");
-  m.lock_table.release(m.bytes);
-  m.lock_vals.release(m.bytes);
-  m.lock_rows = 0;
-  if (rows.empty()) {
-    bytes_ = m.bytes;
-    return;
-  }
+  // Strong guarantee (gpu_device.hpp): the new table and values are built and uploaded into buffers of their
+  // own, then swapped in; any exception before that leaves the previous ones in effect.
   // Arena offset -> packed storage through the segments (a row lies inside one segment: one board of one node's
-  // half), the values from the host arena now.
+  // half).
   std::vector<const hybrid::ShardSegment*> by_arena;
   for (const hybrid::ShardSegment& g : m.lay.segments) by_arena.push_back(&g);
   std::sort(by_arena.begin(), by_arena.end(),
             [](const hybrid::ShardSegment* a, const hybrid::ShardSegment* b) { return a->arena_off < b->arena_off; });
   std::vector<uint64_t> table;
-  std::vector<float> vals;
   table.reserve(rows.size() * 3);
+  size_t v = 0;
   for (const hybrid::ByteRange& r : rows) {
     auto it = std::upper_bound(by_arena.begin(), by_arena.end(), r.offset,
                                [](size_t o, const hybrid::ShardSegment* g) { return o < g->arena_off; });
     if (it == by_arena.begin() || r.offset + r.bytes > (*(it - 1))->arena_off + (*(it - 1))->bytes ||
-        r.offset % sizeof(float) || r.bytes % sizeof(float))
+        r.offset % sizeof(float) || r.bytes % sizeof(float) || v + r.bytes / sizeof(float) > values.size())
       throw std::logic_error("HybridSolver (CUDA): a locked row is not in the shards");
     const hybrid::ShardSegment& g = **(it - 1);
     table.push_back((g.dev_off + (r.offset - g.arena_off)) / sizeof(float));
-    table.push_back(vals.size());
+    table.push_back(v);
     table.push_back(r.bytes / sizeof(float));
-    const float* src = reinterpret_cast<const float*>(m.host + r.offset);
-    vals.insert(vals.end(), src, src + r.bytes / sizeof(float));
+    v += r.bytes / sizeof(float);
   }
-  m.upload(m.lock_table, table);
-  m.upload(m.lock_vals, vals);
+  if (v != values.size()) throw std::logic_error("HybridSolver (CUDA): locked values do not match the rows");
+  const size_t old = m.lock_table.n + m.lock_vals.n;
+  const size_t need = table.size() * sizeof(uint64_t) + values.size() * sizeof(float);
+  const size_t base = m.bytes - old;
+  if (need > 0 && budget && base + need > budget)
+    throw hybrid::DeviceOutOfMemory("HybridSolver (CUDA): the locked rows need " + mib(need) +
+                                    " of device memory; the memory budget has " +
+                                    mib(budget > base ? budget - base : 0) + " left");
+  DevMem t, vals;
+  size_t added = 0;
+  try {
+    t.alloc(table.size() * sizeof(uint64_t), added);
+    vals.alloc(values.size() * sizeof(float), added);
+  } catch (const std::runtime_error& e) {
+    throw hybrid::DeviceOutOfMemory(std::string(e.what()) + " (locked rows)");
+  }
+  // On part 0's stream, where the copy kernel runs, and waited for: a cudaMemcpy from pageable memory may return
+  // before its DMA has landed, and our streams are non-blocking (they do not wait for the legacy default stream),
+  // so the copy kernel could read the tables before they arrive (E10 review: iteration-1 regrets of unlocked rows
+  // differed from run to run on a full offload).
+  const cudaStream_t s = m.streams[0];
+  if (t.n) check(cudaMemcpyAsync(t.p, table.data(), t.n, cudaMemcpyHostToDevice, s), "uploading the locked rows");
+  if (vals.n)
+    check(cudaMemcpyAsync(vals.p, values.data(), vals.n, cudaMemcpyHostToDevice, s), "uploading the locked rows");
+  check(cudaStreamSynchronize(s), "uploading the locked rows");
+  // Commit (nothing below throws until the copy kernel).
+  m.lock_table.release(m.bytes);
+  m.lock_vals.release(m.bytes);
+  std::swap(m.lock_table.p, t.p);
+  std::swap(m.lock_table.n, t.n);
+  std::swap(m.lock_vals.p, vals.p);
+  std::swap(m.lock_vals.n, vals.n);
+  m.bytes += added;
   m.lock_rows = uint32_t(rows.size());
   bytes_ = m.bytes;
+  // The ledger (device_memory.hpp) holds every device byte we hold, the locked rows' too.
+  if (added > old) hybrid::DeviceMemoryLedger::process().allocated(added - old);
+  else if (old > added) hybrid::DeviceMemoryLedger::process().freed(old - added);
+  m.counted = m.counted + added - old;
   apply_locked_rows();
 }
 

@@ -7,7 +7,9 @@
 // smallest EV loss ev_donor(c) - ev_receiver(c); every entry within mixing_threshold of it forms the group, which
 // moves the same fraction f of its mass, f limited by the receiver's deficit and each donor's remaining excess.
 // So a group either empties (f = 1) or a deficit / excess reaches 0: at most (entries + 2k) steps. Without EVs
-// every loss is 0 and every move is proportional over the selection.
+// every loss is 0 and every move is proportional over the selection. A move towards a higher-EV action (an
+// unconverged solve, a dominated action) wins EV: the result reports what the moves give up (ev_loss) and what
+// they win (ev_gain) separately, both >= 0; the net EV change is ev_gain - ev_loss.
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -74,7 +76,7 @@ LockAdjustResult adjust_lock_strategy(const LockAdjust& in) noexcept {
       else excess[a] = -d;
     }
     const double eps = 1e-9 * std::max(W, 1e-30);
-    double loss = 0;
+    double loss = 0, gain = 0;  // weighted EV given up / won by the moves (both >= 0)
     for (int guard = 0; guard < int(sel.size() * k + 4 * k + 16); ++guard) {
       size_t rcv = k;
       for (size_t a = 0; a < k; ++a)
@@ -103,7 +105,8 @@ LockAdjustResult adjust_lock_strategy(const LockAdjust& in) noexcept {
             const double m = f * S(d, c);
             S(d, c) -= m;
             S(rcv, c) += m;
-            loss += in.weights[c] * m * (ev(d, c) - ev(rcv, c));
+            const double dl = in.weights[c] * m * (ev(d, c) - ev(rcv, c));
+            (dl > 0 ? loss : gain) += std::fabs(dl);
           }
       for (size_t d = 0; d < k; ++d) excess[d] = std::max(0.0, excess[d] - f * group[d]);
       deficit[rcv] = std::max(0.0, deficit[rcv] - f * total);
@@ -112,6 +115,7 @@ LockAdjustResult adjust_lock_strategy(const LockAdjust& in) noexcept {
     r.strategy.assign(s.begin(), s.end());
     r.achieved.assign(F.begin(), F.end());
     r.ev_loss = W > 0 ? loss / W : 0.0;
+    r.ev_gain = W > 0 ? gain / W : 0.0;
   } catch (const std::bad_alloc&) {
     r = {};
     r.status = {Code::kOutOfMemory, "out of memory", ""};

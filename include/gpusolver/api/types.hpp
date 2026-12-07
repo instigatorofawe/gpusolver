@@ -417,7 +417,10 @@ struct LockAdjustResult {
   Status status;
   FloatVec strategy;         // k x 1326, the adjusted strategy (unselected combos unchanged)
   FloatVec achieved;         // k action frequencies over the selection after the move
-  double ev_loss = 0;        // weighted mean EV given up over the selection (chips; >= 0 when EVs are given)
+  // Weighted mean EV over the selection (chips; 0 without EVs), per move: what the moves to lower-EV actions
+  // give up and what the moves to higher-EV actions win. Both >= 0; the net EV change is ev_gain - ev_loss.
+  double ev_loss = 0;
+  double ev_gain = 0;
 };
 
 }  // namespace gs::api

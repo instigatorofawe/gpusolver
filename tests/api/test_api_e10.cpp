@@ -238,6 +238,31 @@ TEST(api_e10_malformed_documents) {
   std::vector<float> neg = one;
   neg[100] = -1;
   CHECK(job->apply_locks(doc({lock_entry("-", {one, neg})})).status.location == "/locks/0/strategy/1/100");
+  // Values the solver stores as float: one above FLT_MAX (finite as a double) is refused at its own pointer, and
+  // so is a combo whose row sum overflows float (in action order: at the action where it does). check_locks
+  // makes the same checks as apply_locks (it used to accept both, and apply refused them without a location).
+  // Combo 549 of the second row is 1e39 (not a float): the document text is written by hand.
+  std::string row1 = "[";
+  for (int c = 0; c < kNumCombos; ++c) row1 += std::string(c ? "," : "") + (c == 549 ? "1e39" : "1");
+  row1 += "]";
+  const std::string huge =
+      R"({"schema":"gs.locks/1","locks":[{"path":"-","strategy":[)" + row_json(one) + "," + row1 + "]}]}";
+  std::vector<float> near = one, near2 = one;
+  near[200] = 3e38f;
+  near2[200] = 3e38f;
+  const std::string overflow = doc({lock_entry("-", {near, near2})});
+  for (const bool apply : {false, true}) {
+    const api::LockResult a = apply ? job->apply_locks(huge) : job->check_locks(huge);
+    CHECK(a.status.code == api::Code::kInvalidArgument);
+    CHECK(a.status.location == "/locks/0/strategy/1/549");
+    const api::LockResult b = apply ? job->apply_locks(overflow) : job->check_locks(overflow);
+    CHECK(b.status.code == api::Code::kInvalidArgument);
+    CHECK(b.status.location == "/locks/0/strategy/1/200");
+    CHECK(!a.applied && !b.applied);
+  }
+  // 3e38 alone stays finite: accepted (normalized to 1 against the other action's 1).
+  CHECK(job->check_locks(doc({lock_entry("-", {near, one})})).status.ok());
+  CHECK(job->get_locks().empty());
 }
 
 TEST(api_e10_isomorphism_conflicts) {
@@ -444,4 +469,32 @@ TEST(api_e10_adjust_lock_strategy) {
   CHECK_NEAR(r.achieved[1], 1.0, 1e-6);
   in.target = {0.f};
   CHECK(api::adjust_lock_strategy(in).status.code == api::Code::kInvalidArgument);  // wrong k
+  CHECK(r.ev_gain == 0);  // every move above gave EV up
+}
+
+TEST(api_e10_adjust_lock_strategy_reports_gains_apart) {
+  // A move towards a higher-EV action wins EV: ev_loss stays >= 0 (what is given up) and ev_gain reports the win.
+  // One combo (weight 1) bets 100%; checking is worth 5, betting 0; target check 100%.
+  api::LockAdjust in;
+  in.strategy.assign(2 * size_t(kNumCombos), 0.f);
+  in.action_ev.assign(2 * size_t(kNumCombos), 0.f);
+  in.weights.assign(size_t(kNumCombos), 0.f);
+  in.weights[7] = 1;
+  in.strategy[size_t(kNumCombos) + 7] = 1.f;  // bet
+  in.action_ev[7] = 5.f;                      // check EV
+  in.target = {1.f, 0.f};
+  api::LockAdjustResult r = api::adjust_lock_strategy(in);
+  CHECK(r.status.ok());
+  CHECK_NEAR(r.strategy[7], 1.0, 1e-9);
+  CHECK_EQ(r.ev_loss, 0.0);
+  CHECK_NEAR(r.ev_gain, 5.0, 1e-9);
+  // Mixed: two combos (weights 1 and 1) bet; combo 7 gains 5 by checking, combo 8 loses 3. Target check 100%:
+  // both move; the means over the selection (weight 2) are 3/2 given up and 5/2 won.
+  in.weights[8] = 1;
+  in.strategy[size_t(kNumCombos) + 8] = 1.f;
+  in.action_ev[size_t(kNumCombos) + 8] = 3.f;  // bet EV of combo 8
+  r = api::adjust_lock_strategy(in);
+  CHECK(r.status.ok());
+  CHECK_NEAR(r.ev_loss, 1.5, 1e-9);
+  CHECK_NEAR(r.ev_gain, 2.5, 1e-9);
 }
