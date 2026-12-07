@@ -401,8 +401,12 @@ Prompt Workspace::rebuild_prompt() const {
 
 void Workspace::note_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts,
                               const gs::api::Estimate& est) {
-  cached_est_key_ = spot_json + "\n" + estimate_engine_id(opts.engine_id) + "\n" + opts.engine_json;
+  cached_est_key_ = estimate_cache_key(spot_json, opts);
   cached_est_ = est;
+}
+
+bool Workspace::has_cached_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts) const {
+  return cached_est_.has_value() && cached_est_key_ == estimate_cache_key(spot_json, opts);
 }
 
 std::optional<gs::api::Estimate> Workspace::preflight_estimate(const std::string& spot_json,
@@ -410,23 +414,10 @@ std::optional<gs::api::Estimate> Workspace::preflight_estimate(const std::string
   if (env_.preflight_estimate) return env_.preflight_estimate(spot_json, opts);
   const std::string eng = job_engine_id();
   if (eng.starts_with("hu_postflop_stub") || eng.starts_with("hu_postflop_fixtures")) return std::nullopt;
-  const std::string key = spot_json + "\n" + estimate_engine_id(opts.engine_id) + "\n" + opts.engine_json;
+  const std::string key = estimate_cache_key(spot_json, opts);
   if (cached_est_ && cached_est_key_ == key) return *cached_est_;
   gs::api::EngineOptions eo = opts;
   eo.engine_id = estimate_engine_id(eo.engine_id);
-  // Strip test-only underscore keys (e.g. _test_fail_hybrid) that HuBackend accepts but spot::estimate rejects.
-  if (json j = json::parse(eo.engine_json.empty() ? "{}" : eo.engine_json, nullptr, false); j.is_object()) {
-    bool stripped = false;
-    for (auto it = j.begin(); it != j.end();) {
-      if (it.key().starts_with("_")) {
-        it = j.erase(it);
-        stripped = true;
-      } else {
-        ++it;
-      }
-    }
-    if (stripped) eo.engine_json = j.dump();
-  }
   return gs::api::estimate(spot_json, eo);
 }
 
@@ -449,37 +440,55 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
       }
     }
   }
-  // Memory preflight (gui.md §3.7): > 100% of available RAM is refused; > memory_warning (default 70%)
-  // asks for confirmation before allocating.
+  // Memory preflight (gui.md §3.7): > 95% of available RAM is refused; > memory_warning (default 70%)
+  // asks for confirmation before allocating. If the estimate itself fails (e.g. an engine option that
+  // spot::estimate does not recognize, such as gpu_fraction), warn and let Build proceed.
+  std::string est_warning;
   if (const auto est = preflight_estimate(spot_json, opts)) {
     if (!est->status.ok()) {
-      set_status(est->status, "Build");
-      return done(est->status);
-    }
-    const MemoryCheck mc = check_memory(est->bytes, est->bytes_available, settings_.solver.memory_warning);
-    if (mc == MemoryCheck::kExceeds) {
-      Status st{Code::kOutOfMemory,
-                "tree needs " + NumberFormat::bytes(est->bytes) + ", which exceeds the " +
-                    NumberFormat::bytes(est->bytes_available) +
-                    " available memory. Close other windows, use fewer bet sizes, or enable isomorphism.",
-                ""};
-      set_status(st, "Build");
-      return done(st);
-    }
-    if (mc == MemoryCheck::kWarn && !confirmed_memory) {
-      const int pct = int(std::lround(100.0 * double(est->bytes) / double(est->bytes_available)));
-      Prompt p;
-      p.kind = Prompt::Kind::kBuildLargeMemory;
-      p.title = "“" + document_.display_name() + "” needs " + NumberFormat::bytes(est->bytes) + " (" +
-                std::to_string(pct) + "% of available memory).";
-      p.message = "Building this tree uses most of the " + NumberFormat::bytes(est->bytes_available) +
-                  " available memory and may slow down your computer. Close other windows, use fewer bet sizes, "
-                  "or enable isomorphism to reduce it.";
-      p.buttons = {Answer::kCancel, Answer::kBuildAnyway};
-      pending_ = Pending::kBuildMemory;
-      Outcome o = kind(Outcome::Kind::kPrompt);
-      o.prompt = std::move(p);
-      return o;
+      est_warning = "Warning: memory estimate failed (" + describe(est->status) + ")";
+    } else {
+      const uint64_t host_bytes = estimate_host_bytes(*est);
+      const MemoryCheck mc = check_memory(host_bytes, est->bytes_available, settings_.solver.memory_warning);
+      if (mc != MemoryCheck::kOk) {
+        bool iso_on = true;
+        if (const json d = json::parse(est->details_json.empty() ? "{}" : est->details_json, nullptr, false);
+            d.is_object() && d.contains("isomorphism") && d["isomorphism"].is_boolean()) {
+          iso_on = d["isomorphism"].get<bool>();
+        } else if (const json eo = json::parse(opts.engine_json.empty() ? "{}" : opts.engine_json, nullptr, false);
+                   eo.is_object() && eo.contains("isomorphism") && eo["isomorphism"].is_boolean()) {
+          iso_on = eo["isomorphism"].get<bool>();
+        }
+        const std::string hints = iso_on ? "Close other windows or use fewer bet sizes"
+                                         : "Close other windows, use fewer bet sizes, or enable isomorphism";
+        const int pct = est->bytes_available > 0
+                            ? int(std::lround(100.0 * double(host_bytes) / double(est->bytes_available)))
+                            : 0;
+        if (mc == MemoryCheck::kExceeds) {
+          const std::string reason =
+              host_bytes > est->bytes_available
+                  ? "tree needs " + NumberFormat::bytes(host_bytes) + ", which exceeds the " +
+                        NumberFormat::bytes(est->bytes_available) + " available memory. "
+                  : "tree needs " + NumberFormat::bytes(host_bytes) + " (" + std::to_string(pct) + "% of the " +
+                        NumberFormat::bytes(est->bytes_available) + " available memory, over the 95% limit). ";
+          Status st{Code::kOutOfMemory, reason + hints + ".", ""};
+          set_status(st, "Build");
+          return done(st);
+        }
+        if (mc == MemoryCheck::kWarn && !confirmed_memory) {
+          Prompt p;
+          p.kind = Prompt::Kind::kBuildLargeMemory;
+          p.title = "“" + document_.display_name() + "” needs " + NumberFormat::bytes(host_bytes) + " (" +
+                    std::to_string(pct) + "% of available memory).";
+          p.message = "Building this tree uses most of the " + NumberFormat::bytes(est->bytes_available) +
+                      " available memory and may slow down your computer. " + hints + " to reduce it.";
+          p.buttons = {Answer::kCancel, Answer::kBuildAnyway};
+          pending_ = Pending::kBuildMemory;
+          Outcome o = kind(Outcome::Kind::kPrompt);
+          o.prompt = std::move(p);
+          return o;
+        }
+      }
     }
   }
   requested_backend_ = "hybrid";
@@ -490,8 +499,10 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
     built_spot_revision_ = document_.spot_revision();
     finished_seen_ = false;
     shown_iteration_ = 0;
+    status_ = std::move(est_warning);
+  } else {
+    set_status(st, "Build");
   }
-  set_status(st, "Build");
   return done(st);
 }
 

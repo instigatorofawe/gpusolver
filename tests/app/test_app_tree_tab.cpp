@@ -400,3 +400,34 @@ TEST(app_tree_tab_save_range_asks_before_replacing) {
   CHECK(again && *again == *first && !exists);
   CHECK(load_range_file(*first) == std::optional<std::string>("AA"));
 }
+
+// Stale estimate arriving during the 150 ms debounce window of a newer edit must not be cached under the
+// new request's key (nor overwrite the pending view).
+TEST(app_tree_tab_stale_estimate_during_debounce_not_cached) {
+  Rig r;
+  // Switch to a fast river spot (Request A) and submit it past the debounce, without draining UI yet.
+  CHECK(r.m.edit("board", "QsJh2h7c2d"));
+  r.m.end_edit();
+  const std::string spot_a = r.ws.document().doc().spot_json;
+  CHECK(r.m.tick(TreeTabModel::Clock::now() + std::chrono::seconds(1)));
+  // Wait for Request A's worker computation to finish and post to `r.ui` (still undrained).
+  CHECK(test::wait_until(10, [&] { return !r.m.estimator().running(); }));
+
+  // Before Request A's callback runs on the UI thread, edit to a flop spot (Request B).
+  // Request B is now waiting in the 150 ms debounce window (EstimateWorker::latest has NOT been bumped yet).
+  CHECK(r.m.edit("board", "QsJh2h"));
+  r.m.end_edit();
+  const std::string spot_b = r.ws.document().doc().spot_json;
+  CHECK(spot_a != spot_b);
+  CHECK(r.m.estimator().waiting());
+
+  // Now Request A's posted callback arrives on the UI thread during Request B's debounce window.
+  r.ui.drain();
+  CHECK(!r.ws.has_cached_estimate(spot_b, r.ws.build_options()));
+  CHECK(r.m.estimate().state != EstimateView::State::kOk);
+
+  // Once Request B's debounce passes and B finishes, B IS cached and shown.
+  CHECK(r.run_until(10, [&] { return r.m.estimate().state == EstimateView::State::kOk; }));
+  CHECK(r.ws.has_cached_estimate(spot_b, r.ws.build_options()));
+  CHECK(!r.m.estimate().rows.empty() && r.m.estimate().rows[0].label == "decisions F/T/R");
+}

@@ -1,6 +1,6 @@
 // S3a error-path tests (docs/design/gui_s3a.md, gui.md §3.7, §6.2 I1):
 //   1a. No GPU / hybrid unavailable -> fallback to cpu, reported in estimate, log and status line.
-//   1b. Out of memory -> > 70% confirmation, > 100% refusal, and allocation failure during Build (not fatal).
+//   1b. Out of memory -> > 70% confirmation, > 95% refusal, host-side bytes, iso hint, and Build bad_alloc.
 //   1c. Invalid ranges / spot fields -> Build refused with the field's message (typing, paste, file-open, non-JSON).
 //   1d. Corrupt / truncated .isol and unsupported versions -> open fails with a message, app stays usable.
 #include <cstring>
@@ -127,27 +127,53 @@ TEST(app_error_hybrid_fallback_to_cpu) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// 1b. Out of memory: estimate > 70% warns & confirms, > 100% refuses, Build bad_alloc is reported not fatal.
+// 1b. Out of memory: estimate > 70% warns & confirms, > 95% refuses, host bytes included, iso hint only when
+//     iso is off; failed estimate warns without refusing (gpu_fraction, _test_*); Build bad_alloc not fatal.
 // ---------------------------------------------------------------------------------------------------------
 TEST(app_error_memory_preflight_warn_and_refuse) {
-  // Threshold helper.
+  // Threshold helper (gui.md §3.7: <= 70% ok, (70%, 95%] warn, > 95% refuse).
   CHECK(check_memory(690, 1000, 0.70) == MemoryCheck::kOk);
   CHECK(check_memory(700, 1000, 0.70) == MemoryCheck::kOk);
   CHECK(check_memory(701, 1000, 0.70) == MemoryCheck::kWarn);
-  CHECK(check_memory(1000, 1000, 0.70) == MemoryCheck::kWarn);
+  CHECK(check_memory(950, 1000, 0.70) == MemoryCheck::kWarn);
+  CHECK(check_memory(951, 1000, 0.70) == MemoryCheck::kExceeds);
   CHECK(check_memory(1001, 1000, 0.70) == MemoryCheck::kExceeds);
   CHECK(check_memory(500, 0, 0.70) == MemoryCheck::kOk);
 
-  // EstimateView distinguishes 70-100% warning vs > 100% exceeds.
+  // Host-side byte accounting: gpu.host_bytes (CUDA pinned staging), tree_bytes, value_bytes.
   {
     api::Estimate e;
-    e.bytes = 12'000'000'000;
-    e.bytes_available = 16'000'000'000;  // 75%
+    e.bytes = 6'000'000'000;
+    e.bytes_available = 10'000'000'000;
+    CHECK_EQ(estimate_host_bytes(e), uint64_t(6'000'000'000));
+    e.details_json = R"({"gpu":{"host_bytes":9600000000,"host_pinned_bytes":3600000000}})";
+    CHECK_EQ(estimate_host_bytes(e), uint64_t(9'600'000'000));
+    // 96% total host bytes exceeds 95% limit even though arena alone is 60%.
+    const EstimateView v = present_estimate(e, 0.70);
+    CHECK(v.red());
+    CHECK(v.headline.find("exceeds 95%") != std::string::npos);
+
+    api::Estimate e2;
+    e2.bytes = 5'000'000'000;
+    e2.details_json = R"({"tree_bytes":200000000,"value_bytes":300000000})";
+    CHECK_EQ(estimate_host_bytes(e2), uint64_t(5'500'000'000));
+  }
+
+  // EstimateView distinguishes (70%, 95%] warning vs (95%, 100%] exceeds 95% vs > 100% exceeds RAM.
+  {
+    api::Estimate e;
+    e.bytes = 7'500'000'000;
+    e.bytes_available = 10'000'000'000;  // 75%
     const EstimateView w = present_estimate(e, 0.70);
     CHECK(w.red());
     CHECK(w.headline.find("too large") != std::string::npos);
 
-    e.bytes = 20'000'000'000;  // 125%
+    e.bytes = 9'600'000'000;  // 96% (> 95%, <= 100%)
+    const EstimateView x96 = present_estimate(e, 0.70);
+    CHECK(x96.red());
+    CHECK(x96.headline.find("exceeds 95%") != std::string::npos);
+
+    e.bytes = 12'500'000'000;  // 125% (> 100%)
     const EstimateView x = present_estimate(e, 0.70);
     CHECK(x.red());
     CHECK(x.headline.find("exceeds available memory") != std::string::npos);
@@ -160,6 +186,7 @@ TEST(app_error_memory_preflight_warn_and_refuse) {
   test::TempDir tmp("err_mem");
   ManualPoster ui;
   uint64_t mock_bytes = 8'000'000'000;  // 80% of 10 GB
+  std::string mock_details;
   const uint64_t mock_avail = 10'000'000'000;
 
   WorkspaceEnv env;
@@ -170,6 +197,7 @@ TEST(app_error_memory_preflight_warn_and_refuse) {
     api::Estimate e;
     e.bytes = mock_bytes;
     e.bytes_available = mock_avail;
+    e.details_json = mock_details;
     e.fits_ram = mock_bytes <= uint64_t(0.7 * double(mock_avail));
     return e;
   };
@@ -183,12 +211,13 @@ TEST(app_error_memory_preflight_warn_and_refuse) {
 
   Workspace ws(env, Settings{}, doc);
 
-  // 80% (> 70%, <= 100%): confirmation prompt.
+  // 80% (> 70%, <= 95%): confirmation prompt; isomorphism is ON by default so no "enable isomorphism" hint.
   Outcome o = ws.perform("tree.build");
   CHECK(o.kind == Outcome::Kind::kPrompt);
   CHECK(o.prompt.kind == Prompt::Kind::kBuildLargeMemory);
   CHECK(o.prompt.title.find("80%") != std::string::npos);
   CHECK(o.prompt.message.find("available memory") != std::string::npos);
+  CHECK(o.prompt.message.find("enable isomorphism") == std::string::npos);
   CHECK(o.prompt.buttons.size() == 2 && o.prompt.buttons[0] == Answer::kCancel &&
         o.prompt.buttons[1] == Answer::kBuildAnyway);
 
@@ -202,22 +231,36 @@ TEST(app_error_memory_preflight_warn_and_refuse) {
   CHECK(ws.answer(Answer::kBuildAnyway).ok());
   CHECK(run_until(ws, ui, 10, [&](const auto&) { return ws.job().state() == api::JobState::kReady; }));
 
-  // Solve briefly so there is an unsaved solve, then verify > 100% is refused after unsaved prompt.
+  // Solve briefly so there is an unsaved solve, then verify > 95% is refused after unsaved prompt.
   CHECK(ws.perform("solver.go").ok());
   CHECK(run_until(ws, ui, 10, [&](const auto&) { return ws.job().state() == api::JobState::kFinished; }));
 
-  // 120% (> 100%): refused with kOutOfMemory and actionable hints.
-  mock_bytes = 12'000'000'000;
+  // 96% (> 95%): refused with kOutOfMemory and hints (no "enable isomorphism" while iso is on).
+  mock_bytes = 9'600'000'000;
   o = ws.perform("tree.build");
   CHECK(o.kind == Outcome::Kind::kPrompt && o.prompt.kind == Prompt::Kind::kRebuildUnsaved);
   o = ws.answer(Answer::kDiscard);
   CHECK(o.kind == Outcome::Kind::kDone);
   CHECK(o.status.code == api::Code::kOutOfMemory);
-  CHECK(ws.status_message().find("exceeds") != std::string::npos);
+  CHECK(ws.status_message().find("95%") != std::string::npos);
   CHECK(ws.status_message().find("available memory") != std::string::npos);
   CHECK(ws.status_message().find("fewer bet sizes") != std::string::npos);
+  CHECK(ws.status_message().find("enable isomorphism") == std::string::npos);
   // Previous finished solve was NOT wiped when Build was refused.
   CHECK(ws.job().state() == api::JobState::kFinished);
+
+  // Host-side bytes (gpu.host_bytes): arena alone is 60% (would be OK), but gpu.host_bytes is 96% -> refused!
+  mock_bytes = 6'000'000'000;
+  mock_details = R"({"isomorphism":false,"gpu":{"host_bytes":9600000000,"host_pinned_bytes":3600000000}})";
+  o = ws.perform("tree.build");
+  CHECK(o.kind == Outcome::Kind::kPrompt && o.prompt.kind == Prompt::Kind::kRebuildUnsaved);
+  o = ws.answer(Answer::kDiscard);
+  CHECK(o.kind == Outcome::Kind::kDone);
+  CHECK(o.status.code == api::Code::kOutOfMemory);
+  // With isomorphism off, the hint DOES recommend enabling isomorphism.
+  CHECK(ws.status_message().find("enable isomorphism") != std::string::npos);
+  CHECK(ws.job().state() == api::JobState::kFinished);
+  mock_details.clear();
 
   // 80% again over unsaved solve: first kRebuildUnsaved, then kBuildLargeMemory, then builds.
   mock_bytes = 8'000'000'000;
@@ -227,6 +270,95 @@ TEST(app_error_memory_preflight_warn_and_refuse) {
   CHECK(o.kind == Outcome::Kind::kPrompt && o.prompt.kind == Prompt::Kind::kBuildLargeMemory);
   CHECK(ws.answer(Answer::kBuildAnyway).ok());
   CHECK(run_until(ws, ui, 10, [&](const auto&) { return ws.job().state() == api::JobState::kReady; }));
+}
+
+// Preflight estimate failure (e.g. engine options spot::estimate does not recognize such as gpu_fraction
+// or _test_* keys) warns instead of refusing Build, on both uncached and TreeTabModel-cached paths.
+TEST(app_error_preflight_estimate_failure_warns_not_refuses) {
+  test::TempDir tmp("err_est_warn");
+  const auto spot_text = read_file(kGsolDir / "golden_river.spot.json");
+  CHECK(spot_text.has_value());
+
+  // 1) gpu_fraction in .ispot engine.options (real hu_postflop engine): both uncached and TreeTabModel-cached.
+  for (bool prime_cache : {false, true}) {
+    ManualPoster ui;
+    SpotDocument doc;
+    doc.name = "River gpu_fraction";
+    doc.spot_json = *spot_text;
+    SpotDocument::Engine eng;
+    eng.engine_id = "hu_postflop";
+    eng.threads = 2;
+    eng.options_json = R"({"backend":"cpu","isomorphism":true,"gpu_fraction":0.5})";
+    doc.engine = eng;
+    api::Targets tg;
+    tg.target_metric = 0;
+    tg.max_iterations = 5;
+    doc.targets = tg;
+
+    WorkspaceEnv env;
+    env.engine_id = "hu_postflop";
+    env.force_engine_id = true;
+    env.post_to_ui = ui.poster();
+    env.library_root = tmp / (prime_cache ? "lib_gf_cached" : "lib_gf_uncached");
+
+    Workspace ws(env, Settings{}, doc);
+    if (prime_cache) {
+      TreeTabModel tab(ws, Settings{}, ui.poster());
+      CHECK(test::wait_until(10, [&] {
+        ui.drain();
+        tab.tick(TreeTabModel::Clock::now() + std::chrono::seconds(1));
+        ui.drain();
+        return tab.estimator().answered() >= 1;
+      }));
+      CHECK(tab.estimate().state == EstimateView::State::kError);
+      CHECK(ws.has_cached_estimate(doc.spot_json, ws.build_options()));
+    }
+
+    const Outcome bo = ws.perform("tree.build");
+    CHECK(bo.ok());
+    CHECK(ws.status_message().find("gpu_fraction") != std::string::npos);
+    CHECK(run_until(ws, ui, 15, [&](const auto&) {
+      return ws.job().state() == api::JobState::kReady || ws.job().state() == api::JobState::kFailed;
+    }));
+    CHECK(ws.job().state() == api::JobState::kReady);
+  }
+
+  // 2) _test_* key on TreeTabModel-cached path (previously unstripped and refused).
+  {
+    ManualPoster ui;
+    SpotDocument doc;
+    doc.name = "River _test key";
+    doc.spot_json = *spot_text;
+    SpotDocument::Engine eng;
+    eng.engine_id = "hu_postflop";
+    eng.threads = 2;
+    eng.options_json = R"({"backend":"cpu","isomorphism":true,"_test_custom":true})";
+    doc.engine = eng;
+
+    WorkspaceEnv env;
+    env.engine_id = "hu_postflop";
+    env.force_engine_id = true;
+    env.post_to_ui = ui.poster();
+    env.library_root = tmp / "lib_test_key";
+
+    Workspace ws(env, Settings{}, doc);
+    TreeTabModel tab(ws, Settings{}, ui.poster());
+    CHECK(test::wait_until(10, [&] {
+      ui.drain();
+      tab.tick(TreeTabModel::Clock::now() + std::chrono::seconds(1));
+      ui.drain();
+      return tab.estimator().answered() >= 1;
+    }));
+    CHECK(ws.has_cached_estimate(doc.spot_json, ws.build_options()));
+
+    const Outcome bo = ws.perform("tree.build");
+    CHECK(bo.ok());
+    CHECK(ws.status_message().find("_test_custom") != std::string::npos);
+    CHECK(run_until(ws, ui, 15, [&](const auto&) {
+      return ws.job().state() == api::JobState::kReady || ws.job().state() == api::JobState::kFailed;
+    }));
+    CHECK(ws.job().state() == api::JobState::kReady);
+  }
 }
 
 TEST(app_error_build_oom_not_fatal) {

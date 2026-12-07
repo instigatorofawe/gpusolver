@@ -35,11 +35,16 @@ struct EstimateView {
 };
 
 // Memory preflight classification (gui.md §3.7):
-//   > 100% of available RAM          -> kExceeds (Build refused)
-//   > warn_fraction and <= 100%      -> kWarn (warning and confirmation before Build; default 70%)
+//   > 95% of available RAM           -> kExceeds (Build refused)
+//   > warn_fraction and <= 95%       -> kWarn (warning and confirmation before Build; default 70%)
 //   <= warn_fraction (or avail == 0) -> kOk
+inline constexpr double kMemoryRefuseFraction = 0.95;
 enum class MemoryCheck : uint8_t { kOk, kWarn, kExceeds };
 MemoryCheck check_memory(uint64_t bytes, uint64_t available, double warn_fraction);
+
+// Total host-side bytes reported by an estimate: starts from e.bytes (arena), incorporates gpu.host_bytes
+// (or gpu.host_pinned_bytes) for resident GPU staging buffers, plus tree_bytes / value_bytes if reported.
+uint64_t estimate_host_bytes(const gs::api::Estimate& e);
 
 // `memory_warning`: the fraction of the available RAM above which the block turns red (Settings).
 // `targets` (optional): the stop target, for the time-to-target line when the engine reports a cost.
@@ -48,6 +53,9 @@ EstimateView present_estimate(const gs::api::Estimate& e, double memory_warning,
 // The engine id the estimate is asked for: the HU test engines (hu_postflop_stub, ...) build the same tree,
 // so they are estimated as hu_postflop (the stub engine has no estimate of its own).
 std::string estimate_engine_id(const std::string& engine_id);
+
+// Canonical cache key for an estimate request (normalized with estimate_engine_id).
+std::string estimate_cache_key(const std::string& spot_json, const gs::api::EngineOptions& options);
 
 // Debounced, latest-wins estimates on a worker thread; results come back on the UI thread through the
 // poster. UI thread only (except the worker).
@@ -68,8 +76,9 @@ class EstimateWorker {
   bool waiting() const { return has_request_; }  // a request has not been submitted yet
   bool running() const;                          // a submitted request has not answered yet
   uint64_t answered() const { return answered_; }  // number of results delivered
-  // Called on the UI thread with each delivered result (only the newest submitted one).
-  std::function<void(const gs::api::Estimate&)> on_result;
+  // Called on the UI thread with each delivered result and the (spot, options) that produced it.
+  std::function<void(const std::string& spot_json, const gs::api::EngineOptions& options, const gs::api::Estimate&)>
+      on_result;
 
  private:
   struct Shared;

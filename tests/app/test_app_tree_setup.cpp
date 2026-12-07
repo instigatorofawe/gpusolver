@@ -292,7 +292,7 @@ TEST(app_tree_estimate_worker) {
   EstimateWorker w(ui.poster());
   int got = 0;
   api::Estimate last;
-  w.on_result = [&](const api::Estimate& e) {
+  w.on_result = [&](const std::string&, const api::EngineOptions&, const api::Estimate& e) {
     ++got;
     last = e;
   };

@@ -43,7 +43,7 @@ struct Prompt {
     kCloseUnsaved,      // Close with an unsaved solve or unsaved edits: Save… / Cancel / Discard (D25)
     kCloseRunning,      // Close while solving: Stop and Save… / Cancel / Discard (U1-5)
     kOpenLarge,         // the .isol does not fit in RAM (gui.md §3.7): Open Anyway / Cancel
-    kBuildLargeMemory,  // Build estimate > memory_warning (default 70%) and <= 100% of available RAM (gui.md §3.7)
+    kBuildLargeMemory,  // Build estimate > memory_warning (default 70%) and <= 95% of available RAM (gui.md §3.7)
   };
   Kind kind = Kind::kCloseUnsaved;
   std::string title;    // "Save the solve of “QsJh2h” before rebuilding?"
@@ -160,6 +160,7 @@ class Workspace {
   gs::api::EngineOptions build_options() const { return engine_options(); }
   // Shares the Tree tab's latest estimate so Build can run its memory preflight without re-estimating.
   void note_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts, const gs::api::Estimate& est);
+  bool has_cached_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts) const;
 
   // ---- Close guard (D25, U1-5). close_prompt() is what Close would ask now (nullopt: close freely).
   std::optional<Prompt> close_prompt() const;

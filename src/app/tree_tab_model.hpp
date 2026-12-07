@@ -170,8 +170,6 @@ class TreeTabModel {
   int active_seat_ = 0;
   uint64_t revision_ = 0;
   std::string estimate_key_;
-  std::string est_spot_;
-  gs::api::EngineOptions est_opts_;
   EstimateView estimate_;
   bool has_unmapped_error_ = false;
   std::string unmapped_error_;

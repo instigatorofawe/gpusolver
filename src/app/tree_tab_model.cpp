@@ -38,8 +38,11 @@ FieldCheck merge(FieldCheck own, const std::vector<std::pair<std::string, FieldC
 TreeTabModel::TreeTabModel(Workspace& ws, const Settings& settings, UiPoster post)
     : ws_(ws), settings_(settings), estimator_(std::make_unique<EstimateWorker>(std::move(post))),
       fields_(size_t(kNumSetupFields)) {
-  estimator_->on_result = [this](const gs::api::Estimate& e) {
-    ws_.note_estimate(est_spot_, est_opts_, e);
+  estimator_->on_result = [this](const std::string& spot, const gs::api::EngineOptions& opts,
+                                 const gs::api::Estimate& e) {
+    // Drop answers for superseded requests (e.g. a result arriving during the next edit's 150 ms debounce).
+    if (estimate_cache_key(spot, opts) != estimate_key_) return;
+    ws_.note_estimate(spot, opts, e);
     const gs::api::Targets t = ws_.go_targets();
     estimate_ = present_estimate(e, settings_.solver.memory_warning, &t);
     ++revision_;
@@ -511,11 +514,9 @@ std::string TreeTabModel::spr_text() const {
 
 void TreeTabModel::request_estimate() {
   const gs::api::EngineOptions o = ws_.build_options();
-  const std::string key = seen_.spot_json + "\n" + o.engine_id + "\n" + o.engine_json;
+  const std::string key = estimate_cache_key(seen_.spot_json, o);
   if (key == estimate_key_) return;
   estimate_key_ = key;
-  est_spot_ = seen_.spot_json;
-  est_opts_ = o;
   estimator_->request(seen_.spot_json, o);
   if (estimate_.state != EstimateView::State::kNone) estimate_.state = EstimateView::State::kPending;
 }
