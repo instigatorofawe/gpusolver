@@ -18,7 +18,8 @@
 //     slot (copied at upload_tables / sync_shards_to_device), per-traverser reach rows (the part's rows that
 //     the reach ranges of each submit() cover, copied at submit), and the program tables rebased onto them.
 //     Its buffers are NaN wherever nothing was copied. While the device owns the shards, the host's copies
-//     are NaN too, until sync_shards_to_host() (per half: a half that was not synced stays NaN). So a missing
+//     are NaN too, until sync_shards_to_host() (per half: a half that was not synced stays NaN; per row with
+//     sync_rows_to_host(): only those rows). So a missing
 //     shard or reach range, a wrong rebasing, or a host read without a sync (or of the wrong half), turns the
 //     results into NaN instead of passing silently.
 #pragma once
@@ -60,6 +61,9 @@ class BasicHostDevice {
   void sync_shards_to_device() { sync_shards_to_device(kShardsAll); }
   void sync_shards_to_host(ShardHalves halves);  // per half (gpu_device.hpp)
   void sync_shards_to_device(ShardHalves halves);
+  // Row syncs (gpu_device.hpp): resident, copies these arena ranges (each inside one shard segment) back and
+  // keeps them current on the host until the next training submit poisons them again; zero-copy, counts only.
+  void sync_rows_to_host(std::span<const ByteRange> rows);
   size_t buffer_bytes() const;
   // Node locking (gpu_device.hpp, E10): resident, the locked rows' copies in the packed storage are rewritten
   // from the values given to set_locked_rows() (modelled as CudaDevice's table and values: they count in
@@ -80,6 +84,8 @@ class BasicHostDevice {
   static inline std::atomic<int64_t> shard_syncs_to_host{0}, shard_syncs_to_device{0};
   // Resident: bytes the syncs copied, per direction.
   static inline std::atomic<int64_t> shard_bytes_to_host{0}, shard_bytes_to_device{0};
+  // sync_rows_to_host: calls, ranges and bytes (bytes: resident only; not in the shard_* counters).
+  static inline std::atomic<int64_t> row_syncs_to_host{0}, rows_to_host{0}, row_bytes_to_host{0};
 
  private:
   struct Impl;

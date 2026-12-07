@@ -345,9 +345,12 @@ struct CudaDevice::Impl {
     }
   }
   size_t transfer_shards(bool to_host, unsigned halves) {
-    const std::vector<std::pair<size_t, size_t>> ranges = lay.half_ranges(halves);
+    return transfer_ranges(to_host, lay.half_ranges(halves), kSyncLanes);
+  }
+  // Device ranges [r0, r1) (ascending, disjoint) <-> their arena bytes, in at most `max_lanes` lanes.
+  size_t transfer_ranges(bool to_host, const std::vector<std::pair<size_t, size_t>>& ranges, size_t max_lanes) {
     // Lanes of at least 1 MiB each (the whole buffer for small storage), 4 KiB aligned.
-    const int lanes = int(std::clamp<size_t>(stage.n >> 20, 1, kSyncLanes));
+    const int lanes = int(std::clamp<size_t>(stage.n >> 20, 1, max_lanes));
     const size_t chunk = lanes == 1 ? stage.n : stage.n / size_t(lanes) / 4096 * 4096;
     std::vector<Piece> pieces;
     std::vector<size_t> batch_begin{0};
@@ -387,6 +390,29 @@ struct CudaDevice::Impl {
     for (const std::exception_ptr& e : err)
       if (e) std::rethrow_exception(e);
     return total;
+  }
+  // Row syncs (gpu_device.hpp): arena ranges -> device ranges through the segments (each range inside one),
+  // copied back through lane 0 of the staging buffer on the calling thread (a strategy read's rows: a few KB).
+  size_t transfer_rows(std::span<const hybrid::ByteRange> rows) {
+    std::vector<std::pair<size_t, size_t>> dev;
+    dev.reserve(rows.size());
+    for (const hybrid::ByteRange& r : rows) {
+      const hybrid::ShardSegment* g = lay.segment_of(r.offset, r.bytes);
+      if (!g) throw std::logic_error("HybridSolver (CUDA): a synced row is not in the shards");
+      const size_t d0 = g->dev_off + (r.offset - g->arena_off);
+      dev.push_back({d0, d0 + r.bytes});
+    }
+    std::sort(dev.begin(), dev.end());
+    size_t n = 0;  // merge touching or overlapping ranges
+    for (const auto& d : dev) {
+      if (n && d.first <= dev[n - 1].second) {
+        dev[n - 1].second = std::max(dev[n - 1].second, d.second);
+      } else {
+        dev[n++] = d;
+      }
+    }
+    dev.resize(n);
+    return transfer_ranges(true, dev, 1);
   }
 };
 
@@ -624,21 +650,14 @@ void CudaDevice::set_locked_rows(std::span<const hybrid::ByteRange> rows, std::s
   // own, then swapped in; any exception before that leaves the previous ones in effect.
   // Arena offset -> packed storage through the segments (a row lies inside one segment: one board of one node's
   // half).
-  std::vector<const hybrid::ShardSegment*> by_arena;
-  for (const hybrid::ShardSegment& g : m.lay.segments) by_arena.push_back(&g);
-  std::sort(by_arena.begin(), by_arena.end(),
-            [](const hybrid::ShardSegment* a, const hybrid::ShardSegment* b) { return a->arena_off < b->arena_off; });
   std::vector<uint64_t> table;
   table.reserve(rows.size() * 3);
   size_t v = 0;
   for (const hybrid::ByteRange& r : rows) {
-    auto it = std::upper_bound(by_arena.begin(), by_arena.end(), r.offset,
-                               [](size_t o, const hybrid::ShardSegment* g) { return o < g->arena_off; });
-    if (it == by_arena.begin() || r.offset + r.bytes > (*(it - 1))->arena_off + (*(it - 1))->bytes ||
-        r.offset % sizeof(float) || r.bytes % sizeof(float) || v + r.bytes / sizeof(float) > values.size())
+    const hybrid::ShardSegment* g = m.lay.segment_of(r.offset, r.bytes);
+    if (!g || r.offset % sizeof(float) || r.bytes % sizeof(float) || v + r.bytes / sizeof(float) > values.size())
       throw std::logic_error("HybridSolver (CUDA): a locked row is not in the shards");
-    const hybrid::ShardSegment& g = **(it - 1);
-    table.push_back((g.dev_off + (r.offset - g.arena_off)) / sizeof(float));
+    table.push_back((g->dev_off + (r.offset - g->arena_off)) / sizeof(float));
     table.push_back(v);
     table.push_back(r.bytes / sizeof(float));
     v += r.bytes / sizeof(float);
@@ -702,6 +721,13 @@ void CudaDevice::sync_shards_to_host(hybrid::ShardHalves halves) {
   shard_syncs_to_host.fetch_add(1);
   check(cudaSetDevice(0), "cudaSetDevice");
   shard_bytes_to_host.fetch_add(int64_t(impl_->transfer_shards(true, halves)));
+}
+
+void CudaDevice::sync_rows_to_host(std::span<const hybrid::ByteRange> rows) {
+  row_syncs_to_host.fetch_add(1);
+  rows_to_host.fetch_add(int64_t(rows.size()));
+  check(cudaSetDevice(0), "cudaSetDevice");
+  row_bytes_to_host.fetch_add(int64_t(impl_->transfer_rows(rows)));
 }
 
 void CudaDevice::sync_shards_to_device(hybrid::ShardHalves halves) {

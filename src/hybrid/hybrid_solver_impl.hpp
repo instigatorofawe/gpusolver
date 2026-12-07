@@ -27,6 +27,7 @@
 #include <cstring>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -248,9 +249,13 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
     d.sync_shards_to_host(kShardsAll);
     d.sync_shards_to_device(kShardsAll);
   };
-  // Makes the host's copy of the halves in `need` current (a device without per-half syncs moves both).
+  // Makes the host's copy of the halves in `need` current (a device without per-half syncs moves both). With
+  // row syncs it first waits for the readers of rows already copied into a stale half (row_readers, below):
+  // the whole-half copy rewrites their bytes too (with the same values, but a data race all the same).
   void ensure_host_current(unsigned need = kShardsAll) const {
     if (!(host_stale.load(std::memory_order_acquire) & need)) return;
+    std::unique_lock<std::shared_mutex> readers;
+    if constexpr (kRowSyncs) readers = std::unique_lock<std::shared_mutex>(row_readers);
     std::lock_guard<std::mutex> lock(sync_mutex);
     const unsigned stale = host_stale.load(std::memory_order_relaxed);
     if (!(stale & need)) return;
@@ -262,6 +267,86 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
       d.sync_shards_to_host();
       host_stale.store(0, std::memory_order_release);
     }
+  }
+
+  // ---- Row syncs (docs/design/eng_hybrid_query_copy.md) ----
+  // A device with sync_rows_to_host (gpu_device.hpp) lets a strategy read copy back only the instance it reads:
+  // one river decision node on one offloaded river board, strat_bs bytes of one half. The host tracks which of
+  // those rows it already holds since the last training (host_rows; only meaningful while the half is stale),
+  // so repeated reads in the same iteration copy nothing. After kRowSyncLimit row copies of a half in one
+  // iteration (a walk over the whole tree: a save, a CPU value pass), the next miss copies the whole half.
+  // Locks: row_readers (shared by a read of a copied row while its half is stale, for the whole read; exclusive
+  // for a whole-half copy), then sync_mutex (host_stale's transitions, the bitsets and counters, the copies).
+  static constexpr bool kRowSyncs = requires(Device& d, std::span<const ByteRange> r) { d.sync_rows_to_host(r); };
+  std::vector<uint32_t> row_base;  // [node]: bit of (node, river board 0) in host_rows; river decision nodes only
+  mutable std::array<std::vector<uint64_t>, 2> host_rows;  // [0] regrets, [1] cumulative strategies
+  mutable std::array<int, 2> row_syncs{};                  // row copies per half since the last training
+  mutable bool rows_marked = false;                        // some host_rows bit is set
+  mutable std::shared_mutex row_readers;
+
+  void plan_rows() {
+    if constexpr (kRowSyncs) {
+      const int nr = eng.layout.num_boards(Street::kRiver);
+      row_base.assign(eng.tree->size(), UINT32_MAX);
+      size_t bits = 0;
+      for (uint32_t n = 0; n < uint32_t(eng.tree->size()); ++n) {
+        const TreeNode& N = eng.tree->node(n);
+        if (N.kind != NodeKind::kDecision || N.street != Street::kRiver) continue;
+        row_base[n] = uint32_t(bits);
+        bits += size_t(nr);
+      }
+      if (bits > UINT32_MAX) throw std::logic_error("HybridSolver: too many river instances");
+      for (auto& v : host_rows) v.assign((bits + 63) / 64, 0);
+    }
+  }
+  // Training changed the device's rows: the host holds none of them any more.
+  void forget_rows() {
+    if constexpr (kRowSyncs) {
+      if (rows_marked)
+        for (auto& v : host_rows) std::fill(v.begin(), v.end(), uint64_t(0));
+      rows_marked = false;
+      row_syncs = {};
+    }
+  }
+  // A strategy read of instance `at` in `half` (kShardRegrets or kShardCumulative): makes what it reads current
+  // on the host and returns the lock to hold while reading it. Nothing (and no lock) for an instance the host
+  // owns (upper streets, river boards on the CPU) or a current half: no copy writes those bytes. On the
+  // device's boards, its row (once per iteration), read under a shared lock on row_readers; without row syncs,
+  // or after kRowSyncLimit rows, the whole half (then current: no lock).
+  using ReadLock = std::shared_lock<std::shared_mutex>;
+  ReadLock read_instance(unsigned half, NodeRef at) const {
+    if (!dev || !(host_stale.load(std::memory_order_acquire) & half)) return {};
+    if (at.node >= eng.tree->size()) return {};  // the accessor rejects it
+    const TreeNode& N = eng.tree->node(at.node);
+    if (N.kind != NodeKind::kDecision || N.street != Street::kRiver) return {};  // host rows (or rejected)
+    if (at.board < 0 || at.board >= eng.layout.num_boards(Street::kRiver)) return {};
+    if (!on_device(at.node, at.board)) return {};
+    if constexpr (kRowSyncs) {
+      ReadLock rd(row_readers);
+      {
+        std::lock_guard<std::mutex> lock(sync_mutex);
+        if (!(host_stale.load(std::memory_order_relaxed) & half)) return {};
+        const size_t h = half == kShardRegrets ? 0 : 1;
+        const size_t bit = size_t(row_base[at.node]) + size_t(at.board);
+        uint64_t& word = host_rows[h][bit >> 6];
+        const uint64_t mask = uint64_t(1) << (bit & 63);
+        if (word & mask) return rd;
+        if (row_syncs[h] < kRowSyncLimit) {
+          // Exactly the bytes the accessor reads (arena_average_strategy / arena_current_strategy). No other
+          // thread reads them meanwhile: it would first see the bit, set under sync_mutex after the copy.
+          const ArrayKind k = h ? ArrayKind::kCumStrategy : ArrayKind::kRegret;
+          const ByteRange r{eng.layout.offset(k, at.node, at.board), eng.layout.node_bytes(k, at.node)};
+          const_cast<Device&>(*dev).sync_rows_to_host(std::span<const ByteRange>(&r, 1));
+          word |= mask;
+          ++row_syncs[h];
+          rows_marked = true;
+          return rd;
+        }
+      }
+      rd.unlock();  // the whole half next: it waits for the readers of copied rows, this one included
+    }
+    ensure_host_current(half);
+    return {};
   }
   // Sends the halves the host wrote to the device (they are current on the host: set_average_strategy synced
   // before writing).
@@ -279,6 +364,7 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
     if (dev) {
       push_device_stale();
       host_stale.store(kShardsAll, std::memory_order_release);
+      forget_rows();
     }
     eng.iterate(n);
   }
@@ -518,6 +604,7 @@ void HybridSolver<Device>::Impl::setup_gpu() {
   dev->upload_tables(T);
   out = dev->out_rows();
   plan_reach_rows();
+  plan_rows();
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -744,13 +831,13 @@ double HybridSolver<Device>::num_combinations() const {
 
 template <class Device>
 void HybridSolver<Device>::average_strategy(NodeRef at, float* out) const {
-  impl_->ensure_host_current(kShardCumulative);
+  const auto lock = impl_->read_instance(kShardCumulative, at);  // that instance's cumulative strategy only
   const auto& e = impl_->eng;
   gs::detail::arena_average_strategy(e.layout, e.arena, num_hands(tree().node(at.node).player), at, out);
 }
 template <class Device>
 void HybridSolver<Device>::current_strategy(NodeRef at, float* out) const {
-  impl_->ensure_host_current(kShardRegrets);
+  const auto lock = impl_->read_instance(kShardRegrets, at);  // that instance's regrets only
   const auto& e = impl_->eng;
   gs::detail::arena_current_strategy(e.layout, e.arena, num_hands(tree().node(at.node).player), at, out);
 }

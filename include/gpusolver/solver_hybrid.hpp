@@ -165,9 +165,13 @@ class HybridSolver final : public Solver {
   void set_iterations(uint32_t t);
 
   // ---- Introspection (tests, benchmarks) ----
-  // The arena, current: with a device that keeps shards in its own memory, the evaluation and strategy
-  // accessors above and arena() first copy them back (sync_shards_to_host; Metal works in place).
+  // The arena, current: with a device that keeps shards in its own memory, arena() and evaluations on the CPU
+  // first copy them back (sync_shards_to_host; Metal works in place). Strategy reads (average_strategy,
+  // current_strategy) copy back only the row of the instance they read, once per iteration, and after
+  // kRowSyncLimit rows of a half in one iteration (a walk over every instance: saves) the whole half
+  // (docs/design/eng_hybrid_query_copy.md).
   const Arena& arena() const;
+  static constexpr int kRowSyncLimit = 1024;
   bool gpu_enabled() const;  // false: CPU-only (river root, or no board on the GPU)
   double gpu_fraction() const;  // effective: GPU river boards / all river boards
   int gpu_lanes() const;        // effective terminal lanes (0 if CPU-only)

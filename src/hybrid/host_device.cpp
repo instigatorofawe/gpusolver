@@ -87,8 +87,10 @@ struct BasicHostDevice<Resident>::Impl {
   Buffer dev_strat;
   std::array<Buffer, 2> dev_reach;
   std::vector<ReachRow> reach_scratch;
-  // Resident: per half (ShardHalves bit), the host's shard ranges are current (not poisoned).
+  // Resident: per half (ShardHalves bit), the host's shard ranges are current (not poisoned); and the rows
+  // sync_rows_to_host copied back since the last poisoning (poisoned again with the halves).
   unsigned host_has = kShardsAll;
+  std::vector<ByteRange> host_rows;
   // Resident: locked rows (E10): packed-storage byte ranges and the locked values.
   std::vector<std::pair<size_t, size_t>> locked;  // (dev_off, bytes), values at the same running offset
   std::vector<std::byte> locked_vals;
@@ -328,6 +330,8 @@ struct BasicHostDevice<Resident>::Impl {
       if (!(g.half & host_has)) continue;
       std::memset(host + g.arena_off, 0xFF, g.bytes);
     }
+    for (const ByteRange& r : host_rows) std::memset(host + r.offset, 0xFF, r.bytes);
+    host_rows.clear();
     host_has = 0;
   }
 };
@@ -409,7 +413,7 @@ double BasicHostDevice<Resident>::submit(int part, int p, const RiverParams& prm
   if constexpr (Resident) {
     // A training part takes the shards over (the host's copies are stale from now on); an evaluation part only
     // reads the cumulative strategies, so the host's copies stay valid.
-    if (m.host_has && prm.mode == kRiverTrain) m.poison_host_shards();
+    if ((m.host_has || !m.host_rows.empty()) && prm.mode == kRiverTrain) m.poison_host_shards();
     // "Host to device", before the part is queued: the part's reach rows that `reach` covers (others stay NaN).
     uint32_t t0 = 0, t1 = 0;
     size_t uncovered = 0;
@@ -455,6 +459,24 @@ void BasicHostDevice<Resident>::sync_shards_to_device(ShardHalves halves) {
 }
 
 template <bool Resident>
+void BasicHostDevice<Resident>::sync_rows_to_host(std::span<const ByteRange> rows) {
+  row_syncs_to_host.fetch_add(1);
+  rows_to_host.fetch_add(int64_t(rows.size()));
+  if constexpr (Resident) {
+    Impl& m = *impl_;
+    size_t bytes = 0;
+    for (const ByteRange& r : rows) {
+      const ShardSegment* g = m.lay.segment_of(r.offset, r.bytes);
+      if (!g) throw std::logic_error("HybridSolver (host): a synced row is not in the shards");
+      std::memcpy(m.host + r.offset, m.dev_strat.p + g->dev_off + (r.offset - g->arena_off), r.bytes);
+      m.host_rows.push_back(r);
+      bytes += r.bytes;
+    }
+    row_bytes_to_host.fetch_add(int64_t(bytes));
+  }
+}
+
+template <bool Resident>
 size_t BasicHostDevice<Resident>::buffer_bytes() const {
   const Impl& m = *impl_;
   return m.table_bytes + m.out_host.n + m.out_dev.n + m.ws.n +
@@ -471,20 +493,12 @@ void BasicHostDevice<Resident>::set_locked_rows(std::span<const ByteRange> rows,
     std::vector<std::byte> locked_vals;
     // Arena offset -> packed storage through the segments (each row lies inside one segment: one board of one
     // node's half).
-    std::vector<const ShardSegment*> by_arena;
-    for (const ShardSegment& g : m.lay.segments) by_arena.push_back(&g);
-    std::sort(by_arena.begin(), by_arena.end(),
-              [](const ShardSegment* a, const ShardSegment* b) { return a->arena_off < b->arena_off; });
     size_t v = 0;
     for (const ByteRange& r : rows) {
-      auto it = std::upper_bound(by_arena.begin(), by_arena.end(), r.offset,
-                                 [](size_t o, const ShardSegment* g) { return o < g->arena_off; });
-      if (it == by_arena.begin()) throw std::logic_error("HybridSolver (host): a locked row is not in the shards");
-      const ShardSegment& g = **(it - 1);
-      if (r.offset + r.bytes > g.arena_off + g.bytes || r.bytes % sizeof(float) ||
-          v + r.bytes / sizeof(float) > values.size())
+      const ShardSegment* g = m.lay.segment_of(r.offset, r.bytes);
+      if (!g || r.bytes % sizeof(float) || v + r.bytes / sizeof(float) > values.size())
         throw std::logic_error("HybridSolver (host): a locked row is not in the shards");
-      locked.push_back({g.dev_off + (r.offset - g.arena_off), r.bytes});
+      locked.push_back({g->dev_off + (r.offset - g->arena_off), r.bytes});
       const std::byte* src = reinterpret_cast<const std::byte*>(values.data() + v);
       locked_vals.insert(locked_vals.end(), src, src + r.bytes);
       v += r.bytes / sizeof(float);

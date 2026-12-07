@@ -14,9 +14,10 @@
 //                   part's completion event follows the kernel, so poll(part) covers the writes.
 // One stream per part. Evaluation traversals (best response, values) run the same way with an evaluation
 // kernel (RiverParams::mode) on the resident shards, so they move nothing but reach and output rows. The shards
-// come back to the arena only before the host reads it (sync_shards_to_host: strategies, saving, evaluations
-// with gpu_evaluation off; per half, so an evaluation moves only the cumulative strategies) and go forward after it wrote it (sync_shards_to_device: set_average_strategy),
-// through 64 MiB of pinned staging in 4 parallel lanes.
+// come back to the arena only before the host reads it (sync_shards_to_host: saving, evaluations with
+// gpu_evaluation off; per half, so an evaluation moves only the cumulative strategies; a strategy read moves
+// only the row it reads, sync_rows_to_host) and go forward after it wrote it (sync_shards_to_device:
+// set_average_strategy), through 64 MiB of pinned staging in 4 parallel lanes.
 //
 // Completion: poll(part) is cudaEventQuery on the part's end event. A completion thread waits for every
 // submission in order (blocking-sync events, so it sleeps) and records its timings into the CompletionLog,
@@ -82,6 +83,10 @@ class CudaDevice {
   // (resident_layout.hpp), so an evaluation that reads only average strategies moves about half the bytes.
   void sync_shards_to_host(hybrid::ShardHalves halves);
   void sync_shards_to_device(hybrid::ShardHalves halves);
+  // Row syncs (gpu_device.hpp; docs/design/eng_hybrid_query_copy.md): only these arena ranges (a strategy
+  // read's instance), mapped through the layout's segments and copied back through the staging buffer's first
+  // lane on copy stream 0 (synchronous; every part has completed).
+  void sync_rows_to_host(std::span<const hybrid::ByteRange> rows);
   // Node locking (gpu_device.hpp, E10): the locked rows on this device's boards. set_locked_rows maps the arena
   // ranges into the packed storage, uploads the locked values and a copy table once (into new buffers, swapped
   // in when both uploaded: strong guarantee; counted in buffer_bytes() and the ledger, checked against `budget`,
@@ -110,6 +115,8 @@ class CudaDevice {
   // DeviceMemoryLedger::in_use()). Allocation failures: DeviceMemoryLedger::fail_after.
   static inline std::atomic<int64_t> shard_syncs_to_host{0}, shard_syncs_to_device{0};
   static inline std::atomic<int64_t> shard_bytes_to_host{0}, shard_bytes_to_device{0};  // bytes copied
+  // sync_rows_to_host: calls, ranges and bytes (not in the shard_* counters).
+  static inline std::atomic<int64_t> row_syncs_to_host{0}, rows_to_host{0}, row_bytes_to_host{0};
   static inline std::atomic<int> test_start_delay_us{0};
   static inline std::atomic<size_t> test_free_bytes{0};
 

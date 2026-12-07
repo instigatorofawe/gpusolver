@@ -196,11 +196,27 @@ TEST(cuda_hybrid_resident_shards_sync) {
               double(a->gpu_buffer_bytes()) * 1e-6);
 }
 
+// Live strategy reads (docs/design/eng_hybrid_query_copy.md): only device rows come back, one row per read
+// and iteration; answers and the solve are bitwise those of a forced whole sync / an unread solve.
+TEST(cuda_hybrid_strategy_reads_copy_only_their_rows) {
+  using C = cuda::CudaDevice;
+  strategy_reads_copy_only_their_rows<CudaHybrid>(
+      [] {
+        return std::array<int64_t, 3>{C::shard_syncs_to_host.load(), C::rows_to_host.load(),
+                                      C::row_bytes_to_host.load()};
+      },
+      MakeCuda{});
+}
+TEST(cuda_hybrid_reads_between_iterations_change_nothing) {
+  reads_between_iterations_change_nothing<CudaHybrid>(MakeCuda{});
+}
+TEST(cuda_hybrid_concurrent_strategy_reads) { concurrent_strategy_reads<CudaHybrid>(MakeCuda{}); }
+
 TEST(cuda_hybrid_half_syncs) {
   // Per-half shard syncs (gpu_device.hpp), with evaluations on the CPU path (gpu_evaluation off): a best
-  // response brings back only the cumulative strategies, current_strategy() only the regrets, arena() nothing
-  // more after both; set_average_strategy() sends only the cumulative half forward. Values equal those of a
-  // solver whose host copy is always whole (arena() first). With gpu_evaluation on (the default), a best
+  // response brings back only the cumulative strategies, current_strategy() only the regrets row it reads,
+  // arena() the regrets half; set_average_strategy() sends only the cumulative half forward. Values equal those
+  // of a solver whose host copy is always whole (arena() first). With gpu_evaluation on (the default), a best
   // response moves nothing.
   const auto board = cards("QsJh2h");
   const ActionTree tree(flop_config());
@@ -237,12 +253,14 @@ TEST(cuda_hybrid_half_syncs) {
   const size_t n = a->average_strategy(river).size();
   std::vector<float> ca(n), cb(n);
   h0 = C::shard_bytes_to_host.load();
+  const int64_t r0 = C::row_bytes_to_host.load();
   a->current_strategy(river, ca.data());
   b->current_strategy(river, cb.data());
   CHECK(ca == cb);
-  CHECK_EQ(C::shard_bytes_to_host.load() - h0, cum);  // a's regrets: the same bytes as the strategies
+  CHECK_EQ(C::shard_bytes_to_host.load(), h0);  // a's regrets row only (eng_hybrid_query_copy.md)
+  CHECK_EQ(C::row_bytes_to_host.load() - r0, int64_t(a->layout().node_bytes(ArrayKind::kRegret, river.node)));
   (void)a->arena();
-  CHECK_EQ(C::shard_bytes_to_host.load() - h0, cum);
+  CHECK_EQ(C::shard_bytes_to_host.load() - h0, cum);  // a's regrets: the same bytes as the strategies
   CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
   const int64_t d0 = C::shard_bytes_to_device.load();
   std::vector<float> uni(n, 1.0f / float(a->tree().node(river.node).num_children));
