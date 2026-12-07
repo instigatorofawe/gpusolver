@@ -251,8 +251,8 @@ struct Gate {
   std::optional<gs::app::UiTheme> l2_theme_before;
   // Browser follow-up (docs/design/ui_browser_followup.md).
   std::optional<gs::app::UiTheme> fu_theme_before;
-  bool fu_ok = false;
-  std::string fu_detail;
+  bool fu_ok = false, fu_node_ok = false;
+  std::string fu_detail, fu_node_detail, fu_chance_path = "X/X";
   // The pixel at (x, y) in logical px of window A against `want` (per channel, `tol`): "#rrggbb" and a match.
   std::pair<std::string, bool> pixel_at(float x, float y, const slint::Color& want, int tol) {
     const auto px = grab(win(A));
@@ -1942,6 +1942,28 @@ void Gate::build_steps() {
   add("fu-box-hover-dark", [this] {
     if (waited < 2) return false;
     shot(win(A), "fu_box_hover_dark.png");
+    // A node change removes the hovered box without an exit event: the turn's deal has no boxes.
+    A->browser().go_to(fu_chance_path);
+    return true;
+  });
+  add("fu-box-hover-chance", [this] {
+    if (A->browser().loading() || A->browser().path() != fu_chance_path || waited < 2) return false;
+    fu_node_ok = vb().get_hovered_box() == -1;
+    fu_node_detail = "pointer on box 0, then " + fu_chance_path + " (" +
+                     std::to_string(vb().get_actions()->row_count()) + " boxes) -> hovered box " +
+                     std::to_string(vb().get_hovered_box());
+    // The pointer moves off the summary, then back to the root: its boxes come back, the hover must not.
+    const auto n = probe(views_slot::kNodeInfo);
+    win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{n.cx(), n.cy()}));
+    A->browser().go_to("-");
+    return true;
+  });
+  add("fu-box-hover-back", [this] {
+    if (A->browser().loading() || A->browser().path() != "-" || waited < 2) return false;
+    const int h = vb().get_hovered_box();
+    record("fu-box-hover-node", fu_node_ok && h == -1 && vb().get_actions()->row_count() > 0,
+           fu_node_detail + "; pointer elsewhere, back to the root -> hovered box " + std::to_string(h) +
+               " (no stale hover line)");
     win(A).dispatch_pointer_exit_event();
     return true;
   });

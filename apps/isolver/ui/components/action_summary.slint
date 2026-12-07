@@ -46,6 +46,9 @@ export component ActionSummary inherits Rectangle {
     public function focus-summary() { fs.focus(); }
 
     private property <int> n: actions.length;
+    // A box removed under the pointer sends no exit event: a new action count clears the hover (same-count
+    // updates reuse the rows, so a real hover survives them).
+    changed n => { root.hovered-chip = -1; }
     private property <int> cols: Math.max(1, Math.min(n, per-row));
     private property <int> rows: Math.max(1, Math.ceil(n / cols));
     private property <length> gap: Space.sm;
