@@ -56,7 +56,7 @@ export component NodeInfo inherits Rectangle {
                 background: Surface.raised;
                 ContextMenuArea {
                     Menu {
-                        MenuItem { title: "Copy Node ID (Pio form)"; enabled: has-source; activated => { root.command("browser.copy_node_id:pio"); } }
+                        MenuItem { title: "Copy Node ID (r:0 form)"; enabled: has-source; activated => { root.command("browser.copy_node_id:pio"); } }
                         MenuItem { title: "Copy Node ID (canonical)"; enabled: has-source; activated => { root.command("browser.copy_node_id:canonical"); } }
                         MenuItem { title: "Copy Link to Node"; enabled: has-source && ViewsBridge.can-copy-link; activated => { root.command("browser.copy_node_link"); } }
                     }

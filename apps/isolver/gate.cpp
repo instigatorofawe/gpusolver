@@ -1198,21 +1198,50 @@ void Gate::build_steps() {
   });
   add("l2-node-id", [this] {
     if (waited < 1) return false;
-    const bool focused = A->window()->get_node_field_focused();
+    l2_ok = A->window()->get_node_field_focused();
     A->window()->invoke_focus_browser();
-    // Right click ▸ Copy Node ID in either form (the menu's items run as commands; a native popup on macOS).
     saved_clipboard = std::string(A->window()->invoke_paste_from_clipboard());
+    A->window()->invoke_copy_to_clipboard(slint::SharedString(""));
+    events.clear();
+#ifndef __APPLE__
+    // Right click on the node id ▸ its first item, Copy Node ID (r:0 form), through the real menu.
+    const auto id = probe(views_slot::kNodeId);
+    u4b_menu_x = id.x + 16.0f;
+    u4b_menu_y = id.cy();
+    click(win(A), u4b_menu_x, u4b_menu_y, slint::PointerEventButton::Right);
+#else
+    // macOS: the menu is a native NSMenu popup (modal tracking loop); its item runs as a command here.
     A->command("browser.copy_node_id:pio");
+#endif
+    return true;
+  });
+#ifndef __APPLE__
+  add("l2-node-id-menu", [this] {
+    if (waited < 1) return false;
+    shot(win(A), "l2_node_id_menu.png");
+    click(win(A), u4b_menu_x + 30, u4b_menu_y + 14);  // the first item
+    return true;
+  });
+#endif
+  add("l2-node-id-check", [this] {
+    if (waited < 1) return false;
+    const bool focused = l2_ok;
     const std::string pio(A->window()->invoke_paste_from_clipboard());
+    const bool via_menu = saw("command:browser.copy_node_id:pio");
     A->command("browser.copy_node_id:canonical");
     const std::string canon(A->window()->invoke_paste_from_clipboard());
     A->command("browser.copy_node_link");
     const std::string link(A->window()->invoke_paste_from_clipboard());
     const bool linked = link.starts_with("isolver://open?sol=");
-    record("l2-node-id", focused && pio == A->browser().node_id(gs::app::NodeIdForm::kPio) &&
+    record("l2-node-id", focused && via_menu && pio == A->browser().node_id(gs::app::NodeIdForm::kPio) &&
                              canon == A->browser().node_id(gs::app::NodeIdForm::kCanonical),
            std::string("click on the node id -> the field ") + (focused ? "focused" : "NOT focused") +
-               "; Copy Node ID (Pio form) '" + pio + "', (canonical) '" + canon + "'");
+#ifndef __APPLE__
+               "; right click ▸ Copy Node ID (r:0 form) '" +
+#else
+               "; Copy Node ID (r:0 form; macOS: the native menu's item as a command) '" +
+#endif
+               pio + "', (canonical) '" + canon + "'");
     info("l2-node-link", linked ? "Copy Link to Node '" + link + "'"
                                 : "Copy Link to Node: no saved solution in the gate's job (status message instead)");
     A->window()->invoke_copy_to_clipboard(slint::SharedString(saved_clipboard));
