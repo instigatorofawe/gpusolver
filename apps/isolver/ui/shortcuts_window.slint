@@ -1,7 +1,7 @@
 // Help ▸ Keyboard Shortcuts (⌘/; gui.md §1.2 principle 8, §2.12): every command of the C3' catalog with its
-// platform glyphs, and the reference product's key in the last column where it differs (the cheat sheet's
-// "Pio" column, a nominative compatibility label). A second top-level window (multi-window gate) holding a
-// StandardTableView (table gate). L4: on the design tokens (both themes).
+// platform glyphs. A second top-level window (multi-window gate) holding a StandardTableView (table gate). L4:
+// on the design tokens (both themes). The Browser follow-up dropped the reference product's key column: the
+// app names no other product, and without the name the column did not say what it was.
 import { StandardTableView, LineEdit } from "std-widgets.slint";
 import { Surface, Space, ThemeSync, Caption } from "tokens/tokens.slint";
 import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
@@ -11,7 +11,7 @@ export component ShortcutsWindow inherits AppWindowBase {
     preferred-width: 680px;
     preferred-height: 640px;
     background: Surface.base;
-    in property <[[StandardListViewItem]]> rows;   // Menu | Command | Shortcut | Pio (where it differs)
+    in property <[[StandardListViewItem]]> rows;   // Menu | Command | Shortcut
     in-out property <string> filter;
     callback filter-edited(string);
     callback sort(int /* column */, bool /* ascending */);
@@ -30,13 +30,13 @@ export component ShortcutsWindow inherits AppWindowBase {
         }
         table := StandardTableView {
             vertical-stretch: 1;
-            columns: [{ title: "Menu" }, { title: "Command" }, { title: "Shortcut" }, { title: "Pio" }];
+            columns: [{ title: "Menu" }, { title: "Command" }, { title: "Shortcut" }];
             rows: rows;
             sort-ascending(c) => { root.sort(c, true); }
             sort-descending(c) => { root.sort(c, false); }
         }
         Caption {
-            text: "The last column gives the reference solver's key where it differs from ours; menus are disabled, never hidden, until their feature ships.";
+            text: "Menus are disabled, never hidden, until their feature ships.";
             wrap: word-wrap;
         }
     }

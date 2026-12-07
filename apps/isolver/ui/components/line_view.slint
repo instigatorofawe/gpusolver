@@ -7,7 +7,9 @@
 // opens the card picker, clicking a column's caption or `Root` selects that node. The strip scrolls
 // horizontally and keeps its end in view when the line changes. Boxes come from gs::app::build_line()
 // (line_view.hpp) through pk::LineFeed; streets and seats are whatever the line holds (no fixed counts).
-// Component-only structs live here, not in types.slint. On the design tokens (ux_tokens.md).
+// Component-only structs live here, not in types.slint. On the design tokens (ux_tokens.md). Browser
+// follow-up: a bet's chip carries its size in % of the pot ("Bet 18 (32.7%)", the reference product's 3.8
+// chips), so a column is five control heights wide.
 import {
     Surface, Ink, Border, Accent, GridColors, CardColors, Space, Radius, Stroke, Size, Type, Caption, Emphasis,
     Tone
@@ -15,7 +17,7 @@ import {
 
 export struct LineEntryData {
     action: int,        // engine index
-    label: string,      // "Bet 18"
+    label: string,      // "Bet 18 (32.7%)"
     freq-text: string,  // "52%" (not drawn since L2; kept for the gallery and accessibility)
     color: color,
     taken: bool,
@@ -34,7 +36,7 @@ export struct LineBoxData {
 
 export component LineView inherits Rectangle {
     in property <[LineBoxData]> boxes;
-    in property <length> box-width: Size.control-h * 4;  // a column's width
+    in property <length> box-width: Size.control-h * 5;  // a column's width
     callback action-clicked(int /* box */, int /* engine action */);
     callback chance-clicked(int /* box */);
     callback box-clicked(int /* box */);

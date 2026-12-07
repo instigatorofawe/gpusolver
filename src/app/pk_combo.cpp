@@ -229,15 +229,16 @@ std::string combo_table_tsv(const ComboTable& t) {
 int tile_slot(int combo) {
   const ComboCards cc = combo_table()[size_t(combo)];
   const int hi = 3 - card_suit(cc.hi), lo = 3 - card_suit(cc.lo);  // 0 = ♠ … 3 = ♣ (the matrix's order)
-  if (card_rank(cc.hi) == card_rank(cc.lo) || hi == lo) return matrix_slot(combo);
-  return (lo - (lo > hi ? 1 : 0)) * 4 + hi;
+  if (hi == lo) return hi * 4 + lo;                                    // suited: ♠♠ ♥♥ ♦♦ ♣♣
+  if (card_rank(cc.hi) == card_rank(cc.lo)) return lo * 4 + hi;        // pair: by the second suit, then the first
+  return hi * 3 + (lo - (lo > hi ? 1 : 0));                            // offsuit: by the high card's suit
 }
 
 TileGrid tile_grid(int count) {
   if (count <= 0) return {};
-  int rows = 1;
-  while ((rows + 1) * (rows + 1) <= count) ++rows;
-  return {(count + rows - 1) / rows, rows};
+  int columns = 1;
+  while (columns < kTileMaxColumns && columns * columns < count) ++columns;  // ceil(√count), capped
+  return {columns, (count + columns - 1) / columns};
 }
 
 ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const ComboTileOptions& o) {

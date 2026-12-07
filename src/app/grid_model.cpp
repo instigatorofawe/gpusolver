@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "app/line_view.hpp"
 #include "app/pk_combo.hpp"
 
 namespace gs::app {
@@ -28,15 +29,14 @@ const char* mode_title(ViewMode m) {
   return "";
 }
 
-std::string action_label(const gs::api::Action& a, double pot, const NumberFormat& f) {
-  using gs::api::ActionKind;
-  if (a.kind == ActionKind::kBet || a.kind == ActionKind::kRaise || a.kind == ActionKind::kAllIn)
-    return a.label + " (" + NumberFormat::fixed(a.pot_fraction * 100, 0) + "%)";
-  (void)pot;
-  (void)f;
-  return a.label;
-}
 }  // namespace
+
+std::string action_hover_text(const ActionChip& c) {
+  std::string s =
+      c.label + "  " + NumberFormat::fixed(c.combos, 1) + " combos (" + NumberFormat::percent(c.freq, 2) + ")";
+  if (c.freq_real) s += "  ·  real " + NumberFormat::percent(*c.freq_real, 2);
+  return s;
+}
 
 bool shows_heat_map(ViewMode m) {
   return m == ViewMode::kEv || m == ViewMode::kEquity || m == ViewMode::kEqr || m == ViewMode::kRange;
@@ -183,11 +183,12 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     for (const int ai : order) {
       ActionChip chip;
       chip.action = ai;
-      chip.label = action_label(actions[size_t(ai)], pot, o.format);
+      chip.label = sized_action_label(actions[size_t(ai)], o.format);
       chip.color = colors[size_t(ai)];
       chip.freq = ai < int(asum.action_freq.size()) ? asum.action_freq[size_t(ai)] : 0;
       chip.combos = ai < int(asum.action_combos.size()) ? asum.action_combos[size_t(ai)] : 0;
       if (ai < int(asum.action_ev.size())) chip.ev = asum.action_ev[size_t(ai)];
+      if (ai < int(node.action_freq_real.size())) chip.freq_real = node.action_freq_real[size_t(ai)];
       g.actions.push_back(std::move(chip));
     }
   }

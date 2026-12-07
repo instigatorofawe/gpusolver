@@ -324,19 +324,21 @@ void add_u4a_steps(const GateHooks& hooks) {
   add("u4a-save-sheet", [A, st, win] {
     if (st->h.waited() < 1) return false;
     auto& g = A->window()->global<BrowserNav>();
-    st->ok = st->h.saw("save-sheet:open") && g.get_save_open() && g.get_save_modes()->row_count() == 3 &&
+    st->ok = st->h.saw("save-sheet:open") && g.get_save_open() && g.get_save_modes()->row_count() == 4 &&
              g.get_save_rows()->row_count() >= 2;
     st->detail = "⌥⌘S -> sheet '" + std::string(g.get_save_message()) + "' (" +
                  std::to_string(g.get_save_rows()->row_count()) + " rows; Standard selected, Full v0.2 disabled)";
     st->h.shot(win(A), "u4a_save_sheet.png");
-    // L4: the sheet in both themes, and the save names with the reference product's in brackets.
+    // L4: the sheet in both themes; the save names say what the file holds (no other product's name).
     const auto modes = g.get_save_modes();
     std::string names;
     for (size_t i = 0; i < modes->row_count(); ++i) names += (i ? " | " : "") + std::string(modes->row_data(i)->label);
     st->h.record("l4-save-modes",
-                 modes->row_count() == 3 && std::string(modes->row_data(0)->label) == "Standard" &&
-                     std::string(modes->row_data(1)->label) == "Full (Pio: full save)" &&
-                     names.find("(Pio: small / very small save)") != std::string::npos,
+                 modes->row_count() == 4 && std::string(modes->row_data(0)->label) == "Standard" &&
+                     std::string(modes->row_data(1)->label) == "Full" &&
+                     std::string(modes->row_data(2)->label) == "No rivers (small)" &&
+                     std::string(modes->row_data(3)->label) == "No turns (very small)" &&
+                     names.find("Pio") == std::string::npos,
                  "Save Solution sheet modes: " + names);
     auto& theme = A->window()->global<ThemeState>();
     st->was_dark = theme.get_id() == ThemeId::Dark;

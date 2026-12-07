@@ -172,9 +172,9 @@ export component SettingsWindow inherits AppWindowBase {
             TabPage {
                 Row { label: "Units"; ComboBox { model: ["Chips", "% pot", "Big blinds"]; current-index <=> units-index; selected => { root.apply(); } } }
                 Row { label: "Combo tiles refresh on"; ComboBox { model: ["Hover", "Click"]; current-index <=> refresh-index; selected => { root.apply(); } } }
-                Row { label: "Node id"; ComboBox { model: ["Pio form (r:0:c:b18)", "Canonical (X/B18)"]; current-index <=> node-id-index; selected => { root.apply(); } } }
+                Row { label: "Node id"; ComboBox { model: ["r:0 form (r:0:c:b18)", "Canonical (X/B18)"]; current-index <=> node-id-index; selected => { root.apply(); } } }
                 Row { CheckBox { text: "Show folded hands"; checked <=> folded-hands; toggled => { root.apply(); } } }
-                Note { text: "Coming in v0.2: real frequencies, line memory and refreshing while solving."; }
+                Note { text: "Coming in v0.2: real-frequency display in the boxes and grid (View ▸ Frequencies), line memory and refreshing while solving."; }
             }
         }
         Tab {

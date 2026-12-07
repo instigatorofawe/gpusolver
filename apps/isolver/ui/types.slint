@@ -24,13 +24,14 @@ export struct GridBandData {
 // Action summary chip (gs::app::ActionChip), display order.
 export struct ActionChipData {
     action: int,         // engine action index (callbacks report it)
-    label: string,       // "Bet 18 (33%)"
+    label: string,       // "Bet 18 (32.7%)"
     color: color,
     text-color: color,
     freq: float,         // 0..1
     freq-text: string,   // "52.1%"
     combos-text: string, // "214.6c"
     ev-text: string,     // "EV 24.10" or ""
+    hover-text: string,  // the line shown in the mix bar's place while the box is hovered ("" = keep the bar)
 }
 
 // A card in the card picker / board (52 entries in card-index order for the picker).

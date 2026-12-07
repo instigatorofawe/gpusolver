@@ -364,7 +364,7 @@ std::optional<Walk> Navigator::walk_pio(const std::string& p_in, api::Status& er
   if (p == "r:0" || p.empty()) return w;
   if (p.substr(0, 4) == "r:0:") p = p.substr(4);
   else if (p.substr(0, 2) == "r:") {
-    err = {api::Code::kInvalidArgument, "Pio node ids start with r:0", std::string(p.substr(0, 3))};
+    err = {api::Code::kInvalidArgument, "node ids in the r:0 form start with r:0", std::string(p.substr(0, 3))};
     return std::nullopt;
   }
   std::vector<size_t> offs;

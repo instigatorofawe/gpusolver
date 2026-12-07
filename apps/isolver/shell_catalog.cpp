@@ -27,7 +27,6 @@ struct Extra {
   std::string_view since = "v0.1";
   std::string_view owner = "";
   bool checkable = false;
-  std::string_view pio = "";
   std::string_view extra_keys = "";
 };
 
@@ -67,7 +66,7 @@ constexpr std::array kExtras = {
     // Tree
     Extra{"tree.editor", M::kTree, "Tree Editor...", PA("E"), false, "v0.2"},
     // Analysis
-    Extra{"analysis.runouts", M::kAnalysis, "Runouts (Hotness)", PS("H"), false, "v0.2", "", false, "Ctrl+H"},
+    Extra{"analysis.runouts", M::kAnalysis, "Runouts (Hotness)", PS("H"), false, "v0.2"},
     Extra{"analysis.range_explorer", M::kAnalysis, "Range Explorer", PS("X"), false, "v0.2"},
     // Node locking (U11) and its Compare Nodes moved to v0.2 with the engine's E10 (gui.md §6.3).
     Extra{"analysis.node_locking", M::kAnalysis, "Node Locking...", PS("L"), false, "v0.2"},
@@ -96,18 +95,15 @@ struct Owner {
 constexpr std::initializer_list<Owner> kOwners = {
 };
 
-// Pio equivalents and extra keys of core commands (cheat sheet; gui.md §2.14).
+// Extra keys of core commands (cheat sheet; gui.md §2.14). The reference product's keys where ours differ are
+// in gui.md §2.14 only: the app names no other product (user decision at the Browser follow-up).
 struct Note {
-  std::string_view id, pio, extra_keys;
+  std::string_view id, extra_keys;
 };
 constexpr std::array kNotes = {
-    Note{"nav.rank_next", "Ctrl+Up", ""},
-    Note{"nav.rank_prev", "Ctrl+Down", ""},
-    Note{"nav.suit_next", "Ctrl+Right", ""},
-    Note{"nav.suit_prev", "Ctrl+Left", ""},
-    Note{"view.units", "", "Space (browser)"},
-    Note{"nav.action", "", "1 ... 9 (browser)"},
-    Note{"nav.choose_card", "", "type a card, e.g. 8d (at a chance node)"},
+    Note{"view.units", "Space (browser)"},
+    Note{"nav.action", "1 ... 9 (browser)"},
+    Note{"nav.choose_card", "type a card, e.g. 8d (at a chance node)"},
 };
 
 // The static shape of the menu bar (document_window.slint mirrors it). Order = menu order.
@@ -283,17 +279,13 @@ ShellCommand from_extra(const Extra& e) {
   c.since = std::string(e.since);
   c.owner = std::string(e.owner);
   c.checkable = e.checkable;
-  c.pio = std::string(e.pio);
   c.extra_keys = std::string(e.extra_keys);
   return c;
 }
 
 void apply_notes(ShellCommand& c) {
   for (const auto& n : kNotes)
-    if (n.id == c.id) {
-      if (c.pio.empty()) c.pio = std::string(n.pio);
-      if (c.extra_keys.empty()) c.extra_keys = std::string(n.extra_keys);
-    }
+    if (n.id == c.id && c.extra_keys.empty()) c.extra_keys = std::string(n.extra_keys);
 }
 
 bool same_shortcut(const Shortcut& a, const Shortcut& b) {
@@ -481,8 +473,7 @@ std::vector<CheatRow> cheat_rows(std::string_view filter, int column, bool ascen
   std::vector<CheatRow> rows;
   for (const auto& s : kSystem) {
     if (s.mac_only && p != gs::app::Platform::kMac) continue;
-    rows.push_back({menu_path("", s.menu, p), std::string(s.title),
-                    gs::app::shortcut_text(s.shortcut, p), ""});
+    rows.push_back({menu_path("", s.menu, p), std::string(s.title), gs::app::shortcut_text(s.shortcut, p)});
   }
   for (const auto& c : all_commands()) {
     if (c.shortcut.empty() && c.extra_keys.empty()) continue;
@@ -490,17 +481,17 @@ std::vector<CheatRow> cheat_rows(std::string_view filter, int column, bool ascen
     if (!c.extra_keys.empty() && c.id != "nav.action") keys += keys.empty() ? c.extra_keys : "  /  " + c.extra_keys;
     std::string title = c.title;
     if (c.later()) title += " (" + c.since + ")";
-    rows.push_back({menu_path(c.id, c.menu, p), title, keys, c.pio});
+    rows.push_back({menu_path(c.id, c.menu, p), title, keys});
   }
   if (!filter.empty()) {
     const std::string f = lower(std::string(filter));
     std::erase_if(rows, [&](const CheatRow& r) {
-      return lower(r.menu + " " + r.title + " " + r.keys + " " + r.pio).find(f) == std::string::npos;
+      return lower(r.menu + " " + r.title + " " + r.keys).find(f) == std::string::npos;
     });
   }
-  if (column >= 0 && column <= 3) {
+  if (column >= 0 && column <= 2) {
     auto key = [column](const CheatRow& r) -> const std::string& {
-      return column == 0 ? r.menu : column == 1 ? r.title : column == 2 ? r.keys : r.pio;
+      return column == 0 ? r.menu : column == 1 ? r.title : r.keys;
     };
     std::stable_sort(rows.begin(), rows.end(), [&](const CheatRow& a, const CheatRow& b) {
       return ascending ? key(a) < key(b) : key(b) < key(a);

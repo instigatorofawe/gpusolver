@@ -112,11 +112,12 @@ constexpr std::string_view kDataPrefix = "view.data:";
 struct DataKind {
   std::string_view key;
   ViewMode mode;
-  const char* title;
+  const char* title;  // the button's short label (the reference product's 3.8 labels)
+  const char* name;   // the long name, in the tooltip
 };
-constexpr DataKind kSeatData[] = {{"range", ViewMode::kRange, "Range"},
-                                  {"equity", ViewMode::kEquity, "Equity"},
-                                  {"ev", ViewMode::kEv, "EV"}};
+constexpr DataKind kSeatData[] = {{"range", ViewMode::kRange, "Range", "Range"},
+                                  {"equity", ViewMode::kEquity, "Eq", "Equity"},
+                                  {"ev", ViewMode::kEv, "EV", "EV"}};
 }  // namespace
 
 DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int actor, Platform p) {
@@ -130,8 +131,8 @@ DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int 
   top("strategy", "view.mode.strategy", ViewMode::kStrategy, "Strategy of the player to act: each hand's action mix");
   top("strategy_ev", "view.mode.strategy_ev", ViewMode::kStrategyEv,
       "Strategy of the player to act, with each hand's EV");
-  d.strategy.push_back(later(std::string(kDataPrefix) + "strategy_react", "Strategy+React", {}, p));
-  d.strategy.back().tip = "Strategy next to the opponent's response arrives in v0.2";
+  d.strategy.push_back(later(std::string(kDataPrefix) + "strategy_react", "S+R", {}, p));
+  d.strategy.back().tip = "Strategy+React (the strategy next to the opponent's response) arrives in v0.2";
   d.strategy.push_back(later(std::string(kDataPrefix) + "compare", "Compare", {}, p));
   d.strategy.back().tip = "Comparing the EV of two actions arrives in v0.2";
 
@@ -144,9 +145,13 @@ DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int 
       o.id = std::string(kDataPrefix) + std::string(k.key) + ":" + std::to_string(s);
       o.title = k.title;
       o.checked = data_button_on(v, o.id, actor, seats.size());
-      o.tip = std::string(k.title) + " of " + r.label + " as a heat map";
+      o.tip = std::string(k.name) + " of " + r.label + " as a heat map";
       r.buttons.push_back(std::move(o));
     }
+    // Blockers (the reference product's 3.8 per-seat view): shown, disabled, until a later version.
+    r.buttons.push_back(
+        later(std::string(kDataPrefix) + "blockers:" + std::to_string(s), "Blockers", {}, p, "later"));
+    r.buttons.back().tip = "Blockers of " + r.label + ": arrives in a later version";
     d.seats.push_back(std::move(r));
   }
   return d;
@@ -380,7 +385,7 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
   for (const int k : targets)
     any_in_range |= size_t(k) < grid.cells.size() && grid.cells[size_t(k)].state == CellState::kInRange;
 
-  m.push_back({"cell.copy_range", "Copy Range of " + what + " (Pio)", any_in_range && node, 0});
+  m.push_back({"cell.copy_range", "Copy Range of " + what + " (range text)", any_in_range && node, 0});
   if (!filter.empty() && grid.actor_shown) {
     std::string acts;
     for (const auto& chip : grid.actions)

@@ -34,7 +34,8 @@ TEST(app_pk_line_boxes) {
   CHECK(boxes[0].kind == LineBox::Kind::kDecision);
   CHECK(boxes[0].title == "OOP 55");
   CHECK_EQ(boxes[0].items.size(), size_t(2));
-  CHECK(boxes[0].items[0].label == "Bet 18" && boxes[0].items[1].label == "Check");
+  // The chips carry a bet's size in % of the pot (18 into 55), as the reference product's 3.8 line view.
+  CHECK(boxes[0].items[0].label == "Bet 18 (32.7%)" && boxes[0].items[1].label == "Check");
   CHECK(boxes[0].items[1].taken && !boxes[0].items[0].taken);
   CHECK_EQ(boxes[0].items[1].action, 0);
   CHECK(!boxes[0].items[0].freq_text.empty());
@@ -79,6 +80,41 @@ TEST(app_pk_unit_labels) {
   a.kind = api::ActionKind::kCheck;
   a.label = "Check";
   CHECK(action_label(a, f) == "Check");
+}
+
+// Browser follow-up: the line's chips and the action boxes add a sized action's share of the pot, one decimal,
+// a whole number kept whole; nothing in % pot units (the label already is the share) or for check / call /
+// fold.
+TEST(app_pk_sized_action_labels) {
+  api::Action a;
+  a.kind = api::ActionKind::kBet;
+  a.street_to = 96;
+  a.total_commit = 96;
+  a.pot_fraction = 96.0 / 185.0;
+  a.label = "Bet 96";
+  NumberFormat f;
+  CHECK(pot_share_text(a) == "51.9%");
+  CHECK(sized_action_label(a, f) == "Bet 96 (51.9%)");
+  f.units = Units::kBigBlinds;
+  f.big_blind = 2;
+  CHECK(sized_action_label(a, f) == "Bet 48.0 bb (51.9%)");
+  f.units = Units::kPotPercent;
+  CHECK(sized_action_label(a, f) == "Bet 52%");
+  f.units = Units::kChips;
+  a.pot_fraction = 1.0;
+  a.label = "Bet 100";
+  CHECK(pot_share_text(a) == "100%" && sized_action_label(a, f) == "Bet 100 (100%)");
+  a.kind = api::ActionKind::kRaise;
+  a.pot_fraction = 0.8;
+  a.label = "Raise to 260";
+  CHECK(sized_action_label(a, f) == "Raise to 260 (80%)");
+  a.kind = api::ActionKind::kAllIn;
+  a.pot_fraction = 4.52;
+  a.label = "All-in 910";
+  CHECK(sized_action_label(a, f) == "All-in 910 (452%)");
+  a.kind = api::ActionKind::kCall;
+  a.label = "Call";
+  CHECK(pot_share_text(a).empty() && sized_action_label(a, f) == "Call");
 }
 
 TEST(app_pk_sparkline) {

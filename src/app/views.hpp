@@ -69,19 +69,20 @@ struct ViewColumnInput {
 ViewColumn view_column(const ViewColumnInput& in);
 
 // ---- "Select data to display" (L2: the Browser's middle column, ui_layout_plan.md §3.2 B6) -------------------
-// Pio's order: the strategy views first (Strategy, Strategy+EV, Strategy+React, Compare), then one row per
-// seat of the node, in the node's seat order, with that seat's Range, Equity and EV. A per-seat button sets
-// the view mode and the grid seat in one step; Strategy and Strategy+EV show the player to act. The button
-// ids are "view.data:<what>[:<seat>]" (data_button_view() applies them); Strategy+React and Compare are later
-// versions (shown, disabled, with the version in the tooltip).
+// Pio's order: the strategy views first (Strategy, Strategy+EV, S+R, Compare), then one row per seat of the
+// node, in the node's seat order, with that seat's Range, Eq (equity), EV and Blockers. The short labels are
+// the reference product's 3.8 ones; the tooltips carry the long names. A per-seat button sets the view mode
+// and the grid seat in one step; Strategy and Strategy+EV show the player to act. The button ids are
+// "view.data:<what>[:<seat>]" (data_button_view() applies them); S+R (Strategy+React), Compare and Blockers
+// are later versions (shown, disabled, with the version in the tooltip).
 
 struct DataRow {
   std::string label;                // "OOP (BB)"
   int seat = 0;
-  std::vector<ViewOption> buttons;  // Range, Equity, EV
+  std::vector<ViewOption> buttons;  // Range, Eq, EV, Blockers (later)
 };
 struct DataButtons {
-  std::vector<ViewOption> strategy;  // Strategy, Strategy+EV, Strategy+React (v0.2), Compare (v0.2)
+  std::vector<ViewOption> strategy;  // Strategy, Strategy+EV, S+R (v0.2), Compare (v0.2)
   std::vector<DataRow> seats;        // one per seat of the node
 };
 // `actor` is the node's actor (-1 at chance / terminal nodes: the grid then shows seat 0 unless a seat is picked).
@@ -175,7 +176,7 @@ std::string grid_heading(const GridModel& g, ViewMode mode, Units units);
 struct CellMenuItem {
   std::string id;     // "cell.copy_range", "cell.copy_action_range", "cell.copy_combos", "cell.pin",
                       // "cell.select", "cell.clear_selection", "cell.range_explorer", "cell.lock"
-  std::string title;  // "Copy Range of AKs (Pio)"
+  std::string title;  // "Copy Range of AKs (range text)"
   bool enabled = true;
   int group = 0;      // 0 copy, 1 pin / selection, 2 later versions; a separator goes between groups
 };

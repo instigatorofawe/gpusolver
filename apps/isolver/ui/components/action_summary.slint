@@ -5,6 +5,11 @@
 // state it is given; the filter itself is gs::app::toggled() / filter_view() in the app core. Up to four
 // boxes share a row; more actions wrap onto further rows. On the design tokens (ux_tokens.md).
 //
+// Browser follow-up (the reference product's 3.8 browser): a box's label carries the bet size in % of the pot
+// ("Bet 18 (32.7%)"); a selected box gets a ring outside it (Accent.selection, green as the reference
+// product's), apart from the keyboard focus border; hovering a box shows its hover line in the mix bar's place
+// ("Bet 18 (32.7%)  99.6 combos (47.80%)  ·  real 48.00%", built in the app core).
+//
 // Focus: a pointer click does not take keyboard focus (like a macOS button), so after a box click Space
 // (units) and Esc (unpin, then clear the filter: gui.md §2.12) still reach the window's browser keys. Only
 // Tab or focus-summary() focus the summary; then ← → move the focus box, Space / Return toggle it and Esc
@@ -30,19 +35,35 @@ export component ActionSummary inherits Rectangle {
     out property <bool> has-keyboard-focus: fs.has-focus;
     // L2 addition: boxes per row before wrapping.
     in property <int> per-row: 4;
+    // Browser follow-up: the box under the pointer (display index, -1 none), for the hover line and the gate.
+    out property <int> hovered-chip: -1;
+    // Each box's window rectangle, for the gate's probes when `report` is on.
+    in property <bool> report: false;
+    callback box-placed(int /* index */, length /* x */, length /* y */, length /* width */, length /* height */);
+    private property <bool> hover-line: hovered-chip >= 0 && hovered-chip < actions.length
+        && actions[hovered-chip].hover-text != "";
 
     public function focus-summary() { fs.focus(); }
 
     private property <int> n: actions.length;
+    // A box removed under the pointer sends no exit event: a new action count clears the hover (same-count
+    // updates reuse the rows, so a real hover survives them).
+    changed n => { root.hovered-chip = -1; }
     private property <int> cols: Math.max(1, Math.min(n, per-row));
     private property <int> rows: Math.max(1, Math.ceil(n / cols));
     private property <length> gap: Space.sm;
     private property <length> pad: Space.sm;
     private property <length> box-w: (root.width - 2 * pad - (cols - 1) * gap) / cols;
     private property <length> box-h: Type.line-body + 2 * Type.line-caption + 2 * Space.xs;
+    // The selection ring: outside the box, a hairline away, in the gap (two neighbours' rings fill the gap
+    // between their boxes at most).
+    private property <length> ring: Stroke.thick;
+    private property <length> ring-off: Stroke.hairline + ring;
+    // The mix bar, or the hovered box's line in its place (a caption's height).
+    private property <length> bar-h: Type.line-caption + Space.xxs;
     // The boxes' block, then the bar.
     out property <length> boxes-height: rows * box-h + (rows - 1) * gap;
-    preferred-height: 2 * pad + boxes-height + gap + Space.md;
+    preferred-height: 2 * pad + boxes-height + gap + bar-h;
 
     accessible-role: AccessibleRole.list;
     accessible-label: "Actions";
@@ -75,6 +96,18 @@ export component ActionSummary inherits Rectangle {
             tone: Tone.muted;
             vertical-alignment: center;
         }
+        // The selection rings, under the boxes.
+        for chip[i] in actions: Rectangle {
+            private property <int> st: i < chip-states.length ? chip-states[i] : 0;
+            visible: st == 1;
+            x: pad + Math.mod(i, cols) * (box-w + gap) - ring-off;
+            y: pad + Math.floor(i / cols) * (box-h + gap) - ring-off;
+            width: box-w + 2 * ring-off;
+            height: box-h + 2 * ring-off;
+            border-radius: Radius.chip + ring-off;
+            border-width: ring;
+            border-color: Accent.selection;
+        }
         for chip[i] in actions: Rectangle {
             private property <int> st: i < chip-states.length ? chip-states[i] : 0;
             private property <bool> focused: i == root.focus-chip && fs.has-focus;
@@ -84,15 +117,19 @@ export component ActionSummary inherits Rectangle {
             height: box-h;
             border-radius: Radius.chip;
             background: chip.color;
-            border-width: st == 1 || focused ? Stroke.thick : Stroke.hairline;
-            border-color: st == 1 ? Accent.focus : focused ? Accent.focus
-                : chip-area.has-hover ? GridColors.hover : Border.control;
+            border-width: focused ? Stroke.thick : Stroke.hairline;
+            border-color: focused ? Accent.focus : chip-area.has-hover ? GridColors.hover : Border.control;
             opacity: st == 2 ? Opacity.disabled : 1;
             accessible-role: AccessibleRole.button;
             accessible-label: i < descriptions.length ? descriptions[i] : chip.label + ", " + chip.freq-text;
             accessible-checkable: true;
             accessible-checked: st == 1;
             accessible-action-default => { root.action-clicked(chip.action, false); }
+            property <{x: length, y: length, w: length, h: length}> geo: root.report ? {
+                x: self.absolute-position.x, y: self.absolute-position.y, w: self.width, h: self.height
+            } : { x: 0, y: 0, w: 0, h: 0 };
+            init => { if (root.report) { root.box-placed(i, geo.x, geo.y, geo.w, geo.h); } }
+            changed geo => { if (root.report) { root.box-placed(i, geo.x, geo.y, geo.w, geo.h); } }
             VerticalLayout {
                 padding-left: Space.sm;
                 padding-right: Space.sm;
@@ -103,6 +140,13 @@ export component ActionSummary inherits Rectangle {
                 Caption { text: chip.freq-text + (chip.ev-text == "" ? "" : "   " + chip.ev-text); color: chip.text-color; overflow: elide; }
             }
             chip-area := TouchArea {
+                changed has-hover => {
+                    if (self.has-hover) {
+                        root.hovered-chip = i;
+                    } else if (root.hovered-chip == i) {
+                        root.hovered-chip = -1;
+                    }
+                }
                 pointer-event(e) => {
                     if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.has-hover) {
                         root.action-clicked(chip.action, e.modifiers.control || e.modifiers.meta);
@@ -110,14 +154,24 @@ export component ActionSummary inherits Rectangle {
                 }
             }
         }
-        StrategyCell {
+        if !hover-line: StrategyCell {
             x: pad;
             y: pad + boxes-height + gap;
             width: root.width - 2 * pad;
-            height: Space.md;
+            height: bar-h;
             bands: mix-bands;
             border-radius: Radius.chip;
             description: "Range mix";
+        }
+        if hover-line: Caption {
+            x: pad;
+            y: pad + boxes-height + gap;
+            width: root.width - 2 * pad;
+            height: bar-h;
+            text: actions[root.hovered-chip].hover-text;
+            tone: Tone.primary;
+            vertical-alignment: center;
+            overflow: elide;
         }
     }
 }

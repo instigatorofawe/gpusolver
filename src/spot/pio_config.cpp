@@ -294,7 +294,7 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
       const std::string t = trim(v->value);
       if (t.find_first_not_of("0123456789. ") == std::string::npos) {
         diag(1, v->line, ptr,
-             "#" + k + ": 1326-weight vectors are not supported (Pio hand order); range not changed");
+             "#" + k + ": 1326-weight vectors are not supported; range not changed");
         continue;
       }
       try {
@@ -342,7 +342,7 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
     for (const char* k : {"add_allin_spr", "force_allin_spr", "merging"})
       if (const json* x = member(*bt, k); x && x->is_number() && x->get<double>() != 0)
         diag(0, 0, std::string("/tree/") + k,
-             std::string(k) + " set to 0: PioSOLVER's configuration has no such engine threshold");
+             std::string(k) + " set to 0: the configuration text has no such engine threshold");
   }
   t["add_allin_spr"] = 0;
   t["force_allin_spr"] = 0;
@@ -546,7 +546,7 @@ PioExport export_pio_config(const std::string& spot_json) {
     if (std::fabs(cm[ids[0]].get<double>() - pot / 2) > 1e-9 ||
         std::fabs(cm[ids[1]].get<double>() - pot / 2) > 1e-9)
       diag(0, ln, "/start/committed",
-           "committed amounts are not part of Pio's configuration: only the pot is written");
+           "committed amounts are not part of the configuration text: only the pot is written");
   }
   const json& players = n["players"];
   const double eff = std::min(players[0]["stack"].get<double>(), players[1]["stack"].get<double>());
@@ -580,9 +580,10 @@ PioExport export_pio_config(const std::string& spot_json) {
       const int ln = int(out.size()) + 1;
       if (bt != rt && !bt.empty() && !rt.empty())
         diag(1, ln, "/tree/one_size_after_raise",
-             "Pio has one list for bets and raises after a raise: wrote the raise list");
+             "the configuration text has one list for bets and raises after a raise: wrote the raise list");
       for (const auto& d : dropped)
-        diag(1, ln, "/tree/one_size_after_raise", "size " + d + " has no Pio form: left out");
+        diag(1, ln, "/tree/one_size_after_raise",
+             "size " + d + " has no form in the configuration text: left out");
     }
     line("UnifiedBetAfterRaise", s);
   }
@@ -603,14 +604,14 @@ PioExport export_pio_config(const std::string& spot_json) {
     const int ln = line("Cap", std::to_string(cap >= 0 ? cap + 1 : 3));
     if (mixed && cap >= 0)
       diag(1, ln, "/tree/raise_cap",
-           "Pio has one cap for all streets: wrote " + std::to_string(cap + 1) + " bets");
+           "the configuration text has one cap for all streets: wrote " + std::to_string(cap + 1) + " bets");
     line("CapEnabled", b(cap >= 0));
     line("CapMode", t["cap_mode"] == "limit" ? "Limit" : "NoLimit");
   }
   const int rl_ln = line("RemovedLines", "");
   line("ExtraLines", "");
   if (const json* ed = member(t, "edits"); ed && ed->is_array() && !ed->empty())
-    diag(1, rl_ln, "/tree/edits", "tree edits have no Pio config text form: left out");
+    diag(1, rl_ln, "/tree/edits", "tree edits have no form in the configuration text: left out");
   const int first = n["start"]["street"] == "flop" ? 0 : n["start"]["street"] == "turn" ? 1 : 2;
   const json& sz = t["sizes"];
   // Effective Pio flags.
@@ -623,7 +624,8 @@ PioExport export_pio_config(const std::string& spot_json) {
   auto sizes_text = [&](const std::string& engine, bool raise, const std::string& ptr, int ln) {
     std::vector<std::string> dropped;
     const std::string s = pio_text(parse_size_list(engine, raise, false).items, &dropped);
-    for (const auto& d : dropped) diag(1, ln, ptr, "size " + d + " has no Pio form: left out");
+    for (const auto& d : dropped)
+      diag(1, ln, ptr, "size " + d + " has no form in the configuration text: left out");
     return s;
   };
   for (int p = 0; p < 2; ++p) {
@@ -673,7 +675,7 @@ PioExport export_pio_config(const std::string& spot_json) {
     if (t[k].get<double>() != 0)
       diag(1, 0, std::string("/tree/") + k,
            std::string(k) + " = " + fmt(t[k]) +
-               " has no equivalent in Pio's configuration: the Pio tree differs");
+               " has no equivalent in the configuration text: the tree it describes differs");
   for (const std::string& l : out) r.text += l + "\n";
   return r;
 }

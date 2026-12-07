@@ -41,7 +41,7 @@ TableRows cheat_table(const std::string& filter, int column, bool ascending) {
   auto rows = std::make_shared<slint::VectorModel<std::shared_ptr<slint::Model<slint::StandardListViewItem>>>>();
   for (const auto& r : cheat_rows(filter, column, ascending)) {
     auto row = std::make_shared<slint::VectorModel<slint::StandardListViewItem>>();
-    for (const auto* t : {&r.menu, &r.title, &r.keys, &r.pio}) row->push_back(slint::StandardListViewItem{ss(*t)});
+    for (const auto* t : {&r.menu, &r.title, &r.keys}) row->push_back(slint::StandardListViewItem{ss(*t)});
     rows->push_back(row);
   }
   return rows;
@@ -54,7 +54,7 @@ const std::pair<const char*, const char*> kNumbers[] = {
     {"Combos", "Range weight reaching the node, counted in combos (a pocket pair has 6, a suited hand 4, an "
                "offsuit hand 12), after card removal by the board."},
     {"EV", "Expected value of a hand from this node to the end of the hand, in chips (or % of the pot / big "
-           "blinds: View ▸ Units), measured from the start of the street's pot as Pio does."},
+           "blinds: View ▸ Units), measured from the start of the street's pot."},
     {"Equity", "The share of the pot a hand wins against the opponent's range if all remaining cards are dealt "
                "with no more betting."},
     {"EQR", "Equity realisation: EV divided by (equity x pot). Above 100% a hand realises more than its raw "
@@ -63,8 +63,8 @@ const std::pair<const char*, const char*> kNumbers[] = {
                        "over both players, in % of the starting pot. The solve stops at the target (Settings ▸ "
                        "Solver ▸ Accuracy)."},
     {"Iteration", "One Discounted CFR pass over the whole tree for both players."},
-    {"Node id", "The path of actions from the root: Pio's form r:0:c:b18 (check, bet 18) or ours X/B18. Both are "
-                "accepted in the node field."},
+    {"Node id", "The path of actions from the root, in the r:0 form r:0:c:b18 (check, bet 18) or the canonical "
+                "form X/B18. Both are accepted in the node field."},
     {"Units", "Chips as entered in the spot; % pot relative to the pot at the node; big blinds from the spot's "
               "game.bb."},
 };
@@ -775,9 +775,9 @@ void App::show_settings(int tab) {
     w.set_control_name("Super");
 #endif
     w.on_apply([this] { apply_settings_window(); });
-    // L4: Settings ▸ Files lists the Save Solution sheet's modes with their equivalents in brackets.
+    // L4: Settings ▸ Files lists the Save Solution sheet's modes.
     auto modes = std::make_shared<slint::VectorModel<slint::SharedString>>();
-    for (const auto& m : gs::app::save_solution_modes()) modes->push_back(ss(gs::app::save_mode_title(m)));
+    for (const auto& m : gs::app::save_solution_modes()) modes->push_back(ss(m.name));
     w.set_save_mode_names(modes);
     // The theme is stored only when picked (an unpicked theme follows the default, which L4 changes), so the
     // combo sends the choice itself instead of going through apply_settings_window().

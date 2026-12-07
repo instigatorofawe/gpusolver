@@ -57,7 +57,8 @@ size_t GridAdapter::apply(const gs::app::GridModel& g) {
     std::string ev = a.ev ? "EV " + NumberFormat::fixed(*a.ev, 2) : "";
     av.push_back({a.action, to_ss(a.label), to_slint(a.color), to_slint(a.color.legible_text()),
                   float(a.freq), to_ss(NumberFormat::percent(a.freq)),
-                  to_ss(NumberFormat::fixed(a.combos, 1) + "c"), to_ss(ev)});
+                  to_ss(NumberFormat::fixed(a.combos, 1) + "c"), to_ss(ev),
+                  to_ss(gs::app::action_hover_text(a))});
     if (a.freq > 0) mv.push_back({0, x, std::min(1.0f, x + float(a.freq)), to_slint(a.color)});
     x += float(a.freq);
   }

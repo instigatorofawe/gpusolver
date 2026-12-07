@@ -1,6 +1,6 @@
 # iSolver: GUI design (PioSolver UX, suite-ready)
 
-Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Delivery: S0, S1, S2 and S3a done 2026-12-06; S3b / S3c measured on macOS 2026-12-07 (gui_s3b.md; Linux / CUDA half open); UX-2a design tokens done 2026-12-07 (ux_tokens.md) (R3.4). The v0.2 engine is complete: wave A (W1, E6, E7b, E9; v02_wave_a.md), wave B (E7c, E8, E2b; v02_wave_b.md), E10 node locking (v02_e10_integration.md) and E8b / E10b (v02_e8b_e10b.md), plus E14 (e14_canon.md). The layout packages L1–L4 are done 2026-12-07 (ui_layout_plan.md, decision 16; integrations ui_l1_l3_integration.md and ui_l2_l4_integration.md): Pio's layouts, every screen on the design tokens, Light the default theme. Next: the revised v0.2 UI packages (§6.3). Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
+Status: design, revision 3, 2026-12-05 (toolkit switched to Slint; see "Revision 3" below, which overrides the Swift-specific parts). Delivery: S0, S1, S2 and S3a done 2026-12-06; S3b / S3c measured on macOS 2026-12-07 (gui_s3b.md; Linux / CUDA half open); UX-2a design tokens done 2026-12-07 (ux_tokens.md) (R3.4). The v0.2 engine is complete: wave A (W1, E6, E7b, E9; v02_wave_a.md), wave B (E7c, E8, E2b; v02_wave_b.md), E10 node locking (v02_e10_integration.md) and E8b / E10b (v02_e8b_e10b.md), plus E14 (e14_canon.md). The layout packages L1–L4 are done 2026-12-07 (ui_layout_plan.md, decision 16; integrations ui_l1_l3_integration.md and ui_l2_l4_integration.md): Pio's layouts, every screen on the design tokens, Light the default theme. The Browser follow-up (ui_browser_followup.md): combo tiles in Pio's 3 x 4 offsuit layout, no Pio name in app labels, and Pio 3.8's bet size in % of pot, action-box hover line, selection ring and S+R / Eq / Blockers labels. Next: the revised v0.2 UI packages (§6.3). Revision 2: This document replaces docs/design/gui_scope.md (Slint scope) as the
 GUI design. It keeps gui_scope's version split (v0.1 MVP, v0.2 Pio parity, v0.3+), switches the toolkit to
 SwiftUI and re-plans the engine gaps and work packages. Research and design only; nothing in the repo was
 changed. Revision 2 addresses an adversarial review; each finding and its resolution is in Appendix A.
@@ -94,9 +94,10 @@ changed. Revision 2 addresses an adversarial review; each finding and its resolu
     control placement and short functional labels. Longer option sentences, help text and docs are written in
     our own words. No Pio name, logo, icons, card art or screenshots in the repository, docs or app, nothing
     suggesting affiliation, no look-alike title, icon or splash; file and script formats only from public
-    docs. Design notes may cite Pio as the reference product (ui_layout_plan.md §1.2). *Open (§7.2):* whether
-    in-app compatibility labels naming Pio (node-id format, save-type equivalents, config import / export, a
-    Pio key column) count as allowed nominative references like "imports PioSolver configs".
+    docs. Design notes may cite Pio as the reference product (ui_layout_plan.md §1.2). *Decided (user,
+    2026-12-07, Browser follow-up):* no Pio name in any app label; compatibility labels use generic wording
+    (node id "r:0 form", save types by content, no reference key column). Where a file format must be named
+    for import / export, the place is listed in ui_browser_followup.md.
 18. **16-bit `cpu` storage, opt-in, after v0.2** (eng_cpu_x86.md §8 item 1). A follow-up package adds 16-bit
     strategy-state storage to the `cpu` path as an option; full precision (f32) stays the default (amends
     decision 10). Scope in eng_cpu_x86.md §8: cumulative strategies first, then regrets; accuracy checks
@@ -657,7 +658,7 @@ package code). The grid's column is as wide as the square grid; the editing colu
   Range, Paste Range; Selection: Select All, Select None, Invert, Undo, Redo; View: Weights in Cells); Select
   All / None; weight numbers in the cells; the library's Ranges folder as a list beside Save current range
   (a click loads the file into the editor as one undo step; Save current range saves the editor's range, not
-  the document's); the hovered class's combo tiles (every combo at once: suited 2 x 2, pairs 3 x 2, offsuit 4 x 3; read-only;
+  the document's); the hovered class's combo tiles (every combo at once: suited 2 x 2, pairs 3 x 2, offsuit 3 x 4; read-only;
   each tile takes the hand's cards, so a four-card hand fits the same tile); From clipboard (one undo step;
   an invalid text changes nothing and says why). The menus, the weight field's − / + step and its parsing
   live in the app core (`RangeSheet::menus()`, `step_brush`, `set_brush_text`), and board-blocked cells
@@ -680,16 +681,16 @@ the action summary below and a combo detail and dock at the bottom.
 | [ Browser ] [ Postflop Tree Building and Calculations ]                                                  (tab strip) |
 +-------------------------+-------------------------------------------------------+-----------------+-----------------+
 | OOP (BB) Decision       | [Root] OOP 55     IP 55      TURN    OOP 91           | Frequencies vs  | Frequency across|
-| r:0:c:b18:c:8d  (click) |        [Bet 18 ]  [Bet 18 ]  +----+  [Bet 30 ]        | one combo       | runouts         |
+| r:0:c:b18:c:8d  (click) | [Bet 18 (32.7%)] [Bet 18 (32.7%)] [8♦] [Bet 30 (33%)] | one combo       | runouts         |
 | [Board] Q♠ J♥ 2♥ 8♦     |        [Check  ]  [Call   ]  | 8♦ |  [Check  ]        | (U10)           | (U10)           |
 | Pot 91 (OOP 0 · IP 0)   |        taken = yellow        +----+                   |                 |                 |
 | Stacks OOP 943 · IP 943 |  hint / notice / error line                           |                 |                 |
 | strategy @ it N · values @ it N            [Refresh]   |                       |                 |                 |
 +-------------------------+-------------------------------------------------------+-----------------+-----------------+
 | OOP (BB) to act  Strategy  287.3 combos   | Select data to display          | [Bet 30 (33%)] [Check        ]   |
-|      A    K    Q    J    T  ...           | [Strategy][Strategy+EV][+React][Compare] | 127.7 combos   214.6 combos |
-|  A [AA  ][AKs ][AQs ] ...                 | OOP (BB): [Range][Equity][EV]   | 31.0%           52.1%            |
-|  K [AKo ][KK  ] ...                       | IP (BTN): [Range][Equity][EV]   | [=========|=============]        |
+|      A    K    Q    J    T  ...           | [Strategy][Strategy+EV][S+R][Compare] | 127.7 combos   214.6 combos   |
+|  A [AA  ][AKs ][AQs ] ...                 | OOP (BB): [Range][Eq][EV][Blockers] | 31.0%           52.1%        |
+|  K [AKo ][KK  ] ...                       | IP (BTN): [Range][Eq][EV][Blockers] | [=========|=============]    |
 |  ...  13 x 13, near-square cells,         | [ ] Update the tiles on click only  +-----------------+-------------+|
 |       x 0-47 % of the window              | [ ] Square size / Normalize / Bar width (v0.2) | Range Explorer | Combos ||
 |                                           | 1st card  ♠ ♥ ♦ ♣   2nd card ♠ ♥ ♦ ♣ (v0.2)  +-----------------------+|
@@ -708,15 +709,20 @@ the action summary below and a combo detail and dock at the bottom.
   column. View ▸ Panels hides the graph slot, the combo tiles and the right column's tabs. Splitters are
   not built (U1 left them for later; the proportions are fixed).
 - **Node info box** (top left). The decision ("OOP (BB) Decision", or the street being dealt at a chance
-  node), the node id as text (Pio form `r:0:c:b18:c:8d` by default, canonical `X/B18/C/D8d` by setting; a
+  node), the node id as text (the r:0 form `r:0:c:b18:c:8d` by default, canonical `X/B18/C/D8d` by setting; a
   click or ⌘L turns it into a field that accepts either form; a right click copies it in either form or as
   an `isolver://` link to a saved solution), the Board button and the board's cards in the deck's colours
   (the button and a card dealt on this line open the card picker at that deal; a card of the spot's own
   board points to the tree-building tab; with no deal above, the Board button says so), the pot with each
   seat's chips in front on this street (0 · 18 after a bet of 18; `gs::app::street_chips`), the stacks, and the muted
   stamps "strategy @ it N · values @ it N" with [Refresh] (⇧⌘R). Seats and cards come from the model.
-- **Data buttons** ("Select data to display"): Strategy, Strategy+EV, Strategy+React (v0.2) and Compare
-  (v0.2), then one row per seat of the node with Range, Equity and EV. A seat's button shows that seat's
+- **Line view** (beside the node info box): a `Root` chip, then one column per node of the line with each
+  action as a chip, the taken action yellow. A bet's, raise's or all-in's chip carries its size in % of the
+  pot, "Bet 18 (32.7%)" (Pio 3.8; one decimal, a whole number kept whole; nothing added in % pot units,
+  where the label already is the share); columns are five control heights wide. No frequencies on chips.
+- **Data buttons** ("Select data to display"): Strategy, Strategy+EV, S+R (Strategy+React, v0.2) and Compare
+  (v0.2), then one row per seat of the node with Range, Eq, EV and Blockers (Pio 3.8's short labels; the
+  tooltips carry the long names; Blockers is shown disabled, "arrives in a later version"). A seat's button shows that seat's
   grid in that view; Strategy and Strategy+EV (buttons, ⌥⌘1–2 or the View menu) go back to the actor. The action
   boxes keep the actor's actions in every view. ⌥⌘1–7 and the View menu stay. Units
   (Space, View ▸ Units), View ▸ Frequencies and View ▸ Show Folded Hands are menu and key commands only.
@@ -726,16 +732,24 @@ the action summary below and a combo detail and dock at the bottom.
 - **Graph slot** (U7's distribution graph): until then the node values per seat (combos, EV, equity, EQR)
   with the values note.
 - **Combo tiles.** Every combo of the hovered (or pinned) class at once, no paging (L2 + L4 integration):
-  suited 2 × 2, pairs 3 × 2, offsuit 4 × 3 (the app core's `gs::app::tile_grid`). Each tile: the cards, the
+  suited 2 × 2, pairs 3 × 2, offsuit 3 wide × 4 high, as Pio (the app core's `gs::app::tile_grid`: at most
+  three columns, otherwise as square as it can be; the shape depends only on the combo count, and a hand
+  space with many combos per class will need another view). Each tile: the cards, the
   strategy bar and the per-action frequencies (plus EV in Strategy+EV, EV / equity / EQR / weight in the
   value views). The tiles share the panel and shrink with it, stepping the type down (Body, then Caption);
   a line too narrow for its label shows the short label (the action's token: B18, X), and an action's line
   too narrow for that shows the swatch alone, never a bare "…"; lines that still do not fit end in a "+N"
-  mark with the full text in the tile's tooltip. Tile order (`gs::app::tile_slot`): suited and pairs as the
-  suit matrix; offsuit in columns, one per suit of the high card. ⌥ freezes them; blocked combos are hatched
-  with the reason. The range editor's tiles follow the same rule and order.
-- **Right column.** The action boxes (filled with the action colour: label, combos, frequency, EV in
-  Strategy+EV) with the range's strategy bar under them; a click filters the grid, ⌘-click adds. Under them
+  mark with the full text in the tile's tooltip; a tile too short for every line leaves its strategy bar out
+  first when that shows more lines. Tile order (`gs::app::tile_slot`, Pio's): suited ♠♠ ♥♥ / ♦♦ ♣♣; pairs by
+  the second suit, then the first (Q♠Q♥ Q♠Q♦ Q♥Q♦ / Q♠Q♣ Q♥Q♣ Q♦Q♣); offsuit one row per suit of the high card,
+  its columns the low card's other suits. ⌥ freezes them; blocked combos are hatched with the reason. The
+  range editor's tiles follow the same rule and order.
+- **Right column.** The action boxes (filled with the action colour: label with the size in % of the pot as
+  on the chips, combos, frequency, EV in Strategy+EV) with the range's strategy bar under them; a click
+  filters the grid, ⌘-click adds, and a selected box gets a green ring outside it (`Accent.selection`),
+  apart from the keyboard focus border. While the pointer is on a box, its line replaces the strategy bar:
+  "Bet 18 (32.7%)  195.4 combos (52.54%)  ·  real 52.54%" (combos, frequency, and the matchup-weighted
+  frequency `NodeView::action_freq_real`; Pio's action-box hover). Under them
   the tabs Range Explorer (U7; a frame until then) | Combos (the per-combo table, §2.6).
 - **Log.** The Browser has none; Solver ▸ Show Log brings up the tree-building tab, whose right column holds
   it.
@@ -808,7 +822,8 @@ Settled by the W0 checklist (§2.14 items 1–2; contract C6, docs/design/gui_pr
 - **Accessibility.** `accessibilityChildren`: one element per cell ("AKs: check 38%, bet 30 62%, 4 combos").
 
 **Action summary.** One chip per action in its colour: label and size (chips and % pot), range frequency
-(combo-weighted; the "real", card-removal-adjusted mode and View ▸ Frequencies are v0.2, research v2 item 4
+(combo-weighted; the box's hover line also shows the "real", card-removal-adjusted frequency since the Browser
+follow-up, §2.5; the "real" mode in the boxes and the grid, View ▸ Frequencies, is v0.2, research v2 item 4
 [Pio S4]), combos and average EV of the hands taking it. A thin bar shows the whole range's mix. Clicking a
 chip filters the grid to hands that take that action (others at 25%), ⌘-click adds actions, Esc clears
 it once the pin, focus and selection are cleared (§2.5) [GW S1] (first item on the cut list, §6.2).
@@ -985,12 +1000,13 @@ sit in View ▸ Window, since Pio has no Window menu). The gate checks the nativ
 - **Routing** (Slint shell): every item calls the window's `Workspace::can` / `is_on` / `perform` with the
   catalog id; app-level ids (`kUnhandled`) go to the shell (gui_contracts.md §2.2). The SwiftUI design used
   `.focusedSceneValue` / `@FocusedValue`.
-- **Cheat sheet (⌘/)** lists everything, grouped like the menus, with the Pio equivalent where it differs
-  ("Pio: Ctrl+↑").
+- **Cheat sheet (⌘/)** lists everything, grouped like the menus (Menu, Command, Shortcut). The reference
+  product's keys where ours differ (Ctrl+↑ / ↓ / ← / → for rank and suit, Ctrl+H for runouts) are listed
+  here only: the app names no other product, so the window has no column for them (Browser follow-up).
 - **Esc**: one level per press: unpin the cell and drop the focus cell, then clear the selection, then
   clear the action filter (§2.5). **Context menus** on cells (copy combos / class range, show in
   Range Explorer, lock… v0.2) and on line boxes (§2.5). The cell menu as built (S2, U4b): Copy Range of AJs
-  (Pio); Copy Range of AJs Taking `<filtered actions>` (only while a filter is set and the grid shows the
+  (range text); Copy Range of AJs Taking `<filtered actions>` (only while a filter is set and the grid shows the
   actor); Copy Combos of AJs; Pin / Unpin; Add to / Remove from Selection; Clear Selection; Range Explorer
   (v0.2) and Lock Strategy (v0.2 with U11), disabled. A right click inside the multi-selection applies to
   all of it.
@@ -1070,9 +1086,10 @@ layout, the default save mode: disabled while Standard is the only one, listing 
 *Shortcuts* (⌘ vs ⌃ for vertical browsing; number keys for actions on/off). Its ⌘ / ⌃ choice for vertical
 browsing has no effect yet (§2.8).
 
-**Save Solution names** (L4): Standard; Full (Pio: full save), v0.2; No rivers / No turns (Pio: small / very
-small save), v0.3. The bracket names the reference product's save type where one matches (decision 17,
-nominative); Standard (every strategy, no regrets) has none.
+**Save Solution names** (Browser follow-up, by content): Standard; Full, v0.2; No rivers (small), v0.3; No turns
+(very small), v0.3. Pio's full save is our Full, its small save drops the rivers and its very small save the
+turns; Standard (every strategy, no regrets) has no Pio equivalent. No product name in the labels (decision
+17).
 
 ### 2.14 PioSolver mapping: deviation register and verification checklist
 
@@ -1101,6 +1118,14 @@ nominative); Standard (every strategy, no regrets) has none.
 | Floating tool windows | range editor = sheet; tree editor = sheet; node lock = window; Range Explorer, Runouts, Combos, Log = dock panels | Pio 3.3+ itself moved to docked panels [Pio S8]; window sprawl is a complaint [Pio S12] |
 | Classic and modern menu layouts | one task-oriented layout | Nothing to stay compatible with |
 | Windows-only, dated look [Pio S20] | native, dark mode, HiDPI, adaptive layout | The reason the app exists |
+| Action box label "B 96 (51.9%)" (3.8) | the line chip's label, "Bet 18 (32.7%)" (Browser follow-up) | One label for chips and boxes; it fits our boxes. The abbreviated form for narrow boxes is backlog B1 (ui_browser_followup.md) |
+| Action box hover line "CALL 242.9 combos (61.08%) real 59.58 %" (3.8) | "Call  242.9 combos (61.08%)  ·  real 59.58%" in the strategy bar's place; elided when the column is narrow | Our wording, the box's label; the narrow case is backlog B7 |
+| Selected action box: a lighter green outline on the box's edge (3.8) | a 2 px ring a hairline outside the box in `Accent.selection` (green), apart from the keyboard focus border | An outline on the edge would vanish on our green Check box |
+| Bet size in % of pot for raises (3.8; how it is computed is not visible in the footage) | the engine's `pot_fraction` (raise-to ÷ pot after calling), as the chips' tooltips | Backlog B6 checks it against a frame with a raise |
+| Box labels in chips with the % share | box labels follow View ▸ Units like the chips; in % pot units "Bet 33%", with no chip amount and no share added | One units setting for chips and boxes; the share would repeat the label |
+| Combo tiles draw the strategy as the tile's background | a strategy bar per tile; at the default window the offsuit tiles (108 × 56) leave the bar out so every action's line shows | Each line's swatch and frequency carry the mix; suited and pair tiles keep the bar |
+| Blockers data button per seat (3.8) | shown, disabled ("arrives in a later version") | The view's semantics are not public (backlog B3) |
+| Save types full / small / very small; node ids "Pio form"; a Pio key column in the shortcuts | Full, No rivers (small), No turns (very small); "r:0 form"; no reference key column | Decision 17: no other product's name in app labels |
 
 **Verification checklist** (decision 1: settle each item from screenshots and videos available on the web, in
 W0, before U3/U4a/U4b freeze their visuals; record the source per item; each item keeps a setting so a wrong
@@ -2229,12 +2254,10 @@ UX sprint (decision 12 / D41, superseding D31); range painting in v0.1 (third on
 and open in v0.1 (D33); Build allocates (D34). Later decisions (2026-12-06/07): D38–D47 and decisions 9–19
 under Revision 3.
 
-Open (2026-12-07, ui_layout_plan.md §6): do in-app compatibility labels that name Pio count as allowed
-nominative references under decision 17, like "imports PioSolver configs"? Planned or existing ones: Copy Node
-ID "Pio / canonical / link", the Save Solution types (built in L4 as "Full (Pio: full save)" and "No rivers /
-No turns (Pio: small / very small save)"; Standard has no Pio equivalent), the Pio key column of the
-shortcuts list, config import / export, and today's "Copy Pio" and "Pio syntax". To confirm with the user
-before L2 and L4 build them.
+Decided (user, 2026-12-07, Browser follow-up): no in-app label names Pio. Copy Node ID says "r:0 form",
+Settings ▸ Node id "r:0 form (r:0:c:b18)", the Save Solution types are named by content, the shortcuts list
+has no reference key column and the grid menu says "Copy Range of AJs (range text)". The places that still
+name the configuration text format (the importer's diagnostics) are listed in ui_browser_followup.md.
 
 ---
 

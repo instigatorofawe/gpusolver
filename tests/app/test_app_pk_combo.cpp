@@ -130,21 +130,25 @@ TEST(app_pk_combo_table_sorting) {
   CHECK(short_action(n.header.actions[1]) == "Bet 18");
 }
 
-// The tile grid's shape comes from the combo count alone: hold'em's suited, pair and offsuit classes, and the
-// shape a larger class (a PLO hand space) would get.
+// The tile grid's shape comes from the combo count alone: hold'em's suited, pair and offsuit classes as the
+// reference product's 3.8 browser lays them out (2 x 2, 3 x 2, 3 x 4), and the shape a larger class would get.
 TEST(app_pk_combo_tile_grid) {
   CHECK(tile_grid(4) == (TileGrid{2, 2}));
   CHECK(tile_grid(6) == (TileGrid{3, 2}));
-  CHECK(tile_grid(12) == (TileGrid{4, 3}));
+  CHECK(tile_grid(12) == (TileGrid{3, 4}));
   CHECK(tile_grid(0) == (TileGrid{0, 0}));
   CHECK(tile_grid(-3) == (TileGrid{0, 0}));
   CHECK(tile_grid(1) == (TileGrid{1, 1}));
-  CHECK(tile_grid(16) == (TileGrid{4, 4}));
-  CHECK(tile_grid(24) == (TileGrid{6, 4}));
-  // Every count fits its grid, with less than one row to spare, and is never taller than wide.
+  CHECK(tile_grid(2) == (TileGrid{2, 1}));
+  CHECK(tile_grid(9) == (TileGrid{3, 3}));
+  CHECK(tile_grid(16) == (TileGrid{3, 6}));
+  CHECK(tile_grid(24) == (TileGrid{3, 8}));
+  // Every count fits its grid with less than one row to spare; never more than kTileMaxColumns across; below
+  // the cap the grid is as square as it can be (columns = ceil(√n)).
   for (int n = 1; n <= 300; ++n) {
     const TileGrid g = tile_grid(n);
-    CHECK(g.columns * g.rows >= n && g.columns * (g.rows - 1) < n && g.columns >= g.rows);
+    CHECK(g.columns * g.rows >= n && g.columns * (g.rows - 1) < n && g.columns <= kTileMaxColumns);
+    CHECK(g.columns == kTileMaxColumns || (g.columns * g.columns >= n && (g.columns - 1) * (g.columns - 1) < n));
   }
 }
 
@@ -193,28 +197,32 @@ TEST(app_pk_combo_tiles) {
       CHECK(t.status == "blocked by Q♠" && t.lines.empty() && t.bands.empty());
     }
   CHECK_EQ(blocked, 3);
-  // AKo: all twelve at once (4 x 3), each combo once.
+  // AKo: all twelve at once (3 x 4), each combo once.
   const ComboTiles ako = combo_tiles(n, n.header.actor, class_at(1, 0), o);
-  CHECK(ako.grid == (TileGrid{4, 3}));
+  CHECK(ako.grid == (TileGrid{3, 4}));
   CHECK_EQ(ako.tiles.size(), size_t(12));
   std::vector<int> seen;
   for (const auto& t : ako.tiles) seen.push_back(t.combo);
   std::sort(seen.begin(), seen.end());
   CHECK(std::adjacent_find(seen.begin(), seen.end()) == seen.end());
-  // Filled row by row, each of the 4 columns is one suit of the ace (♠ ♥ ♦ ♣), its rows the king's other
-  // three suits in the matrix's order: A♠K♥ A♥K♠ A♦K♠ A♣K♠ / A♠K♦ A♥K♦ A♦K♥ A♣K♥ / A♠K♣ A♥K♣ A♦K♣ A♣K♦.
+  // Filled row by row, each of the 4 rows is one suit of the ace (♠ ♥ ♦ ♣), its 3 columns the king's other
+  // three suits in the matrix's order: A♠K♥ A♠K♦ A♠K♣ / A♥K♠ A♥K♦ A♥K♣ / A♦K♠ A♦K♥ A♦K♣ / A♣K♠ A♣K♥ A♣K♦.
   for (size_t i = 0; i < ako.tiles.size(); ++i) {
     const auto& c = ako.tiles[i].cards;
     const int col = int(i) % ako.grid.columns, row = int(i) / ako.grid.columns;
     CHECK_EQ(card_rank(c[0]), 12);
-    CHECK_EQ(card_suit(c[0]), 3 - col);
+    CHECK_EQ(card_suit(c[0]), 3 - row);
     const int lo = 3 - card_suit(c[1]);  // 0 = ♠
-    CHECK_EQ(lo - (lo > col ? 1 : 0), row);
+    CHECK_EQ(lo - (lo > row ? 1 : 0), col);
   }
-  CHECK(ako.tiles[1].description.rfind("A♥K♠", 0) == 0);
-  // The pair's 3 x 2 keeps the matrix order: Q♠Q♥ Q♠Q♦ Q♠Q♣ / Q♥Q♦ Q♥Q♣ Q♦Q♣.
-  CHECK(card_suit(qq.tiles[0].cards[0]) == 3 && card_suit(qq.tiles[0].cards[1]) == 2);
-  CHECK(card_suit(qq.tiles[5].cards[0]) == 1 && card_suit(qq.tiles[5].cards[1]) == 0);
+  CHECK(ako.tiles[1].description.rfind("A♠K♦", 0) == 0);
+  CHECK(ako.tiles[3].description.rfind("A♥K♠", 0) == 0);
+  // The pair's 3 x 2 by the second suit, then the first: Q♠Q♥ Q♠Q♦ Q♥Q♦ / Q♠Q♣ Q♥Q♣ Q♦Q♣.
+  const int pair_suits[6][2] = {{3, 2}, {3, 1}, {2, 1}, {3, 0}, {2, 0}, {1, 0}};
+  for (size_t i = 0; i < qq.tiles.size(); ++i) {
+    CHECK_EQ(card_suit(qq.tiles[i].cards[0]), pair_suits[i][0]);
+    CHECK_EQ(card_suit(qq.tiles[i].cards[1]), pair_suits[i][1]);
+  }
   // Strategy+EV: each action's line adds its EV to the frequency.
   o.mode = ViewMode::kStrategyEv;
   for (const auto& t : combo_tiles(n, n.header.actor, suited, o).tiles)

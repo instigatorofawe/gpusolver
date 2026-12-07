@@ -52,6 +52,9 @@ export global Border {
 export global Accent {
     out property <color> base: ThemeState.dark ? Prim.blue-ios : Prim.blue-win;
     out property <color> focus: ThemeState.dark ? Prim.amber : Prim.blue-win;
+    // The ring around a selected action box (the reference product's green outline), drawn on the panel
+    // outside the box so it reads against every action colour; distinct from the keyboard focus ring.
+    out property <color> selection: ThemeState.dark ? Prim.green-300 : Prim.green-700;
 }
 
 export global Status {

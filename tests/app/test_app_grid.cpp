@@ -89,6 +89,23 @@ TEST(app_grid_model_strategy_bands) {
   CHECK_EQ(g.seat, nav.node.header.actor);
   CHECK_EQ(g.actions.size(), nav.node.header.actions.size());
   CHECK(g.actions[0].label.rfind("Bet 18", 0) == 0);  // aggressive first
+  // Browser follow-up: the box carries the size in % of the pot (18 into 55), and its hover line the combos,
+  // the frequency and the matchup-weighted ("real") frequency, as the reference product's 3.8 action boxes.
+  CHECK(g.actions[0].label == "Bet 18 (32.7%)");
+  {
+    const std::string h = action_hover_text(g.actions[0]);
+    CHECK(h.rfind("Bet 18 (32.7%)  ", 0) == 0 && h.find(" combos (") != std::string::npos);
+    CHECK(h.find("%)") != std::string::npos);
+    CHECK((h.find("  ·  real ") != std::string::npos) == !nav.node.action_freq_real.empty());
+    ActionChip c = g.actions[0];
+    c.combos = 242.94;
+    c.freq = 0.61084;
+    c.freq_real = 0.59578;
+    c.label = "Call";
+    CHECK(action_hover_text(c) == "Call  242.9 combos (61.08%)  ·  real 59.58%");
+    c.freq_real.reset();
+    CHECK(action_hover_text(c) == "Call  242.9 combos (61.08%)");
+  }
   double fsum = 0;
   for (const auto& a : g.actions) fsum += a.freq;
   CHECK_NEAR(fsum, 1.0, 1e-4);

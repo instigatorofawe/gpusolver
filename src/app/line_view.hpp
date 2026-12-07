@@ -21,6 +21,13 @@ namespace gs::app {
 
 // "Bet 18" / "Bet 33%" / "Bet 9.0 bb" per View ▸ Units; check / call / fold keep the engine label.
 std::string action_label(const gs::api::Action& a, const NumberFormat& f);
+// A bet, raise or all-in's size as a share of the pot (Action::pot_fraction), one decimal with a whole number
+// kept whole: "32.7%", "100%". "" for check / call / fold.
+std::string pot_share_text(const gs::api::Action& a);
+// The line's chips and the action boxes (the reference product's 3.8 browser shows the size as % of the pot
+// beside the amount): action_label() plus " (32.7%)" for a sized action, "Bet 18 (32.7%)" / "Bet 9.0 bb
+// (32.7%)"; in % pot units the label already is the share ("Bet 33%"), so nothing is added.
+std::string sized_action_label(const gs::api::Action& a, const NumberFormat& f);
 // Tooltip: "Bet 18 · 33% pot · 45.5 total".
 std::string action_help(const gs::api::Action& a, const NumberFormat& f);
 // "OOP", "IP", else the seat id, else "Seat n".
@@ -28,7 +35,7 @@ std::string seat_name(const gs::api::SeatVec& seats, int seat);
 
 struct LineItem {
   int32_t action = 0;  // engine index
-  std::string label;   // in the current units
+  std::string label;   // in the current units, with the size in % of the pot (sized_action_label)
   std::string freq_text;
   double freq = 0;     // range frequency at the node (0..1)
   bool taken = false;  // the action taken on this line (never in the current box)

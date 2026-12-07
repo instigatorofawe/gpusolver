@@ -6,6 +6,7 @@
 // street count (ui_layout_plan.md §1.3).
 import { GridCellData, GridBandData, ActionChipData, ComboRowData, MenuEntry } from "../types.slint";
 import { ComboTileData } from "../components/combo_detail.slint";
+import { Accent } from "../tokens/tokens.slint";
 
 // A button or option of the views (gs::app::ViewOption): a data button, an options checkbox.
 export struct ViewOptionData {
@@ -17,7 +18,7 @@ export struct ViewOptionData {
     checked: bool,
 }
 
-// One seat row of "Select data to display" (gs::app::DataRow): "OOP (BB)" Range Equity EV.
+// One seat row of "Select data to display" (gs::app::DataRow): "OOP (BB)" Range Eq EV Blockers.
 export struct DataRowData {
     label: string,
     buttons: [ViewOptionData],
@@ -125,7 +126,7 @@ export global ViewsBridge {
     in property <string> tiles-title;
     in property <[ComboTileData]> tiles;
     in property <int> tiles-columns;            // the app core's tile grid (gs::app::tile_grid): 4 -> 2 x 2,
-    in property <int> tiles-rows;               // 6 -> 3 x 2, 12 -> 4 x 3; 0 x 0 without a class
+    in property <int> tiles-rows;               // 6 -> 3 x 2, 12 -> 3 x 4; 0 x 0 without a class
     in property <string> tiles-empty-text: "Hover a hand in the grid";
     // ---- Combos tab (right column): the per-combo table.
     in property <string> combo-title;
@@ -154,6 +155,8 @@ export global ViewsBridge {
     in property <bool> probes-on;
     in-out property <[ViewsRect]> probes;       // slots: apps/isolver/browser_views.hpp (views_slot)
     in-out property <[int]> tile-fits;          // tile i, line k at i * 8 + k (views_slot::kTileLineProbes)
+    in-out property <int> hovered-box: -1;      // the action box under the pointer (display index), -1 none
+    out property <color> selection-color: Accent.selection;  // the selected box's ring (the gate's pixel check)
     in property <int> probe-epoch;
 
     callback command(string);                   // a command id (view.data:*, nav.refresh, browser.*)
