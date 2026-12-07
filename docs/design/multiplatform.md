@@ -186,10 +186,14 @@ therefore never need to be on the host during training.
     per-hand ≤ 4.1e-6 in tests, ≤ 3.2e-7 over whole solves; `eng_gpu_br.md` §3, §6.3).
   * **On Metal:** evaluations stay on the CPU (unified memory is zero-copy, so a hybrid best response already
     costs what `cpu`'s does, ~50 ms on S3, and keeping it on the CPU leaves Metal bitwise unchanged).
-  * **Per-half syncs remain for host-only reads** (`eng_followups.md §4`): `average_strategy` syncs the
-    cumulative half, `current_strategy` the regrets, `arena()` (saving `.isol`, including CUDA Full saves;
-    `v02_wave_a.md §3.2`) both, and `set_average_strategy` pushes the cumulative half to the device before a
-    device evaluation. The resident layout keeps each river node's regrets and cumulative strategy adjacent
+  * **Per-half syncs remain for host-only reads** (`eng_followups.md §4`): `arena()` (saving `.isol`,
+    including CUDA Full saves; `v02_wave_a.md §3.2`) syncs both halves, and `set_average_strategy` pushes the
+    cumulative half to the device before a device evaluation. **Strategy reads copy only their row**
+    (`eng_hybrid_query_copy.md`, 2026-12-07): `average_strategy` / `current_strategy` of a flop, turn or
+    CPU-board river instance copy nothing, and one on a GPU board copies its row of the half it reads, once
+    per iteration (`sync_rows_to_host`); after 1024 rows of a half in one iteration the next miss syncs the
+    whole half (saves walk every instance). Before, the first strategy read after an iteration synced the
+    whole half, about 0.38 s per live query on S4. The resident layout keeps each river node's regrets and cumulative strategy adjacent
     (`resident_layout.hpp`; separating them slowed S3 by ~4% per iteration and was reverted in `7289ea2`).
     * Whole-shard sync cost (still applies to `arena()`, measured on the box in `mp_p4b_tuning.md §6`): S3 at
       f = 0.9 is 2.6 GB in 14,308 segments and takes ~187 ms with 4 parallel staging lanes (~220 ms with one).
@@ -284,7 +288,8 @@ are in §5.7.
     in `out_rows()` are host-visible (`CudaDevice`'s kernel writes them into mapped host memory, §5.2).
   * `sync_shards_to_device()` is needed because `set_average_strategy` writes the host arena.
   * The orchestration tracks when each half (regrets, cumulative strategies) is stale on the host and syncs
-    only what a host read needs (`average_strategy`, `current_strategy`, `arena()`); devices declaring
+    only what a host read needs (`arena()`: both halves; `average_strategy`, `current_strategy`: the
+    instance's row with the optional `sync_rows_to_host`, `eng_hybrid_query_copy.md`); devices declaring
     `kEvaluationModes = true` (`CudaDevice`, `ResidentHostDevice`) run evaluations on the device without
     syncing shards (`eng_gpu_br.md §2.2`). For Metal both syncs are no-ops.
 * **Devices.** `MetalDevice` (zero-copy; alignment 16 KiB). `cuda::CudaDevice` (resident shards, §5.2;
