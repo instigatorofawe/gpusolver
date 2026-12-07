@@ -191,7 +191,8 @@ add_custom_target(isolver_version_header ALL
 add_library(isolver_shell STATIC
   apps/isolver/about_info.cpp
   apps/isolver/shell_catalog.cpp
-  apps/isolver/shell_store.cpp)
+  apps/isolver/shell_store.cpp
+  apps/isolver/status_text.cpp)  # L1: the status bar's texts
 add_dependencies(isolver_shell isolver_version_header)
 target_include_directories(isolver_shell PUBLIC ${PROJECT_SOURCE_DIR}/apps/isolver)
 target_include_directories(isolver_shell PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")

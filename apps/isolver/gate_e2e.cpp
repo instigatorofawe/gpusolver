@@ -35,8 +35,8 @@ constexpr int kSolveTicks = 100;  // Stop after ~15 s if the target is not reach
 constexpr int kSpotSolveTicks = 1000000, kSpotFileTicks = 4000;
 constexpr int kWindowTicks = 60;  // up to ~9 s for the window's first frame
 
-// TreeTab.probe indices (ui/tree_tab.slint): Build, Go and Stop centres.
-constexpr int kBuild = 10, kGo = 12, kStop = 14;
+// The tree tab's Build, Go and Stop (TreeState.control-probes slots, tree_tab.hpp).
+constexpr int kBuild = tree_slot::kBuild, kGo = tree_slot::kGo, kStop = tree_slot::kStop;
 
 // A small flop spot: two-tone QsJh2h (diamonds and clubs are interchangeable, so a turn 7c is solved as 7d),
 // narrow ranges and the S3 sizes. Its tree and ranges are expressible with bench/solve's flags (the
@@ -220,23 +220,26 @@ struct E2E {
   void shortcut(Document* d, std::string_view id) {
     if (auto c = find_shell_command(id)) chord(win(d), c->shortcut);
   }
-  float probe(int i) const {
-    const auto m = A->window()->get_tree_probe();
-    return i < int(m->row_count()) ? *m->row_data(size_t(i)) : -1.0f;
+  // A control of the tree tab (TreeState.control-probes, tree_tab.hpp tree_slot).
+  void at(int slot) {
+    const auto r = tree_probe_rect(A->window()->global<TreeState>(), slot);
+    click(win(A), r.cx(), r.cy());
   }
-  void at(int i) { click(win(A), probe(i), probe(i + 1)); }
-  // Tab 1's Calculation panel scrolls. On the Linux box (CUDA adds the GPU memory rows) S4's estimate pushes the
-  // Build / Go / Stop row below the panel's visible area of an 840 px window, and a click there hits nothing.
-  // Before Build, the wheel over the panel brings the row to the window's middle; the click follows on a later
-  // tick (the gate's u3-sizes does the same for the spot editor). False while scrolling, at most 3 ticks.
-  bool reveal(int i) {
+  // Before Build: make sure the control is on screen. Since L3 the Build / Go / Stop row sits under the left
+  // column's scrolling editor (not inside it), so it is visible at once whatever the estimate's rows (S4 with
+  // CUDA's GPU memory rows pushed the old Calculation panel's row out of an 840 px window). Should a later
+  // layout put it inside a scroll area again, the wheel there brings it to the window's middle; the click
+  // follows on a later tick. False while scrolling, at most 3 ticks.
+  bool reveal(int slot) {
+    const auto r = tree_probe_rect(A->window()->global<TreeState>(), slot);
+    const float bottom = A->window()->get_status_y();  // the tab area ends at the status bar
+    if ((r.y >= 0 && r.y + r.h <= bottom) || reveal_ticks >= 3) return true;
+    ++reveal_ticks;
     const float sc = win(A).scale_factor() > 0 ? win(A).scale_factor() : 1.0f;
     const float mid = float(win(A).size().height) / sc / 2;
-    if (probe(i + 1) <= mid || reveal_ticks >= 3) return true;
-    ++reveal_ticks;
-    const slint::LogicalPosition p(slint::Point<float>{probe(i), mid});
+    const slint::LogicalPosition p(slint::Point<float>{r.cx(), mid});
     win(A).dispatch_pointer_move_event(p);
-    win(A).dispatch_pointer_scroll_event(p, 0, mid - probe(i + 1));
+    win(A).dispatch_pointer_scroll_event(p, 0, mid - r.cy());
     win(A).dispatch_pointer_exit_event();
     return false;
   }
@@ -408,7 +411,7 @@ void E2E::build_steps() {
     for (double f : n->action_freq) mixed |= std::abs(f - 1.0 / double(n->action_freq.size())) > 0.02;
     record("e2e-root-strategy",
            cells->row_count() == 169 && in_range > 0 && vb.get_actions()->row_count() >= 2 && mixed,
-           "Browser tab (⌘2) at the root: 169 cells, " + std::to_string(in_range) + " in range, " +
+           "Browser tab (⌘1) at the root: 169 cells, " + std::to_string(in_range) + " in range, " +
                std::to_string(vb.get_actions()->row_count()) + " actions, range frequencies " +
                [&] {
                  std::string s;

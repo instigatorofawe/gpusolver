@@ -32,7 +32,7 @@ using Clock = std::chrono::steady_clock;
 namespace {
 
 constexpr int kTickMs = 20;
-constexpr int kBuild = 10, kGo = 12;          // TreeTab.probe indices (ui/tree_tab.slint), as gate_e2e.cpp
+constexpr int kBuild = tree_slot::kBuild, kGo = tree_slot::kGo;  // tree tab controls (tree_tab.hpp)
 constexpr double kNavPeriodS = 1.0;           // one navigation per second while solving (gui.md §3.6 G-QoS)
 constexpr double kPausedPeriodS = 0.25;       // paused: one every 250 ms
 constexpr double kNavTimeoutS = 3.0;          // a navigation not shown by then is a failure
@@ -205,12 +205,10 @@ struct Perf {
       if (x == A) return true;
     return false;
   }
-  float probe(int i) const {
-    const auto m = A->window()->get_tree_probe();
-    return i < int(m->row_count()) ? *m->row_data(size_t(i)) : -1.0f;
-  }
-  void click_probe(int i) {
-    const slint::LogicalPosition p(slint::Point<float>{probe(i), probe(i + 1)});
+  // A control of the tree tab (TreeState.control-probes, tree_tab.hpp tree_slot).
+  void click_probe(int slot) {
+    const auto r = tree_probe_rect(A->window()->global<TreeState>(), slot);
+    const slint::LogicalPosition p(slint::Point<float>{r.cx(), r.cy()});
     win().dispatch_pointer_move_event(p);
     win().dispatch_pointer_press_event(p, slint::PointerEventButton::Left);
     win().dispatch_pointer_release_event(p, slint::PointerEventButton::Left);
@@ -218,18 +216,21 @@ struct Perf {
   void shortcut(std::string_view id) {
     if (auto c = find_shell_command(id)) chord(win(), c->shortcut);
   }
-  // Tab 1's Calculation panel scrolls. On the Linux box (CUDA adds the GPU memory rows) S4's estimate pushes the
-  // Build / Go / Stop row below the panel's visible area of an 840 px window, and a click there hits nothing.
-  // Before Build, the wheel over the panel brings the row to the window's middle; the click follows on a later
-  // tick (the gate's u3-sizes does the same for the spot editor). False while scrolling, at most 3 ticks.
-  bool reveal(int i) {
+  // Before Build: make sure the control is on screen. Since L3 the Build / Go / Stop row sits under the left
+  // column's scrolling editor (not inside it), so it is visible at once whatever the estimate's rows (S4 with
+  // CUDA's GPU memory rows pushed the old Calculation panel's row out of an 840 px window). Should a later
+  // layout put it inside a scroll area again, the wheel there brings it to the window's middle; the click
+  // follows on a later tick. False while scrolling, at most 3 ticks.
+  bool reveal(int slot) {
+    const auto r = tree_probe_rect(A->window()->global<TreeState>(), slot);
+    const float bottom = A->window()->get_status_y();  // the tab area ends at the status bar
+    if ((r.y >= 0 && r.y + r.h <= bottom) || reveal_ticks >= 3) return true;
+    ++reveal_ticks;
     const float sc = win().scale_factor() > 0 ? win().scale_factor() : 1.0f;
     const float mid = float(win().size().height) / sc / 2;
-    if (probe(i + 1) <= mid || reveal_ticks >= 3) return true;
-    ++reveal_ticks;
-    const slint::LogicalPosition p(slint::Point<float>{probe(i), mid});
+    const slint::LogicalPosition p(slint::Point<float>{r.cx(), mid});
     win().dispatch_pointer_move_event(p);
-    win().dispatch_pointer_scroll_event(p, 0, mid - probe(i + 1));
+    win().dispatch_pointer_scroll_event(p, 0, mid - r.cy());
     win().dispatch_pointer_exit_event();
     return false;
   }

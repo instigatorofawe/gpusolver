@@ -17,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "app.h"
 #include "browser_views.hpp"
@@ -61,7 +62,7 @@ class Document {
   const gs::app::ActionFilter& filter() const { return views_.filter(); }
   BrowserViews& views() { return views_; }  // S2 U4b: the browser's content views
 
-  // ---- Commands (menu bar, toolbar, keys; gui.md §2.12). App-level ids are forwarded to the App.
+  // ---- Commands (menu bar, status bar, tab strip, keys; gui.md §2.12). App-level ids are forwarded to the App.
   void command(std::string_view id);
   MenuState menu_state(std::string_view id) const;
   void refresh_menus();
@@ -80,6 +81,9 @@ class Document {
 
   // ---- Settings changed (AppModel pushed them to the Workspace): redraw what depends on them.
   void apply_settings();
+  // Linux Settings ▸ Theme's radio items from the setting (also after a click that changed nothing: Slint
+  // toggles a clicked checkable item itself).
+  void apply_theme_menu();
 
   bool has_unsaved_solve() const { return ws_ && ws_->job().has_unsaved_solve(); }
   bool solving() const;  // Building, Running or Stopping
@@ -95,6 +99,12 @@ class Document {
   void start_autostart();  // Build, then Go when Ready (--measure / gate / CLI flags)
   void set_status(const std::string& message);
   TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed
+  // L1: where the tab strip drew a tab (window coordinates; the gate clicks it), nullopt before layout.
+  struct TabGeometry {
+    float x = 0, y = 0, width = 0, height = 0;
+  };
+  std::optional<TabGeometry> tab_geometry(gs::app::Tab t) const;
+  std::string connection() const;  // the status bar's "Connected: ..." text
 
  private:
   friend class NavController;            // S2 U4a
@@ -137,7 +147,7 @@ class Document {
   MenuAdapter menus_;
   pk::LineFeed line_;
   std::shared_ptr<slint::VectorModel<slint::SharedString>> log_;
-  std::shared_ptr<slint::VectorModel<InfoRow>> stats_rows_, spot_rows_;
+  std::shared_ptr<slint::VectorModel<InfoRow>> stats_rows_;
   slint::Timer poll_timer_;
   slint::Timer measure_timer_, offscreen_timer_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
@@ -178,7 +188,11 @@ class Document {
     bool valid = false;
     bool operator==(const SparkKey&) const = default;
   };
-  SparkKey toolbar_spark_key_, calc_spark_key_;
+  SparkKey status_spark_key_, calc_spark_key_;
+  // L1: the tab strip's model and geometry, the Linux Settings ▸ Theme submenu.
+  std::shared_ptr<slint::VectorModel<TabEntry>> tabs_;
+  std::vector<TabGeometry> tab_geometry_;
+  std::shared_ptr<slint::VectorModel<MenuEntry>> theme_menu_;
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
   // ---- S2 U4a: browser navigation (history, card picker, typing, busy rule) and the solution-file panels.
   std::unique_ptr<NavController> nav_;

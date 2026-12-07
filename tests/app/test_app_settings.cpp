@@ -13,11 +13,15 @@ using namespace gs::app;
 
 TEST(app_settings_round_trip) {
   Settings s;
-  // UX-2a: Light theme; Classic actions and Standard heat until the layout packages switch the chrome.
-  CHECK(s.appearance.theme == UiTheme::kLight);
+  // No theme picked: the transitional default (Dark until L4 has migrated every screen), not stored. Classic
+  // actions and Standard heat until the layout packages switch the screens.
+  CHECK(!s.appearance.theme.has_value());
+  CHECK(s.appearance.ui_theme() == kDefaultUiTheme);
+  CHECK(kDefaultUiTheme == UiTheme::kDark);
+  CHECK(s.to_json().find("\"theme\"") == std::string::npos);
   CHECK(s.appearance.palette == PalettePreset::kClassic);
   CHECK(s.appearance.heat_palette == HeatScale::Palette::kStandard);
-  s.appearance.theme = UiTheme::kDark;
+  s.appearance.theme = UiTheme::kLight;
   s.appearance.palette = PalettePreset::kColourBlind;
   s.appearance.shading = SizeShading::kRelative;
   s.appearance.palette_overrides["bet:75%"] = *Rgb::from_hex("#112233");
@@ -31,11 +35,13 @@ TEST(app_settings_round_trip) {
   const Settings t = Settings::from_json(s.to_json(), &err);
   CHECK(err.empty());
   CHECK(t == s);
-  // Unknown theme falls back to the Light default.
+  CHECK(t.appearance.ui_theme() == UiTheme::kLight);
+  // An unknown theme counts as not picked.
   const Settings bad_theme = Settings::from_json(R"({"appearance":{"theme":"neon","palette":"classic"}})");
-  CHECK(bad_theme.appearance.theme == UiTheme::kLight);
+  CHECK(!bad_theme.appearance.theme.has_value());
   CHECK(bad_theme.appearance.palette == PalettePreset::kClassic);
-  // Persisted names carry no product name: "light" / "dark", "warm", "red-green".
+  // Persisted names carry no product name: "light" / "dark", "warm", "red-green". A picked theme is stored
+  // even when it equals the default, so a later change of the default leaves that user's choice alone.
   Settings w;
   w.appearance.theme = UiTheme::kDark;
   w.appearance.palette = PalettePreset::kWarm;
@@ -45,14 +51,24 @@ TEST(app_settings_round_trip) {
   CHECK(wj.find("\"palette\": \"warm\"") != std::string::npos);
   CHECK(wj.find("\"heat_palette\": \"red-green\"") != std::string::npos);
   CHECK(Settings::from_json(wj) == w);
-  CHECK(Settings::from_json(R"({"appearance":{"theme":"light"}})").appearance.theme == UiTheme::kLight);
-  // An S2 file (no theme key, heat palette written as "pio") still loads: the old name is an alias.
+  CHECK(Settings::from_json(R"({"schema":"isolver.settings/3","appearance":{"theme":"light"}})").appearance.theme ==
+        UiTheme::kLight);
+  // An S2 file (heat palette written as "pio") still loads: the old name is an alias.
   const Settings s2 = Settings::from_json(
       R"({"schema":"isolver.settings/2","appearance":{"palette":"colour_blind","heat_palette":"pio"}})");
-  CHECK(s2.appearance.theme == UiTheme::kLight);
+  CHECK(!s2.appearance.theme.has_value());
   CHECK(s2.appearance.palette == PalettePreset::kColourBlind);
   CHECK(s2.appearance.heat_palette == HeatScale::Palette::kRedGreen);
   CHECK(s2.to_json().find("\"heat_palette\": \"red-green\"") != std::string::npos);
+  // v2 builds wrote the theme on every save without a way to pick it: a v2 value is not a choice (v2 -> v3).
+  for (const char* v2 : {R"({"schema":"isolver.settings/2","appearance":{"theme":"light","palette":"warm"}})",
+                         R"({"schema":"isolver.settings/2","appearance":{"theme":"dark"}})"}) {
+    const Settings m = Settings::from_json(v2);
+    CHECK(!m.appearance.theme.has_value());
+    CHECK(m.appearance.ui_theme() == kDefaultUiTheme);
+  }
+  CHECK(Settings::from_json(R"({"schema":"isolver.settings/2","appearance":{"palette":"warm"}})").appearance.palette ==
+        PalettePreset::kWarm);
 }
 
 TEST(app_settings_lenient) {
@@ -100,9 +116,9 @@ TEST(app_settings_schema_versions) {
   CHECK_EQ(settings_schema_version("isolver.settings/2"), 2);
   CHECK_EQ(settings_schema_version("isolver.settings/x"), 0);
   CHECK_EQ(settings_schema_version("other/1"), 0);
-  // v1 -> v2: memory_warning given as a percentage becomes a fraction; new keys take their defaults.
+  // v1 -> v3: memory_warning given as a percentage becomes a fraction; new keys take their defaults.
   const std::string v1 = R"({"schema":"isolver.settings/1","solver":{"memory_warning":80,"max_iterations":5}})";
-  CHECK(migrate_settings_json(v1).find("isolver.settings/2") != std::string::npos);
+  CHECK(migrate_settings_json(v1).find("isolver.settings/3") != std::string::npos);
   Settings::LoadInfo info;
   std::string err;
   const Settings s = Settings::from_json(v1, &err, &info);

@@ -45,6 +45,8 @@ enum class FieldKind : uint8_t {
   kThreads,     // integer 0..kMaxThreads (0 = the profile's default)
   kAccuracy,    // >= 0, % of the starting pot (0 = no accuracy stop)
   kIterations,  // integer 0..kMaxIterations (0 = no limit)
+  kBets,        // integer >= 1, or empty = unlimited: Pio's betting cap shown as a bets count (raise cap + 1)
+  kSeconds,     // >= 0, or empty = no limit: stop after this many seconds of solving
 };
 
 struct FieldSpec {
@@ -52,7 +54,7 @@ struct FieldSpec {
   std::string_view label;  // "OOP range" (undo labels: "Edit OOP range")
   FieldKind kind;
 };
-inline constexpr int kNumSetupFields = 37;
+inline constexpr int kNumSetupFields = 43;
 // Upper bounds of the calculation fields (the engine block's int32 threads, Targets' uint32 iterations).
 inline constexpr int kMaxThreads = 1024;
 inline constexpr uint32_t kMaxIterations = 4294967295u;
@@ -83,8 +85,17 @@ std::string format_number(double v);
 // Parses a number field ("1.5", " 2 ", "-" / "" = empty). nullopt when malformed; `empty` set for "".
 std::optional<double> parse_number(std::string_view text, bool* empty = nullptr);
 
+// A street of the game's tree, in order (the tab builds one size box per street and seat from these).
+struct SetupStreet {
+  std::string_view id;     // "flop": the street part of the field ids (size.<id>.<seat>.bet, opt.bets.<id>)
+  std::string_view title;  // "Flop"
+};
+
 class SpotSetup {
  public:
+  // ---- The game's structure, for the tab's generated rows (L3). The HU postflop setup: three streets
+  // (flop, turn, river) and two seats; a preflop or multiway setup answers with its own.
+  static std::span<const SetupStreet> streets();
   // nullopt (with `error`) unless `spot_json` is a JSON object with two players.
   static std::optional<SpotSetup> parse(const std::string& spot_json, std::string* error = nullptr);
   std::string json() const;
@@ -92,6 +103,12 @@ class SpotSetup {
   // ---- Seats in display order (0 = OOP, 1 = IP).
   const std::string& seat_id(int seat) const;  // "BB"
   std::string seat_label(int seat) const;      // "OOP (BB)"
+  std::string seat_role(int seat) const;       // the seat's position name: "OOP", "IP"
+  static std::string seat_key(int seat);       // the seat part of its field ids: "oop" (range.oop, size.flop.oop.bet)
+  // Which of a street box's controls the seat has: a donk bet (OOP leading on turn and river), Don't 3-bet
+  // (the last seat to act).
+  bool has_donk(int seat, int street) const { return seat == 0 && street > 0; }
+  bool has_dont_3bet(int seat) const { return seat == seat_count() - 1; }
   std::vector<int32_t> board() const;
   CardMask board_mask() const;
   double pot() const;
@@ -100,6 +117,10 @@ class SpotSetup {
   double big_blind() const;
   bool engine_syntax() const;  // tree.syntax == "engine"
   std::string range(int seat) const;
+  int seat_count() const { return 2; }  // the HU engine's; the tab builds its rows from this
+  // The first street the tree has: 0 flop, 1 turn, 2 river (from the board; flop when it has none).
+  int start_street() const;
+  bool stacks_differ() const;
 
   // ---- Text fields (setup_fields(), the spot ones; calc.* fields answer "" / an ok check).
   std::string value(std::string_view field) const;
@@ -110,7 +131,11 @@ class SpotSetup {
   std::optional<std::string> apply(std::string_view field, const std::string& text, bool same_sizes = false,
                                    FieldCheck* check = nullptr) const;
 
-  // ---- Toggles: "opt.add_allin" (Pio's Add all-in), "opt.dont_3bet", "opt.cap_limit" (cap mode limit).
+  // ---- Toggles: "opt.add_allin" (Pio's Add all-in), "opt.dont_3bet", "opt.cap_limit" (cap mode limit), and
+  // per street box (L3): "opt.add_allin.<street>.<oop|ip>" (the effective per-seat Add all-in: the street
+  // entry's override over tree.add_allin) and "opt.dont_3bet.<street>" (IP's box; the entry's override over
+  // tree.dont_3bet). Setting a box flag writes the canonical form the engine's normalizer writes (spot.cpp):
+  // a global value plus explicit overrides only where a box differs.
   bool flag(std::string_view id) const;
   std::optional<std::string> set_flag(std::string_view id, bool on) const;
   // ---- Choices: "opt.force_flop" (none | oop_bet | oop_check_ip_bet), "tree.syntax" (pio | engine).
@@ -121,12 +146,24 @@ class SpotSetup {
   std::optional<std::string> swap_ranges() const;               // the <> button
   std::optional<std::string> copy_sizes(int from_seat) const;   // every street's bet / raise sizes
   bool sizes_equal() const;  // both seats have the same bet and raise sizes on every street
+  std::optional<std::string> clear_sizes() const;              // every bet, raise and donk size emptied
+  // Pio's "change only betting structure when loading": this spot with `other`'s tree block (seat ids of its
+  // size entries and edits mapped by position, OOP to OOP and IP to IP); ranges, board, pot, stacks and the
+  // game stay. nullopt when `other` has no tree.
+  std::optional<std::string> with_tree_of(const SpotSetup& other) const;
+  // The tree edits (E8) by kind: add_size, remove_action and the others (replace_sizes, raise_cap).
+  struct EditCounts {
+    int added = 0, removed = 0, other = 0;
+  };
+  EditCounts edit_counts() const;
   std::optional<std::string> with_range(int seat, const std::string& text) const;  // unchecked text
 
   // The field a check_spot diagnostic pointer names ("" when none: the tab lists it on its own).
   std::string field_for_pointer(std::string_view pointer) const;
 
  private:
+  // Every box's effective Add all-in ([street][seat], flop..river, OOP / IP).
+  std::array<std::array<bool, 2>, 3> add_allin_boxes() const;
   struct Impl;
   std::shared_ptr<const Impl> impl_;
 };

@@ -56,6 +56,14 @@ constexpr std::array<FieldSpec, kNumSetupFields> kFields = {{
     {"calc.threads", "Threads", K::kThreads},                           // 34
     {"calc.accuracy", "Accuracy", K::kAccuracy},                        // 35
     {"calc.max_iter", "Max Iterations", K::kIterations},                // 36
+    // L3 (Pio-familiar tree tab): one effective stack, the betting cap as bets per street, merging in %, and
+    // the stop-after-seconds target.
+    {"stack.eff", "Effective Stacks", K::kChips},                       // 37
+    {"opt.bets.flop", "Flop Betting Cap", K::kBets},                    // 38
+    {"opt.bets.turn", "Turn Betting Cap", K::kBets},                    // 39
+    {"opt.bets.river", "River Betting Cap", K::kBets},                  // 40
+    {"opt.merging_pct", "Merging Threshold", K::kNumber},               // 41
+    {"calc.max_seconds", "Stop After Seconds", K::kSeconds},            // 42
 }};
 
 constexpr std::array<std::string_view, 3> kStreets = {"flop", "turn", "river"};
@@ -101,6 +109,31 @@ std::optional<SizeRef> size_ref(std::string_view id) {
   if (r.seat < 0 || (kind != "bet" && kind != "raise")) return std::nullopt;
   r.raise = kind == "raise";
   return r;
+}
+
+// "opt.add_allin.<street>.<oop|ip>" -> {street, seat}; "opt.dont_3bet.<street>" -> {street, 1}.
+std::optional<std::pair<int, int>> box_flag(std::string_view id) {
+  if (id.starts_with("opt.add_allin.")) {
+    const std::string_view rest = id.substr(14);
+    const size_t d = rest.find('.');
+    if (d == std::string_view::npos) return std::nullopt;
+    const int st = street_index(rest.substr(0, d));
+    const std::string_view seat = rest.substr(d + 1);
+    if (st < 0 || (seat != "oop" && seat != "ip")) return std::nullopt;
+    return std::pair{st, seat == "oop" ? 0 : 1};
+  }
+  if (id.starts_with("opt.dont_3bet.")) {
+    const int st = street_index(id.substr(14));
+    if (st < 0) return std::nullopt;
+    return std::pair{st, 1};
+  }
+  return std::nullopt;
+}
+
+// A percentage shown for a stored fraction (merging 0.1 -> "10"), rounded off binary noise.
+std::string percent_text(double fraction) {
+  const double v = std::round(fraction * 100.0 * 1e9) / 1e9;
+  return format_number(v);
 }
 
 std::string json_number_text(const Json& v) {
@@ -221,8 +254,8 @@ std::pair<int32_t, int32_t> range_error_span(std::string_view text, std::string_
 
 std::string edit_label(std::string_view field) {
   if (const FieldSpec* f = find_field(field)) return "Edit " + std::string(f->label);
-  if (field == "opt.add_allin") return "Toggle Add All-in";
-  if (field == "opt.dont_3bet") return "Toggle Don't 3-bet";
+  if (field.starts_with("opt.add_allin")) return "Toggle Add All-in";
+  if (field.starts_with("opt.dont_3bet")) return "Toggle Don't 3-bet";
   if (field == "opt.cap_limit") return "Change Cap Mode";
   if (field == "opt.force_flop") return "Change Force Flop Actions";
   if (field == "tree.syntax") return "Change Size Syntax";
@@ -307,12 +340,58 @@ void put_size(Json& j, const std::array<std::string, 2>& ids, const SizeRef& r, 
     arr.push_back(e);
 }
 
+// Per street (flop, turn, river) and seat (0 OOP, 1 IP): Add all-in on in that box.
+using AddAllinBoxes = std::array<std::array<bool, 2>, 3>;
+
+// Writes the boxes' Add all-in values in the canonical form the engine's normalizer writes (spot.cpp): the
+// global tree.add_allin object (it holds the "only below % of the pot" limit) is the default and a street
+// entry states add_allin only where its box differs. The global is created when a box is on and kept while it
+// exists; with drop_unused it goes when no box is on and it holds no limit. Every street from `first` on gets
+// an entry for each seat, so an override has somewhere to live.
+void write_add_allin(Json& j, const std::array<std::string, 2>& ids, const AddAllinBoxes& eff, int first,
+                     bool drop_unused) {
+  for (int st = first; st < 3; ++st)
+    for (int seat = 0; seat < 2; ++seat) {
+      bool has = false;
+      const Json& tr = j["tree"];
+      if (tr.contains("sizes") && tr["sizes"].is_object()) {
+        const auto a = tr["sizes"].find(std::string(kStreets[size_t(st)]));
+        if (a != tr["sizes"].end() && a->is_array())
+          for (const auto& e : *a) has = has || (e.is_object() && e.value("seat", std::string()) == ids[size_t(seat)]);
+      }
+      if (!has) put_size(j, ids, SizeRef{st, seat, false, false}, "");
+    }
+  Json& tr = j["tree"];
+  bool any = false;
+  for (int st = first; st < 3; ++st) any = any || eff[size_t(st)][0] || eff[size_t(st)][1];
+  bool g = tr.contains("add_allin") && tr["add_allin"].is_object();
+  if (any && !g) {
+    tr["add_allin"] = Json{{"max_pot_pct", nullptr}};
+    g = true;
+  } else if (!any && g && drop_unused && tr["add_allin"].value("max_pot_pct", Json(nullptr)).is_null()) {
+    tr["add_allin"] = nullptr;
+    g = false;
+  }
+  for (int st = 0; st < 3; ++st)
+    for (auto& e : tr["sizes"][std::string(kStreets[size_t(st)])]) {
+      if (!e.is_object()) continue;
+      const std::string sid = e.value("seat", std::string());
+      const int seat = sid == ids[0] ? 0 : sid == ids[1] ? 1 : -1;
+      if (seat < 0) continue;
+      if (eff[size_t(st)][size_t(seat)] == g)
+        e.erase("add_allin");
+      else
+        e["add_allin"] = eff[size_t(st)][size_t(seat)];
+    }
+}
+
 FieldCheck number_check(FieldKind k, const std::string& text) {
   FieldCheck c;
   bool empty = false;
   const auto v = parse_number(text, &empty);
   const bool optional = k == K::kOptChips || k == K::kOptPercent || k == K::kOptNumber || k == K::kNumber ||
-                        k == K::kCount || k == K::kThreads || k == K::kIterations;
+                        k == K::kCount || k == K::kThreads || k == K::kIterations || k == K::kBets ||
+                        k == K::kSeconds;
   if (empty) {
     if (optional) {
       c.state = FieldState::kEmpty;
@@ -346,6 +425,10 @@ FieldCheck number_check(FieldKind k, const std::string& text) {
       break;
     case K::kCount:
       if (*v < 0 || !integral) fail("must be a whole number, 0 or more");
+      break;
+    case K::kBets:  // the opening bet counts: 1 bet = no raise
+      if (*v < 1 || !integral) fail("must be a whole number, 1 or more");
+      else if (*v > 1001) fail("at most 1001 bets");
       break;
     case K::kThreads:  // the engine's thread count is an int32; more than kMaxThreads is a typo
       if (*v < 0 || !integral) fail("must be a whole number, 0 or more");
@@ -403,8 +486,15 @@ std::string SpotSetup::json() const { return impl_->j.dump(); }
 
 const std::string& SpotSetup::seat_id(int seat) const { return impl_->ids[size_t(seat & 1)]; }
 
-std::string SpotSetup::seat_label(int seat) const {
-  return std::string(seat == 0 ? "OOP" : "IP") + " (" + seat_id(seat) + ")";
+std::string SpotSetup::seat_label(int seat) const { return seat_role(seat) + " (" + seat_id(seat) + ")"; }
+
+std::string SpotSetup::seat_role(int seat) const { return impl_->roles[size_t(seat & 1)]; }
+
+std::string SpotSetup::seat_key(int seat) { return seat == 0 ? "oop" : "ip"; }
+
+std::span<const SetupStreet> SpotSetup::streets() {
+  static constexpr std::array<SetupStreet, 3> kAll = {{{"flop", "Flop"}, {"turn", "Turn"}, {"river", "River"}}};
+  return kAll;
 }
 
 std::vector<int32_t> SpotSetup::board() const {
@@ -489,6 +579,20 @@ std::string SpotSetup::value(std::string_view field) const {
     return s.empty() ? "0" : s;
   }
   if (field == "opt.min_bet") return json_number_text(t.value("min_bet", Json()));
+  if (field == "stack.eff") {
+    if (m.j["players"][0].value("stack", Json()).is_null()) return "";
+    return format_number(std::min(stack(0), stack(1)));
+  }
+  if (field.starts_with("opt.bets.")) {
+    const int st = street_index(field.substr(9));
+    const Json cap = t.value("raise_cap", Json());
+    if (st < 0 || !cap.is_array() || size_t(st) >= cap.size() || !cap[size_t(st)].is_number()) return "";
+    return std::to_string(cap[size_t(st)].get<int64_t>() + 1);
+  }
+  if (field == "opt.merging_pct") {
+    const Json v = t.value("merging", Json());
+    return v.is_number() ? percent_text(v.get<double>()) : "0";
+  }
   if (field == "opt.one_size.bet" || field == "opt.one_size.raise") {
     const Json o = t.value("one_size_after_raise", Json());
     return o.is_object() ? o.value(field == "opt.one_size.bet" ? "bet" : "raise", std::string()) : "";
@@ -570,9 +674,9 @@ FieldCheck SpotSetup::check(std::string_view field, const std::string& text) con
       }
       c.tip = "Engine form: " + p.normalized;
       if (pio && raise && t.find('c') != std::string::npos)
-        c.tip += "\nPio's `c` on a raise is read as chips added over the call (engine Nc); see gui.md §2.14 item 12";
+        c.tip += "\nOn a raise, Nc means N chips added over the call";
       if (pio)
-        c.tip += "\nPio syntax: 33 = 33% pot, 20c chips, 3x raise multiple, e geometric, a all-in";
+        c.tip += "\nSizes: 33 = 33% of the pot, 20c = 20 chips, 3x = three times the bet, e = geometric, a = all-in";
       return c;
     }
     case K::kAccuracy: {
@@ -592,6 +696,21 @@ FieldCheck SpotSetup::check(std::string_view field, const std::string& text) con
         }
         if (field == "opt.raise_cap.flop" || field == "opt.raise_cap.turn" || field == "opt.raise_cap.river")
           if (c.state == FieldState::kEmpty) c.summary = "no cap";
+        if (field == "stack.eff") {
+          if (const auto v = parse_number(text); v && big_blind() > 0)
+            c.summary = NumberFormat::fixed(*v / big_blind(), 1) + " bb";
+          if (stacks_differ())
+            c.summary += std::string(c.summary.empty() ? "" : "; ") + "the seats' stacks differ (More)";
+          c.tip = "One stack for every seat; per-seat stacks are under More (iSolver)";
+        }
+        if (field.starts_with("opt.bets.")) {
+          c.tip = "Bets allowed on this street, the opening bet included (2 = bet and one raise); empty = no "
+                  "limit. Stored as a raise cap of one less";
+          if (c.state == FieldState::kEmpty) c.summary = "no cap";
+        }
+        if (field == "opt.merging_pct")
+          c.tip = "Sizes closer together than this share of the pot are merged into the larger one (0 = off)";
+        if (field == "calc.max_seconds" && c.state == FieldState::kEmpty) c.summary = "no time limit";
       }
       return c;
   }
@@ -639,6 +758,16 @@ std::optional<std::string> SpotSetup::apply(std::string_view field, const std::s
     }
   } else if (field == "stack.oop" || field == "stack.ip") {
     j["players"][size_t(m.player[field == "stack.oop" ? 0 : 1])]["stack"] = number_json(*num);
+  } else if (field == "stack.eff") {
+    for (auto& p : j["players"]) p["stack"] = number_json(*num);
+  } else if (field.starts_with("opt.bets.")) {
+    const int st = street_index(field.substr(9));
+    Json& cap = tree()["raise_cap"];
+    if (!cap.is_array() || cap.size() != 3) cap = Json::array({nullptr, nullptr, nullptr});
+    cap[size_t(st)] = empty ? Json(nullptr) : Json(int64_t(*num) - 1);
+    if (cap[0].is_null() && cap[1].is_null() && cap[2].is_null()) cap = nullptr;
+  } else if (field == "opt.merging_pct") {
+    tree()["merging"] = empty ? Json(0) : number_json(std::round(*num / 100.0 * 1e12) / 1e12);
   } else if (field == "bb") {
     j["game"]["bb"] = number_json(*num);
   } else if (field == "rake.pct" || field == "rake.cap") {
@@ -658,9 +787,13 @@ std::optional<std::string> SpotSetup::apply(std::string_view field, const std::s
   } else if (field == "opt.allin_threshold") {
     tree()["allin_threshold_pct_stack"] = empty ? Json(nullptr) : number_json(*num);
   } else if (field == "opt.add_allin_max_pot") {
+    // The limit lives in the global add_allin object; creating that object must not turn any box on, so the
+    // boxes' effective values are written back canonically around it.
+    const AddAllinBoxes eff = add_allin_boxes();
     Json& a = tree()["add_allin"];
-    if (!a.is_object()) a = Json::object();  // a limit turns Add all-in on
+    if (!a.is_object()) a = Json{{"max_pot_pct", nullptr}};
     a["max_pot_pct"] = empty ? Json(nullptr) : number_json(*num);
+    write_add_allin(j, m.ids, eff, start_street(), /*drop_unused=*/true);
   } else if (field == "opt.merging") {
     tree()["merging"] = empty ? Json(0) : number_json(*num);
   } else if (field.starts_with("opt.raise_cap.")) {
@@ -686,8 +819,30 @@ std::optional<std::string> SpotSetup::apply(std::string_view field, const std::s
   return j.dump();
 }
 
+int SpotSetup::start_street() const {
+  const size_t n = board().size();
+  return n >= 3 && n <= 5 ? int(n) - 3 : 0;
+}
+
+bool SpotSetup::stacks_differ() const { return stack(0) != stack(1); }
+
+std::array<std::array<bool, 2>, 3> SpotSetup::add_allin_boxes() const {
+  std::array<std::array<bool, 2>, 3> eff{};
+  for (int st = 0; st < 3; ++st)
+    for (int seat = 0; seat < 2; ++seat)
+      eff[size_t(st)][size_t(seat)] = flag("opt.add_allin." + std::string(kStreets[size_t(st)]) + (seat ? ".ip" : ".oop"));
+  return eff;
+}
+
 bool SpotSetup::flag(std::string_view id) const {
   const Json& t = impl_->tree();
+  if (const auto b = box_flag(id)) {
+    const Json* e = impl_->size_entry(b->first, b->second);
+    const bool is_add = id.starts_with("opt.add_allin.");
+    const char* key = is_add ? "add_allin" : "dont_3bet";
+    if (e && e->contains(key) && (*e)[key].is_boolean()) return (*e)[key].get<bool>();
+    return is_add ? t.contains("add_allin") && t["add_allin"].is_object() : t.value("dont_3bet", false);
+  }
   if (id == "opt.add_allin") return t.contains("add_allin") && t["add_allin"].is_object();
   if (id == "opt.dont_3bet") return t.value("dont_3bet", false);
   if (id == "opt.cap_limit") return t.value("cap_mode", std::string("nl")) == "limit";
@@ -698,6 +853,40 @@ std::optional<std::string> SpotSetup::set_flag(std::string_view id, bool on) con
   Json j = impl_->j;
   Json& t = j["tree"];
   if (!t.is_object()) return std::nullopt;
+  if (const auto b = box_flag(id)) {
+    // The effective values of every box, this one changed, written back canonically.
+    const bool is_add = id.starts_with("opt.add_allin.");
+    if (is_add) {
+      AddAllinBoxes eff = add_allin_boxes();
+      eff[size_t(b->first)][size_t(b->second)] = on;
+      write_add_allin(j, impl_->ids, eff, start_street(), /*drop_unused=*/false);
+      return j.dump();
+    }
+    std::array<bool, 3> eff{};
+    for (int st = 0; st < 3; ++st) eff[size_t(st)] = flag("opt.dont_3bet." + std::string(kStreets[size_t(st)]));
+    eff[size_t(b->first)] = on;
+    const int first = start_street();
+    Json& sizes = t["sizes"];
+    if (!sizes.is_object()) sizes = Json::object();
+    // A street the tree has gets an entry for each seat, so an override has somewhere to live.
+    for (int st = first; st < 3; ++st)
+      for (int seat = 0; seat < 2; ++seat)
+        if (!SpotSetup::parse(j.dump())->impl_->size_entry(st, seat)) {
+          SizeRef r{st, seat, false, false};
+          put_size(j, impl_->ids, r, "");
+        }
+    Json& tr = j["tree"];
+    bool all = true;
+    for (int st = first; st < 3; ++st) all = all && eff[size_t(st)];
+    tr["dont_3bet"] = all;
+    for (int st = 0; st < 3; ++st)
+      for (auto& e : tr["sizes"][std::string(kStreets[size_t(st)])]) {
+        if (!e.is_object()) continue;
+        e.erase("dont_3bet");
+        if (!all && e.value("seat", std::string()) == impl_->ids[1] && eff[size_t(st)]) e["dont_3bet"] = true;
+      }
+    return j.dump();
+  }
   if (id == "opt.add_allin") {
     if (on == flag(id)) return j.dump();
     t["add_allin"] = on ? Json{{"max_pot_pct", nullptr}} : Json(nullptr);
@@ -769,6 +958,56 @@ bool SpotSetup::sizes_equal() const {
   return true;
 }
 
+std::optional<std::string> SpotSetup::clear_sizes() const {
+  Json j = impl_->j;
+  for (int st = 0; st < 3; ++st) {
+    for (int seat = 0; seat < 2; ++seat)
+      for (bool raise : {false, true})
+        if (impl_->size_entry(st, seat)) put_size(j, impl_->ids, SizeRef{st, seat, raise, false}, "");
+    if (st > 0 && !impl_->size_text(SizeRef{st, -1, false, true}).empty())
+      put_size(j, impl_->ids, SizeRef{st, -1, false, true}, "");
+  }
+  return j.dump();
+}
+
+std::optional<std::string> SpotSetup::with_tree_of(const SpotSetup& other) const {
+  const auto it = other.impl_->j.find("tree");
+  if (it == other.impl_->j.end() || !it->is_object()) return std::nullopt;
+  Json t = *it;
+  auto map_seat = [&](Json& holder) {
+    if (!holder.is_object() || !holder.contains("seat") || !holder["seat"].is_string()) return;
+    const std::string sid = holder["seat"].get<std::string>();
+    for (int s = 0; s < 2; ++s)
+      if (sid == other.seat_id(s)) {
+        holder["seat"] = seat_id(s);
+        return;
+      }
+  };
+  if (t.contains("sizes") && t["sizes"].is_object())
+    for (const auto& st : kStreets)
+      if (t["sizes"].contains(std::string(st)) && t["sizes"][std::string(st)].is_array())
+        for (auto& e : t["sizes"][std::string(st)]) map_seat(e);
+  if (t.contains("edits") && t["edits"].is_array())
+    for (auto& e : t["edits"]) map_seat(e);
+  Json j = impl_->j;
+  j["tree"] = t;
+  return j.dump();
+}
+
+SpotSetup::EditCounts SpotSetup::edit_counts() const {
+  EditCounts c;
+  const Json& t = impl_->tree();
+  const auto it = t.find("edits");
+  if (it == t.end() || !it->is_array()) return c;
+  for (const auto& e : *it) {
+    const std::string op = e.is_object() ? e.value("op", std::string()) : std::string();
+    if (op == "add_size") ++c.added;
+    else if (op == "remove_action") ++c.removed;
+    else ++c.other;
+  }
+  return c;
+}
+
 std::string SpotSetup::field_for_pointer(std::string_view p) const {
   auto seat_of = [&](std::string_view id) -> int {
     for (int s = 0; s < 2; ++s)
@@ -821,10 +1060,10 @@ std::string SpotSetup::field_for_pointer(std::string_view p) const {
   if (p.starts_with("/tree/add_allin/")) return "opt.add_allin_max_pot";
   if (p == "/tree/add_allin_spr") return "opt.add_allin_spr";
   if (p == "/tree/force_allin_spr") return "opt.force_allin_spr";
-  if (p == "/tree/merging") return "opt.merging";
-  if (p.starts_with("/tree/raise_cap")) {
+  if (p == "/tree/merging") return "opt.merging_pct";
+  if (p.starts_with("/tree/raise_cap")) {  // shown as the betting cap's bets per street (L3)
     const std::string_view i = p.size() > 16 ? p.substr(16) : std::string_view();
-    return i == "1" ? "opt.raise_cap.turn" : i == "2" ? "opt.raise_cap.river" : "opt.raise_cap.flop";
+    return i == "1" ? "opt.bets.turn" : i == "2" ? "opt.bets.river" : "opt.bets.flop";
   }
   if (p == "/tree/min_bet") return "opt.min_bet";
   if (p == "/tree/one_size_after_raise/bet") return "opt.one_size.bet";

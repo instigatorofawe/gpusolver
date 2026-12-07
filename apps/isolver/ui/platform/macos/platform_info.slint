@@ -1,0 +1,7 @@
+// macOS: what the shared .slint files need to know about the platform (L1 shell). The document window's menu
+// bar uses it for the items macOS places itself: the app menu takes Settings... (role item) and the bar has
+// a Window menu; elsewhere the in-window bar has a Settings menu instead (docs/design/gui.md §2.12).
+// Selected through CMake's @shell-platform library path; platform/other has the Linux / Windows values.
+export global PlatformInfo {
+    out property <bool> macos: true;
+}

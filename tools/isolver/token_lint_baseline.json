@@ -83,10 +83,7 @@
       "layout_px": 2
     },
     "apps/isolver/ui/document_window.slint": {
-      "color": 1,
-      "color_scheme": 1,
-      "font": 1,
-      "layout_px": 25
+      "layout_px": 5
     },
     "apps/isolver/ui/files/solution_panels.slint": {
       "color": 6,
@@ -98,10 +95,6 @@
       "color_scheme": 3,
       "font": 1,
       "layout_px": 122
-    },
-    "apps/isolver/ui/log_pane.slint": {
-      "font": 1,
-      "layout_px": 17
     },
     "apps/isolver/ui/numbers_window.slint": {
       "color_scheme": 1,
@@ -130,19 +123,6 @@
       "color": 2,
       "font": 8,
       "layout_px": 68
-    },
-    "apps/isolver/ui/tree/tree_state.slint": {
-      "color": 12
-    },
-    "apps/isolver/ui/tree/tree_widgets.slint": {
-      "color": 3,
-      "font": 2,
-      "layout_px": 9
-    },
-    "apps/isolver/ui/tree_tab.slint": {
-      "color": 1,
-      "font": 2,
-      "layout_px": 113
     }
   }
 }

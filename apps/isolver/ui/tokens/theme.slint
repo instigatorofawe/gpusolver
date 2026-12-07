@@ -31,6 +31,9 @@ export global Surface {
     out property <color> raised: ThemeState.dark ? Prim.n900 : Prim.n0;
     out property <color> sunken: ThemeState.dark ? Prim.n975 : Prim.n0;
     out property <color> control: ThemeState.dark ? Prim.n850 : Prim.n150;
+    // L3: the dimming behind an in-window modal sheet, and a sheet's drop shadow.
+    out property <color> scrim: Prim.n1000.with-alpha(Prim.overlay);
+    out property <color> shadow: Prim.n1000.with-alpha(Prim.overlay);
 }
 
 export global Ink {
@@ -53,6 +56,10 @@ export global Accent {
 
 export global Status {
     out property <color> danger: ThemeState.dark ? Prim.red-300 : Prim.red-600;
+    // Background of a warning bar (the stale-tree bar under the tab strip, L1); text on it is Ink.primary.
+    out property <color> warning-surface: ThemeState.dark ? Prim.amber-900 : Prim.amber-50;
+    // L3: validation warnings (a field the engine accepts with a note), amber in both themes.
+    out property <color> warning: ThemeState.dark ? Prim.amber : Prim.amber-700;
 }
 
 export global GridColors {
@@ -148,6 +155,8 @@ export global Opacity {
     out property <float> dimmed: Prim.dimmed;
     out property <float> disabled: Prim.disabled;
     out property <float> overlay: Prim.overlay;
+    // L3: a group that does not apply (a street box before the board's street); its controls stay readable.
+    out property <float> inactive: Prim.inactive;
 }
 
 // Per-action colour pair: fill + computed WCAG label ink (black unless white has higher contrast).

@@ -112,6 +112,12 @@ std::string migrate_settings_json(const std::string& text) {
       }
     v = 2;
   }
+  // 2 -> 3: v2 builds wrote "appearance.theme" on every save although no screen let the user pick it (the
+  // value was always the default); v3 stores it only once picked, so a v2 value is not a choice: drop it.
+  if (v == 2) {
+    if (auto a = j.find("appearance"); a != j.end() && a->is_object()) a->erase("theme");
+    v = 3;
+  }
   j["schema"] = kSchemaPrefix + std::to_string(v);
   return j.dump();
 }
@@ -122,8 +128,7 @@ std::string Settings::to_json() const {
   json j = {
       {"schema", kSchemaPrefix + std::to_string(kSettingsVersion)},
       {"appearance",
-       {{"theme", enum_name(appearance.theme, kThemes)},
-        {"palette", enum_name(appearance.palette, kPresets)},
+       {{"palette", enum_name(appearance.palette, kPresets)},
         {"shading", enum_name(appearance.shading, kShading)},
         {"band_order", enum_name(appearance.band_order, kBandOrder)},
         {"fill_by_weight", appearance.fill_by_weight},
@@ -155,6 +160,7 @@ std::string Settings::to_json() const {
        {{"vertical_browsing_ctrl", shortcuts.vertical_browsing_ctrl},
         {"number_keys_take_actions", shortcuts.number_keys_take_actions}}},
   };
+  if (appearance.theme) j["appearance"]["theme"] = enum_name(*appearance.theme, kThemes);
   return j.dump(2) + "\n";
 }
 
@@ -179,7 +185,9 @@ Settings Settings::from_json(const std::string& text, std::string* error, LoadIn
   if (version > 0 && version < kSettingsVersion) j = json::parse(migrate_settings_json(j.dump()));
 
   const json& a = section(j, "appearance");
-  read_enum(a, "theme", s.appearance.theme, kThemes);
+  if (const auto it = a.find("theme"); it != a.end() && it->is_string())  // absent or unknown: not picked
+    for (size_t i = 0; i < kThemes.size(); ++i)
+      if (*it == kThemes[i]) s.appearance.theme = UiTheme(i);
   read_enum(a, "palette", s.appearance.palette, kPresets);
   read_enum(a, "shading", s.appearance.shading, kShading);
   read_enum(a, "band_order", s.appearance.band_order, kBandOrder);

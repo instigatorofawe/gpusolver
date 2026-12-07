@@ -24,6 +24,7 @@
 #include "gate.hpp"
 #include "gate_e2e.hpp"
 #include "gate_perf.hpp"
+#include "tree_tab.hpp"
 
 #if defined(_WIN32)
 #include <process.h>
@@ -291,6 +292,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "isolver-gui: warning: --perf-tab is ignored without --perf-idle\n");
   try {
     if (gallery) return run_gallery(o.auto_quit_s, o.snapshot);
+    isolver::set_tree_probes_enabled(!gate_dir.empty() || !e2e_dir.empty() || !perf_dir.empty());
     if (!gate_dir.empty()) {
       fs::create_directories(gate_dir);
       gate_dir = fs::absolute(gate_dir)
