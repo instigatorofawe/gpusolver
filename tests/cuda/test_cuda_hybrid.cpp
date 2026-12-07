@@ -210,6 +210,7 @@ TEST(cuda_hybrid_strategy_reads_copy_only_their_rows) {
 TEST(cuda_hybrid_reads_between_iterations_change_nothing) {
   reads_between_iterations_change_nothing<CudaHybrid>(MakeCuda{});
 }
+TEST(cuda_hybrid_concurrent_strategy_reads) { concurrent_strategy_reads<CudaHybrid>(MakeCuda{}); }
 
 TEST(cuda_hybrid_half_syncs) {
   // Per-half shard syncs (gpu_device.hpp), with evaluations on the CPU path (gpu_evaluation off): a best

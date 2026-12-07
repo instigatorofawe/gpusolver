@@ -20,6 +20,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -1135,6 +1136,50 @@ void reads_between_iterations_change_nothing(Make make = {}) {
   CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
   CHECK(a->exploitability() == b->exploitability());
   std::printf("    %zu instance reads between 6 iterations: solve and answers bitwise\n", reads);
+}
+
+// Strategy reads from several threads at once, between iterations (Solver's contract: no training meanwhile).
+// Each thread reads every instance in its own order, so row copies, the kRowSyncLimit fallback (both halves)
+// and, in the second round, a forced whole sync (arena()) overlap other threads' reads of rows already copied:
+// read_instance's shared lock (hybrid_solver_impl.hpp) makes a whole-half copy wait for them. Every answer
+// equals the one after a forced whole sync, bitwise, and the solve continues bitwise as an unread one. Under
+// ThreadSanitizer the overlap is reported as a data race without the lock.
+template <class H, class Make = Construct<H>>
+void concurrent_strategy_reads(Make make = {}) {
+  const ReadSpot sp;
+  auto a = make(sp.tree, sp.board, sp.hands, hyb_opts(true, ReadSpot::kFraction, 4));
+  auto b = make(sp.tree, sp.board, sp.hands, hyb_opts(true, ReadSpot::kFraction, 4));
+  CHECK(a->gpu_enabled());
+  const std::vector<NodeRef> inst = a->decision_instances();
+  const size_t n = inst.size();
+  constexpr int kThreads = 4;
+  std::array<size_t, kThreads> bad{};
+  for (int round = 0; round < 2; ++round) {
+    a->iterate(2);
+    b->iterate(2);
+    (void)b->arena();
+    std::vector<StrategyRead> want(n);
+    for (size_t i = 0; i < n; ++i) want[i] = read_strategies(*b, inst[i]);
+    std::vector<std::thread> th;
+    for (int t = 0; t < kThreads; ++t) {
+      th.emplace_back([&, t] {
+        // Thread t starts at its own quarter; odd threads walk backwards.
+        const size_t start = n * size_t(t) / kThreads;
+        for (size_t k = 0; k < n; ++k) {
+          if (round == 1 && t == 0 && k == 256) (void)a->arena();
+          const size_t i = t % 2 ? (start + n - k) % n : (start + k) % n;
+          if (!(read_strategies(*a, inst[i]) == want[i])) ++bad[size_t(t)];
+        }
+      });
+    }
+    for (std::thread& x : th) x.join();
+  }
+  size_t wrong = 0;
+  for (const size_t x : bad) wrong += x;
+  CHECK_EQ(wrong, size_t(0));
+  CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+  CHECK(a->exploitability() == b->exploitability());
+  std::printf("    %d threads x %zu instances, 2 rounds: answers bitwise\n", kThreads, n);
 }
 
 }  // namespace gs::test::hybrid_suite

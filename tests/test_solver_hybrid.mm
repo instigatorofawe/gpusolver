@@ -46,6 +46,7 @@ TEST(solver_hybrid_continuation_across_backends) { continuation_across_backends<
 // Live strategy reads (docs/design/eng_hybrid_query_copy.md): unified memory, nothing to copy; reads between
 // iterations change neither the solve nor the answers (the counted row syncs: hybrid_host_* and cuda_hybrid_*).
 TEST(solver_hybrid_reads_between_iterations_change_nothing) { reads_between_iterations_change_nothing<HybridSolver>(); }
+TEST(solver_hybrid_concurrent_strategy_reads) { concurrent_strategy_reads<HybridSolver>(); }
 
 TEST(solver_hybrid_iterate_reuses_resources) {
   // After a warm-up iteration: no heap allocation on our side and no growth of the device's allocations

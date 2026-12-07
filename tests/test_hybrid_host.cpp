@@ -492,6 +492,10 @@ TEST(hybrid_host_reads_between_iterations_change_nothing) {
   hybrid_suite::reads_between_iterations_change_nothing<HostHybrid<HostDevice>>();
   hybrid_suite::reads_between_iterations_change_nothing<HostHybrid<ResidentHostDevice>>();
 }
+TEST(hybrid_host_concurrent_strategy_reads) {
+  hybrid_suite::concurrent_strategy_reads<HostHybrid<HostDevice>>();
+  hybrid_suite::concurrent_strategy_reads<HostHybrid<ResidentHostDevice>>();
+}
 
 TEST(hybrid_host_device_evaluation_full_offload_is_cpu_bitwise) {
   // Every river board on the device and one CPU river segment: the device's evaluation sums the boards in the
