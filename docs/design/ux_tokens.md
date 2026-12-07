@@ -77,6 +77,7 @@ Data colours (action presets, heat ramps, suits) stay in C++ (`src/app/palette.c
 | `Border.field` | `#7A7A7A` | `#5A5A5A` | text field edges |
 | `Accent.base` | `#0078D7` | `#4C8DFF` | primary button, selection, pinned outline |
 | `Accent.focus` | `#0078D7` | `#FFD54A` | keyboard focus ring |
+| `Accent.selection` | `#1F8A3A` | `#5FD47A` | ring outside a selected action box (Browser follow-up; 3.9:1 on `#F0F0F0`, 8.9:1 on `#1E1E1E`) |
 | `Status.danger` | `#C42B1C` | `#FF8A80` | validation errors, danger buttons |
 | `Status.warning` | `#8A6100` | `#FFD54A` | L3: warning text and the amber underline of a field accepted with a note (4.9:1 on `#F0F0F0`) |
 | `Status.warning-surface` | `#FFF4CE` | `#5A4A1E` | L1: background of a warning bar (the stale-tree bar); text on it is `Ink.primary` |

@@ -215,7 +215,7 @@ compact Go / Stop. The performance profile moves to the tree tab and Solver ▸ 
 | Select data to display | middle column x 47–74%, ~95 px | two rows: `Strategy`, `Strategy+EV`, `OOP:` `Range` `Equity` `EV`; `Strategy+React`, `Compare`, `IP:` `Range` `Equity` `EV` (the player rows come from the seat list, §1.3). EQR (ours) in View ▸, and as a third row only if wanted on screen. `Blockers` in v0.3. ⌥⌘1–7 stay, mapped to the same modes |
 | Options | ~100 px | refresh on new selection (our refresh-on-hover setting, inverted), square size ∝ weight, normalize squares, bar width ∝ weight (C6 weight modes; none on by default), two rows of suit toggles |
 | Graph | ~250 px | U7's equity / EV distribution with legend values and show checkboxes; until U7 it shows today's NODE values (combos, EV, Eq, EQR per seat, `values @ it N`, Refresh) |
-| Combo tiles | ~260 px | every combo of the hovered class at once (Strategy: bands + per-action frequency; Strategy+EV: per-action EV; value views: heat): suited 2x2, pairs 3x2, offsuit 4x3 from the app core, tiles shrink to fit (no paging; user decision at the L2 + L4 integration); ⌥ freezes (ours) |
+| Combo tiles | ~260 px | every combo of the hovered class at once (Strategy: bands + per-action frequency; Strategy+EV: per-action EV; value views: heat): suited 2x2, pairs 3x2, offsuit 3x4 (3 wide, 4 high, as Pio; Browser follow-up) from the app core, tiles shrink to fit (no paging; user decision at the L2 + L4 integration); ⌥ freezes (ours) |
 | Action boxes + bar | right column x 74–100%, ~110 px | three-line boxes (action, combos, %); click filters the grid, ⌘-click adds (ours) |
 | Right column | rest | tabs `Range Explorer | Combos` (Combos = today's per-combo table) |
 | Status bar | 22 px | §3.1 |
@@ -416,9 +416,7 @@ than before; the results file says where preflop / PLO plug in (§1.3).
 * **Pio's `#ExtraLines` / `#RemovedLines`** stay warnings on import and export (v02_wave_b.md §7 item 5).
 * Pio's runout-window filter syntax and the node-locking menus' item lists are not public; U10 and U11 propose
   their own.
-* **Open (user): compatibility labels that name Pio.** §1.2 allows no Pio name in the app except nominative
-  references such as "imports PioSolver configs". This plan has in-app labels that name Pio: Copy Node ID
-  "Pio / canonical / link" (§3.2), the Save Solution type "Standard (Pio: small)" and the Pio key column of the
-  shortcuts list (§3.7); the app already shows "Copy Pio" and "Pio syntax". Confirm with the user that these
-  compatibility labels (node-id format, save-type equivalents, config import / export, Pio key column) count
-  as allowed nominative references before L2 and L4 build them.
+* **Decided (user, Browser follow-up): no Pio name in any app label.** The node-id format is "r:0 form", the
+  Save Solution types are named by content (Standard, Full, No rivers (small), No turns (very small)), the
+  shortcuts list has no reference key column. Places that must name a file format are listed in
+  ui_browser_followup.md.
