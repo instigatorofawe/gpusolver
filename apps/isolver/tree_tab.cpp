@@ -42,10 +42,7 @@ std::vector<float> parsed_weights(const std::string& text) {
   return std::vector<float>(size_t(gs::app::kNumCombos), 0.0f);
 }
 
-// The seat's field ids (the HU setup's seats are OOP = 0 and IP = 1).
-const char* seat_key(int seat) { return seat == 0 ? "oop" : "ip"; }
-constexpr std::array<const char*, 3> kStreetIds = {"flop", "turn", "river"};
-constexpr std::array<const char*, 3> kStreetTitles = {"Flop", "Turn", "River"};
+using gs::app::SpotSetup;
 
 constexpr const char* kSizesHelp =
     "Each box takes a list of sizes separated by commas. A plain number is a share of the pot in percent "
@@ -637,7 +634,7 @@ void TreeTabController::push_fields() {
     const std::string_view id = gs::app::setup_fields()[i].id;
     bool street_ok = true;  // a size box of a street before the board's is not in the tree
     for (int st = 0; st < first; ++st)
-      if (id.starts_with("size." + std::string(kStreetIds[size_t(st)]) + ".")) street_ok = false;
+      if (id.starts_with("size." + std::string(SpotSetup::streets()[size_t(st)].id) + ".")) street_ok = false;
     TreeFieldData d{};
     d.text = ss(f.text);
     d.rev = int(f.rev);
@@ -656,14 +653,15 @@ void TreeTabController::push_fields() {
 void TreeTabController::push_layout() {
   const auto* s = model_->setup();
   const int seats = s ? s->seat_count() : 2;
+  const auto role = [s](int seat) { return s ? s->seat_role(seat) : std::string(seat == 0 ? "OOP" : "IP"); };
   const int first = s ? s->start_street() : 0;
   // Seat rows, in seat order (OOP first); the thumbnails are set by push_previews.
   std::vector<TreeSeat> seat_rows;
   for (int seat = 0; seat < seats; ++seat) {
     TreeSeat r = seats_->row_count() > size_t(seat) ? *seats_->row_data(size_t(seat)) : TreeSeat{};
-    r.label = ss(s ? s->seat_label(seat) : std::string(seat_key(seat)));
-    r.range_field = gs::app::field_index(std::string("range.") + seat_key(seat));
-    r.stack_field = gs::app::field_index(std::string("stack.") + seat_key(seat));
+    r.label = ss(s ? s->seat_label(seat) : SpotSetup::seat_key(seat));
+    r.range_field = gs::app::field_index("range." + SpotSetup::seat_key(seat));
+    r.stack_field = gs::app::field_index("stack." + SpotSetup::seat_key(seat));
     seat_rows.push_back(r);
   }
   pk::sync(*seats_, seat_rows);
@@ -681,31 +679,41 @@ void TreeTabController::push_layout() {
   }
   for (int row = 0; row < seats; ++row) {
     const int seat = seats - 1 - row;
-    const std::string k = seat_key(seat);
+    const std::string k = SpotSetup::seat_key(seat);
+    const bool dont3 = s ? s->has_dont_3bet(seat) : seat == seats - 1;
     std::vector<TreeSizeBox> boxes;
-    for (size_t st = 0; st < kStreetIds.size(); ++st) {
-      const std::string street = kStreetIds[st];
+    const auto streets = SpotSetup::streets();
+    for (size_t st = 0; st < streets.size(); ++st) {
+      const std::string street(streets[st].id);
       TreeSizeBox b{};
-      b.title = ss(std::string(kStreetTitles[st]) + " " + (seat == 0 ? "OOP" : "IP"));
+      b.title = ss(std::string(streets[st].title) + " " + role(seat));
       b.bet_field = gs::app::field_index("size." + street + "." + k + ".bet");
       b.raise_field = gs::app::field_index("size." + street + "." + k + ".raise");
-      b.donk_field = seat == 0 && st > 0 ? gs::app::field_index("size." + street + ".donk") : -1;
+      const bool donk = s ? s->has_donk(seat, int(st)) : false;
+      b.donk_field = donk ? gs::app::field_index("size." + street + ".donk") : -1;
       b.allin_id = ss("opt.add_allin." + street + "." + k);
       b.allin = model_->flag("opt.add_allin." + street + "." + k);
-      b.dont3_id = ss(seat == 1 ? "opt.dont_3bet." + street : std::string());
-      b.dont3 = seat == 1 && model_->flag("opt.dont_3bet." + street);
+      b.dont3_id = ss(dont3 ? "opt.dont_3bet." + street : std::string());
+      b.dont3 = dont3 && model_->flag("opt.dont_3bet." + street);
       b.enabled = int(st) >= first;
       boxes.push_back(b);
     }
     pk::sync(*size_boxes_[size_t(row)], boxes);
+  }
+  // The copy buttons between the first two rows (the upper row is the last seat to act).
+  if (seats >= 2) {
+    auto& g = window_.global<TreeState>();
+    g.set_copy_down_label(ss("Copy from " + role(seats - 1) + " to " + role(seats - 2)));
+    g.set_copy_up_label(ss("Copy from " + role(seats - 2) + " to " + role(seats - 1)));
   }
 }
 
 void TreeTabController::push_previews() {
   const auto* s = model_->setup();
   const gs::app::CardMask board = s ? s->board_mask() : 0;
-  for (int seat = 0; seat < 2; ++seat) {
-    const auto& f = model_->field(seat == 0 ? "range.oop" : "range.ip");
+  const int seats = s ? s->seat_count() : 2;
+  for (int seat = 0; seat < seats && seat < 2; ++seat) {  // preview_key_ and the feeds: today's two seats
+    const auto& f = model_->field("range." + SpotSetup::seat_key(seat));
     const std::string key = f.value + "\n" + std::to_string(board);
     if (key == preview_key_[seat]) continue;
     preview_key_[seat] = key;

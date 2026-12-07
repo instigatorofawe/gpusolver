@@ -85,8 +85,17 @@ std::string format_number(double v);
 // Parses a number field ("1.5", " 2 ", "-" / "" = empty). nullopt when malformed; `empty` set for "".
 std::optional<double> parse_number(std::string_view text, bool* empty = nullptr);
 
+// A street of the game's tree, in order (the tab builds one size box per street and seat from these).
+struct SetupStreet {
+  std::string_view id;     // "flop": the street part of the field ids (size.<id>.<seat>.bet, opt.bets.<id>)
+  std::string_view title;  // "Flop"
+};
+
 class SpotSetup {
  public:
+  // ---- The game's structure, for the tab's generated rows (L3). The HU postflop setup: three streets
+  // (flop, turn, river) and two seats; a preflop or multiway setup answers with its own.
+  static std::span<const SetupStreet> streets();
   // nullopt (with `error`) unless `spot_json` is a JSON object with two players.
   static std::optional<SpotSetup> parse(const std::string& spot_json, std::string* error = nullptr);
   std::string json() const;
@@ -94,6 +103,12 @@ class SpotSetup {
   // ---- Seats in display order (0 = OOP, 1 = IP).
   const std::string& seat_id(int seat) const;  // "BB"
   std::string seat_label(int seat) const;      // "OOP (BB)"
+  std::string seat_role(int seat) const;       // the seat's position name: "OOP", "IP"
+  static std::string seat_key(int seat);       // the seat part of its field ids: "oop" (range.oop, size.flop.oop.bet)
+  // Which of a street box's controls the seat has: a donk bet (OOP leading on turn and river), Don't 3-bet
+  // (the last seat to act).
+  bool has_donk(int seat, int street) const { return seat == 0 && street > 0; }
+  bool has_dont_3bet(int seat) const { return seat == seat_count() - 1; }
   std::vector<int32_t> board() const;
   CardMask board_mask() const;
   double pot() const;

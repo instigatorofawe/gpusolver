@@ -497,6 +497,17 @@ TEST(app_tree_setup_l3_box_flags) {
   CHECK(j_of(d3)["tree"]["dont_3bet"] == true && j_of(d3)["tree"]["sizes"]["river"][1].count("dont_3bet") == 0);
 }
 
+TEST(app_tree_setup_l3_structure) {
+  // The tab's rows come from these: streets in order, seats with their position names and box controls.
+  const SpotSetup s = default_setup();
+  const auto st = SpotSetup::streets();
+  CHECK(st.size() == 3 && st[0].id == "flop" && st[2].title == "River");
+  CHECK(s.seat_count() == 2 && s.seat_role(0) == "OOP" && s.seat_role(1) == "IP");
+  CHECK(SpotSetup::seat_key(1) == "ip" && s.seat_label(0) == "OOP (BB)");
+  CHECK(!s.has_donk(0, 0) && s.has_donk(0, 1) && !s.has_donk(1, 2));
+  CHECK(!s.has_dont_3bet(0) && s.has_dont_3bet(1));
+}
+
 TEST(app_tree_setup_l3_clear_and_tree_of) {
   const SpotSetup s = default_setup();
   const auto c = s.clear_sizes();

@@ -109,7 +109,8 @@ export global TreeState {
     // L3: seats, streets and boxes (models; the HU engine gives two seats and three streets).
     in property <[TreeSeat]> seats;
     in property <[TreeSizeRow]> size-rows;
-    in property <string> copy-down-label: "Copy from IP to OOP";   // between the first two box rows
+    // The copy buttons between the first two box rows (C++ names them from the seats' position names).
+    in property <string> copy-down-label: "Copy from IP to OOP";
     in property <string> copy-up-label: "Copy from OOP to IP";
     in property <string> spot-title;         // the document's name, beside the column heading
     in property <string> extra-lines-text;   // "No extra lines", "2 added, 1 removed"

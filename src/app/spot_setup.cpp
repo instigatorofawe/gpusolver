@@ -486,8 +486,15 @@ std::string SpotSetup::json() const { return impl_->j.dump(); }
 
 const std::string& SpotSetup::seat_id(int seat) const { return impl_->ids[size_t(seat & 1)]; }
 
-std::string SpotSetup::seat_label(int seat) const {
-  return std::string(seat == 0 ? "OOP" : "IP") + " (" + seat_id(seat) + ")";
+std::string SpotSetup::seat_label(int seat) const { return seat_role(seat) + " (" + seat_id(seat) + ")"; }
+
+std::string SpotSetup::seat_role(int seat) const { return impl_->roles[size_t(seat & 1)]; }
+
+std::string SpotSetup::seat_key(int seat) { return seat == 0 ? "oop" : "ip"; }
+
+std::span<const SetupStreet> SpotSetup::streets() {
+  static constexpr std::array<SetupStreet, 3> kAll = {{{"flop", "Flop"}, {"turn", "Turn"}, {"river", "River"}}};
+  return kAll;
 }
 
 std::vector<int32_t> SpotSetup::board() const {
