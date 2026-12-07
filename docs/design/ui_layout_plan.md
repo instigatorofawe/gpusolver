@@ -377,8 +377,10 @@ controls and grid player).
 
 Prerequisite: UX-2a (tokens, lint, data colours; ux_tokens.md) is merged (`530b5ba`). **UX step 2b (the
 per-file token migration, ux_tokens.md §3) is folded into the L packages:** each package migrates the files it
-rewrites, so every screen is touched once; the lint ratchet (`isolver_token_lint`) drops per package and
-reaches zero with L4. The light theme and the Warm / Red–green / four-colour defaults flip as the screens move
+rewrites, so every screen is touched once. In the token lint (`isolver_token_lint`) the colour, font-size and
+weight counts (T1–T3) and the `Palette.color-scheme` entries (T5) of the legacy files drop per package and reach
+zero with L4; raw layout `px` (T2 style lengths and T4 geometry) stays a per-file ratchet that each package
+lowers (ux_tokens.md decision 15, §3 step 4). The light theme and the Warm / Red–green / four-colour defaults flip as the screens move
 (ux_tokens.md, "Defaults until the layout packages").
 
 | # | Package | Content | Files (main) | Size |
@@ -386,7 +388,7 @@ reaches zero with L4. The light theme and the Warm / Red–green / four-colour d
 | L1 | Shell and chrome | tab strip (decision 1), toolbar removal (decision 2), status bar with the backend, readout and compact Go / Stop, menu order; revision of gui.md §2.1 / §2.12 / §2.14 | `document_window.slint`, `app_menu.slint`, `log_pane.slint`, `platform/*`, shell C++ | 0.25 |
 | L2 | Browser layout | node info with Board button and cards; chip line view; three columns; data buttons; Pio checkboxes and suit rows (frames; the suit filter and cell modes may wait for U7 / U15); 2x2 tiles; action boxes; NODE values in the graph slot; Combos tab with today's table; empty U7 / U10 frames; NODE / VIEW / dock removed | `browser_tab.slint`, `browser/*`, `components/{line_view,action_summary,combo_detail,strategy_grid,strategy_cell,board,heat_map,weight_bar}.slint`, `browser_views.cpp`, view models | 1.25 |
 | L3 | Tree-building tab | the six boxes with per-seat flags; options in the documented order (Betting cap group, two force-flop checkboxes, the two one-size-after-a-raise rows, minimum bet in chips, merging in % with its popover, change-only-betting-structure wired to `tree_only`, the syntax help, the line-edits summary row); More (iSolver); the bottom button row and exploitability readout; the Estimate tree size dialog; the Trees column with Save current parameters; the right column (stop conditions incl. `max_seconds`, engine group, sparkline, log); revision of the tree-tab sections of gui.md §2 | `tree_tab.slint`, `tree/*`, `tree_tab_model.cpp`, spot document bindings | 1.1 |
-| L4 | Dialogs | the range editor frame (§3.4, today's functions), pickers renamed, Settings tabs, Save Solution, Numbers, Shortcuts, About, path dialog; end of the token migration (aliases deleted, lint at zero) | `tree/tree_overlays.slint`, `components/{range_grid,card_picker}.slint`, `settings_window.slint`, `files/*`, `*_window.slint`, `path_dialog.slint`, `gallery.slint` | 0.5 |
+| L4 | Dialogs | the range editor frame (§3.4, today's functions), pickers renamed, Settings tabs, Save Solution, Numbers, Shortcuts, About, path dialog; end of the token migration (aliases deleted, lint T1–T3 and T5 at zero, layout `px` T4 ratcheted per decision 15) | `tree/tree_overlays.slint`, `components/{range_grid,card_picker}.slint`, `settings_window.slint`, `files/*`, `*_window.slint`, `path_dialog.slint`, `gallery.slint` | 0.5 |
 
 **Order:** L1 first (small; it touches the shared window), then **L2 and L3 in parallel** (disjoint files), then
 L4. Total ≈ 3.1 cycles; the token-only migration of the same files was estimated at 2–3 packages, so the

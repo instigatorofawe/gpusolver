@@ -359,7 +359,9 @@ Rules added by S1:
   `tools/isolver/token_lint_baseline.json` (a count above or below its baseline fails; `--update-baseline`
   only lowers counts). Escape hatch: `// token-lint: allow(<reason>)`, counted per file. Rule for every later
   package: new or rewritten `.slint` code uses tokens, and the baseline only goes down. The existing screens
-  (`Theme`, `PkStyle`) are migrated by the layout packages L1–L4, which end at zero (ux_tokens.md §3).
+  (`Theme`, `PkStyle`) are migrated by the layout packages L1–L4: the colour / font / weight counts (T1–T3) and
+  the T5 entries reach zero with L4; layout `px` (T4) stays a per-file ratchet, lowered by each package
+  (ux_tokens.md decision 15, §3 step 4).
 * **Test:** `isolver_token_tests` (headless window `apps/isolver/tests/token_check.slint` instantiating every
   layer 2 / 3 token).
 

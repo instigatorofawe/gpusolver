@@ -2026,7 +2026,7 @@ Pio-shaped specs and new sizes. The v0.2 engine is complete.
 | L1 | `ui/l1-shell` | shell and chrome: tab strip (Browser first), no toolbar, status bar with backend, readout and compact Go / Stop, menu order; gui.md §2.1 / §2.12 / §2.14 (ui_layout_plan.md §3.1, §5) | UX-2a | C10′ | 0.25 |
 | L2 | TBD | Browser layout: node info with Board button and cards, chip line view, three columns, data buttons, Pio checkboxes and suit rows, 2x2 tiles, action boxes, Combos tab, empty U7 / U10 frames (ui_layout_plan.md §3.2) | L1 | C3, C6, C10′ | 1.25 |
 | L3 | `ui/l3-tree` | tree-building tab: the six bet-size boxes, options in Pio's order, More (iSolver), bottom button row and exploitability readout, Estimate tree size, Trees folder column, right column with stop conditions, engine group and log (ui_layout_plan.md §3.3) | L1 | C2, C3, C10′ | 1.1 |
-| L4 | TBD | dialogs: range editor frame, pickers, Settings tabs, Save Solution, Numbers, Shortcuts, About, path dialog; end of the token migration (lint at zero) (ui_layout_plan.md §3.4–§3.7) | L2, L3 | C6, C10′ | 0.5 |
+| L4 | TBD | dialogs: range editor frame, pickers, Settings tabs, Save Solution, Numbers, Shortcuts, About, path dialog; end of the token migration (aliases deleted, lint T1–T3 and T5 at zero, layout `px` stays a per-file ratchet) (ui_layout_plan.md §3.4–§3.7) | L2, L3 | C6, C10′ | 0.5 |
 | U7 | `gui/u7-explorer` | Range Explorer as the Browser's right column (groups, two-sided rows, filter expression), the equity / EV **graph** in the middle column, Combos tab, suit toggles wired to `FilterSet`, CSV / clipboard export, **grid image export** (File ▸ Export ▸ Grid Image…), copy range per action, size grouping (All / Bucket / Simple) | L2 / E6 | C1+, C3 | 1.25 |
 | U10 | `gui/u10-runouts` | runout windows (per player and metric, 13 × 4 heat cells, filters; the sortable table as a tab), card-picker colouring, the Browser's two top-right boxes (frequencies vs one combo, frequency across runouts), the **line frequency overlay** on the chips (View ▸ Line Frequency Overlay) | L2 / E9 | C1+ | 0.6 |
 | U8 | `gui/u8-layout` | double grid = Pio 3.5 (two grids, one data selection per player, View ▸ Double Grid ⌥⌘G), small layout = Pio 3.12's two main tabs, persistent splitters, panel toggles | L2 | C6 | 0.6 |
@@ -2050,7 +2050,8 @@ opening a Standard file with the browse-only arena meets the ≥ 30% memory crit
 2026-12-06/07**, decision 9 / D38: −48% accounted/committed memory on S3, 0% RSS); library index rebuilds from
 folders; favorites and links survive moving the Library folder (they resolve by `SolutionID`); the Pio-familiar
 layouts of ui_layout_plan.md (each L package: light and dark snapshots, every §2.12 shortcut still works, the
-token lint at zero after L4); double grid (Pio 3.5) and small layout (Pio 3.12); Range Explorer categories match
+token lint's colour, font and weight counts (T1–T3) and T5 entries at zero after L4, layout `px` (T4) a per-file
+ratchet per ux_tokens.md decision 15); double grid (Pio 3.5) and small layout (Pio 3.12); Range Explorer categories match
 `tests/fixtures/categories/vectors.json` (done in E6); tree edits with an empty list reproduce v0.1 trees bit for
 bit (done in E8); runouts equal per-card node queries (`tests/api/test_api_e9.cpp`, done in E9); the node-locking
 engine passes regret fix-up, lock-aware stop and isomorphism-conflict checks (done in E10 / E10b); locks set in
