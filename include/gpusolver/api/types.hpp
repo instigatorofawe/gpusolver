@@ -147,6 +147,10 @@ struct Progress {
   Status error;             // when kFailed
   StringVec log;            // lines after the caller's log cursor (see Job::progress)
   uint64_t log_cursor = 0;  // pass back to the next progress() call
+  // v0.2 (E2b, gui_contracts.md §4.12): automatic in-run value refresh counters (for G-QoS gate / diagnostics).
+  uint32_t auto_value_passes = 0;    // automatic value passes completed in this build
+  double auto_value_pass_s = 0;      // cumulative seconds spent in automatic value passes in this build
+  double auto_value_pass_share = 0;  // share of enabled solve + auto-pass time in automatic passes [0, 1]
 };
 
 // ---- Node data ----
@@ -384,6 +388,16 @@ struct StoreScan {  // result of Store::scan (and of add_file / rescan, through 
   int32_t failed = 0;         // == issues.size()
   StringVec solution_ids;     // of the added and updated files, in scan order
   ScanIssueVec issues;
+};
+
+// ---- Automatic in-run value refresh (v0.2: E2b; gui.md §3.6, gui_contracts.md §4.12) ----
+// Configures periodic value passes during a running solve when a value view is visible. Disabled by default so
+// headless / Strategy-view solves pay zero overhead.
+struct ValueRefreshOptions {
+  bool enabled = false;
+  double min_interval_s = 10.0;          // refresh when the last pass is at least this old in solve time (0: off)
+  double min_iteration_fraction = 0.10;  // refresh when iterations since last pass >= this fraction of it (0: off)
+  double max_time_share = 0.10;          // maximum share of solve + refresh time spent in automatic passes [0, 1]
 };
 
 }  // namespace gs::api

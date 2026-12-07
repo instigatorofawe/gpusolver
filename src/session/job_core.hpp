@@ -35,6 +35,7 @@
 #include "session/progress_board.hpp"
 #include "session/query_queue.hpp"
 #include "session/solve_backend.hpp"
+#include "session/value_refresh.hpp"
 
 namespace gs::session {
 
@@ -52,6 +53,9 @@ struct JobCoreOptions {
   uint32_t fixed_batch = 0;               // > 0: every batch is exactly this many iterations (no batch_ms sizing)
   double simulated_ms_per_iteration = 0;  // > 0: time comes from the iteration count, not the clock
                                           // (elapsed = iterations x this, build time 0 s)
+  // Optional monotonic clock in seconds (default empty -> steady_clock); tests inject a fake clock to verify
+  // time-budgeted scheduling (e.g. automatic in-run value refresh, E2b) without sleeping.
+  std::function<double()> clock_seconds;
 };
 
 class JobCore : public std::enable_shared_from_this<JobCore> {
@@ -75,6 +79,8 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   void shutdown() noexcept;
   // Value-pass request (Refresh, ⇧⌘R): one pass at the next batch boundary (or now when quiet).
   api::Status request_value_pass() noexcept;
+  // Automatic in-run value refresh (v0.2, E2b; gui.md §3.6): applied between batches.
+  api::Status set_value_refresh(const api::ValueRefreshOptions& opts) noexcept;
   // Save hook (E7a): blocking, runs on the worker; Stopped / Finished only. generation != 0 (a live Solution's
   // save, E7c): kStale unless that build is still current.
   api::SaveResult save(const std::string& file, api::SaveMode mode, uint64_t generation = 0) noexcept;
@@ -123,12 +129,14 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   bool build_pending_ = false;
   bool value_pass_pending_ = false;
   bool perf_pending_ = false;
+  bool value_refresh_pending_ = false;
   bool stop_finished_ = false;  // the current Stopping ends in Finished (limit reached) not Stopped
   std::string stop_reason_;
   BuildRequest build_req_;
   api::Targets targets_;
   api::Performance perf_ = api::Performance::kBalanced;
   int32_t threads_ = 0;
+  api::ValueRefreshOptions value_refresh_opts_;
   std::string spot_json_, provenance_json_;
   api::Capabilities caps_;
 
@@ -149,7 +157,13 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   uint64_t memory_published_ = 0;
   std::optional<double> last_metric_;
   std::string go_log_;               // "Go: ..." line for the next first batch
-  void publish_values_iteration() noexcept;
+  ValueRefreshSchedule value_refresh_;
+  double external_pass_s_ = 0;  // manual Refresh and query-triggered value_pass() time while Running
+  double now_seconds() const noexcept;
+  bool check_max_seconds() noexcept;
+  void maybe_auto_value_pass(uint32_t it, uint32_t batch_k, bool ran_measure, bool warming, bool stopping,
+                             bool near_check, bool simulated) noexcept;
+  void publish_values_iteration(bool elapsed_changed = false) noexcept;
   void publish_memory() noexcept;  // Progress.memory_bytes when the backend's bytes changed
   double eta_seconds(double target) const noexcept;
 };
