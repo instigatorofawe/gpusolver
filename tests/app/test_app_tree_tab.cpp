@@ -272,6 +272,24 @@ TEST(app_tree_tab_board_picker_and_sheet) {
   CHECK(r.spot()["ranges"]["BB"] != "");
 }
 
+// L4: Save Current Range in the editor saves the editor's range, not the document's.
+TEST(app_tree_tab_sheet_saves_its_range) {
+  Rig r;
+  test::TempDir tmp("l4_sheet_save");
+  CHECK(r.m.open_sheet(0));
+  CHECK(r.m.sheet()->set_text("AA,KK").ok());
+  r.m.sheet()->end_text();
+  std::string err;
+  const auto p = r.m.save_range(0, tmp.path(), "l4/editor", &err);
+  CHECK(p.has_value());
+  const auto text = load_range_file(*p);
+  CHECK(text && *text == "KK+");
+  CHECK(r.spot()["ranges"]["BB"] != "KK+");  // the document is unchanged until OK
+  CHECK(!r.m.close_sheet(false));
+  const auto q = r.m.save_range(0, tmp.path(), "l4/document", &err);
+  CHECK(q && load_range_file(*q) && *load_range_file(*q) == r.spot()["ranges"]["BB"].get<std::string>());
+}
+
 TEST(app_tree_tab_estimate) {
   Rig r;
   CHECK(r.run_until(10, [&] { return r.m.estimate().state == EstimateView::State::kOk; }));

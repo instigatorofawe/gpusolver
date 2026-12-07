@@ -1,22 +1,31 @@
 // Help ▸ What the Numbers Mean (gui.md §2.13 "Numbers"; our own text, after Pio's numbers page).
-import { ListView, Palette } from "std-widgets.slint";
+// L4: on the design tokens (both themes): one row per quantity, its name over the definition.
+import { ListView } from "std-widgets.slint";
 import { InfoRow } from "types.slint";
-import { Theme } from "theme.slint";
+import { Surface, Border, Space, Stroke, ThemeSync, Body, Emphasis, Tone } from "tokens/tokens.slint";
 import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
 export component NumbersWindow inherits AppWindowBase {
-    init => { Palette.color-scheme = ColorScheme.dark; }
     title: "What the Numbers Mean";
     preferred-width: 620px;
     preferred-height: 520px;
-    background: Theme.window-bg;
+    background: Surface.base;
     in property <[InfoRow]> rows;   // label = quantity, value = definition
-    ListView {
-        for r in rows: VerticalLayout {
-            padding: 8px;
-            spacing: 3px;
-            Text { text: r.label; color: Theme.text; font-weight: 600; }
-            Text { text: r.value; color: Theme.text-dim; wrap: word-wrap; }
+    ThemeSync {}
+    VerticalLayout {
+        padding: Space.md;
+        Rectangle {
+            background: Surface.sunken;
+            border-width: Stroke.hairline;
+            border-color: Border.subtle;
+            ListView {
+                for r in rows: VerticalLayout {
+                    padding: Space.md;
+                    spacing: Space.xxs;
+                    Emphasis { text: r.label; }
+                    Body { text: r.value; tone: Tone.muted; wrap: word-wrap; }
+                }
+            }
         }
     }
 }

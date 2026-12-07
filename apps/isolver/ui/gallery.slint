@@ -6,12 +6,18 @@
 //   page 4  Cards              page 5  Action summary + strategy cells
 //   page 6  Combo detail       page 7  Line view + sparkline
 //
+// L4: on the design tokens; the theme follows ThemeState (`isolver-components --gallery` renders every page
+// in light and in dark; the "Dark" tab switches it in the window). The sample data is the C++ side's.
 // Pages 1-6 are filled by `isolver-components --gallery DIR` (apps/isolver/component_gallery.cpp), which
 // also snapshots one PNG per page. ComponentTestbed (below) holds one instance of each interactive
 // component at fixed coordinates for the input-path tests (`isolver-components --test`).
-import { VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox } from "std-widgets.slint";
 import { GridCellData, GridBandData, ActionChipData, CardData, ComboRowData } from "types.slint";
-import { Theme } from "theme.slint";
+import {
+    Surface, Ink, Border, Accent, Space, Radius, Stroke, Size, Type, ThemeSync, ThemeState, ThemeId, Body, Emphasis,
+    Caption as Note, Tone
+} from "tokens/tokens.slint";
+export { ThemeState, ThemeId, GridColors } from "tokens/theme.slint";  // the C++ side picks the theme, reads grid colours
 import { StrategyGrid } from "components/strategy_grid.slint";
 import { StrategyCell } from "components/strategy_cell.slint";
 import { ActionSummary } from "components/action_summary.slint";
@@ -52,6 +58,7 @@ export struct RangeSample {
     fill-text: color,
     caption: string,
     focus: int,
+    show-weights: bool,      // L4: the weight number in each in-range cell (the range editor's look)
 }
 
 export struct SummarySample {
@@ -85,7 +92,6 @@ export struct PickerSample {
     cards: [CardData],
     descriptions: [string],
     suit-colors: [color],
-    header-colors: [color],
     focus: int,
 }
 
@@ -97,11 +103,7 @@ export struct BoardSample {
     highlighted: int,
 }
 
-component Caption inherits Text {
-    color: Theme.text;
-    font-size: Theme.font-normal;
-    font-weight: 600;
-}
+component Caption inherits Emphasis { }
 
 // One grid sample: caption, grid, optional legend.
 component GridTile inherits VerticalLayout {
@@ -109,7 +111,7 @@ component GridTile inherits VerticalLayout {
     in property <length> side: 290px;
     out property <length> grid-x: g.absolute-position.x;
     out property <length> grid-y: g.absolute-position.y;
-    spacing: 4px;
+    spacing: Space.xs;
     alignment: start;
     Caption { text: sample.title; }
     g := StrategyGrid {
@@ -139,7 +141,7 @@ component RangeTile inherits VerticalLayout {
     in property <bool> editable: false;
     out property <length> grid-x: g.absolute-position.x;
     out property <length> grid-y: g.absolute-position.y;
-    spacing: 4px;
+    spacing: Space.xs;
     alignment: start;
     Caption { text: sample.title; }
     g := RangeGrid {
@@ -155,19 +157,17 @@ component RangeTile inherits VerticalLayout {
         caption: sample.caption;
         focus-cell: sample.focus;
         show-focus: sample.focus >= 0;
+        show-weights: sample.show-weights;
         editable: root.editable;
     }
-    Text { text: sample.caption; color: Theme.text-dim; font-size: Theme.font-small; }
+    Note { text: sample.caption; }
 }
 
 export component Gallery inherits Window {
-    // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
-    // without an XDG portal, Slint falls back to light).
-    init => { Palette.color-scheme = ColorScheme.dark; }
     title: "iSolver components";
     preferred-width: 1280px;
     preferred-height: 860px;
-    background: Theme.window-bg;
+    background: Surface.base;
 
     // ---- Page 0 (S0 overview; set by isolver-gui --gallery) ----
     in property <[GridCellData]> cells;
@@ -215,26 +215,41 @@ export component Gallery inherits Window {
 
     private property <[string]> page-names: ["Overview", "Strategy grid", "Value maps", "Range grid", "Cards", "Action summary", "Combo detail", "Line"];
 
+    ThemeSync {}
     VerticalLayout {
-        padding: 10px;
-        spacing: 8px;
-        // Page tabs.
+        padding: Space.md + Space.xxs;
+        spacing: Space.md;
+        // Page tabs, then the theme switch.
         HorizontalLayout {
-            height: 26px;
-            spacing: 4px;
+            height: Size.toolbar-h;
+            spacing: Space.xs;
             alignment: start;
             for name[i] in page-names: Rectangle {
-                width: tab-text.preferred-width + 18px;
-                border-radius: 4px;
-                background: i == root.page ? Theme.accent.with-alpha(0.35) : tab-area.has-hover ? Theme.panel-border : Theme.panel-bg;
+                width: tab-text.preferred-width + Space.xl + Space.xxs;
+                border-radius: Radius.control;
+                background: i == root.page ? Accent.base : tab-area.has-hover ? Surface.control : Surface.raised;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
                 accessible-role: AccessibleRole.tab;
                 accessible-label: name;
                 accessible-item-selected: i == root.page;
-                tab-text := Text { text: name; color: Theme.text; font-size: Theme.font-normal; horizontal-alignment: center; vertical-alignment: center; }
+                tab-text := Body { text: name; tone: i == root.page ? Tone.on-accent : Tone.primary; horizontal-alignment: center; vertical-alignment: center; }
                 tab-area := TouchArea { clicked => { root.page = i; } }
             }
-            Rectangle { width: 16px; }
-            Text { text: palette-note; color: Theme.text-dim; font-size: Theme.font-small; vertical-alignment: center; }
+            Rectangle { width: Space.xl; }
+            Rectangle {
+                width: theme-text.preferred-width + Space.xl + Space.xxs;
+                border-radius: Radius.control;
+                background: theme-area.has-hover ? Surface.control : Surface.raised;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                accessible-role: AccessibleRole.button;
+                accessible-label: "Switch theme";
+                theme-text := Body { text: ThemeState.dark ? "Light" : "Dark"; horizontal-alignment: center; vertical-alignment: center; }
+                theme-area := TouchArea { clicked => { ThemeState.id = ThemeState.dark ? ThemeId.light : ThemeId.dark; } }
+            }
+            Rectangle { width: Space.xl; }
+            Note { text: palette-note; vertical-alignment: center; }
         }
 
         Rectangle {
@@ -244,19 +259,19 @@ export component Gallery inherits Window {
                 visible: root.page == 0;
                 VerticalBox {
                     alignment: start;
-                    Text { text: "StrategyGrid (strategy)"; color: Theme.text; }
+                    Emphasis { text: "StrategyGrid (strategy)"; }
                     StrategyGrid { width: 380px; height: 380px; cells: cells; bands: bands; cell-clicked(c) => { root.event("cell " + c); } }
-                    Text { text: "ActionSummary"; color: Theme.text; }
+                    Emphasis { text: "ActionSummary"; }
                     ActionSummary { height: 62px; actions: actions; mix-bands: mix-bands; }
-                    Text { text: "ComboDetail"; color: Theme.text; }
+                    Emphasis { text: "ComboDetail"; }
                     ComboDetail { height: 150px; title: "AKs"; rows: combo-rows; columns: combo-columns; }
                 }
                 VerticalBox {
                     alignment: start;
-                    Text { text: "StrategyGrid (EV heat map) + HeatLegend"; color: Theme.text; }
+                    Emphasis { text: "StrategyGrid (EV heat map) + HeatLegend"; }
                     StrategyGrid { width: 380px; height: 380px; cells: heat-cells; }
                     HeatLegend { width: 380px; stops: heat-stops; low-label: "low"; mid-label: "range EV"; high-label: "high"; }
-                    Text { text: "BoardSlots + StrategyCell"; color: Theme.text; }
+                    Emphasis { text: "BoardSlots + StrategyCell"; }
                     HorizontalBox {
                         BoardSlots { slots: board; }
                         StrategyCell { width: 120px; height: 30px; bands: mix-bands; label: "range"; }
@@ -264,9 +279,9 @@ export component Gallery inherits Window {
                 }
                 VerticalBox {
                     alignment: start;
-                    Text { text: "RangeGrid"; color: Theme.text; }
+                    Emphasis { text: "RangeGrid"; }
                     RangeGrid { width: 340px; height: 340px; weights: range-weights; labels: class-labels; editable: true; paint(c, w) => { root.event("paint " + c); } }
-                    Text { text: "CardPicker"; color: Theme.text; }
+                    Emphasis { text: "CardPicker"; }
                     CardPicker { width: 340px; height: 140px; title: "Turn card"; cards: cards; picked(c) => { root.event("card " + c); } }
                 }
             }
@@ -274,17 +289,17 @@ export component Gallery inherits Window {
             // ---- Page 1: strategy grids ----
             VerticalLayout {
                 visible: root.page == 1;
-                spacing: 14px;
+                spacing: Space.lg;
                 alignment: start;
                 HorizontalLayout {
-                    spacing: 18px;
+                    spacing: Space.xl;
                     alignment: start;
                     GridTile { sample: grid-samples[0]; }
                     hover-grid := GridTile { sample: grid-samples[1]; }
                     GridTile { sample: grid-samples[2]; }
                 }
                 HorizontalLayout {
-                    spacing: 18px;
+                    spacing: Space.xl;
                     alignment: start;
                     GridTile { sample: grid-samples[3]; }
                     GridTile { sample: grid-samples[4]; }
@@ -295,17 +310,17 @@ export component Gallery inherits Window {
             // ---- Page 2: value maps and legends ----
             VerticalLayout {
                 visible: root.page == 2;
-                spacing: 12px;
+                spacing: Space.lg;
                 alignment: start;
                 HorizontalLayout {
-                    spacing: 18px;
+                    spacing: Space.xl;
                     alignment: start;
                     GridTile { side: 290px; sample: value-samples[0]; }
                     GridTile { side: 290px; sample: value-samples[1]; }
                     GridTile { side: 290px; sample: value-samples[2]; }
                 }
                 HorizontalLayout {
-                    spacing: 18px;
+                    spacing: Space.xl;
                     alignment: start;
                     GridTile { side: 290px; sample: value-samples[3]; }
                     GridTile { side: 290px; sample: value-samples[4]; }
@@ -316,11 +331,11 @@ export component Gallery inherits Window {
             // ---- Page 3: range grids ----
             VerticalLayout {
                 visible: root.page == 3;
-                spacing: 12px;
+                spacing: Space.lg;
                 alignment: start;
                 WeightBar { weight: root.brush-weight; weight-text: root.brush-text; weight-changed(w) => { root.event("brush " + w); } }
                 HorizontalLayout {
-                    spacing: 16px;
+                    spacing: Space.xl;
                     alignment: start;
                     RangeTile { sample: range-samples[0]; }
                     hover-range := RangeTile { sample: range-samples[1]; editable: true; }
@@ -332,13 +347,13 @@ export component Gallery inherits Window {
             // ---- Page 4: cards ----
             VerticalLayout {
                 visible: root.page == 4;
-                spacing: 10px;
+                spacing: Space.md;
                 alignment: start;
                 HorizontalLayout {
-                    spacing: 16px;
+                    spacing: Space.xl;
                     alignment: start;
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: Space.xs;
                         Caption { text: picker-samples[0].title; }
                         hover-picker := CardPicker {
                             width: 560px;
@@ -347,12 +362,11 @@ export component Gallery inherits Window {
                             cards: picker-samples[0].cards;
                             descriptions: picker-samples[0].descriptions;
                             suit-colors: picker-samples[0].suit-colors;
-                            header-suit-colors: picker-samples[0].header-colors;
                             focus-card: picker-samples[0].focus;
                         }
                     }
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: Space.xs;
                         Caption { text: picker-samples[1].title; }
                         CardPicker {
                             width: 560px;
@@ -361,14 +375,13 @@ export component Gallery inherits Window {
                             cards: picker-samples[1].cards;
                             descriptions: picker-samples[1].descriptions;
                             suit-colors: picker-samples[1].suit-colors;
-                            header-suit-colors: picker-samples[1].header-colors;
                             focus-card: picker-samples[1].focus;
                             show-focus: picker-samples[1].focus >= 0;
                         }
                     }
                 }
                 for b in board-samples: HorizontalLayout {
-                    spacing: 12px;
+                    spacing: Space.lg;
                     alignment: start;
                     Caption { width: 300px; text: b.title; vertical-alignment: center; }
                     BoardSlots {
@@ -385,10 +398,10 @@ export component Gallery inherits Window {
             // ---- Page 5: action summaries and strategy cells ----
             VerticalLayout {
                 visible: root.page == 5;
-                spacing: 6px;
+                spacing: Space.sm;
                 alignment: start;
                 for s in summary-samples: VerticalLayout {
-                    spacing: 3px;
+                    spacing: Space.xxs;
                     Caption { text: s.title; }
                     ActionSummary {
                         width: 760px;
@@ -402,9 +415,9 @@ export component Gallery inherits Window {
                 }
                 Caption { text: "StrategyCell: in range, filtered (dimmed), not in range, blocked"; }
                 HorizontalLayout {
-                    spacing: 6px;
+                    spacing: Space.sm;
                     alignment: start;
-                    StrategyCell { width: 110px; height: 30px; bands: summary-samples[0].mix; label: "AKs"; label-color: #ffffff; }
+                    StrategyCell { width: 110px; height: 30px; bands: summary-samples[0].mix; label: "AKs"; label-color: Ink.on-accent; }
                     StrategyCell { width: 110px; height: 30px; bands: summary-samples[0].mix; label: "AKs"; dimmed: true; }
                     StrategyCell { width: 110px; height: 30px; state: 1; label: "72o"; }
                     StrategyCell { width: 110px; height: 30px; state: 2; label: "AA"; }
@@ -414,13 +427,13 @@ export component Gallery inherits Window {
             // ---- Page 6: combo details ----
             VerticalLayout {
                 visible: root.page == 6;
-                spacing: 10px;
+                spacing: Space.md;
                 alignment: start;
                 HorizontalLayout {
-                    spacing: 14px;
+                    spacing: Space.lg;
                     alignment: start;
                     VerticalLayout {
-                        spacing: 3px;
+                        spacing: Space.xxs;
                         Caption { text: combo-samples[0].title; }
                         ComboDetail {
                             width: 620px;
@@ -441,7 +454,7 @@ export component Gallery inherits Window {
                         }
                     }
                     VerticalLayout {
-                        spacing: 3px;
+                        spacing: Space.xxs;
                         Caption { text: combo-samples[1].title; }
                         ComboDetail {
                             width: 620px;
@@ -463,10 +476,10 @@ export component Gallery inherits Window {
                     }
                 }
                 HorizontalLayout {
-                    spacing: 14px;
+                    spacing: Space.lg;
                     alignment: start;
                     VerticalLayout {
-                        spacing: 3px;
+                        spacing: Space.xxs;
                         Caption { text: combo-samples[2].title; }
                         ComboDetail {
                             width: 620px;
@@ -487,7 +500,7 @@ export component Gallery inherits Window {
                         }
                     }
                     VerticalLayout {
-                        spacing: 3px;
+                        spacing: Space.xxs;
                         Caption { text: combo-samples[3].title; }
                         ComboDetail {
                             width: 620px;
@@ -513,7 +526,7 @@ export component Gallery inherits Window {
             // ---- Page 7: line view and sparkline ----
             VerticalLayout {
                 visible: root.page == 7;
-                spacing: 10px;
+                spacing: Space.md;
                 alignment: start;
                 Caption { text: "LineView: X, B18, C, turn 8♦ (solved as 8♣, \"~\"), current node"; }
                 LineView { height: 110px; boxes: line-boxes; }
@@ -521,10 +534,10 @@ export component Gallery inherits Window {
                 LineView { width: 560px; height: 110px; boxes: line-boxes-long; }
                 Caption { text: "Sparkline: exploitability (log scale) with the 0.3% target line; empty"; }
                 HorizontalLayout {
-                    spacing: 16px;
+                    spacing: Space.xl;
                     alignment: start;
-                    Sparkline { width: 260px; height: 54px; background: Theme.panel-bg; commands: spark-commands; view-width: spark-view-width; last-x: spark-last-x; last-y: spark-last-y; target-y: spark-target-y; description: spark-description; }
-                    Sparkline { width: 260px; height: 54px; background: Theme.panel-bg; }
+                    Sparkline { width: 260px; height: 54px; background: Surface.raised; commands: spark-commands; view-width: spark-view-width; last-x: spark-last-x; last-y: spark-last-y; target-y: spark-target-y; description: spark-description; }
+                    Sparkline { width: 260px; height: 54px; background: Surface.raised; }
                 }
             }
         }
@@ -534,7 +547,6 @@ export component Gallery inherits Window {
 // ---- GridBench (S3b, gui.md §3.10 Performance): the strategy grid alone, for the full-redraw benchmark ---------
 // `isolver-components --gridbench S` updates every cell and band each frame and times the frames.
 export component GridBench inherits Window {
-    init => { Palette.color-scheme = ColorScheme.dark; }
     in property <length> side: 560px;
     in property <[GridCellData]> cells <=> grid.cells;
     in property <[GridBandData]> bands <=> grid.bands;
@@ -542,7 +554,8 @@ export component GridBench inherits Window {
     title: "GridBench";
     width: side;
     height: side;
-    background: Theme.window-bg;
+    background: Surface.base;
+    ThemeSync {}
     grid := StrategyGrid {
         x: 0;
         y: 0;
@@ -555,10 +568,9 @@ export component GridBench inherits Window {
 // The input-path tests (component_gallery.cpp, --test) dispatch pointer and key events at these positions
 // and wire the callbacks to the real adapters (component_adapters.cpp) and the C3' logic.
 export component ComponentTestbed inherits Window {
-    init => { Palette.color-scheme = ColorScheme.dark; }
     width: 1000px;
     height: 1000px;
-    background: Theme.window-bg;
+    background: Surface.base;
 
     // StrategyGrid at (10, 10), 390 x 390: cells 30 x 30 px with a 1 px gap.
     in property <[GridCellData]> grid-cells <=> grid.cells;
@@ -642,11 +654,14 @@ export component ComponentTestbed inherits Window {
     callback line-action-clicked <=> line.action-clicked;
     callback line-chance-clicked <=> line.chance-clicked;
 
+    in property <color> range-fill <=> range.fill-color;  // L4: the tests pin the fill (the default is the theme's)
+    in property <bool> range-show-weights <=> range.show-weights;
     public function focus-grid() { grid.focus-grid(); }
     public function focus-range() { range.focus-grid(); }
     public function focus-picker() { picker.focus-picker(); }
     public function focus-summary() { summary.focus-summary(); }
 
+    ThemeSync {}
     grid := StrategyGrid { x: 10px; y: 10px; width: 390px; height: 390px; }
     range := RangeGrid { x: 410px; y: 10px; width: 390px; height: 390px; editable: true; }
     picker := CardPicker { x: 10px; y: 410px; width: 520px; height: 170px; title: "Turn card"; }

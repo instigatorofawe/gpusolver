@@ -3,10 +3,16 @@
 // current (accent). Hovering shows the card's description (gs::app::picker_cards) in the status line.
 // Keyboard: arrows move the focus card, Return / Space pick it, other printable text goes to typed() (a card
 // is typed as "8d"; gs::app::CardTyping assembles it); modifier, function and editing keys are rejected.
-// Colouring by a metric is v0.2 (adds a `values` input).
+// Colouring by a metric is v0.2 (adds a `values` input). L4: on the design tokens (both themes); the suit
+// column draws each symbol on a card face, so the face colours (`suit-colors`) read in either theme and
+// `header-suit-colors` is no longer needed (kept as an input for its callers). The geometry is unchanged
+// (the gates and the gallery compute card centres from it: margin 6, suit column 18, title row 22, rank row
+// 16, hint row 22, gaps 3 logical px).
 import { CardData } from "../types.slint";
-import { Theme } from "../theme.slint";
-import { PkStyle } from "style.slint";
+import {
+    Surface, Ink, Accent, GridColors, CardColors, DataColors, Space, Size, Stroke, Radius, Type, Opacity,
+    Body, Caption, Tone
+} from "../tokens/tokens.slint";
 
 export component CardPicker inherits Rectangle {
     in property <[CardData]> cards;   // 52, card-index order (rank-major: 2c 2d 2h 2s 3c ...)
@@ -16,8 +22,8 @@ export component CardPicker inherits Rectangle {
 
     // S1 additions.
     in property <[string]> descriptions;   // 52, card-index order ("8♦: solved as 8♣")
-    in property <[color]> suit-colors: [#111111, #d0312d, #d0312d, #111111];  // by suit c d h s (gs::app::suit_color)
-    in property <[color]> header-suit-colors: [Theme.text, #d0312d, #d0312d, Theme.text];  // the ♠ ♥ ♦ ♣ column, on the panel
+    in property <[color]> suit-colors: DataColors.suits;  // by suit c d h s, on the card faces (gs::app::suit_color)
+    in property <[color]> header-suit-colors: DataColors.suits;  // unused since L4 (the column draws on faces)
     in property <[string]> suit-symbols: ["♣", "♦", "♥", "♠"];
     in property <string> hint: "Type a card: 8d";
     in-out property <int> focus-card: -1;
@@ -26,81 +32,82 @@ export component CardPicker inherits Rectangle {
 
     public function focus-picker() { fs.focus(); }
 
-    background: Theme.panel-bg;
+    background: Surface.raised;
     accessible-role: AccessibleRole.table;
     accessible-label: title != "" ? title : "Card picker";
 
-    private property <length> head: 22px;     // title row
-    private property <length> rank-row: 16px;
-    private property <length> suit-col: 18px;
-    private property <length> cw: (self.width - 12px - suit-col - 12 * 3px) / 13;
-    private property <length> rh: (self.height - head - rank-row - 22px - 3 * 3px) / 4;
+    private property <length> margin: Space.sm;                    // left / right margin (6)
+    private property <length> head: Size.control-h;                // title row (22)
+    private property <length> rank-row: Type.line-body;            // rank header (16)
+    private property <length> suit-col: Size.icon + Space.xxs;     // the suit column (18)
+    private property <length> hint-row: Size.control-h;            // hint line (22)
+    private property <length> gap: Space.xxs + Stroke.hairline;    // between cards (3)
+    private property <length> cw: (self.width - 2 * margin - suit-col - 12 * gap) / 13;
+    private property <length> rh: (self.height - head - rank-row - hint-row - 3 * gap) / 4;
 
-    Text {
-        x: 6px;
-        y: 4px;
+    Body {
+        x: margin;
+        y: Space.xs;
         text: root.hovered-card >= 0 && root.hovered-card < descriptions.length ? descriptions[root.hovered-card] : title;
-        color: Theme.text;
-        font-size: Theme.font-normal;
     }
     // Rank header A..2 and the suit column ♠ ♥ ♦ ♣.
-    for r[k] in ["A", "K", "Q", "J", "T", "9", "8", "7", "6", "5", "4", "3", "2"]: Text {
-        x: 6px + suit-col + k * (cw + 3px);
+    for r[k] in ["A", "K", "Q", "J", "T", "9", "8", "7", "6", "5", "4", "3", "2"]: Caption {
+        x: margin + suit-col + k * (cw + gap);
         y: head;
         width: cw;
         text: r;
-        color: Theme.text-dim;
-        font-size: Theme.font-small;
-        font-weight: 700;
+        font-weight: Type.semibold;
         horizontal-alignment: center;
     }
-    for s[k] in [3, 2, 1, 0]: Text {
-        x: 6px;
-        y: head + rank-row + k * (rh + 3px);
-        height: rh;
-        text: suit-symbols[s];
-        color: header-suit-colors[s];
-        font-size: Theme.font-normal;
-        vertical-alignment: center;
+    for s[k] in [3, 2, 1, 0]: Rectangle {
+        x: margin;
+        y: head + rank-row + k * (rh + gap) + (rh - self.height) / 2;
+        width: suit-col - Space.xxs;
+        height: Math.min(rh, suit-col);
+        border-radius: Radius.chip;
+        background: CardColors.face;
+        Body {
+            text: suit-symbols[s];
+            color: s < suit-colors.length ? suit-colors[s] : GridColors.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
     for c[i] in cards: Rectangle {
         private property <int> pcol: 12 - Math.floor(i / 4);
         private property <int> prow: 3 - Math.mod(i, 4);
-        x: 6px + suit-col + pcol * (cw + 3px);
-        y: head + rank-row + prow * (rh + 3px);
+        x: margin + suit-col + pcol * (cw + gap);
+        y: head + rank-row + prow * (rh + gap);
         width: cw;
         height: rh;
-        border-radius: 3px;
-        background: c.state == 2 ? PkStyle.card-dead : c.state == 3 ? Theme.accent.mix(PkStyle.card-face, 0.35) : PkStyle.card-face;
-        border-width: c.state == 3 ? 2px : (i == root.focus-card && (fs.has-focus || root.show-focus)) ? 2px : i == root.hovered-card && c.state != 2 ? 1.5px : 0px;
-        border-color: c.state == 3 ? Theme.accent : (i == root.focus-card && (fs.has-focus || root.show-focus)) ? PkStyle.focus : Theme.hover-outline;
+        border-radius: Radius.chip;
+        background: c.state == 2 ? CardColors.dead : c.state == 3 ? Accent.base.mix(CardColors.face, 0.35) : CardColors.face;
+        border-width: c.state == 3 ? Stroke.thick : (i == root.focus-card && (fs.has-focus || root.show-focus)) ? Stroke.thick : i == root.hovered-card && c.state != 2 ? Stroke.hairline * 1.5 : 0;
+        border-color: c.state == 3 ? Accent.base : (i == root.focus-card && (fs.has-focus || root.show-focus)) ? Accent.focus : GridColors.ink;  // (faces are light in both themes)
         accessible-role: AccessibleRole.button;
         accessible-label: i < descriptions.length ? descriptions[i] : c.label;
         accessible-enabled: c.state != 2;
         accessible-action-default => { if (c.state != 2) { root.picked(c.card); } }
         Text {
             text: c.label;
-            color: c.state == 2 ? Theme.text-dim : suit-colors[Math.mod(i, 4)];
-            font-size: Math.clamp(rh * 0.5, 9px, 15px);
-            font-weight: 700;
+            color: c.state == 2 ? Ink.muted : suit-colors[Math.mod(i, 4)];
+            font-size: Math.clamp(rh * 0.5, Type.grid-label-min, Type.grid-label-max);
+            font-weight: Type.semibold;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        if c.state == 1 || (c.state == 3 && c.representative != ""): Text {
-            x: parent.width - self.width - 2px;
-            y: 0px;
+        if c.state == 1 || (c.state == 3 && c.representative != ""): Caption {
+            x: parent.width - self.width - Space.xxs;
+            y: 0;
             text: "~";
-            color: #555555;
-            font-size: Theme.font-small;
-            font-weight: 700;
+            color: GridColors.ink.with-alpha(Opacity.inactive);
+            font-weight: Type.semibold;
         }
     }
-    Text {
-        x: 6px;
-        y: root.height - 18px;
+    Caption {
+        x: margin;
+        y: root.height - hint-row + Space.xxs;
         text: hint;
-        color: Theme.text-dim;
-        font-size: Theme.font-small;
     }
 
     fs := FocusScope {
@@ -136,8 +143,8 @@ export component CardPicker inherits Rectangle {
         }
         TouchArea {
             function card-at(px: length, py: length) -> int {
-                let col = Math.floor((px - 6px - suit-col) / (cw + 3px));
-                let row = Math.floor((py - head - rank-row) / (rh + 3px));
+                let col = Math.floor((px - margin - suit-col) / (cw + gap));
+                let row = Math.floor((py - head - rank-row) / (rh + gap));
                 if (col < 0 || col > 12 || row < 0 || row > 3 || cards.length < 52) { return -1; }
                 return (12 - col) * 4 + (3 - row);
             }

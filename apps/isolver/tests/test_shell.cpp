@@ -176,8 +176,13 @@ TEST(shell_catalog_core_wins) {
   // A core id keeps the core's title and shortcut.
   const auto go = find_shell_command("solver.go");
   CHECK(go && go->from_core && go->title == "Go" && go->shortcut.key == "R" && go->shortcut.primary);
-  const auto later = find_shell_command("analysis.node_locking");
+  const auto later = find_shell_command("analysis.console");
   CHECK(later && !later->from_core && later->later() && later->menu_title().find("(v0.3)") != std::string::npos);
+  // L4: node locking (U11) and Compare Nodes are v0.2 items, with the engine's E10.
+  for (const char* id : {"analysis.node_locking", "analysis.compare_nodes"}) {
+    const auto v02 = find_shell_command(id);
+    CHECK(v02 && v02->later() && v02->menu_title().find("(v0.2)") != std::string::npos);
+  }
   CHECK(!find_shell_command("file.recent:3"));
 }
 

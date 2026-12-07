@@ -1,6 +1,9 @@
 #include "app/range_sheet.hpp"
 
 #include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 #include "gpusolver/api/poker.hpp"
 
@@ -71,6 +74,57 @@ bool RangeSheet::brush_preset(int index) {
   return true;
 }
 
+void RangeSheet::step_brush(int direction) {
+  const float w = brush_ + 0.05f * float(direction > 0 ? 1 : direction < 0 ? -1 : 0);
+  brush_ = clamp_weight(std::round(w * 100.0f) / 100.0f);
+}
+
+bool RangeSheet::set_brush_text(const std::string& text) {
+  std::string t = text;
+  while (!t.empty() && std::isspace(static_cast<unsigned char>(t.back()))) t.pop_back();
+  bool percent = !t.empty() && t.back() == '%';
+  if (percent) t.pop_back();
+  const char* begin = t.c_str();
+  while (*begin && std::isspace(static_cast<unsigned char>(*begin))) ++begin;
+  char* end = nullptr;
+  const float v = std::strtof(begin, &end);
+  while (end && *end && std::isspace(static_cast<unsigned char>(*end))) ++end;
+  if (end == begin || !end || *end != '\0' || !std::isfinite(v)) return false;
+  if (v > 1.0f) percent = true;  // "50" = 50 %
+  set_brush(std::round((percent ? v / 100.0f : v) * 100.0f) / 100.0f);
+  return true;
+}
+
+std::string RangeSheet::brush_field_text() const {
+  char buf[16];
+  std::snprintf(buf, sizeof buf, "%.2f", double(brush_));
+  std::string s = buf;
+  while (s.back() == '0') s.pop_back();
+  if (s.back() == '.') s.pop_back();
+  return s;
+}
+
+std::vector<RangeSheet::Menu> RangeSheet::menus() const {
+  const auto later = [](const std::string& title) { return MenuItem{title + " (v0.2)", "", false, false}; };
+  return {
+      {"File", {{"Save Current Range…", "sheet.save"}, {"Show Ranges Folder", "sheet.ranges_folder"}}},
+      {"Copy / Paste", {{"Copy Range", "sheet.copy"}, {"Paste Range", "sheet.paste"}}},
+      {"Preflop orders",
+       {later("Save Current Preflop Order"), later("Copy Current Preflop Order"), later("Paste Preflop Order"),
+        later("Reset to Default")}},
+      {"Selection",
+       {{"Select All", "sheet.all"},
+        {"Select None", "sheet.clear"},
+        {"Invert", "sheet.invert"},
+        {"Undo", "sheet.undo", can_undo()},
+        {"Redo", "sheet.redo", can_redo()}}},
+      {"View", {{"Weights in Cells", "sheet.weights", true, show_weights_}}},
+      {"Range Arithmetic",
+       {later("Add the Clipboard Range (+)"), later("Subtract the Clipboard Range (−)"), later("Maximum of Both"),
+        later("Minimum of Both")}},
+  };
+}
+
 FieldCheck RangeSheet::set_text(const std::string& text) {
   text_ = text;
   if (blank(text)) {  // an empty box is the empty range
@@ -114,6 +168,43 @@ bool RangeSheet::invert() {
 bool RangeSheet::clear() {
   replace(std::vector<float>(size_t(kNumCombos), 0.0f), "Clear");
   return true;
+}
+
+bool RangeSheet::select_all() {
+  replace(std::vector<float>(size_t(kNumCombos), 1.0f), "Select All");
+  return true;
+}
+
+FieldCheck RangeSheet::replace_text(const std::string& text, const std::string& label) {
+  end_text();
+  const gs::api::RangeParse r = gs::api::parse_range(text);
+  if (!r.status.ok() || r.weights.size() != size_t(kNumCombos)) {
+    FieldCheck c;
+    c.state = FieldState::kError;
+    c.message = r.status.ok() ? std::string("not a range") : r.status.message;
+    return c;
+  }
+  if (r.weights == weights_)
+    refresh_text();  // nothing to undo; the box still shows the range formatted
+  else
+    replace(r.weights, label);
+  return {};
+}
+
+std::vector<RangeSheet::ComboTile> RangeSheet::combo_tiles(int cls) const {
+  std::vector<ComboTile> v;
+  if (cls < 0 || cls >= kNumClasses) return v;
+  const HandClassInfo& info = class_table()[size_t(cls)];
+  for (int i = 0; i < info.count; ++i) {
+    ComboTile t;
+    t.combo = info.combos[size_t(i)];
+    const ComboCards c = combo_table()[size_t(t.combo)];
+    t.cards = {int(c.hi), int(c.lo)};  // high card first, as combo_name ("AsKs", "QhQd")
+    t.weight = size_t(t.combo) < weights_.size() ? weights_[size_t(t.combo)] : 0.0f;
+    t.blocked = (combo_mask(t.combo) & board_) != 0;
+    v.push_back(t);
+  }
+  return v;
 }
 
 bool RangeSheet::undo() {

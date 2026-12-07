@@ -48,6 +48,7 @@ struct State {
   size_t docs_before = 0;
   int updates = 0;
   bool ok = false;
+  bool was_dark = false;  // L4: the window's theme before a light / dark screenshot pair
 };
 
 }  // namespace
@@ -309,6 +310,24 @@ void add_u4a_steps(const GateHooks& hooks) {
     st->detail = "⌥⌘S -> sheet '" + std::string(g.get_save_message()) + "' (" +
                  std::to_string(g.get_save_rows()->row_count()) + " rows; Standard selected, Full v0.2 disabled)";
     st->h.shot(win(A), "u4a_save_sheet.png");
+    // L4: the sheet in both themes, and the save names with the reference product's in brackets.
+    const auto modes = g.get_save_modes();
+    std::string names;
+    for (size_t i = 0; i < modes->row_count(); ++i) names += (i ? " | " : "") + std::string(modes->row_data(i)->label);
+    st->h.record("l4-save-modes",
+                 modes->row_count() == 3 && std::string(modes->row_data(0)->label) == "Standard" &&
+                     std::string(modes->row_data(1)->label) == "Full (Pio: full save)" &&
+                     names.find("(Pio: small / very small save)") != std::string::npos,
+                 "Save Solution sheet modes: " + names);
+    auto& theme = A->window()->global<ThemeState>();
+    st->was_dark = theme.get_id() == ThemeId::Dark;
+    theme.set_id(st->was_dark ? ThemeId::Light : ThemeId::Dark);
+    return true;
+  });
+  add("l4-save-sheet-themes", [A, st, win] {
+    if (st->h.waited() < 2) return false;  // the std widgets' colour animations settle
+    st->h.shot(win(A), st->was_dark ? "l4_save_sheet_light.png" : "l4_save_sheet_dark.png");
+    A->window()->global<ThemeState>().set_id(st->was_dark ? ThemeId::Dark : ThemeId::Light);
     key(win(A), kc::Escape);
     return true;
   });
@@ -370,6 +389,18 @@ void add_u4a_steps(const GateHooks& hooks) {
                      std::string(g.get_open_memory()) + "'; banner '" + std::string(g.get_browse_banner()) +
                      "'; Build / Go disabled (read-only Tree tab)");
     st->h.shot(D->window()->window(), "u4a_browse_window.png");
+    // L4: the browse banner (and the window around it) in the other theme too.
+    auto& theme = D->window()->global<ThemeState>();
+    st->was_dark = theme.get_id() == ThemeId::Dark;
+    theme.set_id(st->was_dark ? ThemeId::Light : ThemeId::Dark);
+    return true;
+  }, 200);
+  add("l4-browse-banner-themes", [st] {
+    Document* D = st->D;
+    if (!D) return true;
+    if (st->h.waited() < 2) return false;
+    st->h.shot(D->window()->window(), st->was_dark ? "l4_browse_window_light.png" : "l4_browse_window_dark.png");
+    D->window()->global<ThemeState>().set_id(st->was_dark ? ThemeId::Dark : ThemeId::Light);
     // Vertical browsing in the loaded solution too, from a node typed into its node field.
     D->window()->set_node_path("");
     D->window()->invoke_focus_node_field();

@@ -62,6 +62,10 @@ TEST(app_solution_sheet_save) {
   CHECK_EQ(s.modes.size(), size_t(3));
   CHECK(s.modes[0].name == "Standard" && s.modes[0].available && s.modes[0].selected);
   CHECK(!s.modes[1].available && !s.modes[1].selected);
+  // L4: the reference product's equivalents in brackets; Standard has none.
+  CHECK(save_mode_title(s.modes[0]) == "Standard");
+  CHECK(save_mode_title(s.modes[1]) == "Full (Pio: full save)");
+  CHECK(save_mode_title(s.modes[2]).find("(Pio: small / very small save)") != std::string::npos);
 }
 
 TEST(app_solution_sheet_open_info) {
