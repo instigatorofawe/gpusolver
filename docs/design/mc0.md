@@ -45,8 +45,8 @@ Tests added: CTests `gpusolver_schema_validate_v2` (skips without `jsonschema`),
   include of `gpusolver_api`), so MC0b can delete v1 without touching it. It is not listed by `engines()`,
   so the two tests that pin `engines().size() == 1` and `tests/fixtures/api/engines.json` stay; MC6 changes
   them with the registry table.
-- **gs.sol: recommend one gs.sol/2 for every engine** (gsol_format.md §8.6 option B, about 0.25 cycle, best
-  done inside MC0b): gs.sol/1 headers embed a gs.spot/1 spot, so deleting v1 spots leaves gs.sol/1 files
+- **gs.sol: one gs.sol/2 for every engine** (gsol_format.md §8.6 option B, about 0.25 cycle, inside MC0b;
+  recommended here, decided by the user on 2026-12-07, §8): gs.sol/1 headers embed a gs.spot/1 spot, so deleting v1 spots leaves gs.sol/1 files
   unreadable or needing a hidden v1 parser.
 
 ## 3. Deviations from preflop_scope.md
@@ -77,7 +77,7 @@ terminals, 49 flop roots", the §2.3 numbers; its memory estimate is 1,125 × 16
 ## 5. Open questions for the user
 
 1. **gs.sol for HU** (gsol_format.md §8.6): fold HU postflop solutions into gs.sol/2 and delete gs.sol/1
-   (recommended, inside MC0b)? Either way existing `.isol` files stop opening once gs.spot/1 is gone, unless
+   (recommended, inside MC0b)? **Decided: option B (§8).** Either way existing `.isol` files stop opening once gs.spot/1 is gone, unless
    a hidden v1 reader is kept (option C, which contradicts #8).
 2. **Rake structures:** `rake.cap_tiers` is reserved; its semantics (tiers by players dealt or by players
    who saw the flop, interaction with `cap`) are fixed when you supply the reference structures.
@@ -153,9 +153,10 @@ bench or HU code changed, so no bench gate was run.
 ### 7.3 Open questions added for the user
 
 1. **preflop_scope.md §9.1 #15:** after a short all-in, restrict the first deep stack to act (today) or the
-   later one (the alternative)?
+   later one (the alternative)? **Decided: the later one (§8).**
 2. **Iso-raises over a limper:** kept legal (rule 4 removes only the second limp). The review's reading would
-   leave every later seat only fold or all-in once someone limps. Say if you prefer that.
+   leave every later seat only fold or all-in once someone limps. Say if you prefer that. **Moot: no open
+   limping (§8).**
 
 ### 7.4 Merge notes (additions to §6)
 
@@ -166,3 +167,55 @@ bench or HU code changed, so no bench gate was run.
   case's expected counts from `rules_tree.py --spot` and `--counts`, the vector with `--case-paths`), and the
   stub's `passive_ok` changes with the interpreter's.
 
+## 8. User decisions (2026-12-07, after the fix round)
+
+Applied on `mc/int-mc0-mc1` (main + MC1 + MC0). Verified as in §7.2: the interpreter reproduces all 34
+tree-count goldens and the 7 path vectors, the 50,000-spot fuzz passes, and the C++ stub matches the
+interpreter node for node on 3,000 random spots (906 with open limps on, 992 with cap 3); §8.4 has the tests.
+
+| # | Decision | Done |
+|---|---|---|
+| §9.1 #15 | When a short all-in leaves two deep stacks, the **later** player is restricted: a capped call that keeps chips is forbidden only if another live seat with chips has already matched the current bet | spot_v2.md §5.3 rule 5, `rules_tree.py`, the stub. Golden `v1_3_short_bb` and its path vector regenerated: BTN may now call the 3.5bb jam; the SB may then only fold (its all-in would be a re-raise, which the incomplete raise does not reopen to it). 21 → 22 decision nodes, 48 → 50 actions, 11 → 12 all-in terminals. No other golden changed |
+| §9.1 #16 | **No open limping.** The only limp is the SB completing when folded to; the BB may then check or raise; non-blind seats cannot open-limp and nobody over-limps. Later clarification: "We will want to support arbitrary trees later but for our test cases we will keep it simple" | A setting, not a structural change: `tree.open_limps` (boolean, default false) in the schema, the interpreter and the stub; spot_v2.md §5.3 rule 4a. A limp is a level-0 call or check by a non-BB seat after which it and another live seat keep chips; short all-in calls are not limps and stay available. The level-0 counting stays as rule 4b (general machinery for `open_limps: true`), as do `limpers_gte`, `facing: limp` and per-caller sizes: nothing was removed. The iso-raise question (§7.3 #2) is moot. Arbitrary trees (open limps, multiway postflop via `max_postflop_players`) are recorded as a later goal (spot_v2.md §5.8, preflop_scope.md §2.1) |
+| gsol_format.md §8.6 | **Option B:** one gs.sol/2 for every engine; HU solutions move to gs.sol/2 in MC0b (+0.25 cycle); gs.sol/1 reading is deleted with gs.spot/1 | gsol_format.md §8 and §8.6, preflop_scope.md §7.4, §8 (MC0b row), §9.1 #8, gui_contracts.md §4.14 |
+
+### 8.1 Goldens
+
+| Change | Cases |
+|---|---|
+| Regenerated (decision #15) | `v1_3_short_bb` (counts and path vector) |
+| Moved behind `open_limps: true`, counts unchanged | profile `limps`: `limps_3_100bb`, `limps_6_100bb`, `limps_3_covering_jam` (its path vector changes only in the embedded spot) |
+| Added (default, open limps off) | profile `limps_off` (the `limps` rules without the flag): `limps_off_3_100bb` (36 decision nodes vs 52 with limps), `limps_off_6_100bb` (521 vs 773), `limps_off_4_short_co` (a 0.6bb CO calls all-in; BTN may not limp behind it, the SB may not complete) |
+| Removed | none |
+
+31 → 34 cases, six profiles; 7 path vectors. Every other golden is unchanged: the default profiles (`v1`,
+`v1_2sizes`, `alt`, `pushfold`) never offered an open limp, so §2.3's numbers (522 / 1,125 / 49 for 6-max)
+stand.
+
+### 8.2 Rules kept and why
+
+- **Rule 4b** (a level-0 limp or check counts the seats that can still check): kept as general machinery.
+  With open limps off it never binds on the SB's completion, but it is not dead: in the fuzz it still
+  removes level-0 all-in calls and calls nobody can follow when seats are all in from blinds or antes
+  (cases that cannot reach a flop). Narrowing it to limps and checks would be more permissive and changes
+  none of the 34 goldens (tried, fuzz clean); not done, since no decision asks for it (§8.3).
+- **`limpers_gte`, `facing: limp`, `+Mbb/caller`:** kept. `facing: limp` is what the BB faces after the SB
+  completes; the other two address open limps and squeezes (cap 3).
+- **Rules 1, 5, 6** depend on `max_postflop_players`, which stays a setting (2 by default, 3 reserved for
+  MC14; the fuzz checks both).
+
+### 8.3 Left open
+
+- Rule 4b's over-restriction of level-0 all-in calls with seats already all in (above): a candidate
+  relaxation for MC3, not a user decision.
+- The remaining questions of §5 (2-5) and of preflop_scope.md §9.1 (#1, #4, #6, #9, #11, #14, parts of #10
+  and #12).
+
+### 8.4 Tests
+
+| Platform | Result |
+|---|---|
+| macOS (M4 Pro, `macos` preset, Ninja, `build/mcint`, -j4, Python from a jsonschema 4.26 venv) | full ctest 42/42 passed, none skipped: `validate_v2.py` all ok (43 broken variants rejected, `open_limps: true` accepted), `validate.py` ok, `gpusolver_mccfr_tree_counts` 34/34, path vectors 7/7, fuzz, MCCFR seeds reproduce byte for byte (default spot unchanged), C++ stub tests (`api_mccfr_stub_profile_errors` now covers open limps off and on) |
+| Interpreter | `--fuzz 1 50000`: 50,000 random spots (open limps on in about 30 %, caps 2 and 3), no multiway flop, no empty decision, and with open limps off no limp but the SB's completion and no limped flop beyond the blinds. With rule 4a disabled the same check fails on 496 of 2,000 spots |
+| Stub vs interpreter | 3,000 random spots (seed 7, up to 1,500 nodes) written as path vectors to the fixture directory temporarily: `api_mccfr_stub_path_vectors` matched every node (kind, pot, commitments, stacks, actor, action tokens); a tampered vector fails it |
+| Linux box | not run: the changes are a few lines of portable C++ in the stub and its test |
