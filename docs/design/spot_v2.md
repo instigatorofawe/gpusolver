@@ -314,7 +314,7 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
 
 | Pointer | Condition |
 |---|---|
-| `/seats/<i>/id` | duplicate seat id |
+| `/seats/<i>/id` | duplicate seat id, or an id outside the schema's pattern `^[A-Za-z][A-Za-z0-9_+]{0,15}$` (node paths prefix steps with `<id>:`) |
 | `/seats` | seat count outside the engine's range (`hu_postflop`: exactly 2; `pushfold_exact`: 2-3; `nlhe_mccfr`: 2-10) |
 | `/start/board` | board length does not match `start.street`, or duplicate cards |
 | `/seats/<i>/stack` | postflop-rooted HU: unequal stacks (the HU engine's rule) |
@@ -326,6 +326,7 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
 | `/tree/postflop/<r>/tree/sizes/...` | a `seat` entry in a rules.postflop tree (roles only) |
 | `/tree` | a multiway flop root under `max_postflop_players` (an internal error: §5.5 guarantees it cannot happen; reported as a diagnostic, never thrown) |
 | `/tree/preflop` | a decision with no legal action (the matching rule offers nothing legal there, e.g. only `check` facing a bet); the message names the path |
+| `/tree/preflop` | the preflop tree past the compiler's node budget (4M nodes), or a line past its depth budget (10,000 actions: a rule that re-raises by the minimum with neither fold nor call, as many actions as stack / min-raise) |
 | `/tree/leaf_model` | an unknown model for the engine |
 | `/tree/preflop/<r>` | info: no decision of this spot uses the rule (MC3's compiler; the rules editor may grey it out) |
 
