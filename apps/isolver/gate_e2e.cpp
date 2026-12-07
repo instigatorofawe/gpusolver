@@ -391,7 +391,7 @@ void E2E::build_steps() {
     for (double f : n->action_freq) mixed |= std::abs(f - 1.0 / double(n->action_freq.size())) > 0.02;
     record("e2e-root-strategy",
            cells->row_count() == 169 && in_range > 0 && vb.get_actions()->row_count() >= 2 && mixed,
-           "Browser tab (⌘2) at the root: 169 cells, " + std::to_string(in_range) + " in range, " +
+           "Browser tab (⌘1) at the root: 169 cells, " + std::to_string(in_range) + " in range, " +
                std::to_string(vb.get_actions()->row_count()) + " actions, range frequencies " +
                [&] {
                  std::string s;
