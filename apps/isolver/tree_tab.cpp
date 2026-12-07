@@ -593,10 +593,9 @@ void TreeTabController::push_estimate() {
 }
 
 void TreeTabController::push_job() {
-  auto& g = window_.global<TreeState>();
   const gs::app::JobModel& job = ws_->job();
   const auto st = job.state();
-  g.set_job_phase(phase_of(st));
+  const int phase = phase_of(st);
   std::string t;
   switch (st) {
     case gs::api::JobState::kEmpty: t = "No tree yet: Build allocates the tree, then Go solves."; break;
@@ -619,9 +618,17 @@ void TreeTabController::push_job() {
     default: break;
   }
   if (job.stale()) t += " The setup changed since the build: Rebuild to apply it.";
+  const bool can_build = ws_->can("tree.build") && model_->can_build();
+  if (have_job_pushed_ && phase == last_job_phase_ && t == last_job_text_ && can_build == last_can_build_) return;
+  have_job_pushed_ = true;
+  last_job_phase_ = phase;
+  last_job_text_ = t;
+  last_can_build_ = can_build;
+  auto& g = window_.global<TreeState>();
+  g.set_job_phase(phase);
   g.set_job_phase_text(ss(t));
   // Build waits for valid fields (the window's own can-build follows the Workspace).
-  window_.set_can_build(ws_->can("tree.build") && model_->can_build());
+  window_.set_can_build(can_build);
 }
 
 }  // namespace isolver

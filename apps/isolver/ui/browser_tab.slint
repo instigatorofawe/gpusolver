@@ -152,7 +152,7 @@ export component BrowserTab inherits Rectangle {
                     }
                 }
             }
-            if frame-probe: Rectangle {
+            if frame-probe && root.visible: Rectangle {
                 height: 3px;
                 Rectangle {
                     // Continuous redraw while measuring (FrameProbe): the strip moves every frame.

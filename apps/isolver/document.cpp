@@ -32,10 +32,11 @@ namespace {
 
 slint::SharedString ss(const std::string& s) { return slint::SharedString(std::string_view(s)); }
 
-std::shared_ptr<slint::VectorModel<InfoRow>> info_rows(const std::vector<std::pair<std::string, std::string>>& rows) {
-  auto m = std::make_shared<slint::VectorModel<InfoRow>>();
-  for (const auto& [k, v] : rows) m->push_back(InfoRow{ss(k), ss(v)});
-  return m;
+std::vector<InfoRow> info_rows_vec(const std::vector<std::pair<std::string, std::string>>& rows) {
+  std::vector<InfoRow> out;
+  out.reserve(rows.size());
+  for (const auto& [k, v] : rows) out.push_back(InfoRow{ss(k), ss(v)});
+  return out;
 }
 
 std::string fmt(double v, int decimals) { return NumberFormat::fixed(v, decimals); }
@@ -90,6 +91,8 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
                       }) {
   autostart_ = app_.options().autostart && !ws.browse_mode();
   log_ = std::make_shared<slint::VectorModel<slint::SharedString>>();
+  stats_rows_ = std::make_shared<slint::VectorModel<InfoRow>>();
+  spot_rows_ = std::make_shared<slint::VectorModel<InfoRow>>();
   ws.browser().on_changed = [this] { apply_browser(); };
   bind_window();
   tree_ = std::make_unique<TreeTabController>(app_, ws, *window_, TreeTabController::Host{
@@ -175,6 +178,8 @@ void Document::bind_window() {
   views_.bind(ws_);  // S2 U4b: grid, summary, combo detail, NODE / VIEW, dock (ViewsBridge)
   w.set_line_boxes(line_.boxes);
   w.set_log_lines(log_);
+  w.set_stats_rows(stats_rows_);
+  w.set_spot_rows(spot_rows_);
   w.set_tip_tab_tree(ss(tip("view.tab.tree", "Spot setup and the solve")));
   w.set_tip_tab_browser(ss(tip("view.tab.browser", "Browse the strategies of the tree")));
   w.set_tip_build(ss(tip("tree.build", "Build the tree and allocate the solver")));
@@ -215,15 +220,18 @@ void Document::bind_window() {
     refresh_menus();
   });
   w.on_copy_log([this] {
+    flush_pending_logs();
     std::string all;
     for (size_t i = 0; i < log_->row_count(); ++i) all += std::string(*log_->row_data(i)) + "\n";
     copy_text(all, "log");
   });
   w.on_copy_last_log([this] {
+    flush_pending_logs();
     if (log_->row_count()) copy_text(std::string(*log_->row_data(log_->row_count() - 1)), "last log line");
   });
   w.on_clear_log([this] {
     emit("clear-log");
+    pending_logs_.clear();
     log_->clear();
   });
   w.window().on_close_requested([this] {
@@ -277,7 +285,7 @@ void Document::apply_settings() {
          std::string(st.data.node_id == gs::app::NodeIdForm::kPio ? "Pio form" : "canonical") + ")"));
   shown_path_.clear();  // re-show the node id in the new form
   applied_ = nullptr;
-  apply_browser();
+  apply_browser_now();
   refresh_menus();
   if (tree_) tree_->apply_settings();
 }
@@ -387,6 +395,7 @@ void Document::command(std::string_view id) {
   }
   if (id == "tree.build" || id == "solver.reset") went_ = false;
   if (id == "solver.go") went_ = true;
+  if (id == "nav.refresh") explicit_refresh_pending_ = true;
   if (!shell_command(id)) {
     const Outcome o = ws_->perform(id);
     if (o.kind == Outcome::Kind::kUnhandled) set_status(std::string(id) + ": not available");
@@ -633,11 +642,14 @@ void Document::close_now() {
 
 void Document::tick() {
   if (!ws_ || closing_) return;
-  const auto t = ws_->tick();
+  const auto now = Clock::now();
+  const auto t = ws_->tick(now);
+  const auto state = ws_->job().state();
+  const bool running = state == JobState::kRunning;
   if (t.job.new_log_lines) {
     const auto& log = ws_->job().log();
     const size_t n = std::min(t.job.new_log_lines, log.size());
-    for (size_t i = log.size() - n; i < log.size(); ++i) append_log(log[i]);
+    for (size_t i = log.size() - n; i < log.size(); ++i) pending_logs_.push_back(log[i]);
   }
   if (t.job.rebuilt) {
     applied_ = nullptr;  // set_source drops the snapshot; a new one may reuse its address
@@ -662,19 +674,35 @@ void Document::tick() {
     show_prompt(*t.prompt);
   }
   if (!ws_ || closing_) return;
-  if (t.job.state_changed || t.job.progressed || t.job.new_log_lines || t.job.saved || t.job.save_failed ||
-      t.loader_changed || t.job.rebuilt)
-    refresh_job_view();
+  const bool job_menus_changed =
+      t.job.state_changed || t.job.saved || t.job.save_failed || t.loader_changed || t.job.rebuilt;
+  if (t.job.progressed || t.job.new_log_lines) pending_job_progress_ = true;
+  // Coalesce passive UI progress updates (readout, stats, sparkline, log lines, live grid) while Running to
+  // ≤ 4 Hz (250 ms) so all visible updates land in one redraw and GPU contention with Metal river kernels
+  // stays minimal. State transitions, saves, stops, finishes and user interactions flush immediately (S3c).
+  constexpr auto kLiveFlushInterval = std::chrono::milliseconds(250);
+  const bool flush_now = !running || job_menus_changed || (now - last_live_ui_flush_) >= kLiveFlushInterval;
+  if (flush_now && (job_menus_changed || pending_job_progress_ || pending_live_browser_ || !pending_logs_.empty())) {
+    last_live_ui_flush_ = now;
+    flush_pending_logs();
+    if (job_menus_changed || pending_job_progress_) {
+      pending_job_progress_ = false;
+      refresh_job_view(job_menus_changed);
+    }
+    if (pending_live_browser_) {
+      pending_live_browser_ = false;
+      apply_browser_now();
+    }
+  }
   if (t.job.saved || t.job.save_failed || t.loader_changed || t.autosaved) {
     apply_spot_summary();
     update_title();
   }
-  const auto state = ws_->job().state();
   if (autostart_ && !went_ && state == JobState::kReady) command("solver.go");
   if (!ws_ || closing_) return;
   if (state == JobState::kRunning && !running_seen_) {
     running_seen_ = true;
-    running_since_ = Clock::now();
+    running_since_ = now;
   }
   if (tree_) tree_->tick();  // S2 U3: the estimate's debounce, the state strip
   sync_status();
@@ -700,7 +728,19 @@ void Document::append_log(const std::string& line) {
   window_->set_log_scroll_tick(++log_tick_);
 }
 
+void Document::flush_pending_logs() {
+  if (pending_logs_.empty()) return;
+  constexpr size_t kMax = 500;
+  for (const auto& line : pending_logs_) {
+    log_->push_back(ss(line));
+    if (log_->row_count() > kMax) log_->erase(0);
+  }
+  pending_logs_.clear();
+  window_->set_log_scroll_tick(++log_tick_);
+}
+
 void Document::set_status(const std::string& message) {
+  flush_pending_logs();
   window_->set_status_message(ss(message));
   append_log("[iSolver] " + message);
   emit("status:" + message);
@@ -735,16 +775,25 @@ void Document::apply_view() {
   w.set_zoom(1.0f + 0.1f * float(ws.zoom()));  // -3 .. +3 steps of 10 %
   w.set_perf_index(ws.is_on("solver.perf.background") ? 1 : ws.is_on("solver.perf.max") ? 2 : 0);
   w.set_perf_enabled(!ws.browse_mode());
+  const bool tab_changed = v.tab != shown_view_.tab;
+  const bool view_changed = !(v == shown_view_);
+  shown_view_ = v;
   const bool heat = is_value_mode(v.mode);
   if (heat != shown_heat_) {  // a value view's heat map needs the snapshot re-applied
     shown_heat_ = heat;
     applied_ = nullptr;
   }
+  if (tab_changed && nav_) nav_->apply();  // hide/restore BrowserNav.busy when leaving/entering Browser
+  if (ws.tab() == Tab::kTree && tree_job_dirty_) refresh_job_view(false);
+  if (ws.tab() == Tab::kBrowser && (pending_live_browser_ || view_changed)) {
+    pending_live_browser_ = false;
+    apply_browser_now();
+  }
   views_.apply_state();  // S2 U4b: the VIEW column, panels, Refresh
   refresh_menus();
 }
 
-void Document::refresh_job_view() {
+void Document::refresh_job_view(bool update_menus) {
   if (!ws_) return;
   auto& w = *window_;
   const gs::app::Workspace& ws = *ws_;
@@ -764,7 +813,7 @@ void Document::refresh_job_view() {
                                                    : "Not loaded");
     w.set_readout_text(ph == P::kOpen ? ss("browse mode") : ss(ws.loader().status_text()));
     w.set_busy(opening);
-    refresh_menus();
+    if (update_menus) refresh_menus();
     return;
   }
   const auto state = job.state();
@@ -778,19 +827,55 @@ void Document::refresh_job_view() {
   w.set_busy(state == JobState::kBuilding || state == JobState::kStopping || job.saving());
 
   // The exploitability trace (gs::app::sparkline_path; log scale, the target as a line).
+  // Recompute only when the trace, target, or aspect actually changed.
   const gs::api::Targets targets = ws.go_targets();
-  std::vector<double> xs, ys;
-  for (const auto& [x, y] : job.trace()) {
-    xs.push_back(x);
-    ys.push_back(y);
-  }
+  const auto& trace = job.trace();
   const double target = targets.target_metric;
   const double* tp = target > 0 ? &target : nullptr;
-  w.set_spark(spark_data(gs::app::sparkline_path(xs, ys, true, tp, std::max(0.1f, w.get_spark_aspect()))));
-  w.set_calc_spark(
-      spark_data(gs::app::sparkline_path(xs, ys, true, tp, std::max(0.1f, w.get_calc_spark_aspect()))));
+  const bool on_tree = ws.tab() == Tab::kTree;
+  auto make_key = [&](float aspect) {
+    SparkKey k;
+    k.n = trace.size();
+    if (!trace.empty()) {
+      k.last_x = trace.back().first;
+      k.last_y = trace.back().second;
+    }
+    k.target = target;
+    k.aspect = aspect;
+    k.valid = true;
+    return k;
+  };
+  const float tb_aspect = std::max(0.1f, w.get_spark_aspect());
+  const SparkKey tb_key = make_key(tb_aspect);
+  const float calc_aspect = on_tree ? std::max(0.1f, w.get_calc_spark_aspect()) : -1.0f;
+  const SparkKey calc_key = on_tree ? make_key(calc_aspect) : SparkKey{};
+  const bool need_tb = !(tb_key == toolbar_spark_key_);
+  const bool need_calc = on_tree && !(calc_key == calc_spark_key_);
+  if (need_tb || need_calc) {
+    std::vector<double> xs, ys;
+    xs.reserve(trace.size());
+    ys.reserve(trace.size());
+    for (const auto& [x, y] : trace) {
+      xs.push_back(x);
+      ys.push_back(y);
+    }
+    if (need_tb) {
+      toolbar_spark_key_ = tb_key;
+      w.set_spark(spark_data(gs::app::sparkline_path(xs, ys, true, tp, tb_aspect)));
+    }
+    if (need_calc) {
+      calc_spark_key_ = calc_key;
+      w.set_calc_spark(spark_data(gs::app::sparkline_path(xs, ys, true, tp, calc_aspect)));
+    }
+  }
 
-  // The stats block (gui.md §2.3), formatted by the app core.
+  // The stats block (gui.md §2.3) lives on Tab 1: update in-place only while Tab 1 is visible.
+  if (!on_tree) {
+    tree_job_dirty_ = true;
+    if (update_menus) refresh_menus();
+    return;
+  }
+  tree_job_dirty_ = false;
   const auto s = job.stats();
   std::vector<std::pair<std::string, std::string>> rows;
   rows.emplace_back("State", state_text);
@@ -813,8 +898,8 @@ void Document::refresh_job_view() {
   if (!backend.empty()) rows.emplace_back("Backend", backend);
   if (!s.values_at.empty()) rows.emplace_back("Values", s.values_at);
   if (!s.stop_reason.empty()) rows.emplace_back("Stopped", s.stop_reason);
-  w.set_stats_rows(info_rows(rows));
-  refresh_menus();
+  pk::sync(*stats_rows_, info_rows_vec(rows));
+  if (update_menus) refresh_menus();
 }
 
 // The Tree tab's read-only spot summary (the editor is S2's U3).
@@ -848,7 +933,7 @@ void Document::apply_spot_summary() {
     if (r.contains(id) && r[id].is_string()) ranges += id + ": " + r[id].get<std::string>() + "\n";
   }
   if (!ranges.empty()) ranges.pop_back();
-  w.set_spot_rows(info_rows(rows));
+  pk::sync(*spot_rows_, info_rows_vec(rows));
   w.set_ranges_text(ss(ranges));
   std::string sizes;
   const auto tree = s.value("tree", nlohmann::json::object());
@@ -870,15 +955,40 @@ void Document::apply_spot_summary() {
 
 void Document::apply_browser() {
   if (!ws_) return;
+  const gs::app::BrowserModel& b = ws_->browser();
+  const gs::app::BrowserSnapshot* s = b.snapshot();
+  // Coalesce passive background live-refresh updates while solving into Document::tick() so progress text,
+  // log lines and the grid redraw together at most once per tick (≤ 10 Hz) instead of triggering an extra
+  // async redraw between ticks. Any navigation, view change, error, chance picker, explicit refresh, initial
+  // grid or stopped state applies immediately with zero added latency (S3c).
+  const bool background_live =
+      ws_->job().state() == JobState::kRunning && first_grid_ && !explicit_refresh_pending_ && b.error().ok() &&
+      !b.chance_pick() && b.path() == shown_path_ && (!s || s->node().header.path == shown_path_) &&
+      b.view() == shown_view_;
+  if (background_live) {
+    if (s && s != applied_) pending_live_browser_ = true;
+    return;
+  }
+  pending_live_browser_ = false;
+  apply_browser_now();
+}
+
+void Document::apply_browser_now() {
+  if (!ws_) return;
   const auto t0 = Clock::now();
   auto& w = *window_;
   const gs::app::BrowserModel& b = ws_->browser();
+  if (!b.loading()) explicit_refresh_pending_ = false;
   if (nav_) nav_->apply();  // S2 U4a: BrowserNav.busy / dim, the progress-bar-and-dim rule (> 150 ms)
   const gs::api::Status& err = b.error();
   w.set_error_text(err.ok() ? slint::SharedString() : ss(err.message));
   const gs::app::BrowserSnapshot* s = b.snapshot();
-  views_.apply_state();
-  refresh_menus();
+  const bool same_node_refresh =
+      s && s != applied_ && first_grid_ && s->node().header.path == shown_path_ && b.path() == shown_path_;
+  if (!same_node_refresh) {
+    views_.apply_state();
+    refresh_menus();
+  }
   if (!s || s == applied_) return;  // on_changed also fires for loading / error changes
   applied_ = s;
   ++grid_updates_;

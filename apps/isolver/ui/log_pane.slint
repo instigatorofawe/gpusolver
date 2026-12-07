@@ -1,7 +1,10 @@
 // The log / console pane (gui.md §2.3 "Log"): the job's Pio-style log lines, newest at the bottom,
 // following the end unless the user scrolled up. Right-click: Copy Log, Copy Last Line, Clear
 // (ContextMenuArea, an S1 check from S0's list).
-import { ScrollView } from "std-widgets.slint";
+//
+// Uses Flickable + a non-animated scrollbar instead of std-widgets ScrollView: Fluent's ScrollView animates
+// its scrollbar thumb height over 150 ms every time content-height grows, which kept the window redrawing at
+// ~40 Hz while a solve logged lines (S3c).
 import { Theme } from "theme.slint";
 
 export component LogPane inherits Rectangle {
@@ -19,26 +22,18 @@ export component LogPane inherits Rectangle {
     // measures its rows lazily and clamps a scroll to the end to what it has measured). The owner keeps
     // the model short (the last few hundred lines).
     property <length> row-height: 14px;
+    property <length> total-height: lines.length * row-height;
+    property <length> max-scroll: max(0px, total-height - list.height);
     public function scroll-to-end() {
-        list.content-y = min(0px, list.visible-height - lines.length * row-height);
+        list.content-y = min(0px, list.height - lines.length * row-height);
     }
     in property <int> scroll-tick;   // bumped by the owner after new lines: follow the end
     in property <bool> follow: true;
-    // Scroll a moment later, once the new rows are in the model.
-    property <bool> scroll-pending;
-    changed scroll-tick => { if (root.follow) { root.scroll-pending = true; } }
-    Timer {
-        interval: 30ms;
-        running: root.scroll-pending;
-        triggered => {
-            root.scroll-pending = false;
-            root.scroll-to-end();
-        }
-    }
+    changed scroll-tick => { if (root.follow) { root.scroll-to-end(); } }
     out property <length> scroll-y: list.content-y;
     out property <length> scroll-height: list.content-height;
-    out property <length> scroll-visible: list.visible-height;
-    out property <bool> at-end: list.content-y <= list.visible-height - lines.length * row-height + 4px;
+    out property <length> scroll-visible: list.height;
+    out property <bool> at-end: list.content-y <= list.height - lines.length * row-height + 4px;
 
     ContextMenuArea {
         Menu {
@@ -51,21 +46,70 @@ export component LogPane inherits Rectangle {
             padding: 4px;
             spacing: 2px;
             Text { text: title; color: Theme.text-dim; font-size: Theme.font-small; }
-            list := ScrollView {
+            Rectangle {
                 vertical-stretch: 1;
-                content-height: lines.length * root.row-height;
-                content-width: self.visible-width;
-                for line[i] in lines: Text {
-                    x: 2px;
-                    y: i * root.row-height;
-                    width: list.visible-width - 4px;
-                    height: root.row-height;
-                    vertical-alignment: center;
-                    text: line;
-                    color: Theme.text;
-                    font-size: Theme.font-small;
-                    font-family: "Menlo";
-                    overflow: elide;
+                clip: true;
+                list := Flickable {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width - (root.max-scroll > 0px ? 10px : 0px);
+                    height: parent.height;
+                    mouse-drag-pan-enabled: false;
+                    content-height: root.total-height;
+                    content-width: self.width;
+                    for line[i] in lines: Text {
+                        x: 2px;
+                        y: i * root.row-height;
+                        width: list.width - 4px;
+                        height: root.row-height;
+                        vertical-alignment: center;
+                        text: line;
+                        color: Theme.text;
+                        font-size: Theme.font-small;
+                        font-family: "Menlo";
+                        overflow: elide;
+                    }
+                }
+                // Static vertical scrollbar (no 150 ms thumb-height animation).
+                if root.max-scroll > 0px: bar := Rectangle {
+                    x: parent.width - 8px;
+                    y: 0px;
+                    width: 8px;
+                    height: parent.height;
+                    property <length> thumb-h: max(16px, bar.height * (list.height / max(1px, root.total-height)));
+                    property <length> track-h: max(1px, bar.height - thumb-h);
+                    Rectangle {
+                        x: 2px;
+                        y: bar.track-h * (-list.content-y / max(1px, root.max-scroll));
+                        width: 4px;
+                        height: bar.thumb-h;
+                        border-radius: 2px;
+                        background: bar-area.has-hover || bar-area.pressed ? Theme.text-dim : Theme.panel-border;
+                    }
+                    bar-area := TouchArea {
+                        property <length> press-y;
+                        property <length> press-scroll;
+                        pointer-event(e) => {
+                            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                                self.press-y = self.mouse-y;
+                                self.press-scroll = -list.content-y;
+                            }
+                        }
+                        moved => {
+                            if (self.pressed) {
+                                list.content-y = -clamp(
+                                    self.press-scroll + (self.mouse-y - self.press-y) * (root.max-scroll / bar.track-h),
+                                    0px, root.max-scroll);
+                            }
+                        }
+                        scroll-event(e) => {
+                            if (e.delta-y != 0px) {
+                                list.content-y = clamp(list.content-y + e.delta-y, -root.max-scroll, 0px);
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
                 }
             }
         }

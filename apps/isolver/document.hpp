@@ -112,12 +112,15 @@ class Document {
   // Views.
   void apply_view();
   void apply_browser();
+  void apply_browser_now();
   void apply_grid();
   void apply_combo();
   void apply_spot_summary();
-  void refresh_job_view();
+  void refresh_job_view(bool update_menus = true);
+  bool explicit_refresh_pending() const { return explicit_refresh_pending_; }
   void update_title();
   void append_log(const std::string& line);
+  void flush_pending_logs();
   void copy_text(const std::string& text, const std::string& what);
   // Shell items.
   bool shell_command(std::string_view id);  // true when handled here
@@ -134,6 +137,7 @@ class Document {
   MenuAdapter menus_;
   pk::LineFeed line_;
   std::shared_ptr<slint::VectorModel<slint::SharedString>> log_;
+  std::shared_ptr<slint::VectorModel<InfoRow>> stats_rows_, spot_rows_;
   slint::Timer poll_timer_;
   slint::Timer measure_timer_, offscreen_timer_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
@@ -160,6 +164,21 @@ class Document {
   int log_tick_ = 0;
   bool text_focused_ = false;
   bool shown_heat_ = false;  // the last view mode was a value view (its snapshot re-applies on a change)
+  bool pending_live_browser_ = false;     // deferred background live-refresh snapshot, coalesced into tick()
+  bool pending_job_progress_ = false;     // deferred readout/stats/sparkline update while Running
+  bool explicit_refresh_pending_ = false; // user pressed Refresh (nav.refresh): show busy bar if > 150 ms
+  bool tree_job_dirty_ = false;           // stats_rows / calc_spark skipped while on Browser tab
+  std::chrono::steady_clock::time_point last_live_ui_flush_{};
+  std::vector<std::string> pending_logs_; // job log lines buffered until the next live UI flush (≤ 4 Hz)
+  gs::app::ViewState shown_view_;
+  struct SparkKey {
+    size_t n = 0;
+    double last_x = 0, last_y = 0, target = -1;
+    float aspect = -1;
+    bool valid = false;
+    bool operator==(const SparkKey&) const = default;
+  };
+  SparkKey toolbar_spark_key_, calc_spark_key_;
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
   // ---- S2 U4a: browser navigation (history, card picker, typing, busy rule) and the solution-file panels.
   std::unique_ptr<NavController> nav_;

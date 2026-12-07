@@ -98,6 +98,11 @@ class TreeTabController {
   std::string sheet_menu_key_;  // the sheet's undo / redo state the menus last showed
   size_t doc_rev_ = ~size_t(0);
   bool doc_edited_ = false;
+  // Last job-strip values pushed to TreeState, so TreeTabController::tick() skips unchanged writes.
+  int last_job_phase_ = -2;
+  std::string last_job_text_;
+  bool last_can_build_ = false;
+  bool have_job_pushed_ = false;
 };
 
 }  // namespace isolver
