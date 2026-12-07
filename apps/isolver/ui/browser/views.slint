@@ -3,11 +3,11 @@
 //  * the grid column (x 0–47 %): the grid heading, the StrategyGrid with its cell context menu and the Show
 //    Folded Hands outlines, the heat legend in the value views;
 //  * the middle column (x 47–74 %): "Select data to display" (the strategy views, then a Range / Eq / EV /
-//    Blockers row per seat of the node), the options (refresh on click; the weight modes and the suit filter rows
-//    shown disabled until U15 / U7), the graph slot (today's node values per seat until U7's graph), and the
+//    Blockers row per seat of the node), the options (refresh on click; the weight modes disabled until U15)
+//    and the suit rows of the hand filter (U7), the graph (U7: the seats' sorted equity / EV curves), and the
 //    combo tiles of the hovered class (every combo at once in the app core's grid, ⌥ freezes);
-//  * the right column (x 74–100 %): the action boxes with the range's strategy bar, then the tabs Range
-//    Explorer (a frame until U7) | Combos (the per-combo table).
+//  * the right column (x 74–100 %): the action boxes with the range's strategy bar (right click: copy the
+//    range taking the action), then the tabs Range Explorer (U7) | Combos (the per-combo table).
 //
 // The browser frame (ui/browser_tab.slint: the top row, the bare keys' FocusScope and the placeholder)
 // instantiates one `BrowserViews {}`. Its data and callbacks go through the `ViewsBridge` global
@@ -31,49 +31,8 @@ import {
     ViewsGeometry
 } from "views_state.slint";
 import { SectionCaption, DataButton, OptionBox, ToggleChip, FramedRegion } from "browser_widgets.slint";
-
-// Today's node values per seat (Combos, EV, Eq, EQR) in the graph slot until U7's distribution graph.
-component ValuesTable inherits VerticalLayout {
-    private property <length> name-w: Size.control-h * 4;
-    spacing: Space.xxs;
-    HorizontalLayout {
-        Caption { width: name-w; text: ""; }
-        for t in ["Combos", ViewsBridge.node-ev-header, "Eq", "EQR"]: Caption {
-            horizontal-stretch: 1;
-            text: t;
-            horizontal-alignment: right;
-            overflow: elide;
-        }
-    }
-    for s in ViewsBridge.node-seats: Rectangle {
-        height: Size.row-h;
-        border-radius: Radius.chip;
-        background: s.shown ? Accent.base.with-alpha(Opacity.overlay) : transparent;
-        HorizontalLayout {
-            padding-left: Space.xxs;
-            Caption {
-                width: name-w - Space.xxs;
-                text: s.name + (s.acting ? " ▸" : "");
-                tone: Tone.primary;
-                font-weight: s.acting ? Type.semibold : Type.regular;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            for v in [s.combos, s.ev, s.equity, s.eqr]: Caption {
-                horizontal-stretch: 1;
-                text: v == "" ? "–" : v;
-                tone: Tone.primary;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-    }
-    Caption {
-        text: ViewsBridge.node-values-note;
-        wrap: word-wrap;
-    }
-}
+import { DistributionGraph } from "../components/range_graph.slint";
+import { RangeExplorerPanel, ExplorerCustomizeSheet } from "range_explorer.slint";
 
 export component BrowserViews inherits Rectangle {
     // The frame refocuses its key scope after a click here (bare keys, gui_contracts.md §3.1 rule 3).
@@ -238,25 +197,46 @@ export component BrowserViews inherits Rectangle {
                     }
                     for s[k] in [{ t: "♠", i: 3 }, { t: "♥", i: 2 }, { t: "♦", i: 1 }, { t: "♣", i: 0 }]: Rectangle {
                         width: Size.control-h;
+                        // U7: on = the row allows the suit (every suit while the row is "any", mask 0).
+                        private property <int> mask: r < ViewsBridge.suit-on.length ? ViewsBridge.suit-on[r] : 0;
                         ToggleChip {
                             text: s.t;
                             ink: DataColors.suits[s.i];
-                            enabled: false;
+                            checked: mask == 0 || Math.mod(Math.floor(mask / Math.pow(2, s.i)), 2) == 1;
                             slot: 50 + r * 4 + k;
+                            clicked-with(add) => {
+                                root.run("filter.suit:" + r + ":" + s.i + (add ? ":add" : ""));
+                            }
                         }
                         Tooltip { text: @markdown("\{ViewsBridge.suit-tip}"); }
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
             }
-            // The graph slot: today's node values until U7's distribution graph.
-            if ViewsBridge.show-node: FramedRegion {
+            // U7: the graph (View ▸ Panels ▸ the graph slot).
+            if ViewsBridge.show-node: Rectangle {
                 vertical-stretch: 1;
                 min-height: Size.control-h * 5;
-                heading: "Values";
-                note: "";
-                slot: 72;
-                ValuesTable {}
+                DistributionGraph {
+                    width: parent.width;
+                    height: parent.height;
+                    series: ViewsBridge.graph-series;
+                    legend: ViewsBridge.graph-legend;
+                    x-ticks: ViewsBridge.graph-x-ticks;
+                    y-ticks: ViewsBridge.graph-y-ticks;
+                    seats: ViewsBridge.graph-seats;
+                    view-width: ViewsBridge.graph-view-width;
+                    pad-x: ViewsBridge.graph-pad-x;
+                    pad-y: ViewsBridge.graph-pad-y;
+                    equity: ViewsBridge.graph-equity;
+                    ev: ViewsBridge.graph-ev;
+                    note: ViewsBridge.graph-note;
+                    readout: ViewsBridge.graph-readout;
+                    description: ViewsBridge.graph-description;
+                    resized(w, h) => { ViewsBridge.graph-resized(w, h); }
+                    toggle(id) => { root.run("graph." + id); }
+                }
+                ViewsProbe { slot: 72; }
             }
             if !ViewsBridge.show-node: Rectangle { vertical-stretch: 1; }
             tiles := ComboTiles {
@@ -287,6 +267,18 @@ export component BrowserViews inherits Rectangle {
         VerticalLayout {
             horizontal-stretch: 26;
             spacing: Space.sm;
+            // Right click on an action box: copy the range taking that action (U7).
+            ContextMenuArea {
+                vertical-stretch: 0;
+                Menu {
+                    MenuItem {
+                        title: ViewsBridge.hovered-box >= 0 && ViewsBridge.hovered-box < ViewsBridge.actions.length
+                            ? "Copy Range Taking " + ViewsBridge.actions[ViewsBridge.hovered-box].label
+                            : "Copy Range Taking an Action";
+                        enabled: ViewsBridge.hovered-box >= 0;
+                        activated => { ViewsBridge.command("browser.copy_box_range:" + ViewsBridge.hovered-box); }
+                    }
+                }
             summary := ActionSummary {
                 vertical-stretch: 0;
                 actions: ViewsBridge.actions;
@@ -305,6 +297,7 @@ export component BrowserViews inherits Rectangle {
                 changed hovered-chip => { ViewsBridge.hovered-box = self.hovered-chip; }
                 action-clicked(a, add) => { ViewsBridge.action-clicked(a, add); }
                 filter-cleared => { ViewsBridge.filter-cleared(); }
+            }
             }
             // Range Explorer | Combos (View ▸ Panels hides the tabs and their content).
             HorizontalLayout {
@@ -327,9 +320,10 @@ export component BrowserViews inherits Rectangle {
             Rectangle {
                 vertical-stretch: 1;
                 visible: ViewsBridge.show-dock;
-                if ViewsBridge.dock-tab == 0: FramedRegion {
-                    heading: "Range Explorer";
-                    note: ViewsBridge.range-explorer-text;
+                if ViewsBridge.dock-tab == 0: RangeExplorerPanel {
+                    width: parent.width;
+                    height: parent.height;
+                    return-focus => { root.return-focus(); }
                 }
                 combo := ComboDetail {
                     visible: ViewsBridge.dock-tab == 1;
@@ -353,5 +347,10 @@ export component BrowserViews inherits Rectangle {
                 }
             }
         }
+    }
+    if ViewsBridge.customize-open: ExplorerCustomizeSheet {
+        width: root.width;
+        height: root.height;
+        return-focus => { root.return-focus(); }
     }
 }

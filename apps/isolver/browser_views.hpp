@@ -10,7 +10,10 @@
 //  * "Select data to display" (data_buttons: the strategy views and a Range / Eq / EV / Blockers row per
 //    seat) and the options (refresh on click; the weight modes and suit rows disabled until U15 / U7);
 //  * the action boxes, the combo tiles of GridInteraction::detail_class() (all at once, ⌥ freeze) and the
-//    right column's tabs, Range Explorer (a frame until U7) | Combos (the per-combo table: sort, Copy).
+//    right column's tabs, Range Explorer | Combos (the per-combo table: sort, Copy);
+//  * U7: the graph (gs::app::range_graph), the Range Explorer (gs::app::range_explorer) and the hand filter
+//    they and the suit rows edit (ViewState::filter; the grid, tiles and tables draw what it leaves out as
+//    out of range), the explorer row hover preview, the action boxes' weighted selection, Customize….
 //
 // The logic is the app core's (src/app/views.hpp, grid_model.hpp, pk_grid.hpp, pk_combo.hpp); this class
 // only converts and wires. The document window (document.cpp) calls bind() once and apply_*() when the
@@ -28,6 +31,8 @@
 #include "app.h"
 #include "app/pk_combo.hpp"
 #include "app/pk_grid.hpp"
+#include "app/range_explorer.hpp"
+#include "app/range_graph.hpp"
 #include "app/settings.hpp"
 #include "app/views.hpp"
 #include "app/workspace.hpp"
@@ -55,10 +60,17 @@ enum : int {
   kBoxProbes = 8,
   kTile0 = 100,      // + i: the combo tiles, as laid out (ComboTiles.tile-placed); up to kTileProbes
   kTileProbes = 64,
-  kCount = kTile0 + kTileProbes,
+  // U7: the Range Explorer (ui/browser/range_explorer.slint).
+  kExplorer = 165, kExplorerClear = 166, kFilterField = 167, kExplorerCopy = 168, kExplorerCustomize = 169,
+  kExplorerRow0 = 170,  // + i: the list's rows (the first kExplorerRowProbes)
+  kExplorerRowProbes = 24,
+  kCustomizeCancel = 194, kCustomizeOk = 195,
+  kCount = 196,
   kTileLineProbes = 8,  // ViewsBridge.tile-fits: tile i, line k at i * kTileLineProbes + k
 };
 static_assert(kSeat0 + kSeatButtons * kSeatProbeSeats <= kOption0, "seat probe slots overlap the options'");
+static_assert(kTile0 + kTileProbes <= kExplorer && kExplorerRow0 + kExplorerRowProbes <= kCustomizeCancel,
+              "probe slots overlap");
 }  // namespace views_slot
 
 // A probed rectangle in window coordinates (logical px); w = 0 = never reported.
@@ -83,6 +95,7 @@ class BrowserViews {
     std::function<void(const std::string&, const std::string&)> copy;  // text, what ("range of AKs")
     std::function<void(const std::string&)> status;                      // the status line
     std::function<const gs::app::Settings&()> settings;
+    std::function<void(const gs::app::Settings&)> set_settings;  // U7: the explorer's and graph's boxes
   };
 
   BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host host);
@@ -116,6 +129,22 @@ class BrowserViews {
   // The context menu's commands (also what the gate runs on macOS, where the menu is a native popup).
   void cell_menu(std::string_view id);
 
+  // ---- U7
+  // The views' own commands: explorer.row:<id>, explorer.row_not:<id>, explorer.clear, explorer.full_bars,
+  // explorer.percent, explorer.copy, explorer.customize, graph.seat:<i>, graph.equity, graph.ev,
+  // filter.suit:<row>:<suit>[:add], filter.clear, browser.copy_box_range:<box>, analysis.range_explorer.
+  // false: not one of them.
+  bool command(std::string_view id);
+  bool has_hand_filter() const;
+  // The expression field's text (typed; applies while it parses). The gate calls it like the field does.
+  void filter_edited(const std::string& text);
+  // The node as CSV (File ▸ Export ▸ Node as CSV…); "" without a node.
+  std::string node_csv() const;
+  const gs::app::RangeExplorer& explorer() const { return explorer_; }
+  const gs::app::RangeGraph& graph() const { return graph_; }
+  const std::string& hovered_row() const { return hovered_row_; }
+  void hover_row(const std::string& id);  // the explorer's row hover (the gate calls it like the panel)
+
  private:
   const ViewsBridge& bridge() const;
   const gs::app::BrowserSnapshot* snapshot() const;
@@ -123,6 +152,13 @@ class BrowserViews {
   void apply_node();
   void apply_data();
   void update_folded();
+  void apply_panels();   // the explorer and the graph
+  void apply_summary();  // the action boxes: the row hover preview, the weighted selection, else the grid's
+  void set_filter(const gs::app::FilterSet& f, bool show_text);
+  void update_extra_fields();
+  void update_settings(const std::function<void(gs::app::Settings&)>& edit);
+  std::vector<double> selection_weights() const;  // the action boxes' selection (empty = none)
+  std::vector<std::vector<uint8_t>> filter_masks() const;  // per seat; empty without a hand filter
 
   slint::ComponentHandle<DocumentWindow>& window_;
   Host host_;
@@ -142,6 +178,13 @@ class BrowserViews {
   std::shared_ptr<slint::VectorModel<ViewsRect>> probes_;
   std::shared_ptr<slint::VectorModel<int>> tile_fits_;
   std::shared_ptr<slint::VectorModel<int>> outlined_;
+  std::shared_ptr<slint::VectorModel<GraphSeriesData>> graph_series_;
+  std::shared_ptr<slint::VectorModel<GraphLegendData>> graph_legend_;
+  std::shared_ptr<slint::VectorModel<GraphTickData>> graph_x_, graph_y_;
+  std::shared_ptr<slint::VectorModel<GraphSeatData>> graph_seats_;
+  std::shared_ptr<slint::VectorModel<ExplorerRowData>> explorer_rows_;
+  std::shared_ptr<slint::VectorModel<slint::SharedString>> explorer_seats_;
+  std::shared_ptr<slint::VectorModel<int>> suit_on_;
 
   gs::app::GridInteraction interaction_;
   gs::app::ActionFilter filter_;
@@ -150,7 +193,13 @@ class BrowserViews {
   bool combo_descending_ = true;
   gs::app::ComboTable combo_table_;  // the shown table (Copy, header clicks)
   int context_cell_ = -1;            // the cell a right click opens the menu for (the last hovered)
-  int dock_tab_ = gs::app::kDockCombosTab;
+  int dock_tab_ = gs::app::kDockRangeExplorerTab;  // U7: the explorer is the default tab
+  gs::app::RangeExplorer explorer_;
+  gs::app::RangeGraph graph_;
+  std::string hovered_row_;
+  float graph_w_ = 300, graph_h_ = 180;
+  int filter_epoch_ = 0;
+  std::string filter_error_;
   int probe_epoch_ = 0;
   std::vector<int> folded_;
   // Starting ranges per seat for Show Folded Hands, cached per source. A weak reference, not an address: a

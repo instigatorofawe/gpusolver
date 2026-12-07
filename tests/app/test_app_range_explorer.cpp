@@ -2,6 +2,7 @@
 // over the C7 fixtures, against brute-force sums.
 #include <cmath>
 
+#include "app/browser_model.hpp"
 #include "app/filter_set.hpp"
 #include "app/hand_math.hpp"
 #include "app/node_export.hpp"
@@ -283,4 +284,18 @@ TEST(app_node_csv) {
   CHECK_EQ(lines - header - 1, node_csv_rows(n));
   CHECK(csv.find("seat,combo,class,reach,matchups,freq ") != std::string::npos);
   CHECK(csv.find(",top_pair,") != std::string::npos);
+}
+
+TEST(app_browser_fields_u7) {
+  // Categories in every mode (the explorer's rows, the filter); the panels' extra fields on top.
+  const uint32_t f = BrowserModel::fields_for(ViewMode::kStrategy);
+  CHECK((f & api::kCategories) != 0);
+  CHECK((f & api::kEquity) == 0);
+  CHECK((BrowserModel::fields_for(ViewMode::kStrategy, api::kEquity) & api::kEquity) != 0);
+  // A filter on equity asks for it.
+  FilterSet fs;
+  fs.typed = "eq > 50";
+  CHECK((HandFilter::compile(fs, {}).fields() & api::kEquity) != 0);
+  fs.typed = "top_pair";
+  CHECK((HandFilter::compile(fs, {}).fields() & api::kEquity) == 0);
 }

@@ -192,8 +192,9 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
 // reach (starting weight x the seat's own strategy along the line). With `actions` (engine indices of the
 // acting seat) the weight is reach x the summed strategy of those actions: the part of the range taking
 // them (gui.md §2.12 "Copy = the selected action's range at the node in Pio text"). "" when nothing is left.
+// `mask` (U7): only the combos the hand filter keeps (the Range Explorer's Copy, a box's Copy Range).
 std::string class_range_text(const gs::api::NodeView& node, int seat, const std::vector<int>& classes,
-                             const std::vector<int>& actions = {});
+                             const std::vector<int>& actions = {}, const std::vector<uint8_t>* mask = nullptr);
 // The combo tables of `classes` (gs::app::combo_table) as one tab-separated text with a single header line
 // and a leading "class" column when there is more than one class. The header is the union of the classes'
 // columns (an out-of-range class has no per-action EV columns): every value sits under its own heading.

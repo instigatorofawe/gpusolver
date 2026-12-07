@@ -67,7 +67,7 @@ export component OptionBox inherits Rectangle {
     if slot >= 0: ViewsProbe { slot: root.slot; }
 }
 
-// A small square toggle (the suit filter rows).
+// A small square toggle (the suit filter rows): `clicked-with(add)`, add = ⌘ / Ctrl held. Off = faded.
 export component ToggleChip inherits Rectangle {
     in property <string> text;
     in property <color> ink: Ink.primary;
@@ -75,20 +75,30 @@ export component ToggleChip inherits Rectangle {
     in property <bool> enabled: true;
     in property <int> slot: -1;
     callback clicked();
+    callback clicked-with(bool);
     width: Size.control-h;
     height: Size.control-h;
     border-radius: Radius.chip;
     border-width: Stroke.hairline;
     border-color: checked ? Accent.base : Border.control;
     background: CardColors.face;  // suit symbols in the deck's colours, as on a card
-    opacity: enabled ? 1 : Opacity.disabled;
+    opacity: enabled && checked ? 1 : Opacity.disabled;
     accessible-role: AccessibleRole.button;
     accessible-label: text;
     accessible-checkable: true;
     accessible-checked: checked;
     accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { root.clicked(); root.clicked-with(false); } }
     Emphasis { text: root.text; color: root.ink; horizontal-alignment: center; vertical-alignment: center; }
-    TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    TouchArea {
+        enabled: root.enabled;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.has-hover) {
+                root.clicked();
+                root.clicked-with(e.modifiers.control || e.modifiers.meta);
+            }
+        }
+    }
     if slot >= 0: ViewsProbe { slot: root.slot; }
 }
 

@@ -86,6 +86,26 @@ export global GridColors {
     out property <color> folded: ThemeState.dark ? Prim.folded-dark : Prim.n0;
 }
 
+// U7: the graph's series and the Range Explorer's marks (ux_tokens.md §U7). series[seat x 2 + (EV ? 1 : 0)]
+// (gs::app::GraphSeries::tone); seats past three reuse the palette (index modulo the length). highlight: the
+// hovered explorer row's combos on the graph; track: a bar of a seat that does not act (and the bars' trough);
+// pick-in / pick-out: the outline of a selected / excluded row.
+export global ChartColors {
+    out property <[color]> series: ThemeState.dark ? [
+        Prim.series-blue-dark, Prim.series-blue-ev-dark, Prim.series-orange-dark, Prim.series-orange-ev-dark,
+        Prim.series-purple-dark, Prim.series-purple-ev-dark,
+    ] : [
+        Prim.series-blue, Prim.series-blue-ev, Prim.series-orange, Prim.series-orange-ev, Prim.series-purple,
+        Prim.series-purple-ev,
+    ];
+    out property <color> highlight: ThemeState.dark ? Prim.n0 : Prim.n1000;
+    out property <color> track: ThemeState.dark ? Prim.n750 : Prim.n200;
+    out property <color> bar: ThemeState.dark ? Prim.n500 : Prim.n400;
+    out property <color> axis: Border.control;
+    out property <color> pick-in: ThemeState.dark ? Prim.green-300 : Prim.green-700;
+    out property <color> pick-out: ThemeState.dark ? Prim.red-300 : Prim.red-600;
+}
+
 export global CardColors {
     out property <color> face: ThemeState.dark ? Prim.card-face : Prim.n0;
     out property <color> dead: ThemeState.dark ? Prim.n800 : Prim.n300;

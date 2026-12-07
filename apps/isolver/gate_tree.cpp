@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <nlohmann/json.hpp>
 
 #include "app.hpp"
@@ -118,6 +119,7 @@ struct State {
   bool range_invalid_refused = false;
   bool range_invalid_stayed_blocked = true;
   bool view_switch_sent = false;
+  std::optional<gs::app::Settings> view_settings;  // U7: the graph / explorer equity boxes, restored after
   bool view_busy_ok = false;
   bool view_equity_applied = false;
   bool view_applied_with_answer = false;  // shown from the answer's own notification, not a later tick
@@ -1379,6 +1381,18 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!st->view_switch_sent) {
       if (st->T->tab() != gs::app::Tab::kBrowser || st->T->grid_updates() == 0 || st->T->browser().loading())
         return false;
+      // U7: the graph and the explorer's buckets ask for equity while they show it; turn them off so the
+      // Equity view is the switch that needs it (a new query to hold).
+      if (!st->view_settings) {
+        st->view_settings = app->settings();
+        auto s = app->settings();
+        s.data.graph.equity = false;
+        s.data.explorer.show_eq = false;
+        app->set_settings(s);
+      }
+      // A live refresh drops the field (a running solve re-queries the shown node).
+      const auto* snap = st->T->browser().snapshot();
+      if (st->T->browser().loading() || !snap || (snap->fields & gs::api::kEquity)) return false;
       st->T->on_snapshot_applied = [st](const gs::app::BrowserSnapshot& s) {
         if (!st->view_equity_applied && (s.fields & gs::api::kEquity) != 0) {
           st->view_equity_applied = true;
@@ -1427,6 +1441,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
                ", " + std::to_string(int(std::lround(st->view_apply_ms))) + " ms after release");
     st->T->command("view.mode.strategy");
     st->T->command("view.tab.tree");
+    if (st->view_settings) app->set_settings(*st->view_settings);
     return true;
   }, 40);
   add("u3-running-stop-click", [=] {

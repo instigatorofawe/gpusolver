@@ -88,6 +88,7 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
                           [this](const std::string& text, const std::string& what) { copy_text(text, what); },
                           [this](const std::string& m) { set_status(m); },
                           [this]() -> const gs::app::Settings& { return app_.settings(); },
+                          [this](const gs::app::Settings& st) { app_.set_settings(st); },
                       }) {
   autostart_ = app_.options().autostart && !ws.browse_mode();
   log_ = std::make_shared<slint::VectorModel<slint::SharedString>>();
@@ -368,6 +369,12 @@ MenuState Document::menu_state(std::string_view id) const {
     m.title = fullscreen_ ? "Exit Full Screen" : "Enter Full Screen";
   } else if (id == "file.recent.clear") {
     m.enabled = !app_.model().recent().items().empty();
+  } else if (id == "analysis.range_explorer") {
+    m.enabled = src;
+  } else if (id == "file.export.csv") {
+    m.enabled = src && w.browser().snapshot() != nullptr;
+  } else if (id == "edit.clear_filter") {
+    m.enabled = !text_focused_ && views_.has_hand_filter();
   }
   if (tree_) tree_->menu_state(id, m);  // S2 U3: the range editor sheet's own Undo / Redo while it is open
   return m;
@@ -464,6 +471,17 @@ bool Document::shell_command(std::string_view id) {
     w.set_tab(Tab::kBrowser);
     apply_view();
     window_->invoke_focus_node_field();
+  } else if (id == "analysis.range_explorer") {
+    // U7: the Range Explorer tab of the Browser (⇧⌘X).
+    w.set_tab(Tab::kBrowser);
+    apply_view();
+    views_.command(id);
+  } else if (id == "edit.clear_filter") {
+    views_.command("filter.clear");
+  } else if (id == "file.export.csv") {
+    export_node_csv();
+  } else if (views_.command(id)) {
+    // U7: the explorer's, graph's and suit rows' own ids (explorer.*, graph.*, filter.*, browser.copy_box_range:*)
   } else if ((id == "nav.clear" || id == "browser.escape") && nav_ && nav_->escape()) {
     // S2 U4a: Escape closes an open card picker first
   } else if (id == "nav.clear" || id == "browser.escape") {
@@ -532,6 +550,39 @@ bool Document::shell_command(std::string_view id) {
     return false;
   }
   return true;
+}
+
+// U7: File ▸ Export ▸ Node as CSV… (⇧⌘E): the shown node, a save dialog, the file.
+void Document::export_node_csv() {
+  const std::string csv = views_.node_csv();
+  if (csv.empty()) {
+    set_status("Node as CSV: no node is shown");
+    return;
+  }
+  DialogRequest r;
+  r.kind = DialogKind::kSave;
+  r.title = "Export Node as CSV";
+  r.directory = app_.library_folder(gs::app::LibraryFolder::kSolutions);
+  std::string name = ws_->browser().node_id(gs::app::NodeIdForm::kCanonical);
+  for (char& c : name)
+    if (c == '/' || c == ':' || c == '\\') c = '_';
+  r.file_name = (name.empty() || name == "-" ? std::string("root") : name) + ".csv";
+  r.filters = {{"CSV", {"csv"}}};
+  r.parent = &window_->window();
+  std::weak_ptr<bool> alive = alive_;
+  app_.dialogs().run(r, [this, alive, csv, filters = r.filters](std::optional<fs::path> p) {
+    if (alive.expired() || !ws_ || closing_) return;
+    if (!p) {
+      emit("csv-cancelled");
+      return;
+    }
+    const fs::path file = with_default_extension(*p, filters);
+    std::ofstream out(file, std::ios::binary);
+    out << csv;
+    out.close();
+    emit("csv-to:" + file.string());
+    set_status(out ? "Exported the node to " + file.filename().string() : "Could not write " + file.string());
+  });
 }
 
 // ---- The Workspace's outcomes: prompts, save dialogs, closing --------------------------------------------
