@@ -381,21 +381,35 @@ std::string min_raise_spot(int64_t stack, bool fold_call_late) {
          R"({"allow":["raise"],"raise":["1c"]}]}})";
 }
 
-// Runs f on a thread with a 256 KB stack (smaller than macOS's 512 KB std::thread default).
-template <class F>
-void on_small_stack(F f) {
+// pthread_create with the given stack size and argument; 0 on success.
+int start_thread(pthread_t& th, size_t stack, void* (*fn)(void*), void* arg) {
   pthread_attr_t attr;
   pthread_attr_init(&attr);
-  pthread_attr_setstacksize(&attr, size_t(256) << 10);
+  int rc = pthread_attr_setstacksize(&attr, stack);
+  if (rc == 0) rc = pthread_create(&th, &attr, fn, arg);
+  pthread_attr_destroy(&attr);
+  return rc;
+}
+
+// Runs f on a thread with about 256 KB of usable stack (macOS's std::thread default is 512 KB). glibc carves
+// the static TLS (about 370 KB in gpusolver_tests) out of the requested size and refuses a smaller one
+// (EINVAL), so the smallest size a thread starts with is found first and 256 KB added to it.
+template <class F>
+void on_small_stack(F f) {
+  size_t base = size_t(16) << 10;
+  for (pthread_t probe; base <= (size_t(16) << 20); base += size_t(16) << 10)
+    if (start_thread(probe, base, [](void*) -> void* { return nullptr; }, nullptr) == 0) {
+      pthread_join(probe, nullptr);
+      break;
+    }
   pthread_t th;
-  const int rc = pthread_create(
-      &th, &attr,
+  const int rc = start_thread(
+      th, base + (size_t(256) << 10),
       [](void* p) -> void* {
         (*static_cast<F*>(p))();
         return nullptr;
       },
       &f);
-  pthread_attr_destroy(&attr);
   CHECK_EQ(rc, 0);
   if (rc == 0) pthread_join(th, nullptr);
 }
