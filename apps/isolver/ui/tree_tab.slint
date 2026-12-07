@@ -261,7 +261,12 @@ export component TreeTab inherits Rectangle {
         picker.probe[0], picker.probe[1], picker.probe[2], picker.probe[3], picker.probe[4], picker.probe[5],
         picker.probe[6], picker.probe[7],
         loader.probe[0], loader.probe[1], loader.probe[2], loader.probe[3], loader.probe[4],
-        saver.probe[0], saver.probe[1], saver.probe[2], saver.probe[3]];
+        saver.probe[0], saver.probe[1], saver.probe[2], saver.probe[3],
+        // L4 (33–51): the range editor frame's new controls, RangeSheet.probe 16–34 (tree_overlays.slint).
+        sheet.probe[16], sheet.probe[17], sheet.probe[18], sheet.probe[19], sheet.probe[20], sheet.probe[21],
+        sheet.probe[22], sheet.probe[23], sheet.probe[24], sheet.probe[25], sheet.probe[26], sheet.probe[27],
+        sheet.probe[28], sheet.probe[29], sheet.probe[30], sheet.probe[31], sheet.probe[32], sheet.probe[33],
+        sheet.probe[34]];
     background: Surface.base;
 
     private property <bool> more-open;

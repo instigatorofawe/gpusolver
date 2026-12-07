@@ -5,20 +5,11 @@
 // underline + the engine's message under the field; warning = amber; the tooltip carries the normalized form
 // and the syntax help.
 import { LineEdit, CheckBox, ComboBox } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
 import {
     Surface, Ink, Border, Accent, Status, Space, Radius, Stroke, Size, Opacity, Type,
     Body, Caption, Emphasis, PanelHeader, Tone, PkButton, ButtonVariant
 } from "../tokens/tokens.slint";
-import { Prim } from "../tokens/primitives.slint";
 import { TreeState, TreeFieldData, TreeProbe } from "tree_state.slint";
-
-// The range sheet, board picker and Ranges overlays (tree_overlays.slint) still draw on the legacy dark
-// panels until L4 migrates them: their text colours stay legible there in both themes.
-export global TreeStyle {
-    out property <color> error: Prim.red-300;
-    out property <color> heading: Theme.text;
-}
 
 // Gate geometry: an invisible element over its parent that writes the parent's window rectangle into
 // TreeState.control-probes[slot] (or field-probes[slot] for a setup field) whenever it moves. Place it in a

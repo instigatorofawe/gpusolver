@@ -34,6 +34,18 @@ export struct TreeRangeNode {
     folder: bool,
 }
 
+// L4: one combo tile of the range editor (the hovered class's combos, ui_layout_plan.md §3.4): its two cards
+// (rank text and suit index 0 c, 1 d, 2 h, 3 s for DataColors.suits), the weight and its text, board-blocked.
+export struct TreeComboTile {
+    rank1: string,
+    suit1: int,
+    rank2: string,
+    suit2: int,
+    weight: float,
+    text: string,          // "1", "0.5", "0"
+    blocked: bool,
+}
+
 export struct TreeEstimateRow {
     label: string,
     value: string,
@@ -171,6 +183,10 @@ export global TreeState {
     in property <string> sheet-message;
     in property <bool> sheet-can-undo;
     in property <bool> sheet-can-redo;
+    // L4: the editor frame. The hovered class's combo tiles ("" title = none hovered); the Ranges list is
+    // load-nodes (filled when the editor opens; a click loads the file into the editor).
+    in property <[TreeComboTile]> sheet-tiles;
+    in property <string> sheet-tiles-title;
 
     // The board picker.
     in property <bool> picker-open;
@@ -214,6 +230,7 @@ export global TreeState {
     callback sheet-brush-changed(float);
     callback sheet-text-edited(string);
     callback sheet-text-done();
+    callback sheet-hovered(int /* class, -1 = none */);  // L4: the combo tiles follow the hovered cell
     // Picker.
     callback picker-picked(int);
     callback picker-typed(string);

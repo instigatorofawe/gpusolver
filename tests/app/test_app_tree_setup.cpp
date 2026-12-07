@@ -417,6 +417,47 @@ TEST(app_tree_range_sheet) {
   CHECK(bad.result().empty());
 }
 
+// L4: Select All and the hovered class's combo tiles (ui_layout_plan.md §3.4).
+TEST(app_tree_range_sheet_l4_select_all_and_tiles) {
+  const CardMask board = board_mask(*parse_board_text("QsJh2h"));
+  RangeSheet s(0, "Range: OOP (BB)", "AKs:0.5,QQ", board);
+  CHECK(s.select_all());
+  CHECK(s.undo_title() == "Undo Select All");
+  CHECK(api::parse_range(s.result()).combos > 1325.9);
+  CHECK(s.undo());
+  const auto names = api::class_names();
+  int aks = -1, qq = -1, ako = -1;
+  for (size_t i = 0; i < names.size(); ++i) {
+    if (names[i] == "AKs") aks = int(i);
+    if (names[i] == "QQ") qq = int(i);
+    if (names[i] == "AKo") ako = int(i);
+  }
+  CHECK(aks >= 0 && qq >= 0 && ako >= 0);
+  const auto t = s.combo_tiles(aks);
+  CHECK_EQ(t.size(), size_t(4));
+  for (const auto& x : t) {
+    CHECK_NEAR(x.weight, 0.5, 1e-6);
+    CHECK(card_rank(x.cards[0]) > card_rank(x.cards[1]));  // high card first
+    CHECK(card_suit(x.cards[0]) == card_suit(x.cards[1]));
+    CHECK(!x.blocked);
+  }
+  const auto p = s.combo_tiles(qq);
+  CHECK_EQ(p.size(), size_t(6));
+  int blocked = 0;
+  for (const auto& x : p) blocked += x.blocked ? 1 : 0;
+  CHECK_EQ(blocked, 3);  // Qs is on the board
+  CHECK_EQ(s.combo_tiles(ako).size(), size_t(12));
+  CHECK(s.combo_tiles(-1).empty() && s.combo_tiles(kNumClasses).empty());
+  // A whole range from a file or the clipboard: one undo step, the box shows it formatted.
+  const uint32_t rev = s.text_revision();
+  CHECK(s.replace_text("QQ,KK,AA", "Load Range").ok());
+  CHECK(s.text() == "QQ+" && s.text_revision() != rev);
+  CHECK(s.undo_title() == "Undo Load Range");
+  CHECK(!s.replace_text("AA,zz", "Paste Range").ok());
+  CHECK(s.result() == "QQ+");
+  CHECK(s.undo() && api::parse_range(s.result()).combos < 10);
+}
+
 // L3: the Pio-familiar tree tab's fields and flags over the same spot.
 TEST(app_tree_setup_l3_fields) {
   const SpotSetup s = default_setup();

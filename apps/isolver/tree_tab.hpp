@@ -99,6 +99,8 @@ class TreeTabController {
   void push_fields();
   void push_previews();
   void push_sheet();
+  void push_sheet_tiles();  // L4: the editor's combo tiles (hovered class)
+  void fill_range_list();   // the Ranges folder into load-nodes (Load ▾ and the editor's list)
   void push_picker();
   void push_estimate();
   void push_job();
@@ -122,6 +124,8 @@ class TreeTabController {
   pk::BoardFeed board_;
   pk::CardPickerFeed picker_;
   std::shared_ptr<slint::VectorModel<TreeRangeNode>> load_nodes_;
+  std::shared_ptr<slint::VectorModel<TreeComboTile>> sheet_tiles_;
+  int sheet_hover_ = -1;  // the class the editor's pointer is over (its combo tiles), -1 = none
   std::shared_ptr<slint::VectorModel<TreeEstimateRow>> est_rows_;
   std::shared_ptr<slint::VectorModel<TreeSeat>> seats_;
   std::shared_ptr<slint::VectorModel<TreeSizeRow>> size_rows_;

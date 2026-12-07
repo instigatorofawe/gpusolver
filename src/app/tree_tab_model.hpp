@@ -112,6 +112,7 @@ class TreeTabModel {
   // ---- Ranges folder (Library/Ranges, plain Pio-syntax .txt; subfolders as submenus).
   bool load_range(int seat, const std::filesystem::path& file, std::string* error = nullptr);
   // An existing file is replaced only with `replace`; otherwise nullopt with `exists` set (Save… asks first).
+  // While the range editor is open on `seat`, the editor's range is saved (L4: Save Current Range).
   std::optional<std::filesystem::path> save_range(int seat, const std::filesystem::path& library_root,
                                                   const std::string& name, std::string* error = nullptr,
                                                   bool replace = false, bool* exists = nullptr);
@@ -164,7 +165,7 @@ class TreeTabModel {
   const EstimateView& estimate() const { return estimate_; }
   const EstimateWorker& estimator() const { return *estimator_; }
 
-  // ---- Board picker (gui.md §2.3 "Board": Pick… opens a 4 x 13 picker; click order fills the slots).
+  // ---- Board picker (gui.md §2.3 "Board": select… opens a 4 x 13 picker; click order fills the slots).
   void open_board_picker();
   bool board_picker_open() const { return picking_; }
   const std::vector<int32_t>& picked() const { return picked_; }

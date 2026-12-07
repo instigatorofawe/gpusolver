@@ -116,6 +116,43 @@ bool RangeSheet::clear() {
   return true;
 }
 
+bool RangeSheet::select_all() {
+  replace(std::vector<float>(size_t(kNumCombos), 1.0f), "Select All");
+  return true;
+}
+
+FieldCheck RangeSheet::replace_text(const std::string& text, const std::string& label) {
+  end_text();
+  const gs::api::RangeParse r = gs::api::parse_range(text);
+  if (!r.status.ok() || r.weights.size() != size_t(kNumCombos)) {
+    FieldCheck c;
+    c.state = FieldState::kError;
+    c.message = r.status.ok() ? std::string("not a range") : r.status.message;
+    return c;
+  }
+  if (r.weights == weights_)
+    refresh_text();  // nothing to undo; the box still shows the range formatted
+  else
+    replace(r.weights, label);
+  return {};
+}
+
+std::vector<RangeSheet::ComboTile> RangeSheet::combo_tiles(int cls) const {
+  std::vector<ComboTile> v;
+  if (cls < 0 || cls >= kNumClasses) return v;
+  const HandClassInfo& info = class_table()[size_t(cls)];
+  for (int i = 0; i < info.count; ++i) {
+    ComboTile t;
+    t.combo = info.combos[size_t(i)];
+    const ComboCards c = combo_table()[size_t(t.combo)];
+    t.cards = {c.hi, c.lo};  // high card first, as combo_name ("AsKs", "QhQd")
+    t.weight = size_t(t.combo) < weights_.size() ? weights_[size_t(t.combo)] : 0.0f;
+    t.blocked = (combo_mask(t.combo) & board_) != 0;
+    v.push_back(t);
+  }
+  return v;
+}
+
 bool RangeSheet::undo() {
   end_text();
   return undo_.undo();
