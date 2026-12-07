@@ -211,6 +211,9 @@ Infosets = decision nodes × 169. Push/fold: decision nodes = 2^N − 2, termina
   each in an SRP, 3BP and 4BP version, plus the limped BvB pot (HU 7, 6-max 49, 9-max 112, 10-max 139):
   quadratic in N, not exponential. Roots grow about linearly with the number of preflop size variants
   (2 sizes per level: 49 → 225).
+- Building the tree costs nothing: MC3's rule compiler (mc3.md §5) expands the largest row, 10-max with 2
+  sizes per level (58,012 nodes), in 6.8 ms and 6-max v1 in 0.04 ms (Linux box, one core), and reproduces
+  every count above (`tests/fixtures/mccfr/tree_counts.json`).
 
 ### 2.4 Blueprint sizes: preflop + abstracted HU postflop
 
@@ -744,7 +747,9 @@ once in `CMakeLists.txt` (`GS_PLATFORM_HEADERS`, `GS_POKER_HEADERS`, `GS_*_SOURC
   before/after: identical bits, ms/iteration within noise, identical object code (mc1.md §4.1).
 - New: `gpusolver_mccfr` (`src/mccfr/`: rule compiler, game, store, traverser, terminals, evaluators),
   `gpusolver_abstraction` (`src/abstraction/`, `tools/abstraction/`), `src/session/mccfr_backend.*`,
-  `src/gsol/bp_*.cpp`.
+  `src/gsol/bp_*.cpp`. MC3 made the rule compiler its own library, `gs_mccfr_rules` (namespace
+  `gs::mccfr::rules`, headers `include/gpusolver/mccfr/{rules,preflop_tree}.hpp`): standard library only in
+  its headers, no link dependency, its own header guard (mc3.md §2); the engine links it.
 
 ### 7.2 gs::api registration and JobCore
 
@@ -791,7 +796,8 @@ deleted outright** (no converter, no back-compat). The contract is docs/design/s
   parameters go in `engine_json` (mccfr.md §6) and provenance.
 - UI presets (open size per seat, 3-bet IP/OOP, 4-bet, limp permission) compile to the normalized rule
   list, which feeds the spot key.
-- Until MC0b both versions exist: the code reads v1; v2 is read only by `nlhe_mccfr_stub` and the tools.
+- Until MC0b both versions exist: the code reads v1; v2 is read only by `nlhe_mccfr_stub`, MC3's rule
+  compiler (`gs::mccfr::rules::parse_rules_spot`, which the stub now uses too) and the tools.
 
 ### 7.4 Solution format (C9) and node paths (C4)
 
@@ -861,7 +867,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | MC1 | Core split `gs_platform`/`gs_poker`, header guard, bench gate (done 2026-12-07; mc1.md) | 0.5 | – | with MC0 |
 | MC2 | Poker core: hand_eval, N-seat showdown (side pots, rake), Waugh indexer (Burnside counts as tests) (on branch `mc/mc2-poker-core`, pending merge; mc2.md) | 1.0 | MC1 | lane |
 | MC2t | Equity tables: f64 HU class + deal counts, combo HU, 3-way tensor + E2\|k via the board-major generator, ColexIndex port, portfolio cross-check (V0) | 0.75 | MC2 | lane |
-| MC3 | Rule compiler → N-seat preflop public tree (ids, actors, commits, C4 tokens, terminal kinds, diagnostics, goldens) | 1.0 | MC0, MC1 | lane |
+| MC3 | Rule compiler → N-seat preflop public tree (ids, actors, commits, C4 tokens, terminal kinds, diagnostics, goldens) (on branch `mc/mc3-rule-compiler`, pending merge; mc3.md: library `gs_mccfr_rules`, rule 4b limited to limps and checks, push/fold goldens for 2-10 seats, the stub's tree from the compiler) | 1.0 | MC0, MC1 | lane |
 | MC4 | MCCFR core: ES over a `Game` interface, dense Arena store, epoch discounting, SWA + the preflop average pass (§3.5), Philox, Hogwild + deterministic mode, checkpoint state; Kuhn/Leduc; **ES visits/s microbenchmark** (pruning moved to MC10: it is postflop-only and gated by V7) | 1.25 | MC1 | lane |
 | MC5 | Exact references: `pushfold_exact` (2-3 seats, compat + exact), N-seat NashConv evaluator (exact 2/3-way, MC 4+), `tools/pushfold_ref` + `.pfref` fixtures | 0.75 | MC2t, MC3 | |
 | MC6 | Backend, registry table, gs.sol/2, autosave/resume, CLI (`--engine-json`, `chart`) | 1.25 | MC0, MC0b, MC3, MC4 | |

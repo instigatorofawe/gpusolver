@@ -222,15 +222,16 @@ Status: **contract, MC0 (2026-12-07)**; additive, the grammar of §1 is unchange
 
 **Vectors (`tests/fixtures/path/preflop/<name>.json`, `gs.pathvectors/2`).** Written by
 `tools/mccfr/rules_tree.py --case-paths` from the golden cases of `tests/fixtures/mccfr/tree_counts.json`:
-`pushfold_2_10bb`, `pushfold_3_10bb`, `pushfold_6_10bb`, `v1_2_100bb`, `v1_3_short_bb`, and since the MC0
-review `v1_3_bb_short` (a big blind all-in for less) and `limps_3_covering_jam` (limps, a covering all-in).
+`pushfold_2_10bb`, `pushfold_3_10bb`, `pushfold_6_10bb`, `v1_2_100bb`, `v1_3_short_bb`, since the MC0
+review `v1_3_bb_short` (a big blind all-in for less) and `limps_3_covering_jam` (limps, a covering all-in), and
+since MC3 `pushfold_3_short_sb_btn` (two all-in calls for less than the big blind, spot_v2.md §5.3 rule 4b).
 Top level: `schema`,
 `name`, `spot` (the gs.spot/2 spot), `seats`, `positions`, `nodes`. One entry per node in depth-first order
 with children in action order: `path`, `kind` (`N` decision, `F` fold terminal, `S` all-in showdown, `D` flop
 root), `pot` (antes included), `committed` (per seat since the hand began, antes included), `stacks` (behind),
 `live` (0/1 per seat); decisions add `actor` and `actions` (tokens in order); flop roots add `pot_type`
 (`limped`, `srp`, `3bp`, `4bp`, `5bp+`). Checked by the CTest `gpusolver_mccfr_path_vectors` (the interpreter
-regenerates and compares) and C++ `api_mccfr_stub_path_vectors` (the stub's tree reproduces every node; the
-MC3 rule compiler must too). Regenerate after a semantics change (and review the diff):
+regenerates and compares), C++ `mccfr_rules_path_vectors` (MC3's rule compiler reproduces every node, field
+for field) and `api_mccfr_stub_path_vectors` (the stub, whose tree is the compiler's). Regenerate after a semantics change (and review the diff):
 `python3 tools/mccfr/rules_tree.py --case-paths tests/fixtures/mccfr/tree_counts.json <case> > tests/fixtures/path/preflop/<case>.json`.
 These files live in their own directory so the HU tests that glob `tests/fixtures/path/*.json` never see them.

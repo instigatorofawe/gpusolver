@@ -2,7 +2,7 @@
 
 | Path | Content | Checked by |
 |---|---|---|
-| `tree_counts.json` | gs.treecounts/1: six gs.spot/2 rule profiles (`pushfold`, `v1`, `v1_2sizes`, `alt`, `limps` with `open_limps: true`, `limps_off`) and 34 cases (seat counts 2-10, stacks, antes, short stacks, short blinds, limps with open limps on and off) with expected decision nodes, actions, fold terminals, all-in terminals by player count and flop roots by pot type; each case names its source (preflop_scope.md §2.3 or a semantics case of spot_v2.md §5) | `gpusolver_mccfr_tree_counts` (tools/mccfr/rules_tree.py), `api_mccfr_stub_tree_counts` (the stub's tree) |
+| `tree_counts.json` | gs.treecounts/1: six gs.spot/2 rule profiles (`pushfold`, `v1`, `v1_2sizes`, `alt`, `limps` with `open_limps: true`, `limps_off`) and 39 cases (seat counts 2-10, push/fold for every one of them, stacks, antes, short stacks, short blinds, limps with open limps on and off) with expected decision nodes, actions, fold terminals, all-in terminals by player count and flop roots by pot type; each case names its source (preflop_scope.md §2.3 or a semantics case of spot_v2.md §5) | `gpusolver_mccfr_tree_counts` (tools/mccfr/rules_tree.py), `gpusolver_mccfr_rules_goldens` and `mccfr_rules_tree_counts` (MC3's rule compiler), `api_mccfr_stub_tree_counts` (the stub's tree, built by the compiler) |
 | `api/` | C7 seeds of the C1 types for an N-seat preflop engine, dumped from `nlhe_mccfr_fixtures` (the synthetic `nlhe_mccfr_stub`) on the default spot (6-max 100bb, `schemas/examples/v2/6max_100bb.ispot`) | `gpusolver_mccfr_fixtures_reproduce` (byte for byte) |
 
 `api/` files (strategies and values are synthetic; shapes and the tree are real):

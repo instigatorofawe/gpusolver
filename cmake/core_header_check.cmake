@@ -14,8 +14,8 @@
 # splits ';'). ALLOWED and HEADERS are paths relative to INCLUDE_DIR ("gpusolver/cards.hpp"); sources are
 # absolute paths.
 # SOURCE_THIRD_PARTY: top-level include directories a library's *sources* may use (e.g. "omp" once gs_poker's
-# hand evaluator wraps OMPEval, mc1.md decision 4); headers never may. Its include directory goes in
-# EXTRA_INCLUDE_DIR.
+# hand evaluator wraps OMPEval, mc1.md decision 4; "json", the vendored third_party/json, for MC3's rule
+# compiler); headers never may. Its include directory goes in EXTRA_INCLUDE_DIR.
 # Usage: cmake -DCXX=<compiler> -DINCLUDE_DIR=<repo>/include -DLIB=<name> -DALLOWED=a|b -DHEADERS=a|b
 #              [-DSOURCES=a|b] [-DSCAN_SOURCES=a|b] [-DSOURCE_THIRD_PARTY=omp|...] [-DSOURCE_DIR=<repo>]
 #              [-DEXTRA_INCLUDE_DIR=a|b] -P core_header_check.cmake
@@ -103,6 +103,10 @@ function(_gs_check_closure file what kind)
         if(NOT _name IN_LIST _ALLOWED)
           list(APPEND _errs "${LIB}: ${what} includes a header outside ${LIB} and its dependencies: ${_name}")
         endif()
+      elseif(kind STREQUAL "source" AND NOT _source_tp STREQUAL "" AND _rel MATCHES "^/third_party/[^/]+/"
+             AND _rel MATCHES "${_source_tp}")
+        # A library vendored under third_party/ (e.g. json for nlohmann) that SOURCE_THIRD_PARTY allows in this
+        # library's sources (MC3's JSON front end); never in headers.
       elseif(NOT _in_repo STREQUAL "")
         list(APPEND _errs "${LIB}: ${what} includes a repository file outside include/: ${_rel}")
       elseif(_rel MATCHES "/gpusolver/")

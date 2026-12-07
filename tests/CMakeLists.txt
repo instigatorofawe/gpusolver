@@ -43,6 +43,8 @@ if(GPUSOLVER_BUILD_API)
   add_subdirectory(cli)  # isolver (tools/isolver)
 endif()
 
+add_subdirectory(mccfr_rules)  # MC3: the gs.spot/2 rule compiler (docs/design/mc3.md)
+
 # Shared core split (docs/design/mc1.md, preflop_scope.md §7.1).
 # gs_core_header_check_*: gs_platform / gs_poker headers and sources include nothing from the HU engine (or
 # above their layer, or elsewhere in the checkout outside include/), and no third-party or GPU header. The
