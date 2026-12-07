@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isolver.local/schemas/gs.spotdoc.v2.json",
+  "title": "gs.spotdoc/2: an .ispot document",
+  "description": "Contract C2, version 2 (docs/design/spot_v2.md section 9): gs.spotdoc/1 with the spot in gs.spot/2 and an open engine options object (each engine describes its options in EngineInfo.options_schema_json; nlhe_mccfr: docs/design/mccfr.md section 6). Only `spot` enters the spot key. Replaces gs.spotdoc/1 (deleted in MC0b, no converter).",
+  "type": "object",
+  "required": [
+    "schema",
+    "spot"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "gs.spotdoc/2"
+    },
+    "name": {
+      "type": "string",
+      "description": "display name, e.g. 'BB vs BTN SRP 100bb'"
+    },
+    "spot": {
+      "$ref": "gs.spot.v2.json"
+    },
+    "engine": {
+      "type": "object",
+      "description": "EngineOptions (C1): generic fields typed, engine-specific options in `options` (D37)",
+      "additionalProperties": false,
+      "properties": {
+        "engine_id": {
+          "type": "string",
+          "default": "hu_postflop"
+        },
+        "threads": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "0 = profile default"
+        },
+        "perf": {
+          "enum": [
+            "background",
+            "balanced",
+            "max"
+          ],
+          "default": "balanced"
+        },
+        "options": {
+          "type": "object",
+          "description": "engine_json, described by EngineInfo.options_schema_json of engine_id (hu_postflop: backend, isomorphism; nlhe_mccfr: mccfr.md section 6)"
+        }
+      }
+    },
+    "targets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target_metric": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.3,
+          "description": "primary metric target; HU: exploitability in % of the starting pot"
+        },
+        "max_iterations": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "0 = none"
+        },
+        "max_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0,
+          "description": "0 = none"
+        }
+      }
+    },
+    "solutions": {
+      "type": "array",
+      "description": "solutions saved from this spot (newest last)",
+      "items": {
+        "type": "object",
+        "required": [
+          "file",
+          "solution_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "path, relative to the .ispot's folder when inside it"
+          },
+          "solution_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "mode": {
+            "enum": [
+              "full",
+              "standard",
+              "no_rivers",
+              "no_turns"
+            ]
+          },
+          "metric": {
+            "type": "number",
+            "description": "primary metric at save time"
+          }
+        }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "last_path": {
+          "type": "string",
+          "description": "canonical node path (docs/design/node_paths.md)"
+        },
+        "view": {
+          "type": "string",
+          "description": "ViewState query string (node_paths.md section 6)"
+        }
+      }
+    }
+  }
+}
