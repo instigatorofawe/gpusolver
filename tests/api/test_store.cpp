@@ -300,3 +300,53 @@ TEST(api_store_scan_list_tags_rebuild) {
   }
   fs::remove_all(root);
 }
+
+// A folder the walk cannot list is an issue, and the rows below it stay: a transient I/O error never makes a
+// scan forget files it did not reach (C11: the index forgets only files that have gone).
+TEST(api_store_unlistable_folder_keeps_rows) {
+#ifndef _WIN32
+  const fs::path root = fs::temp_directory_path() / "gpusolver_e7b_library_perm";
+  fs::remove_all(root);
+  fs::create_directories(root / "Solutions" / "Locked");
+  const std::string a = (root / "Solutions" / "river.isol").string();
+  const std::string b = (root / "Solutions" / "Locked" / "turn.isol").string();
+  const std::string id_a = solve(kRiver, a, api::SaveMode::kStandard, 5);
+  const std::string id_b = solve(kTurn, b, api::SaveMode::kStandard, 3);
+  api::Status st;
+  {
+    StoreRef s(api::store_open(root.string(), st));
+    CHECK(st.ok() && bool(s));
+    if (!s) return;
+    api::StoreScan sc = s->scan("");
+    CHECK(sc.status.ok() && sc.added == 2 && sc.failed == 0);
+    const fs::path locked = root / "Solutions" / "Locked";
+    fs::permissions(locked, fs::perms::none);
+    std::error_code ec;
+    fs::directory_iterator probe(locked, ec);
+    if (!ec) {  // root (e.g. in a container) lists it anyway: nothing to test
+      std::fprintf(stderr, "    skipped: permissions do not apply to this user\n");
+    } else {
+      for (const std::string& target : {std::string(), (root / "Solutions").string()}) {
+        sc = s->scan(target);
+        CHECK(sc.status.ok());  // the scan as a whole ran
+        CHECK_EQ(sc.failed, 1);
+        CHECK_EQ(sc.removed, 0);
+        CHECK(sc.issues.size() == 1 && sc.issues[0].status.code == api::Code::kIo);
+        CHECK(sc.issues.size() == 1 && sc.issues[0].file == locked.lexically_normal().generic_string());
+        CHECK(sj::parse(s->get_json(id_b))["status"]["code"].as_string() == "ok");
+        CHECK_EQ(total(*s.p, ""), size_t(2));
+      }
+      // A file that did go, outside the locked folder, is still forgotten.
+      fs::remove(a);
+      sc = s->scan("");
+      CHECK_EQ(sc.removed, 1);
+      CHECK(sj::parse(s->get_json(id_a))["status"]["code"].as_string() == "not_found");
+      CHECK(sj::parse(s->get_json(id_b))["status"]["code"].as_string() == "ok");
+    }
+    fs::permissions(locked, fs::perms::owner_all);
+    sc = s->scan("");
+    CHECK(sc.status.ok() && sc.failed == 0);
+  }
+  fs::remove_all(root);
+#endif
+}

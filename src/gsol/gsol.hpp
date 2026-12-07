@@ -65,18 +65,28 @@ std::string summary_root(Solver& s);
 inline constexpr uint8_t kChunkKindState = 3, kChunkKindValues = 4;
 inline constexpr int kZstdLevelState = 1;  // state sections are large and compress little: the fastest level
 inline constexpr int16_t kNoValueI16 = -32768;  // values/<street>: a hand without a value (blocked, no matchups)
+// Head byte 1 of a chunked section (v0.2): flags. kChunkFlagCrc32: the head's last u32 holds the CRC-32 of the
+// raw record bytes in record order (all chunks decoded and concatenated). state/<street> always sets it.
+inline constexpr uint8_t kChunkFlagCrc32 = 1;
+// CRC-32 (ISO-HDLC, the zlib / PNG crc32: reflected 0xEDB88320, init and final xor 0xFFFFFFFF), continued from
+// `crc` (0 to start): crc32(crc32(0, a), b) == crc32 of a then b.
+uint32_t crc32(uint32_t crc, const void* data, size_t n);
 // Writes `records` records (record(i, out) appends record i to `out`), whole records per chunk of at most
-// kChunkMaxRaw raw bytes (the §4.4 rule), zstd at `level` unless the chunk is small or does not shrink.
+// kChunkMaxRaw raw bytes (the §4.4 rule), zstd at `level` unless the chunk is small or does not shrink;
+// `checksum` sets kChunkFlagCrc32.
 using RecordWriter = std::function<void(uint64_t record, std::string& out)>;
-std::string chunked_section(uint8_t kind, uint64_t records, const RecordWriter& record, int level = kZstdLevel);
+std::string chunked_section(uint8_t kind, uint64_t records, const RecordWriter& record, int level = kZstdLevel,
+                            bool checksum = false);
 // Reads a chunked section of `kind` with `records` records of record_bytes(i) bytes each and calls
-// consume(i, bytes) in order; every check of §5 rule 4. Throws FormatError.
+// consume(i, bytes) in order; every check of §5 rule 4, and the CRC-32 when the section has one
+// (`require_checksum`: a section without one is malformed). The CRC is checked after the last record, so
+// consume() may have seen damaged records when this throws. Throws FormatError.
 using RecordSize = std::function<size_t(uint64_t record)>;
 using RecordReader = std::function<void(uint64_t record, const char* bytes)>;
 struct FileInfo;
 struct SectionRef;
 void read_chunked(const FileInfo& f, const SectionRef& s, uint8_t kind, uint64_t records, const RecordSize& record_bytes,
-                  const RecordReader& consume);
+                  const RecordReader& consume, bool require_checksum = false);
 
 // Decision node ids of a street (node-id order: the record order of every per-street section).
 std::vector<uint32_t> street_decisions(const ActionTree& tree, Street street);

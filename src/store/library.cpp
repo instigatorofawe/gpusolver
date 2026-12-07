@@ -14,6 +14,7 @@
 #include <set>
 #include <sstream>
 #include <unordered_map>
+#include <vector>
 
 #include "gsol/gsol.hpp"
 #include "gsol/json.hpp"
@@ -52,7 +53,13 @@ int64_t now_ns() {
 }
 int64_t mtime_ns(const fs::path& p) {
   const auto ft = fs::last_write_time(p);
+  // file_clock offers either to_sys (libc++, libstdc++) or to_utc (the MSVC STL, also under clang-cl); clock_cast
+  // works with both, but libc++ before 19 lacks it.
+#if defined(_MSC_VER) || defined(_WIN32)
+  const auto st = std::chrono::clock_cast<std::chrono::system_clock>(ft);
+#else
   const auto st = std::chrono::file_clock::to_sys(ft);
+#endif
   return std::chrono::duration_cast<std::chrono::nanoseconds>(st.time_since_epoch()).count();
 }
 std::string normalize(const std::string& p) {
@@ -366,6 +373,12 @@ struct Library::Impl {
   // ---- Scanning -----------------------------------------------------------------------------------------
   struct Seen {
     std::set<std::string> files, documents, errors;
+    std::vector<std::string> partial;  // folders the walk could not list in full: sweep keeps their rows
+    bool kept(const std::string& p) const {
+      for (const std::string& d : partial)
+        if (under(p, d)) return true;
+      return false;
+    }
   };
 
   void drop_orphans() {
@@ -686,7 +699,7 @@ struct Library::Impl {
       Stmt s(db, "SELECT path FROM files");
       while (s.step()) {
         const std::string p = s.text(0);
-        if (under(p, folder) && !seen.files.count(p)) gone.push_back(p);
+        if (under(p, folder) && !seen.files.count(p) && !seen.kept(p)) gone.push_back(p);
       }
     }
     for (const std::string& p : gone) {
@@ -701,7 +714,7 @@ struct Library::Impl {
         while (s.step()) {
           const std::string p = s.text(0);
           const bool kept = std::string(table) == "documents" ? seen.documents.count(p) > 0 : seen.errors.count(p) > 0;
-          if (under(p, folder) && !kept) g.push_back(p);
+          if (under(p, folder) && !kept && !seen.kept(p)) g.push_back(p);
         }
       }
       for (const std::string& p : g) {
@@ -744,6 +757,34 @@ struct Library::Impl {
     tx.commit();
   }
 
+  // Indexes the files below `dir` (not following directory links, skipping .index folders). A folder that cannot
+  // be listed, or whose listing stops on an error, is an issue and goes into seen.partial, so a transient I/O
+  // error never makes sweep() forget files the walk did not reach.
+  void walk(const fs::path& dir, api::StoreScan& r, Seen& seen) {
+    std::error_code ec;
+    fs::directory_iterator it(dir, ec), end;
+    auto fail = [&] {
+      const std::string d = normalize(dir.string());
+      r.issues.push_back({d, {api::Code::kIo, "cannot list " + d + ": " + ec.message(), ""}});
+      ++r.failed;
+      seen.partial.push_back(d);
+    };
+    if (ec) return fail();
+    std::vector<fs::path> subdirs;
+    while (it != end) {
+      const fs::directory_entry& e = *it;
+      std::error_code eec;
+      if (e.is_directory(eec) && !e.is_symlink(eec)) {
+        if (e.path().filename() != ".index") subdirs.push_back(e.path());
+      } else if (e.is_regular_file(eec)) {
+        index_one(e.path(), r, seen);
+      }
+      it.increment(ec);
+      if (ec) return fail();
+    }
+    for (const fs::path& d : subdirs) walk(d, r, seen);
+  }
+
   api::StoreScan scan(const std::string& arg) {
     api::StoreScan r;
     const bool whole = arg.empty();
@@ -751,26 +792,14 @@ struct Library::Impl {
     std::error_code ec;
     Seen seen;
     if (fs::is_directory(target, ec)) {
-      fs::recursive_directory_iterator it(target, fs::directory_options::skip_permission_denied, ec), end;
-      if (ec) {
-        r.status = {api::Code::kIo, "cannot list " + target + ": " + ec.message(), ""};
-        return r;
-      }
-      for (; it != end; it.increment(ec)) {
+      {
+        fs::directory_iterator probe(target, ec);
         if (ec) {
-          r.issues.push_back({target, {api::Code::kIo, ec.message(), ""}});
-          ++r.failed;
-          ec.clear();
-          break;
+          r.status = {api::Code::kIo, "cannot list " + target + ": " + ec.message(), ""};
+          return r;
         }
-        const fs::directory_entry& e = *it;
-        if (e.is_directory(ec) && e.path().filename() == ".index") {
-          it.disable_recursion_pending();
-          continue;
-        }
-        if (!e.is_regular_file(ec)) continue;
-        index_one(e.path(), r, seen);
       }
+      walk(target, r, seen);
       sweep(target, seen, r);
       if (whole) refresh_outside_and_tags(r);
     } else if (fs::is_regular_file(target, ec)) {

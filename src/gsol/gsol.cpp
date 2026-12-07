@@ -26,6 +26,24 @@ static_assert(std::endian::native == std::endian::little, "gs.sol/1 assumes a li
 
 namespace {
 
+// CRC-32 slicing-by-8 tables (t[0] is the classic byte table).
+struct Crc32Tables {
+  uint32_t t[8][256];
+  Crc32Tables() {
+    for (uint32_t i = 0; i < 256; ++i) {
+      uint32_t c = i;
+      for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+      t[0][i] = c;
+    }
+    for (uint32_t i = 0; i < 256; ++i)
+      for (int s = 1; s < 8; ++s) t[s][i] = (t[s - 1][i] >> 8) ^ t[0][t[s - 1][i] & 0xFF];
+  }
+};
+const Crc32Tables& crc_tables() {
+  static const Crc32Tables tables;
+  return tables;
+}
+
 void put(std::string& b, const void* p, size_t n) { b.append(static_cast<const char*>(p), n); }
 template <class T>
 void put_le(std::string& b, T v) {
@@ -170,7 +188,23 @@ std::string boards_section(const TreeLayout& L) {
 std::vector<uint32_t> street_decisions(const ActionTree& t, Street street) { return decision_nodes(t, street); }
 const char* section_street(Street s) { return street_key(s); }
 
-std::string chunked_section(uint8_t kind, uint64_t records, const RecordWriter& record, int level) {
+uint32_t crc32(uint32_t crc, const void* data, size_t n) {
+  const auto& T = crc_tables().t;
+  const auto* p = static_cast<const unsigned char*>(data);
+  uint32_t c = ~crc;
+  for (; n >= 8; n -= 8, p += 8) {
+    uint32_t lo, hi;
+    std::memcpy(&lo, p, 4);  // little-endian host (static_assert above)
+    std::memcpy(&hi, p + 4, 4);
+    lo ^= c;
+    c = T[7][lo & 0xFF] ^ T[6][(lo >> 8) & 0xFF] ^ T[5][(lo >> 16) & 0xFF] ^ T[4][lo >> 24] ^ T[3][hi & 0xFF] ^
+        T[2][(hi >> 8) & 0xFF] ^ T[1][(hi >> 16) & 0xFF] ^ T[0][hi >> 24];
+  }
+  for (; n > 0; --n, ++p) c = T[0][(c ^ *p) & 0xFF] ^ (c >> 8);
+  return ~c;
+}
+
+std::string chunked_section(uint8_t kind, uint64_t records, const RecordWriter& record, int level, bool checksum) {
   struct Chunk {
     std::string data;
     uint64_t raw_len = 0;
@@ -182,7 +216,7 @@ std::string chunked_section(uint8_t kind, uint64_t records, const RecordWriter& 
   std::string cur, rec, comp;
   // A chunk opens with record 0 or with the record that did not fit into the previous chunk; zero-byte records
   // never open one (they stay in the open chunk, leading ones included), so chunk 0 always has first_record 0.
-  uint32_t cur_first = 0;
+  uint32_t cur_first = 0, crc = 0;
   bool open = false;
   auto flush = [&] {
     if (!open) return;
@@ -206,6 +240,7 @@ std::string chunked_section(uint8_t kind, uint64_t records, const RecordWriter& 
   for (uint64_t r = 0; r < records; ++r) {
     rec.clear();
     record(r, rec);
+    if (checksum) crc = crc32(crc, rec.data(), rec.size());
     if (open && !cur.empty() && cur.size() + rec.size() > kChunkMaxRaw) flush();
     if (!open) {
       open = true;
@@ -216,12 +251,12 @@ std::string chunked_section(uint8_t kind, uint64_t records, const RecordWriter& 
   flush();
   std::string b;
   put_le<uint8_t>(b, kind);
-  put_le<uint8_t>(b, 0);
+  put_le<uint8_t>(b, checksum ? kChunkFlagCrc32 : 0);
   put_le<uint8_t>(b, 0);
   put_le<uint8_t>(b, 0);
   put_le<uint32_t>(b, uint32_t(records));
   put_le<uint32_t>(b, uint32_t(chunks.size()));
-  put_le<uint32_t>(b, 0);
+  put_le<uint32_t>(b, checksum ? crc : 0);
   uint64_t off = 16 + 32 * uint64_t(chunks.size());
   for (const Chunk& c : chunks) {
     put_le<uint64_t>(b, off);
@@ -287,7 +322,7 @@ std::string state_section(const Solver& s, const Arena& arena, Street street) {
                              for (int a = 0; a < n.num_children; ++a) put(rec, row + size_t(a) * st, nh * sizeof(float));
                            }
                          },
-                         kZstdLevelState);
+                         kZstdLevelState, /*checksum=*/true);
 }
 
 std::string state_header_json(uint32_t iteration) {
@@ -802,7 +837,7 @@ void load_strategies(const FileInfo& fi, Solver& solver) {
 // v0.2 reading (E7b)
 // ---------------------------------------------------------------------------------------------------------
 void read_chunked(const FileInfo& fi, const SectionRef& s, uint8_t kind, uint64_t expected, const RecordSize& record_bytes,
-                  const RecordReader& consume) {
+                  const RecordReader& consume, bool require_checksum) {
   if (s.codec != "chunked") throw FormatError("gs.sol: " + s.name + " must be chunked");
   std::ifstream f(fi.path, std::ios::binary);
   if (!f) throw std::runtime_error("cannot open " + fi.path);
@@ -810,7 +845,13 @@ void read_chunked(const FileInfo& fi, const SectionRef& s, uint8_t kind, uint64_
   std::string head(16, '\0');
   read_at(f, fi.data_start + s.offset, head.data(), 16, fi.path);
   if (get_le<uint8_t>(head, 0) != kind) throw FormatError("gs.sol: unexpected record kind in " + s.name);
-  const uint32_t records = get_le<uint32_t>(head, 4), nchunks = get_le<uint32_t>(head, 8);
+  const uint8_t flags = get_le<uint8_t>(head, 1);
+  if (flags & ~kChunkFlagCrc32) throw FormatError("gs.sol: unknown flags in " + s.name);
+  const bool has_crc = (flags & kChunkFlagCrc32) != 0;
+  if (require_checksum && !has_crc) throw FormatError("gs.sol: " + s.name + " has no checksum");
+  const uint32_t records = get_le<uint32_t>(head, 4), nchunks = get_le<uint32_t>(head, 8),
+                 stored_crc = get_le<uint32_t>(head, 12);
+  uint32_t crc = 0;
   if (records != expected)
     throw FormatError("gs.sol: " + s.name + " has " + std::to_string(records) + " records, the tree needs " +
                       std::to_string(expected));
@@ -840,6 +881,7 @@ void read_chunked(const FileInfo& fi, const SectionRef& s, uint8_t kind, uint64_
     } else {
       raw.swap(stored);
     }
+    if (has_crc) crc = crc32(crc, raw.data(), raw.size());
     size_t pos = 0;
     while (rec < expected) {
       const size_t need = record_bytes(rec);
@@ -853,6 +895,7 @@ void read_chunked(const FileInfo& fi, const SectionRef& s, uint8_t kind, uint64_
   }
   while (rec < expected && record_bytes(rec) == 0) consume(rec++, nullptr);
   if (rec != expected) throw FormatError("gs.sol: " + s.name + " ends early");
+  if (has_crc && crc != stored_crc) throw FormatError("gs.sol: " + s.name + " is damaged (checksum mismatch)");
 }
 
 uint32_t state_iteration(const FileInfo& fi) {
@@ -892,16 +935,28 @@ void load_state(const FileInfo& fi, const ActionTree& tree, const TreeLayout& L,
       const TreeNode& n = tree.node(nodes[size_t(r / nb)]);
       return 2 * size_t(n.num_children) * size_t(L.num_hands(n.player)) * sizeof(float);
     };
-    read_chunked(fi, *s, kChunkKindState, uint64_t(nodes.size()) * nb, bytes, [&](uint64_t r, const char* p) {
-      const uint32_t node = nodes[size_t(r / nb)];
-      const int b = int(r % nb);
-      const TreeNode& n = tree.node(node);
-      const size_t nh = size_t(L.num_hands(n.player)), st = size_t(L.strategy_stride(n.player));
-      for (ArrayKind kind : {ArrayKind::kRegret, ArrayKind::kCumStrategy}) {
-        float* row = arena.at<float>(L.offset(kind, node, b));
-        for (int a = 0; a < n.num_children; ++a, p += nh * sizeof(float)) std::memcpy(row + size_t(a) * st, p, nh * sizeof(float));
-      }
-    });
+    read_chunked(
+        fi, *s, kChunkKindState, uint64_t(nodes.size()) * nb, bytes,
+        [&](uint64_t r, const char* p) {
+          const uint32_t node = nodes[size_t(r / nb)];
+          const int b = int(r % nb);
+          const TreeNode& n = tree.node(node);
+          const size_t nh = size_t(L.num_hands(n.player)), st = size_t(L.strategy_stride(n.player));
+          for (ArrayKind kind : {ArrayKind::kRegret, ArrayKind::kCumStrategy}) {
+            float* row = arena.at<float>(L.offset(kind, node, b));
+            for (int a = 0; a < n.num_children; ++a, p += nh * sizeof(float)) {
+              float* dst = row + size_t(a) * st;
+              std::memcpy(dst, p, nh * sizeof(float));
+              // Regrets are finite, cumulative strategies finite and >= 0: anything else is damage the
+              // solver would carry into every later iteration (and the next save could not write).
+              for (size_t h = 0; h < nh; ++h)
+                if (!std::isfinite(dst[h]) || (kind == ArrayKind::kCumStrategy && dst[h] < 0.f))
+                  throw FormatError("gs.sol: " + name + " holds an invalid " +
+                                    (kind == ArrayKind::kRegret ? "regret" : "cumulative strategy") + " value");
+            }
+          }
+        },
+        /*require_checksum=*/true);
   }
 }
 

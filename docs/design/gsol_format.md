@@ -174,6 +174,13 @@ rows into its `nodes` table.
 **`summary/turns`** (json): the same record shape, one per live turn card below every flop line that ends
 in a dealt turn (`<line>/D<card>`, the chance node's first decision), at most 32 flop lines; flop spots only.
 
+v0.2 chunked sections (`values/<street>`, `state/<street>`) use the §4.4 layout with the head's byte 0 as the
+record kind and **byte 1 as flags**: bit 0 (`kChunkFlagCrc32`) = the head's last u32 holds the **CRC-32**
+(ISO-HDLC, the zlib / PNG `crc32`) of the raw record bytes in record order, i.e. of every chunk decoded and
+concatenated. Readers check it after the last record and refuse a mismatch (`kFormat`); other flag bits
+are refused. `state/<street>` always sets it (a state section without it is malformed); `values/<street>`
+does not (values are recomputable and only displayed).
+
 **`values/<street>`** (chunked, record kind 4): one record per decision instance of the street (node-id
 order, boards in instance order, as `strategy/<street>`). A record is, for seat 0 then seat 1: `f32 scale`
 (max |EV| / 32767 over the hands with matchups), `i16 ev[nh]` (EV / scale; `-32768` = no value: no
@@ -188,7 +195,9 @@ header's `state.iteration`, the regrets and cumulative strategies are the whole 
 discount factors are recomputed from the iteration, scratch rows are rewritten every traversal. Loading
 it into a `CpuSolver` and iterating on reproduces the run that never stopped, bit for bit (E7b tests,
 `tests/api/test_gsol_e7b.cpp`). A Full file has one `state/<street>` per street with decisions; the
-regular sections are those of a Standard save, so a Standard reader opens it as one.
+regular sections are those of a Standard save, so a Standard reader opens it as one. Integrity: besides
+the CRC-32, the reader refuses a non-finite regret and a negative or non-finite cumulative strategy, so a
+damaged state fails the load (`kFormat`, the job `kFailed`) instead of continuing from garbage.
 
 ## 5. Reading rules
 

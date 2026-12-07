@@ -1,5 +1,6 @@
 // E7b (gui.md §4, gui_contracts.md §4.5): Full saves and continuing them (bitwise on cpu), the optional sections
 // (summaries, values) and their reader, a v0.1 file opened and saved again, and the browse-only arena.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -7,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -208,6 +210,107 @@ TEST(api_e7b_cpu_state_restore_bitwise) {
     CHECK(std::memcmp(a.arena().data() + L.region_offset(k), b.arena().data() + L.region_offset(k), L.region_bytes(k)) == 0);
 }
 
+// ---- state/<street> integrity: a CRC-32 over the raw records, and value checks, so bit rot inside the state data
+// fails the load instead of continuing from garbage.
+TEST(api_e7b_state_checksum_and_values) {
+  const char* v = "123456789";
+  CHECK_EQ(solfile::crc32(0, v, 9), 0xCBF43926u);
+  CHECK_EQ(solfile::crc32(solfile::crc32(0, v, 4), v + 4, 5), 0xCBF43926u);
+  std::string big(100003, '\0');
+  for (size_t i = 0; i < big.size(); ++i) big[i] = char((i * 2654435761u) >> 13);
+  CHECK_EQ(solfile::crc32(solfile::crc32(0, big.data(), 7777), big.data() + 7777, big.size() - 7777),
+           solfile::crc32(0, big.data(), big.size()));
+
+  const session::HuSpot sp = session::compile_hu_spot(kS1);
+  const ActionTree tree(sp.config);
+  auto hands = [&] {
+    return std::array<PrivateHands, 2>{private_hands(Range::parse(sp.range_text[0]), mask_of(sp.board)),
+                                       private_hands(Range::parse(sp.range_text[1]), mask_of(sp.board))};
+  };
+  CpuSolverOptions o;
+  o.num_threads = 2;
+  CpuSolver a(tree, sp.board, hands(), o);
+  a.iterate(3);
+  const TreeLayout& L = a.layout();
+  const std::string path = tmp("state_river.bin");
+  auto info = [&](const std::string& bytes) {
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << bytes;
+    solfile::FileInfo fi;
+    fi.path = path;
+    fi.file_size = bytes.size();
+    solfile::SectionRef s;
+    s.name = "state/river";
+    s.codec = "chunked";
+    s.street = "river";
+    s.length = bytes.size();
+    fi.sections.push_back(s);
+    return fi;
+  };
+  // Loads `bytes` as state/river into a fresh solver; returns the FormatError message ("" when it loaded).
+  auto load = [&](const std::string& bytes, CpuSolver* into = nullptr) -> std::string {
+    CpuSolver b(tree, sp.board, hands(), o);
+    try {
+      solfile::load_state(info(bytes), tree, (into ? into : &b)->layout(), (into ? into : &b)->state_arena());
+    } catch (const solfile::FormatError& e) {
+      return e.what();
+    }
+    return "";
+  };
+  const std::string good = solfile::state_section(a, a.arena(), Street::kRiver);
+  CHECK(good.size() > 16 && uint8_t(good[1]) == solfile::kChunkFlagCrc32);
+  {
+    CpuSolver b(tree, sp.board, hands(), o);
+    CHECK(load(good, &b).empty());
+    for (ArrayKind k : {ArrayKind::kRegret, ArrayKind::kCumStrategy})
+      CHECK(std::memcmp(a.arena().data() + L.region_offset(k), b.arena().data() + L.region_offset(k), L.region_bytes(k)) == 0);
+  }
+  // One flipped byte anywhere in the chunk data (raw or zstd chunks) is caught.
+  const uint32_t nchunks = [&] { uint32_t n; std::memcpy(&n, good.data() + 8, 4); return n; }();
+  const size_t data0 = 16 + size_t(nchunks) * 32;
+  CHECK(good.size() > data0 + 64);
+  int caught = 0, tried = 0;
+  for (size_t off = data0; off < good.size(); off += std::max<size_t>(1, (good.size() - data0) / 97)) {
+    std::string bad = good;
+    bad[off] = char(uint8_t(bad[off]) ^ 0xFF);
+    ++tried;
+    const std::string m = load(bad);
+    if (!m.empty()) ++caught;
+    else std::fprintf(stderr, "    flip at %zu not caught\n", off);
+  }
+  CHECK(tried > 50);
+  CHECK_EQ(caught, tried);
+  {  // the stored CRC itself, and a state section without a checksum
+    std::string bad = good;
+    bad[12] = char(uint8_t(bad[12]) ^ 1);
+    CHECK(load(bad).find("checksum mismatch") != std::string::npos);
+    bad = good;
+    bad[1] = 0;
+    CHECK(load(bad).find("has no checksum") != std::string::npos);
+    bad = good;
+    bad[1] = 2;
+    CHECK(load(bad).find("unknown flags") != std::string::npos);
+  }
+  // Values the solver never produces are refused even with a valid checksum.
+  const uint32_t root = 0;
+  CHECK(tree.node(root).kind == NodeKind::kDecision);
+  {
+    float* r = a.state_arena().at<float>(L.offset(ArrayKind::kRegret, root, 0));
+    const float keep = r[0];
+    r[0] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(load(solfile::state_section(a, a.arena(), Street::kRiver)).find("invalid regret") != std::string::npos);
+    r[0] = std::numeric_limits<float>::infinity();
+    CHECK(load(solfile::state_section(a, a.arena(), Street::kRiver)).find("invalid regret") != std::string::npos);
+    r[0] = keep;
+    float* c = a.state_arena().at<float>(L.offset(ArrayKind::kCumStrategy, root, 0));
+    const float keepc = c[0];
+    c[0] = -1.f;
+    CHECK(load(solfile::state_section(a, a.arena(), Street::kRiver)).find("invalid cumulative strategy") != std::string::npos);
+    c[0] = keepc;
+    CHECK(load(solfile::state_section(a, a.arena(), Street::kRiver)).empty());
+  }
+  std::remove(path.c_str());
+}
+
 // ---- Core: the browse-only layout aliases regrets to the cumulative strategy and refuses to train.
 TEST(api_e7b_browse_only_layout) {
   const session::HuSpot sp = session::compile_hu_spot(kFlop);
@@ -317,6 +420,16 @@ TEST(api_e7b_full_probe_open_and_refusals) {
       const api::Progress p = wait_state(*job.p, api::JobState::kFailed);
       CHECK(p.state == api::JobState::kFailed);
       CHECK(p.error.message.find("record kind") != std::string::npos);
+      // A flipped byte inside the state data (the last chunk's last byte) fails the build too.
+      bytes[size_t(fi.data_start + s->offset)] = char(solfile::kChunkKindState);
+      const size_t last = size_t(fi.data_start + s->offset + s->length - 1);
+      bytes[last] = char(uint8_t(bytes[last]) ^ 0xFF);
+      std::ofstream(tmp("damaged.isol"), std::ios::binary | std::ios::trunc) << bytes;
+      CHECK(job->build_from_file(tmp("damaged.isol"), cpu(2)).ok());
+      const api::Progress q = wait_state(*job.p, api::JobState::kFailed);
+      CHECK(q.state == api::JobState::kFailed);
+      CHECK(q.error.message.find("state/river") != std::string::npos);
+      CHECK(q.error.message.find("record kind") == std::string::npos);  // this build's error, not the last one's
     }
   }
   // hybrid requested: the continuation runs on cpu and says so.
