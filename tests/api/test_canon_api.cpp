@@ -322,6 +322,65 @@ TEST(api_canon_spot_key_v2_isomorphism_and_v1_preserved) {
   diff_pot["start"]["pot"] = 60;
   CHECK(spot_key_v2(diff_pot.dump()).spot_key != k2_s3.spot_key);
 
+  // Player order invariance in v2 (OOP first, IP second) while v1 preserves input order.
+  json swapped = s3_spot;
+  std::swap(swapped["players"][0], swapped["players"][1]);
+  if (swapped["start"].contains("in_hand") && swapped["start"]["in_hand"].size() == 2) {
+    std::swap(swapped["start"]["in_hand"][0], swapped["start"]["in_hand"][1]);
+  }
+  for (const char* st_name : {"flop", "turn", "river"}) {
+    if (swapped["tree"]["sizes"].contains(st_name) && swapped["tree"]["sizes"][st_name].size() == 2) {
+      std::swap(swapped["tree"]["sizes"][st_name][0], swapped["tree"]["sizes"][st_name][1]);
+    }
+  }
+  const SpotCheck v1_swapped = check_spot(swapped.dump());
+  const SpotKeyV2 k2_swapped = spot_key_v2(swapped.dump());
+  CHECK(v1_swapped.status.ok() && k2_swapped.status.ok());
+  CHECK(v1_swapped.spot_key != v1_s3.spot_key);  // v1 untouched!
+  CHECK(k2_swapped.spot_key == k2_s3.spot_key);
+  CHECK(k2_swapped.canonical_json == k2_s3.canonical_json);
+  const json k2_parsed = json::parse(k2_swapped.canonical_json);
+  CHECK(k2_parsed["players"][0]["role"] == "OOP");
+  CHECK(k2_parsed["players"][1]["role"] == "IP");
+  CHECK(k2_parsed["start"]["in_hand"][0] == k2_parsed["players"][0]["id"]);
+  CHECK(k2_parsed["tree"]["sizes"]["flop"][0]["seat"] == k2_parsed["players"][0]["id"]);
+
+  // Dead combos stripped before hashing: AA vs AhAd,AhAc,AdAc on AsKd2c give identical v2 key
+  // (and v1 stays untouched/different).
+  json dead1 = s3_spot;
+  dead1["start"]["board"] = "AsKd2c";
+  dead1["ranges"]["BB"] = "AA";
+  dead1["ranges"]["BTN"] = "KK,AsQs:0.5";  // AsQs is dead on AsKd2c; only KcKh,KcKs,KhKs live in KK
+
+  json dead2 = dead1;
+  dead2["ranges"]["BB"] = "AhAd,AhAc,AdAc";
+  dead2["ranges"]["BTN"] = "KcKh,KcKs,KhKs";
+
+  const SpotCheck v1_dead1 = check_spot(dead1.dump());
+  const SpotCheck v1_dead2 = check_spot(dead2.dump());
+  const SpotKeyV2 k2_dead1 = spot_key_v2(dead1.dump());
+  const SpotKeyV2 k2_dead2 = spot_key_v2(dead2.dump());
+  CHECK(v1_dead1.status.ok() && v1_dead2.status.ok());
+  CHECK(k2_dead1.status.ok() && k2_dead2.status.ok());
+  CHECK(v1_dead1.spot_key != v1_dead2.spot_key);  // v1 untouched!
+  CHECK(k2_dead1.spot_key == k2_dead2.spot_key);
+  CHECK(k2_dead1.canonical_json == k2_dead2.canonical_json);
+  // Idempotent after dead-combo stripping as well.
+  const SpotKeyV2 k2_dead_rt = spot_key_v2(k2_dead1.canonical_json);
+  CHECK(k2_dead_rt.status.ok() && k2_dead_rt.spot_key == k2_dead1.spot_key &&
+        k2_dead_rt.canonical_json == k2_dead1.canonical_json &&
+        (k2_dead_rt.suit_perm == std::array<uint8_t, 4>{0, 1, 2, 3}));
+
+  // Dead combos on a symmetric board (monotone AsKs2s) cannot bias stabilizer tie-breaking either.
+  json dead_mono1 = s3_spot;
+  dead_mono1["start"]["board"] = "AsKs2s";
+  dead_mono1["ranges"]["BB"] = "QQ,AsKh:0.5";  // AsKh is dead!
+  dead_mono1["ranges"]["BTN"] = "JJ,Ks2c:0.4";  // Ks2c is dead!
+  json dead_mono2 = dead_mono1;
+  dead_mono2["ranges"]["BB"] = "QQ";
+  dead_mono2["ranges"]["BTN"] = "JJ";
+  CHECK(spot_key_v2(dead_mono1.dump()).spot_key == spot_key_v2(dead_mono2.dump()).spot_key);
+
   // Engine options excluded (gs.spotdoc/1 envelope): changing engine block never changes v2 key!
   const std::string doc_text = read_source_file("schemas/examples/S3_QsJh2h.ispot");
   json doc = json::parse(doc_text);

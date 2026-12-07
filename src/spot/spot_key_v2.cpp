@@ -26,6 +26,17 @@ bool range_pair_less(const Range& a0, const Range& a1, const Range& b0, const Ra
   return std::lexicographical_compare(wa1.begin(), wa1.end(), wb1.begin(), wb1.end());
 }
 
+Range strip_dead_combos(const Range& range, CardMask board_mask) {
+  Range dst;
+  for (int i = 0; i < kNumCombos; ++i) {
+    const float w = range.weight(i);
+    if (w != 0.f && !overlaps(combo_mask(i), board_mask)) {
+      dst.set_weight(i, w);
+    }
+  }
+  return dst;
+}
+
 }  // namespace
 
 Range permute_range(const Range& range, const std::array<uint8_t, 4>& perm) {
@@ -53,21 +64,27 @@ SpotKeyV2Result spot_key_v2(const std::string& spot_json) {
   }
 
   const HuSpot& hu = *chk.hu;
+  // Drop combos blocked by the board before canonicalization & stabilizer tie-breaking so that
+  // dead combos never affect the canonical range or spot_key v2.
+  const CardMask board_mask = mask_of(hu.board);
+  const Range live_r0 = strip_dead_combos(hu.ranges[0], board_mask);
+  const Range live_r1 = strip_dead_combos(hu.ranges[1], board_mask);
+
   // Canonicalize the root board as an unordered set ([3], [4], or [5]): a spot starts at
   // start.street with all board cards dealt at the root (matches isomorphism.cpp root_board_size).
   const canon::CanonicalResult cb = canon::canonicalize_board(hu.board, /*ordered_streets=*/false);
   const auto stab = canon::board_stabilizer(cb.canonical, /*ordered_streets=*/false);
 
-  // Minimize (OOP range, IP range) lexicographically over the canonical board's suit stabilizer
-  // so that suit-specific range tokens on symmetric boards still get a unique canonical form.
+  // Minimize (OOP live range, IP live range) lexicographically over the canonical board's suit
+  // stabilizer so that suit-specific range tokens on symmetric boards get a unique canonical form.
   std::array<uint8_t, 4> best_perm = cb.suit_perm;
-  Range best_r0 = permute_range(hu.ranges[0], best_perm);
-  Range best_r1 = permute_range(hu.ranges[1], best_perm);
+  Range best_r0 = permute_range(live_r0, best_perm);
+  Range best_r1 = permute_range(live_r1, best_perm);
 
   for (size_t i = 1; i < stab.size(); ++i) {
     const auto cand_perm = compose_perm(stab[i], cb.suit_perm);
-    Range cand_r0 = permute_range(hu.ranges[0], cand_perm);
-    Range cand_r1 = permute_range(hu.ranges[1], cand_perm);
+    Range cand_r0 = permute_range(live_r0, cand_perm);
+    Range cand_r1 = permute_range(live_r1, cand_perm);
     if (range_pair_less(cand_r0, cand_r1, best_r0, best_r1)) {
       best_perm = cand_perm;
       best_r0 = std::move(cand_r0);
@@ -76,6 +93,22 @@ SpotKeyV2Result spot_key_v2(const std::string& spot_json) {
   }
 
   json j = json::parse(chk.normalized_json);
+  // Canonicalize seat-ordered arrays by role: OOP (hu.seat_id[0]) first, IP (hu.seat_id[1]) second.
+  if (j.contains("players") && j["players"].is_array() && j["players"].size() == 2 &&
+      j["players"][0].value("id", "") == hu.seat_id[1]) {
+    std::swap(j["players"][0], j["players"][1]);
+  }
+  j["start"]["in_hand"] = json::array({hu.seat_id[0], hu.seat_id[1]});
+  if (j.contains("tree") && j["tree"].contains("sizes") && j["tree"]["sizes"].is_object()) {
+    for (const char* st_name : {"flop", "turn", "river"}) {
+      auto it = j["tree"]["sizes"].find(st_name);
+      if (it != j["tree"]["sizes"].end() && it->is_array() && it->size() == 2 &&
+          (*it)[0].value("seat", "") == hu.seat_id[1]) {
+        std::swap((*it)[0], (*it)[1]);
+      }
+    }
+  }
+
   std::string bstr;
   bstr.reserve(cb.canonical.size() * 2);
   for (Card c : cb.canonical) bstr += card_string(c);

@@ -4,13 +4,17 @@
 // ("2:<32 lowercase hex digits>"):
 //  1. Normalizes the spot via gs::spot::check() (identical to v1; engine options and spotdoc
 //     envelope are excluded).
-//  2. Canonicalizes the root board under suit permutation (Waugh unordered board [3]/[4]/[5]).
-//  3. Permutes both seats' ranges by the suit permutation, breaking ties across the board's suit
-//     stabilizer G_{B*} by taking the lexicographically smallest (OOP weights, IP weights) pair so
-//     that spots with suit-specific range tokens on symmetric boards (two-tone, monotone, paired,
-//     trips, quads) still yield identical v2 keys iff the (board, ranges) pairs are suit-isomorphic.
-//  4. Replaces start.board and ranges in the normalized JSON, serializes with canonical(), and
-//     computes "2:" + first 32 hex chars of SHA-256.
+//  2. Strips combos dead on the board from both ranges so dead blockers never affect the key or
+//     stabilizer tie-breaking (e.g. AA vs AhAd,AhAc,AdAc on AsKd2c yield the same v2 key).
+//  3. Canonicalizes the root board under suit permutation (Waugh unordered board [3]/[4]/[5]).
+//  4. Permutes both seats' live ranges by the suit permutation, breaking ties across the board's
+//     suit stabilizer G_{B*} by taking the lexicographically smallest (OOP weights, IP weights)
+//     pair so that spots with suit-specific range tokens on symmetric boards (two-tone, monotone,
+//     paired, trips, quads) still yield identical v2 keys iff the (board, ranges) pairs are
+//     suit-isomorphic.
+//  5. Orders all seat-indexed arrays (players, start.in_hand, tree.sizes.<street>) canonically by
+//     role (OOP first, IP second) regardless of input order, replaces start.board and ranges,
+//     serializes with canonical(), and computes "2:" + first 32 hex chars of SHA-256.
 //
 // spot_key v1 (src/spot/canonical.cpp, src/spot/spot.cpp) is untouched.
 #pragma once
