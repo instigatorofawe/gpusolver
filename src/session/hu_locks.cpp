@@ -14,11 +14,15 @@
 // - actions (optional): must equal the node's action tokens (a guard against a lock written for another tree).
 // Later locks override earlier ones on the same instance and combo (Solver::set_locks).
 //
-// Isomorphism conflicts (use_isomorphism): a specific lock whose path deals a card that shares its solved
-// instance with other cards (the instance stands for several runouts, so the lock would hold on all of them),
-// or an all-runouts lock whose strategy is not invariant under the suit swaps that map isomorphic runouts onto
-// each other. "reject" refuses the document; "apply_to_class" applies it (the class shares the lock). Either way
-// the result reports the conflicts and the arena bytes of a rebuild without isomorphism.
+// Isomorphism conflicts (use_isomorphism):
+//   1. A specific lock whose path deals a card that shares its solved instance with other cards (the instance
+//      stands for several runouts, so the lock would hold on all of them), or an all-runouts lock whose strategy
+//      is not invariant under the suit swaps of isomorphic deals above its node. "reject" refuses the document;
+//      "apply_to_class" applies it (the isomorphism class shares the lock, suit-permuted).
+//   2. Any lock (specific or all-runouts) whose rows or locked combo mask are not invariant under a suit swap
+//      used by isomorphic deals at or below the locked node: sharing the subtrees below it would then violate
+//      the solver's symmetry premise. Refused under both "reject" and "apply_to_class".
+// Either way the result reports the conflicts and the arena bytes of a rebuild without isomorphism.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -191,6 +195,49 @@ CardMask instance_mask(const TreeLayout& L, Street s, int b) {
   return m;
 }
 
+// Bitmask of streets s (bit 1 << street_index(s)) on which a chance node is reachable at or below `root`.
+uint8_t chance_streets_below(const ActionTree& tree, uint32_t root) {
+  uint8_t mask = 0;
+  std::vector<uint32_t> stack = {root};
+  while (!stack.empty()) {
+    const uint32_t u = stack.back();
+    stack.pop_back();
+    const TreeNode& tn = tree.node(u);
+    if (tn.kind == NodeKind::kChance) mask |= uint8_t(1u << street_index(tn.street));
+    for (uint32_t ch : tree.children(u)) stack.push_back(ch);
+  }
+  return mask;
+}
+
+// Suit swaps (a < z, in solved suits) used by isomorphic deals at or below (street, board) on any chance street
+// present in `chance_mask`.
+std::set<std::pair<int, int>> swaps_at_or_below(const TreeLayout& L, Street street, int board, uint8_t chance_mask) {
+  std::set<std::pair<int, int>> swaps;
+  auto collect = [&](Street s, int b) {
+    const ChanceOutcomes& o = L.outcomes(s, b);
+    for (const IsoChild& c : o.iso) {
+      int a = suit_of(o.dealt[c.rep]), z = suit_of(c.card);
+      if (a > z) std::swap(a, z);
+      if (a != z) swaps.insert({a, z});
+    }
+  };
+  std::vector<int> cur = {board};
+  for (int st = street_index(street); st + 1 < kNumStreets; ++st) {
+    const Street s = Street(st);
+    if (chance_mask & uint8_t(1u << st))
+      for (int b : cur) collect(s, b);
+    if (st + 2 < kNumStreets) {
+      std::vector<int> next;
+      for (int b : cur) {
+        const auto [b0, b1] = L.child_boards(s, b);
+        for (int cb = b0; cb < b1; ++cb) next.push_back(cb);
+      }
+      cur = std::move(next);
+    }
+  }
+  return swaps;
+}
+
 }  // namespace
 
 api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
@@ -236,6 +283,7 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
 
   std::vector<Solver::NodeLock> out;
   std::map<std::pair<uint32_t, int>, std::vector<uint8_t>> rows_by_instance;  // locked hands per instance
+  bool unresolvable_conflict = false;
   for (size_t li = 0; li < doc.locks.size(); ++li) {
     const ParsedLock& pl = doc.locks[li];
     const std::string at = "/locks/" + std::to_string(li);
@@ -245,6 +293,7 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
       std::array<uint8_t, 4> perm;
     };
     uint32_t node = 0;
+    std::string solved_path = pl.path;
     std::vector<Inst> insts;
     if (!pl.all_runouts) {
       api::Status err;
@@ -255,6 +304,7 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
         return r;
       }
       node = w->nodes.back();
+      solved_path = nav_->resolved_path(*w, w->size() - 1);
       insts.push_back({w->boards.back(), w->perms.back()});
       // Conflicts: a dealt card whose solved instance also stands for other cards.
       if (iso) {
@@ -277,7 +327,7 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
           if (c.runouts.empty()) continue;
           c.lock = int32_t(li);
           c.path = pl.path;
-          c.solved_path = nav_->resolved_path(*w, w->size() - 1);
+          c.solved_path = solved_path;
           c.reason = "card " + card_string(stp.display) + " is solved together with " + std::to_string(c.runouts.size()) +
                      " isomorphic card(s): the lock would hold on them too";
           r.conflicts.push_back(std::move(c));
@@ -349,8 +399,64 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
       for (int a = 0; a < k; ++a) sum += pl.rows[size_t(a)][size_t(c)];
       return sum > 0;
     };
+    // Invariance under the suit swaps used by isomorphic deals at or below this locked node: asymmetric rows or
+    // combo masks would send asymmetric reaches into shared subtrees, so "apply_to_class" cannot resolve this.
+    bool below_conflict = false;
+    if (iso && n.street != Street::kRiver) {
+      const uint8_t cmask = chance_streets_below(tree, node);
+      if (cmask != 0) {
+        constexpr std::array<uint8_t, 4> kId{0, 1, 2, 3};
+        for (const Inst& in : insts) {
+          const auto swaps = swaps_at_or_below(L, n.street, in.board, cmask);
+          if (swaps.empty()) continue;
+          const auto inv = inverse(in.perm);
+          const CardMask bm = instance_mask(L, n.street, in.board);
+          for (const auto& [s1, s2] : swaps) {
+            const auto sw = suit_swap(s1, s2);
+            bool same = true;
+            for (int i = 0; i < nh && same; ++i) {
+              const Hole h = solver_->hands(actor)[size_t(i)];
+              if (overlaps(h.mask(), bm)) continue;
+              const Hole h2 = permute_suit(h, sw);
+              if (overlaps(h2.mask(), bm) || hidx[size_t(actor)][size_t(combo_index(h2))] < 0) continue;
+              const int d1 = combo_index(in.perm == kId ? h : permute_suit(h, inv));
+              const int d2 = combo_index(in.perm == kId ? h2 : permute_suit(h2, inv));
+              if (d1 == d2) continue;
+              const bool lc = locked_combo(d1), ld = locked_combo(d2);
+              if (lc != ld) {
+                same = false;
+                break;
+              }
+              if (!lc) continue;
+              double sc = 0, sd = 0;
+              for (int a = 0; a < k; ++a) {
+                sc += pl.rows[size_t(a)][size_t(d1)];
+                sd += pl.rows[size_t(a)][size_t(d2)];
+              }
+              for (int a = 0; a < k && same; ++a)
+                same = std::fabs(pl.rows[size_t(a)][size_t(d1)] / sc - pl.rows[size_t(a)][size_t(d2)] / sd) <= 1e-6;
+            }
+            if (!same) {
+              int ds1 = inv[size_t(s1)], ds2 = inv[size_t(s2)];
+              if (ds1 > ds2) std::swap(ds1, ds2);
+              api::LockConflict c;
+              c.lock = int32_t(li);
+              c.path = pl.path;
+              c.solved_path = solved_path;
+              c.reason = std::string("the strategy differs between suits ") + "cdhs"[ds1] + " and " + "cdhs"[ds2] +
+                         " that are solved together on deals below this node (rebuild without isomorphism)";
+              r.conflicts.push_back(std::move(c));
+              below_conflict = true;
+              unresolvable_conflict = true;
+              break;
+            }
+          }
+          if (below_conflict) break;
+        }
+      }
+    }
     // All-runouts invariance under the swaps of isomorphic runouts above the node.
-    if (pl.all_runouts && iso) {
+    if (pl.all_runouts && iso && !below_conflict) {
       const CardMask root = mask_of(spot_.board);
       for (const auto& [s1, s2] : swaps_above[size_t(street_index(n.street))]) {
         const auto sw = suit_swap(s1, s2);
@@ -429,11 +535,15 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
   } else {
     r.bytes = solver_->arena_bytes();
   }
-  if (!r.conflicts.empty() && !doc.apply_to_class) {
-    r.status = {api::Code::kInvalidArgument,
-                std::to_string(r.conflicts.size()) +
-                    " lock(s) distinguish isomorphic cards: rebuild without isomorphism, or apply to the class "
-                    "(\"isomorphism\":\"apply_to_class\")",
+  if (!r.conflicts.empty() && (!doc.apply_to_class || unresolvable_conflict)) {
+    const std::string msg =
+        unresolvable_conflict
+            ? std::to_string(r.conflicts.size()) +
+                  " lock(s) break suit isomorphism on deals below the locked node: rebuild without isomorphism"
+            : std::to_string(r.conflicts.size()) +
+                  " lock(s) distinguish isomorphic cards: rebuild without isomorphism, or apply to the class "
+                  "(\"isomorphism\":\"apply_to_class\")";
+    r.status = {api::Code::kInvalidArgument, msg,
                 "/locks/" + std::to_string(r.conflicts.front().lock) + "/path"};
     return r;
   }

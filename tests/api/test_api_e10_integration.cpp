@@ -103,10 +103,10 @@ std::string tmp(const std::string& name) {
   return (d.dir / name).string();
 }
 
-api::EngineOptions opts(const char* backend, int threads) {
+api::EngineOptions opts(const char* backend, int threads, bool iso = true) {
   api::EngineOptions o;
   o.threads = threads;
-  o.engine_json = std::string(R"({"backend":")") + backend + R"(","isomorphism":true})";
+  o.engine_json = std::string(R"({"backend":")") + backend + R"(","isomorphism":)" + (iso ? "true" : "false") + "}";
   return o;
 }
 
@@ -184,19 +184,26 @@ std::string row_json(const std::vector<float>& r) {
   return o + "]";
 }
 std::string lock_entry(const std::string& path, const Rows& rows, bool all_runouts = false,
-                       const std::vector<std::string>& actions = {}) {
+                       const std::vector<std::string>& actions = {}, const std::vector<uint8_t>& combos = {}) {
   std::string o = R"({"path":")" + path + R"(","all_runouts":)" + (all_runouts ? "true" : "false");
   if (!actions.empty()) {
     o += R"(,"actions":[)";
     for (size_t a = 0; a < actions.size(); ++a) o += std::string(a ? "," : "") + "\"" + actions[a] + "\"";
     o += "]";
   }
+  if (!combos.empty()) {
+    o += R"(,"combos":[)";
+    for (size_t c = 0; c < combos.size(); ++c) o += std::string(c ? "," : "") + (combos[c] ? "1" : "0");
+    o += "]";
+  }
   o += R"(,"strategy":[)";
   for (size_t a = 0; a < rows.size(); ++a) o += (a ? "," : "") + row_json(rows[a]);
   return o + "]}";
 }
-std::string doc(const std::vector<std::string>& entries) {
-  std::string o = R"({"schema":"gs.locks/1","locks":[)";
+std::string doc(const std::vector<std::string>& entries, const char* iso = nullptr) {
+  std::string o = R"({"schema":"gs.locks/1",)";
+  if (iso) o += std::string(R"("isomorphism":")") + iso + R"(",)";
+  o += R"("locks":[)";
   for (size_t i = 0; i < entries.size(); ++i) o += (i ? "," : "") + entries[i];
   return o + "]}";
 }
@@ -736,5 +743,138 @@ TEST(api_e10_int_queries_and_lock_commands_during_locked_solve) {
   }
   CHECK(!state_bytes(files[0]).empty() && state_bytes(files[0]) == state_bytes(files[1]));
   CHECK(strategy_bytes(files[0]) == strategy_bytes(files[1]));
+}
+
+// (e) Open issue 11: a lock at or above an isomorphic chance node whose rows or combo mask are not invariant
+// under the suit permutations used by isomorphic deals at or below the locked node must be reported as a
+// conflict (refused even under "apply_to_class", with the rebuild-without-isomorphism offer).
+TEST(api_e10_int_lock_above_isomorphic_deal_conflicts) {
+  const std::string spot = flop_spot();  // QsJh2h: clubs (0) and diamonds (1) are isomorphic
+  api::Status st;
+  JobRef job(api::job_create("hu_postflop", st));
+  CHECK(st.ok() && bool(job));
+  CHECK(job->build(spot, opts("cpu", 2, true)).ok());
+  CHECK(wait_state(*job.p, api::JobState::kReady).state == api::JobState::kReady);
+
+  // Probe from v02_e10_integration.md §3.7: OOP root locked with club-only combos leading B40, diamond-only
+  // combos checking, and other combos splitting X / B20 half and half.
+  Rows asym_root(3, std::vector<float>(size_t(kNumCombos), 0.f));
+  Rows asym_turn(2, std::vector<float>(size_t(kNumCombos), 0.f));
+  std::vector<uint8_t> asym_mask(size_t(kNumCombos), 0);
+  std::vector<uint8_t> sym_mask(size_t(kNumCombos), 0);
+  for (int c = 0; c < kNumCombos; ++c) {
+    const Hole h = combo_hole(c);
+    const bool has_c = suit_of(h.c1) == 0 || suit_of(h.c2) == 0;
+    const bool has_d = suit_of(h.c1) == 1 || suit_of(h.c2) == 1;
+    if (has_c && !has_d) {
+      asym_root[2][size_t(c)] = 1.f;  // B40
+      asym_turn[1][size_t(c)] = 1.f;  // B40
+      asym_mask[size_t(c)] = 1;
+    } else if (has_d && !has_c) {
+      asym_root[0][size_t(c)] = 1.f;  // X
+      asym_turn[0][size_t(c)] = 1.f;  // X
+    } else {
+      asym_root[0][size_t(c)] = 0.5f;
+      asym_root[1][size_t(c)] = 0.5f;
+      asym_turn[0][size_t(c)] = 0.5f;
+      asym_turn[1][size_t(c)] = 0.5f;
+    }
+    if (rank_of(h.c1) == rank_of(h.c2)) sym_mask[size_t(c)] = 1;  // pocket pairs: suit-symmetric
+  }
+
+  // 1. Asymmetric root lock: conflict under "reject" and also refused under "apply_to_class".
+  const std::string d_root = doc({lock_entry("-", asym_root, false, {"X", "B20", "B40"})});
+  const std::string d_root_cls = doc({lock_entry("-", asym_root, false, {"X", "B20", "B40"})}, "apply_to_class");
+  for (const std::string& d : {d_root, d_root_cls}) {
+    const api::LockResult chk = job->check_locks(d);
+    CHECK(chk.status.code == api::Code::kInvalidArgument);
+    CHECK_EQ(chk.conflicts.size(), size_t(1));
+    if (!chk.conflicts.empty()) {
+      CHECK_EQ(chk.conflicts[0].lock, 0);
+      CHECK(chk.conflicts[0].path == "-");
+      CHECK(chk.conflicts[0].solved_path == "-");
+      CHECK(chk.conflicts[0].runouts.empty());
+    }
+    CHECK(chk.rebuild_offer);
+    CHECK(chk.bytes_without_isomorphism > chk.bytes && chk.bytes > 0);
+    const api::LockResult app = job->apply_locks(d);
+    CHECK(app.status.code == api::Code::kInvalidArgument && !app.applied);
+    CHECK(job->get_locks().empty());
+  }
+
+  // 2. Suit-symmetric rows with an asymmetric combo mask: also conflicts under both policies.
+  const std::string d_mask = doc({lock_entry("-", pure_rows(3, 2), false, {"X", "B20", "B40"}, asym_mask)});
+  const std::string d_mask_cls =
+      doc({lock_entry("-", pure_rows(3, 2), false, {"X", "B20", "B40"}, asym_mask)}, "apply_to_class");
+  for (const std::string& d : {d_mask, d_mask_cls}) {
+    const api::LockResult chk = job->check_locks(d);
+    CHECK(chk.status.code == api::Code::kInvalidArgument);
+    CHECK_EQ(chk.conflicts.size(), size_t(1));
+    CHECK(chk.rebuild_offer);
+    CHECK(!job->apply_locks(d).applied);
+  }
+
+  // 3. Specific lock on a non-isomorphic turn card (X/X/D8s) and all-runouts turn lock (X/X/D*): c and d are
+  //    still isomorphic on the river below non-c/d turns, so c/d-asymmetric rows conflict and cannot apply_to_class.
+  const std::string d_turn8s = doc({lock_entry("X/X/D8s", asym_turn, false, {"X", "B40"})});
+  const std::string d_turn8s_cls = doc({lock_entry("X/X/D8s", asym_turn, false, {"X", "B40"})}, "apply_to_class");
+  const std::string d_turn_all = doc({lock_entry("X/X/D*", asym_turn, true, {"X", "B40"})});
+  const std::string d_turn_all_cls = doc({lock_entry("X/X/D*", asym_turn, true, {"X", "B40"})}, "apply_to_class");
+  for (const std::string& d : {d_turn8s, d_turn8s_cls, d_turn_all, d_turn_all_cls}) {
+    const api::LockResult chk = job->check_locks(d);
+    CHECK(chk.status.code == api::Code::kInvalidArgument);
+    CHECK_EQ(chk.conflicts.size(), size_t(1));
+    if (!chk.conflicts.empty()) CHECK(chk.conflicts[0].runouts.empty());
+    CHECK(chk.rebuild_offer);
+  }
+
+  // 4. By contrast, X/X/D8d breaks c<->d once 8c/8d is dealt, so no isomorphic river deals lie below it:
+  //    only the dealt-card conflict ("8c") applies, and "apply_to_class" succeeds.
+  const api::LockResult d8d_rej = job->check_locks(doc({lock_entry("X/X/D8d", asym_turn, false, {"X", "B40"})}));
+  CHECK(d8d_rej.status.code == api::Code::kInvalidArgument);
+  CHECK_EQ(d8d_rej.conflicts.size(), size_t(1));
+  if (!d8d_rej.conflicts.empty()) CHECK(d8d_rej.conflicts[0].runouts == api::StringVec{"8c"});
+  const api::LockResult d8d_cls =
+      job->check_locks(doc({lock_entry("X/X/D8d", asym_turn, false, {"X", "B40"})}, "apply_to_class"));
+  CHECK(d8d_cls.status.ok() && d8d_cls.conflicts.size() == 1);
+
+  // 5. Suit-symmetric root lock (and suit-symmetric combo mask): no conflict.
+  const api::LockResult sym_ok = job->check_locks(doc({lock_entry("-", mixed_rows(3), false, {"X", "B20", "B40"})}));
+  CHECK(sym_ok.status.ok() && sym_ok.conflicts.empty() && !sym_ok.rebuild_offer);
+  const api::LockResult sym_mask_ok =
+      job->check_locks(doc({lock_entry("-", mixed_rows(3), false, {"X", "B20", "B40"}, sym_mask)}));
+  CHECK(sym_mask_ok.status.ok() && sym_mask_ok.conflicts.empty() && !sym_mask_ok.rebuild_offer);
+
+  // 6. Rebuild without isomorphism: the same asymmetric root lock applies and solves with matching gains & expl.
+  CHECK(job->build(spot, opts("cpu", 2, false)).ok());
+  CHECK(wait_state(*job.p, api::JobState::kReady).state == api::JobState::kReady);
+  const api::LockResult noiso_chk = job->check_locks(d_root);
+  CHECK(noiso_chk.status.ok() && noiso_chk.conflicts.empty() && !noiso_chk.rebuild_offer);
+  const api::LockResult noiso_app = job->apply_locks(d_root);
+  CHECK(noiso_app.status.ok() && noiso_app.applied);
+  CHECK(run_to(*job.p, 400));
+  const api::Progress p = job->progress(UINT64_MAX);
+  auto find_m = [&](const char* id) -> const api::Metric* {
+    for (const api::Metric& m : p.metrics)
+      if (m.id == id) return &m;
+    return nullptr;
+  };
+  const api::Metric* ex = find_m("exploitability_pct");
+  const api::Metric* g0 = find_m("gain_pct_seat0");
+  const api::Metric* g1 = find_m("gain_pct_seat1");
+  CHECK(ex && g0 && g1);
+  if (ex && g0 && g1) {
+    std::printf("    without iso (400 it): expl %.4f%%, gains %.4f%% / %.4f%%\n", ex->value, g0->value, g1->value);
+    CHECK(std::fabs(0.5 * (g0->value + g1->value) - ex->value) < 1e-6 * std::max(1.0, ex->value));
+    CHECK(ex->value < 0.05);
+  }
+  SolRef sol(job->solution());
+  CHECK(bool(sol));
+  if (sol) {
+    api::NodeQuery q;
+    q.path = "-";
+    q.fields = api::kStrategy | api::kReach;
+    CHECK(lock_error(sol->node(q), asym_root) <= 1e-6);
+  }
 }
 
