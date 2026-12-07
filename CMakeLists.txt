@@ -168,6 +168,7 @@ include(GpusolverCuda)  # CUDA kernels (GPUSOLVER_ENABLE_CUDA, default OFF; docs
 if(GPUSOLVER_BUILD_API)
   include(GpusolverAPI)
 endif()
+include(GpusolverCanon)
 include(GpusolverGui)  # C3' app core (src/app) + the Slint GUI behind GPUSOLVER_BUILD_GUI (docs/design/gui_s0.md)
 
 # ---------------------------------------------------------------------------
