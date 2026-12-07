@@ -1683,7 +1683,8 @@ sections:                                                                     wr
 
   Save modes follow Pio [Pio S6]: Standard (v0.1: strategies; browse; re-solve via Edit Spot as New),
   Full (v0.2, done in E7b: resumable; **full-precision f32 by user decision 2026-12-06/07**, decision 10 / D39:
-  no 16-bit state option is planned, 16-bit stays opt-in only anywhere; a streaming state writer for peak
+  f32 by default; an opt-in 16-bit `cpu` storage option follows after v0.2 (decision 18 / D46,
+  eng_cpu_x86.md §8 item 1); a streaming state writer for peak
   memory — S3 2.0 → 3.4 GB, `v02_e7b.md §3` open issue 4 — stays a wave-A follow-up, not scheduled), No rivers
   (v0.3: rivers re-solved on demand, Pio's ~200 ms recalc behaviour [Pio S7]), No turns (v0.3).
   Measured sizes (S3 QsJh2h): Standard 110.8 MB at 100 iterations (E7a) / 33.7 MiB at 3 iterations (E7b); Full
