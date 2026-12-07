@@ -851,12 +851,18 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
     row with normalized strategy `v[a]`, the solver writes `cum_strategy[a] = v[a]` and
     `regret[a] = reg_scale * v[a]`, where `reg_scale` is a power-of-2 near `starting_pot / num_combinations`
     (clamped to `[2^-24, 1.0]`). The exact exponent shift makes `current_strategy()` and `average_strategy()`
-    bitwise equal to `v[a]` immediately after applying (and node values equal the values of the set strategy),
-    while placing regrets at ~1-iteration CFV magnitude so subsequent DCFR/CFR+ iterations start from `v` and
-    evolve freely. `lock: false` entries are **dropped** from `get_locks()` and the `.isol` `locks` section
+    bitwise equal to `v[a]` immediately after applying (and node values equal the values of the set strategy).
+    The next iteration plays `v`; the regrets are small next to one iteration's regret at a reached node
+    (counterfactual values are in units of `starting_pot / num_combinations` times the opponent's reach), and the
+    cumulative strategy has the weight of one iteration, so the row has little inertia and then follows the solve.
+    `lock: false` entries are **dropped** from `get_locks()` and the `.isol` `locks` section
     (their rows are already in `strategy/<street>` and `state/<street>`); if a later `lock: false` entry
     overrides combos of an earlier `lock: true` entry on the same instance or template node, those overridden
-    combos are cleared from the stored `lock: true` entry's `combos` mask (dropping it if empty). Works on
+    combos are cleared from the stored `lock: true` entry's `combos` mask (dropping it if empty), so the kept set
+    re-applies to exactly the locked rows. A single-board `lock: false` that would release combos an earlier
+    `all_runouts` `lock: true` entry holds on that board cannot be kept that way (the `all_runouts` entry holds on
+    every runout) and is an error (`kInvalidArgument` at `/locks/j/lock`) unless a later `lock: true` entry locks
+    those combos again; apply it with `all_runouts`, or take the combos out of the `all_runouts` lock. Works on
     `cpu` and `hybrid` (including resident devices, which sync the updated shards without allocating persistent
     device lock tables).
   - `strategy`: one row of 1326 values per action, in the node's action order, display suits, combos.hpp

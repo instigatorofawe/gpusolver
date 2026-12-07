@@ -10,7 +10,8 @@
 //   may be "D*" (every deal step reads as D*: every instance of the template node).
 // - lock (optional, default true): when false, the strategy is written once (cumulative strategy and regrets set
 //   consistently so the next iterations start from it and evolve freely) and is not kept in get_locks() or the
-//   saved file's locks section.
+//   saved file's locks section (combos it releases are cut from earlier lock:true entries; a single-board
+//   lock:false releasing combos of an earlier all_runouts lock:true is an error: the kept set could not say it).
 // - strategy: one row of 1326 values per action (the node's action order, display suits, combos.hpp order);
 //   each locked combo's row is normalized. A combo whose row is all zero is not locked (so a row block copied
 //   from a node view, with zeros for combos out of range or blocked, needs no mask).
@@ -719,6 +720,66 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
       if (any) out.push_back(std::move(lk));
     }
   }
+  // The persistent lock set, kept for get_locks() and saved files: the lock:true entries, with the combos a later
+  // lock:false entry releases on the same instance / template node cut from their combos (dropped when none is
+  // left); lock:false entries are dropped (their rows are written into the solver's state once). Re-applied, it
+  // must lock exactly the rows this document locks. One case cannot be kept that way: a single-board lock:false
+  // releasing combos that an earlier all_runouts lock:true holds (an all_runouts entry holds on every runout, and
+  // expanding it into one entry per runout would store a strategy block per board): refused as an error.
+  ParsedDoc persistent;
+  persistent.apply_to_class = doc.apply_to_class;
+  if (r.errors.empty()) {
+    constexpr std::array<uint8_t, 4> kId{0, 1, 2, 3};
+    for (size_t i = 0; i < doc.locks.size(); ++i) {
+      if (!meta[i].valid || !meta[i].lock) continue;
+      ParsedLock kept = doc.locks[i];
+      bool modified_mask = false;
+      for (size_t j = i + 1; j < doc.locks.size(); ++j) {
+        if (!meta[j].valid || meta[j].lock) continue;
+        if (meta[j].node != meta[i].node) continue;
+        const bool covers = meta[j].all_runouts || (!meta[i].all_runouts && meta[j].board == meta[i].board);
+        if (!covers) continue;
+        if (!modified_mask) {
+          std::vector<uint8_t> mask(size_t(kNumCombos), 0);
+          for (int c = 0; c < kNumCombos; ++c) mask[size_t(c)] = locked_combo_of(kept, c) ? 1 : 0;
+          kept.combos = std::move(mask);
+          modified_mask = true;
+        }
+        const auto inv_j = inverse(meta[j].perm);
+        for (int ci = 0; ci < kNumCombos; ++ci) {
+          if (!kept.combos[size_t(ci)]) continue;
+          Hole h = combo_hole(ci);
+          if (meta[i].perm != kId) h = permute_suit(h, meta[i].perm);
+          if (inv_j != kId) h = permute_suit(h, inv_j);
+          if (locked_combo_of(doc.locks[j], combo_index(h))) kept.combos[size_t(ci)] = 0;
+        }
+      }
+      if (modified_mask && std::find(kept.combos.begin(), kept.combos.end(), uint8_t(1)) == kept.combos.end()) continue;
+      // A single-board lock:false after this all_runouts entry: its instance's rows that end released (state 2)
+      // but that this entry (solved suits: all_runouts rows apply without a permutation) still locks.
+      if (meta[i].all_runouts) {
+        for (size_t j = i + 1; j < doc.locks.size(); ++j) {
+          if (!meta[j].valid || meta[j].lock || meta[j].all_runouts || meta[j].node != meta[i].node) continue;
+          const auto it = rows_by_instance.find({meta[j].node, meta[j].board});
+          if (it == rows_by_instance.end()) continue;
+          const int actor = tree.node(meta[j].node).player;
+          bool clash = false;
+          for (size_t h = 0; h < it->second.size() && !clash; ++h)
+            clash = it->second[h] == 2 && locked_combo_of(kept, combo_index(solver_->hands(actor)[h]));
+          if (clash)
+            r.errors.push_back(
+                {int32_t(j),
+                 {api::Code::kInvalidArgument,
+                  "gs.locks: lock " + std::to_string(j) + ": \"lock\": false on one runout cannot release combos that " +
+                      "the all_runouts lock " + std::to_string(i) +
+                      " holds on every runout (apply it to all runouts, or remove those combos from lock " +
+                      std::to_string(i) + ")",
+                  "/locks/" + std::to_string(j) + "/lock"}});
+        }
+      }
+      persistent.locks.push_back(std::move(kept));
+    }
+  }
   // Review minor (a) (E10b): when a document has errors, return errors only (no conflict list, rebuild offer,
   // byte estimates, counts, or symmetry adjustments).
   if (!r.errors.empty()) {
@@ -793,50 +854,7 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
   }
   r.applied = true;
   r.rows = int64_t(solver_->locked_rows());
-  // Build persistent-only lock document for get_locks() and saved files: drop lock:false entries (their rows are
-  // already written into the solver state) and clear any combos of an earlier lock:true entry that a later
-  // lock:false entry unlocked on the same instance / template node.
-  ParsedDoc persistent;
-  persistent.apply_to_class = doc.apply_to_class;
-  if (r.rows > 0) {
-    constexpr std::array<uint8_t, 4> kId{0, 1, 2, 3};
-    for (size_t i = 0; i < doc.locks.size(); ++i) {
-      if (!meta[i].valid || !meta[i].lock) continue;
-      ParsedLock kept = doc.locks[i];
-      bool modified_mask = false;
-      for (size_t j = i + 1; j < doc.locks.size(); ++j) {
-        if (!meta[j].valid || meta[j].lock) continue;
-        if (meta[j].node != meta[i].node) continue;
-        const bool covers = meta[j].all_runouts || (!meta[i].all_runouts && meta[j].board == meta[i].board);
-        if (!covers) continue;
-        if (!modified_mask) {
-          std::vector<uint8_t> mask(size_t(kNumCombos), 0);
-          for (int c = 0; c < kNumCombos; ++c) mask[size_t(c)] = locked_combo_of(kept, c) ? 1 : 0;
-          kept.combos = std::move(mask);
-          modified_mask = true;
-        }
-        const auto inv_j = inverse(meta[j].perm);
-        for (int ci = 0; ci < kNumCombos; ++ci) {
-          if (!kept.combos[size_t(ci)]) continue;
-          Hole h = combo_hole(ci);
-          if (meta[i].perm != kId) h = permute_suit(h, meta[i].perm);
-          if (inv_j != kId) h = permute_suit(h, inv_j);
-          if (locked_combo_of(doc.locks[j], combo_index(h))) kept.combos[size_t(ci)] = 0;
-        }
-      }
-      if (modified_mask) {
-        bool any = false;
-        for (uint8_t x : kept.combos)
-          if (x) {
-            any = true;
-            break;
-          }
-        if (!any) continue;
-      }
-      persistent.locks.push_back(std::move(kept));
-    }
-  }
-  locks_json_ = persistent.locks.empty() ? std::string() : normalized_json(persistent);
+  locks_json_ = persistent.locks.empty() || r.rows == 0 ? std::string() : normalized_json(persistent);
   measured_it_ = UINT32_MAX;  // the next measurement is the locked game's
   have_gain_ = false;
   if (values_ && values_->has_values()) value_pass();  // the locked strategies change the node values

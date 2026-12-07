@@ -827,3 +827,52 @@ TEST(api_e10b_errors_clear_conflicts_and_apply_to_class_pointer) {
     CHECK(r_rej.rebuild_offer);
   }
 }
+
+TEST(api_e10b_unlocked_entries_keep_saved_locks_exact) {
+  // E10b: the lock set kept for get_locks() and saved files (lock:true entries; lock:false ones dropped, and the
+  // combos they release cut from earlier lock:true entries) re-applies to exactly the solver's locked rows. A
+  // single-board lock:false after an all_runouts lock:true that would release combos on that board only cannot be
+  // kept that way (an all_runouts entry holds on every runout) and is refused as an error at its "lock" member.
+  api::Status st;
+  JobRef job(api::job_create("hu_postflop", st));
+  CHECK(st.ok() && bool(job));
+  build(*job.p, "cpu", false);
+  SolRef sol(job->solution());
+  api::NodeQuery q;
+  q.path = "X/X/D8c";
+  const int k = int(sol->node(q).header.actions.size());
+  CHECK(k >= 2);
+  // Re-applies get_locks() on a fresh job and compares the locked rows.
+  auto relocked_rows = [&](const std::string& kept) {
+    JobRef fresh(api::job_create("hu_postflop", st));
+    build(*fresh.p, "cpu", false);
+    if (kept.empty()) return int64_t(0);
+    const api::LockResult r = fresh->apply_locks(kept);
+    CHECK(r.status.ok() && r.applied);
+    return r.rows;
+  };
+  const std::string all_true = lock_entry("X/X/D*", pure_rows(k, 0), true);
+  const std::string one_false = lock_entry("X/X/D8c", pure_rows(k, 1), false, R"(,"lock":false)");
+  const std::string all_false = lock_entry("X/X/D*", pure_rows(k, 1), true, R"(,"lock":false)");
+  const std::string one_true = lock_entry("X/X/D8c", pure_rows(k, 0));
+
+  // Refused: the all_runouts lock would come back on 8c from the saved set.
+  for (const bool apply : {false, true}) {
+    const std::string d = doc({all_true, one_false});
+    const api::LockResult r = apply ? job->apply_locks(d) : job->check_locks(d);
+    CHECK(!r.applied && r.status.code == api::Code::kInvalidArgument);
+    CHECK(r.status.location == "/locks/1/lock");
+    CHECK_EQ(r.errors.size(), size_t(1));
+  }
+  CHECK(job->get_locks().empty());
+  // Accepted: a later lock:true entry locks the released combos again; all_runouts lock:false releases a single-board
+  // lock:true; the reverse order (lock:false first) keeps the later lock:true.
+  for (const auto& entries : std::vector<std::vector<std::string>>{
+           {all_true, one_false, one_true}, {one_true, all_false}, {one_false, all_true}, {all_false, one_true}}) {
+    const api::LockResult r = job->apply_locks(doc(entries));
+    CHECK(r.status.ok() && r.applied);
+    std::printf("    %zu entries: %lld locked rows, %lld unlocked rows written\n", entries.size(),
+                static_cast<long long>(r.rows), static_cast<long long>(r.unlocked_rows));
+    CHECK_EQ(relocked_rows(job->get_locks()), r.rows);
+  }
+}
