@@ -55,8 +55,13 @@ uint64_t board_class_count(int32_t num_cards,
 // 1,755-flop multiplicity weights (for 1,755-flop aggregate reports)
 // ---------------------------------------------------------------------------
 
+struct FlopWeights {
+  Status status;
+  I32Vec weights;  // 1,755 raw-flop multiplicity weights (canonical flop order 0..1754); sums to 22,100
+};
+
 // Returns the 1,755 raw-flop multiplicity weights (in canonical flop index order 0..1754); sums to 22,100.
-I32Vec flop_weights() noexcept;
+FlopWeights flop_weights() noexcept;
 
 // Multiplicity weight for a single canonical flop index in [0, 1755), or 0 if out of range.
 int32_t flop_weight(int32_t flop_index) noexcept;

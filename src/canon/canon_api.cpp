@@ -73,12 +73,22 @@ static_assert(static_cast<uint32_t>(kTransRiverCompletesFlush) ==
               static_cast<uint32_t>(canon::kTransRiverCompletesFlush));
 static_assert(static_cast<uint32_t>(kTransRiverPairsBoard) == static_cast<uint32_t>(canon::kTransRiverPairsBoard));
 
+void set_status_noexcept(Status& st, Code code, const char* msg) noexcept {
+  st.code = code;
+  st.location.clear();
+  try {
+    st.message.assign(msg ? msg : "");
+  } catch (...) {
+    st.message.clear();
+  }
+}
+
 bool to_cards(const I32Vec& in, std::vector<Card>& out, Status& st) {
   out.clear();
   out.reserve(in.size());
   for (int32_t v : in) {
     if (v < 0 || v >= kNumCards) {
-      st = {Code::kInvalidArgument, "card index out of range [0, 52)", ""};
+      set_status_noexcept(st, Code::kInvalidArgument, "card index out of range [0, 52)");
       return false;
     }
     out.push_back(Card(v));
@@ -106,13 +116,15 @@ CanonicalBoard canonicalize_board(const I32Vec& board, BoardOrder order) noexcep
     const bool ordered = order == BoardOrder::kOrderedStreets;
     return wrap_canonical(canon::canonicalize_board(cards, ordered));
   } catch (const std::invalid_argument& e) {
-    out.status = {Code::kInvalidArgument, e.what(), ""};
+    set_status_noexcept(out.status, Code::kInvalidArgument, e.what());
+  } catch (const std::overflow_error&) {
+    set_status_noexcept(out.status, Code::kInvalidArgument, "canonicalizer count overflow");
   } catch (const std::bad_alloc&) {
-    out.status = {Code::kOutOfMemory, "out of memory", ""};
-  } catch (const std::exception& e) {
-    out.status = {Code::kInternal, std::string("canonicalize_board failed: ") + e.what(), ""};
+    set_status_noexcept(out.status, Code::kOutOfMemory, "out of memory");
+  } catch (const std::exception&) {
+    set_status_noexcept(out.status, Code::kInternal, "canonicalize_board failed");
   } catch (...) {
-    out.status = {Code::kInternal, "canonicalize_board failed", ""};
+    set_status_noexcept(out.status, Code::kInternal, "canonicalize_board failed");
   }
   return out;
 }
@@ -139,15 +151,17 @@ CanonicalBoard board_from_index(int32_t num_cards, uint64_t index, BoardOrder or
     const bool ordered = order == BoardOrder::kOrderedStreets;
     return wrap_canonical(canon::board_from_index(num_cards, index, ordered));
   } catch (const std::out_of_range& e) {
-    out.status = {Code::kInvalidArgument, e.what(), ""};
+    set_status_noexcept(out.status, Code::kInvalidArgument, e.what());
   } catch (const std::invalid_argument& e) {
-    out.status = {Code::kInvalidArgument, e.what(), ""};
+    set_status_noexcept(out.status, Code::kInvalidArgument, e.what());
+  } catch (const std::overflow_error&) {
+    set_status_noexcept(out.status, Code::kInvalidArgument, "canonicalizer count overflow");
   } catch (const std::bad_alloc&) {
-    out.status = {Code::kOutOfMemory, "out of memory", ""};
-  } catch (const std::exception& e) {
-    out.status = {Code::kInternal, std::string("board_from_index failed: ") + e.what(), ""};
+    set_status_noexcept(out.status, Code::kOutOfMemory, "out of memory");
+  } catch (const std::exception&) {
+    set_status_noexcept(out.status, Code::kInternal, "board_from_index failed");
   } catch (...) {
-    out.status = {Code::kInternal, "board_from_index failed", ""};
+    set_status_noexcept(out.status, Code::kInternal, "board_from_index failed");
   }
   return out;
 }
@@ -161,16 +175,24 @@ uint64_t board_class_count(int32_t num_cards, BoardOrder order) noexcept {
   }
 }
 
-I32Vec flop_weights() noexcept {
+FlopWeights flop_weights() noexcept {
+  FlopWeights out;
   try {
     const auto& w = canon::flop_weights();
-    I32Vec out;
-    out.reserve(w.size());
-    for (uint8_t v : w) out.push_back(int32_t(v));
+    out.weights.reserve(w.size());
+    for (uint8_t v : w) out.weights.push_back(int32_t(v));
     return out;
+  } catch (const std::bad_alloc&) {
+    out.weights.clear();
+    set_status_noexcept(out.status, Code::kOutOfMemory, "out of memory");
+  } catch (const std::exception&) {
+    out.weights.clear();
+    set_status_noexcept(out.status, Code::kInternal, "flop_weights failed");
   } catch (...) {
-    return {};
+    out.weights.clear();
+    set_status_noexcept(out.status, Code::kInternal, "flop_weights failed");
   }
+  return out;
 }
 
 int32_t flop_weight(int32_t flop_index) noexcept {
@@ -187,7 +209,7 @@ BoardTexture board_texture(const I32Vec& board) noexcept {
   try {
     std::vector<Card> cards;
     if (!to_cards(board, cards, out.status)) return out;
-    const canon::TextureInfo t = canon::classify_texture(cards);
+    canon::TextureInfo t = canon::classify_texture(cards);
     out.suitedness = static_cast<Suitedness>(t.suitedness);
     out.pairedness = static_cast<Pairedness>(t.pairedness);
     out.connectedness = static_cast<Connectedness>(t.connectedness);
@@ -201,15 +223,15 @@ BoardTexture board_texture(const I32Vec& board) noexcept {
     out.straight_windows_2 = t.straight_windows_2;
     out.flags = t.flags;
     out.wetness_score = t.wetness_score;
-    out.tags = t.tags;
+    out.tags = std::move(t.tags);
   } catch (const std::invalid_argument& e) {
-    out.status = {Code::kInvalidArgument, e.what(), ""};
+    set_status_noexcept(out.status, Code::kInvalidArgument, e.what());
   } catch (const std::bad_alloc&) {
-    out.status = {Code::kOutOfMemory, "out of memory", ""};
-  } catch (const std::exception& e) {
-    out.status = {Code::kInternal, std::string("board_texture failed: ") + e.what(), ""};
+    set_status_noexcept(out.status, Code::kOutOfMemory, "out of memory");
+  } catch (const std::exception&) {
+    set_status_noexcept(out.status, Code::kInternal, "board_texture failed");
   } catch (...) {
-    out.status = {Code::kInternal, "board_texture failed", ""};
+    set_status_noexcept(out.status, Code::kInternal, "board_texture failed");
   }
   return out;
 }
@@ -223,13 +245,13 @@ BoardTransitions board_transitions(const I32Vec& ordered_board) noexcept {
     out.flags = t.flags;
     out.tags = std::move(t.tags);
   } catch (const std::invalid_argument& e) {
-    out.status = {Code::kInvalidArgument, e.what(), ""};
+    set_status_noexcept(out.status, Code::kInvalidArgument, e.what());
   } catch (const std::bad_alloc&) {
-    out.status = {Code::kOutOfMemory, "out of memory", ""};
+    set_status_noexcept(out.status, Code::kOutOfMemory, "out of memory");
   } catch (const std::exception&) {
-    out.status = {Code::kInternal, "board_transitions failed", ""};
+    set_status_noexcept(out.status, Code::kInternal, "board_transitions failed");
   } catch (...) {
-    out.status = {Code::kInternal, "board_transitions failed", ""};
+    set_status_noexcept(out.status, Code::kInternal, "board_transitions failed");
   }
   return out;
 }
@@ -245,12 +267,16 @@ SpotKeyV2 spot_key_v2(const std::string& spot_json) noexcept {
     for (Card c : r.canonical_board) out.canonical_board.push_back(int32_t(c));
     out.suit_perm = r.suit_perm;
     out.board_index = r.board_index;
+  } catch (const std::invalid_argument& e) {
+    set_status_noexcept(out.status, Code::kInvalidArgument, e.what());
+  } catch (const std::overflow_error&) {
+    set_status_noexcept(out.status, Code::kInvalidArgument, "canonicalizer count overflow");
   } catch (const std::bad_alloc&) {
-    out.status = {Code::kOutOfMemory, "out of memory", ""};
-  } catch (const std::exception& e) {
-    out.status = {Code::kInternal, std::string("spot_key_v2 failed: ") + e.what(), ""};
+    set_status_noexcept(out.status, Code::kOutOfMemory, "out of memory");
+  } catch (const std::exception&) {
+    set_status_noexcept(out.status, Code::kInternal, "spot_key_v2 failed");
   } catch (...) {
-    out.status = {Code::kInternal, "spot_key_v2 failed", ""};
+    set_status_noexcept(out.status, Code::kInternal, "spot_key_v2 failed");
   }
   return out;
 }

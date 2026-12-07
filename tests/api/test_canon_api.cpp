@@ -81,12 +81,13 @@ TEST(api_canon_board_and_flop_weights) {
   CHECK_EQ(rt.multiplicity, a.multiplicity);
 
   // Flop weights table: 1,755 entries summing to 22,100.
-  const I32Vec fw = flop_weights();
-  CHECK_EQ(fw.size(), size_t(kNumCanonicalFlops));
+  const FlopWeights fw = flop_weights();
+  CHECK(fw.status.ok());
+  CHECK_EQ(fw.weights.size(), size_t(kNumCanonicalFlops));
   int64_t sum = 0;
   for (int32_t i = 0; i < kNumCanonicalFlops; ++i) {
-    CHECK_EQ(fw[size_t(i)], flop_weight(i));
-    sum += fw[size_t(i)];
+    CHECK_EQ(fw.weights[size_t(i)], flop_weight(i));
+    sum += fw.weights[size_t(i)];
   }
   CHECK_EQ(sum, int64_t(kNumRawFlops));
   CHECK_EQ(flop_weight(-1), 0);
@@ -105,16 +106,16 @@ TEST(api_canon_board_and_flop_weights) {
   CHECK_EQ(*u1, *u2);
   CHECK(*o1 != *o2);
 
-  // Error handling (noexcept, non-ok Status / nullopt).
-  CHECK(!canonicalize_board({0, 1}).status.ok());
-  CHECK(!canonicalize_board({0, 0, 1}).status.ok());
-  CHECK(!canonicalize_board({-1, 0, 1}).status.ok());
-  CHECK(!canonicalize_board({0, 1, 52}).status.ok());
+  // Error handling (noexcept, specific status codes / nullopt).
+  CHECK(canonicalize_board({0, 1}).status.code == Code::kInvalidArgument);
+  CHECK(canonicalize_board({0, 0, 1}).status.code == Code::kInvalidArgument);
+  CHECK(canonicalize_board({-1, 0, 1}).status.code == Code::kInvalidArgument);
+  CHECK(canonicalize_board({0, 1, 52}).status.code == Code::kInvalidArgument);
   CHECK(!board_index({0, 1}).has_value());
   CHECK(!board_index({0, 0, 1}).has_value());
   CHECK(!board_index({-1, 0, 1}).has_value());
-  CHECK(!board_from_index(3, 1755).status.ok());
-  CHECK(!board_from_index(2, 0).status.ok());
+  CHECK(board_from_index(3, 1755).status.code == Code::kInvalidArgument);
+  CHECK(board_from_index(2, 0).status.code == Code::kInvalidArgument);
 }
 
 TEST(api_canon_board_texture) {
@@ -167,13 +168,13 @@ TEST(api_canon_board_texture) {
   const BoardTexture wheel_c = board_texture(wheel_can.canonical);
   CHECK(wheel_c.status.ok() && wheel_c.flags == wheel.flags && wheel_c.tags == wheel.tags);
 
-  // Error paths.
-  CHECK(!board_texture({0, 1}).status.ok());
-  CHECK(!board_texture({5, 5, 10}).status.ok());
-  CHECK(!board_texture({0, 1, 99}).status.ok());
-  CHECK(!board_transitions({0, 1}).status.ok());
-  CHECK(!board_transitions({5, 5, 10}).status.ok());
-  CHECK(!board_transitions({0, 1, 99}).status.ok());
+  // Error paths (check specific status codes).
+  CHECK(board_texture({0, 1}).status.code == Code::kInvalidArgument);
+  CHECK(board_texture({5, 5, 10}).status.code == Code::kInvalidArgument);
+  CHECK(board_texture({0, 1, 99}).status.code == Code::kInvalidArgument);
+  CHECK(board_transitions({0, 1}).status.code == Code::kInvalidArgument);
+  CHECK(board_transitions({5, 5, 10}).status.code == Code::kInvalidArgument);
+  CHECK(board_transitions({0, 1, 99}).status.code == Code::kInvalidArgument);
 }
 
 TEST(api_canon_spot_key_v2_isomorphism_and_v1_preserved) {
@@ -332,13 +333,15 @@ TEST(api_canon_spot_key_v2_isomorphism_and_v1_preserved) {
   doc["engine"]["threads"] = 1;
   CHECK(spot_key_v2(doc.dump()).spot_key == k2_s3.spot_key);
 
-  // Error cases: malformed JSON, invalid spot, duplicate board card -> non-ok Status, empty key.
+  // Error cases: malformed JSON, invalid spot, duplicate board card -> kInvalidArgument, empty key.
   const SpotKeyV2 bad1 = spot_key_v2("{not json");
-  CHECK(!bad1.status.ok() && bad1.spot_key.empty());
+  CHECK(bad1.status.code == Code::kInvalidArgument && bad1.spot_key.empty());
   const SpotKeyV2 bad2 = spot_key_v2("{}");
-  CHECK(!bad2.status.ok() && bad2.spot_key.empty() && bad2.status.location == "/schema");
+  CHECK(bad2.status.code == Code::kInvalidArgument && bad2.spot_key.empty() &&
+        bad2.status.location == "/schema");
   json dup = s3_spot;
   dup["start"]["board"] = "QsQs2h";
   const SpotKeyV2 bad3 = spot_key_v2(dup.dump());
-  CHECK(!bad3.status.ok() && bad3.spot_key.empty() && bad3.status.location == "/start/board");
+  CHECK(bad3.status.code == Code::kInvalidArgument && bad3.spot_key.empty() &&
+        bad3.status.location == "/start/board");
 }
