@@ -483,7 +483,7 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
   for (const char* k : {"RemovedLines", "ExtraLines"})
     if (const Val* v = get(k); v && !trim(v->value).empty())
       diag(1, v->line, "/tree/edits",
-           std::string("#") + k + " not imported: per-line tree edits are v0.2 (E8)");
+           std::string("#") + k + " not imported into tree.edits");
   {
     const auto en = want_bool("Rake.Enabled");
     const auto frac = want_num("Rake.Fraction");

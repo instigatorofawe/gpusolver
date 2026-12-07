@@ -41,10 +41,6 @@ struct SpotTree {
 // (kInvalidArgument, location = its JSON pointer) when the spot is not valid.
 std::shared_ptr<const SpotTree> spot_tree(const std::string& spot_json, Status& out);
 
-// E8: loads a SpotTree from a gs.sol/1 file's stored `tree` section (not rebuilding from spot defaults),
-// so Solution::outline() on a loaded solution reflects the stored tree.
-std::shared_ptr<const SpotTree> spot_tree_from_file(const std::string& file, Status& out);
-
 // E8: template tree description (counts + outline + normalized spot/key) without building a solver.
 TreeDescription describe_tree_impl(const std::string& spot_json, const std::string& from_path, int32_t depth);
 

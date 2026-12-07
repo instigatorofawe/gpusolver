@@ -755,10 +755,15 @@ CheckResult check(const std::string& text) {
               if (!why.empty()) c.err(ep + "/at", why);
             }
             if (const json* nt = member(e, "note")) {
-              if (!nt->is_string())
+              if (!nt->is_string()) {
                 c.err(ep + "/note", "must be a string");
-              else
-                ein.note = nt->get<std::string>();
+              } else {
+                const std::string& raw = nt->get_ref<const std::string&>();
+                size_t a = 0, b = raw.size();
+                while (a < b && std::isspace(static_cast<unsigned char>(raw[a]))) ++a;
+                while (b > a && std::isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
+                if (b > a) ein.note = raw.substr(a, b - a);
+              }
             }
             switch (ein.op) {
               case TreeEdit::Op::kAddSize: {
@@ -1095,7 +1100,7 @@ CheckResult check(const std::string& text) {
   for (const EditIn& ein : edits_in) {
     json ej = json::object();
     ej["at"] = ein.canonical_at;
-    if (!ein.note.empty()) ej["note"] = ein.note;
+    // Display-only `note` is excluded from the normalized spot and spot_key (M3); it stays in the stored spot doc.
     switch (ein.op) {
       case TreeEdit::Op::kAddSize:
         ej["op"] = "add_size";

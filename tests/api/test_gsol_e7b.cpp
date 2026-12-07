@@ -14,6 +14,12 @@
 #include <string>
 #include <thread>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 #include "../test_framework.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/range.hpp"
@@ -98,10 +104,27 @@ api::EngineOptions cpu(int threads) {
   return o;
 }
 
+struct ScopedTempDir {
+  fs::path dir;
+  explicit ScopedTempDir(const char* prefix) {
+#ifdef _WIN32
+    const long long pid = static_cast<long long>(_getpid());
+#else
+    const long long pid = static_cast<long long>(getpid());
+#endif
+    const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
+    dir = fs::temp_directory_path() / (std::string(prefix) + "_" + std::to_string(pid) + "_" + std::to_string(ts));
+    fs::create_directories(dir);
+  }
+  ~ScopedTempDir() {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  }
+};
+
 std::string tmp(const std::string& name) {
-  const fs::path d = fs::temp_directory_path() / "gpusolver_e7b";
-  fs::create_directories(d);
-  return (d / name).string();
+  static const ScopedTempDir d("gpusolver_e7b");
+  return (d.dir / name).string();
 }
 
 // Runs the job to `iterations` (absolute) and waits for Finished.

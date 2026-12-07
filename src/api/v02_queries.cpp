@@ -8,7 +8,6 @@
 #include <cmath>
 #include <vector>
 
-#include "gsol/hu_solution.hpp"
 #include "nav/reach_mass.hpp"
 #include "spot/spot.hpp"
 
@@ -328,25 +327,6 @@ std::shared_ptr<const SpotTree> spot_tree(const std::string& spot_json, Status& 
   }
   t->nav = std::make_unique<nav::Navigator>(*t->tree, t->spot.board, std::array<std::vector<Hole>, 2>{},
                                             std::array<std::vector<float>, 2>{}, false, std::move(meta));
-  return t;
-}
-
-std::shared_ptr<const SpotTree> spot_tree_from_file(const std::string& file, Status& out) {
-  out = {};
-  const solfile::FileInfo fi = solfile::read_info(file);
-  const solfile::HuSpot hs = solfile::compile_stored_spot(fi);
-  auto t = std::make_shared<SpotTree>();
-  t->tree = std::make_unique<ActionTree>(solfile::load_stored_tree(fi, hs.config));
-  t->spot.config = t->tree->config();
-  t->spot.board = hs.board;
-  t->spot.spot_json = hs.canonical_json;
-  for (int s = 0; s < 2; ++s) {
-    t->spot.seat_ids[size_t(s)] = hs.meta.seats[size_t(s)].id;
-    t->spot.roles[size_t(s)] = hs.meta.seats[size_t(s)].role;
-    t->spot.start_committed[size_t(s)] = hs.meta.seats[size_t(s)].start_committed;
-  }
-  t->nav = std::make_unique<nav::Navigator>(*t->tree, hs.board, std::array<std::vector<Hole>, 2>{},
-                                            std::array<std::vector<float>, 2>{}, false, hs.meta);
   return t;
 }
 

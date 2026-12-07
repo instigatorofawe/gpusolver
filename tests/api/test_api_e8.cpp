@@ -17,6 +17,12 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 #include "../test_framework.hpp"
 #include "gpusolver/action_tree.hpp"
 #include "gpusolver/api/canon.hpp"
@@ -91,10 +97,27 @@ gs::api::EngineOptions cpu_opts(bool iso = true, int threads = 2) {
   return o;
 }
 
+struct ScopedTempDir {
+  fs::path dir;
+  explicit ScopedTempDir(const char* prefix) {
+#ifdef _WIN32
+    const long long pid = static_cast<long long>(_getpid());
+#else
+    const long long pid = static_cast<long long>(getpid());
+#endif
+    const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
+    dir = fs::temp_directory_path() / (std::string(prefix) + "_" + std::to_string(pid) + "_" + std::to_string(ts));
+    fs::create_directories(dir);
+  }
+  ~ScopedTempDir() {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  }
+};
+
 std::string tmp_file(const std::string& name) {
-  const fs::path dir = fs::temp_directory_path() / "gpusolver_e8";
-  fs::create_directories(dir);
-  return (dir / name).string();
+  static const ScopedTempDir root("gpusolver_e8");
+  return (root.dir / name).string();
 }
 
 const gs::api::Diagnostic* find_diag(const gs::api::DiagnosticVec& d, const std::string& ptr, int sev) {
@@ -531,4 +554,204 @@ TEST(api_e8_pio_export_warns_edits) {
   const auto ex = gs::api::export_pio_config(s.dump());
   CHECK(ex.status.ok());
   CHECK(find_diag(ex.diagnostics, "/tree/edits", 1) != nullptr);
+}
+
+// M3: edit `note` is display-only (excluded from normalized_json and spot_key v1 & v2), trimmed, whitespace-only dropped.
+TEST(api_e8_edit_note_excluded_from_spot_key_m3) {
+  const json base = s3();
+  auto with_note = [&](std::optional<std::string> note) {
+    json s = base;
+    json e = {{"op", "remove_action"}, {"at", "X"}, {"action", "B18"}};
+    if (note) e["note"] = *note;
+    s["tree"]["edits"] = json::array({e});
+    return s;
+  };
+  const auto c_none = gs::api::check_spot(with_note(std::nullopt).dump());
+  const auto c_hello = gs::api::check_spot(with_note("hello").dump());
+  const auto c_padded = gs::api::check_spot(with_note("  hello  ").dump());
+  const auto c_blank = gs::api::check_spot(with_note("   ").dump());
+  CHECK(c_none.status.ok() && c_hello.status.ok() && c_padded.status.ok() && c_blank.status.ok());
+
+  // All four must produce the exact same spot_key v1, spot_key v2, and normalized_json (without `note`).
+  CHECK_STR_EQ(c_hello.spot_key, c_none.spot_key);
+  CHECK_STR_EQ(c_padded.spot_key, c_none.spot_key);
+  CHECK_STR_EQ(c_blank.spot_key, c_none.spot_key);
+  CHECK_STR_EQ(c_hello.normalized_json, c_none.normalized_json);
+  CHECK_STR_EQ(c_padded.normalized_json, c_none.normalized_json);
+  CHECK_STR_EQ(c_blank.normalized_json, c_none.normalized_json);
+  const json norm = json::parse(c_padded.normalized_json);
+  CHECK(!norm["tree"]["edits"][0].contains("note"));
+
+  const auto k2_none = gs::api::spot_key_v2(with_note(std::nullopt).dump());
+  const auto k2_hello = gs::api::spot_key_v2(with_note("hello").dump());
+  const auto k2_padded = gs::api::spot_key_v2(with_note("  hello  ").dump());
+  const auto k2_blank = gs::api::spot_key_v2(with_note("   ").dump());
+  CHECK(k2_none.status.ok() && k2_hello.status.ok() && k2_padded.status.ok() && k2_blank.status.ok());
+  CHECK_STR_EQ(k2_hello.spot_key, k2_none.spot_key);
+  CHECK_STR_EQ(k2_padded.spot_key, k2_none.spot_key);
+  CHECK_STR_EQ(k2_blank.spot_key, k2_none.spot_key);
+}
+
+// M2, m2, nit via check_spot: pruned-below-limit spot accepted; node-scope no-op replace_sizes returns /tree/edits/0;
+// add_size subtree expansion failure reports at /tree/edits/0/size.
+TEST(api_e8_check_spot_m2_m2minor_and_nit) {
+  // M2: spot whose unedited tree exceeds 1M nodes is rejected, but with an edit pruning it below 1M is accepted!
+  {
+    json big = s3();
+    for (const char* st : {"flop", "turn", "river"})
+      for (json& row : big["tree"]["sizes"][st]) {
+        row["bet"] = "20, 25, 33, 50, 75, 100, 125, 150";
+        row["raise"] = "2.5x, 3x, 4x";
+      }
+    big["tree"]["add_allin_spr"] = 0;
+    big["tree"]["force_allin_spr"] = 0;
+    big["tree"]["merging"] = 0;
+    big["tree"]["raise_cap"] = json::array({3, 3, 3});
+    big["tree"]["cap_mode"] = "nl";
+    CHECK(!gs::api::check_spot(big.dump()).status.ok());
+
+    json pruned = big;
+    pruned["tree"]["edits"] = json::array({{{"op", "replace_sizes"}, {"at", "-"}, {"bet", "50"}, {"raise", "3x"}}});
+    const auto cp = gs::api::check_spot(pruned.dump());
+    CHECK(cp.status.ok());
+  }
+
+  // m2: node-scope replace_sizes matching nothing -> error at /tree/edits/0.
+  {
+    const std::vector<json> bad_node_replaces = {
+        {{"op", "replace_sizes"}, {"at", "-"}, {"bet", "75"}, {"seat", "BTN"}, {"scope", "node"}},
+        {{"op", "replace_sizes"}, {"at", "-"}, {"bet", "75"}, {"streets", {"river"}}, {"scope", "node"}},
+        {{"op", "replace_sizes"}, {"at", "B20"}, {"bet", "75"}, {"scope", "node"}},
+        {{"op", "replace_sizes"}, {"at", "-"}, {"raise", "2x"}, {"scope", "node"}},
+    };
+    for (const json& ed : bad_node_replaces) {
+      json s = small_flop_spot();
+      s["tree"]["edits"] = json::array({ed});
+      const auto r = gs::api::check_spot(s.dump());
+      CHECK(!r.status.ok());
+      CHECK(find_diag(r.diagnostics, "/tree/edits/0", 2) != nullptr);
+    }
+  }
+
+  // Nit: add_size whose child subtree fails expansion (kMaxActions overflow) reports at /tree/edits/0/size.
+  {
+    json s = json::parse(
+        R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
+        R"("players":[{"id":"BB","role":"OOP","stack":10000},{"id":"BTN","role":"IP","stack":10000}],)"
+        R"("start":{"street":"river","board":"QsJh2h8d3c","pot":100},)"
+        R"("ranges":{"BB":"AA,KK","BTN":"QQ,JJ"},)"
+        R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"river":[)"
+        R"({"seat":"BB","bet":"10","raise":"50,60,70,80,90,100,110,120,130,140,150,160,170,180"},)"
+        R"({"seat":"BTN","bet":"10","raise":"50,60,70,80,90,100,110,120,130,140,150,160,170,180"}]},)"
+        R"("add_allin_spr":3.0,"force_allin_spr":0,"merging":0,"raise_cap":[1,1,1],"cap_mode":"limit"}})");
+    CHECK(gs::api::check_spot(s.dump()).status.ok());
+    s["tree"]["edits"] = json::array({{{"op", "add_size"}, {"at", "-"}, {"size", "2000c"}}});
+    const auto r = gs::api::check_spot(s.dump());
+    CHECK(!r.status.ok());
+    CHECK(find_diag(r.diagnostics, "/tree/edits/0/size", 2) != nullptr);
+  }
+}
+
+// m3 & m4: crafted mislabeled .isol (with valid recomputed tree fingerprint) is rejected; valid opened Solution's
+// outline reuses the backend's in-memory tree without re-reading the file (survives file unlink/overwrite).
+TEST(api_e8_crafted_isol_rejected_and_outline_reuses_backend_m3_m4) {
+  const std::string f_ok = tmp_file("m4_ok.isol");
+  const std::string f_amt = tmp_file("m3_amt.isol");
+  const std::string f_allin = tmp_file("m3_allin.isol");
+  const std::string f_swap = tmp_file("m3_swap.isol");
+
+  json spot = small_flop_spot();
+  spot["tree"]["edits"] = json::array({{{"op", "add_size"}, {"at", "-"}, {"size", "100"}}});
+  const gs::spot::HuSpot hs = gs::spot::compile(spot.dump());
+  const gs::ActionTree tree(hs.tree);
+  gs::CpuSolverOptions co;
+  co.use_isomorphism = true;
+  co.num_threads = 2;
+  gs::CpuSolver solver(tree, hs.board, hs.hands, co);
+  solver.iterate(4);
+
+  gs::solfile::StandardInput in;
+  in.solver = &solver;
+  in.isomorphism = true;
+  in.spot_json = gs::api::check_spot(spot.dump()).normalized_json;
+  in.solution_id = "0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2c";
+  CHECK(gs::solfile::save_standard(f_ok, in).status.ok());
+
+  // m4: open solution, then overwrite/unlink the file on disk BEFORE calling outline() -> must still succeed
+  // with the exact stored tree (reusing LoadedSolution's in-memory ActionTree & Navigator).
+  gs::api::Status st;
+  {
+    SolRef loaded(gs::api::solution_open(f_ok, gs::api::kLoadBrowseOnly, st));
+    CHECK(st.ok() && bool(loaded));
+    // Read bytes first for m3 crafting below, then remove the file on disk before outline().
+    std::ifstream ifs(f_ok, std::ios::binary);
+    const std::string raw((std::istreambuf_iterator<char>(ifs)), {});
+    ifs.close();
+    std::remove(f_ok.c_str());
+
+    const auto o = loaded->outline("-", 1);
+    CHECK(o.status.ok() && o.total_nodes == int64_t(tree.size()));
+    CHECK_EQ(o.nodes[0].actions.size(), size_t(3));
+    CHECK_STR_EQ(o.nodes[0].actions[2].token, "B40");
+
+    // m3: craft corrupted copies with recomputed tree.fingerprint in header -> probe_solution & solution_open fail.
+    const gs::solfile::FileInfo fi = [&]() {
+      std::ofstream(f_ok, std::ios::binary) << raw;
+      return gs::solfile::read_info(f_ok);
+    }();
+    const gs::solfile::SectionRef* ts = fi.find("tree");
+    CHECK(ts != nullptr);
+    const uint64_t toff = fi.data_start + ts->offset;
+    const uint64_t tlen = ts->length;
+    const std::string old_fp = fi.header["tree"]["fingerprint"].as_string("tree.fingerprint");
+
+    auto write_mutated = [&](const std::string& path, auto mutate_fn) {
+      std::string bytes = raw;
+      mutate_fn(bytes, toff);
+      const std::string new_fp = gs::solfile::fingerprint(bytes.substr(size_t(toff), size_t(tlen)));
+      const size_t pos = bytes.find(old_fp);
+      CHECK(pos != std::string::npos && new_fp.size() == old_fp.size());
+      bytes.replace(pos, old_fp.size(), new_fp);
+      std::ofstream(path, std::ios::binary) << bytes;
+    };
+
+    // Locate first kBet record (offset 4 + 32*i: action byte at +7, amount i32 at +12, child_index u8 at +10).
+    uint32_t nrec = 0;
+    std::memcpy(&nrec, raw.data() + toff, 4);
+    size_t bet_i = 0;
+    std::vector<size_t> root_kids;
+    for (size_t i = 0; i < nrec; ++i) {
+      const size_t roff = size_t(toff) + 4 + 32 * i;
+      uint32_t parent = 0;
+      std::memcpy(&parent, raw.data() + roff, 4);
+      const uint8_t act = static_cast<uint8_t>(raw[roff + 7]);
+      if (parent == 0) root_kids.push_back(i);
+      if (bet_i == 0 && act == uint8_t(gs::ActionKind::kBet)) bet_i = i;
+    }
+    CHECK(bet_i > 0 && root_kids.size() >= 2);
+
+    write_mutated(f_amt, [&](std::string& b, uint64_t off) {
+      int32_t amt = 0;
+      std::memcpy(&amt, b.data() + off + 4 + 32 * bet_i + 12, 4);
+      amt += 1;
+      std::memcpy(b.data() + off + 4 + 32 * bet_i + 12, &amt, 4);
+    });
+    write_mutated(f_allin, [&](std::string& b, uint64_t off) {
+      b[size_t(off) + 4 + 32 * bet_i + 7] = static_cast<char>(gs::ActionKind::kAllIn);
+    });
+    write_mutated(f_swap, [&](std::string& b, uint64_t off) {
+      const size_t a = size_t(off) + 4 + 32 * root_kids[0] + 10;
+      const size_t c = size_t(off) + 4 + 32 * root_kids[1] + 10;
+      std::swap(b[a], b[c]);
+    });
+
+    for (const std::string& bad_f : {f_amt, f_allin, f_swap}) {
+      CHECK(gs::api::probe_solution(bad_f).status.code == gs::api::Code::kFormat);
+      gs::api::Status ost;
+      SolRef s(gs::api::solution_open(bad_f, gs::api::kLoadBrowseOnly, ost));
+      CHECK(!s && ost.code == gs::api::Code::kFormat);
+    }
+  }
+
+  for (const auto& f : {f_ok, f_amt, f_allin, f_swap}) std::remove(f.c_str());
 }

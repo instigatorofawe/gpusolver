@@ -9,6 +9,7 @@
 
 #include "api/internal.hpp"
 #include "api/v02_queries.hpp"
+#include "gsol/hu_solution.hpp"
 #include "gsol/json.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "session/job_core.hpp"
@@ -346,6 +347,11 @@ TreeOutline Solution::outline(const std::string& from_path, int32_t depth) noexc
       if (c != Code::kOk) return failed_outline(from_path, {c, code_message(c), from_path});
       return r;
     }
+    // Loaded HU solution (m4): reuse the backend's already-loaded stored ActionTree and Navigator directly
+    // (no second file open, no duplicate tree build, no race with save-over-self).
+    if (!impl_->core && impl_->backend) {
+      if (auto o = solfile::loaded_outline(*impl_->backend, from_path, depth)) return *o;
+    }
     auto live_ok = [&] {
       return !impl_->core ||
              (impl_->core->generation() == impl_->generation && session::solution_available(impl_->core->state()));
@@ -457,14 +463,6 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     auto backend = detail::open_backend(h, out, load_mode == kLoadBrowseOnly);
     if (!backend) return nullptr;
     const bool use_spot_tree = !detail::is_stub_file(h);
-    std::shared_ptr<const detail::SpotTree> stored_tree;
-    if (use_spot_tree) {
-      // E8: build the outline's template tree from the file's stored `tree` section (not from spot defaults),
-      // before allocating Solution so an exception here cannot leak it, and so outline() matches the opened
-      // solution even if the stored tree differs from default rules or the file is later unlinked.
-      Status tree_st;
-      stored_tree = detail::spot_tree_from_file(h.file, tree_st);
-    }
     Solution* s = new Solution();
     s->impl_->spot = backend->spot_json();
     s->impl_->provenance = backend->provenance_json();
@@ -474,7 +472,6 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     s->impl_->backend = std::move(backend);
     s->impl_->queue.set_inline(true);
     s->impl_->spot_tree_outline = use_spot_tree;
-    s->impl_->tree = std::move(stored_tree);
     return s;
   } catch (const std::bad_alloc&) {
     out = {Code::kOutOfMemory, "out of memory opening " + file, ""};

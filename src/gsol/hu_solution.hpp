@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <array>
@@ -41,6 +42,11 @@ struct OpenOptions {
 // spot feature this engine cannot load).
 std::unique_ptr<session::SolveBackend> open_solution(const std::string& path, api::Status& out,
                                                      const OpenOptions& opts = {});
+
+// E8: returns the template outline directly from a LoadedSolution backend (reusing its already-loaded stored
+// ActionTree and Navigator without re-reading the file). Returns std::nullopt if `b` is not a LoadedSolution.
+std::optional<api::TreeOutline> loaded_outline(const session::SolveBackend& b, const std::string& from_path,
+                                               int32_t depth);
 
 // Bytes solution_open will allocate (arena + solver buffers + the value rows), from the header only (no arena).
 // Throws like read_info / compile_hu_spot. browse_only: the arena without the regret region.

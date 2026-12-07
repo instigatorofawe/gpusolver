@@ -115,7 +115,8 @@ class LoadedSolution final : public session::SolveBackend {
   void value_pass() override { values_->value_pass(); }
   uint32_t values_iteration() const override { return values_->has_values() ? values_->values_iteration() : 0; }
 
-  // ---- Queries (E3)
+  // ---- Queries (E3 / E8)
+  api::TreeOutline outline(const std::string& from_path, int32_t depth) const { return nav_->outline(from_path, depth); }
   session::PathResolution resolve(const std::string& path) override {
     const auto r = nav_->resolve(path);
     return {r.status, r.display_path, r.resolved_path, r.suit_perm};
@@ -280,6 +281,12 @@ std::unique_ptr<session::SolveBackend> open_solution(const std::string& path, ap
     out = {api::Code::kInternal, "solution_open failed", ""};
   }
   return nullptr;
+}
+
+std::optional<api::TreeOutline> loaded_outline(const session::SolveBackend& b, const std::string& from_path,
+                                               int32_t depth) {
+  if (const auto* ls = dynamic_cast<const LoadedSolution*>(&b)) return ls->outline(from_path, depth);
+  return std::nullopt;
 }
 
 uint64_t estimate_open_bytes(const FileInfo& fi, bool browse_only) {
