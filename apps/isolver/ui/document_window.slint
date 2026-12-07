@@ -95,11 +95,7 @@ export component DocumentWindow inherits Window {
     callback clear-log();
 
     // ---- Tree tab.
-    in property <string> spot-name;
-    in property <string> board-text;
-    in property <[InfoRow]> spot-rows;
-    in property <string> ranges-text;
-    in property <string> sizes-text;
+    in property <string> board-text;          // the spot's board (the gate's tree-tab check)
     in property <[InfoRow]> stats-rows;
     in property <SparkData> calc-spark;       // the calculation column's trend line
     out property <float> calc-spark-aspect: tree.spark-aspect;
@@ -405,11 +401,6 @@ export component DocumentWindow inherits Window {
                 x: 0; y: 0; width: parent.width; height: parent.height;
                 visible: tab == 0;
                 browse-mode: root.browse-mode;
-                spot-name: root.spot-name;
-                board-text: root.board-text;
-                spot-rows: root.spot-rows;
-                ranges-text: root.ranges-text;
-                sizes-text: root.sizes-text;
                 stats-rows: root.stats-rows;
                 spark: root.calc-spark;
                 can-build: root.can-build;

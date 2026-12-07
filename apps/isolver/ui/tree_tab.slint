@@ -232,11 +232,6 @@ component ConfigRowView inherits Rectangle {
 
 export component TreeTab inherits Rectangle {
     in property <bool> browse-mode;
-    in property <string> spot-name;
-    in property <string> board-text;
-    in property <[InfoRow]> spot-rows;   // S1 summary (kept for the window's API; the editor shows the spot)
-    in property <string> ranges-text;
-    in property <string> sizes-text;
     in property <[InfoRow]> stats-rows;
     in property <SparkData> spark;
     out property <float> spark-aspect: spark-view.width / Math.max(Stroke.hairline, spark-view.height);

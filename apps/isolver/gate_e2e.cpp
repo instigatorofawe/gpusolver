@@ -35,7 +35,7 @@ constexpr int kSolveTicks = 100;  // Stop after ~15 s if the target is not reach
 constexpr int kSpotSolveTicks = 1000000, kSpotFileTicks = 4000;
 constexpr int kWindowTicks = 60;  // up to ~9 s for the window's first frame
 
-// TreeTab.probe indices (ui/tree_tab.slint): Build, Go and Stop centres.
+// The tree tab's Build, Go and Stop (TreeState.control-probes slots, tree_tab.hpp).
 constexpr int kBuild = tree_slot::kBuild, kGo = tree_slot::kGo, kStop = tree_slot::kStop;
 
 // A small flop spot: two-tone QsJh2h (diamonds and clubs are interchangeable, so a turn 7c is solved as 7d),

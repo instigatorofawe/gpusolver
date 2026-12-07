@@ -147,7 +147,7 @@ class Document {
   MenuAdapter menus_;
   pk::LineFeed line_;
   std::shared_ptr<slint::VectorModel<slint::SharedString>> log_;
-  std::shared_ptr<slint::VectorModel<InfoRow>> stats_rows_, spot_rows_;
+  std::shared_ptr<slint::VectorModel<InfoRow>> stats_rows_;
   slint::Timer poll_timer_;
   slint::Timer measure_timer_, offscreen_timer_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);

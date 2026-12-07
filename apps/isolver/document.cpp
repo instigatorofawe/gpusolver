@@ -94,7 +94,6 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
   autostart_ = app_.options().autostart && !ws.browse_mode();
   log_ = std::make_shared<slint::VectorModel<slint::SharedString>>();
   stats_rows_ = std::make_shared<slint::VectorModel<InfoRow>>();
-  spot_rows_ = std::make_shared<slint::VectorModel<InfoRow>>();
   last_queries_sent_ = ws.browser().queries_sent();
   ws.browser().on_changed = [this] { apply_browser(); };
   bind_window();
@@ -182,7 +181,6 @@ void Document::bind_window() {
   w.set_line_boxes(line_.boxes);
   w.set_log_lines(log_);
   w.set_stats_rows(stats_rows_);
-  w.set_spot_rows(spot_rows_);
   // L1: the tab strip (document_tabs(), Browser first) and the Linux Settings ▸ Theme submenu.
   tabs_ = std::make_shared<slint::VectorModel<TabEntry>>();
   for (const auto& t : document_tabs()) {
@@ -970,55 +968,17 @@ std::optional<Document::TabGeometry> Document::tab_geometry(Tab t) const {
   return std::nullopt;
 }
 
-// The Tree tab's read-only spot summary (the editor is S2's U3).
+// The spot's board for the window's `board-text` (the tree-building tab itself is L3's editor, fed by
+// TreeTabController; the S1 read-only summary it replaced is gone).
 void Document::apply_spot_summary() {
   if (!ws_) return;
   const auto& doc = ws_->document().doc();
   const std::string key = doc.spot_json + "\n" + doc.name;
   if (key == summary_for_) return;
   summary_for_ = key;
-  auto& w = *window_;
-  const nlohmann::json s = [&] {
-    auto j = nlohmann::json::parse(doc.spot_json, nullptr, false);
-    return j.is_object() ? j : nlohmann::json::object();
-  }();
-  w.set_spot_name(ss(doc.title()));
-  const auto start = s.value("start", nlohmann::json::object());
-  w.set_board_text(ss(start.value("board", std::string())));
-  std::vector<std::pair<std::string, std::string>> rows;
-  rows.emplace_back("Street", start.value("street", std::string("flop")));
-  if (start.contains("pot") && start["pot"].is_number()) rows.emplace_back("Pot", fmt(start["pot"].get<double>(), 1));
-  const auto game = s.value("game", nlohmann::json::object());
-  if (game.contains("bb") && game["bb"].is_number()) rows.emplace_back("Big blind", fmt(game["bb"].get<double>(), 1));
-  std::string ranges;
-  const auto r = s.value("ranges", nlohmann::json::object());
-  for (const auto& p : s.value("players", nlohmann::json::array())) {
-    const std::string id = p.value("id", std::string("?"));
-    std::string v = p.value("role", std::string());
-    if (p.contains("stack") && p["stack"].is_number())
-      v += (v.empty() ? "" : ", ") + std::string("stack ") + fmt(p["stack"].get<double>(), 1);
-    rows.emplace_back(id, v);
-    if (r.contains(id) && r[id].is_string()) ranges += id + ": " + r[id].get<std::string>() + "\n";
-  }
-  if (!ranges.empty()) ranges.pop_back();
-  pk::sync(*spot_rows_, info_rows_vec(rows));
-  w.set_ranges_text(ss(ranges));
-  std::string sizes;
-  const auto tree = s.value("tree", nlohmann::json::object());
-  if (const auto sz = tree.find("sizes"); sz != tree.end() && sz->is_object()) {
-    for (const char* street : {"flop", "turn", "river"}) {
-      const auto it = sz->find(street);
-      if (it == sz->end() || !it->is_array()) continue;
-      sizes += std::string(street) + ":";
-      for (const auto& e : *it) {
-        sizes += "  " + e.value("seat", std::string("?")) + " bet " + e.value("bet", std::string("-"));
-        if (const std::string rr = e.value("raise", std::string()); !rr.empty()) sizes += " raise " + rr;
-      }
-      sizes += "\n";
-    }
-  }
-  if (!sizes.empty()) sizes.pop_back();
-  w.set_sizes_text(ss(sizes.empty() ? "(tree from the spot's own description)" : sizes));
+  const auto s = nlohmann::json::parse(doc.spot_json, nullptr, false);
+  const auto start = s.is_object() ? s.value("start", nlohmann::json::object()) : nlohmann::json::object();
+  window_->set_board_text(ss(start.value("board", std::string())));
 }
 
 void Document::apply_browser() {
