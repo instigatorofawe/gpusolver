@@ -146,7 +146,8 @@ struct BoardFeed {
 // ComboDetail inputs from a gs::app::ComboTable.
 struct ComboDetailFeed {
   ComboDetailFeed();
-  void apply(const gs::app::ComboTable& t, gs::app::ComboSort sort, bool descending);
+  // Returns true when any property or model changed (lets the host skip re-setting unchanged ComboRowData).
+  bool apply(const gs::app::ComboTable& t, gs::app::ComboSort sort, bool descending);
   Vec<ComboRowData> rows;
   Vec<slint::SharedString> columns, statuses, descriptions, matrix_rows, matrix_columns;
   Vec<int> matrix;
@@ -154,6 +155,7 @@ struct ComboDetailFeed {
   std::string title, caption, empty_text;
   int sort_column = -1;  // the ComboDetail's sort-column for (sort, descending)
   bool descending = true;
+  bool initialized = false;
 };
 
 // LineView boxes (the app core's line model: BrowserModel::line_boxes() / build_line).
@@ -161,6 +163,9 @@ struct LineFeed {
   LineFeed();
   void apply(const std::vector<gs::app::LineBox>& boxes, bool four_color);
   Vec<LineBoxData> boxes;
+  std::vector<gs::app::LineBox> last_input;
+  bool last_four_color = false;
+  bool initialized = false;
 };
 
 }  // namespace isolver::pk

@@ -19,7 +19,23 @@ using namespace gs;
 namespace fs = std::filesystem;
 namespace sj = gs::solfile::json;
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace {
+
+std::string unique_suffix() {
+#ifdef _WIN32
+  const long long pid = static_cast<long long>(_getpid());
+#else
+  const long long pid = static_cast<long long>(getpid());
+#endif
+  const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
+  return "_" + std::to_string(pid) + "_" + std::to_string(ts);
+}
 
 template <class T, void (*Release)(T*)>
 struct Ref {
@@ -126,7 +142,8 @@ TEST(api_store_search_grammar) {
 }
 
 TEST(api_store_scan_list_tags_rebuild) {
-  const fs::path root = fs::temp_directory_path() / "gpusolver_e7b_library";
+  const std::string suf = unique_suffix();
+  const fs::path root = fs::temp_directory_path() / ("gpusolver_e7b_library" + suf);
   fs::remove_all(root);
   fs::create_directories(root / "Solutions" / "SRP");
   fs::create_directories(root / "Trees");
@@ -271,7 +288,7 @@ TEST(api_store_scan_list_tags_rebuild) {
     CHECK(g["records"].as_array().at(0)["files"].as_array().size() == 2);  // one SolutionID, two files
 
     // A file outside the root: added explicitly, flagged missing when it goes, kept.
-    const fs::path outside = fs::temp_directory_path() / "gpusolver_e7b_outside.isol";
+    const fs::path outside = fs::temp_directory_path() / ("gpusolver_e7b_outside" + suf + ".isol");
     const std::string id_o = solve(kRiver, outside.string(), api::SaveMode::kStandard, 5);
     CHECK(s->add_file(outside.string()).ok());
     sj::Value go = sj::parse(s->get_json(id_o));
@@ -305,7 +322,7 @@ TEST(api_store_scan_list_tags_rebuild) {
 // scan forget files it did not reach (C11: the index forgets only files that have gone).
 TEST(api_store_unlistable_folder_keeps_rows) {
 #ifndef _WIN32
-  const fs::path root = fs::temp_directory_path() / "gpusolver_e7b_library_perm";
+  const fs::path root = fs::temp_directory_path() / ("gpusolver_e7b_library_perm" + unique_suffix());
   fs::remove_all(root);
   fs::create_directories(root / "Solutions" / "Locked");
   const std::string a = (root / "Solutions" / "river.isol").string();

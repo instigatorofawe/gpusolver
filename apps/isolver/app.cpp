@@ -149,6 +149,7 @@ App::App(LaunchOptions o, fs::path executable)
     e.force_engine_id = true;  // --engine (default hu_postflop) runs every document
     e.adjust_options = [this](gs::api::EngineOptions& eo) {
       if (opt_.threads > 0) eo.threads = opt_.threads;
+      if (opt_.perf) eo.perf = *opt_.perf;
       if (opt_.backend) {
         auto j = nlohmann::json::parse(eo.engine_json.empty() ? "{}" : eo.engine_json, nullptr, false);
         if (!j.is_object()) j = nlohmann::json::object();

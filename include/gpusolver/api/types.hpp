@@ -104,6 +104,10 @@ struct Targets {
   double target_metric = 0.3;   // primary metric target (HU: exploitability, % of the starting pot)
   uint32_t max_iterations = 0;  // 0 = none
   double max_seconds = 0;       // 0 = none
+  // v0.2 (E10, node locking; gui_contracts.md §4.13): -1 = stop on the primary metric; 0 / 1 = stop when that
+  // seat's best-response gain (metric "gain_pct_seat<i>", % of the starting pot) reaches target_metric, e.g.
+  // the unlocked seat of a locked solve. An engine without per-seat gains stops on the primary metric.
+  int32_t target_seat = -1;
 };
 
 struct StreetCount {
@@ -147,6 +151,10 @@ struct Progress {
   Status error;             // when kFailed
   StringVec log;            // lines after the caller's log cursor (see Job::progress)
   uint64_t log_cursor = 0;  // pass back to the next progress() call
+  // v0.2 (E2b, gui_contracts.md §4.12): automatic in-run value refresh counters (for G-QoS gate / diagnostics).
+  uint32_t auto_value_passes = 0;    // automatic value passes completed in this build
+  double auto_value_pass_s = 0;      // cumulative seconds spent in automatic value passes in this build
+  double auto_value_pass_share = 0;  // share of enabled solve + auto-pass time in automatic passes [0, 1]
 };
 
 // ---- Node data ----
@@ -301,6 +309,23 @@ struct TreeOutline {  // template paths, no cards (v0.2)
 };
 inline constexpr int32_t kOutlineMaxNodes = 200000;
 
+// ---- Tree description (v0.2, E8: gui.md §4; for the tree editor before/after edits) ----
+// Summary of a spot's template tree (with tree.edits applied) without building a solver or arena:
+// overall and per-street template node counts plus the pre-order TreeOutline from `from_path`.
+struct TreeDescription {
+  Status status;
+  TreeOutline outline;          // pre-order template nodes from `from_path` up to `depth`
+  StreetCountVec streets;       // template decision counts per street present in the tree (boards = 0: no layout)
+  int64_t total_nodes = 0;      // template nodes in the whole tree
+  int64_t decision_nodes = 0;
+  int64_t chance_nodes = 0;
+  int64_t fold_nodes = 0;
+  int64_t showdown_nodes = 0;
+  int32_t max_depth = 0;
+  std::string spot_key;         // normalized spot_key v1 (includes canonical tree.edits)
+  std::string normalized_json;  // normalized gs.spot/1 JSON
+};
+
 // ---- Hand categories (v0.2: W1 contract; E6 classifies; gui_contracts.md §4.2) ----
 // Made categories are exclusive (one per combo, NodeView::made_category); draw flags are bits
 // (NodeView::draw_flags); draw classes are exclusive and derived from the flags (draw_class_of()). The values
@@ -367,6 +392,72 @@ struct StoreScan {  // result of Store::scan (and of add_file / rescan, through 
   int32_t failed = 0;         // == issues.size()
   StringVec solution_ids;     // of the added and updated files, in scan order
   ScanIssueVec issues;
+};
+
+// ---- Automatic in-run value refresh (v0.2: E2b; gui.md §3.6, gui_contracts.md §4.12) ----
+// Configures periodic value passes during a running solve when a value view is visible. Disabled by default so
+// headless / Strategy-view solves pay zero overhead.
+struct ValueRefreshOptions {
+  bool enabled = false;
+  double min_interval_s = 10.0;          // refresh when the last pass is at least this old in solve time (0: off)
+  double min_iteration_fraction = 0.10;  // refresh when iterations since last pass >= this fraction of it (0: off)
+  double max_time_share = 0.10;          // maximum share of solve + refresh time spent in automatic passes [0, 1]
+};
+
+// ---- Node locking (v0.2: E10; gui_contracts.md §4.13) ----
+// Job::check_locks / apply_locks take a gs.locks/1 document (JSON):
+//   {"schema":"gs.locks/1", "isomorphism":"reject"|"apply_to_class",
+//    "locks":[{"path":"X/B18/C/D8d/X", "all_runouts":false, "actions":["X","B30","A900"],
+//              "strategy":[[1326 floats], ...one row per action...], "combos":[1326 x 0/1]}]}
+// A lock with all_runouts locks every instance of the template node (each deal step reads as D*).
+struct LockConflict {
+  int32_t lock = -1;         // index into the document's "locks"
+  std::string path;          // the lock's path as given
+  std::string solved_path;   // the solved instance it would lock (canonical, solved suits)
+  StringVec runouts;         // the other cards (display suits) that instance also stands for; empty for an
+                             // all-runouts lock whose strategy differs between isomorphic runouts
+  std::string reason;
+};
+using LockConflictVec = std::vector<LockConflict>;
+struct LockError {
+  int32_t lock = -1;  // index into the document's "locks" (-1 for a document-level error)
+  Status status;      // error code, message and JSON pointer (e.g. "/locks/1/path")
+};
+using LockErrorVec = std::vector<LockError>;
+struct LockResult {
+  Status status;            // kInvalidArgument: a malformed document, or conflicts under "reject"
+  int32_t locks = 0;        // lock entries in the document
+  int64_t instances = 0;    // locked (node, board) instances
+  int64_t rows = 0;         // locked (instance, hand) rows
+  LockConflictVec conflicts;
+  bool rebuild_offer = false;  // conflicts that a rebuild without isomorphism removes
+  uint64_t bytes = 0;                      // the solve's arena now ...
+  uint64_t bytes_without_isomorphism = 0;  // ... and after a rebuild without isomorphism (0 = not computed)
+  bool applied = false;     // apply_locks: the locks are in effect (Go re-solves with them)
+  LockErrorVec errors;      // every failing lock (in document order), each with its JSON pointer in status.location
+};
+
+// Strategy redistribution for the lock editor (Pio 2.0 sliders; E10): moves the selected combos' strategy
+// towards target action frequencies, taking each step from the combos whose EV loss is smallest; combos whose
+// loss is within mixing_threshold of the smallest move together, proportionally. Actions marked dont_touch keep
+// every combo's frequency. Every vector is in 1326 order (strategy and action_ev action-major, k x 1326).
+struct LockAdjust {
+  FloatVec strategy;         // k x 1326, the current strategy (rows of combos in range sum to 1)
+  FloatVec action_ev;        // k x 1326 per-action EVs (chips); empty = every move is proportional
+  FloatVec weights;          // 1326 reach weights at the node (frequencies are weighted by them)
+  U8Vec selected;            // 1326; empty = every combo with weight > 0
+  FloatVec target;           // k target frequencies over the selection (normalized; dont_touch entries ignored)
+  U8Vec dont_touch;          // k; empty = none
+  double mixing_threshold = 0;  // chips
+};
+struct LockAdjustResult {
+  Status status;
+  FloatVec strategy;         // k x 1326, the adjusted strategy (unselected combos unchanged)
+  FloatVec achieved;         // k action frequencies over the selection after the move
+  // Weighted mean EV over the selection (chips; 0 without EVs), per move: what the moves to lower-EV actions
+  // give up and what the moves to higher-EV actions win. Both >= 0; the net EV change is ev_gain - ev_loss.
+  double ev_loss = 0;
+  double ev_gain = 0;
 };
 
 }  // namespace gs::api

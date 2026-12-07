@@ -1,5 +1,4 @@
 // C3' settings: JSON round trip, lenient reading, atomic save, paths.
-#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -7,6 +6,7 @@
 #include "app/file_io.hpp"
 #include "app/paths.hpp"
 #include "app/settings.hpp"
+#include "temp_dir.hpp"
 #include "test_framework.hpp"
 
 using namespace gs::app;
@@ -78,15 +78,14 @@ TEST(app_settings_engine_options) {
 
 TEST(app_settings_save_load) {
   namespace fs = std::filesystem;
-  const fs::path dir = fs::temp_directory_path() / ("gs_app_settings_" + std::to_string(::time(nullptr)));
-  const fs::path file = dir / "sub" / "settings.json";
+  const gs::app::test::TempDir tmp("settings");
+  const fs::path file = tmp / "sub" / "settings.json";
   Settings s;
   s.solver.max_iterations = 77;
   std::string err;
   CHECK(save_settings(s, file, &err));
   CHECK(load_settings(file, &err) == s);
-  CHECK(load_settings(dir / "missing.json") == Settings{});
-  fs::remove_all(dir);
+  CHECK(load_settings(tmp / "missing.json") == Settings{});
 }
 
 TEST(app_paths) {
@@ -139,8 +138,8 @@ TEST(app_settings_schema_versions) {
 
 TEST(app_settings_store_listeners_and_newer_files) {
   namespace fs = std::filesystem;
-  const fs::path dir = fs::temp_directory_path() / ("gs_app_store_" + std::to_string(::time(nullptr)));
-  const fs::path file = dir / "settings.json";
+  const gs::app::test::TempDir tmp("store");
+  const fs::path file = tmp / "settings.json";
   {
     SettingsStore store(file);
     CHECK(store.load());  // missing: defaults
@@ -184,5 +183,4 @@ TEST(app_settings_store_listeners_and_newer_files) {
   CHECK(text.find("\"future\"") != std::string::npos);
   CHECK(text.find("isolver.settings/7") != std::string::npos);
   CHECK(text.find("33") != std::string::npos);
-  fs::remove_all(dir);
 }

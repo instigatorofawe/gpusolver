@@ -40,6 +40,28 @@ bool backend_given(const std::string& engine_json) {
 }  // namespace
 #endif
 
+namespace {
+// Reading a Full save to continue it (E7c): format problems fail the build with kFormat (a damaged state, a
+// tree / hands / boards mismatch, malformed header fields), so Progress::error tells them from a wrong spot or
+// option (kInvalidArgument). BuildError (kIo, kUnsupported) and std::bad_alloc pass through.
+template <class F>
+void resume_step(F&& f) {
+  try {
+    f();
+  } catch (const BuildError&) {
+    throw;
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (const solfile::FormatError& e) {
+    throw BuildError(api::Code::kFormat, e.what());
+  } catch (const solfile::json::ParseError& e) {
+    throw BuildError(api::Code::kFormat, std::string("gs.sol: ") + e.what());
+  } catch (const std::invalid_argument& e) {  // header field types, the stored spot
+    throw BuildError(api::Code::kFormat, std::string("gs.sol: ") + e.what());
+  }
+}
+}  // namespace
+
 ThreadQos HuBackend::qos_for(api::Performance perf) {
   switch (perf) {
     case api::Performance::kBackground: return ThreadQos::kUtility;
@@ -57,18 +79,29 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
   // Continuing a Full save (Job::build_from_file, E7b): the file's spot and isomorphism, checked like a load.
   std::optional<solfile::FileInfo> resume;
   if (!eopt_.resume_file.empty()) {
-    resume = solfile::read_info(eopt_.resume_file);
-    const solfile::json::Value* mode = resume->header.find("save_mode");
-    if (!mode || !mode->is_string() || mode->as_string() != "full")
-      throw std::invalid_argument("not a Full save (save_mode " +
-                                  (mode && mode->is_string() ? mode->as_string() : std::string("standard")) +
-                                  "): only Full saves can continue solving");
-    eopt_.isomorphism = resume->header["layout"]["isomorphism"].as_bool("layout.isomorphism");
-    if (const solfile::json::Value* id = resume->header.find("solution_id"); id && id->is_string())
-      parent_solution_id_ = id->as_string();
-    const solfile::json::Value* sp = resume->header.find("spot");
-    if (!sp || !sp->is_object()) throw solfile::FormatError("gs.sol: header has no spot");
-    spot_ = opts_.compile(solfile::json::canonical(*sp));
+    resume_step([&] {
+      try {
+        resume = solfile::read_info(eopt_.resume_file);
+      } catch (const solfile::FormatError&) {
+        throw;
+      } catch (const std::bad_alloc&) {
+        throw;
+      } catch (const std::exception& e) {  // read_info's I/O errors
+        throw BuildError(api::Code::kIo, e.what());
+      }
+      const solfile::json::Value* mode = resume->header.find("save_mode");
+      if (!mode || !mode->is_string() || mode->as_string() != "full")
+        throw BuildError(api::Code::kUnsupported,
+                         "not a Full save (save_mode " +
+                             (mode && mode->is_string() ? mode->as_string() : std::string("standard")) +
+                             "): only Full saves can continue solving");
+      eopt_.isomorphism = resume->header["layout"]["isomorphism"].as_bool("layout.isomorphism");
+      if (const solfile::json::Value* id = resume->header.find("solution_id"); id && id->is_string())
+        parent_solution_id_ = id->as_string();
+      const solfile::json::Value* sp = resume->header.find("spot");
+      if (!sp || !sp->is_object()) throw solfile::FormatError("gs.sol: header has no spot");
+      spot_ = opts_.compile(solfile::json::canonical(*sp));
+    });
   } else {
     spot_ = opts_.compile(req.spot_json);
   }
@@ -81,7 +114,7 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
       throw std::invalid_argument("/ranges/" + spot_.seat_ids[size_t(p)] + ": no combo left on this board");
   }
 
-  if (resume) solfile::verify_tree_and_hands(*resume, *tree_, hands);
+  if (resume) resume_step([&] { solfile::verify_tree_and_hands(*resume, *tree_, hands); });
   {
     // Tree statistics before the (possibly multi-second) allocation; the river board count is the layout's
     // (canonical boards with isomorphism), enumerated without building the solver.
@@ -106,12 +139,6 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
     log("Warning: could not set the solver's thread priority");
   const int threads = req.options.threads;  // 0 = all cores
   std::string fallback;
-  if (resume && eopt_.backend == "hybrid") {
-    // The hybrid backend cannot restore a solver state (its river shards and iteration counter live in
-    // src/hybrid); the state is backend-neutral, so the continuation runs on cpu (docs/design/v02_e7b.md §2).
-    log("Continuing a Full save on cpu (the hybrid backend cannot restore solver state)");
-    eopt_.backend = "cpu";
-  }
 #if GPUSOLVER_HAS_GPU_DEVICE
   bool hybrid = eopt_.backend == "hybrid";
   if (hybrid && !backend_given(req.options.engine_json)) {  // automatic choice (spot::auto_backend)
@@ -160,18 +187,28 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
     o.use_isomorphism = eopt_.isomorphism;
     o.num_threads = threads;
     o.qos = qos;
-    auto cpu = std::make_unique<CpuSolver>(*tree_, spot_.board, hands, o);
-    if (resume) {
-      solfile::verify_boards(*resume, *tree_, cpu->layout());
-      const uint32_t it = solfile::state_iteration(*resume);
-      solfile::load_state(*resume, *tree_, cpu->layout(), cpu->state_arena());
-      cpu->set_iterations(it);
-      char buf[160];
-      std::snprintf(buf, sizeof buf, "Restored the solver state at iteration %u", it);
-      log(buf);
-    }
-    solver_ = std::move(cpu);
+    solver_ = std::make_unique<CpuSolver>(*tree_, spot_.board, hands, o);
     gpu_ = false;
+  }
+  if (resume) {
+    // The state is backend-neutral (regrets and cumulative strategies at layout offsets, the iteration): a cpu or
+    // hybrid save continues on either backend (E7c; bitwise when the backend and its board split are the same).
+    auto restore = [&](auto& s) {
+      resume_step([&] {
+        solfile::verify_boards(*resume, *tree_, s.layout());
+        const uint32_t it = solfile::state_iteration(*resume);
+        solfile::load_state(*resume, *tree_, s.layout(), s.state_arena());
+        s.set_iterations(it);
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "Restored the solver state at iteration %u (%s)", it, s.backend());
+        log(buf);
+      });
+    };
+    if (auto* c = dynamic_cast<CpuSolver*>(solver_.get())) restore(*c);
+#if GPUSOLVER_HAS_GPU_DEVICE
+    else if (auto* h = dynamic_cast<HybridSolver*>(solver_.get())) restore(*h);
+#endif
+    else throw std::logic_error("HuBackend: this solver cannot restore a state");
   }
   backend_name_ = solver_->backend();
   values_ = std::make_unique<ValueEvaluator>(*solver_);
@@ -179,6 +216,20 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
   attach_navigator();  // queries (hu_queries.cpp)
   measured_it_ = UINT32_MAX;
   have_ev_ = false;
+  have_gain_ = false;
+  locks_json_.clear();
+  if (resume) {
+    // The file's node locks (E10): the state already holds them; the fix-up must go on holding them.
+    if (const solfile::SectionRef* lk = resume->find("locks")) {
+      std::string doc;
+      resume_step([&] { doc = solfile::read_section(*resume, *lk); });
+      const api::LockResult lr = set_locks(doc, true);
+      if (!lr.status.ok()) throw BuildError(api::Code::kFormat, "gs.sol: locks section: " + lr.status.message);
+      char buf[160];
+      std::snprintf(buf, sizeof buf, "Restored %d node lock(s): %lld locked rows", int(lr.locks), (long long)lr.rows);
+      log(buf);
+    }
+  }
 }
 
 uint64_t HuBackend::memory_bytes() const {
@@ -189,6 +240,7 @@ api::Capabilities HuBackend::capabilities() const {
   api::Capabilities c;
   c.exact_values = true;
   c.exploitability = true;
+  c.node_locking = true;  // E10
   c.resumable = true;
   c.isomorphism = eopt_.isomorphism;
   c.save_modes = (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kFull));
@@ -227,6 +279,9 @@ api::SaveResult HuBackend::save(const std::string& file, api::SaveMode mode, con
   } catch (const std::exception&) {  // the optional sections never block a save
     extras.optional.clear();
   }
+  // Node locks (E10; gsol_format.md §4.6 addition): the gs.locks/1 document in effect, so a continued Full save
+  // keeps solving the locked game and a loaded file reports its locks.
+  if (!locks_json_.empty()) extras.optional.push_back({"locks", "json", "", locks_json_});
   return solfile::save_solve(file, mode, *solver_, eopt_.isomorphism, spot_.spot_json,
                              spot::spot_key_v1(spot_.spot_json), ctx, backend_name_, options_json(), extras);
 }
@@ -261,11 +316,17 @@ api::MetricVec HuBackend::measure() {
     // Solver::exploitability() without a second best response: with rake the game is not zero-sum, so the
     // mean best-response gain subtracts the profile's own values (one average-strategy traversal per seat);
     // (br0 + br1) / 2 alone would be short by half the expected rake (nodeview.md §5).
+    // Locked solves (E10): best responses keep the locked rows, so this is the locked game's exploitability;
+    // per-seat gains (br_i - value_i) cost one average-strategy traversal, so they are reported only when it
+    // runs anyway (rake) or when locks make them the useful stop metric (Targets::target_seat).
     br_ = solver_->best_response_values();
     expl_chips_ = 0.5 * (br_[0] + br_[1]);
-    if (solver_->tree().config().raked()) {
+    have_gain_ = false;
+    if (solver_->tree().config().raked() || solver_->locked_rows() > 0) {
       const auto cur = solver_->current_values();
-      expl_chips_ = 0.5 * ((br_[0] - cur[0]) + (br_[1] - cur[1]));
+      if (solver_->tree().config().raked()) expl_chips_ = 0.5 * ((br_[0] - cur[0]) + (br_[1] - cur[1]));
+      gain_ = {br_[0] - cur[0], br_[1] - cur[1]};
+      have_gain_ = true;
     }
     measured_it_ = it;
   }
@@ -275,6 +336,10 @@ api::MetricVec HuBackend::measure() {
                       {"exploitability_chips", chips, it},
                       {"mes_seat0", br_[0] + 0.5 * pot, it},
                       {"mes_seat1", br_[1] + 0.5 * pot, it}};
+  if (have_gain_) {
+    m.push_back({"gain_pct_seat0", 100.0 * gain_[0] / pot, it});
+    m.push_back({"gain_pct_seat1", 100.0 * gain_[1] / pot, it});
+  }
   if (have_ev_) {
     m.push_back({"ev_seat0", ev_[0], ev_it_});
     m.push_back({"ev_seat1", ev_[1], ev_it_});

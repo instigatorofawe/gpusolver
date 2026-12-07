@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <array>
@@ -42,6 +43,11 @@ struct OpenOptions {
 std::unique_ptr<session::SolveBackend> open_solution(const std::string& path, api::Status& out,
                                                      const OpenOptions& opts = {});
 
+// E8: returns the template outline directly from a LoadedSolution backend (reusing its already-loaded stored
+// ActionTree and Navigator without re-reading the file). Returns std::nullopt if `b` is not a LoadedSolution.
+std::optional<api::TreeOutline> loaded_outline(const session::SolveBackend& b, const std::string& from_path,
+                                               int32_t depth);
+
 // Bytes solution_open will allocate (arena + solver buffers + the value rows), from the header only (no arena).
 // Throws like read_info / compile_hu_spot. browse_only: the arena without the regret region.
 uint64_t estimate_open_bytes(const FileInfo& fi, bool browse_only = false);
@@ -49,6 +55,11 @@ uint64_t estimate_open_bytes(const FileInfo& fi, bool browse_only = false);
 // ---- Shared by solution_open and continuing a Full save (session::HuBackend, E7b)
 // The stored spot of a file, compiled (FormatError when absent or malformed).
 HuSpot compile_stored_spot(const FileInfo& fi);
+// E8: constructs the ActionTree directly from the file's stored `tree` section (verifying its fingerprint
+// and every structural invariant; throws FormatError on mismatch or malformed records).
+ActionTree load_stored_tree(const FileInfo& fi, const TreeConfig& config);
+// The file's hands section equals the hand lists and weights of `hands` (solver order). Throws FormatError.
+void verify_hands(const FileInfo& fi, const std::array<PrivateHands, 2>& hands);
 // The file's tree section equals `tree`'s (fingerprint and bytes), and its hands section equals the hand
 // lists and weights of `hands` (solver order). Throws FormatError naming the mismatch.
 void verify_tree_and_hands(const FileInfo& fi, const ActionTree& tree, const std::array<PrivateHands, 2>& hands);

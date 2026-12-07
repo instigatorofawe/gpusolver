@@ -61,6 +61,13 @@ class BasicHostDevice {
   void sync_shards_to_host(ShardHalves halves);  // per half (gpu_device.hpp)
   void sync_shards_to_device(ShardHalves halves);
   size_t buffer_bytes() const;
+  // Node locking (gpu_device.hpp, E10): resident, the locked rows' copies in the packed storage are rewritten
+  // from the values given to set_locked_rows() (modelled as CudaDevice's table and values: they count in
+  // buffer_bytes() and the ledger, against the budget, and honour the ledger's fail_after); zero-copy, no-ops (the
+  // engine writes the arena itself).
+  void set_locked_rows(std::span<const ByteRange> rows, std::span<const float> values, size_t budget);
+  void apply_locked_rows();
+  static inline std::atomic<int64_t> locked_row_applies{0};  // apply_locked_rows calls with rows (tests)
 
   // Test hooks (process-wide). fail_after: >= 0 makes the part submitted after that many more submissions
   // fail (recorded as failed, never signalled), and every later one; < 0 (default) never.

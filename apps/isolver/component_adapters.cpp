@@ -276,7 +276,14 @@ ComboRowData row_data(const gs::app::ComboTable::Row& r) {
 }
 }  // namespace
 
-void ComboDetailFeed::apply(const gs::app::ComboTable& t, gs::app::ComboSort sort, bool desc) {
+bool ComboDetailFeed::apply(const gs::app::ComboTable& t, gs::app::ComboSort sort, bool desc) {
+  const int sc = gs::app::column_for_sort(t, sort);
+  if (initialized && t.rows.empty() && rows->row_count() == 0 && t.columns.empty() && columns->row_count() == 0 &&
+      t.title == title && t.caption == caption && t.empty_text == empty_text && sc == sort_column &&
+      desc == descending) {
+    return false;
+  }
+  initialized = true;
   std::vector<ComboRowData> rv;
   std::vector<slint::SharedString> sv, dv;
   for (const auto& r : t.rows) {
@@ -284,7 +291,7 @@ void ComboDetailFeed::apply(const gs::app::ComboTable& t, gs::app::ComboSort sor
     sv.push_back(str(r.status));
     dv.push_back(str(r.description));
   }
-  rows->set_vector(rv);  // nested models: always replaced
+  if (!rv.empty() || rows->row_count() > 0) rows->set_vector(rv);  // nested models: replace only when non-empty
   sync(*statuses, sv);
   sync(*descriptions, dv);
   sync(*columns, strings(t.columns));
@@ -298,14 +305,39 @@ void ComboDetailFeed::apply(const gs::app::ComboTable& t, gs::app::ComboSort sor
   caption = t.caption;
   empty_text = t.empty_text;
   descending = desc;
-  sort_column = gs::app::column_for_sort(t, sort);
+  sort_column = sc;
+  return true;
 }
 
 // ---- LineView -----------------------------------------------------------------------------------------------
 
+namespace {
+bool same_line_boxes(const std::vector<gs::app::LineBox>& a, const std::vector<gs::app::LineBox>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i].kind != b[i].kind || a[i].title != b[i].title || a[i].card_index != b[i].card_index ||
+        a[i].isomorphic() != b[i].isomorphic() || a[i].description != b[i].description ||
+        a[i].current != b[i].current || a[i].items.size() != b[i].items.size())
+      return false;
+    for (size_t j = 0; j < a[i].items.size(); ++j) {
+      const auto& x = a[i].items[j];
+      const auto& y = b[i].items[j];
+      if (x.action != y.action || x.label != y.label || x.freq_text != y.freq_text ||
+          x.color.argb() != y.color.argb() || x.taken != y.taken)
+        return false;
+    }
+  }
+  return true;
+}
+}  // namespace
+
 LineFeed::LineFeed() : boxes(vec<LineBoxData>()) {}
 
 void LineFeed::apply(const std::vector<gs::app::LineBox>& bx, bool four_color) {
+  if (initialized && four_color == last_four_color && same_line_boxes(bx, last_input)) return;
+  initialized = true;
+  last_four_color = four_color;
+  last_input = bx;
   using Kind = gs::app::LineBox::Kind;
   std::vector<LineBoxData> v;
   for (const auto& b : bx) {

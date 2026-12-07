@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <stdexcept>
+#include <string>
 
 namespace gs {
 
@@ -25,6 +27,10 @@ double Solver::exploitability() {
   if (!tree().config().raked()) return 0.5 * (br[0] + br[1]);
   const auto cur = current_values();
   return 0.5 * ((br[0] - cur[0]) + (br[1] - cur[1]));
+}
+
+void Solver::set_locks(const std::vector<NodeLock>& locks) {
+  if (!locks.empty()) throw std::logic_error(std::string(backend()) + ": node locking is not supported");
 }
 
 double Solver::exploitability_pct() { return 100.0 * exploitability() / tree().config().starting_pot; }

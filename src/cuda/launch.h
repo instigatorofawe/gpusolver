@@ -88,4 +88,11 @@ cudaError_t river_blocks_per_sm(int lanes, bool raked, int threads, uint32_t con
 cudaError_t launch_river_train(int lanes, bool raked, int threads, int blocks, const GsRiverParams& params,
                                const GsRiverArgs& args, cudaStream_t stream);
 
+// ---- Node locking (E10) ----
+
+// Rewrites locked rows in the resident strategy storage: for every entry e < n of `table` (three u64 each, in
+// floats: destination offset into `strat`, source offset into `vals`, count), strat[dst + i] = vals[src + i].
+// Entries must not overlap. Enqueued on `stream`; nothing for n == 0.
+cudaError_t launch_copy_rows(const uint64_t* table, uint32_t n, const float* vals, float* strat, cudaStream_t stream);
+
 }  // namespace gs::cuda

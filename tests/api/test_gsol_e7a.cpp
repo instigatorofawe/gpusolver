@@ -12,8 +12,8 @@
 #include <random>
 #include <sstream>
 #include <thread>
-#include <unistd.h>
 
+#include "../temp_dir.hpp"
 #include "../test_framework.hpp"
 #include "engine_test_backend.hpp"
 #include "golden.hpp"
@@ -38,7 +38,8 @@ std::string read_file(const std::string& p) {
 }
 void write_file(const std::string& p, const std::string& b) { std::ofstream(p, std::ios::binary) << b; }
 std::string tmp_path(const std::string& name) {
-  return "/tmp/gs_e7a_" + std::to_string(::getpid()) + "_" + name;
+  static const gs::test::ScopedTempDir d("gpusolver_e7a");
+  return d.file(name);
 }
 const std::string kGolden = std::string(GPUSOLVER_SOURCE_DIR) + "/tests/fixtures/gsol/golden_river.isol";
 
@@ -418,7 +419,9 @@ TEST(api_gsol_e7a_leading_empty_records) {
 }
 
 TEST(api_gsol_e7a_fingerprint_mismatch) {
-  // A file whose stored spot builds a different tree than the one solved -> kFormat.
+  // E8: solution_open uses the stored `tree` section (verified against header tree.fingerprint), not a
+  // rebuild from spot defaults. A corrupt tree section / fingerprint mismatch is kFormat; a valid stored
+  // tree that differs from spot's default sizes opens using the stored tree.
   gsol::GoldenSolve g;
   solfile::StandardInput in;
   in.solver = g.solver.get();
@@ -431,10 +434,30 @@ TEST(api_gsol_e7a_fingerprint_mismatch) {
   const std::string f = tmp_path("mismatch.isol");
   CHECK(solfile::save_standard(f, in).status.ok());
   api::Status st;
-  CHECK(solfile::open_solution(f, st) == nullptr);
-  CHECK(st.code == api::Code::kFormat);
-  CHECK(st.message.find("fingerprint") != std::string::npos);
-  CHECK(api::solution_open(f, 0, st) == nullptr && st.code == api::Code::kFormat);
+  // Valid stored tree (B50) opens even though spot defaults say 75% (E8 stored-tree load path).
+  {
+    auto b = solfile::open_solution(f, st);
+    CHECK(st.ok() && b != nullptr);
+    if (b) {
+      api::NodeQuery q;
+      q.path = "-";
+      const api::NavResult nav = b->navigate(q);
+      CHECK(nav.status.ok() && nav.node.header.actions.size() == 2);
+      CHECK(nav.node.header.actions[1].token == "B50");
+    }
+  }
+  // Corrupting the header's tree.fingerprint (mismatch against stored tree section) -> kFormat.
+  {
+    std::string bytes = read_file(f);
+    const size_t fp_pos = bytes.find("fnv1a64:");
+    CHECK(fp_pos != std::string::npos);
+    bytes[fp_pos + 8] = bytes[fp_pos + 8] == '0' ? '1' : '0';
+    write_file(f, bytes);
+    CHECK(solfile::open_solution(f, st) == nullptr);
+    CHECK(st.code == api::Code::kFormat);
+    CHECK(st.message.find("fingerprint") != std::string::npos);
+    CHECK(api::solution_open(f, 0, st) == nullptr && st.code == api::Code::kFormat);
+  }
   // Ranges changed: hands mismatch -> kFormat.
   in.spot_json = gsol::kGoldenSpotJson;
   const std::string rf = "\"BTN\":\"AA,KK,AJs,QJs,A5s\"";

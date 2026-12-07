@@ -24,7 +24,9 @@
 // navigator's ValueSource::fill hook. save() writes a Standard or Full gs.sol/1 file through the E7a writer
 // (solfile::save_solve) with the v0.2 optional sections (E7b). A build whose engine options carry
 // "_resume_file" (Job::build_from_file) continues a Full save: same checks as a load, then the regrets,
-// cumulative strategies and iteration count are restored into a CpuSolver (hybrid requests run on cpu).
+// cumulative strategies and iteration count are restored into the solver the options ask for, CpuSolver or
+// HybridSolver (E7c; the state is backend-neutral). File problems fail the build with a typed BuildError
+// (kIo, kFormat, kUnsupported).
 #pragma once
 
 #include <array>
@@ -76,6 +78,15 @@ class HuBackend final : public SolveBackend {
 
   api::SaveResult save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) override;
 
+  // Node locking (E10, hu_locks.cpp): gs.locks/1 -> Solver::set_locks. Isomorphism conflicts: a specific-card
+  // lock on an instance that stands for several cards, an all-runouts lock that differs between isomorphic
+  // runouts above it, or any lock whose rows or combo mask are not invariant under the suit swaps the solve treats
+  // as symmetries on the lock's board. "reject" (default) refuses any conflict with the rebuild offer;
+  // "apply_to_class" applies locks whose conflicts are only on deals above the node (the isomorphic cards get the
+  // lock too, suit-permuted), and still refuses locks that are not symmetric on their own board.
+  api::LockResult set_locks(const std::string& locks_json, bool apply) override;
+  std::string locks_json() const override { return locks_json_; }
+
   // ---- For E3 / E7a / tests (worker thread only)
   Solver& solver() { return *solver_; }
   ValueEvaluator& values() { return *values_; }
@@ -116,6 +127,9 @@ class HuBackend final : public SolveBackend {
   std::array<double, 2> ev_{};
   uint32_t ev_it_ = 0;
   std::string parent_solution_id_;  // continuing a Full save: the file's solution_id (provenance)
+  std::string locks_json_;          // the gs.locks/1 document in effect (normalized); "" = none
+  bool have_gain_ = false;          // per-seat best-response gains measured (locked or raked solves)
+  std::array<double, 2> gain_{};
 };
 
 }  // namespace gs::session

@@ -30,6 +30,7 @@ struct LaunchOptions {
   std::string engine_id = "hu_postflop";
   std::optional<std::string> backend;  // overrides the document's engine options
   int32_t threads = 0;
+  std::optional<gs::api::Performance> perf;  // --profile: overrides the document's performance profile
   std::optional<double> target;  // % pot
   uint32_t max_iters = 0;
   bool autostart = false;         // Build, then Go when Ready (each opened spot)

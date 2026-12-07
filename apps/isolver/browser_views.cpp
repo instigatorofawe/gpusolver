@@ -412,7 +412,7 @@ void BrowserViews::apply_combo() {
   static const gs::api::NodeView kNoNode;
   const int seat = s ? (s->grid.seat >= 0 ? s->grid.seat : s->node().header.actor) : 0;
   combo_table_ = gs::app::combo_table(s ? s->node() : kNoNode, seat, s ? interaction_.detail_class() : -1, o);
-  combo_.apply(combo_table_, combo_sort_, combo_descending_);
+  if (!combo_.apply(combo_table_, combo_sort_, combo_descending_)) return;
   b.set_combo_title(str(combo_.title));
   b.set_combo_caption(str(combo_.caption));
   b.set_combo_empty_text(str(combo_.empty_text.empty() ? "Hover or click a hand in the grid" : combo_.empty_text));
