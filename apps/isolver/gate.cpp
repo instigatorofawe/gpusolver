@@ -179,10 +179,17 @@ struct Gate {
   bool l2_ok = false, l2_hover_before = true;
   std::string l2_detail, l2_turn_path = "X/X/D8d";
   std::optional<gs::app::UiTheme> l2_theme_before;
-  slint::PhysicalSize l2_size{};
+  slint::PhysicalSize l2_size{}, l2_size0{};
+  // The window has a size the gate did not ask for (a tiling window manager such as AeroSpace overrides
+  // set_size): the requested logical size is l2_want.
+  float l2_want_w = 1280, l2_want_h = 840;
+  bool l2_wm_sized() {
+    const float sf = win(A).scale_factor(), W = float(win(A).size().width) / sf, H = float(win(A).size().height) / sf;
+    return std::abs(W - l2_want_w) > 2 || std::abs(H - l2_want_h) > 2;
+  }
   // The Browser's proportions (ui_layout_plan.md §3.2): square cells, the top row about 120 px whatever the
   // window's height (the grid takes the rest). "" when they hold, else what is off.
-  std::string l2_proportions(float* cw_out = nullptr, float* ch_out = nullptr, float* row_out = nullptr) const {
+  std::string l2_proportions(float* cw_out = nullptr, float* ch_out = nullptr, float* row_out = nullptr) {
     const auto& v = vb();
     const auto g = v.get_geometry();
     const int n = std::max(1, v.get_grid_columns());
@@ -192,8 +199,10 @@ struct Gate {
     if (cw_out) *cw_out = cw;
     if (ch_out) *ch_out = ch;
     if (row_out) *row_out = info_box.h;
+    // Square cells need a landscape window like the gate's 1280 x 840 (a window manager may keep another
+    // shape: the caller then reports the cells as INFO); the top row's height holds at any size.
     std::string bad;
-    if (!(ch > 0 && cw / ch > 0.85f && cw / ch < 1.15f)) bad += "square cells (0.85-1.15)";
+    if (!(ch > 0 && cw / ch > 0.85f && cw / ch < 1.15f) && !l2_wm_sized()) bad += "square cells (0.85-1.15)";
     if (!info_box.valid() || info_box.h > 140.0f) bad += std::string(bad.empty() ? "" : ", ") + "top row <= 140 px";
     return bad;
   }
@@ -1136,6 +1145,15 @@ void Gate::build_steps() {
   // The three columns and the top row where Pio puts them, the node info box (heading, node id, Board, pot,
   // stacks, Refresh), the data buttons and options, the combo tiles with their pager, the board's card chips,
   // the node id's copies; then screenshots of each data view, the turn and the picker in both themes.
+  // The proportions are checked at the gate's usual 1280 x 840 whatever size the window manager gave the
+  // window (a tiling manager such as AeroSpace tiles it to half a screen); the size is restored after L2.
+  add("l2-size", [this] {
+    l2_size0 = win(A).size();
+    l2_want_w = 1280;
+    l2_want_h = 840;
+    win(A).set_size(slint::LogicalSize({l2_want_w, l2_want_h}));
+    return true;
+  });
   add("l2-layout", [this] {
     const auto* s = A->browser().snapshot();
     if (A->browser().loading() || !s || A->browser().path() != "-" || waited < 2) return false;
@@ -1183,6 +1201,11 @@ void Gate::build_steps() {
     need(v.get_node_board_cards()->row_count() == s->node().header.board.size() &&
              probe(views_slot::kBoardCard0).valid(), "board cards");
     need(v.get_dock_tabs()->row_count() == 2 && v.get_dock_tab() == gs::app::kDockCombosTab, "tabs Range Explorer | Combos");
+    if (l2_wm_sized())
+      info("l2-proportions", "the window manager kept the window at " + std::to_string(int(W)) + " x " +
+                                 std::to_string(int(float(win(A).size().height) / win(A).scale_factor())) +
+                                 " instead of 1280 x 840: cells " + std::to_string(int(cw)) + "x" + std::to_string(int(ch)) +
+                                 " not checked for squareness (top row " + std::to_string(int(row)) + " px still checked)");
     record("l2-layout", bad.empty(),
            bad.empty() ? "grid " + std::to_string(int(g.grid.x)) + "-" + std::to_string(int(g.grid.x + g.grid.width)) +
                              " of " + std::to_string(int(W)) + " px, cells " + std::to_string(int(cw)) + "x" +
@@ -1190,7 +1213,10 @@ void Gate::build_steps() {
                              " px; node info, line, two frames on top; data buttons, options, "
                              "graph, tiles in the middle; action boxes, tabs on the right; heading '" +
                              std::string(v.get_node_heading()) + "', '" + std::string(v.get_node_pot_line()) + "'"
-                       : "wrong: " + bad);
+                       : "wrong: " + bad + " (grid " + std::to_string(int(g.grid.width)) + "x" +
+                             std::to_string(int(g.grid.height)) + " at y " + std::to_string(int(g.grid.y)) + ", cells " +
+                             std::to_string(int(cw)) + "x" + std::to_string(int(ch)) + ", top row " +
+                             std::to_string(int(row)) + " px, window " + std::to_string(int(W)) + " wide)");
     // The node id: a click turns the text into a field.
     events.clear();
     click(win(A), id.cx(), id.cy());
@@ -1425,7 +1451,9 @@ void Gate::build_steps() {
     // cells are wide enough for the per-action numbers (Strategy at the root).
     add("l2-big", [this] {
       l2_size = win(A).size();
-      win(A).set_size(slint::LogicalSize({1920.0f, 1080.0f}));
+      l2_want_w = 1920;
+      l2_want_h = 1080;
+      win(A).set_size(slint::LogicalSize({l2_want_w, l2_want_h}));
       return true;
     });
     add("l2-big-check", [this] {
@@ -1467,6 +1495,7 @@ void Gate::build_steps() {
                                   !saw("command:nav.choose_card") && !A->browser().chance_pick(),
              "Board button at the root (no deal above) -> the note that the board is the spot's, no picker; tooltip '" +
                  std::string(vb().get_board_tip()).substr(0, 60) + "'");
+      win(A).set_size(l2_size0);
       return true;
     });
   }
