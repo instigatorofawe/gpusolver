@@ -5,7 +5,10 @@
 #include <nlohmann/json.hpp>
 
 #include "app/format.hpp"
+#include "app/file_io.hpp"
 #include "app/library.hpp"
+#include "app/paths.hpp"
+#include "app/spot_document.hpp"
 #include "gpusolver/api/poker.hpp"
 
 namespace gs::app {
@@ -33,6 +36,69 @@ FieldCheck merge(FieldCheck own, const std::vector<std::pair<std::string, FieldC
   return own;
 }
 
+struct ToggleSpec {
+  std::string_view id;
+  std::array<std::string_view, 3> fields;
+  int n;
+  std::string_view off;  // the off value written to each field
+  std::string_view label;
+};
+constexpr std::array<ToggleSpec, 6> kToggles = {{
+    {"opt.one_size.bet.on", {"opt.one_size.bet"}, 1, "", "Toggle One Bet Size After a Raise"},
+    {"opt.one_size.raise.on", {"opt.one_size.raise"}, 1, "", "Toggle One Raise Size After a Raise"},
+    {"opt.merging.on", {"opt.merging_pct"}, 1, "0", "Toggle Merging"},
+    {"opt.cap.on", {"opt.bets.flop", "opt.bets.turn", "opt.bets.river"}, 3, "", "Toggle Betting Cap"},
+    {"calc.accuracy.on", {"calc.accuracy"}, 1, "0", "Toggle Accuracy Stop"},
+    {"calc.max_seconds.on", {"calc.max_seconds"}, 1, "", "Toggle Time Limit"},
+}};
+
+const ToggleSpec* toggle_spec(std::string_view id) {
+  for (const auto& t : kToggles)
+    if (t.id == id) return &t;
+  return nullptr;
+}
+
+const ToggleSpec* toggle_for_field(std::string_view field) {
+  for (const auto& t : kToggles)
+    for (int k = 0; k < t.n; ++k)
+      if (t.fields[size_t(k)] == field) return &t;
+  return nullptr;
+}
+
+bool has_value(const std::string& v) { return !v.empty() && v != "0"; }
+
+std::string lower(std::string s) {
+  for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
+void scan_trees(const std::filesystem::path& dir, int depth, std::vector<TreeTabModel::TreeConfig>& out) {
+  namespace fs = std::filesystem;
+  using K = TreeTabModel::TreeConfig::Kind;
+  if (depth > 8) return;
+  std::error_code ec;
+  std::vector<fs::path> folders, files;
+  for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    const fs::path p = it->path();
+    const std::string name = p.filename().string();
+    if (name.empty() || name[0] == '.') continue;
+    std::error_code e2;
+    if (it->is_directory(e2)) folders.push_back(p);
+    else if (lower(p.extension().string()) == ".ispot" || lower(p.extension().string()) == ".txt") files.push_back(p);
+  }
+  auto by_name = [](const fs::path& a, const fs::path& b) {
+    return lower(a.filename().string()) < lower(b.filename().string());
+  };
+  std::sort(folders.begin(), folders.end(), by_name);
+  std::sort(files.begin(), files.end(), by_name);
+  for (const auto& f : folders) {
+    out.push_back({f.filename().string(), depth, K::kFolder, f, {}});
+    scan_trees(f, depth + 1, out);
+  }
+  for (const auto& f : files)
+    out.push_back({f.stem().string(), depth, lower(f.extension().string()) == ".txt" ? K::kPioText : K::kSpot, f, {}});
+}
+
 }  // namespace
 
 TreeTabModel::TreeTabModel(Workspace& ws, const Settings& settings, UiPoster post)
@@ -49,7 +115,6 @@ TreeTabModel::TreeTabModel(Workspace& ws, const Settings& settings, UiPoster pos
     if (on_changed) on_changed();
   };
   sync();
-  if (setup_) same_sizes_ = setup_->sizes_equal();
 }
 
 TreeTabModel::~TreeTabModel() { estimator_.reset(); }
@@ -138,7 +203,71 @@ void TreeTabModel::reload(std::string_view keep) {
     const FieldCheck own = is_calc_field(id) ? calc_check(id, f.text) : setup_ ? setup_->check(id, f.text) : FieldCheck{};
     f.check = f.text == f.value ? merge(own, diags_, id) : own;
   }
+  // A toggle that is off shows its parked texts (or nothing), disabled; they are not the document's values.
+  for (const auto& t : kToggles) {
+    if (toggle_on(t.id)) continue;
+    const std::vector<std::string>* parked = nullptr;
+    for (const auto& [k, v] : park_)
+      if (k == t.id) parked = &v;
+    for (int k = 0; k < t.n; ++k) {
+      Field& f = row(t.fields[size_t(k)]);
+      const std::string want = parked && size_t(k) < parked->size() ? (*parked)[size_t(k)] : std::string();
+      if (f.text != want) {
+        f.text = want;
+        ++f.rev;
+      }
+      f.enabled = false;
+      f.check = FieldCheck{};
+      f.check.state = FieldState::kEmpty;
+    }
+  }
   request_estimate();
+}
+
+bool TreeTabModel::is_toggle(std::string_view id) { return toggle_spec(id) != nullptr; }
+
+std::string_view TreeTabModel::toggle_of(std::string_view field) {
+  const ToggleSpec* t = toggle_for_field(field);
+  return t ? t->id : std::string_view();
+}
+
+bool TreeTabModel::toggle_in_document(std::string_view toggle) const {
+  const ToggleSpec* t = toggle_spec(toggle);
+  if (!t) return false;
+  for (int k = 0; k < t->n; ++k)
+    if (has_value(field(t->fields[size_t(k)]).value)) return true;
+  return false;
+}
+
+bool TreeTabModel::toggle_on(std::string_view toggle) const {
+  if (toggle_in_document(toggle)) return true;
+  return std::find(ui_on_.begin(), ui_on_.end(), toggle) != ui_on_.end();
+}
+
+bool TreeTabModel::set_values(const std::string& label, const std::vector<std::pair<std::string, std::string>>& values) {
+  const SpotDocument& d = ws_.document().doc();
+  std::string spot = d.spot_json;
+  gs::api::Targets t = d.effective_targets(settings_.targets());
+  bool calc = false;
+  for (const auto& [id, text] : values) {
+    if (is_calc_field(id)) {
+      const double v = parse_number(text).value_or(0);
+      if (id == "calc.accuracy") t.target_metric = v;
+      else if (id == "calc.max_seconds") t.max_seconds = v;
+      else if (id == "calc.max_iter") t.max_iterations = uint32_t(v);
+      calc = true;
+      continue;
+    }
+    const auto s = SpotSetup::parse(spot);
+    if (!s) return false;
+    const auto next = s->apply(id, text);
+    if (!next) return false;
+    spot = *next;
+  }
+  return commit_doc({}, label, [&](SpotDocument& x) {
+    x.spot_json = spot;
+    if (calc) x.targets = t;
+  });
 }
 
 bool TreeTabModel::commit(std::string_view id, const std::string& label, const std::string& new_spot) {
@@ -172,6 +301,9 @@ bool TreeTabModel::edit(std::string_view id, const std::string& text) {
   Field& f = fields_[size_t(i)];
   f.text = text;
   ++revision_;
+  // Typing into an option's field means the option is on (its checkbox follows).
+  if (const ToggleSpec* t = toggle_for_field(id); t && std::find(ui_on_.begin(), ui_on_.end(), t->id) == ui_on_.end())
+    ui_on_.emplace_back(t->id);
   if (id == "range.oop") active_seat_ = 0;
   if (id == "range.ip") active_seat_ = 1;
   if (is_calc_field(id)) {
@@ -251,6 +383,7 @@ std::string TreeTabModel::calc_value(std::string_view id) const {
   }
   if (id == "calc.accuracy") return format_number(t.target_metric);
   if (id == "calc.max_iter") return t.max_iterations ? std::to_string(t.max_iterations) : std::string();
+  if (id == "calc.max_seconds") return t.max_seconds > 0 ? format_number(t.max_seconds) : std::string();
   return "";
 }
 
@@ -273,6 +406,7 @@ bool TreeTabModel::apply_calc(std::string_view id, const std::string& text) {
   gs::api::Targets t = d.effective_targets(settings_.targets());
   if (id == "calc.accuracy") t.target_metric = v;
   if (id == "calc.max_iter") t.max_iterations = uint32_t(v);
+  if (id == "calc.max_seconds") t.max_seconds = v;
   return commit_doc(id, edit_label(id), [&](SpotDocument& x) { x.targets = t; });
 }
 
@@ -282,6 +416,10 @@ bool TreeTabModel::apply_calc(std::string_view id, const std::string& text) {
 
 bool TreeTabModel::flag(std::string_view id) const {
   if (id == "ui.same_sizes") return same_sizes_;
+  if (id == "ui.tree_only") return tree_only_;
+  if (is_toggle(id)) return toggle_on(id);
+  if (id == "opt.force_flop.oop_bet" || id == "opt.force_flop.oop_check_ip_bet")
+    return setup_ && setup_->choice("opt.force_flop") == id.substr(15);
   if (id == "calc.isomorphism") {
     const json o = json::parse(engine_block().options_json, nullptr, false);
     return o.is_object() && o.contains("isomorphism") && o["isomorphism"].is_boolean() ? o["isomorphism"].get<bool>()
@@ -298,6 +436,61 @@ bool TreeTabModel::set_flag(std::string_view id, bool on) {
     ++revision_;
     if (on && setup_ && !setup_->sizes_equal()) copy_sizes(0);
     return true;
+  }
+  if (id == "ui.tree_only") {
+    tree_only_ = on;
+    ++revision_;
+    return true;
+  }
+  if (id == "opt.force_flop.oop_bet" || id == "opt.force_flop.oop_check_ip_bet") {
+    // Two boxes, at most one on (Pio's force flop actions).
+    if (!setup_) return false;
+    const std::string_view v = id.substr(15);
+    if (!on && setup_->choice("opt.force_flop") != v) return false;
+    const auto next = setup_->set_choice("opt.force_flop", on ? v : std::string_view("none"));
+    return next && commit({}, edit_label("opt.force_flop"), *next);
+  }
+  if (const ToggleSpec* t = toggle_spec(id)) {
+    auto parked = std::find_if(park_.begin(), park_.end(), [&](const auto& p) { return p.first == id; });
+    std::vector<std::pair<std::string, std::string>> values;
+    if (!on) {
+      std::erase(ui_on_, std::string(id));
+      if (!toggle_in_document(id)) {
+        ++revision_;
+        reload({});
+        return true;
+      }
+      std::vector<std::string> keep;
+      for (int k = 0; k < t->n; ++k) {
+        keep.push_back(field(t->fields[size_t(k)]).value);
+        values.emplace_back(std::string(t->fields[size_t(k)]), std::string(t->off));
+      }
+      if (parked != park_.end()) parked->second = keep;
+      else park_.emplace_back(std::string(id), keep);
+      return set_values(std::string(t->label), values);
+    }
+    if (std::find(ui_on_.begin(), ui_on_.end(), id) == ui_on_.end()) ui_on_.emplace_back(id);
+    std::vector<std::string> vals;
+    if (parked != park_.end()) {
+      for (const auto& v : parked->second)
+        if (has_value(v)) vals = parked->second;
+    }
+    if (vals.empty()) {
+      if (id == "opt.cap.on") vals = {"3", "3", "3"};
+      if (id == "opt.merging.on") vals = {"10"};
+      if (id == "calc.accuracy.on") {
+        const double d = settings_.targets().target_metric;
+        vals = {format_number(d > 0 ? d : 0.3)};
+      }
+    }
+    if (vals.empty() || toggle_in_document(id)) {
+      ++revision_;
+      reload({});
+      return true;
+    }
+    for (int k = 0; k < t->n && size_t(k) < vals.size(); ++k)
+      values.emplace_back(std::string(t->fields[size_t(k)]), vals[size_t(k)]);
+    return set_values(std::string(t->label), values);
   }
   if (id == "calc.isomorphism") {
     if (flag(id) == on) return false;
@@ -353,6 +546,13 @@ bool TreeTabModel::copy_sizes(int from_seat) {
   end_edit();
   const auto next = setup_->copy_sizes(from_seat);
   return next && commit({}, from_seat == 0 ? "Copy OOP Sizes to IP" : "Copy IP Sizes to OOP", *next);
+}
+
+bool TreeTabModel::clear_sizes() {
+  if (read_only() || !setup_) return false;
+  end_edit();
+  const auto next = setup_->clear_sizes();
+  return next && commit({}, "Clear Bet Sizes", *next);
 }
 
 bool TreeTabModel::set_range(int seat, const std::string& text, const std::string& label) {
@@ -431,9 +631,7 @@ bool TreeTabModel::apply_template(const SetupTemplate& t, std::string* error) {
   end_edit();
   const auto next = apply_setup_template(ws_.document().doc().spot_json, t, error);
   if (!next) return false;
-  const bool changed = commit({}, "Use Template", *next);
-  if (setup_) same_sizes_ = setup_->sizes_equal();
-  return changed;
+  return commit({}, "Use Template", *next);
 }
 
 std::string TreeTabModel::config_text() const {
@@ -474,6 +672,20 @@ bool TreeTabModel::paste_config(const std::string& text, std::string* message, s
     notes = r.diagnostics.size();
   }
   std::string err;
+  if (!commit_checked(spot, "Paste Config", &err, log)) {
+    if (message) *message = err;
+    return false;
+  }
+  if (message)
+    *message = !err.empty() ? "the pasted setup is the spot's already"
+               : notes      ? "pasted (" + std::to_string(notes) + (notes == 1 ? " note" : " notes") + " in the log)"
+                            : "pasted";
+  return err.empty();
+}
+
+bool TreeTabModel::commit_checked(const std::string& spot, const std::string& label, std::string* message,
+                                  std::vector<std::string>* log) {
+  std::string err;
   const auto parsed = SpotSetup::parse(spot, &err);
   if (!parsed) {
     if (message) *message = err;
@@ -494,13 +706,132 @@ bool TreeTabModel::paste_config(const std::string& text, std::string* message, s
     if (message) *message = first_err;
     return false;
   }
-  const bool changed = commit({}, "Paste Config", spot);
-  if (setup_) same_sizes_ = setup_->sizes_equal();
-  if (message)
-    *message = !changed ? "the pasted setup is the spot's already"
-                        : notes ? "pasted (" + std::to_string(notes) + (notes == 1 ? " note" : " notes") + " in the log)"
-                                : "pasted";
-  return changed;
+  const bool changed = commit({}, label, spot);
+  // Unchanged is not a failure: the message says so and the caller reports it.
+  if (message) *message = changed ? "" : "the setup is the spot's already";
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Trees folder
+// ---------------------------------------------------------------------------------------------------------
+
+std::vector<TreeTabModel::TreeConfig> TreeTabModel::tree_configs(const std::vector<SpotTemplate>& bundled,
+                                                                 const std::filesystem::path& library_root) {
+  using K = TreeConfig::Kind;
+  std::vector<TreeConfig> out;
+  out.push_back({"Templates", 0, K::kFolder, {}, {}});
+  for (const auto& t : setup_templates({})) out.push_back({t.title, 1, K::kBuiltin, {}, t.id});
+  for (const auto& t : bundled)
+    if (t.builtin) out.push_back({t.title, 1, K::kSpot, t.path, {}});
+  if (!library_root.empty()) scan_trees(library_folder(library_root, LibraryFolder::kTrees), 0, out);
+  return out;
+}
+
+bool TreeTabModel::load_tree_config(const TreeConfig& c, std::string* message, std::vector<std::string>* log) {
+  using K = TreeConfig::Kind;
+  if (log) log->clear();
+  if (read_only() || !setup_ || c.kind == K::kFolder) return false;
+  end_edit();
+  const std::string& cur = ws_.document().doc().spot_json;
+  std::string spot, err;
+  if (c.kind == K::kBuiltin) {
+    for (const auto& t : setup_templates({}))
+      if (t.id == c.template_id)
+        if (const auto next = apply_setup_template(cur, t, &err)) spot = *next;
+  } else if (c.kind == K::kSpot) {
+    gs::api::Status st;
+    if (const auto d = load_spot_document(c.file, &st)) spot = d->spot_json;
+    else err = st.message.empty() ? "cannot read " + c.file.filename().string() : st.message;
+  } else {
+    const auto text = read_file(c.file);
+    if (!text) {
+      err = "cannot read " + c.file.filename().string();
+    } else {
+      const gs::api::PioConfigImport r = gs::api::import_pio_config(*text, cur, tree_only_);
+      if (log)
+        for (const auto& d : r.diagnostics) log->push_back(d.message);
+      if (r.status.ok()) spot = r.spot_json;
+      else err = r.status.message;
+    }
+  }
+  if (spot.empty()) {
+    if (message) *message = err.empty() ? "cannot load " + c.title : err;
+    return false;
+  }
+  if (tree_only_ && c.kind != K::kPioText) {
+    const auto other = SpotSetup::parse(spot, &err);
+    const auto merged = other ? setup_->with_tree_of(*other) : std::nullopt;
+    if (!merged) {
+      if (message) *message = err.empty() ? c.title + " has no betting structure" : err;
+      return false;
+    }
+    spot = *merged;
+  }
+  return commit_checked(spot, tree_only_ ? "Load Betting Structure" : "Load Tree Configuration", message, log);
+}
+
+std::optional<std::filesystem::path> TreeTabModel::save_tree_config(const std::filesystem::path& library_root,
+                                                                     const std::string& name, std::string* error,
+                                                                     bool replace, bool* exists) {
+  namespace fs = std::filesystem;
+  if (exists) *exists = false;
+  std::string lib_err;
+  if (!ensure_library(library_root, &lib_err)) {
+    if (error) *error = lib_err;
+    return std::nullopt;
+  }
+  // Each '/'-separated component is sanitized, so a name cannot leave the Trees folder.
+  fs::path p = library_folder(library_root, LibraryFolder::kTrees);
+  std::vector<std::string> parts;
+  std::string part;
+  for (const char c : name + "/") {
+    if (c == '/' || c == '\\') {
+      while (!part.empty() && std::isspace(static_cast<unsigned char>(part.back()))) part.pop_back();
+      if (!part.empty() && part != "." && part != "..") parts.push_back(sanitize_file_name(part));
+      part.clear();
+    } else {
+      part += c;
+    }
+  }
+  if (parts.empty()) {
+    if (error) *error = "the configuration needs a name";
+    return std::nullopt;
+  }
+  std::string leaf = parts.back();
+  parts.pop_back();
+  for (const auto& d : parts) p /= d;
+  if (lower(fs::path(leaf).extension().string()) == ".ispot") leaf = fs::path(leaf).stem().string();
+  p /= leaf + ".ispot";
+  std::error_code ec;
+  if (!replace && fs::exists(p, ec)) {
+    if (exists) *exists = true;
+    if (error) *error = "“" + leaf + "” exists already";
+    return std::nullopt;
+  }
+  fs::create_directories(p.parent_path(), ec);
+  SpotDocument d = ws_.document().doc();
+  d.name = leaf;
+  d.solutions.clear();
+  d.last_path.clear();
+  d.view.clear();
+  const gs::api::Status st = save_spot_document(d, p);
+  if (!st.ok()) {
+    if (error) *error = st.message;
+    return std::nullopt;
+  }
+  return p;
+}
+
+std::string TreeTabModel::proposed_config_name() const { return ws_.document().display_name(); }
+
+std::string TreeTabModel::extra_lines_text() const {
+  if (!setup_) return "";
+  const auto c = setup_->edit_counts();
+  if (c.added == 0 && c.removed == 0 && c.other == 0) return "No extra lines";
+  std::string s = std::to_string(c.added) + " added, " + std::to_string(c.removed) + " removed";
+  if (c.other) s += ", " + std::to_string(c.other) + (c.other == 1 ? " other edit" : " other edits");
+  return s;
 }
 
 std::string TreeTabModel::spr_text() const {

@@ -44,6 +44,11 @@ TEST(app_tree_field_table) {
   CHECK_EQ(field_index("opt.one_size.raise"), 33);
   CHECK_EQ(field_index("calc.threads"), 34);
   CHECK_EQ(field_index("calc.max_iter"), 36);
+  CHECK_EQ(field_index("stack.eff"), 37);
+  CHECK_EQ(field_index("opt.bets.flop"), 38);
+  CHECK_EQ(field_index("opt.bets.river"), 40);
+  CHECK_EQ(field_index("opt.merging_pct"), 41);
+  CHECK_EQ(field_index("calc.max_seconds"), 42);
   CHECK_EQ(field_index("nope"), -1);
   for (int i = 0; i < kNumSetupFields; ++i) CHECK_EQ(field_index(setup_fields()[size_t(i)].id), i);
   CHECK(is_calc_field("calc.accuracy") && !is_calc_field("pot"));
@@ -196,7 +201,8 @@ TEST(app_tree_setup_pointers) {
   CHECK(s.field_for_pointer("/tree/sizes/turn/1/raise") == "size.turn.ip.raise");
   CHECK(s.field_for_pointer("/tree/sizes/flop/0/bet") == "size.flop.oop.bet");
   CHECK(s.field_for_pointer("/tree/sizes/donk/river") == "size.river.donk");
-  CHECK(s.field_for_pointer("/tree/raise_cap/2") == "opt.raise_cap.river");
+  CHECK(s.field_for_pointer("/tree/raise_cap/2") == "opt.bets.river");  // L3: shown as bets per street
+  CHECK(s.field_for_pointer("/tree/merging") == "opt.merging_pct");
   CHECK(s.field_for_pointer("/game/rake/pct") == "rake.pct");
   CHECK(s.field_for_pointer("/tree/kind") == "");
   // A spot whose board conflicts with nothing but whose range is empty: check_spot's pointer maps back.
@@ -409,4 +415,90 @@ TEST(app_tree_range_sheet) {
   RangeSheet bad(1, "Range: IP", "AA,zz", board);
   CHECK(bad.text_check().state == FieldState::kError);
   CHECK(bad.result().empty());
+}
+
+// L3: the Pio-familiar tree tab's fields and flags over the same spot.
+TEST(app_tree_setup_l3_fields) {
+  const SpotSetup s = default_setup();
+  CHECK(s.seat_count() == 2);
+  CHECK(s.start_street() == 0);
+  CHECK(!s.stacks_differ());
+  CHECK(s.value("stack.eff") == "975");
+  CHECK(s.value("opt.merging_pct") == "10");
+  CHECK(s.value("opt.bets.flop") == "");
+  CHECK(s.check("opt.bets.flop", "").summary == "no cap");
+  // Effective stacks set every seat.
+  const auto st = s.apply("stack.eff", "500");
+  CHECK(st && SpotSetup::parse(*st)->value("stack.oop") == "500" && SpotSetup::parse(*st)->value("stack.ip") == "500");
+  const auto diff = *s.apply("stack.ip", "900");
+  CHECK(SpotSetup::parse(diff)->stacks_differ());
+  CHECK(SpotSetup::parse(diff)->value("stack.eff") == "900");
+  CHECK(SpotSetup::parse(diff)->check("stack.eff", "900").summary.find("differ") != std::string::npos);
+  // The betting cap as bets: N bets = raise cap N - 1.
+  const auto b = s.apply("opt.bets.turn", "3");
+  CHECK(b && j_of(*b)["tree"]["raise_cap"][1] == 2 && j_of(*b)["tree"]["raise_cap"][0].is_null());
+  CHECK(SpotSetup::parse(*b)->value("opt.bets.turn") == "3");
+  CHECK(SpotSetup::parse(*b)->value("opt.raise_cap.turn") == "2");
+  CHECK(!s.apply("opt.bets.turn", "0"));
+  const auto b0 = SpotSetup::parse(*b)->apply("opt.bets.turn", "");
+  CHECK(b0 && j_of(*b0)["tree"]["raise_cap"].is_null());
+  // Merging in % of the pot <-> the stored fraction.
+  const auto m = s.apply("opt.merging_pct", "12");
+  CHECK(m && j_of(*m)["tree"]["merging"] == 0.12);
+  CHECK(SpotSetup::parse(*m)->value("opt.merging_pct") == "12");
+  for (const auto* t : {&*st, &diff, &*b, &*m}) CHECK(api::check_spot(*t).status.ok());
+}
+
+TEST(app_tree_setup_l3_box_flags) {
+  const SpotSetup s = default_setup();
+  CHECK(!s.flag("opt.add_allin.flop.oop") && !s.flag("opt.dont_3bet.turn"));
+  // One box on: the global object appears, every other box says it is off.
+  const auto a = s.set_flag("opt.add_allin.turn.ip", true);
+  CHECK(a);
+  const SpotSetup sa = *SpotSetup::parse(*a);
+  CHECK(sa.flag("opt.add_allin.turn.ip"));
+  CHECK(!sa.flag("opt.add_allin.turn.oop") && !sa.flag("opt.add_allin.flop.ip") && !sa.flag("opt.add_allin.river.ip"));
+  CHECK(j_of(*a)["tree"]["add_allin"].is_object());
+  CHECK(api::check_spot(*a).status.ok());
+  // The limit field keeps every box as it was.
+  const auto lim = sa.apply("opt.add_allin_max_pot", "500");
+  CHECK(lim && SpotSetup::parse(*lim)->flag("opt.add_allin.turn.ip") && !SpotSetup::parse(*lim)->flag("opt.add_allin.flop.oop"));
+  // All boxes on: no overrides left.
+  std::string all = *a;
+  for (const char* st : {"flop", "turn", "river"})
+    for (const char* seat : {"oop", "ip"})
+      all = *SpotSetup::parse(all)->set_flag(std::string("opt.add_allin.") + st + "." + seat, true);
+  CHECK(j_of(all)["tree"]["sizes"]["flop"][0].count("add_allin") == 0);
+  CHECK(SpotSetup::parse(all)->flag("opt.add_allin"));
+  // Don't 3-bet per street (IP): canonical global when every street has it.
+  const auto d = s.set_flag("opt.dont_3bet.river", true);
+  CHECK(d && SpotSetup::parse(*d)->flag("opt.dont_3bet.river") && !SpotSetup::parse(*d)->flag("opt.dont_3bet.flop"));
+  CHECK(j_of(*d)["tree"]["dont_3bet"] == false);
+  CHECK(api::check_spot(*d).status.ok());
+  std::string d3 = *d;
+  for (const char* st : {"flop", "turn"}) d3 = *SpotSetup::parse(d3)->set_flag(std::string("opt.dont_3bet.") + st, true);
+  CHECK(j_of(d3)["tree"]["dont_3bet"] == true && j_of(d3)["tree"]["sizes"]["river"][1].count("dont_3bet") == 0);
+}
+
+TEST(app_tree_setup_l3_clear_and_tree_of) {
+  const SpotSetup s = default_setup();
+  const auto c = s.clear_sizes();
+  CHECK(c);
+  const SpotSetup sc = *SpotSetup::parse(*c);
+  for (const char* id : {"size.flop.oop.bet", "size.flop.ip.bet", "size.turn.ip.raise", "size.river.oop.bet"})
+    CHECK(sc.value(id).empty());
+  // The tree of a 3-bet pot on this spot's seats, board and ranges.
+  const auto other = SpotSetup::parse(builtin_spot_json(builtin_setups()[2], "AhKh7s"));
+  CHECK(other && other->seat_id(0) == "SB");
+  const auto t = s.with_tree_of(*other);
+  CHECK(t);
+  const SpotSetup st = *SpotSetup::parse(*t);
+  CHECK(st.seat_id(0) == "BB" && st.value("board") == "QsJh2h" && st.value("pot") == "55");
+  CHECK(st.value("size.flop.oop.bet") == "33, 75" && st.value("size.river.ip.bet") == "75, a");
+  CHECK(j_of(*t)["tree"]["sizes"]["flop"][0]["seat"] == "BB");
+  CHECK(api::check_spot(*t).status.ok());
+  CHECK(s.edit_counts().added == 0);
+  json j = j_of(*t);
+  j["tree"]["edits"] = json::array({{{"op", "remove_action"}, {"at", "-"}, {"action", "B18"}}});
+  CHECK(SpotSetup::parse(j.dump())->edit_counts().removed == 1);
 }
