@@ -1017,6 +1017,39 @@ TEST(tree_provenance_config_merge_and_multi_source) {
 }
 
 // E8b: bet-size provenance for all-in rules (add_allin, add_allin_spr, allin_threshold, force_allin_spr, cap_allin).
+TEST(tree_provenance_min_clamp) {
+  // A size below the minimum bet / raise is raised to it (clamped_min); when that minimum is the stack or more the
+  // action is the all-in, still clamped_min, with original_amount at most the stack.
+  auto action_prov = [](const TreeSummary& sum, const std::string& path, const std::string& act) -> const ActionProvenance* {
+    for (const TreeNodeSummary& n : sum.nodes)
+      if (n.path == path)
+        for (size_t a = 0; a < n.actions.size(); ++a)
+          if (to_string(n.actions[a]) == act) return &n.action_provenance[a];
+    return nullptr;
+  };
+  {
+    TreeConfig c = river(100, 300, "5%", "");
+    c.pio.min_bet = 10;
+    const TreeSummary sum = describe_tree(ActionTree(c));
+    const ActionProvenance* p = action_prov(sum, "-", "B10");
+    CHECK(p != nullptr);
+    if (p) {
+      CHECK_EQ(p->sources.size(), size_t(1));
+      CHECK(p->sources[0].expr == "5%" && p->sources[0].clamped_min && p->sources[0].original_amount == 10);
+    }
+  }
+  {
+    const TreeSummary sum = describe_tree(ActionTree(river(100, 90, "55%", "1.5x")));  // min-raise to 110 > 90
+    const ActionProvenance* p = action_prov(sum, "B55", "A90");
+    CHECK(p != nullptr);
+    if (p) {
+      CHECK_EQ(p->sources.size(), size_t(1));
+      CHECK(p->sources[0].kind == SizeSourceKind::kConfigRaise && p->sources[0].expr == "1.5x");
+      CHECK(p->sources[0].clamped_min && p->sources[0].original_amount == 90);
+    }
+  }
+}
+
 TEST(tree_provenance_allin_rules) {
   auto has_kind = [](const ActionProvenance& p, SizeSourceKind k, int32_t edit_idx = -1) {
     for (const SizeSource& s : p.sources)

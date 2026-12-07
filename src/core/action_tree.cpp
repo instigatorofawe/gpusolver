@@ -195,8 +195,9 @@ std::vector<BetAmountProv> bet_amounts_prov(const TreeConfig& cfg, Street street
   };
 
   auto push_expr = [&](double to, const BetSize& b) {
-    const bool clamped_min = (to < double(min_to)) && (min_to < stack);
-    const int32_t raw_amt = to >= double(stack) ? stack : std::max(min_to, int32_t(to));
+    // Raised to the minimum bet / raise (an all-in when that minimum is the stack or more): clamped_min.
+    const bool clamped_min = to < double(min_to);
+    const int32_t raw_amt = to >= double(stack) ? stack : std::min(stack, std::max(min_to, int32_t(to)));
     const bool hit_force = raw_amt < stack && forced(raw_amt);
     const bool hit_thr = raw_amt < stack && over_threshold(raw_amt);
     const int32_t final_amt = (raw_amt >= stack || hit_force || hit_thr) ? stack : raw_amt;
@@ -745,8 +746,8 @@ int32_t single_size_amount(const TreeConfig& cfg, const State& st, int cap, int3
     return thr && double(cfg.effective_stack - st.stack) + double(amt) > *thr * eff + 1e-9 * eff;
   };
 
-  const bool clamped_min = (to < double(min_to)) && (min_to < st.stack);
-  const int32_t raw_amt = to >= double(st.stack) ? st.stack : std::max(min_to, int32_t(to));
+  const bool clamped_min = to < double(min_to);
+  const int32_t raw_amt = to >= double(st.stack) ? st.stack : std::min(st.stack, std::max(min_to, int32_t(to)));
   const bool hit_force = raw_amt < st.stack && forced(raw_amt);
   const bool hit_thr = raw_amt < st.stack && over_threshold(raw_amt);
   int32_t amt = (raw_amt >= st.stack || hit_force || hit_thr) ? st.stack : raw_amt;
