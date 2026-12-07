@@ -330,12 +330,16 @@ void Gate::build_steps() {
     const bool conn_ok = conn.starts_with("Connected: ") && conn.find(" threads,") != std::string::npos;
     const bool readout_ok = readout.starts_with("it ") && readout.find(" · ") != std::string::npos &&
                             readout.find("% pot") != std::string::npos;
+    // The tab strip is the first row of the window's content (on Linux it sits under Slint's in-window menu
+    // bar, at about 38 px): nothing, in particular no toolbar (28 px and more), comes between the title or menu
+    // bar and it.
+    const float strip_y = w.get_tab_strip_y();
     const bool geometry_ok = w.get_go_y() > w.get_status_y() - 1 && w.get_go_width() > 10 &&
-                             w.get_stop_x() > w.get_go_x() && w.get_tab_strip_y() < 1 &&
-                             w.get_tab_strip_height() > 15;
+                             w.get_stop_x() > w.get_go_x() && strip_y < 60 && w.get_tab_strip_height() > 15;
     record("status-bar", conn_ok && readout_ok && geometry_ok,
            "left '" + conn + " " + std::string(w.get_perf_shown()) + "', right '" + readout +
-               "' with Go / Stop in the bar; tab strip at the top (no toolbar)");
+               "' with Go / Stop in the bar; tab strip at y " + std::to_string(static_cast<int>(strip_y)) +
+               " (no toolbar)");
     return true;
   });
   add("menus", [this] {
