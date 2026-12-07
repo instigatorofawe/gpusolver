@@ -1,4 +1,4 @@
-# GUI contracts C3′ and C10′ (S0–S3a, 2026-12-06); v0.2 contracts (W1, wave A status 2026-12-06)
+# GUI contracts C3′ and C10′ (S0–S3a, 2026-12-06; UX-2a tokens, 2026-12-07); v0.2 contracts (W1; status after wave A, wave B, E10 and E8b / E10b, 2026-12-07)
 
 This file is S0's contract deliverable for revision 3 of the GUI (gui.md R3.2–R3.4), updated with what S1,
 S2 and S3a added. It covers C3′, the toolkit-free app core in `src/app/`, and C10′, the Slint component
@@ -6,13 +6,17 @@ interfaces in `apps/isolver/ui/`. The headers and `.slint` files are the source 
 what they promise and the rules that later waves build on. Measurements and the feature gate are in
 [gui_s0.md](gui_s0.md); the S1 packages are in gui_s1_core.md, gui_s1_shell.md, gui_s1_components.md and
 gui_s1_integration.md; the S2 packages in gui_s2_u3.md, gui_s2_u4a.md, gui_s2_u4b.md and
-gui_s2_integration.md (§2.3, §3.3); S3a in [gui_s3a.md](gui_s3a.md).
+gui_s2_integration.md (§2.3, §3.3); S3a in [gui_s3a.md](gui_s3a.md); the UX-2a design tokens in
+[ux_tokens.md](ux_tokens.md) (§2.4, §3.4). The layout packages L1–L4 ([ui_layout_plan.md](ui_layout_plan.md))
+will change the window and browser structure of §3.3 and record it in their results files.
 
 §4 holds the **v0.2 engine contracts** written by W1 (gui.md §6.3): the C1 additions for hand categories,
 runouts, line frequency, the tree outline, the browse-only open mode and the `Store`; C2's reserved
 `tree.edits`; the C7 additions; and C11, the library index. E6, E7b and E9 are implemented and integrated in
-v0.2 wave A ([v02_wave_a.md](v02_wave_a.md)); E8 remains. U5, U7, U9 and U10 consume them. W1's results are
-in [v02_w1.md](v02_w1.md).
+v0.2 wave A ([v02_wave_a.md](v02_wave_a.md)); E7c, E8 and E2b in wave B ([v02_wave_b.md](v02_wave_b.md),
+§4.10–§4.12); E10 node locking ([v02_e10_integration.md](v02_e10_integration.md), §4.13); E8b and E10b
+([v02_e8b_e10b.md](v02_e8b_e10b.md), §4.11.1, §4.13). The v0.2 engine contracts are all implemented. U5, U7,
+U9, U10, U11 and U15 consume them. W1's results are in [v02_w1.md](v02_w1.md).
 
 ## 1. Layering
 
@@ -45,7 +49,7 @@ Rules:
 | Header | Contents | Notes |
 |---|---|---|
 | `cards.hpp` | `card_name`, `parse_card`, `combo_index` (lo·(101−lo)/2 + hi − 1), `combo_table`, `combo_mask`, `board_mask`, `class_table` (169 `HandClassInfo`), `class_of_combo`, `class_at(row, col)` | Card = 4·rank + suit (c d h s). Grid order is row-major A..2, with suited classes above the diagonal |
-| `palette.hpp` | `Rgb` (hex, luminance, contrast, `legible_text`, `mix`, `argb`), `PaletteKey`, `PalettePreset` (classic / colour-blind, gui.md §2.13), `SizeShading`, `BandOrder`, `band_permutation`, `ActionPalette` (colour per action, overrides such as `"bet:75%"`), `HeatScale` (seq / div / pio stops) | Contract C6 (gui_presentation.md) |
+| `palette.hpp` | `Rgb` (hex, luminance, contrast, `legible_text`, `mix`, `argb`), `PaletteKey`, `PalettePreset` (classic / colour-blind, gui.md §2.13; UX-2a adds `kWarm`), `SizeShading`, `BandOrder`, `band_permutation`, `ActionPalette` (colour per action, overrides such as `"bet:75%"`), `HeatScale` (seq / div stops; palettes `kStandard`, UX-2a `kRedGreen` (was the S2 "pio" ramp) and `kYellowRange`) | Contract C6 (gui_presentation.md); the UX-2a additions in §2.4 and ux_tokens.md §2.5 supersede C6's colours |
 | `format.hpp` | `Units` (chips, % pot, bb), `NumberFormat` (`fixed`, `percent`, `thousands`, `bytes`, `seconds`, `fraction`, `amount`, `ev`; `big_blind` divides bb amounts), `spot_big_blind(spot_json, fallback)` (gs.spot/1 `game.bb`, also inside a gs.spotdoc/1) | The one number formatter (gui.md §1.2 principle 4) |
 | `hand_math.hpp` | `hand_row`, `present_at`, `matchups`; `class_grid` → 169 `ClassAggregate`; `range_summary` → `RangeSummary`; `class_detail` → `ClassDetail` with `ComboRow`s | Port of `HandMath.swift` (b845c16). EV and equity are weighted by reach × matchups (D6) |
 | `grid_model.hpp` | `ViewMode`, `CellState`, `GridOptions`, `build_grid(NodeView, GridOptions)` → `GridModel` {169 `GridCell`, flattened `GridBand`s, `ActionChip`s, seat, title} | The render model of the strategy grid and the action summary. Value modes fill `GridCell.background` from a `HeatScale` |
@@ -53,7 +57,7 @@ Rules:
 | `job_model.hpp` | `JobModel(engine_id)`: `build`, `go`, `stop`, `set_performance`, `close`, `set_setup_edited`; `poll()` → `Update{state_changed, progressed, new_log_lines, rebuilt}`; `poll_interval_s()` (0.1 s while active, 1 s idle: D5); `can(JobCommand)`, `progress`, `log` (capped at 5,000 lines), `status_line`, `solution()` | `command_result` reproduces C8 (`tests/fixtures/jobstate/transitions.json`). Commands never block |
 | `browser_model.hpp` | `BrowserModel(UiPoster)`: `set_source(SolutionRef, path)`, `go_to`, `refresh(with_values)`, `take_action(engine_index)`, `up`, `root`, `back` / `forward`; `set_view`, `set_appearance` (`GridAppearance{palette, band_order, fill_by_weight, big_blind}`); `snapshot()` → `BrowserSnapshot{nav, grid, fields, epoch, latency_ms}`; `loading`, `error`, `on_changed` | Latest-wins: every request takes a new epoch and calls `Solution::cancel_before` (D7). One `navigate` round trip per request (D35). The grid is built on the query thread. **The grid always matches `view()` and `appearance()`:** an answer that was in flight across a `set_view` / `set_appearance` gets its grid re-derived on the UI thread when it is applied, and a view change that needs fields the pending query lacks sends a new query. `set_source` sets `appearance().big_blind` from the solution's spot (`game.bb`) |
 | `query_worker.hpp` | `UiTask`, `UiPoster`, `QueryWorker` (serial thread), `ManualPoster` (tests) | |
-| `settings.hpp` | `Settings{appearance, data, solver, files, shortcuts}`, `to_json` / `from_json` (lenient: unknown keys are ignored, bad values fall back to defaults), `load_settings` / `save_settings` (atomic tmp + rename), `engine_options()`, `targets()`, `action_palette()` | |
+| `settings.hpp` | `Settings{appearance, data, solver, files, shortcuts}`, `to_json` / `from_json` (lenient: unknown keys are ignored, bad values fall back to defaults), `load_settings` / `save_settings` (atomic tmp + rename), `engine_options()`, `targets()`, `action_palette()` | UX-2a: `appearance.theme` (§2.4) |
 | `paths.hpp` | `home_dir`, `settings_dir` (macOS `~/Library/Application Support/iSolver`, Linux `$XDG_CONFIG_HOME/isolver`, Windows `%APPDATA%\iSolver`), `settings_file`, `default_library_root` (`~/Documents/iSolver`), `library_folder` | No POSIX-only calls |
 | `commands.hpp` | `MenuId`, `MenuRole`, `Shortcut{key, primary, shift, alt, control}`, `Command{id, menu, title, shortcut, bare_key, role, group, since}`; `commands()` (the v0.1 catalog, gui.md §2.12), `find_command`, `shortcut_parts` (Slint `Keys::from_parts` order), `shortcut_text` (⌃⌥⇧⌘ on macOS, `Ctrl+Alt+Shift+` elsewhere), `duplicate_shortcuts` | `primary` means ⌘ on macOS and Ctrl elsewhere, which is Slint's `Control`. S1: 75 commands, new fields `submenu`, `checkable`, `browser_key` (§2.2) |
 | `undo.hpp` | `UndoStack` (header-only, not a template): `push(label, undo, redo)` with closures, `undo` / `redo`, `undo_title` / `redo_title`, `clear`, `revision`; a limit (200) | S1 added groups and a clean mark (§2.2) |
@@ -163,6 +167,16 @@ every value field. `HuBackend` now answers `resolve`, `canonical_path`, `line`, 
   (Metal: {`fraction`} only). New warnings: "hybrid unavailable: the free GPU memory (...) holds no river
   board", "GPU memory: N% of the river boards on the GPU (...)" (only when the free memory lowers the share),
   "hybrid: the GPU share rounds to no river board", and "automatic backend: cpu (...)".
+
+### 2.4 UX-2a additions (design tokens; ux_tokens.md)
+
+Additive; the defaults keep the S2 look until the layout packages migrate the screens (ux_tokens.md, "Defaults
+until the layout packages").
+
+| Header | Contents | Notes |
+|---|---|---|
+| `palette.hpp` | `UiTheme {kLight, kDark}`; `PalettePreset::kWarm` (the approved action colours, ux_tokens.md §2.5); `HeatScale::Palette::kRedGreen` (9 stops) and `kYellowRange` (Range view); `default_palette_preset(theme)`, `default_heat_palette(theme)`; the warm bet ramp and relative shading rule (`s0..s(max(3, n−1))`, capped at `s5`); `not_in_range_color(theme)`, `not_in_range_pair_color(theme)`, `yellow_range_in_color`, `deck_suit_colors(four_colour)`; `ActionSwatch`, `ActionPalette::for_theme`, `label_ink(key)` / `label_inks(actions)` (black unless white has the higher WCAG contrast, recomputed whenever the preset or an override changes), `swatch` / `swatches` | `src/app/palette.cpp` is the single source of data colours; tested in `test_app_palette.cpp` |
+| `settings.hpp` | `appearance.theme` (`"light"` default / `"dark"`; drives only the token layer until the screens are migrated); palette value `"warm"`; heat value `"red-green"` (S2's `"pio"` is read as an alias and rewritten) | `palette` stays `classic`, `heat_palette` `standard` and the deck two-colour until the layout packages flip them (ux_tokens.md decisions 1, 5, 12) |
 
 ## 3. C10′ Slint components (`apps/isolver/ui/`)
 
@@ -321,10 +335,42 @@ Rules added by S1:
   * `Document::load_range` (the S1 clipboard placeholder) is gone; Tab 1 handles `file.range:N`.
   * `shell_catalog.cpp`: `kOwners` is empty; every v0.1 core command is live.
 
-## 4. v0.2 engine contracts (W1, 2026-12-06; wave A status pass 2026-12-06)
+### 3.4 UX-2a additions: the token layer (ux_tokens.md §2)
+
+* **Files** (`apps/isolver/ui/tokens/`, re-exported by `tokens.slint`): `primitives.slint` (layer 1, the only
+  literals: neutrals, status colours, data-colour placeholders, type sizes, weights, line heights, spacing,
+  radii, strokes, sizes, opacities); `theme.slint` (layer 2: `ThemeId`, `ThemeState`, the semantic globals
+  `Surface`, `Ink`, `Border`, `Accent`, `Status`, `GridColors`, `CardColors`, `Type`, `Space`, `Radius`,
+  `Stroke`, `Size`, `Opacity`, the `ActionColor {fill, ink}` struct, the `DataColors` global and the
+  `ThemeSync` component); `text.slint` (layer 3a: `Tone`, `Caption`, `Body`, `Emphasis`, `PanelHeader`,
+  `Title`, `Display`, `Numeric`); `controls.slint` (layer 3b: `Panel`, `ButtonVariant`, `PkButton`, `PkField`,
+  `PkTab`, `TableRow`, `ActionChip`, `LegendBar`, `TreeChip`). `app.slint` exports `ThemeId`, `ThemeState`,
+  `ActionColor` and `DataColors`.
+* **C++ pushes the data.** Globals are per window, so the app pushes `ThemeState.id` and `DataColors` (one
+  `ActionColor` per action key from the active preset with its overrides; `ev-ramp` (9 samples) and
+  `range-ramp` (5) of the current heat palette; `suits` of the deck setting) to every window on creation and on
+  every settings change (`apps/isolver/app.cpp`).
+* **One `ThemeSync {}` per window** that uses the tokens: it sets the std widgets' `Palette.color-scheme` from
+  `ThemeState` at creation and on every theme switch, and is the only token-side writer of it.
+* **Widget style pinned:** `SLINT_STYLE` is `fluent` on every OS (`cmake/GpusolverGui.cmake`).
+* **Lint (`isolver_token_lint`, `tools/isolver/lint_tokens.py`).** Outside `ui/tokens/`: raw colours (T1), raw
+  `font-size` (T2) and numeric weights or string families (T3) are errors (files present before UX-2a carry
+  per-file baseline counts for these too, which may only go down and reach zero in L1–L4); raw layout `px`
+  (T4) and `Palette.color-scheme` assignments (T5) are ratcheted per file against
+  `tools/isolver/token_lint_baseline.json` (a count above or below its baseline fails; `--update-baseline`
+  only lowers counts). Escape hatch: `// token-lint: allow(<reason>)`, counted per file. Rule for every later
+  package: new or rewritten `.slint` code uses tokens, and the baseline only goes down. The existing screens
+  (`Theme`, `PkStyle`) are migrated by the layout packages L1–L4: the colour / font / weight counts (T1–T3) and
+  the T5 entries reach zero with L4; layout `px` (T4) stays a per-file ratchet, lowered by each package
+  (ux_tokens.md decision 15, §3 step 4).
+* **Test:** `isolver_token_tests` (headless window `apps/isolver/tests/token_check.slint` instantiating every
+  layer 2 / 3 token).
+
+## 4. v0.2 engine contracts (W1, 2026-12-06; status after wave A, wave B, E10 and E8b / E10b, 2026-12-07)
 
 W1 (gui.md §6.3) freezes what the v0.2 engine packages implement and the v0.2 UI packages consume. Wave A
-(`v02_wave_a.md`, 2026-12-06) implemented E6, E9 and E7b; E8 remains. The headers in `include/gpusolver/api/`
+(`v02_wave_a.md`, 2026-12-06) implemented E6, E9 and E7b; wave B (`v02_wave_b.md`, 2026-12-07) E7c, E8 and
+E2b (§4.10–§4.12); then E10 (§4.13) and E8b / E10b (§4.11.1, §4.13). All of them are implemented. The headers in `include/gpusolver/api/`
 are the source of truth for names and types; this section gives the semantics. Every addition is additive
 (new fields at the end of a struct, new functions), `noexcept`, and covered by `gpusolver_api_header_check_*`
 and `gpusolver_api_noexcept_check`. A change to anything here goes first as a small PR to this section and its
@@ -332,20 +378,25 @@ tests, as for C1–C9 (gui.md §6).
 
 ### 4.1 Summary
 
-| Addition | Where | State (after wave A) | Implements | Consumes |
+| Addition | Where | State (2026-12-07) | Implements | Consumes |
 |---|---|---|---|---|
 | `CategoryDefs`, `CategoryDef`, `CategoryKind`, `MadeCategory`, `DrawFlag`, `DrawClass`, `kNoCategory`; `category_defs()`, `draw_class_of()` | types.hpp, poker.hpp | **implemented (W1)** (a fixed table, `src/api/categories.cpp`) | – | U7, E7b (`summary/categories`) |
 | `Categories::draw_class`; `classify_board`; `kCategories` in `NodeView` (`made_category`, `draw_flags`) | poker.hpp, types.hpp | **implemented (E6)** (`v02_e6.md`) | E6 | U7 |
 | `RunoutQuery`; `RunoutRow` / `RunoutReport` fields; `Solution::runouts(const RunoutQuery&)` | types.hpp, engine.hpp | **implemented (E9)** (`v02_e9.md`) | E9 | U10 |
 | `Fields::kLineFreq`, `NodeHeader::line_freq` | types.hpp | **implemented (E9)** (`v02_e9.md`; filled by `navigate()` and `node()`) | E9 | U10 |
-| `OutlineNode` / `TreeOutline` fields, `kOutlineMaxNodes`; `spot_outline()` | types.hpp, engine.hpp | **implemented (E9)** (`v02_e9.md`; E8 still to apply `tree.edits`) | E9 (E8 applies `tree.edits` first) | U9 |
-| `kLoadDefault`, `kLoadBrowseOnly`; `SolutionProbe` fields; `Job::build_from_file()` | engine.hpp | **implemented (E7b)** (`v02_e7b.md`; continuations run on `cpu` until E7c) | E7b (E7c for hybrid) | U4a's open sheet, U5 |
+| `OutlineNode` / `TreeOutline` fields, `kOutlineMaxNodes`; `spot_outline()` | types.hpp, engine.hpp | **implemented (E9, E8)** (`v02_e9.md`; E8 applies `tree.edits` first, §4.11; E8b adds `action_provenance`, §4.11.1) | E9, E8, E8b | U9 |
+| `kLoadDefault`, `kLoadBrowseOnly`; `SolutionProbe` fields; `Job::build_from_file()` | engine.hpp | **implemented (E7b, E7c)** (`v02_e7b.md`; hybrid continuation and errors through `Progress::error` since E7c, §4.10) | E7b, E7c | U4a's open sheet, U5 |
 | `Store::get_json`, `scan`, `tags_json`, `library_root`; `StoreScan`, `ScanIssue`; JSON documents | engine.hpp, types.hpp, `schemas/gs.store.v1.json` | **implemented (E7b)** (`v02_e7b.md`) | E7b | U5, Study |
 | C11 index schema | `schemas/gs.index.v1.sql` | **implemented (E7b)** (DDL frozen in W1, checked by `gpusolver_index_schema`, built in `src/store/`) | E7b | U5 (through `Store`), Study |
-| C2 `tree.edits` ops | `schemas/gs.spot.v1.json` | schema only; `check_spot` still warns and ignores | E8 | U9 |
+| C2 `tree.edits` ops; `describe_tree` | `schemas/gs.spot.v1.json`, engine.hpp, types.hpp | **implemented (E8)** (`v02_e8.md`, §4.11) | E8 | U9 |
+| `Solution::save` (Save As); typed build errors | engine.hpp | **implemented (E7c)** (`v02_e7c.md`, §4.10) | E7c | U5, the Save Solution sheet |
+| `Fields::kMatchups`, `action_freq_real`, EQR fields; `ValueRefreshOptions`, `Job::set_value_refresh`, `Progress::auto_value_pass*` | types.hpp, engine.hpp | **implemented (E2b)** (`v02_e2b.md`, §4.12) | E2b | U15 |
+| Node locking: `check_locks` / `apply_locks` / `clear_locks` / `get_locks`, `LockResult`, `LockError`, `adjust_lock_strategy`, `Targets::target_seat`, gs.sol `locks` | engine.hpp, types.hpp, `schemas/gs.locks.v1.json` | **implemented (E10, E10b)** (`v02_e10_integration.md`, `v02_e8b_e10b.md`, §4.13) | E10, E10b | U11 |
+| Bet-size provenance: `SizeSource`, `SizeSourceKind`, `ActionProvenance`, `OutlineNode::action_provenance`, gs.sol `tree_provenance` | types.hpp, `schemas/gs.tree_provenance.v1.json` | **implemented (E8b)** (`v02_e8b_e10b.md`, §4.11.1) | E8b | U9 |
 | C7 additions | `tests/fixtures/{api,categories,store}` | **updated (E6, E9)**: `v02_nav_categories_X_B18_C_D8d.json` (real) and `dump_fixtures` calling E9's queries (§4.8) | E6, E9 | UI tests, previews |
 
-`Capabilities.runouts` is **true** (since E9); `tree_editing` stays false until E8. The UI enables
+`Capabilities.runouts` is **true** (since E9), `tree_editing` **true** (since E8) and `node_locking` **true**
+for solves (since E10; false on opened files, which refuse lock changes). The UI enables
 Analysis ▸ Runouts, View ▸ Line Frequency Overlay and Tree ▸ Tree Editor… by capability, never by engine id
 (gui.md §5.3).
 
@@ -542,11 +593,10 @@ them, so the editor can show an expander).
   regrets and cumulative strategies, and reaches `kReady` with `Progress::iteration` equal to the saved
   iteration (fixed in wave A integration `6114d2f`, `v02_wave_a.md §3.2`); Go continues, and the new solve's
   provenance records `parent_solution_id` = the file's `solution_id`.
-  * **E7b behaviour (until E7c):** header-level refusals (missing file `kIo`, non-`gs.sol/1` `kFormat`,
-    non-Full / missing spot `kUnsupported`) are returned **synchronously** by `build_from_file` (leaving the
-    job `kEmpty`), rather than through `Progress::error`; damaged state data fails on the worker (`kFailed`).
-    Continuations currently run on **`cpu`** (bitwise deterministic); hybrid continuation and `JobCore`
-    error-code propagation via `Progress::error` are planned in E7c (`gui.md §6.3`).
+  * **Since E7c (§4.10):** continuations run on `cpu` or `hybrid` with the same backend options as a fresh
+    solve, and refusals arrive on the worker through `Progress::error` with a typed code instead of
+    synchronously. (E7b returned header-level refusals synchronously and continued on `cpu` only.) Locks saved
+    in the file are restored (§4.13).
   * `Capabilities.resumable` of an opened `Solution` says whether its file can be continued this way.
 * **Measured saving (`v02_e7b.md §3`, accepted 2026-12-06/07, gui.md decision 9 / D38):** on S3 QsJh2h,
   browse-only cuts `Solution::memory_bytes` by **48%** (969 MB vs 1,864 MB) and would cut commit charge on
@@ -620,7 +670,7 @@ All JSON out of the Store is canonical (schemas/README.md §3). **SQLite** 3.54.
 through CMake `FetchContent` (`cmake/GpusolverSqlite.cmake`, SHA-256 pinned, statically linked, public domain;
 no system library, so Windows builds too); implemented in E7b (`v02_e7b.md`).
 
-### 4.7 C2: `tree.edits` (reserved for E8, U9)
+### 4.7 C2: `tree.edits` (W1 contract; implemented by E8, §4.11; for U9)
 
 `tree.edits` in gs.spot/1 (`sizes` trees) is a list of ops applied **in order**, each keyed by a **template
 path** (§4.4; the schema's `template_path` pattern: canonical steps with `D*` for chance steps). Each edit is
@@ -636,10 +686,10 @@ op may carry a free-text `note`):
 
 Rules for E8: an empty list reproduces today's trees bit for bit (gui.md §6.3); an `at` or `action` that does
 not exist is a `check_spot` error at `/tree/edits/<i>/at` or `/tree/edits/<i>/action`; an edit is an engine
-rule, so the normalized spot (and therefore the spot key) keeps the list in its canonical form. **Until E8**
-`check_spot` keeps W0's behaviour: a non-empty list is a warning (`/tree/edits`, "ignored") and the normalized
-spot writes `[]`, so a spot with edits has the key of the same spot without them. The Pio config importer
-reports Pio's per-line edits (`RemovedLines`, `ExtraLines`) as not imported until E8 maps them to these ops.
+rule, so the normalized spot (and therefore the spot key) keeps the list in its canonical form. E8 implements
+these rules (§4.11; `note` is excluded from the normalized spot and the key). The Pio config importer still
+reports Pio's per-line edits (`RemovedLines`, `ExtraLines`) as not imported (`src/spot/pio_config.cpp`); mapping
+them to these ops is a follow-up (ui_layout_plan.md §6).
 
 ### 4.8 C7 additions
 
