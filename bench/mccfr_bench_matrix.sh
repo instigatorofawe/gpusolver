@@ -8,7 +8,11 @@ THREADS=$2
 S=${3:-8}
 W=${4:-2}
 WB=${5:-5}
-run() { echo "== $*"; "$B" "$@"; }
+# Before each run: the load and the busiest other processes, so a contaminated number can be spotted.
+others() {
+  if [ "$(uname)" = Darwin ]; then ps -Ao pcpu,comm -r | sed -n 2,4p; else ps -eo pcpu,args --sort=-pcpu | sed -n 2,4p | cut -c1-100; fi
+}
+run() { echo "== $*"; uptime; others; "$B" "$@"; }
 for t in $THREADS; do
   run --game kuhn2 --threads "$t" --seconds "$S" --warmup "$W"
   run --game leduc --threads "$t" --seconds "$S" --warmup "$W"
