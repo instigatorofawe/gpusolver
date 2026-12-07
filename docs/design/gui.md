@@ -393,98 +393,122 @@ App (one process)
   progress sheet says so ("Opening needs 11.9 GB"), the memory preflight and the registry budget (§3.7)
   apply, and v0.2/v0.3 shrink it (§3.7).
 
-### 2.3 Tab 1: Tree building & calculation
+### 2.3 Tab 1: Postflop Tree Building and Calculations
 
-Three columns, as in Pio: **Spot** (left), **Bet sizes** (centre), **Calculation** (right), with a collapsible
-config-text area under the left two.
+Three columns in the order and placement Pio users know (L3, after the approved layout study §3.3): **Tree
+building parameters** (left, scrolls) with the button row and the exploitability line under it, **Save
+current parameters** over the **Trees** list (centre), and **stop conditions, engine and tree, sparkline and
+log** (right). Labels of controls are the short functional ones (Bet sizes, Raise sizes, Donk sizes, Add
+allin, Don't 3-bet, Build tree, Estimate tree size, Go, Stop, Calculate Results, Betting cap, Starting Pot,
+Effective Stacks, Preview Tree); option sentences and every help text are our own wording.
 
 ```
-+----------------------------------------------------------------------------------------------------------------+
-| (o)(o)(o)  BB vs BTN SRP 100bb - QsJh2h - Edited                                                               |
-| [ Tree building & calculation | Browser ]     [Build tree] [ Go ] [Stop]     it 412 | 0.27% pot | 31.4 s [Balanced v]|
-+-------------------------------+-------------------------------------------------+------------------------------+
-| SPOT                          | BET SIZES   33 = 33% pot  20c chips  3x  e  a   | CALCULATION                  |
-| Template [SRP BB vs BTN 100bb v]                   OOP (BB)        IP (BTN)    |  Backend  [hybrid      v]    |
-| OOP  BB   412.0 combos  31.1% |  FLOP   bet   [33, 75        ] [33, 75        ] |  Profile  [Balanced    v]    |
-| [22+,A2s+,K9s+,Q9s+,J9s+,..]  |         raise [3x            ] [3x            ] |  Threads  [11]               |
-| [Edit...] [Load v] [Save] [<>]|  TURN   bet   [50, 100       ] [50, 100       ] |  Accuracy [0.30] % pot       |
-|  +-------------+              |         raise [3x            ] [3x            ] |           = 0.17 chips       |
-|  | 13x13 prev. |              |         donk  [              ]                  |  Max iter [ 1000 ]           |
-|  +-------------+              |  RIVER  bet   [50, 100, e    ] [50, 100, e    ] |  [x] Isomorphism             |
-| IP   BTN  588.5 combos  44.4% |         raise [3x            ] [3x            ] |                              |
-| [22+,A2+,K2s+,K8o+,Q5s+,...]  |         donk  [              ]                  | TREE                         |
-| [Edit...] [Load v] [Save]     |  [x] Same sizes for both players  [Copy OOP->IP]|  decisions F/T/R 18/162/1.4k |
-|  +-------------+              |                                                 |  boards      1 / 45 / 1,980  |
-|  | 13x13 prev. |              | OPTIONS                                         |  memory      1.72 GB (fp32)  |
-|  +-------------+              |  [x] Add all-in when SPR <= [1.50]              |  available   31.4 GB   OK    |
-| BOARD [Qs][Jh][2h][  ][  ]    |  Force all-in when SPR <= [0.15]                |  GPU buffer  OK              |
-|       [Pick...]  QsJh2h       |  Merge sizes within [0.10]                      |  est. 0.3% in ~9 s (rough)   |
-| POT  [   55 ]                 |  Raise cap  F [3] T [3] R [3]  (- = none)       |                              |
-| STACKS [ 975 ] [ 975 ] SPR 17.7|  v0.2: [ ] Don't 3-bet [ ] Force flop actions  | [sparkline: expl % vs s, log]|
-|                               |        Min bet [  ]c  One size after raise [ ]  | LOG                          |
-|                               |        [Tree editor... ⌥⌘E]                     |  Build tree OK!  1.72 GB     |
-+-------------------------------+-------------------------------------------------+  t=4.1s it=100 1.21% pot    |
-| CONFIG TEXT v  [Copy ⇧⌘C] [Paste ⇧⌘V]   { "schema": "gs.spot/1", "start": {...}, ... } |  stopped: accuracy reached |
-+---------------------------------------------------------------------------------+------------------------------+
++--------------------------------------------------------------+----------------------+---------------------------+
+| Tree building parameters             S3 SRP BB vs BTN - QsJh2h| [Save current param.]| Stop conditions           |
+| [13x13] OOP (BB) 372.0 combos   Edit… Load ▾ Save…           | ▾ Templates          | [x] Stop at [0.3] % of the|
+|         [99-22,AJs-A2s,...                            ]      |    SRP BB vs BTN     |     pot exploitability    |
+| [13x13] IP (BTN) 483.0 combos   Edit… Load ▾ Save…           |    3-bet pot SB vs.. |     = 0.17 chips          |
+|         [22+,A2s+,...                                 ]      |    S3 SRP ... (spot) | [ ] Stop after [  ] sec   |
+| <> Swap  Copy to clipboard  Paste  Copy JSON                 | ▾ <Library/Trees>    | Max iterations [5000]     |
+| Board: [QsJh2h] [Q♠][J♥][2♥][ ][ ]                select…    |    my tree           | Engine and tree           |
+| Starting Pot: [55] 5.5 bb   Effective Stacks: [975]  Clear all|                      | Backend [Hybrid (GPU) v]  |
+| [ ] Load only the betting structure ...   Setting betsizes   |                      | Threads [auto]            |
+| +Flop IP-------+ +Turn IP-------+ +River IP------+           |                      | Profile [Balanced v]      |
+| |Bet sizes  [ ]| |Bet sizes  [ ]| |Bet sizes  [ ]|           |                      | [x] Suit isomorphism      |
+| |Raise sizes[ ]| |Raise sizes[ ]| |Raise sizes[ ]|           |                      | 1.80 GB, fits             |
+| |[ ]Add allin  | |[ ]Add allin  | |[ ]Add allin  |           |                      |  decisions / boards /     |
+| |[ ]Don't 3-bet| |[ ]Don't 3-bet| |[ ]Don't 3-bet|           |                      |  memory / GPU / backend   |
+| [Copy from IP to OOP]    [Copy from OOP to IP]               |                      | [sparkline, log y]        |
+| +Flop OOP------+ +Turn OOP------+ +River OOP-----+           |                      | ▸ Run details             |
+| |Bet / Raise   | |Bet/Donk/Raise| |Bet/Donk/Raise|           |                      | Log      Clear log  Copy  |
+| [Preview Tree] (disabled until U9)                           |                      | +-----------------------+ |
+| All-in threshold [ ] % of the starting stack                 |                      | | Build tree OK!  ...   | |
+| Add allin only below [ ] % of the pot                        |                      | | t= 1.0 s it 124 ...   | |
+| Minimum bet (chips) [ ]                                      |                      | +-----------------------+ |
+| [ ] After an earlier raise, bet only [ ]                     |                      |                           |
+| [ ] After an earlier raise, raise only [ ]                   |                      |                           |
+| [x] Merge sizes that lie within [10] % of each other  how..? |                      |                           |
+| Betting cap: [ ] Limit ... Flop [ ] Turn [ ] River [ ] bets  |                      |                           |
+|              (o) NL: the last raise goes all-in ( ) LHE      |                      |                           |
+| Force flop actions: [ ] Force OOP Bet [ ] Force OOP Check/IP Bet|                   |                           |
+| Extra lines: No extra lines  Edit… (disabled until U9)       |                      |                           |
+| ▸ More (iSolver): big blind, rake, SPR rules, per-seat stacks|                      |                           |
+|--------------------------------------------------------------|                      |                           |
+| [Build tree][Estimate tree size][Go][Stop][Calculate Results]| Click a configuration|                           |
+| Solving: Stop pauses at the next iteration boundary.         | to load it.          |                           |
+| Exploitable for 0.669 % of the pot per hand   it 124 · 1.0 s |                      |                           |
++--------------------------------------------------------------+----------------------+---------------------------+
 ```
+
+**Built from the model.** The seat rows come from the setup's seat list and the street boxes from its streets ×
+seats (one row of boxes per seat, the last to act on top, Copy buttons between the first two rows), so a
+preflop or PLO tab adds rows and boxes without a new layout (TreeState.seats / size-rows,
+apps/isolver/tree_tab.cpp `push_layout`). Boxes of streets before the board's are greyed (not in the tree).
 
 **Field rules**
 - **Ranges.** The text field accepts Pio and postflop-solver syntax with `:w` weights (`AKs:0.5`), which is
   what range.hpp parses. GTO+ bracket weights are **not** accepted in v0.1; they arrive with the paste
-  importer (U6, v0.2). It is parsed live through `gs::api::parse_range` (off the main actor); an error
-  underlines the bad token with the engine's `RangeParseError` message. Combo count and % of 1,326 update
-  live. (As built in S2: the whole field turns red and the message names the token; the caption counts the
-  combos the board leaves live, "412.0 combos (31.1%)" of those, as S1's `range_caption`. A valid text is
-  committed at once, one typing burst being one undo step; an invalid text stays in the field and blocks
-  Build.) **Edit…** opens the range editor sheet (§2.4); **Load ▾** is a folder menu over `Library/Ranges/`
-  (plain Pio-syntax `.txt` files, subfolders as submenus) and **Save** writes one there (v0.1, U3; the
-  library root is a Settings ▸ Files item from v0.1); **<>** swaps OOP and IP.
-- **Board.** Five slots. Typing "QsJh2h" fills them; **Pick…** opens the board picker popover (4×13 Canvas,
-  click order, text field beside it, as Pio offers both [GK]). 3 / 4 / 5 cards = flop / turn / river solve
-  (a river root is checked in E4; small if missing).
-- **Stacks** are per player in the data (suite seam); the HU adapter requires them equal and says so inline.
-- **Sizes.** One field per street × player × kind (bet / raise / donk), comma-separated, as in Pio [Pio S2].
-  Pio syntax is the default: a bare `33` = 33% pot, `20c` chips, `3x` raise multiple, `e` geometric, `a`
-  all-in. The engine syntax (`33%`, `NcMr`, `NeM%`, tree_config.hpp) is accepted too. Each field validates
-  on typing through `parse_sizes` (✓ or the offending element), and its tooltip shows the normalized engine
-  form. Where the meanings differ (an engine raise `Nc` is "raise by N over the call"; Pio's `c` on raises is
-  [GK]), the tooltip says so and the conversion is on the checklist (§2.14 item 12).
-- **Options (decision 3).** v0.1 offers Pio's options with Pio's semantics:
-  - add all-in with Pio's threshold and the all-in threshold as **% of the starting stack**
-    (`allin_threshold_pct_stack`, E4);
-  - merging, raise cap, Don't 3-bet, Force flop actions, Min bet and One size after a raise, as global
-    tree-builder rules (E4b);
-  - the engine's SPR-based thresholds stay available under "Advanced".
-  - **Tree > Copy Config / Paste Config** also reads and writes Pio's tree configuration text (format
-    confirmed from public examples in W0). Anything that cannot be mapped is reported line by line, never
-    silently dropped.
-  - Per-node add/remove line (the tree editor) stays in v0.2 (E8).
-- **Rake (decision 4).** Rake % and cap fields (E15): % defaults to 0, the cap defaults to empty = no cap
-  (`cap: null`). A cap of 0 means no rake at all (postflop-solver's rule), so `check_spot` warns when
-  % > 0 and cap = 0 (schemas/diagnostics.md). With rake, Accuracy uses postflop-solver's raked
-  exploitability definition, which differs from the zero-sum (BR0 + BR1) / 2.
-- **Calculation.** Accuracy = stop target in % of the starting pot with the chips equivalent shown. Max iter
-  is a safety stop. Profile (§3.6) sets the default thread count. `hybrid` is greyed with the reason in a
-  tooltip when Metal is unavailable or the arena exceeds `maxBufferLength`.
-- **Tree block** (Pio's memory feedback while editing [Pio S7][Pio S17]): `estimate()` runs on every valid
-  edit, debounced 150 ms, off the main actor: decisions and boards per street, fp32 memory, available RAM
-  (`host_statistics64`), the GPU buffer check, and a rough time to target (iterations-to-target model ×
-  measured ms/iteration; shown only once a model exists). Red when memory > 70% of available or over the
-  GPU limit for `hybrid`. As built (S2, `present_estimate`), with the hybrid backend selected:
-  - **GPU buffer** (Metal: the arena against `maxBufferLength`) or, on a resident device (CUDA), **GPU
-    memory**: the share of river boards the GPU will hold and its device memory against the free memory,
-    "90% of the river boards, 180.0 MB of 11.00 GB free" (the engine's `gpu` details, eng_followups.md §1);
-  - **backend**: what will run, "hybrid (CPU + Apple M4 Pro)", or "cpu" when there is no GPU, the arena
-    exceeds it, no river board fits, or the automatic rule picks cpu (the reason is in the estimate's notes).
-  - No time-to-target line yet: the engine's `est_ms_per_iteration` is 0, and the row appears once it is set.
-- **Config text** shows the normalized `gs.spot/1` JSON, read-only; Copy / Paste go through the clipboard,
-  Pio's config-sharing habit [Pio S7][Pio S18]; Paste replaces the setup with undo. As built (S2): no text
-  area; **Copy JSON** copies the spot as written (Pio-syntax sizes kept, not the normalized form, which
-  would switch the setup's syntax when pasted back), **Copy Pio** is Tree ▸ Copy Config, and **Paste**
-  takes gs.spot/1, gs.spotdoc/1 or Pio's tree configuration text in one undo step, logging every importer
-  note.
-- **Templates** (as built, S2): a Template combo plus **Use**, since a template replaces the setup. Built-in
-  setups keep the current board and rake; spot files (bundled examples, Library/Trees) replace everything.
+  importer (U6, v0.2). It is parsed live through `gs::api::parse_range`; an invalid text turns the field red,
+  the message names the token, the document keeps its range and Build is blocked. The caption counts the
+  combos the board leaves live ("412.0 combos (31.1%)"); one typing burst is one undo step. The 13×13
+  thumbnail and **Edit…** open the range editor sheet (§2.4); **Load ▾** lists `Library/Ranges/` (plain
+  Pio-syntax `.txt`, subfolders as folders), **Save…** writes one there (asking before it replaces a file);
+  **<> Swap** exchanges the two ranges.
+- **Board.** A text field ("QsJh2h") beside the five slots; **select…** (or a click on a slot) opens the board
+  picker (4×13 cards, click order, text field). 3 / 4 / 5 cards = flop / turn / river solve.
+- **Starting Pot, Effective Stacks.** Effective Stacks is the smaller stack and sets every seat's stack; when
+  the seats' stacks differ its caption says so and the per-seat fields are under More (iSolver).
+- **Clear all** empties every bet, raise and donk size box (one undo step). **Load only the betting structure**
+  makes a click in the Trees list (and a pasted spot) replace only the tree: ranges, board, pot and stacks stay.
+- **Sizes.** One field per street × seat × kind (Bet sizes, Raise sizes, Donk sizes on OOP's turn and river),
+  comma-separated. Pio syntax: a bare `33` = 33% pot, `20c` chips, `3x` raise multiple, `e` geometric, `a`
+  all-in; the engine syntax (`33%`, `NcMr`, `NeM%`) is still read when typed. Each field validates as it is
+  typed through `parse_sizes`; its tooltip shows the engine form and the syntax help; **Setting betsizes**
+  opens the same help as a sheet. There is no "same sizes" mirroring and no syntax switch: each box is its
+  own, and **Copy from IP to OOP** / **Copy from OOP to IP** copy a whole row in one undo step.
+- **Per-box flags.** **Add allin** in every box, **Don't 3-bet** in the boxes of the player who acts last
+  (IP), stored per entry (`tree.sizes.<street>[].add_allin / dont_3bet`) against the global defaults.
+- **Options** (in this order, our wording):
+  - *All-in threshold* in % of the starting stack (`allin_threshold_pct_stack`);
+  - *Add allin only below* N % of the pot (`add_allin.max_pot_pct`);
+  - *Minimum bet* in chips (`min_bet`);
+  - *After an earlier raise, bet only* / *raise only* a formula, each with its checkbox
+    (`one_size_after_raise.bet / raise`);
+  - *Merge sizes that lie within* N % of each other (`merging` = N / 100), with **how does it work?**;
+  - **Betting cap**: a checkbox, the number of bets per street (Flop / Turn / River; N bets = `raise_cap`
+    N − 1, empty = unlimited) and NL (the last raise goes all-in) or LHE (after the last bet only a call;
+    `cap_mode limit`);
+  - **Force flop actions**: Force OOP Bet / Force OOP Check / IP Bet, at most one on (`force_flop`; greyed
+    when the tree starts after the flop);
+  - **Extra lines**: the count of the per-node edits the spot carries (E8: "2 added, 1 removed"); **Edit…**
+    and **Preview Tree** are disabled with a tooltip until the tree editor (U9).
+  - A checkbox turned off keeps its text (greyed) and writes the off value; on again restores it.
+- **More (iSolver)** (collapsed): Big blind, Rake % and cap (E15; a cap of 0 = no rake, `check_spot` warns
+  when % > 0 and cap = 0), Add all-in SPR and Force all-in SPR (the engine's rules), and each seat's stack.
+- **Stop conditions.** *Stop at* N % of the pot exploitability (the chips equivalent under it; off = no
+  accuracy stop), *Stop after* N seconds (`targets.max_seconds`), Max iterations. They are the document's
+  targets block, taken by the next Go.
+- **Engine and tree.** Backend, Threads, Profile (§3.6), Suit isomorphism (chosen at Build), then the live
+  estimate (Pio's memory feedback while editing): `estimate()` runs on every valid edit, debounced 150 ms, on
+  a worker: decisions and boards per street, fp32 memory, available RAM, the GPU check and the backend that
+  will run. Red when memory > 70% of available or over the GPU limit for `hybrid`. As built (S2,
+  `present_estimate`), with hybrid selected: **GPU buffer** (Metal: the arena against `maxBufferLength`) or,
+  on a resident device (CUDA), **GPU memory** ("90% of the river boards, 180.0 MB of 11.00 GB free"); and
+  **backend** ("hybrid (CPU + Apple M4 Pro)", or "cpu" with the reason in the notes). No time-to-target
+  line yet (the engine's `est_ms_per_iteration` is 0). **Estimate tree size** shows the same as a sheet.
+- **Buttons.** Build tree / Go / Stop as the menu commands; **Calculate Results** is View ▸ Refresh (⇧⌘R: the
+  EVs, equities and exploitability of the current strategies, enabled whenever a solution exists). Under
+  them the job's state sentence and, once measured, the large **exploitability line** ("Exploitable for
+  0.251 % of the pot per hand", with iteration, time and stop reason).
+- **Trees list.** **Save current parameters** writes the setup to `Library/Trees/<name>.ispot` (subfolders
+  with `/`, asks before replacing; the solution and view state are not saved). The list shows a
+  **Templates** folder (the built-in setups, which keep the current board and rake, and the bundled spot
+  files) and the library's Trees folder (`.ispot`, and Pio tree configuration `.txt` files read by the
+  importer). A click loads one in one undo step ("Load Tree Configuration", or "Load Betting Structure").
+- **Clipboard.** **Copy to clipboard** is Tree ▸ Copy Config (Pio's tree configuration text), **Copy JSON**
+  copies the spot as written, **Paste** takes gs.spot/1, gs.spotdoc/1 or a tree configuration text in one
+  undo step, logging every importer note.
+- **Log.** The window's log (the same lines as Copy Log), with Clear log and Copy, in the right column.
 
 **Calculation state machine** (`JobModel`, mirroring the engine's `JobState`; contract C8/C1, D34):
 
@@ -524,9 +548,9 @@ Stopped: required accuracy reached.
 Results: 10.9 s | EV OOP 24.60 | EV IP 30.40 | MES OOP 24.77 | MES IP 30.55 | exploitable for 0.163 chips (0.30% pot)
 ```
 
-Above the log, a **stats block** (iteration, elapsed, it/s, exploitability in % pot and chips with the
-iteration it was measured at, ETA, memory, backend, threads, profile) and a **sparkline** (Swift Charts,
-exploitability % pot vs seconds, log y axis, dashed target line). MES is `best_response_values()` + starting pot / 2
+Above the log, the **sparkline** (exploitability % pot vs seconds, log y axis, the target line) and the
+collapsed **Run details** (iteration, elapsed, it/s, exploitability in % pot and chips with the iteration it
+was measured at, ETA, memory, backend, threads, profile). MES is `best_response_values()` + starting pot / 2
 (the pot-share convention of the EVs, nodeview.md §5), shown at stop. While the Browser tab is showing, a compact readout and Go/Stop stay in the toolbar.
 
 ### 2.4 Range editor (sheet; v0.1 core, v0.2 full)
