@@ -1,6 +1,9 @@
 #include "app/range_sheet.hpp"
 
 #include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 #include "gpusolver/api/poker.hpp"
 
@@ -69,6 +72,57 @@ bool RangeSheet::brush_preset(int index) {
   if (!w) return false;
   brush_ = *w;
   return true;
+}
+
+void RangeSheet::step_brush(int direction) {
+  const float w = brush_ + 0.05f * float(direction > 0 ? 1 : direction < 0 ? -1 : 0);
+  brush_ = clamp_weight(std::round(w * 100.0f) / 100.0f);
+}
+
+bool RangeSheet::set_brush_text(const std::string& text) {
+  std::string t = text;
+  while (!t.empty() && std::isspace(static_cast<unsigned char>(t.back()))) t.pop_back();
+  bool percent = !t.empty() && t.back() == '%';
+  if (percent) t.pop_back();
+  const char* begin = t.c_str();
+  while (*begin && std::isspace(static_cast<unsigned char>(*begin))) ++begin;
+  char* end = nullptr;
+  const float v = std::strtof(begin, &end);
+  while (end && *end && std::isspace(static_cast<unsigned char>(*end))) ++end;
+  if (end == begin || !end || *end != '\0' || !std::isfinite(v)) return false;
+  if (v > 1.0f) percent = true;  // "50" = 50 %
+  set_brush(std::round((percent ? v / 100.0f : v) * 100.0f) / 100.0f);
+  return true;
+}
+
+std::string RangeSheet::brush_field_text() const {
+  char buf[16];
+  std::snprintf(buf, sizeof buf, "%.2f", double(brush_));
+  std::string s = buf;
+  while (s.back() == '0') s.pop_back();
+  if (s.back() == '.') s.pop_back();
+  return s;
+}
+
+std::vector<RangeSheet::Menu> RangeSheet::menus() const {
+  const auto later = [](const std::string& title) { return MenuItem{title + " (v0.2)", "", false, false}; };
+  return {
+      {"File", {{"Save Current Range…", "sheet.save"}, {"Show Ranges Folder", "sheet.ranges_folder"}}},
+      {"Copy / Paste", {{"Copy Range", "sheet.copy"}, {"Paste Range", "sheet.paste"}}},
+      {"Preflop orders",
+       {later("Save Current Preflop Order"), later("Copy Current Preflop Order"), later("Paste Preflop Order"),
+        later("Reset to Default")}},
+      {"Selection",
+       {{"Select All", "sheet.all"},
+        {"Select None", "sheet.clear"},
+        {"Invert", "sheet.invert"},
+        {"Undo", "sheet.undo", can_undo()},
+        {"Redo", "sheet.redo", can_redo()}}},
+      {"View", {{"Weights in Cells", "sheet.weights", true, show_weights_}}},
+      {"Range Arithmetic",
+       {later("Add the Clipboard Range (+)"), later("Subtract the Clipboard Range (−)"), later("Maximum of Both"),
+        later("Minimum of Both")}},
+  };
 }
 
 FieldCheck RangeSheet::set_text(const std::string& text) {

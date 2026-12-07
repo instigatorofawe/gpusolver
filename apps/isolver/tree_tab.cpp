@@ -88,6 +88,7 @@ TreeTabController::TreeTabController(App& app, gs::app::Workspace& ws, DocumentW
   fields_ = vec<TreeFieldData>();
   load_nodes_ = vec<TreeRangeNode>();
   sheet_tiles_ = vec<TreeComboTile>();
+  sheet_menus_ = vec<SheetMenu>();
   est_rows_ = vec<TreeEstimateRow>();
   est_warnings_ = vec<slint::SharedString>();
   notes_ = vec<slint::SharedString>();
@@ -154,6 +155,7 @@ void TreeTabController::bind() {
   g.set_fields(fields_);
   g.set_load_nodes(load_nodes_);
   g.set_sheet_tiles(sheet_tiles_);
+  g.set_sheet_menus(sheet_menus_);
   g.set_est_rows(est_rows_);
   g.set_est_warnings(est_warnings_);
   g.set_notes(notes_);
@@ -161,7 +163,6 @@ void TreeTabController::bind() {
   g.set_picker_cards(picker_.cards);
   g.set_picker_descriptions(picker_.descriptions);
   g.set_picker_suit_colors(picker_.suit_colors);
-  g.set_picker_header_colors(picker_.header_suit_colors);
   g.set_suit_colors(board_.suit_colors);
   g.set_seats(seats_);
   g.set_size_rows(size_rows_);
@@ -333,6 +334,16 @@ void TreeTabController::bind() {
     model_->sheet()->set_brush(w);
     push_sheet();
   });
+  g.on_sheet_brush_step([this, live](int direction) {
+    if (!live() || !model_->sheet()) return;
+    model_->sheet()->step_brush(direction);
+    push_sheet();
+  });
+  g.on_sheet_brush_typed([this, live](slint::SharedString t) {
+    if (!live() || !model_->sheet()) return;
+    model_->sheet()->set_brush_text(std::string(t));
+    push_sheet();
+  });
   g.on_sheet_text_edited([this, live](slint::SharedString t) {
     if (!live() || !model_->sheet()) return;
     model_->sheet()->set_text(std::string(t));
@@ -452,6 +463,10 @@ void TreeTabController::action(const std::string& id) {
       status("Load Range: " + check.message);
     }
     model_->touch();
+  } else if (id == "sheet.weights") {  // View ▸ Weights in Cells
+    if (auto* s = model_->sheet()) s->toggle_show_weights();
+    push_sheet();
+    return;
   } else if (id == "sheet.ranges_folder") {
     if (host_.command) host_.command("file.ranges_folder");
     return;
@@ -823,7 +838,9 @@ void TreeTabController::push_sheet() {
   g.set_sheet_grid(grid_data(sheet_grid_));
   g.set_sheet_title(ss(s->title()));
   g.set_sheet_brush(s->brush());
-  g.set_sheet_brush_text(ss(NumberFormat::percent(s->brush(), 0)));
+  g.set_sheet_brush_text(ss(s->brush_field_text()));
+  g.set_sheet_show_weights(s->show_weights());
+  push_sheet_menus(*s);
   g.set_sheet_can_undo(s->can_undo());
   g.set_sheet_can_redo(s->can_redo());
   const std::string ok_error = model_->sheet_error();  // OK refused (e.g. "empty range")
@@ -837,6 +854,25 @@ void TreeTabController::push_sheet() {
     g.set_sheet_text(ss(s->text()));
     g.set_sheet_text_rev(++sheet_text_rev_);
   }
+}
+
+// L4: the editor's pull-down menus from the app core (rebuilt only when a title or state changes).
+void TreeTabController::push_sheet_menus(const gs::app::RangeSheet& s) {
+  const auto menus = s.menus();
+  std::string key;
+  for (const auto& m : menus) {
+    key += m.title + "\n";
+    for (const auto& it : m.items) key += it.title + "\t" + it.id + char('0' + it.enabled) + char('0' + it.checked) + "\n";
+  }
+  if (key == sheet_menus_key_) return;
+  sheet_menus_key_ = key;
+  std::vector<SheetMenu> v;
+  for (const auto& m : menus) {
+    std::vector<SheetMenuItem> items;
+    for (const auto& it : m.items) items.push_back({ss(it.title), ss(it.id), it.enabled, it.checked});
+    v.push_back({ss(m.title), std::make_shared<slint::VectorModel<SheetMenuItem>>(std::move(items))});
+  }
+  sheet_menus_->set_vector(std::move(v));
 }
 
 // L4: the combo tiles of the hovered class (the editor's 2x2 tiles; read-only until U6 makes them editable).

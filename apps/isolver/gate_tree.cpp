@@ -38,7 +38,8 @@ enum Probe : int {
   kLoadList = 24, kSaveName = 29, kSaveButton = 31,
   // L4: the range editor frame (RangeSheet.probe 16–34, appended).
   kSheetRanges = 33, kSheetSaveCurrent = 36, kSheetFromClip = 38, kSheetAll = 40, kSheetMenuSelect = 42,
-  kSheetTiles = 44, kSheetWeightPlus = 46, kSheetMenuView = 48, kSheetMenuItem = 50,
+  kSheetTiles = 44, kSheetWeightPlus = 46, kSheetMenuView = 48, kSheetMenuItem = 50, kSheetMenuRowH = 52,
+  kSheetMenuCopy = 53,
   // setup fields (src/app/spot_setup.cpp setup_fields())
   kOopField = F(0), kIpField = F(1), kBoardField = F(2), kPotField = F(3), kTurnOopBet = F(13),
   kAccuracy = F(35), kMaxIter = F(36), kCapFlop = F(38), kMaxSeconds = F(42),
@@ -109,6 +110,7 @@ struct State {
   bool was_dark = false;  // the theme before the L3 screenshots (restored after the last pair)
   bool l4_was_dark = false;  // the theme before the L4 range editor and overlay screenshots
   float l4_brush = 0;
+  float l4_menu_x = -1;  // the open View ▾ menu's x, before a click on Copy / Paste ▾ switches menus
   std::string l4_copied;
   std::string saved_range;
   bool gone_reported = false;
@@ -863,7 +865,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
       return true;
     }
     shot(win(), "l4_range_editor_menu_light.png");
-    click(win(), probe(kSheetMenuItem), probe(kSheetMenuItem + 1) + 20);  // the second item (Size.row-h)
+    click(win(), probe(kSheetMenuItem), probe(kSheetMenuItem + 1) + probe(kSheetMenuRowH));  // the second item
     return true;
   });
   add("l4-sheet-menu-check", [=] {
@@ -958,7 +960,35 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
            "Save current range -> 'gate/l4 editor' holds the editor's range (" +
                (text ? std::to_string(text->size()) + " characters" : std::string("missing")) + "), the editor stays open");
     st->l4_copied = sheet ? sheet->result() : "";
-    tree().invoke_action("sheet.copy");  // Copy / Paste ▾ ▸ Copy Range (the menu's pointer path: Selection above)
+    at(kSheetMenuView);  // open View ▾; one click on Copy / Paste ▾ then switches menus
+    return true;
+  });
+  add("l4-sheet-menu-switch", [=] {
+    if (!alive()) return true;
+    if (probe(kSheetMenuItem) < 0) {
+      if (waited() < 3) return false;
+      record("l4-sheet-menu-switch", false, "View ▾ did not open");
+      return true;
+    }
+    st->l4_menu_x = probe(kSheetMenuItem);
+    at(kSheetMenuCopy);
+    return true;
+  });
+  add("l4-sheet-copy-item", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
+    const bool switched = probe(kSheetMenuItem) >= 0 && std::abs(probe(kSheetMenuItem) - st->l4_menu_x) > 1;
+    record("l4-sheet-menu-switch", switched,
+           std::string("View ▾ open, one click on Copy / Paste ▾ -> ") +
+               (switched ? "Copy / Paste ▾ open" : probe(kSheetMenuItem) < 0 ? "every menu closed" : "View ▾ still open"));
+    if (switched) click(win(), probe(kSheetMenuItem), probe(kSheetMenuItem + 1));  // Copy Range, by pointer
+    else tree().invoke_action("sheet.copy");                                       // keep the next steps going
+    return true;
+  });
+  add("l4-sheet-copied", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
+    st->ok = probe(kSheetMenuItem) < 0;  // the choice closed the menu
     at(kSheetGrid + 12);                 // Select: None
     return true;
   });
@@ -966,7 +996,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     if (waited() < 1) return false;
     auto* sheet = st->T->tree_tab()->model().sheet();
-    st->ok = sheet && sheet->result().empty();
+    st->ok = st->ok && sheet && sheet->result().empty();
     events->clear();
     at(kSheetFromClip);
     return true;
@@ -978,7 +1008,8 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     record("l4-sheet-clipboard",
            st->ok && sheet && saw("tree-sheet-paste:ok") && api_same_range(sheet->result(), st->l4_copied) &&
                std::string(tree().get_sheet_text()) == sheet->result(),
-           "Copy Range, None, From clipboard -> the copied range back ('" + st->l4_copied.substr(0, 24) + "…')");
+           "Copy / Paste ▾ ▸ Copy Range (pointer), None, From clipboard -> the copied range back ('" +
+               st->l4_copied.substr(0, 24) + "…')");
     at(kSheetGrid + 14);  // Cancel
     return true;
   });

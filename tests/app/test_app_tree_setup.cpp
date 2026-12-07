@@ -460,6 +460,45 @@ TEST(app_tree_range_sheet_l4_select_all_and_tiles) {
   CHECK(s.undo() && api::parse_range(s.result()).combos < 10);
 }
 
+// L4: the weight field's − / + and typed text, and the editor's menus (from the app core, not the view).
+TEST(app_tree_range_sheet_l4_weight_field_and_menus) {
+  RangeSheet s(0, "Range: OOP (BB)", "AA", board_mask(*parse_board_text("QsJh2h")));
+  s.set_brush(0.5f);
+  s.step_brush(1);
+  CHECK_NEAR(s.brush(), 0.55, 1e-6);
+  CHECK(s.brush_field_text() == "0.55");
+  s.set_brush(0.98f);
+  s.step_brush(1);
+  CHECK_NEAR(s.brush(), 1.0, 1e-6);  // clamped
+  CHECK(s.brush_field_text() == "1");
+  s.set_brush(0.02f);
+  s.step_brush(-1);
+  CHECK_NEAR(s.brush(), 0.0, 1e-6);
+  CHECK(s.brush_field_text() == "0");
+  CHECK(s.set_brush_text("0.3") && std::abs(s.brush() - 0.3f) < 1e-6f);
+  CHECK(s.set_brush_text(" 50 ") && std::abs(s.brush() - 0.5f) < 1e-6f);  // above 1: a percentage
+  CHECK(s.set_brush_text("75%") && std::abs(s.brush() - 0.75f) < 1e-6f);
+  CHECK(s.set_brush_text("1") && std::abs(s.brush() - 1.0f) < 1e-6f);
+  CHECK(s.set_brush_text("250") && std::abs(s.brush() - 1.0f) < 1e-6f);  // clamped
+  CHECK(!s.set_brush_text("abc") && !s.set_brush_text("") && !s.set_brush_text("0.5x"));
+  CHECK(std::abs(s.brush() - 1.0f) < 1e-6f);  // unchanged by invalid text
+  const auto menus = s.menus();
+  CHECK_EQ(menus.size(), size_t(6));
+  CHECK(menus[0].title == "File" && menus[1].title == "Copy / Paste" && menus[2].title == "Preflop orders" &&
+        menus[3].title == "Selection" && menus[4].title == "View" && menus[5].title == "Range Arithmetic");
+  for (const auto& m : menus)
+    for (const auto& it : m.items) {
+      CHECK(it.title.find("(U") == std::string::npos);  // no package codes in user-visible text
+      if (it.id.empty()) CHECK(!it.enabled && it.title.ends_with(" (v0.2)"));  // a later package's item
+    }
+  CHECK(menus[3].items[3].id == "sheet.undo" && !menus[3].items[3].enabled);  // nothing to undo yet
+  CHECK(menus[4].items[0].id == "sheet.weights" && menus[4].items[0].checked && s.show_weights());
+  CHECK(s.select_all());
+  s.toggle_show_weights();
+  const auto after = s.menus();
+  CHECK(after[3].items[3].enabled && !after[4].items[0].checked && !s.show_weights());
+}
+
 // L3: the Pio-familiar tree tab's fields and flags over the same spot.
 TEST(app_tree_setup_l3_fields) {
   const SpotSetup s = default_setup();

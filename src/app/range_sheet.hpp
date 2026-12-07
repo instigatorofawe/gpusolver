@@ -40,6 +40,12 @@ class RangeSheet {
   float brush() const { return brush_; }
   void set_brush(float w);
   bool brush_preset(int index);  // keys 0-4: 0 / 25 / 50 / 75 / 100 %
+  // L4: the "Weight for selection" field. step_brush(±1) is its − / +: 0.05 steps, kept on the hundredths
+  // and in 0..1. set_brush_text takes what the user typed: a weight 0..1 ("0.5"), or a percentage above 1
+  // ("50", "50%"); a text that is not a number changes nothing and returns false.
+  void step_brush(int direction);
+  bool set_brush_text(const std::string& text);
+  std::string brush_field_text() const;  // what the field shows: "1", "0.55", "0"
 
   // ---- The text box. set_text parses live: a valid text replaces the weights (the grid follows); one
   // typing burst is one undo step (end_text closes it, as does any other edit).
@@ -68,6 +74,24 @@ class RangeSheet {
   std::vector<ComboTile> combo_tiles(int cls) const;
   // Cards per hand in this editor's hand space (2: hold'em); the frame shows one suit-toggle row per card.
   int hand_cards() const { return 2; }
+
+  // ---- L4: the editor's pull-down menus in the reference product's order (File, Copy / Paste, Preflop
+  // orders, Selection, View, Range Arithmetic). `id` is a TreeTab action ("sheet.*"); items of a later
+  // package are disabled, their title carrying the version. The frame draws the menus it is given.
+  struct MenuItem {
+    std::string title;
+    std::string id;
+    bool enabled = true;
+    bool checked = false;
+  };
+  struct Menu {
+    std::string title;
+    std::vector<MenuItem> items;
+  };
+  std::vector<Menu> menus() const;
+  // View ▸ Weights in Cells: the weight number in each in-range cell (on when the editor opens).
+  bool show_weights() const { return show_weights_; }
+  void toggle_show_weights() { show_weights_ = !show_weights_; }
   bool undo();
   bool redo();
   bool can_undo() const { return undo_.can_undo(); }
@@ -88,6 +112,7 @@ class RangeSheet {
   CardMask board_;
   std::vector<float> weights_, opened_;
   float brush_ = 1.0f;
+  bool show_weights_ = true;
   RangeStroke stroke_;
   UndoStack undo_;
   std::string text_;

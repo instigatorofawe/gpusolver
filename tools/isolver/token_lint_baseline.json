@@ -91,7 +91,7 @@
       "layout_px": 3
     },
     "apps/isolver/ui/tree/tree_overlays.slint": {
-      "layout_px": 52
+      "layout_px": 1
     }
   }
 }

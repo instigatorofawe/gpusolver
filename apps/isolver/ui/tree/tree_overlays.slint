@@ -19,9 +19,14 @@ import {
 } from "../tokens/tokens.slint";
 import { RangeGrid } from "../components/range_grid.slint";
 import { CardPicker } from "../components/card_picker.slint";
-import { TreeState, TreeComboTile } from "tree_state.slint";
+import { TreeState, TreeComboTile, SheetMenuItem } from "tree_state.slint";
 
 // The dimmed window behind a sheet; it takes the clicks of the tab underneath.
+// The gate's probes report logical px as plain numbers (the only px literal of this file).
+global Probe {
+    public pure function px(l: length) -> float { return l / 1px; }
+}
+
 component Backdrop inherits Rectangle {
     background: Surface.scrim;
     TouchArea { }
@@ -37,14 +42,6 @@ component Panel inherits Rectangle {
 }
 
 // ---- Range editor pieces -------------------------------------------------------------------------------------
-
-// One item of a pull-down menu of the editor ("" title = a separator).
-struct SheetMenuItem {
-    title: string,
-    id: string,         // a TreeState action, or "view.*" handled by the sheet itself
-    enabled: bool,
-    checked: bool,
-}
 
 // A pull-down button of the editor's menu row (the reference product's dialog menu bar).
 component MenuButton inherits Rectangle {
@@ -129,29 +126,31 @@ export component RangeSheet inherits Backdrop {
     // undo x, y, ok x, y, text x, y, clear (Select None) x, y, cancel x, y]; L4: [16 Ranges list x, 17 its
     // first row's y, 18 row height, 19–20 Save current range, 21–22 From clipboard, 23–24 Select All,
     // 25–26 the Selection menu button, 27–28 the tiles' top-left, 29–30 the weight's +, 31–32 the View menu
-    // button, 33–34 the open menu's first item (−1 when closed)].
+    // button, 33–34 the open menu's first item (−1 when closed), 35 a menu item's height, 36–37 the Copy /
+    // Paste menu button].
     out property <[float]> probe: [
-        grid.absolute-position.x / 1px, grid.absolute-position.y / 1px, grid.width / 1px, grid.height / 1px,
-        (invert.absolute-position.x + invert.width / 2) / 1px, (invert.absolute-position.y + invert.height / 2) / 1px,
-        (undo.absolute-position.x + undo.width / 2) / 1px, (undo.absolute-position.y + undo.height / 2) / 1px,
-        (ok.absolute-position.x + ok.width / 2) / 1px, (ok.absolute-position.y + ok.height / 2) / 1px,
-        (te.absolute-position.x + te.width / 2) / 1px, (te.absolute-position.y + te.height / 2) / 1px,
-        (clear.absolute-position.x + clear.width / 2) / 1px, (clear.absolute-position.y + clear.height / 2) / 1px,
-        (cancel.absolute-position.x + cancel.width / 2) / 1px, (cancel.absolute-position.y + cancel.height / 2) / 1px,
-        ranges.absolute-position.x / 1px, ranges.absolute-position.y / 1px, Size.control-h / 1px,
-        (save-current.absolute-position.x + save-current.width / 2) / 1px, (save-current.absolute-position.y + save-current.height / 2) / 1px,
-        (from-clip.absolute-position.x + from-clip.width / 2) / 1px, (from-clip.absolute-position.y + from-clip.height / 2) / 1px,
-        (select-all.absolute-position.x + select-all.width / 2) / 1px, (select-all.absolute-position.y + select-all.height / 2) / 1px,
-        (m-select.absolute-position.x + m-select.width / 2) / 1px, (m-select.absolute-position.y + m-select.height / 2) / 1px,
-        tiles.absolute-position.x / 1px, tiles.absolute-position.y / 1px,
-        (w-plus.absolute-position.x + w-plus.width / 2) / 1px, (w-plus.absolute-position.y + w-plus.height / 2) / 1px,
-        (m-view.absolute-position.x + m-view.width / 2) / 1px, (m-view.absolute-position.y + m-view.height / 2) / 1px,
-        open-menu >= 0 ? (dropdown.absolute-position.x + dropdown.width / 2) / 1px : -1,
-        open-menu >= 0 ? (dropdown.absolute-position.y + Space.xs + Size.row-h / 2) / 1px : -1];
+        Probe.px(grid.absolute-position.x), Probe.px(grid.absolute-position.y), Probe.px(grid.width), Probe.px(grid.height),
+        Probe.px(invert.absolute-position.x + invert.width / 2), Probe.px(invert.absolute-position.y + invert.height / 2),
+        Probe.px(undo.absolute-position.x + undo.width / 2), Probe.px(undo.absolute-position.y + undo.height / 2),
+        Probe.px(ok.absolute-position.x + ok.width / 2), Probe.px(ok.absolute-position.y + ok.height / 2),
+        Probe.px(te.absolute-position.x + te.width / 2), Probe.px(te.absolute-position.y + te.height / 2),
+        Probe.px(clear.absolute-position.x + clear.width / 2), Probe.px(clear.absolute-position.y + clear.height / 2),
+        Probe.px(cancel.absolute-position.x + cancel.width / 2), Probe.px(cancel.absolute-position.y + cancel.height / 2),
+        Probe.px(ranges.absolute-position.x), Probe.px(ranges.absolute-position.y), Probe.px(Size.control-h),
+        Probe.px(save-current.absolute-position.x + save-current.width / 2), Probe.px(save-current.absolute-position.y + save-current.height / 2),
+        Probe.px(from-clip.absolute-position.x + from-clip.width / 2), Probe.px(from-clip.absolute-position.y + from-clip.height / 2),
+        Probe.px(select-all.absolute-position.x + select-all.width / 2), Probe.px(select-all.absolute-position.y + select-all.height / 2),
+        Probe.px(m-select.absolute-position.x + m-select.width / 2), Probe.px(m-select.absolute-position.y + m-select.height / 2),
+        Probe.px(tiles.absolute-position.x), Probe.px(tiles.absolute-position.y),
+        Probe.px(w-plus.absolute-position.x + w-plus.width / 2), Probe.px(w-plus.absolute-position.y + w-plus.height / 2),
+        Probe.px(m-view.absolute-position.x + m-view.width / 2), Probe.px(m-view.absolute-position.y + m-view.height / 2),
+        open-menu >= 0 ? Probe.px(dropdown.absolute-position.x + dropdown.width / 2) : -1,
+        open-menu >= 0 ? Probe.px(dropdown.absolute-position.y + Space.xs + Size.row-h / 2) : -1,
+        Probe.px(Size.row-h),
+        Probe.px(m-copy.absolute-position.x + m-copy.width / 2), Probe.px(m-copy.absolute-position.y + m-copy.height / 2)];
     visible: TreeState.sheet-open;
 
-    // Local view options (the View ▾ menu) and the open pull-down (-1 = none).
-    in-out property <bool> show-weights: true;
+    // The open pull-down (-1 = none).
     in-out property <int> open-menu: -1;
     private property <int> tile-page: 0;
     private property <int> tile-pages: Math.max(1, Math.ceil(TreeState.sheet-tiles.length / 4));
@@ -171,48 +170,25 @@ export component RangeSheet inherits Backdrop {
     // The tiles follow the hovered class; leaving the grid keeps the last one (to read its tiles).
     private property <int> hovered: grid.hovered-cell;
     changed hovered => { if (hovered >= 0) { TreeState.sheet-hovered(hovered); } }
-    // The weight field shows the brush unless the user is typing in it.
+    // The weight field shows the brush (the app core's text) unless the user is typing in it.
     private property <float> brush: TreeState.sheet-brush;
-    changed brush => {
-        slider.value = brush * 100;
-        if (!wfield.has-focus) { wfield.text = root.weight-text(brush); }
-    }
-    pure function weight-text(w: float) -> string { return Math.round(w * 100) / 100; }
-    function set-weight(w: float) { TreeState.sheet-brush-changed(Math.clamp(Math.round(w * 100) / 100, 0, 1)); }
+    changed brush => { slider.value = brush * 100; }
+    private property <string> brush-text: TreeState.sheet-brush-text;
+    changed brush-text => { if (!wfield.has-focus) { wfield.text = brush-text; } }
 
-    // The pull-down menus (the reference product's dialog menu: File, Copy / Paste, Preflop orders, Selection,
-    // View, Range Arithmetic). Disabled items come with the range editor package (U6).
-    private property <[[SheetMenuItem]]> menus: [
-        [{ title: "Save Current Range…", id: "sheet.save", enabled: true },
-         { title: "Show Ranges Folder", id: "sheet.ranges_folder", enabled: true }],
-        [{ title: "Copy Range", id: "sheet.copy", enabled: true },
-         { title: "Paste Range", id: "sheet.paste", enabled: true }],
-        [{ title: "Save Current Preflop Order (U6)", id: "", enabled: false },
-         { title: "Copy Current Preflop Order (U6)", id: "", enabled: false },
-         { title: "Paste Preflop Order (U6)", id: "", enabled: false },
-         { title: "Reset to Default (U6)", id: "", enabled: false }],
-        [{ title: "Select All", id: "sheet.all", enabled: true },
-         { title: "Select None", id: "sheet.clear", enabled: true },
-         { title: "Invert", id: "sheet.invert", enabled: true },
-         { title: "Undo", id: "sheet.undo", enabled: TreeState.sheet-can-undo },
-         { title: "Redo", id: "sheet.redo", enabled: TreeState.sheet-can-redo }],
-        [{ title: "Weights in Cells", id: "view.weights", enabled: true, checked: root.show-weights }],
-        [{ title: "Add the Clipboard Range (+) (U6)", id: "", enabled: false },
-         { title: "Subtract the Clipboard Range (−) (U6)", id: "", enabled: false },
-         { title: "Maximum of Both (U6)", id: "", enabled: false },
-         { title: "Minimum of Both (U6)", id: "", enabled: false }],
-    ];
+    // The pull-down menus (the reference product's dialog menu), from the app core (RangeSheet::menus()).
+    pure function menu-title(k: int) -> string { return k < TreeState.sheet-menus.length ? TreeState.sheet-menus[k].title : ""; }
+    private property <[SheetMenuItem]> open-items: root.open-menu >= 0 && root.open-menu < TreeState.sheet-menus.length
+        ? TreeState.sheet-menus[root.open-menu].items : [];
     function menu-chosen(id: string) {
         root.open-menu = -1;
-        if (id == "view.weights") {
-            root.show-weights = !root.show-weights;
-        } else if (id != "") {
-            TreeState.action(id);
-        }
+        if (id != "") { TreeState.action(id); }
     }
     private property <length> edit-min-width: Size.control-h * 14;  // the editing column (right of the grid)
     function toggle-menu(k: int) { root.open-menu = root.open-menu == k ? -1 : k; }
 
+    // A click on the dimmed backdrop outside the sheet closes an open pull-down.
+    if root.open-menu >= 0: TouchArea { clicked => { root.open-menu = -1; } }
     sheet := Panel {
         width: Math.min(parent.width - Space.xxl, Size.control-h * 46);
         height: Math.min(parent.height - Space.xl, Size.control-h * 34);
@@ -227,12 +203,12 @@ export component RangeSheet inherits Backdrop {
             HorizontalLayout {
                 spacing: Space.xxs;
                 alignment: start;
-                m-file := MenuButton { text: "File"; open: root.open-menu == 0; clicked => { root.toggle-menu(0); } }
-                m-copy := MenuButton { text: "Copy / Paste"; open: root.open-menu == 1; clicked => { root.toggle-menu(1); } }
-                m-orders := MenuButton { text: "Preflop orders"; open: root.open-menu == 2; clicked => { root.toggle-menu(2); } }
-                m-select := MenuButton { text: "Selection"; open: root.open-menu == 3; clicked => { root.toggle-menu(3); } }
-                m-view := MenuButton { text: "View"; open: root.open-menu == 4; clicked => { root.toggle-menu(4); } }
-                m-arith := MenuButton { text: "Range Arithmetic"; open: root.open-menu == 5; clicked => { root.toggle-menu(5); } }
+                m-file := MenuButton { text: root.menu-title(0); open: root.open-menu == 0; clicked => { root.toggle-menu(0); } }
+                m-copy := MenuButton { text: root.menu-title(1); open: root.open-menu == 1; clicked => { root.toggle-menu(1); } }
+                m-orders := MenuButton { text: root.menu-title(2); open: root.open-menu == 2; clicked => { root.toggle-menu(2); } }
+                m-select := MenuButton { text: root.menu-title(3); open: root.open-menu == 3; clicked => { root.toggle-menu(3); } }
+                m-view := MenuButton { text: root.menu-title(4); open: root.open-menu == 4; clicked => { root.toggle-menu(4); } }
+                m-arith := MenuButton { text: root.menu-title(5); open: root.open-menu == 5; clicked => { root.toggle-menu(5); } }
             }
             // 2. Select presets and range arithmetic.
             HorizontalLayout {
@@ -244,7 +220,7 @@ export component RangeSheet inherits Backdrop {
                 Rectangle {
                     width: more.preferred-width;
                     more := PkButton { text: "More presets…"; enabled: false; }
-                    Tooltip { text: @markdown("More presets (pairs, suited, broadways, …) come with the range editor package (U6)."); }
+                    Tooltip { text: @markdown("More presets (pairs, suited, broadways, …) come with the full range editor in v0.2."); }
                 }
                 Rectangle { width: Space.xl; }
                 Body { text: "Arithmetic:"; tone: Tone.muted; vertical-alignment: center; }
@@ -257,7 +233,7 @@ export component RangeSheet inherits Backdrop {
                         PkButton { text: "Max"; enabled: false; }
                         PkButton { text: "Min"; enabled: false; }
                     }
-                    Tooltip { text: @markdown("Combine this range with the clipboard's: add, subtract, maximum, minimum (range editor package, U6)."); }
+                    Tooltip { text: @markdown("Combine this range with the clipboard's: add, subtract, maximum, minimum (v0.2)."); }
                 }
             }
             // 3. Grid left, the editing column right.
@@ -278,7 +254,7 @@ export component RangeSheet inherits Backdrop {
                             width: Math.min(parent.width, parent.height);
                             height: self.width;
                             editable: true;
-                            show-weights: root.show-weights;
+                            show-weights: TreeState.sheet-show-weights;
                             weights: TreeState.sheet-grid.weights;
                             labels: TreeState.sheet-grid.labels;
                             blocked: TreeState.sheet-grid.blocked;
@@ -317,9 +293,9 @@ export component RangeSheet inherits Backdrop {
                                     for s in [0, 1, 2, 3]: SuitToggle { suit: s; }
                                 }
                             }
-                            Tooltip { text: @markdown("Suit toggles limit painting to the chosen suits (range editor package, U6)."); }
+                            Tooltip { text: @markdown("Suit toggles limit painting to the chosen suits (v0.2)."); }
                         }
-                        Caption { text: "Suits (U6)"; vertical-alignment: center; }
+                        Caption { text: "Suits (v0.2)"; vertical-alignment: center; }
                     }
                     // The weight for the selection: field, − / +, slider, our presets.
                     VerticalLayout {
@@ -333,19 +309,17 @@ export component RangeSheet inherits Backdrop {
                                 font-size: Type.body;
                                 input-type: decimal;
                                 accessible-label: "Weight for selection";
-                                init => { self.text = root.weight-text(TreeState.sheet-brush); }
+                                init => { self.text = TreeState.sheet-brush-text; }
                                 accepted(t) => {
-                                    // 0..1, or a percentage above 1 ("50" = 0.5).
-                                    let v = t.to-float();
-                                    if (t.is-float()) { root.set-weight(v > 1 ? v / 100 : v); }
-                                    self.text = root.weight-text(TreeState.sheet-brush);
+                                    TreeState.sheet-brush-typed(t);  // 0..1 or a percentage (RangeSheet parses)
+                                    self.text = TreeState.sheet-brush-text;
                                 }
                                 changed has-focus => {
-                                    if (!self.has-focus) { self.text = root.weight-text(TreeState.sheet-brush); }
+                                    if (!self.has-focus) { self.text = TreeState.sheet-brush-text; }
                                 }
                             }
-                            SquareButton { text: "−"; clicked => { root.set-weight(TreeState.sheet-brush - 0.05); } }
-                            w-plus := SquareButton { text: "+"; clicked => { root.set-weight(TreeState.sheet-brush + 0.05); } }
+                            SquareButton { text: "−"; clicked => { TreeState.sheet-brush-step(-1); } }
+                            w-plus := SquareButton { text: "+"; clicked => { TreeState.sheet-brush-step(1); } }
                         }
                         slider := Slider {
                             minimum: 0;
@@ -430,7 +404,7 @@ export component RangeSheet inherits Backdrop {
                                     Body { text: "default"; }
                                     Body { text: "equity vs random"; }
                                 }
-                                Tooltip { text: @markdown("Hand orders for the top-X % row come with the range editor package (U6)."); }
+                                Tooltip { text: @markdown("Hand orders for the top-X % row come in v0.2."); }
                             }
                         }
                     }
@@ -489,7 +463,7 @@ export component RangeSheet inherits Backdrop {
                         Slider { horizontal-stretch: 1; minimum: 0; maximum: 100; value: 100; enabled: false; }
                         SquareButton { text: "+"; enabled: false; }
                     }
-                    Tooltip { text: @markdown("The top-X % of a hand order (and From–To as an option) come with the range editor package (U6)."); }
+                    Tooltip { text: @markdown("The top-X % of a hand order (and From–To as an option) come in v0.2."); }
                 }
             }
             // 5. The range text (both ways), its error line and the message.
@@ -519,7 +493,7 @@ export component RangeSheet inherits Backdrop {
                 Rectangle {
                     width: swap.preferred-width;
                     swap := PkButton { text: "Swap with the other seat"; enabled: false; }
-                    Tooltip { text: @markdown("Exchanging this range with the other seat's inside the editor comes with the range editor package (U6); the tab's Swap does it for the document."); }
+                    Tooltip { text: @markdown("Exchanging this range with the other seat's inside the editor comes in v0.2; the tab's Swap does it for the document."); }
                 }
                 undo := PkButton { text: "Undo"; enabled: TreeState.sheet-can-undo; clicked => { TreeState.action("sheet.undo"); } }
                 PkButton { text: "Redo"; enabled: TreeState.sheet-can-redo; clicked => { TreeState.action("sheet.redo"); } }
@@ -529,8 +503,17 @@ export component RangeSheet inherits Backdrop {
             }
         }
         }
-        // The open pull-down: a click elsewhere in the sheet closes it.
-        if root.open-menu >= 0: TouchArea { clicked => { root.open-menu = -1; } }
+        // The open pull-down: a click elsewhere in the sheet closes it; the menu buttons stay clickable, so a
+        // click on another one switches menus at once.
+        if root.open-menu >= 0: TouchArea {
+            height: m-file.absolute-position.y - sheet.absolute-position.y;
+            clicked => { root.open-menu = -1; }
+        }
+        if root.open-menu >= 0: TouchArea {
+            y: m-file.absolute-position.y - sheet.absolute-position.y + Size.control-h;
+            height: parent.height - self.y;
+            clicked => { root.open-menu = -1; }
+        }
         dropdown := Rectangle {
             visible: root.open-menu >= 0;
             private property <length> anchor-x: root.open-menu == 0 ? m-file.absolute-position.x
@@ -553,7 +536,7 @@ export component RangeSheet inherits Backdrop {
                 padding-top: Space.xs;
                 padding-bottom: Space.xs;
                 min-width: Size.control-h * 10;
-                for it in (root.open-menu >= 0 ? root.menus[root.open-menu] : []): Rectangle {
+                for it in root.open-items: Rectangle {
                     height: Size.row-h;
                     background: it.enabled && item-area.has-hover ? Accent.base : transparent;
                     accessible-role: AccessibleRole.button;
@@ -591,9 +574,9 @@ export component RangeSheet inherits Backdrop {
 export component BoardPicker inherits Backdrop {
     // [picker x, y, w, h, ok x, y, field x, y]
     out property <[float]> probe: [
-        picker.absolute-position.x / 1px, picker.absolute-position.y / 1px, picker.width / 1px, picker.height / 1px,
-        (ok.absolute-position.x + ok.width / 2) / 1px, (ok.absolute-position.y + ok.height / 2) / 1px,
-        (field.absolute-position.x + field.width / 2) / 1px, (field.absolute-position.y + field.height / 2) / 1px];
+        Probe.px(picker.absolute-position.x), Probe.px(picker.absolute-position.y), Probe.px(picker.width), Probe.px(picker.height),
+        Probe.px(ok.absolute-position.x + ok.width / 2), Probe.px(ok.absolute-position.y + ok.height / 2),
+        Probe.px(field.absolute-position.x + field.width / 2), Probe.px(field.absolute-position.y + field.height / 2)];
     visible: TreeState.picker-open;
     private property <string> shown: TreeState.picker-text;
     changed shown => { if (!field.has-focus) { field.text = shown; } }
@@ -612,7 +595,6 @@ export component BoardPicker inherits Backdrop {
                 cards: TreeState.picker-cards;
                 descriptions: TreeState.picker-descriptions;
                 suit-colors: TreeState.picker-suit-colors;
-                header-suit-colors: TreeState.picker-header-colors;
                 hint: "Click a card again to remove it; type cards (QsJh2h) in the field below.";
                 picked(c) => { TreeState.picker-picked(c); }
                 typed(t) => { TreeState.picker-typed(t); }
@@ -635,8 +617,8 @@ export component BoardPicker inherits Backdrop {
 
 export component LoadRanges inherits Backdrop {
     // [list x, y (top of the first row), row height, close x, y]
-    out property <[float]> probe: [list.absolute-position.x / 1px, list.absolute-position.y / 1px, Size.control-h / 1px,
-        (close.absolute-position.x + close.width / 2) / 1px, (close.absolute-position.y + close.height / 2) / 1px];
+    out property <[float]> probe: [Probe.px(list.absolute-position.x), Probe.px(list.absolute-position.y), Probe.px(Size.control-h),
+        Probe.px(close.absolute-position.x + close.width / 2), Probe.px(close.absolute-position.y + close.height / 2)];
     visible: TreeState.load-open;
     Panel {
         width: Size.control-h * 17;
@@ -692,8 +674,8 @@ export component LoadRanges inherits Backdrop {
 export component SaveRange inherits Backdrop {
     // [name x, y, save x, y]
     out property <[float]> probe: [
-        (name.absolute-position.x + name.width / 2) / 1px, (name.absolute-position.y + name.height / 2) / 1px,
-        (save.absolute-position.x + save.width / 2) / 1px, (save.absolute-position.y + save.height / 2) / 1px];
+        Probe.px(name.absolute-position.x + name.width / 2), Probe.px(name.absolute-position.y + name.height / 2),
+        Probe.px(save.absolute-position.x + save.width / 2), Probe.px(save.absolute-position.y + save.height / 2)];
     visible: TreeState.save-open;
     private property <int> rev: TreeState.save-rev;
     changed rev => { name.text = TreeState.save-name; name.select-all(); name.focus(); }
