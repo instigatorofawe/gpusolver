@@ -1159,6 +1159,9 @@ The NLHE roadmap stays first: S2/S3 GUI waves, v0.2 Pio parity, E14, NLHE preflo
 4. **PLO-D:** after M4 and the MC14 decision, with PL15's hand-history evidence.
 5. **Default** if lanes are not idle: start after M5.
 
+**Decided (user, 2026-12-06):** PLO starts after the NLHE preflop work (M0-M5); items 2-3 above no longer
+apply (§9.1).
+
 ## 9. Risks and decisions for the user
 
 ### 9.1 Decisions needed
@@ -1175,8 +1178,14 @@ The NLHE roadmap stays first: S2/S3 GUI waves, v0.2 Pio parity, E14, NLHE preflo
   per street, time-to-quality on the Mac, and the T1 streaming best response as its quality measure.
 - **PCS vs ES:** A/B tested (option PL14 with preflop_scope's MC15) on HU postflop spots with exact
   references, before choosing the HU postflop trainer.
-- **Everything else in this list is deferred,** including whether PLO comes before or after the NLHE
-  preflop work (item 13). It is reconsidered with the full plan in mind.
+- **PLO comes after the NLHE preflop work (item 13; user, 2026-12-06).** PLO-A, PLO-B and PLO-C start
+  after the NLHE preflop plan (preflop_scope.md M0-M5), not as idle lanes after M0 or M3 (§8.4 items 2-3
+  are superseded). Reason: PLO's engine A is the preflop plan's MCCFR core with a `GameVariant`, and
+  PLO-C's abstraction and validation extend MC9-MC11, so PLO builds on a finished, validated base. The
+  §8.1 contract choices still apply now, inside the NLHE packages that write those contracts (E6
+  engine-defined categories, E14's indexer with cards per round as a parameter, K-agnostic interfaces,
+  no new 1,326 assumptions).
+- **Everything else in this list is deferred.** It is reconsidered with the full plan in mind.
 
 1. **Stage order and v1 content:** PLO-A → PLO-B → PLO-C (HU PLO) first, 6-max PLO (PLO-D) later? Or is
    6-max PLO the first goal?

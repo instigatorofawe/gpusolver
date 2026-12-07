@@ -52,7 +52,7 @@ nlohmann::json e2e_spotdoc() {
   };
   json spot = {
       {"schema", "gs.spot/1"},
-      {"game", {{"variant", "nlhe"}, {"bb", 2}, {"ante", 0}, {"rake", {{"pct", 0}, {"cap", nullptr}}}, {"chip_unit", 1}}},
+      {"game", {{"variant", "nlhe"}, {"bb", 10}, {"ante", 0}, {"rake", {{"pct", 0}, {"cap", nullptr}}}, {"chip_unit", 1}}},
       {"players", json::array({{{"id", "BB"}, {"role", "OOP"}, {"stack", 975}}, {{"id", "BTN"}, {"role", "IP"}, {"stack", 975}}})},
       {"start",
        {{"street", "flop"}, {"board", "QsJh2h"}, {"pot", 55}, {"in_hand", json::array({"BB", "BTN"})}, {"to_act", "BB"},
