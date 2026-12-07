@@ -157,7 +157,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
                         "; right-click to copy it in either form or as a link"));
   {
     std::vector<DockTabData> tabs;
-    for (const auto& t : gs::app::dock_tabs()) tabs.push_back(DockTabData{str(t.title), t.enabled});
+    for (const auto& t : gs::app::dock_tabs()) tabs.push_back(DockTabData{str(t.title), t.enabled, str(t.tip)});
     dock_tabs_->set_vector(tabs);
     b.set_dock_tabs(dock_tabs_);
     b.set_dock_tab(dock_tab_);

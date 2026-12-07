@@ -18,8 +18,8 @@
 // Focus: the controls here never keep keyboard focus. After a click they hand it back to the frame
 // (`return-focus`), so 1-9, Backspace, Escape and Space stay the browser's (gui_contracts.md §3.1 rule 3).
 import {
-    Surface, Ink, Border, Accent, DataColors, Radius, Size, Space, Stroke, Type, Body, Caption, Emphasis, Tone,
-    PkTab
+    Surface, Ink, Border, Accent, DataColors, Opacity, Radius, Size, Space, Stroke, Type, Body, Caption, Emphasis,
+    Tone, PkTab
 } from "../tokens/tokens.slint";
 import { BrowserNav } from "nav_state.slint";  // S2 integration: U4a's 150 ms progress-and-dim rule
 import { StrategyGrid } from "../components/strategy_grid.slint";
@@ -48,7 +48,7 @@ component ValuesTable inherits VerticalLayout {
     for s in ViewsBridge.node-seats: Rectangle {
         height: Size.row-h;
         border-radius: Radius.chip;
-        background: s.shown ? Accent.base.with-alpha(0.15) : transparent;
+        background: s.shown ? Accent.base.with-alpha(Opacity.overlay) : transparent;
         HorizontalLayout {
             padding-left: Space.xxs;
             Caption {
@@ -295,6 +295,7 @@ export component BrowserViews inherits Rectangle {
                         enabled: t.enabled;
                         clicked => { ViewsBridge.dock-tab-clicked(i); root.return-focus(); }
                     }
+                    if t.tip != "": Tooltip { text: @markdown("\{t.tip}"); }
                     ViewsProbe { slot: 65 + Math.min(i, 4); }
                 }
             }
