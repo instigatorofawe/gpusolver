@@ -4,6 +4,9 @@
 // trees for 2-10 seats, the diagnostics of spot_v2.md §8, and the rule layer's guarantees on random spots.
 // The node-for-node comparison with the interpreter on random spots is the CTest
 // gpusolver_mccfr_compiler_diff.
+#include <pthread.h>
+
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -332,6 +335,68 @@ TEST(mccfr_rules_diagnostics) {
   const CompileResult big = compile_json(doc.dump(), tiny);
   CHECK(!big.ok && big.too_large &&
         has(big.diagnostics, Diagnostic::kError, "/tree/preflop", "more than 10 nodes"));
+}
+
+// A rule that re-raises by the minimum makes lines as long as stack / min-raise. The expansion is iterative,
+// so a deep line needs no call stack (check_spot runs on GUI workers); past CompileOptions::max_depth actions
+// on one line the compile stops with a diagnostic instead.
+namespace {
+std::string min_raise_spot(int64_t stack, bool fold_call_late) {
+  const std::string s = std::to_string(stack);
+  return std::string(
+             R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"sb":1},"seats":[{"id":"A","stack":)") +
+         s + R"(},{"id":"B","stack":)" + s +
+         R"(}],"start":{"street":"preflop"},"tree":{"kind":"rules","preflop":[)" +
+         (fold_call_late ? R"({"when":{"level_gte":10},"allow":["raise","fold","call"],"raise":["1c"]},)"
+                         : "") +
+         R"({"allow":["raise"],"raise":["1c"]}]}})";
+}
+
+// Runs f on a thread with a 256 KB stack (smaller than macOS's 512 KB std::thread default).
+template <class F>
+void on_small_stack(F f) {
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, size_t(256) << 10);
+  pthread_t th;
+  const int rc = pthread_create(
+      &th, &attr,
+      [](void* p) -> void* {
+        (*static_cast<F*>(p))();
+        return nullptr;
+      },
+      &f);
+  pthread_attr_destroy(&attr);
+  CHECK_EQ(rc, 0);
+  if (rc == 0) pthread_join(th, nullptr);
+}
+}  // namespace
+
+TEST(mccfr_rules_deep_lines) {
+  // 16,000-chip stacks, bb 2: about 8,000 min-raises on the longest line (the recursive expansion overflowed
+  // a 512 KB stack at 1,600 chips).
+  CompileResult deep;
+  on_small_stack([&] { deep = compile_json(min_raise_spot(16000, true)); });
+  CHECK(deep.ok);
+  std::vector<size_t> depth(deep.tree.size(), 0);  // pre-order: a parent's id is below its children's
+  size_t longest = 0;
+  for (int32_t id = 1; id < int32_t(deep.tree.size()); ++id) {
+    depth[size_t(id)] = depth[size_t(deep.tree.node(id).parent)] + 1;
+    longest = std::max(longest, depth[size_t(id)]);
+  }
+  CHECK(longest > 7900 && longest <= 10000);
+  CHECK(testing::check_properties(deep.tree).empty());
+  // The same spot under a tighter depth budget, and a raise-only rule with 1e9-chip stacks (5e8 actions on
+  // its only line): a diagnostic, never a crash.
+  CompileOptions shallow;
+  shallow.max_depth = 1000;
+  const CompileResult cut = compile_json(min_raise_spot(16000, true), shallow);
+  CHECK(!cut.ok && cut.too_large &&
+        has(cut.diagnostics, Diagnostic::kError, "/tree/preflop", "more than 1000 actions"));
+  CompileResult endless;
+  on_small_stack([&] { endless = compile_json(min_raise_spot(1000000000, false)); });
+  CHECK(!endless.ok && endless.too_large &&
+        has(endless.diagnostics, Diagnostic::kError, "/tree/preflop", "CompileOptions::max_depth"));
 }
 
 // Settings, not structure: open_limps and max_postflop_players change the tree of the same rule list.

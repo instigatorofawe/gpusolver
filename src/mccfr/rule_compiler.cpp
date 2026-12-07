@@ -77,8 +77,7 @@ class RuleCompiler {
     t_.spot_ = sp_;
     t_.positions_ = position_names(n_);
     t_.dead_.assign(size_t(n_), 0);
-    State st = initial_state();
-    expand(st, -1, 0xFF);
+    expand(initial_state());
     // Dense decision indices and action offsets (node-id order).
     t_.action_offset_.push_back(0);
     for (size_t id = 0; id < t_.nodes_.size(); ++id) {
@@ -364,8 +363,38 @@ class RuleCompiler {
     return id;
   }
 
-  // rules_tree.py walk (rec): depth-first, children in action order, so node ids are pre-order.
-  void expand(const State& s, int32_t parent, uint8_t index) {
+  // One decision on the current line whose children are still being expanded.
+  struct Frame {
+    State s;
+    int32_t id;
+    int8_t actor;
+    uint8_t next;  // the next child (edge index) to expand
+  };
+
+  // rules_tree.py walk (rec): depth-first, children in action order, so node ids are pre-order. Iterative,
+  // with the open decisions of the current line on an explicit stack: a rule list that re-raises by the
+  // minimum can make a line as long as the stack / min-raise, which must not overflow a thread's call stack
+  // (GUI workers run check_spot); past CompileOptions::max_depth actions it stops with a diagnostic.
+  void expand(const State& root) {
+    std::vector<Frame> line;
+    open(root, -1, 0xFF, line);
+    while (!line.empty()) {
+      Frame& f = line.back();
+      const Node& nd = t_.nodes_[size_t(f.id)];
+      if (f.next == nd.num_edges) {
+        line.pop_back();
+        continue;
+      }
+      const uint8_t i = f.next++;
+      Edge& e = t_.edges_[size_t(nd.first_edge) + i];
+      e.child = int32_t(t_.nodes_.size());
+      const State child = apply(f.s, f.actor, Act{e.kind, e.to});
+      open(child, f.id, i, line);  // may grow `line`: f, nd and e are not used past this point
+    }
+  }
+
+  // Adds the node of state s; a decision goes onto `line` for its children.
+  void open(const State& s, int32_t parent, uint8_t index, std::vector<Frame>& line) {
     const int32_t id = new_node(s, parent, index);
     TreeCounts& c = t_.counts_;
     const Node& nd0 = t_.nodes_[size_t(id)];
@@ -410,6 +439,12 @@ class RuleCompiler {
       ++c.flop_by_pot_type[size_t(nd.pot_type)];
       return;
     }
+    if (line.size() >= opts_.max_depth)  // every node above this one on the line is a decision
+      throw TreeError{"/tree/preflop",
+                      "a line of the preflop tree has more than " + std::to_string(opts_.max_depth) +
+                          " actions (CompileOptions::max_depth): the rules keep re-raising by the minimum "
+                          "(a size below the minimum raise with neither fold nor call, or `raise` alone)",
+                      true};
     std::array<Act, 4 + kMaxRaiseSizes> acts;
     int16_t rule = kRuleDefault;
     const int k = legal(s, p, acts, rule);
@@ -424,15 +459,11 @@ class RuleCompiler {
       nd.first_edge = int32_t(t_.edges_.size());
       nd.num_edges = uint8_t(k);
     }
-    const size_t first = t_.edges_.size();
     for (int i = 0; i < k; ++i) t_.edges_.push_back({acts[size_t(i)].kind, acts[size_t(i)].to, -1});
     ++c.decisions;
     c.actions += k;
     c.max_actions = std::max(c.max_actions, k);
-    for (int i = 0; i < k; ++i) {
-      t_.edges_[first + size_t(i)].child = int32_t(t_.nodes_.size());
-      expand(apply(s, p, acts[size_t(i)]), id, uint8_t(i));
-    }
+    line.push_back({s, id, int8_t(p), 0});
   }
 
   const RulesSpot& sp_;

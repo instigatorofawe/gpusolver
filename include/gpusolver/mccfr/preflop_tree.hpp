@@ -6,7 +6,7 @@
 // seats and every seat's street commitment; per edge the action kind and street bet-to, from which the C4
 // path tokens (node_paths.md §8: F, X, C, R<to>, A<to>) follow. Problems of the spot are diagnostics, never
 // exceptions: a decision without a legal action (/tree/preflop), a multiway flop root (/tree, an internal
-// error the rules exclude) or a tree past CompileOptions::max_nodes.
+// error the rules exclude) or a tree past CompileOptions::max_nodes or max_depth.
 //
 // Seat-count agnostic: 2-10 seats, any max_postflop_players, open limps on or off; the restrictions of the
 // rule layer are settings of the spot, not structure of the compiler.
@@ -135,11 +135,16 @@ struct CompileOptions {
   // Guard against rule lists that explode (10 seats with 8 raise sizes per level): past this many nodes the
   // compile stops with a /tree/preflop diagnostic. 10-max with two sizes per level has about 58k nodes.
   size_t max_nodes = size_t(1) << 22;
+  // Guard against lines that never end (a rule that re-raises by the minimum with neither fold nor call: as
+  // many actions as stack / min-raise): past this many actions on one line the compile stops with a
+  // /tree/preflop diagnostic. The expansion is iterative, so a deep line costs heap (about 250 bytes per
+  // action), never call stack. 10-max at 300bb re-raising by the minimum needs about 3,000.
+  size_t max_depth = 10000;
 };
 
 struct CompileResult {
   bool ok = false;
-  bool too_large = false;  // stopped at CompileOptions::max_nodes (the /tree/preflop diagnostic says so)
+  bool too_large = false;  // stopped at CompileOptions::max_nodes or max_depth (the /tree/preflop diagnostic)
   PreflopTree tree;        // valid when ok
   Diagnostics
       diagnostics;  // validate()'s errors if any, else the tree's (errors, and info for rules no node uses)
