@@ -11,6 +11,11 @@
 //   4. bottom-up in reverse id order: traverser nodes cfv = sum sigma_a cfv_a and the DCFR update of their
 //      regrets and cumulative strategy in storage; opponent nodes cfv = sum_a cfv_a;
 //   5. the root's cfv row goes to out[item]; the host sums the items over river boards in f64.
+// Evaluation modes (template parameter M = GsRiverParams::mode; docs/design/eng_gpu_br.md): the same steps under
+// the average profile for best responses and values: 2. pushes the normalized cumulative strategy (no clamp);
+// 4. traverser nodes take max_a cfv_a (best response: CpuSolver's `O > C ? O : C`) or sum sigma_a cfv_a with
+// sigma from the cumulative strategy (average), and update nothing. The training instantiation (M = 0) is the
+// code as before.
 // Rows live in a per-(launch, block) workspace in global memory, reused for every item. Thread t owns hands
 // t, t + T, ... in every per-hand loop, so per-hand steps need no barrier; only the terminals read rows across
 // hands, so a block barrier separates top-down from the terminals, and the terminals from bottom-up.
@@ -48,9 +53,11 @@ __device__ __forceinline__ Lanes<L> lane_pay(const float* p) {
 }
 
 // Raked (docs/design/rake.md): showdowns add rk x (compatible opponent reach); a separate instantiation, so the
-// unraked kernel carries no rake code.
-template <int L, bool Raked>
+// unraked kernel carries no rake code. M: GS_CUDA_RIVER_TRAIN / _AVERAGE / _BEST_RESPONSE (one instantiation
+// each).
+template <int L, bool Raked, int M>
 __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, GsRiverArgs a) {
+  constexpr bool kTrain = M == GS_CUDA_RIVER_TRAIN;
   using V = Lanes<L>;
   V* P = reinterpret_cast<V*>(g_dyn_smem);  // concat_stride + 1 entries
   __shared__ uint32_t item_sh;
@@ -83,18 +90,20 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
     for (uint32_t d = pg.dec_begin; d < pg.dec_end; ++d) {
       const GsDecOp op = a.decs[d];
       if (!op.opp) continue;
-      const float* R = reinterpret_cast<const float*>(a.strat_base + op.reg_off + uint64_t(I.slot) * op.bs);
+      // Training: regret matching on the regrets; evaluation: the cumulative strategy as it is.
+      const float* R =
+          reinterpret_cast<const float*>(a.strat_base + (kTrain ? op.reg_off : op.cum_off) + uint64_t(I.slot) * op.bs);
       const float* reach = W + size_t(op.reach_row) * ss;
       for (uint32_t j = tid; j < no; j += T) {
         float D = 0.0f;
         for (uint32_t k = 0; k < op.k; ++k) {
-          const float x = pos(R[size_t(k) * op.st + j]);
+          const float x = kTrain ? pos(R[size_t(k) * op.st + j]) : R[size_t(k) * op.st + j];
           D = k == 0 ? x : D + x;
         }
         const bool z = is_pos_zero(D);
         const float rj = reach[j];
         for (uint32_t k = 0; k < op.k; ++k) {
-          const float x = pos(R[size_t(k) * op.st + j]);
+          const float x = kTrain ? pos(R[size_t(k) * op.st + j]) : R[size_t(k) * op.st + j];
           W[size_t(child_rows[2 * (op.child + k)]) * ss + j] = (z ? op.u : x / D) * rj;
         }
       }
@@ -214,6 +223,35 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
         }
         continue;
       }
+      if constexpr (M == GS_CUDA_RIVER_BEST_RESPONSE) {  // max over the actions, in action order
+        for (uint32_t i = tid; i < nt; i += T) {
+          float o = W[size_t(child_rows[2 * op.child + 1]) * ss + i];
+          for (uint32_t k = 1; k < op.k; ++k) {
+            const float c = W[size_t(child_rows[2 * (op.child + k) + 1]) * ss + i];
+            o = o > c ? o : c;
+          }
+          O[i] = o;
+        }
+        continue;
+      } else if constexpr (M == GS_CUDA_RIVER_AVERAGE) {  // the average strategy's values
+        const float* C = reinterpret_cast<const float*>(a.strat_base + op.cum_off + uint64_t(I.slot) * op.bs);
+        for (uint32_t i = tid; i < nt; i += T) {
+          float D = 0.0f;
+          for (uint32_t k = 0; k < op.k; ++k) {
+            const float x = C[size_t(k) * op.st + i];
+            D = k == 0 ? x : D + x;
+          }
+          const bool z = is_pos_zero(D);
+          float o = 0.0f;
+          for (uint32_t k = 0; k < op.k; ++k) {
+            const float s = z ? op.u : C[size_t(k) * op.st + i] / D;
+            const float c = W[size_t(child_rows[2 * (op.child + k) + 1]) * ss + i];
+            o = k == 0 ? s * c : o + s * c;
+          }
+          O[i] = o;
+        }
+        continue;
+      }
       float* R = reinterpret_cast<float*>(a.strat_base + op.reg_off + uint64_t(I.slot) * op.bs);
       float* C = reinterpret_cast<float*>(a.strat_base + op.cum_off + uint64_t(I.slot) * op.bs);
       for (uint32_t i = tid; i < nt; i += T) {
@@ -252,28 +290,44 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
 }
 
 // The variant's current dynamic shared memory limit (allow_dynamic_smem's cache; only grows).
-template <int L, bool Raked>
+template <int L, bool Raked, int M>
 std::atomic<size_t>& river_smem_limit() {
   static std::atomic<size_t> limit{0};
   return limit;
 }
 
-template <int L, bool Raked>
+template <int L, bool Raked, int M>
 cudaError_t river_l(int threads, int blocks, const GsRiverParams& prm, const GsRiverArgs& a, cudaStream_t s) {
   const size_t smem = detail::prefix_bytes(prm.concat_stride, L);
-  if (const cudaError_t e = detail::allow_dynamic_smem((const void*)river_train_kernel<L, Raked>, smem,
-                                                       &river_smem_limit<L, Raked>()))
+  if (const cudaError_t e = detail::allow_dynamic_smem((const void*)river_train_kernel<L, Raked, M>, smem,
+                                                       &river_smem_limit<L, Raked, M>()))
     return e;
-  river_train_kernel<L, Raked><<<unsigned(blocks), unsigned(threads), smem, s>>>(prm, a);
+  river_train_kernel<L, Raked, M><<<unsigned(blocks), unsigned(threads), smem, s>>>(prm, a);
   return cudaGetLastError();
 }
 
+template <int M>
+cudaError_t river_launch_m(int lanes, bool raked, int threads, int blocks, const GsRiverParams& prm,
+                           const GsRiverArgs& a, cudaStream_t s) {
+  switch (lanes * 2 + int(raked)) {
+    case 2: return river_l<1, false, M>(threads, blocks, prm, a, s);
+    case 3: return river_l<1, true, M>(threads, blocks, prm, a, s);
+    case 4: return river_l<2, false, M>(threads, blocks, prm, a, s);
+    case 5: return river_l<2, true, M>(threads, blocks, prm, a, s);
+    case 8: return river_l<4, false, M>(threads, blocks, prm, a, s);
+    default: return river_l<4, true, M>(threads, blocks, prm, a, s);
+  }
+}
+
+// Occupancy and attributes: the training variant's (it uses the most registers; an evaluation launch with the
+// same number of persistent blocks runs the blocks that do not fit later, and they find no items left).
 template <int L, bool Raked>
 cudaError_t river_blocks_l(int threads, size_t smem, int* blocks) {
   // The occupancy calculator counts dynamic shared memory only up to the kernel's current limit: raise it
   // first, through the launch path's cache.
-  const void* k = (const void*)river_train_kernel<L, Raked>;
-  if (const cudaError_t e = detail::allow_dynamic_smem(k, smem, &river_smem_limit<L, Raked>())) return e;
+  const void* k = (const void*)river_train_kernel<L, Raked, GS_CUDA_RIVER_TRAIN>;
+  if (const cudaError_t e = detail::allow_dynamic_smem(k, smem, &river_smem_limit<L, Raked, GS_CUDA_RIVER_TRAIN>()))
+    return e;
   return cudaOccupancyMaxActiveBlocksPerMultiprocessor(blocks, k, threads, smem);
 }
 
@@ -283,11 +337,13 @@ size_t river_smem_bytes(uint32_t concat_stride, int lanes) { return detail::pref
 
 namespace {
 
-const void* river_kernel(int lanes, bool raked) {
-  return lanes == 1 ? (raked ? (const void*)river_train_kernel<1, true> : (const void*)river_train_kernel<1, false>)
-         : lanes == 2 ? (raked ? (const void*)river_train_kernel<2, true> : (const void*)river_train_kernel<2, false>)
-                      : (raked ? (const void*)river_train_kernel<4, true> : (const void*)river_train_kernel<4, false>);
+template <int M>
+const void* river_kernel_m(int lanes, bool raked) {
+  return lanes == 1   ? (raked ? (const void*)river_train_kernel<1, true, M> : (const void*)river_train_kernel<1, false, M>)
+         : lanes == 2 ? (raked ? (const void*)river_train_kernel<2, true, M> : (const void*)river_train_kernel<2, false, M>)
+                      : (raked ? (const void*)river_train_kernel<4, true, M> : (const void*)river_train_kernel<4, false, M>);
 }
+const void* river_kernel(int lanes, bool raked) { return river_kernel_m<GS_CUDA_RIVER_TRAIN>(lanes, raked); }
 
 }  // namespace
 
@@ -316,10 +372,20 @@ cudaError_t river_blocks_per_sm(int lanes, bool raked, int threads, uint32_t con
 
 cudaError_t river_max_threads(int lanes, bool raked, int* threads) {
   if (!detail::valid_lanes(lanes) || !threads) return cudaErrorInvalidValue;
-  cudaFuncAttributes attr;
-  const cudaError_t e = cudaFuncGetAttributes(&attr, river_kernel(lanes, raked));
-  *threads = e == cudaSuccess ? attr.maxThreadsPerBlock : 0;
-  return e;
+  // The least over the modes: a solver launches every mode with the same block size.
+  int least = 1024;
+  for (const void* k : {river_kernel_m<GS_CUDA_RIVER_TRAIN>(lanes, raked),
+                        river_kernel_m<GS_CUDA_RIVER_AVERAGE>(lanes, raked),
+                        river_kernel_m<GS_CUDA_RIVER_BEST_RESPONSE>(lanes, raked)}) {
+    cudaFuncAttributes attr;
+    if (const cudaError_t e = cudaFuncGetAttributes(&attr, k)) {
+      *threads = 0;
+      return e;
+    }
+    least = least < attr.maxThreadsPerBlock ? least : attr.maxThreadsPerBlock;
+  }
+  *threads = least;
+  return cudaSuccess;
 }
 
 cudaError_t launch_river_train(int lanes, bool raked, int threads, int blocks, const GsRiverParams& prm,
@@ -327,15 +393,14 @@ cudaError_t launch_river_train(int lanes, bool raked, int threads, int blocks, c
   if (!detail::valid_lanes(lanes) || !detail::valid_threads(threads) || blocks < 1 || !a.counter ||
       prm.concat_stride > 0xFFFFu)
     return cudaErrorInvalidValue;
+  if (prm.mode > GS_CUDA_RIVER_BEST_RESPONSE) return cudaErrorInvalidValue;
   if (const cudaError_t e = cudaMemsetAsync(a.counter, 0, sizeof(uint32_t), stream)) return e;
   if (prm.item_end <= prm.item_begin) return cudaSuccess;
-  switch (lanes * 2 + int(raked)) {
-    case 2: return river_l<1, false>(threads, blocks, prm, a, stream);
-    case 3: return river_l<1, true>(threads, blocks, prm, a, stream);
-    case 4: return river_l<2, false>(threads, blocks, prm, a, stream);
-    case 5: return river_l<2, true>(threads, blocks, prm, a, stream);
-    case 8: return river_l<4, false>(threads, blocks, prm, a, stream);
-    default: return river_l<4, true>(threads, blocks, prm, a, stream);
+  switch (prm.mode) {
+    case GS_CUDA_RIVER_TRAIN: return river_launch_m<GS_CUDA_RIVER_TRAIN>(lanes, raked, threads, blocks, prm, a, stream);
+    case GS_CUDA_RIVER_AVERAGE:
+      return river_launch_m<GS_CUDA_RIVER_AVERAGE>(lanes, raked, threads, blocks, prm, a, stream);
+    default: return river_launch_m<GS_CUDA_RIVER_BEST_RESPONSE>(lanes, raked, threads, blocks, prm, a, stream);
   }
 }
 

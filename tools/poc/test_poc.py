@@ -140,7 +140,8 @@ class Static(unittest.TestCase):
             self.assertEqual([ln.split()[4] for ln in lines[16:20]], ["pfs-c16", "cpu", "hybrid", "pfs-fp32"])
             s4 = [ln for ln in lines if " S4 QsJh2h cpu " in ln][0]
             for frag in ("--flop-bet 33%,75%", "--flop-raise 3x", "--turn-bet 50%,100%", "--river-raise 3x",
-                         "--iso", "--targets 1,0.5,0.3", "--check-every 10", "--fine-ratio 1.5", "--max-iters 5000"):
+                         "--iso", "--targets 1,0.5,0.3", "--check-every 10", "--fine-ratio 1.5", "--max-iters 5000",
+                         "--check-rule fine"):
                 self.assertIn(frag, s4)
             s3p = [ln for ln in lines if " S3 QsJh2d pfs-c16 " in ln][0]
             for frag in ("FLOP_RAISE=none", "COMPRESS=1", "RAYON_NUM_THREADS=12", "FINE_RATIO=1.5"):

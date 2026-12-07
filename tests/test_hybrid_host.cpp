@@ -16,6 +16,7 @@
 #include "gpusolver/solver_cpu.hpp"
 #include "hybrid/device_memory.hpp"
 #include "hybrid/host_device.hpp"
+#include "hybrid_suite.hpp"
 #include "solver_test_util.hpp"
 #include "test_framework.hpp"
 
@@ -157,18 +158,20 @@ TEST(hybrid_host_resident_equals_shared) {
 }
 
 TEST(hybrid_host_half_syncs) {
-  // Per-half shard syncs (gpu_device.hpp, ShardHalves): evaluations under the average strategy bring back
-  // only the cumulative strategies, current_strategy() only the regrets, set_average_strategy() sends only
-  // the cumulative strategies forward; arena() everything. The halves that are not synced stay NaN on the
-  // host (ResidentHostDevice), so a read of the wrong half shows up as NaN; the bits equal the zero-copy
-  // model's.
+  // Per-half shard syncs (gpu_device.hpp, ShardHalves), with evaluations on the CPU path (gpu_evaluation
+  // off): evaluations under the average strategy bring back only the cumulative strategies,
+  // current_strategy() only the regrets, set_average_strategy() sends only the cumulative strategies forward;
+  // arena() everything. The halves that are not synced stay NaN on the host (ResidentHostDevice), so a read of
+  // the wrong half shows up as NaN; the bits equal the zero-copy model's.
   using R = ResidentHostDevice;
   const auto board = cards("QsJh2h8d");
   const ActionTree tree(hh_turn_config(0.05));
   const auto hands = hands_for(kHhOop, kHhIp, board);
-  HostHybrid<HostDevice> a(tree, board, hands, host_opts(true, 0.5, 3));
-  HostHybrid<ResidentHostDevice> b(tree, board, hands, host_opts(true, 0.5, 3, 2));
-  CHECK(b.gpu_enabled());
+  HybridSolverOptions oa = host_opts(true, 0.5, 3), ob = host_opts(true, 0.5, 3, 2);
+  oa.gpu_evaluation = ob.gpu_evaluation = false;
+  HostHybrid<HostDevice> a(tree, board, hands, oa);
+  HostHybrid<ResidentHostDevice> b(tree, board, hands, ob);
+  CHECK(b.gpu_enabled() && !b.gpu_evaluation());
   NodeRef river{};
   for (const NodeRef r : a.decision_instances())
     if (a.tree().node(r.node).street == Street::kRiver) {
@@ -220,6 +223,107 @@ TEST(hybrid_host_half_syncs) {
   CHECK_EQ(R::shard_bytes_to_host.load() - h0, cum);
   std::printf("    half sync: %lld bytes (cumulative strategies) of %lld\n", (long long)cum,
               (long long)(2 * cum));
+}
+
+TEST(hybrid_host_device_evaluation_syncs_nothing) {
+  // Evaluations on the device (gpu_evaluation, the default with a device that has evaluation modes): best
+  // responses, values and average_cfv read the resident model's own cumulative strategies, so no shard moves
+  // back (the host's copies stay NaN) and the host's copies are not poisoned by them; strategy reads still sync
+  // their half. A profile written by the host goes forward before the next device evaluation. Values equal the
+  // zero-copy model's bitwise, and the CPU path's within the stated rule (hybrid_host_device_evaluation_*).
+  using R = ResidentHostDevice;
+  const auto board = cards("QsJh2h8d");
+  const ActionTree tree(hh_turn_config(0.05));
+  const auto hands = hands_for(kHhOop, kHhIp, board);
+  HostHybrid<HostDevice> a(tree, board, hands, host_opts(true, 0.5, 3));
+  HostHybrid<ResidentHostDevice> b(tree, board, hands, host_opts(true, 0.5, 3, 2));
+  CHECK(a.gpu_evaluation() && b.gpu_evaluation());
+  a.iterate(4);
+  b.iterate(4);
+  const int64_t h0 = R::shard_bytes_to_host.load(), d0 = R::shard_bytes_to_device.load();
+  const int64_t s0 = R::shard_syncs_to_host.load();
+  const double ea = a.exploitability(), eb = b.exploitability();
+  CHECK(std::isfinite(eb));
+  CHECK(same_bits(ea, eb));
+  const RootValues ra = a.root_values(), rb = b.root_values();
+  for (int p = 0; p < 2; ++p) CHECK(ra.ev[p] == rb.ev[p]);
+  const auto ca = a.current_values(), cb = b.current_values();
+  CHECK(same_bits(ca[0], cb[0]) && same_bits(ca[1], cb[1]));
+  int rows = 0;
+  bool finite = true;
+  b.average_cfv(0, [&](NodeRef, const float* row) {
+    ++rows;
+    for (int i = 0; i < b.num_hands(0); ++i) finite = finite && std::isfinite(row[i]);
+  });
+  CHECK(rows > 0 && finite);
+  CHECK_EQ(R::shard_bytes_to_host.load(), h0);  // nothing came back
+  CHECK_EQ(R::shard_syncs_to_host.load(), s0);
+  // A strategy read syncs its half, and a device evaluation after it does not invalidate the host's copy.
+  NodeRef river{};
+  for (const NodeRef r : a.decision_instances())
+    if (a.tree().node(r.node).street == Street::kRiver) {
+      river = r;
+      break;
+    }
+  CHECK_EQ(river.board, 0);
+  const std::vector<float> sa = a.average_strategy(river), sb = b.average_strategy(river);
+  const int64_t cum = R::shard_bytes_to_host.load() - h0;
+  CHECK(cum > 0);
+  CHECK(sa == sb);
+  CHECK(same_bits(b.exploitability(), ea));
+  CHECK(b.average_strategy(river) == sa);  // still current: no NaN, no second sync
+  CHECK_EQ(R::shard_bytes_to_host.load() - h0, cum);
+  // Written by the host: forward before the device evaluates.
+  std::vector<float> uni(sa.size(), 1.0f / float(a.tree().node(river.node).num_children));
+  a.set_average_strategy(river, uni.data());
+  b.set_average_strategy(river, uni.data());
+  const double ea2 = a.exploitability(), eb2 = b.exploitability();
+  CHECK_EQ(R::shard_bytes_to_device.load() - d0, cum);
+  CHECK(same_bits(ea2, eb2));
+  CHECK(ea2 != ea);
+  // Training then reads its own (forwarded) copy: still the zero-copy model's bits.
+  a.iterate(2);
+  b.iterate(2);
+  CHECK(same_bits(a.exploitability(), b.exploitability()));
+  CHECK(same_arrays(a, a.arena(), b.arena()));
+  // Evaluation traversals are not in the training statistics.
+  b.reset_stats();
+  b.iterate(1);
+  const HybridStats st0 = b.stats();
+  (void)b.exploitability();
+  (void)b.root_values();
+  const HybridStats st = b.stats();
+  CHECK_EQ(st.traversals, 2);
+  CHECK_EQ(st.command_buffers, 2);  // a turn root: one turn board, so one part
+  CHECK(st.cpu_wait_s == st0.cpu_wait_s && st.gpu_exec_s == st0.gpu_exec_s && st.gpu_busy_s == st0.gpu_busy_s);
+  std::printf("    device evaluations: 0 shard bytes back (a strategy read: %lld)\n", (long long)cum);
+}
+
+TEST(hybrid_host_device_evaluation_full_offload_is_cpu_bitwise) {
+  // Every river board on the device and one CPU river segment: the device's evaluation sums the boards in the
+  // order CpuSolver does, with CpuSolver's arithmetic, so device evaluations equal the CPU path bitwise.
+  for (const Spot& sp : spots()) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const auto hands = hands_for(sp.oop, sp.ip, board);
+    HybridSolverOptions o = host_opts(true, 1.0, 4, 3);
+    o.river_segments = 1;
+    HostHybrid<ResidentHostDevice> h(tree, board, hands, o);
+    for (const int it : {1, 8, 30}) {
+      h.iterate(it - int(h.iterations()));
+      const hybrid_suite::EvalDiff d = hybrid_suite::compare_eval_paths(h);
+      std::printf("    %s it %d: device == cpu path bitwise: %d (max |diff| / pot %.1e)\n", sp.name, it,
+                  int(d.bitwise), d.max());
+      CHECK(d.bitwise);
+    }
+  }
+}
+
+TEST(hybrid_host_device_evaluation_matches_cpu_path) {
+  // The suite body (CUDA runs it too): partial and full offload, automatic river segments, early / mid / late,
+  // raked, a written profile. Same arithmetic as the CPU, so only the f64 association of the board sums
+  // differs (device boards in one partial sum, the CPU's segments in others).
+  hybrid_suite::device_evaluation_matches_cpu_path<HostHybrid<ResidentHostDevice>>(1e-9);
 }
 
 TEST(hybrid_host_partial_offload_matches_cpu) {

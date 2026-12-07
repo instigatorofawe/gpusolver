@@ -21,6 +21,10 @@ TEST(solver_hybrid_first_iterations_match_cpu) { first_iterations_match_cpu<Hybr
 
 TEST(solver_hybrid_fixed_profile_equals_cpu) { fixed_profile_equals_cpu<HybridSolver>(); }
 
+// Metal has no evaluation kernels: gpu_evaluation() stays false and evaluations run on the CPU (bitwise; the
+// device path is tested by hybrid_host_device_evaluation_* and cuda_hybrid_device_evaluation_*).
+TEST(solver_hybrid_device_evaluation_stays_on_cpu) { device_evaluation_matches_cpu_path<HybridSolver>(0); }
+
 TEST(solver_hybrid_converged_values_match_cpu) { converged_values_match_cpu<HybridSolver>(); }
 
 // ---------------------------------------------------------------------------

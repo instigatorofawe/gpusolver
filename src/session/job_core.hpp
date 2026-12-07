@@ -24,6 +24,8 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "gpusolver/api/types.hpp"
 #include "session/job_state.hpp"
@@ -37,7 +39,11 @@ struct JobCoreOptions {
   double batch_ms = 120;         // target batch duration (gui.md §3.6)
   uint32_t check_every = 10;     // measure the primary metric every N iterations ...
   double fine_ratio = 1.5;       // ... and after every batch once metric <= fine_ratio x target,
-  double measure_budget = 0.1;   // ... while measuring has taken at most this share of the run time
+  double measure_budget = 0.1;   // ... while measuring has taken at most this share of the run time,
+  bool predict_checks = true;    // ... and (near the target) once the predicted next check is due: a share of
+                                 // the iterations a fit of the measurements predicts to the target
+                                 // (check_schedule.hpp; a time-sized batch ends there; false: after every
+                                 // batch, the rule before docs/design/eng_gpu_br.md)
   size_t max_trace_points = 4096;
   // Deterministic mode (fixture dumps, tests; never set by the app):
   uint32_t fixed_batch = 0;               // > 0: every batch is exactly this many iterations (no batch_ms sizing)
@@ -128,6 +134,9 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   double ms_per_iteration_ = 0;
   double measure_s_ = 0;             // time spent in measure() (included in run_elapsed_s_)
   uint32_t last_measured_it_ = 0;
+  uint32_t next_fine_it_ = 0;        // predict_checks: the next measurement near the target, not before this
+  double next_fine_target_ = 0;      // ... computed for this target (a new Go's target measures at once)
+  std::vector<std::pair<uint32_t, double>> checks_;  // (iteration, primary metric) of this build's measurements
   uint32_t values_it_published_ = 0;
   uint64_t memory_published_ = 0;
   std::optional<double> last_metric_;
