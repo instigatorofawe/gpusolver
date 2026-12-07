@@ -50,6 +50,7 @@ struct ReachRow {
 struct ResidentLayout {
   // Strategy storage.
   std::vector<ShardSegment> segments;  // ascending dev_off, contiguous from 0 to strat_bytes
+  std::vector<uint32_t> segments_by_arena;  // indices into segments, ascending arena_off (segment_of)
   size_t strat_bytes = 0;
   // Device ranges [begin, end) of each half, one per river decision node, ascending: [0] regrets,
   // [1] cumulative strategies. Both together are [0, strat_bytes).
@@ -74,6 +75,16 @@ struct ResidentLayout {
     if (halves & kShardRegrets) return half_dev[0];
     if (halves & kShardCumulative) return half_dev[1];
     return {};
+  }
+
+  // The segment holding arena bytes [off, off + bytes), or null if no segment holds all of them. A river
+  // instance's row (one board of one node's half: locked rows, row syncs) lies inside one segment.
+  const ShardSegment* segment_of(size_t off, size_t bytes) const {
+    auto it = std::upper_bound(segments_by_arena.begin(), segments_by_arena.end(), off,
+                               [&](size_t o, uint32_t j) { return o < segments[j].arena_off; });
+    if (it == segments_by_arena.begin()) return nullptr;
+    const ShardSegment& g = segments[*(it - 1)];
+    return off + bytes <= g.arena_off + g.bytes ? &g : nullptr;
   }
 
   // Device bytes of the reach rows of turns [t0, t1] (whole rows of every root): the range one submit uploads.
@@ -177,6 +188,10 @@ inline ResidentLayout make_resident_layout(const RiverTables& T, const ShardMap&
     }
   }
   L.strat_bytes = cur;
+  L.segments_by_arena.resize(L.segments.size());
+  for (uint32_t j = 0; j < uint32_t(L.segments.size()); ++j) L.segments_by_arena[j] = j;
+  std::sort(L.segments_by_arena.begin(), L.segments_by_arena.end(),
+            [&](uint32_t a, uint32_t b) { return L.segments[a].arena_off < L.segments[b].arena_off; });
   for (int p = 0; p < 2; ++p) {
     L.decs[size_t(p)] = T.decs[size_t(p)];
     for (DecOp& d : L.decs[size_t(p)]) {

@@ -139,7 +139,6 @@ struct CudaDevice::Impl {
   std::byte* host = nullptr;
   hybrid::ShardMap shards;
   hybrid::ResidentLayout lay;
-  std::vector<uint32_t> seg_by_arena;  // lay.segments indices by arena offset (row syncs)
 
   // Device memory.
   size_t bytes = 0, host_bytes = 0;  // cudaMalloc'd / cudaMallocHost'd
@@ -398,13 +397,9 @@ struct CudaDevice::Impl {
     std::vector<std::pair<size_t, size_t>> dev;
     dev.reserve(rows.size());
     for (const hybrid::ByteRange& r : rows) {
-      auto it = std::upper_bound(seg_by_arena.begin(), seg_by_arena.end(), r.offset,
-                                 [&](size_t o, uint32_t j) { return o < lay.segments[j].arena_off; });
-      if (it == seg_by_arena.begin()) throw std::logic_error("HybridSolver (CUDA): a synced row is not in the shards");
-      const hybrid::ShardSegment& g = lay.segments[*(it - 1)];
-      if (r.offset + r.bytes > g.arena_off + g.bytes)
-        throw std::logic_error("HybridSolver (CUDA): a synced row is not in the shards");
-      const size_t d0 = g.dev_off + (r.offset - g.arena_off);
+      const hybrid::ShardSegment* g = lay.segment_of(r.offset, r.bytes);
+      if (!g) throw std::logic_error("HybridSolver (CUDA): a synced row is not in the shards");
+      const size_t d0 = g->dev_off + (r.offset - g->arena_off);
       dev.push_back({d0, d0 + r.bytes});
     }
     std::sort(dev.begin(), dev.end());
@@ -481,10 +476,6 @@ void CudaDevice::upload_tables(const hybrid::RiverTables& T) {
   Impl& m = *impl_;
   check(cudaSetDevice(0), "cudaSetDevice");
   m.lay = hybrid::make_resident_layout(T, m.shards);
-  m.seg_by_arena.resize(m.lay.segments.size());
-  for (uint32_t j = 0; j < uint32_t(m.seg_by_arena.size()); ++j) m.seg_by_arena[j] = j;
-  std::sort(m.seg_by_arena.begin(), m.seg_by_arena.end(),
-            [&](uint32_t a, uint32_t b) { return m.lay.segments[a].arena_off < m.lay.segments[b].arena_off; });
   m.threads = T.threads;
   m.n_tg = T.threadgroups;
   m.parts = T.parts;
@@ -659,21 +650,14 @@ void CudaDevice::set_locked_rows(std::span<const hybrid::ByteRange> rows, std::s
   // own, then swapped in; any exception before that leaves the previous ones in effect.
   // Arena offset -> packed storage through the segments (a row lies inside one segment: one board of one node's
   // half).
-  std::vector<const hybrid::ShardSegment*> by_arena;
-  for (const hybrid::ShardSegment& g : m.lay.segments) by_arena.push_back(&g);
-  std::sort(by_arena.begin(), by_arena.end(),
-            [](const hybrid::ShardSegment* a, const hybrid::ShardSegment* b) { return a->arena_off < b->arena_off; });
   std::vector<uint64_t> table;
   table.reserve(rows.size() * 3);
   size_t v = 0;
   for (const hybrid::ByteRange& r : rows) {
-    auto it = std::upper_bound(by_arena.begin(), by_arena.end(), r.offset,
-                               [](size_t o, const hybrid::ShardSegment* g) { return o < g->arena_off; });
-    if (it == by_arena.begin() || r.offset + r.bytes > (*(it - 1))->arena_off + (*(it - 1))->bytes ||
-        r.offset % sizeof(float) || r.bytes % sizeof(float) || v + r.bytes / sizeof(float) > values.size())
+    const hybrid::ShardSegment* g = m.lay.segment_of(r.offset, r.bytes);
+    if (!g || r.offset % sizeof(float) || r.bytes % sizeof(float) || v + r.bytes / sizeof(float) > values.size())
       throw std::logic_error("HybridSolver (CUDA): a locked row is not in the shards");
-    const hybrid::ShardSegment& g = **(it - 1);
-    table.push_back((g.dev_off + (r.offset - g.arena_off)) / sizeof(float));
+    table.push_back((g->dev_off + (r.offset - g->arena_off)) / sizeof(float));
     table.push_back(v);
     table.push_back(r.bytes / sizeof(float));
     v += r.bytes / sizeof(float);
