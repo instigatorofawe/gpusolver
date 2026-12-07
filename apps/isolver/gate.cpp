@@ -187,6 +187,16 @@ struct Gate {
         slint::Point<float>{gr.x + (float(cell % cols) + 0.5f) * gr.width / float(cols),
                             gr.y + (float(cell / cols) + 0.5f) * gr.height / float(rows)}));
   }
+  // The first grid cell of a class of `kind` in the shown range (any of the kind when none is).
+  int cell_of_kind(gs::app::ClassKind kind) const {
+    const auto cells = vb().get_grid_cells();
+    for (const bool in_range : {true, false})
+      for (int k = 0; k < int(cells->row_count()); ++k)
+        if (gs::app::class_table()[size_t(k)].kind == kind &&
+            (!in_range || cells->row_data(size_t(k))->state == 0))
+          return k;
+    return -1;
+  }
   // L2.
   int l2_cell = -1;
   bool l2_ok = false, l2_hover_before = true;
@@ -1460,14 +1470,7 @@ void Gate::build_steps() {
                            : kind == gs::app::ClassKind::kPair ? "pair"
                                                                : "offsuit";
     add("l2-tiles-hover-" + kn, [this, kind] {
-      const auto& v = vb();
-      const auto cells = v.get_grid_cells();
-      l2_cell = -1;
-      for (int k = 0; k < int(cells->row_count()) && l2_cell < 0; ++k)
-        if (gs::app::class_table()[size_t(k)].kind == kind && cells->row_data(size_t(k))->state == 0)
-          l2_cell = k;
-      for (int k = 0; k < int(cells->row_count()) && l2_cell < 0; ++k)  // none in range: any of the kind
-        if (gs::app::class_table()[size_t(k)].kind == kind) l2_cell = k;
+      l2_cell = cell_of_kind(kind);
       hover_cell(l2_cell);
       return true;
     });
@@ -1603,18 +1606,25 @@ void Gate::build_steps() {
     l2_theme_before = app.settings().appearance.theme;
     return true;
   });
-  // Screens in both themes: each data view at the root (with the tiles of a hovered class), the turn, and the
-  // picker.
+  // Screens in both themes: each data view at the root (with the tiles of a hovered class), the turn, the
+  // tiles of a suited class, a pair and an offsuit class (Strategy at the root), and the picker.
   {
     struct Scene {
       const char* name;
       const char* command;  // "" = none; "@ev" = the actor's EV, "@range" = the other seat's Range
       const char* path;
+      int hover = -1;  // -1: the class of the tiles steps (l2_cell); else a gs::app::ClassKind
     };
     static const Scene kScenes[] = {
-        {"root", "view.data:strategy", "-"},         {"strategy_ev", "view.data:strategy_ev", "-"},
-        {"ev", "@ev", "-"},                           {"equity", "@equity", "-"},
-        {"range", "@range", "-"},                     {"turn", "view.data:strategy", "X/X/D8d"},
+        {"root", "view.data:strategy", "-"},
+        {"strategy_ev", "view.data:strategy_ev", "-"},
+        {"ev", "@ev", "-"},
+        {"equity", "@equity", "-"},
+        {"range", "@range", "-"},
+        {"tiles_suited", "view.data:strategy", "-", int(gs::app::ClassKind::kSuited)},
+        {"tiles_pair", "view.data:strategy", "-", int(gs::app::ClassKind::kPair)},
+        {"tiles_offsuit", "view.data:strategy", "-", int(gs::app::ClassKind::kOffsuit)},
+        {"turn", "view.data:strategy", "X/X/D8d"},  // last: the picker below opens at the turn
     };
     for (const gs::app::UiTheme theme : {gs::app::UiTheme::kLight, gs::app::UiTheme::kDark}) {
       const std::string tn = theme == gs::app::UiTheme::kDark ? "dark" : "light";
@@ -1641,10 +1651,7 @@ void Gate::build_steps() {
           if (cmd == "@equity") cmd = "view.data:equity:" + std::to_string(actor);
           if (cmd == "@range") cmd = "view.data:range:" + std::to_string(other);
           A->command(cmd);
-          const auto gr = vb().get_geometry().grid;
-          const int n = vb().get_grid_columns(), c = std::max(0, l2_cell);
-          win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{
-              gr.x + (float(c % n) + 0.5f) * gr.width / float(n), gr.y + (float(c / n) + 0.5f) * gr.height / float(n)}));
+          hover_cell(sc.hover < 0 ? std::max(0, l2_cell) : cell_of_kind(gs::app::ClassKind(sc.hover)));
           return true;
         });
         add("l2-shot-" + tn + "-" + sc.name, [this, sc, tn] {
@@ -1668,7 +1675,8 @@ void Gate::build_steps() {
     add("l2-themes-done", [this] {
       if (waited < 1) return false;
       record("l2-screens", A->window()->global<ThemeState>().get_id() == ThemeId::Dark,
-             "l2_{root,strategy_ev,ev,equity,range,turn,picker}_{light,dark}.png");
+             "l2_{root,strategy_ev,ev,equity,range,tiles_suited,tiles_pair,tiles_offsuit,turn,"
+             "picker}_{light,dark}.png");
       auto s = app.settings();
       s.appearance.theme = l2_theme_before;
       app.set_settings(s);

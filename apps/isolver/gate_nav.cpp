@@ -299,6 +299,9 @@ void add_u4a_steps(const GateHooks& hooks) {
                  "⌥⌘↑ (Navigate ▸ Root) -> " + A->browser().path());
     // File ▸ Save Solution… (⌥⌘S): the sheet, Escape cancels.
     st->h.clear_events();
+    // The pointer off the Browser's options first: a tooltip shown for the control under it would stay up
+    // over the sheet's buttons in the screenshots (the window gets no pointer event when the sheet appears).
+    win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{8.f, 8.f}));
     st->h.chord(win(A), find_shell_command("file.save_solution")->shortcut);
     return true;
   });
