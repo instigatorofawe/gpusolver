@@ -132,7 +132,8 @@ apps/isolver/            (target isolver_gui; executable iSolver.app / isolver-g
 * Not gated in S0, checked in S1:
   * Context menus (`ContextMenuArea`): pass in the Linux gate (log pane ▸ Copy Log). On macOS Slint opens a
     native NSMenu popup whose modal tracking loop the gate cannot drive; it works by hand.
-  * Tooltips: pass on both platforms; every toolbar tooltip shows its shortcut.
+  * Tooltips: pass on both platforms; the tooltips of the tab strip and of the status bar's Go / Stop show
+    their shortcuts.
   * Drag and drop: in-window file drops are not possible with Slint's winit backend (accepted, below). On
     macOS, documents arrive through the kAEOpenDocuments Apple Event (Dock icon, Finder, `open -a`); on Linux
     on the command line (a `.desktop` file is packaging work).
@@ -336,8 +337,8 @@ underneath, where they are invisible to a Pio user.
 
 ### 2.1 Concept mapping (PioViewer → this app)
 
-**Window chrome (L1, 2026-12-07).** The window chrome follows the Pio-familiar layout spec (`layout.md` §3.1;
-decisions of 2026-12-07, all six recommendations approved): a tab strip under the title bar with **Browser
+**Window chrome (L1, 2026-12-07).** The window chrome follows the Pio-familiar layout decisions of 2026-12-07
+(all six recommendations approved): a tab strip under the title bar with **Browser
 first** (`Browser | Postflop Tree Building and Calculations`, ⌘1 / ⌘2 in that order), **no toolbar** (Build tree
 / Go / Stop on the tree-building tab, in the Tree / Solver menus and, Go / Stop, in the status bar), the
 menus in PioSolver 3.12's order (§2.12) and a status bar with the engine where Pio names its solver process
@@ -846,7 +847,7 @@ Menus follow Pio 3.12's task grouping [Pio S12] mapped onto the macOS menu bar. 
 hidden**, so every shortcut stays discoverable. Each version ships only the items it implements; a work
 package that adds a feature adds its menu items (version tags below).
 
-**Menu order (L1, layout.md §3.1, decisions of 2026-12-07)**: Pio 3.12's order. macOS: `iSolver | File | Edit |
+**Menu order (L1, decisions of 2026-12-07)**: Pio 3.12's order. macOS: `iSolver | File | Edit |
 Favorites | View | Navigate | Tree | Solver | Analysis | Window | Help` (Edit and Window because macOS expects
 them; Settings… in the app menu). Linux, drawn in the window: `File | Edit | Favorites | View | Navigate | Tree |
 Solver | Analysis | Settings | Help` as Pio (Settings holds Settings… and Theme ▸ Light / Dark; the Window items

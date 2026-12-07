@@ -69,7 +69,7 @@ constexpr std::array kCommands = {
     C("edit.paste", M::kEdit, "Paste", P("V"), 1),
     C("edit.select_all", M::kEdit, "Select All", P("A"), 1),
 
-    // The tab strip's order (L1, layout.md §3.1): Browser first, ⌘1 / ⌘2 follow it.
+    // The tab strip's order (L1, gui.md §2.1 "Window chrome"): Browser first, ⌘1 / ⌘2 follow it.
     CHK(C("view.tab.browser", M::kView, "Browser", P("Digit1"), 0)),
     CHK(C("view.tab.tree", M::kView, "Postflop Tree Building and Calculations", P("Digit2"), 0)),
     CHK(C("view.mode.strategy", M::kView, "Strategy", PA("Digit1"), 1)),

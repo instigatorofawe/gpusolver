@@ -62,7 +62,7 @@ class Document {
   const gs::app::ActionFilter& filter() const { return views_.filter(); }
   BrowserViews& views() { return views_; }  // S2 U4b: the browser's content views
 
-  // ---- Commands (menu bar, toolbar, keys; gui.md §2.12). App-level ids are forwarded to the App.
+  // ---- Commands (menu bar, status bar, tab strip, keys; gui.md §2.12). App-level ids are forwarded to the App.
   void command(std::string_view id);
   MenuState menu_state(std::string_view id) const;
   void refresh_menus();
