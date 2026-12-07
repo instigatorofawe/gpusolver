@@ -800,7 +800,8 @@ Additive C1 / C5 contract implemented by E2b (`docs/design/v02_e2b.md`) and cons
       `2 × min_iteration_fraction` when `min_interval_s == 0`), still within `max_time_share`, so continuous
       queries cannot starve refresh.
     * **Elapsed-time accounting:** any value pass run by the worker while `kRunning` (automatic pass, manual
-      `request_value_pass`, or query-triggered `allow_stale_values = false`) counts toward `Progress::elapsed_s`
+      `request_value_pass`, or query-triggered `allow_stale_values = false`, also when the query is answered in
+      the drain between a batch and its check, §4.10) counts toward `Progress::elapsed_s`
       and `Targets::max_seconds` (wall time of the run); value passes run while paused / `kReady` / `kStopped`
       / `kFinished` do not. Manual and query-triggered passes reset the staleness window without charging the
       automatic pass budget. If a manual or automatic value pass throws, the worker logs an error line without
@@ -808,4 +809,5 @@ Additive C1 / C5 contract implemented by E2b (`docs/design/v02_e2b.md`) and cons
   * Verified by `tests/api/test_api_e2b.cpp` (`api_e2b_*`): S1/S2 brute-force `reach × matchups` checks
     (including display-reach matchups on isomorphic cards), stale/fresh EQR consistency, and bounded refresh
     rate, query-starvation escape, post-measure near-check guard, and elapsed-time accounting under a fake
-    clock.
+    clock. Across packages (wave B, `v02_wave_b.md`): `tests/api/test_api_wave_b.cpp` (`api_wave_b_*`) checks
+    E7c x E8 x E2b together (edited trees continued, saved as, refreshed and queried).
