@@ -6,9 +6,11 @@
 #   isolver-components --gallery DIR    one PNG per gallery page, rendered offscreen (no display needed)
 #   isolver-components --window S [DIR] the gallery in a real window for S seconds, then quits
 #   isolver-components --test           input-path tests (CTest isolver_components_input; headless)
+#   isolver-components --gridbench S    full redraws of the strategy grid (S3b; needs a display, not in CTest)
 add_executable(isolver_components
   apps/isolver/component_gallery.cpp
   apps/isolver/component_adapters.cpp
+  apps/isolver/frame_probe.cpp
   apps/isolver/png.cpp
   tests/app/fixtures.cpp)
 slint_target_sources(isolver_components apps/isolver/ui/gallery.slint EDITION 1.19)

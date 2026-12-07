@@ -8,11 +8,12 @@
 // grid update (adapter apply + model notifications), timed by the caller.
 #pragma once
 
+#include <slint.h>
+
 #include <chrono>
+#include <functional>
 #include <string>
 #include <vector>
-
-#include "app.h"
 
 namespace isolver {
 
@@ -36,6 +37,9 @@ class FrameProbe {
     if (running_) offscreen_ = true, offscreen_ms_.push_back(ms);
   }
   size_t frames() const { return render_ms_.size(); }
+  // Called on every AfterRendering, measuring or not (S3b: a navigation's end-to-end latency ends at the
+  // first frame drawn after its answer was applied). Set before attach() or at any time after it.
+  std::function<void()> on_after_render;
 
   struct Pct {
     size_t n = 0;

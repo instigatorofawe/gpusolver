@@ -531,6 +531,26 @@ export component Gallery inherits Window {
     }
 }
 
+// ---- GridBench (S3b, gui.md §3.10 Performance): the strategy grid alone, for the full-redraw benchmark ---------
+// `isolver-components --gridbench S` updates every cell and band each frame and times the frames.
+export component GridBench inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    in property <length> side: 560px;
+    in property <[GridCellData]> cells <=> grid.cells;
+    in property <[GridBandData]> bands <=> grid.bands;
+    in property <[string]> descriptions <=> grid.descriptions;
+    title: "GridBench";
+    width: side;
+    height: side;
+    background: Theme.window-bg;
+    grid := StrategyGrid {
+        x: 0;
+        y: 0;
+        width: root.side;
+        height: root.side;
+    }
+}
+
 // ---- Testbed: one instance of each interactive component at fixed window coordinates ------------------------
 // The input-path tests (component_gallery.cpp, --test) dispatch pointer and key events at these positions
 // and wire the callbacks to the real adapters (component_adapters.cpp) and the C3' logic.

@@ -183,11 +183,16 @@ bool NavController::apply() {
     g.set_typing_pending("");
   }
   g.set_card_hint(ss(card_hint()));
-  const auto busy = b.busy();
+  // Only show the animated busy progress bar (100 Hz animation-tick) while on the Browser tab and waiting
+  // on a user-initiated query (navigation, initial load, view-mode query, explicit Refresh) — never for
+  // passive live-refresh ticks while solving (S3c).
+  const bool on_browser = doc_.tab() == gs::app::Tab::kBrowser;
+  const bool track_busy = on_browser && !doc_.passive_live_query();
+  const auto busy = track_busy ? b.busy() : gs::app::BrowserModel::Busy{};
   g.set_busy(busy.progress);
   g.set_dim(busy.dim);
   busy_timer_.stop();
-  if (busy.recheck_ms >= 0) {
+  if (track_busy && busy.recheck_ms >= 0) {
     std::weak_ptr<bool> alive = doc_.alive_;
     busy_timer_.start(slint::TimerMode::SingleShot, std::chrono::milliseconds(busy.recheck_ms + 5), [this, alive] {
       if (alive.expired()) return;

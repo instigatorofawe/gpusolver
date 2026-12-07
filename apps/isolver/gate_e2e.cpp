@@ -31,6 +31,8 @@ namespace {
 
 constexpr int kTickMs = 150;
 constexpr int kSolveTicks = 100;  // Stop after ~15 s if the target is not reached by then
+// A given spot (S3b) solves to each target without a limit; its save and reopen may take a while (S4).
+constexpr int kSpotSolveTicks = 1000000, kSpotFileTicks = 4000;
 constexpr int kWindowTicks = 60;  // up to ~9 s for the window's first frame
 
 // TreeTab.probe indices (ui/tree_tab.slint): Build, Go and Stop centres.
@@ -119,11 +121,42 @@ std::string fmt(double v, int decimals = 4) {
   return b;
 }
 
+std::string spot_stem(const E2EOptions& o) { return o.spot.empty() ? "e2e_flop" : o.spot.stem().string(); }
+
+std::vector<double> spot_targets(const E2EOptions& o) {
+  if (o.spot.empty()) return {kTargetPct};
+  if (!o.targets.empty()) return o.targets;
+  return {1.0, 0.5, 0.3};
+}
+
+double since(std::chrono::steady_clock::time_point t0) {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
 struct E2E {
-  E2E(App& a, std::string d) : app(a), dir(std::move(d)), docs(fs::path(dir) / "docs") {}
+  E2E(App& a, std::string d, E2EOptions o)
+      : app(a), dir(std::move(d)), docs(fs::path(dir) / "docs"), opts(std::move(o)), stem(spot_stem(opts)),
+        targets(spot_targets(opts)), spot_mode(!opts.spot.empty()) {}
   App& app;
   std::string dir;
   fs::path docs;
+  E2EOptions opts;
+  std::string stem;             // the spot's file name: docs/<stem>.ispot, docs/<stem>.isol
+  std::vector<double> targets;  // Go to each in turn
+  bool spot_mode;               // a given spot (S3b), not the built-in small flop
+  // Per target (spot mode): Go clicked -> Finished.
+  struct TargetRun {
+    double target = 0, exploitability_pct = -1, engine_s = 0, wall_s = 0, ms_per_iteration = 0;
+    uint32_t iterations = 0;
+    std::string stop_reason;
+  };
+  std::vector<TargetRun> runs;
+  size_t target_i = 0;
+  bool go_pending = false;  // Go clicked; the job has not been seen leaving Finished yet
+  uint32_t go_iteration = 0;
+  std::chrono::steady_clock::time_point build_clicked, go_clicked;
+  double build_wall_s = 0, save_wall_s = 0, reopen_wall_s = 0;
+  std::chrono::steady_clock::time_point save_clicked, open_clicked;
   std::vector<std::string> events, lines;
   int failures = 0;
   slint::Timer timer;
@@ -150,7 +183,7 @@ struct E2E {
   std::vector<double> root_ev, reopened_ev;
   std::string iso_path, rep_path;
   std::vector<double> iso_freq, iso_ev;
-  int iso_card = -1, rep_card = -1;
+  int iso_card = -1, rep_card = -1, plain_card = -1;
   std::string check_label;
 
   void record(const std::string& feature, bool pass, const std::string& detail) {
@@ -271,24 +304,65 @@ void E2E::build_steps() {
     shot(A, "e2e_tree_tab.png");
     events.clear();
     at(kBuild);
+    build_clicked = std::chrono::steady_clock::now();
     return true;
-  }, 80);
+  }, spot_mode ? 400 : 80);
   add("e2e-build", [this] {
     if (A->job().state() != JobState::kReady) return false;
-    record("e2e-build", saw("command:tree.build"), "Build Tree clicked -> Ready (" + A->job().status_line() + ")");
+    build_wall_s = since(build_clicked);
+    record("e2e-build", saw("command:tree.build"),
+           "Build Tree clicked -> Ready after " + fmt(build_wall_s, 2) + " s (" + A->job().status_line() + ")");
     events.clear();
     at(kGo);
+    go_clicked = std::chrono::steady_clock::now();
+    go_pending = true;
+    go_iteration = 0;
     return true;
-  }, 400);
+  }, spot_mode ? 4000 : 400);
   add("e2e-go", [this] {
     const auto st = A->job().state();
-    if (st == JobState::kRunning && waited >= kSolveTicks) {
+    if (go_pending) {  // a continued Go: wait until the job has left the previous Finished
+      if (st == JobState::kRunning || A->job().progress().iteration > go_iteration) go_pending = false;
+      else if (st == JobState::kFinished || st == JobState::kStopped || st == JobState::kReady) return false;
+      else go_pending = false;
+    }
+    if (!spot_mode && st == JobState::kRunning && waited >= kSolveTicks) {
       at(kStop);  // a few seconds are enough for the scenario
       return true;
     }
     if (st != JobState::kFinished && st != JobState::kStopped) return false;
-    return true;
-  }, kSolveTicks + 20);
+    if (!spot_mode) return true;
+    // A given spot: this target's numbers, then Go again to the next one (Tab 1's accuracy field).
+    const auto& p = A->job().progress();
+    TargetRun r;
+    r.target = targets[target_i];
+    r.iterations = p.iteration;
+    r.exploitability_pct = A->job().metric("exploitability_pct").value_or(-1);
+    r.engine_s = p.elapsed_s;
+    r.wall_s = since(go_clicked) + (runs.empty() ? 0.0 : runs.back().wall_s);
+    r.ms_per_iteration = p.ms_per_iteration;
+    r.stop_reason = p.stop_reason;
+    runs.push_back(r);
+    info("e2e-target", "Go to " + fmt(r.target, 2) + "% pot: " + std::string(gs::app::state_name(st)) + " at iteration " +
+                           std::to_string(r.iterations) + ", " + fmt(r.exploitability_pct, 4) + "% pot, engine time " +
+                           fmt(r.engine_s, 2) + " s, wall (cumulative, Go clicks to Finished) " + fmt(r.wall_s, 2) +
+                           " s, " + fmt(r.ms_per_iteration, 1) + " ms/iteration (" + r.stop_reason + ")");
+    if (st != JobState::kFinished || ++target_i >= targets.size()) return true;
+    auto* t = A->tree_tab();
+    // Tab 1's accuracy field, as typed (one keystroke with the whole text, then focus leaves the field).
+    const bool edited = t && t->model().edit("calc.accuracy", fmt(targets[target_i], 4));
+    if (t) t->model().end_edit();
+    if (!edited) {
+      record("e2e-go", false, "cannot set Tab 1's accuracy to " + fmt(targets[target_i], 4));
+      return true;
+    }
+    events.clear();
+    go_iteration = p.iteration;
+    go_pending = true;
+    go_clicked = std::chrono::steady_clock::now();
+    at(kGo);
+    return false;
+  }, spot_mode ? kSpotSolveTicks : kSolveTicks + 20);
   add("e2e-solved", [this] {
     const auto st = A->job().state();
     if (st != JobState::kFinished && st != JobState::kStopped) return false;
@@ -377,7 +451,14 @@ void E2E::build_steps() {
           break;
         }
     shot(A, "e2e_card_picker.png");
-    if (iso_card < 0) {
+    if (iso_card < 0 && spot_mode) {  // a rainbow flop: no turn card is isomorphic to another; browse a 7
+      for (const auto& c : p->view.cards)
+        if (c.state == gs::api::CardState::kDealt && (plain_card < 0 || gs::app::card_rank(c.card) == 5)) plain_card = c.card;
+      if (plain_card >= 0)
+        info("e2e-picker", "no isomorphic turn card on this flop; picking " + gs::app::card_name(plain_card));
+    }
+    const int pick = iso_card >= 0 ? iso_card : plain_card;
+    if (pick < 0) {
       record("e2e-picker", false, "the turn picker shows no isomorphic card");
       return true;
     }
@@ -385,11 +466,21 @@ void E2E::build_steps() {
     const float px = w.get_nav_picker_x(), py = w.get_nav_picker_y(), pw = w.get_nav_picker_width(),
                 ph = w.get_nav_picker_height();
     const float cw = (pw - 12 - 18 - 36) / 13, rh = (ph - 22 - 16 - 22 - 9) / 4;
-    const int col = 12 - gs::app::card_rank(iso_card), row = 3 - gs::app::card_suit(iso_card);
+    const int col = 12 - gs::app::card_rank(pick), row = 3 - gs::app::card_suit(pick);
     click(win(A), px + 6 + 18 + float(col) * (cw + 3) + cw / 2, py + 22 + 16 + float(row) * (rh + 3) + rh / 2);
     return true;
   });
   add("e2e-iso-card", [this] {
+    if (iso_card < 0 && plain_card >= 0) {
+      const auto* n = node(A);
+      const std::string want = "X/X/D" + gs::app::card_name(plain_card);
+      if (!n || A->browser().path() != want) return false;
+      iso_path = n->header.path;
+      record("e2e-picker", n->status.ok() && !n->action_freq.empty() && saw("nav-pick:" + gs::app::card_name(plain_card)),
+             "click on the turn box -> picker; click on " + gs::app::card_name(plain_card) + " -> " + A->browser().path());
+      shot(A, "e2e_iso_turn.png");
+      return true;
+    }
     if (iso_card < 0) return true;
     const auto* n = node(A);
     const std::string want = "X/X/D" + gs::app::card_name(iso_card);
@@ -508,24 +599,27 @@ void E2E::build_steps() {
     auto& g = A->window()->global<BrowserNav>();
     if (!g.get_save_open() || waited < 1) return false;
     if (g.get_save_mode() != 0) record("e2e-save", false, "the sheet does not propose Standard");
-    scripted->answers.push_back(docs / "e2e_flop");
+    scripted->answers.push_back(docs / stem);
     auto& w = *A->window();
     click(win(A), w.get_save_sheet_save_x(), w.get_save_sheet_save_y());
+    save_clicked = std::chrono::steady_clock::now();
     return true;
   });
   add("e2e-saved", [this] {
-    const fs::path f = docs / "e2e_flop.isol";
+    const fs::path f = docs / (stem + ".isol");
     std::error_code ec;
     if (A->saving_solution() || !fs::exists(f, ec)) return false;
+    save_wall_s = since(save_clicked);
     record("e2e-save", saw("save-sheet:save"),
            "⌥⌘S -> Save Solution sheet (Standard) -> Save… -> " + f.filename().string() + " (" +
-               std::to_string(fs::file_size(f, ec)) + " bytes)");
+               std::to_string(fs::file_size(f, ec)) + " bytes, " + fmt(save_wall_s, 2) + " s)");
     docs_before = app.documents().size();
     scripted->answers.push_back(f);
     A->window()->invoke_focus_browser();
     shortcut(A, "file.open");
+    open_clicked = std::chrono::steady_clock::now();
     return true;
-  }, 300);
+  }, spot_mode ? kSpotFileTicks : 300);
   add("e2e-reopen", [this] {
     const auto all = app.documents();
     if (all.size() <= docs_before) return false;
@@ -535,28 +629,43 @@ void E2E::build_steps() {
     const auto* n = node(D);
     if (!n || n->seat_ev.size() != 2 || waited < 2) return false;
     reopened_ev = n->seat_ev;
+    reopen_wall_s = since(open_clicked);
     const double d = root_ev.size() == 2 ? std::max(std::abs(reopened_ev[0] - root_ev[0]), std::abs(reopened_ev[1] - root_ev[1])) : 1e9;
     record("e2e-reopen",
            D->browse_mode() && D->tab() == gs::app::Tab::kBrowser && !ws->can("tree.build") && d < 1e-3,
-           "File ▸ Open… e2e_flop.isol -> browse-mode window at " + D->browser().path() + ": root EV OOP " +
+           "File ▸ Open… " + stem + ".isol -> browse-mode window after " + fmt(reopen_wall_s, 2) + " s at " + D->browser().path() + ": root EV OOP " +
                fmt(reopened_ev[0]) + ", IP " + fmt(reopened_ev[1]) + " (live solve: " +
                (root_ev.size() == 2 ? fmt(root_ev[0]) + ", " + fmt(root_ev[1]) : "-") + "; max diff " + fmt(d, 6) + ")");
     shot(D, "e2e_reopened.png");
     return true;
-  }, 300);
+  }, spot_mode ? kSpotFileTicks : 300);
   add("e2e-report", [this] {
-    nlohmann::json r = {{"spot", (docs / "e2e_flop.ispot").string()},
-                        {"isol", (docs / "e2e_flop.isol").string()},
+    nlohmann::json per_target = nlohmann::json::array();
+    for (const auto& t : runs)
+      per_target.push_back({{"target_pct", t.target},
+                            {"iterations", t.iterations},
+                            {"exploitability_pct", t.exploitability_pct},
+                            {"engine_s", t.engine_s},
+                            {"wall_s", t.wall_s},
+                            {"ms_per_iteration", t.ms_per_iteration},
+                            {"stop_reason", t.stop_reason}});
+    nlohmann::json r = {{"spot", (docs / (stem + ".ispot")).string()},
+                        {"isol", (docs / (stem + ".isol")).string()},
                         {"engine", app.options().engine_id},
+                        {"targets", per_target},
+                        {"build_wall_s", build_wall_s},
+                        {"save_wall_s", save_wall_s},
+                        {"reopen_wall_s", reopen_wall_s},
+                        {"estimate", estimate_rows},
                         {"backend", backend},
                         {"iterations", iterations},
                         {"exploitability_pct", exploitability_pct},
                         {"stop_reason", stop_reason},
-                        {"target_pct", kTargetPct},
+                        {"target_pct", targets.back()},
                         {"root_ev", root_ev},
                         {"reopened_root_ev", reopened_ev},
-                        {"oop_range", kOopRange},
-                        {"ip_range", kIpRange}};
+                        {"oop_range", spot_mode ? "" : kOopRange},
+                        {"ip_range", spot_mode ? "" : kIpRange}};
     std::ofstream(fs::path(dir) / "e2e_result.json") << r.dump(2) << "\n";
     info("e2e-result", "e2e_result.json written");
     if (D && alive(D)) D->close_now();
@@ -566,20 +675,37 @@ void E2E::build_steps() {
 
 }  // namespace
 
-fs::path prepare_e2e(const std::string& dir) {
+static nlohmann::json given_spotdoc(const E2EOptions& o) {
+  std::ifstream in(o.spot);
+  if (!in) throw std::runtime_error("e2e: cannot read " + o.spot.string());
+  nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
+  if (!j.is_object()) throw std::runtime_error("e2e: " + o.spot.string() + " is not JSON");
+  if (j.value("schema", std::string()) == "gs.spot/1")
+    j = {{"schema", "gs.spotdoc/1"}, {"name", o.spot.stem().string()}, {"spot", j}};
+  if (j.value("schema", std::string()) != "gs.spotdoc/1" || !j.contains("spot"))
+    throw std::runtime_error("e2e: " + o.spot.string() + " is neither gs.spotdoc/1 nor gs.spot/1");
+  const uint32_t max_it = j.contains("targets") ? j["targets"].value("max_iterations", 5000u) : 5000u;
+  j["targets"] = {{"target_metric", spot_targets(o).front()}, {"max_iterations", max_it}, {"max_seconds", 0}};
+  j["solutions"] = nlohmann::json::array();
+  j["ui"] = {{"last_path", "-"}, {"view", "tab=tree&mode=strategy&grid=actor&units=chips"}};
+  return j;
+}
+
+fs::path prepare_e2e(const std::string& dir, const E2EOptions& opts) {
   const fs::path d(dir);
   std::error_code ec;
   for (const char* sub : {"config", "docs", "library"}) fs::remove_all(d / sub, ec);
   fs::create_directories(d / "docs");
   fs::create_directories(d / "config");
-  const fs::path f = d / "docs" / "e2e_flop.ispot";
-  if (!gs::app::write_file_atomic(f, e2e_spotdoc().dump(2) + "\n"))
+  const fs::path f = d / "docs" / (spot_stem(opts) + ".ispot");
+  const nlohmann::json doc = opts.spot.empty() ? e2e_spotdoc() : given_spotdoc(opts);
+  if (!gs::app::write_file_atomic(f, doc.dump(2) + "\n"))
     throw std::runtime_error("e2e: cannot write " + f.string());
   return f;
 }
 
-std::shared_ptr<int> run_e2e(App& app, const std::string& dir) {
-  auto g = std::make_shared<E2E>(app, dir);
+std::shared_ptr<int> run_e2e(App& app, const std::string& dir, const E2EOptions& opts) {
+  auto g = std::make_shared<E2E>(app, dir, opts);
   auto result = std::make_shared<int>(-1);
   auto sd = std::make_unique<ScriptedDialogs>();
   g->scripted = sd.get();
@@ -596,7 +722,13 @@ std::shared_ptr<int> run_e2e(App& app, const std::string& dir) {
     if (s == slint::RenderingState::AfterRendering) *rendered = true;
   });
   g->build_steps();
-  g->info("e2e-spot", "engine " + app.options().engine_id + "; OOP " + kOopRange + "; IP " + kIpRange);
+  if (g->spot_mode) {
+    std::string t;
+    for (double x : g->targets) t += (t.empty() ? "" : ", ") + fmt(x, 2) + "%";
+    g->info("e2e-spot", "engine " + app.options().engine_id + "; spot " + opts.spot.string() + "; targets " + t);
+  } else {
+    g->info("e2e-spot", "engine " + app.options().engine_id + "; OOP " + kOopRange + "; IP " + kIpRange);
+  }
   g->timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(kTickMs), [g, result] {
     if (g->tick()) return;
     g->timer.stop();

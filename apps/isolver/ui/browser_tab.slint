@@ -29,7 +29,6 @@ export component BrowserTab inherits Rectangle {
     in property <string> error-text;
     in property <bool> show-dock: true;
     in property <[string]> log-lines;
-    in property <bool> frame-probe;
     in property <int> log-scroll-tick;   // incremented by C++ after appending: scroll the dock log to the end
     in property <string> tip-copy-node;
     callback command(string);
@@ -150,15 +149,6 @@ export component BrowserTab inherits Rectangle {
                             Button { text: "Build Tree"; enabled: can-build; clicked => { root.command("tree.build"); } }
                         }
                     }
-                }
-            }
-            if frame-probe: Rectangle {
-                height: 3px;
-                Rectangle {
-                    // Continuous redraw while measuring (FrameProbe): the strip moves every frame.
-                    x: (parent.width - 40px) * Math.mod(animation-tick() / 1ms, 1000) / 1000;
-                    width: 40px;
-                    background: Theme.accent;
                 }
             }
         }
