@@ -71,6 +71,9 @@ struct GridModel {
   int columns = 0;              // cells per row (the NLHE class matrix: kGridSize); 0 = no node
   std::vector<GridBand> bands;  // flattened, grouped by cell in grid order
   std::vector<ActionChip> actions;  // the actor's, whichever seat the grid shows (empty: no decision)
+  // The per-action numbers at their widest, one line per action ("Bet 18 0.00\nCheck 0.00"; empty without
+  // numbers): the grid measures it to show the numbers only where every cell's fit.
+  std::string numbers_sample;
   int seat = -1;             // the seat shown
   bool actor_shown = false;  // the shown seat acts here (strategy bands exist)
   uint32_t iteration = 0;

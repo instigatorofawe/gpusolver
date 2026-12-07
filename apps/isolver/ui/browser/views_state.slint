@@ -59,7 +59,8 @@ export struct ViewsGeometry {
     combo: ViewsRect,     // the Combos tab's table
     tiles: ViewsRect,     // the combo tiles' panel (each tile: ViewsProbe slots kTile0 + i)
     row: length,
-    numbers: bool,        // the grid's cells are wide enough for the per-action numbers
+    numbers: bool,        // the per-action numbers fit the grid's cells (measured at numbers-font)
+    numbers-font: length,
 }
 
 export global ViewsBridge {
@@ -75,6 +76,7 @@ export global ViewsBridge {
     in property <int> pinned-cell: -1;
     in property <int> grid-columns: 0;          // the hand space's columns (GridModel::columns; 0 = square)
     in property <bool> grid-numbers: true;      // per-action numbers in wide cells (Settings ▸ action numbers)
+    in property <string> grid-numbers-sample;   // GridModel::numbers_sample: the grid shows the numbers where it fits
     in property <bool> show-heat;
     in property <[color]> heat-stops;
     in property <string> heat-low;

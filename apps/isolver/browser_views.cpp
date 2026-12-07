@@ -405,6 +405,8 @@ void BrowserViews::apply_grid() {
   const gs::app::FilterView fv = gs::app::filter_view(g, filter_);
   grid_.apply(g, fv);
   if (b.get_grid_columns() != g.columns) b.set_grid_columns(g.columns);
+  if (std::string_view(b.get_grid_numbers_sample()) != g.numbers_sample)
+    b.set_grid_numbers_sample(str(g.numbers_sample));
   grid_.set_selection(interaction_.selection);
   summary_.apply(g, fv, filter_);
   b.set_pinned_cell(interaction_.pinned);

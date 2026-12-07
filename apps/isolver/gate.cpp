@@ -1759,7 +1759,8 @@ void Gate::build_steps() {
       return !A->browser().loading() && A->browser().path() == "-" && waited >= 1;
     });
     // A 1920 x 1080 window: the top row keeps its height, the grid takes the rest with square cells, and the
-    // cells are wide enough for the per-action numbers (Strategy at the root).
+    // per-action numbers fit the cells (the grid measures their widest lines; Strategy at the root). Then the
+    // same window in the dark theme.
     add("l2-big", [this] {
       l2_size = win(A).size();
       l2_want_w = 1920;
@@ -1778,19 +1779,34 @@ void Gate::build_steps() {
       int with_numbers = 0;
       for (size_t k = 0; k < cells->row_count(); ++k)
         with_numbers += !std::string(cells->row_data(k)->numbers).empty();
-      const std::string detail = std::to_string(int(W)) + " x " + std::to_string(int(H)) + ": cells " +
-                                 std::to_string(int(cw)) + "x" + std::to_string(int(ch)) + ", top row " +
-                                 std::to_string(int(row)) + " px, grid from y " +
-                                 std::to_string(int(v.get_geometry().grid.y)) + "; per-action numbers " +
-                                 (v.get_geometry().numbers ? "shown" : "NOT shown") + " (" +
-                                 std::to_string(with_numbers) + " cells carry them)";
+      const std::string detail =
+          std::to_string(int(W)) + " x " + std::to_string(int(H)) + ": cells " + std::to_string(int(cw)) +
+          "x" + std::to_string(int(ch)) + ", top row " + std::to_string(int(row)) + " px, grid from y " +
+          std::to_string(int(v.get_geometry().grid.y)) + "; per-action numbers " +
+          (v.get_geometry().numbers ? "fit, shown" : "do NOT fit") + " at " +
+          std::to_string(int(v.get_geometry().numbers_font)) + " px (" + std::to_string(with_numbers) +
+          " cells carry them); tiles " + tile_text().str();
       shot(win(A), "l2_big.png");
       if (W < 1900 || H < 1060)
         info("l2-big", "the window did not take 1920 x 1080 (" + detail +
                            "); proportions checked at the default size only");
       else
-        record("l2-big", bad.empty() && v.get_geometry().numbers && with_numbers > 0 && row <= 140.0f,
-               bad.empty() ? detail : "wrong: " + bad + "; " + detail);
+        record(
+            "l2-big",
+            bad.empty() && v.get_geometry().numbers && with_numbers > 0 && row <= 140.0f && tile_text().ok(),
+            bad.empty() ? detail : "wrong: " + bad + "; " + detail);
+      l2_theme_before = app.settings().appearance.theme;
+      auto s = app.settings();
+      s.appearance.theme = gs::app::UiTheme::kDark;
+      app.set_settings(s);
+      return true;
+    });
+    add("l2-big-dark", [this] {
+      if (waited < 2) return false;
+      shot(win(A), "l2_big_dark.png");
+      auto s = app.settings();
+      s.appearance.theme = l2_theme_before;
+      app.set_settings(s);
       win(A).set_size(l2_size);
       return true;
     });

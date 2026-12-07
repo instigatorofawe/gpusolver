@@ -110,6 +110,10 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     scale = value_heat_scale(o.mode, vals, sum.ev.value_or(0), pot, o.palette.heat);
   }
 
+  if (g.actor_shown && !value_mode)
+    for (const int ai : order)
+      g.numbers_sample += (g.numbers_sample.empty() ? "" : "\n") + short_names[size_t(ai)] + " " +
+                          NumberFormat::fixed(0.0, 2);
   g.cells.resize(kNumClasses);
   g.columns = kGridSize;
   g.bands.reserve(size_t(kNumClasses) * std::max<size_t>(1, actions.size()));

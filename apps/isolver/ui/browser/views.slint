@@ -95,6 +95,7 @@ export component BrowserViews inherits Rectangle {
         tiles: { x: tiles.absolute-position.x, y: tiles.absolute-position.y, width: tiles.width, height: tiles.height },
         row: Size.row-h,
         numbers: grid.numbers-shown,
+        numbers-font: grid.numbers-font,
     };
     changed geometry => { ViewsBridge.geometry = self.geometry; }
     init => { ViewsBridge.geometry = self.geometry; }
@@ -160,6 +161,7 @@ export component BrowserViews inherits Rectangle {
                         focus-cell <=> ViewsBridge.grid-focus-cell;
                         columns: ViewsBridge.grid-columns;
                         show-numbers: ViewsBridge.grid-numbers;
+                        numbers-sample: ViewsBridge.grid-numbers-sample;
                         dimmed: BrowserNav.dim;
                         pinned-cell: ViewsBridge.pinned-cell;
                         empty-text: ViewsBridge.has-source ? "Loading…" : "No node";

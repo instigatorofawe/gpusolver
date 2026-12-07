@@ -11,8 +11,9 @@
 //
 // L2 cell anatomy (ux_tokens.md): black 1 px grid lines, the class label top left in the regular weight
 // (clamp(0.30 x cell height, 9, 18) px), the per-action numbers (`numbers`, one line per action) in cells
-// at least 64 px wide (clamp(0.75 x label, 8, 13) px), not-in-range cells in the grid greys (the lighter one
-// where the model sets `light-backdrop`: the pairs),
+// at least 64 px wide (clamp(0.75 x label, 8, 13) px, smaller down to 8 px until `numbers-sample`, the
+// numbers at their widest, fits the cell; none when it does not fit at 8 px), not-in-range cells in the grid
+// greys (the lighter one where the model sets `light-backdrop`: the pairs),
 // board-blocked cells hatched; outlines from the tokens (hover, pin, multi-selection, keyboard focus, folded).
 //
 // The action filter (gs::app::filter_view) reaches the grid as colours: dimmed bands and cells carry 25%
@@ -44,6 +45,8 @@ export component StrategyGrid inherits Rectangle {
     in property <int> columns: 0;            // cells per row (GridModel::columns); 0 = a square of the cells
     out property <bool> numbers-shown: numbers-fit;  // the cells are wide enough for the numbers (gate)
     in property <bool> show-numbers: true;   // per-action numbers in wide cells (GridCellData.numbers)
+    in property <string> numbers-sample;     // the numbers at their widest (GridModel::numbers_sample), measured
+    out property <length> numbers-font: num-size;  // the numbers' type size where they show (gate)
 
     callback cell-hovered(int);              // -1 when the pointer leaves the grid
     callback cell-clicked(int);              // plain click
@@ -81,8 +84,26 @@ export component StrategyGrid inherits Rectangle {
     private property <length> ch: (self.height - (rows - 1) * gap) / rows;
     private property <length> label-size: Math.clamp(ch * 0.30, Type.grid-label-min, Type.grid-label-max);
     private property <length> number-size: Math.clamp(label-size * 0.75, Type.grid-num-min, Type.grid-num-max);
-    private property <bool> numbers-fit: show-numbers && cw >= Space.s8 * 2;
     private property <length> inset: Stroke.thick + Stroke.hairline;
+    // The numbers' room in a cell, below the label; their size: number-size, else scaled down (not below the
+    // minimum) so the widest sample fits with a hairline to spare; shown only when the sample at that size fits
+    // both ways.
+    private property <length> num-room-w: cw - 2 * inset;
+    private property <length> num-room-h: ch - 2 * Stroke.thick - label-size * 1.25;
+    private property <length> num-size: Math.clamp(
+        number-size * Math.min(1, (num-room-w - Stroke.hairline) / Math.max(Stroke.hairline, sample-at-max.preferred-width)),
+        Type.grid-num-min, number-size);
+    private property <bool> numbers-fit: show-numbers && cw >= Space.s8 * 2 && numbers-sample != ""
+        && sample-at-size.preferred-width <= num-room-w && sample-at-size.preferred-height <= num-room-h;
+    Rectangle {  // measured only (x and y set: the grid does not size itself from it)
+        x: 0px;
+        y: 0px;
+        width: 0px;
+        height: 0px;
+        visible: false;
+        sample-at-max := Text { text: numbers-sample; font-size: number-size; font-weight: Type.regular; }
+        sample-at-size := Text { text: numbers-sample; font-size: num-size; font-weight: Type.regular; }
+    }
 
     // Layer 1: cell backgrounds (and one accessibility node per cell).
     for cell[i] in cells: Rectangle {
@@ -157,7 +178,7 @@ export component StrategyGrid inherits Rectangle {
                 width: parent.width - 2 * inset;
                 height: parent.height - self.y - Stroke.thick;
                 text: cell.numbers;
-                font-size: number-size;
+                font-size: num-size;
                 font-weight: Type.regular;
                 color: cell.text-color;
                 overflow: clip;
