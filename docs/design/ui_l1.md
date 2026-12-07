@@ -1,7 +1,7 @@
 # L1: shell and chrome (results)
 
 Package L1 of the iSolver layout work (branch `ui/l1-shell`, from main 530b5ba). Scope: the window chrome of
-the approved layout proposal (layout.md §3.1, decisions of 2026-12-07: tab strip with Browser first, no
+the approved layout proposal (gui.md §2.1 "Window chrome", decisions of 2026-12-07: tab strip with Browser first, no
 toolbar, the familiar menu order, a status bar with the engine, the readout and Go / Stop), and the token
 migration of the files it rewrites. gui.md §2.1, §2.12 and §2.14 are revised to match. L3 (tree-building tab)
 runs in parallel; what it has to pick up is in §7.
@@ -32,6 +32,7 @@ radio items (`app.theme.light` / `app.theme.dark`). Both apply to every open win
 | 0abeb68 | e2e message names ⌘1 for the Browser |
 | 5e5e93e | Gate: the status-bar check allows Linux's in-window menu bar above the tab strip |
 | bac36dd | gui.md, gui_contracts.md, ux_tokens.md, this file |
+| cd0505e … 2b9dfa5 | Fix round after the review (§8) |
 
 ## 3. Screenshots
 
@@ -53,12 +54,15 @@ The Linux run's gate screenshots (same names, 1280 x 840 at 1x) are in
 
 ## 4. Deviations from the brief and why
 
-- **Default theme set to Dark in `Settings` (src/app/settings.hpp).** The brief says not to flip the default
-  theme; it was nominally Light already, but before L1 nothing followed the setting. Once the chrome runs
-  through ThemeSync, Light turns the std widgets light while the unmigrated tab content still draws dark, so
-  checkbox labels and fields become unreadable. Keeping what the user sees (dark) needed the default changed
-  to `kDark`; `tests/app/test_app_settings.cpp` follows. L4 sets it back to Light. A settings file that
-  already says `"theme": "light"` will now show the light chrome on unmigrated screens (open issue 2).
+- **The theme of a user who has not picked one is Dark (`kDefaultUiTheme`, src/app/settings.hpp).** The brief
+  says not to flip the default theme; it was nominally Light already, but before L1 nothing followed the
+  setting (the document window forced the dark scheme). Once the chrome runs through ThemeSync, Light turns the
+  std widgets light while the unmigrated tab content still draws dark (some labels lose contrast, e.g. the
+  tree tab's "Suit isomorphism" checkbox). Keeping what the user sees (dark everywhere) needed the effective
+  default to be Dark. Fix round: the theme is stored only once the user picks it (`Appearance::theme` is a
+  `std::optional`), so L4's change of `kDefaultUiTheme` to Light reaches everyone who never chose, and
+  settings schema 3 drops the theme that v2 builds wrote on every save (no screen could pick it before L1).
+  This keeps the deviation reversible in one line; it still needs the user's acceptance (§8).
 - **Linux Window items in View ▸ Window.** Pio has no Window menu; Minimize / Zoom / the window list must stay
   reachable (Ctrl+M through the submenu), so they moved into View rather than disappearing.
 - **The profile is a link in the status bar**, opening Solver ▸ Performance as a popup. The brief places the
@@ -100,7 +104,10 @@ Linux arm64 (Docker `gpusolver-gui:24.04` on the Mac, clang 18, Release, portabl
   `view.tab.*` command with its shortcut in `src/app/commands.cpp`, and the pane in `document_window.slint`'s
   tab switch. The strip, the tooltips, the ⌘-digit shortcut and the gate's `tab-buttons` follow the model. A preflop document
   would show `Preflop Tree Building …` instead of the postflop tab; a PLO document keeps the same tabs with
-  its own tab title.
+  its own tab title. Two things to change when that happens: `document_tabs()` is one global list, so it needs
+  the document's game (`document_tabs(GameVariant)`) or a list per document; and the panes are still chosen
+  by an int (`set_tab(kBrowser ? 1 : 0)` in document.cpp, the reverse of the strip's order), which should
+  become the tab's index in that list.
 - **The connection text** is per engine: `connection_text()` takes the backend and threads from the
   document's build options and the estimate; a preflop or multiway engine fills the same struct (or names
   itself, e.g. "Connected: MCCFR, 12 threads").
@@ -110,14 +117,16 @@ Linux arm64 (Docker `gpusolver-gui:24.04` on the Mac, clang 18, Release, portabl
 
 ## 7. Open issues and edits needed elsewhere
 
-1. Light theme is mixed until L2–L4 migrate the tab contents and dialogs; Dark stays the default (§4).
-2. A user whose settings already store `"theme": "light"` gets the mixed light look; L4 needs no migration
-   once all screens are on tokens, but if L4 lands late a one-off reset to Dark could be considered.
+1. Light theme is mixed until L2–L4 migrate the tab contents and dialogs; Dark stays the default for users
+   who never picked a theme (§4). L4: set `kDefaultUiTheme` to Light (one line; unpicked themes are not stored).
+2. (Fixed in the fix round.) Settings files written by v2 builds carry `"theme": "light"` from every save;
+   schema 3 drops that value, so those users get the default.
 3. `document_window.slint` keeps five `layout_px` literals: the window's preferred and minimum size
    (1280 x 840, 960 x 640) and the log pane's 150 px height (it goes when L3 moves the log).
 4. The status bar's `Sparkline` still reads the old `Theme` global for its grid / target colours (its own
    file, out of L1's list).
-5. layout.md (the approved proposal) is outside the repo; the code comments cite its §3.1.
+5. The approved layout proposal is outside the repo (it references Pio material); code and docs cite gui.md
+   §2.1 "Window chrome" and §2.12 "Menu order" instead.
 6. ux_tokens.md: `Status.warning-surface` added to the text; the token sheet image (`ux_tokens_sheet.png`)
    is not regenerated.
 
@@ -134,3 +143,51 @@ Linux arm64 (Docker `gpusolver-gui:24.04` on the Mac, clang 18, Release, portabl
   Building and Calculations".
 - Both packages touch `token_lint_baseline.json`; on merge, rerun `lint_tokens.py --update-baseline` instead
   of resolving the JSON by hand.
+- The tree tab's "Suit isomorphism (chosen at Build)" checkbox label is dark grey on the dark panel when the
+  user picks Light (std widgets follow the theme, the panel does not): L3's token migration of the tab fixes it.
+- The gate's `perf-popup` (Linux) clicks the status bar's profile link and `theme-switch` samples the tab
+  strip's right end; neither depends on the tree tab.
+
+**Notes for later packages**: L4 sets `kDefaultUiTheme` (src/app/settings.hpp) to Light; nothing else is
+needed, because an unpicked theme is not stored. L1 raised the settings schema to 3 (`migrate_settings_json`
+2 → 3 drops the stored theme); a package that also bumps the schema must renumber on merge.
+
+## 8. Fix round (review of 2026-12-07)
+
+The independent review found no blockers, 1 major, 6 minor and 7 nits. Every finding was checked against the
+code first.
+
+| Finding | Outcome |
+|---|---|
+| M1 Dark default flipped; theme always written | Fixed (cd0505e). The effective default stays Dark (the reviewer's other option, forcing the dark std-widget scheme with a Light default, would show light chrome around dark content to every user by default). `Appearance::theme` is a `std::optional` written only when the user picks a theme; `kDefaultUiTheme` is the one line L4 changes. Settings schema 3 drops the theme that v2 builds wrote on every save, which also fixes (b). The Settings combo sends the choice itself (`theme-picked`), so applying another setting never stores the theme. The deviation from the brief still needs the user's acceptance. |
+| m1 strip bound lets a toolbar pass on macOS | Fixed (a2bcb09): y < 1 on macOS, < 45 on Linux. |
+| m2 profile popup untested | Fixed on Linux (a2bcb09, 2b9dfa5): `perf-popup` clicks the link, finds the popup in the window (x 201–481, y 735–840 of 840: Slint clamps a popup into the window) and clicks Max. On macOS the popup is a native NSMenu (AppKit keeps it on the screen) whose modal loop the gate cannot drive: info record, as for the log pane's context menu. |
+| m3 theme-switch checks only ThemeState | Fixed (cd0505e): Light goes through Settings ▸ Appearance ▸ Theme; the stored value and the tab strip's pixels against `Surface.base` are checked in both themes (#1e1e1e / #f0f0f0 on both platforms). |
+| m4 Linux shortcuts window uses macOS menus | Fixed (ab74881): `menu_path()`; Linux lists Settings…, Quit, the window items under Settings, File, View ▸ Window. A shell test reads `document_window.slint`'s menu bar and checks both orders. |
+| m5 theme switch refreshes twice | Fixed (cd0505e): a change refreshes once through `set_settings`; no change only resets the radio items. |
+| m6 status bar hides the stub / fallback | Fixed (60f7f66): the estimate is used only before Build or when the job's backend is exactly the planned one; the stub shows "hybrid (stub)". |
+| n1 `connection()` at 10 Hz | Not changed: `build_options()` and a ~50-byte JSON parse per progress tick per window is negligible, and a cache would need invalidation on settings, per-document overrides and the estimate. |
+| n2 no thread count before Build | Fixed (60f7f66): threads 0 (profile default, every core for the HU engine) shows the core count; the job's count replaces it after Build. |
+| n3 message runs on from the profile | Fixed (a2bcb09): a divider. |
+| n4 "toolbar" leftovers | Fixed (a2bcb09, 6b0cc00): document.hpp, gui.md; the stale bar uses `Size.control-h + Space.sm` (a new token was avoided: L3 edits the token files too). |
+| n5 accessibility | Fixed (a2bcb09): default actions on the tabs and the profile link; geometry reported on a height change. |
+| n6 extensibility | Recorded in §6 (`document_tabs(GameVariant)`, panes by tab index). |
+| n7 layout.md citations | Fixed (a2bcb09, 6b0cc00, earlier commits' files): code and docs cite gui.md §2.1 / §2.12. |
+
+Tests after the fix round (one run each):
+
+- macOS (`build/l1`): build without new warnings; full `ctest` 29/29 (`gpusolver_schema_validate` skipped as on
+  main); `ctest -R "gpusolver_app|isolver"` 17/17; token lint OK (color 72, font 62, layout_px 740,
+  color_scheme 9; unchanged). Stub `--gate`: 0 failures, 100 PASS, 49 s (load 3.1 at start); `perf-popup`
+  info; `status-bar` "Connected: hybrid (stub), 12 threads, Balanced", strip y 0; `menu-shortcuts` and
+  `native-menu-keys` 59/59, `native-menu-click` 55/55. `--e2e`: 0 failures, 14 PASS, 10 s.
+- Linux arm64 (Docker `gpusolver-gui:24.04`, Xvfb): build 290 s, no compiler warnings (4 Cargo manifest
+  notes); `ctest -R "gpusolver_app|isolver"` 17/17; `--smoke` PASS; `--gate` 0 failures, 98 PASS, 44 s
+  (`perf-popup` PASS, strip y 40, `theme-switch` PASS); `--e2e` 0 failures, 14 PASS, 23 s. The first Linux
+  run failed `perf-popup` only (the tab strip's hover change was counted as part of the popup); fixed in
+  2b9dfa5 and rerun.
+
+Screenshots of the fix round (not committed): macOS
+`/private/tmp/claude-501/s/590796259784/scratchpad/claude_l1/fix_gate/` (`l1_{browser,tree}_{dark,light}.png`,
+`u3_stale.png`, `s1_tooltip.png`), Linux `/private/tmp/claude-501/s/590796259784/scratchpad/claude_l1/fix_linux/shots/`
+(the same plus `l1_perf_popup.png`, `s1_shortcuts.png`).
