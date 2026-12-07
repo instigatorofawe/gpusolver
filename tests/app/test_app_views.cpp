@@ -366,14 +366,22 @@ TEST(app_views_data_buttons) {
   CHECK(d.strategy[0].id == "view.data:strategy" && d.strategy[0].checked && d.strategy[0].enabled);
   CHECK(d.strategy[0].shortcut == "⌥⌘1" && d.strategy[1].shortcut == "⌥⌘2");
   CHECK(d.strategy[1].title == "Strategy+EV" && !d.strategy[1].checked);
-  CHECK(d.strategy[2].title == "Strategy+React" && !d.strategy[2].enabled && d.strategy[2].tip.find("v0.2") != std::string::npos);
+  // The reference product's 3.8 short labels; the long name is in the tooltip.
+  CHECK(d.strategy[2].title == "S+R" && !d.strategy[2].enabled);
+  CHECK(d.strategy[2].tip.find("v0.2") != std::string::npos);
+  CHECK(d.strategy[2].tip.find("Strategy+React") != std::string::npos);
   CHECK(d.strategy[3].title == "Compare" && !d.strategy[3].enabled);
   CHECK_EQ(d.seats.size(), size_t(3));
   CHECK(d.seats[0].label == "OOP (SB)" && d.seats[2].label == "IP (BTN)" && d.seats[1].seat == 1);
   for (const auto& r : d.seats) {
-    CHECK_EQ(r.buttons.size(), size_t(3));
-    CHECK(r.buttons[0].title == "Range" && r.buttons[1].title == "Equity" && r.buttons[2].title == "EV");
-    for (const auto& b : r.buttons) CHECK(!b.checked && b.enabled);
+    CHECK_EQ(r.buttons.size(), size_t(4));
+    CHECK(r.buttons[0].title == "Range" && r.buttons[1].title == "Eq" && r.buttons[2].title == "EV");
+    CHECK(r.buttons[1].tip.rfind("Equity of " + r.label, 0) == 0);
+    for (size_t k = 0; k < 3; ++k) CHECK(!r.buttons[k].checked && r.buttons[k].enabled);
+    // Blockers: shown, disabled, "a later version" in the tooltip.
+    CHECK(r.buttons[3].title == "Blockers" && !r.buttons[3].enabled && !r.buttons[3].checked);
+    CHECK(r.buttons[3].id == "view.data:blockers:" + std::to_string(r.seat));
+    CHECK(r.buttons[3].tip.find("later version") != std::string::npos);
   }
   CHECK(d.seats[2].buttons[2].id == "view.data:ev:2");
 
@@ -410,7 +418,7 @@ TEST(app_views_data_buttons) {
   const auto rg = data_button_view(v, "view.data:range:0", 3);
   CHECK(rg && rg->mode == ViewMode::kRange && rg->grid.seat == 0);
   for (const char* bad : {"view.data:ev:3", "view.data:ev:", "view.data:ev:x", "view.data:eqr:0", "view.data:strategy_react",
-                          "view.data:compare", "view.mode.ev", "view.data:ev:-1"})
+                          "view.data:compare", "view.mode.ev", "view.data:ev:-1", "view.data:blockers:0"})
     CHECK(!data_button_view(v, bad, 3));
 }
 

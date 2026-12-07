@@ -2,8 +2,8 @@
 //
 //  * the grid column (x 0–47 %): the grid heading, the StrategyGrid with its cell context menu and the Show
 //    Folded Hands outlines, the heat legend in the value views;
-//  * the middle column (x 47–74 %): "Select data to display" (the strategy views, then a Range / Equity / EV
-//    row per seat of the node), the options (refresh on click; the weight modes and the suit filter rows
+//  * the middle column (x 47–74 %): "Select data to display" (the strategy views, then a Range / Eq / EV /
+//    Blockers row per seat of the node), the options (refresh on click; the weight modes and the suit filter rows
 //    shown disabled until U15 / U7), the graph slot (today's node values per seat until U7's graph), and the
 //    combo tiles of the hovered class (every combo at once in the app core's grid, ⌥ freezes);
 //  * the right column (x 74–100 %): the action boxes with the range's strategy bar, then the tabs Range
@@ -213,7 +213,7 @@ export component BrowserViews inherits Rectangle {
                     }
                     for o[k] in r.buttons: DataButton {
                         option: o;
-                        slot: 10 + s * 3 + k;
+                        slot: 10 + s * 4 + k;  // views_slot::kSeat0 + kSeatButtons * seat + k
                         run(id) => { root.run(id); }
                     }
                 }
@@ -293,6 +293,14 @@ export component BrowserViews inherits Rectangle {
                 chip-states: ViewsBridge.chip-states;
                 descriptions: ViewsBridge.chip-descriptions;
                 per-row: 3;
+                // Each box's rectangle for the gate (ViewsProbe slots kBox0 + i, browser_views.hpp).
+                report: ViewsBridge.probes-on;
+                box-placed(i, x, y, w, h) => {
+                    if (ViewsBridge.probes-on && i < 8) {
+                        ViewsBridge.probes[90 + i] = { x: x, y: y, width: w, height: h };
+                    }
+                }
+                changed hovered-chip => { ViewsBridge.hovered-box = self.hovered-chip; }
                 action-clicked(a, add) => { ViewsBridge.action-clicked(a, add); }
                 filter-cleared => { ViewsBridge.filter-cleared(); }
             }

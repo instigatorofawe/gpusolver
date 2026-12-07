@@ -15,6 +15,7 @@
 #include "app/cards.hpp"
 #include "app/commands.hpp"
 #include "app/file_io.hpp"
+#include "app/line_view.hpp"
 #include "app/pk_combo.hpp"
 #include "app/settings.hpp"
 #include "app/spot_document.hpp"
@@ -248,6 +249,23 @@ struct Gate {
   bool l2_ok = false, l2_hover_before = true;
   std::string l2_detail, l2_turn_path = "X/X/D8d";
   std::optional<gs::app::UiTheme> l2_theme_before;
+  // Browser follow-up (docs/design/ui_browser_followup.md).
+  std::optional<gs::app::UiTheme> fu_theme_before;
+  bool fu_ok = false;
+  std::string fu_detail;
+  // The pixel at (x, y) in logical px of window A against `want` (per channel, `tol`): "#rrggbb" and a match.
+  std::pair<std::string, bool> pixel_at(float x, float y, const slint::Color& want, int tol) {
+    const auto px = grab(win(A));
+    const float sc = win(A).scale_factor() > 0 ? win(A).scale_factor() : 1.0f;
+    if (!px) return {"no snapshot", false};
+    const int ix = int(x * sc), iy = int(y * sc);
+    if (ix < 0 || iy < 0 || ix >= px->width || iy >= px->height) return {"outside", false};
+    const size_t i = (size_t(iy) * size_t(px->width) + size_t(ix)) * 4;
+    char buf[8];
+    std::snprintf(buf, sizeof buf, "#%02x%02x%02x", px->rgba[i], px->rgba[i + 1], px->rgba[i + 2]);
+    return {buf, std::abs(px->rgba[i] - want.red()) <= tol && std::abs(px->rgba[i + 1] - want.green()) <= tol &&
+                     std::abs(px->rgba[i + 2] - want.blue()) <= tol};
+  }
   slint::PhysicalSize l2_size{}, l2_size0{};
   // The window has a size the gate did not ask for (a tiling window manager such as AeroSpace overrides
   // set_size): the requested logical size is l2_want.
@@ -1115,7 +1133,7 @@ void Gate::build_steps() {
     u4b_row = 0;
     for (size_t r = 0; r < s->node().seats.size(); ++r)
       if (s->node().seats[r].index == s->node().header.actor) u4b_row = int(r);
-    const auto p = probe(views_slot::kSeat0 + 3 * u4b_row + 2);  // the acting seat's EV
+    const auto p = probe(views_slot::kSeat0 + views_slot::kSeatButtons * u4b_row + 2);  // the acting seat's EV
     events.clear();
     click(win(A), p.cx(), p.cy());
     return true;
@@ -1175,7 +1193,7 @@ void Gate::build_steps() {
     u4b_other = 1;
     for (size_t r = 0; s && r < s->node().seats.size(); ++r)
       if (s->node().seats[r].index != s->node().header.actor) u4b_other = int(r);
-    const auto p = probe(views_slot::kSeat0 + 3 * u4b_other);  // the other seat's Range
+    const auto p = probe(views_slot::kSeat0 + views_slot::kSeatButtons * u4b_other);  // the other seat's Range
     events.clear();
     click(win(A), p.cx(), p.cy());
     return true;
@@ -1416,13 +1434,17 @@ void Gate::build_steps() {
     // Data buttons: the strategy views, then Range / Equity / EV per seat of the node (no fixed seat count).
     const auto ds = v.get_data_strategy();
     need(ds->row_count() == 4 && ds->row_data(0)->enabled && ds->row_data(1)->enabled && !ds->row_data(2)->enabled &&
-             !ds->row_data(3)->enabled, "Strategy, Strategy+EV on; +React, Compare later");
+             !ds->row_data(3)->enabled && std::string(ds->row_data(2)->title) == "S+R",
+         "Strategy, Strategy+EV on; S+R, Compare later");
     bool rows = v.get_data_seats()->row_count() == s->node().seats.size();
     for (size_t r = 0; rows && r < v.get_data_seats()->row_count(); ++r) {
-      rows = v.get_data_seats()->row_data(r)->buttons->row_count() == 3;
-      for (int k = 0; rows && k < 3; ++k) rows = probe(views_slot::kSeat0 + 3 * int(r) + k).valid();
+      const auto b = v.get_data_seats()->row_data(r)->buttons;
+      rows = b->row_count() == views_slot::kSeatButtons && std::string(b->row_data(1)->title) == "Eq" &&
+             std::string(b->row_data(3)->title) == "Blockers" && !b->row_data(3)->enabled;
+      for (int k = 0; rows && k < views_slot::kSeatButtons; ++k)
+        rows = probe(views_slot::kSeat0 + views_slot::kSeatButtons * int(r) + k).valid();
     }
-    need(rows, "a Range / Equity / EV row per seat");
+    need(rows, "a Range / Eq / EV / Blockers (disabled) row per seat");
     const auto op = v.get_options();
     need(op->row_count() == 4 && op->row_data(0)->enabled && !op->row_data(1)->enabled, "options");
     need(v.get_suit_rows()->row_count() == 2 && probe(views_slot::kSuit0).valid(), "suit rows");
@@ -1851,6 +1873,150 @@ void Gate::build_steps() {
     });
   }
   // ---- end L2 ---------------------------------------------------------------------------------------------
+  // ---- Browser follow-up (docs/design/ui_browser_followup.md): the reference product's 3.8 deltas ----------
+  // At the root in Strategy and chips: the bet's size in % of the pot on its line chip and its action box; the
+  // pointer on a box shows the box's hover line in the mix bar's place; a click selects the box and draws a
+  // ring outside it in Accent.selection (pixel-checked in both themes, the unselected box has none); the
+  // data buttons' short labels with the long names in the tooltips, Blockers disabled.
+  add("fu-start", [this] {
+    if (A->browser().loading() || waited < 1) return false;
+    A->command("view.data:strategy");
+    A->command("view.units.chips");
+    return true;
+  });
+  add("fu-bet-size", [this] {
+    const auto* s = A->browser().snapshot();
+    if (A->browser().loading() || !s || A->browser().path() != "-" || waited < 2) return false;
+    const auto& acts = s->node().header.actions;
+    const auto boxes = vb().get_actions();
+    const auto line = A->window()->get_line_boxes();
+    std::vector<std::string> chips;
+    for (size_t b = 0; b < line->row_count(); ++b) {
+      const auto box = line->row_data(b);
+      if (!box || !box->current) continue;
+      for (size_t e = 0; e < box->entries->row_count(); ++e)
+        chips.push_back(std::string(box->entries->row_data(e)->label));
+    }
+    int sized = 0, on_box = 0, on_chip = 0;
+    std::string seen;
+    for (const auto& a : acts) {
+      const std::string pct = gs::app::pot_share_text(a);
+      if (pct.empty()) continue;
+      ++sized;
+      const std::string want = "(" + pct + ")";
+      for (size_t i = 0; i < boxes->row_count(); ++i)
+        if (const std::string l(boxes->row_data(i)->label); l.find(want) != std::string::npos) {
+          ++on_box;
+          seen += (seen.empty() ? "box '" : "', box '") + l;
+        }
+      for (const auto& c : chips)
+        if (c.find(want) != std::string::npos) {
+          ++on_chip;
+          seen += "', chip '" + c;
+        }
+    }
+    record("fu-bet-size", sized > 0 && on_box == sized && on_chip == sized,
+           std::to_string(sized) + " sized actions at the root, " + std::to_string(on_box) + " boxes and " +
+               std::to_string(on_chip) + " line chips carry the size in % of the pot (" + seen + "')");
+    const auto b = probe(views_slot::kBox0);
+    events.clear();
+    win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{b.cx(), b.cy()}));
+    return true;
+  });
+  add("fu-box-hover", [this] {
+    if (waited < 2) return false;
+    const auto& v = vb();
+    const auto a = v.get_actions()->row_data(0);
+    const std::string hover = a ? std::string(a->hover_text) : "";
+    fu_ok = a && v.get_hovered_box() == 0 && hover.starts_with(std::string(a->label)) &&
+            hover.find(" combos (") != std::string::npos && hover.find("real ") != std::string::npos;
+    fu_detail =
+        "pointer on box 0 -> hovered box " + std::to_string(v.get_hovered_box()) + ", line '" + hover + "'";
+    shot(win(A), "fu_box_hover_light.png");
+    fu_theme_before = app.settings().appearance.theme;
+    auto st = app.settings();
+    st.appearance.theme = gs::app::UiTheme::kDark;
+    app.set_settings(st);
+    return true;
+  });
+  add("fu-box-hover-dark", [this] {
+    if (waited < 2) return false;
+    shot(win(A), "fu_box_hover_dark.png");
+    win(A).dispatch_pointer_exit_event();
+    return true;
+  });
+  add("fu-box-hover-left", [this] {
+    if (waited < 2) return false;
+    record("fu-box-hover", fu_ok && vb().get_hovered_box() == -1,
+           fu_detail + "; pointer gone -> hovered box " + std::to_string(vb().get_hovered_box()) +
+               " (the bar again)");
+    const auto b = probe(views_slot::kBox0);
+    events.clear();
+    click(win(A), b.cx(), b.cy());
+    return true;
+  });
+  add("fu-box-select-dark", [this] {
+    if (waited < 2) return false;
+    const auto b0 = probe(views_slot::kBox0), b1 = probe(views_slot::kBox0 + 1);
+    const slint::Color want = vb().get_selection_color();
+    const auto st = vb().get_chip_states();
+    const bool selected = st->row_count() >= 2 && *st->row_data(0) == 1 && *st->row_data(1) != 1;
+    // The ring is a hairline outside the box and two px wide: its middle is two px left of the box.
+    const auto [on, on_ok] = pixel_at(b0.x - 2, b0.cy(), want, 24);
+    const auto [off, off_ok] = pixel_at(b1.x - 2, b1.cy(), want, 24);
+    fu_ok = selected && on_ok && !off_ok && b1.valid();
+    fu_detail = std::string("click box 0 -> selected ") + (selected ? "yes" : "NO") + "; dark: ring " + on +
+                (on_ok ? "" : " (WRONG)") + ", box 1's edge " + off + (off_ok ? " (WRONG: ring)" : "");
+    shot(win(A), "fu_box_selected_dark.png");
+    auto s = app.settings();
+    s.appearance.theme = gs::app::UiTheme::kLight;
+    app.set_settings(s);
+    return true;
+  });
+  add("fu-box-select", [this] {
+    if (waited < 2) return false;
+    const auto b0 = probe(views_slot::kBox0), b1 = probe(views_slot::kBox0 + 1);
+    const slint::Color want = vb().get_selection_color();
+    const auto [on, on_ok] = pixel_at(b0.x - 2, b0.cy(), want, 24);
+    const auto [off, off_ok] = pixel_at(b1.x - 2, b1.cy(), want, 24);
+    shot(win(A), "fu_box_selected_light.png");
+    record("fu-box-select", fu_ok && on_ok && !off_ok,
+           fu_detail + "; light: ring " + on + (on_ok ? "" : " (WRONG)") + ", box 1's edge " + off +
+               (off_ok ? " (WRONG: ring)" : ""));
+    auto s = app.settings();
+    s.appearance.theme = fu_theme_before;
+    app.set_settings(s);
+    A->window()->global<ViewsBridge>().invoke_filter_cleared();
+    win(A).dispatch_pointer_exit_event();
+    return true;
+  });
+  add("fu-data-buttons", [this] {
+    if (waited < 2) return false;
+    const auto& v = vb();
+    const auto st = v.get_chip_states();
+    bool cleared = true;
+    for (size_t i = 0; i < st->row_count(); ++i) cleared = cleared && *st->row_data(i) != 1;
+    const auto top = v.get_data_strategy();
+    const bool sr = top->row_count() >= 3 && std::string(top->row_data(2)->title) == "S+R" &&
+                    std::string(top->row_data(2)->tip).find("Strategy+React") != std::string::npos;
+    bool seats = v.get_data_seats()->row_count() > 0;
+    std::string labels;
+    for (size_t r = 0; seats && r < v.get_data_seats()->row_count(); ++r) {
+      const auto b = v.get_data_seats()->row_data(r)->buttons;
+      seats = b->row_count() == views_slot::kSeatButtons && std::string(b->row_data(1)->title) == "Eq" &&
+              std::string(b->row_data(1)->tip).starts_with("Equity of ") &&
+              std::string(b->row_data(3)->title) == "Blockers" && !b->row_data(3)->enabled &&
+              std::string(b->row_data(3)->tip).find("later version") != std::string::npos;
+      if (r == 0)
+        for (size_t k = 0; k < b->row_count(); ++k) labels += (k ? " " : "") + std::string(b->row_data(k)->title);
+    }
+    record("fu-data-buttons", sr && seats && cleared,
+           "strategy row '" + std::string(top->row_count() >= 3 ? top->row_data(2)->title : "") + "' (tooltip " +
+               (sr ? "names Strategy+React" : "WRONG") + "), seat rows '" + labels +
+               "' (Eq tooltip 'Equity of …', Blockers disabled, 'later version'); box selection " +
+               (cleared ? "cleared" : "NOT cleared"));
+    return true;
+  });
 #ifndef __APPLE__
   add("context-menu-tab", [this] {
     A->command("view.tab.tree");  // the tab's log (right column)

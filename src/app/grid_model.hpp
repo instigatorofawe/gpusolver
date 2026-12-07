@@ -50,11 +50,16 @@ struct GridCell {
 
 struct ActionChip {    // action summary (gui.md §2.6), display order
   int32_t action = 0;  // engine index
-  std::string label;   // "Bet 18 (33%)"
+  std::string label;   // "Bet 18 (32.7%)": sized_action_label(), the size in % of the pot
   Rgb color;
   double freq = 0, combos = 0;
   std::optional<double> ev;
+  std::optional<double> freq_real;  // matchup-weighted ("real") frequency: NodeView::action_freq_real
 };
+// The line that replaces the mix bar while the pointer is on a box (the reference product's action-box hover):
+// "Bet 18 (32.7%)  99.6 combos (47.80%)  ·  real 48.00%"; without a real frequency the part after "·" is left
+// out.
+std::string action_hover_text(const ActionChip& c);
 
 struct GridOptions {
   ViewMode mode = ViewMode::kStrategy;

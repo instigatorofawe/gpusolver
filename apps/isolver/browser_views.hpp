@@ -7,8 +7,8 @@
 //    the Show Folded Hands outlines and the cell context menu (copy range / combos, pin, selection);
 //  * the node info box (heading, board cards with the line box that dealt each, pot, stacks, "values @ it N",
 //    Refresh) and the graph slot's values table;
-//  * "Select data to display" (data_buttons: the strategy views and a Range / Equity / EV row per seat) and
-//    the options (refresh on click; the weight modes and suit rows disabled until U15 / U7);
+//  * "Select data to display" (data_buttons: the strategy views and a Range / Eq / EV / Blockers row per
+//    seat) and the options (refresh on click; the weight modes and suit rows disabled until U15 / U7);
 //  * the action boxes, the combo tiles of GridInteraction::detail_class() (all at once, ⌥ freeze) and the
 //    right column's tabs, Range Explorer (a frame until U7) | Combos (the per-combo table: sort, Copy).
 //
@@ -39,14 +39,17 @@ namespace isolver {
 // controls, each reported by the control itself (ViewsProbe) wherever a repeater put it.
 namespace views_slot {
 enum : int {
-  kStrategy0 = 0,  // + i: Strategy, Strategy+EV, Strategy+React, Compare
-  kSeat0 = 10,     // + 3 seat + {0 Range, 1 Equity, 2 EV}
+  kStrategy0 = 0,  // + i: Strategy, Strategy+EV, S+R, Compare
+  kSeat0 = 10,     // + kSeatButtons seat + {0 Range, 1 Eq, 2 EV, 3 Blockers}
+  kSeatButtons = 4,
   kOption0 = 40,   // + i: the options checkboxes
   kSuit0 = 50,     // + 4 row + {♠ ♥ ♦ ♣}
   kRefresh = 60, kBoardButton = 61, kNodeId = 62,
   kTab0 = 65,      // + i: Range Explorer, Combos
   kFrameCombo = 70, kFrameRunouts = 71, kGraph = 72, kNodeInfo = 73, kLine = 74,
   kBoardCard0 = 80,  // + i
+  kBox0 = 90,        // + i: the action boxes, as laid out (ActionSummary.box-placed); up to kBoxProbes
+  kBoxProbes = 8,
   kTile0 = 100,      // + i: the combo tiles, as laid out (ComboTiles.tile-placed); up to kTileProbes
   kTileProbes = 64,
   kCount = kTile0 + kTileProbes,

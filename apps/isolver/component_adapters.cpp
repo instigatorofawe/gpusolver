@@ -97,6 +97,7 @@ void ActionSummaryFeed::apply(const gs::app::GridModel& g, const gs::app::Filter
     d.freq_text = str(freq);
     d.combos_text = str(combos);
     d.ev_text = str(ev);
+    d.hover_text = str(gs::app::action_hover_text(a));
     av.push_back(d);
     const int st = i < f.chip_state.size() ? f.chip_state[i] : 0;
     states.push_back(st);

@@ -39,6 +39,25 @@ std::string action_label(const gs::api::Action& a, const NumberFormat& f) {
   return a.label;
 }
 
+namespace {
+bool sized(const gs::api::Action& a) {
+  return a.kind == ActionKind::kBet || a.kind == ActionKind::kRaise || a.kind == ActionKind::kAllIn;
+}
+}  // namespace
+
+std::string pot_share_text(const gs::api::Action& a) {
+  if (!sized(a)) return "";
+  std::string s = NumberFormat::fixed(a.pot_fraction * 100, 1);
+  if (s.ends_with(".0")) s.resize(s.size() - 2);
+  return s + "%";
+}
+
+std::string sized_action_label(const gs::api::Action& a, const NumberFormat& f) {
+  std::string l = action_label(a, f);
+  if (sized(a) && f.units != Units::kPotPercent) l += " (" + pot_share_text(a) + ")";
+  return l;
+}
+
 std::string action_help(const gs::api::Action& a, const NumberFormat& f) {
   if (a.kind != ActionKind::kBet && a.kind != ActionKind::kRaise && a.kind != ActionKind::kAllIn) return a.label;
   NumberFormat chips = f;
@@ -126,7 +145,7 @@ std::vector<LineBox> build_line(const gs::api::NodeHeaderVec& line, const LineOp
         for (const int a : band_permutation(h.actions, o.band_order)) {
           LineItem it;
           it.action = a;
-          it.label = action_label(h.actions[size_t(a)], o.format);
+          it.label = sized_action_label(h.actions[size_t(a)], o.format);
           it.help = action_help(h.actions[size_t(a)], o.format);
           it.taken = !b.current && h.taken == a;
           it.color = size_t(a) < colors.size() ? colors[size_t(a)] : Rgb{};

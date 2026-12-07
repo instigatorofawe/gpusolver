@@ -1129,8 +1129,9 @@ int run_tests(const std::string& snapshot_dir) {
     tb->on_line_action_clicked([&](int b, int a) { got.push_back("action:" + std::to_string(b) + ":" + std::to_string(a)); });
     tb->on_line_chance_clicked([&](int b) { got.push_back("chance:" + std::to_string(b)); });
     render();
-    // L2 chip columns: pad 4, the Root chip 44, gap 6, then columns of 88 + 6; chips from y 19, 20 high + 2.
-    const float x0 = 10 + 4 + 44 + 6, pitch = 88 + 6, top = 880 + 19;
+    // L2 chip columns: pad 4, the Root chip 44, gap 6, then columns of 110 + 6 (five control heights since the
+    // Browser follow-up's "Bet 18 (32.7%)" chips); chips from y 19, 20 high + 2.
+    const float x0 = 10 + 4 + 44 + 6, pitch = 110 + 6, top = 880 + 19;
     click(x0 + 0 * pitch + 40, top + 1 * 22 + 10);  // box 0, second entry (Check, engine 0)
     click(x0 + 3 * pitch + 22, top + 21);           // box 3: the turn's card chip (44 x 42)
     t.check(got == std::vector<std::string>{"action:0:0", "chance:3"},
