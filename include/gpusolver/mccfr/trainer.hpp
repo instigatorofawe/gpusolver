@@ -1,0 +1,540 @@
+// External-sampling MCCFR over a Game (docs/design/mccfr.md §3-5, preflop_scope.md §3; results mc4.md).
+//
+// * One MCCFR iteration t = one traversal per player, players in order 0 .. N-1, each on a fresh deal drawn
+//   from the stream (seed, t, player, kTraversal). Traverser nodes: every action; other players: one action
+//   sampled from the current strategy (regret matching); chance: read from the deal. Regret update
+//   R(I,a) += v(a) - sum_b sigma(b) v(b). Regrets are never floored.
+// * A round = `iterations_per_round` (T) MCCFR iterations: the unit of `run_rounds` (JobCore's iteration).
+//   Discounting happens at round boundaries; every schedule depends on t alone.
+// * Linear weighting by eager epoch discounting: when t reaches a multiple of E (`epoch_iterations`), regrets,
+//   averages and the total weight W are multiplied by k / (k + 1), k = t / E; never past `discount_until`.
+// * Average strategy: at decision nodes marked AverageKind::kSwa, stochastically weighted averaging (the
+//   current strategy is added when a traversal for another player passes the node); at nodes marked kPass,
+//   the Pluribus-style pass every P (`pass_every`) iterations: per player one deal from (seed, t, player,
+//   kAveragePass), own actions sampled, every other player's actions enumerated, the current strategy added
+//   at the player's own pass nodes; the pass stops at the first node that is not a pass node. The pass adds
+//   the strategy vector rather than a count for the sampled action: the same expectation, less variance.
+//   Passes run inside iteration t (t % P == 0), after its traversals, through the same writer (so they are
+//   logged and merged in deterministic mode); P need not be a multiple of T (mc4.md §4, deviation).
+// * Modes (mccfr.md §4): kHogwild, workers run whole iterations on the shared tables with relaxed atomic loads
+//   and stores (lost updates tolerated; bitwise reproducible at one thread). kDeterministic, batch-synchronous:
+//   within a batch of b iterations every traversal reads the tables as of the batch start and logs its
+//   updates; the logs are applied in iteration order at the batch end, partitioned by table address over the
+//   workers, so the result is bitwise identical for every thread count.
+// * Tables: Store (f32 regrets, f64 averages), see store.hpp. Utilities are doubles in the game's unit.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "gpusolver/mccfr/game.hpp"
+#include "gpusolver/mccfr/philox.hpp"
+#include "gpusolver/mccfr/store.hpp"
+#include "gpusolver/thread_pool.hpp"
+
+namespace gs::mccfr {
+
+enum class Mode : uint8_t { kHogwild, kDeterministic };
+const char* mode_name(Mode m);
+
+// Which averaging each decision node gets: the game's per-node choice, or one kind everywhere (tests, A/B).
+enum class AveragePolicy : uint8_t { kPerNode, kAllSwa, kAllPass };
+
+struct TrainerOptions {
+  Mode mode = Mode::kHogwild;
+  uint64_t seed = 1;
+  uint32_t batch = 1024;                    // deterministic mode: MCCFR iterations per batch; divides T
+  uint64_t iterations_per_round = 16384;    // T (mccfr.md §6 `traversals_per_iteration`)
+  uint64_t epoch_iterations = 16384;        // E, a multiple of T; 0 = no discounting (vanilla weights)
+  uint64_t discount_until = 0;              // last iteration at which an epoch may end in a discount; 0 = never stop
+  uint64_t pass_every = 1;                  // P: a pass per player in every P-th iteration; 0 = none
+  AveragePolicy average = AveragePolicy::kPerNode;
+
+  // Throws std::invalid_argument naming the option (mccfr.md §4 alignment rules).
+  void validate() const;
+};
+
+struct TrainerStats {
+  uint64_t traversals = 0;       // one per player per MCCFR iteration
+  uint64_t node_visits = 0;      // nodes entered by traversals (decision, chance, terminal)
+  uint64_t decision_visits = 0;  // decision nodes entered by traversals (infoset touches)
+  uint64_t pass_visits = 0;      // nodes entered by average passes
+};
+
+// What a checkpoint needs besides the tables (mccfr.md §5, gsol_format.md §8.1 `state`). The total weight W
+// and the epoch index are functions of t and the options; restore() recomputes them.
+struct TrainerState {
+  uint64_t iteration = 0;  // t, MCCFR iterations done (a multiple of T)
+  TrainerOptions options;
+};
+
+namespace detail {
+
+// Relaxed atomic access to the shared tables (plain loads and stores on arm64 and x86-64).
+template <class T>
+inline T load_relaxed(const T* p) {
+  T v;
+  __atomic_load(p, &v, __ATOMIC_RELAXED);
+  return v;
+}
+template <class T>
+inline void store_relaxed(T* p, T v) {
+  __atomic_store(p, &v, __ATOMIC_RELAXED);
+}
+
+// Regret matching: sigma(a) = R+(a) / sum R+, uniform when no regret is positive.
+inline void regret_match(const float* r, uint32_t k, double* sigma) {
+  double sum = 0;
+  for (uint32_t a = 0; a < k; ++a) {
+    const double x = load_relaxed(r + a);
+    sigma[a] = x > 0 ? x : 0;
+    sum += sigma[a];
+  }
+  if (sum > 0) {
+    const double inv = 1.0 / sum;
+    for (uint32_t a = 0; a < k; ++a) sigma[a] *= inv;
+  } else {
+    const double u = 1.0 / k;
+    for (uint32_t a = 0; a < k; ++a) sigma[a] = u;
+  }
+}
+
+// Samples an action from sigma with one uniform; never returns an action of probability 0.
+inline uint32_t sample_action(const double* sigma, uint32_t k, RngStream& rng) {
+  double x = rng.uniform();
+  uint32_t last = 0;
+  for (uint32_t a = 0; a < k; ++a) {
+    if (sigma[a] <= 0) continue;
+    last = a;
+    x -= sigma[a];
+    if (x < 0) return a;
+  }
+  return last;
+}
+
+// Hogwild: read-modify-write with relaxed atomic loads and stores (an update may be lost under contention).
+struct DirectWriter {
+  void add_regrets(float* r, const double* d, uint32_t k) {
+    for (uint32_t a = 0; a < k; ++a) store_relaxed(r + a, float(double(load_relaxed(r + a)) + d[a]));
+  }
+  void add_averages(double* s, const double* w, uint32_t k) {
+    for (uint32_t a = 0; a < k; ++a) store_relaxed(s + a, load_relaxed(s + a) + w[a]);
+  }
+};
+
+// Deterministic mode: per-worker logs, one buffer per owner (a partition of the table addresses).
+struct DeltaLog {
+  std::vector<std::vector<uint64_t>> by_owner;
+};
+
+struct LogWriter {
+  std::byte* base;
+  DeltaLog* log;
+  uint32_t owners;
+
+  static uint32_t owner_of(uint64_t off, uint32_t owners) {
+    uint64_t x = (off >> 7) * 0x9E3779B97F4A7C15ull;
+    return uint32_t((x >> 32) % owners);
+  }
+  void put(const void* p, uint32_t kind, const double* v, uint32_t k) {
+    const uint64_t off = uint64_t(static_cast<const std::byte*>(p) - base);
+    auto& b = log->by_owner[owner_of(off, owners)];
+    b.push_back(off << 8 | uint64_t(k) << 1 | kind);
+    for (uint32_t a = 0; a < k; ++a) {
+      uint64_t bits;
+      std::memcpy(&bits, v + a, 8);
+      b.push_back(bits);
+    }
+  }
+  void add_regrets(float* r, const double* d, uint32_t k) { put(r, 0, d, k); }
+  void add_averages(double* s, const double* w, uint32_t k) { put(s, 1, w, k); }
+
+  // Applies [begin, end) of one owner's buffer (the same arithmetic as DirectWriter).
+  static void apply(std::byte* base, const uint64_t* p, const uint64_t* end) {
+    while (p < end) {
+      const uint64_t h = *p++;
+      const uint32_t k = uint32_t(h >> 1 & 0x7F);
+      std::byte* at = base + (h >> 8);
+      if (h & 1) {
+        auto* s = reinterpret_cast<double*>(at);
+        for (uint32_t a = 0; a < k; ++a) {
+          double v;
+          std::memcpy(&v, p + a, 8);
+          s[a] += v;
+        }
+      } else {
+        auto* r = reinterpret_cast<float*>(at);
+        for (uint32_t a = 0; a < k; ++a) {
+          double v;
+          std::memcpy(&v, p + a, 8);
+          r[a] = float(double(r[a]) + v);
+        }
+      }
+      p += k;
+    }
+  }
+};
+
+}  // namespace detail
+
+template <Game G>
+class Trainer {
+ public:
+  using Deal = typename G::Deal;
+
+  // The game and the pool must outlive the trainer. The pool may be shared; one trainer call at a time.
+  Trainer(const G& game, TrainerOptions opts, ThreadPool& pool);
+
+  // Runs n rounds (n * T MCCFR iterations) on the pool.
+  void run_rounds(uint64_t n);
+
+  const G& game() const { return game_; }
+  const TrainerOptions& options() const { return opts_; }
+  uint64_t iteration() const { return t_; }
+  uint64_t rounds() const { return t_ / opts_.iterations_per_round; }
+  uint64_t epoch() const { return epoch_; }  // discounts applied so far
+  double weight() const { return w_; }        // total iteration weight W under the same discounting
+  Store& store() { return store_; }
+  const Store& store() const { return store_; }
+  TrainerStats stats() const;
+
+  // Strategies of the infoset (node, cls); `out` has the node's action count.
+  void current_strategy(uint32_t node, uint32_t cls, double* out) const;
+  void average_strategy(uint32_t node, uint32_t cls, double* out) const;
+
+  // Per player: sum over the player's infosets of max_a R+(I, a), divided by W (game units per hand). The
+  // mean over players is mccfr.md §7's avg_pos_regret (before the conversion to mbb).
+  std::vector<double> avg_pos_regret() const;
+
+  // Checkpoint: the state plus Store::export_regrets / export_averages. restore() requires the same
+  // options (any thread count) and a table of the same layout, and recomputes W and the epoch from t.
+  TrainerState state() const { return {t_, opts_}; }
+  void restore(const TrainerState& s, std::span<const float> regrets, std::span<const double> averages);
+
+ private:
+  struct alignas(128) Worker {
+    TrainerStats stats;
+    detail::DeltaLog log;
+  };
+  struct Span {
+    uint32_t worker = 0;
+    uint32_t pad = 0;
+    uint64_t begin = 0, end = 0;
+  };
+
+  bool is_pass(const PublicNode& n) const {
+    switch (opts_.average) {
+      case AveragePolicy::kAllSwa: return false;
+      case AveragePolicy::kAllPass: return true;
+      default: return n.average == AverageKind::kPass;
+    }
+  }
+  template <class W>
+  double traverse(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, TrainerStats& st);
+  template <class W>
+  void pass(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, TrainerStats& st);
+  template <class W>
+  void iteration(uint64_t t, W& wr, TrainerStats& st);
+  void round_boundary();
+  void discount(double f);
+  void check_pass_prefix() const;
+  void ensure_workers();
+  size_t grain(size_t n) const {
+    const size_t g = n / (size_t(pool_.num_threads()) * 16);
+    return std::clamp<size_t>(g, 1, 64);
+  }
+
+  const G& game_;
+  const PublicTree& tree_;
+  TrainerOptions opts_;
+  ThreadPool& pool_;
+  Store store_;
+  int players_;
+  uint64_t t_ = 0;
+  uint64_t epoch_ = 0;
+  double w_ = 0;
+  std::vector<Worker> workers_;
+  std::vector<Span> spans_;
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// Implementation
+// ---------------------------------------------------------------------------------------------------------
+
+template <Game G>
+Trainer<G>::Trainer(const G& game, TrainerOptions opts, ThreadPool& pool)
+    : game_(game), tree_(game.tree()), opts_(opts), pool_(pool), players_(game.num_players()) {
+  opts_.validate();
+  tree_.validate(players_);
+  check_pass_prefix();
+  store_ = Store(tree_);
+  ensure_workers();
+}
+
+template <Game G>
+void Trainer<G>::check_pass_prefix() const {
+  // A pass node below a non-pass decision node would never be reached by the pass (it stops there).
+  std::vector<std::pair<uint32_t, bool>> stack{{0u, true}};
+  while (!stack.empty()) {
+    auto [i, above_all_pass] = stack.back();
+    stack.pop_back();
+    const PublicNode& n = tree_.node(i);
+    bool below = above_all_pass;
+    if (n.kind == NodeKind::kDecision) {
+      const bool p = is_pass(n);
+      if (p && !above_all_pass)
+        throw std::invalid_argument("mccfr: average-pass node " + std::to_string(i) +
+                                    " lies below a node without the pass (pass nodes must form a prefix)");
+      below = above_all_pass && p;
+    }
+    for (uint32_t c : tree_.child_ids(i)) stack.push_back({c, below});
+  }
+}
+
+template <Game G>
+void Trainer<G>::ensure_workers() {
+  const size_t n = size_t(pool_.num_threads());
+  if (workers_.size() < n) workers_.resize(n);
+  for (auto& w : workers_) w.log.by_owner.resize(n);
+}
+
+template <Game G>
+TrainerStats Trainer<G>::stats() const {
+  TrainerStats s;
+  for (const auto& w : workers_) {
+    s.traversals += w.stats.traversals;
+    s.node_visits += w.stats.node_visits;
+    s.decision_visits += w.stats.decision_visits;
+    s.pass_visits += w.stats.pass_visits;
+  }
+  return s;
+}
+
+template <Game G>
+template <class W>
+double Trainer<G>::traverse(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, TrainerStats& st) {
+  for (;;) {
+    const PublicNode& n = tree_.nodes[node];
+    ++st.node_visits;
+    if ((n.exited >> p & 1) || n.kind == NodeKind::kTerminal) return game_.utility(node, p, d);
+    if (n.kind == NodeKind::kChance) {
+      node = tree_.children[n.first_child + game_.chance_child(node, d)];
+      continue;
+    }
+    ++st.decision_visits;
+    const uint32_t k = n.num_children;
+    const uint32_t cls = game_.infoset_class(node, d);
+    float* r = store_.regrets(node, cls);
+    double sigma[kMaxActions];
+    detail::regret_match(r, k, sigma);
+    if (n.actor == p) {
+      double v[kMaxActions];
+      double vs = 0;
+      for (uint32_t a = 0; a < k; ++a) {
+        v[a] = traverse(tree_.children[n.first_child + a], p, d, rng, wr, st);
+        vs += sigma[a] * v[a];
+      }
+      for (uint32_t a = 0; a < k; ++a) v[a] -= vs;
+      wr.add_regrets(r, v, k);
+      return vs;
+    }
+    if (!is_pass(n)) wr.add_averages(store_.averages(node, cls), sigma, k);
+    node = tree_.children[n.first_child + detail::sample_action(sigma, k, rng)];
+  }
+}
+
+template <Game G>
+template <class W>
+void Trainer<G>::pass(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, TrainerStats& st) {
+  for (;;) {
+    const PublicNode& n = tree_.nodes[node];
+    ++st.pass_visits;
+    if ((n.exited >> p & 1) || n.kind == NodeKind::kTerminal) return;
+    if (n.kind == NodeKind::kChance) {
+      node = tree_.children[n.first_child + game_.chance_child(node, d)];
+      continue;
+    }
+    if (!is_pass(n)) return;
+    const uint32_t k = n.num_children;
+    if (n.actor != p) {
+      for (uint32_t a = 0; a < k; ++a) pass(tree_.children[n.first_child + a], p, d, rng, wr, st);
+      return;
+    }
+    const uint32_t cls = game_.infoset_class(node, d);
+    double sigma[kMaxActions];
+    detail::regret_match(store_.regrets(node, cls), k, sigma);
+    wr.add_averages(store_.averages(node, cls), sigma, k);
+    node = tree_.children[n.first_child + detail::sample_action(sigma, k, rng)];
+  }
+}
+
+template <Game G>
+template <class W>
+void Trainer<G>::iteration(uint64_t t, W& wr, TrainerStats& st) {
+  for (int p = 0; p < players_; ++p) {
+    RngStream rng(opts_.seed, t, uint32_t(p), RngPurpose::kTraversal);
+    Deal d{};
+    game_.deal(rng, d);
+    traverse(0, p, d, rng, wr, st);
+    ++st.traversals;
+  }
+  if (opts_.pass_every && t % opts_.pass_every == 0) {
+    for (int p = 0; p < players_; ++p) {
+      RngStream rng(opts_.seed, t, uint32_t(p), RngPurpose::kAveragePass);
+      Deal d{};
+      game_.deal(rng, d);
+      pass(0, p, d, rng, wr, st);
+    }
+  }
+}
+
+template <Game G>
+void Trainer<G>::discount(double f) {
+  const auto& slots = store_.layout().slots;
+  std::byte* base = store_.data();
+  pool_.parallel_for(0, slots.size(), 0, [&](size_t i, int) {
+    const auto& s = slots[i];
+    for (uint32_t c = 0; c < s.classes; ++c) {
+      std::byte* q = base + s.base + uint64_t(c) * s.stride;
+      auto* r = reinterpret_cast<float*>(q);
+      auto* a = reinterpret_cast<double*>(q + average_offset(s.actions));
+      for (uint32_t j = 0; j < s.actions; ++j) {
+        r[j] = float(double(r[j]) * f);
+        a[j] *= f;
+      }
+    }
+  });
+}
+
+template <Game G>
+void Trainer<G>::round_boundary() {
+  const uint64_t T = opts_.iterations_per_round;
+  t_ += T;
+  w_ += double(T);
+  if (opts_.epoch_iterations && t_ % opts_.epoch_iterations == 0 &&
+      (opts_.discount_until == 0 || t_ <= opts_.discount_until)) {
+    const uint64_t k = t_ / opts_.epoch_iterations;
+    const double f = double(k) / double(k + 1);
+    discount(f);
+    w_ *= f;
+    epoch_ = k;
+  }
+}
+
+template <Game G>
+void Trainer<G>::run_rounds(uint64_t n) {
+  const uint64_t T = opts_.iterations_per_round;
+  ensure_workers();
+  for (uint64_t r = 0; r < n; ++r) {
+    const uint64_t t0 = t_;
+    if (opts_.mode == Mode::kHogwild) {
+      pool_.parallel_for(0, T, grain(T), [&](size_t i, int w) {
+        detail::DirectWriter wr;
+        iteration(t0 + i, wr, workers_[size_t(w)].stats);
+      });
+    } else {
+      const uint32_t b = opts_.batch;
+      const uint32_t owners = uint32_t(pool_.num_threads());
+      spans_.resize(size_t(b) * owners);
+      std::byte* base = store_.data();
+      for (uint64_t j = 0; j < T; j += b) {
+        pool_.parallel_for(0, b, grain(b), [&](size_t i, int w) {
+          Worker& wk = workers_[size_t(w)];
+          Span* sp = spans_.data() + i * owners;
+          for (uint32_t o = 0; o < owners; ++o) sp[o] = {uint32_t(w), 0, wk.log.by_owner[o].size(), 0};
+          detail::LogWriter wr{base, &wk.log, owners};
+          iteration(t0 + j + i, wr, wk.stats);
+          for (uint32_t o = 0; o < owners; ++o) sp[o].end = wk.log.by_owner[o].size();
+        });
+        pool_.parallel_for(0, owners, 1, [&](size_t o, int) {
+          for (uint32_t i = 0; i < b; ++i) {
+            const Span& s = spans_[size_t(i) * owners + o];
+            const auto& buf = workers_[s.worker].log.by_owner[o];
+            detail::LogWriter::apply(base, buf.data() + s.begin, buf.data() + s.end);
+          }
+        });
+        for (auto& w : workers_)
+          for (auto& v : w.log.by_owner) v.clear();
+      }
+    }
+    round_boundary();
+  }
+}
+
+template <Game G>
+void Trainer<G>::current_strategy(uint32_t node, uint32_t cls, double* out) const {
+  detail::regret_match(store_.regrets(node, cls), tree_.node(node).num_children, out);
+}
+
+template <Game G>
+void Trainer<G>::average_strategy(uint32_t node, uint32_t cls, double* out) const {
+  const uint32_t k = tree_.node(node).num_children;
+  const double* s = store_.averages(node, cls);
+  double sum = 0;
+  for (uint32_t a = 0; a < k; ++a) sum += s[a];
+  for (uint32_t a = 0; a < k; ++a) out[a] = sum > 0 ? s[a] / sum : 1.0 / k;
+}
+
+template <Game G>
+std::vector<double> Trainer<G>::avg_pos_regret() const {
+  std::vector<double> out(size_t(players_), 0.0);
+  if (w_ <= 0) return out;
+  for (uint32_t i = 0; i < tree_.size(); ++i) {
+    const PublicNode& n = tree_.node(i);
+    if (n.kind != NodeKind::kDecision) continue;
+    double sum = 0;
+    for (uint32_t c = 0; c < n.num_classes; ++c) {
+      const float* r = store_.regrets(i, c);
+      float m = 0;
+      for (uint32_t a = 0; a < n.num_children; ++a) m = std::max(m, r[a]);
+      sum += m;
+    }
+    out[n.actor] += sum;
+  }
+  for (double& x : out) x /= w_;
+  return out;
+}
+
+template <Game G>
+void Trainer<G>::restore(const TrainerState& s, std::span<const float> regrets, std::span<const double> averages) {
+  const TrainerOptions& o = s.options;
+  const auto differs = [](const char* what) {
+    throw std::invalid_argument(std::string("mccfr: checkpoint option differs: ") + what);
+  };
+  if (o.mode != opts_.mode) differs("mode");
+  if (o.seed != opts_.seed) differs("seed");
+  if (o.mode == Mode::kDeterministic && o.batch != opts_.batch) differs("batch");
+  if (o.iterations_per_round != opts_.iterations_per_round) differs("traversals_per_iteration");
+  if (o.epoch_iterations != opts_.epoch_iterations) differs("discount.epoch_iterations");
+  if (o.discount_until != opts_.discount_until) differs("discount.until");
+  if (o.pass_every != opts_.pass_every) differs("average.pass_every");
+  if (o.average != opts_.average) differs("average");
+  if (s.iteration % opts_.iterations_per_round)
+    throw std::invalid_argument("mccfr: checkpoint iteration is not on a round boundary");
+  store_.import_regrets(regrets);
+  store_.import_averages(averages);
+  // W and the epoch replayed with the arithmetic of round_boundary (bitwise the same).
+  const uint64_t T = opts_.iterations_per_round;
+  t_ = 0;
+  w_ = 0;
+  epoch_ = 0;
+  while (t_ < s.iteration) {
+    t_ += T;
+    w_ += double(T);
+    if (opts_.epoch_iterations && t_ % opts_.epoch_iterations == 0 &&
+        (opts_.discount_until == 0 || t_ <= opts_.discount_until)) {
+      const uint64_t k = t_ / opts_.epoch_iterations;
+      w_ *= double(k) / double(k + 1);
+      epoch_ = k;
+    }
+  }
+}
+
+}  // namespace gs::mccfr
