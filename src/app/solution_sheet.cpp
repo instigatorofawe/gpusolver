@@ -56,6 +56,26 @@ void spot_rows(const json& spot, std::vector<SheetRow>& rows) {
 
 }  // namespace
 
+std::vector<SaveSolutionSheet::Mode> save_solution_modes() {
+  // The reference product saves full trees (with the solver state, so solving and node locking go on), small
+  // trees (rivers dropped) and very small trees (turns dropped); its docs, saving_trees. Standard keeps every
+  // street but not the solver state: there is no equivalent, so it has no bracket.
+  return {
+      {"Standard",
+       "All strategies (16-bit) and the root values. Opens for browsing; to solve on, use Edit Spot as New.", "",
+       true, true},
+      {"Full", "Coming in v0.2: also the regrets, so the solve can continue exactly and nodes can be locked.",
+       "full save",
+       false, false},
+      {"No rivers / No turns", "Coming in v0.3: smaller files; the missing streets are re-solved on demand.",
+       "small / very small save", false, false},
+  };
+}
+
+std::string save_mode_title(const SaveSolutionSheet::Mode& m) {
+  return m.pio.empty() ? m.name : m.name + " (Pio: " + m.pio + ")";
+}
+
 SaveSolutionSheet save_solution_sheet(const Workspace& w, const std::filesystem::path& folder) {
   SaveSolutionSheet s;
   const JobModel& job = w.job();
@@ -73,12 +93,7 @@ SaveSolutionSheet save_solution_sheet(const Workspace& w, const std::filesystem:
   if (!st.backend.empty()) s.rows.push_back({"Backend", st.backend});
   if (job.is_solving()) s.rows.push_back({"Note", "The solve stops before it is saved"});
   if (!folder.empty()) s.rows.push_back({"Folder", folder.string()});
-  s.modes = {
-      {"Standard", "Strategies (16-bit) and root values. Opens for browsing; to solve on, use Edit Spot as New.", true,
-       true},
-      {"Full (v0.2)", "Also the regrets, so the solve can continue exactly.", false, false},
-      {"No rivers / No turns (v0.3)", "Smaller files; the missing streets are re-solved on demand.", false, false},
-  };
+  s.modes = save_solution_modes();
   s.note = "Standard is the only mode in v0.1. The file name is asked next.";
   s.can_save = w.can("file.save_solution") && !job.saving() && !w.awaiting_save();
   return s;

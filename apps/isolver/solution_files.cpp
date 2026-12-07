@@ -51,7 +51,7 @@ bool SolutionFilesController::show_save_sheet() {
   auto avail = std::make_shared<slint::VectorModel<bool>>();
   int selected = 0;
   for (size_t i = 0; i < s.modes.size(); ++i) {
-    modes.push_back({s.modes[i].name, s.modes[i].detail});
+    modes.push_back({gs::app::save_mode_title(s.modes[i]), s.modes[i].detail});
     avail->push_back(s.modes[i].available);
     if (s.modes[i].selected) selected = int(i);
   }
