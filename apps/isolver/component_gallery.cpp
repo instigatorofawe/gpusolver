@@ -2,7 +2,7 @@
 // docs/design/gui_s1_components.md).
 //
 //   isolver-components --gallery DIR        render every gallery page offscreen (Slint's software renderer
-//                                           on a headless platform: no window), one PNG per page into DIR
+//                                           on a headless platform: no window), one PNG per page and theme into DIR
 //   isolver-components --window S [DIR]    show the gallery in a real window, flip through the pages in S
 //                                           seconds (snapshots into DIR when given), then quit
 //   isolver-components --test              drive ComponentTestbed through the real input path (pointer and
@@ -179,7 +179,8 @@ GridSample value_sample(const std::string& title, const api::NodeView& n, app::G
   return grid_sample(title, g, {}, {}, -1, -1, &l);
 }
 
-RangeSample range_sample(const std::string& title, const std::vector<float>& w, app::CardMask board, int focus = -1) {
+RangeSample range_sample(const std::string& title, const std::vector<float>& w, app::CardMask board, int focus = -1,
+                         bool show_weights = false) {
   RangeGridFeed f;
   f.apply(w, board);
   const app::Rgb fill = *app::Rgb::from_hex("#D6A84A");
@@ -194,6 +195,7 @@ RangeSample range_sample(const std::string& title, const std::vector<float>& w, 
   s.fill_text = fill_text_color(fill);
   s.caption = str(f.caption);
   s.focus = focus;
+  s.show_weights = show_weights;
   return s;
 }
 
@@ -360,7 +362,7 @@ void fill_gallery(Gallery& g, const Data& d) {
     for (int k = 0; k < app::kNumClasses; ++k)
       if (k % 7 == 3) app::paint_class(w, k, 0.5f, 0);
       else if (k % 11 == 5) app::paint_class(w, k, 0.25f, 0);
-    v.push_back(range_sample("Full range, partial weights, keyboard focus", w, 0, app::class_at(1, 0)));
+    v.push_back(range_sample("Full range, partial weights, keyboard focus, weights shown", w, 0, app::class_at(1, 0), true));
     const std::vector<int32_t> aces{card("Ac"), card("Ad"), card("Ah")};
     std::vector<float> top(size_t(app::kNumCombos), 0.0f);
     for (int k = 0; k < app::kNumClasses; ++k)
@@ -477,18 +479,23 @@ int run_gallery_headless(const std::string& dir) {
   win->set_size(slint::PhysicalSize(slint::Size<uint32_t>{1280, 860}));
   std::filesystem::create_directories(dir);
   int failures = 0;
-  for (int p = 0; p < kPages; ++p) {
-    g->set_page(p);
-    win->render_rgba();  // lay out the page, so the hover targets are known
-    hover_for_page(*g, p);
-    const auto rgba = win->render_rgba();
-    const std::string file = dir + "/gallery_p" + std::to_string(p) + "_" + kPageNames[p] + ".png";
-    std::string err;
-    if (!isolver::write_png_rgba(file, rgba.data(), win->size_.width, win->size_.height, &err)) {
-      std::fprintf(stderr, "isolver-components: %s: %s\n", file.c_str(), err.c_str());
-      ++failures;
-    } else {
-      std::printf("wrote %s\n", file.c_str());
+  // L4: every page in both themes (gallery_p<N>_<name>_light.png, _dark.png).
+  for (const ThemeId theme : {ThemeId::Light, ThemeId::Dark}) {
+    g->global<ThemeState>().set_id(theme);
+    const char* const suffix = theme == ThemeId::Dark ? "_dark" : "_light";
+    for (int p = 0; p < kPages; ++p) {
+      g->set_page(p);
+      win->render_rgba();  // lay out the page, so the hover targets are known
+      hover_for_page(*g, p);
+      const auto rgba = win->render_rgba();
+      const std::string file = dir + "/gallery_p" + std::to_string(p) + "_" + kPageNames[p] + suffix + ".png";
+      std::string err;
+      if (!isolver::write_png_rgba(file, rgba.data(), win->size_.width, win->size_.height, &err)) {
+        std::fprintf(stderr, "isolver-components: %s: %s\n", file.c_str(), err.c_str());
+        ++failures;
+      } else {
+        std::printf("wrote %s\n", file.c_str());
+      }
     }
   }
   g->hide();
@@ -545,6 +552,10 @@ int run_tests(const std::string& snapshot_dir) {
   Data d;
   const api::NodeView& root = d.root.node;
   auto tb = ComponentTestbed::create();
+  // The pixel checks below sample the dark theme's colours (the default theme until the switch to light) and
+  // the range grid's fill as the gallery's samples set it.
+  tb->global<ThemeState>().set_id(ThemeId::Dark);
+  tb->set_range_fill(slint::Color::from_rgb_uint8(0xD6, 0xA8, 0x4A));
   tb->show();
   HeadlessWindow* win = platform->last;
   win->set_size(slint::PhysicalSize(slint::Size<uint32_t>{1000, 1000}));
@@ -1170,7 +1181,8 @@ int run_gridbench(double seconds, double max_ms) {
 const char* const kUsage =
     "usage: isolver-components --gallery DIR | --window SECONDS [DIR] | --test [DIR] |\n"
     "                          --gridbench SECONDS [--scale F] [--max-ms MS]\n"
-    "  --gallery DIR      render every gallery page offscreen into DIR/gallery_p<N>_<name>.png\n"
+    "  --gallery DIR      render every gallery page offscreen, light and dark, into\n"
+    "                     DIR/gallery_p<N>_<name>_{light,dark}.png\n"
     "  --window S [DIR]   show the gallery window, flip through the pages in S seconds, then quit\n"
     "  --test [DIR]       input-path tests of the components (headless); exit 1 on a failure;\n"
     "                     with DIR, also DIR/testbed.png after the interactions\n"
