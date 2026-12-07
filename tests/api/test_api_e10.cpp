@@ -14,6 +14,12 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 #include "../test_framework.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/poker.hpp"
@@ -68,10 +74,28 @@ api::EngineOptions opts(const char* backend, bool iso, int threads = 2) {
   return o;
 }
 
+// A per-process folder, removed at exit (another worktree may run the same tests at the same time).
+struct ScopedTempDir {
+  fs::path dir;
+  explicit ScopedTempDir(const char* prefix) {
+#ifdef _WIN32
+    const long long pid = static_cast<long long>(_getpid());
+#else
+    const long long pid = static_cast<long long>(getpid());
+#endif
+    const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
+    dir = fs::temp_directory_path() / (std::string(prefix) + "_" + std::to_string(pid) + "_" + std::to_string(ts));
+    fs::create_directories(dir);
+  }
+  ~ScopedTempDir() {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  }
+};
+
 std::string tmp(const std::string& name) {
-  const fs::path d = fs::temp_directory_path() / "gpusolver_e10";
-  fs::create_directories(d);
-  return (d / name).string();
+  static const ScopedTempDir d("gpusolver_e10");
+  return (d.dir / name).string();
 }
 
 bool run_to(api::Job& j, uint32_t iterations) {
