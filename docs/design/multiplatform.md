@@ -193,8 +193,9 @@ therefore never need to be on the host during training.
     CPU-board river instance copy nothing, and one on a GPU board copies its row of the half it reads, once
     per iteration (`sync_rows_to_host`); after 1024 rows of a half in one iteration the next miss syncs the
     whole half (saves walk every instance). Before, the first strategy read after an iteration synced the
-    whole half, about 0.38 s per live query on S4. The resident layout keeps each river node's regrets and cumulative strategy adjacent
-    (`resident_layout.hpp`; separating them slowed S3 by ~4% per iteration and was reverted in `7289ea2`).
+    whole half, about 0.38 s per live query on S4. The resident layout keeps each river node's regrets and
+    cumulative strategy adjacent (`resident_layout.hpp`; separating them slowed S3 by ~4% per iteration and
+    was reverted in `7289ea2`).
     * Whole-shard sync cost (still applies to `arena()`, measured on the box in `mp_p4b_tuning.md §6`): S3 at
       f = 0.9 is 2.6 GB in 14,308 segments and takes ~187 ms with 4 parallel staging lanes (~220 ms with one).
       PCIe is not the limit (~50 GB/s, ~1.3 ms per 64 MiB); the host `memcpy` between pinned staging and the
