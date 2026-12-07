@@ -411,7 +411,7 @@ Effective Stacks, Preview Tree); option sentences and every help text are our ow
 |         [22+,A2s+,...                                 ]      |    S3 SRP ... (spot) | [ ] Stop after [  ] sec   |
 | <> Swap  Copy to clipboard  Paste  Copy JSON                 | ▾ <Library/Trees>    | Max iterations [5000]     |
 | Board: [QsJh2h] [Q♠][J♥][2♥][ ][ ]                select…    |    my tree           | Engine and tree           |
-| Starting Pot: [55] 5.5 bb   Effective Stacks: [975]  Clear all|                      | Backend [Hybrid (GPU) v]  |
+| Starting Pot: [55] Effective Stacks: [975] SPR 17.7 Clear all|                      | Backend [Hybrid (GPU) v]  |
 | [ ] Load only the betting structure ...   Setting betsizes   |                      | Threads [auto]            |
 | +Flop IP-------+ +Turn IP-------+ +River IP------+           |                      | Profile [Balanced v]      |
 | |Bet sizes  [ ]| |Bet sizes  [ ]| |Bet sizes  [ ]|           |                      | [x] Suit isomorphism      |
@@ -427,7 +427,7 @@ Effective Stacks, Preview Tree); option sentences and every help text are our ow
 | Minimum bet (chips) [ ]                                      |                      | +-----------------------+ |
 | [ ] After an earlier raise, bet only [ ]                     |                      |                           |
 | [ ] After an earlier raise, raise only [ ]                   |                      |                           |
-| [x] Merge sizes that lie within [10] % of each other  how..? |                      |                           |
+| [x] Merge sizes closer than [10] %  how does it work?        |                      |                           |
 | Betting cap: [ ] Limit ... Flop [ ] Turn [ ] River [ ] bets  |                      |                           |
 |              (o) NL: the last raise goes all-in ( ) LHE      |                      |                           |
 | Force flop actions: [ ] Force OOP Bet [ ] Force OOP Check/IP Bet|                   |                           |
@@ -457,7 +457,8 @@ apps/isolver/tree_tab.cpp `push_layout`). Boxes of streets before the board's ar
 - **Board.** A text field ("QsJh2h") beside the five slots; **select…** (or a click on a slot) opens the board
   picker (4×13 cards, click order, text field). 3 / 4 / 5 cards = flop / turn / river solve.
 - **Starting Pot, Effective Stacks.** Effective Stacks is the smaller stack and sets every seat's stack; when
-  the seats' stacks differ its caption says so and the per-seat fields are under More (iSolver).
+  the seats' stacks differ its caption says so and the per-seat fields are under More (iSolver). The SPR
+  (effective stack / pot) follows them.
 - **Clear all** empties every bet, raise and donk size box (one undo step). **Load only the betting structure**
   makes a click in the Trees list (and a pasted spot) replace only the tree: ranges, board, pot and stacks stay.
 - **Sizes.** One field per street × seat × kind (Bet sizes, Raise sizes, Donk sizes on OOP's turn and river),
@@ -470,11 +471,12 @@ apps/isolver/tree_tab.cpp `push_layout`). Boxes of streets before the board's ar
   (IP), stored per entry (`tree.sizes.<street>[].add_allin / dont_3bet`) against the global defaults.
 - **Options** (in this order, our wording):
   - *All-in threshold* in % of the starting stack (`allin_threshold_pct_stack`);
-  - *Add allin only below* N % of the pot (`add_allin.max_pot_pct`);
+  - *Add allin only below* N % of the pot (`add_allin.max_pot_pct`; typing a limit leaves every box's Add
+    allin as it was);
   - *Minimum bet* in chips (`min_bet`);
   - *After an earlier raise, bet only* / *raise only* a formula, each with its checkbox
     (`one_size_after_raise.bet / raise`);
-  - *Merge sizes that lie within* N % of each other (`merging` = N / 100), with **how does it work?**;
+  - *Merge sizes closer than* N % (`merging` = N / 100), with **how does it work?**;
   - **Betting cap**: a checkbox, the number of bets per street (Flop / Turn / River; N bets = `raise_cap`
     N − 1, empty = unlimited) and NL (the last raise goes all-in) or LHE (after the last bet only a call;
     `cap_mode limit`);
@@ -482,7 +484,8 @@ apps/isolver/tree_tab.cpp `push_layout`). Boxes of streets before the board's ar
     when the tree starts after the flop);
   - **Extra lines**: the count of the per-node edits the spot carries (E8: "2 added, 1 removed"); **Edit…**
     and **Preview Tree** are disabled with a tooltip until the tree editor (U9).
-  - A checkbox turned off keeps its text (greyed) and writes the off value; on again restores it.
+  - A checkbox turned off keeps its text (greyed) and writes the off value; on again restores it. Typing a
+    value turns the checkbox on; committing an empty field or 0 turns it off.
 - **More (iSolver)** (collapsed): Big blind, Rake % and cap (E15; a cap of 0 = no rake, `check_spot` warns
   when % > 0 and cap = 0), Add all-in SPR and Force all-in SPR (the engine's rules), and each seat's stack.
 - **Stop conditions.** *Stop at* N % of the pot exploitability (the chips equivalent under it; off = no
@@ -495,16 +498,23 @@ apps/isolver/tree_tab.cpp `push_layout`). Boxes of streets before the board's ar
   `present_estimate`), with hybrid selected: **GPU buffer** (Metal: the arena against `maxBufferLength`) or,
   on a resident device (CUDA), **GPU memory** ("90% of the river boards, 180.0 MB of 11.00 GB free"); and
   **backend** ("hybrid (CPU + Apple M4 Pro)", or "cpu" with the reason in the notes). No time-to-target
-  line yet (the engine's `est_ms_per_iteration` is 0). **Estimate tree size** shows the same as a sheet.
+  line yet (the engine's `est_ms_per_iteration` is 0). **Estimate tree size** shows the same as a sheet. The
+  tab's sheets (Setting betsizes, how does it work?, Estimate tree size, Save current parameters) close with
+  Escape.
 - **Buttons.** Build tree / Go / Stop as the menu commands; **Calculate Results** is View ▸ Refresh (⇧⌘R: the
   EVs, equities and exploitability of the current strategies, enabled whenever a solution exists). Under
-  them the job's state sentence and, once measured, the large **exploitability line** ("Exploitable for
+  them the job-state strip (Empty / Building / Ready / Running / Stopping / Done, the current one filled),
+  the job's state sentence and, once measured, the large **exploitability line** ("Exploitable for
   0.251 % of the pot per hand", with iteration, time and stop reason).
 - **Trees list.** **Save current parameters** writes the setup to `Library/Trees/<name>.ispot` (subfolders
-  with `/`, asks before replacing; the solution and view state are not saved). The list shows a
+  with `/`, asks before replacing; the stop conditions and engine settings are saved with it, the solution
+  and view state are not). The list shows a
   **Templates** folder (the built-in setups, which keep the current board and rake, and the bundled spot
   files) and the library's Trees folder (`.ispot`, and Pio tree configuration `.txt` files read by the
-  importer). A click loads one in one undo step ("Load Tree Configuration", or "Load Betting Structure").
+  importer). A click loads one in one undo step ("Load Tree Configuration", which also restores the saved
+  stop conditions and engine settings the file has, or "Load Betting Structure", the tree only). The list is
+  rescanned whenever the tab is shown and on every library reload (all windows), so files saved elsewhere
+  appear.
 - **Clipboard.** **Copy to clipboard** is Tree ▸ Copy Config (Pio's tree configuration text), **Copy JSON**
   copies the spot as written, **Paste** takes gs.spot/1, gs.spotdoc/1 or a tree configuration text in one
   undo step, logging every importer note.
