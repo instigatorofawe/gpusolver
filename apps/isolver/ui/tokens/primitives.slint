@@ -26,7 +26,6 @@ export global Prim {
     out property <color> n950: #1e1e1e;
     out property <color> n975: #171717;
     out property <color> n1000: #000000;
-    out property <color> pio-dark-bg: #3c4242;
 
     // Brand, accent, status, and card chrome
     out property <color> blue-win: #0078d7;
@@ -41,33 +40,34 @@ export global Prim {
     out property <color> card-face: #ececec;
     out property <color> folded-dark: #c8c8c8;
 
-    // Pio Classic data-colour defaults (C++ src/app/palette.cpp is the source of truth at runtime)
-    out property <color> pio-fold: #6da2c0;
-    out property <color> pio-check: #8fbc8b;
-    out property <color> pio-bet-s0: #e9967a;
-    out property <color> pio-bet-s1: #dd8a70;
-    out property <color> pio-bet-s2: #cf7d65;
-    out property <color> pio-bet-s3: #c16d59;
-    out property <color> pio-bet-s4: #b15b4a;
-    out property <color> pio-bet-s5: #9f4236;
-    out property <color> pio-allin: #8f3027;
-    out property <color> pio-ev-0: #ec2627;
-    out property <color> pio-ev-1: #f75f25;
-    out property <color> pio-ev-2: #ff8228;
-    out property <color> pio-ev-3: #ffc31d;
-    out property <color> pio-ev-4: #fff205;
-    out property <color> pio-ev-5: #c2ec16;
-    out property <color> pio-ev-6: #68e71e;
-    out property <color> pio-ev-7: #4dce39;
-    out property <color> pio-ev-8: #2ab44c;
-    out property <color> pio-range-0: #999999;
-    out property <color> pio-range-1: #b8b786;
-    out property <color> pio-range-2: #d4d16f;
-    out property <color> pio-range-3: #eae853;
-    out property <color> pio-suit-club: #0baa29;
-    out property <color> pio-suit-diamond: #283ac4;
-    out property <color> pio-suit-heart: #8b0901;
-    out property <color> pio-suit-spade: #000000;
+    // Data-colour defaults of the light theme (Warm actions, Red–green heat, yellow range, four-colour
+    // deck). C++ src/app/palette.cpp is the source of truth at runtime and pushes DataColors.
+    out property <color> warm-fold: #6da2c0;
+    out property <color> warm-check: #8fbc8b;
+    out property <color> warm-bet-s0: #e9967a;
+    out property <color> warm-bet-s1: #dd8a70;
+    out property <color> warm-bet-s2: #cf7d65;
+    out property <color> warm-bet-s3: #c16d59;
+    out property <color> warm-bet-s4: #b15b4a;
+    out property <color> warm-bet-s5: #9f4236;
+    out property <color> warm-allin: #8f3027;
+    out property <color> heat-red-green-0: #ec2627;
+    out property <color> heat-red-green-1: #f75f25;
+    out property <color> heat-red-green-2: #ff8228;
+    out property <color> heat-red-green-3: #ffc31d;
+    out property <color> heat-red-green-4: #fff205;
+    out property <color> heat-red-green-5: #c2ec16;
+    out property <color> heat-red-green-6: #68e71e;
+    out property <color> heat-red-green-7: #4dce39;
+    out property <color> heat-red-green-8: #2ab44c;
+    out property <color> heat-yellow-range-0: #999999;
+    out property <color> heat-yellow-range-1: #b8b786;
+    out property <color> heat-yellow-range-2: #d4d16f;
+    out property <color> heat-yellow-range-3: #eae853;
+    out property <color> suit4-club: #0baa29;
+    out property <color> suit4-diamond: #283ac4;
+    out property <color> suit4-heart: #8b0901;
+    out property <color> suit4-spade: #000000;
 
     // Type scale (5 fixed levels + grid clamp bounds)
     out property <length> size-10: 10px;

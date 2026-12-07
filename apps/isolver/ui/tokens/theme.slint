@@ -1,24 +1,29 @@
 // Layer 2 semantic design tokens (UX-2a, docs/design/ux_tokens.md §2.2).
-// Maps the active theme (ThemeState.id: Pio Classic light default, Dark option) onto Layer 1 primitives.
+// Maps the active theme (ThemeState.id: Light default, Dark option) onto Layer 1 primitives.
 // No raw colour or px literals live here.
 import { Palette } from "std-widgets.slint";
 import { Prim } from "primitives.slint";
 
-export enum ThemeId { pio-light, dark }
+export enum ThemeId { light, dark }
 
+// The active theme of this window (globals are per window: C++ pushes the setting to every window).
 export global ThemeState {
-    in-out property <ThemeId> id: ThemeId.pio-light;
+    in-out property <ThemeId> id: ThemeId.light;
     out property <bool> dark: id == ThemeId.dark;
     out property <ColorScheme> color-scheme: dark ? ColorScheme.dark : ColorScheme.light;
-    // Guarded during step 2a so unmigrated dark screens keep their dark std-widgets until step 2b migrates
-    // them. Migrated windows and token tests enable sync-palette (or bind Palette.color-scheme on init).
-    in-out property <bool> sync-palette: false;
+}
 
-    changed id => {
-        if (root.sync-palette) {
-            Palette.color-scheme = root.color-scheme;
-        }
-    }
+// Keeps the std widgets' Palette.color-scheme on the active theme: place one `ThemeSync {}` in each window
+// that uses the tokens. It sets the scheme when the window is created and again on every theme switch
+// (a `changed` handler only fires on a change, so the initial value needs the init). This is the only place
+// outside theme.slint's own globals that writes Palette.color-scheme (lint rule T5); windows that are not
+// migrated yet keep their own `init` assignment, counted in the lint baseline.
+export component ThemeSync {
+    property <ColorScheme> scheme: ThemeState.color-scheme;
+    init => { Palette.color-scheme = root.scheme; }
+    changed scheme => { Palette.color-scheme = root.scheme; }
+    width: 0;
+    height: 0;
 }
 
 export global Surface {
@@ -55,6 +60,8 @@ export global GridColors {
     out property <color> nir: ThemeState.dark ? Prim.n750 : Prim.n600;
     out property <color> nir-pair: ThemeState.dark ? Prim.n680 : Prim.n450;
     out property <color> hatch: ThemeState.dark ? Prim.n650 : Prim.n450;
+    // Ink on non-data colours of the grid and line view (taken chip, hatch, not-in-range labels). Cells and
+    // chips filled with an action colour use that colour's label ink instead (DataColors.<key>.ink).
     out property <color> ink: Prim.n1000;
     out property <color> hover: ThemeState.dark ? Prim.n0 : Prim.n1000;
     out property <color> pinned: Accent.base;
@@ -149,30 +156,34 @@ export struct ActionColor {
     ink: color,
 }
 
-// Data colours driven from C++ (src/app/palette.cpp); defaults match approved Pio Classic preset.
+// Data colours driven from C++ (App::push_theme_and_data_colors from src/app/palette.cpp): one swatch per
+// action key of the active preset with its overrides (fill + WCAG label ink, black unless white has the higher
+// contrast), the heat ramps the EV/Equity and Range views use with the current heat palette, and the suit
+// colours of the deck setting. The defaults below are placeholders with the light theme's values (Warm,
+// Red–green, yellow range, four-colour deck) for windows C++ has not filled yet.
 export global DataColors {
-    in property <ActionColor> fold: { fill: Prim.pio-fold, ink: Prim.n1000 };
-    in property <ActionColor> check: { fill: Prim.pio-check, ink: Prim.n1000 };
-    in property <ActionColor> call: { fill: Prim.pio-check, ink: Prim.n1000 };
-    in property <ActionColor> allin: { fill: Prim.pio-allin, ink: Prim.n0 };
-    in property <[ActionColor]> bet-ramp: [
-        { fill: Prim.pio-bet-s0, ink: Prim.n1000 },
-        { fill: Prim.pio-bet-s1, ink: Prim.n1000 },
-        { fill: Prim.pio-bet-s2, ink: Prim.n1000 },
-        { fill: Prim.pio-bet-s3, ink: Prim.n1000 },
-        { fill: Prim.pio-bet-s4, ink: Prim.n0 },
-        { fill: Prim.pio-bet-s5, ink: Prim.n0 },
-    ];
+    in property <ActionColor> fold: { fill: Prim.warm-fold, ink: Prim.n1000 };
+    in property <ActionColor> check: { fill: Prim.warm-check, ink: Prim.n1000 };
+    in property <ActionColor> call: { fill: Prim.warm-check, ink: Prim.n1000 };
+    in property <ActionColor> bet-le25: { fill: Prim.warm-bet-s0, ink: Prim.n1000 };
+    in property <ActionColor> bet-le50: { fill: Prim.warm-bet-s1, ink: Prim.n1000 };
+    in property <ActionColor> bet-le80: { fill: Prim.warm-bet-s3, ink: Prim.n1000 };
+    in property <ActionColor> bet-le125: { fill: Prim.warm-bet-s4, ink: Prim.n0 };
+    in property <ActionColor> bet-over: { fill: Prim.warm-bet-s5, ink: Prim.n0 };
+    in property <ActionColor> allin: { fill: Prim.warm-allin, ink: Prim.n0 };
+    // 9 samples, low -> high, of the scale the EV and Equity views use (legend gradient).
     in property <[color]> ev-ramp: [
-        Prim.pio-ev-0, Prim.pio-ev-1, Prim.pio-ev-2, Prim.pio-ev-3, Prim.pio-ev-4,
-        Prim.pio-ev-5, Prim.pio-ev-6, Prim.pio-ev-7, Prim.pio-ev-8,
+        Prim.heat-red-green-0, Prim.heat-red-green-1, Prim.heat-red-green-2, Prim.heat-red-green-3,
+        Prim.heat-red-green-4, Prim.heat-red-green-5, Prim.heat-red-green-6, Prim.heat-red-green-7,
+        Prim.heat-red-green-8,
     ];
+    // 5 samples, low -> high, of the scale the Range view uses.
     in property <[color]> range-ramp: [
-        Prim.pio-range-0, Prim.pio-range-1, Prim.pio-range-2, Prim.pio-range-3, Prim.yellow,
+        Prim.heat-yellow-range-0, Prim.heat-yellow-range-1, Prim.heat-yellow-range-2, Prim.heat-yellow-range-3,
+        Prim.yellow,
     ];
-    in property <color> range-in: Prim.yellow;
     // Suit order matches src/app/cards.hpp: clubs (0), diamonds (1), hearts (2), spades (3).
     in property <[color]> suits: [
-        Prim.pio-suit-club, Prim.pio-suit-diamond, Prim.pio-suit-heart, Prim.pio-suit-spade,
+        Prim.suit4-club, Prim.suit4-diamond, Prim.suit4-heart, Prim.suit4-spade,
     ];
 }

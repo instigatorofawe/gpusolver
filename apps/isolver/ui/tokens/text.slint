@@ -1,5 +1,8 @@
 // Layer 3a text-style components (UX-2a, docs/design/ux_tokens.md §2.3).
 // Five fixed sizes and two weights (400 / 600); callers choose a semantic style rather than raw px/weight.
+// Line heights (Caption 10/13, Body 12/16, PanelHeader 14/18, Title 18/24, Display 24/30): Slint 1.19 Text has
+// no line-height length, so each style's min-height is its line height (the row pitch of a single line);
+// line-height-factor (multi-line spacing) stays at the font's natural 1.0.
 import { Ink, Status, Type } from "theme.slint";
 
 export enum Tone { primary, muted, link, danger, on-accent }
@@ -15,37 +18,44 @@ component ToneText inherits Text {
 }
 
 export component Caption inherits ToneText {
+    min-height: Type.line-caption;
     font-size: Type.caption;
     font-weight: Type.regular;
     tone: Tone.muted;
 }
 
 export component Body inherits ToneText {
+    min-height: Type.line-body;
     font-size: Type.body;
     font-weight: Type.regular;
 }
 
 export component Emphasis inherits ToneText {
+    min-height: Type.line-body;
     font-size: Type.body;
     font-weight: Type.semibold;
 }
 
 export component PanelHeader inherits ToneText {
+    min-height: Type.line-panel-header;
     font-size: Type.panel-header;
     font-weight: Type.semibold;
 }
 
 export component Title inherits ToneText {
+    min-height: Type.line-title;
     font-size: Type.title;
     font-weight: Type.semibold;
 }
 
 export component Display inherits ToneText {
+    min-height: Type.line-display;
     font-size: Type.display;
     font-weight: Type.semibold;
 }
 
 export component Numeric inherits ToneText {
+    min-height: Type.line-body;
     font-size: Type.body;
     font-weight: Type.regular;
     font-family: Type.family-mono;

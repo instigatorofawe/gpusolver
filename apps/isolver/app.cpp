@@ -7,6 +7,7 @@
 
 #include "about_info.hpp"
 #include "adapters.hpp"
+#include "app/grid_model.hpp"
 #include "app/paths.hpp"
 #include "document.hpp"
 #include "menus.hpp"
@@ -96,38 +97,41 @@ void seed_library_root(const LaunchOptions& o, const fs::path& settings_file) {
   if (!gs::app::save_settings(s, settings_file, &err)) std::fprintf(stderr, "isolver-gui: %s\n", err.c_str());
 }
 
-// Push Settings theme and action-palette data colours (with WCAG label inks) to one window's globals.
+// Push the Settings theme and the data colours to one window's token globals (ui/tokens/theme.slint): a
+// swatch (fill + WCAG label ink) per action key of the preset with its overrides, samples of the heat scales
+// the EV/Equity and Range views use with the current heat palette, and the suit colours of the deck setting.
 template <class W>
 void push_theme_and_data_colors(W& w, const gs::app::Settings& s) {
+  using gs::app::PaletteKey;
   w.template global<ThemeState>().set_id(s.appearance.theme == gs::app::UiTheme::kDark ? ThemeId::Dark
-                                                                                       : ThemeId::PioLight);
+                                                                                       : ThemeId::Light);
   const gs::app::ActionPalette pal = s.action_palette();
-  auto sw = [&](gs::app::PaletteKey k) {
+  auto sw = [&](PaletteKey k) {
     const auto x = pal.swatch(k);
     return ActionColor{to_slint(x.fill), to_slint(x.ink)};
   };
   auto& dc = w.template global<DataColors>();
-  dc.set_fold(sw(gs::app::PaletteKey::kFold));
-  dc.set_check(sw(gs::app::PaletteKey::kCheck));
-  dc.set_call(sw(gs::app::PaletteKey::kCall));
-  dc.set_allin(sw(gs::app::PaletteKey::kAllIn));
-  auto ramp = std::make_shared<slint::VectorModel<ActionColor>>();
-  for (const auto& c : gs::app::pio_bet_ramp())
-    ramp->push_back(ActionColor{to_slint(c), to_slint(c.legible_text())});
-  dc.set_bet_ramp(ramp);
-  auto ev = std::make_shared<slint::VectorModel<slint::Color>>();
-  const gs::app::HeatScale ev_scale{gs::app::HeatScale::Kind::kSequential, 0, 1, 0, pal.heat};
-  for (int i = 0; i < 9; ++i) ev->push_back(to_slint(ev_scale.color_at(double(i) / 8.0)));
-  dc.set_ev_ramp(ev);
-  auto rr = std::make_shared<slint::VectorModel<slint::Color>>();
-  const gs::app::HeatScale range_scale{gs::app::HeatScale::Kind::kSequential, 0, 1, 0,
-                                       pal.heat == gs::app::HeatScale::Palette::kPio ? gs::app::HeatScale::Palette::kPioRange
-                                                                                     : gs::app::HeatScale::Palette::kStandard};
-  for (int i = 0; i < 5; ++i) rr->push_back(to_slint(range_scale.color_at(double(i) / 4.0)));
-  dc.set_range_ramp(rr);
-  dc.set_range_in(to_slint(gs::app::pio_range_in_color()));
+  dc.set_fold(sw(PaletteKey::kFold));
+  dc.set_check(sw(PaletteKey::kCheck));
+  dc.set_call(sw(PaletteKey::kCall));
+  dc.set_bet_le25(sw(PaletteKey::kBetLE25));
+  dc.set_bet_le50(sw(PaletteKey::kBetLE50));
+  dc.set_bet_le80(sw(PaletteKey::kBetLE80));
+  dc.set_bet_le125(sw(PaletteKey::kBetLE125));
+  dc.set_bet_over(sw(PaletteKey::kBetOver));
+  dc.set_allin(sw(PaletteKey::kAllIn));
+  // The same scale constructor as the views (value_heat_scale); color_at() depends on palette and kind only.
+  auto ramp = [&](gs::app::ViewMode mode, int n) {
+    const gs::app::HeatScale scale = gs::app::value_heat_scale(mode, {}, 0, 1, pal.heat);
+    auto m = std::make_shared<slint::VectorModel<slint::Color>>();
+    for (int i = 0; i < n; ++i) m->push_back(to_slint(scale.color_at(double(i) / double(n - 1))));
+    return m;
+  };
+  dc.set_ev_ramp(ramp(gs::app::ViewMode::kEv, 9));
+  dc.set_range_ramp(ramp(gs::app::ViewMode::kRange, 5));
   auto suits = std::make_shared<slint::VectorModel<slint::Color>>();
-  for (const auto& c : gs::app::pio_suit_colors()) suits->push_back(to_slint(c));
+  for (const auto& c : gs::app::deck_suit_colors(s.appearance.four_colour_deck))
+    suits->push_back(to_slint(c));
   dc.set_suits(suits);
 }
 
@@ -796,7 +800,7 @@ void App::fill_settings_window() {
   filling_settings_ = true;
   auto& w = **settings_win_;
   const auto& s = settings();
-  w.set_palette_index(s.appearance.palette == gs::app::PalettePreset::kColourBlind ? 1 : 0);
+  w.set_palette_index(int(s.appearance.palette));  // 0 Classic, 1 Colour-blind, 2 Warm
   w.set_shading_index(int(s.appearance.shading));
   w.set_band_order_index(int(s.appearance.band_order));
   w.set_fill_index(s.appearance.fill_by_weight ? 0 : 1);
@@ -834,10 +838,7 @@ void App::apply_settings_window() {
   if (!settings_win_ || filling_settings_) return;
   auto& w = **settings_win_;
   auto s = settings();
-  if (w.get_palette_index() == 1)
-    s.appearance.palette = gs::app::PalettePreset::kColourBlind;
-  else if (s.appearance.palette == gs::app::PalettePreset::kColourBlind)
-    s.appearance.palette = gs::app::default_palette_preset(s.appearance.theme);
+  s.appearance.palette = gs::app::PalettePreset(std::clamp(w.get_palette_index(), 0, 2));
   s.appearance.shading = gs::app::SizeShading(std::clamp(w.get_shading_index(), 0, 1));
   s.appearance.band_order = gs::app::BandOrder(std::clamp(w.get_band_order_index(), 0, 1));
   s.appearance.fill_by_weight = w.get_fill_index() == 0;

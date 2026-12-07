@@ -277,7 +277,7 @@ if(GPUSOLVER_BUILD_TESTS)
 
   # UX-2a headless Slint design-token runtime check (ThemeState light/dark, Palette sync, DataColors ink).
   add_executable(isolver_token_tests apps/isolver/tests/test_tokens.cpp)
-  slint_target_sources(isolver_token_tests apps/isolver/ui/tokens/token_check.slint EDITION 1.19)
+  slint_target_sources(isolver_token_tests apps/isolver/tests/token_check.slint EDITION 1.19)
   target_link_libraries(isolver_token_tests PRIVATE gpusolver_app Slint::Slint)
   target_compile_options(isolver_token_tests PRIVATE -Wall -Wextra -Wno-unused-parameter ${GPUSOLVER_CPU_FLAG})
   if(APPLE)

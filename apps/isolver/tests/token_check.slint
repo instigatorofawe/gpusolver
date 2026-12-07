@@ -1,24 +1,21 @@
 // Headless verification window for the UX-2a design-token layers (apps/isolver/tests/test_tokens.cpp).
 // Instantiates every Layer 2 global and Layer 3 text/control component so CI compiles and runtime-tests
-// them under Slint 1.19.1 (EDITION 1.19, fluent style).
+// them under Slint 1.19.1 (EDITION 1.19, fluent style). A test file, outside ui/ (not linted).
 import { Palette } from "std-widgets.slint";
 import {
-    ThemeId, ThemeState, Surface, Ink, Border, Accent, Status, GridColors, CardColors,
+    ThemeId, ThemeState, ThemeSync, Surface, Ink, Border, Accent, Status, GridColors, CardColors,
     Type, Space, Radius, Stroke, Size, Opacity, ActionColor, DataColors,
     Tone, Caption, Body, Emphasis, PanelHeader, Title, Display, Numeric,
     Panel, ButtonVariant, PkButton, PkField, PkTab, TableRow, ActionChip, LegendBar, TreeChip
-} from "tokens.slint";
+} from "../ui/tokens/tokens.slint";
 
 export { ThemeId, ThemeState, Surface, Ink, Border, Accent, Status, GridColors, CardColors, ActionColor, DataColors }
 
 export component TokenCheckWindow inherits Window {
-    init => {
-        ThemeState.sync-palette = true;
-        Palette.color-scheme = ThemeState.color-scheme;  // token-lint: allow(test-harness)
-    }
+    preferred-width: 480px;
+    preferred-height: 360px;
 
-    preferred-width: 480px;   // token-lint: allow(test-harness)
-    preferred-height: 360px;  // token-lint: allow(test-harness)
+    ThemeSync {}
 
     out property <color> surface-base: Surface.base;
     out property <color> surface-raised: Surface.raised;
@@ -33,6 +30,10 @@ export component TokenCheckWindow inherits Window {
     out property <color> fold-ink: DataColors.fold.ink;
     out property <color> allin-fill: DataColors.allin.fill;
     out property <color> allin-ink: DataColors.allin.ink;
+    out property <color> bet-le125-fill: DataColors.bet-le125.fill;
+    out property <color> bet-le125-ink: DataColors.bet-le125.ink;
+    out property <length> caption-line: caption.min-height;
+    out property <length> display-line: display.min-height;
 
     background: Surface.base;
 
@@ -42,12 +43,12 @@ export component TokenCheckWindow inherits Window {
 
         Panel {
             heading: "Spot";
-            Caption { text: "Caption 10/13"; }
+            caption := Caption { text: "Caption 10/13"; }
             Body { text: "Body 12/16"; }
             Emphasis { text: "Emphasis 12/16 semibold"; }
             PanelHeader { text: "PanelHeader 14/18"; }
             Title { text: "Title 18/24"; }
-            Display { text: "K♠8♠"; }
+            display := Display { text: "K♠8♠"; }
             Numeric { text: "412.0"; }
 
             HorizontalLayout {

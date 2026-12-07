@@ -25,7 +25,7 @@ export component Panel inherits Rectangle {
 
 export enum ButtonVariant { primary, secondary, toolbar, danger }
 
-// PkButton: consistent button across Pio Classic (light) and Dark themes.
+// PkButton: consistent button across the Light and Dark themes.
 export component PkButton inherits Rectangle {
     in property <string> text;
     in property <ButtonVariant> variant: ButtonVariant.secondary;
@@ -168,7 +168,7 @@ export component PkTab inherits Rectangle {
     }
 }
 
-// TableRow: flat row (no zebra striping, Pio style) with selection highlight.
+// TableRow: flat row (no zebra striping) with selection highlight.
 export component TableRow inherits Rectangle {
     in property <bool> selected: false;
     in property <bool> clickable: true;

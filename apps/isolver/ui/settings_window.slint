@@ -33,7 +33,7 @@ export component SettingsWindow inherits AppWindowBase {
     callback default-library();
 
     // Appearance
-    in-out property <int> palette-index;       // 0 classic, 1 colour-blind
+    in-out property <int> palette-index;       // 0 classic, 1 colour-blind, 2 warm
     in-out property <int> shading-index;       // 0 absolute, 1 relative (Pio)
     in-out property <int> band-order-index;    // 0 aggressive first (Pio), 1 engine order
     in-out property <int> fill-index;          // 0 range height, 1 full cell (Pio)
@@ -71,7 +71,7 @@ export component SettingsWindow inherits AppWindowBase {
             title: "Appearance";
             VerticalBox {
                 alignment: start;
-                Row { label: "Action colours"; ComboBox { model: ["Classic", "Colour-blind (Okabe-Ito)"]; current-index <=> palette-index; selected => { root.apply(); } } }
+                Row { label: "Action colours"; ComboBox { model: ["Classic", "Colour-blind (Okabe-Ito)", "Warm"]; current-index <=> palette-index; selected => { root.apply(); } } }
                 Row {
                     HorizontalLayout {
                         spacing: 3px;

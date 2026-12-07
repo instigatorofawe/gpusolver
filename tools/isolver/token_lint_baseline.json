@@ -126,9 +126,6 @@
       "color": 9,
       "layout_px": 3
     },
-    "apps/isolver/ui/tokens/token_check.slint": {
-      "allow": 3
-    },
     "apps/isolver/ui/tree/tree_overlays.slint": {
       "color": 2,
       "font": 8,
