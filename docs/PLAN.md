@@ -1,11 +1,15 @@
 # gpusolver: background, design, and plan
 
-Status: 2026-12-06. M0–M6 and the PoC are done (§0, §7). The engine runs on macOS and Linux, with a CUDA hybrid
-backend tuned on an RTX 5070 (docs/design/multiplatform.md; Windows, P5, is deprioritized). The GUI (§9) is
-iSolver in Slint, at wave S2, integrated 2026-12-06 with the engine follow-ups (automatic backend, CUDA
-estimates, shared device memory, per-half shard syncs, Linux thread priorities; docs/design/gui.md R3.4,
-gui_s2_integration.md, eng_followups.md). The sections below keep the original plan and research; the
-design notes in docs/design/ record what was built.
+Status: 2026-12-07. M0–M6 and the PoC are done (§0, §7). The engine runs on macOS and Linux, with a CUDA
+hybrid backend tuned on an RTX 5070, GPU-side best responses and predicted check schedule, and a same-machine
+comparison against postflop-solver on the Linux box (docs/design/multiplatform.md, eng_gpu_br.md, pfs_box.md;
+Windows, P5, is deprioritized). E14 (Waugh canonicalizer, 1,755-flop weights, textures, `spot_key` v2;
+e14_canon.md), the Metal runtime-shader fallback fix, and v0.2 engine wave A (W1 contracts, E6 categories, E9
+runouts/outline/line frequency, E7b Full saves, browse-only open, SQLite `Store`; v02_wave_a.md) are merged.
+The GUI (§9) is iSolver in Slint, with S0–S2 and S3a done (error paths, About box with full license notices,
+portable signed packages, CI packaging; docs/design/gui.md R3.4, gui_s3a.md). Next items and roadmap: end of
+§10. The sections below keep the original plan and research; the design notes in docs/design/ record what was
+built.
 
 ## 0. Current priority: proof of concept
 
@@ -75,21 +79,43 @@ details in docs/design/mp_p4b_tuning.md §5.
 | `hybrid` (CUDA) | 32.8 | 2.55 s (77 it) | 3.73 s (113 it) | 5.58 s (169 it) |
 | hybrid vs cpu | 4.70× | 4.70× | 4.73× | 4.70× |
 
-- **Best-response caveat.** As in the PoC, the times are solve time; best responses are excluded. On CUDA
-  every exploitability check first copies the GPU-resident river storage back to the host (2.6 GB on S3,
-  ~190 ms), so a check costs 235 ms on `hybrid` against 43 ms on `cpu`. With the driver's check schedule
-  (85–87 checks to 0.3%) the wall times are 25.5 s against 30.0 s (1.17×). Fewer checks, a half-size sync or a
-  GPU-side best response would recover the gap (mp_p4b_tuning.md §6, §9).
-  - Update (S2 engine follow-ups, eng_followups.md §4): the half-size sync is built. A best response now
-    copies back only the cumulative strategies: 157.8 ms per call against 270.8 on S3 QsJh2d (60
-    iterations, a check every 10), with ms/iteration unchanged (33.0) and identical results. The table
-    above was not re-run.
-- The box's CPU path is about 2.2× slower than the M4 Pro's (154 against 68.5 ms/it: memory bandwidth); its
-  hybrid is about 1.7× faster than the M4 Pro's (32.8 against 56.9 ms/it). The discrete GPU has no shared-SoC
-  interference, so it takes 90% of the river boards instead of 35%.
-- Other spots: the large tree S4 QsJh2h 4.47× (144.8 against 647 ms/it; VRAM caps the GPU share at 0.865);
-  S3 QsJh2h 4.52×; the small turn tree S2 is slower on the hybrid (0.54×), because its arena fits in the L3
-  cache. How the gain depends on VRAM and tree size: multiplatform.md §5.7.
+- **Best-response caveat (resolved on CUDA by GPU best response, 2026-12-06).** Before GPU best response,
+  every exploitability check on CUDA copied the GPU-resident river storage back to the host (2.6 GB on S3,
+  235–271 ms per check; cut to 157.8 ms by S2's per-half syncs, eng_followups.md §4), so with the PoC's 85
+  checks wall time to 0.3% pot was 25.5 s (1.17× `cpu`) and 17.34 s (1.73× `cpu`) after per-half syncs.
+  - **Done (eng_gpu_br.md):** CUDA evaluations (best response, `current_values`, `root_values`, `average_cfv`)
+    now run on the resident river shards with zero shard bytes moved, paired with a power-law predicted check
+    schedule (`CheckSchedule`, default `--check-rule predict`, skipping ~52% of checks across 17 trajectories
+    with 0 late crossings). On S3 QsJh2d `hybrid`: a best response drops from 138–164 ms to **21.4–21.6 ms**
+    (`cpu` 43 ms), ms/iteration is unchanged (32.85), wall time with checks to 1 / 0.5 / 0.3% pot drops from
+    5.17 / 9.82 / 17.34 s to **2.89 / 4.31 / 6.40 s** (2.71×; **4.36×** `cpu`'s 27.91 s), and peak RSS drops
+    from 2.06 GB to 0.78 GB (0.72 GiB). On S4 QsJh2h: best response 569 → **89 ms**, 0.3% pot with checks
+    120.4 → **51.6 s** (2.33×), peak RSS 7.57 → 2.68 GiB. Metal evaluations stay on the CPU (zero-copy unified
+    memory, bitwise unchanged; the predicted schedule still skips ~48 of 87 checks on S3). CUDA Graph replay
+    stays a possible later follow-up.
+- **Same-machine postflop-solver comparison on the Linux box (2026-12-06, docs/design/pfs_box.md).** Timed
+  all three solvers on the box (16 threads, PoC method, median of 3 on S3, single run on S4; "best pfs" =
+  faster of fp32 and 16-bit compressed per cell):
+
+  | Spot (to 0.3% pot) | best pfs | `cpu` | `hybrid` (CUDA) | cpu vs pfs | hybrid vs pfs | hybrid vs cpu |
+  |---|---:|---:|---:|---:|---:|---:|
+  | S3 QsJh2d — solve only | 25.96 s (c16) | 26.15 s | 5.58 s | 0.99× | **4.65×** | 4.69× |
+  | S3 QsJh2d — with checks | 37.34 s (c16, fine) | 27.85 s (predict) | 6.40 s (predict) | 1.34× | **5.84×** | 4.35× |
+  | S3 QsJh2h — solve only | 18.27 s (c16) | 18.62 s | 4.06 s | 0.98× | **4.50×** | 4.59× |
+  | S3 QsJh2h — with checks | 25.89 s (c16, fine) | 19.50 s (predict) | 4.61 s (predict) | 1.33× | **5.62×** | 4.23× |
+  | S4 QsJh2h (1 run) — solve only | 245.7 s (fp32) | 212.9 s | 46.5 s | 1.15× | **5.29×** | 4.58× |
+  | S4 QsJh2h (1 run) — with checks | 342.9 s (fp32, fine) | 223.9 s (predict) | 51.6 s (predict) | 1.53× | **6.65×** | 4.34× |
+
+  Across 1 / 0.5 / 0.3% pot, CUDA `hybrid` beats pfs by **4.1–5.3×** in solve time and **4.6–6.7×** with
+  checks. Root EVs agree within 0.0104% pot (≤ 0.0034% on S3 QsJh2d and S4).
+- **x86 CPU finding (pfs_box.md §5).** On the box our `cpu` path only ties pfs in solve time (0.98–1.01× on
+  S3, 153.8 vs 151.8 ms/it on S3 QsJh2d; 0.85–1.16× on S4), whereas on the M4 Pro it was 2.1–2.75× faster.
+  pfs runs at nearly the same speed on both machines (fp32: 175.6 vs 161 ms/it on S3 QsJh2d), while our `cpu`
+  slows 2.15–2.25× (153.8 vs 68.5 ms/it). The discrete GPU has no shared-SoC interference, so `hybrid` is
+  ~1.7× faster than on the M4 Pro (33.0 vs 56.9 ms/it) and takes 90% of the river boards (86.5% on S4,
+  VRAM-capped). Profiling and optimizing our x86 CPU path (`eng/cpu-x86`) is scheduled after S3b. Small trees
+  fitting in L3 (S2) are slower on the hybrid (0.54×); how the gain depends on VRAM and tree size is in
+  multiplatform.md §5.7.
 
 ## 1. Goal
 
@@ -456,8 +482,10 @@ docs/                this plan, results
   `--bits` prints exploitabilities, root values and an arena hash in a form that compares two builds bitwise.
 * **Configurations**: cpu 1 thread, cpu 8 (P-cores), cpu 12, accel, metal, hybrid, and postflop-solver on the
   same spot.
-* **Procedure**: warm-up, ≥5 runs, report the median. On AC power. Report sustained throughput, not burst
-  (watch thermals on long runs).
+* **Procedure (updated 2026-12-06/07, user decision):** **one run per configuration by default** (after
+  warm-up, on AC power, watching thermals / load). Use repeated or interleaved runs (e.g. 3 rounds as in
+  poc_bench.md) only when a result is close to a decision threshold, when a number fails or looks disturbed,
+  or when a regression is suspected. (The original plan wrote "≥ 5 runs, report the median".)
 
 ## 7. Milestones
 
@@ -571,10 +599,11 @@ This repo's exact HU postflop engine is **one engine in a larger suite**:
   (OMPEval), board/runout enumeration and suit isomorphism. Nothing in it should assume two players, so it
   can later become its own library used by every engine. HU-specific pieces (2-player terminal scan kernels,
   `RiverTerminalIndex`, vector-form DCFR) stay inside the HU engine.
-- **Deferred: a Waugh-style canonicalizer** (sort suits by their per-round rank tuples, giving a canonical
-  form plus the suit permutation, for any number of rounds). Use it for database flop canonicalization (1,755
-  flops) and MCCFR indexing, and optionally re-express M1's chance isomorphism through it, keeping the
-  range-symmetry check. This is not a performance item: M1's setup cost is under 1 ms per solve.
+- **Done (E14, 2026-12-06, docs/design/e14_canon.md): Waugh-style canonicalizer** (`src/canon/`). Multi-round
+  `RoundIndexer` giving canonical form, dense index and suit permutation (verified exhaustively on `[3]`
+  1,755 flops, `[4]` 16,432, `[3,1]` 63,193, `[5]` 134,459, `[3,1,1]` 2,554,656, `[2]` 169, `[2,3]`
+  1,286,792, `[6]` 962,988, and against Burnside on all 18 PLO4/5/6 specs), 1,755-flop multiplicity weights,
+  board-set texture tags and street-transition tags, and `spot_key` v2 (`gs::api::spot_key_v2`; v1 untouched).
 - **Spot and tree description as data**: game format, positions, stacks, pot, rake, board, ranges and bet
   tree in a serializable, engine-neutral form. The same description drives solving, database keys and the
   browser.
@@ -608,5 +637,48 @@ This repo's exact HU postflop engine is **one engine in a larger suite**:
   plausible next step once the S-waves are done, not scheduled. Validation targets: this repository's exact
   HU engine on postflop spots, and the user's existing push/fold solvers (`~/projects/portfolio`: `pushfold/`,
   `lookups/`) on push/fold preflop games, where exact answers exist.
-- **Database technology is open.** One candidate: SQLite (or similar) for spot metadata and indexing, with
-  large strategy payloads in chunked, compressed blob files. To be decided when the first two engines exist.
+- **Database technology (decided in W1 / implemented in E7b, 2026-12-06):** SQLite 3.54.1 amalgamation
+  fetched from source (`cmake/GpusolverSqlite.cmake`, public domain) for the rebuildable library index
+  (`schemas/gs.index.v1.sql`, `src/store/`, `gs::api::Store`), with `.isol` solution files (`gs.sol/1`) as the
+  source of truth.
+
+### Roadmap and next items (2026-12-07)
+
+Recent landings (since S2):
+- **GPU best response + predicted check schedule** (`docs/design/eng_gpu_br.md`): done (CUDA resident-shard
+  evaluations, `CheckSchedule`, `bench/solve` and `JobCore`). CUDA Graph replay stays a possible follow-up.
+- **E14 canonicalizer, 1,755-flop weights, textures, `spot_key` v2** (`docs/design/e14_canon.md`): done.
+- **Metal runtime-shader fallback fix**: done (guarded duplicate definitions across `.metal` sources;
+  `GPUSOLVER_METAL_RUNTIME_SHADERS=ON` option to test the fallback).
+- **S3a** (`docs/design/gui_s3a.md`): done (error paths, About box with verbatim third-party notices, portable
+  macOS/Linux packages with ad-hoc signing + `notarize.sh`, CI packaging, `slint_timer_bug.md`).
+- **v0.2 engine wave A** (`docs/design/v02_wave_a.md`): done and integrated — W1 contracts (`v02_w1.md`), E6
+  hand categories (`v02_e6.md`), E9 runouts / outline / line frequency (`v02_e9.md`), E7b Full saves,
+  continuing, optional sections, browse-only open and SQLite `Store` (`v02_e7b.md`).
+- **Linux box postflop-solver comparison** (`docs/design/pfs_box.md`): done.
+
+Next items and user decisions (2026-12-06/07):
+1. **S3b (GUI measurements):** end-to-end S3/S4 latency, memory/FPS benchmarks, and G-QoS on macOS and Linux
+   (one run per configuration by default unless near a threshold or disturbed; §6).
+2. **x86 CPU profiling and optimization (`eng/cpu-x86`, after S3b):** on the Linux box `cpu` only ties pfs
+   (153.8 vs 151.8 ms/it on S3 QsJh2d) while beating it 2.3× on the M4 Pro; pfs runs at almost the same speed
+   on both, so diagnose and optimize our x86 code path (`pfs_box.md` §5, `multiplatform.md` §8).
+3. **UX consistency sprint (after the current functional round):** design tokens (`primitive -> semantic ->
+   component styles`, no raw `px`/`#hex` outside token files, CI lint), fixed text scale, and Pio-consistent
+   colours and heat maps with a Pio-like light theme default and optional dark theme (`gui.md` decision 12).
+4. **v0.2 remainder (`gui.md` §6.3):**
+   - Engine: **E2b** (values v0.2), **E7c** (new package for E7b follow-ups: hybrid continuation of Full saves
+     including the `JobCore` warm-up check fix, public `Solution::save` for Save As, `JobCore` `build_from_file`
+     errors via `Progress`; note saved iteration at `kReady` already landed in wave A `6114d2f`), **E8** (tree
+     edits), **E10** (node locking — moved into v0.2 from v0.3 per user order), plus wave A follow-ups
+     (`summary/categories` contract & wiring, `Store` indexing of `spot_key` v2 and textures; `v02_wave_a.md`
+     §5). Browse-only open (−48% accounted/committed memory on S3, 0% RSS) is accepted as meeting v0.2's memory
+     criterion; Full saves remain full-precision `f32` (no 16-bit state option planned; 16-bit stays opt-in only
+     anywhere).
+   - UI: U5–U10, U15 (U9 and U10 are unblocked by E9; U9 still needs E8 for edits).
+5. **NLHE preflop MCCFR (M0–M5):** `docs/design/preflop_scope.md`.
+6. **PLO (`docs/design/plo_scope.md`):** starts **after** NLHE preflop M0–M5 (user decision, consistent with
+   `plo_scope.md` §0 and §1.3).
+7. **Later / deferred:** CUDA Graph replay (`multiplatform.md` §5.2), macOS Developer ID signing & notarization
+   via `GPUSOLVER_CODESIGN_IDENTITY` and `packaging/macos/notarize.sh` (ad-hoc stays the default), Windows (P5,
+   deprioritized).
