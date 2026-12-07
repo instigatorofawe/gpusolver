@@ -1,10 +1,11 @@
 # Preflop and full-game MCCFR: scope and design (2 → 6 → 9-10 players)
 
-Status: **scoping document, 2026-12-06.** MC1 (core split) done 2026-12-07 (mc1.md); no engine code yet. It merges five scout reports (algorithm, game
-definition and terminal values, postflop abstraction, validation, architecture), then one adversarial
-review (arithmetic redone, citations and codebase references checked, work packages re-sized). Where the
-scouts disagreed, the choice and the reason are stated in place, marked **Resolved:**. Every size in it
-depends on the bet menus of §2.2 and §5.3; change a menu and the numbers move.
+Status: **scoping document, 2026-12-06.** MC1 (core split, mc1.md) is on branch `mc/mc1-core-split`,
+reviewed, pending merge; no engine code yet. It merges five scout reports (algorithm, game definition and
+terminal values, postflop abstraction, validation, architecture), then one adversarial review (arithmetic
+redone, citations and codebase references checked, work packages re-sized). Where the scouts disagreed,
+the choice and the reason are stated in place, marked **Resolved:**. Every size in it depends on the bet
+menus of §2.2 and §5.3; change a menu and the numbers move.
 
 Builds on PLAN.md §10 (suite, ES-MCCFR choice, preflop rule layer, database), gui.md §5 (suite
 readiness, D26 reserved `rules` tree kind), gsol_format.md (C9), node_paths.md (C4), rake.md (E15),
@@ -687,9 +688,9 @@ random 1,000-entry subset. Deterministic-mode hashes for Kuhn/Leduc in `tests/fi
 
 ### 7.1 Shared poker core extraction
 
-**Done in MC1** (docs/design/mc1.md): headers stay where they are (no include changes, hot loops
-untouched; identical object code). Header ownership is listed in `CMakeLists.txt`
-(`GS_PLATFORM_HEADERS`, `GS_POKER_HEADERS`).
+**MC1** (docs/design/mc1.md; on branch `mc/mc1-core-split`, pending merge): headers stay where they are
+(no include changes, hot loops untouched; identical object code). Header and source ownership is listed
+once in `CMakeLists.txt` (`GS_PLATFORM_HEADERS`, `GS_POKER_HEADERS`, `GS_*_SOURCES*`).
 
 - `gs_platform` (static): platform, `thread_pool`, `arena`, `build_info`; carries the
   `GPUSOLVER_HAS_*` build definitions (`arena.hpp` needs `GPUSOLVER_HAS_METAL`).
@@ -703,9 +704,11 @@ untouched; identical object code). Header ownership is listed in `CMakeLists.txt
   `tree_config`, `tree_layout`, `terminal_eval`, solvers, `node_values`, `pfs_ref`. `ActionTree` /
   `TreeConfig` being HU-only is right for the blueprint's postflop: **reuse, do not fork**.
 - Guard (MC1): `gs_core_header_check_*` (`cmake/core_header_check.cmake`) compiles each gs_platform /
-  gs_poker header alone and fails if its include closure or a library source reaches an HU header, a
-  header of a higher layer, or a third-party / GPU header (PLAN §10: nothing in the core assumes two
-  players); negative fixtures in `tests/core_header_check/`. `gs_core_link_check` links gs_poker alone,
+  gs_poker header alone and each library source, and fails if an include closure reaches an HU header, a
+  header of a higher layer, any other repository file outside `include/` (e.g. `src/core/*.hpp`), or a
+  third-party / GPU header (PLAN §10: nothing in the core assumes two players); source `#include` lines
+  are also checked as text against an allowlist (the other OS's platform file is only scanned); negative
+  fixtures in `tests/core_header_check/`. `gs_core_link_check` links gs_poker alone,
   so a shared-core source calling into the HU engine fails to link. Gate: `bench/solve` S1-S3
   before/after: identical bits, ms/iteration within noise, identical object code (mc1.md §4.1).
 - New: `gpusolver_mccfr` (`src/mccfr/`: rule compiler, game, store, traverser, terminals, evaluators),
@@ -819,7 +822,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | ID | Content | Size | Depends | Parallel |
 |---|---|---:|---|---|
 | MC0 | Contracts: `docs/design/mccfr.md`; rules schema (§7.3), maxItems 10; C4, C1, C8, C9 addenda; gs.sol/2 sections; `nlhe_mccfr_stub` + C7 fixtures; tree-count goldens | 0.75 | – | with MC1 |
-| MC1 | Core split `gs_platform`/`gs_poker`, header guard, bench gate (**done**, mc1.md) | 0.5 | – | with MC0 |
+| MC1 | Core split `gs_platform`/`gs_poker`, header guard, bench gate (on branch `mc/mc1-core-split`, pending merge; mc1.md) | 0.5 | – | with MC0 |
 | MC2 | Poker core: hand_eval, N-seat showdown (side pots, rake), Waugh indexer (Burnside counts as tests) | 1.0 | MC1 | lane |
 | MC2t | Equity tables: f64 HU class + deal counts, combo HU, 3-way tensor + E2\|k via the board-major generator, ColexIndex port, portfolio cross-check (V0) | 0.75 | MC2 | lane |
 | MC3 | Rule compiler → N-seat preflop public tree (ids, actors, commits, C4 tokens, terminal kinds, diagnostics, goldens) | 1.0 | MC0, MC1 | lane |
@@ -924,8 +927,8 @@ closes.
 - **Pruning bias** and Hogwild races at blueprint scale are untested; A/B and statistical tests.
 - **Contract churn:** additive changes to C1/C2/C4/C8/C9 and new enum values must have default paths in
   every UI switch; the engines()-size tests and engines.json fixture change.
-- **Core split** could perturb inlining in hot loops: no source changes in MC1, bench gate. **Retired**
-  (MC1): object code identical on macOS and Linux, bits identical on S1-S3 (mc1.md §4.1).
+- **Core split** could perturb inlining in hot loops: no source changes in MC1, bench gate. Retired by
+  MC1 once merged: object code identical on macOS and Linux, bits identical on S1-S3 (mc1.md §4.1).
 - **Conflicts with S2** in the app core; schedule MC7 after S2.
 - **Unprototyped pieces:** the board-major 3-way tensor generator, the T0 bucket-tied mode (tied
   regrets under DCFR may oscillate; fallback: ES restricted to one root), the PCS GPU trainer.
