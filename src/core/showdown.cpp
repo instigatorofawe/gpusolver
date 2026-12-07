@@ -155,6 +155,10 @@ Settlement settle_pots(const PotInput& in, std::span<const HandRank> ranks, cons
     out.won[size_t(std::countr_zero(w))] += below_unit;
   }
 
+  // players_saw_flop is read only by kSawFlop cap tiers; a caller that leaves it at 0 would silently get the
+  // base cap, so check it there: every seat live at the terminal saw the flop, and no more than were dealt.
+  assert(!in.saw_flop || rake.tier_by != RakeTierBy::kSawFlop || rake.num_tiers == 0 ||
+         (in.players_saw_flop >= std::popcount(live) && in.players_saw_flop <= n));
   if (rake.raked() && (in.saw_flop || !rake.no_flop_no_drop) && pots.total > 0) {
     const double total = double(pots.total);
     const double r = std::min(rake.rate * total, rake.cap_for(n, in.players_saw_flop));

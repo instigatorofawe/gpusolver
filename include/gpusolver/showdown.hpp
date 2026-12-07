@@ -13,7 +13,9 @@
 //  1. Pots. Every seat's `committed` (blinds and bets, every street) is layered at the distinct commitment
 //     levels; a layer goes to the live (not folded) seats that reached its top. Consecutive layers with the
 //     same eligible seats are one pot. `dead` money (antes) is never part of a bet: it joins the main pot,
-//     which every live seat may win, and is never returned. A layer only one live seat paid into (and no
+//     which every live seat may win, and is never returned. Antes are not layered: a seat all-in for part of
+//     its ante still contests every ante (right for a big-blind ante; for per-seat antes standard side-pot
+//     treatment would cap its share, an open question in mc2.md §7). A layer only one live seat paid into (and no
 //     other seat) is uncalled and is returned to it (never raked). A layer no live seat reached (only folded
 //     seats paid into it; cannot happen with legal betting) joins the pot below it.
 //  2. Winners of a pot: its eligible seats with the highest rank (all of them on a tie). With one live seat
@@ -72,7 +74,8 @@ struct RakeRule {
 };
 
 // The money of one terminal. committed[s]: chips seat s put into bets (blinds included), all streets;
-// dead[s]: its antes. players_saw_flop is read only for cap tiers counted by kSawFlop.
+// dead[s]: its antes. players_saw_flop is read only for cap tiers counted by kSawFlop; then, when saw_flop,
+// it must be at least the live seats and at most num_seats (assert in settle_pots).
 struct PotInput {
   int num_seats = 0;
   std::array<Chips, kMaxSeats> committed{};
