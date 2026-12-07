@@ -17,6 +17,12 @@ if(Python3_FOUND)
   add_test(NAME gpusolver_mccfr_compiler_diff
     COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/compiler_diff.py
             --compiler $<TARGET_FILE:mccfr_rules> --seed 1 --spots 3000 --max-seats 10 --max-cap 5)
+  # Fewer spots with a larger node budget, so 7-10 seat trees are compared node by node too, and a third of
+  # them from the wide generator (odd blinds, chip units and integer stacks; caps up to 10): about 4 s.
+  add_test(NAME gpusolver_mccfr_compiler_diff_wide
+    COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/compiler_diff.py
+            --compiler $<TARGET_FILE:mccfr_rules> --seed 2 --spots 600 --max-seats 10 --max-cap 5
+            --max-nodes 20000 --wide-pct 34)
 endif()
 
 # The rule compiler stays independent of the heads-up engine and of every other gpusolver library: its headers
