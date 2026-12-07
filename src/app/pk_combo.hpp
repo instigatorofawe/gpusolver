@@ -95,13 +95,15 @@ struct TileGrid {
 };
 TileGrid tile_grid(int count);
 
-// One line of numbers on a tile: a label that may be shortened and a value that is kept whole. An action's
-// line carries the action's colour (a swatch in front).
+// One line of numbers on a tile: a label and a value that is kept whole. A tile too narrow for the label
+// shows `short_label` (an action's token), and an action's line too narrow for that leaves the label out (the
+// swatch in front, in the action's colour, still names it; the tooltip has every line in full).
 struct TileLine {
   std::string label;  // "Bet 18", "EV", "Eq", "Weight"
   std::string value;  // "52%", "52%  24.10", "24.10", "61.2%"
   bool swatch = false;
   Rgb color{};
+  std::string short_label;  // "B18", "X", "EV", "Eq", "W"
 };
 
 // A combo's place among its class's tiles (a sort key; the tiles fill tile_grid() row by row). Suited combos

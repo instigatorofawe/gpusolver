@@ -64,6 +64,14 @@ std::string with_shortcut(std::string_view id, const std::string& text) {
 
 void set_views_probes_enabled(bool on) { g_views_probes = on; }
 
+int views_tile_fit(const ViewsBridge& b, int tile, int line) {
+  const auto m = b.get_tile_fits();
+  const int i = tile * views_slot::kTileLineProbes + line;
+  if (!m || tile < 0 || line < 0 || line >= views_slot::kTileLineProbes || size_t(i) >= m->row_count())
+    return -1;
+  return m->row_data(size_t(i)).value_or(-1);
+}
+
 ViewsProbeRect views_probe(const ViewsBridge& b, int slot) {
   const auto m = b.get_probes();
   if (!m || slot < 0 || size_t(slot) >= m->row_count()) return {};
@@ -85,7 +93,10 @@ BrowserViews::BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host 
       board_cards_(vec<BoardCardData>()),
       tiles_(vec<ComboTileData>()),
       dock_tabs_(vec<DockTabData>()),
-      probes_(std::make_shared<slint::VectorModel<ViewsRect>>(std::vector<ViewsRect>(size_t(views_slot::kCount)))),
+      probes_(std::make_shared<slint::VectorModel<ViewsRect>>(
+          std::vector<ViewsRect>(size_t(views_slot::kCount)))),
+      tile_fits_(std::make_shared<slint::VectorModel<int>>(
+          std::vector<int>(size_t(views_slot::kTileProbes * views_slot::kTileLineProbes), -1))),
       outlined_(vec<int>()) {}
 
 BrowserViews::~BrowserViews() {
@@ -163,6 +174,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
     b.set_dock_tab(dock_tab_);
   }
   b.set_probes(probes_);
+  b.set_tile_fits(tile_fits_);
   b.set_probes_on(g_views_probes);
   b.set_probe_epoch(++probe_epoch_);
 
@@ -511,7 +523,15 @@ void BrowserViews::apply_combo() {
     d.fill = pk::color(t.fill);
     d.ink = pk::color(t.fill.legible_text());
     std::vector<TileLineData> lines;
-    for (const auto& l : t.lines) lines.push_back({str(l.label), str(l.value), l.swatch, pk::color(l.color)});
+    for (const auto& l : t.lines) {
+      TileLineData x{};
+      x.label = str(l.label);
+      x.value = str(l.value);
+      x.swatch = l.swatch;
+      x.color = pk::color(l.color);
+      x.short_label = str(l.short_label);
+      lines.push_back(x);
+    }
     d.lines = std::make_shared<slint::VectorModel<TileLineData>>(lines);
     d.description = str(t.description);
     tv.push_back(d);

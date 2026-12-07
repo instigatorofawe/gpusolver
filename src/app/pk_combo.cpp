@@ -296,19 +296,22 @@ ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const C
     if (!value_view && actor) {
       for (const int a : order) {
         if (size_t(a) >= r.strategy.size()) continue;
-        TileLine line{short_action(actions[size_t(a)]), NumberFormat::percent(r.strategy[size_t(a)], 0), true,
-                      colors[size_t(a)]};
+        const gs::api::Action& act = actions[size_t(a)];
+        TileLine line{short_action(act), NumberFormat::percent(r.strategy[size_t(a)], 0), true,
+                      colors[size_t(a)], act.token.empty() ? short_action(act).substr(0, 1) : act.token};
         if (o.mode == ViewMode::kStrategyEv && size_t(a) < r.action_ev.size())
           line.value += "  " + o.format.ev(r.action_ev[size_t(a)], pot);
         tile.lines.push_back(std::move(line));
       }
     }
     if (o.mode == ViewMode::kStrategyEv || o.mode == ViewMode::kEv || (!actor && !value_view))
-      if (r.ev) tile.lines.push_back({"EV", o.format.ev(*r.ev, pot)});
+      if (r.ev) tile.lines.push_back({"EV", o.format.ev(*r.ev, pot), false, {}, "EV"});
     if (o.mode == ViewMode::kEquity || o.mode == ViewMode::kEv || (!actor && !value_view))
-      if (r.equity) tile.lines.push_back({"Eq", NumberFormat::percent(*r.equity)});
-    if (o.mode == ViewMode::kEqr && r.eqr) tile.lines.push_back({"EQR", NumberFormat::percent(*r.eqr, 0)});
-    if (o.mode == ViewMode::kRange) tile.lines.push_back({"Weight", NumberFormat::fixed(r.reach, 2)});
+      if (r.equity) tile.lines.push_back({"Eq", NumberFormat::percent(*r.equity), false, {}, "Eq"});
+    if (o.mode == ViewMode::kEqr && r.eqr)
+      tile.lines.push_back({"EQR", NumberFormat::percent(*r.eqr, 0), false, {}, "EQR"});
+    if (o.mode == ViewMode::kRange)
+      tile.lines.push_back({"Weight", NumberFormat::fixed(r.reach, 2), false, {}, "W"});
     tile.description = name;
     for (size_t k = 0; k < tile.lines.size(); ++k)
       tile.description += (k ? ", " : ": ") + tile.lines[k].label + " " + tile.lines[k].value;

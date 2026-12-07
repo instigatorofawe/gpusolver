@@ -176,6 +176,7 @@ TEST(app_pk_combo_tiles) {
     CHECK_EQ(t.lines.size(), n.header.actions.size());
     // Display order (the bet first); action lines carry the action's colour, the value is the frequency.
     CHECK(t.lines.front().label == "Bet 18" && t.lines.front().swatch);
+    CHECK(t.lines.front().short_label == "B18");  // the action's token, for a narrow tile
     CHECK(t.lines.front().value.ends_with("%"));
     CHECK(t.lines.front().color == t.bands.front().color);
   }
@@ -226,6 +227,7 @@ TEST(app_pk_combo_tiles) {
     if (t.state != 0) continue;
     CHECK(t.heat && t.bands.empty());
     CHECK(!t.lines.empty() && t.lines.front().label == "EV" && !t.lines.front().swatch);
+    for (const auto& l : t.lines) CHECK(!l.short_label.empty() && l.short_label.size() <= l.label.size());
   }
   // No class: the hint, an empty grid.
   const ComboTiles none = combo_tiles(n, 0, -1, o);

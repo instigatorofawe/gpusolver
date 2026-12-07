@@ -27,12 +27,14 @@ export struct TileCardData {
     color: color,
 }
 
-// One line of numbers on a tile (gs::app::TileLine): the label may be elided, the value is kept whole.
+// One line of numbers on a tile (gs::app::TileLine): the value is kept whole; a narrow tile shows the short
+// label, and an action's line too narrow for that shows the swatch alone (never a bare "…").
 export struct TileLineData {
     label: string,         // "Bet 18", "EV"
     value: string,         // "52%", "52%  24.10"
     swatch: bool,          // an action's line: `color` is the action colour
     color: color,
+    short-label: string,   // "B18", "EV"
 }
 
 // One combo tile (gs::app::ComboTile).
@@ -289,9 +291,15 @@ export component ComboDetail inherits Rectangle {
 
 // One tile: the cards on a small face, the strategy bar (or the heat fill), the lines. Its size is set by
 // ComboTiles; the content adapts: Body type when every line fits at that size, else Caption; then as many
-// lines as fit, and "+N" after the cards for the lines left out (the tooltip lists them all).
+// lines as fit, and "+N" after the cards for the lines left out (the tooltip lists them all). Each line shows
+// its label when label and value fit side by side (measured at the tile's type size), else the short label,
+// else (an action's line) the swatch alone.
 component ComboTile inherits Rectangle {
     in property <ComboTileData> tile;
+    // How each line fits, for the gate's probes when `report` is on: 1 the label, 2 the short label, 3 the
+    // swatch alone, 4 the value elided (nothing else left to drop); 0 not shown (counted in "+N").
+    in property <bool> report: false;
+    callback line-fit(int /* line */, int /* fit */);
     border-radius: Radius.chip;
     border-width: Stroke.hairline;
     border-color: Border.subtle;
@@ -362,6 +370,25 @@ component ComboTile inherits Rectangle {
             spacing: 0px;
             for l[k] in tile.lines: Rectangle {
                 height: k < shown ? line-h : 0px;
+                property <length> room: self.width - (l.swatch ? Space.sm + Space.xxs : 0px);
+                property <length> value-w: value-m.preferred-width;
+                property <int> fit: k >= shown ? 0
+                    : full-m.preferred-width + Space.xxs + value-w <= room ? 1
+                    : short-m.preferred-width + Space.xxs + value-w <= room ? 2
+                    : l.swatch && value-w <= room ? 3 : 4;
+                // The texts at the line's type size, measured only (x and y set: the line does not size from it).
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: 0px;
+                    height: 0px;
+                    visible: false;
+                    full-m := Text { text: l.label; font-size: type-size; }
+                    short-m := Text { text: l.short-label; font-size: type-size; }
+                    value-m := Text { text: l.value; font-size: type-size; }
+                }
+                init => { if (root.report) { root.line-fit(k, fit); } }
+                changed fit => { if (root.report) { root.line-fit(k, fit); } }
                 if k < shown: HorizontalLayout {
                     spacing: Space.xxs;
                     if l.swatch: Rectangle {
@@ -374,10 +401,11 @@ component ComboTile inherits Rectangle {
                             border-color: Border.control;
                         }
                     }
-                    Text {
+                    if fit == 3: Rectangle { horizontal-stretch: 1; }
+                    if fit != 3: Text {
                         horizontal-stretch: 1;
                         min-width: 0px;
-                        text: l.label;
+                        text: fit == 1 ? l.label : l.short-label;
                         color: root.ink;
                         font-size: type-size;
                         vertical-alignment: center;
@@ -412,9 +440,11 @@ export component ComboTiles inherits Rectangle {
     in property <int> rows: 0;
     in property <bool> frozen: false;      // ⌥ holds the tiles
     in property <string> empty-text: "Hover a hand in the grid";
-    // Each tile's window rectangle (logical px) as it is laid out: for the gate's probes when `report` is on.
+    // Each tile's window rectangle (logical px) as it is laid out, and how each of its lines fits (ComboTile
+    // line-fit): for the gate's probes when `report` is on.
     in property <bool> report: false;
     callback tile-placed(int /* index */, length /* x */, length /* y */, length /* width */, length /* height */);
+    callback tile-line-fit(int /* index */, int /* line */, int /* fit */);
 
     background: Surface.raised;
     border-radius: Radius.panel;
@@ -459,6 +489,8 @@ export component ComboTiles inherits Rectangle {
         width: tw;
         height: th;
         tile: t;
+        report: root.report;
+        line-fit(k, f) => { root.tile-line-fit(i, k, f); }
         property <{x: length, y: length, w: length, h: length}> geo: root.report ? {
             x: self.absolute-position.x, y: self.absolute-position.y, w: self.width, h: self.height
         } : { x: 0, y: 0, w: 0, h: 0 };

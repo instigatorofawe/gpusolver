@@ -151,6 +151,7 @@ export global ViewsBridge {
     in-out property <ViewsGeometry> geometry;
     in property <bool> probes-on;
     in-out property <[ViewsRect]> probes;       // slots: apps/isolver/browser_views.hpp (views_slot)
+    in-out property <[int]> tile-fits;          // tile i, line k at i * 8 + k (views_slot::kTileLineProbes)
     in property <int> probe-epoch;
 
     callback command(string);                   // a command id (view.data:*, nav.refresh, browser.*)

@@ -271,6 +271,12 @@ export component BrowserViews inherits Rectangle {
                         ViewsBridge.probes[100 + i] = { x: x, y: y, width: w, height: h };
                     }
                 }
+                // How each tile line fits (tile-fits[i * 8 + k], browser_views.hpp kTileLineProbes).
+                tile-line-fit(i, k, f) => {
+                    if (ViewsBridge.probes-on && k < 8 && i * 8 + k < ViewsBridge.tile-fits.length) {
+                        ViewsBridge.tile-fits[i * 8 + k] = f;
+                    }
+                }
             }
         }
         // ---- Right column (x 74–100 %)

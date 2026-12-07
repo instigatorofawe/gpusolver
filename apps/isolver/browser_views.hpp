@@ -50,6 +50,7 @@ enum : int {
   kTile0 = 100,      // + i: the combo tiles, as laid out (ComboTiles.tile-placed); up to kTileProbes
   kTileProbes = 64,
   kCount = kTile0 + kTileProbes,
+  kTileLineProbes = 8,  // ViewsBridge.tile-fits: tile i, line k at i * kTileLineProbes + k
 };
 }  // namespace views_slot
 
@@ -61,6 +62,9 @@ struct ViewsProbeRect {
   bool valid() const { return w > 0 && h > 0; }
 };
 ViewsProbeRect views_probe(const ViewsBridge& b, int slot);
+// How line `line` of combo tile `tile` fits (ComboTile line-fit): 1 its label, 2 the short label, 3 the
+// swatch alone, 4 the value elided, 0 not shown ("+N"), -1 never reported.
+int views_tile_fit(const ViewsBridge& b, int tile, int line);
 // The gate, e2e and perf runs turn the probes on before any window opens (ViewsBridge.probes-on).
 void set_views_probes_enabled(bool on);
 
@@ -129,6 +133,7 @@ class BrowserViews {
   std::shared_ptr<slint::VectorModel<ComboTileData>> tiles_;
   std::shared_ptr<slint::VectorModel<DockTabData>> dock_tabs_;
   std::shared_ptr<slint::VectorModel<ViewsRect>> probes_;
+  std::shared_ptr<slint::VectorModel<int>> tile_fits_;
   std::shared_ptr<slint::VectorModel<int>> outlined_;
 
   gs::app::GridInteraction interaction_;
