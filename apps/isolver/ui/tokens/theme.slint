@@ -24,6 +24,15 @@ export component ThemeSync {
     changed scheme => { Palette.color-scheme = root.scheme; }
     width: 0;
     height: 0;
+    // A window's own `init` runs after its children's: a not yet migrated window that still sets its scheme
+    // there would win over a ThemeSync placed in a migrated child component. Applied once more after start.
+    Timer {
+        interval: 1ms;
+        triggered => {
+            Palette.color-scheme = root.scheme;
+            self.running = false;
+        }
+    }
 }
 
 export global Surface {
@@ -53,6 +62,8 @@ export global Accent {
 
 export global Status {
     out property <color> danger: ThemeState.dark ? Prim.red-300 : Prim.red-600;
+    // L3: validation warnings (a field the engine accepts with a note), amber in both themes.
+    out property <color> warning: ThemeState.dark ? Prim.amber : Prim.amber-700;
 }
 
 export global GridColors {
