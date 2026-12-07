@@ -10,8 +10,11 @@
 #include "gpusolver/cards.hpp"
 #include "gpusolver/combos.hpp"
 #include "gpusolver/hand_classes.hpp"
+#include "gpusolver/hand_eval.hpp"
+#include "gpusolver/hand_indexer.hpp"
 #include "gpusolver/platform.hpp"
 #include "gpusolver/range.hpp"
+#include "gpusolver/showdown.hpp"
 #include "gpusolver/thread_pool.hpp"
 
 namespace {
@@ -37,6 +40,18 @@ int main() {
     const int combo = gs::combo_index((*cards)[0], (*cards)[1]);
     expect(gs::hand_class_name(gs::hand_class_of_combo(combo)) == "AA", "AsAh is in class AA");
   }
+
+  // gs_poker (MC2): hand_eval.cpp (OMPEval), hand_indexer.cpp, showdown.cpp.
+  const auto royal = gs::parse_cards("AsKsQsJsTs2d3c");
+  expect(royal && gs::rank_category(gs::evaluate_hand(*royal)) == gs::RankCategory::kStraightFlush,
+         "evaluate_hand(royal flush) is a straight flush");
+  expect(gs::flop_hand_indexer().total_classes() == 1286792, "flop hand indexer has 1,286,792 classes");
+  gs::PotInput pot;
+  pot.num_seats = 3;
+  pot.committed = {50, 100, 100};
+  const gs::HandRank ranks[3] = {9000, 5000, 6000};
+  const gs::Settlement st = gs::settle_pots(pot, ranks, gs::RakeRule{});
+  expect(st.won[0] == 150 && st.won[2] == 100, "settle_pots: main pot 150 to seat 0, side pot 100 to seat 2");
 
   // gs_platform: thread_pool.cpp, arena.cpp, build_info.cpp, platform_<os>.cpp.
   gs::ThreadPoolOptions opts;
