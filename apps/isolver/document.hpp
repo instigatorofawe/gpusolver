@@ -88,6 +88,8 @@ class Document {
   // ---- Instrumentation (gate, --measure).
   std::function<void()> on_first_grid;
   std::function<void(const std::string&)> on_event;  // every command / callback
+  // After a new browser snapshot is on the window (the grid and views applied; S3b's latency probe).
+  std::function<void(const gs::app::BrowserSnapshot&)> on_snapshot_applied;
   int grid_updates() const { return grid_updates_; }
   FrameProbe& probe() { return probe_; }
   void start_autostart();  // Build, then Go when Ready (--measure / gate / CLI flags)
@@ -110,12 +112,15 @@ class Document {
   // Views.
   void apply_view();
   void apply_browser();
+  void apply_browser_now();
   void apply_grid();
   void apply_combo();
   void apply_spot_summary();
-  void refresh_job_view();
+  void refresh_job_view(bool update_menus = true);
+  bool passive_live_query() const { return passive_live_query_; }
   void update_title();
   void append_log(const std::string& line);
+  void flush_pending_logs();
   void copy_text(const std::string& text, const std::string& what);
   // Shell items.
   bool shell_command(std::string_view id);  // true when handled here
@@ -132,6 +137,7 @@ class Document {
   MenuAdapter menus_;
   pk::LineFeed line_;
   std::shared_ptr<slint::VectorModel<slint::SharedString>> log_;
+  std::shared_ptr<slint::VectorModel<InfoRow>> stats_rows_, spot_rows_;
   slint::Timer poll_timer_;
   slint::Timer measure_timer_, offscreen_timer_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
@@ -158,6 +164,21 @@ class Document {
   int log_tick_ = 0;
   bool text_focused_ = false;
   bool shown_heat_ = false;  // the last view mode was a value view (its snapshot re-applies on a change)
+  bool pending_live_browser_ = false;  // deferred background live-refresh snapshot, coalesced into tick()
+  bool in_live_tick_ = false;          // true while Document::tick() is running ws_->tick()
+  bool passive_live_query_ = false;    // latest BrowserModel query was a passive live refresh while Running
+  uint64_t last_queries_sent_ = 0;     // BrowserModel::queries_sent() last seen by apply_browser()
+  bool tree_job_dirty_ = false;        // stats_rows / calc_spark skipped while on Browser tab
+  std::vector<std::string> pending_logs_;  // job log lines buffered until the next 100 ms tick (≤ 10 Hz)
+  gs::app::ViewState shown_view_;
+  struct SparkKey {
+    size_t n = 0;
+    double last_x = 0, last_y = 0, target = -1;
+    float aspect = -1;
+    bool valid = false;
+    bool operator==(const SparkKey&) const = default;
+  };
+  SparkKey toolbar_spark_key_, calc_spark_key_;
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
   // ---- S2 U4a: browser navigation (history, card picker, typing, busy rule) and the solution-file panels.
   std::unique_ptr<NavController> nav_;

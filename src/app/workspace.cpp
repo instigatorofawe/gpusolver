@@ -170,6 +170,11 @@ void Workspace::set_tab(Tab t) {
   ViewState v = browser_->view();
   v.tab = t;
   browser_->set_view(v);
+  if (t == Tab::kBrowser && !browse_mode_ && browser_->source() && !browser_->loading() &&
+      job_->progress().iteration != shown_iteration_) {
+    shown_iteration_ = job_->progress().iteration;
+    browser_->refresh();
+  }
 }
 
 std::string Workspace::window_title() const {
@@ -808,9 +813,12 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
   }
 
   // Live grid feed while solving (D5): re-query the current node when the iteration moved and the previous
-  // query has been answered.
+  // query has been answered, at most once per tick (the window's 100 ms poll: <= 10 Hz). Skip while the
+  // Browser tab is hidden (Tab::kTree) once the initial snapshot is populated; switching to Browser
+  // (set_tab) or a solve stopping / finishing refreshes at once.
   const bool live = state == JobState::kRunning || state == JobState::kStopping || has_solve(state);
-  if (!browse_mode_ && live && browser_->source() && !browser_->loading() &&
+  const bool browser_needed = tab() == Tab::kBrowser || !browser_->snapshot() || has_solve(state);
+  if (!browse_mode_ && live && browser_needed && browser_->source() && !browser_->loading() &&
       job_->progress().iteration != shown_iteration_) {
     shown_iteration_ = job_->progress().iteration;
     browser_->refresh();

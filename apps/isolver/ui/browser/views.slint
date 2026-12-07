@@ -520,9 +520,8 @@ component Dock inherits Rectangle {
             vertical-stretch: 1;
             title: "";
             visible: ViewsBridge.dock-tab == 3;
-            // No scroll-tick: the LogPane's 30 ms scroll Timer can still be due when the window closes, and
-            // on Linux a window destroyed in the same timer batch had it fire into freed memory. The rows
-            // have fixed heights, so the end is known at once (changed handler below).
+            // Scrolled synchronously via Dock's changed log-scroll-tick handler above (fixed row heights,
+            // so the end is known immediately without a scroll-tick binding or timer).
             lines: root.log-lines;
             copy-log => { ViewsBridge.copy-log(); }
             copy-last => { ViewsBridge.copy-last-log(); }
@@ -535,7 +534,8 @@ export component BrowserViews inherits Rectangle {
     // The frame refocuses its key scope after a click here (bare keys, gui_contracts.md §3.1 rule 3).
     callback return-focus();
     // The dock's Log: the window's log model and scroll tick, through the frame's properties like the
-    // window's own log pane (a LogPane's scroll timer must not be driven by a global: see browser_views.cpp).
+    // window's own log pane (not a global: LogPane's former scroll timer, driven by one, fired after its window
+    // was destroyed on Linux; see browser_views.hpp).
     in property <[string]> log-lines;
     in property <int> log-scroll-tick;
     // The grid's window rectangle (the frame's grid-x / grid-y / grid-width / grid-height, the gate's clicks).

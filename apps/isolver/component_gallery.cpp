@@ -8,6 +8,11 @@
 //   isolver-components --test              drive ComponentTestbed through the real input path (pointer and
 //                                           key events dispatched to the window: hit-testing, TouchArea,
 //                                           FocusScope) into the adapters and the C3' logic; exit 1 on failure
+//   isolver-components --gridbench S [--scale F] [--max-ms MS]
+//                                           GridBench (gui.md §3.10): the strategy grid alone in a real window,
+//                                           every cell and band changed each frame for S seconds; reports the
+//                                           update, render (CPU) and offscreen full-redraw times; exit 1 when
+//                                           --max-ms is given and the full-redraw p95 exceeds it
 //
 // Data: the C7 fixtures (tests/fixtures/api) and gs::app::sample_node() for what they lack (8 actions,
 // blocked classes, an empty range). Headless runs need no display, so the tests run in CI without Xvfb.
@@ -36,6 +41,7 @@
 #include "app/pk_samples.hpp"
 #include "component_adapters.hpp"
 #include "fixtures.hpp"
+#include "frame_probe.hpp"
 #include "png.hpp"
 
 namespace {
@@ -1077,12 +1083,99 @@ int run_tests(const std::string& snapshot_dir) {
   return t.failures ? 1 : 0;
 }
 
+// ---- GridBench (S3b): full redraws of the strategy grid -------------------------------------------------------
+// Four worst-case nodes (8 actions, every class in range, different seeds) cycle on every timer tick
+// (16 ms), so every frame redraws 169 cells with up to 8 bands each after an in-place update of all rows,
+// as a navigation does in the browser. Measured per frame: the update (StrategyGridFeed::apply, UI thread),
+// the renderer's CPU time (FemtoVG: BeforeRendering -> AfterRendering) and their sum; every 4th tick also a
+// full offscreen redraw through take_snapshot() (render into a texture and read it back, so it waits for
+// the GPU). The scale factor comes from --scale (SLINT_SCALE_FACTOR), 2 by default: a Retina window.
+int run_gridbench(double seconds, double max_ms) {
+  const std::vector<int32_t> board{card("Qs"), card("Jh"), card("2h")};
+  std::vector<app::GridModel> grids;
+  for (uint32_t seed : {1u, 2u, 3u, 4u}) {
+    app::SampleNodeOptions o;
+    o.actions = 8;
+    o.seed = seed;
+    o.range_share = 1.0;
+    grids.push_back(app::build_grid(app::sample_node(board, o), app::GridOptions{}));
+  }
+  auto w = GridBench::create();
+  StrategyGridFeed feed;
+  feed.apply(grids[0]);
+  w->set_cells(feed.cells);
+  w->set_bands(feed.bands);
+  w->set_descriptions(feed.descriptions);
+  isolver::FrameProbe probe;
+  std::string why;
+  if (!probe.attach(w->window(), &why)) {
+    std::fprintf(stderr, "isolver-components: gridbench: %s\n", why.c_str());
+    return 1;
+  }
+  w->show();
+  using Clock = std::chrono::steady_clock;
+  std::vector<double> snapshot_ms;
+  double last_update = 0;
+  size_t tick = 0;
+  int bands = 0, cells_in_range = 0;
+  for (const auto& c : grids[1].cells) cells_in_range += c.state != app::CellState::kNotInRange;
+  bands = int(grids[1].bands.size());
+  const auto t_start = Clock::now();
+  bool started = false;
+  slint::Timer timer;
+  timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(16), [&] {
+    const double el = std::chrono::duration<double>(Clock::now() - t_start).count();
+    if (!started && el > 1.0) {  // the first second: the window appears and settles
+      probe.start();
+      started = true;
+    }
+    if (el > 1.0 + seconds) {
+      timer.stop();
+      probe.stop();
+      w->hide();
+      slint::quit_event_loop();
+      return;
+    }
+    if (started && tick % 4 == 3) {
+      const auto t0 = Clock::now();
+      (void)w->window().take_snapshot();
+      snapshot_ms.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+    }
+    const auto t0 = Clock::now();
+    feed.apply(grids[++tick % grids.size()]);
+    last_update = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    if (started) probe.note_update(last_update);
+  });
+  slint::run_event_loop();
+  const auto st = probe.stats();
+  const auto snap = isolver::FrameProbe::percentiles(snapshot_ms);
+  const float scale = w->window().scale_factor();
+  const auto size = w->window().size();
+  std::printf("GridBench: %d of 169 classes in range, %d bands, scale factor %.2f, %u x %u physical px, %s, %s\n",
+              cells_in_range, bands, double(scale), size.width, size.height, st.graphics_api.c_str(),
+              st.offscreen ? "offscreen" : "on screen");
+  std::fputs(isolver::FrameProbe::format(st).c_str(), stdout);
+  std::printf("  %-22s n=%-5zu p50=%7.2f  p95=%7.2f  p99=%7.2f  max=%7.2f ms\n", "offscreen full redraw", snap.n,
+              snap.p50, snap.p95, snap.p99, snap.max);
+  const double full_p95 = st.update_ms.p95 + st.render_ms.p95;
+  std::printf("  full redraw (update p95 + render CPU p95) = %.2f ms (limit %s); offscreen full redraw p95 = %.2f ms (info)\n",
+              full_p95, max_ms > 0 ? (std::to_string(max_ms) + " ms").c_str() : "none", snap.p95);
+  if (st.render_ms.n < 10) {
+    std::fprintf(stderr, "isolver-components: gridbench: fewer than 10 frames rendered (window not composited?)\n");
+    return 1;
+  }
+  return max_ms > 0 && full_p95 > max_ms ? 1 : 0;
+}
+
 const char* const kUsage =
-    "usage: isolver-components --gallery DIR | --window SECONDS [DIR] | --test [DIR]\n"
+    "usage: isolver-components --gallery DIR | --window SECONDS [DIR] | --test [DIR] |\n"
+    "                          --gridbench SECONDS [--scale F] [--max-ms MS]\n"
     "  --gallery DIR      render every gallery page offscreen into DIR/gallery_p<N>_<name>.png\n"
     "  --window S [DIR]   show the gallery window, flip through the pages in S seconds, then quit\n"
     "  --test [DIR]       input-path tests of the components (headless); exit 1 on a failure;\n"
-    "                     with DIR, also DIR/testbed.png after the interactions\n";
+    "                     with DIR, also DIR/testbed.png after the interactions\n"
+    "  --gridbench S      full redraws of the strategy grid alone in a window for S seconds (scale 2 unless\n"
+    "                     --scale); exit 1 when --max-ms is given and update p95 + render CPU p95 exceeds it\n";
 
 }  // namespace
 
@@ -1092,6 +1185,16 @@ int main(int argc, char** argv) {
     if (argc >= 3 && std::strcmp(argv[1], "--window") == 0)
       return run_gallery_window(std::atof(argv[2]), argc >= 4 ? argv[3] : "");
     if (argc >= 2 && std::strcmp(argv[1], "--test") == 0) return run_tests(argc >= 3 ? argv[2] : "");
+    if (argc >= 3 && std::strcmp(argv[1], "--gridbench") == 0) {
+      std::string scale = "2";
+      double max_ms = 0;
+      for (int i = 3; i + 1 < argc; i += 2) {
+        if (std::strcmp(argv[i], "--scale") == 0) scale = argv[i + 1];
+        else if (std::strcmp(argv[i], "--max-ms") == 0) max_ms = std::atof(argv[i + 1]);
+      }
+      setenv("SLINT_SCALE_FACTOR", scale.c_str(), 1);  // before the first window
+      return run_gridbench(std::atof(argv[2]), max_ms);
+    }
   } catch (const std::exception& e) {
     std::fprintf(stderr, "isolver-components: %s\n", e.what());
     return 1;

@@ -30,6 +30,7 @@ bool FrameProbe::attach(const slint::Window& w, std::string* why) {
           break;
       }
     }
+    if (state == slint::RenderingState::AfterRendering && on_after_render) on_after_render();
     if (!running_) return;
     const auto now = Clock::now();
     if (state == slint::RenderingState::BeforeRendering) {
