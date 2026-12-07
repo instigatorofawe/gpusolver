@@ -328,9 +328,9 @@ TEST(hybrid_host_resident_equals_shared) {
 TEST(hybrid_host_half_syncs) {
   // Per-half shard syncs (gpu_device.hpp, ShardHalves), with evaluations on the CPU path (gpu_evaluation
   // off): evaluations under the average strategy bring back only the cumulative strategies,
-  // current_strategy() only the regrets, set_average_strategy() sends only the cumulative strategies forward;
-  // arena() everything. The halves that are not synced stay NaN on the host (ResidentHostDevice), so a read of
-  // the wrong half shows up as NaN; the bits equal the zero-copy model's.
+  // current_strategy() only the regrets row it reads, set_average_strategy() sends only the cumulative
+  // strategies forward; arena() everything. The halves that are not synced stay NaN on the host
+  // (ResidentHostDevice), so a read of the wrong half shows up as NaN; the bits equal the zero-copy model's.
   using R = ResidentHostDevice;
   const auto board = cards("QsJh2h8d");
   const ActionTree tree(hh_turn_config(0.05));
@@ -362,12 +362,13 @@ TEST(hybrid_host_half_syncs) {
   {
     const size_t n = a.average_strategy(river).size();
     std::vector<float> ca(n), cb(n);
+    const int64_t r0 = R::row_bytes_to_host.load();
     a.current_strategy(river, ca.data());
-    b.current_strategy(river, cb.data());  // regrets half
+    b.current_strategy(river, cb.data());  // the instance's regrets row only (eng_hybrid_query_copy.md)
     CHECK(ca == cb);
+    CHECK_EQ(R::row_bytes_to_host.load() - r0, int64_t(b.layout().node_bytes(ArrayKind::kRegret, river.node)));
   }
-  const int64_t both = R::shard_bytes_to_host.load() - h0;
-  CHECK_EQ(both, 2 * cum);  // regrets and cumulative strategies have the same bytes per node and board
+  CHECK_EQ(R::shard_bytes_to_host.load() - h0, cum);  // no whole half for a strategy read
   CHECK(R::shard_bytes_to_device.load() == d0);
 
   // Train, then write an average strategy: only the cumulative half comes back and goes forward, and the
@@ -426,7 +427,8 @@ TEST(hybrid_host_device_evaluation_syncs_nothing) {
   CHECK(rows > 0 && finite);
   CHECK_EQ(R::shard_bytes_to_host.load(), h0);  // nothing came back
   CHECK_EQ(R::shard_syncs_to_host.load(), s0);
-  // A strategy read syncs its half, and a device evaluation after it does not invalidate the host's copy.
+  // A strategy read syncs its row (eng_hybrid_query_copy.md), and a device evaluation after it does not
+  // invalidate the host's copy.
   NodeRef river{};
   for (const NodeRef r : a.decision_instances())
     if (a.tree().node(r.node).street == Street::kRiver) {
@@ -434,17 +436,22 @@ TEST(hybrid_host_device_evaluation_syncs_nothing) {
       break;
     }
   CHECK_EQ(river.board, 0);
+  const int64_t rb0 = R::row_bytes_to_host.load();
   const std::vector<float> sa = a.average_strategy(river), sb = b.average_strategy(river);
-  const int64_t cum = R::shard_bytes_to_host.load() - h0;
-  CHECK(cum > 0);
+  const int64_t row = R::row_bytes_to_host.load() - rb0;
+  CHECK_EQ(row, int64_t(b.layout().node_bytes(ArrayKind::kCumStrategy, river.node)));
+  CHECK_EQ(R::shard_bytes_to_host.load(), h0);
   CHECK(sa == sb);
   CHECK(same_bits(b.exploitability(), ea));
   CHECK(b.average_strategy(river) == sa);  // still current: no NaN, no second sync
-  CHECK_EQ(R::shard_bytes_to_host.load() - h0, cum);
-  // Written by the host: forward before the device evaluates.
+  CHECK_EQ(R::row_bytes_to_host.load() - rb0, row);
+  CHECK_EQ(R::shard_bytes_to_host.load(), h0);
+  // Written by the host (the whole cumulative half comes back first): forward before the device evaluates.
   std::vector<float> uni(sa.size(), 1.0f / float(a.tree().node(river.node).num_children));
   a.set_average_strategy(river, uni.data());
   b.set_average_strategy(river, uni.data());
+  const int64_t cum = R::shard_bytes_to_host.load() - h0;
+  CHECK(cum > row);
   const double ea2 = a.exploitability(), eb2 = b.exploitability();
   CHECK_EQ(R::shard_bytes_to_device.load() - d0, cum);
   CHECK(same_bits(ea2, eb2));
@@ -464,7 +471,8 @@ TEST(hybrid_host_device_evaluation_syncs_nothing) {
   CHECK_EQ(st.traversals, 2);
   CHECK_EQ(st.command_buffers, 2);  // a turn root: one turn board, so one part
   CHECK(st.cpu_wait_s == st0.cpu_wait_s && st.gpu_exec_s == st0.gpu_exec_s && st.gpu_busy_s == st0.gpu_busy_s);
-  std::printf("    device evaluations: 0 shard bytes back (a strategy read: %lld)\n", (long long)cum);
+  std::printf("    device evaluations: 0 shard bytes back (a strategy read: %lld, a write: %lld)\n", (long long)row,
+              (long long)cum);
 }
 
 TEST(hybrid_host_device_evaluation_full_offload_is_cpu_bitwise) {

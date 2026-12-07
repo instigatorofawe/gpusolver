@@ -198,9 +198,9 @@ TEST(cuda_hybrid_resident_shards_sync) {
 
 TEST(cuda_hybrid_half_syncs) {
   // Per-half shard syncs (gpu_device.hpp), with evaluations on the CPU path (gpu_evaluation off): a best
-  // response brings back only the cumulative strategies, current_strategy() only the regrets, arena() nothing
-  // more after both; set_average_strategy() sends only the cumulative half forward. Values equal those of a
-  // solver whose host copy is always whole (arena() first). With gpu_evaluation on (the default), a best
+  // response brings back only the cumulative strategies, current_strategy() only the regrets row it reads,
+  // arena() the regrets half; set_average_strategy() sends only the cumulative half forward. Values equal those
+  // of a solver whose host copy is always whole (arena() first). With gpu_evaluation on (the default), a best
   // response moves nothing.
   const auto board = cards("QsJh2h");
   const ActionTree tree(flop_config());
@@ -237,12 +237,14 @@ TEST(cuda_hybrid_half_syncs) {
   const size_t n = a->average_strategy(river).size();
   std::vector<float> ca(n), cb(n);
   h0 = C::shard_bytes_to_host.load();
+  const int64_t r0 = C::row_bytes_to_host.load();
   a->current_strategy(river, ca.data());
   b->current_strategy(river, cb.data());
   CHECK(ca == cb);
-  CHECK_EQ(C::shard_bytes_to_host.load() - h0, cum);  // a's regrets: the same bytes as the strategies
+  CHECK_EQ(C::shard_bytes_to_host.load(), h0);  // a's regrets row only (eng_hybrid_query_copy.md)
+  CHECK_EQ(C::row_bytes_to_host.load() - r0, int64_t(a->layout().node_bytes(ArrayKind::kRegret, river.node)));
   (void)a->arena();
-  CHECK_EQ(C::shard_bytes_to_host.load() - h0, cum);
+  CHECK_EQ(C::shard_bytes_to_host.load() - h0, cum);  // a's regrets: the same bytes as the strategies
   CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
   const int64_t d0 = C::shard_bytes_to_device.load();
   std::vector<float> uni(n, 1.0f / float(a->tree().node(river.node).num_children));

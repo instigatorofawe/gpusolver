@@ -15,7 +15,8 @@
 //   per training traversal of p:  submit(part, p, prm, reach) for every part in order; settle(); then any
 //                                 participant: poll(part) until true, then read out_rows() (with
 //                                 kEvaluationModes, below, also per evaluation traversal: prm.mode != train)
-//   before the host reads the arena:  sync_shards_to_host()     (training changed the shards)
+//   before the host reads the arena:  sync_shards_to_host()     (training changed the shards; optionally only
+//                                     the rows a strategy read needs, sync_rows_to_host: see below)
 //   after the host wrote the arena:   sync_shards_to_device()   (set_average_strategy)
 //   (optionally per half, sync_shards_to_host(ShardHalves) / sync_shards_to_device(ShardHalves): see below)
 #pragma once
@@ -184,6 +185,20 @@ concept GpuDevice =
 // The orchestration keeps a stale flag per half on each side, so an evaluation that reads only the average
 // strategy moves only the cumulative-strategy half (about half of the bytes), and a forward sync never sends
 // a half whose host copy is stale. Same contract as the whole-shard calls otherwise.
+
+// Optional row syncs (docs/design/eng_hybrid_query_copy.md), for devices with their own memory:
+//   d.sync_rows_to_host(std::span<const ByteRange> rows)
+//                            copies only these arena ranges back to their arena slots: each lies inside one
+//                            shard range, and is one river decision instance's regrets or cumulative strategy
+//                            (strat_bs bytes of one node on one offloaded river board). Same conditions as
+//                            sync_shards_to_host (every submitted part has completed). HybridSolver<D> uses it
+//                            for strategy reads (average_strategy / current_strategy), so a read of an instance
+//                            the host owns copies nothing and one on the device's boards copies its row only; it
+//                            remembers the rows it holds until the next training, and after kRowSyncLimit row
+//                            copies of a half in one iteration copies the whole half instead (a walk over every
+//                            instance: saves, value passes on the CPU). Without it a strategy read of a device
+//                            instance syncs its whole half (Metal: no-op).
+inline constexpr int kRowSyncLimit = 1024;
 
 // Optional evaluation modes (docs/design/eng_gpu_br.md):
 //   D::kEvaluationModes = true   submit() also runs RiverParams::mode kRiverAverage / kRiverBestResponse
