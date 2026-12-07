@@ -93,8 +93,11 @@ loop:
   once.
 - A query waits at most one batch (S3 ~0.12 s, S4 ~0.3 s) plus a value pass only if it asked for fresh
   values. Commands never wait for a batch.
-- **Time** (E1): `elapsed_s` is the wall time of iterations **plus** measurements (the UI's clock and the
-  `max_seconds` limit); simulated mode counts iterations only. `eta_s` comes from a power-law fit
+- **Time** (E1, E2b): `elapsed_s` is the wall time of iterations **plus** measurements **plus** any value pass
+  (automatic, manual `request_value_pass`, or query-triggered `allow_stale_values = false`) run by the worker
+  while the job is `kRunning` (the UI's clock and the `max_seconds` limit); value passes while paused (`kReady`,
+  `kStopped`, `kFinished`) do not count, and simulated mode counts iterations only. In-run value pass time is
+  excluded from `measure_budget`'s denominator. `eta_s` comes from a power-law fit
   (log metric vs log iteration) over the last 6 trace points, times the measured s/iteration including the
   measurement share; −1 while unknown (< 3 points, not decreasing, or > 10^7 iterations away).
 - **Metrics** keep the `at_iteration` the backend set (the HU backend's `ev_seat<s>` carry the value pass's
@@ -167,7 +170,10 @@ returns `kCancelled` in < 1 ms while a batch is running, queued or new (gui.md �
 running. A query with `allow_stale_values = false` and stale values triggers the same pass before it is
 answered. The pass is ~one iteration of work (E2); it sets `values_iteration`. Stop / Finish always run one
 pass before `stopped` / `finished`, so a stopped solution has fresh values. After every drain the worker
-republishes `Progress.values_iteration` when a query's pass changed it.
+republishes `Progress.values_iteration` when a query's pass changed it. Any value pass executed while the job is
+`kRunning` (automatic refresh via `set_value_refresh`, manual `request_value_pass`, or a query with
+`allow_stale_values = false`) counts toward `Progress::elapsed_s` and `Targets::max_seconds`; passes while not
+running do not (`gui_contracts.md §4.12`).
 Note: C1's `gs::api::Job` does not expose `request_value_pass` yet (gui.md Appendix B, W0 deviations);
 SolverKit uses the `allow_stale_values = false` route until E5 adds it.
 
