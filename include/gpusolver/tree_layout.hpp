@@ -80,6 +80,11 @@ struct LayoutOptions {
   // per-thread workspaces (the M4 CPU backend, docs/design/m4.md); regrets and cumulative strategy are
   // unchanged.
   bool river_scratch = true;
+  // true: no kRegret region (region_bytes(kRegret) == 0); offset(kRegret, ...) aliases the cumulative strategy
+  // of the same instance. For solvers that never train (a loaded solution browsed through its average
+  // strategies, gsol_format.md / gui.md §3.7): about half of the strategy bytes. Training on such a layout
+  // would read cumulative strategies as regrets, so a backend must refuse to iterate.
+  bool alias_regrets = false;
 };
 
 // Scratch rows per board for node `n` (see file comment).

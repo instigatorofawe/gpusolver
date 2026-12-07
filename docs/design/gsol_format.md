@@ -46,6 +46,7 @@ offsets are relative to `data_start` so the header never depends on its own leng
 | `tree` | object | `fingerprint` (`"fnv1a64:<16 hex>"` over the `tree` section bytes), `nodes`, `section` (`"tree"`) |
 | `layout` | object | `hand_order` (`"engine"`: hands section order), `isomorphism` (bool), `quant` (`u16` / `u8`), `boards_fingerprint` (`"fnv1a64:<hex>"` over the `boards` section; omitted without chance nodes) |
 | `sections` | array | `{name, offset, length, codec, required, street?}` in file order |
+| `state` | object | Full saves only (v0.2, E7b): `{"dtype":"f32","iteration":n,"dcfr":{"alpha","beta","gamma","reset_at_powers_of_4"}}`; the iteration the state was saved at and the DCFR parameters it was solved with (a reader refuses others) |
 
 Section codecs: `raw` (bytes as described), `json` (canonical JSON text), `chunked` (the section carries its
 own chunk table with a codec per chunk, §4.4), `zstd` (the whole section is one zstd frame).
@@ -153,11 +154,50 @@ numbers as the Progress metrics (`ev_seat<s>`, `mes_seat<s>`, `exploitability_*`
 
 | Name | Content | From |
 |---|---|---|
-| `summary/nodes` | top-K node summaries (per-action freq / EV, per-seat EV / equity / EQR), json or chunked | v0.2 (E7b) |
-| `summary/turns` | every turn card at the first decisions | v0.2 (E7b) |
-| `summary/categories` | per-category frequency and share | v0.2 (after E6) |
-| `values/<street>` | chunked: i16 EV + per-record f32 scale, u16 equity (flop / turn) | v0.2 (E7b) |
-| `state/<street>` | Full saves only: regrets + cumulative strategy (f32 or f16), chunked | v0.2 (E7b) |
+| `summary/nodes` | top-K node summaries (per-action freq / EV, per-seat EV / equity / EQR), json | v0.2 (E7b) |
+| `summary/turns` | every turn card at the first decisions (flop spots), json | v0.2 (E7b) |
+| `summary/categories` | per-category frequency and share | v0.2 (after E6; the writer has the hook, writes nothing yet) |
+| `values/<street>` | chunked: per seat f32 scale, i16 EV, u16 equity (flop / turn) | v0.2 (E7b) |
+| `state/<street>` | Full saves only: regrets + cumulative strategy, f32, chunked | v0.2 (E7b) |
+
+Every optional section is written with `required: false`, so a v0.1 reader opens a v0.2 Standard file
+unchanged. Writers (E7b, `src/gsol/summaries.cpp`) put them after `summary/root` in the order of the table;
+a section that cannot be computed is left out (the save still succeeds).
+
+**`summary/nodes`** (json): `{"iteration": n, "nodes": [record...]}` for the decision nodes of the
+spot's first street, in node-id order, at most 64 (the root first). A record is the NodeView of that node
+(nodeview.md) reduced to: `path` (canonical display path, `-` = root), `street`, `kind`, `actor`, `pot`,
+`actions` (canonical tokens), `action_freq` (range frequency), `action_ev` (`action_ev_avg`), `seat_ev`,
+`seat_equity`, `seat_eqr`. Values follow nodeview.md §5 (pot share). The library index (C11) copies these
+rows into its `nodes` table.
+
+**`summary/turns`** (json): the same record shape, one per live turn card below every flop line that ends
+in a dealt turn (`<line>/D<card>`, the chance node's first decision), at most 32 flop lines; flop spots only.
+
+v0.2 chunked sections (`values/<street>`, `state/<street>`) use the §4.4 layout with the head's byte 0 as the
+record kind and **byte 1 as flags**: bit 0 (`kChunkFlagCrc32`) = the head's last u32 holds the **CRC-32**
+(ISO-HDLC, the zlib / PNG `crc32`) of the raw record bytes in record order, i.e. of every chunk decoded and
+concatenated. Readers check it after the last record and refuse a mismatch (`kFormat`); other flag bits
+are refused. `state/<street>` always sets it (a state section without it is malformed); `values/<street>`
+does not (values are recomputable and only displayed).
+
+**`values/<street>`** (chunked, record kind 4): one record per decision instance of the street (node-id
+order, boards in instance order, as `strategy/<street>`). A record is, for seat 0 then seat 1: `f32 scale`
+(max |EV| / 32767 over the hands with matchups), `i16 ev[nh]` (EV / scale; `-32768` = no value: no
+matchups), `u16 equity[nh]` (equity × 65535). All hands of the seat, in `hands` order (no presence packing).
+Readers decode `ev = q × scale` (NaN for -32768), `equity = q / 65535`. River values are recomputed on
+demand and not stored.
+
+**`state/<street>`** (chunked, record kind 3, zstd level 1): one record per decision instance (as
+`strategy/<street>`): the regret rows of actions `0 … k−1`, then the cumulative-strategy rows of actions
+`0 … k−1`, each `f32[nh]` of the actor's hands (the arena rows without their stride padding). With the
+header's `state.iteration`, the regrets and cumulative strategies are the whole DCFR training state:
+discount factors are recomputed from the iteration, scratch rows are rewritten every traversal. Loading
+it into a `CpuSolver` and iterating on reproduces the run that never stopped, bit for bit (E7b tests,
+`tests/api/test_gsol_e7b.cpp`). A Full file has one `state/<street>` per street with decisions; the
+regular sections are those of a Standard save, so a Standard reader opens it as one. Integrity: besides
+the CRC-32, the reader refuses a non-finite regret and a negative or non-finite cumulative strategy, so a
+damaged state fails the load (`kFormat`, the job `kFailed`) instead of continuing from garbage.
 
 ## 5. Reading rules
 
@@ -174,11 +214,20 @@ numbers as the Progress metrics (`ev_seat<s>`, `mes_seat<s>`, `exploitability_*`
    `Solver::root_values()`, E2's per-node pass plugs in through `nav::ValueSource`). Status codes: `kIo`
    (cannot read), `kFormat` (everything above, malformed sections, a stored spot the engine cannot build),
    `kUnsupported` (a save mode other than `standard`), `kOutOfMemory`.
+   v0.2 (E7b): `standard` and `full` open (a Full file through its Standard sections; `resumable` is set);
+   values come from E2's per-node `ValueEvaluator` (one pass at open), so loaded solutions answer node
+   values everywhere. With `kLoadBrowseOnly` the CpuSolver layout aliases the regret region to the
+   cumulative strategy (`LayoutOptions::alias_regrets`: no regret memory; the solver refuses to iterate).
+   Continuing (`Job::build_from_file`): the header's `save_mode` must be `full`; the stored spot is compiled
+   with the file's isomorphism, the tree, hands and boards are checked as above, then `state/<street>` is
+   loaded into the arena and the iteration counter set to `state.iteration`.
 6. Strategy records decode to `q / 65535` (the remainder action `(65535 − Σ q) / 65535`); hands blocked by an
    instance board get `1/k` (ignored by the solver). A combo whose live reach was below one u16 step can have
    reach 0 after loading, so `present` of a loaded node may lose such combos (nodeview.md §3).
 7. `probe_solution` reads the preamble and header only, then sizes the CpuSolver layout without allocating:
-   `open_bytes` = arena × 1.1 + 8 MiB (S3 QsJh2h: 1.85 GiB estimated, 1.72 GiB measured).
+   `open_bytes` = arena × 1.1 + 8 MiB (S3 QsJh2h: 1.85 GiB estimated, 1.72 GiB measured). v0.2 (E7b)
+   adds the per-node value rows (flop / turn decision instances × (nh0 + nh1) × 8 bytes) to both, and
+   `browse_bytes`, the same with the browse-only layout (S3 QsJh2h: 1.87 GiB / 0.95 GiB).
 
 ## 6. Writing rules
 

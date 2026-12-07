@@ -1,4 +1,4 @@
-// gs::api facade: Job, Solution and Store over session::JobCore (C1 over C8). Every entry point is noexcept
+// gs::api facade: Job and Solution over session::JobCore (C1 over C8; Store: store_api.cpp). Every entry point is noexcept
 // and catches everything. The backend factory (registry.cpp) decides which engine runs behind a job: the HU
 // engine for "hu_postflop", the synthetic stub (src/api/stub) for the test ids.
 #include <atomic>
@@ -9,6 +9,7 @@
 
 #include "api/internal.hpp"
 #include "api/v02_queries.hpp"
+#include "gsol/json.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "session/job_core.hpp"
 #include "session/query_queue.hpp"
@@ -102,8 +103,40 @@ Job* job_create(const std::string& engine_id, Status& out) noexcept {
 Status Job::build(const std::string& spot_json, const EngineOptions& o) noexcept {
   return guarded([&] { return impl_->core->build(spot_json, o); });
 }
-Status Job::build_from_file(const std::string&, const EngineOptions&) noexcept {
-  return {Code::kUnsupported, "continuing a Full save is v0.2 (E7b)", ""};
+// Continuing a Full save (E7b, gui_contracts.md §4.5): a Build whose engine options name the file
+// ("_resume_file", read by the HU backend); the file's spot is the build's spot. The header is checked here,
+// so a file that is not a Full save (or not a gs.sol/1 file) answers at once and the job keeps its state.
+Status Job::build_from_file(const std::string& file, const EngineOptions& o) noexcept {
+  return guarded([&]() -> Status {
+    detail::SolHeader h;
+    Status st = detail::read_sol_header(file, h);
+    if (!st.ok()) return st;
+    solfile::json::Value header;
+    try {
+      header = solfile::json::parse(h.header_json);
+    } catch (const solfile::json::ParseError& e) {
+      return {Code::kFormat, std::string("gs.sol: header is not JSON: ") + e.what(), ""};
+    }
+    const solfile::json::Value* mode = header.find("save_mode");
+    const std::string m = mode && mode->is_string() ? mode->as_string() : std::string("standard");
+    if (m != "full")
+      return {Code::kUnsupported, "only Full saves can continue solving (this file is " + m + ")", ""};
+    const solfile::json::Value* spot = header.find("spot");
+    if (!spot || !spot->is_object()) return {Code::kFormat, "gs.sol: header has no spot", ""};
+    solfile::json::Value eo = solfile::json::Value::object();
+    if (!o.engine_json.empty()) {
+      try {
+        eo = solfile::json::parse(o.engine_json);
+      } catch (const solfile::json::ParseError& e) {
+        return {Code::kInvalidArgument, std::string("engine options: ") + e.what(), ""};
+      }
+      if (!eo.is_object()) return {Code::kInvalidArgument, "engine options: a JSON object is required", ""};
+    }
+    eo.set("_resume_file", solfile::json::Value::string(file));
+    EngineOptions opts = o;
+    opts.engine_json = solfile::json::canonical(eo);
+    return impl_->core->build(solfile::json::canonical(*spot), opts);
+  });
 }
 Status Job::go(const Targets& t) noexcept {
   return guarded([&] { return impl_->core->go(t); });
@@ -395,18 +428,20 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     detail::SolHeader h;
     out = detail::read_sol_header(file, h);
     if (!out.ok()) return nullptr;
-    // kLoadBrowseOnly is a hint (gui_contracts.md §4.5): until E7b shrinks the arena it opens as kLoadDefault.
+    // kLoadBrowseOnly (gui_contracts.md §4.5, E7b): the HU loader allocates no regret region; the stub opens as
+    // kLoadDefault (the flag is a hint).
     if (load_mode != kLoadDefault && load_mode != kLoadBrowseOnly) {
       out = {Code::kUnsupported, "load_mode " + std::to_string(load_mode) + " is not supported", ""};
       return nullptr;
     }
-    auto backend = detail::open_backend(h, out);
+    auto backend = detail::open_backend(h, out, load_mode == kLoadBrowseOnly);
     if (!backend) return nullptr;
     Solution* s = new Solution();
     s->impl_->spot = backend->spot_json();
     s->impl_->provenance = backend->provenance_json();
     s->impl_->caps = backend->capabilities();
-    s->impl_->caps.resumable = false;  // Standard files cannot be continued (gui.md §2.2)
+    // resumable: only a Full file continues (Job::build_from_file); Standard files never do (gui.md §2.2).
+    if (detail::json_raw_value(h.header_json, "save_mode") != "\"full\"") s->impl_->caps.resumable = false;
     s->impl_->backend = std::move(backend);
     s->impl_->queue.set_inline(true);
     s->impl_->spot_tree_outline = !detail::is_stub_file(h);
@@ -430,9 +465,9 @@ SolutionProbe probe_solution(const std::string& file) noexcept {
     p.header_json = h.header_json;
     p.open_bytes = detail::open_bytes_estimate(h);
     p.fits_ram = p.open_bytes < uint64_t(0.7 * double(detail::physical_memory()));
-    // W1: browse-only costs the full arena until E7b (gui_contracts.md §4.5).
-    p.browse_bytes = p.open_bytes;
-    p.browse_fits_ram = p.fits_ram;
+    // E7b: the arena without the regret region (gui_contracts.md §4.5).
+    p.browse_bytes = detail::open_bytes_estimate(h, true);
+    p.browse_fits_ram = p.browse_bytes < uint64_t(0.7 * double(detail::physical_memory()));
     auto str = [&](const char* key) {
       std::string v = detail::json_raw_value(h.header_json, key);
       return v.size() >= 2 && v.front() == '"' && v.back() == '"' ? v.substr(1, v.size() - 2) : std::string();
@@ -451,81 +486,6 @@ SolutionProbe probe_solution(const std::string& file) noexcept {
   return p;
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Store (v0.2, C11): opens, then every operation is kUnsupported until E7b (W1 contract stubs).
-// ---------------------------------------------------------------------------------------------------------
-struct Store::Impl {
-  std::atomic<int32_t> rc{1};
-  std::string root;
-};
-Store::Store() : impl_(new Impl) {}
-Store::~Store() { delete impl_; }
-
-namespace {
-constexpr const char* kStoreUnsupported = "the library index is v0.2 (E7b)";
-// gs.store.list/1 with no records and status kUnsupported (schemas/gs.store.v1.json).
-std::string unsupported_list() {
-  return std::string(R"({"records":[],"schema":"gs.store.list/1","status":{"code":"unsupported","location":"",)") +
-         R"("message":")" + kStoreUnsupported + R"("},"total":0})";
-}
-}  // namespace
-
-Store* store_open(const std::string& library_root, Status& out) noexcept {
-  try {
-    out = {};
-    Store* s = new Store();
-    s->impl_->root = library_root;
-    return s;
-  } catch (...) {
-    out = {Code::kOutOfMemory, "store_open failed", ""};
-    return nullptr;
-  }
-}
-std::string Store::list_json(const std::string&) noexcept {
-  try {
-    return unsupported_list();
-  } catch (...) {
-    return {};
-  }
-}
-std::string Store::get_json(const std::string&) noexcept {
-  try {
-    return unsupported_list();
-  } catch (...) {
-    return {};
-  }
-}
-std::string Store::tags_json() noexcept {
-  try {
-    return std::string(R"({"schema":"gs.store.tags/1","status":{"code":"unsupported","location":"","message":")") +
-           kStoreUnsupported + R"("},"tags":[]})";
-  } catch (...) {
-    return {};
-  }
-}
-std::string Store::library_root() const noexcept {
-  try {
-    return impl_->root;
-  } catch (...) {
-    return {};
-  }
-}
-StoreScan Store::scan(const std::string&) noexcept {
-  StoreScan r;
-  r.status.code = Code::kUnsupported;
-  try {
-    r.status.message = kStoreUnsupported;
-  } catch (...) {
-  }
-  return r;
-}
-Status Store::add_file(const std::string& path) noexcept { return scan(path).status; }
-Status Store::rescan() noexcept { return scan("").status; }
-Status Store::set_tags(const std::string&, const StringVec&) noexcept {
-  return {Code::kUnsupported, kStoreUnsupported, ""};
-}
-Status Store::remove(const std::string&, bool) noexcept { return {Code::kUnsupported, kStoreUnsupported, ""}; }
-
 }  // namespace gs::api
 
 // ---------------------------------------------------------------------------------------------------------
@@ -541,11 +501,5 @@ void gs_api_solution_retain(gs::api::Solution* s) noexcept {
   if (s) s->impl_->rc.fetch_add(1, std::memory_order_relaxed);
 }
 void gs_api_solution_release(gs::api::Solution* s) noexcept {
-  if (s && s->impl_->rc.fetch_sub(1, std::memory_order_acq_rel) == 1) delete s;
-}
-void gs_api_store_retain(gs::api::Store* s) noexcept {
-  if (s) s->impl_->rc.fetch_add(1, std::memory_order_relaxed);
-}
-void gs_api_store_release(gs::api::Store* s) noexcept {
   if (s && s->impl_->rc.fetch_sub(1, std::memory_order_acq_rel) == 1) delete s;
 }
