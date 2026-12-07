@@ -1,5 +1,5 @@
-// The document window's tab strip (L1 shell; docs/design/gui.md §2.1, layout.md §3.1): text-sized tabs,
-// left aligned under the title bar, Browser first, in the style of a Windows tab control (layout.md §3.1). The
+// The document window's tab strip (L1 shell; docs/design/gui.md §2.1 "Window chrome"): text-sized tabs,
+// left aligned under the title bar, Browser first, in the style of a Windows tab control. The
 // tabs are a model (TabEntry, filled by the shell from document_tabs()), so a Preflop tab or a game-specific
 // tree-building tab is one more row. A click calls selected(id) with the tab's command id; the highlight
 // follows the model's `active` flag only (the shell sets it from the window's tab), so clicks, ⌘1 / ⌘2 and the
@@ -24,6 +24,7 @@ component TabItem inherits Rectangle {
     accessible-label: root.entry.title;
     accessible-item-selected: root.entry.active;
     accessible-enabled: root.entry.enabled;
+    accessible-action-default => { if root.entry.enabled { root.clicked(); } }
 
     HorizontalLayout {
         padding-left: Space.lg;
@@ -83,6 +84,7 @@ export component TabStrip inherits Rectangle {
             changed ax => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
             changed ay => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
             changed width => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
+            changed height => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
             clicked => { root.selected(t.id); }
         }
     }

@@ -1,7 +1,7 @@
-// The document window's status bar (L1 shell; docs/design/gui.md §2.1, layout.md §3.1). Left: the engine the
+// The document window's status bar (L1 shell; docs/design/gui.md §2.1 "Window chrome"). Left: the engine the
 // window talks to, where the familiar layout names the solver it is connected to ("Connected: hybrid (CPU +
 // Apple M4 Pro), 12 threads, Balanced"); the profile name opens Solver ▸ Performance as a popup (the same menu
-// model). Middle: status messages and line-break notes. Right: the solve readout ("it 439 · 0.10% pot · 4.7 s
+// model; on macOS a native popup menu, elsewhere a Slint popup kept inside the window). Middle: status messages and line-break notes. Right: the solve readout ("it 439 · 0.10% pot · 4.7 s
 // · Finished"), a small exploitability sparkline and compact Go / Stop, so a solve can be watched and stopped
 // while browsing (an addition: the familiar layout has its buttons on the tree-building tab only).
 import { MenuEntry, SparkData } from "../types.slint";
@@ -70,6 +70,10 @@ export component StatusBar inherits Rectangle {
     out property <length> stop-x: stop.absolute-position.x;
     out property <length> stop-y: stop.absolute-position.y;
     out property <string> shown-profile: root.profile-text;
+    out property <length> profile-x: profile-link.absolute-position.x;
+    out property <length> profile-y: profile-link.absolute-position.y;
+    out property <length> profile-width: profile-link.width;
+    out property <length> profile-height: profile-link.height;
 
     height: Size.control-h;
     background: Surface.base;
@@ -100,13 +104,15 @@ export component StatusBar inherits Rectangle {
                         activated => { root.command(e.id); }
                     }
                 }
-                HorizontalLayout {
+                profile-link := HorizontalLayout {
                     Caption {
                         text: root.profile-text;
                         tone: root.perf-enabled ? Tone.link : Tone.muted;
                         vertical-alignment: center;
                         accessible-role: button;
                         accessible-label: "Performance profile: " + root.profile-text;
+                        accessible-enabled: root.perf-enabled;
+                        accessible-action-default => { perf-area.show({ x: 0, y: 0 }); }
                     }
                 }
                 TouchArea {
@@ -117,6 +123,12 @@ export component StatusBar inherits Rectangle {
             }
         }
         if root.busy: Caption { text: "…"; tone: Tone.link; vertical-alignment: center; }
+        // A divider, so the messages read as their own field and not as part of the profile.
+        VerticalLayout {
+            padding-top: Space.xs;
+            padding-bottom: Space.xs;
+            Rectangle { width: Stroke.hairline; background: Border.subtle; }
+        }
         // ---- Middle: messages and line-break notes.
         Caption {
             text: root.message;

@@ -1,9 +1,9 @@
-// The document window (gui.md §2.2, R3.3: one window per document). L1 shell (layout.md §3.1, decisions of
-// 2026-12-07): the §2.12 menu bar (native NSMenu on macOS, drawn by Slint in the window elsewhere), a tab strip
-// under the title bar with Browser first (chrome/tab_strip.slint, ⌘1 Browser / ⌘2 tree building), the
-// stale-tree bar, the tabs, the log / console pane and a status bar with the engine, messages, the solve
-// readout and compact Go / Stop (chrome/status_bar.slint). There is no toolbar: Build Tree / Go / Stop live on
-// the tree-building tab, in the Tree and Solver menus (⌘B, ⌘R, ⌘.) and, Go / Stop, in the status bar.
+// The document window (gui.md §2.2, R3.3: one window per document). L1 shell (gui.md §2.1 "Window chrome", decisions of
+// 2026-12-07): the §2.12 menu bar (native NSMenu on macOS, drawn by Slint in the window elsewhere), a tab strip under
+// the title bar with Browser first (chrome/tab_strip.slint, ⌘1 Browser / ⌘2 tree building), the stale-tree bar, the
+// tabs, the log / console pane and a status bar with the engine, messages, the solve readout and compact Go / Stop
+// (chrome/status_bar.slint). There is no toolbar: Build Tree / Go / Stop live on the tree-building tab, in the Tree and
+// Solver menus (⌘B, ⌘R, ⌘.) and, Go / Stop, in the status bar.
 //
 // Menus: the static shape below mirrors shell_catalog.cpp's menu_layout() (sections s0..sN separated by
 // separators, named submenus); the C++ side fills each section and submenu model from the command catalog
@@ -157,6 +157,10 @@ export component DocumentWindow inherits Window {
     out property <length> tab-strip-y: strip.absolute-position.y;
     out property <length> tab-strip-height: strip.height;
     out property <string> perf-shown: status.shown-profile;
+    out property <length> profile-x: status.profile-x;  // the status bar's profile link
+    out property <length> profile-y: status.profile-y;
+    out property <length> profile-width: status.profile-width;
+    out property <length> profile-height: status.profile-height;
     out property <color> chrome-base: Surface.base;      // the gate compares the chrome's pixels with it
     out property <length> log-x: log.absolute-position.x;
     out property <length> log-y: log.absolute-position.y;
@@ -192,7 +196,7 @@ export component DocumentWindow inherits Window {
     public function focus-save-sheet() { save-sheet.focus-sheet(); }
     // ---- end U4a
 
-    // Menu order (layout.md §3.1, decisions of 2026-12-07): macOS iSolver | File | Edit | Favorites | View |
+    // Menu order (gui.md §2.12 "Menu order", decisions of 2026-12-07): macOS iSolver | File | Edit | Favorites | View |
     // Navigate | Tree | Solver | Analysis | Window | Help; Linux (in the window) File | Edit | Favorites | View |
     // Navigate | Tree | Solver | Analysis | Settings | Help, with the window items in View ▸ Window.
     MenuBar {
@@ -371,7 +375,7 @@ export component DocumentWindow inherits Window {
         }
         // ---- Stale tree bar (gui.md §2.2)
         if stale: Rectangle {
-            height: Size.toolbar-h;
+            height: Size.control-h + Space.sm;  // the Rebuild button and a small margin
             background: Status.warning-surface;
             HorizontalLayout {
                 padding-left: Space.lg;

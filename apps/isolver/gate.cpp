@@ -115,6 +115,28 @@ int differing(const Pixels& a, const Pixels& b, int x0, int y0, int x1, int y1) 
   return n;
 }
 
+// The bounding box of the pixels that differ (physical pixels); empty (x1 <= x0) when none do.
+struct PxBox {
+  int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+[[maybe_unused]] PxBox differing_box(const Pixels& a, const Pixels& b) {
+  PxBox r{a.width, a.height, 0, 0};
+  if (a.width != b.width || a.height != b.height) return {};
+  for (int y = 0; y < a.height; ++y)
+    for (int x = 0; x < a.width; ++x) {
+      const size_t i = (size_t(y) * size_t(a.width) + size_t(x)) * 4;
+      if (std::abs(a.rgba[i] - b.rgba[i]) + std::abs(a.rgba[i + 1] - b.rgba[i + 1]) +
+              std::abs(a.rgba[i + 2] - b.rgba[i + 2]) >
+          24) {
+        r.x0 = std::min(r.x0, x);
+        r.y0 = std::min(r.y0, y);
+        r.x1 = std::max(r.x1, x + 1);
+        r.y1 = std::max(r.y1, y + 1);
+      }
+    }
+  return r.x1 > r.x0 ? r : PxBox{};
+}
+
 struct Gate {
   Gate(App& a, std::string d) : app(a), dir(std::move(d)), docs(fs::path(dir) / "docs") {}
   App& app;
@@ -165,6 +187,7 @@ struct Gate {
     return out;
   }
   std::optional<gs::app::UiTheme> theme_before;
+  PxBox perf_popup;
   bool theme_ok = false;
   std::string theme_detail;
   // The tab strip's background right of the last tab against the theme's Surface.base: "#rrggbb (want
@@ -345,6 +368,53 @@ void Gate::build_steps() {
                std::string(w.get_perf_shown()) + "', checked '" + perf_checked() + "'");
     return true;
   });
+#ifndef __APPLE__
+  // L1: the status bar's profile link opens Solver ▸ Performance as a Slint popup, kept inside the window
+  // (it opens at the link, at the window's bottom edge); a click on its Max item picks the profile.
+  add("perf-popup", [this] {
+    auto& w = *A->window();
+    events.clear();
+    before = grab(win(A));
+    click(win(A), w.get_profile_x() + w.get_profile_width() / 2, w.get_profile_y() + w.get_profile_height() / 2);
+    return true;
+  });
+  add("perf-popup-open", [this] {
+    if (waited < 2) return false;
+    const auto after = grab(win(A));
+    shot(win(A), "l1_perf_popup.png");
+    perf_popup = before && after ? differing_box(*before, *after) : PxBox{};
+    const auto items = A->window()->get_sub_perf();
+    int max_row = -1;
+    for (size_t i = 0; i < items->row_count(); ++i)
+      if (std::string(items->row_data(i)->title) == "Max") max_row = int(i);
+    if (perf_popup.y1 - perf_popup.y0 > 30 && max_row >= 0) {  // the rows split the popup evenly enough
+      const float sc = win(A).scale_factor(), h = float(perf_popup.y1 - perf_popup.y0) / float(items->row_count());
+      click(win(A), (perf_popup.x0 + perf_popup.x1) / 2.0f / sc, (perf_popup.y0 + (max_row + 0.5f) * h) / sc);
+    }
+    return true;
+  });
+  add("perf-popup-check", [this] {
+    if (waited < 2) return false;
+    auto& w = *A->window();
+    const float sc = win(A).scale_factor();
+    const bool shown = perf_popup.y1 - perf_popup.y0 > 30;
+    const bool picked = saw("command:solver.perf.max") && std::string(w.get_perf_shown()) == "Max" && perf_checked() == "Max";
+    record("perf-popup", shown && picked,
+           "click on the status bar's profile -> popup at x " + std::to_string(int(perf_popup.x0 / sc)) + "-" +
+               std::to_string(int(perf_popup.x1 / sc)) + ", y " + std::to_string(int(perf_popup.y0 / sc)) + "-" +
+               std::to_string(int(perf_popup.y1 / sc)) + " inside the window (l1_perf_popup.png); click on Max -> "
+               "status bar '" + std::string(w.get_perf_shown()) + "', checked '" + perf_checked() + "'");
+    A->command("solver.perf.balanced");
+    return true;
+  });
+#else
+  add("perf-popup", [this] {
+    info("perf-popup", "macOS: the profile link opens a native NSMenu popup (AppKit keeps it on the screen), whose "
+                       "modal tracking loop the gate cannot drive; checked on Linux; the same menu model as "
+                       "Solver ▸ Performance (perf-profile)");
+    return true;
+  });
+#endif
   // L1: the status bar (Connected: engine, threads, profile | messages | readout, sparkline, Go / Stop).
   add("status-bar", [this] {
     auto& w = *A->window();
@@ -352,12 +422,17 @@ void Gate::build_steps() {
     const bool conn_ok = conn.starts_with("Connected: ") && conn.find(" threads,") != std::string::npos;
     const bool readout_ok = readout.starts_with("it ") && readout.find(" · ") != std::string::npos &&
                             readout.find("% pot") != std::string::npos;
-    // The tab strip is the first row of the window's content (on Linux it sits under Slint's in-window menu
-    // bar, at about 38 px): nothing, in particular no toolbar (28 px and more), comes between the title or menu
-    // bar and it.
+    // The tab strip is the first row of the window's content: nothing, in particular no toolbar (28 px and
+    // more), comes between the title or menu bar and it. macOS: the menu bar is outside the window, the strip
+    // is at y 0. Linux: it sits under Slint's in-window menu bar (about 40 px).
     const float strip_y = w.get_tab_strip_y();
+#ifdef __APPLE__
+    const bool strip_top = strip_y < 1;
+#else
+    const bool strip_top = strip_y < 45;
+#endif
     const bool geometry_ok = w.get_go_y() > w.get_status_y() - 1 && w.get_go_width() > 10 &&
-                             w.get_stop_x() > w.get_go_x() && strip_y < 60 && w.get_tab_strip_height() > 15;
+                             w.get_stop_x() > w.get_go_x() && strip_top && w.get_tab_strip_height() > 15;
     record("status-bar", conn_ok && readout_ok && geometry_ok,
            "left '" + conn + " " + std::string(w.get_perf_shown()) + "', right '" + readout +
                "' with Go / Stop in the bar; tab strip at y " + std::to_string(static_cast<int>(strip_y)) +
@@ -456,7 +531,7 @@ void Gate::build_steps() {
                "layout) offered to [NSApp.mainMenu performKeyEquivalent:], AppKit's path for a real key press; not "
                "posted through the HID system" + bad);
     info("native-menu", "menu bar: " + titles);
-    {  // L1 (layout.md §3.1): the familiar menu order, with macOS's Edit and Window.
+    {  // L1 (gui.md §2.12 "Menu order"): the familiar menu order, with macOS's Edit and Window.
       std::string order;
       const auto all = native_menu_titles();
       for (size_t i = 1; i < all.size(); ++i) order += (order.empty() ? "" : ", ") + all[i];
