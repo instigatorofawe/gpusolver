@@ -669,3 +669,45 @@ the three `v02_*` seeds stayed byte-identical; E6 added `v02_nav_categories_X_B1
 | `api_v02_seed_shapes` | the seeds' structure (52 rows, weights sum to 1, outline parents and depths, line_freq monotone) |
 | `gpusolver_schema_validate` | `tree.edits` ops accept the examples and reject 11 malformed edits; the Store examples validate and 9 broken ones are rejected |
 | `gpusolver_index_schema` | the DDL loads; tables and columns; a file needs its solution; deleting a solution cascades to files, seats and nodes but keeps tags; several files per solution; tags unique ignoring case |
+
+### 4.10 E7c additions: `Solution::save`, continuing on hybrid, build errors (C1, C8; 2026-12-07)
+
+E7c (`v02_e7c.md`) closes E7b's follow-ups. Additive and `noexcept` like the rest of §4.
+
+* **`Solution::save(file, mode)`** (engine.hpp; Save As). A solution opened from a file re-saves as `kStandard`
+  (the required sections equal the file's byte for byte, plus the v0.2 optional sections), or as `kFull` when
+  the opened file is a Full save: the header's `state` and the `state/<street>` sections are copied unchanged,
+  so the new file continues exactly like the old one. Browse-only opens save the same way. Any other mode, or
+  `kFull` from a Standard file, is `kUnsupported`. The new file has a new `solution_id` and
+  `provenance.parent_solution_id` = the opened file's (W1's lineage rule, §4.6). `capabilities().save_modes`
+  of an opened solution lists Standard, plus Full for a Full file. A live view (`Job::solution()`) saves like
+  `Job::save` of its job (Stopped / Finished, else the C8 code, e.g. `kBusy` while running) and answers
+  `kStale` once the job was rebuilt or closed. Blocking (seconds for large files); call it off the main
+  thread. Saving over the opened file itself works (atomic replace); later saves of that `Solution` then
+  name the new file as their parent.
+* **`Job::build_from_file` is a Build in every respect.** The call returns only the C8 command code (`ok`
+  when the Build was accepted); the file is read on the worker, so every refusal arrives as `kFailed` with
+  `Progress::error`: `kIo` (cannot read), `kFormat` (not a gs.sol/1 file, no spot, damaged state, tree /
+  hands / boards differ from the stored spot), `kUnsupported` (not a Full save), `kInvalidArgument` (engine
+  options). This replaces E7b's synchronous refusals (§4.5, "E7b behaviour"). Like any Build it releases the
+  job's previous solution first.
+* **Build error codes (C8).** `Progress::error.code` of a failed build is typed: `kOutOfMemory`,
+  `kInvalidArgument` (a wrong spot or option), the codes above for files, `kNotFound` (unknown engine), and
+  `kInternal` for anything else (was `kInvalidArgument` for every exception).
+* **Continuing runs on the backend the options name** (`hybrid` or `cpu`; E7b ran every continuation on
+  cpu). The state is backend-neutral. On the same backend and board split (`gpu_fraction`, and on CUDA the
+  device memory budget) a continuation equals the run that never stopped bit for bit (cpu, Metal, CUDA); a
+  cpu save continued on hybrid, or the reverse, is not bitwise but stays close to the run that made the state.
+  The first batch of every build shows phase "warming GPU" on hybrid, a continuation included.
+* **Query latency while solving (C8, jobcore.md §3).** The worker answers queries that arrived during a batch
+  before that batch's exploitability check, so a query waits at most for the rest of one batch (plus its own
+  work), not for the batch plus a best response. Results are unchanged.
+
+| Test | Checks |
+|---|---|
+| `api_e7c_continue_hybrid_bitwise` | hybrid Full save at 5 continued to 11 on hybrid = the same job going on = never stopped (`state/<street>` bytes); warm-up once on the continuation; cpu ⇄ hybrid continuations |
+| `api_e7c_build_from_file_errors` | the six refusals above through `Progress::error`, then a good file; a plain build's spot error; the stub engine |
+| `api_e7c_solution_save` | Standard and Full files (default and browse-only opens): sections, `state` copy, parent id, refusals, continuing the copy = continuing the original; saving over the opened file; live view (`kBusy`, `kStale`); the stub |
+| `api_e7c_queries_during_solve_change_nothing`, `api_e7c_job_core_query_answered_before_check` | a query posted during a batch is answered before the check; a solve hammered by queries saves the same state |
+| `api_e7c_job_core_typed_build_errors`, `api_e7c_job_core_warmup_on_first_batch_of_a_build` | the code mapping, `BuildRequest::prepare`; warm-up on a build's first batch at any iteration |
+| `*_hybrid_continuation_is_bitwise`, `*_hybrid_continuation_across_backends`, `hybrid_host_state_import_syncs_once` | `HybridSolver::state_arena` / `set_iterations` on Metal, CUDA and the host device models |
