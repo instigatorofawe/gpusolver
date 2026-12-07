@@ -321,9 +321,15 @@ TreeOutline Solution::outline(const std::string& from_path, int32_t depth) noexc
       std::lock_guard lk(impl_->tree_mu);
       if (!impl_->tree) {
         if (!live_ok()) return failed_outline(from_path, {Code::kStale, code_message(Code::kStale), from_path});
+        const std::string spot = spot_json();
+        // A rebuild accepted between the check above and the read bumps the generation (monotonic) and may
+        // already have cleared or replaced the core's spot text: check again, so the text is known to belong
+        // to impl_->generation, and never cache a tree built from another generation's (or an empty) spot.
+        if (!live_ok()) return failed_outline(from_path, {Code::kStale, code_message(Code::kStale), from_path});
         Status st;
-        impl_->tree = detail::spot_tree(spot_json(), st);
-        if (!impl_->tree) return failed_outline(from_path, st);
+        std::shared_ptr<const detail::SpotTree> built = detail::spot_tree(spot, st);
+        if (!built) return failed_outline(from_path, st);
+        impl_->tree = std::move(built);
       }
       t = impl_->tree;
     }

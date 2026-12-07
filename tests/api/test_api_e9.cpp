@@ -538,6 +538,45 @@ TEST(api_e9_outline) {
   CHECK(e.status.code == Code::kInvalidArgument && e.status.location.rfind("/players", 0) == 0);
 }
 
+// A live Solution of an older build answers outline() with kStale, never with the new build's tree or a
+// spot-parse error from the core's cleared spot text: whether its tree was never built (the review's race
+// window: a rebuild accepted between the liveness check and the spot read) or already cached. Checked while
+// the rebuild is in flight and after it is Ready on a different spot.
+TEST(api_e9_outline_stale_rebuild) {
+  Solved s = solve(kFlop, 2);
+  CHECK(bool(s.sol));
+  if (!s.sol) return;
+  SolRef cached(s.job->solution());  // the same live Solution: its tree gets cached below
+  CHECK(cached.p == s.sol.p);
+  CHECK(cached->outline("-", 1).status.ok());
+  // A second job whose Solution never had outline() asked: its tree is not cached when the rebuild lands.
+  Solved u = solve(kFlop, 2);
+  CHECK(bool(u.sol));
+  if (!u.sol) return;
+  EngineOptions o;
+  o.threads = 2;
+  o.engine_json = R"({"backend":"cpu","isomorphism":true})";
+  const std::string other = river_spot();
+  CHECK(u.job->build(other, o).ok());
+  CHECK(s.job->build(other, o).ok());
+  TreeOutline e = u.sol->outline("-", 1);  // building: the core's spot text may be empty or the old one
+  CHECK(e.status.code == Code::kStale && e.nodes.empty());
+  e = s.sol->outline("-", 1);
+  CHECK(e.status.code == Code::kStale && e.nodes.empty());
+  CHECK(wait_for(*u.job, JobState::kReady).state == JobState::kReady);
+  CHECK(wait_for(*s.job, JobState::kReady).state == JobState::kReady);
+  e = u.sol->outline("-", 1);  // Ready on the river spot: the old Solution still answers kStale
+  CHECK(e.status.code == Code::kStale && e.nodes.empty());
+  e = s.sol->outline("-", 1);
+  CHECK(e.status.code == Code::kStale && e.nodes.empty());
+  SolRef fresh(u.job->solution());
+  CHECK(bool(fresh));
+  if (!fresh) return;
+  const TreeOutline r = fresh->outline("-", 0), pre = spot_outline(other, "-", 0);
+  CHECK(r.status.ok() && pre.status.ok() && r.nodes.size() == 1 && pre.nodes.size() == 1);
+  if (!r.nodes.empty() && !pre.nodes.empty()) CHECK(r.nodes[0].street == pre.nodes[0].street);
+}
+
 // A tree over kOutlineMaxNodes template nodes is cut at the cap (pre-order prefix, truncated set).
 TEST(api_e9_outline_truncated) {
   const std::string spot =
