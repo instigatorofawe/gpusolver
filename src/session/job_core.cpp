@@ -342,6 +342,7 @@ void JobCore::do_build() noexcept {
   checks_.clear();
   values_it_published_ = 0;
   value_refresh_.reset_run();
+  external_pass_s_ = 0;
   last_metric_.reset();
   board_.update([](api::Progress& p) {
     const auto seq = p.seq;
@@ -474,7 +475,8 @@ void JobCore::run_batch() noexcept {
     // (predict_checks) once the iteration predicted from the measurements so far is reached
     // (check_schedule.hpp: a share of the predicted distance to the target; every batch without a trend).
     const bool fine = last_metric_ && *last_metric_ <= opts_.fine_ratio * tg.target_metric;
-    const double measure_base_s = std::max(0.0, run_elapsed_s_ - value_refresh_.state().refresh_s);
+    const double measure_base_s =
+        std::max(0.0, run_elapsed_s_ - value_refresh_.state().refresh_s - external_pass_s_);
     const bool in_budget = simulated || measure_s_ <= opts_.measure_budget * measure_base_s;
     const bool due = !opts_.predict_checks || it >= next_fine_it_ || tg.target_metric != next_fine_target_;
     const bool at_cap = tg.max_iterations > 0 && it >= tg.max_iterations;
@@ -507,11 +509,13 @@ void JobCore::run_batch() noexcept {
     const double elapsed = run_elapsed_s_;
     const double msit = ms_per_iteration_;
     const double eta = eta_seconds(tg.target_metric);
+    const double auto_share = value_refresh_.time_share();
     const auto publish = [&](api::Progress& p) {
       p.iteration = it;
       p.elapsed_s = elapsed;
       p.ms_per_iteration = msit;
       p.eta_s = eta;
+      p.auto_value_pass_share = auto_share;
       if (warming) p.phase.clear();
       if (measure) {
         for (auto& m : metrics)
@@ -544,8 +548,18 @@ void JobCore::run_batch() noexcept {
       }
       if (accepted) publish_state();
     }
-    const bool near_check = opts_.predict_checks && fine && tg.target_metric == next_fine_target_ &&
-                            next_fine_it_ > it && next_fine_it_ - it <= 1;
+    // Recompute near-check state AFTER measure() so an auto pass never lands immediately before a predicted
+    // check on the next batch (including the first batch that enters the fine zone).
+    const bool fine_now = last_metric_ && *last_metric_ <= opts_.fine_ratio * tg.target_metric;
+    const double measure_base_now =
+        std::max(0.0, run_elapsed_s_ - value_refresh_.state().refresh_s - external_pass_s_);
+    const bool in_budget_now = simulated || measure_s_ <= opts_.measure_budget * measure_base_now;
+    const uint32_t next_k = opts_.fixed_batch > 0 ? opts_.fixed_batch
+                            : ms_per_iteration_ > 0
+                                ? uint32_t(std::max(1.0, std::round(opts_.batch_ms / ms_per_iteration_)))
+                                : 1;
+    const bool near_check = opts_.predict_checks && fine_now && in_budget_now &&
+                            (tg.target_metric != next_fine_target_ || next_fine_it_ <= it + next_k);
     maybe_auto_value_pass(it, k, measure, warming, !reason.empty(), near_check, simulated);
   } catch (const std::exception& e) {
     const std::string msg = e.what();
@@ -667,16 +681,33 @@ void JobCore::worker_main(std::shared_ptr<JobCore> self) noexcept {
       } catch (...) {
       }
     }
+    const bool simulated = opts_.simulated_ms_per_iteration > 0;
+    const uint32_t vit_before_drain = backend_ ? backend_->values_iteration() : 0;
+    const double t_drain0 = (s == JobState::kRunning && !simulated && backend_) ? now_seconds() : 0.0;
     queries_.drain();
+    double in_run_pass_dt = 0.0;
+    if (s == JobState::kRunning && !simulated && backend_ && backend_->values_iteration() > vit_before_drain) {
+      in_run_pass_dt += std::max(0.0, now_seconds() - t_drain0);
+    }
     if (do_values && backend_) {
+      const double tv0 = (s == JobState::kRunning && !simulated) ? now_seconds() : 0.0;
       try {
         backend_->value_pass();
+        if (s == JobState::kRunning && !simulated) in_run_pass_dt += std::max(0.0, now_seconds() - tv0);
+      } catch (const std::exception& e) {
+        board_.append_log(std::string("Value pass failed: ") + e.what());
       } catch (...) {
+        board_.append_log("Value pass failed: unknown error");
       }
     }
-    publish_values_iteration();  // a Refresh, or a query with allow_stale_values = false, ran a pass
-    publish_memory();            // value passes and queries may have built the evaluator's tables
+    if (in_run_pass_dt > 0.0) {
+      run_elapsed_s_ += in_run_pass_dt;
+      external_pass_s_ += in_run_pass_dt;
+    }
+    publish_values_iteration(in_run_pass_dt > 0.0);  // a Refresh, or a query with allow_stale_values = false, ran a pass
+    publish_memory();                                // value passes and queries may have built the evaluator's tables
     if (!backend_) continue;
+    if (in_run_pass_dt > 0.0 && s == JobState::kRunning && check_max_seconds()) s = JobState::kStopping;
     if (s == JobState::kRunning) {
       run_batch();
     } else if (s == JobState::kStopping) {
@@ -714,9 +745,27 @@ double JobCore::now_seconds() const noexcept {
   return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
 }
 
+bool JobCore::check_max_seconds() noexcept {
+  bool accepted = false;
+  {
+    std::lock_guard lk(mu_);
+    if (state_ == JobState::kRunning && targets_.max_seconds > 0 && run_elapsed_s_ >= targets_.max_seconds) {
+      const Transition t = transition(state_, JobEvent::kLimitReached);
+      if (t.accepted()) {
+        state_ = t.next;
+        stop_finished_ = true;
+        stop_reason_ = "max seconds";
+        accepted = true;
+      }
+    }
+  }
+  if (accepted) publish_state();
+  return accepted;
+}
+
 void JobCore::maybe_auto_value_pass(uint32_t it, uint32_t batch_k, bool ran_measure, bool warming, bool stopping,
                                     bool near_check, bool simulated) noexcept {
-  if (!backend_ || warming || stopping || queries_.has_pending()) return;
+  if (!backend_ || warming || stopping) return;
   {
     std::lock_guard lk(mu_);
     if (value_refresh_pending_) {
@@ -726,10 +775,11 @@ void JobCore::maybe_auto_value_pass(uint32_t it, uint32_t batch_k, bool ran_meas
     if (state_ != JobState::kRunning || shutdown_ || build_pending_) return;
   }
   const bool defer_for_measure = ran_measure && batch_k < opts_.check_every;
+  const bool query_pending = queries_.has_pending();
   try {
     const uint32_t cur_vit = backend_->values_iteration();
-    if (!value_refresh_.should_refresh(it, cur_vit, ms_per_iteration_, opts_.measure_budget, defer_for_measure,
-                                       stopping, near_check))
+    if (!value_refresh_.should_refresh(it, cur_vit, ms_per_iteration_, defer_for_measure, stopping, near_check,
+                                       query_pending))
       return;
     const double tv0 = now_seconds();
     backend_->value_pass();
@@ -740,23 +790,37 @@ void JobCore::maybe_auto_value_pass(uint32_t it, uint32_t batch_k, bool ran_meas
     value_refresh_.record_auto_pass(vit, pass_dt);
     values_it_published_ = vit;
     const double elapsed = run_elapsed_s_;
+    const uint32_t auto_passes = value_refresh_.state().auto_passes;
+    const double auto_pass_s = value_refresh_.state().refresh_s;
+    const double auto_share = value_refresh_.time_share();
     board_.update([&](api::Progress& p) {
       p.values_iteration = vit;
       p.elapsed_s = elapsed;
+      p.auto_value_passes = auto_passes;
+      p.auto_value_pass_s = auto_pass_s;
+      p.auto_value_pass_share = auto_share;
     });
     publish_memory();
+    if (!simulated && pass_dt > 0.0) check_max_seconds();
+  } catch (const std::exception& e) {
+    board_.append_log(std::string("Auto value pass failed: ") + e.what());
   } catch (...) {
+    board_.append_log("Auto value pass failed: unknown error");
   }
 }
 
-void JobCore::publish_values_iteration() noexcept {
+void JobCore::publish_values_iteration(bool elapsed_changed) noexcept {
   if (!backend_) return;
   try {
     const uint32_t vit = backend_->values_iteration();
     value_refresh_.observe_external_pass(vit);
-    if (vit == values_it_published_) return;
+    if (vit == values_it_published_ && !elapsed_changed) return;
     values_it_published_ = vit;
-    board_.update([&](api::Progress& p) { p.values_iteration = vit; });
+    const double elapsed = run_elapsed_s_;
+    board_.update([&](api::Progress& p) {
+      p.values_iteration = vit;
+      if (elapsed_changed) p.elapsed_s = elapsed;
+    });
   } catch (...) {
   }
 }

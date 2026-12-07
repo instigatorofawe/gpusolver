@@ -150,10 +150,12 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   std::optional<double> last_metric_;
   std::string go_log_;               // "Go: ..." line for the next first batch
   ValueRefreshSchedule value_refresh_;
+  double external_pass_s_ = 0;  // manual Refresh and query-triggered value_pass() time while Running
   double now_seconds() const noexcept;
+  bool check_max_seconds() noexcept;
   void maybe_auto_value_pass(uint32_t it, uint32_t batch_k, bool ran_measure, bool warming, bool stopping,
                              bool near_check, bool simulated) noexcept;
-  void publish_values_iteration() noexcept;
+  void publish_values_iteration(bool elapsed_changed = false) noexcept;
   void publish_memory() noexcept;  // Progress.memory_bytes when the backend's bytes changed
   double eta_seconds(double target) const noexcept;
 };

@@ -71,7 +71,7 @@ class SWIFT_SHARED_REFERENCE(gs_api_job_retain, gs_api_job_release) SWIFT_UNCHEC
   Status stop() noexcept;              // stop at the next batch boundary; resumable (Pio "Stop");
                                        // the worker then runs one value pass (E2) before kStopped
   Status set_performance(Performance, int32_t threads) noexcept;  // applied between batches
-  // v0.2 (E2b, gui.md §3.6, gui_contracts.md §4.10): configure automatic in-run value passes while a value view
+  // v0.2 (E2b, gui.md §3.6, gui_contracts.md §4.12): configure automatic in-run value passes while a value view
   // is visible. Non-blocking; applied between batches (does not change job state; kStale when closed).
   Status set_value_refresh(const ValueRefreshOptions&) noexcept;
   Status close() noexcept;  // free the arena now (does not wait for Swift's release)
