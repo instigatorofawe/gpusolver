@@ -11,6 +11,9 @@
 // Seats, streets and boxes come from TreeState's models (C++: apps/isolver/tree_tab.cpp from the app core's
 // TreeTabModel), so a preflop or PLO tab adds rows and boxes without a new layout. Option sentences and help
 // texts are our own wording. In browse mode (an .isol) the tab is read-only and offers Edit Spot as New.
+// A fixed field index (SetupField index, TreeState.fields[N]) is the row of gs::app::setup_fields(); each such
+// line names its field id in a trailing "// field: <id>" comment, which app_tree_tab_l3_slint_field_indices
+// checks against the table.
 import { ScrollView } from "std-widgets.slint";
 import { InfoRow, SparkData } from "types.slint";
 import {
@@ -344,7 +347,7 @@ export component TreeTab inherits Rectangle {
                             HorizontalLayout {
                                 spacing: Space.sm;
                                 SentenceText { text: "Board:"; }
-                                SetupField { index: 2; label: ""; placeholder: "QsJh2h"; field-width: Size.control-h * 5; show-summary: false; }
+                                SetupField { index: 2; label: ""; placeholder: "QsJh2h"; field-width: Size.control-h * 5; show-summary: false; }  // field: board
                                 BoardSlots {
                                     slots: TreeState.board-slots;
                                     editable: TreeState.editable;
@@ -366,10 +369,10 @@ export component TreeTab inherits Rectangle {
                             HorizontalLayout {
                                 spacing: Space.sm;
                                 SentenceText { text: "Starting Pot:"; }
-                                SetupField { index: 3; label: ""; field-width: Size.control-h * 3; inline-summary: true; }
+                                SetupField { index: 3; label: ""; field-width: Size.control-h * 3; inline-summary: true; }  // field: pot
                                 Rectangle { width: Space.md; }
                                 SentenceText { text: "Effective Stacks:"; }
-                                SetupField { index: 37; label: ""; field-width: Size.control-h * 3; inline-summary: true; }
+                                SetupField { index: 37; label: ""; field-width: Size.control-h * 3; inline-summary: true; }  // field: stack.eff
                                 if TreeState.spr-text != "": Caption {
                                     text: TreeState.spr-text;
                                     vertical-alignment: center;
@@ -440,39 +443,39 @@ export component TreeTab inherits Rectangle {
                             HorizontalLayout {
                                 spacing: Space.sm;
                                 SentenceText { text: "All-in threshold:"; }
-                                SetupField { index: 23; label: ""; field-width: Size.control-h * 3; placeholder: "off"; show-summary: false; }
+                                SetupField { index: 23; label: ""; field-width: Size.control-h * 3; placeholder: "off"; show-summary: false; }  // field: opt.allin_threshold
                                 SentenceText { text: "% of the starting stack"; }
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             HorizontalLayout {
                                 spacing: Space.sm;
                                 SentenceText { text: "Add allin only below"; }
-                                SetupField { index: 24; label: ""; field-width: Size.control-h * 3; placeholder: "any"; show-summary: false; }
+                                SetupField { index: 24; label: ""; field-width: Size.control-h * 3; placeholder: "any"; show-summary: false; }  // field: opt.add_allin_max_pot
                                 SentenceText { text: "% of the pot"; }
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             HorizontalLayout {
                                 spacing: Space.sm;
                                 SentenceText { text: "Minimum bet (chips):"; }
-                                SetupField { index: 31; label: ""; field-width: Size.control-h * 3; placeholder: "none"; show-summary: false; }
+                                SetupField { index: 31; label: ""; field-width: Size.control-h * 3; placeholder: "none"; show-summary: false; }  // field: opt.min_bet
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             HorizontalLayout {
                                 spacing: Space.sm;
                                 FlagBox { id: "opt.one_size.bet.on"; value: TreeState.one-size-bet; text: "After an earlier raise, bet only"; slot: 23; }
-                                SetupField { index: 32; label: ""; field-width: Size.control-h * 4; placeholder: "e.g. 50"; show-summary: false; }
+                                SetupField { index: 32; label: ""; field-width: Size.control-h * 4; placeholder: "e.g. 50"; show-summary: false; }  // field: opt.one_size.bet
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             HorizontalLayout {
                                 spacing: Space.sm;
                                 FlagBox { id: "opt.one_size.raise.on"; value: TreeState.one-size-raise; text: "After an earlier raise, raise only"; slot: 24; }
-                                SetupField { index: 33; label: ""; field-width: Size.control-h * 4; placeholder: "e.g. 3x"; show-summary: false; }
+                                SetupField { index: 33; label: ""; field-width: Size.control-h * 4; placeholder: "e.g. 3x"; show-summary: false; }  // field: opt.one_size.raise
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             HorizontalLayout {
                                 spacing: Space.sm;
                                 FlagBox { id: "opt.merging.on"; value: TreeState.merging-on; text: "Merge sizes closer than"; slot: 16; }
-                                SetupField { index: 41; label: ""; field-width: Size.control-h * 2; placeholder: "10"; show-summary: false; }
+                                SetupField { index: 41; label: ""; field-width: Size.control-h * 2; placeholder: "10"; show-summary: false; }  // field: opt.merging_pct
                                 SentenceText { text: "%"; }
                                 LinkButton {
                                     text: "how does it work?";
@@ -487,11 +490,11 @@ export component TreeTab inherits Rectangle {
                                 HorizontalLayout {
                                     spacing: Space.sm;
                                     SentenceText { text: "Flop"; }
-                                    SetupField { index: 38; label: ""; field-width: Size.control-h * 2; placeholder: "-"; show-summary: false; }
+                                    SetupField { index: 38; label: ""; field-width: Size.control-h * 2; placeholder: "-"; show-summary: false; }  // field: opt.bets.flop
                                     SentenceText { text: "Turn"; }
-                                    SetupField { index: 39; label: ""; field-width: Size.control-h * 2; placeholder: "-"; show-summary: false; }
+                                    SetupField { index: 39; label: ""; field-width: Size.control-h * 2; placeholder: "-"; show-summary: false; }  // field: opt.bets.turn
                                     SentenceText { text: "River"; }
-                                    SetupField { index: 40; label: ""; field-width: Size.control-h * 2; placeholder: "-"; show-summary: false; }
+                                    SetupField { index: 40; label: ""; field-width: Size.control-h * 2; placeholder: "-"; show-summary: false; }  // field: opt.bets.river
                                     SentenceText { text: "bets"; }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
@@ -555,14 +558,14 @@ export component TreeTab inherits Rectangle {
                                 spacing: Space.sm;
                                 HorizontalLayout {
                                     spacing: Space.md;
-                                    SetupField { index: 6; label: "Big blind"; label-width: Size.control-h * 4; }
-                                    SetupField { index: 7; label: "Rake %"; label-width: Size.control-h * 3; }
-                                    SetupField { index: 8; label: "Rake cap"; label-width: Size.control-h * 3; placeholder: "none"; }
+                                    SetupField { index: 6; label: "Big blind"; label-width: Size.control-h * 4; }  // field: bb
+                                    SetupField { index: 7; label: "Rake %"; label-width: Size.control-h * 3; }  // field: rake.pct
+                                    SetupField { index: 8; label: "Rake cap"; label-width: Size.control-h * 3; placeholder: "none"; }  // field: rake.cap
                                 }
                                 HorizontalLayout {
                                     spacing: Space.md;
-                                    SetupField { index: 29; label: "Add all-in SPR"; label-width: Size.control-h * 4; }
-                                    SetupField { index: 30; label: "Force all-in SPR"; label-width: Size.control-h * 4; }
+                                    SetupField { index: 29; label: "Add all-in SPR"; label-width: Size.control-h * 4; }  // field: opt.add_allin_spr
+                                    SetupField { index: 30; label: "Force all-in SPR"; label-width: Size.control-h * 4; }  // field: opt.force_allin_spr
                                 }
                                 for seat in TreeState.seats: SetupField {
                                     index: seat.stack-field;
@@ -694,21 +697,21 @@ export component TreeTab inherits Rectangle {
                 HorizontalLayout {
                     spacing: Space.sm;
                     FlagBox { id: "calc.accuracy.on"; value: TreeState.accuracy-on; text: "Stop at"; slot: 30; }
-                    SetupField { index: 35; label: ""; field-width: Size.control-h * 2 + Space.md; show-summary: false; }
+                    SetupField { index: 35; label: ""; field-width: Size.control-h * 2 + Space.md; show-summary: false; }  // field: calc.accuracy
                     SentenceText { text: "% of the pot exploitability"; }
                     Rectangle { horizontal-stretch: 1; }
                 }
-                if TreeState.accuracy-on && TreeState.fields[35].summary != "": Caption {
-                    text: TreeState.fields[35].summary;
+                if TreeState.accuracy-on && TreeState.fields[35].summary != "": Caption {  // field: calc.accuracy
+                    text: TreeState.fields[35].summary;  // field: calc.accuracy
                 }
                 HorizontalLayout {
                     spacing: Space.sm;
                     FlagBox { id: "calc.max_seconds.on"; value: TreeState.max-seconds-on; text: "Stop after"; slot: 31; }
-                    SetupField { index: 42; label: ""; field-width: Size.control-h * 2 + Space.md; show-summary: false; }
+                    SetupField { index: 42; label: ""; field-width: Size.control-h * 2 + Space.md; show-summary: false; }  // field: calc.max_seconds
                     SentenceText { text: "seconds"; }
                     Rectangle { horizontal-stretch: 1; }
                 }
-                SetupField { index: 36; label: "Max iterations"; label-width: Size.control-h * 4; placeholder: "none"; show-summary: false; }
+                SetupField { index: 36; label: "Max iterations"; label-width: Size.control-h * 4; placeholder: "none"; show-summary: false; }  // field: calc.max_iter
                 Rectangle { height: Space.xs; }
                 SectionHeading { text: "Engine and tree"; }
                 HorizontalLayout {
@@ -727,7 +730,7 @@ export component TreeTab inherits Rectangle {
                         TreeProbeSlot { slot: 32; }
                     }
                 }
-                SetupField { index: 34; label: "Threads"; label-width: Size.control-h * 4; placeholder: "auto"; show-summary: false; }
+                SetupField { index: 34; label: "Threads"; label-width: Size.control-h * 4; placeholder: "auto"; show-summary: false; }  // field: calc.threads
                 HorizontalLayout {
                     spacing: Space.sm;
                     FieldLabel { text: "Profile"; width: Size.control-h * 4; }

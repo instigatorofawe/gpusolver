@@ -2,8 +2,11 @@
 // one typing burst = one undo step, invalid drafts block Build and survive unrelated edits, Edit ▸ Undo
 // reaches the fields, calculation fields, toggles, Load / Save range, templates, Paste Config, the board
 // picker, the range sheet's OK, the estimate on edits, and Build / Go / Stop with the stale mark.
+#include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <nlohmann/json.hpp>
+#include <regex>
 #include <string>
 
 #include "app/file_io.hpp"
@@ -559,4 +562,26 @@ TEST(app_tree_tab_l3_trees_folder) {
   CHECK_NEAR(r.ws.go_targets().max_seconds, 45.0, 1e-12);  // the saved stop conditions come back
   CHECK(r.ws.document().undo_stack().undo_title() == "Undo Load Tree Configuration");
   CHECK(!r.m.proposed_config_name().empty());
+}
+
+TEST(app_tree_tab_l3_slint_field_indices) {
+  // tree_tab.slint binds some setup fields by their row in setup_fields(); each such line names the field
+  // ("// field: <id>"), so a reordered table fails here instead of showing the wrong field.
+  std::ifstream in(fs::path(GPUSOLVER_SOURCE_DIR) / "apps" / "isolver" / "ui" / "tree_tab.slint");
+  CHECK(in.good());
+  const std::regex num(R"((?:index: |fields\[)(\d+))"), tag(R"(// field: (\S+))");
+  std::string line;
+  int lines = 0, bad = 0;
+  while (std::getline(in, line)) {
+    std::smatch t;
+    const bool tagged = std::regex_search(line, t, tag);
+    for (auto it = std::sregex_iterator(line.begin(), line.end(), num); it != std::sregex_iterator(); ++it) {
+      const int idx = std::stoi((*it)[1].str());
+      const bool ok = tagged && gs::app::field_index(t[1].str()) == idx;
+      if (!ok) std::fprintf(stderr, "tree_tab.slint: field index %d does not match its tag: %s\n", idx, line.c_str());
+      bad += !ok;
+      ++lines;
+    }
+  }
+  CHECK(lines >= 20 && bad == 0);
 }
