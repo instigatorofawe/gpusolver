@@ -93,7 +93,7 @@ export component RangeGrid inherits Rectangle {
             text: i < labels.length ? labels[i] : "";
             font-size: label-size;
             font-weight: Type.regular;
-            color: w >= 0.8 ? fill-text-color : GridColors.ink;
+            color: i < blocked.length && blocked[i] ? GridColors.blocked-ink : w >= 0.8 ? fill-text-color : GridColors.ink;
         }
         // The weight number: the class's text for a partial weight, "1" for a full class (show-weights only),
         // where the cell is wide enough for it.
