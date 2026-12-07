@@ -1,6 +1,8 @@
 #include "gsol/hu_solution.hpp"
 
+#include <filesystem>
 #include <stdexcept>
+#include <system_error>
 
 #include "gpusolver/chance.hpp"
 #include "gpusolver/node_values.hpp"
@@ -17,6 +19,13 @@ namespace {
 std::array<PrivateHands, 2> spot_hands(const HuSpot& sp) {
   const CardMask bm = mask_of(sp.board);
   return {private_hands(sp.ranges[0], bm), private_hands(sp.ranges[1], bm)};
+}
+
+// True when a and b name the same file (after a save to a, which exists).
+bool same_file(const std::string& a, const std::string& b) {
+  std::error_code ec;
+  const bool eq = std::filesystem::equivalent(a, b, ec);
+  return !ec && eq;
 }
 
 std::string header_string(const FileInfo& fi, const char* key) {
@@ -101,7 +110,9 @@ class LoadedSolution final : public session::SolveBackend {
     api::Capabilities c;
     c.resumable = save_mode_ == "full";  // its file continues through Job::build_from_file
     c.isomorphism = iso_;
+    // Save As (Solution::save, E7c): Standard always, Full when the opened file is Full (its state is copied).
     c.save_modes = 1u << uint32_t(api::SaveMode::kStandard);
+    if (save_mode_ == "full") c.save_modes |= 1u << uint32_t(api::SaveMode::kFull);
     return c;
   }
   std::string spot_json() const override { return spot_.canonical_json; }
@@ -126,14 +137,22 @@ class LoadedSolution final : public session::SolveBackend {
   api::ChanceView chance(const std::string& path) override { return nav_->chance(path); }
   std::string canonical_path(const std::string& any, api::Status& out) override { return nav_->canonical_path(any, out); }
 
-  // ---- Save: a loaded solution can be written again as Standard, keeping its spot key, provenance and
-  // summary/root, and gaining the optional sections of v0.2 (E7b) recomputed from the loaded strategies. A new
-  // solution_id (ctx) records the loaded one as provenance.parent_solution_id. Internal (SolveBackend::save):
-  // the facade has no Solution::save entry point (gui.md N-8).
+  // ---- Save (Solution::save, E7c; E7b for the Standard re-save): a loaded solution can be written again as
+  // Standard, keeping its spot key, provenance and summary/root, and gaining the optional sections of v0.2
+  // recomputed from the loaded strategies (the required sections re-quantize to the stored bytes). A Full file
+  // re-saves as Full too: its header "state" and state/<street> sections are copied unchanged (the opened
+  // solution never iterates, so its state is still the file's; the sections keep their CRC-32, so damage in
+  // the source stays detectable). A new solution_id (ctx) records the loaded one as
+  // provenance.parent_solution_id.
   api::SaveResult save(const std::string& file, api::SaveMode mode, const session::SaveContext& ctx) override {
     api::SaveResult r;
-    if (mode != api::SaveMode::kStandard) {
-      r.status = {api::Code::kUnsupported, "a loaded solution saves as Standard only (no solver state)", ""};
+    if (mode != api::SaveMode::kStandard && mode != api::SaveMode::kFull) {
+      r.status = {api::Code::kUnsupported, "No rivers / No turns saves are v0.3 (E12)", ""};
+      return r;
+    }
+    if (mode == api::SaveMode::kFull && save_mode_ != "full") {
+      r.status = {api::Code::kUnsupported,
+                  "only a Full file can be saved as Full (this file is " + save_mode_ + ": it has no solver state)", ""};
       return r;
     }
     try {
@@ -147,7 +166,27 @@ class LoadedSolution final : public session::SolveBackend {
           in.solution_id != solution_id_ && !solution_id_.empty() ? with_parent(provenance_, solution_id_) : provenance_;
       in.summary_root_json = summary_root_;  // keep the solve's iteration and metrics (consistent with provenance)
       in.optional = optional_sections(*this, *solver_, values_.get(), iteration_);
-      return save_standard(file, in);
+      if (mode == api::SaveMode::kFull) {
+        in.save_mode = "full";
+        in.state_json = json::canonical(fi_.header["state"]);
+        for (const SectionRef& s : fi_.sections)
+          if (s.name.rfind("state/", 0) == 0) in.optional.push_back({s.name, s.codec, s.street, read_section(fi_, s)});
+      }
+      r = save_standard(file, in);
+      // Saved over the opened file itself: its sections moved, so read the new header (a later Full save copies
+      // the state from it), and the new file is now this solution's parent for later saves.
+      if (r.status.ok() && same_file(file, fi_.path)) {
+        try {
+          FileInfo fresh = read_info(fi_.path);
+          std::string prov = "{}";
+          if (const json::Value* p = fresh.header.find("provenance"); p && p->is_object()) prov = json::canonical(*p);
+          solution_id_ = header_string(fresh, "solution_id");
+          provenance_ = std::move(prov);
+          fi_ = std::move(fresh);
+        } catch (const std::exception&) {  // the save itself succeeded; a later Full save from here fails cleanly
+        }
+      }
+      return r;
     } catch (const std::bad_alloc&) {
       r.status = {api::Code::kOutOfMemory, "out of memory while saving", ""};
     } catch (const std::exception& e) {

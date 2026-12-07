@@ -172,11 +172,11 @@ bool JobCore::worker_event(JobEvent e) noexcept {
   return ok;
 }
 
-api::Status JobCore::build(std::string spot_json, api::EngineOptions options) noexcept {
+api::Status JobCore::build(std::string spot_json, api::EngineOptions options, PrepareFn prepare) noexcept {
   return command(JobEvent::kBuild, [&] {
     perf_ = options.perf;  // the build's options are the latest performance intent
     threads_ = options.threads;
-    build_req_ = BuildRequest{std::move(spot_json), std::move(options)};
+    build_req_ = BuildRequest{std::move(spot_json), std::move(options), std::move(prepare)};
     build_pending_ = true;
     ++generation_;  // every Solution of the previous build is stale from now on
   });
@@ -230,12 +230,16 @@ api::Status JobCore::request_value_pass() noexcept {
   return {};
 }
 
-api::SaveResult JobCore::save(const std::string& file, api::SaveMode mode) noexcept {
+api::SaveResult JobCore::save(const std::string& file, api::SaveMode mode, uint64_t generation) noexcept {
   api::SaveResult r;
   try {
     uint64_t gen;
     {
       std::lock_guard lk(mu_);
+      if (generation != 0 && (generation != generation_ || state_ == JobState::kClosed || shutdown_)) {
+        r.status = {api::Code::kStale, "solution is stale (rebuilt or closed)", ""};
+        return r;
+      }
       const Transition t = transition(state_, JobEvent::kSave);
       if (!t.accepted()) {
         r.status = {t.code, "save is not possible while " + std::string(name(state_)), ""};
@@ -324,6 +328,7 @@ void JobCore::do_build() noexcept {
   ms_per_iteration_ = 0;
   measure_s_ = 0;
   last_measured_it_ = 0;
+  first_batch_ = true;
   next_fine_it_ = 0;
   next_fine_target_ = 0;
   checks_.clear();
@@ -338,9 +343,13 @@ void JobCore::do_build() noexcept {
     p.phase = "tree";
   });
   try {
+    if (req.prepare) {  // Job::build_from_file: the file's header, read here (E7c)
+      PrepareFn prepare = std::move(req.prepare);
+      prepare(req);
+    }
     api::Status st;
     std::unique_ptr<SolveBackend> b = factory_(engine_id_, st);
-    if (!b) throw std::runtime_error(st.message.empty() ? "unknown engine" : st.message);
+    if (!b) throw BuildError(st.ok() ? api::Code::kNotFound : st.code, st.message.empty() ? "unknown engine" : st.message);
     const auto t0 = Clock::now();
     b->build(
         req, [this](const std::string& phase) { board_.update([&](api::Progress& p) { p.phase = phase; }); },
@@ -398,8 +407,13 @@ void JobCore::do_build() noexcept {
     worker_event(JobEvent::kBuildFailed);
   } catch (const std::exception& e) {
     backend_.reset();
+    // Typed codes (E7c): BuildError carries its own; a wrong spot or option is std::invalid_argument; anything
+    // else is the engine's fault.
+    api::Code code = api::Code::kInternal;
+    if (const auto* be = dynamic_cast<const BuildError*>(&e)) code = be->code();
+    else if (dynamic_cast<const std::invalid_argument*>(&e)) code = api::Code::kInvalidArgument;
     const std::string msg = e.what();
-    board_.update([&](api::Progress& p) { p.error = {api::Code::kInvalidArgument, msg, ""}; });
+    board_.update([&](api::Progress& p) { p.error = {code, msg, ""}; });
     board_.append_log("Build failed: " + msg);
     worker_event(JobEvent::kBuildFailed);
   } catch (...) {
@@ -436,7 +450,10 @@ void JobCore::run_batch() noexcept {
       }
       if (!go.empty()) board_.append_log(go);
     }
-    const bool warming = it0 == 0 && backend_->needs_warmup();
+    // The first batch of this build warms the GPU (pipelines, first-touch of the shards): also after a
+    // continuation, which starts at the saved iteration, not 0.
+    const bool warming = first_batch_ && backend_->needs_warmup();
+    first_batch_ = false;
     if (warming) board_.update([](api::Progress& p) { p.phase = "warming GPU"; });  // one log line, at the end
     const bool simulated = opts_.simulated_ms_per_iteration > 0;
     const auto t0 = Clock::now();
@@ -452,6 +469,10 @@ void JobCore::run_batch() noexcept {
     const double ms = dt * 1000.0 / k;
     ms_per_iteration_ = ms_per_iteration_ > 0 && !warming ? 0.7 * ms_per_iteration_ + 0.3 * ms : ms;
     const uint32_t it = backend_->iteration();
+    // Queries that arrived during the batch are answered now, before a check (a best response: ~220 ms on S4)
+    // can delay them further (gui_s3b.md, Failures 2). Queries never change the solver state, so the iterations
+    // and the check's numbers stay bitwise the same.
+    queries_.drain();
 
     // Exploitability schedule (bench/solve's check rule with a time budget): every check_every iterations;
     // near the target (metric <= fine_ratio x target) after a batch, as long as measuring has taken at most

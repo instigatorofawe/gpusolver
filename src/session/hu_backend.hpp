@@ -24,7 +24,9 @@
 // navigator's ValueSource::fill hook. save() writes a Standard or Full gs.sol/1 file through the E7a writer
 // (solfile::save_solve) with the v0.2 optional sections (E7b). A build whose engine options carry
 // "_resume_file" (Job::build_from_file) continues a Full save: same checks as a load, then the regrets,
-// cumulative strategies and iteration count are restored into a CpuSolver (hybrid requests run on cpu).
+// cumulative strategies and iteration count are restored into the solver the options ask for, CpuSolver or
+// HybridSolver (E7c; the state is backend-neutral). File problems fail the build with a typed BuildError
+// (kIo, kFormat, kUnsupported).
 #pragma once
 
 #include <array>
