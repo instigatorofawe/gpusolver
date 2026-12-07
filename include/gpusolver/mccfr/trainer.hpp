@@ -54,7 +54,7 @@ struct TrainerOptions {
   uint64_t iterations_per_round = 16384;    // T (mccfr.md §6 `traversals_per_iteration`)
   uint64_t epoch_iterations = 16384;        // E, a multiple of T; 0 = no discounting (vanilla weights)
   uint64_t discount_until = 0;              // last iteration at which an epoch may end in a discount; 0 = never stop
-  uint64_t pass_every = 1;                  // P: a pass per player in every P-th iteration; 0 = none
+  uint64_t pass_every = 16;                 // P: a pass per player in every P-th iteration; 0 = none
   AveragePolicy average = AveragePolicy::kPerNode;
 
   // Throws std::invalid_argument naming the option (mccfr.md §4 alignment rules).

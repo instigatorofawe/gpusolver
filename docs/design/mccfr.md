@@ -81,7 +81,10 @@ report names its unit.
 - **Average strategy:** preflop by the Pluribus-style pass every P iterations (`average.pass_every`; own
   action sampled, every other seat's actions enumerated, so an infoset's weight is its own reach: unbiased for
   any N); postflop stochastically weighted averaging at non-traverser nodes. The shipped strategy is the
-  average, never the current one.
+  average, never the current one. *(MC4, mc4.md §4: the pass runs inside MCCFR iteration t when t % P == 0,
+  after that iteration's traversals and through the same update path, so P need not be a multiple of T; it adds
+  the current strategy vector at the seat's own nodes rather than a count for the sampled action: the same
+  expectation, less variance.)*
 - **Negative-regret pruning:** postflop only, the rule of scope §3.4, implemented and A/B-tested in MC10.
 - `pushfold_exact`: DCFR(1.5, 0, 2) or CFR+ full width over class tuples; exact best responses (HU 169²,
   3-way 169³ tensors).
@@ -92,13 +95,14 @@ report names its unit.
 `traversals_per_iteration` = T MCCFR iterations (default 16,384). JobCore's iteration (`Progress::iteration`,
 `SolveBackend::iterate(n)`, `Targets::max_iterations`) counts **rounds**, so batch sizing and the progress
 board work unchanged; the metric `samples` counts traversals (rounds × T × N). Discount epochs, the average
-pass and checkpoints are scheduled in MCCFR iterations and happen at round boundaries.
+pass and checkpoints are scheduled in MCCFR iterations and happen at round boundaries. *(MC4: discount epochs
+and checkpoints do; average passes run inside the iterations, see §3.)*
 
 **Alignment (validated at build, `kInvalidArgument` naming the option):** the epoch length E
-(`discount.epoch_iterations`) and the average-pass interval P (`average.pass_every`) are multiples of T; in
+(`discount.epoch_iterations`) is a multiple of T (so was the average-pass interval P until MC4, §3); in
 deterministic mode T is a multiple of the batch b (`batch`), so a round is a whole number of batches. Then
-`iterate(n)` always ends on a round, batch, epoch-or-not and pass-or-not boundary, every schedule is a function
-of t alone, and N rounds + checkpoint + N rounds = 2N rounds bit for bit (deterministic mode).
+`iterate(n)` always ends on a round, batch and epoch-or-not boundary, every schedule is a function of t alone,
+and N rounds + checkpoint + N rounds = 2N rounds bit for bit (deterministic mode).
 
 **RNG.** Counter-based Philox4x32-10 (Salmon et al. 2011), written in-repo. Key = the 64-bit `seed` (low word,
 high word). Counter, four u32 words: (draw index, seat | purpose << 8, low word of t, high word of t), with
@@ -143,7 +147,7 @@ src/api/stub/mccfr_stub_backend.cpp). None of these enter the spot key; all ente
 | `batch` | 1,024 | deterministic mode: MCCFR iterations per batch; T must be a multiple of it (§4) |
 | `traversals_per_iteration` | 16,384 | T, MCCFR iterations per round (§4) |
 | `discount` | `{kind: linear, epoch_iterations: E, until: null}` | §3. E is a multiple of T; default T (16,384) for trees without a flop root, 64 T (1,048,576: about 1,000 epochs at 1e9 iterations) otherwise. A sweep costs about 20 ms per GB of tables, so short epochs only pay on small tables |
-| `average` | `{preflop: pass, postflop: swa, pass_every: P}` | §3. P is a multiple of T; default T (one pass per seat per round; Pluribus used 10,000 iterations) |
+| `average` | `{preflop: pass, postflop: swa, pass_every: P}` | §3. ~~P is a multiple of T; default T (one pass per seat per round; Pluribus used 10,000 iterations)~~ **MC4 proposal (mc4.md §4, open question 1): P any positive count, default 16** (one pass per seat every 16 MCCFR iterations: about +20% time preflop-only, +3% on a blueprint; P = T gave too few samples per infoset) |
 | `pruning` | off until MC10 | scope §3.4 |
 | `buckets` | `{flop: 1000, turn: 1000, river: 1000}` | MC9/MC10 (200 for bring-up) |
 | `abstraction` | – | `{fingerprint, file_hint}` of the gs.abs/1 file (scope §5.4) |

@@ -39,7 +39,7 @@ struct Args {
   uint32_t batch = 1024;
   uint64_t round = 16384;
   int64_t epoch = -1;  // -1: the contract default (T without flop roots, 64 T with)
-  uint64_t pass_every = 1;
+  uint64_t pass_every = 16;
   double seconds = 10, warmup = 2;
   uint64_t seed = 1;
   bool describe = false;
