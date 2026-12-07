@@ -145,7 +145,7 @@ std::vector<RangeSheet::ComboTile> RangeSheet::combo_tiles(int cls) const {
     ComboTile t;
     t.combo = info.combos[size_t(i)];
     const ComboCards c = combo_table()[size_t(t.combo)];
-    t.cards = {c.hi, c.lo};  // high card first, as combo_name ("AsKs", "QhQd")
+    t.cards = {int(c.hi), int(c.lo)};  // high card first, as combo_name ("AsKs", "QhQd")
     t.weight = size_t(t.combo) < weights_.size() ? weights_[size_t(t.combo)] : 0.0f;
     t.blocked = (combo_mask(t.combo) & board_) != 0;
     v.push_back(t);

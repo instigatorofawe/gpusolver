@@ -61,11 +61,13 @@ class RangeSheet {
   // within the class (4 suited, 6 pairs, 12 offsuit), its cards, weight and whether the board blocks it.
   struct ComboTile {
     int combo = -1;
-    std::array<int, 2> cards{};  // high card first (card indices, cards.hpp)
+    std::vector<int> cards;  // the hand's cards, high card first (card indices, cards.hpp): 2 in hold'em
     float weight = 0;
     bool blocked = false;
   };
   std::vector<ComboTile> combo_tiles(int cls) const;
+  // Cards per hand in this editor's hand space (2: hold'em); the frame shows one suit-toggle row per card.
+  int hand_cards() const { return 2; }
   bool undo();
   bool redo();
   bool can_undo() const { return undo_.can_undo(); }

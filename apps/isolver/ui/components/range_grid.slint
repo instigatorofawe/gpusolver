@@ -41,6 +41,9 @@ export component RangeGrid inherits Rectangle {
     callback key-painted(int /* class */, bool /* erase */);
     callback brush-preset-requested(int /* 0..4 */);
 
+    // The hand space's columns (13 ranks): hosts size their minimum from it instead of repeating the constant.
+    out property <int> columns: 13;
+
     public function focus-grid() { fs.focus(); }
 
     background: GridColors.line;

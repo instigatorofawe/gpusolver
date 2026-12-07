@@ -435,7 +435,9 @@ TEST(app_tree_range_sheet_l4_select_all_and_tiles) {
   CHECK(aks >= 0 && qq >= 0 && ako >= 0);
   const auto t = s.combo_tiles(aks);
   CHECK_EQ(t.size(), size_t(4));
+  CHECK_EQ(s.hand_cards(), 2);
   for (const auto& x : t) {
+    CHECK_EQ(x.cards.size(), size_t(s.hand_cards()));
     CHECK_NEAR(x.weight, 0.5, 1e-6);
     CHECK(card_rank(x.cards[0]) > card_rank(x.cards[1]));  // high card first
     CHECK(card_suit(x.cards[0]) == card_suit(x.cards[1]));

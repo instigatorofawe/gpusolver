@@ -96,15 +96,15 @@ component SquareButton inherits PkButton {
     width: Size.control-h + Space.xs;
 }
 
-// One combo tile: the two cards in the suit colours, filled from the bottom by the weight (as the grid).
+// One combo tile: its cards in the suit colours, filled from the bottom by the weight (as the grid).
 component ComboTile inherits Rectangle {
     in property <TreeComboTile> tile;
-    background: tile.blocked ? GridColors.hatch : GridColors.nir;
+    background: tile.blocked ? GridColors.blocked : GridColors.nir;
     border-width: Stroke.hairline;
     border-color: GridColors.line;
     clip: true;
     accessible-role: AccessibleRole.text;
-    accessible-label: tile.rank1 + ["c", "d", "h", "s"][tile.suit1] + tile.rank2 + ["c", "d", "h", "s"][tile.suit2] + ": " + tile.text;
+    accessible-label: tile.name + ": " + tile.text;
     if tile.weight > 0: Rectangle {
         y: parent.height * (1 - Math.min(tile.weight, 1));
         height: parent.height * Math.min(tile.weight, 1);
@@ -115,10 +115,10 @@ component ComboTile inherits Rectangle {
         alignment: space-between;
         HorizontalLayout {
             alignment: start;
-            Title { text: tile.rank1; color: GridColors.ink; }
-            Title { text: ["♣", "♦", "♥", "♠"][tile.suit1]; color: tile.suit1 < DataColors.suits.length ? DataColors.suits[tile.suit1] : GridColors.ink; }
-            Title { text: tile.rank2; color: GridColors.ink; }
-            Title { text: ["♣", "♦", "♥", "♠"][tile.suit2]; color: tile.suit2 < DataColors.suits.length ? DataColors.suits[tile.suit2] : GridColors.ink; }
+            for c in tile.cards: HorizontalLayout {
+                Title { text: c.rank; color: GridColors.ink; }
+                Title { text: ["♣", "♦", "♥", "♠"][c.suit]; color: c.suit < DataColors.suits.length ? DataColors.suits[c.suit] : GridColors.ink; }
+            }
         }
         Body { text: tile.blocked ? "blocked" : "weight " + tile.text; color: GridColors.ink; }
     }
@@ -210,6 +210,7 @@ export component RangeSheet inherits Backdrop {
             TreeState.action(id);
         }
     }
+    private property <length> edit-min-width: Size.control-h * 14;  // the editing column (right of the grid)
     function toggle-menu(k: int) { root.open-menu = root.open-menu == k ? -1 : k; }
 
     sheet := Panel {
@@ -263,13 +264,14 @@ export component RangeSheet inherits Backdrop {
             HorizontalLayout {
                 spacing: Space.lg;
                 vertical-stretch: 1;
+                // The grid's column hugs the square grid: as tall as the row allows, narrowed only when the sheet
+                // leaves the editing column less than its minimum; the editing column takes the rest.
                 VerticalLayout {
-                    horizontal-stretch: 62;
+                    width: Math.min(grid-box.height, sheet.width - 3 * Space.lg - root.edit-min-width);
                     spacing: Space.xs;
-                    Rectangle {
+                    grid-box := Rectangle {
                         vertical-stretch: 1;
-                        min-width: Size.control-h * 13;
-                        min-height: Size.control-h * 13;
+                        min-height: Size.control-h * grid.columns;
                         grid := RangeGrid {
                             x: 0;
                             y: 0;
@@ -291,16 +293,18 @@ export component RangeSheet inherits Backdrop {
                             brush-preset-requested(i) => { TreeState.sheet-brush-preset(i); }
                         }
                     }
+                    // One line (no wrap): the column's width follows the grid's height, so its height must not
+                    // follow its width.
                     Caption {
-                        text: "Click or drag to paint with the weight for the selection, ⌥ to erase, ⇧ for a rectangle; keys 0–4 set the weight.";
-                        wrap: word-wrap;
+                        text: "Click or drag to paint, ⌥ to erase, ⇧ for a rectangle; keys 0–4 set the weight.";
+                        overflow: elide;
                     }
                 }
                 VerticalLayout {
-                    horizontal-stretch: 38;
-                    min-width: Size.control-h * 14;
+                    horizontal-stretch: 1;
+                    min-width: root.edit-min-width;
                     spacing: Space.md;
-                    // Suit toggles (two rows: the first and the second card's suit).
+                    // Suit toggles (one row per card of a hand: two in hold'em).
                     HorizontalLayout {
                         spacing: Space.lg;
                         Rectangle {
@@ -308,7 +312,7 @@ export component RangeSheet inherits Backdrop {
                             height: suits.preferred-height;
                             suits := VerticalLayout {
                                 spacing: Space.xxs;
-                                for row in 2: HorizontalLayout {
+                                for row in TreeState.sheet-hand-cards: HorizontalLayout {
                                     spacing: Space.xxs;
                                     for s in [0, 1, 2, 3]: SuitToggle { suit: s; }
                                 }

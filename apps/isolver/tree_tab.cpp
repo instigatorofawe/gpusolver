@@ -849,10 +849,14 @@ void TreeTabController::push_sheet_tiles() {
     title = gs::app::class_table()[size_t(sheet_hover_)].name;
     for (const auto& t : s->combo_tiles(sheet_hover_)) {
       TreeComboTile x{};
-      x.rank1 = ss(std::string(1, gs::app::rank_char(gs::app::card_rank(t.cards[0]))));
-      x.suit1 = gs::app::card_suit(t.cards[0]);
-      x.rank2 = ss(std::string(1, gs::app::rank_char(gs::app::card_rank(t.cards[1]))));
-      x.suit2 = gs::app::card_suit(t.cards[1]);
+      std::vector<TreeTileCard> cards;
+      std::string name;
+      for (const int c : t.cards) {
+        cards.push_back({ss(std::string(1, gs::app::rank_char(gs::app::card_rank(c)))), gs::app::card_suit(c)});
+        name += gs::app::card_name(c);
+      }
+      x.name = ss(name);
+      x.cards = std::make_shared<slint::VectorModel<TreeTileCard>>(std::move(cards));
       x.weight = t.blocked ? 0.0f : t.weight;
       x.text = ss(t.blocked ? std::string("blocked") : NumberFormat::fixed(t.weight, 2));
       x.blocked = t.blocked;
@@ -861,6 +865,7 @@ void TreeTabController::push_sheet_tiles() {
   }
   pk::sync(*sheet_tiles_, tiles);
   g.set_sheet_tiles_title(ss(title));
+  if (s) g.set_sheet_hand_cards(s->hand_cards());
 }
 
 void TreeTabController::push_picker() {

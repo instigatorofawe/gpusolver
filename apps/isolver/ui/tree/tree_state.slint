@@ -34,13 +34,18 @@ export struct TreeRangeNode {
     folder: bool,
 }
 
-// L4: one combo tile of the range editor (the hovered class's combos, ui_layout_plan.md §3.4): its two cards
-// (rank text and suit index 0 c, 1 d, 2 h, 3 s for DataColors.suits), the weight and its text, board-blocked.
+// L4: one card of a combo tile: rank text and suit index (0 c, 1 d, 2 h, 3 s, for DataColors.suits).
+export struct TreeTileCard {
+    rank: string,
+    suit: int,
+}
+
+// L4: one combo tile of the range editor (the hovered class's combos, ui_layout_plan.md §3.4): its cards (as
+// many as the hand space's hands have: two in hold'em, four in PLO), its name ("AsKs"), the weight and its
+// text, board-blocked.
 export struct TreeComboTile {
-    rank1: string,
-    suit1: int,
-    rank2: string,
-    suit2: int,
+    name: string,
+    cards: [TreeTileCard],
     weight: float,
     text: string,          // "1", "0.5", "0"
     blocked: bool,
@@ -187,6 +192,7 @@ export global TreeState {
     // load-nodes (filled when the editor opens; a click loads the file into the editor).
     in property <[TreeComboTile]> sheet-tiles;
     in property <string> sheet-tiles-title;
+    in property <int> sheet-hand-cards: 2;  // cards per hand in the editor's hand space: one suit-toggle row each
 
     // The board picker.
     in property <bool> picker-open;
