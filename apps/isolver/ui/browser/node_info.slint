@@ -88,7 +88,15 @@ export component NodeInfo inherits Rectangle {
                 enabled: has-source;
                 tip: ViewsBridge.board-tip;
                 slot: 61;
-                clicked => { root.command("nav.choose_card"); }
+                // No deal above (the flop's root): the board is the spot's, and a note says where it changes.
+                clicked => {
+                    if (ViewsBridge.can-choose-card) {
+                        root.command("nav.choose_card");
+                    } else {
+                        ViewsBridge.board-card-clicked(-1);
+                        root.return-focus();
+                    }
+                }
             }
             Rectangle { width: Space.xs; }
             for c[i] in ViewsBridge.node-board-cards: Rectangle {

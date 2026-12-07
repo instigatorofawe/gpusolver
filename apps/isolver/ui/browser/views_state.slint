@@ -109,6 +109,7 @@ export global ViewsBridge {
     in property <string> refresh-tip;
     in property <string> node-description;
     in property <string> board-tip;             // the Board button's tooltip (⌘K)
+    in property <bool> can-choose-card;         // a deal above the node (nav.choose_card can run)
     in property <string> node-id-tip;           // "Click to type a node id (⌘L); right-click to copy it"
     in property <bool> can-copy-link;           // a saved solution: the node's isolver:// link can be copied
     // ---- Select data to display, options (middle column).
@@ -165,7 +166,7 @@ export global ViewsBridge {
     callback combo-copy-requested();
     callback dock-tab-clicked(int);
     callback tiles-page(int /* -1 previous, +1 next */);
-    callback board-card-clicked(int /* index into node-board-cards */);
+    callback board-card-clicked(int /* index into node-board-cards; -1: the Board button with no deal above */);
 }
 
 // Gate geometry: an invisible element over its parent that writes the parent's window rectangle into

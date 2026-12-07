@@ -153,7 +153,6 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.set_range_explorer_text(
       str("Hand categories (made hands, draws, blockers) with their frequencies and EV arrive in v0.2. The "
           "Combos tab lists every combo of the hovered hand."));
-  b.set_board_tip(str(with_shortcut("nav.choose_card", "Choose the card of the nearest deal above this node")));
   b.set_node_id_tip(str(with_shortcut("nav.go_to_node", "Click to type a node id") +
                         "; right-click to copy it in either form or as a link"));
   {
@@ -248,7 +247,8 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   // A card of the spot's own board (no chance node on this line): it is changed on the tree tab.
   b.on_board_card_clicked([this](int i) {
     host_.emit("board-card:" + std::to_string(i));
-    host_.status("That card is part of the spot's board: change the board on the tree-building tab");
+    host_.status(i < 0 ? "No card is dealt above this node: the board is the spot's, change it on the tree-building tab"
+                       : "That card is part of the spot's board: change the board on the tree-building tab");
   });
 }
 
@@ -266,6 +266,12 @@ void BrowserViews::apply_state() {
   b.set_show_heat(gs::app::shows_heat_map(bm.view().mode));
   b.set_grid_numbers(host_.settings().appearance.action_numbers);
   b.set_can_copy_link(!ws_->solution_id().empty());
+  // The Board button: the picker of the nearest deal above, or (none, e.g. on the flop) a note.
+  const bool can_choose = ws_->can("nav.choose_card");
+  b.set_can_choose_card(can_choose);
+  b.set_board_tip(str(can_choose ? with_shortcut("nav.choose_card", "Choose the card of the nearest deal above this node")
+                                 : std::string("No card is dealt above this node: the board is the spot's (change it on "
+                                               "the tree-building tab)")));
   apply_data();
   apply_node();
 }

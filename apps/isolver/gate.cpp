@@ -1424,7 +1424,22 @@ void Gate::build_steps() {
       win(A).set_size(l2_size);
       return true;
     });
-    add("l2-big-restored", [this] { return waited >= 2; });
+    add("l2-big-restored", [this] {
+      if (waited < 2) return false;
+      // The Board button on the flop's root: no deal above, so a note instead of the picker.
+      events.clear();
+      const auto b = probe(views_slot::kBoardButton);
+      click(win(A), b.cx(), b.cy());
+      return true;
+    });
+    add("l2-board-root", [this] {
+      if (waited < 1) return false;
+      record("l2-board-root", A->browser().path() == "-" && !vb().get_can_choose_card() && saw("board-card:-1") &&
+                                  !saw("command:nav.choose_card") && !A->browser().chance_pick(),
+             "Board button at the root (no deal above) -> the note that the board is the spot's, no picker; tooltip '" +
+                 std::string(vb().get_board_tip()).substr(0, 60) + "'");
+      return true;
+    });
   }
   // ---- end L2 ---------------------------------------------------------------------------------------------
 #ifndef __APPLE__
