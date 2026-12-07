@@ -40,9 +40,9 @@ AboutInfo about_info() {
        "NVIDIA CUDA Toolkit EULA"},
   };
   a.credits =
-      "Discounted CFR (Brown & Sandholm). Interaction model after PioSOLVER; all code and text are our own. "
-      "See Full License Texts above (and THIRD_PARTY_NOTICES.txt / THIRD_PARTY_NOTICES_RUST.txt) for verbatim "
-      "license texts and Slint's transitive Rust crate notices.";
+      "Discounted CFR (Brown & Sandholm). Interaction model after the established desktop solvers; all code "
+      "and text are our own. See Full License Texts above (and THIRD_PARTY_NOTICES.txt / "
+      "THIRD_PARTY_NOTICES_RUST.txt) for verbatim license texts and Slint's transitive Rust crate notices.";
   return a;
 }
 

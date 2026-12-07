@@ -1080,7 +1080,9 @@ void Gate::build_steps() {
     auto& w = **s;
     const bool layout = w.get_layout_index() == 1;
     const auto names = w.get_save_mode_names();
-    const bool modes = names->row_count() == 3 && std::string(*names->row_data(1)) == "Full (Pio: full save)";
+    const bool modes = names->row_count() == 4 && std::string(*names->row_data(1)) == "Full" &&
+                       std::string(*names->row_data(2)) == "No rivers (small)" &&
+                       std::string(*names->row_data(3)) == "No turns (very small)";
     w.set_heat_index(1);
     w.set_deck_index(before.appearance.four_colour_deck ? 0 : 1);
     w.invoke_apply();
@@ -1093,7 +1095,8 @@ void Gate::build_steps() {
            std::string("Appearance: browser layout ") + (layout ? "Large (U8 placeholder)" : "NOT Large") +
                "; EV, equity and range maps -> Red–green " + (heat ? "stored" : "NOT stored") + "; Cards -> " +
                (deck ? "the other deck, stored" : "NOT stored") + "; Files: default save mode lists " +
-               std::to_string(names->row_count()) + " modes (" + (modes ? "Pio names in brackets" : "WRONG names") + ")");
+               std::to_string(names->row_count()) + " modes (" +
+               (modes ? "Standard, Full, No rivers (small), No turns (very small)" : "WRONG names") + ")");
     app.set_settings(before);
     w.hide();
     return true;
@@ -1286,7 +1289,7 @@ void Gate::build_steps() {
     const auto& v = vb();
     const auto first = v.get_menu_copy()->row_data(0);
     u4b_ok = A->views().context_cell() == gs::app::class_at(0, 3) && first &&
-             std::string(first->title) == "Copy Range of AJs (Pio)" && first->enabled;
+             std::string(first->title) == "Copy Range of AJs (range text)" && first->enabled;
     events.clear();
 #ifndef __APPLE__
     const auto gr = v.get_geometry().grid;
@@ -1304,7 +1307,7 @@ void Gate::build_steps() {
   add("u4b-cell-menu-open", [this] {
     if (waited < 1) return false;
     shot(win(A), "u4b_cell_menu.png");
-    click(win(A), u4b_menu_x + 30, u4b_menu_y + 14);  // the first item: Copy Range of AJs (Pio)
+    click(win(A), u4b_menu_x + 30, u4b_menu_y + 14);  // the first item: Copy Range of AJs (range text)
     return true;
   });
 #endif
@@ -1317,9 +1320,9 @@ void Gate::build_steps() {
     record("u4b-cell-menu", u4b_ok && saw("cell-menu:cell.copy_range:" + std::to_string(gs::app::class_at(0, 3))) &&
                                 !want.empty() && got == want,
 #ifdef __APPLE__
-           "hover AJs -> the menu reads 'Copy Range of AJs (Pio)'; its item -> clipboard '" + got.substr(0, 60) + "'");
+           "hover AJs -> the menu reads 'Copy Range of AJs (range text)'; its item -> clipboard '" + got.substr(0, 60) + "'");
 #else
-           "hover AJs, right click -> menu -> 'Copy Range of AJs (Pio)' -> clipboard '" + got.substr(0, 60) + "'");
+           "hover AJs, right click -> menu -> 'Copy Range of AJs (range text)' -> clipboard '" + got.substr(0, 60) + "'");
 #endif
     // Pin from the menu, then unpin (the pointer back on AJs: the menu item's click may have hovered another
     // cell after the popup closed).
@@ -1978,7 +1981,7 @@ void Gate::build_steps() {
     const size_t rows = (*s)->get_rows()->row_count();
     const size_t want = cheat_rows("", -1, true).size();
     record("multi-window", (*s)->window().is_visible() && win(A).is_visible(), "DocumentWindow + ShortcutsWindow at once");
-    record("table-view", rows == want, "Keyboard Shortcuts table rows " + std::to_string(rows) + " (catalog " + std::to_string(want) + ", Pio column)");
+    record("table-view", rows == want, "Keyboard Shortcuts table rows " + std::to_string(rows) + " (catalog " + std::to_string(want) + ")");
     shot((*s)->window(), "s1_shortcuts.png");
     auto& w = (*s)->window();
     w.dispatch_key_press_event(u8(kc::Tab));

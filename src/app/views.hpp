@@ -175,7 +175,7 @@ std::string grid_heading(const GridModel& g, ViewMode mode, Units units);
 struct CellMenuItem {
   std::string id;     // "cell.copy_range", "cell.copy_action_range", "cell.copy_combos", "cell.pin",
                       // "cell.select", "cell.clear_selection", "cell.range_explorer", "cell.lock"
-  std::string title;  // "Copy Range of AKs (Pio)"
+  std::string title;  // "Copy Range of AKs (range text)"
   bool enabled = true;
   int group = 0;      // 0 copy, 1 pin / selection, 2 later versions; a separator goes between groups
 };

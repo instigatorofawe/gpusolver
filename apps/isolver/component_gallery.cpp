@@ -319,7 +319,7 @@ void fill_gallery(Gallery& g, const Data& d) {
     app::GridOptions full;
     full.fill_by_weight = false;
     const api::NodeView eight = eight_actions(d.flop);
-    v.push_back(grid_sample("8 actions, classic palette (Pio full cell)", app::build_grid(eight, full)));
+    v.push_back(grid_sample("8 actions, classic palette (full cell)", app::build_grid(eight, full)));
     app::GridOptions cb = full;
     cb.palette.preset = app::PalettePreset::kColourBlind;
     v.push_back(grid_sample("8 actions, colour-blind palette (Okabe-Ito)", app::build_grid(eight, cb)));

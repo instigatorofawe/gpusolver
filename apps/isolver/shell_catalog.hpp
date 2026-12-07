@@ -53,7 +53,6 @@ struct ShellCommand {
   gs::app::MenuRole role = gs::app::MenuRole::kNone;
   std::string since = "v0.1";   // "v0.2" / "v0.3": always disabled, title gets " (v0.2)"
   std::string owner;            // the later package that implements a v0.1 item ("U3", "U4a"): disabled
-  std::string pio;              // Pio's key where ours differs (gui.md §2.14), for the cheat sheet
   std::string extra_keys;       // more keys handled by the browser ("Space (browser)")
   bool checkable = false;       // a radio / toggle item (core: Command::checkable)
   std::string submenu;          // core: Command::submenu (the submenu title it belongs in)
@@ -117,10 +116,10 @@ struct DocumentTab {
 };
 std::span<const DocumentTab> document_tabs();
 
-// Rows of the Keyboard Shortcuts window: menu, title (+ version), keys, Pio equivalent; filtered by a
-// case-insensitive substring over all columns; sorted by `column` (-1 = menu order).
+// Rows of the Keyboard Shortcuts window: menu, title (+ version), keys; filtered by a case-insensitive
+// substring over all columns; sorted by `column` (-1 = menu order).
 struct CheatRow {
-  std::string menu, title, keys, pio;
+  std::string menu, title, keys;
 };
 std::vector<CheatRow> cheat_rows(std::string_view filter, int column, bool ascending,
                                  gs::app::Platform p = gs::app::current_platform());

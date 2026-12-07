@@ -89,8 +89,8 @@ std::string convert_path(const std::string& spot_json, const std::string& path, 
     }
     const bool is_pio = path.rfind("r:0", 0) == 0;
     if ((from_fmt == kPathPio) != is_pio) {
-      out = {Code::kParseError, from_fmt == kPathPio ? "expected a Pio node id (r:0...)" : "expected a canonical path",
-             path};
+      out = {Code::kParseError,
+             from_fmt == kPathPio ? "expected a node id in the r:0 form (r:0...)" : "expected a canonical path", path};
       return {};
     }
     // E3: the engine's own tree (paths do not depend on isomorphism, so the tree-only navigator runs without it).

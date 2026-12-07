@@ -168,7 +168,7 @@ TEST(app_views_cell_menu) {
   GridInteraction i;
   const int aj = cls_of("AJs"), kk = cls_of("KK"), qq = cls_of("QQ");
   auto m = cell_menu(g, &nav.node, i, aj, {});
-  CHECK(find(m, "cell.copy_range")->title == "Copy Range of AJs (Pio)");
+  CHECK(find(m, "cell.copy_range")->title == "Copy Range of AJs (range text)");
   CHECK(find(m, "cell.copy_range")->enabled == (g.cells[size_t(aj)].state == CellState::kInRange));
   CHECK(find(m, "cell.pin")->title == "Pin AJs");
   CHECK(find(m, "cell.select")->title == "Add AJs to Selection");
@@ -186,7 +186,7 @@ TEST(app_views_cell_menu) {
   CHECK((menu_targets(i, aj) == std::vector<int>{aj}));
   CHECK(menu_targets(i, -1).empty());
   m = cell_menu(g, &nav.node, i, kk, {});
-  CHECK(find(m, "cell.copy_range")->title == "Copy Range of 2 Selected Hands (Pio)");
+  CHECK(find(m, "cell.copy_range")->title == "Copy Range of 2 Selected Hands (range text)");
   CHECK(find(m, "cell.select")->title == "Remove KK from Selection");
   CHECK(find(m, "cell.clear_selection")->enabled);
   m = cell_menu(g, &nav.node, i, aj, {});

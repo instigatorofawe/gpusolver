@@ -59,13 +59,15 @@ TEST(app_solution_sheet_save) {
   CHECK(row(s.rows, "Solve").find("iteration 10") != std::string::npos);
   CHECK(!row(s.rows, "Exploitability").empty());
   CHECK(row(s.rows, "Folder") == (tmp / "lib/Solutions").string());
-  CHECK_EQ(s.modes.size(), size_t(3));
+  CHECK_EQ(s.modes.size(), size_t(4));
   CHECK(s.modes[0].name == "Standard" && s.modes[0].available && s.modes[0].selected);
-  CHECK(!s.modes[1].available && !s.modes[1].selected);
-  // L4: the reference product's equivalents in brackets; Standard has none.
-  CHECK(save_mode_title(s.modes[0]) == "Standard");
-  CHECK(save_mode_title(s.modes[1]) == "Full (Pio: full save)");
-  CHECK(save_mode_title(s.modes[2]).find("(Pio: small / very small save)") != std::string::npos);
+  for (size_t i = 1; i < s.modes.size(); ++i) CHECK(!s.modes[i].available && !s.modes[i].selected);
+  // Named by what the file holds, no other product's name (Browser follow-up).
+  CHECK(s.modes[1].name == "Full");
+  CHECK(s.modes[2].name == "No rivers (small)");
+  CHECK(s.modes[3].name == "No turns (very small)");
+  for (const auto& m : s.modes)
+    CHECK(m.name.find("Pio") == std::string::npos && m.detail.find("Pio") == std::string::npos);
 }
 
 TEST(app_solution_sheet_open_info) {

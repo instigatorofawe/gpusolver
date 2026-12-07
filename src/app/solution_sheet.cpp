@@ -57,23 +57,21 @@ void spot_rows(const json& spot, std::vector<SheetRow>& rows) {
 }  // namespace
 
 std::vector<SaveSolutionSheet::Mode> save_solution_modes() {
-  // The reference product saves full trees (with the solver state, so solving and node locking go on), small
-  // trees (rivers dropped) and very small trees (turns dropped); its docs, saving_trees. Standard keeps every
-  // street but not the solver state: there is no equivalent, so it has no bracket.
+  // What the reference product saves, by content: full trees (with the solver state, so solving and node
+  // locking go on), small trees (rivers dropped) and very small trees (turns dropped); its docs, saving_trees.
+  // Standard keeps every street but not the solver state. The names describe the content; the reference
+  // product's size words stay in brackets so its users find their mode.
   return {
       {"Standard",
-       "All strategies (16-bit) and the root values. Opens for browsing; to solve on, use Edit Spot as New.", "",
+       "All strategies (16-bit) and the root values. Opens for browsing; to solve on, use Edit Spot as New.",
        true, true},
       {"Full", "Coming in v0.2: also the regrets, so the solve can continue exactly and nodes can be locked.",
-       "full save",
        false, false},
-      {"No rivers / No turns", "Coming in v0.3: smaller files; the missing streets are re-solved on demand.",
-       "small / very small save", false, false},
+      {"No rivers (small)", "Coming in v0.3: the river strategies are left out and re-solved on demand.", false,
+       false},
+      {"No turns (very small)",
+       "Coming in v0.3: the turn and river strategies are left out and re-solved on demand.", false, false},
   };
-}
-
-std::string save_mode_title(const SaveSolutionSheet::Mode& m) {
-  return m.pio.empty() ? m.name : m.name + " (Pio: " + m.pio + ")";
 }
 
 SaveSolutionSheet save_solution_sheet(const Workspace& w, const std::filesystem::path& folder) {

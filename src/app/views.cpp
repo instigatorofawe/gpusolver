@@ -380,7 +380,7 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
   for (const int k : targets)
     any_in_range |= size_t(k) < grid.cells.size() && grid.cells[size_t(k)].state == CellState::kInRange;
 
-  m.push_back({"cell.copy_range", "Copy Range of " + what + " (Pio)", any_in_range && node, 0});
+  m.push_back({"cell.copy_range", "Copy Range of " + what + " (range text)", any_in_range && node, 0});
   if (!filter.empty() && grid.actor_shown) {
     std::string acts;
     for (const auto& chip : grid.actions)
