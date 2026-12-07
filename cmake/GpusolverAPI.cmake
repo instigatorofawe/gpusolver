@@ -180,6 +180,10 @@ if(GPUSOLVER_BUILD_TESTS)
       COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/rules_tree.py
               --check-paths ${PROJECT_SOURCE_DIR}/tests/fixtures/path/preflop
               ${PROJECT_SOURCE_DIR}/tests/fixtures/mccfr/tree_counts.json)
+    # MC0 review: random profiles, stacks, blinds and antes never produce a multiway flop root or an empty
+    # decision (spot_v2.md §5.5); a fixed seed, about 2 s.
+    add_test(NAME gpusolver_mccfr_rules_fuzz
+      COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/rules_tree.py --fuzz 1 5000)
     # C11: the library index DDL (schemas/gs.index.v1.sql) loads and keeps its relational rules (stdlib sqlite3).
     add_test(NAME gpusolver_index_schema
       COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/schemas/check_index.py)

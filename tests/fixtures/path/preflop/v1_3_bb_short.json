@@ -1,0 +1,11 @@
+{"schema":"gs.pathvectors/2","name":"v1_3_bb_short","seats":["SB","BB","BTN"],"positions":["SB","BB","BTN"],"spot":{"schema":"gs.spot/2","game":{"variant":"nlhe","chip_unit":1,"bb":100,"sb":50},"seats":[{"id":"SB","stack":10000},{"id":"BB","stack":60},{"id":"BTN","stack":10000}],"start":{"street":"preflop"},"tree":{"kind":"rules","max_postflop_players":2,"preflop":[{"when":{"facing":"unopened","position":["SB"]},"allow":["fold","call","raise"],"raise":["3bb"]},{"when":{"facing":"unopened"},"allow":["fold","raise"],"raise":["2.5bb"]},{"when":{"facing":"limp","position":["BB"]},"allow":["check","raise"],"raise":["4x"]},{"when":{"level":1,"position":["SB","BB"]},"allow":["fold","call","raise","allin"],"raise":["4x"]},{"when":{"level":1},"allow":["fold","call","raise","allin"],"raise":["3x"]},{"when":{"level":2},"allow":["fold","call","raise","allin"],"raise":["2.2x"]},{"allow":["fold","call","allin"]}]}},"nodes":[
+{"path":"-","kind":"N","pot":110,"committed":[50,60,0],"stacks":[9950,0,10000],"live":[1,1,1],"actor":2,"actions":["F","R250"]},
+{"path":"F","kind":"N","pot":110,"committed":[50,60,0],"stacks":[9950,0,10000],"live":[1,1,0],"actor":0,"actions":["F","C"]},
+{"path":"F/F","kind":"F","pot":110,"committed":[50,60,0],"stacks":[9950,0,10000],"live":[0,1,0]},
+{"path":"F/C","kind":"S","pot":120,"committed":[60,60,0],"stacks":[9940,0,10000],"live":[1,1,0]},
+{"path":"R250","kind":"N","pot":360,"committed":[50,60,250],"stacks":[9950,0,9750],"live":[1,1,1],"actor":0,"actions":["F","A10000"]},
+{"path":"R250/F","kind":"S","pot":360,"committed":[50,60,250],"stacks":[9950,0,9750],"live":[0,1,1]},
+{"path":"R250/A10000","kind":"N","pot":10310,"committed":[10000,60,250],"stacks":[0,0,9750],"live":[1,1,1],"actor":2,"actions":["F","C"]},
+{"path":"R250/A10000/F","kind":"S","pot":10310,"committed":[10000,60,250],"stacks":[0,0,9750],"live":[1,1,0]},
+{"path":"R250/A10000/C","kind":"S","pot":20060,"committed":[10000,60,10000],"stacks":[0,0,0],"live":[1,1,1]}
+]}

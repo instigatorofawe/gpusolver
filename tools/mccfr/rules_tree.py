@@ -15,12 +15,15 @@ Usage:
   rules_tree.py --spot   tests/fixtures/mccfr/tree_counts.json CASE the gs.spot/2 document of a golden case
   rules_tree.py --case-paths tests/fixtures/mccfr/tree_counts.json CASE   gs.pathvectors/2 of a golden case
   rules_tree.py --check-paths DIR tests/fixtures/mccfr/tree_counts.json   DIR/<case>.json are up to date
+  rules_tree.py --fuzz SEED N                                       N random profiles, stacks, blinds and antes: no
+                                                                    multiway flop and no empty decision (section 5.5)
 
 Standard library only. Chips are integers (spot chip units).
 """
 import json
 import math
 import pathlib
+import random
 import sys
 
 ACTIONS = ("fold", "check", "call", "raise", "allin")
@@ -58,7 +61,8 @@ def blind_seats(n):
 # Size expressions (spot_v2.md section 5.4)
 # ---------------------------------------------------------------------------------------------------------
 def parse_size(expr):
-    """'2.5bb' | '3x' | '250c', with an optional '+<k>bb/caller' suffix -> (kind, value, per_caller_bb)."""
+    """'2.5bb' | '3x' | '250c', with an optional '+<k>bb/caller' suffix -> (kind, value, per_caller_bb).
+    Every number must be positive (the schema's pattern; the C++ stub agrees)."""
     e = expr.strip()
     per_caller = 0.0
     if "+" in e:
@@ -66,12 +70,14 @@ def parse_size(expr):
         if not suffix.endswith("bb/caller"):
             raise ValueError("bad size suffix: " + expr)
         per_caller = float(suffix[: -len("bb/caller")])
-    if e.endswith("bb"):
-        return ("bb", float(e[:-2]), per_caller)
-    if e.endswith("x"):
-        return ("x", float(e[:-1]), per_caller)
-    if e.endswith("c"):
-        return ("c", float(e[:-1]), per_caller)
+        if not per_caller > 0:
+            raise ValueError("bad size: " + expr)
+    for unit, kind in (("bb", "bb"), ("x", "x"), ("c", "c")):
+        if e.endswith(unit):
+            v = float(e[: -len(unit)])
+            if not v > 0:
+                raise ValueError("bad size: " + expr)
+            return (kind, v, per_caller)
     raise ValueError("bad size: " + expr)
 
 
@@ -137,7 +143,8 @@ class Spot:
         st.acted = [False] * n        # acted since the last raise of the current bet
         st.can_raise = [True] * n     # betting is open for the seat (not facing only incomplete raises)
         st.level = 0
-        st.current_bet = max(commit)
+        # A short blind is all-in for less, but the bet to call stays the full big blind (spot_v2.md section 5.1).
+        st.current_bet = max([self.bb] + commit)
         st.min_raise_inc = self.bb
         st.last_aggressor = -1
         st.callers = 0                # callers of the current bet level (limpers at level 0)
@@ -157,8 +164,16 @@ class State:
     def live(self):
         return [q for q in range(self.n) if not self.folded[q]]
 
+    def counted(self, q):
+        """In the pot for the cap: live and entered voluntarily, or all-in (a blind or ante can put a seat
+        all-in before it acts; it is live to the end)."""
+        return not self.folded[q] and (self.vol[q] or self.behind[q] == 0)
+
     def in_pot(self):
-        return sum(1 for q in range(self.n) if not self.folded[q] and self.vol[q])
+        return sum(1 for q in range(self.n) if self.counted(q))
+
+    def in_pot_after(self, p):
+        return self.in_pot() + (0 if self.counted(p) else 1)
 
     def pot(self):
         return sum(self.commit) + sum(self.dead)
@@ -169,6 +184,38 @@ def eff_allin(spot, st, p):
     own = st.commit[p] + st.behind[p]
     other = max(st.commit[q] + st.behind[q] for q in st.live() if q != p)
     return min(own, other)
+
+
+def call_to(spot, st, p):
+    """Street bet-to of a call: the current bet, or less when the actor or every other live seat has less
+    (chips nobody can match are never put in)."""
+    return min(st.current_bet, eff_allin(spot, st, p))
+
+
+def entry_after(spot, st, p):
+    """in_pot_after for a passive entry at level 0 (a limp, or a check by a blind that has matched the bet): every
+    other live seat that has matched the bet and is not counted yet can still check, so it counts as in
+    (spot_v2.md section 5.3, rule 4). Normally that is the big blind; also the SB when sb = bb."""
+    pending = sum(1 for q in st.live() if q != p and not st.counted(q) and st.commit[q] >= st.current_bet)
+    return st.in_pot_after(p) + pending
+
+
+def passive_ok(spot, st, p, to, capped):
+    """May the actor call or check (street bet-to `to`)? Rules 4-6 of spot_v2.md section 5.3."""
+    if st.level == 0 and not st.counted(p) and entry_after(spot, st, p) > spot.max_post:
+        return False  # rule 4: a limp or check that, with the seats that can still check, makes too many
+    if not capped:
+        return True
+    others = [q for q in st.live() if q != p]
+    if st.commit[p] + st.behind[p] > to:
+        # Rule 5: a capped call or check that leaves the actor with chips behind is legal only if no other live
+        # seat could still have chips behind after matching the current bet (else a short all-in would let two
+        # deep stacks reach a multiway flop through a side pot).
+        return not any(st.commit[q] + st.behind[q] > st.current_bet for q in others)
+    # Rule 6: a capped all-in call is legal only if at most one other live seat that has already matched the
+    # current bet keeps chips behind (two would close the betting into a multiway flop with a side pot; seats
+    # that still owe chips are capped themselves).
+    return sum(1 for q in others if st.behind[q] > 0 and st.commit[q] >= st.current_bet) <= 1
 
 
 def facing_of(st):
@@ -206,7 +253,7 @@ def matches(spot, st, p, when):
             return False
         if (p > st.last_aggressor) != when["ip_vs_aggressor"]:
             return False
-    after = st.in_pot() + (0 if st.vol[p] else 1)
+    after = st.in_pot_after(p)
     if "in_pot_after_gte" in when and after < when["in_pot_after_gte"]:
         return False
     if "in_pot_after_lte" in when and after > when["in_pot_after_lte"]:
@@ -227,53 +274,58 @@ def legal_actions(spot, st, p):
     """[(token, kind, street_to)] in canonical action order: fold, check, call, raises ascending, all-in."""
     to_call = st.current_bet - st.commit[p]
     allin_to = eff_allin(spot, st, p)
-    after = st.in_pot() + (0 if st.vol[p] else 1)
-    capped = after > spot.max_post
+    capped = st.in_pot_after(p) > spot.max_post
     if capped:
-        allow, sizes = {"fold", "check", "allin"}, []
+        allow, sizes = {"fold", "check", "allin"}, []  # rule 1
     else:
-        allow, sizes = {"fold", "check", "call"}, []  # no matching rule: passive options only
+        allow, sizes = {"fold", "check", "call"}, []  # rule 3: no matching rule, passive options only
         for r in spot.rules:
             if matches(spot, st, p, r.get("when")):
                 allow, sizes = set(r["allow"]), list(r.get("raise", []))
                 break
-    acts = []
-    if "fold" in allow and to_call > 0:
-        acts.append(("F", "fold", st.commit[p]))
-    if "check" in allow and to_call == 0:
-        acts.append(("X", "check", st.commit[p]))
+    fold_ok = "fold" in allow and to_call > 0
+    check_ok = "check" in allow and to_call == 0
     # A call, or an all-in that does not exceed the current bet (the all-in *is* the call).
     # When betting is not reopened for the actor (only incomplete raises since it acted), an allowed all-in
     # degrades to the call as well.
     call_ok = to_call > 0 and ("call" in allow or ("allin" in allow and (allin_to <= st.current_bet or
                                                                         not st.can_raise[p])))
-    if call_ok and capped and st.commit[p] + st.behind[p] > st.current_bet:
-        # Under the cap a call that leaves the caller with chips behind is legal only if afterwards no other
-        # live seat has chips behind (else a short all-in would let two deep stacks reach a multiway flop
-        # through a side pot; spot_v2.md section 5.3).
-        call_ok = not any(st.behind[q] > 0 for q in st.live() if q != p)
+    allin_ok = "allin" in allow and st.can_raise[p] and allin_to > st.current_bet
+    to = call_to(spot, st, p)
+    # Rules 4-6 remove a passive action; the actor keeps the cap's options: fold facing a bet, else the all-in.
+    if check_ok and not passive_ok(spot, st, p, st.commit[p], capped):
+        check_ok = False
+        allin_ok = st.can_raise[p] and allin_to > st.current_bet
+    if call_ok and not passive_ok(spot, st, p, to, capped):
+        call_ok = False
+        fold_ok = True
+    acts = []
+    if fold_ok:
+        acts.append(("F", "fold", st.commit[p]))
+    if check_ok:
+        acts.append(("X", "check", st.commit[p]))
     if call_ok:
-        acts.append(("C", "call", min(st.current_bet, st.commit[p] + st.behind[p])))
+        acts.append(("C", "call", to))
     raises = set()
     if "raise" in allow and st.can_raise[p] and allin_to > st.current_bet:
         min_to = st.current_bet + st.min_raise_inc
         for expr in sizes:
             kind, v, per_caller = parse_size(expr)
             if kind == "bb":
-                to = v * spot.bb
+                r = v * spot.bb
             elif kind == "x":
-                to = v * st.current_bet
+                r = v * st.current_bet
             else:
-                to = v
-            to += per_caller * spot.bb * st.callers
-            to = round_chips(to, spot.unit)
-            to = max(to, min_to)
-            if to >= allin_to:
+                r = v
+            r += per_caller * spot.bb * st.callers
+            r = round_chips(r, spot.unit)
+            r = max(r, min_to)
+            if r >= allin_to:
                 continue  # the all-in, if allowed, covers it
-            raises.add(to)
-    for to in sorted(raises):
-        acts.append(("R%d" % to, "raise", to))
-    if "allin" in allow and st.can_raise[p] and allin_to > st.current_bet:
+            raises.add(r)
+    for r in sorted(raises):
+        acts.append(("R%d" % r, "raise", r))
+    if allin_ok:
         acts.append(("A%d" % allin_to, "allin", allin_to))  # may be an incomplete raise
     return acts
 
@@ -306,7 +358,7 @@ def apply(spot, st, p, act):
             s.last_aggressor = p
             s.callers = 0
             s.current_bet = to
-            s.allin_bet = s.behind[p] == 0
+            s.allin_bet = kind == "allin"  # the actor's effective all-in, even when it keeps chips behind
         elif kind == "call":
             s.callers += 1
             if s.level == 0:
@@ -328,6 +380,20 @@ def next_actor(st):
 
 def pot_type(level):
     return {0: "limped", 1: "srp", 2: "3bp", 3: "4bp"}.get(level, "5bp+")
+
+
+class TreeError(RuntimeError):
+    """A tree the rule layer must not produce: a multiway flop root (pointer /tree, an internal error: section 5.5
+    guarantees it cannot happen) or a decision without a legal action (/tree/preflop, the profile offers nothing
+    legal there). check_spot reports both as diagnostics (spot_v2.md section 8), never as exceptions."""
+
+    def __init__(self, message, pointer="/tree"):
+        super().__init__(message)
+        self.pointer = pointer
+
+
+def diagnostic(err):
+    return {"pointer": err.pointer, "severity": "error", "message": str(err)}
 
 
 class Counts:
@@ -356,7 +422,7 @@ def walk(spot, visit=None):
         # Everyone else folded or all-in and the actor already matches: nothing left to decide.
         if p is not None:
             others_with_chips = [q for q in live if q != p and st.behind[q] > 0]
-            if not others_with_chips and st.commit[p] >= st.current_bet:
+            if not others_with_chips and st.commit[p] >= call_to(spot, st, p):
                 p = None
         if p is None:
             with_chips = [q for q in live if st.behind[q] > 0]
@@ -367,7 +433,7 @@ def walk(spot, visit=None):
                     visit("showdown", st, -1, [])
                 return
             if len(live) > spot.max_post:
-                raise RuntimeError("multiway flop under the cap: " + "/".join(st.path))
+                raise TreeError("multiway flop under the cap: " + "/".join(st.path))
             counts.flop_roots += 1
             t = pot_type(st.level)
             counts.flop_roots_by_type[t] = counts.flop_roots_by_type.get(t, 0) + 1
@@ -376,7 +442,7 @@ def walk(spot, visit=None):
             return
         acts = legal_actions(spot, st, p)
         if not acts:
-            raise RuntimeError("no legal action at " + ("/".join(st.path) or "-"))
+            raise TreeError("no legal action at " + ("/".join(st.path) or "-"), "/tree/preflop")
         counts.decisions += 1
         counts.actions += len(acts)
         counts.max_actions = max(counts.max_actions, len(acts))
@@ -485,17 +551,88 @@ def vectors_text(golden_file, case_name):
     return text
 
 
+# ---------------------------------------------------------------------------------------------------------
+# Property check: rules 1 and 4-7 keep every flop root heads-up (spot_v2.md section 5.5)
+# ---------------------------------------------------------------------------------------------------------
+def random_spot(r):
+    """A random preflop-rooted spot: 2-6 seats, stacks from 0.1bb to 200bb, sb up to bb, antes that can put a
+    seat all-in, max_postflop_players 2 or 3, and random rule lists. Every rule allows fold and check, so an
+    empty decision would be a semantics bug, not a profile that offers nothing."""
+    acts = ["fold", "check", "call", "raise", "allin"]
+
+    def rule():
+        w = {}
+        if r.random() < 0.5:
+            w["level"] = r.randint(0, 3)
+        if r.random() < 0.3:
+            w["facing"] = r.sample(["unopened", "limp", "raise", "allin"], r.randint(1, 2))
+        if r.random() < 0.2:
+            w["position"] = r.sample(["SB", "BB", "BTN", "CO", "UTG", "HJ"], 2)
+        if r.random() < 0.1:
+            w["ip_vs_aggressor"] = r.random() < 0.5
+        if r.random() < 0.1:
+            w["in_pot_after_lte"] = 2
+        x = {"allow": sorted(set(r.sample(acts, r.randint(1, 5))) | {"fold", "check"})}
+        if w:
+            x["when"] = w
+        if "raise" in x["allow"]:
+            x["raise"] = r.sample(["2bb", "2.5bb", "3x", "4x", "2.2x", "3x+1bb/caller", "1c"], r.randint(1, 2))
+        return x
+
+    n = r.choice([2, 3, 3, 4, 4, 5, 6])
+    stacks = [0.1, 0.3, 0.5, 0.6, 0.9, 1, 1.2, 1.5, 2, 2.5, 3.5, 6, 12, 40, 100, 100, 200]
+    doc = {"schema": "gs.spot/2",
+           "game": {"variant": "nlhe", "chip_unit": 1, "bb": 100, "sb": r.choice([50, 50, 100, 40])},
+           "seats": [{"id": "s%d" % i, "stack": int(round(r.choice(stacks) * 100))} for i in range(n)],
+           "start": {"street": "preflop"},
+           "tree": {"kind": "rules", "max_postflop_players": r.choice([2, 2, 3]),
+                    "preflop": [rule() for _ in range(r.randint(1, 4))] + [{"allow": ["call", "check", "fold"]}]}}
+    ante = r.choice([None, None, ("each", r.choice([10, 50, 100, 300])), ("bb", r.choice([50, 100, 300]))])
+    if ante:
+        doc["game"]["ante"] = {"mode": ante[0], "amount": ante[1]}
+    return doc
+
+
+def fuzz(seed, count, max_nodes=3000):
+    r = random.Random(seed)
+    bad = done = 0
+    while done < count:
+        doc = random_spot(r)
+        seen = [0]
+
+        class Big(Exception):
+            pass
+
+        def visit(*_):
+            seen[0] += 1
+            if seen[0] > max_nodes:
+                raise Big()
+        try:
+            walk(Spot(doc), visit)
+        except Big:
+            continue  # too large to be quick; draw another
+        except TreeError as e:
+            bad += 1
+            print("FAIL %s: %s" % (e, json.dumps(doc, separators=(",", ":"))))
+        done += 1
+    print("%d random spots, %d failures" % (count, bad))
+    return 1 if bad else 0
+
+
 def main(argv):
     if len(argv) >= 2 and argv[0] == "--check":
         return check(argv[1])
-    if len(argv) >= 2 and argv[0] == "--counts":
+    if len(argv) >= 2 and argv[0] in ("--counts", "--paths"):
         doc = json.loads(pathlib.Path(argv[1]).read_text())
-        print(json.dumps(counts_json(walk(Spot(doc))), indent=1))
-        return 0
-    if len(argv) >= 2 and argv[0] == "--paths":
-        doc = json.loads(pathlib.Path(argv[1]).read_text())
-        name = argv[3] if len(argv) >= 4 and argv[2] == "--name" else pathlib.Path(argv[1]).stem
-        print(json.dumps(path_vectors(Spot(doc), name), separators=(",", ":")))
+        try:
+            if argv[0] == "--counts":
+                print(json.dumps(counts_json(walk(Spot(doc))), indent=1))
+            else:
+                name = argv[3] if len(argv) >= 4 and argv[2] == "--name" else pathlib.Path(argv[1]).stem
+                print(json.dumps(path_vectors(Spot(doc), name), separators=(",", ":")))
+        except TreeError as e:
+            print(json.dumps({"diagnostics": [diagnostic(e)]}))
+            return 1
         return 0
     if len(argv) >= 3 and argv[0] in ("--case-paths", "--check-paths"):
         if argv[0] == "--case-paths":
@@ -510,6 +647,8 @@ def main(argv):
             print("%-28s %s" % (f.name, "ok" if ok else "STALE (regenerate with --case-paths)"))
             bad += not ok
         return 1 if bad else 0
+    if len(argv) >= 3 and argv[0] == "--fuzz":
+        return fuzz(int(argv[1]), int(argv[2]))
     if len(argv) >= 3 and argv[0] == "--spot":
         golden = json.loads(pathlib.Path(argv[1]).read_text())
         case = next(c for c in golden["cases"] if c["name"] == argv[2])

@@ -328,6 +328,61 @@
      }
     ]
    }
+  },
+  "limps": {
+   "description": "semantics profile (MC0 fix round): every position may limp or check, iso-raises add 1bb per limper, facing an all-in only fold or call, and from the 3-bet level up only fold or raise 2.2x (no flat calls, so facing = allin is visible in the counts). Exercises rule 4 of spot_v2.md section 5.3 (a limp counts the big blind, which can always check) and facing = allin for a covering all-in that keeps chips behind",
+   "tree": {
+    "kind": "rules",
+    "max_postflop_players": 2,
+    "preflop": [
+     {
+      "when": {
+       "facing": "allin"
+      },
+      "allow": [
+       "fold",
+       "call"
+      ]
+     },
+     {
+      "when": {
+       "level": 0
+      },
+      "allow": [
+       "fold",
+       "check",
+       "call",
+       "raise"
+      ],
+      "raise": [
+       "3bb+1bb/caller"
+      ]
+     },
+     {
+      "when": {
+       "level": 1
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "3x"
+      ]
+     },
+     {
+      "allow": [
+       "fold",
+       "raise"
+      ],
+      "raise": [
+       "2.2x"
+      ]
+     }
+    ]
+   }
   }
  },
  "cases": [
@@ -848,6 +903,266 @@
      "srp": 16
     },
     "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_3_100bb",
+   "profile": "limps",
+   "seats": 3,
+   "stack_bb": 100,
+   "note": "every position may limp: a second limp would make a 3-way limped pot with the big blind's free check, so it is not offered (rule 4); iso-raises stay",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 52,
+    "actions": 112,
+    "infosets": 8788,
+    "infoset_actions": 18928,
+    "fold_terminals": 36,
+    "allin_terminals": 17,
+    "allin_terminals_by_players": {
+     "2": 13,
+     "3": 4
+    },
+    "flop_roots": 8,
+    "flop_roots_by_pot_type": {
+     "limped": 2,
+     "srp": 6
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_6_100bb",
+   "profile": "limps",
+   "seats": 6,
+   "stack_bb": 100,
+   "note": "6-max with limps allowed everywhere: at most one limper plus the big blind reach a limped flop",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 773,
+    "actions": 1581,
+    "infosets": 130637,
+    "infoset_actions": 267189,
+    "fold_terminals": 216,
+    "allin_terminals": 558,
+    "allin_terminals_by_players": {
+     "2": 215,
+     "3": 203,
+     "4": 105,
+     "5": 31,
+     "6": 4
+    },
+    "flop_roots": 35,
+    "flop_roots_by_pot_type": {
+     "limped": 5,
+     "srp": 30
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_3_covering_jam",
+   "profile": "limps",
+   "seats": 3,
+   "stacks_bb": [
+    100,
+    100,
+    200
+   ],
+   "note": "the 200bb button's effective all-in (A10000) keeps chips behind: the blinds face an all-in (facing = allin), not a raise",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 52,
+    "actions": 112,
+    "infosets": 8788,
+    "infoset_actions": 18928,
+    "fold_terminals": 36,
+    "allin_terminals": 17,
+    "allin_terminals_by_players": {
+     "2": 13,
+     "3": 4
+    },
+    "flop_roots": 8,
+    "flop_roots_by_pot_type": {
+     "limped": 2,
+     "srp": 6
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_3_bb_1bb",
+   "profile": "v1",
+   "seats": 3,
+   "stacks_bb": [
+    100,
+    1,
+    100
+   ],
+   "note": "a 1bb big blind is all-in from its blind: it counts as in the pot for the cap (rule 1)",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 4,
+    "actions": 8,
+    "infosets": 676,
+    "infoset_actions": 1352,
+    "fold_terminals": 1,
+    "allin_terminals": 4,
+    "allin_terminals_by_players": {
+     "2": 3,
+     "3": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "v1_3_bb_short",
+   "profile": "v1",
+   "seats": 3,
+   "stacks_bb": [
+    100,
+    0.6,
+    100
+   ],
+   "note": "a 0.6bb big blind posts 60 chips all-in; the bet to call stays the full big blind (spot_v2.md section 5.1)",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 4,
+    "actions": 8,
+    "infosets": 676,
+    "infoset_actions": 1352,
+    "fold_terminals": 1,
+    "allin_terminals": 4,
+    "allin_terminals_by_players": {
+     "2": 3,
+     "3": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "v1_2_bb_short",
+   "profile": "v1",
+   "seats": 2,
+   "stacks_bb": [
+    0.6,
+    100
+   ],
+   "note": "HU, a 0.6bb big blind: the SB calls only what the big blind can match (60 chips)",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 1,
+    "actions": 2,
+    "infosets": 169,
+    "infoset_actions": 338,
+    "fold_terminals": 1,
+    "allin_terminals": 1,
+    "allin_terminals_by_players": {
+     "2": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "v1_6_short_co",
+   "profile": "v1",
+   "seats": 6,
+   "stacks_bb": [
+    100,
+    100,
+    100,
+    100,
+    2,
+    100
+   ],
+   "note": "a 2bb CO behind an open and a call may not call all-in: two deep stacks would play a multiway flop with a side pot (rule 6)",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 310,
+    "actions": 674,
+    "infosets": 52390,
+    "infoset_actions": 113906,
+    "fold_terminals": 81,
+    "allin_terminals": 250,
+    "allin_terminals_by_players": {
+     "2": 107,
+     "3": 83,
+     "4": 44,
+     "5": 14,
+     "6": 2
+    },
+    "flop_roots": 34,
+    "flop_roots_by_pot_type": {
+     "3bp": 11,
+     "4bp": 11,
+     "limped": 1,
+     "srp": 11
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_3_ante_allin",
+   "profile": "v1",
+   "seats": 3,
+   "stacks_bb": [
+    100,
+    100,
+    1
+   ],
+   "ante_bb": 1,
+   "ante_mode": "each",
+   "note": "a 1bb button is all-in from a 1bb ante: live, counted for the cap",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 3,
+    "actions": 6,
+    "infosets": 507,
+    "infoset_actions": 1014,
+    "fold_terminals": 0,
+    "allin_terminals": 4,
+    "allin_terminals_by_players": {
+     "2": 3,
+     "3": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "v1_3_bb_ante_short",
+   "profile": "v1",
+   "seats": 3,
+   "stacks_bb": [
+    100,
+    1.5,
+    100
+   ],
+   "ante_bb": 1,
+   "ante_mode": "bb",
+   "note": "a 1.5bb big blind posts the 1bb big-blind ante first, then 0.5bb of its blind, all-in",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 3,
+    "actions": 6,
+    "infosets": 507,
+    "infoset_actions": 1014,
+    "fold_terminals": 0,
+    "allin_terminals": 4,
+    "allin_terminals_by_players": {
+     "2": 3,
+     "3": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
    }
   }
  ]

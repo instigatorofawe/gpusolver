@@ -27,6 +27,7 @@ McSize parse_size(const std::string& expr) {
     if (suffix.size() <= tail.size() || suffix.compare(suffix.size() - tail.size(), tail.size(), tail) != 0)
       throw std::invalid_argument("bad preflop size: " + expr);
     s.per_caller_bb = std::stod(suffix.substr(0, suffix.size() - tail.size()));
+    if (!(s.per_caller_bb > 0)) throw std::invalid_argument("bad preflop size: " + expr);
     e = e.substr(0, plus);
   }
   if (e.size() > 2 && e.compare(e.size() - 2, 2, "bb") == 0) {
@@ -99,11 +100,14 @@ struct St {
   int64_t current_bet = 0, min_raise_inc = 0;
   bool allin_bet = false;
   int n() const { return int(commit.size()); }
+  // In the pot for the cap: live and entered voluntarily, or all-in (a blind or ante can do that).
+  bool counted(int q) const { return !folded[size_t(q)] && (vol[size_t(q)] || behind[size_t(q)] == 0); }
   int in_pot() const {
     int k = 0;
-    for (int q = 0; q < n(); ++q) k += !folded[q] && vol[q];
+    for (int q = 0; q < n(); ++q) k += counted(q);
     return k;
   }
+  int in_pot_after(int p) const { return in_pot() + (counted(p) ? 0 : 1); }
   int live() const {
     int k = 0;
     for (int q = 0; q < n(); ++q) k += !folded[q];
@@ -256,7 +260,8 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
     st.commit[size_t(seat)] += c;
     st.behind[size_t(seat)] -= c;
   }
-  st.current_bet = *std::max_element(st.commit.begin(), st.commit.end());
+  // A short blind is all-in for less; the bet to call stays the full big blind (spot_v2.md §5.1).
+  st.current_bet = std::max(sp.bb, *std::max_element(st.commit.begin(), st.commit.end()));
   st.min_raise_inc = sp.bb;
   st.to_act = (bb_seat + 1) % n;
 
@@ -266,6 +271,8 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
       if (q != p && !s.folded[size_t(q)]) other = std::max(other, s.commit[size_t(q)] + s.behind[size_t(q)]);
     return std::min(s.commit[size_t(p)] + s.behind[size_t(p)], other);
   };
+  // A call never puts in chips nobody can match.
+  auto call_to = [&](const St& s, int p) { return std::min(s.current_bet, eff_allin(s, p)); };
   auto matches = [&](const St& s, int p, const McRule& r) {
     if (r.level >= 0 && s.level != r.level) return false;
     if (r.level_gte >= 0 && s.level < r.level_gte) return false;
@@ -280,7 +287,7 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
       if (s.last_aggressor < 0) return false;
       if ((p > s.last_aggressor) != (r.ip_vs_aggressor == 1)) return false;
     }
-    const int after = s.in_pot() + (s.vol[size_t(p)] ? 0 : 1);
+    const int after = s.in_pot_after(p);
     if (r.in_pot_after_gte >= 0 && after < r.in_pot_after_gte) return false;
     if (r.in_pot_after_lte >= 0 && after > r.in_pot_after_lte) return false;
     if (r.limpers_gte >= 0 && s.limpers < r.limpers_gte) return false;
@@ -296,6 +303,32 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
     return true;
   };
 
+  // May the actor call or check to street bet-to `to`? Rules 4-6 of spot_v2.md §5.3 (rules_tree.py
+  // passive_ok).
+  auto passive_ok = [&](const St& s, int p, int64_t to, bool capped) {
+    if (s.level == 0 && !s.counted(p)) {
+      // Rule 4: a limp or check counts every other live seat that has matched the bet and can still check.
+      int pending = 0;
+      for (int q = 0; q < n; ++q)
+        pending += q != p && !s.folded[size_t(q)] && !s.counted(q) && s.commit[size_t(q)] >= s.current_bet;
+      if (s.in_pot_after(p) + pending > sp.max_post) return false;
+    }
+    if (!capped) return true;
+    if (s.commit[size_t(p)] + s.behind[size_t(p)] > to) {
+      // Rule 5: keeping chips needs every other live seat unable to keep chips after matching the bet.
+      for (int q = 0; q < n; ++q)
+        if (q != p && !s.folded[size_t(q)] && s.commit[size_t(q)] + s.behind[size_t(q)] > s.current_bet)
+          return false;
+      return true;
+    }
+    // Rule 6: an all-in call allows at most one other live seat that has matched the bet with chips behind.
+    int matched = 0;
+    for (int q = 0; q < n; ++q)
+      matched +=
+          q != p && !s.folded[size_t(q)] && s.behind[size_t(q)] > 0 && s.commit[size_t(q)] >= s.current_bet;
+    return matched <= 1;
+  };
+
   struct Act {
     ActionKind kind;
     int64_t to;
@@ -304,8 +337,7 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
     std::vector<Act> acts;
     const int64_t to_call = s.current_bet - s.commit[size_t(p)];
     const int64_t allin_to = eff_allin(s, p);
-    const int after = s.in_pot() + (s.vol[size_t(p)] ? 0 : 1);
-    const bool capped = after > sp.max_post;
+    const bool capped = s.in_pot_after(p) > sp.max_post;
     McRule rule;  // no matching rule: passive options only
     rule.fold = rule.check = rule.call = true;
     if (capped) {
@@ -319,15 +351,24 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
         }
     }
     const bool can_raise = s.can_raise[size_t(p)] != 0;
-    if (rule.fold && to_call > 0) acts.push_back({ActionKind::kFold, s.commit[size_t(p)]});
-    if (rule.check && to_call == 0) acts.push_back({ActionKind::kCheck, s.commit[size_t(p)]});
+    bool fold_ok = rule.fold && to_call > 0;
+    bool check_ok = rule.check && to_call == 0;
     bool call_ok = to_call > 0 && (rule.call || (rule.allin && (allin_to <= s.current_bet || !can_raise)));
-    if (call_ok && capped && s.commit[size_t(p)] + s.behind[size_t(p)] > s.current_bet) {
-      for (int q = 0; q < n; ++q)
-        if (q != p && !s.folded[size_t(q)] && s.behind[size_t(q)] > 0) call_ok = false;
+    bool allin_ok = rule.allin && can_raise && allin_to > s.current_bet;
+    const int64_t call_amount = call_to(s, p);
+    // Rules 4-6 (spot_v2.md §5.3) remove a passive action; the actor keeps fold facing a bet, else the
+    // all-in.
+    if (check_ok && !passive_ok(s, p, s.commit[size_t(p)], capped)) {
+      check_ok = false;
+      allin_ok = can_raise && allin_to > s.current_bet;
     }
-    if (call_ok)
-      acts.push_back({ActionKind::kCall, std::min(s.current_bet, s.commit[size_t(p)] + s.behind[size_t(p)])});
+    if (call_ok && !passive_ok(s, p, call_amount, capped)) {
+      call_ok = false;
+      fold_ok = true;
+    }
+    if (fold_ok) acts.push_back({ActionKind::kFold, s.commit[size_t(p)]});
+    if (check_ok) acts.push_back({ActionKind::kCheck, s.commit[size_t(p)]});
+    if (call_ok) acts.push_back({ActionKind::kCall, call_amount});
     std::vector<int64_t> raises;
     if (rule.raise && can_raise && allin_to > s.current_bet) {
       const int64_t min_to = s.current_bet + s.min_raise_inc;
@@ -341,7 +382,7 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
       std::sort(raises.begin(), raises.end());
     }
     for (int64_t t : raises) acts.push_back({ActionKind::kRaise, t});
-    if (rule.allin && can_raise && allin_to > s.current_bet) acts.push_back({ActionKind::kAllIn, allin_to});
+    if (allin_ok) acts.push_back({ActionKind::kAllIn, allin_to});
     return acts;
   };
   auto apply = [&](const St& s0, int p, const Act& a) {
@@ -366,7 +407,7 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
         s.last_aggressor = p;
         s.callers = 0;
         s.current_bet = a.to;
-        s.allin_bet = s.behind[size_t(p)] == 0;
+        s.allin_bet = a.kind == ActionKind::kAllIn;  // the effective all-in, even when it keeps chips behind
       } else if (a.kind == ActionKind::kCall) {
         ++s.callers;
         if (s.level == 0) ++s.limpers;
@@ -450,7 +491,7 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
       bool others = false;
       for (int q = 0; q < n; ++q)
         if (q != p && !s.folded[size_t(q)] && s.behind[size_t(q)] > 0) others = true;
-      if (!others && s.commit[size_t(p)] >= s.current_bet) p = -1;
+      if (!others && s.commit[size_t(p)] >= call_to(s, p)) p = -1;
     }
     if (p < 0) {
       int with_chips = 0;
@@ -461,14 +502,18 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
         ++counts_.allin_by_players[size_t(s.live())];
         return id;
       }
-      if (s.live() > sp.max_post) throw std::logic_error("multiway flop under the cap at " + nodes_[size_t(id)].path);
+      if (s.live() > sp.max_post)
+        throw std::logic_error("/tree: multiway flop root under max_postflop_players at " +
+                               nodes_[size_t(id)].path + " (internal error: spot_v2.md §5.5)");
       nodes_[size_t(id)].kind = McKind::kFlop;
       nodes_[size_t(id)].pot_type = pot_type(s.level);
       ++counts_.flop_roots;
       return id;
     }
     const std::vector<Act> acts = legal(s, p);
-    if (acts.empty()) throw std::logic_error("no legal action at " + nodes_[size_t(id)].path);
+    if (acts.empty())
+      throw std::invalid_argument("/tree/preflop: no legal action at " + nodes_[size_t(id)].path +
+                                  " (the matching rule offers nothing legal there)");
     ++counts_.decisions;
     counts_.actions += int64_t(acts.size());
     {

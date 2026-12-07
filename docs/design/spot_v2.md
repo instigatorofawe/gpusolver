@@ -79,9 +79,10 @@ A rule naming a position the seat count does not have never matches (check_spot 
 
 ## 4. Game layer
 
-- **Chips.** Every amount is a number in chip units, a multiple of `game.chip_unit` (default 1). Preflop
-  profiles use **`bb` = 100 chips** so 2.2bb, 2.25bb and 0.5bb are integers (preflop_scope.md §2.2). `bb` is
-  also the display unit of postflop-rooted spots (S3: 10).
+- **Chips.** Every amount is a number in chip units, a multiple of `game.chip_unit` (default 1). Preflop-rooted
+  spots use **integer chips** (`chip_unit` ≥ 1, integer `bb`, `sb`, ante and stacks; the schema enforces it),
+  because node-path tokens are integers; preflop profiles use **`bb` = 100 chips** so 2.2bb, 2.25bb and 0.5bb
+  are integers (preflop_scope.md §2.2). `bb` is also the display unit of postflop-rooted spots (S3: 10).
 - **Blinds** `sb` (default `bb / 2` rounded down to the chip unit) and `bb`. Straddles are deferred; they will
   be an optional list after the blinds.
 - **Antes** `ante {mode, amount}`: `each` = every seat posts `amount`; `bb` = the big blind posts it (a short
@@ -92,9 +93,10 @@ A rule naming a position the seat count does not have never matches (check_spot 
   board is raked like a showdown; postflop terminals rake the whole pot (rake.md's "starting pot + 2 ×
   matched" for HU projections). `cap_tiers {by: dealt | saw_flop, tiers: [{players_gte, cap}]}` is
   **reserved**: real low- and high-rake structures are copied later from reference solutions the user
-  supplies; their exact semantics (what is counted, how tiers combine with `cap`) are confirmed then.
-- **Ranges.** Range text as gs.spot/1 (range.hpp syntax, `:w` weights). Preflop engines aggregate to the 169
-  classes when every combo of a class has the same weight (and otherwise per combo; the engine decides).
+  supplies; their exact semantics (what is counted, how tiers combine with `cap`) are confirmed then. Tiers are
+  listed in ascending `players_gte`; the last tier whose `players_gte` is at most the count applies.
+- **Ranges.** Range text as gs.spot/1 (range.hpp syntax, `:w` weights). Preflop infosets are always the 169
+  classes; per-combo weights only change how often each combo is dealt (mccfr.md §2.2).
 - **Card removal (reference).** User decision 2026-12-07 (§9.1 #2): the reference game is the **true** game:
   every seat is dealt from one deck, folded hands are dead cards. The portfolio convention (classes
   independent, folded cards ignored) is an engine option for validation only (mccfr.md §2.3), never part of
@@ -112,12 +114,20 @@ Only one betting round is built by the rule layer: preflop. Per seat: `commit` (
 blinds count, antes do not), `behind` (chips left), `folded`, `vol` (entered voluntarily: a limp, call, raise
 or the BB checking its option; posting a blind is not), `acted` (since the last raise). Per node:
 
-- `current_bet` = the largest commitment; `to_call` = current_bet − commit[actor].
+- `current_bet` = the largest commitment, and at least the big blind: a blind shorter than its amount posts
+  what it has and is all-in, and the bet to call stays the full big blind (the usual cardroom rule; golden
+  `v1_3_bb_short`). `to_call` = current_bet − commit[actor].
+- A **call** goes to min(current_bet, the actor's effective all-in): never more than the actor has, and never
+  more than another live seat can match (heads-up against a 0.6bb all-in big blind the SB calls 60 chips;
+  golden `v1_2_bb_short`).
 - `level` = number of actions so far that raised the current bet (all-ins and incomplete raises included):
   0 unopened or limped, 1 open or iso-raise, 2 3-bet, 3 4-bet, …
-- `facing` = `allin` if the current bet was set by an all-in; else `raise` if level ≥ 1; else `limp` if some
-  seat has called the big blind; else `unopened`.
-- `in_pot` = live seats with `vol`; `in_pot_after` = in_pot + 1 if the actor is not yet in.
+- `facing` = `allin` if the current bet was set by an all-in action (`A<to>`, the actor's effective all-in,
+  also when a covering stack keeps chips behind; golden `limps_3_covering_jam`); else `raise` if level ≥ 1;
+  else `limp` if some seat has called the big blind; else `unopened`.
+- `in_pot` = live seats that entered voluntarily (`vol`) **or are all-in** (a seat all-in from posting its
+  blind or ante never acts but is live to the showdown; goldens `v1_3_bb_1bb`, `v1_3_ante_allin`);
+  `in_pot_after` = in_pot + 1 if the actor is not counted yet.
 - `callers` = calls of the current bet level since the last raise (at level 0: the limpers); `limpers` = calls
   at level 0.
 - `last_aggressor` = the seat that made the last raise; `min_raise_inc` = the last **full** raise increment
@@ -144,11 +154,30 @@ seats) / bb). An absent `when` matches every node.
    player call to a 3-way flop).
 2. Otherwise the **first rule whose `when` matches** gives `allow` and `raise`.
 3. No match: fold, check, call only (no raises, no all-in). Profiles end with a catch-all rule.
-4. **Capped non-all-in calls:** under the cap, a call that leaves the caller with chips behind is legal
-   only if afterwards no other live seat has chips behind. Otherwise a short all-in (an incomplete raise that
-   does not reopen betting) would let two deep stacks call into a multiway flop through a side pot. Example
-   (golden `v1_3_short_bb`): BTN opens, SB calls, a 3.5bb BB jams; BTN may not re-raise and may not call
-   (the SB still has chips), so BTN's only action is fold. A decision with one legal action is still a node,
+
+Rules 4-6 restrict the passive actions (call, check), capped or not as stated; together with rule 1 they
+guarantee that no flop root has more than `max_postflop_players` live seats (§5.5):
+
+4. **Passive entry at level 0:** a limp (a call at level 0, all-in or not, the SB completing included) or a
+   check by a seat not counted yet counts as in every other live seat that is not counted yet and has
+   matched the current bet, because such a seat can still check: the big blind (and the SB when sb = bb).
+   The limp or check is offered only if in_pot_after plus those seats is at most `max_postflop_players`.
+   Example (golden `limps_3_100bb`): after one limp a second limp would make a 3-way limped flop with the
+   big blind's free check, so it is not offered; an iso-raise is (in_pot_after = 2; the big blind then faces
+   a raise and the cap).
+5. **Capped calls and checks that keep chips:** under the cap, a call or check that leaves the actor with
+   chips behind is legal only if no other live seat could still have chips behind after matching the
+   current bet (commit + behind > current_bet). Otherwise a short all-in (an incomplete raise that does not
+   reopen betting) would let two deep stacks call into a multiway flop through a side pot. Example (golden
+   `v1_3_short_bb`): BTN opens, SB calls, a 3.5bb BB jams; BTN may not re-raise and may not call (the SB still
+   has chips), so BTN's only action is fold. Whether instead the *later* deep stack should be restricted is
+   open (preflop_scope.md §9.1 #15).
+6. **Capped all-in calls:** under the cap, an all-in call is legal only if at most one other live seat that
+   has already matched the current bet keeps chips behind (two would close the betting into a multiway flop
+   with a side pot; seats that still owe chips are capped themselves). Example (golden `v1_6_short_co`):
+   UTG opens, HJ calls, a 2bb CO may not call all-in.
+7. When rules 4-6 remove a call the actor may fold, and when they remove a check it may go all-in, even if
+   its rule does not list that action (the cap's options). A decision with one legal action is still a node,
    so paths stay explicit.
 
 ### 5.4 Actions offered
@@ -159,11 +188,11 @@ From `allow`, in this order, each only where legal:
 |---|---|---|
 | fold | `F` | to_call > 0 |
 | check | `X` | to_call = 0 (the BB's option) |
-| call | `C` | to_call > 0; at level 0 a limp or the SB completing. Also produced by an allowed `allin` that does not exceed the current bet, or when the actor may not raise (§5.1 reopening): the all-in *is* the call. A call for less than to_call is an all-in call |
+| call | `C` | to_call > 0; at level 0 a limp or the SB completing. Also produced by an allowed `allin` that does not exceed the current bet, or when the actor may not raise (§5.1 reopening): the all-in *is* the call. A call for less than to_call is an all-in call. Amount: §5.1 |
 | raise | `R<to>` | the actor may raise and its effective all-in exceeds the current bet; one action per size, ascending |
 | allin | `A<to>` | the actor may raise and the effective all-in exceeds the current bet (it may be an incomplete raise) |
 
-**Raise sizes** (`raise`, raise-to amounts): `Nbb` = N big blinds; `Nx` = N × current_bet; `Nc` = N chips;
+**Raise sizes** (`raise`, raise-to amounts): `Nbb` = N big blinds; `Nx` = N × current_bet; `Nc` = N chips (N > 0);
 an optional `+Mbb/caller` adds M bb per caller (e.g. `3x+1bb/caller` iso-raises). Then: round to the nearest
 multiple of `chip_unit` (halves up); below `current_bet + min_raise_inc` → the minimum raise; at or above the
 effective all-in → dropped (the all-in, if allowed, covers it); equal amounts merge. Antes never count.
@@ -174,7 +203,8 @@ effective all-in → dropped (the all-in, if allowed, covers it); equal amounts 
 - Betting closed (every live seat with chips has acted since the last raise and matched the current bet) or
   at most one live seat with chips left and it has matched: if at most one live seat has chips behind →
   **all-in terminal** with k = live seats (dealt-board showdown, side pots); else a **flop root** (k live
-  seats ≤ `max_postflop_players`; the interpreter asserts it).
+  seats ≤ `max_postflop_players`; rules 1 and 4-6 guarantee it, the interpreter and the stub assert it, and
+  check_spot reports a violation as the `/tree` diagnostic, never as an exception).
 - A flop root's **pot type** is its level: 0 `limped`, 1 `srp`, 2 `3bp`, 3 `4bp`, ≥ 4 `5bp+`.
 
 ### 5.6 Postflop and leaves
@@ -188,9 +218,9 @@ abstraction (buckets), sampling and solver parameters are engine options (mccfr.
 
 ### 5.7 Profiles in the goldens
 
-`tests/fixtures/mccfr/tree_counts.json` holds four profiles as rule lists: `pushfold` (one rule: fold or
-all-in), `v1` (preflop_scope.md §2.2: the user's first 6-max game), `v1_2sizes` and `alt` (the second golden
-profile). The `v1` list, which also is `schemas/examples/v2/6max_100bb.ispot`:
+`tests/fixtures/mccfr/tree_counts.json` holds five profiles as rule lists: `pushfold` (one rule: fold or
+all-in), `v1` (preflop_scope.md §2.2: the user's first 6-max game), `v1_2sizes`, `alt` (the second golden
+profile) and `limps` (a semantics profile: limps from every position, a `facing: allin` rule). The `v1` list, which also is `schemas/examples/v2/6max_100bb.ispot`:
 
 ```json
 [ {"when": {"facing": "unopened", "position": ["SB"]}, "allow": ["fold","call","raise"], "raise": ["3bb"]},
@@ -257,15 +287,19 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
 | `/tree/preflop/<r>/when` | a rule after an unconditional one (warning: unreachable) |
 | `/tree/preflop/<r>/raise` | `raise` sizes without `raise` in `allow` (warning) |
 | `/tree/postflop/<r>/tree/sizes/...` | a `seat` entry in a rules.postflop tree (roles only) |
-| `/tree` | a multiway flop root under `max_postflop_players` (an internal error; §5.5 asserts it) |
+| `/tree` | a multiway flop root under `max_postflop_players` (an internal error: §5.5 guarantees it cannot happen; reported as a diagnostic, never thrown) |
+| `/tree/preflop` | a decision with no legal action (the matching rule offers nothing legal there, e.g. only `check` facing a bet); the message names the path |
 | `/tree/leaf_model` | an unknown model for the engine |
 
 ## 9. gs.spotdoc/2
 
 `schemas/gs.spotdoc.v2.json`: gs.spotdoc/1 with `schema: "gs.spotdoc/2"`, `spot` a gs.spot/2 and `engine.options`
 an open object, described per engine by `EngineInfo.options_schema_json` (hu_postflop: backend, isomorphism;
-nlhe_mccfr: mccfr.md §6). Targets, solutions and ui are unchanged (`ui.view` is the ViewState string of
-node_paths.md §6).
+nlhe_mccfr: mccfr.md §6). Engine-aware defaults: an absent `engine.engine_id` is `hu_postflop` for a
+postflop-rooted spot and `nlhe_mccfr` for a preflop-rooted one, and an absent `targets.target_metric` is the
+engine's default for its primary metric (hu_postflop 0.3 % pot; nlhe_mccfr 0, never reached). `solutions[].mode`
+adds `preflop_only` (gsol_format.md §8.4). Otherwise targets, solutions and ui are unchanged (`ui.view` is the
+ViewState string of node_paths.md §6).
 
 ## 10. Files and tests
 
@@ -274,9 +308,9 @@ node_paths.md §6).
 | `schemas/gs.spot.v2.json`, `schemas/gs.spotdoc.v2.json` | the schemas |
 | `schemas/examples/v2/*.ispot` | goldens: S3 QsJh2h (HU postflop), 6-max 100bb (the user's first game), push/fold 6-max 10bb with antes, HU 100bb blueprint with config-B postflop trees by role |
 | `tests/fixtures/mccfr/tree_counts.json` | tree-count goldens (preflop_scope.md §2.3) as rule profiles × seat counts |
-| `tests/fixtures/path/preflop/*.json` | gs.pathvectors/2: every node of 5 small trees (node_paths.md §8) |
+| `tests/fixtures/path/preflop/*.json` | gs.pathvectors/2: every node of 7 small trees (node_paths.md §8) |
 | `tools/mccfr/rules_tree.py` | the reference interpreter (`--check`, `--counts`, `--paths`, `--case-paths`, `--check-paths`, `--spot`) |
-| `tools/schemas/validate_v2.py` | validates the goldens, every golden profile and path-vector spot, rejects 34 broken variants |
+| `tools/schemas/validate_v2.py` | validates the goldens, every golden profile and path-vector spot, rejects 42 broken variants |
 
 CTests: `gpusolver_schema_validate_v2` (skipped without `jsonschema`), `gpusolver_mccfr_tree_counts`,
 `gpusolver_mccfr_path_vectors`; C++ `api_mccfr_stub_tree_counts` / `_path_vectors` (the stub's C++ port of

@@ -179,6 +179,32 @@ TEST(api_mccfr_stub_rejects_other_spots) {
   CHECK_EQ(stub::McTree(stub::parse_mc_spot(doc)).counts().decisions, int64_t(522));
 }
 
+// MC0 review: limps from every position build without a multiway flop (the second limp is not offered), and
+// a profile that offers nothing legal is a spot error (kInvalidArgument), not an internal one.
+TEST(api_mccfr_stub_profile_errors) {
+  const std::string head =
+      R"({"schema":"gs.spot/2","game":{"variant":"nlhe","chip_unit":1,"bb":100,"sb":50},)"
+      R"("start":{"street":"preflop"},"seats":[{"id":"SB","stack":10000},{"id":"BB","stack":10000},)"
+      R"({"id":"BTN","stack":10000}],)";
+  // Every seat may limp or check: the second limp is not offered (spot_v2.md §5.3 rule 4).
+  const stub::McTree limps(stub::parse_mc_spot(
+      head +
+      R"("tree":{"kind":"rules","preflop":[{"when":{"level":0},"allow":["fold","call","check","raise"],)"
+      R"("raise":["3bb"]},{"allow":["fold","call","allin"]}]}})"));
+  CHECK(limps.counts().flop_roots > 0);
+  Status st;
+  CHECK(limps.walk("C/C", st).empty());  // BTN limps; the SB may not complete into a 3-way limped pot
+  CHECK(st.code == Code::kNotFound);
+  // Only `check` everywhere: facing the blinds nothing is legal.
+  bool profile_error = false;
+  try {
+    const stub::McTree t(stub::parse_mc_spot(head + R"("tree":{"kind":"rules","preflop":[{"allow":["check"]}]}})"));
+  } catch (const std::invalid_argument& e) {
+    profile_error = std::string(e.what()).rfind("/tree/preflop:", 0) == 0;
+  }
+  CHECK(profile_error);
+}
+
 // The facade over the stub: an N-seat preflop engine (C1 addendum, mccfr.md §7).
 TEST(api_mccfr_stub_facade) {
   CHECK_EQ(engines().size(), size_t(1));  // the stub is not listed (MC6 lists nlhe_mccfr)
