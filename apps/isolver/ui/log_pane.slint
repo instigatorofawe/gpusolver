@@ -9,7 +9,7 @@ import { Border, Ink, Radius, Space, Stroke, Surface, Type, Caption } from "toke
 
 export component LogPane inherits Rectangle {
     in property <[string]> lines;
-    in property <string> title: "Log";
+    in property <string> title: "Log";  // "" = no title row
     callback copy-log();
     callback copy-last();
     callback clear-log();
@@ -45,7 +45,7 @@ export component LogPane inherits Rectangle {
         VerticalLayout {
             padding: Space.xs;
             spacing: Space.xxs;
-            Caption { text: title; }
+            if title != "": Caption { text: title; }  // no title row when the owner gives none (the tree tab's log)
             Rectangle {
                 vertical-stretch: 1;
                 clip: true;

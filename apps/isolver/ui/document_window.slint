@@ -1,7 +1,8 @@
 // The document window (gui.md §2.2, R3.3: one window per document). L1 shell (gui.md §2.1 "Window chrome", decisions of
 // 2026-12-07): the §2.12 menu bar (native NSMenu on macOS, drawn by Slint in the window elsewhere), a tab strip under
 // the title bar with Browser first (chrome/tab_strip.slint, ⌘1 Browser / ⌘2 tree building), the stale-tree bar, the
-// tabs, the log / console pane and a status bar with the engine, messages, the solve readout and compact Go / Stop
+// tabs, the Browser's bottom log pane (only while its dock is hidden; the tree-building tab shows the log in its
+// right column, L3) and a status bar with the engine, messages, the solve readout and compact Go / Stop
 // (chrome/status_bar.slint). There is no toolbar: Build Tree / Go / Stop live on the tree-building tab, in the Tree and
 // Solver menus (⌘B, ⌘R, ⌘.) and, Go / Stop, in the status bar.
 //
@@ -162,13 +163,15 @@ export component DocumentWindow inherits Window {
     out property <length> profile-width: status.profile-width;
     out property <length> profile-height: status.profile-height;
     out property <color> chrome-base: Surface.base;      // the gate compares the chrome's pixels with it
-    out property <length> log-x: log.absolute-position.x;
-    out property <length> log-y: log.absolute-position.y;
-    out property <length> log-width: log.width;
-    out property <length> log-height: log.height;
-    out property <length> log-scroll-y: log.scroll-y;
-    out property <length> log-content-height: log.scroll-height;
-    out property <length> log-visible-height: log.scroll-visible;
+    // The tree-building tab's log (its right column).
+    out property <length> log-x: tree.log-x;
+    out property <length> log-y: tree.log-y;
+    out property <length> log-width: tree.log-width;
+    out property <length> log-height: tree.log-height;
+    out property <length> log-scroll-y: tree.log-scroll-y;
+    out property <length> log-content-height: tree.log-content-height;
+    out property <length> log-visible-height: tree.log-visible-height;
+    out property <length> bottom-log-height: bottom-log.height;  // the window's own pane (0 on the tree tab)
     out property <bool> browser-keys-focused: browser.keys-focused;
     out property <length> summary-x: browser.summary-x;
     out property <length> summary-y: browser.summary-y;
@@ -455,11 +458,11 @@ export component DocumentWindow inherits Window {
                 }
             }
         }
-        // ---- Log / console pane (Solver ▸ Show Log)
-        // Hidden in the browser while its dock shows the same log.
-        log := LogPane {
-            height: show-log && !(tab == 1 && show-dock) ? 150px : 0px;
-            visible: show-log && !(tab == 1 && show-dock);
+        // ---- Log / console pane (Solver ▸ Show Log): the Browser's, while its dock (which has the same log) is
+        // hidden. The tree-building tab has the log in its right column (L3), so this pane is never shown there.
+        bottom-log := LogPane {
+            height: show-log && tab == 1 && !show-dock ? 150px : 0px;
+            visible: show-log && tab == 1 && !show-dock;
             lines: log-lines;
             scroll-tick: root.log-scroll-tick;
             copy-log => { root.copy-log(); }

@@ -248,6 +248,14 @@ export component TreeTab inherits Rectangle {
     in property <string> tip-go;
     in property <string> tip-stop;
     callback command(string);
+    // The log's geometry and scroll position (window coordinates; the gate's log checks).
+    out property <length> log-x: tab-log.absolute-position.x;
+    out property <length> log-y: tab-log.absolute-position.y;
+    out property <length> log-width: tab-log.width;
+    out property <length> log-height: tab-log.height;
+    out property <length> log-scroll-y: tab-log.scroll-y;
+    out property <length> log-content-height: tab-log.scroll-height;
+    out property <length> log-visible-height: tab-log.scroll-visible;
     // The overlays' geometry for the gate (tree_overlays.slint; logical px): 0 the range sheet (16 values),
     // 16 the board picker (8), 24 the Ranges list (5), 29 the range name sheet (4). The tab's own controls
     // report through TreeState.control-probes / field-probes (TreeProbeSlot).
@@ -803,7 +811,7 @@ export component TreeTab inherits Rectangle {
                     LinkButton { text: "Clear log"; slot: 35; clicked => { TreeState.clear-log(); } }
                     LinkButton { text: "Copy"; tip: "Copy the whole log"; slot: 36; clicked => { TreeState.copy-log(); } }
                 }
-                LogPane {
+                tab-log := LogPane {
                     vertical-stretch: 1;
                     min-height: Size.control-h * 5;
                     title: "";

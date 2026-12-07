@@ -301,8 +301,16 @@ void Gate::build_steps() {
       auto& w = *A->window();
       const float y = w.get_log_scroll_y(), h = w.get_log_content_height(), v = w.get_log_visible_height();
       record("log-pane", w.get_log_lines()->row_count() > 5 && h > v && std::abs(y - (v - h)) < 1.5f,
-             std::to_string(w.get_log_lines()->row_count()) + " job log lines, scrolled to the newest (offset " +
-                 std::to_string(int(y)) + " of " + std::to_string(int(v - h)) + ")");
+             std::to_string(w.get_log_lines()->row_count()) + " job log lines in the tab's log, scrolled to the "
+                 "newest (offset " + std::to_string(int(y)) + " of " + std::to_string(int(v - h)) + ")");
+      // L3 + L1: the log lives in the tab's right column; the window's bottom pane is not shown on this tab.
+      const float width = float(win(A).size().width) / win(A).scale_factor();
+      record("log-pane-place",
+             w.get_bottom_log_height() < 0.5f && w.get_log_x() > 0.6f * width && w.get_log_height() >= 100.0f &&
+                 w.get_log_y() + w.get_log_height() <= w.get_status_y() + 0.5f,
+             "tab log at x " + std::to_string(int(w.get_log_x())) + " of " + std::to_string(int(width)) + ", " +
+                 std::to_string(int(w.get_log_height())) + " px high, above the status bar; window's bottom pane " +
+                 std::to_string(int(w.get_bottom_log_height())) + " px");
     }
     shot(win(A), "s1_tree_tab.png");
     events.clear();
@@ -1071,16 +1079,15 @@ void Gate::build_steps() {
   // ---- end S2 U4b ----------------------------------------------------------------------------------------
 #ifndef __APPLE__
   add("context-menu-tab", [this] {
-    A->command("view.tab.tree");  // the bottom log pane (the browser tab shows the log in its dock instead)
+    A->command("view.tab.tree");  // the tab's log (right column)
     return true;
   });
   add("context-menu", [this] {
     events.clear();
     auto& w = *A->window();
-    // The tabs do not add their minimum heights to the window's: the log pane gets its full height.
-    record(
-        "log-pane-height", std::abs(w.get_log_height() - 150.0f) < 1.0f,
-        "Tree tab, log shown: the log pane is " + std::to_string(int(w.get_log_height())) + " px high (150)");
+    record("log-pane-height", w.get_log_height() >= 100.0f && w.get_bottom_log_height() < 0.5f,
+           "Tree tab: its log is " + std::to_string(int(w.get_log_height())) +
+               " px high, the window's bottom pane " + std::to_string(int(w.get_bottom_log_height())) + " px");
     click(win(A), w.get_log_x() + 60, w.get_log_y() + 40, slint::PointerEventButton::Right);
     return true;
   });
@@ -1092,7 +1099,7 @@ void Gate::build_steps() {
   });
   add("context-menu-check", [this] {
     record("context-menu", saw_prefix("copied:"),
-           "right click on the log pane -> ContextMenuArea menu -> click 'Copy Log' -> copy-log callback");
+           "right click on the tree tab's log -> ContextMenuArea menu -> click 'Copy Log' -> copy-log callback");
     A->window()->invoke_copy_to_clipboard(slint::SharedString(saved_clipboard));
     A->command("view.tab.browser");
     return true;

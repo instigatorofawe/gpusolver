@@ -234,8 +234,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   add("u3-layout", [=] {
     if (!alive()) return true;
     if (waited() < 2) return false;
-    if (st->T->workspace()->panels().log) st->T->command("solver.show_log");  // room for the editor
-    return true;
+    return true;  // (the window's bottom log pane no longer shows on this tab: nothing to make room for)
   });
   // ---- ⌘Z / Ctrl+Z in the range editor sheet while the document has nothing to undo: the Edit menu's
   // Undo is the sheet's (enabled, "Undo Invert"), and the shortcut reaches it.
