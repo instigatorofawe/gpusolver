@@ -667,9 +667,9 @@ FieldCheck SpotSetup::check(std::string_view field, const std::string& text) con
       }
       c.tip = "Engine form: " + p.normalized;
       if (pio && raise && t.find('c') != std::string::npos)
-        c.tip += "\nPio's `c` on a raise is read as chips added over the call (engine Nc); see gui.md §2.14 item 12";
+        c.tip += "\nOn a raise, Nc means N chips added over the call";
       if (pio)
-        c.tip += "\nPio syntax: 33 = 33% pot, 20c chips, 3x raise multiple, e geometric, a all-in";
+        c.tip += "\nSizes: 33 = 33% of the pot, 20c = 20 chips, 3x = three times the bet, e = geometric, a = all-in";
       return c;
     }
     case K::kAccuracy: {
