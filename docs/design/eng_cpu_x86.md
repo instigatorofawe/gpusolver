@@ -205,7 +205,17 @@ Unchanged: the CPU does the upper streets and ~10% of the river boards and waits
 
 ### 6.3 Mac (NEON), S3 QsJh2d `cpu`, 12 threads
 
-PENDING
+The push change is shared code, so the Mac was checked. The Mac was busy with other packages (a VM at ~400%
+CPU); the first pair (main 82.8, branch 112.6 ms/it) started below load 4 but ran at load 7.7–8.0 and is
+discarded as disturbed. The repeat waited for a 1-minute load below 3 and a 5-minute load below 4, branch first:
+
+| | load at start (1 / 5 min) | ms / it | 1% | 0.5% | 0.3% | w 0.3% | BR ms / call |
+|---|---|---:|---:|---:|---:|---:|---:|
+| branch | 1.50 / 3.86 | **69.92** | 5.41 | 7.98 | 11.89 | 15.69 | 43.68 |
+| main | 2.85 / 3.99 | 70.94 | 5.48 | 8.10 | 12.06 | 15.92 | 44.41 |
+
+**The NEON path is not slower** (−1.4%, within what a shared machine resolves; the same iterations and the same
+`BITS` line on both, `arena=0e32f05283a6df66`). PLAN §0's quiet-machine figure is 68.5 ms/it.
 
 ## 7. Correctness
 
@@ -216,7 +226,8 @@ PENDING
 * **Tests:** box `build-br` ctest 24/24 without the `cuda` label and `gpusolver_cuda_tests` (RTX 5070) passed
   (`gpusolver_schema_validate` skipped, as on main: no `jsonschema`); the suite includes
   `solver_cpu_bitwise_independent_of_simd_width` and the RefSolver / pfs reference comparisons at every width.
-  Mac ctest 24/24 (same skip). Linux arm64 (Docker `gpusolver-dev:24.04`): see §6.3.
+  Mac ctest 24/24 (same skip). Linux arm64 (Docker `gpusolver-dev:24.04`, read-only mount, container-local
+  Makefiles build, preset `linux-clang`): ctest 24/24 (same skip).
 * **Phase timers:** with the macro off, solver_cpu.cpp's object code is identical to main's (Mac disassembly).
 
 ## 8. Open issues and levers
