@@ -93,10 +93,9 @@ Data colours (action presets, heat ramps, suits) stay in C++ (`src/app/palette.c
 | `GridColors.pinned` | `Accent.base` | `Accent.base` | pinned cell outline |
 | `GridColors.multi-select` | `#FFFF00` @ 25% | `#2AD4C8` | multi-selection / node-lock highlight |
 | `GridColors.taken` | `#FFFF00` | `#FFD54A` | taken action highlight in line view |
-| `ChartColors.series` (U7) | `[series-blue, series-blue-ev, series-orange, series-orange-ev, series-purple, series-purple-ev]` | the `-dark` tones in the same order | the graph's curves and markers: index = seat × 2 + (EV ? 1 : 0) (`gs::app::GraphSeries::tone`, reduced modulo the length for more seats); the legend's text |
+| `ChartColors.series` (U7) | `[series-blue, series-blue-ev, series-orange, series-orange-ev, series-purple, series-purple-ev]` | the `-dark` tones in the same order | the graph's curves and markers: index = seat × 2 + (EV ? 1 : 0) (`gs::app::GraphSeries::tone`, reduced modulo the length for more seats); the legend's swatches (its text is `Ink.primary`) |
 | `ChartColors.highlight` (U7) | `#000000` | `#FFFFFF` | the graph's markers of the hovered Range Explorer row (the reference product's cream would vanish on the light plot) |
 | `ChartColors.track` / `ChartColors.bar` (U7) | `#D5D5D5` / `#9A9A9A` | `#4A4A4A` / `#7A7A7A` | the graph's grid lines / the explorer's grey bars (seats that do not act) |
-| `ChartColors.axis` (U7) | `Border.control` | `Border.control` | reserved for axis lines |
 | `ChartColors.pick-in` / `ChartColors.pick-out` (U7) | `#1F8A3A` / `#C42B1C` | `#5FD47A` / `#FF8A80` | the outline of a selected / excluded explorer row (reuse `green-700` / `green-300`, `red-600` / `red-300`) |
 | `CardColors.face` / `CardColors.dead` | `#FFFFFF` / `#ADADAD` | `#ECECEC` / `#3A3A3A` | card picker / board slots |
 | `Radius.control` / `Radius.panel` / `Radius.chip` | `2px` / `0px` / `2px` | `4px` / `6px` / `3px` | the light chrome is square |

@@ -1,4 +1,4 @@
-// U7: the Range Explorer, the right column's first tab (docs/design/ui_u7.md §2). The node's ranges in groups
+// U7: the Range Explorer, the right column's first tab (docs/design/ui_u7.md §1.2). The node's ranges in groups
 // of rows (made hands strongest first, draws, equity and EV buckets, the user's groups); with two seats each
 // row is two-sided (the first seat's bar grows to the left, the second's to the right, the row's name between
 // the amounts), with another seat count a list (one line per seat). The acting seat's bar is split into the
@@ -7,7 +7,7 @@
 // Under the list: the filtered totals, the expression field (applies while it parses; an error keeps the last
 // good filter and marks the field), Copy, Customize… and the syntax help. Everything is display-ready
 // (gs::app::range_explorer, filter_set.hpp) through ViewsBridge; clicks go back as commands. On the design
-// tokens (ChartColors, ux_tokens.md §U7).
+// tokens (ChartColors, ux_tokens.md §2.1-2.2).
 import { ScrollView, LineEdit, TextEdit } from "std-widgets.slint";
 import {
     Surface, Ink, Border, ChartColors, Status, Radius, Size, Space, Stroke, Type, Caption, Body, Tone
@@ -51,6 +51,8 @@ export component RangeExplorerPanel inherits Rectangle {
     // The row under the pointer (the hover preview), "" none.
     in-out property <string> hovered-row;
     out property <bool> field-focused: field.has-focus;
+    // The filter syntax help under the field ("?").
+    in-out property <bool> help-open;
 
     private property <bool> two-sided: ViewsBridge.explorer-seats.length == 2;
     private property <length> amount-w: Size.control-h * 1.75;
@@ -84,7 +86,7 @@ export component RangeExplorerPanel inherits Rectangle {
                 toggled => { root.run("explorer.full_bars"); }
             }
             ShowBox {
-                text: "%";
+                text: "c / %";
                 checked: ViewsBridge.explorer-percent;
                 toggled => { root.run("explorer.percent"); }
             }
@@ -113,6 +115,7 @@ export component RangeExplorerPanel inherits Rectangle {
                 VerticalLayout {
                     alignment: start;
                     spacing: Space.none;
+                    padding-right: Space.lg;  // the ScrollView's bar (thumb and edge) draws over the content
                     for r[i] in ViewsBridge.explorer-rows: VerticalLayout {
                         spacing: Space.none;
                         if r.group-title != "": SectionCaption {
@@ -270,13 +273,29 @@ export component RangeExplorerPanel inherits Rectangle {
             }
             SmallButton {
                 text: "?";
-                tip: ViewsBridge.filter-help;
+                tip: root.help-open ? "" : "Filter syntax (click to show or hide)";
+                slot: 196;
+                clicked => { root.help-open = !root.help-open; }
             }
         }
         if ViewsBridge.filter-error != "": Caption {
             text: ViewsBridge.filter-error;
             tone: Tone.danger;
             overflow: elide;
+        }
+        if root.help-open: Rectangle {
+            background: Surface.sunken;
+            border-radius: Radius.control;
+            accessible-role: AccessibleRole.text;
+            accessible-label: ViewsBridge.filter-help;
+            VerticalLayout {
+                padding: Space.xs;
+                Caption {
+                    text: ViewsBridge.filter-help;
+                    tone: Tone.primary;
+                    wrap: word-wrap;
+                }
+            }
         }
     }
     // A click or a navigation replaced the filter: show its expression unless the user is typing.

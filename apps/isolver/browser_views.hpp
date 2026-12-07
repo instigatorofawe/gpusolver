@@ -64,8 +64,8 @@ enum : int {
   kExplorer = 165, kExplorerClear = 166, kFilterField = 167, kExplorerCopy = 168, kExplorerCustomize = 169,
   kExplorerRow0 = 170,  // + i: the list's rows (the first kExplorerRowProbes)
   kExplorerRowProbes = 24,
-  kCustomizeCancel = 194, kCustomizeOk = 195,
-  kCount = 196,
+  kCustomizeCancel = 194, kCustomizeOk = 195, kFilterHelp = 196,
+  kCount = 197,
   kTileLineProbes = 8,  // ViewsBridge.tile-fits: tile i, line k at i * kTileLineProbes + k
 };
 static_assert(kSeat0 + kSeatButtons * kSeatProbeSeats <= kOption0, "seat probe slots overlap the options'");

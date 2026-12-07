@@ -1,13 +1,13 @@
-// U7 DistributionGraph: the graph in the Browser's middle column (docs/design/ui_u7.md §1). Per shown seat and
+// U7 DistributionGraph: the graph in the Browser's middle column (docs/design/ui_u7.md §1.2). Per shown seat and
 // metric a sorted-value curve of the seat's range (x = position in the range by matchup weight, 0-100; y =
 // equity in %, or EV in % of the pot), its combos as round markers; the legend above (the seats' values in the
 // current units, the combos and EQR in the tooltip), the show boxes on the right. Every path, tick and text is
 // gs::app::range_graph() (range_graph.hpp); this file only draws them. The paths live in a viewbox of
 // view-width x 100 that has the plot's aspect ratio (a Path keeps the viewbox's aspect): the plot reports its
-// size (`resized`) and the app core recomputes. On the design tokens (ChartColors, ux_tokens.md §U7).
+// size (`resized`) and the app core recomputes. On the design tokens (ChartColors, ux_tokens.md §2.1-2.2).
 import { CheckBox } from "std-widgets.slint";
 import {
-    Surface, Border, ChartColors, Space, Size, Stroke, Type, Caption, Tone
+    Surface, Border, ChartColors, Radius, Space, Size, Stroke, Type, Caption, Tone
 } from "../tokens/tokens.slint";
 
 export struct GraphSeriesData {
@@ -71,13 +71,27 @@ export component DistributionGraph inherits Rectangle {
             spacing: Space.xxs;
             HorizontalLayout {
                 spacing: Space.sm;
+                // A series' colour is its swatch; the text stays in the ink colour (the light EV tones are
+                // below 3:1 on the light plot).
                 for l in root.legend: Rectangle {
-                    min-width: legend-text.preferred-width;
-                    legend-text := Caption {
-                        text: l.text;
-                        color: ChartColors.series[l.tone];
-                        font-weight: Type.semibold;
-                        vertical-alignment: center;
+                    min-width: legend-row.preferred-width;
+                    legend-row := HorizontalLayout {
+                        spacing: Space.xxs;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: Space.sm;
+                                height: Space.sm;
+                                border-radius: Radius.chip;
+                                background: ChartColors.series[l.tone];
+                            }
+                        }
+                        Caption {
+                            text: l.text;
+                            tone: Tone.primary;
+                            font-weight: Type.semibold;
+                            vertical-alignment: center;
+                        }
                     }
                     if l.tip != "": Tooltip { text: @markdown("\{l.tip}"); }
                 }
