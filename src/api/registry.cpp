@@ -114,12 +114,13 @@ Status read_sol_header(const std::string& file, SolHeader& out) {
   return {};
 }
 
-namespace {
 // Header-only files written by the W0 stub backend ("stub": true, no sections) open on the stub; every other
 // gs.sol/1 file goes through the real loader (E7a).
-bool stub_file(const SolHeader& h) {
+bool is_stub_file(const SolHeader& h) {
   return json_raw_value(h.header_json, "stub") == "true" || json_raw_value(h.header_json, "sections") == "[]";
 }
+namespace {
+bool stub_file(const SolHeader& h) { return is_stub_file(h); }
 }  // namespace
 
 std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out) {
@@ -148,7 +149,9 @@ uint64_t open_bytes_estimate(const SolHeader& h) {
 
 EngineInfoVec engines() noexcept {
   try {
-    return {spot::hu_engine_info()};
+    EngineInfo e = spot::hu_engine_info();
+    e.caps.runouts = true;  // E9: Solution::runouts (src/api/v02_queries.cpp)
+    return {e};
   } catch (...) {
     return {};
   }

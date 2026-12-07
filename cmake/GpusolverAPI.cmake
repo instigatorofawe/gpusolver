@@ -40,7 +40,8 @@ include(GpusolverGpuLimits)  # src/spot's GPU limits per device, hybrid predicti
 
 # E3 navigation (src/nav) and E7a gs.sol/1 reader / writer + loaded solutions (src/gsol).
 add_library(gpusolver_nav STATIC
-  src/nav/navigator.cpp)
+  src/nav/navigator.cpp
+  src/nav/outline.cpp)
 target_include_directories(gpusolver_nav PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(gpusolver_nav PUBLIC gpusolver_core PRIVATE gpusolver_options)
 
@@ -80,6 +81,7 @@ add_library(gpusolver_api STATIC
   src/api/registry.cpp
   src/api/spot_api.cpp
   src/api/threads.cpp
+  src/api/v02_queries.cpp
   src/api/stub/stub_backend.cpp
   src/api/stub/stub_game.cpp)
 target_link_libraries(gpusolver_api

@@ -22,9 +22,13 @@ JSON. They lived in `apps/mac/Fixtures` until the SwiftUI app was removed (2026-
 | `v02_outline_root_d3.json` | `TreeOutline` | v0.2 seed: the template outline from the root, 3 levels (`D*` chance steps) |
 | `v02_nav_line_freq_X_B18_C_D8d_X.json` | `NavResult` | v0.2 seed: `kLineFreq`, `line_freq` on every header |
 
-The `v02_*` seeds are **composed** from v0.1 queries on the stub (`tools/dump_fixtures/compose_v02.cpp`: one
-`navigate` per card or line node), in the shapes E9's `runouts()`, `outline()` and `kLineFreq` must return
-(gui_contracts.md §4.3–§4.4). Since W1 every header carries `line_freq` (-1 = not computed). Related
+The `v02_*` seeds were **composed** by W1 from v0.1 queries on the stub (`tools/dump_fixtures/compose_v02.cpp`:
+one `navigate` per card or line node), in the shapes E9's `runouts()`, `outline()` and `kLineFreq` return
+(gui_contracts.md §4.3–§4.4). Since E9, `dump_fixtures` writes them from `Solution::runouts`, `outline` and
+`navigate(kLineFreq)` and they are byte-identical to the compositions (`dump_fixtures --composed DIR` still
+writes the compositions; `tests/api/test_api_e9.cpp` compares the two on the stub and the real engine).
+`engines.json` has `caps.runouts: true` since E9. Since W1 every header carries `line_freq` (-1 = not
+computed). Related
 hand-written v0.2 fixtures: `tests/fixtures/categories/vectors.json` (E6's board suite) and
 `tests/fixtures/store/` (the Store's JSON, validated against `schemas/gs.store.v1.json`).
 

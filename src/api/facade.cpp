@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "api/internal.hpp"
+#include "api/v02_queries.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "session/job_core.hpp"
 #include "session/query_queue.hpp"
@@ -48,6 +49,7 @@ struct Job::Impl {
   std::mutex mu;
   Solution* live = nullptr;  // cached live Solution of generation live_gen (holds one reference)
   uint64_t live_gen = 0;
+  std::string engine_id;
 };
 
 struct Solution::Impl {
@@ -60,6 +62,11 @@ struct Solution::Impl {
   session::QueryQueue queue;
   std::string spot, provenance;
   Capabilities caps;
+  // E9 outlines: true when the spot's own template tree is the solve's tree (the HU engine, live or loaded),
+  // so outline() reads it without the worker; false for the W0 stub (composed through the backend).
+  bool spot_tree_outline = false;
+  std::mutex tree_mu;
+  std::shared_ptr<const detail::SpotTree> tree;  // built on the first outline()
 
   Code run(uint64_t epoch, const std::function<void(session::SolveBackend&)>& fn) noexcept {
     if (core) return core->query(generation, epoch, fn);
@@ -82,6 +89,7 @@ Job* job_create(const std::string& engine_id, Status& out) noexcept {
     if (!core) return nullptr;
     Job* j = new Job();
     j->impl_->core = std::move(core);
+    j->impl_->engine_id = engine_id;
     return j;
   } catch (const std::bad_alloc&) {
     out = {Code::kOutOfMemory, "out of memory", ""};
@@ -125,6 +133,7 @@ Solution* Job::solution() noexcept {
       Solution* s = new Solution();
       s->impl_->core = impl_->core;
       s->impl_->generation = gen;
+      s->impl_->spot_tree_outline = impl_->engine_id == "hu_postflop";
       impl_->live = s;
       impl_->live_gen = gen;
     }
@@ -167,13 +176,19 @@ std::string Solution::provenance_json() const noexcept {
   }
 }
 Capabilities Solution::capabilities() const noexcept {
-  return impl_->core ? impl_->core->capabilities() : impl_->caps;
+  Capabilities c = impl_->core ? impl_->core->capabilities() : impl_->caps;
+  c.runouts = true;  // E9: runouts() works over every backend (v02_queries.cpp)
+  return c;
 }
 
 NavResult Solution::navigate(const NodeQuery& q) noexcept {
   NavResult r;
   try {
-    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) { r = b.navigate(q); });
+    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) {
+      r = b.navigate(q);
+      // E9: line_freq for a backend that does not compute it (the HU navigator does), same round trip.
+      if ((q.fields & kLineFreq) && r.status.ok() && r.node.header.line_freq < 0) detail::fill_line_freq(b, q.path, r);
+    });
     if (c != Code::kOk) r = NavResult{{c, code_message(c), q.path}, {}, {}};
     r.node.status = r.status;
   } catch (...) {
@@ -196,7 +211,10 @@ LineResult Solution::line(const std::string& path) noexcept {
 NodeView Solution::node(const NodeQuery& q) noexcept {
   NodeView r;
   try {
-    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) { r = b.node(q); });
+    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) {
+      r = b.node(q);
+      if ((q.fields & kLineFreq) && r.status.ok() && r.header.line_freq < 0) detail::fill_line_freq(b, q.path, r);
+    });
     if (c != Code::kOk) {
       r = NodeView{};
       r.status = {c, code_message(c), q.path};
@@ -234,41 +252,107 @@ RunoutReport Solution::runouts(const std::string& path_template, uint32_t fields
   return runouts(q);
 }
 
-// W1 contract stub: E9 answers through the worker (one round trip, the watermark as navigate).
+// E9 (gui_contracts.md §4.3): one worker round trip (live and running: at the next batch boundary), composed
+// from the backend's own queries (v02_queries.cpp); the watermark is checked before and between cards.
 RunoutReport Solution::runouts(const RunoutQuery& q) noexcept {
   RunoutReport r;
   try {
     r.template_path = q.path_template;
-    if (q.epoch != 0 && q.epoch < cancel_watermark()) {
+    auto cancelled = [&]() noexcept { return q.epoch != 0 && q.epoch < cancel_watermark(); };
+    if (cancelled()) {
       r.status = {Code::kCancelled, code_message(Code::kCancelled), q.path_template};
       return r;
     }
-    r.status = {Code::kUnsupported, "runout reports are v0.2 (E9)", ""};
+    Status err;
+    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) {
+      try {
+        r = detail::runout_report(b, q, cancelled);
+      } catch (const std::bad_alloc&) {
+        err = {Code::kOutOfMemory, "out of memory", q.path_template};
+      } catch (const std::exception& e) {
+        err = {Code::kInternal, e.what(), q.path_template};
+      }
+    });
+    if (c != Code::kOk) err = {c, code_message(c), q.path_template};
+    if (!err.ok()) {
+      r = RunoutReport{};
+      r.template_path = q.path_template;
+      r.status = std::move(err);
+    }
+  } catch (const std::bad_alloc&) {
+    r = RunoutReport{};
+    r.status = {Code::kOutOfMemory, "out of memory", ""};
   } catch (...) {
-    r.status.code = Code::kInternal;
+    r = RunoutReport{};
+    r.status = {Code::kInternal, "runouts failed", ""};
   }
   return r;
 }
 
 namespace {
-TreeOutline unsupported_outline(const std::string& from_path) noexcept {
+TreeOutline failed_outline(const std::string& from_path, Status st) noexcept {
   TreeOutline r;
-  r.status.code = Code::kUnsupported;
+  r.status.code = st.code;
   try {
+    r.status = std::move(st);
     r.from_path = from_path;
-    r.status.message = "tree outline is v0.2 (E9)";
   } catch (...) {
   }
   return r;
 }
 }  // namespace
 
-TreeOutline Solution::outline(const std::string& from_path, int32_t) noexcept {
-  return unsupported_outline(from_path);
+// E9 (gui_contracts.md §4.4): the HU engine's outline is the spot's template tree, read on the caller's thread
+// (no worker round trip, so it never waits for a batch); the stub's is composed through its backend.
+TreeOutline Solution::outline(const std::string& from_path, int32_t depth) noexcept {
+  try {
+    if (!impl_->spot_tree_outline) {
+      TreeOutline r;
+      const Code c = impl_->run(0, [&](session::SolveBackend& b) { r = detail::compose_outline(b, from_path, depth); });
+      if (c != Code::kOk) return failed_outline(from_path, {c, code_message(c), from_path});
+      return r;
+    }
+    auto live_ok = [&] {
+      return !impl_->core ||
+             (impl_->core->generation() == impl_->generation && session::solution_available(impl_->core->state()));
+    };
+    std::shared_ptr<const detail::SpotTree> t;
+    {
+      std::lock_guard lk(impl_->tree_mu);
+      if (!impl_->tree) {
+        if (!live_ok()) return failed_outline(from_path, {Code::kStale, code_message(Code::kStale), from_path});
+        Status st;
+        impl_->tree = detail::spot_tree(spot_json(), st);
+        if (!impl_->tree) return failed_outline(from_path, st);
+      }
+      t = impl_->tree;
+    }
+    if (!live_ok()) return failed_outline(from_path, {Code::kStale, code_message(Code::kStale), from_path});
+    return t->nav->outline(from_path, depth);
+  } catch (const std::bad_alloc&) {
+    return failed_outline(from_path, {Code::kOutOfMemory, "out of memory", ""});
+  } catch (const std::exception& e) {
+    return failed_outline(from_path, {Code::kInternal, e.what(), ""});
+  } catch (...) {
+    return failed_outline(from_path, {Code::kInternal, "outline failed", ""});
+  }
 }
 
-TreeOutline spot_outline(const std::string&, const std::string& from_path, int32_t) noexcept {
-  return unsupported_outline(from_path);
+TreeOutline spot_outline(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept {
+  try {
+    Status st;
+    const std::shared_ptr<const detail::SpotTree> t = detail::spot_tree(spot_json, st);
+    if (!t) return failed_outline(from_path, st);
+    return t->nav->outline(from_path, depth);
+  } catch (const std::bad_alloc&) {
+    return failed_outline(from_path, {Code::kOutOfMemory, "out of memory", ""});
+  } catch (const std::invalid_argument& e) {
+    return failed_outline(from_path, {Code::kInvalidArgument, e.what(), ""});
+  } catch (const std::exception& e) {
+    return failed_outline(from_path, {Code::kInternal, e.what(), ""});
+  } catch (...) {
+    return failed_outline(from_path, {Code::kInternal, "spot_outline failed", ""});
+  }
 }
 
 std::string Solution::canonical_path(const std::string& any_form, Status& out) noexcept {
@@ -319,6 +403,7 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     s->impl_->caps.resumable = false;  // Standard files cannot be continued (gui.md §2.2)
     s->impl_->backend = std::move(backend);
     s->impl_->queue.set_inline(true);
+    s->impl_->spot_tree_outline = !detail::is_stub_file(h);
     return s;
   } catch (const std::bad_alloc&) {
     out = {Code::kOutOfMemory, "out of memory opening " + file, ""};
