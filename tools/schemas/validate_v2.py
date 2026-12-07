@@ -96,6 +96,14 @@ bad = [
     (SIX, ["tree", "preflop", 0, "raise"], ["2.5"]),   # a unit is required
     (SIX, ["tree", "preflop", 0, "raise"], ["33%"]),
     (SIX, ["tree", "preflop", 0, "raise"], ["3x+1bb"]),
+    (SIX, ["tree", "preflop", 0, "raise"], ["0bb"]),     # sizes are positive
+    (SIX, ["tree", "preflop", 0, "raise"], ["3x+0bb/caller"]),
+    (SIX, ["tree", "preflop", 0, "raise"], ["%dbb" % k for k in range(2, 11)]),  # at most 8 sizes
+    (SIX, ["seats", 0, "stack"], 10000.5),             # preflop-rooted: integer chips
+    (SIX, ["game", "chip_unit"], 0.5),
+    (SIX, ["game", "bb"], 100.5),
+    (SIX, ["game", "ante"], {"mode": "each", "amount": 12.5}),
+    (SIX, ["seats", 0, "committed"], 50),              # postflop-rooted only
     (SIX, ["tree", "preflop", 0, "when", "position"], ["MP"]),
     (SIX, ["tree", "preflop", 0, "when", "facing"], "bet"),
     (SIX, ["tree", "preflop", 0, "when", "players_in_pot_gte"], 3),  # gs.spot/1's reserved predicate

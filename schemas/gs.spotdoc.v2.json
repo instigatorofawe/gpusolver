@@ -27,7 +27,7 @@
       "properties": {
         "engine_id": {
           "type": "string",
-          "default": "hu_postflop"
+          "description": "absent = the default engine of the spot's shape: hu_postflop for postflop-rooted spots, nlhe_mccfr for preflop-rooted ones (spot_v2.md section 2)"
         },
         "threads": {
           "type": "integer",
@@ -56,8 +56,7 @@
         "target_metric": {
           "type": "number",
           "minimum": 0,
-          "default": 0.3,
-          "description": "primary metric target; HU: exploitability in % of the starting pot"
+          "description": "target for the engine's primary metric, in its unit; absent = the engine's default: hu_postflop exploitability 0.3 (% of the starting pot); nlhe_mccfr avg_pos_regret_mbb 0 (never reached: stop by time or iterations; mccfr.md section 7)"
         },
         "max_iterations": {
           "type": "integer",
@@ -97,7 +96,8 @@
               "full",
               "standard",
               "no_rivers",
-              "no_turns"
+              "no_turns",
+              "preflop_only"
             ]
           },
           "metric": {

@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <thread>
 
+#include <nlohmann/json.hpp>
+
 #include "api/stub/mccfr_stub.hpp"
 #include "gpusolver/combos.hpp"
 #include "gpusolver/hand_classes.hpp"
@@ -39,8 +41,10 @@ const char* kOptionsSchema =
     R"("type":"object","properties":{"mode":{"enum":["hogwild","deterministic"],"default":"hogwild"},)"
     R"("seed":{"type":"integer","minimum":0,"default":1},"batch":{"type":"integer","minimum":1,"default":1024},)"
     R"("traversals_per_iteration":{"type":"integer","minimum":1,"default":16384},)"
-    R"("discount":{"type":"object","properties":{"kind":{"enum":["linear","none"]},"epoch_iterations":{"type":"integer","minimum":1},"until":{"type":["number","null"]}}},)"
-    R"("average":{"type":"object","properties":{"preflop":{"enum":["pass","swa"]},"postflop":{"enum":["swa","pass"]},"pass_every":{"type":"integer","minimum":1}}},)"
+    R"("discount":{"type":"object","properties":{"kind":{"enum":["linear","none"]},"epoch_iterations":{"type":"integer","minimum":1,)"
+    R"("description":"a multiple of traversals_per_iteration; default 1 round without flop roots, else 64 rounds"},"until":{"type":["number","null"]}}},)"
+    R"("average":{"type":"object","properties":{"preflop":{"enum":["pass","swa"]},"postflop":{"enum":["swa","pass"]},)"
+    R"("pass_every":{"type":"integer","minimum":1,"description":"a multiple of traversals_per_iteration; default 1 round"}}},)"
     R"("pruning":{"type":"object"},"buckets":{"type":"object"},"abstraction":{"type":"object"},)"
     R"("precision":{"type":"object","properties":{"regret":{"enum":["f32"]},"average":{"enum":["f64","f32"]}}},)"
     R"("terminal_model":{"enum":["true_game","independent_classes"],"default":"true_game"},)"
@@ -64,7 +68,13 @@ class McStubBackend final : public session::SolveBackend {
     set_phase("allocating");
     // What the engine would allocate: f32 regrets + f64 averages per infoset-action (mccfr.md §5).
     memory_ = uint64_t(c.actions) * uint64_t(kNumClasses) * 12u;
-    deterministic_ = req.options.engine_json.find("\"mode\":\"deterministic\"") != std::string::npos;
+    deterministic_ = false;
+    if (!req.options.engine_json.empty()) {
+      const nlohmann::json o =
+          nlohmann::json::parse(req.options.engine_json, nullptr, /*allow_exceptions=*/false);
+      if (!o.is_object()) throw std::invalid_argument("engine options are not a JSON object (engine_json)");
+      deterministic_ = o.value("mode", "hogwild") == "deterministic";
+    }
     spot_json_ = req.spot_json.empty() ? default_mc_spot_json() : req.spot_json;
   }
   std::string backend_name() const override { return "cpu (stub)"; }
@@ -179,30 +189,31 @@ class McStubBackend final : public session::SolveBackend {
 
  private:
   // Class strategy at a decision node: hash targets that the iteration count blends in from uniform.
-  void strategy(const McNode& nd, int cls, float* out) const {
+  void strategy(const McNode& nd, int cls, std::vector<float>& out) const {
     const int n = int(nd.actions.size());
+    out.resize(size_t(n));
     const uint64_t h = hash_str(nd.path);
     const double mix = double(iteration_) / (double(iteration_) + 30.0);
     double total = 0;
     for (int a = 0; a < n; ++a) {
       const double base = unit(mix64(h ^ (uint64_t(cls) << 8) ^ uint64_t(a)));
-      out[a] = float(std::pow(base, 3.0) + 1e-3);
-      total += out[a];
+      out[size_t(a)] = float(std::pow(base, 3.0) + 1e-3);
+      total += out[size_t(a)];
     }
-    for (int a = 0; a < n; ++a) out[a] = float((1.0 - mix) / n + mix * out[a] / total);
+    for (int a = 0; a < n; ++a) out[size_t(a)] = float((1.0 - mix) / n + mix * out[size_t(a)] / total);
   }
   // Reach of `seat` per combo at ids[upto]: range weight x own strategy along the path.
   std::vector<float> reach(const std::vector<int32_t>& ids, size_t upto, int seat) const {
     const auto& w = tree_->spot().weights[size_t(seat)];
     std::vector<float> r(w.begin(), w.end());
-    float s[64];
+    std::vector<float> s;
     for (size_t i = 0; i < upto; ++i) {
       const McNode& nd = tree_->node(ids[i]);
       if (nd.kind != McKind::kDecision || nd.actor != seat) continue;
       const int taken = tree_->node(ids[i + 1]).index_in_parent;
       for (int cls = 0; cls < kNumClasses; ++cls) {
         strategy(nd, cls, s);
-        for (int c : class_combos(cls)) r[size_t(c)] *= s[taken];
+        for (int c : class_combos(cls)) r[size_t(c)] *= s[size_t(taken)];
       }
     }
     return r;
@@ -218,7 +229,7 @@ class McStubBackend final : public session::SolveBackend {
   std::vector<double> action_freq(const McNode& nd, const std::vector<float>& r) const {
     std::vector<double> f(nd.actions.size(), 0.0);
     double tot = 0;
-    float s[64];
+    std::vector<float> s;
     for (int cls = 0; cls < kNumClasses; ++cls) {
       double w = 0;
       for (int c : class_combos(cls)) w += r[size_t(c)];
@@ -286,12 +297,12 @@ class McStubBackend final : public session::SolveBackend {
     std::vector<float> strat;
     if (A > 0) {
       strat.assign(size_t(A) * kNumCombos, 0.f);
-      float s[64];
+      std::vector<float> s;
       for (int cls = 0; cls < kNumClasses; ++cls) {
         strategy(nd, cls, s);
         for (int c : class_combos(cls))
           if (v.present[size_t(nd.actor) * kNumCombos + size_t(c)])
-            for (int a = 0; a < A; ++a) strat[size_t(a) * kNumCombos + size_t(c)] = s[a];
+            for (int a = 0; a < A; ++a) strat[size_t(a) * kNumCombos + size_t(c)] = s[size_t(a)];
       }
       if (q.fields & kStrategy) v.strategy = strat;
     }

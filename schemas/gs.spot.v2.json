@@ -26,7 +26,21 @@
   "allOf": [
     {
       "if": { "properties": { "start": { "properties": { "street": { "const": "preflop" } } } } },
-      "then": { "properties": { "tree": { "properties": { "kind": { "const": "rules" } } } } },
+      "then": {
+        "description": "preflop-rooted: integer chips (the rule layer's node-path tokens are integers, node_paths.md section 8); no committed",
+        "properties": {
+          "tree": { "properties": { "kind": { "const": "rules" } } },
+          "game": {
+            "properties": {
+              "chip_unit": { "type": "integer", "minimum": 1 },
+              "bb": { "type": "integer" },
+              "sb": { "type": "integer" },
+              "ante": { "properties": { "amount": { "type": "integer" } } }
+            }
+          },
+          "seats": { "items": { "properties": { "stack": { "type": "integer" }, "committed": false } } }
+        }
+      },
       "else": {
         "properties": {
           "tree": { "properties": { "kind": { "const": "sizes" } } },
@@ -71,7 +85,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["by", "tiers"],
-          "description": "RESERVED (preflop_scope.md section 2.2): site cap tiers. The first tier whose players_gte is <= the count applies; `cap` is used when none does",
+          "description": "RESERVED (preflop_scope.md section 2.2): site cap tiers, in ascending players_gte. The last tier whose players_gte is <= the count applies; `cap` is used when none does",
           "properties": {
             "by": { "enum": ["dealt", "saw_flop"], "description": "what is counted: players dealt in, or players who saw the flop" },
             "tiers": {
@@ -261,8 +275,8 @@
     "facing": { "enum": ["unopened", "limp", "raise", "allin"] },
     "preflop_size": {
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?(bb|x|c)(\\+(0|[1-9][0-9]*)(\\.[0-9]+)?bb/caller)?$",
-      "description": "raise-to amount: Nbb (big blinds), Nx (times the current bet), Nc (chips); optional +Mbb/caller adds M bb per caller of the current bet (limpers at level 0). Rounded to chip_unit; below the minimum raise -> the minimum raise; at or above the effective all-in -> dropped (spot_v2.md section 5.4)"
+      "pattern": "^([1-9][0-9]*(\\.[0-9]+)?|0\\.[0-9]*[1-9][0-9]*)(bb|x|c)(\\+([1-9][0-9]*(\\.[0-9]+)?|0\\.[0-9]*[1-9][0-9]*)bb/caller)?$",
+      "description": "raise-to amount, N > 0: Nbb (big blinds), Nx (times the current bet), Nc (chips); optional +Mbb/caller adds M bb per caller of the current bet (limpers at level 0). Rounded to chip_unit; below the minimum raise -> the minimum raise; at or above the effective all-in -> dropped (spot_v2.md section 5.4)"
     },
     "preflop_when": {
       "type": "object",
@@ -299,7 +313,7 @@
           "items": { "enum": ["fold", "check", "call", "raise", "allin"] },
           "description": "action kinds offered where legal: fold only facing a bet, check only when not, call (a limp or SB completion at level 0), raise (the sizes in `raise`), allin (the effective all-in; when it does not exceed the bet faced it is the call)"
         },
-        "raise": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/preflop_size" }, "default": [] },
+        "raise": { "type": "array", "uniqueItems": true, "maxItems": 8, "items": { "$ref": "#/$defs/preflop_size" }, "default": [] },
         "note": { "type": "string", "description": "free text for the rules editor; not part of the spot key" }
       }
     },
@@ -326,7 +340,7 @@
       "description": "the N-seat rule layer (spot_v2.md section 5; preflop_scope.md sections 2.1, 7.3)",
       "properties": {
         "kind": { "const": "rules" },
-        "max_postflop_players": { "type": "integer", "minimum": 2, "maximum": 3, "default": 2, "description": "the built-in cap rule: an actor whose entry would put more than this many seats voluntarily in the pot may only fold, check or go all-in. 3 is the reserved MC14 option" },
+        "max_postflop_players": { "type": "integer", "minimum": 2, "maximum": 3, "default": 2, "description": "the built-in cap rule (spot_v2.md section 5.3): an actor whose entry would put more than this many seats in the pot (entered voluntarily, or all-in) may only fold, check or go all-in; a limp also counts the big blind. 3 is the reserved MC14 option" },
         "preflop": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/preflop_rule" }, "description": "first matching rule wins, after the cap rule; no match = fold / check / call only" },
         "postflop": { "type": "array", "default": [], "items": { "$ref": "#/$defs/postflop_rule" }, "description": "first match wins per flop root; a root without a match is a leaf (valued by leaf_model)" },
         "leaf_model": {
