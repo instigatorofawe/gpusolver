@@ -469,10 +469,15 @@ bool Document::shell_command(std::string_view id) {
     if (ws_->browser().snapshot()) {
       const bool pio = id.ends_with(":pio");
       copy_text(ws_->browser().node_id(pio ? gs::app::NodeIdForm::kPio : gs::app::NodeIdForm::kCanonical),
-                pio ? "node id (Pio form)" : "node id (canonical)");
+                pio ? "node id (r:0 form)" : "node id (canonical)");
     }
   } else if (id == "browser.copy_node_link") {
-    const std::string link = gs::app::node_link(ws_->solution_id(), w.document().file().filename().string(),
+    // The file hint names the solution the id belongs to: the opened .isol, else the job's last save.
+    const auto& saved = w.job().last_save();
+    const fs::path sol = w.browse_mode()                      ? w.solution_file()
+                         : saved && saved->status.ok()        ? fs::path(saved->file)
+                                                              : fs::path();
+    const std::string link = gs::app::node_link(ws_->solution_id(), sol.filename().string(),
                                                 ws_->browser().node_id(gs::app::NodeIdForm::kCanonical));
     if (link.empty())
       set_status("Save the solution first: a link names a saved solution");
