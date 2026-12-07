@@ -19,9 +19,12 @@
 //      stands for several runouts, so the lock would hold on all of them), or an all-runouts lock whose strategy
 //      is not invariant under the suit swaps of isomorphic deals above its node. "reject" refuses the document;
 //      "apply_to_class" applies it (the isomorphism class shares the lock, suit-permuted).
-//   2. Any lock (specific or all-runouts) whose rows or locked combo mask are not invariant under a suit swap
-//      used by isomorphic deals at or below the locked node: sharing the subtrees below it would then violate
-//      the solver's symmetry premise. Refused under both "reject" and "apply_to_class".
+//   2. Any lock (specific or all-runouts) whose rows or locked combo mask are not invariant under a suit swap that
+//      the solve treats as a symmetry on the lock instance's board (board_swaps; any street, river included): the
+//      reach into isomorphic, shared subtrees would become asymmetric, violating the solver's symmetry premise.
+//      Refused under both "reject" and "apply_to_class".
+//   Rows count as invariant when normalized frequencies differ by at most kSymmetryTolerance (a solve's own
+//   strategy is that close to symmetric, not bitwise).
 // Either way the result reports the conflicts and the arena bytes of a rebuild without isomorphism.
 #include <algorithm>
 #include <cmath>
@@ -205,48 +208,41 @@ CardMask instance_mask(const TreeLayout& L, Street s, int b) {
   return m;
 }
 
-// Bitmask of streets s (bit 1 << street_index(s)) on which a chance node is reachable at or below `root`.
-uint8_t chance_streets_below(const ActionTree& tree, uint32_t root) {
-  uint8_t mask = 0;
-  std::vector<uint32_t> stack = {root};
-  while (!stack.empty()) {
-    const uint32_t u = stack.back();
-    stack.pop_back();
-    const TreeNode& tn = tree.node(u);
-    if (tn.kind == NodeKind::kChance) mask |= uint8_t(1u << street_index(tn.street));
-    for (uint32_t ch : tree.children(u)) stack.push_back(ch);
+// Suit transpositions (a < z, solved suits) under which the solve treats board b of street s as symmetric: the
+// pairs of interchangeable suits there (isomorphism.hpp, conditions 1-3). Before the river they are read off the
+// board's own chance outcomes; on the river off the turn board's, without the river card's suit (a symmetry must
+// fix every card dealt after the root board). Empty without isomorphism or without a chance node (a river solve).
+// Each of these transpositions is used by isomorphic deals of the solve (at the latest at the root board's chance
+// node, whose reach every decision node of the tree influences), so a lock on such a board must be invariant under
+// all of them, wherever the node lies relative to the isomorphic deals.
+std::vector<std::pair<int, int>> board_swaps(const TreeLayout& L, Street s, int b) {
+  int fixed_suit = -1;
+  if (s == Street::kRiver) {
+    const BoardInstance& bi = L.board(s, b);
+    fixed_suit = suit_of(bi.cards[bi.num_cards - 1]);
+    b = L.parent_board(s, b);
+    if (b < 0) return {};
+    s = Street::kTurn;
   }
-  return mask;
-}
-
-// Suit swaps (a < z, in solved suits) used by isomorphic deals at or below (street, board) on any chance street
-// present in `chance_mask`.
-std::set<std::pair<int, int>> swaps_at_or_below(const TreeLayout& L, Street street, int board, uint8_t chance_mask) {
-  std::set<std::pair<int, int>> swaps;
-  auto collect = [&](Street s, int b) {
-    const ChanceOutcomes& o = L.outcomes(s, b);
-    for (const IsoChild& c : o.iso) {
-      int a = suit_of(o.dealt[c.rep]), z = suit_of(c.card);
-      if (a > z) std::swap(a, z);
-      if (a != z) swaps.insert({a, z});
-    }
-  };
-  std::vector<int> cur = {board};
-  for (int st = street_index(street); st + 1 < kNumStreets; ++st) {
-    const Street s = Street(st);
-    if (chance_mask & uint8_t(1u << st))
-      for (int b : cur) collect(s, b);
-    if (st + 2 < kNumStreets) {
-      std::vector<int> next;
-      for (int b : cur) {
-        const auto [b0, b1] = L.child_boards(s, b);
-        for (int cb = b0; cb < b1; ++cb) next.push_back(cb);
-      }
-      cur = std::move(next);
-    }
+  std::array<int, 4> cls{0, 1, 2, 3};
+  for (const IsoChild& c : L.outcomes(s, b).iso) {
+    const int x = cls[size_t(suit_of(L.outcomes(s, b).dealt[c.rep]))], y = cls[size_t(suit_of(c.card))];
+    if (x == y) continue;
+    for (int& k : cls)
+      if (k == y) k = x;
   }
+  std::vector<std::pair<int, int>> swaps;
+  for (int a = 0; a < 4; ++a)
+    for (int z = a + 1; z < 4; ++z)
+      if (cls[size_t(a)] == cls[size_t(z)] && a != fixed_suit && z != fixed_suit) swaps.push_back({a, z});
   return swaps;
 }
+
+// Largest difference allowed between a combo's normalized lock row and its suit-swapped twin's before a lock counts
+// as asymmetric. A solve's own strategy is not bitwise symmetric between suit-isomorphic hands: float rounding in
+// the traversal grows through regret matching (about 1e-3 after a few hundred iterations, more early on, with or
+// without isomorphism), so a lock copied from a node view must still pass. A deliberate asymmetry is larger.
+constexpr double kSymmetryTolerance = 0.05;
 
 }  // namespace
 
@@ -427,64 +423,63 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
       for (int a = 0; a < k; ++a) sum += pl.rows[size_t(a)][size_t(c)];
       return sum > 0;
     };
-    // Invariance under the suit swaps used by isomorphic deals at or below this locked node: asymmetric rows or
-    // combo masks would send asymmetric reaches into shared subtrees, so "apply_to_class" cannot resolve this.
-    bool below_conflict = false;
-    if (iso && n.street != Street::kRiver) {
-      const uint8_t cmask = chance_streets_below(tree, node);
-      if (cmask != 0) {
-        constexpr std::array<uint8_t, 4> kId{0, 1, 2, 3};
-        for (const Inst& in : insts) {
-          const auto swaps = swaps_at_or_below(L, n.street, in.board, cmask);
-          if (swaps.empty()) continue;
-          const auto inv = inverse(in.perm);
-          const CardMask bm = instance_mask(L, n.street, in.board);
-          for (const auto& [s1, s2] : swaps) {
-            const auto sw = suit_swap(s1, s2);
-            bool same = true;
-            for (int i = 0; i < nh && same; ++i) {
-              const Hole h = solver_->hands(actor)[size_t(i)];
-              if (overlaps(h.mask(), bm)) continue;
-              const Hole h2 = permute_suit(h, sw);
-              if (overlaps(h2.mask(), bm) || hidx[size_t(actor)][size_t(combo_index(h2))] < 0) continue;
-              const int d1 = combo_index(in.perm == kId ? h : permute_suit(h, inv));
-              const int d2 = combo_index(in.perm == kId ? h2 : permute_suit(h2, inv));
-              if (d1 == d2) continue;
-              const bool lc = locked_combo(d1), ld = locked_combo(d2);
-              if (lc != ld) {
-                same = false;
-                break;
-              }
-              if (!lc) continue;
-              double sc = 0, sd = 0;
-              for (int a = 0; a < k; ++a) {
-                sc += pl.rows[size_t(a)][size_t(d1)];
-                sd += pl.rows[size_t(a)][size_t(d2)];
-              }
-              for (int a = 0; a < k && same; ++a)
-                same = std::fabs(pl.rows[size_t(a)][size_t(d1)] / sc - pl.rows[size_t(a)][size_t(d2)] / sd) <= 1e-6;
-            }
-            if (!same) {
-              int ds1 = inv[size_t(s1)], ds2 = inv[size_t(s2)];
-              if (ds1 > ds2) std::swap(ds1, ds2);
-              api::LockConflict c;
-              c.lock = int32_t(li);
-              c.path = pl.path;
-              c.solved_path = solved_path;
-              c.reason = std::string("the strategy differs between suits ") + "cdhs"[ds1] + " and " + "cdhs"[ds2] +
-                         " that are solved together on deals below this node (rebuild without isomorphism)";
-              r.conflicts.push_back(std::move(c));
-              below_conflict = true;
-              unresolvable_conflict = true;
+    // Invariance under the suit swaps that the solve treats as symmetries on the instance's board: asymmetric rows or
+    // combo masks would make the reach into isomorphic (shared) subtrees asymmetric, which "apply_to_class" cannot
+    // resolve.
+    bool board_conflict = false;
+    if (iso) {
+      constexpr std::array<uint8_t, 4> kId{0, 1, 2, 3};
+      for (const Inst& in : insts) {
+        const auto swaps = board_swaps(L, n.street, in.board);
+        if (swaps.empty()) continue;
+        const auto inv = inverse(in.perm);
+        const CardMask bm = instance_mask(L, n.street, in.board);
+        for (const auto& [s1, s2] : swaps) {
+          const auto sw = suit_swap(s1, s2);
+          bool same = true;
+          for (int i = 0; i < nh && same; ++i) {
+            const Hole h = solver_->hands(actor)[size_t(i)];
+            if (overlaps(h.mask(), bm)) continue;
+            const Hole h2 = permute_suit(h, sw);
+            if (overlaps(h2.mask(), bm) || hidx[size_t(actor)][size_t(combo_index(h2))] < 0) continue;
+            const int d1 = combo_index(in.perm == kId ? h : permute_suit(h, inv));
+            const int d2 = combo_index(in.perm == kId ? h2 : permute_suit(h2, inv));
+            if (d1 == d2) continue;
+            const bool lc = locked_combo(d1), ld = locked_combo(d2);
+            if (lc != ld) {
+              same = false;
               break;
             }
+            if (!lc) continue;
+            double sc = 0, sd = 0;
+            for (int a = 0; a < k; ++a) {
+              sc += pl.rows[size_t(a)][size_t(d1)];
+              sd += pl.rows[size_t(a)][size_t(d2)];
+            }
+            for (int a = 0; a < k && same; ++a)
+              same = std::fabs(pl.rows[size_t(a)][size_t(d1)] / sc - pl.rows[size_t(a)][size_t(d2)] / sd) <=
+                     kSymmetryTolerance;
           }
-          if (below_conflict) break;
+          if (!same) {
+            int ds1 = inv[size_t(s1)], ds2 = inv[size_t(s2)];
+            if (ds1 > ds2) std::swap(ds1, ds2);
+            api::LockConflict c;
+            c.lock = int32_t(li);
+            c.path = pl.path;
+            c.solved_path = solved_path;
+            c.reason = std::string("the strategy differs between suits ") + "cdhs"[ds1] + " and " + "cdhs"[ds2] +
+                       ", which this isomorphic solve treats as interchangeable here (rebuild without isomorphism)";
+            r.conflicts.push_back(std::move(c));
+            board_conflict = true;
+            unresolvable_conflict = true;
+            break;
+          }
         }
+        if (board_conflict) break;
       }
     }
     // All-runouts invariance under the swaps of isomorphic runouts above the node.
-    if (pl.all_runouts && iso && !below_conflict) {
+    if (pl.all_runouts && iso && !board_conflict) {
       const CardMask root = mask_of(spot_.board);
       for (const auto& [s1, s2] : swaps_above[size_t(street_index(n.street))]) {
         const auto sw = suit_swap(s1, s2);
@@ -505,7 +500,8 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
             sd += pl.rows[size_t(a)][size_t(d)];
           }
           for (int a = 0; a < k && same; ++a)
-            same = std::fabs(pl.rows[size_t(a)][size_t(c)] / sc - pl.rows[size_t(a)][size_t(d)] / sd) <= 1e-6;
+            same = std::fabs(pl.rows[size_t(a)][size_t(c)] / sc - pl.rows[size_t(a)][size_t(d)] / sd) <=
+                   kSymmetryTolerance;
         }
         if (!same) {
           api::LockConflict c;
@@ -571,7 +567,8 @@ api::LockResult HuBackend::set_locks(const std::string& doc_text, bool apply) {
     const std::string msg =
         unresolvable_conflict
             ? std::to_string(r.conflicts.size()) +
-                  " lock(s) break suit isomorphism on deals below the locked node: rebuild without isomorphism"
+                  " lock(s) differ between suits that the isomorphic solve treats as interchangeable: rebuild without "
+                  "isomorphism"
             : std::to_string(r.conflicts.size()) +
                   " lock(s) distinguish isomorphic cards: rebuild without isomorphism, or apply to the class "
                   "(\"isomorphism\":\"apply_to_class\")";

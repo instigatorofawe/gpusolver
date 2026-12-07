@@ -755,9 +755,9 @@ TEST(api_e10_int_queries_and_lock_commands_during_locked_solve) {
   CHECK(strategy_bytes(files[0]) == strategy_bytes(files[1]));
 }
 
-// (e) Open issue 11: a lock at or above an isomorphic chance node whose rows or combo mask are not invariant
-// under the suit permutations used by isomorphic deals at or below the locked node must be reported as a
-// conflict (refused even under "apply_to_class", with the rebuild-without-isomorphism offer).
+// (e) Open issue 11: a lock above an isomorphic chance node whose rows or combo mask are not invariant under the
+// suit swaps the solve treats as symmetries on the lock's board must be reported as a conflict (refused even
+// under "apply_to_class", with the rebuild-without-isomorphism offer). (f) covers the river and own-strategy locks.
 TEST(api_e10_int_lock_above_isomorphic_deal_conflicts) {
   const std::string spot = flop_spot();  // QsJh2h: clubs (0) and diamonds (1) are isomorphic
   api::Status st;
@@ -838,7 +838,7 @@ TEST(api_e10_int_lock_above_isomorphic_deal_conflicts) {
     CHECK(chk.rebuild_offer);
   }
 
-  // 4. By contrast, X/X/D8d breaks c<->d once 8c/8d is dealt, so no isomorphic river deals lie below it:
+  // 4. By contrast, X/X/D8d breaks c<->d once 8c/8d is dealt, so c and d are no longer interchangeable there:
   //    only the dealt-card conflict ("8c") applies, and "apply_to_class" succeeds.
   const api::LockResult d8d_rej = job->check_locks(doc({lock_entry("X/X/D8d", asym_turn, false, {"X", "B40"})}));
   CHECK(d8d_rej.status.code == api::Code::kInvalidArgument);
@@ -888,3 +888,92 @@ TEST(api_e10_int_lock_above_isomorphic_deal_conflicts) {
   }
 }
 
+
+// (f) Follow-up to (e): the symmetry a lock must respect is the one the solve exploits on the lock's own board,
+// on every street. A river lock on a board where c and d are still interchangeable (QsJh2h 8s 7h) feeds asymmetric
+// values back into the turn and flop strategies above it, hence asymmetric reach into the shared runouts, so it
+// conflicts like a flop or turn lock; a river card that breaks c <-> d (7c) leaves only the dealt-card conflict.
+// And a lock copied from the solve's own strategy must pass: that strategy is close to suit-symmetric but not
+// bitwise (float rounding grows through regret matching, with or without isomorphism).
+TEST(api_e10_int_lock_symmetry_on_every_street) {
+  const std::string spot = flop_spot();  // QsJh2h: clubs (0) and diamonds (1) are isomorphic
+  api::Status st;
+  JobRef job(api::job_create("hu_postflop", st));
+  CHECK(st.ok() && bool(job));
+  CHECK(job->build(spot, opts("cpu", 2, true)).ok());
+  CHECK(wait_state(*job.p, api::JobState::kReady).state == api::JobState::kReady);
+  CHECK(run_to(*job.p, 200));
+
+  // 1. Each node locked to its own current strategy (rows copied from the node view), and all of them at once.
+  const std::vector<std::string> paths = {"-", "X", "B40", "X/X/D8s", "X/X/D8s/X", "X/X/D8s/X/X/D7h",
+                                          "X/X/D8s/X/X/D7h/X"};
+  std::vector<std::string> own;
+  std::vector<size_t> k_at;
+  {
+    SolRef sol(job->solution());
+    CHECK(bool(sol));
+    if (!sol) return;
+    for (const std::string& p : paths) {
+      api::NodeQuery q;
+      q.path = p;
+      q.fields = api::kStrategy | api::kReach;
+      const api::NodeView v = sol->node(q);
+      CHECK(v.status.ok());
+      const size_t A = v.header.actions.size();
+      Rows rows(A, std::vector<float>(size_t(kNumCombos), 0.f));
+      for (size_t a = 0; a < A; ++a)
+        for (size_t c = 0; c < size_t(kNumCombos); ++c) rows[a][c] = v.strategy[a * size_t(kNumCombos) + c];
+      own.push_back(lock_entry(p, rows));
+      k_at.push_back(A);
+      const api::LockResult chk = job->check_locks(doc({own.back()}));
+      if (!chk.status.ok() || !chk.conflicts.empty())
+        std::fprintf(stderr, "    own strategy at %s: %s %s\n", p.c_str(), chk.status.message.c_str(),
+                     chk.conflicts.empty() ? "" : chk.conflicts[0].reason.c_str());
+      CHECK(chk.status.ok() && chk.conflicts.empty() && !chk.rebuild_offer);
+    }
+  }
+  const api::LockResult own_app = job->apply_locks(doc(own));
+  CHECK(own_app.status.ok() && own_app.applied && own_app.conflicts.empty());
+  CHECK(job->check_locks(job->get_locks()).conflicts.empty());  // the normalized document re-reads the same
+  CHECK(job->clear_locks().ok());
+
+  // 2. Club-only combos play the last action, diamond-only combos the first (others mixed evenly), scaled by
+  //    `amount` towards the even mix: asymmetric beyond the tolerance conflicts on every street, including the
+  //    river; a 1% asymmetry (below it) does not.
+  auto asym = [](size_t k, float amount) {
+    Rows r(k, std::vector<float>(size_t(kNumCombos), 1.f / float(k)));
+    for (int c = 0; c < kNumCombos; ++c) {
+      const Hole h = combo_hole(c);
+      const bool has_c = suit_of(h.c1) == 0 || suit_of(h.c2) == 0;
+      const bool has_d = suit_of(h.c1) == 1 || suit_of(h.c2) == 1;
+      if (has_c == has_d) continue;
+      const size_t up = has_c ? k - 1 : 0;
+      for (size_t a = 0; a < k; ++a) r[a][size_t(c)] = (1.f - amount) / float(k) + (a == up ? amount : 0.f);
+    }
+    return r;
+  };
+  for (size_t i = 0; i < paths.size(); ++i) {
+    if (k_at[i] < 2) continue;  // "X": IP's only action after the edit (B20 removed)
+    for (const char* policy : {"reject", "apply_to_class"}) {
+      const api::LockResult big = job->check_locks(doc({lock_entry(paths[i], asym(k_at[i], 1.f))}, policy));
+      CHECK(big.status.code == api::Code::kInvalidArgument);
+      CHECK_EQ(big.conflicts.size(), size_t(1));
+      if (!big.conflicts.empty()) CHECK(big.conflicts[0].runouts.empty());
+      CHECK(big.rebuild_offer && big.bytes_without_isomorphism > big.bytes);
+      CHECK(!job->apply_locks(doc({lock_entry(paths[i], asym(k_at[i], 1.f))}, policy)).applied);
+      const api::LockResult small = job->check_locks(doc({lock_entry(paths[i], asym(k_at[i], 0.01f))}, policy));
+      CHECK(small.status.ok() && small.conflicts.empty());
+    }
+  }
+  CHECK(job->get_locks().empty());
+
+  // 3. River 7c (solved together with 7d): c <-> d no longer holds on that board, so only the dealt-card conflict
+  //    remains and "apply_to_class" applies it.
+  const Rows r7c = asym(2, 1.f);
+  const api::LockResult c7_rej = job->check_locks(doc({lock_entry("X/X/D8s/X/X/D7c", r7c)}));
+  CHECK(c7_rej.status.code == api::Code::kInvalidArgument && c7_rej.conflicts.size() == 1);
+  if (!c7_rej.conflicts.empty()) CHECK(c7_rej.conflicts[0].runouts == api::StringVec{"7d"});
+  const api::LockResult c7_cls = job->apply_locks(doc({lock_entry("X/X/D8s/X/X/D7c", r7c)}, "apply_to_class"));
+  CHECK(c7_cls.status.ok() && c7_cls.applied && c7_cls.conflicts.size() == 1);
+  CHECK(job->clear_locks().ok());
+}

@@ -80,10 +80,10 @@ class HuBackend final : public SolveBackend {
 
   // Node locking (E10, hu_locks.cpp): gs.locks/1 -> Solver::set_locks. Isomorphism conflicts: a specific-card
   // lock on an instance that stands for several cards, an all-runouts lock that differs between isomorphic
-  // runouts above it, or any lock whose rows or combo mask are not invariant under the suit swaps of isomorphic
-  // deals at or below it. "reject" (default) refuses any conflict with the rebuild offer; "apply_to_class"
-  // applies locks whose conflicts are only on deals above the node (the isomorphic cards get the lock too,
-  // suit-permuted), and still refuses locks that break invariance for deals at or below the node.
+  // runouts above it, or any lock whose rows or combo mask are not invariant under the suit swaps the solve treats
+  // as symmetries on the lock's board. "reject" (default) refuses any conflict with the rebuild offer;
+  // "apply_to_class" applies locks whose conflicts are only on deals above the node (the isomorphic cards get the
+  // lock too, suit-permuted), and still refuses locks that are not symmetric on their own board.
   api::LockResult set_locks(const std::string& locks_json, bool apply) override;
   std::string locks_json() const override { return locks_json_; }
 
