@@ -5,12 +5,17 @@ results and sources in §7 below). Consumers: PokerUI (U2), SpotSetupFeature (U3
 the study app later. Verified by `ImageRenderer` snapshot tests (U2). Every choice here has a setting, so a
 wrong guess costs a default change, not a redesign.
 
+**Superseded in part (2026-12-06/07, gui.md decision 12 / D41):** the colours in §1 (and the heat palettes)
+are the S0–S2 baseline. The UX consistency sprint replaces them with Pio's actual action colours and heat maps
+(from public screenshots), a Pio-like light theme by default, an optional dark theme, and a design-token
+sheet.
+
 ## 1. Action colour
 
 Colour is a function of **(action kind, size as a fraction of the pot)**, never of the position in the
 action list, so a 75% bet has the same colour at every node, in every solution and in both suite apps.
 Semantics follow Pio (green check/call, red family for bets and raises with larger = darker, blue fold;
-§7 items 1, 4); the hues are ours.
+§7 items 1, 4); the hues were ours in S0–S2 (to be replaced, decision 12).
 
 | Key | Classic (default) | Colour-blind (Okabe–Ito based) |
 |---|---|---|

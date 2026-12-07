@@ -464,7 +464,7 @@ token); the chance path is not a chance node → `kInvalidArgument`.
 path) has `available = false`, `state = kDead`, an empty `path` and empty vectors. An available card has
 `state` and `representative` as `ChanceView` at the chance node; **each card's numbers are its own
 `navigate()`** (an isomorphic card's equal its representative's only within the solve's suit symmetry, i.e.
-float drift of separately solved suit-swapped hands, `v02_e9.md §2.3`). `actions`, `target_kind`, `actor`,
+float drift of separately solved suit-swapped hands, `v02_e9.md §2 item 3`). `actions`, `target_kind`, `actor`,
 `seats`, `iteration`, `values_iteration`, `values_stale`, `values_estimated` describe the targets (the same
 for every card). Per row:
 
@@ -476,7 +476,7 @@ for every card). Per row:
   **`M(x)` = Σ over card-disjoint combo pairs (h0, h1), both present at x, of reach0(h0) × reach1(h1)** (the joint
   reach mass; reach as nodeview.md §3, which has no chance factors). The available rows' weights sum to 1.
 * `target_freq`: the probability of reaching the target from the chance node given the card,
-  `M(target) / M(chance path + D<c>) = Π action_freq_real` along the steps after `D*` (`v02_e9.md §2.5`; 1
+  `M(target) / M(chance path + D<c>) = Π action_freq_real` along the steps after `D*` (`v02_e9.md §2 item 5`; 1
   when the target is the node right after the deal).
 
 `average` has `card = -1`, `available = true`, `state = kDealt`, `representative = -1`, `path` = the template,
@@ -485,16 +485,16 @@ for every card). Per row:
 `weight × target_freq` (∝ `M(target)`). For `seat_ev` and `seat_equity` that is exactly the matchup-weighted
 range value over all cards given that the target is reached; for a template ending at `D*` with fresh values
 (`values_iteration == iteration`), `average.seat_ev[s] = seat_ev[s]` and
-`average.seat_equity[s] = seat_equity[s]` at the chance node, and `average.target_freq = 1` (`v02_e9.md §2.4`).
+`average.seat_equity[s] = seat_equity[s]` at the chance node, and `average.target_freq = 1` (`v02_e9.md §2 item 4`).
 For frequencies `average.action_freq` is the joint-reach-weighted mean of the per-card combo frequencies.
 
 **Line frequency.** With `kLineFreq` in `NodeQuery::fields`, `navigate()` and `node()` fill
 `NodeHeader::line_freq` on every header of the answer (the line and the node's own header; filling `node()`
-is additive, `v02_e9.md §2.7`): the probability that the hand reaches the node from the spot root, under both
+is additive, `v02_e9.md §2 item 7`): the probability that the hand reaches the node from the spot root, under both
 seats' average strategies and the deal,
 
 > `line_freq(x) = M(x) / M(root) × Π over the deals on the path to x of 1 / (52 − cards on the board before the deal − 4)`
-> `= Π action_freq_real(taken) × Π weight(card)` along the path (`v02_e9.md §2.7`)
+> `= Π action_freq_real(taken) × Π weight(card)` along the path (`v02_e9.md §2 item 7`)
 
 (the root is 1; a chance node itself carries no factor for its own deal; children carry it). `-1` means not
 computed: every header without `kLineFreq` and `line()` (which has no fields). U10's overlay shows it on the
@@ -521,7 +521,7 @@ come back as `check_spot` reports them (`kInvalidArgument`, `location` = the fir
 `OutlineNode`: `path` (template), `kind`, `street`, `actor`, `pot`, `stacks`, `committed` (NodeHeader
 semantics, nodeview.md §1), `actions` (decisions only, the C1 `Action` with tokens and pot fractions),
 `depth` (0 = `from_path`), `parent` (index into `nodes`, -1 for the first), `index_in_parent` (the parent's
-action index; 0 below a chance node; -1 for the first node, `v02_e9.md §2.8`) and `child_count` (children in
+action index; 0 below a chance node; -1 for the first node, `v02_e9.md §2 item 8`) and `child_count` (children in
 the full tree: decisions their actions, chance nodes 1, terminals 0; more than are listed when `depth` cut
 them, so the editor can show an expander).
 
@@ -549,9 +549,10 @@ them, so the editor can show an expander).
     error-code propagation via `Progress::error` are planned in E7c (`gui.md §6.3`).
   * `Capabilities.resumable` of an opened `Solution` says whether its file can be continued this way.
 * **Measured saving (`v02_e7b.md §3`, accepted 2026-12-06/07, gui.md decision 9 / D38):** on S3 QsJh2h,
-  browse-only cuts `Solution::memory_bytes` by **48%** (969 MB vs 1,864 MB) and commit charge on Windows,
-  while resident memory (RSS) is unchanged (991 vs 992 MB on macOS/Linux) because a default open never faults
-  the regret pages. Accepted as meeting the v0.2 memory criterion.
+  browse-only cuts `Solution::memory_bytes` by **48%** (969 MB vs 1,864 MB) and would cut commit charge on
+  Windows (not measured), while resident memory (RSS) is unchanged (991 vs 992 MB on macOS; Linux behaves the
+  same by the same mmap argument, not measured) because a default open never faults the regret pages. Accepted
+  as meeting the v0.2 memory criterion.
 
 ### 4.6 C11: the library index and the `Store` (for E7b, U5, Study)
 
