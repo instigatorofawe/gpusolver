@@ -39,4 +39,9 @@ if(GPUSOLVER_BUILD_API)
   add_executable(mccfr_bench mccfr_bench.cpp mccfr_bench_nlhe.cpp)
   target_link_libraries(mccfr_bench PRIVATE gs_mccfr gpusolver_api gpusolver_options)
   target_include_directories(mccfr_bench PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  if(GPUSOLVER_BUILD_TESTS)
+    # Smoke test: the benchmark game builds (its zero-sum self-check runs) and a short 3-handed run trains.
+    add_test(NAME mccfr_bench_smoke
+      COMMAND mccfr_bench --game nlhe --seats 3 --threads 2 --round 1024 --seconds 0.2 --warmup 0)
+  endif()
 endif()
