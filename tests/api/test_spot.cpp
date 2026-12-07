@@ -140,7 +140,11 @@ TEST(spot_goldens_check_and_compile_bench_trees) {
 TEST(spot_key_v1_stable_and_format_independent) {
   const gs::api::SpotCheck a = gs::api::check_spot(s3().dump());
   // Recorded on first implementation; a change means every stored spot_key v1 changes (needs spot_key_v 2).
-  CHECK_STR(a.spot_key, "1:74ad722b5cf2dcc96b818f781a35ceb8");
+  // S3 QsJh2h with bb=10; the pre-fix bb=2 spot still hashes to the original v1 key.
+  CHECK_STR(a.spot_key, "1:394a6d0198e185f18cfc5174502304f8");
+  json s3_bb2 = s3();
+  s3_bb2["game"]["bb"] = 2;
+  CHECK_STR(gs::api::check_spot(s3_bb2.dump()).spot_key, "1:74ad722b5cf2dcc96b818f781a35ceb8");
   CHECK_STR(a.spot_key, gs::spot::spot_key_v1(a.normalized_json));
   CHECK_STR(gs::spot::sha256_hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   // FIPS 180-4 / NIST vectors: empty, the 448-bit two-block message, and one million 'a' (portable SHA-256).

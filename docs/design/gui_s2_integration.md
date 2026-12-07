@@ -168,12 +168,10 @@ Results on 21afbed:
   for, so the NODE panel's Eq and EQR show "–" in the Strategy view of a live solve and appear in the Equity
   view. Equity at a flop node is expensive for the live engine, so `fields_for` does not ask for it in every
   mode. gui.md §2.5 should say which NODE columns need which view, or the engine could cache range equity.
-* **`ViewsBridge.loading`** is still set (immediate rule) but no longer drawn; remove it or bind it to
-  `BrowserNav.dim` in the next wave.
-* **The e2e scenario is not in CI.** It runs in about 11 s on the M4 Pro and does not depend on reaching the
-  target (it clicks Stop after about 15 s). Adding it to the gui job's Linux step (`xvfb-run … isolver-gui --e2e
-  "$RUNNER_TEMP/e2e"`) would cover the real engine in the GUI. It needs a CI run to see the time on a
-  runner.
+* ~~**`ViewsBridge.loading`**~~ — resolved on `gem/s2-leftovers`: removed the unused property; grid dimming
+  and the loading indicator follow `BrowserNav.dim`.
+* ~~**The e2e scenario is not in CI.**~~ — resolved on `gem/s2-leftovers`: added a Linux Xvfb `GUI e2e` step
+  to the `gui` job in `.github/workflows/ci.yml` (`--e2e "$RUNNER_TEMP/e2e"`).
 * **Slint 1.19.1 timer bug.** `TimerList::activate_expired` runs a timer that an earlier callback of the same
   pass removed. It is worked around twice (window release in `~Document`, document destruction from the
   event queue). Worth an upstream report with a reduced repro. The window's own LogPane still has its 30 ms
@@ -182,8 +180,8 @@ Results on 21afbed:
   listed twice through the target graph). It is a linker note, not a compiler warning; not investigated.
 * Package issues carried over unchanged:
   * U3: no time-to-target line (`est_ms_per_iteration` is 0); the bad-token underline covers the whole
-    field; the ⇧⌘N template window and §2.4's v0.2 parts; the bundled examples' `bb 2` with 975 stacks
-    named "100bb".
+    field; the ⇧⌘N template window and §2.4's v0.2 parts; ~~the bundled examples' `bb 2` with 975 stacks
+    named "100bb"~~ (resolved on `gem/s2-leftovers`: set to `bb 10`).
   * U4a: D9's ⌃ option for vertical browsing; the Full / No rivers save modes (v0.2 / v0.3); the reach of an
     isomorphic display combo differs from the solved instance by about 6e-4 on the flop (E7a / I1
     comparisons should allow for it).

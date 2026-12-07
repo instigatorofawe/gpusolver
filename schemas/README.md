@@ -67,6 +67,6 @@ Vectors: `tests/fixtures/spot/vectors.json` (`{in, out}` pairs), and the canonic
 `check_spot` returns `normalized_json`: the canonical form after filling every default explicitly, sizes
 rewritten in engine syntax, ranges in the engine's compact text form, board cards sorted within the flop.
 The spot key is `"<version>:<hex digest of normalized_json>"`; E4 fixed the digest: the first 32 hex digits
-of SHA-256 (`1:74ad722b5cf2dcc96b818f781a35ceb8` for S3 QsJh2h); only the `<version>:` prefix is contract,
+of SHA-256 (`1:394a6d0198e185f18cfc5174502304f8` for S3 QsJh2h); only the `<version>:` prefix is contract,
 since keys are an index column (D36). The full normalization rules are in docs/design/spot_adapter.md §4. Normalization never changes meaning: the
 tree built from the original and from the normalized spot is identical (tree fingerprint, gsol_format.md).
