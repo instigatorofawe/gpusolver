@@ -54,7 +54,7 @@ export component RangeExplorerPanel inherits Rectangle {
 
     private property <bool> two-sided: ViewsBridge.explorer-seats.length == 2;
     private property <length> amount-w: Size.control-h * 1.75;
-    private property <length> label-w: Size.control-h * 5.5;
+    private property <length> label-w: Size.control-h * 6.5;  // "Backdoor flush (1 card)" in DejaVu Sans (Linux)
     private property <length> bar-h: Size.row-h - 2 * Space.xxs;
 
     background: Surface.raised;
