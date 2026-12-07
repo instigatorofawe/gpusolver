@@ -164,6 +164,7 @@ add_custom_target(isolver_version_header ALL
     -DOUTPUT=${_gs_version_hdr}
     -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
     -P ${PROJECT_SOURCE_DIR}/cmake/gen_version.cmake
+  BYPRODUCTS "${_gs_version_hdr}"
   COMMENT "Checking iSolver git version header"
   VERBATIM)
 
