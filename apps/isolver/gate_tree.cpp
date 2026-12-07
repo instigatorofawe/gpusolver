@@ -36,6 +36,9 @@ enum Probe : int {
   // the overlays
   kSheetGrid = 0, kSheetInvert = 4, kSheetUndo = 6, kSheetOk = 8, kPickerBox = 16, kPickerOk = 20,
   kLoadList = 24, kSaveName = 29, kSaveButton = 31,
+  // L4: the range editor frame (RangeSheet.probe 16–34, appended).
+  kSheetRanges = 33, kSheetSaveCurrent = 36, kSheetFromClip = 38, kSheetAll = 40, kSheetMenuSelect = 42,
+  kSheetTiles = 44, kSheetWeightPlus = 46, kSheetMenuView = 48, kSheetMenuItem = 50,
   // setup fields (src/app/spot_setup.cpp setup_fields())
   kOopField = F(0), kIpField = F(1), kBoardField = F(2), kPotField = F(3), kTurnOopBet = F(13),
   kAccuracy = F(35), kMaxIter = F(36), kCapFlop = F(38), kMaxSeconds = F(42),
@@ -104,6 +107,9 @@ struct State {
   std::string detail;
   bool ok = false;
   bool was_dark = false;  // the theme before the L3 screenshots (restored after the last pair)
+  bool l4_was_dark = false;  // the theme before the L4 range editor and overlay screenshots
+  float l4_brush = 0;
+  std::string l4_copied;
   std::string saved_range;
   bool gone_reported = false;
   bool range_invalid_refused = false;
@@ -593,7 +599,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     if (!tree().get_picker_open()) {
       if (waited() < 3) return false;
-      record("u3-board-picker", false, "Pick… did not open the picker");
+      record("u3-board-picker", false, "select… did not open the picker");
       return true;
     }
     // Card centres from the CardPicker's geometry (components/card_picker.slint).
@@ -616,7 +622,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     record("u3-board-picker",
            st->detail == "AhKh7s2c" && s["start"].value("board", std::string()) == "AhKh7s2c" &&
                s["start"].value("street", std::string()) == "turn" && !tree().get_picker_open(),
-           "Pick… -> 4 x 13 picker: clicked T♦ 9♦ 4♣ off and A♥ K♥ 7♠ 2♣ on -> '" + st->detail +
+           "select… -> 4 x 13 picker: clicked T♦ 9♦ 4♣ off and A♥ K♥ 7♠ 2♣ on -> '" + st->detail +
                "' -> OK -> board " + s["start"].value("board", std::string()) + " (street " +
                s["start"].value("street", std::string()) + ")");
     st->detail = s["tree"]["sizes"]["turn"][1].value("bet", std::string());  // IP's, untouched by OOP's box
@@ -806,7 +812,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
       record("u3-load-range", false, "'gate/u3 pairs' is not in the list");
       return true;
     }
-    click(win(), probe(kLoadList) + 40, probe(kLoadList + 1) + float(row) * 22 + 11);
+    click(win(), probe(kLoadList) + 40, probe(kLoadList + 1) + float(row) * probe(kLoadList + 2) + probe(kLoadList + 2) / 2);
     return true;
   });
   add("u3-load-range-check", [=] {
@@ -814,6 +820,215 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     const std::string r = spot()["ranges"].value("BB", std::string());
     record("u3-load-range", r == "22+" && !tree().get_load_open() && std::string(field(0).text) == "22+",
            "Load ▾ -> Ranges folder list (subfolder 'gate') -> 'u3 pairs' -> OOP range '" + r + "' (one undo step)");
+    at(kOopEdit);  // L4: the range editor frame next
+    return true;
+  });
+  // ---- L4 (ui_layout_plan.md §3.4): the range editor frame, by pointer: Select All, the Selection menu's
+  // Select None, a file of the Ranges list into the editor, the weight's +, the hovered class's combo tiles,
+  // Save current range, From clipboard, Cancel; then the editor and the other overlays in both themes.
+  add("l4-sheet", [=] {
+    if (!alive()) return true;
+    if (!tree().get_sheet_open()) {
+      if (waited() < 3) return false;
+      record("l4-sheet", false, "Edit… did not open the range editor");
+      return true;
+    }
+    if (waited() < 1) return false;  // one frame for the sheet's layout
+    st->l4_was_dark = st->T->window()->global<ThemeState>().get_id() == ThemeId::Dark;
+    theme(false);
+    bool probes = true;
+    for (int i : {kSheetRanges, kSheetSaveCurrent, kSheetFromClip, kSheetAll, kSheetMenuSelect, kSheetTiles,
+                  kSheetWeightPlus, kSheetMenuView})
+      probes = probes && on_screen(i);
+    st->ok = probes && probe(kSheetMenuItem) < 0;
+    st->detail = probes ? "frame controls on screen" : "a frame control is OFF screen";
+    at(kSheetAll);
+    return true;
+  });
+  add("l4-sheet-all", [=] {
+    if (!alive()) return true;
+    auto* sheet = st->T->tree_tab()->model().sheet();
+    const bool all = sheet && sheet->undo_title() == "Undo Select All" && !sheet->result().empty();
+    st->ok = st->ok && all;
+    st->detail += std::string("; Select All ") + (all ? "-> every combo" : "FAILED");
+    at(kSheetMenuSelect);
+    return true;
+  });
+  add("l4-sheet-menu", [=] {
+    if (!alive()) return true;
+    if (probe(kSheetMenuItem) < 0) {
+      if (waited() < 3) return false;
+      st->ok = false;
+      st->detail += "; Selection ▾ did not open";
+      return true;
+    }
+    shot(win(), "l4_range_editor_menu_light.png");
+    click(win(), probe(kSheetMenuItem), probe(kSheetMenuItem + 1) + 20);  // the second item (Size.row-h)
+    return true;
+  });
+  add("l4-sheet-menu-check", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
+    auto* sheet = st->T->tree_tab()->model().sheet();
+    const bool none = sheet && sheet->result().empty() && sheet->undo_title() == "Undo Clear" && probe(kSheetMenuItem) < 0;
+    st->ok = st->ok && none;
+    st->detail += std::string("; Selection ▾ ▸ Select None ") + (none ? "-> empty, menu closed" : "FAILED");
+    record("l4-sheet-select", st->ok, st->detail);
+    // The Ranges list: 'gate/u3 oop' into the editor.
+    const auto nodes = tree().get_load_nodes();
+    int row = -1;
+    for (size_t i = 0; i < nodes->row_count(); ++i)
+      if (std::string(nodes->row_data(i)->title) == "u3 oop") row = int(i);
+    st->detail = std::to_string(row);
+    if (row >= 0)
+      click(win(), probe(kSheetRanges) + 40, probe(kSheetRanges + 1) + float(row) * probe(kSheetRanges + 2) + probe(kSheetRanges + 2) / 2);
+    return true;
+  });
+  add("l4-sheet-ranges", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
+    auto* sheet = st->T->tree_tab()->model().sheet();
+    const auto file = gs::app::load_range_file(app->model().library_root() / "Ranges" / "gate" / "u3 oop.txt");
+    const bool loaded = sheet && file && api_same_range(sheet->result(), *file) && saw("tree-sheet-range:u3 oop.txt") &&
+                        std::string(tree().get_sheet_text()) == sheet->result() && sheet->undo_title() == "Undo Load Range" &&
+                        spot()["ranges"].value("BB", std::string()) == "22+";
+    record("l4-sheet-ranges", loaded,
+           "the editor's Ranges list (row " + st->detail + ") 'u3 oop' -> into the editor ('" +
+               (sheet ? sheet->result().substr(0, 24) : std::string()) + "…', the text box shows it; one undo step); the document's range unchanged until OK");
+    tree().invoke_sheet_brush_changed(0.5f);  // as the 50 preset: + then has room to move
+    return true;
+  });
+  add("l4-sheet-weight-plus", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
+    st->l4_brush = tree().get_sheet_brush();
+    at(kSheetWeightPlus);
+    return true;
+  });
+  add("l4-sheet-weight", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
+    const float b = tree().get_sheet_brush();
+    const float want = std::min(1.0f, std::round((st->l4_brush + 0.05f) * 100) / 100);
+    st->ok = std::abs(b - want) < 1e-4f;
+    st->detail = "weight for selection + -> " + std::to_string(st->l4_brush).substr(0, 4) + " -> " + std::to_string(b).substr(0, 4);
+    // Hover AA (class 0): its six combo tiles.
+    const float gx = probe(kSheetGrid), gy = probe(kSheetGrid + 1), gw = probe(kSheetGrid + 2);
+    const float cw = (gw - 12) / 13;
+    win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{gx + cw / 2, gy + cw / 2}));
+    return true;
+  });
+  add("l4-sheet-tiles", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;  // the hover's change handler, then the tiles' push
+    const auto tiles = tree().get_sheet_tiles();
+    const bool ok = tiles->row_count() == 6 && std::string(tree().get_sheet_tiles_title()) == "AA";
+    record("l4-sheet-weight-tiles", st->ok && ok,
+           st->detail + "; hover AA -> " + std::to_string(tiles->row_count()) + " combo tiles ('" +
+               std::string(tree().get_sheet_tiles_title()) + "')");
+    shot_light("l4_range_editor");
+    return true;
+  });
+  add("l4-sheet-dark", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    shot_dark("l4_range_editor");
+    win().dispatch_pointer_exit_event();
+    at(kSheetSaveCurrent);
+    return true;
+  });
+  add("l4-sheet-save", [=] {
+    if (!alive()) return true;
+    if (!tree().get_save_open()) {
+      if (waited() < 3) return false;
+      record("l4-sheet-save", false, "Save current range did not open the name sheet");
+      return true;
+    }
+    if (waited() < 1) return false;
+    type_into(kSaveName, "gate/l4 editor", false);
+    at(kSaveButton);
+    return true;
+  });
+  add("l4-sheet-save-check", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
+    auto* sheet = st->T->tree_tab()->model().sheet();
+    const auto text = gs::app::load_range_file(app->model().library_root() / "Ranges" / "gate" / "l4 editor.txt");
+    record("l4-sheet-save", sheet && text && api_same_range(*text, sheet->result()) && !tree().get_save_open(),
+           "Save current range -> 'gate/l4 editor' holds the editor's range (" +
+               (text ? std::to_string(text->size()) + " characters" : std::string("missing")) + "), the editor stays open");
+    st->l4_copied = sheet ? sheet->result() : "";
+    tree().invoke_action("sheet.copy");  // Copy / Paste ▾ ▸ Copy Range (the menu's pointer path: Selection above)
+    at(kSheetGrid + 12);                 // Select: None
+    return true;
+  });
+  add("l4-sheet-clip", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
+    auto* sheet = st->T->tree_tab()->model().sheet();
+    st->ok = sheet && sheet->result().empty();
+    events->clear();
+    at(kSheetFromClip);
+    return true;
+  });
+  add("l4-sheet-clip-check", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
+    auto* sheet = st->T->tree_tab()->model().sheet();
+    record("l4-sheet-clipboard",
+           st->ok && sheet && saw("tree-sheet-paste:ok") && api_same_range(sheet->result(), st->l4_copied) &&
+               std::string(tree().get_sheet_text()) == sheet->result(),
+           "Copy Range, None, From clipboard -> the copied range back ('" + st->l4_copied.substr(0, 24) + "…')");
+    at(kSheetGrid + 14);  // Cancel
+    return true;
+  });
+  add("l4-sheet-cancel", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
+    record("l4-sheet-cancel", !tree().get_sheet_open() && spot()["ranges"].value("BB", std::string()) == "22+",
+           "Cancel -> the editor closes, the document's OOP range is still '22+'");
+    at(kPick);
+    return true;
+  });
+  // The board picker, Load ▾ and Save… in both themes.
+  auto overlay_pair = [=](const std::string& name, std::function<bool()> is_open, std::function<void()> open_next,
+                          std::string close_action) {
+    add("l4-" + name + "-light", [=] {
+      if (!alive()) return true;
+      if (!is_open()) {
+        if (waited() < 3) return false;
+        record("l4-overlay-themes", false, name + " did not open");
+        return true;
+      }
+      if (waited() < 2) return false;
+      shot_light("l4_" + name);
+      return true;
+    });
+    add("l4-" + name + "-dark", [=] {
+      if (!alive()) return true;
+      if (waited() < 2) return false;
+      shot_dark("l4_" + name);
+      tree().invoke_action(slint::SharedString(close_action));
+      return true;
+    });
+    add("l4-" + name + "-closed", [=] {
+      if (!alive()) return true;
+      if (is_open()) {
+        if (waited() < 3) return false;
+        record("l4-overlay-themes", false, name + " did not close");
+      }
+      open_next();
+      return true;
+    });
+  };
+  overlay_pair("board_picker", [=] { return tree().get_picker_open(); }, [=] { at(kOopLoad); }, "picker.cancel");
+  overlay_pair("load_ranges", [=] { return tree().get_load_open(); }, [=] { at(kOopSave); }, "load.cancel");
+  overlay_pair("save_range", [=] { return tree().get_save_open(); }, [] {}, "save.cancel");
+  add("l4-overlays", [=] {
+    if (!alive()) return true;
+    theme(st->l4_was_dark);
+    record("l4-overlay-themes", !tree().get_picker_open() && !tree().get_load_open() && !tree().get_save_open(),
+           "board picker, Load ▾ and Save… in light and dark (l4_{board_picker,load_ranges,save_range}_{light,dark}.png)");
     // Templates (L3: the Trees list's Templates folder): the built-in 3-bet pot keeps the board.
     st->detail = "-1";
     const auto& rows = st->T->tree_tab()->configs();
