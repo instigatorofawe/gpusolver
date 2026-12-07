@@ -1,0 +1,182 @@
+// The document window's status bar (L1 shell; docs/design/gui.md §2.1 "Window chrome"). Left: the engine the
+// window talks to, where the familiar layout names the solver it is connected to ("Connected: hybrid (CPU +
+// Apple M4 Pro), 12 threads, Balanced"); the profile name opens Solver ▸ Performance as a popup (the same menu
+// model; on macOS a native popup menu, elsewhere a Slint popup kept inside the window). Middle: status messages and line-break notes. Right: the solve readout ("it 439 · 0.10% pot · 4.7 s
+// · Finished"), a small exploitability sparkline and compact Go / Stop, so a solve can be watched and stopped
+// while browsing (an addition: the familiar layout has its buttons on the tree-building tab only).
+import { MenuEntry, SparkData } from "../types.slint";
+import { Sparkline } from "../components/sparkline.slint";
+import {
+    Accent, Border, Opacity, Radius, Size, Space, Stroke, Surface, Caption, Tone
+} from "../tokens/tokens.slint";
+
+// A compact push button for the status bar (shorter than PkButton's control height).
+component StatusButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <string> tip;
+    callback clicked();
+
+    height: Size.row-h - Space.xxs;
+    min-width: Space.xxxl + Space.lg;
+    border-radius: Radius.control;
+    border-width: Stroke.hairline;
+    border-color: root.primary ? Accent.base : Border.control;
+    background: root.primary ? Accent.base : touch.has-hover && root.enabled ? Surface.raised : Surface.control;
+    opacity: root.enabled ? 1.0 : Opacity.disabled;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: Space.md;
+        padding-right: Space.md;
+        Caption {
+            text: root.text;
+            tone: root.primary ? Tone.on-accent : Tone.primary;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    if root.tip != "": Tooltip { text: @markdown("\{root.tip}"); }
+}
+
+export component StatusBar inherits Rectangle {
+    in property <string> connection-text;     // "Connected: hybrid (CPU + Apple M4 Pro), 12 threads,"
+    in property <string> profile-text;        // "Balanced" (clickable: Solver ▸ Performance)
+    in property <[MenuEntry]> perf-items;     // the Solver ▸ Performance submenu model
+    in property <bool> perf-enabled: true;
+    in property <bool> busy;                  // building, stopping, saving, opening
+    in property <string> message;             // the last status message
+    in property <string> readout-text;        // "it 439 · 0.10% pot · 4.7 s · Finished"
+    in property <SparkData> spark;
+    in property <bool> can-go;
+    in property <bool> can-stop;
+    in property <string> tip-go;
+    in property <string> tip-stop;
+    callback command(string);
+
+    out property <float> spark-aspect: spark-view.width / Math.max(Stroke.hairline, spark-view.height);
+    out property <length> go-x: go.absolute-position.x;
+    out property <length> go-y: go.absolute-position.y;
+    out property <length> go-width: go.width;
+    out property <length> go-height: go.height;
+    out property <length> stop-x: stop.absolute-position.x;
+    out property <length> stop-y: stop.absolute-position.y;
+    out property <string> shown-profile: root.profile-text;
+    out property <length> profile-x: profile-link.absolute-position.x;
+    out property <length> profile-y: profile-link.absolute-position.y;
+    out property <length> profile-width: profile-link.width;
+    out property <length> profile-height: profile-link.height;
+
+    height: Size.control-h;
+    background: Surface.base;
+
+    // Top edge.
+    Rectangle {
+        y: 0;
+        height: Stroke.hairline;
+        background: Border.subtle;
+    }
+    HorizontalLayout {
+        padding-left: Space.md;
+        padding-right: Space.xs;
+        spacing: Space.md;
+        // ---- Left: the engine ("Connected: ..."), the profile as a link to its menu.
+        HorizontalLayout {
+            spacing: Space.xs;
+            horizontal-stretch: 0;
+            Caption { text: root.connection-text; vertical-alignment: center; }
+            perf-area := ContextMenuArea {
+                enabled: root.perf-enabled;
+                Menu {
+                    for e in root.perf-items: MenuItem {
+                        title: e.title;
+                        enabled: e.enabled;
+                        checkable: e.checkable;
+                        checked <=> e.checked;
+                        activated => { root.command(e.id); }
+                    }
+                }
+                profile-link := HorizontalLayout {
+                    Caption {
+                        text: root.profile-text;
+                        tone: root.perf-enabled ? Tone.link : Tone.muted;
+                        vertical-alignment: center;
+                        accessible-role: button;
+                        accessible-label: "Performance profile: " + root.profile-text;
+                        accessible-enabled: root.perf-enabled;
+                        accessible-action-default => { perf-area.show({ x: 0, y: 0 }); }
+                    }
+                }
+                TouchArea {
+                    enabled: root.perf-enabled;
+                    mouse-cursor: root.perf-enabled ? pointer : default;
+                    clicked => { perf-area.show({ x: 0, y: 0 }); }
+                }
+            }
+        }
+        if root.busy: Caption { text: "…"; tone: Tone.link; vertical-alignment: center; }
+        // A divider, so the messages read as their own field and not as part of the profile.
+        VerticalLayout {
+            padding-top: Space.xs;
+            padding-bottom: Space.xs;
+            Rectangle { width: Stroke.hairline; background: Border.subtle; }
+        }
+        // ---- Middle: messages and line-break notes.
+        Caption {
+            text: root.message;
+            tone: Tone.primary;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        // ---- Right: the readout, the trend line, Go / Stop.
+        Caption { text: root.readout-text; tone: Tone.primary; vertical-alignment: center; horizontal-stretch: 0; }
+        VerticalLayout {
+            padding-top: Space.xs;
+            padding-bottom: Space.xs;
+            spark-view := Sparkline {
+                width: Space.xxxl * 2;
+                background: Surface.base;
+                tint: Accent.base;
+                commands: root.spark.commands;
+                view-width: root.spark.view-width;
+                last-x: root.spark.last-x;
+                last-y: root.spark.last-y;
+                target-y: root.spark.target-y;
+                description: root.spark.description;
+                empty-text: "";
+            }
+        }
+        HorizontalLayout {
+            spacing: Space.xs;
+            alignment: center;
+            VerticalLayout {
+                alignment: center;
+                go := StatusButton {
+                    text: "Go";
+                    primary: true;
+                    enabled: root.can-go;
+                    tip: root.tip-go;
+                    clicked => { root.command("solver.go"); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                stop := StatusButton {
+                    text: "Stop";
+                    enabled: root.can-stop;
+                    tip: root.tip-stop;
+                    clicked => { root.command("solver.stop"); }
+                }
+            }
+        }
+    }
+}

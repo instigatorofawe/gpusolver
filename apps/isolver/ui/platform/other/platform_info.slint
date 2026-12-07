@@ -1,0 +1,6 @@
+// Linux (and Windows later): see platform/macos/platform_info.slint. The document window draws its menu bar
+// inside the window, with a Settings menu and without a Window menu (the window list sits in View ▸ Window).
+// Selected through CMake's @shell-platform library path.
+export global PlatformInfo {
+    out property <bool> macos: false;
+}

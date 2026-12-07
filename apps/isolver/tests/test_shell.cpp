@@ -4,12 +4,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "about_info.hpp"
 #include "shell_catalog.hpp"
 #include "shell_store.hpp"
+#include "status_text.hpp"
 #include "test_framework.hpp"
 
 using namespace isolver;
@@ -55,6 +59,111 @@ TEST(shell_catalog_matches_core) {
     const auto s = find_shell_command(c.id);
     CHECK(s && s->checkable == c.checkable);
   }
+}
+
+// L1 (gui.md §2.12 "Menu order"): the menu bar in the familiar order (Favorites after Edit), and the tab strip with
+// Browser first, its ⌘1 / ⌘2 in strip order.
+TEST(shell_menu_order_and_tabs) {
+  std::string titles;
+  for (int m = 0; m < int(ShellMenu::kCount); ++m) titles += std::string(shell_menu_title(ShellMenu(m))) + " ";
+  if (titles != "iSolver File Edit Favorites View Navigate Tree Solver Analysis Window Help ")
+    ::gs::test::report(__FILE__, __LINE__, "menu order: " + titles);
+  const auto tabs = document_tabs();
+  CHECK(tabs.size() == 2);
+  CHECK(tabs[0].command == "view.tab.browser" && tabs[0].tab == gs::app::Tab::kBrowser && tabs[0].title == "Browser");
+  CHECK(tabs[1].command == "view.tab.tree" && tabs[1].tab == gs::app::Tab::kTree &&
+        tabs[1].title == "Postflop Tree Building and Calculations");
+  for (size_t i = 0; i < tabs.size(); ++i) {
+    const auto c = find_shell_command(tabs[i].command);
+    CHECK(c && c->menu == ShellMenu::kView && c->title == tabs[i].title);
+    CHECK(c && c->shortcut.primary && !c->shortcut.shift && !c->shortcut.alt &&
+          c->shortcut.key == "Digit" + std::to_string(i + 1));
+  }
+  // The View menu lists the tabs in strip order, first.
+  std::vector<std::string_view> view;
+  for (const auto& slot : menu_layout())
+    if (slot.menu == ShellMenu::kView) view.push_back(slot.id);
+  CHECK(view.size() >= 2 && view[0] == "view.tab.browser" && view[1] == "view.tab.tree");
+}
+
+// L1: both menu bars of document_window.slint in the familiar order (the gate reads the native bar on macOS
+// only), and the Keyboard Shortcuts window naming the menus each platform shows.
+TEST(shell_menu_bar_per_platform) {
+  std::ifstream in(std::string(GPUSOLVER_SOURCE_DIR) + "/apps/isolver/ui/document_window.slint");
+  CHECK(in.good());
+  std::string line, mac, other, pending;
+  bool in_bar = false;
+  int pending_for = 0;  // 1 both, 2 macOS only, 3 others only
+  while (std::getline(in, line)) {
+    if (line == "    MenuBar {") in_bar = true;
+    else if (in_bar && line == "    }") break;
+    if (!in_bar) continue;
+    if (line.starts_with("        ") && !line.starts_with("         ") && line.ends_with("Menu {"))
+      pending_for = line.find("if !PlatformInfo.macos:") != std::string::npos ? 3
+                    : line.find("if PlatformInfo.macos:") != std::string::npos ? 2
+                                                                               : 1;
+    else if (pending_for && line.starts_with("            title: \"")) {
+      const size_t a = line.find('"') + 1;
+      const std::string t = line.substr(a, line.find('"', a) - a);
+      if (pending_for != 3) mac += t + " ";
+      if (pending_for != 2) other += t + " ";
+      pending_for = 0;
+    }
+  }
+  if (mac != "File Edit Favorites View Navigate Tree Solver Analysis Window Help ")
+    ::gs::test::report(__FILE__, __LINE__, "macOS menu bar: " + mac);
+  if (other != "File Edit Favorites View Navigate Tree Solver Analysis Settings Help ")
+    ::gs::test::report(__FILE__, __LINE__, "Linux menu bar: " + other);
+
+  auto menu_of = [](gs::app::Platform p, std::string_view title) {
+    for (const auto& r : cheat_rows("", -1, true, p))
+      if (r.title == title) return r.menu;
+    return std::string("?");
+  };
+  using gs::app::Platform;
+  CHECK(menu_of(Platform::kMac, "Settings...") == "iSolver");
+  CHECK(menu_of(Platform::kMac, "Quit iSolver") == "iSolver");
+  CHECK(menu_of(Platform::kMac, "Minimize") == "Window");
+  CHECK(menu_of(Platform::kOther, "Settings...") == "Settings");
+  CHECK(menu_of(Platform::kOther, "Quit iSolver") == "File");
+  CHECK(menu_of(Platform::kOther, "Minimize") == "View ▸ Window");
+  CHECK(menu_of(Platform::kOther, "Browser") == "View");
+  for (const auto& r : cheat_rows("", -1, true, Platform::kOther)) CHECK(r.menu != "iSolver" && r.menu != "Window");
+}
+
+// L1: the status bar's texts.
+TEST(shell_status_texts) {
+  using gs::api::JobState;
+  ConnectionInput c;
+  c.planned_backend = "hybrid";
+  CHECK(connection_text(c) == "Connected: hybrid,");
+  c.estimate_backend = "hybrid (CPU + Apple M4 Pro)";
+  CHECK(connection_text(c) == "Connected: hybrid (CPU + Apple M4 Pro),");
+  c.job_backend = "hybrid";
+  c.job_threads = 12;
+  CHECK(connection_text(c) == "Connected: hybrid (CPU + Apple M4 Pro), 12 threads,");
+  c.job_backend = "cpu";  // a CPU fallback at Build: the estimate's GPU description no longer applies
+  CHECK(connection_text(c) == "Connected: cpu, 12 threads,");
+  c.job_backend = "hybrid (stub)";  // an engine that names itself: shown as it is, not as the estimate's device
+  CHECK(connection_text(c) == "Connected: hybrid (stub), 12 threads,");
+  c = {};
+  c.planned_backend = "cpu";
+  c.planned_threads = 1;
+  CHECK(connection_text(c) == "Connected: cpu, 1 thread,");
+
+  ReadoutInput r;
+  r.state = JobState::kEmpty;
+  r.status_line = "No tree";
+  CHECK(solve_readout(r) == "No tree");
+  r.state = JobState::kFinished;
+  r.iteration = "439";
+  r.exploitability = "0.10% pot";
+  r.elapsed = "4.7 s";
+  CHECK(solve_readout(r) == "it 439 · 0.10% pot · 4.7 s · Finished");
+  r.state = JobState::kRunning;
+  r.phase = "warm-up";
+  r.saving = true;
+  CHECK(solve_readout(r) == "it 439 · 0.10% pot · 4.7 s · Running (warm-up) · saving");
 }
 
 TEST(shell_catalog_no_duplicate_shortcuts) {

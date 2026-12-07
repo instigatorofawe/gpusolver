@@ -31,8 +31,10 @@ export component SettingsWindow inherits AppWindowBase {
     callback choose-library();
     callback reveal-library();
     callback default-library();
+    callback theme-picked(int);                // L1: 0 light, 1 dark (stored once picked; not part of apply)
 
     // Appearance
+    in-out property <int> theme-index;         // L1: 0 light, 1 dark (the migrated screens follow it)
     in-out property <int> palette-index;       // 0 classic, 1 colour-blind, 2 warm
     in-out property <int> shading-index;       // 0 absolute, 1 relative (Pio)
     in-out property <int> band-order-index;    // 0 aggressive first (Pio), 1 engine order
@@ -71,6 +73,7 @@ export component SettingsWindow inherits AppWindowBase {
             title: "Appearance";
             VerticalBox {
                 alignment: start;
+                Row { label: "Theme"; ComboBox { model: ["Light", "Dark"]; current-index <=> theme-index; selected => { root.theme-picked(self.current-index); } } }
                 Row { label: "Action colours"; ComboBox { model: ["Classic", "Colour-blind (Okabe-Ito)", "Warm"]; current-index <=> palette-index; selected => { root.apply(); } } }
                 Row {
                     HorizontalLayout {

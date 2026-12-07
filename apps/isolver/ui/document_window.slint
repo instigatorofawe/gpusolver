@@ -1,33 +1,36 @@
-// The document window (gui.md §2.2, R3.3: one window per document): the §2.12 menu bar (native NSMenu on
-// macOS, drawn by Slint in the window elsewhere), a toolbar with the two tabs (D2, ⌘1 / ⌘2), Build / Go /
-// Stop (D3, D34) and the progress readout, the stale-tree bar, the two tabs, the log / console pane and a
-// status bar. Replaces S0's SpotWindow (spot_window.slint).
+// The document window (gui.md §2.2, R3.3: one window per document). L1 shell (gui.md §2.1 "Window chrome", decisions of
+// 2026-12-07): the §2.12 menu bar (native NSMenu on macOS, drawn by Slint in the window elsewhere), a tab strip under
+// the title bar with Browser first (chrome/tab_strip.slint, ⌘1 Browser / ⌘2 tree building), the stale-tree bar, the
+// tabs, the log / console pane and a status bar with the engine, messages, the solve readout and compact Go / Stop
+// (chrome/status_bar.slint). There is no toolbar: Build Tree / Go / Stop live on the tree-building tab, in the Tree and
+// Solver menus (⌘B, ⌘R, ⌘.) and, Go / Stop, in the status bar.
 //
 // Menus: the static shape below mirrors shell_catalog.cpp's menu_layout() (sections s0..sN separated by
 // separators, named submenus); the C++ side fills each section and submenu model from the command catalog
 // and updates `enabled` / `checked` (items are disabled, never hidden). Every item calls command(id).
-import { Button, ComboBox, Palette } from "std-widgets.slint";
-import { MenuEntry, InfoRow, SparkData } from "types.slint";
-import { Theme } from "theme.slint";
+//
+// Colours, type and spacing come from the design tokens (ui/tokens, docs/design/ux_tokens.md); ThemeSync keeps
+// the std widgets on the active theme. The tab contents are migrated by their own packages (L2, L3).
+import { MenuEntry, InfoRow, SparkData, TabEntry } from "types.slint";
+import { Accent, Size, Space, Status, Surface, ThemeSync, Type, Body, PkButton } from "tokens/tokens.slint";
+import { PlatformInfo } from "@shell-platform/platform_info.slint";
+import { TabStrip } from "chrome/tab_strip.slint";
+import { StatusBar } from "chrome/status_bar.slint";
 import { TreeTab } from "tree_tab.slint";
 import { BrowserTab } from "browser_tab.slint";
 import { LogPane } from "log_pane.slint";
-import { Sparkline } from "components/sparkline.slint";
 import { LineBoxData } from "components/line_view.slint";
 import { SaveSolutionSheet } from "files/solution_panels.slint";  // S2 U4a
 import { BrowserNav } from "browser/nav_state.slint";              // S2 U4a
 
 export component DocumentWindow inherits Window {
-    // The app's Theme is dark; make the std-widgets match it whatever the desktop's scheme (on Linux
-    // without an XDG portal, Slint falls back to light).
-    init => { Palette.color-scheme = ColorScheme.dark; }
     title: window-title;
     preferred-width: 1280px;
     preferred-height: 840px;
     min-width: 960px;
     min-height: 640px;
-    background: Theme.window-bg;
-    default-font-size: 13px * zoom;
+    background: Surface.base;
+    default-font-size: Type.body * zoom;
 
     in property <string> window-title: "iSolver";
     in property <float> zoom: 1.0;
@@ -57,29 +60,31 @@ export component DocumentWindow inherits Window {
     in property <[MenuEntry]> sub-tree-templates;
     in property <[MenuEntry]> sub-perf;
     in property <[MenuEntry]> sub-backend;
+    in property <[MenuEntry]> sub-theme;      // Linux Settings ▸ Theme (app.theme.light / app.theme.dark)
+
+    // ---- Tab strip (document_tabs(): Browser, Postflop Tree Building and Calculations).
+    in property <[TabEntry]> tabs;
+    callback tab-geometry(int, length, length, length, length);  // where each tab is (the gate's clicks)
 
     // ---- Document and job state.
-    in property <int> tab: 0;                 // 0 Tree building & calculation, 1 Browser
+    in property <int> tab: 0;                 // gs::app::Tab: 0 tree building, 1 browser (the panes below)
     in property <bool> browse-mode;
     in property <bool> stale;                 // setup edited since the build: Go disabled until Build
     in property <bool> can-build: true;
     in property <bool> can-go;
     in property <bool> can-stop;
     in property <bool> can-edit-as-new;
-    in property <string> readout-text;        // "it 412 | 0.27% pot | 31.4 s"
-    in property <SparkData> spark;            // the toolbar's trend line
-    out property <float> spark-aspect: toolbar-spark.width / Math.max(1px, toolbar-spark.height);
-    in-out property <int> perf-index: 0;      // 0 Balanced, 1 Background, 2 Max (the toolbar combo's index)
+    in property <string> connection-text;     // status bar, left: "Connected: hybrid (CPU + ...), 12 threads,"
+    in property <string> profile-text;        // "Balanced" (opens Solver ▸ Performance)
     in property <bool> perf-enabled: true;
-    in property <string> state-text: "Empty";
+    in property <string> readout-text;        // status bar, right: "it 412 · 0.27% pot · 31.4 s · Running"
+    in property <SparkData> spark;            // the status bar's trend line
+    out property <float> spark-aspect: status.spark-aspect;
     in property <string> status-message;
-    in property <string> node-id-text;
-    in property <bool> busy;                  // opening / navigating
+    in property <bool> busy;                  // building / stopping / saving / opening
     in property <bool> show-log: true;
     in property <[string]> log-lines;
     in property <int> log-scroll-tick;
-    in property <string> tip-tab-tree;
-    in property <string> tip-tab-browser;
     in property <string> tip-build;
     in property <string> tip-go;
     in property <string> tip-stop;
@@ -142,10 +147,21 @@ export component DocumentWindow inherits Window {
     out property <length> grid-y: browser.grid-y;
     out property <length> grid-width: browser.grid-width;
     out property <length> grid-height: browser.grid-height;
-    out property <length> go-x: go.absolute-position.x;
-    out property <length> go-y: go.absolute-position.y;
-    out property <length> go-width: go.width;
-    out property <length> go-height: go.height;
+    out property <length> go-x: status.go-x;            // the status bar's compact Go
+    out property <length> go-y: status.go-y;
+    out property <length> go-width: status.go-width;
+    out property <length> go-height: status.go-height;
+    out property <length> stop-x: status.stop-x;
+    out property <length> stop-y: status.stop-y;
+    out property <length> status-y: status.absolute-position.y;
+    out property <length> tab-strip-y: strip.absolute-position.y;
+    out property <length> tab-strip-height: strip.height;
+    out property <string> perf-shown: status.shown-profile;
+    out property <length> profile-x: status.profile-x;  // the status bar's profile link
+    out property <length> profile-y: status.profile-y;
+    out property <length> profile-width: status.profile-width;
+    out property <length> profile-height: status.profile-height;
+    out property <color> chrome-base: Surface.base;      // the gate compares the chrome's pixels with it
     out property <length> log-x: log.absolute-position.x;
     out property <length> log-y: log.absolute-position.y;
     out property <length> log-width: log.width;
@@ -159,13 +175,6 @@ export component DocumentWindow inherits Window {
     out property <length> line-x: browser.line-x;
     out property <length> line-y: browser.line-y;
     out property <length> line-box-width: browser.line-box-width;
-    out property <length> tab-browser-x: tab-browser-button.absolute-position.x + tab-browser-button.width / 2;
-    out property <length> tab-browser-y: tab-browser-button.absolute-position.y + tab-browser-button.height / 2;
-    out property <length> tab-tree-x: tab-tree-button.absolute-position.x + tab-tree-button.width / 2;
-    out property <length> tab-tree-y: tab-tree-button.absolute-position.y + tab-tree-button.height / 2;
-    out property <bool> tab-tree-highlighted: tab-tree-button.checked;
-    out property <bool> tab-browser-highlighted: tab-browser-button.checked;
-    out property <int> perf-shown: perf-combo.current-index;
     // ---- S2 U4a: browser navigation and the Save Solution sheet (gate geometry, focus).
     out property <length> nav-back-x: browser.nav-back-x;
     out property <length> nav-back-y: browser.nav-back-y;
@@ -186,13 +195,10 @@ export component DocumentWindow inherits Window {
     public function focus-card-picker() { browser.focus-card-picker(); }
     public function focus-save-sheet() { save-sheet.focus-sheet(); }
     // ---- end U4a
-    // The gate: a selection in the performance combo as its popup makes it (ComboBox assigns
-    // current-index, then calls selected).
-    public function select-perf-as-user(i: int) {
-        perf-combo.current-index = i;
-        perf-combo.selected(i == 2 ? "Max" : i == 1 ? "Background" : "Balanced");
-    }
 
+    // Menu order (gui.md §2.12 "Menu order", decisions of 2026-12-07): macOS iSolver | File | Edit | Favorites | View |
+    // Navigate | Tree | Solver | Analysis | Window | Help; Linux (in the window) File | Edit | Favorites | View |
+    // Navigate | Tree | Solver | Analysis | Settings | Help, with the window items in View ▸ Window.
     MenuBar {
         Menu {
             title: "File";
@@ -231,8 +237,15 @@ export component DocumentWindow inherits Window {
             for e in menu-edit[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
             MenuSeparator {}
             for e in menu-edit[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            // macOS: AppKit moves the role item into the app menu; elsewhere it sits in the Settings menu.
+            if PlatformInfo.macos: MenuSeparator {}
+            if PlatformInfo.macos: MenuItem { title: "Settings..."; role: preferences; shortcut: @keys(Control + Comma); activated => { root.command("app.settings"); } }
+        }
+        Menu {
+            title: "Favorites";
+            for e in menu-favorites[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
             MenuSeparator {}
-            MenuItem { title: "Settings..."; role: preferences; shortcut: @keys(Control + Comma); activated => { root.command("app.settings"); } }
+            for e in menu-favorites[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
         }
         Menu {
             title: "View";
@@ -272,6 +285,15 @@ export component DocumentWindow inherits Window {
             for e in menu-view[6]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
             MenuSeparator {}
             for e in menu-view[7]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            if !PlatformInfo.macos: MenuSeparator {}
+            if !PlatformInfo.macos: Menu {
+                title: "Window";
+                for e in menu-window[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+                MenuSeparator {}
+                for e in menu-window[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+                MenuSeparator {}
+                for e in menu-window[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            }
         }
         Menu {
             title: "Navigate";
@@ -316,19 +338,22 @@ export component DocumentWindow inherits Window {
             MenuSeparator {}
             for e in menu-analysis[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
         }
-        Menu {
-            title: "Favorites";
-            for e in menu-favorites[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
-            MenuSeparator {}
-            for e in menu-favorites[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
-        }
-        Menu {
+        if PlatformInfo.macos: Menu {
             title: "Window";
             for e in menu-window[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
             MenuSeparator {}
             for e in menu-window[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             MenuSeparator {}
             for e in menu-window[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+        }
+        if !PlatformInfo.macos: Menu {
+            title: "Settings";
+            MenuItem { title: "Settings..."; role: preferences; shortcut: @keys(Control + Comma); activated => { root.command("app.settings"); } }
+            MenuSeparator {}
+            Menu {
+                title: "Theme";
+                for e in sub-theme: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            }
         }
         Menu {
             title: "Help";
@@ -338,106 +363,38 @@ export component DocumentWindow inherits Window {
         }
     }
 
+    ThemeSync {}
     clip := TextInput { visible: false; width: 0; height: 0; }
 
     VerticalLayout {
-        // ---- Toolbar: tabs, run controls, readout (gui.md §2.3 / §2.5 top rows)
-        Rectangle {
-            height: 44px;
-            background: Theme.panel-bg;
-            HorizontalLayout {
-                padding: 6px;
-                spacing: 8px;
-                HorizontalLayout {
-                    // Not checkable: a checkable Button flips `checked` itself on click, which removes this
-                    // binding, so the highlight would stop following `tab` (⌘1 / ⌘2, View menu).
-                    tab-tree-button := Button {
-                        text: "Tree building & calculation";
-                        checked: tab == 0;
-                        accessible-checkable: true;
-                        clicked => { root.command("view.tab.tree"); }
-                        Tooltip { text: @markdown("\{tip-tab-tree}"); }
-                    }
-                    tab-browser-button := Button {
-                        text: "Browser";
-                        checked: tab == 1;
-                        accessible-checkable: true;
-                        clicked => { root.command("view.tab.browser"); }
-                        Tooltip { text: @markdown("\{tip-tab-browser}"); }
-                    }
-                }
-                Rectangle { width: 12px; }
-                Button {
-                    text: "Build Tree";
-                    enabled: can-build;
-                    clicked => { root.command("tree.build"); }
-                    Tooltip { text: @markdown("\{tip-build}"); }
-                }
-                go := Button {
-                    text: "Go";
-                    primary: true;
-                    enabled: can-go;
-                    clicked => { root.command("solver.go"); }
-                    Tooltip { text: @markdown("\{tip-go}"); }
-                }
-                Button {
-                    text: "Stop";
-                    enabled: can-stop;
-                    clicked => { root.command("solver.stop"); }
-                    Tooltip { text: @markdown("\{tip-stop}"); }
-                }
-                Text {
-                    text: readout-text;
-                    color: Theme.text;
-                    vertical-alignment: center;
-                    min-width: 220px;
-                    font-size: Theme.font-normal;
-                }
-                toolbar-spark := Sparkline {
-                    width: 80px;
-                    background: Theme.panel-bg;
-                    commands: spark.commands;
-                    view-width: spark.view-width;
-                    last-x: spark.last-x;
-                    last-y: spark.last-y;
-                    target-y: spark.target-y;
-                    description: spark.description;
-                    empty-text: "";
-                }
-                Rectangle { horizontal-stretch: 1; }
-                perf-combo := ComboBox {
-                    width: 130px;
-                    enabled: perf-enabled;
-                    model: ["Balanced", "Background", "Max"];
-                    // Two-way: a selection assigns current-index, which would remove a one-way binding.
-                    current-index <=> root.perf-index;
-                    selected(v) => {
-                        root.command(v == "Max" ? "solver.perf.max" : v == "Background" ? "solver.perf.background" : "solver.perf.balanced");
-                    }
-                    Tooltip { text: @markdown("Performance profile (Solver ▸ Performance)"); }
-                }
-            }
+        // ---- Tab strip (Browser first; ⌘1 / ⌘2 follow the strip's order)
+        strip := TabStrip {
+            tabs: root.tabs;
+            selected(id) => { root.command(id); }
+            geometry(i, x, y, w, h) => { root.tab-geometry(i, x, y, w, h); }
         }
         // ---- Stale tree bar (gui.md §2.2)
         if stale: Rectangle {
-            height: 28px;
-            background: #5a4a1e;
+            height: Size.control-h + Space.sm;  // the Rebuild button and a small margin
+            background: Status.warning-surface;
             HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 6px;
-                spacing: 8px;
-                Text {
+                padding-left: Space.lg;
+                padding-right: Space.sm;
+                spacing: Space.md;
+                Body {
                     text: "Setup changed since the tree was built. Rebuild to apply; the current solution stays browsable until then.";
-                    color: Theme.text;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                     overflow: elide;
                 }
-                Button { text: "Rebuild"; clicked => { root.command("tree.build"); } }
+                VerticalLayout {
+                    alignment: center;
+                    PkButton { text: "Rebuild"; clicked => { root.command("tree.build"); } }
+                }
             }
         }
-        // ---- The two tabs (both kept alive; only one is visible). Each has the area's geometry explicitly, so
-        // neither adds its minimum size to the window's (the hidden browser's minimum height pushed the
+        // ---- The tabs (all kept alive; only one is visible). Each has the area's geometry explicitly, so
+        // none adds its minimum size to the window's (the hidden browser's minimum height pushed the
         // window past 840 px, and the log pane and status bar below the window's edge).
         Rectangle {
             vertical-stretch: 1;
@@ -488,13 +445,13 @@ export component DocumentWindow inherits Window {
             // tab area's bottom edge moves every frame.
             if root.frame-probe: Rectangle {
                 x: 0;
-                y: parent.height - 3px;
+                y: parent.height - Space.xs;
                 width: parent.width;
-                height: 3px;
+                height: Space.xs;
                 Rectangle {
-                    x: (parent.width - 40px) * Math.mod(animation-tick() / 1ms, 1000) / 1000;
-                    width: 40px;
-                    background: Theme.accent;
+                    x: (parent.width - Space.xxxl) * Math.mod(animation-tick() / 1ms, 1000) / 1000;
+                    width: Space.xxxl;
+                    background: Accent.base;
                 }
             }
         }
@@ -509,19 +466,21 @@ export component DocumentWindow inherits Window {
             copy-last => { root.copy-last-log(); }
             clear-log => { root.clear-log(); }
         }
-        // ---- Status bar
-        Rectangle {
-            height: 24px;
-            background: Theme.panel-bg;
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                spacing: 10px;
-                Text { text: state-text; color: Theme.text-dim; vertical-alignment: center; font-size: Theme.font-small; }
-                if busy: Text { text: "..."; color: Theme.accent; vertical-alignment: center; font-size: Theme.font-small; }
-                Text { text: status-message; color: Theme.text; vertical-alignment: center; font-size: Theme.font-small; overflow: elide; horizontal-stretch: 1; }
-                if node-id-text != "": Text { text: "Node  " + node-id-text; color: Theme.text-dim; vertical-alignment: center; font-size: Theme.font-small; }
-            }
+        // ---- Status bar: engine | messages | readout, sparkline, Go / Stop
+        status := StatusBar {
+            connection-text: root.connection-text;
+            profile-text: root.profile-text;
+            perf-items: root.sub-perf;
+            perf-enabled: root.perf-enabled;
+            busy: root.busy;
+            message: root.status-message;
+            readout-text: root.readout-text;
+            spark: root.spark;
+            can-go: root.can-go;
+            can-stop: root.can-stop;
+            tip-go: root.tip-go;
+            tip-stop: root.tip-stop;
+            command(id) => { root.command(id); }
         }
     }
     // ---- S2 U4a: File ▸ Save Solution…'s sheet over the whole window (below the menu bar).

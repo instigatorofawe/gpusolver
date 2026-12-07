@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <thread>
 
 #include "adapters.hpp"
 #include "app.hpp"
@@ -14,6 +15,7 @@
 #include "app/pk_line.hpp"
 #include "browser_nav.hpp"     // S2 U4a
 #include "solution_files.hpp"  // S2 U4a
+#include "status_text.hpp"     // L1: the status bar
 #include "gpusolver/api/poker.hpp"
 #include "tree_tab.hpp"  // S2 U3
 
@@ -41,7 +43,7 @@ std::vector<InfoRow> info_rows_vec(const std::vector<std::pair<std::string, std:
 
 std::string fmt(double v, int decimals) { return NumberFormat::fixed(v, decimals); }
 
-// Tooltips carry the shortcut (gui.md §2.12: "every toolbar button's tooltip shows its shortcut").
+// Tooltips carry the shortcut (gui.md §2.12: "every button's tooltip shows its shortcut").
 std::string tip(std::string_view id, const std::string& text) {
   if (const auto c = find_shell_command(id); c && !c->shortcut.empty())
     return text + "  (" + gs::app::shortcut_text(c->shortcut, gs::app::current_platform()) + ")";
@@ -181,8 +183,25 @@ void Document::bind_window() {
   w.set_log_lines(log_);
   w.set_stats_rows(stats_rows_);
   w.set_spot_rows(spot_rows_);
-  w.set_tip_tab_tree(ss(tip("view.tab.tree", "Spot setup and the solve")));
-  w.set_tip_tab_browser(ss(tip("view.tab.browser", "Browse the strategies of the tree")));
+  // L1: the tab strip (document_tabs(), Browser first) and the Linux Settings ▸ Theme submenu.
+  tabs_ = std::make_shared<slint::VectorModel<TabEntry>>();
+  for (const auto& t : document_tabs()) {
+    TabEntry e{};
+    e.id = ss(std::string(t.command));
+    e.title = ss(std::string(t.title));
+    e.tip = ss(tip(t.command, std::string(t.tip)));
+    e.enabled = true;
+    tabs_->push_back(e);
+  }
+  w.set_tabs(tabs_);
+  w.on_tab_geometry([this](int i, float x, float y, float width, float height) {
+    if (i < 0) return;
+    if (size_t(i) >= tab_geometry_.size()) tab_geometry_.resize(size_t(i) + 1);
+    tab_geometry_[size_t(i)] = {x, y, width, height};
+  });
+  theme_menu_ = std::make_shared<slint::VectorModel<MenuEntry>>();
+  w.set_sub_theme(theme_menu_);
+  apply_theme_menu();
   w.set_tip_build(ss(tip("tree.build", "Build the tree and allocate the solver")));
   w.set_tip_go(ss(tip("solver.go", "Start or resume solving")));
   w.set_tip_stop(ss(tip("solver.stop", "Stop at the next iteration boundary")));
@@ -278,12 +297,26 @@ gs::app::WindowFrame Document::current_frame() const {
   return f;
 }
 
+// Linux Settings ▸ Theme: Light / Dark as radio items (macOS: Settings ▸ Appearance ▸ Theme only).
+void Document::apply_theme_menu() {
+  const bool dark = app_.settings().appearance.ui_theme() == gs::app::UiTheme::kDark;
+  const std::vector<MenuEntry> theme = {make_entry("app.theme.light", "Light", true, true, !dark),
+                                        make_entry("app.theme.dark", "Dark", true, true, dark)};
+  if (theme_menu_->row_count() != theme.size()) {
+    theme_menu_->set_vector(theme);
+    return;
+  }
+  for (size_t i = 0; i < theme.size(); ++i)
+    if (!(theme_menu_->row_data(i) == theme[i])) theme_menu_->set_row_data(i, theme[i]);
+}
+
 void Document::apply_settings() {
   if (!ws_) return;
   const auto& st = app_.settings();
   window_->set_tip_copy_node(
       ss("Copy the node id (" +
          std::string(st.data.node_id == gs::app::NodeIdForm::kPio ? "Pio form" : "canonical") + ")"));
+  apply_theme_menu();
   shown_path_.clear();  // re-show the node id in the new form
   applied_ = nullptr;
   apply_browser_now();
@@ -764,11 +797,22 @@ void Document::apply_view() {
   const auto& v = ws.browser().view();
   const auto& p = ws.panels();
   w.set_tab(ws.tab() == Tab::kBrowser ? 1 : 0);
+  const auto tabs = document_tabs();
+  for (size_t i = 0; i < tabs.size() && i < tabs_->row_count(); ++i) {
+    TabEntry e = *tabs_->row_data(i);
+    if (e.active != (tabs[i].tab == ws.tab())) {
+      e.active = tabs[i].tab == ws.tab();
+      tabs_->set_row_data(i, e);
+    }
+  }
   w.set_browse_mode(ws.browse_mode());
   w.set_show_log(p.log);
   w.set_show_dock(p.dock);
   w.set_zoom(1.0f + 0.1f * float(ws.zoom()));  // -3 .. +3 steps of 10 %
-  w.set_perf_index(ws.is_on("solver.perf.background") ? 1 : ws.is_on("solver.perf.max") ? 2 : 0);
+  w.set_profile_text(ws.browse_mode()                   ? ""
+                     : ws.is_on("solver.perf.background") ? "Background"
+                     : ws.is_on("solver.perf.max")        ? "Max"
+                                                           : "Balanced");
   w.set_perf_enabled(!ws.browse_mode());
   const bool tab_changed = v.tab != shown_view_.tab;
   const bool view_changed = !(v == shown_view_);
@@ -802,11 +846,11 @@ void Document::refresh_job_view(bool update_menus) {
     using P = gs::app::SolutionLoader::Phase;
     const P ph = ws.loader().phase();
     const bool opening = ph == P::kProbing || ph == P::kOpening;
-    w.set_state_text(opening                       ? "Opening"
-                     : ph == P::kOpen              ? "Solution (read-only)"
-                     : ph == P::kNeedsConfirmation ? "Waiting"
-                                                   : "Not loaded");
-    w.set_readout_text(ph == P::kOpen ? ss("browse mode") : ss(ws.loader().status_text()));
+    w.set_connection_text(ss("Viewing " + ws.solution_file().filename().string() + " (read-only)"));
+    w.set_readout_text(opening                       ? ss("Opening: " + ws.loader().status_text())
+                       : ph == P::kOpen              ? ss("Solution (read-only)")
+                       : ph == P::kNeedsConfirmation ? ss("Waiting: " + ws.loader().status_text())
+                                                     : ss(ws.loader().status_text()));
     w.set_busy(opening);
     if (update_menus) refresh_menus();
     return;
@@ -817,8 +861,10 @@ void Document::refresh_job_view(bool update_menus) {
   if (!state_text.empty()) state_text[0] = char(std::toupper(static_cast<unsigned char>(state_text[0])));
   if (state == JobState::kFailed && !pr.error.message.empty()) state_text += ": " + pr.error.message;
   if (job.saving()) state_text += " (saving)";
-  w.set_state_text(ss(state_text));
-  w.set_readout_text(ss(job.status_line()));
+  const auto st = job.stats();
+  w.set_readout_text(ss(solve_readout({state, job.status_line(), st.iteration, st.exploitability, st.elapsed,
+                                       pr.phase, job.saving()})));
+  w.set_connection_text(ss(connection()));
   w.set_busy(state == JobState::kBuilding || state == JobState::kStopping || job.saving());
 
   // The exploitability trace (gs::app::sparkline_path; log scale, the target as a line).
@@ -840,11 +886,11 @@ void Document::refresh_job_view(bool update_menus) {
     k.valid = true;
     return k;
   };
-  const float tb_aspect = std::max(0.1f, w.get_spark_aspect());
+  const float tb_aspect = std::max(0.1f, w.get_spark_aspect());  // the status bar's sparkline
   const SparkKey tb_key = make_key(tb_aspect);
   const float calc_aspect = on_tree ? std::max(0.1f, w.get_calc_spark_aspect()) : -1.0f;
   const SparkKey calc_key = on_tree ? make_key(calc_aspect) : SparkKey{};
-  const bool need_tb = !(tb_key == toolbar_spark_key_);
+  const bool need_tb = !(tb_key == status_spark_key_);
   const bool need_calc = on_tree && !(calc_key == calc_spark_key_);
   if (need_tb || need_calc) {
     std::vector<double> xs, ys;
@@ -855,7 +901,7 @@ void Document::refresh_job_view(bool update_menus) {
       ys.push_back(y);
     }
     if (need_tb) {
-      toolbar_spark_key_ = tb_key;
+      status_spark_key_ = tb_key;
       w.set_spark(spark_data(gs::app::sparkline_path(xs, ys, true, tp, tb_aspect)));
     }
     if (need_calc) {
@@ -871,7 +917,7 @@ void Document::refresh_job_view(bool update_menus) {
     return;
   }
   tree_job_dirty_ = false;
-  const auto s = job.stats();
+  const auto& s = st;
   std::vector<std::pair<std::string, std::string>> rows;
   rows.emplace_back("State", state_text);
   if (!s.iteration.empty()) rows.emplace_back("Iteration", s.iteration);
@@ -895,6 +941,33 @@ void Document::refresh_job_view(bool update_menus) {
   if (!s.stop_reason.empty()) rows.emplace_back("Stopped", s.stop_reason);
   pk::sync(*stats_rows_, info_rows_vec(rows));
   if (update_menus) refresh_menus();
+}
+
+// The status bar's left part (L1): the job's backend and threads once built, else what Build would use, with
+// the Tree tab estimate's device description ("hybrid (CPU + Apple M4 Pro)").
+std::string Document::connection() const {
+  if (!ws_) return "";
+  ConnectionInput in;
+  const auto& pr = ws_->job().progress();
+  in.job_backend = pr.backend;
+  in.job_threads = pr.threads;
+  const gs::api::EngineOptions opts = ws_->build_options();
+  // 0 is the profile's default: every core for the HU engine (hu_backend.cpp). The job's own count replaces it
+  // once built.
+  in.planned_threads = opts.threads > 0 ? opts.threads : int(std::thread::hardware_concurrency());
+  const auto j = nlohmann::json::parse(opts.engine_json.empty() ? "{}" : opts.engine_json, nullptr, false);
+  if (j.is_object() && j.contains("backend") && j["backend"].is_string()) in.planned_backend = j["backend"].get<std::string>();
+  if (tree_)
+    for (const auto& r : tree_->model().estimate().rows)
+      if (r.label == "backend") in.estimate_backend = r.value;
+  return connection_text(in);
+}
+
+std::optional<Document::TabGeometry> Document::tab_geometry(Tab t) const {
+  const auto tabs = document_tabs();
+  for (size_t i = 0; i < tabs.size() && i < tab_geometry_.size(); ++i)
+    if (tabs[i].tab == t && tab_geometry_[i].width > 0) return tab_geometry_[i];
+  return std::nullopt;
 }
 
 // The Tree tab's read-only spot summary (the editor is S2's U3).
@@ -1001,7 +1074,6 @@ void Document::apply_browser_now() {
     shown_path_ = h.path;
     w.set_node_path(ss(id));
   }
-  w.set_node_id_text(ss(id));
   // The grid, NODE / VIEW, summary and combo detail: BrowserViews (S2 U4b).
   views_.apply_snapshot();
   const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();

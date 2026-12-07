@@ -115,6 +115,28 @@ int differing(const Pixels& a, const Pixels& b, int x0, int y0, int x1, int y1) 
   return n;
 }
 
+// The bounding box of the pixels that differ below row y_min (physical pixels); empty (x1 <= x0) when none do.
+struct PxBox {
+  int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+[[maybe_unused]] PxBox differing_box(const Pixels& a, const Pixels& b, int y_min = 0) {
+  PxBox r{a.width, a.height, 0, 0};
+  if (a.width != b.width || a.height != b.height) return {};
+  for (int y = std::max(0, y_min); y < a.height; ++y)
+    for (int x = 0; x < a.width; ++x) {
+      const size_t i = (size_t(y) * size_t(a.width) + size_t(x)) * 4;
+      if (std::abs(a.rgba[i] - b.rgba[i]) + std::abs(a.rgba[i + 1] - b.rgba[i + 1]) +
+              std::abs(a.rgba[i + 2] - b.rgba[i + 2]) >
+          24) {
+        r.x0 = std::min(r.x0, x);
+        r.y0 = std::min(r.y0, y);
+        r.x1 = std::max(r.x1, x + 1);
+        r.y1 = std::max(r.y1, y + 1);
+      }
+    }
+  return r.x1 > r.x0 ? r : PxBox{};
+}
+
 struct Gate {
   Gate(App& a, std::string d) : app(a), dir(std::move(d)), docs(fs::path(dir) / "docs") {}
   App& app;
@@ -150,6 +172,45 @@ struct Gate {
   bool u4b_ok = false;
   float u4b_menu_x = 0, u4b_menu_y = 0;
   std::string u4b_folded_path = "X/B18";
+  // L1: the tab strip's highlighted tab (its command id) and the checked Solver ▸ Performance item.
+  std::string strip_active() const {
+    const auto tabs = A->window()->get_tabs();
+    for (size_t i = 0; i < tabs->row_count(); ++i)
+      if (tabs->row_data(i)->active) return std::string(tabs->row_data(i)->id);
+    return "";
+  }
+  std::string perf_checked() const {
+    const auto items = A->window()->get_sub_perf();
+    std::string out;
+    for (size_t i = 0; i < items->row_count(); ++i)
+      if (items->row_data(i)->checked) out += std::string(items->row_data(i)->title);
+    return out;
+  }
+  std::optional<gs::app::UiTheme> theme_before;
+  PxBox perf_popup;
+  bool theme_ok = false;
+  std::string theme_detail;
+  // The tab strip's background right of the last tab against the theme's Surface.base: "#rrggbb (want
+  // #rrggbb)", with "MISMATCH" when a channel is off by more than 4.
+  std::string chrome_sample() {
+    auto& w = *A->window();
+    const auto px = grab(win(A));
+    const float sc = win(A).scale_factor();
+    const slint::Color want = w.get_chrome_base();
+    if (!px) return "MISMATCH (no snapshot)";
+    const int x = px->width - int(24 * sc), y = int((w.get_tab_strip_y() + w.get_tab_strip_height() / 2) * sc);
+    if (x < 0 || y < 0 || y >= px->height) return "MISMATCH (outside)";
+    const size_t i = (size_t(y) * size_t(px->width) + size_t(x)) * 4;
+    auto hex = [](int r, int g, int b) {
+      char buf[8];
+      std::snprintf(buf, sizeof buf, "#%02x%02x%02x", r, g, b);
+      return std::string(buf);
+    };
+    const bool ok = std::abs(px->rgba[i] - want.red()) <= 4 && std::abs(px->rgba[i + 1] - want.green()) <= 4 &&
+                    std::abs(px->rgba[i + 2] - want.blue()) <= 4;
+    return hex(px->rgba[i], px->rgba[i + 1], px->rgba[i + 2]) + " (want " + hex(want.red(), want.green(), want.blue()) +
+           ")" + (ok ? "" : " MISMATCH");
+  }
   bool tab_clicks_ok = false;
   std::string tab_clicks_detail;
   Document* J = nullptr;  // bare_spot.json (gs.spot/1): File ▸ Save goes through Save As
@@ -232,7 +293,7 @@ void Gate::build_steps() {
     record("tree-tab",
            A->tab() == Tab::kTree && A->window()->get_stats_rows()->row_count() >= 4 &&
                std::string(A->window()->get_board_text()) == "QsJh2h",
-           "spot opens on tab 1 (Tree building & calculation): board " +
+           "spot opens on the tree-building tab (Postflop Tree Building and Calculations): board " +
                std::string(A->window()->get_board_text()) + ", " +
                std::to_string(A->window()->get_stats_rows()->row_count()) + " stats rows, sparkline '" +
                std::string(A->window()->get_calc_spark().description) + "'");
@@ -249,58 +310,144 @@ void Gate::build_steps() {
     return true;
   });
   add("tab-shortcut", [this] {
-    record("tab-shortcut-2", saw("command:view.tab.browser") && A->tab() == Tab::kBrowser &&
+    record("tab-shortcut-1", saw("command:view.tab.browser") && A->tab() == Tab::kBrowser &&
                                  A->window()->get_tab() == 1,
-           "Ctrl/⌘+2 through the window's key path -> MenuItem 'Browser' -> tab 2");
+           "Ctrl/⌘+1 through the window's key path -> MenuItem 'Browser' -> the Browser (the strip's first tab)");
     shot(win(A), "s1_browser_tab.png");
     events.clear();
     chord(win(A), find_shell_command("view.tab.tree")->shortcut);
     return true;
   });
-  add("tab-shortcut-1", [this] {
-    record("tab-shortcut-1", saw("command:view.tab.tree") && A->tab() == Tab::kTree, "Ctrl/⌘+1 -> tab 1");
+  add("tab-shortcut-2", [this] {
+    record("tab-shortcut-2", saw("command:view.tab.tree") && A->tab() == Tab::kTree,
+           "Ctrl/⌘+2 -> Postflop Tree Building and Calculations (the strip's second tab)");
     A->command("view.tab.browser");
     return true;
   });
-  // The toolbar's tab buttons: a pointer click on the inactive and then on the active button, then ⌘2; the
-  // highlight must keep following the tab (a checkable Button would drop its `checked` binding on click).
+  // L1: the tab strip (a model of tabs, Browser first): a pointer click on the inactive and then on the active
+  // tab, then ⌘1; the highlight follows the window's tab whichever way it changed.
   add("tab-buttons", [this] {
-    auto& w = *A->window();
+    const auto g = A->tab_geometry(Tab::kTree);
+    if (!g) return false;  // the strip has not reported its layout yet
     events.clear();
-    click(win(A), w.get_tab_tree_x(), w.get_tab_tree_y());
+    click(win(A), g->x + g->width / 2, g->y + g->height / 2);
     return true;
   });
   add("tab-buttons-again", [this] {
-    auto& w = *A->window();
-    click(win(A), w.get_tab_tree_x(), w.get_tab_tree_y());  // the active tab's button
+    const auto g = A->tab_geometry(Tab::kTree);
+    click(win(A), g->x + g->width / 2, g->y + g->height / 2);  // the active tab
     return true;
   });
   add("tab-buttons-chord", [this] {
-    auto& w = *A->window();
-    tab_clicks_ok = saw("command:view.tab.tree") && A->tab() == Tab::kTree && w.get_tab_tree_highlighted() &&
-                    !w.get_tab_browser_highlighted();
-    tab_clicks_detail = std::string("after two clicks on 'Tree building & calculation': tab ") +
-                        (A->tab() == Tab::kTree ? "1" : "2") + ", highlighted " +
-                        (w.get_tab_tree_highlighted() ? "tree" : "") + (w.get_tab_browser_highlighted() ? "browser" : "");
+    tab_clicks_ok = saw("command:view.tab.tree") && A->tab() == Tab::kTree && strip_active() == "view.tab.tree";
+    tab_clicks_detail = "after two clicks on 'Postflop Tree Building and Calculations': tab " +
+                        std::string(A->tab() == Tab::kTree ? "tree" : "browser") + ", highlighted " + strip_active();
     chord(win(A), find_shell_command("view.tab.browser")->shortcut);
     return true;
   });
   add("tab-buttons-check", [this] {
     auto& w = *A->window();
-    record("tab-buttons", tab_clicks_ok && A->tab() == Tab::kBrowser && w.get_tab_browser_highlighted() &&
-                              !w.get_tab_tree_highlighted(),
-           tab_clicks_detail + "; then ⌘/Ctrl+2 -> highlight moves to 'Browser'");
+    const auto tabs = w.get_tabs();
+    std::string order;
+    for (size_t i = 0; i < tabs->row_count(); ++i) order += (i ? " | " : "") + std::string(tabs->row_data(i)->title);
+    record("tab-buttons", tab_clicks_ok && A->tab() == Tab::kBrowser && strip_active() == "view.tab.browser" &&
+                              order == "Browser | Postflop Tree Building and Calculations",
+           "tab strip '" + order + "'; " + tab_clicks_detail + "; then ⌘/Ctrl+1 -> highlight moves to 'Browser'");
     events.clear();
-    w.invoke_select_perf_as_user(2);  // as the combo's popup does: assigns current-index, calls selected
+    A->command("solver.perf.max");  // Solver ▸ Performance ▸ Max
     return true;
   });
-  add("perf-combo", [this] {
+  // L1: no toolbar; the profile is Solver ▸ Performance (and the status bar's profile link, the same model).
+  add("perf-profile", [this] {
     auto& w = *A->window();
-    const bool picked = saw("command:solver.perf.max") && w.get_perf_shown() == 2;
-    A->command("solver.perf.balanced");  // Solver ▸ Performance ▸ Balanced
-    record("perf-combo", picked && w.get_perf_shown() == 0,
-           "toolbar combo: pick Max -> solver.perf.max; then Solver ▸ Performance ▸ Balanced -> the combo shows "
-           "index " + std::to_string(w.get_perf_shown()));
+    const bool picked = saw("command:solver.perf.max") && std::string(w.get_perf_shown()) == "Max" &&
+                        perf_checked() == "Max";
+    A->command("solver.perf.balanced");
+    record("perf-profile", picked && std::string(w.get_perf_shown()) == "Balanced" && perf_checked() == "Balanced",
+           "Solver ▸ Performance ▸ Max -> status bar shows 'Max' (radio item checked); then Balanced -> '" +
+               std::string(w.get_perf_shown()) + "', checked '" + perf_checked() + "'");
+    return true;
+  });
+#ifndef __APPLE__
+  // L1: the status bar's profile link opens Solver ▸ Performance as a Slint popup, kept inside the window
+  // (it opens at the link, at the window's bottom edge); a click on its Max item picks the profile.
+  // The pointer goes onto the link first, so hover changes elsewhere (the tab strip) are not part of the diff.
+  add("perf-popup", [this] {
+    auto& w = *A->window();
+    win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{
+        w.get_profile_x() + w.get_profile_width() / 2, w.get_profile_y() + w.get_profile_height() / 2}));
+    return true;
+  });
+  add("perf-popup-click", [this] {
+    if (waited < 2) return false;
+    auto& w = *A->window();
+    events.clear();
+    before = grab(win(A));
+    click(win(A), w.get_profile_x() + w.get_profile_width() / 2, w.get_profile_y() + w.get_profile_height() / 2);
+    return true;
+  });
+  add("perf-popup-open", [this] {
+    if (waited < 2) return false;
+    const auto after = grab(win(A));
+    shot(win(A), "l1_perf_popup.png");
+    // Only the area around the link counts (the popup opens there; the snapshot is the window, so whatever
+    // shows in it is inside the window).
+    const int top = int((A->window()->get_status_y() - 200) * win(A).scale_factor());
+    perf_popup = before && after ? differing_box(*before, *after, top) : PxBox{};
+    const auto items = A->window()->get_sub_perf();
+    int max_row = -1;
+    for (size_t i = 0; i < items->row_count(); ++i)
+      if (std::string(items->row_data(i)->title) == "Max") max_row = int(i);
+    if (perf_popup.y1 - perf_popup.y0 > 30 && max_row >= 0) {  // the rows split the popup evenly enough
+      const float sc = win(A).scale_factor(), h = float(perf_popup.y1 - perf_popup.y0) / float(items->row_count());
+      click(win(A), (perf_popup.x0 + perf_popup.x1) / 2.0f / sc, (perf_popup.y0 + (max_row + 0.5f) * h) / sc);
+    }
+    return true;
+  });
+  add("perf-popup-check", [this] {
+    if (waited < 2) return false;
+    auto& w = *A->window();
+    const float sc = win(A).scale_factor();
+    const bool shown = perf_popup.y1 - perf_popup.y0 > 30;
+    const bool picked = saw("command:solver.perf.max") && std::string(w.get_perf_shown()) == "Max" && perf_checked() == "Max";
+    record("perf-popup", shown && picked,
+           "click on the status bar's profile -> popup at x " + std::to_string(int(perf_popup.x0 / sc)) + "-" +
+               std::to_string(int(perf_popup.x1 / sc)) + ", y " + std::to_string(int(perf_popup.y0 / sc)) + "-" +
+               std::to_string(int(perf_popup.y1 / sc)) + " inside the window (l1_perf_popup.png); click on Max -> "
+               "status bar '" + std::string(w.get_perf_shown()) + "', checked '" + perf_checked() + "'");
+    A->command("solver.perf.balanced");
+    return true;
+  });
+#else
+  add("perf-popup", [this] {
+    info("perf-popup", "macOS: the profile link opens a native NSMenu popup (AppKit keeps it on the screen), whose "
+                       "modal tracking loop the gate cannot drive; checked on Linux; the same menu model as "
+                       "Solver ▸ Performance (perf-profile)");
+    return true;
+  });
+#endif
+  // L1: the status bar (Connected: engine, threads, profile | messages | readout, sparkline, Go / Stop).
+  add("status-bar", [this] {
+    auto& w = *A->window();
+    const std::string conn(w.get_connection_text()), readout(w.get_readout_text());
+    const bool conn_ok = conn.starts_with("Connected: ") && conn.find(" threads,") != std::string::npos;
+    const bool readout_ok = readout.starts_with("it ") && readout.find(" · ") != std::string::npos &&
+                            readout.find("% pot") != std::string::npos;
+    // The tab strip is the first row of the window's content: nothing, in particular no toolbar (28 px and
+    // more), comes between the title or menu bar and it. macOS: the menu bar is outside the window, the strip
+    // is at y 0. Linux: it sits under Slint's in-window menu bar (about 40 px).
+    const float strip_y = w.get_tab_strip_y();
+#ifdef __APPLE__
+    const bool strip_top = strip_y < 1;
+#else
+    const bool strip_top = strip_y < 45;
+#endif
+    const bool geometry_ok = w.get_go_y() > w.get_status_y() - 1 && w.get_go_width() > 10 &&
+                             w.get_stop_x() > w.get_go_x() && strip_top && w.get_tab_strip_height() > 15;
+    record("status-bar", conn_ok && readout_ok && geometry_ok,
+           "left '" + conn + " " + std::string(w.get_perf_shown()) + "', right '" + readout +
+               "' with Go / Stop in the bar; tab strip at y " + std::to_string(static_cast<int>(strip_y)) +
+               " (no toolbar)");
     return true;
   });
   add("menus", [this] {
@@ -395,6 +542,13 @@ void Gate::build_steps() {
                "layout) offered to [NSApp.mainMenu performKeyEquivalent:], AppKit's path for a real key press; not "
                "posted through the HID system" + bad);
     info("native-menu", "menu bar: " + titles);
+    {  // L1 (gui.md §2.12 "Menu order"): the familiar menu order, with macOS's Edit and Window.
+      std::string order;
+      const auto all = native_menu_titles();
+      for (size_t i = 1; i < all.size(); ++i) order += (order.empty() ? "" : ", ") + all[i];
+      record("menu-order", order == "File, Edit, Favorites, View, Navigate, Tree, Solver, Analysis, Window, Help",
+             "native menu bar after the app menu: " + order);
+    }
     // Clicks on the native items (the mouse path): every enabled item with a unique title.
     events.clear();
     expected_clicks.clear();
@@ -599,7 +753,7 @@ void Gate::build_steps() {
            "Copy (node id '" + A->node_id() + "') -> clipboard -> paste reads '" + got +
                "' (hidden TextInput copy() / paste(): Slint's C++ API has no clipboard)");
     A->window()->invoke_copy_to_clipboard(slint::SharedString(saved_clipboard));  // put the user's text back
-    // Tooltip: hover the toolbar's Go button.
+    // Tooltip: hover the status bar's Go button.
     before = grab(win(A));
     auto& w = *A->window();
     win(A).dispatch_pointer_move_event(
@@ -613,14 +767,68 @@ void Gate::build_steps() {
     const float sc = win(A).scale_factor();
     int diff = -1;
     if (before && after)
-      diff = differing(*before, *after, int((w.get_go_x() - 40) * sc), int((w.get_go_y() + w.get_go_height()) * sc),
-                       int((w.get_go_x() + 320) * sc), int((w.get_go_y() + w.get_go_height() + 60) * sc));
+      // The button sits at the window's bottom edge: the tooltip may open above or beside it.
+      diff = differing(*before, *after, int((w.get_go_x() - 320) * sc), int((w.get_go_y() - 80) * sc),
+                       int((w.get_go_x() + 320) * sc), int((w.get_go_y() - 1) * sc)) +
+             differing(*before, *after, int((w.get_go_x() - 320) * sc), int((w.get_go_y() + w.get_go_height() + 1) * sc),
+                       int((w.get_go_x() + 320) * sc), int((w.get_go_y() + w.get_go_height() + 80) * sc));
     shot(win(A), "s1_tooltip.png");
     record("tooltip", diff > 30,
-           "hover over Go -> Tooltip under the button (" + std::to_string(diff) + " pixels changed below it; see s1_tooltip.png)");
+           "hover over the status bar's Go -> Tooltip next to the button (" + std::to_string(diff) +
+               " pixels changed around it; see s1_tooltip.png)");
     win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{5, 400}));
+    theme_before = app.settings().appearance.theme;
+    A->command("app.theme.dark");  // Linux: Settings ▸ Theme ▸ Dark
     return true;
   }, 30);
+  // L1: the chrome in both themes (tab strip, status bar, menus on Linux, log pane), on both tabs. Dark through
+  // the theme command (Linux Settings ▸ Theme), Light through Settings ▸ Appearance ▸ Theme (the only theme
+  // control on macOS). The tab strip's empty right end must show Surface.base of the theme.
+  add("l1-dark-browser", [this] {
+    if (waited < 2) return false;
+    theme_ok = A->window()->global<ThemeState>().get_id() == ThemeId::Dark &&
+               app.settings().appearance.theme == gs::app::UiTheme::kDark;
+    theme_detail = "dark: " + chrome_sample();
+    shot(win(A), "l1_browser_dark.png");
+    A->command("view.tab.tree");
+    return true;
+  });
+  add("l1-dark-tree", [this] {
+    if (waited < 2) return false;
+    shot(win(A), "l1_tree_dark.png");
+    app.show_settings(0);
+    return true;
+  });
+  add("l1-settings-light", [this] {
+    auto* s = app.settings_window();
+    if (!s) return false;
+    theme_ok = theme_ok && (*s)->get_theme_index() == 1;  // the combo shows the current theme
+    (*s)->set_theme_index(0);
+    (*s)->invoke_theme_picked(0);
+    (*s)->hide();
+    return true;
+  });
+  add("l1-light-tree", [this] {
+    if (waited < 2) return false;
+    theme_ok = theme_ok && A->window()->global<ThemeState>().get_id() == ThemeId::Light &&
+               app.settings().appearance.theme == gs::app::UiTheme::kLight &&
+               gs::app::load_settings(app.model().paths().settings_file).appearance.theme == gs::app::UiTheme::kLight;
+    theme_detail += "; light: " + chrome_sample();
+    shot(win(A), "l1_tree_light.png");
+    A->command("view.tab.browser");
+    return true;
+  });
+  add("l1-light-browser", [this] {
+    if (waited < 2) return false;
+    shot(win(A), "l1_browser_light.png");
+    record("theme-switch", theme_ok && theme_detail.find("MISMATCH") == std::string::npos,
+           "app.theme.dark, then Settings ▸ Appearance ▸ Theme ▸ Light -> ThemeState and the stored setting "
+           "follow; tab strip background vs Surface.base: " + theme_detail + "; l1_{browser,tree}_{dark,light}.png");
+    auto s = app.settings();  // put back exactly what was there (an unpicked theme stays unpicked)
+    s.appearance.theme = theme_before;
+    app.set_settings(s);
+    return true;
+  });
 
   // ---- S2 U4b: the browser's content views (ui/browser/views.slint, browser_views.cpp) -------------------
   // Driven through pointer and key events on the window: the VIEW column (mode rows, grid player and units

@@ -80,3 +80,14 @@ export struct SparkData {
     target-y: float,
     description: string,
 }
+
+// L1 shell: one tab of the document window's tab strip (chrome/tab_strip.slint), in strip order. The shell
+// fills the list from shell_catalog.hpp's document_tabs(), so a Preflop tab or a game-specific tree-building
+// tab is a new row (and a pane), not a new layout.
+export struct TabEntry {
+    id: string,          // the command that selects it: "view.tab.browser"
+    title: string,       // "Browser"
+    tip: string,         // tooltip with the shortcut
+    active: bool,
+    enabled: bool,
+}
