@@ -82,9 +82,9 @@ add_library(gpusolver_hu STATIC
 target_link_libraries(gpusolver_hu PUBLIC gpusolver_spot gpusolver_gsol PRIVATE gpusolver_options)
 target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_gpu)  # hybrid: the native GPU device
 
-# G-QoS measurement harness (tools/gqos; gui.md §3.6): library for the CLI and the test hook. macOS only:
-# it measures the GUI's QoS separation.
-if(APPLE)
+# G-QoS measurement harness (tools/gqos; gui.md §3.6): library for the CLI and the test hook. macOS and
+# Linux (QoS classes there are nice values); it measures the GUI's QoS separation.
+if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_library(gqos_harness STATIC tools/gqos/gqos.cpp)
   target_include_directories(gqos_harness PUBLIC ${PROJECT_SOURCE_DIR}/tools/gqos)
   target_link_libraries(gqos_harness PUBLIC gpusolver_hu PRIVATE gpusolver_options)

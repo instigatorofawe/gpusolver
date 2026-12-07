@@ -216,6 +216,25 @@ struct Perf {
   void shortcut(std::string_view id) {
     if (auto c = find_shell_command(id)) chord(win(), c->shortcut);
   }
+  // Before Build: make sure the control is on screen. Since L3 the Build / Go / Stop row sits under the left
+  // column's scrolling editor (not inside it), so it is visible at once whatever the estimate's rows (S4 with
+  // CUDA's GPU memory rows pushed the old Calculation panel's row out of an 840 px window). Should a later
+  // layout put it inside a scroll area again, the wheel there brings it to the window's middle; the click
+  // follows on a later tick. False while scrolling, at most 3 ticks.
+  bool reveal(int slot) {
+    const auto r = tree_probe_rect(A->window()->global<TreeState>(), slot);
+    const float bottom = A->window()->get_status_y();  // the tab area ends at the status bar
+    if ((r.y >= 0 && r.y + r.h <= bottom) || reveal_ticks >= 3) return true;
+    ++reveal_ticks;
+    const float sc = win().scale_factor() > 0 ? win().scale_factor() : 1.0f;
+    const float mid = float(win().size().height) / sc / 2;
+    const slint::LogicalPosition p(slint::Point<float>{r.cx(), mid});
+    win().dispatch_pointer_move_event(p);
+    win().dispatch_pointer_scroll_event(p, 0, mid - r.cy());
+    win().dispatch_pointer_exit_event();
+    return false;
+  }
+  int reveal_ticks = 0;
   const gs::api::NodeView* node() const {
     const auto* s = A->browser().snapshot();
     return s && s->node().header.path == A->browser().path() && !A->browser().loading() ? &s->node() : nullptr;
@@ -373,6 +392,7 @@ void Perf::build_steps() {
     if (!t || since_s(step_since) < 0.3) return false;
     const auto& e = t->model().estimate();
     if (e.state != gs::app::EstimateView::State::kOk && e.state != gs::app::EstimateView::State::kWarning) return false;
+    if (!reveal(kBuild)) return false;
     for (const auto& r : e.rows) estimate_rows += (estimate_rows.empty() ? "" : "; ") + r.label + " " + r.value;
     info("perf-estimate", "'" + e.headline + "': " + estimate_rows);
     click_probe(kBuild);

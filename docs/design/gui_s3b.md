@@ -11,7 +11,10 @@ iterations and within 5% of `bench/solve`'s time, with root EVs equal to 1e-4 ch
 navigation, running navigation on S3 and the throughput gate of the harness pass. **Three criteria fail
 on S4:** the frame interval while solving (p95 37–45 ms against ≤ 20), the ⌘↓ burst (2 of 6 bursts over
 0.4 s in one run), and running navigation on `cpu` (p95 0.44 s in one of two runs). The solver also loses
-8–25% of its throughput to the gate's continuous redraw. Causes and fixes are in "Failures".
+8–25% of its throughput to the gate's continuous redraw. Causes and fixes are in "Failures". **After E7c** both
+latency failures pass on the Mac (S4 running navigation p95 290 / 360 ms, bursts ≤ 275 ms). **Linux / CUDA**
+(last sections): end to end and the harness pass. Hybrid navigation and throughput fail there because every
+live query copies the GPU shards back to the host (an engine fix). Frame numbers need a desktop session.
 
 ## Machine and method
 
@@ -181,8 +184,8 @@ redraws, so most of the difference is GPU contention between FemtoVG's frames an
 | GridBench full redraw at 2× | ≤ 5 ms | update + render CPU p95 4.34–4.41 ms (offscreen with GPU and readback 6.6 ms) | **PASS** (CPU basis) |
 | Paused navigation end to end | ≤ 50 ms | p95 21–33 ms in every run (answer applied p95 7–9 ms) | **PASS** |
 | Running navigation S3 | ≤ 0.2 s p95 | hybrid 183 ms, cpu 159 / 151 ms | **PASS** |
-| Running navigation S4 | ≤ 0.4 s p95 | hybrid 279 / 300 ms; cpu 442 / 349 ms | hybrid **PASS**; cpu **FAIL** in 1 of 2 runs (engine fix in E7c; re-measure after E7c merges) |
-| 10 × ⌘↓ burst on S4 settles after the last press | ≤ 0.4 s | hybrid: run 1 two of 6 bursts at 451 and 514 ms, repeat max 209; cpu max 261 / 56; paused ≤ 16 ms | **FAIL** (intermittent, hybrid; engine fix in E7c, re-measure after E7c merges) |
+| Running navigation S4 | ≤ 0.4 s p95 | hybrid 279 / 300 ms; cpu 442 / 349 ms | hybrid **PASS**; cpu **FAIL** in 1 of 2 runs. **After E7c: hybrid 290, cpu 360 ms: PASS** (cpu thin, see "after E7c") |
+| 10 × ⌘↓ burst on S4 settles after the last press | ≤ 0.4 s | hybrid: run 1 two of 6 bursts at 451 and 514 ms, repeat max 209; cpu max 261 / 56; paused ≤ 16 ms | **FAIL** (intermittent, hybrid). **After E7c: hybrid max 226, cpu max 275 ms: PASS** |
 | G-QoS frames: UI frame interval p95 while solving | ≤ 20 ms (S3-sized arenas) | S3 hybrid 20.0 (S3c: 17.6); S3 cpu 20.7 (disturbed start) / 19.7; **S4 hybrid 41.2 / 37.5; S4 cpu 45.2 / 27.2** | S3 **PASS**; S4 **ACCEPTED EXCEPTION** (user decision 2026-12-07: Default keeps all cores; ~40 ms p95 accepted on large arenas such as S4) |
 | G-QoS throughput: Default ≥ 97% of all cores at user-interactive (Max) | ≥ 0.97 | harness 1.006–1.041 on S3 / S4, hybrid and cpu | **PASS** (1 round, not ≥ 3) |
 | Solver throughput under the gate against bench/solve alone | ≥ 0.97 with no input (§3.6: "the cost to the solve is the UI's own few milliseconds") | S3b: 0.74–0.95 with continuous redraw; 0.93–0.97 in e2e. S3c (idle solving, 250 ms flush, 3.3–5.6 fps): **0.982–1.016** wall it/s, **0.991–1.025** engine ms/it on S3 QsJh2h & QsJh2d (hybrid and cpu). S3c fix round (10 Hz, 9.2 fps): **1.019** wall, **1.016** engine on S3 QsJh2h hybrid | S3b: **FAIL** (hybrid S3: 0.74); **S3c: PASS** (see "S3c fixes") |
@@ -419,29 +422,210 @@ is information (it navigates, hovers and switches views throughout).
 * **S4 frame interval (~40 ms p95 while solving):** **user decision (2026-12-07)** — the Default profile
   keeps all cores; S4's frame p95 of ~40 ms while solving is accepted. The ≤ 20 ms frame-interval criterion
   holds for S3-sized arenas; large arenas such as S4 are an accepted exception.
-* **S4 ⌘↓ burst and S4 `cpu` running navigation:** being fixed in the engine by package **E7c** (answering
+* **S4 ⌘↓ burst and S4 `cpu` running navigation:** fixed in the engine by package **E7c** (answering
   pending queries before the exploitability check in `src/session/job_core.cpp`; not touched in S3c).
-  Re-measure S4 running navigation and bursts after E7c merges.
+  Re-measured after E7c: both pass (section "S4 navigation and bursts after E7c").
 
-## What still needs the Linux box (CUDA)
+## Linux / CUDA results (the box half of S3b, 2026-12-07)
 
-The same runs on the RTX 5070 + Zen 5 box, which was busy with another benchmark and was not used:
+Branch `s3/box`, from `main` at 530b5ba (E7c is on `main`). The same tools as above, on the Linux box.
 
-* **End to end:** `isolver-gui --e2e DIR --e2e-spot schemas/examples/{S3_QsJh2h,S3_QsJh2d,S4_QsJh2h}.ispot
-  --backend {hybrid,cpu}` (CUDA build). Plus `bench/solve` on the same spots with `--targets 1,0.5,0.3`,
-  for the GUI / bench ratio and the root EVs. S4's 12.6 GB arena caps the CUDA GPU share at about 0.865
-  (PLAN.md).
-* **G-QoS:**
-  * `--perf` per profile on S3 / S4, hybrid and cpu. It needs a real desktop session with GPU GL for frame
-    numbers that mean anything; Xvfb with llvmpipe measures software rasterisation (S0: about 52 fps). Over
-    ssh, the XDG portal delay applies (gui_s2_integration.md "Box GUI run").
-  * The harness `tools/gqos` is macOS-only (mach timers, QoS classes; `GpusolverAPI.cmake` builds it on
-    Apple only). A Linux port is needed: nice-based classes (eng_followups.md §5) and `clock_nanosleep`
-    for the simulated UI. Until then, the Default / Max ratio on Linux comes from `--perf --profile
-    balanced` against `--profile max`.
-* **GridBench** at scale 2 (`SLINT_SCALE_FACTOR=2`) on the box's desktop.
-* **Fix 2's re-check:** the S4 navigation and burst bounds with the CUDA iteration time (144.8 ms on
-  S4) and CUDA's device-side best responses.
+### Machine and method
+
+* **Machine.** AMD Ryzen 7 9700X (8 cores / 16 threads, Zen 5), 46 GB, NVIDIA RTX 5070 12 GB (driver
+  580.196.11, CUDA 13.0), Ubuntu 24.04.5, kernel 7.0. Release build, preset `linux-clang-cuda` (clang 18)
+  with `-G Ninja -DGPUSOLVER_BUILD_GUI=ON -DCMAKE_CUDA_ARCHITECTURES=120`, `-j16`, no warnings. Rust 1.95
+  from the user's snap; every Slint dependency was already installed.
+* **No desktop session: every GUI number is offscreen.** Nobody was logged in to the desktop (seat0 showed
+  only the gdm greeter), so every GUI run used Xvfb (`xvfb-run -a -s "-screen 0 1920x1200x24"`) over ssh.
+  FemtoVG then draws through Mesa llvmpipe 25.2, software OpenGL. Render CPU is 20–120 ms per frame,
+  against 4–8 ms on the Mac. llvmpipe's 16 rasterizer threads run at nice 0, above the Default profile's
+  workers (nice +3). So the frame intervals, GridBench and the end-to-end part of every latency measure
+  software rendering, not the gate. The engine-side numbers are valid: solver throughput, "answer applied"
+  and the harness's query latency.
+* **Quiet machine.** A wrapper (`run.sh`) waited until the other processes used less than 150% CPU and
+  `nvidia-smi` showed no other compute process. It then logged the load, GPU memory and utilisation, and
+  the top processes. At every start the others used 0–7% CPU and no other process was on the GPU. The
+  1-minute load at the starts, 0.3–15, is the previous run's own solve (runs went back to back).
+* **Runs.** One run per configuration. Repeated: the S3 `cpu` idle throughput (0.972, at the 0.97 limit),
+  and the S4 `hybrid` idle run after the Build fix below. GUI runs used `HOME` / `XDG_*` folders under
+  `~/gpusolver/s3box/home` and each scenario's own config and library folders. Every run quit on its own,
+  except the stalled S4 run (stopped by its PID).
+* **Builds and checks (step 1).** `ctest -R "gpusolver_app|isolver"` 17/17. `gpusolver_tests
+  api_gqos_harness_smoke` passes on Linux. `--engine hu_postflop_stub --gate`: 0 failures (95 PASS).
+  `--e2e` (hybrid, CUDA): 0 failures, 385 iterations to 0.100% pot, root EV OOP 30.6864 / IP 24.3136, and the
+  reopened file gives the same.
+
+### Tooling added (commits on `s3/box`)
+
+| Commit | What |
+|---|---|
+| 6297e40 | **`tools/gqos` on Linux.** The simulated UI waits on `clock_nanosleep(TIMER_ABSTIME)` on `CLOCK_MONOTONIC` (macOS keeps `mach_wait_until`). Both probe threads take their class through `gs::set_current_thread_qos`, i.e. the nice-value classes on Linux. `gqos`, `gqos_harness` and `api_gqos_harness_smoke` now build on Linux too, so Linux CI runs the smoke test |
+| 3bf672a | **Build click in `--perf` / `--e2e`.** CUDA adds the GPU memory rows to Tab 1's estimate. On S4 they push the Build / Go / Stop row below the Calculation panel's visible area of the 840 px window, the scenario's click hit nothing, and `perf-build` timed out after 600 s. Before Build, both scenarios now scroll the panel until the row is in the window's upper half (at most 3 ticks), as the gate's `u3-sizes` does for the spot editor |
+
+### End to end: S3 and S4 in the GUI against bench/solve
+
+`iSolver --e2e DIR --e2e-spot <spot> --backend B` (Default profile) against one `bench/solve --targets
+1,0.5,0.3` run of the same build. Columns as in §1.
+
+| Spot | Backend | GUI iterations 1 / 0.5 / 0.3% | GUI engine s | GUI wall s | bench iterations | bench w s | GUI / bench at 0.3%, engine / wall | ms/it GUI / bench | root EV OOP: GUI / reopened / bench | save / reopen s |
+|---|---|---|---|---|---|---|---|---|---|---|
+| S3 QsJh2h | hybrid | 81 / 139 / 190 | 1.90 / 3.33 / 4.59 | 2.17 / 3.78 / 5.38 | 81 / 139 / 190 | 1.89 / 3.35 / 4.61 | 0.996 / 1.167 | 21.7 / 21.3 | 22.4158 / 22.4158 / 22.4158 | 2.0 / 1.1 |
+| S3 QsJh2h | cpu | 82 / 129 / 195 | 8.53 / 13.45 / 20.32 | 8.75 / 13.84 / 20.84 | 82 / 129 / 195 | 8.14 / 12.86 / 19.41 | 1.047 / 1.074 | 99.3 / 95.2 | 22.4191 / 22.4191 / 22.4191 | 2.1 / 1.1 |
+| S4 QsJh2h | hybrid | 139 / 279 / 321 | 22.36 / 45.02 / 52.19 | 23.52 / 46.88 / 54.76 | 139 / 279 / 321 | 21.76 / 44.03 / 51.30 | 1.017 / 1.067 | 146.4 / 143.9 | 22.2212 / 22.2212 / 22.2212 | 12.0 / 4.7 |
+| S4 QsJh2h | cpu | 177 / 281 / 328 | 119.11 / 189.04 / 220.83 | 119.64 / 190.02 / 222.31 | 177 / 281 / 328 | 118.28 / 188.42 / 219.88 | 1.004 / 1.011 | 628.5 / 638.3 | 22.2210 / 22.2210 / 22.2210 | 12.5 / 4.7 |
+
+Every check passes (0 failures in 4 runs). The GUI stops at bench's iterations exactly. Root EVs agree
+with bench/solve to 1e-4 chips (S4 hybrid 22.2212 / 22.221249), and reopened files equal the live solve
+(≤ 1e-6). Engine time is 1.00–1.05 × bench. S3 hybrid's wall ratio of 1.17 is the scenario's three 150 ms
+ticks on a 4.6 s solve. S4's 12.6 GB arena fits on this card: the GPU holds 86% of the river boards
+(S3: 90%). The scenario stays on Tab 1 while it solves, so it sends no live queries (see finding 1).
+
+### Throughput while solving, idle (Default), against bench/solve
+
+`--perf --perf-idle --perf-tab browser|tree --profile balanced`, 20 s on S3 and 60 s on S4. Bench is
+ms/iteration + BR/10, as in §3.
+
+| Spot | Backend | Tab | Redraws (fps) | Frame interval p50 / p95 ms | bench → it/s | GUI wall it/s (ratio) | GUI engine-clock it/s (ratio) | engine ms/it (bench) |
+|---|---|---|---|---|---|---|---|---|
+| S3 QsJh2h | hybrid | Browser | 5.6 | 199.8 / 204.7 | 21.35 + 1.42 → 43.92 | 31.18 (**0.710**) | 44.16 (1.005) | 21.4 (21.35) |
+| S3 QsJh2h | hybrid | Tree (diagnostic) | 14.6 | 45.0 / 167.7 | 43.92 | 43.71 (**0.995**) | 43.77 (0.997) | 21.6 |
+| S3 QsJh2h | cpu | Browser (run 1 / repeat) | 10.0 / 10.0 | 100.0 / 105.0 · 100.0 / 105.6 | 95.19 + 2.73 → 10.21 | 9.928 / 9.934 (**0.972 / 0.973**) | 9.935 / 9.921 | 97.7 / 97.9 (95.19) |
+| S4 QsJh2h | hybrid | Browser | 2.1 | 502.0 / 605.0 | 143.92 + 8.95 → 6.54 | 1.866 (**0.285**) | 6.462 (0.988) | 145.9 (143.92) |
+| S4 QsJh2h | hybrid | Tree (diagnostic) | 12.7 | 64.0 / 181.2 | 6.54 | 6.383 (**0.976**) | 6.382 (0.976) | 147.5 |
+| S4 QsJh2h | cpu | Browser | 1.6 | 604.0 / 705.7 | 638.35 + 17.81 → 1.524 | 1.500 (**0.984**) | 1.509 (0.990) | 646.1 (638.35) |
+
+### Responsiveness while solving (`--perf`, Default; continuous frames under Xvfb)
+
+As §3's table: W = 60 s on S4, 30 s on S3. "applied" is key → answer applied on the window, before the
+frame. The first S4 hybrid run stalled at Build; this row is the run after the fix.
+
+| Spot | Backend | Frames/s | Frame interval p50 / p95 / max ms | Render CPU p50 / p95 | Nav running end to end p50 / p95 / max ms | applied p50 / p95 | Paused p50 / p95 ms (applied p95) | Burst settle (running) ms, 6 bursts | Paused bursts max | it/s wall (engine) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| S3 QsJh2h | hybrid | 27.4 | 36.5 / 52.1 / 94.0 | 28.1 / 43.2 | 186 / **298** / 325 | 141 / 255 | 15.8 / **16.5** (3.1) | 121 143 168 126 300 251 | 21 | 29.9 (43.0) |
+| S3 QsJh2h | cpu | 7.1 | 127.8 / 208.6 / 234.0 | 106.7 / 184.2 | 262 / **388** / 416 | 157 / 211 | 13.7 / **14.1** (2.6) | 115 80 101 175 126 169 | 12 | 9.94 (9.95) |
+| S4 QsJh2h | hybrid | 30.3 | 26.5 / 86.5 / 142.8 | 19.9 / 76.6 | 811 / **1084** / 1137 | 724 / 1004 | 16.4 / **16.9** (3.4) | **777 710 954 773 810 684** | 21 | 2.19 (6.37) |
+| S4 QsJh2h | cpu | 6.3 | 143.6 / 239.0 / 277.8 | 122.1 / 210.6 | 541 / **877** / 1046 | 399 / 666 | 15.2 / **16.0** (2.7) | **612 632 517 216 605 735** | 13 | 1.48 (1.47) |
+
+### G-QoS harness (`tools/gqos`, no window)
+
+`gqos --spot <spot> --backend B --rounds 1 --window W --warmup 2 --background`, W as in §3 (S4 hybrid 60 s,
+S4 cpu 30 s, S3 20 s). One query per second (root and its children, `kStrategy | kReach`), no
+exploitability checks. On Linux the classes are nice values: user-interactive = base, user-initiated
+(Default) = base + 3, background = 19.
+
+| Spot | Backend | Default it/s | Max it/s | Default / Max (gate ≥ 0.97) | (N−1) UI / UX | (N−1) / N, UX | Background it/s | Simulated UI lateness p95 idle / Default / Max ms | Query p95 Default ms | Default against bench's pure it/s |
+|---|---|---|---|---|---|---|---|---|---|---|
+| S4 QsJh2h | hybrid | 4.291 | 4.346 | **0.987** | 0.998 | 1.014 | 4.389 | 0.49 / 1.06 / 1.14 | **517** | 4.291 / 6.948 = **0.618** |
+| S3 QsJh2h | hybrid | 44.274 | 44.120 | **1.003** | 1.000 | 1.002 | 44.079 | 0.49 / 2.61 / 2.79 | 175 | 44.27 / 46.84 = 0.945 |
+| S4 QsJh2h | cpu | 1.552 | 1.557 | **0.997** | 0.998 | 1.003 | 1.558 | 0.49 / 0.84 / 1.04 | **619** | 1.552 / 1.567 = 0.991 |
+| S3 QsJh2h | cpu | 10.537 | 10.580 | **0.996** | 1.000 | 1.004 | 10.589 | 0.50 / 1.28 / 1.35 | 85 | 10.54 / 10.51 = 1.003 |
+
+On an otherwise idle Linux box the classes barely matter: nice values only order threads that compete, and
+nothing competed. Background ran as fast as Default, and the 60 Hz probe at the base nice was late by at
+most 1–3 ms at p95.
+
+### GridBench (`isolver-components --gridbench 10`, Xvfb, llvmpipe)
+
+| Scale | Physical px | Update p50 / p95 | Render CPU p50 / p95 | Update + render, p95 | Offscreen full redraw p95 |
+|---|---|---|---|---|---|
+| 2 | 1120² | 1.06 / 1.44 | 5.37 / 6.14 | 7.58 | 10.89 |
+| 1 | 560² | 0.88 / 1.10 | 4.70 / 5.09 | 6.20 | 6.05 |
+
+This is software rasterisation, so it says nothing about the ≤ 5 ms criterion. The grid update itself
+(1.1–1.4 ms p95) is the same as on the Mac.
+
+### Findings on the box
+
+1. **Hybrid on CUDA: every live query copies the device's shards back (engine).** On the Browser tab the
+   GUI keeps 0.71 (S3) and 0.29 (S4) of bench/solve's throughput. The engine clock keeps 0.99–1.01, and the
+   same solves on Tab 1, with no live queries, keep 0.995 / 0.976. The harness shows the same thing without
+   a window. One query per second costs S4 hybrid 38% of its iterations (about 0.38 s per query) and S3
+   about 5.5%; on `cpu` the queries cost nothing measurable. Likely path: `HybridSolver::average_strategy`
+   / `current_strategy` (`src/hybrid/hybrid_solver_impl.hpp`) call `ensure_host_current(kShardCumulative)`
+   (`current_strategy`: `kShardRegrets`) before reading. After any iterate() that copies the whole
+   cumulative (or regret) half of every device shard back to the host, for every strategy read, even a
+   flop node's, whose rows never leave the host.
+   On Metal, unified memory makes the sync a no-op, which is why macOS never showed it. On S4 the live
+   refresh runs after every batch (k = 1), so each iteration pays one copy: 1/1.866 − 1/6.462 = 0.38 s.
+   Running navigation then waits for the live query in flight, the batch, and its own copy: S4 hybrid
+   applied p50 724 / p95 1004 ms, bursts 0.68–0.95 s, and the harness's query p95 517 ms. **Recommended
+   (engine):** sync only when the node read has rows on a device board (river nodes of GPU shards), and
+   then only those rows (or read them on the device). Flop, turn and CPU-board reads need no sync. A
+   regression test can count `sync_shards_to_host` calls per root query on the CUDA device. Until then the
+   S4 hybrid running and burst criteria fail on CUDA, as does the S3 / S4 hybrid throughput gate on the
+   Browser tab.
+2. **S4 `cpu` on this CPU: one iteration is 0.64 s.** The 9700X (two DDR5 channels) takes 638 ms per S4
+   iteration against 327 ms on the M4 Pro. After E7c the bound is one iteration plus the query, so the
+   ≤ 0.4 s criteria cannot hold here: harness query p95 619 ms, GUI applied p95 666 ms, bursts 0.5–0.7 s.
+   This is the hardware against §3.6's fixed bound, not a regression. It is what k = 1 gives once an
+   iteration exceeds the limit; meeting the bound on such machines would need a query drain inside the
+   iteration (between streets or boards), which the engine does not have.
+3. **S3 `cpu`: answer applied p95 211 ms, end to end 388 ms.** The harness answers at p95 85 ms without a
+   window, so the GUI's extra 0.1–0.3 s is the UI thread itself. It spends 107–184 ms per software-rendered
+   frame, and an answer waits for the frame in progress. Not a finding about the app; re-measure on a
+   desktop session.
+4. **Tab 1 redraws above 10 Hz while solving (observation).** Idle on the Tree tab, the window redrew at
+   14.6 fps (S3 hybrid) and 12.7 fps (S4 hybrid), against D5's ≤ 10 Hz. On the Browser tab S3 `cpu` holds
+   10.0 fps. S3 hybrid runs about 4.4 exploitability checks per second, which fits one extra redraw per
+   check log line outside the poll tick. Not isolated, and S3c measured the 10 Hz fix on the Browser tab
+   only: check on the Mac.
+5. **The scenarios' Build click** missed on S4 with CUDA (above): fixed in 3bf672a. The stall it caused
+   (600 s, then the scenario idled until it was stopped by PID) was the only failure of a tool.
+
+### Pass / fail on the box (Default profile)
+
+| Criterion | Limit | Measured | Verdict |
+|---|---|---|---|
+| I1 smoke and end to end, S3 / S4, hybrid and cpu | functional; EV equal | 4 / 4 runs, 0 failures; iterations equal to bench; EVs within 1e-4; reopened within 1e-6 | **PASS** |
+| GUI overhead to target (information) | – | engine 1.00–1.05 × bench, wall 1.01–1.17 × | – |
+| Paused navigation end to end | ≤ 50 ms | p95 14.1–16.9 ms (applied 2.6–3.4), even with software rendering | **PASS** |
+| Running navigation S3 | ≤ 0.2 s p95 | hybrid 298 (applied 255; harness 175), cpu 388 (applied 211; harness 85) | **FAIL** as measured: hybrid by finding 1 plus software rendering, cpu by software rendering (finding 3) |
+| Running navigation S4 | ≤ 0.4 s p95 | hybrid 1084 (harness 517), cpu 877 (harness 619) | **FAIL**: hybrid by finding 1; cpu by the hardware (finding 2) |
+| 10 × ⌘↓ burst on S4 | ≤ 0.4 s | hybrid 0.68–0.95 s, cpu 0.22–0.74 s; paused ≤ 21 ms | **FAIL** (findings 1, 2) |
+| Frame interval p95 while solving | ≤ 20 ms (S3) | S3 52 / 209 ms, S4 86 / 239 ms under llvmpipe | **NOT MEASURABLE** (no desktop session) |
+| GridBench at 2× | ≤ 5 ms | 7.58 ms under llvmpipe | **NOT MEASURABLE** (software GL) |
+| Default ≥ 0.97 × Max (harness) | ≥ 0.97 | 0.987–1.003 | **PASS** (1 round) |
+| Throughput under the gate against bench (idle solving) | ≥ 0.97 | cpu: S3 0.972 / 0.973, S4 0.984. hybrid on the Browser tab: S3 **0.710**, S4 **0.285**; on Tab 1: 0.995 / 0.976 | cpu **PASS** (thin on S3); hybrid **FAIL** by finding 1 |
+
+Still open on Linux: the frame numbers and GridBench on a real desktop session (GPU GL), and a re-run of
+hybrid navigation, bursts and throughput once finding 1 is fixed.
+
+## S4 navigation and bursts after E7c (macOS, 2026-12-07)
+
+E7c (on `main`) answers pending queries before the exploitability check. Re-measured on the M4 Pro with
+the build of `s3/box` at 6297e40 (3bf672a, which only changes the scenarios' Build click, came later; it
+builds on the Mac but was not run there, because the console was locked by then). Setup as in
+§3: `--perf --perf-spot S4_QsJh2h.ispot --profile balanced --perf-window 60`, external 100 Hz display,
+console unlocked, AC power. One run each, started when the 1-minute load fell below 4 (3.65 and 3.82).
+Other agents' builds had just finished; at the starts the top processes were WindowServer (26–35%),
+Safari / WebKit, kernel_task and coreaudiod.
+
+| Backend | Run | Nav running p50 / p95 / max ms | applied p95 | Burst settle (running) ms, 6 bursts | Paused p50 / p95 ms | Frames/s, interval p50 / p95 ms | it/s, engine ms/it |
+|---|---|---|---|---|---|---|---|
+| hybrid | S3b (1 / repeat) | 148 / 279 / 449 · 166 / 300 / 467 | – | 451 212 213 220 255 **514** · 209 205 196 179 148 144 | 20.5 / 25.3 · 24.4 / 33.3 | 58, 13.7 / 41.2 · 13.8 / 37.5 | 3.43 / 3.35, 268 / 273 |
+| hybrid | **after E7c** | 141 / **290** / 297 | 278 | 226 188 199 172 187 161 (max **226**) | 18.3 / 20.6 | 60.7, 13.4 / 38.4 | 3.40, 271.9 |
+| cpu | S3b (1 / repeat) | 231 / **442** / 569 · 200 / 349 / 584 | – | 66 73 261 26 26 26 · 36 36 35 56 36 36 | 18.8 / 21.4 · 17.2 / 21.2 | 65 / 78, 10.1 / 45.2 · 10.1 / 27.2 | 2.77 / 2.83, 341 / 331 |
+| cpu | **after E7c** | 197 / **360** / 460 | 351 | 38 26 27 46 43 275 (max **275**) | 14.6 / 16.5 | 83.2, 10.1 / 21.1 | 2.42, 382.3 |
+
+* **Both S3b failures now pass.** S4 running navigation p95 is 290 ms on hybrid and 360 ms on cpu (≤ 0.4 s).
+  Burst maxima are 226 / 275 ms (≤ 0.4 s). The worst cases that waited for a best response are gone: the
+  hybrid maximum fell from 449–467 to 297 ms. What remains is one iteration plus the query, as E7c
+  predicted.
+* **The cpu margin is thin.** The bound is one iteration, and the GUI's S4 cpu iteration was 382 ms in this
+  run. bench/solve on the same build and machine, in a quiet window: 327.0 ms + BR 233.6 / 10 → 2.85 it/s, so
+  the GUI kept 0.85 under continuous frames, navigation and hover (S3b: 331–341 ms in the GUI). A cpu S4
+  navigation that lands at the start of a slow iteration can exceed 0.4 s; the maximum here is 460 ms.
+* **The cpu run was not repeated.** A repeat (it was close to the limit) was tried 25 minutes later, after
+  the console had locked (`IOConsoleLocked` true). The scenario stalled after the estimate, as an app
+  without visible windows, and was stopped by its PID. Its numbers are not used. Repeat it on an unlocked
+  console if the margin matters.
+* Frames: S4 hybrid p95 38.4 ms (the accepted exception, ~40 ms); S4 cpu p95 21.1 ms.
+* Raw data: `/private/tmp/claude-501/s/590796259784/scratchpad/s3box/mac/` (`state.log`, `wait.log`,
+  `perf_S4_{hybrid,cpu}.txt` and their `perf_result.json`, `bench_S4_cpu.txt`). The box's runs are in
+  `/private/tmp/claude-501/s/590796259784/scratchpad/s3box/box/` (`runs/state.log`, `bench.txt`,
+  `gqos.txt`, `gridbench.txt`, `perf/*/perf_result.json`, `e2e/*.txt`, the scripts), and on the box under
+  `~/gpusolver/s3box/runs/` (solution files deleted).
 
 ## Edits needed elsewhere (not made here)
 
@@ -451,17 +635,23 @@ The same runs on the RTX 5070 + Zen 5 box, which was busy with another benchmark
   * §3.6 / decision 2: record the **user decision (2026-12-07)** — the Default profile keeps all cores; the
     ≤ 20 ms frame-interval criterion holds for S3-sized arenas, and large arenas such as S4 (~40 ms p95 while
     solving) are an accepted exception.
-  * §3.6: note that the S4 burst and `cpu` running-navigation latency fix lands in engine package E7c
-    (`src/session/job_core.cpp`, answering queries before the exploitability check) and is re-measured after
-    E7c merges.
-  * R3.4's S3 row: S3b measured on macOS, S3c redraw-on-change fixed on macOS; Linux / CUDA open.
+  * §3.6: note that the S4 burst and `cpu` running-navigation latency fix landed in engine package E7c
+    (`src/session/job_core.cpp`, answering queries before the exploitability check); re-measured after E7c:
+    S4 running navigation p95 290 / 360 ms, bursts ≤ 275 ms (macOS).
+  * R3.4's S3 row: S3b measured on macOS, S3c redraw-on-change fixed on macOS; Linux / CUDA measured
+    offscreen (Xvfb), with the hybrid query sync open.
   * §3.10: GridBench is `isolver-components --gridbench`, run by hand (it needs a display), not in CI.
 * **README.md**, GUI section: `--e2e-spot` / `--e2e-targets`, `--perf`, `--perf-idle`, `--perf-tab`,
   `--profile`, and `isolver-components --gridbench`.
 * **PLAN.md:** S3b/S3c status (macOS measured; S3c idle redraws at the 10 Hz update rate and S3 throughput ≥ 0.98× bench;
   S4 frame p95 ~40 ms accepted by user decision 2026-12-07; S4 burst/nav re-measured after E7c merges; Linux
   CUDA half pending).
-* **multiplatform.md:** the G-QoS harness has no Linux port (above).
+* **multiplatform.md:** done on `s3/box` (the `tools/gqos` row says macOS and Linux). Its Linux arm64 row
+  ("no `api_gqos_harness_smoke`") is historical.
+* **Engine (finding 1 of the Linux results):** hybrid on CUDA syncs the device shards to the host on every
+  strategy read; a package for `src/hybrid/hybrid_solver_impl.hpp` (sync only the rows a query reads).
+* **gui.md §3.6:** the latency bound (one batch, k = 1) cannot hold where one iteration exceeds the limit
+  (S4 `cpu` on the 9700X: 0.64 s); record it as a hardware limit or add a drain inside the iteration.
 * **gui_s2_integration.md** (optional): its e2e section can point to `--e2e-spot` for S3 / S4.
 
 Raw data, outside the repository, in the session scratchpad. S3c's first round wrote its runs to the

@@ -51,7 +51,7 @@ excluded, they stay Apple-only):
 | `src/gsol/gsol.cpp` | `hw.model`; `F_FULLFSYNC`/`fsync` + `std::rename` for crash-safe saves | Linux: `fsync` the file **and its directory** after the rename; note: `fsync`/`F_FULLFSYNC` in `gsol.cpp` is pre-existing POSIX-only code that the Windows port (P5) must wrap |
 | `src/spot/gpu_limits.mm` (in `gpusolver_spot`) | `MTLDevice.maxBufferLength` | `gpu_limits.cpp`: 0 without a GPU, `cudaDeviceProp` with CUDA |
 | `tests/test_thread_pool.cpp`, `tests/api/test_hu_backend.cpp` | assert `qos_class_self()` values | assert through the platform layer's own getter, or skip off-Apple |
-| `tools/gqos` | measures the GUI's QoS separation | Apple-only (mach timers, QoS classes; built on Apple only). **No Linux port yet:** it needs nice-based classes (eng_followups.md §5) and `clock_nanosleep` for the simulated UI; until then the Linux Default / Max ratio comes from `isolver-gui --perf --profile balanced` against `--profile max` (gui_s3b.md, "What still needs the Linux box") |
+| `tools/gqos` | measures the GUI's QoS separation | macOS and Linux (nice-value classes on Linux) |
 
 The backend selection is gated: `src/session/hu_backend.cpp` compiles the hybrid path only under
 `GPUSOLVER_HAS_GPU_DEVICE` (since P4b; it was `GPUSOLVER_HAS_METAL`, §5.4), `tests/CMakeLists.txt` and

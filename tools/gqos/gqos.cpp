@@ -1,8 +1,11 @@
 #include "gqos.hpp"
 
+#if defined(__APPLE__)
 #include <mach/mach_time.h>
-#include <pthread.h>
-#include <sys/qos.h>
+#else
+#include <cerrno>
+#include <ctime>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -14,6 +17,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "gpusolver/thread_pool.hpp"
 #include "session/hu_backend.hpp"
 #include "session/job_core.hpp"
 
@@ -38,8 +42,34 @@ double median(std::vector<double> v) {
   return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
 }
 
-// Simulated UI thread: user-interactive, a frame deadline every 16.67 ms (mach_wait_until, the tightest
-// user-space timer) with `work_ms` of busy work per frame. Records, per frame, the wake-to-wake interval and
+// The tightest user-space timer: an absolute monotonic deadline in nanoseconds. macOS: mach_wait_until on
+// mach_absolute_time. Linux: clock_nanosleep(TIMER_ABSTIME) on CLOCK_MONOTONIC.
+#if defined(__APPLE__)
+struct DeadlineTimer {
+  mach_timebase_info_data_t tb{};
+  DeadlineTimer() { mach_timebase_info(&tb); }
+  uint64_t now_ns() const { return mach_absolute_time() * tb.numer / tb.denom; }
+  void sleep_until_ns(uint64_t t) const { mach_wait_until(t * tb.denom / tb.numer); }
+};
+#else
+struct DeadlineTimer {
+  uint64_t now_ns() const {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return uint64_t(ts.tv_sec) * 1000000000u + uint64_t(ts.tv_nsec);
+  }
+  void sleep_until_ns(uint64_t t) const {
+    timespec ts;
+    ts.tv_sec = time_t(t / 1000000000u);
+    ts.tv_nsec = long(t % 1000000000u);
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
+    }
+  }
+};
+#endif
+
+// Simulated UI thread: user-interactive (Linux: the base nice value), a frame deadline every 16.67 ms
+// (DeadlineTimer) with `work_ms` of busy work per frame. Records, per frame, the wake-to-wake interval and
 // the lateness of the wake-up against its deadline.
 class UiProbe {
  public:
@@ -64,17 +94,16 @@ class UiProbe {
 
  private:
   void loop() {
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-    mach_timebase_info_data_t tb;
-    mach_timebase_info(&tb);
-    const auto to_ms = [&](uint64_t ticks) { return double(ticks) * tb.numer / tb.denom / 1e6; };
-    const uint64_t frame = uint64_t(16.667e6 * tb.denom / tb.numer);
-    uint64_t next = mach_absolute_time() + frame;
-    uint64_t last = mach_absolute_time();
+    set_current_thread_qos(ThreadQos::kUserInteractive);
+    const DeadlineTimer timer;
+    const auto to_ms = [](uint64_t ns) { return double(ns) / 1e6; };
+    const uint64_t frame = 16667000;
+    uint64_t next = timer.now_ns() + frame;
+    uint64_t last = timer.now_ns();
     volatile double sink = 0;
     while (!stop_) {
-      mach_wait_until(next);
-      const uint64_t now = mach_absolute_time();
+      timer.sleep_until_ns(next);
+      const uint64_t now = timer.now_ns();
       {
         std::lock_guard lk(mu_);
         iv_.push_back(to_ms(now - last));
@@ -84,7 +113,7 @@ class UiProbe {
       const auto w0 = Clock::now();
       while (std::chrono::duration<double, std::milli>(Clock::now() - w0).count() < work_ms_) sink = sink + 1.0;
       next += frame;
-      const uint64_t t = mach_absolute_time();
+      const uint64_t t = timer.now_ns();
       if (next < t) next = t + frame;  // missed frames: like a display link, skip
     }
   }
@@ -115,7 +144,7 @@ class QueryLoad {
 
  private:
   void loop() {
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+    set_current_thread_qos(ThreadQos::kUserInitiated);
     uint64_t epoch = 0;
     size_t k = 0;
     while (!stop_) {
@@ -373,9 +402,9 @@ std::string Report::to_text() const {
                 "thread cost (n-1 / all, user-interactive)   %.3f   (information)\n",
                 default_vs_max, qos_cost, thread_cost);
   s += buf;
-  s += "UI frames: simulated 60 Hz user-interactive probe (mach_wait_until); compare each configuration's\n"
-       "lateness with the idle row (timer jitter on a shared machine is a few ms). It only ranks\n"
-       "configurations: the G-QoS frame gate (p95 <= 20 ms) is the app's NSView.displayLink probe in I1.\n";
+  s += "UI frames: simulated 60 Hz user-interactive probe (an absolute-deadline timer); compare each\n"
+       "configuration's lateness with the idle row (timer jitter on a shared machine is a few ms). It only\n"
+       "ranks configurations: the G-QoS frame gate (p95 <= 20 ms) is the app's frame probe (iSolver --perf).\n";
   return s;
 }
 
