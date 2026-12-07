@@ -11,9 +11,12 @@ values (§3). **GPU best response + predicted check schedule done 2026-12-06** (
 evaluations run on the resident shards (S3 best response 21.5 ms, wall time with checks to 0.3% pot 6.40 s,
 4.36× `cpu`). **Same-machine Linux box comparison against postflop-solver done 2026-12-06** (pfs_box.md,
 §5.8): CUDA hybrid beats pfs by 4.1–5.3× solve time and 4.6–6.7× with checks, while our `cpu` path only ties
-pfs on x86, queuing **x86 CPU profiling and optimization (`eng/cpu-x86`)** after S3b. Also merged: Metal
-runtime-shader fallback fix (`GPUSOLVER_METAL_RUNTIME_SHADERS`), S3a portable CI packaging (§7), and v0.2
-engine wave A (SQLite `Store` built from source, Full saves, CLI extensions; v02_wave_a.md).
+pfs on x86. **`eng/cpu-x86` done 2026-12-07** (eng_cpu_x86.md, §5.8, §8): the x86 `cpu` path is
+DRAM-bandwidth bound on the box; an opt-in 16-bit `cpu` storage package follows after v0.2 (user decision
+2026-12-07). Also merged: Metal runtime-shader fallback fix (`GPUSOLVER_METAL_RUNTIME_SHADERS`), S3a portable
+CI packaging (§7), v0.2 engine wave A (SQLite `Store` built from source, Full saves, CLI extensions;
+v02_wave_a.md), wave B (hybrid continuation of Full saves on Metal and CUDA, §6; v02_wave_b.md), E10 node
+locking on cpu, Metal and CUDA hybrids (v02_e10_integration.md) and E8b / E10b (v02_e8b_e10b.md).
 
 ## 0. Goal and non-goals
 
@@ -48,7 +51,7 @@ excluded, they stay Apple-only):
 | `src/gsol/gsol.cpp` | `hw.model`; `F_FULLFSYNC`/`fsync` + `std::rename` for crash-safe saves | Linux: `fsync` the file **and its directory** after the rename; note: `fsync`/`F_FULLFSYNC` in `gsol.cpp` is pre-existing POSIX-only code that the Windows port (P5) must wrap |
 | `src/spot/gpu_limits.mm` (in `gpusolver_spot`) | `MTLDevice.maxBufferLength` | `gpu_limits.cpp`: 0 without a GPU, `cudaDeviceProp` with CUDA |
 | `tests/test_thread_pool.cpp`, `tests/api/test_hu_backend.cpp` | assert `qos_class_self()` values | assert through the platform layer's own getter, or skip off-Apple |
-| `tools/gqos` | measures the GUI's QoS separation | Apple-only (GUI tool) |
+| `tools/gqos` | measures the GUI's QoS separation | Apple-only (mach timers, QoS classes; built on Apple only). **No Linux port yet:** it needs nice-based classes (eng_followups.md §5) and `clock_nanosleep` for the simulated UI; until then the Linux Default / Max ratio comes from `isolver-gui --perf --profile balanced` against `--profile max` (gui_s3b.md, "What still needs the Linux box") |
 
 The backend selection is gated: `src/session/hu_backend.cpp` compiles the hybrid path only under
 `GPUSOLVER_HAS_GPU_DEVICE` (since P4b; it was `GPUSOLVER_HAS_METAL`, §5.4), `tests/CMakeLists.txt` and
@@ -483,14 +486,18 @@ PoC method (median of 3 interleaved runs on S3, 1 run on S4; "best pfs" = faster
 * **CUDA `hybrid` beats postflop-solver by 4.1–5.3×** in solve time across 1 / 0.5 / 0.3% pot, and **4.6–6.7×**
   including best-response checks (pfs's best response costs 130 ms on S3 and 600 ms on S4, 6–7× our hybrid's
   21.6 / 89.4 ms). Root EVs agree across all solvers within 0.0104% pot (≤ 0.0034% on S3 QsJh2d and S4).
-* **x86 CPU finding and new package (`eng/cpu-x86`, user decision 2026-12-06/07):** on the Linux box our
-  `cpu` path only ties pfs (153.8 vs 151.8 ms/it on S3 QsJh2d; 0.98–1.01× on S3, 0.85–1.16× on S4), whereas
-  on the M4 Pro it is 2.1–2.75× faster. pfs runs at almost the same speed on both machines (fp32: 175.6 vs
-  161 ms/it on S3 QsJh2d), while our `cpu` path runs 2.15–2.25× slower on the box (`pfs_box.md §5`). So the
-  gap is specific to our code on this x86 machine. `pfs_box.md §5`'s unprofiled hypothesis is memory
-  bandwidth: our SIMD kernels stream the arena (M4 Pro unified memory vs desktop DDR5), while pfs does more
-  work per byte (making 16-bit storage an open lever). `eng/cpu-x86` profiles it after S3b (§8; user decision
-  2026-12-06/07).
+* **x86 CPU finding (`eng/cpu-x86`, done 2026-12-07; eng_cpu_x86.md):** on the Linux box our `cpu` path only
+  ties pfs (153.8 vs 151.8 ms/it on S3 QsJh2d; 0.98–1.01× on S3, 0.85–1.16× on S4), whereas on the M4 Pro it is
+  2.1–2.75× faster. pfs runs at almost the same speed on both machines (fp32: 175.6 vs 161 ms/it on S3 QsJh2d),
+  while our `cpu` path runs 2.15–2.25× slower on the box (`pfs_box.md §5`). **Measured cause:** the `cpu` path
+  is DRAM-bandwidth bound on the box: an S3 iteration moves its regrets and cumulative strategies at 47.9 GB/s
+  against a measured roof of about 48 GB/s for that read/write mix (the M4 Pro has 237 GB/s and is
+  compute-bound there). It is not the build flags, the kernels (AVX-512 / AVX2 vector code at W = 8, §11.2) or
+  threading (8 threads give the speed of 16 on this SMT machine); the compute floor with the state in cache
+  is 41 ms/it. The one result-preserving change, a zero-reach skip in the opponent push, is bitwise identical
+  and saves 1.2–1.8% (new box numbers in eng_cpu_x86.md §6.1; the table above predates it). The remaining lever
+  is 16-bit storage (about 1.9× estimated on the box), which changes results: **user decision 2026-12-07:** an
+  opt-in package after v0.2, f32 stays the default (§8; eng_cpu_x86.md §8 item 1).
 * **Measurement rule (user decision 2026-12-06/07, PLAN.md §6):** future measurements use **one run per
   configuration by default**, reserving repeated or interleaved runs for numbers close to a decision threshold,
   failing or disturbed runs, or suspected regressions.
@@ -544,8 +551,9 @@ isolver --version | help [COMMAND] | COMMAND --help
   * `ref` is rejected with a usage error. The f64 reference solver is a correctness oracle, not an engine
     backend; `bench/solve --backend ref` still runs it.
 * **Save modes and continuing (updated in E7b, `v02_e7b.md`).** `--save` supports `standard` (default) and
-  `full` (adds `state/<street>` in f32 with CRC-32 so `--continue FULL.isol` can resume it; continuations run
-  on `cpu` until E7c). `no-rivers` and `no-turns` remain unavailable (v0.3) and fail right after the build
+  `full` (adds `state/<street>` in f32 with CRC-32 so `--continue FULL.isol` can resume it). Since E7c
+  (wave B) a continuation takes the same `--backend` options as a fresh solve (`cpu` or `hybrid`, on Metal or
+  CUDA); it is bitwise identical to the uninterrupted run on the same backend and board split. `no-rivers` and `no-turns` remain unavailable (v0.3) and fail right after the build
   from `Solution::capabilities().save_modes`.
 * **Files.** The `.isol` is written by `Job::save` (`solfile::save_standard`: temporary file, fsync, rename,
   directory fsync). `pio` outputs and spots go through a temporary file and `std::filesystem::rename`, which
@@ -690,8 +698,9 @@ hybrid solve of the same spot opens on the box. The tree fingerprint, spot key a
 | P5 | **Deprioritized (2026-12-06); after P4b and the first Slint waves.** Windows: `platform_win.cpp` (VirtualAlloc, GlobalMemoryStatusEx, thread priority / naming / topology, `_aligned_malloc` for the pool scratch, `FlushFileBuffers` + `MoveFileExW` saves — wrapping the pre-existing POSIX-only `fsync` / `F_FULLFSYNC` in `src/gsol/gsol.cpp`, UTF-8 paths), clang-cl build, `isolver` (UTF-8 `argv` and paths through `wmain` or a UTF-8 code-page manifest; Ctrl-C through the CRT's SIGINT; Windows versions of the POSIX `sh` tests `isolver_sigint` and `isolver_rescue`), CUDA with MSVC host; CI on GitHub's Windows runners. SQLite builds from source everywhere (FetchContent amalgamation, no system package) and the `Store` already handles MSVC's `clock_cast<system_clock>` under `_WIN32` (`v02_e7b.md`) | one package | Windows (the box's dual boot): tests green; CUDA hybrid green on the RTX 5070 |
 | Engine follow-ups | CUDA `spot::estimate`, the automatic cpu/hybrid rule, process-wide device memory, per-half shard syncs, Linux nice-based G-QoS, `peak_rss_bytes` on Linux, load-sensitive macOS tests | one package (eng/followups) | **Done 2026-12-06** (eng_followups.md), merged with the GUI's S2: on the box `gpusolver_cuda_tests` 33/33 including the half-sync and shared-memory tests; S3 best response 270.8 → 157.8 ms per call, ms/iteration unchanged; Metal bitwise identical to main on S1-S3 and R2 |
 | GPU best response | CUDA evaluations (`best_response`, `current_values`, `root_values`, `average_cfv`) on resident shards (§5.2), `CheckSchedule` predicted check schedule in `bench/solve` and `JobCore` | one package (`eng/gpu-br`) | **Done 2026-12-06** (`eng_gpu_br.md`): S3 best response 138–164 → 21.4–21.6 ms (0 shard bytes moved), S3 wall time with checks to 0.3% pot 17.34 → 6.40 s (4.36× `cpu`), S4 120.4 → 51.6 s; `gpusolver_cuda_tests` 35/35, `gpusolver_tests` 237/237; Metal bitwise unchanged |
-| next (`eng/cpu-x86`) | **x86 CPU profiling and optimization** (added 2026-12-06/07, after S3b): on the Linux box `cpu` only ties postflop-solver (153.8 vs 151.8 ms/it on S3 QsJh2d) while on the M4 Pro it is 2.35× faster per iteration (68.5 vs 161 ms/it, S3 QsJh2d) and 2.1–2.75× to target; pfs runs at almost the same speed on both (`pfs_box.md §5`), so profile and optimize our x86 code path | one package | A profile of S3 and S4 on the box; a target set with the user (proposed) |
-| later | **CUDA Graph replay** (§5.2, still a follow-up); unified-memory CUDA mode (Grace/GB10); adaptive CPU/GPU split and out-of-core streaming (§5.7, deferred); 16-bit GPU storage (§5.7, opt-in only); measured CUDA thresholds for the automatic backend (§5.7); a self-hosted CUDA runner if the box becomes always-on | – | – |
+| `eng/cpu-x86` | **x86 CPU profiling and optimization** (added 2026-12-06/07, after S3b): on the Linux box `cpu` only ties postflop-solver (153.8 vs 151.8 ms/it on S3 QsJh2d) while on the M4 Pro it is 2.35× faster per iteration (68.5 vs 161 ms/it, S3 QsJh2d) and 2.1–2.75× to target | one package | **Done 2026-12-07** (eng_cpu_x86.md, §5.8): DRAM-bandwidth bound on the box (47.9 GB/s of a ~48 GB/s roof; M4 Pro 237 GB/s), not flags, kernels or threading; compute floor 41 ms/it; zero-reach skip in the opponent push, bitwise identical, −1.2 to −1.8% |
+| after v0.2 (16-bit `cpu` storage) | **16-bit strategy-state storage for the `cpu` path, opt-in, f32 default** (user decision 2026-12-07; scope in eng_cpu_x86.md §8 item 1): cumulative strategies first, then regrets; accuracy against f32 and the pfs references; memory and speed on the box (bandwidth-bound) and the M4 Pro (compute-bound); the format recorded in Full saves; whether `hybrid` keeps f32 shards decided in the package | one package | Accuracy checks against f32 with an explicit tolerance for the option (f32 keeps its bitwise tests); ms/iteration, time to target and memory measured on both machines decide whether the GUI offers it per machine (estimate: ~1.9× on the box with both arrays in 16 bits) |
+| later | **CUDA Graph replay** (§5.2, still a follow-up); unified-memory CUDA mode (Grace/GB10); adaptive CPU/GPU split and out-of-core streaming (§5.7, deferred); 16-bit GPU storage (§5.7, opt-in only); measured CUDA thresholds for the automatic backend (§5.7); a self-hosted CUDA runner if the box becomes always-on; a physical-cores default thread count for `cpu` on SMT x86 (proposal, not decided; eng_cpu_x86.md §8 item 2) | – | – |
 
 Ordering with the GUI work (decided 2026-12-05): **P1–P4 come before Waves 2–3.** Changed 2026-12-06: the
 Slint GUI's S0 ran alongside P2b, P3 and P4a (gui.md decision 8). E5 (packaging and
@@ -842,6 +851,9 @@ Done 2026-12-06; details, measurements and the review fixes in mp_p2b.md.
   5% faster than W = 4 in all 8 pairs, in both run orders; W = 16 was no faster than W = 8. The numbers
   are noisy (the user's job was running), and AVX2-only targets are unmeasured. Since every width gives
   the same bits, a wrong default costs only speed.
+* **Checked in `eng/cpu-x86` (eng_cpu_x86.md §3.2):** on the box the kernels compile to AVX-512 / AVX2
+  vector code at W = 8 as designed; they are not the reason the x86 `cpu` path trails the M4 Pro (memory
+  bandwidth is, §5.8).
 
 ### 11.3 GPU backend: `HybridSolver<Device>` (P3)
 
