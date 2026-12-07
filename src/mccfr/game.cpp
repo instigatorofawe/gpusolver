@@ -23,6 +23,8 @@ void PublicTree::validate(int num_players) const {
       if (c >= nodes.size() || c == 0)
         throw std::invalid_argument(at + "child " + std::to_string(a) + " unset or invalid");
       if (++parents[c] > 1) throw std::invalid_argument(at + "child " + std::to_string(c) + " has two parents");
+      if ((nodes[c].exited & n.exited) != n.exited)
+        throw std::invalid_argument(at + "child " + std::to_string(c) + " brings back a player who exited");
     }
     if (n.exited & ~player_mask) throw std::invalid_argument(at + "exited names a player that does not exist");
     switch (n.kind) {

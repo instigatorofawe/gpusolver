@@ -72,6 +72,8 @@ int run(const G& game, const Args& a, const std::string& label, bool has_flop_ro
               label.c_str(), pool.num_threads(), mode_name(a.mode), (unsigned long long)o.iterations_per_round,
               (unsigned long long)o.epoch_iterations, (unsigned long long)o.pass_every, double(l.bytes) / 1e6,
               (unsigned long long)l.infosets, (unsigned long long)l.infoset_actions);
+  std::printf("  SWA nodes whose average weight includes a third player's reach: %llu\n",
+              (unsigned long long)tr.swa_multiparty_nodes());
   std::fflush(stdout);
   const double load_before = load_average();
   auto t0 = Clock::now();

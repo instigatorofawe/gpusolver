@@ -50,6 +50,10 @@ inline constexpr int kMaxActions = 32;   // children of a decision node
 enum class NodeKind : uint8_t { kDecision, kChance, kTerminal };
 
 // How the average strategy is accumulated at a decision node (mccfr.md §3, preflop_scope.md §3.5).
+// kSwa is cheap but weights an infoset by more than its actor's own reach wherever a third player chose on the
+// way to the node (Trainer::swa_multiparty_nodes): exact in two-player games, an approximation in multiway
+// trees (6-max postflop after folds included). kPass weights by own reach for any player count. A kSwa node
+// where the actor is the only player still in would never be averaged; the trainer refuses it.
 enum class AverageKind : uint8_t {
   kSwa,   // stochastically weighted averaging at the node when a traversal for another player passes it
   kPass,  // the Pluribus-style average pass (own action sampled, every other player's action enumerated)
@@ -90,7 +94,9 @@ class PublicTree {
 
   // Checks the structure: children set and in range, decision nodes with 1..kMaxActions actions, an actor
   // below `num_players`, num_classes > 0, chance nodes with children, terminals without, exited bits only for
-  // existing players. Throws std::invalid_argument naming the node.
+  // existing players and never cleared below a node (an exited player stays out). Throws std::invalid_argument
+  // naming the node. The game's functions are not checked here; debug builds assert infoset_class <
+  // num_classes and chance_child < num_children during training.
   void validate(int num_players) const;
 };
 

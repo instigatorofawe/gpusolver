@@ -90,7 +90,8 @@ TEST(mccfr_tree_validation) {
   CHECK(throws_with([] { small_tree().validate(1); }, "actor out of range"));
   {
     PublicTree t = small_tree();
-    t.nodes[3].exited = 2;  // the actor (player 1) marked as exited
+    t.nodes[3].exited = 2;  // the actor (player 1) marked as exited (and its terminals, so it stays out)
+    for (uint32_t a = 0; a < 3; ++a) t.nodes[t.child(3, a)].exited = 2;
     CHECK(throws_with([&] { t.validate(2); }, "the actor has exited"));
   }
   {
@@ -112,6 +113,14 @@ TEST(mccfr_tree_validation) {
     PublicTree t = small_tree();
     t.children[t.nodes[1].first_child] = UINT32_MAX;
     CHECK(throws_with([&] { t.validate(2); }, "unset or invalid"));
+  }
+  {
+    PublicTree t = small_tree();
+    t.nodes[1].exited = 1;  // player 0 exits at the chance node, but its children (nodes 3, 7) clear the bit
+    CHECK(throws_with([&] { t.validate(2); }, "brings back a player who exited"));
+    t.nodes[3].exited = t.nodes[7].exited = 1;
+    for (uint32_t a = 0; a < 3; ++a) t.nodes[t.child(3, a)].exited = t.nodes[t.child(7, a)].exited = 1;
+    t.validate(2);
   }
 }
 

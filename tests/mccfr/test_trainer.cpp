@@ -250,6 +250,57 @@ TEST(mccfr_pass_prefix_rule) {
   ok.run_rounds(1);
 }
 
+namespace {
+// One player, one decision: action 0 pays 1, action 1 pays 0.
+struct Solo {
+  struct Deal {};
+  PublicTree t;
+  Solo() {
+    const uint32_t r = t.add(PublicNode{NodeKind::kDecision, AverageKind::kSwa, 0, 0, 2, 0, 1, 0, 0});
+    t.set_child(r, 0, t.add(PublicNode{}));
+    t.set_child(r, 1, t.add(PublicNode{}));
+  }
+  int num_players() const { return 1; }
+  const PublicTree& tree() const { return t; }
+  void deal(RngStream&, Deal&) const {}
+  uint32_t infoset_class(uint32_t, Deal&) const { return 0; }
+  uint32_t chance_child(uint32_t, Deal&) const { return 0; }
+  double utility(uint32_t node, int, Deal&) const { return node == 1 ? 1.0 : 0.0; }
+};
+}  // namespace
+
+TEST(mccfr_swa_reach_checks) {
+  auto pool = pool_of(1);
+  TrainerOptions o = small_opts(Mode::kHogwild, 10);
+  // An SWA node where the actor is the only player in is never averaged: refused; the pass averages it.
+  Solo solo;
+  bool threw = false;
+  try {
+    Trainer<Solo> tr(solo, o, *pool);
+  } catch (const std::invalid_argument& e) {
+    threw = std::string(e.what()).find("never averaged") != std::string::npos;
+  }
+  CHECK(threw);
+  o.average = AveragePolicy::kAllPass;
+  Trainer<Solo> tr(solo, o, *pool);
+  tr.run_rounds(10);
+  double avg[2];
+  tr.average_strategy(0, 0, avg);
+  CHECK(avg[0] > 0.9);
+  // SWA nodes whose weight includes a third player's reach: none in two-player games; in 3-player Kuhn all 12
+  // decision nodes but the root (where nobody has acted yet); none when every node uses the pass.
+  o.average = AveragePolicy::kAllSwa;
+  KuhnGame k2(2), k3(3);
+  LeducGame leduc;
+  CHECK_EQ(Trainer<KuhnGame>(k2, o, *pool).swa_multiparty_nodes(), uint64_t(0));
+  CHECK_EQ(Trainer<LeducGame>(leduc, o, *pool).swa_multiparty_nodes(), uint64_t(0));
+  const uint64_t m3 = Trainer<KuhnGame>(k3, o, *pool).swa_multiparty_nodes();
+  std::cout << "    kuhn3: " << m3 << " of " << k3.tree().size() << " nodes are multiparty SWA nodes\n";
+  CHECK_EQ(m3, uint64_t(11));
+  o.average = AveragePolicy::kAllPass;
+  CHECK_EQ(Trainer<KuhnGame>(k3, o, *pool).swa_multiparty_nodes(), uint64_t(0));
+}
+
 TEST(mccfr_deterministic_fixture_hashes) {
   // Deterministic-mode table hashes (preflop_scope.md §6 fixtures): the same on every thread count and, with
   // floating-point contraction off in the trainer, on every platform.

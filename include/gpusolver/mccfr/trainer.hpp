@@ -9,7 +9,8 @@
 // * Linear weighting by eager epoch discounting: when t reaches a multiple of E (`epoch_iterations`), regrets,
 //   averages and the total weight W are multiplied by k / (k + 1), k = t / E; never past `discount_until`.
 // * Average strategy: at decision nodes marked AverageKind::kSwa, stochastically weighted averaging (the
-//   current strategy is added when a traversal for another player passes the node); at nodes marked kPass,
+//   current strategy is added when a traversal for another player passes the node; exact for two players, an
+//   approximation where a third player chose on the way, see swa_multiparty_nodes); at nodes marked kPass,
 //   the Pluribus-style pass every P (`pass_every`) iterations: per player one deal from (seed, t, player,
 //   kAveragePass), own actions sampled, every other player's actions enumerated, the current strategy added
 //   at the player's own pass nodes; the pass stops at the first node that is not a pass node. The pass adds
@@ -25,6 +26,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -201,6 +203,8 @@ class Trainer {
   using Deal = typename G::Deal;
 
   // The game and the pool must outlive the trainer. The pool may be shared; one trainer call at a time.
+  // Throws std::invalid_argument for a bad tree (PublicTree::validate), bad options, or an averaging that
+  // cannot work: a pass node below a non-pass node, or an SWA node no traversal for another player reaches.
   Trainer(const G& game, TrainerOptions opts, ThreadPool& pool);
 
   // Runs n rounds (n * T MCCFR iterations) on the pool.
@@ -215,6 +219,15 @@ class Trainer {
     ensure_workers();
   }
   ThreadPool& pool() const { return *pool_; }
+
+  // Decision nodes averaged by SWA (under the options' policy) whose SWA weight is not the actor's own reach
+  // alone. A traversal for player p adds sigma at actor i's infoset I with expected weight
+  // pi_c * pi_i(I) * pi_x(I), x = every player other than i and p who acted on the way to I (folded players
+  // included); pi_x changes as their strategies change, so the average leans toward the iterations in which
+  // they reached I more often. That factor is 1 when nobody but i and p acted on the path: any two-player
+  // game, and the first decisions of a hand. A 6-max postflop node after folds is counted (the folders acted),
+  // so is most of 3-player Kuhn. The pass (AverageKind::kPass) weights by own reach only. See mc4.md §8.
+  uint64_t swa_multiparty_nodes() const { return swa_multiparty_; }
 
   const G& game() const { return game_; }
   const TrainerOptions& options() const { return opts_; }
@@ -265,7 +278,7 @@ class Trainer {
   void iteration(uint64_t t, W& wr, TrainerStats& st);
   void round_boundary();
   void discount(double f);
-  void check_pass_prefix() const;
+  void check_averaging();
   void ensure_workers();
   size_t grain(size_t n) const {
     const size_t g = n / (size_t(pool_->num_threads()) * 16);
@@ -283,6 +296,7 @@ class Trainer {
   double w_ = 0;
   std::vector<Worker> workers_;
   std::vector<Span> spans_;
+  uint64_t swa_multiparty_ = 0;
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -294,28 +308,49 @@ Trainer<G>::Trainer(const G& game, TrainerOptions opts, ThreadPool& pool)
     : game_(game), tree_(game.tree()), opts_(opts), pool_(&pool), players_(game.num_players()) {
   opts_.validate();
   tree_.validate(players_);
-  check_pass_prefix();
+  check_averaging();
   store_ = Store(tree_);
   ensure_workers();
 }
 
 template <Game G>
-void Trainer<G>::check_pass_prefix() const {
-  // A pass node below a non-pass decision node would never be reached by the pass (it stops there).
-  std::vector<std::pair<uint32_t, bool>> stack{{0u, true}};
+void Trainer<G>::check_averaging() {
+  // Walks the tree with, per node, whether every decision node above is a pass node and the set of players
+  // who made a real choice (two or more actions) above it.
+  struct Item {
+    uint32_t node;
+    bool above_all_pass;
+    uint32_t acted;
+  };
+  const uint32_t all = players_ == 32 ? ~0u : (1u << players_) - 1;
+  std::vector<Item> stack{{0u, true, 0u}};
+  swa_multiparty_ = 0;
   while (!stack.empty()) {
-    auto [i, above_all_pass] = stack.back();
+    const Item it = stack.back();
     stack.pop_back();
-    const PublicNode& n = tree_.node(i);
-    bool below = above_all_pass;
+    const PublicNode& n = tree_.node(it.node);
+    bool below = it.above_all_pass;
+    uint32_t acted = it.acted;
     if (n.kind == NodeKind::kDecision) {
       const bool p = is_pass(n);
-      if (p && !above_all_pass)
-        throw std::invalid_argument("mccfr: average-pass node " + std::to_string(i) +
+      // A pass node below a non-pass decision node would never be reached by the pass (it stops there).
+      if (p && !it.above_all_pass)
+        throw std::invalid_argument("mccfr: average-pass node " + std::to_string(it.node) +
                                     " lies below a node without the pass (pass nodes must form a prefix)");
-      below = above_all_pass && p;
+      if (!p) {
+        const uint32_t self = 1u << n.actor;
+        const uint32_t others_in = all & ~n.exited & ~self;
+        // SWA adds sigma only when a traversal for another player passes the node.
+        if (!others_in)
+          throw std::invalid_argument("mccfr: SWA node " + std::to_string(it.node) +
+                                      " is never averaged (no other player is in; use the average pass)");
+        const uint32_t x = acted & ~self;  // players other than the actor who chose on the way here
+        if (x && ((x & (x - 1)) || (others_in & ~x))) ++swa_multiparty_;
+      }
+      below = it.above_all_pass && p;
+      if (n.num_children > 1) acted |= 1u << n.actor;
     }
-    for (uint32_t c : tree_.child_ids(i)) stack.push_back({c, below});
+    for (uint32_t c : tree_.child_ids(it.node)) stack.push_back({c, below, acted});
   }
 }
 
@@ -347,12 +382,15 @@ double Trainer<G>::traverse(uint32_t node, int p, Deal& d, RngStream& rng, W& wr
     ++st.node_visits;
     if ((n.exited >> p & 1) || n.kind == NodeKind::kTerminal) return game_.utility(node, p, d);
     if (n.kind == NodeKind::kChance) {
-      node = tree_.children[n.first_child + game_.chance_child(node, d)];
+      const uint32_t c = game_.chance_child(node, d);
+      assert(c < n.num_children && "Game::chance_child out of range");
+      node = tree_.children[n.first_child + c];
       continue;
     }
     ++st.decision_visits;
     const uint32_t k = n.num_children;
     const uint32_t cls = game_.infoset_class(node, d);
+    assert(cls < n.num_classes && "Game::infoset_class out of range");
     float* r = store_.regrets(node, cls);
     double sigma[kMaxActions];
     detail::regret_match(r, k, sigma);
@@ -380,7 +418,9 @@ void Trainer<G>::pass(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, Trai
     ++st.pass_visits;
     if ((n.exited >> p & 1) || n.kind == NodeKind::kTerminal) return;
     if (n.kind == NodeKind::kChance) {
-      node = tree_.children[n.first_child + game_.chance_child(node, d)];
+      const uint32_t c = game_.chance_child(node, d);
+      assert(c < n.num_children && "Game::chance_child out of range");
+      node = tree_.children[n.first_child + c];
       continue;
     }
     if (!is_pass(n)) return;
@@ -390,6 +430,7 @@ void Trainer<G>::pass(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, Trai
       return;
     }
     const uint32_t cls = game_.infoset_class(node, d);
+    assert(cls < n.num_classes && "Game::infoset_class out of range");
     double sigma[kMaxActions];
     detail::regret_match(store_.regrets(node, cls), k, sigma);
     wr.add_averages(store_.averages(node, cls), sigma, k);
