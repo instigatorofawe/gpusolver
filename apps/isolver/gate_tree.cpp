@@ -374,6 +374,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     st->ok = st->ok && t["raise_cap"].dump() == "[3,2,2]" && t.value("cap_mode", std::string()) == "limit";
     st->detail = "cap box on -> bets 3/3/3 = raise_cap " + st->detail + "; flop 4 typed -> " + t["raise_cap"].dump() +
                  "; LHE -> cap_mode " + t.value("cap_mode", std::string());
+    shot(win(), "l3_options.png");
     at(C(ts::kCapNl));
     return true;
   });
@@ -415,6 +416,32 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     st->detail += " -> " + ff;
     record("l3-force-flop", st->detail == "oop_bet -> oop_check_ip_bet -> none",
            "Force OOP Bet, then Force OOP Check / IP Bet (the first turns off), then that one off: " + st->detail);
+    return true;
+  });
+  // More (iSolver): big blind, rake, SPR rules and the per-seat stacks, collapsed by default.
+  reveal_click("l3-more", C(ts::kMore));
+  add("l3-more", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    const int oop_stack = gs::app::field_index("stack.oop");
+    reveal(F(oop_stack));
+    return true;
+  });
+  add("l3-more-check", [=] {
+    if (!alive()) return true;
+    const int oop_stack = gs::app::field_index("stack.oop");
+    if (!in_editor(F(oop_stack)) && waited() < 5) return false;
+    record("l3-more", on_screen(F(6)) && on_screen(F(oop_stack)),
+           "More (iSolver) opens big blind, rake, the SPR rules and the per-seat stacks (OOP stack '" +
+               std::string(field(oop_stack).text) + "')");
+    shot(win(), "l3_more.png");
+    reveal(C(ts::kMore));
+    return true;
+  });
+  add("l3-more-close", [=] {
+    if (!alive()) return true;
+    if (!in_editor(C(ts::kMore)) && waited() < 5) return false;
+    at(C(ts::kMore));
     at(kSaveConfig);
     return true;
   });
