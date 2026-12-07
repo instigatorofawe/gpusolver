@@ -1,4 +1,4 @@
-// The status bar's texts (L1 shell; docs/design/gui.md §2.1, layout.md §3.1). Pure C++ (no Slint, no job):
+// The status bar's texts (L1 shell; docs/design/gui.md §2.1 "Window chrome"). Pure C++ (no Slint, no job):
 // the shell gathers the inputs from the Workspace, the JobModel and the Tree tab's estimate, and
 // apps/isolver/tests checks the wording.
 //
@@ -17,11 +17,11 @@ struct ConnectionInput {
   int job_threads = 0;           // the built job's solver threads (0: not built)
   std::string planned_backend;   // the backend Build would use ("hybrid" / "cpu"; from the build options)
   std::string estimate_backend;  // the Tree tab estimate's description ("hybrid (CPU + Apple M4 Pro)"), may be ""
-  int planned_threads = 0;       // the threads Build would ask for (0: the profile's default)
+  int planned_threads = 0;       // the threads Build would use (0: unknown, left out)
 };
 // "Connected: <backend>[, N threads]," (the trailing comma separates the profile that follows it).
-// The estimate's description names the device; it is used while it agrees with the job's (or the planned)
-// backend, so a CPU fallback at Build shows "cpu".
+// The estimate's description names the device; it is used before Build and while the job's backend is exactly
+// the planned one, so a CPU fallback at Build shows "cpu" and the stub engine "hybrid (stub)".
 std::string connection_text(const ConnectionInput& in);
 
 struct ReadoutInput {

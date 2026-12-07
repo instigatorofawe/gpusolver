@@ -98,6 +98,8 @@ TEST(shell_status_texts) {
   CHECK(connection_text(c) == "Connected: hybrid (CPU + Apple M4 Pro), 12 threads,");
   c.job_backend = "cpu";  // a CPU fallback at Build: the estimate's GPU description no longer applies
   CHECK(connection_text(c) == "Connected: cpu, 12 threads,");
+  c.job_backend = "hybrid (stub)";  // an engine that names itself: shown as it is, not as the estimate's device
+  CHECK(connection_text(c) == "Connected: hybrid (stub), 12 threads,");
   c = {};
   c.planned_backend = "cpu";
   c.planned_threads = 1;

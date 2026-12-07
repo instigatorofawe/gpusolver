@@ -18,7 +18,11 @@ std::string first_word(std::string_view s) {
 
 std::string connection_text(const ConnectionInput& in) {
   std::string backend = !in.job_backend.empty() ? in.job_backend : in.planned_backend;
-  if (!in.estimate_backend.empty() && (backend.empty() || first_word(in.estimate_backend) == first_word(backend)))
+  // The estimate describes the planned backend's device. A built job that names itself otherwise (a CPU
+  // fallback, a stub or another engine) is shown as it names itself.
+  const bool as_planned = in.job_backend.empty() || in.job_backend == in.planned_backend;
+  if (!in.estimate_backend.empty() && as_planned &&
+      (backend.empty() || first_word(in.estimate_backend) == first_word(backend)))
     backend = in.estimate_backend;
   if (backend.empty()) backend = "engine";
   std::string s = "Connected: " + backend;

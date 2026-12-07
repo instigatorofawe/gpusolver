@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <thread>
 
 #include "adapters.hpp"
 #include "app.hpp"
@@ -951,7 +952,9 @@ std::string Document::connection() const {
   in.job_backend = pr.backend;
   in.job_threads = pr.threads;
   const gs::api::EngineOptions opts = ws_->build_options();
-  in.planned_threads = opts.threads;
+  // 0 is the profile's default: every core for the HU engine (hu_backend.cpp). The job's own count replaces it
+  // once built.
+  in.planned_threads = opts.threads > 0 ? opts.threads : int(std::thread::hardware_concurrency());
   const auto j = nlohmann::json::parse(opts.engine_json.empty() ? "{}" : opts.engine_json, nullptr, false);
   if (j.is_object() && j.contains("backend") && j["backend"].is_string()) in.planned_backend = j["backend"].get<std::string>();
   if (tree_)
