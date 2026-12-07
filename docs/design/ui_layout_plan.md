@@ -336,6 +336,7 @@ acting seat of the node; titles and gain rows come from the model's seat list.
 | Small saves / opened Standard files | Pio: small saves cannot be locked; ours: a loaded `Solution` without a job is read-only (`node_locking` false) | same rule; the window opens read-only with a note that locking needs a live solve or a Full save |
 | Copy / Paste strategy | the node's gs.locks/1 entry (or Pio `set_strategy` text) on the clipboard | OK (UI) |
 | View options | C6 cell-weight modes | OK |
+| Alt freezes the displayed group | our ⌥ freeze (gui.md §2.14 checklist item 7) | OK |
 | Menus (util, select, settings) | item lists not public; ours: util = set the selection to an action, invert, select locked / unlocked; select = Range Explorer; settings = mixing threshold | proposal |
 | `eliminate_path`, `round_up_to`, `set_mes` | not in E10 (Round Strategies is E13, v0.3) | out of U11 |
 | Interface 1.0 (proportional / fixed modes) | not planned | out |
@@ -371,7 +372,8 @@ from a snapshot of the node's strategy and EVs taken at Save and Close.
 gui.md sections the layout packages revise, each package for its own screens (L1: §2.1, §2.12, §2.14; L3: the
 tree-tab sections): §2.1 (tabs), §2.3, §2.4, §2.5, §2.6 (tiles), §2.8 (Board button), §2.10, §2.11 (U9, U11
 sketches), §2.12 (menu order, tab shortcuts), §2.14 (deviation register rows for tab order, toolbar, view
-controls and grid player).
+controls and grid player). §2.14's verification checklist items 3, 5 and 10 (view-button set, tree view boxes,
+tree-building tab) are now settled on the 3.x sources of §2; L1 records them with the deviation register.
 
 ## 5. Implementation plan (L1–L4)
 
