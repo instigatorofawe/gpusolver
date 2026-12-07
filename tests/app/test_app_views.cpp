@@ -425,7 +425,8 @@ TEST(app_views_options) {
   for (size_t i = 1; i < o.size(); ++i)
     CHECK(o[i].id == "browser.option:later:" + std::to_string(i - 1) && !o[i].enabled && !o[i].checked &&
           o[i].since == "v0.2" && o[i].tip.find("v0.2") != std::string::npos);
-  CHECK(o[1].title == "Square size by weight" && o[2].title == "Normalize squares" && o[3].title == "Bar width by weight");
+  CHECK(o[1].title == "Square size by weight" && o[2].title == "Normalize squares" &&
+        o[3].title == "Bar width by weight");
   s.data.refresh_on_hover = false;
   CHECK(view_options(s)[0].checked);
 }
@@ -443,7 +444,8 @@ TEST(app_views_node_info) {
   CHECK(node_values(&root.node, NumberFormat{}, 0, true).pot_line == "Pot 55");
   // X/B18: IP has bet 18 on the flop (committed 27 / 45 since the start of the hand).
   const api::NavResult bet = test::load_nav("nav_X_B18");
-  CHECK(node_values(&bet.node, NumberFormat{}, -1, true, Platform::kMac, bet.line).pot_line == "Pot 73 (OOP 0 · IP 18)");
+  CHECK(node_values(&bet.node, NumberFormat{}, -1, true, Platform::kMac, bet.line).pot_line ==
+        "Pot 73 (OOP 0 · IP 18)");
   CHECK(street_chips(bet.line) == (std::vector<int64_t>{0, 18}));
   // The flop's chance node and the turn: the bets went into the pot, the new street has none in front.
   const api::NavResult turn = test::load_nav("nav_X_B18_C_D8d");

@@ -195,7 +195,7 @@ class Workspace {
 
  private:
   std::optional<ViewState> data_view(std::string_view id) const;  // "view.data:…" at the shown node
-  bool data_view_on(std::string_view id) const;                    // data_button_on at the shown node
+  bool data_view_on(std::string_view id) const;                   // data_button_on at the shown node
   enum class Pending : uint8_t { kNone, kRebuild, kReset, kClose, kSaveSpot, kSaveSolution, kOpenLarge, kBuildMemory };
   Outcome build(bool confirmed_unsaved, bool confirmed_memory = false);
   Outcome go();

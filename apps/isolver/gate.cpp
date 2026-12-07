@@ -184,7 +184,8 @@ struct Gate {
   // set_size): the requested logical size is l2_want.
   float l2_want_w = 1280, l2_want_h = 840;
   bool l2_wm_sized() {
-    const float sf = win(A).scale_factor(), W = float(win(A).size().width) / sf, H = float(win(A).size().height) / sf;
+    const float sf = win(A).scale_factor(), W = float(win(A).size().width) / sf,
+                H = float(win(A).size().height) / sf;
     return std::abs(W - l2_want_w) > 2 || std::abs(H - l2_want_h) > 2;
   }
   // The Browser's proportions (ui_layout_plan.md §3.2): square cells, the top row about 120 px whatever the
@@ -203,7 +204,8 @@ struct Gate {
     // shape: the caller then reports the cells as INFO); the top row's height holds at any size.
     std::string bad;
     if (!(ch > 0 && cw / ch > 0.85f && cw / ch < 1.15f) && !l2_wm_sized()) bad += "square cells (0.85-1.15)";
-    if (!info_box.valid() || info_box.h > 140.0f) bad += std::string(bad.empty() ? "" : ", ") + "top row <= 140 px";
+    if (!info_box.valid() || info_box.h > 140.0f)
+      bad += std::string(bad.empty() ? "" : ", ") + "top row <= 140 px";
     return bad;
   }
   // L1: the tab strip's highlighted tab (its command id) and the checked Solver ▸ Performance item.
@@ -958,10 +960,11 @@ void Gate::build_steps() {
     const auto range = row ? row->buttons->row_data(0) : std::nullopt;
     const auto seat = v.get_node_seats()->row_data(size_t(u4b_other));
     const std::string name = s->node().seats[size_t(u4b_other)].role;
-    record("u4b-grid-player", saw("command:view.data:range:" + std::to_string(seat_index)) && range && range->checked &&
-                                  A->browser().view().mode == gs::app::ViewMode::kRange && s->grid.seat == seat_index &&
-                                  seat && seat->shown && std::string(v.get_heading()).find(name) == 0 &&
-                                  v.get_actions()->row_count() == s->node().header.actions.size(),
+    record("u4b-grid-player",
+           saw("command:view.data:range:" + std::to_string(seat_index)) && range && range->checked &&
+               A->browser().view().mode == gs::app::ViewMode::kRange && s->grid.seat == seat_index && seat &&
+               seat->shown && std::string(v.get_heading()).find(name) == 0 &&
+               v.get_actions()->row_count() == s->node().header.actions.size(),
            "click on " + name + "'s Range data button -> view.data:range, the grid shows seat " +
                std::to_string(seat_index) + " ('" + std::string(v.get_heading()).substr(0, 40) +
                "'), the values table marks it, the action boxes keep the actor's " +
@@ -1204,19 +1207,22 @@ void Gate::build_steps() {
     if (l2_wm_sized())
       info("l2-proportions", "the window manager kept the window at " + std::to_string(int(W)) + " x " +
                                  std::to_string(int(float(win(A).size().height) / win(A).scale_factor())) +
-                                 " instead of 1280 x 840: cells " + std::to_string(int(cw)) + "x" + std::to_string(int(ch)) +
-                                 " not checked for squareness (top row " + std::to_string(int(row)) + " px still checked)");
+                                 " instead of 1280 x 840: cells " + std::to_string(int(cw)) + "x" +
+                                 std::to_string(int(ch)) + " not checked for squareness (top row " +
+                                 std::to_string(int(row)) + " px still checked)");
     record("l2-layout", bad.empty(),
-           bad.empty() ? "grid " + std::to_string(int(g.grid.x)) + "-" + std::to_string(int(g.grid.x + g.grid.width)) +
-                             " of " + std::to_string(int(W)) + " px, cells " + std::to_string(int(cw)) + "x" +
-                             std::to_string(int(ch)) + ", top row " + std::to_string(int(row)) +
-                             " px; node info, line, two frames on top; data buttons, options, "
-                             "graph, tiles in the middle; action boxes, tabs on the right; heading '" +
-                             std::string(v.get_node_heading()) + "', '" + std::string(v.get_node_pot_line()) + "'"
-                       : "wrong: " + bad + " (grid " + std::to_string(int(g.grid.width)) + "x" +
-                             std::to_string(int(g.grid.height)) + " at y " + std::to_string(int(g.grid.y)) + ", cells " +
-                             std::to_string(int(cw)) + "x" + std::to_string(int(ch)) + ", top row " +
-                             std::to_string(int(row)) + " px, window " + std::to_string(int(W)) + " wide)");
+           bad.empty()
+               ? "grid " + std::to_string(int(g.grid.x)) + "-" +
+                     std::to_string(int(g.grid.x + g.grid.width)) + " of " + std::to_string(int(W)) +
+                     " px, cells " + std::to_string(int(cw)) + "x" + std::to_string(int(ch)) + ", top row " +
+                     std::to_string(int(row)) +
+                     " px; node info, line, two frames on top; data buttons, options, "
+                     "graph, tiles in the middle; action boxes, tabs on the right; heading '" +
+                     std::string(v.get_node_heading()) + "', '" + std::string(v.get_node_pot_line()) + "'"
+               : "wrong: " + bad + " (grid " + std::to_string(int(g.grid.width)) + "x" +
+                     std::to_string(int(g.grid.height)) + " at y " + std::to_string(int(g.grid.y)) +
+                     ", cells " + std::to_string(int(cw)) + "x" + std::to_string(int(ch)) + ", top row " +
+                     std::to_string(int(row)) + " px, window " + std::to_string(int(W)) + " wide)");
     // The node id: a click turns the text into a field.
     events.clear();
     click(win(A), id.cx(), id.cy());
@@ -1259,8 +1265,9 @@ void Gate::build_steps() {
     A->command("browser.copy_node_link");
     const std::string link(A->window()->invoke_paste_from_clipboard());
     const bool linked = link.starts_with("isolver://open?sol=");
-    record("l2-node-id", focused && via_menu && pio == A->browser().node_id(gs::app::NodeIdForm::kPio) &&
-                             canon == A->browser().node_id(gs::app::NodeIdForm::kCanonical),
+    record("l2-node-id",
+           focused && via_menu && pio == A->browser().node_id(gs::app::NodeIdForm::kPio) &&
+               canon == A->browser().node_id(gs::app::NodeIdForm::kCanonical),
            std::string("click on the node id -> the field ") + (focused ? "focused" : "NOT focused") +
 #ifndef __APPLE__
                "; right click ▸ Copy Node ID (r:0 form) '" +
@@ -1465,7 +1472,8 @@ void Gate::build_steps() {
       const std::string bad = l2_proportions(&cw, &ch, &row);
       const auto cells = v.get_grid_cells();
       int with_numbers = 0;
-      for (size_t k = 0; k < cells->row_count(); ++k) with_numbers += !std::string(cells->row_data(k)->numbers).empty();
+      for (size_t k = 0; k < cells->row_count(); ++k)
+        with_numbers += !std::string(cells->row_data(k)->numbers).empty();
       const std::string detail = std::to_string(int(W)) + " x " + std::to_string(int(H)) + ": cells " +
                                  std::to_string(int(cw)) + "x" + std::to_string(int(ch)) + ", top row " +
                                  std::to_string(int(row)) + " px, grid from y " +
@@ -1474,7 +1482,8 @@ void Gate::build_steps() {
                                  std::to_string(with_numbers) + " cells carry them)";
       shot(win(A), "l2_big.png");
       if (W < 1900 || H < 1060)
-        info("l2-big", "the window did not take 1920 x 1080 (" + detail + "); proportions checked at the default size only");
+        info("l2-big", "the window did not take 1920 x 1080 (" + detail +
+                           "); proportions checked at the default size only");
       else
         record("l2-big", bad.empty() && v.get_geometry().numbers && with_numbers > 0 && row <= 140.0f,
                bad.empty() ? detail : "wrong: " + bad + "; " + detail);
@@ -1491,9 +1500,11 @@ void Gate::build_steps() {
     });
     add("l2-board-root", [this] {
       if (waited < 1) return false;
-      record("l2-board-root", A->browser().path() == "-" && !vb().get_can_choose_card() && saw("board-card:-1") &&
-                                  !saw("command:nav.choose_card") && !A->browser().chance_pick(),
-             "Board button at the root (no deal above) -> the note that the board is the spot's, no picker; tooltip '" +
+      record("l2-board-root",
+             A->browser().path() == "-" && !vb().get_can_choose_card() && saw("board-card:-1") &&
+                 !saw("command:nav.choose_card") && !A->browser().chance_pick(),
+             "Board button at the root (no deal above) -> the note that the board is the spot's, no picker; "
+             "tooltip '" +
                  std::string(vb().get_board_tip()).substr(0, 60) + "'");
       win(A).set_size(l2_size0);
       return true;

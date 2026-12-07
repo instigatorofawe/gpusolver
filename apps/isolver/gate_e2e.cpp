@@ -681,8 +681,9 @@ void E2E::build_steps() {
       D->command("browser.copy_node_link");
       const std::string link(D->window()->invoke_paste_from_clipboard());
       D->window()->invoke_copy_to_clipboard(slint::SharedString(before));
-      record("e2e-node-link-reopened", !saved_link.empty() && link == saved_link,
-             "the reopened .isol (browse mode) at the root: Copy Link to Node -> the same link '" + link + "'");
+      record(
+          "e2e-node-link-reopened", !saved_link.empty() && link == saved_link,
+          "the reopened .isol (browse mode) at the root: Copy Link to Node -> the same link '" + link + "'");
     }
     return true;
   }, spot_mode ? kSpotFileTicks : 300);

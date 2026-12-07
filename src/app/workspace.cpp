@@ -206,8 +206,8 @@ bool Workspace::can(std::string_view id) const {
   // L2: the data buttons pick the grid's seat; View ▸ Grid Player and ⌥⌘G wait for U8's double grid
   // (ui_layout_plan.md decision 4: ⌥⌘G becomes View ▸ Double Grid).
   if (id.starts_with("view.grid")) return false;
-  if (id.starts_with("view.tab.") || id.starts_with("view.mode.") || id.starts_with("view.units") || id.starts_with("view.panel.") || id.starts_with("view.cell.") ||
-      id == "view.folded_hands")
+  if (id.starts_with("view.tab.") || id.starts_with("view.mode.") || id.starts_with("view.units") ||
+      id.starts_with("view.panel.") || id.starts_with("view.cell.") || id == "view.folded_hands")
     return true;
   if (id.starts_with("view.data:")) return data_view(id).has_value();
   if (id == "view.zoom_in") return zoom_ < 3;
@@ -241,7 +241,8 @@ bool Workspace::is_on(std::string_view id) const {
   if (id == "view.tab.browser") return v.tab == Tab::kBrowser;
   if (const ViewMode* m = lookup(kModes, id)) {
     // The strategy views show the actor (as their data buttons do).
-    if (*m == ViewMode::kStrategy || *m == ViewMode::kStrategyEv) return data_view_on(kStrategyData[*m == ViewMode::kStrategyEv]);
+    if (*m == ViewMode::kStrategy || *m == ViewMode::kStrategyEv)
+      return data_view_on(kStrategyData[*m == ViewMode::kStrategyEv ? 1 : 0]);
     return v.mode == *m;
   }
   if (const Units* u = lookup(kUnitIds, id)) return v.units == *u;
@@ -288,7 +289,8 @@ Outcome Workspace::perform(std::string_view id) {
   if (id == "view.tab.tree") return set_tab(Tab::kTree), done();
   if (id == "view.tab.browser") return set_tab(Tab::kBrowser), done();
   if (const ViewMode* m = lookup(kModes, id)) {
-    // Strategy and Strategy+EV are the actor's (Pio; the data buttons): they bring the grid back to the actor.
+    // Strategy and Strategy+EV are the actor's (Pio; the data buttons): they bring the grid back to the
+    // actor.
     if (*m == ViewMode::kStrategy || *m == ViewMode::kStrategyEv) {
       ViewState v = browser_->view();
       v.mode = *m;

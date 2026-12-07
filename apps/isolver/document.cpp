@@ -474,9 +474,9 @@ bool Document::shell_command(std::string_view id) {
   } else if (id == "browser.copy_node_link") {
     // The file hint names the solution the id belongs to: the opened .isol, else the job's last save.
     const auto& saved = w.job().last_save();
-    const fs::path sol = w.browse_mode()                      ? w.solution_file()
-                         : saved && saved->status.ok()        ? fs::path(saved->file)
-                                                              : fs::path();
+    const fs::path sol = w.browse_mode()               ? w.solution_file()
+                         : saved && saved->status.ok() ? fs::path(saved->file)
+                                                       : fs::path();
     const std::string link = gs::app::node_link(ws_->solution_id(), sol.filename().string(),
                                                 ws_->browser().node_id(gs::app::NodeIdForm::kCanonical));
     if (link.empty())

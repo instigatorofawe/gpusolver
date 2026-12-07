@@ -148,8 +148,8 @@ std::vector<int64_t> street_chips(const gs::api::NodeHeaderVec& line);
 
 // L2 options under the data buttons (Pio's checkboxes, in our words), ids "browser.option:…":
 // "Update the tiles on click only" (refresh_on_click: Settings::data.refresh_on_hover inverted, wired), then
-// Square size by weight, Normalize squares and Bar width by weight ("browser.option:later:<n>", disabled until
-// U15, the version in the tooltip).
+// Square size by weight, Normalize squares and Bar width by weight ("browser.option:later:<n>", disabled
+// until U15, the version in the tooltip).
 std::vector<ViewOption> view_options(const Settings& settings);
 
 // L2 options: the suit filter's rows, one per hole card of a hand ("1st card", "2nd card"; PLO passes 4).

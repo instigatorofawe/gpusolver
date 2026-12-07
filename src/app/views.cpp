@@ -186,8 +186,9 @@ std::vector<ViewOption> view_options(const Settings& st) {
   std::vector<ViewOption> opts(1);
   opts[0].id = "browser.option:refresh_on_click";
   opts[0].title = "Update the tiles on click only";
-  opts[0].tip = "When on, the combo tiles and the Combos tab change only when you click a hand, not while the "
-                "pointer moves over the grid (Settings ▸ Data presentation)";
+  opts[0].tip =
+      "When on, the combo tiles and the Combos tab change only when you click a hand, not while the "
+      "pointer moves over the grid (Settings ▸ Data presentation)";
   opts[0].checked = !st.data.refresh_on_hover;
   static constexpr const char* kLater[][2] = {
       {"Square size by weight", "Drawing each hand's square in proportion to its weight arrives in v0.2"},
@@ -254,7 +255,8 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
   if (!chips.empty()) {
     v.pot_line += " (";
     for (size_t s = 0; s < chips.size(); ++s)
-      v.pot_line += (s ? " · " : "") + seat_name(n.seats, int(s)) + " " + f.amount(double(chips[s]), double(h.pot));
+      v.pot_line +=
+          (s ? " · " : "") + seat_name(n.seats, int(s)) + " " + f.amount(double(chips[s]), double(h.pot));
     v.pot_line += ")";
   }
   v.stacks_line = "Stacks";

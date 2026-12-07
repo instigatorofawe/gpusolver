@@ -157,7 +157,8 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
                         "; right-click to copy it in either form or as a link"));
   {
     std::vector<DockTabData> tabs;
-    for (const auto& t : gs::app::dock_tabs()) tabs.push_back(DockTabData{str(t.title), t.enabled, str(t.tip)});
+    for (const auto& t : gs::app::dock_tabs())
+      tabs.push_back(DockTabData{str(t.title), t.enabled, str(t.tip)});
     dock_tabs_->set_vector(tabs);
     b.set_dock_tabs(dock_tabs_);
     b.set_dock_tab(dock_tab_);
@@ -247,8 +248,10 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   // A card of the spot's own board (no chance node on this line): it is changed on the tree tab.
   b.on_board_card_clicked([this](int i) {
     host_.emit("board-card:" + std::to_string(i));
-    host_.status(i < 0 ? "No card is dealt above this node: the board is the spot's, change it on the tree-building tab"
-                       : "That card is part of the spot's board: change the board on the tree-building tab");
+    host_.status(
+        i < 0
+            ? "No card is dealt above this node: the board is the spot's, change it on the tree-building tab"
+            : "That card is part of the spot's board: change the board on the tree-building tab");
   });
 }
 
@@ -269,9 +272,10 @@ void BrowserViews::apply_state() {
   // The Board button: the picker of the nearest deal above, or (none, e.g. on the flop) a note.
   const bool can_choose = ws_->can("nav.choose_card");
   b.set_can_choose_card(can_choose);
-  b.set_board_tip(str(can_choose ? with_shortcut("nav.choose_card", "Choose the card of the nearest deal above this node")
-                                 : std::string("No card is dealt above this node: the board is the spot's (change it on "
-                                               "the tree-building tab)")));
+  b.set_board_tip(
+      str(can_choose ? with_shortcut("nav.choose_card", "Choose the card of the nearest deal above this node")
+                     : std::string("No card is dealt above this node: the board is the spot's (change it on "
+                                   "the tree-building tab)")));
   apply_data();
   apply_node();
 }
@@ -308,10 +312,9 @@ void BrowserViews::apply_node() {
   if (!ws_) return;
   const auto* s = snapshot();
   const gs::app::BrowserModel& bm = ws_->browser();
-  const gs::app::NodeValues v = gs::app::node_values(s ? &s->node() : nullptr, bm.number_format(),
-                                                     s ? s->grid.seat : -1, ws_->can("nav.refresh"),
-                                                     gs::app::current_platform(),
-                                                     s ? s->nav->line : gs::api::NodeHeaderVec{});
+  const gs::app::NodeValues v = gs::app::node_values(
+      s ? &s->node() : nullptr, bm.number_format(), s ? s->grid.seat : -1, ws_->can("nav.refresh"),
+      gs::app::current_platform(), s ? s->nav->line : gs::api::NodeHeaderVec{});
   std::vector<NodeSeatData> seats;
   for (const auto& x : v.seats)
     seats.push_back(NodeSeatData{str(x.name), x.acting, x.shown, str(x.combos), str(x.ev), str(x.ev_pot),
