@@ -167,6 +167,54 @@ TEST(hybrid_host_locked_solve_matches_cpu) {
   hybrid_suite::locked_solve_matches_cpu<HostHybrid<ResidentHostDevice>>();
 }
 
+TEST(hybrid_host_unlocked_full_offload_is_cpu_bitwise) {
+  // E10b: locked = false writes on device boards sync resident shards and continue bitwise identically to CPU,
+  // with zero persistent locked rows and zero resident locked-row rewrites.
+  for (const Spot& sp : spots()) {
+    if (sp.cfg.raked()) continue;
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const auto hands = hands_for(sp.oop, sp.ip, board);
+    for (const bool iso : {false, true}) {
+      CpuSolverOptions co;
+      co.use_isomorphism = iso;
+      co.num_threads = 4;
+      co.river_segments = 1;
+      CpuSolver cpu(tree, board, hands, co);
+      HostHybrid<HostDevice> a(tree, board, hands, host_opts(iso, 1.0, 3, 2));
+      HostHybrid<ResidentHostDevice> b(tree, board, hands, host_opts(iso, 1.0, 5, 3));
+      // Train first so device shards are live before applying unlocked strategy writes.
+      cpu.iterate(2);
+      a.iterate(2);
+      b.iterate(2);
+      auto edits = hybrid_suite::device_locks(cpu, 61);
+      for (auto& e : edits) e.locked = false;
+      cpu.set_locks(edits);
+      a.set_locks(edits);
+      b.set_locks(edits);
+      CHECK_EQ(cpu.locked_rows(), size_t(0));
+      CHECK_EQ(a.locked_rows(), size_t(0));
+      CHECK_EQ(b.locked_rows(), size_t(0));
+      const LockedView v0 = locked_view(b, edits);
+      CHECK(same_arrays(cpu, cpu.arena(), a.arena()));
+      CHECK(same_arrays(cpu, cpu.arena(), b.arena()));
+      const int64_t applies0 = ResidentHostDevice::locked_row_applies.load();
+      cpu.iterate(5);
+      a.iterate(5);
+      b.iterate(5);
+      const double ec = cpu.exploitability();
+      CHECK(same_bits(ec, a.exploitability()));
+      CHECK(same_bits(ec, b.exploitability()));
+      CHECK(same_arrays(cpu, cpu.arena(), a.arena()));
+      CHECK(same_arrays(cpu, cpu.arena(), b.arena()));
+      CHECK_EQ(ResidentHostDevice::locked_row_applies.load() - applies0, int64_t(0));
+      CHECK(!same_floats(v0.avg, locked_view(b, edits).avg));
+    }
+  }
+  hybrid_suite::unlocked_rows_apply_and_evolve<HostHybrid<HostDevice>>();
+  hybrid_suite::unlocked_rows_apply_and_evolve<HostHybrid<ResidentHostDevice>>();
+}
+
 TEST(hybrid_host_refused_locks_change_nothing) {
   // E10: a device allocation failure during set_locks (the resident model honours the ledger's fail_after) is
   // refused as a whole; the device's copies of the locked rows are counted.

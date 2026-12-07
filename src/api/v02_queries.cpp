@@ -8,6 +8,7 @@
 #include <cmath>
 #include <vector>
 
+#include "gsol/gsol.hpp"
 #include "nav/reach_mass.hpp"
 #include "spot/spot.hpp"
 
@@ -307,7 +308,8 @@ TreeOutline compose_outline(session::SolveBackend& b, const std::string& from_pa
   return out;
 }
 
-std::shared_ptr<const SpotTree> spot_tree(const std::string& spot_json, Status& out) {
+std::shared_ptr<const SpotTree> spot_tree(const std::string& spot_json, Status& out,
+                                          const std::string& tree_provenance_json) {
   out = {};
   const spot::CheckResult c = spot::check(spot_json);
   if (const Diagnostic* e = c.first_error()) {
@@ -317,6 +319,13 @@ std::shared_ptr<const SpotTree> spot_tree(const std::string& spot_json, Status& 
   auto t = std::make_shared<SpotTree>();
   t->spot = session::compile_hu_spot(spot_json);
   t->tree = std::make_unique<ActionTree>(t->spot.config);
+  if (!tree_provenance_json.empty()) {
+    try {
+      solfile::load_tree_provenance(tree_provenance_json, *t->tree);
+    } catch (const std::exception&) {
+      // Fallback to the spot-compiled provenance if the cached provenance does not apply.
+    }
+  }
   nav::SpotMeta meta;  // as HuBackend::attach_navigator, so outline numbers equal the solve's headers
   for (int s = 0; s < 2; ++s) {
     nav::SeatMeta& m = meta.seats[size_t(s)];

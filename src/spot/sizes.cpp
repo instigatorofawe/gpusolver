@@ -60,11 +60,11 @@ std::string parse_one(std::string_view s, bool for_raise, bool pio, SizeExpr& ou
 std::string parse_one_raw(std::string_view s, bool for_raise, bool pio, SizeExpr& out) {
   using K = BetSize::Kind;
   if (s == "a") {
-    out = {K::kAllIn, 0, 0};
+    out = {K::kAllIn, 0, 0, {}};
     return {};
   }
   if (s == "e") {
-    out = {K::kGeometric, 0, 0};
+    out = {K::kGeometric, 0, 0, {}};
     return {};
   }
   const char last = s.back();
@@ -72,7 +72,7 @@ std::string parse_one_raw(std::string_view s, bool for_raise, bool pio, SizeExpr
   if (pio && decimal(s)) {
     const double v = *decimal(s);
     if (!(v > 0)) return "pot percentage must be a positive number";
-    out = {K::kPotRelative, v, 0};
+    out = {K::kPotRelative, v, 0, {}};
     return {};
   }
   if (last == '%') {
@@ -86,12 +86,12 @@ std::string parse_one_raw(std::string_view s, bool for_raise, bool pio, SizeExpr
       }
       auto m = decimal(head.substr(e + 1));
       if (!m || !(*m > 0)) return "geometric maximum must be a positive percentage";
-      out = {K::kGeometric, *m, streets};
+      out = {K::kGeometric, *m, streets, {}};
       return {};
     }
     auto v = decimal(head);
     if (!v || !(*v > 0)) return "pot percentage must be a positive number";
-    out = {K::kPotRelative, *v, 0};
+    out = {K::kPotRelative, *v, 0, {}};
     return {};
   }
   if (last == 'x') {
@@ -100,13 +100,13 @@ std::string parse_one_raw(std::string_view s, bool for_raise, bool pio, SizeExpr
     if (!v) return "raise multiple must be a number, e.g. 3x";
     if (pio && *v < 2) return "raise multiple below 2x (2x is the minimum legal raise)";
     if (!(*v > 1)) return "raise multiple must be greater than 1";
-    out = {K::kPrevBetRelative, *v, 0};
+    out = {K::kPrevBetRelative, *v, 0, {}};
     return {};
   }
   if (last == 'e') {
     auto n = integer(head);
     if (!n || *n < 1) return "geometric street count must be a positive integer";
-    out = {K::kGeometric, 0, *n};
+    out = {K::kGeometric, 0, *n, {}};
     return {};
   }
   if (last == 'c') {
@@ -114,7 +114,7 @@ std::string parse_one_raw(std::string_view s, bool for_raise, bool pio, SizeExpr
     auto v =
         pio ? decimal(head) : (integer(head) ? std::optional<double>(double(*integer(head))) : std::nullopt);
     if (!v || !(*v > 0)) return "chip amount must be a positive number, e.g. 20c";
-    out = {K::kConstant, *v, 0};
+    out = {K::kConstant, *v, 0, {}};
     return {};
   }
   if (last == 'r') {
@@ -125,7 +125,7 @@ std::string parse_one_raw(std::string_view s, bool for_raise, bool pio, SizeExpr
     auto cap = integer(head.substr(c + 1));
     if (!v || !(*v > 0)) return "chip amount must be a positive number";
     if (!cap || *cap < 1) return "raise cap must be a positive integer";
-    out = {K::kConstant, *v, *cap};
+    out = {K::kConstant, *v, *cap, {}};
     return {};
   }
   return pio ? "expected a number (% pot), Nc, Nx, e, Ne or a" : "must end in one of %, x, c, r, e, a";
@@ -146,6 +146,8 @@ SizeList parse_size_list(std::string_view text, bool for_raise, bool pio) {
     const std::string_view raw = text.substr(p, q - p);
     size_t a = 0;
     while (a < raw.size() && std::isspace(static_cast<unsigned char>(raw[a]))) ++a;
+    size_t b = raw.size();
+    while (b > a && std::isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
     std::string el;
     for (char c : raw)
       if (!std::isspace(static_cast<unsigned char>(c)))
@@ -164,7 +166,8 @@ SizeList parse_size_list(std::string_view text, bool for_raise, bool pio) {
       r.items.clear();
       return r;
     }
-    r.items.push_back(e);
+    e.text = std::string(raw.substr(a, b - a));
+    r.items.push_back(std::move(e));
     p = q + 1;
   }
   return r;
@@ -235,12 +238,13 @@ std::vector<BetSize> to_bet_sizes(const std::vector<SizeExpr>& items, double chi
   using K = BetSize::Kind;
   std::vector<BetSize> out;
   for (const SizeExpr& e : items) {
+    BetSize bs;
     switch (e.kind) {
       case K::kPotRelative:
-        out.push_back(BetSize::pot(e.num / 100.0));
+        bs = BetSize::pot(e.num / 100.0);
         break;
       case K::kPrevBetRelative:
-        out.push_back(BetSize::prev(e.num));
+        bs = BetSize::prev(e.num);
         break;
       case K::kConstant: {
         const double chips = e.num / chip_unit;
@@ -248,16 +252,18 @@ std::vector<BetSize> to_bet_sizes(const std::vector<SizeExpr>& items, double chi
         if (std::fabs(chips - r) > 1e-9 * std::max(1.0, r) || r < 1 || r > double(1 << 30))
           throw std::invalid_argument("chip amount " + num_text(e.num) +
                                       "c is not a whole number of chip units (" + num_text(chip_unit) + ")");
-        out.push_back(BetSize::constant(int(r), e.count));
+        bs = BetSize::constant(int(r), e.count);
         break;
       }
       case K::kGeometric:
-        out.push_back(e.num > 0 ? BetSize::geometric(e.count, e.num / 100.0) : BetSize::geometric(e.count));
+        bs = e.num > 0 ? BetSize::geometric(e.count, e.num / 100.0) : BetSize::geometric(e.count);
         break;
       case K::kAllIn:
-        out.push_back(BetSize::all_in());
+        bs = BetSize::all_in();
         break;
     }
+    bs.text = e.text;
+    out.push_back(std::move(bs));
   }
   return out;
 }

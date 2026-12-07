@@ -78,6 +78,11 @@ class LoadedSolution final : public session::SolveBackend {
     // Tree and hands: E8 switches the load path to the stored `tree` section (verified against its header
     // fingerprint) rather than rebuilding from the spot's default size rules.
     tree_ = std::make_unique<ActionTree>(load_stored_tree(fi_, spot_.config));
+    // Bet-size provenance (E8b): optional section; absent in files written before E8b (provenance stays unknown).
+    if (const SectionRef* tp = fi_.find("tree_provenance")) {
+      tree_provenance_ = read_section(fi_, *tp);
+      load_tree_provenance(tree_provenance_, *tree_);
+    }
     auto ph = spot_hands(spot_);
     verify_hands(fi_, ph);
 
@@ -232,6 +237,7 @@ class LoadedSolution final : public session::SolveBackend {
           in.solution_id != solution_id_ && !solution_id_.empty() ? with_parent(provenance_, solution_id_) : provenance_;
       in.summary_root_json = summary_root_;  // keep the solve's iteration and metrics (consistent with provenance)
       in.optional = optional_sections(*this, *solver_, values_.get(), iteration_);
+      if (!tree_provenance_.empty()) in.optional.push_back({"tree_provenance", "json", "", tree_provenance_});
       if (!locks_.empty()) in.optional.push_back({"locks", "json", "", locks_});
       if (mode == api::SaveMode::kFull) {
         in.save_mode = "full";
@@ -267,7 +273,7 @@ class LoadedSolution final : public session::SolveBackend {
   FileInfo fi_;
   HuSpot spot_;
   bool iso_ = false;
-  std::string save_mode_, spot_key_, solution_id_, provenance_, summary_root_, locks_;
+  std::string save_mode_, spot_key_, solution_id_, provenance_, summary_root_, locks_, tree_provenance_;
   uint32_t iteration_ = 0;
   api::MetricVec metrics_;
   std::unique_ptr<ActionTree> tree_;

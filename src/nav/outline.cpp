@@ -16,6 +16,44 @@ namespace {
 
 api::Street outline_street(Street s) { return api::Street(int(s) + 1); }
 
+api::SizeSourceKind api_source_kind(SizeSourceKind k) {
+  switch (k) {
+    case SizeSourceKind::kConfigBet: return api::SizeSourceKind::kConfigBet;
+    case SizeSourceKind::kConfigRaise: return api::SizeSourceKind::kConfigRaise;
+    case SizeSourceKind::kConfigDonk: return api::SizeSourceKind::kConfigDonk;
+    case SizeSourceKind::kAfterRaiseBet: return api::SizeSourceKind::kAfterRaiseBet;
+    case SizeSourceKind::kAfterRaiseRaise: return api::SizeSourceKind::kAfterRaiseRaise;
+    case SizeSourceKind::kAddAllIn: return api::SizeSourceKind::kAddAllIn;
+    case SizeSourceKind::kAddAllInSpr: return api::SizeSourceKind::kAddAllInSpr;
+    case SizeSourceKind::kAllInThreshold: return api::SizeSourceKind::kAllInThreshold;
+    case SizeSourceKind::kForceAllInSpr: return api::SizeSourceKind::kForceAllInSpr;
+    case SizeSourceKind::kRaiseCapAllIn: return api::SizeSourceKind::kRaiseCapAllIn;
+    case SizeSourceKind::kEditAddSize: return api::SizeSourceKind::kEditAddSize;
+    case SizeSourceKind::kEditReplaceSizes: return api::SizeSourceKind::kEditReplaceSizes;
+  }
+  return api::SizeSourceKind::kConfigBet;
+}
+
+api::ActionProvenance api_provenance(const ActionProvenance* p) {
+  api::ActionProvenance out;
+  if (!p) return out;
+  out.merging_threshold = p->merging_threshold;
+  out.sources.reserve(p->sources.size());
+  for (const SizeSource& s : p->sources) {
+    api::SizeSource a;
+    a.kind = api_source_kind(s.kind);
+    a.street = outline_street(s.street);
+    a.seat = int32_t(s.seat);
+    a.expr = s.expr;
+    a.merged = s.merged;
+    a.original_amount = int64_t(s.original_amount);
+    a.edit_index = s.edit_index;
+    a.clamped_min = s.clamped_min;
+    out.sources.push_back(std::move(a));
+  }
+  return out;
+}
+
 api::NodeKind outline_kind(NodeKind k) {
   switch (k) {
     case NodeKind::kDecision: return api::NodeKind::kDecision;
@@ -137,8 +175,15 @@ api::TreeOutline Navigator::outline(const std::string& from_path, int32_t depth)
         o.kind = outline_kind(n.kind);
         o.actor = n.kind == NodeKind::kDecision ? int32_t(n.player) : -1;
         o.pot = tree_->pot(node);
-        if (n.kind == NodeKind::kDecision)
+        if (n.kind == NodeKind::kDecision) {
           for (int a = 0; a < n.num_children; ++a) o.actions.push_back(make_action(node, a));
+          if (tree_->has_provenance()) {
+            o.action_provenance.reserve(size_t(n.num_children));
+            const auto ch = tree_->children(node);
+            for (int a = 0; a < n.num_children; ++a)
+              o.action_provenance.push_back(api_provenance(tree_->action_provenance(ch[size_t(a)])));
+          }
+        }
         o.depth = d;
         o.street = outline_street(n.street);
         o.parent = parent;

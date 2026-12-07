@@ -71,6 +71,42 @@ struct StoredTreeNode {
   int32_t pot = 0;                   // starting_pot + commit[0] + commit[1]
 };
 
+// Bet-size provenance for a bet / raise / all-in action in a built tree (E8b; gui_contracts.md §4.11).
+// Reports every config field, size expression text as entered, all-in rule, merge, and tree edit that
+// produced an action.
+enum class SizeSourceKind : uint8_t {
+  kConfigBet,        // TreeConfig::sizes[street][seat].bet
+  kConfigRaise,      // TreeConfig::sizes[street][seat].raise
+  kConfigDonk,       // TreeConfig::donk_sizes[street]
+  kAfterRaiseBet,    // PioTreeOptions::after_raise->bet
+  kAfterRaiseRaise,  // PioTreeOptions::after_raise->raise
+  kAddAllIn,         // PioTreeOptions::add_allin
+  kAddAllInSpr,      // TreeConfig::add_allin_threshold
+  kAllInThreshold,   // PioTreeOptions::allin_threshold promoted a size to all-in
+  kForceAllInSpr,    // TreeConfig::force_allin_threshold promoted a size to all-in
+  kRaiseCapAllIn,    // PioTreeOptions::cap_allin converted the last allowed bet/raise to all-in
+  kEditAddSize,      // TreeConfig::edits[edit_index] (kAddSize)
+  kEditReplaceSizes, // TreeConfig::edits[edit_index] (kReplaceSizes)
+};
+
+struct SizeSource {
+  SizeSourceKind kind = SizeSourceKind::kConfigBet;
+  Street street = Street::kFlop;
+  int8_t seat = -1;             // 0 = OOP, 1 = IP, -1 = N/A
+  std::string expr;             // expression text as entered ("52", "e", "3x", "2.8x", ...); empty for rules
+  bool merged = false;          // true if merged into this action from a smaller candidate amount
+  int32_t original_amount = 0;  // street-to chips before merging / all-in promotion (0 if N/A)
+  int32_t edit_index = -1;      // index into TreeConfig::edits (>= 0 for edits or raise_cap edit)
+  bool clamped_min = false;     // true if raised to min_bet / min-raise
+  bool operator==(const SizeSource&) const = default;
+};
+
+struct ActionProvenance {
+  std::vector<SizeSource> sources;
+  double merging_threshold = 0;  // merging threshold in effect when any source has merged == true
+  bool operator==(const ActionProvenance&) const = default;
+};
+
 class ActionTree {
  public:
   // Validates `config` (throws std::invalid_argument / TreeEditError) and builds the tree (applying
@@ -109,6 +145,21 @@ class ActionTree {
   // Betting line from the root, e.g. "X B50 C / X A200 C" ('/' = card dealt).
   std::string line(uint32_t i) const;
 
+  // Bet-size provenance (E8b): populated by ActionTree(config) and optionally restored onto from_stored()
+  // trees from gs.sol/1's `tree_provenance` section; false when unknown (older stored files).
+  static constexpr uint32_t kNoProvenance = UINT32_MAX;
+  bool has_provenance() const { return has_provenance_; }
+  // Provenance of the incoming action leading to `child_id` (nullptr if unknown or non-bet action).
+  const ActionProvenance* action_provenance(uint32_t child_id) const {
+    if (!has_provenance_ || child_id >= node_prov_.size()) return nullptr;
+    const uint32_t pid = node_prov_[child_id];
+    return pid == kNoProvenance ? nullptr : &prov_pool_[pid];
+  }
+  const std::vector<ActionProvenance>& provenance_pool() const { return prov_pool_; }
+  const std::vector<uint32_t>& node_provenance_ids() const { return node_prov_; }
+  // Attaches validated provenance (e.g. loaded from gs.sol/1) to a tree. Throws std::invalid_argument on mismatch.
+  void set_provenance(std::vector<ActionProvenance> pool, std::vector<uint32_t> node_ids);
+
  private:
   ActionTree() = default;
   TreeConfig config_;
@@ -116,6 +167,9 @@ class ActionTree {
   std::vector<uint32_t> child_ids_;
   std::array<std::array<int, 4>, kNumStreets> counts_{};
   int max_depth_ = 0;
+  bool has_provenance_ = false;
+  std::vector<ActionProvenance> prov_pool_;
+  std::vector<uint32_t> node_prov_;  // per node: index into prov_pool_, or kNoProvenance
 };
 
 // Template-tree summary for the tree editor and memory previews without building a layout or solver (E8).
@@ -132,6 +186,8 @@ struct TreeNodeSummary {
   std::array<int32_t, 2> commit{};
   std::string path;                 // canonical template path ("-", "X/B18", "X/B18/C/D*")
   std::vector<Action> actions;      // decision nodes only, in action order
+  // Bet-size provenance parallel to `actions` (decisions only); empty when tree.has_provenance() is false.
+  std::vector<ActionProvenance> action_provenance;
 };
 
 struct TreeSummary {

@@ -153,7 +153,11 @@ class Solver {
   struct NodeLock {
     NodeRef at;                    // a decision node instance
     std::vector<float> strategy;   // num_actions x num_hands(actor), action-major (as average_strategy)
-    std::vector<uint8_t> hands;    // num_hands(actor) flags, nonzero = locked; empty = every hand
+    std::vector<uint8_t> hands;    // num_hands(actor) flags, nonzero = affected; empty = every hand
+    // E10b: true (default) locks the row across iterations (regret fix-up + constrained best response);
+    // false writes the strategy into the node once (normalized cumulative strategy + CFV-scaled regrets so
+    // current_strategy() matches immediately and training evolves freely from it) without locking.
+    bool locked = true;
   };
   // Replaces the whole lock set (an empty list clears it). Locked rows are renormalized (x_a / sum_a x_a, summed
   // in action order); hands blocked by the instance's board are ignored; when two locks name the same instance,

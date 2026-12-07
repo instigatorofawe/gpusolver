@@ -919,4 +919,44 @@ void refused_locks_change_nothing(Make make, FailNext fail_next, InUse in_use) {
   CHECK_EQ(in_use(), led0);
 }
 
+// E10b: locked = false rows on device boards are written once (synced to resident shards) and then evolve freely
+// like CpuSolver without keeping any device-side locked-row copies.
+template <class H, class Make = Construct<H>>
+void unlocked_rows_apply_and_evolve(Make make = {}) {
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(turn_config());
+  const double pot = tree.config().starting_pot;
+  for (const bool iso : {false, true}) {
+    CpuSolver cpu(tree, board, hands_for(kTurnOop, kTurnIp, board), cpu_opts(iso));
+    auto hp = make(tree, board, hands_for(kTurnOop, kTurnIp, board), hyb_opts(iso, iso ? 1.0 : 0.5, 4));
+    H& hyb = *hp;
+    CHECK(hyb.gpu_enabled());
+    const size_t base_bytes = hyb.gpu_buffer_bytes();
+    cpu.iterate(2);
+    hyb.iterate(2);
+    auto edits = device_locks(cpu, 53);
+    for (auto& e : edits) e.locked = false;
+    cpu.set_locks(edits);
+    hyb.set_locks(edits);
+    CHECK_EQ(hyb.locked_rows(), size_t(0));
+    CHECK_EQ(hyb.gpu_buffer_bytes(), base_bytes);
+    const LockedView v0 = locked_view(hyb, edits);
+    CHECK(same_floats(v0.avg, v0.cur));
+    CHECK(same_floats(v0.avg, locked_view(cpu, edits).avg));
+    const auto cur_c = cpu.current_values(), cur_h = hyb.current_values();
+    CHECK_NEAR(cur_h[0], cur_c[0], 1e-4 * pot);
+    CHECK_NEAR(cur_h[1], cur_c[1], 1e-4 * pot);
+    CHECK(compare_eval_paths(hyb).within(1e-4));
+    cpu.iterate(6);
+    hyb.iterate(6);
+    const LockedView v1 = locked_view(hyb, edits);
+    CHECK(!same_floats(v0.avg, v1.avg));
+    CHECK(!same_floats(v0.cur, v1.cur));
+    const double ec = cpu.exploitability(), eh = hyb.exploitability();
+    std::printf("    Ks7s2s5h iso=%d gpu %.0f%% unlocked: moved %d, expl %.6f vs cpu %.6f\n", int(iso),
+                100 * hyb.gpu_fraction(), int(!same_floats(v0.avg, v1.avg)), eh, ec);
+    CHECK_NEAR(eh, ec, 1e-2 * std::max(ec, 1e-3 * pot));
+  }
+}
+
 }  // namespace gs::test::hybrid_suite

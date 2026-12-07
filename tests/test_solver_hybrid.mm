@@ -91,6 +91,7 @@ TEST(solver_hybrid_iterate_reuses_resources) {
 // traversals; the next traversal's command buffer must read them (a stale read shows up as iteration-1 arrays and
 // values off the CPU's locked solve).
 TEST(solver_hybrid_lock_rows_reach_the_next_command_buffer) { locked_solve_matches_cpu<HybridSolver>(); }
+TEST(solver_hybrid_unlocked_rows_apply_and_evolve) { unlocked_rows_apply_and_evolve<HybridSolver>(); }
 
 TEST(solver_hybrid_matches_pfs_S1_river) { matches_pfs<HybridSolver>("S1", 4000, false); }
 

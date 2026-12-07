@@ -1,12 +1,14 @@
 #include "gpusolver/action_tree.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <functional>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 
 namespace gs {
 
@@ -127,10 +129,214 @@ std::vector<int32_t> bet_amounts(const TreeConfig& cfg, Street street, int32_t p
 
 namespace {
 
+struct SizeListOrigin {
+  SizeSourceKind kind = SizeSourceKind::kConfigBet;
+  Street street = Street::kFlop;
+  int8_t seat = -1;
+  int32_t edit_index = -1;
+};
+
+struct BetAmountProv {
+  int32_t amount = 0;
+  ActionProvenance prov;
+};
+
+void append_source(ActionProvenance& dst, const SizeSource& src) {
+  for (const SizeSource& ex : dst.sources) {
+    if (ex == src) return;
+    // Deduplicate identical rule-only sources (empty expr) on the same action.
+    if (src.expr.empty() && ex.expr.empty() && ex.kind == src.kind && ex.street == src.street &&
+        ex.seat == src.seat && ex.merged == src.merged && ex.edit_index == src.edit_index)
+      return;
+  }
+  dst.sources.push_back(src);
+}
+
+void merge_provenance_into(ActionProvenance& dst, const ActionProvenance& src) {
+  if (src.merging_threshold > 0 && dst.merging_threshold == 0) dst.merging_threshold = src.merging_threshold;
+  for (const SizeSource& s : src.sources) append_source(dst, s);
+}
+
+// Same arithmetic, rounding, clamping, all-in rules, deduplication, and merging as bet_amounts(), while
+// recording the complete provenance (config field, expression text, all-in rules, merge sources, edit index)
+// for every resulting bet/raise/all-in amount (E8b).
+std::vector<BetAmountProv> bet_amounts_prov(const TreeConfig& cfg, Street street, int32_t pot_start, int32_t stack,
+                                            int32_t prev, int32_t last_raise, int num_raises,
+                                            const std::vector<BetSize>& sizes, int player,
+                                            const SizeListOrigin& origin) {
+  const double pot_after_call = double(pot_start) + 2.0 * prev;
+  const double stack_after_call = double(stack) - prev;
+  const bool raise = prev > 0;
+  const int32_t min_to = prev + std::max({last_raise, int32_t{1}, cfg.pio.min_bet});
+
+  const double t = cfg.force_allin_threshold;
+  auto forced = [&](int32_t amt) {
+    return t > 0 && double(stack - amt) <= std::round(t * (double(pot_start) + 2.0 * amt));
+  };
+
+  const std::optional<double>& thr = cfg.pio.allin_threshold;
+  const double eff = double(cfg.effective_stack);
+  auto over_threshold = [&](int32_t amt) {
+    return thr && double(cfg.effective_stack - stack) + double(amt) > *thr * eff + 1e-9 * eff;
+  };
+
+  std::vector<BetAmountProv> raw_out;
+  auto add_cand = [&](int32_t final_amt, const SizeSource& src) {
+    for (BetAmountProv& g : raw_out) {
+      if (g.amount == final_amt) {
+        append_source(g.prov, src);
+        return;
+      }
+    }
+    BetAmountProv g;
+    g.amount = final_amt;
+    g.prov.sources.push_back(src);
+    raw_out.push_back(std::move(g));
+  };
+
+  auto push_expr = [&](double to, const BetSize& b) {
+    const bool clamped_min = (to < double(min_to)) && (min_to < stack);
+    const int32_t raw_amt = to >= double(stack) ? stack : std::max(min_to, int32_t(to));
+    const bool hit_force = raw_amt < stack && forced(raw_amt);
+    const bool hit_thr = raw_amt < stack && over_threshold(raw_amt);
+    const int32_t final_amt = (raw_amt >= stack || hit_force || hit_thr) ? stack : raw_amt;
+    SizeSource src;
+    src.kind = origin.kind;
+    src.street = origin.street;
+    src.seat = origin.seat;
+    src.expr = b.text.empty() ? to_string(b) : b.text;
+    src.merged = false;
+    src.original_amount = raw_amt;
+    src.edit_index = origin.edit_index;
+    src.clamped_min = clamped_min;
+    add_cand(final_amt, src);
+    if (hit_force) {
+      add_cand(final_amt, {SizeSourceKind::kForceAllInSpr, street, int8_t(player), {}, false, 0, -1, false});
+    }
+    if (hit_thr) {
+      add_cand(final_amt, {SizeSourceKind::kAllInThreshold, street, int8_t(player), {}, false, 0, -1, false});
+    }
+  };
+
+  bool any_expr_produced = false;
+  for (const BetSize& b : sizes) {
+    switch (b.kind) {
+      case BetSize::Kind::kPotRelative:
+        push_expr(prev + std::round(b.value * pot_after_call), b);
+        any_expr_produced = true;
+        break;
+      case BetSize::Kind::kPrevBetRelative:
+        if (raise) {
+          push_expr(std::round(b.value * prev), b);
+          any_expr_produced = true;
+        }
+        break;
+      case BetSize::Kind::kConstant:
+        if (b.count > 0 && num_raises >= b.count) break;
+        push_expr(prev + b.value, b);
+        any_expr_produced = true;
+        break;
+      case BetSize::Kind::kGeometric: {
+        int n = b.count > 0 ? b.count : kNumStreets - street_index(street);
+        if (raise) n -= num_raises;
+        n = std::max(n, 1);
+        const double ratio = (pot_after_call + 2.0 * stack_after_call) / pot_after_call;
+        const double f = std::min((std::pow(ratio, 1.0 / n) - 1.0) / 2.0, b.value);
+        push_expr(prev + std::round(f * pot_after_call), b);
+        any_expr_produced = true;
+        break;
+      }
+      case BetSize::Kind::kAllIn:
+        push_expr(double(stack), b);
+        any_expr_produced = true;
+        break;
+    }
+  }
+  if (cfg.pio.add_allin[street_index(street)][player] && any_expr_produced &&
+      double(stack - prev) < cfg.pio.add_allin_max_pot * pot_after_call) {
+    add_cand(stack, {SizeSourceKind::kAddAllIn, street, int8_t(player), {}, false, stack, -1, false});
+  }
+  if (cfg.add_allin_threshold > 0 &&
+      double(stack) <= prev + std::round(cfg.add_allin_threshold * pot_after_call)) {
+    add_cand(stack, {SizeSourceKind::kAddAllInSpr, street, int8_t(player), {}, false, stack, -1, false});
+  }
+
+  std::sort(raw_out.begin(), raw_out.end(),
+            [](const BetAmountProv& a, const BetAmountProv& b) { return a.amount < b.amount; });
+
+  if (cfg.merging_threshold > 0 && raw_out.size() > 1) {
+    constexpr double kTieEps = 1e-9;
+    std::vector<BetAmountProv> kept;
+    double x = 0;
+    for (auto it = raw_out.rbegin(); it != raw_out.rend(); ++it) {
+      const double y = double(it->amount - prev) / pot_after_call;
+      if (kept.empty() || (1.0 + x) / (1.0 + y) > 1.0 + cfg.merging_threshold + kTieEps) {
+        kept.push_back(std::move(*it));
+        x = y;
+      } else {
+        kept.back().prov.merging_threshold = cfg.merging_threshold;
+        for (SizeSource src : it->prov.sources) {
+          src.merged = true;
+          append_source(kept.back().prov, src);
+        }
+      }
+    }
+    raw_out.assign(std::make_move_iterator(kept.rbegin()), std::make_move_iterator(kept.rend()));
+  }
+  return raw_out;
+}
+
+void apply_cap_allin_prov(std::vector<BetAmountProv>& amts, int32_t stack, Street street, int player,
+                          int32_t cap_edit_idx) {
+  if (amts.empty()) return;
+  BetAmountProv collapsed;
+  collapsed.amount = stack;
+  for (const BetAmountProv& a : amts) merge_provenance_into(collapsed.prov, a.prov);
+  append_source(collapsed.prov,
+                {SizeSourceKind::kRaiseCapAllIn, street, int8_t(player), {}, false, stack, cap_edit_idx, false});
+  amts.clear();
+  amts.push_back(std::move(collapsed));
+}
+
+struct ProvInterner {
+  std::vector<ActionProvenance> pool;
+  std::unordered_map<uint64_t, std::vector<uint32_t>> buckets;
+
+  static uint64_t hash_prov(const ActionProvenance& p) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](uint64_t v) {
+      for (int i = 0; i < 8; ++i) h = (h ^ ((v >> (8 * i)) & 0xff)) * 1099511628211ull;
+    };
+    mix(std::bit_cast<uint64_t>(p.merging_threshold));
+    mix(p.sources.size());
+    for (const SizeSource& s : p.sources) {
+      mix(uint64_t(s.kind) | (uint64_t(s.street) << 8) | (uint64_t(uint8_t(s.seat)) << 16) |
+          (uint64_t(s.merged ? 1 : 0) << 24) | (uint64_t(s.clamped_min ? 1 : 0) << 25));
+      mix(uint64_t(uint32_t(s.original_amount)) | (uint64_t(uint32_t(s.edit_index)) << 32));
+      mix(s.expr.size());
+      for (unsigned char c : s.expr) h = (h ^ c) * 1099511628211ull;
+    }
+    return h;
+  }
+
+  uint32_t intern(const ActionProvenance& p) {
+    if (p.sources.empty()) return ActionTree::kNoProvenance;
+    const uint64_t h = hash_prov(p);
+    auto& vec = buckets[h];
+    for (uint32_t id : vec)
+      if (pool[id] == p) return id;
+    const uint32_t id = uint32_t(pool.size());
+    pool.push_back(p);
+    vec.push_back(id);
+    return id;
+  }
+};
+
 struct RawNode {
   TreeNode n;
   std::vector<uint32_t> children;
   uint32_t dfs = 0;
+  uint32_t prov_id = ActionTree::kNoProvenance;
 };
 
 struct State {
@@ -153,7 +359,7 @@ struct BudgetExceeded {};
 
 class Builder {
  public:
-  explicit Builder(const TreeConfig& c) : cfg_(c) {}
+  Builder(const TreeConfig& c, ProvInterner* prov = nullptr) : cfg_(c), prov_(prov) {}
   // Counting mode (count_tree_nodes): no node is stored; the builder only counts and stops (BudgetExceeded)
   // once the count passes `max_nodes`.
   Builder(const TreeConfig& c, int64_t max_nodes) : cfg_(c), store_(false), max_nodes_(max_nodes) {}
@@ -162,7 +368,7 @@ class Builder {
   std::array<int64_t, kNumStreets> decisions{};
 
   uint32_t add(NodeKind kind, Street street, int player, int32_t parent, Action action, uint16_t depth,
-               std::array<int32_t, 2> commit) {
+               std::array<int32_t, 2> commit, uint32_t prov_id = ActionTree::kNoProvenance) {
     if (!store_) {
       if (++count > max_nodes_) throw BudgetExceeded{};
       if (kind == NodeKind::kDecision) ++decisions[street_index(street)];
@@ -177,6 +383,7 @@ class Builder {
     r.n.action = action;
     r.n.depth = depth;
     r.n.commit = commit;
+    r.prov_id = prov_id;
     const uint32_t id = uint32_t(nodes.size());
     r.dfs = id;
     nodes.push_back(std::move(r));
@@ -184,10 +391,11 @@ class Builder {
     return id;
   }
 
-  void decision(const State& st, int32_t parent, Action action, uint16_t depth) {
+  void decision(const State& st, int32_t parent, Action action, uint16_t depth,
+                uint32_t prov_id = ActionTree::kNoProvenance) {
     const int me = st.player, opp = 1 - me;
     const std::array<int32_t, 2> commit = {st.commit_before[0] + st.bet[0], st.commit_before[1] + st.bet[1]};
-    const uint32_t id = add(NodeKind::kDecision, st.street, me, parent, action, depth, commit);
+    const uint32_t id = add(NodeKind::kDecision, st.street, me, parent, action, depth, commit, prov_id);
     const int s = street_index(st.street);
     const auto& opts = cfg_.sizes[s][me];
     const PioTreeOptions& pio = cfg_.pio;
@@ -211,12 +419,24 @@ class Builder {
       // Pio "don't 3-bet": IP facing OOP's raise after OOP check, IP bet.
       const bool no_3bet = pio.dont_3bet[s] && me == 1 && st.oop_checked && st.num_raises == 1;
       if (st.bet[opp] < st.stack && (cap < 0 || st.num_raises < cap) && !no_3bet) {
-        std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp],
-                                                st.last_raise, st.num_raises, pick(opts.raise, true), me);
-        // Pio NL cap mode: the last allowed raise is all-in.
-        if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, st.stack);
-        for (int32_t amt : amts) bet(st, id, amt, d1, true);
-        num_children += amts.size();
+        if (prov_) {
+          const bool use_after = pio.after_raise && st.raised && !opts.raise.empty();
+          const SizeListOrigin origin{use_after ? SizeSourceKind::kAfterRaiseRaise : SizeSourceKind::kConfigRaise,
+                                      st.street, int8_t(me), -1};
+          auto amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
+                                       st.num_raises, use_after ? pio.after_raise->raise : opts.raise, me, origin);
+          if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty())
+            apply_cap_allin_prov(amts, st.stack, st.street, me, -1);
+          for (const BetAmountProv& a : amts) bet(st, id, a.amount, d1, true, prov_->intern(a.prov));
+          num_children += amts.size();
+        } else {
+          std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp],
+                                                  st.last_raise, st.num_raises, pick(opts.raise, true), me);
+          // Pio NL cap mode: the last allowed raise is all-in.
+          if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, st.stack);
+          for (int32_t amt : amts) bet(st, id, amt, d1, true);
+          num_children += amts.size();
+        }
       }
     } else {
       // Pio "force flop actions" (flop-rooted trees, flop only).
@@ -239,12 +459,27 @@ class Builder {
       const auto& donk = cfg_.donk_sizes[s];
       const bool use_donk = me == 0 && st.street_root && st.donk_ok && donk.has_value();
       if (!skip_bets) {
-        std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0,
-                                                pick(use_donk ? *donk : opts.bet, false), me);
-        // Pio NL cap mode with a cap of one bet: the opening bet is all-in.
-        if (pio.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, st.stack);
-        for (int32_t amt : amts) bet(st, id, amt, d1, false);
-        num_children += amts.size();
+        if (prov_) {
+          const auto& regular = use_donk ? *donk : opts.bet;
+          const bool use_after = pio.after_raise && st.raised && !regular.empty();
+          const SizeListOrigin origin{use_after   ? SizeSourceKind::kAfterRaiseBet
+                                      : use_donk  ? SizeSourceKind::kConfigDonk
+                                                  : SizeSourceKind::kConfigBet,
+                                      st.street, int8_t(me), -1};
+          auto amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0,
+                                       use_after ? pio.after_raise->bet : regular, me, origin);
+          if (pio.cap_allin && cap == 0 && !amts.empty())
+            apply_cap_allin_prov(amts, st.stack, st.street, me, -1);
+          for (const BetAmountProv& a : amts) bet(st, id, a.amount, d1, false, prov_->intern(a.prov));
+          num_children += amts.size();
+        } else {
+          std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0,
+                                                  pick(use_donk ? *donk : opts.bet, false), me);
+          // Pio NL cap mode with a cap of one bet: the opening bet is all-in.
+          if (pio.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, st.stack);
+          for (int32_t amt : amts) bet(st, id, amt, d1, false);
+          num_children += amts.size();
+        }
       }
     }
     if (num_children > size_t(kMaxActions))
@@ -254,7 +489,8 @@ class Builder {
                                   " (forced flop action without sizes?)");
   }
 
-  void bet(const State& st, uint32_t parent, int32_t amt, uint16_t depth, bool raise) {
+  void bet(const State& st, uint32_t parent, int32_t amt, uint16_t depth, bool raise,
+           uint32_t prov_id = ActionTree::kNoProvenance) {
     const int me = st.player;
     State next = st;
     next.last_raise = amt - st.bet[1 - me];
@@ -264,7 +500,7 @@ class Builder {
     next.player = 1 - me;
     next.street_root = false;
     const ActionKind k = amt == st.stack ? ActionKind::kAllIn : raise ? ActionKind::kRaise : ActionKind::kBet;
-    decision(next, int32_t(parent), {k, amt}, depth);
+    decision(next, int32_t(parent), {k, amt}, depth, prov_id);
   }
 
   // Both players have matched st.bet; close the street.
@@ -301,6 +537,7 @@ class Builder {
 
  private:
   const TreeConfig& cfg_;
+  ProvInterner* prov_ = nullptr;
   bool store_ = true;
   int64_t max_nodes_ = 0;
 };
@@ -320,9 +557,28 @@ State root_state(const TreeConfig& c) {
 struct NodeOverrides {
   std::array<std::array<std::optional<std::vector<BetSize>>, 2>, kNumStreets> bet;
   std::array<std::array<std::optional<std::vector<BetSize>>, 2>, kNumStreets> raise;
+  std::array<std::array<int32_t, 2>, kNumStreets> bet_edit_idx{{{-1, -1}, {-1, -1}, {-1, -1}}};
+  std::array<std::array<int32_t, 2>, kNumStreets> raise_edit_idx{{{-1, -1}, {-1, -1}, {-1, -1}}};
   int street_cap = -2;  // -2 = inherit cfg.max_raises; >= 0 = cap on cap_street
   Street cap_street = Street::kFlop;
-  bool operator==(const NodeOverrides&) const = default;
+  int32_t cap_edit_idx = -1;
+  bool operator==(const NodeOverrides& o) const {
+    if (street_cap != o.street_cap || cap_street != o.cap_street || cap_edit_idx != o.cap_edit_idx ||
+        bet_edit_idx != o.bet_edit_idx || raise_edit_idx != o.raise_edit_idx)
+      return false;
+    auto eq_list = [](const std::optional<std::vector<BetSize>>& a, const std::optional<std::vector<BetSize>>& b) {
+      if (a.has_value() != b.has_value()) return false;
+      if (!a) return true;
+      if (a->size() != b->size()) return false;
+      for (size_t i = 0; i < a->size(); ++i)
+        if (!((*a)[i] == (*b)[i]) || (*a)[i].text != (*b)[i].text) return false;
+      return true;
+    };
+    for (int s = 0; s < kNumStreets; ++s)
+      for (int p = 0; p < 2; ++p)
+        if (!eq_list(bet[s][p], o.bet[s][p]) || !eq_list(raise[s][p], o.raise[s][p])) return false;
+    return true;
+  }
 };
 
 struct ExpandError : std::invalid_argument {
@@ -340,23 +596,46 @@ int effective_cap(const TreeConfig& cfg, const NodeOverrides* ov, Street street)
   return cfg.max_raises[street_index(street)];
 }
 
-const std::vector<BetSize>& pick_bet_sizes(const TreeConfig& cfg, const State& st, const NodeOverrides* ov) {
+int32_t effective_cap_edit(const NodeOverrides* ov, Street street) {
+  if (ov && ov->street_cap != -2 && ov->cap_street == street) return ov->cap_edit_idx;
+  return -1;
+}
+
+const std::vector<BetSize>& pick_bet_sizes(const TreeConfig& cfg, const State& st, const NodeOverrides* ov,
+                                           SizeListOrigin* origin_out = nullptr) {
   const int s = street_index(st.street);
   const int me = st.player;
-  if (ov && ov->bet[s][me].has_value()) return *ov->bet[s][me];
+  if (ov && ov->bet[s][me].has_value()) {
+    if (origin_out) *origin_out = {SizeSourceKind::kEditReplaceSizes, st.street, int8_t(me), ov->bet_edit_idx[s][me]};
+    return *ov->bet[s][me];
+  }
   const auto& donk = cfg.donk_sizes[s];
   const bool use_donk = me == 0 && st.street_root && st.donk_ok && donk.has_value();
   const auto& regular = use_donk ? *donk : cfg.sizes[s][me].bet;
-  if (cfg.pio.after_raise && st.raised && !regular.empty()) return cfg.pio.after_raise->bet;
+  if (cfg.pio.after_raise && st.raised && !regular.empty()) {
+    if (origin_out) *origin_out = {SizeSourceKind::kAfterRaiseBet, st.street, int8_t(me), -1};
+    return cfg.pio.after_raise->bet;
+  }
+  if (origin_out)
+    *origin_out = {use_donk ? SizeSourceKind::kConfigDonk : SizeSourceKind::kConfigBet, st.street, int8_t(me), -1};
   return regular;
 }
 
-const std::vector<BetSize>& pick_raise_sizes(const TreeConfig& cfg, const State& st, const NodeOverrides* ov) {
+const std::vector<BetSize>& pick_raise_sizes(const TreeConfig& cfg, const State& st, const NodeOverrides* ov,
+                                             SizeListOrigin* origin_out = nullptr) {
   const int s = street_index(st.street);
   const int me = st.player;
-  if (ov && ov->raise[s][me].has_value()) return *ov->raise[s][me];
+  if (ov && ov->raise[s][me].has_value()) {
+    if (origin_out)
+      *origin_out = {SizeSourceKind::kEditReplaceSizes, st.street, int8_t(me), ov->raise_edit_idx[s][me]};
+    return *ov->raise[s][me];
+  }
   const auto& regular = cfg.sizes[s][me].raise;
-  if (cfg.pio.after_raise && st.raised && !regular.empty()) return cfg.pio.after_raise->raise;
+  if (cfg.pio.after_raise && st.raised && !regular.empty()) {
+    if (origin_out) *origin_out = {SizeSourceKind::kAfterRaiseRaise, st.street, int8_t(me), -1};
+    return cfg.pio.after_raise->raise;
+  }
+  if (origin_out) *origin_out = {SizeSourceKind::kConfigRaise, st.street, int8_t(me), -1};
   return regular;
 }
 
@@ -388,9 +667,11 @@ State next_street_state(const State& st, bool oop_called) {
 }
 
 // Computes the single target street commitment for `add_size`, subject to the same all-in, raise-cap,
-// don't-3bet, force-flop, and min-bet/min-raise rules as a size in the node's size list (m1).
-int32_t single_size_amount(const TreeConfig& cfg, const State& st, int cap, const BetSize& b, size_t edit_idx,
-                           const std::string& at_path) {
+// don't-3bet, force-flop, and min-bet/min-raise rules as a size in the node's size list (m1), and fills
+// `prov_out` when non-null (E8b).
+int32_t single_size_amount(const TreeConfig& cfg, const State& st, int cap, int32_t cap_edit_idx, const BetSize& b,
+                           size_t edit_idx, size_t error_edit_idx, const std::string& at_path,
+                           ActionProvenance* prov_out = nullptr) {
   const int me = st.player, opp = 1 - me;
   const int s = street_index(st.street);
   const bool facing = st.bet[opp] > st.bet[me];
@@ -398,31 +679,31 @@ int32_t single_size_amount(const TreeConfig& cfg, const State& st, int cap, cons
 
   if (facing) {
     if (st.bet[opp] >= st.stack)
-      throw TreeEditError(edit_idx, TreeEditError::Field::kAt,
+      throw TreeEditError(error_edit_idx, TreeEditError::Field::kAt,
                           "cannot add a size at \"" + at_path + "\" (facing an all-in)");
     if (cap >= 0 && st.num_raises >= cap)
-      throw TreeEditError(edit_idx, TreeEditError::Field::kAt,
+      throw TreeEditError(error_edit_idx, TreeEditError::Field::kAt,
                           "cannot add a raise at \"" + at_path + "\" (raise cap reached)");
     const bool no_3bet = pio.dont_3bet[s] && me == 1 && st.oop_checked && st.num_raises == 1;
     if (no_3bet)
-      throw TreeEditError(edit_idx, TreeEditError::Field::kAt,
+      throw TreeEditError(error_edit_idx, TreeEditError::Field::kAt,
                           "cannot add a raise at \"" + at_path + "\" (blocked by don't 3-bet)");
   } else {
     const bool forced_street = pio.force_flop != PioTreeOptions::ForceFlop::kNone &&
                                cfg.initial_street == Street::kFlop && st.street == Street::kFlop;
     const bool oop_bet = pio.force_flop == PioTreeOptions::ForceFlop::kOopBet;
     if (forced_street && !oop_bet && me == 0)
-      throw TreeEditError(edit_idx, TreeEditError::Field::kAt,
+      throw TreeEditError(error_edit_idx, TreeEditError::Field::kAt,
                           "cannot add a bet at \"" + at_path + "\" (blocked by force_flop)");
   }
 
   const bool raise_only =
       b.kind == BetSize::Kind::kPrevBetRelative || (b.kind == BetSize::Kind::kConstant && b.count > 0);
   if (raise_only && !facing)
-    throw TreeEditError(edit_idx, TreeEditError::Field::kSize,
+    throw TreeEditError(error_edit_idx, TreeEditError::Field::kSize,
                         "size \"" + to_string(b) + "\" is raise-only (node does not face a bet)");
   if (b.kind == BetSize::Kind::kConstant && b.count > 0 && st.num_raises >= b.count)
-    throw TreeEditError(edit_idx, TreeEditError::Field::kSize,
+    throw TreeEditError(error_edit_idx, TreeEditError::Field::kSize,
                         "size \"" + to_string(b) + "\" per-size raise cap already reached at this node");
 
   const int32_t prev = facing ? st.bet[opp] : 0;
@@ -464,11 +745,35 @@ int32_t single_size_amount(const TreeConfig& cfg, const State& st, int cap, cons
     return thr && double(cfg.effective_stack - st.stack) + double(amt) > *thr * eff + 1e-9 * eff;
   };
 
-  int32_t amt = to >= double(st.stack) ? st.stack : std::max(min_to, int32_t(to));
-  if (amt >= st.stack || forced(amt) || over_threshold(amt)) amt = st.stack;
+  const bool clamped_min = (to < double(min_to)) && (min_to < st.stack);
+  const int32_t raw_amt = to >= double(st.stack) ? st.stack : std::max(min_to, int32_t(to));
+  const bool hit_force = raw_amt < st.stack && forced(raw_amt);
+  const bool hit_thr = raw_amt < st.stack && over_threshold(raw_amt);
+  int32_t amt = (raw_amt >= st.stack || hit_force || hit_thr) ? st.stack : raw_amt;
   // Pio NL cap mode: the last allowed raise (or opening bet when cap == 0) is all-in.
-  if (pio.cap_allin && cap >= 0 && ((facing && st.num_raises == cap - 1) || (!facing && cap == 0)))
-    amt = st.stack;
+  const bool hit_cap = pio.cap_allin && cap >= 0 && ((facing && st.num_raises == cap - 1) || (!facing && cap == 0));
+  if (hit_cap) amt = st.stack;
+  if (prov_out) {
+    prov_out->sources.clear();
+    prov_out->merging_threshold = 0;
+    SizeSource src;
+    src.kind = SizeSourceKind::kEditAddSize;
+    src.street = st.street;
+    src.seat = int8_t(me);
+    src.expr = b.text.empty() ? to_string(b) : b.text;
+    src.merged = false;
+    src.original_amount = raw_amt;
+    src.edit_index = int32_t(edit_idx);
+    src.clamped_min = clamped_min;
+    prov_out->sources.push_back(std::move(src));
+    if (hit_force)
+      append_source(*prov_out, {SizeSourceKind::kForceAllInSpr, st.street, int8_t(me), {}, false, 0, -1, false});
+    if (hit_thr)
+      append_source(*prov_out, {SizeSourceKind::kAllInThreshold, st.street, int8_t(me), {}, false, 0, -1, false});
+    if (hit_cap)
+      append_source(*prov_out,
+                    {SizeSourceKind::kRaiseCapAllIn, st.street, int8_t(me), {}, false, st.stack, cap_edit_idx, false});
+  }
   return amt;
 }
 
@@ -477,13 +782,16 @@ int32_t single_size_amount(const TreeConfig& cfg, const State& st, int cap, cons
 class FastSubtreeWalker {
  public:
   FastSubtreeWalker(const TreeConfig& cfg, int64_t max_nodes) : cfg_(cfg), max_nodes_(max_nodes) {}
-  FastSubtreeWalker(const TreeConfig& cfg, std::vector<RawNode>* out) : cfg_(cfg), out_(out) {}
+  FastSubtreeWalker(const TreeConfig& cfg, std::vector<RawNode>* out, ProvInterner* prov = nullptr)
+      : cfg_(cfg), out_(out), prov_(prov) {}
 
   int64_t count = 0;
   std::array<int64_t, kNumStreets> decisions{};
 
+  uint32_t intern_prov(const ActionProvenance& p) const { return prov_ ? prov_->intern(p) : ActionTree::kNoProvenance; }
+
   uint32_t add(NodeKind kind, Street street, int player, int32_t parent, Action action, uint16_t depth,
-               std::array<int32_t, 2> commit, bool runout = false) {
+               std::array<int32_t, 2> commit, bool runout = false, uint32_t prov_id = ActionTree::kNoProvenance) {
     if (!out_) {
       if (++count > max_nodes_) throw BudgetExceeded{};
       if (kind == NodeKind::kDecision) ++decisions[street_index(street)];
@@ -499,6 +807,7 @@ class FastSubtreeWalker {
     r.n.depth = depth;
     r.n.commit = commit;
     r.n.runout = runout;
+    r.prov_id = prov_id;
     const uint32_t id = uint32_t(out_->size());
     r.dfs = id;
     out_->push_back(std::move(r));
@@ -506,10 +815,11 @@ class FastSubtreeWalker {
     return id;
   }
 
-  void decision(const State& st, const NodeOverrides* ov, int32_t parent, Action action, uint16_t depth) {
+  void decision(const State& st, const NodeOverrides* ov, int32_t parent, Action action, uint16_t depth,
+                uint32_t prov_id = ActionTree::kNoProvenance) {
     const int me = st.player, opp = 1 - me;
     const std::array<int32_t, 2> commit = {st.commit_before[0] + st.bet[0], st.commit_before[1] + st.bet[1]};
-    const uint32_t id = add(NodeKind::kDecision, st.street, me, parent, action, depth, commit);
+    const uint32_t id = add(NodeKind::kDecision, st.street, me, parent, action, depth, commit, false, prov_id);
     const int s = street_index(st.street);
     const PioTreeOptions& pio = cfg_.pio;
     const uint16_t d1 = uint16_t(depth + 1);
@@ -525,11 +835,22 @@ class FastSubtreeWalker {
       num_children += 2;
       const bool no_3bet = pio.dont_3bet[s] && me == 1 && st.oop_checked && st.num_raises == 1;
       if (st.bet[opp] < st.stack && (cap < 0 || st.num_raises < cap) && !no_3bet) {
-        std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp],
-                                                st.last_raise, st.num_raises, pick_raise_sizes(cfg_, st, ov), me);
-        if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, st.stack);
-        for (int32_t amt : amts) bet(st, ov, id, amt, d1, true);
-        num_children += amts.size();
+        if (prov_) {
+          SizeListOrigin origin;
+          const auto& szs = pick_raise_sizes(cfg_, st, ov, &origin);
+          auto amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
+                                       st.num_raises, szs, me, origin);
+          if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty())
+            apply_cap_allin_prov(amts, st.stack, st.street, me, effective_cap_edit(ov, st.street));
+          for (const BetAmountProv& a : amts) bet(st, ov, id, a.amount, d1, true, prov_->intern(a.prov));
+          num_children += amts.size();
+        } else {
+          std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp],
+                                                  st.last_raise, st.num_raises, pick_raise_sizes(cfg_, st, ov), me);
+          if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, st.stack);
+          for (int32_t amt : amts) bet(st, ov, id, amt, d1, true);
+          num_children += amts.size();
+        }
       }
     } else {
       const bool forced_street = pio.force_flop != PioTreeOptions::ForceFlop::kNone &&
@@ -549,11 +870,21 @@ class FastSubtreeWalker {
         ++num_children;
       }
       if (!skip_bets) {
-        std::vector<int32_t> amts =
-            bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, pick_bet_sizes(cfg_, st, ov), me);
-        if (pio.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, st.stack);
-        for (int32_t amt : amts) bet(st, ov, id, amt, d1, false);
-        num_children += amts.size();
+        if (prov_) {
+          SizeListOrigin origin;
+          const auto& szs = pick_bet_sizes(cfg_, st, ov, &origin);
+          auto amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, szs, me, origin);
+          if (pio.cap_allin && cap == 0 && !amts.empty())
+            apply_cap_allin_prov(amts, st.stack, st.street, me, effective_cap_edit(ov, st.street));
+          for (const BetAmountProv& a : amts) bet(st, ov, id, a.amount, d1, false, prov_->intern(a.prov));
+          num_children += amts.size();
+        } else {
+          std::vector<int32_t> amts =
+              bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, pick_bet_sizes(cfg_, st, ov), me);
+          if (pio.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, st.stack);
+          for (int32_t amt : amts) bet(st, ov, id, amt, d1, false);
+          num_children += amts.size();
+        }
       }
     }
     if (num_children > size_t(kMaxActions))
@@ -582,10 +913,11 @@ class FastSubtreeWalker {
   }
 
  private:
-  void bet(const State& st, const NodeOverrides* ov, uint32_t parent, int32_t amt, uint16_t depth, bool raise) {
+  void bet(const State& st, const NodeOverrides* ov, uint32_t parent, int32_t amt, uint16_t depth, bool raise,
+           uint32_t prov_id = ActionTree::kNoProvenance) {
     ActionKind k = ActionKind::kBet;
     const State next = bet_child_state(st, amt, raise, k);
-    decision(next, ov, int32_t(parent), {k, amt}, depth);
+    decision(next, ov, int32_t(parent), {k, amt}, depth, prov_id);
   }
 
   void end_street(const State& st, const NodeOverrides* ov, uint32_t parent, Action action, uint16_t depth,
@@ -609,6 +941,7 @@ class FastSubtreeWalker {
   const TreeConfig& cfg_;
   int64_t max_nodes_ = 0;
   std::vector<RawNode>* out_ = nullptr;
+  ProvInterner* prov_ = nullptr;
 };
 
 struct SparseNode {
@@ -618,6 +951,7 @@ struct SparseNode {
   int32_t origin_edit = -1;
   TreeEditError::Field origin_field = TreeEditError::Field::kEdit;
   bool expanded = false;
+  ActionProvenance prov;  // provenance of incoming action from parent (only for materialized nodes, O(edits))
   std::vector<uint32_t> children;
 };
 
@@ -633,7 +967,8 @@ bool path_is_strictly_under(std::string_view child, std::string_view ancestor) {
 // enforcement for count_tree_nodes, or direct RawNode emission for ActionTree).
 class SparseEditBuilder {
  public:
-  explicit SparseEditBuilder(const TreeConfig& c) : cfg_(c), ov_pool_(1), resolved_paths_(c.edits.size()) {
+  explicit SparseEditBuilder(const TreeConfig& c, bool track_prov = true)
+      : cfg_(c), track_prov_(track_prov), ov_pool_(1), resolved_paths_(c.edits.size()) {
     const State root = root_state(cfg_);
     add_sparse(NodeKind::kDecision, root.street, root.player, -1, {}, 0, {0, 0}, false, root, 0, -1,
                TreeEditError::Field::kEdit, /*expanded=*/false);
@@ -652,9 +987,9 @@ class SparseEditBuilder {
     decisions_out = w.decisions;
   }
 
-  std::vector<RawNode> emit_all() const {
+  std::vector<RawNode> emit_all(ProvInterner* prov = nullptr) const {
     std::vector<RawNode> raw;
-    FastSubtreeWalker w(cfg_, &raw);
+    FastSubtreeWalker w(cfg_, &raw, prov);
     walk_sparse(0, -1, w);
     return raw;
   }
@@ -673,6 +1008,7 @@ class SparseEditBuilder {
     if (ov_pool_[ov_id].street_cap == -2) return ov_id;
     NodeOverrides next = ov_pool_[ov_id];
     next.street_cap = -2;
+    next.cap_edit_idx = -1;
     return intern_ov(next);
   }
 
@@ -736,12 +1072,14 @@ class SparseEditBuilder {
   }
 
   uint32_t add_bet_child(const State& st, uint32_t ov_id, uint32_t parent, int32_t amt, uint16_t depth, bool raise,
-                         int32_t origin_edit, TreeEditError::Field origin_field) {
+                         int32_t origin_edit, TreeEditError::Field origin_field, ActionProvenance prov = {}) {
     ActionKind k = ActionKind::kBet;
     const State next = bet_child_state(st, amt, raise, k);
     const std::array<int32_t, 2> commit = {next.commit_before[0] + next.bet[0], next.commit_before[1] + next.bet[1]};
-    return add_sparse(NodeKind::kDecision, next.street, next.player, int32_t(parent), {k, amt}, depth, commit, false,
-                      next, ov_id, origin_edit, origin_field, /*expanded=*/false);
+    const uint32_t cid = add_sparse(NodeKind::kDecision, next.street, next.player, int32_t(parent), {k, amt}, depth,
+                                    commit, false, next, ov_id, origin_edit, origin_field, /*expanded=*/false);
+    if (track_prov_) nodes[cid].prov = std::move(prov);
+    return cid;
   }
 
   // Materializes ONLY the direct children of `id` (leaving each child unexpanded unless terminal).
@@ -792,10 +1130,21 @@ class SparseEditBuilder {
                            origin_field);
       const bool no_3bet = pio.dont_3bet[s] && me == 1 && st.oop_checked && st.num_raises == 1;
       if (st.bet[opp] < st.stack && (cap < 0 || st.num_raises < cap) && !no_3bet) {
-        std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
-                                                st.num_raises, pick_raise_sizes(cfg_, st, ov), me);
-        if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, st.stack);
-        for (int32_t amt : amts) add_bet_child(st, ov_id, id, amt, d1, true, origin_edit, origin_field);
+        if (track_prov_) {
+          SizeListOrigin origin;
+          const auto& szs = pick_raise_sizes(cfg_, st, ov, &origin);
+          auto amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
+                                       st.num_raises, szs, me, origin);
+          if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty())
+            apply_cap_allin_prov(amts, st.stack, st.street, me, effective_cap_edit(ov, st.street));
+          for (BetAmountProv& a : amts)
+            add_bet_child(st, ov_id, id, a.amount, d1, true, origin_edit, origin_field, std::move(a.prov));
+        } else {
+          std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
+                                                  st.num_raises, pick_raise_sizes(cfg_, st, ov), me);
+          if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, st.stack);
+          for (int32_t amt : amts) add_bet_child(st, ov_id, id, amt, d1, true, origin_edit, origin_field);
+        }
       }
     } else {
       const bool forced_street = pio.force_flop != PioTreeOptions::ForceFlop::kNone &&
@@ -814,10 +1163,20 @@ class SparseEditBuilder {
         add_end_street_child(st, ov_id, id, {ActionKind::kCheck, 0}, d1, false, origin_edit, origin_field);
       }
       if (!skip_bets) {
-        std::vector<int32_t> amts =
-            bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, pick_bet_sizes(cfg_, st, ov), me);
-        if (pio.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, st.stack);
-        for (int32_t amt : amts) add_bet_child(st, ov_id, id, amt, d1, false, origin_edit, origin_field);
+        if (track_prov_) {
+          SizeListOrigin origin;
+          const auto& szs = pick_bet_sizes(cfg_, st, ov, &origin);
+          auto amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, szs, me, origin);
+          if (pio.cap_allin && cap == 0 && !amts.empty())
+            apply_cap_allin_prov(amts, st.stack, st.street, me, effective_cap_edit(ov, st.street));
+          for (BetAmountProv& a : amts)
+            add_bet_child(st, ov_id, id, a.amount, d1, false, origin_edit, origin_field, std::move(a.prov));
+        } else {
+          std::vector<int32_t> amts =
+              bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, pick_bet_sizes(cfg_, st, ov), me);
+          if (pio.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, st.stack);
+          for (int32_t amt : amts) add_bet_child(st, ov_id, id, amt, d1, false, origin_edit, origin_field);
+        }
       }
     }
     const size_t nc = nodes[id].children.size();
@@ -951,23 +1310,32 @@ class SparseEditBuilder {
         const uint32_t ov_id = nodes[id].ov_id;
         const uint16_t d1 = uint16_t(nodes[id].n.depth + 1);
         const bool facing = st.bet[1 - st.player] > st.bet[st.player];
-        const int cap = effective_cap(cfg_, ov_ptr(ov_id), st.street);
+        const NodeOverrides* ov = ov_ptr(ov_id);
+        const int cap = effective_cap(cfg_, ov, st.street);
+        const int32_t cap_edit = effective_cap_edit(ov, st.street);
         int32_t amt = 0;
+        ActionProvenance add_prov;
         try {
-          amt = single_size_amount(cfg_, st, cap, edit.size, error_edit_idx, edit.at);
+          amt = single_size_amount(cfg_, st, cap, cap_edit, edit.size, edit_idx, error_edit_idx, edit.at,
+                                   track_prov_ ? &add_prov : nullptr);
         } catch (const TreeEditError&) {
           if (is_replay) return;  // ancestor edit's new cap/rules disallowed this earlier add_size
           throw;
         }
         const ActionKind k = amt == st.stack ? ActionKind::kAllIn : facing ? ActionKind::kRaise : ActionKind::kBet;
         const Action want{k, amt};
-        for (uint32_t c : nodes[id].children)
-          if (nodes[c].n.action == want) return;  // already present: idempotent no-op
+        for (uint32_t c : nodes[id].children) {
+          if (nodes[c].n.action == want) {
+            if (track_prov_) merge_provenance_into(nodes[c].prov, add_prov);
+            return;  // already present: idempotent no-op (also record this edit as an additional source)
+          }
+        }
         if (nodes[id].children.size() + 1 > size_t(kMaxActions))
           throw TreeEditError(error_edit_idx, TreeEditError::Field::kSize,
                               "adding \"" + to_string(want) + "\" at \"" + edit.at +
                                   "\" exceeds kMaxActions (" + std::to_string(kMaxActions) + ")");
-        add_bet_child(st, ov_id, id, amt, d1, facing, int32_t(error_edit_idx), TreeEditError::Field::kSize);
+        add_bet_child(st, ov_id, id, amt, d1, facing, int32_t(error_edit_idx), TreeEditError::Field::kSize,
+                      std::move(add_prov));
         sort_bet_children(id);
         return;
       }
@@ -1022,9 +1390,12 @@ class SparseEditBuilder {
                                     street_name(st.street) + ")");
           }
           const bool facing = st.bet[opp] > st.bet[me];
-          const int cap = effective_cap(cfg_, ov_ptr(ov_id), st.street);
+          const NodeOverrides* ov = ov_ptr(ov_id);
+          const int cap = effective_cap(cfg_, ov, st.street);
+          const int32_t cap_edit = effective_cap_edit(ov, st.street);
           const PioTreeOptions& pio = cfg_.pio;
-          std::vector<int32_t> amts;
+          std::vector<BetAmountProv> amts;
+          const SizeListOrigin origin{SizeSourceKind::kEditReplaceSizes, st.street, int8_t(me), int32_t(edit_idx)};
           TreeEditError::Field err_field = TreeEditError::Field::kBet;
           if (facing) {
             if (!edit.raise) {
@@ -1036,9 +1407,17 @@ class SparseEditBuilder {
             err_field = TreeEditError::Field::kRaise;
             const bool no_3bet = pio.dont_3bet[s] && me == 1 && st.oop_checked && st.num_raises == 1;
             if (st.bet[opp] < st.stack && (cap < 0 || st.num_raises < cap) && !no_3bet) {
-              amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise, st.num_raises,
-                                 *edit.raise, me);
-              if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, st.stack);
+              if (track_prov_) {
+                amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
+                                        st.num_raises, *edit.raise, me, origin);
+                if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty())
+                  apply_cap_allin_prov(amts, st.stack, st.street, me, cap_edit);
+              } else {
+                auto plain = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
+                                         st.num_raises, *edit.raise, me);
+                if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !plain.empty()) plain.assign(1, st.stack);
+                for (int32_t a : plain) amts.push_back({a, {}});
+              }
             }
           } else {
             if (!edit.bet) {
@@ -1053,8 +1432,15 @@ class SparseEditBuilder {
             const bool oop_bet = pio.force_flop == PioTreeOptions::ForceFlop::kOopBet;
             const bool skip_bets = forced_street && !oop_bet && me == 0;
             if (!skip_bets) {
-              amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, *edit.bet, me);
-              if (pio.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, st.stack);
+              if (track_prov_) {
+                amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, *edit.bet, me, origin);
+                if (pio.cap_allin && cap == 0 && !amts.empty())
+                  apply_cap_allin_prov(amts, st.stack, st.street, me, cap_edit);
+              } else {
+                auto plain = bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, *edit.bet, me);
+                if (pio.cap_allin && cap == 0 && !plain.empty()) plain.assign(1, st.stack);
+                for (int32_t a : plain) amts.push_back({a, {}});
+              }
             }
           }
           auto is_bet_kind = [](ActionKind k) {
@@ -1070,21 +1456,29 @@ class SparseEditBuilder {
             throw TreeEditError(error_edit_idx, err_field,
                                 "replace_sizes exceeds kMaxActions (" + std::to_string(kMaxActions) + ") at \"" +
                                     edit.at + "\"");
+          auto has_amt = [&](int32_t amt) {
+            for (const BetAmountProv& x : amts)
+              if (x.amount == amt) return true;
+            return false;
+          };
           for (size_t i = nodes[id].children.size(); i-- > 0;) {
             const uint32_t c = nodes[id].children[i];
             if (!is_bet_kind(nodes[c].n.action.kind)) continue;
-            if (std::find(amts.begin(), amts.end(), nodes[c].n.action.amount) == amts.end())
+            if (!has_amt(nodes[c].n.action.amount))
               nodes[id].children.erase(nodes[id].children.begin() + std::ptrdiff_t(i));
           }
-          for (int32_t amt : amts) {
+          for (BetAmountProv& a : amts) {
             bool exists = false;
             for (uint32_t c : nodes[id].children) {
-              if (is_bet_kind(nodes[c].n.action.kind) && nodes[c].n.action.amount == amt) {
+              if (is_bet_kind(nodes[c].n.action.kind) && nodes[c].n.action.amount == a.amount) {
+                if (track_prov_) nodes[c].prov = a.prov;  // this replace_sizes now owns the action's provenance
                 exists = true;
                 break;
               }
             }
-            if (!exists) add_bet_child(st, ov_id, id, amt, d1, facing, int32_t(error_edit_idx), err_field);
+            if (!exists)
+              add_bet_child(st, ov_id, id, a.amount, d1, facing, int32_t(error_edit_idx), err_field,
+                            std::move(a.prov));
           }
           sort_bet_children(id);
           return;
@@ -1105,8 +1499,14 @@ class SparseEditBuilder {
           if (!edit.streets[s]) continue;
           for (int p = 0; p < 2; ++p) {
             if (edit.player >= 0 && edit.player != p) continue;
-            if (edit.bet) updated.bet[s][p] = *edit.bet;
-            if (edit.raise) updated.raise[s][p] = *edit.raise;
+            if (edit.bet) {
+              updated.bet[s][p] = *edit.bet;
+              updated.bet_edit_idx[s][p] = int32_t(edit_idx);
+            }
+            if (edit.raise) {
+              updated.raise[s][p] = *edit.raise;
+              updated.raise_edit_idx[s][p] = int32_t(edit_idx);
+            }
           }
         }
         bool replaces_self = false;
@@ -1136,6 +1536,7 @@ class SparseEditBuilder {
         NodeOverrides updated = ov_pool_[nodes[id].ov_id];
         updated.street_cap = nodes[id].st.num_raises + edit.cap;
         updated.cap_street = nodes[id].st.street;
+        updated.cap_edit_idx = int32_t(edit_idx);
         nodes[id].ov_id = intern_ov(updated);
         nodes[id].origin_edit = int32_t(error_edit_idx);
         nodes[id].origin_field = TreeEditError::Field::kCap;
@@ -1150,27 +1551,30 @@ class SparseEditBuilder {
 
   void walk_sparse(uint32_t id, int32_t out_parent, FastSubtreeWalker& w) const {
     const SparseNode& sn = nodes[id];
+    const uint32_t prov_id = w.intern_prov(sn.prov);
     if (!sn.expanded) {
       const NodeOverrides* ov = ov_ptr(sn.ov_id);
       try {
         if (sn.n.kind == NodeKind::kDecision) {
-          w.decision(sn.st, ov, out_parent, sn.n.action, sn.n.depth);
+          w.decision(sn.st, ov, out_parent, sn.n.action, sn.n.depth, prov_id);
         } else if (sn.n.kind == NodeKind::kChance) {
           w.chance_subtree(sn.n, sn.st, ov, out_parent);
         } else {
-          w.add(sn.n.kind, sn.n.street, sn.n.player, out_parent, sn.n.action, sn.n.depth, sn.n.commit, sn.n.runout);
+          w.add(sn.n.kind, sn.n.street, sn.n.player, out_parent, sn.n.action, sn.n.depth, sn.n.commit, sn.n.runout,
+                prov_id);
         }
       } catch (const ExpandError& e) {
         rethrow_expand_error(e, sn.origin_edit, sn.origin_field);
       }
       return;
     }
-    const uint32_t me =
-        w.add(sn.n.kind, sn.n.street, sn.n.player, out_parent, sn.n.action, sn.n.depth, sn.n.commit, sn.n.runout);
+    const uint32_t me = w.add(sn.n.kind, sn.n.street, sn.n.player, out_parent, sn.n.action, sn.n.depth, sn.n.commit,
+                              sn.n.runout, prov_id);
     for (uint32_t c : sn.children) walk_sparse(c, int32_t(me), w);
   }
 
   const TreeConfig& cfg_;
+  bool track_prov_ = true;
   std::vector<NodeOverrides> ov_pool_;
   std::vector<std::string> resolved_paths_;
 };
@@ -1191,7 +1595,7 @@ TreeCount count_tree_nodes(const TreeConfig& config, int64_t max_nodes) {
     r.decisions = b.decisions;
     return r;
   }
-  SparseEditBuilder seb(config);
+  SparseEditBuilder seb(config, /*track_prov=*/false);
   seb.apply_all_edits();
   TreeCount r;
   r.materialized_nodes = int64_t(seb.nodes.size());
@@ -1207,15 +1611,16 @@ TreeCount count_tree_nodes(const TreeConfig& config, int64_t max_nodes) {
 
 ActionTree::ActionTree(TreeConfig config) : config_(std::move(config)) {
   config_.validate();
+  ProvInterner prov;
   std::vector<RawNode> raw;
   if (config_.edits.empty()) {
-    Builder b(config_);
+    Builder b(config_, &prov);
     b.decision(root_state(config_), -1, {}, 0);
     raw = std::move(b.nodes);
   } else {
-    SparseEditBuilder seb(config_);
+    SparseEditBuilder seb(config_, /*track_prov=*/true);
     seb.apply_all_edits();
-    raw = seb.emit_all();
+    raw = seb.emit_all(&prov);
   }
 
   std::vector<uint32_t> order(raw.size());
@@ -1232,6 +1637,7 @@ ActionTree::ActionTree(TreeConfig config) : config_(std::move(config)) {
   for (uint32_t i = 0; i < order.size(); ++i) new_id[order[i]] = i;
 
   nodes_.resize(raw.size());
+  node_prov_.resize(raw.size(), kNoProvenance);
   child_ids_.reserve(raw.size());
   for (uint32_t i = 0; i < order.size(); ++i) {
     const RawNode& r = raw[order[i]];
@@ -1241,9 +1647,25 @@ ActionTree::ActionTree(TreeConfig config) : config_(std::move(config)) {
     n.num_children = uint8_t(r.children.size());
     for (uint32_t c : r.children) child_ids_.push_back(new_id[c]);
     nodes_[i] = n;
+    node_prov_[i] = r.prov_id;
     counts_[street_index(n.street)][int(n.kind)]++;
     max_depth_ = std::max<int>(max_depth_, n.depth);
   }
+  prov_pool_ = std::move(prov.pool);
+  has_provenance_ = true;
+}
+
+void ActionTree::set_provenance(std::vector<ActionProvenance> pool, std::vector<uint32_t> node_ids) {
+  if (node_ids.size() != nodes_.size())
+    throw std::invalid_argument("ActionTree::set_provenance: node_ids size does not match tree size");
+  for (size_t i = 0; i < node_ids.size(); ++i) {
+    if (node_ids[i] != kNoProvenance && node_ids[i] >= pool.size())
+      throw std::invalid_argument("ActionTree::set_provenance: provenance pool index out of range at node " +
+                                  std::to_string(i));
+  }
+  prov_pool_ = std::move(pool);
+  node_prov_ = std::move(node_ids);
+  has_provenance_ = true;
 }
 
 ActionTree ActionTree::from_stored(TreeConfig config, std::span<const StoredTreeNode> records) {
@@ -1507,6 +1929,13 @@ TreeSummary describe_tree(const ActionTree& tree) {
         if (n.kind == NodeKind::kDecision) {
           s.actions.reserve(ch.size());
           for (uint32_t c : ch) s.actions.push_back(tree.node(c).action);
+          if (tree.has_provenance()) {
+            s.action_provenance.reserve(ch.size());
+            for (uint32_t c : ch) {
+              const ActionProvenance* p = tree.action_provenance(c);
+              s.action_provenance.push_back(p ? *p : ActionProvenance{});
+            }
+          }
         }
         const int32_t self = int32_t(out.nodes.size());
         out.nodes.push_back(std::move(s));

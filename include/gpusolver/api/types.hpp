@@ -281,6 +281,40 @@ struct RunoutReport {  // v0.2
   bool values_stale = false, values_estimated = false;
 };
 
+// ---- Bet-size provenance (v0.2, E8b; gui_contracts.md §4.11.1) ----
+// Reports every config field, entered size expression, all-in rule, merge, and tree edit that produced a
+// bet / raise / all-in action in a built tree.
+enum class SizeSourceKind : uint8_t {
+  kConfigBet,         // tree.sizes[street][seat].bet
+  kConfigRaise,       // tree.sizes[street][seat].raise
+  kConfigDonk,        // tree.sizes.donk[street]
+  kAfterRaiseBet,     // tree.one_size_after_raise.bet
+  kAfterRaiseRaise,   // tree.one_size_after_raise.raise
+  kAddAllIn,          // tree.add_allin / per-seat add_allin
+  kAddAllInSpr,       // tree.add_allin_spr
+  kAllInThreshold,    // tree.allin_threshold_pct_stack promoted a size to all-in
+  kForceAllInSpr,     // tree.force_allin_spr promoted a size to all-in
+  kRaiseCapAllIn,     // tree.cap_mode "nl" converted the last allowed bet / raise to all-in
+  kEditAddSize,       // tree.edits[edit_index] op "add_size"
+  kEditReplaceSizes,  // tree.edits[edit_index] op "replace_sizes"
+};
+struct SizeSource {
+  SizeSourceKind kind = SizeSourceKind::kConfigBet;
+  Street street = Street::kFlop;
+  int32_t seat = -1;            // 0 = OOP, 1 = IP, -1 = N/A
+  std::string expr;             // expression as entered ("52", "e", "3x", "2.8x", ...); empty for rules
+  bool merged = false;          // true if merged into this action from a smaller candidate amount
+  int64_t original_amount = 0;  // street-to engine chips before merging / all-in promotion (0 if N/A)
+  int32_t edit_index = -1;      // index into tree.edits (>= 0 for edits or raise_cap edit)
+  bool clamped_min = false;     // true if raised to min_bet / min-raise
+};
+using SizeSourceVec = std::vector<SizeSource>;
+struct ActionProvenance {
+  SizeSourceVec sources;         // empty for fold / check / call
+  double merging_threshold = 0;  // merging threshold in effect when any source has merged == true
+};
+using ActionProvenanceVec = std::vector<ActionProvenance>;
+
 // ---- Tree outline (v0.2: W1 contract, E9 implements; for the tree editor, gui_contracts.md §4.4) ----
 // Template paths: every chance step is written "D*" (one per chance node), so the outline never branches by
 // card. Nodes in pre-order (children in action order).
@@ -297,6 +331,10 @@ struct OutlineNode {
   int32_t index_in_parent = -1;  // the parent's action index that leads here (0 below a chance node)
   int32_t child_count = 0;       // children in the full tree (more than listed when the depth cut them)
   I64Vec stacks, committed;      // per seat, NodeHeader semantics
+  // v0.2 addition (E8b; gui_contracts.md §4.11.1): bet-size provenance parallel to `actions` (decisions
+  // only); empty when provenance is unknown (e.g. a tree loaded from a file written before E8b, or a backend
+  // without provenance).
+  ActionProvenanceVec action_provenance;
 };
 using OutlineNodeVec = std::vector<OutlineNode>;
 struct TreeOutline {  // template paths, no cards (v0.2)
@@ -427,14 +465,18 @@ using LockErrorVec = std::vector<LockError>;
 struct LockResult {
   Status status;            // kInvalidArgument: a malformed document, or conflicts under "reject"
   int32_t locks = 0;        // lock entries in the document
-  int64_t instances = 0;    // locked (node, board) instances
-  int64_t rows = 0;         // locked (instance, hand) rows
+  int64_t instances = 0;    // affected (node, board) instances
+  int64_t rows = 0;         // locked (instance, hand) rows (lock: true)
   LockConflictVec conflicts;
   bool rebuild_offer = false;  // conflicts that a rebuild without isomorphism removes
   uint64_t bytes = 0;                      // the solve's arena now ...
   uint64_t bytes_without_isomorphism = 0;  // ... and after a rebuild without isomorphism (0 = not computed)
   bool applied = false;     // apply_locks: the locks are in effect (Go re-solves with them)
   LockErrorVec errors;      // every failing lock (in document order), each with its JSON pointer in status.location
+  // v0.2 additions (E10b; gui_contracts.md §4.13)
+  int64_t unlocked_rows = 0;  // (instance, hand) rows written once without locking (lock: false)
+  DoubleVec max_symmetry_adjustment;  // per lock entry (same length as "locks" when errors is empty): largest
+                                      // |symmetrized - input| normalized probability adjustment under isomorphism
 };
 
 // Strategy redistribution for the lock editor (Pio 2.0 sliders; E10): moves the selected combos' strategy
