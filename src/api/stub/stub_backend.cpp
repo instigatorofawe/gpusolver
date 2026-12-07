@@ -50,6 +50,7 @@ class StubBackend final : public session::SolveBackend {
                   (long long)counts_.boards[3]);
     log(buf);
     set_phase("allocating");
+    if (req.options.engine_json.find("\"_test_fail_oom\":true") != std::string::npos) throw std::bad_alloc();
     backend_ = req.options.engine_json.find("\"backend\":\"cpu\"") != std::string::npos ? "cpu" : "hybrid";
     spot_json_ = req.spot_json.empty() ? default_stub_spot_json() : req.spot_json;
   }

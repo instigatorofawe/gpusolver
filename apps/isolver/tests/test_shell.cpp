@@ -2,10 +2,12 @@
 // hand-off, the cheat sheet and the template locations.
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <set>
 #include <string>
 
+#include "about_info.hpp"
 #include "shell_catalog.hpp"
 #include "shell_store.hpp"
 #include "test_framework.hpp"
@@ -101,9 +103,49 @@ TEST(shell_cheat_sheet) {
 // list_templates reads them; tests/app covers it).
 TEST(shell_templates) {
   const auto dirs = template_dirs("/opt/x/bin/isolver-gui", GPUSOLVER_SOURCE_DIR);
-  CHECK(!dirs.empty() && dirs.back() == kExamples);
+  CHECK(dirs.size() == 4);
+  CHECK(dirs[1].lexically_normal() == fs::path("/opt/x/share/isolver/templates"));
+  CHECK(dirs.back() == kExamples);
   const fs::path d = builtin_templates_dir("/opt/x/bin/isolver-gui", GPUSOLVER_SOURCE_DIR);
   std::error_code ec;
   CHECK(fs::equivalent(d, kExamples, ec));
   CHECK(builtin_templates_dir("/opt/x/bin/isolver-gui", "").empty());
+
+  // ISOLVER_NO_SOURCE_FALLBACK disables the source-tree fallback.
+  const char* prev = std::getenv("ISOLVER_NO_SOURCE_FALLBACK");
+  const std::string saved = prev ? prev : "";
+  ::setenv("ISOLVER_NO_SOURCE_FALLBACK", "1", 1);
+  CHECK(effective_source_dir(GPUSOLVER_SOURCE_DIR).empty());
+  ::setenv("ISOLVER_NO_SOURCE_FALLBACK", "0", 1);
+  CHECK(effective_source_dir(GPUSOLVER_SOURCE_DIR) == fs::path(GPUSOLVER_SOURCE_DIR));
+  if (prev)
+    ::setenv("ISOLVER_NO_SOURCE_FALLBACK", saved.c_str(), 1);
+  else
+    ::unsetenv("ISOLVER_NO_SOURCE_FALLBACK");
+}
+
+TEST(shell_about_info) {
+  const AboutInfo a = about_info();
+  CHECK(a.app_name == "iSolver");
+  CHECK(!a.version.empty());
+  CHECK(a.license.find("PolyForm Noncommercial License 1.0.0") != std::string::npos);
+  CHECK(a.license.find("Required Notice: Copyright 2026 Ran Liu") != std::string::npos);
+  std::string joined;
+  for (const auto& n : a.third_party) joined += n.component + " " + n.detail + "\n";
+  for (const char* must : {"OMPEval", "libdivide", "Eigen", "zstd", "nlohmann/json", "Slint", "CUDA",
+                           "Timo A.", "ridiculous_fish", "Meta Platforms", "Niels Lohmann", "SixtyFPS"})
+    CHECK(joined.find(must) != std::string::npos);
+
+  // Full notices file: contains verbatim license texts and copyright notices for every bundled dependency.
+  fs::path nf;
+  const std::string full = load_full_notices("/opt/x/bin/isolver-gui", GPUSOLVER_SOURCE_DIR, &nf);
+  CHECK(!nf.empty());
+  for (const char* must : {"Copyright (c) 2016, Timo A.",
+                           "Copyright (C) 2010 ridiculous_fish",
+                           "Mozilla Public License Version 2.0",
+                           "Copyright (c) Meta Platforms, Inc. and affiliates.",
+                           "Copyright (c) 2013-2022 Niels Lohmann",
+                           "Slint Royalty-free Desktop, Mobile, and Web Applications License",
+                           "Permission is hereby granted, free of charge"})
+    CHECK(full.find(must) != std::string::npos);
 }

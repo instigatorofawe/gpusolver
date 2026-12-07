@@ -72,8 +72,10 @@ class TreeTabModel {
   void end_edit();
   bool has_invalid_fields() const;
   std::vector<std::string> invalid_fields() const;  // labels
-  // Build is allowed by the tab: no field holds an invalid text.
-  bool can_build() const { return !has_invalid_fields(); }
+  // Build is allowed by the tab: no field holds an invalid text and check_spot reports no error.
+  bool can_build() const { return !has_invalid_fields() && !has_unmapped_error_; }
+  // Human-readable reason Build is blocked, including each invalid field's message ("" when can_build()).
+  std::string build_block_reason() const;
 
   // ---- Toggles: opt.add_allin, opt.dont_3bet, opt.cap_limit, calc.isomorphism, ui.same_sizes.
   bool flag(std::string_view id) const;
@@ -169,6 +171,8 @@ class TreeTabModel {
   uint64_t revision_ = 0;
   std::string estimate_key_;
   EstimateView estimate_;
+  bool has_unmapped_error_ = false;
+  std::string unmapped_error_;
   bool picking_ = false;
   std::vector<int32_t> picked_;
   std::unique_ptr<RangeSheet> sheet_;

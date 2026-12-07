@@ -101,6 +101,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_app_model.cpp
     tests/app/test_app_tree_setup.cpp tests/app/test_app_tree_tab.cpp  # S2 U3
     tests/app/test_app_views.cpp  # S2 U4b
+    tests/app/test_app_errors.cpp  # S3a error paths
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
@@ -145,11 +146,38 @@ set(BUILD_SHARED_LIBS ${_gs_saved_shared})
 # isolver_gui: apps/isolver (C10' components in ui/, adapters app core <-> Slint in *.cpp; the S1 shell:
 # docs/design/gui_s1_shell.md)
 # ---------------------------------------------------------------------------------------------------------
-# isolver_shell: the shell's pure C++ parts (the merged menu catalog, template locations), no Slint, so
-# apps/isolver/tests can test them without a window system. Documents, recent files and window state are
-# the app core's (gpusolver_app: AppModel / Workspace).
-add_library(isolver_shell STATIC apps/isolver/shell_catalog.cpp apps/isolver/shell_store.cpp)
+# Display version for the About box: CMake project version, enriched with `git describe` at build time
+# (rewritten only when changed, so incremental builds stay fresh without unnecessary recompiles).
+find_package(Git QUIET)
+set(_gs_version_hdr "${CMAKE_CURRENT_BINARY_DIR}/generated/isolver_version.hpp")
+execute_process(
+  COMMAND ${CMAKE_COMMAND}
+    -DPROJECT_VERSION=${PROJECT_VERSION}
+    -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+    -DOUTPUT=${_gs_version_hdr}
+    -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+    -P ${PROJECT_SOURCE_DIR}/cmake/gen_version.cmake)
+add_custom_target(isolver_version_header ALL
+  COMMAND ${CMAKE_COMMAND}
+    -DPROJECT_VERSION=${PROJECT_VERSION}
+    -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+    -DOUTPUT=${_gs_version_hdr}
+    -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+    -P ${PROJECT_SOURCE_DIR}/cmake/gen_version.cmake
+  BYPRODUCTS "${_gs_version_hdr}"
+  COMMENT "Checking iSolver git version header"
+  VERBATIM)
+
+# isolver_shell: the shell's pure C++ parts (the merged menu catalog, template locations, About metadata),
+# no Slint, so apps/isolver/tests can test them without a window system. Documents, recent files and window
+# state are the app core's (gpusolver_app: AppModel / Workspace).
+add_library(isolver_shell STATIC
+  apps/isolver/about_info.cpp
+  apps/isolver/shell_catalog.cpp
+  apps/isolver/shell_store.cpp)
+add_dependencies(isolver_shell isolver_version_header)
 target_include_directories(isolver_shell PUBLIC ${PROJECT_SOURCE_DIR}/apps/isolver)
+target_include_directories(isolver_shell PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(isolver_shell SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
 target_link_libraries(isolver_shell PUBLIC gpusolver_app PRIVATE gpusolver_options)
 
@@ -204,9 +232,9 @@ elseif(UNIX)
   target_link_libraries(isolver_gui PRIVATE PkgConfig::GS_FONTCONFIG ${CMAKE_DL_LIBS})
 endif()
 # Not gpusolver_options: Slint's headers (and the generated app.h) are not -Wpedantic clean.
-target_compile_options(isolver_gui PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_compile_options(isolver_gui PRIVATE -Wall -Wextra -Wno-unused-parameter ${GPUSOLVER_CPU_FLAG})
 target_compile_definitions(isolver_gui PRIVATE
-  ISOLVER_VERSION="${PROJECT_VERSION}" GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+  GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 if(APPLE)
   set_target_properties(isolver_gui PROPERTIES
     OUTPUT_NAME iSolver

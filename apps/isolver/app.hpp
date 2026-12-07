@@ -178,6 +178,7 @@ class App {
   bool sort_ascending_ = true, quitting_ = false, filling_settings_ = false;
   int exit_code_ = 0;
   slint::Timer auto_quit_timer_;
+  std::string pending_open_error_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

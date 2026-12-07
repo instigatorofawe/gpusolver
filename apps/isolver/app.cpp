@@ -5,6 +5,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 
+#include "about_info.hpp"
 #include "adapters.hpp"
 #include "app/paths.hpp"
 #include "document.hpp"
@@ -81,7 +82,7 @@ namespace {
 gs::app::AppPaths app_paths(const LaunchOptions& o, const fs::path& exe) {
   gs::app::AppPaths p =
       o.config_dir.empty() ? gs::app::AppPaths::defaults() : gs::app::AppPaths::under(o.config_dir);
-  p.templates_dir = builtin_templates_dir(exe, GPUSOLVER_SOURCE_DIR);
+  p.templates_dir = builtin_templates_dir(exe, effective_source_dir(GPUSOLVER_SOURCE_DIR));
   return p;
 }
 
@@ -281,6 +282,10 @@ Document* App::add_document(gs::app::Workspace* ws) {
     }
   }
   p->show(frame);
+  if (!pending_open_error_.empty()) {
+    p->set_status(pending_open_error_);
+    pending_open_error_.clear();
+  }
   front_serial_ = p->serial();
   refresh_dynamic_menus();
   event("opened:" + p->display_name());
@@ -292,7 +297,10 @@ void App::open_failed(const fs::path& p, const gs::api::Status& st) {
       "Cannot open " + p.filename().string() + ": " + (st.message.empty() ? "failed" : st.message);
   std::fprintf(stderr, "isolver-gui: %s\n", msg.c_str());
   event("open-failed:" + msg);
-  if (auto* f = frontmost()) f->set_status(msg);
+  if (auto* f = frontmost())
+    f->set_status(msg);
+  else
+    pending_open_error_ = msg;
 }
 
 Document* App::open_path(const fs::path& p) {
@@ -636,9 +644,12 @@ void App::show_about() {
     about_ = AboutWindow::create();
     auto& a = **about_;
     attach_app_menus(a, [this] { (*about_)->hide(); });
-    a.set_version(ISOLVER_VERSION);
+    const AboutInfo info = about_info();
+    a.set_app_name(ss(info.app_name));
+    a.set_version(ss(info.version));
+    a.set_summary(ss(info.summary));
     a.set_engines(ss("Engine: hu_postflop (heads-up NLHE postflop; backends hybrid and cpu)"));
-    std::string build = std::string("UI: Slint ") + SLINT_VERSION_STRING + " (royalty-free licence)";
+    std::string build = std::string("UI: Slint ") + SLINT_VERSION_STRING + " (Royalty-free License 2.0)";
 #if defined(__clang__)
     build += ", clang " + std::to_string(__clang_major__) + "." + std::to_string(__clang_minor__);
 #endif
@@ -648,10 +659,18 @@ void App::show_about() {
     build += ", debug build";
 #endif
     a.set_build_info(ss(build));
-    a.set_credits(
-        "Discounted CFR (Brown & Sandholm). Interaction model after PioSOLVER; all text and code are our own. "
-        "Slint is used under its Royalty-free Desktop, Mobile and Web Applications licence, which asks for the "
-        "attribution above.");
+    a.set_license(ss(info.license));
+    auto tp = std::make_shared<slint::VectorModel<InfoRow>>();
+    for (const auto& n : info.third_party) tp->push_back(InfoRow{ss(n.component), ss(n.detail)});
+    a.set_third_party(tp);
+    fs::path notices_path, rust_path;
+    const std::string full = load_full_notices(exe_, effective_source_dir(GPUSOLVER_SOURCE_DIR), &notices_path, &rust_path);
+    a.set_full_notices(ss(full));
+    a.set_has_notices_file(!notices_path.empty());
+    a.on_open_notices_clicked([notices_path] {
+      if (!notices_path.empty()) reveal_in_file_manager(notices_path);
+    });
+    a.set_credits(ss(info.credits));
     a.on_ok_clicked([this] { (*about_)->hide(); });
   }
   (*about_)->show();

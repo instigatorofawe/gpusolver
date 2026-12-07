@@ -2,12 +2,16 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cmath>
 #include <nlohmann/json.hpp>
 
 #include "app/commands.hpp"
 #include "app/errors.hpp"
 #include "app/grid_model.hpp"
 #include "app/node_path.hpp"
+#include "app/spot_estimate.hpp"
+#include "gpusolver/api/poker.hpp"
 
 namespace gs::app {
 
@@ -29,6 +33,8 @@ std::string_view answer_title(Answer a) {
       return "Cancel";
     case Answer::kOpenAnyway:
       return "Open Anyway";
+    case Answer::kBuildAnyway:
+      return "Build Anyway";
   }
   return "";
 }
@@ -137,6 +143,7 @@ Status Workspace::open_solution(const std::filesystem::path& file) {
   }
   browse_mode_ = true;
   solution_file_ = file;
+  set_tab(Tab::kBrowser);  // show the open progress / failure panel right away (gui.md §2.2)
   return st;
 }
 
@@ -183,7 +190,8 @@ bool Workspace::can(std::string_view id) const {
   if (id == "file.save") return !browse_mode_;
   if (id == "file.save_as") return true;
   if (id == "file.save_solution") return !browse_mode_ && j.can(JobCommand::kSave) && has_solve(j.state());
-  if (id == "file.edit_as_new") return !document_.doc().spot_json.empty();
+  if (id == "file.edit_as_new")
+    return (!browse_mode_ || loader_.phase() == SolutionLoader::Phase::kOpen) && !document_.doc().spot_json.empty();
   if (id == "file.close") return true;
   if (id == "edit.undo") return !text_input_active_ && document_.undo_stack().can_undo();
   if (id == "edit.redo") return !text_input_active_ && document_.undo_stack().can_redo();
@@ -294,7 +302,7 @@ Outcome Workspace::perform(std::string_view id) {
 
   if (id == "tree.build" || id == "solver.reset") {
     pending_ = id == "tree.build" ? Pending::kRebuild : Pending::kReset;
-    Outcome o = build(false);
+    Outcome o = build(false, false);
     if (o.kind != Outcome::Kind::kPrompt) pending_ = Pending::kNone;
     return o;
   }
@@ -391,19 +399,110 @@ Prompt Workspace::rebuild_prompt() const {
   return p;
 }
 
-Outcome Workspace::build(bool confirmed) {
-  if (!confirmed && job_->has_unsaved_solve()) {
+void Workspace::note_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts,
+                              const gs::api::Estimate& est) {
+  cached_est_key_ = estimate_cache_key(spot_json, opts);
+  cached_est_ = est;
+}
+
+bool Workspace::has_cached_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts) const {
+  return cached_est_.has_value() && cached_est_key_ == estimate_cache_key(spot_json, opts);
+}
+
+std::optional<gs::api::Estimate> Workspace::preflight_estimate(const std::string& spot_json,
+                                                               const gs::api::EngineOptions& opts) const {
+  if (env_.preflight_estimate) return env_.preflight_estimate(spot_json, opts);
+  const std::string eng = job_engine_id();
+  if (eng.starts_with("hu_postflop_stub") || eng.starts_with("hu_postflop_fixtures")) return std::nullopt;
+  const std::string key = estimate_cache_key(spot_json, opts);
+  if (cached_est_ && cached_est_key_ == key) return *cached_est_;
+  gs::api::EngineOptions eo = opts;
+  eo.engine_id = estimate_engine_id(eo.engine_id);
+  return gs::api::estimate(spot_json, eo);
+}
+
+Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
+  if (!confirmed_unsaved && job_->has_unsaved_solve()) {
     Outcome o = kind(Outcome::Kind::kPrompt);
     o.prompt = rebuild_prompt();
     return o;
   }
-  Status st = job_->build(document_.doc().spot_json, engine_options());
+  const std::string& spot_json = document_.doc().spot_json;
+  const gs::api::EngineOptions opts = engine_options();
+  // Validate spot fields before allocating or discarding a previous solve (gui.md §2.3).
+  if (!spot_json.empty()) {
+    const gs::api::SpotCheck chk = gs::api::check_spot(spot_json);
+    for (const auto& d : chk.diagnostics) {
+      if (d.severity >= 2) {
+        Status st{Code::kInvalidArgument, d.message, d.pointer};
+        set_status(st, "Build");
+        return done(st);
+      }
+    }
+  }
+  // Memory preflight (gui.md §3.7): > 95% of available RAM is refused; > memory_warning (default 70%)
+  // asks for confirmation before allocating. If the estimate itself fails (e.g. an engine option that
+  // spot::estimate does not recognize, such as gpu_fraction), warn and let Build proceed.
+  std::string est_warning;
+  if (const auto est = preflight_estimate(spot_json, opts)) {
+    if (!est->status.ok()) {
+      est_warning = "Warning: memory estimate failed (" + describe(est->status) + ")";
+    } else {
+      const uint64_t host_bytes = estimate_host_bytes(*est);
+      const MemoryCheck mc = check_memory(host_bytes, est->bytes_available, settings_.solver.memory_warning);
+      if (mc != MemoryCheck::kOk) {
+        bool iso_on = true;
+        if (const json d = json::parse(est->details_json.empty() ? "{}" : est->details_json, nullptr, false);
+            d.is_object() && d.contains("isomorphism") && d["isomorphism"].is_boolean()) {
+          iso_on = d["isomorphism"].get<bool>();
+        } else if (const json eo = json::parse(opts.engine_json.empty() ? "{}" : opts.engine_json, nullptr, false);
+                   eo.is_object() && eo.contains("isomorphism") && eo["isomorphism"].is_boolean()) {
+          iso_on = eo["isomorphism"].get<bool>();
+        }
+        const std::string hints = iso_on ? "Close other windows or use fewer bet sizes"
+                                         : "Close other windows, use fewer bet sizes, or enable isomorphism";
+        const int pct = est->bytes_available > 0
+                            ? int(std::lround(100.0 * double(host_bytes) / double(est->bytes_available)))
+                            : 0;
+        if (mc == MemoryCheck::kExceeds) {
+          const std::string reason =
+              host_bytes > est->bytes_available
+                  ? "tree needs " + NumberFormat::bytes(host_bytes) + ", which exceeds the " +
+                        NumberFormat::bytes(est->bytes_available) + " available memory. "
+                  : "tree needs " + NumberFormat::bytes(host_bytes) + " (" + std::to_string(pct) + "% of the " +
+                        NumberFormat::bytes(est->bytes_available) + " available memory, over the 95% limit). ";
+          Status st{Code::kOutOfMemory, reason + hints + ".", ""};
+          set_status(st, "Build");
+          return done(st);
+        }
+        if (mc == MemoryCheck::kWarn && !confirmed_memory) {
+          Prompt p;
+          p.kind = Prompt::Kind::kBuildLargeMemory;
+          p.title = "“" + document_.display_name() + "” needs " + NumberFormat::bytes(host_bytes) + " (" +
+                    std::to_string(pct) + "% of available memory).";
+          p.message = "Building this tree uses most of the " + NumberFormat::bytes(est->bytes_available) +
+                      " available memory and may slow down your computer. " + hints + " to reduce it.";
+          p.buttons = {Answer::kCancel, Answer::kBuildAnyway};
+          pending_ = Pending::kBuildMemory;
+          Outcome o = kind(Outcome::Kind::kPrompt);
+          o.prompt = std::move(p);
+          return o;
+        }
+      }
+    }
+  }
+  requested_backend_ = "hybrid";
+  if (const json eo = json::parse(opts.engine_json.empty() ? "{}" : opts.engine_json, nullptr, false); eo.is_object())
+    if (const auto it = eo.find("backend"); it != eo.end() && it->is_string()) requested_backend_ = *it;
+  Status st = job_->build(spot_json, opts);
   if (st.ok()) {
     built_spot_revision_ = document_.spot_revision();
     finished_seen_ = false;
     shown_iteration_ = 0;
+    status_ = std::move(est_warning);
+  } else {
+    set_status(st, "Build");
   }
-  set_status(st, "Build");
   return done(st);
 }
 
@@ -548,8 +647,8 @@ Outcome Workspace::continue_pending() {
     case Pending::kReset:
       pending_ = p;
       {
-        Outcome o = build(true);
-        pending_ = Pending::kNone;
+        Outcome o = build(true, false);
+        if (o.kind != Outcome::Kind::kPrompt) pending_ = Pending::kNone;
         return o;
       }
     case Pending::kClose:
@@ -577,10 +676,13 @@ Outcome Workspace::answer(Answer a) {
       if (a == Answer::kSave) return ask_save_solution(p);
       pending_ = p;
       {
-        Outcome o = build(true);
-        pending_ = Pending::kNone;
+        Outcome o = build(true, false);
+        if (o.kind != Outcome::Kind::kPrompt) pending_ = Pending::kNone;
         return o;
       }
+    case Pending::kBuildMemory:
+      if (a == Answer::kBuildAnyway) return build(true, true);
+      return done();
     case Pending::kClose: {
       if (a == Answer::kDiscard) return close(true);
       const auto q = close_prompt();
@@ -678,8 +780,32 @@ void Workspace::attach_source(const SolutionRef& s, const std::string& path) {
 Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
   Tick t;
   t.job = job_->poll();
-  if (t.job.rebuilt) attach_source(job_->solution(), document_.doc().last_path);
+  if (t.job.rebuilt) {
+    attach_source(job_->solution(), document_.doc().last_path);
+    // Notice when hybrid was requested and the engine fell back to cpu (no GPU / buffer limit / failure).
+    if (requested_backend_ == "hybrid" && job_->progress().backend == "cpu") {
+      std::string reason;
+      const auto& log = job_->log();
+      for (auto it = log.rbegin(); it != log.rend(); ++it) {
+        if (it->find("hybrid unavailable") != std::string::npos ||
+            it->find("Automatic backend:") != std::string::npos) {
+          reason = *it;
+          if (!reason.empty()) reason[0] = char(std::toupper(static_cast<unsigned char>(reason[0])));
+          break;
+        }
+      }
+      status_ = reason.empty() ? "Hybrid backend unavailable; fell back to cpu" : reason;
+    }
+  }
   const JobState state = job_->state();
+  if (t.job.state_changed && state == JobState::kFailed) {
+    const Status& err = job_->progress().error;
+    if (err.code == Code::kOutOfMemory) {
+      status_ = "Build: " + describe(err) + " (close other windows or reduce bet sizes)";
+    } else if (!err.ok()) {
+      set_status(err, job_->progress().iteration > 0 ? "Solve" : "Build");
+    }
+  }
 
   // Live grid feed while solving (D5): re-query the current node when the iteration moved and the previous
   // query has been answered.
