@@ -91,7 +91,6 @@ TreeTabController::TreeTabController(App& app, gs::app::Workspace& ws, DocumentW
   est_rows_ = vec<TreeEstimateRow>();
   est_warnings_ = vec<slint::SharedString>();
   notes_ = vec<slint::SharedString>();
-  templates_model_ = vec<slint::SharedString>();
   seats_ = vec<TreeSeat>();
   size_rows_ = vec<TreeSizeRow>();
   configs_model_ = vec<TreeConfigRow>();
@@ -150,7 +149,6 @@ void TreeTabController::bind() {
   g.set_est_rows(est_rows_);
   g.set_est_warnings(est_warnings_);
   g.set_notes(notes_);
-  g.set_templates(templates_model_);
   g.set_board_slots(board_.slots);
   g.set_picker_cards(picker_.cards);
   g.set_picker_descriptions(picker_.descriptions);
@@ -257,16 +255,6 @@ void TreeTabController::bind() {
     app_.reload_library();  // New from Template lists it too
     reload_configs();
     status("Saved the parameters to " + p->string());
-  });
-  g.on_template_apply([this, live](int index) {
-    if (!live() || index < 0 || size_t(index) >= templates_.size()) return;
-    event("tree-template:" + templates_[size_t(index)].id);
-    std::string err;
-    if (model_->apply_template(templates_[size_t(index)], &err))
-      status("Template “" + templates_[size_t(index)].title + "” applied (Undo takes it back)");
-    else
-      status(err.empty() ? "Template “" + templates_[size_t(index)].title + "” is the setup already" : "Template: " + err);
-    refresh();
   });
   g.on_load_chosen([this, live](int row) {
     if (!live() || row < 0 || size_t(row) >= load_files_.size() || load_files_[size_t(row)].empty()) return;
@@ -595,18 +583,12 @@ void TreeTabController::push() {
   auto& g = window_.global<TreeState>();
   const auto* s = model_->setup();
   g.set_editable(!model_->read_only());
-  g.set_oop_label(ss(s ? s->seat_label(0) : "OOP"));
-  g.set_ip_label(ss(s ? s->seat_label(1) : "IP"));
   g.set_spr_text(ss(model_->spr_text()));
   push_fields();
-  g.set_add_allin(model_->flag("opt.add_allin"));
-  g.set_dont_3bet(model_->flag("opt.dont_3bet"));
   g.set_cap_limit(model_->flag("opt.cap_limit"));
   g.set_isomorphism(model_->flag("calc.isomorphism"));
-  g.set_same_sizes(model_->flag("ui.same_sizes"));
   const std::string ff = model_->choice("opt.force_flop");
   g.set_force_flop(ff == "oop_bet" ? 1 : ff == "oop_check_ip_bet" ? 2 : 0);
-  g.set_syntax(model_->choice("tree.syntax") == "engine" ? 1 : 0);
   g.set_backend(model_->choice("calc.backend") == "cpu" ? 1 : 0);
   const std::string perf = model_->choice("calc.perf");
   g.set_perf(perf == "background" ? 1 : perf == "max" ? 2 : 0);
@@ -625,11 +607,6 @@ void TreeTabController::push() {
   std::vector<slint::SharedString> notes;
   for (const auto& n : model_->notes()) notes.push_back(ss(n));
   pk::sync(*notes_, notes);
-  // Templates: the built-in setups, then the bundled examples and Library/Trees.
-  templates_ = gs::app::setup_templates(app_.templates());
-  std::vector<slint::SharedString> names;
-  for (const auto& t : templates_) names.push_back(ss(t.builtin ? t.title : t.title + " (file)"));
-  pk::sync(*templates_model_, names);
   push_previews();
   push_sheet();
   push_picker();
@@ -712,7 +689,6 @@ void TreeTabController::push_layout() {
 void TreeTabController::push_previews() {
   const auto* s = model_->setup();
   const gs::app::CardMask board = s ? s->board_mask() : 0;
-  auto& g = window_.global<TreeState>();
   for (int seat = 0; seat < 2; ++seat) {
     const auto& f = model_->field(seat == 0 ? "range.oop" : "range.ip");
     const std::string key = f.value + "\n" + std::to_string(board);
@@ -720,10 +696,6 @@ void TreeTabController::push_previews() {
     preview_key_[seat] = key;
     auto& feed = seat == 0 ? oop_grid_ : ip_grid_;
     feed.apply(parsed_weights(f.value), board);
-    if (seat == 0)
-      g.set_oop_grid(grid_data(feed));
-    else
-      g.set_ip_grid(grid_data(feed));
     if (seats_->row_count() > size_t(seat)) {
       TreeSeat r = *seats_->row_data(size_t(seat));
       r.grid = grid_data(feed);

@@ -126,8 +126,7 @@ class TreeTabController {
   std::vector<gs::app::TreeTabModel::TreeConfig> configs_;
   std::string config_confirm_name_;  // Save current parameters found this name taken: the next Save replaces it
   uint64_t config_selected_rev_ = 0;  // the model's revision when the marked Trees row was loaded
-  std::shared_ptr<slint::VectorModel<slint::SharedString>> est_warnings_, notes_, templates_model_;
-  std::vector<gs::app::SetupTemplate> templates_;
+  std::shared_ptr<slint::VectorModel<slint::SharedString>> est_warnings_, notes_;
   std::vector<std::filesystem::path> load_files_;
   int load_seat_ = 0, save_seat_ = 0, save_rev_ = 0, config_save_rev_ = 0, probe_epoch_ = 0;
   uint64_t pushed_ = ~uint64_t(0);

@@ -529,7 +529,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     const auto f = field(0);
     const std::string doc_range = spot()["ranges"].value("BB", std::string());
-    const std::string caption(tree().get_oop_grid().caption);
+    const std::string caption(tree().get_seats()->row_data(0)->grid.caption);
     record("u3-range-field",
            doc_range == "AA,KQs" && f.state == 0 && std::string(f.summary).find("combos") != std::string::npos &&
                caption == std::string(f.summary) && st->T->window()->get_can_build() && st->T->dirty(),

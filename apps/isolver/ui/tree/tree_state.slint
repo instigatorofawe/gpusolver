@@ -86,20 +86,14 @@ export struct TreeProbe {
 export global TreeState {
     in property <[TreeFieldData]> fields;
     in property <bool> editable: true;
-    in property <string> oop-label: "OOP";
-    in property <string> ip-label: "IP";
     in property <string> spr-text;
     in property <[string]> notes;            // check_spot diagnostics that name no field
     in property <string> blocked-text;       // why Build is blocked ("Fix: OOP Range"), "" when it is not
 
     // Toggles and choices.
-    in property <bool> add-allin;
-    in property <bool> dont-3bet;
     in property <bool> cap-limit;
     in property <bool> isomorphism;
-    in property <bool> same-sizes: true;
     in property <int> force-flop;            // 0 none, 1 oop_bet, 2 oop_check_ip_bet
-    in property <int> syntax;                // 0 pio, 1 engine
     in property <int> backend;               // 0 hybrid, 1 cpu
     in property <int> perf;                  // 0 balanced, 1 background, 2 max (L3: the Profile combo)
     // L3: option toggles with fields (TreeTabModel::is_toggle) and window state.
@@ -149,15 +143,9 @@ export global TreeState {
     in-out property <[TreeProbe]> control-probes;
     in property <int> probe-epoch;           // C++ bumps it after sizing the models: every slot reports
 
-    // Range previews (OOP, IP) and the board.
-    in property <TreeRangeGrid> oop-grid;
-    in property <TreeRangeGrid> ip-grid;
+    // The board (each seat's range preview is in `seats`).
     in property <[CardData]> board-slots;
     in property <[color]> suit-colors: DataColors.suits;
-
-    // Templates.
-    in property <[string]> templates;
-    in-out property <int> template-index: 0;
 
     // The Tree block (estimate).
     in property <string> est-headline;
@@ -209,7 +197,6 @@ export global TreeState {
     callback flag-toggled(string /* id */, bool);
     callback choice-set(string /* id */, int /* index */);
     callback action(string /* id */);         // swap, copy-sizes:0, sheet:0, picker, load:0, save:1, ...
-    callback template-apply(int);
     callback config-chosen(int /* configs row */);
     callback config-save-accepted(string /* name */);
     callback copy-log();
