@@ -1,21 +1,29 @@
-// C10' StrategyGrid: the 13 x 13 class grid with per-action colour bands (gui.md §2.6, C6 §5-6).
+// C10' StrategyGrid: the hand-class grid with per-action colour bands (gui.md §2.6, C6 §5-6): the NLHE 13 x 13
+// matrix today. The grid's shape comes from its input (`columns`, the length of `cells`), so another hand space
+// can feed the same component (ui_layout_plan.md §1.3).
 //
 // Contract (docs/design/gui_contracts.md, S1 additions in docs/design/gui_s1_components.md): the component
-// only draws and reports input. `cells` holds the 169 classes in grid order (row-major, A..2; suited above
-// the diagonal); `bands` holds every visible action stripe of every cell, flattened and grouped by cell, in
+// only draws and reports input. `cells` holds the classes in grid order (row-major, A..2; suited above the
+// diagonal); `bands` holds every visible action stripe of every cell, flattened and grouped by cell, in
 // display order (Pio: aggressive first). Both come from gs::app::build_grid(). Bands are one flat repeater
 // so a 10 Hz update while solving changes rows in place (VectorModel::set_row_data) instead of
-// re-instantiating 169 nested repeaters (gui_contracts.md §3.1 rule 1).
+// re-instantiating nested repeaters (gui_contracts.md §3.1 rule 1).
+//
+// L2 cell anatomy (ux_tokens.md): black 1 px grid lines, the class label top left in the regular weight
+// (clamp(0.30 x cell height, 9, 18) px), the per-action numbers (`numbers`, one line per action) in cells
+// at least 64 px wide (clamp(0.75 x label, 8, 13) px), not-in-range cells in the grid greys (pairs lighter),
+// board-blocked cells hatched; outlines from the tokens (hover, pin, multi-selection, keyboard focus, folded).
 //
 // The action filter (gs::app::filter_view) reaches the grid as colours: dimmed bands and cells carry 25%
 // alpha. Hover, pin, selection and keyboard focus are drawn here; what a click means (pin, toggle, Esc)
 // is gs::app::GridInteraction's.
 import { GridCellData, GridBandData } from "../types.slint";
-import { Theme } from "../theme.slint";
-import { PkStyle } from "style.slint";
+import {
+    ThemeState, Ink, Accent, GridColors, Surface, Type, Space, Stroke, Size, Body, Tone
+} from "../tokens/tokens.slint";
 
 export component StrategyGrid inherits Rectangle {
-    in property <[GridCellData]> cells;      // 169 (grid order), or empty: shows `empty-text`
+    in property <[GridCellData]> cells;      // the classes in grid order, or empty: shows `empty-text`
     in property <[GridBandData]> bands;      // flattened bands; x0 / x1 are fractions of the cell width
     in property <int> pinned-cell: -1;       // accent outline (click to pin)
     in property <bool> dimmed: false;        // a slow navigation: keep the previous grid, dimmed (§3.6)
@@ -24,13 +32,16 @@ export component StrategyGrid inherits Rectangle {
     out property <int> hovered-cell: -1;     // -1 = none
 
     // S1 additions.
-    in property <[string]> descriptions;     // 169 accessibility texts (gs::app::cell_descriptions); default: the label
-    in property <[int]> selected-cells;      // ⇧/⌘-click multi-selection (class indices): inset teal outlines
+    in property <[string]> descriptions;     // accessibility texts (gs::app::cell_descriptions); default: the label
+    in property <[int]> selected-cells;      // ⇧/⌘-click multi-selection (class indices): inset outlines
     in-out property <int> focus-cell: -1;    // keyboard focus cell; arrow keys move it, the owner may set it
     out property <bool> has-keyboard-focus: fs.has-focus;
     in property <bool> show-focus: false;     // draw the focus ring without keyboard focus (gallery)
     // S2 (U4b) addition.
     in property <[int]> outlined-cells;      // Show Folded Hands: classes folded earlier on the line (thin outline)
+    // L2 additions.
+    in property <int> columns: 13;           // cells per row (the NLHE class matrix: 13)
+    in property <bool> show-numbers: true;   // per-action numbers in wide cells (GridCellData.numbers)
 
     callback cell-hovered(int);              // -1 when the pointer leaves the grid
     callback cell-clicked(int);              // plain click
@@ -56,29 +67,38 @@ export component StrategyGrid inherits Rectangle {
         }
     }
 
-    background: Theme.window-bg;
+    background: GridColors.line;
     clip: true;
     accessible-role: AccessibleRole.table;
     accessible-label: "Hand grid";
 
-    private property <length> gap: Theme.cell-gap;
-    private property <length> cw: (self.width - 12 * gap) / 13;
-    private property <length> ch: (self.height - 12 * gap) / 13;
-    private property <length> label-size: Math.clamp(ch * 0.32, 8px, 16px);
+    private property <int> cols: Math.max(1, columns);
+    private property <int> rows: Math.max(1, Math.ceil(cells.length / cols));
+    private property <length> gap: Size.cell-gap;
+    private property <length> cw: (self.width - (cols - 1) * gap) / cols;
+    private property <length> ch: (self.height - (rows - 1) * gap) / rows;
+    private property <length> label-size: Math.clamp(ch * 0.30, Type.grid-label-min, Type.grid-label-max);
+    private property <length> number-size: Math.clamp(label-size * 0.75, Type.grid-num-min, Type.grid-num-max);
+    private property <bool> numbers-fit: show-numbers && cw >= Space.s8 * 2;
+    private property <length> inset: Stroke.thick + Stroke.hairline;
+    // Folded-hand outlines: the token's light grey would vanish on the light theme's not-in-range grey.
+    private property <color> folded-color: ThemeState.dark ? GridColors.folded : GridColors.ink;
 
     // Layer 1: cell backgrounds (and one accessibility node per cell).
     for cell[i] in cells: Rectangle {
-        x: Math.mod(i, 13) * (cw + gap);
-        y: Math.floor(i / 13) * (ch + gap);
+        x: Math.mod(i, cols) * (cw + gap);
+        y: Math.floor(i / cols) * (ch + gap);
         width: cw;
         height: ch;
-        background: cell.state == 0 ? cell.background.darker(0.55) : cell.state == 1 ? PkStyle.not-in-range : Theme.blocked;
+        // Pio's look: the part of an in-range cell above its weight is the not-in-range grey.
+        background: cell.state <= 1 ? (Math.floor(i / cols) == Math.mod(i, cols) ? GridColors.nir-pair : GridColors.nir)
+            : Surface.control;
         accessible-role: AccessibleRole.button;
         accessible-label: i < descriptions.length ? descriptions[i] : cell.label;
         accessible-item-selectable: true;
         accessible-item-selected: i == root.pinned-cell;
         accessible-item-index: i;
-        accessible-item-count: 169;
+        accessible-item-count: cells.length;
         accessible-action-default => { root.cell-clicked(i); }
         // The coloured part (bottom-aligned, the fill height): a value view's heat colour or the range-only
         // colour of the seat not to act. In the strategy views the bands cover it.
@@ -93,43 +113,18 @@ export component StrategyGrid inherits Rectangle {
 
     // Layer 2: action bands, bottom-aligned, height = the cell's fill fraction.
     for band in bands: Rectangle {
-        x: Math.mod(band.cell, 13) * (cw + gap) + band.x0 * cw;
-        y: Math.floor(band.cell / 13) * (ch + gap) + ch * (1 - cells[band.cell].fill);
+        x: Math.mod(band.cell, cols) * (cw + gap) + band.x0 * cw;
+        y: Math.floor(band.cell / cols) * (ch + gap) + ch * (1 - cells[band.cell].fill);
         width: (band.x1 - band.x0) * cw;
         height: ch * cells[band.cell].fill;
         background: band.color;
     }
 
-    // Layer 3: labels and the value overlay (the overlay only where it fits).
-    if show-labels: Rectangle {
-        for cell[i] in cells: Rectangle {
-            x: Math.mod(i, 13) * (cw + gap);
-            y: Math.floor(i / 13) * (ch + gap);
-            width: cw;
-            height: ch;
-            Text {
-                x: 3px;
-                y: 2px;
-                text: cell.label;
-                font-size: label-size;
-                font-weight: 600;
-                color: cell.state == 0 ? cell.text-color : Theme.text-dim;
-            }
-            if cell.corner != "" && cw >= 30px: Text {
-                x: parent.width - self.width - 3px;
-                y: parent.height - self.height - 2px;
-                text: cell.corner;
-                font-size: label-size * 0.8;
-                color: cell.state == 0 ? cell.text-color : Theme.text-dim;
-            }
-        }
-    }
-
     // Hatch for board-blocked classes (Pio: unavailable cells).
     for cell[i] in cells: Rectangle {
         visible: cell.state == 2;
-        x: Math.mod(i, 13) * (cw + gap);
-        y: Math.floor(i / 13) * (ch + gap);
+        x: Math.mod(i, cols) * (cw + gap);
+        y: Math.floor(i / cols) * (ch + gap);
         width: cw;
         height: ch;
         clip: true;
@@ -137,62 +132,102 @@ export component StrategyGrid inherits Rectangle {
             viewbox-width: 10;
             viewbox-height: 10;
             commands: "M 0 10 L 10 0 M 0 5 L 5 0 M 5 10 L 10 5";
-            stroke: PkStyle.hatch;
-            stroke-width: 1px;
+            stroke: GridColors.hatch;
+            stroke-width: Stroke.hairline;
+        }
+    }
+
+    // Layer 3: labels, the per-action numbers and the value overlay (each only where it fits).
+    if show-labels: Rectangle {
+        for cell[i] in cells: Rectangle {
+            x: Math.mod(i, cols) * (cw + gap);
+            y: Math.floor(i / cols) * (ch + gap);
+            width: cw;
+            height: ch;
+            Text {
+                x: Stroke.thick + Stroke.hairline;
+                y: Stroke.thick;
+                text: cell.label;
+                font-size: label-size;
+                font-weight: Type.regular;
+                color: cell.state == 0 ? cell.text-color : GridColors.ink;
+            }
+            if numbers-fit && cell.state == 0 && cell.numbers != "": Text {
+                x: Stroke.thick + Stroke.hairline;
+                y: Stroke.thick + label-size * 1.25;
+                width: parent.width - 2 * inset;
+                height: parent.height - self.y - Stroke.thick;
+                text: cell.numbers;
+                font-size: number-size;
+                font-weight: Type.regular;
+                color: cell.text-color;
+                overflow: clip;
+            }
+            if cell.corner != "" && cw >= Space.s8 - Stroke.thick: Text {
+                x: parent.width - self.width - inset;
+                y: parent.height - self.height - Stroke.thick;
+                text: cell.corner;
+                font-size: number-size;
+                font-weight: Type.regular;
+                color: cell.state == 0 ? cell.text-color : GridColors.ink;
+            }
         }
     }
 
     // Outlines: folded hands, selection, keyboard focus, pin, hover (C6 §5 states), in that order from the bottom.
     for f in outlined-cells: Rectangle {
-        x: Math.mod(f, 13) * (cw + gap) + 1px;
-        y: Math.floor(f / 13) * (ch + gap) + 1px;
-        width: cw - 2px;
-        height: ch - 2px;
-        border-width: 1px;
-        border-color: PkStyle.folded;
+        x: Math.mod(f, cols) * (cw + gap) + Stroke.hairline;
+        y: Math.floor(f / cols) * (ch + gap) + Stroke.hairline;
+        width: cw - 2 * Stroke.hairline;
+        height: ch - 2 * Stroke.hairline;
+        border-width: Stroke.hairline;
+        border-color: root.folded-color;
     }
     for s in selected-cells: Rectangle {
-        x: Math.mod(s, 13) * (cw + gap) + 1px;
-        y: Math.floor(s / 13) * (ch + gap) + 1px;
-        width: cw - 2px;
-        height: ch - 2px;
-        border-width: 2px;
-        border-color: PkStyle.selection;
+        x: Math.mod(s, cols) * (cw + gap) + Stroke.hairline;
+        y: Math.floor(s / cols) * (ch + gap) + Stroke.hairline;
+        width: cw - 2 * Stroke.hairline;
+        height: ch - 2 * Stroke.hairline;
+        border-width: Stroke.thick;
+        border-color: GridColors.multi-select;
+        background: ThemeState.dark ? transparent : GridColors.multi-select;
     }
     if focus-cell >= 0 && (fs.has-focus || show-focus): Rectangle {
-        x: Math.mod(focus-cell, 13) * (cw + gap) + 2px;
-        y: Math.floor(focus-cell / 13) * (ch + gap) + 2px;
-        width: cw - 4px;
-        height: ch - 4px;
-        border-width: 1.5px;
-        border-color: PkStyle.focus;
+        x: Math.mod(focus-cell, cols) * (cw + gap) + Stroke.thick;
+        y: Math.floor(focus-cell / cols) * (ch + gap) + Stroke.thick;
+        width: cw - 2 * Stroke.thick;
+        height: ch - 2 * Stroke.thick;
+        border-width: Stroke.hairline + Stroke.hairline / 2;
+        border-color: Accent.focus;
     }
     if pinned-cell >= 0: Rectangle {
-        x: Math.mod(pinned-cell, 13) * (cw + gap) - 1px;
-        y: Math.floor(pinned-cell / 13) * (ch + gap) - 1px;
-        width: cw + 2px;
-        height: ch + 2px;
-        border-width: 2px;
-        border-color: Theme.accent;
+        x: Math.mod(pinned-cell, cols) * (cw + gap) - Stroke.hairline;
+        y: Math.floor(pinned-cell / cols) * (ch + gap) - Stroke.hairline;
+        width: cw + 2 * Stroke.hairline;
+        height: ch + 2 * Stroke.hairline;
+        border-width: Stroke.thick;
+        border-color: GridColors.pinned;
     }
     if hovered-cell >= 0: Rectangle {
-        x: Math.mod(hovered-cell, 13) * (cw + gap) - 1px;
-        y: Math.floor(hovered-cell / 13) * (ch + gap) - 1px;
-        width: cw + 2px;
-        height: ch + 2px;
-        border-width: 2px;
-        border-color: Theme.hover-outline;
+        x: Math.mod(hovered-cell, cols) * (cw + gap) - Stroke.hairline;
+        y: Math.floor(hovered-cell / cols) * (ch + gap) - Stroke.hairline;
+        width: cw + 2 * Stroke.hairline;
+        height: ch + 2 * Stroke.hairline;
+        border-width: Stroke.thick;
+        border-color: GridColors.hover;
     }
 
     if dimmed: Rectangle {
-        background: #00000060;
+        background: Surface.scrim;
     }
-    if cells.length == 0: Text {
-        text: empty-text;
-        color: Theme.text-dim;
-        font-size: Theme.font-normal;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    if cells.length == 0: Rectangle {
+        background: Surface.base;
+        Body {
+            text: empty-text;
+            tone: Tone.muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 
     fs := FocusScope {
@@ -204,9 +239,9 @@ export component StrategyGrid inherits Rectangle {
                 if (from < 0) {
                     root.focus-cell = 0;
                 } else {
-                    let r = Math.floor(from / 13) + (e.text == Key.DownArrow ? 1 : e.text == Key.UpArrow ? -1 : 0);
-                    let c = Math.mod(from, 13) + (e.text == Key.RightArrow ? 1 : e.text == Key.LeftArrow ? -1 : 0);
-                    root.focus-cell = Math.clamp(r, 0, 12) * 13 + Math.clamp(c, 0, 12);
+                    let r = Math.floor(from / cols) + (e.text == Key.DownArrow ? 1 : e.text == Key.UpArrow ? -1 : 0);
+                    let c = Math.mod(from, cols) + (e.text == Key.RightArrow ? 1 : e.text == Key.LeftArrow ? -1 : 0);
+                    root.focus-cell = Math.min(cells.length - 1, Math.clamp(r, 0, rows - 1) * cols + Math.clamp(c, 0, cols - 1));
                 }
                 root.focus-moved(root.focus-cell);
                 return accept;
@@ -229,7 +264,8 @@ export component StrategyGrid inherits Rectangle {
         touch := TouchArea {
             function cell-at(px: length, py: length) -> int {
                 if (cells.length == 0) { return -1; }
-                return Math.clamp(Math.floor(py / (ch + gap)), 0, 12) * 13 + Math.clamp(Math.floor(px / (cw + gap)), 0, 12);
+                return Math.min(cells.length - 1,
+                    Math.clamp(Math.floor(py / (ch + gap)), 0, rows - 1) * cols + Math.clamp(Math.floor(px / (cw + gap)), 0, cols - 1));
             }
             function track(c: int) {
                 if (c != root.hovered-cell) {

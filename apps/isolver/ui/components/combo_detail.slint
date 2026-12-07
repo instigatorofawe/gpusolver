@@ -3,15 +3,40 @@
 // per combo (strategy bar, per-action frequency, EV, per-action EV, Eq, EQR, Weight) and the class row.
 // Clicking a column header asks for a sort; Copy asks for the clipboard text; `frozen` shows that ⌥ holds
 // the detail. Narrow panels first get a narrower suit matrix; a table that still does not fit (many actions
-// with per-action EVs) scrolls horizontally under a header that stays on top. Rows, sorting and the text are gs::app::combo_table() / combo_table_tsv() (pk_combo.hpp).
+// with per-action EVs) scrolls horizontally under a header that stays on top. Rows, sorting and the text
+// are gs::app::combo_table() / combo_table_tsv() (pk_combo.hpp). Since L2 it is the Browser's Combos tab
+// (right column), without the suit matrix there (the combo tiles show the suits).
+//
+// L2 ComboTiles: the hovered class as one tile per combo, two by two (ui_layout_plan.md §3.2, Pio's hover
+// tiles): the two cards, the combo's strategy bar or heat colour, and short lines of numbers; pairs and
+// offsuit classes page through their combos (`pager` "1/3", page-requested(±1)). gs::app::combo_tiles().
+// Both on the design tokens (ux_tokens.md).
 import { ScrollView } from "std-widgets.slint";
-import { ComboRowData } from "../types.slint";
-import { Theme } from "../theme.slint";
-import { PkStyle } from "style.slint";
+import { ComboRowData, GridBandData } from "../types.slint";
+import {
+    Surface, Ink, Border, Accent, Status, GridColors, CardColors, Space, Radius, Stroke, Size, Opacity, Type,
+    Caption, Body, Emphasis, Tone
+} from "../tokens/tokens.slint";
 import { StrategyCell } from "strategy_cell.slint";
 
+// One combo tile (gs::app::ComboTile).
+export struct ComboTileData {
+    high: string,          // "K♠"
+    high-color: color,
+    low: string,           // "8♠"
+    low-color: color,
+    state: int,            // 0 present, 1 not in range, 2 board-blocked
+    status: string,        // "not in range", "blocked by Q♠"
+    bands: [GridBandData], // strategy views: the combo's mix
+    heat: bool,            // value views: filled with `fill`, text in `ink`
+    fill: color,
+    ink: color,
+    lines: [string],       // "Bet 18  52%", "EV 24.10"
+    description: string,
+}
+
 export component ComboDetail inherits Rectangle {
-    in property <string> title;            // "AKs at r:0:c   OOP to act"
+    in property <string> title;            // "AKs"
     in property <[ComboRowData]> rows;     // 6 / 4 / 12 combos
     in property <[string]> columns;        // value column titles ("Check", "Bet 18", "EV", "Eq")
     in property <bool> frozen: false;      // ⌥ held: the detail ignores hover
@@ -30,113 +55,112 @@ export component ComboDetail inherits Rectangle {
     in property <bool> sort-descending: true;
     in property <string> empty-text: "Hover or click a hand in the grid";
     callback sort-requested(int /* column: 0 = combo, i + 1 = columns[i] */);
+    // L2 addition: the suit matrix can be left out (the Browser's Combos tab; the tiles show the suits).
+    in property <bool> show-matrix: true;
 
-    background: Theme.panel-bg;
+    background: Surface.raised;
     clip: true;
     accessible-role: AccessibleRole.table;
     accessible-label: "Combo detail " + title;
 
-    private property <length> row-h: 17px;
-    private property <length> mlabel-w: 24px;
-    private property <length> combo-w: 52px;
-    private property <length> strat-w: 84px;
-    private property <length> min-val-w: 36px;
-    // The table at its narrowest value columns; the matrix cells shrink from 38 to 28 px when it would not
-    // fit beside the wide matrix (a 620 px panel with 2 actions and per-action EVs: 8 value columns).
-    private property <length> table-min-w: combo-w + strat-w + columns.length * min-val-w + 8px;
-    private property <length> mcell-w: root.width - (12px + mlabel-w + 4 * (38px + 3px) + 12px) >= table-min-w ? 38px : 28px;
-    // Value columns share the width left of the strategy bar: 50 px each, down to 36 px with many actions.
-    private property <length> val-w: Math.clamp((root.width - table-x - combo-w - strat-w - 8px) / Math.max(1, columns.length), min-val-w, 50px);
-    private property <length> top: 26px;
-    private property <length> table-x: matrix.length == 16 ? 12px + mlabel-w + 4 * (mcell-w + 3px) + 12px : 8px;
+    private property <length> row-h: Type.line-body + Stroke.hairline;
+    private property <length> mlabel-w: Space.xxl;
+    private property <length> mgap: Space.xxs + Stroke.hairline;
+    private property <length> mrow-h: Space.s6;
+    private property <length> combo-w: Space.s8 + Space.s6 + Space.s2;
+    private property <length> strat-w: Space.s8 * 2 + Space.s6 + Space.s2;
+    private property <length> min-val-w: Space.s8 + Space.s2;
+    private property <length> max-val-w: Space.s8 + Space.s6 + Space.xxs;
+    private property <length> wide-cell: Space.s8 + Space.s3;
+    private property <length> narrow-cell: Space.s7 + Space.s2;
+    private property <bool> matrix-shown: show-matrix && matrix.length == 16;
+    // The table at its narrowest value columns; the matrix cells shrink when it would not fit beside the wide
+    // matrix (a 620 px panel with 2 actions and per-action EVs: 8 value columns).
+    private property <length> table-min-w: combo-w + strat-w + columns.length * min-val-w + Space.md;
+    private property <length> mcell-w: root.width - (Space.lg + mlabel-w + 4 * (wide-cell + mgap) + Space.lg) >= table-min-w ? wide-cell : narrow-cell;
+    // Value columns share the width left of the strategy bar, down to the minimum with many actions.
+    private property <length> val-w: Math.clamp((root.width - table-x - combo-w - strat-w - Space.md) / Math.max(1, columns.length), min-val-w, max-val-w);
+    private property <length> top: Size.control-h + Space.xs;
+    private property <length> table-x: matrix-shown ? Space.lg + mlabel-w + 4 * (mcell-w + mgap) + Space.lg : Space.md;
     private property <length> table-w: combo-w + strat-w + columns.length * val-w;
     // The table is wider than its room: it scrolls horizontally (tests and the gallery read these).
-    out property <bool> table-overflows: rows.length > 0 && table-w > root.width - table-x - 4px;
+    out property <bool> table-overflows: rows.length > 0 && table-w > root.width - table-x - Space.xs;
     out property <length> table-scroll-x: -table.content-x;
 
     // Header line.
-    Text {
-        x: 8px;
-        y: 5px;
+    Emphasis {
+        x: Space.md;
+        y: Space.xs;
         text: title;
-        color: Theme.text;
-        font-size: Theme.font-normal;
-        font-weight: 700;
     }
-    Text {
-        x: 8px + 60px;
-        y: 6px;
-        width: root.width - 140px;
+    Caption {
+        x: Space.md + Space.s8 * 2;
+        y: Space.xs + Stroke.hairline;
+        width: root.width - Space.s8 * 4;
         text: caption + (frozen ? "   (frozen: ⌥)" : "");
-        color: frozen ? #ffb347 : Theme.text-dim;
-        font-size: Theme.font-small;
+        color: frozen ? Status.warning : Ink.muted;
         overflow: elide;
     }
     if rows.length > 0: Rectangle {  // Copy
-        x: root.width - self.width - 6px;
-        y: 3px;
-        width: 48px;
-        height: 18px;
-        border-radius: 3px;
-        background: copy-area.has-hover ? Theme.panel-border : PkStyle.chip-bg;
+        x: root.width - self.width - Space.sm;
+        y: Space.xxs + Stroke.hairline;
+        width: Space.s8 + Space.s6;
+        height: Size.row-h - Space.xxs;
+        border-radius: Radius.control;
+        border-width: Stroke.hairline;
+        border-color: Border.control;
+        background: copy-area.has-hover ? Surface.base : Surface.control;
         accessible-role: AccessibleRole.button;
         accessible-label: "Copy combo table";
         accessible-action-default => { root.copy-requested(); }
-        Text { text: "Copy"; color: Theme.text; font-size: Theme.font-small; horizontal-alignment: center; vertical-alignment: center; }
+        Caption { text: "Copy"; tone: Tone.primary; horizontal-alignment: center; vertical-alignment: center; }
         copy-area := TouchArea { clicked => { root.copy-requested(); } }
     }
 
-    if rows.length == 0: Text {
+    if rows.length == 0: Body {
         y: top;
         height: root.height - top;
         text: empty-text;
-        color: Theme.text-dim;
-        font-size: Theme.font-normal;
+        tone: Tone.muted;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 
     // Suit matrix.
-    if matrix.length == 16 && rows.length > 0: Rectangle {
-        x: 8px;
+    if matrix-shown && rows.length > 0: Rectangle {
+        x: Space.md;
         y: top;
-        width: mlabel-w + 4 * (mcell-w + 3px);
-        height: 14px + 4 * (16px + 3px);
-        for l[j] in matrix-columns: Text {
-            x: mlabel-w + j * (mcell-w + 3px);
+        width: mlabel-w + 4 * (mcell-w + mgap);
+        height: Type.line-caption + 4 * (mrow-h + mgap);
+        for l[j] in matrix-columns: Caption {
+            x: mlabel-w + j * (mcell-w + mgap);
             y: 0px;
             width: mcell-w;
             text: l;
-            color: PkStyle.header-text;
-            font-size: Theme.font-small;
             horizontal-alignment: center;
         }
-        for l[i] in matrix-rows: Text {
+        for l[i] in matrix-rows: Caption {
             x: 0px;
-            y: 14px + i * (16px + 3px);
-            height: 16px;
+            y: Type.line-caption + i * (mrow-h + mgap);
+            height: mrow-h;
             text: l;
-            color: PkStyle.header-text;
-            font-size: Theme.font-small;
             vertical-alignment: center;
         }
         for r[k] in matrix: Rectangle {
-            x: mlabel-w + Math.mod(k, 4) * (mcell-w + 3px);
-            y: 14px + Math.floor(k / 4) * (16px + 3px);
+            x: mlabel-w + Math.mod(k, 4) * (mcell-w + mgap);
+            y: Type.line-caption + Math.floor(k / 4) * (mrow-h + mgap);
             width: mcell-w;
-            height: 16px;
-            border-radius: 3px;
+            height: mrow-h;
+            border-radius: Radius.chip;
             clip: true;
             if r >= 0: StrategyCell {
                 bands: rows[r].bands;
                 state: rows[r].state;
-                empty-color: Theme.accent.with-alpha(0.45);
+                empty-color: Accent.base.with-alpha(Opacity.overlay);
                 description: r < descriptions.length ? descriptions[r] : rows[r].combo;
             }
-            if r >= 0 && rows[r].state != 0: Text {
+            if r >= 0 && rows[r].state != 0: Caption {
                 text: rows[r].state == 1 ? "–" : "×";
-                color: Theme.text-dim;
-                font-size: Theme.font-small;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -148,69 +172,65 @@ export component ComboDetail inherits Rectangle {
     table := ScrollView {
         x: table-x;
         y: top;
-        width: root.width - table-x - 4px;
+        width: root.width - table-x - Space.xs;
         height: root.height - top;
         visible: rows.length > 0;
         content-width: table-w;
-        content-height: (rows.length + 1 + (show-class-row ? 1 : 0)) * row-h + 4px;
+        content-height: (rows.length + 1 + (show-class-row ? 1 : 0)) * row-h + Space.xs;
         for r[i] in rows: Rectangle {
             x: 0px;
             y: (i + 1) * row-h;
             height: row-h;
             width: table-w;
-            opacity: r.state == 0 ? 1 : 0.5;
+            opacity: r.state == 0 ? 1 : Opacity.disabled;
             accessible-role: AccessibleRole.text;
             accessible-label: i < descriptions.length ? descriptions[i] : r.combo;
-            Text { x: 0px; width: combo-w; text: r.combo; color: Theme.text; font-size: Theme.font-small; vertical-alignment: center; }
+            Caption { x: 0px; width: combo-w; text: r.combo; tone: Tone.primary; vertical-alignment: center; }
             if r.bands.length > 0: StrategyCell {
                 x: combo-w;
-                y: 3px;
-                width: strat-w - 8px;
-                height: parent.height - 6px;
+                y: Space.xxs + Stroke.hairline;
+                width: strat-w - Space.md;
+                height: parent.height - Space.sm;
                 bands: r.bands;
-                border-radius: 2px;
+                border-radius: Radius.chip;
             }
-            if r.bands.length == 0: Text {
+            if r.bands.length == 0: Caption {
                 x: combo-w;
-                width: strat-w - 4px;
+                width: strat-w - Space.xs;
                 text: i < statuses.length ? statuses[i] : "";
-                color: Theme.text-dim;
-                font-size: Theme.font-small;
                 vertical-alignment: center;
                 overflow: elide;
             }
-            for v[j] in r.values: Text {
+            for v[j] in r.values: Caption {
                 x: combo-w + strat-w + j * val-w;
-                width: val-w - 4px;
+                width: val-w - Space.xs;
                 text: v;
-                color: Theme.text;
-                font-size: Theme.font-small;
+                tone: Tone.primary;
                 horizontal-alignment: right;
                 vertical-alignment: center;
             }
         }
         if rows.length > 0 && show-class-row: Rectangle {
             x: 0px;
-            y: (rows.length + 1) * row-h + 2px;
+            y: (rows.length + 1) * row-h + Space.xxs;
             height: row-h;
             width: table-w;
-            Rectangle { x: 0px; y: 0px; height: 1px; background: Theme.panel-border; }
-            Text { x: 0px; width: combo-w; text: class-row.combo; color: Theme.text; font-size: Theme.font-small; font-weight: 700; vertical-alignment: center; }
+            Rectangle { x: 0px; y: 0px; height: Stroke.hairline; background: Border.subtle; }
+            Caption { x: 0px; width: combo-w; text: class-row.combo; tone: Tone.primary; font-weight: Type.semibold; vertical-alignment: center; }
             if class-row.bands.length > 0: StrategyCell {
                 x: combo-w;
-                y: 3px;
-                width: strat-w - 8px;
-                height: parent.height - 6px;
+                y: Space.xxs + Stroke.hairline;
+                width: strat-w - Space.md;
+                height: parent.height - Space.sm;
                 bands: class-row.bands;
-                border-radius: 2px;
+                border-radius: Radius.chip;
             }
-            for v[j] in class-row.values: Text {
+            for v[j] in class-row.values: Caption {
                 x: combo-w + strat-w + j * val-w;
-                width: val-w - 4px;
+                width: val-w - Space.xs;
                 text: v;
-                color: Theme.text;
-                font-size: Theme.font-small;
-                font-weight: 700;
+                tone: Tone.primary;
+                font-weight: Type.semibold;
                 horizontal-alignment: right;
                 vertical-alignment: center;
             }
@@ -222,33 +242,27 @@ export component ComboDetail inherits Rectangle {
             height: row-h;
             width: table-w;
             background: root.background;
-            Text {
+            Caption {
                 x: 0px;
                 width: combo-w;
                 text: "combo" + (sort-column == 0 ? (sort-descending ? " ▼" : " ▲") : "");
-                color: PkStyle.header-text;
-                font-size: Theme.font-small;
-                font-weight: 700;
+                font-weight: Type.semibold;
                 accessible-role: AccessibleRole.button;
                 accessible-label: "Sort by combo";
                 accessible-action-default => { root.sort-requested(0); }
                 TouchArea { clicked => { root.sort-requested(0); } }
             }
-            Text {
+            Caption {
                 x: combo-w;
                 width: strat-w;
                 text: "strategy";
-                color: PkStyle.header-text;
-                font-size: Theme.font-small;
-                font-weight: 700;
+                font-weight: Type.semibold;
             }
-            for c[j] in columns: Text {
+            for c[j] in columns: Caption {
                 x: combo-w + strat-w + j * val-w;
-                width: val-w - 4px;
+                width: val-w - Space.xs;
                 text: c + (sort-column == j + 1 ? (sort-descending ? " ▼" : " ▲") : "");
-                color: PkStyle.header-text;
-                font-size: Theme.font-small;
-                font-weight: 700;
+                font-weight: Type.semibold;
                 horizontal-alignment: right;
                 overflow: elide;
                 accessible-role: AccessibleRole.button;
@@ -257,5 +271,124 @@ export component ComboDetail inherits Rectangle {
                 TouchArea { clicked => { root.sort-requested(j + 1); } }
             }
         }
+    }
+}
+
+// One tile: the two cards on a small face, the strategy bar (or the heat fill), the lines.
+component ComboTile inherits Rectangle {
+    in property <ComboTileData> tile;
+    border-radius: Radius.chip;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    background: tile.state != 0 ? Surface.control : tile.heat ? tile.fill : Surface.raised;
+    clip: true;
+    accessible-role: AccessibleRole.text;
+    accessible-label: tile.description;
+    property <color> ink: tile.heat && tile.state == 0 ? tile.ink : Ink.primary;
+    VerticalLayout {
+        padding: Space.xs;
+        spacing: Space.xxs;
+        alignment: start;
+        HorizontalLayout {
+            spacing: Space.xxs;
+            alignment: start;
+            for c in [{ t: tile.high, c: tile.high-color }, { t: tile.low, c: tile.low-color }]: Rectangle {
+                width: Size.control-h + Space.xs;
+                height: Size.control-h;
+                border-radius: Radius.chip;
+                border-width: Stroke.hairline;
+                border-color: Border.control;
+                background: CardColors.face;
+                Emphasis { text: c.t; color: c.c; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            if tile.state != 0: Caption { text: tile.status; vertical-alignment: center; overflow: elide; }
+        }
+        if tile.bands.length > 0: StrategyCell {
+            height: Space.lg;
+            bands: tile.bands;
+            border-radius: Radius.chip;
+        }
+        for l in tile.lines: Caption { text: l; color: root.ink; overflow: elide; }
+    }
+    if tile.state == 2: Path {
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 0 10 L 10 0 M 0 5 L 5 0 M 5 10 L 10 5";
+        stroke: GridColors.hatch.with-alpha(Opacity.overlay);
+        stroke-width: Stroke.hairline;
+    }
+}
+
+export component ComboTiles inherits Rectangle {
+    in property <string> title;            // "AKs"
+    in property <[ComboTileData]> tiles;   // this page (up to 4)
+    in property <string> pager;            // "1/3"; "" when everything fits one page
+    in property <bool> frozen: false;      // ⌥ holds the tiles
+    in property <string> empty-text: "Hover a hand in the grid";
+    callback page-requested(int /* -1 previous, +1 next */);
+    out property <length> previous-x: prev.absolute-position.x + prev.width / 2;
+    out property <length> next-x: next.absolute-position.x + next.width / 2;
+    out property <length> pager-y: prev.absolute-position.y + prev.height / 2;
+
+    background: Surface.raised;
+    border-radius: Radius.panel;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    clip: true;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Combos of " + title;
+
+    private property <length> head-h: Size.control-h;
+    private property <length> gap: Space.xs;
+    private property <length> tw: (root.width - 3 * gap) / 2;
+    private property <length> th: (root.height - head-h - 3 * gap) / 2;
+
+    HorizontalLayout {
+        x: gap;
+        y: 0px;
+        width: root.width - 2 * gap;
+        height: head-h;
+        spacing: Space.xs;
+        Emphasis { text: title; vertical-alignment: center; }
+        Caption {
+            horizontal-stretch: 1;
+            text: frozen ? "frozen (⌥)" : "";
+            color: Status.warning;
+            vertical-alignment: center;
+        }
+        prev := Rectangle {
+            width: Size.control-h;
+            visible: pager != "";
+            accessible-role: AccessibleRole.button;
+            accessible-label: "Previous combos";
+            accessible-action-default => { root.page-requested(-1); }
+            Body { text: "‹"; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { clicked => { root.page-requested(-1); } }
+        }
+        Caption { visible: pager != ""; text: pager; vertical-alignment: center; }
+        next := Rectangle {
+            width: Size.control-h;
+            visible: pager != "";
+            accessible-role: AccessibleRole.button;
+            accessible-label: "Next combos";
+            accessible-action-default => { root.page-requested(1); }
+            Body { text: "›"; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { clicked => { root.page-requested(1); } }
+        }
+    }
+    if tiles.length == 0: Body {
+        y: head-h;
+        height: root.height - head-h;
+        text: empty-text;
+        tone: Tone.muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    for t[i] in tiles: ComboTile {
+        x: gap + Math.mod(i, 2) * (tw + gap);
+        y: head-h + gap + Math.floor(i / 2) * (th + gap);
+        width: tw;
+        height: th;
+        tile: t;
     }
 }

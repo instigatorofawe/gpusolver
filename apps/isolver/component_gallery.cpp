@@ -18,6 +18,7 @@
 // blocked classes, an empty range). Headless runs need no display, so the tests run in CI without Xvfb.
 #include <slint-platform.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -700,8 +701,12 @@ int run_tests(const std::string& snapshot_dir) {
     };
     for (const auto& c : grid.cells) {
       const float x0 = 10 + (c.cls % 13) * gp, y1 = 10 + (c.cls / 13) * gp + gcw;
+      // L2: the light theme tints selected cells (GridColors.multi-select, yellow at 25 %).
+      if (std::find(ia.selection.begin(), ia.selection.end(), c.cls) != ia.selection.end()) continue;
       if (c.state == app::CellState::kNotInRange) {
-        sample(c.cls, x0 + gcw / 2, y1 - 5, *app::Rgb::from_hex("#4A4A4A"));  // C6 §5 (PkStyle.not-in-range)
+        // L2: the grid greys of the light theme the testbed renders (GridColors.nir / nir-pair, pairs lighter).
+        const bool pair = c.cls % 13 == c.cls / 13;
+        sample(c.cls, x0 + gcw / 2, y1 - 5, *app::Rgb::from_hex(pair ? "#888888" : "#666666"));
         continue;
       }
       for (const auto& b : grid.bands) {
@@ -715,7 +720,7 @@ int run_tests(const std::string& snapshot_dir) {
   }
 
   // S2 U4b: value views colour the whole in-range cell (full-height heat, not the darkened backdrop), and
-  // Show Folded Hands outlines its classes (PkStyle.folded, #C8C8C8).
+  // Show Folded Hands outlines its classes (L2: GridColors.ink on the light theme's grey).
   {
     app::GridOptions vo;
     vo.mode = app::ViewMode::kEv;
@@ -732,15 +737,18 @@ int run_tests(const std::string& snapshot_dir) {
     render();
     int checked = 0, wrong = 0, edges = 0;
     for (const auto& c : heat.cells) {
-      if (c.state != app::CellState::kInRange) continue;
+      if (c.state != app::CellState::kInRange ||
+          std::find(ia.selection.begin(), ia.selection.end(), c.cls) != ia.selection.end())
+        continue;
       const float x0 = 10 + (c.cls % 13) * gp, y0 = 10 + (c.cls / 13) * gp;
       ++checked;
-      wrong += !near(pixel(int(x0 + gcw * 0.85f), int(y0 + gcw * 0.3f)), c.background, 4);
+      wrong += !near(pixel(int(x0 + gcw * 0.85f), int(y0 + gcw * 0.6f)), c.background, 4);  // clear of the label
     }
     for (const int k : outlined) {
       const float x0 = 10 + (k % 13) * gp, y0 = 10 + (k / 13) * gp;
+      // L2: the outline is GridColors.ink in the light theme (dark on the grey), GridColors.folded in the dark.
       const Rgb8 e = pixel(int(x0 + 1.5f), int(y0 + gcw / 2));
-      edges += e.r > 150 && e.g > 150 && e.b > 150;
+      edges += e.r < 70 && e.g < 70 && e.b < 70;
     }
     t.check(checked > 50 && wrong == 0 && edges == int(outlined.size()) && !outlined.empty(),
             "grid (U4b): EV view -> " + std::to_string(checked) + " in-range cells in full heat colour (" +
@@ -752,10 +760,11 @@ int run_tests(const std::string& snapshot_dir) {
   }
 
   // ---- ActionSummary at (10, 600), 780 x 64: filter loop -----------------------------------------------------
-  // Chips (display order: Bet 18, Check) are laid out left to right from x = 16, y = 600 + 6 + 8 + 6.
+  // L2 action boxes (display order: Bet 18, Check), up to four per row sharing the width: 6 px padding and
+  // gaps, 50 px high, so with two actions box k spans x 16 + k * 387 .. + 381 from y 606.
   render();
   {
-    const float chip_y = 600 + 6 + 8 + 6 + 19;
+    const float chip_y = 600 + 6 + 25;
     events.clear();
     click(40, chip_y);  // the first chip: Bet 18 (engine index 1)
     const bool first = saw("action:1") && filter == app::ActionFilter{1} && !tb->get_summary_has_focus();
@@ -774,7 +783,7 @@ int run_tests(const std::string& snapshot_dir) {
     t.check(total > 10 && dimmed == total, "grid pixels: " + std::to_string(dimmed) + " of " + std::to_string(total) +
                                                " Check bands dimmed by the filter");
     events.clear();
-    with(key_codes::Control, [&] { click(200, chip_y); });  // second chip (Check) with Ctrl: add
+    with(key_codes::Control, [&] { click(600, chip_y); });  // second box (Check) with Ctrl: add
     t.check(saw("action:0+") && filter == (app::ActionFilter{0, 1}), "summary: Ctrl-click Check -> action-clicked(0, add) -> filter {0, 1}");
     // A click does not focus the summary: Space (units) and Esc (unpin, then filters) reach the window.
     events.clear();
@@ -1064,9 +1073,10 @@ int run_tests(const std::string& snapshot_dir) {
     tb->on_line_action_clicked([&](int b, int a) { got.push_back("action:" + std::to_string(b) + ":" + std::to_string(a)); });
     tb->on_line_chance_clicked([&](int b) { got.push_back("chance:" + std::to_string(b)); });
     render();
-    const float pitch = 128 + 22;
-    click(10 + 6 + 0 * pitch + 40, 880 + 4 + 20 + 1 * 17 + 8);  // box 0, second entry (Check, engine 0)
-    click(10 + 6 + 3 * pitch + 64, 880 + 4 + 22 + 22);          // box 3: the turn card
+    // L2 chip columns: pad 4, the Root chip 44, gap 6, then columns of 88 + 6; chips from y 19, 20 high + 2.
+    const float x0 = 10 + 4 + 44 + 6, pitch = 88 + 6, top = 880 + 19;
+    click(x0 + 0 * pitch + 40, top + 1 * 22 + 10);  // box 0, second entry (Check, engine 0)
+    click(x0 + 3 * pitch + 22, top + 21);           // box 3: the turn's card chip (44 x 42)
     t.check(got == std::vector<std::string>{"action:0:0", "chance:3"},
             "line: click Check in the root box -> action-clicked(0, 0); click the turn card -> chance-clicked(3)");
   }

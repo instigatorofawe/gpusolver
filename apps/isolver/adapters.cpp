@@ -47,7 +47,7 @@ size_t GridAdapter::apply(const gs::app::GridModel& g) {
   cv.reserve(g.cells.size());
   for (const auto& c : g.cells)
     cv.push_back({to_ss(c.label), int(c.state), c.fill, to_slint(c.background), to_slint(c.text_color),
-                  to_ss(c.corner)});
+                  to_ss(c.corner), to_ss(c.numbers)});
   band_buf_.clear();
   for (const auto& b : g.bands) band_buf_.push_back({b.cell, b.x0, b.x1, to_slint(b.color)});
   std::vector<ActionChipData> av;
