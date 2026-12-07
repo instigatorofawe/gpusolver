@@ -6,15 +6,17 @@
 // (interleaved A/B), waits `warmup_s`, then measures over `window_s`:
 //   - throughput: iterations / s between the first and the last batch boundary inside the window (extended,
 //     up to 25 x, until it holds two boundaries and a query completed: a loaded machine can stretch a batch);
-//   - a simulated UI: a user-interactive thread on a 60 Hz deadline (mach_wait_until) doing `ui_work_ms` of
-//     work per frame; reports the lateness of each wake-up against its deadline (p95 / max) and the p95
-//     frame interval. Timer jitter alone gives a few ms of lateness and ~20 ms interval p95 on a busy
-//     machine, so every report carries an `idle` baseline row (same probe, solver stopped) and the
-//     configurations are judged against it. This probe only ranks configurations; the G-QoS frame gate is
-//     the app's NSView.displayLink probe in I1;
+//   - a simulated UI: a user-interactive thread on a 60 Hz deadline (mach_wait_until on macOS,
+//     clock_nanosleep(TIMER_ABSTIME) on Linux) doing `ui_work_ms` of work per frame; reports the lateness of
+//     each wake-up against its deadline (p95 / max) and the p95 frame interval. Timer jitter alone gives a
+//     few ms of lateness and ~20 ms interval p95 on a busy machine, so every report carries an `idle`
+//     baseline row (same probe, solver stopped) and the configurations are judged against it. This probe
+//     only ranks configurations; the G-QoS frame gate is the app's frame probe (iSolver --perf);
 //   - navigation latency: one query per `query_period_s` from a user-initiated thread (the app's
 //     solverkit.query queue), a NodeView of the root or one of its children without a value refresh;
 //     reports p95 and max end to end (wait for the batch boundary + the query).
+// QoS classes are gs::set_current_thread_qos's: Apple QoS on macOS, per-thread nice values on Linux
+// (gpusolver/thread_pool.hpp; user-interactive = the base nice, user-initiated = base + 3).
 // The report gives per-configuration median / min / max and the ratios the gate uses:
 //   default_vs_max   = Default (all cores, user-initiated) / all cores user-interactive   (gate: >= 0.97)
 //   qos_cost         = (N-1) user-initiated / (N-1) user-interactive                     (record)

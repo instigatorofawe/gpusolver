@@ -225,6 +225,22 @@ struct E2E {
     return i < int(m->row_count()) ? *m->row_data(size_t(i)) : -1.0f;
   }
   void at(int i) { click(win(A), probe(i), probe(i + 1)); }
+  // Tab 1's Calculation panel scrolls. On the Linux box (CUDA adds the GPU memory rows) S4's estimate pushes the
+  // Build / Go / Stop row below the panel's visible area of an 840 px window, and a click there hits nothing.
+  // Before Build, the wheel over the panel brings the row to the window's middle; the click follows on a later
+  // tick (the gate's u3-sizes does the same for the spot editor). False while scrolling, at most 3 ticks.
+  bool reveal(int i) {
+    const float sc = win(A).scale_factor() > 0 ? win(A).scale_factor() : 1.0f;
+    const float mid = float(win(A).size().height) / sc / 2;
+    if (probe(i + 1) <= mid || reveal_ticks >= 3) return true;
+    ++reveal_ticks;
+    const slint::LogicalPosition p(slint::Point<float>{probe(i), mid});
+    win(A).dispatch_pointer_move_event(p);
+    win(A).dispatch_pointer_scroll_event(p, 0, mid - probe(i + 1));
+    win(A).dispatch_pointer_exit_event();
+    return false;
+  }
+  int reveal_ticks = 0;
   const gs::api::NodeView* node(Document* d) const {
     const auto* s = d->browser().snapshot();
     return s && s->node().header.path == d->browser().path() && !d->browser().loading() ? &s->node() : nullptr;
@@ -293,6 +309,7 @@ void E2E::build_steps() {
     if (!t || waited < 2) return false;
     const auto& e = t->model().estimate();
     if (e.state != gs::app::EstimateView::State::kOk && e.state != gs::app::EstimateView::State::kWarning) return false;
+    if (!reveal(kBuild)) return false;
     bool has_backend = false;
     for (const auto& r : e.rows) {
       estimate_rows += (estimate_rows.empty() ? "" : "; ") + r.label + " " + r.value;

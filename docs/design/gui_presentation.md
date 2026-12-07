@@ -5,17 +5,22 @@ results and sources in §7 below). Consumers: PokerUI (U2), SpotSetupFeature (U3
 the study app later. Verified by `ImageRenderer` snapshot tests (U2). Every choice here has a setting, so a
 wrong guess costs a default change, not a redesign.
 
-**Superseded in part (2026-12-06/07, gui.md decision 12 / D41):** the colours in §1 (and the heat palettes)
-are the S0–S2 baseline. The UX consistency sprint replaces them with Pio's actual action colours and heat maps
-(from public screenshots), a Pio-like light theme by default, an optional dark theme, and a design-token
-sheet.
+**Superseded in part by [ux_tokens.md](ux_tokens.md) (UX-2a, approved and merged 2026-12-07; gui.md
+decision 12 / D41):** action colours (§1: the Warm preset), heat ramps (§3: Red–green for values, yellow for
+Range), not-in-range colours, cell label weight and per-action label ink (§5), light / dark themes and the
+type scale come from ux_tokens.md §1 decisions and §2 token tables, which win where they disagree with this
+file. The Classic and Colour-blind presets below stay selectable, and Classic, the standard heat ramps and the
+two-colour deck stay the defaults until the layout packages L1–L4 migrate the screens and flip them
+([ui_layout_plan.md](ui_layout_plan.md) §5). Buckets, number formats, cell anatomy and band order (§2, §4–§6)
+are unchanged.
 
 ## 1. Action colour
 
 Colour is a function of **(action kind, size as a fraction of the pot)**, never of the position in the
 action list, so a 75% bet has the same colour at every node, in every solution and in both suite apps.
 Semantics follow Pio (green check/call, red family for bets and raises with larger = darker, blue fold;
-§7 items 1, 4); the hues were ours in S0–S2 (to be replaced, decision 12).
+§7 items 1, 4); the hues below were ours in S0–S2. The Warm preset (Pio's colours, ux_tokens.md §2.5) is
+the third preset since UX-2a and becomes the default in the layout packages.
 
 | Key | Classic (default) | Colour-blind (Okabe–Ito based) |
 |---|---|---|
@@ -63,7 +68,9 @@ scales by option. EV centre (corrected by U2, gui.md Appendix B U2-6): C5 EVs ar
 so a centre of 0 left every class in the upper third of the scale; centred at the range EV, the map shows
 which classes do better or worse than the range as a whole. Pio's classic EV scale is red → yellow → green from 0 to the pot (§7 item 4); offered as
 preset *Pio heat* (setting), not the default (red collides with the bet family). As built (S2, U4b): *Pio
-heat* is sequential over 0..pot for EV, 0..100% for Equity and 0..2 for EQR (centre 1); Range always uses the
+heat* (since UX-2a `HeatScale::Palette::kRedGreen`, "Red–green", 9 stops sampled from public screenshots; settings value
+`"red-green"`, `"pio"` read as an alias; it becomes the default in the layout packages, ux_tokens.md decision
+5) is sequential over 0..pot for EV, 0..100% for Equity and 0..2 for EQR (centre 1); Range always uses the
 sequential range scale; the cells and the legend share one scale (`value_heat_scale`).
 
 ## 4. Numbers
@@ -104,9 +111,12 @@ only views format. Values with `values_estimated` get a `≈` prefix; stale valu
   combos, from `SuiteCore.HandMath` over the 1326 arrays.
 - **States**: not in range (zero reach) = dark grey fill `#4A4A4A` (Pio's look; light theme `#9A9A9A`), label
   kept; fully board-blocked = diagonal hatch; hover = 2 pt white outline; pinned = 2 pt accent outline;
-  filtered out = 25% opacity; locked (v0.3) = padlock + dashed border.
+  filtered out = 25% opacity; locked (v0.2, U11 with E10) = padlock + dashed border. *UX-2a:* not in range is
+  `GridColors.nir` / `nir-pair` (`#666666` / `#888888` light, `#4A4A4A` / `#5E5E5E` dark; ux_tokens.md §2.2).
 - Text: label 11 pt semibold at 100% zoom, numbers 9 pt monospaced digits; label colour picks black/white
-  for ≥ 4.5:1 against the band under it.
+  for ≥ 4.5:1 against the band under it. *UX-2a (ux_tokens.md decision 10, §2.3):* labels are regular weight
+  (400) with computed grid sizes, and the ink is per action colour (black unless white has the higher WCAG
+  contrast), applied as the layout packages migrate the grids.
 
 ## 6. Band order
 

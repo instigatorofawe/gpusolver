@@ -1,6 +1,7 @@
 # Research: what the SwiftUI app needs from the C++ engine, and how to keep it suite-ready
 
-Status: research and design only (2026-12-05). Nothing in the repo was modified. References are
+Status: research and design only (2026-12-05). Nothing in the repo was modified. Most gaps of §2 have since
+been implemented (the v0.2 engine is complete, docs/PLAN.md §10); §2.7 and §2.8 carry notes. References are
 `file:line` in /Users/rliu/projects/gpusolver unless marked as a URL. "Agent-cycle" is the effort unit used in
 docs/design/gui_scope.md §5: about one worktree, one interface contract and one review.
 
@@ -394,6 +395,11 @@ accuracy (UPI docs).
 
 ### 2.7 Tree editing (add or remove lines at nodes)
 
+*Implemented 2026-12-07 (E8, `docs/design/v02_e8.md`; bet-size provenance E8b, `v02_e8b_e10b.md`; contract
+gui_contracts.md §4.7, §4.11): `tree.edits` ops `add_size`, `remove_action`, `replace_sizes`, `raise_cap`,
+`describe_tree`, the stored tree section as the source of truth on open. The "Today" text below is the
+research state of 2026-12-05; file:line references may have moved.*
+
 **Today:**
 - `ActionTree` is built only from `TreeConfig` size lists (`Builder::decision`, action_tree.cpp:154-193).
 - There is a global per-street raise cap (tree_config.hpp:82-84) and `kMaxActions = 16`
@@ -436,6 +442,16 @@ struct TreeConfig { ...; std::vector<TreeEdit> edits; };  // empty = today's beh
 **Effort:** about 1 agent-cycle, plus GUI work.
 
 ### 2.8 Node locking: `RefSolver`, `CpuSolver`, `HybridSolver` (including the GPU river kernel)
+
+*Implemented 2026-12-07 on every backend (E10, `docs/design/v02_e10.md`, `v02_e10_integration.md`; E10b,
+`v02_e8b_e10b.md`; contract gui_contracts.md §4.13): gs.locks/1 documents with combo masks and all-runout
+locks, `check_locks` / `apply_locks` / `clear_locks` / `get_locks`, Pio-2.0-style sliders
+(`adjust_lock_strategy`), lock-aware best responses with per-seat gains, isomorphism conflicts with a rebuild
+offer, locks in `.isol`; E10b adds setting a strategy without locking it (`"lock": false`, Pio's
+`set_strategy`) and exact symmetrization of locks under isomorphism. The stop rule is the primary metric or a
+seat's gain (`gain_pct_seat<i>`, `Targets::target_seat`) from constrained (lock-aware) best responses, not the
+unlocked player's exploitability (Interactions below). The design notes below are the research state of
+2026-12-05; file:line references may have moved.*
 
 **Need (Pio `lock_node`, `combo_lock_node`, `set_strategy`, `lock_line`):** fix a node's strategy for all
 hands or for selected combos, then re-solve.

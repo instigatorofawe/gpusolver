@@ -27,7 +27,7 @@
 #include "session/hu_backend.hpp"
 #include "session/job_core.hpp"
 #include "spot/spot.hpp"
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 #include "gqos.hpp"
 #endif
 
@@ -664,8 +664,8 @@ TEST(api_hu_chance_view) {
   job->close();
 }
 
-#if defined(__APPLE__)
-// G-QoS harness test hook (tools/gqos, macOS only): a short interleaved run on a turn spot measures every
+#if defined(__APPLE__) || defined(__linux__)
+// G-QoS harness test hook (tools/gqos, macOS and Linux): a short interleaved run on a turn spot measures every
 // configuration in every round, with UI frames and navigation latencies sampled.
 TEST(api_gqos_harness_smoke) {
   gs::gqos::Options o;
