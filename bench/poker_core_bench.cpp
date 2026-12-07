@@ -37,6 +37,22 @@ std::vector<std::array<gs::Card, 7>> make_hands(size_t n, uint64_t seed) {
   return out;
 }
 
+// 6-max deals of 17 distinct cards: seat k's hole cards at 2k, 2k + 1 (k < 6), the board at 12..16.
+std::vector<std::array<gs::Card, 17>> make_deals(size_t n, uint64_t seed) {
+  std::mt19937_64 rng(seed);
+  std::vector<std::array<gs::Card, 17>> out(n);
+  std::array<gs::Card, 52> deck{};
+  for (int i = 0; i < 52; ++i) deck[size_t(i)] = gs::Card(i);
+  for (auto& d : out) {
+    for (int i = 0; i < 17; ++i) {
+      const size_t j = size_t(i) + size_t(rng() % uint64_t(52 - i));
+      std::swap(deck[size_t(i)], deck[j]);
+      d[size_t(i)] = deck[size_t(i)];
+    }
+  }
+  return out;
+}
+
 template <class F>
 double ns_per_op(size_t ops, F&& f) {
   const auto t0 = Clock::now();
@@ -80,47 +96,42 @@ int main(int argc, char** argv) {
     std::printf("%-58s %8.2f ns\n", "OMPEval inline, 7 cards from scratch", t);
   }
   // One board, six seats (a 6-max showdown): BoardEval vs OMPEval inline board + 2 (the HU engine's path).
+  // Pre-dealt 6-max deals (6 disjoint hole pairs and a board from one deck), so every counted rank is
+  // evaluated (MC2 review: the first version skipped pairs colliding with the board but counted them).
   {
-    const size_t deals = ops / 6;
-    const double t = ns_per_op(deals * 6, [&] {
-      uint64_t s = 0;
-      for (size_t d = 0; d < deals; ++d) {
-        const auto& h = hands[d & mask];
-        const gs::BoardEval be(std::span<const gs::Card>(h.data() + 2, 5));
-        const auto& o = hands[(d + 1) & mask];
-        for (int k = 0; k < 6; ++k) {
-          const gs::Card a = o[size_t(k)], b = o[size_t(k + 1)];
-          if (be.board_mask() & (gs::card_bit(a) | gs::card_bit(b))) continue;
-          s += be.rank(a, b);
+    const size_t dpool = 1 << 18;
+    const auto deals6 = make_deals(dpool, 2);
+    const size_t dmask = dpool - 1;
+    {
+      const size_t deals = ops / 6;
+      const double t = ns_per_op(deals * 6, [&] {
+        uint64_t s = 0;
+        for (size_t d = 0; d < deals; ++d) {
+          const auto& h = deals6[d & dmask];
+          const gs::BoardEval be(std::span<const gs::Card>(h.data() + 12, 5));
+          for (int k = 0; k < 6; ++k) s += be.rank(h[size_t(2 * k)], h[size_t(2 * k + 1)]);
         }
-      }
-      g_sink = g_sink + s;
-    });
-    std::printf("%-58s %8.2f ns\n", "gs::BoardEval: board once, rank per seat (6 seats)", t);
-  }
-  {
-    static const omp::HandEvaluator eval;
-    const size_t deals = ops / 6;
-    const double t = ns_per_op(deals * 6, [&] {
-      uint64_t s = 0;
-      for (size_t d = 0; d < deals; ++d) {
-        const auto& h = hands[d & mask];
-        omp::Hand board = omp::Hand::empty();
-        gs::CardMask bm = 0;
-        for (int k = 2; k < 7; ++k) {
-          board += omp::Hand(unsigned(h[size_t(k)]));
-          bm |= gs::card_bit(h[size_t(k)]);
+        g_sink = g_sink + s;
+      });
+      std::printf("%-58s %8.2f ns\n", "gs::BoardEval: board once, rank per seat (6 seats)", t);
+    }
+    {
+      static const omp::HandEvaluator eval;
+      const size_t deals = ops / 6;
+      const double t = ns_per_op(deals * 6, [&] {
+        uint64_t s = 0;
+        for (size_t d = 0; d < deals; ++d) {
+          const auto& h = deals6[d & dmask];
+          omp::Hand board = omp::Hand::empty();
+          for (int k = 12; k < 17; ++k) board += omp::Hand(unsigned(h[size_t(k)]));
+          for (int k = 0; k < 6; ++k)
+            s += eval.evaluate(board + omp::Hand(unsigned(h[size_t(2 * k)])) +
+                               omp::Hand(unsigned(h[size_t(2 * k + 1)])));
         }
-        const auto& o = hands[(d + 1) & mask];
-        for (int k = 0; k < 6; ++k) {
-          const gs::Card a = o[size_t(k)], b = o[size_t(k + 1)];
-          if (bm & (gs::card_bit(a) | gs::card_bit(b))) continue;
-          s += eval.evaluate(board + omp::Hand(unsigned(a)) + omp::Hand(unsigned(b)));
-        }
-      }
-      g_sink = g_sink + s;
-    });
-    std::printf("%-58s %8.2f ns\n", "OMPEval inline: board once, rank per seat (HU engine path)", t);
+        g_sink = g_sink + s;
+      });
+      std::printf("%-58s %8.2f ns\n", "OMPEval inline: board once, rank per seat (HU engine path)", t);
+    }
   }
 
   // ---- Waugh indices ----
