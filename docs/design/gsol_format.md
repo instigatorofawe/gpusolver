@@ -309,3 +309,107 @@ rejected. `api_gsol_quantize_u16` checks the rounding rule for k ≤ 8 (the gold
 turn round trip (every instance within one u16 step, root EVs within 1e-4 pot, navigation equal on the live
 and loaded solutions); the JobCore worker save hook followed by `solution_open`; tree / hands mismatch →
 `kFormat`; truncated and byte-flipped files → an error or a valid open, never a crash; canonical JSON vectors.
+
+## 8. gs.sol/2: blueprints and preflop solutions (MC0 addendum, contract; MC6 implements)
+
+Status: **contract, MC0 (2026-12-07); no writer or reader yet.** gs.sol/2 is the file of the MCCFR engines
+(docs/design/mccfr.md): N seats, a preflop-rooted gs.spot/2, preflop strategies per class and, for
+blueprints, abstracted postflop strategies per bucket. Whether heads-up postflop solutions move to it too
+(and gs.sol/1 goes away with gs.spot/1) is open: §8.6 gives the recommendation and its costs. The `nlhe_mccfr_stub`
+does not save (mccfr.md §9).
+
+### 8.1 Container and header
+
+The container is §2's unchanged (magic `GSSOL\0`, u32 `version` = **2**, header length, canonical JSON
+header, 64-byte aligned sections relative to `data_start`, codecs `raw` / `json` / `chunked` / `zstd`, §4.4
+chunk tables with the CRC-32 flag). Header keys (§3's, with these changes):
+
+| Key | Content |
+|---|---|
+| `schema` | `"gs.sol/2"` |
+| `game` | `"nlhe_preflop"` (preflop-rooted, flop roots are leaves) or `"nlhe_blueprint"` (with abstracted HU postflop); `"hu_postflop"` is reserved for §8.6 |
+| `seats` | N (2-10) |
+| `spot`, `spot_key` | the normalized gs.spot/2 and its version-3 key `3:<hex>` (spot_v2.md §7) |
+| `save_mode` | `full`, `standard`, `preflop_only` |
+| `rules_fingerprint` | `"sha256:<hex>"` of the canonical JSON of the normalized `spot.tree` (the bet abstraction) |
+| `abstraction` | blueprints: `{"id", "fingerprint": "sha256:<hex>", "file_hint"}` of the gs.abs/1 file (preflop_scope.md §5.4); a reader needs it only to expand bucket strategies to combos |
+| `provenance` | §3's plus `sampler` (`es`), `mode` (`hogwild` / `deterministic`), `seed`, `threads`, `batch`, `traversals_per_iteration`, `terminal_model`, the equity-table hashes, and `metrics` in explicit units (`avg_pos_regret_mbb`, `samples`, `ev_seat<s>` in mbb/hand; never `exploitability_pct`) |
+| `tree` | `{"fingerprint": "fnv1a64:<hex>" over the tree/v2 bytes, "nodes", "section": "tree/v2"}` |
+| `layout` | `{"classes": 169, "quant": "f32" or "u16", "buckets": {"flop": B, "turn": B, "river": B}}` |
+| `state` | Full only: `{"regret": "f32", "average": "f64", "t": MCCFR iterations, "round": n, "epoch": k, "mode", "seed", "batch"}` |
+
+### 8.2 Required sections
+
+**`tree/v2`** (raw): `u32 node_count`, `u32 seats` (N), `u32 record_size` (= 24 + 4N), then one record per
+node of the template tree in node-id order: the preflop tree in depth-first pre-order with children in
+action order (the order of `tools/mccfr/rules_tree.py`), then, for blueprints, each flop root's postflop
+template (§4.1's order within the root; turn and river chance nodes once). Record:
+
+| Off | Type | Field |
+|---|---|---|
+| 0 | u32 | parent (`0xFFFFFFFF` for the root) |
+| 4 | u8 | kind: 0 decision, 1 chance (a dealt flop with postflop below, or a turn / river), 2 fold terminal, 3 all-in showdown (k-way), 4 flop-root leaf (no postflop in this file or this spot) |
+| 5 | u8 | street (0 preflop … 3 river; a chance node: the street it ends) |
+| 6 | u8 | actor (decision) or the number of live seats (showdown, flop root); `0xFF` otherwise |
+| 7 | u8 | incoming action kind (§4.1's codes) |
+| 8 | u8 | number of children |
+| 9 | u8 | child index in the parent (`0xFF` root) |
+| 10 | u8 | flags: bit 0 all-in runout chance node, bit 1 cards per deal is 3 (a flop), bits 2-4 pot type at a flop root (0 limped, 1 srp, 2 3bp, 3 4bp, 4 5bp+) |
+| 11 | u8 | reserved 0 |
+| 12 | i32 | incoming amount: street bet-to for raise / all-in, else 0 |
+| 16 | i32 | pot after the incoming action (antes included) |
+| 20 | u32 | first infoset-action offset of a decision node in its strategy section, else 0 |
+| 24 | N × i32 | commitment of each seat since the hand began (blinds and bets; antes are in `spot`) |
+
+Node paths (node_paths.md §8) are rebuilt from kinds, amounts and the seat order; the reader checks the
+preflop part against the rule compiler's tree of `spot` (count, fingerprint) like §5 rule 5.
+
+**`strategy/preflop`** (chunked, §4.4 layout): per preflop decision node in node-id order, 169 classes in
+class-id order (hand_classes.hpp), `k − 1` values per class for actions `0 … k−2` (the last is the
+remainder). `layout.quant` `f32` (default, scope §3.6) or `u16` (§4.4's largest-remainder rule). No presence
+packing: every class is stored. Size for 6-max v1: (1,125 − 522) × 169 × 4 B = 0.41 MB.
+
+**`strategy/<street>/buckets`** (blueprints; chunked): per flop root in node-id order, per postflop decision
+node of that street in node-id order, per bucket `0 … B−1`, `k − 1` values. One record = one decision node
+(all its buckets). 6-max at B = 1,000: 83.2M actions × 4 B ≈ 0.33 GB.
+
+**`summary/root`** (json): `{"ev": [N values, mbb/hand], "iteration": rounds, "samples": n, "metrics": {...}}`.
+
+### 8.3 Optional sections
+
+| Name | Content |
+|---|---|
+| `summary/preflop` | json: per preflop decision node (at most all of them; 6-max 522): `path`, `actor`, `actions`, range `action_freq`, `seat_combos`, `action_ev` estimates. The library index (C11) and the browser's lists read it without touching strategy payloads |
+| `ev/preflop` | chunked: per preflop decision node and seat, 169 f32 EV estimates (Pio convention, nodeview.md §5) |
+| `state/regrets`, `state/averages` | Full only, chunked, zstd level 1, CRC-32: f32 regrets and f64 averages in store order (mccfr.md §5) |
+
+### 8.4 Save modes
+
+- `full`: everything; continues bit for bit in deterministic mode (V2: N + checkpoint + N = 2N), statistically
+  in Hogwild mode. Also the format of the autosave checkpoints (mccfr.md §8).
+- `standard`: no `state/*`.
+- `preflop_only` (MC6 adds `SaveMode::kPreflopOnly`): the preflop part of `tree/v2` with every flop root
+  written as kind 4, `strategy/preflop`, summaries; small (KB to MB) for charts and sharing.
+
+### 8.5 Reading rules
+
+§5's rules 1-4 with `version` 2 and `schema` `gs.sol/2`. A required section the reader does not know →
+`kFormat`. Continuing (`build_from_file`) needs `full`, the same `rules_fingerprint`, the same abstraction
+fingerprint (`kUnsupported` otherwise) and the same terminal model. Browsing postflop needs the gs.abs/1 file
+(`probe_solution` reports whether `file_hint` or the library holds it); without it, preflop browses and
+postflop nodes answer `kUnsupported` with the message "abstraction file not found".
+
+### 8.6 Heads-up postflop solutions: gs.sol/1 or gs.sol/2? (open, recommendation)
+
+The user decided that gs.spot/1 is deleted outright (preflop_scope.md §9.1 #8). Every gs.sol/1 header embeds
+a gs.spot/1 spot (§3), so after MC0b a gs.sol/1 file can only be read if a v1 spot parser survives somewhere.
+Options:
+
+| Option | What | Cost |
+|---|---|---|
+| A. HU keeps gs.sol/1 | v1 files keep their sections; the header's `spot` becomes gs.spot/2 | A v1 file whose `spot` changed meaning is a silent format change: old files fail, new files claim v1. Goldens regenerate anyway. Not recommended |
+| **B. One gs.sol/2 for every engine (recommended)** | HU solutions are gs.sol/2 with `game: "hu_postflop"` and §4's section set, encodings unchanged (`tree`, `hands`, `boards`, `strategy/<street>`, `summary/root`, every §4.6 section); `spot` is gs.spot/2; gs.sol/1 reading is deleted with gs.spot/1 | src/gsol writer and reader (version, schema string, spot handling; the sections are untouched): about 0.25 cycle. Regenerate `golden_river.isol`, `golden_turn.isol` and `tools/gsol_golden` (byte-exact tests keep their meaning). Probe, open and the Store index accept only v2; the index rebuilds (spot keys move to version 3 anyway). **Existing `.isol` files stop opening** (no converter, the same policy as #8); the user re-solves what he wants to keep |
+| C. Keep a hidden v1 reader | gs.sol/1 files open through an in-memory v1 → v2 spot conversion | Keeps the v1 spot parser alive, contradicting #8; about 0.25 cycle plus its tests |
+
+Recommendation: **B**, as package MC0c right after MC0b (or folded into it: one breaking change instead of
+two). Decision needed from the user (mc0.md "Open questions").

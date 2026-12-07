@@ -6,7 +6,7 @@ preflop tree of a preflop-rooted gs.spot/2 document (tree.kind "rules") and is t
 
   * the tree-count goldens of docs/design/preflop_scope.md section 2.3 (tests/fixtures/mccfr/tree_counts.json),
     which MC3's rule compiler and the nlhe_mccfr_stub must reproduce;
-  * the preflop node-path vectors (tests/fixtures/path/pushfold_N*.json, gs.pathvectors/2).
+  * the preflop node-path vectors (tests/fixtures/path/preflop/*.json, gs.pathvectors/2).
 
 Usage:
   rules_tree.py --check  tests/fixtures/mccfr/tree_counts.json     every golden case (CTest gpusolver_mccfr_tree_counts)

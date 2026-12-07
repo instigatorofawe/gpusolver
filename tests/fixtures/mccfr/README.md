@@ -1,0 +1,22 @@
+# MCCFR fixtures (MC0)
+
+| Path | Content | Checked by |
+|---|---|---|
+| `tree_counts.json` | gs.treecounts/1: four gs.spot/2 rule profiles (`pushfold`, `v1`, `v1_2sizes`, `alt`) and 22 cases (seat counts 2-10, stacks, antes, short stacks) with expected decision nodes, actions, fold terminals, all-in terminals by player count and flop roots by pot type; each case names its source (preflop_scope.md §2.3 or a semantics case of spot_v2.md §5) | `gpusolver_mccfr_tree_counts` (tools/mccfr/rules_tree.py), `api_mccfr_stub_tree_counts` (the stub's tree) |
+| `api/` | C7 seeds of the C1 types for an N-seat preflop engine, dumped from `nlhe_mccfr_fixtures` (the synthetic `nlhe_mccfr_stub`) on the default spot (6-max 100bb, `schemas/examples/v2/6max_100bb.ispot`) | `gpusolver_mccfr_fixtures_reproduce` (byte for byte) |
+
+`api/` files (strategies and values are synthetic; shapes and the tree are real):
+
+| File | C1 type | Content |
+|---|---|---|
+| `engines.json` | `EngineInfo` | `nlhe_mccfr` as MC6 will register it: N-seat capabilities, the metrics of mccfr.md §7, the options schema of mccfr.md §6 |
+| `progress_ready.json`, `progress_running.json`, `progress_finished.json` | `Progress` | after Build (tree log line with the golden counts), at round 40, finished at 200 rounds |
+| `nav_root.json` | `NavResult` | UTG's open decision, all fields, 6 seats with position roles |
+| `nav_F_F_F_R250.json` | `NavResult` | the SB facing the BTN's open (fold, call, 3-bet, all-in) |
+| `nav_F_F_F_F_C.json` | `NavResult` | the BB after the SB's limp (check or raise) |
+| `chance_F_F_F_R250_F_C.json` | `ChanceView` | a flop root: street flop, `cards_per_deal` 3, 52 dealt cards |
+| `line_F_F_F_R250_F_R1000_C.json` | `LineResult` | root to the flop root of a 3-bet pot, `taken` filled |
+| `nav_error_postflop.json` | `NavResult` | navigating past the flop root: `not_found`, "postflop is not part of this solution", `location` `DQsJh2h` |
+
+Regenerate after a change to the stub, the C1 JSON writer or the default spot (and review the diff):
+`./build/<preset>/dump_fixtures --mccfr tests/fixtures/mccfr/api`.

@@ -192,3 +192,40 @@ appears with rivers. `resolved` / `perm` are checked against the engine (§2). E
 
 Regenerate after a tree-semantics change (and review the diff):
 `python3 tools/path_vectors/make_path_vectors.py build/bench/tree_info tests/fixtures/path`.
+
+## 8. Preflop-rooted paths (MC0 addendum, gs.spot/2)
+
+Status: **contract, MC0 (2026-12-07)**; additive, the grammar of §1 is unchanged. Engines: `nlhe_mccfr`,
+`pushfold_exact`, `nlhe_mccfr_stub` (docs/design/mccfr.md), spots: preflop-rooted gs.spot/2
+(docs/design/spot_v2.md).
+
+- Seats are gs.spot/2's (postflop action order, the button last); the actor of each step follows from the
+  tree, so writers never emit `seat:`. Seat ids such as `UTG+1` already fit §1's `seat` production.
+- Steps: `F`, `X` (the BB's option), `C` (a limp, the SB completing, a call, an all-in call for less),
+  `R<to>`, `A<to>`. Never `B` preflop: the blinds are a bet. Amounts are **street bet-to in chip units with
+  the blinds counted and the antes not**; preflop profiles use bb = 100 chips, so `R250` is a raise to
+  2.5 bb and `A10000` an all-in for 100 bb.
+- A flop root is a chance node whose step deals the three flop cards in one `D` step (`DQsJh2h`, §1). Board
+  cards in preflop-rooted trees are never isomorphic-resolved at the flop: all 52 cards are `dealt` in
+  ChanceView (no hole cards are public). Turn and river follow as single-card `D` steps (blueprints, MC10).
+- In a solution without postflop, navigating past a flop root answers `kNotFound`, `location` = the `D`
+  step, message "postflop is not part of this solution" (fixture
+  `tests/fixtures/mccfr/api/nav_error_postflop.json`).
+- Pio form: none. `header.pio_id` is empty and `canonical_path` / `convert_path` of an `r:0:…` id answer
+  `kUnsupported` for preflop-rooted trees.
+- Examples (6-max 100bb, seats SB, BB, UTG, HJ, CO, BTN; the first actor is UTG): `F/F/F/R250` = UTG, HJ, CO
+  fold, BTN opens to 2.5 bb; `F/F/F/R250/F/R1000/C` = SB folds, BB 3-bets to 10 bb, BTN calls (a flop root,
+  pot type `3bp`); `F/F/F/F/C` = folded to the SB, which completes (limps).
+
+**Vectors (`tests/fixtures/path/preflop/<name>.json`, `gs.pathvectors/2`).** Written by
+`tools/mccfr/rules_tree.py --case-paths` from the golden cases of `tests/fixtures/mccfr/tree_counts.json`:
+`pushfold_2_10bb`, `pushfold_3_10bb`, `pushfold_6_10bb`, `v1_2_100bb`, `v1_3_short_bb`. Top level: `schema`,
+`name`, `spot` (the gs.spot/2 spot), `seats`, `positions`, `nodes`. One entry per node in depth-first order
+with children in action order: `path`, `kind` (`N` decision, `F` fold terminal, `S` all-in showdown, `D` flop
+root), `pot` (antes included), `committed` (per seat since the hand began, antes included), `stacks` (behind),
+`live` (0/1 per seat); decisions add `actor` and `actions` (tokens in order); flop roots add `pot_type`
+(`limped`, `srp`, `3bp`, `4bp`, `5bp+`). Checked by the CTest `gpusolver_mccfr_path_vectors` (the interpreter
+regenerates and compares) and C++ `api_mccfr_stub_path_vectors` (the stub's tree reproduces every node; the
+MC3 rule compiler must too). Regenerate after a semantics change (and review the diff):
+`python3 tools/mccfr/rules_tree.py --case-paths tests/fixtures/mccfr/tree_counts.json <case> > tests/fixtures/path/preflop/<case>.json`.
+These files live in their own directory so the HU tests that glob `tests/fixtures/path/*.json` never see them.
