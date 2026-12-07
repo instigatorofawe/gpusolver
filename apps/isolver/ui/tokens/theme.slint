@@ -24,15 +24,6 @@ export component ThemeSync {
     changed scheme => { Palette.color-scheme = root.scheme; }
     width: 0;
     height: 0;
-    // A window's own `init` runs after its children's: a not yet migrated window that still sets its scheme
-    // there would win over a ThemeSync placed in a migrated child component. Applied once more after start.
-    Timer {
-        interval: 1ms;
-        triggered => {
-            Palette.color-scheme = root.scheme;
-            self.running = false;
-        }
-    }
 }
 
 export global Surface {

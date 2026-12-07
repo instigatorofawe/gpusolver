@@ -103,6 +103,7 @@ struct State {
   fs::path file;
   std::string detail;
   bool ok = false;
+  bool was_dark = false;  // the theme before the L3 screenshots (restored after the last pair)
   std::string saved_range;
   bool gone_reported = false;
   bool range_invalid_refused = false;
@@ -183,7 +184,9 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   };
   auto unfocus = [st] { st->T->window()->invoke_focus_tree_tab(); };
   // L3 screenshots of the tab in both themes: the light one now, the dark one in the next step (the std
-  // widgets follow the theme from a change handler, after this step).
+  // widgets follow the theme from a change handler, after this step). The window is switched to Light before
+  // the first pair (the default is Dark until L4, settings.hpp kDefaultUiTheme) and stays Light between the
+  // pairs; the theme it had before is restored after the last pair.
   auto theme = [st](bool dark) {
     st->T->window()->global<ThemeState>().set_id(dark ? ThemeId::Dark : ThemeId::Light);
   };
@@ -995,6 +998,13 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
            "Max iterations 1000000 and Accuracy 0 typed -> the next Go's targets (" + std::to_string(t.max_iterations) +
                " it, " + std::to_string(t.target_metric) + "% pot); the accuracy stop's checkbox " +
                (acc_off ? "off" : "still on"));
+    st->was_dark = st->T->window()->global<ThemeState>().get_id() == ThemeId::Dark;
+    theme(false);
+    return true;
+  });
+  add("l3-shot-empty-light", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;  // the std widgets' colour animations after the theme switch settle
     shot_light("l3_tree_empty");
     return true;
   });
@@ -1148,6 +1158,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     if (waited() < 2) return false;
     shot_dark("l3_tree_finished");
+    theme(st->was_dark);
     type_into(kPotField, "60", true);
     unfocus();
     return true;

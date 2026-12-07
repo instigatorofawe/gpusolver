@@ -17,7 +17,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { InfoRow, SparkData } from "types.slint";
 import {
-    ThemeSync, Surface, Ink, Border, Accent, Status, Space, Radius, Stroke, Size, Type, Opacity,
+    Surface, Ink, Border, Accent, Status, Space, Radius, Stroke, Size, Type, Opacity,
     Body, Caption, Emphasis, PanelHeader, Title, Tone, ButtonVariant
 } from "tokens/tokens.slint";
 import { Sparkline } from "components/sparkline.slint";
@@ -271,8 +271,6 @@ export component TreeTab inherits Rectangle {
 
     private property <bool> more-open;
     private property <bool> details-open;
-
-    ThemeSync {}
 
     HorizontalLayout {
         padding: Space.md;
