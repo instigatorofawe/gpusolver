@@ -17,7 +17,7 @@ MC2 (poker core) and MC3 (rule compiler); it uses neither. Pruning is not here (
 | Hogwild + deterministic mode (C8 as amended) | Hogwild: relaxed atomic loads/stores on shared tables, bitwise at one thread. Deterministic: batch-synchronous with per-worker delta logs merged in iteration order, partitioned by address over the workers: bitwise identical for 1, 2, 3, 8 threads, and identical on macOS arm64 and Linux x86-64 | `trainer.hpp` |
 | Checkpoint state | `TrainerState` (t + options) plus the two tables; `restore` checks the options and replays W and the epoch from t; N rounds + checkpoint + N rounds = 2N bit for bit (deterministic at any thread count, Hogwild at one thread) | `trainer.hpp`, `store.hpp` |
 | Kuhn and Leduc with exact exploitability | `KuhnGame(N)` (N ≥ 2), `LeducGame`; `evaluate_exact`: values, best responses and NashConv of any profile for any player count by a vector walk over the enumerated deals | `include/gpusolver/mccfr/{test_games,exact}.hpp`, `src/mccfr/test_games.cpp` |
-| Tests | `gs_mccfr_tests` (20 cases, links gs_mccfr only), `gs_core_header_check_gs_mccfr` (the core includes only gs_platform headers and its own) | `tests/mccfr/` |
+| Tests | `gs_mccfr_tests` (20 cases, 22 after the fix round; links gs_mccfr only), `gs_core_header_check_gs_mccfr` (the core includes only gs_platform headers and its own) | `tests/mccfr/` |
 
 The library is **`gs_mccfr`** (static, `cmake/GsMccfr.cmake`), on `gs_platform` only (ThreadPool, Arena): no
 cards, no seats, no streets. The NLHE game (MC6) will be one `Game` among others.
@@ -57,7 +57,9 @@ template <class G> concept Game = requires(...) {
   chance node with a child per rank; a flop root in a bucketed blueprint is a chance node with one child.
 * `Deal&` is mutable so a game can cache lazily computed data (7-card ranks, bucket lookups) per deal.
 * `PublicTree::validate` checks the shape (one parent per node, everything reachable from the root, actors,
-  action counts up to 32, classes, exited bits); the trainer also checks that pass nodes form a prefix.
+  action counts up to 32, classes, exited bits that persist toward the leaves); the trainer also checks that
+  pass nodes form a prefix and that every SWA node is reached by another player's traversal. Debug builds
+  assert the game's class and chance-child ranges.
 
 ### 2.2 The store (`store.hpp`)
 
@@ -87,6 +89,8 @@ template <Game G> class Trainer {
   std::vector<double> avg_pos_regret();             // per player, game units per hand (mccfr.md §7 before mbb)
   TrainerStats stats();                             // traversals, node / decision / pass visits
   TrainerState state(); void restore(state, regrets, averages);
+  void set_pool(ThreadPool&);                       // between rounds (fix round, §8)
+  uint64_t swa_multiparty_nodes();                  // SWA nodes weighted by a third player's reach (§8)
 };
 ```
 
@@ -191,10 +195,14 @@ Observations:
 * **Per visit**, one thread: 9-16 ns on cache-resident preflop tables, 27-38 ns on 0.2-1 GB tables (the scope
   measured 138-217 ns for *dependent* random visits; a traversal's visits are mostly independent and
   partly sequential, and preflop infosets are hot).
-* **Scaling** from one thread to all hardware threads, NLHE games: 10-18× on the box (8 cores + SMT; SMT
-  helps the memory-bound blueprint runs most: 6-max B = 1,000 goes from 6.7e5 at 8 threads to 1.6e6 at 16),
-  6-13× on the Mac (12 cores, 4 of them efficiency cores). Tiny games scale badly in Hogwild (Kuhn 0.7-2.4×,
-  Leduc 1.7-5.6×): every thread writes the same few cache lines.
+* **Scaling** from one thread to all hardware threads, NLHE games, **per visit** (threads × ns per visit at one
+  thread / ns per visit per thread at N threads, pass visits included): 9-14× on the box (8 cores + SMT;
+  6-max B = 1,000: 14×) and 6-10× on the Mac (12 cores, 4 of them efficiency cores; 6-max B = 1,000: 9×).
+  Ratios of iterations/s are larger on the blueprints (box 11-18×, Mac 9-13×) but mix the speedup with
+  training progress: the runs with more threads train further during the warm-up and need fewer visits per
+  iteration (6-max B = 1,000 on the box: 250 at one thread, 193 at 16). SMT helps the memory-bound blueprint
+  runs most (6-max B = 1,000: 6.7e5 iterations/s at 8 threads, 1.6e6 at 16). Tiny games scale badly in
+  Hogwild (Kuhn 0.7-2.4×, Leduc 1.7-5.6×): every thread writes the same few cache lines.
 * **Visits per iteration** in the short runs: 6-max preflop 66-70 (the scope's 70), 9-max 134-147, 6-max
   blueprint 193-252 (scope: 360-560). They fall as the run goes on and the strategies sharpen (fewer
   multi-way continuations); §3.4 has a long run.
@@ -268,7 +276,7 @@ counts per target stay estimates until MC6/MC10 runs.
 
 | Check | Result |
 |---|---|
-| `gs_mccfr_tests` (20 cases, 0.7 s on the Mac) | Philox KATs and stream layout; store layout, export/import, tree validation, option alignment; Kuhn (2p, 3p) and Leduc trees (Leduc: 96 decision nodes, 288 infosets) and exact evaluator; convergence: Kuhn 2p NashConv < 0.01 at 3e5 iterations with SWA and with the pass, Kuhn 3p < 0.02, Leduc < 0.1 at 5e5 (measured 0.0025 / 0.0031, 0.0092, 0.033); discount weight W = T·K/2; deterministic mode identical at 1, 2, 3 and 8 threads (SWA and pass); Hogwild one-thread reproducibility and multi-thread convergence; checkpoint resume bit for bit; the pass-prefix rule; pinned deterministic hashes for Kuhn 3p and Leduc |
+| `gs_mccfr_tests` (20 cases, 0.7 s on the Mac; 22 after the fix round, §8) | Philox KATs and stream layout; store layout, export/import, tree validation, option alignment; Kuhn (2p, 3p) and Leduc trees (Leduc: 96 decision nodes, 288 infosets) and exact evaluator; convergence: Kuhn 2p NashConv < 0.01 at 3e5 iterations with SWA and with the pass, Kuhn 3p < 0.02, Leduc < 0.1 at 5e5 (measured 0.0025 / 0.0031, 0.0092, 0.035); discount weight W = T·K/2; deterministic mode identical at 1, 2, 3 and 8 threads (SWA and pass); Hogwild one-thread reproducibility and multi-thread convergence; checkpoint resume bit for bit; the pass-prefix rule; pinned deterministic hashes for Kuhn 3p and Leduc |
 | `mccfr_bench_smoke` | builds the 3-handed benchmark game (its zero-sum self-check runs) and trains 0.2 s |
 | `gs_core_header_check_gs_mccfr` | gs_mccfr headers and sources include only gs_platform headers and their own |
 | macOS, full CTest (`macos` preset, Metal, `-j3` build) | 45 tests: 43 passed, the 2 schema-validation tests skipped as on main; build without new warnings |
@@ -301,9 +309,74 @@ counts per target stay estimates until MC6/MC10 runs.
 * **MC2:** nothing shared. When MC2 merges, the benchmark game can switch to `hand_eval` / the N-seat showdown
   / the Waugh indexer (then the indexer's cost is in the numbers).
 * **MC6:** map `TrainerState` and `Store::export_*` to gs.sol/2's `state` header and `state/*` sections;
-  `avg_pos_regret_mbb` = 1000 / bb × mean of `Trainer::avg_pos_regret()`; `samples` = `stats().traversals`;
+  `avg_pos_regret_mbb` = 1000 / bb × mean of `Trainer::avg_pos_regret()`; `samples` = `iteration() ×
+  num_players()` (exact: one traversal per player per MCCFR iteration; not `stats().traversals`, whose worker
+  counters are not part of `TrainerState` and restart at 0 after `build_from_file`);
   the options schema (the stub's `kOptionsSchema` says P is a multiple of T, "default 1 round") follows
   open question 1 (the C7 fixture regenerates then). The sampler for weighted ranges (rejection, mccfr.md
-  §2.2) belongs to the NLHE game.
+  §2.2) belongs to the NLHE game. More for MC6:
+  * **Node order.** Store order (the `state/*` sections) is the order of `PublicTree::nodes`. It equals gs.sol/2
+    tree/v2 order only if the NLHE game numbers its nodes that way (every preflop node first, then each flop
+    root's postflop subtree). The benchmark game does not: `add_preflop` in `bench/mccfr_bench_nlhe.cpp` adds
+    a flop root's postflop subtree inside the preflop depth-first walk.
+  * **Memory estimate (D34).** The stub's estimate is 12 B per infoset-action (2,281,500 B for 6-max
+    preflop-only); `StoreLayout` pads 4 B per infoset with an odd action count. `estimate()` must report
+    `StoreLayout::of(tree).bytes` (6-max preflop-only 2.29 MB, blueprint B = 1,000 1,037 MB), and the
+    fixtures that pin the stub's number regenerate.
+  * **Threads.** `Trainer::set_pool` moves a trainer to a new pool between rounds (mccfr.md §8); no table
+    export and import.
+  * **Floating point.** gs_mccfr carries `-ffp-contract=off` as a PUBLIC compile option, so every target that
+    links it compiles without contraction (deterministic hashes equal on arm64 and x86-64 also for the game's
+    utilities). Keep the NLHE game in a library of its own: a library that also compiles HU-engine sources
+    and links gs_mccfr would change the HU engine's code generation.
+  * **Averaging.** Log `Trainer::swa_multiparty_nodes()` at build: the SWA nodes whose average weight includes
+    a third player's reach (every 6-max postflop node after folds; scope §3.5 accepts the bias for v1). A
+    tree in which an SWA node has no other player in is refused; use the pass there.
+* **Names (MC3):** MC3 defines `gs::mccfr::rules::NodeKind` (kDecision, kFold, kShowdown, kFlopRoot) beside
+  MC4's `gs::mccfr::NodeKind` (kDecision, kChance, kTerminal). Legal, but inside `gs::mccfr::rules` the
+  unqualified name means MC3's: the MC6 code that turns a rules tree into a `PublicTree` should write
+  `rules::NodeKind` and `mccfr::NodeKind` in full. Not renamed here (each package stays in its own files).
+* **Expected conflicts** (trial merges with `git merge-tree`, 2026-12-07): into main `8b2b7e9`, none. With MC3
+  (`27fba49`): `docs/design/preflop_scope.md` (status line and the §8 rows: keep both packages' entries).
+  With MC2 (`fedfb1b`): the same file and `bench/CMakeLists.txt` (both append a block at the end: keep both).
 * **preflop_scope.md:** on merge, change "on branch `mc/mc4-mccfr-core`, pending merge" to "done" (status line
   and the §8 MC4 row).
+
+## 8. Fix round (review of 2026-12-07)
+
+The review found no blockers or majors; it confirmed the exact evaluator against an independent brute force,
+the Philox vectors, deterministic mode (Kuhn 5p and 10p, 10-seat NLHE, 1e8-iteration push/fold), checkpoint
+resume and the performance table. What changed:
+
+| # | Finding | Done |
+|---|---|---|
+| 1 | Hogwild is not "the same distribution at any thread count" on tiny tables (Leduc, 16 threads: mean NashConv 0.042 against 0.034 at one thread, 5 seeds); the test's bound (< 0.15) could not see it | Fixed. The test runs four seeds at one thread and at min(8, hardware) threads and requires the multi-thread mean below 1.5× the one-thread mean (measured: Mac 8 threads 1.00× and 1.07× in two runs, box 8 threads 1.06×; Hogwild runs differ run to run). mccfr.md §4 and the trainer header say that lost updates cost convergence on small, heavily shared tables, one more reason for deterministic mode there |
+| 2 | SWA's weight includes other players' reach | Fixed, with a correction: the factor is the reach of every player other than the actor and the traverser **who chose on the way to the node**, not only those still in. So SWA is exact in two-player games, and approximate both at 3-way nodes and at postflop nodes after multiway preflop folds (the folders' fold probabilities enter the weight; scope §3.5 already says this and accepts it for v1). `AverageKind::kSwa` documents it; `Trainer::swa_multiparty_nodes()` counts such SWA nodes (Kuhn 3p: 11 of 12 decision nodes; HU blueprint 0; 6-max blueprint B = 1,000: 32,324, every postflop decision node); `mccfr_bench` prints the count. Not made an error: that would refuse the v1 design |
+| 3 | Merge note `samples = stats().traversals` breaks after a resume | Fixed: `samples` = `iteration() × num_players()` (§7) |
+| 4 | Thread count fixed at construction | Fixed: `Trainer::set_pool(ThreadPool&)` rebinds between rounds; test: deterministic run moved 3 → 1 → 2 threads is bitwise the 2-thread run |
+| 5 | Determinism covers only the trainer's arithmetic; GCC warns about the Clang pragmas | Fixed: `-ffp-contract=off` is a PUBLIC compile option of `gs_mccfr` (C++ and Objective-C++ only), so game code compiled by any consumer is covered; the HU engine does not link gs_mccfr and its flags are unchanged (checked in compile_commands). The pragmas sit behind `GS_MCCFR_FP_CONTRACT_OFF`, empty except under Clang: `g++-14 -Wall -Wextra -Wpedantic` checks the trainer and its tests without a warning. (The project itself requires Clang ≥ 17, so GCC is a portability check only.) Pinned hashes unchanged |
+| 6 | The scaling claim mixed speedup with training progress | Fixed: §3.3 gives the scaling per visit (box 9-14×, Mac 6-10×) and explains why iterations/s ratios are larger |
+| 7 | An SWA node whose actor is the only player in (any node of a one-player game) is never averaged | Fixed: the trainer refuses it ("never averaged; use the average pass"); a one-player game trains under `kAllPass` (test) |
+| 8 | Leduc NashConv 0.033 in §5 | Fixed: 0.035 (the test prints 0.0346) |
+| 9 | mccfr.md §4 stated "P need not be a multiple of T" as fact | Fixed: §3, §4 and the alignment rule mark it as an MC4 proposal pending §6 open question 1 |
+| 10 | No range checks on the game's functions; exited bits could clear | Fixed: debug asserts on `infoset_class` < num_classes and `chance_child` < num_children in the traversal and the pass (the test suite passes in a Debug build on the box); `validate` refuses a child that clears an exited bit |
+| 11 | Store order vs gs.sol/2 order | Merge note for MC6 (§7) |
+| 12 | Memory estimate vs `StoreLayout` padding | Merge note for MC6 (§7); mccfr.md §5 notes the padding |
+| 13 | `rules::NodeKind` (MC3) beside `mccfr::NodeKind` | Merge note (§7); not renamed: each package keeps to its own files |
+| 14 | MC3 merge conflict in preflop_scope.md | Merge note with the trial merges (§7); MC2 also conflicts in `bench/CMakeLists.txt` |
+
+**Verification after the fixes.**
+
+* `gs_mccfr_tests`: 22 cases (new: `mccfr_set_pool_between_rounds`, `mccfr_swa_reach_checks`; extended:
+  tree validation, the Hogwild test), pass on the Mac and on the box (Release and a Debug build with asserts).
+  The pinned deterministic hashes (Kuhn 3p `301abf3779d15bfb`, Leduc `c9a79b38ccbc836d`) did not move.
+  Kuhn 2p value −0.0555, Leduc value −0.0874 and NashConv 0.0346, Kuhn 3p NashConv 0.0092, as before.
+* macOS full CTest (`macos` preset, `-j3` build): 45 tests, 43 passed, the 2 schema-validation tests skipped
+  as on main; the only build warning is the existing duplicate-library note of the linker.
+* Linux box full CTest (`linux-clang-cuda` build, `-j6`): 46 tests, 44 passed incl. `gpusolver_cuda_tests`
+  (RTX 5070 idle beforehand: 0%, 108 MiB), the same 2 skipped; no compiler warnings.
+* Benchmarks the fixes could move (the compile flag reaches the benchmark game's code; the pool is now a
+  pointer): box, one run each, Hogwild, P = 16, the busiest other process at 0.2% CPU before each run. 6-max
+  B = 1,000, 16 threads: 1.68e6 iterations/s (before: 1.61e6; load 0.9 before); 6-max preflop-only, 16
+  threads: 5.60e6 (5.6e6; load 3.3 before, from the previous run); 6-max B = 1,000, 1 thread: 8.88e4 (8.9e4;
+  load 5.2 before, the previous runs' tail on a 16-thread box). No change beyond run-to-run noise.
