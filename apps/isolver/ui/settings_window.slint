@@ -118,7 +118,7 @@ export component SettingsWindow inherits AppWindowBase {
                     label: "Browser layout";
                     enabled: false;
                     Tip {
-                        tip: "The Browser has one layout today (Large). Auto and Small come with the adaptive layouts (U8).";
+                        tip: "The Browser has one layout today (Large). Auto and Small come with the adaptive layouts in v0.2.";
                         ComboBox { model: ["Auto", "Large", "Small"]; current-index <=> layout-index; enabled: false; }
                     }
                 }
@@ -157,7 +157,7 @@ export component SettingsWindow inherits AppWindowBase {
                     ComboBox { model: ["Range height", "Full cell"]; current-index <=> fill-index; selected => { root.apply(); } }
                 }
                 Row {
-                    label: "EV and equity maps";
+                    label: "EV, equity and range maps";
                     ComboBox { model: ["Standard", "Red–green"]; current-index <=> heat-index; selected => { root.apply(); } }
                 }
                 Row {

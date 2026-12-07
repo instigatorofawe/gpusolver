@@ -966,7 +966,7 @@ void Gate::build_steps() {
     app.show_settings(0);
     return true;
   });
-  // The new Settings controls (Appearance: EV and equity maps, Cards; Files: the save modes) reach the
+  // The new Settings controls (Appearance: EV, equity and range maps, Cards; Files: the save modes) reach the
   // stored settings; the browser layout row is the U8 placeholder (Large, disabled).
   add("l4-settings-controls", [this] {
     auto* s = app.settings_window();
@@ -987,7 +987,7 @@ void Gate::build_steps() {
                       saved.appearance.four_colour_deck != before.appearance.four_colour_deck;
     record("l4-settings-controls", layout && modes && heat && deck,
            std::string("Appearance: browser layout ") + (layout ? "Large (U8 placeholder)" : "NOT Large") +
-               "; EV and equity maps -> Red–green " + (heat ? "stored" : "NOT stored") + "; Cards -> " +
+               "; EV, equity and range maps -> Red–green " + (heat ? "stored" : "NOT stored") + "; Cards -> " +
                (deck ? "the other deck, stored" : "NOT stored") + "; Files: default save mode lists " +
                std::to_string(names->row_count()) + " modes (" + (modes ? "Pio names in brackets" : "WRONG names") + ")");
     app.set_settings(before);

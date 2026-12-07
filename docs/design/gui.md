@@ -1043,7 +1043,7 @@ Formatting: chips 2 decimals for EV, 1 for amounts; percentages 1 decimal; one s
 
 **Settings** (Pio's grouping [Pio S12]; as built in L4, ui_l4.md): *Appearance* opens with the theme
 (Light / Dark), then the browser layout (Auto / Large / Small: shown, disabled at Large until U8), then the
-colours: action colours with their swatches, size shading, band order, cell fill, EV and equity maps (Standard
+colours: action colours with their swatches, size shading, band order, cell fill, EV, equity and range maps (Standard
 / Red–green), cards (two- or four-colour deck); per-size overrides stay in the settings file. *Data
 presentation* (units, combo tiles refresh on hover / click, node id form, folded hands; v0.2: frequency mode,
 line memory, auto-refresh while solving); *Solver* (backend, profile, threads, accuracy, max iterations,
