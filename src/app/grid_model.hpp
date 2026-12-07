@@ -65,8 +65,9 @@ struct GridOptions {
 
 struct GridModel {
   std::vector<GridCell> cells;  // 169, grid order (empty = no node)
+  int columns = 0;              // cells per row (the NLHE class matrix: kGridSize); 0 = no node
   std::vector<GridBand> bands;  // flattened, grouped by cell in grid order
-  std::vector<ActionChip> actions;
+  std::vector<ActionChip> actions;  // the actor's, whichever seat the grid shows (empty: no decision)
   int seat = -1;             // the seat shown
   bool actor_shown = false;  // the shown seat acts here (strategy bands exist)
   uint32_t iteration = 0;

@@ -138,11 +138,18 @@ TEST(app_grid_model_value_modes) {
   for (const auto& c : ev.cells) with_value += c.state == CellState::kInRange && !c.corner.empty();
   CHECK(with_value > 0);
   o.mode = ViewMode::kStrategy;
-  o.seat = 1 - nav.node.header.actor;  // the other seat: range only, no bands, no chips
+  o.seat = 1 - nav.node.header.actor;  // the other seat: range only, no bands
   const GridModel other = build_grid(nav.node, o);
   CHECK(!other.actor_shown);
   CHECK(other.bands.empty());
-  CHECK(other.actions.empty());
+  // The action boxes stay the actor's: the same chips as with the actor shown.
+  o.seat = -1;
+  const GridModel own = build_grid(nav.node, o);
+  CHECK(own.actor_shown && !own.actions.empty());
+  CHECK_EQ(other.actions.size(), own.actions.size());
+  for (size_t i = 0; i < own.actions.size() && i < other.actions.size(); ++i)
+    CHECK(other.actions[i].action == own.actions[i].action && other.actions[i].label == own.actions[i].label &&
+          other.actions[i].freq == own.actions[i].freq && other.actions[i].combos == own.actions[i].combos);
 }
 
 TEST(app_view_state_codec) {

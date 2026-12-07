@@ -168,15 +168,20 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     if (o.mode == ViewMode::kStrategyEv && a.ev) c.corner = o.format.ev(*a.ev, pot);
   }
 
-  if (g.actor_shown) {
+  // The node's actions (the action boxes, the number keys' order) are the actor's whichever seat the grid
+  // shows: Pio keeps them on screen in every data view.
+  const int actor = node.header.actor;
+  if (actor >= 0 && actor < nseats && !actions.empty() &&
+      node.strategy.size() == actions.size() * size_t(kNumCombos)) {
+    const RangeSummary asum = actor == seat ? sum : range_summary(node, actor);
     for (const int ai : order) {
       ActionChip chip;
       chip.action = ai;
       chip.label = action_label(actions[size_t(ai)], pot, o.format);
       chip.color = colors[size_t(ai)];
-      chip.freq = ai < int(sum.action_freq.size()) ? sum.action_freq[size_t(ai)] : 0;
-      chip.combos = ai < int(sum.action_combos.size()) ? sum.action_combos[size_t(ai)] : 0;
-      if (ai < int(sum.action_ev.size())) chip.ev = sum.action_ev[size_t(ai)];
+      chip.freq = ai < int(asum.action_freq.size()) ? asum.action_freq[size_t(ai)] : 0;
+      chip.combos = ai < int(asum.action_combos.size()) ? asum.action_combos[size_t(ai)] : 0;
+      if (ai < int(asum.action_ev.size())) chip.ev = asum.action_ev[size_t(ai)];
       g.actions.push_back(std::move(chip));
     }
   }

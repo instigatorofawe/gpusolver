@@ -933,10 +933,12 @@ void Gate::build_steps() {
     const std::string name = s->node().seats[size_t(u4b_other)].role;
     record("u4b-grid-player", saw("command:view.data:range:" + std::to_string(seat_index)) && range && range->checked &&
                                   A->browser().view().mode == gs::app::ViewMode::kRange && s->grid.seat == seat_index &&
-                                  seat && seat->shown && std::string(v.get_heading()).find(name) == 0,
+                                  seat && seat->shown && std::string(v.get_heading()).find(name) == 0 &&
+                                  v.get_actions()->row_count() == s->node().header.actions.size(),
            "click on " + name + "'s Range data button -> view.data:range, the grid shows seat " +
                std::to_string(seat_index) + " ('" + std::string(v.get_heading()).substr(0, 40) +
-               "'), the values table marks it");
+               "'), the values table marks it, the action boxes keep the actor's " +
+               std::to_string(v.get_actions()->row_count()) + " actions");
     shot(win(A), "u4b_range_view.png");
     const auto p = probe(views_slot::kStrategy0);  // Strategy: back to the actor
     click(win(A), p.cx(), p.cy());
