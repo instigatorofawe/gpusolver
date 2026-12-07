@@ -1,6 +1,7 @@
 // dump_fixtures: runs a spot through gs::api and writes the C7 fixtures (tests/fixtures/api) as JSON, with
 // the v0.2 seeds of W1 (category_defs.json, v02_*.json; gui_contracts.md §4.8).
 //   dump_fixtures [--composed] <out_dir> [engine_id]
+//   dump_fixtures --mccfr <out_dir>      MC0: the nlhe_mccfr_stub seeds (tests/fixtures/mccfr/api, mccfr.md §9)
 // W0 runs it against the synthetic stub backend (src/api/stub); E5 runs it against the real engine and
 // commits the output in place of the seeds. File list and JSON form: tests/fixtures/api/README.md.
 // Reproducible: the default engine id "hu_postflop_fixtures" is the stub with fixed 10-iteration batches and
@@ -13,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include "api/stub/mccfr_stub.hpp"  // the stub's EngineInfo (not listed by engines() before MC6)
 #include "api_json.hpp"
 #include "compose_v02.hpp"
 #include "gpusolver/api/engine.hpp"
@@ -34,6 +36,59 @@ Progress wait_for(Job& j, JobState s) {
   }
   return j.progress(0);
 }
+
+// MC0: the N-seat preflop seeds on the 6-max 100bb default spot of nlhe_mccfr_fixtures (seats SB BB UTG HJ CO BTN;
+// UTG acts first; bb = 100 chips). Same reproducibility rules as the HU dump (fixed batches, simulated time).
+int dump_mccfr(const std::string& dir) {
+  Status st;
+  Job* job = job_create("nlhe_mccfr_fixtures", st);
+  if (!job) {
+    std::fprintf(stderr, "job_create: %s\n", st.message.c_str());
+    return 1;
+  }
+  write(dir, "engines.json", json::to_json(gs::api::stub::mccfr_stub_engine_info()));
+  job->build("", {"nlhe_mccfr_fixtures", 0, Performance::kBalanced, R"({"mode":"deterministic","seed":1})"});
+  Progress ready = wait_for(*job, JobState::kReady);
+  if (ready.state != JobState::kReady) {
+    std::fprintf(stderr, "dump_fixtures: build failed: %s\n", ready.error.message.c_str());
+    return 1;
+  }
+  write(dir, "progress_ready.json", json::to_json(ready));
+  Solution* sol = job->solution();
+  Targets t;
+  t.target_metric = 0;  // the stub's primary metric never reaches 0: stop on max_iterations
+  t.max_iterations = 200;
+  job->go(t);
+  constexpr uint32_t kRunningAt = 40;
+  Progress running = job->progress(0);
+  for (int i = 0; i < 200000 && running.iteration < kRunningAt; ++i) {
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    running = job->progress(0);
+  }
+  if (running.iteration != kRunningAt || running.state != JobState::kRunning) {
+    std::fprintf(stderr, "dump_fixtures: missed the running snapshot (iteration %u, want %u); rerun\n",
+                 running.iteration, kRunningAt);
+    return 1;
+  }
+  write(dir, "progress_running.json", json::to_json(running));
+  write(dir, "progress_finished.json", json::to_json(wait_for(*job, JobState::kFinished)));
+  NodeQuery q;
+  q.fields = kStrategy | kReach | kValues | kActionValues | kEquity;
+  q.path = "-";  // UTG opens or folds
+  write(dir, "nav_root.json", json::to_json(sol->navigate(q)));
+  q.fields = kStrategy | kReach;
+  q.path = "F/F/F/R250";  // SB facing the BTN open: fold, call, 3-bet 4x, all-in
+  write(dir, "nav_F_F_F_R250.json", json::to_json(sol->navigate(q)));
+  q.path = "F/F/F/F/C";  // BB facing the SB limp: check or raise 4x
+  write(dir, "nav_F_F_F_F_C.json", json::to_json(sol->navigate(q)));
+  write(dir, "chance_F_F_F_R250_F_C.json", json::to_json(sol->chance("F/F/F/R250/F/C")));  // the SRP flop root
+  write(dir, "line_F_F_F_R250_F_R1000_C.json", json::to_json(sol->line("F/F/F/R250/F/R1000/C")));
+  q.path = "F/F/F/R250/F/C/DQsJh2h";  // past the flop root: postflop is not part of a preflop solution
+  write(dir, "nav_error_postflop.json", json::to_json(sol->navigate(q)));
+  gs_api_solution_release(sol);
+  gs_api_job_release(job);
+  return 0;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -41,6 +96,7 @@ int main(int argc, char** argv) {
   std::vector<std::string> args;
   for (int i = 1; i < argc; ++i) {
     if (std::string(argv[i]) == "--composed") composed = true;
+    else if (std::string(argv[i]) == "--mccfr" && i + 1 < argc) return dump_mccfr(argv[i + 1]);
     else args.emplace_back(argv[i]);
   }
   if (args.empty()) {
