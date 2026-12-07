@@ -89,9 +89,16 @@ TEST(app_workspace_build_go_browse) {
   CHECK(w.is_on("view.units.pct"));
   CHECK(w.perform("view.units.bb").ok());
   CHECK(w.is_on("view.units.bb"));
-  CHECK(w.perform("view.grid.ip").ok());
-  CHECK(w.is_on("view.grid.ip") && !w.is_on("view.grid.actor"));
-  CHECK(w.perform("view.mode.ev").ok() && w.is_on("view.mode.ev"));
+  // L2: the data buttons pick the seat; View ▸ Grid Player and ⌥⌘G wait for U8's double grid.
+  CHECK(!w.can("view.grid.ip") && !w.can("view.grid_player") && !w.perform("view.grid.ip").ok());
+  CHECK(w.perform("view.data:range:1").ok());
+  CHECK(w.is_on("view.data:range:1") && w.is_on("view.mode.range") && !w.is_on("view.data:range:0"));
+  // Strategy (menu or button) brings the grid back to the actor; both agree on what is checked.
+  CHECK(w.perform("view.mode.strategy").ok());
+  CHECK(w.browser().view().grid.kind == GridSelection::Kind::kActor);
+  CHECK(w.is_on("view.mode.strategy") && w.is_on("view.data:strategy"));
+  CHECK(w.perform("view.data:range:1").ok());
+  CHECK(w.perform("view.mode.ev").ok() && w.is_on("view.mode.ev") && w.is_on("view.data:ev:1"));
   CHECK(w.browser().go_to_input("r:0:c"));
   CHECK(run_until(w, h.ui, 10, [&](const auto&) { return !w.browser().loading(); }));
   CHECK(w.browser().path() == "X");

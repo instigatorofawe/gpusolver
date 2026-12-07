@@ -53,7 +53,7 @@ Screenshots, logs and the side-by-side with the wireframe are in the session scr
   - the NODE and VIEW columns
   - the log dock and the window's bottom log pane. Solver ▸ Show Log is now a plain command that switches to the tree-building tab.
   - the units, frequency and folded-hands on-screen controls. They live on in View ▸ Units (Space), View ▸ Frequencies and View ▸ Show Folded Hands.
-  - the grid-player segment. The seat rows of the data buttons replace it, and ⌥⌘G and View ▸ Grid Player stay.
+  - the grid-player segment. The seat rows of the data buttons replace it. View ▸ Grid Player and ⌥⌘G stay in the menu, disabled, until U8 drops the submenu and gives ⌥⌘G to Double Grid (D44); see §9.
   - the back and forward buttons
   - The panels menu reads Graph, Combo Tiles, and Range Explorer and Combos.
 - **Defaults flipped** (`src/app/settings.*`, schema 4): Warm, Red–green and the four-colour deck. The v3→v4 migration drops stored `classic`, `standard` and `four_colour_deck: false`. Earlier builds wrote those values on every save, so they were never real choices. The Range view's legend uses the yellow range ramp with Red–green.

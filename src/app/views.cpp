@@ -121,10 +121,10 @@ constexpr DataKind kSeatData[] = {{"range", ViewMode::kRange, "Range"},
 
 DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int actor, Platform p) {
   DataButtons d;
-  const int shown = v.grid.resolve(actor);
-  auto top = [&](std::string_view key, std::string_view mode_cmd, ViewMode m, std::string tip) {
-    ViewOption o = option(mode_cmd, "", std::move(tip), p, v.mode == m);
+  auto top = [&](std::string_view key, std::string_view mode_cmd, ViewMode, std::string tip) {
+    ViewOption o = option(mode_cmd, "", std::move(tip), p, false);
     o.id = std::string(kDataPrefix) + std::string(key);
+    o.checked = data_button_on(v, o.id, actor, seats.size());
     d.strategy.push_back(std::move(o));
   };
   top("strategy", "view.mode.strategy", ViewMode::kStrategy, "Strategy of the player to act: each hand's action mix");
@@ -143,7 +143,7 @@ DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int 
       ViewOption o;
       o.id = std::string(kDataPrefix) + std::string(k.key) + ":" + std::to_string(s);
       o.title = k.title;
-      o.checked = v.mode == k.mode && shown == int(s);
+      o.checked = data_button_on(v, o.id, actor, seats.size());
       o.tip = std::string(k.title) + " of " + r.label + " as a heat map";
       r.buttons.push_back(std::move(o));
     }
@@ -175,6 +175,11 @@ std::optional<ViewState> data_button_view(const ViewState& view, std::string_vie
     return v;
   }
   return std::nullopt;
+}
+
+bool data_button_on(const ViewState& view, std::string_view id, int actor, size_t num_seats) {
+  const std::optional<ViewState> to = data_button_view(view, id, num_seats);
+  return to && to->mode == view.mode && to->grid.resolve(actor) == view.grid.resolve(actor);
 }
 
 // ---- NODE values ---------------------------------------------------------------------------------------------

@@ -382,6 +382,22 @@ TEST(app_views_data_buttons) {
   d = data_buttons(v, seats, 1);
   CHECK(d.seats[1].buttons[2].checked && !d.seats[0].buttons[2].checked && !d.strategy[0].checked);
 
+  // The grid names the actor by its index: the same button is on (Workspace::is_on agrees, data_button_on).
+  v.grid = {GridSelection::Kind::kSeat, 1};
+  d = data_buttons(v, seats, 1);
+  CHECK(d.seats[1].buttons[2].checked && data_button_on(v, "view.data:ev:1", 1, 3) &&
+        data_button_on(ViewState{v.tab, v.mode, {}, v.units, {}}, "view.data:ev:1", 1, 3));
+  // Strategy with the grid on a seat that does not act: Strategy is not on (the grid shows another seat).
+  v.mode = ViewMode::kStrategy;
+  v.grid = {GridSelection::Kind::kSeat, 2};
+  d = data_buttons(v, seats, 1);
+  CHECK(!d.strategy[0].checked && !data_button_on(v, "view.data:strategy", 1, 3));
+  v.grid = {GridSelection::Kind::kSeat, 1};
+  CHECK(data_buttons(v, seats, 1).strategy[0].checked && data_button_on(v, "view.data:strategy", 1, 3));
+  CHECK(!data_button_on(v, "view.data:compare", 1, 3) && !data_button_on(v, "view.mode.strategy", 1, 3));
+  v.mode = ViewMode::kEv;
+  v.grid = {};
+
   // Applying a button: mode and grid seat at once; Strategy goes back to the actor; tab and units stay.
   v.tab = Tab::kBrowser;
   v.units = Units::kBigBlinds;

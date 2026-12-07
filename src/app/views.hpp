@@ -89,6 +89,10 @@ DataButtons data_buttons(const ViewState& view, const gs::api::SeatVec& seats, i
 // The view a data button gives (mode and grid seat; tab and units unchanged); nullopt for an unknown, disabled
 // or out-of-range id (seat >= num_seats).
 std::optional<ViewState> data_button_view(const ViewState& view, std::string_view id, size_t num_seats);
+// Whether data button `id` is on: the current mode is its mode and the grid shows its seat (the actor for
+// Strategy and Strategy+EV), whichever way the view names that seat (Actor or the seat index). The buttons'
+// checked state and Workspace::is_on both use it.
+bool data_button_on(const ViewState& view, std::string_view id, int actor, size_t num_seats);
 
 // ---- NODE values panel (gui.md §2.5, §2.7; C5 values) -------------------------------------------------------
 
