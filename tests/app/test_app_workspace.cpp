@@ -1,6 +1,7 @@
 // C3' Workspace over the stub engine: Build / Go / browse, the close guard and the rebuild question (D25,
 // U1-5), Save Solution on its helper thread, Stop and Save, browse mode from the saved .isol, text-input
 // key rules (U1-4), settings pushes (U1-8), spot edits and undo, every catalog command answered.
+#include <chrono>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -445,4 +446,73 @@ TEST(app_workspace_json_save_overrides_panels) {
   CHECK(Workspace::decode_panels("") == Workspace::Panels{});
   CHECK(Workspace::decode_panels(Workspace::encode_panels(Workspace::Panels{false, false, false, false})) ==
         (Workspace::Panels{false, false, false, false}));
+}
+
+// S3c: the live grid feed while solving: at most one re-query per tick (the window's 100 ms poll), none while
+// the previous one is in flight, none on Tab 1 once a snapshot exists; switching to Browser and stopping
+// refresh at once.
+TEST(app_workspace_live_refresh_pacing_and_tabs) {
+  test::TempDir tmp("ws_live");
+  Harness h;
+  Workspace w(h.env(tmp / "lib"), Settings{}, stub_doc(100000000));
+  CHECK(w.tab() == Tab::kTree);
+  CHECK(w.perform("tree.build").ok());
+  CHECK(run_until(w, h.ui, 10, [&](const auto&) {
+    return w.job().state() == api::JobState::kReady && w.browser().snapshot() && !w.browser().loading();
+  }));
+  CHECK(w.perform("solver.go").ok());
+  CHECK(run_until(w, h.ui, 10, [&](const auto&) {
+    return w.job().state() == api::JobState::kRunning && w.job().progress().iteration > 0 && !w.browser().loading();
+  }));
+
+  // Tab 1 (Tree) with a snapshot: the iterations move, no query is sent.
+  const uint64_t q_tree = w.browser().queries_sent();
+  const uint32_t it_tree = w.job().progress().iteration;
+  CHECK(run_until(w, h.ui, 10, [&](const auto&) { return w.job().progress().iteration > it_tree + 2; }));
+  CHECK_EQ(w.browser().queries_sent(), q_tree);
+
+  // Switching to Browser re-queries at once (the iteration moved while on Tree).
+  w.set_tab(Tab::kBrowser);
+  CHECK_EQ(w.browser().queries_sent(), q_tree + 1);
+  CHECK(w.browser().loading());
+
+  // While that query is in flight, ticks send nothing more even though the iteration moves.
+  const uint32_t it_flight = w.job().progress().iteration;
+  CHECK(test::wait_until(10, [&] {
+    w.tick();
+    return w.job().progress().iteration > it_flight;
+  }));
+  CHECK_EQ(w.browser().queries_sent(), q_tree + 1);
+  h.ui.drain();  // the answer lands
+  CHECK(test::wait_until(10, [&] {
+    h.ui.drain();
+    return !w.browser().loading();
+  }));
+
+  // On Browser: one query per tick once the iteration moved and the previous answer landed.
+  for (int i = 0; i < 3; ++i) {
+    const uint32_t it = w.job().progress().iteration;
+    CHECK(test::wait_until(10, [&] {
+      w.job().poll();
+      return w.job().progress().iteration > it;
+    }));
+    const uint64_t q = w.browser().queries_sent();
+    w.tick();
+    CHECK_EQ(w.browser().queries_sent(), q + 1);
+    w.tick();  // in flight: nothing more
+    CHECK_EQ(w.browser().queries_sent(), q + 1);
+    CHECK(test::wait_until(10, [&] {
+      h.ui.drain();
+      return !w.browser().loading();
+    }));
+  }
+
+  // Stopping on Tab 1 refreshes once stopped (the solve's final strategies).
+  w.set_tab(Tab::kTree);
+  const uint64_t q_stop = w.browser().queries_sent();
+  CHECK(w.perform("solver.stop").ok());
+  CHECK(run_until(w, h.ui, 10, [&](const auto&) {
+    return w.job().state() == api::JobState::kStopped && w.browser().queries_sent() > q_stop &&
+           !w.browser().loading();
+  }));
 }
