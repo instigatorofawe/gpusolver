@@ -919,8 +919,13 @@ void refused_locks_change_nothing(Make make, FailNext fail_next, InUse in_use) {
   CHECK_EQ(in_use(), led0);
 }
 
-// E10b: locked = false rows on device boards are written once (synced to resident shards) and then evolve freely
-// like CpuSolver without keeping any device-side locked-row copies.
+// E10b: locked = false rows on device boards are written once (resident devices: synced to and from the device's
+// shards) and then train freely like CpuSolver's, without device-side locked-row copies. Written after one
+// iteration (the device's rows are trained; a resident device's host copy is stale): right after the write the
+// rows are bitwise the CPU's and the arrays agree to 1e-4 (first_iterations_match_cpu); one iteration later the
+// exploitability agrees as first_iterations_match_cpu's iteration 2 (they would not if the device trained from its
+// own rows instead of the written ones). Later iterations drift apart chaotically on this spot even without any
+// lock (float rounding in regret matching), so they are not compared; the rows must have moved.
 template <class H, class Make = Construct<H>>
 void unlocked_rows_apply_and_evolve(Make make = {}) {
   const auto board = cards("Ks7s2s5h");
@@ -932,30 +937,44 @@ void unlocked_rows_apply_and_evolve(Make make = {}) {
     H& hyb = *hp;
     CHECK(hyb.gpu_enabled());
     const size_t base_bytes = hyb.gpu_buffer_bytes();
-    cpu.iterate(2);
-    hyb.iterate(2);
+    cpu.iterate(1);
+    hyb.iterate(1);
     auto edits = device_locks(cpu, 53);
     for (auto& e : edits) e.locked = false;
     cpu.set_locks(edits);
     hyb.set_locks(edits);
+    CHECK_EQ(cpu.locked_rows(), size_t(0));
     CHECK_EQ(hyb.locked_rows(), size_t(0));
     CHECK_EQ(hyb.gpu_buffer_bytes(), base_bytes);
-    const LockedView v0 = locked_view(hyb, edits);
+    const LockedView v0 = locked_view(hyb, edits), c0 = locked_view(cpu, edits);
     CHECK(same_floats(v0.avg, v0.cur));
-    CHECK(same_floats(v0.avg, locked_view(cpu, edits).avg));
+    CHECK(same_floats(v0.avg, c0.avg));
+    CHECK(same_floats(v0.cur, c0.cur));
+    CHECK(lock_input_diff(hyb, edits) < 1e-6);
+    const double dr = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kRegret);
+    const double dc = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kCumStrategy);
     const auto cur_c = cpu.current_values(), cur_h = hyb.current_values();
     CHECK_NEAR(cur_h[0], cur_c[0], 1e-4 * pot);
     CHECK_NEAR(cur_h[1], cur_c[1], 1e-4 * pot);
     CHECK(compare_eval_paths(hyb).within(1e-4));
-    cpu.iterate(6);
-    hyb.iterate(6);
-    const LockedView v1 = locked_view(hyb, edits);
+    const double ec1 = cpu.exploitability(), eh1 = hyb.exploitability();
+    cpu.iterate(1);
+    hyb.iterate(1);
+    const double ec2 = cpu.exploitability(), eh2 = hyb.exploitability();
+    cpu.iterate(5);
+    hyb.iterate(5);
+    const LockedView v1 = locked_view(hyb, edits), c1 = locked_view(cpu, edits);
+    std::printf("    Ks7s2s5h iso=%d gpu %.0f%% unlocked: after the write max rel diff regrets %.2e, cum %.2e, expl "
+                "%.6f vs cpu %.6f | 1 it later expl %.6f vs %.6f | 6 it later moved %d / cpu %d\n",
+                int(iso), 100 * hyb.gpu_fraction(), dr, dc, eh1, ec1, eh2, ec2, int(!same_floats(v0.avg, v1.avg)),
+                int(!same_floats(c0.avg, c1.avg)));
+    CHECK(dr < 1e-4);
+    CHECK(dc < 1e-4);
+    CHECK_NEAR(eh1, ec1, 1e-4 * ec1);
+    CHECK_NEAR(eh2, ec2, 1e-4 * ec2);
     CHECK(!same_floats(v0.avg, v1.avg));
     CHECK(!same_floats(v0.cur, v1.cur));
-    const double ec = cpu.exploitability(), eh = hyb.exploitability();
-    std::printf("    Ks7s2s5h iso=%d gpu %.0f%% unlocked: moved %d, expl %.6f vs cpu %.6f\n", int(iso),
-                100 * hyb.gpu_fraction(), int(!same_floats(v0.avg, v1.avg)), eh, ec);
-    CHECK_NEAR(eh, ec, 1e-2 * std::max(ec, 1e-3 * pot));
+    CHECK(!same_floats(c0.avg, c1.avg));
   }
 }
 
