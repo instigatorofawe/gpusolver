@@ -150,6 +150,22 @@ struct Gate {
   bool u4b_ok = false;
   float u4b_menu_x = 0, u4b_menu_y = 0;
   std::string u4b_folded_path = "X/B18";
+  // L1: the tab strip's highlighted tab (its command id) and the checked Solver ▸ Performance item.
+  std::string strip_active() const {
+    const auto tabs = A->window()->get_tabs();
+    for (size_t i = 0; i < tabs->row_count(); ++i)
+      if (tabs->row_data(i)->active) return std::string(tabs->row_data(i)->id);
+    return "";
+  }
+  std::string perf_checked() const {
+    const auto items = A->window()->get_sub_perf();
+    std::string out;
+    for (size_t i = 0; i < items->row_count(); ++i)
+      if (items->row_data(i)->checked) out += std::string(items->row_data(i)->title);
+    return out;
+  }
+  gs::app::UiTheme theme_before = gs::app::UiTheme::kLight;
+  bool theme_ok = false;
   bool tab_clicks_ok = false;
   std::string tab_clicks_detail;
   Document* J = nullptr;  // bare_spot.json (gs.spot/1): File ▸ Save goes through Save As
@@ -232,7 +248,7 @@ void Gate::build_steps() {
     record("tree-tab",
            A->tab() == Tab::kTree && A->window()->get_stats_rows()->row_count() >= 4 &&
                std::string(A->window()->get_board_text()) == "QsJh2h",
-           "spot opens on tab 1 (Tree building & calculation): board " +
+           "spot opens on the tree-building tab (Postflop Tree Building and Calculations): board " +
                std::string(A->window()->get_board_text()) + ", " +
                std::to_string(A->window()->get_stats_rows()->row_count()) + " stats rows, sparkline '" +
                std::string(A->window()->get_calc_spark().description) + "'");
@@ -249,58 +265,77 @@ void Gate::build_steps() {
     return true;
   });
   add("tab-shortcut", [this] {
-    record("tab-shortcut-2", saw("command:view.tab.browser") && A->tab() == Tab::kBrowser &&
+    record("tab-shortcut-1", saw("command:view.tab.browser") && A->tab() == Tab::kBrowser &&
                                  A->window()->get_tab() == 1,
-           "Ctrl/⌘+2 through the window's key path -> MenuItem 'Browser' -> tab 2");
+           "Ctrl/⌘+1 through the window's key path -> MenuItem 'Browser' -> the Browser (the strip's first tab)");
     shot(win(A), "s1_browser_tab.png");
     events.clear();
     chord(win(A), find_shell_command("view.tab.tree")->shortcut);
     return true;
   });
-  add("tab-shortcut-1", [this] {
-    record("tab-shortcut-1", saw("command:view.tab.tree") && A->tab() == Tab::kTree, "Ctrl/⌘+1 -> tab 1");
+  add("tab-shortcut-2", [this] {
+    record("tab-shortcut-2", saw("command:view.tab.tree") && A->tab() == Tab::kTree,
+           "Ctrl/⌘+2 -> Postflop Tree Building and Calculations (the strip's second tab)");
     A->command("view.tab.browser");
     return true;
   });
-  // The toolbar's tab buttons: a pointer click on the inactive and then on the active button, then ⌘2; the
-  // highlight must keep following the tab (a checkable Button would drop its `checked` binding on click).
+  // L1: the tab strip (a model of tabs, Browser first): a pointer click on the inactive and then on the active
+  // tab, then ⌘1; the highlight follows the window's tab whichever way it changed.
   add("tab-buttons", [this] {
-    auto& w = *A->window();
+    const auto g = A->tab_geometry(Tab::kTree);
+    if (!g) return false;  // the strip has not reported its layout yet
     events.clear();
-    click(win(A), w.get_tab_tree_x(), w.get_tab_tree_y());
+    click(win(A), g->x + g->width / 2, g->y + g->height / 2);
     return true;
   });
   add("tab-buttons-again", [this] {
-    auto& w = *A->window();
-    click(win(A), w.get_tab_tree_x(), w.get_tab_tree_y());  // the active tab's button
+    const auto g = A->tab_geometry(Tab::kTree);
+    click(win(A), g->x + g->width / 2, g->y + g->height / 2);  // the active tab
     return true;
   });
   add("tab-buttons-chord", [this] {
-    auto& w = *A->window();
-    tab_clicks_ok = saw("command:view.tab.tree") && A->tab() == Tab::kTree && w.get_tab_tree_highlighted() &&
-                    !w.get_tab_browser_highlighted();
-    tab_clicks_detail = std::string("after two clicks on 'Tree building & calculation': tab ") +
-                        (A->tab() == Tab::kTree ? "1" : "2") + ", highlighted " +
-                        (w.get_tab_tree_highlighted() ? "tree" : "") + (w.get_tab_browser_highlighted() ? "browser" : "");
+    tab_clicks_ok = saw("command:view.tab.tree") && A->tab() == Tab::kTree && strip_active() == "view.tab.tree";
+    tab_clicks_detail = "after two clicks on 'Postflop Tree Building and Calculations': tab " +
+                        std::string(A->tab() == Tab::kTree ? "tree" : "browser") + ", highlighted " + strip_active();
     chord(win(A), find_shell_command("view.tab.browser")->shortcut);
     return true;
   });
   add("tab-buttons-check", [this] {
     auto& w = *A->window();
-    record("tab-buttons", tab_clicks_ok && A->tab() == Tab::kBrowser && w.get_tab_browser_highlighted() &&
-                              !w.get_tab_tree_highlighted(),
-           tab_clicks_detail + "; then ⌘/Ctrl+2 -> highlight moves to 'Browser'");
+    const auto tabs = w.get_tabs();
+    std::string order;
+    for (size_t i = 0; i < tabs->row_count(); ++i) order += (i ? " | " : "") + std::string(tabs->row_data(i)->title);
+    record("tab-buttons", tab_clicks_ok && A->tab() == Tab::kBrowser && strip_active() == "view.tab.browser" &&
+                              order == "Browser | Postflop Tree Building and Calculations",
+           "tab strip '" + order + "'; " + tab_clicks_detail + "; then ⌘/Ctrl+1 -> highlight moves to 'Browser'");
     events.clear();
-    w.invoke_select_perf_as_user(2);  // as the combo's popup does: assigns current-index, calls selected
+    A->command("solver.perf.max");  // Solver ▸ Performance ▸ Max
     return true;
   });
-  add("perf-combo", [this] {
+  // L1: no toolbar; the profile is Solver ▸ Performance (and the status bar's profile link, the same model).
+  add("perf-profile", [this] {
     auto& w = *A->window();
-    const bool picked = saw("command:solver.perf.max") && w.get_perf_shown() == 2;
-    A->command("solver.perf.balanced");  // Solver ▸ Performance ▸ Balanced
-    record("perf-combo", picked && w.get_perf_shown() == 0,
-           "toolbar combo: pick Max -> solver.perf.max; then Solver ▸ Performance ▸ Balanced -> the combo shows "
-           "index " + std::to_string(w.get_perf_shown()));
+    const bool picked = saw("command:solver.perf.max") && std::string(w.get_perf_shown()) == "Max" &&
+                        perf_checked() == "Max";
+    A->command("solver.perf.balanced");
+    record("perf-profile", picked && std::string(w.get_perf_shown()) == "Balanced" && perf_checked() == "Balanced",
+           "Solver ▸ Performance ▸ Max -> status bar shows 'Max' (radio item checked); then Balanced -> '" +
+               std::string(w.get_perf_shown()) + "', checked '" + perf_checked() + "'");
+    return true;
+  });
+  // L1: the status bar (Connected: engine, threads, profile | messages | readout, sparkline, Go / Stop).
+  add("status-bar", [this] {
+    auto& w = *A->window();
+    const std::string conn(w.get_connection_text()), readout(w.get_readout_text());
+    const bool conn_ok = conn.starts_with("Connected: ") && conn.find(" threads,") != std::string::npos;
+    const bool readout_ok = readout.starts_with("it ") && readout.find(" · ") != std::string::npos &&
+                            readout.find("% pot") != std::string::npos;
+    const bool geometry_ok = w.get_go_y() > w.get_status_y() - 1 && w.get_go_width() > 10 &&
+                             w.get_stop_x() > w.get_go_x() && w.get_tab_strip_y() < 1 &&
+                             w.get_tab_strip_height() > 15;
+    record("status-bar", conn_ok && readout_ok && geometry_ok,
+           "left '" + conn + " " + std::string(w.get_perf_shown()) + "', right '" + readout +
+               "' with Go / Stop in the bar; tab strip at the top (no toolbar)");
     return true;
   });
   add("menus", [this] {
@@ -395,6 +430,13 @@ void Gate::build_steps() {
                "layout) offered to [NSApp.mainMenu performKeyEquivalent:], AppKit's path for a real key press; not "
                "posted through the HID system" + bad);
     info("native-menu", "menu bar: " + titles);
+    {  // L1 (layout.md §3.1): the familiar menu order, with macOS's Edit and Window.
+      std::string order;
+      const auto all = native_menu_titles();
+      for (size_t i = 1; i < all.size(); ++i) order += (order.empty() ? "" : ", ") + all[i];
+      record("menu-order", order == "File, Edit, Favorites, View, Navigate, Tree, Solver, Analysis, Window, Help",
+             "native menu bar after the app menu: " + order);
+    }
     // Clicks on the native items (the mouse path): every enabled item with a unique title.
     events.clear();
     expected_clicks.clear();
@@ -599,7 +641,7 @@ void Gate::build_steps() {
            "Copy (node id '" + A->node_id() + "') -> clipboard -> paste reads '" + got +
                "' (hidden TextInput copy() / paste(): Slint's C++ API has no clipboard)");
     A->window()->invoke_copy_to_clipboard(slint::SharedString(saved_clipboard));  // put the user's text back
-    // Tooltip: hover the toolbar's Go button.
+    // Tooltip: hover the status bar's Go button.
     before = grab(win(A));
     auto& w = *A->window();
     win(A).dispatch_pointer_move_event(
@@ -613,14 +655,50 @@ void Gate::build_steps() {
     const float sc = win(A).scale_factor();
     int diff = -1;
     if (before && after)
-      diff = differing(*before, *after, int((w.get_go_x() - 40) * sc), int((w.get_go_y() + w.get_go_height()) * sc),
-                       int((w.get_go_x() + 320) * sc), int((w.get_go_y() + w.get_go_height() + 60) * sc));
+      // The button sits at the window's bottom edge: the tooltip may open above or beside it.
+      diff = differing(*before, *after, int((w.get_go_x() - 320) * sc), int((w.get_go_y() - 80) * sc),
+                       int((w.get_go_x() + 320) * sc), int((w.get_go_y() - 1) * sc)) +
+             differing(*before, *after, int((w.get_go_x() - 320) * sc), int((w.get_go_y() + w.get_go_height() + 1) * sc),
+                       int((w.get_go_x() + 320) * sc), int((w.get_go_y() + w.get_go_height() + 80) * sc));
     shot(win(A), "s1_tooltip.png");
     record("tooltip", diff > 30,
-           "hover over Go -> Tooltip under the button (" + std::to_string(diff) + " pixels changed below it; see s1_tooltip.png)");
+           "hover over the status bar's Go -> Tooltip next to the button (" + std::to_string(diff) +
+               " pixels changed around it; see s1_tooltip.png)");
     win(A).dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{5, 400}));
+    theme_before = app.settings().appearance.theme;
+    A->command("app.theme.dark");  // Linux: Settings ▸ Theme ▸ Dark (macOS: Settings ▸ Appearance ▸ Theme)
     return true;
   }, 30);
+  // L1: the chrome in both themes (tab strip, status bar, menus on Linux, log pane), on both tabs.
+  add("l1-dark-browser", [this] {
+    if (waited < 2) return false;
+    theme_ok = A->window()->global<ThemeState>().get_id() == ThemeId::Dark;
+    shot(win(A), "l1_browser_dark.png");
+    A->command("view.tab.tree");
+    return true;
+  });
+  add("l1-dark-tree", [this] {
+    if (waited < 2) return false;
+    shot(win(A), "l1_tree_dark.png");
+    A->command("app.theme.light");
+    return true;
+  });
+  add("l1-light-tree", [this] {
+    if (waited < 2) return false;
+    theme_ok = theme_ok && A->window()->global<ThemeState>().get_id() == ThemeId::Light;
+    shot(win(A), "l1_tree_light.png");
+    A->command("view.tab.browser");
+    return true;
+  });
+  add("l1-light-browser", [this] {
+    if (waited < 2) return false;
+    shot(win(A), "l1_browser_light.png");
+    record("theme-switch", theme_ok && app.settings().appearance.theme == gs::app::UiTheme::kLight,
+           "app.theme.dark / app.theme.light (Settings ▸ Theme) -> the window's ThemeState follows; "
+           "l1_{browser,tree}_{dark,light}.png");
+    A->command(theme_before == gs::app::UiTheme::kDark ? "app.theme.dark" : "app.theme.light");
+    return true;
+  });
 
   // ---- S2 U4b: the browser's content views (ui/browser/views.slint, browser_views.cpp) -------------------
   // Driven through pointer and key events on the window: the VIEW column (mode rows, grid player and units
