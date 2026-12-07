@@ -11,11 +11,14 @@
 #include <metal_stdlib>
 using namespace metal;
 
+#ifndef GS_METAL_TRAV_LOOKUP  // shared with the other shaders; guarded for the runtime-compiled bundle
+#define GS_METAL_TRAV_LOOKUP
 struct TravLookup {  // must match gs::TravLookup (16 bytes)
   ushort g_lt, g_le, c1_lt, c1_le, c2_lt, c2_le;
   uchar c1, c2;
   ushort valid;
 };
+#endif  // GS_METAL_TRAV_LOOKUP
 
 struct TerminalParams {
   uint n_trav;
@@ -29,7 +32,10 @@ struct TerminalParams {
   uint mode;           // benchmark ablation bits (0 = normal): 1 = skip per-hand outputs, 2 = skip reach gather
 };
 
+#ifndef GS_METAL_SEG_COUNT  // shared with the other shaders; guarded for the runtime-compiled bundle
+#define GS_METAL_SEG_COUNT
 constant constexpr uint kSegCount = 54;
+#endif  // GS_METAL_SEG_COUNT
 
 // ===========================================================================
 // Kernels templated on lanes (terminals per threadgroup), any threadgroup size (multiple of 32,
@@ -40,8 +46,11 @@ constant constexpr uint kSegCount = 54;
 // bank conflicts). Section totals are scanned by one simdgroup and added back in a fix-up pass. Three
 // barriers in total.
 // ===========================================================================
+#ifndef GS_METAL_LANE_T  // shared with the other shaders; guarded for the runtime-compiled bundle
+#define GS_METAL_LANE_T
 template <int L> struct LaneT { typedef vec<float, L> T; };
 template <> struct LaneT<1> { typedef float T; };
+#endif  // GS_METAL_LANE_T
 
 template <int L> inline typename LaneT<L>::T gather_lanes(device const float* r, size_t step, uint j);
 template <> inline float gather_lanes<1>(device const float* r, size_t, uint j) { return r[j]; }
@@ -64,7 +73,10 @@ template <> inline float4 load_payoff<4>(device const float* p, uint t0) {
   return float4(p[t0], p[t0 + 1], p[t0 + 2], p[t0 + 3]);
 }
 
+#ifndef GS_METAL_MAX_SIMD_GROUPS  // shared with the other shaders; guarded for the runtime-compiled bundle
+#define GS_METAL_MAX_SIMD_GROUPS
 constant constexpr uint kMaxSimdGroups = 32;
+#endif  // GS_METAL_MAX_SIMD_GROUPS
 
 template <int L>
 kernel void showdown_scan(device const float* reach [[buffer(0)]],
