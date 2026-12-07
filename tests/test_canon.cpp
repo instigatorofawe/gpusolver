@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <unordered_map>
@@ -76,17 +77,30 @@ OrderedTurnKey brute_ordered_turn_key(CardMask flop_mask, Card turn) {
   return best;
 }
 
-// Independent brute-force orbit count via Burnside's Lemma over S_4 for any unordered board size k,
-// computed directly by counting fixed k-subsets of the 52-card deck under each permutation sigma.
-uint64_t burnside_unordered_board_classes(int k) {
-  // Under a permutation sigma in S_4 with cycle lengths (l_1, l_2, ...), each cycle of length l
-  // induces 13 disjoint card-cycles of length l (one per rank). A k-subset is fixed iff it is a
-  // union of complete card-cycles whose lengths sum to k.
+// Independent Burnside's Lemma oracle over S_4 for ANY multi-round RoundSpec (1..4 rounds).
+// Computes the exact number of suit-isomorphism classes directly from the cycle decompositions
+// of all 24 permutations in S_4 without relying on any RoundIndexer internals.
+uint64_t binom_exact(int n, int k) {
+  if (k < 0 || k > n) return 0;
+  if (k == 0 || k == n) return 1;
+  if (k > n - k) k = n - k;
+  uint64_t res = 1;
+  for (int i = 1; i <= k; ++i) {
+    const uint64_t num = uint64_t(n - k + i);
+    const uint64_t den = uint64_t(i);
+    const uint64_t g = std::gcd(res, den);
+    res = (res / g) * (num / (den / g));
+  }
+  return res;
+}
+
+uint64_t burnside_multi_round_classes(const RoundSpec& spec) {
+  const int R = spec.num_rounds;
   uint64_t fixed_sum = 0;
   for (const auto& p : all_suit_perms()) {
-    // Cycle decomposition of p on {0,1,2,3}.
+    // Count card-cycles of each length 1..4 induced by suit permutation p (13 ranks per suit-cycle).
     bool vis[4]{};
-    std::vector<int> cycle_lens;
+    std::array<int, 5> avail{};  // avail[len] = number of disjoint card-cycles of length `len`
     for (int s = 0; s < 4; ++s) {
       if (vis[s]) continue;
       int len = 0, cur = s;
@@ -95,65 +109,49 @@ uint64_t burnside_unordered_board_classes(int k) {
         cur = p[size_t(cur)];
         ++len;
       }
-      cycle_lens.push_back(len);
+      avail[size_t(len)] += 13;
     }
-    // DP: coefficient of x^k in prod_{len} (1 + x^len)^13.
-    std::vector<uint64_t> dp(size_t(k) + 1, 0);
-    dp[0] = 1;
-    for (int len : cycle_lens) {
-      for (int r = 0; r < 13; ++r) {
-        for (int j = k; j >= len; --j) dp[size_t(j)] += dp[size_t(j - len)];
+
+    auto count_fixed = [&](auto&& self, int r, std::array<int, 5> rem) -> uint64_t {
+      if (r == R) return 1;
+      const int need = spec.sizes[size_t(r)];
+      uint64_t ways = 0;
+      const int max4 = std::min(rem[4], need / 4);
+      for (int a4 = 0; a4 <= max4; ++a4) {
+        const uint64_t w4 = binom_exact(rem[4], a4);
+        const int n3 = need - 4 * a4;
+        const int max3 = std::min(rem[3], n3 / 3);
+        for (int a3 = 0; a3 <= max3; ++a3) {
+          const uint64_t w3 = w4 * binom_exact(rem[3], a3);
+          const int n2 = n3 - 3 * a3;
+          const int max2 = std::min(rem[2], n2 / 2);
+          for (int a2 = 0; a2 <= max2; ++a2) {
+            const int a1 = n2 - 2 * a2;
+            if (a1 > rem[1]) continue;
+            const uint64_t w = w3 * binom_exact(rem[2], a2) * binom_exact(rem[1], a1);
+            std::array<int, 5> next = rem;
+            next[4] -= a4;
+            next[3] -= a3;
+            next[2] -= a2;
+            next[1] -= a1;
+            ways += w * self(self, r + 1, next);
+          }
+        }
       }
-    }
-    fixed_sum += dp[size_t(k)];
+      return ways;
+    };
+    fixed_sum += count_fixed(count_fixed, 0, avail);
   }
   CHECK_EQ(fixed_sum % 24, uint64_t(0));
   return fixed_sum / 24;
 }
 
-// Independent Burnside's Lemma for ordered [3, 1, 1] (flop | turn | river):
-// A triple (F, t, r) with |F| = 3, t != r, t,r not in F is fixed by sigma iff
-// sigma(t) == t (t is in a 1-cycle of sigma), sigma(r) == r (r is in a 1-cycle of sigma),
-// and F is a fixed 3-subset of the remaining 50 cards (which loses two 1-cycles).
+uint64_t burnside_unordered_board_classes(int k) {
+  return burnside_multi_round_classes(RoundSpec{uint8_t(k)});
+}
+
 uint64_t burnside_ordered_river_classes() {
-  uint64_t fixed_sum = 0;
-  for (const auto& p : all_suit_perms()) {
-    bool vis[4]{};
-    int num_fixed_suits = 0;
-    std::vector<int> non_fixed_cycles;
-    for (int s = 0; s < 4; ++s) {
-      if (vis[s]) continue;
-      int len = 0, cur = s;
-      while (!vis[cur]) {
-        vis[cur] = true;
-        cur = p[size_t(cur)];
-        ++len;
-      }
-      if (len == 1)
-        ++num_fixed_suits;
-      else
-        non_fixed_cycles.push_back(len);
-    }
-    const uint64_t fixed_cards = uint64_t(num_fixed_suits) * 13;
-    if (fixed_cards < 2) continue;
-    // Choose ordered (turn, river) from the fixed cards: fixed_cards * (fixed_cards - 1).
-    const uint64_t tr_choices = fixed_cards * (fixed_cards - 1);
-    // Remaining fixed cards available as 1-cycles for F: fixed_cards - 2.
-    // Remaining card cycles of length >= 2: 13 per non_fixed_cycle.
-    uint64_t dp[4] = {1, 0, 0, 0};
-    const int rem1 = int(fixed_cards - 2);
-    for (int i = 0; i < rem1; ++i) {
-      for (int j = 3; j >= 1; --j) dp[j] += dp[j - 1];
-    }
-    for (int len : non_fixed_cycles) {
-      for (int r = 0; r < 13; ++r) {
-        for (int j = 3; j >= len; --j) dp[j] += dp[j - len];
-      }
-    }
-    fixed_sum += tr_choices * dp[3];
-  }
-  CHECK_EQ(fixed_sum % 24, uint64_t(0));
-  return fixed_sum / 24;
+  return burnside_multi_round_classes(RoundSpec{3, 1, 1});
 }
 
 }  // namespace
@@ -367,59 +365,60 @@ TEST(canon_river_unordered_exhaustive) {
 }
 
 TEST(canon_river_ordered_exhaustive) {
+  const auto t0 = std::chrono::steady_clock::now();
   const RoundIndexer& idx = river_ordered_indexer();  // {3, 1, 1}
   const uint64_t expected_classes = burnside_ordered_river_classes();
   CHECK_EQ(idx.total_classes(), expected_classes);
 
-  // Exhaustively cover ALL 51,979,200 raw (flop, turn, river) triples via the exact reduction:
-  // for each of the 1,755 canonical flops F* (orbit size w(F*)), iterate all 49 * 48 = 2,352
-  // (turn, river) pairs not in F*. Every raw triple maps via S_4 to (F*, t', r'), and each
-  // (F*, t, r) represents w(F*) raw triples in the same S_4-orbit!
-  std::vector<uint32_t> weighted_hits(size_t(idx.total_classes()), 0);
-  uint64_t total_weighted = 0;
+  // Genuinely exhaustive over ALL 51,979,200 raw (flop, turn, river) triples!
+  const uint64_t n_classes = idx.total_classes();
+  std::vector<uint16_t> counts(size_t(n_classes), 0);
+  uint64_t total_raw = 0;
 
-  const auto& fw = flop_weights();
-  for (uint32_t fi = 0; fi < kNumCanonicalFlops; ++fi) {
-    const auto f = canonical_flop(fi);
-    const CardMask fm = card_bit(f[0]) | card_bit(f[1]) | card_bit(f[2]);
-    const uint32_t w = fw[fi];
-    for (Card t = 0; t < kNumCards; ++t) {
-      if (has_card(fm, t)) continue;
-      for (Card r = 0; r < kNumCards; ++r) {
-        if (r == t || has_card(fm, r)) continue;
-        const std::array<Card, 5> board{f[0], f[1], f[2], t, r};
-        const CanonicalResult cr = idx.canonicalize(board);
-        CHECK(cr.index < idx.total_classes());
-        weighted_hits[size_t(cr.index)] += w;
-        total_weighted += w;
+  for (Card a = 0; a < kNumCards; ++a) {
+    for (Card b = Card(a + 1); b < kNumCards; ++b) {
+      for (Card c = Card(b + 1); c < kNumCards; ++c) {
+        const CardMask fm = card_bit(a) | card_bit(b) | card_bit(c);
+        for (Card t = 0; t < kNumCards; ++t) {
+          if (has_card(fm, t)) continue;
+          const CardMask tm = fm | card_bit(t);
+          for (Card r = 0; r < kNumCards; ++r) {
+            if (has_card(tm, r)) continue;
+            ++total_raw;
+            const std::array<Card, 5> board{a, b, c, t, r};
+            const uint64_t ci = idx.index(board);
+            CHECK(ci < n_classes);
+            ++counts[size_t(ci)];
+          }
+        }
       }
     }
   }
 
-  CHECK_EQ(total_weighted, uint64_t(22100ull * 49ull * 48ull));
-  // Verify every single dense class is hit with its exact multiplicity, and check round-trip!
+  CHECK_EQ(total_raw, uint64_t(22100ull * 49ull * 48ull));
+
+  // Verify every single one of the 2,554,656 classes is hit with exact multiplicity and round-trips!
   uint64_t mult_sum = 0;
-  for (uint64_t i = 0; i < idx.total_classes(); ++i) {
-    CHECK(weighted_hits[size_t(i)] > 0);
-    mult_sum += weighted_hits[size_t(i)];
-    if (i < 500 || i + 500 >= idx.total_classes() || i % 1009 == 0) {
-      const CanonicalResult u = idx.unindex(i);
-      CHECK_EQ(weighted_hits[size_t(i)], u.multiplicity);
-      const CanonicalResult rt = idx.canonicalize(u.canonical);
-      CHECK_EQ(rt.index, i);
-      CHECK(rt.canonical == u.canonical);
-    }
+  for (uint64_t i = 0; i < n_classes; ++i) {
+    const CanonicalResult u = idx.unindex(i);
+    CHECK_EQ(uint32_t(counts[size_t(i)]), u.multiplicity);
+    mult_sum += counts[size_t(i)];
+    CHECK_EQ(idx.index(u.canonical), i);
   }
-  CHECK_EQ(mult_sum, total_weighted);
-  std::printf("  [canon] ordered flop|turn|river [3,1,1]: %llu classes (from %llu raw)\n",
+  CHECK_EQ(mult_sum, total_raw);
+  const double elapsed_s =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  std::printf("  [canon] ordered flop|turn|river [3,1,1]: %llu classes (all %llu raw, %.2fs)\n",
               static_cast<unsigned long long>(expected_classes),
-              static_cast<unsigned long long>(total_weighted));
+              static_cast<unsigned long long>(total_raw), elapsed_s);
 }
 
-TEST(canon_hole_and_board_multi_round) {
+TEST(canon_hole_and_board_exhaustive) {
+  const auto t0 = std::chrono::steady_clock::now();
   // Preflop hole cards [2] -> 169 classes, sum of multiplicities = 1,326.
   const RoundIndexer preflop(RoundSpec{2});
   CHECK_EQ(preflop.total_classes(), uint64_t(169));
+  CHECK_EQ(preflop.total_classes(), burnside_multi_round_classes(RoundSpec{2}));
   std::vector<uint32_t> pre_counts(169, 0);
   for (int i = 0; i < kNumCombos; ++i) {
     const Hole h = combo_hole(i);
@@ -438,22 +437,154 @@ TEST(canon_hole_and_board_multi_round) {
   }
   CHECK_EQ(pre_sum, uint64_t(1326));
 
-  // Hole + flop [2, 3] -> Kevin Waugh 2013 Table 1: 1,286,792 classes!
+  // Genuinely exhaustive Hole + Flop [2, 3]: all C(52,2)*C(50,3) = 25,989,600 raw hands -> 1,286,792 classes!
   const RoundIndexer hole_flop(RoundSpec{2, 3});
-  CHECK_EQ(hole_flop.total_classes(), uint64_t(1286792));
-  // Round-trip & suit-permutation invariance on sampled indices across the full range.
-  for (uint64_t i : {uint64_t(0), uint64_t(1), uint64_t(12345), uint64_t(500000),
-                     uint64_t(1286790), uint64_t(1286791)}) {
-    const CanonicalResult u = hole_flop.unindex(i);
-    CHECK_EQ(hole_flop.canonicalize(u.canonical).index, i);
-    for (const auto& p : all_suit_perms()) {
-      std::array<Card, 5> perm_h{};
-      for (size_t k = 0; k < 5; ++k) perm_h[k] = permute_suit(u.canonical[k], p);
-      const CanonicalResult pr = hole_flop.canonicalize(perm_h);
-      CHECK_EQ(pr.index, i);
-      CHECK(pr.canonical == u.canonical);
+  const uint64_t hf_expected = burnside_multi_round_classes(RoundSpec{2, 3});
+  CHECK_EQ(hf_expected, uint64_t(1286792));
+  CHECK_EQ(hole_flop.total_classes(), hf_expected);
+
+  std::vector<uint16_t> hf_counts(size_t(hf_expected), 0);
+  uint64_t hf_raw = 0;
+  for (Card h1 = 0; h1 < kNumCards; ++h1) {
+    for (Card h2 = Card(h1 + 1); h2 < kNumCards; ++h2) {
+      const CardMask hm = card_bit(h1) | card_bit(h2);
+      for (Card f1 = 0; f1 < kNumCards; ++f1) {
+        if (has_card(hm, f1)) continue;
+        for (Card f2 = Card(f1 + 1); f2 < kNumCards; ++f2) {
+          if (has_card(hm, f2)) continue;
+          for (Card f3 = Card(f2 + 1); f3 < kNumCards; ++f3) {
+            if (has_card(hm, f3)) continue;
+            ++hf_raw;
+            const std::array<Card, 5> hand{h1, h2, f1, f2, f3};
+            const uint64_t ci = hole_flop.index(hand);
+            CHECK(ci < hf_expected);
+            ++hf_counts[size_t(ci)];
+          }
+        }
+      }
     }
   }
+  CHECK_EQ(hf_raw, uint64_t(1326ull * 19600ull));
+
+  // Check every single one of the 1,286,792 classes for exact multiplicity and unindex round-trip!
+  uint64_t hf_sum = 0;
+  for (uint64_t i = 0; i < hf_expected; ++i) {
+    const CanonicalResult u = hole_flop.unindex(i);
+    CHECK_EQ(uint32_t(hf_counts[size_t(i)]), u.multiplicity);
+    hf_sum += hf_counts[size_t(i)];
+    CHECK_EQ(hole_flop.index(u.canonical), i);
+    if (i < 16 || i + 16 >= hf_expected || i % 100003 == 0) {
+      for (const auto& p : all_suit_perms()) {
+        std::array<Card, 5> perm_h{};
+        for (size_t k = 0; k < 5; ++k) perm_h[k] = permute_suit(u.canonical[k], p);
+        const CanonicalResult pr = hole_flop.canonicalize(perm_h);
+        CHECK_EQ(pr.index, i);
+        CHECK(pr.canonical == u.canonical);
+      }
+    }
+  }
+  CHECK_EQ(hf_sum, hf_raw);
+  const double elapsed_s =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  std::printf("  [canon] hole+flop [2,3]: %llu classes (all %llu raw, %.2fs)\n",
+              static_cast<unsigned long long>(hf_expected),
+              static_cast<unsigned long long>(hf_raw), elapsed_s);
+}
+
+TEST(canon_plo_class_counts_and_6card_exhaustive) {
+  const auto t0 = std::chrono::steady_clock::now();
+
+  // PLO4/5/6 class-count table from docs/design/plo_scope.md §3.4 / §8.1 item 3.
+  // Every entry is verified BOTH against the independent Burnside's Lemma oracle AND the table value,
+  // plus unindex <-> canonicalize round-trips and 24-perm invariance across the full index range.
+  struct PloRow {
+    RoundSpec spec;
+    uint64_t expected;
+  };
+  const PloRow kPloTable[] = {
+      // PLO4 (K = 4)
+      {RoundSpec{4}, 16432ull},
+      {RoundSpec{4, 3}, 204461673ull},
+      {RoundSpec{4, 4}, 2249017186ull},
+      {RoundSpec{4, 5}, 19569128722ull},
+      {RoundSpec{4, 3, 1}, 8964883057ull},
+      {RoundSpec{4, 3, 1, 1}, 389802959832ull},
+      // PLO5 (K = 5)
+      {RoundSpec{5}, 134459ull},
+      {RoundSpec{5, 3}, 1800975787ull},
+      {RoundSpec{5, 4}, 19569128722ull},
+      {RoundSpec{5, 5}, 167273925676ull},
+      {RoundSpec{5, 3, 1}, 78124329712ull},
+      {RoundSpec{5, 3, 1, 1}, 3337988096872ull},
+      // PLO6 (K = 6)
+      {RoundSpec{6}, 962988ull},
+      {RoundSpec{6, 3}, 13059899710ull},
+      {RoundSpec{6, 4}, 139432865000ull},
+      {RoundSpec{6, 5}, 1167281576890ull},
+      {RoundSpec{6, 3, 1}, 557105676270ull},
+      {RoundSpec{6, 3, 1, 1}, 23315726533528ull},
+  };
+
+  for (const PloRow& row : kPloTable) {
+    const uint64_t burnside = burnside_multi_round_classes(row.spec);
+    CHECK_EQ(burnside, row.expected);
+    const RoundIndexer idx(row.spec);
+    CHECK_EQ(idx.total_classes(), burnside);
+    // Spot-check round-trip and full 24-perm invariance across the index space.
+    const uint64_t n = idx.total_classes();
+    const std::array<uint64_t, 6> probes = {0, 1, n / 3, n / 2, n - 2, n - 1};
+    for (uint64_t pi : probes) {
+      const CanonicalResult u = idx.unindex(pi);
+      CHECK_EQ(u.index, pi);
+      const CanonicalResult rt = idx.canonicalize(u.canonical);
+      CHECK_EQ(rt.index, pi);
+      CHECK(rt.canonical == u.canonical);
+      CHECK_EQ(idx.index(u.canonical), pi);
+      for (const auto& p : all_suit_perms()) {
+        std::vector<Card> perm_c(u.canonical.size());
+        for (size_t k = 0; k < u.canonical.size(); ++k) perm_c[k] = permute_suit(u.canonical[k], p);
+        CHECK_EQ(idx.index(perm_c), pi);
+      }
+    }
+  }
+
+  // Full exhaustive check of 6-card sets [6] (PLO6 preflop): all C(52, 6) = 20,358,520 raw hands
+  // and exact multiplicity + round-trip verification on all 962,988 classes!
+  const RoundIndexer plo6_pre(RoundSpec{6});
+  const uint64_t n6 = plo6_pre.total_classes();
+  CHECK_EQ(n6, uint64_t(962988));
+  std::vector<uint16_t> counts6(size_t(n6), 0);
+  uint64_t raw6 = 0;
+  for (Card a = 0; a < kNumCards; ++a) {
+    for (Card b = Card(a + 1); b < kNumCards; ++b) {
+      for (Card c = Card(b + 1); c < kNumCards; ++c) {
+        for (Card d = Card(c + 1); d < kNumCards; ++d) {
+          for (Card e = Card(d + 1); e < kNumCards; ++e) {
+            for (Card f = Card(e + 1); f < kNumCards; ++f) {
+              ++raw6;
+              const std::array<Card, 6> hand{a, b, c, d, e, f};
+              const uint64_t ci = plo6_pre.index(hand);
+              CHECK(ci < n6);
+              ++counts6[size_t(ci)];
+            }
+          }
+        }
+      }
+    }
+  }
+  CHECK_EQ(raw6, uint64_t(20358520));
+  uint64_t sum6 = 0;
+  for (uint64_t i = 0; i < n6; ++i) {
+    const CanonicalResult u = plo6_pre.unindex(i);
+    CHECK_EQ(uint32_t(counts6[size_t(i)]), u.multiplicity);
+    sum6 += counts6[size_t(i)];
+    CHECK_EQ(plo6_pre.index(u.canonical), i);
+  }
+  CHECK_EQ(sum6, raw6);
+  const double elapsed_s =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  std::printf("  [canon] PLO4/5/6 table (18 specs) + exhaustive 6-card [6]: %llu classes (all %llu raw, %.2fs)\n",
+              static_cast<unsigned long long>(n6), static_cast<unsigned long long>(raw6), elapsed_s);
 }
 
 TEST(canon_agrees_with_core_isomorphism) {
