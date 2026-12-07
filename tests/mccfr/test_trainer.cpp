@@ -1,6 +1,7 @@
 // ES-MCCFR trainer: convergence on Kuhn / Leduc (exact NashConv), Hogwild and deterministic modes, discounting,
 // average strategy, checkpoints (mccfr.md §3-5; preflop_scope.md §6 V2's determinism checks).
 #include <cmath>
+#include <cstdio>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -220,4 +221,25 @@ TEST(mccfr_pass_prefix_rule) {
   o.average = AveragePolicy::kAllSwa;
   Trainer<Mixed> ok(g, o, *pool);  // overriding the per-node choice is fine
   ok.run_rounds(1);
+}
+
+TEST(mccfr_deterministic_fixture_hashes) {
+  // Deterministic-mode table hashes (preflop_scope.md §6 fixtures): the same on every thread count and, with
+  // floating-point contraction off in the trainer, on every platform.
+  KuhnGame k3(3);
+  LeducGame leduc;
+  TrainerOptions o = small_opts(Mode::kDeterministic, 2048);
+  o.batch = 256;
+  o.pass_every = 3;
+  auto pool = pool_of(hw_threads());
+  Trainer<KuhnGame> a(k3, o, *pool);
+  a.run_rounds(5);
+  o.average = AveragePolicy::kAllPass;
+  Trainer<LeducGame> b(leduc, o, *pool);
+  b.run_rounds(5);
+  std::printf("    deterministic hashes: kuhn3 %016llx leduc %016llx\n", (unsigned long long)a.store().hash(),
+              (unsigned long long)b.store().hash());
+  // Pinned on macOS arm64 (Apple Clang 21) and Linux x86-64 (Clang 18), 2026-12-07.
+  CHECK_EQ(a.store().hash(), 0x301abf3779d15bfbull);
+  CHECK_EQ(b.store().hash(), 0xc9a79b38ccbc836dull);
 }

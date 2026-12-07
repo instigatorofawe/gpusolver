@@ -91,6 +91,7 @@ inline void store_relaxed(T* p, T v) {
 
 // Regret matching: sigma(a) = R+(a) / sum R+, uniform when no regret is positive.
 inline void regret_match(const float* r, uint32_t k, double* sigma) {
+  #pragma clang fp contract(off)  // the same roundings on every platform (fixture hashes)
   double sum = 0;
   for (uint32_t a = 0; a < k; ++a) {
     const double x = load_relaxed(r + a);
@@ -320,6 +321,7 @@ TrainerStats Trainer<G>::stats() const {
 template <Game G>
 template <class W>
 double Trainer<G>::traverse(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, TrainerStats& st) {
+  #pragma clang fp contract(off)  // the same roundings on every platform (fixture hashes)
   for (;;) {
     const PublicNode& n = tree_.nodes[node];
     ++st.node_visits;
@@ -397,6 +399,7 @@ void Trainer<G>::iteration(uint64_t t, W& wr, TrainerStats& st) {
 
 template <Game G>
 void Trainer<G>::discount(double f) {
+  #pragma clang fp contract(off)  // the same roundings on every platform (fixture hashes)
   const auto& slots = store_.layout().slots;
   std::byte* base = store_.data();
   pool_.parallel_for(0, slots.size(), 0, [&](size_t i, int) {
@@ -475,6 +478,7 @@ void Trainer<G>::current_strategy(uint32_t node, uint32_t cls, double* out) cons
 
 template <Game G>
 void Trainer<G>::average_strategy(uint32_t node, uint32_t cls, double* out) const {
+  #pragma clang fp contract(off)  // the same roundings on every platform (fixture hashes)
   const uint32_t k = tree_.node(node).num_children;
   const double* s = store_.averages(node, cls);
   double sum = 0;
