@@ -145,6 +145,7 @@ class App {
  private:
   template <class W>
   void attach_app_menus(W& w, std::function<void()> close);
+  void apply_theme_to_windows();
   void apply_settings_window();
   void fill_settings_window();
   void quit_next(std::vector<int> serials);

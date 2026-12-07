@@ -27,14 +27,20 @@ inline constexpr int kSettingsVersion = 2;  // 1: S0; 2: S1 (deck, heat palette,
 
 struct Settings {
   struct Appearance {
+    // UX-2a: "light" (default) or "dark"; drives only the token layer (ui/tokens/) so far.
+    UiTheme theme = UiTheme::kLight;
+    // Classic until the layout packages switch the screens to the light chrome (then Warm, decision 1).
     PalettePreset palette = PalettePreset::kClassic;
     SizeShading shading = SizeShading::kAbsolute;
     BandOrder band_order = BandOrder::kAggressiveFirst;
     bool fill_by_weight = true;                                 // v0.1 "fill height"; false = Pio's full cell
     std::map<std::string, Rgb, std::less<>> palette_overrides;  // key name or "bet:75%" -> colour
     // v2
-    HeatScale::Palette heat_palette = HeatScale::Palette::kStandard;  // value heat maps (C6 §3)
-    bool four_colour_deck = false;                                    // cards (gui.md §2.13 "States")
+    // Value heat maps (C6 §3): "standard" or "red-green" (read: also "pio", the S2 name). Standard until the
+    // layout packages switch to the light chrome (then Red–green, decision 5).
+    HeatScale::Palette heat_palette = HeatScale::Palette::kStandard;
+    // Cards (gui.md §2.13 "States"); the layout packages flip the default (decision 12).
+    bool four_colour_deck = false;
     bool action_numbers = true;  // per-action numbers in wide cells (C6 §5)
     bool operator==(const Appearance&) const = default;
   } appearance;

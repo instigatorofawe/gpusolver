@@ -115,6 +115,22 @@ if(GPUSOLVER_BUILD_TESTS)
   gs_header_union(gpusolver_app_tests "${PROJECT_SOURCE_DIR}/src/app" "app" app_headers_union.cpp)
   add_test(NAME gpusolver_app_include_check
     COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/app -P ${PROJECT_SOURCE_DIR}/cmake/app_include_check.cmake)
+  # UX-2a design-token lint (stdlib Python 3). A GUI build needs Python 3; elsewhere a missing interpreter
+  # registers a test that fails with a message instead of dropping the lint silently.
+  if(GPUSOLVER_BUILD_GUI)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  else()
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+  endif()
+  if(Python3_FOUND)
+    add_test(NAME isolver_token_lint
+      COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/isolver/lint_tokens.py
+              --root ${PROJECT_SOURCE_DIR} --run-self-tests)
+  else()
+    add_test(NAME isolver_token_lint
+      COMMAND ${CMAKE_COMMAND} -E echo "isolver_token_lint: Python 3 not found at configure time; install python3 and reconfigure")
+    set_tests_properties(isolver_token_lint PROPERTIES WILL_FAIL ON)
+  endif()
 endif()
 
 if(NOT GPUSOLVER_BUILD_GUI)
@@ -133,7 +149,8 @@ FetchContent_Declare(Slint
   SOURCE_SUBDIR  api/cpp)
 # Features: winit backend with FemtoVG (OpenGL) and the software renderer as the fallback (Slint's defaults);
 # accessibility stays on. Off: the run-time interpreter, the tray icon and the testing backend (unused; less
-# to build and, on Linux, fewer system libraries).
+# to build and, on Linux, fewer system libraries). Pin widget style to fluent on every OS (UX-2a decision 13).
+set(SLINT_STYLE "fluent" CACHE STRING "The Slint Widget Style" FORCE)
 set(SLINT_FEATURE_INTERPRETER OFF CACHE BOOL "" FORCE)
 set(SLINT_FEATURE_SYSTEM_TRAY OFF CACHE BOOL "" FORCE)
 set(SLINT_FEATURE_TESTING     OFF CACHE BOOL "" FORCE)
@@ -268,6 +285,23 @@ if(GPUSOLVER_BUILD_TESTS)
   target_compile_definitions(isolver_shell_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
   add_test(NAME isolver_shell_tests COMMAND isolver_shell_tests)
   set_tests_properties(isolver_shell_tests PROPERTIES TIMEOUT 60)
+
+  # UX-2a headless Slint design-token runtime check (ThemeState light/dark, Palette sync, DataColors ink).
+  add_executable(isolver_token_tests apps/isolver/tests/test_tokens.cpp)
+  slint_target_sources(isolver_token_tests apps/isolver/tests/token_check.slint EDITION 1.19)
+  target_link_libraries(isolver_token_tests PRIVATE gpusolver_app Slint::Slint)
+  target_compile_options(isolver_token_tests PRIVATE -Wall -Wextra -Wno-unused-parameter ${GPUSOLVER_CPU_FLAG})
+  if(APPLE)
+    foreach(_fw AppKit ApplicationServices Carbon CoreFoundation CoreGraphics CoreText CoreVideo Foundation
+                IOKit IOSurface ImageIO Metal OpenGL QuartzCore Security SystemConfiguration UniformTypeIdentifiers)
+      target_link_libraries(isolver_token_tests PRIVATE "-framework ${_fw}")
+    endforeach()
+    target_link_libraries(isolver_token_tests PRIVATE objc iconv)
+  elseif(UNIX)
+    target_link_libraries(isolver_token_tests PRIVATE PkgConfig::GS_FONTCONFIG ${CMAKE_DL_LIBS})
+  endif()
+  add_test(NAME isolver_token_tests COMMAND isolver_token_tests)
+  set_tests_properties(isolver_token_tests PROPERTIES TIMEOUT 60)
 endif()
 message(STATUS "isolver_gui: Slint ${GPUSOLVER_SLINT_TAG} (static library)")
 include(${PROJECT_SOURCE_DIR}/cmake/IsolverComponents.cmake)  # S1 components: gallery + input tests

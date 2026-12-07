@@ -1,0 +1,301 @@
+// Layer 3b styled control components (UX-2a, docs/design/ux_tokens.md §2.4).
+// Built strictly from Layer 2 semantic tokens and Layer 3a text styles; zero raw colour or px literals.
+import { LineEdit } from "std-widgets.slint";
+import {
+    Accent, ActionColor, Border, DataColors, GridColors, Ink, Opacity, Radius, Size, Space, Status,
+    Stroke, Surface, Type
+} from "theme.slint";
+import { Body, Caption, Emphasis, PanelHeader, Tone } from "text.slint";
+
+// Panel: raised container with subtle border, theme radius, and standard padding.
+export component Panel inherits Rectangle {
+    in property <string> heading;
+    background: Surface.raised;
+    border-color: Border.subtle;
+    border-width: Stroke.hairline;
+    border-radius: Radius.panel;
+
+    VerticalLayout {
+        padding: Space.md;
+        spacing: Space.sm;
+        if root.heading != "": PanelHeader { text: root.heading; }
+        @children
+    }
+}
+
+export enum ButtonVariant { primary, secondary, toolbar, danger }
+
+// PkButton: consistent button across the Light and Dark themes.
+export component PkButton inherits Rectangle {
+    in property <string> text;
+    in property <ButtonVariant> variant: ButtonVariant.secondary;
+    in property <bool> enabled: true;
+    in property <bool> checked: false;
+    callback clicked();
+
+    min-height: Size.control-h;
+    border-radius: Radius.control;
+    border-width: Stroke.hairline;
+    opacity: root.enabled ? 1.0 : Opacity.disabled;
+    background: root.variant == ButtonVariant.primary ? Accent.base
+              : root.variant == ButtonVariant.danger  ? Status.danger
+              : root.variant == ButtonVariant.toolbar ? (root.checked ? Accent.base : Surface.base)
+                                                      : (root.checked ? Accent.base : Surface.control);
+    border-color: root.has-focus                         ? Accent.focus
+                : root.variant == ButtonVariant.primary  ? Accent.base
+                : root.variant == ButtonVariant.danger   ? Status.danger
+                : root.checked                           ? Accent.base
+                                                         : Border.control;
+    property <bool> has-focus: fs.has-focus;
+    property <Tone> label-tone: (root.variant == ButtonVariant.primary || root.variant == ButtonVariant.danger || root.checked)
+                                ? Tone.on-accent : Tone.primary;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Space.md;
+        padding-right: Space.md;
+        padding-top: Space.xxs;
+        padding-bottom: Space.xxs;
+        alignment: center;
+        Body {
+            text: root.text;
+            tone: root.label-tone;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// PkField: sunken text input with explicit field border and danger validation state.
+export component PkField inherits VerticalLayout {
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    in property <bool> enabled: true;
+    in property <bool> read-only: false;
+    in property <bool> invalid: false;
+    in property <string> error-text;
+    callback edited(string);
+    callback accepted(string);
+
+    spacing: Space.xxs;
+
+    Rectangle {
+        min-height: Size.control-h;
+        background: Surface.sunken;
+        border-width: root.invalid ? Stroke.thick : Stroke.hairline;
+        border-color: root.invalid ? Status.danger : Border.field;
+        border-radius: Radius.control;
+
+        LineEdit {
+            width: parent.width;
+            height: parent.height;
+            text <=> root.text;
+            placeholder-text: root.placeholder-text;
+            enabled: root.enabled;
+            read-only: root.read-only;
+            font-size: Type.body;
+            edited(v) => { root.edited(v); }
+            accepted(v) => { root.accepted(v); }
+        }
+    }
+
+    if root.invalid && root.error-text != "": Caption {
+        text: root.error-text;
+        tone: Tone.danger;
+        wrap: word-wrap;
+    }
+}
+
+// PkTab: segmented view / tab toggle button.
+export component PkTab inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    min-height: Size.control-h;
+    border-radius: Radius.control;
+    border-width: Stroke.hairline;
+    border-color: root.active ? Accent.base : Border.control;
+    background: root.active ? Accent.base : Surface.control;
+    opacity: root.enabled ? 1.0 : Opacity.disabled;
+
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Space.md;
+        padding-right: Space.md;
+        padding-top: Space.xxs;
+        padding-bottom: Space.xxs;
+        alignment: center;
+        if root.active: Emphasis {
+            text: root.text;
+            tone: Tone.on-accent;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+        if !root.active: Body {
+            text: root.text;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// TableRow: flat row (no zebra striping) with selection highlight.
+export component TableRow inherits Rectangle {
+    in property <bool> selected: false;
+    in property <bool> clickable: true;
+    callback clicked();
+
+    min-height: Size.row-h;
+    background: root.selected ? Accent.base : Surface.sunken;
+
+    if root.clickable: TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Space.xs;
+        padding-right: Space.xs;
+        spacing: Space.sm;
+        @children
+    }
+}
+
+// ActionChip: strategy action summary chip with data fill + per-action WCAG label ink.
+export component ActionChip inherits Rectangle {
+    in property <string> label;
+    in property <string> sublabel;
+    in property <ActionColor> swatch: DataColors.check;
+    in property <bool> selected: false;
+    in property <bool> dimmed: false;
+    callback clicked();
+
+    min-height: Size.control-h;
+    border-radius: Radius.chip;
+    border-width: root.selected ? Stroke.thick : Stroke.hairline;
+    border-color: root.selected ? Accent.focus : Border.control;
+    background: root.swatch.fill;
+    opacity: root.dimmed ? Opacity.dimmed : 1.0;
+
+    accessible-role: button;
+    accessible-label: root.label;
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    VerticalLayout {
+        padding-left: Space.sm;
+        padding-right: Space.sm;
+        padding-top: Space.xxs;
+        padding-bottom: Space.xxs;
+        alignment: center;
+        Emphasis {
+            text: root.label;
+            color: root.swatch.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if root.sublabel != "": Caption {
+            text: root.sublabel;
+            color: root.swatch.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// LegendBar: horizontal colour ramp with low / mid / high caption ticks.
+export component LegendBar inherits VerticalLayout {
+    in property <[color]> stops: DataColors.ev-ramp;
+    in property <string> low-label;
+    in property <string> mid-label;
+    in property <string> high-label;
+
+    spacing: Space.xxs;
+
+    Rectangle {
+        height: Size.legend-h;
+        border-width: Stroke.hairline;
+        border-color: Border.subtle;
+        border-radius: Radius.none;
+        clip: true;
+
+        HorizontalLayout {
+            spacing: Space.none;
+            for c in root.stops: Rectangle {
+                background: c;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        Caption { text: root.low-label; horizontal-alignment: left; horizontal-stretch: 1; }
+        if root.mid-label != "": Caption { text: root.mid-label; horizontal-alignment: center; horizontal-stretch: 1; }
+        Caption { text: root.high-label; horizontal-alignment: right; horizontal-stretch: 1; }
+    }
+}
+
+// TreeChip: action chip in the line view; taken action highlights with GridColors.taken.
+export component TreeChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> taken: false;
+    in property <ActionColor> swatch: { fill: Surface.control, ink: Ink.primary };
+    callback clicked();
+
+    min-height: Size.row-h;
+    border-radius: Radius.chip;
+    border-width: Stroke.hairline;
+    border-color: root.taken ? GridColors.line : Border.control;
+    background: root.taken ? GridColors.taken : root.swatch.fill;
+
+    accessible-role: button;
+    accessible-label: root.label;
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Space.xs;
+        padding-right: Space.xs;
+        padding-top: Space.xxs;
+        padding-bottom: Space.xxs;
+        alignment: center;
+        Emphasis {
+            text: root.label;
+            color: root.taken ? GridColors.ink : root.swatch.ink;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}

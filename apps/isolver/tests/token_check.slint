@@ -1,0 +1,85 @@
+// Headless verification window for the UX-2a design-token layers (apps/isolver/tests/test_tokens.cpp).
+// Instantiates every Layer 2 global and Layer 3 text/control component so CI compiles and runtime-tests
+// them under Slint 1.19.1 (EDITION 1.19, fluent style). A test file, outside ui/ (not linted).
+import { Palette } from "std-widgets.slint";
+import {
+    ThemeId, ThemeState, ThemeSync, Surface, Ink, Border, Accent, Status, GridColors, CardColors,
+    Type, Space, Radius, Stroke, Size, Opacity, ActionColor, DataColors,
+    Tone, Caption, Body, Emphasis, PanelHeader, Title, Display, Numeric,
+    Panel, ButtonVariant, PkButton, PkField, PkTab, TableRow, ActionChip, LegendBar, TreeChip
+} from "../ui/tokens/tokens.slint";
+
+export { ThemeId, ThemeState, Surface, Ink, Border, Accent, Status, GridColors, CardColors, ActionColor, DataColors }
+
+export component TokenCheckWindow inherits Window {
+    preferred-width: 480px;
+    preferred-height: 360px;
+
+    ThemeSync {}
+
+    out property <color> surface-base: Surface.base;
+    out property <color> surface-raised: Surface.raised;
+    out property <color> surface-sunken: Surface.sunken;
+    out property <color> surface-control: Surface.control;
+    out property <color> ink-primary: Ink.primary;
+    out property <color> ink-muted: Ink.muted;
+    out property <color> grid-nir: GridColors.nir;
+    out property <color> grid-nir-pair: GridColors.nir-pair;
+    out property <ColorScheme> palette-scheme: Palette.color-scheme;
+    out property <color> fold-fill: DataColors.fold.fill;
+    out property <color> fold-ink: DataColors.fold.ink;
+    out property <color> allin-fill: DataColors.allin.fill;
+    out property <color> allin-ink: DataColors.allin.ink;
+    out property <color> bet-le125-fill: DataColors.bet-le125.fill;
+    out property <color> bet-le125-ink: DataColors.bet-le125.ink;
+    out property <length> caption-line: caption.min-height;
+    out property <length> display-line: display.min-height;
+
+    background: Surface.base;
+
+    VerticalLayout {
+        padding: Space.md;
+        spacing: Space.sm;
+
+        Panel {
+            heading: "Spot";
+            caption := Caption { text: "Caption 10/13"; }
+            Body { text: "Body 12/16"; }
+            Emphasis { text: "Emphasis 12/16 semibold"; }
+            PanelHeader { text: "PanelHeader 14/18"; }
+            Title { text: "Title 18/24"; }
+            display := Display { text: "K♠8♠"; }
+            Numeric { text: "412.0"; }
+
+            HorizontalLayout {
+                spacing: Space.xs;
+                PkButton { text: "Primary"; variant: ButtonVariant.primary; }
+                PkButton { text: "Secondary"; }
+                PkButton { text: "Toolbar"; variant: ButtonVariant.toolbar; }
+                PkButton { text: "Danger"; variant: ButtonVariant.danger; }
+            }
+
+            PkField { text: "180"; invalid: true; error-text: "Range not valid"; }
+
+            HorizontalLayout {
+                spacing: Space.xs;
+                PkTab { text: "Strategy"; active: true; }
+                PkTab { text: "EV"; }
+            }
+
+            TableRow {
+                selected: true;
+                Body { text: "AsKs"; tone: Tone.on-accent; }
+            }
+
+            HorizontalLayout {
+                spacing: Space.xs;
+                ActionChip { label: "Fold"; sublabel: "25%"; swatch: DataColors.fold; }
+                ActionChip { label: "All-in"; sublabel: "12%"; swatch: DataColors.allin; }
+                TreeChip { label: "BET 94"; taken: true; }
+            }
+
+            LegendBar { low-label: "0"; mid-label: "50"; high-label: "100"; }
+        }
+    }
+}

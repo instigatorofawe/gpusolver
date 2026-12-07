@@ -1,0 +1,189 @@
+// Layer 2 semantic design tokens (UX-2a, docs/design/ux_tokens.md §2.2).
+// Maps the active theme (ThemeState.id: Light default, Dark option) onto Layer 1 primitives.
+// No raw colour or px literals live here.
+import { Palette } from "std-widgets.slint";
+import { Prim } from "primitives.slint";
+
+export enum ThemeId { light, dark }
+
+// The active theme of this window (globals are per window: C++ pushes the setting to every window).
+export global ThemeState {
+    in-out property <ThemeId> id: ThemeId.light;
+    out property <bool> dark: id == ThemeId.dark;
+    out property <ColorScheme> color-scheme: dark ? ColorScheme.dark : ColorScheme.light;
+}
+
+// Keeps the std widgets' Palette.color-scheme on the active theme: place one `ThemeSync {}` in each window
+// that uses the tokens. It sets the scheme when the window is created and again on every theme switch
+// (a `changed` handler only fires on a change, so the initial value needs the init). This is the only place
+// outside theme.slint's own globals that writes Palette.color-scheme (lint rule T5); windows that are not
+// migrated yet keep their own `init` assignment, counted in the lint baseline.
+export component ThemeSync {
+    property <ColorScheme> scheme: ThemeState.color-scheme;
+    init => { Palette.color-scheme = root.scheme; }
+    changed scheme => { Palette.color-scheme = root.scheme; }
+    width: 0;
+    height: 0;
+}
+
+export global Surface {
+    out property <color> base: ThemeState.dark ? Prim.n950 : Prim.n100;
+    out property <color> raised: ThemeState.dark ? Prim.n900 : Prim.n0;
+    out property <color> sunken: ThemeState.dark ? Prim.n975 : Prim.n0;
+    out property <color> control: ThemeState.dark ? Prim.n850 : Prim.n150;
+}
+
+export global Ink {
+    out property <color> primary: ThemeState.dark ? Prim.n125 : Prim.n1000;
+    out property <color> muted: ThemeState.dark ? Prim.n400 : Prim.n550;
+    out property <color> link: ThemeState.dark ? Prim.blue-ios : Prim.blue-link;
+    out property <color> on-accent: Prim.n0;
+}
+
+export global Border {
+    out property <color> subtle: ThemeState.dark ? Prim.n800 : Prim.n200;
+    out property <color> control: ThemeState.dark ? Prim.n750 : Prim.n300;
+    out property <color> field: ThemeState.dark ? Prim.n700 : Prim.n500;
+}
+
+export global Accent {
+    out property <color> base: ThemeState.dark ? Prim.blue-ios : Prim.blue-win;
+    out property <color> focus: ThemeState.dark ? Prim.amber : Prim.blue-win;
+}
+
+export global Status {
+    out property <color> danger: ThemeState.dark ? Prim.red-300 : Prim.red-600;
+}
+
+export global GridColors {
+    out property <color> line: Prim.n1000;
+    out property <color> nir: ThemeState.dark ? Prim.n750 : Prim.n600;
+    out property <color> nir-pair: ThemeState.dark ? Prim.n680 : Prim.n450;
+    out property <color> hatch: ThemeState.dark ? Prim.n650 : Prim.n450;
+    // Ink on non-data colours of the grid and line view (taken chip, hatch, not-in-range labels). Cells and
+    // chips filled with an action colour use that colour's label ink instead (DataColors.<key>.ink).
+    out property <color> ink: Prim.n1000;
+    out property <color> hover: ThemeState.dark ? Prim.n0 : Prim.n1000;
+    out property <color> pinned: Accent.base;
+    out property <color> multi-select: ThemeState.dark ? Prim.teal : Prim.yellow-25;
+    out property <color> taken: ThemeState.dark ? Prim.amber : Prim.yellow;
+    out property <color> folded: ThemeState.dark ? Prim.folded-dark : Prim.n600;
+}
+
+export global CardColors {
+    out property <color> face: ThemeState.dark ? Prim.card-face : Prim.n0;
+    out property <color> dead: ThemeState.dark ? Prim.n800 : Prim.n300;
+}
+
+export global Type {
+    out property <length> caption: Prim.size-10;
+    out property <length> body: Prim.size-12;
+    out property <length> panel-header: Prim.size-14;
+    out property <length> title: Prim.size-18;
+    out property <length> display: Prim.size-24;
+
+    out property <int> regular: Prim.regular;
+    out property <int> semibold: Prim.semibold;
+
+    out property <length> line-caption: Prim.line-13;
+    out property <length> line-body: Prim.line-16;
+    out property <length> line-panel-header: Prim.line-18;
+    out property <length> line-title: Prim.line-24;
+    out property <length> line-display: Prim.line-30;
+    out property <float> line-factor: Prim.line-factor-default;
+
+    out property <string> family-sans: Prim.family-sans;
+    out property <string> family-mono: Prim.family-mono;
+
+    out property <length> grid-label-min: Prim.grid-label-min;
+    out property <length> grid-label-max: Prim.grid-label-max;
+    out property <length> grid-num-min: Prim.grid-num-min;
+    out property <length> grid-num-max: Prim.grid-num-max;
+}
+
+export global Space {
+    out property <length> none: Prim.s0;
+    out property <length> xxs: Prim.s1;
+    out property <length> xs: Prim.s2;
+    out property <length> sm: Prim.s3;
+    out property <length> md: Prim.s4;
+    out property <length> lg: Prim.s5;
+    out property <length> xl: Prim.s6;
+    out property <length> xxl: Prim.s7;
+    out property <length> xxxl: Prim.s8;
+
+    out property <length> s0: Prim.s0;
+    out property <length> s1: Prim.s1;
+    out property <length> s2: Prim.s2;
+    out property <length> s3: Prim.s3;
+    out property <length> s4: Prim.s4;
+    out property <length> s5: Prim.s5;
+    out property <length> s6: Prim.s6;
+    out property <length> s7: Prim.s7;
+    out property <length> s8: Prim.s8;
+}
+
+export global Radius {
+    out property <length> none: Prim.r0;
+    out property <length> control: ThemeState.dark ? Prim.r2 : Prim.r1;
+    out property <length> panel: ThemeState.dark ? Prim.r3 : Prim.r0;
+    out property <length> chip: ThemeState.dark ? Prim.r1-5 : Prim.r1;
+}
+
+export global Stroke {
+    out property <length> hairline: Prim.hairline;
+    out property <length> thick: Prim.thick;
+}
+
+export global Size {
+    out property <length> control-h: Prim.control-h;
+    out property <length> row-h: Prim.row-h;
+    out property <length> toolbar-h: Prim.toolbar-h;
+    out property <length> icon: Prim.icon;
+    out property <length> cell-gap: Prim.cell-gap;
+    out property <length> legend-h: Prim.legend-h;
+}
+
+export global Opacity {
+    out property <float> dimmed: Prim.dimmed;
+    out property <float> disabled: Prim.disabled;
+    out property <float> overlay: Prim.overlay;
+}
+
+// Per-action colour pair: fill + computed WCAG label ink (black unless white has higher contrast).
+export struct ActionColor {
+    fill: color,
+    ink: color,
+}
+
+// Data colours driven from C++ (App::push_theme_and_data_colors from src/app/palette.cpp): one swatch per
+// action key of the active preset with its overrides (fill + WCAG label ink, black unless white has the higher
+// contrast), the heat ramps the EV/Equity and Range views use with the current heat palette, and the suit
+// colours of the deck setting. The defaults below are placeholders with the light theme's values (Warm,
+// Red–green, yellow range, four-colour deck) for windows C++ has not filled yet.
+export global DataColors {
+    in property <ActionColor> fold: { fill: Prim.warm-fold, ink: Prim.n1000 };
+    in property <ActionColor> check: { fill: Prim.warm-check, ink: Prim.n1000 };
+    in property <ActionColor> call: { fill: Prim.warm-check, ink: Prim.n1000 };
+    in property <ActionColor> bet-le25: { fill: Prim.warm-bet-s0, ink: Prim.n1000 };
+    in property <ActionColor> bet-le50: { fill: Prim.warm-bet-s1, ink: Prim.n1000 };
+    in property <ActionColor> bet-le80: { fill: Prim.warm-bet-s3, ink: Prim.n1000 };
+    in property <ActionColor> bet-le125: { fill: Prim.warm-bet-s4, ink: Prim.n0 };
+    in property <ActionColor> bet-over: { fill: Prim.warm-bet-s5, ink: Prim.n0 };
+    in property <ActionColor> allin: { fill: Prim.warm-allin, ink: Prim.n0 };
+    // 9 samples, low -> high, of the scale the EV and Equity views use (legend gradient).
+    in property <[color]> ev-ramp: [
+        Prim.heat-red-green-0, Prim.heat-red-green-1, Prim.heat-red-green-2, Prim.heat-red-green-3,
+        Prim.heat-red-green-4, Prim.heat-red-green-5, Prim.heat-red-green-6, Prim.heat-red-green-7,
+        Prim.heat-red-green-8,
+    ];
+    // 5 samples, low -> high, of the scale the Range view uses.
+    in property <[color]> range-ramp: [
+        Prim.heat-yellow-range-0, Prim.heat-yellow-range-1, Prim.heat-yellow-range-2, Prim.heat-yellow-range-3,
+        Prim.yellow,
+    ];
+    // Suit order matches src/app/cards.hpp: clubs (0), diamonds (1), hearts (2), spades (3).
+    in property <[color]> suits: [
+        Prim.suit4-club, Prim.suit4-diamond, Prim.suit4-heart, Prim.suit4-spade,
+    ];
+}
