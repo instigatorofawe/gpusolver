@@ -29,8 +29,11 @@ So equity is asked for only while something shows it (`BrowserModel::set_extra_f
 buckets, a hand filter that tests `eq`, or the Equity / EQR views. `kCategories` (7–40 µs per node,
 v02_e6.md §2) is asked for in every mode. A field that the snapshot lacks re-queries the node once.
 
-The panels' own models are cheap; the gate measures them once per run (`u7-cost` info line; this Mac, stub
-root): `range_explorer` about 0.1 ms and `range_graph` with four curves about 0.3 ms per call, on the UI thread.
+The panels' own models run on the UI thread once per node change, filter edit or hover. The gate times them
+once per run (`u7-cost` info line; this Mac, the stub's root, inside the running app): `range_explorer` about
+0.2 ms, and `range_graph` with four curves (Equity + EV) 4–5 ms per call. On the unit fixture outside the app,
+the figures are 0.02 ms and 0.6 ms. The path strings are written without `snprintf`. Above 100 the graph's y
+axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 ticks.
 
 ## 1. What changed, per scope item
 

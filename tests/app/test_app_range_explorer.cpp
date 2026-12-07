@@ -217,6 +217,15 @@ TEST(app_graph_curves) {
   // Hiding a seat drops its curves.
   in.settings.hidden_seats = {1};
   CHECK_EQ(range_graph(&n, in).series.size(), size_t(2));
+  // EV far above the pot: the axis grows in coarser steps, never more than 13 ticks.
+  api::NodeView big = n;
+  for (float& v : big.ev) v *= 300.0f;
+  const RangeGraph b = range_graph(&big, in);
+  CHECK(b.y_max > 100 && b.y_ticks.size() <= 13 && b.y_ticks.size() >= 3);
+  double top = 0;
+  for (const auto& s : b.series)
+    for (const double y : s.ys) top = std::max(top, y);
+  CHECK(b.y_max >= top);
 }
 
 TEST(app_graph_markers) {

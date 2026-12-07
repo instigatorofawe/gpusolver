@@ -414,6 +414,9 @@ void add_u7_steps(const GateHooks& hooks) {
   }, 60);
   // Screens: the explorer with a filter and a hover, light and dark.
   add("u7-screens", [u] {
+    // The pointer over the grid's corner: no tooltip in the shots.
+    const auto g = u->vb().get_geometry().grid;
+    u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{g.x + 2, g.y + 2}));
     auto s = u->h.app->settings();
     s.appearance.theme = gs::app::UiTheme::kLight;
     u->h.app->set_settings(s);

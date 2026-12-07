@@ -55,11 +55,33 @@ Points curve(const gs::api::NodeView& n, int seat, bool ev) {
   return p;
 }
 
+// A number with two decimals and a trailing space (the paths hold thousands of them: no snprintf).
+void num2(std::string& s, double v) {
+  long long k = std::llround(v * 100.0);
+  if (k < 0) {
+    s += '-';
+    k = -k;
+  }
+  s += std::to_string(k / 100);
+  s += '.';
+  s += char('0' + (k / 10) % 10);
+  s += char('0' + k % 10);
+  s += ' ';
+}
+
 void append_circle(std::string& s, double x, double y, double r) {
-  char buf[128];
-  std::snprintf(buf, sizeof buf, "M %.2f %.2f a %.2f %.2f 0 1 0 %.2f 0 a %.2f %.2f 0 1 0 %.2f 0 Z ", x - r, y, r, r,
-                2 * r, r, r, -2 * r);
-  s += buf;
+  s += "M ";
+  num2(s, x - r);
+  num2(s, y);
+  for (const double dx : {2 * r, -2 * r}) {
+    s += "a ";
+    num2(s, r);
+    num2(s, r);
+    s += "0 1 0 ";
+    num2(s, dx);
+    s += "0 ";
+  }
+  s += "Z ";
 }
 
 }  // namespace
@@ -126,11 +148,17 @@ RangeGraph range_graph(const gs::api::NodeView* node, const GraphInput& in) {
   double vmax = 0;
   for (const auto& p : pend)
     for (const double y : p.pts.ys) vmax = std::max(vmax, y);
-  g.y_max = vmax <= 100.0 + 1e-9 ? 100.0 : std::ceil(vmax / 25.0) * 25.0;
-  const int ystep = g.y_max <= 100.0 ? 10 : 25;
+  // Above 100 the axis grows in steps of 25, coarser (50, 100, 250, …) when that would make more than 12 ticks.
+  int ystep = 10;
+  if (vmax > 100.0 + 1e-9) {
+    ystep = 25;
+    for (const int m : {2, 2, 5, 2, 2, 5, 2, 2, 5, 2, 2, 5})
+      if (vmax / double(ystep) > 12.0) ystep *= m;
+  }
+  g.y_max = vmax <= 100.0 + 1e-9 ? 100.0 : std::ceil(vmax / double(ystep)) * double(ystep);
   const double tick_px = double(ph) * double(ystep) / g.y_max;
   const int label_every = std::max(1, int(std::ceil(14.0 / std::max(1.0, tick_px))));
-  for (int y = 0, i = 0; y <= int(g.y_max + 0.5); y += ystep, ++i)
+  for (long long y = 0, i = 0; y <= (long long)(g.y_max + 0.5); y += ystep, ++i)
     g.y_ticks.push_back({i % label_every == 0 ? std::to_string(y) : std::string(), float(double(y) / g.y_max)});
 
   const double W = g.view_width, H = g.view_height;
@@ -150,19 +178,22 @@ RangeGraph range_graph(const gs::api::NodeView* node, const GraphInput& in) {
     s.ws = p.pts.ws;
     s.thin = filtered || weighted;
     // The line, thinned to the points that move it by a third of a unit (a few hundred per curve).
-    char buf[64];
     double lx = -1e9, ly = -1e9;
     const size_t np = p.pts.xs.size();
+    s.line.reserve(np * 14);
+    s.marks.reserve(np * 40);
     for (size_t i = 0; i < np; ++i) {
       const double x = X(p.pts.xs[i]), y = Y(p.pts.ys[i]);
       if (i != 0 && i + 1 != np && std::abs(x - lx) < 0.33 && std::abs(y - ly) < 0.33) continue;
-      std::snprintf(buf, sizeof buf, "%s%.2f %.2f ", s.line.empty() ? "M " : "L ", x, y);
-      s.line += buf;
+      s.line += s.line.empty() ? "M " : "L ";
+      num2(s.line, x);
+      num2(s.line, y);
       lx = x, ly = y;
     }
     if (np == 1) {
-      std::snprintf(buf, sizeof buf, "L %.2f %.2f ", lx + 0.3, ly);
-      s.line += buf;
+      s.line += "L ";
+      num2(s.line, lx + 0.3);
+      num2(s.line, ly);
     }
     // Markers: every combo, the filter's, or the action selection's (the actor's curve only).
     s.mark_radius.assign(np, 0);
