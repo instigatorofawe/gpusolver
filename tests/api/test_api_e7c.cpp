@@ -373,6 +373,47 @@ TEST(api_e7c_solution_save) {
     std::remove(copy.c_str());
     std::remove(tmp("sv_self2.isol").c_str());
   }
+  {  // A Full file saved over itself as Standard is a Standard file from then on: Standard only, not resumable.
+    const std::string copy = tmp("sv_self_std.isol"), out = tmp("sv_self_std_full.isol");
+    fs::copy_file(full, copy, fs::copy_options::overwrite_existing);
+    SolRef s(api::solution_open(copy, api::kLoadDefault, st));
+    CHECK(bool(s));
+    if (s) {
+      CHECK(s->capabilities().resumable);
+      const api::SaveResult r = s->save(copy, api::SaveMode::kStandard);
+      CHECK(r.status.ok());
+      CHECK(!api::probe_solution(copy).resumable);
+      const api::Capabilities c = s->capabilities();
+      CHECK_EQ(c.save_modes, 1u << uint32_t(api::SaveMode::kStandard));
+      CHECK(!c.resumable);
+      CHECK(s->provenance_json().find(full_id) != std::string::npos);  // the new file's provenance (parent)
+      CHECK(s->save(out, api::SaveMode::kFull).status.code == api::Code::kUnsupported);
+      CHECK(!fs::exists(out));
+      CHECK(s->save(out, api::SaveMode::kStandard).status.ok());
+      CHECK(solfile::read_info(out).header["provenance"]["parent_solution_id"].as_string() == r.solution_id);
+    }
+    for (const std::string& f : {copy, out}) std::remove(f.c_str());
+  }
+  {  // The opened Full file replaced on disk (its job continued and saved over it): a Full Save As refuses
+     // (kIo) instead of copying the new file's bytes under the old header; Standard still saves from memory.
+    const std::string src = tmp("sv_moved.isol"), out = tmp("sv_moved_out.isol");
+    JobRef job(api::job_create("hu_postflop", st));
+    build_and_run(*job.p, "cpu", 2, 4);
+    CHECK(job->save(src, api::SaveMode::kFull).status.ok());
+    SolRef s(api::solution_open(src, api::kLoadBrowseOnly, st));
+    CHECK(bool(s));
+    CHECK(run_to(*job.p, 9));
+    CHECK(job->save(src, api::SaveMode::kFull).status.ok());
+    if (s) {
+      const api::SaveResult r = s->save(out, api::SaveMode::kFull);
+      CHECK(r.status.code == api::Code::kIo);
+      CHECK(r.status.message.find("changed on disk") != std::string::npos);
+      CHECK(!fs::exists(out));
+      CHECK(s->save(out, api::SaveMode::kStandard).status.ok());
+      CHECK(solfile::read_info(out).header["save_mode"].as_string() == "standard");
+    }
+    for (const std::string& f : {src, out}) std::remove(f.c_str());
+  }
   {  // The stub engine's loaded files save as Standard (its header-only format).
     JobRef job(api::job_create("hu_postflop_stub", st));
     CHECK(job->build("", {}).ok());

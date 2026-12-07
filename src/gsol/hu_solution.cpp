@@ -28,6 +28,20 @@ bool same_file(const std::string& a, const std::string& b) {
   return !ec && eq;
 }
 
+// True when two reads of a file's header and section table agree (same header text, data start, size and
+// sections): the sections at the recorded offsets are still the bytes the first read described.
+bool same_contents(const FileInfo& a, const FileInfo& b) {
+  if (a.header_text != b.header_text || a.data_start != b.data_start || a.file_size != b.file_size ||
+      a.sections.size() != b.sections.size())
+    return false;
+  for (size_t i = 0; i < a.sections.size(); ++i) {
+    const SectionRef &x = a.sections[i], &y = b.sections[i];
+    if (x.name != y.name || x.codec != y.codec || x.street != y.street || x.offset != y.offset || x.length != y.length)
+      return false;
+  }
+  return true;
+}
+
 std::string header_string(const FileInfo& fi, const char* key) {
   const json::Value* v = fi.header.find(key);
   return v && v->is_string() ? v->as_string() : std::string();
@@ -157,6 +171,46 @@ class LoadedSolution final : public session::SolveBackend {
       return r;
     }
     try {
+      // A Full Save As copies the state from the opened file, so that file must still be the one opened (it
+      // may have been replaced since, e.g. by the job that continued it saving over it) and must hold a state.
+      std::vector<std::pair<SectionRef, std::string>> state;
+      std::string state_json;
+      if (mode == api::SaveMode::kFull) {
+        const json::Value* hs = fi_.header.find("state");
+        if (!hs || !hs->is_object()) {
+          r.status = {api::Code::kUnsupported, "only a Full file can be saved as Full (no state in the header)", ""};
+          return r;
+        }
+        for (Street street : {Street::kFlop, Street::kTurn, Street::kRiver}) {
+          const std::string name = std::string("state/") + section_street(street);
+          if (!street_decisions(*tree_, street).empty() && !fi_.find(name)) {
+            r.status = {api::Code::kUnsupported, "only a Full file can be saved as Full (no " + name + ")", ""};
+            return r;
+          }
+        }
+        const api::Status changed = {api::Code::kIo,
+                                     "the opened file " + fi_.path +
+                                         " changed on disk since it was opened: open it again to save it as Full",
+                                     ""};
+        auto unchanged = [&] {
+          try {
+            return same_contents(read_info(fi_.path), fi_);
+          } catch (const std::exception&) {
+            return false;
+          }
+        };
+        if (!unchanged()) {
+          r.status = changed;
+          return r;
+        }
+        state_json = json::canonical(*hs);
+        for (const SectionRef& s : fi_.sections)
+          if (s.name.rfind("state/", 0) == 0) state.emplace_back(s, read_section(fi_, s));
+        if (!unchanged()) {  // replaced while the sections were read
+          r.status = changed;
+          return r;
+        }
+      }
       StandardInput in;
       in.solver = solver_.get();
       in.isomorphism = iso_;
@@ -169,14 +223,15 @@ class LoadedSolution final : public session::SolveBackend {
       in.optional = optional_sections(*this, *solver_, values_.get(), iteration_);
       if (mode == api::SaveMode::kFull) {
         in.save_mode = "full";
-        in.state_json = json::canonical(fi_.header["state"]);
-        for (const SectionRef& s : fi_.sections)
-          if (s.name.rfind("state/", 0) == 0) in.optional.push_back({s.name, s.codec, s.street, read_section(fi_, s)});
+        in.state_json = std::move(state_json);
+        for (auto& [s, bytes] : state) in.optional.push_back({s.name, s.codec, s.street, std::move(bytes)});
       }
       r = save_standard(file, in);
       // Saved over the opened file itself: its sections moved, so read the new header (a later Full save copies
-      // the state from it), and the new file is now this solution's parent for later saves.
+      // the state from it), the file's save mode is the one just written (a Standard save over a Full file ends
+      // its Full capabilities), and the new file is now this solution's parent for later saves.
       if (r.status.ok() && same_file(file, fi_.path)) {
+        save_mode_ = mode == api::SaveMode::kFull ? "full" : "standard";
         try {
           FileInfo fresh = read_info(fi_.path);
           std::string prov = "{}";

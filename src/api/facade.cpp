@@ -62,7 +62,10 @@ struct Solution::Impl {
   // ... or a loaded solution, served inline on the caller's thread.
   std::unique_ptr<session::SolveBackend> backend;
   session::QueryQueue queue;
-  std::string spot, provenance;
+  std::string spot;
+  // Facts of an opened file; a save over the file itself changes them (Solution::save), so meta_mu guards them.
+  mutable std::mutex meta_mu;
+  std::string provenance;
   Capabilities caps;
   // E9 outlines: true when the spot's own template tree is the solve's tree (the HU engine, live or loaded),
   // so outline() reads it without the worker; false for the W0 stub (composed through the backend).
@@ -209,13 +212,21 @@ std::string Solution::spot_json() const noexcept {
 }
 std::string Solution::provenance_json() const noexcept {
   try {
-    return impl_->core ? impl_->core->provenance_json() : impl_->provenance;
+    if (impl_->core) return impl_->core->provenance_json();
+    std::lock_guard<std::mutex> lk(impl_->meta_mu);
+    return impl_->provenance;
   } catch (...) {
     return {};
   }
 }
 Capabilities Solution::capabilities() const noexcept {
-  Capabilities c = impl_->core ? impl_->core->capabilities() : impl_->caps;
+  Capabilities c;
+  if (impl_->core) {
+    c = impl_->core->capabilities();
+  } else {
+    std::lock_guard<std::mutex> lk(impl_->meta_mu);
+    c = impl_->caps;
+  }
   c.runouts = true;  // E9: runouts() works over every backend (v02_queries.cpp)
   return c;
 }
@@ -429,7 +440,20 @@ SaveResult Solution::save(const std::string& file, SaveMode mode) noexcept {
     if (impl_->core) return impl_->core->save(file, mode, impl_->generation);
     session::SaveContext ctx;
     ctx.solution_id = session::make_uuid_v7();
-    const Code c = impl_->run(0, [&](session::SolveBackend& b) { r = b.save(file, mode, ctx); });
+    const Code c = impl_->run(0, [&](session::SolveBackend& b) {
+      r = b.save(file, mode, ctx);
+      // Saved over the opened file itself: the backend now describes the new file (its provenance, and a
+      // Standard save over a Full file is no longer resumable nor saves as Full). A save never makes an opened
+      // solution resumable, so resumable only drops.
+      if (r.status.ok()) {
+        Capabilities caps = b.capabilities();
+        std::string prov = b.provenance_json();
+        std::lock_guard<std::mutex> lk(impl_->meta_mu);
+        caps.resumable = caps.resumable && impl_->caps.resumable;
+        impl_->caps = caps;
+        impl_->provenance = std::move(prov);
+      }
+    });
     if (c != Code::kOk) {
       r = SaveResult{};
       r.status = {c, "save failed: " + code_message(c), ""};

@@ -684,7 +684,11 @@ E7c (`v02_e7c.md`) closes E7b's follow-ups. Additive and `noexcept` like the res
   `Job::save` of its job (Stopped / Finished, else the C8 code, e.g. `kBusy` while running) and answers
   `kStale` once the job was rebuilt or closed. Blocking (seconds for large files); call it off the main
   thread. Saving over the opened file itself works (atomic replace); later saves of that `Solution` then
-  name the new file as their parent.
+  name the new file as their parent, and its `capabilities()` follow the mode just written (a Full file saved
+  over itself as Standard is Standard from then on: not resumable, `kFull` is `kUnsupported`). A `kFull`
+  Save As copies the state from the opened path, so it fails with `kIo` ("changed on disk") and writes
+  nothing when that file was replaced after it was opened (e.g. its job continued and saved over it): reopen
+  the file to save its new state.
 * **`Job::build_from_file` is a Build in every respect.** The call returns only the C8 command code (`ok`
   when the Build was accepted); the file is read on the worker, so every refusal arrives as `kFailed` with
   `Progress::error`: `kIo` (cannot read), `kFormat` (not a gs.sol/1 file, no spot, damaged state, tree /
