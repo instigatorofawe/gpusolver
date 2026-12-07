@@ -53,6 +53,8 @@ TEST(cuda_hybrid_deterministic) { deterministic<CudaHybrid>(MakeCuda{}); }
 TEST(cuda_hybrid_reproducible_wide_ranges) { reproducible_wide_ranges<CudaHybrid>(MakeCuda{}); }
 TEST(cuda_hybrid_isomorphism_equivalence) { isomorphism_equivalence<CudaHybrid>(MakeCuda{}); }
 TEST(cuda_hybrid_falls_back_to_cpu) { falls_back_to_cpu<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_continuation_is_bitwise) { continuation_is_bitwise<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_continuation_across_backends) { continuation_across_backends<CudaHybrid>(MakeCuda{}); }
 TEST(cuda_hybrid_matches_pfs_S1_river) { matches_pfs<CudaHybrid>("S1", 4000, false, MakeCuda{}); }
 TEST(cuda_hybrid_matches_pfs_S2_turn) { matches_pfs<CudaHybrid>("S2", 1000, true, MakeCuda{}); }
 TEST(cuda_hybrid_rake_first_iteration_matches_cpu) { rake_first_iteration_matches_cpu<CudaHybrid>(MakeCuda{}); }

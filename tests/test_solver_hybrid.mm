@@ -39,6 +39,10 @@ TEST(solver_hybrid_isomorphism_equivalence) { isomorphism_equivalence<HybridSolv
 
 TEST(solver_hybrid_falls_back_to_cpu) { falls_back_to_cpu<HybridSolver>(); }
 
+// E7c: a saved state continues bitwise on hybrid; cpu and hybrid states continue on the other backend.
+TEST(solver_hybrid_continuation_is_bitwise) { continuation_is_bitwise<HybridSolver>(); }
+TEST(solver_hybrid_continuation_across_backends) { continuation_across_backends<HybridSolver>(); }
+
 TEST(solver_hybrid_iterate_reuses_resources) {
   // After a warm-up iteration: no heap allocation on our side and no growth of the device's allocations
   // (only command buffers and encoders are created per traversal). Metal's driver allocates a few blocks
