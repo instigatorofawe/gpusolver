@@ -1,0 +1,148 @@
+{
+  "_comment": "Per-file ratchet baseline for isolver_token_lint. Counts may only decrease; run `python3 -I tools/isolver/lint_tokens.py --update-baseline` after migrating or reducing raw literals.",
+  "files": {
+    "apps/isolver/ui/about_window.slint": {
+      "color_scheme": 1,
+      "font": 4,
+      "layout_px": 19
+    },
+    "apps/isolver/ui/browser/nav_bar.slint": {
+      "color": 2,
+      "layout_px": 14
+    },
+    "apps/isolver/ui/browser/nav_card_picker.slint": {
+      "color": 1,
+      "font": 1,
+      "layout_px": 14
+    },
+    "apps/isolver/ui/browser/nav_state.slint": {
+      "color": 8
+    },
+    "apps/isolver/ui/browser/views.slint": {
+      "color": 1,
+      "font": 6,
+      "layout_px": 74
+    },
+    "apps/isolver/ui/browser_tab.slint": {
+      "font": 1,
+      "layout_px": 12
+    },
+    "apps/isolver/ui/components/action_summary.slint": {
+      "font": 1,
+      "layout_px": 24
+    },
+    "apps/isolver/ui/components/board.slint": {
+      "color": 4,
+      "font": 3,
+      "layout_px": 6
+    },
+    "apps/isolver/ui/components/card_picker.slint": {
+      "color": 7,
+      "font": 5,
+      "layout_px": 26
+    },
+    "apps/isolver/ui/components/combo_detail.slint": {
+      "color": 1,
+      "font": 6,
+      "layout_px": 63
+    },
+    "apps/isolver/ui/components/heat_map.slint": {
+      "layout_px": 9
+    },
+    "apps/isolver/ui/components/line_view.slint": {
+      "color": 1,
+      "font": 4,
+      "layout_px": 32
+    },
+    "apps/isolver/ui/components/range_grid.slint": {
+      "color": 2,
+      "font": 1,
+      "layout_px": 18
+    },
+    "apps/isolver/ui/components/sparkline.slint": {
+      "layout_px": 8
+    },
+    "apps/isolver/ui/components/strategy_cell.slint": {
+      "layout_px": 2
+    },
+    "apps/isolver/ui/components/strategy_grid.slint": {
+      "color": 1,
+      "font": 1,
+      "layout_px": 33
+    },
+    "apps/isolver/ui/components/style.slint": {
+      "color": 8,
+      "layout_px": 2
+    },
+    "apps/isolver/ui/components/weight_bar.slint": {
+      "layout_px": 7
+    },
+    "apps/isolver/ui/confirm_dialog.slint": {
+      "color_scheme": 1,
+      "font": 1,
+      "layout_px": 2
+    },
+    "apps/isolver/ui/document_window.slint": {
+      "color": 1,
+      "color_scheme": 1,
+      "font": 1,
+      "layout_px": 21
+    },
+    "apps/isolver/ui/files/solution_panels.slint": {
+      "color": 6,
+      "font": 6,
+      "layout_px": 34
+    },
+    "apps/isolver/ui/gallery.slint": {
+      "color": 1,
+      "color_scheme": 2,
+      "font": 1,
+      "layout_px": 121
+    },
+    "apps/isolver/ui/log_pane.slint": {
+      "font": 1,
+      "layout_px": 7
+    },
+    "apps/isolver/ui/numbers_window.slint": {
+      "color_scheme": 1,
+      "font": 1,
+      "layout_px": 4
+    },
+    "apps/isolver/ui/path_dialog.slint": {
+      "color": 1,
+      "color_scheme": 1,
+      "layout_px": 8
+    },
+    "apps/isolver/ui/settings_window.slint": {
+      "color": 1,
+      "color_scheme": 1,
+      "layout_px": 10
+    },
+    "apps/isolver/ui/shortcuts_window.slint": {
+      "color_scheme": 1,
+      "layout_px": 2
+    },
+    "apps/isolver/ui/theme.slint": {
+      "color": 9,
+      "layout_px": 3
+    },
+    "apps/isolver/ui/tree/tree_overlays.slint": {
+      "color": 2,
+      "font": 6,
+      "layout_px": 68
+    },
+    "apps/isolver/ui/tree/tree_state.slint": {
+      "color": 12
+    },
+    "apps/isolver/ui/tree/tree_widgets.slint": {
+      "color": 3,
+      "font": 2,
+      "layout_px": 9
+    },
+    "apps/isolver/ui/tree_tab.slint": {
+      "color": 1,
+      "font": 2,
+      "layout_px": 113
+    }
+  }
+}
