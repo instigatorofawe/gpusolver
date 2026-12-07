@@ -851,25 +851,34 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
   - `rebuild_offer`, plus `bytes` and `bytes_without_isomorphism`: the arena now, and after a rebuild without
     isomorphism.
   - `applied`.
-  - Malformed documents are `kInvalidArgument` with `Status.location` = a JSON pointer such as
-    `/locks/0/strategy/1/100`. An unknown action or card is `kNotFound` at `/locks/i/path`.
+  - `errors`: `LockError{lock, status}` listing every failing lock in document order (both parse-time and
+    tree-resolution errors; `lock = -1` for document-level errors), each with its JSON pointer in
+    `status.location` (such as `/locks/0/strategy/1/100` or `/locks/2/path`). When `errors` is non-empty,
+    `status` holds the first error (`errors[0].status`). Malformed documents are `kInvalidArgument`; an unknown
+    action or card is `kNotFound` at `/locks/i/path`.
   - `apply_locks` is all or nothing: a refused document leaves the previous locks in effect (`get_locks`
     unchanged). `kOutOfMemory` means the solve could not hold the lock set. On the hybrid backend with CUDA, the
     device's copies of the locked rows on its boards count against the device memory budget; when they do not
     fit, apply returns `kOutOfMemory` with the bytes needed and left, and nothing changes.
 * **Isomorphism conflicts.** These exist only for solves built with isomorphism; without it nothing conflicts.
-  There are two cases:
+  There are three cases:
   - A specific lock whose path deals a card that is solved together with other cards. `runouts` lists those
     other cards in display suits, e.g. `["3d"]` for `X/X/D3c` on Ks7s2s5h.
-  - An all-runouts lock whose strategy differs between isomorphic runouts. `runouts` is empty, and `reason`
-    names the suits.
+  - An all-runouts lock whose strategy differs between isomorphic runouts above the node. `runouts` is empty,
+    and `reason` names the suits.
+  - Any lock (specific or all-runouts) at or above an isomorphic chance node whose rows or locked combo mask
+    are not invariant under a suit permutation used by isomorphic deals at or below the locked node. `runouts`
+    is empty, and `reason` names the suits in display suits.
 
   How a conflict is handled depends on `"isomorphism"`:
-  - `"reject"` (the default) refuses the document with `kInvalidArgument`. The result still carries the
+  - `"reject"` (the default) refuses any conflict with `kInvalidArgument`. The result still carries the
     conflicts, `rebuild_offer = true` and both byte counts. The UI offers "Rebuild without isomorphism (+X MB)",
     then re-applies the document to the new build.
-  - `"apply_to_class"` applies the document anyway. The isomorphic cards share the lock, suit-permuted, and the
-    conflicts are still reported.
+  - `"apply_to_class"` applies locks whose conflicts are only on deals **above** the locked node (cases 1 and 2:
+    the isomorphic cards share the lock, suit-permuted, and the conflicts are still reported). Case 3
+    (asymmetric rows or combo mask above isomorphic deals) is **still refused** under `"apply_to_class"` with
+    `kInvalidArgument` and `rebuild_offer = true`: sharing subtrees below an asymmetric lock violates
+    isomorphism and cannot be made exact by applying to a class, so a rebuild without isomorphism is required.
 * **Lock-aware stop rule.** Best responses respect locks: a locked row of the best-responding seat plays its
   lock. So `exploitability_pct` / `_chips` / `mes_seat*` are the locked game's, and they converge to 0 at the
   constrained equilibrium.
@@ -905,7 +914,6 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
 |---|---|
 | `node_lock_*` (`tests/test_node_lock.cpp`) | locked rows bitwise stable on cpu and ref (flop / turn / river, hand subsets, iso), merge and blocked hands, refusals; constrained best responses = brute force; IP's exploit of a fixed OOP strategy = brute force on S1 and S2; hand-computed river best responses (toy river, S1); a converged lock is a fixed point |
 | `hybrid_host_locked_*`, `solver_hybrid_lock_rows_reach_the_next_command_buffer`, `cuda_hybrid_locked_solve_matches_cpu` | host models bitwise = cpu (full offload); Metal / CUDA locked solves = cpu (iteration-1 arrays to 1e-4, locked rows bitwise, best responses on the CPU path) |
-| `api_e10_*` (`tests/api/test_api_e10.cpp`) | the calls above on cpu and hybrid, states, malformed documents, conflicts and the rebuild offer, Full save and continue with locks (bitwise), `target_seat`, `adjust_lock_strategy` |
-| `api_e10_int_*` (`tests/api/test_api_e10_integration.cpp`) | with wave B (`v02_e10_integration.md`): locks on an edited tree (E8), automatic value refresh during a locked solve and real frequency / EQR at locked nodes (E2b), Save As and continuation of a locked edited Full file (E7c), queries and lock commands during a locked solve's batches |
-
-Known limitation (`v02_e10_integration.md` §3.7, open issue 11): under isomorphism, a lock whose node lies above an isomorphic deal must be suit-symmetric for the swaps of that deal; `check_locks` does not yet report asymmetric ones as conflicts, and the solve is then inexact. Until fixed, the UI offers the rebuild without isomorphism for such locks.
+| `api_e10_*` (`tests/api/test_api_e10.cpp`) | the calls above on cpu and hybrid, states, malformed documents, all failing locks reported in order (`LockResult::errors`), conflicts and the rebuild offer, Full save and continue with locks (bitwise), `target_seat`, `adjust_lock_strategy` |
+| `api_e10_int_*` (`tests/api/test_api_e10_integration.cpp`) | with wave B (`v02_e10_integration.md`): locks on an edited tree (E8), automatic value refresh during a locked solve and real frequency / EQR at locked nodes (E2b), Save As and continuation of a locked edited Full file (E7c), queries and lock commands during a locked solve's batches, below-node isomorphism conflicts and rebuild without isomorphism |
+| `api_job_core_target_seat_seeds_last_metric` (`tests/api/test_session.cpp`) | `JobCore` seeds `last_metric_` from `gain_pct_seat<target_seat>` after a stop or lock change |

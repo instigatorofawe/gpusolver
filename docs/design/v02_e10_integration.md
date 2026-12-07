@@ -10,7 +10,12 @@ E8 and E2b, implemented, reviewed and fixed. Not pushed, not merged to main.
 |---|---|
 | 250f788 | Merge v02/e10 (2 textual conflicts, §2); contract section renumbered §4.11 → §4.13; `engines.json` regenerated |
 | a89ad77 | tests: `tests/api/test_api_e10_integration.cpp` (§4); per-process temp folder in `test_api_e10.cpp` |
-| (last) | docs: this file; gui_contracts.md §4.13 test row and the known limitation of §3.7; a pointer in v02_wave_b.md |
+| 70696d3 | docs: this file; gui_contracts.md §4.13 test row and the known limitation of §3.7; a pointer in v02_wave_b.md |
+| 28f3446 | fix (issue 11): check below-node suit-swap invariance of lock rows and combo masks; refuse under both `"reject"` and `"apply_to_class"`; test `api_e10_int_lock_above_isomorphic_deal_conflicts` |
+| c09c7c9 | fix (issue 13): `LockError` / `LockResult::errors` reporting all failing locks in order with JSON pointers; tests `api_e10_check_locks_reports_all_failing_locks`, `api_e10_int_locks_resolve_on_edited_tree` |
+| e2761be | fix (issue 14): `JobCore` seeds `last_metric_` from `target_seat` gain after stop or lock change (and on `target_seat` switch); test `api_job_core_target_seat_seeds_last_metric` |
+| 837a299 | hygiene: shared `tests/temp_dir.hpp` (`ScopedTempDir`); per-process unique temp folders with cleanup in `test_api_wave_a.cpp`, `test_api_v02.cpp`, `test_api_facade.cpp`, `test_api_e9.cpp`, `test_gsol_e7a.cpp`, `tests/app/temp_dir.hpp`, `test_app_settings.cpp` |
+| (last) | docs: update this file and `gui_contracts.md` §4.13 for the fix round |
 
 ## 2. Textual conflicts and renumbering
 
@@ -73,9 +78,10 @@ solver state of a locked run with queries and checks posted during batches is bi
   turn sizes (`X/X/D*` → `X, B40`), a removed action (`X/B20`: `kNotFound` at `/locks/i/path`), isomorphic cards
   of an edited subtree (`X/X/D8d` conflicts with 8c). `actions` must name the edited node's actions.
 * A rebuild (for example after a later edit) drops the locks (E10 open issue 2); `check_locks` of the old
-  document on the new tree reports the first lock that no longer fits: a removed node at `/locks/i/path`, a node
-  whose action count changed at `/locks/i/strategy`, changed actions at `/locks/i/actions`. Only the first
-  failing lock is reported (open issue 13).
+  document on the new tree reports every lock that no longer fits in `LockResult::errors` (in document order,
+  each with its lock index and JSON pointer: a removed node at `/locks/i/path`, a node whose action count
+  changed at `/locks/i/strategy`, changed actions at `/locks/i/actions`, or parse-time errors), while `status`
+  holds the first error (issue 13, fixed).
 * `describe_tree` is spot-only and unaffected; the live outline of a locked job equals it.
 
 ### 3.4 Files (E10 × E7c × E8)
@@ -100,25 +106,26 @@ header spot (E8 open issue 6 still applies) and re-applies the locks to it.
 
 ### 3.6 Test hygiene
 
-`test_api_e10.cpp` wrote to a fixed `$TMPDIR/gpusolver_e10` folder; it now uses a per-process folder removed at
-exit, like wave B's fix for `test_api_e7c.cpp`. `test_api_wave_a.cpp` (wave B open issue 10) and a few older
-tests (`test_api_v02.cpp`, `test_api_facade.cpp`: fixed `gpusolver_v02_*` / `gpusolver_api_store_open` names)
-still use fixed names.
+`test_api_e10.cpp` and `test_api_e10_integration.cpp` use per-process temp folders removed at exit. In the fix
+round, the remaining tests with fixed or second-granularity temp names (`test_api_wave_a.cpp`,
+`test_api_v02.cpp`, `test_api_facade.cpp`, `test_api_e9.cpp`, `test_gsol_e7a.cpp`, and `test_app_settings.cpp`)
+were moved to the shared `tests/temp_dir.hpp` (`gs::test::ScopedTempDir`, also wrapped by `tests/app/temp_dir.hpp`),
+using PID + steady-clock + sequence counter with RAII cleanup.
 
-### 3.7 Found: a lock above an isomorphic deal can break isomorphism silently (E10, not fixed here)
+### 3.7 Found and fixed: a lock above an isomorphic deal can break isomorphism silently (E10, issue 11)
 
-E10 reports isomorphism conflicts for (1) a specific lock whose path deals a card solved together with others,
-and (2) an all-runouts lock whose rows differ under the suit swaps of the deals **above** its node. It does not
-check a lock whose node lies **above** an isomorphic deal: if its rows are not invariant under the swaps of the
-isomorphic deals below it, the reach into isomorphic runouts becomes asymmetric, and the solver's premise for
-sharing their subtrees (isomorphism.hpp, condition 3: symmetric hands and weights, hence symmetric strategies)
-no longer holds. The solve then quietly solves another game.
+E10 originally reported isomorphism conflicts only for (1) a specific lock whose path deals a card solved together
+with others, and (2) an all-runouts lock whose rows differ under the suit swaps of the deals **above** its node.
+It did not check a lock whose node lies **above** an isomorphic deal: if its rows or combo mask are not invariant
+under the swaps of the isomorphic deals below it, the reach into isomorphic runouts becomes asymmetric, and the
+solver's premise for sharing their subtrees (isomorphism.hpp, condition 3: symmetric hands and weights, hence
+symmetric strategies) no longer holds. The solve then quietly solved another game.
 
-Probe (run once on macOS, cpu, not committed): the edited flop QsJh2h (8c / 8d isomorphic), OOP's root locked
+Probe (original, before the fix, macOS, cpu): the edited flop QsJh2h (8c / 8d isomorphic), OOP's root locked
 with suit-asymmetric rows (combos with a club and no diamond lead B40, with a diamond and no club check, others
 check / B20 half and half), 400 iterations:
 
-| | iso on | iso off |
+| | iso on (before fix) | iso off |
 |---|---|---|
 | `check_locks` | ok, 0 conflicts | ok, 0 conflicts |
 | OOP EV (chips, pot 40) | 15.920 | 15.469 |
@@ -126,18 +133,16 @@ check / B20 half and half), 400 iterations:
 | `gain_pct_seat0` / `seat1` | 0.006 / 0.004 | 0.006 / 0.004 |
 | OOP's turn strategy, hand H at X/X/D8c vs its c↔d image at X/X/D8d | equal (shared) | differ by up to 0.64 |
 
-Without isomorphism the two turn subtrees play differently (so sharing them is wrong), the iso solve's EV is off
-by 0.45 chips (1.1% pot), and its exploitability no longer equals the mean of the per-seat gains (0.464% vs
-0.005%: the iso traversal's values are not zero-sum any more), which is the visible symptom. The same holds for a
-turn-root lock on E10's own Ks7s2s5h spot (clubs / diamonds isomorphic rivers) and for a specific lock on a
-non-isomorphic turn card (`X/X/D8s`) whose rows are not c↔d symmetric. All of this repo's tests use suit-
-symmetric rows (pure rows, rank-based rows in §4), so none catches it.
-
-Proposed fix (E10 follow-up, open issue 11): in `HuBackend::set_locks`, for every lock (specific and
-all-runouts) under isomorphism, also check the rows' invariance under the swaps of the isomorphic deals **at or
-below** the node's street (the counterpart of `swaps_above`), in the instance's display → solved suit frame, and
-report a conflict without runouts plus the rebuild offer; "apply_to_class" cannot make such a lock exact, so it
-should be refused or at least flagged. A regression test: the probe above (iso on: conflict; iso off: none).
+**Fix (`src/session/hu_locks.cpp`, commit `28f3446`):** for every lock (specific and all-runouts) under
+isomorphism, `HuBackend::set_locks` finds the chance streets reachable below the locked template node
+(`chance_streets_below`) and collects every suit transposition used by `TreeLayout::outcomes` at or below each
+resolved instance (`swaps_at_or_below`). For each swap, in the instance's solved-to-display suit frame, it checks
+that the locked combo set (`locked_combo`, incorporating any `combos` mask) and the normalized action frequencies
+match (within `1e-6`) for every unblocked in-range hand pair. Any asymmetry is reported as a `LockConflict`
+(empty `runouts`, display suit names in `reason`) with `rebuild_offer = true` and both arena byte counts. Because
+`"apply_to_class"` cannot make a lock above shared subtrees exact (and symmetrizing would silently alter the user's
+locked strategy), below-node invariance conflicts are **refused under both `"reject"` and `"apply_to_class"`**
+(documented in `gui_contracts.md` §4.13). Regression test: `api_e10_int_lock_above_isomorphic_deal_conflicts`.
 
 ## 4. Interaction tests
 
@@ -153,6 +158,16 @@ OOP's edited turn decision `X/X/D*` (`X, B40`), both with mixed rows that depend
 | `api_e10_int_auto_refresh_locked_bitwise_real_freq` (b) | E10 × E2b × E7c | `JobCore` with the real HU backend behind a recording wrapper, batches of 1, a check every batch, locks applied at Ready, cpu and hybrid: refresh after every batch plus a query (`X/X/D8d`, `allow_stale_values = false`) during batch 4 vs refresh off: Full-save state, strategies and `locks` section bitwise equal; automatic passes ran (cpu 10, hybrid 9 on Metal); the query was answered between batch 4's iterations and its check, values fresh at 4; at `-`, `X/X/D8d`, `X/X/D8s` (mid-run and final): strategy = lock, `action_freq_real` = the lock's reach × matchups mix (0 difference), sums to 1, recombines `action_ev_avg` into the actor's EV, EQR filled and Σ equity × EQR = 1 | pass |
 | `api_e10_int_locked_edited_save_as_and_continue` (c) | E10 × E7c × E8 | cpu and hybrid: locked edited solve, Full save at 5, on to 11; Save As from default and browse-only opens, Full and Standard: `tree` section, `spot_key`, 4 edits, `locks` section, strategies, parent id, `locks_json` of the opened file and the reopened copy, state (Full); opened files report `tree_editing` and not `node_locking`; each Full copy continued (another thread count): Ready at 5 on the same backend, "Restored the solver state at iteration 5 (…)", "Restored 2 node lock(s)", `get_locks` = the document; at 11 state and strategies bitwise = the uninterrupted locked solve; tree, key, locks and parent id in the result | pass |
 | `api_e10_int_queries_and_lock_commands_during_locked_solve` (d) | E10 × E7c | `JobCore`, cpu, locks applied at Ready: while batch 4 is held (Running) `apply_locks` and clear are `kBusy` and never reach the backend; a node query at the locked root is answered between batch 4's iterations and its check (iteration 4, strategy = lock); `check_locks` during batch 7 is answered between its iterations and its check (rows and instances as applied, not applied); the document is unchanged; Full save bitwise = the quiet locked run | pass |
+| `api_e10_int_lock_above_isomorphic_deal_conflicts` (e) | E10 × E8 (issue 11) | edited flop QsJh2h: suit-asymmetric OOP root lock (the §3.7 probe), asymmetric combo mask, non-isomorphic turn `X/X/D8s`, and all-runouts `X/X/D*` conflict with `rebuild_offer = true` and are refused under both `"reject"` and `"apply_to_class"`; `X/X/D8d` (no iso deals below) still accepts `"apply_to_class"`; symmetric root lock and symmetric combo mask have no conflict; after rebuilding without isomorphism the probe lock applies and at 400 iterations `exploitability_pct` (0.0050%) equals the mean of `gain_pct_seat0/1` (0.0060% / 0.0041%) | pass |
+
+Fix-round unit regression tests:
+* `api_e10_check_locks_reports_all_failing_locks` (`tests/api/test_api_e10.cpp`, issue 13): mixed parse-time and
+  tree-resolution errors alongside valid locks; `check_locks` and `apply_locks` report every failing lock in
+  `LockResult::errors` in document order with its JSON pointer.
+* `api_job_core_target_seat_seeds_last_metric` (`tests/api/test_session.cpp`, issue 14): fake backend verifying
+  `JobCore` seeds `last_metric_` from `gain_pct_seat<target_seat>` after a stop, after a lock change (including
+  when `target_seat` switches from `-1` to `1`), and avoids spurious fine checks when the primary metric is low
+  but the target seat's gain is high.
 
 ## 5. Verification
 
@@ -204,6 +219,15 @@ image), `-j6`, unique container name, removed after the run (`--rm`).
 
 Not run: the CUDA compile-only CI job (all architectures), the Linux GUI job, `iSolver --gate` / `--e2e`.
 
+### 5.4 Fix-round verification (`837a299`)
+
+No hybrid or CUDA files changed, so verification ran on macOS and Linux arm64 Docker:
+
+| Platform | Build | Result |
+|---|---|---|
+| macOS arm64 (Metal) | `cmake --preset macos -G Ninja -B build/inte10-fix`, `-j6` | `ctest`: 24 / 24 pass (`gpusolver_schema_validate` skipped); `gpusolver_tests`: 393 / 393 (Metal included); `dump_fixtures` byte-identical to `tests/fixtures/api` |
+| Linux arm64 (Docker `gpusolver-dev:24.04`, read-only mount, `/tmp/b`, `--rm`) | Clang 18.1.3, Release, Unix Makefiles, `-j6` | `ctest`: 24 / 24 pass (`gpusolver_schema_validate` skipped); zero warnings; `api_e10*`: 14 / 14; `api_job_core_target_seat_seeds_last_metric`: 1 / 1 |
+
 ## 6. Open issues (combined)
 
 From v02_e10.md §8 (E10's numbers in brackets), v02_wave_b.md §7 (still open; wave B's numbers), and this
@@ -230,22 +254,26 @@ integration (*new*).
     [wave B 5]; **continuing a file whose stored tree differs from its header spot** [wave B 6: the locks are
     re-applied to the header spot's tree, so such a file also restores its locks against that tree];
     **`describe_tree` latency** [wave B 7]; **U15 wiring** [wave B 8]; **`gpusolver_schema_validate` skipped
-    locally** [wave B 9, every local run here too]; **fixed temp names** in `test_api_wave_a.cpp` [wave B 10]
-    and also `test_api_v02.cpp`, `test_api_facade.cpp` (§3.6); wave A leftovers [wave B 11]; the e2e
-    `e2e-combo` flake [wave B 12, see §5.1].
-11. *new*, **correctness**: **a lock above an isomorphic deal with suit-asymmetric rows breaks isomorphism
-    without a conflict** (§3.7). The iso solve silently solves another game (EV off by 1.1% pot in the probe;
-    `exploitability_pct` ≠ mean of the per-seat gains is the symptom). Fix in E10's conflict check (§3.7);
-    until then U11 should not offer suit-asymmetric locks above isomorphic runouts on an isomorphic solve, or
-    should offer the rebuild without isomorphism for them.
+    locally** [wave B 9, every local run here too]; **fixed temp names** [wave B 10] — **fixed** in the fix
+    round (§3.6, `tests/temp_dir.hpp`); wave A leftovers [wave B 11]; the e2e `e2e-combo` flake [wave B 12, see §5.1].
+11. **Fixed** (`28f3446`, §3.7): **a lock above an isomorphic deal with suit-asymmetric rows or combo mask breaks
+    isomorphism without a conflict.** `HuBackend::set_locks` now checks invariance of every lock's rows and
+    locked combo mask under every suit swap of isomorphic deals at or below the locked node, reports a
+    `LockConflict` with `rebuild_offer = true`, and refuses such locks under both `"reject"` and
+    `"apply_to_class"` (`gui_contracts.md` §4.13). Regression test:
+    `api_e10_int_lock_above_isomorphic_deal_conflicts`.
 12. *new*: **`values_iteration` does not move on a lock change** (§3.2): the values are recomputed for the locked
     strategy at the same iteration, so U11 / U15 must re-query visible views after an applied `LockResult`
     rather than wait for `Progress::values_iteration`. Alternatively the engine could bump a values epoch.
-13. *new*: **`check_locks` reports only the first failing lock** (§3.3): after an edit the GUI learns about one
-    broken lock per call. A per-lock status list in `LockResult` would let U11 mark every stale lock at once.
-14. *new*, minor: **the check schedule after a stop or a lock change seeds `last_metric_` with the primary
-    metric**, while a Go with `target_seat` compares the seat's gain (`finish_stop`, `JobCore::locks`). Only
-    the first near-target check prediction of the next Go is affected (`fine`), not the stop decision itself.
+13. **Fixed** (`c09c7c9`, §3.3): **`check_locks` reported only the first failing lock.** `HuBackend::set_locks`
+    now parses and validates every lock independently and returns all failing locks in document order in
+    `LockResult::errors` (`LockError{lock, status}`, each with its JSON pointer; `status` holds the first error).
+    Regression tests: `api_e10_check_locks_reports_all_failing_locks`, `api_e10_int_locks_resolve_on_edited_tree`.
+14. **Fixed** (`e2761be`): **after a stop or a lock change, `JobCore` seeded `last_metric_` from the primary
+    metric instead of the `target_seat` gain.** `JobCore` (`finish_stop`, `locks`, `run_batch`) now resolves
+    `last_metric_` through `stop_metric(..., target_seat)` and keeps the latest `MetricVec` (`last_metrics_`) so
+    changing `target_seat` on the next Go also re-seeds `last_metric_` and resets the check trend. Regression
+    test: `api_job_core_target_seat_seeds_last_metric`.
 15. *new*, process: **E10 left `engines.json` stale** (§3.5): fixed here; CI's fixture step would have caught it.
 
 ## 7. Document changes needed elsewhere
@@ -257,10 +285,10 @@ Not made here (README.md, PLAN.md and gui.md are not this branch's to edit). E10
   v0.2 (with E10 done its dependency is met; acceptance as in §6.3); the stop rule with `target_seat` and
   per-seat gains; the rebuild offer's byte counts; a rebuild drops locks (re-apply after "Rebuild without
   isomorphism" or a tree edit, re-check with `check_locks`); the slider readout can show `ev_gain` beside "EV
-  given up"; re-query views after an applied lock (open issue 12); the iso caveat (open issue 11); the E11 row:
+  given up"; re-query views after an applied lock (open issue 12); the E11 row:
   UPI `lock_node` / `combo_lock_node` / `lock_line` / `set_strategy` map to `apply_locks` documents;
   Appendix B / §3.3: `Job::check_locks` / `apply_locks` / `clear_locks` / `get_locks`, `Solution::locks_json`,
-  `adjust_lock_strategy`, `LockResult`, `Targets::target_seat` (additive C1). The isolver menu entry
+  `adjust_lock_strategy`, `LockResult`, `LockError`, `Targets::target_seat` (additive C1). The isolver menu entry
   "Node Locking..." (`apps/isolver/shell_catalog.cpp`) is still tagged "v0.3" (U11's to change).
 * **README.md**: status: node locking in v0.2 (engine and API; Node Locking window with U11); capability
   `node_locking`.
@@ -273,10 +301,9 @@ Not made here (README.md, PLAN.md and gui.md are not this branch's to edit). E10
   re-measure and check-schedule restart after an applied change, `Targets::target_seat` in the check rule; plus
   wave B's pending jobcore.md items (v02_wave_b.md §8).
 * **gui_contracts.md §4 status pass**: §4.1 table: `Job::set_locks` implemented (was `kUnsupported` "v0.3"),
-  `node_locking` true; the §4 heading's status line (wave B + E10); §4.13 could cross-reference this file and
-  open issues 11–13.
+  `node_locking` true; the §4 heading's status line (wave B + E10); §4.13 updated for issues 11, 13, 14.
 * **research_engine_api.md §2.8**: implemented; the constrained best response replaces "stop on the unlocked
-  player's exploitability"; per-seat gains; the iso caveat (open issue 11).
+  player's exploitability"; per-seat gains.
 * **eng_followups.md / device memory notes**: node locking's device copies count in the ledger and against the
   budget.
 * **A schema `schemas/gs.locks.v1.json`** (open issue 9).
