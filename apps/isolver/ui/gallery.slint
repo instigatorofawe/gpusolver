@@ -92,7 +92,6 @@ export struct PickerSample {
     cards: [CardData],
     descriptions: [string],
     suit-colors: [color],
-    header-colors: [color],
     focus: int,
 }
 
@@ -112,7 +111,7 @@ component GridTile inherits VerticalLayout {
     in property <length> side: 290px;
     out property <length> grid-x: g.absolute-position.x;
     out property <length> grid-y: g.absolute-position.y;
-    spacing: 4px;
+    spacing: Space.xs;
     alignment: start;
     Caption { text: sample.title; }
     g := StrategyGrid {
@@ -142,7 +141,7 @@ component RangeTile inherits VerticalLayout {
     in property <bool> editable: false;
     out property <length> grid-x: g.absolute-position.x;
     out property <length> grid-y: g.absolute-position.y;
-    spacing: 4px;
+    spacing: Space.xs;
     alignment: start;
     Caption { text: sample.title; }
     g := RangeGrid {
@@ -290,17 +289,17 @@ export component Gallery inherits Window {
             // ---- Page 1: strategy grids ----
             VerticalLayout {
                 visible: root.page == 1;
-                spacing: 14px;
+                spacing: Space.lg;
                 alignment: start;
                 HorizontalLayout {
-                    spacing: 18px;
+                    spacing: Space.xl;
                     alignment: start;
                     GridTile { sample: grid-samples[0]; }
                     hover-grid := GridTile { sample: grid-samples[1]; }
                     GridTile { sample: grid-samples[2]; }
                 }
                 HorizontalLayout {
-                    spacing: 18px;
+                    spacing: Space.xl;
                     alignment: start;
                     GridTile { sample: grid-samples[3]; }
                     GridTile { sample: grid-samples[4]; }
@@ -311,17 +310,17 @@ export component Gallery inherits Window {
             // ---- Page 2: value maps and legends ----
             VerticalLayout {
                 visible: root.page == 2;
-                spacing: 12px;
+                spacing: Space.lg;
                 alignment: start;
                 HorizontalLayout {
-                    spacing: 18px;
+                    spacing: Space.xl;
                     alignment: start;
                     GridTile { side: 290px; sample: value-samples[0]; }
                     GridTile { side: 290px; sample: value-samples[1]; }
                     GridTile { side: 290px; sample: value-samples[2]; }
                 }
                 HorizontalLayout {
-                    spacing: 18px;
+                    spacing: Space.xl;
                     alignment: start;
                     GridTile { side: 290px; sample: value-samples[3]; }
                     GridTile { side: 290px; sample: value-samples[4]; }
@@ -332,11 +331,11 @@ export component Gallery inherits Window {
             // ---- Page 3: range grids ----
             VerticalLayout {
                 visible: root.page == 3;
-                spacing: 12px;
+                spacing: Space.lg;
                 alignment: start;
                 WeightBar { weight: root.brush-weight; weight-text: root.brush-text; weight-changed(w) => { root.event("brush " + w); } }
                 HorizontalLayout {
-                    spacing: 16px;
+                    spacing: Space.xl;
                     alignment: start;
                     RangeTile { sample: range-samples[0]; }
                     hover-range := RangeTile { sample: range-samples[1]; editable: true; }
@@ -348,13 +347,13 @@ export component Gallery inherits Window {
             // ---- Page 4: cards ----
             VerticalLayout {
                 visible: root.page == 4;
-                spacing: 10px;
+                spacing: Space.md;
                 alignment: start;
                 HorizontalLayout {
-                    spacing: 16px;
+                    spacing: Space.xl;
                     alignment: start;
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: Space.xs;
                         Caption { text: picker-samples[0].title; }
                         hover-picker := CardPicker {
                             width: 560px;
@@ -363,12 +362,11 @@ export component Gallery inherits Window {
                             cards: picker-samples[0].cards;
                             descriptions: picker-samples[0].descriptions;
                             suit-colors: picker-samples[0].suit-colors;
-                            header-suit-colors: picker-samples[0].header-colors;
                             focus-card: picker-samples[0].focus;
                         }
                     }
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: Space.xs;
                         Caption { text: picker-samples[1].title; }
                         CardPicker {
                             width: 560px;
@@ -377,14 +375,13 @@ export component Gallery inherits Window {
                             cards: picker-samples[1].cards;
                             descriptions: picker-samples[1].descriptions;
                             suit-colors: picker-samples[1].suit-colors;
-                            header-suit-colors: picker-samples[1].header-colors;
                             focus-card: picker-samples[1].focus;
                             show-focus: picker-samples[1].focus >= 0;
                         }
                     }
                 }
                 for b in board-samples: HorizontalLayout {
-                    spacing: 12px;
+                    spacing: Space.lg;
                     alignment: start;
                     Caption { width: 300px; text: b.title; vertical-alignment: center; }
                     BoardSlots {
@@ -401,10 +398,10 @@ export component Gallery inherits Window {
             // ---- Page 5: action summaries and strategy cells ----
             VerticalLayout {
                 visible: root.page == 5;
-                spacing: 6px;
+                spacing: Space.sm;
                 alignment: start;
                 for s in summary-samples: VerticalLayout {
-                    spacing: 3px;
+                    spacing: Space.xxs;
                     Caption { text: s.title; }
                     ActionSummary {
                         width: 760px;
@@ -418,7 +415,7 @@ export component Gallery inherits Window {
                 }
                 Caption { text: "StrategyCell: in range, filtered (dimmed), not in range, blocked"; }
                 HorizontalLayout {
-                    spacing: 6px;
+                    spacing: Space.sm;
                     alignment: start;
                     StrategyCell { width: 110px; height: 30px; bands: summary-samples[0].mix; label: "AKs"; label-color: Ink.on-accent; }
                     StrategyCell { width: 110px; height: 30px; bands: summary-samples[0].mix; label: "AKs"; dimmed: true; }
@@ -430,13 +427,13 @@ export component Gallery inherits Window {
             // ---- Page 6: combo details ----
             VerticalLayout {
                 visible: root.page == 6;
-                spacing: 10px;
+                spacing: Space.md;
                 alignment: start;
                 HorizontalLayout {
-                    spacing: 14px;
+                    spacing: Space.lg;
                     alignment: start;
                     VerticalLayout {
-                        spacing: 3px;
+                        spacing: Space.xxs;
                         Caption { text: combo-samples[0].title; }
                         ComboDetail {
                             width: 620px;
@@ -457,7 +454,7 @@ export component Gallery inherits Window {
                         }
                     }
                     VerticalLayout {
-                        spacing: 3px;
+                        spacing: Space.xxs;
                         Caption { text: combo-samples[1].title; }
                         ComboDetail {
                             width: 620px;
@@ -479,10 +476,10 @@ export component Gallery inherits Window {
                     }
                 }
                 HorizontalLayout {
-                    spacing: 14px;
+                    spacing: Space.lg;
                     alignment: start;
                     VerticalLayout {
-                        spacing: 3px;
+                        spacing: Space.xxs;
                         Caption { text: combo-samples[2].title; }
                         ComboDetail {
                             width: 620px;
@@ -503,7 +500,7 @@ export component Gallery inherits Window {
                         }
                     }
                     VerticalLayout {
-                        spacing: 3px;
+                        spacing: Space.xxs;
                         Caption { text: combo-samples[3].title; }
                         ComboDetail {
                             width: 620px;
@@ -529,7 +526,7 @@ export component Gallery inherits Window {
             // ---- Page 7: line view and sparkline ----
             VerticalLayout {
                 visible: root.page == 7;
-                spacing: 10px;
+                spacing: Space.md;
                 alignment: start;
                 Caption { text: "LineView: X, B18, C, turn 8♦ (solved as 8♣, \"~\"), current node"; }
                 LineView { height: 110px; boxes: line-boxes; }
@@ -537,7 +534,7 @@ export component Gallery inherits Window {
                 LineView { width: 560px; height: 110px; boxes: line-boxes-long; }
                 Caption { text: "Sparkline: exploitability (log scale) with the 0.3% target line; empty"; }
                 HorizontalLayout {
-                    spacing: 16px;
+                    spacing: Space.xl;
                     alignment: start;
                     Sparkline { width: 260px; height: 54px; background: Surface.raised; commands: spark-commands; view-width: spark-view-width; last-x: spark-last-x; last-y: spark-last-y; target-y: spark-target-y; description: spark-description; }
                     Sparkline { width: 260px; height: 54px; background: Surface.raised; }

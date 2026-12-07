@@ -246,7 +246,6 @@ PickerSample picker_sample(const std::string& title, const std::vector<app::Pick
   s.cards = f.cards;
   s.descriptions = f.descriptions;
   s.suit_colors = f.suit_colors;
-  s.header_colors = f.header_suit_colors;
   s.focus = focus;
   return s;
 }
