@@ -81,7 +81,8 @@ std::vector<Spot> spots() {
 TEST(hybrid_host_full_offload_is_cpu_bitwise) {
   // gpu_fraction 1: every river board on the device, summed in board order into one partial slot, exactly
   // as CpuSolver with one river segment sums them; the device's node and terminal arithmetic is the CPU's.
-  // So iterates, evaluation and strategies are bitwise CpuSolver's, for both memory models.
+  // So iterates, evaluation and strategies are bitwise CpuSolver's, for both memory models, with strategy reads
+  // between the rounds too.
   for (const Spot& sp : spots()) {
     const auto board = cards(sp.board);
     const ActionTree tree(sp.cfg);
@@ -97,10 +98,14 @@ TEST(hybrid_host_full_offload_is_cpu_bitwise) {
       CHECK(a.gpu_enabled() && b.gpu_enabled());
       CHECK(a.gpu_fraction() == 1.0);
       bool same = true;
+      const std::vector<NodeRef> inst = cpu.decision_instances();
       for (int round = 0; round < 3; ++round) {
         cpu.iterate(4);
         a.iterate(4);
         b.iterate(4);
+        // Live strategy reads between rounds (rows synced one by one on the resident model): the CPU's answers.
+        for (size_t i = size_t(round); i < inst.size(); i += 7)
+          same = same && hybrid_suite::read_strategies(b, inst[i]) == hybrid_suite::read_strategies(cpu, inst[i]);
         const double e = cpu.exploitability();
         same = same && same_bits(e, a.exploitability()) && same_bits(e, b.exploitability());
       }
@@ -473,6 +478,19 @@ TEST(hybrid_host_device_evaluation_syncs_nothing) {
   CHECK(st.cpu_wait_s == st0.cpu_wait_s && st.gpu_exec_s == st0.gpu_exec_s && st.gpu_busy_s == st0.gpu_busy_s);
   std::printf("    device evaluations: 0 shard bytes back (a strategy read: %lld, a write: %lld)\n", (long long)row,
               (long long)cum);
+}
+
+// Live strategy reads (docs/design/eng_hybrid_query_copy.md): the resident model counts what comes back; both
+// memory models solve bitwise as if never read.
+TEST(hybrid_host_strategy_reads_copy_only_their_rows) {
+  using R = ResidentHostDevice;
+  hybrid_suite::strategy_reads_copy_only_their_rows<HostHybrid<R>>([] {
+    return std::array<int64_t, 3>{R::shard_syncs_to_host.load(), R::rows_to_host.load(), R::row_bytes_to_host.load()};
+  });
+}
+TEST(hybrid_host_reads_between_iterations_change_nothing) {
+  hybrid_suite::reads_between_iterations_change_nothing<HostHybrid<HostDevice>>();
+  hybrid_suite::reads_between_iterations_change_nothing<HostHybrid<ResidentHostDevice>>();
 }
 
 TEST(hybrid_host_device_evaluation_full_offload_is_cpu_bitwise) {

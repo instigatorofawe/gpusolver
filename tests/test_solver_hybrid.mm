@@ -43,6 +43,10 @@ TEST(solver_hybrid_falls_back_to_cpu) { falls_back_to_cpu<HybridSolver>(); }
 TEST(solver_hybrid_continuation_is_bitwise) { continuation_is_bitwise<HybridSolver>(); }
 TEST(solver_hybrid_continuation_across_backends) { continuation_across_backends<HybridSolver>(); }
 
+// Live strategy reads (docs/design/eng_hybrid_query_copy.md): unified memory, nothing to copy; reads between
+// iterations change neither the solve nor the answers (the counted row syncs: hybrid_host_* and cuda_hybrid_*).
+TEST(solver_hybrid_reads_between_iterations_change_nothing) { reads_between_iterations_change_nothing<HybridSolver>(); }
+
 TEST(solver_hybrid_iterate_reuses_resources) {
   // After a warm-up iteration: no heap allocation on our side and no growth of the device's allocations
   // (only command buffers and encoders are created per traversal). Metal's driver allocates a few blocks

@@ -196,6 +196,21 @@ TEST(cuda_hybrid_resident_shards_sync) {
               double(a->gpu_buffer_bytes()) * 1e-6);
 }
 
+// Live strategy reads (docs/design/eng_hybrid_query_copy.md): only device rows come back, one row per read
+// and iteration; answers and the solve are bitwise those of a forced whole sync / an unread solve.
+TEST(cuda_hybrid_strategy_reads_copy_only_their_rows) {
+  using C = cuda::CudaDevice;
+  strategy_reads_copy_only_their_rows<CudaHybrid>(
+      [] {
+        return std::array<int64_t, 3>{C::shard_syncs_to_host.load(), C::rows_to_host.load(),
+                                      C::row_bytes_to_host.load()};
+      },
+      MakeCuda{});
+}
+TEST(cuda_hybrid_reads_between_iterations_change_nothing) {
+  reads_between_iterations_change_nothing<CudaHybrid>(MakeCuda{});
+}
+
 TEST(cuda_hybrid_half_syncs) {
   // Per-half shard syncs (gpu_device.hpp), with evaluations on the CPU path (gpu_evaluation off): a best
   // response brings back only the cumulative strategies, current_strategy() only the regrets row it reads,

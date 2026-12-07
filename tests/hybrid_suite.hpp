@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -25,6 +26,7 @@
 #include "gpusolver/pfs_ref.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_hybrid.hpp"
+#include "hybrid/gpu_device.hpp"  // kRowSyncLimit
 #include "lock_test_util.hpp"
 #include "solver_test_util.hpp"
 #include "test_framework.hpp"
@@ -976,6 +978,164 @@ void unlocked_rows_apply_and_evolve(Make make = {}) {
     CHECK(!same_floats(v0.cur, v1.cur));
     CHECK(!same_floats(c0.avg, c1.avg));
   }
+}
+
+
+// ---------------------------------------------------------------------------
+// Live strategy reads (docs/design/eng_hybrid_query_copy.md)
+// ---------------------------------------------------------------------------
+
+// True if decision instance r lies on the device's boards of a hybrid solver built with gpu_fraction f
+// (CpuEngine::enable_offload: per turn board, the first lround(f * len) of its river boards).
+inline bool on_gpu_board(const Solver& s, double f, NodeRef r) {
+  if (s.tree().node(r.node).street != Street::kRiver) return false;
+  const TreeLayout& L = s.layout();
+  const auto [c0, c1] = L.child_boards(Street::kTurn, L.parent_board(Street::kRiver, r.board));
+  return r.board < c0 + std::clamp(int(std::lround(f * double(c1 - c0))), 0, c1 - c0);
+}
+
+// What a live query reads of an instance: its average and current strategies.
+struct StrategyRead {
+  std::vector<float> avg, cur;
+  bool operator==(const StrategyRead& o) const {  // bitwise
+    return avg.size() == o.avg.size() && cur.size() == o.cur.size() &&
+           !std::memcmp(avg.data(), o.avg.data(), avg.size() * sizeof(float)) &&
+           !std::memcmp(cur.data(), o.cur.data(), cur.size() * sizeof(float));
+  }
+};
+inline StrategyRead read_strategies(const Solver& s, NodeRef r) {
+  const TreeNode& n = s.tree().node(r.node);
+  StrategyRead x;
+  x.avg.resize(size_t(n.num_children) * size_t(s.num_hands(n.player)));
+  x.cur.resize(x.avg.size());
+  s.average_strategy(r, x.avg.data());
+  s.current_strategy(r, x.cur.data());
+  return x;
+}
+
+// A flop spot with a partial offload: instances on every street, river boards on both sides of the split.
+struct ReadSpot {
+  std::vector<Card> board = cards("QsJh2h");
+  ActionTree tree{flop_config()};
+  std::array<PrivateHands, 2> hands = hands_for(kTurnOop, kTurnIp, board);
+  static constexpr double kFraction = 0.5;
+};
+
+// On a device with its own memory and row syncs (gpu_device.hpp, sync_rows_to_host). `counters()` returns the
+// device's {whole-half syncs to the host, rows synced to the host, their bytes}.
+//   (a) reads of instances the host owns (flop, turn, river boards on the CPU) copy nothing;
+//   (b) a read of an instance on the device's boards copies its row of the half it reads, once per iteration;
+//   (c) every answer equals the one after a forced whole sync (arena()), bitwise; after kRowSyncLimit row
+//       copies of a half, the next miss copies the whole half;
+//   (d) training after the reads equals training without them, bitwise, and the next iteration's read copies
+//       the row again.
+template <class H, class Counters, class Make = Construct<H>>
+void strategy_reads_copy_only_their_rows(Counters counters, Make make = {}) {
+  const ReadSpot sp;
+  const double f = ReadSpot::kFraction;
+  auto a = make(sp.tree, sp.board, sp.hands, hyb_opts(true, f, 4, 0, 0, 0, 3));
+  auto b = make(sp.tree, sp.board, sp.hands, hyb_opts(true, f, 4, 0, 0, 0, 3));
+  CHECK(a->gpu_enabled() && b->gpu_enabled());
+  const TreeLayout& L = a->layout();
+  std::vector<NodeRef> host, dev;
+  size_t cpu_river = 0;
+  for (const NodeRef r : a->decision_instances()) {
+    if (on_gpu_board(*a, f, r)) {
+      dev.push_back(r);
+    } else {
+      host.push_back(r);
+      cpu_river += a->tree().node(r.node).street == Street::kRiver;
+    }
+  }
+  CHECK(!dev.empty() && cpu_river > 0 && host.size() > cpu_river);
+  a->iterate(3);
+  b->iterate(3);
+  using Clock = std::chrono::steady_clock;
+  const auto w0 = Clock::now();
+  (void)b->arena();  // b: the whole state back (the forced sync)
+  const double whole_ms = std::chrono::duration<double, std::milli>(Clock::now() - w0).count();
+  const auto c0 = counters();
+
+  // (a)
+  bool same = true;
+  for (const NodeRef r : host) same = same && read_strategies(*a, r) == read_strategies(*b, r);
+  CHECK(same);
+  CHECK(counters() == c0);
+
+  // (b)
+  const NodeRef d = dev[dev.size() / 2];
+  const int64_t cum_row = int64_t(L.node_bytes(ArrayKind::kCumStrategy, d.node));
+  const int64_t reg_row = int64_t(L.node_bytes(ArrayKind::kRegret, d.node));
+  const TreeNode& dn = a->tree().node(d.node);
+  std::vector<float> row_read(size_t(dn.num_children) * size_t(a->num_hands(dn.player)));
+  const auto r0 = Clock::now();
+  a->average_strategy(d, row_read.data());
+  const double row_ms = std::chrono::duration<double, std::milli>(Clock::now() - r0).count();
+  CHECK(row_read == b->average_strategy(d));
+  const auto c1 = counters();
+  CHECK_EQ(c1[0], c0[0]);
+  CHECK_EQ(c1[1], c0[1] + 1);
+  CHECK_EQ(c1[2], c0[2] + cum_row);
+  CHECK(a->average_strategy(d) == b->average_strategy(d));
+  CHECK(counters() == c1);  // held
+  CHECK(read_strategies(*a, d) == read_strategies(*b, d));
+  const auto c2 = counters();
+  CHECK_EQ(c2[0], c0[0]);
+  CHECK_EQ(c2[1], c0[1] + 2);  // the regrets row
+  CHECK_EQ(c2[2], c0[2] + cum_row + reg_row);
+
+  // (c)
+  for (const NodeRef r : dev) same = same && read_strategies(*a, r) == read_strategies(*b, r);
+  CHECK(same);
+  const int64_t n = int64_t(dev.size()), rows = std::min<int64_t>(n, hybrid::kRowSyncLimit);
+  const auto c3 = counters();
+  CHECK_EQ(c3[0] - c0[0], n > hybrid::kRowSyncLimit ? 2 : 0);
+  CHECK_EQ(c3[1] - c0[1], 2 * rows);
+  std::printf("    %zu instances on the host, %lld on the device: %lld rows copied, %lld whole-half syncs; one row "
+              "read %.3f ms (%lld B), a forced whole sync %.3f ms\n",
+              host.size(), (long long)n, (long long)(c3[1] - c0[1]), (long long)(c3[0] - c0[0]), row_ms,
+              (long long)cum_row, whole_ms);
+
+  // (d)
+  a->iterate(2);
+  b->iterate(2);
+  const auto c4 = counters();
+  CHECK(read_strategies(*a, d) == read_strategies(*b, d));
+  const auto c5 = counters();
+  CHECK_EQ(c5[0], c4[0]);
+  CHECK_EQ(c5[1], c4[1] + 4);  // both halves' rows of d, on a and on b (both trained since)
+  CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+  CHECK(a->exploitability() == b->exploitability());
+}
+
+// Strategy reads between iterations change nothing, on any device: a solver read after every iteration (a
+// rotating sample of every street's instances, both halves, each read twice) equals one never read, bitwise,
+// and each answer equals the answer after a forced whole sync (arena()).
+template <class H, class Make = Construct<H>>
+void reads_between_iterations_change_nothing(Make make = {}) {
+  const ReadSpot sp;
+  auto a = make(sp.tree, sp.board, sp.hands, hyb_opts(true, ReadSpot::kFraction, 4));
+  auto b = make(sp.tree, sp.board, sp.hands, hyb_opts(true, ReadSpot::kFraction, 4));
+  CHECK(a->gpu_enabled());
+  const std::vector<NodeRef> inst = a->decision_instances();
+  bool same = true;
+  size_t reads = 0;
+  for (int it = 0; it < 6; ++it) {
+    a->iterate(1);
+    b->iterate(1);
+    std::vector<std::pair<NodeRef, StrategyRead>> got;
+    for (size_t i = size_t(it); i < inst.size(); i += 13) {
+      got.push_back({inst[i], read_strategies(*a, inst[i])});
+      same = same && read_strategies(*a, inst[i]) == got.back().second;
+    }
+    (void)a->arena();  // forced whole sync
+    for (const auto& [r, x] : got) same = same && read_strategies(*a, r) == x;
+    reads += got.size();
+  }
+  CHECK(same);
+  CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+  CHECK(a->exploitability() == b->exploitability());
+  std::printf("    %zu instance reads between 6 iterations: solve and answers bitwise\n", reads);
 }
 
 }  // namespace gs::test::hybrid_suite
