@@ -390,6 +390,7 @@ TEST(cuda_hybrid_iterate_reuses_resources_and_stats) {
     CHECK_EQ(st2.traversals, st.traversals);
     CHECK_EQ(st2.command_buffers, st.command_buffers);
     CHECK(st2.gpu_exec_s == st.gpu_exec_s && st2.gpu_busy_s == st.gpu_busy_s);
+    CHECK(st2.cpu_wait_s == st.cpu_wait_s);  // the evaluations' waits for the GPU are not training's
   }
 }
 

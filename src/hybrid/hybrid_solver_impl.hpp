@@ -129,8 +129,9 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
   bool device_eval = false;
   // Per traversal ordinal (mod the completion ring): an evaluation traversal (not folded into the statistics).
   std::array<bool, CompletionLog::kRing> eval_trav{};
-  // Device time and submissions of evaluation traversals since the last reset (subtracted from the log's).
-  int64_t eval_exec_ns = 0, eval_submissions = 0;
+  // Device time, submissions and CPU waits (settle / wait_part) of evaluation traversals since the last reset
+  // (subtracted from the log's and from wait_ns).
+  int64_t eval_exec_ns = 0, eval_submissions = 0, eval_wait_ns = 0;
 
   // Statistics. Per-traversal timings are folded in by fold_timings() (submitting participant, or stats()
   // between iterate calls).
@@ -227,11 +228,12 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
     }
     push_device_stale();
     fold_timings(traversal_seq, true);  // the training traversals' records first
-    const int64_t e0 = log.exec_ns(), s0 = log.submissions();
-    auto r = f();
+    const int64_t e0 = log.exec_ns(), s0 = log.submissions(), w0 = wait_ns.load(std::memory_order_relaxed);
+    auto r = f();  // no training runs meanwhile: every wait in it is the evaluation's
     fold_timings(traversal_seq, true);  // waits for the evaluation's records
     eval_exec_ns += log.exec_ns() - e0;
     eval_submissions += log.submissions() - s0;
+    eval_wait_ns += wait_ns.load(std::memory_order_relaxed) - w0;
     return r;
   }
   void host_wrote_arena(unsigned halves) {
@@ -563,7 +565,7 @@ HybridStats HybridSolver<Device>::Impl::stats() const {
   s.river_wall_s = double(eng.river_wall_ns - base_wall) * 1e-9;
   s.cpu_river_s = double(river - base_cpu.river_ns) * 1e-9;
   s.cpu_offload_s = double(offl - base_cpu.offload_ns) * 1e-9;
-  s.cpu_wait_s = double(wait_ns.load()) * 1e-9;
+  s.cpu_wait_s = double(wait_ns.load() - eval_wait_ns) * 1e-9;
   s.gpu_exec_s = double(log.exec_ns() - eval_exec_ns) * 1e-9;
   s.gpu_busy_s = double(gpu_busy_ns) * 1e-9;
   s.gpu_start_latency_sum_s = double(start_lat_sum_ns) * 1e-9;
@@ -589,6 +591,7 @@ void HybridSolver<Device>::Impl::reset_stats() {
   log.reset_counters();
   eval_exec_ns = 0;
   eval_submissions = 0;
+  eval_wait_ns = 0;
   gpu_busy_ns = 0;
   start_lat_sum_ns = 0;
   start_lat_max_ns = 0;

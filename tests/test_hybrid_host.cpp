@@ -289,11 +289,13 @@ TEST(hybrid_host_device_evaluation_syncs_nothing) {
   // Evaluation traversals are not in the training statistics.
   b.reset_stats();
   b.iterate(1);
+  const HybridStats st0 = b.stats();
   (void)b.exploitability();
   (void)b.root_values();
   const HybridStats st = b.stats();
   CHECK_EQ(st.traversals, 2);
   CHECK_EQ(st.command_buffers, 2);  // a turn root: one turn board, so one part
+  CHECK(st.cpu_wait_s == st0.cpu_wait_s && st.gpu_exec_s == st0.gpu_exec_s && st.gpu_busy_s == st0.gpu_busy_s);
   std::printf("    device evaluations: 0 shard bytes back (a strategy read: %lld)\n", (long long)cum);
 }
 
