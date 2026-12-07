@@ -147,6 +147,9 @@ Status Job::stop() noexcept {
 Status Job::set_performance(Performance p, int32_t threads) noexcept {
   return guarded([&] { return impl_->core->set_performance(p, threads); });
 }
+Status Job::set_value_refresh(const ValueRefreshOptions& o) noexcept {
+  return guarded([&] { return impl_->core->set_value_refresh(o); });
+}
 Status Job::close() noexcept {
   return guarded([&] { return impl_->core->close(); });
 }

@@ -369,4 +369,14 @@ struct StoreScan {  // result of Store::scan (and of add_file / rescan, through 
   ScanIssueVec issues;
 };
 
+// ---- Automatic in-run value refresh (v0.2: E2b; gui.md §3.6, gui_contracts.md §4.10) ----
+// Configures periodic value passes during a running solve when a value view is visible. Disabled by default so
+// headless / Strategy-view solves pay zero overhead.
+struct ValueRefreshOptions {
+  bool enabled = false;
+  double min_interval_s = 10.0;          // refresh when the last pass is at least this old in solve time (0: off)
+  double min_iteration_fraction = 0.10;  // refresh when iterations since last pass >= this fraction of it (0: off)
+  double max_time_share = 0.10;          // maximum share of solve + refresh time spent in automatic passes [0, 1]
+};
+
 }  // namespace gs::api

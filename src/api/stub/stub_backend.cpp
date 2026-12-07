@@ -316,7 +316,8 @@ class StubBackend final : public session::SolveBackend {
     if (have_values && (q.fields & kValues)) {
       v.ev = ev;
       v.eqr.resize(2 * kNumCombos);
-      for (size_t i = 0; i < v.eqr.size(); ++i) v.eqr[i] = eq[i] > 0 ? float(ev[i] / (eq[i] * pot)) : 0.f;
+      for (size_t i = 0; i < v.eqr.size(); ++i)
+        v.eqr[i] = eq[i] > 0 && pot > 0 ? float(ev[i] / (double(eq[i]) * pot)) : 0.f;
     }
     if (have_values && (q.fields & kEquity)) v.equity = eq;
     std::vector<float> aev;
@@ -332,6 +333,8 @@ class StubBackend final : public session::SolveBackend {
     // Range-level aggregates (always filled; cheap), weighted as nodeview.md §5: values by
     // wgt[s][c] = reach[s][c] x matchups[s][c] (opponent reach compatible with c), action_freq by reach alone.
     std::vector<double> wgt(2 * kNumCombos, 0.0);
+    const bool want_m = (q.fields & kMatchups) != 0;
+    if (want_m) v.matchups.assign(2 * kNumCombos, 0.f);
     for (int p = 0; p < 2; ++p) {
       const float* opp = rch.data() + (1 - p) * kNumCombos;
       double total = 0;
@@ -349,6 +352,7 @@ class StubBackend final : public session::SolveBackend {
         const double opp_same = v.present[(1 - p) * kNumCombos + c] ? opp[c] : 0.0;
         const double m = std::max(0.0, total - per_card[h.c1] - per_card[h.c2] + opp_same);
         wgt[size_t(p) * kNumCombos + c] = double(rch[p * kNumCombos + c]) * m;
+        if (want_m) v.matchups[size_t(p) * kNumCombos + c] = float(m);
       }
     }
     for (int p = 0; p < 2; ++p) {
@@ -364,7 +368,7 @@ class StubBackend final : public session::SolveBackend {
       if (have_values) {
         v.seat_ev.push_back(wsum > 0 ? evs / wsum : 0);
         v.seat_equity.push_back(wsum > 0 ? eqs / wsum : 0);
-        v.seat_eqr.push_back(wsum > 0 && eqs > 0 ? evs / (eqs * pot) : 0);
+        v.seat_eqr.push_back(wsum > 0 && eqs > 0 && pot > 0 ? evs / (eqs * pot) : 0);
       }
     }
     if (A > 0) {

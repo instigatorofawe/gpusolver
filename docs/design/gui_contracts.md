@@ -669,3 +669,53 @@ the three `v02_*` seeds stayed byte-identical; E6 added `v02_nav_categories_X_B1
 | `api_v02_seed_shapes` | the seeds' structure (52 rows, weights sum to 1, outline parents and depths, line_freq monotone) |
 | `gpusolver_schema_validate` | `tree.edits` ops accept the examples and reject 11 malformed edits; the Store examples validate and 9 broken ones are rejected |
 | `gpusolver_index_schema` | the DDL loads; tables and columns; a file needs its solution; deleting a solution cascades to files, seats and nodes but keeps tags; several files per solution; tags unique ignoring case |
+
+### 4.10 Values v0.2: `kMatchups` ("real" frequency), EQR fields and automatic in-run value refresh (C1 / C5, E2b, for U15)
+
+Additive C1 / C5 contract implemented by E2b (`docs/design/v02_e2b.md`) and consumed by U15's browser extras
+(real-frequency toggle, EQR view, auto-refresh while solving):
+
+* **`kMatchups` (`Fields::kMatchups = 32`) and "real" action frequency.**
+  * `NodeView::matchups` (`seats × 1326`, display suits, C1 combo order): filled when `q.fields & kMatchups`
+    is set (otherwise empty), for both live jobs, loaded `.isol` files, `nav::Navigator` (with or without a
+    `ValueSource`) and the synthetic stub (`hu_postflop_stub`). Each entry `matchups[s × 1326 + c]` is the sum
+    of seat `1 − s`'s reach at the node over all opponent combos card-disjoint from combo `c` and the board
+    (0 for board-blocked combos or combos outside seat `s`'s starting range). Matchups depend only on reach
+    and are always current, even before any value pass.
+  * `NodeView::action_freq_real` (per action of the actor at decision nodes; empty at non-decisions):
+    `Σ_c (reach[actor][c] × matchups[actor][c] × strategy[a][c]) / Σ_c (reach[actor][c] × matchups[actor][c])`
+    (0 when the joint reach mass vanishes). Matches Pio's "real" frequency (card-removal weighted), sums to 1
+    over the actions, and recombines `action_ev_avg` into `seat_ev[actor]` (`Σ_a action_freq_real[a] ×
+    action_ev_avg[a] = seat_ev[actor]` when values are fresh).
+* **EQR fields (`NodeView::eqr`, `NodeView::seat_eqr`).**
+  * Filled by the HU engine (`HuBackend`, `LoadedSolution`) and `nav::Navigator` whenever **both** `kValues`
+    and `kEquity` are requested and values exist (`values_iteration > 0`), and empty when either EV or equity is
+    unavailable or not requested (the synthetic stub keeps filling `seat_eqr` alongside its synthetic `seat_ev`
+    / `seat_equity` so C7 fixtures stay unchanged).
+  * Per combo (`seats × 1326`): `eqr[s × 1326 + c] = ev / (equity × pot)` when `equity > 0` and `pot > 0`,
+    else `0` (always finite, NaN/Inf-free).
+  * Per seat (`seats`): `seat_eqr[s] = seat_ev[s] / (seat_equity[s] × pot)` when `seat_equity[s] > 0` and
+    `pot > 0`, else `0`. Without rake, `Σ_s seat_equity[s] × seat_eqr[s] = 1` when values are fresh.
+* **Automatic in-run value refresh (`ValueRefreshOptions`, `Job::set_value_refresh`).**
+  * `struct ValueRefreshOptions` (`include/gpusolver/api/types.hpp`): `enabled` (default `false`),
+    `min_interval_s` (default `10.0` s; `0` disables the time trigger), `min_iteration_fraction` (default `0.10`;
+    `0` disables the iteration trigger), `max_time_share` (default `0.10`, in `[0, 1]`).
+  * `Status Job::set_value_refresh(const ValueRefreshOptions&) noexcept` (`include/gpusolver/api/engine.hpp`):
+    non-blocking, applied between batches without changing `JobState`. Validates finite non-negative fields and
+    `max_time_share ∈ [0, 1]` (`kInvalidArgument` otherwise); returns `kStale` after `close()`.
+  * Scheduling and G-QoS rules (`gui.md §3.6`, `src/session/value_refresh.hpp`):
+    * Disabled by default (`enabled = false`): zero overhead for headless solves, Strategy-only browsing, and
+      C7 fixtures.
+    * When `enabled = true` and the job is `kRunning`, the worker runs an automatic `value_pass()` between
+      batches only when the last pass is stale (`iteration > values_iteration`), either at least
+      `min_interval_s` of solve+refresh time or at least `min_iteration_fraction × iteration` iterations have
+      elapsed since the last pass, and the projected cumulative share of solve+refresh time spent in automatic
+      passes does not exceed `min(max_time_share, JobCoreOptions::measure_budget)` (≤ 10% by default).
+    * G-QoS and check-schedule respect: never runs during GPU warm-up, when stopping/finishing, when a user
+      query is pending, on a sub-`check_every` batch that already ran `measure()` (avoids stacking a best
+      response and a value pass in one turn), or when `CheckSchedule` predicts a check on the next iteration.
+      `JobCore`'s `measure_budget` compares `measure_s` against `run_elapsed_s − refresh_s` so automatic passes
+      never distort measurement budgeting, and manual passes (`request_value_pass`, `allow_stale_values = false`,
+      Stop/Finish) reset the staleness window without charging the automatic pass budget.
+  * Verified by `tests/api/test_api_e2b.cpp` (`api_e2b_*`): S1/S2 brute-force `reach × matchups` checks,
+    EQR consistency with `seat_eqr`, and bounded refresh rate under an injected fake clock.
