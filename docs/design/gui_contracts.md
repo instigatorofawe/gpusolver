@@ -866,9 +866,16 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
     other cards in display suits, e.g. `["3d"]` for `X/X/D3c` on Ks7s2s5h.
   - An all-runouts lock whose strategy differs between isomorphic runouts above the node. `runouts` is empty,
     and `reason` names the suits.
-  - Any lock (specific or all-runouts) at or above an isomorphic chance node whose rows or locked combo mask
-    are not invariant under a suit permutation used by isomorphic deals at or below the locked node. `runouts`
-    is empty, and `reason` names the suits in display suits.
+  - Any lock (specific or all-runouts, on any street) whose rows or locked combo mask are not invariant under a
+    suit swap that the solve treats as a symmetry on the lock's own board (two suits still interchangeable
+    there, e.g. c and d on QsJh2h, and on QsJh2h 8s 7h). Such a lock makes the reach into isomorphic, shared
+    runouts asymmetric (directly below it, or through the strategies above it). `runouts` is empty, and
+    `reason` names the suits in display suits.
+
+  Rows count as symmetric when each combo's normalized frequencies and its suit-swapped twin's differ by at
+  most 0.05: a solve's own strategy is close to, not exactly, suit-symmetric (float rounding grows through
+  regret matching, with or without isomorphism; about 1e-3 after a few hundred iterations, more in the first
+  few dozen), so a lock copied from a node view passes. The combo masks must match exactly.
 
   How a conflict is handled depends on `"isomorphism"`:
   - `"reject"` (the default) refuses any conflict with `kInvalidArgument`. The result still carries the
@@ -876,7 +883,7 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
     then re-applies the document to the new build.
   - `"apply_to_class"` applies locks whose conflicts are only on deals **above** the locked node (cases 1 and 2:
     the isomorphic cards share the lock, suit-permuted, and the conflicts are still reported). Case 3
-    (asymmetric rows or combo mask above isomorphic deals) is **still refused** under `"apply_to_class"` with
+    (rows or combo mask not symmetric on the lock's board) is **still refused** under `"apply_to_class"` with
     `kInvalidArgument` and `rebuild_offer = true`: sharing subtrees below an asymmetric lock violates
     isomorphism and cannot be made exact by applying to a class, so a rebuild without isomorphism is required.
 * **Lock-aware stop rule.** Best responses respect locks: a locked row of the best-responding seat plays its
@@ -915,5 +922,5 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
 | `node_lock_*` (`tests/test_node_lock.cpp`) | locked rows bitwise stable on cpu and ref (flop / turn / river, hand subsets, iso), merge and blocked hands, refusals; constrained best responses = brute force; IP's exploit of a fixed OOP strategy = brute force on S1 and S2; hand-computed river best responses (toy river, S1); a converged lock is a fixed point |
 | `hybrid_host_locked_*`, `solver_hybrid_lock_rows_reach_the_next_command_buffer`, `cuda_hybrid_locked_solve_matches_cpu` | host models bitwise = cpu (full offload); Metal / CUDA locked solves = cpu (iteration-1 arrays to 1e-4, locked rows bitwise, best responses on the CPU path) |
 | `api_e10_*` (`tests/api/test_api_e10.cpp`) | the calls above on cpu and hybrid, states, malformed documents, all failing locks reported in order (`LockResult::errors`), conflicts and the rebuild offer, Full save and continue with locks (bitwise), `target_seat`, `adjust_lock_strategy` |
-| `api_e10_int_*` (`tests/api/test_api_e10_integration.cpp`) | with wave B (`v02_e10_integration.md`): locks on an edited tree (E8), automatic value refresh during a locked solve and real frequency / EQR at locked nodes (E2b), Save As and continuation of a locked edited Full file (E7c), queries and lock commands during a locked solve's batches, below-node isomorphism conflicts and rebuild without isomorphism |
+| `api_e10_int_*` (`tests/api/test_api_e10_integration.cpp`) | with wave B (`v02_e10_integration.md`): locks on an edited tree (E8), automatic value refresh during a locked solve and real frequency / EQR at locked nodes (E2b), Save As and continuation of a locked edited Full file (E7c), queries and lock commands during a locked solve's batches, isomorphism conflicts of locks that are not symmetric on their board (every street; own-strategy locks pass) and rebuild without isomorphism |
 | `api_job_core_target_seat_seeds_last_metric` (`tests/api/test_session.cpp`) | `JobCore` seeds `last_metric_` from `gain_pct_seat<target_seat>` after a stop or lock change |

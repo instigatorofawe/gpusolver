@@ -15,7 +15,8 @@ E8 and E2b, implemented, reviewed and fixed. Not pushed, not merged to main.
 | c09c7c9 | fix (issue 13): `LockError` / `LockResult::errors` reporting all failing locks in order with JSON pointers; tests `api_e10_check_locks_reports_all_failing_locks`, `api_e10_int_locks_resolve_on_edited_tree` |
 | e2761be | fix (issue 14): `JobCore` seeds `last_metric_` from `target_seat` gain after stop or lock change (and on `target_seat` switch); test `api_job_core_target_seat_seeds_last_metric` |
 | 837a299 | hygiene: shared `tests/temp_dir.hpp` (`ScopedTempDir`); per-process unique temp folders with cleanup in `test_api_wave_a.cpp`, `test_api_v02.cpp`, `test_api_facade.cpp`, `test_api_e9.cpp`, `test_gsol_e7a.cpp`, `tests/app/temp_dir.hpp`, `test_app_settings.cpp` |
-| (last) | docs: update this file and `gui_contracts.md` §4.13 for the fix round |
+| bfd42bb | docs: update this file and `gui_contracts.md` §4.13 for the fix round |
+| (review) | fix (issue 11, review): the symmetry is the lock board's own, on every street (river locks were unchecked), with a 0.05 tolerance (a node locked to its own strategy was refused); test `api_e10_int_lock_symmetry_on_every_street` (§3.7) |
 
 ## 2. Textual conflicts and renumbering
 
@@ -133,16 +134,31 @@ check / B20 half and half), 400 iterations:
 | `gain_pct_seat0` / `seat1` | 0.006 / 0.004 | 0.006 / 0.004 |
 | OOP's turn strategy, hand H at X/X/D8c vs its c↔d image at X/X/D8d | equal (shared) | differ by up to 0.64 |
 
-**Fix (`src/session/hu_locks.cpp`, commit `28f3446`):** for every lock (specific and all-runouts) under
-isomorphism, `HuBackend::set_locks` finds the chance streets reachable below the locked template node
-(`chance_streets_below`) and collects every suit transposition used by `TreeLayout::outcomes` at or below each
-resolved instance (`swaps_at_or_below`). For each swap, in the instance's solved-to-display suit frame, it checks
-that the locked combo set (`locked_combo`, incorporating any `combos` mask) and the normalized action frequencies
-match (within `1e-6`) for every unblocked in-range hand pair. Any asymmetry is reported as a `LockConflict`
-(empty `runouts`, display suit names in `reason`) with `rebuild_offer = true` and both arena byte counts. Because
-`"apply_to_class"` cannot make a lock above shared subtrees exact (and symmetrizing would silently alter the user's
-locked strategy), below-node invariance conflicts are **refused under both `"reject"` and `"apply_to_class"`**
-(documented in `gui_contracts.md` §4.13). Regression test: `api_e10_int_lock_above_isomorphic_deal_conflicts`.
+**Fix (`src/session/hu_locks.cpp`, `28f3446`, revised in review):** for every lock (specific and all-runouts)
+under isomorphism, `HuBackend::set_locks` takes the suit transpositions the solve treats as symmetries on each
+resolved instance's board (`board_swaps`: the pairs of interchangeable suits in the board's own chance outcomes;
+on the river, the turn board's without the river card's suit). Each of them is used by isomorphic deals (at the
+latest at the root board's chance node), and the lock's values reach those deals' reach through the strategies
+above, so the lock must be invariant under all of them, wherever the node lies. For each swap, in the instance's
+solved-to-display suit frame, it checks that the locked combo set (`locked_combo`, including any `combos` mask)
+matches exactly and that the normalized action frequencies differ by at most `kSymmetryTolerance` = 0.05 for
+every unblocked in-range hand pair. Any asymmetry is reported as a `LockConflict` (empty `runouts`, display suit
+names in `reason`) with `rebuild_offer = true` and both arena byte counts. Because `"apply_to_class"` cannot make
+such a lock exact (and symmetrizing would silently alter the user's locked strategy), these conflicts are
+**refused under both `"reject"` and `"apply_to_class"`** (`gui_contracts.md` §4.13). The all-runouts check of
+case (2) uses the same tolerance.
+
+Review of `28f3446` (two holes, both fixed): (a) it compared rows within `1e-6`, but a solve's own strategy is
+not bitwise suit-symmetric: on this spot the largest c↔d difference at OOP's root was 0.04 / 0.005 / 4e-4 after
+7 / 60 / 400 iterations with isomorphism, 0.06 / 0.006 / 2e-4 without (1e-7 after 2 iterations, then float
+rounding grows through regret matching). So a node locked to its own current strategy (Pio's usual first step)
+was refused on every isomorphic solve, at `-`, `B40`, `B20`, `X/X/D8s`, `X/X/D8s/X` and `B20/C/D3h`. (b) It
+skipped river locks and looked only at chance nodes below the node; a river lock on a board where c and d are
+still interchangeable (`X/X/D8s/X/X/D7h`) changes the turn and flop strategies above it, hence the reach into the
+shared runouts, and passed without a conflict (the effect on this spot was small: OOP EV 16.962 vs 16.961 without
+isomorphism with 40 suit-asymmetric river locks). Regression test: `api_e10_int_lock_symmetry_on_every_street`.
+The check costs a few milliseconds: on S4 QsJh2h, `check_locks` with a root lock, an all-runouts turn lock (36
+instances) and an all-runouts river lock (1429 instances) took 4 ms, `apply_locks` 11 ms (one run, M-series Mac).
 
 ## 4. Interaction tests
 
@@ -158,7 +174,8 @@ OOP's edited turn decision `X/X/D*` (`X, B40`), both with mixed rows that depend
 | `api_e10_int_auto_refresh_locked_bitwise_real_freq` (b) | E10 × E2b × E7c | `JobCore` with the real HU backend behind a recording wrapper, batches of 1, a check every batch, locks applied at Ready, cpu and hybrid: refresh after every batch plus a query (`X/X/D8d`, `allow_stale_values = false`) during batch 4 vs refresh off: Full-save state, strategies and `locks` section bitwise equal; automatic passes ran (cpu 10, hybrid 9 on Metal); the query was answered between batch 4's iterations and its check, values fresh at 4; at `-`, `X/X/D8d`, `X/X/D8s` (mid-run and final): strategy = lock, `action_freq_real` = the lock's reach × matchups mix (0 difference), sums to 1, recombines `action_ev_avg` into the actor's EV, EQR filled and Σ equity × EQR = 1 | pass |
 | `api_e10_int_locked_edited_save_as_and_continue` (c) | E10 × E7c × E8 | cpu and hybrid: locked edited solve, Full save at 5, on to 11; Save As from default and browse-only opens, Full and Standard: `tree` section, `spot_key`, 4 edits, `locks` section, strategies, parent id, `locks_json` of the opened file and the reopened copy, state (Full); opened files report `tree_editing` and not `node_locking`; each Full copy continued (another thread count): Ready at 5 on the same backend, "Restored the solver state at iteration 5 (…)", "Restored 2 node lock(s)", `get_locks` = the document; at 11 state and strategies bitwise = the uninterrupted locked solve; tree, key, locks and parent id in the result | pass |
 | `api_e10_int_queries_and_lock_commands_during_locked_solve` (d) | E10 × E7c | `JobCore`, cpu, locks applied at Ready: while batch 4 is held (Running) `apply_locks` and clear are `kBusy` and never reach the backend; a node query at the locked root is answered between batch 4's iterations and its check (iteration 4, strategy = lock); `check_locks` during batch 7 is answered between its iterations and its check (rows and instances as applied, not applied); the document is unchanged; Full save bitwise = the quiet locked run | pass |
-| `api_e10_int_lock_above_isomorphic_deal_conflicts` (e) | E10 × E8 (issue 11) | edited flop QsJh2h: suit-asymmetric OOP root lock (the §3.7 probe), asymmetric combo mask, non-isomorphic turn `X/X/D8s`, and all-runouts `X/X/D*` conflict with `rebuild_offer = true` and are refused under both `"reject"` and `"apply_to_class"`; `X/X/D8d` (no iso deals below) still accepts `"apply_to_class"`; symmetric root lock and symmetric combo mask have no conflict; after rebuilding without isomorphism the probe lock applies and at 400 iterations `exploitability_pct` (0.0050%) equals the mean of `gain_pct_seat0/1` (0.0060% / 0.0041%) | pass |
+| `api_e10_int_lock_above_isomorphic_deal_conflicts` (e) | E10 × E8 (issue 11) | edited flop QsJh2h: suit-asymmetric OOP root lock (the §3.7 probe), asymmetric combo mask, non-isomorphic turn `X/X/D8s`, and all-runouts `X/X/D*` conflict with `rebuild_offer = true` and are refused under both `"reject"` and `"apply_to_class"`; `X/X/D8d` (c, d no longer interchangeable there) still accepts `"apply_to_class"`; symmetric root lock and symmetric combo mask have no conflict; after rebuilding without isomorphism the probe lock applies and at 400 iterations `exploitability_pct` (0.0050%) equals the mean of `gain_pct_seat0/1` (0.0060% / 0.0041%) | pass |
+| `api_e10_int_lock_symmetry_on_every_street` (f) | E10 × E8 (issue 11, review) | after 200 iterations with isomorphism, nodes locked to their own strategy (`-`, `X`, `B40`, `X/X/D8s`, `X/X/D8s/X`, river `X/X/D8s/X/X/D7h` and IP's node after it) pass `check_locks` one by one and together, apply, and the normalized document re-checks clean; club / diamond asymmetric rows conflict on every street incl. the river under both policies (with the rebuild offer) while a 1% asymmetry does not; river `X/X/D8s/X/X/D7c` has only the dealt-card conflict (`7d`) and applies under `"apply_to_class"` | pass |
 
 Fix-round unit regression tests:
 * `api_e10_check_locks_reports_all_failing_locks` (`tests/api/test_api_e10.cpp`, issue 13): mixed parse-time and
@@ -256,12 +273,12 @@ integration (*new*).
     **`describe_tree` latency** [wave B 7]; **U15 wiring** [wave B 8]; **`gpusolver_schema_validate` skipped
     locally** [wave B 9, every local run here too]; **fixed temp names** [wave B 10] — **fixed** in the fix
     round (§3.6, `tests/temp_dir.hpp`); wave A leftovers [wave B 11]; the e2e `e2e-combo` flake [wave B 12, see §5.1].
-11. **Fixed** (`28f3446`, §3.7): **a lock above an isomorphic deal with suit-asymmetric rows or combo mask breaks
-    isomorphism without a conflict.** `HuBackend::set_locks` now checks invariance of every lock's rows and
-    locked combo mask under every suit swap of isomorphic deals at or below the locked node, reports a
-    `LockConflict` with `rebuild_offer = true`, and refuses such locks under both `"reject"` and
-    `"apply_to_class"` (`gui_contracts.md` §4.13). Regression test:
-    `api_e10_int_lock_above_isomorphic_deal_conflicts`.
+11. **Fixed** (`28f3446`, revised in review, §3.7): **a lock with suit-asymmetric rows or combo mask breaks
+    isomorphism without a conflict.** `HuBackend::set_locks` now checks every lock's rows (within 0.05) and
+    locked combo mask (exactly) under the suit swaps the solve treats as symmetries on the lock's board, on
+    every street, reports a `LockConflict` with `rebuild_offer = true`, and refuses such locks under both
+    `"reject"` and `"apply_to_class"` (`gui_contracts.md` §4.13). Regression tests:
+    `api_e10_int_lock_above_isomorphic_deal_conflicts`, `api_e10_int_lock_symmetry_on_every_street`.
 12. *new*: **`values_iteration` does not move on a lock change** (§3.2): the values are recomputed for the locked
     strategy at the same iteration, so U11 / U15 must re-query visible views after an applied `LockResult`
     rather than wait for `Progress::values_iteration`. Alternatively the engine could bump a values epoch.
