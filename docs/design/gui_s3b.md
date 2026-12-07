@@ -43,7 +43,7 @@ on S4:** the frame interval while solving (p95 37–45 ms against ≤ 20), the �
 | `iSolver --e2e DIR --e2e-spot FILE [--e2e-targets 1,0.5,0.3]` | The S2 end-to-end scenario on a given spot (gs.spotdoc/1 or gs.spot/1) instead of the small flop. It shows Tab 1's estimate, then Build, then Go to the first target. When the solve finishes it types the next target into Tab 1's accuracy field and presses Go again, which continues the same solve. Then it browses: root strategy and values, number keys to X/X, the card picker. It picks an isomorphic turn card and compares it with its representative; a rainbow flop has none, so it picks a plain 7. It checks the EV and Equity views, the combo detail and the NODE values, saves Standard through the sheet, reopens in browse mode and compares the root EV. `e2e_result.json` gains per target the iterations, exploitability, engine time and wall time (Go clicks to Finished), plus the build, save and reopen times. There is no solve time limit; auto-quit defaults to 3600 s |
 | `iSolver --perf DIR [--perf-spot FILE] [--perf-window S]` (`apps/isolver/gate_perf.cpp`) | The responsiveness scenario: Build, then Go with no accuracy stop, then the Browser tab. Over the window: the S0 frame probe (the animated strip, so every frame is drawn); one navigation per second cycling through number key 1, Backspace, a turn node through the history path, ⌘↓ and ⌥⌘↑; and a pointer move over the grid every 16 ms. Each navigation is timed from the key press to the answer applied on the window, and to the first frame drawn after it ("end to end"). It also records throughput (iterations per wall second and the engine's ms/iteration). Then 6 bursts of 10 × ⌘↓ / ⌘↑, 30 ms apart, from a turn node; settle = last press to the first frame showing the final node. Then Stop, and 36 paused navigations and 6 paused bursts. Results go to `perf_result.json`, with every sample. No value refresh is ever requested |
 | `iSolver --profile balanced\|max\|background` | Overrides the document's performance profile (EngineOptions.perf) for every Build. Balanced is gui.md's Default |
-| `isolver-components --gridbench S [--scale F] [--max-ms MS]` | GridBench: a window holding only the strategy grid (560 × 560 logical px, 1120 × 1120 physical at the default scale 2 via `SLINT_SCALE_FACTOR`). It alternates four worst-case nodes (8 actions, all 169 classes in range, 834 bands) every 16 ms, in place, as a navigation does. Measured: the update (`StrategyGridFeed::apply`), render CPU (FemtoVG Before → AfterRendering) and every 4th tick an offscreen full redraw through `take_snapshot()`, which waits for the GPU and reads the image back. Exit 1 over `--max-ms` |
+| `isolver-components --gridbench S [--scale F] [--max-ms MS]` | GridBench: a window holding only the strategy grid (560 × 560 logical px, 1120 × 1120 physical at the default scale 2 via `SLINT_SCALE_FACTOR`). It alternates four worst-case nodes (8 actions, all 169 classes in range, 834 bands) every 16 ms, in place, as a navigation does. Measured: the update (`StrategyGridFeed::apply`), render CPU (FemtoVG Before → AfterRendering) and every 4th tick an offscreen full redraw through `take_snapshot()`, which waits for the GPU and reads the image back. Exit 1 when update p95 + render CPU p95 exceeds `--max-ms`, the basis of the verdict in §2 (the offscreen p95 is information) |
 | Hooks | `FrameProbe::on_after_render` (every frame) and `Document::on_snapshot_applied` (every applied browser snapshot), for the latency probe. `frame_probe.hpp` includes `<slint.h>` instead of the generated `app.h`, so isolver-components can use it. No behaviour change |
 
 Tests: nothing new in ctest. The scenarios and GridBench need a display and real timing, so they are
@@ -185,7 +185,7 @@ redraws, so most of the difference is GPU contention between FemtoVG's frames an
 | 10 × ⌘↓ burst on S4 settles after the last press | ≤ 0.4 s | hybrid: run 1 two of 6 bursts at 451 and 514 ms, repeat max 209; cpu max 261 / 56; paused ≤ 16 ms | **FAIL** (intermittent, hybrid; engine fix in E7c, re-measure after E7c merges) |
 | G-QoS frames: UI frame interval p95 while solving | ≤ 20 ms (S3-sized arenas) | S3 hybrid 20.0 (S3c: 17.6); S3 cpu 20.7 (disturbed start) / 19.7; **S4 hybrid 41.2 / 37.5; S4 cpu 45.2 / 27.2** | S3 **PASS**; S4 **ACCEPTED EXCEPTION** (user decision 2026-12-07: Default keeps all cores; ~40 ms p95 accepted on large arenas such as S4) |
 | G-QoS throughput: Default ≥ 97% of all cores at user-interactive (Max) | ≥ 0.97 | harness 1.006–1.041 on S3 / S4, hybrid and cpu | **PASS** (1 round, not ≥ 3) |
-| Solver throughput under the gate against bench/solve alone | ≥ 0.97 with no input (§3.6: "the cost to the solve is the UI's own few milliseconds") | S3b: 0.74–0.95 with continuous redraw; 0.93–0.97 in e2e. S3c (idle solving, 3.3–5.6 fps): **0.982–1.016** wall it/s, **0.991–1.025** engine ms/it on S3 QsJh2h & QsJh2d (hybrid and cpu) | S3b: **FAIL** (hybrid S3: 0.74); **S3c: PASS** (see "S3c fixes") |
+| Solver throughput under the gate against bench/solve alone | ≥ 0.97 with no input (§3.6: "the cost to the solve is the UI's own few milliseconds") | S3b: 0.74–0.95 with continuous redraw; 0.93–0.97 in e2e. S3c (idle solving, 250 ms flush, 3.3–5.6 fps): **0.982–1.016** wall it/s, **0.991–1.025** engine ms/it on S3 QsJh2h & QsJh2d (hybrid and cpu). S3c fix round (10 Hz, 9.2 fps): **1.019** wall, **1.016** engine on S3 QsJh2h hybrid | S3b: **FAIL** (hybrid S3: 0.74); **S3c: PASS** (see "S3c fixes") |
 | Other profiles (information; the limits are for Default) | – | Max: frames p95 30 / 82 ms, S4 nav 425 ms. Background: frames p95 16.7 / 17.2 ms (passes), S4 nav 1.9 s, solver at 24–43% of Default | – |
 
 ## Failures, causes and recommended fixes
@@ -252,7 +252,8 @@ redraws, so most of the difference is GPU contention between FemtoVG's frames an
 
 ## S3c fixes (redraw on change and decisions, 2026-12-07)
 
-Branch `s3/c` (on top of `s3/b`, merged with `main`).
+Branch `s3/c` (on top of `s3/b`, merged with `main`). A review of S3b + S3c found two regressions and some
+minor issues; the fix round's changes are folded into "What changed" below and listed in "Fix round".
 
 ### Root causes of idle redraws (before S3c)
 
@@ -274,7 +275,8 @@ and **no** `frame-probe` strip (`--perf-idle`, 10 s window) revealed **41.0 fram
    sparklines every tick even when `job.trace()` was unchanged, and ran `refresh_menus()` on progress-only
    ticks; meanwhile async `QueryWorker` snapshots triggered a second redraw between ticks. `LineFeed::apply()`
    and `ComboDetailFeed::apply()` also replaced models unconditionally (even when unchanged / empty), and
-   `TreeTabController::push_job()` wrote unchanged properties every 100 ms.
+   `TreeTabController::push_job()` wrote unchanged properties every 100 ms (harmless: Slint skips equal
+   values; the cache added for it caused M1 and is gone, see "Fix round").
 4. **Animated progress bar on passive refreshes.** `BrowserNav.busy` (`animation-tick()` at 100 Hz) activated
    whenever a passive live-refresh query waited > 150 ms (and even when `BrowserTab` was hidden).
 
@@ -284,33 +286,40 @@ and **no** `frame-probe` strip (`--perf-idle`, 10 s window) revealed **41.0 fram
   non-animated vertical scrollbar (retaining wheel scrolling, thumb drag, `ContextMenuArea` and all
   properties), and removed the 30 ms scroll `Timer` (scrolls synchronously on `scroll-tick`, as `Dock`
   already did).
-* **`apps/isolver/ui/browser/nav_bar.slint`, `ui/browser_tab.slint`, `ui/files/solution_panels.slint`:**
-  guarded all `animation-tick()` elements with `&& root.visible` so hidden tabs can never animate.
-* **`apps/isolver/browser_nav.cpp`:** only track/show `BrowserNav.busy` while on the Browser tab and waiting
-  on a navigation, initial load, or explicit `nav.refresh` — never for passive live-refresh ticks of the
-  already-displayed node.
+* **`apps/isolver/browser_nav.cpp`:** `BrowserNav.busy` (the animated bar) only on the Browser tab, and never
+  for a passive live refresh: it follows gui.md's rule (bar after 150 ms) for every query the user issued
+  (navigation, initial load, a view change that needs a query, explicit `nav.refresh`, switching to Browser).
 * **`apps/isolver/document.{hpp,cpp}`:** persistent `stats_rows_` / `spot_rows_` updated in place via
   `pk::sync`; skip `stats_rows_` and `calc_spark` while on the Browser tab (flush on switching back to Tree);
-  cache sparkline inputs; skip `refresh_menus()` on progress-only ticks; coalesce passive live progress,
-  job log lines and background live-grid snapshots while `kRunning` into a single UI flush at ≤ 4 Hz
-  (250 ms; 300 ms effective on the 100 ms poll timer). State transitions, saves, stops, finishes and all
-  user interactions (navigations, clicks, hovers, view changes, explicit refresh) remain immediate with zero
-  added latency.
-* **`apps/isolver/tree_tab.{hpp,cpp}`:** cache `push_job()` outputs so unchanged ticks do no Slint writes.
+  cache sparkline inputs; skip `refresh_menus()` on progress-only ticks. Progress text, stats, sparkline,
+  log lines and the live grid land together in the 100 ms poll tick (≤ 10 Hz, gui.md D5). A query counts as
+  a passive live refresh only when `Workspace::tick()` sent it (`BrowserModel::queries_sent()` changes inside
+  `Document::tick()`); only those answers wait for the tick. Answers to user-issued commands, errors, the
+  chance picker, the first grid and a stopped solve apply as they land.
+* **`apps/isolver/tree_tab.cpp`, `document.cpp`:** both writers of the window's `can-build`
+  (`TreeTabController::push_job()` and `Document::refresh_job_view()`) write the same value, the Workspace's
+  `tree.build` and the Tab 1 fields' validity; `push_job()` writes every tick again (Slint skips equal
+  values).
 * **`apps/isolver/component_adapters.{hpp,cpp}`, `browser_views.cpp`:** skip `ComboDetailFeed` `set_vector` /
   `class_row` rebuild when unchanged empty; cache `LineFeed` boxes to skip redundant `boxes->set_vector()`.
 * **`src/app/workspace.{hpp,cpp}`** (small outside-ownership edit): skip passive live `browser_->refresh()`
-  queries while `tab() == Tab::kTree` once the initial snapshot exists; pace running live refreshes to 4 Hz
-  (250 ms); refresh immediately on `set_tab(Tab::kBrowser)`, Stop, or Finish.
+  queries while `tab() == Tab::kTree` once the initial snapshot exists; refresh immediately on
+  `set_tab(Tab::kBrowser)`, Stop, or Finish. Otherwise one live query per tick when the iteration moved and
+  the previous one was answered, as before S3c.
+* **`apps/isolver/ui/document_window.slint`, `ui/browser_tab.slint`:** the frame-probe strip (`--measure`,
+  `--perf`) sits over the bottom edge of the window's tab area instead of inside BrowserTab, so it forces
+  continuous frames on either tab (spots open on Tab 1, where `--measure` runs).
 * **`apps/isolver/gate_perf.{hpp,cpp}`, `main.cpp`:** added `--perf-idle` and `--perf-tab browser|tree` to
   measure idle solving (no `frame-probe` strip, no hover timer, no navigation). Default `--perf` keeps
-  requesting continuous frames explicitly via `set_frame_probe(true)` for frame-interval measurement.
+  requesting continuous frames explicitly via `set_frame_probe(true)` for frame-interval measurement, and
+  adds `perf-view-switch`: 10 alternating Equity / Strategy+EV switches while solving, command → applied.
 
 ### Before / after on macOS (M4 Pro, Default profile)
 
 Every S3c timing run waited until the Mac's 1-minute load average was `< 4.0` with no heavy competing builds
-or tests, logging `uptime` and top processes before each run (raw logs in the session scratchpad
-`s3c_bench/state.log`). Each `bench/solve` baseline used the same `build/s3c` binary (`--targets 1,0.5,0.3`);
+or tests, logging `uptime` and top processes before each run (`state.log`; where the raw data is: end of this
+section). The first round's 250 ms flush is in these rows; the fix round's 10 Hz numbers follow in "Fix round".
+Each `bench/solve` baseline used the same `build/s3c` binary (`--targets 1,0.5,0.3`);
 GUI idle runs used `--perf --perf-idle --perf-window 20 --profile balanced`. One run per configuration,
 repeating `QsJh2h` `hybrid` (whose first `bench` / `idle` pair saw a VirtualMachine spike at 150–261% CPU)
 and `QsJh2h` `cpu` (first run wall ratio 0.960, close to 0.97).
@@ -335,15 +344,75 @@ Notes on the S3c measurements:
   when macOS WindowServer / desktop focus events delivered extra compositing frames while p50 stayed at
   300 ms.
 * **Throughput:** all four S3 configurations (`QsJh2h` and `QsJh2d`, `hybrid` and `cpu`, Default profile)
-  meet **≥ 0.97** against `bench/solve` (**0.982–1.016** wall it/s, **0.991–1.025** engine ms/it; even
-  against S3b's historical 26.0 it/s / 35.5 ms/it on S3 `QsJh2h` hybrid, S3c idle Browser achieves
-  25.19–25.33 it/s = 0.969–0.974 wall and 36.47 ms/it = 0.973 engine).
+  meet **≥ 0.97** against a `bench/solve` run of the same build (**0.982–1.016** wall it/s, **0.991–1.025**
+  engine ms/it). The baseline itself moved with the `main` merge (S3 `QsJh2h` hybrid: 35.5 ms/it in S3b,
+  36.7–39.2 ms/it on this build), so S3b and S3c rows are comparable only as ratios, not in it/s.
 * **End to end (`--e2e-spot S3_QsJh2h.ispot --backend hybrid`, load 3.89):** 0 failures, 195 iterations to
-  0.3% pot in 8.30 s engine / 8.88 s wall, **37.07 ms/it** (down from 38.0–38.6 ms/it in S3b).
-* **Continuous-frame `--perf` still works (`--perf-window 15` on S3 `QsJh2h` hybrid, load 3.94):**
-  **88.0 fps**, frame interval p95 **17.62 ms** (improved from 20.0 ms in S3b), running navigation p95
-  **132.3 ms** (improved from 183 ms in S3b), wall throughput **23.37 it/s** (improved from 19.33 it/s in
-  S3b, +21%).
+  0.3% pot in 8.30 s engine / 8.88 s wall, 37.07 ms/it (S3b: 38.0–38.6 ms/it, on the older baseline).
+* **Continuous-frame `--perf` still works (`--perf-window 15` on S3 `QsJh2h` hybrid, load 3.94):** 88.0 fps,
+  frame interval p95 17.62 ms (S3b 20.0), running navigation p95 132.3 ms (S3b 183), wall throughput
+  23.37 it/s (S3b 19.33).
+* **What the redraws cost (reworded after the review).** The first round credited S3c with +21% wall
+  throughput under continuous frames. That is confounded with the `main` merge, which moved the bench
+  baseline. On `d526d95` the review's continuous-frame `--perf` run kept **0.98** of bench (92.6 fps,
+  23.57 it/s against 24.0 from `bench/solve`), so S3b's "26% lost to redrawing at display rate" is not
+  reproduced on this build: drawing frames costs little on its own. (The fix round's `--perf` runs, which add
+  ten Equity / Strategy+EV view switches, kept 0.92 on the fix and 0.95 on `d526d95`, both against the
+  quiet bench run below and both with some background load.) S3b's loss more likely came from what S3c removed
+  alongside the redraws (each tick replaced models such as `stats_rows` and rebuilt the sparklines and
+  menus) or from changes merged from `main`. It was not isolated further.
+
+### Fix round (review of S3b + S3c)
+
+The review found two regressions in S3c, both fixed; each has a regression check that passes on the fix
+and fails on the reviewed commit `d526d95` (the new checks built against `d526d95`'s Document, Workspace and
+Tab 1 controller).
+
+* **M1, Build Tree enabled under an invalid field.** `TreeTabController::push_job()` cached what it wrote and
+  `Document::refresh_job_view()` wrote `can-build` from the Workspace alone; after any Tab 1 command the
+  button was enabled under a red field (clicking was still refused). Both now write the same value and the
+  cache is gone. Gate `u3-range-invalid` also requires `can-build` false for 5 gate ticks after the refused
+  Build: PASS; on `d526d95` FAIL ("now true").
+* **M2, a view change while solving waited for the live flush.** Equity or Strategy+EV keeps the node, so
+  its answer was taken for a passive live refresh: deferred to the next 250 ms flush, without the busy bar.
+  The review's probe measured command → applied p50 549 / p95 676 ms (S3 `QsJh2h` hybrid, load 5.9). Now
+  only queries sent by `Workspace::tick()` are passive (above). Gate `u3-running-view-switch` (stub engine,
+  the query held past 150 ms): the busy bar shows undimmed and the answer is shown in the notification that
+  delivers it: PASS; on `d526d95` FAIL (no bar, answer deferred to a later tick). `--perf`'s
+  `perf-view-switch` on S3 `QsJh2h` hybrid (10 switches during continuous frames, navigation and hover):
+  command → applied p50 **110.7** / p95 **151.9** ms, end to end p95 160.1 ms; on `d526d95` p50 225.9 /
+  p95 235.8 ms (the wait for the flush; under 300 ms in this scenario, the gate check is the one that
+  fails). A view switch now costs about what a running navigation does (answer applied p95 118 ms).
+* **10 Hz again.** The tick flushes on every 100 ms poll (gui.md D5); the review found that the 250 ms
+  flush bought no measurable throughput. `Workspace::tick()`'s 250 ms pacing is gone too: the poll already
+  bounds the live feed to one query per tick.
+* **Tests.** `gpusolver_app_tests` `app_workspace_live_refresh_pacing_and_tabs`: no live query on Tab 1,
+  one on switching to Browser, none while one is in flight, one per tick on Browser, the refresh after Stop.
+* **GridBench.** `--max-ms` checks update p95 + render CPU p95, the basis of the verdict in §2.
+* **CLI and nits.** `--gate`, `--e2e` and `--perf` are mutually exclusive; warnings for `--e2e-targets`
+  without `--e2e-spot` and `--perf-tab` without `--perf-idle`. The frame-probe strip moved to the window's
+  tab area: `--measure` on Tab 1 draws continuously again (119.7 fps, frame p95 8.4 ms with the stub engine;
+  29.7 fps with p95 100 ms while the strip sat in the hidden BrowserTab). The `&& root.visible` guards on
+  the busy bars were no-ops (an element's `visible` is its own) and are gone.
+
+Fix-round checks. macOS (Release, `build/s3c_fix`): no warnings in the changed files; `ctest -R
+"gpusolver_app|isolver"` 15/15; `--engine hu_postflop_stub --gate` 0 failures (97 PASS); `--e2e` 0 failures
+(439 iterations to 0.100% pot, hybrid). Linux arm64 (Docker `gpusolver-gui:24.04`, container-local build of
+the read-only worktree, Xvfb): build without warnings in the app / GUI files, ctest 15/15, `--smoke` PASS, the
+stub gate 0 failures (95 PASS); every `xvfb-run` exited on its own under `timeout 600`.
+
+Fix-round measurement, S3 `QsJh2h` hybrid, Default profile (`--perf --perf-idle --perf-tab browser
+--perf-window 20 --profile balanced` against `bench/solve --targets 1,0.5,0.3` of the same build):
+
+| Run | Load 1m at start | Redraws (fps) | Frame interval p50 / p95 ms | bench ms/it + BR/10 → it/s | GUI wall it/s (ratio vs bench) | GUI engine ms/it (ratio vs bench) |
+|---|---|---|---|---|---|---|
+| **Idle (Browser), 10 Hz** | 3.62 (bench) / 3.27 | **9.2** | 100.1 / 200.3 | 36.67 + 2.85 → 25.31 | **25.80** (**1.019**) | **36.1** (**1.016**) |
+| First pair, discarded (another session's Docker container started during the bench) | 3.82 / 3.76 | 8.7 | 100.2 / 200.3 | 40.99 + 3.16 → 22.65 | 24.28 (1.072) | 37.4 (1.096) |
+| `--perf` (continuous frames, navigations, bursts, view switches), 15 s | 3.79 | 82.0 | 11.1 / 20.8 | 36.67 + 2.85 → 25.31 | 23.17 (0.92) | 40.3 (0.91) |
+
+Idle solving now redraws at about the 10 Hz update rate (9.2 fps, against 3.3–5.6 fps with the 250 ms
+flush and 38–41 fps before S3c) and keeps **1.02** of `bench/solve`: **PASS** (≥ 0.97). The `--perf` run
+is information (it navigates, hovers and switches views throughout).
 
 ### Status of the other S3b S4 findings
 
@@ -389,13 +458,19 @@ The same runs on the RTX 5070 + Zen 5 box, which was busy with another benchmark
   * §3.10: GridBench is `isolver-components --gridbench`, run by hand (it needs a display), not in CI.
 * **README.md**, GUI section: `--e2e-spot` / `--e2e-targets`, `--perf`, `--perf-idle`, `--perf-tab`,
   `--profile`, and `isolver-components --gridbench`.
-* **PLAN.md:** S3b/S3c status (macOS measured; S3c idle redraws ≤ 4–5.6 fps and S3 throughput ≥ 0.98× bench;
+* **PLAN.md:** S3b/S3c status (macOS measured; S3c idle redraws at the 10 Hz update rate and S3 throughput ≥ 0.98× bench;
   S4 frame p95 ~40 ms accepted by user decision 2026-12-07; S4 burst/nav re-measured after E7c merges; Linux
   CUDA half pending).
 * **multiplatform.md:** the G-QoS harness has no Linux port (above).
 * **gui_s2_integration.md** (optional): its e2e section can point to `--e2e-spot` for S3 / S4.
 
-Raw data, outside the repository, in the session scratchpad
+Raw data, outside the repository, in the session scratchpad. S3c's first round wrote its runs to the
+other model's own scratch folder (`~/.gemini/antigravity-cli/brain/<session>/scratch/s3c_bench/`) and to
+`/tmp/s3c_*`; they are copied, without solution files and screenshots of the large runs' libraries, to
+`/private/tmp/claude-501/s/590796259784/scratchpad/gem/s3c_fix/round1/` (`s3c_bench/state.log`,
+`summary.json`, `repeat_summary.json`, one `.txt` and `perf_result.json` per run). The fix round's runs are
+in `/private/tmp/claude-501/s/590796259784/scratchpad/gem/s3c_fix/runs/` (`state.log`, `wait.log`,
+`fixed*_*.txt`, `prefix_perf.txt` for `d526d95`), its gate and build logs one folder up. S3b's are in
 `/private/tmp/claude-501/s/590796259784/scratchpad/s3b/`:
 
 * `state.log`: machine state per run.
