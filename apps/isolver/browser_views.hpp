@@ -57,8 +57,8 @@ class BrowserViews {
 
   // A new browser snapshot (navigation, refresh, a view change re-derived the grid): everything.
   void apply_snapshot();
-  // Loading / error / source changes and view-state changes (mode, units, grid player, panels): the
-  // VIEW column, the panels' visibility, the NODE panel's Refresh state, the loading dim.
+  // Source changes and view-state changes (mode, units, grid player, panels): the
+  // VIEW column, the panels' visibility, the NODE panel's Refresh state.
   void apply_state();
   void apply_grid();   // the grid, the summary, the heat legend and the context menu (interaction, filter)
   void apply_combo();  // the combo detail of GridInteraction::detail_class()

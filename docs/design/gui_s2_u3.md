@@ -109,8 +109,9 @@ Added by the review fixes (§8):
    "est. time" as soon as the engine reports it (src/spot change, not made here).
 7. gui_contracts.md should list the new `TreeState` global (ui/tree/tree_state.slint), `DocumentWindow.tree-probe`
    and `focus-tree-tab()`, and `TreeTab.probe` / `focus-tab()`.
-8. The bundled example spots have `game.bb: 2` with 975 stacks (487bb), while their names say 100bb.
-   The built-in setups use bb 10, so 975 = 97.5bb.
+8. ~~The bundled example spots have `game.bb: 2` with 975 stacks (487bb), while their names say 100bb.~~
+   Resolved on `gem/s2-leftovers`: the bundled example spots (and fallback/stub/e2e 100bb copies) now use
+   `game.bb: 10`, matching the built-in setups (975 = 97.5bb).
 
 ## 5. Gate checks (real input path)
 

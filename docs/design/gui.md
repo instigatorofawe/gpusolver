@@ -143,8 +143,9 @@ text changed):
   reads it); the Save Solution sheet's Full (v0.2) and No rivers / No turns (v0.3) rows, shown disabled; a
   heat-palette control in the Settings window (`appearance.heat_palette` is read from the settings file);
   the "Both" grid player (v0.2).
-* Open issues carried to S3: gui_s2_integration.md "Open issues" (NODE equity in the Strategy view,
-  `ViewsBridge.loading`, the e2e scenario in CI, the Slint 1.19.1 timer bug and its two workarounds).
+* Open issues carried to S3: gui_s2_integration.md "Open issues" (NODE equity in the Strategy view, the
+  Slint 1.19.1 timer bug and its two workarounds; resolved on `gem/s2-leftovers`: removed unused
+  `ViewsBridge.loading` and added the Linux e2e scenario to CI).
 
 ### R3.5 Open questions
 
@@ -1667,7 +1668,7 @@ field, paste, UPI, export).
 
 ```json
 { "schema": "gs.spot/1",
-  "game": { "variant": "nlhe", "bb": 2, "ante": 0, "rake": { "pct": 0, "cap": null }, "chip_unit": 1 },
+  "game": { "variant": "nlhe", "bb": 10, "ante": 0, "rake": { "pct": 0, "cap": null }, "chip_unit": 1 },
   "players": [ { "id": "BB", "role": "OOP", "stack": 975 }, { "id": "BTN", "role": "IP", "stack": 975 } ],
   "start": { "street": "flop", "board": "QsJh2h", "pot": 55, "in_hand": ["BB", "BTN"], "to_act": "BB",
              "committed": { "BB": 27.5, "BTN": 27.5 } },
