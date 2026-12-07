@@ -468,6 +468,27 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
            "Save current parameters -> name 'gate/l3 tree' -> " +
                f.lexically_relative(app->model().library_root()).string() + (fs::exists(f) ? "" : " MISSING") +
                (listed ? ", listed under gate in the Trees column" : ", NOT listed"));
+    // A file that appears outside the app (another window, the Finder) is listed once the tab is shown again.
+    std::error_code ec;
+    fs::copy_file(f, f.parent_path() / "l3 outside.ispot", fs::copy_options::overwrite_existing, ec);
+    st->T->command("view.tab.browser");
+    return true;
+  });
+  add("l3-trees-rescan-back", [=] {
+    if (!alive()) return true;
+    if (st->T->tab() != gs::app::Tab::kBrowser && waited() < 5) return false;
+    if (waited() < 1) return false;  // one tick with the tab hidden
+    st->T->command("view.tab.tree");
+    return true;
+  });
+  add("l3-trees-rescan", [=] {
+    if (!alive()) return true;
+    bool listed = false;
+    for (const auto& c : st->T->tree_tab()->configs()) listed |= c.title == "l3 outside";
+    if (!listed && waited() < 5) return false;
+    record("l3-trees-rescan", listed && st->T->tab() == gs::app::Tab::kTree,
+           std::string("a spot file copied into Trees/gate outside the app -> ") +
+               (listed ? "listed when the tab is shown again" : "NOT listed after the tab came back"));
     // Back to the top of the parameters column for the U3 steps.
     const auto e = editor();
     const slint::LogicalPosition p(slint::Point<float>{e.cx(), e.cy()});

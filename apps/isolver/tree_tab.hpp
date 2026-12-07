@@ -86,7 +86,9 @@ class TreeTabController {
   gs::app::TreeTabModel& model() { return *model_; }
   const std::vector<std::filesystem::path>& load_files() const { return load_files_; }  // Load ▾ rows
   const std::vector<gs::app::TreeTabModel::TreeConfig>& configs() const { return configs_; }  // Trees list rows
-  void reload_configs();  // the Trees folder changed (a save, the library location)
+  // The Trees folder may have changed (a save in any window, a file added in the Finder, the library
+  // location): rescanned on a save, on App::reload_library, on Settings and whenever the tab is shown.
+  void reload_configs();
 
  private:
   void bind();
@@ -126,6 +128,7 @@ class TreeTabController {
   std::vector<gs::app::TreeTabModel::TreeConfig> configs_;
   std::string config_confirm_name_;  // Save current parameters found this name taken: the next Save replaces it
   uint64_t config_selected_rev_ = 0;  // the model's revision when the marked Trees row was loaded
+  bool shown_ = false;                // the tab was on screen at the last tick
   std::shared_ptr<slint::VectorModel<slint::SharedString>> est_warnings_, notes_;
   std::vector<std::filesystem::path> load_files_;
   int load_seat_ = 0, save_seat_ = 0, save_rev_ = 0, config_save_rev_ = 0, probe_epoch_ = 0;

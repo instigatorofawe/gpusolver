@@ -124,7 +124,14 @@ void TreeTabController::apply_settings() {
 
 void TreeTabController::reload_configs() {
   if (!ws_ || !model_) return;
-  configs_ = gs::app::TreeTabModel::tree_configs(app_.templates(), app_.model().library_root());
+  auto next = gs::app::TreeTabModel::tree_configs(app_.templates(), app_.model().library_root());
+  const auto same_row = [](const auto& a, const auto& b) {
+    return a.title == b.title && a.depth == b.depth && a.kind == b.kind && a.file == b.file &&
+           a.template_id == b.template_id;
+  };
+  if (std::equal(next.begin(), next.end(), configs_.begin(), configs_.end(), same_row)) return;
+  configs_ = std::move(next);
+  window_.global<TreeState>().set_config_selected(-1);  // the marked row may have moved
   using K = gs::app::TreeTabModel::TreeConfig::Kind;
   std::vector<TreeConfigRow> rows;
   for (const auto& c : configs_) {
@@ -572,6 +579,9 @@ void TreeTabController::tick() {
   model_->tick();
   // The right column's log follows the window's (the same model; Slint skips an unchanged tick).
   window_.global<TreeState>().set_log_scroll_tick(window_.get_log_scroll_tick());
+  const bool shown = ws_->tab() == gs::app::Tab::kTree;
+  if (shown && !shown_) reload_configs();  // files saved elsewhere since the tab was last on screen
+  shown_ = shown;
   push();
 }
 
