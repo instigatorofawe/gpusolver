@@ -320,14 +320,14 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (std::string(tree().get_help_text()).empty() && waited() < 3) return false;
     st->detail = std::string(tree().get_help_title());
     st->ok = std::string(tree().get_help_text()).find("pot") != std::string::npos;
-    at(kHelpClose);
+    press(win(), u8(kc::Escape));
     return true;
   });
   add("l3-help-close", [=] {
     if (!alive()) return true;
     if (!std::string(tree().get_help_text()).empty() && waited() < 3) return false;
     record("l3-help", st->ok && st->detail == "Setting bet sizes" && std::string(tree().get_help_text()).empty(),
-           "Setting betsizes -> the sheet '" + st->detail + "'; Close hides it");
+           "Setting betsizes -> the sheet '" + st->detail + "'; Escape hides it");
     return true;
   });
   reveal_click("l3-box-allin", kIpFlopAllin);

@@ -9,13 +9,21 @@ import {
     Surface, Ink, Border, Status, Space, Radius, Stroke, Size, Type, Opacity,
     Body, Caption, Emphasis, PanelHeader, Tone, ButtonVariant
 } from "../tokens/tokens.slint";
-import { Prim } from "../tokens/primitives.slint";
 import { TreeState } from "tree_state.slint";
 import { TreeButton, TreeProbeSlot } from "tree_widgets.slint";
 
+// Escape closes a sheet (`dismiss`): the keys of a focused field inside it bubble up to this FocusScope; a
+// sheet without a field takes the focus when it opens (`take-keys`).
 component Scrim inherits Rectangle {
-    background: Prim.n1000.with-alpha(Opacity.overlay);
+    callback dismiss();
+    public function take-keys() { keys.focus(); }
+    background: Surface.scrim;
     TouchArea { }  // the tab underneath takes no clicks while a sheet is open
+    keys := FocusScope {
+        focus-on-click: false;
+        KeyBinding { keys: @keys(Escape); activated => { root.dismiss(); } }
+        @children
+    }
 }
 
 component Sheet inherits Rectangle {
@@ -24,11 +32,13 @@ component Sheet inherits Rectangle {
     border-color: Border.control;
     border-radius: Radius.panel;
     drop-shadow-blur: Space.lg;
-    drop-shadow-color: Prim.n1000.with-alpha(Opacity.overlay);
+    drop-shadow-color: Surface.shadow;
 }
 
 export component EstimateSheet inherits Scrim {
     visible: TreeState.estimate-open;
+    dismiss => { TreeState.action("estimate.close"); }
+    changed visible => { if (self.visible) { self.take-keys(); } }
     Sheet {
         width: Math.min(parent.width - Space.xxl, Size.control-h * 22);
         height: Math.min(parent.height - Space.xxl, content.preferred-height);
@@ -66,6 +76,7 @@ export component EstimateSheet inherits Scrim {
 
 export component ConfigSaveSheet inherits Scrim {
     visible: TreeState.config-save-open;
+    dismiss => { TreeState.action("config.save.cancel"); }
     private property <int> rev: TreeState.config-save-rev;
     changed rev => {
         name.text = TreeState.config-save-name;
@@ -120,6 +131,8 @@ export component ConfigSaveSheet inherits Scrim {
 
 export component HelpSheet inherits Scrim {
     visible: TreeState.help-text != "";
+    dismiss => { TreeState.action("help.close"); }
+    changed visible => { if (self.visible) { self.take-keys(); } }
     Sheet {
         width: Math.min(parent.width - Space.xxl, Size.control-h * 24);
         height: Math.min(parent.height - Space.xxl, content.preferred-height);
