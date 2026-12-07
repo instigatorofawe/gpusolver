@@ -261,8 +261,20 @@ TEST(api_e8_invalid_edits_diagnostics) {
        json::array({{{"op", "replace_sizes"}, {"at", "B20/F"}, {"bet", "50"}, {"scope", "subtree"}}}),
        "/tree/edits/0/at"},
       {"raise_cap negative", json::array({{{"op", "raise_cap"}, {"at", "-"}, {"cap", -1}}}), "/tree/edits/0/cap"},
+      {"raise_cap huge uint64", json::array({{{"op", "raise_cap"}, {"at", "-"}, {"cap", uint64_t(-1)}}}),
+       "/tree/edits/0/cap"},
       {"raise_cap boolean", json::array({{{"op", "raise_cap"}, {"at", "-"}, {"cap", true}}}), "/tree/edits/0/cap"},
       {"raise_cap on chance", json::array({{{"op", "raise_cap"}, {"at", "X/X"}, {"cap", 0}}}), "/tree/edits/0/at"},
+      {"add_size facing all-in",
+       json::array({{{"op", "add_size"}, {"at", "-"}, {"size", "a"}},
+                    {{"op", "add_size"}, {"at", "A100"}, {"size", "a"}}}),
+       "/tree/edits/1/at"},
+      {"replace_sizes raise exceeds kMaxActions",
+       json::array({{{"op", "replace_sizes"},
+                     {"at", "-"},
+                     {"bet", "50"},
+                     {"raise", "20c,21c,22c,23c,24c,25c,26c,27c,28c,29c,30c,31c,32c,33c,34c"}}}),
+       "/tree/edits/0/raise"},
       {"unknown extra member", json::array({{{"op", "raise_cap"}, {"at", "-"}, {"cap", 1}, {"extra", 1}}}),
        "/tree/edits/0/extra"},
       {"non-string note", json::array({{{"op", "raise_cap"}, {"at", "-"}, {"cap", 1}, {"note", 42}}}),
@@ -281,6 +293,14 @@ TEST(api_e8_invalid_edits_diagnostics) {
     }
     CHECK(ok);
   }
+
+  // gs.spotdoc/1 envelope prefixes edit diagnostic pointers with "/spot".
+  json doc = {{"schema", "gs.spotdoc/1"}, {"spot", small_flop_spot()}};
+  doc["spot"]["tree"]["edits"] = json::array({{{"op", "remove_action"}, {"at", "-"}, {"action", "B999"}}});
+  const auto dc = gs::api::check_spot(doc.dump());
+  CHECK(!dc.status.ok());
+  CHECK(find_diag(dc.diagnostics, "/spot/tree/edits/0/action", 2) != nullptr);
+  CHECK_STR_EQ(dc.status.location, "/spot/tree/edits/0/action");
 }
 
 TEST(api_e8_describe_tree_outline_estimate_and_caps) {

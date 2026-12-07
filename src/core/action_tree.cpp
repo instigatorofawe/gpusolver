@@ -468,7 +468,7 @@ class EditBuilder {
   }
 
   void compact_if_needed() {
-    if (nodes.size() <= 65536 || nodes.size() <= size_t(std::max<int64_t>(live_nodes, 1)) * 3) return;
+    if (nodes.empty() || nodes.size() <= 65536 || nodes.size() <= size_t(std::max<int64_t>(live_nodes, 1)) * 3) return;
     std::vector<EditNode> fresh;
     fresh.reserve(size_t(live_nodes));
     std::function<uint32_t(uint32_t, int32_t)> copy = [&](uint32_t old_id, int32_t new_parent) -> uint32_t {
@@ -558,11 +558,16 @@ class EditBuilder {
     }
     const size_t nc = nodes[id].children.size();
     if (nc > size_t(kMaxActions))
-      throw std::invalid_argument("ActionTree: more than kMaxActions actions at node " + std::to_string(id));
+      throw ExpandError{facing, "ActionTree: more than kMaxActions actions at node " + std::to_string(id)};
     if (nc == 0)
-      throw std::invalid_argument("ActionTree: no legal action at node " + std::to_string(id) +
-                                  " (forced flop action without sizes?)");
+      throw ExpandError{facing, "ActionTree: no legal action at node " + std::to_string(id) +
+                                    " (forced flop action without sizes?)"};
   }
+
+  struct ExpandError : std::invalid_argument {
+    bool facing = false;
+    ExpandError(bool f, const std::string& m) : std::invalid_argument(m), facing(f) {}
+  };
 
   void expand_chance(uint32_t id) {
     const State next = nodes[id].st;
@@ -825,6 +830,11 @@ class EditBuilder {
             expand_decision(id);
           else
             expand_chance(id);
+        } catch (const ExpandError& e) {
+          const auto field =
+              e.facing ? (edit.raise ? TreeEditError::Field::kRaise : TreeEditError::Field::kBet)
+                       : (edit.bet ? TreeEditError::Field::kBet : TreeEditError::Field::kRaise);
+          throw TreeEditError(edit_idx, field, e.what());
         } catch (const std::invalid_argument& e) {
           throw TreeEditError(edit_idx, edit.bet ? TreeEditError::Field::kBet : TreeEditError::Field::kRaise,
                               e.what());
@@ -1020,23 +1030,43 @@ ActionTree ActionTree::from_stored(TreeConfig config, std::span<const StoredTree
             if (r.kind != NodeKind::kChance || !r.runout)
               bad(at + "turn child of runout chance must be runout chance");
           }
+        } else {
+          if (r.kind != NodeKind::kDecision || r.player != 0)
+            bad(at + "child of non-runout chance must be OOP decision");
         }
       } else if (par.kind == NodeKind::kDecision) {
         if (r.street != par.street) bad(at + "child of decision must stay on same street");
+        const int act_p = par.player, opp_p = 1 - act_p;
         switch (r.action.kind) {
           case ActionKind::kFold:
-            if (r.kind != NodeKind::kFold || r.player != par.player || r.commit != par.commit || r.action.amount != 0)
+            if (r.kind != NodeKind::kFold || r.player != act_p || r.commit != par.commit || r.action.amount != 0)
               bad(at + "bad fold transition");
             break;
           case ActionKind::kCheck:
-          case ActionKind::kCall:
-            if (r.action.amount != 0) bad(at + "check/call amount must be 0");
+            if (r.action.amount != 0 || r.commit != par.commit) bad(at + "bad check transition");
+            if (act_p == 0) {
+              if (r.kind != NodeKind::kDecision || r.player != 1) bad(at + "OOP check must lead to IP decision");
+            } else {
+              const NodeKind expect = r.street == Street::kRiver ? NodeKind::kShowdown : NodeKind::kChance;
+              if (r.kind != expect || r.runout) bad(at + "IP check must end street");
+            }
             break;
+          case ActionKind::kCall: {
+            const NodeKind expect = r.street == Street::kRiver ? NodeKind::kShowdown : NodeKind::kChance;
+            const bool expect_runout = r.street != Street::kRiver && r.commit[0] == tree.config_.effective_stack;
+            if (r.action.amount != 0 || r.kind != expect || r.runout != expect_runout ||
+                r.commit[0] != r.commit[1] || r.commit[act_p] <= par.commit[act_p] ||
+                r.commit[opp_p] != par.commit[opp_p])
+              bad(at + "bad call transition");
+            break;
+          }
           case ActionKind::kBet:
           case ActionKind::kRaise:
           case ActionKind::kAllIn:
-            if (r.action.amount <= 0 || r.action.amount > tree.config_.effective_stack)
-              bad(at + "bet/raise/all-in amount out of (0, effective_stack]");
+            if (r.kind != NodeKind::kDecision || r.player != opp_p || r.action.amount <= 0 ||
+                r.action.amount > tree.config_.effective_stack || r.commit[act_p] <= par.commit[act_p] ||
+                r.commit[opp_p] != par.commit[opp_p])
+              bad(at + "bad bet/raise/all-in transition");
             break;
           default:
             bad(at + "invalid action kind below decision");

@@ -456,6 +456,15 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     }
     auto backend = detail::open_backend(h, out, load_mode == kLoadBrowseOnly);
     if (!backend) return nullptr;
+    const bool use_spot_tree = !detail::is_stub_file(h);
+    std::shared_ptr<const detail::SpotTree> stored_tree;
+    if (use_spot_tree) {
+      // E8: build the outline's template tree from the file's stored `tree` section (not from spot defaults),
+      // before allocating Solution so an exception here cannot leak it, and so outline() matches the opened
+      // solution even if the stored tree differs from default rules or the file is later unlinked.
+      Status tree_st;
+      stored_tree = detail::spot_tree_from_file(h.file, tree_st);
+    }
     Solution* s = new Solution();
     s->impl_->spot = backend->spot_json();
     s->impl_->provenance = backend->provenance_json();
@@ -464,14 +473,8 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     if (detail::json_raw_value(h.header_json, "save_mode") != "\"full\"") s->impl_->caps.resumable = false;
     s->impl_->backend = std::move(backend);
     s->impl_->queue.set_inline(true);
-    s->impl_->spot_tree_outline = !detail::is_stub_file(h);
-    if (s->impl_->spot_tree_outline) {
-      // E8: build the outline's template tree from the file's stored `tree` section (not from spot defaults),
-      // so outline() matches the opened solution even if the stored tree differs from default rules or the
-      // file is later unlinked.
-      Status tree_st;
-      s->impl_->tree = detail::spot_tree_from_file(h.file, tree_st);
-    }
+    s->impl_->spot_tree_outline = use_spot_tree;
+    s->impl_->tree = std::move(stored_tree);
     return s;
   } catch (const std::bad_alloc&) {
     out = {Code::kOutOfMemory, "out of memory opening " + file, ""};

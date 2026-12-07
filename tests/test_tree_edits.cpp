@@ -556,6 +556,29 @@ TEST(tree_edits_from_stored_roundtrip_and_validation) {
     b[0].num_children += 1;  // missing child
     expect_throw(b);
   }
+  // Illegal poker state transition checks (adversarial review):
+  // Find a flop kBet child and corrupt its kind to kShowdown, or corrupt a kCheck to lead to OOP.
+  {
+    auto b = recs;
+    for (size_t i = 1; i < b.size(); ++i) {
+      if (b[i].action.kind == ActionKind::kBet) {
+        b[i].commit[0] = b[size_t(b[i].parent)].commit[0];  // bet didn't increase commit
+        b[i].pot = minimal.starting_pot + b[i].commit[0] + b[i].commit[1];
+        expect_throw(b);
+        break;
+      }
+    }
+  }
+  {
+    auto b = recs;
+    for (size_t i = 1; i < b.size(); ++i) {
+      if (b[i].action.kind == ActionKind::kCheck && b[size_t(b[i].parent)].player == 0) {
+        b[i].player = 0;  // OOP check must lead to IP decision, not OOP
+        expect_throw(b);
+        break;
+      }
+    }
+  }
 }
 
 TEST(tree_edits_describe_tree_core) {

@@ -842,7 +842,10 @@ CheckResult check(const std::string& text) {
               case TreeEdit::Op::kRaiseCap: {
                 unknown_keys(c, e, ep, {"op", "at", "cap", "note"});
                 const json* cv = member(e, "cap");
-                if (!cv || !cv->is_number_integer() || cv->get<int64_t>() < 0 || cv->get<int64_t>() > 1000)
+                const bool bad_cap = !cv || !cv->is_number_integer() ||
+                                     (cv->is_number_unsigned() ? cv->get<uint64_t>() > 1000
+                                                               : (cv->get<int64_t>() < 0 || cv->get<int64_t>() > 1000));
+                if (bad_cap)
                   c.err(ep + "/cap", "must be an integer in [0, 1000]");
                 else
                   ein.cap = int(cv->get<int64_t>());
