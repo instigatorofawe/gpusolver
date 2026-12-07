@@ -141,6 +141,8 @@ TEST(app_workspace_build_go_browse) {
   CHECK(w.can("solver.show_log") && !w.is_on("solver.show_log"));
   CHECK(w.perform("solver.show_log").ok() && w.tab() == Tab::kTree);
   CHECK(!w.can("view.data:ev:9") && !w.perform("view.data:ev:9").ok());
+  // The data buttons are window commands (not catalog entries): disabled here, never "unhandled".
+  CHECK(w.perform("view.data:ev:9").kind == K::kDisabled && w.perform("view.data:strategy").kind != K::kUnhandled);
   // Panels and zoom.
   CHECK(w.is_on("view.panel.node"));
   CHECK(w.perform("view.panel.node").ok() && !w.is_on("view.panel.node"));

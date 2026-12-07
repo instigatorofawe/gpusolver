@@ -489,3 +489,24 @@ TEST(app_views_palette_presets_reach_the_grid) {
       CHECK(cb.actions[i].color.hex() == "#009E73");
     }
 }
+
+TEST(app_views_board_cards_and_link) {
+  // The turn of X/B18/C/D8d was dealt by the line's chance box; the flop cards are the spot's own.
+  const api::NavResult turn = test::load_nav("nav_X_B18_C_D8d");
+  LineOptions lo;
+  lo.seats = turn.node.seats;
+  const std::vector<LineBox> line = build_line(turn.line, lo);
+  const std::vector<int> board(turn.node.header.board.begin(), turn.node.header.board.end());
+  const std::vector<int> boxes = board_card_boxes(board, line);
+  CHECK_EQ(boxes.size(), size_t(4));
+  CHECK(boxes[0] == -1 && boxes[1] == -1 && boxes[2] == -1);
+  CHECK(boxes[3] >= 0 && line[size_t(boxes[3])].kind == LineBox::Kind::kChance);
+  // The node link: percent-encoded values; none without a solution id.
+  CHECK(node_link("", "x.isol", "X") == "");
+  CHECK(node_link("abc123", "My Spot.isol", "X/B18/C/D8d") ==
+        "isolver://open?sol=abc123&file=My%20Spot.isol&path=X/B18/C/D8d");
+  CHECK(node_link("abc", "", "") == "isolver://open?sol=abc&path=-");
+  // The suit filter's rows follow the hand size (hold'em 2, PLO 4).
+  CHECK(suit_filter_rows(kHoldemHandCards) == std::vector<std::string>({"1st card", "2nd card"}));
+  CHECK_EQ(suit_filter_rows(4).size(), size_t(4));
+}

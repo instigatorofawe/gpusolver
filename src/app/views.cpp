@@ -1,6 +1,7 @@
 #include "app/views.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -267,6 +268,39 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
   }
   v.description += "; " + v.values_note;
   return v;
+}
+
+std::vector<std::string> suit_filter_rows(int hand_cards) {
+  static constexpr const char* kOrdinal[] = {"1st", "2nd", "3rd", "4th", "5th", "6th"};
+  std::vector<std::string> out;
+  for (int i = 0; i < hand_cards && i < 6; ++i) out.push_back(std::string(kOrdinal[i]) + " card");
+  return out;
+}
+
+std::vector<int> board_card_boxes(const std::vector<int>& board, const std::vector<LineBox>& line) {
+  std::vector<int> out(board.size(), -1);
+  for (size_t i = 0; i < board.size(); ++i)
+    for (size_t b = 0; b < line.size(); ++b)
+      if (line[b].kind == LineBox::Kind::kChance && line[b].card_index == board[i]) out[i] = int(b);
+  return out;
+}
+
+std::string node_link(const std::string& solution_id, const std::string& file_hint, const std::string& path) {
+  if (solution_id.empty()) return "";
+  auto enc = [](const std::string& v) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string o;
+    for (const unsigned char c : v) {
+      if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~' || c == '/' || c == ':')
+        o += char(c);
+      else
+        o += '%', o += kHex[c >> 4], o += kHex[c & 15];
+    }
+    return o;
+  };
+  std::string link = "isolver://open?sol=" + enc(solution_id);
+  if (!file_hint.empty()) link += "&file=" + enc(file_hint);
+  return link + "&path=" + enc(path.empty() ? "-" : path);
 }
 
 // ---- Grid heading ---------------------------------------------------------------------------------------------

@@ -29,6 +29,7 @@
 #include "app/commands.hpp"
 #include "app/format.hpp"
 #include "app/grid_model.hpp"
+#include "app/line_view.hpp"
 #include "app/pk_combo.hpp"
 #include "app/pk_grid.hpp"
 #include "app/view_state.hpp"
@@ -131,6 +132,18 @@ struct NodeValues {
 // `shown_seat` is the seat the grid shows (GridModel::seat), -1 for none.
 NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int shown_seat, bool can_refresh,
                        Platform platform = Platform::kMac);
+
+// L2 options: the suit filter's rows, one per hole card of a hand ("1st card", "2nd card"; PLO passes 4).
+// The game's hand size comes from the caller (hold'em: kHoldemHandCards).
+inline constexpr int kHoldemHandCards = 2;
+std::vector<std::string> suit_filter_rows(int hand_cards);
+
+// L2 node info: per card of the node's board (display suits), the index of the line box (gs::app::build_line)
+// whose chance node dealt it, or -1 for a card of the spot's own board (no chance node on this line).
+std::vector<int> board_card_boxes(const std::vector<int>& board, const std::vector<LineBox>& line);
+// Right-click ▸ Copy Link to Node: "isolver://open?sol=<solution_id>&file=<hint>&path=<canonical>"
+// (node_paths.md, gui.md D36), the values percent-encoded; "" without a solution id.
+std::string node_link(const std::string& solution_id, const std::string& file_hint, const std::string& path);
 
 // ---- Grid heading ------------------------------------------------------------------------------------------
 

@@ -91,6 +91,7 @@ const T* lookup(const std::array<std::pair<std::string_view, T>, N>& table, std:
 }  // namespace
 
 bool is_window_command(std::string_view id) {
+  if (id.starts_with("view.data:")) return true;  // L2: the data buttons (data_buttons), not catalog entries
   if (!find_command(id)) return false;
   return !(id.starts_with("app.") || id.starts_with("help.") || id == "file.new" || id == "file.open" ||
          id == kOpenRecentId || id == kTemplatesId || id == kLoadRangeId || id == "file.save_range_as" ||
