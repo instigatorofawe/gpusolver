@@ -77,8 +77,11 @@ ordered by street, group, depth, DFS; the root is node 0). Chance nodes appear o
 
 Children of node *p* are the records with `parent == p`, ordered by the child-index byte. Canonical paths
 (node_paths.md) are rebuilt from the incoming kinds and amounts.
-**Loading in v0.1** rebuilds the tree from `spot` and compares the fingerprint (mismatch → `kFormat`); from
-v0.2 (E8, tree edits) this section is the source of truth.
+**Loading in v0.1** rebuilt the tree from `spot` and compared the fingerprint (mismatch → `kFormat`). Since
+E8 (v0.2, tree edits) this section is the source of truth: `solution_open` and `probe_solution` build the tree
+from it (`ActionTree::from_stored`, with full structural validation) and the fingerprint still has to match
+(§5 rule 5). Bet-size provenance (E8b) is a separate optional section (`tree_provenance`, §4.6) and does not
+change this section or its fingerprint.
 
 ### 4.2 `hands` (required, raw)
 
@@ -158,10 +161,13 @@ numbers as the Progress metrics (`ev_seat<s>`, `mes_seat<s>`, `exploitability_*`
 | `summary/turns` | every turn card at the first decisions (flop spots), json | v0.2 (E7b) |
 | `summary/categories` | per-category frequency and share | v0.2 (hook in E7b; contract and encoding still open, `v02_wave_a.md §3.7`) |
 | `values/<street>` | chunked: per seat f32 scale, i16 EV, u16 equity (flop / turn) | v0.2 (E7b) |
+| `tree_provenance` | which inputs produced each bet / raise / all-in size, json (`gs.tree_provenance/1`) | v0.2 (E8b) |
+| `locks` | the node locks in effect, json (normalized `gs.locks/1`) | v0.2 (E10, E10b) |
 | `state/<street>` | Full saves only: regrets + cumulative strategy, f32, chunked | v0.2 (E7b) |
 
 Every optional section is written with `required: false`, so a v0.1 reader opens a v0.2 Standard file
-unchanged. Writers (E7b, `src/gsol/summaries.cpp`) put them after `summary/root` in the order of the table;
+unchanged. Writers (E7b, `src/gsol/summaries.cpp`; `HuBackend::save` and the opened solution's
+`Solution::save` add `tree_provenance` and `locks`) put them after `summary/root` in the order of the table;
 a section that cannot be computed is left out (the save still succeeds).
 
 **`summary/nodes`** (json): `{"iteration": n, "nodes": [record...]}` for the decision nodes of the
@@ -181,6 +187,28 @@ concatenated. Readers check it after the last record and refuse a mismatch (`kFo
 are refused. `state/<street>` always sets it (a state section without it is malformed); `values/<street>`
 does not (values are recomputable and only displayed).
 
+**`tree_provenance`** (json, E8b; schema `schemas/gs.tree_provenance.v1.json`): `{"nodes": [...], "pool":
+[...], "schema": "gs.tree_provenance/1"}`. `nodes` has one entry per node of the `tree` section, in node-id
+order: an index into `pool`, or `-1` (no provenance: non-decision nodes). A `pool` entry is one node's
+`ActionProvenance`: optional `merging_threshold`, and `sources`, the `SizeSource` records of its actions
+(`kind`, `street`, and when set `seat`, `expr`, `original_amount`, `edit_index`, `merged`, `clamped_min`;
+gui_contracts.md §4.11.1 has the semantics). Written by every save mode whenever the built tree has
+provenance, kept by Save As of an opened file, read by `solution_open` and `build_from_file`. The section only
+annotates the tree: it changes neither the `tree` section nor `tree.fingerprint`, and a file without it opens
+with empty provenance. A malformed section, a wrong `schema` or a
+`nodes` length different from the tree's node count → `kFormat`.
+
+**`locks`** (json, E10; schema `schemas/gs.locks.v1.json`): the normalized gs.locks/1 document in effect when
+the solve was saved (compact, floats `%.9g`; gui_contracts.md §4.13). Written by every save of a locked job and
+kept by Save As of an opened file. The strategy sections already hold the locked strategies; this section
+records which rows are locked. `build_from_file` re-applies it after restoring the state (so a continued
+locked Full save equals the job that went on, bit for bit) and logs "Restored N node lock(s): M locked rows";
+`solution_open` keeps it for `Solution::locks_json()`. **Entries with `"lock": false` (E10b: a strategy set
+once without locking it) are not stored:** they are dropped from `get_locks()` and from this section, because
+the rows they set evolve freely afterwards and their effect is already in the saved state. A rebuild drops
+the locks, so a job rebuilt from a changed spot saves no `locks` section until locks are applied again. A
+section that is not a JSON object → `kFormat`; on continue, a document that no longer resolves → `kFormat`.
+
 **`values/<street>`** (chunked, record kind 4): one record per decision instance of the street (node-id
 order, boards in instance order, as `strategy/<street>`). A record is, for seat 0 then seat 1: `f32 scale`
 (max |EV| / 32767 over the hands with matchups), `i16 ev[nh]` (EV / scale; `-32768` = no value: no
@@ -191,8 +219,10 @@ demand and not stored.
 **`state/<street>`** (chunked, record kind 3, zstd level 1): one record per decision instance (as
 `strategy/<street>`): the regret rows of actions `0 … k−1`, then the cumulative-strategy rows of actions
 `0 … k−1`, each `f32[nh]` of the actor's hands (the arena rows without their stride padding). Full saves stay
-full-precision `f32` (user decision 2026-12-06/07: S3 ~730 MiB at 3 iterations is expected; no 16-bit state
-option is planned, though `state.dtype` stays in the header). With the
+full-precision `f32` (user decision 2026-12-06/07: S3 ~730 MiB at 3 iterations is expected; `state.dtype`
+stays in the header). An opt-in 16-bit storage option for the `cpu` solver follows after v0.2 (user decision
+2026-12-07, gui.md decision 18, eng_cpu_x86.md §8 item 1); f32 stays the default, and that package defines how
+a 16-bit state is recorded (`state.dtype`). With the
 header's `state.iteration`, the regrets and cumulative strategies are the whole DCFR training state:
 discount factors are recomputed from the iteration, scratch rows are rewritten every traversal. Loading
 it into a `CpuSolver` and iterating on reproduces the run that never stopped, bit for bit (E7b tests,
@@ -223,6 +253,15 @@ damaged state fails the load (`kFormat`, the job `kFailed`) instead of continuin
    Continuing (`Job::build_from_file`): the header's `save_mode` must be `full`; the stored spot is compiled
    with the file's isomorphism, the tree, hands and boards are checked as above, then `state/<street>` is
    loaded into the arena and the iteration counter set to `state.iteration`.
+   Since E8 the tree is built from the stored `tree` section (`ActionTree::from_stored`, structural
+   validation; a bad fingerprint or structure → `kFormat`) instead of from the spot, so a spot with
+   `tree.edits` opens as saved. Since E7c continuing runs on `cpu` or `hybrid` with the backend options of a
+   fresh solve, and refusals arrive through `Progress::error` with these codes (jobcore.md §3.1). Since E8b /
+   E10 `tree_provenance` and `locks` are read when present (§4.6). Save As of an opened solution
+   (`Solution::save`, E7c) writes a new file from the loaded strategies: Standard from any file, Full only
+   from a Full file (its `state/<street>` sections and header `state` are copied unchanged after checking the
+   source file has not changed on disk), with a new `solution_id` and `provenance.parent_solution_id` = the
+   opened one; `tree_provenance` and `locks` are kept.
 6. Strategy records decode to `q / 65535` (the remainder action `(65535 − Σ q) / 65535`); hands blocked by an
    instance board get `1/k` (ignored by the solver). A combo whose live reach was below one u16 step can have
    reach 0 after loading, so `present` of a loaded node may lose such combos (nodeview.md §3).
@@ -235,7 +274,8 @@ damaged state fails the load (`kFormat`, the job `kFailed`) instead of continuin
 
 Atomic and crash-safe: write `<file>.tmp-<solution_id>`, flush it to the disk (`F_FULLFSYNC` on macOS), then
 `rename`, then fsync the directory. Sections in the order `tree`, `hands`, `boards`,
-`strategy/flop`, `strategy/turn`, `strategy/river`, `summary/root`, then optional ones. The header is built
+`strategy/flop`, `strategy/turn`, `strategy/river`, `summary/root`, then optional ones (§4.6 table order:
+summaries, `values/<street>`, `tree_provenance`, `locks`, then `state/<street>` for Full). The header is built
 last (offsets known) and written first.
 
 ## 7. The golden file
