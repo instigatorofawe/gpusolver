@@ -57,27 +57,54 @@ void spot_rows(const json& spot, std::vector<SheetRow>& rows) {
 
 }  // namespace
 
-std::vector<SaveSolutionSheet::Mode> save_solution_modes() {
+std::vector<SaveSolutionSheet::Mode> save_solution_modes(uint32_t supported_mask, gs::api::SaveMode default_mode) {
+  using M = gs::api::SaveMode;
+  auto can = [&](M m) { return (supported_mask & (1u << uint32_t(m))) != 0; };
   // Modes available in this build (features.hpp): unbuilt save modes are hidden until their package enables them.
   std::vector<SaveSolutionSheet::Mode> out = {
       {"Standard",
        "All strategies (16-bit) and the root values. Opens for browsing; to solve on, use Edit Spot as New.",
-       true, true},
+       can(M::kStandard), false, M::kStandard},
   };
-  if (feature_available(Feature::kSaveFull))
+  if (feature_available(Feature::kSaveFull)) {
+    const bool full_ok = can(M::kFull);
     out.push_back({"Full",
-                   "All strategies and regrets, so the solve can continue exactly and nodes can be locked.",
-                   true, false});
-  if (feature_available(Feature::kSmallSaves)) {
-    out.push_back({"No rivers (small)", "The river strategies are left out and re-solved on demand.", true, false});
-    out.push_back({"No turns (very small)",
-                   "The turn and river strategies are left out and re-solved on demand.", true, false});
+                   full_ok ? "All strategies and regrets, so the solve can continue exactly and nodes can be locked."
+                           : "Not available for this opened Standard solution (no regrets stored).",
+                   full_ok, false, M::kFull});
   }
+  if (feature_available(Feature::kSmallSaves)) {
+    out.push_back({"No rivers (small)", "The river strategies are left out and re-solved on demand.",
+                   can(M::kNoRivers), false, M::kNoRivers});
+    out.push_back({"No turns (very small)",
+                   "The turn and river strategies are left out and re-solved on demand.", can(M::kNoTurns), false,
+                   M::kNoTurns});
+  }
+  bool picked = false;
+  for (auto& m : out) {
+    if (m.mode == default_mode && m.available) {
+      m.selected = true;
+      picked = true;
+      break;
+    }
+  }
+  if (!picked && !out.empty()) out.front().selected = true;
   return out;
 }
 
 SaveSolutionSheet save_solution_sheet(const Workspace& w, const std::filesystem::path& folder) {
   SaveSolutionSheet s;
+  if (w.browse_mode()) {
+    s.title = "Save Solution As";
+    s.message = "Save a copy of “" + w.solution_file().filename().string() + "”";
+    const OpenSolutionInfo info = open_solution_info(w.loader());
+    s.rows = info.rows;
+    if (!folder.empty()) s.rows.push_back({"Folder", folder.string()});
+    s.modes = save_solution_modes(w.loader().save_modes(), w.default_save_mode());
+    s.note = "Saves a new solution file with lineage back to this file. The file name is asked next.";
+    s.can_save = w.can("file.save_solution") && !w.loader().saving() && !w.awaiting_save();
+    return s;
+  }
   const JobModel& job = w.job();
   s.message = "Save the solve of “" + w.document().doc().title() + "”";
   const JobModel::Stats st = job.stats();
@@ -93,7 +120,7 @@ SaveSolutionSheet save_solution_sheet(const Workspace& w, const std::filesystem:
   if (!st.backend.empty()) s.rows.push_back({"Backend", st.backend});
   if (job.is_solving()) s.rows.push_back({"Note", "The solve stops before it is saved"});
   if (!folder.empty()) s.rows.push_back({"Folder", folder.string()});
-  s.modes = save_solution_modes();
+  s.modes = save_solution_modes(~0u, w.default_save_mode());
   s.note = "The file name is asked next.";
   s.can_save = w.can("file.save_solution") && !job.saving() && !w.awaiting_save();
   return s;
@@ -132,15 +159,19 @@ OpenSolutionInfo open_solution_info(const SolutionLoader& l) {
   if (const std::string b = string_of(prov, "backend"); !b.empty()) o.rows.push_back({"Backend", b});
   if (const std::string m = string_of(h, "save_mode"); !m.empty()) o.rows.push_back({"Mode", m});
   if (const std::string c = string_of(prov, "created"); !c.empty()) o.rows.push_back({"Saved", c});
-  o.fits = probe.fits_ram;
-  if (probe.open_bytes > 0)
-    o.memory = std::string(probe.fits_ram ? "Opening needs " : "Not enough free memory: opening needs ") +
-               NumberFormat::bytes(probe.open_bytes) + " (rebuilds the solver)";
+  o.fits = l.effective_fits_ram();
+  o.resumable = l.resumable();
+  const uint64_t bytes = l.effective_bytes();
+  if (bytes > 0) {
+    const bool browse_only = probe.browse_bytes > 0 && probe.browse_bytes < probe.open_bytes;
+    o.memory = std::string(o.fits ? "Opening needs " : "Not enough free memory: opening needs ") +
+               NumberFormat::bytes(bytes) + (browse_only ? " (browse-only)" : " (rebuilds the solver)");
+  }
   return o;
 }
 
 std::string browse_banner(const SolutionLoader& l) {
-  std::string b = l.file().filename().string() + "  ·  read-only";
+  std::string b = l.file().filename().string() + (l.resumable() ? "  ·  read-only (Full, resumable)" : "  ·  read-only");
   const auto& probe = l.probe();
   if (probe.status.ok() && !probe.header_json.empty()) {
     const json h = parse_object(probe.header_json);

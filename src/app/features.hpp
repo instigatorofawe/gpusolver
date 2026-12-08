@@ -68,9 +68,9 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     {Feature::kAlways, "always", "v0.1", true},
 
     // U5: Library, Full saves, Favorites
-    {Feature::kSaveFull, "u5.save_full", "U5", false},
-    {Feature::kFavorites, "u5.favorites", "U5", false},
-    {Feature::kLibraryWindow, "u5.library", "U5", false},
+    {Feature::kSaveFull, "u5.save_full", "U5", true},
+    {Feature::kFavorites, "u5.favorites", "U5", true},
+    {Feature::kLibraryWindow, "u5.library", "U5", true},
 
     // U6: Full range editor
     {Feature::kRangePresets, "u6.range_presets", "U6", false},

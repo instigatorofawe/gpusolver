@@ -39,14 +39,18 @@ TEST(app_commands_text_and_parts) {
 
 TEST(app_features_switch) {
   CHECK(feature_available(Feature::kAlways));
+  // U5 features are enabled; later packages remain hidden until built.
+  CHECK(feature_available(Feature::kSaveFull));
+  CHECK(feature_available(Feature::kFavorites));
+  CHECK(feature_available(Feature::kLibraryWindow));
   for (const auto& sp : feature_specs()) {
     CHECK(!sp.id.empty() && !sp.owner.empty());
-    if (sp.feature != Feature::kAlways) CHECK(!feature_available(sp.feature));
+    if (sp.feature != Feature::kAlways && sp.owner != "U5") CHECK(!feature_available(sp.feature));
   }
   {
     ScopedFeatureOverride ov(Feature::kNodeLocking, true);
     CHECK(feature_available(Feature::kNodeLocking));
-    CHECK(!feature_available(Feature::kSaveFull));
+    CHECK(!feature_available(Feature::kTreeEditor));
   }
   CHECK(!feature_available(Feature::kNodeLocking));
   // Grid Player commands are gated behind kDoubleGrid until U8; template chooser behind kTemplateChooser.

@@ -47,6 +47,9 @@ class JobModel {
 
   // ---- Commands (UI thread; non-blocking).
   gs::api::Status build(const std::string& spot_json, const gs::api::EngineOptions& options);
+  // U5 (E7b / E7c): Build by restoring regrets and cumulative strategies from a Full save (.isol).
+  // Reaches kReady at the saved iteration so Go continues solving on the requested backend.
+  gs::api::Status build_from_file(const std::filesystem::path& file, const gs::api::EngineOptions& options);
   gs::api::Status go(const gs::api::Targets& targets);
   gs::api::Status stop();
   gs::api::Status set_performance(gs::api::Performance perf, int32_t threads);
@@ -96,6 +99,7 @@ class JobModel {
                                 gs::api::SaveMode mode = gs::api::SaveMode::kStandard);
   bool saving() const { return save_thread_.joinable(); }
   const std::optional<gs::api::SaveResult>& last_save() const { return last_save_; }
+  gs::api::SaveMode last_save_mode() const { return last_save_mode_; }
 
   // ---- Unsaved work (D25; U1-5): the close guard and the rebuild question use these.
   bool solution_saved() const { return saved_; }  // the solve since the last Build / Go is saved
@@ -143,6 +147,7 @@ class JobModel {
   std::thread save_thread_;
   void abandon_save();  // detaches a running save (close / destructor)
   std::optional<gs::api::SaveResult> last_save_;
+  gs::api::SaveMode last_save_mode_ = gs::api::SaveMode::kStandard;
 };
 
 }  // namespace gs::app

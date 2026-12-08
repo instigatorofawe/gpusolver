@@ -112,11 +112,23 @@ class Workspace {
   const BrowserModel& browser() const { return *browser_; }
   const SolutionLoader& loader() const { return loader_; }
 
-  // ---- Browse mode (gui.md §2.2): the window shows a saved .isol; no Build / Go until Edit Spot as New.
+  // ---- Browse mode (gui.md §2.2): the window shows a saved .isol; no Build / Go until Edit Spot as New
+  // or (for a Full save, U5) Continue Solving.
   gs::api::Status open_solution(const std::filesystem::path& file);
   bool browse_mode() const { return browse_mode_; }
   const std::filesystem::path& solution_file() const { return solution_file_; }
   std::string solution_id() const;  // of the shown solution: the opened .isol's, else the last save's
+  // U5 (E7b / E7c): continue solving a Full save (from the current browse window or directly from a path).
+  bool can_continue_solution() const;
+  Outcome continue_solution();
+  Outcome continue_from_file(const std::filesystem::path& file);
+  // U5 (gui.md §3.7): arena accounting and parking (SolverRegistry).
+  uint64_t arena_bytes() const;
+  uint64_t parked_bytes() const { return parked_bytes_; }
+  bool parked() const { return parked_; }
+  bool can_park() const;
+  gs::api::Status park(const std::filesystem::path& cache_dir);
+  gs::api::Status unpark();
   // File ▸ Edit Spot as New…: a new untitled document with this window's spot (the AppModel opens it).
   SpotDocument spot_as_new() const;
 
@@ -153,9 +165,13 @@ class Workspace {
   Outcome save_to(const std::filesystem::path& file);  // after kNeedsPath
   void cancel_pending();
   bool has_pending() const { return pending_ != Pending::kNone; }
+  // U5: default save mode from settings, and mode-explicit save from the Save Solution sheet.
+  gs::api::SaveMode default_save_mode() const { return settings_.files.default_save_mode; }
+  Outcome perform_save_solution(gs::api::SaveMode mode);
   // A save started from a prompt (or Stop and Save) will continue the pending action in tick(): Close,
   // Rebuild or Reset. The shell keeps a Close or Quit waiting while this is true.
   bool awaiting_save() const { return after_save_ != Pending::kNone || !pending_solution_path_.empty(); }
+  bool saving_solution() const { return job_->saving() || loader_.saving() || awaiting_save(); }
   // The targets of the next Go (document, settings, launch overrides) and the Build options.
   gs::api::Targets go_targets() const;
   // S2 U3: the EngineOptions Build would use now (the Tree block's estimate).
@@ -178,6 +194,8 @@ class Workspace {
   struct Tick {
     JobModel::Update job;
     bool loader_changed = false;  // loader().phase() moved (browse mode open finished / failed / asks)
+    bool loader_saved = false;    // Solution::save (Save As of an opened .isol) finished
+    bool loader_save_failed = false;
     bool autosaved = false;       // a crash-recovery copy was written
     bool solution_autosaved = false;
     std::optional<Prompt> prompt;  // a question to show now (kOpenLarge; the next close question)
@@ -200,7 +218,8 @@ class Workspace {
   Outcome build(bool confirmed_unsaved, bool confirmed_memory = false);
   Outcome go();
   Outcome close(bool confirmed);
-  Outcome ask_save_solution(Pending then);
+  void cleanup_parked_cache();
+  Outcome ask_save_solution(Pending then, std::optional<gs::api::SaveMode> mode = std::nullopt);
   Outcome ask_save_spot(Pending then);
   Outcome continue_pending();
   Prompt rebuild_prompt() const;
@@ -233,11 +252,17 @@ class Workspace {
   Pending pending_ = Pending::kNone;
   Pending after_save_ = Pending::kNone;  // what a save started from a prompt continues with
   SaveKind pending_save_ = SaveKind::kNone;
+  gs::api::SaveMode pending_save_mode_ = gs::api::SaveMode::kStandard;
   std::filesystem::path pending_solution_path_;  // Stop and Save: saved once the solve has stopped
   bool finished_seen_ = false;
   std::string requested_backend_;                // backend requested by the last Build (for cpu-fallback notice)
   std::string cached_est_key_;
   std::optional<gs::api::Estimate> cached_est_;
+  bool parked_ = false;
+  bool parked_is_cache_ = false;
+  uint64_t parked_bytes_ = 0;
+  std::filesystem::path parked_file_;
+  std::filesystem::path continued_from_;
 };
 
 }  // namespace gs::app

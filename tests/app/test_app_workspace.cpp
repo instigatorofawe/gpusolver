@@ -330,7 +330,7 @@ TEST(app_workspace_stop_and_save_then_browse) {
   }));
   CHECK(changed);
   CHECK(b.tab() == Tab::kBrowser);
-  CHECK(!b.can("tree.build") && !b.can("solver.go") && !b.can("file.save_solution"));
+  CHECK(!b.can("tree.build") && !b.can("solver.go") && b.can("file.save_solution"));
   CHECK(b.can("nav.root"));
   CHECK(!b.solution_id().empty());
   CHECK(b.window_title() == "run.isol");

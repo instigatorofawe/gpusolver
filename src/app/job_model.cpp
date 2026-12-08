@@ -91,6 +91,26 @@ Status JobModel::build(const std::string& spot_json, const gs::api::EngineOption
   return command(JobCommand::kBuild, st);
 }
 
+Status JobModel::build_from_file(const std::filesystem::path& file, const gs::api::EngineOptions& options) {
+  if (saving()) return command(JobCommand::kBuild, {Code::kBusy, "a solution save is running", ""});
+  if (!job_) {
+    Status st;
+    job_ = gs::api::job_create(engine_id_, st);
+    if (!job_) return command(JobCommand::kBuild, st);
+  }
+  Status st = job_->build_from_file(file.string(), options);
+  if (st.ok()) {
+    perf_ = options.perf;
+    saved_ = false;
+    ++solve_generation_;
+    has_spot_ = true;
+    stale_ = false;
+    awaiting_build_ = true;
+    solution_.reset();
+  }
+  return command(JobCommand::kBuild, st);
+}
+
 Status JobModel::go(const gs::api::Targets& targets) {
   if (!job_) return command(JobCommand::kGo, {Code::kInvalidArgument, "build the tree first", ""});
   if (stale_)
@@ -201,7 +221,7 @@ std::string JobModel::status_line() const {
     case JobState::kBuilding:
       return p.phase.empty() ? "Building..." : "Building (" + p.phase + ")...";
     case JobState::kReady:
-      return "Ready";
+      return p.iteration > 0 ? "Ready (it " + std::to_string(p.iteration) + ")" : "Ready";
     case JobState::kFailed:
       return "Failed: " + p.error.message;
     case JobState::kClosed:
@@ -229,6 +249,7 @@ Status JobModel::save_solution(const std::filesystem::path& file, gs::api::SaveM
   gs_api_job_retain(job);  // the helper thread's own reference
   save_task_ = std::make_shared<SaveTask>();
   save_generation_ = solve_generation_;
+  last_save_mode_ = mode;
   save_thread_ = std::thread([task = save_task_, job, path = file.string(), mode] {
     gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
     gs::api::SaveResult r = job->save(path, mode);

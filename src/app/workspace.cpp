@@ -8,6 +8,7 @@
 
 #include "app/commands.hpp"
 #include "app/errors.hpp"
+#include "app/file_io.hpp"
 #include "app/grid_model.hpp"
 #include "app/node_path.hpp"
 #include "app/spot_estimate.hpp"
@@ -132,7 +133,18 @@ Workspace::Workspace(WorkspaceEnv env, const Settings& settings, SpotDocument do
 Workspace::~Workspace() {
   document_.on_changed = nullptr;
   browser_.reset();  // cancels its query before the solution goes
+  loader_.unload();
   job_.reset();
+  cleanup_parked_cache();
+}
+
+void Workspace::cleanup_parked_cache() {
+  if (parked_is_cache_ && !parked_file_.empty()) {
+    std::error_code ec;
+    std::filesystem::remove(parked_file_, ec);
+  }
+  parked_is_cache_ = false;
+  parked_file_.clear();
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -155,6 +167,148 @@ std::string Workspace::solution_id() const {
   if (browse_mode_) return loader_.solution_id();
   const auto& s = job_->last_save();
   return s && s->status.ok() && job_->solution_saved() ? s->solution_id : std::string();
+}
+
+bool Workspace::can_continue_solution() const {
+  return browse_mode_ && loader_.phase() == SolutionLoader::Phase::kOpen && loader_.resumable() && !loader_.saving();
+}
+
+Outcome Workspace::continue_solution() {
+  if (!can_continue_solution()) return kind(Outcome::Kind::kDisabled);
+  return continue_from_file(solution_file_);
+}
+
+Outcome Workspace::continue_from_file(const std::filesystem::path& file_in) {
+  // Copy before mutating solution_file_ (continue_solution() passes solution_file_ by reference).
+  const std::filesystem::path file = file_in;
+  if (job_->saving() || loader_.saving()) {
+    Status st{Code::kBusy, "a solution save is running", ""};
+    set_status(st, "Continue");
+    return done(st);
+  }
+  remember_ui_state();
+  const std::string keep_path = browser_->path();
+  const std::string keep_view = browser_->view().encode();
+  std::string spot_json = browse_mode_ ? loader_.spot_json() : document_.doc().spot_json;
+  if (spot_json.empty()) {
+    const gs::api::SolutionProbe p = gs::api::probe_solution(file.string());
+    if (p.status.ok() && !p.header_json.empty()) {
+      const json h = json::parse(p.header_json, nullptr, false);
+      if (h.is_object() && h.contains("spot") && h["spot"].is_object()) spot_json = h["spot"].dump();
+    }
+  }
+  // Free the browse-only arena before allocating the training arena (no double memory).
+  browser_->set_source(nullptr);
+  loader_.unload();
+  cleanup_parked_cache();
+  parked_ = false;
+  parked_bytes_ = 0;
+  browse_mode_ = false;
+  solution_file_.clear();
+  continued_from_ = file;
+  if (!spot_json.empty()) {
+    SpotDocument d;
+    d.spot_json = std::move(spot_json);
+    d.name = file.stem().string();
+    d.last_path = keep_path.empty() ? "-" : keep_path;
+    d.view = keep_view;
+    document_.reset(std::move(d));
+  } else {
+    document_.set_ui_state(keep_path.empty() ? "-" : keep_path, keep_view);
+  }
+  const gs::api::EngineOptions opts = engine_options();
+  requested_backend_ = "hybrid";
+  if (const json eo = json::parse(opts.engine_json.empty() ? "{}" : opts.engine_json, nullptr, false); eo.is_object())
+    if (const auto it = eo.find("backend"); it != eo.end() && it->is_string()) requested_backend_ = *it;
+  Status st = job_->build_from_file(file, opts);
+  if (st.ok()) {
+    built_spot_revision_ = document_.spot_revision();
+    finished_seen_ = false;
+    shown_iteration_ = 0;
+    status_ = "Restoring " + file.filename().string() + "...";
+  } else {
+    set_status(st, "Continue");
+  }
+  return done(st);
+}
+
+uint64_t Workspace::arena_bytes() const {
+  if (parked_) return 0;
+  if (browse_mode_) {
+    if (loader_.solution()) return loader_.solution()->memory_bytes();
+    return 0;
+  }
+  if (loader_.solution()) return loader_.solution()->memory_bytes();
+  return job_->progress().memory_bytes;
+}
+
+bool Workspace::can_park() const {
+  if (parked_ || has_pending() || saving_solution()) return false;
+  if (browse_mode_) return loader_.phase() == SolutionLoader::Phase::kOpen && loader_.solution() != nullptr;
+  const JobState s = job_->state();
+  return (s == JobState::kStopped || s == JobState::kFinished) && job_->solution() != nullptr;
+}
+
+Status Workspace::park(const std::filesystem::path& cache_dir) {
+  if (!can_park()) return {Code::kBusy, "window cannot be parked right now", ""};
+  const uint64_t prev_bytes = arena_bytes();
+  remember_ui_state();
+  if (browse_mode_) {
+    browser_->set_source(nullptr);
+    loader_.unload();
+    parked_file_ = solution_file_;
+    parked_is_cache_ = false;
+    parked_bytes_ = prev_bytes;
+    parked_ = true;
+    status_ = "Parked to save memory — focus this window to reload";
+    return {};
+  }
+  // Live finished / stopped job: reuse an existing saved file when up to date, else write a Standard cache file.
+  std::filesystem::path target;
+  bool is_cache = false;
+  std::error_code ec;
+  if (job_->solution_saved() && job_->last_save() && job_->last_save()->status.ok() &&
+      std::filesystem::exists(job_->last_save()->file, ec)) {
+    target = job_->last_save()->file;
+  } else {
+    if (cache_dir.empty()) return {Code::kInvalidArgument, "no cache directory for parking", ""};
+    std::filesystem::create_directories(cache_dir, ec);
+    if (ec) return {Code::kIo, "cannot create park cache: " + ec.message(), ""};
+    target = unique_path(cache_dir, sanitize_file_name("parked-" + document_.display_name()), ".isol");
+    const SolutionRef sol = job_->solution();
+    if (!sol) return {Code::kInvalidArgument, "no live solution to park", ""};
+    const gs::api::SaveResult r = sol->save(target.string(), gs::api::SaveMode::kStandard);
+    if (!r.status.ok()) {
+      std::filesystem::remove(target, ec);
+      return r.status;
+    }
+    is_cache = true;
+  }
+  browser_->set_source(nullptr);
+  job_->close();
+  job_ = std::make_unique<JobModel>(job_engine_id());
+  parked_file_ = std::move(target);
+  parked_is_cache_ = is_cache;
+  parked_bytes_ = prev_bytes;
+  parked_ = true;
+  status_ = "Parked to save memory — focus this window to reload";
+  return {};
+}
+
+Status Workspace::unpark() {
+  if (!parked_) return {};
+  if (parked_file_.empty()) {
+    parked_ = false;
+    return {Code::kNotFound, "no parked file to reload", ""};
+  }
+  Status st = loader_.start(parked_file_);
+  if (!st.ok()) {
+    set_status(st, "Reload");
+    return st;
+  }
+  parked_ = false;
+  status_ = "Reloading parked solution...";
+  return {};
 }
 
 SpotDocument Workspace::spot_as_new() const {
@@ -199,7 +353,10 @@ bool Workspace::can(std::string_view id) const {
   const bool source = browser_->source() != nullptr;
   if (id == "file.save") return !browse_mode_;
   if (id == "file.save_as") return true;
-  if (id == "file.save_solution") return !browse_mode_ && j.can(JobCommand::kSave) && has_solve(j.state());
+  if (id == "file.save_solution")
+    return browse_mode_ ? (loader_.phase() == SolutionLoader::Phase::kOpen && loader_.solution() != nullptr &&
+                           !loader_.saving())
+                        : (j.can(JobCommand::kSave) && has_solve(j.state()));
   if (id == "file.edit_as_new")
     return (!browse_mode_ || loader_.phase() == SolutionLoader::Phase::kOpen) && !document_.doc().spot_json.empty();
   if (id == "file.close") return true;
@@ -542,6 +699,13 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
   requested_backend_ = "hybrid";
   if (const json eo = json::parse(opts.engine_json.empty() ? "{}" : opts.engine_json, nullptr, false); eo.is_object())
     if (const auto it = eo.find("backend"); it != eo.end() && it->is_string()) requested_backend_ = *it;
+  if (loader_.phase() != SolutionLoader::Phase::kIdle && !browse_mode_) {
+    browser_->set_source(nullptr);
+    loader_.unload();
+    cleanup_parked_cache();
+  }
+  parked_ = false;
+  continued_from_.clear();
   Status st = job_->build(spot_json, opts);
   if (st.ok()) {
     built_spot_revision_ = document_.spot_revision();
@@ -614,8 +778,9 @@ bool Workspace::apply_settings(const Settings& s) {
 // ---------------------------------------------------------------------------------------------------------
 
 std::filesystem::path Workspace::proposed_solution() const {
-  if (env_.library_root.empty()) return document_.display_name() + ".isol";
-  return proposed_solution_path(env_.library_root, document_.display_name());
+  const std::string stem = browse_mode_ ? solution_file_.stem().string() : document_.display_name();
+  if (env_.library_root.empty()) return stem + ".isol";
+  return proposed_solution_path(env_.library_root, stem);
 }
 
 std::filesystem::path Workspace::proposed_spot() const {
@@ -626,11 +791,17 @@ std::filesystem::path Workspace::proposed_spot() const {
   return proposed_spot_path(env_.library_root, document_.display_name());
 }
 
-Outcome Workspace::ask_save_solution(Pending then) {
+Outcome Workspace::perform_save_solution(gs::api::SaveMode mode) {
+  if (!can("file.save_solution")) return kind(Outcome::Kind::kDisabled);
+  return ask_save_solution(Pending::kNone, mode);
+}
+
+Outcome Workspace::ask_save_solution(Pending then, std::optional<gs::api::SaveMode> mode) {
   Outcome o = kind(Outcome::Kind::kNeedsPath);
   o.save_kind = SaveKind::kSolution;
   o.proposed = proposed_solution();
   pending_save_ = SaveKind::kSolution;
+  pending_save_mode_ = mode.value_or(settings_.files.default_save_mode);
   after_save_ = then;
   return o;
 }
@@ -658,11 +829,17 @@ Outcome Workspace::save_to(const std::filesystem::path& file) {
     return continue_pending();
   }
   if (k == SaveKind::kSolution) {
+    if (browse_mode_) {
+      Status st = loader_.save_as(file, pending_save_mode_);
+      set_status(st, "Save Solution");
+      if (!st.ok()) after_save_ = Pending::kNone;
+      return done(st);
+    }
     pending_solution_path_ = file;
     // Stop and Save: the save starts once the solve has stopped (tick()).
     if (job_->state() == JobState::kStopping || job_->state() == JobState::kRunning) return done();
     pending_solution_path_.clear();
-    Status st = job_->save_solution(file, settings_.files.default_save_mode);
+    Status st = job_->save_solution(file, pending_save_mode_);
     set_status(st, "Save Solution");
     if (!st.ok()) after_save_ = Pending::kNone;
     return done(st);  // finishes in tick(); then continue_pending()
@@ -674,7 +851,7 @@ void Workspace::record_saved_solution(const gs::api::SaveResult& r) {
   SavedSolution s;
   s.file = r.file;
   s.solution_id = r.solution_id;
-  s.mode = settings_.files.default_save_mode;
+  s.mode = job_->last_save_mode();
   if (const auto m = job_->metric("exploitability_pct")) s.metric = *m;
   document_.add_solution(s);
   if (env_.on_file_used) env_.on_file_used(r.file);
@@ -831,6 +1008,13 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
   t.job = job_->poll();
   if (t.job.rebuilt) {
     attach_source(job_->solution(), document_.doc().last_path);
+    shown_iteration_ = job_->progress().iteration;
+    if (!continued_from_.empty()) {
+      const std::string name = continued_from_.filename().string();
+      continued_from_.clear();
+      status_ = "Restored " + name + " at iteration " + NumberFormat::thousands(job_->progress().iteration) +
+                " (" + job_->progress().backend + ") — press Go to continue";
+    }
     // Notice when hybrid was requested and the engine fell back to cpu (no GPU / buffer limit / failure).
     if (requested_backend_ == "hybrid" && job_->progress().backend == "cpu") {
       std::string reason;
@@ -872,7 +1056,7 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
   if (!pending_solution_path_.empty() && has_solve(state) && !job_->saving()) {
     const auto file = pending_solution_path_;
     pending_solution_path_.clear();
-    Status st = job_->save_solution(file, settings_.files.default_save_mode);
+    Status st = job_->save_solution(file, pending_save_mode_);
     set_status(st, "Save Solution");
     if (!st.ok()) after_save_ = Pending::kNone;
   }
@@ -903,7 +1087,16 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
     }
   }
 
-  // Browse mode: the .isol loader.
+  // Browse mode (and Save As / parked reload): the .isol loader.
+  const auto su = loader_.poll_save();
+  if (su.saved && loader_.last_save()) {
+    t.loader_saved = true;
+    status_ = "Saved " + std::filesystem::path(loader_.last_save()->file).filename().string();
+    if (env_.on_file_used) env_.on_file_used(loader_.last_save()->file);
+  } else if (su.failed) {
+    t.loader_save_failed = true;
+    set_status(loader_.error(), "Save Solution");
+  }
   if (loader_.poll()) {
     t.loader_changed = true;
     switch (loader_.phase()) {
@@ -913,7 +1106,9 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
       case SolutionLoader::Phase::kNeedsConfirmation: {
         Prompt p;
         p.kind = Prompt::Kind::kOpenLarge;
-        p.title = "“" + solution_file_.filename().string() + "” may not fit in memory.";
+        const std::string fname =
+            browse_mode_ ? solution_file_.filename().string() : parked_file_.filename().string();
+        p.title = "“" + fname + "” may not fit in memory.";
         p.message = loader_.status_text() + ". Opening it may slow down your computer.";
         p.buttons = {Answer::kCancel, Answer::kOpenAnyway};
         pending_ = Pending::kOpenLarge;
@@ -921,21 +1116,29 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
         break;
       }
       case SolutionLoader::Phase::kOpen: {
-        SpotDocument d;
-        d.spot_json = loader_.spot_json();
-        d.name = solution_file_.stem().string();
-        // The view and node a document remembered for this solution come back through UiStateStore.
-        const std::string last = document_.doc().last_path;
-        const std::string view = document_.doc().view;
-        document_.reset(std::move(d));
-        document_.set_ui_state(last, view);
-        attach_source(loader_.solution(), last);
-        set_tab(Tab::kBrowser);
-        status_.clear();
-        if (env_.on_file_used) env_.on_file_used(solution_file_);
+        parked_bytes_ = 0;
+        if (browse_mode_) {
+          SpotDocument d;
+          d.spot_json = loader_.spot_json();
+          d.name = solution_file_.stem().string();
+          // The view and node a document remembered for this solution come back through UiStateStore.
+          const std::string last = document_.doc().last_path;
+          const std::string view = document_.doc().view;
+          document_.reset(std::move(d));
+          document_.set_ui_state(last, view);
+          attach_source(loader_.solution(), last);
+          set_tab(Tab::kBrowser);
+          status_.clear();
+          if (env_.on_file_used) env_.on_file_used(solution_file_);
+        } else {
+          // Reloaded a parked live solve (browse-only cache; spot document stays editable).
+          attach_source(loader_.solution(), document_.doc().last_path);
+          status_ = "Reloaded parked solution (Build to solve again)";
+        }
         break;
       }
       case SolutionLoader::Phase::kFailed:
+        parked_bytes_ = 0;
         status_ = loader_.status_text();
         break;
       default:

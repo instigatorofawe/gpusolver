@@ -60,12 +60,12 @@ TEST(app_solution_sheet_save) {
   CHECK(row(s.rows, "Solve").find("iteration 10") != std::string::npos);
   CHECK(!row(s.rows, "Exploitability").empty());
   CHECK(row(s.rows, "Folder") == (tmp / "lib/Solutions").string());
-  CHECK_EQ(s.modes.size(), size_t(1));
+  CHECK_EQ(s.modes.size(), size_t(2));
   CHECK(s.modes[0].name == "Standard" && s.modes[0].available && s.modes[0].selected);
+  CHECK(s.modes[1].name == "Full" && s.modes[1].available && !s.modes[1].selected);
   CHECK(s.note.find("v0.") == std::string::npos);
-  // Flipping the feature switches reveals Full (U5) and smaller modes (v0.3) with no version / product text.
+  // Flipping the remaining feature switch reveals v0.3 smaller modes with no version / product text.
   {
-    ScopedFeatureOverride full(Feature::kSaveFull, true);
     ScopedFeatureOverride small(Feature::kSmallSaves, true);
     const auto modes = save_solution_modes();
     CHECK_EQ(modes.size(), size_t(4));
