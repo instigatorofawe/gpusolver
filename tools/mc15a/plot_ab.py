@@ -7,8 +7,8 @@ exploitability (% pot, log scale) against training time and against infoset touc
     tools/mc15a/plot_ab.py OUT_DIR LOG [LOG ...]
 
 Needs matplotlib for the PNGs (the CSV is written without it). Colors: a fixed categorical order (the
-dataviz reference palette), assigned to the series in the order of their first appearance in the logs;
-line style by method as a second encoding.
+dataviz reference palette), assigned in series order (full width, then PCS, then ES, each in order of first
+appearance in the logs); line style by method as a second encoding.
 """
 import csv
 import os
@@ -41,6 +41,25 @@ def main():
         w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
         w.writerows(rows)
+    # Time / iterations / touches at the first check at or below each target (checks are 1.25x apart, so
+    # these are upper bounds within 25%), and the best value seen.
+    keys = []
+    for r in rows:
+        if (r["spot"], r["label"]) not in keys:
+            keys.append((r["spot"], r["label"]))
+    lines = ["spot label method | t(0.5%) it touches | t(0.1%) it touches | best % at t | last %"]
+    for spot, lab in sorted(keys):
+        pts = [r for r in rows if r["spot"] == spot and r["label"] == lab]
+        cells = []
+        for tgt in (0.5, 0.1):
+            hit = next((r for r in pts if float(r["expl_pct"]) <= tgt), None)
+            cells.append(f"{float(hit['train_s']):.3g} s {hit['iter']} {float(hit['touches']):.3g}" if hit else "-")
+        best = min(pts, key=lambda r: float(r["expl_pct"]))
+        lines.append(f"{spot} {lab} {pts[0]['method']} | {cells[0]} | {cells[1]} | "
+                     f"{float(best['expl_pct']):.4g} at {float(best['train_s']):.3g} s | {float(pts[-1]['expl_pct']):.4g}")
+    with open(os.path.join(out, "mc15a_summary.txt"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -54,7 +73,10 @@ def main():
         if key not in series:
             series.append(key)
     for spot in sorted({s for s, _ in series}):
-        labels = [l for s, l in series if s == spot][: len(PALETTE)]
+        rank = {"fw": 0, "pcs": 1, "es": 2}
+        method = {(r["spot"], r["label"]): r["method"] for r in rows}
+        labels = sorted((l for s, l in series if s == spot), key=lambda l: rank.get(method[(spot, l)], 3))
+        labels = labels[: len(PALETTE)]
         for xkey, xname, fname in (("train_s", "training time (s)", "time"),
                                    ("touches", "infoset touches", "touches")):
             fig, ax = plt.subplots(figsize=(7.5, 4.8), dpi=150)
