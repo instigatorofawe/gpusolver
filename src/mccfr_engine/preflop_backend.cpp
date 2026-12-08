@@ -459,6 +459,19 @@ class PreflopBackend final : public session::SolveBackend {
                     (unsigned long long)engine_->swa_multiparty_nodes());
       log(buf);
       if (resume) {
+        // The same game (gsol_format.md §8.5): the terminal model and the showdown rule the regrets and
+        // averages were accumulated under. (The trainer refuses a change of a scheduling option.)
+        const json prov = json::parse(resume->provenance_json, nullptr, false);
+        const json now = base_provenance();
+        for (const char* key : {"terminal_model", "showdown"}) {
+          const std::string was = prov.is_object() && prov.contains(key) && prov[key].is_string()
+                                      ? prov[key].get<std::string>()
+                                      : std::string(key == std::string("terminal_model") ? "true_game" : "");
+          if (!was.empty() && was != now[key].get<std::string>())
+            throw BuildError(Code::kUnsupported, std::string("continuing needs the same ") + key +
+                                                     ": the file has " + was + ", these options give " +
+                                                     now[key].get<std::string>());
+        }
         try {
           verify_tree(*resume, engine_->tree());
           std::vector<float> r;
