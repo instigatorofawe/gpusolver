@@ -81,11 +81,17 @@ int cmd_check(int argc, char** argv, int first) {
   c.diagnostics.insert(c.diagnostics.end(), doc_errors.begin(), doc_errors.end());
   int errors = 0;
   for (const auto& d : c.diagnostics) errors += d.severity >= 2;
-  const bool valid = c.status.ok() && errors == 0;
+  bool valid = c.status.ok() && errors == 0;
   gs::api::Estimate est;
   if (valid && !s.engine_given) s.engine_id = default_engine_for(c.normalized_json);  // as solve picks it
   const bool preflop = s.engine_id == "nlhe_mccfr" || s.engine_id == "pushfold_exact";
   if (valid) est = gs::api::estimate(text, engine_options(s));
+  if (valid && preflop && est.status.code == gs::api::Code::kInvalidArgument &&
+      est.status.location.rfind("/engine", 0) == 0) {  // engine options solve would refuse: an error here too
+    c.diagnostics.push_back({2, est.status.location, est.status.message, 0});
+    ++errors;
+    valid = false;
+  }
 
   if (as_json) {
     ojson r;

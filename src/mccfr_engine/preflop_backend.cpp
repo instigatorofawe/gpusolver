@@ -1251,6 +1251,14 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
   }
   const rules::CompileResult cr = rules::compile_json(r.normalized_json);
   const rules::TreeCounts& c = cr.tree.counts();
+  // The engine options as the build parses them (a spot document's engine.options included), so `isolver
+  // check` reports what `isolver solve` would refuse.
+  try {
+    (void)parse_options(o.engine_json, o.engine_id == kPushfoldExactId, c.flop_roots > 0);
+  } catch (const std::exception& e) {
+    est.status = {Code::kInvalidArgument, e.what(), "/engine/options"};
+    return est;
+  }
   est.streets.push_back({api::Street::kPreflop, c.decisions, 0});
   if (o.engine_id == kPushfoldExactId) {
     est.bytes = uint64_t(K) * uint64_t(c.actions) * 8 * 3;
