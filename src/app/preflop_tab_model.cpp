@@ -21,11 +21,13 @@ struct FieldSpec {
   const char* tip;
 };
 constexpr FieldSpec kFields[] = {
-    {"pf.stack", "Stack", "100", "Every seat's stack in big blinds (equal stacks); blinds 0.5 / 1, 100 chips per bb"},
-    {"pf.open", "Open", "2.5bb", "First raise of the seats after the blinds, in bb (2.5bb) or as a multiple (3x)"},
+    {"pf.stack", "Stack", "100", "Every seat's stack in big blinds (equal stacks); blinds 0.5 / 1"},
+    {"pf.open", "Open", "2.5bb",
+     "First raise of the seats after the blinds, in bb (2.5bb) or as a multiple (3x)"},
     {"pf.sb_open", "SB open", "3bb", "The small blind's raise when folded to"},
     {"pf.bb_vs_limp", "BB vs limp", "4x", "The big blind's raise over the small blind's limp"},
-    {"pf.3bet_ip", "3-bet", "3x", "Re-raise of a seat after the blinds facing an open (a multiple of the open)"},
+    {"pf.3bet_ip", "3-bet", "3x",
+     "Re-raise of a seat after the blinds facing an open (a multiple of the open)"},
     {"pf.3bet_oop", "3-bet from the blinds", "4x", "Re-raise of the small and big blind facing an open"},
     {"pf.4bet", "4-bet", "2.2x", "Re-raise facing a 3-bet; after it only fold, call or all-in"},
     {"pf.max_seconds", "Stop after", "none", "Stop the solve after this many seconds (empty: no time limit)"},
@@ -175,12 +177,18 @@ std::string PreflopTabModel::field_text_from_doc(int i) const {
 
 void PreflopTabModel::sync() {
   const SpotDocument& d = ws_.document().doc();
-  setup_ = preflop_setup_from_spot(d.spot_json).value_or(PreflopSetup{});
+  // A spot the setup cannot read (a HU postflop spot pasted into a preflop window, deviation 3): the game's
+  // controls are disabled and a note says why; nothing rewrites it (a preset replaces it, one undo step).
+  const std::optional<PreflopSetup> read = preflop_setup_from_spot(d.spot_json);
+  readable_ = read.has_value();
+  setup_ = read.value_or(PreflopSetup{});
   const bool standard = setup_.profile == PreflopProfile::kStandard;
   for (int i = 0; i < kFieldCount; ++i) {
     Field& f = fields_[size_t(i)];
     const bool game = i <= kFourbet;
-    f.enabled = !ws_.browse_mode() && (i == kStack ? setup_.equal_stacks : game ? standard : true);
+    f.enabled = !ws_.browse_mode() && (i == kStack ? readable_ && setup_.equal_stacks
+                                       : game      ? readable_ && standard
+                                                   : true);
     if (drafts_[size_t(i)]) continue;  // the user's text stays until committed or replaced
     const std::string t = field_text_from_doc(i);
     if (t != f.text) {
@@ -205,7 +213,9 @@ std::string PreflopTabModel::validate(int i, const std::string& raw) const {
     const auto v = number(t);
     if (!v) return "a stack in big blinds, e.g. 100";
     if (*v < 1 || *v > 1000) return "between 1 and 1,000 bb";
-    if (std::abs(*v * 100 - std::round(*v * 100)) > 1e-6) return "at most two decimals (100 chips per bb)";
+    const double chips = *v * setup_.bb;  // integer chips (spot_v2.md §4) at the spot's scale
+    if (std::abs(chips - std::round(chips)) > 1e-6)
+      return "a whole number of chips (" + num_text(setup_.bb) + " chips per bb)";
     return {};
   }
   if (i >= kOpen && i <= kFourbet) return check_size(t);
@@ -242,6 +252,11 @@ void PreflopTabModel::commit_field(int i) {
   }
   drafts_[size_t(i)].reset();
   if (i == kStack || (i >= kOpen && i <= kFourbet)) {
+    if (!readable_ || !fields_[size_t(i)].enabled) {
+      sync();
+      ++fields_[size_t(i)].rev;
+      return;
+    }
     PreflopSetup s = setup_;
     if (i == kStack) {
       s.stack_bb = *number(text);
@@ -254,6 +269,8 @@ void PreflopTabModel::commit_field(int i) {
     commit_targets(i, text, msg);
   }
   sync();
+  // The view shows what was committed (the document's text, trimmed), whatever its editor last displayed.
+  ++fields_[size_t(i)].rev;
 }
 
 bool PreflopTabModel::commit_targets(int i, const std::string& text, std::string&) {
@@ -263,7 +280,7 @@ bool PreflopTabModel::commit_targets(int i, const std::string& text, std::string
   return ws_.document().update(std::string("Edit ") + kFields[i].label, [&](SpotDocument& d) {
     if (i == kThreads) {
       SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
-      if (!d.engine) e.engine_id = "nlhe_mccfr", e.options_json = "{}";
+      if (!d.engine) e.engine_id = preferred_preflop_engine(setup_), e.options_json = "{}";
       e.threads = int32_t(*v);
       d.engine = e;
       return;
@@ -276,12 +293,17 @@ bool PreflopTabModel::commit_targets(int i, const std::string& text, std::string
   });
 }
 
-void PreflopTabModel::apply(const std::string& label, const PreflopSetup& s) {
+bool PreflopTabModel::apply(const std::string& label, const PreflopSetup& s) {
+  if (!readable_) return false;
+  // Patch the document's spot: only the keys the change touches (ids, ranges, antes, leaf_model, postflop,
+  // the chip scale and unknown keys stay as the file has them).
+  const std::optional<std::string> spot = patch_preflop_spot(ws_.document().doc().spot_json, s);
+  if (!spot) return false;
   const std::string old_title = setup_.title();
-  const std::string spot = preflop_spot_json(s);
-  ws_.document().update(label, [&](SpotDocument& d) {
-    d.spot_json = spot;
-    if (d.name.empty() || d.name == old_title) d.name = s.title();  // an automatic name follows the setup
+  const PreflopSetup now = preflop_setup_from_spot(*spot).value_or(s);
+  return ws_.document().update(label, [&](SpotDocument& d) {
+    d.spot_json = *spot;
+    if (d.name.empty() || d.name == old_title) d.name = now.title();  // an automatic name follows the setup
   });
 }
 
@@ -307,7 +329,7 @@ std::vector<std::string> PreflopTabModel::choice_items(std::string_view id) cons
 }
 
 int PreflopTabModel::choice(std::string_view id) const {
-  if (id == "pf.profile") return int(setup_.profile);
+  if (id == "pf.profile") return readable_ ? int(setup_.profile) : int(PreflopProfile::kCustom);
   if (id == "pf.seats") return std::clamp(setup_.seats, 2, 10) - 2;
   if (id == "pf.rake") return int(setup_.rake);
   if (id == "pf.mode") {
@@ -320,12 +342,15 @@ int PreflopTabModel::choice(std::string_view id) const {
 
 bool PreflopTabModel::choice_enabled(std::string_view id) const {
   if (ws_.browse_mode()) return false;
-  if (id == "pf.seats") return setup_.profile != PreflopProfile::kCustom;
+  // The seat count rewrites the seats: only plain seats (canonical ids, equal stacks, no ranges) and a
+  // profile.
+  if (id == "pf.seats") return readable_ && setup_.plain_seats && setup_.profile != PreflopProfile::kCustom;
+  if (id == "pf.profile" || id == "pf.rake" || id == "pf.open_limps") return readable_;
   return true;
 }
 
 void PreflopTabModel::set_choice(std::string_view id, int index) {
-  if (ws_.browse_mode() || index < 0 || index == choice(id)) return;
+  if (ws_.browse_mode() || index < 0 || index == choice(id) || !choice_enabled(id)) return;
   PreflopSetup s = setup_;
   if (id == "pf.profile") {
     if (index > 1) return;  // custom comes only from a file
@@ -333,7 +358,6 @@ void PreflopTabModel::set_choice(std::string_view id, int index) {
     s.custom_rules_json.clear();
     apply("Change Betting Rules", s);
   } else if (id == "pf.seats") {
-    if (setup_.profile == PreflopProfile::kCustom) return;
     s.seats = index + 2;
     apply("Change Seats", s);
   } else if (id == "pf.rake") {
@@ -344,7 +368,7 @@ void PreflopTabModel::set_choice(std::string_view id, int index) {
   } else if (id == "pf.mode") {
     ws_.document().update("Change Engine Mode", [&](SpotDocument& d) {
       SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
-      if (!d.engine) e.engine_id = "nlhe_mccfr", e.options_json = "{}";
+      if (!d.engine) e.engine_id = preferred_preflop_engine(setup_), e.options_json = "{}";
       json o = json::parse(e.options_json, nullptr, false);
       if (!o.is_object()) o = json::object();
       if (index == 0)
@@ -367,7 +391,7 @@ bool PreflopTabModel::flag(std::string_view id) const {
 }
 
 void PreflopTabModel::set_flag(std::string_view id, bool on) {
-  if (ws_.browse_mode() || id != "pf.open_limps" || on == setup_.open_limps) return;
+  if (ws_.browse_mode() || id != "pf.open_limps" || on == setup_.open_limps || !choice_enabled(id)) return;
   PreflopSetup s = setup_;
   s.open_limps = on;
   apply(on ? "Allow Open Limps" : "Disallow Open Limps", s);
@@ -377,6 +401,7 @@ void PreflopTabModel::set_flag(std::string_view id, bool on) {
 // ---- Presets -----------------------------------------------------------------------------------------------
 
 int PreflopTabModel::preset_selected() const {
+  if (!readable_) return -1;
   const auto& p = preflop_presets();
   for (size_t i = 0; i < p.size(); ++i)
     if (preflop_setup_from_spot(preflop_spot_json(p[i].setup)) == setup_) return int(i);
@@ -424,31 +449,43 @@ std::string PreflopTabModel::seats_line() const {
 }
 
 std::vector<std::string> PreflopTabModel::rule_lines() const {
-  const json s = json::parse(preflop_spot_json(setup_), nullptr, false);
   std::vector<std::string> out;
+  if (!readable_) return out;
+  const json s = json::parse(preflop_spot_json(setup_), nullptr, false);
   if (!s.is_object()) return out;
   for (const auto& r : s["tree"].value("preflop", json::array())) out.push_back(rule_text(r));
   return out;
 }
 
 std::string PreflopTabModel::cap_line() const {
+  if (!readable_) return {};
   std::string t = setup_.max_postflop_players == 2
                       ? "Heads-up pots only: once two players are in, a third may only fold or go all-in "
                         "(max players postflop 2)."
                       : "Up to " + std::to_string(setup_.max_postflop_players) +
                             " players postflop (max players postflop " + std::to_string(setup_.max_postflop_players) + ").";
-  t += setup_.open_limps ? " Open limps: on (every seat may limp where the rules allow a call)."
-                         : " Open limps: off (only the small blind completes when folded to).";
+  t += setup_.open_limps
+           ? " Open limps: on (every seat may limp where the rules allow a call; facing a limp, a "
+             "seat may iso-raise to 3x plus 1bb per limper)."
+           : " Open limps: off (only the small blind completes when folded to).";
   t += " Both are settings of the spot's rules, not of the tree's shape.";
   return t;
 }
 
 std::string PreflopTabModel::custom_note() const {
+  if (!readable_)
+    return "This window's spot is not a preflop spot this tab can read, so its settings are not shown and "
+           "cannot be edited here. A preset replaces it (Undo takes it back); opening the spot in a new "
+           "window shows the matching tab.";
   std::string t;
   if (setup_.profile == PreflopProfile::kCustom)
     t += "The spot's rules are not one of the profiles: they are kept as they are (the list below). ";
   if (setup_.rake == RakePreset::kCustom) t += "Its rake is not one of the presets and is kept. ";
-  if (!setup_.equal_stacks) t += "Its stacks differ by seat and are kept. ";
+  if (!setup_.equal_stacks)
+    t += "Its stacks differ by seat and are kept (the stack and the seat count cannot be edited here). ";
+  else if (!setup_.plain_seats)
+    t += "Its seats carry their own names or ranges, which are kept (the seat count cannot be edited here). ";
+  if (setup_.bb != 100) t += "It counts " + num_text(setup_.bb) + " chips per big blind, which is kept. ";
   if (!setup_.ante_json.empty()) t += "It has antes, which are kept. ";
   return trim(t);
 }
@@ -460,7 +497,7 @@ std::string PreflopTabModel::diagnostics_text() const { return diag_; }
 std::string PreflopTabModel::engine_line() const {
   const std::string id = ws_.engine_id();
   if (is_stub_engine(id))
-    return id + ": synthetic preflop engine. Strategies and values are made up; the real engine arrives with MC6.";
+    return id + ": synthetic preflop engine for testing. Its strategies and values are made up.";
   return id;
 }
 

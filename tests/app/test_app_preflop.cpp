@@ -397,3 +397,118 @@ TEST(app_preflop_tab_model) {
   CHECK(m.choice("pf.profile") == 2 && !m.choice_enabled("pf.seats") && !m.custom_note().empty());
   CHECK(m.rule_lines().front() == "Unopened, SB: fold, call, raise 3bb / 4bb");
 }
+
+TEST(app_preflop_tab_keeps_what_the_setup_cannot_express) {
+  // A file with unequal stacks, its own seat id, a leaf model, a chip scale of 200 per bb, an sb of 80 and a
+  // key order of its own: a rake change rewrites game.rake only (in the file's chips), and so on per control.
+  test::TempDir tmp("pf6");
+  Harness h;
+  nlohmann::ordered_json f = nlohmann::ordered_json::parse(
+      test::read_text(test::source_path("schemas/examples/v2/6max_100bb.ispot")));
+  nlohmann::ordered_json& sp = f.contains("spot") ? f["spot"] : f;
+  sp["game"]["bb"] = 200;
+  sp["game"]["sb"] = 80;
+  for (auto& seat : sp["seats"]) seat["stack"] = 20000;
+  sp["seats"][2]["stack"] = 8000;  // UTG 40bb
+  sp["seats"][3]["id"] = "Alice";  // HJ
+  sp["tree"]["leaf_model"] = "eqr";
+  SpotDocument d = preflop_document(PreflopSetup{});
+  d.spot_json = sp.dump();
+  Workspace w(h.env(tmp / "lib"), Settings{}, d);
+  PreflopTabModel m(w);
+  CHECK(m.setup().bb == 200 && !m.setup().equal_stacks && !m.setup().plain_seats);
+  CHECK(m.choice("pf.profile") == 0);  // the sizes are in bb and multiples: still the standard profile
+  CHECK(!m.fields()[PreflopTabModel::kStack].enabled && !m.choice_enabled("pf.seats"));
+  CHECK(m.custom_note().find("differ by seat") != std::string::npos);
+  CHECK(m.custom_note().find("200 chips per big blind") != std::string::npos);
+  m.set_choice("pf.rake", 1);
+  nlohmann::ordered_json after = nlohmann::ordered_json::parse(w.document().doc().spot_json);
+  CHECK(after["game"]["rake"]["pct"] == 5 && after["game"]["rake"]["cap"] == 800);  // 4bb at 200 chips per bb
+  nlohmann::ordered_json want = sp;
+  want["game"]["rake"] = after["game"]["rake"];
+  CHECK(after == want);
+  CHECK(after.dump() == want.dump());  // the key order too
+  CHECK(m.choice("pf.rake") == 1);
+  // Open limps: the tree's setting and the profile's iso-raise rule; nothing else.
+  m.set_flag("pf.open_limps", true);
+  after = nlohmann::ordered_json::parse(w.document().doc().spot_json);
+  CHECK(after["tree"]["open_limps"] == true && after["tree"]["preflop"].size() == 8);
+  CHECK(after["tree"]["preflop"][3]["raise"][0] == "3x+1bb/caller");
+  CHECK(after["tree"]["leaf_model"] == "eqr" && after["seats"] == sp["seats"] && after["game"]["sb"] == 80);
+  CHECK(m.flag("pf.open_limps") && m.choice("pf.profile") == 0);
+  // A size edit rewrites the rules only.
+  m.edit_field(PreflopTabModel::kOpen, "2.2bb");
+  m.commit_field(PreflopTabModel::kOpen);
+  after = nlohmann::ordered_json::parse(w.document().doc().spot_json);
+  CHECK(after["tree"]["preflop"][1]["raise"][0] == "2.2bb" && after["seats"] == sp["seats"]);
+  // The seat count of these seats cannot change: refused, the document unchanged.
+  const std::string before = w.document().doc().spot_json;
+  m.set_choice("pf.seats", 0);
+  CHECK(w.document().doc().spot_json == before);
+  // Equal stacks with a chip scale: the stack edit writes every seat in the file's chips, keeps the ids.
+  json eq = spot_of(before);
+  for (auto& seat : eq["seats"]) seat["stack"] = 20000;
+  CHECK(w.edit_spot("Paste", eq.dump()));
+  m.sync();
+  CHECK(m.fields()[PreflopTabModel::kStack].enabled && m.fields()[PreflopTabModel::kStack].text == "100");
+  m.edit_field(PreflopTabModel::kStack, "40.0025");  // 8000.5 chips at 200 per bb
+  m.commit_field(PreflopTabModel::kStack);
+  CHECK(m.fields()[PreflopTabModel::kStack].error &&
+        m.fields()[PreflopTabModel::kStack].message.find("200 chips") != std::string::npos);
+  m.edit_field(PreflopTabModel::kStack, "40");
+  m.commit_field(PreflopTabModel::kStack);
+  const json st = spot_of(w.document().doc().spot_json);
+  CHECK(st["seats"][0]["stack"] == 8000 && st["seats"][3]["id"] == "Alice" &&
+        st["tree"]["leaf_model"] == "eqr");
+  // Chip sizes in the rules ("250c") are not the tab's to edit: the list is custom and kept.
+  json chips = st;
+  chips["tree"]["preflop"][1]["raise"] = {"500c"};
+  const auto cs = preflop_setup_from_spot(chips.dump());
+  CHECK(cs && cs->profile == PreflopProfile::kCustom);
+}
+
+TEST(app_preflop_tab_unreadable_spot) {
+  // A heads-up postflop spot pasted into a preflop window: shown as unreadable, nothing rewrites it.
+  test::TempDir tmp("pf7");
+  Harness h;
+  Workspace w(h.env(tmp / "lib"), Settings{}, preflop_doc("hu_100bb", 10));
+  PreflopTabModel m(w);
+  const std::string hu = default_spot_document().spot_json;
+  CHECK(w.edit_spot("Paste", hu));
+  m.sync();
+  CHECK(!m.readable() && m.custom_note().find("not a preflop spot") != std::string::npos);
+  CHECK(!m.choice_enabled("pf.rake") && !m.choice_enabled("pf.profile") && !m.choice_enabled("pf.seats"));
+  CHECK(!m.fields()[PreflopTabModel::kStack].enabled && !m.fields()[PreflopTabModel::kOpen].enabled);
+  CHECK(m.preset_selected() == -1 && m.rule_lines().empty() && m.choice("pf.profile") == 2);
+  m.set_choice("pf.rake", 1);
+  m.set_choice("pf.profile", 1);
+  m.set_flag("pf.open_limps", true);
+  m.edit_field(PreflopTabModel::kStack, "40");
+  m.commit_field(PreflopTabModel::kStack);
+  CHECK(w.document().doc().spot_json == hu);
+  // A preset still replaces it (one undo step).
+  m.load_preset(0);
+  CHECK(m.readable() && w.preflop() && m.preset_selected() == 0);
+}
+
+TEST(app_preflop_open_limps_iso_raise) {
+  // With open limps on, a seat facing a limp may iso-raise (spot_v2.md §5.4), not only fold, call or jam.
+  test::TempDir tmp("pf8");
+  Harness h;
+  PreflopSetup s;
+  s.open_limps = true;
+  for (const auto& d : preflop_diagnostics(preflop_spot_json(s))) CHECK(d.severity < 2);
+  SpotDocument doc = preflop_document(s);
+  doc.targets->max_iterations = 5;
+  doc.targets->max_seconds = 0;
+  Workspace w(h.env(tmp / "lib"), Settings{}, doc);
+  CHECK(solve(w, h.ui));
+  const api::LineResult r = w.job().solution()->line("C");  // UTG limps: HJ to act
+  CHECK(r.status.ok() && !r.nodes.empty() && r.nodes.back().actor == 3);
+  bool raise = false;
+  for (const auto& a : r.nodes.back().actions) raise |= a.kind == api::ActionKind::kRaise;
+  CHECK(raise);
+  // The pot breakdown at a preflop node counts the blinds as chips in front (no root baseline).
+  const auto* snap = w.browser().snapshot();
+  CHECK(snap && street_chips(snap->nav->line) == (std::vector<int64_t>{50, 100, 0, 0, 0, 0}));
+}

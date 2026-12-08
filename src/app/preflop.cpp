@@ -44,7 +44,8 @@ json rule(json when, std::vector<std::string> allow, std::vector<std::string> ra
   return r;
 }
 
-// The standard profile's rule list (spot_v2.md §5.7, schemas/examples/v2/6max_100bb.ispot).
+// The standard profile's rule list (spot_v2.md §5.7, schemas/examples/v2/6max_100bb.ispot). With open limps
+// the seats facing a limp get their own rule (iso-raise, kIsoRaise) after the big blind's.
 json standard_rules(const PreflopSizes& z, bool open_limps) {
   json rules = json::array();
   rules.push_back(rule({{"facing", "unopened"}, {"position", {"SB"}}}, {"fold", "call", "raise"}, {z.sb_open}));
@@ -53,6 +54,8 @@ json standard_rules(const PreflopSizes& z, bool open_limps) {
                                   : std::vector<std::string>{"fold", "raise"},
                        {z.open}));
   rules.push_back(rule({{"facing", "limp"}, {"position", {"BB"}}}, {"check", "raise"}, {z.bb_vs_limp}));
+  if (open_limps)
+    rules.push_back(rule({{"facing", "limp"}}, {"fold", "call", "raise", "allin"}, {std::string(kIsoRaise)}));
   rules.push_back(rule({{"level", 1}, {"position", {"SB", "BB"}}}, {"fold", "call", "raise", "allin"}, {z.threebet_oop}));
   rules.push_back(rule({{"level", 1}}, {"fold", "call", "raise", "allin"}, {z.threebet_ip}));
   rules.push_back(rule({{"level", 2}}, {"fold", "call", "raise", "allin"}, {z.fourbet}));
@@ -66,15 +69,33 @@ json pushfold_rules() {
   return rules;
 }
 
-json rake_json(RakePreset r) {
+// A rake preset's cap in chips at `bb` chips per big blind (integer chips, spot_v2.md §4): 4bb or 0.6bb.
+int64_t rake_cap_chips(RakePreset r, double bb) {
+  return std::llround((r == RakePreset::kLow ? 4.0 : 0.6) * bb);
+}
+
+json rake_json(RakePreset r, double bb) {
   switch (r) {
     case RakePreset::kLow:
-      return {{"pct", 5}, {"cap", 4 * kBb}};
     case RakePreset::kHigh:
-      return {{"pct", 5}, {"cap", 60}};
+      return {{"pct", 5}, {"cap", rake_cap_chips(r, bb)}};
     default:
       return {{"pct", 0}};
   }
+}
+
+// The canonical position names with equal stacks, as preflop_spot_json writes them.
+json plain_seats_json(int n, double stack_bb, double bb) {
+  const auto names = position_names(n);
+  const int64_t stack = std::max<int64_t>(1, int64_t(std::llround(stack_bb * bb)));
+  json seats = json::array();
+  for (int i = 0; i < n; ++i) seats.push_back({{"id", names[size_t(i)]}, {"stack", stack}});
+  return seats;
+}
+
+// The rule list of a profile (kCustom: none; the caller keeps the spot's).
+json profile_rules(const PreflopSetup& s) {
+  return s.profile == PreflopProfile::kPushFold ? pushfold_rules() : standard_rules(s.sizes, s.open_limps);
 }
 
 // The first size of a rule's raise list, "" when absent.
@@ -111,6 +132,15 @@ int spot_seat_count(std::string_view text) {
   if (!s.is_object()) return 0;
   const auto seats = s.find("seats");
   return seats != s.end() && seats->is_array() ? int(seats->size()) : 0;
+}
+
+double spot_big_blind(std::string_view text) {
+  const json s = spot_object(text);
+  if (!s.is_object()) return double(kBb);
+  const auto g = s.find("game");
+  if (g == s.end() || !g->is_object()) return double(kBb);
+  const auto b = g->find("bb");
+  return b != g->end() && b->is_number() && b->get<double>() > 0 ? b->get<double>() : double(kBb);
 }
 
 bool is_stub_engine(std::string_view id) {
@@ -204,23 +234,20 @@ std::string PreflopSetup::title() const {
 
 std::string preflop_spot_json(const PreflopSetup& s) {
   const int n = std::clamp(s.seats, 2, 10);
-  const auto names = position_names(n);
-  json seats = json::array();
-  const int64_t stack = std::max<int64_t>(1, int64_t(std::llround(s.stack_bb * double(kBb))));
-  for (int i = 0; i < n; ++i) seats.push_back({{"id", names[size_t(i)]}, {"stack", stack}});
+  json seats = plain_seats_json(n, s.stack_bb, double(kBb));
   json game = {{"variant", "nlhe"}, {"chip_unit", 1}, {"bb", kBb}, {"sb", kBb / 2}, {"ante", {{"mode", "none"}}}};
   if (!s.ante_json.empty()) {
     const json a = json::parse(s.ante_json, nullptr, false);
     if (a.is_object()) game["ante"] = a;
   }
-  game["rake"] = rake_json(s.rake);
+  game["rake"] = rake_json(s.rake, double(kBb));
   if (s.rake == RakePreset::kCustom && !s.custom_rake_json.empty()) {
     const json r = json::parse(s.custom_rake_json, nullptr, false);
     if (r.is_object()) game["rake"] = r;
   }
   json tree = {{"kind", "rules"}, {"max_postflop_players", s.max_postflop_players}};
   if (s.open_limps) tree["open_limps"] = true;
-  json rules = s.profile == PreflopProfile::kPushFold ? pushfold_rules() : standard_rules(s.sizes, s.open_limps);
+  json rules = profile_rules(s);
   if (s.profile == PreflopProfile::kCustom) {
     const json r = json::parse(s.custom_rules_json, nullptr, false);
     if (r.is_array()) rules = r;
@@ -231,12 +258,54 @@ std::string preflop_spot_json(const PreflopSetup& s) {
   return spot.dump();
 }
 
+std::optional<std::string> patch_preflop_spot(std::string_view text, const PreflopSetup& to) {
+  using ojson = nlohmann::ordered_json;
+  const std::optional<PreflopSetup> from = preflop_setup_from_spot(text);
+  if (!from) return std::nullopt;
+  ojson doc = ojson::parse(text, nullptr, /*allow_exceptions=*/false);
+  if (!doc.is_object()) return std::nullopt;
+  ojson* spot = &doc;
+  if (const auto sp = doc.find("spot"); sp != doc.end() && sp->is_object()) spot = &*sp;
+  const double bb = from->bb;
+  // Seats: the count (plain seats only, standard or push/fold rules), else the equal stacks' depth.
+  if (to.seats != from->seats) {
+    if (!from->plain_seats || to.profile == PreflopProfile::kCustom || to.seats < 2 || to.seats > 10)
+      return std::nullopt;
+    (*spot)["seats"] = ojson::parse(plain_seats_json(to.seats, to.stack_bb, bb).dump());
+  } else if (to.stack_bb != from->stack_bb) {
+    if (!from->equal_stacks) return std::nullopt;
+    const int64_t stack = std::max<int64_t>(1, int64_t(std::llround(to.stack_bb * bb)));
+    for (auto& seat : (*spot)["seats"])
+      if (seat.is_object()) seat["stack"] = stack;
+  }
+  // Rake: a preset replaces game.rake (in the spot's chips); "as in the file" keeps it.
+  if (to.rake != from->rake && to.rake != RakePreset::kCustom) {
+    ojson& game = (*spot)["game"];
+    if (!game.is_object()) return std::nullopt;
+    game["rake"] = ojson::parse(rake_json(to.rake, bb).dump());
+  }
+  // The rules tree: the profile's list (a custom list stays), open limps as the tree's setting.
+  ojson& tree = (*spot)["tree"];
+  if (!tree.is_object()) return std::nullopt;
+  if (to.open_limps != from->open_limps) {
+    if (to.open_limps)
+      tree["open_limps"] = true;
+    else
+      tree.erase("open_limps");
+  }
+  const bool rules_change =
+      to.profile != from->profile || to.sizes != from->sizes || to.open_limps != from->open_limps;
+  if (rules_change && to.profile != PreflopProfile::kCustom)
+    tree["preflop"] = ojson::parse(profile_rules(to).dump());
+  return doc.dump();
+}
+
 std::optional<PreflopSetup> preflop_setup_from_spot(std::string_view text) {
   const json s = spot_object(text);
   if (!spot_is_preflop(s)) return std::nullopt;
   PreflopSetup p;
   const auto seats = s.find("seats");
-  if (seats == s.end() || !seats->is_array() || seats->size() < 2) return std::nullopt;
+  if (seats == s.end() || !seats->is_array() || seats->size() < 2 || seats->size() > 10) return std::nullopt;
   p.seats = int(seats->size());
   double bb = double(kBb);
   const json game = s.value("game", json::object());
@@ -251,9 +320,9 @@ std::optional<PreflopSetup> preflop_setup_from_spot(std::string_view text) {
       const bool simple = !r->contains("cap_tiers") && r->value("no_flop_no_drop", true);
       if (pct == 0)
         p.rake = RakePreset::kNone;
-      else if (simple && pct == 5 && std::abs(capv - 4 * bb) < 1e-9)
+      else if (simple && pct == 5 && capv == double(rake_cap_chips(RakePreset::kLow, bb)))
         p.rake = RakePreset::kLow;
-      else if (simple && pct == 5 && std::abs(capv - 0.6 * bb) < 1e-9)
+      else if (simple && pct == 5 && capv == double(rake_cap_chips(RakePreset::kHigh, bb)))
         p.rake = RakePreset::kHigh;
       else {
         p.rake = RakePreset::kCustom;
@@ -261,42 +330,49 @@ std::optional<PreflopSetup> preflop_setup_from_spot(std::string_view text) {
       }
     }
   }
+  p.bb = bb;
+  const auto names = position_names(p.seats);
   double first = -1;
-  for (const auto& seat : *seats) {
+  for (size_t i = 0; i < seats->size(); ++i) {
+    const json& seat = (*seats)[i];
     const double st = seat.is_object() && seat.contains("stack") && seat["stack"].is_number() ? seat["stack"].get<double>() : 0;
     if (first < 0) first = st;
     if (st != first) p.equal_stacks = false;
+    if (!seat.is_object() || seat.size() != 2 || seat.value("id", std::string()) != names[i])
+      p.plain_seats = false;
   }
+  if (!p.equal_stacks) p.plain_seats = false;
   p.stack_bb = first / bb;
   const json tree = s.value("tree", json::object());
   p.max_postflop_players = tree.value("max_postflop_players", 2);
   p.open_limps = tree.value("open_limps", false);
   const json rules = tree.value("preflop", json::array());
-  // Which profile: push/fold, the standard list with its sizes read back, else custom (kept verbatim).
+  // Which profile: push/fold, the standard list with its sizes read back, else custom (kept verbatim). Sizes
+  // the tab cannot edit (chip sizes "250c", per-caller terms) make the list custom.
   if (rules == pushfold_rules()) {
     p.profile = PreflopProfile::kPushFold;
   } else {
     PreflopSizes z;
-    if (rules.is_array() && rules.size() == 7) {
+    const size_t n = p.open_limps ? 8 : 7;
+    if (rules.is_array() && rules.size() == n) {
+      const size_t o = p.open_limps ? 1 : 0;  // the iso-raise rule sits after the big blind's
       z.sb_open = first_raise(rules[0]);
       z.open = first_raise(rules[1]);
       z.bb_vs_limp = first_raise(rules[2]);
-      z.threebet_oop = first_raise(rules[3]);
-      z.threebet_ip = first_raise(rules[4]);
-      z.fourbet = first_raise(rules[5]);
+      z.threebet_oop = first_raise(rules[3 + o]);
+      z.threebet_ip = first_raise(rules[4 + o]);
+      z.fourbet = first_raise(rules[5 + o]);
     }
-    if (rules == standard_rules(z, p.open_limps)) {
+    const bool editable = check_size(z.sb_open).empty() && check_size(z.open).empty() &&
+                          check_size(z.bb_vs_limp).empty() && check_size(z.threebet_oop).empty() &&
+                          check_size(z.threebet_ip).empty() && check_size(z.fourbet).empty();
+    if (editable && rules == standard_rules(z, p.open_limps)) {
       p.profile = PreflopProfile::kStandard;
       p.sizes = z;
     } else {
       p.profile = PreflopProfile::kCustom;
       p.custom_rules_json = rules.dump();
     }
-  }
-  if (std::abs(bb - double(kBb)) > 1e-9 && p.profile != PreflopProfile::kCustom) {
-    // Another chip scale: keep the rules as they are (they may name chip sizes) and say "custom".
-    p.profile = PreflopProfile::kCustom;
-    p.custom_rules_json = rules.dump();
   }
   return p;
 }
@@ -306,7 +382,7 @@ SpotDocument preflop_document(const PreflopSetup& s) {
   d.name = s.title();
   d.spot_json = preflop_spot_json(s);
   SpotDocument::Engine e;
-  e.engine_id = "nlhe_mccfr";
+  e.engine_id = preferred_preflop_engine(s);
   e.options_json = "{}";  // the engine's defaults (mccfr.md §6: deterministic mode for push/fold trees)
   d.engine = e;
   gs::api::Targets t;
@@ -315,6 +391,18 @@ SpotDocument preflop_document(const PreflopSetup& s) {
   t.max_seconds = s.profile == PreflopProfile::kPushFold ? 120 : 600;
   d.targets = t;
   return d;
+}
+
+bool engine_runs_preflop(std::string_view engine_id, int seats) {
+  for (const auto& e : listed_engines())
+    if (e.id == engine_id) return e.caps.preflop && seats <= e.caps.max_seats;
+  return false;
+}
+
+std::string preferred_preflop_engine(const PreflopSetup& s) {
+  if (s.profile == PreflopProfile::kPushFold && engine_runs_preflop("pushfold_exact", s.seats))
+    return "pushfold_exact";
+  return "nlhe_mccfr";
 }
 
 std::string check_size(std::string_view text) {

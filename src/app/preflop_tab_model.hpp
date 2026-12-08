@@ -43,6 +43,7 @@ class PreflopTabModel {
   void commit_field(int index);
 
   // ---- Choices and flags (ids: "pf.profile", "pf.seats", "pf.rake", "pf.mode", "pf.perf"; "pf.open_limps").
+  // choice_enabled also answers for the flag "pf.open_limps".
   int choice(std::string_view id) const;
   std::vector<std::string> choice_items(std::string_view id) const;
   void set_choice(std::string_view id, int index);
@@ -57,6 +58,7 @@ class PreflopTabModel {
 
   // ---- What the setup means (read-only lines of the left column).
   const PreflopSetup& setup() const { return setup_; }
+  bool readable() const { return readable_; }  // false: not a preflop spot this tab reads (controls disabled)
   std::string seats_line() const;                // "UTG 100bb · HJ 100bb · ... · BB 100bb" (preflop order)
   std::vector<std::string> rule_lines() const;   // the rules tree in words, one line per rule
   std::string cap_line() const;                  // the heads-up cap and open limps as settings
@@ -83,13 +85,14 @@ class PreflopTabModel {
 
  private:
   void set_field_text(int i, const std::string& text);
-  void apply(const std::string& label, const PreflopSetup& s);
+  bool apply(const std::string& label, const PreflopSetup& s);
   bool commit_targets(int i, const std::string& text, std::string& msg);
   std::string field_text_from_doc(int i) const;
   std::string validate(int i, const std::string& text) const;
 
   Workspace& ws_;
   PreflopSetup setup_;
+  bool readable_ = true;  // the document's spot is a preflop spot the setup reads
   std::vector<Field> fields_;
   std::vector<std::optional<std::string>> drafts_;  // an uncommitted (or invalid) text per field
   uint64_t revision_ = 0;

@@ -247,6 +247,7 @@ void PreflopTabController::push() {
   p.set_perf(model_->choice("pf.perf"));
   p.set_open_limps(model_->flag("pf.open_limps"));
   p.set_seats_enabled(model_->choice_enabled("pf.seats"));
+  p.set_game_enabled(model_->choice_enabled("pf.rake"));
   p.set_seats_line(ss(model_->seats_line()));
   sync_strings(window_, p.get_rule_lines(), model_->rule_lines(), [&](auto m) { p.set_rule_lines(m); });
   p.set_cap_line(ss(model_->cap_line()));
@@ -324,7 +325,8 @@ void PreflopTabController::apply_browser() {
                           std::to_string(s->nav->line.size());
   if (key == strip_key_) return;
   strip_key_ = key;
-  double bb = 100;
+  // Amounts in the spot's big blinds (game.bb: the presets use 100 chips, a file may use another scale).
+  const double bb = gs::app::spot_big_blind(ws_->active_spot_json());
   strip_ = gs::app::build_seat_strip(s->nav->line, s->node(), v, bb);
   std::vector<PreflopSeatChip> chips;
   for (const auto& c : strip_.seats) {

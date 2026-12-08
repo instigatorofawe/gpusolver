@@ -134,7 +134,7 @@ export component PreflopTab inherits Rectangle {
                         alignment: start;
                         ChoiceRow { label: "Seats"; id: "pf.seats"; value: PreflopState.seats; items: PreflopState.seat-items; allowed: PreflopState.seats-enabled; slot: 304; }
                         SetupField { report-probe: false; index: 0; label: "Stack (bb)"; label-width: Size.control-h * 4; placeholder: "100"; show-summary: false; }
-                        ChoiceRow { label: "Betting"; id: "pf.profile"; value: PreflopState.profile; items: PreflopState.profile-items; slot: 305; }
+                        ChoiceRow { label: "Betting"; id: "pf.profile"; value: PreflopState.profile; items: PreflopState.profile-items; allowed: PreflopState.game-enabled; slot: 305; }
                         if PreflopState.profile == 0: Group {
                             title: "Raise sizes";
                             SetupField { report-probe: false; index: 1; label: "Open"; label-width: Size.control-h * 5; show-summary: false; }
@@ -148,8 +148,8 @@ export component PreflopTab inherits Rectangle {
                                 wrap: word-wrap;
                             }
                         }
-                        ChoiceRow { label: "Rake"; id: "pf.rake"; value: PreflopState.rake; items: PreflopState.rake-items; slot: 306; }
-                        FlagBox { id: "pf.open_limps"; value: PreflopState.open-limps; text: "Allow open limps"; slot: 307; }
+                        ChoiceRow { label: "Rake"; id: "pf.rake"; value: PreflopState.rake; items: PreflopState.rake-items; allowed: PreflopState.game-enabled; slot: 306; }
+                        FlagBox { id: "pf.open_limps"; value: PreflopState.open-limps; text: "Allow open limps"; allowed: PreflopState.game-enabled; slot: 307; }
                         Caption { text: PreflopState.cap-line; wrap: word-wrap; }
                         if PreflopState.custom-note != "": Caption { text: PreflopState.custom-note; tone: Tone.muted; wrap: word-wrap; }
                         Rectangle { height: Space.xs; }

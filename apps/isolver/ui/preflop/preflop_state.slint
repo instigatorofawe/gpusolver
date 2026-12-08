@@ -39,6 +39,7 @@ export global PreflopState {
     in property <int> perf;                  // 0 balanced, 1 background, 2 max
     in property <bool> open-limps;
     in property <bool> seats-enabled: true;
+    in property <bool> game-enabled: true;   // false: the window's spot is not one the tab reads (profile, rake, limps off)
     in property <[string]> profile-items;
     in property <[string]> seat-items;
     in property <[string]> rake-items;

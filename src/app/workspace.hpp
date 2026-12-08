@@ -129,6 +129,8 @@ class Workspace {
   // selector and the seat list; a postflop spot keeps the HU screens.
   bool preflop() const;
   int seat_count() const;  // the spot's seats (2 for HU postflop spots)
+  // The spot those answer for: the opened file's in browse mode, else the document's.
+  std::string active_spot_json() const;
   // The engine a Build would run now, and its primary metric for display (status line, calculation column).
   std::string engine_id() const { return job_engine_id(); }
   // The capabilities of the shown solution (live or opened); nullopt before there is one. The UI enables and

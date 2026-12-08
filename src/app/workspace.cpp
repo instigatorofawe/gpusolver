@@ -399,20 +399,31 @@ Outcome Workspace::take_action_key(int n) {
 
 std::string Workspace::job_engine_id() const {
   const SpotDocument& d = document_.doc();
-  // MC7: preflop-rooted spots run on the preflop engine, whatever the HU engine override says.
-  if (is_preflop_spot(d.spot_json))
-    return env_.preflop_engine_id.empty() ? default_preflop_engine(env_.engine_id) : env_.preflop_engine_id;
+  // MC7: preflop-rooted spots run on a preflop engine, whatever the HU engine override says: --preflop-engine
+  // when given; else the document's engine when the registry lists it as a preflop engine for this many seats
+  // (a push/fold document naming pushfold_exact), unless --engine forces a stub; else the default.
+  if (is_preflop_spot(d.spot_json)) {
+    if (!env_.preflop_engine_id.empty()) return env_.preflop_engine_id;
+    if (d.engine && !(env_.force_engine_id && is_stub_engine(env_.engine_id)) &&
+        engine_runs_preflop(d.engine->engine_id, spot_seat_count(d.spot_json)))
+      return d.engine->engine_id;
+    return default_preflop_engine(env_.engine_id);
+  }
   return d.engine && !env_.force_engine_id ? d.engine->engine_id : env_.engine_id;
 }
 
-bool Workspace::preflop() const {
-  if (browse_mode_ && !loader_.spot_json().empty()) return is_preflop_spot(loader_.spot_json());
-  return is_preflop_spot(document_.doc().spot_json);
+std::string Workspace::active_spot_json() const {
+  if (browse_mode_) {
+    std::string s = loader_.spot_json();
+    if (!s.empty()) return s;
+  }
+  return document_.doc().spot_json;
 }
 
+bool Workspace::preflop() const { return is_preflop_spot(active_spot_json()); }
+
 int Workspace::seat_count() const {
-  const int n = spot_seat_count(browse_mode_ && !loader_.spot_json().empty() ? loader_.spot_json()
-                                                                               : document_.doc().spot_json);
+  const int n = spot_seat_count(active_spot_json());
   return n > 0 ? n : 2;
 }
 
