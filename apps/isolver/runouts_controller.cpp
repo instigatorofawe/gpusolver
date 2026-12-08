@@ -433,6 +433,15 @@ void RunoutsController::apply_settings() {
   apply_picker();
 }
 
+std::string RunoutsController::stale_marker(const gs::api::RunoutReport& rep) const {
+  // While solving, Box #2 and the strip re-query only when the template changes (ui_u10.md §2): say which
+  // iteration they show once the solve has moved past it.
+  if (!ws_ || ws_->browse_mode() || ws_->job().state() != gs::api::JobState::kRunning || rep.iteration == 0)
+    return {};
+  if (ws_->job().progress().iteration <= rep.iteration) return {};
+  return " · @ it " + std::to_string(rep.iteration);
+}
+
 uint64_t RunoutsController::current_cache_key() const {
   if (!ws_) return 0;
   if (ws_->browse_mode()) return 1;
@@ -695,7 +704,7 @@ void RunoutsController::apply_browser_box() {
   const auto& s = app_.settings();
   const gs::app::FreqBoxModel box =
       gs::app::runout_avg_frequencies(*rep, ws_->browser().number_format(), s.action_palette(), s.appearance.band_order);
-  vb.set_runout_box_subtitle(ss(box.subtitle));
+  vb.set_runout_box_subtitle(ss(box.subtitle + stale_marker(*rep)));
   vb.set_runout_box_note(ss(box.note));
   vb.set_runout_box_has_data(box.has_data);
 
@@ -772,7 +781,7 @@ void RunoutsController::apply_strip() {
   const gs::app::RunoutStripModel strip = gs::app::build_runout_strip(*rep, opts, strip_sort_by_value_);
   vb.set_strip_has_data(strip.has_data);
   vb.set_strip_is_strategy(metric.kind == gs::app::RunoutMetricKind::kStrategy && !rep->actions.empty());
-  vb.set_strip_summary(ss(strip.summary));
+  vb.set_strip_summary(ss(strip.summary + stale_marker(*rep)));
 
   std::vector<RunoutStripCardData> cards;
   cards.reserve(strip.cards.size());

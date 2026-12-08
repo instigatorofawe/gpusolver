@@ -56,6 +56,7 @@ class RunoutsController {
   void bind_window();
   void unbind_window();
 
+  std::string stale_marker(const gs::api::RunoutReport& rep) const;  // " · @ it N" while it lags the solve
   uint64_t current_cache_key() const;
   ContextInfo browser_context() const;
   ContextInfo picker_context(const std::string& chance_path, int current_card) const;
