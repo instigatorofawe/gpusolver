@@ -10,6 +10,14 @@
 //   fw    full-width CpuSolver (the engine as it ships: DCFR, every chance outcome)
 //   pcs   CpuSolver with public chance sampling (CpuSolverOptions::sampling): --turn-cards K, --river-cards K
 //         (0 = all), --seed S
+//   gfw   full-width HybridSolver (the build's GPU device: CUDA or Metal; the engine's defaults: gpu
+//   fraction,
+//         parts, device evaluations) (MC15b, docs/design/mc15b.md)
+//   gpcs  HybridSolver with public chance sampling (HybridSolverOptions::sampling): --turn-cards,
+//   --river-cards,
+//         --seed as pcs; the drawn boards of the device's share run on the device
+//         gfw / gpcs: --gpu-fraction F (default: the device's), --gpu-budget MIB (CUDA device memory; default
+//         the free memory less a reserve); exploitability is the hybrid's own (CUDA: device best responses)
 //   es    external-sampling MCCFR (MC4 core, gs_mccfr) on HuPostflopGame (gs_mccfr_hu): the same game, no
 //         abstraction; --seed S, --round T (iterations per round, default 16384), --epoch E (linear weighting
 //         by epoch discounting every E iterations, a multiple of T, default T). Every epoch sweeps the whole
@@ -52,6 +60,7 @@
 #include "gpusolver/platform.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
+#include "gpusolver/solver_hybrid.hpp"
 #include "gpusolver/thread_pool.hpp"
 
 namespace {
@@ -73,13 +82,14 @@ struct Args {
   uint64_t seed = 1, round = 16384, epoch = 0, max_iters = UINT64_MAX;
   bool deterministic = false;
   double seconds = 60, target = 0, check_factor = 1.25, bb = 10;
+  double gpu_fraction = -1, gpu_budget_mib = 0;
   DcfrParams dcfr;
 };
 
 // Infoset touches per training iteration of a vector method: both traversals visit every decision instance on
 // the boards they process (the traverser's rows are updated, the opponent's pushed), each with its actor's
 // hands. Flop roots: k_t of the turn boards, k_r of each one's rivers.
-double vector_touches(const CpuSolver& s, int kt, int kr) {
+double vector_touches(const Solver& s, int kt, int kr) {
   const ActionTree& t = s.tree();
   const TreeLayout& L = s.layout();
   const Street s0 = t.config().initial_street;
@@ -143,6 +153,10 @@ int main(int argc, char** argv) {
       a.check_factor = std::atof(val().c_str());
     else if (k == "--bb")
       a.bb = std::atof(val().c_str());
+    else if (k == "--gpu-fraction")
+      a.gpu_fraction = std::atof(val().c_str());
+    else if (k == "--gpu-budget")
+      a.gpu_budget_mib = std::atof(val().c_str());
     else if (k == "--dcfr") {
       double al, be, ga;
       int r;
@@ -152,7 +166,11 @@ int main(int argc, char** argv) {
       usage(("unknown option " + k).c_str());
   }
   if (a.ref.empty()) usage("--ref is required");
-  if (a.method != "fw" && a.method != "pcs" && a.method != "es") usage("--method fw|pcs|es");
+  if (a.method != "fw" && a.method != "pcs" && a.method != "es" && a.method != "gfw" && a.method != "gpcs")
+    usage("--method fw|pcs|es|gfw|gpcs");
+  const bool gpu = a.method == "gfw" || a.method == "gpcs";
+  const bool sampled = a.method == "pcs" || a.method == "gpcs";
+  if (gpu && !kHasGpuDevice) usage("gfw / gpcs need a build with a GPU device (Metal or CUDA)");
   if (!(a.check_factor > 1)) usage("--check-factor must be > 1");
   if (a.epoch == 0 && a.method == "es") a.epoch = a.round;
 
@@ -169,16 +187,42 @@ int main(int argc, char** argv) {
     o.num_threads = a.threads;
     o.batch_rows = a.batch_rows;
     o.dcfr = a.dcfr;
-    if (a.method == "pcs") {
+    if (sampled) {
       o.sampling.turn_cards = a.turn_cards;
       o.sampling.river_cards = a.river_cards;
       o.sampling.seed = a.seed;
-      if (!o.sampling.enabled()) usage("pcs needs --turn-cards or --river-cards");
+      if (!o.sampling.enabled()) usage("pcs / gpcs need --turn-cards or --river-cards");
     }
-    CpuSolver solver(tree, ref.board, hands, o);
+    // fw / pcs / es: the CPU engine (es: for the export and the best response only); gfw / gpcs: the hybrid.
+    std::unique_ptr<Solver> owned;
+#if GPUSOLVER_HAS_GPU_DEVICE
+    if (gpu) {
+      HybridSolverOptions h;
+      h.use_isomorphism = false;
+      h.num_threads = a.threads;
+      h.batch_rows = a.batch_rows;
+      h.dcfr = a.dcfr;
+      h.sampling = o.sampling;
+      h.gpu_fraction = a.gpu_fraction;
+      h.gpu_memory_budget = size_t(a.gpu_budget_mib * double(1 << 20));
+      owned = std::make_unique<HybridSolver>(tree, ref.board, hands, h);
+    }
+#endif
+    if (!owned) owned = std::make_unique<CpuSolver>(tree, ref.board, hands, o);
+    Solver& solver = *owned;
     std::printf("spot %s board %s pot %d stack %d hands %d/%d method %s threads(engine) %d\n",
                 ref.spot.c_str(), ref.board_text.c_str(), cfg.starting_pot, cfg.effective_stack,
                 solver.num_hands(0), solver.num_hands(1), a.method.c_str(), solver.num_threads());
+    std::string gpu_info = "backend=cpu";
+#if GPUSOLVER_HAS_GPU_DEVICE
+    if (auto* hs = dynamic_cast<HybridSolver*>(&solver)) {
+      char buf[256];
+      std::snprintf(buf, sizeof buf, "backend=hybrid gpu_device=\"%s\" gpu_fraction=%.4f gpu_bytes=%zu",
+                    hs->gpu_device().c_str(), hs->gpu_fraction(), hs->gpu_buffer_bytes());
+      gpu_info = buf;
+      std::printf("%s\n", gpu_info.c_str());
+    }
+#endif
     std::printf("csv,label,method,spot,threads,seed,iter,touches,train_s,expl_pct,expl_mbb\n");
     double train = 0, br_time = 0, touches = 0, last_pct = 0;
     uint64_t iters = 0;
@@ -189,8 +233,9 @@ int main(int argc, char** argv) {
       last_pct = 100.0 * expl_chips / pot;
       ++checks;
       std::printf("csv,%s,%s,%s,%d,%llu,%llu,%.6g,%.6f,%.6g,%.6g\n", a.label.c_str(), a.method.c_str(),
-                  ref.spot.c_str(), threads_eff, (unsigned long long)(a.method == "fw" ? 0 : a.seed),
-                  (unsigned long long)iters, touches, train, last_pct, 1000.0 * expl_chips / a.bb);
+                  ref.spot.c_str(), threads_eff,
+                  (unsigned long long)(sampled || a.method == "es" ? a.seed : 0), (unsigned long long)iters,
+                  touches, train, last_pct, 1000.0 * expl_chips / a.bb);
       std::fflush(stdout);
     };
     auto done = [&] {
@@ -201,8 +246,7 @@ int main(int argc, char** argv) {
 
     if (a.method != "es") {
       build_s = now() - t_build;
-      const double per_iter =
-          vector_touches(solver, a.method == "pcs" ? a.turn_cards : 0, a.method == "pcs" ? a.river_cards : 0);
+      const double per_iter = vector_touches(solver, sampled ? a.turn_cards : 0, sampled ? a.river_cards : 0);
       double next = 1;
       while (!done()) {
         const uint64_t want = std::max<uint64_t>(iters + 1, uint64_t(std::llround(next)));
@@ -219,7 +263,8 @@ int main(int argc, char** argv) {
         check(e);
       }
     } else {
-      const mccfr::HuPostflopGame game(solver);
+      CpuSolver& cpu = static_cast<CpuSolver&>(solver);
+      const mccfr::HuPostflopGame game(cpu);
       ThreadPoolOptions po;
       po.num_threads = a.threads > 0 ? a.threads : default_thread_count();
       ThreadPool pool(po);
@@ -252,8 +297,8 @@ int main(int argc, char** argv) {
         touches = double(tr.stats().decision_visits);
         next = std::max(next * a.check_factor, double(rounds + 1));
         const double t1 = now();
-        mccfr::export_average_strategy(game, tr, solver);
-        const double e = solver.exploitability();
+        mccfr::export_average_strategy(game, tr, cpu);
+        const double e = cpu.exploitability();
         br_time += now() - t1;
         check(e);
       }
@@ -262,11 +307,12 @@ int main(int argc, char** argv) {
         "RESULT spot=%s method=%s label=%s threads=%d seed=%llu turn_cards=%d river_cards=%d "
         "dcfr=%g,%g,%g,%d "
         "iters=%llu touches=%.6g train_s=%.3f br_s=%.3f build_s=%.3f final_pct=%.6g final_mbb=%.6g "
-        "train_bytes=%zu peak_rss_bytes=%llu\n",
+        "train_bytes=%zu peak_rss_bytes=%llu %s\n",
         ref.spot.c_str(), a.method.c_str(), a.label.c_str(), threads_eff, (unsigned long long)a.seed,
         a.turn_cards, a.river_cards, a.dcfr.alpha, a.dcfr.beta, a.dcfr.gamma,
         int(a.dcfr.reset_at_powers_of_4), (unsigned long long)iters, touches, train, br_time, build_s,
-        last_pct, 10.0 * last_pct * pot / a.bb, train_bytes, (unsigned long long)platform::peak_rss_bytes());
+        last_pct, 10.0 * last_pct * pot / a.bb, train_bytes, (unsigned long long)platform::peak_rss_bytes(),
+        gpu_info.c_str());
   } catch (const std::exception& e) {
     std::fprintf(stderr, "pcs_es_ab: %s\n", e.what());
     return 1;
