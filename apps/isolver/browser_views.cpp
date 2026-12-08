@@ -257,6 +257,12 @@ void BrowserViews::on_grid_focus_moved(int grid_index, int cell) {
 }
 
 void BrowserViews::on_splitter_start(std::string_view id) {
+  // Every window saves all eight fractions: start from the stored ones so a drag here keeps what another
+  // window changed meanwhile (else its stale copy would undo that).
+  if (host_.load_splits) {
+    splits_ = host_.load_splits();
+    apply_splits();
+  }
   const bool dbl = ws_ && ws_->browser().view().is_double_grid();
   if (id == "large.split1")
     drag_start_ = dbl ? splits_.large_double_split1 : splits_.large_split1;
@@ -311,6 +317,7 @@ void BrowserViews::on_splitter_end(std::string_view id) {
 }
 
 void BrowserViews::on_splitter_reset(std::string_view id) {
+  if (host_.load_splits) splits_ = host_.load_splits();  // as on_splitter_start
   const bool dbl = ws_ && ws_->browser().view().is_double_grid();
   const gs::app::BrowserSplits def{};
   if (id == "large.split1") {
