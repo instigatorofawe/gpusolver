@@ -135,6 +135,9 @@ export global TreeState {
     in property <bool> cap-on;
     in property <bool> accuracy-on;
     in property <bool> max-seconds-on;
+    in property <[string]> stop-on-options;  // U11: Targets::target_seat ("Exploitability (both)", per-seat gains)
+    in property <int> stop-on-index;
+    in property <string> stop-on-suffix: "% of the pot exploitability";
     in property <bool> force-flop-allowed: true;   // the tree starts on the flop
 
     // L3: seats, streets and boxes (models; the HU engine gives two seats and three streets).

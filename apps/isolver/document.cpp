@@ -89,6 +89,7 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
                           [this](const std::string& m) { set_status(m); },
                           [this]() -> const gs::app::Settings& { return app_.settings(); },
                           [this](const gs::app::Settings& st) { app_.set_settings(st); },
+                          [this](std::vector<int> preselect) { open_node_locking(std::move(preselect)); },
                       }) {
   autostart_ = app_.options().autostart && !ws.browse_mode();
   log_ = std::make_shared<slint::VectorModel<slint::SharedString>>();
@@ -225,7 +226,7 @@ void Document::bind_window() {
   w.on_line_box_clicked([this](int box) {
     emit("line-box:" + std::to_string(box));
     if (!ws_) return;
-    const auto boxes = ws_->browser().line_boxes();
+    const auto boxes = ws_->browser().line_boxes(&ws_->locks_doc());
     if (box >= 0 && size_t(box) < boxes.size() && !boxes[size_t(box)].current)
       ws_->browser().go_to(boxes[size_t(box)].path);
   });
@@ -371,6 +372,11 @@ MenuState Document::menu_state(std::string_view id) const {
     m.enabled = !app_.model().recent().items().empty();
   } else if (id == "analysis.range_explorer") {
     m.enabled = src;
+  } else if (id == "analysis.node_locking") {
+    const auto* snap = w.browser().snapshot();
+    m.enabled = src && snap && snap->node().header.kind == gs::api::NodeKind::kDecision;
+  } else if (id == "analysis.compare_nodes") {
+    m.enabled = w.has_compare();
   } else if (id == "file.export.csv") {
     m.enabled = src && w.browser().snapshot() != nullptr;
   } else if (id == "edit.clear_filter") {
@@ -472,6 +478,10 @@ bool Document::shell_command(std::string_view id) {
     w.set_tab(Tab::kBrowser);
     apply_view();
     views_.command(id);
+  } else if (id == "analysis.node_locking") {
+    open_node_locking();
+  } else if (id == "analysis.compare_nodes") {
+    open_compare_nodes();
   } else if (id == "edit.clear_filter") {
     views_.command("filter.clear");
   } else if (id == "file.export.csv") {
@@ -774,10 +784,17 @@ void Document::tick() {
                  " (read-only; Edit Spot as New to change it)");
     applied_ = nullptr;
   }
+  if (t.locks_changed) {
+    applied_ = nullptr;
+    apply_browser_now();
+    refresh_menus();
+  }
   if (t.next) {
     handle(*t.next);
   } else if (t.prompt && !asking_) {
     show_prompt(*t.prompt);
+  } else if (t.reapply_offer && !asking_) {
+    show_reapply_offer();
   }
   if (!ws_ || closing_) return;
   const bool job_menus_changed =
@@ -994,6 +1011,7 @@ void Document::refresh_job_view(bool update_menus) {
     rows.emplace_back(
         "Exploitability",
         s.exploitability + (s.exploitability_chips.empty() ? "" : "  (" + s.exploitability_chips + ")"));
+  if (!s.gains.empty()) rows.emplace_back("Gains", s.gains);
   rows.emplace_back(
       "Target",
       fmt(target, 2) + "% pot" +
@@ -1099,7 +1117,8 @@ void Document::apply_browser_now() {
   ++grid_updates_;
   const auto& h = s->node().header;
   const auto form = app_.settings().data.node_id;
-  line_.apply(b.line_boxes(), app_.settings().appearance.four_colour_deck);
+  line_.apply(b.line_boxes(&ws_->locks_doc()), app_.settings().appearance.four_colour_deck);
+  ws_->capture_compare_after_if_matching(s->node());
   const std::string id = b.node_id(form);
   if (h.path != shown_path_) {  // only on navigation, so a 10 Hz refresh never overwrites typing
     shown_path_ = h.path;
@@ -1173,6 +1192,59 @@ void Document::revert() {
   }
   ws_->document().reset(std::move(*d), f);
   set_status("Reverted to the saved " + f.filename().string());
+}
+
+void Document::open_node_locking(std::vector<int>) {
+  if (!ws_ || closing_) return;
+  emit("node-locking:open");
+}
+
+void Document::open_compare_nodes() {
+  if (!ws_ || closing_) return;
+  emit("compare-nodes:open");
+}
+
+void Document::show_reapply_offer() {
+  if (!ws_ || closing_ || !ws_->reapply_offer()) return;
+  const auto& offer = *ws_->reapply_offer();
+  ConfirmSpec spec;
+  spec.message = "Re-apply node locks?";
+  std::string detail = "The tree was rebuilt, which cleared the previous locks.";
+  if (offer.valid_locks > 0) {
+    detail += " " + std::to_string(offer.valid_locks) + " lock" +
+              (offer.valid_locks == 1 ? " still matches" : "s still match") + " the rebuilt tree.";
+  }
+  if (!offer.vanished_paths.empty()) {
+    detail += "\n\nSkipped (not in rebuilt tree): ";
+    for (size_t i = 0; i < offer.vanished_paths.size(); ++i) {
+      if (i > 0) detail += ", ";
+      detail += offer.vanished_paths[i];
+    }
+  }
+  spec.detail = detail;
+  spec.accept = offer.valid_locks > 0 ? "Re-apply Locks" : "";
+  spec.destructive = "Discard Locks";
+  spec.cancel = "Cancel";
+  asking_ = true;
+  window_->show();
+  std::weak_ptr<bool> alive = alive_;
+  app_.confirm(spec, [this, alive](DialogChoice c) {
+    if (alive.expired()) return;
+    asking_ = false;
+    if (!ws_ || closing_) return;
+    if (c == DialogChoice::kAccept) {
+      emit("reapply-locks:accept");
+      const auto r = ws_->accept_reapply_locks();
+      if (!r.status.ok()) set_status("Re-apply locks: " + r.status.message);
+    } else {
+      emit("reapply-locks:discard");
+      ws_->discard_reapply_locks();
+    }
+    applied_ = nullptr;
+    apply_browser_now();
+    refresh_menus();
+    sync_status();
+  });
 }
 
 // ---- Measurement (--measure; the S0 frame probe) --------------------------------------------------------

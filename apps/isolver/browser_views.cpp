@@ -10,6 +10,7 @@
 #include "app/pk_cards.hpp"
 #include "app/hand_math.hpp"
 #include "app/node_export.hpp"
+#include "app/node_lock.hpp"
 
 namespace isolver {
 
@@ -101,6 +102,7 @@ BrowserViews::BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host 
       tile_fits_(std::make_shared<slint::VectorModel<int>>(
           std::vector<int>(size_t(views_slot::kTileProbes * views_slot::kTileLineProbes), -1))),
       outlined_(vec<int>()),
+      locked_(vec<int>()),
       graph_series_(vec<GraphSeriesData>()),
       graph_legend_(vec<GraphLegendData>()),
       graph_x_(vec<GraphTickData>()),
@@ -150,6 +152,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.set_grid_descriptions(grid_.descriptions);
   b.set_grid_selected(grid_.selected);
   b.set_grid_outlined(outlined_);
+  b.set_grid_locked(locked_);
   b.set_actions(summary_.actions);
   b.set_mix_bands(summary_.mix);
   b.set_chip_selected(summary_.selected);
@@ -413,6 +416,18 @@ void BrowserViews::apply_node() {
   b.set_refresh_enabled(v.refresh_enabled);
   b.set_refresh_tip(str(v.refresh_tip));
   b.set_node_description(str(v.description));
+  // U11: locked-node summary in Node Info and StrategyGrid locked-cell marks.
+  if (s) {
+    const gs::app::NodeLockSummary ls = gs::app::summarize_node_locks(ws_->locks_doc(), s->node());
+    locked_classes_ = ls.locked_classes;
+    b.set_node_locked(ls.any_locked);
+    b.set_node_lock_note(str(ls.note));
+  } else {
+    locked_classes_.clear();
+    b.set_node_locked(false);
+    b.set_node_lock_note(str(""));
+  }
+  pk::sync(*locked_, locked_classes_);
 }
 
 void BrowserViews::apply_snapshot() {
@@ -549,6 +564,8 @@ void BrowserViews::cell_menu(std::string_view id) {
     f = gs::app::with_typed(f, expr);
     command("analysis.range_explorer");
     set_filter(f, true);
+  } else if (id == "cell.lock") {
+    if (host_.open_node_locking) host_.open_node_locking(targets);
   }
 }
 

@@ -104,6 +104,8 @@ class Document {
   void start_autostart();  // Build, then Go when Ready (--measure / gate / CLI flags)
   void set_status(const std::string& message);
   TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed
+  void open_node_locking(std::vector<int> preselect = {});  // U11
+  void open_compare_nodes();                                // U11
   // L1: where the tab strip drew a tab (window coordinates; the gate clicks it), nullopt before layout.
   struct TabGeometry {
     float x = 0, y = 0, width = 0, height = 0;
@@ -120,6 +122,7 @@ class Document {
   // The Workspace's answers: prompts, save dialogs, closing.
   void handle(const gs::app::Outcome& o);
   void show_prompt(const gs::app::Prompt& p);
+  void show_reapply_offer();  // U11: offer to re-apply locks after a rebuild dropped them
   void ask_path(gs::app::SaveKind kind, const std::filesystem::path& proposed);
   void close_confirmed();  // after Outcome::kClose
   void settle_close();     // a close in progress that can no longer complete reports done(false)

@@ -96,6 +96,7 @@ class BrowserViews {
     std::function<void(const std::string&)> status;                      // the status line
     std::function<const gs::app::Settings&()> settings;
     std::function<void(const gs::app::Settings&)> set_settings;  // U7: the explorer's and graph's boxes
+    std::function<void(std::vector<int>)> open_node_locking;     // U11: cell.lock opens with pre-selected classes
   };
 
   BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host host);
@@ -125,6 +126,7 @@ class BrowserViews {
   int context_cell() const { return context_cell_; }
   int dock_tab() const { return dock_tab_; }
   std::vector<int> folded() const { return folded_; }
+  const std::vector<int>& locked_classes() const { return locked_classes_; }
 
   // The context menu's commands (also what the gate runs on macOS, where the menu is a native popup).
   void cell_menu(std::string_view id);
@@ -181,6 +183,7 @@ class BrowserViews {
   std::shared_ptr<slint::VectorModel<ViewsRect>> probes_;
   std::shared_ptr<slint::VectorModel<int>> tile_fits_;
   std::shared_ptr<slint::VectorModel<int>> outlined_;
+  std::shared_ptr<slint::VectorModel<int>> locked_;
   std::shared_ptr<slint::VectorModel<GraphSeriesData>> graph_series_;
   std::shared_ptr<slint::VectorModel<GraphLegendData>> graph_legend_;
   std::shared_ptr<slint::VectorModel<GraphTickData>> graph_x_, graph_y_;
@@ -220,6 +223,7 @@ class BrowserViews {
   std::string filter_error_;
   int probe_epoch_ = 0;
   std::vector<int> folded_;
+  std::vector<int> locked_classes_;
   // Starting ranges per seat for Show Folded Hands, cached per source. A weak reference, not an address: a
   // later Solution may be allocated where a freed one was.
   std::weak_ptr<gs::api::Solution> initial_for_;

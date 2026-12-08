@@ -21,7 +21,7 @@
 // is gs::app::GridInteraction's.
 import { GridCellData, GridBandData } from "../types.slint";
 import {
-    ThemeState, Ink, Accent, GridColors, Surface, Type, Space, Stroke, Size, Body, Tone
+    ThemeState, Ink, Accent, Status, GridColors, Surface, Type, Space, Radius, Stroke, Size, Body, Tone
 } from "../tokens/tokens.slint";
 
 export component StrategyGrid inherits Rectangle {
@@ -41,6 +41,9 @@ export component StrategyGrid inherits Rectangle {
     in property <bool> show-focus: false;     // draw the focus ring without keyboard focus (gallery)
     // S2 (U4b) addition.
     in property <[int]> outlined-cells;      // Show Folded Hands: classes folded earlier on the line (thin outline)
+    // U11 additions.
+    in property <[int]> locked-cells;        // Node locking: locked classes (dashed border + padlock badge)
+    in property <[int]> unlocked-cells;      // Node locking: highlight unlocked classes (subtle outline)
     // L2 additions.
     in property <int> columns: 0;            // cells per row (GridModel::columns); 0 = a square of the cells
     out property <bool> numbers-shown: numbers-fit;  // the cells are wide enough for the numbers (gate)
@@ -194,7 +197,8 @@ export component StrategyGrid inherits Rectangle {
         }
     }
 
-    // Outlines: folded hands, selection, keyboard focus, pin, hover (C6 §5 states), in that order from the bottom.
+    // Outlines: folded hands, unlocked highlight, locked state (U11), selection, keyboard focus, pin, hover
+    // (C6 §5 states), in that order from the bottom.
     for f in outlined-cells: Rectangle {
         x: Math.mod(f, cols) * (cw + gap) + Stroke.hairline;
         y: Math.floor(f / cols) * (ch + gap) + Stroke.hairline;
@@ -202,6 +206,49 @@ export component StrategyGrid inherits Rectangle {
         height: ch - 2 * Stroke.hairline;
         border-width: Stroke.hairline;
         border-color: GridColors.folded;
+    }
+    for u in unlocked-cells: Rectangle {
+        x: Math.mod(u, cols) * (cw + gap) + Stroke.hairline;
+        y: Math.floor(u / cols) * (ch + gap) + Stroke.hairline;
+        width: cw - 2 * Stroke.hairline;
+        height: ch - 2 * Stroke.hairline;
+        border-width: Stroke.hairline;
+        border-color: Accent.selection;
+    }
+    for l in locked-cells: Rectangle {
+        x: Math.mod(l, cols) * (cw + gap);
+        y: Math.floor(l / cols) * (ch + gap);
+        width: cw;
+        height: ch;
+        // Dashed border along the cell perimeter (C6 §5 locked state).
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 20;
+            viewbox-height: 20;
+            commands: "M 1 1 L 5 1 M 8 1 L 12 1 M 15 1 L 19 1 M 19 1 L 19 5 M 19 8 L 19 12 M 19 15 L 19 19 M 19 19 L 15 19 M 12 19 L 8 19 M 5 19 L 1 19 M 1 19 L 1 15 M 1 12 L 1 8 M 1 5 L 1 1";
+            stroke: Status.warning;
+            stroke-width: Stroke.thick;
+        }
+        // Crisp vector padlock badge in the top-right corner when the cell is large enough.
+        if cw >= Space.s5 && ch >= Space.s5: Rectangle {
+            x: parent.width - self.width - Stroke.thick;
+            y: Stroke.thick;
+            width: Math.min(Size.icon - Space.xs, cw * 0.34);
+            height: self.width;
+            border-radius: Radius.chip;
+            background: Surface.raised;
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: "M 5 7 L 5 5.5 C 5 3.6 6.3 2.5 8 2.5 C 9.7 2.5 11 3.6 11 5.5 L 11 7 M 3.5 7 L 12.5 7 L 12.5 13.5 L 3.5 13.5 Z";
+                stroke: Status.warning;
+                stroke-width: Stroke.thick;
+                fill: Status.warning;
+            }
+        }
     }
     for s in selected-cells: Rectangle {
         x: Math.mod(s, cols) * (cw + gap) + Stroke.hairline;

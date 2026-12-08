@@ -39,7 +39,7 @@ enum : int {
   kForceOopCheck = 22, kOneBet = 23, kOneRaise = 24, kExtraEdit = 25, kMore = 26, kEditor = 27, kSaveConfig = 28,
   kConfigList = 29, kAccuracy = 30, kMaxSeconds = 31, kBackend = 32, kProfile = 33, kIsomorphism = 34,
   kClearLog = 35, kCopyLog = 36, kEstimateOk = 37, kConfigName = 38, kConfigSave = 39, kConfigCancel = 40,
-  kHelpClose = 41, kRunDetails = 42,
+  kHelpClose = 41, kRunDetails = 42, kStopOn = 43,
   kSeat0 = 50,     // + 4 seat + {0 Edit…, 1 Load ▾, 2 Save…, 3 thumbnail}
   kBox0 = 100,     // + 2 box + {0 Add allin, 1 Don't 3-bet}; boxes row by row (IP's row first)
   kConfig0 = 200,  // + Trees list row
@@ -140,7 +140,7 @@ class TreeTabController {
   std::string config_confirm_name_;  // Save current parameters found this name taken: the next Save replaces it
   uint64_t config_selected_rev_ = 0;  // the model's revision when the marked Trees row was loaded
   bool shown_ = false;                // the tab was on screen at the last tick
-  std::shared_ptr<slint::VectorModel<slint::SharedString>> est_warnings_, notes_;
+  std::shared_ptr<slint::VectorModel<slint::SharedString>> est_warnings_, notes_, stop_on_options_;
   std::vector<std::filesystem::path> load_files_;
   int load_seat_ = 0, save_seat_ = 0, save_rev_ = 0, config_save_rev_ = 0, probe_epoch_ = 0;
   uint64_t pushed_ = ~uint64_t(0);

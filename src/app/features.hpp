@@ -91,7 +91,7 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     {Feature::kLineFreqOverlay, "u10.line_freq_overlay", "U10", false},
 
     // U11: Node locking
-    {Feature::kNodeLocking, "u11.node_locking", "U11", false},
+    {Feature::kNodeLocking, "u11.node_locking", "U11", true},
 
     // U15: Browser extras
     {Feature::kEqrView, "u15.eqr_view", "U15", false},

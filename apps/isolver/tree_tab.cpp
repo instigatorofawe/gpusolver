@@ -94,6 +94,7 @@ TreeTabController::TreeTabController(App& app, gs::app::Workspace& ws, DocumentW
   est_rows_ = vec<TreeEstimateRow>();
   est_warnings_ = vec<slint::SharedString>();
   notes_ = vec<slint::SharedString>();
+  stop_on_options_ = vec<slint::SharedString>();
   seats_ = vec<TreeSeat>();
   size_rows_ = vec<TreeSizeRow>();
   configs_model_ = vec<TreeConfigRow>();
@@ -167,6 +168,7 @@ void TreeTabController::bind() {
   g.set_est_rows(est_rows_);
   g.set_est_warnings(est_warnings_);
   g.set_notes(notes_);
+  g.set_stop_on_options(stop_on_options_);
   g.set_board_slots(board_.slots);
   g.set_picker_cards(picker_.cards);
   g.set_picker_descriptions(picker_.descriptions);
@@ -214,6 +216,12 @@ void TreeTabController::bind() {
     if (k == "opt.force_flop" && index >= 0 && index < 3) v = kForce[index];
     if (k == "tree.syntax" && index >= 0 && index < 2) v = kSyntax[index];
     if (k == "calc.backend" && index >= 0 && index < 2) v = kBackend[index];
+    if (k == "calc.stop_on") {
+      event("tree-choice:" + k + ":" + std::to_string(index));
+      model_->set_stop_on_index(index);
+      refresh();
+      return;
+    }
     if (!v) return;
     event("tree-choice:" + k + ":" + v);
     model_->set_choice(k, v);
@@ -698,6 +706,13 @@ void TreeTabController::push() {
   g.set_cap_on(model_->flag("opt.cap.on"));
   g.set_accuracy_on(model_->flag("calc.accuracy.on"));
   g.set_max_seconds_on(model_->flag("calc.max_seconds.on"));
+  {
+    std::vector<slint::SharedString> opts;
+    for (const auto& o : model_->stop_on_options()) opts.push_back(ss(o));
+    pk::sync(*stop_on_options_, opts);
+    g.set_stop_on_index(model_->stop_on_index());
+    g.set_stop_on_suffix(ss(model_->stop_on_suffix()));
+  }
   g.set_force_flop_allowed(s && s->start_street() == 0);
   g.set_extra_lines_text(ss(model_->extra_lines_text()));
   g.set_has_extra_lines(model_->has_extra_lines());
@@ -988,8 +1003,10 @@ void TreeTabController::push_job() {
                             st == gs::api::JobState::kStopped || st == gs::api::JobState::kFinished;
   g.set_exploit_text(ss(pct && solved_state ? "Exploitable for " + NumberFormat::fixed(*pct, 3) + " % of the pot per hand"
                                             : std::string()));
+  const std::string gains = job.stats().gains;
   g.set_exploit_detail(ss(pct && solved_state ? "it " + std::to_string(pr.iteration) + " · " +
                                                     NumberFormat::seconds(pr.elapsed_s) +
+                                                    (gains.empty() ? "" : " · " + gains) +
                                                     (pr.stop_reason.empty() ? "" : " · " + pr.stop_reason)
                                               : std::string()));
   g.set_can_calc(ws_->can("nav.refresh"));

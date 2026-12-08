@@ -11,7 +11,7 @@
 // follow-up: a bet's chip carries its size in % of the pot ("Bet 18 (32.7%)", the reference product's 3.8
 // chips), so a column is five control heights wide.
 import {
-    Surface, Ink, Border, Accent, GridColors, CardColors, Space, Radius, Stroke, Size, Type, Caption, Emphasis,
+    Surface, Ink, Border, Accent, Status, GridColors, CardColors, Space, Radius, Stroke, Size, Type, Caption, Emphasis,
     Tone
 } from "../tokens/tokens.slint";
 
@@ -32,6 +32,8 @@ export struct LineBoxData {
     isomorphic: bool,
     description: string,
     current: bool,
+    locked: bool,          // U11: this node has a lock
+    subtree-locked: bool,  // U11: a descendant has a lock
 }
 
 export component LineView inherits Rectangle {
@@ -101,12 +103,28 @@ export component LineView inherits Rectangle {
             Caption {
                 x: 0px;
                 y: pad;
-                width: parent.width;
+                width: (b.locked || b.subtree-locked) ? parent.width - Size.icon : parent.width;
                 text: b.title;
                 tone: b.current ? Tone.primary : Tone.muted;
                 font-weight: b.current ? Type.semibold : Type.regular;
                 overflow: elide;
                 TouchArea { clicked => { root.box-clicked(i); } }
+            }
+            if b.locked || b.subtree-locked: Rectangle {
+                x: parent.width - Size.icon + Space.xxs;
+                y: pad;
+                width: Size.icon - Space.xs;
+                height: Size.icon - Space.xs;
+                Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: "M 5 7 L 5 5.5 C 5 3.6 6.3 2.5 8 2.5 C 9.7 2.5 11 3.6 11 5.5 L 11 7 M 3.5 7 L 12.5 7 L 12.5 13.5 L 3.5 13.5 Z";
+                    stroke: b.locked ? Status.warning : Ink.muted;
+                    stroke-width: Stroke.thick;
+                    fill: b.locked ? Status.warning : transparent;
+                }
             }
             if b.current: Rectangle {
                 x: 0px;

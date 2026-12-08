@@ -75,6 +75,7 @@ export global ViewsBridge {
     in property <[string]> grid-descriptions;
     in property <[int]> grid-selected;
     in property <[int]> grid-outlined;          // Show Folded Hands
+    in property <[int]> grid-locked;            // U11: locked hand classes at this node
     in-out property <int> grid-focus-cell: -1;
     in property <int> pinned-cell: -1;
     in property <int> grid-columns: 0;          // the hand space's columns (GridModel::columns; 0 = square)
@@ -111,6 +112,8 @@ export global ViewsBridge {
     in property <string> node-strategy-note;
     in property <string> node-values-note;
     in property <int> node-values-state;        // gs::app::ValuesState: 0 none, 1 unsolved, 2 current, 3 stale, 4 estimated
+    in property <bool> node-locked;             // U11: this node has locks
+    in property <string> node-lock-note;        // U11: "Locked (all hands)" or "Locked: 18 / 220 combos"
     in property <bool> refresh-enabled;
     in property <string> refresh-tip;
     in property <string> node-description;

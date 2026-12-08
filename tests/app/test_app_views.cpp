@@ -188,12 +188,12 @@ TEST(app_views_cell_menu) {
   CHECK(!find(m, "cell.clear_selection")->enabled);
   CHECK(find(m, "cell.range_explorer")->title == "Show AJs in Range Explorer");  // U7
   CHECK(find(m, "cell.range_explorer")->enabled == (g.cells[size_t(aj)].state == CellState::kInRange));
-  CHECK(find(m, "cell.lock") == nullptr);  // hidden until U11 flips kNodeLocking
+  CHECK(find(m, "cell.lock") != nullptr);  // U11 flipped kNodeLocking
+  CHECK(find(m, "cell.lock")->title == "Lock Strategy…" && find(m, "cell.lock")->enabled);
   {
-    ScopedFeatureOverride ov(Feature::kNodeLocking, true);
-    const auto with_lock = cell_menu(g, &nav.node, i, aj, {});
-    CHECK(find(with_lock, "cell.lock") != nullptr);
-    CHECK(find(with_lock, "cell.lock")->title == "Lock Strategy…" && find(with_lock, "cell.lock")->enabled);
+    ScopedFeatureOverride ov(Feature::kNodeLocking, false);
+    const auto without_lock = cell_menu(g, &nav.node, i, aj, {});
+    CHECK(find(without_lock, "cell.lock") == nullptr);
   }
   CHECK(find(m, "cell.copy_action_range") == nullptr);  // no filter
   // Groups ascend (separators between them).

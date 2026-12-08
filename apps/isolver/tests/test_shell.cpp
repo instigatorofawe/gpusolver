@@ -181,26 +181,34 @@ TEST(shell_catalog_core_wins) {
   const auto console = find_shell_command("analysis.console");
   CHECK(console && !console->from_core && !console->available() &&
         console->menu_title().find("v0.") == std::string::npos);
-  for (const char* id : {"analysis.node_locking", "analysis.compare_nodes", "view.mode.eqr", "view.grid_player",
+  for (const char* id : {"view.mode.eqr", "view.grid_player",
                          "fav.add_node", "window.library", "tree.editor", "edit.copy_node_table",
                          "file.new_from_template"}) {
     const auto hidden = find_shell_command(id);
     CHECK(hidden && !hidden->available() && hidden->menu_title().find("v0.") == std::string::npos);
   }
-  // Every Feature-gated shell command is hidden by default and becomes available when its switch flips on.
+  // U11: Node Locking & Compare Nodes are now available.
+  for (const char* id : {"analysis.node_locking", "analysis.compare_nodes"}) {
+    const auto live = find_shell_command(id);
+    CHECK(live && live->available() && live->menu_title().find("v0.") == std::string::npos);
+  }
+  // Every unbuilt Feature-gated shell command is hidden by default and becomes available when its switch flips on.
   int gated_count = 0;
   for (const auto& c : all_commands()) {
     if (c.feature == gs::app::Feature::kAlways) continue;
     ++gated_count;
-    CHECK(!c.available());
     CHECK(c.menu_title().find("v0.") == std::string::npos);
+    if (c.feature == gs::app::Feature::kNodeLocking) {
+      CHECK(c.available());
+      continue;
+    }
+    CHECK(!c.available());
     gs::app::ScopedFeatureOverride ov(c.feature, true);
     const auto revealed = find_shell_command(c.id);
     CHECK(revealed && revealed->available());
   }
   CHECK(gated_count >= 25);
   {
-    gs::app::ScopedFeatureOverride ov(gs::app::Feature::kNodeLocking, true);
     const auto nl = find_shell_command("analysis.node_locking");
     CHECK(nl && nl->available() && nl->menu_title() == "Node Locking...");
   }
@@ -223,13 +231,12 @@ TEST(shell_cheat_sheet) {
   // Hidden features are absent from the cheat sheet and no row carries a version suffix.
   for (const auto& r : all) {
     CHECK(r.title.find("v0.") == std::string::npos);
-    CHECK(r.title != "EQR" && r.title != "Compare" && r.title != "Node Locking..." && r.title != "Tree Editor..." &&
+    CHECK(r.title != "EQR" && r.title != "Compare" && r.title != "Tree Editor..." &&
           r.title != "Runouts (Hotness)" && r.title != "Add Current Node" && r.title != "Library" &&
           r.title != "Console" && r.title != "Job Queue" && r.title != "Cycle Grid Player" &&
           r.title != "New from Template...");
   }
   {
-    gs::app::ScopedFeatureOverride ov(gs::app::Feature::kNodeLocking, true);
     const auto with_nl = cheat_rows("Node Locking", -1, true, gs::app::Platform::kMac);
     CHECK_EQ(with_nl.size(), size_t(1));
     CHECK(with_nl[0].title == "Node Locking..." && with_nl[0].keys == "⇧⌘L");

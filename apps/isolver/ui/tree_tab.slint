@@ -39,7 +39,7 @@ import { EstimateSheet, ConfigSaveSheet, HelpSheet } from "tree/tree_dialogs.sli
 // 19 NL radio, 20 LHE radio, 21 Force OOP Bet, 22 Force OOP Check / IP Bet, 23 one bet size box, 24 one raise
 // size box, 25 extra lines Edit…, 26 More (iSolver), 27 parameters viewport, 28 Save current parameters,
 // 29 Trees list viewport, 30 accuracy box, 31 stop-after box, 32 backend, 33 profile, 34 isomorphism,
-// 35 Clear log, 36 Copy log, 37-41 sheets (tree_dialogs.slint), 42 Run details;
+// 35 Clear log, 36 Copy log, 37-41 sheets (tree_dialogs.slint), 42 Run details, 43 Stop on;
 // 50 + 4 seat + {0 Edit…, 1 Load ▾, 2 Save…, 3 thumbnail}; 100 + 2 box + {0 Add allin, 1 Don't 3-bet};
 // 200 + row: Trees list rows.
 
@@ -704,8 +704,25 @@ export component TreeTab inherits Rectangle {
                     spacing: Space.sm;
                     FlagBox { id: "calc.accuracy.on"; value: TreeState.accuracy-on; text: "Stop at"; slot: 30; }
                     SetupField { index: 35; label: ""; field-width: Size.control-h * 2 + Space.md; show-summary: false; }  // field: calc.accuracy
-                    SentenceText { text: "% of the pot exploitability"; }
+                    SentenceText { text: TreeState.stop-on-suffix; }
                     Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    FieldLabel { text: "Stop on"; width: Size.control-h * 4; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-height: Size.control-h;
+                        ChoiceBox {
+                            width: parent.width;
+                            height: parent.height;
+                            id: "calc.stop_on";
+                            value: TreeState.stop-on-index;
+                            model: TreeState.stop-on-options;
+                            allowed: TreeState.accuracy-on;
+                        }
+                        TreeProbeSlot { slot: 43; }
+                    }
                 }
                 if TreeState.accuracy-on && TreeState.fields[35].summary != "": Caption {  // field: calc.accuracy
                     text: TreeState.fields[35].summary;  // field: calc.accuracy
