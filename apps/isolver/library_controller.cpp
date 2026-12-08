@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 
 #include "app.hpp"
 #include "app/deep_link.hpp"
@@ -16,6 +17,34 @@ namespace isolver {
 namespace fs = std::filesystem;
 
 namespace {
+
+// "2026-12-08T19:00:06Z" (the Store's UTC stamp) -> "2026-12-08 11:00" in local time; other text unchanged.
+std::string local_time_text(const std::string& iso) {
+  int y = 0, mo = 0, d = 0, h = 0, mi = 0, sec = 0;
+  if (std::sscanf(iso.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d", &y, &mo, &d, &h, &mi, &sec) != 6) return iso;
+  std::tm utc{};
+  utc.tm_year = y - 1900;
+  utc.tm_mon = mo - 1;
+  utc.tm_mday = d;
+  utc.tm_hour = h;
+  utc.tm_min = mi;
+  utc.tm_sec = sec;
+#if defined(_WIN32)
+  const std::time_t t = _mkgmtime(&utc);
+#else
+  const std::time_t t = timegm(&utc);
+#endif
+  if (t == std::time_t(-1)) return iso;
+  std::tm local{};
+#if defined(_WIN32)
+  localtime_s(&local, &t);
+#else
+  localtime_r(&t, &local);
+#endif
+  char buf[32];
+  if (std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", &local) == 0) return iso;
+  return buf;
+}
 
 slint::SharedString ss(const std::string& s) { return slint::SharedString(std::string_view(s)); }
 
@@ -388,8 +417,8 @@ void LibraryController::apply_inspector() {
     info->push_back({ss("Engine"), ss(eng)});
   }
   info->push_back({ss("Size"), ss(fmt_bytes_short(rec.bytes()))});
-  if (!rec.created.empty()) info->push_back({ss("Created"), ss(rec.created)});
-  if (!rec.solution_id.empty()) info->push_back({ss("SolutionID"), ss(rec.solution_id)});
+  if (!rec.created.empty()) info->push_back({ss("Created"), ss(local_time_text(rec.created))});
+  if (!rec.solution_id.empty()) info->push_back({ss("Solution ID"), ss(rec.solution_id)});
   w.set_inspector_rows(info);
 
   const auto& seats = det && !det->record.seats.empty() ? det->record.seats : rec.seats;

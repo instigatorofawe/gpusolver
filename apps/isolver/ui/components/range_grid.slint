@@ -110,7 +110,7 @@ export component RangeGrid inherits Rectangle {
         }
     }
 
-    // U6: locked classes (dashed warning perimeter + top-right padlock badge, matching StrategyGrid).
+    // U6: locked classes (dashed warning perimeter + bottom-left padlock badge, clear of the label and number).
     for l in locked-cells: Rectangle {
         x: Math.mod(l, 13) * (cw + gap);
         y: Math.floor(l / 13) * (ch + gap);
@@ -125,9 +125,10 @@ export component RangeGrid inherits Rectangle {
             stroke: Status.warning;
             stroke-width: Stroke.thick;
         }
+        // Bottom-left: the hand label is top-left and the weight number bottom-right.
         if cw >= Space.lg && ch >= Space.lg: Rectangle {
-            x: parent.width - self.width - Stroke.thick;
-            y: Stroke.thick;
+            x: Stroke.thick;
+            y: parent.height - self.height - Stroke.thick;
             width: Math.min(Size.icon - Space.xs, cw * 0.34);
             height: self.width;
             border-radius: Radius.chip;
