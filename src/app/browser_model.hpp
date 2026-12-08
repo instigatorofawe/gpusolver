@@ -97,7 +97,6 @@ class BrowserModel {
   void set_units(Units u);
   void cycle_units();  // chips -> % pot -> bb -> chips (D14: ⌃⌘U, Space in the browser)
   void set_grid(GridSelection g);
-  void cycle_grid();   // Actor -> OOP -> IP -> Actor
   void set_double_grid(bool on);  // U8: View ▸ Double Grid (⌥⌘G)
   void toggle_double_grid();
 

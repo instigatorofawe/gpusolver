@@ -209,7 +209,7 @@ class App {
   std::function<void(DialogChoice)> confirm_done_;
   std::vector<std::pair<ConfirmSpec, std::function<void(DialogChoice)>>> confirm_queue_;
   int sort_column_ = -1;
-  bool sort_ascending_ = true, quitting_ = false, filling_settings_ = false;
+  bool sort_ascending_ = true, quitting_ = false, filling_settings_ = false, applying_settings_win_ = false;
   int exit_code_ = 0;
   slint::Timer auto_quit_timer_;
   std::string pending_open_error_;

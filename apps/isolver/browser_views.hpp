@@ -130,6 +130,7 @@ class BrowserViews {
   void apply_splits();
   const gs::app::BrowserSplits& splits() const { return splits_; }
   int active_grid() const { return active_grid_; }
+  int context_grid() const { return context_grid_; }
   // Esc (gui.md §2.12, gui_s1_integration.md): the pin and focus cell, then the selection, then the filter.
   void escape();
 
@@ -162,8 +163,14 @@ class BrowserViews {
  private:
   const ViewsBridge& bridge() const;
   const gs::app::BrowserSnapshot* snapshot() const;
+  const gs::app::GridModel& grid_model_for(int grid_index) const;
   const gs::app::GridModel& active_grid_model() const;
+  int seat_for_grid(int grid_index) const;
   int active_seat() const;
+  bool explorer_panels_visible() const;
+  void switch_active_grid(int target, bool reset_interaction);
+  void apply_graph_readout();
+  void bump_probes();
   void on_grid_hovered(int grid_index, int cell);
   void on_grid_context(int grid_index, int cell);
   void on_grid_clicked(int grid_index, int cell, bool toggle);
@@ -250,10 +257,12 @@ class BrowserViews {
   int filter_epoch_ = 0;
   std::string filter_error_;
   int probe_epoch_ = 0;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   std::vector<int> folded_;
   std::vector<int> folded2_;
-  // U8: Double Grid active pane (0 = primary/seat 0, 1 = seat 1) and persistent splitters.
+  // U8: Double Grid active pane (0 = primary/seat 0, 1 = seat 1), context menu pane, and persistent splitters.
   int active_grid_ = 0;
+  int context_grid_ = 0;
   gs::app::BrowserSplits splits_;
   double drag_start_ = 0.0;
   // Starting ranges per seat for Show Folded Hands, cached per source. A weak reference, not an address: a

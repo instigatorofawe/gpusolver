@@ -484,17 +484,6 @@ void BrowserModel::set_grid(GridSelection g) {
   set_view(v);
 }
 
-void BrowserModel::cycle_grid() {
-  using K = GridSelection::Kind;
-  const GridSelection g = view_.grid;
-  if (g.kind == K::kActor)
-    set_grid({K::kSeat, 0});
-  else if (g.kind == K::kSeat && g.seat == 0)
-    set_grid({K::kSeat, 1});
-  else
-    set_grid({K::kActor, 0});
-}
-
 void BrowserModel::set_double_grid(bool on) {
   ViewState v = view_;
   v.double_grid = on;

@@ -1198,7 +1198,11 @@ void App::apply_settings_window() {
   s.shortcuts.vertical_browsing_ctrl = w.get_vertical_index() == 1;
   s.shortcuts.number_keys_take_actions = w.get_number_keys();
   w.set_solver_error(ss(error));
-  if (!(s == settings())) set_settings(s);
+  if (!(s == settings())) {
+    applying_settings_win_ = true;
+    set_settings(s);
+    applying_settings_win_ = false;
+  }
   // Swatches follow the palette preset.
   auto sw = std::make_shared<slint::VectorModel<slint::Color>>();
   const auto pal = settings().action_palette();
@@ -1222,6 +1226,7 @@ void App::set_settings(const gs::app::Settings& s) {
   const fs::path root_before = model_.library_root();
   model_.update_settings(s);  // saved; pushed to every Workspace; on_settings_applied redraws
   apply_theme_to_windows();
+  if (settings_win_ && !filling_settings_ && !applying_settings_win_) fill_settings_window();
   event("settings-changed");
   if (model_.library_root() != root_before) {
     reload_templates_and_ranges();

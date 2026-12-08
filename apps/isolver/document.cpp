@@ -320,9 +320,9 @@ void Document::show(const std::optional<gs::app::WindowFrame>& frame) {
   });
   was_window_active_ = window_is_active(win) == 1;
   if (sized)
-    sync_window_layout(float(frame->width), float(frame->height));
+    sync_window_layout(float(frame->width), float(frame->height), true);
   else
-    sync_window_layout();
+    sync_window_layout(-1.0f, -1.0f, true);
   apply_view();
   poll_timer_.start(slint::TimerMode::Repeated, std::chrono::milliseconds(100), [this] { tick(); });
   if (autostart_) command("tree.build");
@@ -359,7 +359,7 @@ void Document::apply_theme_menu() {
 void Document::apply_settings() {
   if (!ws_) return;
   apply_theme_menu();
-  sync_window_layout();
+  sync_window_layout(-1.0f, -1.0f, true);
   shown_path_.clear();  // re-show the node id in the new form
   applied_ = nullptr;
   apply_browser_now();
@@ -369,7 +369,7 @@ void Document::apply_settings() {
   if (runouts_) runouts_->apply_settings();
 }
 
-void Document::sync_window_layout(float width, float height) {
+void Document::sync_window_layout(float width, float height, bool force) {
   if (!ws_ || closing_) return;
   if (width > 0.0f && height > 0.0f) {
     last_win_w_ = width;
@@ -386,11 +386,14 @@ void Document::sync_window_layout(float width, float height) {
   const gs::app::ActiveBrowserLayout next =
       gs::app::resolve_browser_layout(app_.settings().appearance.browser_layout, last_win_w_, last_win_h_);
   const bool changed = ws_->active_layout() != next;
-  ws_->set_active_layout(next);
-  views_.apply_layout(next);
-  if (changed) {
-    emit(std::string("layout:") + (next == gs::app::ActiveBrowserLayout::kSmall ? "small" : "large"));
-    refresh_menus();
+  if (!layout_synced_ || changed || force) {
+    layout_synced_ = true;
+    ws_->set_active_layout(next);
+    views_.apply_layout(next);
+    if (changed) {
+      emit(std::string("layout:") + (next == gs::app::ActiveBrowserLayout::kSmall ? "small" : "large"));
+      refresh_menus();
+    }
   }
 }
 
