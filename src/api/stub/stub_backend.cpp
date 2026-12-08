@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "api/stub/stub_game.hpp"
+#include "spot/spot_key.hpp"
 #include "gpusolver/cards.hpp"
 #include "gpusolver/combos.hpp"
 #include "gpusolver/hand_categories.hpp"
@@ -177,9 +178,12 @@ class StubBackend final : public session::SolveBackend {
       r.status = {Code::kUnsupported, "only Standard saves exist in v0.1", ""};
       return r;
     }
-    // The stub writes a header-only gs.sol/2 file (no sections): enough for probe_solution and recents.
+    // The stub writes a header-only gs.sol/2 file (no sections): enough for probe_solution and recents. Its
+    // spot_key, when the spot checks, is the one a real file carries (the Store would compute it otherwise).
+    const spot::SpotKeyResult key = spot::spot_key(spot_json_);
+    const std::string key_member = key.status.ok() ? R"("spot_key":")" + key.spot_key + R"(",)" : std::string();
     const std::string header = R"({"schema":"gs.sol/2","game":"hu_postflop","seats":2,"save_mode":"standard","solution_id":")" + ctx.solution_id +
-                               R"(","stub":true,"spot":)" + spot_json_ + R"(,"provenance":)" + provenance_json() +
+                               R"(",)" + key_member + R"("stub":true,"spot":)" + spot_json_ + R"(,"provenance":)" + provenance_json() +
                                R"(,"sections":[]})";
     std::ofstream f(file, std::ios::binary);
     if (!f) {
