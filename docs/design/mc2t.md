@@ -179,6 +179,13 @@ triples matched to the last integer.
 | `gs_equity_hu_regenerate` | the heads-up sweep reproduces the committed class table and the combo table's hash bit for bit | about 6-8 s |
 | `gs_core_header_check_gs_equity` | gs_equity headers and sources include only gs_platform / gs_poker headers and their own | – |
 
+Full ctest: Mac (build `macos` preset, load about 3) 54 of 54 passed or skipped as on main (the two schema
+validations skip without the validator), 149 s, at commit 7475602 (the later commits add the cache test, which
+passed alone, the private temporary file name and the per-class correction, with the equity tests rerun); box
+(CUDA build, load about 16 from other packages' benchmarks) 55 of 55 including `gpusolver_cuda_tests` (35 s),
+342 s, at the final source, with `GPUSOLVER_EQUITY_DIR` on the generated tables so `equity_golden_subset` also
+checked the full tables.
+
 ## 7. Measurements
 
 One run per configuration (measure-once rule). Mac: M4 Pro, macOS 26, shared with other packages. Box: Ryzen 7
@@ -187,9 +194,9 @@ One run per configuration (measure-once rule). Mac: M4 Pro, macOS 26, shared wit
 | Table | Machine, threads | Load at start | Wall time | Notes |
 |---|---|---|---:|---|
 | HU class + combo (sweep) | Mac, 4 | 1.1-3.1 | 5.57 s | board loop 5.56 s; memory-bound (a 7 MB u32 matrix per thread, swept once per board) |
-| HU class + combo (sweep) | box, 16 | 0.44 | 8.38 s | first version (serial symmetrization); see below for the final |
+| HU class + combo (sweep) | box, 16 | 0.44 | 8.38 s | first version (serial symmetrization); the final version was not re-timed alone on the box (another package's benchmarks held it); under ctest at load about 16 its regeneration test took 8.7 s |
 | 3-way + E2, first version (f64 working sums) | box, 16 | 1.43 | 371 s | 15.0 cores busy, 914 MB peak RSS; same hashes as the final |
-| 3-way + E2, final (f32 working sums, E2 rows i < j) | box, 16 | – | – | (filled in below) |
+| 3-way + E2, final (f32 working sums, E2 rows i < j, per-class correction) | box, 16 | 8.5 (falling from another package's run that had just ended) | 182.6 s | board loop 180.5 s, 14.7 cores busy, 1.37 GB peak RSS; same hashes. An upper bound: another package's 16-thread benchmark started about 65 s before the end. Single-thread Mac extrapolation of the board loop: 1,711 s |
 
 Other timings (indicative; the box had other packages' builds running, load about 14): OMPEval brute force of
 all 14,365 heads-up class pairs 12.6 s on the Mac (4 threads) and 8.6 s on the box (16); 20,008 three-way
@@ -208,7 +215,7 @@ README gives "40+ minutes" for its three-way generator (OMPEval per slot).
 * **HU class equity** comes from the board-major sweep (exact integers), not from OMPEval per pair; OMPEval
   became the brute-force check of all 14,365 pairs instead (exactly equal).
 * **Generator speed.** The plan estimated "tens of seconds on 12 cores" for the three-way generator; the
-  measured time is minutes (§7). The per-combo dense outer products (about 1,081 x 169^2 / 2 per board) and the
+  measured time is about 3 minutes on the box (§7), down from 6.2 minutes for the first version. The per-combo dense outer products (about 1,081 x 169^2 / 2 per board) and the
   shared-card correction are both of that order; a rank-level incremental form of the correction (§9) would
   cut the second. Generation runs once per machine into the cache, so it was left there.
 * **E2 for impossible triples** is 0 (like the portfolio's impossible three-way slots); `equity()` returns 0

@@ -520,7 +520,7 @@ like `tools/pfs_baseline`.
 weights (12 x share = 3 g'(beta) g'(gamma) + e(beta) e(gamma), g' = 2 below + 1 tied, e = tied), the
 shared-card correction per card and exact integer sums (f32 working sums between flushes, f64 totals). It
 equals OMPEval's integer win/tie counts on 20,000 sampled triples and 2,000 E2 entries, and the portfolio
-within §6 V0's tolerances on every entry. Time: TBD_BOX on the box (16 threads), not tens of seconds: per board
+within §6 V0's tolerances on every entry. Time: 183 s on the box (16 threads; an upper bound, mc2t.md §7), not tens of seconds: per board
 the dense class outer products (about 1,081 x 169^2 / 2) dominate. The heads-up sweep (class and combo
 tables) takes 6-8 s. The tables are exact and bit-identical across machines; the large ones live in a
 per-user cache (mc2t.md §5) rather than in `bench/data`, with their sha256 in the library and a committed
