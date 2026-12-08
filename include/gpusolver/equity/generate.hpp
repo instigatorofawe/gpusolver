@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -58,12 +59,24 @@ struct ThreewayTables {
 // the tables are then partial and fail the consistency checks).
 ThreewayTables generate_threeway(ThreadPool* pool, const ProgressFn& progress = {}, uint64_t board_limit = 0);
 
+class ThreewayAccumulator;
+// The board loop of generate_threeway alone: canonical boards [0, board_limit) (all if 0) with their orbit
+// sizes as weights, one accumulator per worker, merged (stats: boards, board_weight, threads,
+// board_seconds). generate_threeway divides these raw sums into the tables; exposed for tests.
+struct ThreewaySums {
+  std::unique_ptr<ThreewayAccumulator> acc;
+  GenerateStats stats;
+};
+ThreewaySums accumulate_threeway(ThreadPool* pool, const ProgressFn& progress = {}, uint64_t board_limit = 0);
+
 // The per-board three-way kernel, exposed for tests (and the generator's own building block): accumulates
 // the contribution of one 5-card board with an integer weight into dense S12 / H2 tensors.
 class ThreewayAccumulator {
  public:
   ThreewayAccumulator();
   void clear();
+  // `weight` must be an integer in [1, kMaxPendingWeight] (an orbit size is at most 24); anything else throws
+  // std::invalid_argument, since the f32 working sums are exact only under that bound (below).
   void add_board(std::span<const Card> board, double weight);
   // S12[a][b][c] (symmetric in b, c) and H2[a][b][c] for b >= a (rows b < a are not accumulated: E2 is
   // stored for i < j, and H2[b][a][c] = 2 deals C(46,5) - H2[a][b][c]), as defined above.
@@ -71,12 +84,16 @@ class ThreewayAccumulator {
   double h2(int a, int b, int c) const;
   // this += other (exact).
   void merge(const ThreewayAccumulator& other);
-  // Moves the f32 working sums into the f64 totals (add_board does it every kFlushBoards boards).
+  // Moves the f32 working sums into the f64 totals (add_board does it before the pending weight would pass
+  // kMaxPendingWeight).
   void flush();
 
-  // A board adds at most 24 (orbit size) x 12 combos x (3 x 24 x 24 + 12^2) < 2^20 to an S12 entry and less
-  // to H2, so 16 boards stay below 2^24, where f32 holds every integer exactly.
-  static constexpr int kFlushBoards = 16;
+  // One unit of board weight adds at most 12 combos x (3 x 24 x 24 + 2 x 12^2) = 24,192 to an S12 entry and
+  // less to H2, so a pending weight of 384 (16 boards of orbit size 24) keeps every working sum at most
+  // 9,289,728 < 2^24, where f32 holds every integer exactly. The flush depends on the accumulated weight,
+  // not on the number of calls, so no caller can break the bound.
+  static constexpr uint32_t kMaxPendingWeight = 384;
+  static_assert(uint64_t(kMaxPendingWeight) * 12 * (3 * 24 * 24 + 2 * 12 * 12) < (uint64_t(1) << 24));
 
   static constexpr size_t kS12Slab = size_t(kClassPairs);         // packed b <= c
   static constexpr size_t kH2Slab = size_t(kClasses) * kClasses;  // full b, c
@@ -88,7 +105,7 @@ class ThreewayAccumulator {
   std::vector<double> h2_;   // [a * kH2Slab + b * 169 + c], b >= a
   std::vector<float> s12f_;  // working sums since the last flush, same layouts
   std::vector<float> h2f_;
-  int pending_ = 0;  // boards since the last flush
+  uint32_t pending_weight_ = 0;  // board weight since the last flush
 };
 
 // Consistency checks of finished tables (exact integer identities, then f64 ones); each returns a list of

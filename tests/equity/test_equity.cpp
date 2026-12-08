@@ -10,9 +10,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <mutex>
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "gpusolver/combos.hpp"
@@ -21,6 +25,8 @@
 #include "gpusolver/equity/tables.hpp"
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/hand_eval.hpp"
+#include "gpusolver/hand_indexer.hpp"
+#include "gpusolver/thread_pool.hpp"
 #include "temp_dir.hpp"
 #include "test_framework.hpp"
 
@@ -56,6 +62,34 @@ OmpCounts omp_run(const std::vector<int>& classes, uint64_t dead) {
     for (size_t p = 0; p < classes.size(); ++p)
       if (m & (1u << p)) out.twelfths[p] += r.winsByPlayerMask[m] * uint64_t(12 / __builtin_popcount(m));
   return out;
+}
+
+// Combo-triple brute force on one board: S12 (12 x pot share of the class-a seat) and H2 (2 x heads-up
+// points of a against b, c dead), summed over the disjoint (a, b, c) combo triples off the board.
+std::pair<double, double> brute_s12_h2(const BoardEval& ev, int a, int b, int c) {
+  const CardMask bm = ev.board_mask();
+  std::array<int, 12> ca{}, cb{}, cc{};
+  const int na = hand_class_combos(a, ca), nb = hand_class_combos(b, cb), nc = hand_class_combos(c, cc);
+  double s12 = 0, h2 = 0;
+  for (int x = 0; x < na; ++x) {
+    const CardMask mx = combo_mask(ca[size_t(x)]);
+    if (mx & bm) continue;
+    const int rx = ev.rank(combo_hole(ca[size_t(x)]));
+    for (int y = 0; y < nb; ++y) {
+      const CardMask my = combo_mask(cb[size_t(y)]);
+      if ((my & bm) || (my & mx)) continue;
+      const int ry = ev.rank(combo_hole(cb[size_t(y)]));
+      for (int z = 0; z < nc; ++z) {
+        const CardMask mz = combo_mask(cc[size_t(z)]);
+        if ((mz & bm) || (mz & mx) || (mz & my)) continue;
+        const int rz = ev.rank(combo_hole(cc[size_t(z)]));
+        const int best = std::max({rx, ry, rz});
+        if (rx == best) s12 += 12 / (1 + (ry == best) + (rz == best));
+        h2 += 2 * (rx > ry) + (rx == ry);
+      }
+    }
+  }
+  return {s12, h2};
 }
 
 }  // namespace
@@ -179,33 +213,12 @@ TEST(equity_threeway_kernel_vs_brute_force) {
     acc.clear();
     acc.add_board(board, 1.0);
     const BoardEval ev(board);
-    const CardMask bm = ev.board_mask();
     int bad = 0;
     for (int rep = 0; rep < 400; ++rep) {
       int a = dc(rng), b = dc(rng), c = dc(rng);
       if (rep % 5 == 0) b = a;  // repeated classes too
       if (rep % 7 == 0) c = b;
-      std::array<int, 12> ca{}, cb{}, cc{};
-      const int na = hand_class_combos(a, ca), nb = hand_class_combos(b, cb), nc = hand_class_combos(c, cc);
-      double s12 = 0, h2 = 0;
-      for (int x = 0; x < na; ++x) {
-        const CardMask mx = combo_mask(ca[size_t(x)]);
-        if (mx & bm) continue;
-        const int rx = ev.rank(combo_hole(ca[size_t(x)]));
-        for (int y = 0; y < nb; ++y) {
-          const CardMask my = combo_mask(cb[size_t(y)]);
-          if ((my & bm) || (my & mx)) continue;
-          const int ry = ev.rank(combo_hole(cb[size_t(y)]));
-          for (int z = 0; z < nc; ++z) {
-            const CardMask mz = combo_mask(cc[size_t(z)]);
-            if ((mz & bm) || (mz & mx) || (mz & my)) continue;
-            const int rz = ev.rank(combo_hole(cc[size_t(z)]));
-            const int best = std::max({rx, ry, rz});
-            if (rx == best) s12 += 12 / (1 + (ry == best) + (rz == best));
-            h2 += 2 * (rx > ry) + (rx == ry);
-          }
-        }
-      }
+      const auto [s12, h2] = brute_s12_h2(ev, a, b, c);
       if (acc.s12(a, b, c) != s12 || (b >= a && acc.h2(a, b, c) != h2)) {
         if (bad++ < 3)
           std::cerr << "  board " << bs << " " << hand_class_name(a) << " " << hand_class_name(b) << " "
@@ -215,6 +228,80 @@ TEST(equity_threeway_kernel_vs_brute_force) {
     }
     CHECK_EQ(bad, 0);
   }
+}
+
+// The generator's board loop across flushes and the reduction over workers: the first 256 canonical boards
+// (orbit size 4 each, total weight 1,024) on a 2-thread pool (flushes, then a merge) equal one accumulator
+// fed the same boards serially, bit for bit, and the weighted brute force on class triples. Weights the f32
+// bound cannot take are refused, and a large aggregated weight flushes on weight, not on the number of calls.
+TEST(equity_threeway_reduction_and_flush) {
+  constexpr uint64_t kBoards = 256;
+  ThreadPoolOptions po;
+  po.num_threads = 2;
+  po.spin_ns = 0;
+  ThreadPool pool(po);
+  ThreewaySums par = accumulate_threeway(&pool, {}, kBoards);
+  CHECK_EQ(par.stats.boards, kBoards);
+  CHECK_EQ(par.stats.threads, 2);
+
+  const RoundIndexer& ix = river_unordered_indexer();
+  std::vector<std::vector<Card>> boards;
+  std::vector<uint32_t> weights;
+  uint64_t total_weight = 0;
+  ThreewayAccumulator ser;
+  for (uint64_t b = 0; b < kBoards; ++b) {
+    const CanonicalResult cr = ix.unindex(b);
+    boards.push_back(cr.canonical);
+    weights.push_back(cr.multiplicity);
+    total_weight += cr.multiplicity;
+    ser.add_board(cr.canonical, double(cr.multiplicity));
+  }
+  CHECK_EQ(par.stats.board_weight, total_weight);
+  CHECK(total_weight > 2 * ThreewayAccumulator::kMaxPendingWeight);  // the serial run flushed at least twice
+  par.acc->flush();
+  ser.flush();
+  CHECK(par.acc->s12_data() == ser.s12_data());
+  CHECK(par.acc->h2_data() == ser.h2_data());
+
+  std::vector<BoardEval> evs;
+  for (const std::vector<Card>& bd : boards) evs.emplace_back(bd);
+  std::mt19937_64 rng(64);
+  std::uniform_int_distribution<int> dc(0, kClasses - 1);
+  int bad = 0;
+  for (int rep = 0; rep < 12; ++rep) {
+    const int a = dc(rng), b = rep % 4 == 0 ? a : dc(rng), c = rep % 3 == 0 ? b : dc(rng);
+    double s12 = 0, h2 = 0;
+    for (size_t k = 0; k < boards.size(); ++k) {
+      const auto [s, h] = brute_s12_h2(evs[k], a, b, c);
+      s12 += weights[k] * s;
+      h2 += weights[k] * h;
+    }
+    if (ser.s12(a, b, c) != s12 || (b >= a && ser.h2(a, b, c) != h2)) ++bad;
+  }
+  CHECK_EQ(bad, 0);
+
+  // Weights: integers in [1, kMaxPendingWeight] only.
+  for (double w : {0.0, -1.0, 0.5, 24.5, double(ThreewayAccumulator::kMaxPendingWeight) + 1, std::nan("")}) {
+    bool threw = false;
+    try {
+      ser.add_board(boards[0], w);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    CHECK(threw);
+  }
+  // Aggregated weights 384 + 384 + 7 on one board: two flushes on weight, still exact.
+  ThreewayAccumulator agg;
+  const std::vector<Card> board = *parse_cards("Kd9s6h3c2c");
+  const BoardEval ev(board);
+  for (double w : {384.0, 384.0, 7.0}) agg.add_board(board, w);
+  bad = 0;
+  for (int rep = 0; rep < 12; ++rep) {
+    const int a = dc(rng), b = rep % 4 == 0 ? a : dc(rng), c = rep % 3 == 0 ? b : dc(rng);
+    const auto [s, h] = brute_s12_h2(ev, a, b, c);
+    if (agg.s12(a, b, c) != 775 * s || (b >= a && agg.h2(a, b, c) != 775 * h)) ++bad;
+  }
+  CHECK_EQ(bad, 0);
 }
 
 // The committed heads-up class table: its hash, its consistency, OMPEval on a few pairs, known values.

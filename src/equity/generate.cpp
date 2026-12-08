@@ -227,7 +227,7 @@ void ThreewayAccumulator::clear() {
   std::fill(h2_.begin(), h2_.end(), 0.0);
   std::fill(s12f_.begin(), s12f_.end(), 0.0f);
   std::fill(h2f_.begin(), h2f_.end(), 0.0f);
-  pending_ = 0;
+  pending_weight_ = 0;
 }
 
 void ThreewayAccumulator::flush() {
@@ -235,7 +235,7 @@ void ThreewayAccumulator::flush() {
   for (size_t i = 0; i < h2_.size(); ++i) h2_[i] += double(h2f_[i]);
   std::fill(s12f_.begin(), s12f_.end(), 0.0f);
   std::fill(h2f_.begin(), h2f_.end(), 0.0f);
-  pending_ = 0;
+  pending_weight_ = 0;
 }
 
 double ThreewayAccumulator::s12(int a, int b, int c) const {
@@ -297,14 +297,19 @@ struct ThreewayBoard {
 
 void ThreewayAccumulator::add_board(std::span<const Card> board, double w) {
   if (board.size() != 5) throw std::invalid_argument("ThreewayAccumulator::add_board: 5 cards");
+  if (!(w >= 1.0 && w <= double(kMaxPendingWeight)) || w != std::floor(w))
+    throw std::invalid_argument("ThreewayAccumulator::add_board: weight must be an integer in [1, " +
+                                std::to_string(kMaxPendingWeight) + "]");
+  if (pending_weight_ + uint32_t(w) > kMaxPendingWeight) flush();
+  pending_weight_ += uint32_t(w);
   const Lookups& lk = lookups();
   thread_local ThreewayBoard tb;
   tb.set(board);
   const BoardRanks& br = tb.br;
   const uint16_t* rank = br.rank.data();
 
-  // Working sums in f32: every value here is an integer below 2^24 until the next flush (mc2t.md §3.3), so
-  // f32 arithmetic is exact and twice as wide as f64.
+  // Working sums in f32: every value here is an integer below 2^24 until the next flush (kMaxPendingWeight,
+  // mc2t.md §3.3), so f32 arithmetic is exact and twice as wide as f64.
   const float wf = float(w);
   alignas(64) std::array<float, kClasses> G, E, N;
   std::array<int32_t, kClasses> L, Q, Nc;
@@ -429,14 +434,13 @@ void ThreewayAccumulator::add_board(std::span<const Card> board, double w) {
       }
     }
   }
-  if (++pending_ >= kFlushBoards) flush();
 }
 
 // ---------------------------------------------------------------------------------------------------------
 // Three-way generator
 // ---------------------------------------------------------------------------------------------------------
 
-ThreewayTables generate_threeway(ThreadPool* pool, const ProgressFn& progress, uint64_t board_limit) {
+ThreewaySums accumulate_threeway(ThreadPool* pool, const ProgressFn& progress, uint64_t board_limit) {
   const auto t0 = std::chrono::steady_clock::now();
   const auto own = own_pool(pool);
   const RoundIndexer& ix = river_unordered_indexer();
@@ -462,30 +466,35 @@ ThreewayTables generate_threeway(ThreadPool* pool, const ProgressFn& progress, u
       progress(d, nboards);
     }
   });
-  const double board_seconds = seconds_since(t0);
+  ThreewaySums out;
+  out.stats.board_seconds = seconds_since(t0);
+  out.stats.boards = nboards;
+  out.stats.threads = nt;
   // Reduce into the first accumulator (exact integer sums: order does not matter).
-  std::unique_ptr<ThreewayAccumulator> total;
-  uint64_t total_weight = 0;
   for (int t = 0; t < nt; ++t) {
-    total_weight += weight[size_t(t)];
+    out.stats.board_weight += weight[size_t(t)];
     if (!acc[size_t(t)]) continue;
-    if (!total)
-      total = std::move(acc[size_t(t)]);
+    if (!out.acc)
+      out.acc = std::move(acc[size_t(t)]);
     else {
-      total->merge(*acc[size_t(t)]);
+      out.acc->merge(*acc[size_t(t)]);
       acc[size_t(t)].reset();
     }
   }
-  if (!total) total = std::make_unique<ThreewayAccumulator>();
+  if (!out.acc) out.acc = std::make_unique<ThreewayAccumulator>();
+  return out;
+}
+
+ThreewayTables generate_threeway(ThreadPool* pool, const ProgressFn& progress, uint64_t board_limit) {
+  const auto t0 = std::chrono::steady_clock::now();
+  ThreewaySums sums = accumulate_threeway(pool, progress, board_limit);
+  const ThreewayAccumulator* total = sums.acc.get();
 
   ThreewayTables out;
-  out.stats.board_seconds = board_seconds;
-  out.stats.boards = nboards;
-  out.stats.board_weight = total_weight;
-  out.stats.threads = nt;
+  out.stats = sums.stats;
   std::vector<std::string>& fail = out.stats.failures;
-  if (board_limit == 0 && total_weight != kRiverBoards)
-    note(fail, 20, "board weights sum to " + std::to_string(total_weight));
+  if (board_limit == 0 && out.stats.board_weight != kRiverBoards)
+    note(fail, 20, "board weights sum to " + std::to_string(out.stats.board_weight));
 
   const std::vector<uint32_t> n3 = threeway_class_deals_dense();
   auto deals = [&](int a, int b, int c) {
