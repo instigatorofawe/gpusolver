@@ -297,7 +297,7 @@ class Runner {
     return g.second;
   }
 
-  // New centres (rounded weighted means), reseeds, drifts; returns false if nothing moved.
+  // New centres (rounded weighted means), reseeds of empty clusters, drifts and bound updates.
   void update(KMeansResult& r) {
     std::vector<uint64_t> total;
     const std::vector<uint64_t> mass = sums(total);
