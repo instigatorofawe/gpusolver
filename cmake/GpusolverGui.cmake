@@ -75,6 +75,7 @@ add_library(gpusolver_app STATIC
   src/app/deep_link.cpp src/app/library_model.cpp src/app/solver_registry.cpp  # U5
   src/app/tree_editor_model.cpp  # U9: Tree Editor
   src/app/runouts_model.cpp      # U10: Runouts and line frequency overlay
+  src/app/browser_layout.cpp     # U8: Adaptive browser layouts and splitters
   src/app/workspace.cpp)
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -110,6 +111,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_u5.cpp  # U5: Save Full, Continue, LibraryModel, DeepLinkRouter, SolverRegistry
     tests/app/test_app_tree_editor.cpp  # U9: Tree Editor
     tests/app/test_app_runouts.cpp      # U10: Runouts
+    tests/app/test_app_u8.cpp           # U8: Layouts and Double Grid
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
@@ -226,6 +228,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/library_controller.cpp apps/isolver/gate_u5.cpp  # U5
   apps/isolver/tree_editor_controller.cpp apps/isolver/gate_u9.cpp  # U9: Tree Editor
   apps/isolver/runouts_controller.cpp apps/isolver/gate_u10.cpp  # U10: Runouts
+  apps/isolver/gate_u8.cpp  # U8: Layouts (Double Grid, splitters, Small layout)
   apps/isolver/gate_u7.cpp  # U7
   apps/isolver/gate_e2e.cpp  # S2 integration: --e2e
   apps/isolver/gate_perf.cpp)  # S3b: --perf

@@ -27,6 +27,7 @@
 #include "gate_nav.hpp"  // S2 U4a
 #include "gate_u5.hpp"  // U5
 #include "gate_u7.hpp"  // U7
+#include "gate_u8.hpp"  // U8
 #include "gate_u9.hpp"  // U9
 #include "gate_u10.hpp"  // U10
 #include "platform.hpp"
@@ -759,7 +760,6 @@ void Gate::build_steps() {
     A->command("view.data:strategy_react");
     A->command("view.data:compare");
     A->command("view.data:blockers:0");
-    A->command("view.grid_player");
     A->views().cell_menu("cell.lock");
     const std::string status_after(A->window()->get_status_message());
     if (status_after != status_before) bad += " status:'" + status_after + "'";
@@ -774,11 +774,11 @@ void Gate::build_steps() {
 #ifdef __APPLE__
     for (const char* title : {"EQR", "Compare", "Node Locking...", "Compare Nodes...",
                               "Copy Node Table", "Grid Image...", "Console",
-                              "Job Queue", "Frequencies", "Layout", "Grid Player", "Cycle Grid Player",
+                              "Job Queue", "Frequencies", "Grid Player", "Cycle Grid Player",
                               "New from Template..."})
       if (!native_menu_item_info(title).empty()) bad += std::string(" native:") + title;
 #endif
-    record("uihide-hidden-inert", bad.empty() && checked >= 17,
+    record("uihide-hidden-inert", bad.empty() && checked >= 13,
            std::to_string(checked) + " hidden commands absent from menus, shortcuts and commands inert (status unchanged); Help status clean" +
                (bad.empty() ? "" : "; WRONG:" + bad));
     return true;
@@ -1146,31 +1146,36 @@ void Gate::build_steps() {
     app.show_settings(0);
     return true;
   });
-  // Settings controls (Appearance: EV, equity and range maps, Cards; unbuilt Browser layout & Default save mode hidden).
+  // Settings controls (Appearance: Browser layout, EV/equity/range maps, Cards; unbuilt Vertical browsing hidden).
   add("l4-settings-controls", [this] {
     auto* s = app.settings_window();
     if (!s) return false;
     if (waited < 2) return false;
     const gs::app::Settings before = app.settings();
     auto& w = **s;
-    const bool layout_hidden = !w.get_show_layout_setting();
+    const bool layout_shown = w.get_show_layout_setting();
     const bool vertical_hidden = !w.get_show_vertical_browsing_setting();
     const auto names = w.get_save_mode_names();
     const bool modes = names->row_count() == 2 && std::string(*names->row_data(0)) == "Standard" &&
                        std::string(*names->row_data(1)) == "Full";
+    w.set_layout_index(2);  // Small
     w.set_heat_index(1);
     w.set_deck_index(before.appearance.four_colour_deck ? 0 : 1);
     w.set_save_mode_index(1);
     w.invoke_apply();
     const auto saved = gs::app::load_settings(app.model().paths().settings_file);
+    const bool layout_saved =
+        app.settings().appearance.browser_layout == gs::app::BrowserLayoutMode::kSmall &&
+        saved.appearance.browser_layout == gs::app::BrowserLayoutMode::kSmall;
     const bool heat = app.settings().appearance.heat_palette == gs::app::HeatScale::Palette::kRedGreen &&
                       saved.appearance.heat_palette == gs::app::HeatScale::Palette::kRedGreen;
     const bool deck = app.settings().appearance.four_colour_deck != before.appearance.four_colour_deck &&
                       saved.appearance.four_colour_deck != before.appearance.four_colour_deck;
     const bool save_mode = app.settings().files.default_save_mode == gs::api::SaveMode::kFull &&
                            saved.files.default_save_mode == gs::api::SaveMode::kFull;
-    record("l4-settings-controls", layout_hidden && vertical_hidden && modes && heat && deck && save_mode,
-           std::string("Appearance: browser layout ") + (layout_hidden ? "hidden" : "SHOWN") +
+    record("l4-settings-controls", layout_shown && layout_saved && vertical_hidden && modes && heat && deck && save_mode,
+           std::string("Appearance: browser layout ") + (layout_shown ? "shown" : "HIDDEN") +
+               (layout_saved ? " (Small stored)" : " (NOT stored)") +
                "; Shortcuts: vertical browsing " + (vertical_hidden ? "hidden" : "SHOWN") +
                "; EV, equity and range maps -> Red–green " + (heat ? "stored" : "NOT stored") + "; Cards -> " +
                (deck ? "the other deck, stored" : "NOT stored") + "; Files: " +
@@ -2385,12 +2390,12 @@ void Gate::build_steps() {
     win(C).set_size(slint::LogicalSize({1010.0f, 690.0f}));
     win(C).set_position(slint::LogicalPosition({70.0f, 90.0f}));
     C->command("view.tab.browser");
-    C->command("view.panel.combo");  // hide the combo tiles: restored too
     return true;
   });
   add("window-state-close", [this] {
     if (waited < 3) return false;
     c_frame = C->current_frame();
+    C->command("view.panel.combo");  // hide the combo tiles in the 1010x690 layout: restored on reopen
     C->command("file.close");
     return true;
   });
@@ -2661,6 +2666,8 @@ void Gate::build_steps() {
   add_u9_steps(h);
   // ---- U10: Runouts (Hotness), card-picker metric colouring, top-right boxes, Line Frequency Overlay, Runout Strip.
   add_u10_steps(h);
+  // ---- U8: Double Grid, persistent splitters, Small compact layout, Auto layout switching & Settings sync.
+  add_u8_steps(h);
 }
 
 }  // namespace

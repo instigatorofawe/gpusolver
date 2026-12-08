@@ -512,6 +512,9 @@ void add_u5_steps(const GateHooks& h) {
     app->app_command("window.doc:" + std::to_string(A->serial()), nullptr);
     app->app_command("window.doc:" + std::to_string(st->park1->serial()), nullptr);
     st->ok = st->ok && !st->park1->workspace()->parked() && st->park2->workspace()->parked();
+    // Both parking transitions are verified; restore budget before park1's async reload so a delayed
+    // macOS window-activation event on park2 cannot park A.
+    app->model().registry().set_budget_bytes(st->orig_budget);
     return true;
   }, 120);
 
