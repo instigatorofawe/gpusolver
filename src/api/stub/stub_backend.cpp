@@ -55,12 +55,43 @@ class StubBackend final : public session::SolveBackend {
     if (req.options.engine_json.find("\"_test_fail_oom\":true") != std::string::npos) throw std::bad_alloc();
     backend_ = req.options.engine_json.find("\"backend\":\"cpu\"") != std::string::npos ? "cpu" : "hybrid";
     spot_json_ = req.spot_json.empty() ? default_stub_spot_json() : req.spot_json;
+    // U5: Job::build_from_file sets "_resume_file" in engine_json; restore the saved iteration from its header.
+    const size_t rk = req.options.engine_json.find("\"_resume_file\":\"");
+    if (rk != std::string::npos) {
+      size_t p = rk + 16;
+      std::string rfile;
+      while (p < req.options.engine_json.size() && req.options.engine_json[p] != '"') {
+        if (req.options.engine_json[p] == '\\' && p + 1 < req.options.engine_json.size()) ++p;
+        rfile.push_back(req.options.engine_json[p++]);
+      }
+      std::ifstream in(rfile, std::ios::binary);
+      char magic[6]{};
+      uint32_t ver = 0;
+      uint64_t hlen = 0;
+      if (in.read(magic, 6) && in.read(reinterpret_cast<char*>(&ver), 4) &&
+          in.read(reinterpret_cast<char*>(&hlen), 8) && hlen < (16ull << 20)) {
+        std::string hdr(size_t(hlen), '\0');
+        if (in.read(hdr.data(), std::streamsize(hlen))) {
+          const size_t ik = hdr.find("\"iterations\":");
+          if (ik != std::string::npos) {
+            const long it = std::strtol(hdr.c_str() + ik + 13, nullptr, 10);
+            if (it > 0) {
+              iteration_ = uint32_t(it);
+              values_iteration_ = uint32_t(it);
+            }
+          }
+        }
+      }
+      log("Restored stub solver state at iteration " + std::to_string(iteration_));
+    }
   }
   std::string backend_name() const override { return backend_ + " (stub)"; }
   uint64_t memory_bytes() const override { return counts_.bytes; }
   Capabilities capabilities() const override {
     Capabilities c;
+    c.resumable = has_full_state_;
     c.save_modes = 1u << uint32_t(SaveMode::kStandard);
+    if (has_full_state_) c.save_modes |= 1u << uint32_t(SaveMode::kFull);
     return c;
   }
   std::string spot_json() const override { return spot_json_; }
@@ -174,15 +205,17 @@ class StubBackend final : public session::SolveBackend {
 
   SaveResult save(const std::string& file, SaveMode mode, const SaveContext& ctx) override {
     SaveResult r;
-    if (mode != SaveMode::kStandard) {
-      r.status = {Code::kUnsupported, "only Standard saves exist in v0.1", ""};
+    if (mode != SaveMode::kStandard && !(mode == SaveMode::kFull && has_full_state_)) {
+      r.status = {Code::kUnsupported, "Full save is unavailable for this solution", ""};
       return r;
     }
-    // The stub writes a header-only gs.sol/2 file (no sections): enough for probe_solution and recents. Its
-    // spot_key, when the spot checks, is the one a real file carries (the Store would compute it otherwise).
+    const char* mode_str = mode == SaveMode::kFull ? "full" : "standard";
+    // The stub writes a header-only gs.sol/2 file (no sections): enough for probe_solution, Store, recents, and
+    // Job::build_from_file resume in stub gate/e2e runs.
     const spot::SpotKeyResult key = spot::spot_key(spot_json_);
     const std::string key_member = key.status.ok() ? R"("spot_key":")" + key.spot_key + R"(",)" : std::string();
-    const std::string header = R"({"schema":"gs.sol/2","game":"hu_postflop","seats":2,"save_mode":"standard","solution_id":")" + ctx.solution_id +
+    const std::string header = R"({"schema":"gs.sol/2","game":"hu_postflop","seats":2,"save_mode":")" +
+                               std::string(mode_str) + R"(","solution_id":")" + ctx.solution_id +
                                R"(",)" + key_member + R"("stub":true,"spot":)" + spot_json_ + R"(,"provenance":)" + provenance_json() +
                                R"(,"sections":[]})";
     std::ofstream f(file, std::ios::binary);
@@ -207,9 +240,10 @@ class StubBackend final : public session::SolveBackend {
     return r;
   }
 
-  void set_loaded(uint32_t it) {
+  void set_loaded(uint32_t it, bool full) {
     iteration_ = it;
     values_iteration_ = it;
+    has_full_state_ = full;
   }
 
  private:
@@ -456,6 +490,7 @@ class StubBackend final : public session::SolveBackend {
   std::unique_ptr<StubGame> game_;
   StubCounts counts_;
   bool iso_ = true;
+  bool has_full_state_ = true;
   std::string backend_ = "hybrid", spot_json_;
   int32_t threads_ = 12;
   uint32_t iteration_ = 0, values_iteration_ = 0;
@@ -467,13 +502,14 @@ std::unique_ptr<session::SolveBackend> make_stub_backend(StubBackendOptions opts
   return std::make_unique<StubBackend>(opts);
 }
 
-std::unique_ptr<session::SolveBackend> make_loaded_stub_backend(const std::string& spot_json, uint32_t iteration) {
+std::unique_ptr<session::SolveBackend> make_loaded_stub_backend(const std::string& spot_json, uint32_t iteration,
+                                                                bool full) {
   auto b = std::make_unique<StubBackend>(StubBackendOptions{0, false});
   BuildRequest req;
   req.spot_json = spot_json;
   b->build(req, [](const std::string&) {}, [](const std::string&) {});
   b->set_performance(Performance::kBalanced, 0);
-  b->set_loaded(iteration);
+  b->set_loaded(iteration, full);
   return b;
 }
 

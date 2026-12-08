@@ -314,7 +314,10 @@ TEST(api_save_probe_open) {
   CHECK(r.status.ok());
   CHECK(r.bytes > 0);
   CHECK(r.solution_id.size() == 36);
-  CHECK(job->save(file, SaveMode::kFull).status.code == Code::kUnsupported);
+  CHECK(job->save(file, SaveMode::kNoRivers).status.code == Code::kUnsupported);
+  const std::string full_file = tmp_path("s_full.isol");
+  CHECK(job->save(full_file, SaveMode::kFull).status.ok());
+  std::remove(full_file.c_str());
   SolutionProbe pr = probe_solution(file);
   CHECK(pr.status.ok());
   CHECK(pr.header_json.find("gs.sol/2") != std::string::npos);

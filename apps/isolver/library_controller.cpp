@@ -53,9 +53,9 @@ std::string fmt_duration_short(double secs) {
 
 LibraryController::LibraryController(App& app)
     : app_(app),
-      model_([](gs::app::UiTask t) { slint::invoke_from_event_loop(std::move(t)); }) {
+      model_([](gs::app::UiTask t) { slint::invoke_from_event_loop(std::move(t)); }),
+      pending_root_(app_.model().library_root()) {
   model_.on_changed = [this] { apply(); };
-  model_.set_root(app_.model().library_root());
 }
 
 LibraryController::~LibraryController() {
@@ -63,17 +63,27 @@ LibraryController::~LibraryController() {
   model_.on_changed = nullptr;
 }
 
+void LibraryController::start() {
+  if (started_) return;
+  started_ = true;
+  model_.set_root(pending_root_);
+}
+
 void LibraryController::set_root(const fs::path& root) {
+  pending_root_ = root;
   selected_row_ = -1;
   selected_sol_id_.clear();
   selected_path_.clear();
   transient_status_.clear();
+  if (!started_) return;
   model_.set_root(root);
   if (win_) apply();
 }
 
 void LibraryController::on_solution_file_used(const fs::path& file) {
-  if (!file.empty()) model_.add_file(file);
+  if (file.empty()) return;
+  if (!started_) start();
+  model_.add_file(file);
 }
 
 void LibraryController::ensure_window() {
@@ -140,6 +150,7 @@ void LibraryController::bind_window() {
 }
 
 void LibraryController::show() {
+  start();
   ensure_window();
   if (!visible_) {
     if (app_.options().restore_state) {

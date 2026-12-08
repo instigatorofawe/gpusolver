@@ -244,6 +244,14 @@ void App::start() {
   });
   for (const auto& f : opt_.files) open_path(f);
   for (const auto& u : opt_.urls) open_url(u);
+  // Start the background Library Store scan once the main-thread event loop is running (macOS requires
+  // winit's EventLoop to be initialized on the main thread before any worker calls invoke_from_event_loop).
+  {
+    std::weak_ptr<bool> alive = alive_;
+    slint::Timer::single_shot(std::chrono::milliseconds(0), [this, alive] {
+      if (!alive.expired() && library_) library_->start();
+    });
+  }
   // Session restore (Settings ▸ Files ▸ reopen documents): only when nothing was asked for.
   if (opt_.files.empty() && opt_.urls.empty() && opt_.restore_state)
     for (const auto& f : model_.documents_to_reopen()) open_path(f);

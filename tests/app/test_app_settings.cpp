@@ -177,21 +177,22 @@ TEST(app_settings_schema_versions) {
                                          &err, &info);
   CHECK(info.newer);
   CHECK(n.data.units == Units::kBigBlinds);
-  // Out-of-range values fall back to their defaults.
+  // Out-of-range values fall back to their defaults; SaveMode::kFull is supported since U5 (unbuilt smaller modes clamp).
   const Settings bad = Settings::from_json(
-      R"({"schema":"isolver.settings/2","solver":{"threads":-3,"accuracy_pct":-1,"memory_warning":7},"files":{"autosave_interval_s":1,"default_save_mode":"full"},"appearance":{"four_colour_deck":"yes"}})");
+      R"({"schema":"isolver.settings/2","solver":{"threads":-3,"accuracy_pct":-1,"memory_warning":7},"files":{"autosave_interval_s":1,"default_save_mode":"no_rivers"},"appearance":{"four_colour_deck":"yes"}})");
   CHECK_EQ(bad.solver.threads, 0);
   CHECK_NEAR(bad.solver.accuracy_pct, 0.3, 1e-12);
   CHECK_NEAR(bad.solver.memory_warning, 0.7, 1e-12);
   CHECK_EQ(bad.files.autosave_interval_s, 30);
-  CHECK(bad.files.default_save_mode == gs::api::SaveMode::kStandard);  // v0.1: Standard only
+  CHECK(bad.files.default_save_mode == gs::api::SaveMode::kStandard);  // unbuilt mode clamps to Standard
   CHECK(bad.appearance.four_colour_deck);  // not a bool: the default (four colours since L2)
-  // v2 keys round-trip.
+  // v2 keys round-trip (including U5 default_save_mode = full).
   Settings v2;
   v2.appearance.four_colour_deck = false;
   v2.appearance.heat_palette = HeatScale::Palette::kRedGreen;
   v2.files.autosave_solution = true;
   v2.files.autosave_interval_s = 120;
+  v2.files.default_save_mode = gs::api::SaveMode::kFull;
   CHECK(Settings::from_json(v2.to_json()) == v2);
 }
 

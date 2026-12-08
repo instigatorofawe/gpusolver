@@ -26,6 +26,7 @@ class LibraryController {
   const gs::app::LibraryModel& model() const { return model_; }
   gs::api::Store* store() const { return model_.store(); }
 
+  void start();
   void set_root(const std::filesystem::path& root);
   void on_solution_file_used(const std::filesystem::path& file);
 
@@ -55,6 +56,8 @@ class LibraryController {
 
   App& app_;
   gs::app::LibraryModel model_;
+  std::filesystem::path pending_root_;
+  bool started_ = false;
   std::optional<slint::ComponentHandle<LibraryWindow>> win_;
   bool visible_ = false;
   int selected_row_ = -1;

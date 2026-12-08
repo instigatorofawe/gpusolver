@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 #include <system_error>
 
+#include "app/features.hpp"
 #include "app/file_io.hpp"
 #include "app/paths.hpp"
 
@@ -292,7 +293,8 @@ Settings Settings::from_json(const std::string& text, std::string* error, LoadIn
   if (!(s.solver.memory_warning > 0 && s.solver.memory_warning <= 1)) s.solver.memory_warning = def.solver.memory_warning;
   if (s.solver.backend.empty()) s.solver.backend = def.solver.backend;
   if (s.files.autosave_interval_s < 5) s.files.autosave_interval_s = def.files.autosave_interval_s;
-  if (s.files.default_save_mode != gs::api::SaveMode::kStandard)  // v0.1 saves Standard only (D33)
+  const bool full_ok = feature_available(Feature::kSaveFull) && s.files.default_save_mode == gs::api::SaveMode::kFull;
+  if (s.files.default_save_mode != gs::api::SaveMode::kStandard && !full_ok)
     s.files.default_save_mode = gs::api::SaveMode::kStandard;
   return s;
 }
