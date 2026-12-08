@@ -2,6 +2,7 @@
 # MC15b multi-flop sweep (docs/design/mc15b.md §4): one run per configuration, seed 1.
 #
 #   tools/mc15b/run_multiflop.sh [--gpu] BUILD_DIR OUT_DIR THREADS [K ...]      (default K: 1 4 16 64)
+#   tools/mc15b/run_multiflop.sh --paged [--gpu] BUILD_DIR OUT_DIR THREADS [K ...]   (default K: 64)
 #
 # The game: R2's narrow ranges (tests/data/pfs_ref/R2.pfsref) at S3's pot and stack (55 / 975), the lean tree
 # (flop 50%, turn and river 75%, no raises), the first K classes of pcs_multiflop's fixed flop order. Methods:
@@ -13,16 +14,20 @@
 # the hybrid (gfw, gpcs16, gpcs16x48, gpcsf) with the device memory split evenly over the K flops (8,000 MiB / K
 # each: every hybrid also needs device memory outside its budget, and 11,000 / K left nothing for the last
 # flops at K = 64; up to K = 16 every flop fits whole either way). A failed run is logged and the sweep goes on.
+# --paged (MC15b fix round) runs only "flops sampled, full width below" with one engine at a time
+# (pcs_multiflop --paged: built per draw, loaded from and saved to a host copy of each flop's arena; the
+# hybrid with its whole default device share for the drawn flop, no budget), training time 25K + 10 seconds.
 # Training time 4K + 10 seconds (full width needs about 2.2 K seconds to reach 0.1% pot on 8 cores of the development Mac).
 # Before each run the script waits until no compiler, test runner or other gpusolver binary runs and, on
 # Linux, until no other process uses the GPU (polling every 3 minutes, as run_gpu_ab.sh does).
 # Logs: OUT_DIR/K<k>_<label>.log, each starting with the load, the busiest processes and (Linux) nvidia-smi.
 set -euo pipefail
-gpu=0
+gpu=0 paged=0
+if [[ ${1:-} == --paged ]]; then paged=1; shift; fi
 if [[ ${1:-} == --gpu ]]; then gpu=1; shift; fi
 build=$1 out=$2 threads=$3
 shift 3
-ks=${*:-1 4 16 64}
+if ((paged)); then ks=${*:-64}; else ks=${*:-1 4 16 64}; fi
 bin=$build/bench/pcs_multiflop
 src=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$out"
@@ -50,12 +55,21 @@ run() {  # k label args...
       ps -Ao pcpu,comm -r | sed -n '2,6p'
     fi | sed 's/^/# /'
   } > "$log"
-  "$bin" --flops "$k" --label "$label" "${common[@]}" --seconds $((4 * k + 10)) "$@" >> "$log" 2>&1 ||
+  local secs=$((4 * k + 10))
+  ((paged)) && secs=$((25 * k + 10))
+  "$bin" --flops "$k" --label "$label" "${common[@]}" --seconds "$secs" "$@" >> "$log" 2>&1 ||
     echo "# failed: exit $?" >> "$log"
   echo "# end $(date '+%Y-%m-%dT%H:%M:%S') $(uptime)" >> "$log"
   grep '^RESULT' "$log"
 }
 
+if ((paged)); then
+  for k in $ks; do
+    run "$k" pcsf_paged --method pcs --flop-cards 1 --paged
+    ((gpu)) && run "$k" gpcsf_paged --method pcs --flop-cards 1 --paged --backend hybrid
+  done
+  exit 0
+fi
 for k in $ks; do
   run "$k" fw --method fw
   run "$k" pcs16 --method pcs --flop-cards 1 --turn-cards 16 --river-cards 16
