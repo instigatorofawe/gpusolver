@@ -103,7 +103,11 @@ GridOptions BrowserModel::grid_options() const {
   return o;
 }
 
-uint32_t BrowserModel::query_fields() const { return fields_for(view_.mode, extra_fields_ | filter_->fields()); }
+uint32_t BrowserModel::query_fields() const {
+  uint32_t extra = extra_fields_ | filter_->fields();
+  if (view_.line_freq_overlay) extra |= gs::api::kLineFreq;
+  return fields_for(view_.mode, extra);
+}
 
 void BrowserModel::compile_filter() {
   filter_ = std::make_shared<HandFilter>(HandFilter::compile(view_.filter, custom_));

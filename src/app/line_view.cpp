@@ -5,6 +5,7 @@
 #include "app/cards.hpp"
 #include "app/hand_math.hpp"
 #include "app/pk_cards.hpp"
+#include "app/runouts_model.hpp"
 
 namespace gs::app {
 
@@ -134,8 +135,11 @@ std::vector<LineBox> build_line(const gs::api::NodeHeaderVec& line, const LineOp
     b.path = h.path;
     b.pio_id = h.pio_id.empty() ? pio_node_id(h.path) : h.pio_id;
     b.current = i + 1 == line.size();
+    b.line_freq = h.line_freq;
+    b.line_freq_text = format_line_freq(h.line_freq);
     const std::string pot = o.format.amount(double(h.pot), double(h.pot));
     b.help = b.pio_id + "  ·  pot " + pot + "  ·  stacks " + stacks_text(h, o.seats, o.format);
+    if (!b.line_freq_text.empty()) b.help += "  ·  line " + b.line_freq_text;
     switch (h.kind) {
       case NodeKind::kDecision: {
         b.kind = LineBox::Kind::kDecision;

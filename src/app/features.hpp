@@ -87,8 +87,8 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     {Feature::kTreeEditor, "u9.tree_editor", "U9", true},
 
     // U10: Runouts and line frequency overlay
-    {Feature::kRunouts, "u10.runouts", "U10", false},
-    {Feature::kLineFreqOverlay, "u10.line_freq_overlay", "U10", false},
+    {Feature::kRunouts, "u10.runouts", "U10", true},
+    {Feature::kLineFreqOverlay, "u10.line_freq_overlay", "U10", true},
 
     // U11: Node locking
     {Feature::kNodeLocking, "u11.node_locking", "U11", false},

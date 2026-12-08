@@ -617,6 +617,10 @@ bool Workspace::supports_tree_editing() const {
   return false;
 }
 
+bool Workspace::supports_runouts() const {
+  return browser_ && browser_->source() && browser_->source()->capabilities().runouts;
+}
+
 gs::api::EngineOptions Workspace::engine_options() const {
   gs::api::EngineOptions o = document_.doc().engine_options(settings_.engine_options());
   o.perf = perf_;

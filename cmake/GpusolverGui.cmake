@@ -74,6 +74,7 @@ add_library(gpusolver_app STATIC
   src/app/filter_set.cpp src/app/range_explorer.cpp src/app/range_graph.cpp src/app/node_export.cpp  # U7
   src/app/deep_link.cpp src/app/library_model.cpp src/app/solver_registry.cpp  # U5
   src/app/tree_editor_model.cpp  # U9: Tree Editor
+  src/app/runouts_model.cpp      # U10: Runouts and line frequency overlay
   src/app/workspace.cpp)
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -108,6 +109,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_filter_set.cpp tests/app/test_app_range_explorer.cpp  # U7
     tests/app/test_app_u5.cpp  # U5: Save Full, Continue, LibraryModel, DeepLinkRouter, SolverRegistry
     tests/app/test_app_tree_editor.cpp  # U9: Tree Editor
+    tests/app/test_app_runouts.cpp      # U10: Runouts
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)

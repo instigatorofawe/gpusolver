@@ -69,6 +69,8 @@ std::string ViewState::encode() const {
     for (const uint8_t m : filter.suits) p += (p.empty() ? "" : ",") + std::to_string(int(m));
     s += "&suits=" + p;
   }
+  if (line_freq_overlay) s += "&lfo=1";
+  if (runout_strip) s += "&rstrip=1";
   for (const auto& [k, v] : extra) s += "&" + k + "=" + v;
   return s;
 }
@@ -125,6 +127,10 @@ ViewState ViewState::decode(std::string_view q) {
         rest = c == std::string_view::npos ? std::string_view{} : rest.substr(c + 1);
       }
       while (!v.filter.suits.empty() && v.filter.suits.back() == 0) v.filter.suits.pop_back();
+    } else if (key == "lfo") {
+      v.line_freq_overlay = (val == "1" || val == "true");
+    } else if (key == "rstrip") {
+      v.runout_strip = (val == "1" || val == "true");
     } else {
       v.extra.emplace_back(std::string(key), std::string(val));
     }

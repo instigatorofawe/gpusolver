@@ -57,6 +57,8 @@ struct LineBox {
   std::string card;             // chance: the card dealt on this line ("8d"), "" when none yet
   int card_index = -1;          // chance: that card (cards.hpp numbering), -1 when none yet
   std::string solved_as;        // chance: the isomorphic card it was solved as ("8c"), "" when the same
+  double line_freq = -1.0;      // U10 (E9 kLineFreq): cumulative probability from root in [0, 1], -1 = absent
+  std::string line_freq_text;   // formatted line_freq ("34.2%"), "" when not computed
   bool isomorphic() const { return !solved_as.empty(); }  // "~" in the line view (gui.md §2.5)
 };
 

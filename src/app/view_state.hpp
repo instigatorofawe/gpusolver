@@ -38,6 +38,8 @@ struct ViewState {
   Units units = Units::kChips;
   FilterSet filter;  // U7: the Range Explorer's picks, a typed expression and the suit rows
   std::vector<std::pair<std::string, std::string>> extra;  // unknown keys, in order
+  bool line_freq_overlay = false;  // U10: View ▸ Line Frequency Overlay
+  bool runout_strip = false;       // U10: View ▸ Runout Strip
   bool operator==(const ViewState&) const = default;
 
   std::string encode() const;
