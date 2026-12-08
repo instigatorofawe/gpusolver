@@ -88,16 +88,19 @@ std::string seed_real_library_solutions(const fs::path& full_file, const fs::pat
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   if (job.state() != gs::api::JobState::kReady) return {};
-  gs::api::Targets t;
-  t.target_metric = 0;
-  t.max_iterations = 24;
-  if (!job.go(t).ok()) return {};
-  while (job.state() != gs::api::JobState::kFinished && job.state() != gs::api::JobState::kFailed &&
-         std::chrono::steady_clock::now() < deadline) {
-    job.poll();
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  // Run 4 short bursts (total ~5 ms on CPU) so provenance.trace records multiple convergence points for the Sparkline.
+  for (uint32_t cap : {10u, 20u, 35u, 50u}) {
+    gs::api::Targets t;
+    t.target_metric = 0;
+    t.max_iterations = cap;
+    if (!job.go(t).ok()) return {};
+    while ((job.state() != gs::api::JobState::kFinished || job.progress().iteration < cap) &&
+           job.state() != gs::api::JobState::kFailed && std::chrono::steady_clock::now() < deadline) {
+      job.poll();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (job.state() != gs::api::JobState::kFinished) return {};
   }
-  if (job.state() != gs::api::JobState::kFinished) return {};
   auto sol = job.solution();
   if (!sol) return {};
   const auto r1 = sol->save(full_file.string(), gs::api::SaveMode::kFull);
@@ -114,6 +117,7 @@ void add_u5_steps(const GateHooks& h) {
     Document* browse_doc = nullptr;
     Document* park1 = nullptr;
     Document* park2 = nullptr;
+    Document* solve2 = nullptr;
     Document* link_doc = nullptr;
     Document* solve_link_doc = nullptr;
     size_t docs_before = 0;
@@ -322,11 +326,18 @@ void add_u5_steps(const GateHooks& h) {
     auto* lib = app->library();
     auto* lw = app->library_window();
     if (!lib || !lw || !lib->model().idle() || st->h.waited() < 3) return false;
-    const bool has_group =
-        std::any_of(lib->model().rows().begin(), lib->model().rows().end(),
-                    [](const gs::app::LibraryRow& r) { return r.kind == gs::app::LibraryRow::Kind::kGroupHeader; });
+    bool has_group = false;
+    bool group_has_subtitle = false;
+    for (const auto& r : lib->model().rows()) {
+      if (r.kind == gs::app::LibraryRow::Kind::kGroupHeader) {
+        has_group = true;
+        group_has_subtitle = r.subtitle.find("solutions") != std::string::npos;
+      }
+    }
     const bool has_tags = std::string((**lw).get_inspector_tags()).find("u5-gate") != std::string::npos;
-    st->ok = lib->model().total_solutions() >= 2 && has_group && has_tags && (**lw).get_inspector_resumable();
+    const bool has_spark = (**lw).get_inspector_has_spark();
+    st->ok = lib->model().total_solutions() >= 2 && has_group && group_has_subtitle && has_tags && has_spark &&
+             (**lw).get_inspector_resumable();
     st->h.shot((**lw).window(), "u5_library_light.png");
     auto s = app->settings();
     s.appearance.theme = gs::app::UiTheme::kDark;
@@ -490,14 +501,16 @@ void add_u5_steps(const GateHooks& h) {
     app->note_activated(*st->park1);
     app->note_activated(*A);
     app->note_activated(*st->park2);
-    // Budget fits A + one browse window, NOT A + two browse windows -> focusing park2 parks park1 (oldest)!
+    // Budget fits A + one browse window, NOT A + two browse windows -> focusing park2 via Window menu parks park1!
     app->model().registry().set_budget_bytes(bA + b2 + 1);
-    app->note_activated(*st->park2);
+    app->app_command("window.doc:" + std::to_string(st->park2->serial()), nullptr);
+    const std::string parked_phase(st->park1->window()->global<BrowserNav>().get_open_phase());
     st->ok = st->park1->workspace()->parked() && st->park1->workspace()->arena_bytes() == 0 &&
+             parked_phase.find("Parked to save memory") != std::string::npos &&
              !st->park2->workspace()->parked() && !A->workspace()->parked();
-    // Touch A so park2 is now oldest, then focus park1 -> unparks park1 and parks park2!
-    app->model().registry().note_activated(A->workspace());
-    app->note_activated(*st->park1);
+    // Touch A so park2 is now oldest, then focus park1 via Window menu (B3) -> unparks park1 and parks park2!
+    app->app_command("window.doc:" + std::to_string(A->serial()), nullptr);
+    app->app_command("window.doc:" + std::to_string(st->park1->serial()), nullptr);
     st->ok = st->ok && !st->park1->workspace()->parked() && st->park2->workspace()->parked();
     return true;
   }, 120);
@@ -506,12 +519,78 @@ void add_u5_steps(const GateHooks& h) {
     if (!st->park1 || !st->park1->workspace()) return true;
     if (st->park1->workspace()->loader().busy() || !st->park1->has_source()) return false;
     st->h.record("u5-parking", st->ok && st->park1->has_source(),
-                 "SolverRegistry parked oldest unfocused browse window under budget, then unparked and reloaded on focus");
+                 "SolverRegistry parked oldest unfocused browse window (parked OpenSolutionPanel shown), "
+                 "then unparked and reloaded via window.doc: focus");
     app->model().registry().set_budget_bytes(st->orig_budget);
     if (st->park2) st->park2->close_now();
     if (st->park1) st->park1->close_now();
     st->park1 = st->park2 = nullptr;
-    app->note_activated(*A);
+    app->app_command("window.doc:" + std::to_string(A->serial()), nullptr);
+    return true;
+  }, 120);
+
+  // ---- 5. One-solving-job confirmation dialog (m3 + n4) ------------------------------------------------
+  add("u5-one-job-setup", [app, A, st] {
+    st->solve2 = app->new_spot();
+    if (!st->solve2 || !st->solve2->workspace()) return true;
+    st->solve2->command("tree.build");
+    // Give A plenty of iterations so it stays Running while we trigger Go in solve2.
+    A->workspace()->document().update("Long Cap", [&](gs::app::SpotDocument& d) {
+      gs::api::Targets t;
+      t.target_metric = 0;
+      t.max_iterations = A->job().progress().iteration + 500000;
+      d.targets = t;
+    });
+    return true;
+  }, 120);
+
+  add("u5-one-job-trigger", [A, st] {
+    if (!st->solve2 || !st->solve2->workspace()) return true;
+    if (st->solve2->job().state() != gs::api::JobState::kReady) return false;
+    if (A->job().state() != gs::api::JobState::kRunning) {
+      A->command("solver.go");
+      return false;
+    }
+    // Ask solve2 to Go while A is running -> confirmation dialog must appear.
+    st->solve2->command("solver.go");
+    return true;
+  }, 120);
+
+  add("u5-one-job-cancel-then-accept", [app, A, st] {
+    if (!app->confirm_open()) return false;
+    // Cancel leaves A running and solve2 ready.
+    app->answer_confirm(DialogChoice::kCancel);
+    st->ok = A->job().is_solving() && st->solve2->job().state() == gs::api::JobState::kReady;
+    // Trigger again and accept "Stop Other and Go" -> waits for A to stop before starting solve2.
+    st->solve2->workspace()->document().update("Short Cap", [](gs::app::SpotDocument& d) {
+      gs::api::Targets t;
+      t.target_metric = 0;
+      t.max_iterations = 8;
+      d.targets = t;
+    });
+    st->solve2->command("solver.go");
+    return true;
+  }, 120);
+
+  add("u5-one-job-accept", [app, st] {
+    if (!app->confirm_open()) return false;
+    app->answer_confirm(DialogChoice::kAccept);
+    return true;
+  }, 120);
+
+  add("u5-one-job-verify", [app, A, st] {
+    if (!st->solve2 || !st->solve2->workspace()) return true;
+    const bool s2_done = st->solve2->job().state() == gs::api::JobState::kFinished ||
+                         st->solve2->job().state() == gs::api::JobState::kRunning;
+    if (!s2_done || A->job().is_solving()) return false;
+    const bool ok = st->ok && !A->job().is_solving() &&
+                    (st->solve2->job().state() == gs::api::JobState::kFinished ||
+                     st->solve2->job().state() == gs::api::JobState::kRunning);
+    st->h.record("u5-one-solving-job", ok,
+                 "One-solving-job prompt: Cancel kept first solve running; Accept stopped first before starting second");
+    st->solve2->close_now();
+    st->solve2 = nullptr;
+    app->app_command("window.doc:" + std::to_string(A->serial()), nullptr);
     return true;
   }, 120);
 }

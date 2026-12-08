@@ -2,10 +2,12 @@
 // DeepLinkRouter (isolver://open & isolver://solve, SolutionID resolution surviving moved library folder),
 // Favorites (node + spot + rename/remove), LibraryModel (Store, search, grouping, tags, spots without
 // solution, old-version "Made by an older version" listing), and SolverRegistry (one-solving-job + parking).
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <thread>
 
 #include "app/app_model.hpp"
 #include "app/deep_link.hpp"
@@ -257,6 +259,38 @@ TEST(app_u5_deep_links_and_favorites_survive_moved_library) {
   const RouteResult rr2 = router.route_url(link);
   CHECK(rr2.status.ok() && rr2.workspace == rr.workspace && !rr2.opened_new_window);
 
+  // M4: routing a deep link with path="X" and view=EV to a PARKED window previously at "-" preserves path & view!
+  rr.workspace->browser().go_to("-");
+  CHECK(wait_workspace(*rr.workspace, ui,
+                       [&] { return rr.workspace->browser().path() == "-" && !rr.workspace->browser().loading(); }));
+  CHECK(rr.workspace->park(tmp / "park_cache").ok());
+  CHECK(rr.workspace->parked());
+  ViewState ev_view;
+  ev_view.tab = Tab::kBrowser;
+  ev_view.mode = ViewMode::kEv;
+  const std::string ev_link = format_open_link(fav.solution_id, orig_file.string(), "X", ev_view);
+  const RouteResult rr_parked = router.route_url(ev_link);
+  CHECK(rr_parked.status.ok() && rr_parked.workspace == rr.workspace && !rr_parked.opened_new_window);
+  CHECK(rr.workspace->unpark().ok());
+  CHECK(wait_workspace(*rr.workspace, ui,
+                       [&] { return rr.workspace->loader().phase() == SolutionLoader::Phase::kOpen &&
+                                    rr.workspace->browser().snapshot() != nullptr &&
+                                    !rr.workspace->browser().loading(); }));
+  CHECK(rr.workspace->browser().path() == "X");
+  CHECK(rr.workspace->browser().view().mode == ViewMode::kEv);
+
+  // M5(3): allow_rescan=false reports needs_rescan without blocking; off-thread helper resolves moved library.
+  app.close_window(rr.workspace);
+  const fs::path lib3 = tmp / "lib_moved_again";
+  fs::rename(lib2, lib3);
+  s.files.library_root = lib3.string();
+  app.update_settings(s);
+  const RouteResult r_fast = router.route_url(link, /*allow_rescan=*/false);
+  CHECK(r_fast.needs_rescan && r_fast.workspace == nullptr);
+  const auto off_resolved = DeepLinkRouter::resolve_solution_file_off_thread(fav.solution_id, orig_file.string(),
+                                                                             lib3, nullptr);
+  CHECK(off_resolved.has_value() && off_resolved->filename() == "fav_test.isol");
+
   // Routing isolver://solve opens a new Spot window on Tab::kTree.
   const RouteResult rs = router.route_url(solve_url);
   CHECK(rs.status.ok() && rs.workspace != nullptr && rs.opened_new_window);
@@ -283,7 +317,9 @@ TEST(app_u5_library_model_store_and_legacy_files) {
   s.files.library_root = lib_root.string();
   app.update_settings(s);
 
-  Workspace* w = app.new_window(small_river_spot());
+  SpotDocument river_spot = small_river_spot();
+  river_spot.targets->max_iterations = 48;  // enough iterations to record multiple provenance.trace points
+  Workspace* w = app.new_window(river_spot);
   CHECK(w->perform("tree.build").ok());
   CHECK(wait_workspace(*w, ui, [&] { return w->job().state() == api::JobState::kReady; }));
   CHECK(w->perform("solver.go").ok());
@@ -306,9 +342,11 @@ TEST(app_u5_library_model_store_and_legacy_files) {
   unsolved.name = "UnsolvedFlop";
   CHECK(save_spot_document(unsolved, lib_root / "Trees" / "UnsolvedFlop.ispot").ok());
 
-  // Legacy gs.sol/1 and gs.spotdoc/1 files (MC0b open question -> listed as "Made by an older version").
+  // Legacy gs.sol/1 and gs.spotdoc/1 files (MC0b open question -> listed as "Made by an older version"),
+  // plus a non-legacy corrupt .isol to verify Older Version badge/list alignment (m5).
   write_legacy_gsol_v1(lib_root / "Solutions" / "old_v1_solve.isol");
   write_legacy_spot_v1(lib_root / "Trees" / "old_v1_spot.ispot");
+  write_file_atomic(lib_root / "Solutions" / "corrupt_nonlegacy.isol", "NOT_A_GSSOL_FILE");
 
   LibraryModel lib(ui.poster());
   lib.set_root(lib_root);
@@ -332,11 +370,15 @@ TEST(app_u5_library_model_store_and_legacy_files) {
   CHECK_EQ(sol_rows, 2);
   CHECK_EQ(legacy_rows, 2);
 
-  // Grouping by spot groups the two solutions sharing the same spot_key.
+  // Grouping by spot groups the two solutions sharing the same spot_key and populates header subtitle (m1).
   lib.set_group_by_spot(true);
   int headers = 0;
-  for (const auto& row : lib.rows())
-    if (row.kind == LibraryRow::Kind::kGroupHeader) ++headers;
+  for (const auto& row : lib.rows()) {
+    if (row.kind == LibraryRow::Kind::kGroupHeader) {
+      ++headers;
+      CHECK(row.subtitle.find("2 solutions") != std::string::npos);
+    }
+  }
   CHECK_EQ(headers, 1);
 
   // Tags: set tags on full_id, verify tags list and tag filtering.
@@ -359,14 +401,23 @@ TEST(app_u5_library_model_store_and_legacy_files) {
   lib.set_search("");
   CHECK(wait_library(lib, ui, [&] { return !lib.loading() && lib.search_error().empty(); }));
 
-  // Load detail: spot, provenance, seats.
+  // Load detail: spot, provenance, seats, and M2 convergence trace (seconds, exploitability_pct).
   lib.load_detail(full_id);
   CHECK(wait_library(lib, ui, [&] { return lib.detail().has_value(); }));
   CHECK(!lib.detail()->spot_json.empty());
   CHECK(!lib.detail()->provenance_json.empty());
   CHECK_EQ(lib.detail()->record.seats.size(), size_t(2));
+  CHECK(!lib.detail()->trace.empty());
+  for (const auto& [tx, ty] : lib.detail()->trace) {
+    CHECK(std::isfinite(tx) && tx >= 0.0f);
+    CHECK(std::isfinite(ty) && ty > 0.0f);
+  }
+  if (lib.detail()->record.exploitability_pct) {
+    const double last_y = lib.detail()->trace.back().second;
+    CHECK(std::abs(last_y - *lib.detail()->record.exploitability_pct) < 1.0);
+  }
 
-  // Older version section lists the two legacy files.
+  // Older version section lists ONLY the two legacy files (aligned with legacy_count(), excluding corrupt file: m5).
   lib.set_section(LibrarySection::kOlderVersion);
   CHECK_EQ(lib.rows().size(), size_t(2));
   for (const auto& r : lib.rows()) CHECK(r.badge == "Made by an older version");
@@ -416,24 +467,118 @@ TEST(app_u5_solver_registry_parking) {
   CHECK(wait_workspace(*w2, ui, [&] { return w2->job().state() == api::JobState::kFinished; }));
   CHECK(w2->arena_bytes() > 0);
 
-  // Lower budget to 1.5x one arena: activating w2 parks the oldest unfocused window (w1)!
+  // Lower budget to 1.5x one arena: activating w2 parks the oldest unfocused window (w1) asynchronously (M5)!
   const uint64_t one = w2->arena_bytes();
   app.registry().set_budget_bytes(one + one / 2);
   std::vector<Workspace*> parked;
   CHECK(app.registry().activate(w2, &parked).ok());
   CHECK_EQ(parked.size(), size_t(1));
   CHECK(parked[0] == w1);
-  CHECK(w1->parked());
+  CHECK(w1->parking() || w1->parked());
+  CHECK(wait_workspace(*w1, ui, [&] { return w1->parked(); }));
   CHECK_EQ(w1->arena_bytes(), uint64_t(0));
   CHECK(!w2->parked());
+  // M1: unsaved live solve keeps its close guard even while parked!
+  CHECK(w1->close_prompt().has_value());
 
-  // Focusing w1 again automatically unparks w1 (reloads from cache) and parks w2!
+  // Focusing w1 again automatically unparks w1 (reloads from cache) and starts parking w2!
   parked.clear();
   CHECK(app.registry().activate(w1, &parked).ok());
   CHECK(!w1->parked());
-  CHECK(w2->parked());
+  CHECK(w2->parking() || w2->parked());
+  CHECK(wait_workspace(*w2, ui, [&] { return w2->parked(); }));
   CHECK(wait_workspace(*w1, ui,
                        [&] { return w1->loader().phase() == SolutionLoader::Phase::kOpen &&
                                     w1->browser().snapshot() != nullptr; }));
   CHECK(w1->browser().source() != nullptr);
+  // M1: reloaded parked live window remains parkable, savable, and guarded on close!
+  CHECK(w1->parked_reloaded());
+  CHECK(w1->can_park());
+  CHECK(w1->can("file.save_solution"));
+  CHECK(w1->close_prompt().has_value());
+
+  // M1: re-parking a reloaded live window a second time reuses its cache synchronously!
+  parked.clear();
+  CHECK(app.registry().activate(w2, &parked).ok());
+  CHECK(w1->parked());
+  CHECK_EQ(w1->arena_bytes(), uint64_t(0));
+  CHECK(w1->close_prompt().has_value());
+  CHECK(wait_workspace(*w2, ui, [&] { return w2->loader().phase() == SolutionLoader::Phase::kOpen; }));
+
+  // M1: unpark w1 again and save its reloaded solution -> clears unsaved close guard!
+  CHECK(app.registry().activate(w1, &parked).ok());
+  CHECK(wait_workspace(*w1, ui, [&] { return w1->parked_reloaded() && w1->browser().source() != nullptr; }));
+  const fs::path saved_parked = tmp / "lib" / "Solutions" / "saved_from_parked.isol";
+  CHECK(w1->perform_save_solution(api::SaveMode::kStandard).kind == Outcome::Kind::kNeedsPath);
+  CHECK(w1->save_to(saved_parked).ok());
+  CHECK(wait_workspace(*w1, ui, [&] { return !w1->saving_solution() && fs::exists(saved_parked); }));
+  CHECK(!w1->close_prompt().has_value());
+}
+
+TEST(app_u5_loader_unload_and_continue_file_and_overwrite_std) {
+  test::TempDir tmp("u5_regressions");
+  ManualPoster ui;
+  AppPaths paths = AppPaths::under(tmp / "cfg");
+  AppModel app(paths, ui.poster(), "hu_postflop");
+  app.load();
+  Settings s = app.settings().current();
+  s.files.library_root = (tmp / "lib").string();
+  app.update_settings(s);
+
+  // Produce a real Full river solve (board QsJh2h8d3c, NOT the default flop).
+  Workspace* w = app.new_window(small_river_spot());
+  CHECK(w->perform("tree.build").ok());
+  CHECK(wait_workspace(*w, ui, [&] { return w->job().state() == api::JobState::kReady; }));
+  CHECK(w->perform("solver.go").ok());
+  CHECK(wait_workspace(*w, ui, [&] { return w->job().state() == api::JobState::kFinished; }));
+  const fs::path river_full = tmp / "lib" / "Solutions" / "river_full.isol";
+  CHECK(w->perform_save_solution(api::SaveMode::kFull).kind == Outcome::Kind::kNeedsPath);
+  CHECK(w->save_to(river_full).ok());
+  CHECK(wait_workspace(*w, ui, [&] { return !w->saving_solution() && fs::exists(river_full); }));
+  app.close_window(w);
+
+  // B1: SolutionLoader::unload() after worker thread has already finished (before poll()) must not UAF mutex.
+  {
+    SolutionLoader loader;
+    CHECK(loader.start(river_full).ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));  // probe thread finishes before poll()
+    loader.unload();
+    CHECK(loader.phase() == SolutionLoader::Phase::kIdle);
+    CHECK(loader.solution() == nullptr);
+
+    // Also test unloading after open thread finishes before poll().
+    CHECK(loader.start(river_full).ok());
+    CHECK(test::wait_until(5, [&] {
+      loader.poll();
+      return loader.phase() == SolutionLoader::Phase::kOpening;
+    }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));  // open thread finishes before poll()
+    loader.unload();
+    CHECK(loader.phase() == SolutionLoader::Phase::kIdle);
+    CHECK(loader.solution() == nullptr);
+  }
+
+  // B2: AppModel::continue_solution_file(river_full) must populate Tab 1 with the file's river spot (QsJh2h8d3c).
+  api::Status st;
+  Workspace* cont = app.continue_solution_file(river_full, &st);
+  CHECK(cont != nullptr && st.ok());
+  CHECK(wait_workspace(*cont, ui, [&] { return cont->job().state() == api::JobState::kReady; }));
+  CHECK(cont->document().doc().spot_json.find("QsJh2h8d3c") != std::string::npos);
+  CHECK_EQ(cont->job().progress().iteration, 8u);
+  app.close_window(cont);
+
+  // M3: Saving As Standard over the SAME opened Full .isol drops resumability and updates solution_id().
+  Workspace* b = app.open(river_full);
+  CHECK(b != nullptr && b->browse_mode());
+  CHECK(wait_workspace(*b, ui, [&] { return b->loader().phase() == SolutionLoader::Phase::kOpen; }));
+  CHECK(b->can_continue_solution());
+  const std::string old_id = b->solution_id();
+  CHECK(!old_id.empty());
+  CHECK(b->perform_save_solution(api::SaveMode::kStandard).kind == Outcome::Kind::kNeedsPath);
+  CHECK(b->save_to(river_full).ok());
+  CHECK(wait_workspace(*b, ui, [&] { return !b->loader().saving() && !b->can_continue_solution(); }));
+  CHECK(!b->can_continue_solution());
+  CHECK(browse_banner(b->loader()).find("Full, resumable") == std::string::npos);
+  CHECK(!b->solution_id().empty());
+  CHECK(b->solution_id() != old_id);
 }
