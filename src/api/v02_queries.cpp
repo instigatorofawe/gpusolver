@@ -259,15 +259,18 @@ TreeOutline compose_outline(session::SolveBackend& b, const std::string& from_pa
     return out;
   }
   out.from_path = templ;
-  // Pre-order walk; `emit` returns false to cut the subtree.
-  std::function<void(const std::string&, const std::string&, int32_t, int32_t, int32_t,
-                     const std::function<bool(OutlineNode&&)>&)>
+  // Pre-order walk; `emit` returns false to cut the subtree. A chance node's dealt child may not exist: a
+  // flop root of a preflop solution without postflop (mccfr.md §7: navigating past it answers kNotFound) is a
+  // leaf of the outline (child_count 0). `walk` returns false only for such an absent child.
+  std::function<bool(const std::string&, const std::string&, int32_t, int32_t, int32_t, bool,
+                      const std::function<bool(OutlineNode&&)>&)>
       walk = [&](const std::string& path, const std::string& tpath, int32_t d, int32_t parent, int32_t index,
-                 const std::function<bool(OutlineNode&&)>& emit) {
+                 bool dealt, const std::function<bool(OutlineNode&&)>& emit) -> bool {
         const NavResult n = b.navigate(reach_query(path));
         if (!n.status.ok()) {
+          if (dealt && n.status.code == Code::kNotFound) return false;
           out.status = n.status;
-          return;
+          return true;
         }
         const NodeHeader& h = n.node.header;
         OutlineNode o;
@@ -284,19 +287,24 @@ TreeOutline compose_outline(session::SolveBackend& b, const std::string& from_pa
         o.committed = h.committed;
         o.child_count = h.kind == NodeKind::kDecision ? int32_t(h.actions.size()) : h.kind == NodeKind::kChance ? 1 : 0;
         const int32_t self = int32_t(out.nodes.size());
-        if (!emit(std::move(o))) return;
+        if (!emit(std::move(o))) return true;
         if (h.kind == NodeKind::kDecision) {
           for (size_t a = 0; a < h.actions.size(); ++a)
-            walk(child(path, h.actions[a].token), child(tpath, h.actions[a].token), d + 1, self, int32_t(a), emit);
+            walk(child(path, h.actions[a].token), child(tpath, h.actions[a].token), d + 1, self, int32_t(a),
+                 false, emit);
         } else if (h.kind == NodeKind::kChance) {
           const int c = first_dealt(path);
-          if (c >= 0) walk(child(path, "D" + card_name(c)), child(tpath, "D*"), d + 1, self, 0, emit);
+          const bool has_child =
+              c >= 0 && walk(child(path, "D" + card_name(c)), child(tpath, "D*"), d + 1, self, 0, true, emit);
+          if (!has_child && self < int32_t(out.nodes.size()) && out.nodes[size_t(self)].path == tpath)
+            out.nodes[size_t(self)].child_count = 0;
         }
+        return true;
       };
   int64_t total = 0;
-  walk("-", "-", 0, -1, -1, [&](OutlineNode&&) { return ++total < int64_t(1) << 40; });
+  walk("-", "-", 0, -1, -1, false, [&](OutlineNode&&) { return ++total < int64_t(1) << 40; });
   out.total_nodes = total;
-  walk(concrete, templ, 0, -1, -1, [&](OutlineNode&& o) {
+  walk(concrete, templ, 0, -1, -1, false, [&](OutlineNode&& o) {
     if (depth >= 0 && o.depth > depth) return false;
     if (int32_t(out.nodes.size()) >= kOutlineMaxNodes) {
       out.truncated = true;

@@ -1,7 +1,9 @@
 // isolver chart: preflop charts (13 x 13 grids, CSV or JSON) from a solution of a preflop engine (gs.sol/2,
 // game nlhe_preflop: nlhe_mccfr, pushfold_exact) or from an exact push/fold reference (.pfref, which the
-// facade opens like a solution). Public facade only: the outline lists the decision nodes, navigate() gives
-// each node's strategy per combo (the same for every combo of a hand class).
+// facade opens like a solution). Public facade only: navigate() from the root down the actions gives each
+// decision node's strategy per combo (the same for every combo of a hand class) and its range action
+// frequencies; flop roots and terminals end the walk (no outline: a full-depth outline is capped and would
+// descend into postflop).
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -20,14 +22,15 @@ const char* const kHelp =
     "\n"
     "Prints the preflop strategy of a solution as charts: one 13 x 13 grid per decision node and action\n"
     "(pairs on the diagonal, suited above, offsuit below; percent of the hand class taking the action, '.'\n"
-    "below 0.5 %). FILE is a gs.sol/2 file of a preflop engine (nlhe_mccfr, pushfold_exact) or an exact\n"
-    "push/fold reference (.pfref).\n"
+    "below 0.5 %). The range percentage is the share of the actor's range at that node (its starting range\n"
+    "weights times its own earlier actions) taking the action. FILE is a gs.sol/2 file of a preflop engine\n"
+    "(nlhe_mccfr, pushfold_exact) or an exact push/fold reference (.pfref).\n"
     "\n"
     "Options:\n"
     "  --path P            only this decision node (canonical path, e.g. '-' or 'F/F/A900'); default: all\n"
     "  --all-actions       charts for the fold action too (default: every action but fold)\n"
     "  --format F          text (default), csv (one row per node and action: position, path, action,\n"
-    "                      range %, then the 169 classes in grid order) or json\n"
+    "                      range %, then the 169 classes in grid order) or json (also the seat id)\n"
     "  -o, --output FILE   write here instead of stdout\n"
     "  -h, --help          show this help\n"
     "\n"
@@ -41,7 +44,7 @@ struct SolutionRef {
 };
 
 struct Chart {
-  std::string position, path, action, label;
+  std::string position, seat, path, action, label;
   double range_pct = 0;
   std::vector<double> p;  // 169, grid order
 };
@@ -91,43 +94,52 @@ int cmd_chart(int argc, char** argv, int first) {
   if (!sol.s->capabilities().preflop)
     throw Failure(file + ": not a preflop solution (charts come from nlhe_mccfr, pushfold_exact or a .pfref)");
 
-  const TreeOutline o = sol.s->outline("-", -1);
-  if (!o.status.ok()) throw Failure(file + ": " + status_text(o.status));
   const auto want = a.get("path");
   const I32Vec cls = class_of_combo();
   const StringVec names = class_names();
   std::vector<Chart> charts;
-  std::vector<std::string> seat_ids;
   bool found = false;
-  for (const OutlineNode& n : o.nodes) {
-    if (n.kind != NodeKind::kDecision) continue;
-    if (want && *want != n.path) continue;
-    found = true;
+  // Pre-order from the root (or only --path): a decision node's charts, then its children in action order.
+  std::vector<std::string> todo{want ? *want : std::string("-")};
+  while (!todo.empty()) {
+    const std::string path = todo.back();
+    todo.pop_back();
     NodeQuery q;
-    q.path = n.path;
+    q.path = path;
     q.fields = kStrategy;
     const NavResult r = sol.s->navigate(q);
-    if (!r.status.ok()) throw Failure(n.path + ": " + status_text(r.status));
-    if (seat_ids.empty())
-      for (const Seat& si : r.node.seats) seat_ids.push_back(si.id);
-    const ActionVec& acts = r.node.header.actions;
-    const int actor = r.node.header.actor;
+    if (!r.status.ok()) {
+      if (want) throw Failure(file + ": " + path + ": " + status_text(r.status));
+      throw Failure(path + ": " + status_text(r.status));
+    }
+    const NodeHeader& h = r.node.header;
+    if (h.kind != NodeKind::kDecision) continue;
+    found = true;
+    const ActionVec& acts = h.actions;
+    if (!want)
+      for (size_t act = acts.size(); act-- > 0;)
+        todo.push_back(path == "-" ? acts[act].token : path + "/" + acts[act].token);
+    const int actor = h.actor;
+    const Seat* seat = nullptr;
+    for (const Seat& si : r.node.seats)
+      if (si.index == actor) seat = &si;
     for (size_t act = 0; act < acts.size(); ++act) {
       if (acts[act].kind == ActionKind::kFold && !a.flag("all-actions")) continue;
       Chart c;
-      c.position = actor >= 0 && size_t(actor) < seat_ids.size() ? seat_ids[size_t(actor)] : std::to_string(actor);
-      c.path = n.path;
+      c.seat = seat ? seat->id : std::to_string(actor);
+      c.position = seat && !seat->role.empty() ? seat->role : c.seat;
+      c.path = r.node.header.path.empty() ? path : r.node.header.path;
       c.action = acts[act].token;
       c.label = acts[act].label;
       c.p.assign(169, 0.0);
-      std::vector<int> seen(169, 0);
-      double combos = 0;
+      std::vector<int> n(169, 0);
       for (int k = 0; k < 1326; ++k) {
-        const float x = r.node.strategy[act * 1326 + size_t(k)];
-        combos += x;
-        if (!seen[size_t(cls[size_t(k)])]++) c.p[size_t(cls[size_t(k)])] = x;
+        const size_t cl = size_t(cls[size_t(k)]);
+        c.p[cl] += r.node.strategy[act * 1326 + size_t(k)];
+        ++n[cl];
       }
-      c.range_pct = 100.0 * combos / 1326.0;
+      for (size_t cl = 0; cl < 169; ++cl) c.p[cl] /= n[cl] > 0 ? n[cl] : 1;
+      c.range_pct = act < h.action_freq.size() ? 100.0 * h.action_freq[act] : 0.0;
       charts.push_back(std::move(c));
     }
   }
@@ -151,6 +163,7 @@ int cmd_chart(int argc, char** argv, int first) {
     j["charts"] = nlohmann::ordered_json::array();
     for (const Chart& c : charts)
       j["charts"].push_back({{"position", c.position},
+                             {"seat", c.seat},
                              {"path", c.path},
                              {"action", c.action},
                              {"label", c.label},
