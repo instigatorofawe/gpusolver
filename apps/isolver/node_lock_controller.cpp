@@ -808,7 +808,8 @@ void NodeLockController::show_conflicts(const gs::api::LockResult& r, const gs::
     const uint64_t b1 = r.bytes_without_isomorphism;
     const uint64_t delta = b1 > b0 ? (b1 - b0) : 0;
     mem_text = "Rebuilding without suit isomorphism changes tree memory from " + fmt_mb(b0) + " to " + fmt_mb(b1) +
-               " (+" + fmt_mb(delta) + ").";
+               " (+" + fmt_mb(delta) + "). The current solve restarts from iteration 0 (you are asked to save it "
+               "first), then the locks are applied.";
     rebuild_label = "Rebuild Without Isomorphism (+" + fmt_mb(delta) + ")";
   }
   conflict_open_ = true;

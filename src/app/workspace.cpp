@@ -57,6 +57,8 @@ Outcome kind(Outcome::Kind k) {
   return o;
 }
 
+constexpr const char* kIsoEditLabel = "Disable Isomorphism for Node Lock";
+
 bool has_solve(JobState s) { return s == JobState::kStopped || s == JobState::kFinished; }
 
 // Only an .ispot is written back in place: a spot opened from a bare gs.spot/2 .json keeps its schema for
@@ -1211,6 +1213,7 @@ void Workspace::cancel_pending() {
   pending_reapply_locks_json_.clear();
   pending_continue_file_.clear();
   pending_continue_spot_.clear();
+  undo_iso_edit();  // Rebuild Without Isomorphism cancelled: its engine edit goes too
   if (loader_.phase() == SolutionLoader::Phase::kNeedsConfirmation) loader_.cancel();
 }
 
@@ -1224,7 +1227,7 @@ Outcome Workspace::continue_pending() {
       {
         Outcome o = build(true, false);
         if (o.kind != Outcome::Kind::kPrompt) pending_ = Pending::kNone;
-        return o;
+        return finish_iso_rebuild(std::move(o));
       }
     case Pending::kClose:
       return close(false);  // asks the next question if one remains (e.g. unsaved spot edits)
@@ -1253,11 +1256,11 @@ Outcome Workspace::answer(Answer a) {
       {
         Outcome o = build(true, false);
         if (o.kind != Outcome::Kind::kPrompt) pending_ = Pending::kNone;
-        return o;
+        return finish_iso_rebuild(std::move(o));
       }
     case Pending::kBuildMemory:
-      if (a == Answer::kBuildAnyway) return build(true, true);
-      return done();
+      if (a == Answer::kBuildAnyway) return finish_iso_rebuild(build(true, true));
+      return finish_iso_rebuild(done());
     case Pending::kContinueMemory: {
       const std::filesystem::path f = std::move(pending_continue_file_);
       std::string spot = std::move(pending_continue_spot_);
@@ -1837,12 +1840,33 @@ Outcome Workspace::rebuild_without_isomorphism(const std::string& pending_locks_
   if (!o.is_object()) o = json::object();
   o["isomorphism"] = false;
   e.options_json = o.dump();
-  document_.update("Disable Isomorphism for Node Lock", [&](SpotDocument& d) { d.engine = e; });
+  // The edit is undone again when the rebuild is cancelled or refused (finish_iso_rebuild / cancel_pending).
+  iso_edit_pending_ = document_.update(kIsoEditLabel, [&](SpotDocument& d) { d.engine = e; });
   pending_reapply_locks_json_ = pending_locks_json;
+  // An unsaved solve asks first (Save / Cancel / Discard and Rebuild), as Build does.
   pending_ = Pending::kRebuild;
-  Outcome res = build(true, false);
+  Outcome res = build(false, false);
   if (res.kind != Outcome::Kind::kPrompt) pending_ = Pending::kNone;
-  return res;
+  return finish_iso_rebuild(std::move(res));
+}
+
+Outcome Workspace::finish_iso_rebuild(Outcome o) {
+  if (o.kind == Outcome::Kind::kPrompt || o.kind == Outcome::Kind::kNeedsPath) return o;  // still asking
+  if (!o.status.ok()) {
+    undo_iso_edit();
+    pending_reapply_locks_json_.clear();
+  }
+  iso_edit_pending_ = false;
+  return o;
+}
+
+void Workspace::undo_iso_edit() {
+  // Only while the edit is still the last step (nothing else can be edited while the question is up).
+  if (iso_edit_pending_ && document_.undo_stack().undo_title() == "Undo " + std::string(kIsoEditLabel)) {
+    document_.undo();
+    document_.undo_stack().drop_redo();
+  }
+  iso_edit_pending_ = false;
 }
 
 gs::api::LockResult Workspace::accept_reapply_locks() {

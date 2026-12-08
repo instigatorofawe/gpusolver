@@ -385,6 +385,9 @@ class Workspace {
   LockDoc locks_doc_;
   std::string saved_locks_json_;
   std::string pending_reapply_locks_json_;
+  bool iso_edit_pending_ = false;  // Rebuild Without Isomorphism's engine edit, undone if the build never starts
+  Outcome finish_iso_rebuild(Outcome o);
+  void undo_iso_edit();
   std::filesystem::path pending_continue_file_;  // Continue Solving waiting for the memory prompt's answer
   std::string pending_continue_spot_;
   std::optional<ReapplyOffer> reapply_offer_;

@@ -513,6 +513,13 @@ TEST(app_workspace_rebuild_without_iso_cancel_and_seat_gains) {
   CHECK(custom_line.find("Hero ") != std::string::npos);
   CHECK(custom_stats.gains.find("Villain ") != std::string::npos);
 
+  // Review fix: Rebuild Without Isomorphism over an unsaved solve asks first (Save / Cancel / Discard); Cancel
+  // keeps the solve.
+  const auto rp = ws.rebuild_without_isomorphism(turn_lock);
+  CHECK(rp.kind == Outcome::Kind::kPrompt && rp.prompt.kind == Prompt::Kind::kRebuildUnsaved);
+  CHECK(ws.answer(Answer::kCancel).ok());
+  CHECK(ws.job().state() == gs::api::JobState::kStopped);
+
   // cancel_pending() clears pending_reapply_locks_json_ so a cancelled memory prompt doesn't auto-apply later.
   ManualPoster ui2;
   WorkspaceEnv env2 = env;
@@ -528,6 +535,10 @@ TEST(app_workspace_rebuild_without_iso_cancel_and_seat_gains) {
   const auto pr = ws2.rebuild_without_isomorphism(turn_lock);
   CHECK(pr.kind == Outcome::Kind::kPrompt);
   CHECK(ws2.answer(Answer::kCancel).ok());
+  // Review fix: the cancelled rebuild takes its "Disable Isomorphism" engine edit with it.
+  CHECK(!ws2.document().doc().engine ||
+        ws2.document().doc().engine->options_json.find("\"isomorphism\":false") == std::string::npos);
+  CHECK(!ws2.document().undo_stack().can_redo());
   // Now trigger an unrelated build: locks must NOT auto-apply.
   const auto pr2 = ws2.perform("tree.build");
   CHECK(pr2.kind == Outcome::Kind::kPrompt);
