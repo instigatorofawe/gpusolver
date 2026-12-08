@@ -15,6 +15,7 @@
 #include "app/pk_line.hpp"
 #include "app/views.hpp"
 #include "browser_nav.hpp"     // S2 U4a
+#include "node_lock_controller.hpp"  // U11
 #include "solution_files.hpp"  // S2 U4a
 #include "status_text.hpp"     // L1: the status bar
 #include "gpusolver/api/poker.hpp"
@@ -109,6 +110,30 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
       [this] { refresh_menus(); }, [this] { drop_hover(); }});
   nav_ = std::make_unique<NavController>(*this);              // S2 U4a
   files_ = std::make_unique<SolutionFilesController>(*this);  // S2 U4a
+  node_lock_ = std::make_unique<NodeLockController>(app_, ws, NodeLockController::Host{
+      [this](const std::string& m) { set_status(m); },
+      [this](const std::string& e) { emit(e); },
+      [this] {
+        if (!ws_ || closing_) return;
+        applied_ = nullptr;
+        apply_browser_now();
+        refresh_menus();
+        refresh_job_view();
+        sync_status();
+      },
+      [this](const std::string& pending_json) {
+        if (!ws_ || closing_) return;
+        handle(ws_->rebuild_without_isomorphism(pending_json));
+        refresh_job_view();
+        if (tree_) tree_->refresh();
+        update_title();
+      },
+      [this](const gs::api::NodeView& before, const gs::api::NodeView& after) {
+        if (!ws_ || closing_) return;
+        emit("compare-preview:" + before.header.path);
+        (void)after;
+      },
+  });
   if (app_.options().measure_s > 0) {
     std::string err;
     if (!probe_.attach(window_->window(), &err))
@@ -323,6 +348,7 @@ void Document::apply_settings() {
   apply_browser_now();
   refresh_menus();
   if (tree_) tree_->apply_settings();
+  if (node_lock_) node_lock_->apply_settings();
 }
 
 // ---- Commands --------------------------------------------------------------------------------------------
@@ -739,6 +765,7 @@ void Document::close_confirmed() {
   views_.detach();
   if (w) w->browser().on_changed = nullptr;
   if (tree_) tree_->detach();
+  if (node_lock_) node_lock_->detach();
   frame_at_close_ = current_frame();
   window_->hide();
   app_.document_closed(*this, w);  // the AppModel drops the Workspace; this object goes after the event
@@ -952,6 +979,7 @@ void Document::refresh_job_view(bool update_menus) {
                                        pr.phase, job.saving()})));
   w.set_connection_text(ss(connection()));
   w.set_busy(state == JobState::kBuilding || state == JobState::kStopping || job.saving());
+  if (node_lock_) node_lock_->sync_solving(solving());
 
   // The exploitability trace (gs::app::sparkline_path; log scale, the target as a line).
   // Recompute only when the trace, target, or aspect actually changed.
@@ -1194,9 +1222,14 @@ void Document::revert() {
   set_status("Reverted to the saved " + f.filename().string());
 }
 
-void Document::open_node_locking(std::vector<int>) {
-  if (!ws_ || closing_) return;
-  emit("node-locking:open");
+void Document::open_node_locking(std::vector<int> preselect) {
+  if (!ws_ || closing_ || !node_lock_) return;
+  std::vector<uint8_t> filter_mask;
+  const auto* snap = ws_->browser().snapshot();
+  if (snap && ws_->browser().hand_filter() && ws_->browser().hand_filter()->active()) {
+    filter_mask = ws_->browser().hand_filter()->mask(snap->node(), snap->node().header.actor);
+  }
+  node_lock_->open(preselect, filter_mask);
 }
 
 void Document::open_compare_nodes() {
