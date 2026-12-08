@@ -262,6 +262,9 @@ class Workspace {
 
   // ---- Node locking & Compare Nodes (U11 / E10 / E10b; ui_layout_plan.md §3.6).
   const LockDoc& locks_doc() const { return locks_doc_; }
+  // Bumps whenever the engine's locks change (apply / clear): the strategy moves without a new iteration, so
+  // caches keyed by progress (runout reports) add it to their key (v02_e10_integration.md §6 item 12).
+  uint64_t locks_generation() const { return locks_generation_; }
   std::string locks_json() const;
   bool can_lock_nodes() const;  // live job with Capabilities::node_locking
   gs::api::LockResult check_locks(const std::string& json);
@@ -383,6 +386,7 @@ class Workspace {
   bool sync_spot_from_solution_ = false;
   // U11: active locks, rebuild re-apply, and Compare Nodes snapshots.
   LockDoc locks_doc_;
+  uint64_t locks_generation_ = 0;
   std::string saved_locks_json_;
   std::string pending_reapply_locks_json_;
   bool iso_edit_pending_ = false;  // Rebuild Without Isomorphism's engine edit, undone if the build never starts

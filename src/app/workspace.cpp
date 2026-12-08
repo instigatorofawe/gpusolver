@@ -1782,6 +1782,7 @@ void Workspace::on_locks_applied(const gs::api::LockResult& r, const std::string
   }
   if (notify_job) job_->note_locks_applied(r);
   if (r.applied) {
+    ++locks_generation_;
     locks_doc_ = parse_locks_json(applied_locks_json).value_or(LockDoc{});
     resolve_lock_entry_paths(locks_doc_, &r);
     if (locks_doc_.empty())
@@ -1817,6 +1818,7 @@ Status Workspace::clear_locks() {
 void Workspace::on_locks_cleared(const Status& st, bool notify_job) {
   if (notify_job) job_->note_locks_cleared(st);
   if (st.ok()) {
+    ++locks_generation_;
     locks_doc_ = {};
     saved_locks_json_.clear();
     reapply_offer_.reset();

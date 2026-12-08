@@ -503,6 +503,9 @@ TEST(app_workspace_rebuild_without_iso_cancel_and_seat_gains) {
   }));
   CHECK(!ws.locks_doc().locks.empty());
   if (!ws.locks_doc().locks.empty()) CHECK(ws.locks_doc().locks[0].path == "X/B18/C/D8d");
+  // Review fix (U10): a lock change bumps the generation the runout reports' cache key includes.
+  const uint64_t lock_gen = ws.locks_generation();
+  CHECK(lock_gen >= 1);
 
   // Run a short solve and verify JobModel::status_line() / stats() use seat labels cleanly (n1).
   CHECK(ws.perform("solver.go").ok());

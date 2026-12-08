@@ -439,7 +439,8 @@ uint64_t RunoutsController::current_cache_key() const {
   const auto& pr = ws_->job().progress();
   const uint64_t iter = uint64_t(pr.iteration);
   const uint64_t val_iter = uint64_t(pr.values_iteration);
-  return (iter << 32) ^ val_iter ^ (uint64_t(ws_->job().state()) << 56);
+  // A node lock changes the strategy without moving the iteration: its generation is part of the key.
+  return (iter << 32) ^ val_iter ^ (uint64_t(ws_->job().state()) << 56) ^ (ws_->locks_generation() << 44);
 }
 
 RunoutsController::ContextInfo RunoutsController::browser_context() const {
