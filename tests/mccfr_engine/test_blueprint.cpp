@@ -94,6 +94,20 @@ Built build(const json& spot) {
   return b;
 }
 
+// A tree's shape for comparisons: path -> kind | pot | actions, for every node.
+std::string tree_signature(const gs::ActionTree& at) {
+  const gs::TreeSummary m = gs::describe_tree(at);
+  std::map<std::string, std::string> x;
+  for (const auto& n : m.nodes) {
+    std::string a;
+    for (const auto& q : n.actions) a += gs::to_string(q) + ",";
+    x[n.path] = std::to_string(int(n.kind)) + "|" + std::to_string(n.pot) + "|" + a;
+  }
+  std::string s;
+  for (const auto& [k, v] : x) s += k + "=" + v + ";";
+  return s;
+}
+
 std::string tokens(const gs::api::ActionVec& a) {
   std::string s;
   for (const auto& x : a) s += x.token + ",";
@@ -122,7 +136,7 @@ TEST(mc10_tree_parity_hu_and_6max) {
       CHECK(proj["seats"][0]["id"] == b.tree->spot().ids[root.oop]);
       CHECK(proj["seats"][1]["id"] == b.tree->spot().ids[root.ip]);
       CHECK(root.oop < root.ip);
-      if (!templates_seen.insert(root.tmpl).second && r % 7 != 0) continue;  // every template, some roots twice
+      templates_seen.insert(root.tmpl);  // every root (a shared template is checked once per root: cheap)
       const gs::api::TreeDescription d = gs::api::describe_tree(proj.dump(), "-", -1);
       CHECK(d.status.ok());
       const gs::ActionTree& at = b.bp->tree_of(r);
@@ -147,6 +161,49 @@ TEST(mc10_tree_parity_hu_and_6max) {
       CHECK(same == at.size());
     }
     CHECK(int(templates_seen.size()) == b.bp->num_templates());
+  }
+}
+
+// Not circular: heads-up spots written by hand from the preflop line (pot, stack behind and committed chips
+// worked out from the 6-max example's rules, without postflop_root_spot) build the same tree as the root's
+// template, one per pot type, plus a 6-max line with a folded blind's dead chips in the pot.
+TEST(mc10_tree_parity_hand_written) {
+  struct Line {
+    int seats;
+    std::string path;  // the preflop line to the flop root
+    std::string oop, ip;
+    int64_t pot, committed, behind;
+  };
+  const std::vector<Line> lines = {
+      {2, "C/X", "BB", "SB", 200, 100, 9900},                      // limped: SB completes, BB checks
+      {2, "R300/C", "BB", "SB", 600, 300, 9700},                   // single raised: SB opens 3 bb, BB calls
+      {2, "C/R400/C", "BB", "SB", 800, 400, 9600},                 // BB raises the limp 4x, SB calls
+      {2, "R300/R1200/C", "BB", "SB", 2400, 1200, 8800},           // 3-bet pot: BB 4x, SB calls
+      {2, "R300/R1200/R2640/C", "BB", "SB", 5280, 2640, 7360},     // 4-bet pot: SB 2.2x, BB calls
+      {6, "F/F/F/R250/F/C", "BB", "BTN", 550, 250, 9750},          // BTN opens 2.5 bb, SB folds (50 dead), BB calls
+  };
+  std::map<int, Built> built;
+  for (int seats : {2, 6}) built.emplace(seats, build(make_spot(seats, 100, config_b())));
+  for (const Line& l : lines) {
+    const Built& b = built.at(l.seats);
+    int found = -1;
+    for (int r = 0; r < int(b.bp->roots().size()); ++r)
+      if (b.tree->path(b.bp->root(r).pre) == l.path) found = r;
+    if (found < 0) std::printf("  no flop root at %s\n", l.path.c_str());
+    CHECK(found >= 0);
+    if (found < 0) continue;
+    json s;
+    s["schema"] = "gs.spot/2";
+    s["game"] = {{"variant", "nlhe"}, {"chip_unit", 1}, {"bb", 100}, {"sb", 50}};
+    s["seats"] = json::array();
+    for (const std::string& id : {l.oop, l.ip})
+      s["seats"].push_back({{"id", id}, {"stack", l.behind}, {"committed", l.committed}, {"range", gs::spot::kFullRangeText}});
+    s["start"] = {{"street", "flop"}, {"board", "KdTc4s"}, {"pot", l.pot}};
+    s["tree"] = config_b()[0]["tree"];
+    const gs::ActionTree hand(gs::spot::compile(s.dump()).tree);
+    const bool same = tree_signature(hand) == tree_signature(b.bp->tree_of(found));
+    if (!same) std::printf("  %s: hand-written tree differs from the template\n", l.path.c_str());
+    CHECK(same);
   }
 }
 
