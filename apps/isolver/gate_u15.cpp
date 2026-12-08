@@ -58,17 +58,29 @@ void add_u15_steps(const GateHooks& h) {
     h.add(std::move(name), std::move(fn), max_ticks);
   };
 
-  // Prepare: Browser tab at root, Light theme, clean filters.
+  // Prepare: Browser tab at root, Light theme, clean filters; run stub solve if u11 left it at Ready.
   add("u15-prep", [u] {
     if (!u->A || !u->A->workspace()) return true;
-    u->saved_settings = u->h.app->settings();
-    u->set_theme(gs::app::UiTheme::kLight);
-    u->A->command("view.tab.browser");
-    u->A->command("nav.root");
-    u->A->command("filter.clear");
-    u->A->command("view.mode.strategy");
+    if (u->h.waited() == 0) {
+      u->saved_settings = u->h.app->settings();
+      u->set_theme(gs::app::UiTheme::kLight);
+      u->A->command("view.tab.browser");
+      u->A->command("nav.root");
+      u->A->command("filter.clear");
+      u->A->command("view.mode.strategy");
+      // Move pointer to empty space on the tab bar so no tooltip lingers over screenshots.
+      u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{600.0f, 10.0f}));
+      if (u->A->job().state() == gs::api::JobState::kReady) {
+        u->A->command("solver.go");
+        return false;
+      }
+      return true;
+    }
+    const auto st = u->A->job().state();
+    if (st == gs::api::JobState::kRunning || st == gs::api::JobState::kStopping) return false;
+    if (u->loading()) return false;
     return true;
-  });
+  }, 160);
 
   // 1. EQR view (Light + Dark).
   add("u15-eqr", [u] {
@@ -196,14 +208,15 @@ void add_u15_steps(const GateHooks& h) {
     return true;
   });
 
-  // 5. Weight checkboxes and cell fills (Light + Dark).
+  // 5. Weight checkboxes and cell fills (Light + Dark) at a post-action turn node with varied reaches.
   add("u15-weight-modes", [u] {
     if (u->h.waited() == 0) {
+      u->A->browser().go_to_input("X/B18/C/D8d");
       u->A->command("browser.option:weight:0");  // Square size by weight
       u->A->command("browser.option:weight:1");  // Normalize squares
       return false;
     }
-    if (u->h.waited() < 2) return false;
+    if (u->loading() || u->A->browser().path() != "X/B18/C/D8d" || u->h.waited() < 3) return false;
     const auto* s = u->A->browser().snapshot();
     bool square_ok = u->A->browser().appearance().effective_cell_fill() == gs::app::CellFill::kSquareSize &&
                      u->A->browser().appearance().normalize_weights;
@@ -239,12 +252,14 @@ void add_u15_steps(const GateHooks& h) {
     st.appearance.normalize_weights = false;
     st.appearance.theme = gs::app::UiTheme::kLight;
     u->h.app->set_settings(st);
+    u->A->command("nav.root");
     return true;
   });
 
   // 6. Size grouping (All / Bucket / Simple), Light + Dark.
   add("u15-size-grouping", [u] {
-    if (u->h.waited() == 0) {
+    if (u->loading() || u->A->browser().path() != "-") return false;
+    if (u->A->browser().view().size_grouping != gs::app::SizeGrouping::kSimple) {
       const auto btn = u->probe(views_slot::kSizeGroup0 + 2);  // Simple
       if (btn.valid()) click(u->win(), btn.cx(), btn.cy());
       return false;
@@ -277,7 +292,7 @@ void add_u15_steps(const GateHooks& h) {
   add("u15-exports", [u] {
     if (u->h.waited() == 0) {
       u->A->command("edit.copy_node_table");
-      u->grid_png = u->h.docs / "u15_grid_export.png";
+      u->grid_png = u->h.docs.parent_path() / "u15_grid_export.png";
       std::error_code ec;
       fs::remove(u->grid_png, ec);
       auto sd = std::make_unique<ScriptedDialogs>();
@@ -300,8 +315,12 @@ void add_u15_steps(const GateHooks& h) {
       static constexpr char kPng[8] = {'\x89', 'P', 'N', 'G', '\r', '\n', '\x1a', '\n'};
       png_ok = png_bytes > 1000 && std::equal(std::begin(kPng), std::end(kPng), std::begin(hdr));
     }
+    const auto geom = u->vb().get_geometry();
     u->h.record("u15-exports", tsv_ok && png_ok,
-                "node_table_tsv=" + std::to_string(tsv.size()) + "B grid_png=" + std::to_string(png_bytes) + "B");
+                "node_table_tsv=" + std::to_string(tsv.size()) + "B grid_png=" + std::to_string(png_bytes) +
+                    "B col=" + std::to_string(int(geom.grid_col.width)) + "x" +
+                    std::to_string(int(geom.grid_col.height)) + " grid=" + std::to_string(int(geom.grid.width)) +
+                    "x" + std::to_string(int(geom.grid.height)));
     return true;
   });
 

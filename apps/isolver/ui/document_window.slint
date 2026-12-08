@@ -125,6 +125,7 @@ export component DocumentWindow inherits Window {
         clip.select-all();
         clip.copy();
         clip.clear-selection();
+        clip.text = "";
     }
     public function paste-from-clipboard() -> string {
         clip.text = "";

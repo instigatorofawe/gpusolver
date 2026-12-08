@@ -108,7 +108,8 @@ void add_u4a_steps(const GateHooks& hooks) {
                      A->window()->get_line_boxes()->row_count() == 5,
                  st->detail + " (menu shortcuts Navigate ▸ Next Rank / Next Suit through the window's key path)");
     st->h.shot(win(A), "u4a_vertical_browsing.png");
-    // A burst of ⌘↓: each press moves one rank on the requested path; only the last answer applies.
+    // A burst of ⌘↓: each press moves one rank on the requested path; cached/prefetched neighbours (D8)
+    // serve immediately without an engine query, and any misses use latest-wins cancellation.
     st->sent = A->browser().queries_sent();
     for (int i = 0; i < 4; ++i) st->h.chord(win(A), shortcut("nav.rank_prev"));
     return true;
@@ -118,9 +119,10 @@ void add_u4a_steps(const GateHooks& hooks) {
     const uint64_t n = A->browser().queries_sent() - st->sent;
     st->h.record("vertical-burst",
                  A->browser().path() == "X/B18/C/D5h" && A->browser().snapshot()->node().header.path == "X/B18/C/D5h" &&
-                     n == 4,
+                     n <= 4,
                  "4 x ⌘↓ in one tick from 9h -> " + A->browser().path() + " (" + std::to_string(n) +
-                     " queries sent, latest wins; the grid shows " + A->browser().snapshot()->node().header.path + ")");
+                     " queries sent, cached/latest wins; the grid shows " + A->browser().snapshot()->node().header.path +
+                     ")");
     go_typed("r:0:c:c:8d:c:c:3c");  // the river: X/X/D8d/X/X/D3c
     return true;
   });
