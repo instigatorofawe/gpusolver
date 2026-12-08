@@ -72,8 +72,8 @@ TEST(equity_colex_addressing) {
   for (int c = 0; c < kClasses && ok; ++c)
     for (int b = 0; b <= c && ok; ++b)
       for (int a = 0; a <= b && ok; ++a) {
-        ok = colex_index(a, b, c) == expect && colex_index(c, a, b) == expect && colex_index(b, c, a) == expect &&
-             colex_triple(expect) == std::array<int, 3>{a, b, c};
+        ok = colex_index(a, b, c) == expect && colex_index(c, a, b) == expect &&
+             colex_index(b, c, a) == expect && colex_triple(expect) == std::array<int, 3>{a, b, c};
         ++expect;
       }
   CHECK(ok);
@@ -113,7 +113,9 @@ TEST(equity_deal_counts) {
   CHECK_EQ(d2("AA", "KK"), 36u);
 
   const std::vector<uint32_t> n3 = threeway_class_deals_dense();
-  auto d3 = [&](int a, int b, int c) { return n3[(size_t(a) * kClasses + size_t(b)) * kClasses + size_t(c)]; };
+  auto d3 = [&](int a, int b, int c) {
+    return n3[(size_t(a) * kClasses + size_t(b)) * kClasses + size_t(c)];
+  };
   uint64_t ordered = 0;
   bool sym = true, possible = true;
   for (uint32_t idx = 0; idx < kClassTriples; ++idx) {
@@ -141,7 +143,8 @@ TEST(equity_deal_counts) {
     for (int x = 0; x < na; ++x)
       for (int y = 0; y < nb; ++y)
         for (int z = 0; z < nc; ++z) {
-          const CardMask mx = combo_mask(ca[size_t(x)]), my = combo_mask(cb[size_t(y)]), mz = combo_mask(cc[size_t(z)]);
+          const CardMask mx = combo_mask(ca[size_t(x)]), my = combo_mask(cb[size_t(y)]),
+                         mz = combo_mask(cc[size_t(z)]);
           n += !(mx & my) && !(mx & mz) && !(my & mz);
         }
     CHECK_EQ(d3(a, b, c), n);
@@ -179,7 +182,7 @@ TEST(equity_threeway_kernel_vs_brute_force) {
     int bad = 0;
     for (int rep = 0; rep < 400; ++rep) {
       int a = dc(rng), b = dc(rng), c = dc(rng);
-      if (rep % 5 == 0) b = a;      // repeated classes too
+      if (rep % 5 == 0) b = a;  // repeated classes too
       if (rep % 7 == 0) c = b;
       std::array<int, 12> ca{}, cb{}, cc{};
       const int na = hand_class_combos(a, ca), nb = hand_class_combos(b, cb), nc = hand_class_combos(c, cc);
@@ -204,9 +207,9 @@ TEST(equity_threeway_kernel_vs_brute_force) {
       }
       if (acc.s12(a, b, c) != s12 || (b >= a && acc.h2(a, b, c) != h2)) {
         if (bad++ < 3)
-          std::cerr << "  board " << bs << " " << hand_class_name(a) << " " << hand_class_name(b) << " " << hand_class_name(c)
-                    << ": kernel S12 " << acc.s12(a, b, c) << " H2 " << (b >= a ? acc.h2(a, b, c) : -1.0) << ", brute force " << s12 << " "
-                    << h2 << "\n";
+          std::cerr << "  board " << bs << " " << hand_class_name(a) << " " << hand_class_name(b) << " "
+                    << hand_class_name(c) << ": kernel S12 " << acc.s12(a, b, c) << " H2 "
+                    << (b >= a ? acc.h2(a, b, c) : -1.0) << ", brute force " << s12 << " " << h2 << "\n";
       }
     }
     CHECK_EQ(bad, 0);
@@ -229,7 +232,8 @@ TEST(equity_hu_class_committed) {
   CHECK_EQ(hu.equity(cls("AA"), cls("AA")), 0.5);
   CHECK_NEAR(hu.equity(cls("AA"), cls("KK")), 0.8195, 1e-4);  // class average (82.4% with no shared suit)
   CHECK_NEAR(hu.equity(cls("AKo"), cls("22")), 0.4735, 1e-4);
-  for (auto [a, b] : {std::pair{"AA", "KK"}, std::pair{"AKs", "QQ"}, std::pair{"72o", "32o"}, std::pair{"T9s", "T9s"}}) {
+  for (auto [a, b] :
+       {std::pair{"AA", "KK"}, std::pair{"AKs", "QQ"}, std::pair{"72o", "32o"}, std::pair{"T9s", "T9s"}}) {
     const int i = std::min(cls(a), cls(b)), j = std::max(cls(a), cls(b));
     const OmpCounts o = omp_run({i, j}, 0);
     const uint32_t q = pair_index(i, j);
@@ -245,10 +249,21 @@ TEST(equity_golden_subset) {
   CHECK(bool(in));
   const HuClassTable hu = read_hu_class(kData / "hu_class.gseq");
   const std::vector<uint32_t> n3 = threeway_class_deals_dense();
-  auto deals = [&](int a, int b, int c) { return uint64_t(n3[(size_t(a) * kClasses + size_t(b)) * kClasses + size_t(c)]); };
-  struct T3 { uint32_t idx, deals; double s[3]; };
-  struct E2 { int i, j, k; double e; };
-  struct C2 { int x, y; uint32_t h; };
+  auto deals = [&](int a, int b, int c) {
+    return uint64_t(n3[(size_t(a) * kClasses + size_t(b)) * kClasses + size_t(c)]);
+  };
+  struct T3 {
+    uint32_t idx, deals;
+    double s[3];
+  };
+  struct E2 {
+    int i, j, k;
+    double e;
+  };
+  struct C2 {
+    int x, y;
+    uint32_t h;
+  };
   std::vector<T3> t3;
   std::vector<E2> e2;
   std::vector<C2> c2;

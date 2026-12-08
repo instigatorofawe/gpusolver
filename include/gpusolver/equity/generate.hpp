@@ -29,10 +29,10 @@
 namespace gs::equity {
 
 struct GenerateStats {
-  double seconds = 0;          // wall time, board loop to finished tables (checks included)
-  double board_seconds = 0;    // of which the board loop
-  uint64_t boards = 0;         // canonical boards processed
-  uint64_t board_weight = 0;   // sum of orbit sizes (C(52,5) for a full run)
+  double seconds = 0;         // wall time, board loop to finished tables (checks included)
+  double board_seconds = 0;   // of which the board loop
+  uint64_t boards = 0;        // canonical boards processed
+  uint64_t board_weight = 0;  // sum of orbit sizes (C(52,5) for a full run)
   int threads = 0;
   // Exact integer identities checked on the raw sums before division (empty = all hold); see
   // check_threeway_tables for the checks that also run on loaded files.
@@ -74,11 +74,11 @@ class ThreewayAccumulator {
   // Moves the f32 working sums into the f64 totals (add_board does it every kFlushBoards boards).
   void flush();
 
-  // A board adds at most 24 (orbit size) x 12 combos x (3 x 24 x 24 + 12^2) < 2^20 to an S12 entry and less to
-  // H2, so 16 boards stay below 2^24, where f32 holds every integer exactly.
+  // A board adds at most 24 (orbit size) x 12 combos x (3 x 24 x 24 + 12^2) < 2^20 to an S12 entry and less
+  // to H2, so 16 boards stay below 2^24, where f32 holds every integer exactly.
   static constexpr int kFlushBoards = 16;
 
-  static constexpr size_t kS12Slab = size_t(kClassPairs);       // packed b <= c
+  static constexpr size_t kS12Slab = size_t(kClassPairs);         // packed b <= c
   static constexpr size_t kH2Slab = size_t(kClasses) * kClasses;  // full b, c
   const std::vector<double>& s12_data() const { return s12_; }
   const std::vector<double>& h2_data() const { return h2_; }
@@ -88,13 +88,16 @@ class ThreewayAccumulator {
   std::vector<double> h2_;   // [a * kH2Slab + b * 169 + c], b >= a
   std::vector<float> s12f_;  // working sums since the last flush, same layouts
   std::vector<float> h2f_;
-  int pending_ = 0;          // boards since the last flush
+  int pending_ = 0;  // boards since the last flush
 };
 
 // Consistency checks of finished tables (exact integer identities, then f64 ones); each returns a list of
 // failures (empty = pass), at most `max_report` lines.
-std::vector<std::string> check_hu_tables(const HuClassTable& cls, const HuComboTable& combo, size_t max_report = 20);
+std::vector<std::string> check_hu_tables(const HuClassTable& cls, const HuComboTable& combo,
+                                         size_t max_report = 20);
+// `lote_max_dev`, if given, receives the largest |sum_k n E2[i,j|k] / sum_k n - E_HU(i, j)| in f64.
 std::vector<std::string> check_threeway_tables(const ThreewayTable& t, const DeadClassTable& d,
-                                               const HuClassTable& hu, size_t max_report = 20);
+                                               const HuClassTable& hu, size_t max_report = 20,
+                                               double* lote_max_dev = nullptr);
 
 }  // namespace gs::equity

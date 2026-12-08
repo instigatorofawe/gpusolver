@@ -28,9 +28,9 @@ struct Lookups {
   std::array<std::array<int16_t, kNumCards>, kNumCards> combo{};  // combo index of {x, y}, -1 on the diagonal
   // Slot of partner y in the classes of combos holding x: rank(y) * 2 + (suit(y) == suit(x)); 26 slots.
   std::array<std::array<uint8_t, kNumCards>, kNumCards> slot{};
-  std::array<std::array<int16_t, 26>, kNumCards> slot_class{};  // class of a slot for card x (-1: none)
+  std::array<std::array<int16_t, 26>, kNumCards> slot_class{};   // class of a slot for card x (-1: none)
   std::array<std::array<int16_t, 24>, kNumCombos> perm_combo{};  // combo under each of the 24 suit perms
-  std::array<std::vector<int16_t>, kClasses> class_combos;         // combos of each class, ascending
+  std::array<std::vector<int16_t>, kClasses> class_combos;       // combos of each class, ascending
 
   Lookups() {
     for (int x = 0; x < kNumCards; ++x) {
@@ -168,7 +168,8 @@ HuTables generate_hu(ThreadPool* pool, const ProgressFn& progress) {
   out.stats.board_weight = total_weight;
   out.stats.threads = nt;
   out.stats.board_seconds = board_seconds;
-  if (total_weight != kRiverBoards) out.stats.failures.push_back("board weights sum to " + std::to_string(total_weight));
+  if (total_weight != kRiverBoards)
+    out.stats.failures.push_back("board weights sum to " + std::to_string(total_weight));
 
   std::vector<uint32_t> T(size_t(kNumCombos) * kNumCombos, 0);
   std::atomic<uint64_t> not_divisible{0};
@@ -178,13 +179,15 @@ HuTables generate_hu(ThreadPool* pool, const ProgressFn& progress) {
         if (int(x) == y || (combo_mask(int(x)) & combo_mask(y))) continue;
         uint64_t sum = 0;
         for (int k = 0; k < 24; ++k)
-          sum += U[size_t(lk.perm_combo[x][size_t(k)]) * kNumCombos + size_t(lk.perm_combo[size_t(y)][size_t(k)])];
+          sum += U[size_t(lk.perm_combo[x][size_t(k)]) * kNumCombos +
+                   size_t(lk.perm_combo[size_t(y)][size_t(k)])];
         if (sum % 24 != 0) not_divisible.fetch_add(1);
         T[x * kNumCombos + size_t(y)] = uint32_t(sum / 24);
       }
   });
   if (not_divisible.load() != 0)
-    out.stats.failures.push_back("suit symmetrization not divisible by 24 at " + std::to_string(not_divisible.load()) + " pairs");
+    out.stats.failures.push_back("suit symmetrization not divisible by 24 at " +
+                                 std::to_string(not_divisible.load()) + " pairs");
   out.combo.half_points.assign(kComboPairs, 0);
   std::vector<uint64_t> hp_class(size_t(kClasses) * kClasses, 0);
   for (int x = 0; x < kNumCombos; ++x)
@@ -324,8 +327,10 @@ void ThreewayAccumulator::add_board(std::span<const Card> board, double w) {
         const uint16_t rb = rank[beta];
         if (rb == kDeadRank) return;
         const size_t cb = size_t(kComboClass[size_t(beta)]);
-        if (rb < r) --L[cb];
-        else if (rb == r) --Q[cb];
+        if (rb < r)
+          --L[cb];
+        else if (rb == r)
+          --Q[cb];
         --Nc[cb];
       };
       for (int z = 0; z < kNumCards; ++z) {
@@ -366,10 +371,10 @@ void ThreewayAccumulator::add_board(std::span<const Card> board, double w) {
         S[pair_index(b, b)] += wf * float(12 * L[size_t(b)] + 4 * Q[size_t(b)]);
       }
 
-      // Overlap correction: pairs (beta, gamma) sharing a card x (x not in i, both disjoint from i). The combos
-      // holding x fall into 26 slots (partner rank x 2 + suited), and a slot's class depends on x's rank only,
-      // so the four cards of one rank accumulate into a small local matrix that is scattered into the slabs
-      // once per rank.
+      // Overlap correction: pairs (beta, gamma) sharing a card x (x not in i, both disjoint from i). The
+      // combos holding x fall into 26 slots (partner rank x 2 + suited), and a slot's class depends on x's
+      // rank only, so the four cards of one rank accumulate into a small local matrix that is scattered into
+      // the slabs once per rank.
       for (int rho = 0; rho < 13; ++rho) {
         alignas(64) int32_t ms[26][26] = {}, mh[26][26] = {};
         uint32_t used = 0;  // bit s: slot s has combos
@@ -454,7 +459,8 @@ ThreewayTables generate_threeway(ThreadPool* pool, const ProgressFn& progress, u
   for (int t = 0; t < nt; ++t) {
     total_weight += weight[size_t(t)];
     if (!acc[size_t(t)]) continue;
-    if (!total) total = std::move(acc[size_t(t)]);
+    if (!total)
+      total = std::move(acc[size_t(t)]);
     else {
       total->merge(*acc[size_t(t)]);
       acc[size_t(t)].reset();
@@ -468,21 +474,26 @@ ThreewayTables generate_threeway(ThreadPool* pool, const ProgressFn& progress, u
   out.stats.board_weight = total_weight;
   out.stats.threads = nt;
   std::vector<std::string>& fail = out.stats.failures;
-  if (board_limit == 0 && total_weight != kRiverBoards) note(fail, 20, "board weights sum to " + std::to_string(total_weight));
+  if (board_limit == 0 && total_weight != kRiverBoards)
+    note(fail, 20, "board weights sum to " + std::to_string(total_weight));
 
   const std::vector<uint32_t> n3 = threeway_class_deals_dense();
-  auto deals = [&](int a, int b, int c) { return uint64_t(n3[(size_t(a) * kClasses + size_t(b)) * kClasses + size_t(c)]); };
+  auto deals = [&](int a, int b, int c) {
+    return uint64_t(n3[(size_t(a) * kClasses + size_t(b)) * kClasses + size_t(c)]);
+  };
   out.shares.deals.assign(kClassTriples, 0);
   out.shares.shares.assign(kClassTriples, {0.0, 0.0, 0.0});
   for (uint32_t idx = 0; idx < kClassTriples; ++idx) {
     const std::array<int, 3> t = colex_triple(idx);
     const uint64_t n = deals(t[0], t[1], t[2]);
     out.shares.deals[idx] = uint16_t(n);
-    const double s[3] = {total->s12(t[0], t[1], t[2]), total->s12(t[1], t[0], t[2]), total->s12(t[2], t[0], t[1])};
+    const double s[3] = {total->s12(t[0], t[1], t[2]), total->s12(t[1], t[0], t[2]),
+                         total->s12(t[2], t[0], t[1])};
     const double den = 12.0 * double(n) * double(kBoardsThreeway);
     if (s[0] + s[1] + s[2] != den)  // exact: integers below 2^53
-      note(fail, 20, "three-way shares of slot " + std::to_string(idx) + " sum to " + std::to_string(s[0] + s[1] + s[2]) +
-                         ", expected " + std::to_string(den));
+      note(fail, 20,
+           "three-way shares of slot " + std::to_string(idx) + " sum to " +
+               std::to_string(s[0] + s[1] + s[2]) + ", expected " + std::to_string(den));
     if (n == 0) continue;
     for (int p = 0; p < 3; ++p) out.shares.shares[idx][size_t(p)] = s[p] / den;
   }
@@ -494,8 +505,9 @@ ThreewayTables generate_threeway(ThreadPool* pool, const ProgressFn& progress, u
         const double den = 2.0 * double(n) * double(kBoardsThreeway);
         const double hij = total->h2(i, j, k);
         if (i == j && 2.0 * hij != den)
-          note(fail, 20, "E2 points of (" + std::to_string(i) + ", " + std::to_string(i) + " | " + std::to_string(k) +
-                             ") are not half of the deals: " + std::to_string(hij));
+          note(fail, 20,
+               "E2 points of (" + std::to_string(i) + ", " + std::to_string(i) + " | " + std::to_string(k) +
+                   ") are not half of the deals: " + std::to_string(hij));
         if (n == 0 && hij != 0) note(fail, 20, "impossible E2 entry has points");
         if (i == j || n == 0) continue;
         out.dead.e2[size_t(pair_index_strict(i, j)) * kClasses + size_t(k)] = hij / den;
@@ -508,9 +520,11 @@ ThreewayTables generate_threeway(ThreadPool* pool, const ProgressFn& progress, u
 // Checks on finished tables
 // ---------------------------------------------------------------------------------------------------------
 
-std::vector<std::string> check_hu_tables(const HuClassTable& cls, const HuComboTable& combo, size_t max_report) {
+std::vector<std::string> check_hu_tables(const HuClassTable& cls, const HuComboTable& combo,
+                                         size_t max_report) {
   std::vector<std::string> f;
-  if (cls.deals.size() != kClassPairs || cls.half_points.size() != kClassPairs || combo.half_points.size() != kComboPairs)
+  if (cls.deals.size() != kClassPairs || cls.half_points.size() != kClassPairs ||
+      combo.half_points.size() != kComboPairs)
     return {"wrong table sizes"};
   // Deal counts: the combinatorial count, every ordered deal once.
   const std::vector<uint32_t> d = hu_class_deals();
@@ -518,7 +532,8 @@ std::vector<std::string> check_hu_tables(const HuClassTable& cls, const HuComboT
   for (int i = 0; i < kClasses; ++i)
     for (int j = 0; j < kClasses; ++j) {
       sum += d[size_t(i) * kClasses + size_t(j)];
-      if (cls.deals_of(i, j) != d[size_t(i) * kClasses + size_t(j)]) note(f, max_report, "deals differ at " + std::to_string(i) + "," + std::to_string(j));
+      if (cls.deals_of(i, j) != d[size_t(i) * kClasses + size_t(j)])
+        note(f, max_report, "deals differ at " + std::to_string(i) + "," + std::to_string(j));
     }
   if (sum != kHuOrderedDeals) note(f, max_report, "deal counts sum to " + std::to_string(sum));
   // Combo pairs: overlapping pairs 0, disjoint pairs within [0, 2 C(48,5)]; class sums = class table.
@@ -537,26 +552,32 @@ std::vector<std::string> check_hu_tables(const HuClassTable& cls, const HuComboT
       hp[size_t(a) * kClasses + size_t(b)] += v;
       hp[size_t(b) * kClasses + size_t(a)] += 2 * kBoardsHu - v;
     }
-  if (disjoint != kDisjointComboPairs) note(f, max_report, "disjoint combo pairs: " + std::to_string(disjoint));
+  if (disjoint != kDisjointComboPairs)
+    note(f, max_report, "disjoint combo pairs: " + std::to_string(disjoint));
   for (int i = 0; i < kClasses; ++i)
     for (int j = i; j < kClasses; ++j) {
       const uint32_t p = pair_index(i, j);
       const uint64_t want = hp[size_t(i) * kClasses + size_t(j)];
       if (cls.half_points[p] != want)
-        note(f, max_report, "class half-points != sum of combo half-points at " + hand_class_name(i) + " vs " + hand_class_name(j));
+        note(f, max_report,
+             "class half-points != sum of combo half-points at " + hand_class_name(i) + " vs " +
+                 hand_class_name(j));
       if (i == j && uint64_t(cls.half_points[p]) != uint64_t(cls.deals[p]) * kBoardsHu)
         note(f, max_report, "diagonal not 0.5 at " + hand_class_name(i));
     }
   return f;
 }
 
-std::vector<std::string> check_threeway_tables(const ThreewayTable& t, const DeadClassTable& d, const HuClassTable& hu,
-                                               size_t max_report) {
+std::vector<std::string> check_threeway_tables(const ThreewayTable& t, const DeadClassTable& d,
+                                               const HuClassTable& hu, size_t max_report,
+                                               double* lote_max_dev) {
   std::vector<std::string> f;
   if (t.deals.size() != kClassTriples || t.shares.size() != kClassTriples || d.e2.size() != kDeadClassEntries)
     return {"wrong table sizes"};
   const std::vector<uint32_t> n3 = threeway_class_deals_dense();
-  auto deals = [&](int a, int b, int c) { return uint64_t(n3[(size_t(a) * kClasses + size_t(b)) * kClasses + size_t(c)]); };
+  auto deals = [&](int a, int b, int c) {
+    return uint64_t(n3[(size_t(a) * kClasses + size_t(b)) * kClasses + size_t(c)]);
+  };
   // Deals, and the integer share numerators recovered from the f64 shares (exact: 12 n C(46,5) < 2^35, so
   // the stored quotient carries the numerator to within 1e-6).
   uint64_t ordered = 0;
@@ -565,9 +586,11 @@ std::vector<std::string> check_threeway_tables(const ThreewayTable& t, const Dea
     const uint64_t n = deals(c[0], c[1], c[2]);
     ordered += n * num_orderings(c);
     if (t.deals[idx] != n) note(f, max_report, "three-way deals differ at slot " + std::to_string(idx));
-    if ((n > 0) != class_triple_possible(c[0], c[1], c[2])) note(f, max_report, "possible() wrong at slot " + std::to_string(idx));
+    if ((n > 0) != class_triple_possible(c[0], c[1], c[2]))
+      note(f, max_report, "possible() wrong at slot " + std::to_string(idx));
     if (n == 0) {
-      if (t.shares[idx][0] != 0 || t.shares[idx][1] != 0 || t.shares[idx][2] != 0) note(f, max_report, "impossible slot not 0");
+      if (t.shares[idx][0] != 0 || t.shares[idx][1] != 0 || t.shares[idx][2] != 0)
+        note(f, max_report, "impossible slot not 0");
       continue;
     }
     const double den = 12.0 * double(n) * double(kBoardsThreeway);
@@ -575,14 +598,17 @@ std::vector<std::string> check_threeway_tables(const ThreewayTable& t, const Dea
     for (int p = 0; p < 3; ++p) {
       const double num = t.shares[idx][size_t(p)] * den;
       const double rn = std::nearbyint(num);
-      if (std::fabs(num - rn) > 1e-3) note(f, max_report, "share numerator not an integer at slot " + std::to_string(idx));
+      if (std::fabs(num - rn) > 1e-3)
+        note(f, max_report, "share numerator not an integer at slot " + std::to_string(idx));
       sum += int64_t(rn);
-      if (p > 0 && c[size_t(p)] == c[size_t(p - 1)] && t.shares[idx][size_t(p)] != t.shares[idx][size_t(p - 1)])
+      if (p > 0 && c[size_t(p)] == c[size_t(p - 1)] &&
+          t.shares[idx][size_t(p)] != t.shares[idx][size_t(p - 1)])
         note(f, max_report, "equal classes with different shares at slot " + std::to_string(idx));
     }
     if (sum != int64_t(den)) note(f, max_report, "shares do not sum to 1 at slot " + std::to_string(idx));
   }
-  if (ordered != kThreewayOrderedDeals) note(f, max_report, "three-way ordered deals: " + std::to_string(ordered));
+  if (ordered != kThreewayOrderedDeals)
+    note(f, max_report, "three-way ordered deals: " + std::to_string(ordered));
   // E2: the law of total expectation against the heads-up table, exactly in integers
   //   sum_k 2 n(i,j,k) C(46,5) E2[i,j|k] = C(43,2) x half_points_HU(i,j),   sum_k n(i,j,k) = C(48,2) n(i,j),
   // and in f64: sum_k n E2 / sum_k n = E_HU(i, j) within 1e-12.
@@ -605,11 +631,14 @@ std::vector<std::string> check_threeway_tables(const ThreewayTable& t, const Dea
         wsum += double(n) * e;
       }
       const uint32_t p = pair_index(i, j);
-      if (nsum != 1128 * uint64_t(hu.deals[p])) note(f, max_report, "sum_k deals(i,j,k) != 1128 deals(i,j) at " + std::to_string(p));
+      if (nsum != 1128 * uint64_t(hu.deals[p]))
+        note(f, max_report, "sum_k deals(i,j,k) != 1128 deals(i,j) at " + std::to_string(p));
       if (num != int64_t(903) * int64_t(hu.half_points[p]))
-        note(f, max_report, "E2 total expectation (integers) fails at " + hand_class_name(i) + " vs " + hand_class_name(j));
+        note(f, max_report,
+             "E2 total expectation (integers) fails at " + hand_class_name(i) + " vs " + hand_class_name(j));
       worst = std::max(worst, std::fabs(wsum / double(nsum) - hu.equity(i, j)));
     }
+  if (lote_max_dev) *lote_max_dev = worst;
   if (worst > 1e-12) note(f, max_report, "E2 total expectation (f64) off by " + std::to_string(worst));
   return f;
 }

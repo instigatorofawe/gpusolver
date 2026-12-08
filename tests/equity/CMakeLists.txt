@@ -4,7 +4,9 @@ add_executable(gs_equity_tests
   test_equity.cpp)
 target_include_directories(gs_equity_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 # OMPEval's EquityCalculator is the brute-force reference (tests only; gs_equity itself does not use it).
-target_link_libraries(gs_equity_tests PRIVATE gs_equity ompeval gpusolver_options)
+# (It reaches the link through gs_poker; only its headers are added here.)
+target_include_directories(gs_equity_tests SYSTEM PRIVATE $<TARGET_PROPERTY:ompeval,INTERFACE_INCLUDE_DIRECTORIES>)
+target_link_libraries(gs_equity_tests PRIVATE gs_equity gpusolver_options)
 target_compile_definitions(gs_equity_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME gs_equity_tests COMMAND gs_equity_tests)
 

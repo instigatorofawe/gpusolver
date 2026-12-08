@@ -9,7 +9,8 @@
 //
 // The same addressing as the portfolio lookups' Threeway ColexIndex / ColexTuple (ported, not copied: the
 // idea and the resulting order are the same, so a table indexed here lines up slot by slot with theirs).
-// k = 2 gives the 14,365 class pairs with repetition, k = 3 the 818,805 triples, and the code works for any k.
+// k = 2 gives the 14,365 class pairs with repetition, k = 3 the 818,805 triples, and the code works for any
+// k.
 //
 // The heads-up tables also use the row-major upper triangle of the 169 x 169 class matrix (the portfolio's
 // heads-up flattening): pair_index(i, j) for i <= j (14,365 slots, diagonal included) and pair_index_strict
@@ -36,10 +37,10 @@ constexpr uint64_t binomial(uint64_t n, uint64_t k) {
   return r;
 }
 
-inline constexpr int kClasses = kNumHandClasses;                                   // 169
-inline constexpr uint32_t kClassPairs = uint32_t(binomial(kClasses + 1, 2));       // 14,365 (i <= j)
-inline constexpr uint32_t kClassPairsStrict = uint32_t(binomial(kClasses, 2));     // 14,196 (i < j)
-inline constexpr uint32_t kClassTriples = uint32_t(binomial(kClasses + 2, 3));     // 818,805
+inline constexpr int kClasses = kNumHandClasses;                                // 169
+inline constexpr uint32_t kClassPairs = uint32_t(binomial(kClasses + 1, 2));    // 14,365 (i <= j)
+inline constexpr uint32_t kClassPairsStrict = uint32_t(binomial(kClasses, 2));  // 14,196 (i < j)
+inline constexpr uint32_t kClassTriples = uint32_t(binomial(kClasses + 2, 3));  // 818,805
 static_assert(kClassPairs == 14'365 && kClassPairsStrict == 14'196 && kClassTriples == 818'805);
 
 // Number of class multisets of size k (seats) over 169 classes.
@@ -53,7 +54,9 @@ constexpr uint64_t colex_index(std::array<int, K> h) {
   for (size_t i = 0; i < K; ++i) index += binomial(uint64_t(h[i]) + i, i + 1);
   return index;
 }
-constexpr uint32_t colex_index(int a, int b, int c) { return uint32_t(colex_index(std::array<int, 3>{a, b, c})); }
+constexpr uint32_t colex_index(int a, int b, int c) {
+  return uint32_t(colex_index(std::array<int, 3>{a, b, c}));
+}
 
 // Inverse of colex_index: the sorted multiset (ascending) behind a slot. Greedy from the top position down.
 template <size_t K>

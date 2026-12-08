@@ -87,7 +87,9 @@ bool print_file(const fs::path& p, TableKind k) {
   const std::string_view want = expected_sha256(k);
   std::printf("  %-16s %10ju bytes  sha256 %s  %s\n", std::string(table_file_name(k)).c_str(),
               uintmax_t(fs::file_size(p)), h.c_str(),
-              want.empty() ? "(no expected hash yet)" : h == want ? "matches the manifest" : "DIFFERS FROM THE MANIFEST");
+              want.empty() ? "(no expected hash yet)"
+              : h == want  ? "matches the manifest"
+                           : "DIFFERS FROM THE MANIFEST");
   return want.empty() || h == want;
 }
 
@@ -119,8 +121,10 @@ int cmd_generate(const Args& a) {
   };
   if (which == "hu" || which == "all") {
     HuTables t = generate_hu(&pool, progress);
-    std::printf("heads-up sweep: %" PRIu64 " canonical boards (weight %" PRIu64 "), %.2f s (board loop %.2f s), %d threads\n",
-                t.stats.boards, t.stats.board_weight, t.stats.seconds, t.stats.board_seconds, t.stats.threads);
+    std::printf("heads-up sweep: %" PRIu64 " canonical boards (weight %" PRIu64
+                "), %.2f s (board loop %.2f s), %d threads\n",
+                t.stats.boards, t.stats.board_weight, t.stats.seconds, t.stats.board_seconds,
+                t.stats.threads);
     rc |= report("heads-up checks", t.stats.failures);
     write_table(dir / table_file_name(TableKind::kHuClass), t.cls);
     write_table(dir / table_file_name(TableKind::kHuCombo), t.combo);
@@ -129,11 +133,14 @@ int cmd_generate(const Args& a) {
   }
   if (which == "threeway" || which == "all") {
     ThreewayTables t = generate_threeway(&pool, progress, limit);
-    std::printf("three-way generator: %" PRIu64 " canonical boards (weight %" PRIu64 "), %.2f s (board loop %.2f s), %d threads\n",
-                t.stats.boards, t.stats.board_weight, t.stats.seconds, t.stats.board_seconds, t.stats.threads);
+    std::printf("three-way generator: %" PRIu64 " canonical boards (weight %" PRIu64
+                "), %.2f s (board loop %.2f s), %d threads\n",
+                t.stats.boards, t.stats.board_weight, t.stats.seconds, t.stats.board_seconds,
+                t.stats.threads);
     if (limit > 0) {
-      std::printf("board limit %" PRIu64 ": partial tables, not written; board loop extrapolated to all boards %.1f s\n", limit,
-                  t.stats.board_seconds * 134459.0 / double(limit));
+      std::printf("board limit %" PRIu64
+                  ": partial tables, not written; board loop extrapolated to all boards %.1f s\n",
+                  limit, t.stats.board_seconds * 134459.0 / double(limit));
       return rc;
     }
     rc |= report("three-way generator self-checks", t.stats.failures);
@@ -147,7 +154,8 @@ int cmd_generate(const Args& a) {
 
 int cmd_check(const Args& a) {
   int rc = 0;
-  const fs::path hu_path = a.opt.count("hu-class") ? fs::path(a.get("hu-class")) : file_of(a, TableKind::kHuClass);
+  const fs::path hu_path =
+      a.opt.count("hu-class") ? fs::path(a.get("hu-class")) : file_of(a, TableKind::kHuClass);
   std::printf("files:\n");
   if (!print_file(hu_path, TableKind::kHuClass)) rc = 1;
   for (TableKind k : {TableKind::kHuCombo, TableKind::kThreeway, TableKind::kDeadClass})
@@ -157,9 +165,14 @@ int cmd_check(const Args& a) {
     rc |= report("heads-up tables", check_hu_tables(hu, read_hu_combo(file_of(a, TableKind::kHuCombo))));
   if (fs::exists(file_of(a, TableKind::kThreeway)) && fs::exists(file_of(a, TableKind::kDeadClass))) {
     const double t0 = now_s();
-    rc |= report("three-way tables", check_threeway_tables(read_threeway(file_of(a, TableKind::kThreeway)),
-                                                           read_dead_class(file_of(a, TableKind::kDeadClass)), hu));
-    std::printf("  (%.1f s)\n", now_s() - t0);
+    double lote = 0;
+    rc |= report("three-way tables",
+                 check_threeway_tables(read_threeway(file_of(a, TableKind::kThreeway)),
+                                       read_dead_class(file_of(a, TableKind::kDeadClass)), hu, 20, &lote));
+    std::printf(
+        "  E2 law of total expectation: exact in integers; f64 max |sum_k n E2 / sum_k n - E_HU| = %.3e "
+        "(%.1f s)\n",
+        lote, now_s() - t0);
   }
   return rc;
 }
@@ -199,10 +212,12 @@ int cmd_portfolio(const Args& a) {
   int rc = 0;
   constexpr double kQ = 65535.0;
   // Heads-up: u16 equity, strict upper triangle, seat i; u8 deal counts, upper triangle with the diagonal.
-  const HuClassTable hu = read_hu_class(a.opt.count("hu-class") ? fs::path(a.get("hu-class")) : file_of(a, TableKind::kHuClass));
+  const HuClassTable hu =
+      read_hu_class(a.opt.count("hu-class") ? fs::path(a.get("hu-class")) : file_of(a, TableKind::kHuClass));
   const std::vector<uint64_t> pe = read_rust_array(g / "headsup" / "headsup_equity.rs");
   const std::vector<uint64_t> pm = read_rust_array(g / "headsup" / "headsup_matchup.rs");
-  if (pe.size() != kClassPairsStrict || pm.size() != kClassPairs) throw std::runtime_error("unexpected heads-up sizes");
+  if (pe.size() != kClassPairsStrict || pm.size() != kClassPairs)
+    throw std::runtime_error("unexpected heads-up sizes");
   double worst = 0;
   int worst_i = 0, worst_j = 0;
   size_t over = 0, deal_diff = 0;
@@ -221,8 +236,10 @@ int cmd_portfolio(const Args& a) {
       }
     }
   std::printf("heads-up equity: %u pairs, max |ours - u16/65535| = %.3e (%s vs %s), above 7.7e-6: %zu\n",
-              kClassPairsStrict, worst, hand_class_name(worst_i).c_str(), hand_class_name(worst_j).c_str(), over);
-  std::printf("heads-up deals: %zu of %u differ; portfolio full-matrix sum %" PRIu64 "\n", deal_diff, kClassPairs, deal_sum);
+              kClassPairsStrict, worst, hand_class_name(worst_i).c_str(), hand_class_name(worst_j).c_str(),
+              over);
+  std::printf("heads-up deals: %zu of %u differ; portfolio full-matrix sum %" PRIu64 "\n", deal_diff,
+              kClassPairs, deal_sum);
   if (over || deal_diff || deal_sum != kHuOrderedDeals) rc = 1;
 
   // Three-way: [u16; 2] shares in colex_triple order (third = remainder), u16 deals per seating.
@@ -265,10 +282,12 @@ int cmd_portfolio(const Args& a) {
       const std::array<int, 3> c = colex_triple(idx);
       return hand_class_name(c[0]) + " " + hand_class_name(c[1]) + " " + hand_class_name(c[2]);
     };
-    std::printf("three-way shares: %zu possible slots; stored shares max diff %.3e (%s), above 7.7e-6: %zu; "
-                "remainder max diff %.3e (%s), above 1.6e-5: %zu\n",
-                possible, w01, name(w01_idx).c_str(), o01, w2, name(w2_idx).c_str(), o2);
-    std::printf("three-way deals: %zu of %u differ; portfolio sum over seatings %" PRIu64 "\n", ddiff, kClassTriples, ordered);
+    std::printf(
+        "three-way shares: %zu possible slots; stored shares max diff %.3e (%s), above 7.7e-6: %zu; "
+        "remainder max diff %.3e (%s), above 1.6e-5: %zu\n",
+        possible, w01, name(w01_idx).c_str(), o01, w2, name(w2_idx).c_str(), o2);
+    std::printf("three-way deals: %zu of %u differ; portfolio sum over seatings %" PRIu64 "\n", ddiff,
+                kClassTriples, ordered);
     if (o01 || o2 || ddiff || ordered != kThreewayOrderedDeals) rc = 1;
   } else {
     std::printf("three-way: %s missing, skipped\n", file_of(a, TableKind::kThreeway).string().c_str());
@@ -322,7 +341,8 @@ int cmd_ompeval(const Args& a) {
 
   // Heads-up: every pair (--hu all) or a sample.
   const std::string hu_opt = a.get("hu", "200");
-  const HuClassTable hu = read_hu_class(a.opt.count("hu-class") ? fs::path(a.get("hu-class")) : file_of(a, TableKind::kHuClass));
+  const HuClassTable hu =
+      read_hu_class(a.opt.count("hu-class") ? fs::path(a.get("hu-class")) : file_of(a, TableKind::kHuClass));
   std::vector<std::pair<int, int>> pairs;
   for (int i = 0; i < kClasses; ++i)
     for (int j = i; j < kClasses; ++j) pairs.emplace_back(i, j);
@@ -337,26 +357,29 @@ int cmd_ompeval(const Args& a) {
     const OmpCounts o = omp_run({i, j}, 0);
     const uint32_t p = pair_index(i, j);
     // 12 x share = 6 x half-points.
-    const bool ok = o.hands == uint64_t(hu.deals[p]) * kBoardsHu && o.twelfths[0] == 6 * uint64_t(hu.half_points[p]);
+    const bool ok =
+        o.hands == uint64_t(hu.deals[p]) * kBoardsHu && o.twelfths[0] == 6 * uint64_t(hu.half_points[p]);
     if (!ok) {
       std::lock_guard<std::mutex> g(mu);
       if (bad++ < 10)
-        std::printf("  HU MISMATCH %s vs %s: OMPEval hands %" PRIu64 " 12x %" PRIu64 ", ours %" PRIu64 " %" PRIu64 "\n",
+        std::printf("  HU MISMATCH %s vs %s: OMPEval hands %" PRIu64 " 12x %" PRIu64 ", ours %" PRIu64
+                    " %" PRIu64 "\n",
                     hand_class_name(i).c_str(), hand_class_name(j).c_str(), o.hands, o.twelfths[0],
                     uint64_t(hu.deals[p]) * kBoardsHu, 6 * uint64_t(hu.half_points[p]));
     }
   });
-  std::printf("OMPEval heads-up: %zu class pairs (i <= j), exact counts equal: %zu, mismatches %zu (%.1f s)\n",
-              pairs.size(), pairs.size() - bad, bad, now_s() - t0);
+  std::printf(
+      "OMPEval heads-up: %zu class pairs (i <= j), exact counts equal: %zu, mismatches %zu (%.1f s)\n",
+      pairs.size(), pairs.size() - bad, bad, now_s() - t0);
   if (bad) rc = 1;
 
   // Three-way: sampled slots (plus fixed edge cases), exact integer share numerators.
   const size_t n3 = size_t(std::atoi(a.get("threeway", "100").c_str()));
   if (n3 > 0 && fs::exists(file_of(a, TableKind::kThreeway))) {
     const ThreewayTable t = read_threeway(file_of(a, TableKind::kThreeway));
-    std::vector<uint32_t> slots = {colex_index(0, 14, 28),  colex_index(1, 1, 1),   colex_index(168, 168, 168),
-                                   colex_index(0, 1, 1),    colex_index(0, 0, 14),  colex_index(13, 13, 13),
-                                   colex_index(12, 25, 168), colex_index(0, 0, 1)};
+    std::vector<uint32_t> slots = {
+        colex_index(0, 14, 28), colex_index(1, 1, 1),    colex_index(168, 168, 168), colex_index(0, 1, 1),
+        colex_index(0, 0, 14),  colex_index(13, 13, 13), colex_index(12, 25, 168),   colex_index(0, 0, 1)};
     std::uniform_int_distribution<uint32_t> d(0, kClassTriples - 1);
     while (slots.size() < n3 + 8) slots.push_back(d(rng));
     t0 = now_s();
@@ -375,18 +398,21 @@ int cmd_ompeval(const Args& a) {
       std::lock_guard<std::mutex> g(mu);
       if (n == 0) ++impossible;
       if (!ok && bad++ < 10)
-        std::printf("  3-WAY MISMATCH slot %u (%s %s %s): OMPEval hands %" PRIu64 " (%" PRIu64 " %" PRIu64 " %" PRIu64 "), ours deals %" PRIu64 "\n",
-                    idx, hand_class_name(c[0]).c_str(), hand_class_name(c[1]).c_str(), hand_class_name(c[2]).c_str(),
-                    o.hands, o.twelfths[0], o.twelfths[1], o.twelfths[2], n);
+        std::printf("  3-WAY MISMATCH slot %u (%s %s %s): OMPEval hands %" PRIu64 " (%" PRIu64 " %" PRIu64
+                    " %" PRIu64 "), ours deals %" PRIu64 "\n",
+                    idx, hand_class_name(c[0]).c_str(), hand_class_name(c[1]).c_str(),
+                    hand_class_name(c[2]).c_str(), o.hands, o.twelfths[0], o.twelfths[1], o.twelfths[2], n);
     });
-    std::printf("OMPEval three-way: %zu slots (%zu impossible), exact counts equal: %zu, mismatches %zu (%.1f s)\n",
-                slots.size(), impossible, slots.size() - bad, bad, now_s() - t0);
+    std::printf(
+        "OMPEval three-way: %zu slots (%zu impossible), exact counts equal: %zu, mismatches %zu (%.1f s)\n",
+        slots.size(), impossible, slots.size() - bad, bad, now_s() - t0);
     if (bad) rc = 1;
   }
 
   // E2[i,j|k]: per combo of k, OMPEval heads-up with that combo dead; summed.
   const size_t ne = size_t(std::atoi(a.get("e2", "50").c_str()));
-  if (ne > 0 && fs::exists(file_of(a, TableKind::kDeadClass)) && fs::exists(file_of(a, TableKind::kThreeway))) {
+  if (ne > 0 && fs::exists(file_of(a, TableKind::kDeadClass)) &&
+      fs::exists(file_of(a, TableKind::kThreeway))) {
     const DeadClassTable dt = read_dead_class(file_of(a, TableKind::kDeadClass));
     const ThreewayTable t = read_threeway(file_of(a, TableKind::kThreeway));
     std::vector<std::array<int, 3>> trip = {{{12, 168, 25}}, {{0, 1, 13}}, {{0, 13, 1}}, {{1, 14, 0}}};
@@ -410,12 +436,15 @@ int cmd_ompeval(const Args& a) {
         tw += o.twelfths[0];
       }
       const uint64_t n = t.deals[colex_index(i, j, k)];
-      const double ours = dt.e2[size_t(pair_index_strict(i, j)) * kClasses + size_t(k)] * 2.0 * double(n) * double(kBoardsThreeway);
+      const double ours = dt.e2[size_t(pair_index_strict(i, j)) * kClasses + size_t(k)] * 2.0 * double(n) *
+                          double(kBoardsThreeway);
       const bool ok = hands == n * kBoardsThreeway && (n == 0 || 6 * uint64_t(std::nearbyint(ours)) == tw);
       std::lock_guard<std::mutex> g(mu);
       if (!ok && bad++ < 10)
-        std::printf("  E2 MISMATCH %s vs %s | %s: OMPEval hands %" PRIu64 " 12x %" PRIu64 ", ours deals %" PRIu64 " half-points %.1f\n",
-                    hand_class_name(i).c_str(), hand_class_name(j).c_str(), hand_class_name(k).c_str(), hands, tw, n, ours);
+        std::printf("  E2 MISMATCH %s vs %s | %s: OMPEval hands %" PRIu64 " 12x %" PRIu64
+                    ", ours deals %" PRIu64 " half-points %.1f\n",
+                    hand_class_name(i).c_str(), hand_class_name(j).c_str(), hand_class_name(k).c_str(), hands,
+                    tw, n, ours);
     });
     std::printf("OMPEval E2: %zu entries, exact counts equal: %zu, mismatches %zu (%.1f s)\n", trip.size(),
                 trip.size() - bad, bad, now_s() - t0);
@@ -439,14 +468,15 @@ int cmd_golden_write(const Args& a) {
   if (!out) throw std::runtime_error("cannot write " + a.get("out"));
   out << "# gs_equity golden subset v1 (docs/design/mc2t.md section 5): seed " << seed << ", " << count
       << " entries per table, written by gs_equity_tables golden-write\n";
-  out << "# threeway <slot> <deals> <share0> <share1> <share2> | e2 <i> <j> <k> <E2> | hu_combo <x> <y> <half_points>\n";
+  out << "# threeway <slot> <deals> <share0> <share1> <share2> | e2 <i> <j> <k> <E2> | hu_combo <x> <y> "
+         "<half_points>\n";
   char buf[256];
   std::set<uint32_t> ss;
   std::uniform_int_distribution<uint32_t> ds(0, kClassTriples - 1);
   while (ss.size() < count) ss.insert(ds(rng));
   for (uint32_t idx : ss) {
-    std::snprintf(buf, sizeof buf, "threeway %u %u %.17g %.17g %.17g\n", idx, unsigned(t.deals[idx]), t.shares[idx][0],
-                  t.shares[idx][1], t.shares[idx][2]);
+    std::snprintf(buf, sizeof buf, "threeway %u %u %.17g %.17g %.17g\n", idx, unsigned(t.deals[idx]),
+                  t.shares[idx][0], t.shares[idx][1], t.shares[idx][2]);
     out << buf;
   }
   std::set<uint64_t> es;
@@ -480,7 +510,8 @@ int cmd_golden_write(const Args& a) {
 int cmd_golden_check(const Args& a) {
   std::ifstream in(a.get("golden"));
   if (!in) throw std::runtime_error("cannot open " + a.get("golden"));
-  const bool has3 = fs::exists(file_of(a, TableKind::kThreeway)), hasd = fs::exists(file_of(a, TableKind::kDeadClass)),
+  const bool has3 = fs::exists(file_of(a, TableKind::kThreeway)),
+             hasd = fs::exists(file_of(a, TableKind::kDeadClass)),
              hasc = fs::exists(file_of(a, TableKind::kHuCombo));
   ThreewayTable t;
   DeadClassTable d;
@@ -500,7 +531,9 @@ int cmd_golden_check(const Args& a) {
       double s[3];
       ls >> idx >> deals >> s[0] >> s[1] >> s[2];
       ++n;
-      if (t.deals[idx] != deals || t.shares[idx][0] != s[0] || t.shares[idx][1] != s[1] || t.shares[idx][2] != s[2]) ++bad;
+      if (t.deals[idx] != deals || t.shares[idx][0] != s[0] || t.shares[idx][1] != s[1] ||
+          t.shares[idx][2] != s[2])
+        ++bad;
     } else if (kind == "e2" && hasd) {
       int i, j, k;
       double e;
@@ -530,9 +563,10 @@ int main(int argc, char** argv) {
     if (a.cmd == "ompeval") return cmd_ompeval(a);
     if (a.cmd == "golden-write") return cmd_golden_write(a);
     if (a.cmd == "golden-check") return cmd_golden_check(a);
-    std::fprintf(stderr,
-                 "usage: gs_equity_tables generate|check|portfolio|ompeval|golden-write|golden-check [--options]\n"
-                 "(docs/design/mc2t.md; the header of tools/equity_tables/main.cpp lists the options)\n");
+    std::fprintf(
+        stderr,
+        "usage: gs_equity_tables generate|check|portfolio|ompeval|golden-write|golden-check [--options]\n"
+        "(docs/design/mc2t.md; the header of tools/equity_tables/main.cpp lists the options)\n");
     return 2;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "gs_equity_tables: %s\n", e.what());

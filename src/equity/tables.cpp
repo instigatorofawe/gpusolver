@@ -192,7 +192,8 @@ class Sha256 {
     h_[6] += g;
     h_[7] += h;
   }
-  uint32_t h_[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+  uint32_t h_[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
   unsigned char buf_[64] = {};
   size_t fill_ = 0;
   uint64_t total_ = 0;
@@ -230,20 +231,28 @@ static_assert(std::endian::native == std::endian::little, "table files are littl
 
 uint64_t entries_of(TableKind k) {
   switch (k) {
-    case TableKind::kHuClass: return kClassPairs;
-    case TableKind::kHuCombo: return kComboPairs;
-    case TableKind::kThreeway: return kClassTriples;
-    case TableKind::kDeadClass: return kDeadClassEntries;
+    case TableKind::kHuClass:
+      return kClassPairs;
+    case TableKind::kHuCombo:
+      return kComboPairs;
+    case TableKind::kThreeway:
+      return kClassTriples;
+    case TableKind::kDeadClass:
+      return kDeadClassEntries;
   }
   return 0;
 }
 
 uint64_t payload_of(TableKind k) {
   switch (k) {
-    case TableKind::kHuClass: return uint64_t(kClassPairs) * 8;
-    case TableKind::kHuCombo: return uint64_t(kComboPairs) * 4;
-    case TableKind::kThreeway: return uint64_t(kClassTriples) * (2 + 24);
-    case TableKind::kDeadClass: return kDeadClassEntries * 8;
+    case TableKind::kHuClass:
+      return uint64_t(kClassPairs) * 8;
+    case TableKind::kHuCombo:
+      return uint64_t(kComboPairs) * 4;
+    case TableKind::kThreeway:
+      return uint64_t(kClassTriples) * (2 + 24);
+    case TableKind::kDeadClass:
+      return kDeadClassEntries * 8;
   }
   return 0;
 }
@@ -256,7 +265,8 @@ struct Chunk {
 void write_file(const std::filesystem::path& path, TableKind kind, std::initializer_list<Chunk> chunks) {
   uint64_t payload = 0;
   for (const Chunk& c : chunks) payload += c.bytes;
-  if (payload != payload_of(kind)) throw std::logic_error("equity table: wrong payload size for " + path.string());
+  if (payload != payload_of(kind))
+    throw std::logic_error("equity table: wrong payload size for " + path.string());
   if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
   const std::filesystem::path tmp = path.string() + ".tmp";
   {
@@ -304,10 +314,14 @@ void read_into(std::ifstream& in, std::vector<T>& v, size_t n, const std::filesy
 
 std::string_view table_file_name(TableKind kind) {
   switch (kind) {
-    case TableKind::kHuClass: return "hu_class.gseq";
-    case TableKind::kHuCombo: return "hu_combo.gseq";
-    case TableKind::kThreeway: return "threeway.gseq";
-    case TableKind::kDeadClass: return "dead_class.gseq";
+    case TableKind::kHuClass:
+      return "hu_class.gseq";
+    case TableKind::kHuCombo:
+      return "hu_combo.gseq";
+    case TableKind::kThreeway:
+      return "threeway.gseq";
+    case TableKind::kDeadClass:
+      return "dead_class.gseq";
   }
   return "";
 }
@@ -361,11 +375,13 @@ DeadClassTable read_dead_class(const std::filesystem::path& path) {
 std::filesystem::path default_cache_dir() {
   if (const char* e = std::getenv("GPUSOLVER_EQUITY_DIR"); e && *e) return std::filesystem::path(e);
   const char* home = std::getenv("HOME");
-  const std::filesystem::path h = home && *home ? std::filesystem::path(home) : std::filesystem::temp_directory_path();
+  const std::filesystem::path h =
+      home && *home ? std::filesystem::path(home) : std::filesystem::temp_directory_path();
 #if defined(__APPLE__)
   return h / "Library" / "Caches" / "gpusolver" / "equity";
 #else
-  if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) return std::filesystem::path(x) / "gpusolver" / "equity";
+  if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x)
+    return std::filesystem::path(x) / "gpusolver" / "equity";
   return h / ".cache" / "gpusolver" / "equity";
 #endif
 }
@@ -398,13 +414,15 @@ std::filesystem::path ensure_table(TableKind kind, const EnsureOptions& opt) {
   } else {
     log("generating the three-way tables into " + dir.string() + " (minutes)");
     ThreewayTables t = generate_threeway(pool);
-    if (!t.stats.failures.empty()) throw std::runtime_error("three-way generator self-check failed: " + t.stats.failures[0]);
+    if (!t.stats.failures.empty())
+      throw std::runtime_error("three-way generator self-check failed: " + t.stats.failures[0]);
     write_table(dir / table_file_name(TableKind::kThreeway), t.shares);
     write_table(dir / table_file_name(TableKind::kDeadClass), t.dead);
   }
   const std::string got = sha256_file(path);
   if (got != want)
-    throw std::runtime_error("generated " + path.string() + " has sha256 " + got + ", expected " + std::string(want));
+    throw std::runtime_error("generated " + path.string() + " has sha256 " + got + ", expected " +
+                             std::string(want));
   return path;
 }
 

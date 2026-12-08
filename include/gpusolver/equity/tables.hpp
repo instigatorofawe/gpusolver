@@ -8,7 +8,8 @@
 //
 //   table            entries                    content
 //   HuClassTable     14,365 class pairs i <= j  deals and seat-i half-points (2 x wins + ties), heads-up
-//   HuComboTable     878,475 combo pairs x < y  half-points of combo x against combo y (812,175 disjoint pairs;
+//   HuComboTable     878,475 combo pairs x < y  half-points of combo x against combo y (812,175 disjoint
+//   pairs;
 //                                               the 66,300 overlapping pairs are 0)
 //   ThreewayTable    818,805 class triples      deals per seating and the three pot shares (colex slots)
 //   DeadClassTable   14,196 x 169               E2[i, j | k]: heads-up equity of i (i < j) against j when a
@@ -17,8 +18,8 @@
 // Conventions shared with the portfolio lookups (only class-level data is compared, mc2t.md §4):
 //  * Classes are the 13 x 13 grid of hand_classes.hpp ("AA" = 0, "AKs" = 1, "AKo" = 13, "32o" = 168).
 //  * Deal counts are per seating: deals(i, j) = ordered deals with seat 0 in class i and seat 1 in class j
-//    (sum over all 169 x 169 = C(52,2) C(50,2) = 1,624,350); threeway deals(a, b, c) = deals with seats 0, 1, 2
-//    in classes a, b, c (sum over every ordered triple = 1,832,266,800). A deal is uniform: every disjoint
+//    (sum over all 169 x 169 = C(52,2) C(50,2) = 1,624,350); threeway deals(a, b, c) = deals with seats 0, 1,
+//    2 in classes a, b, c (sum over every ordered triple = 1,832,266,800). A deal is uniform: every disjoint
 //    assignment of combos, then every board of the remaining cards (C(48,5) heads-up, C(46,5) three-way).
 //  * Three-way shares are pot shares with ties split equally (2-way 1/2, 3-way 1/3), in colex_triple order
 //    (ascending class), summing to 1; impossible triples (deals 0: two identical pairs and a third hand of
@@ -43,13 +44,13 @@ class ThreadPool;
 
 namespace gs::equity {
 
-inline constexpr uint64_t kBoardsHu = 1'712'304;              // C(48,5): boards after a heads-up deal
-inline constexpr uint64_t kBoardsThreeway = 1'370'754;        // C(46,5)
-inline constexpr uint64_t kRiverBoards = 2'598'960;           // C(52,5)
-inline constexpr uint64_t kHuOrderedDeals = 1'624'350;        // C(52,2) C(50,2)
+inline constexpr uint64_t kBoardsHu = 1'712'304;                  // C(48,5): boards after a heads-up deal
+inline constexpr uint64_t kBoardsThreeway = 1'370'754;            // C(46,5)
+inline constexpr uint64_t kRiverBoards = 2'598'960;               // C(52,5)
+inline constexpr uint64_t kHuOrderedDeals = 1'624'350;            // C(52,2) C(50,2)
 inline constexpr uint64_t kThreewayOrderedDeals = 1'832'266'800;  // C(52,2) C(50,2) C(48,2)
-inline constexpr uint32_t kComboPairs = 878'475;              // C(1326, 2): x < y
-inline constexpr uint32_t kDisjointComboPairs = 812'175;      // C(52,2) C(50,2) / 2
+inline constexpr uint32_t kComboPairs = 878'475;                  // C(1326, 2): x < y
+inline constexpr uint32_t kDisjointComboPairs = 812'175;          // C(52,2) C(50,2) / 2
 inline constexpr uint64_t kDeadClassEntries = uint64_t(kClassPairsStrict) * kClasses;  // 2,399,124
 
 // Row-major upper triangle of the 1326 x 1326 combo matrix (combos.hpp order), x < y.
@@ -131,9 +132,9 @@ std::string sha256_bytes(const void* data, size_t size);
 std::filesystem::path default_cache_dir();
 
 struct EnsureOptions {
-  std::filesystem::path dir;                     // empty: default_cache_dir()
-  ThreadPool* pool = nullptr;                    // for generation; nullptr: a temporary pool, all cores
-  bool generate = true;                          // false: throw if the file is missing or its hash differs
+  std::filesystem::path dir;                    // empty: default_cache_dir()
+  ThreadPool* pool = nullptr;                   // for generation; nullptr: a temporary pool, all cores
+  bool generate = true;                         // false: throw if the file is missing or its hash differs
   std::function<void(const std::string&)> log;  // progress and decisions; may be empty
 };
 // Path of a verified table file: present with the expected hash, else generated (the three-way generator

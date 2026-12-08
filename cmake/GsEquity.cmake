@@ -20,4 +20,7 @@ target_include_directories(gs_equity PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(gs_equity PUBLIC gs_poker gs_platform PRIVATE gpusolver_options)
 
 add_executable(gs_equity_tables tools/equity_tables/main.cpp)
-target_link_libraries(gs_equity_tables PRIVATE gs_equity ompeval gpusolver_options)
+# OMPEval comes in through gs_poker's link interface already; only its headers are added (linking it again
+# would list the archive twice).
+target_include_directories(gs_equity_tables SYSTEM PRIVATE $<TARGET_PROPERTY:ompeval,INTERFACE_INCLUDE_DIRECTORIES>)
+target_link_libraries(gs_equity_tables PRIVATE gs_equity gpusolver_options)
