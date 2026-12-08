@@ -9,6 +9,7 @@
 
 #include "app.hpp"
 #include "app/grid_model.hpp"
+#include "app/range_explorer.hpp"
 #include "app/settings.hpp"
 #include "browser_views.hpp"
 #include "document.hpp"
@@ -413,11 +414,29 @@ void add_u15_steps(const GateHooks& h) {
     }
     if (u->h.waited() < 2) return false;
     auto* sw = u->h.app->settings_window();
-    const bool ok =
+    bool ok =
         sw && (*sw)->get_line_memory() && (*sw)->get_auto_refresh_values() && (*sw)->get_freq_index() == 0;
     if (sw) u->h.shot((*sw)->window(), "u15_settings_data_light.png");
+    // Size buckets: shown in % of pot, an edit reaches data.bucket_edges, a bad one is refused.
+    std::string buckets;
+    if (sw) {
+      buckets = std::string((*sw)->get_size_bucket_edges());
+      const auto before = u->h.app->settings().data.bucket_edges;
+      (*sw)->set_size_bucket_edges(slint::SharedString("30, 70, 120"));
+      (*sw)->invoke_apply();
+      const auto e = u->h.app->settings().data.bucket_edges;
+      const bool edited = e.size() == 3 && std::abs(e[0] - 0.3) < 1e-9 && std::abs(e[2] - 1.2) < 1e-9;
+      (*sw)->set_size_bucket_edges(slint::SharedString("30, 70"));
+      (*sw)->invoke_apply();
+      const bool refused = (*sw)->get_size_buckets_invalid() && u->h.app->settings().data.bucket_edges == e;
+      (*sw)->set_size_bucket_edges(slint::SharedString(gs::app::edges_text({before[0] * 100, before[1] * 100, before[2] * 100})));
+      (*sw)->invoke_apply();
+      ok = ok && buckets == "40, 80, 125" && edited && refused && u->h.app->settings().data.bucket_edges == before;
+    }
     u->set_theme(gs::app::UiTheme::kDark);
-    u->h.record("u15-settings", ok, "Settings Data presentation shows Frequencies, Line memory, Auto-refresh");
+    u->h.record("u15-settings", ok,
+                "Settings Data presentation shows Frequencies, Line memory, Auto-refresh; size buckets '" + buckets +
+                    "' edit and refuse");
     return true;
   });
   add("u15-settings-data-dark", [u] {

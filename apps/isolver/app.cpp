@@ -1,6 +1,7 @@
 #include "app.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -1146,6 +1147,13 @@ void App::fill_settings_window() {
     w.set_explorer_eq_edges(slint::SharedString(gs::app::edges_text(s.data.explorer.eq_edges)));
   if (edges(w.get_explorer_ev_edges(), s.data.explorer.ev_edges))
     w.set_explorer_ev_edges(slint::SharedString(gs::app::edges_text(s.data.explorer.ev_edges)));
+  {  // size buckets: stored as pot fractions, shown in % of pot
+    std::vector<double> pct;
+    for (const double e : s.data.bucket_edges) pct.push_back(std::round(e * 1000.0) / 10.0);
+    const auto p = gs::app::parse_edges(std::string(w.get_size_bucket_edges()));
+    if (p ? *p != pct : !w.get_size_buckets_invalid())
+      w.set_size_bucket_edges(slint::SharedString(gs::app::edges_text(pct)));
+  }
   w.set_backend_index(s.solver.backend == "cpu" ? 1 : 0);
   w.set_perf_index(s.solver.perf == gs::api::Performance::kBackground ? 1
                    : s.solver.perf == gs::api::Performance::kMax      ? 2
@@ -1196,6 +1204,16 @@ void App::apply_settings_window() {
     w.set_explorer_edges_invalid(!eq || !ev);
     if (eq) s.data.explorer.eq_edges = *eq;
     if (ev) s.data.explorer.ev_edges = *ev;
+  }
+  {  // three increasing pot fractions in (0, 10): the settings file's own check
+    const auto sb = gs::app::parse_edges(std::string(w.get_size_bucket_edges()));
+    const bool ok = sb && sb->size() == 3 && sb->front() > 0 && sb->back() < 1000;
+    w.set_size_buckets_invalid(!ok);
+    if (ok) {
+      std::vector<double> f;
+      for (const double e : *sb) f.push_back(e / 100.0);
+      s.data.bucket_edges = std::move(f);
+    }
   }
   s.solver.backend = w.get_backend_index() == 1 ? "cpu" : "hybrid";
   s.solver.perf = w.get_perf_index() == 1   ? gs::api::Performance::kBackground

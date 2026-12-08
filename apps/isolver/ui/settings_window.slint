@@ -83,6 +83,8 @@ export component SettingsWindow inherits AppWindowBase {
     in-out property <bool> explorer-ev;
     in-out property <string> explorer-ev-edges;
     in property <bool> explorer-edges-invalid;
+    in-out property <string> size-bucket-edges;  // U15: data.bucket_edges in % of pot
+    in property <bool> size-buckets-invalid;
     // Solver
     in-out property <int> backend-index;       // 0 hybrid, 1 cpu
     in-out property <int> perf-index;          // 0 balanced, 1 background, 2 max
@@ -183,6 +185,8 @@ export component SettingsWindow inherits AppWindowBase {
                 Row { CheckBox { text: "Show folded hands"; checked <=> folded-hands; toggled => { root.apply(); } } }
                 Row { CheckBox { text: "Line memory (keep downstream line when re-branching)"; checked <=> line-memory; toggled => { root.apply(); } } }
                 Row { CheckBox { text: "Auto-refresh values while solving"; checked <=> auto-refresh-values; toggled => { root.apply(); } } }
+                Row { label: "Size buckets (% of pot)"; LineEdit { text <=> size-bucket-edges; edited => { root.apply(); } } }
+                if size-buckets-invalid: Body { text: "Size buckets: three increasing numbers between 0 and 1000, separated by commas"; tone: Tone.danger; wrap: word-wrap; }
                 Row { CheckBox { text: "Range Explorer: equity buckets"; checked <=> explorer-eq; toggled => { root.apply(); } } }
                 Row { label: "Equity bucket edges (%)"; LineEdit { text <=> explorer-eq-edges; enabled: explorer-eq; edited => { root.apply(); } } }
                 Row { CheckBox { text: "Range Explorer: EV buckets"; checked <=> explorer-ev; toggled => { root.apply(); } } }
