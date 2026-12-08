@@ -609,6 +609,14 @@ std::string Workspace::job_engine_id() const {
   return d.engine && !env_.force_engine_id ? d.engine->engine_id : env_.engine_id;
 }
 
+bool Workspace::supports_tree_editing() const {
+  const std::string target = estimate_engine_id(job_engine_id());
+  for (const auto& e : gs::api::engines()) {
+    if (e.id == target) return e.caps.tree_editing;
+  }
+  return false;
+}
+
 gs::api::EngineOptions Workspace::engine_options() const {
   gs::api::EngineOptions o = document_.doc().engine_options(settings_.engine_options());
   o.perf = perf_;

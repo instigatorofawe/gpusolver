@@ -182,6 +182,8 @@ class Workspace {
   gs::api::Targets go_targets() const;
   // S2 U3: the EngineOptions Build would use now (the Tree block's estimate).
   gs::api::EngineOptions build_options() const { return engine_options(); }
+  // U9 (gui_contracts.md §4.1): whether the document's active engine reports Capabilities.tree_editing.
+  bool supports_tree_editing() const;
   // Shares the Tree tab's latest estimate so Build can run its memory preflight without re-estimating.
   void note_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts, const gs::api::Estimate& est);
   bool has_cached_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts) const;
