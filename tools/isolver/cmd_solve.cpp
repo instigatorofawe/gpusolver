@@ -19,6 +19,7 @@
 #include "cli.hpp"
 #include "engine_opts.hpp"
 #include "gpusolver/api/engine.hpp"
+#include "nlohmann/json.hpp"
 
 namespace isolver {
 
@@ -35,7 +36,10 @@ const char* const kHelp =
     "A preflop-rooted spot (start.street \"preflop\", tree.kind \"rules\") solves on nlhe_mccfr unless\n"
     "--engine names pushfold_exact (2-3 seats, push/fold trees: exact). For these engines an iteration is a\n"
     "round of traversals_per_iteration MCCFR iterations (nlhe_mccfr) or one DCFR iteration (pushfold_exact),\n"
-    "--target is in the engine's primary metric (mbb/hand), and a limit is required.\n"
+    "--target is in the engine's primary metric (mbb/hand), and a limit is required. nlhe_mccfr autosaves\n"
+    "only when its options name a checkpoint_file: a Full save written every checkpoint_every_s seconds\n"
+    "(default 1800) and when the run ends, e.g. --engine-json '{\"checkpoint_file\":\"run.autosave.isol\"}'\n"
+    "(--continue resumes it). Without one, a crash loses the run; Ctrl-C still saves.\n"
     "\n"
     "Options:\n"
     "  -o, --output FILE     solution file to write (written atomically; its directory is checked before\n"
@@ -194,7 +198,8 @@ int cmd_solve(int argc, char** argv, int first) {
     if (!pr.status.ok()) throw Failure(file + ": " + status_text(pr.status));
     if (!pr.resumable) throw Failure(file + ": not a Full save (save mode " + pr.save_mode + "); nothing to continue");
     // The engine that wrote it (gs.sol/2 provenance.engine; a preflop solution names nlhe_mccfr).
-    if (pr.header_json.find("\"game\":\"nlhe_preflop\"") != std::string::npos) {
+    const nlohmann::json header = nlohmann::json::parse(pr.header_json, nullptr, false);
+    if (header.is_object() && header.value("game", "") == "nlhe_preflop") {
       s.engine_id = "nlhe_mccfr";
       s.engine_given = true;
     }
