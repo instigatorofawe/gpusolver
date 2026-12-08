@@ -17,6 +17,7 @@
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/mccfr/store.hpp"
 #include "gpusolver/platform.hpp"
+#include "gpusolver/pushfold/pfref.hpp"
 #include "gpusolver/pushfold/pushfold.hpp"
 #include "gpusolver/thread_pool.hpp"
 #include "gsol/gsol.hpp"
@@ -670,7 +671,7 @@ class PreflopBackend final : public session::SolveBackend {
       json prov;
       if (kind_ == Kind::kLoaded) {
         prov = json::parse(loaded_provenance_);
-        prov["parent_solution_id"] = loaded_id_;
+        if (!loaded_id_.empty()) prov["parent_solution_id"] = loaded_id_;
         in.summary_root_json = loaded_summary_root_;
       } else {
         prov = json::parse(solfile::make_provenance(ctx.progress, "cpu", opts_.given.dump(), iteration()));
@@ -770,6 +771,44 @@ class PreflopBackend final : public session::SolveBackend {
     values_iteration_ = std::max<uint32_t>(1, loaded_iteration_);
   }
 
+  void load_pfref(const std::string& path) {
+    const pushfold::Pfref ref = pushfold::read_pfref_file(path);
+    try {
+      spot_ = load_spot(pushfold::pushfold_spot_json(pushfold::spot_of(ref)));
+    } catch (const std::exception& e) {
+      throw solfile::FormatError(std::string("gs.pfref: the reference's spot does not compile: ") + e.what());
+    }
+    loaded_profile_ = pushfold::profile_of(ref, *spot_.tree);
+    loaded_engine_ = kPushfoldExactId;
+    loaded_mode_ = "standard";
+    json prov = {{"engine", kPushfoldExactId},
+                 {"source", "gs.pfref/1"},
+                 {"reference", ref.source},
+                 {"solver", ref.solver},
+                 {"tables", ref.tables},
+                 {"terminal_model", ref.terminal_model},
+                 {"nash_conv_bb", ref.nash_conv_bb}};
+    loaded_provenance_ = prov.dump();
+    json evs = json::array();
+    for (double v : ref.value_bb) evs.push_back(v * 1000.0);
+    loaded_summary_root_ = json{{"ev", evs}, {"iteration", 0}, {"metrics", {{"nashconv_mbb", ref.nash_conv_bb * 1000}}}}.dump();
+    loaded_id_ = "";
+    loaded_iteration_ = 0;
+    pushfold::TerminalModel m = TerminalModel::kTrueGame;
+    if (pushfold::parse_terminal_model(ref.terminal_model, m) && m == TerminalModel::kIndependentClasses) {
+      try {
+        tables_ = load_tables(spot_.tree->seats(), m, "", {});
+        opts_.model = m;
+      } catch (const std::exception&) {
+      }
+    }
+    opts_.value_deals = 1 << 16;
+    pool_ = std::make_unique<ThreadPool>(ThreadPoolOptions{0, 0, ThreadQos::kUserInitiated});
+    value_game_ = std::make_unique<nlhe::PreflopGame>(*spot_.tree, game_settings());
+    memory_ = uint64_t(loaded_profile_.size()) * 8;
+    values_iteration_ = 1;
+  }
+
  private:
   std::string engine_id() const {
     if (kind_ == Kind::kLoaded) return loaded_engine_;
@@ -790,6 +829,7 @@ class PreflopBackend final : public session::SolveBackend {
   json base_provenance() const {
     json p = json::object();
     p["engine"] = engine_id();
+    p["engine_version"] = "0.6.0";
     p["leaf_model"] = "equity";
     p["terminal_model"] = pushfold::terminal_model_name(opts_.model);
     p["showdown"] = hu_combo_ ? "expected" : "dealt";
@@ -1150,6 +1190,31 @@ std::unique_ptr<session::SolveBackend> open_preflop_solution(const std::string& 
     out = {Code::kFormat, e.what(), ""};
   } catch (const std::exception& e) {
     out = {Code::kIo, e.what(), ""};
+  }
+  return nullptr;
+}
+
+bool is_pfref_file(const std::string& path) {
+  std::FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) return false;
+  char buf[10] = {};
+  const size_t n = std::fread(buf, 1, sizeof buf, f);
+  std::fclose(f);
+  return n == sizeof buf && std::string(buf, sizeof buf) == "gs.pfref/1";
+}
+
+std::unique_ptr<session::SolveBackend> open_pfref_solution(const std::string& path, api::Status& out) {
+  out = {};
+  try {
+    auto b = std::make_unique<PreflopBackend>(Kind::kLoaded);
+    b->load_pfref(path);
+    return b;
+  } catch (const std::bad_alloc&) {
+    out = {Code::kOutOfMemory, "out of memory opening " + path, ""};
+  } catch (const solfile::FormatError& e) {
+    out = {Code::kFormat, e.what(), ""};
+  } catch (const std::exception& e) {
+    out = {Code::kFormat, e.what(), ""};
   }
   return nullptr;
 }

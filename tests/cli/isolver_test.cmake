@@ -1,7 +1,7 @@
 # isolver end-to-end tests (tests/cli/CMakeLists.txt): runs the built binary on the tiny river spot of the gs.sol
 # goldens. One case per ctest entry:
 #   cmake -DISOLVER=<exe> -DSOURCE_DIR=<repo> -DWORK_DIR=<dir> -DCASE=<case> [-DHAS_GPU_DEVICE=ON|OFF] -P isolver_test.cmake
-# Cases: usage, check_valid, check_invalid, solve_info, solve_raked, solve_spotdoc, pio, includes. Signals and
+# Cases: usage, check_valid, check_invalid, solve_info, solve_raked, solve_spotdoc, pio, preflop, includes. Signals and
 # the rescue save are shell scripts (isolver_sigint.sh, isolver_rescue.sh).
 cmake_minimum_required(VERSION 3.24)
 
@@ -366,6 +366,54 @@ elseif(CASE STREQUAL "pio")
   run(1 pio import missing.txt)
   run(2 pio import river.txt --tree-only)                    # --tree-only needs --base
   run(0 pio import river.txt --base "${RIVER}" --tree-only -o tree.json)
+
+elseif(CASE STREQUAL "preflop")
+  # MC6: a preflop-rooted spot solves on nlhe_mccfr by default (pushfold_exact with --engine), saves a gs.sol/2
+  # nlhe_preflop file, continues from a Full save, and charts from the file and from an exact .pfref. The
+  # equity tables come from the source tree (no generation: hu_combo is absent, so showdowns use the dealt
+  # board).
+  set(TABLES "${SOURCE_DIR}/tests/data/equity")
+  file(WRITE "${W}/hu10.json" [=[{"schema":"gs.spot/2","game":{"variant":"nlhe","chip_unit":1,"bb":100,"sb":50,"ante":{"mode":"none"}},"seats":[{"id":"BB","stack":1000},{"id":"SB","stack":1000}],"start":{"street":"preflop"},"tree":{"kind":"rules","preflop":[{"allow":["fold","allin"]}]}}]=])
+  set(EJ "{\"traversals_per_iteration\":4096,\"batch\":256,\"tables_dir\":\"${TABLES}\"}")
+  run(0 check hu10.json)
+  run(2 solve hu10.json -o a.isol --engine-json "${EJ}")  # nlhe_mccfr needs a limit
+  run(0 solve hu10.json -o a.isol --engine-json "${EJ}" --max-iters 8 --save full)
+  expect_contains("${ERR}" "nlhe_mccfr" "solve log")
+  expect_contains("${ERR}" "nashconv_mbb" "solve summary")
+  run(0 info a.isol --json)
+  json_get(game "${OUT}" header game)
+  if(NOT game STREQUAL "nlhe_preflop")
+    message(FATAL_ERROR "header game ${game}")
+  endif()
+  json_get(engine "${OUT}" header provenance engine)
+  if(NOT engine STREQUAL "nlhe_mccfr")
+    message(FATAL_ERROR "provenance engine ${engine}")
+  endif()
+  run(0 solve --continue a.isol -o b.isol --max-iters 12 --save preflop-only)
+  run(0 info b.isol --json)
+  json_get(it "${OUT}" header provenance iterations)
+  if(NOT it EQUAL 12)
+    message(FATAL_ERROR "continued to ${it} iterations, expected 12")
+  endif()
+  run(0 chart b.isol --path -)
+  expect_contains("${OUT}" "SB at -: All-in" "chart")
+  run(0 chart b.isol --format csv -o b.csv)
+  file(STRINGS "${W}/b.csv" rows)
+  list(LENGTH rows nrows)
+  if(NOT nrows EQUAL 3)  # header, SB all-in, BB call
+    message(FATAL_ERROR "chart csv: ${nrows} rows")
+  endif()
+  run(0 solve hu10.json -o p.isol --engine pushfold_exact --engine-json "{\"tables_dir\":\"${TABLES}\"}" --max-iters 300)
+  expect_contains("${ERR}" "pushfold_exact" "solve log")
+  run(0 chart p.isol --format json)
+  json_get(pct "${OUT}" charts 0 range_pct)
+  if(pct LESS 57.5 OR pct GREATER 59.0)  # the exact SB shove at 10 bb: 58.28 %
+    message(FATAL_ERROR "pushfold_exact SB shove ${pct} %")
+  endif()
+  run(0 chart "${SOURCE_DIR}/tests/data/pushfold_ref/hu_10bb.pfref" --path -)
+  expect_contains("${OUT}" "58.28% of hands" "pfref chart")
+  run(1 chart missing.isol)
+  run(1 solve hu10.json -o x.isol --engine pushfold_exact --engine-json "{\"tables_dir\":\"${TABLES}\"}" --save full --max-iters 5)
 
 elseif(CASE STREQUAL "includes")
   # isolver uses the public facade only: no engine headers from src/ (multiplatform.md §6).

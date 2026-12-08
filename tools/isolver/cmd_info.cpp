@@ -116,7 +116,14 @@ int cmd_info(int argc, char** argv, int first) {
   std::printf("%s: %s, save mode %s\n", file.c_str(), str(h, "schema").c_str(), str(h, "save_mode").c_str());
   std::printf("  solution id   %s\n", str(h, "solution_id").c_str());
   if (h.contains("spot_key")) std::printf("  spot key      %s\n", str(h, "spot_key").c_str());
-  if (spot.contains("start") && spot["start"].is_object()) {
+  const bool preflop = str(h, "game") == "nlhe_preflop";  // MC6: nlhe_mccfr / pushfold_exact solutions
+  if (preflop) {
+    std::string seats;
+    if (spot.contains("seats") && spot["seats"].is_array())
+      for (const ojson& pl : spot["seats"])
+        if (pl.is_object()) seats += (seats.empty() ? "" : ", ") + str(pl, "id") + " stack " + str(pl, "stack");
+    std::printf("  spot          preflop, %s seats; %s\n", str(h, "seats").c_str(), seats.c_str());
+  } else if (spot.contains("start") && spot["start"].is_object()) {
     const ojson& s = spot["start"];
     std::printf("  spot          %s %s, pot %s", str(s, "street").c_str(), str(s, "board").c_str(),
                 str(s, "pot").c_str());
@@ -136,6 +143,12 @@ int cmd_info(int argc, char** argv, int first) {
     }
     std::printf("\n");
   }
+  if (preflop) {
+    std::printf("  engine        %s %s, %s, terminal model %s, showdown %s, options %s\n", str(prov, "engine").c_str(),
+                str(prov, "engine_version").c_str(),
+                prov.contains("sampler") ? (str(prov, "sampler") + " " + str(prov, "mode")).c_str() : "full width",
+                str(prov, "terminal_model").c_str(), str(prov, "showdown").c_str(), str(prov, "options").c_str());
+  } else
   std::printf("  engine        %s %s, backend %s, options %s\n", str(prov, "engine").c_str(),
               str(prov, "version").c_str(), str(prov, "backend").c_str(), str(prov, "options").c_str());
   const double wall = prov.contains("wall_s") && prov["wall_s"].is_number() ? prov["wall_s"].get<double>() : 0.0;
@@ -146,13 +159,28 @@ int cmd_info(int argc, char** argv, int first) {
     auto num = [&](const char* k) { return m.contains(k) && m[k].is_number() ? m[k].get<double>() : 0.0; };
     if (m.contains("exploitability_pct"))
       std::printf("  exploitable   %.4f%% pot (%.4f chips)\n", num("exploitability_pct"), num("exploitability_chips"));
-    if (m.contains("ev_seat0"))
+    if (preflop) {
+      for (const char* k : {"nashconv_mbb", "avg_pos_regret_mbb"})
+        if (m.contains(k)) std::printf("  %-13s %.6g mbb/hand\n", k, num(k));
+      std::string evs;
+      for (int i = 0; i < 10; ++i) {
+        const std::string k = "ev_seat" + std::to_string(i);
+        if (!m.contains(k)) break;
+        char buf[48];
+        std::snprintf(buf, sizeof buf, "%s%.3f", evs.empty() ? "" : ", ", num(k.c_str()));
+        evs += buf;
+      }
+      if (!evs.empty()) std::printf("  EV            %s mbb/hand (seat order)\n", evs.c_str());
+    } else if (m.contains("ev_seat0"))
       std::printf("  EV            OOP %.4f, IP %.4f chips (MES %.4f / %.4f)\n", num("ev_seat0"), num("ev_seat1"),
                   num("mes_seat0"), num("mes_seat1"));
   }
   if (h.contains("tree") && h["tree"].is_object())
     std::printf("  tree          %s nodes, %s\n", str(h["tree"], "nodes").c_str(), str(h["tree"], "fingerprint").c_str());
-  if (h.contains("layout") && h["layout"].is_object())
+  if (preflop && h.contains("layout") && h["layout"].is_object())
+    std::printf("  layout        %s hand classes, quantization %s\n", str(h["layout"], "classes").c_str(),
+                str(h["layout"], "quant").c_str());
+  else if (h.contains("layout") && h["layout"].is_object())
     std::printf("  layout        isomorphism %s, quantization %s\n", str(h["layout"], "isomorphism").c_str(),
                 str(h["layout"], "quant").c_str());
   std::printf("  open needs    %s (%s)\n", fmt_bytes(pr.open_bytes).c_str(),

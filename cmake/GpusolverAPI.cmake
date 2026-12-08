@@ -208,6 +208,7 @@ add_executable(isolver
   tools/isolver/main.cpp
   tools/isolver/cli.cpp
   tools/isolver/engine_opts.cpp
+  tools/isolver/cmd_chart.cpp
   tools/isolver/cmd_check.cpp
   tools/isolver/cmd_info.cpp
   tools/isolver/cmd_pio.cpp

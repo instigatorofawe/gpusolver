@@ -33,7 +33,10 @@ gs::api::DiagnosticVec apply_spotdoc_defaults(const std::string& text, SolveSett
     return std::nullopt;
   };
   if (const auto e = doc.find("engine"); e != doc.end() && e->is_object()) {
-    if (const auto id = e->find("engine_id"); id != e->end() && id->is_string()) s.engine_id = *id;
+    if (const auto id = e->find("engine_id"); id != e->end() && id->is_string()) {
+      s.engine_id = *id;
+      s.engine_given = true;
+    }
     if (const auto t = e->find("threads"); t != e->end())
       if (const auto v = whole(*t, "/engine/threads", uint64_t(INT32_MAX))) s.threads = int32_t(*v);
     if (const auto p = e->find("perf"); p != e->end()) {
@@ -46,11 +49,15 @@ gs::api::DiagnosticVec apply_spotdoc_defaults(const std::string& text, SolveSett
       if (const auto b = o->find("backend"); b != o->end() && b->is_string() && (*b == "cpu" || *b == "hybrid"))
         s.backend = *b;
       if (const auto i = o->find("isomorphism"); i != o->end() && i->is_boolean()) s.isomorphism = *i;
+      s.doc_options = o->dump();
     }
   }
   if (const auto t = doc.find("targets"); t != doc.end() && t->is_object()) {
     if (const auto m = t->find("target_metric"); m != t->end())
-      if (const auto v = non_negative(*m, "/targets/target_metric")) s.targets.target_metric = *v;
+      if (const auto v = non_negative(*m, "/targets/target_metric")) {
+        s.targets.target_metric = *v;
+        s.target_given = true;
+      }
     if (const auto m = t->find("max_iterations"); m != t->end())
       if (const auto v = whole(*m, "/targets/max_iterations", UINT32_MAX)) s.targets.max_iterations = uint32_t(*v);
     if (const auto m = t->find("max_seconds"); m != t->end())
@@ -108,11 +115,27 @@ gs::api::EngineOptions engine_options(const SolveSettings& s) {
   o.engine_id = s.engine_id;
   o.threads = s.threads;
   o.perf = s.perf;
-  nlohmann::ordered_json j;
-  j["backend"] = s.backend;
-  j["isomorphism"] = s.isomorphism;
-  o.engine_json = j.dump();
+  nlohmann::ordered_json j = nlohmann::ordered_json::object();
+  if (s.engine_id == "hu_postflop") {
+    j["backend"] = s.backend;
+    j["isomorphism"] = s.isomorphism;
+  } else if (!s.doc_options.empty()) {
+    j = nlohmann::ordered_json::parse(s.doc_options);
+  }
+  if (!s.engine_json.empty()) {
+    const auto x = nlohmann::ordered_json::parse(s.engine_json, nullptr, false);
+    if (x.is_discarded() || !x.is_object()) throw Failure("--engine-json: not a JSON object");
+    for (auto it = x.begin(); it != x.end(); ++it) j[it.key()] = it.value();
+  }
+  o.engine_json = j.empty() ? std::string() : j.dump();
   return o;
+}
+
+std::string default_engine_for(const std::string& normalized_spot_json) {
+  const auto j = nlohmann::json::parse(normalized_spot_json, nullptr, false);
+  if (j.is_object() && j.contains("start") && j["start"].is_object() && j["start"].value("street", "") == "preflop")
+    return "nlhe_mccfr";
+  return "hu_postflop";
 }
 
 }  // namespace isolver

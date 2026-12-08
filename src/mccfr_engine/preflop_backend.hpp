@@ -31,6 +31,11 @@ std::unique_ptr<session::SolveBackend> make_pushfold_backend();
 // A gs.sol/2 file of game "nlhe_preflop", opened for browsing (and Save As). Never throws: nullptr with `out`
 // kIo / kFormat / kOutOfMemory.
 std::unique_ptr<session::SolveBackend> open_preflop_solution(const std::string& path, api::Status& out);
+// A push/fold reference (.pfref, gs.pfref/1: MC5's exact charts) opened like a pushfold_exact solution: its
+// spot, strategy and values (summary/root), browsable and savable as gs.sol/2. Never throws (kFormat / kIo).
+std::unique_ptr<session::SolveBackend> open_pfref_solution(const std::string& path, api::Status& out);
+// True when the file starts with the gs.pfref/1 magic line.
+bool is_pfref_file(const std::string& path);
 // Bytes open_preflop_solution allocates (the profile, the tree), from the header. Throws like the reader.
 uint64_t preflop_open_bytes(const std::string& path);
 
