@@ -79,8 +79,8 @@ export component NodeInfo inherits Rectangle {
                 ViewsProbe { slot: 62; }
             }
         }
-        // Board button and the board's cards.
-        HorizontalLayout {
+        // Board button and the board's cards (not for a preflop spot: no board to choose; gui_contracts.md §4.14).
+        if ViewsBridge.postflop-controls: HorizontalLayout {
             spacing: Space.xxs;
             alignment: start;
             SmallButton {

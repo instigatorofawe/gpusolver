@@ -191,6 +191,9 @@ TEST(app_preflop_workspace_routes_and_browses) {
   CHECK(w.can("view.data:range:5"));
   CHECK(w.perform("view.data:range:5").ok());
   CHECK(w.browser().view().grid.seat == 5 && w.browser().view().mode == ViewMode::kRange);
+  CHECK(w.is_on("view.grid.seat:5") && !w.is_on("view.grid.seat:4"));  // the VIEW column's seat entries
+  CHECK(settle(w, h.ui));
+  CHECK(w.browser().snapshot()->grid.title.starts_with("BTN   "));  // not "BTN (BTN)"
   // The view column lists every seat.
   ViewColumnInput in;
   in.view = w.browser().view();

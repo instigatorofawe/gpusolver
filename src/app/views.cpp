@@ -224,14 +224,22 @@ std::vector<int64_t> street_chips(const gs::api::NodeHeaderVec& line) {
   if (line.empty()) return {};
   const gs::api::NodeHeader& h = line.back();
   const gs::api::NodeHeader* start = &line.front();
+  bool dealt = false;
   for (size_t i = line.size(); i-- > 0;)
     if (line[i].kind == gs::api::NodeKind::kChance) {
       start = &line[i];
+      dealt = true;
       break;
     }
+  // MC7: on a preflop-rooted line with no deal yet the street is preflop, whose bets include the blinds the
+  // root's header already counts as committed: no baseline (a postflop root's committed chips are dead money
+  // from earlier streets).
+  const bool preflop_street = !dealt && line.front().street == gs::api::Street::kPreflop;
   std::vector<int64_t> out(h.committed.size(), 0);
-  for (size_t s = 0; s < out.size(); ++s)
-    out[s] = std::max<int64_t>(0, h.committed[s] - (s < start->committed.size() ? start->committed[s] : 0));
+  for (size_t s = 0; s < out.size(); ++s) {
+    const int64_t base = preflop_street || s >= start->committed.size() ? 0 : start->committed[s];
+    out[s] = std::max<int64_t>(0, h.committed[s] - base);
+  }
   return out;
 }
 

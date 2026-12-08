@@ -187,30 +187,34 @@ export component BrowserViews inherits Rectangle {
                     slot: 40 + i;
                     run(id) => { root.run(id); }
                 }
-                for row[r] in ViewsBridge.suit-rows: HorizontalLayout {
-                    spacing: Space.xxs;
-                    padding-top: Space.xxs;
-                    Caption {
-                        width: Size.control-h * 4;
-                        text: row;
-                        vertical-alignment: center;
-                    }
-                    for s[k] in [{ t: "♠", i: 3 }, { t: "♥", i: 2 }, { t: "♦", i: 1 }, { t: "♣", i: 0 }]: Rectangle {
-                        width: Size.control-h;
-                        // U7: on = the row allows the suit (every suit while the row is "any").
-                        private property <int> at: r * 4 + s.i;
-                        ToggleChip {
-                            text: s.t;
-                            ink: DataColors.suits[s.i];
-                            checked: at >= ViewsBridge.suit-on.length || ViewsBridge.suit-on[at] != 0;
-                            slot: 50 + r * 4 + k;
-                            clicked-with(add) => {
-                                root.run("filter.suit:" + r + ":" + s.i + (add ? ":add" : ""));
-                            }
+                // MC7: preflop strategies are per hand class, so a preflop spot has no suit filter rows.
+                if ViewsBridge.postflop-controls: VerticalLayout {
+                    spacing: Space.none;
+                    for row[r] in ViewsBridge.suit-rows: HorizontalLayout {
+                        spacing: Space.xxs;
+                        padding-top: Space.xxs;
+                        Caption {
+                            width: Size.control-h * 4;
+                            text: row;
+                            vertical-alignment: center;
                         }
-                        Tooltip { text: @markdown("\{ViewsBridge.suit-tip}"); }
+                        for s[k] in [{ t: "♠", i: 3 }, { t: "♥", i: 2 }, { t: "♦", i: 1 }, { t: "♣", i: 0 }]: Rectangle {
+                            width: Size.control-h;
+                            // U7: on = the row allows the suit (every suit while the row is "any").
+                            private property <int> at: r * 4 + s.i;
+                            ToggleChip {
+                                text: s.t;
+                                ink: DataColors.suits[s.i];
+                                checked: at >= ViewsBridge.suit-on.length || ViewsBridge.suit-on[at] != 0;
+                                slot: 50 + r * 4 + k;
+                                clicked-with(add) => {
+                                    root.run("filter.suit:" + r + ":" + s.i + (add ? ":add" : ""));
+                                }
+                            }
+                            Tooltip { text: @markdown("\{ViewsBridge.suit-tip}"); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
                     }
-                    Rectangle { horizontal-stretch: 1; }
                 }
             }
             // U7: the graph (View ▸ Panels ▸ the graph slot).

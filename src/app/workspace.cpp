@@ -91,10 +91,24 @@ const T* lookup(const std::array<std::pair<std::string_view, T>, N>& table, std:
   return nullptr;
 }
 
+// MC7: the seat of a VIEW column entry "view.grid.seat:<N>" (views.cpp, N > 2 seats), else nullopt.
+std::optional<int> grid_seat_of(std::string_view id) {
+  constexpr std::string_view kPrefix = "view.grid.seat:";
+  if (!id.starts_with(kPrefix) || id.size() == kPrefix.size() || id.size() > kPrefix.size() + 2)
+    return std::nullopt;
+  int n = 0;
+  for (const char c : id.substr(kPrefix.size())) {
+    if (c < '0' || c > '9') return std::nullopt;
+    n = n * 10 + (c - '0');
+  }
+  return n < 10 ? std::optional<int>(n) : std::nullopt;
+}
+
 }  // namespace
 
 bool is_window_command(std::string_view id) {
   if (id.starts_with("view.data:")) return true;  // L2: the data buttons (data_buttons), not catalog entries
+  if (grid_seat_of(id)) return true;  // MC7: the VIEW column's seat entries (disabled as View ▸ Grid Player)
   if (!find_command(id)) return false;
   return !(id.starts_with("app.") || id.starts_with("help.") || id == "file.new" || id == "file.open" ||
          id == kOpenRecentId || id == kTemplatesId || id == kLoadRangeId || id == "file.save_range_as" ||
@@ -253,6 +267,7 @@ bool Workspace::is_on(std::string_view id) const {
   if (id == "view.grid.actor") return v.grid.kind != K::kSeat;
   if (id == "view.grid.oop") return v.grid.kind == K::kSeat && v.grid.seat == 0;
   if (id == "view.grid.ip") return v.grid.kind == K::kSeat && v.grid.seat == 1;
+  if (const auto seat = grid_seat_of(id)) return v.grid.kind == K::kSeat && v.grid.seat == *seat;
   if (id == "view.folded_hands") return settings_.data.show_folded_hands;
   if (id == "view.cell.range_height") return browser_->appearance().fill_by_weight;
   if (id == "view.cell.full") return !browser_->appearance().fill_by_weight;
@@ -310,6 +325,8 @@ Outcome Workspace::perform(std::string_view id) {
   if (id == "view.grid.actor") return browser_->set_grid({K::kActor, 0}), done();
   if (id == "view.grid.oop") return browser_->set_grid({K::kSeat, 0}), done();
   if (id == "view.grid.ip") return browser_->set_grid({K::kSeat, 1}), done();
+  if (const auto seat = grid_seat_of(id); seat && *seat < seat_count())
+    return browser_->set_grid({K::kSeat, *seat}), done();
   if (id == "view.cell.range_height" || id == "view.cell.full") {
     GridAppearance a = browser_->appearance();
     a.fill_by_weight = id == "view.cell.range_height";

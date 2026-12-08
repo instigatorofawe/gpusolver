@@ -187,8 +187,12 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     g.actions = action_chips(node, o, filtered ? &amask : nullptr);
   }
   const auto& s = node.seats[size_t(seat)];
-  g.title = s.role + " (" + s.id + ")" + (g.actor_shown ? " to act" : "") + "   " + mode_title(o.mode) +
-            "   " + NumberFormat::fixed(sum.combos, 1) + " combos";
+  // "BTN to act" when the seat id is its position (preflop spots), "OOP (BB) to act" otherwise.
+  const std::string who = s.id.empty() || s.id == s.role ? s.role
+                          : s.role.empty()               ? s.id
+                                                         : s.role + " (" + s.id + ")";
+  g.title = who + (g.actor_shown ? " to act" : "") + "   " + mode_title(o.mode) + "   " +
+            NumberFormat::fixed(sum.combos, 1) + " combos";
   return g;
 }
 

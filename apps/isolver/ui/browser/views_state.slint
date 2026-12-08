@@ -115,6 +115,8 @@ export global ViewsBridge {
     in property <string> node-description;
     in property <string> board-tip;             // the Board button's tooltip (⌘K)
     in property <bool> can-choose-card;         // a deal above the node (nav.choose_card can run)
+    in property <bool> postflop-controls: true; // MC7: false for a preflop spot (no Board button, no suit filter rows)
+    in property <bool> runouts-shown: true;     // MC7: the runouts frame; false when the capabilities say no runouts
     in property <string> node-id-tip;           // "Click to type a node id (⌘L); right-click to copy it"
     in property <bool> can-copy-link;           // a saved solution: the node's isolver:// link can be copied
     // ---- Select data to display, options (middle column).
