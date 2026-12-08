@@ -59,13 +59,16 @@ bool has_solve(JobState s) { return s == JobState::kStopped || s == JobState::kF
 // other tools, so Save asks for an .ispot (as the Swift app's writableContentTypes [.ispot]).
 bool saves_in_place(const DocumentModel& d) { return !d.untitled() && d.file().extension() == ".ispot"; }
 
-constexpr std::string_view kStrategyData[] = {"view.data:strategy", "view.data:strategy_ev"};
-constexpr std::array<std::pair<std::string_view, ViewMode>, 5> kModes = {{
+constexpr std::string_view kStrategyData[] = {"view.data:strategy", "view.data:strategy_ev",
+                                              "view.data:strategy_react", "view.data:compare"};
+constexpr std::array<std::pair<std::string_view, ViewMode>, 7> kModes = {{
     {"view.mode.strategy", ViewMode::kStrategy},
     {"view.mode.strategy_ev", ViewMode::kStrategyEv},
     {"view.mode.ev", ViewMode::kEv},
     {"view.mode.equity", ViewMode::kEquity},
+    {"view.mode.eqr", ViewMode::kEqr},
     {"view.mode.range", ViewMode::kRange},
+    {"view.mode.compare_ev", ViewMode::kCompareEv},
 }};
 constexpr std::array<std::pair<std::string_view, Units>, 3> kUnitIds = {{
     {"view.units.chips", Units::kChips},
@@ -122,8 +125,14 @@ Workspace::Workspace(WorkspaceEnv env, const Settings& settings, SpotDocument do
   a.palette = settings.action_palette();
   a.band_order = settings.appearance.band_order;
   a.fill_by_weight = settings.appearance.fill_by_weight;
+  a.cell_fill = settings.appearance.cell_fill;
+  a.normalize_weights = settings.appearance.normalize_weights;
+  a.frequency_mode = settings.data.frequency_mode;
+  a.bucket_edges = settings.data.bucket_edges;
   browser_->set_appearance(a);
+  browser_->set_line_memory(settings.data.line_memory);
   browser_->set_custom_groups(settings.data.explorer.custom);  // U7: the filter's custom groups
+  sync_value_refresh();
   document_.on_changed = [this](bool spot_changed) {
     if (spot_changed && document_.spot_revision() != built_spot_revision_) job_->set_setup_edited();
   };
@@ -174,11 +183,31 @@ void Workspace::set_tab(Tab t) {
   ViewState v = browser_->view();
   v.tab = t;
   browser_->set_view(v);
+  sync_value_refresh();
   if (t == Tab::kBrowser && !browse_mode_ && browser_->source() && !browser_->loading() &&
-      job_->progress().iteration != shown_iteration_) {
+      (job_->progress().iteration != shown_iteration_ ||
+       job_->progress().values_iteration != shown_values_iteration_)) {
     shown_iteration_ = job_->progress().iteration;
+    shown_values_iteration_ = job_->progress().values_iteration;
+    browser_->invalidate_cache();
     browser_->refresh();
   }
+}
+
+void Workspace::sync_value_refresh() {
+  const ViewMode m = browser_->view().mode;
+  const bool value_visible = m == ViewMode::kEv || m == ViewMode::kStrategyEv || m == ViewMode::kEqr ||
+                             m == ViewMode::kCompareEv || (panels_.node && settings_.data.graph.ev);
+  const bool want = !browse_mode_ && settings_.data.auto_refresh_values && tab() == Tab::kBrowser && value_visible;
+  if (want == value_refresh_enabled_) return;
+  value_refresh_enabled_ = want;
+  gs::api::ValueRefreshOptions opts;
+  opts.enabled = want;
+  job_->set_value_refresh(opts);
+}
+
+void Workspace::sync_prefetch() {
+  browser_->set_prefetch_enabled(browse_mode_ || !job_->is_solving());
 }
 
 std::string Workspace::window_title() const {
@@ -207,8 +236,8 @@ bool Workspace::can(std::string_view id) const {
   if (id == "edit.redo") return !text_input_active_ && document_.undo_stack().can_redo();
   // view.grid* is gated on Feature::kDoubleGrid via Command::available() above (U8).
   if (id.starts_with("view.tab.") || id.starts_with("view.mode.") || id.starts_with("view.grid") ||
-      id.starts_with("view.units") || id.starts_with("view.panel.") || id.starts_with("view.cell.") ||
-      id == "view.folded_hands")
+      id.starts_with("view.units") || id.starts_with("view.freq.") || id.starts_with("view.panel.") ||
+      id.starts_with("view.cell.") || id == "view.folded_hands")
     return true;
   if (id.starts_with("view.data:")) return data_view(id).has_value();
   if (id == "view.zoom_in") return zoom_ < 3;
@@ -244,16 +273,21 @@ bool Workspace::is_on(std::string_view id) const {
     // The strategy views show the actor (as their data buttons do).
     if (*m == ViewMode::kStrategy || *m == ViewMode::kStrategyEv)
       return data_view_on(kStrategyData[*m == ViewMode::kStrategyEv ? 1 : 0]);
+    if (*m == ViewMode::kCompareEv) return v.mode == ViewMode::kCompareEv;
     return v.mode == *m;
   }
   if (const Units* u = lookup(kUnitIds, id)) return v.units == *u;
+  if (id == "view.freq.combo") return browser_->appearance().frequency_mode == FrequencyMode::kCombo;
+  if (id == "view.freq.real") return browser_->appearance().frequency_mode == FrequencyMode::kReal;
   using K = GridSelection::Kind;
   if (id == "view.grid.actor") return v.grid.kind != K::kSeat;
   if (id == "view.grid.oop") return v.grid.kind == K::kSeat && v.grid.seat == 0;
   if (id == "view.grid.ip") return v.grid.kind == K::kSeat && v.grid.seat == 1;
   if (id == "view.folded_hands") return settings_.data.show_folded_hands;
-  if (id == "view.cell.range_height") return browser_->appearance().fill_by_weight;
-  if (id == "view.cell.full") return !browser_->appearance().fill_by_weight;
+  const CellFill cf = browser_->appearance().effective_cell_fill();
+  if (id == "view.cell.range_height") return cf == CellFill::kRangeHeight;
+  if (id == "view.cell.full") return cf == CellFill::kFull;
+  if (id == "view.cell.opacity") return cf == CellFill::kOpacity;
   if (id == "view.panel.node") return panels_.node;
   if (id == "view.panel.combo") return panels_.combo;
   if (id == "view.panel.dock") return panels_.dock;
@@ -290,31 +324,46 @@ Outcome Workspace::perform(std::string_view id) {
   if (id == "view.tab.tree") return set_tab(Tab::kTree), done();
   if (id == "view.tab.browser") return set_tab(Tab::kBrowser), done();
   if (const ViewMode* m = lookup(kModes, id)) {
-    // Strategy and Strategy+EV are the actor's (Pio; the data buttons): they bring the grid back to the
-    // actor.
-    if (*m == ViewMode::kStrategy || *m == ViewMode::kStrategyEv) {
+    // Strategy, Strategy+EV and Compare are the actor's: they bring the grid back to the actor.
+    if (*m == ViewMode::kStrategy || *m == ViewMode::kStrategyEv || *m == ViewMode::kCompareEv) {
       ViewState v = browser_->view();
       v.mode = *m;
       v.grid = {};
       browser_->set_view(v);
+      sync_value_refresh();
       return done();
     }
-    return browser_->set_mode(*m), done();
+    browser_->set_mode(*m);
+    sync_value_refresh();
+    return done();
   }
   if (const Units* u = lookup(kUnitIds, id)) return browser_->set_units(*u), done();
   if (id == "view.units") return browser_->cycle_units(), done();
+  if (id == "view.freq.combo" || id == "view.freq.real") {
+    GridAppearance a = browser_->appearance();
+    a.frequency_mode = id == "view.freq.real" ? FrequencyMode::kReal : FrequencyMode::kCombo;
+    browser_->set_appearance(a);
+    return done();
+  }
   if (id == "view.grid_player") return browser_->cycle_grid(), done();
   using K = GridSelection::Kind;
   if (id == "view.grid.actor") return browser_->set_grid({K::kActor, 0}), done();
   if (id == "view.grid.oop") return browser_->set_grid({K::kSeat, 0}), done();
   if (id == "view.grid.ip") return browser_->set_grid({K::kSeat, 1}), done();
-  if (id == "view.cell.range_height" || id == "view.cell.full") {
+  if (id == "view.cell.range_height" || id == "view.cell.full" || id == "view.cell.opacity") {
     GridAppearance a = browser_->appearance();
-    a.fill_by_weight = id == "view.cell.range_height";
+    a.cell_fill = id == "view.cell.range_height" ? CellFill::kRangeHeight
+                  : id == "view.cell.opacity"    ? CellFill::kOpacity
+                                                 : CellFill::kFull;
+    a.fill_by_weight = *a.cell_fill != CellFill::kFull;
     browser_->set_appearance(a);
     return done();
   }
-  if (id == "view.panel.node") return panels_.node = !panels_.node, done();
+  if (id == "view.panel.node") {
+    panels_.node = !panels_.node;
+    sync_value_refresh();
+    return done();
+  }
   if (id == "view.panel.combo") return panels_.combo = !panels_.combo, done();
   if (id == "view.panel.dock") return panels_.dock = !panels_.dock, done();
   // L2: the Browser has no log pane any more; Show Log brings up the Tree tab, whose right column holds it.
@@ -323,6 +372,7 @@ Outcome Workspace::perform(std::string_view id) {
     const auto v = data_view(id);
     if (!v) return done(Status{Code::kInvalidArgument, "no such data view", std::string(id)});
     browser_->set_view(*v);
+    sync_value_refresh();
     return done();
   }
   if (id == "view.zoom_in") return ++zoom_, done();
@@ -547,6 +597,7 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
     built_spot_revision_ = document_.spot_revision();
     finished_seen_ = false;
     shown_iteration_ = 0;
+    shown_values_iteration_ = 0;
     status_ = std::move(est_warning);
   } else {
     set_status(st, "Build");
@@ -557,7 +608,11 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
 Outcome Workspace::go() {
   Status st = job_->go(go_targets());
   set_status(st, "Go");
-  if (st.ok()) finished_seen_ = false;
+  if (st.ok()) {
+    finished_seen_ = false;
+    browser_->set_prefetch_enabled(false);
+    sync_value_refresh();
+  }
   return done(st);
 }
 
@@ -595,16 +650,32 @@ bool Workspace::apply_settings(const Settings& s) {
   a.palette = s.action_palette();
   a.band_order = s.appearance.band_order;
   // Cell fill is a per-window View choice; a Settings change of it applies to every window.
-  if (s.appearance.fill_by_weight != before.appearance.fill_by_weight)
+  if (s.appearance.cell_fill != before.appearance.cell_fill) {
+    a.cell_fill = s.appearance.cell_fill;
+    a.fill_by_weight = s.appearance.cell_fill != CellFill::kFull;
+  } else if (s.appearance.fill_by_weight != before.appearance.fill_by_weight) {
     a.fill_by_weight = s.appearance.fill_by_weight;
+    a.cell_fill = s.appearance.fill_by_weight ? CellFill::kRangeHeight : CellFill::kFull;
+  }
+  if (s.appearance.normalize_weights != before.appearance.normalize_weights)
+    a.normalize_weights = s.appearance.normalize_weights;
+  if (s.data.frequency_mode != before.data.frequency_mode) a.frequency_mode = s.data.frequency_mode;
+  if (s.data.bucket_edges != before.data.bucket_edges) a.bucket_edges = s.data.bucket_edges;
   const bool appearance_changed = !(a.palette.preset == old.palette.preset && a.palette.shading == old.palette.shading &&
                                     a.palette.overrides == old.palette.overrides && a.palette.heat == old.palette.heat &&
-                                    a.band_order == old.band_order &&
-                                    a.fill_by_weight == old.fill_by_weight);
+                                    a.band_order == old.band_order && a.fill_by_weight == old.fill_by_weight &&
+                                    a.effective_cell_fill() == old.effective_cell_fill() &&
+                                    a.normalize_weights == old.normalize_weights &&
+                                    a.frequency_mode == old.frequency_mode && a.bucket_edges == old.bucket_edges);
   if (appearance_changed) browser_->set_appearance(a);
+  browser_->set_line_memory(s.data.line_memory);
   browser_->set_custom_groups(s.data.explorer.custom);  // U7: a no-op unless they changed
-  return appearance_changed || before.data.explorer != s.data.explorer || before.data.graph != s.data.graph || before.data.show_folded_hands != s.data.show_folded_hands ||
-         before.data.node_id != s.data.node_id || before.appearance.heat_palette != s.appearance.heat_palette ||
+  sync_value_refresh();
+  return appearance_changed || before.data.explorer != s.data.explorer || before.data.graph != s.data.graph ||
+         before.data.show_folded_hands != s.data.show_folded_hands || before.data.node_id != s.data.node_id ||
+         before.data.line_memory != s.data.line_memory ||
+         before.data.auto_refresh_values != s.data.auto_refresh_values ||
+         before.appearance.heat_palette != s.appearance.heat_palette ||
          before.appearance.four_colour_deck != s.appearance.four_colour_deck ||
          before.appearance.action_numbers != s.appearance.action_numbers;
 }
@@ -823,8 +894,10 @@ Outcome Workspace::close(bool confirmed) {
 // ---------------------------------------------------------------------------------------------------------
 
 void Workspace::attach_source(const SolutionRef& s, const std::string& path) {
+  sync_prefetch();
   browser_->set_source(s, path.empty() ? "-" : path);
   shown_iteration_ = 0;
+  shown_values_iteration_ = 0;
 }
 
 Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
@@ -932,6 +1005,10 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
     }
   }
   const JobState state = job_->state();
+  if (t.job.state_changed) {
+    sync_prefetch();
+    sync_value_refresh();
+  }
   if (t.job.state_changed && state == JobState::kFailed) {
     const Status& err = job_->progress().error;
     if (err.code == Code::kOutOfMemory) {
@@ -941,15 +1018,17 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
     }
   }
 
-  // Live grid feed while solving (D5): re-query the current node when the iteration moved and the previous
-  // query has been answered, at most once per tick (the window's 100 ms poll: <= 10 Hz). Skip while the
-  // Browser tab is hidden (Tab::kTree) once the initial snapshot is populated; switching to Browser
-  // (set_tab) or a solve stopping / finishing refreshes at once.
+  // Live grid feed while solving (D5) + auto-refresh values (U15): re-query the current node when the
+  // iteration or values_iteration moved and the previous query has been answered, at most once per tick
+  // (<= 10 Hz). Invalidate NodeCache so cached entries from an earlier iteration are not served.
   const bool live = state == JobState::kRunning || state == JobState::kStopping || has_solve(state);
   const bool browser_needed = tab() == Tab::kBrowser || !browser_->snapshot() || has_solve(state);
+  const auto& prog = job_->progress();
   if (!browse_mode_ && live && browser_needed && browser_->source() && !browser_->loading() &&
-      job_->progress().iteration != shown_iteration_) {
-    shown_iteration_ = job_->progress().iteration;
+      (prog.iteration != shown_iteration_ || prog.values_iteration != shown_values_iteration_)) {
+    shown_iteration_ = prog.iteration;
+    shown_values_iteration_ = prog.values_iteration;
+    browser_->invalidate_cache();
     browser_->refresh();
   }
 
@@ -1130,7 +1209,9 @@ void Workspace::on_locks_applied(const gs::api::LockResult& r, const std::string
     else if (!browse_mode_)
       saved_locks_json_ = applied_locks_json;
     reapply_offer_.reset();
-    // v02_e10_integration.md §6 item 12: values_iteration does not move on a lock change, so re-query now.
+    // v02_e10_integration.md §6 item 12: values_iteration does not move on a lock change, so invalidate
+    // NodeCache and re-query now.
+    browser_->invalidate_cache();
     browser_->refresh(false);
     if (r.rows > 0 && r.unlocked_rows > 0)
       status_ = "Applied " + std::to_string(r.rows) + " locked and " + std::to_string(r.unlocked_rows) +
@@ -1159,6 +1240,7 @@ void Workspace::on_locks_cleared(const Status& st, bool notify_job) {
     locks_doc_ = {};
     saved_locks_json_.clear();
     reapply_offer_.reset();
+    browser_->invalidate_cache();
     browser_->refresh(false);
     status_ = "Cleared all node locks";
   } else {

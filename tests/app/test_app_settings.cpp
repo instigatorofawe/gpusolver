@@ -89,7 +89,7 @@ TEST(app_settings_round_trip) {
   classic.appearance.four_colour_deck = false;
   CHECK(Settings::from_json(classic.to_json()) == classic);
   CHECK(migrate_settings_json(R"({"schema":"isolver.settings/3","appearance":{"palette":"classic"}})")
-            .find("isolver.settings/5") != std::string::npos);
+            .find("isolver.settings/6") != std::string::npos);
 }
 
 // The default theme's flip to Light (L2 + L4 integration): files of every schema keep an explicit choice and
@@ -159,9 +159,9 @@ TEST(app_settings_schema_versions) {
   CHECK_EQ(settings_schema_version("isolver.settings/2"), 2);
   CHECK_EQ(settings_schema_version("isolver.settings/x"), 0);
   CHECK_EQ(settings_schema_version("other/1"), 0);
-  // v1 -> v5: memory_warning given as a percentage becomes a fraction; new keys take their defaults.
+  // v1 -> v6: memory_warning given as a percentage becomes a fraction; new keys take their defaults.
   const std::string v1 = R"({"schema":"isolver.settings/1","solver":{"memory_warning":80,"max_iterations":5}})";
-  CHECK(migrate_settings_json(v1).find("isolver.settings/5") != std::string::npos);
+  CHECK(migrate_settings_json(v1).find("isolver.settings/6") != std::string::npos);
   Settings::LoadInfo info;
   std::string err;
   const Settings s = Settings::from_json(v1, &err, &info);

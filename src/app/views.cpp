@@ -226,11 +226,14 @@ std::vector<ViewOption> view_options(const Settings& st) {
         {"Square size by weight", "Draw each hand's square in proportion to its weight"},
         {"Normalize squares", "Scale the squares to the largest weight"},
         {"Bar width by weight", "Draw each hand's bar in proportion to its weight"}};
+    const bool checked[3] = {st.appearance.cell_fill == CellFill::kSquareSize, st.appearance.normalize_weights,
+                             st.appearance.cell_fill == CellFill::kBarWidth};
     for (size_t i = 0; i < std::size(kWeights); ++i) {
       ViewOption o;
       o.id = "browser.option:weight:" + std::to_string(i);
       o.title = kWeights[i][0];
       o.tip = kWeights[i][1];
+      o.checked = checked[i];
       opts.push_back(std::move(o));
     }
   }

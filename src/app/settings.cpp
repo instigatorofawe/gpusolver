@@ -59,6 +59,8 @@ constexpr std::array<const char*, 2> kThemes = {"light", "dark"};
 constexpr std::array<const char*, 3> kPresets = {"classic", "colour_blind", "warm"};
 constexpr std::array<const char*, 2> kShading = {"absolute", "relative"};
 constexpr std::array<const char*, 2> kBandOrder = {"aggressive_first", "engine"};
+constexpr std::array<const char*, 5> kCellFills = {"range_height", "full", "opacity", "square_size", "bar_width"};
+constexpr std::array<const char*, 2> kFrequencies = {"combo", "real"};
 constexpr std::array<const char*, 3> kUnits = {"chips", "pct", "bb"};
 constexpr std::array<const char*, 2> kNodeId = {"pio", "canonical"};
 constexpr std::array<const char*, 3> kPerf = {"background", "balanced", "max"};
@@ -167,6 +169,9 @@ std::string migrate_settings_json(const std::string& text) {
   }
   // 4 -> 5: U7 adds data.explorer and data.graph; their defaults apply.
   if (v == 4) v = 5;
+  // 5 -> 6: U15 adds appearance.cell_fill / normalize_weights and data.frequency_mode / line_memory /
+  // auto_refresh_values / bucket_edges; their defaults apply (and fill_by_weight=false maps to cell_fill=full).
+  if (v == 5) v = 6;
   j["schema"] = kSchemaPrefix + std::to_string(v);
   return j.dump();
 }
@@ -181,6 +186,8 @@ std::string Settings::to_json() const {
         {"shading", enum_name(appearance.shading, kShading)},
         {"band_order", enum_name(appearance.band_order, kBandOrder)},
         {"fill_by_weight", appearance.fill_by_weight},
+        {"cell_fill", enum_name(appearance.cell_fill, kCellFills)},
+        {"normalize_weights", appearance.normalize_weights},
         {"palette_overrides", overrides},
         {"heat_palette", enum_name(appearance.heat_palette, kHeat)},
         {"four_colour_deck", appearance.four_colour_deck},
@@ -191,7 +198,11 @@ std::string Settings::to_json() const {
         {"refresh_on_hover", data.refresh_on_hover},
         {"show_folded_hands", data.show_folded_hands},
         {"explorer", explorer_json(data.explorer)},
-        {"graph", {{"hidden_seats", data.graph.hidden_seats}, {"equity", data.graph.equity}, {"ev", data.graph.ev}}}}},
+        {"graph", {{"hidden_seats", data.graph.hidden_seats}, {"equity", data.graph.equity}, {"ev", data.graph.ev}}},
+        {"frequency_mode", enum_name(data.frequency_mode, kFrequencies)},
+        {"line_memory", data.line_memory},
+        {"auto_refresh_values", data.auto_refresh_values},
+        {"bucket_edges", data.bucket_edges}}},
       {"solver",
        {{"backend", solver.backend},
         {"perf", enum_name(solver.perf, kPerf)},
@@ -243,6 +254,13 @@ Settings Settings::from_json(const std::string& text, std::string* error, LoadIn
   read_enum(a, "shading", s.appearance.shading, kShading);
   read_enum(a, "band_order", s.appearance.band_order, kBandOrder);
   read(a, "fill_by_weight", s.appearance.fill_by_weight);
+  if (a.contains("cell_fill")) {
+    read_enum(a, "cell_fill", s.appearance.cell_fill, kCellFills);
+    s.appearance.fill_by_weight = s.appearance.cell_fill != CellFill::kFull;
+  } else {
+    s.appearance.cell_fill = s.appearance.fill_by_weight ? CellFill::kRangeHeight : CellFill::kFull;
+  }
+  read(a, "normalize_weights", s.appearance.normalize_weights);
   for (const auto& [k, v] : section(a, "palette_overrides").items())
     if (v.is_string())
       if (const auto c = Rgb::from_hex(v.get<std::string>())) s.appearance.palette_overrides[k] = *c;
@@ -265,6 +283,26 @@ Settings Settings::from_json(const std::string& text, std::string* error, LoadIn
       for (const auto& v : *it)
         if (v.is_number_integer() && v.get<int>() >= 0 && v.get<int>() < 64) s.data.graph.hidden_seats.push_back(v.get<int>());
     }
+  }
+  read_enum(d, "frequency_mode", s.data.frequency_mode, kFrequencies);
+  read(d, "line_memory", s.data.line_memory);
+  read(d, "auto_refresh_values", s.data.auto_refresh_values);
+  if (const auto it = d.find("bucket_edges"); it != d.end() && it->is_array() && it->size() == 3) {
+    std::vector<double> edges;
+    bool ok = true;
+    for (const auto& x : *it) {
+      if (!x.is_number()) {
+        ok = false;
+        break;
+      }
+      const double ev = x.get<double>();
+      if (!(ev > 0.0 && ev < 10.0) || (!edges.empty() && ev <= edges.back())) {
+        ok = false;
+        break;
+      }
+      edges.push_back(ev);
+    }
+    if (ok && edges.size() == 3) s.data.bucket_edges = std::move(edges);
   }
   const json& v = section(j, "solver");
   read(v, "backend", s.solver.backend);

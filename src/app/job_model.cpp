@@ -112,6 +112,7 @@ Status JobModel::build(const std::string& spot_json, const gs::api::EngineOption
   }
   Status st = job_->build(spot_json, options);
   if (st.ok()) {
+    job_->set_value_refresh(value_refresh_);
     seat_labels_ = extract_seat_labels(spot_json);
     perf_ = options.perf;
     saved_ = false;
@@ -146,6 +147,12 @@ Status JobModel::set_performance(gs::api::Performance perf, int32_t threads) {
   perf_ = perf;
   if (!job_) return {};
   return command(JobCommand::kSetPerformance, job_->set_performance(perf, threads));
+}
+
+Status JobModel::set_value_refresh(const gs::api::ValueRefreshOptions& opts) {
+  value_refresh_ = opts;
+  if (!job_) return {};
+  return job_->set_value_refresh(opts);
 }
 
 Status JobModel::close() {

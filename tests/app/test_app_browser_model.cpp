@@ -85,10 +85,12 @@ TEST(app_browser_latest_wins_and_errors) {
   b.set_source(job->solution());
   CHECK(settle(b, ui));
   const uint64_t sent = b.queries_sent();
-  // A burst: only the last answer is applied.
+  const uint64_t hits = b.cache_hits();
+  // A burst: only the last answer is applied ("-" hits NodeCache from the initial root load).
   for (const char* p : {"X", "-", "X", "B18"}) b.go_to(p);
   CHECK(settle(b, ui));
-  CHECK_EQ(b.queries_sent(), sent + 4);
+  CHECK_EQ(b.queries_sent() + (b.cache_hits() - hits), sent + 4);
+  CHECK_EQ(b.cache_hits(), hits + 1);
   CHECK(b.snapshot()->node().header.path == "B18");
   // An unknown path: error set, the previous grid stays.
   b.go_to("X/B999");

@@ -12,6 +12,8 @@ using Clock = std::chrono::steady_clock;
 
 struct BrowserModel::Shared {
   std::atomic<uint64_t> watermark{0};  // newest epoch; older queued work returns at once
+  std::atomic<bool> prefetch_enabled{false};
+  std::atomic<uint64_t> prefetched{0};
   BrowserModel* self = nullptr;        // UI thread only
   bool alive = true;                   // UI thread only
   std::mutex hold_mu;                  // the gate's query hold (set_test_hold_queries)
@@ -20,11 +22,20 @@ struct BrowserModel::Shared {
 };
 
 void BrowserModel::set_test_hold_queries(bool hold) {
+  test_hold_ = hold;
   {
     std::lock_guard lk(shared_->hold_mu);
     shared_->hold = hold;
   }
   shared_->hold_cv.notify_all();
+}
+
+void BrowserModel::set_prefetch_enabled(bool on) { shared_->prefetch_enabled.store(on); }
+bool BrowserModel::prefetch_enabled() const { return shared_->prefetch_enabled.load(); }
+uint64_t BrowserModel::prefetched_count() const { return shared_->prefetched.load(); }
+
+void BrowserModel::invalidate_cache() {
+  if (cache_) cache_->invalidate();
 }
 
 std::string parent_path(const std::string& path) {
@@ -38,11 +49,9 @@ std::string child_path(const std::string& path, const std::string& token) {
 
 uint32_t BrowserModel::fields_for(ViewMode mode, uint32_t extra) {
   using namespace gs::api;
-  // kValues in every mode: the NODE panel (U4b's node_values, gui.md §2.5) shows the seats' range EV whatever
-  // the grid shows. A live engine fills seat_ev only when kValues is asked for (stale values allowed: no
-  // value pass is forced; S2 integration). kCategories in every mode (U7: the Range Explorer's rows and the
-  // filter; 7-40 µs per node, v02_e6.md §2).
-  uint32_t f = kStrategy | kReach | kValues | kCategories | extra;
+  // kValues in every mode: the NODE panel shows range EV; kCategories in every mode (Range Explorer & filters);
+  // kMatchups in every mode (E2b real frequencies & card-removal weights).
+  uint32_t f = kStrategy | kReach | kValues | kCategories | kMatchups | extra;
   switch (mode) {
     case ViewMode::kStrategyEv:
       f |= kValues | kActionValues;
@@ -70,6 +79,7 @@ uint32_t BrowserModel::fields_for(ViewMode mode, uint32_t extra) {
 BrowserModel::BrowserModel(UiPoster post_to_ui)
     : post_(std::move(post_to_ui)),
       shared_(std::make_shared<Shared>()),
+      cache_(std::make_shared<NodeCache>(128)),
       worker_(std::make_unique<QueryWorker>()) {
   shared_->self = this;
   view_.tab = Tab::kBrowser;
@@ -97,10 +107,18 @@ GridOptions BrowserModel::grid_options() const {
   if (view_.grid.kind == GridSelection::Kind::kSeat) o.seat = view_.grid.seat;
   o.band_order = appearance_.band_order;
   o.fill_by_weight = appearance_.fill_by_weight;
+  o.cell_fill = appearance_.effective_cell_fill();
+  o.normalize_weights = appearance_.normalize_weights;
+  o.frequency_mode = appearance_.frequency_mode;
+  o.size_grouping = view_.size_grouping;
+  o.bucket_edges = appearance_.bucket_edges;
+  o.compare_a = compare_a_;
+  o.compare_b = compare_b_;
   o.palette = appearance_.palette;
   o.format.units = view_.units;
   o.format.big_blind = appearance_.big_blind;
   o.filter = filter_;
+  if (snapshot_ && snapshot_->react) o.react = snapshot_->react;
   return o;
 }
 
@@ -129,24 +147,128 @@ void BrowserModel::notify() {
 void BrowserModel::set_source(SolutionRef source, const std::string& path) {
   if (source_) source_->cancel_before(next_epoch_ + 1);
   shared_->watermark.store(++next_epoch_);
+  cache_->invalidate();
   source_ = std::move(source);
   if (source_) appearance_.big_blind = spot_big_blind(source_->spot_json(), appearance_.big_blind);
   history_.assign(1, path.empty() ? "-" : path);
   history_snaps_.assign(1, nullptr);
   pos_ = 0;
+  compare_a_ = -1;
+  compare_b_ = -1;
   chance_.reset();
   notice_.clear();
   snapshot_.reset();
   error_ = {};
   latest_pending_ = false;
+  latest_react_ = false;
   if (source_)
     request(history_[0], false);
   else
     notify();
 }
 
-void BrowserModel::request(const std::string& path, bool with_values, int fallback_step) {
+void BrowserModel::rederive_snapshot() {
+  if (!snapshot_) return;
+  auto s = std::make_shared<BrowserSnapshot>(*snapshot_);
+  GridOptions opts = grid_options();
+  if (view_.mode == ViewMode::kStrategyReact && s->has_react) {
+    auto react = std::make_shared<ReactData>(
+        compute_strategy_react(s->node(), s->react_children, opts.palette, opts.band_order, opts.format));
+    s->react = react;
+    opts.react = react;
+  } else if (view_.mode != ViewMode::kStrategyReact) {
+    opts.react.reset();
+  }
+  s->grid = build_grid(s->node(), opts);
+  snapshot_ = std::move(s);
+}
+
+void BrowserModel::schedule_prefetch(const gs::api::NavResult& nav, uint64_t epoch) {
+  if (!source_ || test_hold_ || !shared_->prefetch_enabled.load()) return;
+  const std::string& cur = nav.node.header.path;
+  std::vector<std::string> targets;
+  // Direct decision children (up to 6 in display order).
+  if (nav.node.header.kind == gs::api::NodeKind::kDecision && !nav.node.header.actions.empty()) {
+    const auto order = band_permutation(nav.node.header.actions, appearance_.band_order);
+    for (size_t i = 0; i < order.size() && targets.size() < 6; ++i) {
+      const std::string& tok = nav.node.header.actions[size_t(order[i])].token;
+      if (!tok.empty()) targets.push_back(child_path(cur, tok));
+    }
+  }
+  // ±1 rank and ±1 suit vertical neighbours (when on turn/river).
+  const auto rb = !nav.line.empty() ? nav.line.front().board : std::vector<int32_t>{};
+  for (const CardMove mv : {CardMove::kRankUp, CardMove::kRankDown, CardMove::kSuitNext, CardMove::kSuitPrev}) {
+    if (const auto r = vertical_path(cur, rb, mv, false)) targets.push_back(r->path);
+  }
+  if (targets.empty()) return;
+  const uint32_t fields = query_fields();
+  const uint64_t gen = cache_->generation();
+  worker_->submit([src = source_, sh = shared_, cache = cache_, targets = std::move(targets), fields, gen, epoch] {
+    for (const std::string& p : targets) {
+      if (sh->watermark.load() != epoch || !sh->prefetch_enabled.load() || cache->generation() != gen) return;
+      if (cache->contains(gen, p, fields)) continue;
+      gs::api::NodeQuery pq;
+      pq.path = p;
+      pq.fields = fields;
+      pq.epoch = epoch;
+      pq.allow_stale_values = true;
+      pq.with_line = true;
+      auto res = std::make_shared<gs::api::NavResult>(src->navigate(pq));
+      if (sh->watermark.load() != epoch || cache->generation() != gen) return;
+      if (res->status.ok() && res->node.status.ok()) {
+        CachedNode entry;
+        entry.nav = std::move(res);
+        entry.fields = fields;
+        cache->put(gen, p, std::move(entry));
+        sh->prefetched.fetch_add(1);
+      }
+    }
+  });
+}
+
+void BrowserModel::request(const std::string& path, bool with_values, int fallback_step, std::string fallback_base,
+                           bool bypass_cache) {
   if (!source_) return;
+  const uint32_t fields = query_fields();
+  const bool need_react = view_.mode == ViewMode::kStrategyReact;
+  if (with_values) cache_->invalidate();
+
+  // D8: serve from NodeCache immediately when valid and not explicitly bypassed or held for test.
+  if (!with_values && !bypass_cache && !test_hold_) {
+    if (auto hit = cache_->get(path, fields, need_react)) {
+      const uint64_t epoch = ++next_epoch_;
+      shared_->watermark.store(epoch);
+      source_->cancel_before(epoch);
+      latest_pending_ = false;
+      latest_fields_ = hit->fields;
+      latest_react_ = hit->has_react;
+      auto snap = std::make_shared<BrowserSnapshot>();
+      snap->nav = hit->nav;
+      snap->fields = hit->fields;
+      snap->epoch = epoch;
+      snap->from_cache = true;
+      snap->has_react = hit->has_react;
+      snap->react_children = hit->react_children;
+      GridOptions opts = grid_options();
+      if (need_react && snap->has_react) {
+        auto react = std::make_shared<ReactData>(
+            compute_strategy_react(snap->node(), snap->react_children, opts.palette, opts.band_order, opts.format));
+        snap->react = react;
+        opts.react = react;
+      } else {
+        opts.react.reset();
+      }
+      snap->grid = build_grid(snap->node(), opts);
+      snapshot_ = snap;
+      error_ = {};
+      if (pos_ < history_.size() && history_[pos_] == path && pos_ + kKeptSnapshots >= history_.size())
+        history_snaps_[pos_] = snap;
+      schedule_prefetch(*snap->nav, epoch);
+      notify();
+      return;
+    }
+  }
+
   pending_since_ = Clock::now();
   const uint64_t epoch = ++next_epoch_;
   shared_->watermark.store(epoch);
@@ -155,16 +277,20 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
   ++sent_;
   gs::api::NodeQuery q;
   q.path = path;
-  q.fields = query_fields();
+  q.fields = fields;
   latest_pending_ = true;
   latest_fields_ = q.fields;
+  latest_react_ = need_react;
   q.epoch = epoch;
   q.allow_stale_values = !with_values;
   q.with_line = true;
-  const GridOptions opts = grid_options();
+  GridOptions opts = grid_options();
+  opts.react.reset();
   const uint64_t view_gen = view_gen_;
+  const uint64_t cache_gen = cache_->generation();
   const auto t0 = Clock::now();
-  worker_->submit([src = source_, sh = shared_, post = post_, q, opts, view_gen, t0, fallback_step] {
+  worker_->submit([src = source_, sh = shared_, cache = cache_, post = post_, q, opts, view_gen, cache_gen, t0,
+                   fallback_step, fallback_base = std::move(fallback_base), need_react]() mutable {
     {
       std::unique_lock lk(sh->hold_mu);
       sh->hold_cv.wait(lk, [&] { return !sh->hold; });
@@ -178,10 +304,52 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
     } else {
       auto nav = std::make_shared<gs::api::NavResult>(src->navigate(q));
       status = nav->status.ok() ? nav->node.status : nav->status;
-      if (status.ok()) snap->grid = build_grid(nav->node, opts);
+      if (status.ok()) {
+        if (need_react) {
+          std::vector<std::shared_ptr<const gs::api::NodeView>> children;
+          bool cancelled = false;
+          if (nav->node.header.kind == gs::api::NodeKind::kDecision) {
+            children.reserve(nav->node.header.actions.size());
+            for (const auto& act : nav->node.header.actions) {
+              if (q.epoch < sh->watermark.load()) {
+                cancelled = true;
+                break;
+              }
+              gs::api::NodeQuery cq;
+              cq.path = child_path(nav->node.header.path, act.token);
+              cq.fields = gs::api::kStrategy | gs::api::kReach;
+              cq.epoch = q.epoch;
+              cq.allow_stale_values = true;
+              cq.with_line = false;
+              auto cn = std::make_shared<gs::api::NodeView>(src->node(cq));
+              children.push_back(cn->status.ok() ? std::move(cn) : nullptr);
+            }
+          }
+          if (cancelled) {
+            status = {Code::kCancelled, "superseded", ""};
+          } else {
+            snap->has_react = true;
+            snap->react_children = std::move(children);
+            auto react = std::make_shared<ReactData>(
+                compute_strategy_react(nav->node, snap->react_children, opts.palette, opts.band_order, opts.format));
+            snap->react = react;
+            opts.react = react;
+          }
+        }
+        if (status.ok()) {
+          snap->grid = build_grid(nav->node, opts);
+          CachedNode entry;
+          entry.nav = nav;
+          entry.fields = q.fields;
+          entry.has_react = snap->has_react;
+          entry.react_children = snap->react_children;
+          cache->put(cache_gen, q.path, std::move(entry));
+        }
+      }
       snap->nav = std::move(nav);
     }
-    post([sh, snap, status, view_gen, t0, fallback_step, path = q.path, with_values = !q.allow_stale_values] {
+    post([sh, snap, status, view_gen, t0, fallback_step, fallback_base = std::move(fallback_base), path = q.path,
+          with_values = !q.allow_stale_values] {
       if (!sh->alive) return;
       BrowserModel& m = *sh->self;
       --m.outstanding_;
@@ -190,7 +358,18 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
         if (status.ok()) {
           // The view or appearance changed while the query was in flight (set_view() without new fields
           // takes no new epoch): the grid built on the query thread used stale options, so re-derive it.
-          if (view_gen != m.view_gen_) snap->grid = build_grid(snap->node(), m.grid_options());
+          if (view_gen != m.view_gen_) {
+            GridOptions cur_opts = m.grid_options();
+            if (m.view_.mode == ViewMode::kStrategyReact && snap->has_react) {
+              auto react = std::make_shared<ReactData>(compute_strategy_react(
+                  snap->node(), snap->react_children, cur_opts.palette, cur_opts.band_order, cur_opts.format));
+              snap->react = react;
+              cur_opts.react = react;
+            } else {
+              cur_opts.react.reset();
+            }
+            snap->grid = build_grid(snap->node(), cur_opts);
+          }
           snap->latency_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
           m.snapshot_ = snap;
           m.error_ = {};
@@ -198,14 +377,22 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
           if (m.pos_ < m.history_.size() && m.history_[m.pos_] == path &&
               m.pos_ + kKeptSnapshots >= m.history_.size())
             m.history_snaps_[m.pos_] = snap;
+          m.schedule_prefetch(*snap->nav, snap->epoch);
         } else if (status.code == Code::kNotFound && fallback_step >= 0 && m.pos_ < m.history_.size() &&
                    m.history_[m.pos_] == path) {
-          // A card change the line does not survive (gui.md §2.8): stop at the deepest common node.
+          // A card change or line-memory rebranch the line does not survive: stop at the deepest common node.
           if (const auto cut = cut_at_token(path, size_t(fallback_step), status.location)) {
             m.history_[m.pos_] = *cut;
-            m.notice_ = "The line does not continue under this card (" + status.location + "); stopped at " +
-                        *cut;
+            m.notice_ = fallback_base.empty()
+                            ? "The line does not continue under this card (" + status.location + "); stopped at " + *cut
+                            : "Line truncated at " + status.location + "; stopped at " + *cut;
             m.request(*cut, with_values);
+            return;
+          }
+          if (!fallback_base.empty()) {
+            m.history_[m.pos_] = fallback_base;
+            m.notice_ = "Line did not continue after rebranching; stopped at " + fallback_base;
+            m.request(fallback_base, with_values);
             return;
           }
           m.error_ = status;
@@ -221,11 +408,14 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
 
 void BrowserModel::go_to(const std::string& path) { navigate_to(path); }
 
-void BrowserModel::navigate_to(const std::string& path, int fallback_step, std::string notice) {
+void BrowserModel::navigate_to(const std::string& path, int fallback_step, std::string notice,
+                               std::string fallback_base) {
   const std::string p = path.empty() ? "-" : path;
   chance_.reset();
   notice_ = std::move(notice);
   if (!history_.empty() && history_[pos_] == p) return refresh();
+  compare_a_ = -1;
+  compare_b_ = -1;
   if (!history_.empty()) {
     history_.resize(pos_ + 1);
     history_snaps_.resize(pos_ + 1);
@@ -235,12 +425,12 @@ void BrowserModel::navigate_to(const std::string& path, int fallback_step, std::
   pos_ = history_.size() - 1;
   // Bounded memory: only the newest kKeptSnapshots entries keep their snapshot (older ones re-query).
   if (history_snaps_.size() > kKeptSnapshots) history_snaps_[history_snaps_.size() - kKeptSnapshots - 1].reset();
-  request(p, false, fallback_step);
+  request(p, false, fallback_step, std::move(fallback_base));
 }
 
 void BrowserModel::refresh(bool with_values) {
   if (history_.empty()) history_.assign(1, "-"), history_snaps_.assign(1, nullptr), pos_ = 0;
-  request(history_[pos_], with_values);
+  request(history_[pos_], with_values, -1, {}, true);
 }
 
 void BrowserModel::take_action(int engine_index) {
@@ -271,11 +461,12 @@ void BrowserModel::forward() {
 void BrowserModel::show_history_entry() {
   chance_.reset();
   notice_.clear();
+  compare_a_ = -1;
+  compare_b_ = -1;
   if (const auto& kept = history_snaps_[pos_]) {
-    // D8: the entry's last snapshot at once (no dimmed wait), then the query brings current data.
-    auto s = std::make_shared<BrowserSnapshot>(*kept);
-    s->grid = build_grid(s->node(), grid_options());
-    snapshot_ = std::move(s);
+    // D8: the entry's last snapshot at once (no dimmed wait), then cache or engine supplies current data.
+    snapshot_ = std::make_shared<BrowserSnapshot>(*kept);
+    rederive_snapshot();
     error_ = {};
   }
   request(history_[pos_], false);
@@ -398,23 +589,25 @@ BrowserModel::Busy BrowserModel::busy(Clock::time_point now) const {
 }
 
 bool BrowserModel::needs_query(uint32_t fields) const {
+  const bool need_react = view_.mode == ViewMode::kStrategyReact;
   // The newest query's answer replaces the snapshot when it lands, so while it is in flight its fields
   // are what the view will get; otherwise the snapshot's.
-  if (latest_pending_) return (fields & ~latest_fields_) != 0;
-  return snapshot_ && (fields & ~snapshot_->fields) != 0;
+  if (latest_pending_) return (fields & ~latest_fields_) != 0 || (need_react && !latest_react_);
+  return snapshot_ && ((fields & ~snapshot_->fields) != 0 || (need_react && !snapshot_->has_react));
 }
 
 void BrowserModel::set_view(const ViewState& v) {
   view_ = v;
   compile_filter();
-  const bool needs_query = this->needs_query(query_fields());
+  const bool pending = latest_pending_;
+  const bool need = this->needs_query(query_fields());
   ++view_gen_;
-  if (needs_query) return refresh();
-  if (snapshot_) {
-    auto s = std::make_shared<BrowserSnapshot>(*snapshot_);
-    s->grid = build_grid(s->node(), grid_options());
-    snapshot_ = std::move(s);
+  if (need) {
+    if (history_.empty()) history_.assign(1, "-"), history_snaps_.assign(1, nullptr), pos_ = 0;
+    request(history_[pos_], false, -1, {}, pending);
+    return;
   }
+  rederive_snapshot();
   notify();
 }
 
@@ -432,14 +625,44 @@ bool BrowserModel::go_to_input(const std::string& text) {
 
 void BrowserModel::rebranch(size_t box, int action) {
   if (!snapshot_) return;
-  const std::string p = rebranch_path(snapshot_->nav->line, box, action);
-  if (!p.empty()) go_to(p);
+  const auto& line = snapshot_->nav->line;
+  const std::string prefix = rebranch_path(line, box, action);
+  if (prefix.empty()) return;
+  // D15 (line memory): when changing an earlier decision to a different action, preserve the downstream
+  // suffix where still legal, falling back cleanly to the deepest legal common node (or `prefix`).
+  if (line_memory_ && box + 1 < line.size() && line[box].kind == gs::api::NodeKind::kDecision &&
+      line[box].taken != action) {
+    const auto cur_steps = path_steps(path());
+    if (box + 1 < cur_steps.size()) {
+      std::string candidate = prefix;
+      for (size_t i = box + 1; i < cur_steps.size(); ++i) candidate += "/" + cur_steps[i];
+      navigate_to(candidate, int(box), {}, prefix);
+      return;
+    }
+  }
+  go_to(prefix);
 }
 
 void BrowserModel::set_mode(ViewMode m) {
   ViewState v = view_;
   v.mode = m;
   set_view(v);
+}
+
+void BrowserModel::set_size_grouping(SizeGrouping g) {
+  if (view_.size_grouping == g) return;
+  ViewState v = view_;
+  v.size_grouping = g;
+  set_view(v);
+}
+
+void BrowserModel::set_compare_actions(int a, int b) {
+  if (compare_a_ == a && compare_b_ == b) return;
+  compare_a_ = a;
+  compare_b_ = b;
+  ++view_gen_;
+  rederive_snapshot();
+  notify();
 }
 
 void BrowserModel::set_units(Units u) {

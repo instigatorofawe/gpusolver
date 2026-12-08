@@ -265,6 +265,10 @@ class Workspace {
   gs::api::Performance perf_;
   uint64_t built_spot_revision_ = 0;
   uint32_t shown_iteration_ = 0;
+  uint32_t shown_values_iteration_ = 0;
+  bool value_refresh_enabled_ = false;
+  void sync_value_refresh();
+  void sync_prefetch();
   std::string status_;
   Pending pending_ = Pending::kNone;
   Pending after_save_ = Pending::kNone;  // what a save started from a prompt continues with

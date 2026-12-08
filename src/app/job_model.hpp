@@ -52,6 +52,9 @@ class JobModel {
   gs::api::Status go(const gs::api::Targets& targets);
   gs::api::Status stop();
   gs::api::Status set_performance(gs::api::Performance perf, int32_t threads);
+  // U15: automatic periodic value passes while solving (Job::set_value_refresh).
+  gs::api::Status set_value_refresh(const gs::api::ValueRefreshOptions& opts);
+  const gs::api::ValueRefreshOptions& value_refresh() const { return value_refresh_; }
   gs::api::Status close();
 
   // Setup edited after the build (gui.md §2.2 "Stale tree"): Go is disabled until the next Build.
@@ -155,6 +158,7 @@ class JobModel {
   void abandon_save();  // detaches a running save (close / destructor)
   std::optional<gs::api::SaveResult> last_save_;
   std::vector<std::string> seat_labels_;
+  gs::api::ValueRefreshOptions value_refresh_;
 };
 
 }  // namespace gs::app
