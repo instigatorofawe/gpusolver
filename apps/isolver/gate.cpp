@@ -27,6 +27,7 @@
 #include "gate_nav.hpp"  // S2 U4a
 #include "gate_u5.hpp"  // U5
 #include "gate_u7.hpp"  // U7
+#include "gate_u9.hpp"  // U9
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 
@@ -770,7 +771,7 @@ void Gate::build_steps() {
     const std::string help_status(A->window()->get_status_message());
     if (help_status.empty() || has_version_text(help_status)) bad += " help-status:'" + help_status + "'";
 #ifdef __APPLE__
-    for (const char* title : {"EQR", "Compare", "Node Locking...", "Compare Nodes...", "Tree Editor...",
+    for (const char* title : {"EQR", "Compare", "Node Locking...", "Compare Nodes...",
                               "Copy Node Table", "Grid Image...", "Runouts (Hotness)", "Console",
                               "Job Queue", "Frequencies", "Layout", "Grid Player", "Cycle Grid Player",
                               "New from Template..."})
@@ -2655,6 +2656,8 @@ void Gate::build_steps() {
   // ---- end U4a
   // ---- U5: Save Full, Continue Solving, Library, Favorites, deep links, parking (gate_u5.cpp).
   add_u5_steps(h);
+  // ---- U9: Tree Editor (gate_u9.cpp).
+  add_u9_steps(h);
 }
 
 }  // namespace
