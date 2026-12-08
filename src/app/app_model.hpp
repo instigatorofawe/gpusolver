@@ -19,6 +19,7 @@
 #include "app/library.hpp"
 #include "app/recent_files.hpp"
 #include "app/settings.hpp"
+#include "app/solver_registry.hpp"
 #include "app/spot_document.hpp"
 #include "app/ui_state.hpp"
 #include "app/workspace.hpp"
@@ -53,6 +54,8 @@ class AppModel {
   RecentFiles& recent() { return recent_; }
   UiStateStore& ui_state() { return ui_state_; }
   Favorites& favorites() { return favorites_; }
+  SolverRegistry& registry() { return registry_; }
+  const SolverRegistry& registry() const { return registry_; }
   std::filesystem::path library_root() const { return settings_.current().library_root_path(); }
   const AppPaths& paths() const { return paths_; }
 
@@ -63,6 +66,11 @@ class AppModel {
   // File ▸ Open / Open Recent / a dropped file: .ispot / .json -> a Spot window; .isol -> a browse window.
   // A file that is already open returns its window. nullptr with `error` when it cannot be read.
   Workspace* open(const std::filesystem::path& file, gs::api::Status* error = nullptr);
+  // U5 (DeepLinkRouter / Favorites): open a .isol at a specific node path and optional ViewState.
+  Workspace* open_at(const std::filesystem::path& file, const std::string& path,
+                     const std::optional<ViewState>& view = std::nullopt, gs::api::Status* error = nullptr);
+  // U5 (Library Continue Solving): open a new Spot window restoring regrets/state from a Full .isol file.
+  Workspace* continue_solution_file(const std::filesystem::path& file, gs::api::Status* error = nullptr);
   Workspace* find(const std::filesystem::path& file) const;  // by document or solution file
   void close_window(Workspace* w);  // after its Outcome::kClose; remembers its UI state
   std::vector<Workspace*> windows() const;
@@ -91,11 +99,18 @@ class AppModel {
 
   // File ▸ Open Recent changed (a file was opened or saved): the shell rebuilds its menus.
   std::function<void()> on_recent_changed;
+  // U5: Favorites list changed (added, renamed, removed, or library root switched).
+  std::function<void()> on_favorites_changed;
+  // U5: A .isol solution file was saved or opened (Store::add_file hook, gui.md §3.8).
+  std::function<void(const std::filesystem::path&)> on_solution_file_used;
   // Lets the shell adjust what every new Workspace gets (the launch overrides of WorkspaceEnv).
   std::function<void(WorkspaceEnv&)> customize_env;
 
-  // ---- Favorites (D36): the current node of `w` (needs a saved or opened solution: its solution_id).
+  // ---- Favorites (D36): the current node or spot of `w` (needs a saved or opened solution: its solution_id).
   bool add_favorite(const Workspace& w);
+  bool add_spot_favorite(const Workspace& w);
+  bool remove_favorite(size_t index);
+  bool rename_favorite(size_t index, const std::string& title);
   bool is_favorite(const Workspace& w) const;
 
   const std::string& last_error() const { return error_; }
@@ -113,6 +128,7 @@ class AppModel {
   RecentFiles recent_;
   UiStateStore ui_state_;
   Favorites favorites_;
+  SolverRegistry registry_;
   std::vector<std::unique_ptr<Workspace>> windows_;
   std::vector<std::string> load_errors_;
   std::string error_;

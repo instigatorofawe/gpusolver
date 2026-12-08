@@ -41,7 +41,8 @@ AppModel::AppModel(AppPaths paths, UiPoster post_to_ui, std::string engine_id)
       engine_id_(std::move(engine_id)),
       settings_(paths_.settings_file),
       recent_(paths_.recent_file),
-      ui_state_(paths_.state_file) {
+      ui_state_(paths_.state_file),
+      registry_(paths_.recovery_dir / "Parked") {
   settings_token_ = settings_.subscribe([this](const Settings& before, const Settings& now) {
     if (before.library_root_path() != now.library_root_path()) switch_library(now.library_root_path());
     for (auto& w : windows_)
@@ -51,7 +52,9 @@ AppModel::AppModel(AppPaths paths, UiPoster post_to_ui, std::string engine_id)
 
 AppModel::~AppModel() {
   settings_.unsubscribe(settings_token_);
+  for (const auto& w : windows_) registry_.remove(w.get());
   windows_.clear();
+  registry_.clear_cache();
 }
 
 void AppModel::load() {
@@ -82,6 +85,7 @@ void AppModel::switch_library(const fs::path& root) {
   favorites_ = Favorites(root / "favorites.json");
   err.clear();
   if (!favorites_.load(&err)) error_ = "Favorites: " + err;
+  if (on_favorites_changed) on_favorites_changed();
 }
 
 WorkspaceEnv AppModel::env() {
@@ -99,12 +103,15 @@ void AppModel::used(const fs::path& p) {
   recent_.add(p);
   recent_.save();
   if (on_recent_changed) on_recent_changed();
+  if (is_solution_file(p) && on_solution_file_used) on_solution_file_used(p);
 }
 
 Workspace* AppModel::new_window(SpotDocument doc, fs::path file) {
   if (doc.spot_json.empty()) doc = default_spot_document(paths_.templates_dir);
   windows_.push_back(std::make_unique<Workspace>(env(), settings_.current(), std::move(doc), std::move(file)));
-  return windows_.back().get();
+  Workspace* w = windows_.back().get();
+  registry_.add(w);
+  return w;
 }
 
 Workspace* AppModel::new_from_template(const fs::path& template_file, Status* error) {
@@ -152,6 +159,7 @@ Workspace* AppModel::open(const fs::path& file, Status* error) {
       windows_.pop_back();
       return nullptr;
     }
+    registry_.add(w);
     return w;
   }
   Status st;
@@ -169,9 +177,39 @@ Workspace* AppModel::open(const fs::path& file, Status* error) {
   return w;
 }
 
+Workspace* AppModel::open_at(const fs::path& file, const std::string& path, const std::optional<ViewState>& view,
+                             Status* error) {
+  const std::string target = path.empty() ? "-" : path;
+  Workspace* w = open(file, error);
+  if (!w) return nullptr;
+  if (view) {
+    ViewState v = *view;
+    v.tab = Tab::kBrowser;
+    w->browser().set_view(v);
+    w->document().set_ui_state(target, v.encode());
+  } else {
+    w->set_tab(Tab::kBrowser);
+    w->document().set_ui_state(target, w->browser().view().encode());
+  }
+  if (w->browser().source()) w->browser().go_to(target);
+  return w;
+}
+
+Workspace* AppModel::continue_solution_file(const fs::path& file, Status* error) {
+  Workspace* w = new_window(SpotDocument{});
+  const Outcome o = w->continue_from_file(file);
+  if (!o.status.ok()) {
+    if (error) *error = o.status;
+    close_window(w);
+    return nullptr;
+  }
+  return w;
+}
+
 void AppModel::close_window(Workspace* w) {
   const auto it = std::find_if(windows_.begin(), windows_.end(), [&](const auto& p) { return p.get() == w; });
   if (it == windows_.end()) return;
+  registry_.remove(w);
   w->remember_ui_state();
   const fs::path key = w->browse_mode() ? w->solution_file() : w->document().file();
   if (!key.empty())
@@ -275,6 +313,37 @@ bool AppModel::add_favorite(const Workspace& w) {
   f.title = w.favorite_title();
   if (!favorites_.add(std::move(f))) return false;
   favorites_.save();
+  if (on_favorites_changed) on_favorites_changed();
+  return true;
+}
+
+bool AppModel::add_spot_favorite(const Workspace& w) {
+  const std::string id = w.solution_id();
+  if (id.empty()) return false;
+  Favorite f;
+  f.solution_id = id;
+  f.file = w.browse_mode() ? w.solution_file().string()
+                           : (w.job().last_save() ? w.job().last_save()->file : std::string());
+  f.path = "-";
+  f.view = w.browser().view().encode();
+  f.title = w.browse_mode() ? w.solution_file().stem().string() : w.document().display_name();
+  if (!favorites_.add(std::move(f))) return false;
+  favorites_.save();
+  if (on_favorites_changed) on_favorites_changed();
+  return true;
+}
+
+bool AppModel::remove_favorite(size_t index) {
+  if (!favorites_.remove_at(index)) return false;
+  favorites_.save();
+  if (on_favorites_changed) on_favorites_changed();
+  return true;
+}
+
+bool AppModel::rename_favorite(size_t index, const std::string& title) {
+  if (!favorites_.rename_at(index, title)) return false;
+  favorites_.save();
+  if (on_favorites_changed) on_favorites_changed();
   return true;
 }
 
