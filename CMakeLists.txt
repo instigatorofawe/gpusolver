@@ -180,6 +180,7 @@ target_include_directories(gs_poker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gs_poker PUBLIC gs_platform PRIVATE ompeval gpusolver_options)
 
 include(GsMccfr)  # gs_mccfr: the MCCFR core on gs_platform (docs/design/mc4.md)
+include(GsEquity)  # gs_equity: exact preflop equity tables on gs_poker (docs/design/mc2t.md)
 
 # ---------------------------------------------------------------------------
 # Heads-up postflop engine core (tree, CPU solvers, terminal evaluation, isomorphism). Links the shared core
@@ -205,6 +206,7 @@ target_link_libraries(gpusolver_core
   PRIVATE gpusolver_options)
 include(GpusolverSimd)  # GPUSOLVER_SIMD_WIDTH (CPU kernel vector width)
 include(GsMccfrRules)  # MC3: gs.spot/2 rule compiler (gs_mccfr_rules, mccfr_rules)
+include(GsPushfold)  # MC5: exact push/fold references (gs_pushfold, pushfold_ref)
 
 # Accelerate is used only by the Metal/AMX benchmarks (bench/hw_probe.mm, bench/terminal_bench.mm), which
 # link it themselves (bench/CMakeLists.txt); the solvers do not.
