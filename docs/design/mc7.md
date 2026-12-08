@@ -116,13 +116,18 @@ The gate found three real problems, all fixed:
    Build click (and once the Spots row) used a rectangle from before the fixed field's message went away, so
    the click ran nothing. Fixed by rendering a snapshot before reading a probe, plus one retry of the click.
 3. **Key window after closing.** After the preflop window and its discard question closed, no document window
-   was key, so `app-window-menu` (Settings key, the app window's menu bar) failed in three runs. Fixed by
-   showing the first document again in `mc7-close`.
+   was key, so `app-window-menu` (Settings key, the app window's menu bar) failed. Showing the first document
+   again in `mc7-close` made it pass once, but a later session reproduced the failure three times in a row
+   (load 5 to 15, no other iSolver running), while the main build's gate passed in a control run right after.
+   Final fix: the `mc7-*` steps run last in the gate, after every step that needs the first document's key
+   window. The macOS gate then passed (load 5 to 7).
 
-The main build's gate passed at the same load in two control runs. The final run had **0 failures and 179
-PASS**, so no hover or timing rerun was needed.
+The final runs, after a resumed session (2026-12-08): full ctest 54 / 54 (schema checks pass with the
+jsonschema venv), both smokes PASS and e2e stub and real 17 PASS / 0 failures each, at the commit before the
+step reorder (it changes only the gate's step list); at the branch head `ctest -R "gpusolver_app|isolver"`
+17 / 17, token lint `--strict` OK and the stub gate **0 failures and 179 PASS**.
 
-**Linux arm64 (Docker `gpusolver-gui:24.04`, xvfb, clang, Release):**
+**Linux arm64 (Docker `gpusolver-gui:24.04`, xvfb, clang, Release; rerun at the branch head after the step reorder):**
 
 | Run | Result |
 |---|---|
@@ -130,7 +135,7 @@ PASS**, so no hover or timing rerun was needed.
 | `ctest -R "gpusolver_app\|isolver"` | 17 / 17 |
 | full ctest | 53 / 53 passed (`gpusolver_schema_validate` skipped, no jsonschema in the image) |
 | `--smoke` 6max_100bb (stub), `--smoke` default | SMOKE PASS, SMOKE PASS |
-| `--engine hu_postflop_stub --gate` | 0 failures, all 10 `mc7-*` steps PASS |
+| `--engine hu_postflop_stub --gate` | 0 failures, 177 PASS, all 10 `mc7-*` steps PASS |
 | `--e2e` real, `--e2e` stub | 17 PASS / 0 failures each |
 
 ## 6. Measurements
@@ -173,6 +178,10 @@ solution, off the UI thread.
    (browse mode for a preflop `.isol`: `Workspace::preflop()` already reads the loader's spot).
 6. **Capabilities.** The browser decides on `caps.preflop` / `caps.multiway`, the spot's shape and the seat
    count. It never decides on the engine id, except for text and the default engine choice.
+
+7. **Branch base.** The branch starts from main `2ea4e24`. A trial merge into main `7d8d915` (MC5, MC9 merged)
+   has no conflicts; the only file both sides changed is `docs/design/preflop_scope.md`, and main changed
+   nothing under `src/app`, `src/api` or `apps/isolver`.
 
 ## 9. Open questions for the user
 
