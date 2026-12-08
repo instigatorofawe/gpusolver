@@ -186,6 +186,7 @@ class RangeSheet {
   bool changed() const;  // edited range or swapped other range differs from when the sheet opened
 
  private:
+  void keep_locked(std::vector<float>& w) const;  // w[c] = weights_[c] for every locked combo
   struct SliderState {
     double from = 0.0;
     double to = 100.0;

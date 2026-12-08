@@ -564,7 +564,11 @@ bool RangeSheet::swap_with_other() {
   if (before_w == before_o) return false;
   const SliderState before_s = current_slider_state();
   const SliderState after_s{top_from_, top_to_, false, from_to_mode_};
-  std::swap(weights_, other_weights_);
+  // This seat's locked combos keep their weight; the other seat takes this seat's whole range.
+  std::vector<float> incoming = other_weights_;
+  keep_locked(incoming);
+  other_weights_ = weights_;
+  weights_ = std::move(incoming);
   apply_slider_state(after_s);
   auto after_w = weights_;
   auto after_o = other_weights_;
@@ -654,8 +658,15 @@ FieldCheck RangeSheet::set_text(const std::string& text) {
     text_before_state_ = current_slider_state();
   }
   slider_applied_ = false;
-  weights_ = r.weights;
+  std::vector<float> w = r.weights;
+  keep_locked(w);  // locked combos keep their weight, as with every other edit
+  weights_ = std::move(w);
   return text_check_;
+}
+
+void RangeSheet::keep_locked(std::vector<float>& w) const {
+  for (size_t c = 0; c < size_t(kNumCombos) && c < w.size(); ++c)
+    if (locked_[c] != 0) w[c] = weights_[c];
 }
 
 void RangeSheet::end_text() {
@@ -723,11 +734,13 @@ FieldCheck RangeSheet::replace_text(const std::string& text, const std::string& 
     c.message = r.ok ? std::string("not a range") : r.error;
     return c;
   }
-  if (r.weights == weights_) {
+  std::vector<float> w = r.weights;
+  keep_locked(w);  // From clipboard / Load Range: locked combos keep their weight
+  if (w == weights_) {
     slider_applied_ = false;
     refresh_text();  // nothing to undo; the box still shows the range formatted
   } else {
-    replace(r.weights, label);
+    replace(std::move(w), label);
   }
   return {};
 }

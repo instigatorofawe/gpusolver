@@ -437,3 +437,23 @@ TEST(app_u6_tree_tab_swap_and_order_save) {
   CHECK(rep && fs::exists(*rep));
   m.close_sheet(false);
 }
+
+TEST(app_u6_locks_survive_typing_paste_and_swap) {
+  // Review fix (U6): locked combos kept their weight under Clear and painting but not under typing,
+  // From clipboard / Load Range, or Swap.
+  RangeSheet s(0, "t", "AA,KK", 0);
+  int aa = -1;
+  for (int c = 0; c < kNumCombos; ++c)
+    if (s.weights()[size_t(c)] > 0) {
+      aa = c;
+      break;
+    }
+  CHECK(aa >= 0);
+  s.toggle_combo_lock(aa);
+  s.set_text("QQ");
+  s.end_text();
+  CHECK(s.weights()[size_t(aa)] == 1.0f);
+  s.undo();
+  CHECK(s.replace_text("JJ", "Paste Range").state != FieldState::kError);
+  CHECK(s.weights()[size_t(aa)] == 1.0f);
+}
