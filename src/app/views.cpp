@@ -95,7 +95,10 @@ ViewColumn view_column(const ViewColumnInput& in) {
                                  v.grid.kind == K::kSeat && v.grid.seat == int(s)));
   }
   if (feature_available(Feature::kDoubleGrid))
-    c.players.push_back(gated_option("view.double_grid", "Double Grid", "Show both seats side by side",
+    c.players.push_back(gated_option("view.double_grid", "Double Grid",
+                                     in.seats.size() <= 2 ? "Show both seats side by side"
+                                                          : "Show the player to act and one opponent (the seat "
+                                                            "chosen above, else the next one in the hand)",
                                      kAltPrimary("G"), p, v.is_double_grid()));
   if (const Command* cyc = find_command("view.double_grid"); cyc && cyc->available())
     c.player_cycle = shortcut_text(cyc->shortcut, p);

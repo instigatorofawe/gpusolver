@@ -1,5 +1,6 @@
 // U8 app-core unit tests: adaptive browser layout resolution, splitter clamping/drag/persistence,
 // Double Grid view state and per-seat grid derivation, per-layout panel/tab persistence, and Settings v6.
+#include <array>
 #include <cmath>
 #include <filesystem>
 
@@ -290,4 +291,29 @@ TEST(app_u8_settings_v6_browser_layout) {
   // Malformed browser_layout falls back to Auto.
   const Settings bad = Settings::from_json(R"({"schema":"isolver.settings/6","appearance":{"browser_layout":"tiny"}})");
   CHECK(bad.appearance.browser_layout == BrowserLayoutMode::kAuto);
+}
+
+TEST(app_u8_double_grid_multiway_pairs_actor_with_one_opponent) {
+  // Review fix (U8 x MC7): with more than two seats Double Grid shows the acting seat and one opponent, never
+  // seats 0 and 1 regardless of who acts.
+  api::NodeView n;
+  for (int i = 0; i < 6; ++i) {
+    api::Seat s;
+    s.index = i;
+    n.seats.push_back(s);
+  }
+  n.seat_combos = {0, 0, 120, 0, 300, 400};  // seats 0, 1, 3 folded
+  n.header.actor = 2;
+  CHECK((double_grid_seats(n, -1) == std::array<int, 2>{2, 4}));  // the next seat in the hand
+  CHECK((double_grid_seats(n, 5) == std::array<int, 2>{2, 5}));   // the seat chosen with View ▸ Grid ▸ Seat
+  CHECK((double_grid_seats(n, 2) == std::array<int, 2>{2, 4}));   // the actor chosen: next in the hand
+  n.header.actor = 5;
+  CHECK((double_grid_seats(n, -1) == std::array<int, 2>{5, 2}));  // wraps around past the folded seats
+  n.header.actor = -1;                                            // chance / terminal
+  CHECK((double_grid_seats(n, 4) == std::array<int, 2>{4, 5}));
+  // Heads-up keeps seats 0 and 1 in seat order.
+  n.seats.resize(2);
+  n.seat_combos = {100, 100};
+  n.header.actor = 1;
+  CHECK((double_grid_seats(n, -1) == std::array<int, 2>{0, 1}));
 }

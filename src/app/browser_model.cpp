@@ -47,14 +47,33 @@ std::string child_path(const std::string& path, const std::string& token) {
   return path.empty() || path == "-" ? token : path + "/" + token;
 }
 
+std::array<int, 2> double_grid_seats(const gs::api::NodeView& node, int selected_seat) {
+  const int n = int(node.seats.size());
+  if (n <= 2) return {n > 0 ? node.seats[0].index : 0, n > 1 ? node.seats[1].index : 1};
+  // Multiway (MC7 preflop): the acting seat first, then one opponent: the seat chosen with View ▸ Grid ▸ Seat
+  // when it is another seat, else the next seat after the actor still in the hand.
+  const int actor = node.header.actor;
+  const int first = actor >= 0 ? actor : (selected_seat >= 0 ? selected_seat : 0);
+  if (selected_seat >= 0 && selected_seat < n && selected_seat != first) return {first, selected_seat};
+  auto in_hand = [&](int seat) {
+    return size_t(seat) >= node.seat_combos.size() || node.seat_combos[size_t(seat)] > 0.0;
+  };
+  for (int k = 1; k < n; ++k) {
+    const int seat = (first + k) % n;
+    if (in_hand(seat)) return {first, seat};
+  }
+  return {first, (first + 1) % n};
+}
+
 std::vector<GridModel> build_seat_grids(const gs::api::NodeView& node, const GridOptions& base, bool double_grid) {
   std::vector<GridModel> out;
-  if (!double_grid) return out;
-  out.reserve(node.seats.size());
-  for (const auto& s : node.seats) {
+  if (!double_grid || node.seats.empty()) return out;
+  // Only the two grids the Double Grid shows are built (a 6-max node would otherwise build six).
+  out.reserve(2);
+  for (const int seat : double_grid_seats(node, base.seat)) {
     GridOptions o = base;
-    o.seat = s.index;
-    o.mode = double_grid_seat_mode(base.mode, s.index, node.header.actor);
+    o.seat = seat;
+    o.mode = double_grid_seat_mode(base.mode, seat, node.header.actor);
     out.push_back(build_grid(node, o));
   }
   return out;

@@ -18,6 +18,7 @@
 // card at a chance node; card_nav.hpp) and the progress-bar-and-dim rule (gui.md §3.6: busy()).
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -42,7 +43,7 @@ namespace gs::app {
 struct BrowserSnapshot {
   std::shared_ptr<const gs::api::NavResult> nav;  // line (root .. node) and the node view; never null
   GridModel grid;                                 // derived for the current view and appearance
-  std::vector<GridModel> seat_grids;              // U8: per-seat grids when double_grid is active (one per seat)
+  std::vector<GridModel> seat_grids;              // U8: the two Double Grid grids (double_grid_seats())
   uint32_t fields = 0;                            // gs::api::Fields the node was queried with
   uint64_t epoch = 0;
   double latency_ms = 0;  // request -> applied on the UI thread
@@ -52,6 +53,10 @@ struct BrowserSnapshot {
   std::shared_ptr<const ReactData> react;
   const gs::api::NodeView& node() const { return nav->node; }
 };
+
+// U8: the two seats Double Grid shows: seats 0 and 1 heads-up; with more seats (MC7 preflop) the actor and
+// one opponent (`selected_seat`, View ▸ Grid ▸ Seat, when it is another seat, else the next seat in the hand).
+std::array<int, 2> double_grid_seats(const gs::api::NodeView& node, int selected_seat);
 
 // Presentation settings the grid needs besides the ViewState (from Settings ▸ Appearance / Data).
 struct GridAppearance {
