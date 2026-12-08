@@ -6,7 +6,8 @@ docs/design/spot_v2.md, the addenda listed in docs/design/mc0.md; the user's dec
 core, MC3, the rule compiler, and MC4, the MCCFR core and the ES microbenchmark, are done: mc2.md, mc3.md,
 mc4.md, and §3.8 holds MC4's measurements; notes for MC6 from their merge are collected in §8; MC2t, the
 exact equity tables, is done: mc2t.md; MC5, the exact push/fold references, and with it M1a, is done:
-mc5.md; MC15a, the PCS vs ES A/B of §9.1 item 13, is done: mc15a.md). It merges
+mc5.md; MC15a, the PCS vs ES A/B of §9.1 item 13, is done: mc15a.md; MC15b, PCS on the GPU, the GPU A/B and
+the many-flop sweep, is done: mc15b.md). It merges
 five scout reports (algorithm, game definition and terminal values, postflop abstraction, validation,
 architecture), then one adversarial review (arithmetic redone, citations and codebase references checked, work packages re-sized). Where the
 scouts disagreed, the choice and the reason are stated in place, marked **Resolved:**. Every size in it
@@ -458,7 +459,11 @@ practice. Pluribus' blueprint took 8 days on 64 cores, about 12,400 core-hours (
 *MC15a (2026-12-07, mc15a.md) built PCS on the CPU in the exact engine and measured it against ES and full width: PCS
 reaches 0.5% / 0.1% pot 300× / 1,200× sooner than ES on a turn spot and ES does not reach 0.5% on a flop spot
 within 15 minutes; full width beats PCS on every single-flop spot (1.3-5×; the best PCS samples only the top
-chance level). What stays deferred is the GPU kernel below.*
+chance level). MC15b (2026-12-08, mc15b.md) put PCS on the GPU hybrid (CUDA, Metal) and measured it and a
+many-flop game: the GPU speeds every vector method up alike (S3: full width 4.6×, PCS 3.2-4.5×), GPU full width
+stays ahead of GPU PCS, and over K = 1-64 flops every vector method's time grows linearly in K with the same
+ranking (no crossover in compute; "flops sampled, full width below" equals full width). What stays open is
+the bucketed gather/scatter below (proposed to move into MC11b, mc15b.md §6).*
 
 Public chance sampling HU trainer on the GPU (Johanson, Bard, Lanctot, Gibson & Bowling 2012, "Efficient
 Nash Equilibrium Approximation through Monte Carlo Counterfactual Regret Minimization", AAMAS): sample a
@@ -886,7 +891,7 @@ abstractions are content-addressed `gs.abs/1` files; flop canonicalization (1,75
 | Exact HU subgame evaluation (T0-T3, "Solve exactly") | Yes, on the existing `hybrid` Metal/CUDA backends |
 | Equity tables (3-way tensor generator, combo HU table) | Yes, GEMM-friendly (§4.2) |
 | Abstraction k-means | Optional (k ≥ 10,000 or potential-aware EMD); CPU first |
-| HU public-chance-sampling trainer | CPU version measured in MC15a (mc15a.md §5: a GPU step ≈ 4× the CPU's, no change of ranking on single-flop spots); the GPU kernel is option MC15, for many-flop bucketed HU trees |
+| HU public-chance-sampling trainer | Measured on the CPU (MC15a) and on the GPU hybrid (MC15b, mc15b.md: a GPU PCS step 3.2-4.5× the CPU's on S3, no change of ranking, no crossover in compute up to 64 flops); for the bucketed blueprint, flops sampled with full width below (proposed for MC11b) |
 
 ## 8. Work packages, milestones, first workflow
 
@@ -917,7 +922,8 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | *MC9g* | *Option: GPU k-means/features* | 0.75 | MC9 | |
 | *MC14* | *Option: 3-way postflop (user decision)* | 2.0-2.5 | MC10, MC8 evidence | |
 | MC15a | PCS vs ES A/B on exact HU postflop: PCS training mode in the CPU engine (`CpuSolverOptions::sampling`), `HuPostflopGame` (the engine's tree as an MCCFR game), `bench/pcs_es_ab`, measurements on S1-S3 (done 2026-12-07, review fixes 2026-12-08; mc15a.md: vector beats ES by 300-1,200× on S2, full width beats PCS; recommendation: vector HU postflop trainer, ES for preflop and multiway; for many-flop trees "flops sampled, full width below" is a hypothesis for MC11b / MC10 to measure) | 0.75 | MC4 | with M1a, MC0b |
-| *MC15* | *Option, rescoped by MC15a: the GPU PCS kernel (draw, catch-up discount and drawn-board task lists on the hybrid backend; bucketed gather/scatter), for many-flop bucketed HU trees; CUDA first, Metal after (mc15a.md §5)* | 1.0-1.5 | MC15a, MC11b | |
+| MC15b | PCS on the GPU and the GPU A/B: sampled training on the hybrid (active lists of drawn device boards on the existing CUDA / Metal river kernels, per-board catch-up factors), `pcs_es_ab` GPU methods, `bench/pcs_multiflop` (K canonical flops below a chance root), measurements on S2-S3 (box CUDA, Mac Metal) and K = 1-64 (done 2026-12-08; mc15b.md: GPU moves every vector method alike, full width stays ahead; no crossover in compute across flops; all-flop lossless state 0.65-270 TB; recommendation: GPU full width per flop, and for the blueprint a bucketed vector trainer sampling flops with full width below) | 1.0 | MC15a | with MC6, MC7 |
+| *MC15* | *Option; the lossless GPU PCS kernel is done (MC15b). Proposed (mc15b.md §6, open): close it and move what remains for the blueprint, the bucketed gather/scatter on the device and the flop-level draw, into MC11b* | 0.5-1.0 (the remainder) | MC15b, MC11b | |
 
 **Milestones and their gates:**
 
@@ -1079,6 +1085,14 @@ mc4.md §7 (the details are there):
     multiway; for many-flop trees with MC11b's buckets, sampling flops with full width below is a hypothesis
     to measure there (larger draws beat smaller ones on both spots), not a result; joining a vector HU postflop to the ES preflop is
     open (mc15a.md §7). MC15 is rescoped to the GPU kernel. **Open: accept the recommendation.**
+    **GPU leg (MC15b, 2026-12-08, mc15b.md):** PCS on the CUDA and Metal hybrids. On S3 (RTX 5070) GPU full
+    width reaches 0.5% / 0.1% pot in 3.76 / 27.9 s, the best GPU PCS in 7.34 / 32.4 s (CPU: 17 /
+    128 s and 28 / 164 s): the GPU speeds both up alike and full width stays the exact solver. Many flops
+    (a chance root over K canonical flops, K = 1-64): time to a target grows linearly in K for every vector
+    method, same ranking, no crossover in compute; full width's limit is memory (all K flops resident; all
+    1,755 flops lossless would be 0.65-270 TB). Recommendation: GPU full width per flop; for the blueprint's
+    HU postflop a vector trainer over MC9's buckets that samples the flops and runs full width below them (on
+    the GPU, in MC11b), ES for preflop and multiway. **Open: accept (mc15b.md §6).**
 14. **Database seam (MC13)** moved to the options: it depends on the GUI's E7b, which is not scheduled.
     Agree? **Open.**
 15. **Who is restricted when a short all-in leaves two deep stacks** (MC0 review)? MC0 first restricted
