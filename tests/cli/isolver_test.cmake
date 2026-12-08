@@ -473,6 +473,18 @@ elseif(CASE STREQUAL "preflop")
   if(NOT pos STREQUAL "HJ")
     message(FATAL_ERROR "chart at R250: position ${pos}, expected HJ")
   endif()
+  # MC10: a blueprint (the HU example with synthetic buckets: no gs.abs/1 file needed) saves postflop strategies,
+  # reports its abstraction, and charts a postflop node (the class average over the combos held).
+  run(0 solve "${SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot" -o bp.isol --max-iters 1 --engine-json
+      "{\"tables_dir\":\"${TABLES}\",\"traversals_per_iteration\":4096,\"abstraction\":{\"fingerprint\":\"synthetic:mod:8,8,8\"},\"buckets\":{\"flop\":8,\"turn\":8,\"river\":8}}")
+  run(0 info bp.isol)
+  expect_contains("${OUT}" "postflop      abstracted, buckets 8 / 8 / 8" "info: blueprint")
+  run(0 chart bp.isol --path C/X/DQsJh2h --format json)
+  json_get(pos "${OUT}" charts 0 position)
+  if(NOT pos STREQUAL "BB")
+    message(FATAL_ERROR "chart at C/X/DQsJh2h: position ${pos}, expected BB")
+  endif()
+  run(1 chart bp.isol --path C/X/DQs)
   # Engine options the engine refuses fail check as well as solve.
   file(READ "${SOURCE_DIR}/schemas/examples/v2/6max_100bb.ispot" doc)
   string(REPLACE "\"epoch_iterations\": 1048576" "\"epoch_iterations\": 1000000" doc "${doc}")

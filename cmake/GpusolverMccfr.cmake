@@ -28,3 +28,8 @@ target_link_libraries(gpusolver_mccfr
 # M1 validation (docs/design/mc6.md §5): ES on push/fold against the exact references, determinism.
 add_executable(mc6_validate tools/mccfr/mc6_validate.cpp)
 target_link_libraries(mc6_validate PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
+
+# MC10 (docs/design/mc10.md §5): blueprint sizes, training speed and regret trends.
+add_executable(mc10_blueprint tools/mccfr/mc10_blueprint.cpp)
+target_include_directories(mc10_blueprint SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(mc10_blueprint PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
