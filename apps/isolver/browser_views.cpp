@@ -332,13 +332,12 @@ void BrowserViews::apply_state() {
   const bool can_choose = ws_->can("nav.choose_card");
   b.set_can_choose_card(can_choose);
   // gui_contracts.md §4.14: a preflop spot has no board to choose and class-level strategies (no suit rows);
-  // runouts only where the capabilities offer them (before a solution: not for preflop spots). Solution::
-  // capabilities() reports runouts for every backend (E9), preflop engines included, although mccfr.md §7 has
-  // runouts() unsupported there: a preflop solution never shows the frame (mc7.md §8, merge note 10).
+  // runouts only where the capabilities offer them (before a solution: not for preflop spots). Preflop engines
+  // report runouts false (mccfr.md §7; Solution::capabilities() keeps their value, mc7.md §8 merge note 10).
   const bool preflop = ws_->preflop();
   b.set_postflop_controls(!preflop);
   const auto caps = ws_->capabilities();
-  b.set_runouts_shown(caps ? caps->runouts && !caps->preflop : !preflop);
+  b.set_runouts_shown(caps ? caps->runouts : !preflop);
   b.set_board_tip(
       str(can_choose ? with_shortcut("nav.choose_card", "Choose the card of the nearest deal above this node")
                      : std::string("No card is dealt above this node: the board is the spot's (change it on "

@@ -271,7 +271,9 @@ Capabilities Solution::capabilities() const noexcept {
     std::lock_guard<std::mutex> lk(impl_->meta_mu);
     c = impl_->caps;
   }
-  c.runouts = true;  // E9: runouts() works over every backend (v02_queries.cpp)
+  // E9: runouts() works over every heads-up postflop backend (v02_queries.cpp). Preflop engines keep their own
+  // value: mccfr.md §7 lists runouts() as unsupported for them (mc7.md §8, merge note 10).
+  if (!c.preflop) c.runouts = true;
   if (impl_->spot_tree_outline) c.tree_editing = true;  // E8: HU solutions support tree edits
   return c;
 }

@@ -149,6 +149,39 @@ TEST(app_preflop_engines_and_metrics) {
   const MetricDisplay mc = primary_metric_display("nlhe_mccfr_stub");
   CHECK(mc.id == "avg_pos_regret_mbb" && mc.unit == "mbb/hand" && !mc.exploitability);
   CHECK(format_metric(mc, 12.34) == "12.3 mbb/hand");
+  // MC6 lists pushfold_exact (caps.preflop, max_seats 3): rake-free push/fold documents of 2-3 seats name it,
+  // and a document naming it runs on it only while it is still such a game (mc7.md §8, merge note 9).
+  if (engine_listed("pushfold_exact")) {
+    CHECK(engine_runs_preflop("pushfold_exact", 3) && !engine_runs_preflop("pushfold_exact", 4));
+    PreflopSetup pf;
+    pf.profile = PreflopProfile::kPushFold;
+    pf.stack_bb = 10;
+    for (const int n : {2, 3, 6}) {
+      pf.seats = n;
+      CHECK(preferred_preflop_engine(pf) == (n <= 3 ? "pushfold_exact" : "nlhe_mccfr"));
+      CHECK(engine_runs_spot("pushfold_exact", preflop_spot_json(pf)) == (n <= 3));
+    }
+    pf.seats = 2;
+    CHECK(preflop_document(find_preflop_preset("pf_2_10bb")->setup).engine->engine_id == "pushfold_exact");
+    PreflopSetup raked = pf;
+    raked.rake = RakePreset::kLow;
+    CHECK(preferred_preflop_engine(raked) == "nlhe_mccfr");
+    CHECK(!engine_runs_spot("pushfold_exact", preflop_spot_json(raked)));
+    PreflopSetup standard = pf;
+    standard.profile = PreflopProfile::kStandard;
+    CHECK(!engine_runs_spot("pushfold_exact", preflop_spot_json(standard)));
+    CHECK(engine_runs_spot("nlhe_mccfr", preflop_spot_json(standard)));
+    json ranged = json::parse(preflop_spot_json(pf));
+    ranged["seats"][0]["range"] = "AA,KK";
+    CHECK(!engine_runs_spot("pushfold_exact", ranged.dump()));
+    // The workspace (the real engines, as the app without --engine): the document's engine while it fits.
+    test::TempDir tmp("pf0");
+    Harness h;
+    Workspace w(h.env(tmp / "lib", "hu_postflop"), Settings{}, preflop_doc("pf_2_10bb", 10));
+    CHECK(w.engine_id() == "pushfold_exact");
+    CHECK(w.edit_spot("Profile", preflop_spot_json(standard)));
+    CHECK(w.engine_id() == "nlhe_mccfr");
+  }
 }
 
 TEST(app_preflop_workspace_routes_and_browses) {

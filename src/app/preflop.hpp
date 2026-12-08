@@ -112,11 +112,15 @@ std::optional<PreflopSetup> preflop_setup_from_spot(std::string_view spot_or_doc
 // A new document for a setup: the spot, the engine block (preferred_preflop_engine, engine defaults) and the
 // targets (stop by time: target_metric 0, max_seconds per profile).
 SpotDocument preflop_document(const PreflopSetup& s);
-// The engine a new document of this setup names: `pushfold_exact` for push/fold with at most its max_seats
-// when the registry lists it as a preflop engine (mccfr.md §1: the exact reference), else `nlhe_mccfr`.
+// The engine a new document of this setup names: `pushfold_exact` for rake-free push/fold with at most its
+// max_seats when the registry lists it as a preflop engine (mccfr.md §1: the exact reference), else
+// `nlhe_mccfr`.
 std::string preferred_preflop_engine(const PreflopSetup& s);
 // Whether the registry lists `engine_id` as a preflop engine (caps.preflop) that takes `seats` seats.
 bool engine_runs_preflop(std::string_view engine_id, int seats);
+// engine_runs_preflop for the spot's seat count, and for `pushfold_exact` also the game it solves: the
+// push/fold profile, no rake, no seat ranges (a document edited into another game falls back).
+bool engine_runs_spot(std::string_view engine_id, std::string_view spot_or_doc_json);
 // Validates one size of the grammar ("2.5bb", "3x"; positive). Empty = valid; else the message.
 std::string check_size(std::string_view text);
 

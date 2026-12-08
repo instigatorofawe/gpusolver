@@ -399,8 +399,22 @@ bool engine_runs_preflop(std::string_view engine_id, int seats) {
   return false;
 }
 
+bool engine_runs_spot(std::string_view engine_id, std::string_view spot_or_doc_json) {
+  if (!engine_runs_preflop(engine_id, spot_seat_count(spot_or_doc_json))) return false;
+  if (engine_id != "pushfold_exact") return true;
+  // pushfold_exact solves push/fold trees with full ranges and no rake only (mc6.md §3): a document that names
+  // it but was edited into another game (a standard profile, a rake, a range) runs on the default engine.
+  const auto setup = preflop_setup_from_spot(spot_or_doc_json);
+  if (!setup || setup->profile != PreflopProfile::kPushFold || setup->rake != RakePreset::kNone) return false;
+  const json spot = spot_object(spot_or_doc_json);
+  for (const auto& seat : spot["seats"])
+    if (seat.is_object() && seat.contains("range")) return false;
+  return true;
+}
+
 std::string preferred_preflop_engine(const PreflopSetup& s) {
-  if (s.profile == PreflopProfile::kPushFold && engine_runs_preflop("pushfold_exact", s.seats))
+  if (s.profile == PreflopProfile::kPushFold && s.rake == RakePreset::kNone &&
+      engine_runs_preflop("pushfold_exact", s.seats))
     return "pushfold_exact";
   return "nlhe_mccfr";
 }

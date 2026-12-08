@@ -203,6 +203,7 @@ TEST(mc6_nlhe_mccfr_job_save_open_resume) {
   }
   SolRef live(a->solution());
   CHECK(bool(live));
+  CHECK(!live || (live->capabilities().preflop && !live->capabilities().runouts));
   const std::vector<float> s_live = live ? root_strategy(*live.p) : std::vector<float>{};
   CHECK_EQ(s_live.size(), size_t(2 * 1326));
 
@@ -231,7 +232,7 @@ TEST(mc6_nlhe_mccfr_job_save_open_resume) {
     const TreeOutline o = opened->outline("-", -1);
     CHECK(o.status.ok() && o.nodes.size() >= 5);
     const Capabilities c = opened->capabilities();
-    CHECK(c.preflop && c.resumable);
+    CHECK(c.preflop && c.resumable && !c.runouts);  // runouts() is unsupported for preflop engines (mccfr.md §7)
   }
   SolRef sstd(solution_open(std_file.string(), kLoadDefault, st));
   CHECK(sstd && st.ok() && !sstd->capabilities().resumable);
