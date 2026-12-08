@@ -374,3 +374,14 @@ example solves as an equity-leaf tree), as §3 describes.
 * **CLI round trips:** heads-up 30 rounds on 4 threads, Full save, `--continue` to 40 on 2 threads: the chart
   CSV is byte-identical to 40 rounds on 3 threads; 6-max 100bb example for 20 s with an autosave every 5 s:
   `chart` (604 charts) of the solution and of the autosave, `info` with EV ± SE.
+
+### 10.3 Linux box
+
+At a997261 (the fix round's code; CUDA 13, `linux-clang-cuda` preset, sm_120, RTX 5070, built and tested with
+`nice -n 19 -j8` in a gap between MC15 measurements, by a script that stops itself when one starts; the
+first two attempts did): full ctest 93/93 pass, the same skips by design as on the Mac plus the schema
+validation (no jsonschema there). A V6 reduction run on the box (heads-up, 3 seats, 3e7) gives the Mac's store
+hash `7572e179f3ea82d9`, so deterministic ES is bitwise the same on both platforms for this case.
+
+**Still pending (long box runs):** V6's per-seat certification at 9 and 10 seats (§5.3, §8 question 3: about
+2^31 evaluation deals each, hours per configuration); the box was taken by MC15 measurements throughout.
