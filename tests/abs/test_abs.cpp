@@ -6,10 +6,13 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <functional>
 #include <map>
 #include <random>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "gpusolver/abs/abstraction.hpp"
@@ -19,10 +22,12 @@
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/hand_indexer.hpp"
 #include "gpusolver/thread_pool.hpp"
+#include "temp_dir.hpp"
 #include "test_framework.hpp"
 
 // The library's namespace must not hide the C abs() in code of namespace gs that includes its headers (the
-// namespace was gs::abs before the fix round, mc9.md §11): this compiles only if unqualified abs is a function.
+// namespace was gs::abs before the fix round, mc9.md §11): this compiles only if unqualified abs is a
+// function.
 namespace gs {
 [[maybe_unused]] static int abs_is_still_a_function(int x) { return abs(x); }
 }  // namespace gs
@@ -430,6 +435,171 @@ TEST(abs_format_rejects_damage) {
   CHECK(rejects(b));
 }
 
+namespace {
+
+// The file `good` with its header JSON edited by `edit` (offsets are relative to the data start, so the
+// sections stay valid; the header's own fingerprint and hashes are left as they are).
+std::string with_header(const std::string& good, const std::function<void(std::string&)>& edit) {
+  uint64_t hlen = 0;
+  std::memcpy(&hlen, good.data() + 10, 8);
+  std::string header = good.substr(18, size_t(hlen));
+  edit(header);
+  const size_t old_start = (18 + size_t(hlen) + 63) / 64 * 64;
+  std::string out = good.substr(0, 10);
+  const uint64_t nl = header.size();
+  out.append(reinterpret_cast<const char*>(&nl), 8);
+  out += header;
+  out.resize((out.size() + 63) / 64 * 64, '\0');
+  out += good.substr(old_start);
+  return out;
+}
+
+void replace_once(std::string& s, const std::string& a, const std::string& b) {
+  const size_t at = s.find(a);
+  CHECK(at != std::string::npos);
+  if (at != std::string::npos) s.replace(at, a.size(), b);
+}
+
+}  // namespace
+
+TEST(abs_format_rejects_bad_header_fields) {
+  // Review fix round (mc9.md §11): nothing is allocated from an unchecked size, and the OCHS map, k and the
+  // centroid dimensions are range-checked.
+  const std::string good = Abstraction(small_parts(4)).to_bytes();
+  ReadOptions ro;
+  ro.require_full_size = false;
+  auto rejects = [&](const std::string& b, const ReadOptions& r) {
+    try {
+      Abstraction::from_bytes(b, r);
+    } catch (const FormatError&) {
+      return true;
+    } catch (const std::exception&) {
+      return false;
+    }
+    return false;
+  };
+  CHECK(!rejects(with_header(good, [](std::string&) {}), ro));  // the helper itself keeps a valid file
+  // More classes than the indexer has (would have allocated 8 GiB before the fix).
+  CHECK(rejects(
+      with_header(good,
+                  [](std::string& h) { replace_once(h, R"("classes":3000)", R"("classes":4294967296)"); }),
+      ro));
+  // A section head that disagrees with the identity's class count.
+  CHECK(rejects(
+      with_header(good, [](std::string& h) { replace_once(h, R"("classes":3000)", R"("classes":3001)"); }),
+      ro));
+  // A bucket section head claiming 2^32 entries (without verification its sha256 is not checked).
+  {
+    uint64_t hlen = 0;
+    std::memcpy(&hlen, good.data() + 10, 8);
+    std::string b = good;
+    const uint64_t huge = uint64_t(1) << 32;
+    std::memcpy(b.data() + (18 + size_t(hlen) + 63) / 64 * 64 + 8, &huge, 8);  // buckets/flop is section 0
+    ReadOptions fast = ro;
+    fast.verify = false;
+    CHECK(rejects(b, fast));
+  }
+  // Full-size reading refuses any other class count before decoding.
+  CHECK(rejects(good, ReadOptions{}));
+  // OCHS cluster id out of range (the ochs section's sha256 is not checked without verification).
+  {
+    uint64_t hlen = 0;
+    std::memcpy(&hlen, good.data() + 10, 8);
+    std::string b = good;
+    const size_t at = b.find(R"("cluster_of_class":[0,)", (18 + size_t(hlen) + 63) / 64 * 64);
+    CHECK(at != std::string::npos);
+    b[at + 20] = '9';
+    ReadOptions fast = ro;
+    fast.verify = false;
+    CHECK(rejects(b, fast));
+    CHECK(rejects(b, ro));  // and with verification the sha256 catches it anyway
+  }
+  // The same rules hold for an abstraction built in memory.
+  auto refuses = [](AbstractionParts p) {
+    try {
+      Abstraction a(std::move(p));
+    } catch (const std::invalid_argument&) {
+      return true;
+    }
+    return false;
+  };
+  {
+    AbstractionParts p = small_parts(4);
+    p.ochs_cluster_of_class[7] = 8;
+    CHECK(refuses(std::move(p)));
+  }
+  {
+    AbstractionParts p = small_parts(4);
+    p.ochs_k = 9;
+    p.ochs_centres.resize(9 * kHistBins);
+    CHECK(refuses(std::move(p)));
+  }
+  {
+    AbstractionParts p = small_parts(4);
+    auto& sp = p.streets[0];
+    sp.centroid_dim = 8;
+    sp.centroids.resize(size_t(sp.buckets) * 8);
+    CHECK(refuses(std::move(p)));
+  }
+}
+
+TEST(abs_load_by_fingerprint_and_atomic_write) {
+  static_assert(!std::is_copy_constructible_v<Abstraction> && !std::is_copy_assignable_v<Abstraction>);
+  static_assert(std::is_nothrow_move_constructible_v<Abstraction>);
+  gs::test::ScopedTempDir dir("gs_abs_load");
+  const Abstraction a(small_parts(5));
+  CHECK(a.header_json().empty());  // built in memory: no file header
+  std::string header;
+  const std::string bytes = a.to_bytes(&header);
+  CHECK(!header.empty() && bytes.find(header) == 18);
+  a.write_file(cache_path(a.fingerprint(), dir.path()));
+  ReadOptions ro;
+  ro.require_full_size = false;
+  const Abstraction b = Abstraction::load(a.fingerprint(), dir.path(), ro);
+  CHECK(b.fingerprint() == a.fingerprint());
+  CHECK(b.header_json() == header);
+  CHECK(Abstraction::load(a.fingerprint_hex(), dir.path(), ro).fingerprint() == a.fingerprint());
+  // A file under another fingerprint's name is refused; an absent one is an error, not an empty result.
+  const Abstraction other(small_parts(6));
+  std::filesystem::copy_file(cache_path(a.fingerprint(), dir.path()),
+                             cache_path(other.fingerprint(), dir.path()));
+  bool threw = false;
+  try {
+    Abstraction::load(other.fingerprint(), dir.path(), ro);
+  } catch (const FormatError&) {
+    threw = true;
+  }
+  CHECK(threw);
+  threw = false;
+  try {
+    Abstraction::load(std::string(64, 'e'), dir.path(), ro);
+  } catch (const FormatError&) {
+  } catch (const std::runtime_error&) {
+    threw = true;
+  }
+  CHECK(threw);
+  threw = false;
+  try {
+    Abstraction::load("sha256:xyz", dir.path(), ro);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+  // A failed write leaves no temporary file behind (the target is a directory, so the rename fails).
+  std::filesystem::create_directories(dir / "target.gsabs" / "x");
+  threw = false;
+  try {
+    a.write_file(dir / "target.gsabs");
+  } catch (const std::exception&) {
+    threw = true;
+  }
+  CHECK(threw);
+  int stray = 0;
+  for (const auto& e : std::filesystem::directory_iterator(dir.path()))
+    stray += e.path().filename().string().find(".tmp-") != std::string::npos;
+  CHECK_EQ(stray, 0);
+}
+
 TEST(abs_full_size_lookups) {
   AbstractionParts p;
   const std::array<uint64_t, 3> n = {kFlopClasses, kTurnClasses, kRiverClasses};
@@ -440,8 +610,8 @@ TEST(abs_full_size_lookups) {
     sp.table.resize(n[size_t(s)]);
     for (uint64_t i = 0; i < n[size_t(s)]; ++i)
       sp.table[i] = uint16_t((i * 2654435761ull >> 7) % k[size_t(s)]);
-    sp.centroid_dim = 8;
-    sp.centroids.assign(size_t(sp.buckets) * 8, 0);
+    sp.centroid_dim = s == 2 ? 8 : 48;
+    sp.centroids.assign(size_t(sp.buckets) * sp.centroid_dim, 0);
     sp.stats.assign(sp.buckets, {1, 1});
   }
   p.ochs_k = 8;

@@ -15,8 +15,9 @@
 // (seed, thread count, machine, commit). Blueprints refer to an abstraction by it (mccfr.md §6
 // `abstraction.fingerprint`, gsol_format.md §8 header `abstraction`).
 //
-// Use from the MCCFR traversal (MC10): load once (`read_file`), share read-only between threads (every method
-// is const and thread-safe), and per seat and street either
+// Use from the MCCFR traversal (MC10): load once (`load(fingerprint)`, which checks that the file holds the
+// requested abstraction), share read-only between threads (every const method is thread-safe; the object is
+// move-only, so it is never copied by accident), and per seat and street either
 //   bucket(hole, board)                   one lookup (index ~40 ns + one table read)
 //   street_buckets(hole, board5)          flop, turn and river buckets of one dealt board at once
 //   bucket_of_index(street, index)        when the caller already has the hand index
@@ -93,11 +94,21 @@ class Abstraction {
  public:
   Abstraction() = default;
   explicit Abstraction(AbstractionParts parts);  // validates, hashes the tables, computes the fingerprint
+  // Move-only: the tables are about 277 MB at full size.
+  Abstraction(const Abstraction&) = delete;
+  Abstraction& operator=(const Abstraction&) = delete;
+  Abstraction(Abstraction&&) noexcept = default;
+  Abstraction& operator=(Abstraction&&) noexcept = default;
 
+  // The abstraction `fingerprint` ("sha256:<hex>" or bare hex) from its content-addressed file in `dir`
+  // (default_cache_dir() if empty). Throws FormatError when the file holds another abstraction (renamed or
+  // mis-cached), std::runtime_error when it is absent.
+  static Abstraction load(std::string_view fingerprint, const std::filesystem::path& dir = {},
+                          const ReadOptions& opt = {});
   static Abstraction read_file(const std::filesystem::path& path, const ReadOptions& opt = {});
   static Abstraction from_bytes(std::string_view bytes, const ReadOptions& opt = {});
-  std::string to_bytes() const;
-  // Atomic: writes <path>.tmp-<pid>, then renames.
+  std::string to_bytes(std::string* header_out = nullptr) const;
+  // Atomic: writes and fsyncs <path>.tmp-<pid>, then renames; the temporary file is removed on failure.
   void write_file(const std::filesystem::path& path) const;
 
   bool empty() const { return fingerprint_.empty(); }
@@ -105,8 +116,8 @@ class Abstraction {
   std::string fingerprint_hex() const;                             // the 64 hex digits
   std::string file_name() const { return fingerprint_hex() + kFileExtension; }
   const std::string& identity_json() const { return identity_json_; }
-  // The header JSON of the file this was read from, or of the last to_bytes() (empty before; not to be read
-  // while another thread runs to_bytes()).
+  // The header JSON of the file this was read from (empty for an abstraction built in memory; to_bytes()
+  // returns the header of what it writes in `header_out`).
   const std::string& header_json() const { return header_json_; }
   const AbstractionParts& parts() const { return parts_; }
   // Provenance (git, machine, timings) is outside the identity: setting it never changes the fingerprint.
@@ -137,8 +148,12 @@ class Abstraction {
   AbstractionParts parts_;
   std::array<std::string, 3> table_sha_;
   std::string identity_json_, fingerprint_;
-  mutable std::string header_json_;  // the file's header: set by from_bytes and by to_bytes
+  std::string header_json_;  // the file's header: set by from_bytes only
 };
+
+// The canonical "sha256:<64 lowercase hex>" form of a fingerprint given as that or as bare hex; throws
+// std::invalid_argument for anything else.
+std::string normalize_fingerprint(std::string_view fingerprint);
 
 // Default cache directory of generated abstractions: $GPUSOLVER_ABS_DIR if set, else
 // ~/Library/Caches/gpusolver/abstractions (macOS) or ${XDG_CACHE_HOME:-~/.cache}/gpusolver/abstractions.

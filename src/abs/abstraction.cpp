@@ -2,11 +2,13 @@
 // docs/design/gsabs_format.md).
 #include "gpusolver/abs/abstraction.hpp"
 
+#include <fcntl.h>
 #include <unistd.h>
 #include <zstd.h>
 
 #include <algorithm>
 #include <bit>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -92,13 +94,16 @@ std::string encode_table(const std::vector<uint16_t>& t) {
   return out;
 }
 
-std::vector<uint16_t> decode_table(std::string_view s) {
+// `expected` = the identity's class count, already checked against the indexer's (so at most 123,156,254):
+// nothing is allocated from an unchecked size.
+std::vector<uint16_t> decode_table(std::string_view s, uint64_t expected) {
   if (s.size() < kChunkHead) throw FormatError("gs.abs: bucket section too short");
   if (get<uint32_t>(s, 0) != 2) throw FormatError("gs.abs: bucket entries must be u16");
   const uint32_t chunks = get<uint32_t>(s, 4);
   const uint64_t n = get<uint64_t>(s, 8);
   const uint64_t per = get<uint64_t>(s, 16);
-  if (per == 0 || per > (uint64_t(1) << 26) || n > (uint64_t(1) << 32) || (n + per - 1) / per != chunks)
+  if (n != expected) throw FormatError("gs.abs: bucket section size differs from the header");
+  if (per == 0 || per > (uint64_t(1) << 26) || (n + per - 1) / per != chunks)
     throw FormatError("gs.abs: bad chunk layout");
   if (kChunkHead + uint64_t(chunks) * kChunkRecord > s.size())
     throw FormatError("gs.abs: truncated chunk table");
@@ -195,6 +200,10 @@ void Abstraction::finalize(bool check_full, const std::array<std::string, 3>* kn
     const auto& sp = parts_.streets[size_t(slot(s))];
     const std::string nm = street_name(s);
     if (sp.buckets < 1 || sp.buckets > 65535) throw std::invalid_argument("gs.abs: " + nm + " bucket count");
+    if (sp.table.size() > kFullClasses[size_t(slot(s))])
+      throw std::invalid_argument("gs.abs: " + nm + " table larger than the indexer");
+    if (sp.centroid_dim != (s == Street::kRiver ? uint32_t(kOchsClusters) : uint32_t(kHistBins)))
+      throw std::invalid_argument("gs.abs: " + nm + " centroid dimension (flop / turn 48, river 8)");
     if (check_full && sp.table.size() != kFullClasses[size_t(slot(s))])
       throw std::invalid_argument("gs.abs: " + nm + " table has " + std::to_string(sp.table.size()) +
                                   " entries, the indexer " + std::to_string(kFullClasses[size_t(slot(s))]));
@@ -206,8 +215,11 @@ void Abstraction::finalize(bool check_full, const std::array<std::string, 3>* kn
     if (!sp.table.empty() && mx >= sp.buckets)
       throw std::invalid_argument("gs.abs: " + nm + " bucket id out of range");
   }
+  if (parts_.ochs_k != uint32_t(kOchsClusters)) throw std::invalid_argument("gs.abs: OCHS needs 8 clusters");
   if (parts_.ochs_centres.size() != size_t(parts_.ochs_k) * kHistBins)
     throw std::invalid_argument("gs.abs: OCHS centres size");
+  for (const uint8_t c : parts_.ochs_cluster_of_class)
+    if (c >= parts_.ochs_k) throw std::invalid_argument("gs.abs: OCHS cluster id out of range");
   for (const Street s : kStreets) {
     const auto& t = parts_.streets[size_t(slot(s))].table;
     table_sha_[size_t(slot(s))] =
@@ -221,7 +233,7 @@ std::string Abstraction::fingerprint_hex() const {
   return fingerprint_.size() > 7 ? fingerprint_.substr(7) : fingerprint_;
 }
 
-std::string Abstraction::to_bytes() const {
+std::string Abstraction::to_bytes(std::string* header_out) const {
   if (empty()) throw std::logic_error("gs.abs: empty abstraction");
   std::vector<Section> secs;
   for (const Street s : kStreets)
@@ -268,17 +280,18 @@ std::string Abstraction::to_bytes() const {
     off = pad_to(off + s.bytes.size());
   }
   h["sections"] = arr;
-  header_json_ = h.dump();
+  const std::string header = h.dump();
   std::string out(kMagic, 6);
   put<uint32_t>(out, kVersion);
-  put<uint64_t>(out, header_json_.size());
-  out += header_json_;
+  put<uint64_t>(out, header.size());
+  out += header;
   out.resize(pad_to(out.size()), '\0');
   const size_t data_start = out.size();
   for (const Section& s : secs) {
     out.resize(data_start + pad_to(out.size() - data_start), '\0');
     out += s.bytes;
   }
+  if (header_out) *header_out = header;
   return out;
 }
 
@@ -286,14 +299,44 @@ void Abstraction::write_file(const std::filesystem::path& path) const {
   const std::string bytes = to_bytes();
   if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
   const std::filesystem::path tmp = path.string() + ".tmp-" + std::to_string(::getpid());
-  {
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    if (!f) throw std::runtime_error("cannot write " + tmp.string());
-    f.write(bytes.data(), std::streamsize(bytes.size()));
-    f.flush();
-    if (!f) throw std::runtime_error("write failed: " + tmp.string());
+  const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (fd < 0) throw std::runtime_error("cannot write " + tmp.string() + ": " + std::strerror(errno));
+  auto fail = [&](const char* what) {
+    const int e = errno;
+    ::close(fd);
+    ::unlink(tmp.c_str());
+    throw std::runtime_error(std::string(what) + " failed: " + tmp.string() + ": " + std::strerror(e));
+  };
+  for (size_t off = 0; off < bytes.size();) {
+    const ssize_t w = ::write(fd, bytes.data() + off, std::min<size_t>(bytes.size() - off, size_t(1) << 30));
+    if (w < 0 && errno == EINTR) continue;
+    if (w <= 0) fail("write");
+    off += size_t(w);
   }
-  std::filesystem::rename(tmp, path);
+  if (::fsync(fd) != 0) fail("fsync");
+  if (::close(fd) != 0) {
+    const int e = errno;
+    ::unlink(tmp.c_str());
+    throw std::runtime_error("close failed: " + tmp.string() + ": " + std::strerror(e));
+  }
+  std::error_code ec;
+  std::filesystem::rename(tmp, path, ec);
+  if (ec) {
+    ::unlink(tmp.c_str());
+    throw std::runtime_error("cannot rename " + tmp.string() + " to " + path.string() + ": " + ec.message());
+  }
+}
+
+Abstraction Abstraction::load(std::string_view fingerprint, const std::filesystem::path& dir,
+                              const ReadOptions& opt) {
+  const std::string want = normalize_fingerprint(fingerprint);
+  const std::filesystem::path p = cache_path(want, dir);
+  if (!std::filesystem::exists(p))
+    throw std::runtime_error("abstraction " + want + " not found: " + p.string());
+  Abstraction a = read_file(p, opt);
+  if (a.fingerprint() != want)
+    throw FormatError("gs.abs: " + p.string() + " holds " + a.fingerprint() + ", not " + want);
+  return a;
 }
 
 Abstraction Abstraction::read_file(const std::filesystem::path& path, const ReadOptions& opt) {
@@ -344,12 +387,18 @@ Abstraction Abstraction::from_bytes(std::string_view b, const ReadOptions& opt) 
       auto& sp = p.streets[size_t(slot(s))];
       const std::string nm = street_name(s);
       sp.buckets = id.at("streets").at(nm).at("buckets").get<uint32_t>();
-      sp.table = decode_table(need("buckets/" + nm));
-      if (sp.table.size() != id.at("streets").at(nm).at("classes").get<uint64_t>())
-        throw FormatError("gs.abs: " + nm + " table size differs from the header");
+      if (sp.buckets < 1 || sp.buckets > 65535) throw FormatError("gs.abs: " + nm + " bucket count");
+      const uint64_t classes = id.at("streets").at(nm).at("classes").get<uint64_t>();
+      const uint64_t full = kFullClasses[size_t(slot(s))];
+      if (classes > full || (opt.require_full_size && classes != full))
+        throw FormatError("gs.abs: " + nm + " has " + std::to_string(classes) + " classes, the indexer " +
+                          std::to_string(full));
+      sp.table = decode_table(need("buckets/" + nm), classes);
       const std::string_view c = need("centroids/" + nm);
       if (get<uint32_t>(c, 0) != sp.buckets) throw FormatError("gs.abs: centroids/" + nm + " bucket count");
       sp.centroid_dim = get<uint32_t>(c, 4);
+      if (sp.centroid_dim != (s == Street::kRiver ? uint32_t(kOchsClusters) : uint32_t(kHistBins)))
+        throw FormatError("gs.abs: centroids/" + nm + " dimension");
       if (c.size() != 8 + size_t(sp.buckets) * sp.centroid_dim * 2)
         throw FormatError("gs.abs: centroids/" + nm + " size");
       sp.centroids.resize(size_t(sp.buckets) * sp.centroid_dim);
@@ -364,9 +413,14 @@ Abstraction Abstraction::from_bytes(std::string_view b, const ReadOptions& opt) 
     }
     const json o = json::parse(need("ochs"));
     p.ochs_k = o.at("k").get<uint32_t>();
+    if (p.ochs_k != uint32_t(kOchsClusters)) throw FormatError("gs.abs: ochs k must be 8");
     const auto cls = o.at("cluster_of_class").get<std::vector<int>>();
     if (cls.size() != 169) throw FormatError("gs.abs: ochs cluster_of_class size");
-    for (size_t i = 0; i < 169; ++i) p.ochs_cluster_of_class[i] = uint8_t(cls[i]);
+    for (size_t i = 0; i < 169; ++i) {
+      if (cls[i] < 0 || uint32_t(cls[i]) >= p.ochs_k)
+        throw FormatError("gs.abs: ochs cluster id out of range");
+      p.ochs_cluster_of_class[i] = uint8_t(cls[i]);
+    }
     p.ochs_centres = o.at("centres").get<std::vector<uint16_t>>();
     p.features_json = h.at("features").dump();
     p.clustering_json = h.at("clustering").dump();
@@ -463,6 +517,16 @@ std::filesystem::path default_cache_dir() {
     return std::filesystem::path(x) / "gpusolver" / "abstractions";
   return h / ".cache" / "gpusolver" / "abstractions";
 #endif
+}
+
+std::string normalize_fingerprint(std::string_view fingerprint) {
+  std::string_view hex = fingerprint;
+  if (hex.substr(0, 7) == "sha256:") hex.remove_prefix(7);
+  const bool ok = hex.size() == 64 && std::all_of(hex.begin(), hex.end(), [](char c) {
+                    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                  });
+  if (!ok) throw std::invalid_argument("not an abstraction fingerprint: " + std::string(fingerprint));
+  return "sha256:" + std::string(hex);
 }
 
 std::filesystem::path cache_path(std::string_view fingerprint, const std::filesystem::path& dir) {
