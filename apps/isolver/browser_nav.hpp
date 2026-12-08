@@ -36,6 +36,7 @@ class NavController {
   bool take_digit(int display);
   void typed(const std::string& text);
   bool escape();  // closes an open card picker; false when none was open
+  void set_pick_description_suffixes(const std::vector<std::string>& suffixes);  // U10: metric hover values
 
  private:
   void open_pick(const std::string& chance_path, int box);
@@ -44,6 +45,8 @@ class NavController {
 
   Document& doc_;
   pk::CardPickerFeed pick_feed_;
+  std::vector<std::string> pick_base_descriptions_;
+  std::vector<std::string> pick_suffixes_;
   gs::app::CardTyping typing_;
   slint::Timer busy_timer_;
   int pick_box_ = -1;

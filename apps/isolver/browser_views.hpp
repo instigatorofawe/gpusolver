@@ -151,6 +151,7 @@ class BrowserViews {
   void apply_menus();
   void apply_node();
   void apply_data();
+  void apply_combo_vs_box();  // U10: top-right box #1 ("Frequencies vs one combo")
   void update_folded();
   void apply_panels();    // the suit rows, the filter's state, the explorer and the graph
   void apply_explorer();  // writes only when the model changed
@@ -188,6 +189,8 @@ class BrowserViews {
   std::shared_ptr<slint::VectorModel<ExplorerRowData>> explorer_rows_;
   std::shared_ptr<slint::VectorModel<slint::SharedString>> explorer_seats_;
   std::shared_ptr<slint::VectorModel<int>> suit_on_;  // per suit row x 4 suits (card_suit order): 1 = allowed
+  std::shared_ptr<slint::VectorModel<FreqBoxRowData>> combo_box_rows_;  // U10: top-right box #1
+  std::shared_ptr<slint::VectorModel<GridBandData>> combo_box_mix_;
   int suit_rows_ = gs::app::kHoldemHandCards;  // the hand's card count (the only place that names hold'em)
 
   gs::app::GridInteraction interaction_;

@@ -6,13 +6,123 @@
 // progress-bar-and-dim rule (§3.6: a navigation pending > 150 ms). Back / Forward are ⌘[ ⌘] and the Navigate
 // menu (the ‹ › buttons went with L2).
 import {
-    Surface, Ink, Border, Accent, Status, Radius, Size, Space, Stroke, Type, Caption, Tone
+    Surface, Ink, Border, Accent, Status, GridColors, Radius, Size, Space, Stroke, Type, Caption, Tone
 } from "../tokens/tokens.slint";
+import { GridBandData } from "../types.slint";
 import { LineView, LineBoxData } from "../components/line_view.slint";
 import { BrowserNav } from "nav_state.slint";
-import { ViewsBridge, ViewsProbe } from "views_state.slint";
+import { ViewsBridge, ViewsProbe, FreqBoxRowData } from "views_state.slint";
 import { NodeInfo } from "node_info.slint";
-import { FramedRegion } from "browser_widgets.slint";
+import { SectionCaption } from "browser_widgets.slint";
+
+// U10: compact Browser top-right frequency box ("Frequencies vs one combo" and "Frequency across runouts").
+component TopFreqBox inherits Rectangle {
+    in property <string> heading;
+    in property <string> subtitle;
+    in property <string> note;
+    in property <[FreqBoxRowData]> rows;
+    in property <[GridBandData]> mix;
+    in property <bool> has-data: false;
+    in property <bool> loading: false;
+    in property <bool> clickable: false;
+    in property <string> box-tip;
+    in property <int> slot: -1;
+    callback clicked();
+
+    background: Surface.raised;
+    border-radius: Radius.panel;
+    border-width: Stroke.hairline;
+    border-color: clickable && area.has-hover ? Accent.base : Border.subtle;
+    clip: true;
+    accessible-role: AccessibleRole.button;
+    accessible-enabled: clickable;
+    accessible-label: heading + (subtitle != "" ? ": " + subtitle : "");
+    accessible-action-default => { if (clickable) { root.clicked(); } }
+
+    VerticalLayout {
+        padding: Space.xs;
+        spacing: Space.xxs;
+        HorizontalLayout {
+            spacing: Space.xxs;
+            SectionCaption {
+                horizontal-stretch: 1;
+                text: root.heading;
+                overflow: elide;
+            }
+            if root.loading: Caption {
+                text: "…";
+                tone: Tone.link;
+            }
+        }
+        if root.subtitle != "": Caption {
+            text: root.subtitle;
+            tone: Tone.muted;
+            overflow: elide;
+        }
+        if root.has-data: Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            VerticalLayout {
+                spacing: Space.xxs;
+                alignment: start;
+                for r in root.rows: HorizontalLayout {
+                    spacing: Space.xs;
+                    height: Type.line-caption;
+                    Rectangle {
+                        width: Space.sm;
+                        height: Space.sm;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: Stroke.hairline;
+                        background: r.color;
+                    }
+                    Caption {
+                        horizontal-stretch: 1;
+                        text: r.short-label;
+                        tone: Tone.primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Caption {
+                        text: r.freq-text;
+                        tone: Tone.primary;
+                        font-weight: Type.semibold;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                    }
+                }
+            }
+        }
+        if root.has-data && root.mix.length > 0: Rectangle {
+            height: Space.xs;
+            border-radius: Stroke.hairline;
+            background: Surface.control;
+            clip: true;
+            for b in root.mix: Rectangle {
+                x: b.x0 * parent.width;
+                y: 0px;
+                width: Math.max(0px, (b.x1 - b.x0) * parent.width);
+                height: parent.height;
+                background: b.color;
+            }
+        }
+        if !root.has-data: Rectangle {
+            vertical-stretch: 1;
+            Caption {
+                width: parent.width;
+                text: root.loading ? "Loading runouts…" : root.note;
+                tone: Tone.muted;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+        }
+    }
+    area := TouchArea {
+        enabled: root.clickable;
+        clicked => { root.clicked(); }
+    }
+    if box-tip != "": Tooltip { text: @markdown("\{box-tip}"); }
+    if slot >= 0: ViewsProbe { slot: root.slot; }
+}
 
 export component NavBar inherits Rectangle {
     in property <bool> has-source;
@@ -73,6 +183,7 @@ export component NavBar inherits Rectangle {
                     line := LineView {
                         vertical-stretch: 1;
                         boxes: line-boxes;
+                        show-frequencies: ViewsBridge.show-line-freq;
                         action-clicked(b, a) => { root.line-action-clicked(b, a); }
                         chance-clicked(b) => { root.line-chance-clicked(b); }
                         box-clicked(b) => { root.line-box-clicked(b); }
@@ -90,14 +201,33 @@ export component NavBar inherits Rectangle {
                 }
                 ViewsProbe { slot: 74; }
             }
-            if ViewsBridge.show-runout-boxes: FramedRegion {
+            if ViewsBridge.show-runout-boxes: TopFreqBox {
                 horizontal-stretch: 10;
+                min-width: Size.control-h * 6;
+                max-height: row-h;
                 heading: "Frequencies vs one combo";
+                subtitle: ViewsBridge.combo-box-subtitle;
+                note: ViewsBridge.combo-box-note;
+                rows: ViewsBridge.combo-box-rows;
+                mix: ViewsBridge.combo-box-mix;
+                has-data: ViewsBridge.combo-box-has-data;
+                box-tip: "Acting seat's action frequencies with card removal against the hovered or pinned hand";
                 slot: 70;
             }
-            if ViewsBridge.show-runout-boxes: FramedRegion {
+            if ViewsBridge.show-runout-boxes: TopFreqBox {
                 horizontal-stretch: 10;
+                min-width: Size.control-h * 6;
+                max-height: row-h;
                 heading: "Frequency across runouts";
+                subtitle: ViewsBridge.runout-box-subtitle;
+                note: ViewsBridge.runout-box-note;
+                rows: ViewsBridge.runout-box-rows;
+                mix: ViewsBridge.runout-box-mix;
+                has-data: ViewsBridge.runout-box-has-data;
+                loading: ViewsBridge.runout-box-loading;
+                clickable: true;
+                box-tip: "Weighted average action frequencies across all runouts for this line (click to open Runouts window)";
+                clicked => { ViewsBridge.runout-box-clicked(); }
                 slot: 71;
             }
         }

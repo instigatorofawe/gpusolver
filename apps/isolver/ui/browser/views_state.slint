@@ -53,6 +53,32 @@ export struct DockTabData {
     tip: string,   // gs::app::DockTab::tip
 }
 
+// U10: one action row in the Browser's two top-right frequency boxes ("Frequencies vs one combo" and
+// "Frequency across runouts"; gs::app::FreqBoxRow).
+export struct FreqBoxRowData {
+    label: string,
+    short-label: string,
+    freq-text: string,
+    delta-text: string,
+    tip: string,
+    color: color,
+}
+
+// U10: one card chip in the compact Runout Strip (View ▸ Runout Strip; gs::app::RunoutCell).
+export struct RunoutStripCardData {
+    card: int,
+    label: string,
+    value-text: string,
+    detail: string,
+    path: string,
+    isomorphic: bool,
+    current: bool,
+    background: color,
+    text-color: color,
+    suit-color: color,
+    bands: [GridBandData],
+}
+
 // Window coordinates of a part, for the feature gate's pointer events.
 export struct ViewsRect { x: length, y: length, width: length, height: length }
 export struct ViewsGeometry {
@@ -67,7 +93,31 @@ export struct ViewsGeometry {
 
 export global ViewsBridge {
     in property <bool> has-source;
-    in property <bool> show-runout-boxes: false;  // U10: top-right runout boxes (hidden until built)
+    in property <bool> show-runout-boxes: false;  // U10: top-right runout boxes
+    in property <bool> show-line-freq: false;     // U10: View ▸ Line Frequency Overlay
+    in property <bool> show-runout-strip: false;  // U10: View ▸ Runout Strip
+    // ---- U10: Browser top-right boxes (Frequencies vs one combo, Frequency across runouts).
+    in property <string> combo-box-subtitle;
+    in property <string> combo-box-note: "Hover a hand in the grid";
+    in property <[FreqBoxRowData]> combo-box-rows;
+    in property <[GridBandData]> combo-box-mix;
+    in property <bool> combo-box-has-data: false;
+    in property <string> runout-box-subtitle;
+    in property <string> runout-box-note: "Navigate to a turn or river node";
+    in property <[FreqBoxRowData]> runout-box-rows;
+    in property <[GridBandData]> runout-box-mix;
+    in property <bool> runout-box-has-data: false;
+    in property <bool> runout-box-loading: false;
+    // ---- U10: compact Runout Strip (View ▸ Runout Strip).
+    in property <string> strip-summary;
+    in property <string> strip-empty-text: "Navigate to a chance node or turn/river card to inspect runouts";
+    in property <bool> strip-loading: false;
+    in property <bool> strip-has-data: false;
+    in property <bool> strip-is-strategy: false;
+    in property <[string]> strip-metric-labels;
+    in-out property <int> strip-metric-index: 0;
+    in property <bool> strip-sort-by-value: false;
+    in property <[RunoutStripCardData]> strip-cards;
     // ---- Grid column.
     in property <string> heading;
     in property <[GridCellData]> grid-cells;
@@ -212,6 +262,11 @@ export global ViewsBridge {
     callback customize-accepted(string);
     callback customize-edited(string);
     callback customize-cancelled();
+    // U10
+    callback runout-box-clicked();
+    callback strip-metric-changed(int);
+    callback strip-sort-toggled();
+    callback strip-card-clicked(string);
 }
 
 // Gate geometry: an invisible element over its parent that writes the parent's window rectangle into

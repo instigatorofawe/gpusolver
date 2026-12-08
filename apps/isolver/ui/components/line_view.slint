@@ -32,11 +32,13 @@ export struct LineBoxData {
     isomorphic: bool,
     description: string,
     current: bool,
+    line-freq-text: string,  // U10 (View ▸ Line Frequency Overlay): cumulative line freq ("34.2%"), "" absent
 }
 
 export component LineView inherits Rectangle {
     in property <[LineBoxData]> boxes;
     in property <length> box-width: Size.control-h * 5;  // a column's width
+    in property <bool> show-frequencies: false;          // U10: View ▸ Line Frequency Overlay
     callback action-clicked(int /* box */, int /* engine action */);
     callback chance-clicked(int /* box */);
     callback box-clicked(int /* box */);
@@ -97,15 +99,28 @@ export component LineView inherits Rectangle {
             accessible-role: AccessibleRole.groupbox;
             accessible-label: b.description;
 
-            // Caption: who acts and the pot, or the street; it selects the node.
-            Caption {
+            // Caption: who acts and the pot, or the street (plus cumulative line freq when overlay is on).
+            Rectangle {
                 x: 0px;
                 y: pad;
                 width: parent.width;
-                text: b.title;
-                tone: b.current ? Tone.primary : Tone.muted;
-                font-weight: b.current ? Type.semibold : Type.regular;
-                overflow: elide;
+                height: Type.line-caption;
+                HorizontalLayout {
+                    spacing: Space.xxs;
+                    Caption {
+                        horizontal-stretch: 1;
+                        text: b.title;
+                        tone: b.current ? Tone.primary : Tone.muted;
+                        font-weight: b.current ? Type.semibold : Type.regular;
+                        overflow: elide;
+                    }
+                    if root.show-frequencies && b.line-freq-text != "": Caption {
+                        text: b.line-freq-text;
+                        tone: Tone.link;
+                        font-weight: Type.semibold;
+                        horizontal-alignment: right;
+                    }
+                }
                 TouchArea { clicked => { root.box-clicked(i); } }
             }
             if b.current: Rectangle {
@@ -135,14 +150,26 @@ export component LineView inherits Rectangle {
                     border-radius: Stroke.hairline;
                     background: e.color;
                 }
-                Caption {
+                HorizontalLayout {
                     x: Space.md;
-                    width: parent.width - Space.md - Space.xxs;
-                    text: e.label;
-                    color: e.taken ? GridColors.ink : Ink.primary;
-                    font-weight: e.taken ? Type.semibold : Type.regular;
-                    vertical-alignment: center;
-                    overflow: elide;
+                    width: parent.width - Space.md - Space.xs;
+                    height: parent.height;
+                    spacing: Space.xxs;
+                    Caption {
+                        horizontal-stretch: 1;
+                        text: e.label;
+                        color: e.taken ? GridColors.ink : Ink.primary;
+                        font-weight: e.taken ? Type.semibold : Type.regular;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if root.show-frequencies && e.freq-text != "": Caption {
+                        text: e.freq-text;
+                        color: e.taken ? GridColors.ink : Ink.muted;
+                        font-weight: e.taken ? Type.semibold : Type.regular;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                    }
                 }
                 entry-area := TouchArea { clicked => { root.action-clicked(i, e.action); } }
             }

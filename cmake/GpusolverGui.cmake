@@ -225,6 +225,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/browser_nav.cpp apps/isolver/solution_files.cpp apps/isolver/gate_nav.cpp  # S2 U4a
   apps/isolver/library_controller.cpp apps/isolver/gate_u5.cpp  # U5
   apps/isolver/tree_editor_controller.cpp apps/isolver/gate_u9.cpp  # U9: Tree Editor
+  apps/isolver/runouts_controller.cpp apps/isolver/gate_u10.cpp  # U10: Runouts
   apps/isolver/gate_u7.cpp  # U7
   apps/isolver/gate_e2e.cpp  # S2 integration: --e2e
   apps/isolver/gate_perf.cpp)  # S3b: --perf

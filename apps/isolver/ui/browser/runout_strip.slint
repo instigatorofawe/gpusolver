@@ -1,0 +1,151 @@
+// U10: optional compact Runout Strip in the Browser (View ▸ Runout Strip; gui.md §2.8, §6.3 U10).
+// Hidden by default (ViewsBridge.show-runout-strip == false). Shows all available next-street cards as
+// compact heat- or strategy-coloured chips in a horizontally scrollable strip; clicking a card jumps there.
+// Strictly on design tokens (0 raw px, 0 raw colours).
+import { ComboBox } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, Accent, GridColors, CardColors, Space, Size, Radius, Stroke, Type,
+    Caption, Emphasis, Tone, PkButton
+} from "../tokens/tokens.slint";
+import { ViewsBridge, RunoutStripCardData } from "views_state.slint";
+
+export component RunoutStrip inherits Rectangle {
+    callback open-runouts();
+
+    private property <string> hovered-detail;
+    background: Surface.raised;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    clip: true;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Runout Strip";
+
+    HorizontalLayout {
+        padding: Space.xs;
+        spacing: Space.sm;
+
+        // Left controls: title, metric selector, Rank / Value sort toggle, Hotness button
+        VerticalLayout {
+            horizontal-stretch: 0;
+            width: Size.control-h * 12 + Space.md;
+            spacing: Space.xxs;
+            HorizontalLayout {
+                spacing: Space.xs;
+                Emphasis { text: "Runouts"; vertical-alignment: center; }
+                if ViewsBridge.strip-loading: Caption { text: "Loading…"; tone: Tone.link; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Caption {
+                    text: hovered-detail != "" ? hovered-detail : ViewsBridge.strip-summary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            HorizontalLayout {
+                spacing: Space.xs;
+                if ViewsBridge.strip-metric-labels.length > 0: ComboBox {
+                    height: Size.control-h;
+                    min-width: Size.control-h * 5;
+                    model: ViewsBridge.strip-metric-labels;
+                    current-index <=> ViewsBridge.strip-metric-index;
+                    selected => { ViewsBridge.strip-metric-changed(self.current-index); }
+                }
+                PkButton {
+                    text: ViewsBridge.strip-sort-by-value ? "By value" : "By rank";
+                    enabled: ViewsBridge.strip-has-data;
+                    clicked => { ViewsBridge.strip-sort-toggled(); }
+                }
+                PkButton {
+                    text: "Hotness…";
+                    clicked => { root.open-runouts(); }
+                }
+            }
+        }
+
+        // Right: horizontally scrollable compact card chips
+        if ViewsBridge.strip-has-data: Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+            Flickable {
+                content-width: cards-row.preferred-width + Space.sm;
+                content-height: parent.height;
+                cards-row := HorizontalLayout {
+                    y: Space.xxs;
+                    height: parent.height - Space.xs;
+                    spacing: Space.xxs;
+                    for c in ViewsBridge.strip-cards: Rectangle {
+                        width: Size.control-h * 2;
+                        height: parent.height;
+                        border-radius: Radius.chip;
+                        border-width: c.current ? Stroke.thick : chip-area.has-hover ? Stroke.thick : Stroke.hairline;
+                        border-color: c.current ? Accent.base : chip-area.has-hover ? GridColors.hover : Border.subtle;
+                        background: ViewsBridge.strip-is-strategy ? Surface.control : c.background;
+                        clip: true;
+                        accessible-role: AccessibleRole.button;
+                        accessible-label: c.detail;
+                        accessible-action-default => { ViewsBridge.strip-card-clicked(c.path); }
+
+                        if ViewsBridge.strip-is-strategy: Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            for b in c.bands: Rectangle {
+                                x: b.x0 * parent.width;
+                                y: 0px;
+                                width: Math.max(0px, (b.x1 - b.x0) * parent.width);
+                                height: parent.height;
+                                background: b.color;
+                            }
+                        }
+                        VerticalLayout {
+                            padding: Space.xxs;
+                            spacing: Space.s0;
+                            if ViewsBridge.strip-is-strategy: Rectangle {
+                                height: Type.line-caption;
+                                border-radius: Stroke.hairline;
+                                background: CardColors.face;
+                                Caption {
+                                    text: c.label + (c.isomorphic ? "~" : "");
+                                    color: c.suit-color;
+                                    font-weight: Type.semibold;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if !ViewsBridge.strip-is-strategy: Caption {
+                                text: c.label + (c.isomorphic ? "~" : "");
+                                color: c.text-color;
+                                font-weight: Type.semibold;
+                                horizontal-alignment: center;
+                            }
+                            if c.value-text != "": Caption {
+                                vertical-stretch: 1;
+                                text: c.value-text;
+                                color: ViewsBridge.strip-is-strategy ? GridColors.ink : c.text-color;
+                                font-weight: Type.semibold;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        chip-area := TouchArea {
+                            clicked => { ViewsBridge.strip-card-clicked(c.path); }
+                            changed has-hover => {
+                                root.hovered-detail = self.has-hover ? c.detail : "";
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !ViewsBridge.strip-has-data: Rectangle {
+            horizontal-stretch: 1;
+            Caption {
+                text: ViewsBridge.strip-loading ? "Computing runouts…" : ViewsBridge.strip-empty-text;
+                tone: Tone.muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}

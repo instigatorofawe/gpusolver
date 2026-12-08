@@ -120,16 +120,21 @@ export component DocumentWindow inherits Window {
     changed text-focused => { root.text-focus-changed(self.text-focused); }
 
     // ---- Clipboard (Slint's C++ API has none): a hidden TextInput's copy() / paste().
+    // Clear clip.text after each call and isolate clip inside a 0x0 box so multi-line text never
+    // inflates DocumentWindow's layout height.
     public function copy-to-clipboard(t: string) {
         clip.text = t;
         clip.select-all();
         clip.copy();
         clip.clear-selection();
+        clip.text = "";
     }
     public function paste-from-clipboard() -> string {
         clip.text = "";
         clip.paste();
-        return clip.text;
+        let out = clip.text;
+        clip.text = "";
+        return out;
     }
 
     public function focus-node-field() { browser.focus-node-field(); }
@@ -280,7 +285,7 @@ export component DocumentWindow inherits Window {
                 title: "Panels";
                 for e in sub-panels: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             }
-            for e in menu-view[5]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            for e in menu-view[5]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             if sub-layout.length > 0: Menu {
                 title: "Layout";
                 for e in sub-layout: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
@@ -368,7 +373,10 @@ export component DocumentWindow inherits Window {
     }
 
     ThemeSync {}
-    clip := TextInput { visible: false; width: 0; height: 0; }
+    Rectangle {
+        x: 0; y: 0; width: 0; height: 0; visible: false; clip: true;
+        clip := TextInput { width: 0; height: 0; single-line: false; }
+    }
 
     VerticalLayout {
         // ---- Tab strip (Browser first; ⌘1 / ⌘2 follow the strip's order)

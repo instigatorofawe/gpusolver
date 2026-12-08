@@ -10,6 +10,7 @@
 #include "app/pk_cards.hpp"
 #include "app/hand_math.hpp"
 #include "app/node_export.hpp"
+#include "app/runouts_model.hpp"
 
 namespace isolver {
 
@@ -108,7 +109,9 @@ BrowserViews::BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host 
       graph_seats_(vec<GraphSeatData>()),
       explorer_rows_(vec<ExplorerRowData>()),
       explorer_seats_(vec<slint::SharedString>()),
-      suit_on_(vec<int>()) {}
+      suit_on_(vec<int>()),
+      combo_box_rows_(vec<FreqBoxRowData>()),
+      combo_box_mix_(vec<GridBandData>()) {}
 
 BrowserViews::~BrowserViews() {
   const ViewsBridge& b = bridge();
@@ -186,6 +189,8 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.set_explorer_rows(explorer_rows_);
   b.set_explorer_seats(explorer_seats_);
   b.set_suit_on(suit_on_);
+  b.set_combo_box_rows(combo_box_rows_);
+  b.set_combo_box_mix(combo_box_mix_);
   b.set_filter_help(str(gs::app::filter_syntax_help()));
   b.set_node_id_tip(str(with_shortcut("nav.go_to_node", "Click to type a node id") +
                         "; right-click to copy it in either form or as a link"));
@@ -327,6 +332,10 @@ void BrowserViews::apply_state() {
   b.set_show_node(p.node);
   b.set_show_combo(p.combo);
   b.set_show_dock(p.dock);
+  b.set_show_line_freq(gs::app::feature_available(gs::app::Feature::kLineFreqOverlay) &&
+                       bm.view().line_freq_overlay && ws_->supports_runouts());
+  b.set_show_runout_strip(gs::app::feature_available(gs::app::Feature::kRunouts) &&
+                          bm.view().runout_strip && ws_->supports_runouts());
   b.set_show_heat(gs::app::shows_heat_map(bm.view().mode));
   b.set_grid_numbers(host_.settings().appearance.action_numbers);
   b.set_can_copy_link(!ws_->solution_id().empty());
@@ -608,6 +617,7 @@ void BrowserViews::apply_combo() {
   b.set_tiles_columns(tiles.grid.columns);
   b.set_tiles_rows(tiles.grid.rows);
   b.set_tiles_empty_text(str(tiles.empty_text.empty() ? "Hover a hand in the grid" : tiles.empty_text));
+  apply_combo_vs_box();
 
   gs::app::ComboTableOptions o;
   o.sort = combo_sort_;
@@ -624,6 +634,51 @@ void BrowserViews::apply_combo() {
   b.set_combo_class_row(combo_.class_row);
   b.set_combo_sort_column(combo_.sort_column);
   b.set_combo_sort_descending(combo_.descending);
+}
+
+void BrowserViews::apply_combo_vs_box() {
+  if (!ws_) return;
+  const ViewsBridge& b = bridge();
+  const gs::app::BrowserModel& bm = ws_->browser();
+  const auto* s = bm.snapshot();
+  if (!s) {
+    b.set_combo_box_subtitle(str(""));
+    b.set_combo_box_note(str("Hover a hand in the grid"));
+    b.set_combo_box_has_data(false);
+    pk::sync(*combo_box_rows_, std::vector<FreqBoxRowData>{});
+    pk::sync(*combo_box_mix_, std::vector<GridBandData>{});
+    return;
+  }
+  const int cls = interaction_.detail_class();
+  const gs::app::FreqBoxModel m = gs::app::combo_vs_frequencies(
+      s->node(), cls, -1, bm.number_format(), bm.appearance().palette, bm.appearance().band_order);
+  std::vector<FreqBoxRowData> rows;
+  rows.reserve(m.rows.size());
+  for (const auto& r : m.rows) {
+    FreqBoxRowData d{};
+    d.label = str(r.label);
+    d.short_label = str(r.short_label);
+    d.freq_text = str(r.freq_text);
+    d.delta_text = str(r.delta_text);
+    d.tip = str(r.tip);
+    d.color = pk::color(r.color);
+    rows.push_back(d);
+  }
+  std::vector<GridBandData> mix;
+  mix.reserve(m.mix.size());
+  for (const auto& mb : m.mix) {
+    GridBandData d{};
+    d.cell = mb.cell;
+    d.x0 = mb.x0;
+    d.x1 = mb.x1;
+    d.color = pk::color(mb.color);
+    mix.push_back(d);
+  }
+  pk::sync(*combo_box_rows_, rows);
+  pk::sync(*combo_box_mix_, mix);
+  b.set_combo_box_subtitle(str(m.subtitle));
+  b.set_combo_box_note(str(m.note));
+  b.set_combo_box_has_data(m.has_data);
 }
 
 void BrowserViews::escape() {

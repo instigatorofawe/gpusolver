@@ -32,6 +32,15 @@ export global BrowserNav {
     in property <[CardData]> pick-cards;
     in property <[string]> pick-descriptions;
     in property <[color]> pick-suit-colors: DataColors.suits;  // C++ sets the deck's colours
+    // U10: card-picker colouring by a runout metric (off by default).
+    in property <bool> pick-metric-available: false;
+    in property <bool> pick-show-metric: false;
+    in property <bool> pick-metric-loading: false;
+    in property <[string]> pick-metric-labels: ["Off"];
+    in-out property <int> pick-metric-index: 0;
+    in property <[color]> pick-metric-colors;
+    in property <[color]> pick-metric-text-colors;
+    in property <[string]> pick-metric-values;
     // ---- Browse mode (an opened .isol): the file's facts while it opens and the banner once open.
     in property <bool> browse;
     in property <bool> browse-resumable;
@@ -60,6 +69,7 @@ export global BrowserNav {
     callback pick(int /* card */);
     callback typed(string);
     callback close-pick();
+    callback pick-metric-changed(int);  // U10: Colour by dropdown index (0 = Off)
     callback edit-as-new();
     callback continue-solving();
     callback panel-clicked();

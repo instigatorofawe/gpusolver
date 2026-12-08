@@ -20,6 +20,7 @@
 #include "status_text.hpp"     // L1: the status bar
 #include "gpusolver/api/poker.hpp"
 #include "platform.hpp"
+#include "runouts_controller.hpp"      // U10
 #include "tree_editor_controller.hpp"  // U9
 #include "tree_tab.hpp"                // S2 U3
 
@@ -121,6 +122,7 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
         update_title();
       },
       [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); });
+  runouts_ = std::make_unique<RunoutsController>(app_, *this, ws);  // U10
   if (app_.options().measure_s > 0) {
     std::string err;
     if (!probe_.attach(window_->window(), &err))
@@ -350,6 +352,7 @@ void Document::apply_settings() {
   refresh_menus();
   if (tree_) tree_->apply_settings();
   if (tree_editor_) tree_editor_->apply_settings();
+  if (runouts_) runouts_->apply_settings();
 }
 
 // ---- Commands --------------------------------------------------------------------------------------------
@@ -407,6 +410,14 @@ MenuState Document::menu_state(std::string_view id) const {
     m.enabled = !app_.model().recent().items().empty();
   } else if (id == "analysis.range_explorer") {
     m.enabled = src;
+  } else if (id == "analysis.runouts") {
+    m.enabled = w.supports_runouts();
+  } else if (id == "view.line_freq_overlay") {
+    m.enabled = src;
+    m.checked = w.browser().view().line_freq_overlay;
+  } else if (id == "view.runout_strip") {
+    m.enabled = w.supports_runouts();
+    m.checked = w.browser().view().runout_strip;
   } else if (id == "file.export.csv") {
     m.enabled = src && w.browser().snapshot() != nullptr;
   } else if (id == "edit.clear_filter") {
@@ -514,6 +525,22 @@ bool Document::shell_command(std::string_view id) {
     w.set_tab(Tab::kBrowser);
     apply_view();
     views_.command(id);
+  } else if (id == "analysis.runouts") {
+    // U10: Runouts (Hotness) window (⇧⌘H).
+    if (runouts_ && w.supports_runouts()) runouts_->show();
+  } else if (id == "view.line_freq_overlay") {
+    // U10: Line Frequency Overlay on line-view chips and columns.
+    auto v = w.browser().view();
+    v.line_freq_overlay = !v.line_freq_overlay;
+    w.browser().set_view(v);
+    apply_view();
+  } else if (id == "view.runout_strip") {
+    // U10: optional always-visible compact Runout Strip in the Browser.
+    auto v = w.browser().view();
+    v.runout_strip = !v.runout_strip;
+    w.browser().set_view(v);
+    apply_view();
+    if (runouts_) runouts_->sync_from_browser(false);
   } else if (id == "edit.clear_filter") {
     views_.command("filter.clear");
   } else if (id == "file.export.csv") {
@@ -811,6 +838,7 @@ void Document::close_confirmed() {
   if (w) w->browser().on_changed = nullptr;
   if (tree_) tree_->detach();
   if (tree_editor_) tree_editor_->detach();
+  if (runouts_) runouts_->detach();
   frame_at_close_ = current_frame();
   window_->hide();
   app_.document_closed(*this, w);  // the AppModel drops the Workspace; this object goes after the event
@@ -910,6 +938,7 @@ void Document::tick() {
   if (job_ui_changed || pending_live_browser_ || !pending_logs_.empty()) {
     flush_pending_logs();
     if (job_ui_changed) refresh_job_view(job_menus_changed);
+    if (t.job.state_changed && runouts_) runouts_->sync_from_browser(false);
     if (pending_live_browser_) {
       pending_live_browser_ = false;
       apply_browser_now();
@@ -1243,6 +1272,7 @@ void Document::apply_browser_now() {
   }
   // The grid, NODE / VIEW, summary and combo detail: BrowserViews (S2 U4b).
   views_.apply_snapshot();
+  if (runouts_) runouts_->sync_from_browser(false);
   const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   probe_.note_update(ms);
   probe_.note_latency(s->latency_ms);

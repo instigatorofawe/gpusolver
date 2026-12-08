@@ -317,7 +317,8 @@ bool same_line_boxes(const std::vector<gs::app::LineBox>& a, const std::vector<g
   for (size_t i = 0; i < a.size(); ++i) {
     if (a[i].kind != b[i].kind || a[i].title != b[i].title || a[i].card_index != b[i].card_index ||
         a[i].card != b[i].card || a[i].isomorphic() != b[i].isomorphic() || a[i].description != b[i].description ||
-        a[i].current != b[i].current || a[i].items.size() != b[i].items.size())
+        a[i].current != b[i].current || a[i].line_freq_text != b[i].line_freq_text ||
+        a[i].items.size() != b[i].items.size())
       return false;
     for (size_t j = 0; j < a[i].items.size(); ++j) {
       const auto& x = a[i].items[j];
@@ -361,6 +362,7 @@ void LineFeed::apply(const std::vector<gs::app::LineBox>& bx, bool four_color) {
     d.isomorphic = b.isomorphic();
     d.description = str(b.description);
     d.current = b.current;
+    d.line_freq_text = str(b.line_freq_text);
     v.push_back(d);
   }
   boxes->set_vector(v);

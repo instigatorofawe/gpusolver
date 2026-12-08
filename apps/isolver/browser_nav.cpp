@@ -4,6 +4,7 @@
 
 #include "app.hpp"
 #include "document.hpp"
+#include "runouts_controller.hpp"
 #include "shell_catalog.hpp"
 
 namespace isolver {
@@ -137,11 +138,14 @@ void NavController::apply_pick() {
   const auto* p = ws ? ws->browser().chance_pick() : nullptr;
   if (!p) {
     pick_applied_ = nullptr;
+    pick_base_descriptions_.clear();
+    pick_suffixes_.clear();
     if (pick_was_open_) {
       pick_was_open_ = false;
       g.set_pick_open(false);
       typing_.reset();
       g.set_typing_pending("");
+      if (auto* rc = doc_.runouts()) rc->sync_picker();
       if (doc_.tab() == gs::app::Tab::kBrowser) doc_.window()->invoke_focus_browser();
     }
     return;
@@ -155,10 +159,32 @@ void NavController::apply_pick() {
   if (p == pick_applied_ && p->loading == pick_loading_applied_) return;
   pick_applied_ = p;
   pick_loading_applied_ = p->loading;
-  if (!p->loading && p->view.status.ok())
-    pick_feed_.apply(gs::app::picker_cards(p->view, p->current), doc_.app_.settings().appearance.four_colour_deck);
-  else
+  if (!p->loading && p->view.status.ok()) {
+    const auto cards = gs::app::picker_cards(p->view, p->current);
+    pick_feed_.apply(cards, doc_.app_.settings().appearance.four_colour_deck);
+    pick_base_descriptions_.clear();
+    pick_base_descriptions_.reserve(cards.size());
+    for (const auto& c : cards) pick_base_descriptions_.push_back(c.description);
+    if (!pick_suffixes_.empty()) set_pick_description_suffixes(pick_suffixes_);
+  } else {
     pick_feed_.apply({}, doc_.app_.settings().appearance.four_colour_deck);
+    pick_base_descriptions_.clear();
+  }
+  if (auto* rc = doc_.runouts()) rc->sync_picker();
+}
+
+void NavController::set_pick_description_suffixes(const std::vector<std::string>& suffixes) {
+  pick_suffixes_ = suffixes;
+  if (pick_base_descriptions_.empty()) return;
+  std::vector<slint::SharedString> descs;
+  descs.reserve(pick_base_descriptions_.size());
+  for (size_t i = 0; i < pick_base_descriptions_.size(); ++i) {
+    if (i < suffixes.size() && !suffixes[i].empty())
+      descs.push_back(ss(pick_base_descriptions_[i] + suffixes[i]));
+    else
+      descs.push_back(ss(pick_base_descriptions_[i]));
+  }
+  pick_feed_.descriptions->set_vector(descs);
 }
 
 bool NavController::apply() {
