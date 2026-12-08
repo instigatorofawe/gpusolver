@@ -62,6 +62,7 @@ if(GPUSOLVER_BUILD_TESTS)
     add_test(NAME pcs_es_ab_smoke_gpcs
       COMMAND pcs_es_ab --ref ${PROJECT_SOURCE_DIR}/tests/data/pfs_ref/S3.pfsref --method gpcs --turn-cards 2
               --river-cards 2 --threads 2 --max-iters 6 --seconds 30 --gpu-budget 1024)
+    set_tests_properties(pcs_es_ab_smoke_gpcs PROPERTIES SKIP_RETURN_CODE 77)  # no GPU on the machine
   endif()
   add_test(NAME pcs_es_ab_smoke_es
     COMMAND pcs_es_ab --ref ${PROJECT_SOURCE_DIR}/tests/data/pfs_ref/S1.pfsref --method es --round 1024

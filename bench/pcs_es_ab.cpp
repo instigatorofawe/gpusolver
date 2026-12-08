@@ -205,7 +205,14 @@ int main(int argc, char** argv) {
       h.sampling = o.sampling;
       h.gpu_fraction = a.gpu_fraction;
       h.gpu_memory_budget = size_t(a.gpu_budget_mib * double(1 << 20));
-      owned = std::make_unique<HybridSolver>(tree, ref.board, hands, h);
+      try {
+        owned = std::make_unique<HybridSolver>(tree, ref.board, hands, h);
+      } catch (const std::runtime_error& e) {
+        // A CUDA build on a machine without a GPU (CI): ctest counts exit 77 as skipped (SKIP_RETURN_CODE).
+        if (std::strstr(e.what(), "no CUDA device") == nullptr) throw;
+        std::printf("pcs_es_ab: %s: skipped\n", e.what());
+        return 77;
+      }
     }
 #endif
     if (!owned) owned = std::make_unique<CpuSolver>(tree, ref.board, hands, o);
