@@ -46,6 +46,8 @@ for s in $spots; do
       run S2 pcs_r12 --method pcs --river-cards 12 --seed 1 --seconds 120
       run S2 pcs_r4_lin --method pcs --river-cards 4 --seed 1 --seconds 120 --dcfr 1,1,1,0
       run S2 es --method es --seed 1 --seconds 600
+      # The epoch discount sweeps the whole table: with E = T it ran every 16,384 iterations (mc15a.md §3.4).
+      run S2 es_e23 --method es --seed 1 --seconds 600 --epoch 8388608
       ;;
     S3)
       run S3 fw --method fw --seconds 240
@@ -55,6 +57,7 @@ for s in $spots; do
       run S3 pcs_16x16 --method pcs --turn-cards 16 --river-cards 16 --seed 1 --seconds 600
       run S3 pcs_8x8_lin --method pcs --turn-cards 8 --river-cards 8 --seed 1 --seconds 600 --dcfr 1,1,1,0
       run S3 es --method es --seed 1 --seconds 900
+      run S3 es_e24 --method es --seed 1 --seconds 900 --epoch 16777216
       ;;
   esac
 done
