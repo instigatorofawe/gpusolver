@@ -43,6 +43,8 @@ inline constexpr uint32_t kTurnCdfScale = 1424;  // x 46 rivers = 65,504
 inline constexpr uint32_t kFlopRunouts = 1081, kTurnRunouts = 46;
 inline constexpr uint64_t kFlopClasses = 1'286'792, kTurnClasses = 13'960'050, kRiverClasses = 123'156'254;
 inline constexpr uint64_t kRiverBoardClasses = 134'459;
+inline constexpr uint64_t kRawFlopHands = 25'989'600;      // C(52,3) x C(49,2)
+inline constexpr uint64_t kRawTurnHands = 305'377'800;     // C(52,4) x C(48,2)
 inline constexpr uint64_t kRawRiverHands = 2'809'475'760;  // C(52,5) x C(47,2)
 inline constexpr int kLiveCombos = 1081;                   // C(47,2) hole pairs on a 5-card board
 inline constexpr uint16_t kOchsBlocked = 32768;  // OCHS value when every combo of a cluster is blocked
@@ -164,6 +166,12 @@ struct HistFeatures {
   std::vector<uint32_t> hs_sum;
   double seconds = 0;
 };
+// Orbit size of a hand (hole pair as a set, board as a set) under the 24 suit permutations, by enumeration;
+// independent of the indexer whose unindex() multiplicity gives the pipeline's weights (the self-checks).
+uint32_t suit_orbit_size(Hole h, std::span<const Card> board);
+
+// Both throw std::runtime_error unless every class got a non-zero orbit size and the sizes sum to the raw
+// hand count (kRawTurnHands / kRawFlopHands).
 HistFeatures turn_features(const std::vector<uint16_t>& river_hs2, ThreadPool* pool, const Log& log = {});
 HistFeatures flop_features(const HistFeatures& turn, ThreadPool* pool, const Log& log = {});
 

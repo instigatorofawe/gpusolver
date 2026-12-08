@@ -354,6 +354,34 @@ std::vector<uint16_t> river_features(const OchsClusters& ochs, ThreadPool* pool,
 // ---------------------------------------------------------------------------------------------------------
 // Turn and flop histograms
 
+uint32_t suit_orbit_size(Hole h, std::span<const Card> board) {
+  std::array<uint8_t, 4> perm{0, 1, 2, 3};
+  std::array<std::pair<CardMask, CardMask>, 24> img{};
+  size_t n = 0;
+  do {
+    auto p = [&](Card c) { return card_bit(make_card(rank_of(c), perm[size_t(suit_of(c))])); };
+    CardMask b = 0;
+    for (const Card c : board) b |= p(c);
+    img[n++] = {p(h.c1) | p(h.c2), b};
+  } while (std::next_permutation(perm.begin(), perm.end()));
+  std::sort(img.begin(), img.end());
+  return uint32_t(std::unique(img.begin(), img.end()) - img.begin());
+}
+
+// The weights of a street's classes are orbit sizes from the indexer's unindex(); they must all be non-zero
+// and sum to the street's raw hand count (as pass A checks for the river).
+void check_weight_sum(const std::vector<uint8_t>& w, uint64_t raw, const char* what) {
+  uint64_t sum = 0, zero = 0;
+  for (const uint8_t x : w) {
+    sum += x;
+    zero += x == 0;
+  }
+  if (zero != 0 || sum != raw)
+    throw std::runtime_error(std::string(what) + ": " + std::to_string(zero) +
+                             " classes without weight, weight sum " + std::to_string(sum) + " (expected " +
+                             std::to_string(raw) + ")");
+}
+
 HistFeatures turn_features(const std::vector<uint16_t>& river_hs2, ThreadPool* pool, const Log& log) {
   if (river_hs2.size() != kRiverClasses) throw std::invalid_argument("turn_features: river table size");
   const auto t0 = Clock::now();
@@ -379,6 +407,7 @@ HistFeatures turn_features(const std::vector<uint16_t>& river_hs2, ThreadPool* p
     }
     prog.add(e - b);
   });
+  check_weight_sum(hf.weight, kRawTurnHands, "turn_features");
   hf.seconds = seconds_since(t0);
   return hf;
 }
@@ -411,6 +440,7 @@ HistFeatures flop_features(const HistFeatures& turn_f, ThreadPool* pool, const L
     }
     prog.add(e - b);
   });
+  check_weight_sum(hf.weight, kRawFlopHands, "flop_features");
   hf.seconds = seconds_since(t0);
   return hf;
 }

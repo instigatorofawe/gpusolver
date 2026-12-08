@@ -650,6 +650,27 @@ TEST(abs_full_size_lookups) {
   CHECK_EQ(blocked, kNumCombos - 1128);  // C(48,2) live combos on a 4-card board
 }
 
+TEST(abs_suit_orbit_size) {
+  // The self-checks' independent orbit size equals the indexer's multiplicity on every street.
+  std::mt19937_64 rng(17);
+  std::array<uint64_t, 4> sum_by_size{};
+  for (int t = 0; t < 3000; ++t) {
+    const std::vector<Card> c = random_cards(rng, 7);
+    const int nb = 3 + t % 3;
+    const RoundIndexer& ix = hand_indexer(nb);
+    const CanonicalResult cr = ix.unindex(ix.index(std::span<const Card>(c.data(), size_t(nb) + 2)));
+    const uint32_t m = suit_orbit_size(Hole{c[0], c[1]}, std::span<const Card>(c.data() + 2, size_t(nb)));
+    CHECK_EQ(m, cr.multiplicity);
+    CHECK_EQ(m, suit_orbit_size(Hole{cr.canonical[0], cr.canonical[1]},
+                                std::span<const Card>(cr.canonical.data() + 2, size_t(nb))));
+    sum_by_size[size_t(m == 24 ? 0 : m == 12 ? 1 : m == 6 ? 2 : 3)] += 1;
+  }
+  CHECK(sum_by_size[0] > 0 && sum_by_size[1] > 0);  // both common orbit sizes were exercised
+  // Five cards of one suit: only the choice of that suit matters.
+  const std::array<Card, 3> clubs{make_card(12, 0), make_card(7, 0), make_card(2, 0)};
+  CHECK_EQ(suit_orbit_size(Hole{make_card(0, 0), make_card(1, 0)}, clubs), 4u);  // all five cards suited
+}
+
 TEST(abs_canonical_flops) {
   const auto& flops = canonical_flops();
   CHECK_EQ(flops.size(), size_t(kFlopBoardClasses));

@@ -205,9 +205,11 @@ Abstraction build_abstraction(const BuildConfig& cfg, ThreadPool* pool, const Bu
           fail("river class " + std::to_string(idx) + " OCHS " + std::to_string(c));
       }
       if (hs != rs.hs2[idx] || hs != brute_hs2(h, board)) fail("river class " + std::to_string(idx) + " hs2");
-      if (rs.weight[idx] != cr.multiplicity) fail("river class " + std::to_string(idx) + " weight");
+      if (rs.weight[idx] != suit_orbit_size(h, board)) fail("river class " + std::to_string(idx) + " weight");
     }
-    checks["river"] = {{"samples", n}, {"what", "hs2, OCHS-8 and orbit size vs brute-force enumeration"}};
+    checks["river"] = {
+        {"samples", n},
+        {"what", "hs2, OCHS-8 vs brute-force enumeration; orbit size vs the 24 suit permutations"}};
   }
   rep.seconds_checks += seconds_since(t);
   say("river k-means ...");
@@ -249,11 +251,14 @@ Abstraction build_abstraction(const BuildConfig& cfg, ThreadPool* pool, const Bu
         }
       if (sum != f.hs_sum[idx])
         fail(std::string(street_name(s)) + " class " + std::to_string(idx) + " hs_sum");
-      if (f.weight[idx] != cr.multiplicity)
+      // Not cr.multiplicity: that is where the weight came from (the sum is checked in the feature pass).
+      if (f.weight[idx] != suit_orbit_size(Hole{cr.canonical[0], cr.canonical[1]},
+                                           std::span<const Card>(cr.canonical.data() + 2, size_t(bc))))
         fail(std::string(street_name(s)) + " class " + std::to_string(idx) + " weight");
     }
-    checks[street_name(s)] = {{"samples", n},
-                              {"what", "48-bin hs2 histogram, hs2 sum and orbit size vs brute force"}};
+    checks[street_name(s)] = {
+        {"samples", n},
+        {"what", "48-bin hs2 histogram and hs2 sum vs brute force; orbit size vs the 24 suit permutations"}};
   };
   check_hist(Street::kTurn, tf, kTurnCdfScale, cfg.check_samples[1]);
   check_hist(Street::kFlop, ff, kFlopCdfScale, cfg.check_samples[0]);
