@@ -134,7 +134,7 @@ bool matches_runout_filter(std::span<const int32_t> board, int card, const Runou
 
 struct RunoutCell {
   int card = -1;           // 0..51, or -1 for Average / Suit Average
-  int col = 0;             // 0..12 = rank 2..A (Pio runout orientation, ui_layout_plan.md §2.2, §3.5)
+  int col = 0;             // 0..12 = rank 2..A (standard 2..A x ♣..♠ runout orientation, ui_layout_plan.md §2.2, §3.5)
   int row = 0;             // 0..3 = suit ♣ ♦ ♥ ♠
   std::string label;       // "8♦", "Avg", "♣"
   std::string value_text;  // "52.1%", "45.20", "47.8c"
@@ -245,7 +245,9 @@ RunoutStripModel build_runout_strip(const gs::api::RunoutReport& report, const R
 
 class RunoutsModel {
  public:
-  explicit RunoutsModel(UiPoster post_to_ui);
+  using QueryFn = std::function<gs::api::RunoutReport(gs::api::Solution&, const gs::api::RunoutQuery&)>;
+
+  explicit RunoutsModel(UiPoster post_to_ui, QueryFn query_fn = {});
   ~RunoutsModel();
   RunoutsModel(const RunoutsModel&) = delete;
   RunoutsModel& operator=(const RunoutsModel&) = delete;
@@ -260,6 +262,7 @@ class RunoutsModel {
   bool loading() const { return loading_; }
   const gs::api::Status& error() const { return error_; }
   const std::string& template_path() const { return template_path_; }
+  const std::string& cached_template_path() const { return cached_template_path_; }
   const std::shared_ptr<const gs::api::RunoutReport>& report() const { return report_; }
   uint32_t report_fields() const { return report_fields_; }
   uint64_t queries_sent() const { return queries_sent_; }
@@ -268,17 +271,25 @@ class RunoutsModel {
 
  private:
   struct Shared;
+  void clear_in_flight();
   void submit(SolutionRef source, const std::string& template_path, uint32_t fields, uint64_t cache_key,
               bool allow_stale_values, int retries_left);
   void notify();
 
   UiPoster post_;
+  QueryFn query_fn_;
   std::shared_ptr<Shared> shared_;
   std::weak_ptr<gs::api::Solution> cached_source_;
   uint64_t cached_key_ = 0;
+  std::string cached_template_path_;
   std::string template_path_;
   std::shared_ptr<const gs::api::RunoutReport> report_;
   uint32_t report_fields_ = 0;
+  std::weak_ptr<gs::api::Solution> in_flight_source_;
+  std::string in_flight_template_;
+  uint64_t in_flight_key_ = 0;
+  uint32_t in_flight_fields_ = 0;
+  bool in_flight_allow_stale_ = true;
   bool loading_ = false;
   gs::api::Status error_;
   uint64_t req_seq_ = 0;

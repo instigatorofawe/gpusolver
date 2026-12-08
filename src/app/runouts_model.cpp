@@ -587,6 +587,7 @@ RunoutGridModel build_runout_grid(const RunoutReport& report, const RunoutGridOp
   std::array<std::vector<const RunoutRow*>, 4> by_suit;
   std::vector<const RunoutRow*> matched_rows;
   std::vector<RunoutShortlistItem> scored;
+  bool any_scalar_value = false;
 
   const Rgb empty_bg = not_in_range_color(opts.theme);
   const Rgb empty_ink = empty_bg.legible_text();
@@ -594,7 +595,7 @@ RunoutGridModel build_runout_grid(const RunoutReport& report, const RunoutGridOp
   for (int c = 0; c < kDeckSize; ++c) {
     RunoutCell& cell = g.cells[size_t(c)];
     cell.card = c;
-    cell.col = card_rank(c);  // 0 = 2 .. 12 = A (Pio runout orientation)
+    cell.col = card_rank(c);  // 0 = 2 .. 12 = A (standard 2..A x ♣..♠ runout orientation)
     cell.row = card_suit(c);  // 0 = ♣ .. 3 = ♠
     cell.label = card_face(c);
     cell.suit_color = suit_cols[size_t(cell.row)];
@@ -622,14 +623,10 @@ RunoutGridModel build_runout_grid(const RunoutReport& report, const RunoutGridOp
 
     if (g.is_strategy) {
       cell.bands = strategy_bands_for(report.actions, r.action_freq, perm, act_colors, c);
-      if (!perm.empty() && size_t(perm[0]) < r.action_freq.size()) {
-        cell.has_value = true;
-        cell.value = r.action_freq[size_t(perm[0])];
-        cell.value_text = NumberFormat::percent(cell.value, 0);
-      }
       cell.background = !cell.bands.empty() ? cell.bands.front().color : empty_bg;
       cell.text_color = cell.background.legible_text();
     } else if (const auto v = row_metric_value(r, opts.metric)) {
+      any_scalar_value = true;
       cell.has_value = true;
       cell.value = *v;
       cell.value_text = format_metric_value(*v, opts.metric, opts.format, opts.pot, false);
@@ -662,11 +659,6 @@ RunoutGridModel build_runout_grid(const RunoutReport& report, const RunoutGridOp
     }
     if (g.is_strategy) {
       dst.bands = strategy_bands_for(report.actions, r.action_freq, perm, act_colors, -1);
-      if (!perm.empty() && size_t(perm[0]) < r.action_freq.size()) {
-        dst.has_value = true;
-        dst.value = r.action_freq[size_t(perm[0])];
-        dst.value_text = NumberFormat::percent(dst.value, 0);
-      }
       dst.background = !dst.bands.empty() ? dst.bands.front().color : empty_bg;
       dst.text_color = dst.background.legible_text();
     } else if (const auto v = row_metric_value(r, opts.metric)) {
@@ -694,8 +686,8 @@ RunoutGridModel build_runout_grid(const RunoutReport& report, const RunoutGridOp
     g.filtered_average = g.average;
   }
 
-  // Heat legend (for scalar metrics with at least one valid value).
-  if (!g.is_strategy && !scored.empty()) {
+  // Heat legend (for scalar metrics with at least one valid value on the grid, even if a filter matches 0 cards).
+  if (!g.is_strategy && any_scalar_value) {
     g.show_legend = true;
     const ViewMode legend_mode = opts.metric.kind == RunoutMetricKind::kSeatEv      ? ViewMode::kEv
                                : opts.metric.kind == RunoutMetricKind::kSeatCombos ? ViewMode::kRange
@@ -778,7 +770,7 @@ RunoutTableModel build_runout_table(const RunoutReport& report, const RunoutGrid
 
     row.sort_keys.push_back(is_avg ? 1e9 : double(r.card));  // col 0: Card
     // Weight
-    row.values.push_back(is_avg ? "100%" : NumberFormat::percent(r.weight, 2));
+    row.values.push_back((is_avg && r.weight >= 0.9999) ? "100%" : NumberFormat::percent(r.weight, 2));
     row.sort_keys.push_back(r.weight);
     // Reach
     if (show_reach) {
@@ -931,8 +923,9 @@ struct RunoutsModel::Shared {
   bool alive = true;             // UI thread only
 };
 
-RunoutsModel::RunoutsModel(UiPoster post_to_ui)
+RunoutsModel::RunoutsModel(UiPoster post_to_ui, QueryFn query_fn)
     : post_(std::move(post_to_ui)),
+      query_fn_(std::move(query_fn)),
       shared_(std::make_shared<Shared>()),
       worker_(std::make_unique<QueryWorker>()) {
   shared_->self = this;
@@ -948,14 +941,24 @@ void RunoutsModel::notify() {
   if (on_changed) on_changed();
 }
 
+void RunoutsModel::clear_in_flight() {
+  in_flight_source_.reset();
+  in_flight_template_.clear();
+  in_flight_key_ = 0;
+  in_flight_fields_ = 0;
+  in_flight_allow_stale_ = true;
+}
+
 void RunoutsModel::clear() {
   ++req_seq_;
   shared_->latest_req.store(req_seq_);
   cached_source_.reset();
   cached_key_ = 0;
+  cached_template_path_.clear();
   template_path_.clear();
   report_.reset();
   report_fields_ = 0;
+  clear_in_flight();
   loading_ = false;
   error_ = {};
   notify();
@@ -973,24 +976,59 @@ void RunoutsModel::request(SolutionRef source, const std::string& template_path,
     notify();
     return;
   }
+
   const auto prev_src = cached_source_.lock();
-  const bool same_cache = !force_refresh && prev_src && prev_src.get() == source.get() &&
-                          template_path == template_path_ && cache_key == cached_key_ && report_ &&
-                          report_->status.ok() && (fields & ~report_fields_) == 0;
+  // Drop any cached report that belongs to a different solution or template so stale-street data is never
+  // exposed to consumers or mistaken for a cache hit while the new template loads.
+  if (report_ && (!prev_src || prev_src.get() != source.get() || cached_template_path_ != template_path ||
+                  report_->template_path != template_path)) {
+    cached_source_.reset();
+    cached_key_ = 0;
+    cached_template_path_.clear();
+    report_.reset();
+    report_fields_ = 0;
+  }
+
+  const bool cache_matches_target = prev_src && prev_src.get() == source.get() && report_ &&
+                                    report_->status.ok() && cached_template_path_ == template_path &&
+                                    report_->template_path == template_path && cache_key == cached_key_;
+  const bool same_cache = !force_refresh && cache_matches_target && (fields & ~report_fields_) == 0;
   if (same_cache) {
-    loading_ = false;
+    if (loading_) {
+      ++req_seq_;
+      shared_->latest_req.store(req_seq_);
+      clear_in_flight();
+      loading_ = false;
+    }
+    template_path_ = template_path;
     error_ = {};
     notify();
     return;
   }
-  const uint32_t merged_fields = (prev_src && prev_src.get() == source.get() && template_path == template_path_ &&
-                                  cache_key == cached_key_)
-                                     ? (report_fields_ | fields)
-                                     : fields;
+
+  const auto inf_src = in_flight_source_.lock();
+  const bool in_flight_matches_target = loading_ && inf_src && inf_src.get() == source.get() &&
+                                        in_flight_template_ == template_path && in_flight_key_ == cache_key;
+  const bool same_in_flight = !force_refresh && in_flight_matches_target &&
+                              (fields & ~in_flight_fields_) == 0 &&
+                              (allow_stale_values || !in_flight_allow_stale_);
+  if (same_in_flight) {
+    return;
+  }
+
+  uint32_t merged_fields = fields;
+  if (cache_matches_target) merged_fields |= report_fields_;
+  if (in_flight_matches_target) merged_fields |= in_flight_fields_;
+
   template_path_ = template_path;
+  in_flight_source_ = source;
+  in_flight_template_ = template_path;
+  in_flight_key_ = cache_key;
+  in_flight_fields_ = merged_fields;
+  in_flight_allow_stale_ = allow_stale_values;
   loading_ = true;
   error_ = {};
-  submit(std::move(source), template_path, merged_fields, cache_key, allow_stale_values, /*retries_left=*/1);
+  submit(std::move(source), template_path, merged_fields, cache_key, allow_stale_values, /*retries_left=*/3);
   notify();
 }
 
@@ -1007,27 +1045,30 @@ void RunoutsModel::submit(SolutionRef source, const std::string& template_path, 
   q.epoch = std::max<uint64_t>(1, source->cancel_watermark());
   q.allow_stale_values = allow_stale_values;
 
-  worker_->submit([src = std::move(source), sh = shared_, post = post_, q, req, cache_key, retries_left] {
+  worker_->submit([src = std::move(source), sh = shared_, post = post_, fn = query_fn_, q, req, cache_key,
+                   retries_left] {
     auto rep = std::make_shared<RunoutReport>();
     if (req < sh->latest_req.load()) {
       rep->template_path = q.path_template;
       rep->status = {Code::kCancelled, "superseded", q.path_template};
     } else {
-      *rep = src->runouts(q);
+      *rep = fn ? fn(*src, q) : src->runouts(q);
     }
     post([sh, src, rep, q, req, cache_key, retries_left] {
       if (!sh->alive) return;
       RunoutsModel& m = *sh->self;
       if (req != m.req_seq_) return;
       if (rep->status.code == Code::kCancelled && retries_left > 0) {
-        // Preempted by a concurrent Browser navigation; retry once against the new watermark.
+        // Preempted by a concurrent Browser navigation; retry against the new watermark.
         m.submit(src, q.path_template, q.fields, cache_key, q.allow_stale_values, retries_left - 1);
         return;
       }
       m.loading_ = false;
+      m.clear_in_flight();
       if (rep->status.ok()) {
         m.cached_source_ = src;
         m.cached_key_ = cache_key;
+        m.cached_template_path_ = q.path_template;
         m.template_path_ = q.path_template;
         m.report_ = std::move(rep);
         m.report_fields_ = q.fields;
