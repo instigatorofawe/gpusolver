@@ -481,7 +481,7 @@ Effective Stacks, Preview Tree); option sentences and every help text are our ow
 | [Copy from IP to OOP]    [Copy from OOP to IP]               |                      | [sparkline, log y]        |
 | +Flop OOP------+ +Turn OOP------+ +River OOP-----+           |                      | ▸ Run details             |
 | |Bet / Raise   | |Bet/Donk/Raise| |Bet/Donk/Raise|           |                      | Log      Clear log  Copy  |
-| [Preview Tree] (disabled until U9)                           |                      | +-----------------------+ |
+| [Preview Tree] (hidden until U9)                             |                      | +-----------------------+ |
 | All-in threshold [ ] % of the starting stack                 |                      | | Build tree OK!  ...   | |
 | Add allin only below [ ] % of the pot                        |                      | | t= 1.0 s it 124 ...   | |
 | Minimum bet (chips) [ ]                                      |                      | +-----------------------+ |
@@ -491,7 +491,7 @@ Effective Stacks, Preview Tree); option sentences and every help text are our ow
 | Betting cap: [ ] Limit ... Flop [ ] Turn [ ] River [ ] bets  |                      |                           |
 |              (o) NL: the last raise goes all-in ( ) LHE      |                      |                           |
 | Force flop actions: [ ] Force OOP Bet [ ] Force OOP Check/IP Bet|                   |                           |
-| Extra lines: No extra lines  Edit… (disabled until U9)       |                      |                           |
+| Extra lines: (hidden while empty; Edit… hidden until U9)     |                      |                           |
 | ▸ More (iSolver): big blind, rake, SPR rules, per-seat stacks|                      |                           |
 |--------------------------------------------------------------|                      |                           |
 | [Build tree][Estimate tree size][Go][Stop][Calculate Results]| Click a configuration|                           |
@@ -542,8 +542,8 @@ apps/isolver/tree_tab.cpp `push_layout`). Boxes of streets before the board's ar
     `cap_mode limit`);
   - **Force flop actions**: Force OOP Bet / Force OOP Check / IP Bet, at most one on (`force_flop`; greyed
     when the tree starts after the flop);
-  - **Extra lines**: the count of the per-node edits the spot carries (E8: "2 added, 1 removed"); **Edit…**
-    and **Preview Tree** are disabled with a tooltip until the tree editor (U9).
+  - **Extra lines**: the count of the per-node edits the spot carries (E8: "2 added, 1 removed"); hidden while
+    empty, and **Edit…** / **Preview Tree** are hidden until the tree editor (U9) flips `Feature::kTreeEditor`.
   - A checkbox turned off keeps its text (greyed) and writes the off value; on again restores it. Typing a
     value turns the checkbox on; committing an empty field or 0 turns it off.
 - **More (iSolver)** (collapsed): Big blind, Rake % and cap (E15; a cap of 0 = no rake, `check_spot` warns
@@ -626,8 +626,10 @@ was measured at, ETA, memory, backend, threads, profile). MES is `best_response_
 ### 2.4 Range editor (sheet; v0.1 core, L4 frame, v0.2 full)
 
 Since L4 (ui_layout_plan.md §3.4, ui_l4.md) the sheet has the reference product's layout, with today's
-functions working and the v0.2 parts (U6) drawn disabled with a tooltip (the app says "v0.2", never the
-package code). The grid's column is as wide as the square grid; the editing column takes the rest of the width:
+functions working; unbuilt U6 controls (Preflop orders / Range Arithmetic menus, More presets…, Arithmetic row,
+suit toggles, Preflop hand orders, Top % slider, Swap with the other seat) are **hidden until built** (user
+decision 2026-12-07, §2.12, `ui_hide_unbuilt.md`). The grid's column is as wide as the square grid; the editing
+column takes the rest of the width:
 
 ```
 +-- Range: OOP (BB) -------------------------------------------------------------------------------------+
@@ -708,7 +710,7 @@ the action summary below and a combo detail and dock at the bottom.
 ```
 
 - **Arrangement** follows Pio's large layout [Pio S8][GK]: the node info box top left, the line beside it,
-  two framed regions top right; under them the grid (x 0–47 %), a middle column (x 47–74 %) and a right
+  two framed regions top right (hidden until U10 flips `Feature::kRunouts`); under them the grid (x 0–47 %), a middle column (x 47–74 %) and a right
   column. View ▸ Panels hides the graph slot, the combo tiles and the right column's tabs. Splitters are
   not built (U1 left them for later; the proportions are fixed).
 - **Node info box** (top left). The decision ("OOP (BB) Decision", or the street being dealt at a chance
@@ -723,15 +725,15 @@ the action summary below and a combo detail and dock at the bottom.
   action as a chip, the taken action yellow. A bet's, raise's or all-in's chip carries its size in % of the
   pot, "Bet 18 (32.7%)" (Pio 3.8; one decimal, a whole number kept whole; nothing added in % pot units,
   where the label already is the share); columns are five control heights wide. No frequencies on chips.
-- **Data buttons** ("Select data to display"): Strategy, Strategy+EV, S+R (Strategy+React, v0.2) and Compare
-  (v0.2), then one row per seat of the node with Range, Eq, EV and Blockers (Pio 3.8's short labels; the
-  tooltips carry the long names; Blockers is shown disabled, "arrives in a later version"). A seat's button shows that seat's
+- **Data buttons** ("Select data to display"): Strategy, Strategy+EV, and (hidden until built) S+R (Strategy+React,
+  U15) and Compare (U15), then one row per seat of the node with Range, Eq, EV, and (hidden until built) Blockers
+  (Pio 3.8's short labels; the tooltips carry the long names). A seat's button shows that seat's
   grid in that view; Strategy and Strategy+EV (buttons, ⌥⌘1–2 or the View menu) go back to the actor. The action
   boxes keep the actor's actions in every view. ⌥⌘1–7 and the View menu stay. Units
-  (Space, View ▸ Units), View ▸ Frequencies and View ▸ Show Folded Hands are menu and key commands only.
+  (Space, View ▸ Units), View ▸ Frequencies (hidden until U15) and View ▸ Show Folded Hands are menu and key commands only.
 - **Options.** "Update the tiles on click only" (the refresh-on-hover setting, inverted: Pio's "refresh on
-  new selection"); square size, normalize and bar width by weight (C6 weight modes, U15) are shown disabled
-  with a tooltip. The suit rows (one per hole card, `suit_filter_rows`) are the hand filter's (U7, §2.9).
+  new selection"); square size, normalize and bar width by weight (C6 weight modes, U15) are hidden until
+  `Feature::kWeightModes` flips on. The suit rows (one per hole card, `suit_filter_rows`) are the hand filter's (U7, §2.9).
 - **Graph** (U7, ui_u7.md): per shown seat and metric, the seat's range as a sorted-value curve. The x axis is
   the combo's position in the range by matchup weight (0–100, ticks every 10, or 25 when narrow). The y axis
   is equity in %, or EV in % of the node's pot; above 100 it grows in steps of 25, coarser (50, 100, 250, …)
@@ -1031,20 +1033,25 @@ the library [GW S23].
 
 ### 2.12 Interaction model: menus and shortcuts
 
-Menus follow Pio 3.12's task grouping [Pio S12] mapped onto the macOS menu bar. Items are **disabled, never
-hidden**, so every shortcut stays discoverable. Each version ships only the items it implements; a work
-package that adds a feature adds its menu items (version tags below).
+Menus follow Pio 3.12's task grouping [Pio S12] mapped onto the macOS menu bar. **Hidden until built (user
+decision 2026-12-07, `ui_hide_unbuilt.md`)**: unbuilt features are hidden from menus, dialogs, tabs, and the
+shortcuts window rather than shown as disabled placeholders, and no user-visible text carries version labels
+(`"v0.2"`, `"v0.3"`, `"coming in"`, `"later version"`). Every unbuilt item stays in the catalog behind a single
+`gs::app::Feature` switch (`src/app/features.hpp`) so its shortcut stays reserved and inert (no status-bar
+message) until its owning package flips the switch on. Built items remain visible and are enabled or disabled by
+state as before.
 
 **Menu order (L1, decisions of 2026-12-07)**: Pio 3.12's order. macOS: `iSolver | File | Edit |
 Favorites | View | Navigate | Tree | Solver | Analysis | Window | Help` (Edit and Window because macOS expects
-them; Settings… in the app menu). Linux, drawn in the window: `File | Edit | Favorites | View | Navigate | Tree |
-Solver | Analysis | Settings | Help` as Pio (Settings holds Settings… and Theme ▸ Light / Dark; the Window items
-sit in View ▸ Window, since Pio has no Window menu). The gate checks the native order on macOS (`menu-order`).
+them; Settings… in the app menu; `Favorites` is hidden until U5 flips `Feature::kFavorites`). Linux, drawn in the
+window: `File | Edit | Favorites | View | Navigate | Tree | Solver | Analysis | Settings | Help` as Pio (Settings
+holds Settings… and Theme ▸ Light / Dark; the Window items sit in View ▸ Window, since Pio has no Window menu;
+`Favorites` is likewise hidden until U5). The gate checks the native order on macOS (`menu-order`).
 
 | Menu | Items (shortcut) |
 |---|---|
 | iSolver (app menu, macOS) | About iSolver; Settings… ⌘,; Hide ⌘H (system); Quit iSolver ⌘Q. On Linux About sits in Help, Settings… in Settings and Quit in File |
-| File | New Spot ⌘N; New from Template ▸ (the bundled templates; the ⇧⌘N chooser is not built yet: S2's U3 put templates in Tab 1); Open… ⌘O; Open Recent ▸ (Clear Menu); Close ⌘W; Save Spot ⌘S; Save Spot As… ⇧⌘S; Revert to Saved; Save Solution… ⌥⌘S (v0.1: Standard; v0.2: Full; v0.3: No rivers / No turns); Edit Spot as New…; Load Range ▸ (the library's ranges, Show Ranges Folder); Save Range As… (U3); Export ▸ Node as CSV… ⇧⌘E (U7), Grid Image… (v0.2, U15). Changed in S1 for the Slint shell: no `DocumentGroup`, so no Duplicate / Rename, and Save Spot As… takes ⇧⌘S (accepted, R3.4); a bare gs.spot/2 `.json` is never overwritten: Save goes through Save As with `<stem>.ispot` |
+| File | New Spot ⌘N; New from Template ▸ (the bundled templates; the unbuilt ⇧⌘N chooser item is hidden behind `Feature::kTemplateChooser` until built: S2's U3 put templates in Tab 1); Open… ⌘O; Open Recent ▸ (Clear Menu); Close ⌘W; Save Spot ⌘S; Save Spot As… ⇧⌘S; Revert to Saved; Save Solution… ⌥⌘S (v0.1: Standard; v0.2: Full; v0.3: No rivers / No turns — unbuilt modes hidden); Edit Spot as New…; Load Range ▸ (the library's ranges, Show Ranges Folder); Save Range As… (U3); Export ▸ Node as CSV… ⇧⌘E (U7), Grid Image… (hidden until U15). Changed in S1 for the Slint shell: no `DocumentGroup`, so no Duplicate / Rename, and Save Spot As… takes ⇧⌘S (accepted, R3.4); a bare gs.spot/2 `.json` is never overwritten: Save goes through Save As with `<stem>.ispot` |
 | Edit | Undo / Redo (setup, range painting, tree edits); Cut / Copy / Paste (in range fields: Pio text; in the browser: Copy = the selected action's range at the node in Pio text); Copy Node Table (TSV, v0.2); Clear Hand Filter (U7: the Range Explorer's filter); Select All |
 | Favorites (v0.2) | Add Current Node ⌘D; Add Current Spot; the favorites list; Manage Favorites… |
 | View | Browser ⌘1; Postflop Tree Building and Calculations ⌘2 (the tab strip's order, L1); Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (v0.2); Range ⌥⌘6; Compare ⌥⌘7 (v0.2; Compare EV before L2, B10); Grid Player ▸ Actor / OOP / IP / Both and its cycle ⌥⌘G (disabled since L2: the data buttons pick the seat, and Strategy / Strategy+EV bring the grid back to the actor; U8 drops the submenu and gives ⌥⌘G to Double Grid, D44); Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (v0.2); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (v0.2); Panels ▸ Graph, Combo Tiles, Range Explorer and Combos (L2); Line Frequency Overlay (v0.2, U10); Runout Strip (v0.2); Layout ▸ Auto / Large / Small (v0.2); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F (F11 on Linux / Windows) |
@@ -1067,7 +1074,7 @@ sit in View ▸ Window, since Pio has no Window menu). The gate checks the nativ
   Range Explorer, lock… v0.2) and on line boxes (§2.5). The cell menu as built (S2, U4b): Copy Range of AJs
   (range text); Copy Range of AJs Taking `<filtered actions>` (only while a filter is set and the grid shows the
   actor); Copy Combos of AJs; Pin / Unpin; Add to / Remove from Selection; Clear Selection; Show AJs in Range
-  Explorer (U7: filters to the hand and shows the tab); Lock Strategy (v0.2 with U11), disabled. A right click inside the multi-selection applies to
+  Explorer (U7: filters to the hand and shows the tab); Lock Strategy (hidden until U11 flips `Feature::kNodeLocking`). A right click inside the multi-selection applies to
   all of it.
 - **Drag and drop**: `.ispot`/`.isol` on the Dock icon open (S1: through the kAEOpenDocuments Apple Event).
   Drops into a window are not delivered by Slint's winit backend (accepted, R3.4), which also limits "range
@@ -1134,17 +1141,17 @@ bet has the same colour at every node, in every solution and in both suite apps 
 
 Formatting: chips 2 decimals for EV, 1 for amounts; percentages 1 decimal; one shared `NumberFormat`.
 
-**Settings** (Pio's grouping [Pio S12]; as built in L4, ui_l4.md): *Appearance* opens with the theme
-(Light / Dark), then the browser layout (Auto / Large / Small: shown, disabled at Large until U8), then the
+**Settings** (Pio's grouping [Pio S12]; as built in L4, ui_l4.md, and UIHIDE, ui_hide_unbuilt.md): *Appearance* opens with the theme
+(Light / Dark), then the browser layout (Auto / Large / Small: hidden until U8 flips `Feature::kAdaptiveLayout`), then the
 colours: action colours with their swatches, size shading, band order, cell fill, EV, equity and range maps (Standard
 / Red–green), cards (two- or four-colour deck); per-size overrides stay in the settings file. *Data
 presentation* (units, combo tiles refresh on hover / click, node id form, folded hands, the Range Explorer's
 equity and EV buckets with their edges (U7; the graph's show boxes, full bars, % and the custom groups are
 stored there too, schema 5); v0.2: frequency mode, line memory, auto-refresh while solving); *Solver* (backend, profile, threads, accuracy, max iterations,
 isomorphism, memory warning threshold); *Files* (library location with Choose… / Reveal / Default, the folder
-layout, the default save mode: disabled while Standard is the only one, listing the Save Solution names);
-*Shortcuts* (⌘ vs ⌃ for vertical browsing; number keys for actions on/off). Its ⌘ / ⌃ choice for vertical
-browsing has no effect yet (§2.8).
+layout, and the default save mode, hidden while Standard is the only available mode);
+*Shortcuts* (number keys for actions on/off; the ⌘ vs ⌃ choice for vertical browsing is hidden behind
+`Feature::kVerticalBrowsingCtrl` until menu/shortcut binding honours it, §2.8).
 
 **Save Solution names** (Browser follow-up, by content): Standard; Full, v0.2; No rivers (small), v0.3; No turns
 (very small), v0.3. Pio's full save is our Full, its small save drops the rivers and its very small save the
@@ -1184,8 +1191,8 @@ turns; Standard (every strategy, no regrets) has no Pio equivalent. No product n
 | Bet size in % of pot for raises (3.8; how it is computed is not visible in the footage) | the engine's `pot_fraction` (raise-to ÷ pot after calling), as the chips' tooltips | Backlog B6 checks it against a frame with a raise |
 | Box labels in chips with the % share | box labels follow View ▸ Units like the chips; in % pot units "Bet 33%", with no chip amount and no share added | One units setting for chips and boxes; the share would repeat the label |
 | Combo tiles draw the strategy as the tile's background | a strategy bar per tile; at the default window the offsuit tiles (108 × 56) leave the bar out so every action's line shows | Each line's swatch and frequency carry the mix; suited and pair tiles keep the bar |
-| Blockers data button per seat (3.8) | shown, disabled ("arrives in a later version") | The view's semantics are not public (backlog B3) |
-| Save types full / small / very small; node ids "Pio form"; a Pio key column in the shortcuts | Full, No rivers (small), No turns (very small); "r:0 form"; no reference key column | Decision 17: no other product's name in app labels |
+| Blockers data button per seat (3.8) | hidden until built (`Feature::kBlockersView`) | The view's semantics are not public (backlog B3); unbuilt features are hidden (2026-12-07 user decision) |
+| Save types full / small / very small; node ids "Pio form"; a Pio key column in the shortcuts | Full, No rivers (small), No turns (very small) (unbuilt modes hidden until built); "r:0 form"; no reference key column | Decision 17: no other product's name in app labels; 2026-12-07 user decision: hide unbuilt features |
 
 **Verification checklist** (decision 1: settle each item from screenshots and videos available on the web, in
 W0, before U3/U4a/U4b freeze their visuals; record the source per item; each item keeps a setting so a wrong
@@ -2220,6 +2227,7 @@ Pio-shaped specs and new sizes. The v0.2 engine is complete.
 | L3 | `ui/l3-tree` | tree-building tab: the six bet-size boxes, options in Pio's order, More (iSolver), bottom button row and exploitability readout, Estimate tree size, Trees folder column, right column with stop conditions, engine group and log (ui_layout_plan.md §3.3) | L1 | C2, C3, C10′ | 1.1 |
 | L4 | `ui/l4-dialogs` (ui_l4.md) | dialogs: range editor frame, pickers, Settings tabs, Save Solution, Numbers, Shortcuts, About, path dialog; end of the token migration (aliases deleted, lint T1–T3 and T5 at zero, layout `px` stays a per-file ratchet) (ui_layout_plan.md §3.4–§3.7) | L2, L3 | C6, C10′ | 0.5 |
 | U7 | `ui/u7-range-explorer` | Range Explorer as the Browser's right column (groups, two-sided rows, filter expression), the equity / EV **graph** in the middle column, Combos tab, suit toggles wired to `FilterSet`, CSV / clipboard export, copy range per action. Grid image export and size grouping moved to U15 (user decision Q1). **Built**: ui_u7.md | L2 / E6 | C1+, C3 | 1.25 |
+| UIHIDE | `ui/hide-unbuilt` (**done 2026-12-08**, `ui_hide_unbuilt.md`) | Hide all unbuilt UI features behind single-switch `gs::app::Feature` flags (`src/app/features.hpp`), remove all user-visible version placeholders, make hidden shortcuts inert, and update §2.12 / §2.14 (user decision 2026-12-07) | L4, U7 | C3 | 0.25 |
 | U10 | `gui/u10-runouts` | runout windows (per player and metric, 13 × 4 heat cells, filters; the sortable table as a tab), card-picker colouring, the Browser's two top-right boxes (frequencies vs one combo, frequency across runouts), the **line frequency overlay** on the chips (View ▸ Line Frequency Overlay) | L2 / E9 | C1+ | 0.6 |
 | U8 | `gui/u8-layout` | double grid = Pio 3.5 (two grids, one data selection per player, View ▸ Double Grid ⌥⌘G), small layout = Pio 3.12's two main tabs, persistent splitters, panel toggles | L2 | C6 | 0.6 |
 | U6 | `gui/u6-rangeeditor` | full range editor in L4's frame: select presets, range arithmetic, preflop orders and hand-orders tree, top-X % slider (From–To as an option), suit toggles + 2x2 tiles, Swap, clipboard importer (incl. GTO+ bracket weights) | L4 | C3 | 1.0 |
@@ -2228,10 +2236,10 @@ Pio-shaped specs and new sizes. The v0.2 engine is complete.
 | U15 | `gui/u15-browser-extras` | EQR and `Compare` views, **Strategy+React** (app core), real frequency (E2b), the Pio weight checkboxes and cell fills, size grouping (All / Bucket / Simple) and Grid Image export (from U7, user decision Q1), line memory (D15), `NodeCache` + prefetch (D8), auto-refresh while solving (`Job::set_value_refresh`), re-query after an applied lock | L2 / E2b | C5+, C6 | 1.0 |
 | U5 | `gui/u5-library` | Save Full; Library window over `Store`; favorites (⌘D, `SolutionID`-based, D36) and `isolver://` links with `DeepLinkRouter`; registry parking (the Trees and Ranges folder lists moved to L3 / L4) | W1 / E7b | C4, C9, C11 | 0.6 |
 
-**v0.2 total ≈ 17.15 cycles** (engine `6.25`, contracts `0.25`, layout `3.1`, UI `7.55`), up from 13.5 by
+**v0.2 total ≈ 17.4 cycles** (engine `6.25`, contracts `0.25`, layout `3.1`, UI `7.8`), up from 13.5 by
 E8b and E10b (0.5), the layout packages (3.1; they absorb the UX-2b migration, so they add about one cycle over
-it) and the U size changes (+0.05). Done: the engine and W1 (6.5). **Remaining: L1 → L2 ∥ L3 → L4 (≈ 2.0
-elapsed), then U7 and U10, U8, U6, U9, U11, U15, U5** in that order (ui_layout_plan.md §5). Engine
+it), UIHIDE (0.25), and the U size changes (+0.05). Done: the engine, W1, L1–L4, U7, and UIHIDE. **Remaining: U10,
+U8, U6, U9, U11, U15, U5** (ui_layout_plan.md §5). Engine
 follow-ups outside the package sizes: wave A's `summary/categories` and `Store` indexing of `spot_key` v2 /
 textures, the unscheduled streaming state writer for Full-save peak memory, and the open issues of
 v02_wave_b.md §7, v02_e10_integration.md §6 and v02_e8b_e10b.md §8.2.
