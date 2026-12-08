@@ -1010,10 +1010,7 @@ the hands with the smallest EV loss first, within a mixing threshold [Pio S3]. L
 an isomorphic tree offers a rebuild without isomorphism, with the memory delta (E10). **Compare** shows
 before / after grids with an EV-difference mode [GW S8].
 
-**Library (v0.2)**: a window over the index: sidebar (All, Recent, Folders, Tags, Spots without solution),
-search (`board:K72 tag:srp explo<0.5`), generated names (`BB vs BTN SRP 100bb · K♠7♦2♣ · tree "S3"`
-[R-ui §4.1]), several solutions per spot grouped, inspector with provenance, trace sparkline and root EVs;
-actions Open, Re-solve…, Reveal in Finder, Delete.
+**Library (U5, done 2026-12-08, `ui_u5.md`)**: a three-pane window (`Window ▸ Library`, `⌥⌘L`) over `gs::api::Store`: sidebar (All Solutions, Recent, Full Saves, Spots Without Solution, Older Version, Folders, Tags), search grammar (`board:K72 tag:srp mode:full explo<0.5`) with inline errors, sort, `spot_key` grouping (MC0b), explicit **"Made by an older version"** listing for legacy `gs.sol/1` / `gs.spot/1` / `gs.spotdoc/1` files, and an inspector with provenance, convergence sparkline, root EVs/equities/MES, tags editor, and actions (**Open**, **Continue…**, **Re-solve…**, **Copy Link**, **Reveal**, **Delete…**).
 
 **Job Queue (v0.3)**: boards × one `.ispot` template, accuracy, save mode, output folder; per-job progress,
 ETA and memory; jobs run one at a time (one solving arena); a dry run shows how many boards are already in
@@ -1043,23 +1040,23 @@ state as before.
 
 **Menu order (L1, decisions of 2026-12-07)**: Pio 3.12's order. macOS: `iSolver | File | Edit |
 Favorites | View | Navigate | Tree | Solver | Analysis | Window | Help` (Edit and Window because macOS expects
-them; Settings… in the app menu; `Favorites` is hidden until U5 flips `Feature::kFavorites`). Linux, drawn in the
+them; Settings… in the app menu; `Favorites` is visible since U5). Linux, drawn in the
 window: `File | Edit | Favorites | View | Navigate | Tree | Solver | Analysis | Settings | Help` as Pio (Settings
-holds Settings… and Theme ▸ Light / Dark; the Window items sit in View ▸ Window, since Pio has no Window menu;
-`Favorites` is likewise hidden until U5). The gate checks the native order on macOS (`menu-order`).
+holds Settings… and Theme ▸ Light / Dark; the Window items sit in View ▸ Window, since Pio has no Window menu).
+The gate checks the native order on macOS (`menu-order`).
 
 | Menu | Items (shortcut) |
 |---|---|
 | iSolver (app menu, macOS) | About iSolver; Settings… ⌘,; Hide ⌘H (system); Quit iSolver ⌘Q. On Linux About sits in Help, Settings… in Settings and Quit in File |
-| File | New Spot ⌘N; New from Template ▸ (the bundled templates; the unbuilt ⇧⌘N chooser item is hidden behind `Feature::kTemplateChooser` until built: S2's U3 put templates in Tab 1); Open… ⌘O; Open Recent ▸ (Clear Menu); Close ⌘W; Save Spot ⌘S; Save Spot As… ⇧⌘S; Revert to Saved; Save Solution… ⌥⌘S (v0.1: Standard; v0.2: Full; v0.3: No rivers / No turns — unbuilt modes hidden); Edit Spot as New…; Load Range ▸ (the library's ranges, Show Ranges Folder); Save Range As… (U3); Export ▸ Node as CSV… ⇧⌘E (U7), Grid Image… (hidden until U15). Changed in S1 for the Slint shell: no `DocumentGroup`, so no Duplicate / Rename, and Save Spot As… takes ⇧⌘S (accepted, R3.4); a bare gs.spot/2 `.json` is never overwritten: Save goes through Save As with `<stem>.ispot` |
+| File | New Spot ⌘N; New from Template ▸ (the bundled templates; the unbuilt ⇧⌘N chooser item is hidden behind `Feature::kTemplateChooser` until built: S2's U3 put templates in Tab 1); Open… ⌘O; Open Recent ▸ (Clear Menu); Close ⌘W; Save Spot ⌘S; Save Spot As… ⇧⌘S; Revert to Saved; Save Solution… ⌥⌘S (Standard and Full since U5; works on live solves and as Save As on opened `.isol` files; v0.3 smaller modes hidden); Edit Spot as New…; Load Range ▸ (the library's ranges, Show Ranges Folder); Save Range As… (U3); Export ▸ Node as CSV… ⇧⌘E (U7), Grid Image… (hidden until U15). Changed in S1 for the Slint shell: no `DocumentGroup`, so no Duplicate / Rename, and Save Spot As… takes ⇧⌘S (accepted, R3.4); a bare gs.spot/2 `.json` is never overwritten: Save goes through Save As with `<stem>.ispot` |
 | Edit | Undo / Redo (setup, range painting, tree edits); Cut / Copy / Paste (in range fields: Pio text; in the browser: Copy = the selected action's range at the node in Pio text); Copy Node Table (TSV, v0.2); Clear Hand Filter (U7: the Range Explorer's filter); Select All |
-| Favorites (v0.2) | Add Current Node ⌘D; Add Current Spot; the favorites list; Manage Favorites… |
+| Favorites (U5) | Add Current Node ⌘D; Add Current Spot; the dynamic favorites list (`SolutionID`-based, D36); Manage Favorites… |
 | View | Browser ⌘1; Postflop Tree Building and Calculations ⌘2 (the tab strip's order, L1); Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (v0.2); Range ⌥⌘6; Compare ⌥⌘7 (v0.2; Compare EV before L2, B10); Grid Player ▸ Actor / OOP / IP / Both and its cycle ⌥⌘G (disabled since L2: the data buttons pick the seat, and Strategy / Strategy+EV bring the grid back to the actor; U8 drops the submenu and gives ⌥⌘G to Double Grid, D44); Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (v0.2); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (v0.2); Panels ▸ Graph, Combo Tiles, Range Explorer and Combos (L2); Line Frequency Overlay (v0.2, U10); Runout Strip (v0.2); Layout ▸ Auto / Large / Small (v0.2); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F (F11 on Linux / Windows) |
 | Navigate | Back ⌘[; Forward ⌘]; Up One Node ⌫; Root ⌥⌘↑; Take Action 1–9; Next / Previous Rank ⌘↑ / ⌘↓; Next / Previous Suit ⌘→ / ⌘←; Outer Card Rank / Suit ⇧⌘+arrows; Choose Card… ⌘K; Go to Node… ⌘L; Refresh Values ⇧⌘R |
 | Tree | Build Tree ⌘B; Tree Editor… ⌥⌘E (v0.2); Copy Config ⇧⌘C; Paste Config ⇧⌘V; Templates ▸ |
 | Solver | Go ⌘R; Stop ⌘.; Reset Solution; Performance ▸ Background / Balanced / Max (also the status bar's profile link; the toolbar combo is gone, L1); Backend ▸ hybrid / cpu; Show Log (brings up the tree-building tab, whose right column holds the log, L3; the Browser has no log since L2) |
 | Analysis | Runouts (Hotness) ⇧⌘H (v0.2); Range Explorer ⇧⌘X (U7: shows the Browser's explorer tab); Node Locking… ⇧⌘L (v0.2); Compare Nodes… (v0.2); Solve Subtree from Here… (v0.3); Round Strategies… (v0.3); Console ⌥⌘C (v0.3) |
-| Window (macOS; Linux: View ▸ Window) | Minimize ⌘M; Zoom; the open document windows; Library ⌥⌘L (v0.2); Job Queue ⌥⌘J (v0.3) |
+| Window (macOS; Linux: View ▸ Window) | Minimize ⌘M; Zoom; the open document windows; Library ⌥⌘L (U5); Job Queue ⌥⌘J (v0.3) |
 | Settings (Linux) | Settings… Ctrl+,; Theme ▸ Light / Dark |
 | Help | gpusolver Help; Keyboard Shortcuts ⌘/; What the Numbers Mean |
 
@@ -1149,7 +1146,7 @@ presentation* (units, combo tiles refresh on hover / click, node id form, folded
 equity and EV buckets with their edges (U7; the graph's show boxes, full bars, % and the custom groups are
 stored there too, schema 5); v0.2: frequency mode, line memory, auto-refresh while solving); *Solver* (backend, profile, threads, accuracy, max iterations,
 isomorphism, memory warning threshold); *Files* (library location with Choose… / Reveal / Default, the folder
-layout, and the default save mode, hidden while Standard is the only available mode);
+layout, and the default save mode: Standard / Full, U5);
 *Shortcuts* (number keys for actions on/off; the ⌘ vs ⌃ choice for vertical browsing is hidden behind
 `Feature::kVerticalBrowsingCtrl` until menu/shortcut binding honours it, §2.8).
 
@@ -2234,12 +2231,12 @@ Pio-shaped specs and new sizes. The v0.2 engine is complete.
 | U9 | `gui/u9-treeeditor` | the line-editor window opened by Preview Tree (chip view of the tree with sizes and % pot, size sources from E8b, remove / add lines, the edit lists as `tree.edits`); the summary row on the tree tab comes from L3 | L3 / E8, E8b, E9 | C2+ | 0.75 |
 | U11 | `gui/u11-nodelock` (moved from v0.3 with E10, user 2026-12-07) | Pio 2.0-style Node Locking window mapped onto E10 / E10b (ui_layout_plan.md §3.6): presentation choice incl. EV mistakes, selection block, slider rows via `adjust_lock_strategy`, preview, Lock / Unlock / Revert, change without locking (`"lock": false`), Save and Close through `check_locks` and the rebuild offer, read-only mode for opened files, re-apply after a rebuild, locked-node marks in the Browser, the stop-on-gain control (`Targets::target_seat`), Compare Nodes (before / after) | L2, L3 / E10, E10b | C1+ | 1.75 |
 | U15 | `gui/u15-browser-extras` | EQR and `Compare` views, **Strategy+React** (app core), real frequency (E2b), the Pio weight checkboxes and cell fills, size grouping (All / Bucket / Simple) and Grid Image export (from U7, user decision Q1), line memory (D15), `NodeCache` + prefetch (D8), auto-refresh while solving (`Job::set_value_refresh`), re-query after an applied lock | L2 / E2b | C5+, C6 | 1.0 |
-| U5 | `gui/u5-library` | Save Full; Library window over `Store`; favorites (⌘D, `SolutionID`-based, D36) and `isolver://` links with `DeepLinkRouter`; registry parking (the Trees and Ranges folder lists moved to L3 / L4) | W1 / E7b | C4, C9, C11 | 0.6 |
+| U5 | `ui/u5` (**done 2026-12-08**, `ui_u5.md`) | Save Full; Library window over `Store` (incl. MC0b `"Made by an older version"` listing); favorites (⌘D, `SolutionID`-based, D36) and `isolver://` links with `DeepLinkRouter`; registry parking (the Trees and Ranges folder lists moved to L3 / L4) | W1 / E7b | C4, C9, C11 | 0.6 |
 
 **v0.2 total ≈ 17.4 cycles** (engine `6.25`, contracts `0.25`, layout `3.1`, UI `7.8`), up from 13.5 by
 E8b and E10b (0.5), the layout packages (3.1; they absorb the UX-2b migration, so they add about one cycle over
-it), UIHIDE (0.25), and the U size changes (+0.05). Done: the engine, W1, L1–L4, U7, and UIHIDE. **Remaining: U10,
-U8, U6, U9, U11, U15, U5** (ui_layout_plan.md §5). Engine
+it), UIHIDE (0.25), and the U size changes (+0.05). Done: the engine, W1, L1–L4, U7, UIHIDE, and U5. **Remaining: U10,
+U8, U6, U9, U11, U15** (ui_layout_plan.md §5). Engine
 follow-ups outside the package sizes: wave A's `summary/categories` and `Store` indexing of `spot_key` v2 /
 textures, the unscheduled streaming state writer for Full-save peak memory, and the open issues of
 v02_wave_b.md §7, v02_e10_integration.md §6 and v02_e8b_e10b.md §8.2.
