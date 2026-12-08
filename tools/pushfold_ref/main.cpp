@@ -210,6 +210,7 @@ ClassTables load_tables(const Args& a, int seats, TerminalModel model) {
     if (a.has("tables")) return load_equity_tables_from_dir(seats, model, a.get("tables"));
     gs::equity::EnsureOptions eo;
     eo.generate = a.has("generate");
+    eo.generate_threeway = eo.generate;  // the three-way and E2 tables only on request (mc2t.md §9)
     if (eo.generate) eo.log = [](const std::string& m) { std::fprintf(stderr, "tables: %s\n", m.c_str()); };
     return load_equity_tables(seats, model, eo);
   } catch (const std::exception& e) {

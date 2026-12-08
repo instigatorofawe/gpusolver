@@ -113,6 +113,7 @@ class BrowserModel {
   void set_grid(GridSelection g);
   void set_double_grid(bool on);  // U8: View ▸ Double Grid (⌥⌘G)
   void toggle_double_grid();
+  void cycle_grid();  // MC7: Actor -> seat 0..N-1 -> Actor
   void set_size_grouping(SizeGrouping g);
   // U15: Compare view action pair (engine action indices; -1 = auto top 2). Re-derives grid without querying.
   void set_compare_actions(int a, int b);

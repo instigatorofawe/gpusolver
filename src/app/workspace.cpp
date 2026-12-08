@@ -1,5 +1,7 @@
 #include "app/workspace.hpp"
 
+#include "app/preflop.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -94,10 +96,24 @@ const T* lookup(const std::array<std::pair<std::string_view, T>, N>& table, std:
   return nullptr;
 }
 
+// MC7: the seat of a VIEW column entry "view.grid.seat:<N>" (views.cpp, N > 2 seats), else nullopt.
+std::optional<int> grid_seat_of(std::string_view id) {
+  constexpr std::string_view kPrefix = "view.grid.seat:";
+  if (!id.starts_with(kPrefix) || id.size() == kPrefix.size() || id.size() > kPrefix.size() + 2)
+    return std::nullopt;
+  int n = 0;
+  for (const char c : id.substr(kPrefix.size())) {
+    if (c < '0' || c > '9') return std::nullopt;
+    n = n * 10 + (c - '0');
+  }
+  return n < 10 ? std::optional<int>(n) : std::nullopt;
+}
+
 }  // namespace
 
 bool is_window_command(std::string_view id) {
   if (id.starts_with("view.data:")) return true;  // L2: the data buttons (data_buttons), not catalog entries
+  if (grid_seat_of(id)) return true;  // MC7: the VIEW column's seat entries (disabled as View ▸ Grid Player)
   if (!find_command(id)) return false;
   return !(id.starts_with("app.") || id.starts_with("help.") || id == "file.new" || id == "file.open" ||
          id == kOpenRecentId || id == kTemplatesId || id == kLoadRangeId || id == "file.save_range_as" ||
@@ -476,7 +492,10 @@ bool Workspace::can(std::string_view id) const {
   if (id == "edit.undo") return !text_input_active_ && document_.undo_stack().can_undo();
   if (id == "edit.redo") return !text_input_active_ && document_.undo_stack().can_redo();
   // view.double_grid is gated on Feature::kDoubleGrid via Command::available() above (U8).
+  // view.grid.seat:<N> is MC7's N-seat VIEW column entry (also view.grid.actor / oop / ip).
   if (id.starts_with("view.tab.") || id.starts_with("view.mode.") || id == "view.double_grid" ||
+      id == "view.grid.actor" || id == "view.grid.oop" || id == "view.grid.ip" ||
+      (grid_seat_of(id) && *grid_seat_of(id) < seat_count()) ||
       id.starts_with("view.units") || id.starts_with("view.freq.") || id.starts_with("view.panel.") ||
       id.starts_with("view.cell.") || id == "view.folded_hands")
     return true;
@@ -521,6 +540,11 @@ bool Workspace::is_on(std::string_view id) const {
   if (id == "view.double_grid") return v.is_double_grid();
   if (id == "view.freq.combo") return browser_->appearance().frequency_mode == FrequencyMode::kCombo;
   if (id == "view.freq.real") return browser_->appearance().frequency_mode == FrequencyMode::kReal;
+  using K = GridSelection::Kind;
+  if (id == "view.grid.actor") return v.grid.kind != K::kSeat;
+  if (id == "view.grid.oop") return v.grid.kind == K::kSeat && v.grid.seat == 0;
+  if (id == "view.grid.ip") return v.grid.kind == K::kSeat && v.grid.seat == 1;
+  if (const auto seat = grid_seat_of(id)) return v.grid.kind == K::kSeat && v.grid.seat == *seat;
   if (id == "view.folded_hands") return settings_.data.show_folded_hands;
   const CellFill cf = browser_->appearance().effective_cell_fill();
   if (id == "view.cell.range_height") return cf == CellFill::kRangeHeight;
@@ -579,6 +603,12 @@ Outcome Workspace::perform(std::string_view id) {
   if (const Units* u = lookup(kUnitIds, id)) return browser_->set_units(*u), done();
   if (id == "view.units") return browser_->cycle_units(), done();
   if (id == "view.double_grid") return browser_->toggle_double_grid(), done();
+  using K = GridSelection::Kind;
+  if (id == "view.grid.actor") return browser_->set_grid({K::kActor, 0}), done();
+  if (id == "view.grid.oop") return browser_->set_grid({K::kSeat, 0}), done();
+  if (id == "view.grid.ip") return browser_->set_grid({K::kSeat, 1}), done();
+  if (const auto seat = grid_seat_of(id); seat && *seat < seat_count())
+    return browser_->set_grid({K::kSeat, *seat}), done();
   if (id == "view.freq.combo" || id == "view.freq.real") {
     GridAppearance a = browser_->appearance();
     a.frequency_mode = id == "view.freq.real" ? FrequencyMode::kReal : FrequencyMode::kCombo;
@@ -666,6 +696,17 @@ Outcome Workspace::take_action_key(int n) {
 
 std::string Workspace::job_engine_id() const {
   const SpotDocument& d = document_.doc();
+  // MC7: preflop-rooted spots run on a preflop engine, whatever the HU engine override says: --preflop-engine
+  // when given; else the document's engine when the registry lists it as a preflop engine for this spot (a
+  // push/fold document naming pushfold_exact, while it is still a game pushfold_exact solves), unless --engine
+  // forces a stub; else the default.
+  if (is_preflop_spot(d.spot_json)) {
+    if (!env_.preflop_engine_id.empty()) return env_.preflop_engine_id;
+    if (d.engine && !(env_.force_engine_id && is_stub_engine(env_.engine_id)) &&
+        engine_runs_spot(d.engine->engine_id, d.spot_json))
+      return d.engine->engine_id;
+    return default_preflop_engine(env_.engine_id);
+  }
   return d.engine && !env_.force_engine_id ? d.engine->engine_id : env_.engine_id;
 }
 
@@ -681,7 +722,44 @@ bool Workspace::supports_runouts() const {
   return browser_ && browser_->source() && browser_->source()->capabilities().runouts;
 }
 
+std::string Workspace::active_spot_json() const {
+  if (browse_mode_) {
+    std::string s = loader_.spot_json();
+    if (!s.empty()) return s;
+  }
+  return document_.doc().spot_json;
+}
+
+bool Workspace::preflop() const { return is_preflop_spot(active_spot_json()); }
+
+int Workspace::seat_count() const {
+  const int n = spot_seat_count(active_spot_json());
+  return n > 0 ? n : 2;
+}
+
+std::optional<gs::api::Capabilities> Workspace::capabilities() const {
+  if (const SolutionRef& s = browser_->source()) return s->capabilities();
+  return std::nullopt;
+}
+
 gs::api::EngineOptions Workspace::engine_options() const {
+  if (preflop()) {
+    // MC7: the preflop engines take their own options (mccfr.md §6): the document's block only, never the HU
+    // settings' backend / isomorphism keys, and no --backend override.
+    gs::api::EngineOptions fallback;
+    fallback.engine_json = "{}";
+    fallback.threads = settings_.engine_options().threads;
+    gs::api::EngineOptions o = document_.doc().engine_options(fallback);
+    o.perf = perf_;
+    if (env_.adjust_options) {
+      gs::api::EngineOptions a = o;
+      env_.adjust_options(a);
+      o.threads = a.threads;
+      o.perf = a.perf;
+    }
+    o.engine_id = job_engine_id();
+    return o;
+  }
   gs::api::EngineOptions o = document_.doc().engine_options(settings_.engine_options());
   o.perf = perf_;
   if (env_.adjust_options) env_.adjust_options(o);
@@ -690,8 +768,12 @@ gs::api::EngineOptions Workspace::engine_options() const {
 }
 
 gs::api::Targets Workspace::go_targets() const {
-  gs::api::Targets t = document_.doc().effective_targets(settings_.targets());
+  gs::api::Targets fallback = settings_.targets();
+  if (preflop()) fallback = gs::api::Targets{0, 0, 0, -1};  // nlhe_mccfr: no target metric (mccfr.md §7)
+  gs::api::Targets t = document_.doc().effective_targets(fallback);
   if (env_.adjust_targets) env_.adjust_targets(t);
+  if (preflop() && t.target_metric > 0 && primary_metric_display(job_engine_id()).exploitability)
+    t.target_metric = 0;  // never an HU exploitability target on a preflop engine
   return t;
 }
 
@@ -760,7 +842,8 @@ std::optional<gs::api::Estimate> Workspace::preflight_estimate(const std::string
                                                                const gs::api::EngineOptions& opts) const {
   if (env_.preflight_estimate) return env_.preflight_estimate(spot_json, opts);
   const std::string eng = job_engine_id();
-  if (eng.starts_with("hu_postflop_stub") || eng.starts_with("hu_postflop_fixtures")) return std::nullopt;
+  if (is_stub_engine(eng)) return std::nullopt;
+  if (preflop() && !engine_listed(eng)) return std::nullopt;  // no estimate before the engine is registered (MC6)
   const std::string key = estimate_cache_key(spot_json, opts);
   if (cached_est_ && cached_est_key_ == key) return *cached_est_;
   gs::api::EngineOptions eo = opts;
@@ -774,12 +857,22 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
     o.prompt = rebuild_prompt();
     return o;
   }
+  // The spot now needs another engine while the old engine's job is still saving: wait for the save (building
+  // on the old job would run the spot on the wrong engine).
+  if (job_->engine_id() != job_engine_id() && job_->saving()) {
+    Status st{Code::kBusy, "the solution is still being saved; Build again when the save has finished", ""};
+    set_status(st, "Build");
+    return done(st);
+  }
   const std::string& spot_json = document_.doc().spot_json;
   const gs::api::EngineOptions opts = engine_options();
-  // Validate spot fields before allocating or discarding a previous solve (gui.md §2.3).
+  // Validate spot fields before allocating or discarding a previous solve (gui.md §2.3). Preflop spots: the
+  // rule layer's diagnostics (MC7; preflop_diagnostics drops the HU engine's refusal).
   if (!spot_json.empty()) {
-    const gs::api::SpotCheck chk = gs::api::check_spot(spot_json);
-    for (const auto& d : chk.diagnostics) {
+    const bool pf = preflop();
+    const std::vector<gs::api::Diagnostic> diags =
+        pf ? preflop_diagnostics(spot_json) : gs::api::check_spot(spot_json).diagnostics;
+    for (const auto& d : diags) {
       if (d.severity >= 2) {
         Status st{Code::kInvalidArgument, d.message, d.pointer};
         set_status(st, "Build");
@@ -855,6 +948,12 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
   parked_solution_id_.clear();
   continued_from_.clear();
   sync_spot_from_solution_ = false;
+  // MC7: the spot's shape picks the engine; a document whose engine changed gets a new job (the old one, its
+  // arena and its Solution go; the browser keeps showing the old solution until the new build is Ready).
+  if (const std::string eng = job_engine_id(); job_->engine_id() != eng) {
+    job_->close();
+    job_ = std::make_unique<JobModel>(eng);
+  }
   Status st = job_->build(spot_json, opts);
   if (st.ok()) {
     built_spot_revision_ = document_.spot_revision();

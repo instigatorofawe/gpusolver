@@ -35,6 +35,7 @@ class App;
 class TreeTabController;  // S2 U3: Tab 1 (tree_tab.hpp)
 class TreeEditorController;     // U9: tree_editor_controller.hpp
 class RunoutsController;        // U10: runouts_controller.hpp
+class PreflopTabController;     // MC7: Tab 1 of a preflop document (preflop_tab.hpp)
 class NavController;            // S2 U4a: browser_nav.hpp
 class SolutionFilesController;  // S2 U4a: solution_files.hpp
 class NodeLockController;       // U11: node_lock_controller.hpp
@@ -111,7 +112,8 @@ class Document {
   FrameProbe& probe() { return probe_; }
   void start_autostart();  // Build, then Go when Ready (--measure / gate / CLI flags)
   void set_status(const std::string& message);
-  TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed
+  TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed and for preflop documents
+  PreflopTabController* preflop_tab() { return pf_.get(); }  // MC7; null for HU documents and once closed
   TreeEditorController* tree_editor() { return tree_editor_.get(); }  // U9; null once closed
   RunoutsController* runouts() { return runouts_.get(); }  // U10; null once closed
   void open_node_locking(std::vector<int> preselect = {});  // U11
@@ -225,6 +227,7 @@ class Document {
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
   std::unique_ptr<TreeEditorController> tree_editor_;  // U9: per-document Tree Editor window
   std::unique_ptr<RunoutsController> runouts_;         // U10: per-document Runouts window, Box #2, Strip, Picker colouring
+  std::unique_ptr<PreflopTabController> pf_;           // MC7: a preflop document's Tab 1 and spot selector (no tree_)
   // ---- S2 U4a: browser navigation (history, card picker, typing, busy rule) and the solution-file panels.
   std::unique_ptr<NavController> nav_;
   std::unique_ptr<SolutionFilesController> files_;

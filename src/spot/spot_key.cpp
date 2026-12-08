@@ -98,7 +98,16 @@ SpotKeyResult spot_key_of(const HuSpot& hu, const std::string& normalized_json) 
 }
 
 SpotKeyResult spot_key(const std::string& spot_json) {
-  const CheckResult chk = check(spot_json);
+  CheckResult chk = check(spot_json);
+  if (chk.preflop_rooted) {  // MC6: the normalized preflop spot hashed as is (spot.hpp check_preflop)
+    chk = check_preflop(spot_json);
+    SpotKeyResult out;
+    if (const api::Diagnostic* err = chk.first_error())
+      out.status = {chk.legacy ? api::Code::kFormat : api::Code::kInvalidArgument, err->message, err->pointer};
+    out.spot_key = chk.spot_key;
+    out.canonical_json = chk.normalized_json;
+    return out;
+  }
   if (const api::Diagnostic* err = chk.first_error()) {
     SpotKeyResult out;
     out.status = {chk.legacy ? api::Code::kFormat : api::Code::kInvalidArgument, err->message, err->pointer};

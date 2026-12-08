@@ -350,16 +350,23 @@ folds 43s after a BTN fold under true card removal and pushes it under the chart
 
 ## 10. Open questions for the user
 
+The user answered all four on 2026-12-07 (recorded by MC6):
+
 1. **Charts in the repo.** Commit the M1a charts as text/CSV under `docs/charts/pushfold/` (648 KB on disk, as done),
-   or keep them out of the repo and regenerate them on demand?
+   or keep them out of the repo and regenerate them on demand? **Decided: the charts stay committed.**
 2. **Grid.** 5-25 bb in 1 bb steps, no ante, equal stacks. Do you also want ante charts (0.125 bb, or a BB
-   ante) or unequal three-handed stacks for M1a?
+   ante) or unequal three-handed stacks for M1a? **Decided: equal stacks only for now** (no ante charts,
+   no unequal three-handed stacks).
 3. **Sampled NashConv for 4+ seats.** The fix round added a joint 95 % upper confidence bound (§12). It
    reaches V6's 1 mbb per seat at about 2^28 deals on a 3-seat profile (55 s on 4 cores of the loaded Mac);
    6 seats cost about 7 times as much per deal. Is that cost acceptable for V6 in MC6? Or should a tighter
    bound (variance reduction, or a bound for trees where a seat acts twice) be planned for MC6 or MC12b?
+   **Decided: accepted** (the 1 mbb V6 bound at about 2^28 deals per 3-seat check). Also decided: the three-way
+   and E2 tables are generated only by an explicit command (mc2t.md §9 question 2; done in MC6).
 4. **preflop_scope.md §9.1 #10** leaves open whether `tools/pushfold_ref` may build the portfolio at e5e558b in
-   a scratch clone. This package's instructions did so (§7). Should that be recorded as decided?
+   a scratch clone. This package's instructions did so (§7). Should that be recorded as decided? **Decided:
+   yes** (the portfolio is built and run in a scratch clone and never modified); preflop_scope.md §9.1 #10
+   records it.
 
 ## 11. Merge notes
 

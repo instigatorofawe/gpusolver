@@ -226,7 +226,7 @@ export component NavBar inherits Rectangle {
                 box-tip: "Acting seat's action frequencies with card removal against the hovered or pinned hand";
                 slot: 70;
             }
-            if ViewsBridge.show-runout-boxes && !root.compact: TopFreqBox {
+            if ViewsBridge.show-runout-boxes && ViewsBridge.runouts-shown && !root.compact: TopFreqBox {
                 horizontal-stretch: 10;
                 min-width: Size.control-h * 6;
                 max-height: row-h;

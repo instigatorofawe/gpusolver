@@ -423,6 +423,13 @@ class DirLock {
 
 }  // namespace
 
+std::string threeway_missing_message(const std::filesystem::path& path) {
+  return "equity table missing or different: " + path.string() +
+         " (the three-way and E2 tables are generated only on request: run `gs_equity_tables generate --tables "
+         "threeway --dir " + path.parent_path().string() +
+         "`, a few minutes on every core, or set GPUSOLVER_EQUITY_DIR to a directory holding them)";
+}
+
 std::filesystem::path ensure_table(TableKind kind, const EnsureOptions& opt) {
   const std::filesystem::path dir = opt.dir.empty() ? default_cache_dir() : opt.dir;
   const std::filesystem::path path = dir / table_file_name(kind);
@@ -438,11 +445,12 @@ std::filesystem::path ensure_table(TableKind kind, const EnsureOptions& opt) {
     return false;
   };
   if (verified(true)) return path;
+  const bool hu = kind == TableKind::kHuClass || kind == TableKind::kHuCombo;
+  if (!hu && !opt.generate_threeway) throw std::runtime_error(threeway_missing_message(path));
   if (!opt.generate) throw std::runtime_error("equity table missing or different: " + path.string());
 
   // One generation per table pair at a time: threads of this process wait on the mutex, other processes on
   // the lock file; whoever comes second finds the verified file and returns it.
-  const bool hu = kind == TableKind::kHuClass || kind == TableKind::kHuCombo;
   static std::mutex mu_hu, mu_threeway;
   std::lock_guard<std::mutex> guard(hu ? mu_hu : mu_threeway);
   std::filesystem::create_directories(dir);

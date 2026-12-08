@@ -31,6 +31,7 @@ struct LaunchOptions {
   std::vector<std::filesystem::path> files;  // documents to open (.ispot / .json / .isol)
   std::vector<std::string> urls;             // U5: isolver:// deep links on the command line
   std::string engine_id = "hu_postflop";
+  std::string preflop_engine_id;  // MC7 --preflop-engine: preflop documents' engine ("" = by --engine)
   std::optional<std::string> backend;  // overrides the document's engine options
   int32_t threads = 0;
   std::optional<gs::api::Performance> perf;  // --profile: overrides the document's performance profile
@@ -78,6 +79,7 @@ class App {
   Document* open_path(const std::filesystem::path& p);  // brings an existing window for the file forward
   Document* new_spot();                                 // the default document (first template, untitled)
   Document* new_from_template(size_t index);
+  Document* new_preflop(const std::string& preset_key);  // MC7: gs::app::preflop_presets()
   Document* edit_as_new(Document& from);  // File ▸ Edit Spot as New…
   Document* open_url(std::string_view url);           // U5: isolver://open or isolver://solve
   Document* open_favorite(size_t index);              // U5: Favorites ▸ <item>

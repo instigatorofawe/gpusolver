@@ -1,0 +1,77 @@
+// MC7: the state of a preflop document's setup tab and of the Browser's spot selector, one instance per
+// DocumentWindow (C++: apps/isolver/preflop_tab.cpp from the app core's PreflopTabModel and spot_selector.hpp).
+// The tab's text fields, choices and flags reuse TreeState's fields and callbacks (a preflop document's window
+// has no HU tree tab controller, so TreeState is the preflop tab's): this global carries only what is new.
+import { InfoRow } from "../types.slint";
+
+// One preset of the centre column ("6-max 100bb, rake-free", "Push / fold 10bb heads-up").
+export struct PreflopPresetRow {
+    title: string,
+    detail: string,      // "6 seats · 100bb · open 2.5bb"
+    group: string,       // "Cash", "Push / fold": a header row when it changes
+}
+
+// One seat chip of the spot selector (gs::app::SeatChip).
+export struct PreflopSeatChip {
+    position: string,    // "UTG"
+    stack: string,       // "97.5bb"
+    action: string,      // "Raise 2.5", "Fold", "" = none yet
+    state: int,          // 0 waiting, 1 to act, 2 acted, 3 folded, 4 all-in
+    selected: bool,      // the grid shows this seat
+    tip: string,
+}
+
+// One row of the Spots list: a group header (`header`) or a spot.
+export struct PreflopSpotRow {
+    title: string,
+    header: bool,
+    current: bool,       // the shown node
+}
+
+export global PreflopState {
+    // ---- The setup tab.
+    in property <[PreflopPresetRow]> presets;
+    in property <int> preset-selected: -1;
+    in property <int> profile;               // 0 standard, 1 push / fold, 2 custom
+    in property <int> seats;                 // index: seats - 2
+    in property <int> rake;                  // 0 none, 1 50NL, 2 500NL, 3 custom
+    in property <int> mode;                  // 0 engine default, 1 Hogwild, 2 deterministic
+    in property <int> perf;                  // 0 balanced, 1 background, 2 max
+    in property <bool> open-limps;
+    in property <bool> seats-enabled: true;
+    in property <bool> game-enabled: true;   // false: the window's spot is not one the tab reads (profile, rake, limps off)
+    in property <[string]> profile-items;
+    in property <[string]> seat-items;
+    in property <[string]> rake-items;
+    in property <[string]> mode-items;
+    in property <string> seats-line;         // "UTG 100bb · HJ 100bb · ..."
+    in property <[string]> rule-lines;
+    in property <string> cap-line;
+    in property <string> custom-note;
+    in property <string> diag-text;
+    in property <bool> diag-error;
+    in property <string> engine-line;
+    in property <string> target-label;       // "Average positive regret (mbb/hand)"
+    in property <string> target-unit;        // "mbb/hand"
+    in property <string> metric-text;        // "Average positive regret 12.3 mbb/hand"
+    in property <string> metric-detail;      // "it 40 · 2.1 s · 1.2M traversals"
+    in property <string> trace-caption;
+    in property <[InfoRow]> tree-rows;
+    in property <[string]> capability-notes;
+
+    // ---- The Browser's spot selector.
+    in property <bool> active;               // a preflop solution is shown
+    in property <[PreflopSeatChip]> chips;
+    in property <string> pot-text;
+    in property <string> state-text;
+    in property <string> summary;
+    in property <string> badge-text;         // "≈ estimates (sampled)", "≈ abstracted" (caps)
+    in property <[PreflopSpotRow]> spots;
+    in property <bool> spots-open;
+    in property <string> spots-status;       // "Finding spots…", "38 spots", ""
+
+    callback preset-chosen(int);
+    callback seat-clicked(int /* chip */);
+    callback spots-toggled();
+    callback spot-chosen(int /* spots row */);
+}

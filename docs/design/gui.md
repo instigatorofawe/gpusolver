@@ -1038,6 +1038,11 @@ the library [GW S23].
 +----------------------------------------------------------------------------------------------------+
 ```
 
+**Deviation (MC7, 2026-12-08):** the first preflop browser does not open a Study window. It lives in the
+document window: a preflop spot's Tab 1 is "Preflop Setup and Calculations", and the SpotSelector (seat chips,
+Spots ▾) is a strip above the Browser tab's top row, over the same grid, data buttons, line and Range Explorer.
+A Study window can host the same strip later (docs/design/mc7.md §4, deviation 1; open question 1 there).
+
 ### 2.12 Interaction model: menus and shortcuts
 
 Menus follow Pio 3.12's task grouping [Pio S12] mapped onto the macOS menu bar. **Hidden until built (user
@@ -1204,6 +1209,9 @@ turns; Standard (every strategy, no regrets) has no Pio equivalent. No product n
 | Separate "Set strategy" and "Lock" tools; implicit rebuild on isomorphism conflict | Unified Node Locking window (`"lock": false` for unlocked edits, `"lock": true` for locked combos), explicit isomorphism conflict sheet with memory delta, data-driven `Stop on` selector (`Targets::target_seat`) (U11) | E10/E10b contract (`gui_contracts.md` §4.13), memory safety policy (§3.7), and multi-seat readiness |
 | Separate modal range-editor window with immediate swap and plain Top-X % slider | In-window modal sheet with staged Swap (undone inside the sheet and committed atomically on OK), `Replace`/`Add` toggle in `More presets…`, `From–To` percentile band option, pin-to-paint + per-combo right-click locks, and auto-scaled bracket-weight clipboard importer (U6) | Matches iSolver's sheet undo contract (D29), keeps Cancel non-destructive, and covers common third-party text formats cleanly |
 | Separate size-grouping dialogs and Compare glyph swap | Inline `Sizes: All \| Bucket \| Simple` strip above the action boxes, plain ASCII `Swap` button in the Compare bar, optional `Opacity` cell-fill mode, and direct PNG snapshot of the grid column for Grid Image export (U15, `ui_u15.md`) | Keeps grouping one click away beside the boxes it merges, avoids missing Unicode glyphs across fonts, and exports crisp HiDPI grid PNGs without a separate sizing dialog |
+
+Deviations from our own sketches (not from Pio) are recorded beside the sketch: the preflop browser in the
+document window instead of the Study window is noted under §2.11.
 
 **Verification checklist** (decision 1: settle each item from screenshots and videos available on the web, in
 W0, before U3/U4a/U4b freeze their visuals; record the source per item; each item keeps a setting so a wrong

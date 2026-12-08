@@ -16,6 +16,8 @@
 #include "spot/spot.hpp"
 #include "gsol/gsol.hpp"
 #include "gsol/hu_solution.hpp"
+#include "mccfr_engine/preflop_backend.hpp"
+#include "mccfr_engine/preflop_solution.hpp"
 #include "session/hu_backend.hpp"
 
 namespace gs::api {
@@ -26,11 +28,14 @@ session::BackendFactory backend_factory() {
   return [](const std::string& engine_id, Status& out) -> std::unique_ptr<session::SolveBackend> {
     out = {};
     if (engine_id == "hu_postflop") return std::make_unique<session::HuBackend>();
+    // MC6: the preflop engines (src/mccfr_engine).
+    if (engine_id == mccfr_engine::kNlheMccfrId) return mccfr_engine::make_mccfr_backend();
+    if (engine_id == mccfr_engine::kPushfoldExactId) return mccfr_engine::make_pushfold_backend();
     if (engine_id == "hu_postflop_stub") return stub::make_stub_backend();                 // tests
     if (engine_id == "hu_postflop_stub_warmup") return stub::make_stub_backend({8, true});  // tests
     if (engine_id == "hu_postflop_fixtures") return stub::make_stub_backend({15, false});  // dump_fixtures
-    // MC0 (docs/design/mccfr.md §9): the synthetic N-seat preflop engine; not listed by engines() (MC6 lists
-    // the real nlhe_mccfr). Tests and the GUI's preflop browser (MC7) use it; the fixtures id for dump_fixtures.
+    // MC0 (docs/design/mccfr.md §9): the synthetic N-seat preflop engine; not listed by engines() (the real
+    // nlhe_mccfr is, MC6). Tests and the C7 fixtures use it; the fixtures id for dump_fixtures.
     if (engine_id == "nlhe_mccfr_stub") return stub::make_mccfr_stub_backend();
     if (engine_id == "nlhe_mccfr_fixtures") return stub::make_mccfr_stub_backend({15});
     out = {Code::kNotFound, "unknown engine id: " + engine_id, ""};
@@ -130,8 +135,13 @@ namespace {
 bool stub_file(const SolHeader& h) { return is_stub_file(h); }
 }  // namespace
 
+bool is_preflop_file(const SolHeader& h) {
+  return json_raw_value(h.header_json, "game") == std::string("\"") + mccfr_engine::kGameNlhePreflop + "\"";
+}
+
 std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out, bool browse_only) {
   out = {};
+  if (is_preflop_file(h)) return mccfr_engine::open_preflop_solution(h.file, out);  // MC6
   if (!stub_file(h)) {
     solfile::OpenOptions o;
     o.browse_only = browse_only;
@@ -151,6 +161,7 @@ std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& 
 }
 
 uint64_t open_bytes_estimate(const SolHeader& h, bool browse_only) {
+  if (is_preflop_file(h)) return mccfr_engine::preflop_open_bytes(h.file);
   if (!stub_file(h)) return solfile::estimate_open_bytes(solfile::read_info(h.file), browse_only);
   Status st;
   auto b = open_backend(h, st);
@@ -168,7 +179,8 @@ EngineInfoVec engines() noexcept {
     e.caps.node_locking = true;
     e.metrics.push_back({"gain_pct_seat0", "Best-response gain seat 0", "% pot", true});
     e.metrics.push_back({"gain_pct_seat1", "Best-response gain seat 1", "% pot", true});
-    return {e};
+    // MC6: the registry table (mccfr.md §7): the heads-up postflop engine, then the preflop engines.
+    return {e, mccfr_engine::nlhe_mccfr_info(), mccfr_engine::pushfold_exact_info()};
   } catch (...) {
     return {};
   }
@@ -177,6 +189,8 @@ EngineInfoVec engines() noexcept {
 Estimate estimate(const std::string& spot_json, const EngineOptions& o) noexcept {
   Estimate est;
   try {
+    if (o.engine_id == mccfr_engine::kNlheMccfrId || o.engine_id == mccfr_engine::kPushfoldExactId)
+      return mccfr_engine::estimate(spot_json, o);
     return spot::estimate(spot_json, o);
   } catch (const std::bad_alloc&) {
     est.status = {Code::kOutOfMemory, "out of memory", ""};

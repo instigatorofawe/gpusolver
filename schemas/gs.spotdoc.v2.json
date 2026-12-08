@@ -62,7 +62,7 @@
           "type": "integer",
           "minimum": 0,
           "default": 0,
-          "description": "0 = none"
+          "description": "0 = none; in the engine's iterations: hu_postflop solver iterations; nlhe_mccfr rounds (one round = traversals_per_iteration MCCFR iterations, each one traversal per seat; mccfr.md section 4); pushfold_exact DCFR iterations"
         },
         "max_seconds": {
           "type": "number",

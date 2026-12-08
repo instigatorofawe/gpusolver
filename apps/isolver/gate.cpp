@@ -32,6 +32,7 @@
 #include "gate_u10.hpp"  // U10
 #include "gate_u11.hpp"  // U11
 #include "gate_u15.hpp"  // U15
+#include "gate_mc7.hpp"  // MC7
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 
@@ -2677,6 +2678,9 @@ void Gate::build_steps() {
   add_u11_steps(h);
   // ---- U15: browser extras (EQR, Compare, Strategy+React, real freq, fills, grouping, exports, cache, line memory).
   add_u15_steps(h);
+  // MC7: the preflop setup tab and spot selector (gate_mc7.cpp), last: its window takes and gives back the
+  // key window, which the macOS app-window menu steps above depend on.
+  add_mc7_steps(h);
 }
 
 }  // namespace

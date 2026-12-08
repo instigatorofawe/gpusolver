@@ -19,6 +19,7 @@ import { PlatformInfo } from "@shell-platform/platform_info.slint";
 import { TabStrip } from "chrome/tab_strip.slint";
 import { StatusBar } from "chrome/status_bar.slint";
 import { TreeTab } from "tree_tab.slint";
+import { PreflopTab } from "preflop_tab.slint";  // MC7
 import { BrowserTab } from "browser_tab.slint";
 import { LineBoxData } from "components/line_view.slint";
 import { SaveSolutionSheet } from "files/solution_panels.slint";  // S2 U4a
@@ -67,6 +68,7 @@ export component DocumentWindow inherits Window {
     callback tab-geometry(int, length, length, length, length);  // where each tab is (the gate's clicks)
 
     // ---- Document and job state.
+    in property <bool> preflop;               // MC7: a preflop document (Tab 1 is the preflop setup tab)
     in property <int> tab: 0;                 // gs::app::Tab: 0 tree building, 1 browser (the panes below)
     in property <bool> browse-mode;
     in property <bool> stale;                 // setup edited since the build: Go disabled until Build
@@ -95,7 +97,7 @@ export component DocumentWindow inherits Window {
     in property <string> board-text;          // the spot's board (the gate's tree-tab check)
     in property <[InfoRow]> stats-rows;
     in property <SparkData> calc-spark;       // the calculation column's trend line
-    out property <float> calc-spark-aspect: tree.spark-aspect;
+    out property <float> calc-spark-aspect: preflop ? pf.spark-aspect : tree.spark-aspect;
     out property <[float]> tree-probe: tree.probe;  // S2 U3: Tab 1 geometry for the gate (tree_tab.slint)
 
     // ---- Browser tab (S0's SpotWindow inputs).
@@ -142,7 +144,7 @@ export component DocumentWindow inherits Window {
 
     public function focus-node-field() { browser.focus-node-field(); }
     public function focus-browser() { browser.focus-browser(); }
-    public function focus-tree-tab() { tree.focus-tab(); }  // S2 U3
+    public function focus-tree-tab() { if (preflop) { pf.focus-tab(); } else { tree.focus-tab(); } }  // S2 U3, MC7
 
     // ---- Geometry for the gate's pointer events (window coordinates).
     out property <length> grid-x: browser.grid-x;
@@ -411,7 +413,7 @@ export component DocumentWindow inherits Window {
             vertical-stretch: 1;
             tree := TreeTab {
                 x: 0; y: 0; width: parent.width; height: parent.height;
-                visible: tab == 0;
+                visible: tab == 0 && !preflop;
                 browse-mode: root.browse-mode;
                 stats-rows: root.stats-rows;
                 spark: root.calc-spark;
@@ -419,6 +421,20 @@ export component DocumentWindow inherits Window {
                 can-go: root.can-go;
                 can-stop: root.can-stop;
                 can-edit-as-new: root.can-edit-as-new;
+                tip-build: root.tip-build;
+                tip-go: root.tip-go;
+                tip-stop: root.tip-stop;
+                command(id) => { root.command(id); }
+            }
+            pf := PreflopTab {
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                visible: tab == 0 && preflop;
+                browse-mode: root.browse-mode;
+                stats-rows: root.stats-rows;
+                spark: root.calc-spark;
+                can-build: root.can-build;
+                can-go: root.can-go;
+                can-stop: root.can-stop;
                 tip-build: root.tip-build;
                 tip-go: root.tip-go;
                 tip-stop: root.tip-stop;

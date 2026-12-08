@@ -64,6 +64,7 @@ TreeProbeRect tree_probe_rect(const TreeState& g, int slot, bool field = false);
 // The gate, e2e and perf runs turn the probes on before any window opens (TreeState.probes-on); in normal use
 // the tab's controls do not report their rectangles.
 void set_tree_probes_enabled(bool on);
+bool tree_probes_enabled();  // MC7: the preflop tab reports through the same probes
 
 class TreeTabController {
  public:

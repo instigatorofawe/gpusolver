@@ -159,11 +159,14 @@ std::string stacks_text(const gs::api::NodeHeader& h, const gs::api::SeatVec& se
 std::vector<LineBox> build_line(const gs::api::NodeHeaderVec& line, const LineOptions& o) {
   std::vector<LineBox> out;
   out.reserve(line.size());
+  // MC7: no Pio ids in a preflop-rooted or N-seat tree (node_paths.md §8).
+  const bool pio_ids = (o.seats.empty() || o.seats.size() == 2) &&
+                       (line.empty() || line.front().street != gs::api::Street::kPreflop);
   for (size_t i = 0; i < line.size(); ++i) {
     const auto& h = line[i];
     LineBox b;
     b.path = h.path;
-    b.pio_id = h.pio_id.empty() ? pio_node_id(h.path) : h.pio_id;
+    b.pio_id = !h.pio_id.empty() ? h.pio_id : pio_ids ? pio_node_id(h.path) : std::string();
     b.current = i + 1 == line.size();
     b.line_freq = h.line_freq;
     b.line_freq_text = format_line_freq(h.line_freq);
@@ -253,7 +256,9 @@ std::string rebranch_path(const gs::api::NodeHeaderVec& line, size_t box, int ac
 NodePanel build_node_panel(const gs::api::NodeView& n, const NumberFormat& f, NodeIdForm form) {
   NodePanel p;
   const auto& h = n.header;
-  p.node_id = form == NodeIdForm::kPio && !h.pio_id.empty() ? h.pio_id : display_node_id(h.path, form);
+  p.node_id = form == NodeIdForm::kPio && !h.pio_id.empty()
+                  ? h.pio_id
+                  : display_node_id(h.path, form, has_pio_ids(h.path, h.street, n.seats.size()));
   for (size_t i = 0; i < h.board.size(); ++i) p.board += (i ? " " : "") + card_name(h.board[i]);
   p.pot = f.amount(double(h.pot), double(h.pot));
   p.stacks = stacks_text(h, n.seats, f);

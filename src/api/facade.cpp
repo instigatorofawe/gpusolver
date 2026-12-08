@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "api/internal.hpp"
+#include "mccfr_engine/preflop_backend.hpp"
 #include "api/v02_queries.hpp"
 #include "gsol/hu_solution.hpp"
 #include "gsol/json.hpp"
@@ -270,7 +271,9 @@ Capabilities Solution::capabilities() const noexcept {
     std::lock_guard<std::mutex> lk(impl_->meta_mu);
     c = impl_->caps;
   }
-  c.runouts = true;  // E9: runouts() works over every backend (v02_queries.cpp)
+  // E9: runouts() works over every heads-up postflop backend (v02_queries.cpp). Preflop engines keep their own
+  // value: mccfr.md §7 lists runouts() as unsupported for them (mc7.md §8, merge note 10).
+  if (!c.preflop) c.runouts = true;
   if (impl_->spot_tree_outline) c.tree_editing = true;  // E8: HU solutions support tree edits
   return c;
 }
@@ -561,6 +564,19 @@ uint64_t Solution::memory_bytes() const noexcept {
 Solution* solution_open(const std::string& file, int32_t load_mode, Status& out) noexcept {
   out = {};
   try {
+    if (mccfr_engine::is_pfref_file(file)) {  // MC6: an exact push/fold reference opens like a solution
+      auto backend = mccfr_engine::open_pfref_solution(file, out);
+      if (!backend) return nullptr;
+      Solution* s = new Solution();
+      s->impl_->spot = backend->spot_json();
+      s->impl_->provenance = backend->provenance_json();
+      s->impl_->caps = backend->capabilities();
+      s->impl_->caps.resumable = false;
+      s->impl_->backend = std::move(backend);
+      s->impl_->queue.set_inline(true);
+      s->impl_->spot_tree_outline = false;
+      return s;
+    }
     detail::SolHeader h;
     out = detail::read_sol_header(file, h);
     if (!out.ok()) return nullptr;
@@ -572,7 +588,7 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     }
     auto backend = detail::open_backend(h, out, load_mode == kLoadBrowseOnly);
     if (!backend) return nullptr;
-    const bool use_spot_tree = !detail::is_stub_file(h);
+    const bool use_spot_tree = !detail::is_stub_file(h) && !detail::is_preflop_file(h);
     Solution* s = new Solution();
     s->impl_->spot = backend->spot_json();
     s->impl_->provenance = backend->provenance_json();

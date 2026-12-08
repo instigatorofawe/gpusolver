@@ -141,6 +141,19 @@ std::string standard_bytes(const StandardInput& in);
 // errors in the status.
 api::SaveResult save_standard(const std::string& file, const StandardInput& in);
 
+// ---- Generic container (MC6: gs.sol/2 files of other games, gsol_format.md §8)
+struct ContainerSection {
+  std::string name, codec, street;
+  std::string bytes;
+  bool required = true;
+};
+// The whole file: `header` (an object without "sections") gets the section table (64-byte aligned offsets) and is
+// written canonically, then the sections in order.
+std::string container_bytes(json::Value header, const std::vector<ContainerSection>& sections);
+// The same, written atomically like save_standard (`<file>.tmp-<solution_id>`, sync, rename). Never throws.
+api::SaveResult save_container(const std::string& file, const std::string& solution_id, const json::Value& header,
+                               const std::vector<ContainerSection>& sections);
+
 // Provenance object (gsol_format.md §3) from a final progress snapshot.
 std::string make_provenance(const api::Progress& p, const std::string& backend, const std::string& options_json,
                             uint32_t iterations);
@@ -159,9 +172,13 @@ struct FileInfo {
   uint64_t data_start = 0, file_size = 0;
   const SectionRef* find(const std::string& name) const;
 };
-// Reads and validates the preamble, header and section table (rules 1-3 of §5). Throws FormatError, or
-// std::runtime_error naming an I/O problem (the facade maps it to kIo).
+// Reads and validates the preamble, header and section table (rules 1-3 of §5) of a heads-up postflop file
+// (game "hu_postflop", 2 seats, its required sections). Throws FormatError, or std::runtime_error naming an I/O
+// problem (the facade maps it to kIo).
 FileInfo read_info(const std::string& path);
+// Rules 1-3 for any game (MC6): preamble, version, schema, the section table; a required section whose name
+// `known_required` does not accept is a FormatError (§5 rule 3). The caller checks `game` and its sections.
+FileInfo read_container(const std::string& path, const std::function<bool(const std::string&)>& known_required);
 std::string read_section(const FileInfo& f, const SectionRef& s);
 
 struct TreeRecord {

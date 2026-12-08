@@ -68,6 +68,9 @@ export component SetupField inherits VerticalLayout {
     in property <length> field-min-width: Size.control-h * 2;
     in property <length> field-width: 0;        // > 0: a fixed-width field (inline in a sentence)
     in property <bool> show-message: true;      // the error / warning text under the field
+    // MC7: false for the preflop tab's fields, whose indices are PreflopTabModel's: the window's other (hidden)
+    // tab shares TreeState, and its field probes must stay the HU tab's.
+    in property <bool> report-probe: true;
     out property <bool> focused: le.has-focus;
     // Geometry for the gate (absolute centre of the text box).
     out property <length> box-x: le.absolute-position.x + le.width / 2;
@@ -113,7 +116,7 @@ export component SetupField inherits VerticalLayout {
                     background: data.state == 3 ? Status.danger : data.state == 2 ? Status.warning : transparent;
                 }
             }
-            TreeProbeSlot { slot: index; field: true; }
+            if root.report-probe: TreeProbeSlot { slot: index; field: true; }
         }
         if inline-summary && show-summary: Caption {
             text: data.summary;

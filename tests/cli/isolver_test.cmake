@@ -1,7 +1,7 @@
 # isolver end-to-end tests (tests/cli/CMakeLists.txt): runs the built binary on the tiny river spot of the gs.sol
 # goldens. One case per ctest entry:
 #   cmake -DISOLVER=<exe> -DSOURCE_DIR=<repo> -DWORK_DIR=<dir> -DCASE=<case> [-DHAS_GPU_DEVICE=ON|OFF] -P isolver_test.cmake
-# Cases: usage, check_valid, check_invalid, solve_info, solve_raked, solve_spotdoc, pio, includes. Signals and
+# Cases: usage, check_valid, check_invalid, solve_info, solve_raked, solve_spotdoc, pio, preflop, includes. Signals and
 # the rescue save are shell scripts (isolver_sigint.sh, isolver_rescue.sh).
 cmake_minimum_required(VERSION 3.24)
 
@@ -155,6 +155,9 @@ elseif(CASE STREQUAL "solve_info")
   run(0 solve "${RIVER}" -o river.isol --backend cpu --threads 2 --max-iters 50 --target 0)
   expect_contains("${ERR}" "Finished: max iterations after 50 iterations" "solve summary")
   expect_contains("${ERR}" "Saved river.isol" "solve summary")
+  if(EXISTS "${W}/river.isol.autosave")  # postflop solves do not autosave
+    message(FATAL_ERROR "a postflop solve wrote an autosave")
+  endif()
   file(GLOB leftovers "${W}/*.tmp-*")
   if(leftovers)
     message(FATAL_ERROR "temporary files left: ${leftovers}")
@@ -366,6 +369,122 @@ elseif(CASE STREQUAL "pio")
   run(1 pio import missing.txt)
   run(2 pio import river.txt --tree-only)                    # --tree-only needs --base
   run(0 pio import river.txt --base "${RIVER}" --tree-only -o tree.json)
+
+elseif(CASE STREQUAL "preflop")
+  # MC6: a preflop-rooted spot solves on nlhe_mccfr by default (pushfold_exact with --engine), saves a gs.sol/2
+  # nlhe_preflop file, continues from a Full save, and charts from the file and from an exact .pfref. The
+  # equity tables come from the source tree (no generation: hu_combo is absent, so showdowns use the dealt
+  # board).
+  set(TABLES "${SOURCE_DIR}/tests/data/equity")
+  file(WRITE "${W}/hu10.json" [=[{"schema":"gs.spot/2","game":{"variant":"nlhe","chip_unit":1,"bb":100,"sb":50,"ante":{"mode":"none"}},"seats":[{"id":"BB","stack":1000},{"id":"SB","stack":1000}],"start":{"street":"preflop"},"tree":{"kind":"rules","preflop":[{"allow":["fold","allin"]}]}}]=])
+  set(EJ "{\"traversals_per_iteration\":4096,\"batch\":256,\"tables_dir\":\"${TABLES}\"}")
+  run(0 check hu10.json)
+  expect_contains("${OUT}" "engine nlhe_mccfr" "check picks the preflop engine")
+  run(2 solve hu10.json -o a.isol --engine-json "${EJ}")  # nlhe_mccfr needs a limit
+  run(0 solve hu10.json -o a.isol --engine-json "${EJ}" --max-iters 8 --save full)
+  expect_contains("${ERR}" "nlhe_mccfr" "solve log")
+  expect_contains("${ERR}" "nashconv_mbb" "solve summary")
+  # Preflop solves autosave by default (user decision 2026-12-08): a Full save at OUT.autosave, written at the
+  # end of the run at the latest; --no-autosave turns it off; pushfold_exact and postflop solves do not.
+  expect_contains("${ERR}" "Autosave: a.isol.autosave" "solve: default autosave")
+  if(NOT EXISTS "${W}/a.isol.autosave")
+    message(FATAL_ERROR "no default autosave a.isol.autosave")
+  endif()
+  run(0 info a.isol.autosave --json)
+  json_get(amode "${OUT}" header save_mode)
+  expect_eq("${amode}" "full" "autosave save mode")
+  run(0 solve hu10.json -o n.isol --engine-json "${EJ}" --max-iters 2 --no-autosave)
+  expect_not_contains("${ERR}" "Autosave" "solve --no-autosave")
+  if(EXISTS "${W}/n.isol.autosave")
+    message(FATAL_ERROR "--no-autosave wrote n.isol.autosave")
+  endif()
+  # A document's max_iterations counts rounds (traversals_per_iteration MCCFR iterations, one traversal per
+  # seat each), as --max-iters does (user decision 2026-12-08).
+  file(WRITE "${W}/hu10.ispot" "{\"schema\":\"gs.spotdoc/2\",\"spot\":")
+  file(READ "${W}/hu10.json" hu10)
+  file(APPEND "${W}/hu10.ispot" "${hu10},\"engine\":{\"engine_id\":\"nlhe_mccfr\",\"options\":${EJ}},\"targets\":{\"max_iterations\":3}}")
+  run(0 solve hu10.ispot -o r.isol)
+  run(0 info r.isol --json)
+  json_get(rounds "${OUT}" header provenance iterations)
+  expect_eq("${rounds}" "3" "document max_iterations: rounds")
+  json_get(mit "${OUT}" header provenance mccfr_iterations)
+  expect_eq("${mit}" "12288" "document max_iterations: 3 rounds of 4096 MCCFR iterations")
+  run(0 info a.isol --json)
+  json_get(game "${OUT}" header game)
+  if(NOT game STREQUAL "nlhe_preflop")
+    message(FATAL_ERROR "header game ${game}")
+  endif()
+  json_get(engine "${OUT}" header provenance engine)
+  if(NOT engine STREQUAL "nlhe_mccfr")
+    message(FATAL_ERROR "provenance engine ${engine}")
+  endif()
+  run(0 solve --continue a.isol -o b.isol --max-iters 12 --save preflop-only)
+  run(0 info b.isol --json)
+  json_get(it "${OUT}" header provenance iterations)
+  if(NOT it EQUAL 12)
+    message(FATAL_ERROR "continued to ${it} iterations, expected 12")
+  endif()
+  run(0 chart b.isol --path -)
+  expect_contains("${OUT}" "SB at -: All-in" "chart")
+  run(0 chart b.isol --format csv -o b.csv)
+  file(STRINGS "${W}/b.csv" rows)
+  list(LENGTH rows nrows)
+  if(NOT nrows EQUAL 3)  # header, SB all-in, BB call
+    message(FATAL_ERROR "chart csv: ${nrows} rows")
+  endif()
+  run(0 solve hu10.json -o p.isol --engine pushfold_exact --engine-json "{\"tables_dir\":\"${TABLES}\"}" --max-iters 300)
+  expect_contains("${ERR}" "pushfold_exact" "solve log")
+  expect_not_contains("${ERR}" "Autosave" "pushfold_exact does not autosave")
+  if(EXISTS "${W}/p.isol.autosave")
+    message(FATAL_ERROR "pushfold_exact wrote an autosave")
+  endif()
+  run(0 chart p.isol --format json)
+  json_get(pct "${OUT}" charts 0 range_pct)
+  if(pct LESS 57.5 OR pct GREATER 59.0)  # the exact SB shove at 10 bb: 58.28 %
+    message(FATAL_ERROR "pushfold_exact SB shove ${pct} %")
+  endif()
+  run(0 chart "${SOURCE_DIR}/tests/data/pushfold_ref/hu_10bb.pfref" --path -)
+  expect_contains("${OUT}" "58.28% of hands" "pfref chart")
+  run(1 chart missing.isol)
+  run(1 solve hu10.json -o x.isol --engine pushfold_exact --engine-json "{\"tables_dir\":\"${TABLES}\"}" --save full --max-iters 5)
+  # Continuing a Full save in another game is refused (gsol_format.md §8.5); the EVs of a sampled solve carry
+  # their standard errors.
+  run(1 solve --continue a.isol -o y.isol --max-iters 12 --engine-json "{\"terminal_model\":\"independent_classes\"}")
+  expect_contains("${ERR}" "continuing needs the same terminal_model" "resume in another game")
+  run(0 info a.isol)
+  expect_contains("${OUT}" "nashconv_mbb" "info metrics")
+  # Every shipped preflop example solves one round with its own engine options (tables from the source tree)
+  # and charts; the 6-max example has flop roots (the chart walk stops there).
+  foreach(ex 6max_100bb pushfold_6max_10bb hu_100bb_blueprint)
+    set(doc "${SOURCE_DIR}/schemas/examples/v2/${ex}.ispot")
+    run(0 check "${doc}")
+    run(0 solve "${doc}" -o ${ex}.isol --max-iters 1 --engine-json "{\"tables_dir\":\"${TABLES}\"}")
+    run(0 chart ${ex}.isol --format csv -o ${ex}.csv)
+    file(STRINGS "${W}/${ex}.csv" rows)
+    list(LENGTH rows nrows)
+    if(nrows LESS 3)
+      message(FATAL_ERROR "chart of ${ex}: ${nrows} rows")
+    endif()
+  endforeach()
+  run(0 info 6max_100bb.isol)
+  expect_contains("${OUT}" "sampled over" "info: sampled EVs with their errors")
+  run(0 chart 6max_100bb.isol --path R250 --format json)
+  json_get(pos "${OUT}" charts 0 position)
+  if(NOT pos STREQUAL "HJ")
+    message(FATAL_ERROR "chart at R250: position ${pos}, expected HJ")
+  endif()
+  # Engine options the engine refuses fail check as well as solve.
+  file(READ "${SOURCE_DIR}/schemas/examples/v2/6max_100bb.ispot" doc)
+  string(REPLACE "\"epoch_iterations\": 1048576" "\"epoch_iterations\": 1000000" doc "${doc}")
+  file(WRITE "${W}/bad_epoch.ispot" "${doc}")
+  run(1 check bad_epoch.ispot)
+  expect_contains("${OUT}${ERR}" "/engine/options" "check: engine options")
+  run(1 solve bad_epoch.ispot -o z.isol --max-iters 1)
+  # Ranges that cannot be dealt together (one deck): check and solve refuse them.
+  file(WRITE "${W}/aa3.json" [=[{"schema":"gs.spot/2","game":{"variant":"nlhe","chip_unit":1,"bb":100,"sb":50},"seats":[{"id":"SB","stack":1000,"range":"AA"},{"id":"BB","stack":1000,"range":"AA"},{"id":"BTN","stack":1000,"range":"AA"}],"start":{"street":"preflop"},"tree":{"kind":"rules","preflop":[{"allow":["fold","allin"]}]}}]=])
+  run(1 check aa3.json)
+  expect_contains("${OUT}${ERR}" "cannot be dealt together" "check: undealable ranges")
+  run(1 solve aa3.json -o z.isol --max-iters 1)
 
 elseif(CASE STREQUAL "includes")
   # isolver uses the public facade only: no engine headers from src/ (multiplatform.md §6).

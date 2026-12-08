@@ -678,7 +678,8 @@ struct Library::Impl {
     try {
       const json::Value* spot = doc.is_object() && str_or(doc, "schema") == "gs.spotdoc/2" ? member(doc, "spot") : &doc;
       if (spot && spot->is_object()) {
-        const spot::CheckResult r = spot::check(json::canonical(*spot));
+        spot::CheckResult r = spot::check(json::canonical(*spot));
+        if (r.preflop_rooted) r = spot::check_preflop(json::canonical(*spot));  // MC6: keyed like check_spot
         legacy = r.legacy;
         if (!r.first_error() && !r.spot_key.empty()) key = r.spot_key;
       }

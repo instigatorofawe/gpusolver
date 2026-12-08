@@ -210,6 +210,28 @@ struct SolveResult {
   std::vector<std::pair<int64_t, double>> trace;  // (iteration, NashConv bb) at each check
 };
 
+// The solver of solve(), one iteration at a time (MC6: the pushfold_exact engine's iterate()). The game and
+// the options (pool included) must outlive it; step() runs the same arithmetic as solve(), so N steps of one
+// equal solve() of N iterations bit for bit.
+class Solver {
+ public:
+  Solver(const ClassGame& game, const SolveOptions& opt);
+  void step(int64_t n);
+  int64_t iterations() const { return it_; }
+  std::vector<double> average() const;  // normalized rows; uniform where never reached
+  const std::vector<double>& current() const { return sigma_; }
+  // The full state (iterations, regrets, current strategy, average sums), for checkpoints.
+  const std::vector<double>& regrets() const { return regret_; }
+  const std::vector<double>& average_sums() const { return avg_; }
+  void set_state(int64_t iterations, std::vector<double> regret, std::vector<double> sigma, std::vector<double> avg);
+
+ private:
+  const ClassGame* g_;
+  SolveOptions opt_;
+  int64_t it_ = 0;
+  std::vector<double> sigma_, regret_, avg_, reach_, tcfv_, val_;
+};
+
 // Alternating-update vector CFR over the class game: per iteration, each seat in seat order computes its
 // counterfactual values against the current strategies of the others, updates its regrets (DCFR discounting
 // or CFR+ clamping) and its average (weighted by its own reach and t^gamma for DCFR, t for CFR+).
@@ -224,6 +246,9 @@ SolveResult solve(const ClassGame& game, const SolveOptions& opt = {});
 // (the stack, blind and ante amounts must come out as integers). Seat ids are the position names.
 rules::RulesSpot pushfold_spot(int seats, std::span<const double> stacks_bb, double ante_bb,
                                int64_t bb_chips = 100, double sb_bb = 0.5);
+// The gs.spot/2 text of a push/fold spot of pushfold_spot() (MC6: the spot the engines nlhe_mccfr and
+// pushfold_exact solve; compiles to the same tree). Only fold / all-in rules without `when` are written.
+std::string pushfold_spot_json(const rules::RulesSpot& spot);
 // compile() of the spot; throws std::invalid_argument with the diagnostics on failure.
 rules::PreflopTree compile_or_throw(const rules::RulesSpot& spot);
 

@@ -1,0 +1,99 @@
+// MC7: the toolkit side of a preflop document (docs/design/mc7.md): the "Preflop Setup and Calculations" tab
+// (ui/preflop_tab.slint) over the app core's PreflopTabModel, and the Browser's spot selector
+// (ui/preflop/spot_selector.slint) over gs::app::build_seat_strip / preflop_spot_list. One per DocumentWindow
+// of a preflop document, in place of the HU TreeTabController: it owns the window's TreeState (fields,
+// choices, flags, the job strip, the log) and PreflopState. UI thread only; the spot list is walked on a
+// helper thread (Solution::line blocks) and posted back.
+#pragma once
+
+#include <atomic>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include "app.h"
+#include "app/preflop_tab_model.hpp"
+#include "app/spot_selector.hpp"
+#include "menus.hpp"
+
+namespace isolver {
+
+class App;
+
+// TreeState.control-probes slots of the preflop tab and the spot selector (ui/preflop_tab.slint,
+// ui/preflop/spot_selector.slint); TreeTabController's slots stay below 300.
+namespace pf_slot {
+enum : int {
+  kBuild = 300, kGo = 301, kStop = 302, kPresetList = 303, kSeats = 304, kProfile = 305, kRake = 306,
+  kOpenLimps = 307, kMode = 308, kPerf = 309,
+  kPreset0 = 310,  // + preset row (< 40)
+  kRunDetails = 342,
+  kSpots = 390,    // Spots ▾
+  kChip0 = 400,    // + chip
+  kSpot0 = 440,    // + Spots row (< 60)
+};
+}  // namespace pf_slot
+
+class PreflopTabController {
+ public:
+  struct Host {
+    std::function<void(const std::string&)> status;
+    std::function<void(const std::string&)> event;
+    std::function<void(std::string_view)> command;  // a window command (view.data:…, view.tab.browser)
+    std::function<void()> changed;                  // the document changed here: title, menus, job view
+  };
+  PreflopTabController(App& app, gs::app::Workspace& ws, DocumentWindow& window, Host host);
+  ~PreflopTabController();
+  PreflopTabController(const PreflopTabController&) = delete;
+  PreflopTabController& operator=(const PreflopTabController&) = delete;
+
+  bool command(std::string_view id);  // first refusal: tree.build while a field is invalid
+  void refresh();                      // after any command or document change
+  void tick();                         // the window's poll timer
+  void apply_browser();                // a snapshot or view change: the seat strip
+  void detach();
+
+  gs::app::PreflopTabModel& model() { return *model_; }
+  const gs::app::SeatStrip& strip() const { return strip_; }
+  const std::vector<gs::app::SpotEntry>& spots() const { return spots_; }
+  bool spots_ready() const { return spots_for_ != nullptr && !walking_; }
+  void open_spots(bool open);
+  void choose_spot(size_t index);  // index into spots()
+  void click_seat(size_t chip);
+
+ private:
+  void bind();
+  void push();
+  void push_job();
+  void push_spots();
+  void start_walk();
+  void stop_walk();
+  void status(const std::string& s) { if (host_.status) host_.status(s); }
+  void event(const std::string& e) { if (host_.event) host_.event(e); }
+
+  App& app_;
+  gs::app::Workspace* ws_;
+  DocumentWindow& window_;
+  Host host_;
+  std::unique_ptr<gs::app::PreflopTabModel> model_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  std::shared_ptr<slint::VectorModel<TreeFieldData>> fields_;
+  std::shared_ptr<slint::VectorModel<TreeProbe>> control_probes_, field_probes_;
+  uint64_t pushed_ = ~uint64_t(0);
+  size_t doc_rev_ = ~size_t(0);
+  bool doc_edited_ = false;
+  int probe_epoch_ = 0;
+  std::string strip_key_;
+  gs::app::SeatStrip strip_;
+  // The spot list: walked once per solution (the tree's shape does not change while it solves).
+  std::vector<gs::app::SpotEntry> spots_;
+  const void* spots_for_ = nullptr;   // the solution the list belongs to
+  bool walking_ = false, spots_open_ = false;
+  std::shared_ptr<std::atomic<bool>> cancel_;
+  std::thread walker_;
+  std::string spots_shown_key_;
+};
+
+}  // namespace isolver

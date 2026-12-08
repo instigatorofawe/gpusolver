@@ -78,6 +78,7 @@ add_library(gpusolver_app STATIC
   src/app/browser_layout.cpp     # U8: Adaptive browser layouts and splitters
   src/app/node_lock.cpp src/app/compare_nodes.cpp  # U11
   src/app/node_cache.cpp src/app/size_group.cpp src/app/strategy_react.cpp  # U15
+  src/app/preflop.cpp src/app/preflop_tab_model.cpp src/app/spot_selector.cpp  # MC7: the preflop browser
   src/app/workspace.cpp)
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -116,6 +117,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_u8.cpp           # U8: Layouts and Double Grid
     tests/app/test_app_node_lock.cpp  # U11
     tests/app/test_app_u15.cpp  # U15
+    tests/app/test_app_preflop.cpp  # MC7
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
@@ -236,6 +238,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/gate_u7.cpp  # U7
   apps/isolver/node_lock_controller.cpp apps/isolver/compare_nodes_controller.cpp apps/isolver/gate_u11.cpp  # U11
   apps/isolver/gate_u15.cpp  # U15
+  apps/isolver/preflop_tab.cpp apps/isolver/gate_mc7.cpp  # MC7: the preflop browser
   apps/isolver/gate_e2e.cpp  # S2 integration: --e2e
   apps/isolver/gate_perf.cpp)  # S3b: --perf
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's

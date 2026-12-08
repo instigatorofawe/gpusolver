@@ -1,0 +1,329 @@
+// MC7: the "Preflop Setup and Calculations" tab of a preflop document (docs/design/mc7.md §2): the HU tree
+// tab's three-column workflow for an N-seat preflop game.
+//  * Left: the game (seats, stack depth, betting profile, raise sizes, rake, open limps), the spot in words
+//    (seats in action order, the rules tree line by line, the heads-up cap as a setting), then the button row
+//    Build tree / Go / Stop, the job's state strip and the primary metric in the engine's own unit.
+//  * Centre: presets (the default 6-max 100bb game, heads-up and 3-handed 100bb, push / fold depths).
+//  * Right: the calculation column, gated by the engine's capabilities: stop conditions (time, iterations,
+//    the primary metric's target in its unit), engine and mode, threads, profile, the tree's size, what the
+//    engine cannot do, the trace and the log.
+// Text fields, choices and flags go through TreeState (field index = gs::app::PreflopTabModel::FieldId); the
+// rest through PreflopState. Probe slots 300-349 (apps/isolver/preflop_tab.hpp pf_slot).
+import { ScrollView } from "std-widgets.slint";
+import { InfoRow, SparkData } from "types.slint";
+import {
+    Surface, Ink, Border, Accent, Status, Space, Radius, Stroke, Size, Type, Opacity,
+    Body, Caption, Emphasis, Title, Tone, ButtonVariant
+} from "tokens/tokens.slint";
+import { Sparkline } from "components/sparkline.slint";
+import { LogPane } from "log_pane.slint";
+import { TreeState } from "tree/tree_state.slint";
+import {
+    SetupField, FlagBox, ChoiceBox, LinkButton, TreeButton, SectionHeading, FieldLabel, SentenceText, Group,
+    TreeProbeSlot, JobStateStrip
+} from "tree/tree_widgets.slint";
+import { PreflopState, PreflopPresetRow } from "preflop/preflop_state.slint";
+
+component Column inherits Rectangle {
+    background: Surface.raised;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    border-radius: Radius.panel;
+    clip: true;
+}
+
+// A labelled combo box row ("Seats  [6 (6-max) ▾]").
+component ChoiceRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> id;
+    in property <int> value;
+    in property <[string]> items;
+    in property <bool> allowed: true;
+    in property <int> slot: -1;
+    spacing: Space.sm;
+    FieldLabel { text: root.label; width: Size.control-h * 4; }
+    Rectangle {
+        horizontal-stretch: 1;
+        min-height: Size.control-h;
+        ChoiceBox {
+            width: parent.width;
+            height: parent.height;
+            id: root.id;
+            value: root.value;
+            model: root.items;
+            enabled: TreeState.editable && root.allowed;
+        }
+        if root.slot >= 0: TreeProbeSlot { slot: root.slot; }
+    }
+}
+
+component PresetRowView inherits Rectangle {
+    in property <PreflopPresetRow> entry;
+    in property <int> index;
+    in property <bool> selected;
+    in property <bool> show-group;
+    min-height: Size.row-h;
+    VerticalLayout {
+        if root.show-group: Caption {
+            text: root.entry.group;
+            tone: Tone.muted;
+            vertical-alignment: bottom;
+            min-height: Size.row-h;
+        }
+        Rectangle {
+            border-radius: Radius.control;
+            background: root.selected ? Accent.base : area.has-hover && TreeState.editable ? Surface.control : transparent;
+            accessible-role: AccessibleRole.list-item;
+            accessible-label: root.entry.title;
+            accessible-item-selected: root.selected;
+            accessible-action-default => { PreflopState.preset-chosen(root.index); }
+            VerticalLayout {
+                padding-left: Space.md;
+                padding-right: Space.sm;
+                padding-top: Space.xxs;
+                padding-bottom: Space.xxs;
+                Body { text: root.entry.title; tone: root.selected ? Tone.on-accent : Tone.primary; overflow: elide; }
+                Caption { text: root.entry.detail; tone: root.selected ? Tone.on-accent : Tone.muted; overflow: elide; }
+            }
+            area := TouchArea {
+                enabled: TreeState.editable;
+                mouse-cursor: pointer;
+                clicked => { PreflopState.preset-chosen(root.index); }
+            }
+            if root.index < 40: TreeProbeSlot { slot: 310 + root.index; }
+        }
+    }
+}
+
+export component PreflopTab inherits Rectangle {
+    in property <bool> browse-mode;
+    in property <[InfoRow]> stats-rows;
+    in property <SparkData> spark;
+    out property <float> spark-aspect: spark-view.width / Math.max(Stroke.hairline, spark-view.height);
+    in property <bool> can-build;
+    in property <bool> can-go;
+    in property <bool> can-stop;
+    in property <string> tip-build;
+    in property <string> tip-go;
+    in property <string> tip-stop;
+    callback command(string);
+    background: Surface.base;
+
+    private property <bool> details-open;
+
+    HorizontalLayout {
+        padding: Space.md;
+        spacing: Space.md;
+        // ---- Left: the game and the spot in words; the button row and the metric line.
+        Column {
+            horizontal-stretch: 46;
+            min-width: Size.control-h * 16;
+            VerticalLayout {
+                padding: Space.md;
+                spacing: Space.sm;
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    SectionHeading { text: "Preflop game"; }
+                    Caption { text: PreflopState.seats-line; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: Space.sm;
+                        padding-right: Space.md;
+                        alignment: start;
+                        ChoiceRow { label: "Seats"; id: "pf.seats"; value: PreflopState.seats; items: PreflopState.seat-items; allowed: PreflopState.seats-enabled; slot: 304; }
+                        SetupField { report-probe: false; index: 0; label: "Stack (bb)"; label-width: Size.control-h * 4; placeholder: "100"; show-summary: false; }
+                        ChoiceRow { label: "Betting"; id: "pf.profile"; value: PreflopState.profile; items: PreflopState.profile-items; allowed: PreflopState.game-enabled; slot: 305; }
+                        if PreflopState.profile == 0: Group {
+                            title: "Raise sizes";
+                            SetupField { report-probe: false; index: 1; label: "Open"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 2; label: "SB open"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 3; label: "BB vs SB limp"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 4; label: "3-bet"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 5; label: "3-bet (blinds)"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 6; label: "4-bet"; label-width: Size.control-h * 5; show-summary: false; }
+                            Caption {
+                                text: "Sizes in big blinds (2.5bb) or as a multiple of the raise faced (3x). Facing a 4-bet: fold, call or all-in.";
+                                wrap: word-wrap;
+                            }
+                        }
+                        ChoiceRow { label: "Rake"; id: "pf.rake"; value: PreflopState.rake; items: PreflopState.rake-items; allowed: PreflopState.game-enabled; slot: 306; }
+                        FlagBox { id: "pf.open_limps"; value: PreflopState.open-limps; text: "Allow open limps"; allowed: PreflopState.game-enabled; slot: 307; }
+                        Caption { text: PreflopState.cap-line; wrap: word-wrap; }
+                        if PreflopState.custom-note != "": Caption { text: PreflopState.custom-note; tone: Tone.muted; wrap: word-wrap; }
+                        Rectangle { height: Space.xs; }
+                        SectionHeading { text: "Rules tree"; }
+                        for r in PreflopState.rule-lines: Caption { text: r; wrap: word-wrap; }
+                        if PreflopState.diag-text != "": Caption {
+                            text: PreflopState.diag-text;
+                            color: PreflopState.diag-error ? Status.danger : Status.warning;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: Space.sm;
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        TreeButton {
+                            text: "Build tree";
+                            variant: ButtonVariant.primary;
+                            enabled: can-build;
+                            tip: tip-build;
+                            slot: 300;
+                            horizontal-stretch: 1;
+                            clicked => { root.command("tree.build"); }
+                        }
+                        TreeButton {
+                            text: "Go";
+                            enabled: can-go;
+                            tip: tip-go;
+                            slot: 301;
+                            horizontal-stretch: 1;
+                            clicked => { root.command("solver.go"); }
+                        }
+                        TreeButton {
+                            text: "Stop";
+                            enabled: can-stop;
+                            tip: tip-stop;
+                            slot: 302;
+                            horizontal-stretch: 1;
+                            clicked => { root.command("solver.stop"); }
+                        }
+                    }
+                    if TreeState.blocked-text != "": Caption {
+                        text: TreeState.blocked-text;
+                        color: Status.danger;
+                        wrap: word-wrap;
+                    }
+                    JobStateStrip { phase: TreeState.job-phase; }
+                    Caption { text: TreeState.job-phase-text; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: Space.md;
+                        Title { text: PreflopState.metric-text; vertical-alignment: bottom; overflow: elide; }
+                        Caption { text: PreflopState.metric-detail; vertical-alignment: bottom; horizontal-stretch: 1; overflow: elide; }
+                    }
+                }
+            }
+        }
+        // ---- Centre: presets.
+        Column {
+            horizontal-stretch: 20;
+            min-width: Size.control-h * 9;
+            VerticalLayout {
+                padding: Space.md;
+                spacing: Space.sm;
+                SectionHeading { text: "Presets"; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Surface.sunken;
+                    border-width: Stroke.hairline;
+                    border-color: Border.field;
+                    ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+                        VerticalLayout {
+                            alignment: start;
+                            padding: Space.xxs;
+                            for p[i] in PreflopState.presets: PresetRowView {
+                                entry: p;
+                                index: i;
+                                selected: PreflopState.preset-selected == i;
+                                show-group: i == 0 || PreflopState.presets[i - 1].group != p.group;
+                            }
+                        }
+                    }
+                    TreeProbeSlot { slot: 303; }
+                }
+                Caption { text: "Click a preset to load its game (Undo takes it back). Push / fold presets use equal stacks."; wrap: word-wrap; }
+            }
+        }
+        // ---- Right: the calculation column.
+        Column {
+            horizontal-stretch: 28;
+            min-width: Size.control-h * 13;
+            VerticalLayout {
+                padding: Space.md;
+                spacing: Space.sm;
+                SectionHeading { text: "Stop conditions"; }
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    SentenceText { text: "Stop after"; }
+                    SetupField { report-probe: false; index: 7; label: ""; field-width: Size.control-h * 2 + Space.md; show-summary: false; placeholder: "none"; }
+                    SentenceText { text: "seconds"; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                SetupField { report-probe: false; index: 8; label: "Max iterations"; label-width: Size.control-h * 4; placeholder: "none"; show-summary: false; }
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    SentenceText { text: "Stop at"; }
+                    SetupField { report-probe: false; index: 9; label: ""; field-width: Size.control-h * 2 + Space.md; show-summary: false; placeholder: "none"; }
+                    SentenceText { text: PreflopState.target-unit; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Caption { text: PreflopState.target-label; tone: Tone.muted; wrap: word-wrap; }
+                Rectangle { height: Space.xs; }
+                SectionHeading { text: "Engine"; }
+                Caption { text: PreflopState.engine-line; wrap: word-wrap; }
+                ChoiceRow { label: "Mode"; id: "pf.mode"; value: PreflopState.mode; items: PreflopState.mode-items; slot: 308; }
+                SetupField { report-probe: false; index: 10; label: "Threads"; label-width: Size.control-h * 4; placeholder: "auto"; show-summary: false; }
+                ChoiceRow { label: "Profile"; id: "pf.perf"; value: PreflopState.perf; items: ["Balanced", "Background", "Max"]; slot: 309; }
+                for r in PreflopState.tree-rows: HorizontalLayout {
+                    spacing: Space.sm;
+                    Caption { text: r.label; width: Size.control-h * 4; }
+                    Caption { text: r.value; color: Ink.primary; horizontal-stretch: 1; wrap: word-wrap; }
+                }
+                for n in PreflopState.capability-notes: Caption { text: n; tone: Tone.muted; wrap: word-wrap; }
+                spark-view := Sparkline {
+                    height: Size.control-h * 3;
+                    background: Surface.sunken;
+                    tint: Accent.base;
+                    commands: spark.commands;
+                    view-width: spark.view-width;
+                    last-x: spark.last-x;
+                    last-y: spark.last-y;
+                    target-y: spark.target-y;
+                    description: spark.description;
+                    empty-text: "No trace yet";
+                }
+                Caption { text: PreflopState.trace-caption; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: start;
+                    LinkButton {
+                        text: (root.details-open ? "▾" : "▸") + " Run details";
+                        slot: 342;
+                        clicked => { root.details-open = !root.details-open; }
+                    }
+                }
+                if root.details-open: VerticalLayout {
+                    spacing: Space.xxs;
+                    for r in stats-rows: HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: r.label; width: Size.control-h * 4; }
+                        Caption { text: r.value; color: Ink.primary; wrap: word-wrap; horizontal-stretch: 1; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Space.xs;
+                    SectionHeading { text: "Log"; }
+                    Rectangle { horizontal-stretch: 1; }
+                    LinkButton { text: "Clear log"; clicked => { TreeState.clear-log(); } }
+                    LinkButton { text: "Copy"; tip: "Copy the whole log"; clicked => { TreeState.copy-log(); } }
+                }
+                LogPane {
+                    vertical-stretch: 1;
+                    min-height: Size.control-h * 5;
+                    title: "";
+                    lines: TreeState.log-lines;
+                    scroll-tick: TreeState.log-scroll-tick;
+                    copy-log => { TreeState.copy-log(); }
+                    copy-last => { TreeState.action("log.copy_last"); }
+                    clear-log => { TreeState.clear-log(); }
+                }
+            }
+        }
+    }
+    public function focus-tab() { tab-focus.focus(); }
+    tab-focus := FocusScope { x: 0; y: 0; width: Stroke.hairline; height: Stroke.hairline; }
+}

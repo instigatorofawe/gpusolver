@@ -302,4 +302,39 @@ HandIndexMap hand_index_map(const std::vector<Hole>& hands) {
   return m;
 }
 
+Dealable ranges_dealable(std::span<const std::array<float, kNumCombos>> weights, uint64_t budget) {
+  std::vector<std::vector<uint16_t>> support;
+  for (const auto& w : weights) {
+    std::vector<uint16_t> s;
+    for (int c = 0; c < kNumCombos; ++c)
+      if (w[size_t(c)] > 0.f) s.push_back(uint16_t(c));
+    if (s.empty()) return Dealable::kNo;
+    support.push_back(std::move(s));
+  }
+  // Smallest first; equal ranges next to each other, which take their combos in ascending order (any deal
+  // permutes into that order, so the search skips the permutations).
+  std::sort(support.begin(), support.end(),
+            [](const auto& a, const auto& b) { return a.size() != b.size() ? a.size() < b.size() : a < b; });
+  uint64_t steps = 0;
+  bool out_of_budget = false;
+  // Depth-first: seat i takes a combo disjoint from `used`; true when every seat from i on has one.
+  auto search = [&](auto& self, size_t i, CardMask used, size_t prev_pos) -> bool {
+    if (i == support.size()) return true;
+    const bool same = i > 0 && support[i] == support[i - 1];
+    for (size_t k = same ? prev_pos + 1 : 0; k < support[i].size(); ++k) {
+      if (++steps > budget) {
+        out_of_budget = true;
+        return false;
+      }
+      const CardMask m = combo_mask(support[i][k]);
+      if (overlaps(m, used)) continue;
+      if (self(self, i + 1, used | m, k)) return true;
+      if (out_of_budget) return false;
+    }
+    return false;
+  };
+  if (search(search, 0, CardMask(0), 0)) return Dealable::kYes;
+  return out_of_budget ? Dealable::kUnknown : Dealable::kNo;
+}
+
 }  // namespace gs

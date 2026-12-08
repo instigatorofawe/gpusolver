@@ -64,6 +64,6 @@
     }
   },
   "targets": {
-    "max_iterations": 10000000
+    "max_iterations": 610
   }
 }

@@ -719,6 +719,19 @@ void BrowserModel::set_double_grid(bool on) {
   set_view(v);
 }
 
+void BrowserModel::cycle_grid() {
+  using K = GridSelection::Kind;
+  const GridSelection g = view_.grid;
+  // Actor, then every seat of the node in seat order (MC7: N seats; two for HU postflop spots).
+  const int seats = snapshot_ && !snapshot_->node().seats.empty() ? int(snapshot_->node().seats.size()) : 2;
+  if (g.kind == K::kActor)
+    set_grid({K::kSeat, 0});
+  else if (g.kind == K::kSeat && g.seat + 1 < seats)
+    set_grid({K::kSeat, g.seat + 1});
+  else
+    set_grid({K::kActor, 0});
+}
+
 void BrowserModel::toggle_double_grid() { set_double_grid(!view_.is_double_grid()); }
 
 NumberFormat BrowserModel::number_format() const {
@@ -749,6 +762,10 @@ std::string BrowserModel::node_id(NodeIdForm form) const {
   if (snapshot_ && snapshot_->node().header.path == path() && form == NodeIdForm::kPio &&
       !snapshot_->node().header.pio_id.empty())
     return snapshot_->node().header.pio_id;
+  if (snapshot_) {
+    const auto& n = snapshot_->node();
+    return display_node_id(path(), form, has_pio_ids(path(), n.header.street, n.seats.size()));
+  }
   return display_node_id(path(), form);
 }
 

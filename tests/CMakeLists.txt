@@ -7,6 +7,7 @@ set(TEST_SOURCES
   test_ranges.cpp
   test_smoke.cpp
   test_solver_cpu.cpp
+  test_solver_pcs.cpp
   test_solver_ref.cpp
   test_rake.cpp
   test_terminal_eval.cpp
@@ -16,6 +17,7 @@ set(TEST_SOURCES
   test_tree_layout.cpp
   test_pio_tree.cpp
   test_hybrid_host.cpp
+  test_hybrid_pcs.cpp
   test_canon.cpp
   test_node_lock.cpp
   test_poker_core.cpp)
@@ -41,6 +43,7 @@ add_test(NAME gpusolver_tests COMMAND gpusolver_tests)
 if(GPUSOLVER_BUILD_API)
   add_subdirectory(api)
   add_subdirectory(cli)  # isolver (tools/isolver)
+  add_subdirectory(mccfr_engine)  # MC6: the nlhe_mccfr engine (docs/design/mc6.md)
 endif()
 
 add_subdirectory(mccfr_rules)  # MC3: the gs.spot/2 rule compiler (docs/design/mc3.md)
@@ -148,6 +151,7 @@ add_test(NAME gs_core_link_check COMMAND gs_core_link_check)
 
 # MCCFR core (docs/design/mc4.md): gs_mccfr_tests, gs_core_header_check_gs_mccfr.
 add_subdirectory(mccfr)
+add_subdirectory(mccfr_hu)  # MC15a: the HU postflop game adapter (gs_mccfr_hu)
 
 # MC2t: exact equity tables (docs/design/mc2t.md): gs_equity_tests, gs_equity_hu_regenerate,
 # gs_core_header_check_gs_equity (headers and sources include only gs_platform / gs_poker headers and their own).
@@ -172,3 +176,7 @@ foreach(_h IN LISTS _gs_rules_h_for_pf _gs_pushfold_h)
   string(APPEND _gs_pushfold_allowed "|${_h}")
 endforeach()
 gs_core_header_check(gs_pushfold gs_pushfold "${_gs_pushfold_allowed}" "${_gs_pushfold_h}" "${_gs_pushfold_src}" "")
+
+# MC9: the postflop card abstraction (docs/design/mc9.md): gs_abs_tests, gs_core_header_check_gs_abs, the
+# golden subset checks.
+add_subdirectory(abs)

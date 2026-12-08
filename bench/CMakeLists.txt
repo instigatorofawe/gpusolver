@@ -49,3 +49,34 @@ if(GPUSOLVER_BUILD_API)
       COMMAND mccfr_bench --game nlhe --seats 3 --threads 2 --round 1024 --seconds 0.2 --warmup 0)
   endif()
 endif()
+
+# MC15a A/B harness (docs/design/mc15a.md): full width vs public chance sampling vs ES on one HU postflop spot,
+# exploitability from the exact engine's best response.
+add_executable(pcs_es_ab pcs_es_ab.cpp)
+target_link_libraries(pcs_es_ab PRIVATE gs_mccfr_hu gpusolver_gpu gpusolver_options)  # gfw / gpcs: the GPU device
+if(GPUSOLVER_BUILD_TESTS)
+  add_test(NAME pcs_es_ab_smoke_pcs
+    COMMAND pcs_es_ab --ref ${PROJECT_SOURCE_DIR}/tests/data/pfs_ref/R2.pfsref --method pcs --river-cards 4
+            --threads 2 --max-iters 20 --seconds 5)
+  if(GPUSOLVER_HAS_GPU_DEVICE)  # MC15b: PCS on the hybrid
+    add_test(NAME pcs_es_ab_smoke_gpcs
+      COMMAND pcs_es_ab --ref ${PROJECT_SOURCE_DIR}/tests/data/pfs_ref/S3.pfsref --method gpcs --turn-cards 2
+              --river-cards 2 --threads 2 --max-iters 6 --seconds 30 --gpu-budget 1024)
+    set_tests_properties(pcs_es_ab_smoke_gpcs PROPERTIES SKIP_RETURN_CODE 77)  # no GPU on the machine
+  endif()
+  add_test(NAME pcs_es_ab_smoke_es
+    COMMAND pcs_es_ab --ref ${PROJECT_SOURCE_DIR}/tests/data/pfs_ref/S1.pfsref --method es --round 1024
+            --threads 2 --max-iters 4096 --seconds 5)
+endif()
+
+# MC15b: the multi-flop game (full width / PCS with the flop sampled / ES as the number of flops grows).
+add_executable(pcs_multiflop pcs_multiflop.cpp)
+target_link_libraries(pcs_multiflop PRIVATE gs_mccfr_hu gpusolver_gpu gpusolver_options)
+target_compile_definitions(pcs_multiflop PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if(GPUSOLVER_BUILD_TESTS)
+  add_test(NAME pcs_multiflop_smoke_pcs
+    COMMAND pcs_multiflop --flops 3 --method pcs --flop-cards 2 --turn-cards 2 --river-cards 2 --threads 2
+            --max-iters 4 --turn-bet "" --river-bet "")
+  add_test(NAME pcs_multiflop_smoke_es
+    COMMAND pcs_multiflop --flops 2 --method es --round 1024 --threads 2 --max-iters 2 --turn-bet "" --river-bet "")
+endif()

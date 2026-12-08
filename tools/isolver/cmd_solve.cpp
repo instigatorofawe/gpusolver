@@ -1,5 +1,8 @@
 // isolver solve: check -> estimate -> Job build -> go -> progress on stderr -> save (Standard .isol).
 //
+// MC6: preflop-rooted spots solve on nlhe_mccfr (the default for them) or pushfold_exact (--engine); the engine
+// options come from the .ispot's engine.options and --engine-json.
+//
 // SIGINT / SIGTERM ask the job to stop at the next batch boundary (Job::stop); the solve is then saved as
 // usual. A second signal, either of the two, ends the process at once without saving.
 //
@@ -16,6 +19,7 @@
 #include "cli.hpp"
 #include "engine_opts.hpp"
 #include "gpusolver/api/engine.hpp"
+#include "nlohmann/json.hpp"
 
 namespace isolver {
 
@@ -29,22 +33,37 @@ const char* const kHelp =
     "'-' reads stdin) and saves the solution. Progress goes to stderr. Ctrl-C stops at the next batch\n"
     "boundary and still saves; a second Ctrl-C (or SIGTERM) quits without saving.\n"
     "\n"
+    "A preflop-rooted spot (start.street \"preflop\", tree.kind \"rules\") solves on nlhe_mccfr unless\n"
+    "--engine names pushfold_exact (2-3 seats, push/fold trees: exact). For these engines an iteration\n"
+    "(--max-iters, the document's targets.max_iterations) is a round: traversals_per_iteration MCCFR\n"
+    "iterations, each one traversal per seat (nlhe_mccfr), or one DCFR iteration (pushfold_exact); --target\n"
+    "is in the engine's primary metric (mbb/hand), and a limit is required.\n"
+    "\n"
+    "Autosave: an nlhe_mccfr solve writes a Full save to OUT.isol.autosave every checkpoint_every_s seconds\n"
+    "(default 1800) and when the run ends; --continue resumes it after a crash. A checkpoint_file in the\n"
+    "engine options names another file; --no-autosave turns it off. pushfold_exact and postflop solves do\n"
+    "not autosave (Ctrl-C still saves).\n"
+    "\n"
     "Options:\n"
     "  -o, --output FILE     solution file to write (written atomically; its directory is checked before\n"
     "                        the build, and a save that still fails goes to the temporary directory)\n"
+    "  --engine ID           hu_postflop, nlhe_mccfr or pushfold_exact (default: from the spot)\n"
+    "  --engine-json JSON    engine options (a JSON object, or @FILE); its members replace the document's\n"
     "  --backend B           hybrid (default: GPU + CPU where the build has a GPU backend, otherwise the\n"
     "                        engine falls back to cpu and says so) or cpu\n"
     "  --target PCT          stop at this exploitability, % of the starting pot (default 0.3; '0.3%' works)\n"
-    "  --max-iters N         stop after N iterations (default: no limit)\n"
+    "  --max-iters N         stop after N iterations; rounds for nlhe_mccfr (default: no limit)\n"
     "  --max-seconds S       stop after S seconds of solving (default: no limit)\n"
     "  --threads N           worker threads (default 0 = all cores)\n"
     "  --perf P              background, balanced (default) or max: thread priority\n"
     "  --no-isomorphism      solve without suit isomorphism\n"
     "  --save MODE           standard (default) or full (also the solver state, so --continue can resume\n"
-    "                        it; much larger); no-rivers and no-turns are not available yet\n"
+    "                        it; much larger); preflop-only for the preflop engines; no-rivers and no-turns\n"
+    "                        are not available yet\n"
     "  --continue FILE       resume a Full save instead of solving a spot: the file's spot and isomorphism,\n"
     "                        the iteration count goes on (--max-iters counts from the start); --backend as\n"
     "                        for a spot (the same backend and GPU share continue bit for bit)\n"
+    "  --no-autosave         no autosave of a preflop solve (see above)\n"
     "  -q, --quiet           only errors and the backend fallback note\n"
     "  -v, --verbose         the engine's full log, including every exploitability measurement\n"
     "  -h, --help            show this help\n"
@@ -130,6 +149,8 @@ int cmd_solve(int argc, char** argv, int first) {
   using namespace gs::api;
   const Args a = parse_args("solve", argc, argv, first,
                             {{"output", true, "-o"},
+                             {"engine", true},
+                             {"engine-json", true},
                              {"backend", true},
                              {"target", true},
                              {"max-iters", true},
@@ -139,6 +160,7 @@ int cmd_solve(int argc, char** argv, int first) {
                              {"save", true},
                              {"continue", true},
                              {"no-isomorphism", false},
+                             {"no-autosave", false},
                              {"quiet", false, "-q"},
                              {"verbose", false, "-v"}});
   if (a.help) {
@@ -163,6 +185,9 @@ int cmd_solve(int argc, char** argv, int first) {
   std::optional<uint32_t> max_iters;
   std::optional<int32_t> threads;
   std::optional<Performance> perf;
+  std::optional<std::string> engine, engine_json;
+  if (const auto v = a.get("engine")) engine = *v;
+  if (const auto v = a.get("engine-json")) engine_json = v->rfind("@", 0) == 0 ? read_input(v->substr(1)) : *v;
   if (const auto v = a.get("target")) target = parse_number("solve", "target", *v, 0);
   if (const auto v = a.get("max-iters")) max_iters = parse_count("solve", "max-iters", *v);
   if (const auto v = a.get("max-seconds")) max_seconds = parse_number("solve", "max-seconds", *v, 0);
@@ -177,18 +202,49 @@ int cmd_solve(int argc, char** argv, int first) {
     const SolutionProbe pr = probe_solution(file);
     if (!pr.status.ok()) throw Failure(file + ": " + status_text(pr.status));
     if (!pr.resumable) throw Failure(file + ": not a Full save (save mode " + pr.save_mode + "); nothing to continue");
+    // The engine that wrote it (gs.sol/2 provenance.engine; a preflop solution names nlhe_mccfr).
+    const nlohmann::json header = nlohmann::json::parse(pr.header_json, nullptr, false);
+    if (header.is_object() && header.value("game", "") == "nlhe_preflop") {
+      s.engine_id = "nlhe_mccfr";
+      s.engine_given = true;
+    }
   } else {
     text = read_input(file);
     doc_errors = apply_spotdoc_defaults(text, s);
   }
+  if (engine) {
+    s.engine_id = *engine;
+    s.engine_given = true;
+  }
+  if (engine_json) s.engine_json = *engine_json;
+  if (target) s.target_given = true;
   if (backend) s.backend = *backend;
   if (a.flag("no-isomorphism")) s.isomorphism = false;
+  s.autosave_default = *out + ".autosave";  // used by nlhe_mccfr only (engine_options)
+  s.no_autosave = a.flag("no-autosave");
   if (target) s.targets.target_metric = *target;
   if (max_iters) s.targets.max_iterations = *max_iters;
   if (max_seconds) s.targets.max_seconds = *max_seconds;
   if (threads) s.threads = *threads;
   if (perf) s.perf = *perf;
+  if (!cont && !s.engine_given) {  // the engine follows the spot
+    const SpotCheck pre = check_spot(text);
+    if (pre.status.ok()) s.engine_id = default_engine_for(pre.normalized_json);
+  }
+  const bool preflop = s.engine_id == "nlhe_mccfr" || s.engine_id == "pushfold_exact";
+  if (preflop && !s.target_given) s.targets.target_metric = s.engine_id == "pushfold_exact" ? 1e-4 : 0;
+  if (s.engine_id == "nlhe_mccfr" && s.targets.target_metric == 0 && s.targets.max_iterations == 0 &&
+      s.targets.max_seconds == 0)
+    throw UsageError("solve", "nlhe_mccfr needs a limit: --max-iters (rounds), --max-seconds or --target (mbb/hand)");
   const EngineOptions eo = engine_options(s);
+  const std::string autosave = autosave_file(eo);
+  std::string primary = "exploitability_pct", primary_unit = "% pot";
+  for (const EngineInfo& e : engines())
+    if (e.id == s.engine_id) {
+      primary = e.primary_metric;
+      for (const MetricDef& m : e.metrics)
+        if (m.id == primary) primary_unit = m.unit;
+    }
 
   if (cont) {
     check_writable(*out);
@@ -240,7 +296,7 @@ int cmd_solve(int argc, char** argv, int first) {
     if (g_signals) throw Failure("interrupted while building; nothing to save");
   }
   if (p.state == JobState::kFailed) throw Failure("build failed: " + status_text(p.error));
-  if (s.backend == "hybrid" && p.backend != "hybrid")
+  if (!preflop && s.backend == "hybrid" && p.backend != "hybrid")
     print_note("note: the hybrid backend is not available here (see the log); solving on " + p.backend);
   {
     Solution* live = job.solution();
@@ -255,11 +311,18 @@ int cmd_solve(int argc, char** argv, int first) {
   st = job.go(s.targets);
   if (!st.ok()) throw Failure("go: " + status_text(st));
   if (!quiet) {
-    std::fprintf(stderr, "Solving: %s backend, %d threads, %s, target %g%% pot", p.backend.c_str(), int(p.threads),
-                 perf_name(s.perf), s.targets.target_metric);
+    if (preflop)
+      std::fprintf(stderr, "Solving: %s, %d threads, %s, target %s %g %s", s.engine_id.c_str(), int(p.threads),
+                   perf_name(s.perf), primary.c_str(), s.targets.target_metric, primary_unit.c_str());
+    else
+      std::fprintf(stderr, "Solving: %s backend, %d threads, %s, target %g%% pot", p.backend.c_str(),
+                   int(p.threads), perf_name(s.perf), s.targets.target_metric);
     if (s.targets.max_iterations > 0) std::fprintf(stderr, ", max %u iterations", s.targets.max_iterations);
     if (s.targets.max_seconds > 0) std::fprintf(stderr, ", max %g s", s.targets.max_seconds);
     std::fprintf(stderr, "\n");
+    if (!autosave.empty())
+      std::fprintf(stderr, "Autosave: %s (a Full save while running and at the end; --no-autosave turns it off)\n",
+                   autosave.c_str());
   }
   using Clock = std::chrono::steady_clock;
   auto last_line = Clock::now();
@@ -277,11 +340,14 @@ int cmd_solve(int argc, char** argv, int first) {
     // At most one progress line per second: when a new measurement arrived, or every 10 s without one.
     const auto now = Clock::now();
     const double since = std::chrono::duration<double>(now - last_line).count();
-    const Metric* pct = find_metric(p.metrics, "exploitability_pct");
+    const Metric* pct = find_metric(p.metrics, primary.c_str());
     const bool fresh = pct && pct->at_iteration != last_measured;
     if (!quiet && !verbose && p.iteration != last_it && since >= 1.0 && (fresh || since >= 10.0)) {
       const Metric* chips = find_metric(p.metrics, "exploitability_chips");
-      if (pct && chips)
+      if (pct && preflop)
+        std::fprintf(stderr, "%8.1f s  it %7u  %s %.4g %s (at it %u)  %.3g ms/it\n", p.elapsed_s, p.iteration,
+                     primary.c_str(), pct->value, primary_unit.c_str(), pct->at_iteration, p.ms_per_iteration);
+      else if (pct && chips)
         std::fprintf(stderr, "%8.1f s  it %7u  exploitability %.3f%% pot (%.3f chips, at it %u)  %.3g ms/it\n",
                      p.elapsed_s, p.iteration, pct->value, chips->value, pct->at_iteration, p.ms_per_iteration);
       else
@@ -310,7 +376,20 @@ int cmd_solve(int argc, char** argv, int first) {
                    p.stop_reason.empty() ? "user" : p.stop_reason.c_str(), p.iteration, p.elapsed_s);
       if (pct && chips)
         std::fprintf(stderr, "Exploitability: %.4f%% pot (%.4f chips)\n", pct->value, chips->value);
-      if (e0 && e1) std::fprintf(stderr, "EV: OOP %.4f, IP %.4f chips\n", e0->value, e1->value);
+      if (preflop) {
+        for (const Metric& m : p.metrics)
+          if (m.id == primary || m.id == "nashconv_mbb" || m.id == "avg_pos_regret_mbb")
+            std::fprintf(stderr, "%s: %.6g mbb/hand\n", m.id.c_str(), m.value);
+        // Exact where the engine has the exact evaluator (it reports nashconv_mbb), else sampled estimates.
+        const bool exact = find_metric(p.metrics, "nashconv_mbb") != nullptr;
+        std::fprintf(stderr,
+                     "EV (mbb/hand%s):", exact ? "" : ", sampled estimates; isolver info shows their errors");
+        for (const Metric& m : p.metrics)
+          if (m.id.rfind("ev_seat", 0) == 0) std::fprintf(stderr, " seat %s %.3f", m.id.c_str() + 7, m.value);
+        std::fprintf(stderr, "\n");
+      } else if (e0 && e1) {
+        std::fprintf(stderr, "EV: OOP %.4f, IP %.4f chips\n", e0->value, e1->value);
+      }
     }
   }
 

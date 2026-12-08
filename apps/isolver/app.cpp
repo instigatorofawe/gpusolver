@@ -12,6 +12,7 @@
 #include "app/features.hpp"
 #include "app/grid_model.hpp"
 #include "app/paths.hpp"
+#include "app/preflop.hpp"
 #include "app/solution_sheet.hpp"
 #include "document.hpp"
 #include "gpusolver/api/threads.hpp"
@@ -154,6 +155,7 @@ App::App(LaunchOptions o, fs::path executable)
   // window's Build and Go through the Workspace (WorkspaceEnv).
   model_.customize_env = [this](gs::app::WorkspaceEnv& e) {
     e.force_engine_id = true;  // --engine (default hu_postflop) runs every document
+    e.preflop_engine_id = opt_.preflop_engine_id;  // MC7: preflop spots (empty: default_preflop_engine)
     e.adjust_options = [this](gs::api::EngineOptions& eo) {
       if (opt_.threads > 0) eo.threads = opt_.threads;
       if (opt_.perf) eo.perf = *opt_.perf;
@@ -432,6 +434,12 @@ Document* App::new_from_template(size_t index) {
   return add_document(w);
 }
 
+Document* App::new_preflop(const std::string& key) {
+  const gs::app::PreflopPreset* p = gs::app::find_preflop_preset(key);
+  if (!p) return nullptr;
+  return add_document(model_.new_window(gs::app::preflop_document(p->setup)));
+}
+
 Document* App::edit_as_new(Document& from) {
   if (!from.workspace()) return nullptr;
   return add_document(model_.edit_as_new(*from.workspace()));
@@ -595,8 +603,8 @@ void App::document_closed(Document& d, gs::app::Workspace* ws) {
 
 bool App::is_app_command(std::string_view id) {
   return id.starts_with("app.") || id == "file.new" || id == "file.open" || id.starts_with("file.recent") ||
-         id.starts_with("file.template:") || id == "file.ranges_folder" || id == "fav.manage" ||
-         id.starts_with("fav.open:") || id == "window.library" || id == "help.shortcuts" ||
+         id.starts_with("file.template:") || id.starts_with("file.preflop:") || id == "file.ranges_folder" ||
+         id == "fav.manage" || id.starts_with("fav.open:") || id == "window.library" || id == "help.shortcuts" ||
          id == "help.numbers" || id.starts_with("window.doc:");
 }
 
@@ -629,6 +637,8 @@ void App::app_command(std::string_view id, Document* from) {
     if (i < items.size()) open_path(items[i].path);
   } else if (id.starts_with("file.template:")) {
     new_from_template(size_t(std::atoi(std::string(id.substr(14)).c_str())));
+  } else if (id.starts_with("file.preflop:")) {  // MC7: File ▸ New from Template ▸ Preflop: …
+    new_preflop(std::string(id.substr(13)));
   } else if (id == "file.ranges_folder") {
     const fs::path dir = library_folder(gs::app::LibraryFolder::kRanges);
     std::error_code ec;
@@ -680,6 +690,8 @@ void App::reload_library() {
 void App::refresh_dynamic_menus() {
   std::vector<DynamicItem> templates, recent, ranges, favorites, windows;
   for (size_t i = 0; i < templates_.size(); ++i) templates.push_back({"file.template:" + std::to_string(i), templates_[i].title});
+  for (const auto& p : gs::app::preflop_presets())  // MC7: the preflop presets (equal stacks)
+    templates.push_back({"file.preflop:" + p.key, "Preflop: " + p.title});
   const auto titles = model_.recent().titles();
   for (size_t i = 0; i < titles.size(); ++i)
     recent.push_back({"file.recent:" + std::to_string(i), titles[i]});

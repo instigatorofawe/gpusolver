@@ -6,7 +6,9 @@ docs/design/spot_v2.md, the addenda listed in docs/design/mc0.md; the user's dec
 core, MC3, the rule compiler, and MC4, the MCCFR core and the ES microbenchmark, are done: mc2.md, mc3.md,
 mc4.md, and §3.8 holds MC4's measurements; notes for MC6 from their merge are collected in §8; MC2t, the
 exact equity tables, is done: mc2t.md; MC5, the exact push/fold references, and with it M1a, is done:
-mc5.md). It merges
+mc5.md; MC15a, the PCS vs ES A/B of §9.1 item 13, is done: mc15a.md; MC15b, PCS on the GPU, the GPU A/B and
+the many-flop sweep, is done: mc15b.md; MC6, the MCCFR preflop backend, is done: mc6.md, with M1's validation
+in mc6.md §5). It merges
 five scout reports (algorithm, game definition and terminal values, postflop abstraction, validation,
 architecture), then one adversarial review (arithmetic redone, citations and codebase references checked, work packages re-sized). Where the
 scouts disagreed, the choice and the reason are stated in place, marked **Resolved:**. Every size in it
@@ -105,7 +107,7 @@ safe/nested re-solving, a GPU MCCFR trainer, Windows.
 | Decision | Consequence here |
 |---|---|
 | Preflop/MCCFR is the next engine after the GUI waves; this is scoping | No code; one design doc |
-| ES-MCCFR is the baseline; Pluribus-style linear/discounted weighting and negative-regret pruning; PCS where it fits the GPU; VR-MCCFR/ESCHER later | §3; PCS is deferred to an option (§3.9, MC15): it fits only the HU postflop on the GPU, and v1 trains on the CPU. **Deviation to confirm** (§9.1 item 13) |
+| ES-MCCFR is the baseline; Pluribus-style linear/discounted weighting and negative-regret pruning; PCS where it fits the GPU; VR-MCCFR/ESCHER later | §3; PCS is deferred to an option (§3.9, MC15): it fits only the HU postflop on the GPU, and v1 trains on the CPU. **Deviation to confirm** (§9.1 item 13). A/B measured in MC15a (mc15a.md): on exact HU postflop the vector engine (full width, then PCS) beats ES by two to three orders of magnitude (S2: 300× / 1,200× to 0.5% / 0.1% pot); ES stays for preflop and multiway |
 | Preflop cap: once 3+ players are in the pot preflop, only all-in or fold | §2.1 pins the semantics; only HU pots go postflop |
 | Lossless suit isomorphism first (Waugh indexer); 169 classes preflop; postflop via EQR, then bucketed blueprint, then depth-limited | §4.3, §5 |
 | Exact HU engine is the reference; portfolio push/fold and lookups; HRC/ICMIZER cross-checks | §6 |
@@ -454,6 +456,18 @@ all 18 hand indices take about 4.5 µs per iteration on one core, about 1.25 cor
 practice. Pluribus' blueprint took 8 days on 64 cores, about 12,400 core-hours (from memory, to verify).
 
 ### 3.9 Deferred
+
+*MC15a (2026-12-07, mc15a.md) built PCS on the CPU in the exact engine and measured it against ES and full width: PCS
+reaches 0.5% / 0.1% pot 300× / 1,200× sooner than ES on a turn spot and ES does not reach 0.5% on a flop spot
+within 15 minutes; full width beats PCS on every single-flop spot (1.3-5×; the best PCS samples only the top
+chance level). MC15b (2026-12-08, mc15b.md) put PCS on the GPU hybrid (CUDA, Metal) and measured it and a
+many-flop game: the GPU speeds every vector method up alike (S3: full width 4.6×, PCS 3.2-4.5×), GPU full width
+stays ahead of GPU PCS, and over K = 1-64 independent flops every vector method's time grows linearly in K
+with the same ranking (no crossover in compute, which in a game with nothing decided above the flops holds by
+construction; "flops sampled, full width below" is each flop's full-width solve in another order). Paging one
+flop at a time per draw costs 6.5× (CPU) to 13× (GPU) the resident runs (mc15b.md §4.3). Whether to sample the flops
+in the coupled blueprint is a hypothesis for MC11b to measure, as is the bucketed gather/scatter on the device
+(proposed to move into MC11b, mc15b.md §6).*
 
 Public chance sampling HU trainer on the GPU (Johanson, Bard, Lanctot, Gibson & Bowling 2012, "Efficient
 Nash Equilibrium Approximation through Monte Carlo Counterfactual Regret Minimization", AAMAS): sample a
@@ -881,7 +895,7 @@ abstractions are content-addressed `gs.abs/1` files; flop canonicalization (1,75
 | Exact HU subgame evaluation (T0-T3, "Solve exactly") | Yes, on the existing `hybrid` Metal/CUDA backends |
 | Equity tables (3-way tensor generator, combo HU table) | Yes, GEMM-friendly (§4.2) |
 | Abstraction k-means | Optional (k ≥ 10,000 or potential-aware EMD); CPU first |
-| HU public-chance-sampling trainer | v2 experiment (§3.9); reuses fold/showdown scans and the resident-shard design |
+| HU public-chance-sampling trainer | Measured on the CPU (MC15a) and on the GPU hybrid (MC15b, mc15b.md: a GPU PCS step 3.2-4.5× the CPU's on S3, no change of ranking; over up to 64 independent flops no crossover in compute, by construction); for the bucketed blueprint, flops sampled with full width below is a hypothesis for MC11b to measure |
 
 ## 8. Work packages, milestones, first workflow
 
@@ -897,13 +911,13 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | MC3 | Rule compiler → N-seat preflop public tree (ids, actors, commits, C4 tokens, terminal kinds, diagnostics, goldens) (done; mc3.md: library `gs_mccfr_rules`, rule 4b limited to limps and checks with open limps off (user decision 2026-12-07: the hybrid), push/fold goldens for 2-10 seats, the stub's tree from the compiler) | 1.0 | MC0, MC1 | lane |
 | MC4 | MCCFR core: ES over a `Game` interface, dense Arena store, epoch discounting, SWA + the preflop average pass (§3.5), Philox, Hogwild + deterministic mode, checkpoint state; Kuhn/Leduc; **ES visits/s microbenchmark** (pruning moved to MC10: it is postflop-only and gated by V7). Done (mc4.md): library `gs_mccfr`, measured rates in §3.8 | 1.25 | MC1 | lane |
 | MC5 | Exact references: `pushfold_exact` (2-3 seats, compat + exact), N-seat NashConv evaluator (exact 2/3-way, MC 4+), `tools/pushfold_ref` + `.pfref` fixtures | 0.75 | MC2t, MC3 | done (mc5.md) |
-| MC6 | Backend, registry table, gs.sol/2, autosave/resume, CLI (`--engine-json`, `chart`) | 1.25 | MC0, MC0b, MC3, MC4 | |
-| MC7 | GUI preflop browser (SpotSelector, seat selector, capability column, presets, app-core N-seat fixes), on the stub first | 1.25 | MC0, MC0b; after S2 | lane |
+| MC6 | Backend, registry table, gs.sol/2, autosave/resume, CLI (`--engine-json`, `chart`) (done; mc6.md: library `gpusolver_mccfr`, engines `nlhe_mccfr` and `pushfold_exact` behind gs::api, gs.sol/2 `nlhe_preflop`, `check_spot` keys preflop spots, `isolver solve` / `chart`, exact heads-up showdowns in expectation, V2 in CTest; review fix round mc6.md §10: V5 ES and V6 reduction / invariant gates in CTest) | 1.25 | MC0, MC0b, MC3, MC4 | done; **V6 at 9-10 seats pending** (the per-seat 1 mbb certification runs on the Linux box when it is idle, user decision 2026-12-08, mc6.md §5.3, §8) |
+| MC7 | GUI preflop browser (SpotSelector, seat selector, capability column, presets, app-core N-seat fixes), on the stub first (done: mc7.md) | 1.25 | MC0, MC0b; after S2 | lane |
 | MC8 | EQR leaf model; relaxed-cap (3-way) preflop ablation with EQR leaves | 0.75 | MC6 | |
-| MC9 | Abstraction pipeline + `gs.abs/1` | 1.5 | MC2 | after MC2 |
+| MC9 | Abstraction pipeline + `gs.abs/1` (on branch `mc/mc9-abstraction`, pending merge; mc9.md: library `gs_abs` with the lookup API for MC10, tool `gsabs`, format gsabs_format.md; exact integer features (river OCHS-8, turn / flop hand-strength histograms), deterministic k-means bitwise identical across thread counts, sampled Lloyd for turn and river; bring-up preset generated on the Mac in 88 s (3 threads; 3.5 min under heavy load) and 3.3 GB; review fix round done (mc9.md §11); the default preset (B = 1,000) is pending on the box. User decisions 2026-12-08 (mc9.md §8): 100 Lloyd updates and blocked-cluster value 0.5 kept for now; the whole ladder (b500 / default / b2000 / b5000) is built on the box; `default.golden` is committed once the default's settings are final) | 1.5 | MC2 | after MC2 |
 | MC10 | Postflop in the blueprint: per-root HU subtrees via `TreeConfig`/`ActionTree`, node × bucket index, turn/river dealing and bucket lookups in the traversal, negative-regret pruning (§3.4), bucket sections, NodeView expansion, tree-parity tests (V3 precondition) | 1.5 | MC6, MC9 | |
 | MC11 | HU bridge: projection, T1/T2/T3 harness, `isolver eval`, "Solve this spot…" | 1.0 | MC10 | |
-| MC11b | T0 bucket-tied vector-CFR mode in the exact engine | 1.0 | MC9 | with MC10 |
+| MC11b | T0 bucket-tied vector-CFR mode in the exact engine. User leaning (2026-12-08, §9.1 #13): the blueprint's heads-up postflop is trained this way, full width over MC9's buckets, with flop sampling only if memory forces it; MC11b measures both before the choice is final, and its bucket-ladder comparison also measures MC9's 100 Lloyd updates and blocked-cluster value 0.5 (mc9.md §8) | 1.0 | MC9 | with MC10 |
 | MC12a | LBR for HU blueprints (V7) | 0.5 | MC10 | with MC11 |
 | MC12b | AIVAT head-to-head, multiway LBR | 0.5 | MC12a | |
 | MC16 | 9/10-max scale-out and profiling | 0.75 | MC10 | |
@@ -911,7 +925,9 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | *MC13* | *Option: store / database seam (needs the GUI's E7b, not yet scheduled; not needed for the 6-max goal)* | 0.75 | MC6, E7b | |
 | *MC9g* | *Option: GPU k-means/features* | 0.75 | MC9 | |
 | *MC14* | *Option: 3-way postflop (user decision)* | 2.0-2.5 | MC10, MC8 evidence | |
-| *MC15* | *Option: HU PCS trainer on the GPU* | 1.5 | MC10, MC11b | |
+| MC15a | PCS vs ES A/B on exact HU postflop: PCS training mode in the CPU engine (`CpuSolverOptions::sampling`), `HuPostflopGame` (the engine's tree as an MCCFR game), `bench/pcs_es_ab`, measurements on S1-S3 (done 2026-12-07, review fixes 2026-12-08; mc15a.md: vector beats ES by 300-1,200× on S2, full width beats PCS; recommendation: vector HU postflop trainer, ES for preflop and multiway; for many-flop trees "flops sampled, full width below" is a hypothesis for MC11b / MC10 to measure) | 0.75 | MC4 | with M1a, MC0b |
+| MC15b | PCS on the GPU and the GPU A/B: sampled training on the hybrid (active lists of drawn device boards on the existing CUDA / Metal river kernels, per-board catch-up factors), `pcs_es_ab` GPU methods, `bench/pcs_multiflop` (K canonical flops below a chance root), measurements on S2-S3 (box CUDA, Mac Metal) and K = 1-64, paged K = 64 (done 2026-12-08, review fixes 2026-12-08; mc15b.md: GPU moves every vector method alike, full width stays ahead; across independent flops no crossover in compute, by construction; paging a flop per draw costs more than training it; all-flop lossless state 0.63-270 TiB; recommendation: GPU full width per flop; for the blueprint a bucketed vector trainer, sampling the flops with full width below as the hypothesis for MC11b to measure) | 1.0 | MC15a | with MC6, MC7 |
+| *MC15* | *Option; the lossless GPU PCS kernel is done (MC15b). Decided (user, 2026-12-08, §9.1 #13): it stays an option, folded into MC11b (the bucketed gather/scatter on the device and the flop-level draw)* | 0.5-1.0 (the remainder) | MC15b, MC11b | |
 
 **Milestones and their gates:**
 
@@ -919,7 +935,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 |---|---|---|---|
 | M0 foundations | MC0, MC1, MC2, MC4 microbench | bench/solve unchanged; measured ES visits/s replaces §3.8 estimates | ≈ 2 critical path |
 | M1a exact push/fold charts | MC2t, MC3 (push/fold), MC5; charts as text/CSV from `tools/pushfold_ref` (the `isolver chart` command and the `pushfold_exact` engine registration come with MC6) | V0, V1, V5 compat | ≈ 2.5 serial. **Status (2026-12-07): delivered on branch `mc/mc5-exact-refs`, pending the MC2t and MC5 merges.** Charts for heads-up and 3-handed (true card removal and the chart convention), 5-25 bb, no ante, are in `docs/charts/pushfold/`, with NashConv ≤ 1e-7 bb at every depth (after the MC5 fix round). V1 is reproduced exactly. V5 compat is within 0.044 pp of the portfolio. True card removal against the chart convention differs by up to 2.7 pp (mc5.md §6-7) |
-| M1 MCCFR push/fold 2-10 seats | MC4, MC6 (MC7 lands when S2 has merged; it does not gate M1) | V2, V5 ES, V6 | ≈ 3.25 critical path plus any wait for U7: MC0 → MC0b (with the gs.sol fold) → MC6 is 3.25 and MC0b cannot start before U7 merges; MC0 → MC3 → MC6, MC1 → MC4 → MC6 and MC1 → MC2 → MC2t → MC5 are each 3.0 |
+| M1 MCCFR push/fold 2-10 seats | MC4, MC6 (MC7 lands when S2 has merged; it does not gate M1) | V2, V5 ES, V6 | ≈ 3.25 critical path plus any wait for U7: MC0 → MC0b (with the gs.sol fold) → MC6 is 3.25 and MC0b cannot start before U7 merges; MC0 → MC3 → MC6, MC1 → MC4 → MC6 and MC1 → MC2 → MC2t → MC5 are each 3.0. **Status (2026-12-08): delivered on branch `mc/mc6-backend` (mc6.md §5) except V6's per-seat certification at 9-10 seats, which is pending (it waits for the Linux box); V6's reduction tests, seat-permutation and zero-sum invariants are CTest gates since the review fix round (mc6.md §5.4, §10).** V2 holds (heads-up 10 bb at 1e7: NashConv 1.5e-4 bb, \|value − v*\| 6e-5; 5-20 bb and ante alike; deterministic hashes equal at 1/4/12 threads and across a checkpoint). V5 ES holds in compat mode (≤ 2.8e-4 at 1e7 on every configuration); exact mode converges more slowly (0.7-3.4e-3 at 1e7, 3.8e-4 at 1e8 on 10/10/10). V6 (10 bb, true game, sampled evaluator): met at 6-max (every seat's gain bound ≤ 0.54 mbb at 2^31 deals; NashConv about 0.3 mbb in total); at 9 and 10 seats the strategies converge (plug-in NashConv after 1e9 iterations 4.7 and 7.5 mbb) but the per-seat 1 mbb bound is not certified at 2^26 deals, and the larger evaluations (about 2^31 deals, 10-25 h each on the Mac) wait for the Linux box (mc6.md §5.3, §8 #3) |
 | M2 100bb preflop, EQR leaves | MC8 (+ MC7 for browsing) | HU leaf preflop within 0.5 mbb of full width; 6-max gain_s ≤ 5 mbb; cap ablation reported → MC14 decision | +0.75 |
 | **M3 HU blueprint (validated heads-up)** | MC9, MC10, MC11, MC11b, MC12a | V3, V4, V7 | +5.5 (sum) |
 | M4 6-max blueprint | MC12b, MC17 | V8 | +1.0 |
@@ -1048,15 +1064,17 @@ mc4.md §7 (the details are there):
     folded-card removal on or off)? Which 6-max/full-ring preflop solutions do you trust for loose
     comparison? May `tools/pushfold_ref` build portfolio at e5e558b in a scratch clone?
     **Decided in part (user, 2026-12-07): the user will find some external references (simple preflop
-    solutions); none is available yet.** V5's chart comparisons wait for them; the portfolio question
-    stays open.
+    solutions); none is available yet.** V5's chart comparisons wait for them. **The portfolio question is
+    decided (user, 2026-12-07):** `tools/pushfold_ref` builds and runs the portfolio at e5e558b in a scratch
+    clone, which is never modified (mc5.md §7, §10).
 11. **Browser:** blueprint postflop by default with "≈" and "Solve exactly", or automatic exact
     re-solve? Which roots and flop subset to precompute? **Open (after M2).**
 12. **Schedule:** M1a (exact push/fold charts) first, as proposed? Preflop GUI after S2, in the document
     window or the Study scene (gui.md §2.11)? Nightly validation on GitHub Actions (CPU, 6 h limit) or
     the Linux box?
-    **Decided (user, 2026-12-07): the order as proposed, M1a (exact push/fold charts) first.** Where the
-    preflop GUI lives and where nightly validation runs are still open.
+    **Decided (user, 2026-12-07): the order as proposed, M1a (exact push/fold charts) first.** Where
+    nightly validation runs is still open. **Decided (user, 2026-12-08): the preflop browser stays in the
+    document window for now** (mc7.md §9 question 1; a Study window can host its strip later).
 13. **PCS on the GPU deferred:** you listed public chance sampling "where it fits the GPU path"; this
     plan trains on the CPU in v1 and keeps the HU PCS trainer as option MC15 (it does not extend to
     multiway joint hands). Accept, or pull MC15 into M3?
@@ -1064,6 +1082,31 @@ mc4.md §7 (the details are there):
     spots that have exact references (exploitability vs compute time, measured with the exact engine),
     in NLHE (MC15) and PLO (PL14). ES stays the engine for preflop and multiway; whether the HU postflop
     trainer is PCS is decided by that result. When the A/B runs is part of the full plan.
+    **Result (MC15a, 2026-12-07, mc15a.md):** criterion fixed in advance, PCS's best draw against ES's best
+    configuration on S2 (turn) and S3 (flop), 16 threads on the Linux box. PCS wins: S2 0.5% / 0.1% pot in
+    0.040 / 0.185 s against 12.2 / 222 s for ES (after the review's fix: PCS's river work had run in one task);
+    S3 0.5% / 0.1% in 28 / 164 s (turns sampled, every river) while ES reached 2.7% pot in 15 minutes; memory
+    no larger. Full width beats PCS (S3 0.1% in 128 s; S2 2.6× / 5.2×) and stays the exact solver.
+    Recommendation: HU postflop trains with the vector engine (full width per subgame), ES for preflop and
+    multiway; for many-flop trees with MC11b's buckets, sampling flops with full width below is a hypothesis
+    to measure there (larger draws beat smaller ones on both spots), not a result; joining a vector HU postflop to the ES preflop is
+    open (mc15a.md §7). MC15 is rescoped to the GPU kernel. **Open: accept the recommendation.**
+    **GPU leg (MC15b, 2026-12-08, mc15b.md):** PCS on the CUDA and Metal hybrids. On S3 (RTX 5070) GPU full
+    width reaches 0.5% / 0.1% pot in 3.76 / 27.9 s, the best GPU PCS in 6.8 / 32.3 s (CPU: 17 /
+    128 s and 28 / 164 s): the GPU speeds both up alike and full width stays the exact solver. Many flops
+    (a chance root over K canonical flops, K = 1-64, nothing decided above them): time to a target grows
+    linearly in K for every vector method, same ranking; no crossover in compute, which there holds by
+    construction (independent subgames). Full width's limit is memory (all K flops resident; all 1,755 flops
+    lossless would be 0.63-270 TiB); paging a flop per draw instead costs 6.5× (CPU) to 13× (GPU) the resident runs.
+    Recommendation: GPU full width per flop; for the blueprint's HU postflop a vector trainer over MC9's
+    buckets (on the GPU, in MC11b), ES for preflop and multiway; whether it should sample the flops with full
+    width below is a hypothesis for MC11b to measure on the coupled game. **Open: accept (mc15b.md §6).**
+    **Decided (user, 2026-12-08), as a leaning that MC11b makes final:** the heads-up postflop is trained full
+    width over MC9's buckets (MC11b's T0), with flop sampling only if memory forces it; MC11b measures both
+    before the choice is final. The GPU PCS kernel (MC15) stays an option, folded into MC11b. A PLO re-run
+    (PL14) and exposing PCS in the product are decided later, by measurement. Chance-sampled CFR and other
+    sampler comparisons for multiway are not pursued for now: three-handed preflop stays ES with an abstracted
+    postflop until the real use case can be measured (mc15a.md §7, mc15b.md §6).
 14. **Database seam (MC13)** moved to the options: it depends on the GUI's E7b, which is not scheduled.
     Agree? **Open.**
 15. **Who is restricted when a short all-in leaves two deep stacks** (MC0 review)? MC0 first restricted

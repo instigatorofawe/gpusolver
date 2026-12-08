@@ -244,6 +244,11 @@ README gives "40+ minutes" for its three-way generator (OMPEval per slot).
    explicit `gs_equity_tables generate`? The review recommends `generate = false` by default for the
    three-way and E2 tables in library calls, with an explicit `gs_equity_tables generate`; the default was
    left as it is until the user decides (a one-line change in `EnsureOptions`).
+   **Decided (user, 2026-12-07): explicit generation.** Library calls never generate the three-way and E2
+   tables silently: `EnsureOptions::generate_threeway` (default false) must be set as well, otherwise
+   `ensure_table` throws a message that names `gs_equity_tables generate --tables threeway` (done in MC6,
+   test `equity_ensure_table_cache`). `gs_equity_tables generate` and `pushfold_ref --generate` opt in; the
+   heads-up tables (seconds) may still be generated on first use.
 3. **Commit the combo table?** It is 3.5 MB (under the 5 MB limit) and CI regenerates it in seconds
    (`gs_equity_hu_regenerate`), so it is not committed. Commit it if a consumer needs it without generating.
 4. **Re-run the portfolio's generators?** The comparison used the portfolio's committed generator output at

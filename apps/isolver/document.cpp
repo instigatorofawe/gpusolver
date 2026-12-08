@@ -22,7 +22,9 @@
 #include "solution_files.hpp"  // S2 U4a
 #include "status_text.hpp"     // L1: the status bar
 #include "gpusolver/api/poker.hpp"
+#include "app/preflop.hpp"
 #include "platform.hpp"
+#include "preflop_tab.hpp"             // MC7
 #include "runouts_controller.hpp"      // U10
 #include "tree_editor_controller.hpp"  // U9
 #include "tree_tab.hpp"                // S2 U3
@@ -107,6 +109,27 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
   last_queries_sent_ = ws.browser().queries_sent();
   ws.browser().on_changed = [this] { apply_browser(); };
   bind_window();
+  // MC7: a preflop document (decided at open: its spot's shape) gets the preflop tab and the spot selector in
+  // place of the HU tree tab; both own the window's TreeState, so only one exists.
+  window_->set_preflop(ws.preflop());
+  if (ws.preflop()) {
+    pf_ = std::make_unique<PreflopTabController>(app_, ws, *window_, PreflopTabController::Host{
+        [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); },
+        [this](std::string_view id) { command(id); },
+        [this] {
+          if (!ws_ || closing_) return;
+          refresh_job_view();
+          apply_spot_summary();
+          update_title();
+        }});
+    const auto tabs = document_tabs();
+    for (size_t i = 0; i < tabs.size() && i < tabs_->row_count(); ++i)
+      if (tabs[i].tab == Tab::kTree) {
+        TabEntry e = *tabs_->row_data(i);
+        e.title = ss("Preflop Setup and Calculations");
+        tabs_->set_row_data(i, e);
+      }
+  } else
   tree_ = std::make_unique<TreeTabController>(app_, ws, *window_, TreeTabController::Host{
       [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); },
       [this](const std::string& l) { append_log(l); }, [this](std::string_view id) { command(id); },
@@ -530,6 +553,7 @@ void Document::set_dynamic_menus(const std::vector<DynamicItem>& templates,
   menus_.set_dynamic("sub:templates", templates);
   std::vector<DynamicItem> tree_templates;
   for (size_t i = 0; i < templates.size(); ++i) {
+    if (!templates[i].id.starts_with("file.template:")) continue;  // MC7: preflop presets have no HU tree
     DynamicItem d = templates[i];
     d.id = "tree.template:" + std::to_string(i);
     d.title = "Use Tree of " + templates[i].title;
@@ -562,6 +586,10 @@ void Document::command(std::string_view id) {
     set_status("Answer the open question first");
     return;
   }
+  if (pf_ && pf_->command(id)) {  // MC7: the preflop tab's blocked Build
+    if (ws_ && !closing_) pf_->refresh();
+    return;
+  }
   if (tree_ && tree_->command(id)) {  // S2 U3: Tab 1 takes its commands first
     if (ws_ && !closing_) {
       refresh_job_view();
@@ -587,6 +615,7 @@ void Document::command(std::string_view id) {
   apply_spot_summary();
   update_title();
   if (tree_) tree_->refresh();
+  if (pf_) pf_->refresh();
 }
 
 bool Document::shell_command(std::string_view id) {
@@ -1035,6 +1064,7 @@ void Document::close_confirmed() {
   if (runouts_) runouts_->detach();
   if (node_lock_) node_lock_->detach();
   if (compare_nodes_) compare_nodes_->detach();
+  if (pf_) pf_->detach();
   frame_at_close_ = current_frame();
   window_->hide();
   app_.document_closed(*this, w);  // the AppModel drops the Workspace; this object goes after the event
@@ -1162,6 +1192,7 @@ void Document::tick() {
     running_since_ = now;
   }
   if (tree_) tree_->tick();  // S2 U3: the estimate's debounce, the state strip
+  if (pf_) pf_->tick();      // MC7
   sync_status();
   settle_close();
   if (app_.options().measure_s > 0) measure_tick();
@@ -1255,6 +1286,7 @@ void Document::apply_view() {
     apply_browser_now();
   }
   views_.apply_state();  // S2 U4b: the VIEW column, panels, Refresh
+  if (pf_) pf_->apply_browser();  // MC7: the seat chips follow the grid's seat
   refresh_menus();
 }
 
@@ -1263,7 +1295,8 @@ void Document::refresh_job_view(bool update_menus) {
   auto& w = *window_;
   const gs::app::Workspace& ws = *ws_;
   const gs::app::JobModel& job = ws.job();
-  w.set_can_build(ws.can("tree.build") && (!tree_ || tree_->model().can_build()));
+  w.set_can_build(ws.can("tree.build") && (!tree_ || tree_->model().can_build()) &&
+                  (!pf_ || pf_->model().can_build()));
   w.set_can_go(ws.can("solver.go"));
   w.set_can_stop(ws.can("solver.stop"));
   w.set_can_edit_as_new(ws.browse_mode() && ws.can("file.edit_as_new"));
@@ -1302,7 +1335,9 @@ void Document::refresh_job_view(bool update_menus) {
   if (state == JobState::kFailed && !pr.error.message.empty()) state_text += ": " + pr.error.message;
   if (job.saving()) state_text += " (saving)";
   const auto st = job.stats();
-  w.set_readout_text(ss(solve_readout({state, job.status_line(), st.iteration, st.exploitability, st.elapsed,
+  // MC7: the engine's primary metric (exploitability for the HU engine, average positive regret for MCCFR).
+  const std::string metric_text = !st.exploitability.empty() ? st.exploitability : st.primary;
+  w.set_readout_text(ss(solve_readout({state, job.status_line(), st.iteration, metric_text, st.elapsed,
                                        pr.phase, job.saving()})));
   w.set_connection_text(ss(connection()));
   w.set_busy(state == JobState::kBuilding || state == JobState::kStopping || job.saving());
@@ -1367,10 +1402,13 @@ void Document::refresh_job_view(bool update_menus) {
         "Exploitability",
         s.exploitability + (s.exploitability_chips.empty() ? "" : "  (" + s.exploitability_chips + ")"));
   if (!s.gains.empty()) rows.emplace_back("Gains", s.gains);
-  rows.emplace_back(
-      "Target",
-      fmt(target, 2) + "% pot" +
-          (targets.max_iterations ? ", max " + std::to_string(targets.max_iterations) + " it" : ""));
+  if (s.exploitability.empty() && !s.primary.empty()) rows.emplace_back(s.primary_label, s.primary);
+  if (!s.samples.empty()) rows.emplace_back("Traversals", s.samples);
+  const gs::app::MetricDisplay md = gs::app::primary_metric_display(job.engine_id());
+  std::string tgt = target > 0 ? gs::app::format_metric(md, target) : std::string("none");
+  if (targets.max_iterations) tgt += ", max " + std::to_string(targets.max_iterations) + " it";
+  if (targets.max_seconds > 0) tgt += ", max " + fmt(targets.max_seconds, 0) + " s";
+  rows.emplace_back("Target", tgt);
   if (!s.elapsed.empty()) rows.emplace_back("Elapsed", s.elapsed);
   if (!s.it_per_s.empty()) rows.emplace_back("Speed", s.it_per_s);
   if (!s.eta.empty()) rows.emplace_back("ETA", s.eta);
@@ -1399,6 +1437,7 @@ std::string Document::connection() const {
   in.planned_threads = opts.threads > 0 ? opts.threads : int(std::thread::hardware_concurrency());
   const auto j = nlohmann::json::parse(opts.engine_json.empty() ? "{}" : opts.engine_json, nullptr, false);
   if (j.is_object() && j.contains("backend") && j["backend"].is_string()) in.planned_backend = j["backend"].get<std::string>();
+  if (pf_ && in.planned_backend.empty()) in.planned_backend = "cpu";  // MC7: MCCFR v1 trains on the CPU
   if (tree_)
     for (const auto& r : tree_->model().estimate().rows)
       if (r.label == "backend") in.estimate_backend = r.value;
@@ -1489,6 +1528,7 @@ void Document::apply_browser_now() {
   // The grid, NODE / VIEW, summary and combo detail: BrowserViews (S2 U4b).
   views_.apply_snapshot();
   if (runouts_) runouts_->sync_from_browser(false);
+  if (pf_) pf_->apply_browser();  // MC7: the spot selector's seat chips
   const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   probe_.note_update(ms);
   probe_.note_latency(s->latency_ms);

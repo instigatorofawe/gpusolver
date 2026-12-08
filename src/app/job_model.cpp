@@ -1,5 +1,7 @@
 #include "app/job_model.hpp"
 
+#include "app/preflop.hpp"
+
 #include <array>
 #include <cmath>
 #include <nlohmann/json.hpp>
@@ -270,7 +272,9 @@ std::string JobModel::status_line(const std::vector<std::string>& seat_labels) c
       break;
   }
   std::string s = "it " + std::to_string(p.iteration);
-  if (const auto pct = metric("exploitability_pct")) s += " | " + NumberFormat::fixed(*pct, 2) + "% pot";
+  // The engine's primary metric in its unit (MC7: "12.3 mbb/hand" for the MCCFR engines, "0.27% pot" HU).
+  const MetricDisplay md = primary_metric_display(engine_id_);
+  if (const auto v = metric(md.id)) s += " | " + format_metric(md, *v);
   const auto g0 = metric("gain_pct_seat0");
   const auto g1 = metric("gain_pct_seat1");
   if (g0 || g1) {
@@ -359,6 +363,13 @@ JobModel::Stats JobModel::stats(const std::vector<std::string>& seat_labels) con
   if (const auto pct = metric("exploitability_pct")) st.exploitability = NumberFormat::fixed(*pct, 2) + "% pot";
   if (const auto ch = metric("exploitability_chips")) st.exploitability_chips = NumberFormat::fixed(*ch, 3) + " chips";
   if (const auto at = metric_iteration("exploitability_pct")) st.measured_at = "@ it " + std::to_string(*at);
+  const MetricDisplay md = primary_metric_display(engine_id_);
+  st.primary_label = md.label;
+  if (const auto v = metric(md.id)) {
+    st.primary = format_metric(md, *v);
+    if (const auto at = metric_iteration(md.id)) st.measured_at = "@ it " + std::to_string(*at);
+  }
+  if (const auto v = metric("samples")) st.samples = NumberFormat::thousands(int64_t(*v));
   if (p.eta_s >= 0 && p.state == JobState::kRunning) st.eta = NumberFormat::seconds(p.eta_s);
   if (p.memory_bytes) st.memory = NumberFormat::bytes(p.memory_bytes);
   st.backend = p.backend;
