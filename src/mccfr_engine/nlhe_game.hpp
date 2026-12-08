@@ -44,6 +44,7 @@
 #include "gpusolver/mccfr/game.hpp"
 #include "gpusolver/mccfr/preflop_tree.hpp"
 #include "gpusolver/pushfold/pushfold.hpp"
+#include "gpusolver/range.hpp"
 #include "gpusolver/showdown.hpp"
 
 namespace gs::mccfr::nlhe {
@@ -94,7 +95,8 @@ class PreflopGame {
   using Deal = nlhe::Deal;
 
   // Throws std::invalid_argument for settings the game cannot play: a weights vector of the wrong size or an
-  // empty range, kIndependentClasses with more than 3 seats, with rake, or without the tables it needs.
+  // empty range, ranges that cannot be dealt together (or almost never: check_dealable), kIndependentClasses
+  // with more than 3 seats, with rake, or without the tables it needs.
   PreflopGame(const rules::PreflopTree& tree, GameSettings settings);
 
   int num_players() const { return n_; }
@@ -104,7 +106,11 @@ class PreflopGame {
   bool has_flop_roots() const { return tree_->counts().flop_roots > 0; }
   bool full_ranges() const { return full_; }
 
+  // Deals every seat and the board. Weighted ranges: throws std::runtime_error after kMaxDealTries card
+  // conflicts in a row (the constructor's checks make that practically impossible).
   void deal(RngStream& rng, Deal& d) const;
+  static constexpr uint64_t kTrialDeals = uint64_t(1) << 20;
+  static constexpr uint64_t kMaxDealTries = uint64_t(1) << 26;
   uint32_t infoset_class(uint32_t node, Deal& d) const { return d.cls[pub_.nodes[node].actor]; }
   uint32_t chance_child(uint32_t, Deal&) const { return 0; }
   // At a terminal: the seat's net chips. At a node where the seat has folded: minus what it put in.
@@ -117,6 +123,8 @@ class PreflopGame {
   const std::vector<Terminal>& terminals() const { return terminals_; }
 
  private:
+  bool try_holes(RngStream& rng, Deal& d, CardMask& used) const;
+  void check_dealable() const;
   void prepare_board(Deal& d) const;
   HandRank rank_of(Deal& d, int seat) const;
   double seat_net(const Terminal& t, int p, Deal& d) const;

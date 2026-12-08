@@ -3,6 +3,7 @@
 #include "spot/spot.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -13,6 +14,7 @@
 
 #include "gpusolver/action_tree.hpp"
 #include "gpusolver/mccfr/preflop_tree.hpp"
+#include "gpusolver/range.hpp"
 #include "spot/json.hpp"
 #include "spot/spot_key.hpp"
 
@@ -1231,24 +1233,42 @@ CheckResult check_preflop(const std::string& text) {
   n["game"]["rake"] = rake;
   n["seats"] = json::array();
   const json* seats = member(s, "seats");
+  std::vector<std::array<float, kNumCombos>> weights(size_t(r.seats()), Range::full().weights());
+  bool ranges_ok = true;
   for (int i = 0; i < r.seats(); ++i) {
     json e = {{"id", r.ids[size_t(i)]}, {"stack", r.stacks[size_t(i)]}};
     const json* sj = seats && seats->is_array() && size_t(i) < seats->size() ? &(*seats)[size_t(i)] : nullptr;
     if (const json* rg = sj ? member(*sj, "range") : nullptr; rg && !rg->is_null()) {
       if (!rg->is_string()) {
         c.err(base + "/seats/" + std::to_string(i) + "/range", "a range is a string");
+        ranges_ok = false;
       } else {
         try {
           const Range parsed = Range::parse(rg->get<std::string>());
           if (parsed.empty()) c.err(base + "/seats/" + std::to_string(i) + "/range", "the range is empty");
+          ranges_ok = ranges_ok && !parsed.empty();
+          weights[size_t(i)] = parsed.weights();
           const std::string t = parsed.to_string();
           if (t != Range::full().to_string()) e["range"] = t;
         } catch (const RangeParseError& ex) {
           c.err(base + "/seats/" + std::to_string(i) + "/range", ex.what());
+          ranges_ok = false;
         }
       }
     }
     n["seats"].push_back(std::move(e));
+  }
+  // Every seat is dealt from one deck (true card removal): the ranges must have a deal without a shared card.
+  if (ranges_ok) {
+    const Dealable dealable = ranges_dealable(weights);
+    if (dealable == Dealable::kNo)
+      c.err(base + "/seats",
+            "the seats' ranges cannot be dealt together: every choice of one hand per seat shares "
+            "a card");
+    else if (dealable == Dealable::kUnknown)
+      c.warn(base + "/seats",
+             "could not confirm that the seats' ranges can be dealt together (narrow, overlapping "
+             "ranges); the engine checks again when it builds");
   }
   n["start"] = {{"street", "preflop"}};
   json t;

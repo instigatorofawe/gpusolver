@@ -72,6 +72,7 @@ PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
       build_alias(w, a.combo, a.alias, a.prob);
       if (a.combo.empty()) throw std::invalid_argument("seat " + std::to_string(s) + " has an empty range");
     }
+    if (!full_) check_dealable();
   }
   if (settings_.model == TerminalModel::kIndependentClasses) {
     if (n > 3) throw std::invalid_argument("terminal_model independent_classes needs 2 or 3 seats");
@@ -155,6 +156,22 @@ PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
   pub_.validate(n);
 }
 
+bool PreflopGame::try_holes(RngStream& rng, Deal& d, CardMask& used) const {
+  used = 0;
+  bool ok = true;
+  for (int s = 0; s < n_ && ok; ++s) {
+    const Alias& a = alias_[size_t(s)];
+    const uint32_t i = rng.below(uint32_t(a.combo.size()));
+    const uint16_t c = rng.uniform() < a.prob[i] ? a.combo[i] : a.combo[a.alias[i]];
+    const CardMask m = combo_mask(c);
+    if (used & m) ok = false;
+    used |= m;
+    d.hole[size_t(s)] = combo_hole(c);
+    d.cls[size_t(s)] = uint8_t(hand_class_of_combo(c));
+  }
+  return ok;
+}
+
 void PreflopGame::deal(RngStream& rng, Deal& d) const {
   const int n = n_;
   d.ranked = 0;
@@ -176,23 +193,15 @@ void PreflopGame::deal(RngStream& rng, Deal& d) const {
     for (int b = 0; b < 5; ++b) d.board[size_t(b)] = deck[size_t(2 * n + b)];
     return;
   }
-  // Rejection: each seat's combo from its weights, the whole deal again on a conflict (exact for any weights).
+  // Rejection: each seat's combo from its weights, the whole deal again on a conflict (exact for any
+  // weights). The constructor made sure a deal exists and is not vanishingly rare; the cap is a backstop, so
+  // a round can never spin forever.
   CardMask used = 0;
-  for (;;) {
-    used = 0;
-    bool ok = true;
-    for (int s = 0; s < n && ok; ++s) {
-      const Alias& a = alias_[size_t(s)];
-      const uint32_t i = rng.below(uint32_t(a.combo.size()));
-      const uint16_t c = rng.uniform() < a.prob[i] ? a.combo[i] : a.combo[a.alias[i]];
-      const CardMask m = combo_mask(c);
-      if (used & m) ok = false;
-      used |= m;
-      d.hole[size_t(s)] = combo_hole(c);
-      d.cls[size_t(s)] = uint8_t(hand_class_of_combo(c));
-    }
-    if (ok) break;
-  }
+  uint64_t tries = 0;
+  while (!try_holes(rng, d, used))
+    if (++tries >= kMaxDealTries)
+      throw std::runtime_error("the seats' ranges did not deal without a card conflict in " +
+                               std::to_string(kMaxDealTries) + " tries");
   std::array<Card, kNumCards> rest;
   int m = 0;
   for (int c = 0; c < kNumCards; ++c)
@@ -202,6 +211,27 @@ void PreflopGame::deal(RngStream& rng, Deal& d) const {
     std::swap(rest[size_t(b)], rest[size_t(j)]);
     d.board[size_t(b)] = rest[size_t(b)];
   }
+}
+
+// Weighted ranges: one hand per seat must be dealable from one deck (true card removal), and not so rarely
+// that the rejection sampler stalls: an exact search (gs::ranges_dealable), then trial deals with a fixed
+// stream. Refused: no deal exists, or none came out of kTrialDeals tries (acceptance below about 1e-5).
+void PreflopGame::check_dealable() const {
+  const Dealable dealable = ranges_dealable(settings_.weights);
+  if (dealable == Dealable::kNo)
+    throw std::invalid_argument(
+        "the seats' ranges cannot be dealt together: every choice of one hand per seat "
+        "shares a card (true card removal)");
+  RngStream rng(0x6465616cULL, 0, 0, RngPurpose::kTraversal);
+  Deal d;
+  CardMask used = 0;
+  for (uint64_t k = 0; k < kTrialDeals; ++k)
+    if (try_holes(rng, d, used)) return;
+  throw std::invalid_argument(
+      std::string("the seats' ranges almost never deal without a card conflict (none in ") +
+      std::to_string(kTrialDeals) + " trial deals" +
+      (dealable == Dealable::kUnknown ? "" : "; a deal exists, but the weights make it too rare to sample") +
+      ")");
 }
 
 void PreflopGame::prepare_board(Deal& d) const {
