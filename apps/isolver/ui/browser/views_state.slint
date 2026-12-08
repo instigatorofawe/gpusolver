@@ -57,6 +57,7 @@ export struct DockTabData {
 export struct ViewsRect { x: length, y: length, width: length, height: length }
 export struct ViewsGeometry {
     grid: ViewsRect,
+    grid-col: ViewsRect,  // U15: heading + StrategyGrid + HeatLegend (Grid Image export crop)
     summary: ViewsRect,   // the action boxes
     combo: ViewsRect,     // the Combos tab's table
     tiles: ViewsRect,     // the combo tiles' panel (each tile: ViewsProbe slots kTile0 + i)
@@ -87,6 +88,12 @@ export global ViewsBridge {
     in property <string> heat-mid;
     in property <string> heat-high;
     in property <string> heat-description;
+    // U15: Compare action A/B selector (shown in Compare EV mode) and Size Grouping (All / Bucket / Simple).
+    in property <bool> show-compare;
+    in property <[string]> compare-actions;
+    in-out property <int> compare-a-index: 0;
+    in-out property <int> compare-b-index: 1;
+    in property <int> size-grouping: 0;  // 0 All, 1 Bucket, 2 Simple
     // Cell context menu, three groups (separators between them).
     in property <[MenuEntry]> menu-copy;
     in property <[MenuEntry]> menu-select;
@@ -215,6 +222,10 @@ export global ViewsBridge {
     callback customize-accepted(string);
     callback customize-edited(string);
     callback customize-cancelled();
+    // U15
+    callback compare-changed(int /* a */, int /* b */);
+    callback compare-swapped();
+    callback size-grouping-changed(int /* 0 All, 1 Bucket, 2 Simple */);
 }
 
 // Gate geometry: an invisible element over its parent that writes the parent's window rectangle into

@@ -52,13 +52,8 @@ constexpr std::array kExtras = {
     // Edit
     Extra{"edit.copy_node_table", M::kEdit, "Copy Node Table", None(), false, Feature::kCopyNodeTable},
     Extra{"edit.clear_filter", M::kEdit, "Clear Hand Filter", None()},  // U7: the Range Explorer's filter
-    // View
-    Extra{"view.mode.eqr", M::kView, "EQR", PA("Digit5"), false, Feature::kEqrView},
-    Extra{"view.mode.compare_ev", M::kView, "Compare", PA("Digit7"), false, Feature::kCompareView},
+    // View (view.mode.eqr, view.mode.compare_ev, view.freq.*, view.cell.opacity live in src/app/commands.cpp)
     Extra{"view.grid.both", M::kView, "Both", None(), false, Feature::kDoubleGrid, "", true},
-    Extra{"view.freq.combo", M::kView, "Combo", None(), false, Feature::kRealFrequency, "", true},
-    Extra{"view.freq.real", M::kView, "Real", None(), false, Feature::kRealFrequency, "", true},
-    Extra{"view.cell.opacity", M::kView, "Opacity", None(), false, Feature::kWeightModes, "", true},
     Extra{"view.line_freq_overlay", M::kView, "Line Frequency Overlay", None(), false, Feature::kLineFreqOverlay},
     Extra{"view.runout_strip", M::kView, "Runout Strip", None(), false, Feature::kRunouts},
     Extra{"view.layout.auto", M::kView, "Auto", None(), false, Feature::kAdaptiveLayout, "", true},

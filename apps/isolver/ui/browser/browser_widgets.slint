@@ -126,10 +126,11 @@ export component FramedRegion inherits Rectangle {
     if slot >= 0: ViewsProbe { slot: root.slot; }
 }
 
-// A plain text button with a tooltip (Refresh, Board).
+// A plain text button with a tooltip (Refresh, Board, segmented toggles).
 export component SmallButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
+    in property <bool> checked: false;
     in property <string> tip;
     in property <int> slot: -1;
     callback clicked();
@@ -137,16 +138,18 @@ export component SmallButton inherits Rectangle {
     height: Size.row-h;
     border-radius: Radius.control;
     border-width: Stroke.hairline;
-    border-color: Border.control;
-    background: area.has-hover && enabled ? Surface.base : Surface.control;
+    border-color: checked ? Accent.base : Border.control;
+    background: checked ? Accent.base : area.has-hover && enabled ? Surface.base : Surface.control;
     opacity: enabled ? 1 : Opacity.disabled;
     accessible-role: AccessibleRole.button;
     accessible-label: text;
+    accessible-checkable: checked;
+    accessible-checked: checked;
     accessible-enabled: enabled;
     accessible-action-default => { if (enabled) { root.clicked(); } }
     label := Caption {
         text: root.text;
-        tone: Tone.primary;
+        tone: checked ? Tone.on-accent : Tone.primary;
         horizontal-alignment: center;
         vertical-alignment: center;
     }

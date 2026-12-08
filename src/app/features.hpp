@@ -94,13 +94,13 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     {Feature::kNodeLocking, "u11.node_locking", "U11", true},
 
     // U15: Browser extras
-    {Feature::kEqrView, "u15.eqr_view", "U15", false},
-    {Feature::kCompareView, "u15.compare_view", "U15", false},
-    {Feature::kStrategyReact, "u15.strategy_react", "U15", false},
-    {Feature::kRealFrequency, "u15.real_frequency", "U15", false},
-    {Feature::kWeightModes, "u15.weight_modes", "U15", false},
-    {Feature::kGridImageExport, "u15.grid_image_export", "U15", false},
-    {Feature::kCopyNodeTable, "u15.copy_node_table", "U15", false},
+    {Feature::kEqrView, "u15.eqr_view", "U15", true},
+    {Feature::kCompareView, "u15.compare_view", "U15", true},
+    {Feature::kStrategyReact, "u15.strategy_react", "U15", true},
+    {Feature::kRealFrequency, "u15.real_frequency", "U15", true},
+    {Feature::kWeightModes, "u15.weight_modes", "U15", true},
+    {Feature::kGridImageExport, "u15.grid_image_export", "U15", true},
+    {Feature::kCopyNodeTable, "u15.copy_node_table", "U15", true},
 
     // v0.3 and later
     {Feature::kSmallSaves, "v03.small_saves", "v0.3", false},

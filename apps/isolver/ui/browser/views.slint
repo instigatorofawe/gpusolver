@@ -17,6 +17,7 @@
 //
 // Focus: the controls here never keep keyboard focus. After a click they hand it back to the frame
 // (`return-focus`), so 1-9, Backspace, Escape and Space stay the browser's (gui_contracts.md §3.1 rule 3).
+import { ComboBox } from "std-widgets.slint";
 import {
     Surface, Ink, Border, Accent, DataColors, Opacity, Radius, Size, Space, Stroke, Type, Body, Caption, Emphasis,
     Tone, PkTab
@@ -30,7 +31,7 @@ import {
     ViewsBridge, ViewsProbe, ViewOptionData, DataRowData, NodeSeatData, BoardCardData, DockTabData, ViewsRect,
     ViewsGeometry
 } from "views_state.slint";
-import { SectionCaption, DataButton, OptionBox, ToggleChip, FramedRegion } from "browser_widgets.slint";
+import { SectionCaption, DataButton, OptionBox, ToggleChip, FramedRegion, SmallButton } from "browser_widgets.slint";
 import { DistributionGraph } from "../components/range_graph.slint";
 import { RangeExplorerPanel, ExplorerCustomizeSheet } from "range_explorer.slint";
 
@@ -49,6 +50,7 @@ export component BrowserViews inherits Rectangle {
 
     out property <ViewsGeometry> geometry: {
         grid: { x: grid.absolute-position.x, y: grid.absolute-position.y, width: grid.width, height: grid.height },
+        grid-col: { x: grid-col.absolute-position.x, y: grid-col.absolute-position.y, width: grid-col.width, height: grid-col.height },
         summary: { x: summary.absolute-position.x, y: summary.absolute-position.y, width: summary.width, height: summary.height },
         combo: { x: combo.absolute-position.x, y: combo.absolute-position.y, width: combo.width, height: combo.height },
         tiles: { x: tiles.absolute-position.x, y: tiles.absolute-position.y, width: tiles.width, height: tiles.height },
@@ -72,7 +74,7 @@ export component BrowserViews inherits Rectangle {
         padding: Space.xs;
         spacing: Space.sm;
         // ---- Grid column (x 0–47 %)
-        VerticalLayout {
+        grid-col := VerticalLayout {
             width: inner * 0.47;
             spacing: Space.xs;
             HorizontalLayout {
@@ -84,6 +86,35 @@ export component BrowserViews inherits Rectangle {
                     overflow: elide;
                 }
                 if BrowserNav.dim: Caption { text: "loading…"; }
+            }
+            if ViewsBridge.show-compare: HorizontalLayout {
+                spacing: Space.xs;
+                Caption { text: "Compare:"; tone: Tone.primary; vertical-alignment: center; }
+                ComboBox {
+                    horizontal-stretch: 1;
+                    model: ViewsBridge.compare-actions;
+                    current-index: ViewsBridge.compare-a-index;
+                    selected => {
+                        ViewsBridge.compare-changed(self.current-index, ViewsBridge.compare-b-index);
+                        root.return-focus();
+                    }
+                }
+                Caption { text: "−"; tone: Tone.primary; vertical-alignment: center; }
+                ComboBox {
+                    horizontal-stretch: 1;
+                    model: ViewsBridge.compare-actions;
+                    current-index: ViewsBridge.compare-b-index;
+                    selected => {
+                        ViewsBridge.compare-changed(ViewsBridge.compare-a-index, self.current-index);
+                        root.return-focus();
+                    }
+                }
+                SmallButton {
+                    text: "⇄";
+                    tip: "Swap compared actions (EV(A) − EV(B))";
+                    slot: 197;
+                    clicked => { ViewsBridge.compare-swapped(); root.return-focus(); }
+                }
             }
             Rectangle {
                 vertical-stretch: 1;
@@ -268,6 +299,22 @@ export component BrowserViews inherits Rectangle {
         VerticalLayout {
             horizontal-stretch: 26;
             spacing: Space.sm;
+            // U15: action size grouping (All / Bucket / Simple).
+            HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: Space.xxs;
+                Caption { text: "Sizes:"; tone: Tone.muted; vertical-alignment: center; }
+                for lbl[gi] in ["All", "Bucket", "Simple"]: SmallButton {
+                    text: lbl;
+                    checked: ViewsBridge.size-grouping == gi;
+                    tip: gi == 0 ? "Show every bet and raise size separately"
+                       : gi == 1 ? "Group bet and raise sizes by pot-fraction bucket"
+                                 : "Group all bets and raises into one aggressive action";
+                    slot: 198 + gi;
+                    clicked => { ViewsBridge.size-grouping-changed(gi); root.return-focus(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
             // Right click on an action box: copy the range taking that action (U7).
             ContextMenuArea {
                 vertical-stretch: 0;

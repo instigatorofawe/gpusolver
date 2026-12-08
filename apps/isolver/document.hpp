@@ -148,7 +148,8 @@ class Document {
   // Shell items.
   bool shell_command(std::string_view id);  // true when handled here
   void paste_config();
-  void export_node_csv();  // U7: File ▸ Export ▸ Node as CSV…
+  void export_node_csv();   // U7: File ▸ Export ▸ Node as CSV…
+  void export_grid_image(); // U15: File ▸ Export ▸ Grid Image…
   void apply_tree_template(size_t index);
   void revert();
   void measure_tick();

@@ -31,6 +31,8 @@ GridBandData band(const gs::app::GridBand& b, float alpha = 1.0f) {
   d.x0 = b.x0;
   d.x1 = b.x1;
   d.color = color(b.color, alpha);
+  d.y0 = b.y0;
+  d.y1 = b.y1;
   return d;
 }
 }  // namespace
@@ -56,6 +58,10 @@ size_t StrategyGridFeed::apply(const gs::app::GridModel& g, const gs::app::Filte
     d.corner = str(c.corner);
     d.numbers = str(c.numbers);
     d.light_backdrop = c.light_backdrop;
+    d.fill_x = c.fill_x;
+    d.fill_y = c.fill_y;
+    d.fill_w = c.fill_w;
+    d.fill_alpha = c.fill_alpha;
     cv.push_back(d);
   }
   std::vector<GridBandData> bv;
@@ -85,7 +91,9 @@ void ActionSummaryFeed::apply(const gs::app::GridModel& g, const gs::app::Filter
   float x = 0;
   for (size_t i = 0; i < g.actions.size(); ++i) {
     const auto& a = g.actions[i];
-    const std::string freq = NumberFormat::percent(a.freq);
+    const double shown_freq = a.show_real && a.freq_real ? *a.freq_real : a.freq;
+    const std::string freq =
+        a.show_real && a.freq_real ? NumberFormat::percent(*a.freq_real) + " real" : NumberFormat::percent(a.freq);
     const std::string combos = NumberFormat::fixed(a.combos, 1) + " combos";
     const std::string ev = a.ev ? "EV " + NumberFormat::fixed(*a.ev, 2) : "";
     ActionChipData d{};
@@ -93,7 +101,7 @@ void ActionSummaryFeed::apply(const gs::app::GridModel& g, const gs::app::Filter
     d.label = str(a.label);
     d.color = color(a.color);
     d.text_color = color(a.color.legible_text());
-    d.freq = float(a.freq);
+    d.freq = float(shown_freq);
     d.freq_text = str(freq);
     d.combos_text = str(combos);
     d.ev_text = str(ev);
@@ -103,15 +111,15 @@ void ActionSummaryFeed::apply(const gs::app::GridModel& g, const gs::app::Filter
     states.push_back(st);
     desc.push_back(str(a.label + ", " + freq + ", " + NumberFormat::fixed(a.combos, 1) + " combos" +
                        (a.ev ? ", " + ev : "") + (st == 1 ? ", filtered to" : "")));
-    if (a.freq > 0) {
+    if (shown_freq > 0) {
       GridBandData b{};
       b.cell = 0;
       b.x0 = x;
-      b.x1 = std::min(1.0f, x + float(a.freq));
+      b.x1 = std::min(1.0f, x + float(shown_freq));
       b.color = color(a.color, st == 2 ? gs::app::kFilteredAlpha : 1.0f);
       mv.push_back(b);
     }
-    x += float(a.freq);
+    x += float(shown_freq);
   }
   sync(*actions, av);
   sync(*mix, mv);
@@ -341,6 +349,7 @@ void LineFeed::apply(const std::vector<gs::app::LineBox>& bx, bool four_color) {
   last_input = bx;
   using Kind = gs::app::LineBox::Kind;
   std::vector<LineBoxData> v;
+  widest_label.clear();
   for (const auto& b : bx) {
     LineBoxData d{};
     d.kind = b.kind == Kind::kDecision ? 0 : b.kind == Kind::kChance ? 1 : 2;  // 2: fold / showdown
@@ -353,6 +362,7 @@ void LineFeed::apply(const std::vector<gs::app::LineBox>& bx, bool four_color) {
       x.freq_text = str(e.freq_text);
       x.color = color(e.color);
       x.taken = e.taken;
+      if (e.label.size() > widest_label.size()) widest_label = e.label;
       entries->push_back(x);
     }
     d.entries = entries;

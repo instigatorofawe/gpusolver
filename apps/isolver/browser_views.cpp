@@ -55,6 +55,8 @@ GridBandData band_data(const gs::app::GridBand& b) {
   d.x0 = b.x0;
   d.x1 = b.x1;
   d.color = pk::color(b.color);
+  d.y0 = b.y0;
+  d.y1 = b.y1;
   return d;
 }
 
@@ -110,6 +112,7 @@ BrowserViews::BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host 
       graph_seats_(vec<GraphSeatData>()),
       explorer_rows_(vec<ExplorerRowData>()),
       explorer_seats_(vec<slint::SharedString>()),
+      compare_actions_(vec<slint::SharedString>()),
       suit_on_(vec<int>()) {}
 
 BrowserViews::~BrowserViews() {
@@ -136,6 +139,9 @@ BrowserViews::~BrowserViews() {
   b.on_customize_accepted([](slint::SharedString) {});
   b.on_customize_edited([](slint::SharedString) {});
   b.on_customize_cancelled([] {});
+  b.on_compare_changed([](int, int) {});
+  b.on_compare_swapped([] {});
+  b.on_size_grouping_changed([](int) {});
 }
 
 const ViewsBridge& BrowserViews::bridge() const { return window_->global<ViewsBridge>(); }
@@ -188,6 +194,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.set_graph_seats(graph_seats_);
   b.set_explorer_rows(explorer_rows_);
   b.set_explorer_seats(explorer_seats_);
+  b.set_compare_actions(compare_actions_);
   b.set_suit_on(suit_on_);
   b.set_filter_help(str(gs::app::filter_syntax_help()));
   b.set_node_id_tip(str(with_shortcut("nav.go_to_node", "Click to type a node id") +
@@ -276,11 +283,64 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
     bridge().set_combo_frozen(f);
   });
   b.on_cell_menu([this](slint::SharedString id) { cell_menu(std::string_view(id)); });
-  // Action filter (cut-list item 1).
+  // Action filter (cut-list item 1 + U15 grouped action boxes).
   b.on_action_clicked([this](int a, bool add) {
     host_.emit("action-clicked:" + std::to_string(a) + (add ? "+" : ""));
-    filter_ = gs::app::toggled(filter_, a, add);
+    std::vector<int> group{a};
+    if (const auto* s = snapshot()) {
+      for (const auto& chip : s->grid.actions) {
+        if (chip.action == a && !chip.group_actions.empty()) {
+          group = chip.group_actions;
+          break;
+        }
+      }
+    }
+    if (group.size() <= 1) {
+      filter_ = gs::app::toggled(filter_, a, add);
+    } else {
+      bool all_in = true;
+      for (const int ga : group)
+        if (std::find(filter_.begin(), filter_.end(), ga) == filter_.end()) all_in = false;
+      if (!add) {
+        filter_ = all_in && filter_.size() == group.size() ? gs::app::ActionFilter{} : group;
+      } else if (all_in) {
+        for (const int ga : group) filter_ = gs::app::toggled(filter_, ga, true);
+      } else {
+        for (const int ga : group)
+          if (std::find(filter_.begin(), filter_.end(), ga) == filter_.end())
+            filter_ = gs::app::toggled(filter_, ga, true);
+      }
+    }
     apply_grid();
+  });
+  b.on_compare_changed([this](int ai, int bi) {
+    if (!ws_ || ai < 0 || bi < 0 || size_t(ai) >= compare_order_.size() || size_t(bi) >= compare_order_.size()) return;
+    int ea = compare_order_[size_t(ai)];
+    int eb = compare_order_[size_t(bi)];
+    if (ea == eb) {
+      // Pick the first distinct action for the other slot.
+      for (const int cand : compare_order_) {
+        if (cand != ea) {
+          eb = cand;
+          break;
+        }
+      }
+    }
+    host_.emit("compare-changed:" + std::to_string(ea) + ":" + std::to_string(eb));
+    ws_->browser().set_compare_actions(ea, eb);
+  });
+  b.on_compare_swapped([this] {
+    if (!ws_) return;
+    const auto* s = snapshot();
+    if (!s || s->grid.compare_a < 0 || s->grid.compare_b < 0) return;
+    host_.emit("compare-swapped");
+    ws_->browser().set_compare_actions(s->grid.compare_b, s->grid.compare_a);
+  });
+  b.on_size_grouping_changed([this](int gi) {
+    if (!ws_) return;
+    const auto g = gs::app::SizeGrouping(std::clamp(gi, 0, 2));
+    host_.emit("size-grouping:" + std::string(gs::app::size_grouping_name(g)));
+    ws_->browser().set_size_grouping(g);
   });
   b.on_filter_cleared([this] {
     host_.emit("filter-cleared");
@@ -331,6 +391,28 @@ void BrowserViews::apply_state() {
   b.set_show_combo(p.combo);
   b.set_show_dock(p.dock);
   b.set_show_heat(gs::app::shows_heat_map(bm.view().mode));
+  b.set_size_grouping(int(bm.view().size_grouping));
+  // U15: Compare view action A/B selector.
+  const auto* s = snapshot();
+  const bool show_cmp = bm.view().mode == gs::app::ViewMode::kCompareEv && s &&
+                        s->node().header.actions.size() >= 2 && s->grid.actor_shown;
+  b.set_show_compare(show_cmp);
+  if (show_cmp) {
+    const auto& acts = s->node().header.actions;
+    compare_order_ = gs::app::band_permutation(acts, bm.appearance().band_order);
+    std::vector<slint::SharedString> labels;
+    labels.reserve(compare_order_.size());
+    int ia = 0, ib = std::min<int>(1, int(compare_order_.size()) - 1);
+    for (size_t i = 0; i < compare_order_.size(); ++i) {
+      const int ea = compare_order_[i];
+      labels.push_back(str(gs::app::sized_action_label(acts[size_t(ea)], bm.number_format())));
+      if (ea == s->grid.compare_a) ia = int(i);
+      if (ea == s->grid.compare_b) ib = int(i);
+    }
+    pk::sync(*compare_actions_, labels);
+    if (b.get_compare_a_index() != ia) b.set_compare_a_index(ia);
+    if (b.get_compare_b_index() != ib) b.set_compare_b_index(ib);
+  }
   b.set_grid_numbers(host_.settings().appearance.action_numbers);
   b.set_can_copy_link(!ws_->solution_id().empty());
   // The Board button: the picker of the nearest deal above, or (none, e.g. on the flop) a note.
@@ -435,7 +517,8 @@ void BrowserViews::apply_snapshot() {
   const auto* s = snapshot();
   const gs::app::BrowserModel& bm = ws_->browser();
   bridge().set_heading(
-      str(s ? gs::app::grid_heading(s->grid, bm.view().mode, bm.view().units) : std::string()));
+      str(s ? gs::app::grid_heading(s->grid, bm.view().mode, bm.view().units, bm.appearance().frequency_mode)
+            : std::string()));
   apply_state();
   update_folded();
   apply_grid();
@@ -588,6 +671,11 @@ void BrowserViews::apply_combo() {
   to.format = bm.number_format();
   if (s && gs::app::shows_heat_map(to.mode)) to.scale = gs::app::value_scale(node, bm.grid_options());
   to.filter = bm.hand_filter();
+  to.size_grouping = bm.view().size_grouping;
+  to.bucket_edges = bm.appearance().bucket_edges;
+  to.compare_a = bm.compare_a();
+  to.compare_b = bm.compare_b();
+  if (s && s->react) to.react = s->react;
   const gs::app::ComboTiles tiles = gs::app::combo_tiles(node, seat, cls, to);
   const bool four = host_.settings().appearance.four_colour_deck;
   std::vector<ComboTileData> tv;
@@ -823,6 +911,8 @@ void BrowserViews::apply_explorer() {
   in.settings.custom = bm.custom_groups();
   in.palette = bm.appearance().palette;
   in.band_order = bm.appearance().band_order;
+  in.size_grouping = bm.view().size_grouping;
+  in.bucket_edges = bm.appearance().bucket_edges;
   gs::app::RangeExplorer next = gs::app::range_explorer(s ? &s->node() : nullptr, in);
   if (explorer_pushed_ && next == explorer_) return;
 
@@ -1023,7 +1113,8 @@ bool BrowserViews::command(std::string_view id) {
     const auto* snap = snapshot();
     if (!snap || box < 0 || size_t(box) >= snap->grid.actions.size()) return true;
     const auto& chip = snap->grid.actions[size_t(box)];
-    copy_range(snap->node().header.actor, {chip.action}, "range taking " + chip.label);
+    const std::vector<int> acts = chip.group_actions.empty() ? std::vector<int>{chip.action} : chip.group_actions;
+    copy_range(snap->node().header.actor, acts, "range taking " + chip.label);
   } else if (id == "analysis.range_explorer") {
     if (!ws_->panels().dock) {
       auto p = ws_->panels();
@@ -1045,6 +1136,12 @@ std::string BrowserViews::node_csv() const {
   const auto* s = snapshot();
   if (!ws_ || !s) return "";
   return gs::app::node_csv(s->node(), ws_->browser().hand_filter().get(), ws_->browser().number_format());
+}
+
+std::string BrowserViews::node_table_tsv() const {
+  const auto* s = snapshot();
+  if (!ws_ || !s) return "";
+  return gs::app::node_table_tsv(s->node(), ws_->browser().grid_options());
 }
 
 }  // namespace isolver

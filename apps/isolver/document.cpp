@@ -17,6 +17,7 @@
 #include "browser_nav.hpp"     // S2 U4a
 #include "compare_nodes_controller.hpp"  // U11
 #include "node_lock_controller.hpp"  // U11
+#include "png.hpp"             // U15: Grid Image export
 #include "solution_files.hpp"  // S2 U4a
 #include "status_text.hpp"     // L1: the status bar
 #include "gpusolver/api/poker.hpp"
@@ -415,6 +416,10 @@ MenuState Document::menu_state(std::string_view id) const {
     m.enabled = w.has_compare();
   } else if (id == "file.export.csv") {
     m.enabled = src && w.browser().snapshot() != nullptr;
+  } else if (id == "file.export.image") {
+    m.enabled = src && w.browser().snapshot() != nullptr && w.tab() == Tab::kBrowser;
+  } else if (id == "edit.copy_node_table") {
+    m.enabled = !text_focused_ && src && w.browser().snapshot() != nullptr;
   } else if (id == "edit.clear_filter") {
     m.enabled = !text_focused_ && views_.has_hand_filter();
   }
@@ -522,6 +527,14 @@ bool Document::shell_command(std::string_view id) {
     views_.command("filter.clear");
   } else if (id == "file.export.csv") {
     export_node_csv();
+  } else if (id == "file.export.image") {
+    export_grid_image();
+  } else if (id == "edit.copy_node_table") {
+    const std::string tsv = views_.node_table_tsv();
+    if (tsv.empty())
+      set_status("Copy Node Table: no node is shown");
+    else
+      copy_text(tsv, "node table");
   } else if (views_.command(id)) {
     // U7: the explorer's, graph's and suit rows' own ids (explorer.*, graph.*, filter.*, browser.copy_box_range:*)
   } else if ((id == "nav.clear" || id == "browser.escape") && nav_ && nav_->escape()) {
@@ -554,6 +567,24 @@ bool Document::shell_command(std::string_view id) {
     // L2 options: "Update the tiles on click only" is the refresh-on-hover setting, inverted.
     auto s = app_.settings();
     s.data.refresh_on_hover = !s.data.refresh_on_hover;
+    app_.set_settings(s);
+  } else if (id == "browser.option:weight:0") {
+    auto s = app_.settings();
+    s.appearance.cell_fill = s.appearance.cell_fill == gs::app::CellFill::kSquareSize
+                                 ? gs::app::CellFill::kRangeHeight
+                                 : gs::app::CellFill::kSquareSize;
+    s.appearance.fill_by_weight = true;
+    app_.set_settings(s);
+  } else if (id == "browser.option:weight:1") {
+    auto s = app_.settings();
+    s.appearance.normalize_weights = !s.appearance.normalize_weights;
+    app_.set_settings(s);
+  } else if (id == "browser.option:weight:2") {
+    auto s = app_.settings();
+    s.appearance.cell_fill = s.appearance.cell_fill == gs::app::CellFill::kBarWidth
+                                 ? gs::app::CellFill::kRangeHeight
+                                 : gs::app::CellFill::kBarWidth;
+    s.appearance.fill_by_weight = true;
     app_.set_settings(s);
   } else if (id.starts_with("browser.option:")) {
     // Hidden options are inert until their feature switch flips on.
@@ -624,6 +655,63 @@ void Document::export_node_csv() {
     out.close();
     emit("csv-to:" + file.string());
     set_status(out ? "Exported the node to " + file.filename().string() : "Could not write " + file.string());
+  });
+}
+
+// U15: File ▸ Export ▸ Grid Image…: snapshot the window before opening the Save dialog, crop to the grid column
+// (heading + StrategyGrid + HeatLegend), and write an RGBA8 PNG.
+void Document::export_grid_image() {
+  if (!ws_ || !ws_->browser().snapshot()) {
+    set_status("Grid Image: no node is shown");
+    return;
+  }
+  const auto buf = window_->window().take_snapshot();
+  if (!buf || buf->width() == 0 || buf->height() == 0) {
+    set_status("Grid Image: could not capture window snapshot");
+    return;
+  }
+  const int fw = int(buf->width()), fh = int(buf->height());
+  const float scale = std::max(1.0f, window_->window().scale_factor());
+  const auto rect = window_->global<ViewsBridge>().get_geometry().grid_col;
+  int x0 = 0, y0 = 0, x1 = fw, y1 = fh;
+  if (rect.width > 1.0f && rect.height > 1.0f) {
+    x0 = std::clamp(int(std::floor(rect.x * scale)), 0, fw);
+    y0 = std::clamp(int(std::floor(rect.y * scale)), 0, fh);
+    x1 = std::clamp(int(std::ceil((rect.x + rect.width) * scale)), x0 + 1, fw);
+    y1 = std::clamp(int(std::ceil((rect.y + rect.height) * scale)), y0 + 1, fh);
+  }
+  const uint32_t cw = uint32_t(x1 - x0), ch = uint32_t(y1 - y0);
+  auto rgba = std::make_shared<std::vector<uint8_t>>(size_t(cw) * size_t(ch) * 4);
+  const auto* src = reinterpret_cast<const uint8_t*>(buf->begin());
+  for (uint32_t row = 0; row < ch; ++row) {
+    const size_t src_off = (size_t(y0 + int(row)) * size_t(fw) + size_t(x0)) * 4;
+    const size_t dst_off = size_t(row) * size_t(cw) * 4;
+    std::copy_n(src + src_off, size_t(cw) * 4, rgba->data() + dst_off);
+  }
+
+  DialogRequest r;
+  r.kind = DialogKind::kSave;
+  r.title = "Export Grid Image";
+  r.directory = app_.library_folder(gs::app::LibraryFolder::kSolutions);
+  std::string name = ws_->browser().node_id(gs::app::NodeIdForm::kCanonical);
+  for (char& c : name)
+    if (c == '/' || c == ':' || c == '\\') c = '_';
+  r.file_name = (name.empty() || name == "-" ? std::string("root") : name) + "_grid.png";
+  r.filters = {{"PNG Image", {"png"}}};
+  r.parent = &window_->window();
+  std::weak_ptr<bool> alive = alive_;
+  app_.dialogs().run(r, [this, alive, rgba, cw, ch, filters = r.filters](std::optional<fs::path> p) {
+    if (alive.expired() || !ws_ || closing_) return;
+    if (!p) {
+      emit("grid-image-cancelled");
+      return;
+    }
+    const fs::path file = with_default_extension(*p, filters);
+    std::string err;
+    const bool ok = write_png_rgba(file.string(), rgba->data(), cw, ch, &err);
+    emit("grid-image-to:" + file.string());
+    set_status(ok ? "Exported grid image to " + file.filename().string()
+                  : "Could not write " + file.string() + (err.empty() ? "" : ": " + err));
   });
 }
 
@@ -1160,6 +1248,7 @@ void Document::apply_browser_now() {
   const auto& h = s->node().header;
   const auto form = app_.settings().data.node_id;
   line_.apply(b.line_boxes(&ws_->locks_doc()), app_.settings().appearance.four_colour_deck);
+  window_->global<BrowserNav>().set_line_widest_label(ss(line_.widest_label));
   ws_->capture_compare_after_if_matching(s->node());
   const std::string id = b.node_id(form);
   if (h.path != shown_path_) {  // only on navigation, so a 10 Hz refresh never overwrites typing

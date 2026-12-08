@@ -829,7 +829,8 @@ void App::fill_settings_window() {
   w.set_palette_index(int(s.appearance.palette));  // 0 Classic, 1 Colour-blind, 2 Warm
   w.set_shading_index(int(s.appearance.shading));
   w.set_band_order_index(int(s.appearance.band_order));
-  w.set_fill_index(s.appearance.fill_by_weight ? 0 : 1);
+  w.set_fill_index(int(s.appearance.cell_fill));
+  w.set_normalize_weights(s.appearance.normalize_weights);
   w.set_heat_index(s.appearance.heat_palette == gs::app::HeatScale::Palette::kRedGreen ? 1 : 0);  // L4
   w.set_deck_index(s.appearance.four_colour_deck ? 1 : 0);                                        // L4
   auto sw = std::make_shared<slint::VectorModel<slint::Color>>();
@@ -842,9 +843,12 @@ void App::fill_settings_window() {
   w.set_swatches(sw);
   w.set_swatch_names(names);
   w.set_units_index(int(s.data.units));
+  w.set_freq_index(int(s.data.frequency_mode));
   w.set_node_id_index(int(s.data.node_id));
   w.set_refresh_index(s.data.refresh_on_hover ? 0 : 1);
   w.set_folded_hands(s.data.show_folded_hands);
+  w.set_line_memory(s.data.line_memory);
+  w.set_auto_refresh_values(s.data.auto_refresh_values);
   w.set_explorer_eq(s.data.explorer.show_eq);  // U7
   w.set_explorer_ev(s.data.explorer.show_ev);
   // The edges' text only when it says something else (never rewrites what is being typed, valid or not).
@@ -880,7 +884,9 @@ void App::apply_settings_window() {
   s.appearance.palette = gs::app::PalettePreset(std::clamp(w.get_palette_index(), 0, 2));
   s.appearance.shading = gs::app::SizeShading(std::clamp(w.get_shading_index(), 0, 1));
   s.appearance.band_order = gs::app::BandOrder(std::clamp(w.get_band_order_index(), 0, 1));
-  s.appearance.fill_by_weight = w.get_fill_index() == 0;
+  s.appearance.cell_fill = gs::app::CellFill(std::clamp(w.get_fill_index(), 0, 4));
+  s.appearance.fill_by_weight = s.appearance.cell_fill != gs::app::CellFill::kFull;
+  s.appearance.normalize_weights = w.get_normalize_weights();
   // L4: the heat maps and the deck (both existed in the settings file only).
   if (w.get_heat_index() == 1)
     s.appearance.heat_palette = gs::app::HeatScale::Palette::kRedGreen;
@@ -888,9 +894,12 @@ void App::apply_settings_window() {
     s.appearance.heat_palette = gs::app::HeatScale::Palette::kStandard;
   s.appearance.four_colour_deck = w.get_deck_index() == 1;
   s.data.units = gs::app::Units(std::clamp(w.get_units_index(), 0, 2));
+  s.data.frequency_mode = gs::app::FrequencyMode(std::clamp(w.get_freq_index(), 0, 1));
   s.data.node_id = gs::app::NodeIdForm(std::clamp(w.get_node_id_index(), 0, 1));
   s.data.refresh_on_hover = w.get_refresh_index() == 0;
   s.data.show_folded_hands = w.get_folded_hands();
+  s.data.line_memory = w.get_line_memory();
+  s.data.auto_refresh_values = w.get_auto_refresh_values();
   s.data.explorer.show_eq = w.get_explorer_eq();  // U7
   s.data.explorer.show_ev = w.get_explorer_ev();
   {

@@ -18,6 +18,8 @@ export global BrowserNav {
     in property <bool> dim;
     // ---- A card navigation's note ("the line does not continue under this card; stopped at X/B18/C/D9d").
     in property <string> notice;
+    // B7: longest chip label in the current line (LineView sizes its columns to fit without eliding).
+    in property <string> line-widest-label;
     // ---- Vertical browsing hint under the node field ("⌘↑↓ rank  ⌘←→ suit  of the turn 8♦").
     in property <string> card-hint;
     // ---- Typing a card at a chance node ("8" then "d"): the browser's FocusScope forwards key text here

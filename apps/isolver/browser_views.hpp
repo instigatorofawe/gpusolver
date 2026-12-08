@@ -65,7 +65,9 @@ enum : int {
   kExplorerRow0 = 170,  // + i: the list's rows (the first kExplorerRowProbes)
   kExplorerRowProbes = 24,
   kCustomizeCancel = 194, kCustomizeOk = 195, kFilterHelp = 196,
-  kCount = 197,
+  // U15: Compare swap and Size Grouping segmented buttons (All / Bucket / Simple).
+  kCompareSwap = 197, kSizeGroup0 = 198,
+  kCount = 201,
   kTileLineProbes = 8,  // ViewsBridge.tile-fits: tile i, line k at i * kTileLineProbes + k
 };
 static_assert(kSeat0 + kSeatButtons * kSeatProbeSeats <= kOption0, "seat probe slots overlap the options'");
@@ -142,6 +144,8 @@ class BrowserViews {
   void filter_edited(const std::string& text);
   // The node as CSV (File ▸ Export ▸ Node as CSV…); "" without a node.
   std::string node_csv() const;
+  // U15: Edit ▸ Copy Node Table (tab-separated per-class summary); "" without a node.
+  std::string node_table_tsv() const;
   const gs::app::RangeExplorer& explorer() const { return explorer_; }
   const gs::app::RangeGraph& graph() const { return graph_; }
   const std::string& hovered_row() const { return hovered_row_; }
@@ -190,6 +194,8 @@ class BrowserViews {
   std::shared_ptr<slint::VectorModel<GraphSeatData>> graph_seats_;
   std::shared_ptr<slint::VectorModel<ExplorerRowData>> explorer_rows_;
   std::shared_ptr<slint::VectorModel<slint::SharedString>> explorer_seats_;
+  std::shared_ptr<slint::VectorModel<slint::SharedString>> compare_actions_;
+  std::vector<int> compare_order_;  // ComboBox display index -> engine action index
   std::shared_ptr<slint::VectorModel<int>> suit_on_;  // per suit row x 4 suits (card_suit order): 1 = allowed
   int suit_rows_ = gs::app::kHoldemHandCards;  // the hand's card count (the only place that names hold'em)
 

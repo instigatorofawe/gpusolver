@@ -45,11 +45,33 @@ GridAdapter::GridAdapter()
 size_t GridAdapter::apply(const gs::app::GridModel& g) {
   std::vector<GridCellData> cv;
   cv.reserve(g.cells.size());
-  for (const auto& c : g.cells)
-    cv.push_back({to_ss(c.label), int(c.state), c.fill, to_slint(c.background), to_slint(c.text_color),
-                  to_ss(c.corner), to_ss(c.numbers), c.light_backdrop});
+  for (const auto& c : g.cells) {
+    GridCellData d{};
+    d.label = to_ss(c.label);
+    d.state = int(c.state);
+    d.fill = c.fill;
+    d.background = to_slint(c.background);
+    d.text_color = to_slint(c.text_color);
+    d.corner = to_ss(c.corner);
+    d.numbers = to_ss(c.numbers);
+    d.light_backdrop = c.light_backdrop;
+    d.fill_x = c.fill_x;
+    d.fill_y = c.fill_y;
+    d.fill_w = c.fill_w;
+    d.fill_alpha = c.fill_alpha;
+    cv.push_back(d);
+  }
   band_buf_.clear();
-  for (const auto& b : g.bands) band_buf_.push_back({b.cell, b.x0, b.x1, to_slint(b.color)});
+  for (const auto& b : g.bands) {
+    GridBandData bd{};
+    bd.cell = b.cell;
+    bd.x0 = b.x0;
+    bd.x1 = b.x1;
+    bd.color = to_slint(b.color);
+    bd.y0 = b.y0;
+    bd.y1 = b.y1;
+    band_buf_.push_back(bd);
+  }
   std::vector<ActionChipData> av;
   std::vector<GridBandData> mv;
   float x = 0;
@@ -59,7 +81,14 @@ size_t GridAdapter::apply(const gs::app::GridModel& g) {
                   float(a.freq), to_ss(NumberFormat::percent(a.freq)),
                   to_ss(NumberFormat::fixed(a.combos, 1) + "c"), to_ss(ev),
                   to_ss(gs::app::action_hover_text(a))});
-    if (a.freq > 0) mv.push_back({0, x, std::min(1.0f, x + float(a.freq)), to_slint(a.color)});
+    if (a.freq > 0) {
+      GridBandData mb{};
+      mb.cell = 0;
+      mb.x0 = x;
+      mb.x1 = std::min(1.0f, x + float(a.freq));
+      mb.color = to_slint(a.color);
+      mv.push_back(mb);
+    }
     x += float(a.freq);
   }
   size_t n = sync(*cells, cv);
@@ -171,7 +200,14 @@ void combo_detail(const gs::api::NodeView& node, const gs::app::GridModel& g,
     float x = 0;
     for (const int a : order) {
       const double p = size_t(a) < r.strategy.size() ? r.strategy[size_t(a)] : 0;
-      if (p > 0.002) bands->push_back({0, x, std::min(1.0f, x + float(p)), to_slint(colors[size_t(a)])});
+      if (p > 0.002) {
+        GridBandData gb{};
+        gb.cell = 0;
+        gb.x0 = x;
+        gb.x1 = std::min(1.0f, x + float(p));
+        gb.color = to_slint(colors[size_t(a)]);
+        bands->push_back(gb);
+      }
       x += float(p);
       values->push_back(to_ss(r.strategy.empty() ? "-" : NumberFormat::percent(p, 0)));
     }
