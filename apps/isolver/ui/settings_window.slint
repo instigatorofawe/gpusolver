@@ -91,7 +91,8 @@ export component SettingsWindow inherits AppWindowBase {
     in property <string> solver-error;
     // Files
     in-out property <string> library-root;
-    in property <[string]> save-mode-names: ["Standard"];  // L4: the Save Solution sheet's names (C++)
+    in property <[string]> save-mode-names: ["Standard"];  // L4/U5: the Save Solution sheet's names (C++)
+    in-out property <int> save-mode-index: 0;              // U5: 0 Standard, 1 Full
     // Shortcuts
     in property <bool> show-vertical-browsing-setting: false;
     in-out property <int> vertical-index;      // 0 ⌘ + arrows, 1 ⌃ + arrows
@@ -207,7 +208,7 @@ export component SettingsWindow inherits AppWindowBase {
                 Note { text: "Spots in Trees/, ranges in Ranges/, solutions in Solutions/."; }
                 if save-mode-names.length > 1: Row {
                     label: "Default save mode";
-                    ComboBox { model: save-mode-names; current-index: 0; }
+                    ComboBox { model: save-mode-names; current-index <=> save-mode-index; selected => { root.apply(); } }
                 }
             }
         }

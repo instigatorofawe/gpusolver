@@ -56,12 +56,29 @@ export component SaveSolutionSheet inherits Rectangle {
     out property <length> save-y: save.absolute-position.y + save.height / 2;
     out property <length> cancel-x: cancel.absolute-position.x + cancel.width / 2;
     out property <length> cancel-y: cancel.absolute-position.y + cancel.height / 2;
+    out property <length> modes-x: modes-box.absolute-position.x + Space.xl;
+    out property <length> modes-y: modes-box.absolute-position.y;
+    out property <length> modes-height: modes-box.height;
     public function focus-sheet() { fs.focus(); }
     background: Surface.scrim;  // the window behind is inert while the sheet is up
     TouchArea {}
     fs := FocusScope {
         KeyBinding { keys: @keys(Escape); activated => { BrowserNav.save-cancelled(); } }
         KeyBinding { keys: @keys(Return); activated => { if (BrowserNav.save-can) { BrowserNav.save-accepted(); } } }
+        KeyBinding {
+            keys: @keys(UpArrow);
+            activated => {
+                if (BrowserNav.save-mode > 0) { BrowserNav.save-mode-selected(BrowserNav.save-mode - 1); }
+            }
+        }
+        KeyBinding {
+            keys: @keys(DownArrow);
+            activated => {
+                if (BrowserNav.save-mode + 1 < BrowserNav.save-modes.length) {
+                    BrowserNav.save-mode-selected(BrowserNav.save-mode + 1);
+                }
+            }
+        }
         Card {
             x: (root.width - self.width) / 2;
             y: 0;
@@ -78,24 +95,40 @@ export component SaveSolutionSheet inherits Rectangle {
                 Body { text: BrowserNav.save-message; wrap: word-wrap; }
                 Rows { rows: BrowserNav.save-rows; }
                 Emphasis { text: "What to save"; }
-                for m[i] in BrowserNav.save-modes: HorizontalLayout {
-                    private property <bool> available: i < BrowserNav.save-mode-available.length && BrowserNav.save-mode-available[i];
-                    spacing: Space.md;
-                    VerticalLayout {
-                        padding-top: Space.xxs;
-                        alignment: start;
-                        RadioMark {
-                            checked: i == BrowserNav.save-mode;
-                            enabled: available;
-                            accessible-role: AccessibleRole.radio-button;
-                            accessible-checked: i == BrowserNav.save-mode;
-                            accessible-enabled: available;
-                            accessible-label: m.label;
+                modes-box := VerticalLayout {
+                    spacing: Space.xs;
+                    for m[i] in BrowserNav.save-modes: Rectangle {
+                        private property <bool> available: i < BrowserNav.save-mode-available.length && BrowserNav.save-mode-available[i];
+                        private property <bool> selected: i == BrowserNav.save-mode;
+                        border-radius: Radius.chip;
+                        border-width: Stroke.hairline;
+                        border-color: selected ? Accent.base : (mode-ta.has-hover && available ? Border.control : transparent);
+                        background: selected ? Surface.control : (mode-ta.has-hover && available ? Surface.base : transparent);
+                        mode-ta := TouchArea {
+                            mouse-cursor: available ? pointer : default;
+                            clicked => { if (available) { BrowserNav.save-mode-selected(i); } }
                         }
-                    }
-                    VerticalLayout {
-                        Body { text: m.label; tone: available ? Tone.primary : Tone.muted; font-weight: Type.semibold; }
-                        Caption { text: m.value; wrap: word-wrap; }
+                        HorizontalLayout {
+                            padding: Space.sm;
+                            spacing: Space.md;
+                            VerticalLayout {
+                                padding-top: Space.xxs;
+                                alignment: start;
+                                RadioMark {
+                                    checked: selected;
+                                    enabled: available;
+                                    accessible-role: AccessibleRole.radio-button;
+                                    accessible-checked: selected;
+                                    accessible-enabled: available;
+                                    accessible-label: m.label;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                Body { text: m.label; tone: available ? Tone.primary : Tone.muted; font-weight: Type.semibold; }
+                                Caption { text: m.value; wrap: word-wrap; }
+                            }
+                        }
                     }
                 }
                 Caption { text: BrowserNav.save-note; wrap: word-wrap; }
@@ -156,7 +189,9 @@ export component OpenSolutionPanel inherits Rectangle {
 }
 
 export component BrowseBanner inherits Rectangle {
-    // The Edit Spot as New button's centre (window coordinates), for the gate's pointer click.
+    // The banner buttons' centres (window coordinates), for the gate's pointer clicks.
+    out property <length> continue-x: cont.absolute-position.x + cont.width / 2;
+    out property <length> continue-y: cont.absolute-position.y + cont.height / 2;
     out property <length> edit-x: edit.absolute-position.x + edit.width / 2;
     out property <length> edit-y: edit.absolute-position.y + edit.height / 2;
     height: Size.toolbar-h + Space.sm;
@@ -178,6 +213,13 @@ export component BrowseBanner inherits Rectangle {
             vertical-alignment: center;
             horizontal-stretch: 1;
             overflow: elide;
+        }
+        cont := Button {
+            visible: BrowserNav.browse-resumable;
+            width: BrowserNav.browse-resumable ? self.preferred-width : Space.none;
+            text: "Continue Solving";
+            primary: true;
+            clicked => { BrowserNav.continue-solving(); }
         }
         edit := Button { text: "Edit Spot as New"; clicked => { BrowserNav.edit-as-new(); } }
     }

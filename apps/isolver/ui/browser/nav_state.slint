@@ -34,6 +34,7 @@ export global BrowserNav {
     in property <[color]> pick-suit-colors: DataColors.suits;  // C++ sets the deck's colours
     // ---- Browse mode (an opened .isol): the file's facts while it opens and the banner once open.
     in property <bool> browse;
+    in property <bool> browse-resumable;
     in property <string> browse-banner;    // "S3_QsJh2h.isol · read-only · it 370 · 0.29% pot"
     in property <string> open-title;
     in property <string> open-phase;
@@ -60,6 +61,8 @@ export global BrowserNav {
     callback typed(string);
     callback close-pick();
     callback edit-as-new();
+    callback continue-solving();
+    callback save-mode-selected(int);
     callback save-accepted();
     callback save-cancelled();
 }

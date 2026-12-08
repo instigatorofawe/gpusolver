@@ -182,9 +182,14 @@ export component DocumentWindow inherits Window {
     out property <length> nav-picker-y: browser.nav-picker-y;
     out property <length> nav-picker-width: browser.nav-picker-width;
     out property <length> nav-picker-height: browser.nav-picker-height;
+    out property <length> browse-continue-x: browser.browse-continue-x;
+    out property <length> browse-continue-y: browser.browse-continue-y;
     out property <length> browse-edit-x: browser.browse-edit-x;
     out property <length> browse-edit-y: browser.browse-edit-y;
     out property <bool> browse-banner-visible: browser.browse-banner-visible && browser.visible;
+    out property <length> save-sheet-modes-x: save-sheet.modes-x;
+    out property <length> save-sheet-modes-y: save-sheet.modes-y;
+    out property <length> save-sheet-modes-height: save-sheet.modes-height;
     out property <length> save-sheet-save-x: save-sheet.save-x;
     out property <length> save-sheet-save-y: save-sheet.save-y;
     out property <length> save-sheet-cancel-x: save-sheet.cancel-x;
@@ -238,11 +243,13 @@ export component DocumentWindow inherits Window {
             if PlatformInfo.macos: MenuSeparator {}
             if PlatformInfo.macos: MenuItem { title: "Settings..."; role: preferences; shortcut: @keys(Control + Comma); activated => { root.command("app.settings"); } }
         }
-        if menu-favorites[0].length > 0 || menu-favorites[1].length > 0: Menu {
+        if menu-favorites[0].length > 0 || menu-favorites[1].length > 0 || menu-favorites[2].length > 0: Menu {
             title: "Favorites";
             for e in menu-favorites[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
-            if menu-favorites[0].length > 0 && menu-favorites[1].length > 0: MenuSeparator {}
+            if menu-favorites[1].length > 0: MenuSeparator {}
             for e in menu-favorites[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            if menu-favorites[2].length > 0: MenuSeparator {}
+            for e in menu-favorites[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
         }
         Menu {
             title: "View";
