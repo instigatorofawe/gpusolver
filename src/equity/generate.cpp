@@ -197,23 +197,40 @@ HuTables generate_hu(ThreadPool* pool, const ProgressFn& progress) {
 // ---------------------------------------------------------------------------------------------------------
 
 ThreewayAccumulator::ThreewayAccumulator()
-    : s12_(size_t(kClasses) * kS12Slab, 0.0), h2_(size_t(kClasses) * kH2Slab, 0.0) {}
+    : s12_(size_t(kClasses) * kS12Slab, 0.0),
+      h2_(size_t(kClasses) * kH2Slab, 0.0),
+      s12f_(size_t(kClasses) * kS12Slab, 0.0f),
+      h2f_(size_t(kClasses) * kH2Slab, 0.0f) {}
 
 void ThreewayAccumulator::clear() {
   std::fill(s12_.begin(), s12_.end(), 0.0);
   std::fill(h2_.begin(), h2_.end(), 0.0);
+  std::fill(s12f_.begin(), s12f_.end(), 0.0f);
+  std::fill(h2f_.begin(), h2f_.end(), 0.0f);
+  pending_ = 0;
+}
+
+void ThreewayAccumulator::flush() {
+  for (size_t i = 0; i < s12_.size(); ++i) s12_[i] += double(s12f_[i]);
+  for (size_t i = 0; i < h2_.size(); ++i) h2_[i] += double(h2f_[i]);
+  std::fill(s12f_.begin(), s12f_.end(), 0.0f);
+  std::fill(h2f_.begin(), h2f_.end(), 0.0f);
+  pending_ = 0;
 }
 
 double ThreewayAccumulator::s12(int a, int b, int c) const {
-  return s12_[size_t(a) * kS12Slab + (b <= c ? pair_index(b, c) : pair_index(c, b))];
+  const size_t k = size_t(a) * kS12Slab + (b <= c ? pair_index(b, c) : pair_index(c, b));
+  return s12_[k] + double(s12f_[k]);
 }
 double ThreewayAccumulator::h2(int a, int b, int c) const {
-  return h2_[size_t(a) * kH2Slab + size_t(b) * kClasses + size_t(c)];
+  if (b < a) throw std::invalid_argument("ThreewayAccumulator::h2: rows b < a are not accumulated");
+  const size_t k = size_t(a) * kH2Slab + size_t(b) * kClasses + size_t(c);
+  return h2_[k] + double(h2f_[k]);
 }
 
 void ThreewayAccumulator::merge(const ThreewayAccumulator& o) {
-  for (size_t i = 0; i < s12_.size(); ++i) s12_[i] += o.s12_[i];
-  for (size_t i = 0; i < h2_.size(); ++i) h2_[i] += o.h2_[i];
+  for (size_t i = 0; i < s12_.size(); ++i) s12_[i] += o.s12_[i] + double(o.s12f_[i]);
+  for (size_t i = 0; i < h2_.size(); ++i) h2_[i] += o.h2_[i] + double(o.h2f_[i]);
 }
 
 namespace {
@@ -266,12 +283,15 @@ void ThreewayAccumulator::add_board(std::span<const Card> board, double w) {
   const BoardRanks& br = tb.br;
   const uint16_t* rank = br.rank.data();
 
-  alignas(64) std::array<double, kClasses> G, E, N;
+  // Working sums in f32: every value here is an integer below 2^24 until the next flush (mc2t.md §3.3), so
+  // f32 arithmetic is exact and twice as wide as f64.
+  const float wf = float(w);
+  alignas(64) std::array<float, kClasses> G, E, N;
   std::array<int32_t, kClasses> L, Q, Nc;
   std::array<int16_t, kClasses> enz;  // classes with E != 0
   for (int a = 0; a < kClasses; ++a) {
-    double* S = &s12_[size_t(a) * kS12Slab];
-    double* H = &h2_[size_t(a) * kH2Slab];
+    float* S = &s12f_[size_t(a) * kS12Slab];
+    float* H = &h2f_[size_t(a) * kH2Slab];
     for (int16_t i : lk.class_combos[size_t(a)]) {
       const uint16_t r = rank[i];
       if (r == kDeadRank) continue;
@@ -298,34 +318,36 @@ void ThreewayAccumulator::add_board(std::span<const Card> board, double w) {
       }
       int ne = 0;
       for (int b = 0; b < kClasses; ++b) {
-        G[size_t(b)] = 2.0 * L[size_t(b)] + Q[size_t(b)];
-        E[size_t(b)] = Q[size_t(b)];
-        N[size_t(b)] = Nc[size_t(b)];
+        G[size_t(b)] = float(2 * L[size_t(b)] + Q[size_t(b)]);
+        E[size_t(b)] = float(Q[size_t(b)]);
+        N[size_t(b)] = float(Nc[size_t(b)]);
         if (Q[size_t(b)] != 0) enz[size_t(ne++)] = int16_t(b);
       }
 
-      // Dense terms: S += w (3 G (x) G + E (x) E) on b <= c; H += w G (x) N. Diagonal add-back of beta = gamma:
-      // S[b][b] += w (3 sum g'^2 + sum e^2) = w (12 L + 4 Q); H[b][b] += w G.
+      // Dense terms: S += w (3 G (x) G + E (x) E) on b <= c; H += w G (x) N on rows b >= a (E2 needs i < j
+      // only). Diagonal add-back of beta = gamma: S[b][b] += w (3 sum g'^2 + sum e^2) = w (12 L + 4 Q);
+      // H[b][b] += w G.
       for (int b = 0; b < kClasses; ++b) {
-        const double gb = G[size_t(b)];
-        if (gb == 0.0) continue;
-        double* srow = S + pair_index(b, b) - size_t(b);  // srow[c] for c >= b
-        const double g3 = 3.0 * w * gb;
+        const float gb = G[size_t(b)];
+        if (gb == 0.0f) continue;
+        float* srow = S + pair_index(b, b) - size_t(b);  // srow[c] for c >= b
+        const float g3 = 3.0f * wf * gb;
         for (int c = b; c < kClasses; ++c) srow[c] += g3 * G[size_t(c)];
-        double* hrow = H + size_t(b) * kClasses;
-        const double gw = w * gb;
+        if (b < a) continue;
+        float* hrow = H + size_t(b) * kClasses;
+        const float gw = wf * gb;
         for (int c = 0; c < kClasses; ++c) hrow[c] += gw * N[size_t(c)];
         hrow[b] += gw;
       }
       for (int p = 0; p < ne; ++p) {
         const int b = enz[size_t(p)];
-        double* srow = S + pair_index(b, b) - size_t(b);
-        const double eb = w * E[size_t(b)];
+        float* srow = S + pair_index(b, b) - size_t(b);
+        const float eb = wf * E[size_t(b)];
         for (int q = p; q < ne; ++q) srow[enz[size_t(q)]] += eb * E[size_t(enz[size_t(q)])];
       }
       for (int b = 0; b < kClasses; ++b) {
         if (L[size_t(b)] == 0 && Q[size_t(b)] == 0) continue;
-        S[pair_index(b, b)] += w * (12.0 * L[size_t(b)] + 4.0 * Q[size_t(b)]);
+        S[pair_index(b, b)] += wf * float(12 * L[size_t(b)] + 4 * Q[size_t(b)]);
       }
 
       // Overlap correction: pairs (beta, gamma) sharing a card x (x not in i, both disjoint from i). The combos
@@ -365,17 +387,18 @@ void ThreewayAccumulator::add_board(std::span<const Card> board, double w) {
         for (int p = 0; p < ns; ++p) {
           const int sp = slots[size_t(p)];
           const int b = sc[size_t(sp)];
-          double* hrow = H + size_t(b) * kClasses;
+          float* hrow = H + size_t(b) * kClasses;
           for (int q = 0; q < ns; ++q) {
             const int sq = slots[size_t(q)];
             const int c = sc[size_t(sq)];
-            hrow[c] -= w * mh[sp][sq];
-            if (b <= c) S[pair_index(b, c)] -= w * ms[sp][sq];
+            if (b >= a) hrow[c] -= wf * float(mh[sp][sq]);
+            if (b <= c) S[pair_index(b, c)] -= wf * float(ms[sp][sq]);
           }
         }
       }
     }
   }
+  if (++pending_ >= kFlushBoards) flush();
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -451,10 +474,11 @@ ThreewayTables generate_threeway(ThreadPool* pool, const ProgressFn& progress, u
       for (int k = 0; k < kClasses; ++k) {
         const uint64_t n = deals(i, j, k);
         const double den = 2.0 * double(n) * double(kBoardsThreeway);
-        const double hij = total->h2(i, j, k), hji = total->h2(j, i, k);
-        if (hij + hji != den || (i == j && 2.0 * hij != den))
-          note(fail, 20, "E2 points of (" + std::to_string(i) + ", " + std::to_string(j) + " | " + std::to_string(k) +
-                             ") are not zero-sum: " + std::to_string(hij) + " + " + std::to_string(hji));
+        const double hij = total->h2(i, j, k);
+        if (i == j && 2.0 * hij != den)
+          note(fail, 20, "E2 points of (" + std::to_string(i) + ", " + std::to_string(i) + " | " + std::to_string(k) +
+                             ") are not half of the deals: " + std::to_string(hij));
+        if (n == 0 && hij != 0) note(fail, 20, "impossible E2 entry has points");
         if (i == j || n == 0) continue;
         out.dead.e2[size_t(pair_index_strict(i, j)) * kClasses + size_t(k)] = hij / den;
       }

@@ -202,10 +202,10 @@ TEST(equity_threeway_kernel_vs_brute_force) {
           }
         }
       }
-      if (acc.s12(a, b, c) != s12 || acc.h2(a, b, c) != h2) {
+      if (acc.s12(a, b, c) != s12 || (b >= a && acc.h2(a, b, c) != h2)) {
         if (bad++ < 3)
           std::cerr << "  board " << bs << " " << hand_class_name(a) << " " << hand_class_name(b) << " " << hand_class_name(c)
-                    << ": kernel S12 " << acc.s12(a, b, c) << " H2 " << acc.h2(a, b, c) << ", brute force " << s12 << " "
+                    << ": kernel S12 " << acc.s12(a, b, c) << " H2 " << (b >= a ? acc.h2(a, b, c) : -1.0) << ", brute force " << s12 << " "
                     << h2 << "\n";
       }
     }
@@ -312,11 +312,21 @@ TEST(equity_golden_subset) {
     CHECK_EQ(hands, n * kBoardsThreeway);
     CHECK_EQ(tw, 6 * uint64_t(std::nearbyint(e.e * 2.0 * double(n) * double(kBoardsThreeway))));
   }
-  // Combo entries: the class table is the deal-weighted sum of its combos, so check one class pair fully
-  // through OMPEval-free arithmetic is not possible from a sample; check the range and the symmetry instead.
+  // Combo entries: disjoint pairs, in range, and the first 20 against OMPEval (one combo per range).
+  done = 0;
   for (const C2& c : c2) {
     CHECK(!(combo_mask(c.x) & combo_mask(c.y)));
     CHECK(c.h <= 2 * kBoardsHu);
+    if (done++ >= 20) continue;
+    const Hole hx = combo_hole(c.x), hy = combo_hole(c.y);
+    omp::EquityCalculator eq;
+    std::vector<omp::CardRange> r{omp::CardRange(card_string(hx.c1) + card_string(hx.c2)),
+                                  omp::CardRange(card_string(hy.c1) + card_string(hy.c2))};
+    CHECK(eq.start(r, 0, 0, true, 0, nullptr, 1e9, 1));
+    eq.wait();
+    const omp::EquityCalculator::Results res = eq.getResults();
+    CHECK_EQ(res.hands, kBoardsHu);
+    CHECK_EQ(2 * res.winsByPlayerMask[1] + res.winsByPlayerMask[3], uint64_t(c.h));
   }
 
   // Full tables in the cache (GPUSOLVER_EQUITY_DIR or the default directory), if present and verified.

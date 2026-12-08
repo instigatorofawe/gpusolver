@@ -64,11 +64,18 @@ class ThreewayAccumulator {
   ThreewayAccumulator();
   void clear();
   void add_board(std::span<const Card> board, double weight);
-  // S12[a][b][c] (symmetric in b, c) and H2[a][b][c], as defined above.
+  // S12[a][b][c] (symmetric in b, c) and H2[a][b][c] for b >= a (rows b < a are not accumulated: E2 is
+  // stored for i < j, and H2[b][a][c] = 2 deals C(46,5) - H2[a][b][c]), as defined above.
   double s12(int a, int b, int c) const;
   double h2(int a, int b, int c) const;
   // this += other (exact).
   void merge(const ThreewayAccumulator& other);
+  // Moves the f32 working sums into the f64 totals (add_board does it every kFlushBoards boards).
+  void flush();
+
+  // A board adds at most 24 (orbit size) x 12 combos x (3 x 24 x 24 + 12^2) < 2^20 to an S12 entry and less to
+  // H2, so 16 boards stay below 2^24, where f32 holds every integer exactly.
+  static constexpr int kFlushBoards = 16;
 
   static constexpr size_t kS12Slab = size_t(kClassPairs);       // packed b <= c
   static constexpr size_t kH2Slab = size_t(kClasses) * kClasses;  // full b, c
@@ -77,7 +84,10 @@ class ThreewayAccumulator {
 
  private:
   std::vector<double> s12_;  // [a * kS12Slab + pair_index(b, c)], b <= c
-  std::vector<double> h2_;   // [a * kH2Slab + b * 169 + c]
+  std::vector<double> h2_;   // [a * kH2Slab + b * 169 + c], b >= a
+  std::vector<float> s12f_;  // working sums since the last flush, same layouts
+  std::vector<float> h2f_;
+  int pending_ = 0;          // boards since the last flush
 };
 
 // Consistency checks of finished tables (exact integer identities, then f64 ones); each returns a list of
