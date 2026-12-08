@@ -23,7 +23,7 @@ namespace isolver {
 class App;
 
 // TreeState.control-probes slots of the preflop tab and the spot selector (ui/preflop_tab.slint,
-// ui/preflop/spot_selector.slint); TreeTabController's slots stay below 300.
+// ui/preflop/spot_selector.slint): 300..499. TreeTabController uses 0..299 and U6's range editor 500..518.
 namespace pf_slot {
 enum : int {
   kBuild = 300, kGo = 301, kStop = 302, kPresetList = 303, kSeats = 304, kProfile = 305, kRake = 306,

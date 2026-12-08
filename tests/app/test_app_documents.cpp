@@ -177,7 +177,7 @@ TEST(app_ui_state_store) {
   CHECK(!s.frame("spot"));
   s.set_frame("spot", {100, 80, 1280, 800, false, false});
   s.set_split("browser", 1.7);  // clamped
-  s.set_document(tmp / "a.ispot", {"X/B18", "tab=browser&mode=ev", 0, "node,dock"});
+  s.set_document(tmp / "a.ispot", {"X/B18", "tab=browser&mode=ev", 0, "node,dock", "", 0, 0, 0});
   s.set_open_documents({tmp / "a.ispot"});
   CHECK(s.dirty());
   CHECK(s.save());

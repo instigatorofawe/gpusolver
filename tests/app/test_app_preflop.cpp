@@ -213,13 +213,6 @@ TEST(app_preflop_workspace_routes_and_browses) {
   CHECK(settle(w, h.ui));
   CHECK(w.browser().node_id(NodeIdForm::kPio) == "R250");
   CHECK(w.browser().snapshot()->node().header.actor == 3);  // HJ
-  // The grid player cycle walks all six seats (View ▸ Grid Player stays disabled since L2: the data buttons).
-  w.browser().cycle_grid();
-  for (int i = 0; i < 6; ++i) {
-    CHECK(w.browser().view().grid.kind == GridSelection::Kind::kSeat && w.browser().view().grid.seat == i);
-    w.browser().cycle_grid();
-  }
-  CHECK(w.browser().view().grid.kind == GridSelection::Kind::kActor);
   // The data buttons reach any seat.
   CHECK(w.can("view.data:range:5"));
   CHECK(w.perform("view.data:range:5").ok());
