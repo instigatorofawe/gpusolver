@@ -163,27 +163,32 @@ best-response gain (Bonferroni over every cell, MC5 §3), seat order SB, BB, UTG
 | 6 | 1e7 | 3.1 s | 2^24 | 16.2 ± 0.5 mbb | 23.4 mbb | 38, 66, 5.8, 7.5, 11, 17 | 26 s |
 | 6 | 1e8 | 25 s | 2^26 | 0.90 ± 0.13 mbb | 2.36 mbb | 8.3, 16, 1.5, 2.2, 2.4, 3.5 | 91 s |
 | 6 | 1e9 | 229 s | 2^28 | −0.12 ± 0.06 mbb | 0.43 mbb | **2.1, 4.3**, 0.27, 0.57, 0.85, 0.84 | 372 s |
+| 6 | 1e9 | 269 s | 2^30 | 0.16 ± 0.03 mbb | 0.29 mbb | 0.49, **1.02**, 0.08, 0.16, 0.26, 0.18 | 1,414 s |
+| 6 | 1e9 | 200 s | 2^31 | 0.20 ± 0.02 mbb | 0.27 mbb | 0.27, 0.54, 0.05, 0.11, 0.17, 0.10 | 2,943 s |
 | 9 | 1e8 | 53 s | 2^26 | 3.1 ± 0.2 mbb | 11.1 mbb | 37, 61, 2.0, 1.9, 2.5, 4.1, 6.7, 12, 20 | 1,184 s |
 | 9 | 1e9 | 546 s | 2^26 | −2.25 ± 0.19 mbb | 4.70 mbb | 36, 59, 2.6, 2.3, 2.4, 3.7, 6.2, 11, 19 | 1,169 s |
 | 10 | 1e9 | 1,064 s | 2^26 | −3.58 ± 0.21 mbb | 7.52 mbb | 51, 81, 3.0, 2.3, 2.8, 3.6, 7.1, 12, 19, 31 | 2,873 s |
 
-(The 10-max run shared the Mac with other builds, load average about 8; its times are not comparable.)
+(The 10-max and the 2^30 / 2^31 runs shared the Mac with other builds, load average 7-9; their times are not
+comparable. The three 6-max 1e9 strategies are the same: store hash `3d5f765647186a69` each time.)
 
-Reading: at 1e9 iterations the 6-max strategy is within about 0.4 mbb of NashConv in total (the plug-in
-estimate; phase B finds no profitable deviation at all), and the bound certifies gain ≤ 1 mbb for UTG to
-BTN. For the blinds it does not: SB and BB have the most decisions per class (the BB answers five possible
-shoves), and each adds its own z × SE to a deliberately loose bound (MC5 §3); at 2^28 deals the bound's
-noise alone is of that order. V6's "gain_s ≤ 1 mbb per seat (95% CI)" is therefore **met for 4 of 6 seats
-at 6-max and not certified for the blinds**.
+Reading: at 1e9 iterations the 6-max strategy is within about 0.3 mbb of NashConv in total (plug-in 0.27 mbb,
+phase B 0.20 ± 0.02 mbb at 2^31 deals). The per-seat bound adds a z × SE per cell (Bonferroni over every
+cell, deliberately loose, MC5 §3), and the blinds have the most decisions per class (the BB answers five
+possible shoves), so they need the most deals: at 2^28 the bound certifies UTG to BTN only (SB 2.1, BB 4.3
+mbb), at 2^30 everything but the BB (1.02 mbb, a hair above), and at 2^31 every seat (largest 0.54 mbb, the
+BB). **V6's "gain_s ≤ 1 mbb per seat (95% CI)" is met at 6-max** with 2^31 evaluation deals (49 min on the
+shared Mac; the 2^30 run near the threshold was the reason for the one repeat).
 
 At 9 and 10 seats the strategy converges (9-max plug-in 11.1 → 4.7 mbb from 1e8 to 1e9 iterations; phase B
 finds no profitable deviation), but at 2^26 evaluation deals the per-seat bounds do not move between 1e8 and
 1e9 iterations (9-max: 37 → 36 mbb SB, 61 → 59 BB, 2.0 → 2.6 UTG): they measure the evaluator's noise, not
 the strategy, and certify **no seat** at 1 mbb. A 9-seat evaluation costs 13x a 6-seat one per deal (more seats and
-cells; the 10-seat run measured 31x on the loaded Mac), so 2^28 deals take about 1.3 h (9-max) to 3 h
-(10-max) on the shared Mac and 2^30 four times that. Those runs, and 6-max at 2^30 for the blinds, are prepared for
-the Linux box (`mc6_validate es --seats N --stacks 10 --report 1e9 --sampled-deals 2^28..2^30`) and wait for
-it (§8 open question 3); the box was busy with MC15 measurements throughout this package.
+cells; the 10-seat run measured 31x on the loaded Mac), and 6-max needed 2^31 deals, so certifying 9 and 10
+seats the same way takes 10-25 h of the shared Mac per configuration. Those runs are prepared for the Linux
+box (`mc6_validate es --seats N --stacks 10 --report 1e9 --sampled-deals 2^28..2^31`, a script that stops
+itself when an MC15 measurement starts) and wait for it (§8 open question 3): it was busy with MC15
+measurements throughout this package (one attempt in a gap was stopped after 26 s by the next measurement).
 
 ## 6. Tests
 
@@ -216,10 +221,9 @@ by design (they need explicitly generated tables).
 7. **Engine choice for continuing:** a Full `nlhe_preflop` file continues on a job created for `nlhe_mccfr`;
    the heads-up engine refuses it with a message naming `nlhe_mccfr` (`isolver solve --continue` picks the
    engine from the header).
-8. **V6 is not certified at 1 mbb per seat** at 9 and 10 seats, nor for the 6-max blinds (§5.3): the
-   strategies converge (plug-in NashConv 0.4 / 4.7 / 7.5 mbb in total at 6 / 9 / 10 seats after 1e9
-   iterations), but the per-seat bound needs more evaluation deals than the shared Mac could run; pending
-   the Linux box.
+8. **V6 is certified at 6-max only** (every seat ≤ 0.54 mbb at 2^31 deals, §5.3). At 9 and 10 seats the
+   strategies converge (plug-in NashConv 4.7 / 7.5 mbb in total after 1e9 iterations), but the per-seat bound
+   needs far more evaluation deals than the shared Mac could run; pending the Linux box.
 
 ## 8. Open questions for the user
 
@@ -228,11 +232,10 @@ by design (they need explicitly generated tables).
 2. `Targets::max_iterations` counts rounds for `nlhe_mccfr` (mccfr.md §4), so `schemas/examples/v2/pushfold_6max_10bb.ispot`'s
    `max_iterations: 10000000` means 1.6e11 MCCFR iterations. Change the example to rounds (for example 610 ≈
    1e7 iterations), or should documents count MCCFR iterations?
-3. V6 at 6-10 seats: the accepted 1 mbb bound at about 2^28 deals is MC5's 3-seat figure; at 6 seats it
-   certifies 4 of 6 seats (not the blinds) and at 9-10 seats none at 2^26 (§5.3). Evaluate with 2^28-2^30
-   deals on the Linux box once it is free (prepared, hours per configuration), or replace the per-cell
-   Bonferroni bound by a tighter one (for example a bound on the phase-A response's gain with a held-out
-   selection), so that 1 mbb per seat is certifiable at 6-10 seats?
+3. V6 at 9-10 seats: the accepted 1 mbb bound at about 2^28 deals is MC5's 3-seat figure; 6-max needed 2^31
+   (49 min on the Mac), 9-10 seats would need about 2^31 too at 13-30x the cost per deal (10-25 h on the Mac,
+   §5.3). Run them on the Linux box when it is free for that long, or replace the per-cell Bonferroni bound
+   by a tighter one (for example a bound on the phase-A response's gain with a held-out selection)?
 
 ## 9. Merge notes
 
