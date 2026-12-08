@@ -1,6 +1,7 @@
 // C3' AppModel: windows over the stub engine, open / find / close, recents, quit review (U1-5), settings
 // pushed to every window (U1-8), session restore, crash recovery, favorites.
 #include <filesystem>
+#include <fstream>
 
 #include "app/app_model.hpp"
 #include "app/file_io.hpp"
@@ -163,6 +164,20 @@ TEST(app_model_recovery_and_favorites) {
       CHECK(w->document().file().filename() == "R.ispot");
     }
     CHECK(app.recoveries().empty());
+  }
+  // MC0b: a copy left by an older version (gs.spotdoc/1) fails once with the older-version message and goes,
+  // so the next launch does not offer it again.
+  {
+    std::ofstream(app.paths().recovery_dir / "old.ispot") << R"({"schema":"gs.spotdoc/1","spot":{}})";
+    const auto old = app.recoveries();
+    CHECK_EQ(old.size(), size_t(1));
+    if (old.size() == 1) {
+      api::Status st;
+      CHECK(app.restore_recovery(old[0], &st) == nullptr);
+      CHECK(st.code == api::Code::kFormat && st.message.find("older version") != std::string::npos);
+      CHECK(app.recoveries().empty());
+      CHECK(!fs::exists(app.paths().recovery_dir / "old.ispot"));
+    }
   }
 
   // Favorites need a solution id: solve, save, then favorite the current node.

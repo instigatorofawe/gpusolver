@@ -336,6 +336,8 @@ CheckResult check(const std::string& text) {
         else
           ante_mode = *md;
         ante_amount = number(c, *an, "amount", "/game/ante/amount", 0, 0, false);
+        if (ante_mode != "none" && !(ante_amount > 0))
+          c.warn("/game/ante/amount", "ante mode \"" + ante_mode + "\" with no amount: no ante is posted");
       }
     }
     if (const json* rake = member(*game, "rake")) {
@@ -358,8 +360,16 @@ CheckResult check(const std::string& text) {
       }
     }
   }
-  // Default small blind: bb / 2 rounded down to the chip unit (spot_v2.md §4); display only for these spots.
-  if (sb < 0) sb = std::floor(bb / 2 / chip_unit + 1e-9) * chip_unit;
+  // Default small blind: bb / 2 rounded down to the chip unit (spot_v2.md §4). Every amount is a multiple of
+  // the chip unit, but the blinds and antes of a postflop-rooted spot are display only (the pot already holds
+  // them), so a given small blind or ante off the chip unit is a warning, not an error.
+  if (sb < 0)
+    sb = std::floor(bb / 2 / chip_unit + 1e-9) * chip_unit;
+  else if (chip_unit > 0 && !multiple_of(sb, chip_unit))
+    c.warn("/game/sb", "the small blind " + fmt(sb) + " is not a multiple of the chip unit " + fmt(chip_unit));
+  if (chip_unit > 0 && ante_mode != "none" && ante_amount > 0 && !multiple_of(ante_amount, chip_unit))
+    c.warn("/game/ante/amount",
+           "the ante " + fmt(ante_amount) + " is not a multiple of the chip unit " + fmt(chip_unit));
 
   // ---- seats (postflop action order: seat 0 acts first, OOP; seat 1 is IP) ----
   std::vector<SeatIn> seats;

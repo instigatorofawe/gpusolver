@@ -469,6 +469,23 @@ TEST(spot_chip_unit_and_committed) {
   const auto rh = gs::spot::compile(r.dump());
   CHECK(rh.seat_id[0] == "BTN" && rh.seat[0] == 0 && rh.seat[1] == 1);
   CHECK_EQ(rh.hands[0].size(), 483);
+  // MC0b fix round: a small blind or ante off the chip unit, or an ante mode without an amount, is a warning
+  // (display only for postflop-rooted spots); the spot still checks.
+  json b = s3();
+  b["game"]["chip_unit"] = 1;
+  b["game"]["sb"] = 0.5;
+  b["game"]["ante"] = {{"mode", "each"}, {"amount", 0.3}};
+  auto cb = gs::api::check_spot(b.dump());
+  CHECK(cb.status.ok() && !cb.normalized_json.empty());
+  CHECK(find_diag(cb.diagnostics, "/game/sb", 1) != nullptr);
+  CHECK(find_diag(cb.diagnostics, "/game/ante/amount", 1) != nullptr);
+  b["game"]["sb"] = 5;
+  b["game"]["ante"] = {{"mode", "each"}};
+  cb = gs::api::check_spot(b.dump());
+  CHECK(!cb.normalized_json.empty() && find_diag(cb.diagnostics, "/game/sb", 1) == nullptr);
+  CHECK(find_diag(cb.diagnostics, "/game/ante/amount", 1) != nullptr);
+  if (cb.normalized_json.empty() || find_diag(cb.diagnostics, "/game/ante/amount", 1) == nullptr)
+    std::fprintf(stderr, "    %s\n", dump_diags(cb.diagnostics).c_str());
 }
 
 // ---- estimate() and the river-root solve ----------------------------------------------------------------

@@ -85,6 +85,8 @@ A rule naming a position the seat count does not have never matches (check_spot 
   spots use **integer chips** (`chip_unit` ≥ 1, integer `bb`, `sb`, ante and stacks; the schema enforces it),
   because node-path tokens are integers; preflop profiles use **`bb` = 100 chips** so 2.2bb, 2.25bb and 0.5bb
   are integers (preflop_scope.md §2.2). `bb` is also the display unit of postflop-rooted spots (S3: 10).
+  For a postflop-rooted spot the blinds and antes are display only, so check_spot warns (not errs) when `sb`
+  or `ante.amount` is off the chip unit, or when an ante mode other than `none` has no amount.
 - **Blinds** `sb` (default `bb / 2` rounded down to the chip unit) and `bb`. Straddles are deferred; they will
   be an optional list after the blinds.
 - **Antes** `ante {mode, amount}`: `each` = every seat posts `amount`; `bb` = the big blind posts it (a short

@@ -51,6 +51,7 @@ Build). Messages are engine wording (e.g. `RangeParseError`'s token message); th
 | `/tree` | error | the tree builder rejects the configuration (more than 16 actions at a node, a forced flop action without sizes) (E4) |
 | `<any>/<member>` | error | unknown member (`additionalProperties: false`) (E4) |
 | `/game/ante/amount` | error | negative |
+| `/game/sb`, `/game/ante/amount` | warning | not a multiple of `game.chip_unit` (display only for postflop-rooted spots); ante mode `each` / `bb` with no amount or 0 (MC0b) |
 | `/tree/sizes/<street>/<i>/add_allin`, `/tree/sizes/<street>/<i>/dont_3bet` | error / warning | not a boolean; `dont_3bet` on the OOP seat is ignored (warning) (E4) |
 | `/tree/sizes/donk/<street>` | warning | donk sizes for a street that has no previous street in the tree (ignored) (E4) |
 | `/tree/force_flop` | warning | set on a spot that does not start on the flop (ignored) (E4) |
