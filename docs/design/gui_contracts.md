@@ -611,8 +611,9 @@ them, so the editor can show an expander).
 `Trees/**.ispot` (spot documents); `tags.json` (**gs.tags/1**, the truth for tags, written atomically by
 `Store::set_tags`); `favorites.json` (the app core's `Favorites`, unchanged); and `.index/index.sqlite`, the
 index, a **cache**: deleting it loses nothing, the next `rescan()` rebuilds it. Its schema is
-`schemas/gs.index.v1.sql` (`PRAGMA user_version = 1`, `meta.schema = 'gs.index/1'`). It evolves by version,
-never by migration: a store that finds another version deletes the file and rescans.
+`schemas/gs.index.v1.sql` (`PRAGMA user_version = 2` since the MC0b fix round, `meta.schema = 'gs.index/1'`).
+It evolves by version, never by migration: a store that finds another version (or rows of another spot key
+version, `meta.spot_key_v`) deletes the file and rescans.
 
 **SolutionID.** The gs.sol/2 header's `solution_id` (UUIDv7, lowercase). `Job::save` draws a new one for every
 save (src/session/job_core.cpp), so saving one solve twice gives two IDs, and a file copied in the Finder
@@ -623,10 +624,12 @@ continuation of an opened solution may record the original as provenance `parent
 (`solutions.parent_id`).
 
 **spot_key.** `"<v>:<hex>"` from `check_spot` / the header (schemas/README.md §4); `spot_key_v` is its
-version column. Spots group solutions (`spots` ← `solutions.spot_key`). Nothing outside the index stores a
-spot key, so a new key version (E14: canonical boards) is a rescan.
+version column. Spot key version 3 (MC0b) is suit-canonical (E14), so suit-isomorphic spots share it: a
+`spots` row is the exact spot (`spot_id` = SHA-256 of the normalized spot; `solutions.spot_id` → `spots`) and
+keeps its own board and spot, and `spot_key` is an indexed grouping column (`spot:<key>` lists the group).
+Nothing outside the index stores a spot key, so a new key version is a rescan.
 
-**Tables** (DDL comments are normative): `meta`; `spots` (one per spot key: board, ranks for search, pot,
+**Tables** (DDL comments are normative): `meta`; `spots` (one per exact spot, grouped by spot key: board, ranks for search, pot,
 effective stack, bb, seat ids, the normalized spot); `solutions` (one per SolutionID: save mode, engine,
 backend, created, iterations, wall time, primary metric and exploitability, tree fingerprint and size,
 generated title, the header without the spot); `files` (path, path relative to the root, size, mtime,

@@ -32,7 +32,7 @@ namespace {
 namespace fs = std::filesystem;
 namespace json = solfile::json;
 
-constexpr int kIndexVersion = 1;
+constexpr int kIndexVersion = 2;  // 2: spots keyed by spot_id (MC0b fix round); 1 keyed them by spot_key
 constexpr const char* kIndexSchema = "gs.index/1";
 constexpr const char* kWriter = "gpusolver E7b";
 
@@ -388,7 +388,7 @@ struct Library::Impl {
 
   void drop_orphans() {
     exec(db, "DELETE FROM solutions WHERE solution_id NOT IN (SELECT solution_id FROM files)");
-    exec(db, "DELETE FROM spots WHERE spot_key NOT IN (SELECT spot_key FROM solutions)");
+    exec(db, "DELETE FROM spots WHERE spot_id NOT IN (SELECT spot_id FROM solutions)");
   }
 
   void record_error(const std::string& path, int64_t bytes, int64_t mtime, const api::Status& st, api::StoreScan& r) {
@@ -499,6 +499,9 @@ struct Library::Impl {
     const json::Value* spot = member(h, "spot");
     if (!spot || !spot->is_object()) throw solfile::FormatError("gs.sol: header has no spot");
     const std::string spot_json = json::canonical(*spot);
+    // Exact identity of the spot: suit-isomorphic spots share the spot key (version 3 is suit-canonical) but
+    // keep their own row, board and spot.
+    const std::string spot_id = spot::sha256_hex(spot_json);
     std::string spot_key = str_or(h, "spot_key");
     if (spot_key.empty()) spot_key = spot::spot_key(spot_json).spot_key;
     const size_t colon = spot_key.find(':');
@@ -560,30 +563,29 @@ struct Library::Impl {
 
     // Previous solution of this path (a save over an existing file), to drop it if it loses its last file.
     Stmt(db,
-         "INSERT INTO spots (spot_key, spot_key_v, variant, street, board, board_ranks, pot, eff_stack, bb, seat_ids, "
-         "rake_pct, spot_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(spot_key) DO UPDATE SET "
-         "spot_key_v = excluded.spot_key_v, variant = excluded.variant, street = excluded.street, board = "
-         "excluded.board, board_ranks = excluded.board_ranks, pot = excluded.pot, eff_stack = excluded.eff_stack, bb = "
-         "excluded.bb, seat_ids = excluded.seat_ids, rake_pct = excluded.rake_pct, spot_json = excluded.spot_json")
-        .bind(1, spot_key)
-        .bind(2, key_v)
-        .bind(3, str_or(game, "variant", "nlhe"))
-        .bind(4, str_or(start, "street"))
-        .bind(5, board)
-        .bind(6, branks)
-        .bind(7, pot)
-        .bind(8, eff)
-        .bind(9, bb)
-        .bind(10, seat_ids)
-        .bind(11, rake)
-        .bind(12, spot_json)
+         "INSERT INTO spots (spot_id, spot_key, spot_key_v, variant, street, board, board_ranks, pot, eff_stack, bb, "
+         "seat_ids, rake_pct, spot_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(spot_id) DO UPDATE "
+         "SET spot_key = excluded.spot_key, spot_key_v = excluded.spot_key_v")
+        .bind(1, spot_id)
+        .bind(2, spot_key)
+        .bind(3, key_v)
+        .bind(4, str_or(game, "variant", "nlhe"))
+        .bind(5, str_or(start, "street"))
+        .bind(6, board)
+        .bind(7, branks)
+        .bind(8, pot)
+        .bind(9, eff)
+        .bind(10, bb)
+        .bind(11, seat_ids)
+        .bind(12, rake)
+        .bind(13, spot_json)
         .run();
     const std::string parent = str_or(prov, "parent_solution_id");
     Stmt(db,
-         "INSERT INTO solutions (solution_id, spot_key, parent_id, save_mode, engine, engine_version, backend, created, "
+         "INSERT INTO solutions (solution_id, spot_id, parent_id, save_mode, engine, engine_version, backend, created, "
          "iterations, wall_s, primary_metric, primary_value, exploitability_pct, exploitability_chips, isomorphism, "
          "tree_fingerprint, tree_nodes, title, header_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-         "?, ?) ON CONFLICT(solution_id) DO UPDATE SET spot_key = excluded.spot_key, parent_id = excluded.parent_id, "
+         "?, ?) ON CONFLICT(solution_id) DO UPDATE SET spot_id = excluded.spot_id, parent_id = excluded.parent_id, "
          "save_mode = excluded.save_mode, engine = excluded.engine, engine_version = excluded.engine_version, backend = "
          "excluded.backend, created = excluded.created, iterations = excluded.iterations, wall_s = excluded.wall_s, "
          "primary_metric = excluded.primary_metric, primary_value = excluded.primary_value, exploitability_pct = "
@@ -591,7 +593,7 @@ struct Library::Impl {
          "excluded.isomorphism, tree_fingerprint = excluded.tree_fingerprint, tree_nodes = excluded.tree_nodes, title = "
          "excluded.title, header_json = excluded.header_json")
         .bind(1, id)
-        .bind(2, spot_key)
+        .bind(2, spot_id)
         .bind(3, parent.empty() ? std::optional<std::string>() : std::optional<std::string>(parent))
         .bind(4, mode)
         .bind(5, str_or(prov, "engine", "hu_postflop"))
@@ -672,14 +674,19 @@ struct Library::Impl {
     const std::string text = read_file(path);
     const json::Value doc = json::parse(text);  // not JSON: a scan issue
     std::optional<std::string> key;
+    bool legacy = false;
     try {
       const json::Value* spot = doc.is_object() && str_or(doc, "schema") == "gs.spotdoc/2" ? member(doc, "spot") : &doc;
       if (spot && spot->is_object()) {
         const spot::CheckResult r = spot::check(json::canonical(*spot));
+        legacy = r.legacy;
         if (!r.first_error() && !r.spot_key.empty()) key = r.spot_key;
       }
     } catch (const std::exception&) {  // a spot that does not check: no key
     }
+    // A gs.spot/1 or gs.spotdoc/1 is a scan issue like a gs.sol/1 solution ("made by an older version"), not
+    // a document without a key: the app cannot open it either.
+    if (legacy) throw solfile::FormatError(spot::kLegacySpotMessage);
     Stmt(db,
          "INSERT INTO documents (path, relative, spot_key, title, bytes, mtime_ns, indexed_at) VALUES (?, ?, ?, ?, ?, ?, "
          "?) ON CONFLICT(path) DO UPDATE SET relative = excluded.relative, spot_key = excluded.spot_key, title = "
@@ -833,10 +840,10 @@ struct Library::Impl {
     std::unordered_map<std::string, size_t> at;
     {
       std::string sql =
-          "SELECT s.solution_id, s.spot_key, s.parent_id, s.title, s.save_mode, s.engine, s.engine_version, s.backend, "
+          "SELECT s.solution_id, p.spot_key, s.parent_id, s.title, s.save_mode, s.engine, s.engine_version, s.backend, "
           "s.created, s.iterations, s.wall_s, s.primary_metric, s.primary_value, s.exploitability_pct, s.isomorphism, "
           "p.variant, p.board, p.street, p.pot, p.eff_stack, p.bb, p.rake_pct, p.spot_json, s.header_json "
-          "FROM solutions s JOIN spots p ON p.spot_key = s.spot_key";
+          "FROM solutions s JOIN spots p ON p.spot_id = s.spot_id";
       if (only) sql += " WHERE s.solution_id = ?";
       Stmt s(db, sql.c_str());
       if (only) s.bind(1, *only);
@@ -1105,7 +1112,7 @@ api::Status Library::remove(const std::string& id, bool delete_file) {
   }
   Transaction tx(impl_->db);
   Stmt(impl_->db, "DELETE FROM solutions WHERE solution_id = ?").bind(1, id).run();  // files, seats, nodes cascade
-  exec(impl_->db, "DELETE FROM spots WHERE spot_key NOT IN (SELECT spot_key FROM solutions)");
+  exec(impl_->db, "DELETE FROM spots WHERE spot_id NOT IN (SELECT spot_id FROM solutions)");
   tx.commit();
   return result;
 }
