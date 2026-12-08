@@ -46,10 +46,11 @@ constexpr std::array kExtras = {
     Extra{"file.revert", M::kFile, "Revert to Saved", None()},
     Extra{"file.recent.clear", M::kFile, "Clear Menu", None()},
     Extra{"file.ranges_folder", M::kFile, "Show Ranges Folder", None()},
-    Extra{"file.export.csv", M::kFile, "Node as CSV...", PS("E"), false, "v0.2"},
+    Extra{"file.export.csv", M::kFile, "Node as CSV...", PS("E")},  // U7
     Extra{"file.export.image", M::kFile, "Grid Image...", None(), false, "v0.2"},
     // Edit
     Extra{"edit.copy_node_table", M::kEdit, "Copy Node Table", None(), false, "v0.2"},
+    Extra{"edit.clear_filter", M::kEdit, "Clear Hand Filter", None()},  // U7: the Range Explorer's filter
     // View
     Extra{"view.mode.eqr", M::kView, "EQR", PA("Digit5"), false, "v0.2"},
     Extra{"view.mode.compare_ev", M::kView, "Compare", PA("Digit7"), false, "v0.2"},
@@ -67,7 +68,7 @@ constexpr std::array kExtras = {
     Extra{"tree.editor", M::kTree, "Tree Editor...", PA("E"), false, "v0.2"},
     // Analysis
     Extra{"analysis.runouts", M::kAnalysis, "Runouts (Hotness)", PS("H"), false, "v0.2"},
-    Extra{"analysis.range_explorer", M::kAnalysis, "Range Explorer", PS("X"), false, "v0.2"},
+    Extra{"analysis.range_explorer", M::kAnalysis, "Range Explorer", PS("X")},  // U7
     // Node locking (U11) and its Compare Nodes moved to v0.2 with the engine's E10 (gui.md §6.3).
     Extra{"analysis.node_locking", M::kAnalysis, "Node Locking...", PS("L"), false, "v0.2"},
     Extra{"analysis.compare_nodes", M::kAnalysis, "Compare Nodes...", None(), false, "v0.2"},
@@ -137,6 +138,7 @@ constexpr std::array kLayout = {
     MenuSlot{"edit.paste", M::kEdit, "s1"},
     MenuSlot{"edit.select_all", M::kEdit, "s1"},
     MenuSlot{"edit.copy_node_table", M::kEdit, "s2"},
+    MenuSlot{"edit.clear_filter", M::kEdit, "s2"},
     // Favorites
     MenuSlot{"fav.add_node", M::kFavorites, "s0"},
     MenuSlot{"fav.add_spot", M::kFavorites, "s0"},

@@ -428,6 +428,23 @@ void E2E::build_steps() {
     const auto* n = node(A);
     if (!n || n->seat_ev.size() != 2 || n->values_stale || n->values_iteration == 0) return false;
     root_ev = n->seat_ev;
+    {
+      // U7: the Range Explorer and the graph at the solved root (categories and equity from the engine).
+      const auto& x = A->views().explorer();
+      const auto& g = A->views().graph();
+      const auto* s = A->browser().snapshot();
+      double sum = 0, total = 0;
+      for (const auto& grp : x.groups)
+        if (grp.id == "made")
+          for (const auto& r : grp.rows) sum += r.seats[0].combos;
+      if (s && !s->node().seat_combos.empty()) total = s->node().seat_combos[0];
+      record("e2e-u7-panels",
+             s && !x.groups.empty() && x.groups.front().id == "made" && g.series.size() == 2 && g.note.empty() &&
+                 (s->fields & gs::api::kCategories) && std::abs(sum - total) <= 1e-3 * std::max(1.0, total),
+             std::to_string(x.row_count()) + " explorer rows (made hands sum " + fmt(sum) + " = OOP's " +
+                 fmt(total) + " combos), " + std::to_string(g.series.size()) + " equity curves, legend '" +
+                 (g.legend.empty() ? "" : g.legend.front().text) + "'");
+    }
     record("e2e-root-values", std::isfinite(root_ev[0]) && std::isfinite(root_ev[1]),
            "root EV (chips) OOP " + fmt(root_ev[0]) + ", IP " + fmt(root_ev[1]) + " (sum " +
                fmt(root_ev[0] + root_ev[1]) + ", values @ it " + std::to_string(n->values_iteration) + ")");

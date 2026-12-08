@@ -8,7 +8,7 @@
 //  * the NODE values panel: board, pot, stacks, per-seat combos / EV / equity / EQR, the iteration stamps
 //    ("strategy @ it 412", "values @ it 400 (stale)") and the Refresh button's state (⇧⌘R, nav.refresh);
 //  * the grid heading, the cell context menu (copy the class range in Pio text, copy the combo table, pin,
-//    selection; Range Explorer v0.2 and locking v0.3 disabled) and the texts it copies;
+//    selection, Show in Range Explorer (U7); locking disabled) and the texts it copies;
 //  * the "Show folded hands" overlay: classes in the starting range whose reach is zero at the node;
 //  * the dock tabs (Log; Range Explorer, Runouts, Combos are v0.2).
 //
@@ -192,8 +192,9 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
 // reach (starting weight x the seat's own strategy along the line). With `actions` (engine indices of the
 // acting seat) the weight is reach x the summed strategy of those actions: the part of the range taking
 // them (gui.md §2.12 "Copy = the selected action's range at the node in Pio text"). "" when nothing is left.
+// `mask` (U7): only the combos the hand filter keeps (the Range Explorer's Copy, a box's Copy Range).
 std::string class_range_text(const gs::api::NodeView& node, int seat, const std::vector<int>& classes,
-                             const std::vector<int>& actions = {});
+                             const std::vector<int>& actions = {}, const std::vector<uint8_t>* mask = nullptr);
 // The combo tables of `classes` (gs::app::combo_table) as one tab-separated text with a single header line
 // and a leading "class" column when there is more than one class. The header is the union of the classes'
 // columns (an out-of-range class has no per-action EV columns): every value sits under its own heading.
@@ -219,8 +220,8 @@ struct DockTab {
   std::string tip;
   bool enabled = true;
 };
-// Range Explorer (an empty frame until U7 fills it) | Combos (the hovered class's combo table). The log moved
-// to the Tree tab (Solver ▸ Show Log).
+// Range Explorer (U7; the default tab) | Combos (the hovered class's combo table). The log moved to the Tree tab
+// (Solver ▸ Show Log).
 std::vector<DockTab> dock_tabs();
 inline constexpr int kDockRangeExplorerTab = 0;
 inline constexpr int kDockCombosTab = 1;

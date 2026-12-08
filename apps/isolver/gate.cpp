@@ -24,6 +24,7 @@
 #include "file_dialog.hpp"
 #include "gate_tree.hpp"  // S2 U3
 #include "gate_nav.hpp"  // S2 U4a
+#include "gate_u7.hpp"  // U7
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 
@@ -2039,6 +2040,32 @@ void Gate::build_steps() {
                (cleared ? "cleared" : "NOT cleared"));
     return true;
   });
+  GateHooks h;
+  h.app = &app;
+  h.doc = A;
+  h.docs = docs;
+  h.add = [add](std::string n, std::function<bool()> f, int t) { add(std::move(n), std::move(f), t); };
+  h.record = [this](const std::string& f, bool p, const std::string& d) { record(f, p, d); };
+  h.info = [this](const std::string& f, const std::string& d) { info(f, d); };
+  h.shot = [this](const slint::Window& w, const std::string& n) { return shot(w, n); };
+  h.saw = [this](const std::string& e) { return saw(e); };
+  h.saw_prefix = [this](const std::string& e) { return saw_prefix(e); };
+  h.clear_events = [this] { events.clear(); };
+  h.waited = [this] { return waited; };
+  h.chord = [](slint::Window& w, const gs::app::Shortcut& s) { chord(w, s); };
+  h.answer_dialog = [this](fs::path p) {
+    if (scripted) scripted->answers.push_back(std::move(p));
+  };
+  auto snaps = std::make_shared<std::map<int, Pixels>>();
+  h.grab = [snaps](const slint::Window& w, int slot) {
+    if (auto p = grab(w)) (*snaps)[slot] = std::move(*p);
+  };
+  h.differ = [snaps](const slint::Window& w, int a, int b, float x0, float y0, float x1, float y1) {
+    if (!snaps->contains(a) || !snaps->contains(b)) return -1;
+    const float sc = w.scale_factor();
+    return differing(snaps->at(a), snaps->at(b), int(x0 * sc), int(y0 * sc), int(x1 * sc), int(y1 * sc));
+  };
+  add_u7_steps(h);  // U7: the graph and the Range Explorer (gate_u7.cpp)
 #ifndef __APPLE__
   add("context-menu-tab", [this] {
     A->command("view.tab.tree");  // the tab's log (right column)
@@ -2514,31 +2541,6 @@ void Gate::build_steps() {
                            [this](const slint::Window& w, const std::string& n) { return shot(w, n); },
                            [this] { return waited; }, &events});
   // ---- S2 U4a: browser navigation and the solution files (gate_nav.cpp), on the solved first window.
-  GateHooks h;
-  h.app = &app;
-  h.doc = A;
-  h.docs = docs;
-  h.add = [add](std::string n, std::function<bool()> f, int t) { add(std::move(n), std::move(f), t); };
-  h.record = [this](const std::string& f, bool p, const std::string& d) { record(f, p, d); };
-  h.info = [this](const std::string& f, const std::string& d) { info(f, d); };
-  h.shot = [this](const slint::Window& w, const std::string& n) { return shot(w, n); };
-  h.saw = [this](const std::string& e) { return saw(e); };
-  h.saw_prefix = [this](const std::string& e) { return saw_prefix(e); };
-  h.clear_events = [this] { events.clear(); };
-  h.waited = [this] { return waited; };
-  h.chord = [](slint::Window& w, const gs::app::Shortcut& s) { chord(w, s); };
-  h.answer_dialog = [this](fs::path p) {
-    if (scripted) scripted->answers.push_back(std::move(p));
-  };
-  auto snaps = std::make_shared<std::map<int, Pixels>>();
-  h.grab = [snaps](const slint::Window& w, int slot) {
-    if (auto p = grab(w)) (*snaps)[slot] = std::move(*p);
-  };
-  h.differ = [snaps](const slint::Window& w, int a, int b, float x0, float y0, float x1, float y1) {
-    if (!snaps->contains(a) || !snaps->contains(b)) return -1;
-    const float sc = w.scale_factor();
-    return differing(snaps->at(a), snaps->at(b), int(x0 * sc), int(y0 * sc), int(x1 * sc), int(y1 * sc));
-  };
   add_u4a_steps(h);
   // ---- end U4a
 }

@@ -123,6 +123,7 @@ Workspace::Workspace(WorkspaceEnv env, const Settings& settings, SpotDocument do
   a.band_order = settings.appearance.band_order;
   a.fill_by_weight = settings.appearance.fill_by_weight;
   browser_->set_appearance(a);
+  browser_->set_custom_groups(settings.data.explorer.custom);  // U7: the filter's custom groups
   document_.on_changed = [this](bool spot_changed) {
     if (spot_changed && document_.spot_revision() != built_spot_revision_) job_->set_setup_edited();
   };
@@ -601,7 +602,8 @@ bool Workspace::apply_settings(const Settings& s) {
                                     a.band_order == old.band_order &&
                                     a.fill_by_weight == old.fill_by_weight);
   if (appearance_changed) browser_->set_appearance(a);
-  return appearance_changed || before.data.show_folded_hands != s.data.show_folded_hands ||
+  browser_->set_custom_groups(s.data.explorer.custom);  // U7: a no-op unless they changed
+  return appearance_changed || before.data.explorer != s.data.explorer || before.data.graph != s.data.graph || before.data.show_folded_hands != s.data.show_folded_hands ||
          before.data.node_id != s.data.node_id || before.appearance.heat_palette != s.appearance.heat_palette ||
          before.appearance.four_colour_deck != s.appearance.four_colour_deck ||
          before.appearance.action_numbers != s.appearance.action_numbers;

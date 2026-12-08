@@ -67,7 +67,9 @@ ComboTable combo_table(const gs::api::NodeView& node, int seat, int cls, const C
     return t;
   }
   if (seat < 0 || seat >= int(node.seats.size())) seat = 0;
-  const ClassDetail d = class_detail(node, seat, cls);
+  const std::vector<uint8_t> mask =
+      o.filter && o.filter->active() ? o.filter->mask(node, seat) : std::vector<uint8_t>{};
+  const ClassDetail d = class_detail(node, seat, cls, mask.empty() ? nullptr : &mask);
   const auto& actions = node.header.actions;
   const bool actor = node.header.actor == seat && !actions.empty();
   const std::vector<Rgb> colors = o.palette.colors(actions);
@@ -128,7 +130,7 @@ ComboTable combo_table(const gs::api::NodeView& node, int seat, int cls, const C
     row.source = int(i);
     row.name = combo_name(r.combo);
     row.state = r.state == ComboRow::State::kPresent ? 0 : r.state == ComboRow::State::kNotInRange ? 1 : 2;
-    if (r.state == ComboRow::State::kNotInRange) row.status = "not in range";
+    if (r.state == ComboRow::State::kNotInRange) row.status = r.filtered ? "filtered" : "not in range";
     if (r.state == ComboRow::State::kBoardBlocked) row.status = "blocked by " + card_face(r.blocker);
     const bool present = r.state == ComboRow::State::kPresent;
     if (present && actor) row.bands = mix_bands(r.strategy, t.order, colors);
@@ -248,7 +250,9 @@ ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const C
     return t;
   }
   if (seat < 0 || seat >= int(node.seats.size())) seat = 0;
-  const ClassDetail d = class_detail(node, seat, cls);
+  const std::vector<uint8_t> mask =
+      o.filter && o.filter->active() ? o.filter->mask(node, seat) : std::vector<uint8_t>{};
+  const ClassDetail d = class_detail(node, seat, cls, mask.empty() ? nullptr : &mask);
   const auto& actions = node.header.actions;
   const bool actor = node.header.actor == seat && !actions.empty();
   const std::vector<Rgb> colors = o.palette.colors(actions);
@@ -271,7 +275,7 @@ ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const C
     const ComboCards cc = combo_table()[size_t(r.combo)];
     tile.cards = {int(cc.hi), int(cc.lo)};
     tile.state = r.state == ComboRow::State::kPresent ? 0 : r.state == ComboRow::State::kNotInRange ? 1 : 2;
-    if (r.state == ComboRow::State::kNotInRange) tile.status = "not in range";
+    if (r.state == ComboRow::State::kNotInRange) tile.status = r.filtered ? "filtered" : "not in range";
     if (r.state == ComboRow::State::kBoardBlocked) tile.status = "blocked by " + card_face(r.blocker);
     std::string name;
     for (const int c : tile.cards) name += card_face(c);

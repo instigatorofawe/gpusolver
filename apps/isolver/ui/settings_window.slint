@@ -78,6 +78,13 @@ export component SettingsWindow inherits AppWindowBase {
     in-out property <int> node-id-index;       // 0 the reference product's form, 1 canonical
     in-out property <int> refresh-index;       // 0 hover, 1 click
     in-out property <bool> folded-hands;
+    // U7: the Range Explorer's bucket groups (edges as "25, 50, 75"; an invalid list is ignored, the field
+    // turns red).
+    in-out property <bool> explorer-eq;
+    in-out property <string> explorer-eq-edges;
+    in-out property <bool> explorer-ev;
+    in-out property <string> explorer-ev-edges;
+    in property <bool> explorer-edges-invalid;
     // Solver
     in-out property <int> backend-index;       // 0 hybrid, 1 cpu
     in-out property <int> perf-index;          // 0 balanced, 1 background, 2 max
@@ -174,6 +181,11 @@ export component SettingsWindow inherits AppWindowBase {
                 Row { label: "Combo tiles refresh on"; ComboBox { model: ["Hover", "Click"]; current-index <=> refresh-index; selected => { root.apply(); } } }
                 Row { label: "Node id"; ComboBox { model: ["r:0 form (r:0:c:b18)", "Canonical (X/B18)"]; current-index <=> node-id-index; selected => { root.apply(); } } }
                 Row { CheckBox { text: "Show folded hands"; checked <=> folded-hands; toggled => { root.apply(); } } }
+                Row { CheckBox { text: "Range Explorer: equity buckets"; checked <=> explorer-eq; toggled => { root.apply(); } } }
+                Row { label: "Equity bucket edges (%)"; LineEdit { text <=> explorer-eq-edges; enabled: explorer-eq; edited => { root.apply(); } } }
+                Row { CheckBox { text: "Range Explorer: EV buckets"; checked <=> explorer-ev; toggled => { root.apply(); } } }
+                Row { label: "EV bucket edges (% of pot)"; LineEdit { text <=> explorer-ev-edges; enabled: explorer-ev; edited => { root.apply(); } } }
+                if explorer-edges-invalid: Body { text: "Bucket edges: numbers between 0 and 1000, separated by commas"; tone: Tone.danger; wrap: word-wrap; }
                 Note { text: "Coming in v0.2: real-frequency display in the boxes and grid (View ▸ Frequencies), line memory and refreshing while solving."; }
             }
         }

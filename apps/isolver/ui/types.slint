@@ -94,3 +94,21 @@ export struct TabEntry {
     active: bool,
     enabled: bool,
 }
+
+// ---- U7: the Range Explorer (gs::app::RangeExplorer), flattened to one list of rows.
+export struct ExplorerSegmentData { x0: float, x1: float, color: color }  // an action's part of a bar
+export struct ExplorerCellData {
+    text: string,      // "6.0c", "15.4%"; "" blank
+    bar: float,        // 0..1 of the track
+    blank: bool,       // an action selection blanks the seats that do not act
+    split: bool,       // the acting seat: segments colour the bar (else grey)
+    segments: [ExplorerSegmentData],
+}
+export struct ExplorerRowData {
+    id: string,        // "made:top_pair" (the click's argument)
+    label: string,     // "Top pair"
+    tip: string,
+    pick: int,         // 0 none, 1 selected (green outline), 2 excluded (red outline)
+    group-title: string,  // set on a group's first row ("Made hands")
+    cells: [ExplorerCellData],  // node seat order
+}

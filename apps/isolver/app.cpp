@@ -842,6 +842,17 @@ void App::fill_settings_window() {
   w.set_node_id_index(int(s.data.node_id));
   w.set_refresh_index(s.data.refresh_on_hover ? 0 : 1);
   w.set_folded_hands(s.data.show_folded_hands);
+  w.set_explorer_eq(s.data.explorer.show_eq);  // U7
+  w.set_explorer_ev(s.data.explorer.show_ev);
+  // The edges' text only when it says something else (never rewrites what is being typed, valid or not).
+  auto edges = [&](const slint::SharedString& text, const std::vector<double>& want) {
+    const auto p = gs::app::parse_edges(std::string(text));
+    return p ? *p != want : !w.get_explorer_edges_invalid();
+  };
+  if (edges(w.get_explorer_eq_edges(), s.data.explorer.eq_edges))
+    w.set_explorer_eq_edges(slint::SharedString(gs::app::edges_text(s.data.explorer.eq_edges)));
+  if (edges(w.get_explorer_ev_edges(), s.data.explorer.ev_edges))
+    w.set_explorer_ev_edges(slint::SharedString(gs::app::edges_text(s.data.explorer.ev_edges)));
   w.set_backend_index(s.solver.backend == "cpu" ? 1 : 0);
   w.set_perf_index(s.solver.perf == gs::api::Performance::kBackground ? 1
                    : s.solver.perf == gs::api::Performance::kMax      ? 2
@@ -877,6 +888,15 @@ void App::apply_settings_window() {
   s.data.node_id = gs::app::NodeIdForm(std::clamp(w.get_node_id_index(), 0, 1));
   s.data.refresh_on_hover = w.get_refresh_index() == 0;
   s.data.show_folded_hands = w.get_folded_hands();
+  s.data.explorer.show_eq = w.get_explorer_eq();  // U7
+  s.data.explorer.show_ev = w.get_explorer_ev();
+  {
+    const auto eq = gs::app::parse_edges(std::string(w.get_explorer_eq_edges()));
+    const auto ev = gs::app::parse_edges(std::string(w.get_explorer_ev_edges()));
+    w.set_explorer_edges_invalid(!eq || !ev);
+    if (eq) s.data.explorer.eq_edges = *eq;
+    if (ev) s.data.explorer.ev_edges = *ev;
+  }
   s.solver.backend = w.get_backend_index() == 1 ? "cpu" : "hybrid";
   s.solver.perf = w.get_perf_index() == 1   ? gs::api::Performance::kBackground
                   : w.get_perf_index() == 2 ? gs::api::Performance::kMax

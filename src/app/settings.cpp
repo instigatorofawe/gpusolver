@@ -84,6 +84,41 @@ void merge_into(json& base, const json& ours) {
   }
 }
 
+json explorer_json(const ExplorerSettings& e) {
+  json custom = json::array();
+  for (const auto& g : e.custom) custom.push_back({{"name", g.name}, {"expression", g.expression}});
+  return {{"show_eq", e.show_eq}, {"eq_edges", e.eq_edges}, {"show_ev", e.show_ev}, {"ev_edges", e.ev_edges},
+          {"custom", custom},     {"full_bars", e.full_bars}, {"percent", e.percent}};
+}
+
+void read_explorer(const json& j, ExplorerSettings& e) {
+  read(j, "show_eq", e.show_eq);
+  read(j, "show_ev", e.show_ev);
+  read(j, "full_bars", e.full_bars);
+  read(j, "percent", e.percent);
+  auto edges = [&](const char* key, std::vector<double>& out) {
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_array()) return;
+    std::vector<double> v;
+    for (const auto& x : *it) {
+      if (!x.is_number() || !(x.get<double>() >= 0 && x.get<double>() <= 1000)) return;  // malformed: keep the default
+      v.push_back(x.get<double>());
+    }
+    std::sort(v.begin(), v.end());
+    v.erase(std::unique(v.begin(), v.end()), v.end());
+    out = std::move(v);
+  };
+  edges("eq_edges", e.eq_edges);
+  edges("ev_edges", e.ev_edges);
+  if (const auto it = j.find("custom"); it != j.end() && it->is_array()) {
+    e.custom.clear();
+    for (const auto& g : *it)
+      if (g.is_object() && g.contains("name") && g["name"].is_string() && g.contains("expression") &&
+          g["expression"].is_string())
+        e.custom.push_back({g["name"].get<std::string>(), g["expression"].get<std::string>()});
+  }
+}
+
 }  // namespace
 
 int settings_schema_version(const std::string& schema) {
@@ -130,6 +165,8 @@ std::string migrate_settings_json(const std::string& text) {
     }
     v = 4;
   }
+  // 4 -> 5: U7 adds data.explorer and data.graph; their defaults apply.
+  if (v == 4) v = 5;
   j["schema"] = kSchemaPrefix + std::to_string(v);
   return j.dump();
 }
@@ -152,7 +189,9 @@ std::string Settings::to_json() const {
        {{"units", enum_name(data.units, kUnits)},
         {"node_id", enum_name(data.node_id, kNodeId)},
         {"refresh_on_hover", data.refresh_on_hover},
-        {"show_folded_hands", data.show_folded_hands}}},
+        {"show_folded_hands", data.show_folded_hands},
+        {"explorer", explorer_json(data.explorer)},
+        {"graph", {{"hidden_seats", data.graph.hidden_seats}, {"equity", data.graph.equity}, {"ev", data.graph.ev}}}}},
       {"solver",
        {{"backend", solver.backend},
         {"perf", enum_name(solver.perf, kPerf)},
@@ -216,6 +255,17 @@ Settings Settings::from_json(const std::string& text, std::string* error, LoadIn
   read_enum(d, "node_id", s.data.node_id, kNodeId);
   read(d, "refresh_on_hover", s.data.refresh_on_hover);
   read(d, "show_folded_hands", s.data.show_folded_hands);
+  read_explorer(section(d, "explorer"), s.data.explorer);
+  {
+    const json& gr = section(d, "graph");
+    read(gr, "equity", s.data.graph.equity);
+    read(gr, "ev", s.data.graph.ev);
+    if (const auto it = gr.find("hidden_seats"); it != gr.end() && it->is_array()) {
+      s.data.graph.hidden_seats.clear();
+      for (const auto& v : *it)
+        if (v.is_number_integer() && v.get<int>() >= 0 && v.get<int>() < 64) s.data.graph.hidden_seats.push_back(v.get<int>());
+    }
+  }
   const json& v = section(j, "solver");
   read(v, "backend", s.solver.backend);
   read_enum(v, "perf", s.solver.perf, kPerf);

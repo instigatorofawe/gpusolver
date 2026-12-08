@@ -27,7 +27,8 @@ std::vector<double> matchups(const float* opponent_reach, CardMask board);
 struct ClassAggregate {
   int cls = 0;
   int live_combos = 0;            // combos not blocked by the board (0 = fully blocked: hatched)
-  int present_combos = 0;         // combos in range with non-zero reach
+  int present_combos = 0;         // combos in range with non-zero reach (and passing the mask, if any)
+  int filtered_combos = 0;        // U7: combos in range that the mask filters out
   double combos = 0;              // weighted combos at the node (sum of reach)
   double weight = 0;              // 0..1: combos / initial weight of the live combos (or / live_combos)
   std::vector<double> mix;        // actor only: reach-weighted strategy per action (engine order)
@@ -38,9 +39,11 @@ struct ClassAggregate {
 };
 
 // 169 aggregates (grid order) for `seat`. `initial_weights` (1326, e.g. the root reach) makes `weight`
-// relative to the starting range.
+// relative to the starting range. `mask` (U7: 1326 bytes, non-zero = keep; the hand filter) aggregates only the
+// combos that pass; the others count in `filtered_combos`.
 std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
-                                       const std::vector<float>* initial_weights = nullptr);
+                                       const std::vector<float>* initial_weights = nullptr,
+                                       const std::vector<uint8_t>* mask = nullptr);
 
 // Range-level numbers of one seat at a node (C5 §4-5); equal to the engine's NodeView aggregates.
 struct RangeSummary {
@@ -48,8 +51,16 @@ struct RangeSummary {
   std::optional<double> ev, equity, eqr;
   std::vector<double> action_freq, action_combos, action_ev;  // actor only (engine order)
 };
-// `mask` (1326 bytes, non-zero = keep) restricts the summary (v0.2 filters); nullptr = all.
-RangeSummary range_summary(const gs::api::NodeView& n, int seat, const std::vector<uint8_t>* mask = nullptr);
+// `mask` (1326 bytes, non-zero = keep) restricts the summary (U7: the hand filter); nullptr = all. `weights`
+// (1326, U7: an action selection's per-combo frequency) scale each combo's reach; nullptr = 1.
+RangeSummary range_summary(const gs::api::NodeView& n, int seat, const std::vector<uint8_t>* mask = nullptr,
+                           const std::vector<double>* weights = nullptr);
+// U7: the actor's per-combo frequency of `actions` (engine indices): sum of the strategy rows; empty when
+// `seat` does not act at the node or no action is given.
+std::vector<double> action_weights(const gs::api::NodeView& n, int seat, const std::vector<int>& actions);
+// U7: value weights reach x matchups of `seat` (C5): the "real" weight of a combo (plain reach when the node
+// is not heads-up or the opponent's reach is missing).
+std::vector<double> matchup_weights(const gs::api::NodeView& n, int seat);
 
 // Combo detail of one class (gui.md §2.6): one row per combo, plus the class aggregate.
 struct ComboRow {
@@ -57,6 +68,7 @@ struct ComboRow {
   int combo = 0;
   State state = State::kNotInRange;
   int blocker = -1;  // kBoardBlocked: the board card
+  bool filtered = false;  // U7: in range but the hand filter leaves it out (state kNotInRange)
   double reach = 0;
   std::vector<double> strategy, action_ev;  // actor only
   std::optional<double> ev, equity, eqr;
@@ -66,6 +78,7 @@ struct ClassDetail {
   std::vector<ComboRow> rows;
   ClassAggregate aggregate;
 };
-ClassDetail class_detail(const gs::api::NodeView& n, int seat, int cls);
+// `mask` (U7, the hand filter): a present combo that fails it is kNotInRange with `filtered` set.
+ClassDetail class_detail(const gs::api::NodeView& n, int seat, int cls, const std::vector<uint8_t>* mask = nullptr);
 
 }  // namespace gs::app
