@@ -882,6 +882,11 @@ void NodeLockController::trigger_save() {
     show_errors({problem});
     return;
   }
+  if (!model_.has_edits()) {  // an apply resets the engine's lock state for nothing
+    if (host_.status) host_.status("No lock changes to apply");
+    close();
+    return;
+  }
   const std::string json_reject = model_.build_locks_json("reject");
   const std::string json_cur_reject = model_.build_current_node_locks_json("reject");
   const std::string json_cls = model_.build_locks_json("apply_to_class");

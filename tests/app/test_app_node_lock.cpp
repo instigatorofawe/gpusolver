@@ -658,4 +658,17 @@ TEST(app_node_lock_adjusted_view_moves_actor_ev) {
   CHECK(std::abs(v.seat_ev[size_t(actor)] - 1.0) < 1e-6);
 }
 
+TEST(app_node_lock_has_edits) {
+  auto nav = gs::app::test::load_nav("nav_X_B18_C_D8d");
+  NodeLockModel m;
+  CHECK(m.open(nav.node, LockDoc{}, false, false, {}, ActionPalette{}, BandOrder::kAggressiveFirst, NumberFormat{}));
+  CHECK(!m.has_edits());
+  m.select_all();
+  CHECK(!m.has_edits());  // selecting is not an edit
+  m.lock_selected();
+  CHECK(m.has_edits());
+  m.unlock_selected();
+  CHECK(!m.has_edits());
+}
+
 }  // namespace
