@@ -7,7 +7,10 @@
 // Writes the BrowserNav global (ui/browser/nav_state.slint). Runs on the Slint event-loop thread.
 #pragma once
 
+#include <vector>
+
 #include "app.h"
+#include "gpusolver/api/types.hpp"
 
 namespace isolver {
 
@@ -22,12 +25,15 @@ class SolutionFilesController {
 
   bool show_save_sheet();  // File ▸ Save Solution…; false when nothing can be saved
   bool sheet_open() const;
+  void select_mode(int index);
   void accept();           // Save…
   void cancel();
   void apply_browse();     // the loader changed (and once at the start)
 
  private:
   Document& doc_;
+  std::vector<gs::api::SaveMode> save_modes_;
+  std::vector<bool> save_available_;
 };
 
 }  // namespace isolver

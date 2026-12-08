@@ -94,7 +94,7 @@ std::string node_csv(const gs::api::NodeView& n, const HandFilter* filter, const
       line += "," + (eq ? num(eq[c], 6) : std::string());
       std::string eqr_text;
       if (eqr) eqr_text = num(eqr[c], 4);
-      else if (ev && eq && eq[c] > 0 && pot > 0) eqr_text = num(ev[c] / (eq[c] * pot), 4);
+      else if (!n.values_stale && ev && eq && eq[c] > 0 && pot > 0) eqr_text = num(ev[c] / (eq[c] * pot), 4);
       line += "," + eqr_text;
       std::string made, draw;
       if (facts.has_categories() && facts.made(c) != gs::api::kNoCategory) {
@@ -106,6 +106,46 @@ std::string node_csv(const gs::api::NodeView& n, const HandFilter* filter, const
       line += "," + made + "," + draw + "," + (mask.empty() ? "" : mask[size_t(c)] ? "1" : "0");
       out += line + "\n";
     }
+  }
+  return out;
+}
+
+std::string node_table_tsv(const gs::api::NodeView& n, const GridOptions& o) {
+  if (n.seats.empty()) return "";
+  int seat = o.seat >= 0 ? o.seat : n.header.actor;
+  if (seat < 0 || seat >= int(n.seats.size())) seat = 0;
+  const auto& actions = n.header.actions;
+  const bool actor = n.header.actor == seat && !actions.empty() &&
+                     n.strategy.size() == actions.size() * size_t(kNumCombos);
+  const bool filtered = o.filter && o.filter->active();
+  const std::vector<uint8_t> mask = filtered ? o.filter->mask(n, seat) : std::vector<uint8_t>{};
+  const bool real_freq = o.frequency_mode == FrequencyMode::kReal;
+  const std::vector<ClassAggregate> agg = class_grid(n, seat, nullptr, filtered ? &mask : nullptr, real_freq);
+  const std::vector<ActionGroup> groups =
+      actor ? group_actions(actions, o.palette, o.band_order, o.size_grouping, o.format, o.bucket_edges)
+            : std::vector<ActionGroup>{};
+  const double pot = double(n.header.pot);
+
+  std::string out = "hand\tcombos\tweight";
+  for (const auto& grp : groups) out += "\t" + grp.short_label;
+  out += "\tEV\tEq\tEQR\n";
+
+  for (int k = 0; k < kNumClasses; ++k) {
+    const ClassAggregate& a = agg[size_t(k)];
+    if (!a.in_range()) continue;
+    out += class_table()[size_t(k)].name;
+    out += "\t" + NumberFormat::fixed(a.combos, 2);
+    out += "\t" + NumberFormat::percent(a.weight, 1);
+    for (const auto& grp : groups) {
+      double w = 0;
+      for (const int ai : grp.actions)
+        if (size_t(ai) < a.mix.size()) w += std::max(0.0, a.mix[size_t(ai)]);
+      out += "\t" + NumberFormat::percent(w, 1);
+    }
+    out += "\t" + (a.ev ? o.format.ev(*a.ev, pot) : std::string());
+    out += "\t" + (a.equity ? NumberFormat::percent(*a.equity, 1) : std::string());
+    out += "\t" + (a.eqr ? NumberFormat::percent(*a.eqr, 0) : std::string());
+    out += "\n";
   }
   return out;
 }

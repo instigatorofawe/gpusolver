@@ -89,7 +89,7 @@ TEST(app_settings_round_trip) {
   classic.appearance.four_colour_deck = false;
   CHECK(Settings::from_json(classic.to_json()) == classic);
   CHECK(migrate_settings_json(R"({"schema":"isolver.settings/3","appearance":{"palette":"classic"}})")
-            .find("isolver.settings/5") != std::string::npos);
+            .find("isolver.settings/6") != std::string::npos);
 }
 
 // The default theme's flip to Light (L2 + L4 integration): files of every schema keep an explicit choice and
@@ -159,9 +159,9 @@ TEST(app_settings_schema_versions) {
   CHECK_EQ(settings_schema_version("isolver.settings/2"), 2);
   CHECK_EQ(settings_schema_version("isolver.settings/x"), 0);
   CHECK_EQ(settings_schema_version("other/1"), 0);
-  // v1 -> v5: memory_warning given as a percentage becomes a fraction; new keys take their defaults.
+  // v1 -> v6: memory_warning given as a percentage becomes a fraction; new keys take their defaults.
   const std::string v1 = R"({"schema":"isolver.settings/1","solver":{"memory_warning":80,"max_iterations":5}})";
-  CHECK(migrate_settings_json(v1).find("isolver.settings/5") != std::string::npos);
+  CHECK(migrate_settings_json(v1).find("isolver.settings/6") != std::string::npos);
   Settings::LoadInfo info;
   std::string err;
   const Settings s = Settings::from_json(v1, &err, &info);
@@ -177,21 +177,22 @@ TEST(app_settings_schema_versions) {
                                          &err, &info);
   CHECK(info.newer);
   CHECK(n.data.units == Units::kBigBlinds);
-  // Out-of-range values fall back to their defaults.
+  // Out-of-range values fall back to their defaults; SaveMode::kFull is supported since U5 (unbuilt smaller modes clamp).
   const Settings bad = Settings::from_json(
-      R"({"schema":"isolver.settings/2","solver":{"threads":-3,"accuracy_pct":-1,"memory_warning":7},"files":{"autosave_interval_s":1,"default_save_mode":"full"},"appearance":{"four_colour_deck":"yes"}})");
+      R"({"schema":"isolver.settings/2","solver":{"threads":-3,"accuracy_pct":-1,"memory_warning":7},"files":{"autosave_interval_s":1,"default_save_mode":"no_rivers"},"appearance":{"four_colour_deck":"yes"}})");
   CHECK_EQ(bad.solver.threads, 0);
   CHECK_NEAR(bad.solver.accuracy_pct, 0.3, 1e-12);
   CHECK_NEAR(bad.solver.memory_warning, 0.7, 1e-12);
   CHECK_EQ(bad.files.autosave_interval_s, 30);
-  CHECK(bad.files.default_save_mode == gs::api::SaveMode::kStandard);  // v0.1: Standard only
+  CHECK(bad.files.default_save_mode == gs::api::SaveMode::kStandard);  // unbuilt mode clamps to Standard
   CHECK(bad.appearance.four_colour_deck);  // not a bool: the default (four colours since L2)
-  // v2 keys round-trip.
+  // v2 keys round-trip (including U5 default_save_mode = full).
   Settings v2;
   v2.appearance.four_colour_deck = false;
   v2.appearance.heat_palette = HeatScale::Palette::kRedGreen;
   v2.files.autosave_solution = true;
   v2.files.autosave_interval_s = 120;
+  v2.files.default_save_mode = gs::api::SaveMode::kFull;
   CHECK(Settings::from_json(v2.to_json()) == v2);
 }
 

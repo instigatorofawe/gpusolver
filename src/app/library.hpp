@@ -74,6 +74,8 @@ class Favorites {
   // Adds (or retitles) the favorite for (solution_id, path); returns false when solution_id is empty.
   bool add(Favorite f);
   bool remove(const std::string& solution_id, const std::string& path);
+  bool remove_at(size_t index);
+  bool rename_at(size_t index, std::string title);
   bool contains(const std::string& solution_id, const std::string& path) const;
   std::vector<Favorite> for_solution(const std::string& solution_id) const;
   bool load(std::string* error = nullptr);

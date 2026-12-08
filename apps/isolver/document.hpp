@@ -33,9 +33,13 @@ namespace isolver {
 
 class App;
 class TreeTabController;  // S2 U3: Tab 1 (tree_tab.hpp)
-class PreflopTabController;  // MC7: Tab 1 of a preflop document (preflop_tab.hpp)
+class TreeEditorController;     // U9: tree_editor_controller.hpp
+class RunoutsController;        // U10: runouts_controller.hpp
+class PreflopTabController;     // MC7: Tab 1 of a preflop document (preflop_tab.hpp)
 class NavController;            // S2 U4a: browser_nav.hpp
 class SolutionFilesController;  // S2 U4a: solution_files.hpp
+class NodeLockController;       // U11: node_lock_controller.hpp
+class CompareNodesController;   // U11: compare_nodes_controller.hpp
 
 class Document {
  public:
@@ -73,7 +77,8 @@ class Document {
   MenuState menu_state(std::string_view id) const;
   void refresh_menus();
   void set_dynamic_menus(const std::vector<DynamicItem>& templates, const std::vector<DynamicItem>& recent,
-                         const std::vector<DynamicItem>& ranges, const std::vector<DynamicItem>& windows);
+                         const std::vector<DynamicItem>& ranges, const std::vector<DynamicItem>& favorites,
+                         const std::vector<DynamicItem>& windows);
   MenuAdapter& menus() { return menus_; }
 
   // ---- Closing (D25). request_close runs the Workspace's close guard (its prompts and save dialogs);
@@ -87,13 +92,16 @@ class Document {
 
   // ---- Settings changed (AppModel pushed them to the Workspace): redraw what depends on them.
   void apply_settings();
+  void apply_theme();  // U11: propagate ThemeState / DataColors to auxiliary windows (Node Locking, Compare Nodes)
   // Linux Settings ▸ Theme's radio items from the setting (also after a click that changed nothing: Slint
   // toggles a clicked checkable item itself).
   void apply_theme_menu();
 
-  bool has_unsaved_solve() const { return ws_ && ws_->job().has_unsaved_solve(); }
+  bool has_unsaved_solve() const { return ws_ && ws_->has_unsaved_solve(); }
   bool solving() const;  // Building, Running or Stopping
-  bool saving_solution() const { return ws_ && (ws_->job().saving() || ws_->awaiting_save()); }
+  bool saving_solution() const { return ws_ && ws_->saving_solution(); }
+  void continue_solving();  // U5: BrowseBanner "Continue Solving" button
+  void refresh_parked_view();  // U5: SolverRegistry parked/unparked this window
 
   // ---- Instrumentation (gate, --measure).
   std::function<void()> on_first_grid;
@@ -106,28 +114,39 @@ class Document {
   void set_status(const std::string& message);
   TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed and for preflop documents
   PreflopTabController* preflop_tab() { return pf_.get(); }  // MC7; null for HU documents and once closed
+  TreeEditorController* tree_editor() { return tree_editor_.get(); }  // U9; null once closed
+  RunoutsController* runouts() { return runouts_.get(); }  // U10; null once closed
+  void open_node_locking(std::vector<int> preselect = {});  // U11
+  void open_compare_nodes();                                // U11
+  NodeLockController* node_lock() { return node_lock_.get(); }
+  CompareNodesController* compare_nodes() { return compare_nodes_.get(); }
   // L1: where the tab strip drew a tab (window coordinates; the gate clicks it), nullopt before layout.
   struct TabGeometry {
     float x = 0, y = 0, width = 0, height = 0;
   };
   std::optional<TabGeometry> tab_geometry(gs::app::Tab t) const;
   std::string connection() const;  // the status bar's "Connected: ..." text
+  // A Workspace outcome produced outside this window's own commands (App: Library ▸ Continue's memory question).
+  void handle_outcome(const gs::app::Outcome& o) { handle(o); }
 
  private:
   friend class NavController;            // S2 U4a
   friend class SolutionFilesController;  // S2 U4a
+  friend class RunoutsController;        // U10
   void tick();
   void emit(const std::string& e);
   void bind_window();
   // The Workspace's answers: prompts, save dialogs, closing.
   void handle(const gs::app::Outcome& o);
   void show_prompt(const gs::app::Prompt& p);
+  void show_reapply_offer();  // U11: offer to re-apply locks after a rebuild dropped them
   void ask_path(gs::app::SaveKind kind, const std::filesystem::path& proposed);
   void close_confirmed();  // after Outcome::kClose
   void settle_close();     // a close in progress that can no longer complete reports done(false)
   void sync_status();      // the Workspace's status line into the status bar and the log
   // Views.
   void apply_view();
+  void sync_window_layout(float width = -1.0f, float height = -1.0f, bool force = false);  // U8: Auto/Large/Small resolution
   void apply_browser();
   void apply_browser_now();
   void apply_grid();
@@ -142,7 +161,8 @@ class Document {
   // Shell items.
   bool shell_command(std::string_view id);  // true when handled here
   void paste_config();
-  void export_node_csv();  // U7: File ▸ Export ▸ Node as CSV…
+  void export_node_csv();   // U7: File ▸ Export ▸ Node as CSV…
+  void export_grid_image(); // U15: File ▸ Export ▸ Grid Image…
   void apply_tree_template(size_t index);
   void revert();
   void measure_tick();
@@ -170,9 +190,14 @@ class Document {
   bool asking_ = false;                   // a prompt or file dialog of this window is open
   bool closing_ = false;
   bool fullscreen_ = false;
+  float last_win_w_ = 0.0f, last_win_h_ = 0.0f;  // U8: last reported logical window size
+  bool layout_synced_ = false;                   // U8: avoid redundant apply_layout() on idle ticks
   gs::app::WindowFrame frame_at_close_;
 
   bool went_ = false, autostart_ = false;
+  bool pending_go_after_stop_ = false;  // U5 (m3): wait for other solve to stop before issuing solver.go
+  uint64_t focus_token_ = 0;            // U5 (B3): native window activation observer token
+  bool was_window_active_ = false;      // U5 (B3): rising-edge fallback check in tick()
   bool first_grid_ = false, measuring_done_ = false, running_seen_ = false;
   int grid_updates_ = 0;
   std::string shown_path_, shown_status_, summary_for_;
@@ -202,11 +227,15 @@ class Document {
   std::vector<TabGeometry> tab_geometry_;
   std::shared_ptr<slint::VectorModel<MenuEntry>> theme_menu_;
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
-  std::unique_ptr<PreflopTabController> pf_;  // MC7: a preflop document's Tab 1 and spot selector (no tree_)
+  std::unique_ptr<TreeEditorController> tree_editor_;  // U9: per-document Tree Editor window
+  std::unique_ptr<RunoutsController> runouts_;         // U10: per-document Runouts window, Box #2, Strip, Picker colouring
+  std::unique_ptr<PreflopTabController> pf_;           // MC7: a preflop document's Tab 1 and spot selector (no tree_)
   // ---- S2 U4a: browser navigation (history, card picker, typing, busy rule) and the solution-file panels.
   std::unique_ptr<NavController> nav_;
   std::unique_ptr<SolutionFilesController> files_;
   // ---- end U4a
+  std::unique_ptr<NodeLockController> node_lock_;  // U11
+  std::unique_ptr<CompareNodesController> compare_nodes_;  // U11
 };
 
 }  // namespace isolver

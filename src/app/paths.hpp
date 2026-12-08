@@ -16,7 +16,7 @@ std::filesystem::path default_library_root();  // falls back to the temp directo
 std::filesystem::path settings_dir();
 std::filesystem::path settings_file();  // settings_dir() / "settings.json"
 
-enum class LibraryFolder { kTrees, kRanges, kSolutions };
+enum class LibraryFolder { kTrees, kRanges, kSolutions, kPreflopOrders };
 std::filesystem::path library_folder(const std::filesystem::path& root, LibraryFolder f);
 
 }  // namespace gs::app

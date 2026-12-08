@@ -4,9 +4,6 @@
     "apps/isolver/ui/about_window.slint": {
       "layout_px": 6
     },
-    "apps/isolver/ui/browser/nav_card_picker.slint": {
-      "layout_px": 2
-    },
     "apps/isolver/ui/confirm_dialog.slint": {
       "layout_px": 2
     },

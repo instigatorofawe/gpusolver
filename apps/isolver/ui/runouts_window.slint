@@ -1,0 +1,811 @@
+// U10: Runouts (Hotness) window (Analysis ▸ Runouts (Hotness) ⇧⌘H; gui.md §2.8, §6.3 U10;
+// ui_layout_plan.md §2.2, §3.5, §4). Displays a 13-rank (2..A) x 4-suit (♣ ♦ ♥ ♠) heat/strategy matrix
+// with per-suit and overall average cells, per-player and per-action metric selectors, board-relative and
+// text filters, highest/lowest shortlists, and a sortable Table tab with a pinned Average row. Clicking any
+// available card jumps the Browser to that runout. Strictly on design tokens (0 raw px, 0 raw colours).
+import { Button, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, Accent, Status, GridColors, CardColors, DataColors, Type, Space, Size, Radius,
+    Stroke, Opacity, ThemeSync, Body, Caption, Emphasis, PanelHeader, Tone, PkTab, PkButton, ButtonVariant
+} from "tokens/tokens.slint";
+import { GridBandData } from "types.slint";
+import { HeatLegend } from "components/heat_map.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";
+
+export struct RunoutMetricData {
+    id: string,
+    label: string,
+    active: bool,
+}
+
+export struct RunoutCellData {
+    card: int,             // 0..51, -1 = average / suit average
+    col: int,              // 0..12 = rank 2..A; 13 = Avg column
+    row: int,              // 0..3 = suit ♣ ♦ ♥ ♠; -1 = corner average
+    label: string,         // "8♦", "Avg", "♣"
+    value-text: string,    // "52.1%", "45.20", "47.8c"
+    detail: string,        // full hover summary
+    path: string,          // canonical path to jump on click
+    available: bool,
+    isomorphic: bool,
+    current: bool,
+    matched: bool,
+    background: color,
+    text-color: color,
+    suit-color: color,
+    bands: [GridBandData],
+}
+
+export struct RunoutShortlistData {
+    label: string,
+    value-text: string,
+    path: string,
+    background: color,
+    text-color: color,
+}
+
+export struct RunoutTableRowData {
+    label: string,
+    path: string,
+    is-average: bool,
+    current: bool,
+    suit-color: color,
+    values: [string],
+}
+
+component FilterChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback toggled();
+    height: Size.row-h;
+    width: txt.preferred-width + Space.md;
+    border-radius: Radius.chip;
+    border-width: Stroke.hairline;
+    border-color: active ? Accent.base : Border.control;
+    background: active ? Accent.base : area.has-hover ? Surface.base : Surface.control;
+    accessible-role: AccessibleRole.button;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: active;
+    accessible-action-default => { root.toggled(); }
+    txt := Caption {
+        text: root.label;
+        tone: root.active ? Tone.on-accent : Tone.primary;
+        font-weight: root.active ? Type.semibold : Type.regular;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TouchArea { clicked => { root.toggled(); } }
+}
+
+component MatrixCell inherits Rectangle {
+    in property <RunoutCellData> cell;
+    in property <bool> is-strategy: false;
+    in property <bool> is-average-col: false;
+    in property <bool> compact: false;
+    callback clicked(string);
+    callback hovered(string);
+    callback unhovered();
+
+    private property <bool> clickable: cell.available && cell.path != "";
+    border-radius: Radius.chip;
+    border-width: cell.current ? Stroke.thick : (clickable && area.has-hover) ? Stroke.thick : Stroke.hairline;
+    border-color: cell.current ? Accent.base
+        : (clickable && area.has-hover) ? GridColors.hover
+        : is-average-col ? Border.field
+        : Border.subtle;
+    background: !cell.available ? CardColors.dead : is-strategy ? Surface.control : cell.background;
+    opacity: !cell.available ? 1.0 : cell.matched ? 1.0 : Opacity.dimmed;
+    clip: true;
+    accessible-role: AccessibleRole.button;
+    accessible-label: cell.detail != "" ? cell.detail : cell.label;
+    accessible-enabled: clickable;
+    accessible-action-default => { if (clickable) { root.clicked(cell.path); } }
+
+    // Strategy mode: vertical action bands across the cell.
+    if cell.available && is-strategy: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        for b in cell.bands: Rectangle {
+            x: b.x0 * parent.width;
+            y: 0px;
+            width: Math.max(0px, (b.x1 - b.x0) * parent.width);
+            height: parent.height;
+            background: b.color;
+        }
+    }
+
+    // Dead card label.
+    if !cell.available: Caption {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: cell.label;
+        tone: Tone.muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    // Compact header corner cell (overall average): single horizontal row so label and value never clip.
+    if cell.available && compact: HorizontalLayout {
+        padding-left: Space.xs;
+        padding-right: Space.xs;
+        spacing: Space.xs;
+        if is-strategy: Rectangle {
+            width: cmp-lbl.preferred-width + Space.xs;
+            height: Type.line-caption + Space.xxs;
+            y: (parent.height - self.height) / 2;
+            border-radius: Stroke.hairline;
+            background: CardColors.face;
+            cmp-lbl := Caption {
+                x: Space.xxs;
+                text: cell.label;
+                color: GridColors.ink;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+        }
+        if !is-strategy: Caption {
+            text: cell.label;
+            color: cell.text-color;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if cell.value-text != "" && is-strategy: Rectangle {
+            width: cmp-val.preferred-width + Space.xs;
+            height: Type.line-caption + Space.xxs;
+            y: (parent.height - self.height) / 2;
+            border-radius: Stroke.hairline;
+            background: CardColors.face.with-alpha(0.85);
+            cmp-val := Caption {
+                x: Space.xxs;
+                text: cell.value-text;
+                color: GridColors.ink;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+        }
+        if cell.value-text != "" && !is-strategy: Caption {
+            text: cell.value-text;
+            color: cell.text-color;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+        }
+    }
+
+    // Available card in Strategy mode: crisp card badge (with ~ for isomorphic) over vertical action bands.
+    if cell.available && !compact && is-strategy: VerticalLayout {
+        padding: Space.xxs;
+        spacing: Space.xxs;
+        HorizontalLayout {
+            spacing: Space.xxs;
+            Rectangle {
+                width: strat-lbl.preferred-width + Space.xs;
+                height: Type.line-caption + Space.xxs;
+                border-radius: Stroke.hairline;
+                background: CardColors.face;
+                strat-lbl := Caption {
+                    x: Space.xxs;
+                    text: cell.label + (cell.isomorphic ? "~" : "");
+                    color: is-average-col ? GridColors.ink : cell.suit-color;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        if cell.value-text != "": Rectangle {
+            height: Type.line-caption + Space.xxs;
+            border-radius: Stroke.hairline;
+            background: CardColors.face.with-alpha(0.85);
+            Caption {
+                text: cell.value-text;
+                color: GridColors.ink;
+                font-weight: Type.semibold;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Available card in Scalar metric mode: card label + legible heat value.
+    if cell.available && !compact && !is-strategy: VerticalLayout {
+        padding: Space.xxs;
+        spacing: Space.xxs;
+        HorizontalLayout {
+            Caption {
+                text: cell.label;
+                color: cell.text-color;
+                font-weight: Type.semibold;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if cell.isomorphic: Caption {
+                text: "~";
+                color: cell.text-color;
+                font-weight: Type.semibold;
+            }
+        }
+        Body {
+            vertical-stretch: 1;
+            text: cell.value-text;
+            color: cell.text-color;
+            font-weight: Type.semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    area := TouchArea {
+        clicked => { if (clickable) { root.clicked(cell.path); } }
+        changed has-hover => {
+            if (self.has-hover) {
+                root.hovered(cell.detail);
+            } else {
+                root.unhovered();
+            }
+        }
+    }
+}
+
+export component RunoutsWindow inherits AppWindowBase {
+    title: "Runouts (Hotness)";
+    preferred-width: Space.xxxl * 30;
+    preferred-height: Space.xxxl * 18;
+    min-width: Space.xxxl * 24;
+    min-height: Space.xxxl * 14;
+    background: Surface.base;
+
+    // Header & status
+    in property <string> headline: "Runouts";
+    in property <string> subtitle;
+    in property <string> status-stamp;
+    in property <string> empty-text: "Navigate to a chance node or a turn / river node in the Browser to view runouts.";
+    in property <bool> has-report: false;
+    in property <bool> loading: false;
+    in property <string> error-text;
+    in-out property <bool> follow-browser: true;
+    in-out property <int> active-tab: 0;  // 0 Grid, 1 Table
+
+    // Metrics & filters
+    in property <[RunoutMetricData]> metrics;
+    in property <int> filter-tags: 0;
+    in-out property <string> filter-text;
+    in property <bool> filter-active: false;
+    in property <string> summary-text;
+
+    // 13 x 4 Grid + Avg column
+    in property <bool> is-strategy: false;
+    in property <[RunoutCellData]> cells;         // 52 cells (col = 0..12 = 2..A, row = 0..3 = ♣ ♦ ♥ ♠)
+    in property <[RunoutCellData]> suit-averages; // 4 rows (♣ ♦ ♥ ♠)
+    in property <RunoutCellData> overall-average;
+    in property <[color]> suit-colors: DataColors.suits;
+    in property <bool> show-legend: false;
+    in property <[color]> legend-stops;
+    in property <string> legend-low;
+    in property <string> legend-mid;
+    in property <string> legend-high;
+    in property <string> legend-description;
+    in property <[RunoutShortlistData]> highest-cards;
+    in property <[RunoutShortlistData]> lowest-cards;
+    in property <string> default-detail;
+    private property <string> hovered-detail;
+
+    // Table tab
+    in property <[string]> table-columns;
+    in property <int> table-sort-column: 0;
+    in property <bool> table-sort-descending: true;
+    in property <RunoutTableRowData> table-average-row;
+    in property <[RunoutTableRowData]> table-rows;
+
+    // Geometry probes for the gate
+    out property <length> window-width: root.width;
+    out property <length> window-height: root.height;
+
+    // Callbacks
+    callback metric-selected(string /* id */);
+    callback filter-tag-toggled(int /* bit */);
+    callback filter-text-changed(string);
+    callback filter-cleared();
+    callback card-clicked(string /* path */);
+    callback table-sort-requested(int /* column */);
+    callback copy-table-requested();
+    callback follow-toggled(bool);
+    callback refresh-requested();
+    callback tab-changed(int);
+    callback close-requested();
+
+    public function focus-window() { root-keys.focus(); }
+
+    ThemeSync {}
+
+    root-keys := FocusScope {
+        focus-on-click: false;
+        KeyBinding { keys: @keys(Escape); activated => { root.close-requested(); } }
+
+        VerticalLayout {
+            padding: Space.md;
+            spacing: Space.sm;
+
+            // ---- Header bar: title, status stamp, Follow Browser, Refresh, Grid | Table tabs
+            HorizontalLayout {
+                spacing: Space.md;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Space.xxs;
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        PanelHeader {
+                            text: root.headline;
+                            vertical-alignment: center;
+                        }
+                        if root.loading: Caption {
+                            text: "Loading…";
+                            tone: Tone.link;
+                            vertical-alignment: center;
+                        }
+                        if root.status-stamp != "": Caption {
+                            text: root.status-stamp;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.subtitle != "": Caption {
+                        text: root.subtitle;
+                        overflow: elide;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    alignment: end;
+                    follow-cb := CheckBox {
+                        text: "Follow Browser";
+                        checked: root.follow-browser;
+                        toggled => {
+                            root.follow-browser = self.checked;
+                            root.follow-toggled(self.checked);
+                        }
+                    }
+                    PkButton {
+                        text: "Refresh";
+                        enabled: !root.loading;
+                        clicked => { root.hovered-detail = ""; root.refresh-requested(); }
+                    }
+                    PkTab {
+                        text: "Grid";
+                        active: root.active-tab == 0;
+                        clicked => { root.hovered-detail = ""; root.active-tab = 0; root.tab-changed(0); }
+                    }
+                    PkTab {
+                        text: "Table";
+                        active: root.active-tab == 1;
+                        clicked => { root.hovered-detail = ""; root.active-tab = 1; root.tab-changed(1); }
+                    }
+                }
+            }
+
+            // ---- Metric selector bar (Grid tab only; Table tab displays all metrics as columns)
+            if root.has-report && root.active-tab == 0 && root.metrics.length > 0: Rectangle {
+                height: Size.control-h + Space.sm;
+                background: Surface.raised;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                border-radius: Radius.panel;
+                clip: true;
+                Flickable {
+                    content-width: metric-row.preferred-width + Space.md;
+                    content-height: parent.height;
+                    metric-row := HorizontalLayout {
+                        x: Space.xs;
+                        y: Space.xs;
+                        height: Size.control-h;
+                        spacing: Space.xs;
+                        for m in root.metrics: PkTab {
+                            text: m.label;
+                            active: m.active;
+                            clicked => { root.hovered-detail = ""; root.metric-selected(m.id); }
+                        }
+                    }
+                }
+            }
+
+            // ---- Filter bar
+            if root.has-report: HorizontalLayout {
+                spacing: Space.xs;
+                FilterChip {
+                    label: "All";
+                    active: !root.filter-active;
+                    toggled => { root.hovered-detail = ""; root.filter-cleared(); }
+                }
+                FilterChip {
+                    label: "Pairs board";
+                    active: Math.mod(root.filter-tags, 2) == 1;
+                    toggled => { root.hovered-detail = ""; root.filter-tag-toggled(1); }
+                }
+                FilterChip {
+                    label: "Flush";
+                    active: Math.mod(Math.floor(root.filter-tags / 2), 2) == 1;
+                    toggled => { root.hovered-detail = ""; root.filter-tag-toggled(2); }
+                }
+                FilterChip {
+                    label: "Overcard";
+                    active: Math.mod(Math.floor(root.filter-tags / 4), 2) == 1;
+                    toggled => { root.hovered-detail = ""; root.filter-tag-toggled(4); }
+                }
+                FilterChip {
+                    label: "Broadway";
+                    active: Math.mod(Math.floor(root.filter-tags / 8), 2) == 1;
+                    toggled => { root.hovered-detail = ""; root.filter-tag-toggled(8); }
+                }
+                FilterChip {
+                    label: "Low";
+                    active: Math.mod(Math.floor(root.filter-tags / 16), 2) == 1;
+                    toggled => { root.hovered-detail = ""; root.filter-tag-toggled(16); }
+                }
+                LineEdit {
+                    horizontal-stretch: 1;
+                    min-width: Size.control-h * 7;
+                    placeholder-text: "Filter cards (e.g. A K, h, 8d, pair, flush)";
+                    text <=> root.filter-text;
+                    edited(t) => { root.hovered-detail = ""; root.filter-text-changed(t); }
+                }
+                if root.filter-active: PkButton {
+                    text: "Clear";
+                    clicked => { root.hovered-detail = ""; root.filter-cleared(); }
+                }
+                Caption {
+                    text: root.summary-text;
+                    tone: Tone.primary;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                }
+            }
+
+            // ---- Error or empty state
+            if root.error-text != "": Rectangle {
+                background: Status.warning-surface;
+                border-width: Stroke.hairline;
+                border-color: Status.danger;
+                border-radius: Radius.panel;
+                HorizontalLayout {
+                    padding: Space.sm;
+                    Body { text: root.error-text; tone: Tone.danger; wrap: word-wrap; }
+                }
+            }
+
+            if !root.has-report: Rectangle {
+                vertical-stretch: 1;
+                background: Surface.raised;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                border-radius: Radius.panel;
+                VerticalLayout {
+                    alignment: center;
+                    padding: Space.xxl;
+                    Body {
+                        text: root.loading ? "Computing runout report…" : root.empty-text;
+                        tone: Tone.muted;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // ---- Tab 0: 13 x 4 Heat/Strategy Grid + Avg column + Shortlist + Hover bar
+            if root.has-report && root.active-tab == 0: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: Space.sm;
+
+                matrix-box := Rectangle {
+                    vertical-stretch: 1;
+                    background: Surface.raised;
+                    border-width: Stroke.hairline;
+                    border-color: Border.subtle;
+                    border-radius: Radius.panel;
+                    clip: true;
+
+                    private property <length> pad: Space.sm;
+                    private property <length> gap: Space.xxs;
+                    private property <length> suit-w: Size.control-h + Space.xs;
+                    private property <length> head-h: Size.control-h + Space.xs;
+                    private property <length> avg-w: Size.control-h * 3;
+                    private property <length> grid-w: Math.max(Size.control-h * 13, self.width - 2 * pad - suit-w - avg-w - 2 * gap);
+                    private property <length> cw: (grid-w - 12 * gap) / 13;
+                    private property <length> rh: Math.max(Size.control-h * 2, (self.height - 2 * pad - head-h - 4 * gap) / 4);
+
+                    // Rank headers 2 .. A (standard 2..A x ♣..♠ runout orientation)
+                    for r[k] in ["2", "3", "4", "5", "6", "7", "8", "9", "T", "J", "Q", "K", "A"]: Caption {
+                        x: pad + suit-w + gap + k * (cw + gap);
+                        y: pad;
+                        width: cw;
+                        height: head-h;
+                        text: r;
+                        tone: Tone.primary;
+                        font-weight: Type.semibold;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    // Overall Average corner cell (top-right)
+                    MatrixCell {
+                        x: pad + suit-w + gap + 13 * (cw + gap);
+                        y: pad;
+                        width: avg-w;
+                        height: head-h;
+                        cell: root.overall-average;
+                        is-strategy: root.is-strategy;
+                        is-average-col: true;
+                        compact: true;
+                        hovered(d) => { root.hovered-detail = d; }
+                        unhovered => { root.hovered-detail = ""; }
+                    }
+
+                    // Suit headers ♣ ♦ ♥ ♠ (top to bottom)
+                    for sym[s] in ["♣", "♦", "♥", "♠"]: Rectangle {
+                        x: pad;
+                        y: pad + head-h + gap + s * (rh + gap);
+                        width: suit-w;
+                        height: rh;
+                        border-radius: Radius.chip;
+                        background: CardColors.face;
+                        border-width: Stroke.hairline;
+                        border-color: Border.subtle;
+                        PanelHeader {
+                            text: sym;
+                            color: s < root.suit-colors.length ? root.suit-colors[s] : GridColors.ink;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // 52 runout cells (col = 0..12 = 2..A, row = 0..3 = ♣ ♦ ♥ ♠)
+                    for c in root.cells: MatrixCell {
+                        x: pad + suit-w + gap + c.col * (cw + gap);
+                        y: pad + head-h + gap + c.row * (rh + gap);
+                        width: cw;
+                        height: rh;
+                        cell: c;
+                        is-strategy: root.is-strategy;
+                        clicked(p) => { root.card-clicked(p); }
+                        hovered(d) => { root.hovered-detail = d; }
+                        unhovered => { root.hovered-detail = ""; }
+                    }
+
+                    // 4 suit-average cells in the rightmost Avg column
+                    for sa[s] in root.suit-averages: MatrixCell {
+                        x: pad + suit-w + gap + 13 * (cw + gap);
+                        y: pad + head-h + gap + s * (rh + gap);
+                        width: avg-w;
+                        height: rh;
+                        cell: sa;
+                        is-strategy: root.is-strategy;
+                        is-average-col: true;
+                        hovered(d) => { root.hovered-detail = d; }
+                        unhovered => { root.hovered-detail = ""; }
+                    }
+                }
+
+                // Heat legend (scalar metrics)
+                if root.show-legend: HeatLegend {
+                    stops: root.legend-stops;
+                    low-label: root.legend-low;
+                    mid-label: root.legend-mid;
+                    high-label: root.legend-high;
+                    description: root.legend-description;
+                }
+
+                // Shortlist: highest & lowest runouts (clickable to jump)
+                if root.highest-cards.length > 0: HorizontalLayout {
+                    spacing: Space.md;
+                    HorizontalLayout {
+                        spacing: Space.xs;
+                        Caption { text: "Highest:"; font-weight: Type.semibold; vertical-alignment: center; }
+                        for item in root.highest-cards: Rectangle {
+                            height: Size.row-h;
+                            width: hi-lbl.preferred-width + Space.md;
+                            border-radius: Radius.chip;
+                            border-width: Stroke.hairline;
+                            border-color: hi-area.has-hover ? GridColors.hover : Border.control;
+                            background: item.background;
+                            hi-lbl := Caption {
+                                text: item.label + " " + item.value-text;
+                                color: item.text-color;
+                                font-weight: Type.semibold;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            hi-area := TouchArea { clicked => { root.card-clicked(item.path); } }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: Space.xs;
+                        Caption { text: "Lowest:"; font-weight: Type.semibold; vertical-alignment: center; }
+                        for item in root.lowest-cards: Rectangle {
+                            height: Size.row-h;
+                            width: lo-lbl.preferred-width + Space.md;
+                            border-radius: Radius.chip;
+                            border-width: Stroke.hairline;
+                            border-color: lo-area.has-hover ? GridColors.hover : Border.control;
+                            background: item.background;
+                            lo-lbl := Caption {
+                                text: item.label + " " + item.value-text;
+                                color: item.text-color;
+                                font-weight: Type.semibold;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            lo-area := TouchArea { clicked => { root.card-clicked(item.path); } }
+                        }
+                    }
+                }
+
+                // Hover detail bar
+                Rectangle {
+                    height: Size.control-h + Space.xs;
+                    background: Surface.raised;
+                    border-width: Stroke.hairline;
+                    border-color: Border.subtle;
+                    border-radius: Radius.panel;
+                    HorizontalLayout {
+                        padding-left: Space.sm;
+                        padding-right: Space.sm;
+                        Caption {
+                            text: root.hovered-detail != "" ? root.hovered-detail : root.default-detail;
+                            tone: Tone.primary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            // ---- Tab 1: Sortable Table with pinned Average row
+            if root.has-report && root.active-tab == 1: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: Space.xs;
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Surface.raised;
+                    border-width: Stroke.hairline;
+                    border-color: Border.subtle;
+                    border-radius: Radius.panel;
+                    clip: true;
+
+                    VerticalLayout {
+                        // Clickable column header bar
+                        Rectangle {
+                            height: Size.control-h + Space.xs;
+                            background: Surface.base;
+                            border-width: Stroke.hairline;
+                            border-color: Border.subtle;
+                            HorizontalLayout {
+                                padding-left: Space.sm;
+                                padding-right: Space.lg;
+                                spacing: Space.xs;
+                                for col[ci] in root.table-columns: Rectangle {
+                                    horizontal-stretch: ci == 0 ? 12 : 10;
+                                    min-width: Size.control-h * 2 + Space.sm;
+                                    background: hdr-area.has-hover ? Surface.control : transparent;
+                                    border-radius: Radius.chip;
+                                    accessible-role: AccessibleRole.button;
+                                    accessible-label: "Sort by " + col;
+                                    accessible-action-default => { root.table-sort-requested(ci); }
+                                    Caption {
+                                        text: col + (ci == root.table-sort-column ? (root.table-sort-descending ? " ▼" : " ▲") : "");
+                                        tone: ci == root.table-sort-column ? Tone.primary : Tone.muted;
+                                        font-weight: Type.semibold;
+                                        horizontal-alignment: ci == 0 ? left : right;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    hdr-area := TouchArea { clicked => { root.table-sort-requested(ci); } }
+                                }
+                            }
+                        }
+
+                        // Pinned Average row
+                        if root.table-average-row.label != "": Rectangle {
+                            height: Size.row-h + Space.xs;
+                            background: Surface.control;
+                            border-width: Stroke.hairline;
+                            border-color: Border.subtle;
+                            HorizontalLayout {
+                                padding-left: Space.sm;
+                                padding-right: Space.lg;
+                                spacing: Space.xs;
+                                Emphasis {
+                                    horizontal-stretch: 12;
+                                    min-width: Size.control-h * 2 + Space.sm;
+                                    text: root.table-average-row.label;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                for val in root.table-average-row.values: Emphasis {
+                                    horizontal-stretch: 10;
+                                    min-width: Size.control-h * 2 + Space.sm;
+                                    text: val;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+
+                        // Scrollable card rows
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                alignment: start;
+                                for r in root.table-rows: Rectangle {
+                                    height: Size.row-h + Space.xxs;
+                                    background: r.current ? Accent.base.with-alpha(Opacity.overlay)
+                                        : row-area.has-hover ? Surface.base : transparent;
+                                    accessible-role: AccessibleRole.button;
+                                    accessible-label: r.label;
+                                    accessible-action-default => { if (r.path != "") { root.card-clicked(r.path); } }
+                                    HorizontalLayout {
+                                        padding-left: Space.sm;
+                                        padding-right: Space.lg;
+                                        spacing: Space.xs;
+                                        Rectangle {
+                                            horizontal-stretch: 12;
+                                            min-width: Size.control-h * 2 + Space.sm;
+                                            HorizontalLayout {
+                                                alignment: start;
+                                                Rectangle {
+                                                    width: card-txt.preferred-width + Space.sm;
+                                                    height: Size.row-h - Space.xxs;
+                                                    y: (parent.height - self.height) / 2;
+                                                    border-radius: Radius.chip;
+                                                    background: CardColors.face;
+                                                    card-txt := Caption {
+                                                        text: r.label;
+                                                        color: r.suit-color;
+                                                        font-weight: Type.semibold;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        for val in r.values: Body {
+                                            horizontal-stretch: 10;
+                                            min-width: Size.control-h * 2 + Space.sm;
+                                            text: val;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    row-area := TouchArea {
+                                        clicked => { if (r.path != "") { root.card-clicked(r.path); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Table footer
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    Caption {
+                        horizontal-stretch: 1;
+                        text: "Click any card row to jump to that runout in the Browser. Average stays pinned at top.";
+                        vertical-alignment: center;
+                    }
+                    PkButton {
+                        text: "Copy Table (TSV)";
+                        clicked => { root.copy-table-requested(); }
+                    }
+                }
+            }
+        }
+    }
+}

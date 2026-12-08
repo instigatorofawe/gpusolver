@@ -44,11 +44,22 @@ export struct TreeTileCard {
 // many as the hand space's hands have: two in hold'em, four in PLO), its name ("AsKs"), the weight and its
 // text, board-blocked.
 export struct TreeComboTile {
+    combo: int,            // U6: engine combo index 0..1325
     name: string,
     cards: [TreeTileCard],
     weight: float,
-    text: string,          // "1", "0.5", "0"
+    text: string,          // "1.00", "0.50", "0.00", "blocked"
     blocked: bool,
+    locked: bool,          // U6: per-combo lock
+    suit-match: bool,      // U6: matches active suit toggles
+}
+
+// U6: one row of the Preflop hand orders tree (folders are headers, orders select on click).
+export struct SheetHandOrderRow {
+    title: string,
+    depth: int,
+    folder: bool,
+    selected: bool,
 }
 
 // L4: the range editor's pull-down menus (gs::app::RangeSheet::menus(): titles, TreeState action ids, enabled
@@ -135,6 +146,9 @@ export global TreeState {
     in property <bool> cap-on;
     in property <bool> accuracy-on;
     in property <bool> max-seconds-on;
+    in property <[string]> stop-on-options;  // U11: Targets::target_seat ("Exploitability (both)", per-seat gains)
+    in property <int> stop-on-index;
+    in property <string> stop-on-suffix: "% of the pot exploitability";
     in property <bool> force-flop-allowed: true;   // the tree starts on the flop
 
     // L3: seats, streets and boxes (models; the HU engine gives two seats and three streets).
@@ -145,6 +159,8 @@ export global TreeState {
     in property <string> copy-up-label: "Copy from OOP to IP";
     in property <string> spot-title;         // the document's name, beside the column heading
     in property <string> extra-lines-text;   // "No extra lines", "2 added, 1 removed"
+    in property <bool> has-extra-lines: false;
+    in property <bool> tree-editor-available: false;  // U9: Preview Tree and Extra lines Edit…
 
     // L3: the bottom row and the big exploitability line.
     in property <bool> can-calc;             // Calculate Results (a value refresh)
@@ -209,8 +225,33 @@ export global TreeState {
     in property <int> sheet-tile-columns;   // the app core's tile grid (gs::app::tile_grid): every combo at once
     in property <int> sheet-tile-rows;
     in property <int> sheet-hand-cards: 2;  // cards per hand in the editor's hand space: one suit-toggle row each
-    in property <[SheetMenu]> sheet-menus;   // File, Copy / Paste, Preflop orders, Selection, View, Range Arithmetic
+    in property <[SheetMenu]> sheet-menus;   // File, Copy / Paste, (Preflop orders), Selection, View, (Range Arithmetic)
     in property <bool> sheet-show-weights: true;  // View ▸ Weights in Cells
+    // U6 feature switches (hidden until built; src/app/features.hpp).
+    in property <bool> sheet-has-presets: false;
+    in property <bool> sheet-has-arithmetic: false;
+    in property <bool> sheet-has-suits: false;
+    in property <bool> sheet-has-hand-orders: false;
+    in property <bool> sheet-has-swap: false;
+    // U6 full range editor state.
+    in property <[SheetMenuItem]> sheet-presets;
+    in property <[bool]> sheet-suit-on;          // flattened hand_cards * 4 (row * 4 + suit)
+    in property <bool> sheet-suits-filtered;
+    in property <int> sheet-pinned-class: -1;
+    in property <[int]> sheet-locked-cells;      // classes with at least one locked combo
+    in property <bool> sheet-tiles-pinned;
+    in property <bool> sheet-tiles-locked;
+    in property <int> sheet-locked-count;
+    in property <[SheetHandOrderRow]> sheet-hand-orders;
+    in property <string> sheet-order-title: "Default";
+    in property <bool> sheet-from-to;
+    in property <float> sheet-top-from: 0;
+    in property <float> sheet-top-to: 100;
+    in property <string> sheet-top-from-text: "0";
+    in property <string> sheet-top-to-text: "100";
+    in property <bool> sheet-has-other-seat: true;
+    in property <string> sheet-swap-label: "Swap with the other seat";
+    in property <string> sheet-swap-tip: "Exchange this range with the other seat's";
 
     // The board picker.
     in property <bool> picker-open;
@@ -229,6 +270,7 @@ export global TreeState {
     in property <string> save-name;
     in property <int> save-rev;
     in property <string> save-message;
+    in property <string> save-hint;          // custom hint ("" = default Ranges folder hint)
     // The name is taken: the Save button reads "Replace" until the name is edited (S2 U3 review fix).
     in-out property <bool> save-replace;
 
@@ -256,6 +298,16 @@ export global TreeState {
     callback sheet-text-edited(string);
     callback sheet-text-done();
     callback sheet-hovered(int /* class, -1 = none */);  // L4: the combo tiles follow the hovered cell
+    // U6 range editor callbacks.
+    callback sheet-suit-toggled(int /* row */, int /* suit */, bool /* solo: Shift */);
+    callback sheet-pin-toggled(int /* class */);
+    callback sheet-combo-clicked(int /* combo */, bool /* erase: Alt */);
+    callback sheet-combo-lock-toggled(int /* combo */);
+    callback sheet-order-chosen(int /* row in sheet-hand-orders */);
+    callback sheet-top-changed(float /* from */, float /* to */, bool /* commit */);
+    callback sheet-top-step(bool /* is_from */, int /* -1 / +1 */);
+    callback sheet-top-typed(bool /* is_from */, string /* text */);
+    callback sheet-from-to-toggled(bool);
     // Picker.
     callback picker-picked(int);
     callback picker-typed(string);

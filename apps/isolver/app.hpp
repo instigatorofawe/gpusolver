@@ -16,6 +16,7 @@
 
 #include "app.h"
 #include "app/app_model.hpp"
+#include "app/deep_link.hpp"
 #include "app/library.hpp"
 #include "app/paths.hpp"
 #include "app/settings.hpp"
@@ -24,9 +25,11 @@
 namespace isolver {
 
 class Document;
+class LibraryController;
 
 struct LaunchOptions {
   std::vector<std::filesystem::path> files;  // documents to open (.ispot / .json / .isol)
+  std::vector<std::string> urls;             // U5: isolver:// deep links on the command line
   std::string engine_id = "hu_postflop";
   std::string preflop_engine_id;  // MC7 --preflop-engine: preflop documents' engine ("" = by --engine)
   std::optional<std::string> backend;  // overrides the document's engine options
@@ -78,6 +81,14 @@ class App {
   Document* new_from_template(size_t index);
   Document* new_preflop(const std::string& preset_key);  // MC7: gs::app::preflop_presets()
   Document* edit_as_new(Document& from);  // File ▸ Edit Spot as New…
+  Document* open_url(std::string_view url);           // U5: isolver://open or isolver://solve
+  Document* open_favorite(size_t index);              // U5: Favorites ▸ <item>
+  Document* continue_solution_path(const std::filesystem::path& file,
+                                   std::string known_spot_json = {});   // U5: Library Continue…
+  Document* open_spot_document(gs::app::SpotDocument doc);              // U5: Library Re-solve…
+  void add_node_favorite(Document& from);             // U5: ⌘D
+  void add_spot_favorite(Document& from);             // U5: Favorites ▸ Add Current Spot
+  void enforce_registry_budget(Document* active);     // U5: SolverRegistry parking
   void open_with_dialog(Document* parent);
   std::vector<Document*> documents() const;
   Document* frontmost() const;  // the last activated document window
@@ -105,10 +116,21 @@ class App {
   void show_about();
   void show_shortcuts();
   void show_numbers();
+  void show_favorites();
+  void show_library();
+  LibraryController* library() { return library_.get(); }
   slint::ComponentHandle<SettingsWindow>* settings_window() { return settings_win_ ? &*settings_win_ : nullptr; }
   slint::ComponentHandle<AboutWindow>* about_window() { return about_ ? &*about_ : nullptr; }
   slint::ComponentHandle<ShortcutsWindow>* shortcuts_window() { return shortcuts_ ? &*shortcuts_ : nullptr; }
   slint::ComponentHandle<NumbersWindow>* numbers_window() { return numbers_ ? &*numbers_ : nullptr; }
+  slint::ComponentHandle<FavoritesWindow>* favorites_window() { return favorites_win_ ? &*favorites_win_ : nullptr; }
+  slint::ComponentHandle<LibraryWindow>* library_window();
+  void attach_library_menus(LibraryWindow& w, std::function<void()> close);
+  void push_theme_to_window(LibraryWindow& w, const gs::app::Settings& s);
+  void attach_tree_editor_menus(TreeEditorWindow& w, std::function<void()> close);
+  void push_theme_to_window(TreeEditorWindow& w, const gs::app::Settings& s);
+  void attach_runouts_menus(RunoutsWindow& w, std::function<void()> close);
+  void push_theme_to_window(RunoutsWindow& w, const gs::app::Settings& s);
   void hide_app_windows();
 
   // A three-button question; `done` gets the answer on the event loop (closing the dialog = Cancel).
@@ -128,6 +150,7 @@ class App {
   gs::app::AppModel& model() { return model_; }
   const gs::app::Settings& settings() { return model_.settings().current(); }
   void set_settings(const gs::app::Settings& s);  // AppModel::update_settings: saved, pushed to every window
+  void save_ui_state();                           // U8: flush UI state (splitters, frames, tabs) to state.json
   const LaunchOptions& options() const { return opt_; }
   FileDialogs& dialogs() { return *dialogs_; }
   // Returns the dialogs it replaces (a gate step restores them).
@@ -154,13 +177,16 @@ class App {
   void apply_theme_to_windows();
   void apply_settings_window();
   void fill_settings_window();
+  void fill_favorites_window();
+  Document* apply_route_result(const std::string& label, gs::app::Workspace* ws, bool created,
+                               const gs::api::Status& st);
+  Document* route_link_nonblocking(const std::string& label, const gs::app::DeepLink& link);
   void quit_next(std::vector<int> serials);
   Document* add_document(gs::app::Workspace* ws);
   Document* find_document(const gs::app::Workspace* ws) const;
   void reload_templates_and_ranges();
   void offer_recovery();
   void open_failed(const std::filesystem::path& p, const gs::api::Status& st);
-  void save_ui_state();
 
   LaunchOptions opt_;
   std::filesystem::path exe_, config_dir_;
@@ -179,11 +205,13 @@ class App {
   std::optional<slint::ComponentHandle<AboutWindow>> about_;
   std::optional<slint::ComponentHandle<ShortcutsWindow>> shortcuts_;
   std::optional<slint::ComponentHandle<NumbersWindow>> numbers_;
+  std::optional<slint::ComponentHandle<FavoritesWindow>> favorites_win_;
+  std::unique_ptr<LibraryController> library_;
   std::optional<slint::ComponentHandle<ConfirmDialog>> confirm_;
   std::function<void(DialogChoice)> confirm_done_;
   std::vector<std::pair<ConfirmSpec, std::function<void(DialogChoice)>>> confirm_queue_;
   int sort_column_ = -1;
-  bool sort_ascending_ = true, quitting_ = false, filling_settings_ = false;
+  bool sort_ascending_ = true, quitting_ = false, filling_settings_ = false, applying_settings_win_ = false;
   int exit_code_ = 0;
   slint::Timer auto_quit_timer_;
   std::string pending_open_error_;

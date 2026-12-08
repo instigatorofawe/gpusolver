@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "app.h"
+#include "app/browser_layout.hpp"
 #include "app/pk_combo.hpp"
 #include "app/pk_grid.hpp"
 #include "app/range_explorer.hpp"
@@ -65,7 +66,15 @@ enum : int {
   kExplorerRow0 = 170,  // + i: the list's rows (the first kExplorerRowProbes)
   kExplorerRowProbes = 24,
   kCustomizeCancel = 194, kCustomizeOk = 195, kFilterHelp = 196,
-  kCount = 197,
+  // U8: persistent splitters, Small layout tabs/controls, and Double Grid secondary pane.
+  kSplitter1 = 197, kSplitter2 = 198, kMidVSplitter = 199,
+  kSmallTab0 = 200, kSmallTab1 = 201,
+  kSmallGridSplitter = 202, kSmallExplorerSplitter = 203,
+  kSmallDetailToggle = 204, kSmallDoubleToggle = 205,
+  kGrid2 = 206,
+  // U15: Compare swap and Size Grouping segmented buttons (All / Bucket / Simple).
+  kCompareSwap = 207, kSizeGroup0 = 208,
+  kCount = 211,
   kTileLineProbes = 8,  // ViewsBridge.tile-fits: tile i, line k at i * kTileLineProbes + k
 };
 static_assert(kSeat0 + kSeatButtons * kSeatProbeSeats <= kOption0, "seat probe slots overlap the options'");
@@ -96,6 +105,9 @@ class BrowserViews {
     std::function<void(const std::string&)> status;                      // the status line
     std::function<const gs::app::Settings&()> settings;
     std::function<void(const gs::app::Settings&)> set_settings;  // U7: the explorer's and graph's boxes
+    std::function<gs::app::BrowserSplits()> load_splits;         // U8: persisted splitter fractions
+    std::function<void(const gs::app::BrowserSplits&, bool flush)> save_splits;
+    std::function<void(std::vector<int>)> open_node_locking;     // U11: cell.lock opens with pre-selected classes
   };
 
   BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host host);
@@ -116,6 +128,12 @@ class BrowserViews {
   void apply_state();
   void apply_grid();   // the grid, the summary, the heat legend and the context menu (interaction, filter)
   void apply_combo();  // the combo tiles and the Combos table of GridInteraction::detail_class()
+  // U8: applies Large vs Small layout, per-layout tabs/panels, and persistent splitter fractions.
+  void apply_layout(gs::app::ActiveBrowserLayout layout);
+  void apply_splits();
+  const gs::app::BrowserSplits& splits() const { return splits_; }
+  int active_grid() const { return active_grid_; }
+  int context_grid() const { return context_grid_; }
   // Esc (gui.md §2.12, gui_s1_integration.md): the pin and focus cell, then the selection, then the filter.
   void escape();
 
@@ -125,6 +143,7 @@ class BrowserViews {
   int context_cell() const { return context_cell_; }
   int dock_tab() const { return dock_tab_; }
   std::vector<int> folded() const { return folded_; }
+  const std::vector<int>& locked_classes() const { return locked_classes_; }
 
   // The context menu's commands (also what the gate runs on macOS, where the menu is a native popup).
   void cell_menu(std::string_view id);
@@ -140,6 +159,8 @@ class BrowserViews {
   void filter_edited(const std::string& text);
   // The node as CSV (File ▸ Export ▸ Node as CSV…); "" without a node.
   std::string node_csv() const;
+  // U15: Edit ▸ Copy Node Table (tab-separated per-class summary); "" without a node.
+  std::string node_table_tsv() const;
   const gs::app::RangeExplorer& explorer() const { return explorer_; }
   const gs::app::RangeGraph& graph() const { return graph_; }
   const std::string& hovered_row() const { return hovered_row_; }
@@ -148,9 +169,27 @@ class BrowserViews {
  private:
   const ViewsBridge& bridge() const;
   const gs::app::BrowserSnapshot* snapshot() const;
+  const gs::app::GridModel& grid_model_for(int grid_index) const;
+  const gs::app::GridModel& active_grid_model() const;
+  int seat_for_grid(int grid_index) const;
+  int active_seat() const;
+  bool explorer_panels_visible() const;
+  void switch_active_grid(int target, bool reset_interaction);
+  void apply_graph_readout();
+  void bump_probes();
+  void on_grid_hovered(int grid_index, int cell);
+  void on_grid_context(int grid_index, int cell);
+  void on_grid_clicked(int grid_index, int cell, bool toggle);
+  void on_grid_activated(int grid_index, int cell);
+  void on_grid_focus_moved(int grid_index, int cell);
+  void on_splitter_start(std::string_view id);
+  void on_splitter_dragged(std::string_view id, float delta, float total);
+  void on_splitter_end(std::string_view id);
+  void on_splitter_reset(std::string_view id);
   void apply_menus();
   void apply_node();
   void apply_data();
+  void apply_combo_vs_box();  // U10: top-right box #1 ("Frequencies vs one combo")
   void update_folded();
   void apply_panels();    // the suit rows, the filter's state, the explorer and the graph
   void apply_explorer();  // writes only when the model changed
@@ -168,9 +207,11 @@ class BrowserViews {
   gs::app::Workspace* ws_ = nullptr;
 
   pk::StrategyGridFeed grid_;
+  pk::StrategyGridFeed grid2_;  // U8: second player's grid in Double Grid mode
   pk::ActionSummaryFeed summary_;
   pk::ComboDetailFeed combo_;
   pk::HeatLegendFeed heat_;
+  pk::HeatLegendFeed heat2_;    // U8: second grid's heat legend in Double Grid mode
   std::shared_ptr<slint::VectorModel<MenuEntry>> menu_copy_, menu_select_, menu_later_;
   std::shared_ptr<slint::VectorModel<NodeSeatData>> seats_;
   std::shared_ptr<slint::VectorModel<ViewOptionData>> data_strategy_, options_;
@@ -181,13 +222,20 @@ class BrowserViews {
   std::shared_ptr<slint::VectorModel<ViewsRect>> probes_;
   std::shared_ptr<slint::VectorModel<int>> tile_fits_;
   std::shared_ptr<slint::VectorModel<int>> outlined_;
+  std::shared_ptr<slint::VectorModel<int>> outlined2_;  // U8: Show Folded Hands for Grid 2
+  std::shared_ptr<slint::VectorModel<int>> locked_;
+  std::shared_ptr<slint::VectorModel<int>> locked2_;    // U11 + U8: locked hand classes for Grid 2
   std::shared_ptr<slint::VectorModel<GraphSeriesData>> graph_series_;
   std::shared_ptr<slint::VectorModel<GraphLegendData>> graph_legend_;
   std::shared_ptr<slint::VectorModel<GraphTickData>> graph_x_, graph_y_;
   std::shared_ptr<slint::VectorModel<GraphSeatData>> graph_seats_;
   std::shared_ptr<slint::VectorModel<ExplorerRowData>> explorer_rows_;
   std::shared_ptr<slint::VectorModel<slint::SharedString>> explorer_seats_;
+  std::shared_ptr<slint::VectorModel<slint::SharedString>> compare_actions_;
+  std::vector<int> compare_order_;  // ComboBox display index -> engine action index
   std::shared_ptr<slint::VectorModel<int>> suit_on_;  // per suit row x 4 suits (card_suit order): 1 = allowed
+  std::shared_ptr<slint::VectorModel<FreqBoxRowData>> combo_box_rows_;  // U10: top-right box #1
+  std::shared_ptr<slint::VectorModel<GridBandData>> combo_box_mix_;
   int suit_rows_ = gs::app::kHoldemHandCards;  // the hand's card count (the only place that names hold'em)
 
   gs::app::GridInteraction interaction_;
@@ -219,7 +267,16 @@ class BrowserViews {
   int filter_epoch_ = 0;
   std::string filter_error_;
   int probe_epoch_ = 0;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   std::vector<int> folded_;
+  std::vector<int> folded2_;
+  // U8: Double Grid active pane (0 = primary/seat 0, 1 = seat 1), context menu pane, and persistent splitters.
+  int active_grid_ = 0;
+  int context_grid_ = 0;
+  gs::app::BrowserSplits splits_;
+  double drag_start_ = 0.0;
+  std::vector<int> locked_classes_;
+  std::vector<int> locked_classes2_;
   // Starting ranges per seat for Show Folded Hands, cached per source. A weak reference, not an address: a
   // later Solution may be allocated where a freed one was.
   std::weak_ptr<gs::api::Solution> initial_for_;

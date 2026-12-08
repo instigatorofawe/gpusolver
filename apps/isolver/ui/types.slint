@@ -11,14 +11,23 @@ export struct GridCellData {
     corner: string,      // value overlay ("24.60"), may be empty
     numbers: string,     // L2: per-action numbers, one line per action ("Bet 18 0.52"); drawn in wide cells
     light-backdrop: bool, // L2: the lighter grid grey behind the cell (GridCell::light_backdrop: NLHE pairs)
+    // U15: generalized fill rect within the cell [0..1] and opacity (custom-fill == false falls back to
+    // legacy bottom-aligned range-height fill so callers leaving these fields default-initialized stay valid).
+    custom-fill: bool,
+    fill-x: float,
+    fill-y: float,
+    fill-w: float,
+    fill-alpha: float,
 }
 
-// One action stripe of one cell (gs::app::GridBand), flattened over the grid in cell order.
+// One action stripe (or Strategy+React sub-rect) of one cell (gs::app::GridBand), flattened over the grid.
 export struct GridBandData {
     cell: int,           // 0..168
     x0: float,           // fractions of the cell width
     x1: float,
     color: color,
+    y0: float,           // U15: fractions of the fill height (y1 <= y0 falls back to 0..1)
+    y1: float,
 }
 
 // Action summary chip (gs::app::ActionChip), display order.

@@ -36,3 +36,38 @@ TEST(app_commands_text_and_parts) {
   CHECK(shortcut_parts(find_command("app.about")->shortcut).empty());
   CHECK(menu_title(MenuId::kNavigate) == "Navigate");
 }
+
+TEST(app_features_switch) {
+  CHECK(feature_available(Feature::kAlways));
+  // All v0.2 UI packages (U5, U6, U8, U9, U10, U11, U15) are enabled; v0.3+ features remain hidden.
+  for (const auto& sp : feature_specs()) {
+    CHECK(!sp.id.empty() && !sp.owner.empty());
+    if (sp.owner == "v0.3")
+      CHECK(!feature_available(sp.feature));
+    else
+      CHECK(feature_available(sp.feature));
+  }
+  {
+    ScopedFeatureOverride ov(Feature::kNodeLocking, false);
+    CHECK(!feature_available(Feature::kNodeLocking));
+    CHECK(feature_available(Feature::kEqrView));
+  }
+  CHECK(feature_available(Feature::kNodeLocking));
+  {
+    ScopedFeatureOverride ov(Feature::kConsole, true);
+    CHECK(feature_available(Feature::kConsole));
+    CHECK(!feature_available(Feature::kJobQueue));
+  }
+  CHECK(!feature_available(Feature::kConsole));
+  // Double Grid (U8) is enabled; template chooser stays gated behind kTemplateChooser (v0.3).
+  CHECK(find_command("view.double_grid")->available());
+  CHECK(!find_command("file.new_from_template")->available());
+  {
+    ScopedFeatureOverride ov(Feature::kDoubleGrid, false);
+    CHECK(!find_command("view.double_grid")->available());
+  }
+  {
+    ScopedFeatureOverride ov(Feature::kTemplateChooser, true);
+    CHECK(find_command("file.new_from_template")->available());
+  }
+}

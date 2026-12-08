@@ -8,7 +8,8 @@
 //
 // Menus: the static shape below mirrors shell_catalog.cpp's menu_layout() (sections s0..sN separated by
 // separators, named submenus); the C++ side fills each section and submenu model from the command catalog
-// and updates `enabled` / `checked` (items are disabled, never hidden). Every item calls command(id).
+// and updates `enabled` / `checked` (unbuilt features are hidden until built, gui.md §2.12; built items
+// are enabled or disabled by state). Every item calls command(id).
 //
 // Colours, type and spacing come from the design tokens (ui/tokens, docs/design/ux_tokens.md); ThemeSync keeps
 // the std widgets on the active theme. The tab contents are migrated by their own packages (L2, L3).
@@ -52,7 +53,6 @@ export component DocumentWindow inherits Window {
     in property <[MenuEntry]> sub-recent;
     in property <[MenuEntry]> sub-load-range;
     in property <[MenuEntry]> sub-export;
-    in property <[MenuEntry]> sub-grid;
     in property <[MenuEntry]> sub-units;
     in property <[MenuEntry]> sub-freq;
     in property <[MenuEntry]> sub-cell;
@@ -119,18 +119,27 @@ export component DocumentWindow inherits Window {
     out property <bool> text-focused: TextInputInterface.text-input-focused;
     callback text-focus-changed(bool);
     changed text-focused => { root.text-focus-changed(self.text-focused); }
+    // U8: report logical window dimensions for Auto adaptive layout resolution (< 1280 x 800 -> Small).
+    callback window-resized(length, length);
+    changed width => { root.window-resized(self.width, self.height); }
+    changed height => { root.window-resized(self.width, self.height); }
 
     // ---- Clipboard (Slint's C++ API has none): a hidden TextInput's copy() / paste().
+    // Clear clip.text after each call and isolate clip inside a 0x0 box so multi-line text never
+    // inflates DocumentWindow's layout height.
     public function copy-to-clipboard(t: string) {
         clip.text = t;
         clip.select-all();
         clip.copy();
         clip.clear-selection();
+        clip.text = "";
     }
     public function paste-from-clipboard() -> string {
         clip.text = "";
         clip.paste();
-        return clip.text;
+        let out = clip.text;
+        clip.text = "";
+        return out;
     }
 
     public function focus-node-field() { browser.focus-node-field(); }
@@ -183,9 +192,14 @@ export component DocumentWindow inherits Window {
     out property <length> nav-picker-y: browser.nav-picker-y;
     out property <length> nav-picker-width: browser.nav-picker-width;
     out property <length> nav-picker-height: browser.nav-picker-height;
+    out property <length> browse-continue-x: browser.browse-continue-x;
+    out property <length> browse-continue-y: browser.browse-continue-y;
     out property <length> browse-edit-x: browser.browse-edit-x;
     out property <length> browse-edit-y: browser.browse-edit-y;
     out property <bool> browse-banner-visible: browser.browse-banner-visible && browser.visible;
+    out property <length> save-sheet-modes-x: save-sheet.modes-x;
+    out property <length> save-sheet-modes-y: save-sheet.modes-y;
+    out property <length> save-sheet-modes-height: save-sheet.modes-height;
     out property <length> save-sheet-save-x: save-sheet.save-x;
     out property <length> save-sheet-save-y: save-sheet.save-y;
     out property <length> save-sheet-cancel-x: save-sheet.cancel-x;
@@ -239,11 +253,13 @@ export component DocumentWindow inherits Window {
             if PlatformInfo.macos: MenuSeparator {}
             if PlatformInfo.macos: MenuItem { title: "Settings..."; role: preferences; shortcut: @keys(Control + Comma); activated => { root.command("app.settings"); } }
         }
-        Menu {
+        if menu-favorites[0].length > 0 || menu-favorites[1].length > 0 || menu-favorites[2].length > 0: Menu {
             title: "Favorites";
             for e in menu-favorites[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
-            MenuSeparator {}
+            if menu-favorites[1].length > 0: MenuSeparator {}
             for e in menu-favorites[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            if menu-favorites[2].length > 0: MenuSeparator {}
+            for e in menu-favorites[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
         }
         Menu {
             title: "View";
@@ -251,17 +267,13 @@ export component DocumentWindow inherits Window {
             MenuSeparator {}
             for e in menu-view[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             MenuSeparator {}
-            Menu {
-                title: "Grid Player";
-                for e in sub-grid: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
-            }
-            for e in menu-view[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            for e in menu-view[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             Menu {
                 title: "Units";
                 for e in sub-units: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             }
             for e in menu-view[3]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
-            Menu {
+            if sub-freq.length > 0: Menu {
                 title: "Frequencies";
                 for e in sub-freq: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             }
@@ -274,8 +286,8 @@ export component DocumentWindow inherits Window {
                 title: "Panels";
                 for e in sub-panels: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             }
-            for e in menu-view[5]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
-            Menu {
+            for e in menu-view[5]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            if sub-layout.length > 0: Menu {
                 title: "Layout";
                 for e in sub-layout: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             }
@@ -289,7 +301,7 @@ export component DocumentWindow inherits Window {
                 for e in menu-window[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
                 MenuSeparator {}
                 for e in menu-window[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
-                MenuSeparator {}
+                if menu-window[2].length > 0: MenuSeparator {}
                 for e in menu-window[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
             }
         }
@@ -333,7 +345,7 @@ export component DocumentWindow inherits Window {
         Menu {
             title: "Analysis";
             for e in menu-analysis[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
-            MenuSeparator {}
+            if menu-analysis[0].length > 0 && menu-analysis[1].length > 0: MenuSeparator {}
             for e in menu-analysis[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
         }
         if PlatformInfo.macos: Menu {
@@ -341,7 +353,7 @@ export component DocumentWindow inherits Window {
             for e in menu-window[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
             MenuSeparator {}
             for e in menu-window[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
-            MenuSeparator {}
+            if menu-window[2].length > 0: MenuSeparator {}
             for e in menu-window[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
         }
         if !PlatformInfo.macos: Menu {
@@ -362,7 +374,10 @@ export component DocumentWindow inherits Window {
     }
 
     ThemeSync {}
-    clip := TextInput { visible: false; width: 0; height: 0; }
+    Rectangle {
+        x: 0; y: 0; width: 0; height: 0; visible: false; clip: true;
+        clip := TextInput { width: 0; height: 0; single-line: false; }
+    }
 
     VerticalLayout {
         // ---- Tab strip (Browser first; ⌘1 / ⌘2 follow the strip's order)

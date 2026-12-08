@@ -3,7 +3,7 @@
 // on the design tokens (both themes). The Browser follow-up dropped the reference product's key column: the
 // app names no other product, and without the name the column did not say what it was.
 import { StandardTableView, LineEdit } from "std-widgets.slint";
-import { Surface, Space, ThemeSync, Caption } from "tokens/tokens.slint";
+import { Surface, Space, ThemeSync } from "tokens/tokens.slint";
 import { AppWindowBase } from "@shell-platform/app_window_base.slint";  // macOS: the app-wide menu bar
 
 export component ShortcutsWindow inherits AppWindowBase {
@@ -34,10 +34,6 @@ export component ShortcutsWindow inherits AppWindowBase {
             rows: rows;
             sort-ascending(c) => { root.sort(c, true); }
             sort-descending(c) => { root.sort(c, false); }
-        }
-        Caption {
-            text: "Menus are disabled, never hidden, until their feature ships.";
-            wrap: word-wrap;
         }
     }
 }

@@ -28,6 +28,11 @@ export component CardPicker inherits Rectangle {
     in-out property <int> focus-card: -1;
     in property <bool> show-focus: false;     // draw the focus ring without keyboard focus (gallery)
     out property <int> hovered-card: -1;
+    // U10: optional colouring by a runout metric (off by default, gui.md §2.8, §2.14).
+    in property <bool> show-metric: false;
+    in property <[color]> metric-colors;       // 52 background colours (card-index order)
+    in property <[color]> metric-text-colors;  // 52 legible label colours
+    in property <[string]> metric-values;      // 52 compact value labels ("52%", "45.2")
 
     public function focus-picker() { fs.focus(); }
 
@@ -75,19 +80,24 @@ export component CardPicker inherits Rectangle {
     for c[i] in cards: Rectangle {
         private property <int> pcol: 12 - Math.floor(i / 4);
         private property <int> prow: 3 - Math.mod(i, 4);
+        private property <bool> has-metric: root.show-metric && c.state != 2 && i < root.metric-colors.length &&
+            i < root.metric-values.length && root.metric-values[i] != "";
         x: margin + suit-col + pcol * (cw + gap);
         y: head + rank-row + prow * (rh + gap);
         width: cw;
         height: rh;
         border-radius: Radius.chip;
-        background: c.state == 2 ? CardColors.dead : c.state == 3 ? Accent.base.mix(CardColors.face, 0.35) : CardColors.face;
+        background: c.state == 2 ? CardColors.dead
+            : has-metric ? root.metric-colors[i]
+            : c.state == 3 ? Accent.base.mix(CardColors.face, 0.35)
+            : CardColors.face;
         border-width: c.state == 3 ? Stroke.thick : (i == root.focus-card && (fs.has-focus || root.show-focus)) ? Stroke.thick : i == root.hovered-card && c.state != 2 ? Stroke.hairline * 1.5 : 0;
         border-color: c.state == 3 ? Accent.base : (i == root.focus-card && (fs.has-focus || root.show-focus)) ? Accent.focus : GridColors.ink;  // (faces are light in both themes)
         accessible-role: AccessibleRole.button;
         accessible-label: i < descriptions.length ? descriptions[i] : c.label;
         accessible-enabled: c.state != 2;
         accessible-action-default => { if (c.state != 2) { root.picked(c.card); } }
-        Text {
+        if !has-metric: Text {
             text: c.label;
             color: c.state == 2 ? Ink.muted : suit-colors[Math.mod(i, 4)];
             font-size: Math.clamp(rh * 0.5, Type.grid-label-min, Type.grid-label-max);
@@ -95,11 +105,31 @@ export component CardPicker inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
+        if has-metric: VerticalLayout {
+            padding-top: Space.s0;
+            padding-bottom: Space.s0;
+            spacing: Space.s0;
+            Text {
+                text: c.label;
+                color: i < root.metric-text-colors.length ? root.metric-text-colors[i] : GridColors.ink;
+                font-size: Math.clamp(rh * 0.36, Type.grid-label-min, Type.body);
+                font-weight: Type.semibold;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            Caption {
+                text: root.metric-values[i];
+                color: i < root.metric-text-colors.length ? root.metric-text-colors[i] : GridColors.ink;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
         if c.state == 1 || (c.state == 3 && c.representative != ""): Caption {
             x: parent.width - self.width - Space.xxs;
             y: 0;
             text: "~";
-            color: GridColors.ink.with-alpha(Opacity.inactive);
+            color: has-metric && i < root.metric-text-colors.length ? root.metric-text-colors[i] : GridColors.ink.with-alpha(Opacity.inactive);
             font-weight: Type.semibold;
         }
     }

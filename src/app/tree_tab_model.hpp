@@ -96,9 +96,14 @@ class TreeTabModel {
   // The toggle that owns `field` ("" when none).
   static std::string_view toggle_of(std::string_view field);
   // ---- Choices: opt.force_flop, tree.syntax, calc.backend (hybrid | cpu), calc.perf (balanced |
-  // background | max).
+  // background | max), calc.stop_on ("-1" = exploitability, "0" / "1" / ... = seat gain, U11).
   std::string choice(std::string_view id) const;
   bool set_choice(std::string_view id, std::string_view value);
+  // U11: stop-on metric choices derived from the spot's seat list (index 0 = Exploitability, i+1 = seat i gain).
+  std::vector<std::string> stop_on_options() const;
+  int stop_on_index() const;
+  bool set_stop_on_index(int index);
+  std::string stop_on_suffix() const;  // "% of the pot exploitability" or "% of the pot OOP (BB) gain"
 
   // ---- Actions (each one undo step).
   bool swap_ranges();
@@ -146,6 +151,7 @@ class TreeTabModel {
   std::string proposed_config_name() const;
   // The extra lines row: "No extra lines" or "2 added, 1 removed" (tree.edits, E8).
   std::string extra_lines_text() const;
+  bool has_extra_lines() const;
 
   // ---- Config text (gui.md §2.3 "Config text"): the spot's gs.spot/2 JSON (pretty), and Paste of a
   // gs.spot/2 / gs.spotdoc/2 JSON or Pio's tree configuration text (replaces the setup; one undo step).
@@ -181,6 +187,10 @@ class TreeTabModel {
   // OK (apply): the range goes into the document (one undo step); a result the range field refuses ("empty
   // range") keeps the sheet open, returns false and sets `error` / sheet_error(). Cancel: dropped.
   bool close_sheet(bool apply, std::string* error = nullptr);
+  // U6: saves the editor's active preflop hand order to <library_root>/PreflopOrders/<name>.txt.
+  std::optional<std::filesystem::path> save_hand_order(const std::filesystem::path& library_root,
+                                                       const std::string& name, std::string* error = nullptr,
+                                                       bool replace = false, bool* exists = nullptr);
   // Why the last OK was refused, while the sheet still shows that range ("" once it is edited again).
   std::string sheet_error() const;
   void touch() { ++revision_; }  // the shell changed the sheet directly (painting)
@@ -231,6 +241,7 @@ class TreeTabModel {
   std::unique_ptr<RangeSheet> sheet_;
   std::string sheet_error_;
   std::vector<float> sheet_error_weights_;
+  std::vector<float> sheet_error_other_weights_;
 };
 
 }  // namespace gs::app

@@ -11,9 +11,10 @@ import { Accent } from "../tokens/tokens.slint";
 
 // A button or option of the views (gs::app::ViewOption): a data button, an options checkbox.
 export struct ViewOptionData {
-    id: string,        // the command a click runs ("view.data:ev:0", "browser.option:refresh_on_click")
+    id: string,           // the command a click runs ("view.data:ev:0", "browser.option:refresh_on_click")
     title: string,
-    shortcut: string,  // "⌥⌘1" / "Ctrl+Alt+1"
+    short-title: string,  // U8: compact label for Small layout's top strip ("Strat", "S+EV", "Rng")
+    shortcut: string,     // "⌥⌘1" / "Ctrl+Alt+1"
     tip: string,
     enabled: bool,
     checked: bool,
@@ -53,10 +54,38 @@ export struct DockTabData {
     tip: string,   // gs::app::DockTab::tip
 }
 
+// U10: one action row in the Browser's two top-right frequency boxes ("Frequencies vs one combo" and
+// "Frequency across runouts"; gs::app::FreqBoxRow).
+export struct FreqBoxRowData {
+    label: string,
+    short-label: string,
+    freq-text: string,
+    delta-text: string,
+    tip: string,
+    color: color,
+}
+
+// U10: one card chip in the compact Runout Strip (View ▸ Runout Strip; gs::app::RunoutCell).
+export struct RunoutStripCardData {
+    card: int,
+    label: string,
+    value-text: string,
+    detail: string,
+    path: string,
+    isomorphic: bool,
+    current: bool,
+    background: color,
+    text-color: color,
+    suit-color: color,
+    bands: [GridBandData],
+}
+
 // Window coordinates of a part, for the feature gate's pointer events.
 export struct ViewsRect { x: length, y: length, width: length, height: length }
 export struct ViewsGeometry {
     grid: ViewsRect,
+    grid2: ViewsRect,     // U8: second grid when View ▸ Double Grid is active
+    grid-col: ViewsRect,  // U15: heading + StrategyGrid + HeatLegend (Grid Image export crop)
     summary: ViewsRect,   // the action boxes
     combo: ViewsRect,     // the Combos tab's table
     tiles: ViewsRect,     // the combo tiles' panel (each tile: ViewsProbe slots kTile0 + i)
@@ -67,6 +96,31 @@ export struct ViewsGeometry {
 
 export global ViewsBridge {
     in property <bool> has-source;
+    in property <bool> show-runout-boxes: false;  // U10: top-right runout boxes
+    in property <bool> show-line-freq: false;     // U10: View ▸ Line Frequency Overlay
+    in property <bool> show-runout-strip: false;  // U10: View ▸ Runout Strip
+    // ---- U10: Browser top-right boxes (Frequencies vs one combo, Frequency across runouts).
+    in property <string> combo-box-subtitle;
+    in property <string> combo-box-note: "Hover a hand in the grid";
+    in property <[FreqBoxRowData]> combo-box-rows;
+    in property <[GridBandData]> combo-box-mix;
+    in property <bool> combo-box-has-data: false;
+    in property <string> runout-box-subtitle;
+    in property <string> runout-box-note: "Navigate to a turn or river node";
+    in property <[FreqBoxRowData]> runout-box-rows;
+    in property <[GridBandData]> runout-box-mix;
+    in property <bool> runout-box-has-data: false;
+    in property <bool> runout-box-loading: false;
+    // ---- U10: compact Runout Strip (View ▸ Runout Strip).
+    in property <string> strip-summary;
+    in property <string> strip-empty-text: "Navigate to a chance node or turn/river card to inspect runouts";
+    in property <bool> strip-loading: false;
+    in property <bool> strip-has-data: false;
+    in property <bool> strip-is-strategy: false;
+    in property <[string]> strip-metric-labels;
+    in-out property <int> strip-metric-index: 0;
+    in property <bool> strip-sort-by-value: false;
+    in property <[RunoutStripCardData]> strip-cards;
     // ---- Grid column.
     in property <string> heading;
     in property <[GridCellData]> grid-cells;
@@ -74,6 +128,7 @@ export global ViewsBridge {
     in property <[string]> grid-descriptions;
     in property <[int]> grid-selected;
     in property <[int]> grid-outlined;          // Show Folded Hands
+    in property <[int]> grid-locked;            // U11: locked hand classes at this node
     in-out property <int> grid-focus-cell: -1;
     in property <int> pinned-cell: -1;
     in property <int> grid-columns: 0;          // the hand space's columns (GridModel::columns; 0 = square)
@@ -85,6 +140,40 @@ export global ViewsBridge {
     in property <string> heat-mid;
     in property <string> heat-high;
     in property <string> heat-description;
+    // ---- U8: Double Grid (second player's grid side by side; View ▸ Double Grid ⌥⌘G).
+    in property <bool> double-grid: false;
+    in property <int> active-grid: 0;           // 0 = primary/seat 0, 1 = seat 1 (drives combo detail & menu)
+    in property <string> grid2-heading;
+    in property <[GridCellData]> grid2-cells;
+    in property <[GridBandData]> grid2-bands;
+    in property <[string]> grid2-descriptions;
+    in property <[int]> grid2-selected;
+    in property <[int]> grid2-outlined;
+    in property <[int]> grid2-locked;           // U11 + U8: locked hand classes for seat 1 in Double Grid
+    in-out property <int> grid2-focus-cell: -1;
+    in property <int> grid2-pinned-cell: -1;
+    in property <int> grid2-columns: 0;
+    in property <string> grid2-numbers-sample;
+    in property <bool> grid2-show-heat;
+    in property <[color]> grid2-heat-stops;
+    in property <string> grid2-heat-low;
+    in property <string> grid2-heat-mid;
+    in property <string> grid2-heat-high;
+    in property <string> grid2-heat-description;
+    // ---- U8: Adaptive layout (Large vs Small) and persistent splitters.
+    in property <bool> small-layout: false;
+    in property <int> small-tab: 0;             // Small layout main tab: 0 = Grid, 1 = Explorer
+    in property <float> large-split1: 0.47;
+    in property <float> large-split2: 0.74;
+    in property <float> large-mid-vsplit: 0.45;
+    in property <float> small-grid-split: 0.56;
+    in property <float> small-explorer-split: 0.45;
+    // ---- U15: Compare action A/B selector (shown in Compare EV mode) and Size Grouping (All / Bucket / Simple).
+    in property <bool> show-compare;
+    in property <[string]> compare-actions;
+    in-out property <int> compare-a-index: 0;
+    in-out property <int> compare-b-index: 1;
+    in property <int> size-grouping: 0;  // 0 All, 1 Bucket, 2 Simple
     // Cell context menu, three groups (separators between them).
     in property <[MenuEntry]> menu-copy;
     in property <[MenuEntry]> menu-select;
@@ -110,6 +199,8 @@ export global ViewsBridge {
     in property <string> node-strategy-note;
     in property <string> node-values-note;
     in property <int> node-values-state;        // gs::app::ValuesState: 0 none, 1 unsolved, 2 current, 3 stale, 4 estimated
+    in property <bool> node-locked;             // U11: this node has locks
+    in property <string> node-lock-note;        // U11: "Locked (all hands)" or "Locked: 18 / 220 combos"
     in property <bool> refresh-enabled;
     in property <string> refresh-tip;
     in property <string> node-description;
@@ -213,6 +304,27 @@ export global ViewsBridge {
     callback customize-accepted(string);
     callback customize-edited(string);
     callback customize-cancelled();
+    // U10
+    callback runout-box-clicked();
+    callback strip-metric-changed(int);
+    callback strip-sort-toggled();
+    callback strip-card-clicked(string);
+    // U8: Double Grid (Grid 2 interactions), Small layout main tabs, persistent splitters.
+    callback grid2-cell-hovered(int);
+    callback grid2-cell-clicked(int);
+    callback grid2-cell-toggled(int);
+    callback grid2-cell-activated(int);
+    callback grid2-focus-moved(int);
+    callback grid2-context-cell(int);
+    callback small-tab-clicked(int);
+    callback splitter-drag-start(string);
+    callback splitter-dragged(string, length /* delta */, length /* total */);
+    callback splitter-drag-end(string);
+    callback splitter-reset(string);
+    // U15
+    callback compare-changed(int /* a */, int /* b */);
+    callback compare-swapped();
+    callback size-grouping-changed(int /* 0 All, 1 Bucket, 2 Simple */);
 }
 
 // Gate geometry: an invisible element over its parent that writes the parent's window rectangle into

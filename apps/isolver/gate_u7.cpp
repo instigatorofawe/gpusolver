@@ -285,6 +285,23 @@ void add_u7_steps(const GateHooks& hooks) {
             u->probe(views_slot::kExplorerRow0 + i).cy() < bottom)
           u->hover_id = r.id;
       }
+    // Linux fonts push the draw rows below the field: scroll the list until one is on screen.
+    if (u->hover_id.empty() && u->h.waited() < 8) {
+      for (const auto& g : x.groups)
+        for (const auto& r : g.rows) {
+          double any = 0;
+          for (const auto& c : r.seats) any += c.combos;
+          const int i = u->row_index(r.id);
+          if (g.id != "draw" || r.id == u->neg_id || any <= 0 || i < 0) continue;
+          const auto rr = u->probe(views_slot::kExplorerRow0 + i);
+          const auto top = u->probe(u->row_slot);
+          if (!rr.valid() || !top.valid()) continue;
+          const float mid = (top.cy() + bottom) / 2;
+          u->win().dispatch_pointer_scroll_event(slint::LogicalPosition(slint::Point<float>{top.cx(), mid}), 0,
+                                                 mid - rr.cy());
+          return false;  // look again once the list has moved
+        }
+    }
     if (const auto r0 = u->probe(u->row_slot); r0.valid()) u->row_h = r0.h;
     const auto r = u->probe(views_slot::kExplorerRow0 + std::max(0, u->row_index(u->hover_id)));
     if (u->hover_id.empty() || !r.valid()) return true;
@@ -306,7 +323,10 @@ void add_u7_steps(const GateHooks& hooks) {
     u->need(!u->hover_id.empty() && hovered == u->hover_id, "the draw row (" + u->hover_id + ") is hovered");
     u->need(marked > 0, "its combos marked on the graph");
     u->h.shot(u->win(), "u7_row_hover.png");
-    // Hover the selected row: its combos are the filter's, so the graph marks them.
+    // Hover the selected row: its combos are the filter's, so the graph marks them. Scroll the list back to the
+    // top first (the step above may have scrolled it).
+    if (const auto hr = u->probe(views_slot::kExplorerRow0 + std::max(0, u->row_index(u->hover_id))); hr.valid())
+      u->win().dispatch_pointer_scroll_event(slint::LogicalPosition(slint::Point<float>{hr.cx(), hr.cy()}), 0, 20000);
     const auto sel = u->probe(u->row_slot);
     u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{sel.cx(), sel.cy()}));
     u->h.record("u7-row-hover", u->ok,
@@ -315,6 +335,12 @@ void add_u7_steps(const GateHooks& hooks) {
   });
   add("u7-row-hover-selected", [u] {
     if (u->h.waited() < 1) return false;
+    if (u->views().hovered_row() != u->row_id && u->h.waited() < 8) {  // the list was still moving back
+      const auto sel = u->probe(u->row_slot);
+      if (sel.valid())
+        u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{sel.cx(), sel.cy()}));
+      return false;
+    }
     u->start();
     int marked = 0;
     for (const auto& x : u->views().graph().series) marked += x.hover_count;

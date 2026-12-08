@@ -10,6 +10,7 @@
 #include "app/range_sheet.hpp"
 #include "app/spot_document.hpp"
 #include "app/spot_estimate.hpp"
+#include "app/features.hpp"
 #include "app/spot_setup.hpp"
 #include "app/spot_templates.hpp"
 #include "gpusolver/api/poker.hpp"
@@ -500,13 +501,15 @@ TEST(app_tree_range_sheet_l4_weight_field_and_menus) {
   CHECK(!s.set_brush_text("abc") && !s.set_brush_text("") && !s.set_brush_text("0.5x"));
   CHECK(std::abs(s.brush() - 1.0f) < 1e-6f);  // unchanged by invalid text
   const auto menus = s.menus();
+  // U6 shipped: all 6 range editor menus are visible.
   CHECK_EQ(menus.size(), size_t(6));
   CHECK(menus[0].title == "File" && menus[1].title == "Copy / Paste" && menus[2].title == "Preflop orders" &&
         menus[3].title == "Selection" && menus[4].title == "View" && menus[5].title == "Range Arithmetic");
   for (const auto& m : menus)
     for (const auto& it : m.items) {
-      CHECK(it.title.find("(U") == std::string::npos);  // no package codes in user-visible text
-      if (it.id.empty()) CHECK(!it.enabled && it.title.ends_with(" (v0.2)"));  // a later package's item
+      CHECK(it.title.find("(U") == std::string::npos);
+      CHECK(it.title.find("v0.") == std::string::npos);
+      CHECK(!it.id.empty());
     }
   CHECK(menus[3].items[3].id == "sheet.undo" && !menus[3].items[3].enabled);  // nothing to undo yet
   CHECK(menus[4].items[0].id == "sheet.weights" && menus[4].items[0].checked && s.show_weights());
@@ -514,6 +517,14 @@ TEST(app_tree_range_sheet_l4_weight_field_and_menus) {
   s.toggle_show_weights();
   const auto after = s.menus();
   CHECK(after[3].items[3].enabled && !after[4].items[0].checked && !s.show_weights());
+  {
+    ScopedFeatureOverride ord(Feature::kRangeHandOrders, false);
+    ScopedFeatureOverride ari(Feature::kRangeArithmetic, false);
+    const auto hidden = s.menus();
+    CHECK_EQ(hidden.size(), size_t(4));
+    CHECK(hidden[0].title == "File" && hidden[1].title == "Copy / Paste" && hidden[2].title == "Selection" &&
+          hidden[3].title == "View");
+  }
 }
 
 // L3: the Pio-familiar tree tab's fields and flags over the same spot.

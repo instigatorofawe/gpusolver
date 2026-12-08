@@ -167,6 +167,19 @@ bool Favorites::remove(const std::string& solution_id, const std::string& path) 
   return std::erase_if(items_, [&](const Favorite& f) { return f.solution_id == solution_id && f.path == path; }) > 0;
 }
 
+bool Favorites::remove_at(size_t index) {
+  if (index >= items_.size()) return false;
+  items_.erase(items_.begin() + ptrdiff_t(index));
+  return true;
+}
+
+bool Favorites::rename_at(size_t index, std::string title) {
+  if (index >= items_.size()) return false;
+  if (title.empty()) return false;
+  items_[index].title = std::move(title);
+  return true;
+}
+
 bool Favorites::contains(const std::string& solution_id, const std::string& path) const {
   return std::any_of(items_.begin(), items_.end(),
                      [&](const Favorite& f) { return f.solution_id == solution_id && f.path == path; });

@@ -108,7 +108,8 @@ void add_u4a_steps(const GateHooks& hooks) {
                      A->window()->get_line_boxes()->row_count() == 5,
                  st->detail + " (menu shortcuts Navigate ▸ Next Rank / Next Suit through the window's key path)");
     st->h.shot(win(A), "u4a_vertical_browsing.png");
-    // A burst of ⌘↓: each press moves one rank on the requested path; only the last answer applies.
+    // A burst of ⌘↓: each press moves one rank on the requested path; cached/prefetched neighbours (D8)
+    // serve immediately without an engine query, and any misses use latest-wins cancellation.
     st->sent = A->browser().queries_sent();
     for (int i = 0; i < 4; ++i) st->h.chord(win(A), shortcut("nav.rank_prev"));
     return true;
@@ -118,9 +119,10 @@ void add_u4a_steps(const GateHooks& hooks) {
     const uint64_t n = A->browser().queries_sent() - st->sent;
     st->h.record("vertical-burst",
                  A->browser().path() == "X/B18/C/D5h" && A->browser().snapshot()->node().header.path == "X/B18/C/D5h" &&
-                     n == 4,
+                     n <= 4,
                  "4 x ⌘↓ in one tick from 9h -> " + A->browser().path() + " (" + std::to_string(n) +
-                     " queries sent, latest wins; the grid shows " + A->browser().snapshot()->node().header.path + ")");
+                     " queries sent, cached/latest wins; the grid shows " + A->browser().snapshot()->node().header.path +
+                     ")");
     go_typed("r:0:c:c:8d:c:c:3c");  // the river: X/X/D8d/X/X/D3c
     return true;
   });
@@ -324,22 +326,21 @@ void add_u4a_steps(const GateHooks& hooks) {
   add("u4a-save-sheet", [A, st, win] {
     if (st->h.waited() < 1) return false;
     auto& g = A->window()->global<BrowserNav>();
-    st->ok = st->h.saw("save-sheet:open") && g.get_save_open() && g.get_save_modes()->row_count() == 4 &&
-             g.get_save_rows()->row_count() >= 2;
+    st->ok = st->h.saw("save-sheet:open") && g.get_save_open() && g.get_save_modes()->row_count() == 2 &&
+             g.get_save_rows()->row_count() >= 2 &&
+             std::string(g.get_save_note()).find("v0.") == std::string::npos;
     st->detail = "⌥⌘S -> sheet '" + std::string(g.get_save_message()) + "' (" +
-                 std::to_string(g.get_save_rows()->row_count()) + " rows; Standard selected, Full v0.2 disabled)";
+                 std::to_string(g.get_save_rows()->row_count()) + " rows; Standard & Full shown, unbuilt smaller modes hidden)";
     st->h.shot(win(A), "u4a_save_sheet.png");
-    // L4: the sheet in both themes; the save names say what the file holds (no other product's name).
+    // L4 / UIHIDE / U5: built modes shown (Standard, Full); no product name or version text.
     const auto modes = g.get_save_modes();
     std::string names;
     for (size_t i = 0; i < modes->row_count(); ++i) names += (i ? " | " : "") + std::string(modes->row_data(i)->label);
     st->h.record("l4-save-modes",
-                 modes->row_count() == 4 && std::string(modes->row_data(0)->label) == "Standard" &&
+                 modes->row_count() == 2 && std::string(modes->row_data(0)->label) == "Standard" &&
                      std::string(modes->row_data(1)->label) == "Full" &&
-                     std::string(modes->row_data(2)->label) == "No rivers (small)" &&
-                     std::string(modes->row_data(3)->label) == "No turns (very small)" &&
-                     names.find("Pio") == std::string::npos,
-                 "Save Solution sheet modes: " + names);
+                     names.find("Pio") == std::string::npos && names.find("v0.") == std::string::npos,
+                 "Save Solution sheet modes: " + names + " (unbuilt smaller modes hidden)");
     auto& theme = A->window()->global<ThemeState>();
     st->was_dark = theme.get_id() == ThemeId::Dark;
     theme.set_id(st->was_dark ? ThemeId::Light : ThemeId::Dark);

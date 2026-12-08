@@ -8,8 +8,14 @@ export { ShortcutsWindow } from "shortcuts_window.slint";
 export { SettingsWindow } from "settings_window.slint";
 export { AboutWindow } from "about_window.slint";
 export { NumbersWindow } from "numbers_window.slint";
+export { FavoritesWindow, FavoriteRowData } from "favorites_window.slint";  // U5
+export { LibraryWindow, LibrarySidebarItem, LibraryRowData, LibrarySeatRowData } from "library_window.slint";  // U5
+export { TreeEditorWindow, TreeEditRowData, TreeProvenanceRowData } from "tree_editor_window.slint";  // U9
+export { RunoutsWindow, RunoutMetricData, RunoutCellData, RunoutShortlistData, RunoutTableRowData } from "runouts_window.slint";  // U10
 export { PathDialog } from "path_dialog.slint";
 export { ConfirmDialog } from "confirm_dialog.slint";
+export { NodeLockWindow, LockSliderData, LockTileData, LockExplorerRowData, LockConflictRowData } from "node_lock_window.slint";
+export { CompareNodesWindow, CompareSeatData, CompareActionData, CompareComboData } from "compare_nodes_window.slint";
 export { Gallery } from "gallery.slint";
 export { AppMenu } from "app_menu.slint";
 export { GridCellData, GridBandData, ActionChipData, CardData, ComboRowData, MenuEntry, InfoRow, PathEntry, SparkData } from "types.slint";
@@ -17,6 +23,6 @@ export { LineBoxData, LineEntryData } from "components/line_view.slint";
 export { TreeState, TreeFieldData, TreeRangeGrid, TreeRangeNode, TreeEstimateRow } from "tree/tree_state.slint";  // S2 U3 (Tab 1)
 export { BrowserNav } from "browser/nav_state.slint";  // S2 U4a: per-window navigation state
 export { PreflopState, PreflopPresetRow, PreflopSeatChip, PreflopSpotRow } from "preflop/preflop_state.slint";  // MC7
-export { ViewsBridge, ViewOptionData, DataRowData, NodeSeatData, BoardCardData, DockTabData, ViewsRect, ViewsGeometry } from "browser/views_state.slint";  // S2 U4b, L2
+export { ViewsBridge, ViewOptionData, DataRowData, NodeSeatData, BoardCardData, DockTabData, FreqBoxRowData, RunoutStripCardData, ViewsRect, ViewsGeometry } from "browser/views_state.slint";  // S2 U4b, L2, U10
 export { ComboTileData, TileCardData, TileLineData } from "components/combo_detail.slint";  // L2
 export { ThemeId, ThemeState, ActionColor, DataColors } from "tokens/theme.slint";  // UX-2a: theme & data colour globals

@@ -2,8 +2,8 @@
 // the reference product's grouping (Appearance opens with the theme and the browser layout, then the colours;
 // one Data presentation tab). One window for the app. Every change calls apply(); the C++ side reads the
 // properties into gs::app::Settings, saves them and pushes them to every open window at once.
-// L4: on the design tokens (both themes); the browser layout row is a placeholder until the adaptive
-// layouts (U8).
+// L4/U8: on the design tokens (both themes); unbuilt settings (default save mode when only Standard is
+// available, vertical browsing modifier) are hidden until their feature switches flip on.
 import { TabWidget, ComboBox, CheckBox, SpinBox, LineEdit, Button } from "std-widgets.slint";
 import {
     Space, Size, Radius, Stroke, Border, Surface, ThemeSync, Body, Caption, Emphasis, Tone
@@ -27,13 +27,6 @@ component Row inherits HorizontalLayout {
 
 component Note inherits Caption {
     wrap: word-wrap;
-}
-
-// A control with a tooltip (a Tooltip cannot sit in a layout itself).
-component Tip inherits Rectangle {
-    in property <string> tip;
-    HorizontalLayout { @children }
-    Tooltip { text: @markdown("\{root.tip}"); }
 }
 
 // A group heading inside a tab ("Colours").
@@ -64,20 +57,25 @@ export component SettingsWindow inherits AppWindowBase {
 
     // Appearance
     in-out property <int> theme-index;         // L1: 0 light, 1 dark (every screen follows it since L4)
-    in-out property <int> layout-index: 1;     // L4: 0 auto, 1 large, 2 small (U8; shown, not editable yet)
+    in property <bool> show-layout-setting: false;  // U8: controlled by Feature::kAdaptiveLayout
+    in-out property <int> layout-index: 0;     // U8: 0 auto, 1 large, 2 small
     in-out property <int> palette-index;       // 0 classic, 1 colour-blind, 2 warm
     in-out property <int> heat-index;          // L4: 0 standard, 1 red-green (EV / Equity / Range maps)
     in-out property <int> deck-index;          // L4: 0 two-colour, 1 four-colour
     in-out property <int> shading-index;       // 0 absolute, 1 relative to the node
     in-out property <int> band-order-index;    // 0 aggressive first, 1 engine order
-    in-out property <int> fill-index;          // 0 range height, 1 full cell
+    in-out property <int> fill-index;          // 0 range height, 1 full cell, 2 opacity, 3 square size, 4 bar width
+    in-out property <bool> normalize-weights;  // U15: scale weights to the heaviest class
     in property <[color]> swatches;
     in property <[string]> swatch-names;
     // Data presentation
     in-out property <int> units-index;         // 0 chips, 1 % pot, 2 bb
-    in-out property <int> node-id-index;       // 0 the reference product's form, 1 canonical
+    in-out property <int> freq-index;          // U15: 0 combo, 1 real (card-removal weighted)
+    in-out property <int> node-id-index;       // 0 r:0 form, 1 canonical
     in-out property <int> refresh-index;       // 0 hover, 1 click
     in-out property <bool> folded-hands;
+    in-out property <bool> line-memory;        // U15 (D15): keep downstream line when re-branching
+    in-out property <bool> auto-refresh-values;  // U15: automatic value passes while solving
     // U7: the Range Explorer's bucket groups (edges as "25, 50, 75"; an invalid list is ignored, the field
     // turns red).
     in-out property <bool> explorer-eq;
@@ -85,6 +83,8 @@ export component SettingsWindow inherits AppWindowBase {
     in-out property <bool> explorer-ev;
     in-out property <string> explorer-ev-edges;
     in property <bool> explorer-edges-invalid;
+    in-out property <string> size-bucket-edges;  // U15: data.bucket_edges in % of pot
+    in property <bool> size-buckets-invalid;
     // Solver
     in-out property <int> backend-index;       // 0 hybrid, 1 cpu
     in-out property <int> perf-index;          // 0 balanced, 1 background, 2 max
@@ -97,8 +97,10 @@ export component SettingsWindow inherits AppWindowBase {
     in property <string> solver-error;
     // Files
     in-out property <string> library-root;
-    in property <[string]> save-mode-names: ["Standard"];  // L4: the Save Solution sheet's names (C++)
+    in property <[string]> save-mode-names: ["Standard"];  // L4/U5: the Save Solution sheet's names (C++)
+    in-out property <int> save-mode-index: 0;              // U5: 0 Standard, 1 Full
     // Shortcuts
+    in property <bool> show-vertical-browsing-setting: false;
     in-out property <int> vertical-index;      // 0 ⌘ + arrows, 1 ⌃ + arrows
     in-out property <bool> number-keys;
     in property <string> primary-name: "⌘";
@@ -121,13 +123,9 @@ export component SettingsWindow inherits AppWindowBase {
                         selected => { root.theme-picked(self.current-index); }
                     }
                 }
-                Row {
+                if show-layout-setting: Row {
                     label: "Browser layout";
-                    enabled: false;
-                    Tip {
-                        tip: "The Browser has one layout today (Large). Auto and Small come with the adaptive layouts in v0.2.";
-                        ComboBox { model: ["Auto", "Large", "Small"]; current-index <=> layout-index; enabled: false; }
-                    }
+                    ComboBox { model: ["Auto", "Large", "Small"]; current-index <=> layout-index; selected => { root.apply(); } }
                 }
                 Heading { text: "Colours"; }
                 Row {
@@ -161,7 +159,10 @@ export component SettingsWindow inherits AppWindowBase {
                 }
                 Row {
                     label: "Cell fill";
-                    ComboBox { model: ["Range height", "Full cell"]; current-index <=> fill-index; selected => { root.apply(); } }
+                    ComboBox { model: ["Range height", "Full cell", "Opacity", "Square size by weight", "Bar width by weight"]; current-index <=> fill-index; selected => { root.apply(); } }
+                }
+                Row {
+                    CheckBox { text: "Normalize weights (scale to heaviest hand)"; checked <=> normalize-weights; toggled => { root.apply(); } }
                 }
                 Row {
                     label: "EV, equity and range maps";
@@ -178,15 +179,19 @@ export component SettingsWindow inherits AppWindowBase {
             title: "Data presentation";
             TabPage {
                 Row { label: "Units"; ComboBox { model: ["Chips", "% pot", "Big blinds"]; current-index <=> units-index; selected => { root.apply(); } } }
+                Row { label: "Frequencies"; ComboBox { model: ["Combo-weighted", "Real (card-removal weighted)"]; current-index <=> freq-index; selected => { root.apply(); } } }
                 Row { label: "Combo tiles refresh on"; ComboBox { model: ["Hover", "Click"]; current-index <=> refresh-index; selected => { root.apply(); } } }
                 Row { label: "Node id"; ComboBox { model: ["r:0 form (r:0:c:b18)", "Canonical (X/B18)"]; current-index <=> node-id-index; selected => { root.apply(); } } }
                 Row { CheckBox { text: "Show folded hands"; checked <=> folded-hands; toggled => { root.apply(); } } }
+                Row { CheckBox { text: "Line memory (keep downstream line when re-branching)"; checked <=> line-memory; toggled => { root.apply(); } } }
+                Row { CheckBox { text: "Auto-refresh values while solving"; checked <=> auto-refresh-values; toggled => { root.apply(); } } }
+                Row { label: "Size buckets (% of pot)"; LineEdit { text <=> size-bucket-edges; edited => { root.apply(); } } }
+                if size-buckets-invalid: Body { text: "Size buckets: three increasing numbers between 0 and 1000, separated by commas"; tone: Tone.danger; wrap: word-wrap; }
                 Row { CheckBox { text: "Range Explorer: equity buckets"; checked <=> explorer-eq; toggled => { root.apply(); } } }
                 Row { label: "Equity bucket edges (%)"; LineEdit { text <=> explorer-eq-edges; enabled: explorer-eq; edited => { root.apply(); } } }
                 Row { CheckBox { text: "Range Explorer: EV buckets"; checked <=> explorer-ev; toggled => { root.apply(); } } }
                 Row { label: "EV bucket edges (% of pot)"; LineEdit { text <=> explorer-ev-edges; enabled: explorer-ev; edited => { root.apply(); } } }
                 if explorer-edges-invalid: Body { text: "Bucket edges: numbers between 0 and 1000, separated by commas"; tone: Tone.danger; wrap: word-wrap; }
-                Note { text: "Coming in v0.2: real-frequency display in the boxes and grid (View ▸ Frequencies), line memory and refreshing while solving."; }
             }
         }
         Tab {
@@ -215,20 +220,16 @@ export component SettingsWindow inherits AppWindowBase {
                     Button { text: "Default"; clicked => { root.default-library(); } }
                 }
                 Note { text: "Spots in Trees/, ranges in Ranges/, solutions in Solutions/."; }
-                Row {
+                if save-mode-names.length > 1: Row {
                     label: "Default save mode";
-                    enabled: false;
-                    Tip {
-                        tip: "Standard is the only save mode in v0.1; File ▸ Save Solution… lists them all.";
-                        ComboBox { model: save-mode-names; current-index: 0; enabled: false; }
-                    }
+                    ComboBox { model: save-mode-names; current-index <=> save-mode-index; selected => { root.apply(); } }
                 }
             }
         }
         Tab {
             title: "Shortcuts";
             TabPage {
-                Row { label: "Vertical browsing"; ComboBox { model: [primary-name + " + arrows", control-name + " + arrows (conflicts with Mission Control on macOS)"]; current-index <=> vertical-index; selected => { root.apply(); } } }
+                if show-vertical-browsing-setting: Row { label: "Vertical browsing"; ComboBox { model: [primary-name + " + arrows", control-name + " + arrows (conflicts with Mission Control on macOS)"]; current-index <=> vertical-index; selected => { root.apply(); } } }
                 Row { CheckBox { text: "Number keys 1-9 take actions in the browser"; checked <=> number-keys; toggled => { root.apply(); } } }
                 Note { text: "Every shortcut is listed in Help ▸ Keyboard Shortcuts."; }
             }

@@ -33,10 +33,15 @@ std::optional<float> brush_preset(int index);
 std::array<double, kNumClasses> class_weights(std::span<const float> weights, CardMask board);
 // Number of live combos per class (0 = fully blocked by the board).
 std::array<int, kNumClasses> live_combo_counts(CardMask board);
-// Sets every live, unlocked combo of `cls` to `weight`; returns whether anything changed. `locked` (1326
-// bytes, non-zero = locked; v0.2 suit locks) may be null.
+// Returns true when `combo` satisfies the per-card suit masks (`suit_masks[k]` is a 4-bit mask over
+// c=0, d=1, h=2, s=3; empty span = every combo matches). For pairs (unordered cards), either assignment
+// (hi->row0, lo->row1) or (lo->row0, hi->row1) matches; for non-pairs, higher rank uses row 0 and lower
+// rank uses row 1.
+bool combo_matches_suits(int combo, std::span<const uint8_t> suit_masks);
+// Sets every live, unlocked, suit-matching combo of `cls` to `weight`; returns whether anything changed.
+// `locked` (1326 bytes, non-zero = locked) may be null; `suit_masks` empty = all suits.
 bool paint_class(std::vector<float>& weights, int cls, float weight, CardMask board,
-                 const std::vector<uint8_t>* locked = nullptr);
+                 const std::vector<uint8_t>* locked = nullptr, std::span<const uint8_t> suit_masks = {});
 // Weighted combos of the range (board-blocked combos excluded).
 double range_combos(std::span<const float> weights, CardMask board);
 // The classes of the grid rectangle spanned by cells `a` and `b` (inclusive), grid order.
@@ -51,9 +56,10 @@ class RangeStroke {
   // A press on `cls` with the brush `brush`; `erase` (⌥) paints 0, `rect` (⇧) starts a rectangle.
   // Returns whether the weights changed.
   bool press(std::vector<float>& weights, int cls, float brush, bool erase, bool rect, CardMask board,
-             const std::vector<uint8_t>* locked = nullptr);
+             const std::vector<uint8_t>* locked = nullptr, std::span<const uint8_t> suit_masks = {});
   // The pointer entered `cls` while pressed. Returns whether the weights changed.
-  bool drag(std::vector<float>& weights, int cls, CardMask board, const std::vector<uint8_t>* locked = nullptr);
+  bool drag(std::vector<float>& weights, int cls, CardMask board, const std::vector<uint8_t>* locked = nullptr,
+            std::span<const uint8_t> suit_masks = {});
   // Release: the undo step, or nullopt when nothing changed (or no stroke was active).
   std::optional<Undo> end(const std::vector<float>& weights);
   bool active() const { return active_; }

@@ -27,30 +27,36 @@ struct SaveSolutionSheet {
     std::string detail;   // "Strategies (16-bit). Opens for browsing; ..."
     bool available = false;
     bool selected = false;
+    gs::api::SaveMode mode = gs::api::SaveMode::kStandard;
   };
   std::string title = "Save Solution";
   std::string message;           // "Save the solve of “S3_QsJh2h”"
   std::vector<SheetRow> rows;    // Solve, Exploitability, Elapsed, Backend, Folder
-  std::vector<Mode> modes;       // save_solution_modes(): Standard (selected), Full, No rivers, No turns
+  std::vector<Mode> modes;       // save_solution_modes(): Standard, Full, ...
   std::string note;              // what the user can do with the file afterwards
   bool can_save = false;         // Workspace::can("file.save_solution") and no save running
 };
-// L4: the save modes in sheet order (Standard, Full, No rivers (small), No turns (very small)) with their
-// availability in this version; Standard is the selected default. Settings ▸ Files lists the same names. The
-// names say what a file holds, in our own words (no other product's name in the app: user decision at the
-// Browser follow-up).
-std::vector<SaveSolutionSheet::Mode> save_solution_modes();
+// L4 / U5: the save modes in sheet order (Standard, Full, No rivers (small), No turns (very small)) with their
+// availability in this build. `supported_mask` restricts modes (e.g. a loaded Standard solution cannot save Full).
+// Settings ▸ Files lists the same names.
+// `node_locking`: the Full description mentions locking only when the engine can lock; `unavailable_full`: why
+// Full is greyed out when `supported_mask` leaves it out.
+std::vector<SaveSolutionSheet::Mode> save_solution_modes(
+    uint32_t supported_mask = ~0u, gs::api::SaveMode default_mode = gs::api::SaveMode::kStandard,
+    bool node_locking = true,
+    const std::string& unavailable_full = "Not available for this opened Standard solution (no regrets stored).");
 // `folder`: where the file dialog will start (the library's Solutions folder).
 SaveSolutionSheet save_solution_sheet(const Workspace& w, const std::filesystem::path& folder);
 
 struct OpenSolutionInfo {
   std::string title;              // "S3_QsJh2h.isol"
-  std::string phase;              // "Reading the header…", "Opening (rebuilding the solver)…", "Open", …
+  std::string phase;              // "Reading the header…", "Opening (browse-only)…", "Open", …
   std::vector<SheetRow> rows;     // Spot, Board, Pot, Stacks, Solved, Exploitability, Backend, Saved
-  std::string memory;             // "Opening needs 1.72 GB of memory (the solver is rebuilt)"
-  bool fits = true;               // the probe's fits_ram
+  std::string memory;             // "Opening needs 1.02 GB of memory (browse-only)"
+  bool fits = true;               // the probe's browse_fits_ram (or fits_ram)
   bool busy = false;              // probing or opening
   bool failed = false;
+  bool resumable = false;         // Full save: Continue Solving is available
   std::string error;              // the failure, for the overlay
 };
 OpenSolutionInfo open_solution_info(const SolutionLoader& l);

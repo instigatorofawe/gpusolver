@@ -19,6 +19,10 @@ namespace isolver {
 // line).
 void install_open_files_handler(std::function<void(std::vector<std::filesystem::path>)> on_open);
 
+// isolver:// deep links delivered by the OS (macOS: kInternetEventClass / kAEGetURL; gui.md D36, U5).
+// No-op elsewhere (URLs arrive as command-line arguments).
+void install_open_url_handler(std::function<void(std::string)> on_url);
+
 // The OS asks the app to quit outside its own menus: on macOS the kAEQuitApplication Apple Event (the
 // Dock's Quit, logout / restart / shutdown, `osascript -e 'quit app'`). Without this handler AppKit answers
 // with [NSApp terminate:], which winit lets end the process at once, skipping the close guard (D25) and the
@@ -57,5 +61,12 @@ int native_menu_activate(std::string_view title);
 
 // Titles of the native menu bar's top-level menus (macOS; empty elsewhere), for the gate's report.
 std::vector<std::string> native_menu_titles();
+
+// Native window activation hooks (macOS: NSWindowDidBecomeKey / NSWindowDidBecomeMain; elsewhere: no-op / -1).
+// Returns an opaque token (> 0) for unregister_window_activated(), or 0 if the native handle is not ready yet.
+uint64_t register_window_activated(const slint::Window& w, std::function<void()> on_activated);
+void unregister_window_activated(uint64_t token);
+// Returns 1 when `w` is currently the active/key window, 0 when not, -1 when unsupported/unavailable.
+int window_is_active(const slint::Window& w);
 
 }  // namespace isolver

@@ -1,17 +1,23 @@
 #include "app.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <thread>
 
 #include "about_info.hpp"
 #include "adapters.hpp"
+#include "app/deep_link.hpp"
+#include "app/features.hpp"
 #include "app/grid_model.hpp"
 #include "app/paths.hpp"
 #include "app/preflop.hpp"
 #include "app/solution_sheet.hpp"
 #include "document.hpp"
+#include "gpusolver/api/threads.hpp"
+#include "library_controller.hpp"
 #include "menus.hpp"
 #include "platform.hpp"
 #include "png.hpp"
@@ -59,7 +65,7 @@ const std::pair<const char*, const char*> kNumbers[] = {
     {"Equity", "The share of the pot a hand wins against the opponent's range if all remaining cards are dealt "
                "with no more betting."},
     {"EQR", "Equity realisation: EV divided by (equity x pot). Above 100% a hand realises more than its raw "
-            "equity (v0.2)."},
+            "equity."},
     {"Exploitability", "How much a best-responding opponent would gain against the current strategies, averaged "
                        "over both players, in % of the starting pot. The solve stops at the target (Settings ▸ "
                        "Solver ▸ Accuracy)."},
@@ -175,9 +181,17 @@ App::App(LaunchOptions o, fs::path executable)
     if (Document* d = find_document(&w)) d->apply_settings();
   };
   model_.on_recent_changed = [this] { refresh_dynamic_menus(); };
+  model_.on_favorites_changed = [this] {
+    refresh_dynamic_menus();
+    fill_favorites_window();
+  };
+  model_.on_solution_file_used = [this](const fs::path& p) {
+    if (library_) library_->on_solution_file_used(p);
+  };
   model_.load();
   for (const auto& e : model_.load_errors()) std::fprintf(stderr, "isolver-gui: %s\n", e.c_str());
   dialogs_ = make_file_dialogs(opt_.file_dialog);
+  library_ = std::make_unique<LibraryController>(*this);
   reload_templates_and_ranges();
   am_file_ = std::make_shared<slint::VectorModel<MenuEntry>>();
   am_file_->push_back(catalog_entry("file.new"));
@@ -185,6 +199,8 @@ App::App(LaunchOptions o, fs::path executable)
   am_recent_ = std::make_shared<slint::VectorModel<MenuEntry>>();
   am_window_ = std::make_shared<slint::VectorModel<MenuEntry>>();
   am_window_->push_back(catalog_entry("window.minimize"));
+  if (gs::app::feature_available(gs::app::Feature::kLibraryWindow))
+    am_window_->push_back(catalog_entry("window.library"));
   am_docs_ = std::make_shared<slint::VectorModel<MenuEntry>>();
   am_help_ = std::make_shared<slint::VectorModel<MenuEntry>>();
   am_help_->push_back(catalog_entry("help.shortcuts"));
@@ -198,16 +214,21 @@ App::App(LaunchOptions o, fs::path executable)
 App::~App() {
   *alive_ = false;
   set_inapp_dialog_setup(nullptr);
+  install_open_url_handler(nullptr);
   install_quit_handler(nullptr);
   auto_quit_timer_.stop();
   model_.on_settings_applied = nullptr;
   model_.on_recent_changed = nullptr;
+  model_.on_favorites_changed = nullptr;
+  model_.on_solution_file_used = nullptr;
   quitting_ = true;  // document_closed must not start a quit (or rewrite the session) from here
+  library_.reset();
   // close_now detaches each Workspace before the AppModel goes; document_closed moves the document out of
   // docs_, so walk a copy.
   for (Document* d : documents()) d->close_now();
   closing_.clear();
   docs_.clear();
+  model_.registry().clear_cache();
 }
 
 void App::start() {
@@ -217,14 +238,27 @@ void App::start() {
       open_path(f);
     }
   });
+  install_open_url_handler([this](std::string url) {
+    event("open-url:" + url);
+    open_url(url);
+  });
   install_quit_handler([this] {
     event("quit-apple-event");
     if (dry_run) return;
     request_quit();
   });
   for (const auto& f : opt_.files) open_path(f);
+  for (const auto& u : opt_.urls) open_url(u);
+  // Start the background Library Store scan once the main-thread event loop is running (macOS requires
+  // winit's EventLoop to be initialized on the main thread before any worker calls invoke_from_event_loop).
+  {
+    std::weak_ptr<bool> alive = alive_;
+    slint::Timer::single_shot(std::chrono::milliseconds(0), [this, alive] {
+      if (!alive.expired() && library_) library_->start();
+    });
+  }
   // Session restore (Settings ▸ Files ▸ reopen documents): only when nothing was asked for.
-  if (opt_.files.empty() && opt_.restore_state)
+  if (opt_.files.empty() && opt_.urls.empty() && opt_.restore_state)
     for (const auto& f : model_.documents_to_reopen()) open_path(f);
   offer_recovery();
   if (docs_.empty()) {
@@ -301,7 +335,22 @@ Document* App::find_document(const gs::app::Workspace* ws) const {
   return nullptr;
 }
 
-void App::note_activated(Document& d) { front_serial_ = d.serial(); }
+void App::note_activated(Document& d) {
+  front_serial_ = d.serial();
+  if (!d.workspace()) return;
+  const bool was_parked = d.workspace()->parked() || d.workspace()->parking();
+  std::vector<gs::app::Workspace*> parked;
+  model_.registry().activate(d.workspace(), &parked);
+  if (was_parked) d.refresh_parked_view();
+  for (gs::app::Workspace* pw : parked)
+    if (Document* pd = find_document(pw)) pd->refresh_parked_view();
+}
+
+void App::enforce_registry_budget(Document* active) {
+  const auto parked = model_.registry().enforce_budget(active ? active->workspace() : nullptr);
+  for (gs::app::Workspace* pw : parked)
+    if (Document* pd = find_document(pw)) pd->refresh_parked_view();
+}
 
 bool App::any_document_saving() const {
   return std::any_of(docs_.begin(), docs_.end(), [](const auto& d) { return d->saving_solution(); });
@@ -354,7 +403,7 @@ Document* App::open_path(const fs::path& p) {
   if (gs::app::Workspace* w = model_.find(abs))
     if (Document* d = find_document(w)) {
       d->window()->show();  // bring it forward
-      front_serial_ = d->serial();
+      note_activated(*d);
       model_.open(abs);  // Open Recent: used again
       return d;
     }
@@ -395,6 +444,115 @@ Document* App::new_preflop(const std::string& key) {
 Document* App::edit_as_new(Document& from) {
   if (!from.workspace()) return nullptr;
   return add_document(model_.edit_as_new(*from.workspace()));
+}
+
+Document* App::apply_route_result(const std::string& label, gs::app::Workspace* ws, bool created,
+                                  const gs::api::Status& st) {
+  if (!st.ok() || !ws) {
+    const std::string msg = label + ": " + (st.message.empty() ? "failed" : st.message);
+    event("route-failed:" + msg);
+    if (auto* f = frontmost())
+      f->set_status(msg);
+    else
+      pending_open_error_ = msg;
+    return nullptr;
+  }
+  Document* d = created ? add_document(ws) : find_document(ws);
+  if (!d) d = add_document(ws);
+  if (d) {
+    d->window()->show();
+    note_activated(*d);
+    d->apply_settings();  // re-sync view & node after navigation
+  }
+  return d;
+}
+
+Document* App::route_link_nonblocking(const std::string& label, const gs::app::DeepLink& link) {
+  gs::app::DeepLinkRouter router(model_, library_ ? library_->store() : nullptr);
+  const auto r = router.route_link(link, /*allow_rescan=*/false);
+  if (!r.needs_rescan) return apply_route_result(label, r.workspace, r.opened_new_window, r.status);
+  if (auto* f = frontmost()) f->set_status("Searching library for solution...");
+  std::weak_ptr<bool> alive = alive_;
+  const fs::path root = model_.library_root();
+  gs::app::StoreRef store = library_ ? library_->store_ref() : gs::app::StoreRef{};
+  std::thread([this, alive, label, link, root, store = std::move(store)]() mutable {
+    gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
+    auto resolved = gs::app::DeepLinkRouter::resolve_solution_file_off_thread(link.solution_id, link.file_hint, root,
+                                                                              std::move(store), link.trusted_hint);
+    slint::invoke_from_event_loop([this, alive, label, link, resolved = std::move(resolved)]() mutable {
+      if (alive.expired() || quitting_) return;
+      if (!resolved) {
+        apply_route_result(
+            label, nullptr, false,
+            {gs::api::Code::kNotFound, "solution not found in library (" + link.solution_id + ")", link.solution_id});
+        return;
+      }
+      const bool existed = model_.find(*resolved) != nullptr;
+      gs::api::Status st;
+      gs::app::Workspace* ws = model_.open_at(*resolved, link.path, link.view, &st);
+      apply_route_result(label, ws, ws != nullptr && !existed, st);
+      if (library_) library_->model().rescan();
+    });
+  }).detach();
+  return nullptr;
+}
+
+Document* App::open_url(std::string_view url) {
+  gs::api::Status st;
+  const auto link = gs::app::parse_deep_link(url, &st);
+  if (!link) return apply_route_result("Link", nullptr, false, st);
+  return route_link_nonblocking("Link", *link);
+}
+
+Document* App::open_favorite(size_t index) {
+  const auto& favs = model_.favorites().items();
+  if (index >= favs.size()) return nullptr;
+  const auto& fav = favs[index];
+  gs::app::DeepLink d;
+  d.kind = gs::app::DeepLink::Kind::kOpen;
+  d.solution_id = fav.solution_id;
+  d.file_hint = fav.file;
+  d.trusted_hint = true;  // the app's own record
+  d.path = fav.path.empty() ? "-" : fav.path;
+  if (!fav.view.empty()) d.view = gs::app::decode_link_view(fav.view);
+  return route_link_nonblocking("Favorite", d);
+}
+
+Document* App::continue_solution_path(const fs::path& file, std::string known_spot_json) {
+  gs::api::Status st;
+  gs::app::Outcome o;
+  gs::app::Workspace* w = model_.continue_solution_file(file, &st, std::move(known_spot_json), &o);
+  if (!w) {
+    open_failed(file, st);
+    return nullptr;
+  }
+  Document* d = add_document(w);
+  if (d && o.kind == gs::app::Outcome::Kind::kPrompt) d->handle_outcome(o);  // the memory preflight's question
+  return d;
+}
+
+Document* App::open_spot_document(gs::app::SpotDocument doc) {
+  return add_document(model_.new_window(std::move(doc)));
+}
+
+void App::add_node_favorite(Document& from) {
+  if (!from.workspace()) return;
+  if (!model_.add_favorite(*from.workspace())) {
+    from.set_status("Save the solution first to add a favorite");
+    return;
+  }
+  from.set_status("Added favorite: " + from.workspace()->favorite_title());
+  event("favorite-added:node");
+}
+
+void App::add_spot_favorite(Document& from) {
+  if (!from.workspace()) return;
+  if (!model_.add_spot_favorite(*from.workspace())) {
+    from.set_status("Save the solution first to add a favorite");
+    return;
+  }
+  from.set_status("Added spot favorite: " + from.workspace()->document().display_name());
+  event("favorite-added:spot");
 }
 
 void App::open_with_dialog(Document* parent) {
@@ -450,7 +608,8 @@ void App::document_closed(Document& d, gs::app::Workspace* ws) {
 
 bool App::is_app_command(std::string_view id) {
   return id.starts_with("app.") || id == "file.new" || id == "file.open" || id.starts_with("file.recent") ||
-         id.starts_with("file.template:") || id.starts_with("file.preflop:") || id == "file.ranges_folder" || id == "help.shortcuts" ||
+         id.starts_with("file.template:") || id.starts_with("file.preflop:") || id == "file.ranges_folder" ||
+         id == "fav.manage" || id.starts_with("fav.open:") || id == "window.library" || id == "help.shortcuts" ||
          id == "help.numbers" || id.starts_with("window.doc:");
 }
 
@@ -490,6 +649,12 @@ void App::app_command(std::string_view id, Document* from) {
     std::error_code ec;
     fs::create_directories(dir, ec);
     reveal_in_file_manager(dir);
+  } else if (id == "fav.manage") {
+    show_favorites();
+  } else if (id.starts_with("fav.open:")) {
+    open_favorite(size_t(std::atoi(std::string(id.substr(9)).c_str())));
+  } else if (id == "window.library") {
+    show_library();
   } else if (id == "help.shortcuts") {
     show_shortcuts();
   } else if (id == "help.numbers") {
@@ -499,7 +664,7 @@ void App::app_command(std::string_view id, Document* from) {
     for (const auto& d : docs_)
       if (d->serial() == serial) {
         d->window()->show();
-        front_serial_ = serial;
+        note_activated(*d);
       }
   }
 }
@@ -528,7 +693,7 @@ void App::reload_library() {
 }
 
 void App::refresh_dynamic_menus() {
-  std::vector<DynamicItem> templates, recent, ranges, windows;
+  std::vector<DynamicItem> templates, recent, ranges, favorites, windows;
   for (size_t i = 0; i < templates_.size(); ++i) templates.push_back({"file.template:" + std::to_string(i), templates_[i].title});
   for (const auto& p : gs::app::preflop_presets())  // MC7: the preflop presets (equal stacks)
     templates.push_back({"file.preflop:" + p.key, "Preflop: " + p.title});
@@ -538,6 +703,9 @@ void App::refresh_dynamic_menus() {
   for (size_t i = 0; i < ranges_.size(); ++i)
     ranges.push_back({"file.range:" + std::to_string(i), ranges_[i].title});
   if (ranges.empty()) ranges.push_back({"file.range.none", "No Ranges in the Library", false});
+  const auto& favs = model_.favorites().items();
+  for (size_t i = 0; i < favs.size(); ++i)
+    favorites.push_back({"fav.open:" + std::to_string(i), favs[i].title});
   for (const auto& d : docs_) {
     if (d->closing()) continue;
     DynamicItem w{"window.doc:" + std::to_string(d->serial()), d->display_name()};
@@ -546,7 +714,7 @@ void App::refresh_dynamic_menus() {
   }
   for (const auto& d : docs_) {
     if (d->closing()) continue;
-    d->set_dynamic_menus(templates, recent, ranges, windows);
+    d->set_dynamic_menus(templates, recent, ranges, favorites, windows);
     d->refresh_menus();
   }
   // The app windows' menu bar: Open Recent (+ Clear Menu) and the document list.
@@ -701,6 +869,113 @@ void App::hide_app_windows() {
   if (about_) (*about_)->hide();
   if (shortcuts_) (*shortcuts_)->hide();
   if (numbers_) (*numbers_)->hide();
+  if (favorites_win_) (*favorites_win_)->hide();
+  if (library_) library_->hide();
+}
+
+void App::attach_library_menus(LibraryWindow& w, std::function<void()> close) {
+  attach_app_menus(w, std::move(close));
+}
+
+void App::push_theme_to_window(LibraryWindow& w, const gs::app::Settings& s) {
+  push_theme_and_data_colors(w, s);
+}
+
+void App::attach_tree_editor_menus(TreeEditorWindow& w, std::function<void()> close) {
+  attach_app_menus(w, std::move(close));
+}
+
+void App::push_theme_to_window(TreeEditorWindow& w, const gs::app::Settings& s) {
+  push_theme_and_data_colors(w, s);
+}
+
+void App::attach_runouts_menus(RunoutsWindow& w, std::function<void()> close) {
+  attach_app_menus(w, std::move(close));
+}
+
+void App::push_theme_to_window(RunoutsWindow& w, const gs::app::Settings& s) {
+  push_theme_and_data_colors(w, s);
+}
+
+slint::ComponentHandle<LibraryWindow>* App::library_window() {
+  return library_ ? library_->window() : nullptr;
+}
+
+void App::show_library() {
+  if (library_) library_->show();
+}
+
+void App::show_favorites() {
+  if (!favorites_win_) {
+    favorites_win_ = FavoritesWindow::create();
+    auto& w = **favorites_win_;
+    attach_app_menus(w, [this] { (*favorites_win_)->hide(); });
+    w.on_select_item([this](int idx) {
+      if (!favorites_win_) return;
+      auto& fw = **favorites_win_;
+      const auto& items = model_.favorites().items();
+      if (idx < 0 || size_t(idx) >= items.size()) {
+        fw.set_selected(-1);
+        fw.set_rename_text(ss(""));
+        return;
+      }
+      fw.set_selected(idx);
+      fw.set_rename_text(ss(items[size_t(idx)].title));
+      fw.set_status_text(ss(""));
+    });
+    w.on_open_item([this](int idx) {
+      if (idx >= 0) open_favorite(size_t(idx));
+    });
+    w.on_rename_item([this](int idx, slint::SharedString title) {
+      if (idx < 0) return;
+      if (model_.rename_favorite(size_t(idx), std::string(title)) && favorites_win_) {
+        (*favorites_win_)->set_status_text(ss("Renamed favorite"));
+      }
+    });
+    w.on_copy_link_item([this](int idx) {
+      const auto& items = model_.favorites().items();
+      if (idx < 0 || size_t(idx) >= items.size() || !favorites_win_) return;
+      const auto& f = items[size_t(idx)];
+      const std::optional<gs::app::ViewState> vs =
+          f.view.empty() ? std::nullopt : std::optional<gs::app::ViewState>(gs::app::ViewState::decode(f.view));
+      const std::string link = gs::app::format_open_link(f.solution_id, fs::path(f.file).filename().string(), f.path, vs);
+      (*favorites_win_)->invoke_copy_to_clipboard(ss(link));
+      (*favorites_win_)->set_status_text(ss("Copied link: " + link));
+      event("favorites:copy-link");
+    });
+    w.on_delete_item([this](int idx) {
+      if (idx < 0) return;
+      if (model_.remove_favorite(size_t(idx)) && favorites_win_) {
+        (*favorites_win_)->set_status_text(ss("Deleted favorite"));
+      }
+    });
+    w.on_close_window([this] {
+      if (favorites_win_) (*favorites_win_)->hide();
+    });
+  }
+  fill_favorites_window();
+  (*favorites_win_)->show();
+  event("favorites-shown");
+}
+
+void App::fill_favorites_window() {
+  if (!favorites_win_) return;
+  auto& w = **favorites_win_;
+  const auto& items = model_.favorites().items();
+  auto m = std::make_shared<slint::VectorModel<FavoriteRowData>>();
+  for (const auto& f : items) {
+    FavoriteRowData r{};
+    r.title = ss(f.title);
+    r.detail = ss(f.path.empty() || f.path == "-" ? "Root (Spot)" : f.path);
+    r.file_hint = ss(fs::path(f.file).filename().string());
+    m->push_back(std::move(r));
+  }
+  w.set_items(m);
+  int sel = w.get_selected();
+  if (sel >= int(items.size())) sel = items.empty() ? -1 : int(items.size()) - 1;
+  if (sel < 0 && !items.empty()) sel = 0;
+  w.set_selected(sel);
+  w.set_rename_text(sel >= 0 && size_t(sel) < items.size() ? ss(items[size_t(sel)].title) : ss(""));
 }
 
 // ---- App windows -----------------------------------------------------------------------------------------
@@ -787,7 +1062,9 @@ void App::show_settings(int tab) {
     w.set_control_name("Super");
 #endif
     w.on_apply([this] { apply_settings_window(); });
-    // L4: Settings ▸ Files lists the Save Solution sheet's modes.
+    w.set_show_layout_setting(gs::app::feature_available(gs::app::Feature::kAdaptiveLayout));
+    w.set_show_vertical_browsing_setting(gs::app::feature_available(gs::app::Feature::kVerticalBrowsingCtrl));
+    // L4: Settings ▸ Files lists the Save Solution sheet's available modes.
     auto modes = std::make_shared<slint::VectorModel<slint::SharedString>>();
     for (const auto& m : gs::app::save_solution_modes()) modes->push_back(ss(m.name));
     w.set_save_mode_names(modes);
@@ -835,10 +1112,12 @@ void App::fill_settings_window() {
   auto& w = **settings_win_;
   const auto& s = settings();
   w.set_theme_index(s.appearance.ui_theme() == gs::app::UiTheme::kDark ? 1 : 0);  // L1: 0 Light, 1 Dark
+  w.set_layout_index(int(s.appearance.browser_layout));                         // U8: 0 Auto, 1 Large, 2 Small
   w.set_palette_index(int(s.appearance.palette));  // 0 Classic, 1 Colour-blind, 2 Warm
   w.set_shading_index(int(s.appearance.shading));
   w.set_band_order_index(int(s.appearance.band_order));
-  w.set_fill_index(s.appearance.fill_by_weight ? 0 : 1);
+  w.set_fill_index(int(s.appearance.cell_fill));
+  w.set_normalize_weights(s.appearance.normalize_weights);
   w.set_heat_index(s.appearance.heat_palette == gs::app::HeatScale::Palette::kRedGreen ? 1 : 0);  // L4
   w.set_deck_index(s.appearance.four_colour_deck ? 1 : 0);                                        // L4
   auto sw = std::make_shared<slint::VectorModel<slint::Color>>();
@@ -851,9 +1130,12 @@ void App::fill_settings_window() {
   w.set_swatches(sw);
   w.set_swatch_names(names);
   w.set_units_index(int(s.data.units));
+  w.set_freq_index(int(s.data.frequency_mode));
   w.set_node_id_index(int(s.data.node_id));
   w.set_refresh_index(s.data.refresh_on_hover ? 0 : 1);
   w.set_folded_hands(s.data.show_folded_hands);
+  w.set_line_memory(s.data.line_memory);
+  w.set_auto_refresh_values(s.data.auto_refresh_values);
   w.set_explorer_eq(s.data.explorer.show_eq);  // U7
   w.set_explorer_ev(s.data.explorer.show_ev);
   // The edges' text only when it says something else (never rewrites what is being typed, valid or not).
@@ -865,6 +1147,13 @@ void App::fill_settings_window() {
     w.set_explorer_eq_edges(slint::SharedString(gs::app::edges_text(s.data.explorer.eq_edges)));
   if (edges(w.get_explorer_ev_edges(), s.data.explorer.ev_edges))
     w.set_explorer_ev_edges(slint::SharedString(gs::app::edges_text(s.data.explorer.ev_edges)));
+  {  // size buckets: stored as pot fractions, shown in % of pot
+    std::vector<double> pct;
+    for (const double e : s.data.bucket_edges) pct.push_back(std::round(e * 1000.0) / 10.0);
+    const auto p = gs::app::parse_edges(std::string(w.get_size_bucket_edges()));
+    if (p ? *p != pct : !w.get_size_buckets_invalid())
+      w.set_size_bucket_edges(slint::SharedString(gs::app::edges_text(pct)));
+  }
   w.set_backend_index(s.solver.backend == "cpu" ? 1 : 0);
   w.set_perf_index(s.solver.perf == gs::api::Performance::kBackground ? 1
                    : s.solver.perf == gs::api::Performance::kMax      ? 2
@@ -877,6 +1166,7 @@ void App::fill_settings_window() {
   w.set_solver_error("");
   w.set_library_root(ss(s.files.library_root.empty() ? gs::app::default_library_root().string() + " (default)"
                                                      : s.files.library_root));
+  w.set_save_mode_index(s.files.default_save_mode == gs::api::SaveMode::kFull ? 1 : 0);
   w.set_vertical_index(s.shortcuts.vertical_browsing_ctrl ? 1 : 0);
   w.set_number_keys(s.shortcuts.number_keys_take_actions);
   filling_settings_ = false;
@@ -886,10 +1176,13 @@ void App::apply_settings_window() {
   if (!settings_win_ || filling_settings_) return;
   auto& w = **settings_win_;
   auto s = settings();
+  s.appearance.browser_layout = gs::app::BrowserLayoutMode(std::clamp(w.get_layout_index(), 0, 2));  // U8
   s.appearance.palette = gs::app::PalettePreset(std::clamp(w.get_palette_index(), 0, 2));
   s.appearance.shading = gs::app::SizeShading(std::clamp(w.get_shading_index(), 0, 1));
   s.appearance.band_order = gs::app::BandOrder(std::clamp(w.get_band_order_index(), 0, 1));
-  s.appearance.fill_by_weight = w.get_fill_index() == 0;
+  s.appearance.cell_fill = gs::app::CellFill(std::clamp(w.get_fill_index(), 0, 4));
+  s.appearance.fill_by_weight = s.appearance.cell_fill != gs::app::CellFill::kFull;
+  s.appearance.normalize_weights = w.get_normalize_weights();
   // L4: the heat maps and the deck (both existed in the settings file only).
   if (w.get_heat_index() == 1)
     s.appearance.heat_palette = gs::app::HeatScale::Palette::kRedGreen;
@@ -897,9 +1190,12 @@ void App::apply_settings_window() {
     s.appearance.heat_palette = gs::app::HeatScale::Palette::kStandard;
   s.appearance.four_colour_deck = w.get_deck_index() == 1;
   s.data.units = gs::app::Units(std::clamp(w.get_units_index(), 0, 2));
+  s.data.frequency_mode = gs::app::FrequencyMode(std::clamp(w.get_freq_index(), 0, 1));
   s.data.node_id = gs::app::NodeIdForm(std::clamp(w.get_node_id_index(), 0, 1));
   s.data.refresh_on_hover = w.get_refresh_index() == 0;
   s.data.show_folded_hands = w.get_folded_hands();
+  s.data.line_memory = w.get_line_memory();
+  s.data.auto_refresh_values = w.get_auto_refresh_values();
   s.data.explorer.show_eq = w.get_explorer_eq();  // U7
   s.data.explorer.show_ev = w.get_explorer_ev();
   {
@@ -908,6 +1204,16 @@ void App::apply_settings_window() {
     w.set_explorer_edges_invalid(!eq || !ev);
     if (eq) s.data.explorer.eq_edges = *eq;
     if (ev) s.data.explorer.ev_edges = *ev;
+  }
+  {  // three increasing pot fractions in (0, 10): the settings file's own check
+    const auto sb = gs::app::parse_edges(std::string(w.get_size_bucket_edges()));
+    const bool ok = sb && sb->size() == 3 && sb->front() > 0 && sb->back() < 1000;
+    w.set_size_buckets_invalid(!ok);
+    if (ok) {
+      std::vector<double> f;
+      for (const double e : *sb) f.push_back(e / 100.0);
+      s.data.bucket_edges = std::move(f);
+    }
   }
   s.solver.backend = w.get_backend_index() == 1 ? "cpu" : "hybrid";
   s.solver.perf = w.get_perf_index() == 1   ? gs::api::Performance::kBackground
@@ -930,10 +1236,16 @@ void App::apply_settings_window() {
     error = "Max iterations: a whole number";
   s.solver.isomorphism = w.get_isomorphism();
   s.solver.memory_warning = std::clamp(w.get_memory_warning(), 10, 100) / 100.0;
+  s.files.default_save_mode =
+      w.get_save_mode_index() == 1 ? gs::api::SaveMode::kFull : gs::api::SaveMode::kStandard;
   s.shortcuts.vertical_browsing_ctrl = w.get_vertical_index() == 1;
   s.shortcuts.number_keys_take_actions = w.get_number_keys();
   w.set_solver_error(ss(error));
-  if (!(s == settings())) set_settings(s);
+  if (!(s == settings())) {
+    applying_settings_win_ = true;
+    set_settings(s);
+    applying_settings_win_ = false;
+  }
   // Swatches follow the palette preset.
   auto sw = std::make_shared<slint::VectorModel<slint::Color>>();
   const auto pal = settings().action_palette();
@@ -943,11 +1255,16 @@ void App::apply_settings_window() {
 
 void App::apply_theme_to_windows() {
   const auto& s = settings();
-  for (const auto& d : docs_) push_theme_and_data_colors(*d->window(), s);
+  for (const auto& d : docs_) {
+    push_theme_and_data_colors(*d->window(), s);
+    d->apply_theme();
+  }
   if (settings_win_) push_theme_and_data_colors(**settings_win_, s);
   if (about_) push_theme_and_data_colors(**about_, s);
   if (shortcuts_) push_theme_and_data_colors(**shortcuts_, s);
   if (numbers_) push_theme_and_data_colors(**numbers_, s);
+  if (favorites_win_) push_theme_and_data_colors(**favorites_win_, s);
+  if (library_) library_->apply_theme(s);
   if (confirm_) push_theme_and_data_colors(**confirm_, s);
 }
 
@@ -955,8 +1272,12 @@ void App::set_settings(const gs::app::Settings& s) {
   const fs::path root_before = model_.library_root();
   model_.update_settings(s);  // saved; pushed to every Workspace; on_settings_applied redraws
   apply_theme_to_windows();
+  if (settings_win_ && !filling_settings_ && !applying_settings_win_) fill_settings_window();
   event("settings-changed");
-  if (model_.library_root() != root_before) reload_templates_and_ranges();
+  if (model_.library_root() != root_before) {
+    reload_templates_and_ranges();
+    if (library_) library_->set_root(model_.library_root());
+  }
   refresh_dynamic_menus();  // menu states that read settings (number keys, folded hands)
 }
 

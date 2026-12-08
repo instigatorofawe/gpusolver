@@ -17,11 +17,12 @@ export component SectionCaption inherits Caption {
 // A toggle button of "Select data to display": checked = the view shown.
 export component DataButton inherits Rectangle {
     in property <ViewOptionData> option;
+    in property <bool> compact: false;
     in property <int> slot: -1;
     callback run(string);
-    min-width: label.preferred-width + Space.lg;
-    height: Size.control-h;
-    horizontal-stretch: 1;
+    min-width: label.preferred-width + (compact ? Space.md : Space.lg);
+    height: compact ? Size.row-h : Size.control-h;
+    horizontal-stretch: compact ? 0 : 1;
     border-radius: Radius.control;
     border-width: Stroke.hairline;
     border-color: option.checked ? Accent.base : Border.control;
@@ -34,7 +35,7 @@ export component DataButton inherits Rectangle {
     accessible-enabled: option.enabled;
     accessible-action-default => { if (option.enabled) { root.run(option.id); } }
     label := Body {
-        text: option.title;
+        text: compact && option.short-title != "" ? option.short-title : option.title;
         tone: option.checked ? Tone.on-accent : Tone.primary;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -126,10 +127,11 @@ export component FramedRegion inherits Rectangle {
     if slot >= 0: ViewsProbe { slot: root.slot; }
 }
 
-// A plain text button with a tooltip (Refresh, Board).
+// A plain text button with a tooltip (Refresh, Board, segmented toggles).
 export component SmallButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
+    in property <bool> checked: false;
     in property <string> tip;
     in property <int> slot: -1;
     callback clicked();
@@ -137,22 +139,182 @@ export component SmallButton inherits Rectangle {
     height: Size.row-h;
     border-radius: Radius.control;
     border-width: Stroke.hairline;
-    border-color: Border.control;
-    background: area.has-hover && enabled ? Surface.base : Surface.control;
+    border-color: checked ? Accent.base : Border.control;
+    background: checked ? Accent.base : area.has-hover && enabled ? Surface.base : Surface.control;
     opacity: enabled ? 1 : Opacity.disabled;
     accessible-role: AccessibleRole.button;
     accessible-label: text;
+    accessible-checkable: checked;
+    accessible-checked: checked;
     accessible-enabled: enabled;
     accessible-action-default => { if (enabled) { root.clicked(); } }
     label := Caption {
         text: root.text;
-        tone: Tone.primary;
+        tone: checked ? Tone.on-accent : Tone.primary;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
     area := TouchArea {
         enabled: root.enabled;
         clicked => { root.clicked(); }
+    }
+    if tip != "": Tooltip { text: @markdown("\{tip}"); }
+    if slot >= 0: ViewsProbe { slot: root.slot; }
+}
+
+// U8: draggable vertical divider between adjacent columns; reports total horizontal drag delta from press
+// in window coordinates so moving the handle itself never causes feedback drift or clamp stickiness.
+export component VerticalSplitter inherits Rectangle {
+    in property <int> slot: -1;
+    in property <string> tip: "Drag to resize columns; double-click to reset";
+    callback drag-started();
+    callback dragged(length /* total delta-x from press */);
+    callback drag-finished();
+    callback reset-requested();
+
+    width: Space.sm;
+    background: transparent;
+    accessible-role: AccessibleRole.slider;
+    accessible-label: "Column divider";
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: Space.xs;
+        width: area.pressed || area.has-hover ? Stroke.thick : Stroke.hairline;
+        height: Math.max(0px, parent.height - 2 * Space.xs);
+        border-radius: Stroke.hairline;
+        background: area.pressed ? Accent.base : area.has-hover ? Border.field : Border.subtle;
+    }
+
+    area := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: MouseCursor.col-resize;
+        property <bool> dragging: false;
+        property <length> start-abs-x: 0px;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                self.dragging = true;
+                self.start-abs-x = root.absolute-position.x + self.mouse-x;
+                root.drag-started();
+            } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                if (self.dragging) {
+                    self.dragging = false;
+                    root.drag-finished();
+                }
+            }
+        }
+        moved => {
+            if (self.dragging) {
+                root.dragged((root.absolute-position.x + self.mouse-x) - self.start-abs-x);
+            }
+        }
+        double-clicked => {
+            self.dragging = false;
+            root.reset-requested();
+        }
+    }
+    if tip != "": Tooltip { text: @markdown("\{tip}"); }
+    if slot >= 0: ViewsProbe { slot: root.slot; }
+}
+
+// U8: draggable horizontal divider between stacked panes (e.g. Graph and Combo Tiles in the middle column).
+export component HorizontalSplitter inherits Rectangle {
+    in property <int> slot: -1;
+    in property <string> tip: "Drag to resize panels; double-click to reset";
+    callback drag-started();
+    callback dragged(length /* total delta-y from press */);
+    callback drag-finished();
+    callback reset-requested();
+
+    height: Space.sm;
+    horizontal-stretch: 1;
+    background: transparent;
+    accessible-role: AccessibleRole.slider;
+    accessible-label: "Panel divider";
+
+    Rectangle {
+        x: Space.xs;
+        y: (parent.height - self.height) / 2;
+        width: Math.max(0px, parent.width - 2 * Space.xs);
+        height: area.pressed || area.has-hover ? Stroke.thick : Stroke.hairline;
+        border-radius: Stroke.hairline;
+        background: area.pressed ? Accent.base : area.has-hover ? Border.field : Border.subtle;
+    }
+
+    area := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: MouseCursor.row-resize;
+        property <bool> dragging: false;
+        property <length> start-abs-y: 0px;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                self.dragging = true;
+                self.start-abs-y = root.absolute-position.y + self.mouse-y;
+                root.drag-started();
+            } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                if (self.dragging) {
+                    self.dragging = false;
+                    root.drag-finished();
+                }
+            }
+        }
+        moved => {
+            if (self.dragging) {
+                root.dragged((root.absolute-position.y + self.mouse-y) - self.start-abs-y);
+            }
+        }
+        double-clicked => {
+            self.dragging = false;
+            root.reset-requested();
+        }
+    }
+    if tip != "": Tooltip { text: @markdown("\{tip}"); }
+    if slot >= 0: ViewsProbe { slot: root.slot; }
+}
+
+// U8: collapsible section disclosure bar for Small layout's Combo Tiles detail.
+export component CollapsibleHeader inherits Rectangle {
+    in property <string> title;
+    in property <bool> expanded: true;
+    in property <string> tip;
+    in property <int> slot: -1;
+    callback toggled();
+
+    height: Size.row-h;
+    background: area.has-hover ? Surface.control : Surface.raised;
+    border-radius: Radius.control;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    accessible-role: AccessibleRole.button;
+    accessible-label: title;
+    accessible-checkable: true;
+    accessible-checked: expanded;
+    accessible-action-default => { root.toggled(); }
+
+    HorizontalLayout {
+        padding-left: Space.sm;
+        padding-right: Space.sm;
+        spacing: Space.xs;
+        Caption {
+            text: expanded ? "▾" : "▸";
+            tone: Tone.muted;
+            vertical-alignment: center;
+        }
+        SectionCaption {
+            horizontal-stretch: 1;
+            text: root.title;
+            overflow: elide;
+        }
+        Caption {
+            text: expanded ? "Hide" : "Show";
+            tone: Tone.muted;
+            vertical-alignment: center;
+        }
+    }
+    area := TouchArea {
+        clicked => { root.toggled(); }
     }
     if tip != "": Tooltip { text: @markdown("\{tip}"); }
     if slot >= 0: ViewsProbe { slot: root.slot; }

@@ -16,8 +16,10 @@
 #include "app/file_io.hpp"
 #include "app/line_view.hpp"
 #include "app/views.hpp"
+#include "compare_nodes_controller.hpp"
 #include "document.hpp"
 #include "file_dialog.hpp"
+#include "node_lock_controller.hpp"
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 #include "tree_tab.hpp"
@@ -154,7 +156,8 @@ struct E2E {
   bool go_pending = false;  // Go clicked; the job has not been seen leaving Finished yet
   uint32_t go_iteration = 0;
   std::chrono::steady_clock::time_point build_clicked, go_clicked;
-  double build_wall_s = 0, save_wall_s = 0, reopen_wall_s = 0;
+  double build_wall_s = 0, save_wall_s = 0, reopen_wall_s = 0, full_save_wall_s = 0;
+  uint32_t continued_from_iteration = 0, continued_to_iteration = 0;
   std::string saved_link;  // L2: Copy Link to Node after the save (the live window), then in the reopened one
   std::chrono::steady_clock::time_point save_clicked, open_clicked;
   std::vector<std::string> events, lines;
@@ -172,7 +175,8 @@ struct E2E {
   };
   std::vector<Step> steps;
   Document* A = nullptr;  // the spot
-  Document* D = nullptr;  // the saved .isol in browse mode
+  Document* D = nullptr;  // the saved Standard .isol in browse mode
+  Document* F = nullptr;  // U5: the saved Full .isol, reopened and continued
   ScriptedDialogs* scripted = nullptr;
   size_t docs_before = 0;
   // Collected along the way.
@@ -700,8 +704,285 @@ void E2E::build_steps() {
           "e2e-node-link-reopened", !saved_link.empty() && link == saved_link,
           "the reopened .isol (browse mode) at the root: Copy Link to Node -> the same link '" + link + "'");
     }
+    // U11: read-only Node Locking on reopened .isol.
+    {
+      D->command("analysis.node_locking");
+      auto* nl = D->node_lock();
+      const bool ro = nl && nl->is_open() && nl->window() && nl->window()->get_read_only() &&
+                      !nl->window()->get_can_save();
+      if (nl) nl->close();
+      record("e2e-u11-readonly", ro, "reopened .isol: Node Locking opens in read-only mode with Save disabled");
+    }
     return true;
   }, spot_mode ? kSpotFileTicks : 300);
+  // U15 real-engine end-to-end check on the reopened solved solution D (before U5 closes D): EQR, Compare,
+  // Strategy+React, Real frequency, Size grouping, Copy Node Table, and NodeCache hit.
+  add("e2e-u15-eqr", [this] {
+    if (spot_mode || !D || !alive(D)) return true;
+    if (waited == 0) {
+      D->command("nav.root");
+      D->command("view.mode.eqr");
+      return false;
+    }
+    if (D->browser().loading() || !D->browser().snapshot() || waited < 2) return false;
+    const auto* eqr_s = D->browser().snapshot();
+    bool eqr_ok = D->browser().view().mode == gs::app::ViewMode::kEqr && eqr_s != nullptr;
+    if (eqr_ok) {
+      bool any = false;
+      for (const auto& c : eqr_s->grid.cells)
+        if (c.state == gs::app::CellState::kInRange && !c.corner.empty()) any = true;
+      eqr_ok = any;
+    }
+    D->command("view.freq.real");
+    const bool real_ok = D->workspace()->is_on("view.freq.real") &&
+                         !D->browser().snapshot()->grid.actions.empty() &&
+                         D->browser().snapshot()->grid.actions[0].freq_real.has_value();
+    D->command("view.freq.combo");
+    const std::string tsv = D->views().node_table_tsv();
+    const bool tsv_ok = tsv.starts_with("hand\tcombos\tweight\t");
+    D->command("view.data:compare");  // may trigger async kActionEv query
+    record("e2e-u15-views", eqr_ok && real_ok && tsv_ok,
+           app.options().engine_id + ": EQR=" + std::to_string(eqr_ok) +
+               " RealFreq=" + std::to_string(real_ok) + " NodeTableTSV=" + std::to_string(tsv.size()) + "B");
+    return true;
+  }, 40);
+  add("e2e-u15-compare", [this] {
+    if (spot_mode || !D || !alive(D)) return true;
+    if (D->browser().loading() || !D->browser().snapshot() || waited < 2) return false;
+    const auto* cmp_s = D->browser().snapshot();
+    const bool cmp_ok = D->browser().view().mode == gs::app::ViewMode::kCompareEv && cmp_s &&
+                        cmp_s->grid.compare_a >= 0 && cmp_s->grid.compare_b >= 0 &&
+                        cmp_s->grid.compare_a != cmp_s->grid.compare_b;
+    D->command("view.data:strategy_react");
+    record("e2e-u15-compare", cmp_ok,
+           app.options().engine_id + ": Compare A=" + std::to_string(cmp_s ? cmp_s->grid.compare_a : -1) +
+               " B=" + std::to_string(cmp_s ? cmp_s->grid.compare_b : -1));
+    return true;
+  }, 40);
+  add("e2e-u15-strategy-react", [this] {
+    if (spot_mode || !D || !alive(D)) return true;
+    if (D->browser().loading() || !D->browser().snapshot() || waited < 2) return false;
+    const auto* s = D->browser().snapshot();
+    const bool sr_ok = s && s->has_react && s->react && !s->react->empty();
+    D->command("view.mode.strategy");
+    record("e2e-u15-strategy-react", sr_ok,
+           app.options().engine_id + ": Strategy+React populated on solved solution");
+    return true;
+  }, 40);
+  // ---- U5: Save Full -> reopen -> Continue Solving -> Go (both stub e2e and real engine e2e) -----------
+  add("e2e-save-full-sheet", [this] {
+    if (D && alive(D)) {
+      D->close_now();
+      D = nullptr;
+    }
+    A->window()->show();
+    A->window()->invoke_focus_browser();
+    events.clear();
+    shortcut(A, "file.save_solution");
+    return true;
+  });
+  add("e2e-save-full-click", [this] {
+    auto& g = A->window()->global<BrowserNav>();
+    if (!g.get_save_open() || waited < 2) return false;
+    auto& w = *A->window();
+    // Pick Full mode (second radio row).
+    const float mx = w.get_save_sheet_modes_x();
+    const float my = w.get_save_sheet_modes_y() + w.get_save_sheet_modes_height() * 0.75f;
+    click(win(A), mx, my);
+    return true;
+  });
+  add("e2e-save-full-accept", [this] {
+    auto& g = A->window()->global<BrowserNav>();
+    if (!g.get_save_open() || g.get_save_mode() != 1 || waited < 1) return false;
+    scripted->answers.push_back(docs / (stem + "_full"));
+    auto& w = *A->window();
+    click(win(A), w.get_save_sheet_save_x(), w.get_save_sheet_save_y());
+    save_clicked = std::chrono::steady_clock::now();
+    return true;
+  });
+  add("e2e-saved-full", [this] {
+    const fs::path f = docs / (stem + "_full.isol");
+    std::error_code ec;
+    if (A->saving_solution() || !fs::exists(f, ec)) return false;
+    full_save_wall_s = since(save_clicked);
+    const auto probe = gs::api::probe_solution(f.string());
+    record("e2e-save-full", probe.status.ok() && probe.save_mode == "full" && probe.resumable,
+           "⌥⌘S -> Save Solution sheet (Full) -> Save… -> " + f.filename().string() + " (" +
+               std::to_string(fs::file_size(f, ec)) + " bytes, " + fmt(full_save_wall_s, 2) +
+               " s, save_mode=" + probe.save_mode + ")");
+    docs_before = app.documents().size();
+    scripted->answers.push_back(f);
+    A->window()->invoke_focus_browser();
+    shortcut(A, "file.open");
+    return true;
+  }, spot_mode ? kSpotFileTicks : 300);
+  add("e2e-reopen-full", [this] {
+    const auto all = app.documents();
+    if (all.size() <= docs_before) return false;
+    F = all.back();
+    auto* ws = F->workspace();
+    if (!ws || ws->loader().busy() || !F->has_source()) return false;
+    const auto* n = node(F);
+    if (!n || n->seat_ev.size() != 2 || waited < 2) return false;
+    auto& g = F->window()->global<BrowserNav>();
+    const double d = root_ev.size() == 2
+                         ? std::max(std::abs(n->seat_ev[0] - root_ev[0]), std::abs(n->seat_ev[1] - root_ev[1]))
+                         : 1e9;
+    record("e2e-reopen-full",
+           F->browse_mode() && ws->can_continue_solution() && g.get_browse_resumable() && d < 1e-3,
+           "reopened Full .isol (browse-only, resumable=" + std::to_string(g.get_browse_resumable()) +
+               ", root EV max diff " + fmt(d, 6) + ")");
+    shot(F, "e2e_reopened_full.png");
+    auto& w = *F->window();
+    click(win(F), w.get_browse_continue_x(), w.get_browse_continue_y());
+    return true;
+  }, spot_mode ? kSpotFileTicks : 300);
+  add("e2e-continue-ready", [this] {
+    if (!F || !alive(F) || !F->workspace()) return true;
+    if (F->browse_mode() || F->job().state() != gs::api::JobState::kReady) return false;
+    continued_from_iteration = F->job().progress().iteration;
+    F->workspace()->document().update("Continue Cap", [&](gs::app::SpotDocument& d) {
+      gs::api::Targets t;
+      t.target_metric = 0;
+      t.max_iterations = continued_from_iteration + 12;
+      d.targets = t;
+    });
+    F->command("solver.go");
+    return true;
+  }, spot_mode ? kSpotFileTicks : 400);
+  add("e2e-continue-done", [this] {
+    if (!F || !alive(F) || !F->workspace()) return true;
+    if (F->job().state() != gs::api::JobState::kFinished && F->job().state() != gs::api::JobState::kStopped)
+      return false;
+    const auto* n = node(F);
+    if (!n || n->seat_ev.size() != 2) return false;
+    continued_to_iteration = F->job().progress().iteration;
+    const bool finite_ev = std::isfinite(n->seat_ev[0]) && std::isfinite(n->seat_ev[1]);
+    record("e2e-continue-solving",
+           continued_from_iteration == iterations && continued_to_iteration > continued_from_iteration && finite_ev,
+           "Continue Solving from Full save: restored at it " + std::to_string(continued_from_iteration) +
+               " -> finished at it " + std::to_string(continued_to_iteration) + " (" + F->job().progress().backend +
+               "), root EV OOP " + fmt(n->seat_ev[0]) + ", IP " + fmt(n->seat_ev[1]));
+    shot(F, "e2e_continued.png");
+    F->close_now();
+    F = nullptr;
+    return true;
+  }, spot_mode ? kSpotFileTicks : 400);
+  // U11: node lock -> re-solve with target_seat -> verify lock holds + Compare Nodes before/after +
+  // real-engine board-symmetry conflict (apply_to_class disabled) & Rebuild Without Isomorphism.
+  add("e2e-u11-lock-apply", [this] {
+    if (spot_mode) return true;
+    A->command("view.tab.browser");
+    A->browser().go_to("-");
+    return true;
+  }, 20);
+  add("e2e-u11-lock-trigger", [this] {
+    if (spot_mode) return true;
+    const auto* n = node(A);
+    if (!n || n->header.path != "-") return false;
+    A->command("analysis.node_locking");
+    auto* nl = A->node_lock();
+    if (!nl || !nl->is_open() || !nl->window()) {
+      record("e2e-u11-node-lock", false, "Node Locking failed to open on live solve");
+      return true;
+    }
+    auto* w = nl->window();
+    w->invoke_action(slint::SharedString("select_all"));
+    w->invoke_action_set_full(0);  // lock root 100% to display action 0
+    w->invoke_action(slint::SharedString("lock_selected"));
+    nl->trigger_save();
+    return true;
+  }, 40);
+  add("e2e-u11-lock-and-go", [this] {
+    if (spot_mode) return true;
+    auto* nl = A->node_lock();
+    if (nl && nl->busy()) return false;
+    const bool locked = (!nl || !nl->is_open()) && !A->workspace()->locks_doc().locks.empty();
+    // Set Stop on seat 1 gain (Targets::target_seat = 1) and run a short re-solve.
+    A->window()->global<TreeState>().invoke_choice_set(slint::SharedString("calc.stop_on"), 2);
+    A->command("solver.go");
+    record("e2e-u11-node-lock", locked && A->workspace()->go_targets().target_seat == 1,
+           app.options().engine_id + ": locked root strategy via Node Locking, set target_seat=1, resumed Go");
+    return true;
+  }, 40);
+  add("e2e-u11-verify-compare", [this] {
+    if (spot_mode) return true;
+    const auto st = A->job().state();
+    if (st == JobState::kRunning && waited < 10) return false;
+    if (st == JobState::kRunning) {
+      A->command("solver.stop");
+      return false;
+    }
+    if (st == JobState::kStopping) return false;
+    A->command("analysis.compare_nodes");
+    auto* cmp = A->compare_nodes();
+    const bool cmp_ok = cmp && cmp->is_open() && cmp->model().valid() &&
+                        !cmp->model().seat_deltas().empty() && !cmp->model().action_deltas().empty();
+    if (cmp) cmp->close();
+    const bool still_locked = !A->workspace()->locks_doc().locks.empty();
+    record("e2e-u11-compare", cmp_ok && still_locked,
+           app.options().engine_id +
+               ": lock persists after re-solve, Compare Nodes opens with before/after seat & action deltas");
+    return true;
+  }, 80);
+  // Real-engine board-symmetry conflict (apply_to_class disabled) + Rebuild Without Isomorphism (m7).
+  add("e2e-u11-board-sym-trigger", [this] {
+    if (spot_mode || app.options().engine_id != "hu_postflop") return true;
+    if (A->browser().loading() || !A->browser().snapshot()) return false;
+    A->workspace()->clear_locks();
+    A->command("analysis.node_locking");
+    auto* nl = A->node_lock();
+    if (!nl || !nl->is_open() || !nl->window()) {
+      record("e2e-u11-board-sym-conflict", false, "Node Locking failed to open for board-symmetry check");
+      return true;
+    }
+    auto* w = nl->window();
+    // On two-tone QsJh2h, clubs (0) and diamonds (1) are interchangeable. Locking only AcKs (not AdKs) breaks
+    // board symmetry -> check_locks reports an unresolvable conflict where apply_to_class is disabled.
+    const int ac = gs::app::make_card(12, 0);  // Ac
+    const int ks = gs::app::make_card(11, 3);  // Ks
+    const int acks = gs::app::combo_index(ac, ks);
+    w->invoke_action(slint::SharedString("clear_selection"));
+    w->invoke_tile_clicked(acks);
+    w->invoke_action_set_full(0);
+    w->invoke_action(slint::SharedString("lock_selected"));
+    nl->trigger_save();
+    return true;
+  }, 40);
+  add("e2e-u11-board-sym-rebuild", [this] {
+    if (spot_mode || app.options().engine_id != "hu_postflop") return true;
+    auto* nl = A->node_lock();
+    if (!nl || !nl->is_open()) return true;
+    if (nl->busy()) return false;
+    const bool sym_conflict = nl->conflict_open() && !nl->conflict_can_apply_class() && nl->conflict_can_rebuild();
+    if (sym_conflict) {
+      nl->trigger_conflict_rebuild();
+    } else {
+      record("e2e-u11-board-sym-conflict", false,
+             "expected board-symmetry conflict with apply_to_class disabled (conflict_open=" +
+                 std::to_string(nl->conflict_open()) + ", can_apply_class=" +
+                 std::to_string(nl->conflict_can_apply_class()) + ", can_rebuild=" +
+                 std::to_string(nl->conflict_can_rebuild()) + ")");
+      nl->close();
+    }
+    return true;
+  }, 40);
+  add("e2e-u11-board-sym-verify", [this] {
+    if (spot_mode || app.options().engine_id != "hu_postflop") return true;
+    // If an unsaved-solve confirmation opened before rebuilding, discard & rebuild.
+    if (app.confirm_open() && !A->workspace()->reapply_offer()) {
+      app.answer_confirm(DialogChoice::kDestructive);
+      return false;
+    }
+    auto* ws = A->workspace();
+    if (!ws || ws->job().state() == JobState::kBuilding) return false;
+    if (ws->locks_doc().locks.empty() && waited < 20) return false;
+    const bool applied = !ws->locks_doc().locks.empty();
+    record("e2e-u11-board-sym-conflict", applied,
+           app.options().engine_id +
+               ": board-symmetry conflict disabled apply_to_class, Rebuild Without Isomorphism auto-reapplied lock");
+    return true;
+  }, 120);
   add("e2e-report", [this] {
     nlohmann::json per_target = nlohmann::json::array();
     for (const auto& t : runs)
@@ -714,11 +995,15 @@ void E2E::build_steps() {
                             {"stop_reason", t.stop_reason}});
     nlohmann::json r = {{"spot", (docs / (stem + ".ispot")).string()},
                         {"isol", (docs / (stem + ".isol")).string()},
+                        {"isol_full", (docs / (stem + "_full.isol")).string()},
                         {"engine", app.options().engine_id},
                         {"targets", per_target},
                         {"build_wall_s", build_wall_s},
                         {"save_wall_s", save_wall_s},
+                        {"full_save_wall_s", full_save_wall_s},
                         {"reopen_wall_s", reopen_wall_s},
+                        {"continued_from_iteration", continued_from_iteration},
+                        {"continued_to_iteration", continued_to_iteration},
                         {"estimate", estimate_rows},
                         {"backend", backend},
                         {"iterations", iterations},
@@ -732,6 +1017,7 @@ void E2E::build_steps() {
     std::ofstream(fs::path(dir) / "e2e_result.json") << r.dump(2) << "\n";
     info("e2e-result", "e2e_result.json written");
     if (D && alive(D)) D->close_now();
+    if (F && alive(F)) F->close_now();
     return true;
   });
 }
@@ -774,6 +1060,7 @@ std::shared_ptr<int> run_e2e(App& app, const std::string& dir, const E2EOptions&
   g->scripted = sd.get();
   app.set_dialogs(std::move(sd));
   app.on_event = [g](const std::string& e) { g->events.push_back(e); };
+  app.model().registry().set_budget_bytes(0);  // no automatic parking on a small machine (as the gate)
   app.start();
   if (app.documents().empty()) {
     std::fprintf(stderr, "isolver-gui: e2e: the spot did not open\n");

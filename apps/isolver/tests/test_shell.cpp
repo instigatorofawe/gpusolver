@@ -175,13 +175,43 @@ TEST(shell_catalog_no_duplicate_shortcuts) {
 TEST(shell_catalog_core_wins) {
   // A core id keeps the core's title and shortcut.
   const auto go = find_shell_command("solver.go");
-  CHECK(go && go->from_core && go->title == "Go" && go->shortcut.key == "R" && go->shortcut.primary);
-  const auto later = find_shell_command("analysis.console");
-  CHECK(later && !later->from_core && later->later() && later->menu_title().find("(v0.3)") != std::string::npos);
-  // L4: node locking (U11) and Compare Nodes are v0.2 items, with the engine's E10.
-  for (const char* id : {"analysis.node_locking", "analysis.compare_nodes"}) {
-    const auto v02 = find_shell_command(id);
-    CHECK(v02 && v02->later() && v02->menu_title().find("(v0.2)") != std::string::npos);
+  CHECK(go && go->from_core && go->available() && go->title == "Go" && go->shortcut.key == "R" && go->shortcut.primary);
+  // Unbuilt items stay in the catalog (so shortcuts stay reserved) but are hidden until their switch flips on,
+  // with no version suffix in menu_title().
+  const auto console = find_shell_command("analysis.console");
+  CHECK(console && !console->from_core && !console->available() &&
+        console->menu_title().find("v0.") == std::string::npos);
+  // All v0.2 UI packages (U5, U6, U8, U9, U10, U11, U15) are built and available.
+  for (const char* id : {"fav.add_node", "fav.add_spot", "fav.manage", "window.library", "tree.editor",
+                         "analysis.runouts", "view.line_freq_overlay", "view.runout_strip",
+                         "view.double_grid", "view.layout.auto", "view.layout.large", "view.layout.small",
+                         "analysis.node_locking", "analysis.compare_nodes", "view.mode.eqr", "view.mode.compare_ev",
+                         "view.freq.combo", "view.freq.real", "view.cell.opacity", "edit.copy_node_table",
+                         "file.export.image"}) {
+    const auto live = find_shell_command(id);
+    CHECK(live && live->available() && live->menu_title().find("v0.") == std::string::npos);
+  }
+  // v0.3+ items stay hidden until built.
+  for (const char* id : {"file.new_from_template", "analysis.solve_subtree", "analysis.round_strategies",
+                         "analysis.console", "window.job_queue"}) {
+    const auto hidden = find_shell_command(id);
+    CHECK(hidden && !hidden->available() && hidden->menu_title().find("v0.") == std::string::npos);
+  }
+  // Every unbuilt Feature-gated shell command is hidden by default and becomes available when its switch flips on.
+  int gated_count = 0;
+  for (const auto& c : all_commands()) {
+    if (c.feature == gs::app::Feature::kAlways || gs::app::feature_available(c.feature)) continue;
+    ++gated_count;
+    CHECK(c.menu_title().find("v0.") == std::string::npos);
+    CHECK(!c.available());
+    gs::app::ScopedFeatureOverride ov(c.feature, true);
+    const auto revealed = find_shell_command(c.id);
+    CHECK(revealed && revealed->available());
+  }
+  CHECK(gated_count >= 5);
+  {
+    const auto nl = find_shell_command("analysis.node_locking");
+    CHECK(nl && nl->available() && nl->menu_title() == "Node Locking...");
   }
   CHECK(!find_shell_command("file.recent:3"));
 }
@@ -198,7 +228,35 @@ TEST(shell_catalog_text_editing_keys) {
 
 TEST(shell_cheat_sheet) {
   const auto all = cheat_rows("", -1, true, gs::app::Platform::kMac);
-  CHECK(all.size() >= 50);  // the commands that have keys, plus the system items
+  CHECK(all.size() >= 35);  // built commands with keys, plus the system items
+  // Hidden features are absent from the cheat sheet and no row carries a version suffix; U5, U8, U9 and U10 shortcuts are present.
+  bool found_add_fav = false, found_library = false, found_tree_editor = false, found_runouts = false,
+       found_double_grid = false;
+  for (const auto& r : all) {
+    CHECK(r.title.find("v0.") == std::string::npos);
+    CHECK(r.title != "Console" && r.title != "Job Queue" &&
+          r.title != "Cycle Grid Player" && r.title != "New from Template...");
+    found_add_fav |= (r.title == "Add Current Node" && r.keys == "⌘D");
+    found_library |= (r.title == "Library" && r.keys == "⌥⌘L");
+    found_tree_editor |= (r.title == "Tree Editor..." && r.keys == "⌥⌘E");
+    found_runouts |= (r.title == "Runouts (Hotness)" && r.keys == "⇧⌘H");
+    found_double_grid |= (r.title == "Double Grid" && r.keys == "⌥⌘G");
+  }
+  CHECK(found_add_fav && found_library && found_tree_editor && found_runouts && found_double_grid);
+  {
+    const auto eqr = cheat_rows("EQR", -1, true, gs::app::Platform::kMac);
+    CHECK_EQ(eqr.size(), size_t(1));
+    CHECK(eqr[0].keys == "⌥⌘5");
+    const auto cmp = cheat_rows("Compare", -1, true, gs::app::Platform::kMac);
+    bool has_cmp = false;
+    for (const auto& r : cmp) has_cmp |= (r.title == "Compare" && r.keys == "⌥⌘7");
+    CHECK(has_cmp);
+  }
+  {
+    const auto with_nl = cheat_rows("Node Locking", -1, true, gs::app::Platform::kMac);
+    CHECK_EQ(with_nl.size(), size_t(1));
+    CHECK(with_nl[0].title == "Node Locking..." && with_nl[0].keys == "⇧⌘L");
+  }
   const auto go = cheat_rows("Go", -1, true, gs::app::Platform::kMac);
   CHECK(!go.empty() && go.size() < all.size());
   bool found = false;

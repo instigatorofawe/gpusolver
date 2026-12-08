@@ -138,8 +138,10 @@ bool UiStateStore::load(std::string* error) {
     if (const auto d = j.find("documents"); d != j.end() && d->is_object())
       for (const auto& [k, v] : d->items())
         if (v.is_object())
-          docs_[k] = {v.value("last_path", ""), v.value("view", ""), v.value("at", int64_t(0)),
-                      v.value("panels", "")};
+          docs_[k] = {v.value("last_path", ""),      v.value("view", ""),
+                      v.value("at", int64_t(0)),     v.value("panels", ""),
+                      v.value("small_panels", ""),   v.value("small_tab", 0),
+                      v.value("large_dock_tab", 0),  v.value("small_dock_tab", 0)};
     if (const auto o = j.find("open"); o != j.end() && o->is_array())
       for (const auto& v : *o)
         if (v.is_string()) open_.emplace_back(v.get<std::string>());
@@ -164,6 +166,10 @@ bool UiStateStore::save(std::string* error) const {
   for (const auto& [k, d] : docs_) {
     docs[k] = {{"last_path", d.last_path}, {"view", d.view}, {"at", d.at}};
     if (!d.panels.empty()) docs[k]["panels"] = d.panels;
+    if (!d.small_panels.empty()) docs[k]["small_panels"] = d.small_panels;
+    if (d.small_tab != 0) docs[k]["small_tab"] = d.small_tab;
+    if (d.large_dock_tab != 0) docs[k]["large_dock_tab"] = d.large_dock_tab;
+    if (d.small_dock_tab != 0) docs[k]["small_dock_tab"] = d.small_dock_tab;
   }
   for (const auto& p : open_) open.push_back(p.string());
   const json j = {{"schema", "isolver.state/1"},

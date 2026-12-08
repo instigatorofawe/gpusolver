@@ -33,15 +33,15 @@ ViewOption option(std::string_view id, std::string title, std::string tip, Platf
   return o;
 }
 
-// A v0.2 item the catalog does not carry yet (the shell's extras): shown, disabled, never hidden.
-ViewOption later(std::string_view id, std::string title, Shortcut sc, Platform p, std::string since = "v0.2") {
+// A feature-gated option: omitted until its feature switch is on (features.hpp).
+ViewOption gated_option(std::string_view id, std::string title, std::string tip, Shortcut sc, Platform p,
+                        bool checked = false) {
   ViewOption o;
   o.id = std::string(id);
   o.title = std::move(title);
   if (!sc.empty()) o.shortcut = shortcut_text(sc, p);
-  o.since = since;
-  o.enabled = false;
-  o.tip = o.title + " arrives in " + since;
+  o.tip = with_shortcut(tip.empty() ? o.title : tip, o.shortcut);
+  o.checked = checked;
   return o;
 }
 
@@ -72,9 +72,13 @@ ViewColumn view_column(const ViewColumnInput& in) {
   mode("view.mode.strategy_ev", ViewMode::kStrategyEv, "Strategy with the hand's EV in the corner");
   mode("view.mode.ev", ViewMode::kEv, "EV heat map: chips the hand expects to win from the pot");
   mode("view.mode.equity", ViewMode::kEquity, "Equity heat map: showdown share against the opponent's range");
-  c.modes.push_back(later("view.mode.eqr", "EQR", kAltPrimary("Digit5"), p));
+  if (feature_available(Feature::kEqrView))
+    c.modes.push_back(gated_option("view.mode.eqr", "EQR", "Equity realisation: EV divided by (equity x pot)",
+                                   kAltPrimary("Digit5"), p, v.mode == ViewMode::kEqr));
   mode("view.mode.range", ViewMode::kRange, "Range: weight in range at this node");
-  c.modes.push_back(later("view.mode.compare_ev", "Compare", kAltPrimary("Digit7"), p));
+  if (feature_available(Feature::kCompareView))
+    c.modes.push_back(gated_option("view.mode.compare_ev", "Compare", "Compare EV of two actions",
+                                   kAltPrimary("Digit7"), p, v.mode == ViewMode::kCompareEv));
 
   using K = GridSelection::Kind;
   const bool actor = v.grid.kind != K::kSeat;
@@ -90,8 +94,14 @@ ViewColumn view_column(const ViewColumnInput& in) {
                                  "Show " + seat_label(in.seats, int(s), "this seat"), p,
                                  v.grid.kind == K::kSeat && v.grid.seat == int(s)));
   }
-  c.players.push_back(later("view.grid.both", "Both", {}, p));
-  if (const Command* cyc = find_command("view.grid_player")) c.player_cycle = shortcut_text(cyc->shortcut, p);
+  if (feature_available(Feature::kDoubleGrid))
+    c.players.push_back(gated_option("view.double_grid", "Double Grid",
+                                     in.seats.size() <= 2 ? "Show both seats side by side"
+                                                          : "Show the player to act and one opponent (the seat "
+                                                            "chosen above, else the next one in the hand)",
+                                     kAltPrimary("G"), p, v.is_double_grid()));
+  if (const Command* cyc = find_command("view.double_grid"); cyc && cyc->available())
+    c.player_cycle = shortcut_text(cyc->shortcut, p);
 
   c.units.push_back(option("view.units.chips", "chips", "Amounts and EVs in chips", p, v.units == Units::kChips));
   c.units.push_back(
@@ -102,9 +112,12 @@ ViewColumn view_column(const ViewColumnInput& in) {
     if (!cyc->browser_key.empty()) c.units_cycle += ", " + std::string(cyc->browser_key);
   }
 
-  c.freqs.push_back(later("view.freq.combo", "combo", {}, p));
-  c.freqs.push_back(later("view.freq.real", "real", {}, p));
-  c.freqs.front().checked = true;  // v0.1's frequencies are combo-weighted (gui.md §2.6)
+  if (feature_available(Feature::kRealFrequency)) {
+    c.freqs.push_back(gated_option("view.freq.combo", "combo", "Combo-weighted frequencies", {}, p,
+                                   in.frequency_mode == FrequencyMode::kCombo));
+    c.freqs.push_back(gated_option("view.freq.real", "real", "Card-removal-weighted (real) frequencies", {}, p,
+                                   in.frequency_mode == FrequencyMode::kReal));
+  }
 
   c.folded = option("view.folded_hands", "Folded hands",
                     "Outline the hands that were in the starting range but folded earlier on the line", p,
@@ -138,10 +151,17 @@ DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int 
   top("strategy", "view.mode.strategy", ViewMode::kStrategy, "Strategy of the player to act: each hand's action mix");
   top("strategy_ev", "view.mode.strategy_ev", ViewMode::kStrategyEv,
       "Strategy of the player to act, with each hand's EV");
-  d.strategy.push_back(later(std::string(kDataPrefix) + "strategy_react", "S+R", {}, p));
-  d.strategy.back().tip = "Strategy+React (the strategy next to the opponent's response) arrives in v0.2";
-  d.strategy.push_back(later(std::string(kDataPrefix) + "compare", "Compare", {}, p));
-  d.strategy.back().tip = "Comparing the EV of two actions arrives in v0.2";
+  if (feature_available(Feature::kStrategyReact)) {
+    const std::string id = std::string(kDataPrefix) + "strategy_react";
+    d.strategy.push_back(gated_option(id, "S+R",
+                                      "Strategy+React: hero's strategy split by the opponent's response", {}, p,
+                                      data_button_on(v, id, actor, seats.size())));
+  }
+  if (feature_available(Feature::kCompareView)) {
+    const std::string id = std::string(kDataPrefix) + "compare";
+    d.strategy.push_back(gated_option(id, "Compare", "Compare the EV of two actions", kAltPrimary("Digit7"), p,
+                                      data_button_on(v, id, actor, seats.size())));
+  }
 
   for (size_t s = 0; s < seats.size(); ++s) {
     DataRow r;
@@ -155,10 +175,9 @@ DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int 
       o.tip = std::string(k.name) + " of " + r.label + " as a heat map";
       r.buttons.push_back(std::move(o));
     }
-    // Blockers (the reference product's 3.8 per-seat view): shown, disabled, until a later version.
-    r.buttons.push_back(
-        later(std::string(kDataPrefix) + "blockers:" + std::to_string(s), "Blockers", {}, p, "later"));
-    r.buttons.back().tip = "Blockers of " + r.label + ": arrives in a later version";
+    if (feature_available(Feature::kBlockersView))
+      r.buttons.push_back(gated_option(std::string(kDataPrefix) + "blockers:" + std::to_string(s), "Blockers",
+                                       "Blockers of " + r.label, {}, p));
     d.seats.push_back(std::move(r));
   }
   return d;
@@ -170,6 +189,16 @@ std::optional<ViewState> data_button_view(const ViewState& view, std::string_vie
   ViewState v = view;
   if (id == "strategy" || id == "strategy_ev") {
     v.mode = id == "strategy" ? ViewMode::kStrategy : ViewMode::kStrategyEv;
+    v.grid = {};
+    return v;
+  }
+  if (id == "strategy_react" && feature_available(Feature::kStrategyReact)) {
+    v.mode = ViewMode::kStrategyReact;
+    v.grid = {};
+    return v;
+  }
+  if (id == "compare" && feature_available(Feature::kCompareView)) {
+    v.mode = ViewMode::kCompareEv;
     v.grid = {};
     return v;
   }
@@ -191,10 +220,13 @@ std::optional<ViewState> data_button_view(const ViewState& view, std::string_vie
 
 bool data_button_on(const ViewState& view, std::string_view id, int actor, size_t num_seats) {
   const std::optional<ViewState> to = data_button_view(view, id, num_seats);
-  return to && to->mode == view.mode && to->grid.resolve(actor) == view.grid.resolve(actor);
+  if (!to || to->mode != view.mode) return false;
+  if (view.is_double_grid()) return true;  // U8: one data selection applies to every player's grid
+  return to->grid.resolve(actor) == view.grid.resolve(actor);
 }
 
-std::vector<ViewOption> view_options(const Settings& st) {
+std::vector<ViewOption> view_options(const Settings& st, std::optional<CellFill> cell_fill,
+                                     std::optional<bool> normalize_weights) {
   std::vector<ViewOption> opts(1);
   opts[0].id = "browser.option:refresh_on_click";
   opts[0].title = "Update the tiles on click only";
@@ -202,18 +234,22 @@ std::vector<ViewOption> view_options(const Settings& st) {
       "When on, the combo tiles and the Combos tab change only when you click a hand, not while the "
       "pointer moves over the grid (Settings ▸ Data presentation)";
   opts[0].checked = !st.data.refresh_on_hover;
-  static constexpr const char* kLater[][2] = {
-      {"Square size by weight", "Drawing each hand's square in proportion to its weight arrives in v0.2"},
-      {"Normalize squares", "Scaling the squares to the largest weight arrives in v0.2"},
-      {"Bar width by weight", "Drawing each hand's bar in proportion to its weight arrives in v0.2"}};
-  for (size_t i = 0; i < std::size(kLater); ++i) {
-    ViewOption o;
-    o.id = "browser.option:later:" + std::to_string(i);
-    o.title = kLater[i][0];
-    o.tip = kLater[i][1];
-    o.since = "v0.2";
-    o.enabled = false;
-    opts.push_back(std::move(o));
+  if (feature_available(Feature::kWeightModes)) {
+    static constexpr const char* kWeights[][2] = {
+        {"Square size by weight", "Draw each hand's square in proportion to its weight"},
+        {"Normalize squares", "Scale the squares to the largest weight"},
+        {"Bar width by weight", "Draw each hand's bar in proportion to its weight"}};
+    const CellFill fill = cell_fill.value_or(st.appearance.cell_fill);
+    const bool norm = normalize_weights.value_or(st.appearance.normalize_weights);
+    const bool checked[3] = {fill == CellFill::kSquareSize, norm, fill == CellFill::kBarWidth};
+    for (size_t i = 0; i < std::size(kWeights); ++i) {
+      ViewOption o;
+      o.id = "browser.option:weight:" + std::to_string(i);
+      o.title = kWeights[i][0];
+      o.tip = kWeights[i][1];
+      o.checked = checked[i];
+      opts.push_back(std::move(o));
+    }
   }
   return opts;
 }
@@ -373,11 +409,12 @@ std::string node_link(const std::string& solution_id, const std::string& file_hi
 
 // ---- Grid heading ---------------------------------------------------------------------------------------------
 
-std::string grid_heading(const GridModel& g, ViewMode mode, Units units) {
+std::string grid_heading(const GridModel& g, ViewMode mode, Units units, FrequencyMode freq) {
   if (g.cells.empty()) return "";
   std::string t = g.title + "   @ it " + NumberFormat::thousands(int64_t(g.iteration));
-  if (mode == ViewMode::kStrategyEv || mode == ViewMode::kEv)
+  if (mode == ViewMode::kStrategyEv || mode == ViewMode::kEv || mode == ViewMode::kCompareEv)
     t += units == Units::kChips ? "   EV in chips" : units == Units::kPotPercent ? "   EV in % pot" : "   EV in bb";
+  if (freq == FrequencyMode::kReal && !shows_heat_map(mode)) t += "   real freq";
   return t;
 }
 
@@ -403,9 +440,14 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
   m.push_back({"cell.copy_range", "Copy Range of " + what + " (range text)", any_in_range && node, 0});
   if (!filter.empty() && grid.actor_shown) {
     std::string acts;
-    for (const auto& chip : grid.actions)
-      if (std::find(filter.begin(), filter.end(), chip.action) != filter.end())
-        acts += (acts.empty() ? "" : " or ") + chip.label;
+    for (const auto& chip : grid.actions) {
+      bool match = std::find(filter.begin(), filter.end(), chip.action) != filter.end();
+      if (!match) {
+        for (const int a : chip.group_actions)
+          if (std::find(filter.begin(), filter.end(), a) != filter.end()) match = true;
+      }
+      if (match) acts += (acts.empty() ? "" : " or ") + chip.label;
+    }
     m.push_back({"cell.copy_action_range", "Copy Range of " + what + " Taking " + acts, any_in_range && node, 0});
   }
   m.push_back({"cell.copy_combos", "Copy Combos of " + what + " (table)", valid && node, 0});
@@ -418,7 +460,7 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
   m.push_back({"cell.clear_selection", "Clear Selection", !interaction.selection.empty(), 1});
 
   m.push_back({"cell.range_explorer", "Show " + what + " in Range Explorer", any_in_range && node, 2});
-  m.push_back({"cell.lock", "Lock Strategy… (v0.2)", false, 2});
+  if (feature_available(Feature::kNodeLocking)) m.push_back({"cell.lock", "Lock Strategy…", valid && node, 2});
   return m;
 }
 

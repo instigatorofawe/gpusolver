@@ -7,8 +7,8 @@
 namespace gs::app {
 
 namespace {
-constexpr std::array<std::string_view, 7> kModes = {"strategy", "strategy_ev", "ev",        "equity",
-                                                    "eqr",      "range",       "compare_ev"};
+constexpr std::array<std::string_view, 8> kModes = {"strategy", "strategy_ev", "ev",         "equity",
+                                                    "eqr",      "range",       "compare_ev", "strategy_react"};
 constexpr std::array<std::string_view, 3> kUnits = {"chips", "pct", "bb"};
 
 std::string encode_value(std::string_view v) {
@@ -69,6 +69,13 @@ std::string ViewState::encode() const {
     for (const uint8_t m : filter.suits) p += (p.empty() ? "" : ",") + std::to_string(int(m));
     s += "&suits=" + p;
   }
+  if (line_freq_overlay) s += "&lfo=1";
+  if (runout_strip) s += "&rstrip=1";
+  if (double_grid) s += "&dbl=1";
+  if (size_grouping != SizeGrouping::kAll) {
+    s += "&group=";
+    s += size_grouping_name(size_grouping);
+  }
   for (const auto& [k, v] : extra) s += "&" + k + "=" + v;
   return s;
 }
@@ -90,9 +97,10 @@ ViewState ViewState::decode(std::string_view q) {
     } else if (key == "grid") {
       int seat = 0;
       const auto r = std::from_chars(val.data(), val.data() + val.size(), seat);
-      if (val == "all")
+      if (val == "all") {
         v.grid = {GridSelection::Kind::kAll, 0};
-      else if (r.ec == std::errc() && r.ptr == val.data() + val.size() && seat >= 0)
+        v.double_grid = true;
+      } else if (r.ec == std::errc() && r.ptr == val.data() + val.size() && seat >= 0)
         v.grid = {GridSelection::Kind::kSeat, seat};
       else
         v.grid = {};
@@ -125,6 +133,14 @@ ViewState ViewState::decode(std::string_view q) {
         rest = c == std::string_view::npos ? std::string_view{} : rest.substr(c + 1);
       }
       while (!v.filter.suits.empty() && v.filter.suits.back() == 0) v.filter.suits.pop_back();
+    } else if (key == "lfo") {
+      v.line_freq_overlay = (val == "1" || val == "true");
+    } else if (key == "rstrip") {
+      v.runout_strip = (val == "1" || val == "true");
+    } else if (key == "dbl") {
+      v.double_grid = (val == "1" || val == "true");
+    } else if (key == "group") {
+      v.size_grouping = size_grouping_from_name(val).value_or(SizeGrouping::kAll);
     } else {
       v.extra.emplace_back(std::string(key), std::string(val));
     }

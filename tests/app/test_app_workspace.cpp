@@ -89,8 +89,13 @@ TEST(app_workspace_build_go_browse) {
   CHECK(w.is_on("view.units.pct"));
   CHECK(w.perform("view.units.bb").ok());
   CHECK(w.is_on("view.units.bb"));
-  // L2: the data buttons pick the seat; View ▸ Grid Player and ⌥⌘G wait for U8's double grid.
-  CHECK(!w.can("view.grid.ip") && !w.can("view.grid_player") && !w.perform("view.grid.ip").ok());
+  // U8 (D44): Grid Player submenu is dropped; View ▸ Double Grid (⌥⌘G) is enabled via Feature::kDoubleGrid.
+  CHECK(w.can("view.double_grid") && !w.is_on("view.double_grid"));
+  {
+    ScopedFeatureOverride ov(Feature::kDoubleGrid, false);
+    CHECK(!w.can("view.double_grid"));
+  }
+  CHECK(w.can("view.double_grid"));
   CHECK(w.perform("view.data:range:1").ok());
   CHECK(w.is_on("view.data:range:1") && w.is_on("view.mode.range") && !w.is_on("view.data:range:0"));
   // Strategy (menu or button) brings the grid back to the actor; both agree on what is checked.
@@ -325,7 +330,7 @@ TEST(app_workspace_stop_and_save_then_browse) {
   }));
   CHECK(changed);
   CHECK(b.tab() == Tab::kBrowser);
-  CHECK(!b.can("tree.build") && !b.can("solver.go") && !b.can("file.save_solution"));
+  CHECK(!b.can("tree.build") && !b.can("solver.go") && b.can("file.save_solution"));
   CHECK(b.can("nav.root"));
   CHECK(!b.solution_id().empty());
   CHECK(b.window_title() == "run.isol");

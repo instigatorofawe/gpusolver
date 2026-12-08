@@ -38,12 +38,25 @@ class SolutionLoader {
   SolutionLoader(const SolutionLoader&) = delete;
   SolutionLoader& operator=(const SolutionLoader&) = delete;
 
-  // Starts probing `file` and then opening it. kBusy while a previous load runs.
+  // Starts probing `file` and then opening it (browse-only mode, E7b). kBusy while a previous load runs.
   gs::api::Status start(const std::filesystem::path& file);
   void confirm_open();  // kNeedsConfirmation -> kOpening
   void cancel();        // kNeedsConfirmation -> kIdle
+  // Releases the opened Solution (frees its arena) and returns to kIdle (used by Continue Solving and parking).
+  void unload();
   // Applies the helper thread's progress; true when phase() changed.
   bool poll();
+
+  // U5 (E7c): Save As of an opened solution via Solution::save on a helper thread.
+  gs::api::Status save_as(const std::filesystem::path& file, gs::api::SaveMode mode);
+  struct SaveUpdate {
+    bool saved = false;
+    bool failed = false;
+  };
+  SaveUpdate poll_save();
+  bool saving() const { return save_thread_.joinable(); }
+  const std::optional<gs::api::SaveResult>& last_save() const { return last_save_; }
+  gs::api::SaveMode last_save_mode() const { return last_save_mode_; }
 
   Phase phase() const { return phase_; }
   bool busy() const { return phase_ == Phase::kProbing || phase_ == Phase::kOpening; }
@@ -51,6 +64,11 @@ class SolutionLoader {
   const gs::api::SolutionProbe& probe() const { return probe_; }
   const SolutionRef& solution() const { return solution_; }
   const gs::api::Status& error() const { return error_; }
+  // Effective memory and fit check for kLoadBrowseOnly (falls back to open_bytes when browse_bytes is 0).
+  uint64_t effective_bytes() const { return probe_.browse_bytes > 0 ? probe_.browse_bytes : probe_.open_bytes; }
+  bool effective_fits_ram() const { return probe_.browse_bytes > 0 ? probe_.browse_fits_ram : probe_.fits_ram; }
+  bool resumable() const;
+  uint32_t save_modes() const;
   // From the probed header: the solution id (D36), the spot (gs.spot/2 JSON text), the save mode name.
   std::string solution_id() const;
   std::string spot_json() const;
@@ -69,6 +87,7 @@ class SolutionLoader {
   };
   void run_open();
   void finish_thread();  // joins a thread that has already posted its result (never blocks for long)
+  void abandon_save();
   std::filesystem::path file_;
   Phase phase_ = Phase::kIdle;
   gs::api::SolutionProbe probe_;
@@ -76,6 +95,15 @@ class SolutionLoader {
   gs::api::Status error_;
   std::shared_ptr<Task> task_;
   std::thread thread_;
+  struct SaveTask {
+    std::mutex mu;
+    gs::api::SaveResult result;
+    std::atomic<bool> done{false};
+  };
+  std::shared_ptr<SaveTask> save_task_;
+  std::thread save_thread_;
+  std::optional<gs::api::SaveResult> last_save_;
+  gs::api::SaveMode last_save_mode_ = gs::api::SaveMode::kStandard;
 };
 
 }  // namespace gs::app

@@ -38,12 +38,12 @@ export component PkButton inherits Rectangle {
     border-width: Stroke.hairline;
     opacity: root.enabled ? 1.0 : Opacity.disabled;
     background: root.variant == ButtonVariant.primary ? Accent.base
-              : root.variant == ButtonVariant.danger  ? Status.danger
+              : root.variant == ButtonVariant.danger  ? Status.danger-fill
               : root.variant == ButtonVariant.toolbar ? (root.checked ? Accent.base : Surface.base)
                                                       : (root.checked ? Accent.base : Surface.control);
     border-color: root.has-focus                         ? Accent.focus
                 : root.variant == ButtonVariant.primary  ? Accent.base
-                : root.variant == ButtonVariant.danger   ? Status.danger
+                : root.variant == ButtonVariant.danger   ? Status.danger-fill
                 : root.checked                           ? Accent.base
                                                          : Border.control;
     property <bool> has-focus: fs.has-focus;

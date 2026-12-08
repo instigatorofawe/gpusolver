@@ -24,7 +24,7 @@ be moved anywhere.
 
 Optional desktop integration (per-user)
 ---------------------------------------
-share/applications/isolver.desktop defaults to `Exec=isolver-gui %F` (which
+share/applications/isolver.desktop defaults to `Exec=isolver-gui %U` (which
 only works if `bin/` is already on PATH). Run the commands below from inside
 the extracted package directory to install a working desktop launcher pointing
 directly at this copy (no application icon is bundled yet, so `Icon=` is
@@ -36,6 +36,14 @@ omitted for now):
     '/^Exec=isolver-gui/{sub(/^Exec=isolver-gui/, "Exec=\"" bin "\"")} 1' \
     share/applications/isolver.desktop > ~/.local/share/applications/isolver.desktop
   update-desktop-database ~/.local/share/applications 2>/dev/null || true
+
+The entry also registers iSolver for isolver:// links (favorites' Copy Link,
+Library ▸ Copy Link). To make it the handler for them:
+
+  xdg-mime default isolver.desktop x-scheme-handler/isolver
+
+A link opens a new iSolver process (there is no single-instance hand-off on
+Linux yet), which then opens the linked solution.
 
 Optionally, also symlink the binaries onto PATH (~/.local/bin):
 

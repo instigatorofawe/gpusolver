@@ -17,7 +17,9 @@
 #include <string>
 #include <vector>
 
+#include "app/browser_layout.hpp"
 #include "app/format.hpp"
+#include "app/grid_model.hpp"
 #include "app/node_path.hpp"  // NodeIdForm
 #include "app/palette.hpp"
 #include "app/range_explorer.hpp"
@@ -29,8 +31,11 @@ namespace gs::app {
 // 1: S0; 2: S1 (deck, heat palette, Files ▸ save / autosave); 3: L1 (the theme is stored only once chosen);
 // 4: L2 (the data-colour defaults flip to Warm, Red–green and the four-colour deck; migrate_settings_json);
 // 5: U7 (data.explorer: the Range Explorer's bucket groups, custom groups, full bars and c / %; data.graph: the
-// graph's show boxes; new keys only, so 4 -> 5 keeps every value).
-inline constexpr int kSettingsVersion = 5;
+// graph's show boxes; new keys only, so 4 -> 5 keeps every value);
+// 6: U8 (appearance.browser_layout: "auto" | "large" | "small") + U15 (appearance.cell_fill,
+// appearance.normalize_weights, data.frequency_mode, data.line_memory, data.auto_refresh_values,
+// data.bucket_edges); new keys only, so 5 -> 6 keeps every value.
+inline constexpr int kSettingsVersion = 6;
 
 // The theme of a user who has not picked one: Light (the approved token sheet's default) since the L2 + L4
 // integration, when the last screen moved onto the design tokens (Dark from L1 until then, while tab contents
@@ -45,11 +50,16 @@ struct Settings {
     // Linux Settings ▸ Theme); unset means kDefaultUiTheme. Read it through ui_theme().
     std::optional<UiTheme> theme;
     UiTheme ui_theme() const { return theme.value_or(kDefaultUiTheme); }
+    // v6 (U8): Auto / Large / Small browser layout (Settings ▸ Appearance ▸ Browser layout; View ▸ Layout).
+    BrowserLayoutMode browser_layout = BrowserLayoutMode::kAuto;
     // Warm since L2 (ux_tokens.md decision 1, "Defaults until the layout packages"); Classic before.
     PalettePreset palette = PalettePreset::kWarm;
     SizeShading shading = SizeShading::kAbsolute;
     BandOrder band_order = BandOrder::kAggressiveFirst;
-    bool fill_by_weight = true;                                 // v0.1 "fill height"; false = Pio's full cell
+    bool fill_by_weight = true;                                 // legacy toggle ("fill height" vs full cell)
+    // v6 (U15): generalized cell fill mode & weight normalization.
+    CellFill cell_fill = CellFill::kRangeHeight;
+    bool normalize_weights = false;
     std::map<std::string, Rgb, std::less<>> palette_overrides;  // key name or "bet:75%" -> colour
     // v2
     // Value heat maps (C6 §3): "standard" or "red-green" (read: also "pio", the S2 name). Red–green since L2
@@ -63,11 +73,16 @@ struct Settings {
   struct Data {
     Units units = Units::kChips;
     NodeIdForm node_id = NodeIdForm::kPio;
-    bool refresh_on_hover = true;  // false = Pio's "refresh on click"
+    bool refresh_on_hover = true;  // false = refresh on click
     bool show_folded_hands = false;
     // v5 (U7): Settings ▸ Data presentation ▸ Range Explorer and the graph's boxes.
     ExplorerSettings explorer;
     GraphSettings graph;
+    // v6 (U15): real frequency, line memory (D15), auto-refresh while solving, and size bucket edges.
+    FrequencyMode frequency_mode = FrequencyMode::kCombo;
+    bool line_memory = true;
+    bool auto_refresh_values = true;
+    std::vector<double> bucket_edges = default_bucket_edges();
     bool operator==(const Data&) const = default;
   } data;
   struct Solver {

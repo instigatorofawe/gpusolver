@@ -255,10 +255,20 @@ ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const C
   const ClassDetail d = class_detail(node, seat, cls, mask.empty() ? nullptr : &mask);
   const auto& actions = node.header.actions;
   const bool actor = node.header.actor == seat && !actions.empty();
-  const std::vector<Rgb> colors = o.palette.colors(actions);
-  const std::vector<int> order = actor ? band_permutation(actions, o.band_order) : std::vector<int>{};
+  const std::vector<ActionGroup> groups =
+      actor ? group_actions(actions, o.palette, o.band_order, o.size_grouping, o.format, o.bucket_edges)
+            : std::vector<ActionGroup>{};
   const double pot = double(node.header.pot);
   const bool value_view = shows_heat_map(o.mode);
+  int ca = -1, cb = -1;
+  if (o.mode == ViewMode::kCompareEv && actor) {
+    GridOptions go;
+    go.band_order = o.band_order;
+    go.compare_a = o.compare_a;
+    go.compare_b = o.compare_b;
+    std::tie(ca, cb) = resolve_compare_actions(node, go);
+  }
+  const bool has_react = o.mode == ViewMode::kStrategyReact && actor && o.react && o.react->actor == seat;
   t.title = class_table()[size_t(cls)].name;
 
   std::vector<const ComboRow*> rows;
@@ -289,23 +299,65 @@ ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const C
     if (o.mode == ViewMode::kEquity) value = r.equity;
     if (o.mode == ViewMode::kEqr) value = r.eqr;
     if (o.mode == ViewMode::kRange) value = r.reach;
+    if (o.mode == ViewMode::kCompareEv && ca >= 0 && cb >= 0 && size_t(ca) < r.action_ev.size() &&
+        size_t(cb) < r.action_ev.size()) {
+      value = r.action_ev[size_t(ca)] - r.action_ev[size_t(cb)];
+    }
     if (value_view) {
       if (value && std::isfinite(*value)) {
         tile.heat = true;
         tile.fill = o.scale.color(*value);
       }
     } else if (actor) {
-      tile.bands = mix_bands(r.strategy, order, colors);
+      double total = 0;
+      for (const auto& grp : groups)
+        for (const int a : grp.actions)
+          if (size_t(a) < r.strategy.size() && r.strategy[size_t(a)] > 0) total += r.strategy[size_t(a)];
+      if (total > 0) {
+        double x = 0;
+        for (const auto& grp : groups) {
+          double w = 0;
+          for (const int a : grp.actions)
+            if (size_t(a) < r.strategy.size()) w += std::max(0.0, r.strategy[size_t(a)]);
+          w /= total;
+          if (w < 0.002) {
+            x += w;
+            continue;
+          }
+          tile.bands.push_back({0, grp.id, float(x), float(std::min(1.0, x + w)), grp.color});
+          x += w;
+        }
+        if (!tile.bands.empty()) tile.bands.back().x1 = 1.0f;
+      }
     }
-    // Numbers: the strategy views list the mix (Strategy+EV adds each action's EV); the value views their value.
+    // Numbers: strategy views list the mix (Strategy+EV adds each action's EV; Strategy+React adds opponent
+    // reaction summary); value views list their value.
     if (!value_view && actor) {
-      for (const int a : order) {
-        if (size_t(a) >= r.strategy.size()) continue;
-        const gs::api::Action& act = actions[size_t(a)];
-        TileLine line{short_action(act), NumberFormat::percent(r.strategy[size_t(a)], 0), true,
-                      colors[size_t(a)], act.token.empty() ? short_action(act).substr(0, 1) : act.token};
-        if (o.mode == ViewMode::kStrategyEv && size_t(a) < r.action_ev.size())
-          line.value += "  " + o.format.ev(r.action_ev[size_t(a)], pot);
+      for (const auto& grp : groups) {
+        double p = 0;
+        for (const int a : grp.actions)
+          if (size_t(a) < r.strategy.size()) p += std::max(0.0, r.strategy[size_t(a)]);
+        std::string sh = grp.short_label;
+        if (grp.actions.size() == 1 && !actions[size_t(grp.actions.front())].token.empty())
+          sh = actions[size_t(grp.actions.front())].token;
+        TileLine line{grp.short_label, NumberFormat::percent(p, 0), true, grp.color, std::move(sh)};
+        if (o.mode == ViewMode::kStrategyEv && grp.actions.size() == 1 &&
+            size_t(grp.actions.front()) < r.action_ev.size()) {
+          line.value += "  " + o.format.ev(r.action_ev[size_t(grp.actions.front())], pot);
+        } else if (has_react && grp.actions.size() == 1) {
+          const int ai = grp.actions.front();
+          if (size_t(ai) < o.react->branches.size() && o.react->branches[size_t(ai)].has_react) {
+            const ReactBranch& br = o.react->branches[size_t(ai)];
+            std::string rs;
+            for (size_t ri = 0; ri < br.reactions.size(); ++ri) {
+              const double rp_val = br.combo_prob[ri][size_t(r.combo)];
+              if (rp_val < 0.005) continue;
+              if (!rs.empty()) rs += "/";
+              rs += br.reactions[ri].short_label + " " + NumberFormat::percent(rp_val, 0);
+            }
+            if (!rs.empty()) line.value += "  (" + rs + ")";
+          }
+        }
         tile.lines.push_back(std::move(line));
       }
     }
@@ -313,8 +365,21 @@ ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const C
       if (r.ev) tile.lines.push_back({"EV", o.format.ev(*r.ev, pot), false, {}, "EV"});
     if (o.mode == ViewMode::kEquity || o.mode == ViewMode::kEv || (!actor && !value_view))
       if (r.equity) tile.lines.push_back({"Eq", NumberFormat::percent(*r.equity), false, {}, "Eq"});
-    if (o.mode == ViewMode::kEqr && r.eqr)
-      tile.lines.push_back({"EQR", NumberFormat::percent(*r.eqr, 0), false, {}, "EQR"});
+    if (o.mode == ViewMode::kEqr) {
+      if (r.eqr)
+        tile.lines.push_back({"EQR", NumberFormat::percent(*r.eqr, 0), false, {}, "EQR"});
+      else
+        tile.lines.push_back({"EQR", "–", false, {}, "EQR"});
+    }
+    if (o.mode == ViewMode::kCompareEv && value && std::isfinite(*value)) {
+      tile.lines.push_back({"ΔEV", signed_ev_text(o.format, *value, pot), false, {}, "ΔEV"});
+      if (ca >= 0 && size_t(ca) < r.action_ev.size())
+        tile.lines.push_back({short_action(actions[size_t(ca)]), o.format.ev(r.action_ev[size_t(ca)], pot), false, {},
+                              "A"});
+      if (cb >= 0 && size_t(cb) < r.action_ev.size())
+        tile.lines.push_back({short_action(actions[size_t(cb)]), o.format.ev(r.action_ev[size_t(cb)], pot), false, {},
+                              "B"});
+    }
     if (o.mode == ViewMode::kRange)
       tile.lines.push_back({"Weight", NumberFormat::fixed(r.reach, 2), false, {}, "W"});
     tile.description = name;

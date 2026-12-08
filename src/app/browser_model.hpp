@@ -18,6 +18,7 @@
 // card at a chance node; card_nav.hpp) and the progress-bar-and-dim rule (gui.md §3.6: busy()).
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -31,7 +32,9 @@
 #include "app/grid_model.hpp"
 #include "app/job_model.hpp"
 #include "app/line_view.hpp"
+#include "app/node_cache.hpp"
 #include "app/query_worker.hpp"
+#include "app/strategy_react.hpp"
 #include "app/view_state.hpp"
 #include "gpusolver/api/engine.hpp"
 
@@ -40,18 +43,35 @@ namespace gs::app {
 struct BrowserSnapshot {
   std::shared_ptr<const gs::api::NavResult> nav;  // line (root .. node) and the node view; never null
   GridModel grid;                                 // derived for the current view and appearance
+  std::vector<GridModel> seat_grids;              // U8: the two Double Grid grids (double_grid_seats())
   uint32_t fields = 0;                            // gs::api::Fields the node was queried with
   uint64_t epoch = 0;
   double latency_ms = 0;  // request -> applied on the UI thread
+  bool from_cache = false;
+  bool has_react = false;
+  std::vector<std::shared_ptr<const gs::api::NodeView>> react_children;
+  std::shared_ptr<const ReactData> react;
   const gs::api::NodeView& node() const { return nav->node; }
 };
 
-// Presentation settings the grid needs besides the ViewState (from Settings ▸ Appearance).
+// U8: the two seats Double Grid shows: seats 0 and 1 heads-up; with more seats (MC7 preflop) the actor and
+// one opponent (`selected_seat`, View ▸ Grid ▸ Seat, when it is another seat, else the next seat in the hand).
+std::array<int, 2> double_grid_seats(const gs::api::NodeView& node, int selected_seat);
+
+// Presentation settings the grid needs besides the ViewState (from Settings ▸ Appearance / Data).
 struct GridAppearance {
   ActionPalette palette;
   BandOrder band_order = BandOrder::kAggressiveFirst;
   bool fill_by_weight = true;
+  std::optional<CellFill> cell_fill;  // when set, overrides legacy fill_by_weight
+  bool normalize_weights = false;
+  FrequencyMode frequency_mode = FrequencyMode::kCombo;
+  std::vector<double> bucket_edges = default_bucket_edges();
   double big_blind = 2;  // chips per bb for Units::kBigBlinds; set_source() takes it from the spot's game.bb
+
+  CellFill effective_cell_fill() const {
+    return cell_fill ? *cell_fill : (fill_by_weight ? CellFill::kRangeHeight : CellFill::kFull);
+  }
 };
 
 class BrowserModel {
@@ -96,7 +116,23 @@ class BrowserModel {
   void set_units(Units u);
   void cycle_units();  // chips -> % pot -> bb -> chips (D14: ⌃⌘U, Space in the browser)
   void set_grid(GridSelection g);
-  void cycle_grid();   // Actor -> OOP -> IP -> Actor (v0.1; "Both" is v0.2, ⌥⌘G)
+  void set_double_grid(bool on);  // U8: View ▸ Double Grid (⌥⌘G)
+  void toggle_double_grid();
+  void set_size_grouping(SizeGrouping g);
+  // U15: Compare view action pair (engine action indices; -1 = auto top 2). Re-derives grid without querying.
+  void set_compare_actions(int a, int b);
+  int compare_a() const { return compare_a_; }
+  int compare_b() const { return compare_b_; }
+  // U15: Line memory (D15: keep downstream line where still legal when re-branching to another action).
+  void set_line_memory(bool on) { line_memory_ = on; }
+  bool line_memory() const { return line_memory_; }
+  // U15: NodeCache + prefetch (D8). Prefetch runs only while enabled (stopped / loaded; off while solving).
+  void set_prefetch_enabled(bool on);
+  bool prefetch_enabled() const;
+  void invalidate_cache();
+  uint64_t cache_hits() const { return cache_->hits(); }
+  size_t cache_size() const { return cache_->size(); }
+  uint64_t prefetched_count() const;
 
   // ---- Read model (UI thread).
   const std::string& path() const;          // the requested path (the snapshot may still show the previous)
@@ -105,7 +141,7 @@ class BrowserModel {
   const gs::api::Status& error() const { return error_; }  // last failed navigation (kOk otherwise)
   uint64_t queries_sent() const { return sent_; }
   // Display data derived from the snapshot in the current units (empty / default before the first answer).
-  std::vector<LineBox> line_boxes() const;
+  std::vector<LineBox> line_boxes(const LockDoc* locks = nullptr) const;
   NodePanel node_panel(NodeIdForm form) const;
   std::string node_id(NodeIdForm form) const;  // of path() (the requested node), Pio or canonical
   std::vector<int64_t> root_stacks() const;    // chips behind at the root, per seat (from the line)
@@ -183,17 +219,22 @@ class BrowserModel {
 
  private:
   struct Shared;  // state the query thread may touch (watermark, alive flag)
-  // `fallback_step` >= 0: a card navigation that changed the deal at that step; a kNotFound answer then
-  // cuts the path to the deepest common node and asks again (notice() says so).
-  void request(const std::string& path, bool with_values, int fallback_step = -1);
-  void navigate_to(const std::string& path, int fallback_step = -1, std::string notice = {});
-  void show_history_entry();  // Back / Forward: the kept snapshot at once, then a query
-  bool needs_query(uint32_t fields) const;  // fields neither the pending query nor the snapshot has
+  // `fallback_step` >= 0: a card navigation or line-memory rebranch that changed the step at that index; a
+  // kNotFound answer cuts the path to the deepest common node (or `fallback_base` if given) and asks again.
+  void request(const std::string& path, bool with_values, int fallback_step = -1, std::string fallback_base = {},
+               bool bypass_cache = false);
+  void navigate_to(const std::string& path, int fallback_step = -1, std::string notice = {},
+                   std::string fallback_base = {});
+  void show_history_entry();  // Back / Forward: the kept snapshot / cache at once, then a query if needed
+  bool needs_query(uint32_t fields) const;  // fields or react data neither the pending query nor the snapshot has
+  void schedule_prefetch(const gs::api::NavResult& nav, uint64_t epoch);
+  void rederive_snapshot();
   void compile_filter();
   void notify();
 
   UiPoster post_;
   std::shared_ptr<Shared> shared_;
+  std::shared_ptr<NodeCache> cache_;
   SolutionRef source_;
   std::vector<std::string> history_;
   std::vector<std::shared_ptr<const BrowserSnapshot>> history_snaps_;  // parallel to history_ (D8)
@@ -204,6 +245,9 @@ class BrowserModel {
   std::chrono::steady_clock::time_point pending_since_{};  // when the newest request was sent
   ViewState view_;
   GridAppearance appearance_;
+  int compare_a_ = -1, compare_b_ = -1;
+  bool line_memory_ = true;
+  bool test_hold_ = false;
   CustomGroups custom_;
   std::shared_ptr<const HandFilter> filter_ = std::make_shared<HandFilter>();
   uint32_t extra_fields_ = 0;
@@ -214,6 +258,7 @@ class BrowserModel {
                                  // older generation has its grid re-derived when applied
   bool latest_pending_ = false;  // the newest query (epoch next_epoch_) is still in flight
   uint32_t latest_fields_ = 0;   // its fields
+  bool latest_react_ = false;    // whether it also fetches Strategy+React children
   int outstanding_ = 0;
   std::unique_ptr<QueryWorker> worker_;  // last: destroyed (joined) first
 };

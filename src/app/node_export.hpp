@@ -8,6 +8,7 @@
 
 #include "app/filter_set.hpp"
 #include "app/format.hpp"
+#include "app/grid_model.hpp"
 #include "gpusolver/api/types.hpp"
 
 namespace gs::app {
@@ -15,5 +16,9 @@ namespace gs::app {
 std::string node_csv(const gs::api::NodeView& node, const HandFilter* filter, const NumberFormat& format);
 // Rows the CSV has below its header lines (the present combos of every seat).
 int node_csv_rows(const gs::api::NodeView& node);
+
+// Edit ▸ Copy Node Table (gui.md §2.12, §6.3 U15): tab-separated per-class summary table for the shown seat
+// (hand class, combos, weight, per-action frequency, EV, equity, EQR) with a header row.
+std::string node_table_tsv(const gs::api::NodeView& node, const GridOptions& options);
 
 }  // namespace gs::app

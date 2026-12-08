@@ -4,8 +4,40 @@
 
 #include <array>
 #include <cmath>
+#include <nlohmann/json.hpp>
 
 namespace gs::app {
+
+namespace {
+
+std::vector<std::string> extract_seat_labels(const std::string& spot_json) {
+  std::vector<std::string> out;
+  if (spot_json.empty()) return out;
+  const auto j = nlohmann::json::parse(spot_json, nullptr, false);
+  if (!j.is_object()) return out;
+  const auto it = j.find("seats");
+  if (it == j.end() || !it->is_array()) return out;
+  for (size_t i = 0; i < it->size(); ++i) {
+    const auto& s = (*it)[i];
+    std::string lbl;
+    if (s.is_object()) {
+      lbl = s.value("role", std::string());
+      if (lbl.empty()) lbl = s.value("id", std::string());
+    }
+    if (lbl.empty()) lbl = "Seat " + std::to_string(i);
+    out.push_back(std::move(lbl));
+  }
+  return out;
+}
+
+std::string seat_label_at(const std::vector<std::string>& override_labels,
+                          const std::vector<std::string>& stored_labels, size_t idx) {
+  if (idx < override_labels.size() && !override_labels[idx].empty()) return override_labels[idx];
+  if (idx < stored_labels.size() && !stored_labels[idx].empty()) return stored_labels[idx];
+  return "Seat " + std::to_string(idx);
+}
+
+}  // namespace
 
 using gs::api::Code;
 using gs::api::JobState;
@@ -82,6 +114,8 @@ Status JobModel::build(const std::string& spot_json, const gs::api::EngineOption
   }
   Status st = job_->build(spot_json, options);
   if (st.ok()) {
+    job_->set_value_refresh(value_refresh_);
+    seat_labels_ = extract_seat_labels(spot_json);
     perf_ = options.perf;
     saved_ = false;
     ++solve_generation_;
@@ -89,6 +123,27 @@ Status JobModel::build(const std::string& spot_json, const gs::api::EngineOption
     stale_ = false;
     awaiting_build_ = true;
     solution_.reset();  // the old Solution answers kStale from now on (C1)
+  }
+  return command(JobCommand::kBuild, st);
+}
+
+Status JobModel::build_from_file(const std::filesystem::path& file, const gs::api::EngineOptions& options) {
+  if (saving()) return command(JobCommand::kBuild, {Code::kBusy, "a solution save is running", ""});
+  if (!job_) {
+    Status st;
+    job_ = gs::api::job_create(engine_id_, st);
+    if (!job_) return command(JobCommand::kBuild, st);
+  }
+  Status st = job_->build_from_file(file.string(), options);
+  if (st.ok()) {
+    job_->set_value_refresh(value_refresh_);
+    perf_ = options.perf;
+    saved_ = false;
+    ++solve_generation_;
+    has_spot_ = true;
+    stale_ = false;
+    awaiting_build_ = true;
+    solution_.reset();
   }
   return command(JobCommand::kBuild, st);
 }
@@ -115,6 +170,12 @@ Status JobModel::set_performance(gs::api::Performance perf, int32_t threads) {
   perf_ = perf;
   if (!job_) return {};
   return command(JobCommand::kSetPerformance, job_->set_performance(perf, threads));
+}
+
+Status JobModel::set_value_refresh(const gs::api::ValueRefreshOptions& opts) {
+  value_refresh_ = opts;
+  if (!job_) return {};
+  return job_->set_value_refresh(opts);
 }
 
 Status JobModel::close() {
@@ -195,7 +256,7 @@ std::optional<uint32_t> JobModel::metric_iteration(std::string_view id) const {
   return std::nullopt;
 }
 
-std::string JobModel::status_line() const {
+std::string JobModel::status_line(const std::vector<std::string>& seat_labels) const {
   const auto& p = progress_;
   switch (p.state) {
     case JobState::kEmpty:
@@ -203,7 +264,7 @@ std::string JobModel::status_line() const {
     case JobState::kBuilding:
       return p.phase.empty() ? "Building..." : "Building (" + p.phase + ")...";
     case JobState::kReady:
-      return "Ready";
+      return p.iteration > 0 ? "Ready (it " + std::to_string(p.iteration) + ")" : "Ready";
     case JobState::kFailed:
       return "Failed: " + p.error.message;
     case JobState::kClosed:
@@ -215,6 +276,15 @@ std::string JobModel::status_line() const {
   // The engine's primary metric in its unit (MC7: "12.3 mbb/hand" for the MCCFR engines, "0.27% pot" HU).
   const MetricDisplay md = primary_metric_display(engine_id_);
   if (const auto v = metric(md.id)) s += " | " + format_metric(md, *v);
+  const auto g0 = metric("gain_pct_seat0");
+  const auto g1 = metric("gain_pct_seat1");
+  if (g0 || g1) {
+    s += " (";
+    if (g0) s += seat_label_at(seat_labels, seat_labels_, 0) + " " + NumberFormat::fixed(*g0, 2) + "%";
+    if (g0 && g1) s += " / ";
+    if (g1) s += seat_label_at(seat_labels, seat_labels_, 1) + " " + NumberFormat::fixed(*g1, 2) + "%";
+    s += ")";
+  }
   s += " | " + NumberFormat::seconds(p.elapsed_s);
   if (p.state == JobState::kRunning && !p.phase.empty()) s += " | " + p.phase;
   if (p.state == JobState::kStopping) s += " | stopping";
@@ -233,6 +303,7 @@ Status JobModel::save_solution(const std::filesystem::path& file, gs::api::SaveM
   gs_api_job_retain(job);  // the helper thread's own reference
   save_task_ = std::make_shared<SaveTask>();
   save_generation_ = solve_generation_;
+  last_save_mode_ = mode;
   save_thread_ = std::thread([task = save_task_, job, path = file.string(), mode] {
     gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
     gs::api::SaveResult r = job->save(path, mode);
@@ -283,7 +354,7 @@ bool JobModel::solver_below_ui() const {
   return gs::api::schedules_below(solver_thread_class(), gs::api::kUiThreadClass);
 }
 
-JobModel::Stats JobModel::stats() const {
+JobModel::Stats JobModel::stats(const std::vector<std::string>& seat_labels) const {
   const auto& p = progress_;
   Stats st;
   if (p.state == JobState::kEmpty) return st;
@@ -308,7 +379,77 @@ JobModel::Stats JobModel::stats() const {
   st.profile = kProfiles[size_t(p.perf) < 3 ? size_t(p.perf) : 1];
   st.stop_reason = p.stop_reason;
   if (p.values_iteration > 0) st.values_at = "values @ it " + std::to_string(p.values_iteration);
+  const auto g0 = metric("gain_pct_seat0");
+  const auto g1 = metric("gain_pct_seat1");
+  if (g0 || g1) {
+    if (g0) st.gains += seat_label_at(seat_labels, seat_labels_, 0) + " " + NumberFormat::fixed(*g0, 2) + "% pot";
+    if (g0 && g1) st.gains += "  ·  ";
+    if (g1) st.gains += seat_label_at(seat_labels, seat_labels_, 1) + " " + NumberFormat::fixed(*g1, 2) + "% pot";
+  }
   return st;
+}
+
+JobRef JobModel::job_handle() const {
+  if (!job_) return nullptr;
+  gs_api_job_retain(job_);
+  return JobRef(job_, [](gs::api::Job* j) { gs_api_job_release(j); });
+}
+
+gs::api::LockResult JobModel::check_locks(const std::string& locks_json) {
+  gs::api::LockResult r;
+  if (!job_) {
+    r.status = {Code::kInvalidArgument, "build the tree first", ""};
+    return r;
+  }
+  return job_->check_locks(locks_json);
+}
+
+gs::api::LockResult JobModel::apply_locks(const std::string& locks_json) {
+  gs::api::LockResult r;
+  if (!job_) {
+    r.status = {Code::kInvalidArgument, "build the tree first", ""};
+    return r;
+  }
+  if (saving()) {
+    r.status = {Code::kBusy, "a solution save is running", ""};
+    return r;
+  }
+  r = job_->apply_locks(locks_json);
+  note_locks_applied(r);
+  return r;
+}
+
+void JobModel::note_locks_applied(const gs::api::LockResult& r) {
+  if (r.applied) {
+    saved_ = false;
+    ++solve_generation_;
+    poll();
+  } else if (!r.status.ok()) {
+    last_error_ = r.status;
+  }
+}
+
+Status JobModel::clear_locks() {
+  if (!job_) return {Code::kInvalidArgument, "build the tree first", ""};
+  if (saving()) return {Code::kBusy, "a solution save is running", ""};
+  Status st = job_->clear_locks();
+  note_locks_cleared(st);
+  return st;
+}
+
+void JobModel::note_locks_cleared(const Status& st) {
+  if (st.ok()) {
+    saved_ = false;
+    ++solve_generation_;
+    poll();
+  } else {
+    last_error_ = st;
+  }
+}
+
+std::string JobModel::get_locks() {
+  if (!job_) return {};
+  return job_->get_locks();
 }
 
 std::vector<std::pair<float, float>> JobModel::trace() const {

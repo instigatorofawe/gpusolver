@@ -1,8 +1,8 @@
 // The menu bar of one DocumentWindow (document_window.slint): section and submenu models filled from the
-// merged command catalog (shell_catalog.hpp), and kept in step with the document's state. Items are
-// disabled, never hidden (gui.md §2.12); v0.2 / v0.3 items and v0.1 items of later packages stay
-// disabled. Rows are rewritten only when they change, so a state change rebuilds at most the native
-// NSMenu items that differ.
+// merged command catalog (shell_catalog.hpp), and kept in step with the document's state. Unbuilt features
+// are hidden until built (gui.md §2.12, user decision 2026-12-07; src/app/features.hpp); built items are
+// enabled or disabled by state. Rows are rewritten only when they change, so a state change rebuilds at most
+// the native NSMenu items that differ.
 #pragma once
 
 #include <functional>

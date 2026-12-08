@@ -43,6 +43,10 @@ constexpr Command EXTRA(Command c, std::string_view key) {
   c.browser_key = key;
   return c;
 }
+constexpr Command FEAT(Command c, Feature f) {
+  c.feature = f;
+  return c;
+}
 
 // gui.md §2.12, v0.1 items (v0.2+ items arrive with the package that implements them). Menu order.
 constexpr std::array kCommands = {
@@ -51,7 +55,7 @@ constexpr std::array kCommands = {
     C("app.quit", M::kApp, "Quit iSolver", P("Q"), 2, false, R::kQuit),
 
     C("file.new", M::kFile, "New Spot", P("N"), 0),
-    C("file.new_from_template", M::kFile, "New from Template...", PS("N"), 0),
+    FEAT(C("file.new_from_template", M::kFile, "New from Template...", PS("N"), 0), Feature::kTemplateChooser),
     C("file.open", M::kFile, "Open...", P("O"), 0),
     C("file.open_recent", M::kFile, "Open Recent", {}, 0),
     C("file.close", M::kFile, "Close", P("W"), 1),
@@ -76,18 +80,21 @@ constexpr std::array kCommands = {
     CHK(C("view.mode.strategy_ev", M::kView, "Strategy+EV", PA("Digit2"), 1)),
     CHK(C("view.mode.ev", M::kView, "EV", PA("Digit3"), 1)),
     CHK(C("view.mode.equity", M::kView, "Equity", PA("Digit4"), 1)),
+    FEAT(CHK(C("view.mode.eqr", M::kView, "EQR", PA("Digit5"), 1)), Feature::kEqrView),
     CHK(C("view.mode.range", M::kView, "Range", PA("Digit6"), 1)),
-    SUB("view.grid.actor", M::kView, "Grid Player", "Actor", 2),
-    SUB("view.grid.oop", M::kView, "Grid Player", "OOP", 2),
-    SUB("view.grid.ip", M::kView, "Grid Player", "IP", 2),
-    C("view.grid_player", M::kView, "Cycle Grid Player", PA("G"), 2),
+    FEAT(CHK(C("view.mode.compare_ev", M::kView, "Compare", PA("Digit7"), 1)), Feature::kCompareView),
+    // U8 (D44, gui.md §2.12): Grid Player submenu dropped; ⌥⌘G toggles View ▸ Double Grid.
+    FEAT(CHK(C("view.double_grid", M::kView, "Double Grid", PA("G"), 2)), Feature::kDoubleGrid),
     SUB("view.units.chips", M::kView, "Units", "Chips", 2),
     SUB("view.units.pct", M::kView, "Units", "% Pot", 2),
     SUB("view.units.bb", M::kView, "Units", "Big Blinds", 2),
     EXTRA(C("view.units", M::kView, "Cycle Units", PC("U"), 2), "Space"),
+    FEAT(SUB("view.freq.combo", M::kView, "Frequencies", "Combo", 2), Feature::kRealFrequency),
+    FEAT(SUB("view.freq.real", M::kView, "Frequencies", "Real", 2), Feature::kRealFrequency),
     CHK(C("view.folded_hands", M::kView, "Show Folded Hands", {}, 3)),
     SUB("view.cell.range_height", M::kView, "Cell Fill", "Range Height", 3),
     SUB("view.cell.full", M::kView, "Cell Fill", "Full Cell", 3),
+    FEAT(SUB("view.cell.opacity", M::kView, "Cell Fill", "Opacity", 3), Feature::kWeightModes),
     SUB("view.panel.node", M::kView, "Panels", "Graph", 3),
     SUB("view.panel.combo", M::kView, "Panels", "Combo Tiles", 3),
     SUB("view.panel.dock", M::kView, "Panels", "Range Explorer and Combos", 3),

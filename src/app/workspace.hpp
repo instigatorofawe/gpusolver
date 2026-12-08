@@ -12,19 +12,23 @@
 // there. One action can be pending at a time.
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "app/browser_model.hpp"
 #include "app/job_model.hpp"
 #include "app/library.hpp"
+#include "app/node_lock.hpp"
 #include "app/settings.hpp"
 #include "app/solution_loader.hpp"
 #include "app/spot_document.hpp"
@@ -116,11 +120,30 @@ class Workspace {
   const BrowserModel& browser() const { return *browser_; }
   const SolutionLoader& loader() const { return loader_; }
 
-  // ---- Browse mode (gui.md §2.2): the window shows a saved .isol; no Build / Go until Edit Spot as New.
+  // ---- Browse mode (gui.md §2.2): the window shows a saved .isol; no Build / Go until Edit Spot as New
+  // or (for a Full save, U5) Continue Solving.
   gs::api::Status open_solution(const std::filesystem::path& file);
   bool browse_mode() const { return browse_mode_; }
   const std::filesystem::path& solution_file() const { return solution_file_; }
   std::string solution_id() const;  // of the shown solution: the opened .isol's, else the last save's
+  // U5 (E7b / E7c): continue solving a Full save (from the current browse window or directly from a path).
+  bool can_continue_solution() const;
+  Outcome continue_solution();
+  // Continue Solving runs Build's memory preflight first (gui.md §3.7): the probe's open_bytes (the training
+  // arena) against available memory; > 95% is refused, > memory_warning asks (kBuildLargeMemory, Open Anyway)
+  // before the browse arena is unloaded.
+  Outcome continue_from_file(const std::filesystem::path& file, std::string known_spot_json = {},
+                             bool confirmed_memory = false);
+  // U5 (gui.md §3.7): arena accounting and parking (SolverRegistry).
+  uint64_t arena_bytes() const;
+  uint64_t parked_bytes() const { return parked_bytes_; }
+  bool parked() const { return parked_; }
+  bool parking() const { return parking_; }
+  bool parked_reloaded() const { return parked_reloaded_; }
+  bool has_unsaved_solve() const { return job_->has_unsaved_solve() || parked_unsaved_; }
+  bool can_park() const;
+  gs::api::Status park(const std::filesystem::path& cache_dir);
+  gs::api::Status unpark();
   // File ▸ Edit Spot as New…: a new untitled document with this window's spot (the AppModel opens it).
   SpotDocument spot_as_new() const;
 
@@ -136,18 +159,39 @@ class Workspace {
   // The capabilities of the shown solution (live or opened); nullopt before there is one. The UI enables and
   // hides by capability, never by engine id (gui_contracts.md §4.14).
   std::optional<gs::api::Capabilities> capabilities() const;
+  // `wanted` if the live solution can save it, else Standard (autosave and Close ▸ Save with a Full default).
+  gs::api::SaveMode supported_save_mode(gs::api::SaveMode wanted) const;
 
   // ---- Window state.
   Tab tab() const { return browser_->view().tab; }
   void set_tab(Tab t);
   // View ▸ Panels (L2: Graph, Combo Tiles, Right Column of the Browser). `log` is kept for the stored window
   // state of older builds; since L2 the log is always on the Tree tab and Solver ▸ Show Log switches to it.
+  // U8 (gui.md §2.10): panel visibility and tabs persist separately per active layout (Large vs Small).
   struct Panels {
     bool node = true, combo = true, dock = true, log = true;
     bool operator==(const Panels&) const = default;
   };
-  const Panels& panels() const { return panels_; }
-  void set_panels(const Panels& p) { panels_ = p; }
+  ActiveBrowserLayout active_layout() const { return active_layout_; }
+  void set_active_layout(ActiveBrowserLayout layout);
+  const Panels& panels() const { return panels_for(active_layout_); }
+  void set_panels(const Panels& p);
+  const Panels& panels_for(ActiveBrowserLayout layout) const {
+    return layout == ActiveBrowserLayout::kSmall ? small_panels_ : panels_;
+  }
+  void set_panels_for(ActiveBrowserLayout layout, const Panels& p);
+  int small_main_tab() const { return small_main_tab_; }
+  void set_small_main_tab(int tab) { small_main_tab_ = (tab == 1) ? 1 : 0; }
+  int dock_tab_for(ActiveBrowserLayout layout) const {
+    return layout == ActiveBrowserLayout::kSmall ? small_dock_tab_ : large_dock_tab_;
+  }
+  void set_dock_tab_for(ActiveBrowserLayout layout, int tab) {
+    const int clamped = (tab == 1) ? 1 : 0;
+    if (layout == ActiveBrowserLayout::kSmall)
+      small_dock_tab_ = clamped;
+    else
+      large_dock_tab_ = clamped;
+  }
   static std::string encode_panels(const Panels& p);  // "node,combo,dock,log" (the ones shown)
   static Panels decode_panels(std::string_view s);    // "" = the defaults
   int zoom() const { return zoom_; }  // -3 .. +3 steps (gui.md §2.13 "Zoom"); 0 = 100 %
@@ -170,13 +214,21 @@ class Workspace {
   Outcome save_to(const std::filesystem::path& file);  // after kNeedsPath
   void cancel_pending();
   bool has_pending() const { return pending_ != Pending::kNone; }
+  // U5: default save mode from settings, and mode-explicit save from the Save Solution sheet.
+  gs::api::SaveMode default_save_mode() const { return settings_.files.default_save_mode; }
+  Outcome perform_save_solution(gs::api::SaveMode mode);
   // A save started from a prompt (or Stop and Save) will continue the pending action in tick(): Close,
   // Rebuild or Reset. The shell keeps a Close or Quit waiting while this is true.
   bool awaiting_save() const { return after_save_ != Pending::kNone || !pending_solution_path_.empty(); }
+  bool saving_solution() const { return job_->saving() || loader_.saving() || awaiting_save(); }
   // The targets of the next Go (document, settings, launch overrides) and the Build options.
   gs::api::Targets go_targets() const;
   // S2 U3: the EngineOptions Build would use now (the Tree block's estimate).
   gs::api::EngineOptions build_options() const { return engine_options(); }
+  // U9 (gui_contracts.md §4.1): whether the document's active engine reports Capabilities.tree_editing.
+  bool supports_tree_editing() const;
+  // U10 (gui_contracts.md §4.1): whether the active solution reports Capabilities.runouts.
+  bool supports_runouts() const;
   // Shares the Tree tab's latest estimate so Build can run its memory preflight without re-estimating.
   void note_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts, const gs::api::Estimate& est);
   bool has_cached_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts) const;
@@ -195,13 +247,56 @@ class Workspace {
   struct Tick {
     JobModel::Update job;
     bool loader_changed = false;  // loader().phase() moved (browse mode open finished / failed / asks)
+    bool loader_saved = false;    // Solution::save (Save As of an opened .isol) finished
+    bool loader_save_failed = false;
+    bool park_changed = false;    // async live-solve parking finished or failed
     bool autosaved = false;       // a crash-recovery copy was written
     bool solution_autosaved = false;
     std::optional<Prompt> prompt;  // a question to show now (kOpenLarge; the next close question)
     bool close = false;            // a Close continued after its save: the window may close now
     std::optional<Outcome> next;   // the outcome of a pending action that continued here
+    bool locks_changed = false;    // U11: locks were restored or auto-reapplied after a rebuild
+    bool reapply_offer = false;    // U11: a rebuild dropped previous locks; reapply_offer() is ready
   };
   Tick tick(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+
+  // ---- Node locking & Compare Nodes (U11 / E10 / E10b; ui_layout_plan.md §3.6).
+  const LockDoc& locks_doc() const { return locks_doc_; }
+  // Bumps whenever the engine's locks change (apply / clear): the strategy moves without a new iteration, so
+  // caches keyed by progress (runout reports) add it to their key (v02_e10_integration.md §6 item 12).
+  uint64_t locks_generation() const { return locks_generation_; }
+  std::string locks_json() const;
+  // Why Node Locking opens read-only here ("" when it can lock).
+  std::string lock_read_only_reason() const;
+  bool can_lock_nodes() const;  // live job with Capabilities::node_locking
+  gs::api::LockResult check_locks(const std::string& json);
+  gs::api::LockResult apply_locks(const std::string& json, const gs::api::NodeView* before_snapshot = nullptr);
+  // Applies the UI-thread workspace updates for a lock operation executed off-thread via JobModel::job_handle().
+  void on_locks_applied(const gs::api::LockResult& r, const std::string& applied_locks_json,
+                        const gs::api::NodeView* before_snapshot = nullptr, bool notify_job = true);
+  gs::api::Status clear_locks();
+  void on_locks_cleared(const gs::api::Status& st, bool notify_job = true);
+  // Turns isomorphism off in document options, remembers `pending_locks_json`, and triggers a rebuild.
+  Outcome rebuild_without_isomorphism(const std::string& pending_locks_json);
+
+  struct ReapplyOffer {
+    int total_locks = 0;
+    int valid_locks = 0;
+    bool use_apply_to_class = false;
+    std::vector<std::string> vanished_paths;
+    std::vector<std::string> conflict_paths;
+    std::vector<int32_t> bad_indices;
+    std::string message;
+  };
+  const std::optional<ReapplyOffer>& reapply_offer() const { return reapply_offer_; }
+  gs::api::LockResult accept_reapply_locks();
+  void discard_reapply_locks();
+
+  bool has_compare() const { return compare_before_.has_value(); }
+  const std::optional<gs::api::NodeView>& compare_before() const { return compare_before_; }
+  const std::optional<gs::api::NodeView>& compare_after() const { return compare_after_; }
+  void set_compare_after(const gs::api::NodeView& v) { compare_after_ = v; }
+  void capture_compare_after_if_matching(const gs::api::NodeView& v);
 
   // ---- Status line (gui.md §2.2): errors from commands and saves; cleared by the next success.
   const std::string& status_message() const { return status_; }
@@ -213,11 +308,15 @@ class Workspace {
  private:
   std::optional<ViewState> data_view(std::string_view id) const;  // "view.data:…" at the shown node
   bool data_view_on(std::string_view id) const;                   // data_button_on at the shown node
-  enum class Pending : uint8_t { kNone, kRebuild, kReset, kClose, kSaveSpot, kSaveSolution, kOpenLarge, kBuildMemory };
+  enum class Pending : uint8_t {
+    kNone, kRebuild, kReset, kClose, kSaveSpot, kSaveSolution, kOpenLarge, kBuildMemory, kContinueMemory
+  };
   Outcome build(bool confirmed_unsaved, bool confirmed_memory = false);
   Outcome go();
   Outcome close(bool confirmed);
-  Outcome ask_save_solution(Pending then);
+  void cleanup_parked_cache();
+  void cancel_parking();
+  Outcome ask_save_solution(Pending then, std::optional<gs::api::SaveMode> mode = std::nullopt);
   Outcome ask_save_spot(Pending then);
   Outcome continue_pending();
   Prompt rebuild_prompt() const;
@@ -240,21 +339,69 @@ class Workspace {
   SolutionLoader loader_;
   bool browse_mode_ = false;
   std::filesystem::path solution_file_;
-  Panels panels_;
+  Panels panels_;                                            // Large layout panels
+  Panels small_panels_;                                      // U8: Small layout panels (independent)
+  ActiveBrowserLayout active_layout_ = ActiveBrowserLayout::kLarge;
+  int small_main_tab_ = 0;                                   // U8: 0 = Grid, 1 = Explorer
+  int large_dock_tab_ = 0;                                   // U8: Large layout Range Explorer / Combos tab
+  int small_dock_tab_ = 0;                                   // U8: Small layout Range Explorer / Combos tab
   int zoom_ = 0;
   bool text_input_active_ = false;
   gs::api::Performance perf_;
   uint64_t built_spot_revision_ = 0;
   uint32_t shown_iteration_ = 0;
+  uint32_t shown_values_iteration_ = 0;
+  void sync_value_refresh();
+  void sync_prefetch();
   std::string status_;
   Pending pending_ = Pending::kNone;
   Pending after_save_ = Pending::kNone;  // what a save started from a prompt continues with
   SaveKind pending_save_ = SaveKind::kNone;
+  gs::api::SaveMode pending_save_mode_ = gs::api::SaveMode::kStandard;
   std::filesystem::path pending_solution_path_;  // Stop and Save: saved once the solve has stopped
   bool finished_seen_ = false;
   std::string requested_backend_;                // backend requested by the last Build (for cpu-fallback notice)
   std::string cached_est_key_;
   std::optional<gs::api::Estimate> cached_est_;
+  struct ParkTask {
+    std::mutex mu;
+    std::filesystem::path target;
+    uint64_t prev_bytes = 0;
+    bool unsaved = false;
+    std::string status_line;
+    gs::api::SaveResult result;
+    bool abandoned = false;
+    std::atomic<bool> done{false};
+  };
+  bool parked_ = false;
+  bool parking_ = false;
+  bool parked_reloaded_ = false;
+  bool parked_unsaved_ = false;
+  bool parked_is_cache_ = false;
+  uint64_t parked_bytes_ = 0;
+  std::filesystem::path parked_file_;
+  std::string parked_status_line_;
+  std::string parked_solution_id_;
+  std::shared_ptr<ParkTask> park_task_;
+  std::thread park_thread_;
+  std::filesystem::path continued_from_;
+  bool sync_spot_from_solution_ = false;
+  // U11: active locks, rebuild re-apply, and Compare Nodes snapshots.
+  LockDoc locks_doc_;
+  uint64_t locks_generation_ = 0;
+  std::string saved_locks_json_;
+  std::string pending_reapply_locks_json_;
+  bool iso_edit_pending_ = false;  // Rebuild Without Isomorphism's engine edit, undone if the build never starts
+  Outcome finish_iso_rebuild(Outcome o);
+  void undo_iso_edit();
+  std::filesystem::path pending_continue_file_;  // Continue Solving waiting for the memory prompt's answer
+  std::string pending_continue_spot_;
+  std::optional<ReapplyOffer> reapply_offer_;
+  std::optional<gs::api::NodeView> compare_before_;
+  std::optional<gs::api::NodeView> compare_after_;
+  bool capture_after_next_ = false;
+  void sync_locks_from_source(const gs::api::LockResult* hint = nullptr);
+  void resolve_lock_entry_paths(LockDoc& doc, const gs::api::LockResult* hint = nullptr) const;
 };
 
 }  // namespace gs::app

@@ -71,7 +71,16 @@ TEST(app_browser_nav_history_snapshots_and_busy) {
   CHECK(!busy.progress && !busy.dim && busy.recheck_ms < 0);
   CHECK(b.history_snapshot(1) && b.history_snapshot(1)->node().header.path == "X");
 
-  // Back shows the kept snapshot at once (before any answer), then re-queries the node.
+  // D8: Back hits NodeCache immediately when valid, and shows the kept snapshot while re-querying after invalidation.
+  const uint64_t hits_before = b.cache_hits();
+  b.back();
+  CHECK(b.snapshot() && b.snapshot()->node().header.path == "-");
+  CHECK(!b.loading());
+  CHECK_EQ(b.cache_hits(), hits_before + 1);
+  b.forward();
+  CHECK(b.snapshot()->node().header.path == "X");
+
+  b.invalidate_cache();
   const uint64_t sent = b.queries_sent();
   b.back();
   CHECK(b.snapshot() && b.snapshot()->node().header.path == "-");
@@ -149,12 +158,14 @@ TEST(app_browser_nav_vertical_browsing) {
   CHECK(settle(b, ui));
   CHECK(b.snapshot()->node().header.path == "X/B18/C/D9d/X");
   CHECK(b.notice().empty());
-  // A burst of ⌘↓ works on the requested path: each press moves one rank, only the last answer applies.
+  // A burst of ⌘↓ works on the requested path: each press moves one rank, only the last answer applies
+  // (D8d is already in NodeCache so that step is a cache hit while the remaining 3 query the engine).
   const uint64_t sent = b.queries_sent();
+  const uint64_t hits = b.cache_hits();
   for (int i = 0; i < 4; ++i) b.move_card(CardMove::kRankDown, false);
   CHECK(b.path() == "X/B18/C/D5d/X");
   CHECK(settle(b, ui));
-  CHECK_EQ(b.queries_sent(), sent + 4);
+  CHECK_EQ(b.queries_sent() + (b.cache_hits() - hits), sent + 4);
   CHECK(b.snapshot()->node().header.path == "X/B18/C/D5d/X");
   // ⌘→ / ⌘← change the suit; clubs and diamonds are interchangeable on QsJh2h, so one of 5c / 5d is
   // solved through the other (the resolved path differs from the display path).

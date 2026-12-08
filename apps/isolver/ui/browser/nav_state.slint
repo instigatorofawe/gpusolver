@@ -18,6 +18,8 @@ export global BrowserNav {
     in property <bool> dim;
     // ---- A card navigation's note ("the line does not continue under this card; stopped at X/B18/C/D9d").
     in property <string> notice;
+    // B7: longest chip label in the current line (LineView sizes its columns to fit without eliding).
+    in property <string> line-widest-label;
     // ---- Vertical browsing hint under the node field ("⌘↑↓ rank  ⌘←→ suit  of the turn 8♦").
     in property <string> card-hint;
     // ---- Typing a card at a chance node ("8" then "d"): the browser's FocusScope forwards key text here
@@ -32,8 +34,18 @@ export global BrowserNav {
     in property <[CardData]> pick-cards;
     in property <[string]> pick-descriptions;
     in property <[color]> pick-suit-colors: DataColors.suits;  // C++ sets the deck's colours
+    // U10: card-picker colouring by a runout metric (off by default).
+    in property <bool> pick-metric-available: false;
+    in property <bool> pick-show-metric: false;
+    in property <bool> pick-metric-loading: false;
+    in property <[string]> pick-metric-labels: ["Off"];
+    in-out property <int> pick-metric-index: 0;
+    in property <[color]> pick-metric-colors;
+    in property <[color]> pick-metric-text-colors;
+    in property <[string]> pick-metric-values;
     // ---- Browse mode (an opened .isol): the file's facts while it opens and the banner once open.
     in property <bool> browse;
+    in property <bool> browse-resumable;
     in property <string> browse-banner;    // "S3_QsJh2h.isol · read-only · it 370 · 0.29% pot"
     in property <string> open-title;
     in property <string> open-phase;
@@ -59,7 +71,11 @@ export global BrowserNav {
     callback pick(int /* card */);
     callback typed(string);
     callback close-pick();
+    callback pick-metric-changed(int);  // U10: Colour by dropdown index (0 = Off)
     callback edit-as-new();
+    callback continue-solving();
+    callback panel-clicked();
+    callback save-mode-selected(int);
     callback save-accepted();
     callback save-cancelled();
 }

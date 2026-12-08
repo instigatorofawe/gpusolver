@@ -1,20 +1,21 @@
-// S2 U4a: the line view's card picker (gui.md §2.5 chance boxes, §2.8): a CardPicker popover under the
+// S2 U4a, U10: the line view's card picker (gui.md §2.5 chance boxes, §2.8): a CardPicker popover under the
 // chance box that was clicked (or ⌘K, Navigate ▸ Choose Card…). Cards are drawn available, isomorphic ("~",
 // solved through their representative), dead (board and earlier deals) and current; picking one re-deals
-// that chance node and keeps the line below. Typing "8d" picks too; Escape or the close button closes it.
-import { Surface, Ink, Border, Accent, Radius, Space, Stroke, Size, Type, Body, Tone } from "../tokens/tokens.slint";
+// that chance node and keeps the line below. U10 adds the "Colour by:" metric selector (off by default).
+// Typing "8d" picks too; Escape or the close button closes it.
+import { ComboBox } from "std-widgets.slint";
+import { Surface, Ink, Border, Accent, Radius, Space, Stroke, Size, Type, Body, Caption, Tone } from "../tokens/tokens.slint";
 import { CardPicker } from "../components/card_picker.slint";
 import { BrowserNav } from "nav_state.slint";
 
-// L2: the frame is on the design tokens; the CardPicker inside is L4's component as it is.
 export component NavCardPicker inherits Rectangle {
     out property <length> picker-x: picker.absolute-position.x;
     out property <length> picker-y: picker.absolute-position.y;
     out property <length> picker-width: picker.width;
     out property <length> picker-height: picker.height;
     public function focus-picker() { picker.focus-picker(); }
-    width: 470px;
-    height: 230px;
+    width: Size.control-h * 22;
+    height: BrowserNav.pick-metric-available ? Size.control-h * 12 : Size.control-h * 10 + Space.md;
     background: Surface.raised;
     border-width: Stroke.hairline;
     border-color: Accent.base;
@@ -27,18 +28,48 @@ export component NavCardPicker inherits Rectangle {
     FocusScope {
         focus-on-click: false;
         KeyBinding { keys: @keys(Escape); activated => { BrowserNav.close-pick(); } }
-        picker := CardPicker {
-            x: Space.xs;
-            y: Space.xs;
-            width: parent.width - 2 * Space.xs;
-            height: parent.height - 2 * Space.xs;
-            cards: BrowserNav.pick-cards;
-            title: BrowserNav.pick-loading ? BrowserNav.pick-title + " (loading…)" : BrowserNav.pick-title;
-            descriptions: BrowserNav.pick-descriptions;
-            suit-colors: BrowserNav.pick-suit-colors;
-            hint: "Type a card (8d) · Escape closes";
-            picked(c) => { BrowserNav.pick(c); }
-            typed(t) => { BrowserNav.typed(t); }
+        VerticalLayout {
+            padding: Space.xs;
+            spacing: Space.xs;
+            picker := CardPicker {
+                vertical-stretch: 1;
+                cards: BrowserNav.pick-cards;
+                title: BrowserNav.pick-loading ? BrowserNav.pick-title + " (loading…)" : BrowserNav.pick-title;
+                descriptions: BrowserNav.pick-descriptions;
+                suit-colors: BrowserNav.pick-suit-colors;
+                show-metric: BrowserNav.pick-show-metric;
+                metric-colors: BrowserNav.pick-metric-colors;
+                metric-text-colors: BrowserNav.pick-metric-text-colors;
+                metric-values: BrowserNav.pick-metric-values;
+                hint: "Type a card (8d) · Escape closes";
+                picked(c) => { BrowserNav.pick(c); }
+                typed(t) => { BrowserNav.typed(t); }
+            }
+            if BrowserNav.pick-metric-available: HorizontalLayout {
+                padding-left: Space.sm;
+                padding-right: Space.sm;
+                spacing: Space.sm;
+                height: Size.control-h + Space.xxs;
+                Caption {
+                    text: "Colour by:";
+                    tone: Tone.primary;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    height: Size.control-h;
+                    min-width: Size.control-h * 9;
+                    model: BrowserNav.pick-metric-labels;
+                    current-index <=> BrowserNav.pick-metric-index;
+                    selected => { BrowserNav.pick-metric-changed(self.current-index); }
+                }
+                if BrowserNav.pick-metric-loading: Caption {
+                    text: "Loading…";
+                    tone: Tone.link;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
         }
     }
     Rectangle {

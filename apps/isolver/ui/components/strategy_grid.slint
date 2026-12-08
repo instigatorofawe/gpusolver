@@ -21,7 +21,7 @@
 // is gs::app::GridInteraction's.
 import { GridCellData, GridBandData } from "../types.slint";
 import {
-    ThemeState, Ink, Accent, GridColors, Surface, Type, Space, Stroke, Size, Body, Tone
+    ThemeState, Ink, Accent, Status, GridColors, Surface, Type, Space, Radius, Stroke, Size, Body, Tone
 } from "../tokens/tokens.slint";
 
 export component StrategyGrid inherits Rectangle {
@@ -41,6 +41,9 @@ export component StrategyGrid inherits Rectangle {
     in property <bool> show-focus: false;     // draw the focus ring without keyboard focus (gallery)
     // S2 (U4b) addition.
     in property <[int]> outlined-cells;      // Show Folded Hands: classes folded earlier on the line (thin outline)
+    // U11 additions.
+    in property <[int]> locked-cells;        // Node locking: locked classes (dashed border + padlock badge)
+    in property <[int]> unlocked-cells;      // Node locking: highlight unlocked classes (subtle outline)
     // L2 additions.
     in property <int> columns: 0;            // cells per row (GridModel::columns); 0 = a square of the cells
     out property <bool> numbers-shown: numbers-fit;  // the cells are wide enough for the numbers (gate)
@@ -120,23 +123,34 @@ export component StrategyGrid inherits Rectangle {
         accessible-item-index: i;
         accessible-item-count: cells.length;
         accessible-action-default => { root.cell-clicked(i); }
-        // The coloured part (bottom-aligned, the fill height): a value view's heat colour or the range-only
-        // colour of the seat not to act. In the strategy views the bands cover it.
-        // A plain child, not an `if`: no sub-repeater per cell (gui_contracts.md §3.1 rule 1).
+        // The coloured part (generalized fill rect & opacity; falls back to bottom-aligned range-height
+        // when custom-fill is false). A plain child, not an `if`: no sub-repeater per cell (gui_contracts.md §3.1 rule 1).
         Rectangle {
             visible: cell.state == 0;
-            y: parent.height * (1 - cell.fill);
+            x: parent.width * (cell.custom-fill ? cell.fill-x : 0);
+            y: parent.height * (cell.custom-fill ? cell.fill-y : (1 - cell.fill));
+            width: parent.width * (cell.custom-fill ? cell.fill-w : 1);
             height: parent.height * cell.fill;
+            opacity: cell.custom-fill ? cell.fill-alpha : 1;
             background: cell.background;
         }
     }
 
-    // Layer 2: action bands, bottom-aligned, height = the cell's fill fraction.
+    // Layer 2: action bands (and Strategy+React vertical sub-bands), positioned inside each cell's fill rect.
     for band in bands: Rectangle {
-        x: Math.mod(band.cell, cols) * (cw + gap) + band.x0 * cw;
-        y: Math.floor(band.cell / cols) * (ch + gap) + ch * (1 - cells[band.cell].fill);
-        width: (band.x1 - band.x0) * cw;
-        height: ch * cells[band.cell].fill;
+        private property <GridCellData> c: cells[band.cell];
+        private property <float> fx: c.custom-fill ? c.fill-x : 0;
+        private property <float> fy: c.custom-fill ? c.fill-y : (1 - c.fill);
+        private property <float> fw: c.custom-fill ? c.fill-w : 1;
+        private property <float> fh: c.fill;
+        private property <float> fa: c.custom-fill ? c.fill-alpha : 1;
+        private property <float> by0: band.y1 > band.y0 ? band.y0 : 0;
+        private property <float> by1: band.y1 > band.y0 ? band.y1 : 1;
+        x: Math.mod(band.cell, cols) * (cw + gap) + (fx + band.x0 * fw) * cw;
+        y: Math.floor(band.cell / cols) * (ch + gap) + (fy + by0 * fh) * ch;
+        width: (band.x1 - band.x0) * fw * cw;
+        height: (by1 - by0) * fh * ch;
+        opacity: fa;
         background: band.color;
     }
 
@@ -160,6 +174,12 @@ export component StrategyGrid inherits Rectangle {
     // Layer 3: labels, the per-action numbers and the value overlay (each only where it fits).
     if show-labels: Rectangle {
         for cell[i] in cells: Rectangle {
+            private property <bool> label-uncovered:
+                (cell.custom-fill && (cell.fill-y > 0.20 || cell.fill-x > 0.12 || cell.fill-w < 0.25 || cell.fill-alpha < 0.35))
+                || (!cell.custom-fill && (1 - cell.fill > 0.25));
+            private property <bool> corner-uncovered:
+                (cell.custom-fill && (cell.fill-x + cell.fill-w < 0.85 || cell.fill-y + cell.fill < 0.75 || cell.fill-alpha < 0.35))
+                || (!cell.custom-fill && cell.fill < 0.25);
             x: Math.mod(i, cols) * (cw + gap);
             y: Math.floor(i / cols) * (ch + gap);
             width: cw;
@@ -170,7 +190,8 @@ export component StrategyGrid inherits Rectangle {
                 text: cell.label;
                 font-size: label-size;
                 font-weight: Type.regular;
-                color: cell.state == 0 ? cell.text-color : cell.state == 2 ? GridColors.blocked-ink : GridColors.ink;
+                color: cell.state == 0 ? (label-uncovered ? Ink.primary : cell.text-color)
+                     : cell.state == 2 ? GridColors.blocked-ink : GridColors.ink;
             }
             if numbers-fit && cell.state == 0 && cell.numbers != "": Text {
                 x: Stroke.thick + Stroke.hairline;
@@ -180,7 +201,7 @@ export component StrategyGrid inherits Rectangle {
                 text: cell.numbers;
                 font-size: num-size;
                 font-weight: Type.regular;
-                color: cell.text-color;
+                color: label-uncovered ? Ink.primary : cell.text-color;
                 overflow: clip;
             }
             if cell.corner != "" && cw >= Space.s8 - Stroke.thick: Text {
@@ -189,12 +210,14 @@ export component StrategyGrid inherits Rectangle {
                 text: cell.corner;
                 font-size: number-size;
                 font-weight: Type.regular;
-                color: cell.state == 0 ? cell.text-color : cell.state == 2 ? GridColors.blocked-ink : GridColors.ink;
+                color: cell.state == 0 ? (corner-uncovered ? Ink.primary : cell.text-color)
+                     : cell.state == 2 ? GridColors.blocked-ink : GridColors.ink;
             }
         }
     }
 
-    // Outlines: folded hands, selection, keyboard focus, pin, hover (C6 §5 states), in that order from the bottom.
+    // Outlines: folded hands, unlocked highlight, locked state (U11), selection, keyboard focus, pin, hover
+    // (C6 §5 states), in that order from the bottom.
     for f in outlined-cells: Rectangle {
         x: Math.mod(f, cols) * (cw + gap) + Stroke.hairline;
         y: Math.floor(f / cols) * (ch + gap) + Stroke.hairline;
@@ -202,6 +225,50 @@ export component StrategyGrid inherits Rectangle {
         height: ch - 2 * Stroke.hairline;
         border-width: Stroke.hairline;
         border-color: GridColors.folded;
+    }
+    for u in unlocked-cells: Rectangle {
+        x: Math.mod(u, cols) * (cw + gap) + Stroke.hairline;
+        y: Math.floor(u / cols) * (ch + gap) + Stroke.hairline;
+        width: cw - 2 * Stroke.hairline;
+        height: ch - 2 * Stroke.hairline;
+        border-width: Stroke.hairline;
+        border-color: Accent.selection;
+    }
+    for l in locked-cells: Rectangle {
+        x: Math.mod(l, cols) * (cw + gap);
+        y: Math.floor(l / cols) * (ch + gap);
+        width: cw;
+        height: ch;
+        // Dashed border along the cell perimeter (C6 §5 locked state).
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 20;
+            viewbox-height: 20;
+            commands: "M 1 1 L 5 1 M 8 1 L 12 1 M 15 1 L 19 1 M 19 1 L 19 5 M 19 8 L 19 12 M 19 15 L 19 19 M 19 19 L 15 19 M 12 19 L 8 19 M 5 19 L 1 19 M 1 19 L 1 15 M 1 12 L 1 8 M 1 5 L 1 1";
+            stroke: Status.warning;
+            stroke-width: Stroke.thick;
+        }
+        // Crisp vector padlock badge in the bottom-right corner when the cell is large enough
+        // (avoids colliding with the top-left 3-character hand label on narrow cells).
+        if cw >= Space.s5 && ch >= Space.s5: Rectangle {
+            x: parent.width - self.width - Stroke.thick;
+            y: parent.height - self.height - Stroke.thick;
+            width: Math.min(Size.icon - Space.xs, cw * 0.34);
+            height: self.width;
+            border-radius: Radius.chip;
+            background: Surface.raised;
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: "M 5 7 L 5 5.5 C 5 3.6 6.3 2.5 8 2.5 C 9.7 2.5 11 3.6 11 5.5 L 11 7 M 3.5 7 L 12.5 7 L 12.5 13.5 L 3.5 13.5 Z";
+                stroke: Status.warning;
+                stroke-width: Stroke.thick;
+                fill: Status.warning;
+            }
+        }
     }
     for s in selected-cells: Rectangle {
         x: Math.mod(s, cols) * (cw + gap) + Stroke.hairline;

@@ -6,7 +6,7 @@
 // the column of its chance node; typing a card at a chance node and the browse-mode panel and banner of an
 // opened .isol are U4a's. The bare keys (1-9, Backspace, Escape, Space) live in this tab's FocusScope
 // (gui_contracts.md §3.1 rule 3). On the design tokens (ux_tokens.md).
-import { Surface, Space, Body, Tone } from "tokens/tokens.slint";
+import { Surface, Space, Size, Body, Tone } from "tokens/tokens.slint";
 import { LineBoxData } from "components/line_view.slint";
 // ---- S2 U4a
 import { BrowserNav } from "browser/nav_state.slint";
@@ -15,6 +15,8 @@ import { NavCardPicker } from "browser/nav_card_picker.slint";
 import { OpenSolutionPanel, BrowseBanner } from "files/solution_panels.slint";
 // ---- end U4a
 import { BrowserViews } from "browser/views.slint";  // S2 U4b, L2: the content under the top row
+import { ViewsBridge } from "browser/views_state.slint";
+import { RunoutStrip } from "browser/runout_strip.slint";  // U10: View ▸ Runout Strip
 import { PreflopState } from "preflop/preflop_state.slint";        // MC7
 import { SpotSelector, SpotList } from "preflop/spot_selector.slint";
 
@@ -54,6 +56,8 @@ export component BrowserTab inherits Rectangle {
     out property <length> nav-picker-y: picker-slot.picker-y;
     out property <length> nav-picker-width: picker-slot.picker-width;
     out property <length> nav-picker-height: picker-slot.picker-height;
+    out property <length> browse-continue-x: banner.continue-x;
+    out property <length> browse-continue-y: banner.continue-y;
     out property <length> browse-edit-x: banner.edit-x;
     out property <length> browse-edit-y: banner.edit-y;
     out property <bool> browse-banner-visible: banner.visible;
@@ -116,6 +120,15 @@ export component BrowserTab inherits Rectangle {
                 return-focus => { keys.focus(); }
             }
             // ---- end U4a
+            // U10: optional compact Runout Strip (View ▸ Runout Strip, off by default). Always instantiated
+            // with height 0 when hidden (matching BrowseBanner above) so toggling it never perturbs
+            // VerticalLayout's stretch calculation.
+            RunoutStrip {
+                vertical-stretch: 0;
+                visible: has-source && ViewsBridge.show-runout-strip;
+                height: self.visible ? Size.control-h * 2 + Space.md : 0px;
+                open-runouts => { root.command("analysis.runouts"); }
+            }
             // S2 U4b, L2: the three columns under the top row (ui/browser/views.slint, fed through its
             // ViewsBridge global by apps/isolver/browser_views.cpp).
             Rectangle {

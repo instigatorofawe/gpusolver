@@ -4,11 +4,14 @@
 
 #include "app/cards.hpp"
 #include "app/commands.hpp"
+#include "app/features.hpp"
 #include "app/grid_model.hpp"
 #include "app/palette.hpp"
 #include "app/pk_cards.hpp"
 #include "app/hand_math.hpp"
 #include "app/node_export.hpp"
+#include "app/node_lock.hpp"
+#include "app/runouts_model.hpp"
 
 namespace isolver {
 
@@ -28,6 +31,7 @@ ViewOptionData option_data(const gs::app::ViewOption& o) {
   ViewOptionData d{};
   d.id = str(o.id);
   d.title = str(o.title);
+  d.short_title = str(gs::app::compact_data_label(o.title));
   d.shortcut = str(o.shortcut);
   d.tip = str(o.tip);
   d.enabled = o.enabled;
@@ -53,6 +57,8 @@ GridBandData band_data(const gs::app::GridBand& b) {
   d.x0 = b.x0;
   d.x1 = b.x1;
   d.color = pk::color(b.color);
+  d.y0 = b.y0;
+  d.y1 = b.y1;
   return d;
 }
 
@@ -100,6 +106,9 @@ BrowserViews::BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host 
       tile_fits_(std::make_shared<slint::VectorModel<int>>(
           std::vector<int>(size_t(views_slot::kTileProbes * views_slot::kTileLineProbes), -1))),
       outlined_(vec<int>()),
+      outlined2_(vec<int>()),
+      locked_(vec<int>()),
+      locked2_(vec<int>()),
       graph_series_(vec<GraphSeriesData>()),
       graph_legend_(vec<GraphLegendData>()),
       graph_x_(vec<GraphTickData>()),
@@ -107,9 +116,13 @@ BrowserViews::BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host 
       graph_seats_(vec<GraphSeatData>()),
       explorer_rows_(vec<ExplorerRowData>()),
       explorer_seats_(vec<slint::SharedString>()),
-      suit_on_(vec<int>()) {}
+      compare_actions_(vec<slint::SharedString>()),
+      suit_on_(vec<int>()),
+      combo_box_rows_(vec<FreqBoxRowData>()),
+      combo_box_mix_(vec<GridBandData>()) {}
 
 BrowserViews::~BrowserViews() {
+  alive_.reset();
   const ViewsBridge& b = bridge();
   b.on_command([](slint::SharedString) {});
   b.on_cell_hovered([](int) {});
@@ -133,12 +146,233 @@ BrowserViews::~BrowserViews() {
   b.on_customize_accepted([](slint::SharedString) {});
   b.on_customize_edited([](slint::SharedString) {});
   b.on_customize_cancelled([] {});
+  b.on_grid2_cell_hovered([](int) {});
+  b.on_grid2_cell_clicked([](int) {});
+  b.on_grid2_cell_toggled([](int) {});
+  b.on_grid2_cell_activated([](int) {});
+  b.on_grid2_focus_moved([](int) {});
+  b.on_grid2_context_cell([](int) {});
+  b.on_small_tab_clicked([](int) {});
+  b.on_splitter_drag_start([](slint::SharedString) {});
+  b.on_splitter_dragged([](slint::SharedString, float, float) {});
+  b.on_splitter_drag_end([](slint::SharedString) {});
+  b.on_splitter_reset([](slint::SharedString) {});
+  b.on_compare_changed([](int, int) {});
+  b.on_compare_swapped([] {});
+  b.on_size_grouping_changed([](int) {});
 }
 
 const ViewsBridge& BrowserViews::bridge() const { return window_->global<ViewsBridge>(); }
 
 const gs::app::BrowserSnapshot* BrowserViews::snapshot() const {
   return ws_ ? ws_->browser().snapshot() : nullptr;
+}
+
+const GridModel& BrowserViews::grid_model_for(int grid_index) const {
+  static const GridModel kEmpty;
+  const auto* s = snapshot();
+  if (!s) return kEmpty;
+  if (ws_ && ws_->browser().view().is_double_grid() && s->seat_grids.size() >= 2) {
+    const int idx = std::clamp(grid_index, 0, int(s->seat_grids.size()) - 1);
+    return s->seat_grids[size_t(idx)];
+  }
+  return s->grid;
+}
+
+const GridModel& BrowserViews::active_grid_model() const { return grid_model_for(active_grid_); }
+
+int BrowserViews::seat_for_grid(int grid_index) const {
+  const auto* s = snapshot();
+  if (!s) return 0;
+  const GridModel& g = grid_model_for(grid_index);
+  if (g.seat >= 0) return g.seat;
+  return s->node().header.actor >= 0 ? s->node().header.actor : 0;
+}
+
+int BrowserViews::active_seat() const { return seat_for_grid(active_grid_); }
+
+bool BrowserViews::explorer_panels_visible() const {
+  if (!ws_) return false;
+  return ws_->active_layout() != gs::app::ActiveBrowserLayout::kSmall || ws_->small_main_tab() != 0;
+}
+
+void BrowserViews::switch_active_grid(int target, bool reset_interaction) {
+  if (target == active_grid_) return;
+  active_grid_ = target;
+  if (reset_interaction) {
+    interaction_.pinned = -1;
+    interaction_.focused = -1;
+    interaction_.selection.clear();
+  }
+  bridge().set_active_grid(active_grid_);
+  apply_graph_readout();
+}
+
+void BrowserViews::on_grid_hovered(int grid_index, int cell) {
+  if (!ws_ || !host_.settings().data.refresh_on_hover) return;
+  const bool dbl = ws_->browser().view().is_double_grid();
+  const int target = dbl ? grid_index : 0;
+  const bool switched = (cell >= 0 && target != active_grid_ && interaction_.pinned < 0 && !interaction_.frozen);
+  if (switched) switch_active_grid(target, false);
+  if (interaction_.hover(cell) || switched) apply_combo();
+}
+
+void BrowserViews::on_grid_context(int grid_index, int cell) {
+  const bool dbl = ws_ && ws_->browser().view().is_double_grid();
+  const int target = dbl ? grid_index : 0;
+  if (cell == context_cell_ && target == context_grid_) return;
+  context_grid_ = target;
+  context_cell_ = cell;
+  apply_menus();
+}
+
+void BrowserViews::on_grid_clicked(int grid_index, int cell, bool toggle) {
+  host_.emit(std::string(toggle ? "cell-toggled:" : "cell-clicked:") + std::to_string(cell));
+  const bool dbl = ws_ && ws_->browser().view().is_double_grid();
+  const int target = dbl ? grid_index : 0;
+  switch_active_grid(target, true);
+  interaction_.click(cell, toggle);
+  apply_grid();
+  apply_combo();
+}
+
+void BrowserViews::on_grid_activated(int grid_index, int cell) {
+  host_.emit("cell-activated:" + std::to_string(cell));
+  const bool dbl = ws_ && ws_->browser().view().is_double_grid();
+  const int target = dbl ? grid_index : 0;
+  switch_active_grid(target, true);
+  interaction_.activate(cell);
+  apply_grid();
+  apply_combo();
+}
+
+void BrowserViews::on_grid_focus_moved(int grid_index, int cell) {
+  const bool dbl = ws_ && ws_->browser().view().is_double_grid();
+  const int target = dbl ? grid_index : 0;
+  const bool switched = target != active_grid_;
+  switch_active_grid(target, true);
+  interaction_.focused = cell;
+  if (switched) apply_grid();
+  apply_combo();
+}
+
+void BrowserViews::on_splitter_start(std::string_view id) {
+  // Every window saves all eight fractions: start from the stored ones so a drag here keeps what another
+  // window changed meanwhile (else its stale copy would undo that).
+  if (host_.load_splits) {
+    splits_ = host_.load_splits();
+    apply_splits();
+  }
+  const bool dbl = ws_ && ws_->browser().view().is_double_grid();
+  if (id == "large.split1")
+    drag_start_ = dbl ? splits_.large_double_split1 : splits_.large_split1;
+  else if (id == "large.split2")
+    drag_start_ = dbl ? splits_.large_double_split2 : splits_.large_split2;
+  else if (id == "large.mid_v")
+    drag_start_ = splits_.large_mid_vsplit;
+  else if (id == "small.grid")
+    drag_start_ = dbl ? splits_.small_double_grid_split : splits_.small_grid_split;
+  else if (id == "small.explorer")
+    drag_start_ = splits_.small_explorer_split;
+}
+
+void BrowserViews::on_splitter_dragged(std::string_view id, float delta, float total) {
+  if (!ws_ || total <= 1.0f) return;
+  const bool dbl = ws_->browser().view().is_double_grid();
+  const double df = double(delta) / double(total);
+  if (id == "large.split1") {
+    double& s1 = dbl ? splits_.large_double_split1 : splits_.large_split1;
+    const double s2 = dbl ? splits_.large_double_split2 : splits_.large_split2;
+    s1 = gs::app::drag_large_split1(drag_start_, s2, df, dbl);
+  } else if (id == "large.split2") {
+    const double s1 = dbl ? splits_.large_double_split1 : splits_.large_split1;
+    double& s2 = dbl ? splits_.large_double_split2 : splits_.large_split2;
+    s2 = gs::app::drag_large_split2(s1, drag_start_, df, dbl);
+  } else if (id == "large.mid_v") {
+    splits_.large_mid_vsplit = gs::app::clamp_mid_vsplit(drag_start_ + df);
+  } else if (id == "small.grid") {
+    double& sg = dbl ? splits_.small_double_grid_split : splits_.small_grid_split;
+    sg = gs::app::clamp_small_grid_split(drag_start_ + df, dbl);
+  } else if (id == "small.explorer") {
+    splits_.small_explorer_split = gs::app::clamp_small_explorer_split(drag_start_ + df);
+  } else {
+    return;
+  }
+  apply_splits();
+  if (host_.save_splits) host_.save_splits(splits_, false);
+}
+
+void BrowserViews::bump_probes() {
+  bridge().set_probe_epoch(++probe_epoch_);
+  std::weak_ptr<bool> alive = alive_;
+  slint::Timer::single_shot(std::chrono::milliseconds(16), [this, alive] {
+    if (!alive.expired() && ws_) bridge().set_probe_epoch(++probe_epoch_);
+  });
+}
+
+void BrowserViews::on_splitter_end(std::string_view id) {
+  host_.emit("splitter-drag:" + std::string(id));
+  if (host_.save_splits) host_.save_splits(splits_, true);
+  bump_probes();
+}
+
+void BrowserViews::on_splitter_reset(std::string_view id) {
+  if (host_.load_splits) splits_ = host_.load_splits();  // as on_splitter_start
+  const bool dbl = ws_ && ws_->browser().view().is_double_grid();
+  const gs::app::BrowserSplits def{};
+  if (id == "large.split1") {
+    if (dbl)
+      splits_.large_double_split1 = def.large_double_split1;
+    else
+      splits_.large_split1 = def.large_split1;
+  } else if (id == "large.split2") {
+    if (dbl)
+      splits_.large_double_split2 = def.large_double_split2;
+    else
+      splits_.large_split2 = def.large_split2;
+  } else if (id == "large.mid_v") {
+    splits_.large_mid_vsplit = def.large_mid_vsplit;
+  } else if (id == "small.grid") {
+    if (dbl)
+      splits_.small_double_grid_split = def.small_double_grid_split;
+    else
+      splits_.small_grid_split = def.small_grid_split;
+  } else if (id == "small.explorer") {
+    splits_.small_explorer_split = def.small_explorer_split;
+  } else {
+    return;
+  }
+  if (dbl)
+    gs::app::clamp_large_splits(splits_.large_double_split1, splits_.large_double_split2, true);
+  else
+    gs::app::clamp_large_splits(splits_.large_split1, splits_.large_split2, false);
+  apply_splits();
+  if (host_.save_splits) host_.save_splits(splits_, true);
+  host_.emit("splitter-reset:" + std::string(id));
+  bump_probes();
+}
+
+void BrowserViews::apply_splits() {
+  const ViewsBridge& b = bridge();
+  const bool dbl = ws_ && ws_->browser().view().is_double_grid();
+  b.set_large_split1(float(dbl ? splits_.large_double_split1 : splits_.large_split1));
+  b.set_large_split2(float(dbl ? splits_.large_double_split2 : splits_.large_split2));
+  b.set_large_mid_vsplit(float(splits_.large_mid_vsplit));
+  b.set_small_grid_split(float(dbl ? splits_.small_double_grid_split : splits_.small_grid_split));
+  b.set_small_explorer_split(float(splits_.small_explorer_split));
+}
+
+void BrowserViews::apply_layout(gs::app::ActiveBrowserLayout layout) {
+  if (!ws_) return;
+  const ViewsBridge& b = bridge();
+  b.set_small_layout(layout == gs::app::ActiveBrowserLayout::kSmall);
+  b.set_small_tab(ws_->small_main_tab());
+  dock_tab_ = ws_->dock_tab_for(layout);
+  b.set_dock_tab(dock_tab_);
+  apply_splits();
+  apply_state();
+  apply_panels();
+  bump_probes();
 }
 
 void BrowserViews::bind(gs::app::Workspace* ws) {
@@ -149,12 +383,20 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.set_grid_descriptions(grid_.descriptions);
   b.set_grid_selected(grid_.selected);
   b.set_grid_outlined(outlined_);
+  b.set_grid_locked(locked_);
+  b.set_grid2_cells(grid2_.cells);
+  b.set_grid2_bands(grid2_.bands);
+  b.set_grid2_descriptions(grid2_.descriptions);
+  b.set_grid2_selected(grid2_.selected);
+  b.set_grid2_outlined(outlined2_);
+  b.set_grid2_locked(locked2_);
   b.set_actions(summary_.actions);
   b.set_mix_bands(summary_.mix);
   b.set_chip_selected(summary_.selected);
   b.set_chip_states(summary_.chip_states);
   b.set_chip_descriptions(summary_.descriptions);
   b.set_heat_stops(heat_.stops);
+  b.set_grid2_heat_stops(heat2_.stops);
   b.set_combo_rows(combo_.rows);
   b.set_combo_columns(combo_.columns);
   b.set_combo_statuses(combo_.statuses);
@@ -184,7 +426,10 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.set_graph_seats(graph_seats_);
   b.set_explorer_rows(explorer_rows_);
   b.set_explorer_seats(explorer_seats_);
+  b.set_compare_actions(compare_actions_);
   b.set_suit_on(suit_on_);
+  b.set_combo_box_rows(combo_box_rows_);
+  b.set_combo_box_mix(combo_box_mix_);
   b.set_filter_help(str(gs::app::filter_syntax_help()));
   b.set_node_id_tip(str(with_shortcut("nav.go_to_node", "Click to type a node id") +
                         "; right-click to copy it in either form or as a link"));
@@ -194,12 +439,20 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
       tabs.push_back(DockTabData{str(t.title), t.enabled, str(t.tip)});
     dock_tabs_->set_vector(tabs);
     b.set_dock_tabs(dock_tabs_);
+    if (ws_) dock_tab_ = ws_->dock_tab_for(ws_->active_layout());
     b.set_dock_tab(dock_tab_);
+  }
+  splits_ = host_.load_splits ? host_.load_splits() : gs::app::BrowserSplits{};
+  apply_splits();
+  if (ws_) {
+    b.set_small_layout(ws_->active_layout() == gs::app::ActiveBrowserLayout::kSmall);
+    b.set_small_tab(ws_->small_main_tab());
   }
   b.set_probes(probes_);
   b.set_tile_fits(tile_fits_);
+  b.set_show_runout_boxes(gs::app::feature_available(gs::app::Feature::kRunouts));
   b.set_probes_on(g_views_probes);
-  b.set_probe_epoch(++probe_epoch_);
+  bump_probes();
 
   b.on_command([this](slint::SharedString id) {
     if (host_.command) host_.command(std::string_view(id));
@@ -234,48 +487,105 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
     bridge().set_customize_open(false);
   });
   // Grid interaction (gui_s1_components.md §4.2 item 1): GridInteraction is the state; the grid reports.
-  b.on_cell_hovered([this](int c) {
-    if (!ws_ || !host_.settings().data.refresh_on_hover) return;
-    if (interaction_.hover(c)) apply_combo();
+  b.on_cell_hovered([this](int c) { on_grid_hovered(0, c); });
+  b.on_context_cell([this](int c) { on_grid_context(0, c); });
+  b.on_cell_clicked([this](int c) { on_grid_clicked(0, c, false); });
+  b.on_cell_toggled([this](int c) { on_grid_clicked(0, c, true); });
+  b.on_cell_activated([this](int c) { on_grid_activated(0, c); });
+  b.on_focus_moved([this](int c) { on_grid_focus_moved(0, c); });
+  b.on_grid2_cell_hovered([this](int c) { on_grid_hovered(1, c); });
+  b.on_grid2_context_cell([this](int c) { on_grid_context(1, c); });
+  b.on_grid2_cell_clicked([this](int c) { on_grid_clicked(1, c, false); });
+  b.on_grid2_cell_toggled([this](int c) { on_grid_clicked(1, c, true); });
+  b.on_grid2_cell_activated([this](int c) { on_grid_activated(1, c); });
+  b.on_grid2_focus_moved([this](int c) { on_grid_focus_moved(1, c); });
+  b.on_small_tab_clicked([this](int i) {
+    if (!ws_) return;
+    const int tab = i == 1 ? 1 : 0;
+    host_.emit("small-tab:" + std::to_string(tab));
+    ws_->set_small_main_tab(tab);
+    bridge().set_small_tab(tab);
+    update_extra_fields();
+    apply_panels();
+    bump_probes();
   });
-  b.on_context_cell([this](int c) {
-    if (c == context_cell_) return;
-    context_cell_ = c;
-    apply_menus();
+  b.on_splitter_drag_start([this](slint::SharedString id) { on_splitter_start(std::string_view(id)); });
+  b.on_splitter_dragged([this](slint::SharedString id, float delta, float total) {
+    on_splitter_dragged(std::string_view(id), delta, total);
   });
-  b.on_cell_clicked([this](int c) {
-    host_.emit("cell-clicked:" + std::to_string(c));
-    interaction_.click(c, false);
-    apply_grid();
-    apply_combo();
-  });
-  b.on_cell_toggled([this](int c) {
-    host_.emit("cell-toggled:" + std::to_string(c));
-    interaction_.click(c, true);
-    apply_grid();
-    apply_combo();
-  });
-  b.on_cell_activated([this](int c) {
-    host_.emit("cell-activated:" + std::to_string(c));
-    interaction_.activate(c);
-    apply_grid();
-    apply_combo();
-  });
-  b.on_focus_moved([this](int c) {
-    interaction_.focused = c;
-    apply_combo();
-  });
+  b.on_splitter_drag_end([this](slint::SharedString id) { on_splitter_end(std::string_view(id)); });
+  b.on_splitter_reset([this](slint::SharedString id) { on_splitter_reset(std::string_view(id)); });
   b.on_freeze_changed([this](bool f) {
     host_.emit(std::string("freeze:") + (f ? "on" : "off"));
     interaction_.frozen = f;
     bridge().set_combo_frozen(f);
   });
   b.on_cell_menu([this](slint::SharedString id) { cell_menu(std::string_view(id)); });
-  // Action filter (cut-list item 1).
+  // Action filter (cut-list item 1 + U15 grouped action boxes).
   b.on_action_clicked([this](int a, bool add) {
     host_.emit("action-clicked:" + std::to_string(a) + (add ? "+" : ""));
-    filter_ = gs::app::toggled(filter_, a, add);
+    std::vector<int> group{a};
+    if (const auto* s = snapshot()) {
+      for (const auto& chip : s->grid.actions) {
+        if (chip.action == a && !chip.group_actions.empty()) {
+          group = chip.group_actions;
+          break;
+        }
+      }
+    }
+    if (group.size() <= 1) {
+      filter_ = gs::app::toggled(filter_, a, add);
+    } else {
+      bool all_in = true;
+      for (const int ga : group)
+        if (std::find(filter_.begin(), filter_.end(), ga) == filter_.end()) all_in = false;
+      if (!add) {
+        filter_ = all_in && filter_.size() == group.size() ? gs::app::ActionFilter{} : group;
+      } else if (all_in) {
+        for (const int ga : group) filter_ = gs::app::toggled(filter_, ga, true);
+      } else {
+        for (const int ga : group)
+          if (std::find(filter_.begin(), filter_.end(), ga) == filter_.end())
+            filter_ = gs::app::toggled(filter_, ga, true);
+      }
+    }
     apply_grid();
+  });
+  b.on_compare_changed([this](int ai, int bi) {
+    if (!ws_ || ai < 0 || bi < 0 || size_t(ai) >= compare_order_.size() || size_t(bi) >= compare_order_.size()) return;
+    int ea = compare_order_[size_t(ai)];
+    int eb = compare_order_[size_t(bi)];
+    if (ea == eb) {
+      // Swap the existing distinct pair when the user picks the other dropdown's action.
+      const auto* s = snapshot();
+      if (s && s->grid.compare_a >= 0 && s->grid.compare_b >= 0 && s->grid.compare_a != s->grid.compare_b) {
+        ea = s->grid.compare_b;
+        eb = s->grid.compare_a;
+      } else {
+        for (const int cand : compare_order_) {
+          if (cand != ea) {
+            eb = cand;
+            break;
+          }
+        }
+      }
+    }
+    host_.emit("compare-changed:" + std::to_string(ea) + ":" + std::to_string(eb));
+    ws_->browser().set_compare_actions(ea, eb);
+    apply_state();
+  });
+  b.on_compare_swapped([this] {
+    if (!ws_) return;
+    const auto* s = snapshot();
+    if (!s || s->grid.compare_a < 0 || s->grid.compare_b < 0) return;
+    host_.emit("compare-swapped");
+    ws_->browser().set_compare_actions(s->grid.compare_b, s->grid.compare_a);
+  });
+  b.on_size_grouping_changed([this](int gi) {
+    if (!ws_) return;
+    const auto g = gs::app::SizeGrouping(std::clamp(gi, 0, 2));
+    host_.emit("size-grouping:" + std::string(gs::app::size_grouping_name(g)));
+    ws_->browser().set_size_grouping(g);
   });
   b.on_filter_cleared([this] {
     host_.emit("filter-cleared");
@@ -300,6 +610,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
     const auto tabs = gs::app::dock_tabs();
     if (i < 0 || size_t(i) >= tabs.size() || !tabs[size_t(i)].enabled) return;
     dock_tab_ = i;
+    if (ws_) ws_->set_dock_tab_for(ws_->active_layout(), i);
     bridge().set_dock_tab(i);
     update_extra_fields();
     apply_panels();
@@ -321,11 +632,64 @@ void BrowserViews::apply_state() {
   const ViewsBridge& b = bridge();
   const gs::app::BrowserModel& bm = ws_->browser();
   const auto& p = ws_->panels();
+  const bool prev_node = b.get_show_node();
+  const bool prev_combo = b.get_show_combo();
+  const bool prev_dock = b.get_show_dock();
+  const bool prev_dbl = b.get_double_grid();
+  const bool dbl = bm.view().is_double_grid();
   b.set_has_source(bm.source() != nullptr);
   b.set_show_node(p.node);
   b.set_show_combo(p.combo);
   b.set_show_dock(p.dock);
-  b.set_show_heat(gs::app::shows_heat_map(bm.view().mode));
+  b.set_show_line_freq(gs::app::feature_available(gs::app::Feature::kLineFreqOverlay) &&
+                       bm.view().line_freq_overlay && bm.source() != nullptr);
+  b.set_show_runout_strip(gs::app::feature_available(gs::app::Feature::kRunouts) &&
+                          bm.view().runout_strip && ws_->supports_runouts());
+  b.set_double_grid(dbl);
+  if (!dbl) {
+    context_grid_ = 0;
+    if (active_grid_ != 0) {
+      active_grid_ = 0;
+      b.set_active_grid(0);
+    }
+  }
+  apply_splits();
+  if (!dbl) {
+    b.set_show_heat(gs::app::shows_heat_map(bm.view().mode));
+    b.set_grid2_show_heat(false);
+  }
+  b.set_size_grouping(int(bm.view().size_grouping));
+  // U15: Compare view action A/B selector.
+  const auto* s = snapshot();
+  const bool show_cmp = bm.view().mode == gs::app::ViewMode::kCompareEv && s &&
+                        s->node().header.actions.size() >= 2 && (dbl ? s->node().header.actor >= 0 : s->grid.actor_shown);
+  b.set_show_compare(show_cmp);
+  if (show_cmp) {
+    const auto& acts = s->node().header.actions;
+    compare_order_ = gs::app::band_permutation(acts, bm.appearance().band_order);
+    std::vector<slint::SharedString> labels;
+    labels.reserve(compare_order_.size());
+    int ia = 0, ib = std::min<int>(1, int(compare_order_.size()) - 1);
+    int ca = s->grid.compare_a, cb = s->grid.compare_b;
+    if (dbl && s->seat_grids.size() >= 2) {
+      for (const auto& sg : s->seat_grids) {
+        if (sg.actor_shown && sg.compare_a >= 0 && sg.compare_b >= 0) {
+          ca = sg.compare_a;
+          cb = sg.compare_b;
+          break;
+        }
+      }
+    }
+    for (size_t i = 0; i < compare_order_.size(); ++i) {
+      const int ea = compare_order_[i];
+      labels.push_back(str(gs::app::sized_action_label(acts[size_t(ea)], bm.number_format())));
+      if (ea == ca) ia = int(i);
+      if (ea == cb) ib = int(i);
+    }
+    pk::sync(*compare_actions_, labels);
+    if (b.get_compare_a_index() != ia) b.set_compare_a_index(ia);
+    if (b.get_compare_b_index() != ib) b.set_compare_b_index(ib);
+  }
   b.set_grid_numbers(host_.settings().appearance.action_numbers);
   b.set_can_copy_link(!ws_->solution_id().empty());
   // The Board button: the picker of the nearest deal above, or (none, e.g. on the flop) a note.
@@ -345,6 +709,10 @@ void BrowserViews::apply_state() {
   apply_data();
   apply_node();
   update_extra_fields();
+  if ((!prev_node && p.node) || (!prev_dock && p.dock)) apply_panels();
+  if (prev_node != p.node || prev_combo != p.combo || prev_dock != p.dock || prev_dbl != dbl) {
+    bump_probes();
+  }
 }
 
 void BrowserViews::apply_data() {
@@ -371,8 +739,10 @@ void BrowserViews::apply_data() {
   }
   if (!same) data_seats_->set_vector(rows);
 
-  // Options (gs::app::view_options): refresh on click is wired; the weight modes are U15's.
-  pk::sync(*options_, options(gs::app::view_options(host_.settings())));
+  // Options (gs::app::view_options): keep Browser checkboxes synchronized with the window's CellFill state.
+  const auto& app = ws_->browser().appearance();
+  pk::sync(*options_,
+           options(gs::app::view_options(host_.settings(), app.effective_cell_fill(), app.normalize_weights)));
 }
 
 void BrowserViews::apply_node() {
@@ -418,14 +788,45 @@ void BrowserViews::apply_node() {
   b.set_refresh_enabled(v.refresh_enabled);
   b.set_refresh_tip(str(v.refresh_tip));
   b.set_node_description(str(v.description));
+  // U11: locked-node summary in Node Info and StrategyGrid locked-cell marks (per grid in Double Grid).
+  if (s) {
+    const gs::app::NodeLockSummary ls = gs::app::summarize_node_locks(ws_->locks_doc(), s->node());
+    const bool dbl = bm.view().is_double_grid() && s->seat_grids.size() >= 2;
+    if (dbl) {
+      locked_classes_ = s->seat_grids[0].actor_shown ? ls.locked_classes : std::vector<int>{};
+      locked_classes2_ = s->seat_grids[1].actor_shown ? ls.locked_classes : std::vector<int>{};
+    } else {
+      locked_classes_ = s->grid.actor_shown ? ls.locked_classes : std::vector<int>{};
+      locked_classes2_.clear();
+    }
+    b.set_node_locked(ls.any_locked);
+    b.set_node_lock_note(str(ls.note));
+  } else {
+    locked_classes_.clear();
+    locked_classes2_.clear();
+    b.set_node_locked(false);
+    b.set_node_lock_note(str(""));
+  }
+  pk::sync(*locked_, locked_classes_);
+  pk::sync(*locked2_, locked_classes2_);
 }
 
 void BrowserViews::apply_snapshot() {
   if (!ws_) return;
   const auto* s = snapshot();
   const gs::app::BrowserModel& bm = ws_->browser();
-  bridge().set_heading(
-      str(s ? gs::app::grid_heading(s->grid, bm.view().mode, bm.view().units) : std::string()));
+  const ViewsBridge& b = bridge();
+  const auto fm = bm.appearance().frequency_mode;
+  if (bm.view().is_double_grid() && s && s->seat_grids.size() >= 2) {
+    const int actor = s->node().header.actor;
+    const auto m0 = gs::app::double_grid_seat_mode(bm.view().mode, s->seat_grids[0].seat, actor);
+    const auto m1 = gs::app::double_grid_seat_mode(bm.view().mode, s->seat_grids[1].seat, actor);
+    b.set_heading(str(gs::app::grid_heading(s->seat_grids[0], m0, bm.view().units, fm)));
+    b.set_grid2_heading(str(gs::app::grid_heading(s->seat_grids[1], m1, bm.view().units, fm)));
+  } else {
+    b.set_heading(str(s ? gs::app::grid_heading(s->grid, bm.view().mode, bm.view().units, fm) : std::string()));
+    b.set_grid2_heading(str(""));
+  }
   apply_state();
   update_folded();
   apply_grid();
@@ -436,6 +837,7 @@ void BrowserViews::apply_snapshot() {
 
 void BrowserViews::update_folded() {
   folded_.clear();
+  folded2_.clear();
   const auto* s = snapshot();
   if (ws_ && s && host_.settings().data.show_folded_hands) {
     const auto& src = ws_->browser().source();
@@ -444,11 +846,21 @@ void BrowserViews::update_folded() {
       initial_for_ = src;
     }
     const auto& seats = s->node().seats;
-    const int seat = s->grid.seat >= 0 ? s->grid.seat : s->node().header.actor;
-    for (size_t i = 0; i < seats.size() && i < initial_.size(); ++i)
-      if (seats[i].index == seat) folded_ = gs::app::folded_classes(s->node(), seat, initial_[i]);
+    auto folded_for = [&](int seat) {
+      for (size_t i = 0; i < seats.size() && i < initial_.size(); ++i)
+        if (seats[i].index == seat) return gs::app::folded_classes(s->node(), seat, initial_[i]);
+      return std::vector<int>{};
+    };
+    if (ws_->browser().view().is_double_grid() && s->seat_grids.size() >= 2) {
+      folded_ = folded_for(s->seat_grids[0].seat);
+      folded2_ = folded_for(s->seat_grids[1].seat);
+    } else {
+      const int seat = s->grid.seat >= 0 ? s->grid.seat : s->node().header.actor;
+      folded_ = folded_for(seat);
+    }
   }
   pk::sync(*outlined_, folded_);
+  pk::sync(*outlined2_, folded2_);
 }
 
 void BrowserViews::apply_grid() {
@@ -457,30 +869,85 @@ void BrowserViews::apply_grid() {
   const gs::app::BrowserModel& bm = ws_->browser();
   const auto* s = bm.snapshot();
   static const GridModel kEmpty;
-  const GridModel& g = s ? s->grid : kEmpty;
+  const bool dbl = bm.view().is_double_grid() && s && s->seat_grids.size() >= 2;
+  if (!dbl) {
+    active_grid_ = 0;
+    context_grid_ = 0;
+  }
+  const bool dbl_changed = b.get_double_grid() != dbl;
+  b.set_double_grid(dbl);
+  b.set_active_grid(active_grid_);
+  if (dbl_changed) bump_probes();
   // The filter names engine actions of one node: navigating elsewhere drops it.
   const std::string path = s ? s->node().header.path : std::string();
   if (path != filter_path_) {
     filter_.clear();
     filter_path_ = path;
   }
-  const gs::app::FilterView fv = gs::app::filter_view(g, filter_);
-  grid_.apply(g, fv);
-  if (b.get_grid_columns() != g.columns) b.set_grid_columns(g.columns);
-  if (std::string_view(b.get_grid_numbers_sample()) != g.numbers_sample)
-    b.set_grid_numbers_sample(str(g.numbers_sample));
-  grid_.set_selection(interaction_.selection);
+  const GridModel& g0 = dbl ? s->seat_grids[0] : (s ? s->grid : kEmpty);
+  const GridModel& g1 = dbl ? s->seat_grids[1] : kEmpty;
+  const gs::app::FilterView fv0 = gs::app::filter_view(g0, !dbl || g0.actor_shown ? filter_ : gs::app::ActionFilter{});
+  grid_.apply(g0, fv0);
+  if (b.get_grid_columns() != g0.columns) b.set_grid_columns(g0.columns);
+  if (std::string_view(b.get_grid_numbers_sample()) != g0.numbers_sample)
+    b.set_grid_numbers_sample(str(g0.numbers_sample));
+
+  const std::vector<int> no_sel;
+  grid_.set_selection(active_grid_ == 0 ? interaction_.selection : no_sel);
+  b.set_pinned_cell(active_grid_ == 0 ? interaction_.pinned : -1);
+  const int focus0 = active_grid_ == 0 ? interaction_.focused : -1;
+  if (b.get_grid_focus_cell() != focus0) b.set_grid_focus_cell(focus0);
+
+  if (dbl) {
+    const gs::app::FilterView fv1 = gs::app::filter_view(g1, g1.actor_shown ? filter_ : gs::app::ActionFilter{});
+    grid2_.apply(g1, fv1);
+    if (b.get_grid2_columns() != g1.columns) b.set_grid2_columns(g1.columns);
+    if (std::string_view(b.get_grid2_numbers_sample()) != g1.numbers_sample)
+      b.set_grid2_numbers_sample(str(g1.numbers_sample));
+    grid2_.set_selection(active_grid_ == 1 ? interaction_.selection : no_sel);
+    b.set_grid2_pinned_cell(active_grid_ == 1 ? interaction_.pinned : -1);
+    const int focus1 = active_grid_ == 1 ? interaction_.focused : -1;
+    if (b.get_grid2_focus_cell() != focus1) b.set_grid2_focus_cell(focus1);
+  } else {
+    grid2_.apply(kEmpty, gs::app::filter_view(kEmpty, {}));
+    grid2_.set_selection(no_sel);
+    b.set_grid2_pinned_cell(-1);
+    if (b.get_grid2_focus_cell() != -1) b.set_grid2_focus_cell(-1);
+  }
+
   apply_summary();
-  b.set_pinned_cell(interaction_.pinned);
-  if (b.get_grid_focus_cell() != interaction_.focused) b.set_grid_focus_cell(interaction_.focused);
-  if (s && gs::app::shows_heat_map(bm.view().mode)) {
-    const gs::app::GridOptions o = bm.grid_options();
-    heat_.apply(gs::app::heat_legend(gs::app::value_scale(s->node(), o), o.mode, o.format,
-                                     double(s->node().header.pot)));
-    b.set_heat_low(str(heat_.low));
-    b.set_heat_mid(str(heat_.mid));
-    b.set_heat_high(str(heat_.high));
-    b.set_heat_description(str(heat_.description));
+
+  const auto apply_heat = [&](pk::HeatLegendFeed& feed, const GridModel& g, gs::app::ViewMode m, bool secondary) {
+    const bool show = s && gs::app::shows_heat_map(m);
+    if (secondary)
+      b.set_grid2_show_heat(show);
+    else
+      b.set_show_heat(show);
+    if (!show) return;
+    gs::app::GridOptions o = bm.grid_options();
+    o.mode = m;
+    o.seat = g.seat;
+    feed.apply(gs::app::heat_legend(gs::app::value_scale(s->node(), o), o.mode, o.format,
+                                    double(s->node().header.pot)));
+    if (secondary) {
+      b.set_grid2_heat_low(str(feed.low));
+      b.set_grid2_heat_mid(str(feed.mid));
+      b.set_grid2_heat_high(str(feed.high));
+      b.set_grid2_heat_description(str(feed.description));
+    } else {
+      b.set_heat_low(str(feed.low));
+      b.set_heat_mid(str(feed.mid));
+      b.set_heat_high(str(feed.high));
+      b.set_heat_description(str(feed.description));
+    }
+  };
+  if (dbl) {
+    const int actor = s->node().header.actor;
+    apply_heat(heat_, g0, gs::app::double_grid_seat_mode(bm.view().mode, g0.seat, actor), false);
+    apply_heat(heat2_, g1, gs::app::double_grid_seat_mode(bm.view().mode, g1.seat, actor), true);
+  } else {
+    apply_heat(heat_, g0, bm.view().mode, false);
+    b.set_grid2_show_heat(false);
   }
   apply_menus();
   apply_panels();
@@ -489,9 +956,11 @@ void BrowserViews::apply_grid() {
 void BrowserViews::apply_menus() {
   if (!ws_) return;
   const auto* s = snapshot();
-  static const GridModel kEmpty;
-  const auto items =
-      gs::app::cell_menu(s ? s->grid : kEmpty, s ? &s->node() : nullptr, interaction_, s ? context_cell_ : -1, filter_);
+  const bool dbl = ws_->browser().view().is_double_grid() && s && s->seat_grids.size() >= 2;
+  const int ctx_grid = dbl ? context_grid_ : 0;
+  const gs::app::GridInteraction ctx_interaction = (ctx_grid == active_grid_) ? interaction_ : gs::app::GridInteraction{};
+  const auto items = gs::app::cell_menu(grid_model_for(ctx_grid), s ? &s->node() : nullptr, ctx_interaction,
+                                        s ? context_cell_ : -1, filter_);
   std::vector<MenuEntry> groups[3];
   for (const auto& it : items) {
     MenuEntry e{};
@@ -512,8 +981,11 @@ void BrowserViews::cell_menu(std::string_view id) {
   const int c = context_cell_;
   if (!s || c < 0 || c >= gs::app::kNumClasses) return;
   const gs::api::NodeView& node = s->node();
-  const int seat = s->grid.seat >= 0 ? s->grid.seat : node.header.actor;
-  const std::vector<int> targets = gs::app::menu_targets(interaction_, c);
+  const bool dbl = ws_->browser().view().is_double_grid() && s->seat_grids.size() >= 2;
+  const int ctx_grid = dbl ? context_grid_ : 0;
+  const int seat = seat_for_grid(ctx_grid);
+  const std::vector<int> targets =
+      (ctx_grid == active_grid_) ? gs::app::menu_targets(interaction_, c) : std::vector<int>{c};
   const std::string who = class_names(targets);
   if (id == "cell.copy_range" || id == "cell.copy_action_range") {
     const bool by_action = id == "cell.copy_action_range";
@@ -532,13 +1004,18 @@ void BrowserViews::cell_menu(std::string_view id) {
     o.format = ws_->browser().number_format();
     host_.copy(gs::app::combo_tables_tsv(node, seat, targets, o), "combos of " + who);
   } else if (id == "cell.pin") {
-    if (interaction_.pinned == c)
-      interaction_.pinned = -1;
-    else
+    if (ctx_grid != active_grid_) {
+      switch_active_grid(ctx_grid, true);
       interaction_.activate(c);
+    } else if (interaction_.pinned == c) {
+      interaction_.pinned = -1;
+    } else {
+      interaction_.activate(c);
+    }
     apply_grid();
     apply_combo();
   } else if (id == "cell.select") {
+    if (ctx_grid != active_grid_) switch_active_grid(ctx_grid, true);
     interaction_.click(c, true);
     apply_grid();
     apply_combo();
@@ -554,8 +1031,8 @@ void BrowserViews::cell_menu(std::string_view id) {
     f = gs::app::with_typed(f, expr);
     command("analysis.range_explorer");
     set_filter(f, true);
-  } else {
-    host_.status("That arrives in a later version");
+  } else if (id == "cell.lock") {
+    if (host_.open_node_locking) host_.open_node_locking(targets);
   }
 }
 
@@ -567,17 +1044,29 @@ void BrowserViews::apply_combo() {
   const auto* s = bm.snapshot();
   static const gs::api::NodeView kNoNode;
   const gs::api::NodeView& node = s ? s->node() : kNoNode;
-  const int seat = s ? (s->grid.seat >= 0 ? s->grid.seat : s->node().header.actor) : 0;
+  const int seat = active_seat();
   const int cls = s ? interaction_.detail_class() : -1;
 
   // Tiles: every combo of the class at once, in the app core's grid.
   gs::app::ComboTileOptions to;
-  to.mode = bm.view().mode;
+  to.mode = bm.view().is_double_grid() && s
+                ? gs::app::double_grid_seat_mode(bm.view().mode, seat, node.header.actor)
+                : bm.view().mode;
   to.band_order = bm.appearance().band_order;
   to.palette = bm.appearance().palette;
   to.format = bm.number_format();
-  if (s && gs::app::shows_heat_map(to.mode)) to.scale = gs::app::value_scale(node, bm.grid_options());
+  if (s && gs::app::shows_heat_map(to.mode)) {
+    gs::app::GridOptions go = bm.grid_options();
+    go.mode = to.mode;
+    go.seat = seat;
+    to.scale = gs::app::value_scale(node, go);
+  }
   to.filter = bm.hand_filter();
+  to.size_grouping = bm.view().size_grouping;
+  to.bucket_edges = bm.appearance().bucket_edges;
+  to.compare_a = bm.compare_a();
+  to.compare_b = bm.compare_b();
+  if (s && s->react) to.react = s->react;
   const gs::app::ComboTiles tiles = gs::app::combo_tiles(node, seat, cls, to);
   const bool four = host_.settings().appearance.four_colour_deck;
   std::vector<ComboTileData> tv;
@@ -615,6 +1104,7 @@ void BrowserViews::apply_combo() {
   b.set_tiles_columns(tiles.grid.columns);
   b.set_tiles_rows(tiles.grid.rows);
   b.set_tiles_empty_text(str(tiles.empty_text.empty() ? "Hover a hand in the grid" : tiles.empty_text));
+  apply_combo_vs_box();
 
   gs::app::ComboTableOptions o;
   o.sort = combo_sort_;
@@ -631,6 +1121,51 @@ void BrowserViews::apply_combo() {
   b.set_combo_class_row(combo_.class_row);
   b.set_combo_sort_column(combo_.sort_column);
   b.set_combo_sort_descending(combo_.descending);
+}
+
+void BrowserViews::apply_combo_vs_box() {
+  if (!ws_) return;
+  const ViewsBridge& b = bridge();
+  const gs::app::BrowserModel& bm = ws_->browser();
+  const auto* s = bm.snapshot();
+  if (!s) {
+    b.set_combo_box_subtitle(str(""));
+    b.set_combo_box_note(str("Hover a hand in the grid"));
+    b.set_combo_box_has_data(false);
+    pk::sync(*combo_box_rows_, std::vector<FreqBoxRowData>{});
+    pk::sync(*combo_box_mix_, std::vector<GridBandData>{});
+    return;
+  }
+  const int cls = interaction_.detail_class();
+  const gs::app::FreqBoxModel m = gs::app::combo_vs_frequencies(
+      s->node(), cls, -1, bm.number_format(), bm.appearance().palette, bm.appearance().band_order);
+  std::vector<FreqBoxRowData> rows;
+  rows.reserve(m.rows.size());
+  for (const auto& r : m.rows) {
+    FreqBoxRowData d{};
+    d.label = str(r.label);
+    d.short_label = str(r.short_label);
+    d.freq_text = str(r.freq_text);
+    d.delta_text = str(r.delta_text);
+    d.tip = str(r.tip);
+    d.color = pk::color(r.color);
+    rows.push_back(d);
+  }
+  std::vector<GridBandData> mix;
+  mix.reserve(m.mix.size());
+  for (const auto& mb : m.mix) {
+    GridBandData d{};
+    d.cell = mb.cell;
+    d.x0 = mb.x0;
+    d.x1 = mb.x1;
+    d.color = pk::color(mb.color);
+    mix.push_back(d);
+  }
+  pk::sync(*combo_box_rows_, rows);
+  pk::sync(*combo_box_mix_, mix);
+  b.set_combo_box_subtitle(str(m.subtitle));
+  b.set_combo_box_note(str(m.note));
+  b.set_combo_box_has_data(m.has_data);
 }
 
 void BrowserViews::escape() {
@@ -762,8 +1297,9 @@ void BrowserViews::update_extra_fields() {
   if (!ws_) return;
   const auto& st = host_.settings().data;
   const auto& p = ws_->panels();
-  const bool graph_eq = p.node && st.graph.equity;
-  const bool explorer_eq = p.dock && dock_tab_ == gs::app::kDockRangeExplorerTab && st.explorer.show_eq;
+  const bool visible = explorer_panels_visible();
+  const bool graph_eq = visible && p.node && st.graph.equity;
+  const bool explorer_eq = visible && p.dock && dock_tab_ == gs::app::kDockRangeExplorerTab && st.explorer.show_eq;
   ws_->browser().set_extra_fields(graph_eq || explorer_eq ? uint32_t(gs::api::kEquity) : 0u);
 }
 
@@ -797,7 +1333,7 @@ void BrowserViews::apply_panels() {
 // The Range Explorer (only while its tab shows). Rows are written only when the model changed, and in place
 // when the row count is the same (the Repeater keeps the rows' TouchAreas: a hover survives an update).
 void BrowserViews::apply_explorer() {
-  if (!ws_) return;
+  if (!ws_ || !explorer_panels_visible()) return;
   const auto& p = ws_->panels();
   if (!p.dock || dock_tab_ != gs::app::kDockRangeExplorerTab) return;
   const ViewsBridge& b = bridge();
@@ -813,6 +1349,8 @@ void BrowserViews::apply_explorer() {
   in.settings.custom = bm.custom_groups();
   in.palette = bm.appearance().palette;
   in.band_order = bm.appearance().band_order;
+  in.size_grouping = bm.view().size_grouping;
+  in.bucket_edges = bm.appearance().bucket_edges;
   gs::app::RangeExplorer next = gs::app::range_explorer(s ? &s->node() : nullptr, in);
   if (explorer_pushed_ && next == explorer_) return;
 
@@ -883,17 +1421,30 @@ std::vector<std::vector<uint8_t>> BrowserViews::hover_masks(const std::vector<st
   return hover;
 }
 
-// The graph: recomputed when what it draws changed (node, filter, selection, boxes, units, size); a new hovered
-// row only re-marks its combos (set_graph_hover). Only changed rows reach Slint.
-void BrowserViews::apply_graph() {
-  if (!ws_ || !ws_->panels().node) return;
+void BrowserViews::apply_graph_readout() {
+  if (!ws_) return;
   const ViewsBridge& b = bridge();
   const gs::app::BrowserModel& bm = ws_->browser();
   const auto* s = bm.snapshot();
   const gs::api::NodeView* node = s ? &s->node() : nullptr;
-  const std::string readout =
-      s ? gs::app::value_readout(node, bm.view().mode, s->grid.seat, bm.number_format()) : std::string();
+  const int seat = s ? active_seat() : 0;
+  const gs::app::ViewMode mode =
+      s && bm.view().is_double_grid()
+          ? gs::app::double_grid_seat_mode(bm.view().mode, seat, node->header.actor)
+          : bm.view().mode;
+  const std::string readout = s ? gs::app::value_readout(node, mode, seat, bm.number_format()) : std::string();
   if (std::string_view(b.get_graph_readout()) != readout) b.set_graph_readout(str(readout));
+}
+
+// The graph: recomputed when what it draws changed (node, filter, selection, boxes, units, size); a new hovered
+// row only re-marks its combos (set_graph_hover). Only changed rows reach Slint.
+void BrowserViews::apply_graph() {
+  if (!ws_ || !explorer_panels_visible() || !ws_->panels().node) return;
+  const ViewsBridge& b = bridge();
+  const gs::app::BrowserModel& bm = ws_->browser();
+  const auto* s = bm.snapshot();
+  const gs::api::NodeView* node = s ? &s->node() : nullptr;
+  apply_graph_readout();
   GraphKey key;
   key.nav = s ? s->nav : nullptr;
   key.settings = host_.settings().data.graph;
@@ -978,7 +1529,7 @@ bool BrowserViews::command(std::string_view id) {
   } else if (id == "explorer.percent") {
     update_settings([](gs::app::Settings& x) { x.data.explorer.percent = !x.data.explorer.percent; });
   } else if (id == "explorer.copy") {
-    const int seat = s ? (s->grid.seat >= 0 ? s->grid.seat : s->node().header.actor) : -1;
+    const int seat = s ? active_seat() : -1;
     if (seat >= 0) copy_range(seat, {}, has_hand_filter() ? "filtered range" : "range");
   } else if (id == "explorer.customize") {
     const ViewsBridge& b = bridge();
@@ -1013,18 +1564,25 @@ bool BrowserViews::command(std::string_view id) {
     const auto* snap = snapshot();
     if (!snap || box < 0 || size_t(box) >= snap->grid.actions.size()) return true;
     const auto& chip = snap->grid.actions[size_t(box)];
-    copy_range(snap->node().header.actor, {chip.action}, "range taking " + chip.label);
+    const std::vector<int> acts = chip.group_actions.empty() ? std::vector<int>{chip.action} : chip.group_actions;
+    copy_range(snap->node().header.actor, acts, "range taking " + chip.label);
   } else if (id == "analysis.range_explorer") {
+    if (ws_->active_layout() == gs::app::ActiveBrowserLayout::kSmall) {
+      ws_->set_small_main_tab(1);
+      bridge().set_small_tab(1);
+    }
     if (!ws_->panels().dock) {
       auto p = ws_->panels();
       p.dock = true;
       ws_->set_panels(p);
     }
     dock_tab_ = gs::app::kDockRangeExplorerTab;
+    ws_->set_dock_tab_for(ws_->active_layout(), dock_tab_);
     bridge().set_dock_tab(dock_tab_);
     update_extra_fields();
     apply_state();
     apply_panels();
+    bump_probes();
   } else {
     return false;
   }
@@ -1035,6 +1593,12 @@ std::string BrowserViews::node_csv() const {
   const auto* s = snapshot();
   if (!ws_ || !s) return "";
   return gs::app::node_csv(s->node(), ws_->browser().hand_filter().get(), ws_->browser().number_format());
+}
+
+std::string BrowserViews::node_table_tsv() const {
+  const auto* s = snapshot();
+  if (!ws_ || !s) return "";
+  return gs::app::node_table_tsv(s->node(), ws_->browser().grid_options());
 }
 
 }  // namespace isolver

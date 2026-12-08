@@ -39,11 +39,18 @@ enum : int {
   kForceOopCheck = 22, kOneBet = 23, kOneRaise = 24, kExtraEdit = 25, kMore = 26, kEditor = 27, kSaveConfig = 28,
   kConfigList = 29, kAccuracy = 30, kMaxSeconds = 31, kBackend = 32, kProfile = 33, kIsomorphism = 34,
   kClearLog = 35, kCopyLog = 36, kEstimateOk = 37, kConfigName = 38, kConfigSave = 39, kConfigCancel = 40,
-  kHelpClose = 41, kRunDetails = 42,
+  kHelpClose = 41, kRunDetails = 42, kStopOn = 43,
   kSeat0 = 50,     // + 4 seat + {0 Edit…, 1 Load ▾, 2 Save…, 3 thumbnail}
   kBox0 = 100,     // + 2 box + {0 Add allin, 1 Don't 3-bet}; boxes row by row (IP's row first)
   kConfig0 = 200,  // + Trees list row
-  kCount = 500,
+  // Slots 300..499 are reserved for MC7's PreflopTabController / SpotSelector (pf_slot in preflop_tab.hpp).
+  // U6 range editor controls (500..518, disjoint from pf_slot):
+  kSheetPresets = 500, kSheetArithAdd = 501, kSheetArithSub = 502, kSheetArithMax = 503, kSheetArithMin = 504,
+  kSheetSwap = 505, kSheetFromTo = 506, kSheetTopPlus = 507, kSheetTopMinus = 508, kSheetTopToField = 509,
+  kSheetTopFromField = 510, kSheetMenuOrders = 511, kSheetMenuArith = 512, kSheetTilesPin = 513,
+  kSheetTilesLock = 514, kSheetOrdersList = 515, kSheetSuitsBox = 516, kSheetTilesBox = 517,
+  kSheetSuitsReset = 518,
+  kCount = 550,
 };
 }  // namespace tree_slot
 
@@ -101,9 +108,10 @@ class TreeTabController {
   void push_fields();
   void push_previews();
   void push_sheet();
-  void push_sheet_tiles();  // L4: the editor's combo tiles (hovered class)
-  void push_sheet_menus(const gs::app::RangeSheet& s);  // L4: the editor's pull-down menus
-  void fill_range_list();   // the Ranges folder into load-nodes (Load ▾ and the editor's list)
+  void push_sheet_tiles();  // L4 + U6: the editor's combo tiles (hovered or pinned class)
+  void push_sheet_menus(const gs::app::RangeSheet& s);  // L4 + U6: the editor's pull-down menus & presets
+  void fill_range_list();       // the Ranges folder into load-nodes (Load ▾ and the editor's list)
+  void fill_hand_order_list();  // U6: Built-in + Library/PreflopOrders into sheet-hand-orders
   void push_picker();
   void push_estimate();
   void push_job();
@@ -111,6 +119,7 @@ class TreeTabController {
   void open_load(int seat);
   void open_config_save();
   void open_save(int seat);
+  void open_save_order();  // U6: Save Current Preflop Order…
   void action(const std::string& id);
   void status(const std::string& s) { if (host_.status) host_.status(s); }
   void event(const std::string& e) { if (host_.event) host_.event(e); }
@@ -129,8 +138,14 @@ class TreeTabController {
   std::shared_ptr<slint::VectorModel<TreeRangeNode>> load_nodes_;
   std::shared_ptr<slint::VectorModel<TreeComboTile>> sheet_tiles_;
   std::shared_ptr<slint::VectorModel<SheetMenu>> sheet_menus_;
+  std::shared_ptr<slint::VectorModel<SheetMenuItem>> sheet_presets_;
+  std::shared_ptr<slint::VectorModel<bool>> sheet_suit_on_;
+  std::shared_ptr<slint::VectorModel<int>> sheet_locked_cells_;
+  std::shared_ptr<slint::VectorModel<SheetHandOrderRow>> sheet_hand_orders_;
+  std::vector<gs::app::HandOrderEntry> hand_orders_;
   std::string sheet_menus_key_;
   int sheet_hover_ = -1;  // the class the editor's pointer is over (its combo tiles), -1 = none
+  bool save_is_order_ = false;  // SaveRange modal is saving a preflop hand order rather than a range
   std::shared_ptr<slint::VectorModel<TreeEstimateRow>> est_rows_;
   std::shared_ptr<slint::VectorModel<TreeSeat>> seats_;
   std::shared_ptr<slint::VectorModel<TreeSizeRow>> size_rows_;
@@ -141,7 +156,7 @@ class TreeTabController {
   std::string config_confirm_name_;  // Save current parameters found this name taken: the next Save replaces it
   uint64_t config_selected_rev_ = 0;  // the model's revision when the marked Trees row was loaded
   bool shown_ = false;                // the tab was on screen at the last tick
-  std::shared_ptr<slint::VectorModel<slint::SharedString>> est_warnings_, notes_;
+  std::shared_ptr<slint::VectorModel<slint::SharedString>> est_warnings_, notes_, stop_on_options_;
   std::vector<std::filesystem::path> load_files_;
   int load_seat_ = 0, save_seat_ = 0, save_rev_ = 0, config_save_rev_ = 0, probe_epoch_ = 0;
   uint64_t pushed_ = ~uint64_t(0);

@@ -154,10 +154,11 @@ std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& 
   uint32_t it = 200;
   const std::string its = json_raw_value(h.header_json, "iterations");
   if (!its.empty()) it = uint32_t(std::max(1L, std::strtol(its.c_str(), nullptr, 10)));
+  const bool full = json_raw_value(h.header_json, "save_mode") == "\"full\"";
   try {
-    return stub::make_loaded_stub_backend(spot, it);
+    return stub::make_loaded_stub_backend(spot, it, full);
   } catch (const std::exception&) {
-    return stub::make_loaded_stub_backend(stub::default_stub_spot_json(), it);
+    return stub::make_loaded_stub_backend(stub::default_stub_spot_json(), it, full);
   }
 }
 

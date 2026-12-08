@@ -21,17 +21,23 @@ std::shared_ptr<slint::VectorModel<InfoRow>> rows_model(const std::vector<gs::ap
 
 SolutionFilesController::SolutionFilesController(Document& doc) : doc_(doc) {
   auto& g = doc_.window()->global<BrowserNav>();
+  g.on_save_mode_selected([this](int index) { select_mode(index); });
   g.on_save_accepted([this] { accept(); });
   g.on_save_cancelled([this] { cancel(); });
   g.on_edit_as_new([this] { doc_.command("file.edit_as_new"); });
+  g.on_continue_solving([this] { doc_.continue_solving(); });
+  g.on_panel_clicked([this] { doc_.app_.note_activated(doc_); });
   apply_browse();
 }
 
 SolutionFilesController::~SolutionFilesController() {
   auto& g = doc_.window()->global<BrowserNav>();
+  g.on_save_mode_selected([](int) {});
   g.on_save_accepted([] {});
   g.on_save_cancelled([] {});
   g.on_edit_as_new([] {});
+  g.on_continue_solving([] {});
+  g.on_panel_clicked([] {});
 }
 
 bool SolutionFilesController::sheet_open() const { return doc_.window()->global<BrowserNav>().get_save_open(); }
@@ -49,10 +55,14 @@ bool SolutionFilesController::show_save_sheet() {
   g.set_save_rows(rows_model(s.rows));
   std::vector<gs::app::SheetRow> modes;
   auto avail = std::make_shared<slint::VectorModel<bool>>();
+  save_modes_.clear();
+  save_available_.clear();
   int selected = 0;
   for (size_t i = 0; i < s.modes.size(); ++i) {
     modes.push_back({s.modes[i].name, s.modes[i].detail});
     avail->push_back(s.modes[i].available);
+    save_modes_.push_back(s.modes[i].mode);
+    save_available_.push_back(s.modes[i].available);
     if (s.modes[i].selected) selected = int(i);
   }
   g.set_save_modes(rows_model(modes));
@@ -67,14 +77,23 @@ bool SolutionFilesController::show_save_sheet() {
   return true;
 }
 
+void SolutionFilesController::select_mode(int index) {
+  if (index < 0 || size_t(index) >= save_available_.size() || !save_available_[size_t(index)]) return;
+  doc_.window()->global<BrowserNav>().set_save_mode(index);
+  doc_.emit("save-sheet:mode:" + std::to_string(index));
+}
+
 void SolutionFilesController::accept() {
   auto& g = doc_.window()->global<BrowserNav>();
   if (!g.get_save_open()) return;
+  const int idx = g.get_save_mode();
+  const gs::api::SaveMode mode =
+      idx >= 0 && size_t(idx) < save_modes_.size() ? save_modes_[size_t(idx)] : gs::api::SaveMode::kStandard;
   g.set_save_open(false);
   doc_.emit("save-sheet:save");
   gs::app::Workspace* ws = doc_.workspace();
   if (!ws) return;
-  doc_.handle(ws->perform("file.save_solution"));  // kNeedsPath: the save dialog (Document::ask_path)
+  doc_.handle(ws->perform_save_solution(mode));  // kNeedsPath: the save dialog (Document::ask_path)
   doc_.refresh_menus();
 }
 
@@ -91,7 +110,20 @@ void SolutionFilesController::apply_browse() {
   auto& g = doc_.window()->global<BrowserNav>();
   const bool browse = ws && ws->browse_mode();
   g.set_browse(browse);
+  g.set_browse_resumable(ws && ws->can_continue_solution());
   if (!browse) return;
+  if (ws->parked()) {
+    g.set_open_title(ss(ws->solution_file().filename().string()));
+    g.set_open_phase(ss("Parked to save memory — focus this window to reload"));
+    g.set_open_rows(rows_model({}));
+    g.set_open_memory(ss(""));
+    g.set_open_fits(true);
+    g.set_open_busy(false);
+    g.set_open_failed(false);
+    g.set_open_error(ss(""));
+    g.set_browse_banner(ss(ws->solution_file().filename().string() + "  ·  parked"));
+    return;
+  }
   const gs::app::OpenSolutionInfo o = gs::app::open_solution_info(ws->loader());
   g.set_open_title(ss(o.title));
   g.set_open_phase(ss(o.phase));

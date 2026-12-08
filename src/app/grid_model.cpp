@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
+#include "app/cards.hpp"
 #include "app/line_view.hpp"
 #include "app/pk_combo.hpp"
 
@@ -15,6 +17,8 @@ const char* mode_title(ViewMode m) {
       return "Strategy";
     case ViewMode::kStrategyEv:
       return "Strategy+EV";
+    case ViewMode::kStrategyReact:
+      return "Strategy+React";
     case ViewMode::kEv:
       return "EV";
     case ViewMode::kEquity:
@@ -24,9 +28,44 @@ const char* mode_title(ViewMode m) {
     case ViewMode::kRange:
       return "Range";
     case ViewMode::kCompareEv:
-      return "Compare";  // L2 B10: Pio's word
+      return "Compare";
   }
   return "";
+}
+
+void apply_cell_fill(GridCell& c, CellFill fill_mode, double weight, bool allow_weight_fill) {
+  c.fill_x = 0.0f;
+  c.fill_y = 0.0f;
+  c.fill_w = 1.0f;
+  c.fill_h = 1.0f;
+  c.fill = 1.0f;
+  c.fill_alpha = 1.0f;
+  if (!allow_weight_fill || c.state != CellState::kInRange) return;
+  const double w = std::clamp(weight, 0.0, 1.0);
+  switch (fill_mode) {
+    case CellFill::kFull:
+      break;
+    case CellFill::kRangeHeight:
+      c.fill_h = float(w);
+      c.fill = c.fill_h;
+      c.fill_y = 1.0f - c.fill_h;
+      break;
+    case CellFill::kOpacity:
+      c.fill_alpha = 0.15f + 0.85f * float(w);
+      break;
+    case CellFill::kSquareSize: {
+      const float s = float(std::sqrt(w));
+      c.fill_w = s;
+      c.fill_h = s;
+      c.fill = s;
+      c.fill_x = 0.5f * (1.0f - s);
+      c.fill_y = 0.5f * (1.0f - s);
+      break;
+    }
+    case CellFill::kBarWidth:
+      c.fill_w = float(w);
+      break;
+  }
 }
 
 }  // namespace
@@ -35,20 +74,70 @@ std::string action_hover_text(const ActionChip& c) {
   std::string s =
       c.label + "  " + NumberFormat::fixed(c.combos, 1) + " combos (" + NumberFormat::percent(c.freq, 2) + ")";
   if (c.freq_real) s += "  ·  real " + NumberFormat::percent(*c.freq_real, 2);
+  if (!c.react_note.empty()) s += "  ·  " + c.react_note;
   return s;
 }
 
 bool shows_heat_map(ViewMode m) {
-  return m == ViewMode::kEv || m == ViewMode::kEquity || m == ViewMode::kEqr || m == ViewMode::kRange;
+  return m == ViewMode::kEv || m == ViewMode::kEquity || m == ViewMode::kEqr || m == ViewMode::kRange ||
+         m == ViewMode::kCompareEv;
+}
+
+std::string signed_ev_text(const NumberFormat& format, double chips, double pot) {
+  std::string s = format.ev(chips, pot);
+  if (chips > 1e-9 && !s.empty() && s[0] != '+' && s[0] != '-' && s != "-") s.insert(s.begin(), '+');
+  return s;
+}
+
+std::pair<int, int> resolve_compare_actions(const gs::api::NodeView& node, const GridOptions& o) {
+  const int na = int(node.header.actions.size());
+  if (na < 2) return {-1, -1};
+  const std::vector<int> order = band_permutation(node.header.actions, o.band_order);
+  const bool a_ok = o.compare_a >= 0 && o.compare_a < na;
+  const bool b_ok = o.compare_b >= 0 && o.compare_b < na;
+  if (a_ok && b_ok && o.compare_a != o.compare_b) return {o.compare_a, o.compare_b};
+
+  // Rank candidate actions by frequency (ties broken by display order).
+  std::vector<double> freq(size_t(na), 0.0);
+  if (node.header.actor >= 0 && node.header.actor < int(node.seats.size())) {
+    const RangeSummary sum = range_summary(node, node.header.actor);
+    if (sum.action_freq.size() == size_t(na)) freq = sum.action_freq;
+  }
+  std::vector<int> by_freq = order;
+  std::stable_sort(by_freq.begin(), by_freq.end(), [&](int i, int j) { return freq[size_t(i)] > freq[size_t(j)]; });
+  int a = a_ok ? o.compare_a : by_freq[0];
+  int b = b_ok && o.compare_b != a ? o.compare_b : -1;
+  if (b < 0) {
+    for (const int idx : by_freq) {
+      if (idx != a) {
+        b = idx;
+        break;
+      }
+    }
+  }
+  return {a, b};
+}
+
+ViewMode double_grid_seat_mode(ViewMode mode, int seat, int actor) {
+  if (shows_heat_map(mode) && mode != ViewMode::kCompareEv) return mode;
+  if (actor >= 0 && seat == actor) return mode;
+  return ViewMode::kRange;
 }
 
 HeatScale value_heat_scale(ViewMode mode, const std::vector<double>& values, double range_ev, double pot,
                            HeatScale::Palette palette) {
   using K = HeatScale::Kind;
   using P = HeatScale::Palette;
-  // Range: the weight 0..1. With the red–green heat (the light theme's data colours) Pio's grey -> yellow
-  // range scale (ux_tokens.md decision 6, wired by L2); otherwise the standard sequential map.
   if (mode == ViewMode::kRange) return {K::kSequential, 0, 1, 0, palette == P::kRedGreen ? P::kYellowRange : P::kStandard};
+  if (mode == ViewMode::kCompareEv) {
+    HeatScale sc =
+        HeatScale::fitting(values, K::kDiverging, 0.0, palette == P::kRedGreen ? P::kRedGreen : P::kStandard);
+    const double floor_r = pot > 0 ? 0.01 * pot : 1.0;
+    const double r = std::max(sc.upper, floor_r);
+    sc.lower = -r;
+    sc.upper = r;
+    return sc;
+  }
   if (palette == P::kRedGreen) {
     switch (mode) {
       case ViewMode::kEv:
@@ -87,38 +176,71 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
 
   const bool filtered = o.filter && o.filter->active();
   const std::vector<uint8_t> mask = filtered ? o.filter->mask(node, seat) : std::vector<uint8_t>{};
-  const std::vector<ClassAggregate> agg = class_grid(node, seat, nullptr, filtered ? &mask : nullptr);
+  const bool use_real_freq = o.frequency_mode == FrequencyMode::kReal;
+  const std::vector<ClassAggregate> agg =
+      class_grid(node, seat, nullptr, filtered ? &mask : nullptr, use_real_freq);
   const RangeSummary sum = range_summary(node, seat, filtered ? &mask : nullptr);
   g.combos = sum.combos;
-  const std::vector<Rgb> colors = o.palette.colors(actions);
-  const std::vector<int> order = band_permutation(actions, o.band_order);
+  const std::vector<ActionGroup> groups =
+      group_actions(actions, o.palette, o.band_order, o.size_grouping, o.format, o.bucket_edges);
   const double pot = double(node.header.pot);
-  std::vector<std::string> short_names;
-  short_names.reserve(actions.size());
-  for (const auto& act : actions) short_names.push_back(short_action(act));
+
+  // Compare EV setup (always compares two actions of the acting seat).
+  std::vector<std::optional<double>> compare_vals;
+  if (o.mode == ViewMode::kCompareEv) {
+    const auto [ca, cb] = resolve_compare_actions(node, o);
+    g.compare_a = ca;
+    g.compare_b = cb;
+    if (g.actor_shown && ca >= 0 && cb >= 0)
+      compare_vals = class_compare_ev(node, seat, ca, cb, filtered ? &mask : nullptr);
+  }
 
   // Value modes: one scale per node (C6 §3); EV diverging around the seat's range EV (U2-6).
   const bool value_mode = shows_heat_map(o.mode);
   HeatScale scale;
   if (value_mode) {
-    std::vector<double> vals;
-    for (const auto& a : agg) {
-      if (!a.in_range()) continue;
-      if (o.mode == ViewMode::kEv && a.ev) vals.push_back(*a.ev);
-      if (o.mode == ViewMode::kEquity && a.equity) vals.push_back(*a.equity);
-      if (o.mode == ViewMode::kEqr && a.eqr) vals.push_back(*a.eqr);
-      if (o.mode == ViewMode::kRange) vals.push_back(a.weight);
+    if (o.scale_override) {
+      scale = *o.scale_override;
+    } else {
+      std::vector<double> vals;
+      for (int k = 0; k < kNumClasses; ++k) {
+        const auto& a = agg[size_t(k)];
+        if (!a.in_range()) continue;
+        if (o.mode == ViewMode::kEv && a.ev) vals.push_back(*a.ev);
+        if (o.mode == ViewMode::kEquity && a.equity) vals.push_back(*a.equity);
+        if (o.mode == ViewMode::kEqr && a.eqr) vals.push_back(*a.eqr);
+        if (o.mode == ViewMode::kRange) vals.push_back(a.weight);
+        if (o.mode == ViewMode::kCompareEv && size_t(k) < compare_vals.size() && compare_vals[size_t(k)])
+          vals.push_back(*compare_vals[size_t(k)]);
+      }
+      scale = value_heat_scale(o.mode, vals, sum.ev.value_or(0), pot, o.palette.heat);
     }
-    scale = value_heat_scale(o.mode, vals, sum.ev.value_or(0), pot, o.palette.heat);
   }
 
+  double max_weight = 0.0;
+  if (o.normalize_weights) {
+    for (const auto& a : agg)
+      if (a.in_range()) max_weight = std::max(max_weight, a.weight);
+  }
+  const CellFill fill_mode = o.effective_cell_fill();
+  // Range view always fills the whole cell (weight is its value); default RangeHeight keeps value heat maps
+  // full so thin classes stay legible (S2 U4b). Explicit SquareSize / BarWidth / Opacity also apply on value views.
+  const bool allow_weight_fill =
+      o.mode != ViewMode::kRange && (!value_mode || fill_mode != CellFill::kRangeHeight);
+
   if (g.actor_shown && !value_mode)
-    for (const int ai : order)
-      g.numbers_sample += (g.numbers_sample.empty() ? "" : "\n") + short_names[size_t(ai)] + " " +
-                          NumberFormat::fixed(0.0, 2);
+    for (const auto& grp : groups)
+      g.numbers_sample +=
+          (g.numbers_sample.empty() ? "" : "\n") + grp.short_label + " " + NumberFormat::fixed(0.0, 2);
+
+  const float* reach = hand_row(node.reach, seat);
+  const CardMask board = board_mask(node.header.board);
+  const bool has_react =
+      o.mode == ViewMode::kStrategyReact && o.react && o.react->actor == seat && !o.react->empty() && reach != nullptr;
+
   g.cells.resize(kNumClasses);
   g.columns = kGridSize;
-  g.bands.reserve(size_t(kNumClasses) * std::max<size_t>(1, actions.size()));
+  g.bands.reserve(size_t(kNumClasses) * std::max<size_t>(1, groups.size()));
   const Rgb grey = *Rgb::from_hex("#3A3A3A");
   for (int k = 0; k < kNumClasses; ++k) {
     const ClassAggregate& a = agg[size_t(k)];
@@ -129,11 +251,8 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     c.combos = a.combos;
     c.state = a.blocked() ? CellState::kBlocked : a.in_range() ? CellState::kInRange : CellState::kNotInRange;
     c.filtered = !a.blocked() && a.present_combos == 0 && a.filtered_combos > 0;
-    // Value views colour the whole cell (S2 U4b: the fill height would hide the heat colour of a thin class,
-    // and the Range view shows the weight as its value).
-    c.fill = o.fill_by_weight && !value_mode && c.state == CellState::kInRange
-                 ? float(std::clamp(a.weight, 0.0, 1.0))
-                 : 1.0f;
+    const double eff_w = o.normalize_weights && max_weight > 0 ? a.weight / max_weight : a.weight;
+    apply_cell_fill(c, fill_mode, eff_w, allow_weight_fill);
     c.background = grey;
     c.text_color = Rgb{1, 1, 1};
     if (c.state != CellState::kInRange) continue;
@@ -144,41 +263,110 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
       if (o.mode == ViewMode::kEquity) v = a.equity;
       if (o.mode == ViewMode::kEqr) v = a.eqr;
       if (o.mode == ViewMode::kRange) v = a.weight;
+      if (o.mode == ViewMode::kCompareEv && size_t(k) < compare_vals.size()) v = compare_vals[size_t(k)];
       if (v) {
         c.background = scale.color(*v);
         c.text_color = c.background.legible_text();
-        c.corner = o.mode == ViewMode::kEv      ? o.format.ev(*v, pot)
-                   : o.mode == ViewMode::kRange ? NumberFormat::fixed(a.combos, 1)
-                   : o.mode == ViewMode::kEqr   ? NumberFormat::percent(*v, 0)
-                                                : NumberFormat::percent(*v, 0);
+        if (o.mode == ViewMode::kEv)
+          c.corner = o.format.ev(*v, pot);
+        else if (o.mode == ViewMode::kCompareEv)
+          c.corner = signed_ev_text(o.format, *v, pot);
+        else if (o.mode == ViewMode::kRange)
+          c.corner = NumberFormat::fixed(a.combos, 1);
+        else
+          c.corner = NumberFormat::percent(*v, 0);
+      } else if (o.mode == ViewMode::kEqr) {
+        c.corner = "–";
       }
       continue;
     }
-    // Strategy modes: bands in display order, widths = the reach-weighted mix.
+    // Strategy modes: bands in display order, widths = the reach-weighted (or real) mix.
     if (!g.actor_shown || a.mix.size() != actions.size()) {
       c.background = *Rgb::from_hex("#5A6B7D");  // the non-acting seat: range only
       c.text_color = c.background.legible_text();
       continue;
     }
-    double x = 0, best = -1;
-    for (const int ai : order) {
-      const double w = a.mix[size_t(ai)];
-      if (w > best) best = w, c.text_color = colors[size_t(ai)].legible_text();
-      // Per-action numbers (C6 §5; drawn only in cells wide enough): "Bet 18 0.52" per line, display order.
-      c.numbers += (c.numbers.empty() ? "" : "\n") + short_names[size_t(ai)] + " " + NumberFormat::fixed(std::max(0.0, w), 2);
+    double x = 0, best_area = -1;
+    const HandClassInfo& cinfo = class_table()[size_t(k)];
+    for (const auto& grp : groups) {
+      double w = 0;
+      for (const int ai : grp.actions)
+        if (size_t(ai) < a.mix.size()) w += std::max(0.0, a.mix[size_t(ai)]);
+      c.numbers +=
+          (c.numbers.empty() ? "" : "\n") + grp.short_label + " " + NumberFormat::fixed(std::max(0.0, w), 2);
       if (w < o.min_band) {
-        x += std::max(0.0, w);
+        x += w;
         continue;
       }
-      g.bands.push_back({k, ai, float(x), float(std::min(1.0, x + w)), colors[size_t(ai)]});
+      const float x0 = float(x);
+      const float x1 = float(std::min(1.0, x + w));
+
+      // Strategy+React: split hero's action stripe vertically by card-removal-weighted opponent responses.
+      bool emitted_react = false;
+      if (has_react && grp.actions.size() == 1) {
+        const int ai = grp.actions.front();
+        if (size_t(ai) < o.react->branches.size() && o.react->branches[size_t(ai)].has_react) {
+          const ReactBranch& br = o.react->branches[size_t(ai)];
+          const size_t nr = br.reactions.size();
+          std::vector<double> rsum(nr, 0.0);
+          double total_mass = 0.0;
+          for (int ci = 0; ci < cinfo.count; ++ci) {
+            const int combo = cinfo.combos[size_t(ci)];
+            if (combo_mask(combo) & board) continue;
+            if (filtered && !mask[size_t(combo)]) continue;
+            const double hw =
+                double(reach[combo]) * double(node.strategy[size_t(ai) * size_t(kNumCombos) + size_t(combo)]);
+            if (hw <= 0) continue;
+            const double m = hw * br.combo_mass[size_t(combo)];
+            if (m <= 0) continue;
+            total_mass += m;
+            for (size_t r = 0; r < nr; ++r) rsum[r] += m * double(br.combo_prob[r][size_t(combo)]);
+          }
+          if (total_mass > 0) {
+            double y = 0.0;
+            size_t before = g.bands.size();
+            for (size_t r = 0; r < nr; ++r) {
+              const double ry = rsum[r] / total_mass;
+              if (ry < o.min_band) {
+                y += std::max(0.0, ry);
+                continue;
+              }
+              const Rgb col = br.reactions[r].color;
+              if (w * ry > best_area) {
+                best_area = w * ry;
+                c.text_color = col.legible_text();
+              }
+              g.bands.push_back({k, grp.id, x0, x1, col, float(y), float(std::min(1.0, y + ry))});
+              y += ry;
+            }
+            if (g.bands.size() > before) {
+              g.bands.back().y1 = 1.0f;
+              emitted_react = true;
+            }
+          }
+        }
+      }
+
+      if (!emitted_react) {
+        if (w > best_area) {
+          best_area = w;
+          c.text_color = grp.color.legible_text();
+        }
+        g.bands.push_back({k, grp.id, x0, x1, grp.color, 0.0f, 1.0f});
+      }
       x += w;
     }
-    if (!g.bands.empty() && g.bands.back().cell == k) g.bands.back().x1 = 1.0f;  // close rounding gaps
+    if (!g.bands.empty() && g.bands.back().cell == k) {
+      // Close rounding gap on the rightmost stripe(s) of this cell.
+      const float right_x0 = g.bands.back().x0;
+      for (size_t bi = g.bands.size(); bi-- > 0 && g.bands[bi].cell == k && g.bands[bi].x0 == right_x0;)
+        g.bands[bi].x1 = 1.0f;
+    }
     if (o.mode == ViewMode::kStrategyEv && a.ev) c.corner = o.format.ev(*a.ev, pot);
   }
 
   // The node's actions (the action boxes, the number keys' order) are the actor's whichever seat the grid
-  // shows: Pio keeps them on screen in every data view.
+  // shows.
   const int actor = node.header.actor;
   if (actor == seat) {
     g.actions = action_chips(node, o, filtered ? &mask : nullptr);
@@ -187,11 +375,17 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
     g.actions = action_chips(node, o, filtered ? &amask : nullptr);
   }
   const auto& s = node.seats[size_t(seat)];
+  std::string mtitle = mode_title(o.mode);
+  if (o.mode == ViewMode::kCompareEv && g.compare_a >= 0 && g.compare_b >= 0 &&
+      size_t(g.compare_a) < actions.size() && size_t(g.compare_b) < actions.size()) {
+    mtitle += " (" + short_action(actions[size_t(g.compare_a)]) + " − " +
+              short_action(actions[size_t(g.compare_b)]) + ")";
+  }
   // "BTN to act" when the seat id is its position (preflop spots), "OOP (BB) to act" otherwise.
   const std::string who = s.id.empty() || s.id == s.role ? s.role
                           : s.role.empty()               ? s.id
                                                          : s.role + " (" + s.id + ")";
-  g.title = who + (g.actor_shown ? " to act" : "") + "   " + mode_title(o.mode) + "   " +
+  g.title = who + (g.actor_shown ? " to act" : "") + "   " + mtitle + "   " +
             NumberFormat::fixed(sum.combos, 1) + " combos";
   return g;
 }
@@ -205,17 +399,46 @@ std::vector<ActionChip> action_chips(const gs::api::NodeView& node, const GridOp
       node.strategy.size() != actions.size() * size_t(kNumCombos))
     return out;
   const RangeSummary asum = range_summary(node, actor, mask, weights);
-  const std::vector<Rgb> colors = o.palette.colors(actions);
-  for (const int ai : band_permutation(actions, o.band_order)) {
+  const std::vector<ActionGroup> groups =
+      group_actions(actions, o.palette, o.band_order, o.size_grouping, o.format, o.bucket_edges);
+  const bool engine_real = !mask && !weights && node.action_freq_real.size() == actions.size();
+  const bool computed_real = !engine_real && asum.action_freq_real.size() == actions.size();
+  const bool use_react = o.mode == ViewMode::kStrategyReact && o.react && o.react->actor == actor;
+
+  for (const auto& grp : groups) {
     ActionChip chip;
-    chip.action = ai;
-    chip.label = sized_action_label(actions[size_t(ai)], o.format);
-    chip.color = colors[size_t(ai)];
-    chip.freq = ai < int(asum.action_freq.size()) ? asum.action_freq[size_t(ai)] : 0;
-    chip.combos = ai < int(asum.action_combos.size()) ? asum.action_combos[size_t(ai)] : 0;
-    if (ai < int(asum.action_ev.size())) chip.ev = asum.action_ev[size_t(ai)];
-    // The engine's real frequency is the whole range's: left out for a part of it (a filter, a selection).
-    if (!mask && !weights && ai < int(node.action_freq_real.size())) chip.freq_real = node.action_freq_real[size_t(ai)];
+    chip.action = grp.id;
+    chip.label = grp.label;
+    chip.color = grp.color;
+    chip.group_actions = grp.actions;
+    double ev_num = 0, ev_den = 0;
+    double real_sum = 0;
+    bool has_real = engine_real || computed_real;
+    for (const int ai : grp.actions) {
+      if (size_t(ai) < asum.action_freq.size()) chip.freq += asum.action_freq[size_t(ai)];
+      const double ac = size_t(ai) < asum.action_combos.size() ? asum.action_combos[size_t(ai)] : 0.0;
+      chip.combos += ac;
+      if (size_t(ai) < asum.action_ev.size() && std::isfinite(asum.action_ev[size_t(ai)])) {
+        if (ac > 0) {
+          ev_num += ac * asum.action_ev[size_t(ai)];
+          ev_den += ac;
+        } else if (grp.actions.size() == 1) {
+          chip.ev = asum.action_ev[size_t(ai)];
+        }
+      }
+      if (engine_real)
+        real_sum += node.action_freq_real[size_t(ai)];
+      else if (computed_real)
+        real_sum += asum.action_freq_real[size_t(ai)];
+    }
+    if (ev_den > 0) chip.ev = ev_num / ev_den;
+    if (has_real) chip.freq_real = real_sum;
+    chip.show_real = o.frequency_mode == FrequencyMode::kReal && chip.freq_real.has_value();
+    if (use_react && grp.actions.size() == 1) {
+      const int ai = grp.actions.front();
+      if (size_t(ai) < o.react->branches.size() && o.react->branches[size_t(ai)].has_react)
+        chip.react_note = o.react->branches[size_t(ai)].summary;
+    }
     out.push_back(std::move(chip));
   }
   return out;
