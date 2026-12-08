@@ -285,6 +285,17 @@ void add_u7_steps(const GateHooks& hooks) {
             u->probe(views_slot::kExplorerRow0 + i).cy() < bottom)
           u->hover_id = r.id;
       }
+    // Linux fonts push every draw row below the field: any other on-screen row with hands under the filter
+    // previews the same way.
+    for (const auto& g : x.groups)
+      for (const auto& r : g.rows) {
+        double any = 0;
+        for (const auto& c : r.seats) any += c.combos;
+        const int i = u->row_index(r.id);
+        if (u->hover_id.empty() && r.id != u->neg_id && r.id != u->row_id && any > 0 && i >= 0 &&
+            u->probe(views_slot::kExplorerRow0 + i).cy() < bottom)
+          u->hover_id = r.id;
+      }
     if (const auto r0 = u->probe(u->row_slot); r0.valid()) u->row_h = r0.h;
     const auto r = u->probe(views_slot::kExplorerRow0 + std::max(0, u->row_index(u->hover_id)));
     if (u->hover_id.empty() || !r.valid()) return true;
@@ -303,7 +314,7 @@ void add_u7_steps(const GateHooks& hooks) {
     const std::string hovered = u->views().hovered_row();
     int marked = 0;
     for (const auto& x : u->views().graph().series) marked += x.hover_count;
-    u->need(!u->hover_id.empty() && hovered == u->hover_id, "the draw row (" + u->hover_id + ") is hovered");
+    u->need(!u->hover_id.empty() && hovered == u->hover_id, "the row (" + u->hover_id + ") is hovered");
     u->need(marked > 0, "its combos marked on the graph");
     u->h.shot(u->win(), "u7_row_hover.png");
     // Hover the selected row: its combos are the filter's, so the graph marks them.
