@@ -4,7 +4,8 @@ Status: **scoping document, 2026-12-06; MC0 contracts written 2026-12-07** (docs
 docs/design/spot_v2.md, the addenda listed in docs/design/mc0.md; the user's decisions of 2026-12-07 are in
 §9.1, and §5.3, §7.3, §7.4 and §8 were updated for them; MC1, the core split, is done: mc1.md; MC2, the poker
 core, MC3, the rule compiler, and MC4, the MCCFR core and the ES microbenchmark, are done: mc2.md, mc3.md,
-mc4.md, and §3.8 holds MC4's measurements; notes for MC6 from their merge are collected in §8). It merges
+mc4.md, and §3.8 holds MC4's measurements; notes for MC6 from their merge are collected in §8; MC7, the GUI
+preflop browser on the stub engine, is done: mc7.md, whose §8 lists its contract notes for MC6). It merges
 five scout reports (algorithm, game definition and terminal values, postflop abstraction, validation,
 architecture), then one adversarial review (arithmetic redone, citations and codebase references checked, work packages re-sized). Where the
 scouts disagreed, the choice and the reason are stated in place, marked **Resolved:**. Every size in it
@@ -883,7 +884,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | MC4 | MCCFR core: ES over a `Game` interface, dense Arena store, epoch discounting, SWA + the preflop average pass (§3.5), Philox, Hogwild + deterministic mode, checkpoint state; Kuhn/Leduc; **ES visits/s microbenchmark** (pruning moved to MC10: it is postflop-only and gated by V7). Done (mc4.md): library `gs_mccfr`, measured rates in §3.8 | 1.25 | MC1 | lane |
 | MC5 | Exact references: `pushfold_exact` (2-3 seats, compat + exact), N-seat NashConv evaluator (exact 2/3-way, MC 4+), `tools/pushfold_ref` + `.pfref` fixtures | 0.75 | MC2t, MC3 | |
 | MC6 | Backend, registry table, gs.sol/2, autosave/resume, CLI (`--engine-json`, `chart`) | 1.25 | MC0, MC0b, MC3, MC4 | |
-| MC7 | GUI preflop browser (SpotSelector, seat selector, capability column, presets, app-core N-seat fixes), on the stub first | 1.25 | MC0, MC0b; after S2 | lane |
+| MC7 | GUI preflop browser (SpotSelector, seat selector, capability column, presets, app-core N-seat fixes), on the stub first (done: mc7.md) | 1.25 | MC0, MC0b; after S2 | lane |
 | MC8 | EQR leaf model; relaxed-cap (3-way) preflop ablation with EQR leaves | 0.75 | MC6 | |
 | MC9 | Abstraction pipeline + `gs.abs/1` | 1.5 | MC2 | after MC2 |
 | MC10 | Postflop in the blueprint: per-root HU subtrees via `TreeConfig`/`ActionTree`, node × bucket index, turn/river dealing and bucket lookups in the traversal, negative-regret pruning (§3.4), bucket sections, NodeView expansion, tree-parity tests (V3 precondition) | 1.5 | MC6, MC9 | |

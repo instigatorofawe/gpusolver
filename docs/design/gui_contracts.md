@@ -1060,3 +1060,5 @@ Contract only for the GUI side (MC7, the preflop browser, consumes it); the engi
 UI rules that follow: a preflop browser is driven by `caps.preflop` / `caps.multiway`, never by the engine
 id; it shows `Seat::role`; it badges `caps.sampled` values as estimates and `caps.card_abstraction` solutions as
 abstracted; it does not offer runouts, locks, tree editing or Pio paths when the capabilities say so.
+MC7 (docs/design/mc7.md) implements these rules in the document window: a preflop spot's Tab 1 is "Preflop Setup
+and Calculations" and the Browser gains the SpotSelector strip; mc7.md §8 lists the engine-side gaps it found.

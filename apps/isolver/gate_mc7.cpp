@@ -1,7 +1,7 @@
 // MC7: the gate's preflop browser checks (iSolver --gate; docs/design/mc7.md §5). A new window from the default
 // preflop preset runs on the synthetic preflop engine (nlhe_mccfr_stub, the HU stub's preflop partner): the setup
 // tab, a preset click with Undo, an invalid size blocking Build, Build and Go by pointer, then the Browser's
-// spot selector (seat chips, a chip click, Spots ▾ and a spot), the absence of Pio ids and the metric's unit.
+// spot selector (seat chips, a chip click, Spots ▾ and a spot), the absence of legacy-format node ids and the metric's unit.
 // Controls are clicked through the window's input path at their probed rectangles (TreeState.control-probes).
 #include "gate_mc7.hpp"
 
@@ -243,7 +243,7 @@ void add_mc7_steps(const GateHooks& hooks) {
     u->P->command("view.tab.browser");
     return true;
   }, 600);
-  // The spot selector: six chips in action order, UTG to act and shown, no Pio ids.
+  // The spot selector: six chips in action order, UTG to act and shown, no legacy-format node ids.
   add("mc7-selector", [u] {
     if (u->gone()) return true;
     if (u->P->browser().loading() || !u->P->browser().snapshot() || u->h.waited() < 3) return false;
@@ -257,7 +257,7 @@ void add_mc7_steps(const GateHooks& hooks) {
     const auto boxes = u->P->browser().line_boxes();
     bool pio = false;
     for (const auto& b : boxes) pio |= !b.pio_id.empty();
-    u->need(!pio && u->P->browser().node_id(gs::app::NodeIdForm::kPio) == "-", "no Pio ids");
+    u->need(!pio && u->P->browser().node_id(gs::app::NodeIdForm::kPio) == "-", "no legacy-format node ids");
     u->h.record("mc7-selector", u->ok, u->verdict(u->chips() + "; " + std::string(u->ps().get_state_text())));
     u->h.shot(u->win(), "mc7_browser_root.png");
     u->click_slot(pf_slot::kChip0 + 3);  // BTN: its range at this node
