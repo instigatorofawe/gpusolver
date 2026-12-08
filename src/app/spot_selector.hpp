@@ -5,9 +5,11 @@
 //   still to act, its chips behind, and whether the grid shows it. A click selects that seat in the grid:
 //   the actor's strategy, another seat's range at this node (the data buttons' "view.data:" ids).
 // * Spot list: the common preflop decisions of a solution, found by walking its tree along folds, raises,
-//   all-ins and the small blind's limp: unopened (first in), facing a limp, an open, a 3-bet, a 4-bet, ...
-//   Lines with cold calls are left out (under the heads-up cap they lead to fold-or-all-in spots; the line
-//   view still reaches them). Engine-neutral: it reads Solution::line answers only.
+//   all-ins, the first limp and the first call of an open all-in: unopened (first in), facing a limp, raised
+//   after a limp (limp-raise lines), an open, a 3-bet, a 4-bet, ... A call of an open all-in is listed ("BB
+//   vs BTN all-in, SB call": the 3-way push / fold chart spots); lines with other cold calls are left out
+//   (under the heads-up cap they lead to fold-or-all-in spots; the line view still reaches them).
+//   Engine-neutral: it reads Solution::line answers only.
 //
 // gs::api and the standard library only.
 #pragma once
@@ -53,17 +55,20 @@ SeatStrip build_seat_strip(const gs::api::NodeHeaderVec& line, const gs::api::No
 std::string preflop_action_text(const gs::api::Action& a, double big_blind);
 
 struct SpotEntry {
-  std::string group;  // "Unopened", "Facing a limp", "Facing an open", "Facing a 3-bet", ...
-  std::string title;  // "UTG first in", "BB vs SB limp", "BTN vs CO open", "CO vs BTN 3-bet"
+  // "Unopened", "Facing a limp", "Raised after a limp", "Facing an open", "Facing a 3-bet", ...
+  std::string group;
+  std::string title;  // "UTG first in", "BB vs SB limp", "SB vs BB raise over limp", "BTN vs CO open",
+                      // "CO vs BTN 3-bet", "BB vs BTN all-in, SB call"
   std::string path;   // canonical path of the decision node
   int actor = -1;
   int raises = 0;     // raises (and all-ins) before the node
 };
 
 // Walks the tree from the root with `line_of` (Solution::line), along folds, raises / all-ins (up to
-// `max_raises`) and one limp, and lists the decision nodes of the common lines in group order (unopened,
-// limp, open, 3-bet, ...), each group in walk order. At most `max_nodes` line queries; `cancelled` is polled
-// between them (a closing window, a rebuilt tree). Errors end the walk with what was found.
+// `max_raises`), one limp and the first call of an open all-in, and lists the decision nodes of the common
+// lines in group order (unopened, limp, raised after a limp, open, 3-bet, ...), each group in walk order. At
+// most `max_nodes` line queries; `cancelled` is polled between them (a closing window, a rebuilt tree).
+// Errors end the walk with what was found.
 std::vector<SpotEntry> preflop_spot_list(const std::function<gs::api::LineResult(const std::string&)>& line_of,
                                          int max_raises = 4, size_t max_nodes = 4000,
                                          const std::function<bool()>& cancelled = {});

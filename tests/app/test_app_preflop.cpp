@@ -273,11 +273,13 @@ TEST(app_preflop_spot_list) {
   size_t unopened = 0;
   for (const auto& e : spots) unopened += e.group == "Unopened";
   CHECK(unopened == 5);  // UTG, HJ, CO, BTN, SB
+  CHECK(spots.size() == 197);
   // Groups in order.
   CHECK(std::is_sorted(spots.begin(), spots.end(), [](const SpotEntry& a, const SpotEntry& b) {
     auto rank = [](const std::string& g) {
-      static const std::vector<std::string> kOrder = {"Unopened", "Facing a limp", "Facing an open",
-                                                      "Facing a 3-bet", "Facing a 4-bet", "Facing a 5-bet or more"};
+      static const std::vector<std::string> kOrder = {
+          "Unopened",       "Facing a limp",  "Raised after a limp",   "Facing an open",
+          "Facing a 3-bet", "Facing a 4-bet", "Facing a 5-bet or more"};
       return std::find(kOrder.begin(), kOrder.end(), g) - kOrder.begin();
     };
     return rank(a.group) < rank(b.group);
@@ -290,6 +292,46 @@ TEST(app_preflop_spot_list) {
   SolutionRef s2 = pf.job().solution();
   const auto pfs = preflop_spot_list([&](const std::string& p) { return s2->line(p); });
   CHECK(pfs.size() == 2 && pfs[0].title == "SB first in" && pfs[1].title == "BB vs SB all-in");
+  // Limp-raise lines have their own group and titles (heads-up 100bb: the SB limps, the BB raises 4x).
+  Workspace hu(h.env(tmp / "lib3"), Settings{}, preflop_doc("hu_100bb", 10));
+  CHECK(solve(hu, h.ui));
+  SolutionRef s3 = hu.job().solution();
+  const auto hus = preflop_spot_list([&](const std::string& p) { return s3->line(p); });
+  auto find_in = [](const std::vector<SpotEntry>& v, const std::string& path) -> const SpotEntry* {
+    for (const auto& e : v)
+      if (e.path == path) return &e;
+    return nullptr;
+  };
+  const SpotEntry* lr = find_in(hus, "C/R400");
+  CHECK(lr && lr->title == "SB vs BB raise over limp" && lr->group == "Raised after a limp");
+  const SpotEntry* lrr = find_in(hus, "C/R400/R1600");
+  CHECK(lrr && lrr->title == "BB vs SB re-raise after limp" && lrr->group == "Raised after a limp");
+  CHECK(find_in(hus, "R300") && find_in(hus, "R300")->title == "BB vs SB open");
+  // Push / fold 3-handed: the all-in and a call of it (the 3-way chart spot), as well as the plain spots.
+  Workspace p3(h.env(tmp / "lib4"), Settings{}, preflop_doc("pf_3_10bb", 10));
+  CHECK(solve(p3, h.ui));
+  SolutionRef s4 = p3.job().solution();
+  const auto p3s = preflop_spot_list([&](const std::string& p) { return s4->line(p); });
+  const SpotEntry* oc = find_in(p3s, "A1000/C");
+  CHECK(oc && oc->title == "BB vs BTN all-in, SB call");
+  CHECK(p3s.size() == 6);
+  CHECK(find_in(p3s, "A1000/F") && find_in(p3s, "A1000/F")->title == "BB vs BTN all-in");
+  CHECK(find_in(p3s, "F/A1000") && find_in(p3s, "F/A1000")->title == "BB vs SB all-in");
+  // The walk stays well under its query cap at 10 seats (1337 queries on the stub).
+  PreflopSetup ten;
+  ten.seats = 10;
+  SpotDocument td = preflop_document(ten);
+  td.targets->max_iterations = 5;
+  td.targets->max_seconds = 0;
+  Workspace w10(h.env(tmp / "lib5"), Settings{}, td);
+  CHECK(solve(w10, h.ui));
+  SolutionRef s10 = w10.job().solution();
+  size_t queries = 0;
+  const auto tens = preflop_spot_list([&](const std::string& p) {
+    ++queries;
+    return s10->line(p);
+  });
+  CHECK(tens.size() == 976 && queries == 1337);
 }
 
 TEST(app_preflop_tab_model) {

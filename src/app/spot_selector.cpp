@@ -143,9 +143,12 @@ SeatStrip build_seat_strip(const gs::api::NodeHeaderVec& line, const gs::api::No
 
 std::vector<SpotEntry> preflop_spot_list(const std::function<gs::api::LineResult(const std::string&)>& line_of,
                                          int max_raises, size_t max_nodes, const std::function<bool()>& cancelled) {
-  static constexpr const char* kGroups[] = {"Unopened", "Facing a limp", "Facing an open", "Facing a 3-bet",
-                                            "Facing a 4-bet", "Facing a 5-bet or more"};
+  static constexpr const char* kGroups[] = {
+      "Unopened",       "Facing a limp",  "Raised after a limp",   "Facing an open",
+      "Facing a 3-bet", "Facing a 4-bet", "Facing a 5-bet or more"};
+  constexpr size_t kLimpRaised = 2, kFirstRaise = 3;  // group indices
   static constexpr const char* kRaise[] = {"open", "3-bet", "4-bet", "5-bet"};
+  auto raise_name = [](size_t i) { return kRaise[std::min<size_t>(i, std::size(kRaise) - 1)]; };
   std::vector<std::vector<SpotEntry>> groups(std::size(kGroups));
   std::deque<std::string> todo{"-"};
   size_t queries = 0;
@@ -158,22 +161,23 @@ std::vector<SpotEntry> preflop_spot_list(const std::function<gs::api::LineResult
     if (!r.status.ok() || r.nodes.empty()) continue;
     const auto& h = r.nodes.back();
     if (h.kind != NodeKind::kDecision) continue;
-    // The line so far: who raised (in order), limps, cold calls, who acted.
+    // The line so far: who raised (in order), the first limp, calls of an all-in, cold calls.
     std::vector<int> raisers;
     std::vector<bool> raise_allin;
+    std::vector<int> allin_callers;  // called an all-in (push / fold overcalls): listed, unlike cold calls
     int limper = -1, calls = 0;
-    std::vector<int> acted;
     for (size_t i = 0; i + 1 < r.nodes.size(); ++i) {
       const auto& x = r.nodes[i];
       if (x.kind != NodeKind::kDecision || x.taken < 0 || size_t(x.taken) >= x.actions.size()) continue;
       const auto& a = x.actions[size_t(x.taken)];
-      acted.push_back(x.actor);
       if (a.kind == ActionKind::kRaise || a.kind == ActionKind::kBet || a.kind == ActionKind::kAllIn) {
         raisers.push_back(x.actor);
         raise_allin.push_back(a.kind == ActionKind::kAllIn);
       } else if (a.kind == ActionKind::kCall || a.kind == ActionKind::kCheck) {
         if (raisers.empty() && limper < 0 && a.kind == ActionKind::kCall)
           limper = x.actor;
+        else if (a.kind == ActionKind::kCall && !raise_allin.empty() && raise_allin.back())
+          allin_callers.push_back(x.actor);
         else
           ++calls;
       }
@@ -198,27 +202,43 @@ std::vector<SpotEntry> preflop_spot_list(const std::function<gs::api::LineResult
     } else if (k == 0) {
       g = 1;
       e.title = me + " vs " + pos(limper) + " limp";
+    } else if (limper >= 0) {
+      // A limped pot that was raised: "SB vs BB raise over limp", "BB vs SB re-raise after limp",
+      // "CO vs HJ raise over UTG limp".
+      g = kLimpRaised;
+      // The limper is named only when it is neither the actor nor the raiser faced.
+      const std::string limp = limper == h.actor || limper == raisers.back() ? "limp" : pos(limper) + " limp";
+      e.title = me + " vs " + pos(raisers.back()) + " " +
+                (raise_allin.back() ? "all-in"
+                 : k == 1           ? "raise"
+                                    : "re-raise") +
+                (k == 1 ? " over " : " after ") + limp;
     } else {
-      g = std::min<size_t>(k + 1, std::size(kGroups) - 1);
-      const std::string what = raise_allin.back() ? "all-in" : kRaise[std::min<size_t>(k - 1, std::size(kRaise) - 1)];
-      const bool reopened = std::find(raisers.begin(), raisers.end(), h.actor) != raisers.end() ||
-                            (limper == h.actor);
+      g = std::min<size_t>(kFirstRaise + k - 1, std::size(kGroups) - 1);
+      const std::string what = raise_allin.back() ? "all-in" : raise_name(k - 1);
+      const bool reopened = std::find(raisers.begin(), raisers.end(), h.actor) != raisers.end();
       if (reopened || k == 1)
         e.title = me + " vs " + pos(raisers.back()) + " " + what;
       else {  // cold: name the line
         e.title = me + " vs " + pos(raisers.front()) + " " + (raise_allin.front() ? "all-in" : "open");
         for (size_t i = 1; i < k; ++i)
-          e.title += ", " + pos(raisers[i]) + " " +
-                     (raise_allin[i] ? "all-in" : kRaise[std::min<size_t>(i, std::size(kRaise) - 1)]);
+          e.title += ", " + pos(raisers[i]) + " " + (raise_allin[i] ? "all-in" : raise_name(i));
       }
     }
+    // Calls of the all-in so far: "BB vs BTN all-in, SB call" (the 3-way push / fold chart spots).
+    for (const int c : allin_callers) e.title += ", " + pos(c) + " call";
     e.group = kGroups[g];
     groups[g].push_back(e);
-    // Children: folds, raises and all-ins while under the cap, and a first limp before any raise.
+    // Children: folds, raises and all-ins while under the cap, a first limp before any raise, and the first
+    // call of an open all-in (push / fold: the seats behind face the all-in and the call). Calls of later
+    // all-ins and second callers are left to the line view: their spots grow with every seat and are rarely
+    // studied.
+    const bool facing_allin = k == 1 && raise_allin.back() && allin_callers.empty();
     for (const auto& a : h.actions) {
       const bool raise = a.kind == ActionKind::kRaise || a.kind == ActionKind::kBet || a.kind == ActionKind::kAllIn;
       const bool limp = a.kind == ActionKind::kCall && raisers.empty() && limper < 0;
-      if (a.kind == ActionKind::kFold || (raise && int(k) < max_raises) || limp)
+      const bool call_allin = a.kind == ActionKind::kCall && facing_allin;
+      if (a.kind == ActionKind::kFold || (raise && int(k) < max_raises) || limp || call_allin)
         todo.push_back(path == "-" ? a.token : path + "/" + a.token);
     }
   }
