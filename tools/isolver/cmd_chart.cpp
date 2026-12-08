@@ -137,7 +137,8 @@ int cmd_chart(int argc, char** argv, int first) {
       c.label = acts[act].label;
       c.p.assign(169, 0.0);
       std::vector<int> n(169, 0);
-      const bool has_present = r.node.present.size() >= size_t(actor + 1) * 1326;
+      // Postflop only (a board): preflop strategies are per class, and a class outside the range still charts.
+      const bool has_present = !h.board.empty() && r.node.present.size() >= size_t(actor + 1) * 1326;
       for (int k = 0; k < 1326; ++k) {
         if (has_present && !r.node.present[size_t(actor) * 1326 + size_t(k)]) continue;  // not held (or on the board)
         const size_t cl = size_t(cls[size_t(k)]);
