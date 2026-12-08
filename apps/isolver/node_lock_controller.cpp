@@ -308,6 +308,12 @@ bool NodeLockController::open(const std::vector<int>& preselect_classes,
     return false;
   }
 
+  if (in_flight_ > 0) {
+    // The window would open on the locks from before the apply that is still running (and its Save would
+    // then replace them): wait for it.
+    if (host_.status) host_.status("Node locks are still being applied; open Node Locking again in a moment");
+    return false;
+  }
   const gs::api::NodeView& node = snap->node();
   const bool read_only = !ws_->can_lock_nodes();
   const bool solving = is_job_solving(*ws_);
@@ -698,6 +704,7 @@ void NodeLockController::handle_action(const std::string& id) {
       return;
     }
     busy_ = true;
+    ++in_flight_;
     push_header_and_status();
     const uint64_t gen = ++op_gen_;
     const uint64_t build_gen = ws_->job().build_generation();
@@ -705,19 +712,25 @@ void NodeLockController::handle_action(const std::string& id) {
     worker_.submit([this, alive, job, gen, build_gen] {
       const gs::api::Status st = job->clear_locks();
       slint::invoke_from_event_loop([this, alive, gen, build_gen, st] {
-        if (alive.expired() || !ws_ || !model_.is_open() || gen != op_gen_) return;
-        busy_ = false;
+        if (alive.expired()) return;
+        --in_flight_;
+        if (!ws_) return;
+        // The engine's locks changed whatever happened to the window meanwhile (Cancel, close, reopen): the
+        // Workspace always hears about it; only the window's own follow-up needs the window to be current.
+        const bool current = model_.is_open() && gen == op_gen_;
+        if (current) busy_ = false;
         if (ws_->job().build_generation() != build_gen) {
-          push_header_and_status();
+          if (current) push_header_and_status();
           return;
         }
         ws_->on_locks_cleared(st);
+        if (st.ok() && host_.locks_applied) host_.locks_applied();
+        if (!current) return;
         if (!st.ok()) {
           show_errors({st.message});
           push_header_and_status();
           return;
         }
-        if (host_.locks_applied) host_.locks_applied();
         if (host_.status) host_.status("Cleared all node locks in the tree");
         close();
       });
@@ -843,6 +856,7 @@ void NodeLockController::trigger_save() {
   const gs::api::NodeView before = model_.node();
   pending_locks_json_ = json_reject;
   busy_ = true;
+  ++in_flight_;
   push_header_and_status();
 
   const uint64_t gen = ++op_gen_;
@@ -894,12 +908,20 @@ void NodeLockController::trigger_save() {
     }
 
     slint::invoke_from_event_loop([this, alive, gen, build_gen, before, out = std::move(out)] {
-      if (alive.expired() || !ws_ || !model_.is_open() || gen != op_gen_) return;
-      busy_ = false;
+      if (alive.expired()) return;
+      --in_flight_;
+      if (!ws_) return;
+      const bool current = model_.is_open() && gen == op_gen_;  // see clear_tree_locks
+      if (current) busy_ = false;
       if (ws_->job().build_generation() != build_gen) {
-        push_header_and_status();
+        if (current) push_header_and_status();
         return;
       }
+      if (out.kind == SaveOutcome::Kind::kApplied) {
+        ws_->on_locks_applied(out.app, out.applied_json, &before);
+        if (out.app.status.ok() && host_.locks_applied) host_.locks_applied();
+      }
+      if (!current) return;
       if (out.kind == SaveOutcome::Kind::kErrors) {
         push_header_and_status();
         show_errors(out.errors);
@@ -911,14 +933,12 @@ void NodeLockController::trigger_save() {
         show_conflicts(out.chk, out.cls_chk);
         return;
       }
-      ws_->on_locks_applied(out.app, out.applied_json, &before);
       if (!out.app.status.ok()) {
         push_header_and_status();
         show_errors({out.app.status.message});
         return;
       }
       if (host_.emit) host_.emit("nodelock-saved");
-      if (host_.locks_applied) host_.locks_applied();
       close();
     });
   });
@@ -936,6 +956,7 @@ void NodeLockController::trigger_conflict_apply_class() {
   conflict_open_ = false;
   if (window_) (*window_)->set_conflict_open(false);
   busy_ = true;
+  ++in_flight_;
   push_header_and_status();
 
   const uint64_t gen = ++op_gen_;
@@ -946,20 +967,24 @@ void NodeLockController::trigger_conflict_apply_class() {
     std::string applied_json = app.applied ? job->get_locks() : std::string{};
     slint::invoke_from_event_loop([this, alive, gen, build_gen, before, app = std::move(app),
                                    applied_json = std::move(applied_json)] {
-      if (alive.expired() || !ws_ || !model_.is_open() || gen != op_gen_) return;
-      busy_ = false;
+      if (alive.expired()) return;
+      --in_flight_;
+      if (!ws_) return;
+      const bool current = model_.is_open() && gen == op_gen_;  // see clear_tree_locks
+      if (current) busy_ = false;
       if (ws_->job().build_generation() != build_gen) {
-        push_header_and_status();
+        if (current) push_header_and_status();
         return;
       }
       ws_->on_locks_applied(app, applied_json, &before);
+      if (app.status.ok() && host_.locks_applied) host_.locks_applied();
+      if (!current) return;
       if (!app.status.ok()) {
         push_header_and_status();
         show_errors({app.status.message});
         return;
       }
       if (host_.emit) host_.emit("nodelock-saved-class");
-      if (host_.locks_applied) host_.locks_applied();
       close();
     });
   });

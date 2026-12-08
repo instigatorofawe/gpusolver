@@ -110,6 +110,7 @@ class NodeLockController {
   bool conflict_can_rebuild_ = false;
   bool error_open_ = false;
   bool busy_ = false;
+  int in_flight_ = 0;  // lock applies / clears still running on the worker (survive Cancel, close, reopen)
   bool fetching_ = false;
   uint64_t op_gen_ = 0;
   std::string pending_locks_json_;
