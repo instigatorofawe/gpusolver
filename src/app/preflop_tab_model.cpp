@@ -483,12 +483,19 @@ std::vector<PreflopTabModel::InfoRow> PreflopTabModel::tree_rows() const {
     break;
   }
   if (tree.empty() && engine_listed(ws_.engine_id())) {
-    const gs::api::Estimate e = gs::api::estimate(ws_.document().doc().spot_json, ws_.build_options());
-    if (e.status.ok()) {
-      int64_t dec = 0;
-      for (const auto& s : e.streets) dec += s.decisions;
-      tree = NumberFormat::thousands(dec) + " decision nodes, " + NumberFormat::bytes(e.bytes) + " estimated";
+    // Once per spot and engine (the view asks every tick): the rule compiler's count is cheap but not free.
+    const std::string key = ws_.engine_id() + "\n" + ws_.document().doc().spot_json;
+    if (key != est_key_) {
+      est_key_ = key;
+      est_text_.clear();
+      const gs::api::Estimate e = gs::api::estimate(ws_.document().doc().spot_json, ws_.build_options());
+      if (e.status.ok()) {
+        int64_t dec = 0;
+        for (const auto& s : e.streets) dec += s.decisions;
+        est_text_ = NumberFormat::thousands(dec) + " decision nodes, " + NumberFormat::bytes(e.bytes) + " estimated";
+      }
     }
+    tree = est_text_;
   }
   rows.push_back({"Tree", tree.empty() ? "after Build (in the log)" : tree, false});
   if (j.progress().memory_bytes) rows.push_back({"Memory", NumberFormat::bytes(j.progress().memory_bytes), false});

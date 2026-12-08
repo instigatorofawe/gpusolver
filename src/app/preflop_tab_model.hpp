@@ -94,6 +94,7 @@ class PreflopTabModel {
   std::vector<std::optional<std::string>> drafts_;  // an uncommitted (or invalid) text per field
   uint64_t revision_ = 0;
   std::string diag_;
+  mutable std::string est_key_, est_text_;  // tree_rows(): the estimate of the spot it was asked for
 };
 
 }  // namespace gs::app
