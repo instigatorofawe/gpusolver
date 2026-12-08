@@ -84,7 +84,7 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     {Feature::kAdaptiveLayout, "u8.adaptive_layout", "U8", false},
 
     // U9: Tree editor
-    {Feature::kTreeEditor, "u9.tree_editor", "U9", false},
+    {Feature::kTreeEditor, "u9.tree_editor", "U9", true},
 
     // U10: Runouts and line frequency overlay
     {Feature::kRunouts, "u10.runouts", "U10", false},
