@@ -443,16 +443,19 @@ std::string check_size(std::string_view text) {
 const std::vector<PreflopPreset>& preflop_presets() {
   static const std::vector<PreflopPreset> kPresets = [] {
     std::vector<PreflopPreset> v;
-    auto standard = [&](std::string key, int seats, std::string tip) {
+    auto standard = [&](std::string key, int seats, std::string tip, std::string sb_open = "3bb") {
       PreflopSetup s;
       s.seats = seats;
+      s.sizes.sb_open = std::move(sb_open);
       v.push_back({std::move(key), s.title(), std::move(tip), s});
     };
     standard("6max_100bb", 6,
              "The default game: 6 seats, 100bb, blinds 0.5/1, no ante, open 2.5bb (SB 3bb), SB completes when folded "
              "to, rake-free; pots that reach the flop are heads-up");
-    standard("hu_100bb", 2, "Heads-up, 100bb, blinds 0.5/1, the same sizes");
-    standard("3max_100bb", 3, "Three-handed, 100bb, the same sizes");
+    // Heads-up the SB is the button: it opens 2.5bb like the other seats' opens (user decision 2026-12-08).
+    standard("hu_100bb", 2, "Heads-up, 100bb, blinds 0.5/1, the button (SB) opens 2.5bb, the other sizes as 6-max",
+             "2.5bb");
+    standard("3max_100bb", 3, "Three-handed, 100bb, the same sizes as 6-max");
     auto pushfold = [&](int seats, double bb) {
       PreflopSetup s;
       s.profile = PreflopProfile::kPushFold;

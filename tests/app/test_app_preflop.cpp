@@ -339,7 +339,11 @@ TEST(app_preflop_spot_list) {
   CHECK(lr && lr->title == "SB vs BB raise over limp" && lr->group == "Raised after a limp");
   const SpotEntry* lrr = find_in(hus, "C/R400/R1600");
   CHECK(lrr && lrr->title == "BB vs SB re-raise after limp" && lrr->group == "Raised after a limp");
-  CHECK(find_in(hus, "R300") && find_in(hus, "R300")->title == "BB vs SB open");
+  // The heads-up preset's button (SB) opens 2.5bb (user decision 2026-12-08); the 6-max presets keep SB 3bb.
+  CHECK(find_in(hus, "R250") && find_in(hus, "R250")->title == "BB vs SB open" && !find_in(hus, "R300"));
+  CHECK(find_preflop_preset("hu_100bb")->setup.sizes.sb_open == "2.5bb");
+  CHECK(find_preflop_preset("6max_100bb")->setup.sizes.sb_open == "3bb");
+  CHECK(find_preflop_preset("3max_100bb")->setup.sizes.sb_open == "3bb");
   // Push / fold 3-handed: the all-in and a call of it (the 3-way chart spot), as well as the plain spots.
   Workspace p3(h.env(tmp / "lib4"), Settings{}, preflop_doc("pf_3_10bb", 10));
   CHECK(solve(p3, h.ui));
