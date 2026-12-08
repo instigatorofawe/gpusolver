@@ -10,8 +10,10 @@
 # hypothesis for many-flop trees); ES up to
 # K = 16 (its tables are 1.4x the engine's, and K = 64 would not leave the machine room), with a table sweep
 # every 2^23 iterations (mc15a.md §3.4: the default epoch of one round measures the sweep, not ES). --gpu adds
-# the hybrid (gfw, gpcs16, gpcs16x48, gpcsf) with the device memory split evenly over the K flops (11,000 MiB / K each). Training
-# time 4K + 10 seconds (full width needs about 2.2 K seconds to reach 0.1% pot on 8 cores of the development Mac).
+# the hybrid (gfw, gpcs16, gpcs16x48, gpcsf) with the device memory split evenly over the K flops (8,000 MiB / K
+# each: every hybrid also needs device memory outside its budget, and 11,000 / K left nothing for the last
+# flops at K = 64; up to K = 16 every flop fits whole either way). A failed run is logged and the sweep goes on.
+# Training time 4K + 10 seconds (full width needs about 2.2 K seconds to reach 0.1% pot on 8 cores of the development Mac).
 # Before each run the script waits until no compiler, test runner or other gpusolver binary runs and, on
 # Linux, until no other process uses the GPU (polling every 3 minutes, as run_gpu_ab.sh does).
 # Logs: OUT_DIR/K<k>_<label>.log, each starting with the load, the busiest processes and (Linux) nvidia-smi.
@@ -48,7 +50,8 @@ run() {  # k label args...
       ps -Ao pcpu,comm -r | sed -n '2,6p'
     fi | sed 's/^/# /'
   } > "$log"
-  "$bin" --flops "$k" --label "$label" "${common[@]}" --seconds $((4 * k + 10)) "$@" >> "$log" 2>&1
+  "$bin" --flops "$k" --label "$label" "${common[@]}" --seconds $((4 * k + 10)) "$@" >> "$log" 2>&1 ||
+    echo "# failed: exit $?" >> "$log"
   echo "# end $(date '+%Y-%m-%dT%H:%M:%S') $(uptime)" >> "$log"
   grep '^RESULT' "$log"
 }
@@ -60,7 +63,7 @@ for k in $ks; do
   run "$k" pcs16x48 --method pcs --flop-cards 1 --turn-cards 16
   run "$k" pcsf --method pcs --flop-cards 1
   if ((gpu)); then
-    hyb=(--backend hybrid --gpu-budget $((11000 / k)))
+    hyb=(--backend hybrid --gpu-budget $((8000 / k)))
     run "$k" gfw --method fw "${hyb[@]}"
     run "$k" gpcs16 --method pcs "${hyb[@]}" --flop-cards 1 --turn-cards 16 --river-cards 16
     run "$k" gpcs16x48 --method pcs "${hyb[@]}" --flop-cards 1 --turn-cards 16
