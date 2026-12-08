@@ -34,11 +34,13 @@ void SolutionLoader::abandon_save() {
 void SolutionLoader::unload() {
   abandon_save();
   if (thread_.joinable()) {
-    std::lock_guard lk(task_->mu);
-    task_->abandoned = true;
-    if (task_->opened) {
-      gs_api_solution_release(task_->opened);
-      task_->opened = nullptr;
+    {
+      std::lock_guard lk(task_->mu);
+      task_->abandoned = true;
+      if (task_->opened) {
+        gs_api_solution_release(task_->opened);
+        task_->opened = nullptr;
+      }
     }
     thread_.detach();
     task_ = std::make_shared<Task>();
@@ -170,11 +172,24 @@ SolutionLoader::SaveUpdate SolutionLoader::poll_save() {
   save_task_.reset();
   if (r.status.ok()) {
     u.saved = true;
-    // Saving over the opened file may drop resumability (Full -> Standard, E7c): refresh probe flags.
+    // Saving over the opened file may drop resumability (Full -> Standard, E7c) and writes a new
+    // solution_id: refresh both probe flags and solution_id when overwriting `file_`.
     if (solution_) {
       const auto caps = solution_->capabilities();
       probe_.resumable = caps.resumable;
       if (!caps.resumable && probe_.save_mode == "full") probe_.save_mode = "standard";
+    }
+    auto same_path = [](const std::filesystem::path& a, const std::filesystem::path& b) {
+      if (a.empty() || b.empty()) return false;
+      std::error_code ec;
+      if (std::filesystem::equivalent(a, b, ec) && !ec) return true;
+      std::error_code ea, eb;
+      const auto aa = std::filesystem::absolute(a, ea).lexically_normal();
+      const auto bb = std::filesystem::absolute(b, eb).lexically_normal();
+      return (ea ? a.lexically_normal() : aa) == (eb ? b.lexically_normal() : bb);
+    };
+    if (!r.solution_id.empty() && same_path(file_, r.file)) {
+      probe_.solution_id = r.solution_id;
     }
   } else {
     error_ = r.status;

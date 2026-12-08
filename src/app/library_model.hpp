@@ -150,6 +150,8 @@ std::string format_tags_input(const std::vector<std::string>& tags);
 
 class LibraryModel {
  public:
+  static constexpr int kRecentLimit = 50;
+
   explicit LibraryModel(UiPoster post_to_ui);
   ~LibraryModel();
   LibraryModel(const LibraryModel&) = delete;
@@ -158,8 +160,9 @@ class LibraryModel {
   // Opens (or switches to) the library at `root` and scans it off the UI thread.
   void set_root(const std::filesystem::path& root);
   const std::filesystem::path& root() const { return root_; }
-  // Thread-safe raw pointer to the current Store (for DeepLinkRouter); nullptr before set_root().
+  // Thread-safe Store accessors (for DeepLinkRouter); null until the async set_root() finishes.
   gs::api::Store* store() const { return store_.get(); }
+  StoreRef store_ref() const { return store_; }
 
   // Asynchronous Store operations (all run on QueryWorker; post back through UiPoster and call on_changed).
   void rescan();
@@ -240,6 +243,7 @@ class LibraryModel {
   std::string search_error_;
   std::string status_text_;
   std::string error_;
+  std::vector<std::filesystem::path> pending_add_files_;
 };
 
 }  // namespace gs::app

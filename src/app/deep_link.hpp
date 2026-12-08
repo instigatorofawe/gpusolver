@@ -15,6 +15,7 @@
 #include <string_view>
 
 #include "app/library.hpp"
+#include "app/library_model.hpp"  // StoreRef
 #include "app/view_state.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/types.hpp"
@@ -59,24 +60,32 @@ struct RouteResult {
   gs::api::Status status;
   Workspace* workspace = nullptr;
   bool opened_new_window = false;
+  bool needs_rescan = false;  // when allow_rescan==false and lookup missed: caller should resolve off UI thread
   std::filesystem::path resolved_file;
 };
 
-// Routes an isolver:// link or Favorite to an existing or newly opened Workspace (UI thread; Store lookup is
-// fast SQLite read, with an optional rescan fallback when a moved library hasn't been indexed yet).
+// Routes an isolver:// link or Favorite to an existing or newly opened Workspace. With allow_rescan=false,
+// never blocks the UI thread on Store::rescan() or store_open(); instead sets RouteResult::needs_rescan so
+// the shell can call resolve_solution_file_off_thread() on a background thread.
 class DeepLinkRouter {
  public:
   DeepLinkRouter(AppModel& model, gs::api::Store* store = nullptr) : model_(model), store_(store) {}
   void set_store(gs::api::Store* store) { store_ = store; }
 
-  RouteResult route_url(std::string_view url);
-  RouteResult route_link(const DeepLink& link);
-  RouteResult route_favorite(const Favorite& fav);
+  RouteResult route_url(std::string_view url, bool allow_rescan = true);
+  RouteResult route_link(const DeepLink& link, bool allow_rescan = true);
+  RouteResult route_favorite(const Favorite& fav, bool allow_rescan = true);
 
   // Resolves a SolutionID + optional file hint to an existing .isol file on disk (verifying SolutionID).
-  // Checks hint (absolute or under library root) first, then Store::get_json (rescanning once if missing).
+  // Checks hint (absolute or under library root) first, then Store::get_json (rescanning once if allow_rescan).
   std::optional<std::filesystem::path> resolve_solution_file(const std::string& solution_id,
-                                                             const std::string& file_hint) const;
+                                                             const std::string& file_hint,
+                                                             bool allow_rescan = true) const;
+
+  // Off-UI-thread resolution including Store::rescan() fallback (opens Store on the worker if `store` is null).
+  static std::optional<std::filesystem::path> resolve_solution_file_off_thread(
+      const std::string& solution_id, const std::string& file_hint, const std::filesystem::path& library_root,
+      StoreRef store);
 
  private:
   AppModel& model_;

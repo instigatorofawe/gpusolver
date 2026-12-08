@@ -14,6 +14,7 @@
 #include "app/spot_estimate.hpp"
 #include "app/views.hpp"
 #include "gpusolver/api/poker.hpp"
+#include "gpusolver/api/threads.hpp"
 
 namespace gs::app {
 
@@ -132,10 +133,23 @@ Workspace::Workspace(WorkspaceEnv env, const Settings& settings, SpotDocument do
 
 Workspace::~Workspace() {
   document_.on_changed = nullptr;
+  cancel_parking();
   browser_.reset();  // cancels its query before the solution goes
   loader_.unload();
   job_.reset();
   cleanup_parked_cache();
+}
+
+void Workspace::cancel_parking() {
+  if (park_thread_.joinable()) {
+    if (park_task_) {
+      std::lock_guard lk(park_task_->mu);
+      park_task_->abandoned = true;
+    }
+    park_thread_.detach();
+    park_task_.reset();
+  }
+  parking_ = false;
 }
 
 void Workspace::cleanup_parked_cache() {
@@ -165,6 +179,8 @@ Status Workspace::open_solution(const std::filesystem::path& file) {
 
 std::string Workspace::solution_id() const {
   if (browse_mode_) return loader_.solution_id();
+  if (parked_reloaded_) return !parked_solution_id_.empty() ? parked_solution_id_ : loader_.solution_id();
+  if (parked_) return parked_solution_id_;
   const auto& s = job_->last_save();
   return s && s->status.ok() && job_->solution_saved() ? s->solution_id : std::string();
 }
@@ -178,7 +194,7 @@ Outcome Workspace::continue_solution() {
   return continue_from_file(solution_file_);
 }
 
-Outcome Workspace::continue_from_file(const std::filesystem::path& file_in) {
+Outcome Workspace::continue_from_file(const std::filesystem::path& file_in, std::string known_spot_json) {
   // Copy before mutating solution_file_ (continue_solution() passes solution_file_ by reference).
   const std::filesystem::path file = file_in;
   if (job_->saving() || loader_.saving()) {
@@ -189,24 +205,28 @@ Outcome Workspace::continue_from_file(const std::filesystem::path& file_in) {
   remember_ui_state();
   const std::string keep_path = browser_->path();
   const std::string keep_view = browser_->view().encode();
-  std::string spot_json = browse_mode_ ? loader_.spot_json() : document_.doc().spot_json;
-  if (spot_json.empty()) {
-    const gs::api::SolutionProbe p = gs::api::probe_solution(file.string());
-    if (p.status.ok() && !p.header_json.empty()) {
-      const json h = json::parse(p.header_json, nullptr, false);
-      if (h.is_object() && h.contains("spot") && h["spot"].is_object()) spot_json = h["spot"].dump();
-    }
-  }
+  // Never inherit an unrelated default spot when continuing a file from Library / CLI: take the known
+  // spot_json (from browse loader or Library detail) if available, otherwise sync from job_->solution()->spot_json()
+  // off the UI thread once Job::build_from_file finishes restoring in tick().
+  std::string spot_json = !known_spot_json.empty() ? std::move(known_spot_json)
+                          : browse_mode_           ? loader_.spot_json()
+                                                   : std::string();
   // Free the browse-only arena before allocating the training arena (no double memory).
+  cancel_parking();
   browser_->set_source(nullptr);
   loader_.unload();
   cleanup_parked_cache();
   parked_ = false;
+  parked_reloaded_ = false;
+  parked_unsaved_ = false;
   parked_bytes_ = 0;
+  parked_status_line_.clear();
+  parked_solution_id_.clear();
   browse_mode_ = false;
   solution_file_.clear();
   continued_from_ = file;
   if (!spot_json.empty()) {
+    sync_spot_from_solution_ = false;
     SpotDocument d;
     d.spot_json = std::move(spot_json);
     d.name = file.stem().string();
@@ -214,6 +234,7 @@ Outcome Workspace::continue_from_file(const std::filesystem::path& file_in) {
     d.view = keep_view;
     document_.reset(std::move(d));
   } else {
+    sync_spot_from_solution_ = true;
     document_.set_ui_state(keep_path.empty() ? "-" : keep_path, keep_view);
   }
   const gs::api::EngineOptions opts = engine_options();
@@ -227,6 +248,7 @@ Outcome Workspace::continue_from_file(const std::filesystem::path& file_in) {
     shown_iteration_ = 0;
     status_ = "Restoring " + file.filename().string() + "...";
   } else {
+    sync_spot_from_solution_ = false;
     set_status(st, "Continue");
   }
   return done(st);
@@ -234,7 +256,7 @@ Outcome Workspace::continue_from_file(const std::filesystem::path& file_in) {
 
 uint64_t Workspace::arena_bytes() const {
   if (parked_) return 0;
-  if (browse_mode_) {
+  if (browse_mode_ || parked_reloaded_) {
     if (loader_.solution()) return loader_.solution()->memory_bytes();
     return 0;
   }
@@ -243,8 +265,9 @@ uint64_t Workspace::arena_bytes() const {
 }
 
 bool Workspace::can_park() const {
-  if (parked_ || has_pending() || saving_solution()) return false;
-  if (browse_mode_) return loader_.phase() == SolutionLoader::Phase::kOpen && loader_.solution() != nullptr;
+  if (parked_ || parking_ || has_pending() || saving_solution()) return false;
+  if (browse_mode_ || parked_reloaded_)
+    return loader_.phase() == SolutionLoader::Phase::kOpen && loader_.solution() != nullptr;
   const JobState s = job_->state();
   return (s == JobState::kStopped || s == JobState::kFinished) && job_->solution() != nullptr;
 }
@@ -263,39 +286,85 @@ Status Workspace::park(const std::filesystem::path& cache_dir) {
     status_ = "Parked to save memory — focus this window to reload";
     return {};
   }
-  // Live finished / stopped job: reuse an existing saved file when up to date, else write a Standard cache file.
-  std::filesystem::path target;
-  bool is_cache = false;
+  // Reloaded parked live solve: reuse its existing cache / saved file without rewriting it.
+  if (parked_reloaded_) {
+    std::error_code ec;
+    if (parked_file_.empty() || !std::filesystem::exists(parked_file_, ec))
+      return {Code::kNotFound, "parked cache file is missing", ""};
+    browser_->set_source(nullptr);
+    loader_.unload();
+    parked_reloaded_ = false;
+    parked_bytes_ = prev_bytes;
+    parked_ = true;
+    status_ = "Parked to save memory — focus this window to reload";
+    return {};
+  }
+  // Live finished / stopped job: reuse an existing saved file synchronously when up to date.
   std::error_code ec;
   if (job_->solution_saved() && job_->last_save() && job_->last_save()->status.ok() &&
       std::filesystem::exists(job_->last_save()->file, ec)) {
-    target = job_->last_save()->file;
-  } else {
-    if (cache_dir.empty()) return {Code::kInvalidArgument, "no cache directory for parking", ""};
-    std::filesystem::create_directories(cache_dir, ec);
-    if (ec) return {Code::kIo, "cannot create park cache: " + ec.message(), ""};
-    target = unique_path(cache_dir, sanitize_file_name("parked-" + document_.display_name()), ".isol");
-    const SolutionRef sol = job_->solution();
-    if (!sol) return {Code::kInvalidArgument, "no live solution to park", ""};
-    const gs::api::SaveResult r = sol->save(target.string(), gs::api::SaveMode::kStandard);
-    if (!r.status.ok()) {
-      std::filesystem::remove(target, ec);
-      return r.status;
-    }
-    is_cache = true;
+    std::filesystem::path target = job_->last_save()->file;
+    const std::string sol_id = job_->last_save()->solution_id;
+    browser_->set_source(nullptr);
+    job_->close();
+    job_ = std::make_unique<JobModel>(job_engine_id());
+    parked_file_ = std::move(target);
+    parked_is_cache_ = false;
+    parked_unsaved_ = false;
+    parked_status_line_.clear();
+    parked_solution_id_ = sol_id;
+    parked_bytes_ = prev_bytes;
+    parked_ = true;
+    status_ = "Parked to save memory — focus this window to reload";
+    return {};
   }
-  browser_->set_source(nullptr);
-  job_->close();
-  job_ = std::make_unique<JobModel>(job_engine_id());
-  parked_file_ = std::move(target);
-  parked_is_cache_ = is_cache;
-  parked_bytes_ = prev_bytes;
-  parked_ = true;
-  status_ = "Parked to save memory — focus this window to reload";
+  // Unsaved live solve: write Standard cache off the UI thread (gui_contracts.md §4.10), then close job_ in tick().
+  if (cache_dir.empty()) return {Code::kInvalidArgument, "no cache directory for parking", ""};
+  const SolutionRef sol = job_->solution();
+  if (!sol) return {Code::kInvalidArgument, "no live solution to park", ""};
+  const std::string stem = sanitize_file_name("parked-" + document_.display_name());
+  auto task = std::make_shared<ParkTask>();
+  task->prev_bytes = prev_bytes;
+  task->unsaved = job_->has_unsaved_solve();
+  task->status_line = job_->status_line();
+  park_task_ = task;
+  parking_ = true;
+  status_ = "Parking to save memory...";
+  park_thread_ = std::thread([task, sol, cache_dir, stem] {
+    gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
+    std::error_code dir_ec;
+    std::filesystem::create_directories(cache_dir, dir_ec);
+    gs::api::SaveResult r;
+    std::filesystem::path target;
+    if (dir_ec) {
+      r.status = {Code::kIo, "cannot create park cache: " + dir_ec.message(), ""};
+    } else {
+      target = unique_path(cache_dir, stem, ".isol");
+      r = sol->save(target.string(), gs::api::SaveMode::kStandard);
+    }
+    bool drop_file = false;
+    {
+      std::lock_guard lk(task->mu);
+      task->target = target;
+      task->result = std::move(r);
+      drop_file = task->abandoned || !task->result.status.ok();
+    }
+    if (drop_file && !target.empty()) {
+      std::error_code rm_ec;
+      std::filesystem::remove(target, rm_ec);
+    }
+    task->done.store(true, std::memory_order_release);
+  });
   return {};
 }
 
 Status Workspace::unpark() {
+  if (parking_) {
+    // User focused the window before async parking finished: cancel park and keep live job intact!
+    cancel_parking();
+    status_.clear();
+    return {};
+  }
   if (!parked_) return {};
   if (parked_file_.empty()) {
     parked_ = false;
@@ -354,9 +423,9 @@ bool Workspace::can(std::string_view id) const {
   if (id == "file.save") return !browse_mode_;
   if (id == "file.save_as") return true;
   if (id == "file.save_solution")
-    return browse_mode_ ? (loader_.phase() == SolutionLoader::Phase::kOpen && loader_.solution() != nullptr &&
-                           !loader_.saving())
-                        : (j.can(JobCommand::kSave) && has_solve(j.state()));
+    return (browse_mode_ || parked_reloaded_)
+               ? (loader_.phase() == SolutionLoader::Phase::kOpen && loader_.solution() != nullptr && !loader_.saving())
+               : (j.can(JobCommand::kSave) && has_solve(j.state()) && !parking_);
   if (id == "file.edit_as_new")
     return (!browse_mode_ || loader_.phase() == SolutionLoader::Phase::kOpen) && !document_.doc().spot_json.empty();
   if (id == "file.close") return true;
@@ -384,7 +453,7 @@ bool Workspace::can(std::string_view id) const {
   if (id == "tree.build") return !browse_mode_ && j.can(JobCommand::kBuild);
   if (id == "tree.copy_config") return true;
   if (id == "tree.paste_config") return !browse_mode_;
-  if (id == "solver.go") return !browse_mode_ && j.can(JobCommand::kGo);
+  if (id == "solver.go") return !browse_mode_ && !parking_ && j.can(JobCommand::kGo);
   if (id == "solver.stop") return !browse_mode_ && j.can(JobCommand::kStop);
   if (id == "solver.reset")
     return !browse_mode_ && j.can(JobCommand::kBuild) && (has_solve(j.state()) || j.state() == JobState::kReady);
@@ -596,8 +665,9 @@ Prompt Workspace::rebuild_prompt() const {
   Prompt p;
   p.kind = Prompt::Kind::kRebuildUnsaved;
   const bool reset = pending_ == Pending::kReset;
+  const std::string line = job_->has_unsaved_solve() ? job_->status_line() : parked_status_line_;
   p.title = "Save the solve of “" + document_.display_name() + "” before " + (reset ? "resetting" : "rebuilding") + "?";
-  p.message = "The current solution (" + job_->status_line() + ") is not saved. " +
+  p.message = "The current solution (" + (line.empty() ? std::string("parked") : line) + ") is not saved. " +
               (reset ? "Resetting" : "Building the tree again") + " discards it.";
   p.buttons = {Answer::kSave, Answer::kCancel, Answer::kDiscard};
   p.discard_title = reset ? "Discard and Reset" : "Discard and Rebuild";
@@ -627,7 +697,7 @@ std::optional<gs::api::Estimate> Workspace::preflight_estimate(const std::string
 }
 
 Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
-  if (!confirmed_unsaved && job_->has_unsaved_solve()) {
+  if (!confirmed_unsaved && (job_->has_unsaved_solve() || parked_unsaved_)) {
     Outcome o = kind(Outcome::Kind::kPrompt);
     o.prompt = rebuild_prompt();
     return o;
@@ -699,13 +769,20 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
   requested_backend_ = "hybrid";
   if (const json eo = json::parse(opts.engine_json.empty() ? "{}" : opts.engine_json, nullptr, false); eo.is_object())
     if (const auto it = eo.find("backend"); it != eo.end() && it->is_string()) requested_backend_ = *it;
+  cancel_parking();
   if (loader_.phase() != SolutionLoader::Phase::kIdle && !browse_mode_) {
     browser_->set_source(nullptr);
     loader_.unload();
     cleanup_parked_cache();
   }
   parked_ = false;
+  parked_reloaded_ = false;
+  parked_unsaved_ = false;
+  parked_bytes_ = 0;
+  parked_status_line_.clear();
+  parked_solution_id_.clear();
   continued_from_.clear();
+  sync_spot_from_solution_ = false;
   Status st = job_->build(spot_json, opts);
   if (st.ok()) {
     built_spot_revision_ = document_.spot_revision();
@@ -829,11 +906,25 @@ Outcome Workspace::save_to(const std::filesystem::path& file) {
     return continue_pending();
   }
   if (k == SaveKind::kSolution) {
-    if (browse_mode_) {
+    if (browse_mode_ || parked_reloaded_) {
       Status st = loader_.save_as(file, pending_save_mode_);
       set_status(st, "Save Solution");
       if (!st.ok()) after_save_ = Pending::kNone;
       return done(st);
+    }
+    if (parked_ && !parked_file_.empty()) {
+      std::error_code ec;
+      std::filesystem::copy_file(parked_file_, file, std::filesystem::copy_options::overwrite_existing, ec);
+      if (ec) {
+        Status st{Code::kIo, "cannot save parked solution: " + ec.message(), ""};
+        set_status(st, "Save Solution");
+        after_save_ = Pending::kNone;
+        return done(st);
+      }
+      parked_unsaved_ = false;
+      status_ = "Saved " + file.filename().string();
+      if (env_.on_file_used) env_.on_file_used(file);
+      return continue_pending();
     }
     pending_solution_path_ = file;
     // Stop and Save: the save starts once the solve has stopped (tick()).
@@ -921,7 +1012,12 @@ Outcome Workspace::answer(Answer a) {
         after_save_ = Pending::kClose;  // wait for the running save, then close (tick())
         return done();
       }
-      if (q->kind == Prompt::Kind::kCloseUnsaved && job_->has_unsaved_solve()) return ask_save_solution(Pending::kClose);
+      if (loader_.saving() && parked_unsaved_) {
+        after_save_ = Pending::kClose;
+        return done();
+      }
+      if (q->kind == Prompt::Kind::kCloseUnsaved && (job_->has_unsaved_solve() || parked_unsaved_))
+        return ask_save_solution(Pending::kClose);
       if (!saves_in_place(document_)) return ask_save_spot(Pending::kClose);
       Status st = document_.save();
       set_status(st, "Save");
@@ -947,17 +1043,18 @@ std::optional<Prompt> Workspace::close_prompt() const {
     p.discard_title = "Discard";
     return p;
   }
-  if (job_->has_unsaved_solve()) {
+  if (job_->has_unsaved_solve() || parked_unsaved_) {
     Prompt p;
     p.kind = Prompt::Kind::kCloseUnsaved;
-    if (job_->saving()) {
+    if (job_->saving() || loader_.saving()) {
       // A Save Solution is still writing: Save… waits for it and then closes; Discard closes now.
       p.title = "“" + name + "” is still saving its solution.";
       p.message = "Save… waits for the save to finish, then closes. Discard closes now; the file may be "
                   "left unwritten.";
     } else {
+      const std::string line = job_->has_unsaved_solve() ? job_->status_line() : parked_status_line_;
       p.title = "Save the solve of “" + name + "” before closing?";
-      p.message = "The solution (" + job_->status_line() + ") is not saved and will be lost.";
+      p.message = "The solution (" + (line.empty() ? std::string("parked") : line) + ") is not saved and will be lost.";
     }
     p.buttons = {Answer::kSave, Answer::kCancel, Answer::kDiscard};
     p.discard_title = "Discard";
@@ -987,6 +1084,7 @@ Outcome Workspace::close(bool confirmed) {
     }
   }
   pending_ = Pending::kNone;
+  cancel_parking();
   remember_ui_state();
   browser_->set_source(nullptr);
   job_->close();
@@ -1007,6 +1105,21 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
   Tick t;
   t.job = job_->poll();
   if (t.job.rebuilt) {
+    if (sync_spot_from_solution_) {
+      sync_spot_from_solution_ = false;
+      if (const SolutionRef sol = job_->solution()) {
+        const std::string sj = sol->spot_json();
+        if (!sj.empty()) {
+          SpotDocument d;
+          d.spot_json = sj;
+          d.name = continued_from_.empty() ? document_.doc().name : continued_from_.stem().string();
+          d.last_path = document_.doc().last_path;
+          d.view = document_.doc().view;
+          document_.reset(std::move(d));
+          built_spot_revision_ = document_.spot_revision();
+        }
+      }
+    }
     attach_source(job_->solution(), document_.doc().last_path);
     shown_iteration_ = job_->progress().iteration;
     if (!continued_from_.empty()) {
@@ -1087,15 +1200,69 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
     }
   }
 
+  // Async live-solve parking completion (M5): finish closing job_ once the Standard cache is on disk.
+  if (parking_ && park_thread_.joinable() && park_task_ && park_task_->done.load(std::memory_order_acquire)) {
+    park_thread_.join();
+    gs::api::SaveResult r;
+    std::filesystem::path target;
+    uint64_t prev_bytes = 0;
+    bool unsaved = false;
+    std::string status_line;
+    {
+      std::lock_guard lk(park_task_->mu);
+      r = std::move(park_task_->result);
+      target = std::move(park_task_->target);
+      prev_bytes = park_task_->prev_bytes;
+      unsaved = park_task_->unsaved;
+      status_line = std::move(park_task_->status_line);
+    }
+    park_task_.reset();
+    parking_ = false;
+    t.park_changed = true;
+    if (r.status.ok()) {
+      browser_->set_source(nullptr);
+      job_->close();
+      job_ = std::make_unique<JobModel>(job_engine_id());
+      parked_file_ = std::move(target);
+      parked_is_cache_ = true;
+      parked_bytes_ = prev_bytes;
+      parked_reloaded_ = false;
+      parked_unsaved_ = unsaved;
+      parked_status_line_ = std::move(status_line);
+      parked_solution_id_.clear();
+      parked_ = true;
+      status_ = "Parked to save memory — focus this window to reload";
+    } else {
+      set_status(r.status, "Park");
+    }
+  }
+
   // Browse mode (and Save As / parked reload): the .isol loader.
   const auto su = loader_.poll_save();
   if (su.saved && loader_.last_save()) {
     t.loader_saved = true;
-    status_ = "Saved " + std::filesystem::path(loader_.last_save()->file).filename().string();
-    if (env_.on_file_used) env_.on_file_used(loader_.last_save()->file);
+    const auto& r = *loader_.last_save();
+    status_ = "Saved " + std::filesystem::path(r.file).filename().string();
+    if (parked_reloaded_) {
+      parked_unsaved_ = false;
+      parked_solution_id_ = r.solution_id;
+      SavedSolution s;
+      s.file = r.file;
+      s.solution_id = r.solution_id;
+      s.mode = loader_.last_save_mode();
+      document_.add_solution(s);
+    }
+    if (env_.on_file_used) env_.on_file_used(r.file);
+    if (after_save_ != Pending::kNone) {
+      Outcome o = continue_pending();
+      if (o.kind == Outcome::Kind::kPrompt) t.prompt = o.prompt;
+      t.close = o.kind == Outcome::Kind::kClose;
+      t.next = o;
+    }
   } else if (su.failed) {
     t.loader_save_failed = true;
     set_status(loader_.error(), "Save Solution");
+    after_save_ = Pending::kNone;
   }
   if (loader_.poll()) {
     t.loader_changed = true;
@@ -1132,6 +1299,7 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
           if (env_.on_file_used) env_.on_file_used(solution_file_);
         } else {
           // Reloaded a parked live solve (browse-only cache; spot document stays editable).
+          parked_reloaded_ = true;
           attach_source(loader_.solution(), document_.doc().last_path);
           status_ = "Reloaded parked solution (Build to solve again)";
         }

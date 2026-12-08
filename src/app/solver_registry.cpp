@@ -88,7 +88,13 @@ Workspace* SolverRegistry::oldest_parkable(const Workspace* active) const {
 std::vector<Workspace*> SolverRegistry::enforce_budget(const Workspace* active, uint64_t reserve_bytes) {
   std::vector<Workspace*> parked;
   if (budget_bytes_ == 0) return parked;
-  while (total_arena_bytes() + reserve_bytes > budget_bytes_) {
+  auto effective_bytes = [&] {
+    uint64_t sum = 0;
+    for (const Workspace* w : windows_)
+      if (!w->parking()) sum += w->arena_bytes();
+    return sum;
+  };
+  while (effective_bytes() + reserve_bytes > budget_bytes_) {
     Workspace* cand = oldest_parkable(active);
     if (!cand) break;
     if (!cand->park(cache_dir_).ok()) break;
@@ -102,9 +108,9 @@ gs::api::Status SolverRegistry::activate(Workspace* w, std::vector<Workspace*>* 
   note_activated(w);
   std::vector<Workspace*> parked;
   gs::api::Status st;
-  if (w->parked()) {
+  if (w->parked() || w->parking()) {
     // Free room BEFORE unparking `w` so the two arenas are not simultaneously resident in RAM.
-    parked = enforce_budget(w, w->parked_bytes());
+    parked = enforce_budget(w, w->parked() ? w->parked_bytes() : 0);
     st = w->unpark();
   } else {
     parked = enforce_budget(w);

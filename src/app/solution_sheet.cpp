@@ -69,7 +69,9 @@ std::vector<SaveSolutionSheet::Mode> save_solution_modes(uint32_t supported_mask
   if (feature_available(Feature::kSaveFull)) {
     const bool full_ok = can(M::kFull);
     out.push_back({"Full",
-                   full_ok ? "All strategies and regrets, so the solve can continue exactly and nodes can be locked."
+                   full_ok ? (feature_available(Feature::kNodeLocking)
+                                  ? "All strategies and regrets, so the solve can continue exactly and nodes can be locked."
+                                  : "All strategies and regrets, so the solve can continue exactly.")
                            : "Not available for this opened Standard solution (no regrets stored).",
                    full_ok, false, M::kFull});
   }
@@ -94,14 +96,18 @@ std::vector<SaveSolutionSheet::Mode> save_solution_modes(uint32_t supported_mask
 
 SaveSolutionSheet save_solution_sheet(const Workspace& w, const std::filesystem::path& folder) {
   SaveSolutionSheet s;
-  if (w.browse_mode()) {
-    s.title = "Save Solution As";
-    s.message = "Save a copy of “" + w.solution_file().filename().string() + "”";
+  if (w.browse_mode() || w.parked_reloaded()) {
+    s.title = w.browse_mode() ? "Save Solution As" : "Save Solution";
+    s.message = w.browse_mode()
+                    ? "Save a copy of “" + w.solution_file().filename().string() + "”"
+                    : "Save the reloaded solve of “" + w.document().doc().title() + "”";
     const OpenSolutionInfo info = open_solution_info(w.loader());
     s.rows = info.rows;
     if (!folder.empty()) s.rows.push_back({"Folder", folder.string()});
     s.modes = save_solution_modes(w.loader().save_modes(), w.default_save_mode());
-    s.note = "Saves a new solution file with lineage back to this file. The file name is asked next.";
+    s.note = w.browse_mode()
+                 ? "Saves a new solution file with lineage back to this file. The file name is asked next."
+                 : "The file name is asked next.";
     s.can_save = w.can("file.save_solution") && !w.loader().saving() && !w.awaiting_save();
     return s;
   }

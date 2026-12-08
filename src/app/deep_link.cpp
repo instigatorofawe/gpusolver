@@ -106,6 +106,53 @@ std::optional<fs::path> first_existing_from_store_json(const std::string& list_j
   return std::nullopt;
 }
 
+std::optional<fs::path> resolve_with_params(const std::string& solution_id, const std::string& file_hint,
+                                            const fs::path& root, gs::api::Store* store, bool allow_rescan) {
+  if (solution_id.empty()) return std::nullopt;
+
+  // 1. Verify file hint (exact path, or relative to library root / Solutions folder).
+  if (!file_hint.empty()) {
+    const fs::path h(file_hint);
+    std::vector<fs::path> candidates;
+    if (h.is_absolute()) {
+      candidates.push_back(h);
+    } else {
+      if (!root.empty()) {
+        candidates.push_back(library_folder(root, LibraryFolder::kSolutions) / h);
+        candidates.push_back(root / h);
+      }
+      candidates.push_back(h);
+    }
+    for (const auto& c : candidates)
+      if (probe_matches_id(c, solution_id)) return c;
+  }
+
+  // 2. Query the Store index by SolutionID (D36).
+  auto lookup_store = [&](gs::api::Store* st) -> std::optional<fs::path> {
+    if (!st) return std::nullopt;
+    if (auto p = first_existing_from_store_json(st->get_json(solution_id)))
+      if (probe_matches_id(*p, solution_id)) return p;
+    if (!allow_rescan) return std::nullopt;
+    // The Library folder may have been moved since the last scan: rescan once and retry.
+    st->rescan();
+    if (auto p = first_existing_from_store_json(st->get_json(solution_id)))
+      if (probe_matches_id(*p, solution_id)) return p;
+    return std::nullopt;
+  };
+  if (store) {
+    if (auto p = lookup_store(store)) return p;
+  } else if (allow_rescan && !root.empty()) {
+    // Fallback when no long-lived Store was attached: open the library's Store on demand.
+    Status st;
+    if (gs::api::Store* tmp = gs::api::store_open(root.string(), st)) {
+      auto p = lookup_store(tmp);
+      gs_api_store_release(tmp);
+      if (p) return p;
+    }
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 std::string base64url_encode(std::string_view raw) {
@@ -346,9 +393,95 @@ std::string format_solve_link(const std::string& spot_json) {
 // ---------------------------------------------------------------------------------------------------------
 
 std::optional<fs::path> DeepLinkRouter::resolve_solution_file(const std::string& solution_id,
-                                                              const std::string& file_hint) const {
+                                                              const std::string& file_hint,
+                                                              bool allow_rescan) const {
+  return resolve_with_params(solution_id, file_hint, model_.library_root(), store_, allow_rescan);
+}
+
+std::optional<fs::path> DeepLinkRouter::resolve_solution_file_off_thread(const std::string& solution_id,
+                                                                         const std::string& file_hint,
+                                                                         const fs::path& library_root,
+                                                                         StoreRef store) {
+  return resolve_with_params(solution_id, file_hint, library_root, store.get(), true);
+}
+
+RouteResult DeepLinkRouter::route_url(std::string_view url, bool allow_rescan) {
+  RouteResult r;
+  const auto link = parse_deep_link(url, &r.status);
+  if (!link) return r;
+  return route_link(*link, allow_rescan);
+}
+
+RouteResult DeepLinkRouter::route_link(const DeepLink& link, bool allow_rescan) {
+  RouteResult r;
+  if (link.kind == DeepLink::Kind::kSolve) {
+    const gs::api::SpotCheck chk = gs::api::check_spot(link.spot_json);
+    for (const auto& d : chk.diagnostics) {
+      if (d.severity >= 2) {
+        r.status = {Code::kInvalidArgument, "spot in link: " + d.message, d.pointer};
+        return r;
+      }
+    }
+    SpotDocument doc;
+    doc.spot_json = link.spot_json;
+    doc.name = "Linked Spot";
+    r.workspace = model_.new_window(std::move(doc));
+    r.opened_new_window = r.workspace != nullptr;
+    if (!r.workspace) r.status = {Code::kInternal, "could not open linked spot", ""};
+    return r;
+  }
+
+  // kOpen: 1. Already open in an existing window (matching SolutionID)?
+  const std::string target = link.path.empty() ? "-" : link.path;
+  for (Workspace* w : model_.windows()) {
+    if (w->solution_id() == link.solution_id) {
+      r.workspace = w;
+      r.opened_new_window = false;
+      r.resolved_file = w->browse_mode() ? w->solution_file() : fs::path();
+      if (link.view) {
+        ViewState v = *link.view;
+        v.tab = Tab::kBrowser;
+        w->browser().set_view(v);
+        w->document().set_ui_state(target, v.encode());
+      } else {
+        w->set_tab(Tab::kBrowser);
+        w->document().set_ui_state(target, w->browser().view().encode());
+      }
+      if (w->browser().source()) w->browser().go_to(target);
+      return r;
+    }
+  }
+
+  // 2. Resolve file by SolutionID (hint -> Store [-> rescan if allowed]).
+  const auto file = resolve_solution_file(link.solution_id, link.file_hint, allow_rescan);
+  if (!file) {
+    if (!allow_rescan) {
+      r.needs_rescan = true;
+      return r;
+    }
+    r.status = {Code::kNotFound, "solution not found in library (" + link.solution_id + ")", link.solution_id};
+    return r;
+  }
+  r.resolved_file = *file;
+  const bool existed = model_.find(*file) != nullptr;
+  r.workspace = model_.open_at(*file, target, link.view, &r.status);
+  r.opened_new_window = r.workspace != nullptr && !existed;
+  return r;
+}
+
+RouteResult DeepLinkRouter::route_favorite(const Favorite& fav, bool allow_rescan) {
+  DeepLink d;
+  d.kind = DeepLink::Kind::kOpen;
+  d.solution_id = fav.solution_id;
+  d.file_hint = fav.file;
+  d.path = fav.path.empty() ? "-" : fav.path;
+  if (!fav.view.empty()) d.view = decode_link_view(fav.view);
+  return route_link(d, allow_rescan);
+}
+
+std::optional<fs::path> resolve_with_params(const std::string& solution_id, const std::string& file_hint,
+                                            const fs::path& root, gs::api::Store* store, bool allow_rescan) {
   if (solution_id.empty()) return std::nullopt;
-  const fs::path root = model_.library_root();
 
   // 1. Verify file hint (exact path, or relative to library root / Solutions folder).
   if (!file_hint.empty()) {
@@ -372,15 +505,16 @@ std::optional<fs::path> DeepLinkRouter::resolve_solution_file(const std::string&
     if (!st) return std::nullopt;
     if (auto p = first_existing_from_store_json(st->get_json(solution_id)))
       if (probe_matches_id(*p, solution_id)) return p;
+    if (!allow_rescan) return std::nullopt;
     // The Library folder may have been moved since the last scan: rescan once and retry.
     st->rescan();
     if (auto p = first_existing_from_store_json(st->get_json(solution_id)))
       if (probe_matches_id(*p, solution_id)) return p;
     return std::nullopt;
   };
-  if (store_) {
-    if (auto p = lookup_store(store_)) return p;
-  } else if (!root.empty()) {
+  if (store) {
+    if (auto p = lookup_store(store)) return p;
+  } else if (allow_rescan && !root.empty()) {
     // Fallback when no long-lived Store was attached: open the library's Store on demand.
     Status st;
     if (gs::api::Store* tmp = gs::api::store_open(root.string(), st)) {
@@ -390,73 +524,6 @@ std::optional<fs::path> DeepLinkRouter::resolve_solution_file(const std::string&
     }
   }
   return std::nullopt;
-}
-
-RouteResult DeepLinkRouter::route_url(std::string_view url) {
-  RouteResult r;
-  const auto link = parse_deep_link(url, &r.status);
-  if (!link) return r;
-  return route_link(*link);
-}
-
-RouteResult DeepLinkRouter::route_link(const DeepLink& link) {
-  RouteResult r;
-  if (link.kind == DeepLink::Kind::kSolve) {
-    const gs::api::SpotCheck chk = gs::api::check_spot(link.spot_json);
-    for (const auto& d : chk.diagnostics) {
-      if (d.severity >= 2) {
-        r.status = {Code::kInvalidArgument, "spot in link: " + d.message, d.pointer};
-        return r;
-      }
-    }
-    SpotDocument doc;
-    doc.spot_json = link.spot_json;
-    doc.name = "Linked Spot";
-    r.workspace = model_.new_window(std::move(doc));
-    r.opened_new_window = r.workspace != nullptr;
-    if (!r.workspace) r.status = {Code::kInternal, "could not open linked spot", ""};
-    return r;
-  }
-
-  // kOpen: 1. Already open in an existing window (matching SolutionID)?
-  for (Workspace* w : model_.windows()) {
-    if (w->solution_id() == link.solution_id) {
-      r.workspace = w;
-      r.opened_new_window = false;
-      r.resolved_file = w->browse_mode() ? w->solution_file() : fs::path();
-      if (link.view) {
-        ViewState v = *link.view;
-        v.tab = Tab::kBrowser;
-        w->browser().set_view(v);
-      } else {
-        w->set_tab(Tab::kBrowser);
-      }
-      if (w->browser().source()) w->browser().go_to(link.path);
-      return r;
-    }
-  }
-
-  // 2. Resolve file by SolutionID (hint -> Store -> rescan).
-  const auto file = resolve_solution_file(link.solution_id, link.file_hint);
-  if (!file) {
-    r.status = {Code::kNotFound, "solution not found in library (" + link.solution_id + ")", link.solution_id};
-    return r;
-  }
-  r.resolved_file = *file;
-  const bool existed = model_.find(*file) != nullptr;
-  r.workspace = model_.open_at(*file, link.path, link.view, &r.status);
-  r.opened_new_window = r.workspace != nullptr && !existed;
-  return r;
-}
-
-RouteResult DeepLinkRouter::route_favorite(const Favorite& fav) {
-  DeepLink d;
-  d.kind = DeepLink::Kind::kOpen;
-  d.solution_id = fav.solution_id;
-  d.file_hint = fav.file;
-  d.path = fav.path.empty() ? "-" : fav.path;
-  if (!fav.view.empty()) d.view = decode_link_view(fav.view);
-  return route_link(d);
 }
 
 }  // namespace gs::app

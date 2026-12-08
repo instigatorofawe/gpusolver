@@ -12,14 +12,17 @@
 // there. One action can be pending at a time.
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "app/browser_model.hpp"
@@ -121,11 +124,14 @@ class Workspace {
   // U5 (E7b / E7c): continue solving a Full save (from the current browse window or directly from a path).
   bool can_continue_solution() const;
   Outcome continue_solution();
-  Outcome continue_from_file(const std::filesystem::path& file);
+  Outcome continue_from_file(const std::filesystem::path& file, std::string known_spot_json = {});
   // U5 (gui.md §3.7): arena accounting and parking (SolverRegistry).
   uint64_t arena_bytes() const;
   uint64_t parked_bytes() const { return parked_bytes_; }
   bool parked() const { return parked_; }
+  bool parking() const { return parking_; }
+  bool parked_reloaded() const { return parked_reloaded_; }
+  bool has_unsaved_solve() const { return job_->has_unsaved_solve() || parked_unsaved_; }
   bool can_park() const;
   gs::api::Status park(const std::filesystem::path& cache_dir);
   gs::api::Status unpark();
@@ -196,6 +202,7 @@ class Workspace {
     bool loader_changed = false;  // loader().phase() moved (browse mode open finished / failed / asks)
     bool loader_saved = false;    // Solution::save (Save As of an opened .isol) finished
     bool loader_save_failed = false;
+    bool park_changed = false;    // async live-solve parking finished or failed
     bool autosaved = false;       // a crash-recovery copy was written
     bool solution_autosaved = false;
     std::optional<Prompt> prompt;  // a question to show now (kOpenLarge; the next close question)
@@ -219,6 +226,7 @@ class Workspace {
   Outcome go();
   Outcome close(bool confirmed);
   void cleanup_parked_cache();
+  void cancel_parking();
   Outcome ask_save_solution(Pending then, std::optional<gs::api::SaveMode> mode = std::nullopt);
   Outcome ask_save_spot(Pending then);
   Outcome continue_pending();
@@ -258,11 +266,29 @@ class Workspace {
   std::string requested_backend_;                // backend requested by the last Build (for cpu-fallback notice)
   std::string cached_est_key_;
   std::optional<gs::api::Estimate> cached_est_;
+  struct ParkTask {
+    std::mutex mu;
+    std::filesystem::path target;
+    uint64_t prev_bytes = 0;
+    bool unsaved = false;
+    std::string status_line;
+    gs::api::SaveResult result;
+    bool abandoned = false;
+    std::atomic<bool> done{false};
+  };
   bool parked_ = false;
+  bool parking_ = false;
+  bool parked_reloaded_ = false;
+  bool parked_unsaved_ = false;
   bool parked_is_cache_ = false;
   uint64_t parked_bytes_ = 0;
   std::filesystem::path parked_file_;
+  std::string parked_status_line_;
+  std::string parked_solution_id_;
+  std::shared_ptr<ParkTask> park_task_;
+  std::thread park_thread_;
   std::filesystem::path continued_from_;
+  bool sync_spot_from_solution_ = false;
 };
 
 }  // namespace gs::app

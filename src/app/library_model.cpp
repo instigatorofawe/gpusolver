@@ -129,7 +129,11 @@ LibraryDetail parse_detail(const json& r) {
     }
     if (prov.contains("trace") && prov["trace"].is_array()) {
       for (const auto& pt : prov["trace"]) {
-        if (pt.is_array() && pt.size() >= 2 && pt[0].is_number() && pt[1].is_number()) {
+        if (pt.is_array() && pt.size() >= 3 && pt[1].is_number() && pt[2].is_number()) {
+          // gs.sol/2 provenance.trace stores [iteration, seconds, value] (gsol.cpp:806).
+          const double x = pt[1].get<double>(), y = pt[2].get<double>();
+          if (std::isfinite(x) && std::isfinite(y)) d.trace.emplace_back(float(x), float(y));
+        } else if (pt.is_array() && pt.size() == 2 && pt[0].is_number() && pt[1].is_number()) {
           const double x = pt[0].get<double>(), y = pt[1].get<double>();
           if (std::isfinite(x) && std::isfinite(y)) d.trace.emplace_back(float(x), float(y));
         } else if (pt.is_object() && pt.contains("seconds") && pt.contains("value") &&
@@ -410,25 +414,70 @@ void LibraryModel::set_root(const fs::path& root) {
   full_count_ = 0;
   error_.clear();
   search_error_.clear();
+  pending_add_files_.clear();
   if (root_.empty()) {
+    scanning_ = false;
     status_text_ = "No library folder configured";
     notify();
     return;
   }
-  ensure_library(root_);
-  Status st;
-  store_ = adopt_store(gs::api::store_open(root_.string(), st));
-  if (!store_) {
-    error_ = describe(st);
-    status_text_ = "Library index error: " + error_;
-    notify();
-    return;
-  }
-  rescan();
+  // Open Store and perform initial scan completely off the UI thread (gui_contracts.md §4.6).
+  scanning_ = true;
+  status_text_ = "Scanning library...";
+  notify();
+  const fs::path target = root_;
+  const uint64_t rgen = root_gen_;
+  worker_.submit([this, target, rgen] {
+    ensure_library(target);
+    Status open_st;
+    StoreRef opened = adopt_store(gs::api::store_open(target.string(), open_st));
+    gs::api::StoreScan scan;
+    ScanExtras extras;
+    if (opened) {
+      scan = opened->scan("");
+      extras = collect_scan_extras(opened.get(), target);
+    }
+    post([this, opened = std::move(opened), open_st, scan, extras = std::move(extras), rgen]() mutable {
+      if (rgen != root_gen_) return;
+      scanning_ = false;
+      if (!opened) {
+        error_ = describe(open_st);
+        status_text_ = "Library index error: " + error_;
+        notify();
+        return;
+      }
+      store_ = std::move(opened);
+      total_solutions_ = extras.total_solutions;
+      full_count_ = extras.full_count;
+      tags_ = std::move(extras.tags);
+      folders_ = std::move(extras.folders);
+      unsolved_spots_ = std::move(extras.unsolved_spots);
+      issues_ = std::move(extras.issues);
+      if (!scan.status.ok()) {
+        error_ = describe(scan.status);
+        status_text_ = "Scan failed: " + error_;
+      } else {
+        const int leg = legacy_count();
+        std::string msg = std::to_string(total_solutions_) + (total_solutions_ == 1 ? " solution" : " solutions");
+        if (!unsolved_spots_.empty())
+          msg += " · " + std::to_string(unsolved_spots_.size()) +
+                 (unsolved_spots_.size() == 1 ? " spot without solution" : " spots without solution");
+        if (leg > 0) msg += " · " + std::to_string(leg) + " older version";
+        status_text_ = std::move(msg);
+      }
+      auto queued = std::move(pending_add_files_);
+      pending_add_files_.clear();
+      for (const auto& f : queued) add_file(f);
+      query();
+    });
+  });
 }
 
 void LibraryModel::rescan() {
-  if (!store_) return;
+  if (!store_) {
+    if (!root_.empty() && !scanning_) set_root(root_);
+    return;
+  }
   scanning_ = true;
   status_text_ = "Scanning library...";
   error_.clear();
@@ -466,7 +515,11 @@ void LibraryModel::rescan() {
 }
 
 void LibraryModel::add_file(const fs::path& file) {
-  if (!store_ || file.empty()) return;
+  if (file.empty()) return;
+  if (!store_) {
+    if (scanning_) pending_add_files_.push_back(file);
+    return;
+  }
   const StoreRef st = store_;
   const fs::path root = root_;
   const uint64_t rgen = root_gen_;
@@ -545,7 +598,7 @@ void LibraryModel::query() {
   json q = {{"schema", "gs.store.query/1"},
             {"order_by", sort_name(section_ == LibrarySection::kRecent ? LibrarySort::kCreated : sort_)},
             {"descending", section_ == LibrarySection::kRecent ? true : descending_},
-            {"limit", section_ == LibrarySection::kRecent ? 50 : 2000},
+            {"limit", section_ == LibrarySection::kRecent ? kRecentLimit : 2000},
             {"include_missing", true}};
   std::string text = search_;
   if (section_ == LibrarySection::kFull) {
@@ -620,6 +673,8 @@ void LibraryModel::load_detail(const std::string& solution_id) {
 
 void LibraryModel::set_tags(const std::string& solution_id, const std::vector<std::string>& tags) {
   if (!store_ || solution_id.empty()) return;
+  status_text_ = "Saving tags...";
+  notify();
   const StoreRef st = store_;
   const uint64_t rgen = root_gen_;
   worker_.submit([this, st, solution_id, tags, rgen] {
@@ -724,6 +779,7 @@ void LibraryModel::rebuild_rows() {
   if (section_ == LibrarySection::kOlderVersion) {
     for (size_t i = 0; i < issues_.size(); ++i) {
       const auto& it = issues_[i];
+      if (!it.is_legacy) continue;
       if (!search_.empty() && !contains_ci(it.file_name + " " + it.status_label + " " + it.message, search_)) continue;
       LibraryRow row;
       row.kind = LibraryRow::Kind::kIssue;
@@ -772,6 +828,7 @@ void LibraryModel::rebuild_rows() {
         hdr.title = first.title;
         hdr.badge = std::to_string(idxs.size()) + " solutions";
         hdr.detail = "Spot group (" + first.board + ")";
+        hdr.subtitle = hdr.badge + " · " + hdr.detail;
         rows_.push_back(std::move(hdr));
       }
       for (const size_t i : idxs) rows_.push_back(make_solution_row(i));

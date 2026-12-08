@@ -70,7 +70,8 @@ class AppModel {
   Workspace* open_at(const std::filesystem::path& file, const std::string& path,
                      const std::optional<ViewState>& view = std::nullopt, gs::api::Status* error = nullptr);
   // U5 (Library Continue Solving): open a new Spot window restoring regrets/state from a Full .isol file.
-  Workspace* continue_solution_file(const std::filesystem::path& file, gs::api::Status* error = nullptr);
+  Workspace* continue_solution_file(const std::filesystem::path& file, gs::api::Status* error = nullptr,
+                                    std::string known_spot_json = {});
   Workspace* find(const std::filesystem::path& file) const;  // by document or solution file
   void close_window(Workspace* w);  // after its Outcome::kClose; remembers its UI state
   std::vector<Workspace*> windows() const;
