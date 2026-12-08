@@ -5,8 +5,10 @@ the HU blueprint work MC10) and the measured A/B that §9.1 #13 asks for. Branch
 `4450fc5` (MC2, MC3, MC4 merged). Ran in parallel with M1a (equity tables, push/fold) and MC0b (format v2).
 
 **Continued by MC15b (mc15b.md, 2026-12-08):** PCS on the GPU hybrid, the GPU leg of this A/B and a many-flop
-game. The GPU speeds every vector method up alike, so the conclusion of §4 stands on the GPU too, and across
-K = 1-64 flops there is no crossover in compute; the combined recommendation is in mc15b.md §5.
+game. The GPU speeds every vector method up alike, so the conclusion of §4 stands on the GPU too. Across
+K = 1-64 independent flops there is no crossover in compute, which holds by construction there (nothing is
+decided above the flops), so the many-flop recommendation below stays a hypothesis for MC11b; the combined
+recommendation is in mc15b.md §5.
 
 ## 1. What was built
 

@@ -10,7 +10,9 @@
 //                   pinned staging buffer and copied with one cudaMemcpyAsync (after the part's start event);
 //   kernel          river_train over the part's items (persistent blocks, its own workspace and counter);
 //                   sampled traversals (public chance sampling, MC15b): over the part's active-list entries,
-//                   copied with the reach rows (16 bytes per item), and only the drawn turns' reach rows;
+//                   copied with the reach rows (16 bytes per item); only the drawn turns' reach rows are
+//                   gathered, but the copy spans the part's turn range (rows of undrawn turns between drawn
+//                   ones go along stale and are never read);
 //   device -> host  the kernel writes the part's root cfv rows straight into pinned, mapped host memory
 //                   (out_rows(); zero-copy over PCIe while it runs, no copy at the end of the part), and the
 //                   part's completion event follows the kernel, so poll(part) covers the writes.

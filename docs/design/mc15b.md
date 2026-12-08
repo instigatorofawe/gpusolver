@@ -1,4 +1,4 @@
-# MC15b: public chance sampling on the GPU, the GPU A/B and the many-flop question (2026-12-07/08)
+# MC15b: public chance sampling on the GPU, the GPU A/B and the many-flop question (2026-12-07/08, review fixes 2026-12-08)
 
 Package MC15b, the GPU continuation of MC15a (mc15a.md; preflop_scope.md §8 MC15 row, §9.1 #13). Branch
 `mc/pcs-gpu`, from `mc/pcs-es-ab` at `af2cc58`, with `mc/pcs-es-ab` merged at `4b53459` (MC15a's
@@ -7,16 +7,18 @@ settling after zero discount factors, `set_iterations` rewinding the stamps; mer
 the final measurements: every PCS number below is from code after `0c7ab56` (box binaries built from
 `ddca6c7`). MC15a's fix round and the main it merged (MC9 and others; `3df21fe`) were merged last
 (`5bf4ef5`): they change no engine code (comments only in the solver headers), so the measurements stand;
-the final ctest runs are on the merged code. Ran in parallel with M1a, MC0b, MC6, MC7 and U6.
+the final ctest runs are on the merged code. Ran in parallel with M1a, MC0b, MC6, MC7 and U6. The review's
+fix round (§8) corrected a `set_iterations` bug, made the settling parallel, added a paged many-flop mode and
+measured it, and narrowed the many-flop conclusions to what this game can show; §4.2-§5 are the corrected text.
 
 ## 1. What was built
 
 | Item | Result | Files |
 |---|---|---|
 | **PCS on the hybrid backends** (CUDA, Metal, the test devices) | `HybridSolverOptions::sampling` (MC15a's `ChanceSampling`): a sampled training traversal hands the device the drawn device boards' river items as an *active list* with per-board discount factors; the existing river kernels run on that list; the CPU part (upper streets, CPU river boards) is MC15a's PCS engine. Full width (sampling off, the default) is the old code path | `include/gpusolver/solver_hybrid.hpp`, `src/hybrid/{river_program.hpp,gpu_device.hpp,hybrid_solver_impl.hpp,resident_layout.hpp,host_device.*}`, `src/core/{cpu_engine.hpp,solver_cpu.cpp}`, `src/cuda/{kernels.h,river_solve.cu,launch.h,cuda_device.*}`, `src/metal/{shaders/river_solve.metal,metal_device.*}` |
-| Tests | 7 on the test devices (zero-copy and resident/NaN-poisoned), 4 each on Metal and CUDA: bitwise equal to CPU PCS with every drawn board on the device; every outcome drawn equals full width bit for bit; GPU PCS equals CPU PCS on the same draws within GPU tolerance; deterministic; converges; full width unchanged and refusals | `tests/test_hybrid_pcs.cpp`, `tests/hybrid_suite.hpp`, `tests/test_solver_hybrid.mm`, `tests/cuda/test_cuda_hybrid.cpp` |
+| Tests | 9 on the test devices (zero-copy and resident/NaN-poisoned), 6 each on Metal and CUDA: bitwise equal to CPU PCS with every drawn board on the device; every outcome drawn equals full width bit for bit; GPU PCS equals CPU PCS on the same draws within GPU tolerance; the device's catch-up factors after missed iterations equal the CPU's to 1e-4 (fix round); `set_iterations` continues bitwise (fix round); deterministic; converges; full width unchanged and refusals | `tests/test_hybrid_pcs.cpp`, `tests/hybrid_suite.hpp`, `tests/test_solver_hybrid.mm`, `tests/cuda/test_cuda_hybrid.cpp` |
 | A/B harness, GPU methods | `pcs_es_ab --method gfw / gpcs` (the build's `HybridSolver`, `--gpu-fraction`, `--gpu-budget`); CPU methods unchanged | `bench/pcs_es_ab.cpp` |
-| **Multi-flop game** | `pcs_multiflop`: a root chance node over K canonical flops, a lean tree below each; full width, PCS with the flop sampled too, ES (MC4 trainer on the whole game); exact exploitability | `bench/pcs_multiflop.cpp` |
+| **Multi-flop game** | `pcs_multiflop`: a root chance node over K canonical flops, a lean tree below each; full width, PCS with the flop sampled too, ES (MC4 trainer on the whole game); exact exploitability. `--paged` (fix round): flops sampled with one engine at a time, each flop's state paged from host memory per draw | `bench/pcs_multiflop.cpp` |
 | Scripts | `run_gpu_ab.sh`, `run_multiflop.sh`, `plot.py` (CSV, summary, PNGs) | `tools/mc15b/` |
 
 ### 1.1 Design: what runs where
@@ -48,17 +50,22 @@ of it, so nothing moves between host and device when the draw changes.
   positive regrets cleared before its next strategy is read. The CPU settles its instances after such an
   iteration; the hybrid settles the device boards that owe it (one board stamp each) on the host:
   `RiverOffload::host_write_begin` (a resident device copies its shards back), the CPU multiplies those
-  boards' river rows by the owed factors, `host_write_end` (copied forward again). With DCFR's defaults this
-  happens once per solve, after iteration 1 (S3 on CUDA: one round trip of the 2.7 GB of shards, measured 0.67 s
-  in iteration 2 of the 16 × 16 run; a fixed cost that is 7% of the time to 0.5% pot there).
+  boards' river rows by the owed factors (on the CPU pool since the fix round), `host_write_end` (copied
+  forward again). With DCFR's defaults this happens once per solve, after iteration 1. S3 on CUDA, fix round:
+  0.63-0.68 s, almost all of it the round trip of the 2.7 GB of shards (copy back 0.48-0.50 s, multiply
+  3-24 ms for 59-486 owed boards, copy forward 0.14 s); a fixed cost that is 7-10% of the GPU PCS
+  draws' time to 0.5% pot. Doing the multiply on the device would remove it (§8, not done).
   `HybridSolver::set_iterations` now rewinds the stamps as `CpuSolver`'s does (a resumed solve owes no
-  catch-up), and `advance_iterations(t)` (both solvers) moves the counter forward *with* the catch-up owed,
-  for the multi-flop game's global flop time (§4).
+  catch-up; fix round: each instance keeps exactly one stamp, the device boards' on `board_stamp`, the CPU
+  boards' on the instance stamps), and `advance_iterations(t)` (both solvers) moves the counter forward *with*
+  the catch-up owed, for the multi-flop game's global flop time (§4).
 * **Parts**: the device's parts (pipelining with the CPU's work) become contiguous ranges of the *drawn*
   turns with about equal item counts, padded with empty parts to the device's part count. Offload tasks wait
   only for their own part; empty parts are drained before the next submit and before `iterate` returns.
-* **Per traversal, host to device**: the reach rows of the drawn turns only (one parent row per drawn turn
-  and subtree root; at full width every turn's), and the part's active entries (16 bytes per drawn item).
+* **Per traversal, host to device**: the reach rows of the drawn turns are gathered (one parent row per drawn
+  turn and subtree root; at full width every turn's) and the part's turn span is copied (on CUDA, one copy
+  from the first to the last drawn turn of the part: rows of undrawn turns in between go along stale and are
+  never read; a few KB), and the part's active entries (16 bytes per drawn item).
   **Device to host**: the output rows of the drawn items only (CUDA: mapped pinned memory, written by the
   kernel while it runs; Metal: shared memory). Evaluations (best response, values) stay full width on the
   device's resident boards (CUDA's device evaluation) or on the CPU (Metal), unchanged.
@@ -113,6 +120,16 @@ best single-flop draw, 16 × 48 (turns sampled, every river), and 8 × 8 to 32 �
     within 2% of the pot over iterations 11-41 (regret-matching ties amplify last-bit differences early, at
     full width too: Metal against the CPU is 1.6% of the pot apart at iteration 11 on the same turn spot).
     Not bitwise: the device's terminal sums round differently in the last bits, as at full width;
+  * fix round, on the host devices, Metal and CUDA: the device's catch-up factors against CPU PCS on a turn
+    spot with 24 of 48 rivers per draw, where 8 (half offload) and 17 (full offload) redraws of device boards
+    follow two or more missed iterations by iteration 7. The hybrid gets the CPU's arrays before every
+    iteration, so each iteration starts equal and regret-matching ties cannot amplify last-bit differences;
+    right after each such redraw the board's rows agree with the CPU's to 1e-4 relative to the row's largest
+    value (measured: 0 on the host devices, 4.8e-6 / 6.5e-6 on Metal, 5.6e-6 / 6.7e-6 on CUDA). With the
+    catch-up replaced by the iteration's factors the same check is off by 15× the row's scale;
+  * fix round: `set_iterations(1)` after one iteration, then 40 iterations, equals 41 iterations bit for bit,
+    half and full offload (host devices, Metal, CUDA). Before the fix the zero-copy host device and the
+    resident one at half offload differed (the reviewer's probe: exploitability 17.111807 against 17.102937);
   * deterministic: threads, parts and the device's launch shape change no bit; another seed draws other
     boards. Converges like CPU PCS on the same draws (8 × 8 on a flop spot, 400 iterations: more than 5×
     down, within 5% of the CPU's). Full width unchanged with sampling off, and the refusals (isomorphism,
@@ -131,6 +148,10 @@ best single-flop draw, 16 × 48 (turns sampled, every river), and 8 × 8 to 32 �
 **Method.** mc15a.md §2 unchanged: the same spots, exact exploitability (the engine's best response; on the
 CUDA hybrid its device best response, within 1e-5 × pot of the CPU's), checks 1.25× apart in iterations,
 training time with best responses excluded, one run per configuration, seed 1 (the PCS draw stream key 1).
+Construction is excluded too, for every method alike: building the engine, uploading the tables and allocating
+the shards (`build_s` in the logs: S3 0.31-0.43 s for the hybrid, 0.09 s for the CPU); it would matter only
+on S2, where a solve to 0.1% takes 0.04-0.9 s and the GPU loses anyway. The one-time settling after
+iteration 1 (§1.1) is inside the training time.
 Budgets: full width 30 s (S2) and 240 s (S3), PCS 120 s and 600 s. The GPU methods are the build's
 `HybridSolver` with the engine's defaults (gpu fraction, parts, device evaluations). S1 is a river root: the
 hybrid has no device work there (it is the CPU engine), and PCS is full width by construction, so S1 has no
@@ -177,19 +198,28 @@ S3 (flop root, 49 × 48 river boards):
 | **GPU full width** | all | **3.76 s** (114 it) | **27.9 s** (847 it) | 0.0015% (261 s) | 33.0 |
 | CPU PCS (best) | 16 × 48 | 28 s (542 it) | 164 s (3,231 it) | 0.020% (626 s) | 50.8 |
 | CPU PCS | 16 × 16 | 39 s (2,068 it) | 292 s (15,407 it) | 0.061% (711 s) | 18.9 |
-| GPU PCS | 16 × 48 | 7.37 s (542 it) | 37.8 s (3,231 it) | **0.0093%** (667 s) | 11.4 |
-| GPU PCS | 32 × 32 | **7.34 s** (434 it) | **32.4 s** (2,068 it) | 0.016% (722 s) | 15.3 |
-| GPU PCS | 16 × 16 | 9.51 s (2,068 it) | 66.7 s (15,407 it) | 0.032% (617 s) | 4.30 |
+| GPU PCS | 16 × 48 | **6.78 s** (542 it) | 37.2 s (3,231 it) | **0.0093%** (667 s) | 11.4 |
+| GPU PCS | 32 × 32 | 7.30 s (434 it) | **32.3 s** (2,068 it) | 0.016% (722 s) | 15.3 |
+| GPU PCS | 16 × 16 | 9.49 s (2,068 it) | 66.7 s (15,407 it) | 0.032% (617 s) | 4.30 |
 | GPU PCS | 8 × 8 | 15.3 s (9,861 it) | 172 s (114,794 it) | 0.049% (653 s) | 1.49 |
 | CPU ES (E = 2^24) | – | – | – | 2.7% (921 s) | – |
 
+GPU PCS times to the targets are the fix round's re-runs on the final code (2026-12-08 06:14-06:18, the same
+printed exploitability at every check as the first runs; 8 × 8 was re-run to 0.5% only); "At the end"
+is from the first runs' full budgets. The re-runs are 0.01-0.08 s faster for 32 × 32, 16 × 16 and 8 × 8 (the
+parallel settling); 16 × 48 is 0.59 s faster to 0.5% (7.37 to 6.78 s), of which 0.18 s is the settling (its
+iteration 2 took 0.85 s in the first run, 0.67 s now) and the rest run-to-run variation (6%). So 16 × 48 and
+32 × 32 tie at 0.5% (they did in the first runs too).
+
 On S3 the device pays: GPU full width is 4.6× CPU full width (the hybrid's known speed-up, multiplatform.md
 §5), GPU PCS 3.2-4.5× CPU PCS at the same draw. The GPU therefore moves every vector method by about the same
-factor and leaves the CPU's ranking as it was: GPU full width reaches 0.5% / 0.1% pot 2.0× / 1.2× sooner than
-the best GPU PCS (32 × 32 and 16 × 48 tie at 0.5%, 32 × 32 is best at 0.1%; 16 × 48 ends lowest), and the
-best GPU PCS is 3.8× / 5.1× sooner than CPU PCS's best (16 × 48: 28 / 164 s). The 0.1% comparison is not
-close on the check grid: full width was at 0.1003% at its previous check (22.4 s), PCS 32 × 32 at 0.124%
-(26.0 s).
+factor and leaves the CPU's ranking as it was: GPU full width reaches 0.5% pot 1.8-1.9× sooner than the best
+GPU PCS (16 × 48 and 32 × 32, 6.78-7.30 s) and 0.1% 1.2-1.7× sooner than the best there (32 × 32; 16 × 48
+ends lowest), and the
+best GPU PCS is 4.1× / 5.1× sooner than CPU PCS's best (16 × 48: 28 / 164 s). The 0.1% range: on the check
+grid 27.9 against 32.3 s (1.16×); interpolated in log exploitability between checks 22.4 against 31.0 s
+(1.4×); and full width was already at 0.1005% pot at 17.9 s (542 iterations) and 0.1003% at 22.4 s, while
+PCS 32 × 32 was at 0.124% at 26.0 s, so counting "within 0.5% of the target" full width leads 1.7×.
 Iterations to a target are the same on both backends for the same draw (the same draws, the arithmetic within
 the GPU tolerance): 16 × 16 needs 2,068 iterations to 0.5% and 15,407 to 0.1% on the GPU as on the CPU.
 
@@ -220,8 +250,8 @@ full width first, PCS with the largest draw next.
 
 1. *PCS vs ES:* unchanged, PCS. Every GPU PCS configuration on S2 reaches both targets 18-250× sooner than ES;
    on S3 ES does not reach 0.5% pot in 15 minutes and GPU PCS 16 × 16 reaches it in 9.5 s.
-2. *PCS vs full width for exact HU solving:* on S3, GPU PCS's best reaches 0.1% pot in 32.4 s (32 × 32) against
-   27.9 s for GPU full width (and CPU PCS's best in 164 s against 128 s for CPU full width): **not met on
+2. *PCS vs full width for exact HU solving:* on S3, GPU PCS's best reaches 0.1% pot in 32.3 s (32 × 32) against
+   27.9 s for GPU full width (1.2-1.7×, §3.1) (and CPU PCS's best in 164 s against 128 s for CPU full width): **not met on
    either backend; full width stays the exact solver's default**, and on the GPU too.
 3. *S1:* no GPU leg (river root).
 
@@ -242,7 +272,12 @@ followed by the same lean heads-up game.
   weights 0.0045-0.031 at K = 64.
 * **Below each flop.** R2's narrow ranges (`tests/data/pfs_ref/R2.pfsref`, 169 / 213 hands) at S3's pot and
   stack (55 / 975), flop bet 50%, turn and river bet 75%, no raises, no isomorphism: 377 MiB of training state
-  per flop (CPU engine); the hybrid puts 0.37 GB of it on the device at its default split.
+  per flop (CPU engine); the hybrid puts 0.37 GB of it on the device at its default split. Isomorphism is off
+  for every method, full width included (PCS requires it off; the harness uses one setting for all). Full
+  width could use it: of the first 64 classes 7 are monotone and 42 two-tone, where suit isomorphism merges
+  turn and river boards (a monotone flop's 49 turns become 23 classes, a two-tone flop's 36), an estimated
+  1.3× or more less full-width work on average at K = 64 (not measured). This handicaps full width only; it
+  leads anyway.
 * **Exploitability.** Nothing is decided above the flops, so the game's exploitability is the weighted sum of
   the flops' exact ones (each the engine's best response, NashConv / 2), in % of the starting pot.
 * **Methods.** `fw`: every iteration trains every flop once (the engine as it ships, DCFR). PCS: every
@@ -320,22 +355,31 @@ Cost per flop training and memory (box):
 
 **What the sweep shows.**
 
-* **No crossover in time.** Full width's iterations to a target do not depend on K (47 / 91 / 142-178 to 1% /
-  0.5% / 0.1% at every K), and its cost per iteration is K flop trainings, so its time grows linearly: 0.96 K
-  s to 1% pot on the box's CPU, 0.22 K s on the GPU while every flop's device share fits (0.79 K s
-  at K = 64). PCS's cost per iteration does not depend on K, but its
-  iterations to a target grow linearly too (one flop per iteration: 16 × 16 needs 542 / 2,068 / 9,861 / 47,020
-  iterations to 1% at K = 1 / 4 / 16 / 64, i.e. 520-735 per flop). Both are linear in K, the ratio stays
-  roughly constant, and the ranking at K = 64 is the ranking at K = 1: full width, then flops sampled with
-  full width below (0.95-1.4× full width's time to each target), then 16 × 48 (1.0-1.5× to 1% and 0.5%; 0.1%
-  only at K = 1, 4.5×), then 16 × 16 (1.05-2.8× to 1% and 0.5%, growing with K; 0.1% not reached on the
-  CPU), ES out of reach (14-43% pot where every vector method is below 0.5%).
-* **Flops sampled, full width below** is full width per flop by construction (with one flop the draw is that
-  flop and the run is full width bit for bit: the K = 1 rows agree to the last digit); over K flops it trains
-  the flops in proportion to their weights instead of uniformly, which made no consistent difference (within
-  0.9-1.8× of full width at each target). It beats every turn × river draw below the flop at every K, on the
-  CPU and the GPU, so MC15a's single-flop trend (larger draws better) holds across flops too: the cheapest
-  way to sample a many-flop tree is to sample only the flops.
+* **What this game can and cannot show.** Nothing is decided above the flops, so the game is K independent
+  subgames: its exploitability is the weighted sum of the flops', and every method's time to a target is a
+  sum of independent per-flop solves. A method that trains one flop per iteration simply needs about K times
+  the iterations for the same per-flop progress, so **"no crossover in compute" holds by construction**: the
+  ratio between methods can depend on K only through per-flop effects (the order and weighting of the draws,
+  cache and memory), never through an interaction between flops. A crossover that comes from coupling (a
+  preflop above that needs fresh flop strategies, MC11b / MC10) cannot appear here. The sweep measures those
+  per-flop effects, and the memory and paging costs (§4.3).
+* **Linear in K, same ranking.** Full width's iterations to a target do not depend on K (47 / 91 / 142-178
+  to 1% / 0.5% / 0.1% at every K), and its cost per iteration is K flop trainings, so its time grows
+  linearly: 0.96 K s to 1% pot on the box's CPU, 0.22 K s on the GPU while every flop's device share fits
+  (0.79 K s at K = 64). PCS's cost per iteration does not depend on K, but its iterations to a target grow
+  linearly too (one flop per iteration: 16 × 16 needs 542 / 2,068 / 9,861 / 47,020 iterations to 1% at
+  K = 1 / 4 / 16 / 64, i.e. 520-735 per flop). The ranking at K = 64 is the ranking at K = 1: full width,
+  then flops sampled with full width below (0.87-1.77× full width's time to each target; CPU 0.95-1.43×, GPU
+  0.87-1.77×), then 16 × 48 (0.96-1.53× to 1% and 0.5% on the CPU; to 0.1%, where reached, 4.5-5.6×), then
+  16 × 16 (1.05-2.8× to 1% and 0.5% on the CPU, growing with K; 0.1% not reached on the CPU), ES out of reach
+  (14-43% pot where every vector method is below 0.5%).
+* **Flops sampled, full width below** is, with local time, each flop's own full-width DCFR solve, the flops
+  trained in a weighted random order instead of in lockstep (with one flop the run is full width bit for bit:
+  the K = 1 rows agree to the last digit). The sweep therefore measures only the cost of that order: no
+  consistent difference (0.87-1.77× full width at each target, either side of 1). That it beats every
+  turn × river draw below the flop at every K restates MC15a's single-flop result (larger draws converge
+  better per unit of work) flop by flop; it says nothing about which scheme is best when the flops are
+  coupled.
 * **Global time** (one DCFR counter for the game, catch-up for the missed iterations) is somewhat better than
   local time at 16 × 16 (0.5% pot in 44 against 68 s at K = 16) but does not change the ranking.
 * **The GPU moves every vector method by 3-4× while the flops fit on the device** (K ≤ 16: full width
@@ -427,7 +471,7 @@ PCS iteration 3.2-4.5× cheaper than the CPU's, as estimated in mc15a.md §5.
 
 **The GPU does not change MC15a's ranking.** It speeds every vector method up by a similar factor (S3: full
 width 4.6×, PCS 3.2-4.5×; on S2 and on Metal the hybrid barely helps or loses), so GPU full width stays ahead
-of GPU PCS (S3: 0.5% / 0.1% pot in 3.76 / 27.9 s against 7.34 / 32.4 s for the best GPU PCS),
+of GPU PCS (S3: 0.5% / 0.1% pot in 3.76 / 27.9 s against 6.78 / 32.3 s for the best GPU PCS),
 exactly as CPU full width stays ahead of CPU PCS; mc15a.md's criterion 2 is not met on either backend. PCS on
 any backend stays 18-3,000× ahead of ES (criterion 1).
 
