@@ -16,6 +16,7 @@
 #include "app/node_export.hpp"
 #include "app/node_lock.hpp"
 #include "app/pk_combo.hpp"
+#include "app/preflop.hpp"
 #include "app/pk_grid.hpp"
 #include "app/range_explorer.hpp"
 #include "app/range_graph.hpp"
@@ -776,4 +777,36 @@ TEST(app_u15_lock_requery_and_manual_refresh_no_double_query) {
   CHECK(ws.browser().queries_sent() > sent_before_clear);
   CHECK(settle(ws.browser(), ui));
   CHECK(ws.locks_doc().empty());
+}
+
+TEST(app_u15_value_refresh_survives_a_new_job) {
+  // Review fix: the job is replaced on an engine switch (MC7) and on parking; the new job starts with value
+  // refresh off and Workspace must switch it on again (it used to compare against a cached flag).
+  const auto hu = SpotDocument::parse(test::read_text(test::source_path("schemas/examples/S3_QsJh2h.ispot")));
+  CHECK(hu.has_value());
+  ManualPoster ui;
+  WorkspaceEnv env;
+  env.engine_id = "hu_postflop_stub";
+  env.force_engine_id = true;
+  env.post_to_ui = ui.poster();
+  Settings st;
+  st.data.auto_refresh_values = true;
+  Workspace ws(env, st, *hu);
+  ws.set_tab(Tab::kBrowser);
+  CHECK(ws.perform("view.mode.ev").ok());
+  CHECK(ws.job().value_refresh().enabled);
+  const std::string pf = preflop_document(find_preflop_preset(preflop_presets().front().key)->setup).spot_json;
+  ws.document().update("to preflop", [&](SpotDocument& d) { d.spot_json = pf; });
+  CHECK(ws.perform("tree.build").ok());
+  CHECK(ws.job().engine_id() == "nlhe_mccfr_stub");
+  CHECK(ws.job().value_refresh().enabled);
+  for (int i = 0; i < 400 && ws.job().state() == gs::api::JobState::kBuilding; ++i) {
+    ui.drain();
+    ws.tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ws.document().update("to hu", [&](SpotDocument& d) { d.spot_json = hu->spot_json; });
+  CHECK(ws.perform("tree.build").ok());
+  CHECK(ws.job().engine_id() == "hu_postflop_stub");
+  CHECK(ws.job().value_refresh().enabled);
 }

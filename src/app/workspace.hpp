@@ -338,7 +338,6 @@ class Workspace {
   uint64_t built_spot_revision_ = 0;
   uint32_t shown_iteration_ = 0;
   uint32_t shown_values_iteration_ = 0;
-  bool value_refresh_enabled_ = false;
   void sync_value_refresh();
   void sync_prefetch();
   std::string status_;

@@ -333,6 +333,7 @@ Status Workspace::park(const std::filesystem::path& cache_dir) {
     browser_->set_source(nullptr);
     job_->close();
     job_ = std::make_unique<JobModel>(job_engine_id());
+    sync_value_refresh();
     parked_file_ = std::move(target);
     parked_is_cache_ = false;
     parked_unsaved_ = false;
@@ -453,8 +454,9 @@ void Workspace::sync_value_refresh() {
   const bool value_visible = m == ViewMode::kEv || m == ViewMode::kStrategyEv || m == ViewMode::kEqr ||
                              m == ViewMode::kCompareEv || (panels().node && settings_.data.graph.ev);
   const bool want = !browse_mode_ && settings_.data.auto_refresh_values && tab() == Tab::kBrowser && value_visible;
-  if (want == value_refresh_enabled_) return;
-  value_refresh_enabled_ = want;
+  // Compare against the job's own setting, not a cached flag: job_ is replaced on parking and on an engine
+  // switch, and a fresh JobModel starts with refresh off.
+  if (want == job_->value_refresh().enabled) return;
   gs::api::ValueRefreshOptions opts;
   opts.enabled = want;
   job_->set_value_refresh(opts);
@@ -953,6 +955,7 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
   if (const std::string eng = job_engine_id(); job_->engine_id() != eng) {
     job_->close();
     job_ = std::make_unique<JobModel>(eng);
+    sync_value_refresh();  // the new job starts with refresh off; build() pushes the setting
   }
   Status st = job_->build(spot_json, opts);
   if (st.ok()) {
@@ -1518,6 +1521,7 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
       browser_->set_source(nullptr);
       job_->close();
       job_ = std::make_unique<JobModel>(job_engine_id());
+      sync_value_refresh();
       parked_file_ = std::move(target);
       parked_is_cache_ = true;
       parked_bytes_ = prev_bytes;

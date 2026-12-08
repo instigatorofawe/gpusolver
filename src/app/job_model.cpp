@@ -136,6 +136,7 @@ Status JobModel::build_from_file(const std::filesystem::path& file, const gs::ap
   }
   Status st = job_->build_from_file(file.string(), options);
   if (st.ok()) {
+    job_->set_value_refresh(value_refresh_);
     perf_ = options.perf;
     saved_ = false;
     ++solve_generation_;
