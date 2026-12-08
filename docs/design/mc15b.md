@@ -1,17 +1,20 @@
-# MC15b: public chance sampling on the GPU, the GPU A/B and the many-flop question (2026-12-07)
+# MC15b: public chance sampling on the GPU, the GPU A/B and the many-flop question (2026-12-07/08)
 
 Package MC15b, the GPU continuation of MC15a (mc15a.md; preflop_scope.md §8 MC15 row, §9.1 #13). Branch
 `mc/pcs-gpu`, from `mc/pcs-es-ab` at `af2cc58`, with `mc/pcs-es-ab` merged at `4b53459` (MC15a's
 measurements and conclusion) and again at `20e5a1e` (MC15a's review fixes: river segments per drawn turn,
 settling after zero discount factors, `set_iterations` rewinding the stamps; merge commit `0c7ab56`) before
-the final measurements: every PCS number below is from code after `0c7ab56`. Ran in parallel with M1a and MC0b.
+the final measurements: every PCS number below is from code after `0c7ab56` (box binaries built from
+`ddca6c7`). MC15a's fix round and the main it merged (MC9 and others; `3df21fe`) were merged last
+(`5bf4ef5`): they change no engine code (comments only in the solver headers), so the measurements stand;
+the final ctest runs are on the merged code. Ran in parallel with M1a, MC0b, MC6, MC7 and U6.
 
 ## 1. What was built
 
 | Item | Result | Files |
 |---|---|---|
 | **PCS on the hybrid backends** (CUDA, Metal, the test devices) | `HybridSolverOptions::sampling` (MC15a's `ChanceSampling`): a sampled training traversal hands the device the drawn device boards' river items as an *active list* with per-board discount factors; the existing river kernels run on that list; the CPU part (upper streets, CPU river boards) is MC15a's PCS engine. Full width (sampling off, the default) is the old code path | `include/gpusolver/solver_hybrid.hpp`, `src/hybrid/{river_program.hpp,gpu_device.hpp,hybrid_solver_impl.hpp,resident_layout.hpp,host_device.*}`, `src/core/{cpu_engine.hpp,solver_cpu.cpp}`, `src/cuda/{kernels.h,river_solve.cu,launch.h,cuda_device.*}`, `src/metal/{shaders/river_solve.metal,metal_device.*}` |
-| Tests | 6 on the test devices (zero-copy and resident/NaN-poisoned), 5 each on Metal and CUDA: bitwise equal to CPU PCS with every drawn board on the device; every outcome drawn equals full width bit for bit; GPU PCS equals CPU PCS on the same draws within GPU tolerance; deterministic; converges; full width unchanged and refusals | `tests/test_hybrid_pcs.cpp`, `tests/hybrid_suite.hpp`, `tests/test_solver_hybrid.mm`, `tests/cuda/test_cuda_hybrid.cpp` |
+| Tests | 7 on the test devices (zero-copy and resident/NaN-poisoned), 4 each on Metal and CUDA: bitwise equal to CPU PCS with every drawn board on the device; every outcome drawn equals full width bit for bit; GPU PCS equals CPU PCS on the same draws within GPU tolerance; deterministic; converges; full width unchanged and refusals | `tests/test_hybrid_pcs.cpp`, `tests/hybrid_suite.hpp`, `tests/test_solver_hybrid.mm`, `tests/cuda/test_cuda_hybrid.cpp` |
 | A/B harness, GPU methods | `pcs_es_ab --method gfw / gpcs` (the build's `HybridSolver`, `--gpu-fraction`, `--gpu-budget`); CPU methods unchanged | `bench/pcs_es_ab.cpp` |
 | **Multi-flop game** | `pcs_multiflop`: a root chance node over K canonical flops, a lean tree below each; full width, PCS with the flop sampled too, ES (MC4 trainer on the whole game); exact exploitability | `bench/pcs_multiflop.cpp` |
 | Scripts | `run_gpu_ab.sh`, `run_multiflop.sh`, `plot.py` (CSV, summary, PNGs) | `tools/mc15b/` |
@@ -114,10 +117,14 @@ best single-flop draw, 16 × 48 (turns sampled, every river), and 8 × 8 to 32 �
     boards. Converges like CPU PCS on the same draws (8 × 8 on a flop spot, 400 iterations: more than 5×
     down, within 5% of the CPU's). Full width unchanged with sampling off, and the refusals (isomorphism,
     bad options).
-* **ctest.** macOS (M4 Pro, `macos` preset, Metal tests in `gpusolver_tests`): 57/57 pass, the 2 schema
-  validators skipped as on main (after `0c7ab56`; the later commits change only scripts and this document).
-  Box (`linux-clang-cuda`, after checking `nvidia-smi`: no other GPU process): 58/58 pass, 2 skipped,
-  `gpusolver_cuda_tests` included (on `ddca6c7`, the final merge).
+* **ctest.** macOS (M4 Pro, `macos` preset, Metal tests in `gpusolver_tests`): on `ddca6c7` 57/57 pass (the
+  2 schema validators skipped as on main); on the final merge with main (`5bf4ef5`, plus the later script
+  and document commits) 77/77 pass, 9 skipped (the schema validator and main's opt-in full-data tests:
+  equity, push/fold three-way, abstraction golden). Box (`linux-clang-cuda`, after checking `nvidia-smi`: no
+  other GPU process): on `ddca6c7` 58/58 pass, 2 skipped, `gpusolver_cuda_tests` included; on the final
+  code (`4eb8482`, 2026-12-08 05:45, rebuilt from the synced sources) 78/78 pass, 10 skipped (the same
+  opt-in tests plus the cached abstraction golden), `gpusolver_cuda_tests` included, and the full-width bits of
+  S1-S3 (CPU and hybrid) again identical to the baseline.
 
 ## 3. The GPU A/B on S1-S3
 
@@ -158,8 +165,8 @@ S2 (turn root, 48 river boards):
 
 S2 is too small for the device: a turn root has 48 river boards of about 400 hands, and a hybrid iteration
 costs about 0.4 ms whatever the draw (launches and synchronizations of two traversals), twice a CPU
-full-width iteration. GPU PCS is therefore 4.5-4.7× slower than CPU PCS on S2 and GPU full width 2× slower
-than CPU full width (2.0-2.3×); every GPU method is still 18× (PCS 4 rivers, to 0.5%) to 3,000× (full width,
+full-width iteration. GPU PCS is therefore 4.5-4.7× slower than CPU PCS on S2 and GPU full width 2.0-2.3×
+slower than CPU full width; every GPU method is still 18× (PCS 4 rivers, to 0.5%) to 3,000× (full width,
 to 0.1%) sooner than ES.
 
 S3 (flop root, 49 × 48 river boards):
@@ -170,7 +177,7 @@ S3 (flop root, 49 × 48 river boards):
 | **GPU full width** | all | **3.76 s** (114 it) | **27.9 s** (847 it) | 0.0015% (261 s) | 33.0 |
 | CPU PCS (best) | 16 × 48 | 28 s (542 it) | 164 s (3,231 it) | 0.020% (626 s) | 50.8 |
 | CPU PCS | 16 × 16 | 39 s (2,068 it) | 292 s (15,407 it) | 0.061% (711 s) | 18.9 |
-| GPU PCS (best) | 16 × 48 | 7.37 s (542 it) | 37.8 s (3,231 it) | **0.0093%** (667 s) | 11.4 |
+| GPU PCS | 16 × 48 | 7.37 s (542 it) | 37.8 s (3,231 it) | **0.0093%** (667 s) | 11.4 |
 | GPU PCS | 32 × 32 | **7.34 s** (434 it) | **32.4 s** (2,068 it) | 0.016% (722 s) | 15.3 |
 | GPU PCS | 16 × 16 | 9.51 s (2,068 it) | 66.7 s (15,407 it) | 0.032% (617 s) | 4.30 |
 | GPU PCS | 8 × 8 | 15.3 s (9,861 it) | 172 s (114,794 it) | 0.049% (653 s) | 1.49 |
@@ -206,8 +213,8 @@ the GPU tolerance): 16 × 16 needs 2,068 iterations to 0.5% and 15,407 to 0.1% o
 The Mac's CPU runs this engine about twice as fast as the box's (S3 full width 73 against 151 ms per
 iteration: memory bandwidth), and the Metal hybrid takes only 35% of the river boards (the engine's default
 split on Apple silicon, where the CPU and GPU share the memory), so on S3 Metal gains 1.15× per iteration over
-the CPU at full width (0.9× to 0.5% pot, 1.4× to 0.1%) and 1.1-1.2× for PCS, and loses 4-6× on S2. The ranking is the box's: full width first, PCS with the
-largest draw next.
+the CPU at full width (0.9× to 0.5% pot, 1.4× to 0.1%) and 1.1-1.2× for PCS, and loses 4-6× on S2. The ranking is the box's:
+full width first, PCS with the largest draw next.
 
 ### 3.3 The decision criterion (mc15a.md §2) with the GPU
 
@@ -235,7 +242,7 @@ followed by the same lean heads-up game.
   weights 0.0045-0.031 at K = 64.
 * **Below each flop.** R2's narrow ranges (`tests/data/pfs_ref/R2.pfsref`, 169 / 213 hands) at S3's pot and
   stack (55 / 975), flop bet 50%, turn and river bet 75%, no raises, no isomorphism: 377 MiB of training state
-  per flop (CPU engine), 0.36 GB of it on the device in the hybrid at its default split.
+  per flop (CPU engine); the hybrid puts 0.37 GB of it on the device at its default split.
 * **Exploitability.** Nothing is decided above the flops, so the game's exploitability is the weighted sum of
   the flops' exact ones (each the engine's best response, NashConv / 2), in % of the starting pot.
 * **Methods.** `fw`: every iteration trains every flop once (the engine as it ships, DCFR). PCS: every
@@ -263,10 +270,12 @@ width are K times as many):
 | K | Method | 1% pot | 0.5% pot | 0.1% pot | At the end |
 |---:|---|---|---|---|---|
 | 1 | full width | 0.91 s (47 it) | 1.75 s | 2.71 s | 0.0039% |
+| 1 | PCS flops sampled, full width below | 0.91 s | 1.75 s | 2.72 s | 0.0039% (= full width) |
 | 1 | PCS 16 × 48 | 0.87 s | 2.59 s | 12.3 s | 0.069% |
 | 1 | PCS 16 × 16 | 1.19 s | 1.84 s | – | 0.11% |
 | 1 | ES | – | – | – | 14% |
 | 1 | GPU full width | **0.21 s** | **0.41 s** | **0.63 s** | 0.00042% |
+| 1 | GPU PCS flops sampled, full width below | 0.21 s | 0.41 s | 0.63 s | 0.00042% (= GPU full width) |
 | 1 | GPU PCS 16 × 48 | 0.34 s | 0.84 s | 3.65 s | 0.034% |
 | 1 | GPU PCS 16 × 16 | 0.53 s | 0.78 s | 8.09 s | 0.093% |
 | 4 | full width | 3.77 s | 7.24 s | 14.0 s | 0.027% |
@@ -316,10 +325,11 @@ Cost per flop training and memory (box):
   s to 1% pot on the box's CPU, 0.22 K s on the GPU while every flop's device share fits (0.79 K s
   at K = 64). PCS's cost per iteration does not depend on K, but its
   iterations to a target grow linearly too (one flop per iteration: 16 × 16 needs 542 / 2,068 / 9,861 / 47,020
-  iterations to 1% at K = 1 / 4 / 16 / 64, i.e. 540-730 per flop). Both are linear in K, the ratio stays
-  constant, and the ranking at K = 64 is the ranking at K = 1: full width, then flops sampled with full width
-  below (1.0-1.4× full width's time), then 16 × 48 (1.0-1.5×), then 16 × 16 (1.3-2.8×), ES out of reach
-  (14-43% pot where every vector method is below 0.5%).
+  iterations to 1% at K = 1 / 4 / 16 / 64, i.e. 520-735 per flop). Both are linear in K, the ratio stays
+  roughly constant, and the ranking at K = 64 is the ranking at K = 1: full width, then flops sampled with
+  full width below (0.95-1.4× full width's time to each target), then 16 × 48 (1.0-1.5× to 1% and 0.5%; 0.1%
+  only at K = 1, 4.5×), then 16 × 16 (1.05-2.8× to 1% and 0.5%, growing with K; 0.1% not reached on the
+  CPU), ES out of reach (14-43% pot where every vector method is below 0.5%).
 * **Flops sampled, full width below** is full width per flop by construction (with one flop the draw is that
   flop and the run is full width bit for bit: the K = 1 rows agree to the last digit); over K flops it trains
   the flops in proportion to their weights instead of uniformly, which made no consistent difference (within
@@ -329,13 +339,13 @@ Cost per flop training and memory (box):
 * **Global time** (one DCFR counter for the game, catch-up for the missed iterations) is somewhat better than
   local time at 16 × 16 (0.5% pot in 44 against 68 s at K = 16) but does not change the ranking.
 * **The GPU moves every vector method by 3-4× while the flops fit on the device** (K ≤ 16: full width
-  4.2-4.4×, flops sampled 4.1-4.3×, 16 × 48 3.4-3.5×, 16 × 16 2.6-2.7× per flop training; small draws keep the
+  4.2×, flops sampled 4.2-4.3×, 16 × 48 3.4-3.5×, 16 × 16 2.6-2.7× per flop training; small draws keep the
   device's fixed cost), so it does not change the ranking either. At K = 64 the device holds only 22% of the
   river boards and every hybrid method is 1.1-1.2× the CPU (16.5 against 20.0 ms per flop training at full
   width); the ranking is still the same (GPU full width first to 1% and 0.5%, flops sampled first to 0.1%,
   205 against 235 s, within the 25% check spacing).
 * **Memory is where K bites.** Every method in this harness keeps all K flops' state (the host holds 377 MiB
-  per flop, the device 0.36 GB per flop at the default split): full width over K flops needs all of it
+  per flop, the device 0.37 GB per flop at the default split): full width over K flops needs all of it
   resident because every iteration touches every flop; a method that trains one flop per iteration needs
   only that flop's state resident and could keep the rest in host memory or on disk. On this box the CPU's
   limit is about K = 110 (46 GB), the GPU's for keeping the default device share of every flop about K = 20-30
@@ -355,14 +365,14 @@ From the measured per-flop costs and the iterations per flop, both nearly consta
 | Method | Cost per iteration | Iterations to 1% / 0.1% pot | Time to 1% / 0.1% | Resident state |
 |---|---|---|---|---|
 | full width, CPU | 1,755 × 20 ms = 35 s | 47 / 178 | 27 min / 1.7 h | 647 GiB (all flops) |
-| full width, GPU | 1,755 × 4.6 ms = 8.1 s if every flop's share were resident (650 GB of device memory); with 12 GB about 1,755 × 19 ms = 33 s (≈ 2% of the boards on the device) | 47 / 178 | 26 min / 1.6 h | 650 GB host |
+| full width, GPU | 1,755 × 4.6 ms = 8.1 s if every flop's share were resident (650 GB of device memory); with 12 GB about 1,755 × 19 ms = 33 s (≈ 2% of the boards on the device) | 47 / 178 | 26 min / 1.6 h | 825 GB host (0.47 GB per flop) |
 | flops sampled, full width below, CPU | 20 ms | 1.1e5 / 3.4e5 (63 / 193 per flop) | 37 min / 1.9 h | one flop (377 MiB) + the drawn flop's I/O |
 | flops sampled, full width below, GPU | 4.6 ms with the drawn flop resident, plus 15-30 ms to page its share in and out per draw | 1.1e5 / 3.4e5 | 8.5 min / 26 min without paging, 4-7× that with paging per draw | one flop on the device |
 | PCS 16 × 16, GPU | 1.1 ms | 1.3e6 (735 per flop) / – | 24 min / – | one flop |
 
 The compute is the same order for every vector method (full width and flops-sampled are the same work in a
 different order). What only the sampled methods can do is run with one flop resident: 647 GiB of state still
-has to live somewhere (host RAM of a large server, or disk), and a drawn flop's 0.36 GB device share has to be
+has to live somewhere (host RAM of a large server, or disk), and a drawn flop's 0.37 GB device share has to be
 moved in and out per draw. At 25-50 GB/s over PCIe that is 15-30 ms per draw against 4.6 ms of compute, so
 paging per iteration would make the GPU 4-7× slower; it pays only if a drawn flop is trained several times
 per visit (here, where the flops are independent, that is simply solving them one after another).
@@ -425,9 +435,9 @@ any backend stays 18-3,000× ahead of ES (criterion 1).
 grows linearly in K with a K-independent ratio, from K = 1 to K = 64: full width first, "flops sampled, full
 width below" level with it (it is the same work in another order), turn × river draws below the flop 1.0-2.8×
 behind, ES out of reach (14-43% pot). There is no crossover in compute. The crossover is in memory: full width
-over K flops needs all K flops resident (about K = 110 on the box's 46 GB, about 30 on the 12 GB GPU at this
-lean tree's size), while a method that trains one flop per iteration needs one flop resident. At K = 1,755
-without abstraction the state is 0.65-270 TB depending on tree and ranges (§4.4): nothing holds it, sampled
+over K flops needs all K flops resident (about K = 110 on the box's 46 GB, about 20-30 on the 12 GB GPU at
+this lean tree's size; at K = 64 the GPU's gain fell from 4.2× to 1.2×), while a method that trains one flop per iteration needs one flop resident. At K = 1,755
+without abstraction the state is 0.7-270 TB depending on tree and ranges (§4.4): nothing holds it, sampled
 or not, and paging a flop per draw costs more than training it.
 
 **Recommendation for the HU postflop trainer.**
@@ -448,8 +458,9 @@ or not, and paging a flop per draw costs more than training it.
    per iteration rather than one sweep over all flops. **Not ES** for the HU postflop (two to three orders of
    magnitude behind on every lossless measurement), ES for preflop and multiway as planned.
 4. **MC15 (the GPU PCS kernel) is done as far as the lossless engine goes**; what remains for the blueprint
-   is the bucketed gather/scatter on the device and the flop-level draw in the MC10/MC11b trainer, which
-   belong to MC11b (CUDA first, Metal after; Metal gains little on Apple silicon, §3.2).
+   is the bucketed gather/scatter on the device and the flop-level draw in the MC10/MC11b trainer, which this
+   package proposes to move into MC11b (§6 question 1; CUDA first, Metal after: Metal gains little on Apple
+   silicon, §3.2).
 
 What remains unmeasured: the bucketed game's convergence (MC11b), the coupling to an ES preflop (mc15a.md
 §7 question 1), and PCS with several flops per iteration (`--flop-cards` > 1, available in the harness, not
@@ -462,10 +473,11 @@ swept: with independent flops it is the same work as one flop per iteration).
    the GPU, below the ES preflop. It folds MC15's remaining work (device gather/scatter for buckets, the
    flop-level draw) into MC11b / MC10 instead of keeping MC15 as a separate option.
 2. **Large-memory alternative.** Lossless all-flop training is out of reach on any machine considered
-   (0.65 TB for the leanest tree measured, 13 TB for S3's tree with full ranges). Is a lossless many-flop
+   (0.7 TB for the leanest tree measured, 13 TB for S3's tree with full ranges). Is a lossless many-flop
    trainer (flop library on disk, flops paged per block of iterations) of interest at all, or is the bucketed
    blueprint plus exact per-flop re-solving (MC11) the intended split? This package assumes the latter.
-3. **Metal.** The Metal hybrid takes 35% of the boards by default and gains 1.1-1.4× on S3 and loses on S2;
+3. **Metal.** The Metal hybrid takes 35% of the boards by default, gains at most 1.4× on S3 (0.9× to 0.5% pot)
+   and loses 4-6× on S2;
    GPU PCS on Metal is in, tested and measured but has no use case beyond parity. Keep it at parity
    (default), or stop extending the Metal hybrid for training features?
 4. **Sampling granularity in the blueprint:** one flop per iteration (measured here) or a block of
@@ -474,8 +486,9 @@ swept: with independent flops it is the same work as one flop per iteration).
 
 ## 7. Merge notes
 
-* Base: `mc/pcs-es-ab` (MC15a), merged in up to `55d776c` (merge commit `ddca6c7`); MC15b must merge after
-  MC15a. `git merge-tree` of this branch with main at `7d8d915` (MC9 merged) is clean.
+* Base: `mc/pcs-es-ab` (MC15a), merged in up to `3df21fe` (MC15a's fix round and its merge of main at
+  `7d8d915`; merge commit `5bf4ef5`); MC15b must merge after MC15a. `git merge-tree` of this branch with main
+  at `287d23f` is clean.
 * Files changed against MC15a: `include/gpusolver/solver_hybrid.hpp` (`HybridSolverOptions::sampling`,
   `advance_iterations`), `include/gpusolver/solver_cpu.hpp` (`advance_iterations`), `src/core/{cpu_engine.hpp,
   solver_cpu.cpp}` (the PCS plan shared with the hybrid: draw, per-board factors, the device boards'
