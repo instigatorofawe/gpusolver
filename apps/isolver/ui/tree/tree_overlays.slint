@@ -90,8 +90,8 @@ component SuitToggle inherits Rectangle {
     accessible-action-default => { if (root.enabled) { root.toggled(false); } }
     Body {
         text: ["♣", "♦", "♥", "♠"][root.suit];
-        color: root.suit < DataColors.suits.length ? DataColors.suits[root.suit] : GridColors.ink;
-        opacity: root.on ? 1.0 : Opacity.disabled;
+        color: !root.on ? Ink.muted
+             : (root.suit < DataColors.suits.length ? DataColors.suits[root.suit] : GridColors.ink);
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -250,11 +250,6 @@ export component RangeSheet inherits Backdrop {
     changed brush => { slider.value = brush * 100; }
     private property <string> brush-text: TreeState.sheet-brush-text;
     changed brush-text => { if (!wfield.has-focus) { wfield.text = brush-text; } }
-    // Sync Top-X % / From–To sliders and fields from TreeState.
-    private property <float> top-to: TreeState.sheet-top-to;
-    private property <float> top-from: TreeState.sheet-top-from;
-    private property <string> top-to-text: TreeState.sheet-top-to-text;
-    private property <string> top-from-text: TreeState.sheet-top-from-text;
 
     // The pull-down menus (the reference product's dialog menu), from the app core (RangeSheet::menus()).
     pure function find-menu(t: string) -> int {
@@ -560,7 +555,7 @@ export component RangeSheet inherits Backdrop {
                             horizontal-stretch: 1;
                             spacing: Space.xs;
                             Body {
-                                text: "Preflop hand orders";
+                                text: "Preflop hand orders: " + TreeState.sheet-order-title;
                                 tone: Tone.muted;
                                 min-height: Size.control-h;
                                 vertical-alignment: center;
@@ -578,7 +573,9 @@ export component RangeSheet inherits Backdrop {
                                     LegendBar {
                                         vertical-stretch: 0;
                                         height: self.preferred-height;
-                                        stops: DataColors.range-ramp;
+                                        stops: DataColors.range-ramp.length >= 5
+                                            ? [DataColors.range-ramp[4], DataColors.range-ramp[3], DataColors.range-ramp[2], DataColors.range-ramp[1], DataColors.range-ramp[0]]
+                                            : DataColors.range-ramp;
                                         low-label: "best";
                                         high-label: "worst";
                                     }

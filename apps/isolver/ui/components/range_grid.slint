@@ -102,7 +102,7 @@ export component RangeGrid inherits Rectangle {
         // where the cell is wide enough for it.
         if (show-weights || (i < weight-texts.length && weight-texts[i] != "")) && w > 0 && cw >= Size.control-h + Space.md: Text {
             x: parent.width - self.width - inset;
-            y: parent.height - self.height - Stroke.thick;
+            y: parent.height - self.height - inset;
             text: i < weight-texts.length && weight-texts[i] != "" ? weight-texts[i] : "1";
             font-size: number-size;
             font-weight: Type.regular;
@@ -234,7 +234,7 @@ export component RangeGrid inherits Rectangle {
                     let c = self.cell-at(self.mouse-x, self.mouse-y);
                     root.hovered-cell = c;
                     if (!root.editable || c < 0) { return; }
-                    if (e.modifiers.control) {
+                    if (e.modifiers.control || e.modifiers.meta) {
                         root.cell-pinned(c);
                         return;
                     }

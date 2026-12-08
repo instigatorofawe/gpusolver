@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdlib>
 
 #include "app.hpp"
 #include "app/features.hpp"
 #include "app/format.hpp"
 #include "app/library.hpp"
+#include "app/paths.hpp"
 #include "app/pk_combo.hpp"
 #include "gpusolver/api/poker.hpp"
 
@@ -21,6 +23,12 @@ namespace fs = std::filesystem;
 namespace {
 
 slint::SharedString ss(const std::string& s) { return slint::SharedString(s); }
+
+bool is_blank(std::string_view s) {
+  for (char c : s)
+    if (!std::isspace(static_cast<unsigned char>(c))) return false;
+  return true;
+}
 
 template <class T>
 std::shared_ptr<slint::VectorModel<T>> vec() {
@@ -326,7 +334,15 @@ void TreeTabController::bind() {
       save_is_order_ = false;
       g.set_save_open(false);
       event("tree-order-save:" + p->filename().string());
+      if (auto* s = model_->sheet()) {
+        const fs::path base =
+            gs::app::library_folder(app_.model().library_root(), gs::app::LibraryFolder::kPreflopOrders);
+        std::error_code ec;
+        const std::string rel = fs::relative(*p, base, ec).generic_string();
+        s->set_hand_order_identity("file:" + (ec ? p->filename().string() : rel), p->stem().string());
+      }
       fill_hand_order_list();
+      push_sheet();
       status("Saved the preflop order to " + p->string());
       return;
     }
@@ -436,7 +452,7 @@ void TreeTabController::bind() {
   g.on_sheet_order_chosen([this, live](int row) {
     if (!live() || !model_->sheet() || row < 0 || size_t(row) >= hand_orders_.size()) return;
     const auto& entry = hand_orders_[size_t(row)];
-    if (entry.folder) return;
+    if (entry.folder || entry.id == "custom") return;
     auto* s = model_->sheet();
     if (entry.builtin) {
       if (const auto* o = gs::app::find_builtin_hand_order(entry.id)) {
@@ -461,7 +477,7 @@ void TreeTabController::bind() {
   g.on_sheet_top_changed([this, live](float from, float to, bool commit) {
     if (!live() || !model_->sheet()) return;
     auto* s = model_->sheet();
-    s->set_top_range(double(from), double(to), !commit);
+    s->set_top_range(double(from), double(to), true);
     if (commit) {
       s->end_slider();
       event("tree-sheet:top-pct");
@@ -592,6 +608,8 @@ void TreeTabController::action(const std::string& id) {
         status("Swapped with " + s->other_label() + " (OK applies both seats; Cancel discards)");
         event("tree-sheet-swap:ok");
         model_->touch();
+      } else {
+        status(s->has_other_seat() ? "Both seats already have the same range" : "No other seat to swap with");
       }
     }
   } else if (id == "sheet.suits.reset") {
@@ -638,7 +656,7 @@ void TreeTabController::action(const std::string& id) {
   } else if (id == "sheet.order.paste") {
     if (auto* s = model_->sheet()) {
       const std::string clip(window_.invoke_paste_from_clipboard());
-      if (clip.empty()) {
+      if (is_blank(clip)) {
         status("Paste Preflop Order: the clipboard is empty");
         return;
       }
@@ -672,7 +690,7 @@ void TreeTabController::action(const std::string& id) {
   } else if (id == "sheet.paste") {
     if (auto* s = model_->sheet()) {
       const std::string text(window_.invoke_paste_from_clipboard());
-      if (text.empty()) {
+      if (is_blank(text)) {
         status("From clipboard: the clipboard is empty");
         return;
       }
@@ -780,6 +798,9 @@ void TreeTabController::fill_range_list() {
 void TreeTabController::fill_hand_order_list() {
   hand_orders_ = gs::app::list_hand_orders(app_.model().library_root());
   const std::string active_id = model_->sheet() ? model_->sheet()->hand_order_id() : std::string("default");
+  if (active_id == "custom" && model_->sheet()) {
+    hand_orders_.push_back({model_->sheet()->hand_order_title(), 0, false, false, "custom", {}});
+  }
   std::vector<SheetHandOrderRow> rows;
   rows.reserve(hand_orders_.size());
   for (const auto& e : hand_orders_) {
