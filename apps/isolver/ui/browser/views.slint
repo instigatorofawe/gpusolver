@@ -102,7 +102,7 @@ export component BrowserViews inherits Rectangle {
                             enabled: e.enabled;
                             activated => { ViewsBridge.cell-menu(e.id); }
                         }
-                        MenuSeparator {}
+                        if ViewsBridge.menu-later.length > 0: MenuSeparator {}
                         for e in ViewsBridge.menu-later: MenuItem {
                             title: e.title;
                             enabled: e.enabled;

@@ -237,10 +237,10 @@ export component DocumentWindow inherits Window {
             if PlatformInfo.macos: MenuSeparator {}
             if PlatformInfo.macos: MenuItem { title: "Settings..."; role: preferences; shortcut: @keys(Control + Comma); activated => { root.command("app.settings"); } }
         }
-        Menu {
+        if menu-favorites[0].length > 0 || menu-favorites[1].length > 0: Menu {
             title: "Favorites";
             for e in menu-favorites[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
-            MenuSeparator {}
+            if menu-favorites[0].length > 0 && menu-favorites[1].length > 0: MenuSeparator {}
             for e in menu-favorites[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
         }
         Menu {
@@ -249,7 +249,7 @@ export component DocumentWindow inherits Window {
             MenuSeparator {}
             for e in menu-view[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             MenuSeparator {}
-            Menu {
+            if sub-grid.length > 0: Menu {
                 title: "Grid Player";
                 for e in sub-grid: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             }
@@ -259,7 +259,7 @@ export component DocumentWindow inherits Window {
                 for e in sub-units: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             }
             for e in menu-view[3]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
-            Menu {
+            if sub-freq.length > 0: Menu {
                 title: "Frequencies";
                 for e in sub-freq: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             }
@@ -273,7 +273,7 @@ export component DocumentWindow inherits Window {
                 for e in sub-panels: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             }
             for e in menu-view[5]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
-            Menu {
+            if sub-layout.length > 0: Menu {
                 title: "Layout";
                 for e in sub-layout: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             }
@@ -287,7 +287,7 @@ export component DocumentWindow inherits Window {
                 for e in menu-window[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
                 MenuSeparator {}
                 for e in menu-window[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
-                MenuSeparator {}
+                if menu-window[2].length > 0: MenuSeparator {}
                 for e in menu-window[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
             }
         }
@@ -331,7 +331,7 @@ export component DocumentWindow inherits Window {
         Menu {
             title: "Analysis";
             for e in menu-analysis[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
-            MenuSeparator {}
+            if menu-analysis[0].length > 0 && menu-analysis[1].length > 0: MenuSeparator {}
             for e in menu-analysis[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
         }
         if PlatformInfo.macos: Menu {
@@ -339,7 +339,7 @@ export component DocumentWindow inherits Window {
             for e in menu-window[0]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
             MenuSeparator {}
             for e in menu-window[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
-            MenuSeparator {}
+            if menu-window[2].length > 0: MenuSeparator {}
             for e in menu-window[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
         }
         if !PlatformInfo.macos: Menu {

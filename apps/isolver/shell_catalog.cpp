@@ -9,6 +9,7 @@ namespace isolver {
 
 namespace {
 
+using gs::app::Feature;
 using gs::app::MenuRole;
 using gs::app::Shortcut;
 using M = ShellMenu;
@@ -24,7 +25,7 @@ struct Extra {
   std::string_view title;
   Shortcut shortcut;
   bool bare = false;
-  std::string_view since = "v0.1";
+  Feature feature = Feature::kAlways;
   std::string_view owner = "";
   bool checkable = false;
   std::string_view extra_keys = "";
@@ -37,53 +38,52 @@ constexpr Shortcut kFullScreen = {"F", true, false, false, true};  // ⌃⌘F
 constexpr Shortcut kFullScreen = {"F11", false, false, false, false};
 #endif
 
-// gui.md §2.12 items the core catalog does not have: the v0.2 / v0.3 items (disabled, never hidden), the
-// window items, Revert, the Open Recent / Load Range helpers, Analysis and Favorites. A core id never appears
-// here: shell_catalog_no_shadowed_core_ids (apps/isolver/tests) fails on one, so the core entry is the only
-// one.
+// gui.md §2.12 items the core catalog does not have: feature-gated items (hidden until built; see
+// src/app/features.hpp), the window items, Revert, the Open Recent / Load Range helpers, Analysis and
+// Favorites. A core id never appears here: shell_catalog_no_shadowed_core_ids (apps/isolver/tests) fails on
+// one, so the core entry is the only one.
 constexpr std::array kExtras = {
     // File
     Extra{"file.revert", M::kFile, "Revert to Saved", None()},
     Extra{"file.recent.clear", M::kFile, "Clear Menu", None()},
     Extra{"file.ranges_folder", M::kFile, "Show Ranges Folder", None()},
     Extra{"file.export.csv", M::kFile, "Node as CSV...", PS("E")},  // U7
-    Extra{"file.export.image", M::kFile, "Grid Image...", None(), false, "v0.2"},
+    Extra{"file.export.image", M::kFile, "Grid Image...", None(), false, Feature::kGridImageExport},
     // Edit
-    Extra{"edit.copy_node_table", M::kEdit, "Copy Node Table", None(), false, "v0.2"},
+    Extra{"edit.copy_node_table", M::kEdit, "Copy Node Table", None(), false, Feature::kCopyNodeTable},
     Extra{"edit.clear_filter", M::kEdit, "Clear Hand Filter", None()},  // U7: the Range Explorer's filter
     // View
-    Extra{"view.mode.eqr", M::kView, "EQR", PA("Digit5"), false, "v0.2"},
-    Extra{"view.mode.compare_ev", M::kView, "Compare", PA("Digit7"), false, "v0.2"},
-    Extra{"view.grid.both", M::kView, "Both", None(), false, "v0.2", "", true},
-    Extra{"view.freq.combo", M::kView, "Combo", None(), false, "v0.2", "", true},
-    Extra{"view.freq.real", M::kView, "Real", None(), false, "v0.2", "", true},
-    Extra{"view.cell.opacity", M::kView, "Opacity", None(), false, "v0.2", "", true},
-    Extra{"view.line_freq_overlay", M::kView, "Line Frequency Overlay", None(), false, "v0.2"},
-    Extra{"view.runout_strip", M::kView, "Runout Strip", None(), false, "v0.2"},
-    Extra{"view.layout.auto", M::kView, "Auto", None(), false, "v0.2", "", true},
-    Extra{"view.layout.large", M::kView, "Large", None(), false, "v0.2", "", true},
-    Extra{"view.layout.small", M::kView, "Small", None(), false, "v0.2", "", true},
+    Extra{"view.mode.eqr", M::kView, "EQR", PA("Digit5"), false, Feature::kEqrView},
+    Extra{"view.mode.compare_ev", M::kView, "Compare", PA("Digit7"), false, Feature::kCompareView},
+    Extra{"view.grid.both", M::kView, "Both", None(), false, Feature::kDoubleGrid, "", true},
+    Extra{"view.freq.combo", M::kView, "Combo", None(), false, Feature::kRealFrequency, "", true},
+    Extra{"view.freq.real", M::kView, "Real", None(), false, Feature::kRealFrequency, "", true},
+    Extra{"view.cell.opacity", M::kView, "Opacity", None(), false, Feature::kWeightModes, "", true},
+    Extra{"view.line_freq_overlay", M::kView, "Line Frequency Overlay", None(), false, Feature::kLineFreqOverlay},
+    Extra{"view.runout_strip", M::kView, "Runout Strip", None(), false, Feature::kRunouts},
+    Extra{"view.layout.auto", M::kView, "Auto", None(), false, Feature::kAdaptiveLayout, "", true},
+    Extra{"view.layout.large", M::kView, "Large", None(), false, Feature::kAdaptiveLayout, "", true},
+    Extra{"view.layout.small", M::kView, "Small", None(), false, Feature::kAdaptiveLayout, "", true},
     Extra{"view.fullscreen", M::kView, "Enter Full Screen", kFullScreen},
     // Tree
-    Extra{"tree.editor", M::kTree, "Tree Editor...", PA("E"), false, "v0.2"},
+    Extra{"tree.editor", M::kTree, "Tree Editor...", PA("E"), false, Feature::kTreeEditor},
     // Analysis
-    Extra{"analysis.runouts", M::kAnalysis, "Runouts (Hotness)", PS("H"), false, "v0.2"},
+    Extra{"analysis.runouts", M::kAnalysis, "Runouts (Hotness)", PS("H"), false, Feature::kRunouts},
     Extra{"analysis.range_explorer", M::kAnalysis, "Range Explorer", PS("X")},  // U7
-    // Node locking (U11) and its Compare Nodes moved to v0.2 with the engine's E10 (gui.md §6.3).
-    Extra{"analysis.node_locking", M::kAnalysis, "Node Locking...", PS("L"), false, "v0.2"},
-    Extra{"analysis.compare_nodes", M::kAnalysis, "Compare Nodes...", None(), false, "v0.2"},
-    Extra{"analysis.solve_subtree", M::kAnalysis, "Solve Subtree from Here...", None(), false, "v0.3"},
-    Extra{"analysis.round_strategies", M::kAnalysis, "Round Strategies...", None(), false, "v0.3"},
-    Extra{"analysis.console", M::kAnalysis, "Console", PA("C"), false, "v0.3"},
+    Extra{"analysis.node_locking", M::kAnalysis, "Node Locking...", PS("L"), false, Feature::kNodeLocking},
+    Extra{"analysis.compare_nodes", M::kAnalysis, "Compare Nodes...", None(), false, Feature::kNodeLocking},
+    Extra{"analysis.solve_subtree", M::kAnalysis, "Solve Subtree from Here...", None(), false, Feature::kSubtreeSolve},
+    Extra{"analysis.round_strategies", M::kAnalysis, "Round Strategies...", None(), false, Feature::kRoundStrategies},
+    Extra{"analysis.console", M::kAnalysis, "Console", PA("C"), false, Feature::kConsole},
     // Favorites
-    Extra{"fav.add_node", M::kFavorites, "Add Current Node", P("D"), false, "v0.2"},
-    Extra{"fav.add_spot", M::kFavorites, "Add Current Spot", None(), false, "v0.2"},
-    Extra{"fav.manage", M::kFavorites, "Manage Favorites...", None(), false, "v0.2"},
+    Extra{"fav.add_node", M::kFavorites, "Add Current Node", P("D"), false, Feature::kFavorites},
+    Extra{"fav.add_spot", M::kFavorites, "Add Current Spot", None(), false, Feature::kFavorites},
+    Extra{"fav.manage", M::kFavorites, "Manage Favorites...", None(), false, Feature::kFavorites},
     // Window
     Extra{"window.minimize", M::kWindow, "Minimize", P("M")},
     Extra{"window.zoom", M::kWindow, "Zoom", None()},
-    Extra{"window.library", M::kWindow, "Library", PA("L"), false, "v0.2"},
-    Extra{"window.job_queue", M::kWindow, "Job Queue", PA("J"), false, "v0.3"},
+    Extra{"window.library", M::kWindow, "Library", PA("L"), false, Feature::kLibraryWindow},
+    Extra{"window.job_queue", M::kWindow, "Job Queue", PA("J"), false, Feature::kJobQueue},
 };
 
 // v0.1 core commands that a later S2 package implements: disabled until then (gui.md §6.2).
@@ -278,7 +278,7 @@ ShellCommand from_extra(const Extra& e) {
   c.title = std::string(e.title);
   c.shortcut = e.shortcut;
   c.bare_key = e.bare;
-  c.since = std::string(e.since);
+  c.feature = e.feature;
   c.owner = std::string(e.owner);
   c.checkable = e.checkable;
   c.extra_keys = std::string(e.extra_keys);
@@ -336,7 +336,6 @@ std::string ShellCommand::menu_title() const {
     const std::string k = gs::app::shortcut_text(shortcut, gs::app::current_platform());
     t += "    " + (id == "nav.action" ? std::string("1-9") : k);
   }
-  if (later()) t += " (" + since + ")";
   return t;
 }
 
@@ -362,7 +361,7 @@ std::optional<ShellCommand> find_shell_command(std::string_view id) {
     s.shortcut = c->shortcut;
     s.bare_key = c->bare_key;
     s.role = c->role;
-    s.since = std::string(c->since);
+    s.feature = c->feature;
     s.checkable = c->checkable;
     s.submenu = std::string(c->submenu);
     s.from_core = true;
@@ -478,12 +477,11 @@ std::vector<CheatRow> cheat_rows(std::string_view filter, int column, bool ascen
     rows.push_back({menu_path("", s.menu, p), std::string(s.title), gs::app::shortcut_text(s.shortcut, p)});
   }
   for (const auto& c : all_commands()) {
+    if (!c.available()) continue;
     if (c.shortcut.empty() && c.extra_keys.empty()) continue;
     std::string keys = c.id == "nav.action" ? "1 ... 9" : gs::app::shortcut_text(c.shortcut, p);
     if (!c.extra_keys.empty() && c.id != "nav.action") keys += keys.empty() ? c.extra_keys : "  /  " + c.extra_keys;
-    std::string title = c.title;
-    if (c.later()) title += " (" + c.since + ")";
-    rows.push_back({menu_path(c.id, c.menu, p), title, keys});
+    rows.push_back({menu_path(c.id, c.menu, p), c.title, keys});
   }
   if (!filter.empty()) {
     const std::string f = lower(std::string(filter));

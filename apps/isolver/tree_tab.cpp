@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include "app.hpp"
+#include "app/features.hpp"
 #include "app/format.hpp"
 #include "app/library.hpp"
 #include "app/pk_combo.hpp"
@@ -154,6 +155,12 @@ void TreeTabController::reload_configs() {
 void TreeTabController::bind() {
   const auto& g = window_.global<TreeState>();
   g.set_fields(fields_);
+  g.set_tree_editor_available(gs::app::feature_available(gs::app::Feature::kTreeEditor));
+  g.set_sheet_has_presets(gs::app::feature_available(gs::app::Feature::kRangePresets));
+  g.set_sheet_has_arithmetic(gs::app::feature_available(gs::app::Feature::kRangeArithmetic));
+  g.set_sheet_has_suits(gs::app::feature_available(gs::app::Feature::kRangeSuits));
+  g.set_sheet_has_hand_orders(gs::app::feature_available(gs::app::Feature::kRangeHandOrders));
+  g.set_sheet_has_swap(gs::app::feature_available(gs::app::Feature::kRangeSwap));
   g.set_load_nodes(load_nodes_);
   g.set_sheet_tiles(sheet_tiles_);
   g.set_sheet_menus(sheet_menus_);

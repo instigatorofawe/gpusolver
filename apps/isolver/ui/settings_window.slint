@@ -64,7 +64,8 @@ export component SettingsWindow inherits AppWindowBase {
 
     // Appearance
     in-out property <int> theme-index;         // L1: 0 light, 1 dark (every screen follows it since L4)
-    in-out property <int> layout-index: 1;     // L4: 0 auto, 1 large, 2 small (U8; shown, not editable yet)
+    in property <bool> show-layout-setting: false;  // U8: hidden until adaptive layouts ship
+    in-out property <int> layout-index: 1;     // U8: 0 auto, 1 large, 2 small
     in-out property <int> palette-index;       // 0 classic, 1 colour-blind, 2 warm
     in-out property <int> heat-index;          // L4: 0 standard, 1 red-green (EV / Equity / Range maps)
     in-out property <int> deck-index;          // L4: 0 two-colour, 1 four-colour
@@ -121,13 +122,9 @@ export component SettingsWindow inherits AppWindowBase {
                         selected => { root.theme-picked(self.current-index); }
                     }
                 }
-                Row {
+                if show-layout-setting: Row {
                     label: "Browser layout";
-                    enabled: false;
-                    Tip {
-                        tip: "The Browser has one layout today (Large). Auto and Small come with the adaptive layouts in v0.2.";
-                        ComboBox { model: ["Auto", "Large", "Small"]; current-index <=> layout-index; enabled: false; }
-                    }
+                    ComboBox { model: ["Auto", "Large", "Small"]; current-index <=> layout-index; selected => { root.apply(); } }
                 }
                 Heading { text: "Colours"; }
                 Row {
@@ -186,7 +183,6 @@ export component SettingsWindow inherits AppWindowBase {
                 Row { CheckBox { text: "Range Explorer: EV buckets"; checked <=> explorer-ev; toggled => { root.apply(); } } }
                 Row { label: "EV bucket edges (% of pot)"; LineEdit { text <=> explorer-ev-edges; enabled: explorer-ev; edited => { root.apply(); } } }
                 if explorer-edges-invalid: Body { text: "Bucket edges: numbers between 0 and 1000, separated by commas"; tone: Tone.danger; wrap: word-wrap; }
-                Note { text: "Coming in v0.2: real-frequency display in the boxes and grid (View ▸ Frequencies), line memory and refreshing while solving."; }
             }
         }
         Tab {
@@ -215,13 +211,9 @@ export component SettingsWindow inherits AppWindowBase {
                     Button { text: "Default"; clicked => { root.default-library(); } }
                 }
                 Note { text: "Spots in Trees/, ranges in Ranges/, solutions in Solutions/."; }
-                Row {
+                if save-mode-names.length > 1: Row {
                     label: "Default save mode";
-                    enabled: false;
-                    Tip {
-                        tip: "Standard is the only save mode in v0.1; File ▸ Save Solution… lists them all.";
-                        ComboBox { model: save-mode-names; current-index: 0; enabled: false; }
-                    }
+                    ComboBox { model: save-mode-names; current-index: 0; }
                 }
             }
         }

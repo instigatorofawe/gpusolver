@@ -414,11 +414,7 @@ void Document::command(std::string_view id) {
     return;
   }
   if (const auto c = find_shell_command(id)) {
-    if (c->later() || !c->owner.empty()) {
-      set_status(std::string(c->title) +
-                 (c->later() ? ": coming in " + c->since : ": arrives with " + c->owner));
-      return;
-    }
+    if (!c->available()) return;  // hidden until built: inert, no version status message
     if (!menu_state(id).enabled) return;  // a disabled item (e.g. a key while it is disabled)
   }
   if (asking_ && may_ask(id) && id != "file.close") {  // a close waits for the question (request_close)
@@ -514,7 +510,7 @@ bool Document::shell_command(std::string_view id) {
     s.data.refresh_on_hover = !s.data.refresh_on_hover;
     app_.set_settings(s);
   } else if (id.starts_with("browser.option:")) {
-    set_status("That option arrives in v0.2");
+    // Hidden options are inert until their feature switch flips on.
   } else if (id == "edit.copy") {
     if (w.tab() == Tab::kBrowser && has_source())
       copy_text(node_id(), "node id");
@@ -545,7 +541,7 @@ bool Document::shell_command(std::string_view id) {
   } else if (id == "file.save_solution" && files_ && files_->show_save_sheet()) {
     // the sheet's Save… performs it (SolutionFilesController::accept)
   } else if (id == "help.help") {
-    set_status("iSolver Help: docs/design/gui.md in the source tree (the help book comes later)");
+    set_status("iSolver Help: docs/design/gui.md in the source tree");
   } else {
     return false;
   }

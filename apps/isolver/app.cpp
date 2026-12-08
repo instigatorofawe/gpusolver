@@ -7,6 +7,7 @@
 
 #include "about_info.hpp"
 #include "adapters.hpp"
+#include "app/features.hpp"
 #include "app/grid_model.hpp"
 #include "app/paths.hpp"
 #include "app/solution_sheet.hpp"
@@ -58,7 +59,7 @@ const std::pair<const char*, const char*> kNumbers[] = {
     {"Equity", "The share of the pot a hand wins against the opponent's range if all remaining cards are dealt "
                "with no more betting."},
     {"EQR", "Equity realisation: EV divided by (equity x pot). Above 100% a hand realises more than its raw "
-            "equity (v0.2)."},
+            "equity."},
     {"Exploitability", "How much a best-responding opponent would gain against the current strategies, averaged "
                        "over both players, in % of the starting pot. The solve stops at the target (Settings ▸ "
                        "Solver ▸ Accuracy)."},
@@ -775,7 +776,8 @@ void App::show_settings(int tab) {
     w.set_control_name("Super");
 #endif
     w.on_apply([this] { apply_settings_window(); });
-    // L4: Settings ▸ Files lists the Save Solution sheet's modes.
+    w.set_show_layout_setting(gs::app::feature_available(gs::app::Feature::kAdaptiveLayout));
+    // L4: Settings ▸ Files lists the Save Solution sheet's available modes.
     auto modes = std::make_shared<slint::VectorModel<slint::SharedString>>();
     for (const auto& m : gs::app::save_solution_modes()) modes->push_back(ss(m.name));
     w.set_save_mode_names(modes);

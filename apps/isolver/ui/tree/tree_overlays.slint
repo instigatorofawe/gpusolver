@@ -194,7 +194,21 @@ export component RangeSheet inherits Backdrop {
     changed brush-text => { if (!wfield.has-focus) { wfield.text = brush-text; } }
 
     // The pull-down menus (the reference product's dialog menu), from the app core (RangeSheet::menus()).
-    pure function menu-title(k: int) -> string { return k < TreeState.sheet-menus.length ? TreeState.sheet-menus[k].title : ""; }
+    pure function find-menu(t: string) -> int {
+        return TreeState.sheet-menus.length > 0 && TreeState.sheet-menus[0].title == t ? 0
+             : TreeState.sheet-menus.length > 1 && TreeState.sheet-menus[1].title == t ? 1
+             : TreeState.sheet-menus.length > 2 && TreeState.sheet-menus[2].title == t ? 2
+             : TreeState.sheet-menus.length > 3 && TreeState.sheet-menus[3].title == t ? 3
+             : TreeState.sheet-menus.length > 4 && TreeState.sheet-menus[4].title == t ? 4
+             : TreeState.sheet-menus.length > 5 && TreeState.sheet-menus[5].title == t ? 5 : -1;
+    }
+    private property <int> idx-file: root.find-menu("File");
+    private property <int> idx-copy: root.find-menu("Copy / Paste");
+    private property <int> idx-orders: root.find-menu("Preflop orders");
+    private property <int> idx-select: root.find-menu("Selection");
+    private property <int> idx-view: root.find-menu("View");
+    private property <int> idx-arith: root.find-menu("Range Arithmetic");
+    pure function menu-title(k: int) -> string { return k >= 0 && k < TreeState.sheet-menus.length ? TreeState.sheet-menus[k].title : ""; }
     private property <[SheetMenuItem]> open-items: root.open-menu >= 0 && root.open-menu < TreeState.sheet-menus.length
         ? TreeState.sheet-menus[root.open-menu].items : [];
     function menu-chosen(id: string) {
@@ -202,7 +216,11 @@ export component RangeSheet inherits Backdrop {
         if (id != "") { TreeState.action(id); }
     }
     private property <length> edit-min-width: Size.control-h * 14;  // the editing column (right of the grid)
-    function toggle-menu(k: int) { root.open-menu = root.open-menu == k ? -1 : k; }
+    private property <length> open-menu-x: 0;
+    function toggle-menu(k: int, ax: length) {
+        root.open-menu-x = ax;
+        root.open-menu = root.open-menu == k ? -1 : k;
+    }
 
     // A click on the dimmed backdrop outside the sheet closes an open pull-down.
     if root.open-menu >= 0: TouchArea { clicked => { root.open-menu = -1; } }
@@ -220,12 +238,12 @@ export component RangeSheet inherits Backdrop {
             HorizontalLayout {
                 spacing: Space.xxs;
                 alignment: start;
-                m-file := MenuButton { text: root.menu-title(0); open: root.open-menu == 0; clicked => { root.toggle-menu(0); } }
-                m-copy := MenuButton { text: root.menu-title(1); open: root.open-menu == 1; clicked => { root.toggle-menu(1); } }
-                m-orders := MenuButton { text: root.menu-title(2); open: root.open-menu == 2; clicked => { root.toggle-menu(2); } }
-                m-select := MenuButton { text: root.menu-title(3); open: root.open-menu == 3; clicked => { root.toggle-menu(3); } }
-                m-view := MenuButton { text: root.menu-title(4); open: root.open-menu == 4; clicked => { root.toggle-menu(4); } }
-                m-arith := MenuButton { text: root.menu-title(5); open: root.open-menu == 5; clicked => { root.toggle-menu(5); } }
+                m-file := MenuButton { text: root.menu-title(root.idx-file); open: root.open-menu == root.idx-file && root.idx-file >= 0; clicked => { root.toggle-menu(root.idx-file, self.absolute-position.x); } }
+                m-copy := MenuButton { text: root.menu-title(root.idx-copy); open: root.open-menu == root.idx-copy && root.idx-copy >= 0; clicked => { root.toggle-menu(root.idx-copy, self.absolute-position.x); } }
+                if root.idx-orders >= 0: m-orders := MenuButton { text: root.menu-title(root.idx-orders); open: root.open-menu == root.idx-orders; clicked => { root.toggle-menu(root.idx-orders, self.absolute-position.x); } }
+                m-select := MenuButton { text: root.menu-title(root.idx-select); open: root.open-menu == root.idx-select && root.idx-select >= 0; clicked => { root.toggle-menu(root.idx-select, self.absolute-position.x); } }
+                m-view := MenuButton { text: root.menu-title(root.idx-view); open: root.open-menu == root.idx-view && root.idx-view >= 0; clicked => { root.toggle-menu(root.idx-view, self.absolute-position.x); } }
+                if root.idx-arith >= 0: m-arith := MenuButton { text: root.menu-title(root.idx-arith); open: root.open-menu == root.idx-arith; clicked => { root.toggle-menu(root.idx-arith, self.absolute-position.x); } }
             }
             // 2. Select presets and range arithmetic.
             HorizontalLayout {
@@ -234,23 +252,23 @@ export component RangeSheet inherits Backdrop {
                 Body { text: "Select:"; tone: Tone.muted; vertical-alignment: center; }
                 select-all := PkButton { text: "All"; clicked => { TreeState.action("sheet.all"); } }
                 clear := PkButton { text: "None"; clicked => { TreeState.action("sheet.clear"); } }
-                Rectangle {
+                if TreeState.sheet-has-presets: Rectangle {
                     width: more.preferred-width;
-                    more := PkButton { text: "More presets…"; enabled: false; }
-                    Tooltip { text: @markdown("More presets (pairs, suited, broadways, …) come with the full range editor in v0.2."); }
+                    more := PkButton { text: "More presets…"; }
+                    Tooltip { text: @markdown("Select preset hand groups"); }
                 }
-                Rectangle { width: Space.xl; }
-                Body { text: "Arithmetic:"; tone: Tone.muted; vertical-alignment: center; }
-                Rectangle {
+                if TreeState.sheet-has-arithmetic: Rectangle { width: Space.xl; }
+                if TreeState.sheet-has-arithmetic: Body { text: "Arithmetic:"; tone: Tone.muted; vertical-alignment: center; }
+                if TreeState.sheet-has-arithmetic: Rectangle {
                     width: arith.preferred-width;
                     arith := HorizontalLayout {
                         spacing: Space.xxs;
-                        SquareButton { text: "+"; enabled: false; }
-                        SquareButton { text: "−"; enabled: false; }
-                        PkButton { text: "Max"; enabled: false; }
-                        PkButton { text: "Min"; enabled: false; }
+                        SquareButton { text: "+"; }
+                        SquareButton { text: "−"; }
+                        PkButton { text: "Max"; }
+                        PkButton { text: "Min"; }
                     }
-                    Tooltip { text: @markdown("Combine this range with the clipboard's: add, subtract, maximum, minimum (v0.2)."); }
+                    Tooltip { text: @markdown("Combine this range with the clipboard's: add, subtract, maximum, minimum"); }
                 }
             }
             // 3. Grid left, the editing column right.
@@ -298,7 +316,7 @@ export component RangeSheet inherits Backdrop {
                     min-width: root.edit-min-width;
                     spacing: Space.md;
                     // Suit toggles (one row per card of a hand: two in hold'em).
-                    HorizontalLayout {
+                    if TreeState.sheet-has-suits: HorizontalLayout {
                         spacing: Space.lg;
                         Rectangle {
                             width: suits.preferred-width;
@@ -307,12 +325,12 @@ export component RangeSheet inherits Backdrop {
                                 spacing: Space.xxs;
                                 for row in TreeState.sheet-hand-cards: HorizontalLayout {
                                     spacing: Space.xxs;
-                                    for s in [0, 1, 2, 3]: SuitToggle { suit: s; }
+                                    for s in [0, 1, 2, 3]: SuitToggle { suit: s; enabled: true; }
                                 }
                             }
-                            Tooltip { text: @markdown("Suit toggles limit painting to the chosen suits (v0.2)."); }
+                            Tooltip { text: @markdown("Suit toggles limit painting to the chosen suits"); }
                         }
-                        Caption { text: "Suits (v0.2)"; vertical-alignment: center; }
+                        Caption { text: "Suits"; vertical-alignment: center; }
                     }
                     // The weight for the selection: field, − / +, slider, our presets.
                     VerticalLayout {
@@ -402,7 +420,7 @@ export component RangeSheet inherits Backdrop {
                                 }
                             }
                         }
-                        VerticalLayout {
+                        if TreeState.sheet-has-hand-orders: VerticalLayout {
                             horizontal-stretch: 1;
                             spacing: Space.xs;
                             Body { text: "Preflop hand orders"; tone: Tone.muted; min-height: Size.control-h; vertical-alignment: center; }
@@ -412,7 +430,6 @@ export component RangeSheet inherits Backdrop {
                                 background: Surface.sunken;
                                 border-width: Stroke.hairline;
                                 border-color: Border.subtle;
-                                opacity: Opacity.disabled;
                                 VerticalLayout {
                                     padding: Space.sm;
                                     spacing: Space.xs;
@@ -421,7 +438,6 @@ export component RangeSheet inherits Backdrop {
                                     Body { text: "default"; }
                                     Body { text: "equity vs random"; }
                                 }
-                                Tooltip { text: @markdown("Hand orders for the top-X % row come in v0.2."); }
                             }
                         }
                     }
@@ -464,21 +480,20 @@ export component RangeSheet inherits Backdrop {
             HorizontalLayout {
                 spacing: Space.sm;
                 from-clip := PkButton { text: "From clipboard"; clicked => { TreeState.action("sheet.paste"); } }
-                Rectangle { width: Space.lg; }
-                Rectangle {
+                if TreeState.sheet-has-hand-orders: Rectangle { width: Space.lg; }
+                if TreeState.sheet-has-hand-orders: Rectangle {
                     horizontal-stretch: 1;
                     topx := HorizontalLayout {
                         spacing: Space.xs;
-                        opacity: Opacity.disabled;
                         Body { text: "Top"; vertical-alignment: center; }
-                        LineEdit { width: Size.control-h * 3; min-height: Size.control-h; font-size: Type.body; text: "100"; enabled: false; }
+                        LineEdit { width: Size.control-h * 3; min-height: Size.control-h; font-size: Type.body; text: "100"; }
                         Body { text: "%"; vertical-alignment: center; }
-                        SquareButton { text: "−"; enabled: false; }
-                        Slider { horizontal-stretch: 1; minimum: 0; maximum: 100; value: 100; enabled: false; }
-                        SquareButton { text: "+"; enabled: false; }
+                        SquareButton { text: "−"; }
+                        Slider { horizontal-stretch: 1; minimum: 0; maximum: 100; value: 100; }
+                        SquareButton { text: "+"; }
                     }
-                    Tooltip { text: @markdown("The top-X % of a hand order (and From–To as an option) come in v0.2."); }
                 }
+                if !TreeState.sheet-has-hand-orders: Rectangle { horizontal-stretch: 1; }
             }
             // 5. The range text (both ways), its error line and the message.
             te := TextEdit {
@@ -504,10 +519,10 @@ export component RangeSheet inherits Backdrop {
                     horizontal-stretch: 1;
                 }
                 invert := PkButton { text: "Invert"; clicked => { TreeState.action("sheet.invert"); } }
-                Rectangle {
+                if TreeState.sheet-has-swap: Rectangle {
                     width: swap.preferred-width;
-                    swap := PkButton { text: "Swap with the other seat"; enabled: false; }
-                    Tooltip { text: @markdown("Exchanging this range with the other seat's inside the editor comes in v0.2; the tab's Swap does it for the document."); }
+                    swap := PkButton { text: "Swap with the other seat"; }
+                    Tooltip { text: @markdown("Exchange this range with the other seat's"); }
                 }
                 undo := PkButton { text: "Undo"; enabled: TreeState.sheet-can-undo; clicked => { TreeState.action("sheet.undo"); } }
                 PkButton { text: "Redo"; enabled: TreeState.sheet-can-redo; clicked => { TreeState.action("sheet.redo"); } }
@@ -530,13 +545,7 @@ export component RangeSheet inherits Backdrop {
         }
         dropdown := Rectangle {
             visible: root.open-menu >= 0;
-            private property <length> anchor-x: root.open-menu == 0 ? m-file.absolute-position.x
-                : root.open-menu == 1 ? m-copy.absolute-position.x
-                : root.open-menu == 2 ? m-orders.absolute-position.x
-                : root.open-menu == 3 ? m-select.absolute-position.x
-                : root.open-menu == 4 ? m-view.absolute-position.x
-                : m-arith.absolute-position.x;
-            x: self.anchor-x - sheet.absolute-position.x;
+            x: root.open-menu-x - sheet.absolute-position.x;
             y: m-file.absolute-position.y - sheet.absolute-position.y + Size.control-h;
             width: items.preferred-width;
             height: items.preferred-height;

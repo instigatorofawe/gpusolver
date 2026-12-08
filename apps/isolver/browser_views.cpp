@@ -4,6 +4,7 @@
 
 #include "app/cards.hpp"
 #include "app/commands.hpp"
+#include "app/features.hpp"
 #include "app/grid_model.hpp"
 #include "app/palette.hpp"
 #include "app/pk_cards.hpp"
@@ -198,6 +199,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   }
   b.set_probes(probes_);
   b.set_tile_fits(tile_fits_);
+  b.set_show_runout_boxes(gs::app::feature_available(gs::app::Feature::kRunouts));
   b.set_probes_on(g_views_probes);
   b.set_probe_epoch(++probe_epoch_);
 
@@ -547,8 +549,6 @@ void BrowserViews::cell_menu(std::string_view id) {
     f = gs::app::with_typed(f, expr);
     command("analysis.range_explorer");
     set_filter(f, true);
-  } else {
-    host_.status("That arrives in a later version");
   }
 }
 

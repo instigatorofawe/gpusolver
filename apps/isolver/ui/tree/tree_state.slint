@@ -145,6 +145,7 @@ export global TreeState {
     in property <string> copy-up-label: "Copy from OOP to IP";
     in property <string> spot-title;         // the document's name, beside the column heading
     in property <string> extra-lines-text;   // "No extra lines", "2 added, 1 removed"
+    in property <bool> tree-editor-available: false;  // U9: Preview Tree and Extra lines Edit…
 
     // L3: the bottom row and the big exploitability line.
     in property <bool> can-calc;             // Calculate Results (a value refresh)
@@ -209,8 +210,14 @@ export global TreeState {
     in property <int> sheet-tile-columns;   // the app core's tile grid (gs::app::tile_grid): every combo at once
     in property <int> sheet-tile-rows;
     in property <int> sheet-hand-cards: 2;  // cards per hand in the editor's hand space: one suit-toggle row each
-    in property <[SheetMenu]> sheet-menus;   // File, Copy / Paste, Preflop orders, Selection, View, Range Arithmetic
+    in property <[SheetMenu]> sheet-menus;   // File, Copy / Paste, (Preflop orders), Selection, View, (Range Arithmetic)
     in property <bool> sheet-show-weights: true;  // View ▸ Weights in Cells
+    // U6 feature switches (hidden until built; src/app/features.hpp).
+    in property <bool> sheet-has-presets: false;
+    in property <bool> sheet-has-arithmetic: false;
+    in property <bool> sheet-has-suits: false;
+    in property <bool> sheet-has-hand-orders: false;
+    in property <bool> sheet-has-swap: false;
 
     // The board picker.
     in property <bool> picker-open;

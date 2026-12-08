@@ -175,13 +175,21 @@ TEST(shell_catalog_no_duplicate_shortcuts) {
 TEST(shell_catalog_core_wins) {
   // A core id keeps the core's title and shortcut.
   const auto go = find_shell_command("solver.go");
-  CHECK(go && go->from_core && go->title == "Go" && go->shortcut.key == "R" && go->shortcut.primary);
-  const auto later = find_shell_command("analysis.console");
-  CHECK(later && !later->from_core && later->later() && later->menu_title().find("(v0.3)") != std::string::npos);
-  // L4: node locking (U11) and Compare Nodes are v0.2 items, with the engine's E10.
-  for (const char* id : {"analysis.node_locking", "analysis.compare_nodes"}) {
-    const auto v02 = find_shell_command(id);
-    CHECK(v02 && v02->later() && v02->menu_title().find("(v0.2)") != std::string::npos);
+  CHECK(go && go->from_core && go->available() && go->title == "Go" && go->shortcut.key == "R" && go->shortcut.primary);
+  // Unbuilt items stay in the catalog (so shortcuts stay reserved) but are hidden until their switch flips on,
+  // with no version suffix in menu_title().
+  const auto console = find_shell_command("analysis.console");
+  CHECK(console && !console->from_core && !console->available() &&
+        console->menu_title().find("v0.") == std::string::npos);
+  for (const char* id : {"analysis.node_locking", "analysis.compare_nodes", "view.mode.eqr", "view.grid_player",
+                         "fav.add_node", "window.library", "tree.editor", "edit.copy_node_table"}) {
+    const auto hidden = find_shell_command(id);
+    CHECK(hidden && !hidden->available() && hidden->menu_title().find("v0.") == std::string::npos);
+  }
+  {
+    gs::app::ScopedFeatureOverride ov(gs::app::Feature::kNodeLocking, true);
+    const auto nl = find_shell_command("analysis.node_locking");
+    CHECK(nl && nl->available() && nl->menu_title() == "Node Locking...");
   }
   CHECK(!find_shell_command("file.recent:3"));
 }
@@ -198,7 +206,20 @@ TEST(shell_catalog_text_editing_keys) {
 
 TEST(shell_cheat_sheet) {
   const auto all = cheat_rows("", -1, true, gs::app::Platform::kMac);
-  CHECK(all.size() >= 50);  // the commands that have keys, plus the system items
+  CHECK(all.size() >= 35);  // built commands with keys, plus the system items
+  // Hidden features are absent from the cheat sheet and no row carries a version suffix.
+  for (const auto& r : all) {
+    CHECK(r.title.find("v0.") == std::string::npos);
+    CHECK(r.title != "EQR" && r.title != "Compare" && r.title != "Node Locking..." && r.title != "Tree Editor..." &&
+          r.title != "Runouts (Hotness)" && r.title != "Add Current Node" && r.title != "Library" &&
+          r.title != "Console" && r.title != "Job Queue" && r.title != "Cycle Grid Player");
+  }
+  {
+    gs::app::ScopedFeatureOverride ov(gs::app::Feature::kNodeLocking, true);
+    const auto with_nl = cheat_rows("Node Locking", -1, true, gs::app::Platform::kMac);
+    CHECK_EQ(with_nl.size(), size_t(1));
+    CHECK(with_nl[0].title == "Node Locking..." && with_nl[0].keys == "⇧⌘L");
+  }
   const auto go = cheat_rows("Go", -1, true, gs::app::Platform::kMac);
   CHECK(!go.empty() && go.size() < all.size());
   bool found = false;

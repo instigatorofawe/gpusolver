@@ -33,7 +33,7 @@ MenuAdapter::MenuAdapter() {
   for (const auto& slot : menu_layout()) {
     if (slot.menu == ShellMenu::kApp) continue;  // About / Settings / Quit: static role items in the .slint
     auto cmd = find_shell_command(slot.id);
-    if (!cmd) continue;
+    if (!cmd || !cmd->available()) continue;  // hidden until built (features.hpp)
     Item it;
     it.cmd = std::move(*cmd);
     it.model = model_for(slot.menu, slot.slot);
@@ -101,8 +101,8 @@ void MenuAdapter::attach(DocumentWindow& w) {
 void MenuAdapter::refresh(const MenuStateFn& state, bool text_focused) {
   for (auto& it : items_) {
     const MenuState st = state(it.cmd.id);
-    MenuEntry e = make_entry(it.cmd.id, st.title.empty() ? it.cmd.menu_title() : st.title, st.enabled && !it.cmd.later() && it.cmd.owner.empty(),
-                             it.cmd.checkable, st.checked.value_or(false));
+    MenuEntry e = make_entry(it.cmd.id, st.title.empty() ? it.cmd.menu_title() : st.title,
+                             st.enabled && it.cmd.available(), it.cmd.checkable, st.checked.value_or(false));
     if (it.keys && !(text_focused && shortcut_is_text_editing(it.cmd.shortcut))) e.shortcut = *it.keys;
     if (it.row < it.model->row_count() && !(it.model->row_data(it.row) == e)) it.model->set_row_data(it.row, e);
   }

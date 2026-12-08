@@ -67,6 +67,7 @@ export struct ViewsGeometry {
 
 export global ViewsBridge {
     in property <bool> has-source;
+    in property <bool> show-runout-boxes: false;  // U10: top-right runout boxes (hidden until built)
     // ---- Grid column.
     in property <string> heading;
     in property <[GridCellData]> grid-cells;

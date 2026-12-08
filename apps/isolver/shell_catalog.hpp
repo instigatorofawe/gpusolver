@@ -1,10 +1,11 @@
 // The shell's view of the command catalog (gui.md §2.12 "Interaction model: menus and shortcuts").
 //
-// The C3' catalog (src/app/commands.hpp) holds every v0.1 command, with its title, shortcut, submenu and
-// whether it is checkable. The shell adds the rest of the §2.12 menu bar here: the v0.2 / v0.3 items (shown
-// disabled, never hidden), the window items, Revert, the Open Recent / Load Range helpers and the Analysis
-// and Favorites menus. The shell never redefines a core id (tested), and the layout places every core
-// command where its Command::submenu says (tested). Pure C++: no Slint, unit-tested in apps/isolver/tests.
+// The C3' catalog (src/app/commands.hpp) holds the core commands, with their title, shortcut, submenu and
+// whether each is checkable. The shell adds the rest of the §2.12 menu bar here: the feature-gated items
+// (hidden until built via gs::app::Feature, gui.md §2.12, user decision 2026-12-07), the window items, Revert,
+// the Open Recent / Load Range helpers and the Analysis and Favorites menus. The shell never redefines a core
+// id (tested), and the layout places every core command where its Command::submenu says (tested). Pure C++:
+// no Slint, unit-tested in apps/isolver/tests.
 //
 // menu_layout() says where every item sits: which top-level menu, which section ("s0", "s1", ...: a
 // separator between sections) or which submenu ("sub:units"). The .slint menu bar has the same static shape
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include "app/commands.hpp"
+#include "app/features.hpp"
 #include "app/view_state.hpp"  // gs::app::Tab
 
 namespace isolver {
@@ -51,14 +53,14 @@ struct ShellCommand {
   gs::app::Shortcut shortcut;   // key is a string_view into static storage
   bool bare_key = false;        // shown in the title / cheat sheet, handled by the browser's FocusScope
   gs::app::MenuRole role = gs::app::MenuRole::kNone;
-  std::string since = "v0.1";   // "v0.2" / "v0.3": always disabled, title gets " (v0.2)"
-  std::string owner;            // the later package that implements a v0.1 item ("U3", "U4a"): disabled
+  gs::app::Feature feature = gs::app::Feature::kAlways;  // availability switch: hidden when unavailable
+  std::string owner;            // optional later-package tag (empty when built)
   std::string extra_keys;       // more keys handled by the browser ("Space (browser)")
   bool checkable = false;       // a radio / toggle item (core: Command::checkable)
   std::string submenu;          // core: Command::submenu (the submenu title it belongs in)
   bool from_core = false;       // found in gs::app::commands()
-  bool later() const { return since != "v0.1"; }
-  std::string menu_title() const;  // title + bare-key glyph + version suffix
+  bool available() const { return gs::app::feature_available(feature) && owner.empty(); }
+  std::string menu_title() const;  // title + bare-key glyph
 };
 
 // Where an item sits: `slot` is "s<N>" (section N of the menu) or "sub:<name>" (a submenu).

@@ -10,7 +10,7 @@ import {
 } from "../tokens/tokens.slint";
 import { LineView, LineBoxData } from "../components/line_view.slint";
 import { BrowserNav } from "nav_state.slint";
-import { ViewsProbe } from "views_state.slint";
+import { ViewsBridge, ViewsProbe } from "views_state.slint";
 import { NodeInfo } from "node_info.slint";
 import { FramedRegion } from "browser_widgets.slint";
 
@@ -90,16 +90,14 @@ export component NavBar inherits Rectangle {
                 }
                 ViewsProbe { slot: 74; }
             }
-            FramedRegion {
+            if ViewsBridge.show-runout-boxes: FramedRegion {
                 horizontal-stretch: 10;
                 heading: "Frequencies vs one combo";
-                note: "Arrives in v0.2";
                 slot: 70;
             }
-            FramedRegion {
+            if ViewsBridge.show-runout-boxes: FramedRegion {
                 horizontal-stretch: 10;
                 heading: "Frequency across runouts";
-                note: "Arrives in v0.2";
                 slot: 71;
             }
         }

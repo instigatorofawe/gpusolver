@@ -440,10 +440,10 @@ export component TreeTab inherits Rectangle {
                                 }
                             }
                             // 4. Options, in the documented order.
-                            TreeButton {
+                            if TreeState.tree-editor-available: TreeButton {
                                 text: "Preview Tree";
-                                enabled: false;
-                                tip: "The tree preview with its line editor comes with the tree editor in v0.2";
+                                enabled: TreeState.editable;
+                                tip: "Open the tree preview and line editor";
                                 slot: 15;
                             }
                             HorizontalLayout {
@@ -538,14 +538,14 @@ export component TreeTab inherits Rectangle {
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }
-                            HorizontalLayout {
+                            if TreeState.tree-editor-available || TreeState.extra-lines-text != "No extra lines": HorizontalLayout {
                                 spacing: Space.sm;
                                 SentenceText { text: "Extra lines:"; }
                                 Body { text: TreeState.extra-lines-text; vertical-alignment: center; }
-                                LinkButton {
+                                if TreeState.tree-editor-available: LinkButton {
                                     text: "Edit…";
-                                    enabled: false;
-                                    tip: "Adding and removing single lines comes with the tree editor in v0.2; edits from a loaded or pasted configuration are kept and counted here";
+                                    enabled: TreeState.editable;
+                                    tip: "Open the tree editor to add or remove lines";
                                     slot: 25;
                                 }
                                 Rectangle { horizontal-stretch: 1; }
