@@ -968,7 +968,7 @@ it once the pin, focus and selection are cleared (§2.5) [GW S1] (first item on 
   - Where the filter shows:
     - the grid aggregates the passing combos, and a class with none draws as out of range;
     - tiles and the Combos table mark the rest "filtered";
-    - the action boxes show the filtered range (without the engine's whole-range real frequency);
+    - the action boxes show the filtered range, with its own matchup-weighted real frequency (U15, U7-b7);
     - the graph marks the passing combos.
   - Hovering a row previews it in the boxes and the graph.
   - Esc clears the filter after the pin, the selection and the action filter; so do Clear and Edit ▸ Clear
@@ -1131,7 +1131,7 @@ bet has the same colour at every node, in every solution and in both suite apps 
 - Raises use the same ramp keyed by raise-to as a fraction of the pot after calling. Users can override any
   bucket or exact size (Pio 3.8 [Pio S10]).
 - **Size buckets for grouping and suite reports** (separate from colour shades): small < 40%, medium 40–80%,
-  large 80–125%, overbet > 125%, all-in; editable. GTO Wizard names buckets but not edges [R-ui §4.4].
+  large 80–125%, overbet > 125%, all-in; editable (Settings ▸ Data presentation ▸ Size buckets). GTO Wizard names buckets but not edges [R-ui §4.4].
 - **Value heat maps**: sequential (dark blue → teal → yellow) for Range; diverging (purple ← grey → green)
   for EV (centred 0), Equity (50%), EQR (1.0) and Compare EV (0). Scale per node by default, fixed by option.
 - **States**: not in range = empty; board-blocked = diagonal hatch; hover = 2 pt white outline; pinned = 2 pt
@@ -1209,6 +1209,9 @@ turns; Standard (every strategy, no regrets) has no Pio equivalent. No product n
 | Separate "Set strategy" and "Lock" tools; implicit rebuild on isomorphism conflict | Unified Node Locking window (`"lock": false` for unlocked edits, `"lock": true` for locked combos), explicit isomorphism conflict sheet with memory delta, data-driven `Stop on` selector (`Targets::target_seat`) (U11) | E10/E10b contract (`gui_contracts.md` §4.13), memory safety policy (§3.7), and multi-seat readiness |
 | Separate modal range-editor window with immediate swap and plain Top-X % slider | In-window modal sheet with staged Swap (undone inside the sheet and committed atomically on OK), `Replace`/`Add` toggle in `More presets…`, `From–To` percentile band option, pin-to-paint + per-combo right-click locks, and auto-scaled bracket-weight clipboard importer (U6) | Matches iSolver's sheet undo contract (D29), keeps Cancel non-destructive, and covers common third-party text formats cleanly |
 | Separate size-grouping dialogs and Compare glyph swap | Inline `Sizes: All \| Bucket \| Simple` strip above the action boxes, plain ASCII `Swap` button in the Compare bar, optional `Opacity` cell-fill mode, and direct PNG snapshot of the grid column for Grid Image export (U15, `ui_u15.md`) | Keeps grouping one click away beside the boxes it merges, avoids missing Unicode glyphs across fonts, and exports crisp HiDPI grid PNGs without a separate sizing dialog |
+| Per-grid view modes in Double Grid (`ui_layout_plan.md` U8) | One data selection drives both grids; on 3+ seat spots the pair is the actor and one opponent (the selected seat, else the next seat in the hand) (U8, review round) | A shared selection keeps the two grids comparable; per-grid modes are in the U8 backlog. Awaiting the user's confirmation |
+| Every live solve can be parked | Only Finished solves are parked (to the cache, Standard: strategies only); a reloaded parked solve is browse-only, read-only for locks, and Build solves again (U5, review round) | A Running or Stopped job has state a Standard cache file cannot keep; parking it would lose the solve |
+| Links open any file a link names | A link's `file=` hint is used only when it is a relative path inside the Library; otherwise the SolutionID is looked up in the Library (off the UI thread). On Linux each link starts a new process (U5, review round) | A web page must not make the app open or probe files outside the Library |
 
 Deviations from our own sketches (not from Pio) are recorded beside the sketch: the preflop browser in the
 document window instead of the Study window is noted under §2.11.
@@ -1222,7 +1225,7 @@ docs/design/gui_presentation.md §7. Summary:
 | # | Item | Blocks | W0 result |
 |---|---|---|---|
 | 1 | Strategy cell: band order and orientation | U2, U4b, C6 | **Settled**: vertical full-height stripes, aggressive first (largest bet → check/call → fold); per-action numbers printed in the cell |
-| 2 | In-range weight: fill height vs opacity; partial weights | U2 (v0.1 default), U15, C6 | **Settled**: Pio's default is a full cell (no weight encoding; not-in-range dark grey); options "square size ∝ weight", "bars width ∝ weight". Opacity dropped |
+| 2 | In-range weight: fill height vs opacity; partial weights | U2 (v0.1 default), U15, C6 | **Settled**: Pio's default is a full cell (no weight encoding; not-in-range dark grey); options "square size ∝ weight", "bars width ∝ weight". Opacity is not the reference's default; we ship it as an extra Cell Fill option (§2.12, U15) |
 | 3 | Browser view-button set, order, default view after Stop | U4b | **Set settled** (Range, Equity, EV per player; Strategy + EV; Strategy); default after Stop open (ours: Strategy) |
 | 4 | Default action colours and the size-to-shade mapping | C6 (relative semantics) | **Settled**: green check/call, blue fold, salmon → dark red bets, shading relative within the node; EV heat red → yellow → green |
 | 5 | Tree view box contents (pot, stack, frequencies?) and re-branch behaviour | U4a | **Boxes settled** (action columns, taken action highlighted, size + % pot labels; node info with committed / pot / stacks; no frequencies in boxes); re-branch open |
@@ -1826,7 +1829,10 @@ public protocol SolutionLibrary: Sendable {      // v0.2, over gs::api::Store
 - **`SolverRegistry`:** at most **one job solving at a time** (Go in a second window offers to stop the
   first). Finished arenas may stay alive within a budget (default 60% of RAM); beyond it the user is asked to
   close one (v0.1), or the oldest unfocused one is **parked** (saved Standard to a cache, arena freed,
-  reloaded on focus; v0.2).
+  reloaded on focus; v0.2). Only Finished solves are parked; a reloaded one is browse-only and Build solves
+  again. The gate and e2e harnesses set the budget to 0 (no automatic parking) outside the parking steps.
+- **Continue Solving (v0.2):** runs the same preflight as Build on the file's spot (`probe_solution()`'s
+  `open_bytes` against available memory): warning with Open Anyway, or refused above 95%.
 - **Opening a solution costs a full arena** (review finding 10). The v0.1 load path (E7a) rebuilds a
   `CpuSolver` from the stored spot and bulk-loads the strategies, so the arena (regrets included) is
   allocated although only strategies and value scratch are needed: S3 ≈ 1.7 GiB, S4 ≈ 12–15 GiB for a

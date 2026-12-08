@@ -153,3 +153,10 @@ Addressed every blocker, major, minor, and nit from the adversarial review:
 - `iSolver.app --engine hu_postflop_stub --e2e` (via launcher): **PASS (`0 failure(s)`)**.
 - `iSolver.app --e2e` (real `hu_postflop` hybrid engine, via launcher): **PASS (`0 failure(s)`, 439 iterations, root EV sum 55.0000)**.
 - All 12 refreshed light/dark screenshots under `v02/u8/` visually verified.
+
+## 8. Review and fix round (Claude, on `ui/int-v02`)
+
+- **Double Grid on 3+ seat spots** shows the actor and one opponent: the selected seat if it is not the actor, else the next seat with hands. Before, it showed seats 0 and 1, which hid the actor on 6-max preflop spots. On 2 seats nothing changes. The tooltip says so. Unit test: `app_u8_double_grid_multiway_pairs_actor_with_one_opponent`.
+- **One data selection for both grids** (not per-grid view modes as in `ui_layout_plan.md`) is recorded as a deviation in gui.md §2.14 and is waiting for the user's confirmation; per-grid modes stay in the backlog.
+- **Splitters:** each drag or reset reloads the stored fractions first, so one window no longer reverts another's.
+- The unused `BrowserModel::cycle_grid` was removed.

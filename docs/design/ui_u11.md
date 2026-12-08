@@ -146,3 +146,23 @@ All 8 Major, 7 Minor, and 2 Nit findings from the adversarial review were verifi
 - `iSolver.app --engine hu_postflop_stub --gate`: **0 failures** (including new `u11-sibling-and-second-node` and `u11-rebuild-without-iso` steps; all 16 Light/Dark screenshots refreshed in scratchpad `v02/u11/`).
 - `iSolver.app --engine hu_postflop_stub --e2e`: **0 failures**.
 - `iSolver.app --e2e` (real `hu_postflop` hybrid GPU engine): **0 failures** (including `e2e-u11-board-sym-conflict`: board-symmetry conflict disables `apply_to_class` and `Rebuild Without Isomorphism` auto-reapplies the lock).
+
+## 7. Review and fix round (Claude, on `ui/int-v02`)
+
+- **Opened during a solve:** when the solve stops, the window takes the node's current strategy if nothing was edited. If there were edits, a banner says Save would lock the strategy shown.
+- **Rebuild Without Isomorphism** goes through Build's prompts (save the solve first, memory). The spot edit is undone when the build does not start. The conflict text says the solve restarts from iteration 0.
+- **All-runouts locks** are kept whole when a "This card" lock is saved on one runout:
+  - combos not in range there keep the all-runouts entry;
+  - combos blocked by the dealt card take their suit twin's locked strategy.
+  
+  Save refuses an unlock that an all-runouts lock still holds.
+- **The Workspace always hears about an apply**, even when the window was closed or reopened meanwhile. Node Locking cannot open while an apply is in flight.
+- **Read-only cases:** the banner gives the real reason (opened file; reloaded parked solve; engine without locking). Node Locking is disabled on preflop spots.
+- **Compare:** the adjusted preview recomputes the actor's EVs (Σ s·action_ev), so EV Diff shows the edit's cost. Compare Nodes forgets its Before snapshot on rebuild or when another solution opens.
+- **Paste Strategy** refuses a strategy whose action tokens differ from the node's.
+- **Slider % field:** accepts only a plain number, with an optional %.
+- **Clear All Locks in Tree** asks first.
+- **Save without changes** closes the window without re-applying.
+
+Backlog added:
+- Remember the mixing threshold across opens, in settings (review B nit 4).

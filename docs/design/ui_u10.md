@@ -134,3 +134,11 @@ Addressed every finding from the adversarial review (1 blocker, 3 majors, 6 mino
 - `iSolver.app --engine hu_postflop_stub --e2e` (via launcher): **PASS** (`0 failure(s)`).
 - `iSolver.app --e2e` (real `hu_postflop` hybrid engine on Apple Silicon, via launcher): **PASS** (`0 failure(s)`).
 - Visually re-inspected updated light and dark screenshots under `v02/u10/` (`u10_runouts_grid_strategy_{light,dark}.png`, `u10_runouts_grid_ev_dark.png`, `u10_runouts_table_{light,dark}.png`, `u10_picker_metric_light.png`, `u10_runout_strip_{light,dark}.png`).
+
+## 8. Review and fix round (Claude, on `ui/int-v02`)
+
+- **After a node lock:** `Workspace::locks_generation()` is bumped when locks are applied or cleared, and it is part of the runout cache key. Box #2, the Runout Strip, the Runouts window and the card picker therefore re-query after a lock change.
+- **During a solve:** Box #2 and the strip still re-query only when the template changes, but they add " · @ it N" once the solve has moved past the iteration they show.
+
+Backlog added:
+- Skip rebuilding the strip (49 cards), the window grid (52 cells), the table and the TSV on live snapshots when the report, metric, filter, sort and current card are unchanged (review C nit 9).

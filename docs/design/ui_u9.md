@@ -141,3 +141,8 @@ All blockers (B1–B2), majors (M1–M3), minors (m1–m6), and nits (n1–n3) f
 - `iSolver.app --engine hu_postflop_stub --e2e` (via launcher): **PASS** (**0 failure(s)**).
 - `iSolver.app --e2e` (real `hu_postflop` hybrid engine via launcher): **PASS** (**0 failure(s)**).
 - **Linux arm64**: skipped per environment constraints (Docker blocked in sandbox).
+
+## 8. Review and fix round (Claude, on `ui/int-v02`)
+
+- Cancel, Escape and closing the window ask "Discard the tree edits you have not applied?" (Discard / Keep Editing) when the draft has unapplied edits. Before, they dropped the edits without asking.
+- A clean editor now follows document changes that arrive while the preview is still computing: `refresh_base` supersedes the work in flight, and the busy guard was removed.

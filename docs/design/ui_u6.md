@@ -129,3 +129,8 @@ All review findings from `review.md` were verified against the code and resolved
 - `iSolver.app --engine hu_postflop_stub --gate`: **189 PASS, 0 failures** (updated `u6_range_editor_tiles_{light,dark}.png` and `u6_range_editor_fromto_{light,dark}.png` visually verified in both themes).
 - `iSolver.app --engine hu_postflop_stub --e2e`: **0 failures**.
 - `iSolver.app --e2e` (real `hu_postflop` hybrid GPU engine): **0 failures** (439 iterations, root EV sum 55.0000).
+
+## 7. Review and fix round (Claude, on `ui/int-v02`)
+
+- Locked combos now keep their weight under typing, From clipboard, Load Range and Swap. Clear, Invert, presets, arithmetic, Top-X % and painting already kept them. On Swap, this seat's locked combos stay and the other seat gets this seat's whole range. Unit test: `app_u6_locks_survive_typing_paste_and_swap`.
+- The padlock in the grid moves to the bottom-left corner of the cell, clear of the hand label and the weight number.

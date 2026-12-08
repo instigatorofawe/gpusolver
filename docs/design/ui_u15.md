@@ -129,7 +129,7 @@ Light and Dark captures visually inspected for layout, contrast, legibility, and
 
 Bounded-scope polish ideas for the user's hands-on pass (not implemented here):
 
-1. **Custom size-bucket edges**: expose the `Bucket` grouping thresholds (`40% / 80% / 125%`) as editable fields in Settings ▸ Data presentation (matching the Range Explorer equity/EV bucket edge editors).
+1. ~~**Custom size-bucket edges**~~: built in the review round (§7).
 2. **Grid Image export options**: optional 2× supersampled export or inclusion of the action summary legend below the grid when exporting PNGs for sharing.
 3. **Strategy+React hover breakdown**: render an explicit nested breakdown matrix inside the Combo Tiles when hovering a class in `S+R` mode (currently shown in tile/cell summaries and 2D sub-bands).
 4. **Compare view custom threshold**: optional fixed scale clamping (e.g. `±5% pot`) so small EV differences across multiple nodes share a consistent visual scale.
@@ -146,7 +146,7 @@ Bounded-scope polish ideas for the user's hands-on pass (not implemented here):
   - `apps/isolver/gate.cpp`, `apps/isolver/gate_e2e.cpp`, `cmake/GpusolverGui.cmake` (wired `gate_u15`, e2e U15 checks, and new app source/test files).
 - **Merge notes for parallel packages (`U10`, `U8`, `U9`, `U5`, `MC7`)**:
   - `src/app/features.hpp`: independent single-line boolean flags; merges cleanly.
-  - `src/app/settings.{hpp,cpp}`: bumped `kSettingsSchemaVersion` from `5` to `6`; if another package also adds settings fields, combine them under schema `6` (or bump to `7`) while keeping the v5 migration block intact.
+  - `src/app/settings.{hpp,cpp}`: bumped `kSettingsVersion` from `5` to `6`; if another package also adds settings fields, combine them under schema `6` (or bump to `7`) while keeping the v5 migration block intact.
   - `apps/isolver/ui/types.slint` & `apps/isolver/ui/components/strategy_grid.slint`: `GridCellData` (`custom-fill`, `fill-x/y/w/alpha`) and `GridBandData` (`y0/y1`) default to backwards-compatible full-cell / `fill`-height values when left zero-initialized (`custom-fill: false`), so `U8` (Double Grid) and `U10` (Runouts) can adopt them incrementally without breaking compilation.
 
 ## 7. Fix round
@@ -182,3 +182,9 @@ Addressed every Major (`M1`–`M5`), Minor (`m1`–`m8`), and Nit (`n1`–`n4`) 
 - `iSolver.app --engine hu_postflop_stub --gate`: **0 failure(s)** (all S1/S2/L1–L4/U7/UIHIDE/U6/U11/U15 steps PASS; rerun once under load < 4 after a transient `u3-undo` timing hiccup at 1-min load 4.79)
 - `iSolver.app --engine hu_postflop_stub --e2e`: **0 failure(s)**
 - `iSolver.app --e2e` (real `hu_postflop` engine): **0 failure(s)** (15 s, 439 iterations, `0.100% pot`, `hybrid`)
+
+## 7. Review and fix round (Claude, on `ui/int-v02`)
+
+- **In-run value refresh** survives a new job (engine switch, park/unpark, Continue from file): `sync_value_refresh()` compares against the job's own state, and `build_from_file` passes the setting on. Unit test: `app_u15_value_refresh_survives_a_new_job`.
+- **View ▸ Frequencies** sets `data.frequency_mode`, as Cell Fill does, so every window follows it and it is remembered.
+- **Size buckets** are editable in Settings ▸ Data presentation ("Size buckets (% of pot)": three increasing numbers). This was spec (gui.md §2.12 / gui_presentation.md §2), not tuning, and is removed from the backlog below. Gate: `u15-settings`.

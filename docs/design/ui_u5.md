@@ -225,3 +225,26 @@ All 18 findings from the adversarial review (3 blockers, 5 majors, 6 minors, 4 n
 - `iSolver.app --engine hu_postflop_stub --gate` (via launcher): **PASS** (`0 failure(s)`, including `u5-save-full`, `u5-continue-solving`, `u5-library`, `u5-favorites-links`, `u5-parking`, `u5-one-solving-job`).
 - `iSolver.app --engine hu_postflop_stub --e2e` (via launcher): **PASS** (`0 failure(s)`, Full save 0.15 s, reopen max EV diff `0.000000`, continue it 1574 -> 1586).
 - `iSolver.app --e2e` real `hu_postflop` hybrid (via launcher): **PASS** (`0 failure(s)`, 107 MB Full save 0.90 s, reopen max EV diff `0.000001`, continue on `hybrid` it 439 -> 451).
+
+## 8. Review and fix round (Claude, on `ui/int-v02`)
+
+Changes after reviews A and D (see `ui_v02_integration.md` §8):
+
+- **Parking:** only Finished solves are parked. A Running or Stopped job is never parked, because a Standard cache file cannot keep its state. Saving a parked window's solve says when the result is Standard ("a parked solve keeps strategies only"). A reloaded parked solve shows its locks from the cache file and is read-only for locking. Limitation: a Finished solve that was saved Full and later parked reloads browse-only and cannot Continue; Build solves again.
+- **Continue Solving** runs Build's memory preflight on the file (`open_bytes` against available memory). Between 70% and 95% it asks (Cancel / Open Anyway); above 95% it refuses.
+- **Save modes:** the sheet offers only the modes the engine can write (`Capabilities::save_modes`). Autosave and the save paths fall back to Standard.
+- **Links:** a `file=` hint is used only when it is a relative path without `..` inside the Library. Absolute hints are trusted only from Favorites. With no usable hint, the SolutionID is looked up in the Library off the UI thread. Commands are checked for availability before they are routed to the app.
+- **Linux:** `isolver.desktop` registers `x-scheme-handler/isolver` with `%U`, and the README gives the `xdg-mime default` line. Each link starts a new process; forwarding to a running instance is backlog.
+- **Library:**
+  - "Spots Without Solution" compares exact spots, not `spot_key`.
+  - Folder counts include subfolders.
+  - A truncated list says "Showing the first N of M".
+  - The Tags field is not overwritten while the user is typing.
+  - Created shows local time.
+  - The worker is joined before the members its tasks use.
+- **Splitters:** a drag or reset starts from the stored fractions, so another window's drag is not reverted.
+
+Backlog added:
+- Debounce or narrow the Library walk that runs on every save, open and autosave (it re-reads every `.ispot` under `Trees/`).
+- Park Finished solves as Full when the engine and disk allow, so they can Continue after a reload.
+- Single-instance link forwarding on Linux.
