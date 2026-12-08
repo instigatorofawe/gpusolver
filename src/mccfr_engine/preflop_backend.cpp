@@ -926,7 +926,8 @@ class PreflopBackend final : public session::SolveBackend {
       } catch (const std::exception& e) {
         // Preflop browses; postflop nodes answer kUnsupported (gsol_format.md §8.5).
         bk_.reset();
-        missing_abs_ = std::string("abstraction file not found: ") + e.what();
+        const std::string what = e.what();
+        missing_abs_ = what.rfind("abstraction file not found", 0) == 0 ? what : "abstraction file not found: " + what;
       }
     }
     if (f.blueprint && bk_) {
@@ -1821,6 +1822,21 @@ uint64_t preflop_open_bytes(const std::string& path) {
       for (int n = 3; n <= 5; ++n) bytes += 2 * hand_indexer(n).total_classes();
   }
   return bytes;
+}
+
+bool abstraction_available(const std::string& header_json) {
+  const json h = json::parse(header_json, nullptr, false);
+  if (!h.is_object() || !h.contains("abstraction") || !h["abstraction"].is_object()) return true;
+  const json& ab = h["abstraction"];
+  const std::string fp = ab.value("fingerprint", ""), hint = ab.value("file_hint", "");
+  std::array<uint32_t, 3> syn{};
+  if (nlhe::Bucketing::parse_synthetic(fp, syn)) return true;
+  if (!hint.empty() && std::filesystem::is_regular_file(hint)) return true;
+  try {
+    return std::filesystem::exists(cardabs::cache_path(cardabs::normalize_fingerprint(fp)));
+  } catch (const std::exception&) {
+    return false;
+  }
 }
 
 api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o) {

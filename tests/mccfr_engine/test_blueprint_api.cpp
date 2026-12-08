@@ -16,6 +16,7 @@
 #include "gpusolver/cards.hpp"
 #include "gpusolver/combos.hpp"
 #include "gsol/gsol.hpp"
+#include "mccfr_engine/preflop_backend.hpp"
 #include "test_framework.hpp"
 
 namespace fs = std::filesystem;
@@ -193,6 +194,14 @@ TEST(mc10_api_build_browse_save_open) {
     CHECK(fi.header["abstraction"]["fingerprint"].as_string("f") == "synthetic:mod:8,8,8");
     CHECK(fi.header["layout"]["buckets"]["turn"].as_int("b") == 8);
     CHECK(fi.find("strategy/flop/buckets") && fi.find("strategy/river/buckets") && fi.find("state/regrets"));
+  }
+  {
+    const SolutionProbe pr = probe_solution(stdf.string());
+    CHECK(pr.status.ok() && pr.abstraction_available);
+    CHECK(probe_solution(full.string()).resumable);
+    CHECK(!gs::mccfr_engine::abstraction_available(
+        R"({"abstraction":{"fingerprint":"sha256:)" + std::string(64, 'e') + R"(","file_hint":"nowhere.gsabs"}})"));
+    CHECK(gs::mccfr_engine::abstraction_available(R"({"game":"nlhe_preflop"})"));
   }
   Status os;
   SolRef opened(solution_open(stdf.string(), kLoadDefault, os));

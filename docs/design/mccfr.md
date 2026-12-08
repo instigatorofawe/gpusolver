@@ -90,7 +90,8 @@ report names its unit.
   nodes after multiway preflop folds, since the folders' fold probabilities enter the weight. The core counts
   such nodes, `Trainer::swa_multiparty_nodes`. Scope §3.5 already accepts this for v1: postflop the only third
   players are the folders; V7's SWA-versus-pass A/B measures it.)*
-- **Negative-regret pruning:** postflop only, the rule of scope §3.4, implemented and A/B-tested in MC10.
+- **Negative-regret pruning:** postflop only, the rule of scope §3.4, implemented in MC10 (mc10.md §3; the A/B
+  on exact heads-up subgames is V7 and needs MC11).
 - `pushfold_exact`: DCFR(1.5, 0, 2) or CFR+ full width over class tuples; exact best responses (HU 169²,
   3-way 169³ tensors).
 
@@ -159,9 +160,9 @@ src/api/stub/mccfr_stub_backend.cpp). None of these enter the spot key; all ente
 | `traversals_per_iteration` | 16,384 | T, MCCFR iterations per round (§4) |
 | `discount` | `{kind: linear, epoch_iterations: E, until: null}` | §3. E is a multiple of T; default T (16,384) for trees without a flop root, 64 T (1,048,576: about 1,000 epochs at 1e9 iterations) otherwise. A sweep costs about 20 ms per GB of tables, so short epochs only pay on small tables |
 | `average` | `{preflop: pass, postflop: swa, pass_every: P}` | §3. ~~P is a multiple of T; default T (one pass per seat per round; Pluribus used 10,000 iterations)~~ **MC4 proposal (mc4.md §4, open question 1): P any positive count, default 16** (one pass per seat every 16 MCCFR iterations: measured: +25% time preflop-only, +9% on the 6-max B = 1,000 blueprint; P = T gave too few samples per infoset) |
-| `pruning` | off until MC10 | scope §3.4 |
-| `buckets` | `{flop: 1000, turn: 1000, river: 1000}` | MC9/MC10 (200 for bring-up) |
-| `abstraction` | – | `{fingerprint, file_hint}` of the gs.abs/1 file (scope §5.4; format docs/design/gsabs_format.md, MC9: `fingerprint` is `"sha256:<hex>"` of the file's identity, i.e. of its bucket tables; generated files are `<hex>.gsabs` in the abstraction cache). `buckets` must equal the file's per-street bucket counts |
+| `pruning` | off (MC10: `true`, `false` or `{enabled: true, start_round: 100, start_iteration, probability: 0.95, c: 1000}`) | scope §3.4, mc10.md §3: from `start_round` rounds (or `start_iteration` MCCFR iterations) a traversal prunes with `probability`; C_I = −c × (pot + effective stack) chips at flop and turn decisions; regrets floored at 1.05 C_I from the first iteration |
+| `buckets` | `{flop: 1000, turn: 1000, river: 1000}` | MC9/MC10 (200 for bring-up); must equal the abstraction's counts when given |
+| `abstraction` | – | `{fingerprint, file_hint, id}` of the gs.abs/1 file (scope §5.4; format docs/design/gsabs_format.md, MC9: `fingerprint` is `"sha256:<hex>"` of the file's identity, i.e. of its bucket tables; generated files are `<hex>.gsabs` in the abstraction cache, `GPUSOLVER_ABS_DIR`). `buckets` must equal the file's per-street bucket counts. MC10: a spot with tree.postflop entries trains them only when an abstraction is chosen; absent or all-zero fingerprint (the HU example's placeholder): flop roots stay equity leaves (logged, estimate warns); a missing file fails the build with kUnsupported "abstraction file not found". `"synthetic:mod:F,T,R"` is a test abstraction (bucket = Waugh index mod B; no file) |
 | `precision` | `{regret: f32, average: f64}` | f32 averages opt-in |
 | `terminal_model` | `true_game` | §2.3 |
 | `checkpoint_every_s` | 1,800 | autosave while running (§8) |
@@ -201,7 +202,7 @@ biases it upward. The stub reports a synthetic decaying number in the same unit.
 | `NodeHeader` | `street` = kPreflop at preflop nodes; `board` empty; `pot`, `stacks`, `committed` per seat for the whole hand (committed includes the seat's blinds and antes); `pio_id` empty for every node of a preflop-rooted tree |
 | `Action` | kinds fold, check, call, raise, all-in (never bet preflop: the blinds are a bet); `street_to` = `total_commit` = the raise-to (blinds count, antes do not); `pio_token` empty; `pot_fraction` = raise-to / (pot + to_call); labels "Limp", "Complete", "Call", "Raise to 2.5 bb", "All-in 100 bb" |
 | A seat that folded | still present in the arrays: `present` and `reach` describe the range it folded with (reach includes the fold), `ev` 0; the UI derives "folded" from the line (a fold by that seat) |
-| `strategy` at preflop nodes | per class: every combo of a class has the same row values. Postflop abstracted nodes (MC10): the bucket strategy of bucket(combo, board); MC10 adds an optional per-combo `bucket` vector |
+| `strategy` at preflop nodes | per class: every combo of a class has the same row values. Postflop abstracted nodes (MC10): the bucket strategy of bucket(combo, board); MC10 adds `NodeView::bucket` (1,326 u16, `0xFFFF` on the board; filled with kStrategy at postflop decisions) |
 | Values | Pio convention (nodeview.md §5: chips won from the pot as it stands, folding 0); `values_estimated` always true for sampled engines; `eqr`, `matchups`, `action_freq_real` empty (no joint matchup weights multiway); range-level aggregates (`seat_ev`, `seat_equity`, `action_ev_avg`) weighted by reach alone; `kCategories` empty at preflop nodes (no board) |
 | `line_freq` | product of the line's range action frequencies (an estimate; card removal between seats ignored) |
 | Flop roots | `kChance`, header `street` kPreflop (the street that ended), `ChanceView::street` kFlop, `cards_per_deal` 3, all 52 cards `dealt` (no hole cards are public); the path step is one `D` with three cards (node_paths.md §8). In a solution without postflop (M1, M2, PreflopOnly saves) navigating past it answers `kNotFound` with `location` = the D step and the message "postflop is not part of this solution"; an outline lists such a flop root as a chance node with `child_count` 0 (MC6 fix round) |

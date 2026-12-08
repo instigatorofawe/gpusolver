@@ -175,7 +175,7 @@ std::vector<solfile::ContainerSection> sections(const PreflopSaveInput& in, json
   h.set("provenance", prov);
   json::Value tree = json::Value::object();
   tree.set("fingerprint", json::Value::string(tree_fp));
-  tree.set("nodes", json::Value::number(double(t.size())));
+  tree.set("nodes", json::Value::number(double(bp ? bp->game->tree().size() : t.size())));
   tree.set("section", json::Value::string("tree/v2"));
   h.set("tree", tree);
   json::Value layout = json::Value::object();
