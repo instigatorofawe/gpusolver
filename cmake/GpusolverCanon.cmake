@@ -3,8 +3,8 @@
 #
 # Included from the top-level CMakeLists.txt after GpusolverAPI.
 
+# The canonicalizer itself is gs_poker's hand_indexer since MC2 (src/canon/canonicalizer.hpp forwards).
 add_library(gpusolver_canon STATIC
-  ${PROJECT_SOURCE_DIR}/src/canon/canonicalizer.cpp
   ${PROJECT_SOURCE_DIR}/src/canon/flop_weights.cpp
   ${PROJECT_SOURCE_DIR}/src/canon/textures.cpp)
 target_include_directories(gpusolver_canon PUBLIC

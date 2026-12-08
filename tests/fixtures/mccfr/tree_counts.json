@@ -1,0 +1,1443 @@
+{
+ "schema": "gs.treecounts/1",
+ "description": "Tree-count goldens of docs/design/preflop_scope.md section 2.3 (and the second golden profile of section 2.2), as gs.spot/2 rule profiles. The counts were first produced by two independent scratch enumerators (scoping, 2026-12-06) and are reproduced by tools/mccfr/rules_tree.py --check (CTest gpusolver_mccfr_tree_counts); MC3's rule compiler and the nlhe_mccfr_stub must reproduce them. Seats are named by position (spot_v2.md section 3), equal stacks, blinds 0.5/1 (bb = 100 chips), no ante unless the case says so, rake off. Units: nodes of the public tree; infosets = decision nodes x 169.",
+ "game": {
+  "variant": "nlhe",
+  "chip_unit": 1,
+  "bb": 100,
+  "sb": 50
+ },
+ "profiles": {
+  "pushfold": {
+   "description": "push/fold: every decision is fold or all-in (an all-in that does not exceed the bet faced is the call)",
+   "tree": {
+    "kind": "rules",
+    "max_postflop_players": 2,
+    "preflop": [
+     {
+      "allow": [
+       "fold",
+       "allin"
+      ]
+     }
+    ]
+   }
+  },
+  "v1": {
+   "description": "preflop_scope.md section 2.2, the adopted v1 profile: open 2.5bb, SB 3bb (SB may complete when folded to), BB raises 4x over a limp, 3-bet 3x in position and 4x from the blinds, 4-bet 2.2x, 5-bet all-in, all-in from the 3-bet level up, no open-jam",
+   "tree": {
+    "kind": "rules",
+    "max_postflop_players": 2,
+    "preflop": [
+     {
+      "when": {
+       "facing": "unopened",
+       "position": [
+        "SB"
+       ]
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise"
+      ],
+      "raise": [
+       "3bb"
+      ]
+     },
+     {
+      "when": {
+       "facing": "unopened"
+      },
+      "allow": [
+       "fold",
+       "raise"
+      ],
+      "raise": [
+       "2.5bb"
+      ]
+     },
+     {
+      "when": {
+       "facing": "limp",
+       "position": [
+        "BB"
+       ]
+      },
+      "allow": [
+       "check",
+       "raise"
+      ],
+      "raise": [
+       "4x"
+      ]
+     },
+     {
+      "when": {
+       "level": 1,
+       "position": [
+        "SB",
+        "BB"
+       ]
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "4x"
+      ]
+     },
+     {
+      "when": {
+       "level": 1
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "3x"
+      ]
+     },
+     {
+      "when": {
+       "level": 2
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "2.2x"
+      ]
+     },
+     {
+      "allow": [
+       "fold",
+       "call",
+       "allin"
+      ]
+     }
+    ]
+   }
+  },
+  "v1_2sizes": {
+   "description": "the v1 profile with two sizes per level (preflop_scope.md section 2.3, last rows): open 2.2/2.5bb, SB 3/3.5bb, BB 3x/4x over a limp, 3-bet 2.5x/3x in position and 3.5x/4x from the blinds, 4-bet 2x/2.2x",
+   "tree": {
+    "kind": "rules",
+    "max_postflop_players": 2,
+    "preflop": [
+     {
+      "when": {
+       "facing": "unopened",
+       "position": [
+        "SB"
+       ]
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise"
+      ],
+      "raise": [
+       "3bb",
+       "3.5bb"
+      ]
+     },
+     {
+      "when": {
+       "facing": "unopened"
+      },
+      "allow": [
+       "fold",
+       "raise"
+      ],
+      "raise": [
+       "2.2bb",
+       "2.5bb"
+      ]
+     },
+     {
+      "when": {
+       "facing": "limp",
+       "position": [
+        "BB"
+       ]
+      },
+      "allow": [
+       "check",
+       "raise"
+      ],
+      "raise": [
+       "3x",
+       "4x"
+      ]
+     },
+     {
+      "when": {
+       "level": 1,
+       "position": [
+        "SB",
+        "BB"
+       ]
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "3.5x",
+       "4x"
+      ]
+     },
+     {
+      "when": {
+       "level": 1
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "2.5x",
+       "3x"
+      ]
+     },
+     {
+      "when": {
+       "level": 2
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "2x",
+       "2.2x"
+      ]
+     },
+     {
+      "allow": [
+       "fold",
+       "call",
+       "allin"
+      ]
+     }
+    ]
+   }
+  },
+  "alt": {
+   "description": "the second golden profile (preflop_scope.md section 2.2, the architecture scout's menu): open 2.5bb everywhere (HU SB included, BB over a limp too), SB may complete, 3-bet 3x everywhere, 4-bet 2.3x, all-in at every level including open-jams",
+   "tree": {
+    "kind": "rules",
+    "max_postflop_players": 2,
+    "preflop": [
+     {
+      "when": {
+       "facing": "unopened",
+       "position": [
+        "SB"
+       ]
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "2.5bb"
+      ]
+     },
+     {
+      "when": {
+       "facing": "unopened"
+      },
+      "allow": [
+       "fold",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "2.5bb"
+      ]
+     },
+     {
+      "when": {
+       "facing": "limp",
+       "position": [
+        "BB"
+       ]
+      },
+      "allow": [
+       "check",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "2.5bb"
+      ]
+     },
+     {
+      "when": {
+       "level": 1
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "3x"
+      ]
+     },
+     {
+      "when": {
+       "level": 2
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "2.3x"
+      ]
+     },
+     {
+      "allow": [
+       "fold",
+       "call",
+       "allin"
+      ]
+     }
+    ]
+   }
+  },
+  "limps": {
+   "description": "semantics profile (MC0 fix round): open limps on (tree.open_limps, off by default; the default profiles never limp except the SB completing when folded to), every position may limp or check, iso-raises add 1bb per limper, facing an all-in only fold or call, and from the 3-bet level up only fold or raise 2.2x (no flat calls, so facing = allin is visible in the counts). Exercises rule 4b of spot_v2.md section 5.3 (a limp counts the big blind, which can always check), the general machinery kept for arbitrary trees, and facing = allin for a covering all-in that keeps chips behind",
+   "tree": {
+    "kind": "rules",
+    "max_postflop_players": 2,
+    "open_limps": true,
+    "preflop": [
+     {
+      "when": {
+       "facing": "allin"
+      },
+      "allow": [
+       "fold",
+       "call"
+      ]
+     },
+     {
+      "when": {
+       "level": 0
+      },
+      "allow": [
+       "fold",
+       "check",
+       "call",
+       "raise"
+      ],
+      "raise": [
+       "3bb+1bb/caller"
+      ]
+     },
+     {
+      "when": {
+       "level": 1
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "3x"
+      ]
+     },
+     {
+      "allow": [
+       "fold",
+       "raise"
+      ],
+      "raise": [
+       "2.2x"
+      ]
+     }
+    ]
+   }
+  },
+  "limps_off": {
+   "description": "the limps profile's rule list with open_limps at its default (false): the rules ask for limps everywhere, but rule 4a of spot_v2.md section 5.3 offers only the SB completing when folded to (user decision 2026-12-07: no open limping); a removed limp leaves fold (rule 7)",
+   "tree": {
+    "kind": "rules",
+    "max_postflop_players": 2,
+    "preflop": [
+     {
+      "when": {
+       "facing": "allin"
+      },
+      "allow": [
+       "fold",
+       "call"
+      ]
+     },
+     {
+      "when": {
+       "level": 0
+      },
+      "allow": [
+       "fold",
+       "check",
+       "call",
+       "raise"
+      ],
+      "raise": [
+       "3bb+1bb/caller"
+      ]
+     },
+     {
+      "when": {
+       "level": 1
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "allin"
+      ],
+      "raise": [
+       "3x"
+      ]
+     },
+     {
+      "allow": [
+       "fold",
+       "raise"
+      ],
+      "raise": [
+       "2.2x"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "cases": [
+  {
+   "name": "pushfold_2_10bb",
+   "profile": "pushfold",
+   "seats": 2,
+   "stack_bb": 10,
+   "expect": {
+    "decision_nodes": 2,
+    "actions": 4,
+    "fold_terminals": 2,
+    "allin_terminals": 1,
+    "allin_terminals_by_players": {
+     "2": 1
+    },
+    "flop_roots": 0
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "pushfold_3_10bb",
+   "profile": "pushfold",
+   "seats": 3,
+   "stack_bb": 10,
+   "expect": {
+    "decision_nodes": 6,
+    "actions": 12,
+    "fold_terminals": 3,
+    "allin_terminals": 4,
+    "allin_terminals_by_players": {
+     "2": 3,
+     "3": 1
+    },
+    "flop_roots": 0
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "pushfold_4_10bb",
+   "profile": "pushfold",
+   "seats": 4,
+   "stack_bb": 10,
+   "note": "push/fold with 4 seats: 2^N - 2 = 14 decision nodes, 2^N - 1 = 15 terminals (N fold, C(N, k) k-way all-ins)",
+   "source": "rules_tree.py (MC3: push/fold goldens for every seat count 2-10)",
+   "expect": {
+    "decision_nodes": 14,
+    "actions": 28,
+    "infosets": 2366,
+    "infoset_actions": 4732,
+    "fold_terminals": 4,
+    "allin_terminals": 11,
+    "allin_terminals_by_players": {
+     "2": 6,
+     "3": 4,
+     "4": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "pushfold_5_10bb",
+   "profile": "pushfold",
+   "seats": 5,
+   "stack_bb": 10,
+   "note": "push/fold with 5 seats: 2^N - 2 = 30 decision nodes, 2^N - 1 = 31 terminals (N fold, C(N, k) k-way all-ins)",
+   "source": "rules_tree.py (MC3: push/fold goldens for every seat count 2-10)",
+   "expect": {
+    "decision_nodes": 30,
+    "actions": 60,
+    "infosets": 5070,
+    "infoset_actions": 10140,
+    "fold_terminals": 5,
+    "allin_terminals": 26,
+    "allin_terminals_by_players": {
+     "2": 10,
+     "3": 10,
+     "4": 5,
+     "5": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "pushfold_6_10bb",
+   "profile": "pushfold",
+   "seats": 6,
+   "stack_bb": 10,
+   "expect": {
+    "decision_nodes": 62,
+    "actions": 124,
+    "fold_terminals": 6,
+    "allin_terminals": 57,
+    "allin_terminals_by_players": {
+     "2": 15,
+     "3": 20,
+     "4": 15,
+     "5": 6,
+     "6": 1
+    },
+    "flop_roots": 0
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "pushfold_7_10bb",
+   "profile": "pushfold",
+   "seats": 7,
+   "stack_bb": 10,
+   "note": "push/fold with 7 seats: 2^N - 2 = 126 decision nodes, 2^N - 1 = 127 terminals (N fold, C(N, k) k-way all-ins)",
+   "source": "rules_tree.py (MC3: push/fold goldens for every seat count 2-10)",
+   "expect": {
+    "decision_nodes": 126,
+    "actions": 252,
+    "infosets": 21294,
+    "infoset_actions": 42588,
+    "fold_terminals": 7,
+    "allin_terminals": 120,
+    "allin_terminals_by_players": {
+     "2": 21,
+     "3": 35,
+     "4": 35,
+     "5": 21,
+     "6": 7,
+     "7": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "pushfold_8_10bb",
+   "profile": "pushfold",
+   "seats": 8,
+   "stack_bb": 10,
+   "note": "push/fold with 8 seats: 2^N - 2 = 254 decision nodes, 2^N - 1 = 255 terminals (N fold, C(N, k) k-way all-ins)",
+   "source": "rules_tree.py (MC3: push/fold goldens for every seat count 2-10)",
+   "expect": {
+    "decision_nodes": 254,
+    "actions": 508,
+    "infosets": 42926,
+    "infoset_actions": 85852,
+    "fold_terminals": 8,
+    "allin_terminals": 247,
+    "allin_terminals_by_players": {
+     "2": 28,
+     "3": 56,
+     "4": 70,
+     "5": 56,
+     "6": 28,
+     "7": 8,
+     "8": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "pushfold_9_10bb",
+   "profile": "pushfold",
+   "seats": 9,
+   "stack_bb": 10,
+   "expect": {
+    "decision_nodes": 510,
+    "actions": 1020,
+    "fold_terminals": 9,
+    "allin_terminals": 502,
+    "allin_terminals_by_players": {
+     "2": 36,
+     "3": 84,
+     "4": 126,
+     "5": 126,
+     "6": 84,
+     "7": 36,
+     "8": 9,
+     "9": 1
+    },
+    "flop_roots": 0
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "pushfold_10_10bb",
+   "profile": "pushfold",
+   "seats": 10,
+   "stack_bb": 10,
+   "expect": {
+    "decision_nodes": 1022,
+    "actions": 2044,
+    "fold_terminals": 10,
+    "allin_terminals": 1013,
+    "allin_terminals_by_players": {
+     "2": 45,
+     "3": 120,
+     "4": 210,
+     "5": 252,
+     "6": 210,
+     "7": 120,
+     "8": 45,
+     "9": 10,
+     "10": 1
+    },
+    "flop_roots": 0
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "pushfold_3_10bb_ante",
+   "profile": "pushfold",
+   "seats": 3,
+   "stack_bb": 10,
+   "ante_bb": 0.125,
+   "expect": {
+    "decision_nodes": 6,
+    "actions": 12,
+    "fold_terminals": 3,
+    "allin_terminals": 4,
+    "allin_terminals_by_players": {
+     "2": 3,
+     "3": 1
+    },
+    "flop_roots": 0
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "v1_2_100bb",
+   "profile": "v1",
+   "seats": 2,
+   "stack_bb": 100,
+   "expect": {
+    "decision_nodes": 14,
+    "actions": 39,
+    "infosets": 2366,
+    "infoset_actions": 6591,
+    "fold_terminals": 13,
+    "allin_terminals": 6,
+    "allin_terminals_by_players": {
+     "2": 6
+    },
+    "flop_roots": 7
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "v1_3_100bb",
+   "profile": "v1",
+   "seats": 3,
+   "stack_bb": 100,
+   "expect": {
+    "decision_nodes": 37,
+    "actions": 95,
+    "infosets": 6253,
+    "infoset_actions": 16055,
+    "fold_terminals": 26,
+    "allin_terminals": 20,
+    "allin_terminals_by_players": {
+     "2": 17,
+     "3": 3
+    },
+    "flop_roots": 13
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "v1_6_100bb",
+   "profile": "v1",
+   "seats": 6,
+   "stack_bb": 100,
+   "expect": {
+    "decision_nodes": 522,
+    "actions": 1125,
+    "infosets": 88218,
+    "infoset_actions": 190125,
+    "fold_terminals": 127,
+    "allin_terminals": 428,
+    "allin_terminals_by_players": {
+     "2": 178,
+     "3": 147,
+     "4": 77,
+     "5": 23,
+     "6": 3
+    },
+    "flop_roots": 49,
+    "flop_roots_by_pot_type": {
+     "3bp": 16,
+     "4bp": 16,
+     "limped": 1,
+     "srp": 16
+    }
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "v1_9_100bb",
+   "profile": "v1",
+   "seats": 9,
+   "stack_bb": 100,
+   "expect": {
+    "decision_nodes": 4891,
+    "actions": 9968,
+    "infosets": 826579,
+    "infoset_actions": 1684592,
+    "fold_terminals": 363,
+    "allin_terminals": 4603,
+    "allin_terminals_by_players": {
+     "2": 783,
+     "3": 1134,
+     "4": 1176,
+     "5": 870,
+     "6": 450,
+     "7": 155,
+     "8": 32,
+     "9": 3
+    },
+    "flop_roots": 112
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "v1_10_100bb",
+   "profile": "v1",
+   "seats": 10,
+   "stack_bb": 100,
+   "expect": {
+    "decision_nodes": 9966,
+    "actions": 20163,
+    "infosets": 1684254,
+    "infoset_actions": 3407547,
+    "fold_terminals": 481,
+    "allin_terminals": 9578,
+    "allin_terminals_by_players": {
+     "2": 1158,
+     "3": 1914,
+     "4": 2310,
+     "5": 2046,
+     "6": 1320,
+     "7": 605,
+     "8": 187,
+     "9": 35,
+     "10": 3
+    },
+    "flop_roots": 139
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "v1_2sizes_6_100bb",
+   "profile": "v1_2sizes",
+   "seats": 6,
+   "stack_bb": 100,
+   "expect": {
+    "decision_nodes": 1630,
+    "actions": 3683,
+    "infosets": 275470,
+    "infoset_actions": 622427,
+    "fold_terminals": 549,
+    "allin_terminals": 1280,
+    "allin_terminals_by_players": {
+     "2": 594,
+     "3": 406,
+     "4": 210,
+     "5": 62,
+     "6": 8
+    },
+    "flop_roots": 225
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "v1_2sizes_10_100bb",
+   "profile": "v1_2sizes",
+   "seats": 10,
+   "stack_bb": 100,
+   "expect": {
+    "decision_nodes": 28402,
+    "actions": 58011,
+    "infosets": 4799938,
+    "infoset_actions": 9803859,
+    "fold_terminals": 1937,
+    "allin_terminals": 27028,
+    "allin_terminals_by_players": {
+     "2": 3584,
+     "3": 5412,
+     "4": 6468,
+     "5": 5676,
+     "6": 3630,
+     "7": 1650,
+     "8": 506,
+     "9": 94,
+     "10": 8
+    },
+    "flop_roots": 645
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "alt_2_100bb",
+   "profile": "alt",
+   "seats": 2,
+   "stack_bb": 100,
+   "expect": {
+    "decision_nodes": 16,
+    "actions": 45,
+    "fold_terminals": 15,
+    "allin_terminals": 8,
+    "allin_terminals_by_players": {
+     "2": 8
+    },
+    "flop_roots": 7
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "alt_3_100bb",
+   "profile": "alt",
+   "seats": 3,
+   "stack_bb": 100,
+   "expect": {
+    "decision_nodes": 42,
+    "actions": 108,
+    "fold_terminals": 29,
+    "allin_terminals": 25,
+    "allin_terminals_by_players": {
+     "2": 21,
+     "3": 4
+    },
+    "flop_roots": 13
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "alt_6_100bb",
+   "profile": "alt",
+   "seats": 6,
+   "stack_bb": 100,
+   "expect": {
+    "decision_nodes": 580,
+    "actions": 1247,
+    "fold_terminals": 133,
+    "allin_terminals": 486,
+    "allin_terminals_by_players": {
+     "2": 194,
+     "3": 167,
+     "4": 92,
+     "5": 29,
+     "6": 4
+    },
+    "flop_roots": 49
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "alt_9_100bb",
+   "profile": "alt",
+   "seats": 9,
+   "stack_bb": 100,
+   "expect": {
+    "decision_nodes": 5394,
+    "actions": 10983,
+    "fold_terminals": 372,
+    "allin_terminals": 5106,
+    "allin_terminals_by_players": {
+     "2": 820,
+     "3": 1218,
+     "4": 1302,
+     "5": 996,
+     "6": 534,
+     "7": 191,
+     "8": 41,
+     "9": 4
+    },
+    "flop_roots": 112
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "alt_10_100bb",
+   "profile": "alt",
+   "seats": 10,
+   "stack_bb": 100,
+   "expect": {
+    "decision_nodes": 10980,
+    "actions": 22201,
+    "fold_terminals": 491,
+    "allin_terminals": 10592,
+    "allin_terminals_by_players": {
+     "2": 1204,
+     "3": 2034,
+     "4": 2520,
+     "5": 2298,
+     "6": 1530,
+     "7": 725,
+     "8": 232,
+     "9": 45,
+     "10": 4
+    },
+    "flop_roots": 139
+   },
+   "source": "scoping enumerators"
+  },
+  {
+   "name": "pushfold_3_unequal",
+   "profile": "pushfold",
+   "seats": 3,
+   "stacks_bb": [
+    5,
+    3,
+    8
+   ],
+   "note": "unequal stacks: effective all-ins and short all-in calls",
+   "source": "rules_tree.py (semantics case)",
+   "expect": {
+    "decision_nodes": 6,
+    "actions": 12,
+    "fold_terminals": 3,
+    "allin_terminals": 4,
+    "allin_terminals_by_players": {
+     "2": 3,
+     "3": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "v1_2_100_40bb",
+   "profile": "v1",
+   "seats": 2,
+   "stacks_bb": [
+    100,
+    40
+   ],
+   "note": "HU, unequal stacks: the 40bb seat caps every all-in",
+   "source": "rules_tree.py (semantics case)",
+   "expect": {
+    "decision_nodes": 14,
+    "actions": 39,
+    "fold_terminals": 13,
+    "allin_terminals": 6,
+    "allin_terminals_by_players": {
+     "2": 6
+    },
+    "flop_roots": 7,
+    "flop_roots_by_pot_type": {
+     "3bp": 2,
+     "4bp": 2,
+     "limped": 1,
+     "srp": 2
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_3_short_bb",
+   "profile": "v1",
+   "seats": 3,
+   "stacks_bb": [
+    100,
+    3.5,
+    100
+   ],
+   "note": "a 3.5bb BB: incomplete all-in raise (no reopening) and the capped non-all-in call rule: after BTN opens and the SB calls, the BB jams; BTN (the first deep stack) may call, then the SB may only fold (rule 5: BTN has matched with chips behind; its all-in would re-raise, which the incomplete raise does not reopen)",
+   "source": "rules_tree.py (semantics case)",
+   "expect": {
+    "decision_nodes": 22,
+    "actions": 50,
+    "fold_terminals": 11,
+    "allin_terminals": 12,
+    "allin_terminals_by_players": {
+     "2": 10,
+     "3": 2
+    },
+    "flop_roots": 6,
+    "flop_roots_by_pot_type": {
+     "3bp": 1,
+     "4bp": 1,
+     "limped": 1,
+     "srp": 3
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_6_short_utg",
+   "profile": "v1",
+   "seats": 6,
+   "stacks_bb": [
+    100,
+    100,
+    12,
+    100,
+    100,
+    100
+   ],
+   "note": "6-max with a 12bb UTG",
+   "source": "rules_tree.py (semantics case)",
+   "expect": {
+    "decision_nodes": 512,
+    "actions": 1095,
+    "fold_terminals": 117,
+    "allin_terminals": 423,
+    "allin_terminals_by_players": {
+     "2": 173,
+     "3": 147,
+     "4": 77,
+     "5": 23,
+     "6": 3
+    },
+    "flop_roots": 44,
+    "flop_roots_by_pot_type": {
+     "3bp": 16,
+     "4bp": 11,
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_3_100bb",
+   "profile": "limps",
+   "seats": 3,
+   "stack_bb": 100,
+   "note": "open limps on (the general machinery): a second limp would make a 3-way limped pot with the big blind's free check, so it is not offered (rule 4b); iso-raises stay",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 52,
+    "actions": 112,
+    "infosets": 8788,
+    "infoset_actions": 18928,
+    "fold_terminals": 36,
+    "allin_terminals": 17,
+    "allin_terminals_by_players": {
+     "2": 13,
+     "3": 4
+    },
+    "flop_roots": 8,
+    "flop_roots_by_pot_type": {
+     "limped": 2,
+     "srp": 6
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_6_100bb",
+   "profile": "limps",
+   "seats": 6,
+   "stack_bb": 100,
+   "note": "6-max, open limps on: at most one limper plus the big blind reach a limped flop (rule 4b)",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 773,
+    "actions": 1581,
+    "infosets": 130637,
+    "infoset_actions": 267189,
+    "fold_terminals": 216,
+    "allin_terminals": 558,
+    "allin_terminals_by_players": {
+     "2": 215,
+     "3": 203,
+     "4": 105,
+     "5": 31,
+     "6": 4
+    },
+    "flop_roots": 35,
+    "flop_roots_by_pot_type": {
+     "limped": 5,
+     "srp": 30
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_3_covering_jam",
+   "profile": "limps",
+   "seats": 3,
+   "stacks_bb": [
+    100,
+    100,
+    200
+   ],
+   "note": "the 200bb button's effective all-in (A10000) keeps chips behind: the blinds face an all-in (facing = allin), not a raise",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 52,
+    "actions": 112,
+    "infosets": 8788,
+    "infoset_actions": 18928,
+    "fold_terminals": 36,
+    "allin_terminals": 17,
+    "allin_terminals_by_players": {
+     "2": 13,
+     "3": 4
+    },
+    "flop_roots": 8,
+    "flop_roots_by_pot_type": {
+     "limped": 2,
+     "srp": 6
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_off_3_100bb",
+   "profile": "limps_off",
+   "seats": 3,
+   "stack_bb": 100,
+   "note": "open limps off: BTN may not limp; the SB completes only when BTN has folded",
+   "source": "rules_tree.py (semantics case, user decision 2026-12-07: no open limping)",
+   "expect": {
+    "decision_nodes": 36,
+    "actions": 77,
+    "infosets": 6084,
+    "infoset_actions": 13013,
+    "fold_terminals": 25,
+    "allin_terminals": 12,
+    "allin_terminals_by_players": {
+     "2": 9,
+     "3": 3
+    },
+    "flop_roots": 5,
+    "flop_roots_by_pot_type": {
+     "limped": 1,
+     "srp": 4
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_off_6_100bb",
+   "profile": "limps_off",
+   "seats": 6,
+   "stack_bb": 100,
+   "note": "6-max, open limps off: the only limped flop is the SB's completion and the BB's check",
+   "source": "rules_tree.py (semantics case, user decision 2026-12-07: no open limping)",
+   "expect": {
+    "decision_nodes": 521,
+    "actions": 1059,
+    "infosets": 88049,
+    "infoset_actions": 178971,
+    "fold_terminals": 126,
+    "allin_terminals": 396,
+    "allin_terminals_by_players": {
+     "2": 146,
+     "3": 147,
+     "4": 77,
+     "5": 23,
+     "6": 3
+    },
+    "flop_roots": 17,
+    "flop_roots_by_pot_type": {
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_off_4_short_co",
+   "profile": "limps_off",
+   "seats": 4,
+   "stacks_bb": [
+    100,
+    100,
+    0.6,
+    100
+   ],
+   "note": "a 0.6bb CO's all-in call is not a limp (it keeps no chips) and is offered; BTN may then not limp behind it, and the SB may not complete (not folded to: the CO is live)",
+   "source": "rules_tree.py (semantics case, user decision 2026-12-07: no open limping)",
+   "expect": {
+    "decision_nodes": 47,
+    "actions": 99,
+    "infosets": 7943,
+    "infoset_actions": 16731,
+    "fold_terminals": 25,
+    "allin_terminals": 23,
+    "allin_terminals_by_players": {
+     "2": 15,
+     "3": 7,
+     "4": 1
+    },
+    "flop_roots": 5,
+    "flop_roots_by_pot_type": {
+     "limped": 1,
+     "srp": 4
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_3_bb_1bb",
+   "profile": "v1",
+   "seats": 3,
+   "stacks_bb": [
+    100,
+    1,
+    100
+   ],
+   "note": "a 1bb big blind is all-in from its blind: it counts as in the pot for the cap (rule 1)",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 4,
+    "actions": 8,
+    "infosets": 676,
+    "infoset_actions": 1352,
+    "fold_terminals": 1,
+    "allin_terminals": 4,
+    "allin_terminals_by_players": {
+     "2": 3,
+     "3": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "v1_3_bb_short",
+   "profile": "v1",
+   "seats": 3,
+   "stacks_bb": [
+    100,
+    0.6,
+    100
+   ],
+   "note": "a 0.6bb big blind posts 60 chips all-in; the bet to call stays the full big blind (spot_v2.md section 5.1)",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 4,
+    "actions": 8,
+    "infosets": 676,
+    "infoset_actions": 1352,
+    "fold_terminals": 1,
+    "allin_terminals": 4,
+    "allin_terminals_by_players": {
+     "2": 3,
+     "3": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "v1_2_bb_short",
+   "profile": "v1",
+   "seats": 2,
+   "stacks_bb": [
+    0.6,
+    100
+   ],
+   "note": "HU, a 0.6bb big blind: the SB calls only what the big blind can match (60 chips)",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 1,
+    "actions": 2,
+    "infosets": 169,
+    "infoset_actions": 338,
+    "fold_terminals": 1,
+    "allin_terminals": 1,
+    "allin_terminals_by_players": {
+     "2": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "v1_6_short_co",
+   "profile": "v1",
+   "seats": 6,
+   "stacks_bb": [
+    100,
+    100,
+    100,
+    100,
+    2,
+    100
+   ],
+   "note": "a 2bb CO behind an open and a call may not call all-in: two deep stacks would play a multiway flop with a side pot (rule 6)",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 310,
+    "actions": 674,
+    "infosets": 52390,
+    "infoset_actions": 113906,
+    "fold_terminals": 81,
+    "allin_terminals": 250,
+    "allin_terminals_by_players": {
+     "2": 107,
+     "3": 83,
+     "4": 44,
+     "5": 14,
+     "6": 2
+    },
+    "flop_roots": 34,
+    "flop_roots_by_pot_type": {
+     "3bp": 11,
+     "4bp": 11,
+     "limped": 1,
+     "srp": 11
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_3_ante_allin",
+   "profile": "v1",
+   "seats": 3,
+   "stacks_bb": [
+    100,
+    100,
+    1
+   ],
+   "ante_bb": 1,
+   "ante_mode": "each",
+   "note": "a 1bb button is all-in from a 1bb ante: live, counted for the cap",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 3,
+    "actions": 6,
+    "infosets": 507,
+    "infoset_actions": 1014,
+    "fold_terminals": 0,
+    "allin_terminals": 4,
+    "allin_terminals_by_players": {
+     "2": 3,
+     "3": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "v1_3_bb_ante_short",
+   "profile": "v1",
+   "seats": 3,
+   "stacks_bb": [
+    100,
+    1.5,
+    100
+   ],
+   "ante_bb": 1,
+   "ante_mode": "bb",
+   "note": "a 1.5bb big blind posts the 1bb big-blind ante first, then 0.5bb of its blind, all-in",
+   "source": "rules_tree.py (semantics case, MC0 fix round)",
+   "expect": {
+    "decision_nodes": 3,
+    "actions": 6,
+    "infosets": 507,
+    "infoset_actions": 1014,
+    "fold_terminals": 0,
+    "allin_terminals": 4,
+    "allin_terminals_by_players": {
+     "2": 3,
+     "3": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  },
+  {
+   "name": "pushfold_3_short_sb_btn",
+   "profile": "pushfold",
+   "seats": 3,
+   "stacks_bb": [
+    0.9,
+    100,
+    0.9
+   ],
+   "note": "a 0.9bb BTN calls all-in for less than the big blind; the 0.9bb SB may then call all-in too, into a 3-way all-in against the covering BB: rule 4b counts the BB's free check only for limps and checks (MC3, mc3.md section 3), and neither all-in call can open a flop",
+   "source": "rules_tree.py (semantics case, MC3: rule 4b limited to limps and checks)",
+   "expect": {
+    "decision_nodes": 3,
+    "actions": 6,
+    "infosets": 507,
+    "infoset_actions": 1014,
+    "fold_terminals": 1,
+    "allin_terminals": 3,
+    "allin_terminals_by_players": {
+     "2": 2,
+     "3": 1
+    },
+    "flop_roots": 0,
+    "flop_roots_by_pot_type": {},
+    "max_actions": 2
+   }
+  }
+ ]
+}

@@ -127,36 +127,84 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# Core library (cards, ranges, tree, CPU solver; OS services in src/platform)
+# Shared core, layered gs_platform <- gs_poker <- gpusolver_core (docs/design/preflop_scope.md §7.1,
+# docs/design/mc1.md). Headers stay in include/gpusolver/; the lists below say which library owns which
+# header, and CTest gs_core_header_check_* keeps gs_platform / gs_poker free of heads-up engine headers.
+#   gs_platform  OS services, threads, arena, build description; nothing poker-specific.
+#   gs_poker     cards, combos, the 169 hand classes, ranges, hand evaluation (over OMPEval), the Waugh hand
+#                indexer, N-seat pot settlement; game-agnostic (any seat count, no HU tree; mc2.md).
+# The preflop / multiway engines link these two without the HU engine.
+# ---------------------------------------------------------------------------
+set(GS_PLATFORM_HEADERS
+  include/gpusolver/arena.hpp
+  include/gpusolver/build_info.hpp
+  include/gpusolver/platform.hpp
+  include/gpusolver/thread_pool.hpp)
+# Sources: the common ones, plus one OS file per host (the guard compiles the host's and scans the other).
+set(GS_PLATFORM_SOURCES_COMMON
+  src/core/arena.cpp
+  src/core/build_info.cpp
+  src/core/thread_pool.cpp)
+set(GS_PLATFORM_SOURCES_APPLE src/platform/platform_apple.cpp)
+set(GS_PLATFORM_SOURCES_LINUX src/platform/platform_linux.cpp)
+if(APPLE)
+  set(GS_PLATFORM_SOURCES ${GS_PLATFORM_SOURCES_COMMON} ${GS_PLATFORM_SOURCES_APPLE})
+else()
+  set(GS_PLATFORM_SOURCES ${GS_PLATFORM_SOURCES_COMMON} ${GS_PLATFORM_SOURCES_LINUX})
+endif()
+add_library(gs_platform STATIC ${GS_PLATFORM_SOURCES} ${GS_PLATFORM_HEADERS})
+target_include_directories(gs_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(gs_platform PRIVATE gpusolver_options)
+# Build configuration: build_info.cpp prints it, arena.hpp sizes the GPU arena alignment from it.
+target_compile_definitions(gs_platform PUBLIC
+  GPUSOLVER_HAS_METAL=$<BOOL:${GPUSOLVER_ENABLE_METAL}>
+  GPUSOLVER_HAS_CUDA=$<BOOL:${GPUSOLVER_ENABLE_CUDA}>
+  GPUSOLVER_HAS_ACCELERATE=$<BOOL:${GPUSOLVER_ENABLE_ACCELERATE}>)
+
+set(GS_POKER_HEADERS
+  include/gpusolver/cards.hpp
+  include/gpusolver/combos.hpp
+  include/gpusolver/hand_classes.hpp
+  include/gpusolver/hand_eval.hpp
+  include/gpusolver/hand_indexer.hpp
+  include/gpusolver/range.hpp
+  include/gpusolver/showdown.hpp)
+set(GS_POKER_SOURCES
+  src/core/hand_eval.cpp
+  src/core/hand_indexer.cpp
+  src/core/range.cpp
+  src/core/showdown.cpp)
+add_library(gs_poker STATIC ${GS_POKER_SOURCES} ${GS_POKER_HEADERS})
+target_include_directories(gs_poker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# OMPEval is private (hand_eval.cpp only; gs_poker headers stay free of it, mc1.md decision 4, mc2.md §2).
+target_link_libraries(gs_poker PUBLIC gs_platform PRIVATE ompeval gpusolver_options)
+
+include(GsMccfr)  # gs_mccfr: the MCCFR core on gs_platform (docs/design/mc4.md)
+
+# ---------------------------------------------------------------------------
+# Heads-up postflop engine core (tree, CPU solvers, terminal evaluation, isomorphism). Links the shared core
+# PUBLIC, so every consumer of gpusolver_core compiles and links unchanged.
 # ---------------------------------------------------------------------------
 add_library(gpusolver_core STATIC
   src/core/action_tree.cpp
-  src/core/arena.cpp
-  src/core/build_info.cpp
   src/core/hand_categories.cpp
   src/core/isomorphism.cpp
   src/core/node_lock.cpp
   src/core/node_values.cpp
   src/core/pfs_ref.cpp
-  src/core/range.cpp
   src/core/solver.cpp
   src/core/solver_common.cpp
   src/core/solver_cpu.cpp
   src/core/solver_ref.cpp
   src/core/terminal_eval.cpp
-  src/core/thread_pool.cpp
   src/core/tree_config.cpp
-  src/core/tree_layout.cpp
-  $<IF:$<BOOL:${APPLE}>,src/platform/platform_apple.cpp,src/platform/platform_linux.cpp>)
+  src/core/tree_layout.cpp)
 target_include_directories(gpusolver_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gpusolver_core
-  PUBLIC  ompeval Eigen3::Eigen
+  PUBLIC  gs_poker gs_platform ompeval Eigen3::Eigen
   PRIVATE gpusolver_options)
-target_compile_definitions(gpusolver_core PUBLIC
-  GPUSOLVER_HAS_METAL=$<BOOL:${GPUSOLVER_ENABLE_METAL}>
-  GPUSOLVER_HAS_CUDA=$<BOOL:${GPUSOLVER_ENABLE_CUDA}>
-  GPUSOLVER_HAS_ACCELERATE=$<BOOL:${GPUSOLVER_ENABLE_ACCELERATE}>)
 include(GpusolverSimd)  # GPUSOLVER_SIMD_WIDTH (CPU kernel vector width)
+include(GsMccfrRules)  # MC3: gs.spot/2 rule compiler (gs_mccfr_rules, mccfr_rules)
 
 # Accelerate is used only by the Metal/AMX benchmarks (bench/hw_probe.mm, bench/terminal_bench.mm), which
 # link it themselves (bench/CMakeLists.txt); the solvers do not.

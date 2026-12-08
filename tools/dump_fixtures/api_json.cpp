@@ -275,7 +275,7 @@ std::string to_json(const ChanceView& c) {
     w.open().key("card").num(c.cards[i].card).key("state").str(name(c.cards[i].state));
     w.key("representative").num(c.cards[i].representative).close();
   }
-  w.raw("]").close();
+  w.raw("]").key("cards_per_deal").num(c.cards_per_deal).close();
   return w.os.str();
 }
 std::string to_json(const Progress& p) {
@@ -366,7 +366,8 @@ std::string to_json(const EngineInfo& e) {
   w.key("node_locking").boolean(c.node_locking).key("tree_editing").boolean(c.tree_editing);
   w.key("resumable").boolean(c.resumable).key("isomorphism").boolean(c.isomorphism);
   w.key("runouts").boolean(c.runouts).key("multiway").boolean(c.multiway).key("preflop").boolean(c.preflop);
-  w.key("max_seats").num(c.max_seats).key("save_modes").num(c.save_modes).close();
+  w.key("max_seats").num(c.max_seats).key("save_modes").num(c.save_modes);
+  w.key("card_abstraction").boolean(c.card_abstraction).key("sampled").boolean(c.sampled).close();
   w.key("metrics").raw("[");
   for (size_t i = 0; i < e.metrics.size(); ++i) {
     if (i) w.raw(",");

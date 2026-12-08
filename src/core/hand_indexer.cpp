@@ -1,5 +1,6 @@
-// Waugh-style multi-round canonicalizer implementation (Kevin Waugh, 2013).
-#include "canon/canonicalizer.hpp"
+// Waugh-style multi-round canonicalizer implementation (Kevin Waugh, 2013). gs_poker; moved from
+// src/canon/canonicalizer.cpp by MC2 (docs/design/mc2.md §3), unchanged apart from the namespace.
+#include "gpusolver/hand_indexer.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -10,7 +11,7 @@
 
 #include "gpusolver/combos.hpp"
 
-namespace gs::canon {
+namespace gs {
 
 namespace {
 
@@ -669,4 +670,40 @@ std::array<uint8_t, 4> board_interchangeable_suits(std::span<const Card> board,
   return canonicalize_board(board, ordered_streets).interchangeable;
 }
 
-}  // namespace gs::canon
+const RoundIndexer& preflop_hand_indexer() {
+  static const RoundIndexer kInst(RoundSpec{2});
+  return kInst;
+}
+
+const RoundIndexer& flop_hand_indexer() {
+  static const RoundIndexer kInst(RoundSpec{2, 3});
+  return kInst;
+}
+
+const RoundIndexer& turn_hand_indexer() {
+  static const RoundIndexer kInst(RoundSpec{2, 4});
+  return kInst;
+}
+
+const RoundIndexer& river_hand_indexer() {
+  static const RoundIndexer kInst(RoundSpec{2, 5});
+  return kInst;
+}
+
+const RoundIndexer& hand_indexer(int board_cards) {
+  switch (board_cards) {
+    case 0:
+      return preflop_hand_indexer();
+    case 3:
+      return flop_hand_indexer();
+    case 4:
+      return turn_hand_indexer();
+    case 5:
+      return river_hand_indexer();
+    default:
+      throw std::invalid_argument("hand_indexer: board must have 0, 3, 4, or 5 cards (got " +
+                                  std::to_string(board_cards) + ")");
+  }
+}
+
+}  // namespace gs

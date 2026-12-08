@@ -9,6 +9,10 @@ on:
   pull_request:
     paths-ignore: ['docs/**', '**.md', 'results/**']
   workflow_dispatch:
+  # Once a day on main: refreshes the compiler caches that branch runs restore (main's runs after a merge
+  # are usually skipped, see skip-check) and re-checks main as a whole.
+  schedule:
+    - cron: '0 9 * * *'
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -20,11 +24,48 @@ permissions:
 env:
   # Hosted runners are 3-4 vCPU VMs: widen the timing windows of throughput tests (tests/test_framework.hpp).
   GPUSOLVER_TEST_TIME_SCALE: '4'
+  # ccache (hendrikmuhs/ccache-action in each job) through CMake's launcher variables.
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  CCACHE_SLOPPINESS: pch_defines,time_macros
 
 jobs:
+  # A merge pushed to main whose tree is exactly the tree of a branch tip that already passed CI needs no
+  # second run: skip=true then, and every job below is skipped. Any other event runs everything.
+  skip-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          skip=false
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ] \
+             && tip=$(git rev-parse -q --verify 'HEAD^2') \
+             && [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$tip^{tree}")" ]; then
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$tip&status=success" \
+                  --jq '.total_count')
+            if [ "${n:-0}" -gt 0 ]; then skip=true; fi
+            echo "merge of $tip: same tree, $n successful CI run(s) of the tip"
+          fi
+          echo "skip=$skip"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
   build-test:
     # A same-repo PR already ran on push; only fork PRs need the pull_request run.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    needs: skip-check
+    if: >
+      needs.skip-check.outputs.skip != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -32,8 +73,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macOS needs Xcode 26: Xcode 16's libc++ has no floating-point std::from_chars.
-          - { name: macos-26 arm64,        os: macos-26,         preset: macos }
+          # macOS runs in the gui job below (one macOS runner per run: GitHub's macOS arm64 capacity is short).
           - { name: linux x86-64 clang,    os: ubuntu-24.04,     preset: linux-clang }
           - { name: linux arm64 clang,     os: ubuntu-24.04-arm, preset: linux-clang }
     steps:
@@ -52,18 +92,17 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends clang ninja-build
           clang++ --version
 
-      - name: Install tools (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install ninja
-          xcodebuild -version
-          if ! xcrun -sdk macosx metal --version; then
-            xcodebuild -downloadComponent MetalToolchain
-            xcrun -sdk macosx metal --version
-          fi
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: build-test-${{ matrix.name }}
+          max-size: 500M
 
+      # Portable CPU baseline, never -march=native: ccache keys on the command line, so a native object cached on
+      # one runner's CPU could be restored on a runner without its instructions (SIGILL). Same flags as the gui job.
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -G Ninja -DPython3_EXECUTABLE="$(command -v python)"
+        run: >
+          cmake --preset ${{ matrix.preset }} -G Ninja -DPython3_EXECUTABLE="$(command -v python)"
+          -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto
 
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
@@ -85,7 +124,10 @@ jobs:
   # Builds all five architectures and runs ctest: gpusolver_cuda_tests exits 77 (skipped) without a device and
   # the hybrid paths fall back to cpu, so this checks the compile and the no-device paths.
   cuda-compile:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    needs: skip-check
+    if: >
+      needs.skip-check.outputs.skip != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
     name: cuda compile (linux x86-64 clang, CUDA 13.0)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -104,8 +146,15 @@ jobs:
           clang++ --version
           /usr/local/cuda/bin/nvcc --version
 
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: cuda-compile
+          max-size: 500M
+
       - name: Configure
-        run: cmake --preset linux-clang-cuda -G Ninja
+        env:
+          CMAKE_CUDA_COMPILER_LAUNCHER: ccache
+        run: cmake --preset linux-clang-cuda -G Ninja -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto
 
       - name: Build
         run: cmake --build --preset linux-clang-cuda
@@ -113,24 +162,37 @@ jobs:
       - name: Test
         run: ctest --preset linux-clang-cuda
 
+  # macOS: this job is also the macOS engine job (full build incl. bench, full ctest, schemas, C7 fixtures),
+  # so a run needs one macOS runner. macOS needs Xcode 26: Xcode 16's libc++ has no floating-point
+  # std::from_chars.
   # The Slint GUI (docs/design/gui_s0.md): GPUSOLVER_BUILD_GUI=ON builds Slint 1.x from source through
   # Corrosion (Rust >= 1.95), the app core tests (C3') and isolver_gui. Separate from build-test so a GUI
   # toolchain problem never hides an engine failure. Windows is deferred (multiplatform.md).
   gui:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    name: gui ${{ matrix.name }}
+    needs: skip-check
+    if: >
+      needs.skip-check.outputs.skip != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-26 arm64,     os: macos-26,     preset: macos }
-          - { name: linux x86-64 clang, os: ubuntu-24.04, preset: linux-clang }
+          - { name: macos-26 arm64 (engine + gui), os: macos-26,     preset: macos }
+          - { name: gui linux x86-64 clang,        os: ubuntu-24.04, preset: linux-clang }
     env:
       SLINT_TAG: v1.19.1  # keep in step with GPUSOLVER_SLINT_TAG in cmake/GpusolverGui.cmake
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        if: runner.os == 'macOS'
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'macOS'
+        run: python -m pip install -q jsonschema
 
       - name: Install tools (Linux)
         if: runner.os == 'Linux'
@@ -145,7 +207,11 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install ninja
-          if ! xcrun -sdk macosx metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
+          xcodebuild -version
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          fi
 
       - name: Rust toolchain
         run: |
@@ -163,23 +229,52 @@ jobs:
             build/gui/cargo
           key: slint-${{ runner.os }}-${{ runner.arch }}-${{ env.SLINT_TAG }}-rust${{ env.RUSTC_VERSION }}
 
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: gui-${{ matrix.name }}
+          max-size: 500M
+
       # Portable baseline (-DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto):
       # x86-64-v3 on Linux x86-64, armv8.2-a on Linux arm64, -mcpu=apple-m1 on macOS arm64.
       # The exact portable binaries tested here are the ones packaged and uploaded below (zero extra build cost).
       - name: Configure
         run: >
           cmake --preset ${{ matrix.preset }} -B build/gui -G Ninja
-          -DGPUSOLVER_BUILD_GUI=ON -DGPUSOLVER_BUILD_BENCH=OFF
+          -DGPUSOLVER_BUILD_GUI=ON -DGPUSOLVER_BUILD_BENCH=${{ runner.os == 'macOS' && 'ON' || 'OFF' }}
           -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto
+          ${{ runner.os == 'macOS' && '-DPython3_EXECUTABLE="$(command -v python)"' || '' }}
 
       # The app core and its tests, the shell (isolver_gui), its pure C++ tests, the components' gallery and
       # input tests (headless: Slint's software renderer) and the isolver CLI, whose end-to-end tests
       # (isolver_*) the ctest filter below also selects.
       - name: Build
+        if: runner.os == 'Linux'
         run: cmake --build build/gui --target gpusolver_app_tests isolver_gui isolver_shell_tests isolver_components isolver_token_tests isolver
 
       - name: App core, shell, component and CLI tests
+        if: runner.os == 'Linux'
         run: ctest --test-dir build/gui -R "gpusolver_app|isolver" --output-on-failure
+
+      # macOS: everything (engine, bench, GUI) in one build, then the full ctest, which includes the
+      # app core, shell, component and CLI tests.
+      - name: Build (macOS, all targets)
+        if: runner.os == 'macOS'
+        run: cmake --build build/gui
+
+      - name: Test (macOS, full ctest)
+        if: runner.os == 'macOS'
+        run: ctest --test-dir build/gui --output-on-failure
+
+      - name: Validate JSON schemas (macOS)
+        if: runner.os == 'macOS'
+        run: python -I tools/schemas/validate.py
+
+      - name: C7 fixtures reproduce (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ./build/gui/dump_fixtures tests/fixtures/api
+          git status --porcelain tests/fixtures/api
+          git diff --exit-code --stat tests/fixtures/api
 
       # Headless runs on Linux (Xvfb + Mesa; no frame-timing assertions, though the e2e steps have
       # tick-count timeouts: Build 60 s, reopen 45 s): the self-terminating smoke run, the component

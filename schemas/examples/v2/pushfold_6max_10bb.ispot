@@ -1,0 +1,69 @@
+{
+  "schema": "gs.spotdoc/2",
+  "name": "6-max push/fold 10bb, ante 0.12bb each",
+  "spot": {
+    "schema": "gs.spot/2",
+    "game": {
+      "variant": "nlhe",
+      "chip_unit": 1,
+      "bb": 100,
+      "sb": 50,
+      "ante": {
+        "mode": "each",
+        "amount": 12
+      }
+    },
+    "seats": [
+      {
+        "id": "SB",
+        "stack": 1000
+      },
+      {
+        "id": "BB",
+        "stack": 1000
+      },
+      {
+        "id": "UTG",
+        "stack": 1000
+      },
+      {
+        "id": "HJ",
+        "stack": 1000
+      },
+      {
+        "id": "CO",
+        "stack": 1000
+      },
+      {
+        "id": "BTN",
+        "stack": 1000
+      }
+    ],
+    "start": {
+      "street": "preflop"
+    },
+    "tree": {
+      "kind": "rules",
+      "max_postflop_players": 2,
+      "preflop": [
+        {
+          "allow": [
+            "fold",
+            "allin"
+          ]
+        }
+      ]
+    }
+  },
+  "engine": {
+    "engine_id": "nlhe_mccfr",
+    "options": {
+      "mode": "deterministic",
+      "seed": 7,
+      "batch": 1024
+    }
+  },
+  "targets": {
+    "max_iterations": 10000000
+  }
+}
