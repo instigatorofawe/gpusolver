@@ -21,6 +21,7 @@
 #include "gpusolver/equity/tables.hpp"
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/hand_eval.hpp"
+#include "temp_dir.hpp"
 #include "test_framework.hpp"
 
 using namespace gs;
@@ -367,4 +368,55 @@ TEST(equity_golden_subset) {
   } else {
     std::cout << "  (no verified full tables in " << dir.string() << "; golden subset only)\n";
   }
+}
+
+// The cache: a verified file is used as is, a wrong one is refused (generate = false) or regenerated with its
+// sibling (generate = true); readers refuse a file of another kind; GPUSOLVER_EQUITY_DIR moves the cache.
+TEST(equity_ensure_table_cache) {
+  gs::test::ScopedTempDir tmp("gs_equity_cache");
+  const fs::path hu = tmp.path() / std::string(table_file_name(TableKind::kHuClass));
+  fs::copy_file(kData / "hu_class.gseq", hu);
+  EnsureOptions keep;
+  keep.dir = tmp.path();
+  keep.generate = false;
+  CHECK(ensure_table(TableKind::kHuClass, keep) == hu);
+  CHECK(!fs::exists(tmp.path() / std::string(table_file_name(TableKind::kHuCombo))));
+  bool threw = false;
+  try {
+    (void)read_threeway(hu);
+  } catch (const std::runtime_error&) {
+    threw = true;
+  }
+  CHECK(threw);
+
+  {  // flip one payload byte
+    std::fstream f(hu, std::ios::in | std::ios::out | std::ios::binary);
+    f.seekp(100);
+    f.put('\x7f');
+  }
+  threw = false;
+  try {
+    (void)ensure_table(TableKind::kHuClass, keep);
+  } catch (const std::runtime_error&) {
+    threw = true;
+  }
+  CHECK(threw);
+
+  EnsureOptions regen = keep;
+  regen.generate = true;
+  std::vector<std::string> log;
+  regen.log = [&](const std::string& s) { log.push_back(s); };
+  const fs::path combo = ensure_table(TableKind::kHuCombo, regen);  // writes both heads-up tables
+  CHECK(sha256_file(combo) == expected_sha256(TableKind::kHuCombo));
+  CHECK(sha256_file(hu) == expected_sha256(TableKind::kHuClass));
+  CHECK(!log.empty());
+
+  const char* old = std::getenv("GPUSOLVER_EQUITY_DIR");
+  const std::string saved = old ? old : "";
+  setenv("GPUSOLVER_EQUITY_DIR", tmp.path().c_str(), 1);
+  CHECK(default_cache_dir() == tmp.path());
+  if (old)
+    setenv("GPUSOLVER_EQUITY_DIR", saved.c_str(), 1);
+  else
+    unsetenv("GPUSOLVER_EQUITY_DIR");
 }

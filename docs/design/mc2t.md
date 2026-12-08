@@ -170,6 +170,7 @@ triples matched to the last integer.
 | `equity_threeway_kernel_vs_brute_force` | §4 last row | 0.3 s |
 | `equity_hu_class_committed` | committed file's hash; deal counts; E(i,j) + E(j,i) = 1; AA vs KK 0.8195, AKo vs 22 0.4735; 4 pairs against OMPEval | 0.1 s |
 | `equity_golden_subset` | golden entries consistent with deal counts and summing to 1; 4 three-way, 2 E2 and 20 combo entries against OMPEval; the full tables when cached | 0.5 s (subset only) |
+| `equity_ensure_table_cache` | a verified file is used as is; a corrupted one is refused (`generate = false`) or regenerated with its sibling; readers refuse another kind; `GPUSOLVER_EQUITY_DIR` | 2.6 s (one heads-up sweep, 12 threads) |
 | `gs_equity_hu_regenerate` | the heads-up sweep reproduces the committed class table and the combo table's hash bit for bit | about 6-8 s |
 | `gs_core_header_check_gs_equity` | gs_equity headers and sources include only gs_platform / gs_poker headers and their own | – |
 
