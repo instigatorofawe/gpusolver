@@ -5,6 +5,9 @@
 // The node-for-node comparison with the interpreter on random spots is the CTest
 // gpusolver_mccfr_compiler_diff.
 #include <pthread.h>
+#if defined(__linux__)
+#include <link.h>
+#endif
 
 #include <algorithm>
 #include <filesystem>
@@ -391,17 +394,34 @@ int start_thread(pthread_t& th, size_t stack, void* (*fn)(void*), void* arg) {
   return rc;
 }
 
-// Runs f on a thread with about 256 KB of usable stack (macOS's std::thread default is 512 KB). glibc carves
-// the static TLS (about 370 KB in gpusolver_tests) out of the requested size and refuses a smaller one
-// (EINVAL), so the smallest size a thread starts with is found first and 256 KB added to it.
+// Bytes of static TLS (every loaded module's PT_TLS segment, aligned). glibc carves it out of a thread's
+// requested stack size (about 370 KB in gpusolver_tests, more as libraries are linked in); macOS does not.
+size_t static_tls_bytes() {
+#if defined(__linux__)
+  size_t total = 0;
+  dl_iterate_phdr(
+      [](dl_phdr_info* info, size_t, void* data) -> int {
+        for (int k = 0; k < info->dlpi_phnum; ++k)
+          if (info->dlpi_phdr[k].p_type == PT_TLS) {
+            const size_t a = std::max<size_t>(size_t(info->dlpi_phdr[k].p_align), 1);
+            *static_cast<size_t*>(data) += (size_t(info->dlpi_phdr[k].p_memsz) + a - 1) / a * a;
+          }
+        return 0;
+      },
+      &total);
+  return total;
+#else
+  return 0;
+#endif
+}
+
+// Runs f on a thread with about 256 KB of usable stack (macOS's std::thread default is 512 KB): the static TLS
+// plus 64 KB for glibc's thread descriptor and the TLS surplus, plus 256 KB. (Probing for the smallest size
+// pthread_create accepts did not work: glibc can accept a size that leaves almost no stack, and the probe
+// thread itself then crashed on Linux arm64.)
 template <class F>
 void on_small_stack(F f) {
-  size_t base = size_t(16) << 10;
-  for (pthread_t probe; base <= (size_t(16) << 20); base += size_t(16) << 10)
-    if (start_thread(probe, base, [](void*) -> void* { return nullptr; }, nullptr) == 0) {
-      pthread_join(probe, nullptr);
-      break;
-    }
+  const size_t base = static_tls_bytes() + (size_t(64) << 10);
   pthread_t th;
   const int rc = start_thread(
       th, base + (size_t(256) << 10),
