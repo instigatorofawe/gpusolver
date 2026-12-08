@@ -144,10 +144,11 @@ class CpuEngine {
     // Decision instance (n, b) -> stamp[stamp_base[n] + b] = 1 + the last iteration that trained it (0 = never).
     std::vector<size_t> stamp_base;
     std::vector<uint32_t> stamp;
-    // Per iteration s: prefix sums of log(factor_s) over the nonzero factors and the last s with factor 0,
-    // for alpha, beta, gamma (DiscountFactors of s): products over missed iterations.
+    // For alpha, beta, gamma (DiscountFactors of iteration s): prefix sums of log(factor_s) over the nonzero
+    // factors (8 bytes per iteration and kind) and the iterations whose factor is 0 (ascending; DCFR: the first
+    // iterations and gamma's restarts at powers of 4): products over missed iterations.
     std::array<std::vector<double>, 3> log_prefix;
-    std::array<std::vector<int64_t>, 3> last_zero;
+    std::array<std::vector<uint32_t>, 3> zeros;
     std::vector<int32_t> scratch;         // draw buffer
     std::vector<std::pair<int32_t, int32_t>> spans;  // [drawn turn] -> range of plan.river_list
   };

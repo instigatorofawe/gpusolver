@@ -690,7 +690,7 @@ void CpuEngine::build_pcs() {
   pcs.plan.nslots = 1;
   pcs.plan.turn_scale.assign(size_t(layout.num_boards(Street::kTurn)), 1.0);
   for (auto& v : pcs.log_prefix) v.reserve(4096);  // grows by doubling past 4096 iterations
-  for (auto& v : pcs.last_zero) v.reserve(4096);
+  for (auto& v : pcs.zeros) v.reserve(64);
 }
 
 void CpuEngine::pcs_extend_tables(uint32_t upto) {
@@ -701,9 +701,8 @@ void CpuEngine::pcs_extend_tables(uint32_t upto) {
     const float v[3] = {f.alpha, f.beta, f.gamma};
     for (int k = 0; k < 3; ++k) {
       const double prev = s ? pcs.log_prefix[k].back() : 0.0;
-      const int64_t z = s ? pcs.last_zero[k].back() : -1;
       pcs.log_prefix[k].push_back(v[k] > 0.f ? prev + std::log(double(v[k])) : prev);
-      pcs.last_zero[k].push_back(v[k] > 0.f ? z : int64_t(s));
+      if (!(v[k] > 0.f)) pcs.zeros[k].push_back(s);
     }
   }
 }
@@ -716,7 +715,9 @@ DiscountFactors CpuEngine::pcs_factors(uint32_t n, int b) {
   // Missed iterations [last, iteration - 1]: full width would have multiplied by their factors (no update).
   const uint32_t a = last, e = iteration - 1;
   auto prod = [&](int k) {
-    if (pcs.last_zero[k][e] >= int64_t(a)) return 0.0;
+    const auto& z = pcs.zeros[k];
+    const auto it = std::lower_bound(z.begin(), z.end(), a);
+    if (it != z.end() && *it <= e) return 0.0;
     return std::exp(pcs.log_prefix[k][e] - pcs.log_prefix[k][a - 1]);
   };
   DiscountFactors d;
@@ -1296,7 +1297,9 @@ size_t CpuEngine::memory_bytes() const {
              size_t(pool->num_threads()) * ws_bytes;
   for (const RiverTerminalIndex& ix : rix)
     b += ix.concat_order().size() * 2 + ix.segments().size() * 2 + ix.lookups().size() * sizeof(TravLookup);
-  b += pcs.stamp.size() * sizeof(uint32_t) + pcs.stamp_base.size() * sizeof(size_t);  // PCS (0 at full width)
+  // PCS (0 at full width): stamps, and the discount tables (24 bytes per iteration run so far).
+  b += pcs.stamp.size() * sizeof(uint32_t) + pcs.stamp_base.size() * sizeof(size_t);
+  for (const auto& v : pcs.log_prefix) b += v.capacity() * sizeof(double);
   return b;
 }
 
