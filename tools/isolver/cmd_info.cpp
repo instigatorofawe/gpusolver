@@ -104,6 +104,7 @@ int cmd_info(int argc, char** argv, int first) {
     r["browse_bytes"] = pr.browse_bytes;
     r["browse_fits_ram"] = pr.browse_fits_ram;
     r["resumable"] = pr.resumable;
+    if (h.contains("abstraction")) r["abstraction_available"] = pr.abstraction_available;
     r["header"] = h;
     if (!root.is_null()) r["root"] = root;
     std::printf("%s\n", r.dump(2).c_str());
@@ -131,7 +132,8 @@ int cmd_info(int argc, char** argv, int first) {
       if (h.contains("layout") && h["layout"].contains("buckets"))
         b = str(h["layout"]["buckets"], "flop") + " / " + str(h["layout"]["buckets"], "turn") + " / " +
             str(h["layout"]["buckets"], "river");
-      std::printf("  postflop      abstracted, buckets %s, abstraction %s\n", b.c_str(), str(ab, "fingerprint").c_str());
+      std::printf("  postflop      abstracted, buckets %s, abstraction %s%s\n", b.c_str(), str(ab, "fingerprint").c_str(),
+                  pr.abstraction_available ? "" : " (file not found: preflop only)");
     }
   } else if (spot.contains("start") && spot["start"].is_object()) {
     const ojson& s = spot["start"];
