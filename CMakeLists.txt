@@ -180,6 +180,7 @@ target_include_directories(gs_poker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gs_poker PUBLIC gs_platform PRIVATE ompeval gpusolver_options)
 
 include(GsMccfr)  # gs_mccfr: the MCCFR core on gs_platform (docs/design/mc4.md)
+include(GsEquity)  # gs_equity: exact preflop equity tables on gs_poker (docs/design/mc2t.md)
 
 # ---------------------------------------------------------------------------
 # Heads-up postflop engine core (tree, CPU solvers, terminal evaluation, isomorphism). Links the shared core
