@@ -40,7 +40,7 @@ if(GPUSOLVER_ENABLE_METAL)
 endif()
 include(GpusolverGpuLimits)  # src/spot's GPU limits per device, hybrid prediction, automatic backend
 
-# E3 navigation (src/nav) and E7a gs.sol/1 reader / writer + loaded solutions (src/gsol).
+# E3 navigation (src/nav) and E7a gs.sol/2 (gs.sol/1 until MC0b) reader / writer + loaded solutions (src/gsol).
 add_library(gpusolver_nav STATIC
   src/nav/navigator.cpp
   src/nav/outline.cpp)
@@ -214,7 +214,7 @@ target_include_directories(isolver SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_pa
 target_link_libraries(isolver PRIVATE gpusolver_api gpusolver_options)
 target_compile_definitions(isolver PRIVATE ISOLVER_VERSION="${PROJECT_VERSION}")
 
-# C9 golden writer (tools/gsol_golden): hand-made gs.sol/1 writer over a small RefSolver river solve.
+# C9 golden writer (tools/gsol_golden): hand-made gs.sol/2 writer over a small RefSolver river solve.
 add_executable(make_gsol_golden tools/gsol_golden/main.cpp)
 target_include_directories(make_gsol_golden PRIVATE ${PROJECT_SOURCE_DIR}/tools/gsol_golden)
 target_link_libraries(make_gsol_golden PRIVATE gpusolver_core gpusolver_options)

@@ -1279,7 +1279,7 @@ Rules (from the verified interop findings [R-tech §1] and the engine report [R-
 6. Additive changes only after v1 (new fields at the end, new functions). Additive headers added after W0:
    `include/gpusolver/api/threads.hpp` (S1, thread QoS/priority classes; `gui_contracts.md §2.2`) and
    `include/gpusolver/api/canon.hpp` (E14, board canonicalizer, 1,755-flop weights, board textures &
-   transitions, `spot_key_v2`; `docs/design/e14_canon.md §6`), both covered by `gpusolver_api_header_check_*`
+   transitions, `spot_key_v3` since MC0b (was `spot_key_v2`); `docs/design/e14_canon.md §6`), both covered by `gpusolver_api_header_check_*`
    and `gpusolver_api_noexcept_check`.
 
 ```cpp

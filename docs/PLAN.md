@@ -620,7 +620,8 @@ This repo's exact HU postflop engine is **one engine in a larger suite**:
   `RoundIndexer` giving canonical form, dense index and suit permutation (verified exhaustively on `[3]`
   1,755 flops, `[4]` 16,432, `[3,1]` 63,193, `[5]` 134,459, `[3,1,1]` 2,554,656, `[2]` 169, `[2,3]`
   1,286,792, `[6]` 962,988, and against Burnside on all 18 PLO4/5/6 specs), 1,755-flop multiplicity weights,
-  board-set texture tags and street-transition tags, and `spot_key` v2 (`gs::api::spot_key_v2`; v1 untouched).
+  board-set texture tags and street-transition tags, and `spot_key` v2 (`gs::api::spot_key_v2`; v1 untouched; since
+  MC0b both are replaced by spot key version 3, `gs::api::spot_key_v3`).
   M1's chance isomorphism was tested for agreement (`e14_canon.md §2.3`) and not re-expressed through it
   (optional; M1's setup cost is under 1 ms per solve).
 - **Spot and tree description as data**: game format, positions, stacks, pot, rake, board, ranges and bet
