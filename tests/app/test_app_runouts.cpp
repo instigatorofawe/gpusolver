@@ -1,6 +1,9 @@
 // C3' app core tests: U10 runouts, top-right boxes, card-picker colouring, runout strip, and line frequency
 // overlay (gui.md §2.8, §6.3 U10; gui_contracts.md §4.3).
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -165,7 +168,7 @@ TEST(app_runouts_grid_table_filters_picker_and_strip) {
   // Board of S3_QsJh2h: Qs, Jh, 2h.
   const std::vector<int32_t> board = {*parse_card("Qs"), *parse_card("Jh"), *parse_card("2h")};
 
-  // Strategy grid: verify Pio 13x4 orientation (col = rank 2..A, row = suit ♣ ♦ ♥ ♠).
+  // Strategy grid: verify standard 13x4 orientation (col = rank 2..A, row = suit ♣ ♦ ♥ ♠).
   RunoutGridOptions opts;
   opts.metric = choices[0];
   opts.board = board;
@@ -189,6 +192,9 @@ TEST(app_runouts_grid_table_filters_picker_and_strip) {
   CHECK(strat_grid.cells[size_t(*parse_card("8d"))].current);
   CHECK(strat_grid.cells[size_t(*parse_card("8d"))].isomorphic);
   CHECK(!strat_grid.cells[size_t(*parse_card("8d"))].bands.empty());
+  // Strategy mode omits unlabeled single-action percentages on cells and averages.
+  CHECK(strat_grid.cells[size_t(*parse_card("8d"))].value_text.empty());
+  CHECK(strat_grid.average.value_text.empty());
 
   // Scalar metric (EV OOP): heat colors, legend, shortlist, and exact average match.
   auto ev0_it = std::find_if(choices.begin(), choices.end(),
@@ -231,12 +237,33 @@ TEST(app_runouts_grid_table_filters_picker_and_strip) {
   const RunoutGridModel text_grid = build_runout_grid(rep, opts);
   CHECK_EQ(text_grid.matched_count, 8);
 
+  // Filter matching 0 available cards (dead board card "2h"): HeatLegend still stays visible for scalar metrics.
+  opts.filter = {};
+  opts.filter.text = "2h";
+  const RunoutGridModel zero_match_grid = build_runout_grid(rep, opts);
+  CHECK_EQ(zero_match_grid.matched_count, 0);
+  CHECK(zero_match_grid.show_legend);
+
+  // Filtered table: pinned "Filtered avg (11)" row weight equals sum of filtered cards' weights (not "100%").
+  opts.filter = {};
+  opts.filter.required_tags = kTagFlushCard;
+  const RunoutTableModel filt_tbl = build_runout_table(rep, opts, 0, true);
+  CHECK_EQ(filt_tbl.rows.size(), size_t(12));  // 1 pinned Filtered avg + 11 flush cards
+  CHECK(filt_tbl.rows[0].is_average);
+  CHECK(filt_tbl.rows[0].label == "Filtered avg (11)");
+  double filt_w_sum = 0.0;
+  for (size_t i = 1; i < filt_tbl.rows.size(); ++i) filt_w_sum += filt_tbl.rows[i].sort_keys[1];
+  CHECK(std::fabs(filt_tbl.rows[0].sort_keys[1] - filt_w_sum) < 1e-6);
+  CHECK(filt_tbl.rows[0].values[0] == NumberFormat::percent(filt_w_sum, 2));
+  CHECK(filt_tbl.rows[0].values[0] != "100%");
+
   // Sortable table: pinned Average at row 0, sorting changes card order while Average stays row 0.
   opts.filter = {};
   const RunoutTableModel tbl_desc = build_runout_table(rep, opts, 2, true);
   const RunoutTableModel tbl_asc = build_runout_table(rep, opts, 2, false);
   CHECK_EQ(tbl_desc.rows.size(), size_t(50));  // 1 pinned Average + 49 available cards
   CHECK(tbl_desc.rows[0].is_average);
+  CHECK(tbl_desc.rows[0].values[0] == "100%");
   CHECK(tbl_asc.rows[0].is_average);
   CHECK(tbl_desc.rows[1].sort_keys[2] >= tbl_desc.rows.back().sort_keys[2]);
   CHECK(tbl_asc.rows[1].sort_keys[2] <= tbl_asc.rows.back().sort_keys[2]);
@@ -336,4 +363,156 @@ TEST(app_runouts_destroy_while_busy) {
   // Draining posted callbacks after destruction must be a safe no-op.
   poster.drain();
   CHECK(true);
+}
+
+TEST(app_runouts_template_switch_cancel_error_and_fresh_values) {
+  auto job = stub_job();
+  const SolutionRef sol = job->solution();
+  ManualPoster poster;
+
+  std::mutex mu;
+  std::condition_variable cv;
+  bool gate_open = true;
+  int cancel_budget = 0;
+  std::vector<gs::api::RunoutQuery> seen_queries;
+
+  RunoutsModel rm(poster.poster(), [&](gs::api::Solution& s, const gs::api::RunoutQuery& q) {
+    {
+      std::unique_lock<std::mutex> lk(mu);
+      cv.wait(lk, [&] { return gate_open; });
+      seen_queries.push_back(q);
+      if (cancel_budget > 0) {
+        --cancel_budget;
+        RunoutReport r;
+        r.template_path = q.path_template;
+        r.status = {gs::api::Code::kCancelled, "preempted", q.path_template};
+        return r;
+      }
+    }
+    return s.runouts(q);
+  });
+
+  // 1. Fetch template A (Turn) to completion.
+  const std::string tpl_a = "X/B18/C/D*";
+  const std::string tpl_b = "X/B18/C/D8d/X/X/D*";
+  rm.request(sol, tpl_a, gs::api::kStrategy | gs::api::kValues, /*cache_key=*/1);
+  CHECK(test::wait_until(5.0, [&] {
+    poster.drain();
+    return !rm.loading();
+  }));
+  CHECK(rm.report() != nullptr);
+  CHECK(rm.report()->template_path == tpl_a);
+  CHECK(rm.cached_template_path() == tpl_a);
+  const uint64_t q_after_a = rm.queries_sent();
+
+  // 2. Switch to template B (River) while worker is paused:
+  //    - stale template A report must be cleared immediately;
+  //    - re-requesting B with same/subset fields while B is in flight must stay loading and NOT hit same_cache;
+  //    - requesting B with an extra field while B is in flight must merge B's fields (not A's!).
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    gate_open = false;
+  }
+  rm.request(sol, tpl_b, gs::api::kStrategy, /*cache_key=*/1);
+  CHECK(rm.loading());
+  CHECK(rm.report() == nullptr);
+  CHECK_EQ(rm.queries_sent(), q_after_a + 1);
+
+  // Re-request B while B is in flight: deduplicated without dropping loading or serving stale A.
+  rm.request(sol, tpl_b, gs::api::kStrategy, /*cache_key=*/1);
+  CHECK(rm.loading());
+  CHECK(rm.report() == nullptr);
+  CHECK_EQ(rm.queries_sent(), q_after_a + 1);
+
+  // Request B with kValues while B is in flight: merges kStrategy | kValues for B.
+  rm.request(sol, tpl_b, gs::api::kValues, /*cache_key=*/1);
+  CHECK(rm.loading());
+  CHECK_EQ(rm.queries_sent(), q_after_a + 2);
+
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    gate_open = true;
+  }
+  cv.notify_all();
+  CHECK(test::wait_until(5.0, [&] {
+    poster.drain();
+    return !rm.loading();
+  }));
+  CHECK(rm.report() != nullptr);
+  CHECK(rm.report()->status.ok());
+  CHECK(rm.report()->template_path == tpl_b);
+  CHECK((rm.report_fields() & (gs::api::kStrategy | gs::api::kValues)) == (gs::api::kStrategy | gs::api::kValues));
+
+  // 3. Fresh values (allow_stale_values = false) must NOT dedup against an in-flight stale request and must
+  //    forward allow_stale_values == false to the engine.
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    gate_open = false;
+    seen_queries.clear();
+  }
+  rm.request(sol, tpl_a, gs::api::kStrategy | gs::api::kValues, /*cache_key=*/2, /*allow_stale_values=*/true);
+  const uint64_t q_stale = rm.queries_sent();
+  rm.request(sol, tpl_a, gs::api::kStrategy | gs::api::kValues, /*cache_key=*/2, /*allow_stale_values=*/false);
+  CHECK_EQ(rm.queries_sent(), q_stale + 1);
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    gate_open = true;
+  }
+  cv.notify_all();
+  CHECK(test::wait_until(5.0, [&] {
+    poster.drain();
+    return !rm.loading();
+  }));
+  CHECK(rm.report() != nullptr && rm.report()->template_path == tpl_a);
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    CHECK(!seen_queries.empty());
+    CHECK(!seen_queries.back().allow_stale_values);
+  }
+
+  // 4. Preemption retry: 2 cancellations followed by success recovers automatically.
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    cancel_budget = 2;
+  }
+  rm.request(sol, tpl_b, gs::api::kStrategy, /*cache_key=*/3);
+  CHECK(test::wait_until(5.0, [&] {
+    poster.drain();
+    return !rm.loading();
+  }));
+  CHECK(rm.report() != nullptr && rm.report()->status.ok() && rm.report()->template_path == tpl_b);
+
+  // 5. Exhausting all retries on kCancelled must NOT poison same_cache: a subsequent request re-fetches cleanly.
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    cancel_budget = 10;
+  }
+  rm.request(sol, tpl_a, gs::api::kStrategy, /*cache_key=*/4);
+  CHECK(test::wait_until(5.0, [&] {
+    poster.drain();
+    return !rm.loading();
+  }));
+  CHECK(rm.report() == nullptr);
+  CHECK(rm.error().ok());  // cancellation is not surfaced as an error
+
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    cancel_budget = 0;
+  }
+  rm.request(sol, tpl_a, gs::api::kStrategy, /*cache_key=*/4);
+  CHECK(rm.loading());
+  CHECK(test::wait_until(5.0, [&] {
+    poster.drain();
+    return !rm.loading();
+  }));
+  CHECK(rm.report() != nullptr && rm.report()->status.ok() && rm.report()->template_path == tpl_a);
+
+  // 6. Nonexistent template produces an error and leaves no stale report.
+  rm.request(sol, "X/NO_SUCH_BRANCH/D*", gs::api::kStrategy, /*cache_key=*/5);
+  CHECK(test::wait_until(5.0, [&] {
+    poster.drain();
+    return !rm.loading();
+  }));
+  CHECK(rm.report() == nullptr);
+  CHECK(!rm.error().ok());
 }

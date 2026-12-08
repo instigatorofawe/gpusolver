@@ -26,6 +26,7 @@ void click(slint::Window& w, float x, float y) {
 struct U10State {
   bool was_dark = false;
   std::string turn_path = "X/B18/C/D8d";
+  std::string river_path = "X/B18/C/D8d/B68/C/D5c";
   std::string sub_a;
   std::string target_jump_path;
   std::string strip_jump_path;
@@ -218,8 +219,9 @@ void add_u10_steps(const GateHooks& h) {
       }
     }
     const bool has_metrics = metrics && metrics->row_count() >= 5;
+    const bool no_unlabeled_pct = std::string(w->get_overall_average().value_text).empty();
     const bool strat_ok = w->get_is_strategy() && geom_ok && avail == 49 && dead == 3 &&
-                          savgs && savgs->row_count() == 4 && has_metrics;
+                          savgs && savgs->row_count() == 4 && has_metrics && no_unlabeled_pct;
     st->ok = st->ok && strat_ok;
     st->detail = "52 cells (avail=" + std::to_string(avail) + ", dead=" + std::to_string(dead) +
                  "), suit_avgs=" + std::to_string(savgs ? savgs->row_count() : 0) +
@@ -240,9 +242,13 @@ void add_u10_steps(const GateHooks& h) {
   }, 15);
 
   add("u10-window-grid-ev-light", [=] {
-    if (waited() < 2) return false;
+    auto* rc = runouts();
     auto* w = rwin();
     if (!w) return true;
+    if ((rc && rc->window_model().loading()) || !w->get_show_legend() || w->get_highest_cards()->row_count() != 5) {
+      if (waited() < 35) return false;
+    }
+    if (waited() < 2) return false;
     const bool ev_ok = !w->get_is_strategy() && w->get_show_legend() &&
                        w->get_highest_cards()->row_count() == 5 &&
                        w->get_lowest_cards()->row_count() == 5;
@@ -251,7 +257,7 @@ void add_u10_steps(const GateHooks& h) {
     shot(w->window(), "u10_runouts_grid_ev_light.png");
     set_theme(true);
     return true;
-  }, 15);
+  }, 40);
 
   add("u10-window-grid-ev-dark-and-filters", [=] {
     if (waited() < 2) return false;
@@ -302,9 +308,13 @@ void add_u10_steps(const GateHooks& h) {
   }, 15);
 
   add("u10-window-table-light", [=] {
-    if (waited() < 2) return false;
+    auto* rc = runouts();
     auto* w = rwin();
     if (!w) return true;
+    if (rc && rc->window_model().loading()) {
+      if (waited() < 35) return false;
+    }
+    if (waited() < 2) return false;
     const auto cols = w->get_table_columns();
     const auto rows = w->get_table_rows();
     const auto avg = w->get_table_average_row();
@@ -313,6 +323,16 @@ void add_u10_steps(const GateHooks& h) {
 
     shot(w->window(), "u10_runouts_table_light.png");
     set_theme(true);
+
+    // Filtered table average weight must reflect the filtered subset (not "100%").
+    w->invoke_filter_tag_toggled(2);  // Flush -> 11 hearts
+    const auto favg = w->get_table_average_row();
+    const std::string favg_w = (favg.values && favg.values->row_count() > 0)
+                                   ? std::string(*favg.values->row_data(0))
+                                   : std::string();
+    const bool filt_weight_ok = favg.is_average && std::string(favg.label) == "Filtered avg (11)" &&
+                                !favg_w.empty() && favg_w != "100%";
+    w->invoke_filter_cleared();
 
     // Sort by column 2, verify Average row stays pinned and sort column updates.
     w->invoke_table_sort_requested(2);
@@ -337,13 +357,14 @@ void add_u10_steps(const GateHooks& h) {
         break;
       }
     }
-    st->ok = avg_ok && rows_ok && sort_ok && tsv_ok && !st->target_jump_path.empty();
+    st->ok = avg_ok && rows_ok && filt_weight_ok && sort_ok && tsv_ok && !st->target_jump_path.empty();
     st->detail = "cols=" + std::to_string(cols ? cols->row_count() : 0) +
                  ", rows=" + std::to_string(rows ? rows->row_count() : 0) +
-                 ", avg_pinned=" + std::to_string(avg_ok) + ", sort=" + std::to_string(sort_ok) +
-                 ", tsv=" + std::to_string(tsv_ok) + ", jump='" + st->target_jump_path + "'";
+                 ", avg_pinned=" + std::to_string(avg_ok) + ", filt_w='" + favg_w + "'" +
+                 ", sort=" + std::to_string(sort_ok) + ", tsv=" + std::to_string(tsv_ok) +
+                 ", jump='" + st->target_jump_path + "'";
     return true;
-  }, 20);
+  }, 40);
 
   add("u10-window-table-dark-and-jump", [=] {
     if (waited() < 2) return false;
@@ -491,8 +512,12 @@ void add_u10_steps(const GateHooks& h) {
   }, 40);
 
   add("u10-strip-light", [=] {
-    if (waited() < 2) return false;
+    auto* rc = runouts();
     auto& vb = doc->window()->global<ViewsBridge>();
+    if ((rc && rc->browser_model().loading()) || vb.get_strip_is_strategy()) {
+      if (waited() < 35) return false;
+    }
+    if (waited() < 2) return false;
     const auto cards = vb.get_strip_cards();
     const bool sorted_ok = vb.get_strip_sort_by_value() && !vb.get_strip_is_strategy() &&
                            cards && cards->row_count() == 49;
@@ -511,7 +536,7 @@ void add_u10_steps(const GateHooks& h) {
     shot(doc->window()->window(), "u10_runout_strip_light.png");
     set_theme(true);
     return true;
-  }, 20);
+  }, 40);
 
   add("u10-strip-dark-and-jump", [=] {
     if (waited() < 2) return false;
@@ -530,9 +555,144 @@ void add_u10_steps(const GateHooks& h) {
     const bool off_again = !doc->window()->global<ViewsBridge>().get_show_runout_strip();
     record("u10-runout-strip", st->ok && jumped && off_again,
            st->detail + ", browser_at='" + doc->browser().path() + "', off_again=" + std::to_string(off_again));
-    set_theme(st->was_dark);
     return true;
   }, 25);
+
+  // ---- 7. Regression coverage: Flop empty state, Follow Browser unpin/re-pin across Turn -> River,
+  //         and outer-street Turn card picker from River in % pot units.
+  add("u10-reg-flop-open", [=] {
+    if (!doc) return true;
+    doc->browser().go_to("-");
+    return true;
+  }, 15);
+
+  add("u10-reg-flop-check", [=] {
+    if (!doc || doc->browser().loading() || doc->browser().path() != "-") return false;
+    if (waited() < 2) return false;
+    doc->command("analysis.runouts");
+    auto* w = rwin();
+    const bool flop_empty = w && !w->get_has_report() && !std::string(w->get_empty_text()).empty();
+    st->ok = flop_empty;
+    st->detail = "flop_empty=" + std::to_string(flop_empty);
+    // Now navigate to Turn so RunoutsWindow loads Turn template.
+    doc->browser().go_to(st->turn_path);
+    return true;
+  }, 25);
+
+  add("u10-reg-unpin-and-go-river", [=] {
+    auto* rc = runouts();
+    auto* w = rwin();
+    if (!doc || doc->browser().loading() || doc->browser().path() != st->turn_path) return false;
+    if (!rc || !w || rc->window_model().loading() || !w->get_has_report()) return false;
+    if (std::string(w->get_subtitle()) != "X/B18/C/D*") return false;
+    // Unpin Follow Browser and navigate Browser to River (pot 227 vs Turn chance pot 91).
+    w->set_follow_browser(false);
+    w->invoke_follow_toggled(false);
+    doc->browser().go_to(st->river_path);
+    return true;
+  }, 40);
+
+  add("u10-reg-check-unpinned-then-repin", [=] {
+    auto* rc = runouts();
+    auto* w = rwin();
+    if (!doc || doc->browser().loading() || doc->browser().path() != st->river_path) return false;
+    if (!rc || !w || rc->browser_model().loading()) return false;
+    if (waited() < 2) return false;
+    // Unpinned RunoutsWindow must stay on Turn template while Browser is on River.
+    const bool stayed_turn = std::string(w->get_subtitle()) == "X/B18/C/D*";
+    st->ok = st->ok && stayed_turn;
+    st->detail += ", stayed_turn_unpinned=" + std::to_string(stayed_turn);
+    // Re-pin Follow Browser -> must switch to River template with 48 available cards.
+    w->set_follow_browser(true);
+    w->invoke_follow_toggled(true);
+    return true;
+  }, 40);
+
+  add("u10-reg-check-repinned-river", [=] {
+    auto* rc = runouts();
+    auto* w = rwin();
+    if (!rc || !w || rc->window_model().loading() || !w->get_has_report()) return false;
+    if (std::string(w->get_subtitle()) != "X/B18/C/D8d/B68/C/D*") {
+      if (waited() < 35) return false;
+    }
+    int avail = 0;
+    if (const auto cells = w->get_cells()) {
+      for (size_t i = 0; i < cells->row_count(); ++i)
+        if (cells->row_data(i)->available) ++avail;
+    }
+    const bool repinned_river = std::string(w->get_subtitle()) == "X/B18/C/D8d/B68/C/D*" && avail == 48;
+    st->ok = st->ok && repinned_river;
+    st->detail += ", repinned_river=" + std::to_string(repinned_river) + " (avail=" + std::to_string(avail) + ")";
+    w->invoke_close_requested();
+
+    // Switch to % pot units and open the OUTER-street Turn card picker while viewing River (pot 227 vs Turn pot 91).
+    doc->command("view.units.pct");
+    int turn_box = -1;
+    const auto boxes = doc->window()->get_line_boxes();
+    if (boxes) {
+      for (size_t i = 0; i < boxes->row_count(); ++i) {
+        if (auto b = boxes->row_data(i)) {
+          if (b->kind == 1) {
+            turn_box = int(i);
+            break;  // first chance box along River line is the Turn deal (X/B18/C)
+          }
+        }
+      }
+    }
+    if (turn_box >= 0) doc->window()->invoke_line_chance_clicked(turn_box);
+    return true;
+  }, 45);
+
+  add("u10-reg-outer-picker-select-ev", [=] {
+    auto& nav = doc->window()->global<BrowserNav>();
+    if (!nav.get_pick_open() || nav.get_pick_loading()) return false;
+    if (waited() < 2) return false;
+    const auto labels = nav.get_pick_metric_labels();
+    int ev_idx = -1;
+    if (labels) {
+      for (size_t i = 0; i < labels->row_count(); ++i) {
+        if (std::string(*labels->row_data(i)).find("EV ") == 0) {
+          ev_idx = int(i);
+          break;
+        }
+      }
+    }
+    if (ev_idx > 0) {
+      nav.set_pick_metric_index(ev_idx);
+      nav.invoke_pick_metric_changed(ev_idx);
+    }
+    return true;
+  }, 30);
+
+  add("u10-reg-outer-picker-verify-pot", [=] {
+    auto& nav = doc->window()->global<BrowserNav>();
+    if (nav.get_pick_metric_loading() || !nav.get_pick_show_metric()) {
+      if (waited() < 35) return false;
+    }
+    if (waited() < 2) return false;
+    const auto vals = nav.get_pick_metric_values();
+    int colored = 0;
+    if (vals) {
+      for (size_t i = 0; i < vals->row_count(); ++i)
+        if (!std::string(*vals->row_data(i)).empty()) ++colored;
+    }
+    // Check 8d's formatted % pot value: OOP EV ~45 / Turn pot 91 ≈ 50% (NOT ~20% from River pot 227!).
+    const int c8d = *gs::app::parse_card("8d");
+    const std::string v8d = (vals && size_t(c8d) < vals->row_count()) ? std::string(*vals->row_data(size_t(c8d))) : "";
+    double pct_val = 0.0;
+    try {
+      pct_val = std::stod(v8d);
+    } catch (...) {
+      pct_val = 0.0;
+    }
+    const bool outer_ok = nav.get_pick_show_metric() && colored == 49 && pct_val > 35.0 && pct_val < 65.0;
+    doc->command("browser.escape");
+    doc->command("view.units.chips");
+    set_theme(st->was_dark);
+    record("u10-follow-and-outer-picker", st->ok && outer_ok,
+           st->detail + ", outer_picker_colored=" + std::to_string(colored) + "/49, 8d_pct='" + v8d + "'");
+    return true;
+  }, 40);
 }
 
 }  // namespace isolver
