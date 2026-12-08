@@ -11,6 +11,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 
 #include "gpusolver/action_tree.hpp"
 #include "gpusolver/mccfr/preflop_tree.hpp"
@@ -1365,7 +1366,95 @@ CheckResult check_preflop(const std::string& text) {
   if (res.first_error()) return res;
   res.normalized_json = canonical(n);
   res.spot_key = "3:" + sha256_hex(res.normalized_json).substr(0, 32);
+  // MC10: every tree.postflop entry is the exact engine's sizes tree at the flop roots it matches. Checked with
+  // the projection of each matched root (one root per distinct pot and stack); the first error per entry is
+  // reported under /tree/postflop/<r>/tree (or at the entry, naming the root), entries that match no root get
+  // an info.
+  {
+    const mccfr::rules::PreflopTree& ct = cr.tree;
+    std::vector<bool> used(r.postflop.size(), false), failed(r.postflop.size(), false);
+    std::set<std::tuple<int, int64_t, int64_t>> seen;
+    for (int32_t id = 0; id < int32_t(ct.size()); ++id) {
+      const mccfr::rules::Node& nd = ct.node(id);
+      if (nd.kind != mccfr::rules::NodeKind::kFlopRoot || nd.postflop < 0) continue;
+      const size_t e = size_t(nd.postflop);
+      used[e] = true;
+      if (failed[e]) continue;
+      int live[2], nl = 0;
+      for (int q = 0; q < ct.seats() && nl < 2; ++q)
+        if (ct.is_live(id, q)) live[nl++] = q;
+      if (nl != 2) continue;
+      const int64_t eff = std::min(ct.behind(id, live[0]), ct.behind(id, live[1]));
+      if (!seen.insert({int(e), ct.pot(id), eff}).second) continue;
+      const std::string ep = base + "/tree/postflop/" + std::to_string(e);
+      std::string proj;
+      try {
+        proj = postflop_root_spot(res.normalized_json, ct, id, kTemplateBoard);
+      } catch (const std::exception& ex) {
+        c.err(ep, ex.what());
+        failed[e] = true;
+        continue;
+      }
+      const CheckResult pr = check(proj);
+      if (const api::Diagnostic* d = pr.first_error()) {
+        const std::string where = " (flop root " + ct.path(id) + ", pot " + std::to_string(ct.pot(id)) +
+                                  ", stack " + std::to_string(eff) + ")";
+        if (d->pointer.rfind("/tree", 0) == 0) c.err(ep + "/tree" + d->pointer.substr(5), d->message + where);
+        else c.err(ep, d->message + where);
+        failed[e] = true;
+      }
+    }
+    for (size_t e = 0; e < used.size(); ++e)
+      if (!used[e]) c.info(base + "/tree/postflop/" + std::to_string(e), "matches no flop root of this tree");
+    if (res.first_error()) {
+      res.normalized_json.clear();
+      res.spot_key.clear();
+    }
+  }
   return res;
+}
+
+const char* const kFullRangeText =
+    "22+,A2s+,K2s+,Q2s+,J2s+,T2s+,92s+,82s+,72s+,62s+,52s+,42s+,32s,A2o+,K2o+,Q2o+,J2o+,T2o+,92o+,82o+,72o+,62o+,"
+    "52o+,42o+,32o";
+
+std::string postflop_root_spot(const std::string& normalized_spot_json, const mccfr::rules::PreflopTree& tree,
+                               int32_t root, const std::string& board, const std::array<std::string, 2>* ranges) {
+  if (root < 0 || size_t(root) >= tree.size()) throw std::invalid_argument("postflop_root_spot: no such node");
+  const mccfr::rules::Node& nd = tree.node(root);
+  if (nd.kind != mccfr::rules::NodeKind::kFlopRoot || nd.postflop < 0)
+    throw std::invalid_argument("postflop_root_spot: " + tree.path(root) + " is not a flop root with a postflop tree");
+  const json n = json::parse(normalized_spot_json);
+  const json& post = n.at("tree").at("postflop");
+  if (!post.is_array() || size_t(nd.postflop) >= post.size() || !post[size_t(nd.postflop)].is_object() ||
+      !post[size_t(nd.postflop)].contains("tree"))
+    throw std::invalid_argument("postflop_root_spot: tree.postflop entry " + std::to_string(nd.postflop) +
+                                " has no sizes tree");
+  int live[2], nl = 0;
+  for (int q = 0; q < tree.seats() && nl < 2; ++q)
+    if (tree.is_live(root, q)) live[nl++] = q;
+  if (nl != 2) throw std::invalid_argument("postflop_root_spot: a flop root must have two live seats");
+  const auto commit = tree.commit(root);
+  const auto dead = tree.dead();
+  const int64_t eff = std::min(tree.behind(root, live[0]), tree.behind(root, live[1]));
+  json sp;
+  sp["schema"] = "gs.spot/2";
+  const json& g = n.at("game");
+  sp["game"] = {{"variant", "nlhe"}, {"bb", g.at("bb")}, {"sb", g.at("sb")}, {"chip_unit", g.at("chip_unit")}};
+  json rake = g.contains("rake") ? g["rake"] : json::object();
+  rake.erase("cap_tiers");
+  sp["game"]["rake"] = rake;
+  const json& seats = n.at("seats");
+  sp["seats"] = json::array();
+  for (int k = 0; k < 2; ++k) {
+    const int s = live[k];
+    json e = {{"id", seats.at(size_t(s)).at("id")}, {"stack", eff}, {"committed", commit[size_t(s)] + dead[size_t(s)]}};
+    e["range"] = ranges && !(*ranges)[size_t(k)].empty() ? (*ranges)[size_t(k)] : std::string(kFullRangeText);
+    sp["seats"].push_back(std::move(e));
+  }
+  sp["start"] = {{"street", "flop"}, {"board", board}, {"pot", tree.pot(root)}};
+  sp["tree"] = post[size_t(nd.postflop)]["tree"];
+  return sp.dump();
 }
 
 HuSpot compile(const std::string& json_text) {

@@ -117,7 +117,21 @@ struct Options {
   std::string resume_file;
   pushfold::SolveOptions pf;
   json given = json::object();  // the options as given (provenance; a resume starts from them)
+  // MC10: the postflop card abstraction (absent or an all-zero fingerprint: none chosen, flop roots stay
+  // equity leaves) and the pruning threshold factor.
+  std::string abs_fingerprint, abs_file_hint, abs_id;
+  std::array<uint32_t, 3> buckets{1000, 1000, 1000};
+  bool buckets_given = false;
+  double prune_c = 1000;
+  uint64_t prune_start_round = 100;
+  bool prune_start_given = false;
 };
+
+bool zero_fingerprint(const std::string& fp) {
+  const std::string hex = fp.rfind("sha256:", 0) == 0 ? fp.substr(7) : fp;
+  return !hex.empty() && std::all_of(hex.begin(), hex.end(), [](char c) { return c == '0'; });
+}
+bool abstraction_chosen(const Options& o) { return !o.abs_fingerprint.empty() && !zero_fingerprint(o.abs_fingerprint); }
 
 int64_t get_int(const json& o, const char* key, int64_t lo, const std::string& where) {
   const json& v = o.at(key);
@@ -213,11 +227,66 @@ Options parse_options(const std::string& text, bool pushfold_engine, bool has_fl
     else if (pre != "pass") throw std::invalid_argument("engine options: average.preflop must be pass or swa");
     if (a.contains("pass_every")) t.pass_every = uint64_t(get_int(a, "pass_every", 0, "average."));
   }
-  if (j.contains("pruning")) {
+  if (j.contains("pruning")) {  // preflop_scope.md §3.4 (MC10): postflop decisions before the river only
     const json& p = j["pruning"];
-    if (!(p.is_boolean() && !p.get<bool>()) && !(p.is_object() && p.empty()))
-      throw std::invalid_argument("engine options: pruning is postflop-only and comes with MC10");
+    if (p.is_boolean()) {
+      t.pruning.enabled = p.get<bool>();
+    } else if (p.is_object()) {
+      check_keys(p, {"enabled", "start_round", "start_iteration", "probability", "c"}, "pruning.");
+      t.pruning.enabled = p.value("enabled", true);
+      if (p.contains("start_round")) {
+        o.prune_start_round = uint64_t(get_int(p, "start_round", 0, "pruning."));
+        o.prune_start_given = true;
+      }
+      if (p.contains("start_iteration")) {
+        t.pruning.start_iteration = uint64_t(get_int(p, "start_iteration", 0, "pruning."));
+        o.prune_start_given = false;
+        o.prune_start_round = UINT64_MAX;  // explicit iteration
+      }
+      if (p.contains("probability")) {
+        if (!p["probability"].is_number()) throw std::invalid_argument("engine options: pruning.probability must be a number");
+        t.pruning.probability = p["probability"].get<double>();
+      }
+      if (p.contains("c")) {
+        if (!p["c"].is_number() || !(p["c"].get<double>() > 0))
+          throw std::invalid_argument("engine options: pruning.c must be a positive number");
+        o.prune_c = p["c"].get<double>();
+      }
+    } else {
+      throw std::invalid_argument("engine options: pruning must be true, false or an object");
+    }
   }
+  if (j.contains("buckets")) {
+    const json& b = j["buckets"];
+    if (!b.is_object()) throw std::invalid_argument("engine options: buckets must be an object {flop, turn, river}");
+    check_keys(b, {"flop", "turn", "river"}, "buckets.");
+    const char* names[3] = {"flop", "turn", "river"};
+    for (int s = 0; s < 3; ++s)
+      if (b.contains(names[s])) {
+        const int64_t v = get_int(b, names[s], 1, "buckets.");
+        if (v > 65535) throw std::invalid_argument(std::string("engine options: buckets.") + names[s] + " must be at most 65535");
+        o.buckets[size_t(s)] = uint32_t(v);
+      }
+    o.buckets_given = true;
+  }
+  if (j.contains("abstraction")) {
+    const json& a = j["abstraction"];
+    if (!a.is_object()) throw std::invalid_argument("engine options: abstraction must be an object {fingerprint, file_hint}");
+    check_keys(a, {"id", "fingerprint", "file_hint"}, "abstraction.");
+    for (const char* k : {"id", "fingerprint", "file_hint"})
+      if (a.contains(k) && !a[k].is_null() && !a[k].is_string())
+        throw std::invalid_argument(std::string("engine options: abstraction.") + k + " must be a string");
+    if (a.contains("fingerprint") && a["fingerprint"].is_string()) o.abs_fingerprint = a["fingerprint"].get<std::string>();
+    if (a.contains("file_hint") && a["file_hint"].is_string()) o.abs_file_hint = a["file_hint"].get<std::string>();
+    if (a.contains("id") && a["id"].is_string()) o.abs_id = a["id"].get<std::string>();
+    std::array<uint32_t, 3> syn{};
+    if (nlhe::Bucketing::parse_synthetic(o.abs_fingerprint, syn)) {
+      if (o.buckets_given && syn != o.buckets)
+        throw std::invalid_argument("engine options: buckets differ from the synthetic abstraction's");
+      o.buckets = syn;
+    }
+  }
+  if (o.prune_start_round != UINT64_MAX) t.pruning.start_iteration = o.prune_start_round * t.iterations_per_round;
   if (j.contains("precision")) {
     const json& p = j["precision"];
     if (p.is_object() && p.value("average", "f64") != "f64")
@@ -244,7 +313,9 @@ Options parse_options(const std::string& text, bool pushfold_engine, bool has_fl
   return o;
 }
 
-json state_to_json(const mccfr::TrainerState& s) {
+// `prune_c` is the game's pruning threshold factor (C_I = -c (pot + stack)): not a trainer option, but part of
+// the checkpoint all the same (continuing needs the same pruning, mc10.md §3).
+json state_to_json(const mccfr::TrainerState& s, double prune_c) {
   const auto& o = s.options;
   return {{"regret", "f32"},
           {"average", "f64"},
@@ -260,7 +331,11 @@ json state_to_json(const mccfr::TrainerState& s) {
           {"pass_every", o.pass_every},
           {"average_policy", o.average == mccfr::AveragePolicy::kAllSwa    ? "swa"
                              : o.average == mccfr::AveragePolicy::kAllPass ? "pass_all"
-                                                                           : "per_node"}};
+                                                                           : "per_node"},
+          {"pruning", {{"enabled", o.pruning.enabled},
+                       {"start_iteration", o.pruning.start_iteration},
+                       {"probability", o.pruning.probability},
+                       {"c", prune_c}}}};
 }
 
 mccfr::TrainerState state_from_json(const json& j) {
@@ -278,6 +353,12 @@ mccfr::TrainerState state_from_json(const json& j) {
   const std::string a = j.at("average_policy").get<std::string>();
   o.average = a == "swa" ? mccfr::AveragePolicy::kAllSwa : a == "pass_all" ? mccfr::AveragePolicy::kAllPass
                                                                           : mccfr::AveragePolicy::kPerNode;
+  if (j.contains("pruning")) {  // MC10; older files never pruned
+    const json& p = j["pruning"];
+    o.pruning.enabled = p.at("enabled").get<bool>();
+    o.pruning.start_iteration = p.at("start_iteration").get<uint64_t>();
+    o.pruning.probability = p.at("probability").get<double>();
+  }
   return s;
 }
 
@@ -290,6 +371,7 @@ struct Spot {
   std::unique_ptr<rules::PreflopTree> tree;
   nlhe::GameSettings settings;  // rake and ranges
   bool full_ranges = true;
+  int64_t postflop_roots = 0;  // flop roots that match a tree.postflop entry (MC10)
 };
 
 Spot load_spot(const std::string& text) {
@@ -306,6 +388,8 @@ Spot load_spot(const std::string& text) {
   rules::CompileResult cr = rules::compile_json(s.normalized);
   if (!cr.ok) throw std::invalid_argument("/tree: the preflop tree does not compile");
   s.tree = std::make_unique<rules::PreflopTree>(std::move(cr.tree));
+  for (int32_t id = 0; id < int32_t(s.tree->size()); ++id)
+    if (s.tree->node(id).kind == rules::NodeKind::kFlopRoot && s.tree->node(id).postflop >= 0) ++s.postflop_roots;
   const json n = json::parse(s.normalized);
   const json& rk = n["game"]["rake"];
   s.settings.rake.rate = rk.value("pct", 0.0) / 100.0;
@@ -330,6 +414,16 @@ std::shared_ptr<const pushfold::ClassTables> load_tables(int seats, TerminalMode
     if (log) log("Equity tables: " + m);
   };
   return std::make_shared<pushfold::ClassTables>(pushfold::load_equity_tables(seats, model, eo));
+}
+
+// An abstraction file_hint that does not resolve from the working directory: the file of that name next to the
+// solution file, if there is one (else the hint unchanged: the cache and GPUSOLVER_ABS_DIR are tried next).
+std::string hint_near(const std::string& hint, const std::string& solution_path) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (hint.empty() || solution_path.empty() || fs::exists(hint, ec)) return hint;
+  const fs::path p = fs::path(solution_path).parent_path() / fs::path(hint).filename();
+  return fs::is_regular_file(p, ec) ? p.string() : hint;
 }
 
 // The exact heads-up combo equities (nlhe_game.hpp: heads-up showdowns in expectation). Null when they are not
@@ -397,6 +491,22 @@ class PreflopBackend final : public session::SolveBackend {
       }
     }
     opts_ = parse_options(opts_text, kind_ == Kind::kPushfold, flop);
+    if (kind_ == Kind::kMccfr && spot_.postflop_roots > 0) {
+      if (!abstraction_chosen(opts_)) {
+        log(std::to_string(spot_.postflop_roots) +
+            " flop roots have a postflop tree, but no card abstraction is chosen (engine option "
+            "abstraction.fingerprint): they are equity leaves");
+      } else {
+        setup_blueprint(log, resume ? resume->info.path : std::string());
+        if (resume && resume->blueprint && resume->abstraction_fingerprint != bk_->fingerprint())
+          throw BuildError(Code::kUnsupported, "continuing needs the same abstraction: the file has " +
+                                                   resume->abstraction_fingerprint + ", these options give " +
+                                                   bk_->fingerprint());
+      }
+    }
+    if (resume && resume->blueprint != bool(bk_))
+      throw BuildError(Code::kUnsupported, resume->blueprint ? "continuing a blueprint needs its abstraction (engine option abstraction)"
+                                                             : "this file has no postflop: continue it without an abstraction");
     char buf[320];
     std::snprintf(buf, sizeof buf,
                   "Building tree... %d seats: %lld decision nodes, %lld actions, %lld fold / %lld all-in terminals, "
@@ -448,7 +558,7 @@ class PreflopBackend final : public session::SolveBackend {
       engine_ = std::make_unique<nlhe::Engine>(rules::PreflopTree(t), game_settings(), tables_, opts_.trainer, threads,
                                                qos_for(perf_));
       if (tables_ && exact_game) cg_ = std::make_unique<pushfold::ClassGame>(engine_->tree(), *tables_, opts_.model);
-      memory_ = engine_->store_bytes() + tables_bytes();
+      memory_ = engine_->store_bytes() + tables_bytes() + (bk_ ? bk_->table_bytes() : 0);
       const auto& o = opts_.trainer;
       std::snprintf(buf, sizeof buf,
                     "nlhe_mccfr: %s, seed %llu, T %llu, batch %u, epoch %llu, pass every %llu, %s, store %.2f MB, "
@@ -473,11 +583,23 @@ class PreflopBackend final : public session::SolveBackend {
                                                      now[key].get<std::string>());
         }
         try {
-          verify_tree(*resume, engine_->tree());
           std::vector<float> r;
           std::vector<double> a;
-          read_state(*resume, engine_->tree(), r, a);
-          engine_->restore(state_from_json(json::parse(resume->state_json)), r, a);
+          if (resume->blueprint) {
+            verify_blueprint_tree(*resume, engine_->game());
+            read_state(*resume, engine_->game().tree(), r, a);
+          } else {
+            verify_tree(*resume, engine_->tree());
+            read_state(*resume, engine_->tree(), r, a);
+          }
+          const json st = json::parse(resume->state_json);
+          const mccfr::TrainerState ts = state_from_json(st);
+          // The threshold factor lives in the game, not in the trainer's options: compared here (a file without
+          // it was saved with the default).
+          if ((ts.options.pruning.enabled || opts_.trainer.pruning.enabled) && st.contains("pruning") &&
+              st["pruning"].value("c", 1000.0) != opts_.prune_c)
+            throw std::invalid_argument("mccfr: checkpoint option differs: pruning.c");
+          engine_->restore(ts, r, a);
         } catch (const solfile::FormatError& e) {
           throw BuildError(Code::kFormat, e.what());
         } catch (const std::invalid_argument& e) {
@@ -496,6 +618,7 @@ class PreflopBackend final : public session::SolveBackend {
   Capabilities capabilities() const override {
     const bool pf = kind_ == Kind::kPushfold || (kind_ == Kind::kLoaded && loaded_engine_ == kPushfoldExactId);
     Capabilities c = pf ? pushfold_exact_info().caps : nlhe_mccfr_info().caps;
+    c.card_abstraction = bool(bp_);  // MC10: a blueprint's postflop is bucketed
     if (kind_ == Kind::kLoaded) {
       c.resumable = !pf && loaded_mode_ == "full";
       c.save_modes = save_bit(SaveMode::kStandard) | save_bit(SaveMode::kPreflopOnly) |
@@ -558,14 +681,16 @@ class PreflopBackend final : public session::SolveBackend {
       for (double x : apr) mean += x / double(apr.size());
       m.push_back({"avg_pos_regret_mbb", mean * to_mbb, it});
       m.push_back({"samples", double(engine_->iteration()) * double(n), it});
-      m.push_back({"pruned_pct", 0.0, it});
+      const mccfr::TrainerStats st = engine_->stats();
+      m.push_back({"pruned_pct",
+                   st.prunable_actions ? 100.0 * double(st.pruned_actions) / double(st.prunable_actions) : 0.0, it});
     }
     if (cg_) {
       const pushfold::Evaluation e = pushfold::evaluate_exact(*cg_, prof, engine_ ? &engine_->pool() : pool_.get());
       m.push_back({"nashconv_mbb", e.nash_conv_bb * 1000.0, it});
       for (int s = 0; s < n; ++s) ev[size_t(s)] = e.value_bb[size_t(s)] * 1000.0;
     } else if (engine_) {
-      const auto rv = nlhe::root_values(engine_->game(), prof, opts_.metric_deals, opts_.trainer.seed + 7919,
+      const auto rv = nlhe::root_values(engine_->game(), policy(), opts_.metric_deals, opts_.trainer.seed + 7919,
                                         &engine_->pool());
       ev_se_mbb_.assign(size_t(n), 0.0);
       for (int s = 0; s < n; ++s) {
@@ -600,42 +725,61 @@ class PreflopBackend final : public session::SolveBackend {
   std::string checkpoint_file() const override { return engine_ ? opts_.checkpoint_file : std::string(); }
   double checkpoint_every_s() const override { return engine_ ? opts_.checkpoint_every_s : 0.0; }
 
-  // ---- Queries
+  // ---- Queries (MC10: a path may continue past a flop root of a blueprint into its postflop subtree)
   PathResolution resolve(const std::string& path) override {
     PathResolution r;
-    const auto ids = spot_.view->walk(path, r.status);
-    if (ids.empty()) return r;
-    r.display_path = r.resolved_path = spot_.view->node(ids.back()).path;
+    const Walk w = walk(path, r.status);
+    if (w.empty()) return r;
+    r.display_path = r.resolved_path = path_of(w, w.size() - 1);
     return r;
   }
   LineResult line(const std::string& path) override {
     LineResult r;
-    const auto ids = spot_.view->walk(path, r.status);
-    for (size_t i = 0; i < ids.size(); ++i) r.nodes.push_back(header(ids, i, false));
+    const Walk w = walk(path, r.status);
+    if (w.empty()) return r;
+    LineEval ev(w);
+    for (size_t i = 0; i < w.size(); ++i) r.nodes.push_back(header(ev, i, false));
     return r;
   }
   NodeView node(const NodeQuery& q) override {
     NodeView v;
-    const auto ids = spot_.view->walk(q.path, v.status);
-    if (ids.empty()) return v;
-    fill(ids, q, v);
+    const Walk w = walk(q.path, v.status);
+    if (w.empty()) return v;
+    LineEval ev(w);
+    fill(ev, q, v);
     return v;
   }
   NavResult navigate(const NodeQuery& q) override {
     NavResult r;
-    const auto ids = spot_.view->walk(q.path, r.status);
-    if (ids.empty()) return r;
+    const Walk w = walk(q.path, r.status);
+    if (w.empty()) return r;
+    LineEval ev(w);
     if (q.with_line)
-      for (size_t i = 0; i < ids.size(); ++i) r.line.push_back(header(ids, i, (q.fields & api::kLineFreq) != 0));
-    fill(ids, q, r.node);
+      for (size_t i = 0; i < w.size(); ++i) r.line.push_back(header(ev, i, (q.fields & api::kLineFreq) != 0));
+    fill(ev, q, r.node);
     return r;
   }
   ChanceView chance(const std::string& path) override {
     ChanceView v;
-    const auto ids = spot_.view->walk(path, v.status);
-    if (ids.empty()) return v;
-    const McNode& nd = spot_.view->node(ids.back());
-    v.path = nd.path;
+    const Walk w = walk(path, v.status);
+    if (w.empty()) return v;
+    const size_t last = w.size() - 1;
+    v.path = path_of(w, last);
+    if (w.is_post(last)) {
+      const TreeNode& tn = tnode(w, last);
+      if (tn.kind != gs::NodeKind::kChance) {
+        v.status = {Code::kInvalidArgument, "not a chance node", v.path};
+        return v;
+      }
+      v.street = api::Street(street_index(tn.street) + 2);  // the street the card starts
+      v.cards_per_deal = 1;
+      const CardMask bm = board_mask(w, last);
+      for (int c = 0; c < 52; ++c)
+        v.cards.push_back((bm >> c) & 1 ? api::CardOutcome{c, api::CardState::kDead, -1}
+                                        : api::CardOutcome{c, api::CardState::kDealt, c});
+      return v;
+    }
+    const McNode& nd = spot_.view->node(w.pre.back());
     if (nd.kind != McKind::kFlop) {
       v.status = {Code::kInvalidArgument, "not a chance node", v.path};
       return v;
@@ -656,8 +800,8 @@ class PreflopBackend final : public session::SolveBackend {
       out = {Code::kUnsupported, "Pio node ids do not exist for preflop-rooted spots", p};
       return {};
     }
-    const auto ids = spot_.view->walk(p, out);
-    return ids.empty() ? std::string() : spot_.view->node(ids.back()).path;
+    const Walk w = walk(p, out);
+    return w.empty() ? std::string() : path_of(w, w.size() - 1);
   }
 
   // ---- Save
@@ -720,6 +864,29 @@ class PreflopBackend final : public session::SolveBackend {
       std::vector<float> regrets;
       std::vector<double> averages;
       std::string raw_r, raw_a;
+      BlueprintSaveInput bsi;
+      std::array<std::string, 3> raw_post;
+      if (bp_ && m != "preflop_only") {
+        if (!bk_) {
+          r.status = {Code::kUnsupported,
+                      (missing_abs_.empty() ? std::string("abstraction file not found") : missing_abs_) +
+                          ": only a preflop_only save is possible",
+                      ""};
+          return r;
+        }
+        bsi.game = &game();
+        bsi.abstraction_json = abs_json_;
+        if (engine_) {
+          bsi.policy = &engine_->postflop_policy();
+          bsi.regrets = [this](uint32_t node, uint32_t cls) { return engine_->regrets(node, cls); };
+          bsi.averages = [this](uint32_t node, uint32_t cls) { return engine_->averages(node, cls); };
+        } else {
+          const char* names[3] = {"strategy/flop/buckets", "strategy/turn/buckets", "strategy/river/buckets"};
+          for (int slot = 0; slot < 3; ++slot) raw_post[size_t(slot)] = raw_section(*loaded_file_, names[slot]);
+          in.raw_postflop = &raw_post;
+        }
+        in.blueprint = &bsi;
+      }
       if (m == "full") {
         if (kind_ == Kind::kLoaded) {
           in.state_json = loaded_state_;
@@ -728,10 +895,12 @@ class PreflopBackend final : public session::SolveBackend {
           in.raw_regrets = &raw_r;
           in.raw_averages = &raw_a;
         } else {
-          engine_->export_tables(regrets, averages);
-          in.regrets = regrets;
-          in.averages = averages;
-          in.state_json = state_to_json(engine_->state()).dump();
+          if (!in.blueprint) {
+            engine_->export_tables(regrets, averages);
+            in.regrets = regrets;
+            in.averages = averages;
+          }
+          in.state_json = state_to_json(engine_->state(), opts_.prune_c).dump();
         }
       }
       r = save_preflop(file, in);
@@ -759,8 +928,35 @@ class PreflopBackend final : public session::SolveBackend {
     } catch (const std::exception& e) {
       throw solfile::FormatError(std::string("gs.sol: the stored spot does not compile: ") + e.what());
     }
-    verify_tree(f, *spot_.tree);
     if (spot_.normalized != f.spot_json) throw solfile::FormatError("gs.sol: the stored spot is not normalized");
+    if (f.blueprint) {
+      try {
+        bp_ = std::make_shared<const nlhe::Blueprint>(*spot_.tree, spot_.normalized);
+      } catch (const std::exception& e) {
+        throw solfile::FormatError(std::string("gs.sol: the stored spot's postflop trees do not build: ") + e.what());
+      }
+      init_post_nav();
+      abs_json_ = f.abstraction_json;
+      try {
+        bk_ = std::make_shared<const nlhe::Bucketing>(
+            nlhe::Bucketing::load(f.abstraction_fingerprint, hint_near(f.abstraction_file_hint, path)));
+        if (bk_->counts() != f.buckets) throw solfile::FormatError("gs.sol: layout.buckets differ from the abstraction's");
+      } catch (const solfile::FormatError&) {
+        throw;
+      } catch (const std::exception& e) {
+        // Preflop browses; postflop nodes answer kUnsupported (gsol_format.md §8.5).
+        bk_.reset();
+        const std::string what = e.what();
+        missing_abs_ = what.rfind("abstraction file not found", 0) == 0 ? what : "abstraction file not found: " + what;
+      }
+    }
+    if (f.blueprint && bk_) {
+      // The tree check needs the game (bucket counts give the value offsets): done below.
+    } else if (!f.blueprint) {
+      verify_tree(f, *spot_.tree);
+    } else if (rules_fingerprint(f.spot_json) != f.rules_fingerprint) {
+      throw solfile::FormatError("gs.sol: rules_fingerprint does not match the stored spot");
+    }
     loaded_profile_ = read_profile(f, *spot_.tree);
     loaded_engine_ = f.engine;
     loaded_mode_ = f.save_mode;
@@ -787,6 +983,13 @@ class PreflopBackend final : public session::SolveBackend {
     value_game_ = std::make_unique<nlhe::PreflopGame>(*spot_.tree, game_settings());
     memory_ = uint64_t(loaded_profile_.size()) * 8;
     values_iteration_ = std::max<uint32_t>(1, loaded_iteration_);
+    if (f.blueprint && bk_) {
+      verify_blueprint_tree(f, *value_game_);
+      loaded_post_ = std::make_unique<FilePostflopPolicy>(f, *value_game_);
+      memory_ += loaded_post_->bytes() + bk_->table_bytes();
+    } else if (f.blueprint) {
+      values_iteration_ = 0;  // no values without the postflop (preflop strategies still browse)
+    }
   }
 
   void load_pfref(const std::string& path) {
@@ -837,7 +1040,69 @@ class PreflopBackend final : public session::SolveBackend {
     g.model = opts_.model;
     g.tables = tables_.get();
     g.hu_combo = hu_combo_.get();
+    if (bp_ && bk_) {
+      g.blueprint = bp_;
+      g.buckets = bk_;
+      g.prune_c = opts_.prune_c;
+    }
     return g;
+  }
+  // MC10: the blueprint's postflop trees and card buckets (build: options; throws BuildError / invalid_argument).
+  void setup_blueprint(const LogFn& log, const std::string& resume_path) {
+    if (opts_.model != TerminalModel::kTrueGame)
+      throw std::invalid_argument("engine options: a blueprint with postflop plays the true game (terminal_model true_game)");
+    try {
+      bp_ = std::make_shared<const nlhe::Blueprint>(*spot_.tree, spot_.normalized);
+    } catch (const std::exception& e) {
+      throw std::invalid_argument(std::string("/tree/postflop: ") + e.what());
+    }
+    try {
+      bk_ = std::make_shared<const nlhe::Bucketing>(
+          nlhe::Bucketing::load(opts_.abs_fingerprint, hint_near(opts_.abs_file_hint, resume_path)));
+    } catch (const std::exception& e) {
+      throw BuildError(Code::kUnsupported, e.what());
+    }
+    if (opts_.buckets_given && opts_.buckets != bk_->counts())
+      throw std::invalid_argument("engine options: buckets {" + std::to_string(opts_.buckets[0]) + ", " +
+                                  std::to_string(opts_.buckets[1]) + ", " + std::to_string(opts_.buckets[2]) +
+                                  "} differ from the abstraction's {" + std::to_string(bk_->buckets(0)) + ", " +
+                                  std::to_string(bk_->buckets(1)) + ", " + std::to_string(bk_->buckets(2)) + "}");
+    json ab = {{"fingerprint", bk_->fingerprint()}};
+    ab["id"] = !opts_.abs_id.empty() ? opts_.abs_id : bk_->is_synthetic() ? bk_->fingerprint() : bk_->file_name();
+    ab["file_hint"] = !opts_.abs_file_hint.empty() ? std::filesystem::path(opts_.abs_file_hint).filename().string()
+                                                   : bk_->file_name();
+    abs_json_ = ab.dump();
+    init_post_nav();
+    const auto& c = bp_->counts();
+    char buf[400];
+    std::snprintf(buf, sizeof buf,
+                  "Blueprint postflop: %lld roots, %lld templates, %lld nodes; decisions flop %lld, turn %lld, river "
+                  "%lld; buckets %u / %u / %u (%s)",
+                  (long long)c.roots, (long long)c.templates, (long long)c.nodes, (long long)c.decisions[0],
+                  (long long)c.decisions[1], (long long)c.decisions[2], bk_->buckets(0), bk_->buckets(1),
+                  bk_->buckets(2), bk_->fingerprint().c_str());
+    log(buf);
+  }
+  void init_post_nav() {
+    street_base_.clear();
+    for (int t = 0; t < bp_->num_templates(); ++t) {
+      const ActionTree& at = bp_->template_tree(t);
+      std::vector<std::array<int32_t, 2>> base(at.size());
+      for (uint32_t i = 0; i < at.size(); ++i) {
+        const TreeNode& n = at.node(i);
+        if (n.parent < 0 || at.node(uint32_t(n.parent)).kind == gs::NodeKind::kChance) base[i] = n.commit;
+        else base[i] = base[size_t(n.parent)];
+      }
+      street_base_.push_back(std::move(base));
+    }
+  }
+  bool post_ready() const { return bp_ && bk_; }
+  const nlhe::PostflopPolicy* post_policy() const {
+    if (engine_ && post_ready()) return &engine_->postflop_policy();
+    return loaded_post_.get();
+  }
+  nlhe::Policy policy() {
+    return nlhe::Policy{profile(), post_ready() ? post_policy() : nullptr};
   }
   uint64_t tables_bytes() const {
     if (!tables_) return 0;
@@ -884,14 +1149,200 @@ class PreflopBackend final : public session::SolveBackend {
     }
     return profile_;
   }
-  void strategy(const McNode& nd, int32_t id, int cls, std::vector<float>& out) {
-    const rules::Node& rn = spot_.tree->node(id);
-    const size_t k = nd.actions.size();
-    out.resize(k);
-    const std::vector<double>& p = profile();
-    const double* row = p.data() + size_t(K) * size_t(spot_.tree->action_offset(rn.decision)) + size_t(cls) * k;
-    for (size_t a = 0; a < k; ++a) out[a] = float(row[a]);
+  // ---- Walks: a path's nodes, preflop (McTree ids) then postflop (one blueprint root's template nodes)
+  struct Walk {
+    std::vector<int32_t> pre;      // McTree ids from the root (empty: the walk failed)
+    int root = -1;                 // blueprint root of the postflop part (-1: none)
+    std::vector<uint32_t> post;    // template node ids from the template root
+    std::vector<uint8_t> nboard;   // per postflop node: board cards dealt there (3 to 5)
+    std::vector<std::string> paths;  // per postflop node: canonical path
+    std::vector<Card> board;       // every board card on the path (flop sorted, then turn, river)
+    bool empty() const { return pre.empty(); }
+    size_t size() const { return pre.size() + post.size(); }
+    bool is_post(size_t i) const { return i >= pre.size(); }
+    size_t pj(size_t i) const { return i - pre.size(); }
+  };
+  static Walk fail(Walk& w) {
+    w.pre.clear();
+    w.post.clear();
+    w.root = -1;
+    return std::move(w);
   }
+  Walk walk(const std::string& path, Status& err) const {
+    Walk w;
+    err = {};
+    std::vector<std::string> steps;
+    if (!(path.empty() || path == "-")) {
+      size_t pos = 0;
+      for (;;) {
+        const size_t end = path.find('/', pos);
+        steps.push_back(path.substr(pos, end == std::string::npos ? std::string::npos : end - pos));
+        if (end == std::string::npos) break;
+        pos = end + 1;
+      }
+    }
+    size_t d = steps.size();
+    for (size_t i = 0; i < steps.size(); ++i) {
+      const std::string& st = steps[i];
+      const size_t colon = st.find(':');
+      const std::string act = colon == std::string::npos ? st : st.substr(colon + 1);
+      if (!act.empty() && act[0] == 'D') {
+        d = i;
+        break;
+      }
+    }
+    std::string prefix = "-";
+    if (d > 0) {
+      prefix.clear();
+      for (size_t i = 0; i < d; ++i) prefix += (i ? "/" : "") + steps[i];
+    }
+    w.pre = spot_.view->walk(d == steps.size() ? path : prefix, err);
+    if (w.pre.empty() || d == steps.size()) return w;
+    const McNode& fr = spot_.view->node(w.pre.back());
+    if (fr.kind != McKind::kFlop) {
+      err = {Code::kNotFound, "not a chance node", steps[d]};
+      return fail(w);
+    }
+    const int r = bp_ ? bp_->root_of_pre(w.pre.back()) : -1;
+    if (r >= 0 && !bk_) {
+      err = {Code::kUnsupported, missing_abs_.empty() ? "abstraction file not found" : missing_abs_, steps[d]};
+      return fail(w);
+    }
+    if (r < 0) {
+      err = {Code::kNotFound, "postflop is not part of this solution", steps[d]};
+      return fail(w);
+    }
+    // The flop: three cards in one D step (any order; the canonical form sorts them, node_paths.md §8).
+    if (steps[d].find(':') != std::string::npos) {
+      err = {Code::kInvalidArgument, "a deal has no seat", steps[d]};
+      return fail(w);
+    }
+    const auto flop = parse_cards(std::string_view(steps[d]).substr(1));
+    if (!flop || flop->empty()) {
+      err = {Code::kInvalidArgument, "malformed step", steps[d]};
+      return fail(w);
+    }
+    if (flop->size() != 3) {
+      err = {Code::kNotFound, "a flop root deals three cards", steps[d]};
+      return fail(w);
+    }
+    std::vector<Card> f = *flop;
+    std::sort(f.begin(), f.end(), std::greater<Card>());
+    if (f[0] == f[1] || f[1] == f[2]) {
+      err = {Code::kInvalidArgument, "a card is dealt twice", steps[d]};
+      return fail(w);
+    }
+    w.root = r;
+    w.board = f;
+    w.post.push_back(0);
+    w.nboard.push_back(3);
+    w.paths.push_back(fr.path + "/D" + card_string(f[0]) + card_string(f[1]) + card_string(f[2]));
+    const ActionTree& at = bp_->tree_of(r);
+    const nlhe::PostflopRoot& root = bp_->root(r);
+    for (size_t i = d + 1; i < steps.size(); ++i) {
+      std::string st = steps[i];
+      if (st.empty()) {
+        err = {Code::kInvalidArgument, "empty path step", st};
+        return fail(w);
+      }
+      const uint32_t cur = w.post.back();
+      const TreeNode& tn = at.node(cur);
+      const auto kids = at.children(cur);
+      std::string seat;
+      if (const size_t colon = st.find(':'); colon != std::string::npos) {
+        seat = st.substr(0, colon);
+        st = st.substr(colon + 1);
+      }
+      if (tn.kind == gs::NodeKind::kChance) {
+        const auto c = st.size() > 1 && st[0] == 'D' ? parse_cards(std::string_view(st).substr(1)) : std::nullopt;
+        if (!seat.empty() || !c || c->size() != 1) {
+          err = {c && c->size() > 1 ? Code::kNotFound : Code::kInvalidArgument,
+                 c && c->size() > 1 ? "the turn and the river deal one card" : "malformed step", steps[i]};
+          return fail(w);
+        }
+        if (std::find(w.board.begin(), w.board.end(), (*c)[0]) != w.board.end()) {
+          err = {Code::kNotFound, "the card is already on the board", steps[i]};
+          return fail(w);
+        }
+        w.board.push_back((*c)[0]);
+        w.post.push_back(kids[0]);
+        w.nboard.push_back(uint8_t(w.board.size()));
+        w.paths.push_back(w.paths.back() + "/D" + card_string((*c)[0]));
+        continue;
+      }
+      if (!st.empty() && st[0] == 'D') {
+        err = {Code::kNotFound, "not a chance node", steps[i]};
+        return fail(w);
+      }
+      if (tn.kind != gs::NodeKind::kDecision) {
+        err = {Code::kNotFound, "no action after a terminal", steps[i]};
+        return fail(w);
+      }
+      const int actor_seat = tn.player == 0 ? root.oop : root.ip;
+      if (!seat.empty() && seat != spot_.view->spot().ids[size_t(actor_seat)]) {
+        err = {Code::kInvalidArgument, "seat prefix does not match the actor", steps[i]};
+        return fail(w);
+      }
+      int32_t next = -1;
+      for (size_t a = 0; a < kids.size(); ++a)
+        if (to_string(at.node(kids[a]).action) == st) next = int32_t(kids[a]);
+      if (next < 0) {
+        const bool well_formed = st == "F" || st == "X" || st == "C" ||
+                                 ((st[0] == 'R' || st[0] == 'A' || st[0] == 'B') && st.size() > 1 &&
+                                  std::all_of(st.begin() + 1, st.end(), [](char c) { return c >= '0' && c <= '9'; }));
+        err = {well_formed ? Code::kNotFound : Code::kInvalidArgument, well_formed ? "no such action" : "malformed step",
+               steps[i]};
+        return fail(w);
+      }
+      w.post.push_back(uint32_t(next));
+      w.nboard.push_back(w.nboard.back());
+      w.paths.push_back(w.paths.back() + "/" + st);
+    }
+    return w;
+  }
+  std::string path_of(const Walk& w, size_t i) const {
+    return w.is_post(i) ? w.paths[w.pj(i)] : spot_.view->node(w.pre[i]).path;
+  }
+  const TreeNode& tnode(const Walk& w, size_t i) const { return bp_->tree_of(w.root).node(w.post[w.pj(i)]); }
+  uint32_t public_id(const Walk& w, size_t i) const {
+    return w.is_post(i) ? bp_->public_id(w.root, w.post[w.pj(i)]) : uint32_t(w.pre[i]);
+  }
+  CardMask board_mask(const Walk& w, size_t i) const {
+    CardMask m = 0;
+    if (!w.is_post(i)) return m;
+    for (size_t b = 0; b < w.nboard[w.pj(i)]; ++b) m |= card_bit(w.board[b]);
+    return m;
+  }
+  bool is_decision(const Walk& w, size_t i) const {
+    return w.is_post(i) ? tnode(w, i).kind == gs::NodeKind::kDecision
+                        : spot_.view->node(w.pre[i]).kind == McKind::kDecision;
+  }
+  int actor_of(const Walk& w, size_t i) const {
+    if (!w.is_post(i)) return spot_.view->node(w.pre[i]).actor;
+    const TreeNode& tn = tnode(w, i);
+    if (tn.kind != gs::NodeKind::kDecision) return -1;
+    return tn.player == 0 ? bp_->root(w.root).oop : bp_->root(w.root).ip;
+  }
+  int num_actions(const Walk& w, size_t i) const {
+    if (!is_decision(w, i)) return 0;
+    return w.is_post(i) ? tnode(w, i).num_children : int(spot_.view->node(w.pre[i]).actions.size());
+  }
+  // The child index taken at line node i (i + 1 < size).
+  int taken(const Walk& w, size_t i) const {
+    if (i + 1 < w.pre.size()) return spot_.view->node(w.pre[i + 1]).index_in_parent;
+    if (!w.is_post(i)) return 0;  // the flop root's only child
+    const auto kids = bp_->tree_of(w.root).children(w.post[w.pj(i)]);
+    const auto it = std::find(kids.begin(), kids.end(), w.post[w.pj(i) + 1]);
+    return int(it - kids.begin());
+  }
+
+  // Per-query cache of strategy rows (actions x 1326, every combo) along a walk.
+  struct LineEval {
+    explicit LineEval(const Walk& walk) : w(walk), strat(walk.size()), buckets(walk.size()) {}
+    const Walk& w;
+    std::vector<std::vector<float>> strat;
+    std::vector<std::vector<uint16_t>> buckets;  // postflop decisions: the bucket per combo
+  };
   static const std::vector<int>& class_combos(int cls) {
     static const std::vector<std::vector<int>> t = [] {
       std::vector<std::vector<int>> v(K);
@@ -900,61 +1351,179 @@ class PreflopBackend final : public session::SolveBackend {
     }();
     return t[size_t(cls)];
   }
-  std::vector<float> reach(const std::vector<int32_t>& ids, size_t upto, int seat) {
-    const auto& w = spot_.view->spot().weights[size_t(seat)];
-    std::vector<float> r(w.begin(), w.end());
-    std::vector<float> s;
-    for (size_t i = 0; i < upto; ++i) {
-      const McNode& nd = spot_.view->node(ids[i]);
-      if (nd.kind != McKind::kDecision || nd.actor != seat) continue;
-      const int taken = spot_.view->node(ids[i + 1]).index_in_parent;
-      for (int cls = 0; cls < K; ++cls) {
-        strategy(nd, ids[i], cls, s);
-        for (int c : class_combos(cls)) r[size_t(c)] *= s[size_t(taken)];
-      }
+  const std::vector<uint16_t>& buckets_at(LineEval& ev, size_t i) {
+    std::vector<uint16_t>& b = ev.buckets[i];
+    if (b.empty()) {
+      b.assign(kNumCombos, cardabs::kNoBucket);
+      bk_->board_buckets(std::span<const Card>(ev.w.board.data(), ev.w.nboard[ev.w.pj(i)]), b);
     }
+    return b;
+  }
+  const std::vector<float>& strat_at(LineEval& ev, size_t i) {
+    std::vector<float>& out = ev.strat[i];
+    if (!out.empty()) return out;
+    const Walk& w = ev.w;
+    const size_t k = size_t(num_actions(w, i));
+    out.assign(k * kNumCombos, 0.f);
+    if (!w.is_post(i)) {
+      const rules::Node& rn = spot_.tree->node(w.pre[i]);
+      const std::vector<double>& p = profile();
+      const double* base = p.data() + size_t(K) * size_t(spot_.tree->action_offset(rn.decision));
+      for (int cls = 0; cls < K; ++cls)
+        for (int c : class_combos(cls))
+          for (size_t a = 0; a < k; ++a) out[a * kNumCombos + size_t(c)] = float(base[size_t(cls) * k + a]);
+      return out;
+    }
+    const std::vector<uint16_t>& bk = buckets_at(ev, i);
+    const uint32_t node = public_id(w, i);
+    const nlhe::PostflopPolicy* pol = post_policy();
+    std::vector<double> rows;  // per bucket, computed once
+    std::vector<uint8_t> done;
+    const uint32_t B = bk_->buckets(street_index(tnode(w, i).street));
+    rows.assign(size_t(B) * k, 0.0);
+    done.assign(B, 0);
+    for (int c = 0; c < kNumCombos; ++c) {
+      const uint16_t b = bk[size_t(c)];
+      if (b == cardabs::kNoBucket) continue;
+      if (!done[b]) {
+        pol->row(node, b, rows.data() + size_t(b) * k);
+        done[b] = 1;
+      }
+      for (size_t a = 0; a < k; ++a) out[a * kNumCombos + size_t(c)] = float(rows[size_t(b) * k + a]);
+    }
+    return out;
+  }
+  // Seat's reach per combo at line node `upto`: initial weights times its own strategy along the line, zero on
+  // the board dealt by then.
+  std::vector<float> reach(LineEval& ev, size_t upto, int seat) {
+    const Walk& w = ev.w;
+    const auto& wt = spot_.view->spot().weights[size_t(seat)];
+    std::vector<float> r(wt.begin(), wt.end());
+    for (size_t i = 0; i < upto; ++i) {
+      if (!is_decision(w, i) || actor_of(w, i) != seat) continue;
+      const std::vector<float>& st = strat_at(ev, i);
+      const size_t a = size_t(taken(w, i));
+      for (int c = 0; c < kNumCombos; ++c) r[size_t(c)] *= st[a * kNumCombos + size_t(c)];
+    }
+    const CardMask bm = board_mask(w, upto);
+    if (bm)
+      for (int c = 0; c < kNumCombos; ++c)
+        if (combo_mask(c) & bm) r[size_t(c)] = 0.f;
     return r;
   }
-  std::vector<double> action_freq(const McNode& nd, int32_t id, const std::vector<float>& r) {
-    std::vector<double> f(nd.actions.size(), 0.0);
+  std::vector<double> action_freq(LineEval& ev, size_t i, const std::vector<float>& r) {
+    const size_t k = size_t(num_actions(ev.w, i));
+    std::vector<double> f(k, 0.0);
     double tot = 0;
-    std::vector<float> s;
-    for (int cls = 0; cls < K; ++cls) {
-      double w = 0;
-      for (int c : class_combos(cls)) w += r[size_t(c)];
-      if (w == 0) continue;
-      strategy(nd, id, cls, s);
-      for (size_t a = 0; a < f.size(); ++a) f[a] += w * s[a];
-      tot += w;
+    const std::vector<float>& st = strat_at(ev, i);
+    for (int c = 0; c < kNumCombos; ++c) {
+      if (!(r[size_t(c)] > 0)) continue;
+      for (size_t a = 0; a < k; ++a) f[a] += double(r[size_t(c)]) * st[a * kNumCombos + size_t(c)];
+      tot += r[size_t(c)];
     }
     for (double& x : f) x = tot > 0 ? x / tot : 0;
     return f;
   }
-  NodeHeader header(const std::vector<int32_t>& ids, size_t i, bool line_freq) {
-    const McNode& nd = spot_.view->node(ids[i]);
-    NodeHeader h;
-    h.path = nd.path;
-    h.kind = nd.kind == McKind::kDecision ? api::NodeKind::kDecision
-             : nd.kind == McKind::kFold   ? api::NodeKind::kTerminalFold
-             : nd.kind == McKind::kFlop   ? api::NodeKind::kChance
-                                          : api::NodeKind::kTerminalShowdown;
-    h.street = api::Street::kPreflop;
-    h.actor = nd.kind == McKind::kDecision ? nd.actor : -1;
-    h.pot = nd.pot();
-    for (size_t s = 0; s < nd.commit.size(); ++s) {
-      h.stacks.push_back(nd.behind[s]);
-      h.committed.push_back(nd.commit[s] + nd.dead[s]);
+  // A postflop action of template node `node` (as the heads-up navigator labels it: street bet-to amounts).
+  api::Action post_action(int r, uint32_t node, int a) const {
+    const ActionTree& at = bp_->tree_of(r);
+    const nlhe::PostflopRoot& root = bp_->root(r);
+    const auto& base = street_base_[size_t(root.tmpl)];
+    const TreeNode& n = at.node(node);
+    const TreeNode& c = at.node(at.children(node)[size_t(a)]);
+    const int actor = n.player, opp = 1 - actor;
+    const int64_t sc_actor = n.commit[actor] - base[node][actor];
+    const int64_t sc_opp = n.commit[opp] - base[node][opp];
+    const int64_t pot = root.pot + n.commit[0] + n.commit[1], to_call = sc_opp - sc_actor;
+    api::Action x;
+    x.seat = actor == 0 ? root.oop : root.ip;
+    x.total_commit = root.c_pre + c.commit[actor];
+    x.token = to_string(c.action);  // pio_token stays empty: no Pio ids in a preflop-rooted tree (mccfr.md §7)
+    switch (c.action.kind) {
+      case gs::ActionKind::kFold:
+        x.kind = ActionKind::kFold;
+        x.street_to = sc_actor;
+        x.label = "Fold";
+        break;
+      case gs::ActionKind::kCheck:
+        x.kind = ActionKind::kCheck;
+        x.street_to = sc_actor;
+        x.label = "Check";
+        break;
+      case gs::ActionKind::kCall:
+        x.kind = ActionKind::kCall;
+        x.street_to = sc_opp;
+        x.label = "Call";
+        break;
+      default: {
+        x.kind = c.action.kind == gs::ActionKind::kBet     ? ActionKind::kBet
+                 : c.action.kind == gs::ActionKind::kRaise ? ActionKind::kRaise
+                                                           : ActionKind::kAllIn;
+        x.street_to = c.action.amount;
+        if (to_call > 0) x.pot_fraction = double(x.street_to) / double(pot + to_call);
+        else x.pot_fraction = pot > 0 ? double(x.street_to - sc_actor) / double(pot) : 0;
+        x.label = (x.kind == ActionKind::kBet     ? "Bet "
+                   : x.kind == ActionKind::kRaise ? "Raise to "
+                                                  : "All-in ") +
+                  std::to_string(x.street_to);
+        const double f = x.pot_fraction;
+        x.bucket = x.kind == ActionKind::kAllIn ? api::SizeBucket::kAllIn
+                   : f < 0.40                    ? api::SizeBucket::kSmall
+                   : f <= 0.80                   ? api::SizeBucket::kMedium
+                   : f <= 1.25                   ? api::SizeBucket::kLarge
+                                                 : api::SizeBucket::kOverbet;
+        break;
+      }
     }
-    if (nd.kind == McKind::kDecision) {
-      h.actions = nd.actions;
-      h.action_freq = action_freq(nd, ids[i], reach(ids, i, nd.actor));
-      if (i + 1 < ids.size()) h.taken = spot_.view->node(ids[i + 1]).index_in_parent;
+    return x;
+  }
+  NodeHeader header(LineEval& ev, size_t i, bool line_freq) {
+    const Walk& w = ev.w;
+    NodeHeader h;
+    h.path = path_of(w, i);
+    if (!w.is_post(i)) {
+      const McNode& nd = spot_.view->node(w.pre[i]);
+      h.kind = nd.kind == McKind::kDecision ? api::NodeKind::kDecision
+               : nd.kind == McKind::kFold   ? api::NodeKind::kTerminalFold
+               : nd.kind == McKind::kFlop   ? api::NodeKind::kChance
+                                            : api::NodeKind::kTerminalShowdown;
+      h.street = api::Street::kPreflop;
+      h.actor = nd.kind == McKind::kDecision ? nd.actor : -1;
+      h.pot = nd.pot();
+      for (size_t s = 0; s < nd.commit.size(); ++s) {
+        h.stacks.push_back(nd.behind[s]);
+        h.committed.push_back(nd.commit[s] + nd.dead[s]);
+      }
+      if (nd.kind == McKind::kDecision) h.actions = nd.actions;
+    } else {
+      const TreeNode& tn = tnode(w, i);
+      const nlhe::PostflopRoot& root = bp_->root(w.root);
+      const McNode& fr = spot_.view->node(w.pre.back());
+      h.kind = tn.kind == gs::NodeKind::kDecision ? api::NodeKind::kDecision
+               : tn.kind == gs::NodeKind::kChance ? api::NodeKind::kChance
+               : tn.kind == gs::NodeKind::kFold   ? api::NodeKind::kTerminalFold
+                                                  : api::NodeKind::kTerminalShowdown;
+      h.street = api::Street(street_index(tn.street) + 1);
+      h.actor = actor_of(w, i);
+      for (size_t b = 0; b < w.nboard[w.pj(i)]; ++b) h.board.push_back(w.board[b]);
+      h.pot = root.pot + tn.commit[0] + tn.commit[1];
+      for (size_t s = 0; s < fr.commit.size(); ++s) {
+        const int64_t post = int(s) == root.oop ? tn.commit[0] : int(s) == root.ip ? tn.commit[1] : 0;
+        h.stacks.push_back(fr.behind[s] - post);
+        h.committed.push_back(fr.commit[s] + fr.dead[s] + post);
+      }
+      if (tn.kind == gs::NodeKind::kDecision)
+        for (int a = 0; a < tn.num_children; ++a) h.actions.push_back(post_action(w.root, w.post[w.pj(i)], a));
+    }
+    if (is_decision(w, i)) {
+      h.action_freq = action_freq(ev, i, reach(ev, i, actor_of(w, i)));
+      if (i + 1 < w.size()) h.taken = taken(w, i);
     }
     if (line_freq) {
       double f = 1;
       for (size_t k = 0; k < i; ++k) {
-        const McNode& p = spot_.view->node(ids[k]);
-        f *= action_freq(p, ids[k], reach(ids, k, p.actor))[size_t(spot_.view->node(ids[k + 1]).index_in_parent)];
+        if (!is_decision(w, k)) continue;
+        f *= action_freq(ev, k, reach(ev, k, actor_of(w, k)))[size_t(taken(w, k))];
       }
       h.line_freq = f;
     }
@@ -962,23 +1531,28 @@ class PreflopBackend final : public session::SolveBackend {
   }
   const nlhe::PreflopGame& game() const { return engine_ ? engine_->game() : *value_game_; }
   ThreadPool* value_pool() { return engine_ ? &engine_->pool() : pool_.get(); }
-  const nlhe::NodeValues& values_at(const std::vector<int32_t>& ids) {
-    auto it = value_cache_.find(ids.back());
+  const nlhe::NodeValues& values_at(const Walk& w) {
+    const std::string key = path_of(w, w.size() - 1);
+    auto it = value_cache_.find(key);
     if (it != value_cache_.end()) return it->second;
-    const std::vector<double>& prof = profile();
-    nlhe::NodeValues nv = nlhe::node_values(game(), prof, ids, opts_.value_deals,
-                                            (engine_ ? opts_.trainer.seed : 1) + 104729, value_pool());
-    return value_cache_.emplace(ids.back(), std::move(nv)).first->second;
+    std::vector<int32_t> line;
+    for (size_t i = 0; i < w.size(); ++i) line.push_back(int32_t(public_id(w, i)));
+    const size_t nb = w.is_post(w.size() - 1) ? w.nboard[w.pj(w.size() - 1)] : 0;
+    nlhe::NodeValues nv = nlhe::node_values(game(), policy(), line, std::span<const Card>(w.board.data(), nb),
+                                            opts_.value_deals, (engine_ ? opts_.trainer.seed : 1) + 104729,
+                                            value_pool());
+    return value_cache_.emplace(key, std::move(nv)).first->second;
   }
 
-  void fill(const std::vector<int32_t>& ids, const NodeQuery& q, NodeView& v) {
-    const size_t last = ids.size() - 1;
-    const McNode& nd = spot_.view->node(ids[last]);
+  void fill(LineEval& le, const NodeQuery& q, NodeView& v) {
+    const Walk& w = le.w;
+    const size_t last = w.size() - 1;
     const stub::McSpot& sp = spot_.view->spot();
     const int n = sp.n;
-    v.header = header(ids, last, (q.fields & api::kLineFreq) != 0);
+    const bool post = w.is_post(last);
+    v.header = header(le, last, (q.fields & api::kLineFreq) != 0);
     for (int s = 0; s < n; ++s) v.seats.push_back({s, sp.ids[size_t(s)], sp.positions[size_t(s)]});
-    v.resolved_path = nd.path;
+    v.resolved_path = path_of(w, last);
     v.iteration = iteration();
     v.values_iteration = values_iteration_;
     v.values_stale = values_iteration_ < v.iteration;
@@ -986,33 +1560,35 @@ class PreflopBackend final : public session::SolveBackend {
     std::vector<float> rch(size_t(n) * kNumCombos);
     v.present.assign(size_t(n) * kNumCombos, 0);
     for (int s = 0; s < n; ++s) {
-      const auto r = reach(ids, last, s);
+      const auto r = reach(le, last, s);
       std::copy(r.begin(), r.end(), rch.begin() + std::ptrdiff_t(s) * kNumCombos);
       for (int c = 0; c < kNumCombos; ++c) v.present[size_t(s) * kNumCombos + size_t(c)] = r[size_t(c)] > 0;
     }
     if (q.fields & api::kReach) v.reach = rch;
-    const int A = int(nd.actions.size());
+    const int A = num_actions(w, last);
+    const int actor = actor_of(w, last);
     std::vector<float> strat;
     if (A > 0) {
-      strat.assign(size_t(A) * kNumCombos, 0.f);
-      std::vector<float> s;
-      for (int cls = 0; cls < K; ++cls) {
-        strategy(nd, ids[last], cls, s);
-        for (int c : class_combos(cls))
-          if (v.present[size_t(nd.actor) * kNumCombos + size_t(c)])
-            for (int a = 0; a < A; ++a) strat[size_t(a) * kNumCombos + size_t(c)] = s[size_t(a)];
+      strat = strat_at(le, last);
+      for (int c = 0; c < kNumCombos; ++c)
+        if (!v.present[size_t(actor) * kNumCombos + size_t(c)])
+          for (int a = 0; a < A; ++a) strat[size_t(a) * kNumCombos + size_t(c)] = 0.f;
+      if (q.fields & api::kStrategy) {
+        v.strategy = strat;
+        if (post) v.bucket = buckets_at(le, last);
       }
-      if (q.fields & api::kStrategy) v.strategy = strat;
     }
     const bool want_values = values_iteration_ > 0 && (q.fields & (api::kValues | api::kActionValues)) != 0;
     std::vector<float> ev(size_t(n) * kNumCombos, 0.f), aev;
     if (want_values) {
-      const nlhe::NodeValues& nv = values_at(ids);
+      const nlhe::NodeValues& nv = values_at(w);
+      const int C = nv.classes;
+      const auto col = [&](int c) { return C == K ? hand_class_of_combo(c) : c; };
       for (int s = 0; s < n; ++s)
         for (int c = 0; c < kNumCombos; ++c) {
           const size_t i = size_t(s) * kNumCombos + size_t(c);
           if (!v.present[i]) continue;
-          const double x = nv.ev[size_t(s * K + hand_class_of_combo(c))];
+          const double x = nv.ev[size_t(s * C + col(c))];
           ev[i] = std::isfinite(x) ? float(x) : 0.f;
         }
       if (q.fields & api::kValues) v.ev = ev;
@@ -1020,8 +1596,8 @@ class PreflopBackend final : public session::SolveBackend {
         aev.assign(size_t(A) * kNumCombos, 0.f);
         for (int a = 0; a < A; ++a)
           for (int c = 0; c < kNumCombos; ++c) {
-            if (!v.present[size_t(nd.actor) * kNumCombos + size_t(c)]) continue;
-            const double x = nv.action_ev[size_t(a * K + hand_class_of_combo(c))];
+            if (!v.present[size_t(actor) * kNumCombos + size_t(c)]) continue;
+            const double x = nv.action_ev[size_t(a * C + col(c))];
             aev[size_t(a) * kNumCombos + size_t(c)] = std::isfinite(x) ? float(x) : 0.f;
           }
         if (q.fields & api::kActionValues) v.action_ev = aev;
@@ -1038,14 +1614,14 @@ class PreflopBackend final : public session::SolveBackend {
       if (want_values) v.seat_ev.push_back(combos > 0 ? evs / combos : 0);
     }
     if (A > 0) {
-      const double tot = v.seat_combos[size_t(nd.actor)];
+      const double tot = v.seat_combos[size_t(actor)];
       for (int a = 0; a < A; ++a) {
         double cmb = 0, evsum = 0;
         for (int c = 0; c < kNumCombos; ++c) {
-          const size_t i = size_t(nd.actor) * kNumCombos + size_t(c);
-          const double w = double(rch[i]) * strat[size_t(a) * kNumCombos + size_t(c)];
-          cmb += w;
-          if (!aev.empty()) evsum += w * aev[size_t(a) * kNumCombos + size_t(c)];
+          const size_t i = size_t(actor) * kNumCombos + size_t(c);
+          const double wgt = double(rch[i]) * strat[size_t(a) * kNumCombos + size_t(c)];
+          cmb += wgt;
+          if (!aev.empty()) evsum += wgt * aev[size_t(a) * kNumCombos + size_t(c)];
         }
         v.action_combos.push_back(cmb);
         v.action_freq.push_back(tot > 0 ? cmb / tot : 0);
@@ -1127,7 +1703,14 @@ class PreflopBackend final : public session::SolveBackend {
   uint64_t profile_key_ = 0;
   bool profile_valid_ = false;
   uint32_t values_iteration_ = 0;
-  std::map<int32_t, nlhe::NodeValues> value_cache_;
+  std::map<std::string, nlhe::NodeValues> value_cache_;  // by canonical path
+  // MC10
+  std::shared_ptr<const nlhe::Blueprint> bp_;
+  std::shared_ptr<const nlhe::Bucketing> bk_;
+  std::string abs_json_;
+  std::vector<std::vector<std::array<int32_t, 2>>> street_base_;  // per template node: street-start commits
+  std::unique_ptr<FilePostflopPolicy> loaded_post_;
+  std::string missing_abs_;  // a loaded blueprint whose abstraction is not at hand: the message
   MetricVec last_metrics_;
   std::vector<double> ev_se_mbb_;  // sampled ev_seat<s>: the standard errors of the last measure() (mbb)
   std::string parent_id_;
@@ -1156,7 +1739,7 @@ api::EngineInfo nlhe_mccfr_info() {
   e.caps.preflop = true;
   e.caps.max_seats = 10;
   e.caps.save_modes = save_bit(SaveMode::kFull) | save_bit(SaveMode::kStandard) | save_bit(SaveMode::kPreflopOnly);
-  e.caps.card_abstraction = false;  // true once a blueprint has an abstracted postflop (MC10)
+  e.caps.card_abstraction = true;  // MC10: a blueprint's postflop is bucketed (instances: only with postflop)
   e.caps.sampled = true;
   e.metrics.push_back({"avg_pos_regret_mbb", "Average positive regret", "mbb/hand", true});
   e.metrics.push_back({"samples", "Traversals", "", false});
@@ -1247,7 +1830,30 @@ uint64_t preflop_open_bytes(const std::string& path) {
   // header, so bound them by the strategy section (k - 1 f32 per class per node: at most 2 x 4 bytes per
   // infoset-action of the profile, which needs 8).
   const solfile::SectionRef* s = f.info.find("strategy/preflop");
-  return s ? 4 * s->length + (uint64_t(1) << 20) : (uint64_t(1) << 20);
+  uint64_t bytes = s ? 4 * s->length + (uint64_t(1) << 20) : (uint64_t(1) << 20);
+  if (f.blueprint) {  // MC10: the postflop strategy (f32 as stored; zstd keeps it near its raw size) and the tables
+    for (const char* name : {"strategy/flop/buckets", "strategy/turn/buckets", "strategy/river/buckets"})
+      if (const solfile::SectionRef* p = f.info.find(name)) bytes += 2 * p->length;
+    std::array<uint32_t, 3> syn{};
+    if (!nlhe::Bucketing::parse_synthetic(f.abstraction_fingerprint, syn))
+      for (int n = 3; n <= 5; ++n) bytes += 2 * hand_indexer(n).total_classes();
+  }
+  return bytes;
+}
+
+bool abstraction_available(const std::string& header_json, const std::string& solution_path) {
+  const json h = json::parse(header_json, nullptr, false);
+  if (!h.is_object() || !h.contains("abstraction") || !h["abstraction"].is_object()) return true;
+  const json& ab = h["abstraction"];
+  const std::string fp = ab.value("fingerprint", ""), hint = hint_near(ab.value("file_hint", ""), solution_path);
+  std::array<uint32_t, 3> syn{};
+  if (nlhe::Bucketing::parse_synthetic(fp, syn)) return true;
+  if (!hint.empty() && std::filesystem::is_regular_file(hint)) return true;
+  try {
+    return std::filesystem::exists(cardabs::cache_path(cardabs::normalize_fingerprint(fp)));
+  } catch (const std::exception&) {
+    return false;
+  }
 }
 
 api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o) {
@@ -1261,13 +1867,18 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
   const rules::TreeCounts& c = cr.tree.counts();
   // The engine options as the build parses them (a spot document's engine.options included), so `isolver
   // check` reports what `isolver solve` would refuse.
+  Options opts;
   try {
-    (void)parse_options(o.engine_json, o.engine_id == kPushfoldExactId, c.flop_roots > 0);
+    opts = parse_options(o.engine_json, o.engine_id == kPushfoldExactId, c.flop_roots > 0);
   } catch (const std::exception& e) {
     est.status = {Code::kInvalidArgument, e.what(), "/engine/options"};
     return est;
   }
+  int64_t post_roots = 0;
+  for (int32_t id = 0; id < int32_t(cr.tree.size()); ++id)
+    if (cr.tree.node(id).kind == rules::NodeKind::kFlopRoot && cr.tree.node(id).postflop >= 0) ++post_roots;
   est.streets.push_back({api::Street::kPreflop, c.decisions, 0});
+  json post = nullptr;
   if (o.engine_id == kPushfoldExactId) {
     est.bytes = uint64_t(K) * uint64_t(c.actions) * 8 * 3;
     if (c.flop_roots > 0 || cr.tree.seats() > pushfold::kMaxExactSeats)
@@ -1277,16 +1888,55 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
     uint64_t bytes = 0;
     for (int32_t id : cr.tree.decision_nodes())
       bytes += uint64_t(K) * mccfr::infoset_stride(cr.tree.node(id).num_edges);
+    if (post_roots > 0 && abstraction_chosen(opts)) {
+      // MC10: node x bucket infosets of the postflop subtrees (preflop_scope.md §2.4), plus the bucket tables.
+      try {
+        const nlhe::Blueprint bp(cr.tree, r.normalized_json);
+        std::array<int64_t, 3> dec{}, entries{};
+        uint64_t post_bytes = 0;
+        for (int ri = 0; ri < int(bp.roots().size()); ++ri) {
+          const ActionTree& at = bp.tree_of(ri);
+          for (uint32_t i = 0; i < at.size(); ++i) {
+            const TreeNode& tn = at.node(i);
+            if (tn.kind != gs::NodeKind::kDecision) continue;
+            const int slot = street_index(tn.street);
+            ++dec[size_t(slot)];
+            entries[size_t(slot)] += int64_t(opts.buckets[size_t(slot)]) * tn.num_children;
+            post_bytes += uint64_t(opts.buckets[size_t(slot)]) * mccfr::infoset_stride(tn.num_children);
+          }
+        }
+        const api::Street streets[3] = {api::Street::kFlop, api::Street::kTurn, api::Street::kRiver};
+        for (int slot = 0; slot < 3; ++slot) est.streets.push_back({streets[slot], dec[size_t(slot)], 0});
+        bytes += post_bytes;
+        std::array<uint32_t, 3> syn{};
+        if (!nlhe::Bucketing::parse_synthetic(opts.abs_fingerprint, syn))  // the gs.abs/1 tables: u16 per class
+          for (int n = 3; n <= 5; ++n) bytes += 2 * hand_indexer(n).total_classes();
+        post = {{"roots", bp.counts().roots},
+                {"templates", bp.counts().templates},
+                {"nodes", bp.counts().nodes},
+                {"decisions", {dec[0], dec[1], dec[2]}},
+                {"actions", {bp.counts().actions[0], bp.counts().actions[1], bp.counts().actions[2]}},
+                {"buckets", {opts.buckets[0], opts.buckets[1], opts.buckets[2]}},
+                {"infoset_actions", {entries[0], entries[1], entries[2]}},
+                {"store_bytes", post_bytes}};
+      } catch (const std::exception& e) {
+        est.status = {Code::kInvalidArgument, e.what(), "/tree/postflop"};
+        return est;
+      }
+    }
     est.bytes = bytes;
-    if (c.flop_roots > 0)
-      est.warnings.push_back(std::to_string(c.flop_roots) +
-                             " flop roots are equity leaves (the pot is shown down on the dealt board) until the "
-                             "postflop engine (MC10)");
+    if (c.flop_roots > post_roots || (post_roots > 0 && !abstraction_chosen(opts)))
+      est.warnings.push_back(std::to_string(abstraction_chosen(opts) ? c.flop_roots - post_roots : c.flop_roots) +
+                             " flop roots are equity leaves (the pot is shown down on the dealt board)" +
+                             (post_roots > 0 && !abstraction_chosen(opts)
+                                  ? std::string(": no card abstraction chosen (engine option abstraction.fingerprint)")
+                                  : std::string(": no tree.postflop entry matches them")));
   }
   est.bytes_available = platform::available_memory_bytes();
   est.fits_ram = est.bytes < uint64_t(0.7 * double(est.bytes_available));
   json d = {{"seats", cr.tree.seats()}, {"decisions", c.decisions}, {"actions", c.actions},
             {"flop_roots", c.flop_roots}, {"allin_terminals", c.allin_terminals}, {"fold_terminals", c.fold_terminals}};
+  if (!post.is_null()) d["postflop"] = post;
   est.details_json = d.dump();
   return est;
 }

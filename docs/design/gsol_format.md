@@ -324,7 +324,15 @@ and loaded solutions); the JobCore worker save hook followed by `solution_open`;
 ## 8. gs.sol/2: blueprints and preflop solutions (MC0 addendum, contract; MC6 implements)
 
 Status: **contract, MC0 (2026-12-07); the `hu_postflop` game is implemented (MC0b), `nlhe_preflop` by MC6
-(writer and reader in `src/mccfr_engine/preflop_solution.*`; `nlhe_blueprint` comes with MC10).** MC6
+(writer and reader in `src/mccfr_engine/preflop_solution.*`), `nlhe_blueprint` by MC10 (same files; mc10.md
+§4).** MC10 implementation notes: `strategy/<street>/buckets` use chunk record kind 5 (f32), bucket-major
+(`B × (k − 1)` per record); postflop tree/v2 records put the actor's seat at offset 6 (decision), 2 for a
+showdown and `0xFF` for a fold, the incoming kinds and amounts of §4.1 (ActionTree codes, street bet-to), the
+pot after the action and every seat's commitment since the hand began; the flop root's record becomes kind 1
+with one child and flags bit 1. `state/*` of a blueprint hold every decision node of the public tree in
+node-id order (169 × k preflop, B × k postflop). A `preflop_only` save of a blueprint is an `nlhe_preflop`
+file. The header's `abstraction.fingerprint` may be `"synthetic:mod:F,T,R"` (a test abstraction without a
+file). MC6
 implementation notes: `strategy/preflop` uses chunk record kind 5 (f32 strategy values) and
 `state/averages` record kind 6 (f64), `state/regrets` kind 3 as `state/<street>`; the `state` header object
 also carries every trainer option a restore checks (`traversals_per_iteration`, `epoch_iterations`,

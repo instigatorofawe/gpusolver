@@ -3,7 +3,9 @@
 // facade opens like a solution). Public facade only: navigate() from the root down the actions gives each
 // decision node's strategy per combo (the same for every combo of a hand class) and its range action
 // frequencies; flop roots and terminals end the walk (no outline: a full-depth outline is capped and would
-// descend into postflop).
+// descend into postflop). MC10: --path may name a blueprint's postflop decision (e.g. C/X/DQsJh2h); its chart
+// averages the combos of each class the actor still holds (cards on the board excluded), whose strategies
+// differ by card bucket.
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -27,7 +29,9 @@ const char* const kHelp =
     "(nlhe_mccfr, pushfold_exact) or an exact push/fold reference (.pfref).\n"
     "\n"
     "Options:\n"
-    "  --path P            only this decision node (canonical path, e.g. '-' or 'F/F/A900'); default: all\n"
+    "  --path P            only this decision node (canonical path, e.g. '-' or 'F/F/A900'; a blueprint's\n"
+    "                      postflop node such as 'C/X/DQsJh2h': the class average over the combos held);\n"
+    "                      default: all preflop decisions\n"
     "  --all-actions       charts for the fold action too (default: every action but fold)\n"
     "  --format F          text (default), csv (one row per node and action: position, path, action,\n"
     "                      range %, then the 169 classes in grid order) or json (also the seat id)\n"
@@ -133,7 +137,10 @@ int cmd_chart(int argc, char** argv, int first) {
       c.label = acts[act].label;
       c.p.assign(169, 0.0);
       std::vector<int> n(169, 0);
+      // Postflop only (a board): preflop strategies are per class, and a class outside the range still charts.
+      const bool has_present = !h.board.empty() && r.node.present.size() >= size_t(actor + 1) * 1326;
       for (int k = 0; k < 1326; ++k) {
+        if (has_present && !r.node.present[size_t(actor) * 1326 + size_t(k)]) continue;  // not held (or on the board)
         const size_t cl = size_t(cls[size_t(k)]);
         c.p[cl] += r.node.strategy[act * 1326 + size_t(k)];
         ++n[cl];

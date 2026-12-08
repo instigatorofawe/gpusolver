@@ -19,6 +19,7 @@
 #include "gpusolver/api/poker.hpp"
 #include "gpusolver/api/types.hpp"
 #include "gpusolver/cards.hpp"
+#include "gpusolver/mccfr/preflop_tree.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/tree_config.hpp"
 #include "gpusolver/tree_layout.hpp"
@@ -123,6 +124,23 @@ CheckResult check(const std::string& json_text);
 // library index and the gs.sol/2 writer of the MCCFR engines use too. Never throws for bad input.
 // `legacy` and `preflop_rooted` are set as by check(); `hu` stays empty.
 CheckResult check_preflop(const std::string& json_text);
+// MC10: the heads-up postflop spot of a blueprint's flop root (the projection of preflop_scope.md §5.6; spot_v2.md
+// §5.6): seats [OOP, IP] = the root's two live seats in seat order (postflop action order), each with the
+// effective stack behind (the smaller of the two: chips beyond it are never at risk) and `committed` = its
+// blinds, bets and antes; `start` = the flop with `board` (3 cards, e.g. "QsJh2h") and the line's pot (antes
+// and folded seats' chips included); `tree` = the matched tree.postflop entry's sizes tree as written; the
+// spot's game (bb, sb, chip unit, rake); full ranges (kFullRangeText) unless `ranges` gives the two range texts. compile() of
+// this text is the exact engine's TreeConfig for the root, which is what the blueprint's postflop subtree is
+// built from, so the two trees are the same by construction (tested node for node, mc10.md). Throws
+// std::invalid_argument when `root` is not a flop root with a postflop entry, or the spot is not normalized.
+std::string postflop_root_spot(const std::string& normalized_spot_json, const mccfr::rules::PreflopTree& tree,
+                               int32_t root, const std::string& board,
+                               const std::array<std::string, 2>* ranges = nullptr);
+// Every hand (1,326 combos), as a range text: the projection's default range.
+extern const char* const kFullRangeText;
+// The board postflop_root_spot uses when only the tree matters (its cards never change the betting tree).
+inline constexpr const char* kTemplateBoard = "AsKd2c";
+
 // check() that throws SpotError on the first error (for Build).
 struct SpotError : std::invalid_argument {
   std::string pointer;

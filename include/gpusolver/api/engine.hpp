@@ -180,6 +180,9 @@ struct SolutionProbe {
   std::string solution_id;  // from the header
   std::string save_mode;    // "standard" | "full" | "no_rivers" | "no_turns"
   bool resumable = false;   // a Full save: Job::build_from_file can continue it
+  // MC10 (gsol_format.md §8.5): false for a blueprint (game nlhe_blueprint) whose gs.abs/1 abstraction is neither
+  // at its file_hint nor in the abstraction cache: it opens, preflop browses, postflop nodes answer kUnsupported.
+  bool abstraction_available = true;
 };
 SolutionProbe probe_solution(const std::string& file) noexcept;  // reads the JSON header only, ms
 
