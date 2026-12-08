@@ -10,6 +10,7 @@
 #include "adapters.hpp"
 #include "app.hpp"
 #include "app/commands.hpp"
+#include "app/features.hpp"
 #include "app/deep_link.hpp"
 #include "app/format.hpp"
 #include "app/line_view.hpp"
@@ -574,14 +575,15 @@ void Document::command(std::string_view id) {
   if (app_.dry_run || !ws_ || closing_) return;
   app_.note_activated(*this);
   sync_window_layout();  // keep active layout in sync with programmatic resizes before view.panel.* runs
+  // Hidden until built: inert, no version status message (app commands too: ⌥⌘L with the Library off).
+  const auto c = find_shell_command(id);
+  if (c && !c->available()) return;
+  if (id.starts_with("fav.open:") && !gs::app::feature_available(gs::app::Feature::kFavorites)) return;
   if (App::is_app_command(id)) {
     app_.app_command(id, this);
     return;
   }
-  if (const auto c = find_shell_command(id)) {
-    if (!c->available()) return;  // hidden until built: inert, no version status message
-    if (!menu_state(id).enabled) return;  // a disabled item (e.g. a key while it is disabled)
-  }
+  if (c && !menu_state(id).enabled) return;  // a disabled item (e.g. a key while it is disabled)
   if (asking_ && may_ask(id) && id != "file.close") {  // a close waits for the question (request_close)
     set_status("Answer the open question first");
     return;
