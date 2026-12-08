@@ -54,6 +54,8 @@ fs::path library_folder(const fs::path& root, LibraryFolder f) {
       return root / "Ranges";
     case LibraryFolder::kSolutions:
       return root / "Solutions";
+    case LibraryFolder::kPreflopOrders:
+      return root / "PreflopOrders";
   }
   return root;
 }

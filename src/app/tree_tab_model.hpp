@@ -187,6 +187,10 @@ class TreeTabModel {
   // OK (apply): the range goes into the document (one undo step); a result the range field refuses ("empty
   // range") keeps the sheet open, returns false and sets `error` / sheet_error(). Cancel: dropped.
   bool close_sheet(bool apply, std::string* error = nullptr);
+  // U6: saves the editor's active preflop hand order to <library_root>/PreflopOrders/<name>.txt.
+  std::optional<std::filesystem::path> save_hand_order(const std::filesystem::path& library_root,
+                                                       const std::string& name, std::string* error = nullptr,
+                                                       bool replace = false, bool* exists = nullptr);
   // Why the last OK was refused, while the sheet still shows that range ("" once it is edited again).
   std::string sheet_error() const;
   void touch() { ++revision_; }  // the shell changed the sheet directly (painting)
@@ -237,6 +241,7 @@ class TreeTabModel {
   std::unique_ptr<RangeSheet> sheet_;
   std::string sheet_error_;
   std::vector<float> sheet_error_weights_;
+  std::vector<float> sheet_error_other_weights_;
 };
 
 }  // namespace gs::app

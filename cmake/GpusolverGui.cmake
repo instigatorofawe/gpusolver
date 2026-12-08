@@ -67,7 +67,7 @@ add_library(gpusolver_app STATIC
   src/app/settings.cpp
   src/app/solution_loader.cpp
   src/app/spot_document.cpp
-  src/app/range_sheet.cpp src/app/spot_estimate.cpp src/app/spot_setup.cpp src/app/spot_templates.cpp src/app/tree_tab_model.cpp  # S2 U3 (Tab 1)
+  src/app/range_sheet.cpp src/app/range_import.cpp src/app/hand_orders.cpp src/app/spot_estimate.cpp src/app/spot_setup.cpp src/app/spot_templates.cpp src/app/tree_tab_model.cpp  # S2 U3 + U6 (Tab 1 & Range Editor)
   src/app/ui_state.cpp
   src/app/view_state.cpp
   src/app/views.cpp  # S2 U4b: browser content views
@@ -101,7 +101,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_workspace.cpp
     tests/app/test_app_card_nav.cpp tests/app/test_app_browser_nav.cpp tests/app/test_app_solution_sheet.cpp  # S2 U4a
     tests/app/test_app_app_model.cpp
-    tests/app/test_app_tree_setup.cpp tests/app/test_app_tree_tab.cpp  # S2 U3
+    tests/app/test_app_tree_setup.cpp tests/app/test_app_tree_tab.cpp tests/app/test_app_range_u6.cpp  # S2 U3 + U6
     tests/app/test_app_views.cpp  # S2 U4b
     tests/app/test_app_errors.cpp  # S3a error paths
     tests/app/test_app_filter_set.cpp tests/app/test_app_range_explorer.cpp  # U7

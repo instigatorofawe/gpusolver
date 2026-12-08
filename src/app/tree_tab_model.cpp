@@ -993,8 +993,11 @@ bool TreeTabModel::open_sheet(int seat) {
   end_edit();
   seat &= 1;
   active_seat_ = seat;
+  const int other = 1 - seat;
   const Field& f = field(seat == 0 ? "range.oop" : "range.ip");
-  sheet_ = std::make_unique<RangeSheet>(seat, "Range: " + setup_->seat_label(seat), f.value, setup_->board_mask());
+  const Field& of = field(other == 0 ? "range.oop" : "range.ip");
+  sheet_ = std::make_unique<RangeSheet>(seat, "Range: " + setup_->seat_label(seat), f.value, setup_->board_mask(),
+                                        of.value, setup_->seat_label(other));
   sheet_error_.clear();
   ++revision_;
   return true;
@@ -1007,23 +1010,73 @@ bool TreeTabModel::close_sheet(bool apply, std::string* error) {
     // OK with a range the field would refuse (Clear, or every live combo erased: "empty range") keeps the
     // sheet open with the reason; its edits are not lost.
     const int seat = sheet_->seat();
+    const int other = 1 - seat;
     const FieldCheck c = setup_->check(seat == 0 ? "range.oop" : "range.ip", sheet_->result());
     if (c.state == FieldState::kError) {
       sheet_error_ = c.message;
       sheet_error_weights_ = sheet_->weights();
+      sheet_error_other_weights_ = sheet_->other_weights();
       if (error) *error = c.message;
       return false;
+    }
+    if (sheet_->other_changed()) {
+      const FieldCheck oc = setup_->check(other == 0 ? "range.oop" : "range.ip", sheet_->other_result());
+      if (oc.state == FieldState::kError) {
+        sheet_error_ = setup_->seat_label(other) + ": " + oc.message;
+        sheet_error_weights_ = sheet_->weights();
+        sheet_error_other_weights_ = sheet_->other_weights();
+        if (error) *error = sheet_error_;
+        return false;
+      }
     }
   }
   std::unique_ptr<RangeSheet> s = std::move(sheet_);
   sheet_error_.clear();
   if (!apply || !s->changed()) return false;
   const int seat = s->seat();
+  const int other = 1 - seat;
+  if (s->other_changed()) {
+    return set_values("Edit & Swap Ranges", {{seat == 0 ? "range.oop" : "range.ip", s->result()},
+                                             {other == 0 ? "range.oop" : "range.ip", s->other_result()}});
+  }
   return set_range(seat, s->result(), std::string("Edit ") + (seat == 0 ? "OOP" : "IP") + " Range");
 }
 
+std::optional<std::filesystem::path> TreeTabModel::save_hand_order(const std::filesystem::path& library_root,
+                                                                   const std::string& name, std::string* error,
+                                                                   bool replace, bool* exists) {
+  if (exists) *exists = false;
+  if (!sheet_) return std::nullopt;
+  std::string n = name;
+  while (!n.empty() && std::isspace(static_cast<unsigned char>(n.back()))) n.pop_back();
+  if (n.ends_with(".txt")) n.resize(n.size() - 4);
+  if (n.empty()) {
+    if (error) *error = "the preflop order needs a name";
+    return std::nullopt;
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(library_folder(library_root, LibraryFolder::kPreflopOrders), ec);
+  if (ec) {
+    if (error) *error = "cannot create PreflopOrders folder: " + ec.message();
+    return std::nullopt;
+  }
+  if (!replace) {
+    const auto target = hand_order_file_path(library_root, n, error);
+    if (!target) return std::nullopt;
+    if (std::filesystem::exists(*target, ec)) {
+      if (exists) *exists = true;
+      if (error) *error = "“" + target->stem().string() + "” exists already";
+      return std::nullopt;
+    }
+  }
+  return save_hand_order_file(library_root, n, sheet_->hand_order(), error);
+}
+
 std::string TreeTabModel::sheet_error() const {
-  return sheet_ && !sheet_error_.empty() && sheet_->weights() == sheet_error_weights_ ? sheet_error_ : std::string();
+  return sheet_ && !sheet_error_.empty() && sheet_->weights() == sheet_error_weights_ &&
+                 sheet_->other_weights() == sheet_error_other_weights_
+             ? sheet_error_
+             : std::string();
 }
 
 }  // namespace gs::app

@@ -40,10 +40,17 @@ TEST(app_commands_text_and_parts) {
 TEST(app_features_switch) {
   CHECK(feature_available(Feature::kAlways));
   CHECK(feature_available(Feature::kNodeLocking));  // U11 shipped
+  for (const Feature f : {Feature::kRangePresets, Feature::kRangeArithmetic, Feature::kRangeSuits,
+                          Feature::kRangeHandOrders, Feature::kRangeSwap}) {
+    CHECK(feature_available(f));  // U6 shipped
+  }
   for (const auto& sp : feature_specs()) {
     CHECK(!sp.id.empty() && !sp.owner.empty());
-    if (sp.feature != Feature::kAlways && sp.feature != Feature::kNodeLocking)
-      CHECK(!feature_available(sp.feature));
+    const bool shipped = sp.feature == Feature::kAlways || sp.feature == Feature::kNodeLocking ||
+                         sp.feature == Feature::kRangePresets || sp.feature == Feature::kRangeArithmetic ||
+                         sp.feature == Feature::kRangeSuits || sp.feature == Feature::kRangeHandOrders ||
+                         sp.feature == Feature::kRangeSwap;
+    if (!shipped) CHECK(!feature_available(sp.feature));
   }
   {
     ScopedFeatureOverride ov(Feature::kTreeEditor, true);

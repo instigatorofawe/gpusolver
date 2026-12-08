@@ -73,11 +73,11 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     {Feature::kLibraryWindow, "u5.library", "U5", false},
 
     // U6: Full range editor
-    {Feature::kRangePresets, "u6.range_presets", "U6", false},
-    {Feature::kRangeArithmetic, "u6.range_arithmetic", "U6", false},
-    {Feature::kRangeSuits, "u6.range_suits", "U6", false},
-    {Feature::kRangeHandOrders, "u6.range_hand_orders", "U6", false},
-    {Feature::kRangeSwap, "u6.range_swap", "U6", false},
+    {Feature::kRangePresets, "u6.range_presets", "U6", true},
+    {Feature::kRangeArithmetic, "u6.range_arithmetic", "U6", true},
+    {Feature::kRangeSuits, "u6.range_suits", "U6", true},
+    {Feature::kRangeHandOrders, "u6.range_hand_orders", "U6", true},
+    {Feature::kRangeSwap, "u6.range_swap", "U6", true},
 
     // U8: Double grid and adaptive layout
     {Feature::kDoubleGrid, "u8.double_grid", "U8", false},
