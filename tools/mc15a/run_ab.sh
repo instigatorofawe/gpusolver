@@ -61,6 +61,8 @@ for s in $spots; do
       run S3 pcs_8x8 --method pcs --turn-cards 8 --river-cards 8 --seed 1 --seconds 600
       run S3 pcs_16x16 --method pcs --turn-cards 16 --river-cards 16 --seed 1 --seconds 600
       run S3 pcs_8x8_lin --method pcs --turn-cards 8 --river-cards 8 --seed 1 --seconds 600 --dcfr 1,1,1,0
+      # Fix round (mc15a.md §10): sampling the top chance level only (turns), every river below.
+      run S3 pcs_16x48 --method pcs --turn-cards 16 --seed 1 --seconds 600
       run S3 es --method es --seed 1 --seconds 900
       run S3 es_e24 --method es --seed 1 --seconds 900 --epoch 16777216
       ;;
