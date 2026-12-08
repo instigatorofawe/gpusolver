@@ -901,30 +901,45 @@ void CpuEngine::pcs_offload_plan() {
 void CpuEngine::pcs_settle_zero_factors() {
   // An instance trained before and not in this iteration owes the factors of [stamp, iteration]; a zero alpha
   // or beta among them clears the positive or negative regrets, which the strategy (regret matching) of its
-  // next draw must see. pcs_factors gives that product (df = this iteration's factors).
+  // next draw must see. pcs_factors gives that product (df = this iteration's factors). Each instance's rows
+  // and stamp are its own, so the work runs over the pool in chunks of boards (elementwise: the same bits for
+  // any thread count).
   const size_t n_nodes = tree->size();
-  for (uint32_t n = 0; n < n_nodes; ++n) {
+  auto settle = [&](uint32_t n, int b, const DiscountFactors& d) {
     const TreeNode& N = tree->node(n);
-    if (N.kind != NodeKind::kDecision) continue;
-    const int p = N.player, k = N.num_children, nt = nh[p];
-    const size_t st = size_t(layout.strategy_stride(p));
-    for (int b = 0; b < layout.num_boards(N.street); ++b) {
-      const uint32_t last = pcs.stamp[pcs.stamp_base[n] + size_t(b)];
-      if (last == 0 || last == iteration + 1) continue;
-      const DiscountFactors d = pcs_factors(n, b);
-      float* r = reg(n, b);
-      float* c = cum(n, b);
-      for (int a = 0; a < k; ++a)
-        for (int i = 0; i < nt; ++i) {
-          float& rv = r[size_t(a) * st + size_t(i)];
-          rv = std::signbit(rv) ? rv * d.beta : rv * d.alpha;
-          float& cv = c[size_t(a) * st + size_t(i)];
-          cv = d.gamma != 0.f ? cv * d.gamma : 0.f;
-        }
-    }
+    const int k = N.num_children, nt = nh[N.player];
+    const size_t st = size_t(layout.strategy_stride(N.player));
+    float* r = reg(n, b);
+    float* c = cum(n, b);
+    for (int a = 0; a < k; ++a)
+      for (int i = 0; i < nt; ++i) {
+        float& rv = r[size_t(a) * st + size_t(i)];
+        rv = std::signbit(rv) ? rv * d.beta : rv * d.alpha;
+        float& cv = c[size_t(a) * st + size_t(i)];
+        cv = d.gamma != 0.f ? cv * d.gamma : 0.f;
+      }
+  };
+  constexpr int kChunk = 64;  // boards per work item
+  struct Work {
+    uint32_t node;
+    int b0, b1;
+  };
+  std::vector<Work> work;
+  for (uint32_t n = 0; n < n_nodes; ++n) {
+    if (tree->node(n).kind != NodeKind::kDecision) continue;
+    const int nb = layout.num_boards(tree->node(n).street);
+    for (int b0 = 0; b0 < nb; b0 += kChunk) work.push_back({n, b0, std::min(nb, b0 + kChunk)});
   }
+  pool->parallel_for(0, work.size(), 1, [&](size_t w, int) {
+    const Work& x = work[w];
+    for (int b = x.b0; b < x.b1; ++b) {
+      const uint32_t last = pcs.stamp[pcs.stamp_base[x.node] + size_t(b)];
+      if (last == 0 || last == iteration + 1) continue;
+      settle(x.node, b, pcs_factors(x.node, b));
+    }
+  });
   // The hybrid's device boards (MC15b): one stamp per board (pcs.stamp of their river instances stays 0, so
-  // the loop above skips them); their rows are written on the host, between the offload's host_write_begin
+  // the pass above skips them); their rows are written on the host, between the offload's host_write_begin
   // (a resident device copies its shards back) and host_write_end (and forward again).
   if (!offload || pcs.board_stamp.empty()) return;
   std::vector<std::pair<int, DiscountFactors>> owed;
@@ -933,24 +948,16 @@ void CpuEngine::pcs_settle_zero_factors() {
     if (last != 0 && last != iteration + 1) owed.push_back({rb, pcs_catch_up(pcs.board_stamp[size_t(rb)])});
   }
   if (owed.empty()) return;
+  std::vector<uint32_t> river_nodes;
+  for (uint32_t n = 0; n < n_nodes; ++n)
+    if (tree->node(n).kind == NodeKind::kDecision && tree->node(n).street == Street::kRiver)
+      river_nodes.push_back(n);
   offload->host_write_begin();
-  for (uint32_t n = 0; n < n_nodes; ++n) {
-    const TreeNode& N = tree->node(n);
-    if (N.kind != NodeKind::kDecision || N.street != Street::kRiver) continue;
-    const int k = N.num_children, nt = nh[N.player];
-    const size_t st = size_t(layout.strategy_stride(N.player));
-    for (const auto& [b, d] : owed) {
-      float* r = reg(n, b);
-      float* c = cum(n, b);
-      for (int a = 0; a < k; ++a)
-        for (int i = 0; i < nt; ++i) {
-          float& rv = r[size_t(a) * st + size_t(i)];
-          rv = std::signbit(rv) ? rv * d.beta : rv * d.alpha;
-          float& cv = c[size_t(a) * st + size_t(i)];
-          cv = d.gamma != 0.f ? cv * d.gamma : 0.f;
-        }
-    }
-  }
+  const size_t m = owed.size();
+  pool->parallel_for(0, river_nodes.size() * m, pool->auto_grain(river_nodes.size() * m), [&](size_t i, int) {
+    const auto& [b, d] = owed[i % m];
+    settle(river_nodes[i / m], b, d);
+  });
   if (!locks.empty())
     for (int p = 0; p < 2; ++p) locks.write(arena, p);  // locked rows stay at the lock
   offload->host_write_end();
@@ -978,7 +985,22 @@ void CpuEngine::pcs_advance(uint32_t t) {
 void CpuEngine::pcs_rewind() {
   if (!pcs.on) return;
   std::fill(pcs.stamp.begin(), pcs.stamp.end(), iteration);
-  std::fill(pcs.board_stamp.begin(), pcs.board_stamp.end(), iteration);
+  if (pcs.board_stamp.empty()) return;
+  // The hybrid (MC15b): each instance keeps exactly one stamp, as in a solve that never rewound. A device
+  // board's river instances use its board_stamp (their pcs.stamp entries stay 0); a CPU board's river
+  // instances use pcs.stamp (its board_stamp stays 0). Otherwise pcs_settle_zero_factors would settle the CPU
+  // boards in its device-board pass (a stamp no draw updates) and the device boards in its instance pass too.
+  const int nr = layout.num_boards(Street::kRiver);
+  std::fill(pcs.board_stamp.begin(), pcs.board_stamp.end(), 0u);
+  for (int rb = 0; rb < nr; ++rb)
+    if (rb < oplan.gpu_end[size_t(layout.parent_board(Street::kRiver, rb))])
+      pcs.board_stamp[size_t(rb)] = iteration;
+  for (uint32_t n = 0; n < uint32_t(tree->size()); ++n) {
+    const TreeNode& N = tree->node(n);
+    if (N.kind != NodeKind::kDecision || N.street != Street::kRiver) continue;
+    for (int rb = 0; rb < nr; ++rb)
+      if (pcs.board_stamp[size_t(rb)] != 0) pcs.stamp[pcs.stamp_base[n] + size_t(rb)] = 0;
+  }
 }
 
 void CpuEngine::enable_offload(RiverOffload* off, double fraction, int parts) {

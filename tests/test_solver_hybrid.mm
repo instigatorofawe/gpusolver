@@ -105,6 +105,8 @@ TEST(solver_hybrid_pcs_every_outcome_equals_full_width) {
 TEST(solver_hybrid_pcs_matches_cpu_pcs) { pcs_matches_cpu_pcs<HybridSolver>(); }
 TEST(solver_hybrid_pcs_deterministic) { pcs_deterministic<HybridSolver>(); }
 TEST(solver_hybrid_pcs_converges) { pcs_converges<HybridSolver>(); }
+TEST(solver_hybrid_pcs_set_iterations_one) { pcs_set_iterations_one<HybridSolver>(); }
+TEST(solver_hybrid_pcs_catch_up_matches_cpu_pcs) { pcs_catch_up_matches_cpu<HybridSolver>(); }
 
 TEST(solver_hybrid_matches_pfs_S1_river) { matches_pfs<HybridSolver>("S1", 4000, false); }
 

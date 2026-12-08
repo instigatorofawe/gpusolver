@@ -133,3 +133,10 @@ TEST(hybrid_host_pcs_advance_iterations_is_cpu_bitwise) {
   CHECK(same);
   CHECK(!same_strategy_arrays(cpu, cpu.arena(), rewound.arena()));
 }
+
+TEST(hybrid_host_pcs_set_iterations_one_settles_once) {
+  pcs_set_iterations_one<HostHybrid<HostDevice>>();
+  pcs_set_iterations_one<HostHybrid<ResidentHostDevice>>();
+}
+
+TEST(hybrid_host_pcs_catch_up_matches_cpu_pcs) { pcs_catch_up_matches_cpu<HostHybrid<ResidentHostDevice>>(); }
