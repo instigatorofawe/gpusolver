@@ -12,7 +12,7 @@
 #include "gpusolver/hand_indexer.hpp"
 #include "gpusolver/thread_pool.hpp"
 
-namespace gs::abs {
+namespace gs::cardabs {
 
 namespace {
 
@@ -321,4 +321,4 @@ Abstraction build_abstraction(const BuildConfig& cfg, ThreadPool* pool, const Bu
   return a;
 }
 
-}  // namespace gs::abs
+}  // namespace gs::cardabs

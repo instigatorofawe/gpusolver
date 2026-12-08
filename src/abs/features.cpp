@@ -13,7 +13,7 @@
 #include "gpusolver/hand_eval.hpp"
 #include "gpusolver/thread_pool.hpp"
 
-namespace gs::abs {
+namespace gs::cardabs {
 
 namespace {
 
@@ -415,4 +415,4 @@ HistFeatures flop_features(const HistFeatures& turn_f, ThreadPool* pool, const L
   return hf;
 }
 
-}  // namespace gs::abs
+}  // namespace gs::cardabs

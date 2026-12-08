@@ -10,7 +10,7 @@
 
 #include "gpusolver/thread_pool.hpp"
 
-namespace gs::abs {
+namespace gs::cardabs {
 
 namespace {
 
@@ -512,4 +512,4 @@ KMeansResult kmeans(std::span<const uint16_t> points, uint32_t dim, std::span<co
   return run_dim<48>(points, weights, cfg, pool, log);
 }
 
-}  // namespace gs::abs
+}  // namespace gs::cardabs

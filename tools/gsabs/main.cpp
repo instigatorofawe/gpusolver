@@ -40,7 +40,7 @@
 #include "gpusolver/thread_pool.hpp"
 
 using namespace gs;
-using namespace gs::abs;
+using namespace gs::cardabs;
 using json = nlohmann::json;
 namespace fs = std::filesystem;
 

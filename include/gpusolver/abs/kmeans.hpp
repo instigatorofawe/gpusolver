@@ -42,7 +42,7 @@ namespace gs {
 class ThreadPool;
 }
 
-namespace gs::abs {
+namespace gs::cardabs {
 
 enum class Metric : uint8_t { kEmdL1 = 0, kL2 = 1 };
 const char* metric_name(Metric m);  // "emd_l1" | "l2"
@@ -97,4 +97,4 @@ uint64_t counter_random(uint64_t seed, uint64_t stream, uint64_t counter);
 
 std::string u128_string(unsigned __int128 v);
 
-}  // namespace gs::abs
+}  // namespace gs::cardabs

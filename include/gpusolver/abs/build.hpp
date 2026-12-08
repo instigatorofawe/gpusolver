@@ -19,7 +19,7 @@ namespace gs {
 class ThreadPool;
 }
 
-namespace gs::abs {
+namespace gs::cardabs {
 
 struct BuildConfig {
   std::string preset = "custom";
@@ -60,4 +60,4 @@ Abstraction build_abstraction(const BuildConfig& cfg, ThreadPool* pool, const Bu
 // Peak resident set size of this process so far (getrusage), bytes.
 uint64_t peak_rss_bytes();
 
-}  // namespace gs::abs
+}  // namespace gs::cardabs

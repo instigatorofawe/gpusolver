@@ -22,7 +22,7 @@
 static_assert(std::endian::native == std::endian::little,
               "gs.abs/1 is written in host order: little-endian only");
 
-namespace gs::abs {
+namespace gs::cardabs {
 
 namespace {
 
@@ -491,4 +491,4 @@ CanonicalFlop canonical_flop(std::span<const Card> flop3) {
   return {uint16_t(r.index), r.suit_perm};
 }
 
-}  // namespace gs::abs
+}  // namespace gs::cardabs

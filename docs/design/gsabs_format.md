@@ -1,7 +1,7 @@
 # gs.abs/1: the card-abstraction file
 
 Status: **MC9, 2026-12-07** (docs/design/mc9.md; preflop_scope.md §5.2, §5.4). Writer and reader:
-`gs::abs::Abstraction` (`include/gpusolver/abs/abstraction.hpp`, `src/abs/abstraction.cpp`); generator: `gsabs
+`gs::cardabs::Abstraction` (`include/gpusolver/abs/abstraction.hpp`, `src/abs/abstraction.cpp`); generator: `gsabs
 build` (tools/gsabs). Extension `.gsabs`. A blueprint names the abstraction it was trained on by its
 fingerprint (mccfr.md §6 option `abstraction`, gsol_format.md §8 header `abstraction`); a changed abstraction
 is a different fingerprint, so a blueprint never silently pairs with other tables.

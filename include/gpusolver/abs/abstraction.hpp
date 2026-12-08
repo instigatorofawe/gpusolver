@@ -34,7 +34,7 @@
 
 #include "gpusolver/cards.hpp"
 
-namespace gs::abs {
+namespace gs::cardabs {
 
 enum class Street : uint8_t { kFlop = 1, kTurn = 2, kRiver = 3 };  // C1 numbering
 inline constexpr std::array<Street, 3> kStreets = {Street::kFlop, Street::kTurn, Street::kRiver};
@@ -162,4 +162,4 @@ CanonicalFlop canonical_flop(std::span<const Card> flop3);
 
 std::string sha256_hex(const void* data, size_t size);
 
-}  // namespace gs::abs
+}  // namespace gs::cardabs

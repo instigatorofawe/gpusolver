@@ -344,7 +344,7 @@ chunk tables with the CRC-32 flag). Header keys (§3's, with these changes):
 | `spot`, `spot_key` | the normalized gs.spot/2 and its version-3 key `3:<hex>` (spot_v2.md §7) |
 | `save_mode` | `full`, `standard`, `preflop_only` |
 | `rules_fingerprint` | `"sha256:<hex>"` of the canonical JSON of the normalized `spot.tree` (the bet abstraction) |
-| `abstraction` | blueprints: `{"id", "fingerprint": "sha256:<hex>", "file_hint"}` of the gs.abs/1 file (preflop_scope.md §5.4; format: gsabs_format.md, MC9); a reader needs it only to expand bucket strategies to combos (`gs::abs::Abstraction::bucket`, `board_buckets`) |
+| `abstraction` | blueprints: `{"id", "fingerprint": "sha256:<hex>", "file_hint"}` of the gs.abs/1 file (preflop_scope.md §5.4; format: gsabs_format.md, MC9); a reader needs it only to expand bucket strategies to combos (`gs::cardabs::Abstraction::bucket`, `board_buckets`) |
 | `provenance` | §3's plus `sampler` (`es`), `mode` (`hogwild` / `deterministic`), `seed`, `threads`, `batch`, `traversals_per_iteration`, `terminal_model`, the equity-table hashes, and `metrics` in explicit units (`avg_pos_regret_mbb`, `samples`, `ev_seat<s>` in mbb/hand; never `exploitability_pct`) |
 | `tree` | `{"fingerprint": "fnv1a64:<hex>" over the tree/v2 bytes, "nodes", "section": "tree/v2"}` |
 | `layout` | `{"classes": 169, "quant": "f32" or "u16", "buckets": {"flop": B, "turn": B, "river": B}}` |

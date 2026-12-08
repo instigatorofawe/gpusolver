@@ -33,7 +33,7 @@ namespace gs {
 class ThreadPool;
 }
 
-namespace gs::abs {
+namespace gs::cardabs {
 
 inline constexpr int kHistBins = 48;
 inline constexpr uint32_t kHs2Max = 1980;  // 2 x 990
@@ -167,4 +167,4 @@ struct HistFeatures {
 HistFeatures turn_features(const std::vector<uint16_t>& river_hs2, ThreadPool* pool, const Log& log = {});
 HistFeatures flop_features(const HistFeatures& turn, ThreadPool* pool, const Log& log = {});
 
-}  // namespace gs::abs
+}  // namespace gs::cardabs

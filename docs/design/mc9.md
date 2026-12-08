@@ -12,7 +12,7 @@ settings, 5.6 precondition), §2.4 (sizes), §6 (V0, the §5.6 precondition); mc
 | Features per street over canonical hands | river OCHS-8, turn and flop 48-bin hand-strength histograms (as CDFs), exactly the §5.2 table; integers only (§2) | `include/gpusolver/abs/features.hpp`, `src/abs/features.cpp` |
 | Canonical hands and boards | the MC2 Waugh indexers: [2,3] / [2,4] / [2,5] for hands, {5} for the river board pass; every class reached exactly once per orbit (self-check) | same |
 | Clustering into the plan's bucket counts | deterministic weighted k-means: k-means++ (seeded), Lloyd with Hamerly bounds, EMD (L1 between CDFs) for flop / turn, L2 for the river; presets `bringup` (200 per street), `default` (1,000), `b500` / `b2000` / `b5000` (the §5.2 ladder) (§3) | `include/gpusolver/abs/kmeans.hpp`, `src/abs/kmeans.cpp`, `include/gpusolver/abs/build.hpp`, `src/abs/build.cpp` |
-| Lookup tables and a clean API for MC10 | `gs::abs::Abstraction`: `bucket(hole, board)`, `street_buckets(hole, board5)`, `bucket_of_index`, `board_buckets(board, out[1326])`, `mean_equity`; const and thread-safe after loading (§4) | `include/gpusolver/abs/abstraction.hpp`, `src/abs/abstraction.cpp` |
+| Lookup tables and a clean API for MC10 | `gs::cardabs::Abstraction`: `bucket(hole, board)`, `street_buckets(hole, board5)`, `bucket_of_index`, `board_buckets(board, out[1326])`, `mean_equity`; const and thread-safe after loading (§4) | `include/gpusolver/abs/abstraction.hpp`, `src/abs/abstraction.cpp` |
 | Content-addressed gs.abs/1 | gs.sol framing, canonical JSON header, zstd-chunked u16 tables, centroids, per-bucket stats, the OCHS clusters; fingerprint = sha256 of the identity (indexer, class and bucket counts, table sha256s), independent of seed, threads, machine and provenance | docs/design/gsabs_format.md, `src/abs/abstraction.cpp` |
 | Deterministic, hashed outputs | integer features, integer distances and sums, counter-based random numbers: the bring-up abstraction is bitwise identical with 2 and 4 threads (§6.2), and expected identical on x86-64 (pending, §6.4) | §3 |
 | Flop canonicalization (1,755) | `canonical_flops()` (representatives, orbit sizes summing to 22,100), `canonical_flop(flop)` (id and suit permutation) through the same indexer (`flop_indexer()`); exhaustively tested | `abstraction.hpp` |
@@ -58,7 +58,7 @@ How they are computed (`src/abs/features.cpp`):
 
 ## 3. Clustering
 
-`gs::abs::kmeans` (kmeans.hpp has the full contract):
+`gs::cardabs::kmeans` (kmeans.hpp has the full contract):
 
 * **Integers only.** Points and centres are u16; distances are exact integers (L1, or squared L2); centre
   sums are u64, k-means++ sampling weights u128; a centre is the weighted mean rounded half up. Integer sums
@@ -88,14 +88,15 @@ For MC10's traversal:
 
 ```cpp
 #include "gpusolver/abs/abstraction.hpp"
-const gs::abs::Abstraction abs = gs::abs::Abstraction::read_file(path);   // 1.1-2.3 s with every sha256 check
-abs.fingerprint();                                   // "sha256:<hex>" -> gs.sol/2 header `abstraction`
-abs.num_buckets(gs::abs::Street::kRiver);            // B per street (layout of the bucket sections)
-std::array<uint16_t, 3> b = abs.street_buckets(hole, board5);   // flop, turn, river of one dealt board
-uint16_t r = abs.bucket(hole, board);                // 3-5 board cards
-uint16_t x = abs.bucket_of_index(street, index);     // when the hand index is already known
-abs.board_buckets(board, out1326);                   // per combo, kNoBucket on board cards (bridge, browser)
-abs.mean_equity(street, bucket);                     // display (ComboDetail's "≈ abstracted" bucket line)
+namespace ca = gs::cardabs;
+const ca::Abstraction ab = ca::Abstraction::load(fingerprint);   // 1.1-2.3 s with every sha256 check
+ab.fingerprint();                                  // "sha256:<hex>" -> gs.sol/2 header `abstraction`
+ab.num_buckets(ca::Street::kRiver);                // B per street (layout of the bucket sections)
+std::array<uint16_t, 3> b = ab.street_buckets(hole, board5);   // flop, turn, river of one dealt board
+uint16_t r = ab.bucket(hole, board);               // 3-5 board cards
+uint16_t x = ab.bucket_of_index(street, index);    // when the hand index is already known
+ab.board_buckets(board, out1326);                  // per combo, kNoBucket on board cards (bridge, browser)
+ab.mean_equity(street, bucket);                    // display (ComboDetail's "≈ abstracted" bucket line)
 ```
 
 Everything is const after loading and safe to share between threads. Cost per lookup: one hand index (about
@@ -238,9 +239,11 @@ gsabs golden <default file> --out tests/fixtures/abs/default.golden
 * **New files only otherwise:** `cmake/GsAbs.cmake`, `include/gpusolver/abs/`, `src/abs/`, `tools/gsabs/`,
   `tests/abs/`, `tests/fixtures/abs/bringup.golden`, docs/design/{mc9,gsabs_format}.md. No MC6 / MC7 file
   (backend, registry, CLI `isolver`, GUI) is touched.
-* **Names** in namespace `gs::abs` (`Street` is `gs::abs::Street`, C1 numbering 1-3: distinct from the HU
-  engine's `gs::Street`; write it qualified where both are visible).
-* **For MC10:** link `gs_abs`; options `buckets` must equal `abs.num_buckets(...)`; write `abs.fingerprint()`
+* **Names** in namespace `gs::cardabs` (`Street` is `gs::cardabs::Street`, C1 numbering 1-3: distinct from the HU
+  engine's `gs::Street`; write it qualified where both are visible). The namespace was `gs::abs` before the
+  fix round (§11): that name hid the unqualified C `abs()` in every function of namespace `gs` that included
+  these headers.
+* **For MC10:** link `gs_abs`; options `buckets` must equal `ab.num_buckets(...)`; write `ab.fingerprint()`
   into the gs.sol/2 header `abstraction.fingerprint`; deal → `street_buckets(hole, board5)` per seat that
   reaches the flop. For MC11b (T0) and the browser: `board_buckets`.
 

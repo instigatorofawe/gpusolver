@@ -4,6 +4,7 @@
 // on full-size tables (index consistency, suit-permutation invariance), the 1,755 flop classes.
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <random>
@@ -20,8 +21,14 @@
 #include "gpusolver/thread_pool.hpp"
 #include "test_framework.hpp"
 
+// The library's namespace must not hide the C abs() in code of namespace gs that includes its headers (the
+// namespace was gs::abs before the fix round, mc9.md §11): this compiles only if unqualified abs is a function.
+namespace gs {
+[[maybe_unused]] static int abs_is_still_a_function(int x) { return abs(x); }
+}  // namespace gs
+
 using namespace gs;
-using namespace gs::abs;
+using namespace gs::cardabs;
 
 namespace {
 
