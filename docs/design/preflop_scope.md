@@ -1048,8 +1048,9 @@ mc4.md §7 (the details are there):
     folded-card removal on or off)? Which 6-max/full-ring preflop solutions do you trust for loose
     comparison? May `tools/pushfold_ref` build portfolio at e5e558b in a scratch clone?
     **Decided in part (user, 2026-12-07): the user will find some external references (simple preflop
-    solutions); none is available yet.** V5's chart comparisons wait for them; the portfolio question
-    stays open.
+    solutions); none is available yet.** V5's chart comparisons wait for them. **The portfolio question is
+    decided (user, 2026-12-07):** `tools/pushfold_ref` builds and runs the portfolio at e5e558b in a scratch
+    clone, which is never modified (mc5.md §7, §10).
 11. **Browser:** blueprint postflop by default with "≈" and "Solve exactly", or automatic exact
     re-solve? Which roots and flop subset to precompute? **Open (after M2).**
 12. **Schedule:** M1a (exact push/fold charts) first, as proposed? Preflop GUI after S2, in the document

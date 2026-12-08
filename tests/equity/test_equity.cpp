@@ -478,6 +478,21 @@ TEST(equity_ensure_table_cache) {
   }
   CHECK(threw);
 
+  // The three-way and E2 tables are never generated without the explicit opt-in (mc2t.md §9, user decision
+  // 2026-12-07): even with generate = true the call throws at once, naming the command that generates them.
+  for (const TableKind k : {TableKind::kThreeway, TableKind::kDeadClass}) {
+    EnsureOptions no_opt_in = keep;
+    no_opt_in.generate = true;
+    std::string msg;
+    try {
+      (void)ensure_table(k, no_opt_in);
+    } catch (const std::runtime_error& e) {
+      msg = e.what();
+    }
+    CHECK(msg.find("gs_equity_tables generate") != std::string::npos);
+    CHECK(!fs::exists(tmp.path() / std::string(table_file_name(k))));
+  }
+
   {  // flip one payload byte
     std::fstream f(hu, std::ios::in | std::ios::out | std::ios::binary);
     f.seekp(100);

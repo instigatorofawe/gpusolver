@@ -136,10 +136,21 @@ struct EnsureOptions {
   std::filesystem::path dir;                    // empty: default_cache_dir()
   ThreadPool* pool = nullptr;                   // for generation; nullptr: a temporary pool, all cores
   bool generate = true;                         // false: throw if the file is missing or its hash differs
+  // The three-way and E2 tables (kThreeway, kDeadClass: minutes on every core, about 140 MB) are generated
+  // only when the caller opts in here as well (user decision 2026-12-07, mc2t.md §9 question 2): library
+  // calls never generate them silently. Without it a missing or different file throws, naming the command
+  // to run (`gs_equity_tables generate --tables threeway`). Tools that generate on request
+  // (gs_equity_tables generate, pushfold_ref --generate) and tests set it. The heads-up tables (seconds)
+  // follow `generate` alone.
+  bool generate_threeway = false;
   std::function<void(const std::string&)> log;  // progress and decisions; may be empty
 };
+// The message of the error ensure_table throws for a missing three-way or E2 table without
+// EnsureOptions::generate_threeway: names the file, the directory and the generating command.
+std::string threeway_missing_message(const std::filesystem::path& path);
 // Path of a verified table file: present with the expected hash, else generated (the three-way generator
-// writes kThreeway and kDeadClass together, the heads-up sweep kHuClass and kHuCombo together). Generation
+// writes kThreeway and kDeadClass together, the heads-up sweep kHuClass and kHuCombo together) when the
+// options allow it (`generate`, and `generate_threeway` for the three-way pair). Generation
 // is serialized per table pair, across the threads of a process (a mutex) and across processes (flock on
 // <dir>/.lock.hu or .lock.threeway): a second caller waits and then finds the verified file.
 std::filesystem::path ensure_table(TableKind kind, const EnsureOptions& opt = {});
