@@ -23,10 +23,19 @@
 //   within a batch of b iterations every traversal reads the tables as of the batch start and logs its
 //   updates; the logs are applied in iteration order at the batch end, partitioned by table address over the
 //   workers, so the result is bitwise identical for every thread count.
+// * Negative-regret pruning (MC10; preflop_scope.md §3.4): when `pruning.enabled` and t >= pruning.start_iteration,
+//   a traversal is a pruned one with probability `pruning.probability` (one uniform from (seed, t, player,
+//   kPrune)). In a pruned traversal, at a traverser node whose game threshold C_I = prune_threshold(node) is
+//   negative (games without that function never prune), an action a is skipped when R(I, a) < C_I, the child is
+//   not a terminal and some action at I has positive regret: regret matching then plays a with probability 0, so
+//   the node value is unchanged and only a's regret misses its update. With pruning enabled, from the first
+//   iteration on, a regret update at such a node never takes R below 1.05 C_I (the floor bounds the recovery
+//   time of an action pruned later). The game decides where C_I is defined (the NLHE game: postflop, not on the river).
 // * Tables: Store (f32 regrets, f64 averages), see store.hpp. Utilities are doubles in the game's unit.
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -60,6 +69,20 @@ const char* mode_name(Mode m);
 // Which averaging each decision node gets: the game's per-node choice, or one kind everywhere (tests, A/B).
 enum class AveragePolicy : uint8_t { kPerNode, kAllSwa, kAllPass };
 
+// Negative-regret pruning (preflop_scope.md §3.4; MC10). Off by default.
+struct PruningOptions {
+  bool enabled = false;
+  uint64_t start_iteration = 0;  // first MCCFR iteration t at which traversals may prune (the plan: 5% of the run)
+  double probability = 0.95;     // share of traversals that prune once active
+  bool operator==(const PruningOptions&) const = default;
+};
+
+// A game that defines pruning thresholds: C_I <= 0 per decision node (chips), 0 = never pruned there.
+template <class G>
+concept PrunableGame = requires(const G& g, uint32_t node) {
+  { g.prune_threshold(node) } -> std::convertible_to<float>;
+};
+
 struct TrainerOptions {
   Mode mode = Mode::kHogwild;
   uint64_t seed = 1;
@@ -69,6 +92,7 @@ struct TrainerOptions {
   uint64_t discount_until = 0;              // last iteration at which an epoch may end in a discount; 0 = never stop
   uint64_t pass_every = 16;                 // P: a pass per player in every P-th iteration; 0 = none
   AveragePolicy average = AveragePolicy::kPerNode;
+  PruningOptions pruning;
 
   // Throws std::invalid_argument naming the option (mccfr.md §4 alignment rules).
   void validate() const;
@@ -79,6 +103,8 @@ struct TrainerStats {
   uint64_t node_visits = 0;      // nodes entered by traversals (decision, chance, terminal)
   uint64_t decision_visits = 0;  // decision nodes entered by traversals (infoset touches)
   uint64_t pass_visits = 0;      // nodes entered by average passes
+  uint64_t traverser_actions = 0;  // actions at the traverser's own decision visits
+  uint64_t pruned_actions = 0;     // of those, skipped by negative-regret pruning
 };
 
 // What a checkpoint needs besides the tables (mccfr.md §5, gsol_format.md §8.1 `state`). The total weight W
@@ -271,8 +297,12 @@ class Trainer {
       default: return n.average == AverageKind::kPass;
     }
   }
+  struct PruneState {
+    bool active = false;  // pruning is enabled: regrets at prunable nodes are floored
+    bool prune = false;   // this traversal skips actions
+  };
   template <class W>
-  double traverse(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, TrainerStats& st);
+  double traverse(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, TrainerStats& st, PruneState ps);
   template <class W>
   void pass(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, TrainerStats& st);
   template <class W>
@@ -370,13 +400,15 @@ TrainerStats Trainer<G>::stats() const {
     s.node_visits += w.stats.node_visits;
     s.decision_visits += w.stats.decision_visits;
     s.pass_visits += w.stats.pass_visits;
+    s.traverser_actions += w.stats.traverser_actions;
+    s.pruned_actions += w.stats.pruned_actions;
   }
   return s;
 }
 
 template <Game G>
 template <class W>
-double Trainer<G>::traverse(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, TrainerStats& st) {
+double Trainer<G>::traverse(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, TrainerStats& st, PruneState ps) {
   GS_MCCFR_FP_CONTRACT_OFF  // the same roundings on every platform (fixture hashes)
   for (;;) {
     const PublicNode& n = tree_.nodes[node];
@@ -398,8 +430,43 @@ double Trainer<G>::traverse(uint32_t node, int p, Deal& d, RngStream& rng, W& wr
     if (n.actor == p) {
       double v[kMaxActions];
       double vs = 0;
+      st.traverser_actions += k;
+      float c_i = 0;  // pruning threshold C_I (< 0 where pruning applies)
+      if constexpr (PrunableGame<G>)
+        if (ps.active) c_i = float(game_.prune_threshold(node));
+      if (c_i < 0) {
+        float rl[kMaxActions];
+        bool any_pos = false;
+        for (uint32_t a = 0; a < k; ++a) {
+          rl[a] = detail::load_relaxed(r + a);
+          any_pos = any_pos || rl[a] > 0;
+        }
+        uint32_t skipped = 0;  // bit a: action a pruned
+        for (uint32_t a = 0; a < k; ++a) {
+          const uint32_t child = tree_.children[n.first_child + a];
+          if (ps.prune && any_pos && rl[a] < c_i && tree_.nodes[child].kind != NodeKind::kTerminal) {
+            skipped |= 1u << a;
+            v[a] = 0;
+            continue;
+          }
+          v[a] = traverse(child, p, d, rng, wr, st, ps);
+          vs += sigma[a] * v[a];
+        }
+        st.pruned_actions += uint64_t(std::popcount(skipped));
+        const double floor = 1.05 * double(c_i);
+        for (uint32_t a = 0; a < k; ++a) {
+          if (skipped >> a & 1) {
+            v[a] = 0;  // a pruned action's regret misses this update
+            continue;
+          }
+          v[a] -= vs;
+          if (double(rl[a]) + v[a] < floor) v[a] = floor - double(rl[a]);
+        }
+        wr.add_regrets(r, v, k);
+        return vs;
+      }
       for (uint32_t a = 0; a < k; ++a) {
-        v[a] = traverse(tree_.children[n.first_child + a], p, d, rng, wr, st);
+        v[a] = traverse(tree_.children[n.first_child + a], p, d, rng, wr, st, ps);
         vs += sigma[a] * v[a];
       }
       for (uint32_t a = 0; a < k; ++a) v[a] -= vs;
@@ -442,11 +509,19 @@ void Trainer<G>::pass(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, Trai
 template <Game G>
 template <class W>
 void Trainer<G>::iteration(uint64_t t, W& wr, TrainerStats& st) {
+  const PruningOptions& po = opts_.pruning;
+  const bool prunes = po.enabled && t >= po.start_iteration;
   for (int p = 0; p < players_; ++p) {
+    PruneState ps;
+    ps.active = po.enabled;  // the floor holds for the whole run
+    if (prunes) {
+      RngStream pr(opts_.seed, t, uint32_t(p), RngPurpose::kPrune);
+      ps.prune = pr.uniform() < po.probability;
+    }
     RngStream rng(opts_.seed, t, uint32_t(p), RngPurpose::kTraversal);
     Deal d{};
     game_.deal(rng, d);
-    traverse(0, p, d, rng, wr, st);
+    traverse(0, p, d, rng, wr, st, ps);
     ++st.traversals;
   }
   if (opts_.pass_every && t % opts_.pass_every == 0) {
@@ -582,6 +657,7 @@ void Trainer<G>::restore(const TrainerState& s, std::span<const float> regrets, 
   if (o.discount_until != opts_.discount_until) differs("discount.until");
   if (o.pass_every != opts_.pass_every) differs("average.pass_every");
   if (o.average != opts_.average) differs("average");
+  if ((o.pruning.enabled || opts_.pruning.enabled) && !(o.pruning == opts_.pruning)) differs("pruning");
   if (s.iteration % opts_.iterations_per_round)
     throw std::invalid_argument("mccfr: checkpoint iteration is not on a round boundary");
   store_.import_regrets(regrets);

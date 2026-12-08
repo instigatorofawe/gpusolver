@@ -882,7 +882,7 @@ FileInfo read_info(const std::string& path) {
   try {
     if (const std::string game = fi.header["game"].as_string("game"); game != kGameHuPostflop)
       throw FormatError("gs.sol: a \"" + game + "\" solution is not a heads-up postflop one" +
-                        (game == "nlhe_preflop" ? std::string(" (the nlhe_mccfr engine opens it)")
+                        (game == "nlhe_preflop" || game == "nlhe_blueprint" ? std::string(" (the nlhe_mccfr engine opens it)")
                                                 : std::string(": it needs an engine this version does not have")));
     if (fi.header["seats"].as_int("seats") != 2) throw FormatError("gs.sol: a hu_postflop solution has 2 seats");
   } catch (const std::invalid_argument& e) {

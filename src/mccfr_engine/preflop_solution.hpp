@@ -14,8 +14,17 @@
 //   state/regrets      chunked (kind 3: f32 state, zstd level 1, CRC-32), Full only: per decision node 169 x k f32
 //   state/averages     chunked (kind 6: f64 state, zstd level 1, CRC-32), Full only: per decision node 169 x k f64
 // (state/* in store order: Store::export_regrets / export_averages, mccfr.md §5.)
+//
+// MC10, game "nlhe_blueprint" (§8.1-8.2): the same file plus the postflop. The header adds `abstraction` {id,
+// fingerprint, file_hint} and layout.buckets {flop, turn, river}; tree/v2 holds the blueprint's public tree
+// (flop roots with postflop are kind-1 chance nodes with flags bit 1, followed by each root's template records:
+// blueprint_tree_bytes); strategy/<street>/buckets (chunked, kind 5, one record per postflop decision of the
+// street, per root in node-id order: B x (k - 1) f32, bucket-major) are required; state/* hold every decision
+// node of the public tree in node-id order (classes x k each: 169 preflop, B postflop). A preflop_only save of
+// a blueprint is an "nlhe_preflop" file (flop roots kind 4, no postflop sections).
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <span>
@@ -25,6 +34,8 @@
 #include "gpusolver/api/types.hpp"
 #include "gpusolver/mccfr/preflop_tree.hpp"
 #include "gsol/gsol.hpp"
+#include "mccfr_engine/nlhe_engine.hpp"
+#include "mccfr_engine/nlhe_game.hpp"
 
 namespace gs::mccfr_engine {
 
@@ -33,6 +44,17 @@ namespace rules = gs::mccfr::rules;
 inline constexpr const char* kGameNlhePreflop = "nlhe_preflop";
 inline constexpr uint8_t kChunkKindF32Strategy = 5;  // strategy/preflop: f32 probabilities, k - 1 per class
 inline constexpr uint8_t kChunkKindF64State = 6;     // state/averages: f64
+inline constexpr const char* kGameNlheBlueprint = "nlhe_blueprint";
+
+// MC10: the postflop part of a save (game nlhe_blueprint).
+struct BlueprintSaveInput {
+  const mccfr::nlhe::PreflopGame* game = nullptr;  // with has_postflop()
+  std::string abstraction_json;                    // {"id", "fingerprint", "file_hint"}
+  const mccfr::nlhe::PostflopPolicy* policy = nullptr;  // strategy/<street>/buckets
+  // Full: every decision node's tables (k values per class), read straight from the store.
+  std::function<const float*(uint32_t node, uint32_t cls)> regrets;
+  std::function<const double*(uint32_t node, uint32_t cls)> averages;
+};
 
 struct PreflopSaveInput {
   std::string solution_id;
@@ -50,6 +72,10 @@ struct PreflopSaveInput {
   std::span<const double> averages;
   const std::string* raw_regrets = nullptr;  // copied as is when set (Save As of a loaded Full file)
   const std::string* raw_averages = nullptr;
+  // MC10: set for an nlhe_blueprint save (save_mode full or standard); state then comes from its callbacks.
+  const BlueprintSaveInput* blueprint = nullptr;
+  // Raw postflop strategy sections of a loaded blueprint (Save As without an engine), by street slot.
+  const std::array<std::string, 3>* raw_postflop = nullptr;
 };
 // Writes the file atomically. Never throws.
 api::SaveResult save_preflop(const std::string& file, const PreflopSaveInput& in);
@@ -59,8 +85,16 @@ std::string preflop_bytes(const PreflopSaveInput& in);
 // "sha256:<hex>" of the canonical JSON of a normalized spot's `tree` (the bet abstraction, §8.1).
 std::string rules_fingerprint(const std::string& normalized_spot_json);
 
+// tree/v2 of a blueprint (the preflop records with every flop root that has postflop as a chance node, then
+// the postflop templates per root).
+std::string blueprint_tree_bytes(const mccfr::nlhe::PreflopGame& game);
+
 struct PreflopFile {
   solfile::FileInfo info;
+  bool blueprint = false;  // game nlhe_blueprint
+  std::string abstraction_json;               // blueprints: the header's abstraction object
+  std::string abstraction_fingerprint, abstraction_file_hint;
+  std::array<uint32_t, 3> buckets{};          // blueprints: layout.buckets
   int seats = 0;
   std::string engine, save_mode, spot_json, spot_key, rules_fingerprint;
   std::string provenance_json, summary_root_json, summary_preflop_json, state_json;
@@ -75,6 +109,26 @@ std::vector<double> read_profile(const PreflopFile& f, const rules::PreflopTree&
 // state/regrets and state/averages in store order (169 x k per decision node). Throws FormatError.
 void read_state(const PreflopFile& f, const rules::PreflopTree& tree, std::vector<float>& regrets,
                 std::vector<double>& averages);
+// Blueprints: the stored tree/v2 equals blueprint_tree_bytes(game) (and the rules fingerprint the spot's).
+void verify_blueprint_tree(const PreflopFile& f, const mccfr::nlhe::PreflopGame& game);
+// Blueprints: state/* for every decision node of the public tree (classes x k each, store order).
+void read_state(const PreflopFile& f, const mccfr::PublicTree& pub, std::vector<float>& regrets,
+                std::vector<double>& averages);
+
+// MC10: a loaded blueprint's postflop strategy (strategy/<street>/buckets, f32 as stored).
+class FilePostflopPolicy final : public mccfr::nlhe::PostflopPolicy {
+ public:
+  FilePostflopPolicy(const PreflopFile& f, const mccfr::nlhe::PreflopGame& game);  // throws FormatError
+  void row(uint32_t node, uint32_t bucket, double* out) const override;
+  uint64_t bytes() const;
+
+ private:
+  uint32_t n_pre_ = 0;
+  std::vector<uint64_t> offset_;  // per postflop node: first value in its street's array
+  std::vector<uint8_t> k_, slot_;
+  std::array<std::vector<float>, 3> values_;
+};
+
 // The raw bytes of a section ("" when absent).
 std::string raw_section(const PreflopFile& f, const std::string& name);
 

@@ -6,6 +6,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include "gpusolver/combos.hpp"
+
 namespace gs::mccfr::nlhe {
 
 namespace {
@@ -19,25 +21,64 @@ std::unique_ptr<ThreadPool> make_pool(int threads, ThreadQos qos) {
   return std::make_unique<ThreadPool>(o);
 }
 
-// Every seat's utility at `node` under `profile` on one deal: the subtree walked with each actor's row.
-void walk(const PreflopGame& g, std::span<const double> profile, int32_t node, Deal& d, double* u) {
+// Every seat's utility at public node `node` under `pol` on one deal: preflop decisions enumerated with each
+// actor's class row, chance nodes followed, postflop decisions played out (one action sampled from the bucket
+// row, an unbiased estimate of the subtree's value).
+void walk(const PreflopGame& g, const Policy& pol, uint32_t node, Deal& d, RngStream& rng, double* u) {
   const rules::PreflopTree& t = g.rules_tree();
-  const rules::Node& nd = t.node(node);
+  const PublicTree& pt = g.tree();
   const int n = g.num_players();
-  if (nd.kind != rules::NodeKind::kDecision) {
-    g.utilities(uint32_t(node), d, u);
-    return;
+  for (;;) {
+    const PublicNode& pn = pt.nodes[node];
+    if (pn.kind == NodeKind::kTerminal) {
+      g.utilities(node, d, u);
+      return;
+    }
+    if (pn.kind == NodeKind::kChance) {
+      node = pt.child(node, 0);
+      continue;
+    }
+    if (node >= g.preflop_nodes()) {
+      double row[kMaxActions];
+      pol.postflop->row(node, g.infoset_class(node, d), row);
+      double x = rng.uniform();
+      uint32_t pick = 0;
+      for (uint32_t a = 0; a < pn.num_children; ++a) {
+        if (!(row[a] > 0)) continue;
+        pick = a;
+        x -= row[a];
+        if (x < 0) break;
+      }
+      node = pt.child(node, pick);
+      continue;
+    }
+    break;
   }
+  const rules::Node& nd = t.node(int32_t(node));
   const size_t k = nd.num_edges;
-  const double* row = profile.data() + size_t(K) * size_t(t.action_offset(nd.decision)) + size_t(d.cls[size_t(nd.actor)]) * k;
+  const double* row = pol.preflop.data() + size_t(K) * size_t(t.action_offset(nd.decision)) +
+                      size_t(d.cls[size_t(nd.actor)]) * k;
   std::fill(u, u + n, 0.0);
   double tmp[kMaxSeats];
-  const auto edges = t.edges(node);
   for (size_t a = 0; a < k; ++a) {
     if (!(row[a] > 0)) continue;
-    walk(g, profile, edges[a].child, d, tmp);
+    walk(g, pol, pt.child(node, uint32_t(a)), d, rng, tmp);
     for (int s = 0; s < n; ++s) u[s] += row[a] * tmp[s];
   }
+}
+
+// The actor's strategy row at a decision node of the public tree.
+void policy_row(const PreflopGame& g, const Policy& pol, uint32_t node, Deal& d, double* out) {
+  const PublicNode& pn = g.tree().nodes[node];
+  if (node >= g.preflop_nodes()) {
+    pol.postflop->row(node, g.infoset_class(node, d), out);
+    return;
+  }
+  const rules::PreflopTree& t = g.rules_tree();
+  const rules::Node& nd = t.node(int32_t(node));
+  const double* row = pol.preflop.data() + size_t(K) * size_t(t.action_offset(nd.decision)) +
+                      size_t(d.cls[size_t(pn.actor)]) * nd.num_edges;
+  std::copy(row, row + nd.num_edges, out);
 }
 
 void check_profile(const PreflopGame& g, std::span<const double> profile) {
@@ -47,6 +88,21 @@ void check_profile(const PreflopGame& g, std::span<const double> profile) {
     throw std::invalid_argument("profile has " + std::to_string(profile.size()) + " entries, the tree needs " +
                                 std::to_string(want));
 }
+void check_policy(const PreflopGame& g, const Policy& pol) {
+  check_profile(g, pol.preflop);
+  if (g.has_postflop() && !pol.postflop) throw std::invalid_argument("a blueprint's values need its postflop strategy");
+}
+
+// Postflop rows straight from the trainer's averages (uniform where never reached).
+template <class Tr>
+class TrainerPolicy final : public PostflopPolicy {
+ public:
+  explicit TrainerPolicy(const Tr& t) : t_(t) {}
+  void row(uint32_t node, uint32_t bucket, double* out) const override { t_.average_strategy(node, bucket, out); }
+
+ private:
+  const Tr& t_;
+};
 }  // namespace
 
 TrainerOptions default_options(bool has_flop_roots) {
@@ -68,6 +124,7 @@ struct Engine::Impl {
   PreflopGame game;
   std::unique_ptr<ThreadPool> pool;
   Trainer<PreflopGame> trainer;
+  TrainerPolicy<Trainer<PreflopGame>> post_policy{trainer};
 
   static GameSettings with_tables(GameSettings s, const pushfold::ClassTables* t) {
     s.tables = t;
@@ -115,6 +172,10 @@ uint64_t Engine::infoset_actions() const { return impl_->trainer.store().layout(
 void Engine::average_strategy(int32_t node, int cls, double* out) const {
   impl_->trainer.average_strategy(uint32_t(node), uint32_t(cls), out);
 }
+const PostflopPolicy& Engine::postflop_policy() const { return impl_->post_policy; }
+TrainerStats Engine::stats() const { return impl_->trainer.stats(); }
+const float* Engine::regrets(uint32_t node, uint32_t cls) const { return impl_->trainer.store().regrets(node, cls); }
+const double* Engine::averages(uint32_t node, uint32_t cls) const { return impl_->trainer.store().averages(node, cls); }
 
 Profile Engine::average_profile() const {
   const rules::PreflopTree& t = impl_->tree;
@@ -149,7 +210,11 @@ void Engine::restore(const TrainerState& s, std::span<const float> regrets, std:
 
 SampledValues root_values(const PreflopGame& g, std::span<const double> profile, int64_t deals, uint64_t seed,
                           ThreadPool* pool) {
-  check_profile(g, profile);
+  return root_values(g, Policy{profile, nullptr}, deals, seed, pool);
+}
+
+SampledValues root_values(const PreflopGame& g, const Policy& pol, int64_t deals, uint64_t seed, ThreadPool* pool) {
+  check_policy(g, pol);
   const int n = g.num_players();
   const int64_t chunks = (std::max<int64_t>(deals, 1) + kChunk - 1) / kChunk;
   std::vector<double> part(size_t(chunks) * size_t(2 * n), 0.0);
@@ -161,7 +226,7 @@ SampledValues root_values(const PreflopGame& g, std::span<const double> profile,
     for (int64_t i = b; i < e; ++i) {
       RngStream rng(seed, uint64_t(i), 0, RngPurpose::kValuePass);
       g.deal(rng, d);
-      walk(g, profile, 0, d, u);
+      walk(g, pol, 0, d, rng, u);
       for (int s = 0; s < n; ++s) {
         acc[2 * s] += u[s];
         acc[2 * s + 1] += u[s] * u[s];
@@ -192,41 +257,53 @@ SampledValues root_values(const PreflopGame& g, std::span<const double> profile,
 
 NodeValues node_values(const PreflopGame& g, std::span<const double> profile, std::span<const int32_t> line,
                        int64_t deals, uint64_t seed, ThreadPool* pool) {
-  check_profile(g, profile);
+  return node_values(g, Policy{profile, nullptr}, line, {}, deals, seed, pool);
+}
+
+NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const int32_t> line,
+                       std::span<const Card> board, int64_t deals, uint64_t seed, ThreadPool* pool) {
+  check_policy(g, pol);
   if (line.empty() || line.front() != 0) throw std::invalid_argument("node_values: the line starts at the root");
-  const rules::PreflopTree& t = g.rules_tree();
+  const PublicTree& pt = g.tree();
   const int n = g.num_players();
-  const int32_t node = line.back();
-  const rules::Node& nd = t.node(node);
-  const bool decision = nd.kind == rules::NodeKind::kDecision;
-  const size_t k = decision ? nd.num_edges : 0;
-  const auto commit = t.commit(node);
-  const auto dead = t.dead();
+  const uint32_t node = uint32_t(line.back());
+  const PublicNode& nd = pt.nodes[node];
+  const bool decision = nd.kind == NodeKind::kDecision;
+  const size_t k = decision ? nd.num_children : 0;
+  const bool post = node >= g.preflop_nodes();
+  const int C = post ? kNumCombos : K;  // per combo at a postflop node (the board is fixed), else per class
   double paid[kMaxSeats];
-  for (int s = 0; s < n; ++s) paid[s] = double(commit[size_t(s)] + dead[size_t(s)]);
+  for (int s = 0; s < n; ++s) paid[s] = g.paid_at(node, s);
+  // The child index taken at each line step.
+  std::vector<uint32_t> taken(line.size(), 0);
+  for (size_t j = 0; j + 1 < line.size(); ++j) {
+    const auto kids = pt.child_ids(uint32_t(line[j]));
+    const auto it = std::find(kids.begin(), kids.end(), uint32_t(line[j + 1]));
+    if (it == kids.end()) throw std::invalid_argument("node_values: the line is not a path of the tree");
+    taken[j] = uint32_t(it - kids.begin());
+  }
   // Per chunk: ev sums and weights per seat x class, then the actor's action sums per action x class.
-  const size_t stride = size_t(2 * n * K) + 2 * k * K;
+  const size_t stride = size_t(2 * n * C) + 2 * k * size_t(C);
   const int64_t chunks = (std::max<int64_t>(deals, 1) + kChunk - 1) / kChunk;
   std::vector<double> part(size_t(chunks) * stride, 0.0);
   auto body = [&](size_t ch, int) {
     double* acc = part.data() + ch * stride;
-    double* aev = acc + size_t(2 * n * K);
+    double* aev = acc + size_t(2 * n * C);
     const int64_t b = int64_t(ch) * kChunk, e = std::min<int64_t>(b + kChunk, deals);
     Deal d{};
-    double u[kMaxSeats], uc[kMaxSeats];
+    double u[kMaxSeats], uc[kMaxSeats], row[kMaxActions];
     for (int64_t i = b; i < e; ++i) {
       RngStream rng(seed, uint64_t(i), 0, RngPurpose::kValuePass);
-      g.deal(rng, d);
+      if (board.empty()) g.deal(rng, d);
+      else g.deal_fixed(rng, d, board);
       // Each seat's own reach along the line.
       double reach[kMaxSeats];
       std::fill(reach, reach + n, 1.0);
       for (size_t j = 0; j + 1 < line.size(); ++j) {
-        const rules::Node& p = t.node(line[j]);
-        if (p.kind != rules::NodeKind::kDecision) break;
-        const size_t pk = p.num_edges;
-        const int a = int(t.node(line[j + 1]).index_in_parent);
-        reach[p.actor] *= profile[size_t(K) * size_t(t.action_offset(p.decision)) + size_t(d.cls[size_t(p.actor)]) * pk +
-                                  size_t(a)];
+        const PublicNode& p = pt.nodes[uint32_t(line[j])];
+        if (p.kind != NodeKind::kDecision) continue;
+        policy_row(g, pol, uint32_t(line[j]), d, row);
+        reach[p.actor] *= row[taken[j]];
       }
       bool any = false;
       double w[kMaxSeats];
@@ -238,20 +315,22 @@ NodeValues node_values(const PreflopGame& g, std::span<const double> profile, st
         any = any || x > 0;
       }
       if (!any) continue;
-      walk(g, profile, node, d, u);
+      walk(g, pol, node, d, rng, u);
+      const auto index = [&](int s) -> size_t {
+        return post ? size_t(combo_index(d.hole[size_t(s)])) : size_t(d.cls[size_t(s)]);
+      };
       for (int s = 0; s < n; ++s) {
         if (!(w[s] > 0)) continue;
-        const size_t c = d.cls[size_t(s)];
-        acc[size_t(s * K) + c] += w[s] * (u[s] + paid[s]);
-        acc[size_t(n * K + s * K) + c] += w[s];
+        const size_t c = index(s);
+        acc[size_t(s * C) + c] += w[s] * (u[s] + paid[s]);
+        acc[size_t(n * C + s * C) + c] += w[s];
       }
       if (decision && w[nd.actor] > 0) {
         const int a0 = nd.actor;
-        const size_t c = d.cls[size_t(a0)];
-        const auto edges = t.edges(node);
+        const size_t c = index(a0);
         for (size_t a = 0; a < k; ++a) {
-          walk(g, profile, edges[a].child, d, uc);
-          aev[a * K + c] += w[a0] * (uc[a0] + paid[a0]);
+          walk(g, pol, pt.child(node, uint32_t(a)), d, rng, uc);
+          aev[a * size_t(C) + c] += w[a0] * (uc[a0] + paid[a0]);
         }
       }
     }
@@ -264,21 +343,22 @@ NodeValues node_values(const PreflopGame& g, std::span<const double> profile, st
     for (size_t j = 0; j < stride; ++j) tot[j] += part[size_t(ch) * stride + j];
   NodeValues r;
   r.deals = deals;
+  r.classes = C;
   const double nan = std::numeric_limits<double>::quiet_NaN();
-  r.ev.assign(size_t(n * K), nan);
-  r.weight.assign(size_t(n * K), 0.0);
-  r.action_ev.assign(k * K, nan);
+  r.ev.assign(size_t(n * C), nan);
+  r.weight.assign(size_t(n * C), 0.0);
+  r.action_ev.assign(k * size_t(C), nan);
   for (int s = 0; s < n; ++s)
-    for (int c = 0; c < K; ++c) {
-      const double w = tot[size_t(n * K + s * K + c)];
-      r.weight[size_t(s * K + c)] = w;
-      if (w > 0) r.ev[size_t(s * K + c)] = tot[size_t(s * K + c)] / w;
+    for (int c = 0; c < C; ++c) {
+      const double w = tot[size_t(n * C + s * C + c)];
+      r.weight[size_t(s * C + c)] = w;
+      if (w > 0) r.ev[size_t(s * C + c)] = tot[size_t(s * C + c)] / w;
     }
   if (decision)
     for (size_t a = 0; a < k; ++a)
-      for (int c = 0; c < K; ++c) {
-        const double w = tot[size_t(n * K + nd.actor * K + c)];
-        if (w > 0) r.action_ev[a * K + size_t(c)] = tot[size_t(2 * n * K) + a * K + size_t(c)] / w;
+      for (int c = 0; c < C; ++c) {
+        const double w = tot[size_t(n * C + nd.actor * C + c)];
+        if (w > 0) r.action_ev[a * size_t(C) + size_t(c)] = tot[size_t(2 * n * C) + a * size_t(C) + size_t(c)] / w;
       }
   return r;
 }

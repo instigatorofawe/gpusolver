@@ -14,7 +14,8 @@
 namespace gs::mccfr {
 
 // What a stream is used for (the `purpose` field of the counter).
-enum class RngPurpose : uint32_t { kTraversal = 0, kAveragePass = 1, kValuePass = 2 };
+// kPrune (MC10): one uniform per traversal deciding whether it is a pruned one (negative-regret pruning).
+enum class RngPurpose : uint32_t { kTraversal = 0, kAveragePass = 1, kValuePass = 2, kPrune = 3 };
 
 struct Philox4x32 {
   using Counter = std::array<uint32_t, 4>;

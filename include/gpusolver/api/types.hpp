@@ -223,6 +223,10 @@ struct NodeView {
   // has kNoCategory and no draw flags.
   U8Vec made_category;  // 1326: MadeCategory value
   U16Vec draw_flags;    // 1326: DrawFlag bits
+  // MC10 (mccfr.md §7 C1 addendum): at a blueprint's postflop decision node, per combo the actor's card bucket
+  // on the node's street (the abstraction's bucket; the strategy of a combo is its bucket's), 0xFFFF for combos
+  // on the board. Empty elsewhere. Filled with kStrategy.
+  U16Vec bucket;
 };
 struct NavResult {  // one worker round trip (D35)
   Status status;

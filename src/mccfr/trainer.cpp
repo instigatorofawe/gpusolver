@@ -10,6 +10,8 @@ void TrainerOptions::validate() const {
   if (epoch_iterations % iterations_per_round)
     bad("discount.epoch_iterations: " + std::to_string(epoch_iterations) +
         " is not a multiple of traversals_per_iteration (" + std::to_string(iterations_per_round) + ")");
+  if (pruning.enabled && !(pruning.probability >= 0 && pruning.probability <= 1))
+    bad("pruning.probability: must be from 0 to 1");
   if (mode == Mode::kDeterministic) {
     if (batch == 0) bad("batch: must be at least 1");
     if (iterations_per_round % batch)

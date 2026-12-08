@@ -116,13 +116,23 @@ int cmd_info(int argc, char** argv, int first) {
   std::printf("%s: %s, save mode %s\n", file.c_str(), str(h, "schema").c_str(), str(h, "save_mode").c_str());
   std::printf("  solution id   %s\n", str(h, "solution_id").c_str());
   if (h.contains("spot_key")) std::printf("  spot key      %s\n", str(h, "spot_key").c_str());
-  const bool preflop = str(h, "game") == "nlhe_preflop";  // MC6: nlhe_mccfr / pushfold_exact solutions
+  // MC6: nlhe_mccfr / pushfold_exact solutions; MC10: blueprints (with an abstracted postflop)
+  const bool blueprint = str(h, "game") == "nlhe_blueprint";
+  const bool preflop = str(h, "game") == "nlhe_preflop" || blueprint;
   if (preflop) {
     std::string seats;
     if (spot.contains("seats") && spot["seats"].is_array())
       for (const ojson& pl : spot["seats"])
         if (pl.is_object()) seats += (seats.empty() ? "" : ", ") + str(pl, "id") + " stack " + str(pl, "stack");
     std::printf("  spot          preflop, %s seats; %s\n", str(h, "seats").c_str(), seats.c_str());
+    if (blueprint && h.contains("abstraction") && h["abstraction"].is_object()) {
+      const ojson& ab = h["abstraction"];
+      std::string b;
+      if (h.contains("layout") && h["layout"].contains("buckets"))
+        b = str(h["layout"]["buckets"], "flop") + " / " + str(h["layout"]["buckets"], "turn") + " / " +
+            str(h["layout"]["buckets"], "river");
+      std::printf("  postflop      abstracted, buckets %s, abstraction %s\n", b.c_str(), str(ab, "fingerprint").c_str());
+    }
   } else if (spot.contains("start") && spot["start"].is_object()) {
     const ojson& s = spot["start"];
     std::printf("  spot          %s %s, pot %s", str(s, "street").c_str(), str(s, "board").c_str(),

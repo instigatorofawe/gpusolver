@@ -135,8 +135,10 @@ namespace {
 bool stub_file(const SolHeader& h) { return is_stub_file(h); }
 }  // namespace
 
-bool is_preflop_file(const SolHeader& h) {
-  return json_raw_value(h.header_json, "game") == std::string("\"") + mccfr_engine::kGameNlhePreflop + "\"";
+bool is_preflop_file(const SolHeader& h) {  // nlhe_mccfr / pushfold_exact files: nlhe_preflop, nlhe_blueprint (MC10)
+  const std::string g = json_raw_value(h.header_json, "game");
+  return g == std::string("\"") + mccfr_engine::kGameNlhePreflop + "\"" ||
+         g == std::string("\"") + mccfr_engine::kGameNlheBlueprint + "\"";
 }
 
 std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out, bool browse_only) {
