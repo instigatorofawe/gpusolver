@@ -79,7 +79,8 @@ User decisions applied:
 ## 5. Screenshots (session scratchpad under `v02/u9/`)
 All new screens were visually inspected in both Light and Dark themes (layout clipping found on the first pass in the left edit column and provenance pill was fixed and re-verified; screenshots stay in the scratchpad and are never committed):
 - `v02/u9/gate/u9_tree_editor_provenance_light.png`, `v02/u9/gate/u9_tree_editor_provenance_dark.png` — Tree Preview window at `B18` showing `LineView` chips with `% pot`, E8b provenance (`Added by: 33 (Flop OOP bet)` + provenance pill), `Remove B18`, and node edit controls.
-- `v02/u9/gate/u9_tree_editor_edited_light.png`, `v02/u9/gate/u9_tree_editor_edited_dark.png` — Tree Preview window after adding `100` (`Bet 55 (100%)`) and removing `B18` at Root, showing live base -> edited stats delta (`Decisions: 180 -> 156 (-24) · Est. 1.80 GB -> 1.51 GB`) and the ordered `Tree edits (2)` list with `Add` / `Remove` badges and filter tabs.
+- `v02/u9/gate/u9_tree_editor_edited_light.png`, `v02/u9/gate/u9_tree_editor_edited_dark.png` — Tree Preview window after adding `100` (`Bet 55 (100%)`) and removing `B18` at Root, showing live base -> edited stats delta (`Decisions: 180 -> 156 (-24) (Flop 4, Turn 28, River 124) · Nodes: 471 -> 405 (-66) · Est. 1.80 GB -> 1.51 GB`) and the ordered `Tree edits (2)` list with `Add` / `Remove` badges and filter tabs.
+- `v02/u9/gate/u9_tree_editor_error_banner_light.png`, `v02/u9/gate/u9_tree_editor_error_banner_dark.png` — Tree Preview window showing the full-width validation / dependency-deletion error banner pinned visibly above the bottom action bar (`Apply` disabled while active) and high-contrast dark-theme `Remove` button fill.
 - `v02/u9/gate/u9_tab1_extra_lines_light.png`, `v02/u9/gate/u9_tab1_extra_lines_dark.png` — Tab 1 (`Postflop Tree Building and Calculations`) after **Apply**, showing `Preview Tree`, `Extra lines: 1 added, 1 removed  Edit…`, updated memory estimate (`1.51 GB, fits`), and log/status confirmation.
 
 ## 6. Tuning backlog (for the user's hands-on pass)
@@ -93,15 +94,50 @@ All new screens were visually inspected in both Light and Dark themes (layout cl
 - **No open blockers**.
 - **Files touched outside primary U9 ownership** (small and additive):
   - `src/app/features.hpp`: flipped `Feature::kTreeEditor` to `true`.
+  - `src/app/workspace.{hpp,cpp}`: added `Workspace::supports_tree_editing()` querying `Capabilities.tree_editing` via `gs::api::engines()` (normalized with `estimate_engine_id()`).
   - `apps/isolver/component_adapters.cpp`: allowed `LineFeed` to render `b.card` (`"D*"`) when `b.card_index < 0`, and compared `card` in `same_line_boxes`.
+  - `apps/isolver/ui/tokens/theme.slint`, `apps/isolver/ui/tokens/controls.slint`: added `Status.danger-fill` (`Prim.red-600`) and used it for `PkButton`'s `ButtonVariant.danger` so white button text keeps WCAG AA contrast in Dark theme.
   - `apps/isolver/ui/app.slint`: exported `TreeEditorWindow`, `TreeEditRowData`, `TreeProvenanceRowData`.
-  - `apps/isolver/ui/tree_tab.slint`: wired `Preview Tree` and `Extra lines ▸ Edit…` buttons to `root.command("tree.editor")`.
+  - `apps/isolver/ui/tree_tab.slint`, `apps/isolver/tree_tab.cpp`: wired `Preview Tree` and `Extra lines ▸ Edit…` buttons to `root.command("tree.editor")` and gated `TreeState.tree-editor-available` on `Workspace::supports_tree_editing()`.
   - `apps/isolver/app.{hpp,cpp}`: added `attach_tree_editor_menus` and `push_theme_to_window(TreeEditorWindow&, ...)`.
-  - `apps/isolver/document.{hpp,cpp}`: owned `tree_editor_`, handled `tree.editor` in `menu_state` and `shell_command`, propagated `apply_settings()` and `close_confirmed()`.
+  - `apps/isolver/document.{hpp,cpp}`: owned `tree_editor_`, handled `tree.editor` in `menu_state` and `shell_command` (gated on `supports_tree_editing()`), refreshed `tree_` before `refresh_job_view()` on apply, propagated clean document edits via `sync_from_document_if_clean()`, and propagated `apply_settings()` and `close_confirmed()`.
   - `apps/isolver/gate.cpp`, `apps/isolver/gate_tree.cpp`: wired `add_u9_steps(h)` and updated `uihide-hidden-inert` and `uihide-tree-and-range`.
   - `apps/isolver/tests/test_shell.cpp`, `tests/app/test_app_commands.cpp`: updated feature-switch assertions for `Feature::kTreeEditor` / `tree.editor`.
   - `cmake/GpusolverGui.cmake`: added `tree_editor_model.cpp`, `tree_editor_controller.cpp`, `gate_u9.cpp`, and `test_app_tree_editor.cpp`.
   - `docs/design/gui.md`: updated §2.11, §2.12, §2.14, and §6.3 for U9.
 - **Parallel-branch merge notes**:
   - No edits in `src/mccfr_engine/`, `src/abs/`, `src/api/`, `src/spot/`, `src/nav/`, `tools/isolver/`, or `schemas/`.
-  - `src/app/features.hpp`, `apps/isolver/ui/app.slint`, `apps/isolver/gate.cpp`, and `cmake/GpusolverGui.cmake` changes are strictly additive single-line/small-block updates that merge cleanly alongside other v0.2 UI packages.
+  - `src/app/features.hpp`, `src/app/workspace.{hpp,cpp}`, `apps/isolver/ui/app.slint`, `apps/isolver/gate.cpp`, and `cmake/GpusolverGui.cmake` changes are strictly additive single-line/small-block updates that merge cleanly alongside other v0.2 UI packages.
+
+## 8. Fix round
+
+All blockers (B1–B2), majors (M1–M3), minors (m1–m6), and nits (n1–n3) from the adversarial review were verified against the code and resolved:
+
+- **B1 (use-after-destroy race on `TreeEditorModel::epoch_`)**: moved `alive` and `epoch` into `std::shared_ptr<SharedState>` captured by value on the worker thread (never dereferencing `this` outside the UI-thread `post` callback guarded by `shared->alive`), declared `std::unique_ptr<QueryWorker> worker_` as the last member of `TreeEditorModel`, and joined it first via `worker_.reset()` in `~TreeEditorModel()`. Added `app_tree_editor_destroy_while_busy`.
+- **B2 (concurrent Tab 1 edits & failed `refresh_base()` corrupting base / committing invalid edits)**:
+  - `PendingRequest` now carries `candidate_base_spot`, `candidate_engine_opts`, and `candidate_original_edits`; `base_spot_json_` is only updated inside `apply_describe_result()` on `desc.status.ok()`. When `refresh_base()` succeeds while dirty against a changed base spot, `base_stats_` is recomputed for the new base spot on the worker so header diffs compare against the updated base.
+  - Added `TreeEditorModel::can_apply()` (`!read_only && !busy && dirty() && stats_.valid && error_text_.empty()`) and wired `TreeEditorWindow.can-apply` to the **Apply** button and `commit_and_close()`.
+  - `commit_and_close()` compares live `doc.spot_json` against `base_spot_json_` (ignoring `tree.edits`) via `TreeEditorModel::base_spot_matches()`: if Tab 1 changed while the editor was open, it rebases and validates `edits_` onto the live spot via `describe_tree` before committing, keeping the window open with the error if conflicting. Clean open editors also auto-sync Tab 1 edits via `Document::apply_spot_summary()` -> `TreeEditorController::sync_from_document_if_clean()`. Added `app_tree_editor_concurrent_base_and_failed_refresh`.
+- **M1 (error banner clipped below `left-scroll` fold)**: moved the error banner out of `left-scroll` into a full-width alert strip pinned directly above the bottom action bar so validation, dependency-deletion, and rebase-conflict errors are always visible at default window height without scrolling. Verified visually in Light/Dark screenshots and asserted via geometry probes in `u9-error-banner-and-controls`.
+- **M2 (`TreeEditorController` Slint 1.19.1 window teardown contract)**: added `alive_` guard on `attach_tree_editor_menus`'s close lambda, `unbind_window()` clearing all 15 `TreeEditorWindow` callbacks plus `window().on_close_requested` and `AppMenu.on_command` in `detach()` and `~TreeEditorController()`, and deferred dropping the `ComponentHandle` via `slint::invoke_from_event_loop([w = std::move(w)] {})`.
+- **M3 (permanent truncation above `kOutlineMaxNodes` and O(N) UI-thread scans)**: replaced linear scans over `TreeOutline::nodes` with `std::deque<OutlineNode>` + `std::unordered_map<std::string_view, size_t>` O(1) path lookup (`rebuild_line_view()` now walks only O(depth) parent paths and resolves action indices by step token). When `outline_truncated_` is true, `take_action()`, `click_chance()`, and `navigate_to()` lazily fetch the missing ancestor chain + bounded subtree (`kLazySubtreeDepth = 6`) via `gs::api::spot_outline()` on `worker_` and merge it into the cache; post-edit `describe_tree` also fetches the missing chain to `desired_path` so edits in truncated branches stay in place. Added `app_tree_editor_truncated_lazy_subtree_fetch`.
+- **m1 (`Capabilities.tree_editing` check)**: added `Workspace::supports_tree_editing()` (checking `gs::api::engines()` normalized by `estimate_engine_id()`) and gated `Document::menu_state("tree.editor")`, `Document::command("tree.editor")`, and `TreeState.tree-editor-available` on it. Covered in `app_tree_editor_capabilities_stats_and_parsing`.
+- **m2 (header stats ordering & memory estimate normalization)**: moved per-street decision counts `(Flop ..., Turn ..., River ...)` immediately after `Decisions:` (before `Nodes:`), normalized `opts.engine_id` with `estimate_engine_id()`, used `estimate_host_bytes(est)` to match Tab 1, and reset `stats_.est_bytes = 0` / `est_fits_ram = true` when `!has_est`. Covered in `app_tree_editor_capabilities_stats_and_parsing`.
+- **m3 (E8b provenance pill strip overflow)**: wrapped `provenance-rows` in a horizontal `Flickable` (`content-width` / `content-height`) so multi-source actions stay bounded without squeezing `Remove` or widening the window.
+- **m4 (`Document` `on_applied` ordering)**: moved `if (tree_) tree_->refresh();` before `refresh_job_view();` in `Document`'s `TreeEditorController` callback so `can_build` sees synced `TreeTabModel` state.
+- **m5 (raise-cap parsing, Return submission, case-insensitive `"none"`)**: added `TreeEditorModel::set_raise_cap_text()` so non-integer cap errors live in `model_.error_text()`, wired `accepted =>` on both `Replace Sizes` `LineEdit`s, and made `"none"` comparison case-insensitive. Covered in `app_tree_editor_capabilities_stats_and_parsing`.
+- **m6 (gate and unit test coverage gaps)**: removed the silent `LineView` click fallback in `gate_u9.cpp` (asserting real pointer hit), clicked Tab 1's `Preview Tree` button (`tree_slot::kPreview`) via pointer click, added `u9-error-banner-and-controls` (covering edit-row click-to-jump, dependency-error banner visibility probe, `replace_sizes` seat filter, `Refresh`, `Revert`, `Clear All`), and added `app_tree_editor_end_to_end_build_with_edits` verifying a real `hu_postflop` `Job::build()` reflects applied `add_size` and `remove_action` edits in the built `ActionTree`.
+- **n1 (unused fields, option default, Slint compiler notices)**: removed unused `chip_unit_` / `start_street_` from `TreeEditorModel`, changed `seat-filter-options` default to `["All seats"]`, and removed the two redundant default bindings in `tree_editor_window.slint` (0 compiler `info:` notices on U9 files).
+- **n2 (dark-theme danger button contrast)**: added `Status.danger-fill` (`Prim.red-600`) in `apps/isolver/ui/tokens/theme.slint` and used it in `PkButton` `ButtonVariant.danger` (`controls.slint`), giving 5.56:1 WCAG AA contrast in both Light and Dark themes (verified visually in `u9_tree_editor_provenance_dark.png` and `u9_tree_editor_error_banner_dark.png`).
+- **n3 (low-load gate verification)**: re-verified full stub gate with **0 failures** across all checks.
+
+### Final fix-round verification
+- `python3 -I tools/isolver/lint_tokens.py --strict`: **PASS** (`53 .slint files; baseline totals: color=0, font=0, layout_px=117, color_scheme=0; escape hatches=0`).
+- Build (`CARGO_BUILD_JOBS=4 cmake --build build/u9 -j4`): **PASS** (0 C++ warnings, 0 Slint warnings/notices on U9 files).
+- `ctest --test-dir build/u9 -R "gpusolver_app|isolver"`: **17/17 PASS** (`gpusolver_app_tests` **196/196 PASS**, including 5 new U9 regression tests).
+- Full `ctest --test-dir build/u9 -j4`: **69/70 PASS** (7 skipped by environment/labels; only `gpusolver_tests` 417/442 fails its 25 Metal GPU subtests inside the sandbox, identical to baseline).
+- `iSolver.app --smoke` (via launcher): **PASS** (`SMOKE PASS  document window, 1 grid update(s), state running`).
+- `iSolver.app --engine hu_postflop_stub --gate` (via launcher): **PASS** (**0 failure(s)**; all 9 U9 gate steps + all existing checks PASS).
+- `iSolver.app --engine hu_postflop_stub --e2e` (via launcher): **PASS** (**0 failure(s)**).
+- `iSolver.app --e2e` (real `hu_postflop` hybrid engine via launcher): **PASS** (**0 failure(s)**).
+- **Linux arm64**: skipped per environment constraints (Docker blocked in sandbox).
