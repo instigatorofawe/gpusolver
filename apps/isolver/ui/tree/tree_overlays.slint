@@ -575,10 +575,18 @@ export component RangeSheet inherits Backdrop {
                                 VerticalLayout {
                                     padding: Space.xs;
                                     spacing: Space.xs;
-                                    LegendBar { stops: DataColors.range-ramp; low-label: "best"; high-label: "worst"; }
+                                    LegendBar {
+                                        vertical-stretch: 0;
+                                        height: self.preferred-height;
+                                        stops: DataColors.range-ramp;
+                                        low-label: "best";
+                                        high-label: "worst";
+                                    }
                                     Rectangle {
                                         vertical-stretch: 1;
                                         ScrollView {
+                                            width: parent.width;
+                                            height: parent.height;
                                             orders-list := VerticalLayout {
                                                 alignment: start;
                                                 spacing: Space.none;
