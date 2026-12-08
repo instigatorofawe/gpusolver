@@ -1060,6 +1060,7 @@ std::shared_ptr<int> run_e2e(App& app, const std::string& dir, const E2EOptions&
   g->scripted = sd.get();
   app.set_dialogs(std::move(sd));
   app.on_event = [g](const std::string& e) { g->events.push_back(e); };
+  app.model().registry().set_budget_bytes(0);  // no automatic parking on a small machine (as the gate)
   app.start();
   if (app.documents().empty()) {
     std::fprintf(stderr, "isolver-gui: e2e: the spot did not open\n");

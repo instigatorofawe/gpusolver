@@ -2708,6 +2708,9 @@ std::shared_ptr<int> run_gate(App& app, const std::string& dir) {
   auto g = std::make_shared<Gate>(app, dir);
   auto result = std::make_shared<int>(-1);
   app.on_event = [g](const std::string& e) { g->events.push_back(e); };
+  // No automatic parking: the default budget (60% of available memory) parks the gate's windows on a small
+  // machine (a 7 GB CI VM holds two 1.8 GB stub arenas). u5-parking lowers the budget for its own steps.
+  app.model().registry().set_budget_bytes(0);
   // The library is inside the gate directory (LaunchOptions::library_root, main.cpp): dialogs start there and
   // nothing is created in the user's folders.
   app.start();

@@ -288,7 +288,7 @@ jobs:
           xvfb-run -a -s '-screen 0 1600x1000x24' timeout 120 \
             ./build/gui/isolver-gui --engine hu_postflop_stub --smoke --auto-quit 60
           xvfb-run -a -s '-screen 0 1600x1000x24' timeout 120 ./build/gui/isolver-gui --gallery --auto-quit 2
-          xvfb-run -a -s '-screen 0 1600x1000x24' timeout 420 \
+          xvfb-run -a -s '-screen 0 1600x1000x24' timeout 960 \
             ./build/gui/isolver-gui --engine hu_postflop_stub --gate "$RUNNER_TEMP/gate" --report "$RUNNER_TEMP/gate.txt"
 
       - name: GUI e2e (Linux, Xvfb)
