@@ -1,8 +1,9 @@
 // gpusolver MC5 driver for the portfolio's heads-up push/fold solver (docs/design/mc5.md §7).
-// Copied by tools/pushfold_ref/portfolio_run.sh into <clone>/pushfold/headsup/examples/gs_dump.rs of a
+// Copied by tools/pushfold_ref/portfolio_run.sh into <clone>/pushfold/headsup/examples/gs_dump_headsup.rs of a
 // scratch clone pinned at e5e558b; calls the crate's public API only and prints one JSON object (class-level
 // strategies and the solver's reported exploitability).
-//   cargo run --release --offline -p pushfold-headsup --example gs_dump -- <stack> <sb> <ante> <iterations> <commit>
+//   cargo run --release --offline -p pushfold-headsup --example gs_dump_headsup -- \
+//       <stack> <sb> <ante> <iterations> <commit>
 use pushfold_headsup::solver::HeadsUpSolver;
 use std::time::Instant;
 

@@ -1,8 +1,8 @@
 // gpusolver MC5 driver for the portfolio's three-handed push/fold solver (docs/design/mc5.md §7).
-// Copied by tools/pushfold_ref/portfolio_run.sh into <clone>/pushfold/threeway/examples/gs_dump.rs of a
+// Copied by tools/pushfold_ref/portfolio_run.sh into <clone>/pushfold/threeway/examples/gs_dump_threeway.rs of a
 // scratch clone pinned at e5e558b; calls the crate's public API only and prints one JSON object (class-level
 // strategies and the solver's reported exploitability, which is NashConv).
-//   cargo run --release --offline -p pushfold-threeway --example gs_dump -- \
+//   cargo run --release --offline -p pushfold-threeway --example gs_dump_threeway -- \
 //       <stack_bu> <stack_sb> <stack_bb> <sb> <ante> <iterations> <commit>
 use pushfold_threeway::solver::ThreewaySolver;
 use std::time::Instant;

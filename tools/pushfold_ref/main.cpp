@@ -376,7 +376,7 @@ std::vector<double> parse_depths(const std::string& s) {
 }
 
 // 13 x 13, percent of the action per class: row and column ranks A..2, pairs on the diagonal, suited above
-// (row rank first), offsuit below (column rank first); "." for 0 %.
+// (row rank first), offsuit below (column rank first); "." below 0.5 %.
 std::string grid_text(std::span<const double> row, size_t k, size_t a) {
   static constexpr const char* kRanks = "AKQJT98765432";
   std::string out = "   ";
