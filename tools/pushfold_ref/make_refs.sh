@@ -54,7 +54,7 @@ if [ -n "$portfolio" ]; then
   # 10,000 CFR+ iterations each (the portfolio's tests use 1,000-2,000).
   "$here/portfolio_run.sh" "$portfolio" "$tmp" 10000 10000 hu:5:0 hu:10:0 hu:15:0 hu:20:0 hu:10:0.125 \
     3:5:5:5:0.125 3:10:10:10:0.125 3:8:5:3:0.125 3:3:5:8:0.125 3:10:10:10:0
-  imp() { "$bin" import-portfolio "$tmp/$1.json" --portfolio-tables "$gen" "${T[@]}" --out "$out/$2" | head -1; }
+  imp() { "$bin" import-portfolio "$tmp/$1.json" --portfolio-tables "$gen" --no-ev "${T[@]}" --out "$out/$2" | head -1; }
   imp hu_5bb_a0 portfolio_hu_5bb.pfref
   imp hu_10bb_a0 portfolio_hu_10bb.pfref
   imp hu_15bb_a0 portfolio_hu_15bb.pfref
