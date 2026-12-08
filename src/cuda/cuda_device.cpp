@@ -145,10 +145,13 @@ struct CudaDevice::Impl {
   DevMem strat;
   std::array<DevMem, 2> reach, progs, decs, childs, terms, t_order, t_seg, t_lookups, t_same;
   DevMem board_index, items, ws, counters;
+  DevMem active;                 // the active list (public chance sampling; RiverTables::max_active entries)
   DevMem lock_table, lock_vals;  // node locking (E10): copy table (3 x u64 per row) and the locked values
   uint32_t lock_rows = 0;
   // Pinned host memory.
   HostMem out_host, stage;
+  HostMem active_stage;  // set_active_items' copy, uploaded per part
+  size_t active_n = 0, max_active = 0;
   std::array<HostMem, 2> reach_stage;
   float* out_dev = nullptr;  // the kernel's address of out_host (mapped pinned memory)
   std::vector<hybrid::ReachRow> rows;  // submit's scratch
@@ -498,6 +501,9 @@ void CudaDevice::upload_tables(const hybrid::RiverTables& T) {
   }
   m.upload(m.board_index, T.board_index);
   m.upload(m.items, m.lay.items);
+  m.max_active = T.max_active;
+  m.active.alloc(T.max_active * sizeof(hybrid::ActiveItem), m.bytes);
+  m.active_stage.alloc(T.max_active * sizeof(hybrid::ActiveItem), m.host_bytes);
 
   // Outputs, workspaces (zero rows must stay zero: never written), counters, reach rows, shards.
   // The kernel writes the output rows into pinned host memory directly (mapped; zero-copy): the rows stream
@@ -585,7 +591,10 @@ double CudaDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::spa
     // The part's reach rows: gather (the arena is pageable), one copy of the part's turn range.
     uint32_t t0 = 0, t1 = 0;
     size_t uncovered = 0;
-    m.lay.reach_rows(p, prm.item_begin, prm.item_end, prm.n_opp, reach, m.rows, t0, t1, uncovered);
+    const auto* act = prm.active ? reinterpret_cast<const hybrid::ActiveItem*>(m.active_stage.p) : nullptr;
+    if (prm.active && prm.item_end > m.active_n)
+      throw std::logic_error("HybridSolver (CUDA): a part's active entries exceed the active list");
+    m.lay.reach_rows(p, prm.item_begin, prm.item_end, prm.n_opp, reach, m.rows, t0, t1, uncovered, act);
     if (uncovered)
       throw std::logic_error("HybridSolver (CUDA): the reach ranges do not cover a part's parent reach rows");
     std::byte* stage = m.reach_stage[q].p;
@@ -599,6 +608,12 @@ double CudaDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::spa
     if (!m.rows.empty()) {
       const auto [b0, b1] = m.lay.reach_span(t0, t1);
       check(cudaMemcpyAsync(m.reach[q].p + b0, stage + b0, b1 - b0, cudaMemcpyHostToDevice, s), "copying reach rows");
+    }
+    if (prm.active && prm.item_end > prm.item_begin) {  // the part's active entries
+      const size_t e0 = size_t(prm.item_begin) * sizeof(hybrid::ActiveItem),
+                   e1 = size_t(prm.item_end) * sizeof(hybrid::ActiveItem);
+      check(cudaMemcpyAsync(m.active.p + e0, m.active_stage.p + e0, e1 - e0, cudaMemcpyHostToDevice, s),
+            "copying the active list");
     }
     GsRiverParams gp;
     std::memcpy(&gp, &prm, sizeof gp);
@@ -618,6 +633,7 @@ double CudaDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::spa
     a.lookups = m.t_lookups[q].as<GsTravLookup>();
     a.same_hand = m.t_same[q].as<int16_t>();
     a.board_index = m.board_index.as<uint16_t>();
+    a.active = prm.active ? m.active.as<GsActiveItem>() : nullptr;
     check(launch_river_train(m.lanes, m.raked, m.threads, m.n_tg, gp, a, s), "launching river_train");
     check(cudaEventRecord(m.ev_end[sl][K], s), "recording an event");
   } catch (...) {
@@ -631,6 +647,15 @@ double CudaDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::spa
   m.submitted[K].fetch_add(1, std::memory_order_release);
   m.push(k, slot, false);
   return commit;
+}
+
+void CudaDevice::set_active_items(std::span<const hybrid::ActiveItem> list) {
+  // Every part of the previous traversal has completed (gpu_device.hpp), so no copy reads the staging now.
+  Impl& m = *impl_;
+  if (list.size() > m.max_active)
+    throw std::logic_error("HybridSolver (CUDA): the active list exceeds max_active");
+  if (!list.empty()) std::memcpy(m.active_stage.p, list.data(), list.size() * sizeof(hybrid::ActiveItem));
+  m.active_n = list.size();
 }
 
 bool CudaDevice::poll(int part) const {

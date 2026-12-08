@@ -134,6 +134,12 @@ class CpuSolver final : public Solver {
   // traversal before they are read). Not for a browse-only solver (throws std::logic_error).
   Arena& state_arena();
   void set_iterations(uint32_t t);
+  // Public chance sampling over several solvers that share one iteration counter (bench/pcs_multiflop's global
+  // flop time, MC15b): moves the counter forward to t (no-op if t <= iterations so far) as if the iterations
+  // in between had run without drawing any of this solver's boards, so the catch-up discounts of the next
+  // draw include them (unlike set_iterations, which counts the state as trained through t - 1). Full width:
+  // the counter only.
+  void advance_iterations(uint32_t t);
   bool browse_only() const;
 
   // ---- Introspection (tests, benchmarks) ----

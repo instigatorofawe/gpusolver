@@ -4,6 +4,12 @@ Package MC15a of docs/design/preflop_scope.md §8 (new row; scheduled early by t
 the HU blueprint work MC10) and the measured A/B that §9.1 #13 asks for. Branch `mc/pcs-es-ab`, from main
 `4450fc5` (MC2, MC3, MC4 merged). Ran in parallel with M1a (equity tables, push/fold) and MC0b (format v2).
 
+**Continued by MC15b (mc15b.md, 2026-12-08):** PCS on the GPU hybrid, the GPU leg of this A/B and a many-flop
+game. The GPU speeds every vector method up alike, so the conclusion of §4 stands on the GPU too. Across
+K = 1-64 independent flops there is no crossover in compute, which holds by construction there (nothing is
+decided above the flops), so the many-flop recommendation below stays a hypothesis for MC11b; the combined
+recommendation is in mc15b.md §5.
+
 ## 1. What was built
 
 | Item | Result | Files |
@@ -318,6 +324,9 @@ Two by-products: the ES epoch must scale with the table (§3.4), and full width 
 1e5-1e6 iterations (f32 state; §3.1), harmless at the targets the engine is used for.
 
 ## 5. What a GPU PCS kernel would add (estimate)
+
+*Measured since in MC15b (mc15b.md §1.2, §3): on S3 the CUDA hybrid's PCS iteration is 1.49 / 4.30 ms at
+8 × 8 / 16 × 16 (3.2× / 4.4× the CPU's), close to the estimate below; the ranking did not move.*
 
 From the measured hybrid CUDA backend (multiplatform.md §5: S3 32.8 ms per iteration against 154 ms on the
 CPU, 4.7×; river boards resident on the GPU, upper streets on the CPU):
