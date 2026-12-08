@@ -283,7 +283,7 @@ CPU, 4.7×; river boards resident on the GPU, upper streets on the CPU):
   the core's NashConv / 2.
 * **ctest.** macOS (M4 Pro, `macos` preset): all pass (54; the 2 schema validators skipped as on main). Box
   (`linux-clang-cuda`, CUDA tests included after checking `nvidia-smi`): 55/55 pass. Re-run on the final
-  commit: FINALCTEST.
+  commit: macOS 54/54 (2 skipped), box 55/55 (2 skipped), CUDA included.
 
 ## 7. Open questions for the user
 
@@ -308,7 +308,9 @@ CPU, 4.7×; river boards resident on the GPU, upper streets on the CPU):
   width unchanged bit for bit).
 * `gs_mccfr_hu` is a separate library because `gs_mccfr` sets `-ffp-contract=off` publicly; the engine keeps
   its own flags.
-* Main has moved since the branch point (MC0b and U7 merged): MERGECHECK
+* Main has moved since the branch point (MC0b and U7 merged): `git merge-tree` with main at `fbb2515` is
+  clean (no conflicts, `preflop_scope.md` included), and the merged tree builds and passes ctest on the box
+  (54/54, the remaining schema validator skipped as on main, CUDA included).
 * **M1a** (`mc/mc2t-equity-tables`, `mc/mc5-exact-refs`): no shared files expected (equity tables, push/fold
   references, `tools/pushfold_ref`); both add `include(...)` lines and test subdirectories next to MC3's in
   `CMakeLists.txt` / `tests/CMakeLists.txt`: trivial conflicts at most. Both may add rows to
