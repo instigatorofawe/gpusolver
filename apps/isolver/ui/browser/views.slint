@@ -54,6 +54,8 @@ component GridPane inherits VerticalLayout {
     HorizontalLayout {
         spacing: Space.sm;
         Caption {
+            min-width: 0px;
+            preferred-width: 0px;
             horizontal-stretch: 1;
             text: secondary ? ViewsBridge.grid2-heading : ViewsBridge.heading;
             tone: is-active ? Tone.link : Tone.primary;
@@ -67,6 +69,10 @@ component GridPane inherits VerticalLayout {
         border-width: is-active ? Stroke.hairline : 0px;
         border-color: Accent.base;
         ContextMenuArea {
+            x: is-active ? Stroke.hairline : 0px;
+            y: is-active ? Stroke.hairline : 0px;
+            width: Math.max(0px, parent.width - (is-active ? 2 * Stroke.hairline : 0px));
+            height: Math.max(0px, parent.height - (is-active ? 2 * Stroke.hairline : 0px));
             Menu {
                 for e in ViewsBridge.menu-copy: MenuItem {
                     title: e.title;
@@ -145,31 +151,45 @@ component GridPane inherits VerticalLayout {
 component GridRegion inherits HorizontalLayout {
     callback return-focus();
     out property <ViewsRect> grid-rect: g1.grid-rect;
+    out property <ViewsRect> grid2-rect: ViewsBridge.double-grid ? g2.grid-rect : { x: 0px, y: 0px, width: 0px, height: 0px };
     out property <bool> numbers-shown: g1.numbers-shown;
     out property <length> numbers-font: g1.numbers-font;
 
     spacing: ViewsBridge.double-grid ? Space.xs : Space.none;
+    private property <length> pane-w: ViewsBridge.double-grid ? Math.max(0px, (root.width - Space.xs) / 2) : root.width;
     g1 := GridPane {
-        horizontal-stretch: 1;
+        width: pane-w;
         secondary: false;
         return-focus => { root.return-focus(); }
     }
-    if ViewsBridge.double-grid: GridPane {
-        horizontal-stretch: 1;
-        secondary: true;
-        grid-slot: 206;  // views_slot::kGrid2
-        return-focus => { root.return-focus(); }
+    Rectangle {
+        visible: ViewsBridge.double-grid;
+        clip: true;
+        width: ViewsBridge.double-grid ? pane-w : 0px;
+        g2 := GridPane {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            secondary: true;
+            grid-slot: 206;  // views_slot::kGrid2
+            return-focus => { root.return-focus(); }
+        }
     }
 }
 
 // Options checkboxes + per-hole-card suit filter rows (shared between Large and Small layouts).
 component OptionsAndSuits inherits VerticalLayout {
+    in property <bool> show-options: true;
     callback run(string);
     spacing: Space.none;
-    for o[i] in ViewsBridge.options: OptionBox {
-        option: o;
-        slot: 40 + i;
-        run(id) => { root.run(id); }
+    if show-options: VerticalLayout {
+        spacing: Space.none;
+        for o[i] in ViewsBridge.options: OptionBox {
+            option: o;
+            slot: 40 + i;
+            run(id) => { root.run(id); }
+        }
     }
     for row[r] in ViewsBridge.suit-rows: HorizontalLayout {
         spacing: Space.xxs;
@@ -300,7 +320,7 @@ component LargeBrowser inherits Rectangle {
     private property <length> inner: Math.max(0px, root.width - 2 * Space.xs - 2 * Space.sm);
     private property <ViewsGeometry> geo: {
         grid: grid-reg.grid-rect,
-        grid2: ViewsBridge.double-grid ? ViewsBridge.probes[206] : { x: 0px, y: 0px, width: 0px, height: 0px },
+        grid2: grid-reg.grid2-rect,
         summary: summary-box.summary-rect,
         combo: dock-sec.combo-rect,
         tiles: { x: tiles.absolute-position.x, y: tiles.absolute-position.y, width: tiles.width, height: tiles.height },
@@ -308,7 +328,9 @@ component LargeBrowser inherits Rectangle {
         numbers: grid-reg.numbers-shown,
         numbers-font: grid-reg.numbers-font,
     };
+    private property <int> probe-epoch: ViewsBridge.probe-epoch;
     changed geo => { ViewsBridge.geometry = self.geo; }
+    changed probe-epoch => { ViewsBridge.geometry = self.geo; }
     init => { ViewsBridge.geometry = self.geo; }
 
     HorizontalLayout {
@@ -367,69 +389,70 @@ component LargeBrowser inherits Rectangle {
                 vertical-stretch: 1;
                 private property <bool> both: ViewsBridge.show-node && ViewsBridge.show-combo;
                 private property <length> avail-h: Math.max(0px, self.height - (both ? Space.sm : 0px));
-                private property <length> graph-h: both ? avail-h * ViewsBridge.large-mid-vsplit
+                private property <length> graph-h: both ? Math.max(0px, avail-h * ViewsBridge.large-mid-vsplit)
                                                  : ViewsBridge.show-node ? self.height : 0px;
-                private property <length> tiles-y: both ? graph-h + Space.sm : 0px;
                 private property <length> tiles-h: both ? Math.max(0px, avail-h - graph-h)
                                                  : ViewsBridge.show-combo ? self.height : 0px;
 
-                if ViewsBridge.show-node: Rectangle {
+                VerticalLayout {
                     x: 0px;
                     y: 0px;
                     width: parent.width;
-                    height: graph-h;
-                    DistributionGraph {
-                        width: parent.width;
-                        height: parent.height;
-                        series: ViewsBridge.graph-series;
-                        legend: ViewsBridge.graph-legend;
-                        x-ticks: ViewsBridge.graph-x-ticks;
-                        y-ticks: ViewsBridge.graph-y-ticks;
-                        seats: ViewsBridge.graph-seats;
-                        view-width: ViewsBridge.graph-view-width;
-                        pad-x: ViewsBridge.graph-pad-x;
-                        pad-y: ViewsBridge.graph-pad-y;
-                        equity: ViewsBridge.graph-equity;
-                        ev: ViewsBridge.graph-ev;
-                        note: ViewsBridge.graph-note;
-                        readout: ViewsBridge.graph-readout;
-                        description: ViewsBridge.graph-description;
-                        resized(w, h) => { ViewsBridge.graph-resized(w, h); }
-                        toggle(id) => { root.run("graph." + id); }
-                    }
-                    ViewsProbe { slot: 72; }
-                }
-                if both: HorizontalSplitter {
-                    x: 0px;
-                    y: graph-h;
-                    width: parent.width;
-                    slot: 199;  // views_slot::kMidVSplitter
-                    drag-started => { ViewsBridge.splitter-drag-start("large.mid_v"); }
-                    dragged(dy) => { ViewsBridge.splitter-dragged("large.mid_v", dy, avail-h); }
-                    drag-finished => { ViewsBridge.splitter-drag-end("large.mid_v"); root.return-focus(); }
-                    reset-requested => { ViewsBridge.splitter-reset("large.mid_v"); root.return-focus(); }
-                }
-                tiles := ComboTiles {
-                    x: 0px;
-                    y: tiles-y;
-                    width: parent.width;
-                    height: tiles-h;
-                    visible: ViewsBridge.show-combo;
-                    title: ViewsBridge.tiles-title;
-                    tiles: ViewsBridge.tiles;
-                    columns: ViewsBridge.tiles-columns;
-                    rows: ViewsBridge.tiles-rows;
-                    frozen: ViewsBridge.combo-frozen;
-                    empty-text: ViewsBridge.tiles-empty-text;
-                    report: ViewsBridge.probes-on;
-                    tile-placed(i, x, y, w, h) => {
-                        if (ViewsBridge.probes-on && 100 + i < ViewsBridge.probes.length) {
-                            ViewsBridge.probes[100 + i] = { x: x, y: y, width: w, height: h };
+                    height: parent.height;
+                    spacing: Space.none;
+                    if ViewsBridge.show-node: Rectangle {
+                        clip: true;
+                        vertical-stretch: 0;
+                        height: graph-h;
+                        DistributionGraph {
+                            width: parent.width;
+                            height: parent.height;
+                            series: ViewsBridge.graph-series;
+                            legend: ViewsBridge.graph-legend;
+                            x-ticks: ViewsBridge.graph-x-ticks;
+                            y-ticks: ViewsBridge.graph-y-ticks;
+                            seats: ViewsBridge.graph-seats;
+                            view-width: ViewsBridge.graph-view-width;
+                            pad-x: ViewsBridge.graph-pad-x;
+                            pad-y: ViewsBridge.graph-pad-y;
+                            equity: ViewsBridge.graph-equity;
+                            ev: ViewsBridge.graph-ev;
+                            note: ViewsBridge.graph-note;
+                            readout: ViewsBridge.graph-readout;
+                            description: ViewsBridge.graph-description;
+                            resized(w, h) => { ViewsBridge.graph-resized(w, h); }
+                            toggle(id) => { root.run("graph." + id); }
                         }
+                        ViewsProbe { slot: 72; }
                     }
-                    tile-line-fit(i, k, f) => {
-                        if (ViewsBridge.probes-on && k < 8 && i * 8 + k < ViewsBridge.tile-fits.length) {
-                            ViewsBridge.tile-fits[i * 8 + k] = f;
+                    if both: HorizontalSplitter {
+                        vertical-stretch: 0;
+                        slot: 199;  // views_slot::kMidVSplitter
+                        drag-started => { ViewsBridge.splitter-drag-start("large.mid_v"); }
+                        dragged(dy) => { ViewsBridge.splitter-dragged("large.mid_v", dy, avail-h); }
+                        drag-finished => { ViewsBridge.splitter-drag-end("large.mid_v"); root.return-focus(); }
+                        reset-requested => { ViewsBridge.splitter-reset("large.mid_v"); root.return-focus(); }
+                    }
+                    tiles := ComboTiles {
+                        vertical-stretch: ViewsBridge.show-combo ? 1 : 0;
+                        height: tiles-h;
+                        visible: ViewsBridge.show-combo;
+                        title: ViewsBridge.tiles-title;
+                        tiles: ViewsBridge.tiles;
+                        columns: ViewsBridge.tiles-columns;
+                        rows: ViewsBridge.tiles-rows;
+                        frozen: ViewsBridge.combo-frozen;
+                        empty-text: ViewsBridge.tiles-empty-text;
+                        report: ViewsBridge.probes-on;
+                        tile-placed(i, x, y, w, h) => {
+                            if (ViewsBridge.probes-on && 100 + i < ViewsBridge.probes.length) {
+                                ViewsBridge.probes[100 + i] = { x: x, y: y, width: w, height: h };
+                            }
+                        }
+                        tile-line-fit(i, k, f) => {
+                            if (ViewsBridge.probes-on && k < 8 && i * 8 + k < ViewsBridge.tile-fits.length) {
+                                ViewsBridge.tile-fits[i * 8 + k] = f;
+                            }
                         }
                     }
                 }
@@ -465,7 +488,7 @@ component SmallGridTab inherits Rectangle {
     private property <length> inner: Math.max(0px, root.width - 2 * Space.xs - Space.sm);
     private property <ViewsGeometry> geo: {
         grid: grid-reg.grid-rect,
-        grid2: ViewsBridge.double-grid ? ViewsBridge.probes[206] : { x: 0px, y: 0px, width: 0px, height: 0px },
+        grid2: grid-reg.grid2-rect,
         summary: summary-box.summary-rect,
         combo: { x: 0px, y: 0px, width: 0px, height: 0px },
         tiles: { x: tiles.absolute-position.x, y: tiles.absolute-position.y, width: tiles.width, height: tiles.height },
@@ -473,7 +496,9 @@ component SmallGridTab inherits Rectangle {
         numbers: grid-reg.numbers-shown,
         numbers-font: grid-reg.numbers-font,
     };
+    private property <int> probe-epoch: ViewsBridge.probe-epoch;
     changed geo => { ViewsBridge.geometry = self.geo; }
+    changed probe-epoch => { ViewsBridge.geometry = self.geo; }
     init => { ViewsBridge.geometry = self.geo; }
 
     HorizontalLayout {
@@ -543,6 +568,20 @@ component SmallExplorerTab inherits Rectangle {
     callback return-focus();
     private property <bool> both: ViewsBridge.show-node && ViewsBridge.show-dock;
     private property <length> inner: Math.max(0px, root.width - 2 * Space.xs - (both ? Space.sm : 0px));
+    private property <ViewsGeometry> geo: {
+        grid: { x: 0px, y: 0px, width: 0px, height: 0px },
+        grid2: { x: 0px, y: 0px, width: 0px, height: 0px },
+        summary: { x: 0px, y: 0px, width: 0px, height: 0px },
+        combo: ViewsBridge.show-dock ? dock-sec.combo-rect : { x: 0px, y: 0px, width: 0px, height: 0px },
+        tiles: { x: 0px, y: 0px, width: 0px, height: 0px },
+        row: Size.row-h,
+        numbers: false,
+        numbers-font: 0px,
+    };
+    private property <int> probe-epoch: ViewsBridge.probe-epoch;
+    changed geo => { ViewsBridge.geometry = self.geo; }
+    changed probe-epoch => { ViewsBridge.geometry = self.geo; }
+    init => { ViewsBridge.geometry = self.geo; }
 
     HorizontalLayout {
         padding: Space.xs;
@@ -551,6 +590,7 @@ component SmallExplorerTab inherits Rectangle {
             width: both ? Math.max(0px, inner * ViewsBridge.small-explorer-split) : inner;
             spacing: Space.xs;
             OptionsAndSuits {
+                show-options: false;
                 vertical-stretch: 0;
                 run(id) => { root.run(id); }
             }
@@ -585,9 +625,17 @@ component SmallExplorerTab inherits Rectangle {
             drag-finished => { ViewsBridge.splitter-drag-end("small.explorer"); root.return-focus(); }
             reset-requested => { ViewsBridge.splitter-reset("small.explorer"); root.return-focus(); }
         }
-        if ViewsBridge.show-dock: DockSection {
-            horizontal-stretch: 1;
-            return-focus => { root.return-focus(); }
+        Rectangle {
+            horizontal-stretch: ViewsBridge.show-dock ? 1 : 0;
+            width: ViewsBridge.show-dock
+                ? Math.max(0px, inner - (both ? inner * ViewsBridge.small-explorer-split : 0px))
+                : 0px;
+            visible: ViewsBridge.show-dock;
+            dock-sec := DockSection {
+                width: parent.width;
+                height: parent.height;
+                return-focus => { root.return-focus(); }
+            }
         }
         if !ViewsBridge.show-node && !ViewsBridge.show-dock: Rectangle {
             horizontal-stretch: 1;
@@ -673,7 +721,10 @@ component SmallBrowser inherits VerticalLayout {
                 accessible-label: "Double Grid";
                 accessible-checkable: true;
                 accessible-checked: ViewsBridge.double-grid;
-                accessible-action-default => { root.run("view.double_grid"); }
+                accessible-action-default => {
+                    if (ViewsBridge.small-tab != 0) { ViewsBridge.small-tab-clicked(0); }
+                    root.run("view.double_grid");
+                }
                 Caption {
                     text: "2× Grid";
                     tone: ViewsBridge.double-grid ? Tone.on-accent : Tone.primary;
@@ -682,7 +733,10 @@ component SmallBrowser inherits VerticalLayout {
                     vertical-alignment: center;
                 }
                 dbl-area := TouchArea {
-                    clicked => { root.run("view.double_grid"); }
+                    clicked => {
+                        if (ViewsBridge.small-tab != 0) { ViewsBridge.small-tab-clicked(0); }
+                        root.run("view.double_grid");
+                    }
                 }
                 Tooltip { text: @markdown("Toggle Double Grid (show both players side by side)"); }
                 ViewsProbe { slot: 205; }  // views_slot::kSmallDoubleToggle

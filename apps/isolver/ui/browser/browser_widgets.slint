@@ -184,6 +184,8 @@ export component VerticalSplitter inherits Rectangle {
     }
 
     area := TouchArea {
+        width: parent.width;
+        height: parent.height;
         mouse-cursor: MouseCursor.col-resize;
         property <bool> dragging: false;
         property <length> start-abs-x: 0px;
@@ -223,6 +225,7 @@ export component HorizontalSplitter inherits Rectangle {
     callback reset-requested();
 
     height: Space.sm;
+    horizontal-stretch: 1;
     background: transparent;
     accessible-role: AccessibleRole.slider;
     accessible-label: "Panel divider";
@@ -237,6 +240,8 @@ export component HorizontalSplitter inherits Rectangle {
     }
 
     area := TouchArea {
+        width: parent.width;
+        height: parent.height;
         mouse-cursor: MouseCursor.row-resize;
         property <bool> dragging: false;
         property <length> start-abs-y: 0px;
