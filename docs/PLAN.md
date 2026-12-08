@@ -620,7 +620,8 @@ This repo's exact HU postflop engine is **one engine in a larger suite**:
   `RoundIndexer` giving canonical form, dense index and suit permutation (verified exhaustively on `[3]`
   1,755 flops, `[4]` 16,432, `[3,1]` 63,193, `[5]` 134,459, `[3,1,1]` 2,554,656, `[2]` 169, `[2,3]`
   1,286,792, `[6]` 962,988, and against Burnside on all 18 PLO4/5/6 specs), 1,755-flop multiplicity weights,
-  board-set texture tags and street-transition tags, and `spot_key` v2 (`gs::api::spot_key_v2`; v1 untouched).
+  board-set texture tags and street-transition tags, and `spot_key` v2 (`gs::api::spot_key_v2`; v1 untouched; since
+  MC0b both are replaced by spot key version 3, `gs::api::spot_key_v3`).
   M1's chance isomorphism was tested for agreement (`e14_canon.md §2.3`) and not re-expressed through it
   (optional; M1's setup cost is under 1 ms per solve).
 - **Spot and tree description as data**: game format, positions, stacks, pot, rake, board, ranges and bet
@@ -658,7 +659,7 @@ This repo's exact HU postflop engine is **one engine in a larger suite**:
   `lookups/`) on push/fold preflop games, where exact answers exist.
 - **Database technology (decided in W1 / implemented in E7b, 2026-12-06):** SQLite 3.54.1 amalgamation
   fetched from source (`cmake/GpusolverSqlite.cmake`, public domain) for the rebuildable library index
-  (`schemas/gs.index.v1.sql`, `src/store/`, `gs::api::Store`), with `.isol` solution files (`gs.sol/1`) as the
+  (`schemas/gs.index.v1.sql`, `src/store/`, `gs::api::Store`), with `.isol` solution files (`gs.sol/1`; `gs.sol/2` since MC0b) as the
   source of truth.
 
 ### Roadmap and next items (2026-12-07)

@@ -174,7 +174,7 @@ struct TreeConfig {
   // P = starting_pot + 2 x (the amount both players matched since the root; an uncalled bet is returned
   // first), the winner gets P / 2 - min(P x rake_rate, rake_cap) back relative to its half of the pot, and
   // a split pot costs each player half the rake. rake_rate in [0, 1]; rake_cap >= 0 chips, +infinity = no
-  // cap (gs.spot/1 `game.rake {pct, cap}`: rate = pct / 100, cap null = infinity). The tree itself does not
+  // cap (gs.spot/2 `game.rake {pct, cap}`: rate = pct / 100, cap null = infinity). The tree itself does not
   // depend on rake; only terminal values and the exploitability definition do (see raked()).
   double rake_rate = 0;
   double rake_cap = std::numeric_limits<double>::infinity();

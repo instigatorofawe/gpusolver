@@ -203,8 +203,8 @@ std::string combo_tables_tsv(const gs::api::NodeView& node, int seat, const std:
 
 // ---- Show folded hands (gui.md §2.6 "Show folded hands outlines them") ----------------------------------
 
-// Starting weights (1326 each) per seat in the node's seat order, from the spot's `ranges` (gs.spot/1, or
-// the "spot" of a gs.spotdoc/1), keyed by seat id. A seat whose range is missing or does not parse gets an
+// Starting weights (1326 each) per seat in the node's seat order, from the spot's `seats[].range` (gs.spot/2,
+// or the "spot" of a gs.spotdoc/2), matched by seat id. A seat whose range is missing or does not parse gets an
 // empty vector.
 std::vector<std::vector<float>> initial_weights(const std::string& spot_json, const gs::api::SeatVec& seats);
 // Classes that were in `seat`'s starting range (some live combo, i.e. not touching the board, has a

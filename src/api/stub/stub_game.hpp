@@ -29,10 +29,10 @@ struct StubSpot {
   std::array<std::vector<float>, 2> weights;  // 1326 per seat
   std::string spot_json;
 };
-// Reads board, pot, stacks, player ids and ranges from gs.spot/1 text (or a gs.spotdoc/1 document holding
+// Reads board, pot, stacks, player ids and ranges from gs.spot/2 text (or a gs.spotdoc/2 document holding
 // one) with a tolerant scanner (the real parser is E4's); missing fields fall back to S3 QsJh2h with the SRP
 // ranges (empty text = the default spot). Throws std::invalid_argument when non-empty text is not a
-// well-formed JSON object with a "schema": "gs.spot/1" member, or on a bad board, pot, stack or range, so
+// well-formed JSON object with a "schema": "gs.spot/2" member, or on a bad board, pot, stack or range, so
 // Build reaches Failed with Progress.error set.
 StubSpot parse_stub_spot(const std::string& spot_json);
 

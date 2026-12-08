@@ -1,13 +1,14 @@
 # gs.spot/2: the spot format for 2 to 10 seats (contract C2, version 2)
 
-Status: **contract, MC0 (2026-12-07). Nothing reads it in production code yet.** The schema is
+Status: **contract, MC0 (2026-12-07); the only spot format since MC0b (docs/design/mc0b.md).** The schema is
 `schemas/gs.spot.v2.json` (and `gs.spotdoc.v2.json` for `.ispot` documents); the rule semantics of §5 are
 normative and have an executable form, `tools/mccfr/rules_tree.py`; the C++ rule compiler (MC3,
 `include/gpusolver/mccfr/preflop_tree.hpp`) reproduces it node for node. User decision 2026-12-07
 (preflop_scope.md §9.1 #8): a **new** format, a clean redesign; **gs.spot/1 is deleted outright** (no
-converter, no back-compat; nothing depends on v1 files). The deletion and the migration of every reader are
-package MC0b (preflop_scope.md §8), after the GUI package U7 merges. Until then both versions exist side by
-side: v1 is what the code reads, v2 is what MC3, MC6, MC7 and MC0b build on.
+converter, no back-compat; nothing depends on v1 files). Package MC0b (preflop_scope.md §8) migrated every
+reader and writer (engine, CLI, GUI, Store, Pio importer, tests) and deleted gs.spot/1; a gs.spot/1 or
+gs.spotdoc/1 now fails `check_spot` at `/schema` with `kFormat` and a message saying it was made by an older
+version of iSolver.
 
 Builds on gs.spot/1 (schemas/README.md), preflop_scope.md §2.1-2.2 and §7.3, node_paths.md (C4).
 
@@ -84,6 +85,8 @@ A rule naming a position the seat count does not have never matches (check_spot 
   spots use **integer chips** (`chip_unit` ≥ 1, integer `bb`, `sb`, ante and stacks; the schema enforces it),
   because node-path tokens are integers; preflop profiles use **`bb` = 100 chips** so 2.2bb, 2.25bb and 0.5bb
   are integers (preflop_scope.md §2.2). `bb` is also the display unit of postflop-rooted spots (S3: 10).
+  For a postflop-rooted spot the blinds and antes are display only, so check_spot warns (not errs) when `sb`
+  or `ante.amount` is off the chip unit, or when an ante mode other than `none` has no amount.
 - **Blinds** `sb` (default `bb / 2` rounded down to the chip unit) and `bb`. Straddles are deferred; they will
   be an optional list after the blinds.
 - **Antes** `ante {mode, amount}`: `each` = every seat posts `amount`; `bb` = the big blind posts it (a short
@@ -293,7 +296,7 @@ The gs.spot/1 S3 spot in v2 (`schemas/examples/v2/S3_QsJh2h.ispot`):
   "tree": { "kind": "sizes", "syntax": "pio", "sizes": { "flop": [{"seat": "BB", "bet": "33"}, ...] }, ... } }
 ```
 
-Mapping from gs.spot/1 (MC0b implements it in the adapter, no converter is shipped): `players` → `seats` in
+Mapping from gs.spot/1 (how MC0b rewrote the code, fixtures and templates; no converter is shipped): `players` → `seats` in
 OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `start.committed[id]` →
 `seats[i].committed`; `start.in_hand` and `role` are dropped; `game.ante` (a number, unused by the HU engine)
 → `{mode: none}` or `{mode: each, amount}`. The sizes tree is unchanged: `seat` entries keep naming seat ids
@@ -311,13 +314,16 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
   Rule order is kept (first match wins). Normalization never changes the tree.
 - **Spot key version 3** (`spot_key_v` = 3 in gs.index/1): `"3:<first 32 hex digits of SHA-256>"` of the
   canonical JSON of the normalized gs.spot/2. Versions 1 (hash of the normalized gs.spot/1) and 2 (E14's
-  canonical-board key, src/spot/spot_key_v2.hpp) belong to gs.spot/1 and go away with it. For a
+  canonical-board key) belonged to gs.spot/1 and went away with it in MC0b (src/spot/spot_key.hpp computes
+  version 3; `check_spot` returns it). For a
   **postflop-rooted** spot, version 3 first applies E14's canonicalization (dead combos stripped from the
   ranges, the board canonicalized under suit permutation, ranges permuted with the stabilizer tie-break),
   so suit-isomorphic HU spots share a key as they do today; seats are already in a canonical order (§3). A
   **preflop-rooted** spot has no board: the key hashes the normalized spot as is (ranges, usually absent,
   are not suit-canonicalized; two suit-permuted copies of a non-symmetric preflop range get two keys, which
-  is harmless). Keys are an index column (D36), so the library index rebuilds once (MC0b).
+  is harmless; MC0b computes version 3 for postflop-rooted spots only, as the MCCFR engines are not wired to
+  `check_spot` yet). Keys are an index column (D36), so the library index rebuilds once (MC0b: a `meta`
+  `spot_key_v` other than 3 rebuilds it).
 
 ## 8. Diagnostics (check_spot) the schema cannot express
 
@@ -358,9 +364,9 @@ ViewState string of node_paths.md §6).
 | `tests/fixtures/mccfr/tree_counts.json` | tree-count goldens (preflop_scope.md §2.3) as rule profiles × seat counts |
 | `tests/fixtures/path/preflop/*.json` | gs.pathvectors/2: every node of 8 small trees (node_paths.md §8) |
 | `tools/mccfr/rules_tree.py` | the reference interpreter (`--check`, `--counts`, `--paths`, `--case-paths`, `--check-paths`, `--spot`) |
-| `tools/schemas/validate_v2.py` | validates the goldens, every golden profile and path-vector spot, rejects 43 broken variants |
+| `tools/schemas/validate.py` | validates the goldens, the HU templates (`schemas/examples/*.ispot`), every golden profile and path-vector spot, rejects 43 broken variants (MC0b folded validate_v2.py into it) |
 
-CTests: `gpusolver_schema_validate_v2` (skipped without `jsonschema`), `gpusolver_mccfr_tree_counts`,
+CTests: `gpusolver_schema_validate` (skipped without `jsonschema`), `gpusolver_mccfr_tree_counts`,
 `gpusolver_mccfr_path_vectors`, `gpusolver_mccfr_rules_fuzz`; MC3's rule compiler
 (`include/gpusolver/mccfr/preflop_tree.hpp`, docs/design/mc3.md): C++ `mccfr_rules_*` and
 `gpusolver_mccfr_rules_goldens` against the same files, `gpusolver_mccfr_compiler_diff` (node for node against

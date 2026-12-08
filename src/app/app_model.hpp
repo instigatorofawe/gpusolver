@@ -80,6 +80,7 @@ class AppModel {
   std::vector<std::filesystem::path> documents_to_reopen() const;
   // Crash recovery: copies left by edited documents (list_recoveries(paths.recovery_dir)).
   std::vector<RecoveryEntry> recoveries() const;
+  // A copy that is a gs.spotdoc/1 (left by an older version) fails with kLegacySpotFileMessage and is deleted.
   Workspace* restore_recovery(const RecoveryEntry& e, gs::api::Status* error = nullptr);
 
   // ---- Settings (U1-8): Preferences calls this; every window gets the new value and the windows whose

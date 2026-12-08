@@ -53,7 +53,7 @@ struct CpuSolverOptions {
   // registers). Every lane does the same operations at every width, so the results are bitwise identical
   // across widths; only the speed differs.
   int simd_width = 0;
-  // Browse-only (gs.sol/1 loads, gui.md §3.7): no regret region (LayoutOptions::alias_regrets), so the arena
+  // Browse-only (gs.sol/2 loads, gui.md §3.7): no regret region (LayoutOptions::alias_regrets), so the arena
   // holds the cumulative strategies and scratch only. Average strategies, set_average_strategy, best responses,
   // current / root values and average_cfv work as usual; iterate() and current_strategy() throw
   // std::logic_error (they need regrets).
@@ -97,7 +97,7 @@ class CpuSolver final : public Solver {
   size_t arena_bytes() const override;
   size_t memory_bytes() const override;
 
-  // ---- Solver state (gs.sol/1 Full saves and continuing them, E7b) ----
+  // ---- Solver state (gs.sol/2 Full saves and continuing them, E7b) ----
   // The whole training state is the arena's kRegret and kCumStrategy regions (layout() offsets, f32 rows) plus
   // the iteration counter: write both regions through state_arena(), then set_iterations(t), and the next
   // iterate() continues bitwise as if the solve had never stopped (scratch rows are rewritten by every

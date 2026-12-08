@@ -430,17 +430,17 @@ TEST(app_error_invalid_ranges_and_spot_fields) {
   CHECK(w->document().doc().spot_json == before_spot);
 
   CHECK(!tab.paste_config(R"({"schema":"unknown/1"})", &msg, &log));
-  CHECK(msg.find("gs.spot/1") != std::string::npos);
+  CHECK(msg.find("gs.spot/2") != std::string::npos);
   CHECK(w->document().doc().spot_json == before_spot);
 
   json bad_range_spot = json::parse(before_spot);
-  bad_range_spot["ranges"]["BB"] = "AA,KQx";
+  bad_range_spot["seats"][0]["range"] = "AA,KQx";
   CHECK(!tab.paste_config(bad_range_spot.dump(), &msg, &log));
   CHECK(msg.find("OOP Range") != std::string::npos);
   CHECK(msg.find("KQx") != std::string::npos);
   CHECK(w->document().doc().spot_json == before_spot);
 
-  json bad_board_doc = {{"schema", "gs.spotdoc/1"}, {"spot", json::parse(before_spot)}};
+  json bad_board_doc = {{"schema", "gs.spotdoc/2"}, {"spot", json::parse(before_spot)}};
   bad_board_doc["spot"]["start"]["board"] = "QsQs2h";
   CHECK(!tab.paste_config(bad_board_doc.dump(), &msg, &log));
   CHECK(msg.find("Board") != std::string::npos);

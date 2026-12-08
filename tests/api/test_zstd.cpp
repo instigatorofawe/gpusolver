@@ -1,4 +1,4 @@
-// gs.sol/1 compression (docs/design/gsol_format.md §4.4): the build links the pinned zstd release, never a
+// gs.sol compression (docs/design/gsol_format.md §4.4): the build links the pinned zstd release, never a
 // system libzstd, so compressed chunks are byte-reproducible across machines.
 #include <zstd.h>
 

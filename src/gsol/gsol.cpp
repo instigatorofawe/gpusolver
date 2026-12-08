@@ -22,7 +22,7 @@
 
 namespace gs::solfile {
 
-static_assert(std::endian::native == std::endian::little, "gs.sol/1 assumes a little-endian host");
+static_assert(std::endian::native == std::endian::little, "gs.sol assumes a little-endian host");
 
 namespace {
 
@@ -601,7 +601,9 @@ struct OutSection {
 std::string assemble_header(const StandardInput& in, const std::vector<OutSection>& secs, const std::string& tree_fp,
                             size_t tree_nodes, const std::string& boards_fp) {
   json::Value h = json::Value::object();
-  h.set("schema", json::Value::string("gs.sol/1"));
+  h.set("schema", json::Value::string(kSchema));
+  h.set("game", json::Value::string(kGameHuPostflop));
+  h.set("seats", json::Value::number(2));
   h.set("solution_id", json::Value::string(in.solution_id));
   h.set("save_mode", json::Value::string(in.save_mode.empty() ? std::string("standard") : in.save_mode));
   if (!in.state_json.empty()) h.set("state", json::parse(in.state_json));
@@ -848,6 +850,7 @@ FileInfo read_info(const std::string& path) {
   uint64_t hl;
   std::memcpy(&version, pre + 6, 4);
   std::memcpy(&hl, pre + 10, 8);
+  if (version == 1) throw FormatError(kLegacyMessage);
   if (version != kVersion) throw FormatError("unsupported gs.sol version " + std::to_string(version));
   if (hl == 0 || hl > kMaxHeaderBytes || hl > fi.file_size - kPreamble) throw FormatError("gs.sol: bad header length");
   fi.header_text.resize(size_t(hl));
@@ -859,8 +862,12 @@ FileInfo read_info(const std::string& path) {
     throw FormatError(std::string("gs.sol: header is not JSON: ") + e.what());
   }
   try {
-    if (!fi.header.is_object() || fi.header["schema"].as_string("schema") != "gs.sol/1")
-      throw FormatError("gs.sol: header schema is not gs.sol/1");
+    if (!fi.header.is_object() || fi.header["schema"].as_string("schema") != kSchema)
+      throw FormatError("gs.sol: header schema is not gs.sol/2");
+    // gs.sol/2 holds every engine's solutions (§8); this reader opens heads-up postflop ones.
+    if (const std::string game = fi.header["game"].as_string("game"); game != kGameHuPostflop)
+      throw FormatError("gs.sol: a \"" + game + "\" solution needs an engine this version does not have");
+    if (fi.header["seats"].as_int("seats") != 2) throw FormatError("gs.sol: a hu_postflop solution has 2 seats");
     for (const json::Value& e : fi.header["sections"].as_array("sections")) {
       SectionRef s;
       s.name = e["name"].as_string("sections[].name");

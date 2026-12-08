@@ -9,7 +9,7 @@
 #include "canon/flop_weights.hpp"
 #include "canon/textures.hpp"
 #include "gpusolver/cards.hpp"
-#include "spot/spot_key_v2.hpp"
+#include "spot/spot_key.hpp"
 
 namespace gs::api {
 
@@ -256,10 +256,10 @@ BoardTransitions board_transitions(const I32Vec& ordered_board) noexcept {
   return out;
 }
 
-SpotKeyV2 spot_key_v2(const std::string& spot_json) noexcept {
-  SpotKeyV2 out;
+SpotKeyV3 spot_key_v3(const std::string& spot_json) noexcept {
+  SpotKeyV3 out;
   try {
-    spot::SpotKeyV2Result r = spot::spot_key_v2(spot_json);
+    spot::SpotKeyResult r = spot::spot_key(spot_json);
     out.status = std::move(r.status);
     out.spot_key = std::move(r.spot_key);
     out.canonical_json = std::move(r.canonical_json);
@@ -274,9 +274,9 @@ SpotKeyV2 spot_key_v2(const std::string& spot_json) noexcept {
   } catch (const std::bad_alloc&) {
     set_status_noexcept(out.status, Code::kOutOfMemory, "out of memory");
   } catch (const std::exception&) {
-    set_status_noexcept(out.status, Code::kInternal, "spot_key_v2 failed");
+    set_status_noexcept(out.status, Code::kInternal, "spot_key_v3 failed");
   } catch (...) {
-    set_status_noexcept(out.status, Code::kInternal, "spot_key_v2 failed");
+    set_status_noexcept(out.status, Code::kInternal, "spot_key_v3 failed");
   }
   return out;
 }

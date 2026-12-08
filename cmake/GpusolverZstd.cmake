@@ -1,4 +1,4 @@
-# zstd (BSD) for gs.sol/1 sections (docs/design/gsol_format.md §4.4). Target: gpusolver_zstd (static).
+# zstd (BSD) for gs.sol/2 sections (docs/design/gsol_format.md §4.4). Target: gpusolver_zstd (static).
 # Always the pinned release, fetched and SHA-256 checked, never a system libzstd: compressed gs.sol chunks are
 # byte-identical only with the same zstd release, and the byte-for-byte writer tests (E7a's zstd golden) must
 # not depend on the developer's Homebrew version. Upgrading zstd is a deliberate change that regenerates the

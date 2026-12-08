@@ -11,7 +11,7 @@ namespace isolver {
 gs::api::DiagnosticVec apply_spotdoc_defaults(const std::string& text, SolveSettings& s) {
   gs::api::DiagnosticVec errors;
   const nlohmann::json doc = nlohmann::json::parse(text, nullptr, false);
-  if (doc.is_discarded() || !doc.is_object() || doc.value("schema", "") != "gs.spotdoc/1") return errors;
+  if (doc.is_discarded() || !doc.is_object() || doc.value("schema", "") != "gs.spotdoc/2") return errors;
   auto error = [&](const std::string& pointer, const std::string& message) {
     errors.push_back({2, pointer, message, 0});
   };

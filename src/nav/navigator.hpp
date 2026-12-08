@@ -1,7 +1,7 @@
 // E3 navigation over an engine solve (contract C4, node_paths.md; C5 semantics, nodeview.md).
 //
 // A Navigator answers the query half of session::SolveBackend (resolve, line, node, navigate, chance,
-// canonical_path) for the HU engine: the live backend (E1) and a loaded gs.sol/1 file (E7a) both delegate to
+// canonical_path) for the HU engine: the live backend (E1) and a loaded gs.sol/2 file (E7a) both delegate to
 // it. It works on the template ActionTree plus the board instances of the solve:
 //   - path parsing: canonical paths, Pio node ids ("r:0:c:b18:c:8d", cumulative amounts), isolver:// links;
 //   - resolution through isomorphic cards: suit transpositions composed along the path (display suit ->

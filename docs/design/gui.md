@@ -18,8 +18,8 @@ changed. Revision 2 addresses an adversarial review; each finding and its resolu
    Pio's global tree options and import/export of Pio's tree configuration text (E4, E4b).
 4. **Rake is supported:** % of pot with a cap, in every backend, validated against postflop-solver (E15).
 5. **Name: iSolver.** URL scheme `isolver://`, file extensions `.ispot` (spot) and `.isol` (solution),
-   library folder `~/Documents/iSolver`. Internal schema ids (`gs.spot/1`, `gs.sol/1`) and the repo name
-   stay as they are.
+   library folder `~/Documents/iSolver`. Internal schema ids (`gs.spot/2`, `gs.sol/2` since MC0b; `/1` before)
+   and the repo name stay as they are.
 
 ## Revision 3 (2026-12-05): Slint, on macOS, Linux and Windows
 
@@ -576,7 +576,7 @@ apps/isolver/tree_tab.cpp `push_layout`). Boxes of streets before the board's ar
   rescanned whenever the tab is shown and on every library reload (all windows), so files saved elsewhere
   appear.
 - **Clipboard.** **Copy to clipboard** is Tree ▸ Copy Config (Pio's tree configuration text), **Copy JSON**
-  copies the spot as written, **Paste** takes gs.spot/1, gs.spotdoc/1 or a tree configuration text in one
+  copies the spot as written, **Paste** takes gs.spot/2, gs.spotdoc/2 or a tree configuration text in one
   undo step, logging every importer note.
 - **Log.** The window's log (the same lines as Copy Log), with Clear log and Copy, in the right column.
 
@@ -1044,7 +1044,7 @@ sit in View ▸ Window, since Pio has no Window menu). The gate checks the nativ
 | Menu | Items (shortcut) |
 |---|---|
 | iSolver (app menu, macOS) | About iSolver; Settings… ⌘,; Hide ⌘H (system); Quit iSolver ⌘Q. On Linux About sits in Help, Settings… in Settings and Quit in File |
-| File | New Spot ⌘N; New from Template ▸ (the bundled templates; the ⇧⌘N chooser is not built yet: S2's U3 put templates in Tab 1); Open… ⌘O; Open Recent ▸ (Clear Menu); Close ⌘W; Save Spot ⌘S; Save Spot As… ⇧⌘S; Revert to Saved; Save Solution… ⌥⌘S (v0.1: Standard; v0.2: Full; v0.3: No rivers / No turns); Edit Spot as New…; Load Range ▸ (the library's ranges, Show Ranges Folder); Save Range As… (U3); Export ▸ Node as CSV… ⇧⌘E (U7), Grid Image… (v0.2, U15). Changed in S1 for the Slint shell: no `DocumentGroup`, so no Duplicate / Rename, and Save Spot As… takes ⇧⌘S (accepted, R3.4); a bare gs.spot/1 `.json` is never overwritten: Save goes through Save As with `<stem>.ispot` |
+| File | New Spot ⌘N; New from Template ▸ (the bundled templates; the ⇧⌘N chooser is not built yet: S2's U3 put templates in Tab 1); Open… ⌘O; Open Recent ▸ (Clear Menu); Close ⌘W; Save Spot ⌘S; Save Spot As… ⇧⌘S; Revert to Saved; Save Solution… ⌥⌘S (v0.1: Standard; v0.2: Full; v0.3: No rivers / No turns); Edit Spot as New…; Load Range ▸ (the library's ranges, Show Ranges Folder); Save Range As… (U3); Export ▸ Node as CSV… ⇧⌘E (U7), Grid Image… (v0.2, U15). Changed in S1 for the Slint shell: no `DocumentGroup`, so no Duplicate / Rename, and Save Spot As… takes ⇧⌘S (accepted, R3.4); a bare gs.spot/2 `.json` is never overwritten: Save goes through Save As with `<stem>.ispot` |
 | Edit | Undo / Redo (setup, range painting, tree edits); Cut / Copy / Paste (in range fields: Pio text; in the browser: Copy = the selected action's range at the node in Pio text); Copy Node Table (TSV, v0.2); Clear Hand Filter (U7: the Range Explorer's filter); Select All |
 | Favorites (v0.2) | Add Current Node ⌘D; Add Current Spot; the favorites list; Manage Favorites… |
 | View | Browser ⌘1; Postflop Tree Building and Calculations ⌘2 (the tab strip's order, L1); Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (v0.2); Range ⌥⌘6; Compare ⌥⌘7 (v0.2; Compare EV before L2, B10); Grid Player ▸ Actor / OOP / IP / Both and its cycle ⌥⌘G (disabled since L2: the data buttons pick the seat, and Strategy / Strategy+EV bring the grid back to the actor; U8 drops the submenu and gives ⌥⌘G to Double Grid, D44); Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (v0.2); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (v0.2); Panels ▸ Graph, Combo Tiles, Range Explorer and Combos (L2); Line Frequency Overlay (v0.2, U10); Runout Strip (v0.2); Layout ▸ Auto / Large / Small (v0.2); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F (F11 on Linux / Windows) |
@@ -1221,7 +1221,7 @@ include/gpusolver/api/types.hpp, engine.hpp, poker.hpp, threads.hpp, canon.hpp  
 src/core/         platform-neutral core + hand_categories.cpp (E6; header include/gpusolver/hand_categories.hpp; not a separate src/poker/)
 src/canon/        (E14) Waugh-style multi-round canonicalizer, 1,755-flop weights, board textures
 src/session/      gs::JobCore: worker thread, batches, command/query queues, progress (UI-agnostic; CLI/UPI use it)
-src/spot/         gs.spot/1 JSON parse + checks + HU adapter -> TreeConfig (+ spot_key_v2 in E14; TreeEdits in E8)
+src/spot/         gs.spot/2 JSON parse + checks + HU adapter -> TreeConfig (spot key v3 since MC0b; TreeEdits in E8)
 src/api/          gs::api facade: noexcept wrappers, solver-order <-> 1326 scatter, iso remap, Status mapping
 src/gsol/         .isol writer/reader (v0.1 Standard; v0.2 Full, values, summaries; E7a/E7b)
 src/store/        SQLite library index (v0.2 E7b, C11: SQLite 3.54.1 amalgamation via CMake FetchContent, public domain, not system libsqlite3)
@@ -1279,7 +1279,7 @@ Rules (from the verified interop findings [R-tech §1] and the engine report [R-
 6. Additive changes only after v1 (new fields at the end, new functions). Additive headers added after W0:
    `include/gpusolver/api/threads.hpp` (S1, thread QoS/priority classes; `gui_contracts.md §2.2`) and
    `include/gpusolver/api/canon.hpp` (E14, board canonicalizer, 1,755-flop weights, board textures &
-   transitions, `spot_key_v2`; `docs/design/e14_canon.md §6`), both covered by `gpusolver_api_header_check_*`
+   transitions, `spot_key_v3` since MC0b (was `spot_key_v2`); `docs/design/e14_canon.md §6`), both covered by `gpusolver_api_header_check_*`
    and `gpusolver_api_noexcept_check`.
 
 ```cpp
@@ -1828,8 +1828,8 @@ public protocol SolutionLibrary: Sendable {      // v0.2, over gs::api::Store
 
 | Artifact | Format | Who reads / writes | Pio analogue |
 |---|---|---|---|
-| `.ispot` spot document (UTI `local.gpusolver.spot`, conforms to `public.json`) | `gs.spotdoc/1`: `{spot: gs.spot/1, engine, targets, solutions: [{file, solution_id, mode, metric}], ui: {last_path, view}}` | SwiftUI `ReferenceFileDocument` (undo, autosave, Versions, recents, window tabs) | tree-building config |
-| `.isol` solution (UTI `local.gpusolver.solution`) | `gs.sol/1` (C9, below; frozen in W0) | C++ only (`Job::save`, `probe_solution`, `solution_open`); Swift opens it in a browse-mode window (D24): `DocumentGroup(viewing:)` only if the W0 prototype shows that a 1 GB `.isol` reaches `init(configuration:)` without its body being read or mapped through `FileWrapper`; otherwise `WindowGroup(for: URL.self)` + `NSOpenPanel` + `NSDocumentController.noteNewRecentDocumentURL` (Open Recent) + `onOpenURL` for Finder opens | `.cfr` saves |
+| `.ispot` spot document (UTI `local.gpusolver.spot`, conforms to `public.json`) | `gs.spotdoc/2` (since MC0b; `/1` before): `{spot: gs.spot/2, engine, targets, solutions: [{file, solution_id, mode, metric}], ui: {last_path, view}}` | SwiftUI `ReferenceFileDocument` (undo, autosave, Versions, recents, window tabs) | tree-building config |
+| `.isol` solution (UTI `local.gpusolver.solution`) | `gs.sol/2` since MC0b (C9, below; `gs.sol/1` frozen in W0, no longer opens) | C++ only (`Job::save`, `probe_solution`, `solution_open`); Swift opens it in a browse-mode window (D24): `DocumentGroup(viewing:)` only if the W0 prototype shows that a 1 GB `.isol` reaches `init(configuration:)` without its body being read or mapped through `FileWrapper`; otherwise `WindowGroup(for: URL.self)` + `NSOpenPanel` + `NSDocumentController.noteNewRecentDocumentURL` (Open Recent) + `onOpenURL` for Finder opens | `.cfr` saves |
 | Ranges | Pio-syntax `.txt` in `Library/Ranges/**` | Swift via `parse_range` | Ranges folder |
 | Templates | `.ispot` files in `Library/Trees/` + built-in S3/S4 templates | Swift | TreeBuilding folder |
 | Library index (v0.2, C11; **implemented in E7b**) | `Library/.index/index.sqlite` (tables `spots`, `solutions`, `files`, `solution_seats`, `nodes`, `tags`, `documents`, `scan_errors`; `schemas/gs.index.v1.sql`, SQLite 3.54.1 amalgamation via FetchContent); rebuildable from the files; `spot_key` and `spot_key_v` are plain columns, so a key change is a rescan | C++ `gs::api::Store` (real since E7b, `v02_e7b.md`; `add_file` after save / open as planned) | – (suite DB seed) |
@@ -1848,7 +1848,7 @@ public protocol SolutionLibrary: Sendable {      // v0.2, over gs::api::Store
 
 ```
 magic "GSSOL\0" | u32 version | u64 header_len | JSON header {
-   spot (gs.spot/1), provenance {engine, version, git, backend, options, iterations, metrics, trace, wall,
+   schema "gs.sol/2", game "hu_postflop", seats 2 (MC0b), spot (gs.spot/2), provenance {engine, version, git, backend, options, iterations, metrics, trace, wall,
    machine, created}, spot_key, solution_id (UUIDv7), tree {fingerprint, section ref},
    layout {board-instance fingerprint, isomorphism}, sections [{name, offset, length, codec, street}] }
 sections:                                                                     written from
@@ -1982,7 +1982,9 @@ Paths always use the **displayed** suits; sources resolve them (isomorphic permu
 sources; canonical-board permutation for the database later). Pio ids are converted at the edges only (node
 field, paste, UPI, export).
 
-**`gs.spot/1`** (C2):
+**`gs.spot/1`** (C2, W0; **replaced by gs.spot/2 in MC0b**, docs/design/spot_v2.md: `players` and `ranges` became
+`seats[] {id, stack, committed, range}` in postflop action order, `in_hand` / `to_act` / `role` went away, `ante`
+became an object. The W0 text below is kept as the record of decision D26):
 
 ```json
 { "schema": "gs.spot/1",

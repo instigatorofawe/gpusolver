@@ -1,4 +1,4 @@
-// gs.spot/1 -> HU engine inputs (tree config, board, ranges, seats) for the gs.sol/1 load path (E7a).
+// gs.spot/2 -> HU engine inputs (tree config, board, ranges, seats) for the gs.sol/2 load path (E7a, MC0b).
 //
 // compile_hu_spot delegates to the real spot adapter (E4, src/spot/spot.hpp: spot::compile), so the load
 // path accepts exactly what check_spot accepts, including Pio's options, rake and the chip unit; the loader's
@@ -25,7 +25,7 @@ struct HuSpot {
   std::string canonical_json;   // the spot in canonical form (schemas/README.md §3)
 };
 
-// Accepts gs.spot/1 text or a gs.spotdoc/1 document (its "spot" member). Throws std::invalid_argument
+// Accepts gs.spot/2 text or a gs.spotdoc/2 document (its "spot" member). Throws std::invalid_argument
 // (RangeParseError for ranges, json::ParseError for malformed JSON).
 HuSpot compile_hu_spot(const std::string& spot_json);
 HuSpot compile_hu_spot(const json::Value& spot);

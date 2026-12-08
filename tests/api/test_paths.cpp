@@ -89,8 +89,8 @@ void run_engine_resolution(const std::string& name) {
   std::array<std::vector<gs::Hole>, 2> hands;
   std::array<std::vector<float>, 2> weights;
   for (int s = 0; s < 2; ++s) {
-    const std::string id = spot["players"][size_t(s)]["id"].str;
-    const auto ph = gs::private_hands(gs::Range::parse(spot["ranges"][id].str), gs::mask_of(root));
+    const auto ph =
+        gs::private_hands(gs::Range::parse(spot["seats"][size_t(s)]["range"].str), gs::mask_of(root));
     hands[s] = ph.hands;
     weights[s] = ph.weights;
   }

@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "api/stub/mccfr_stub.hpp"
+#include "spot/spot.hpp"
 #include "gpusolver/combos.hpp"
 #include "gpusolver/hand_classes.hpp"
 
@@ -50,12 +51,28 @@ const char* kOptionsSchema =
     R"("terminal_model":{"enum":["true_game","independent_classes"],"default":"true_game"},)"
     R"("checkpoint_every_s":{"type":"number","minimum":0,"default":1800}}})";
 
+// A gs.spot/1 or gs.spotdoc/1 (or a gs.spotdoc/2 holding a gs.spot/1): every entry point answers kFormat with
+// the older-version message (MC0b), the stub too.
+bool legacy_spot(const std::string& text) {
+  const nlohmann::json j = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
+  if (!j.is_object()) return false;
+  auto schema = [](const nlohmann::json& o) {
+    const auto it = o.find("schema");
+    return it != o.end() && it->is_string() ? it->get<std::string>() : std::string();
+  };
+  const std::string s = schema(j);
+  if (s == "gs.spot/1" || s == "gs.spotdoc/1") return true;
+  const auto sp = j.find("spot");
+  return s == "gs.spotdoc/2" && sp != j.end() && sp->is_object() && schema(*sp) == "gs.spot/1";
+}
+
 class McStubBackend final : public session::SolveBackend {
  public:
   explicit McStubBackend(McStubOptions o) : opts_(o) {}
 
   void build(const BuildRequest& req, const PhaseFn& set_phase, const LogFn& log) override {
     set_phase("tree");
+    if (legacy_spot(req.spot_json)) throw session::BuildError(Code::kFormat, spot::kLegacySpotMessage);
     tree_ = std::make_unique<McTree>(parse_mc_spot(req.spot_json));
     const auto& c = tree_->counts();
     char buf[240];

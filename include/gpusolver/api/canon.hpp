@@ -1,4 +1,4 @@
-// gs::api canonicalization, 1,755-flop weights, board texture tags and spot_key v2 (E14).
+// gs::api canonicalization, 1,755-flop weights, board texture tags (E14) and spot key version 3 (MC0b).
 // Stateless, cheap, callable from any thread; never blocks on a job. Every function is noexcept.
 // Card indices follow include/gpusolver/cards.hpp: 0..51 = 4 * rank + suit (rank 0..12 = 2..A,
 // suit 0..3 = c, d, h, s).
@@ -15,7 +15,7 @@ namespace gs::api {
 
 inline constexpr int32_t kNumCanonicalFlops = 1755;
 inline constexpr int32_t kNumRawFlops = 22100;
-inline constexpr int32_t kSpotKeyV2 = 2;
+inline constexpr int32_t kSpotKeyV3 = 3;  // the spot key version (gs.spot/2, spot_v2.md §7)
 
 // ---------------------------------------------------------------------------
 // Waugh-style board canonicalizer (Kevin Waugh, 2013)
@@ -157,31 +157,32 @@ struct BoardTransitions {
 
 // Computes deterministic board-set texture tags for a 3-, 4- or 5-card board.
 // Strictly invariant under BOTH suit permutation and card order: produces identical results on a
-// raw board and its canonical form (safe to cache next to spot_key v2).
+// raw board and its canonical form (safe to cache next to the spot key).
 BoardTexture board_texture(const I32Vec& board) noexcept;
 
 // Computes street-transition tags ("turn-*", "river-*") interpreting ordered_board[0..2] as flop,
 // ordered_board[3] as turn, and ordered_board[4] as river (empty on 3-card flops).
 // Invariant under suit permutation and flop-card order, NOT arbitrary card order.
 // IMPORTANT: transition tags MUST be computed from the original street-ordered board, never from a
-// canonical board (canonicalize_board with kUnordered and spot_key_v2 sort all cards descending and
+// canonical board (canonicalize_board with kUnordered and spot_key_v3 sort all cards descending and
 // destroy street order).
 BoardTransitions board_transitions(const I32Vec& ordered_board) noexcept;
 
 // ---------------------------------------------------------------------------
-// spot_key v2 (canonical-board spot key; pure function for index rescans)
+// spot key version 3 (canonical-board spot key of a postflop-rooted gs.spot/2; pure function for index rescans)
 // ---------------------------------------------------------------------------
 
-struct SpotKeyV2 {
-  Status status;
-  std::string spot_key;                // "2:<32 lowercase hex digits>"
-  std::string canonical_json;          // normalized gs.spot/1 with canonical board & permuted ranges
+struct SpotKeyV3 {
+  Status status;                       // kFormat for a gs.spot/1 (no longer supported), else check_spot's error
+  std::string spot_key;                // "3:<32 lowercase hex digits>"
+  std::string canonical_json;          // normalized gs.spot/2 with canonical board & permuted live ranges
   I32Vec canonical_board;              // canonical board card indices
   std::array<uint8_t, 4> suit_perm{};  // perm[old_suit] = canonical_suit applied to board and ranges
   uint64_t board_index = 0;            // dense canonical board index (BoardOrder::kUnordered)
 };
 
-// Computes spot_key v2 for a gs.spot/1 or gs.spotdoc/1 JSON string. Engine options are excluded.
-SpotKeyV2 spot_key_v2(const std::string& spot_json) noexcept;
+// Computes spot key version 3 for a gs.spot/2 or gs.spotdoc/2 JSON string (the same key check_spot returns).
+// Engine options are excluded.
+SpotKeyV3 spot_key_v3(const std::string& spot_json) noexcept;
 
 }  // namespace gs::api

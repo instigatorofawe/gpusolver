@@ -19,7 +19,7 @@ constexpr const char* kSrpOop =
     "99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+,75s+,64s+,53s+,43s";
 constexpr const char* kSrpIp = "22+,A2s+,A2o+,K2s+,K8o+,Q5s+,Q9o+,J7s+,J9o+,T7s+,T9o,96s+,86s+,75s+,64s+,54s";
 
-// ---- tolerant JSON scanning (enough for gs.spot/1 golden-like input; E4 owns the real parser) ----
+// ---- tolerant JSON scanning (enough for gs.spot/2 golden-like input; E4 owns the real parser) ----
 size_t find_key(const std::string& j, std::string_view key, size_t from = 0) {
   const std::string pat = "\"" + std::string(key) + "\"";
   size_t p = j.find(pat, from);
@@ -61,6 +61,35 @@ uint64_t hash_str(std::string_view s) {
   for (char c : s) h = (h ^ uint8_t(c)) * 1099511628211ull;
   return h;
 }
+// The objects of the array that starts at or after `p` (the value of a key found by find_key): [begin, end)
+// spans of its top-level members that are objects, strings skipped.
+std::vector<std::pair<size_t, size_t>> object_spans(const std::string& j, size_t p) {
+  std::vector<std::pair<size_t, size_t>> out;
+  while (p < j.size() && std::isspace(static_cast<unsigned char>(j[p]))) ++p;
+  if (p >= j.size() || j[p] != '[') return out;
+  int depth = 0;
+  bool in_str = false;
+  size_t begin = 0;
+  for (size_t i = p; i < j.size(); ++i) {
+    const char c = j[i];
+    if (in_str) {
+      if (c == '\\') ++i;
+      else if (c == '"') in_str = false;
+      continue;
+    }
+    if (c == '"') in_str = true;
+    else if (c == '{' || c == '[') {
+      if (depth == 1 && c == '{') begin = i;
+      ++depth;
+    } else if (c == '}' || c == ']') {
+      --depth;
+      if (depth == 1 && c == '}') out.emplace_back(begin, i + 1);
+      if (depth == 0) break;
+    }
+  }
+  return out;
+}
+
 double unit(uint64_t h) { return double(h >> 11) * (1.0 / 9007199254740992.0); }
 
 int class_of(int combo) {
@@ -78,8 +107,8 @@ std::string card_str(int c) { return card_string(Card(c)); }
 
 // Structural check (the stub is not a validator; E4 owns that): empty text (the default spot), or one JSON
 // object with balanced braces and
-// brackets outside strings, nothing after it, and a "schema": "gs.spot/1" member (top level or, for a
-// gs.spotdoc/1 document, inside "spot").
+// brackets outside strings, nothing after it, and a "schema": "gs.spot/2" member (top level or, for a
+// gs.spotdoc/2 document, inside "spot").
 void check_spot_shape(const std::string& j) {
   size_t b = 0, e = j.size();
   while (b < e && std::isspace(static_cast<unsigned char>(j[b]))) ++b;
@@ -106,8 +135,8 @@ void check_spot_shape(const std::string& j) {
   if (in_str || !stack.empty()) throw std::invalid_argument("spot: truncated JSON");
   bool schema_ok = false;
   for (size_t p = find_key(j, "schema"); p != std::string::npos && !schema_ok; p = find_key(j, "schema", p))
-    schema_ok = string_at(j, p) == std::optional<std::string>("gs.spot/1");
-  if (!schema_ok) throw std::invalid_argument("spot: no \"schema\": \"gs.spot/1\" member");
+    schema_ok = string_at(j, p) == std::optional<std::string>("gs.spot/2");
+  if (!schema_ok) throw std::invalid_argument("spot: no \"schema\": \"gs.spot/2\" member");
 }
 
 StubSpot parse_stub_spot(const std::string& j) {
@@ -124,22 +153,20 @@ StubSpot parse_stub_spot(const std::string& j) {
   const size_t start = find_key(j, "start");
   if (size_t p = find_key(j, "pot", start == std::string::npos ? 0 : start); p != std::string::npos)
     if (auto v = number_at(j, p)) s.pot = int64_t(std::llround(*v));
-  const size_t players = find_key(j, "players");
-  if (players != std::string::npos) {
-    size_t p = players;
-    for (int i = 0; i < 2; ++i) {
-      p = find_key(j, "id", p);
-      if (p == std::string::npos) break;
-      if (auto v = string_at(j, p)) s.seat_ids[i] = *v;
-      if (size_t q = find_key(j, "stack", p); q != std::string::npos && i == 0)
-        if (auto v = number_at(j, q)) s.stack = int64_t(std::llround(*v));
+  // seats[0] is OOP, seats[1] IP (gs.spot/2 lists seats in postflop action order).
+  s.ranges = {kSrpOop, kSrpIp};
+  if (const size_t seats = find_key(j, "seats"); seats != std::string::npos) {
+    const auto spans = object_spans(j, seats);
+    for (size_t i = 0; i < spans.size() && i < 2; ++i) {
+      const std::string o = j.substr(spans[i].first, spans[i].second - spans[i].first);
+      if (size_t p = find_key(o, "id"); p != std::string::npos)
+        if (auto v = string_at(o, p)) s.seat_ids[i] = *v;
+      if (size_t p = find_key(o, "stack"); p != std::string::npos && i == 0)
+        if (auto v = number_at(o, p)) s.stack = int64_t(std::llround(*v));
+      if (size_t p = find_key(o, "range"); p != std::string::npos)
+        if (auto v = string_at(o, p)) s.ranges[i] = *v;
     }
   }
-  s.ranges = {kSrpOop, kSrpIp};
-  if (size_t r = find_key(j, "ranges"); r != std::string::npos)
-    for (int i = 0; i < 2; ++i)
-      if (size_t p = find_key(j, s.seat_ids[i], r); p != std::string::npos)
-        if (auto v = string_at(j, p)) s.ranges[i] = *v;
   if (s.pot <= 0 || s.stack <= 0) throw std::invalid_argument("pot and stack must be positive");
   for (int i = 0; i < 2; ++i) {
     const Range rg = Range::parse(s.ranges[i]);  // throws RangeParseError (an invalid_argument)

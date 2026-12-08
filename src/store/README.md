@@ -1,7 +1,7 @@
 # src/store: the solution library index (v0.2, E7b)
 
 `gpusolver_store` behind `gs::api::Store` (C1; the noexcept facade is src/api/store_api.cpp): a SQLite index
-at `<library root>/.index/index.sqlite` rebuilt from the `.isol` files (gs.sol/1 headers and summary sections,
+at `<library root>/.index/index.sqlite` rebuilt from the `.isol` files (gs.sol/2 headers and summary sections,
 docs/design/gsol_format.md), the `.ispot` documents under `Trees/` and `<root>/tags.json`, which stay the
 source of truth.
 

@@ -38,28 +38,25 @@ using session::JobCore;
 namespace {
 
 const char* kRiverSpot =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":200},{"id":"BTN","role":"IP","stack":200}],)"
-    R"("start":{"street":"river","board":"QsJh2h8d3c","pot":100,"committed":{"BB":50,"BTN":50}},)"
-    R"("ranges":{"BB":"QQ,JJ,AQs,KQs,T9s,76s,A2s","BTN":"AA,KK,AJs,QJs,A5s,T8s"},)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
+    R"("start":{"street":"river","board":"QsJh2h8d3c","pot":100},)"
+    R"("seats":[{"id":"BB","stack":200,"range":"QQ,JJ,AQs,KQs,T9s,76s,A2s"},{"id":"BTN","stack":200,"range":"AA,KK,AJs,QJs,A5s,T8s"}],)"
     R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"river":[{"seat":"BB","bet":"50,100","raise":"2x"},)"
     R"({"seat":"BTN","bet":"50,100","raise":"2x"}]}}})";
 
 const char* kTurnSpot =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":150},{"id":"BTN","role":"IP","stack":150}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"turn","board":"QsJh2h8d","pot":60},)"
-    R"("ranges":{"BB":"AA,QQ,JJ,AQs,KQs,JTs,T9s,98s,A5s","BTN":"KK,JJ,TT,AJs,KQs,QJs,98s,87s,AK"},)"
+    R"("seats":[{"id":"BB","stack":150,"range":"AA,QQ,JJ,AQs,KQs,JTs,T9s,98s,A5s"},{"id":"BTN","stack":150,"range":"KK,JJ,TT,AJs,KQs,QJs,98s,87s,AK"}],)"
     R"("tree":{"kind":"sizes","sizes":{"turn":[{"seat":"BB","bet":"50","raise":"2.5x"},{"seat":"BTN","bet":"50","raise":"2.5x"}],)"
     R"("river":[{"seat":"BB","bet":"75","raise":""},{"seat":"BTN","bet":"75","raise":""}]}}})";
 
 // Flop QsJh2h: clubs and diamonds are interchangeable, so with isomorphism one of 8c / 8d is solved through
 // the other.
 const char* kFlopSpot =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":80},{"id":"BTN","role":"IP","stack":80}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"flop","board":"QsJh2h","pot":40},)"
-    R"("ranges":{"BB":"AA,KK,KQs,JTs,T9s,A5s","BTN":"QQ,JJ,AKs,98s,KJs,AK"},)"
+    R"("seats":[{"id":"BB","stack":80,"range":"AA,KK,KQs,JTs,T9s,A5s"},{"id":"BTN","stack":80,"range":"QQ,JJ,AKs,98s,KJs,AK"}],)"
     R"("tree":{"kind":"sizes","sizes":{"flop":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}],)"
     R"("turn":[{"seat":"BB","bet":"a","raise":""},{"seat":"BTN","bet":"a","raise":""}],)"
     R"("river":[{"seat":"BB","bet":"a","raise":""},{"seat":"BTN","bet":"a","raise":""}]}}})";
@@ -145,7 +142,7 @@ TEST(api_hu_spot_golden) {
   // Errors name the field.
   bool threw = false;
   try {
-    session::compile_hu_spot(R"({"schema":"gs.spot/1"})");
+    session::compile_hu_spot(R"({"schema":"gs.spot/2"})");
   } catch (const std::invalid_argument& e) {
     threw = std::string(e.what()).rfind("/game: ", 0) == 0;  // check_spot reports /game first
   }

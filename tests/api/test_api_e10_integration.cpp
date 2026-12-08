@@ -64,10 +64,9 @@ using SolRef = Ref<api::Solution, gs_api_solution_release>;
 // Wave B's edited two-tone flop (QsJh2h; 8c / 8d isomorphic on the turn): a pot lead added at the root (B40), B20
 // removed after a check, turn bets replaced by pot at X/X/D*, no raise after the B40 lead. `extra` appends edits.
 std::string flop_spot(const std::string& extra = "") {
-  return R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-         R"("players":[{"id":"BB","role":"OOP","stack":100},{"id":"BTN","role":"IP","stack":100}],)"
+  return R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
          R"("start":{"street":"flop","board":"QsJh2h","pot":40},)"
-         R"("ranges":{"BB":"AA,KK,KQs,JTs,T9s,A5s","BTN":"QQ,JJ,AKs,98s,KJs,AK"},)"
+         R"("seats":[{"id":"BB","stack":100,"range":"AA,KK,KQs,JTs,T9s,A5s"},{"id":"BTN","stack":100,"range":"QQ,JJ,AKs,98s,KJs,AK"}],)"
          R"("tree":{"kind":"sizes","syntax":"pio","sizes":{)"
          R"("flop":[{"seat":"BB","bet":"50","raise":"3x"},{"seat":"BTN","bet":"50","raise":"3x"}],)"
          R"("turn":[{"seat":"BB","bet":"50","raise":"3x"},{"seat":"BTN","bet":"50","raise":"3x"}],)"
@@ -1111,10 +1110,9 @@ TEST(api_e10b_exact_symmetry_and_monotone_orbit) {
 
   // 2. Monotone flop QsJs2s: {c, d, h} are interchangeable (|G| = 6, S_3 orbit).
   const std::string mono =
-      R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-      R"("players":[{"id":"BB","role":"OOP","stack":100},{"id":"BTN","role":"IP","stack":100}],)"
+      R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
       R"("start":{"street":"flop","board":"QsJs2s","pot":40},)"
-      R"("ranges":{"BB":"AK,AA,KK","BTN":"QQ,JJ,AK"},)"
+      R"("seats":[{"id":"BB","stack":100,"range":"AK,AA,KK"},{"id":"BTN","stack":100,"range":"QQ,JJ,AK"}],)"
       R"("tree":{"kind":"sizes","syntax":"pio","sizes":{)"
       R"("flop":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}],)"
       R"("turn":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}],)"

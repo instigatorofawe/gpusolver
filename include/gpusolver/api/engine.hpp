@@ -69,7 +69,7 @@ class SWIFT_SHARED_REFERENCE(gs_api_job_retain, gs_api_job_release) SWIFT_UNCHEC
   // reads the file, rebuilds the solver from its spot and tree, restores regrets and cumulative strategies,
   // and reaches kReady at the saved iteration, so Go continues the solve (on cpu or hybrid, as the options
   // say). Same states, phases and return codes as build(): the file is read on the worker, so a file that
-  // cannot be read fails the build with kIo, a file that is not gs.sol/1 (or is damaged, or does not match its
+  // cannot be read fails the build with kIo, a file that is not gs.sol/2 (or is damaged, or does not match its
   // spot) with kFormat, a Standard file with kUnsupported (Progress::error).
   Status build_from_file(const std::string& file, const EngineOptions&) noexcept;
   // Empty/Ready/Stopped/Finished/Failed -> kBuilding (phases "tree", "allocating") -> kReady / kFailed.

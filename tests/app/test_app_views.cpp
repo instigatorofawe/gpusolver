@@ -313,7 +313,7 @@ TEST(app_views_folded_hands) {
   CHECK_EQ(init.size(), size_t(2));
   CHECK_EQ(init[0].size(), size_t(kNumCombos));
   CHECK_EQ(init[1].size(), size_t(kNumCombos));
-  // A bare gs.spot/1 reads the same; unknown seats and bad JSON give empty vectors.
+  // A bare gs.spot/2 reads the same; unknown seats and bad JSON give empty vectors.
   CHECK(initial_weights("{nope", n.seats)[0].empty());
   api::SeatVec other = {{0, "SB", "OOP"}};
   CHECK(initial_weights(s3_spot(), other)[0].empty());

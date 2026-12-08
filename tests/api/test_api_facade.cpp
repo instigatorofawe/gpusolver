@@ -151,7 +151,7 @@ TEST(api_job_lifecycle_build_go_stop) {
 TEST(api_job_build_failure) {
   Status st;
   JobRef job(job_create("hu_postflop_stub", st));
-  CHECK(job->build(R"({"schema":"gs.spot/1","start":{"board":"QsQs2h"}})", {}).ok());
+  CHECK(job->build(R"({"schema":"gs.spot/2","start":{"board":"QsQs2h"}})", {}).ok());
   Progress p = wait_for(*job.p, JobState::kFailed);
   CHECK(p.state == JobState::kFailed);
   CHECK(!p.error.ok());
@@ -162,8 +162,8 @@ TEST(api_job_build_failure) {
 
 TEST(api_job_build_rejects_malformed_spot) {
   // The stub's tolerant scanner must not fall back to the default spot on garbage: U3's error UI needs Failed.
-  for (const char* bad : {"{not json", "[1,2]", R"({"schema":"gs.spot/1")", R"({"start":{"board":"QsJh2h"}})",
-                          R"({"schema":"gs.spot/1"} trailing)"}) {
+  for (const char* bad : {"{not json", "[1,2]", R"({"schema":"gs.spot/2")", R"({"start":{"board":"QsJh2h"}})",
+                          R"({"schema":"gs.spot/2"} trailing)"}) {
     Status st;
     JobRef job(job_create("hu_postflop_stub", st));
     CHECK(job->build(bad, {}).ok());  // accepted; the worker fails the build
@@ -317,7 +317,7 @@ TEST(api_save_probe_open) {
   CHECK(job->save(file, SaveMode::kFull).status.code == Code::kUnsupported);
   SolutionProbe pr = probe_solution(file);
   CHECK(pr.status.ok());
-  CHECK(pr.header_json.find("gs.sol/1") != std::string::npos);
+  CHECK(pr.header_json.find("gs.sol/2") != std::string::npos);
   CHECK(pr.open_bytes > 0);
   SolRef loaded(solution_open(file, 0, st));
   CHECK(st.ok());
@@ -386,7 +386,7 @@ TEST(api_engine_hu_solve_save_open) {
   CHECK(r.bytes > 0 && r.solution_id.size() == 36);
   const SolutionProbe pr = probe_solution(file);
   CHECK(pr.status.ok());
-  CHECK(pr.header_json.find("\"spot_key\":\"1:") != std::string::npos);
+  CHECK(pr.header_json.find("\"spot_key\":\"3:") != std::string::npos);
   CHECK(pr.header_json.find("\"iterations\":40") != std::string::npos);
   SolRef loaded(solution_open(file, 0, st));
   CHECK(st.ok() && bool(loaded));

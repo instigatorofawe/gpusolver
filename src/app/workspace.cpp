@@ -55,7 +55,7 @@ Outcome kind(Outcome::Kind k) {
 
 bool has_solve(JobState s) { return s == JobState::kStopped || s == JobState::kFinished; }
 
-// Only an .ispot is written back in place: a spot opened from a bare gs.spot/1 .json keeps its schema for
+// Only an .ispot is written back in place: a spot opened from a bare gs.spot/2 .json keeps its schema for
 // other tools, so Save asks for an .ispot (as the Swift app's writableContentTypes [.ispot]).
 bool saves_in_place(const DocumentModel& d) { return !d.untitled() && d.file().extension() == ".ispot"; }
 

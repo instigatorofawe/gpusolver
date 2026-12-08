@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://isolver.local/schemas/gs.tree_provenance.v1.json",
   "title": "gs.tree_provenance/1: bet-size provenance of a built tree (E8b)",
-  "description": "docs/design/gui_contracts.md section 4.11.1. The optional gs.sol/1 section `tree_provenance` (codec json): per tree node (pre-order, as the `tree` section), the provenance of the action leading to it, interned in a pool. A file without the section loads with unknown provenance. Members with their default value are omitted. Additive changes only: new optional members.",
+  "description": "docs/design/gui_contracts.md section 4.11.1. The optional gs.sol section `tree_provenance` (codec json): per tree node (pre-order, as the `tree` section), the provenance of the action leading to it, interned in a pool. A file without the section loads with unknown provenance. Members with their default value are omitted. Additive changes only: new optional members.",
   "type": "object",
   "required": ["schema", "nodes", "pool"],
   "additionalProperties": false,

@@ -170,7 +170,7 @@ TEST(api_mccfr_stub_rejects_other_spots) {
     }
     return false;
   };
-  CHECK(rejected(R"({"schema":"gs.spot/1"})"));
+  CHECK(rejected(R"({"schema":"gs.spot/2"})"));
   CHECK(rejected("not json"));
   const std::string hu = read_json(src("schemas/examples/v2/S3_QsJh2h.ispot"))["spot"].dump();
   CHECK(rejected(hu));  // postflop-rooted: the HU engine's
@@ -299,10 +299,15 @@ TEST(api_mccfr_stub_facade) {
   const SaveResult sr = job->save("/nonexistent/x.isol", SaveMode::kStandard);
   CHECK(sr.status.code == Code::kUnsupported);
 
-  // A gs.spot/1 spot fails the build with kInvalidArgument (the stub does not read v1).
+  // A gs.spot/1 spot fails the build with kFormat and the older-version message (MC0b, as every entry point);
+  // another schema is kInvalidArgument (the stub reads gs.spot/2 rules spots only).
   JobRef bad(job_create("nlhe_mccfr_stub", st));
   bad->build(R"({"schema":"gs.spot/1"})", {});
   const Progress failed = wait_for(*bad.p, JobState::kFailed);
   CHECK(failed.state == JobState::kFailed);
-  CHECK(failed.error.code == Code::kInvalidArgument);
+  CHECK(failed.error.code == Code::kFormat && failed.error.message.find("older version") != std::string::npos);
+  JobRef other(job_create("nlhe_mccfr_stub", st));
+  other->build(R"({"schema":"gs.other/1"})", {});
+  const Progress failed2 = wait_for(*other.p, JobState::kFailed);
+  CHECK(failed2.state == JobState::kFailed && failed2.error.code == Code::kInvalidArgument);
 }

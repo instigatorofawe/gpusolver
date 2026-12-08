@@ -313,7 +313,7 @@ std::shared_ptr<const SpotTree> spot_tree(const std::string& spot_json, Status& 
   out = {};
   const spot::CheckResult c = spot::check(spot_json);
   if (const Diagnostic* e = c.first_error()) {
-    out = {Code::kInvalidArgument, e->message, e->pointer};
+    out = {c.legacy ? Code::kFormat : Code::kInvalidArgument, e->message, e->pointer};
     return nullptr;
   }
   auto t = std::make_shared<SpotTree>();
@@ -344,7 +344,7 @@ TreeDescription describe_tree_impl(const std::string& spot_json, const std::stri
   d.outline.from_path = from_path;
   const spot::CheckResult c = spot::check(spot_json);
   if (const Diagnostic* e = c.first_error()) {
-    d.status = {Code::kInvalidArgument, e->message, e->pointer};
+    d.status = {c.legacy ? Code::kFormat : Code::kInvalidArgument, e->message, e->pointer};
     d.outline.status = d.status;
     return d;
   }

@@ -37,13 +37,18 @@ TEST(app_spot_document_examples_round_trip) {
     CHECK(d->to_json() == again->to_json());  // stable output
   }
   CHECK(n >= 3);
-  // A bare gs.spot/1 becomes a document; garbage is an error.
-  const auto bare = SpotDocument::parse(R"({"schema":"gs.spot/1","start":{"board":"AsKd7c"}})");
+  // A bare gs.spot/2 becomes a document; garbage is an error; a gs.spot/1 or gs.spotdoc/1 is refused (kFormat).
+  const auto bare = SpotDocument::parse(R"({"schema":"gs.spot/2","start":{"board":"AsKd7c"}})");
   CHECK(bare && bare->board() == "AsKd7c" && bare->title() == "AsKd7c");
   gs::api::Status err;
   CHECK(!SpotDocument::parse("{nope", &err));
   CHECK(!err.ok());
   CHECK(!SpotDocument::parse(R"({"schema":"gs.other/1"})"));
+  for (const char* old : {R"({"schema":"gs.spot/1","players":[]})", R"({"schema":"gs.spotdoc/1","spot":{}})"}) {
+    gs::api::Status st;
+    CHECK(!SpotDocument::parse(old, &st));
+    CHECK(st.code == gs::api::Code::kFormat && st.message.find("older version") != std::string::npos);
+  }
   CHECK(!default_spot_document().spot_json.empty());
 }
 
@@ -64,7 +69,7 @@ TEST(app_document_model_edits_save_and_recovery) {
   CHECK(m.edited());
   CHECK(m.window_title() == "Renamed - Edited");
   CHECK_EQ(m.spot_revision(), rev0);
-  CHECK(m.update("Edit Spot", [](SpotDocument& x) { x.spot_json = R"({"schema":"gs.spot/1"})"; }));
+  CHECK(m.update("Edit Spot", [](SpotDocument& x) { x.spot_json = R"({"schema":"gs.spot/2"})"; }));
   CHECK(m.spot_revision() > rev0);
   CHECK_EQ(spot_changes, 1);
   // UI state is neither an edit nor undoable, and undo keeps it.

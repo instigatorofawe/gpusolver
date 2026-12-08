@@ -68,10 +68,9 @@ using SolRef = Ref<api::Solution, gs_api_solution_release>;
 // lead. `note` is display-only (excluded from spot_key).
 std::string flop_spot(bool edited, bool with_note = true) {
   std::string s =
-      R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-      R"("players":[{"id":"BB","role":"OOP","stack":100},{"id":"BTN","role":"IP","stack":100}],)"
+      R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
       R"("start":{"street":"flop","board":"QsJh2h","pot":40},)"
-      R"("ranges":{"BB":"AA,KK,KQs,JTs,T9s,A5s","BTN":"QQ,JJ,AKs,98s,KJs,AK"},)"
+      R"("seats":[{"id":"BB","stack":100,"range":"AA,KK,KQs,JTs,T9s,A5s"},{"id":"BTN","stack":100,"range":"QQ,JJ,AKs,98s,KJs,AK"}],)"
       R"("tree":{"kind":"sizes","syntax":"pio","sizes":{)"
       R"("flop":[{"seat":"BB","bet":"50","raise":"3x"},{"seat":"BTN","bet":"50","raise":"3x"}],)"
       R"("turn":[{"seat":"BB","bet":"50","raise":"3x"},{"seat":"BTN","bet":"50","raise":"3x"}],)"

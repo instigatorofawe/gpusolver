@@ -49,10 +49,9 @@ using SolRef = Ref<Solution, gs_api_solution_release>;
 
 // Flop QsJh2h (clubs and diamonds interchangeable: isomorphic turn cards), small ranges; S3-like tree.
 const char* kFlop =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":80},{"id":"BTN","role":"IP","stack":80}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"flop","board":"QsJh2h","pot":40},)"
-    R"("ranges":{"BB":"AA,KK,KQs,JTs,T9s,A5s","BTN":"QQ,JJ,AKs,98s,KJs,AK"},)"
+    R"("seats":[{"id":"BB","stack":80,"range":"AA,KK,KQs,JTs,T9s,A5s"},{"id":"BTN","stack":80,"range":"QQ,JJ,AKs,98s,KJs,AK"}],)"
     R"("tree":{"kind":"sizes","sizes":{"flop":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}],)"
     R"("turn":[{"seat":"BB","bet":"a","raise":""},{"seat":"BTN","bet":"a","raise":""}],)"
     R"("river":[{"seat":"BB","bet":"a","raise":""},{"seat":"BTN","bet":"a","raise":""}]}}})";
@@ -60,10 +59,10 @@ const char* kFlop =
 // S2-sized: a turn spot with the SRP ranges (about 1,000 combos per seat), two turn sizes, a raise and two
 // river sizes. QsJh8h2h: clubs and diamonds interchangeable on the river.
 std::string turn_spot() {
-  return std::string(R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)") +
-         R"("players":[{"id":"BB","role":"OOP","stack":180},{"id":"BTN","role":"IP","stack":180}],)" +
-         R"("start":{"street":"turn","board":"QsJh8h2h","pot":60},)" + R"("ranges":{"BB":")" +
-         gs::test::kSrpOopRange + R"(","BTN":")" + gs::test::kSrpIpRange + R"("},)" +
+  return std::string(R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)") +
+         R"("start":{"street":"turn","board":"QsJh8h2h","pot":60},)" +
+         R"("seats":[{"id":"BB","stack":180,"range":")" + gs::test::kSrpOopRange + R"("},)" +
+         R"({"id":"BTN","stack":180,"range":")" + gs::test::kSrpIpRange + R"("}],)" +
          R"("tree":{"kind":"sizes","sizes":{"turn":[{"seat":"BB","bet":"33,75","raise":"2.5x"},)" +
          R"({"seat":"BTN","bet":"33,75","raise":"2.5x"}],)" +
          R"("river":[{"seat":"BB","bet":"50,100","raise":""},{"seat":"BTN","bet":"50,100","raise":""}]}}})";
@@ -71,10 +70,10 @@ std::string turn_spot() {
 
 // S1-sized: a river spot with the SRP ranges.
 std::string river_spot() {
-  return std::string(R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)") +
-         R"("players":[{"id":"BB","role":"OOP","stack":150},{"id":"BTN","role":"IP","stack":150}],)" +
-         R"("start":{"street":"river","board":"QsJh8h2h5c","pot":60},)" + R"("ranges":{"BB":")" +
-         gs::test::kSrpOopRange + R"(","BTN":")" + gs::test::kSrpIpRange + R"("},)" +
+  return std::string(R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)") +
+         R"("start":{"street":"river","board":"QsJh8h2h5c","pot":60},)" +
+         R"("seats":[{"id":"BB","stack":150,"range":")" + gs::test::kSrpOopRange + R"("},)" +
+         R"({"id":"BTN","stack":150,"range":")" + gs::test::kSrpIpRange + R"("}],)" +
          R"("tree":{"kind":"sizes","sizes":{"river":[{"seat":"BB","bet":"50,100","raise":"2.5x"},)" +
          R"({"seat":"BTN","bet":"50,100","raise":"2.5x"}]}}})";
 }
@@ -537,7 +536,7 @@ TEST(api_e9_outline) {
   std::string bad = kFlop;
   bad.replace(bad.find("\"stack\":80"), 10, "\"stack\":-5");
   e = spot_outline(bad, "-", -1);
-  CHECK(e.status.code == Code::kInvalidArgument && e.status.location.rfind("/players", 0) == 0);
+  CHECK(e.status.code == Code::kInvalidArgument && e.status.location.rfind("/seats", 0) == 0);
 }
 
 // A live Solution of an older build answers outline() with kStale, never with the new build's tree or a
@@ -582,9 +581,9 @@ TEST(api_e9_outline_stale_rebuild) {
 // A tree over kOutlineMaxNodes template nodes is cut at the cap (pre-order prefix, truncated set).
 TEST(api_e9_outline_truncated) {
   const std::string spot =
-      std::string(R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)") +
-      R"("players":[{"id":"BB","role":"OOP","stack":400},{"id":"BTN","role":"IP","stack":400}],)" +
-      R"("start":{"street":"flop","board":"QsJh2h","pot":20},"ranges":{"BB":"AA","BTN":"KK"},)" +
+      std::string(R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)") +
+      R"("seats":[{"id":"BB","stack":400,"range":"AA"},{"id":"BTN","stack":400,"range":"KK"}],)" +
+      R"("start":{"street":"flop","board":"QsJh2h","pot":20},)" +
       R"("tree":{"kind":"sizes","sizes":{"flop":[{"seat":"BB","bet":"25,50,75,100","raise":"2x,3x,4x"},)" +
       R"({"seat":"BTN","bet":"25,50,75,100","raise":"2x,3x,4x"}],"turn":[{"seat":"BB","bet":"25,50,75,100","raise":"2x,3x,4x"},)" +
       R"({"seat":"BTN","bet":"25,50,75,100","raise":"2x,3x,4x"}],"river":[{"seat":"BB","bet":"25,50,75,100","raise":"2x,3x,4x"},)" +

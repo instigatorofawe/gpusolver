@@ -21,7 +21,7 @@
 // Queries (hu_queries.cpp, E5): resolve / navigate / line / node / chance / canonical_path go through
 // nav::Navigator (E3, the full C4 resolver: canonical paths, Pio ids and links, isomorphic cards), built
 // over the tree and solver at the end of build(); the C5 value fields come from fill_values() through the
-// navigator's ValueSource::fill hook. save() writes a Standard or Full gs.sol/1 file through the E7a writer
+// navigator's ValueSource::fill hook. save() writes a Standard or Full gs.sol/2 file through the E7a writer
 // (solfile::save_solve) with the v0.2 optional sections (E7b). A build whose engine options carry
 // "_resume_file" (Job::build_from_file) continues a Full save: same checks as a load, then the regrets,
 // cumulative strategies and iteration count are restored into the solver the options ask for, CpuSolver or
