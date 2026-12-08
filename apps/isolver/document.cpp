@@ -1259,7 +1259,12 @@ void Document::apply_browser_now() {
     views_.apply_state();
     refresh_menus();
   }
-  if (!s || s == applied_) return;  // on_changed also fires for loading / error changes
+  if (!s) {
+    applied_ = nullptr;
+    if (runouts_) runouts_->sync_from_browser(false);
+    return;
+  }
+  if (s == applied_) return;  // on_changed also fires for loading / error changes
   applied_ = s;
   ++grid_updates_;
   const auto& h = s->node().header;

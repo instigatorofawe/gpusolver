@@ -12,7 +12,6 @@ import { ViewsBridge, RunoutStripCardData } from "views_state.slint";
 export component RunoutStrip inherits Rectangle {
     callback open-runouts();
 
-    private property <string> hovered-detail;
     background: Surface.raised;
     border-width: Stroke.hairline;
     border-color: Border.subtle;
@@ -35,7 +34,7 @@ export component RunoutStrip inherits Rectangle {
                 if ViewsBridge.strip-loading: Caption { text: "Loading…"; tone: Tone.link; vertical-alignment: center; }
                 Rectangle { horizontal-stretch: 1; }
                 Caption {
-                    text: hovered-detail != "" ? hovered-detail : ViewsBridge.strip-summary;
+                    text: ViewsBridge.strip-summary;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -51,7 +50,7 @@ export component RunoutStrip inherits Rectangle {
                 }
                 PkButton {
                     text: ViewsBridge.strip-sort-by-value ? "By value" : "By rank";
-                    enabled: ViewsBridge.strip-has-data;
+                    enabled: ViewsBridge.strip-has-data && !ViewsBridge.strip-is-strategy;
                     clicked => { ViewsBridge.strip-sort-toggled(); }
                 }
                 PkButton {
@@ -118,10 +117,10 @@ export component RunoutStrip inherits Rectangle {
                                 font-weight: Type.semibold;
                                 horizontal-alignment: center;
                             }
-                            if c.value-text != "": Caption {
+                            if !ViewsBridge.strip-is-strategy && c.value-text != "": Caption {
                                 vertical-stretch: 1;
                                 text: c.value-text;
-                                color: ViewsBridge.strip-is-strategy ? GridColors.ink : c.text-color;
+                                color: c.text-color;
                                 font-weight: Type.semibold;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -130,10 +129,8 @@ export component RunoutStrip inherits Rectangle {
                         }
                         chip-area := TouchArea {
                             clicked => { ViewsBridge.strip-card-clicked(c.path); }
-                            changed has-hover => {
-                                root.hovered-detail = self.has-hover ? c.detail : "";
-                            }
                         }
+                        if c.detail != "": Tooltip { text: @markdown("\{c.detail}"); }
                     }
                 }
             }

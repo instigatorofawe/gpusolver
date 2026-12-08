@@ -177,7 +177,7 @@ component MatrixCell inherits Rectangle {
         }
     }
 
-    // Available card in Strategy mode: crisp card badge + top action %.
+    // Available card in Strategy mode: crisp card badge (with ~ for isomorphic) over vertical action bands.
     if cell.available && !compact && is-strategy: VerticalLayout {
         padding: Space.xxs;
         spacing: Space.xxs;
@@ -190,18 +190,13 @@ component MatrixCell inherits Rectangle {
                 background: CardColors.face;
                 strat-lbl := Caption {
                     x: Space.xxs;
-                    text: cell.label;
+                    text: cell.label + (cell.isomorphic ? "~" : "");
                     color: is-average-col ? GridColors.ink : cell.suit-color;
                     font-weight: Type.semibold;
                     vertical-alignment: center;
                 }
             }
             Rectangle { horizontal-stretch: 1; }
-            if cell.isomorphic: Caption {
-                text: "~";
-                color: cell.text-color;
-                font-weight: Type.semibold;
-            }
         }
         Rectangle { vertical-stretch: 1; }
         if cell.value-text != "": Rectangle {
@@ -378,23 +373,23 @@ export component RunoutsWindow inherits AppWindowBase {
                     PkButton {
                         text: "Refresh";
                         enabled: !root.loading;
-                        clicked => { root.refresh-requested(); }
+                        clicked => { root.hovered-detail = ""; root.refresh-requested(); }
                     }
                     PkTab {
                         text: "Grid";
                         active: root.active-tab == 0;
-                        clicked => { root.active-tab = 0; root.tab-changed(0); }
+                        clicked => { root.hovered-detail = ""; root.active-tab = 0; root.tab-changed(0); }
                     }
                     PkTab {
                         text: "Table";
                         active: root.active-tab == 1;
-                        clicked => { root.active-tab = 1; root.tab-changed(1); }
+                        clicked => { root.hovered-detail = ""; root.active-tab = 1; root.tab-changed(1); }
                     }
                 }
             }
 
-            // ---- Metric selector bar (horizontal scrollable strip of metric tabs)
-            if root.has-report && root.metrics.length > 0: Rectangle {
+            // ---- Metric selector bar (Grid tab only; Table tab displays all metrics as columns)
+            if root.has-report && root.active-tab == 0 && root.metrics.length > 0: Rectangle {
                 height: Size.control-h + Space.sm;
                 background: Surface.raised;
                 border-width: Stroke.hairline;
@@ -412,7 +407,7 @@ export component RunoutsWindow inherits AppWindowBase {
                         for m in root.metrics: PkTab {
                             text: m.label;
                             active: m.active;
-                            clicked => { root.metric-selected(m.id); }
+                            clicked => { root.hovered-detail = ""; root.metric-selected(m.id); }
                         }
                     }
                 }
@@ -424,43 +419,43 @@ export component RunoutsWindow inherits AppWindowBase {
                 FilterChip {
                     label: "All";
                     active: !root.filter-active;
-                    toggled => { root.filter-cleared(); }
+                    toggled => { root.hovered-detail = ""; root.filter-cleared(); }
                 }
                 FilterChip {
                     label: "Pairs board";
                     active: Math.mod(root.filter-tags, 2) == 1;
-                    toggled => { root.filter-tag-toggled(1); }
+                    toggled => { root.hovered-detail = ""; root.filter-tag-toggled(1); }
                 }
                 FilterChip {
                     label: "Flush";
                     active: Math.mod(Math.floor(root.filter-tags / 2), 2) == 1;
-                    toggled => { root.filter-tag-toggled(2); }
+                    toggled => { root.hovered-detail = ""; root.filter-tag-toggled(2); }
                 }
                 FilterChip {
                     label: "Overcard";
                     active: Math.mod(Math.floor(root.filter-tags / 4), 2) == 1;
-                    toggled => { root.filter-tag-toggled(4); }
+                    toggled => { root.hovered-detail = ""; root.filter-tag-toggled(4); }
                 }
                 FilterChip {
                     label: "Broadway";
                     active: Math.mod(Math.floor(root.filter-tags / 8), 2) == 1;
-                    toggled => { root.filter-tag-toggled(8); }
+                    toggled => { root.hovered-detail = ""; root.filter-tag-toggled(8); }
                 }
                 FilterChip {
                     label: "Low";
                     active: Math.mod(Math.floor(root.filter-tags / 16), 2) == 1;
-                    toggled => { root.filter-tag-toggled(16); }
+                    toggled => { root.hovered-detail = ""; root.filter-tag-toggled(16); }
                 }
                 LineEdit {
                     horizontal-stretch: 1;
                     min-width: Size.control-h * 7;
                     placeholder-text: "Filter cards (e.g. A K, h, 8d, pair, flush)";
                     text <=> root.filter-text;
-                    edited(t) => { root.filter-text-changed(t); }
+                    edited(t) => { root.hovered-detail = ""; root.filter-text-changed(t); }
                 }
                 if root.filter-active: PkButton {
                     text: "Clear";
-                    clicked => { root.filter-cleared(); }
+                    clicked => { root.hovered-detail = ""; root.filter-cleared(); }
                 }
                 Caption {
                     text: root.summary-text;
@@ -522,7 +517,7 @@ export component RunoutsWindow inherits AppWindowBase {
                     private property <length> cw: (grid-w - 12 * gap) / 13;
                     private property <length> rh: Math.max(Size.control-h * 2, (self.height - 2 * pad - head-h - 4 * gap) / 4);
 
-                    // Rank headers 2 .. A (Pio runout orientation)
+                    // Rank headers 2 .. A (standard 2..A x ♣..♠ runout orientation)
                     for r[k] in ["2", "3", "4", "5", "6", "7", "8", "9", "T", "J", "Q", "K", "A"]: Caption {
                         x: pad + suit-w + gap + k * (cw + gap);
                         y: pad;

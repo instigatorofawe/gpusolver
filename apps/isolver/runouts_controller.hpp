@@ -130,6 +130,7 @@ class RunoutsController {
   std::shared_ptr<slint::VectorModel<slint::SharedString>> pick_metric_values_;
 
   bool last_running_ = false;
+  bool last_strip_on_ = false;
   const gs::api::Solution* last_source_ = nullptr;
 };
 

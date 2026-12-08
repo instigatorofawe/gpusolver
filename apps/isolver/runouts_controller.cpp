@@ -79,6 +79,21 @@ const gs::app::RunoutMetricChoice& resolve_metric(const std::vector<gs::app::Run
   return kFallback;
 }
 
+uint32_t metric_fields(const std::vector<gs::app::RunoutMetricChoice>& choices, const std::string& id) {
+  for (const auto& c : choices) {
+    if (c.id == id) {
+      uint32_t f = gs::api::kStrategy;
+      if (c.needs_values) f |= gs::api::kValues;
+      if (c.needs_equity) f |= gs::api::kEquity;
+      return f;
+    }
+  }
+  uint32_t f = gs::api::kStrategy;
+  if (id.starts_with("ev:")) f |= gs::api::kValues;
+  if (id.starts_with("eq:")) f |= gs::api::kEquity;
+  return f;
+}
+
 std::vector<int32_t> board_before_chance(const gs::api::NodeView& node, std::string_view current_path,
                                          std::string_view chance_path) {
   // Flop board = current node's board minus all cards dealt along current_path,
@@ -146,8 +161,8 @@ RunoutsController::RunoutsController(App& app, Document& doc, gs::app::Workspace
     if (!ws_) return;
     apply_browser_box();
     apply_strip();
-    if (!picker_chance_path_.empty() && browser_ctx_.tpl &&
-        browser_ctx_.tpl->template_path == picker_chance_path_ + "/D*") {
+    if (!picker_chance_path_.empty() && picker_ctx_.tpl && browser_ctx_.tpl &&
+        browser_ctx_.tpl->template_path == picker_ctx_.tpl->template_path) {
       apply_picker();
     }
   };
@@ -298,6 +313,7 @@ void RunoutsController::bind_window() {
     if (!ws_) return;
     window_metric_id_ = std::string(id);
     doc_.emit("runouts:metric:" + window_metric_id_);
+    request_window(false);
     apply_window();
   });
   w.on_filter_tag_toggled([this](int bit) {
@@ -362,6 +378,7 @@ void RunoutsController::bind_window() {
   w.on_tab_changed([this](int tab) {
     active_tab_ = tab;
     doc_.emit("runouts:tab:" + std::to_string(tab));
+    request_window(false);
     apply_window();
   });
 }
@@ -450,6 +467,14 @@ RunoutsController::ContextInfo RunoutsController::picker_context(const std::stri
   ctx.tpl = tpl;
   if (const auto* snap = ws_->browser().snapshot()) {
     ctx.pot = snap->node().header.pot;
+    if (snap->nav) {
+      for (const auto& h : snap->nav->line) {
+        if (h.path == chance_path) {
+          ctx.pot = h.pot;
+          break;
+        }
+      }
+    }
     ctx.board_before_deal = board_before_chance(snap->node(), snap->node().header.path, chance_path);
   }
   return ctx;
@@ -485,6 +510,17 @@ void RunoutsController::sync_from_browser(bool force) {
   const bool stopped_now = last_running_ && !running;
   last_running_ = running;
 
+  const bool strip_on = ws_->browser().view().runout_strip;
+  const bool strip_enabled_now = strip_on && !last_strip_on_;
+  last_strip_on_ = strip_on;
+
+  if (source_changed) {
+    window_ctx_ = {};
+    window_runouts_.clear();
+    picker_ctx_ = {};
+    picker_runouts_.clear();
+  }
+
   if (!src || !ws_->supports_runouts()) {
     browser_ctx_ = {};
     browser_runouts_.clear();
@@ -495,6 +531,7 @@ void RunoutsController::sync_from_browser(bool force) {
     apply_browser_box();
     apply_strip();
     apply_window();
+    if (!picker_chance_path_.empty()) apply_picker();
     return;
   }
 
@@ -503,9 +540,10 @@ void RunoutsController::sync_from_browser(bool force) {
   const bool browser_tpl_changed = browser_ctx_.tpl != prev_browser.tpl;
 
   // Throttle while solving: do not re-query Solution::runouts() on passive 10 Hz live ticks when the
-  // template has not changed. Re-query immediately on template/source change, solve stop, or explicit force.
+  // template has not changed. Re-query immediately on template/source change, strip enable, solve stop,
+  // or explicit force.
   const bool should_query_browser = force || source_changed || stopped_now || browser_tpl_changed ||
-                                    (!running && browser_ctx_.tpl.has_value());
+                                    strip_enabled_now || (!running && browser_ctx_.tpl.has_value());
   if (should_query_browser) {
     request_browser(force);
   } else {
@@ -529,6 +567,10 @@ void RunoutsController::sync_from_browser(bool force) {
       apply_window();
     }
   }
+
+  if (!picker_chance_path_.empty()) {
+    apply_picker();
+  }
 }
 
 void RunoutsController::request_browser(bool force) {
@@ -542,10 +584,10 @@ void RunoutsController::request_browser(bool force) {
   if (!src) return;
   const bool strip_on = ws_->browser().view().runout_strip;
   uint32_t fields = gs::api::kStrategy;
-  if (strip_on) fields |= gs::api::kValues | gs::api::kEquity;
+  if (strip_on) fields |= metric_fields(strip_choices_, strip_metric_id_);
   const bool running = !ws_->browse_mode() && ws_->job().state() == gs::api::JobState::kRunning;
   const uint64_t key = running ? 0 : current_cache_key();
-  browser_runouts_.request(src, browser_ctx_.tpl->template_path, fields, key, true, force);
+  browser_runouts_.request(src, browser_ctx_.tpl->template_path, fields, key, /*allow_stale_values=*/!force, force);
   apply_browser_box();
   apply_strip();
 }
@@ -558,10 +600,12 @@ void RunoutsController::request_window(bool force) {
   }
   const auto src = ws_->browser().source();
   if (!src) return;
-  const uint32_t fields = gs::api::kStrategy | gs::api::kValues | gs::api::kEquity;
+  const uint32_t fields = (active_tab_ == 1)
+                              ? (gs::api::kStrategy | gs::api::kValues | gs::api::kEquity)
+                              : metric_fields(window_choices_, window_metric_id_);
   const bool running = !ws_->browse_mode() && ws_->job().state() == gs::api::JobState::kRunning;
   const uint64_t key = running ? 0 : current_cache_key();
-  window_runouts_.request(src, window_ctx_.tpl->template_path, fields, key, true, force);
+  window_runouts_.request(src, window_ctx_.tpl->template_path, fields, key, /*allow_stale_values=*/!force, force);
   apply_window();
 }
 
@@ -608,16 +652,16 @@ void RunoutsController::request_picker(bool force) {
   const auto src = ws_->browser().source();
   if (!src) return;
   uint32_t fields = gs::api::kStrategy;
-  if (picker_metric_index_ > 0) fields |= gs::api::kValues | gs::api::kEquity;
+  if (picker_metric_index_ > 0) fields |= metric_fields(picker_choices_, picker_metric_id_);
   const bool running = !ws_->browse_mode() && ws_->job().state() == gs::api::JobState::kRunning;
   const uint64_t key = running ? 0 : current_cache_key();
-  // Reuse browser_runouts_ report if it already covers the exact template and fields.
-  if (!force && browser_runouts_.report() &&
-      browser_runouts_.template_path() == picker_ctx_.tpl->template_path &&
+  // Reuse browser_runouts_ report if it already covers the exact cached template and fields.
+  const auto brep = browser_runouts_.report();
+  if (!force && brep && brep->status.ok() && brep->template_path == picker_ctx_.tpl->template_path &&
       (browser_runouts_.report_fields() & fields) == fields) {
     return;
   }
-  picker_runouts_.request(src, picker_ctx_.tpl->template_path, fields, key, true, force);
+  picker_runouts_.request(src, picker_ctx_.tpl->template_path, fields, key, /*allow_stale_values=*/!force, force);
 }
 
 void RunoutsController::apply_browser_box() {
@@ -635,7 +679,7 @@ void RunoutsController::apply_browser_box() {
   }
 
   const auto rep = browser_runouts_.report();
-  if (!rep || !rep->status.ok()) {
+  if (!rep || !rep->status.ok() || rep->template_path != browser_ctx_.tpl->template_path) {
     vb.set_runout_box_has_data(false);
     vb.set_runout_box_subtitle(ss(""));
     vb.set_runout_box_note(ss(browser_runouts_.loading()
@@ -697,7 +741,7 @@ void RunoutsController::apply_strip() {
   }
 
   const auto rep = browser_runouts_.report();
-  if (!rep || !rep->status.ok()) {
+  if (!rep || !rep->status.ok() || rep->template_path != browser_ctx_.tpl->template_path) {
     vb.set_strip_has_data(false);
     vb.set_strip_summary(ss(""));
     vb.set_strip_empty_text(ss(browser_runouts_.loading()
@@ -777,12 +821,14 @@ void RunoutsController::apply_window() {
   }
 
   const auto rep = window_runouts_.report();
-  if (!rep || !rep->status.ok()) {
+  if (!rep || !rep->status.ok() || rep->template_path != window_ctx_.tpl->template_path) {
     w.set_has_report(false);
     w.set_headline(ss("Runouts"));
     w.set_subtitle(ss(window_ctx_.tpl->template_path));
     w.set_status_stamp(ss(""));
-    w.set_error_text(ss(window_runouts_.error().ok() ? "" : window_runouts_.error().message));
+    const bool has_err = !window_runouts_.error().ok();
+    w.set_error_text(ss(has_err ? window_runouts_.error().message : ""));
+    w.set_empty_text(ss(has_err ? "Runout report unavailable." : "No runout report available for this node."));
     cached_table_tsv_.clear();
     return;
   }
@@ -885,12 +931,14 @@ void RunoutsController::apply_picker() {
     return;
   }
 
-  // Prefer picker_runouts_ report when its template matches, else fall back to browser_runouts_.
+  // Prefer picker_runouts_ report when its cached template matches, else fall back to browser_runouts_.
   std::shared_ptr<const gs::api::RunoutReport> rep;
-  if (picker_runouts_.report() && picker_runouts_.template_path() == picker_ctx_.tpl->template_path) {
-    rep = picker_runouts_.report();
-  } else if (browser_runouts_.report() && browser_runouts_.template_path() == picker_ctx_.tpl->template_path) {
-    rep = browser_runouts_.report();
+  const auto prep = picker_runouts_.report();
+  const auto brep = browser_runouts_.report();
+  if (prep && prep->status.ok() && prep->template_path == picker_ctx_.tpl->template_path) {
+    rep = prep;
+  } else if (brep && brep->status.ok() && brep->template_path == picker_ctx_.tpl->template_path) {
+    rep = brep;
   }
   nav.set_pick_metric_loading(picker_runouts_.loading());
 

@@ -333,7 +333,7 @@ void BrowserViews::apply_state() {
   b.set_show_combo(p.combo);
   b.set_show_dock(p.dock);
   b.set_show_line_freq(gs::app::feature_available(gs::app::Feature::kLineFreqOverlay) &&
-                       bm.view().line_freq_overlay && ws_->supports_runouts());
+                       bm.view().line_freq_overlay && bm.source() != nullptr);
   b.set_show_runout_strip(gs::app::feature_available(gs::app::Feature::kRunouts) &&
                           bm.view().runout_strip && ws_->supports_runouts());
   b.set_show_heat(gs::app::shows_heat_map(bm.view().mode));

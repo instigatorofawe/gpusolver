@@ -65,30 +65,39 @@ component TopFreqBox inherits Rectangle {
             VerticalLayout {
                 spacing: Space.xxs;
                 alignment: start;
-                for r in root.rows: HorizontalLayout {
-                    spacing: Space.xs;
+                for r in root.rows: Rectangle {
                     height: Type.line-caption;
-                    Rectangle {
-                        width: Space.sm;
-                        height: Space.sm;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: Stroke.hairline;
-                        background: r.color;
+                    HorizontalLayout {
+                        spacing: Space.xs;
+                        Rectangle {
+                            width: Space.sm;
+                            height: Space.sm;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: Stroke.hairline;
+                            background: r.color;
+                        }
+                        Caption {
+                            horizontal-stretch: 1;
+                            text: r.short-label;
+                            tone: Tone.primary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Caption {
+                            text: r.freq-text;
+                            tone: Tone.primary;
+                            font-weight: Type.semibold;
+                            vertical-alignment: center;
+                            horizontal-alignment: right;
+                        }
+                        if r.delta-text != "": Caption {
+                            text: r.delta-text;
+                            tone: Tone.muted;
+                            vertical-alignment: center;
+                            horizontal-alignment: right;
+                        }
                     }
-                    Caption {
-                        horizontal-stretch: 1;
-                        text: r.short-label;
-                        tone: Tone.primary;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    Caption {
-                        text: r.freq-text;
-                        tone: Tone.primary;
-                        font-weight: Type.semibold;
-                        vertical-alignment: center;
-                        horizontal-alignment: right;
-                    }
+                    if !root.clickable && r.tip != "": Tooltip { text: @markdown("\{r.tip}"); }
                 }
             }
         }
