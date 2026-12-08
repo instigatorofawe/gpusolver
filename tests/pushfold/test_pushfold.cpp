@@ -363,8 +363,7 @@ TEST(pushfold_hu_references_v1) {
     CHECK_NEAR(push, r.push, 0.05);
     CHECK_NEAR(call, r.call, 0.05);
     CHECK_EQ(dec.size(), size_t(2));
-    // AA always pushes and calls; 72o never calls (class 13 * 7 + 2... the offsuit 72 is row 7 = '7', col
-    // 12).
+    // AA (class 0) always pushes and calls.
     CHECK(prof[size_t(tree.action_offset(0)) * kClasses + 0 * 2 + 1] > 1 - 1e-9);
     CHECK(prof[size_t(tree.action_offset(1)) * kClasses + 0 * 2 + 1] > 1 - 1e-9);
     if (r.ante == 0) {
