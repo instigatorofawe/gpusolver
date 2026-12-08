@@ -313,7 +313,9 @@ Options parse_options(const std::string& text, bool pushfold_engine, bool has_fl
   return o;
 }
 
-json state_to_json(const mccfr::TrainerState& s) {
+// `prune_c` is the game's pruning threshold factor (C_I = -c (pot + stack)): not a trainer option, but part of
+// the checkpoint all the same (continuing needs the same pruning, mc10.md §3).
+json state_to_json(const mccfr::TrainerState& s, double prune_c) {
   const auto& o = s.options;
   return {{"regret", "f32"},
           {"average", "f64"},
@@ -332,7 +334,8 @@ json state_to_json(const mccfr::TrainerState& s) {
                                                                            : "per_node"},
           {"pruning", {{"enabled", o.pruning.enabled},
                        {"start_iteration", o.pruning.start_iteration},
-                       {"probability", o.pruning.probability}}}};
+                       {"probability", o.pruning.probability},
+                       {"c", prune_c}}}};
 }
 
 mccfr::TrainerState state_from_json(const json& j) {
@@ -579,7 +582,14 @@ class PreflopBackend final : public session::SolveBackend {
             verify_tree(*resume, engine_->tree());
             read_state(*resume, engine_->tree(), r, a);
           }
-          engine_->restore(state_from_json(json::parse(resume->state_json)), r, a);
+          const json st = json::parse(resume->state_json);
+          const mccfr::TrainerState ts = state_from_json(st);
+          // The threshold factor lives in the game, not in the trainer's options: compared here (a file without
+          // it was saved with the default).
+          if ((ts.options.pruning.enabled || opts_.trainer.pruning.enabled) && st.contains("pruning") &&
+              st["pruning"].value("c", 1000.0) != opts_.prune_c)
+            throw std::invalid_argument("mccfr: checkpoint option differs: pruning.c");
+          engine_->restore(ts, r, a);
         } catch (const solfile::FormatError& e) {
           throw BuildError(Code::kFormat, e.what());
         } catch (const std::invalid_argument& e) {
@@ -880,7 +890,7 @@ class PreflopBackend final : public session::SolveBackend {
             in.regrets = regrets;
             in.averages = averages;
           }
-          in.state_json = state_to_json(engine_->state()).dump();
+          in.state_json = state_to_json(engine_->state(), opts_.prune_c).dump();
         }
       }
       r = save_preflop(file, in);
