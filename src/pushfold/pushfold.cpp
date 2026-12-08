@@ -535,27 +535,21 @@ void normalize_average(const rules::PreflopTree& tree, size_t K, const std::vect
 
 }  // namespace
 
-SolveResult solve(const ClassGame& g, const SolveOptions& opt) {
-  const auto t0 = std::chrono::steady_clock::now();
+Solver::Solver(const ClassGame& g, const SolveOptions& opt) : g_(&g), opt_(opt) {
+  sigma_ = uniform_profile(g.tree(), g.classes());
+  regret_.assign(g.profile_size(), 0.0);
+  avg_.assign(g.profile_size(), 0.0);
+}
+
+void Solver::step(int64_t n) {
+  const ClassGame& g = *g_;
+  const SolveOptions& opt = opt_;
   const rules::PreflopTree& tree = g.tree();
   const size_t K = size_t(g.classes());
-  const int n = g.seats();
+  const int seats = g.seats();
   const auto& dec = tree.decision_nodes();
-  std::vector<double> sigma = uniform_profile(tree, g.classes());
-  std::vector<double> regret(g.profile_size(), 0.0), avg(g.profile_size(), 0.0);
-  std::vector<double> reach, tcfv, val;
-  SolveResult res;
-  auto check = [&](int64_t it) {
-    normalize_average(tree, K, avg, res.profile);
-    res.eval = evaluate_exact(g, res.profile, opt.pool);
-    res.trace.emplace_back(it, res.eval.nash_conv_bb);
-    if (opt.on_check) opt.on_check(it, res.eval.nash_conv_bb);
-    return opt.target_nash_conv_bb > 0 && res.eval.nash_conv_bb <= opt.target_nash_conv_bb;
-  };
-  int64_t it = 0;
-  bool done = false;
-  while (it < opt.max_iterations && !done) {
-    ++it;
+  for (int64_t step = 0; step < n; ++step) {
+    const int64_t it = ++it_;
     const double t = double(it);
     double pos_disc = 1, neg_disc = 1, avg_w = t;
     if (opt.algorithm == Algorithm::kDcfr) {
@@ -564,10 +558,10 @@ SolveResult solve(const ClassGame& g, const SolveOptions& opt) {
       neg_disc = tb / (tb + 1);
       avg_w = std::pow(t, opt.gamma);
     }
-    for (int s = 0; s < n; ++s) {
-      g.edge_reach(sigma, reach);
-      g.terminal_cfv(s, reach, tcfv, opt.pool);
-      seat_pass(g, s, sigma, tcfv, val, nullptr, nullptr);
+    for (int s = 0; s < seats; ++s) {
+      g.edge_reach(sigma_, reach_);
+      g.terminal_cfv(s, reach_, tcfv_, opt.pool);
+      seat_pass(g, s, sigma_, tcfv_, val_, nullptr, nullptr);
       for (size_t d = 0; d < dec.size(); ++d) {
         const int32_t id = dec[d];
         const rules::Node& nd = tree.node(id);
@@ -577,15 +571,15 @@ SolveResult solve(const ClassGame& g, const SolveOptions& opt) {
         const size_t base = size_t(tree.action_offset(int32_t(d))) * K;
         const int32_t prev = g.last_edge(id, s);
         for (size_t c = 0; c < K; ++c) {
-          const double own = prev < 0 ? 1.0 : reach[size_t(prev) * K + c];
-          const double vn = val[size_t(id) * K + c];
-          double* r = regret.data() + base + c * k;
-          double* sg = sigma.data() + base + c * k;
-          double* av = avg.data() + base + c * k;
+          const double own = prev < 0 ? 1.0 : reach_[size_t(prev) * K + c];
+          const double vn = val_[size_t(id) * K + c];
+          double* r = regret_.data() + base + c * k;
+          double* sg = sigma_.data() + base + c * k;
+          double* av = avg_.data() + base + c * k;
           double pos = 0;
           for (size_t a = 0; a < k; ++a) {
             av[a] += avg_w * own * sg[a];
-            const double inst = val[size_t(edges[a].child) * K + c] - vn;
+            const double inst = val_[size_t(edges[a].child) * K + c] - vn;
             if (opt.algorithm == Algorithm::kDcfr) {
               r[a] += inst;
               r[a] *= r[a] > 0 ? pos_disc : neg_disc;
@@ -598,8 +592,43 @@ SolveResult solve(const ClassGame& g, const SolveOptions& opt) {
         }
       }
     }
+  }
+}
+
+std::vector<double> Solver::average() const {
+  std::vector<double> out;
+  normalize_average(g_->tree(), size_t(g_->classes()), avg_, out);
+  return out;
+}
+
+void Solver::set_state(int64_t iterations, std::vector<double> regret, std::vector<double> sigma,
+                       std::vector<double> avg) {
+  if (regret.size() != g_->profile_size() || sigma.size() != g_->profile_size() || avg.size() != g_->profile_size())
+    throw std::invalid_argument("pushfold_exact: state of the wrong size");
+  it_ = iterations;
+  regret_ = std::move(regret);
+  sigma_ = std::move(sigma);
+  avg_ = std::move(avg);
+}
+
+SolveResult solve(const ClassGame& g, const SolveOptions& opt) {
+  const auto t0 = std::chrono::steady_clock::now();
+  Solver solver(g, opt);
+  SolveResult res;
+  auto check = [&](int64_t it) {
+    res.profile = solver.average();
+    res.eval = evaluate_exact(g, res.profile, opt.pool);
+    res.trace.emplace_back(it, res.eval.nash_conv_bb);
+    if (opt.on_check) opt.on_check(it, res.eval.nash_conv_bb);
+    return opt.target_nash_conv_bb > 0 && res.eval.nash_conv_bb <= opt.target_nash_conv_bb;
+  };
+  bool done = false;
+  while (solver.iterations() < opt.max_iterations && !done) {
+    solver.step(1);
+    const int64_t it = solver.iterations();
     if (opt.check_every > 0 && it % opt.check_every == 0) done = check(it);
   }
+  const int64_t it = solver.iterations();
   if (res.trace.empty() || res.trace.back().first != it) check(it);
   res.iterations = it;
   res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -635,6 +664,35 @@ rules::RulesSpot pushfold_spot(int seats, std::span<const double> stacks_bb, dou
   r.allow = rules::kAllowFold | rules::kAllowAllIn;
   s.preflop.push_back(r);
   return s;
+}
+
+std::string pushfold_spot_json(const rules::RulesSpot& s) {
+  for (const rules::PreflopRule& r : s.preflop)
+    if (!r.when.always() || !r.raise.empty() || (r.allow & ~uint8_t(rules::kAllowFold | rules::kAllowAllIn)))
+      throw std::invalid_argument("pushfold_spot_json: only fold / all-in rules without `when`");
+  std::string j = R"({"schema":"gs.spot/2","game":{"variant":"nlhe","chip_unit":)" + std::to_string(s.chip_unit) +
+                  R"(,"bb":)" + std::to_string(s.bb) + R"(,"sb":)" + std::to_string(s.sb) + R"(,"ante":)";
+  j += s.ante_mode == rules::AnteMode::kNone
+           ? std::string(R"({"mode":"none"})")
+           : std::string(R"({"mode":")") + (s.ante_mode == rules::AnteMode::kEach ? "each" : "bb") +
+                 R"(","amount":)" + std::to_string(s.ante) + "}";
+  j += R"(},"seats":[)";
+  for (int i = 0; i < s.seats(); ++i) {
+    if (i) j += ",";
+    j += R"({"id":")" + s.ids[size_t(i)] + R"(","stack":)" + std::to_string(s.stacks[size_t(i)]) + "}";
+  }
+  j += R"(],"start":{"street":"preflop"},"tree":{"kind":"rules","max_postflop_players":)" +
+       std::to_string(s.max_postflop_players) + R"(,"open_limps":)" + (s.open_limps ? "true" : "false") +
+       R"(,"preflop":[)";
+  for (size_t i = 0; i < s.preflop.size(); ++i) {
+    if (i) j += ",";
+    const uint8_t a = s.preflop[i].allow;
+    std::string allow;
+    if (a & rules::kAllowFold) allow += R"("fold")";
+    if (a & rules::kAllowAllIn) allow += std::string(allow.empty() ? "" : ",") + R"("allin")";
+    j += R"({"allow":[)" + allow + "]}";
+  }
+  return j + "]}}";
 }
 
 rules::PreflopTree compile_or_throw(const rules::RulesSpot& spot) {

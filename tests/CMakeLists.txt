@@ -41,6 +41,7 @@ add_test(NAME gpusolver_tests COMMAND gpusolver_tests)
 if(GPUSOLVER_BUILD_API)
   add_subdirectory(api)
   add_subdirectory(cli)  # isolver (tools/isolver)
+  add_subdirectory(mccfr_engine)  # MC6: the nlhe_mccfr engine (docs/design/mc6.md)
 endif()
 
 add_subdirectory(mccfr_rules)  # MC3: the gs.spot/2 rule compiler (docs/design/mc3.md)

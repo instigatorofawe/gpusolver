@@ -79,7 +79,8 @@ gs::api::SaveMode parse_save_mode(const std::string& command, const std::string&
   if (v == "full") return gs::api::SaveMode::kFull;
   if (v == "no-rivers" || v == "no_rivers") return gs::api::SaveMode::kNoRivers;
   if (v == "no-turns" || v == "no_turns") return gs::api::SaveMode::kNoTurns;
-  throw UsageError(command, "--save: expected standard, full, no-rivers or no-turns, got '" + v + "'");
+  if (v == "preflop-only" || v == "preflop_only") return gs::api::SaveMode::kPreflopOnly;
+  throw UsageError(command, "--save: expected standard, full, no-rivers, no-turns or preflop-only, got '" + v + "'");
 }
 
 const char* save_mode_name(gs::api::SaveMode m) {
@@ -88,6 +89,7 @@ const char* save_mode_name(gs::api::SaveMode m) {
     case gs::api::SaveMode::kStandard: return "standard";
     case gs::api::SaveMode::kNoRivers: return "no-rivers";
     case gs::api::SaveMode::kNoTurns: return "no-turns";
+    case gs::api::SaveMode::kPreflopOnly: return "preflop-only";
   }
   return "?";
 }

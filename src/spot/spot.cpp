@@ -1156,6 +1156,145 @@ CheckResult check(const std::string& text) {
   return res;
 }
 
+CheckResult check_preflop(const std::string& text) {
+  CheckResult res;
+  Ctx c{res.diagnostics, ""};
+  json root;
+  try {
+    root = json::parse(text);
+  } catch (const json::exception& e) {
+    c.err("", std::string("not JSON: ") + e.what());
+    return res;
+  }
+  if (!root.is_object()) {
+    c.err("", "not a JSON object");
+    return res;
+  }
+  const json* sp = &root;
+  std::string base;
+  if (const json* sch = member(root, "schema"); sch && sch->is_string() && (*sch == "gs.spotdoc/1" || *sch == "gs.spot/1")) {
+    res.legacy = true;
+    c.err("/schema", kLegacySpotMessage);
+    return res;
+  } else if (sch && sch->is_string() && *sch == "gs.spotdoc/2") {
+    sp = member(root, "spot");
+    base = "/spot";
+    if (!sp || !sp->is_object()) {
+      c.err("/spot", "a gs.spotdoc/2 needs a \"spot\" object");
+      return res;
+    }
+    if (const json* s1 = member(*sp, "schema"); s1 && s1->is_string() && *s1 == "gs.spot/1") {
+      res.legacy = true;
+      c.err("/spot/schema", kLegacySpotMessage);
+      return res;
+    }
+  }
+  res.preflop_rooted = true;
+  const mccfr::rules::CompileResult cr = mccfr::rules::compile_json(text);
+  for (const mccfr::rules::Diagnostic& d : cr.diagnostics) {
+    res.diagnostics.push_back({d.severity, d.pointer, d.message, 0});
+    if (d.severity >= 2) ++c.errors;
+  }
+  if (!cr.ok) {
+    const json* tr = member(*sp, "tree");
+    const json* kd = tr && tr->is_object() ? member(*tr, "kind") : nullptr;
+    if (!(kd && kd->is_string() && *kd == "rules"))  // a postflop tree on a preflop start: name the street too
+      c.err(base + "/start/street", "a preflop-rooted spot needs tree.kind \"rules\" and an MCCFR engine "
+                                    "(nlhe_mccfr, pushfold_exact); the HU postflop engine starts on the flop, turn "
+                                    "or river");
+    if (!res.first_error()) c.err(base + "/tree", "the preflop tree could not be compiled");
+    return res;
+  }
+  const json& s = *sp;
+  const mccfr::rules::RulesSpot& r = cr.tree.spot();
+  // ---- normalized form (spot_v2.md §7)
+  json n;
+  n["schema"] = "gs.spot/2";
+  n["game"] = {{"variant", "nlhe"}, {"bb", r.bb}, {"sb", r.sb}, {"chip_unit", r.chip_unit}};
+  n["game"]["ante"] = {{"mode", r.ante_mode == mccfr::rules::AnteMode::kEach ? "each"
+                                : r.ante_mode == mccfr::rules::AnteMode::kBb ? "bb" : "none"}};
+  if (r.ante_mode != mccfr::rules::AnteMode::kNone) n["game"]["ante"]["amount"] = r.ante;
+  json rake = {{"pct", 0}, {"no_flop_no_drop", true}};
+  if (const json* g = member(s, "game"); g && g->is_object())
+    if (const json* rk = member(*g, "rake"); rk && rk->is_object()) {
+      if (const json* x = member(*rk, "pct"); x && x->is_number()) {
+        if (x->get<double>() < 0 || x->get<double>() > 100) c.err(base + "/game/rake/pct", "must be from 0 to 100");
+        rake["pct"] = *x;
+      }
+      if (const json* x = member(*rk, "cap"); x && x->is_number()) {
+        if (x->get<double>() < 0) c.err(base + "/game/rake/cap", "must not be negative");
+        rake["cap"] = *x;
+      }
+      if (const json* x = member(*rk, "no_flop_no_drop"); x && x->is_boolean()) rake["no_flop_no_drop"] = *x;
+      if (const json* x = member(*rk, "cap_tiers"); x && !x->is_null()) rake["cap_tiers"] = *x;
+    }
+  n["game"]["rake"] = rake;
+  n["seats"] = json::array();
+  const json* seats = member(s, "seats");
+  for (int i = 0; i < r.seats(); ++i) {
+    json e = {{"id", r.ids[size_t(i)]}, {"stack", r.stacks[size_t(i)]}};
+    const json* sj = seats && seats->is_array() && size_t(i) < seats->size() ? &(*seats)[size_t(i)] : nullptr;
+    if (const json* rg = sj ? member(*sj, "range") : nullptr; rg && !rg->is_null()) {
+      if (!rg->is_string()) {
+        c.err(base + "/seats/" + std::to_string(i) + "/range", "a range is a string");
+      } else {
+        try {
+          const Range parsed = Range::parse(rg->get<std::string>());
+          if (parsed.empty()) c.err(base + "/seats/" + std::to_string(i) + "/range", "the range is empty");
+          const std::string t = parsed.to_string();
+          if (t != Range::full().to_string()) e["range"] = t;
+        } catch (const RangeParseError& ex) {
+          c.err(base + "/seats/" + std::to_string(i) + "/range", ex.what());
+        }
+      }
+    }
+    n["seats"].push_back(std::move(e));
+  }
+  n["start"] = {{"street", "preflop"}};
+  json t;
+  t["kind"] = "rules";
+  t["max_postflop_players"] = r.max_postflop_players;
+  t["open_limps"] = r.open_limps;
+  const json* tj = member(s, "tree");
+  json pre = json::array();
+  static const char* kAllow[] = {"fold", "check", "call", "raise", "allin"};
+  if (const json* pj = tj ? member(*tj, "preflop") : nullptr; pj && pj->is_array()) {
+    for (size_t i = 0; i < pj->size() && i < r.preflop.size(); ++i) {
+      const json& src = (*pj)[i];
+      json e = json::object();
+      if (const json* w = member(src, "when"); w && w->is_object() && !w->empty()) e["when"] = *w;
+      json allow = json::array();
+      for (int b = 0; b < 5; ++b)
+        if (r.preflop[i].allow & (1u << b)) allow.push_back(kAllow[b]);
+      e["allow"] = allow;
+      if (!r.preflop[i].raise.empty()) {
+        json rs = json::array();
+        for (const auto& x : r.preflop[i].raise) rs.push_back(mccfr::rules::raise_size_text(x));
+        e["raise"] = rs;
+      }
+      pre.push_back(std::move(e));
+    }
+  }
+  t["preflop"] = pre;
+  json post = json::array();
+  if (const json* pj = tj ? member(*tj, "postflop") : nullptr; pj && pj->is_array())
+    for (const json& x : *pj) {
+      json e = x;
+      if (e.is_object()) e.erase("note");
+      post.push_back(std::move(e));
+    }
+  t["postflop"] = post;
+  if (const json* lm = tj ? member(*tj, "leaf_model") : nullptr; lm && lm->is_object())
+    t["leaf_model"] = *lm;
+  else
+    t["leaf_model"] = {{"kind", "equity"}};
+  n["tree"] = t;
+  if (res.first_error()) return res;
+  res.normalized_json = canonical(n);
+  res.spot_key = "3:" + sha256_hex(res.normalized_json).substr(0, 32);
+  return res;
+}
+
 HuSpot compile(const std::string& json_text) {
   CheckResult r = check(json_text);
   if (const api::Diagnostic* e = r.first_error()) throw SpotError(e->pointer, e->message);

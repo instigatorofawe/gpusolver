@@ -54,10 +54,14 @@ std::string tmp_path(const char* name) {
 
 TEST(api_engines_registry) {
   const auto es = engines();
-  CHECK_EQ(es.size(), size_t(1));
+  CHECK_EQ(es.size(), size_t(3));  // MC6: the registry table
   CHECK(es[0].id == "hu_postflop");
   CHECK(es[0].primary_metric == "exploitability_pct");
   CHECK(!es[0].metrics.empty());
+  CHECK(es[1].id == "nlhe_mccfr" && es[1].primary_metric == "avg_pos_regret_mbb" && es[1].caps.preflop);
+  CHECK(es[1].caps.max_seats == 10 && es[1].caps.resumable && es[1].caps.sampled);
+  CHECK(es[2].id == "pushfold_exact" && es[2].primary_metric == "nashconv_mbb" && es[2].caps.exact_values);
+  CHECK(es[2].caps.max_seats == 3 && !es[2].caps.resumable);
   Status st;
   CHECK(job_create("no_such_engine", st) == nullptr);
   CHECK(st.code == Code::kNotFound);

@@ -943,7 +943,7 @@ TEST(spot_pio_config_import_diagnostics) {
 
 TEST(spot_engine_registry) {
   const auto es = gs::api::engines();
-  CHECK_EQ(es.size(), size_t(1));
+  CHECK_EQ(es.size(), size_t(3));  // MC6: hu_postflop, nlhe_mccfr, pushfold_exact
   CHECK(es[0].id == gs::spot::kHuEngineId);
   const json schema = json::parse(es[0].options_schema_json);
   CHECK(schema["properties"]["backend"]["default"] == "hybrid");

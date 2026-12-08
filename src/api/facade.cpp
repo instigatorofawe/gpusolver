@@ -572,7 +572,7 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
     }
     auto backend = detail::open_backend(h, out, load_mode == kLoadBrowseOnly);
     if (!backend) return nullptr;
-    const bool use_spot_tree = !detail::is_stub_file(h);
+    const bool use_spot_tree = !detail::is_stub_file(h) && !detail::is_preflop_file(h);
     Solution* s = new Solution();
     s->impl_->spot = backend->spot_json();
     s->impl_->provenance = backend->provenance_json();

@@ -452,6 +452,8 @@ void JobCore::do_build() noexcept {
   }
   backend_.reset();  // free the previous arena before allocating the next
   run_elapsed_s_ = 0;
+  checkpoint_at_s_ = 0;
+  checkpoint_it_ = 0;
   ms_per_iteration_ = 0;
   measure_s_ = 0;
   last_measured_it_ = 0;
@@ -674,6 +676,7 @@ void JobCore::run_batch() noexcept {
     }
     if (reason.empty() && at_cap) reason = "max iterations";
     if (reason.empty() && timed_out) reason = "max seconds";
+    maybe_checkpoint(false);
 
     const double elapsed = run_elapsed_s_;
     const double msit = ms_per_iteration_;
@@ -781,6 +784,7 @@ void JobCore::finish_stop(bool finished) noexcept {
       std::lock_guard lk(mu_);
       reason = stop_reason_;
     }
+    maybe_checkpoint(true);
     if (worker_event(finished ? JobEvent::kFinishDone : JobEvent::kStopDone)) {
       board_.append_log((finished ? "Finished: " : "Stopped: ") + (reason.empty() ? std::string("user") : reason) +
                         ".");
@@ -792,6 +796,31 @@ void JobCore::finish_stop(bool finished) noexcept {
     worker_event(JobEvent::kError);
   } catch (...) {
     worker_event(JobEvent::kError);
+  }
+}
+
+void JobCore::maybe_checkpoint(bool force) noexcept {
+  try {
+    const std::string file = backend_->checkpoint_file();
+    if (file.empty()) return;
+    const uint32_t it = backend_->iteration();
+    if (it == checkpoint_it_) return;  // nothing new since the last one
+    const double every = backend_->checkpoint_every_s();
+    if (!force && (every <= 0 || run_elapsed_s_ - checkpoint_at_s_ < every)) return;
+    const double t0 = now_seconds();
+    const api::SaveResult r = backend_->checkpoint(file);
+    const double dt = std::max(0.0, now_seconds() - t0);
+    run_elapsed_s_ += dt;  // wall time of the run (the UI's clock), not iteration time
+    checkpoint_at_s_ = run_elapsed_s_;
+    checkpoint_it_ = it;
+    char buf[96];
+    if (r.status.ok())
+      std::snprintf(buf, sizeof buf, "Checkpoint at iteration %u: %s in %.1f s", it, fmt_bytes(r.bytes).c_str(), dt);
+    else
+      std::snprintf(buf, sizeof buf, "Checkpoint at iteration %u failed: ", it);
+    board_.append_log(r.status.ok() ? std::string(buf) + " (" + r.file + ")" : std::string(buf) + r.status.message);
+  } catch (...) {
+    board_.append_log("Checkpoint failed");
   }
 }
 

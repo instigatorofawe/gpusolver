@@ -121,6 +121,8 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
   void do_build() noexcept;
   void run_batch() noexcept;
   void finish_stop(bool finished) noexcept;
+  // MC6 autosave (SolveBackend::checkpoint): due every checkpoint_every_s() of run time, or `force` (run end).
+  void maybe_checkpoint(bool force) noexcept;
   void publish_state() noexcept;
   void wake() noexcept;
 
@@ -153,6 +155,8 @@ class JobCore : public std::enable_shared_from_this<JobCore> {
 
   // Run bookkeeping (worker only)
   double run_elapsed_s_ = 0;         // solve time across Go / Stop cycles
+  double checkpoint_at_s_ = 0;       // run_elapsed_s_ of the last autosave (MC6)
+  uint32_t checkpoint_it_ = 0;       // iteration of the last autosave
   double ms_per_iteration_ = 0;
   double measure_s_ = 0;             // time spent in measure() (included in run_elapsed_s_)
   uint32_t last_measured_it_ = 0;

@@ -95,6 +95,9 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(gqos PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 endif()
 
+# MC6: the nlhe_mccfr and pushfold_exact engines (gpusolver_mccfr).
+include(GpusolverMccfr)
+
 add_library(gpusolver_api STATIC
   src/api/categories.cpp
   src/api/facade.cpp
@@ -107,12 +110,11 @@ add_library(gpusolver_api STATIC
   src/api/v02_queries.cpp
   src/api/stub/stub_backend.cpp
   src/api/stub/stub_game.cpp
-  src/api/stub/mccfr_stub_backend.cpp
-  src/api/stub/mccfr_stub_game.cpp)
+  src/api/stub/mccfr_stub_backend.cpp)
 target_include_directories(gpusolver_api SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # MC0 stub, MIT
 target_link_libraries(gpusolver_api
   PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_store gpusolver_core
-  PRIVATE gs_mccfr_rules gpusolver_options)  # MC3: the stub's tree comes from the rule compiler
+  PRIVATE gs_mccfr_rules gpusolver_options gpusolver_mccfr)  # MC3: the stub's tree comes from the rule compiler; MC6 engines
 
 
 # ---------------------------------------------------------------------------------------------------------
