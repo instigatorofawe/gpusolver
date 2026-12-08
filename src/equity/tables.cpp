@@ -1,15 +1,20 @@
 // Equity tables: deal counts, accessors, files, sha256, cache (docs/design/mc2t.md).
 #include "gpusolver/equity/tables.hpp"
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <system_error>
 
@@ -270,9 +275,11 @@ void write_file(const std::filesystem::path& path, TableKind kind, std::initiali
   if (payload != payload_of(kind))
     throw std::logic_error("equity table: wrong payload size for " + path.string());
   if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
-  // A private temporary name (two processes may fill the same cache at once), renamed into place when
-  // complete.
-  const std::filesystem::path tmp = path.string() + ".tmp." + std::to_string(::getpid());
+  // A private temporary name (two processes, or two threads of one, may write the same file at once),
+  // renamed into place when complete.
+  static std::atomic<uint64_t> serial{0};
+  const std::filesystem::path tmp =
+      path.string() + ".tmp." + std::to_string(::getpid()) + "." + std::to_string(serial.fetch_add(1));
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("cannot write " + tmp.string());
@@ -390,6 +397,32 @@ std::filesystem::path default_cache_dir() {
 #endif
 }
 
+namespace {
+
+// An advisory lock on a file of the cache directory (flock), held for the lifetime of the object: a second
+// process asking for the same tables waits for the first one's generation instead of repeating it.
+class DirLock {
+ public:
+  explicit DirLock(const std::filesystem::path& file) {
+    fd_ = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd_ < 0) throw std::runtime_error("cannot open the cache lock " + file.string());
+    while (::flock(fd_, LOCK_EX) != 0) {
+      if (errno != EINTR) {
+        ::close(fd_);
+        throw std::runtime_error("cannot lock " + file.string());
+      }
+    }
+  }
+  ~DirLock() { ::close(fd_); }  // closing releases the lock
+  DirLock(const DirLock&) = delete;
+  DirLock& operator=(const DirLock&) = delete;
+
+ private:
+  int fd_ = -1;
+};
+
+}  // namespace
+
 std::filesystem::path ensure_table(TableKind kind, const EnsureOptions& opt) {
   const std::filesystem::path dir = opt.dir.empty() ? default_cache_dir() : opt.dir;
   const std::filesystem::path path = dir / table_file_name(kind);
@@ -397,12 +430,24 @@ std::filesystem::path ensure_table(TableKind kind, const EnsureOptions& opt) {
   auto log = [&](const std::string& s) {
     if (opt.log) opt.log(s);
   };
-  if (std::filesystem::exists(path)) {
+  auto verified = [&](bool report) {
+    if (!std::filesystem::exists(path)) return false;
     const std::string got = sha256_file(path);
-    if (got == want) return path;
-    log(path.string() + ": sha256 " + got + " differs from the expected " + std::string(want));
-  }
+    if (got == want) return true;
+    if (report) log(path.string() + ": sha256 " + got + " differs from the expected " + std::string(want));
+    return false;
+  };
+  if (verified(true)) return path;
   if (!opt.generate) throw std::runtime_error("equity table missing or different: " + path.string());
+
+  // One generation per table pair at a time: threads of this process wait on the mutex, other processes on
+  // the lock file; whoever comes second finds the verified file and returns it.
+  const bool hu = kind == TableKind::kHuClass || kind == TableKind::kHuCombo;
+  static std::mutex mu_hu, mu_threeway;
+  std::lock_guard<std::mutex> guard(hu ? mu_hu : mu_threeway);
+  std::filesystem::create_directories(dir);
+  const DirLock lock(dir / (hu ? ".lock.hu" : ".lock.threeway"));
+  if (verified(false)) return path;
 
   std::unique_ptr<ThreadPool> own;
   ThreadPool* pool = opt.pool;
@@ -410,9 +455,11 @@ std::filesystem::path ensure_table(TableKind kind, const EnsureOptions& opt) {
     own = std::make_unique<ThreadPool>(ThreadPoolOptions{});
     pool = own.get();
   }
-  if (kind == TableKind::kHuClass || kind == TableKind::kHuCombo) {
+  if (hu) {
     log("generating the heads-up tables into " + dir.string());
     HuTables t = generate_hu(pool);
+    if (!t.stats.failures.empty())
+      throw std::runtime_error("heads-up generator self-check failed: " + t.stats.failures[0]);
     write_table(dir / table_file_name(TableKind::kHuClass), t.cls);
     write_table(dir / table_file_name(TableKind::kHuCombo), t.combo);
   } else {

@@ -138,7 +138,9 @@ struct EnsureOptions {
   std::function<void(const std::string&)> log;  // progress and decisions; may be empty
 };
 // Path of a verified table file: present with the expected hash, else generated (the three-way generator
-// writes kThreeway and kDeadClass together, the heads-up sweep kHuClass and kHuCombo together).
+// writes kThreeway and kDeadClass together, the heads-up sweep kHuClass and kHuCombo together). Generation
+// is serialized per table pair, across the threads of a process (a mutex) and across processes (flock on
+// <dir>/.lock.hu or .lock.threeway): a second caller waits and then finds the verified file.
 std::filesystem::path ensure_table(TableKind kind, const EnsureOptions& opt = {});
 
 }  // namespace gs::equity

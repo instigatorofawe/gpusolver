@@ -489,14 +489,47 @@ TEST(equity_ensure_table_cache) {
   }
   CHECK(threw);
 
+  // Two threads ask for the two heads-up tables at once: one generates (both files), the other waits and
+  // finds them verified. A 4-thread pool (not all cores: ctest -j runs other tests beside this one).
+  ThreadPoolOptions po;
+  po.num_threads = 4;
+  po.spin_ns = 0;
+  ThreadPool pool(po);
   EnsureOptions regen = keep;
   regen.generate = true;
+  regen.pool = &pool;
+  std::mutex log_mu;
   std::vector<std::string> log;
-  regen.log = [&](const std::string& s) { log.push_back(s); };
-  const fs::path combo = ensure_table(TableKind::kHuCombo, regen);  // writes both heads-up tables
+  regen.log = [&](const std::string& s) {
+    std::lock_guard<std::mutex> g(log_mu);
+    log.push_back(s);
+  };
+  fs::path combo, cls_path;
+  std::string err;
+  {
+    auto run = [&](TableKind k, fs::path& out) {
+      try {
+        out = ensure_table(k, regen);
+      } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> g(log_mu);
+        err = e.what();
+      }
+    };
+    std::thread t1(run, TableKind::kHuCombo, std::ref(combo));
+    std::thread t2(run, TableKind::kHuClass, std::ref(cls_path));
+    t1.join();
+    t2.join();
+  }
+  CHECK(err.empty());
+  CHECK(combo == tmp.path() / std::string(table_file_name(TableKind::kHuCombo)));
+  CHECK(cls_path == hu);
   CHECK(sha256_file(combo) == expected_sha256(TableKind::kHuCombo));
   CHECK(sha256_file(hu) == expected_sha256(TableKind::kHuClass));
-  CHECK(!log.empty());
+  CHECK_EQ(std::count_if(log.begin(), log.end(),
+                         [](const std::string& s) { return s.rfind("generating", 0) == 0; }),
+           std::ptrdiff_t(1));
+  for (const fs::directory_entry& e : fs::directory_iterator(tmp.path()))  // no temporary file left
+    CHECK(e.path().filename().string().find(".tmp.") == std::string::npos);
 
   const char* old = std::getenv("GPUSOLVER_EQUITY_DIR");
   const std::string saved = old ? old : "";
