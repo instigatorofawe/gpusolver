@@ -431,8 +431,8 @@ bool Workspace::can(std::string_view id) const {
   if (id == "file.close") return true;
   if (id == "edit.undo") return !text_input_active_ && document_.undo_stack().can_undo();
   if (id == "edit.redo") return !text_input_active_ && document_.undo_stack().can_redo();
-  // view.grid* is gated on Feature::kDoubleGrid via Command::available() above (U8).
-  if (id.starts_with("view.tab.") || id.starts_with("view.mode.") || id.starts_with("view.grid") ||
+  // view.double_grid is gated on Feature::kDoubleGrid via Command::available() above (U8).
+  if (id.starts_with("view.tab.") || id.starts_with("view.mode.") || id == "view.double_grid" ||
       id.starts_with("view.units") || id.starts_with("view.panel.") || id.starts_with("view.cell.") ||
       id == "view.folded_hands")
     return true;
@@ -473,16 +473,14 @@ bool Workspace::is_on(std::string_view id) const {
     return v.mode == *m;
   }
   if (const Units* u = lookup(kUnitIds, id)) return v.units == *u;
-  using K = GridSelection::Kind;
-  if (id == "view.grid.actor") return v.grid.kind != K::kSeat;
-  if (id == "view.grid.oop") return v.grid.kind == K::kSeat && v.grid.seat == 0;
-  if (id == "view.grid.ip") return v.grid.kind == K::kSeat && v.grid.seat == 1;
+  if (id == "view.double_grid") return v.is_double_grid();
   if (id == "view.folded_hands") return settings_.data.show_folded_hands;
   if (id == "view.cell.range_height") return browser_->appearance().fill_by_weight;
   if (id == "view.cell.full") return !browser_->appearance().fill_by_weight;
-  if (id == "view.panel.node") return panels_.node;
-  if (id == "view.panel.combo") return panels_.combo;
-  if (id == "view.panel.dock") return panels_.dock;
+  const Panels& p = panels();
+  if (id == "view.panel.node") return p.node;
+  if (id == "view.panel.combo") return p.combo;
+  if (id == "view.panel.dock") return p.dock;
   if (id == "solver.show_log") return false;  // L2: a plain command (the log lives on the Tree tab)
   if (id.starts_with("view.data:")) return data_view_on(id);
   if (const Performance* p = lookup(kPerfIds, id)) return perf_ == *p;
@@ -529,20 +527,17 @@ Outcome Workspace::perform(std::string_view id) {
   }
   if (const Units* u = lookup(kUnitIds, id)) return browser_->set_units(*u), done();
   if (id == "view.units") return browser_->cycle_units(), done();
-  if (id == "view.grid_player") return browser_->cycle_grid(), done();
-  using K = GridSelection::Kind;
-  if (id == "view.grid.actor") return browser_->set_grid({K::kActor, 0}), done();
-  if (id == "view.grid.oop") return browser_->set_grid({K::kSeat, 0}), done();
-  if (id == "view.grid.ip") return browser_->set_grid({K::kSeat, 1}), done();
+  if (id == "view.double_grid") return browser_->toggle_double_grid(), done();
   if (id == "view.cell.range_height" || id == "view.cell.full") {
     GridAppearance a = browser_->appearance();
     a.fill_by_weight = id == "view.cell.range_height";
     browser_->set_appearance(a);
     return done();
   }
-  if (id == "view.panel.node") return panels_.node = !panels_.node, done();
-  if (id == "view.panel.combo") return panels_.combo = !panels_.combo, done();
-  if (id == "view.panel.dock") return panels_.dock = !panels_.dock, done();
+  Panels& p = active_layout_ == ActiveBrowserLayout::kSmall ? small_panels_ : panels_;
+  if (id == "view.panel.node") return p.node = !p.node, done();
+  if (id == "view.panel.combo") return p.combo = !p.combo, done();
+  if (id == "view.panel.dock") return p.dock = !p.dock, done();
   // L2: the Browser has no log pane any more; Show Log brings up the Tree tab, whose right column holds it.
   if (id == "solver.show_log") return set_tab(Tab::kTree), done();
   if (id.starts_with("view.data:")) {
@@ -859,7 +854,8 @@ bool Workspace::apply_settings(const Settings& s) {
   return appearance_changed || before.data.explorer != s.data.explorer || before.data.graph != s.data.graph || before.data.show_folded_hands != s.data.show_folded_hands ||
          before.data.node_id != s.data.node_id || before.appearance.heat_palette != s.appearance.heat_palette ||
          before.appearance.four_colour_deck != s.appearance.four_colour_deck ||
-         before.appearance.action_numbers != s.appearance.action_numbers;
+         before.appearance.action_numbers != s.appearance.action_numbers ||
+         before.appearance.browser_layout != s.appearance.browser_layout;
 }
 
 // ---------------------------------------------------------------------------------------------------------

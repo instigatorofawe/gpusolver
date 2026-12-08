@@ -36,6 +36,19 @@ std::string child_path(const std::string& path, const std::string& token) {
   return path.empty() || path == "-" ? token : path + "/" + token;
 }
 
+std::vector<GridModel> build_seat_grids(const gs::api::NodeView& node, const GridOptions& base, bool double_grid) {
+  std::vector<GridModel> out;
+  if (!double_grid) return out;
+  out.reserve(node.seats.size());
+  for (const auto& s : node.seats) {
+    GridOptions o = base;
+    o.seat = s.index;
+    o.mode = double_grid_seat_mode(base.mode, s.index, node.header.actor);
+    out.push_back(build_grid(node, o));
+  }
+  return out;
+}
+
 uint32_t BrowserModel::fields_for(ViewMode mode, uint32_t extra) {
   using namespace gs::api;
   // kValues in every mode: the NODE panel (U4b's node_values, gui.md §2.5) shows the seats' range EV whatever
@@ -165,9 +178,10 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
   q.allow_stale_values = !with_values;
   q.with_line = true;
   const GridOptions opts = grid_options();
+  const bool double_grid = view_.is_double_grid();
   const uint64_t view_gen = view_gen_;
   const auto t0 = Clock::now();
-  worker_->submit([src = source_, sh = shared_, post = post_, q, opts, view_gen, t0, fallback_step] {
+  worker_->submit([src = source_, sh = shared_, post = post_, q, opts, double_grid, view_gen, t0, fallback_step] {
     {
       std::unique_lock lk(sh->hold_mu);
       sh->hold_cv.wait(lk, [&] { return !sh->hold; });
@@ -181,7 +195,10 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
     } else {
       auto nav = std::make_shared<gs::api::NavResult>(src->navigate(q));
       status = nav->status.ok() ? nav->node.status : nav->status;
-      if (status.ok()) snap->grid = build_grid(nav->node, opts);
+      if (status.ok()) {
+        snap->grid = build_grid(nav->node, opts);
+        snap->seat_grids = build_seat_grids(nav->node, opts, double_grid);
+      }
       snap->nav = std::move(nav);
     }
     post([sh, snap, status, view_gen, t0, fallback_step, path = q.path, with_values = !q.allow_stale_values] {
@@ -193,7 +210,11 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
         if (status.ok()) {
           // The view or appearance changed while the query was in flight (set_view() without new fields
           // takes no new epoch): the grid built on the query thread used stale options, so re-derive it.
-          if (view_gen != m.view_gen_) snap->grid = build_grid(snap->node(), m.grid_options());
+          if (view_gen != m.view_gen_) {
+            const GridOptions cur = m.grid_options();
+            snap->grid = build_grid(snap->node(), cur);
+            snap->seat_grids = build_seat_grids(snap->node(), cur, m.view_.is_double_grid());
+          }
           snap->latency_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
           m.snapshot_ = snap;
           m.error_ = {};
@@ -277,7 +298,9 @@ void BrowserModel::show_history_entry() {
   if (const auto& kept = history_snaps_[pos_]) {
     // D8: the entry's last snapshot at once (no dimmed wait), then the query brings current data.
     auto s = std::make_shared<BrowserSnapshot>(*kept);
-    s->grid = build_grid(s->node(), grid_options());
+    const GridOptions cur = grid_options();
+    s->grid = build_grid(s->node(), cur);
+    s->seat_grids = build_seat_grids(s->node(), cur, view_.is_double_grid());
     snapshot_ = std::move(s);
     error_ = {};
   }
@@ -415,7 +438,9 @@ void BrowserModel::set_view(const ViewState& v) {
   if (needs_query) return refresh();
   if (snapshot_) {
     auto s = std::make_shared<BrowserSnapshot>(*snapshot_);
-    s->grid = build_grid(s->node(), grid_options());
+    const GridOptions cur = grid_options();
+    s->grid = build_grid(s->node(), cur);
+    s->seat_grids = build_seat_grids(s->node(), cur, view_.is_double_grid());
     snapshot_ = std::move(s);
   }
   notify();
@@ -469,6 +494,15 @@ void BrowserModel::cycle_grid() {
   else
     set_grid({K::kActor, 0});
 }
+
+void BrowserModel::set_double_grid(bool on) {
+  ViewState v = view_;
+  v.double_grid = on;
+  if (!on && v.grid.kind == GridSelection::Kind::kAll) v.grid = {};
+  set_view(v);
+}
+
+void BrowserModel::toggle_double_grid() { set_double_grid(!view_.is_double_grid()); }
 
 NumberFormat BrowserModel::number_format() const {
   NumberFormat f;

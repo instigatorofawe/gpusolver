@@ -41,7 +41,12 @@ struct DocumentUiState {
   std::string last_path;  // canonical node path
   std::string view;       // ViewState query string
   int64_t at = 0;         // seconds since the epoch (the oldest entries go first beyond the cap)
-  std::string panels;     // Workspace::Panels (Workspace::encode_panels), "" = never recorded
+  std::string panels;     // Large layout Workspace::Panels (Workspace::encode_panels), "" = never recorded
+  // U8: per-layout panel visibility and tabs (default-initialized so existing aggregate initializers remain valid).
+  std::string small_panels;  // Small layout Workspace::Panels, "" = never recorded
+  int small_tab = 0;         // Small layout main tab: 0 = Grid, 1 = Explorer
+  int large_dock_tab = 0;    // Large layout right-column tab: 0 = Range Explorer, 1 = Combos
+  int small_dock_tab = 0;    // Small layout explorer-pane tab: 0 = Range Explorer, 1 = Combos
   bool operator==(const DocumentUiState&) const = default;
 };
 

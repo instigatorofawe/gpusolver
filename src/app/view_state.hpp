@@ -40,6 +40,8 @@ struct ViewState {
   std::vector<std::pair<std::string, std::string>> extra;  // unknown keys, in order
   bool line_freq_overlay = false;  // U10: View ▸ Line Frequency Overlay
   bool runout_strip = false;       // U10: View ▸ Runout Strip
+  bool double_grid = false;        // U8: View ▸ Double Grid (⌥⌘G): two grids side by side, one data selection
+  bool is_double_grid() const { return double_grid || grid.kind == GridSelection::Kind::kAll; }
   bool operator==(const ViewState&) const = default;
 
   std::string encode() const;

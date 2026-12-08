@@ -57,6 +57,7 @@ const json& section(const json& j, const char* key) {
 }
 
 constexpr std::array<const char*, 2> kThemes = {"light", "dark"};
+constexpr std::array<const char*, 3> kBrowserLayouts = {"auto", "large", "small"};
 constexpr std::array<const char*, 3> kPresets = {"classic", "colour_blind", "warm"};
 constexpr std::array<const char*, 2> kShading = {"absolute", "relative"};
 constexpr std::array<const char*, 2> kBandOrder = {"aggressive_first", "engine"};
@@ -168,6 +169,8 @@ std::string migrate_settings_json(const std::string& text) {
   }
   // 4 -> 5: U7 adds data.explorer and data.graph; their defaults apply.
   if (v == 4) v = 5;
+  // 5 -> 6: U8 adds appearance.browser_layout; its default (auto) applies.
+  if (v == 5) v = 6;
   j["schema"] = kSchemaPrefix + std::to_string(v);
   return j.dump();
 }
@@ -178,7 +181,8 @@ std::string Settings::to_json() const {
   json j = {
       {"schema", kSchemaPrefix + std::to_string(kSettingsVersion)},
       {"appearance",
-       {{"palette", enum_name(appearance.palette, kPresets)},
+       {{"browser_layout", enum_name(appearance.browser_layout, kBrowserLayouts)},
+        {"palette", enum_name(appearance.palette, kPresets)},
         {"shading", enum_name(appearance.shading, kShading)},
         {"band_order", enum_name(appearance.band_order, kBandOrder)},
         {"fill_by_weight", appearance.fill_by_weight},
@@ -240,6 +244,7 @@ Settings Settings::from_json(const std::string& text, std::string* error, LoadIn
   if (const auto it = a.find("theme"); it != a.end() && it->is_string())  // absent or unknown: not picked
     for (size_t i = 0; i < kThemes.size(); ++i)
       if (*it == kThemes[i]) s.appearance.theme = UiTheme(i);
+  read_enum(a, "browser_layout", s.appearance.browser_layout, kBrowserLayouts);
   read_enum(a, "palette", s.appearance.palette, kPresets);
   read_enum(a, "shading", s.appearance.shading, kShading);
   read_enum(a, "band_order", s.appearance.band_order, kBandOrder);

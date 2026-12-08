@@ -135,7 +135,12 @@ Workspace* AppModel::find(const fs::path& file) const {
 void AppModel::restore_ui_state(Workspace& w, const fs::path& key) {
   const auto s = ui_state_.document(key);
   if (!s) return;
-  if (!s->panels.empty()) w.set_panels(Workspace::decode_panels(s->panels));
+  if (!s->panels.empty()) w.set_panels_for(ActiveBrowserLayout::kLarge, Workspace::decode_panels(s->panels));
+  if (!s->small_panels.empty())
+    w.set_panels_for(ActiveBrowserLayout::kSmall, Workspace::decode_panels(s->small_panels));
+  w.set_small_main_tab(s->small_tab);
+  w.set_dock_tab_for(ActiveBrowserLayout::kLarge, s->large_dock_tab);
+  w.set_dock_tab_for(ActiveBrowserLayout::kSmall, s->small_dock_tab);
   if (!s->view.empty()) {
     ViewState v = ViewState::decode(s->view);
     w.browser().set_view(v);
@@ -213,8 +218,12 @@ void AppModel::close_window(Workspace* w) {
   w->remember_ui_state();
   const fs::path key = w->browse_mode() ? w->solution_file() : w->document().file();
   if (!key.empty())
-    ui_state_.set_document(normal(key), {w->document().doc().last_path, w->document().doc().view, 0,
-                                         Workspace::encode_panels(w->panels())});
+    ui_state_.set_document(normal(key),
+                           {w->document().doc().last_path, w->document().doc().view, 0,
+                            Workspace::encode_panels(w->panels_for(ActiveBrowserLayout::kLarge)),
+                            Workspace::encode_panels(w->panels_for(ActiveBrowserLayout::kSmall)),
+                            w->small_main_tab(), w->dock_tab_for(ActiveBrowserLayout::kLarge),
+                            w->dock_tab_for(ActiveBrowserLayout::kSmall)});
   windows_.erase(it);
 }
 
@@ -239,8 +248,12 @@ bool AppModel::save_state() {
     w->remember_ui_state();
     const fs::path key = w->browse_mode() ? w->solution_file() : w->document().file();
     if (key.empty()) continue;
-    ui_state_.set_document(normal(key), {w->document().doc().last_path, w->document().doc().view, 0,
-                                         Workspace::encode_panels(w->panels())});
+    ui_state_.set_document(normal(key),
+                           {w->document().doc().last_path, w->document().doc().view, 0,
+                            Workspace::encode_panels(w->panels_for(ActiveBrowserLayout::kLarge)),
+                            Workspace::encode_panels(w->panels_for(ActiveBrowserLayout::kSmall)),
+                            w->small_main_tab(), w->dock_tab_for(ActiveBrowserLayout::kLarge),
+                            w->dock_tab_for(ActiveBrowserLayout::kSmall)});
     open.push_back(normal(key));
   }
   ui_state_.set_open_documents(std::move(open));

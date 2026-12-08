@@ -143,12 +143,36 @@ class Workspace {
   void set_tab(Tab t);
   // View ▸ Panels (L2: Graph, Combo Tiles, Right Column of the Browser). `log` is kept for the stored window
   // state of older builds; since L2 the log is always on the Tree tab and Solver ▸ Show Log switches to it.
+  // U8 (gui.md §2.10): panel visibility and tabs persist separately per active layout (Large vs Small).
   struct Panels {
     bool node = true, combo = true, dock = true, log = true;
     bool operator==(const Panels&) const = default;
   };
-  const Panels& panels() const { return panels_; }
-  void set_panels(const Panels& p) { panels_ = p; }
+  ActiveBrowserLayout active_layout() const { return active_layout_; }
+  void set_active_layout(ActiveBrowserLayout layout) { active_layout_ = layout; }
+  const Panels& panels() const { return panels_for(active_layout_); }
+  void set_panels(const Panels& p) { set_panels_for(active_layout_, p); }
+  const Panels& panels_for(ActiveBrowserLayout layout) const {
+    return layout == ActiveBrowserLayout::kSmall ? small_panels_ : panels_;
+  }
+  void set_panels_for(ActiveBrowserLayout layout, const Panels& p) {
+    if (layout == ActiveBrowserLayout::kSmall)
+      small_panels_ = p;
+    else
+      panels_ = p;
+  }
+  int small_main_tab() const { return small_main_tab_; }
+  void set_small_main_tab(int tab) { small_main_tab_ = (tab == 1) ? 1 : 0; }
+  int dock_tab_for(ActiveBrowserLayout layout) const {
+    return layout == ActiveBrowserLayout::kSmall ? small_dock_tab_ : large_dock_tab_;
+  }
+  void set_dock_tab_for(ActiveBrowserLayout layout, int tab) {
+    const int clamped = (tab == 1) ? 1 : 0;
+    if (layout == ActiveBrowserLayout::kSmall)
+      small_dock_tab_ = clamped;
+    else
+      large_dock_tab_ = clamped;
+  }
   static std::string encode_panels(const Panels& p);  // "node,combo,dock,log" (the ones shown)
   static Panels decode_panels(std::string_view s);    // "" = the defaults
   int zoom() const { return zoom_; }  // -3 .. +3 steps (gui.md §2.13 "Zoom"); 0 = 100 %
@@ -254,7 +278,12 @@ class Workspace {
   SolutionLoader loader_;
   bool browse_mode_ = false;
   std::filesystem::path solution_file_;
-  Panels panels_;
+  Panels panels_;                                            // Large layout panels
+  Panels small_panels_;                                      // U8: Small layout panels (independent)
+  ActiveBrowserLayout active_layout_ = ActiveBrowserLayout::kLarge;
+  int small_main_tab_ = 0;                                   // U8: 0 = Grid, 1 = Explorer
+  int large_dock_tab_ = 0;                                   // U8: Large layout Range Explorer / Combos tab
+  int small_dock_tab_ = 0;                                   // U8: Small layout Range Explorer / Combos tab
   int zoom_ = 0;
   bool text_input_active_ = false;
   gs::api::Performance perf_;

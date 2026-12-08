@@ -112,5 +112,8 @@ std::vector<ActionChip> action_chips(const gs::api::NodeView& node, const GridOp
 HeatScale value_heat_scale(ViewMode mode, const std::vector<double>& values, double range_ev, double pot,
                            HeatScale::Palette palette);
 bool shows_heat_map(ViewMode mode);  // EV, Equity, EQR, Range: heat maps without bands
+// U8 (Double Grid): the mode shown for `seat` under the single data selection `mode`. Value modes apply
+// to every seat; Strategy / Strategy+EV apply to the acting seat while non-acting seats show their Range.
+ViewMode double_grid_seat_mode(ViewMode mode, int seat, int actor);
 
 }  // namespace gs::app

@@ -80,8 +80,8 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     {Feature::kRangeSwap, "u6.range_swap", "U6", false},
 
     // U8: Double grid and adaptive layout
-    {Feature::kDoubleGrid, "u8.double_grid", "U8", false},
-    {Feature::kAdaptiveLayout, "u8.adaptive_layout", "U8", false},
+    {Feature::kDoubleGrid, "u8.double_grid", "U8", true},
+    {Feature::kAdaptiveLayout, "u8.adaptive_layout", "U8", true},
 
     // U9: Tree editor
     {Feature::kTreeEditor, "u9.tree_editor", "U9", true},

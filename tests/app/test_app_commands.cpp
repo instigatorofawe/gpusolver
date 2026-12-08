@@ -39,16 +39,18 @@ TEST(app_commands_text_and_parts) {
 
 TEST(app_features_switch) {
   CHECK(feature_available(Feature::kAlways));
-  // U5, U9, and U10 features are enabled; later packages remain hidden until built.
+  // U5, U8, U9, and U10 features are enabled; later packages remain hidden until built.
   CHECK(feature_available(Feature::kSaveFull));
   CHECK(feature_available(Feature::kFavorites));
   CHECK(feature_available(Feature::kLibraryWindow));
+  CHECK(feature_available(Feature::kDoubleGrid));
+  CHECK(feature_available(Feature::kAdaptiveLayout));
   CHECK(feature_available(Feature::kTreeEditor));
   CHECK(feature_available(Feature::kRunouts));
   CHECK(feature_available(Feature::kLineFreqOverlay));
   for (const auto& sp : feature_specs()) {
     CHECK(!sp.id.empty() && !sp.owner.empty());
-    if (sp.feature != Feature::kAlways && sp.owner != "U5" && sp.owner != "U9" && sp.owner != "U10")
+    if (sp.feature != Feature::kAlways && sp.owner != "U5" && sp.owner != "U8" && sp.owner != "U9" && sp.owner != "U10")
       CHECK(!feature_available(sp.feature));
   }
   {
@@ -57,12 +59,12 @@ TEST(app_features_switch) {
     CHECK(!feature_available(Feature::kEqrView));
   }
   CHECK(!feature_available(Feature::kNodeLocking));
-  // Grid Player commands are gated behind kDoubleGrid until U8; template chooser behind kTemplateChooser.
-  CHECK(!find_command("view.grid_player")->available());
+  // Double Grid (U8) is enabled; template chooser stays gated behind kTemplateChooser.
+  CHECK(find_command("view.double_grid")->available());
   CHECK(!find_command("file.new_from_template")->available());
   {
-    ScopedFeatureOverride ov(Feature::kDoubleGrid, true);
-    CHECK(find_command("view.grid_player")->available());
+    ScopedFeatureOverride ov(Feature::kDoubleGrid, false);
+    CHECK(!find_command("view.double_grid")->available());
   }
   {
     ScopedFeatureOverride ov(Feature::kTemplateChooser, true);

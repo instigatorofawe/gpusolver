@@ -71,6 +71,7 @@ std::string ViewState::encode() const {
   }
   if (line_freq_overlay) s += "&lfo=1";
   if (runout_strip) s += "&rstrip=1";
+  if (double_grid) s += "&dbl=1";
   for (const auto& [k, v] : extra) s += "&" + k + "=" + v;
   return s;
 }
@@ -92,9 +93,10 @@ ViewState ViewState::decode(std::string_view q) {
     } else if (key == "grid") {
       int seat = 0;
       const auto r = std::from_chars(val.data(), val.data() + val.size(), seat);
-      if (val == "all")
+      if (val == "all") {
         v.grid = {GridSelection::Kind::kAll, 0};
-      else if (r.ec == std::errc() && r.ptr == val.data() + val.size() && seat >= 0)
+        v.double_grid = true;
+      } else if (r.ec == std::errc() && r.ptr == val.data() + val.size() && seat >= 0)
         v.grid = {GridSelection::Kind::kSeat, seat};
       else
         v.grid = {};
@@ -131,6 +133,8 @@ ViewState ViewState::decode(std::string_view q) {
       v.line_freq_overlay = (val == "1" || val == "true");
     } else if (key == "rstrip") {
       v.runout_strip = (val == "1" || val == "true");
+    } else if (key == "dbl") {
+      v.double_grid = (val == "1" || val == "true");
     } else {
       v.extra.emplace_back(std::string(key), std::string(val));
     }

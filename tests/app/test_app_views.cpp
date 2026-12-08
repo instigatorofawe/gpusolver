@@ -60,28 +60,28 @@ TEST(app_views_view_column) {
   CHECK(find(c.modes, "view.mode.eqr") == nullptr);
   CHECK(find(c.modes, "view.mode.compare_ev") == nullptr);
   CHECK(find(c.modes, "view.mode.ev")->tip.find("(⌥⌘3)") != std::string::npos);
-  // Grid player: Actor / OOP / IP with the seat ids; Both is hidden until U8.
-  CHECK_EQ(c.players.size(), size_t(3));
+  // Grid player: Actor / OOP / IP with the seat ids, plus Double Grid (U8).
+  CHECK_EQ(c.players.size(), size_t(4));
   CHECK(c.players[1].title == "OOP (BB)" && c.players[2].title == "IP (BTN)");
   CHECK(c.players[2].checked && !c.players[0].checked && !c.players[1].checked);
-  CHECK(c.player_cycle.empty());
+  CHECK(c.players[3].id == "view.double_grid" && c.players[3].enabled && !c.players[3].checked);
+  CHECK(c.player_cycle == "⌥⌘G");
   // Units (D14): ⌃⌘U in the menu, Space in the browser.
   CHECK(find(c.units, "view.units.pct")->checked && !find(c.units, "view.units.chips")->checked);
   CHECK(c.units_cycle == "⌃⌘U, Space");
   CHECK(c.freqs.empty());
   CHECK(!c.folded.checked && c.folded.id == "view.folded_hands");
-  // Flipping the switches reveals EQR, Compare, Both and Frequencies.
+  // Flipping the remaining unbuilt switches reveals EQR, Compare, and Frequencies.
   {
     ScopedFeatureOverride eqr(Feature::kEqrView, true);
     ScopedFeatureOverride cmp(Feature::kCompareView, true);
-    ScopedFeatureOverride dbl(Feature::kDoubleGrid, true);
     ScopedFeatureOverride freq(Feature::kRealFrequency, true);
     const ViewColumn full = view_column(in);
     CHECK_EQ(full.modes.size(), size_t(7));
     CHECK(find(full.modes, "view.mode.eqr")->enabled && find(full.modes, "view.mode.eqr")->shortcut == "⌥⌘5");
     CHECK(find(full.modes, "view.mode.compare_ev")->enabled);
     CHECK_EQ(full.players.size(), size_t(4));
-    CHECK(full.players[3].id == "view.grid.both" && full.players[3].enabled);
+    CHECK(full.players[3].id == "view.double_grid" && full.players[3].enabled);
     CHECK(full.player_cycle == "⌥⌘G");
     CHECK_EQ(full.freqs.size(), size_t(2));
   }

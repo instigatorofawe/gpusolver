@@ -40,6 +40,7 @@ namespace gs::app {
 struct BrowserSnapshot {
   std::shared_ptr<const gs::api::NavResult> nav;  // line (root .. node) and the node view; never null
   GridModel grid;                                 // derived for the current view and appearance
+  std::vector<GridModel> seat_grids;              // U8: per-seat grids when double_grid is active (one per seat)
   uint32_t fields = 0;                            // gs::api::Fields the node was queried with
   uint64_t epoch = 0;
   double latency_ms = 0;  // request -> applied on the UI thread
@@ -96,7 +97,9 @@ class BrowserModel {
   void set_units(Units u);
   void cycle_units();  // chips -> % pot -> bb -> chips (D14: ⌃⌘U, Space in the browser)
   void set_grid(GridSelection g);
-  void cycle_grid();   // Actor -> OOP -> IP -> Actor (v0.1; "Both" is v0.2, ⌥⌘G)
+  void cycle_grid();   // Actor -> OOP -> IP -> Actor
+  void set_double_grid(bool on);  // U8: View ▸ Double Grid (⌥⌘G)
+  void toggle_double_grid();
 
   // ---- Read model (UI thread).
   const std::string& path() const;          // the requested path (the snapshot may still show the previous)

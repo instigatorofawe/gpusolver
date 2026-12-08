@@ -42,6 +42,12 @@ bool shows_heat_map(ViewMode m) {
   return m == ViewMode::kEv || m == ViewMode::kEquity || m == ViewMode::kEqr || m == ViewMode::kRange;
 }
 
+ViewMode double_grid_seat_mode(ViewMode mode, int seat, int actor) {
+  if (shows_heat_map(mode)) return mode;
+  if (actor >= 0 && seat == actor) return mode;
+  return ViewMode::kRange;
+}
+
 HeatScale value_heat_scale(ViewMode mode, const std::vector<double>& values, double range_ev, double pot,
                            HeatScale::Palette palette) {
   using K = HeatScale::Kind;

@@ -88,9 +88,9 @@ ViewColumn view_column(const ViewColumnInput& in) {
   c.players.push_back(option("view.grid.ip", seat_label(in.seats, 1, "IP"), "Show the in-position player", p,
                              v.grid.kind == K::kSeat && v.grid.seat == 1));
   if (feature_available(Feature::kDoubleGrid))
-    c.players.push_back(gated_option("view.grid.both", "Both", "Show both seats side by side", {}, p,
-                                     v.grid.kind == K::kAll));
-  if (const Command* cyc = find_command("view.grid_player"); cyc && cyc->available())
+    c.players.push_back(gated_option("view.double_grid", "Double Grid", "Show both seats side by side",
+                                     kAltPrimary("G"), p, v.is_double_grid()));
+  if (const Command* cyc = find_command("view.double_grid"); cyc && cyc->available())
     c.player_cycle = shortcut_text(cyc->shortcut, p);
 
   c.units.push_back(option("view.units.chips", "chips", "Amounts and EVs in chips", p, v.units == Units::kChips));
@@ -193,7 +193,9 @@ std::optional<ViewState> data_button_view(const ViewState& view, std::string_vie
 
 bool data_button_on(const ViewState& view, std::string_view id, int actor, size_t num_seats) {
   const std::optional<ViewState> to = data_button_view(view, id, num_seats);
-  return to && to->mode == view.mode && to->grid.resolve(actor) == view.grid.resolve(actor);
+  if (!to || to->mode != view.mode) return false;
+  if (view.is_double_grid()) return true;  // U8: one data selection applies to every player's grid
+  return to->grid.resolve(actor) == view.grid.resolve(actor);
 }
 
 std::vector<ViewOption> view_options(const Settings& st) {
