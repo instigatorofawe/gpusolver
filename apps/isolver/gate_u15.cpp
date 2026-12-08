@@ -46,6 +46,10 @@ struct U15 {
     s.appearance.theme = t;
     h.app->set_settings(s);
   }
+
+  void park_pointer() {
+    win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{600.0f, 10.0f}));
+  }
 };
 
 }  // namespace
@@ -68,8 +72,10 @@ void add_u15_steps(const GateHooks& h) {
       u->A->command("nav.root");
       u->A->command("filter.clear");
       u->A->command("view.mode.strategy");
+      // Clear any leftover node locks from earlier gate sections (u11) so u15 weight screenshots stay clean.
+      if (!u->A->workspace()->locks_doc().empty()) u->A->workspace()->clear_locks();
       // Move pointer to empty space on the tab bar so no tooltip lingers over screenshots.
-      u->win().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{600.0f, 10.0f}));
+      u->park_pointer();
       if (u->A->job().state() == gs::api::JobState::kReady) {
         u->A->command("solver.go");
         return false;
@@ -131,6 +137,7 @@ void add_u15_steps(const GateHooks& h) {
     u->h.shot(u->win(), "u15_compare_light.png");
     const auto swap = u->probe(views_slot::kCompareSwap);
     if (swap.valid()) click(u->win(), swap.cx(), swap.cy());
+    u->park_pointer();
     u->h.record("u15-compare", show_cmp && heat_ok && valid_ab && swap.valid(),
                 "Compare bar visible, A=" + std::to_string(u->cmp_a0) + " B=" + std::to_string(u->cmp_b0) +
                     " swap=" + std::to_string(swap.valid()));
@@ -139,15 +146,29 @@ void add_u15_steps(const GateHooks& h) {
   add("u15-compare-swap", [u] {
     if (u->h.waited() < 2) return false;
     const auto* s = u->A->browser().snapshot();
-    const bool swapped = s && s->grid.compare_a == u->cmp_b0 && s->grid.compare_b == u->cmp_a0;
+    const int a1 = s ? s->grid.compare_a : -1;
+    const int b1 = s ? s->grid.compare_b : -1;
+    const bool swapped = a1 == u->cmp_b0 && b1 == u->cmp_a0;
+    // M4 regression: selecting action A's index in ComboBox B must swap and keep both dropdowns distinct.
+    const int cur_a = u->vb().get_compare_a_index();
+    const int cur_b = u->vb().get_compare_b_index();
+    u->vb().set_compare_b_index(cur_a);
+    u->vb().invoke_compare_changed(cur_a, cur_a);
+    const int after_a = u->vb().get_compare_a_index();
+    const int after_b = u->vb().get_compare_b_index();
+    const auto* s2 = u->A->browser().snapshot();
+    const bool distinct_ok = after_a != after_b && after_a == cur_b && after_b == cur_a && s2 &&
+                             s2->grid.compare_a != s2->grid.compare_b;
+    u->park_pointer();
     u->set_theme(gs::app::UiTheme::kDark);
-    u->h.record("u15-compare-swap", swapped,
-                "after swap A=" + std::to_string(s ? s->grid.compare_a : -1) +
-                    " B=" + std::to_string(s ? s->grid.compare_b : -1));
+    u->h.record("u15-compare-swap", swapped && distinct_ok,
+                "after swap A=" + std::to_string(a1) + " B=" + std::to_string(b1) +
+                    " dup_b_distinct=" + std::to_string(distinct_ok));
     return true;
   });
   add("u15-compare-dark", [u] {
     if (u->h.waited() < 2) return false;
+    u->park_pointer();
     u->h.shot(u->win(), "u15_compare_dark.png");
     u->set_theme(gs::app::UiTheme::kLight);
     return true;
@@ -227,6 +248,22 @@ void add_u15_steps(const GateHooks& h) {
       }
     }
     u->h.shot(u->win(), "u15_weights_light.png");
+    // M3 regression: View ▸ Cell Fill ▸ Full Cell must uncheck Browser "Square size by weight" checkbox,
+    // and clicking Square size again must re-enable it cleanly.
+    auto weight0_checked = [&] {
+      const auto opts = u->vb().get_options();
+      if (!opts) return false;
+      for (size_t i = 0; i < opts->row_count(); ++i)
+        if (opts->row_data(i)->id == "browser.option:weight:0") return opts->row_data(i)->checked;
+      return false;
+    };
+    const bool sq_checked_before = weight0_checked();
+    u->A->command("view.cell.full");
+    const bool sq_unchecked_after_full =
+        !weight0_checked() && u->A->browser().appearance().effective_cell_fill() == gs::app::CellFill::kFull;
+    u->A->command("browser.option:weight:0");
+    const bool sq_rechecked =
+        weight0_checked() && u->A->browser().appearance().effective_cell_fill() == gs::app::CellFill::kSquareSize;
     // Also verify Bar width and Opacity modes.
     u->A->command("browser.option:weight:2");  // Bar width by weight
     const bool bar_ok = u->A->browser().appearance().effective_cell_fill() == gs::app::CellFill::kBarWidth;
@@ -238,9 +275,11 @@ void add_u15_steps(const GateHooks& h) {
     st.appearance.normalize_weights = true;
     st.appearance.theme = gs::app::UiTheme::kDark;
     u->h.app->set_settings(st);
-    u->h.record("u15-weight-modes", square_ok && bar_ok && opa_ok,
-                "square+norm=" + std::to_string(square_ok) + " bar=" + std::to_string(bar_ok) +
-                    " opacity=" + std::to_string(opa_ok));
+    u->h.record("u15-weight-modes",
+                square_ok && sq_checked_before && sq_unchecked_after_full && sq_rechecked && bar_ok && opa_ok,
+                "square+norm=" + std::to_string(square_ok) +
+                    " menu_sync=" + std::to_string(sq_checked_before && sq_unchecked_after_full && sq_rechecked) +
+                    " bar=" + std::to_string(bar_ok) + " opacity=" + std::to_string(opa_ok));
     return true;
   });
   add("u15-weights-dark", [u] {
@@ -262,9 +301,11 @@ void add_u15_steps(const GateHooks& h) {
     if (u->A->browser().view().size_grouping != gs::app::SizeGrouping::kSimple) {
       const auto btn = u->probe(views_slot::kSizeGroup0 + 2);  // Simple
       if (btn.valid()) click(u->win(), btn.cx(), btn.cy());
+      u->park_pointer();
       return false;
     }
     if (u->h.waited() < 2) return false;
+    u->park_pointer();
     const bool simple_ok = u->A->browser().view().size_grouping == gs::app::SizeGrouping::kSimple &&
                            u->vb().get_size_grouping() == 2;
     u->h.shot(u->win(), "u15_grouped_light.png");
@@ -275,6 +316,7 @@ void add_u15_steps(const GateHooks& h) {
   });
   add("u15-size-grouping-dark", [u] {
     if (u->h.waited() < 2) return false;
+    u->park_pointer();
     u->h.shot(u->win(), "u15_grouped_dark.png");
     u->set_theme(gs::app::UiTheme::kLight);
     const auto bucket = u->probe(views_slot::kSizeGroup0 + 1);
@@ -282,6 +324,7 @@ void add_u15_steps(const GateHooks& h) {
     const bool bucket_ok = u->A->browser().view().size_grouping == gs::app::SizeGrouping::kBucket;
     const auto all = u->probe(views_slot::kSizeGroup0);
     if (all.valid()) click(u->win(), all.cx(), all.cy());
+    u->park_pointer();
     const bool all_ok = u->A->browser().view().size_grouping == gs::app::SizeGrouping::kAll;
     u->h.record("u15-size-grouping-cycle", bucket_ok && all_ok,
                 "Bucket=" + std::to_string(bucket_ok) + " All=" + std::to_string(all_ok));
@@ -362,7 +405,7 @@ void add_u15_steps(const GateHooks& h) {
     return true;
   });
 
-  // 9. Settings v6 controls (Light + Dark) and cleanup.
+  // 9. Settings v6 controls (Data presentation + Appearance, Light + Dark) and cleanup.
   add("u15-settings", [u] {
     if (u->h.waited() == 0) {
       u->h.app->show_settings(1);  // Data presentation tab
@@ -377,10 +420,29 @@ void add_u15_steps(const GateHooks& h) {
     u->h.record("u15-settings", ok, "Settings Data presentation shows Frequencies, Line memory, Auto-refresh");
     return true;
   });
-  add("u15-settings-dark-and-restore", [u] {
+  add("u15-settings-data-dark", [u] {
     if (u->h.waited() < 2) return false;
     if (auto* sw = u->h.app->settings_window()) {
       u->h.shot((*sw)->window(), "u15_settings_data_dark.png");
+    }
+    u->set_theme(gs::app::UiTheme::kLight);
+    u->h.app->show_settings(0);  // Appearance tab
+    return true;
+  });
+  add("u15-settings-appearance", [u] {
+    if (u->h.waited() < 2) return false;
+    auto* sw = u->h.app->settings_window();
+    const bool ok = sw && (*sw)->get_fill_index() == 0 && !(*sw)->get_normalize_weights();
+    if (sw) u->h.shot((*sw)->window(), "u15_settings_appearance_light.png");
+    u->set_theme(gs::app::UiTheme::kDark);
+    u->h.app->show_settings(0);
+    u->h.record("u15-settings-appearance", ok, "Settings Appearance shows Cell fill and Normalize squares");
+    return true;
+  });
+  add("u15-settings-dark-and-restore", [u] {
+    if (u->h.waited() < 2) return false;
+    if (auto* sw = u->h.app->settings_window()) {
+      u->h.shot((*sw)->window(), "u15_settings_appearance_dark.png");
       (*sw)->hide();
     }
     u->h.app->set_settings(u->saved_settings);
