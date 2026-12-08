@@ -14,7 +14,7 @@ registration (MC6).
 | True card removal (reference) | a folded or non-eligible hand's cards are dead: a two-seat pot uses E2[i, j \| k]; deal weights are the exact three-way counts | `TerminalModel::kTrueGame` |
 | Chart-convention mode | a two-seat pot uses the heads-up equity and ignores the third hand; the weights are still the three-way counts (the portfolio's model) | `TerminalModel::kIndependentClasses` |
 | Exact N-seat NashConv, 2 and 3 seats | per seat: terminal counterfactual values, then a bottom-up pass gives the value, the best response and each action's value per class; NashConv = Σ gains | `evaluate_exact` |
-| Monte Carlo NashConv, any N ≤ 10 | two phases over uniform deals (true game): response selection, then an unbiased evaluation of the response's gain with standard errors; bitwise identical for any thread count (§3) | `include/gpusolver/pushfold/sampled.hpp`, `src/pushfold/sampled.cpp` |
+| Monte Carlo NashConv, any N ≤ 10 | two phases over uniform deals (true game): response selection, then an unbiased evaluation of the response's gain with standard errors, every action value per (decision, class) with its standard error, and a joint 95 % upper confidence bound on each seat's gain; bitwise identical for any thread count (§3, §12) | `include/gpusolver/pushfold/sampled.hpp`, `src/pushfold/sampled.cpp` |
 | `.pfref` fixtures | text `gs.pfref/1`: game, terminal model, table sha256, solver, source, unit, NashConv, gains, values, 169 probabilities and 169 action values per action; 25 files, 688 KB | `include/gpusolver/pushfold/pfref.hpp`, `tests/data/pushfold_ref/` |
 | `tools/pushfold_ref` | `solve`, `chart`, `check` (with `--resolve`), `sampled` (with `--pad`), `import-portfolio`, `compare`; `make_refs.sh`, `check_pfref.py`, `compare_refs.py`, `portfolio_run.sh` with two Rust drivers | `tools/pushfold_ref/` (README there) |
 | **M1a charts** | heads-up and 3-handed (both models), equal stacks 5-25 bb in 1 bb steps, no ante: CSV, 13 x 13 text grids, summaries with NashConv per depth | `docs/charts/pushfold/` |
@@ -79,12 +79,27 @@ The game is the true game: one deck, every hand dealt, folded hands dead. Any co
   unbiased estimate of what that response gains, and in expectation a **lower bound** on the seat's
   best-response gain. With enough phase-A deals the response is the best response and the two estimates
   meet.
+* **Action values (fix round, §12).** Phase B also walks each deal's tree bottom-up and records, for every
+  decision and the actor's class, each action's counterfactual value (the seat continuing with the profile
+  below it). Their means per dealt hand of the class are the exact evaluator's `action_value_bb`; they come
+  with standard errors. The sums are 128-bit fixed point, so they do not depend on the order of the deals.
+* **Upper confidence bound (fix round, §12).** When a seat acts at most once on every path, which holds for
+  every push/fold tree, its gain is Σ_c P(c) Σ_d max_a E[q(d, a) − q(d, profile) | c]. Replacing each
+  conditional mean by mean + z·SE, with z Bonferroni-corrected over all cells of all seats, gives a joint
+  95 % upper bound on every seat's gain. It is NaN for a seat that acts twice on some path.
 * **Random numbers.** Each deal uses xoshiro256**, seeded by splitmix64 from (seed, phase, deal index).
   Phase-B partial sums are reduced in chunk order. Results are bitwise identical for any thread count.
 * **Reduction test.** `pushfold_ref sampled --pad K` adds K seats in the earliest positions that always
-  fold, with no antes. The folders' cards are uniformly random dead cards, so the original seats' values and
-  gains equal the exact reference's. The tool compares the values within z = 4 standard errors, and checks
-  that each gain is at most 4 standard errors above the exact gain.
+  fold, with no antes (an extra seat's ante would change the pot, so ante spots cannot be padded). The
+  folders' cards are uniformly random dead cards, so the original seats' values, gains and action values
+  equal the exact reference's. The tool compares the values within z = 4 standard errors. It checks that
+  each gain's lower estimate is at most 4 standard errors above the exact gain and that the exact gain is
+  under the upper bound. It compares every action value with the file's `ev` rows (mean z² ≤ 1.1, §12).
+* **How this reads V6.** V6 asks for "BR exact for 2/3-way terminals, Monte Carlo with CI for 4+-way and
+  folded-card removal". Under true card removal a folded hand's cards stay dead. With four or more seats,
+  even a terminal with two or three live hands depends on every dealt hand, and no 2- or 3-way class table
+  prices it. We therefore read V6 by seat count: exact for games of 2 and 3 seats (`evaluate_exact`), Monte
+  Carlo for 4+ seats (`evaluate_sampled`), whatever the number of live hands at a terminal.
 
 ## 4. `.pfref` and the tool
 
@@ -121,27 +136,27 @@ scratch directory on the Mac and in `mc5/tables/` of the package's work director
 | `3max_true_game_{5bb_ante, 10bb_ante, 8_5_3_ante, 3_5_8_ante, 10bb}` | ours, DCFR to 1e-7 | 7.4e-8 / 7.1e-8 / 5.9e-8 / 2.4e-8 / 8.9e-8 | fcba8948 / ac8c66b7 / 5cd5da89 / e7ce3779 / da884783 |
 | `3max_independent_classes_{same}` | ours, DCFR to 1e-7 | 9.9e-8 / 9.1e-8 / 4.4e-8 / 5.5e-8 / 9.2e-8 | 5d8952e0 / 647940f3 / e6e9e062 / 6bc3bf36 / 7fbec9ad |
 | `portfolio_hu_{5, 10, 15, 20}bb`, `portfolio_hu_10bb_ante` | portfolio@e5e558b, 10,000 CFR+, on its tables, no ev rows | 8.8e-8 / 4.4e-8 / 6.9e-8 / 4.5e-8 / 3.1e-8 | 645181dc / aee6b30b / 0e48a9fc / 11eecff4 / 958e6d5e |
-| `portfolio_3max_independent_classes_{5bb_ante, 10bb_ante, 8_5_3_ante, 3_5_8_ante, 10bb}` | same | 2.3e-8 / 2.0e-7 / 1.1e-7 / 7.5e-8 / 6.9e-8 | dfb75a4c / 13f3218c / a975ebf7 / 4734785a / c8508358 |
+| `portfolio_3max_independent_classes_{5bb_ante, 10bb_ante, 8_5_3_ante, 3_5_8_ante, 10bb}` | same (re-imported in the fix round, §12) | 2.3e-8 / 2.0e-7 / 1.1e-7 / 7.5e-8 / 6.9e-8 | 6fdc16be / e7d6f03d / 541d980c / 7142fe91 / 3a3b522a |
 
 "_ante" is 0.125 bb per seat. Mixed stacks are named BTN_SB_BB in bb (8_5_3 = BTN 8, SB 5, BB 3). The
 `3max_*` files were made on the box. The `hu_*` and `portfolio_*` files were made on the Mac. The box's
 heads-up files differ from the Mac's in the last digits only: values and range % are equal as printed.
 
-**Charts** (`docs/charts/pushfold/`, 632 KB, README there; made on the box). The sha256 of each file:
+**Charts** (`docs/charts/pushfold/`, 648 KB on disk, README there; made on the box). The sha256 of each file:
 
 | File | sha256 |
 |---|---|
 | `hu.csv` | 415ec8d9493a961b… |
 | `hu.txt` | 66c1c0cc2967151093… |
-| `hu_summary.csv` | 0e71f82b3499d737… |
-| `3max_true_game.csv` | 7417a69757518970… |
-| `3max_true_game.txt` | 57874b2310cc4ac7… |
-| `3max_true_game_summary.csv` | 0b1cffba999ed373… |
+| `hu_summary.csv` | 0e71f82b3499d798… |
+| `3max_true_game.csv` | d62a6d6edc547b16… (fix round; was 7417a697…) |
+| `3max_true_game.txt` | 7fd338e693b56034… (fix round) |
+| `3max_true_game_summary.csv` | 7956696552b76507… (fix round) |
 | `3max_independent_classes.csv` | 96761311d900dce5… |
 | `3max_independent_classes.txt` | a836823c0cf3b44f… |
 | `3max_independent_classes_summary.csv` | c69df0dd1dc693aa… |
-| `compare_portfolio.csv` | 3bf601c92e96cb0c… |
-| `compare_models.csv` | e7e9b8fe2f801836… |
+| `compare_portfolio.csv` | e6b879b4a8ef0b4f… (fix round) |
+| `compare_models.csv` | 9adf9e1a28a11de1… (fix round) |
 
 The 63 per-depth `.pfref` files of the charts (about 3 MB) are not committed. They are in `mc5/chart_pfrefs/`
 on the box and in the package's scratch directory on the Mac. `make_refs.sh --charts D --chart-pfrefs P`
@@ -185,7 +200,8 @@ at 21-25 bb, with NashConv at most 9e-9 there. That is a property of the equilib
 * Chart runs on the box, stopping at 1e-7 with checks every 500 iterations:
   * true game: 500-10,000 iterations, 10.5 ms per iteration;
   * independent_classes: 1,000-6,500 iterations, 6.1 ms per iteration;
-  * all 42 depths reached ≤ 1e-7 except true game 23 bb, at 1.38e-7 after 10,000 iterations.
+  * all 42 depths reached ≤ 1e-7 except true game 23 bb, at 1.38e-7 after 10,000 iterations (the cap).
+    The fix round re-solved it with a 30,000 cap: 9.83e-8 after 12,500 iterations (§12).
 * The whole M1a chart set took about 16 minutes on the box: heads-up 18 s, true game 10 min, independent
   classes 6 min.
 
@@ -205,9 +221,9 @@ SE, then the plug-in estimate.
 All the values agree with the exact ones within 2 SE. The forced folders' gains, about 1 bb each, are real:
 always folding is far from a best response.
 
-The evaluator meets V6's per-seat budget, but only in a weak sense. At 2^24 deals the plug-in gain is at
-most 0.4 mbb per seat; at 2^26 it is at most 0.08 mbb. Phase B's lower estimates are consistent with zero.
-The plug-in is not an upper confidence bound (§9).
+At 2^24 deals the plug-in gain is at most 0.4 mbb per seat; at 2^26 it is at most 0.08 mbb. Phase B's
+lower estimates are consistent with zero. The plug-in is not an upper confidence bound. The fix round added
+one (§12): at most 2.0 mbb per seat at 2^26 deals and 0.52 mbb at 2^28.
 
 Throughput is about 37 M deals per second for 3 seats and 3.7 M per second for 6 seats, counting both
 phases.
@@ -228,7 +244,8 @@ Configurations: 10,000 iterations each, on the whole grid (5-25 bb, no ante, hea
 V1 / V5 configurations. On the Mac this took 11 minutes in all: 0.09 s per heads-up run, 22-26 s per
 three-way run. The profiles were then imported into the matching game:
 
-* on the portfolio's own tables (`--portfolio-tables`), which is its game;
+* on the portfolio's own tables (`--portfolio-tables`), expanded as the portfolio expands them (since the
+  fix round, §12), which is its game;
 * on our tables, under independent_classes.
 
 **Their exploitability against our exact evaluation of their profile** (V1: within 1e-3 relative; "factor 2
@@ -271,20 +288,24 @@ and near-indifferent mixing.
 | three-way pots (BB facing BTN all-in and SB call) | 0.41 pp | 1.38 pp (8/5/3, side pot) |
 | seat values | 3.2 mbb | 6.9 mbb |
 
-The plan quoted 1.9 pp heads-up after folders and 3.7 pp three-way between conventions. Here the largest
-differences are 2.7 pp after a fold and 1.4 pp in three-way pots. Our NashConv is ≤ 1e-7, so these
-differences are real, not noise. Whole classes switch action between the models. For example, at 10 bb SB
+These are differences of **range %** between two equilibria. The plan's figures in preflop_scope.md §4.1
+measure something else: **equity** shifts of single matchups. Its 1.9 pp is the heads-up shift after
+folders. Its 3.66 pp is A5o against KQo with K7o dead: a heads-up pot with a third hand folded (the review
+reproduced 3.662 pp on our E2 table), not a three-way pot. That figure therefore belongs with the "heads-up
+after a fold" and "BB facing BTN with SB folded" rows above, where the ranges move by up to 2.7 pp. The two
+metrics cannot be compared number for number: an equity shift moves a range only where a class is near
+indifference. Our NashConv is ≤ 1e-7, so the range differences are real, not noise. Whole classes switch action between the models. For example, at 10 bb SB
 folds 43s after a BTN fold under true card removal and pushes it under the chart convention.
 
 ## 8. Tests
 
 | Test | What |
 |---|---|
-| `gs_pushfold_tests` (8 cases, about 5 s) | pots and fixed terms of a 3-seat side-pot terminal, zero-sum; **the class algebra against gs_mccfr's exact deal-walk evaluator** on a toy deck (4 ranks x 2 suits, 1 hole card, 1 board card; enumerated class tables): values, best-response values and NashConv of a random profile to 1e-11, heads-up and 3 seats (stacks 4/4/4, 5/8/3, 3/5/8, 6/2/6, with and without ante, both models); solver convergence on the toy deck; V1 (the table above, 1e-5 bb, 0.05 pp, NashConv ≤ 1e-7, AA pure, push monotone over the four depths); sampled = exact on heads-up; `.pfref` round trip; refusals (4 seats exact, 3 seats without three-way tables, a flop root) |
+| `gs_pushfold_tests` (10 cases since the fix round, about 8 s on the loaded Mac; the two new cases are in §12) | pots and fixed terms of a 3-seat side-pot terminal, zero-sum; **the class algebra against gs_mccfr's exact deal-walk evaluator** on a toy deck (4 ranks x 2 suits, 1 hole card, 1 board card; enumerated class tables): values, best-response values and NashConv of a random profile to 1e-11, heads-up and 3 seats (stacks 4/4/4, 5/8/3, 3/5/8, 6/2/6, with and without ante, both models); solver convergence on the toy deck; V1 (the table above, 1e-5 bb, 0.05 pp, NashConv ≤ 1e-7, AA pure, push monotone over the four depths); sampled = exact on heads-up; `.pfref` round trip; refusals (4 seats exact, 3 seats without three-way tables, a flop root) |
 | `pushfold_ref_check_hu` | the heads-up fixtures re-evaluated and re-solved (NashConv ≤ 1e-7, values within 1e-6, range % within 0.05 pp) |
 | `pushfold_ref_check_threeway` | the 10 three-handed fixtures re-evaluated (skips without the cache tables) |
 | `pushfold_ref_resolve_threeway` | re-solves two of them (opt-in: `GPUSOLVER_PUSHFOLD_FULL_TESTS=1`; 7 min on the loaded Mac, 109 s on the box) |
-| `pushfold_ref_sampled_threeway`, `pushfold_ref_sampled_reduction` | the sampled evaluator at 2^20 deals against the 10/10/10 true-game fixture, as is and padded to 4 seats |
+| `pushfold_ref_sampled_threeway`, `pushfold_ref_sampled_reduction`, `pushfold_ref_sampled_rejects_independent_classes` | since the fix round (§12), the sampled evaluator at 2^24 deals: 8/5/3 + ante as is and 10/10/10 padded to 4 seats, values, gains and every action value against the true-game fixtures; the independent-classes 8/5/3 + ante file must be rejected |
 | `pushfold_ref_check_pfref_py` | `check_pfref.py` on all 25 fixtures (V1 table, V5 portfolio tolerances) |
 | `gs_core_header_check_gs_pushfold` | the library's headers include nothing outside gs_equity, the rules layer and its own |
 
@@ -308,13 +329,20 @@ folds 43s after a BTN fold under true card removal and pushes it under the chart
   * The deal-walk test checks the class algebra against a combo-level enumeration on the toy deck.
   * "Monotone in S" is tested for the push range at the four V1 depths. It does not hold for the range above
     21 bb (§6), but the value is monotone everywhere.
-* **V5 tolerances.** "Reference NashConv ≤ 1e-5" is exceeded by two orders of magnitude: every reference is
-  ≤ 1.4e-7. V5's "ES at 1e7 ≤ 4e-4" belongs to MC6 (the ES engine).
+* **V5 tolerances.** "Reference NashConv ≤ 1e-5" is met with two orders of magnitude to spare: every
+  reference is ≤ 1e-7 (≤ 1.4e-7 before the fix round). V5's "ES at 1e7 ≤ 4e-4" belongs to MC6 (the ES
+  engine).
 * **Three-handed convergence on the toy deck.** It stalls at about 2e-5 bb. The test therefore asks for a
   1e4 reduction from uniform, not a fixed bound. On 169 classes every run reached 1.4e-7 or better.
-* **The sampled evaluator gives a lower estimate (phase B) and an upward-biased plug-in (phase A), but no
-  upper confidence bound.** V6's "gain_s ≤ 1 mbb per seat" is met by the plug-in at 2^24 deals or more, but
-  that is not a guarantee. An upper bound needs a different design (§10, question 3).
+* **The sampled evaluator's upper confidence bound** (added in the fix round) is conservative: each class and
+  decision adds its own z·SE. On the 10/10/10 fixture it is at most 2.0 mbb per seat at 2^26 deals and
+  0.52 mbb at 2^28 (§12). So V6's "gain_s ≤ 1 mbb per seat (95 % CI)" needs about 2^28 deals per check at
+  3 seats. The bound needs every seat to act at most once on each path, as in push/fold; deeper trees get
+  NaN (§10, question 3).
+* **V6 by seat count.** Exact for 2 and 3 seats, Monte Carlo for 4+ (§3: under true card removal no 2- or
+  3-way class table prices a 4+-seat game, whatever the live hands at a terminal).
+* **The 4+-seat paths** are tested against a brute-force simulation on a 5-seat spot and an exact pot check
+  on 5- and 6-seat terminals (§12). There is no exact 4+-seat reference to test against.
 * **Ties split fractionally.** The odd-chip rule is not modeled (at most one chip unit per tie; §2).
 * **Seats.** Exact solving is limited to 3 seats by the class tables (4-way tables are not planned,
   mc2t.md §4.2). The tree handling, the terminal model, `.pfref` and the sampled evaluator take any N. The
@@ -322,14 +350,14 @@ folds 43s after a BTN fold under true card removal and pushes it under the chart
 
 ## 10. Open questions for the user
 
-1. **Charts in the repo.** Commit the M1a charts as text/CSV under `docs/charts/pushfold/` (632 KB, as done),
+1. **Charts in the repo.** Commit the M1a charts as text/CSV under `docs/charts/pushfold/` (648 KB on disk, as done),
    or keep them out of the repo and regenerate them on demand?
 2. **Grid.** 5-25 bb in 1 bb steps, no ante, equal stacks. Do you also want ante charts (0.125 bb, or a BB
    ante) or unequal three-handed stacks for M1a?
-3. **Sampled NashConv for 4+ seats.** Is the reported pair enough: an unbiased lower estimate with standard
-   error, plus an upward-biased plug-in? The alternative is a certified upper bound, for example a
-   held-out-deal confidence bound on each class's best action value with a union bound over infosets. That
-   costs more deals and design work, and would belong to MC6 or MC12b.
+3. **Sampled NashConv for 4+ seats.** The fix round added a joint 95 % upper confidence bound (§12). It
+   reaches V6's 1 mbb per seat at about 2^28 deals on a 3-seat profile (55 s on 4 cores of the loaded Mac);
+   6 seats cost about 7 times as much per deal. Is that cost acceptable for V6 in MC6? Or should a tighter
+   bound (variance reduction, or a bound for trees where a seat acts twice) be planned for MC6 or MC12b?
 4. **preflop_scope.md §9.1 #10** leaves open whether `tools/pushfold_ref` may build the portfolio at e5e558b in
    a scratch clone. This package's instructions did so (§7). Should that be recorded as decided?
 
@@ -357,5 +385,79 @@ folds 43s after a BTN fold under true card removal and pushes it under the chart
 * **CTest:**
   * The three-handed checks need the cache tables (`GPUSOLVER_EQUITY_DIR`) and skip without them.
   * CI without the cache runs only the heads-up and sampled tests and the Python check. The sampled tests need
-    no tables.
+    no tables. Since the fix round they check the true game's action values cell by cell. They are the only
+    CI tests that tell the true game from the independent-classes model on the real deck. Each takes 2-7 s
+    on 4 threads.
   * `GPUSOLVER_PUSHFOLD_FULL_TESTS=1` enables the slow re-solve.
+
+## 12. Fix round (adversarial review of 198c2fa)
+
+The review found no blockers and no majors, and six minor findings and four nits. Each was first checked
+against the code; all ten were confirmed. All were fixed, except two sub-items of MINOR 3 (below).
+
+| Finding | Done |
+|---|---|
+| **MINOR 1**: the sampled CTests could not tell the true game from the independent-classes model (seat values differ by at most 7 mbb, about 4 SE at 2^20 deals), and CI never ran the real-table E2 path | Phase B now estimates every action value per (decision, class) with its standard error (§3). `pushfold_ref sampled` compares them with the file's `ev` rows cell by cell: z = (sampled − exact) / SE, gate mean z² ≤ 1.1. The CTests run at 2^24 deals. 8/5/3 + ante as is covers the side pot with a short, live, non-eligible BB. 10/10/10 is padded to 4 seats. A negative control must reject the independent-classes 8/5/3 + ante file (`--expect-mismatch`). |
+| **MINOR 2**: true game 23 bb at 1.38e-7, above the plan's 1e-7 reference gate; three-handed gates at 1e-6 | Re-solved on the box with a 30,000-iteration cap and the same stopping rule: 9.83e-8 after 12,500 iterations (266 s on 8 threads at nice 10, box load 13-21). Values move by at most 1e-6 bb, range % by at most 0.0006 pp. Only the 23 bb rows of the three `3max_true_game` chart files and of `compare_models.csv` change. The three-handed CTests (check and opt-in re-solve) and `check_pfref.py` now gate our references at 1e-7. `make_refs.sh` uses the 30,000 cap; every other run stops where it did. |
+| **MINOR 3**: no upper confidence bound for 4+ seats; 4+-seat paths untested; `--pad` refuses antes | A joint 95 % upper bound on each seat's gain (§3), checked against the exact gain in `sampled`. Two new unit tests. `pushfold_terminal_utility_multiway_matches_layered_pots`: every terminal of 5- and 6-seat spots (unequal and equal stacks, with and without ante), with random ranks with many ties, against a pot layering written independently of `build_pots`; this covers all 6 and 22 terminals with 4+ hands all-in and their side pots. `pushfold_sampled_multiway_matches_brute_force`: a 5-seat spot with unequal stacks, antes and a random profile that never folds or pushes for sure. Its sampled values must match a brute-force simulation (its own deals, sampled actions, the independent layering) within the standard errors, and must be zero-sum. A mutation (antes paid to the top layer instead of the main pot) makes both tests fail. **Not done:** padding ante spots, because an extra seat's ante changes the pot, so the padded game is not the original; and a seat-permutation test, because positions break the seats' symmetry in push/fold and the brute-force test covers the same paths. |
+| **MINOR 4**: §7 set the plan's equity shifts against range % differences, and filed the 3.66 pp under three-way pots | §7 now says these are different metrics and maps the 3.66 pp (A5o vs KQo with K7o dead) to the heads-up-after-a-fold rows. |
+| **MINOR 5**: the portfolio's three-way shares were not expanded as the portfolio expands them when a slot repeats a class | `portfolio_tables` now writes in the portfolio's order (`equities()`, constants.rs), the last write winning. Repeated classes get the quantized share of the lower position: mid == hi gives both q_mid, and lo == mid gives both q_low. The old expansion was not zero-sum at those slots either: it gave both repeated seats q1 or the remainder. The portfolio's game is zero-sum only to its quantization, so `check` allows 1e-7 bb for the sum of values on `--portfolio-tables` (1e-9 otherwise). The five `portfolio_3max_*` fixtures were re-imported: strategies unchanged, values within 3.5e-9 bb, NashConv within 1.9e-10. All five now pass `check --portfolio-tables` (sums of values −0.9e-9 to −4.9e-9). `compare_portfolio.csv` was regenerated: only the last printed digit of some values changes. The V5 compat maximum is still 0.0439 pp. |
+| **MINOR 6**: the 4+-seat reading of V6 was not stated | §3 and §9 state it: exact by seat count (2 and 3), Monte Carlo for 4+. |
+| NIT 1: chart README said `.` = never | "under 0.5 %", in the README and in `grid_text`'s comment. |
+| NIT 2: the drivers' comments named `examples/gs_dump.rs` | They name `gs_dump_headsup.rs` / `gs_dump_threeway.rs`, as `portfolio_run.sh` writes them. |
+| NIT 3: three CSV columns all named `at` | `at_range`, `at_p`, `at_p_gap` (`compare_refs.py`; both CSVs regenerated). |
+| NIT 4: "exceeded by two orders of magnitude" | "met with two orders of magnitude to spare" (§9). |
+
+Also fixed: the sha256 of `hu_summary.csv` in §5 was mistyped (0e71f82b3499d798…, unchanged file).
+
+**The action-value check** (Mac, 4 threads, 1,859 cells per three-handed file; phase B at 2^24 deals, seed 1):
+
+| File, as the reference | mean z² | max \|z\| | \|z\| > 4 | Verdict |
+|---|---:|---:|---:|---|
+| `3max_true_game_8_5_3_ante` | 1.034 | 3.89 | 0 | consistent |
+| `3max_true_game_10bb` | 1.036 | 3.75 | 0 | consistent |
+| `3max_true_game_10bb`, padded to 4 / 6 seats | 0.978 / 0.988 | 4.17 / 3.80 | 1 / 0 | consistent |
+| `hu_10bb`, padded to 6 seats (507 cells) | 0.933 | 3.47 | 0 | consistent |
+| `3max_independent_classes_10bb` | 1.285 | 5.19 | 2 | rejected |
+| `3max_independent_classes_8_5_3_ante` | 1.701 | 6.36 | 14 | rejected |
+| `3max_independent_classes_3_5_8_ante` | 1.980 | 7.61 | 31 | rejected |
+
+The excess of the wrong model (0.29-0.98) is what the review predicted from its 4e8-deal probe (0.3-1 at
+2^24). The deals are seeded, so the CTests are deterministic. The gate leaves 0.06 above the true game's
+1.036 and 0.19 below the weakest wrong-model file.
+
+**The sampled evaluator, re-measured** (Mac, 4 threads, load 15-17; the 10/10/10 true-game fixture; deals
+per phase; upper bounds in mbb per seat, SB / BB / BTN, then the folders):
+
+| Seats | Deals | Time | Upper bound per seat (mbb) | NashConv bound (mbb) |
+|---|---:|---:|---|---:|
+| 3 | 2^22 | 0.9 s | 33.5 / 32.6 / 19.2 | 85 |
+| 3 | 2^24 | 3.6 s | 8.3 / 7.1 / 4.6 | 20 |
+| 3 | 2^26 | 15.2 s | 2.0 / 1.4 / 0.94 | 4.4 |
+| 3 | 2^28 | 54.9 s | 0.52 / 0.42 / 0.14 | 1.07 |
+| 4 (CO folds) | 2^24 | 9.3 s | 9.2 / 7.7 / 5.2; CO 1,130 (true gain 1,060) | — |
+| 6 (UTG, HJ, CO fold) | 2^24 | 65.7 s | 9.8 / 9.7 / 6.4; folders 1,130-1,140 | — |
+| 6, heads-up 10 bb padded with 4 folders | 2^24 | 45.9 s | SB 9.0, BB 3.0 | — |
+
+The values, lower gain estimates and plug-ins are, as printed, those of the §6 table: the same seeds give the
+same per-seat results. The bound shrinks faster than 1/√deals, because a class whose best action is clearly
+ahead stops contributing once its other actions' mean + z·SE falls below zero. Each deal now also walks the
+tree once more for the action values. On this loaded Mac, 3 seats run at about 9 M deals per second
+counting both phases, and 6 seats at about 0.5 M.
+
+**Tests after the fix round:**
+
+* **Mac** (`build/mc5`, 4 threads): full ctest, 67 tests, 60 pass and 7 skip (the two schema validations,
+  the four opt-in gs_equity full-table tests and the opt-in three-handed re-solve). The run used the cache
+  tables, so `pushfold_ref_check_threeway` ran at the 1e-7 gate. `gs_pushfold_tests` has 10 cases and takes
+  about 6 s; the three sampled CTests take 1.7-4.0 s.
+* **Box** (CUDA build, -j8 at load 13-21): full ctest with `GPUSOLVER_PUSHFOLD_FULL_TESTS=1`, 67 tests, 61
+  pass and 6 skip (the schema validations and the gs_equity full-table tests); the three-handed re-solve passed
+  at the 1e-7 gate in 336 s. `gpusolver_cuda_tests` ran on its own on the idle GPU and passed (16 s).
+* **Reference checks:** `check_pfref.py` on all 25 fixtures passes with the tightened 1e-7 three-handed gate;
+  `check --portfolio-tables` passes on all five `portfolio_3max_*` files.
+
+**Where things are:** the re-solved 23 bb `.pfref` replaces the old one in `mc5/chart_pfrefs/` on the box and
+in the package's scratch directory on the Mac. The old one is kept next to it as `3max_true_game_23bb.old.pfref`
+(on the box in `mc5/fix23/`). The portfolio JSON outputs used for the re-imports are the original runs (same
+clone at e5e558b; the strategies did not change).

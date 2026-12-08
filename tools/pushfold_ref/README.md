@@ -19,6 +19,7 @@ pushfold_ref chart   --seats 2|3 --depths FROM:TO[:STEP] [--ante A] [--model M] 
                      --out-dir D [--name N] [--pfref-dir P]
 pushfold_ref check   F.pfref ... [tables] [--max-nash-conv X] [--resolve [solver] [--value-tol 1e-6] [--range-tol 0.05]]
 pushfold_ref sampled F.pfref [--pad K] [--select N] [--evaluate N] [--seed S] [--threads T] [--z 4]
+                     [--chi-tol 0.1] [--ucb-alpha 0.05] [--expect-mismatch]
 pushfold_ref import-portfolio J.json [tables] [--out F.pfref]
 pushfold_ref compare A.pfref B.pfref [--gap-tol X]
 ```
@@ -38,9 +39,14 @@ pushfold_ref compare A.pfref B.pfref [--gap-tol X]
   `--resolve` solves again and compares.
 * `sampled` runs the sampled N-seat evaluator on the stored profile, with `--pad K` extra seats in the earliest
   positions that always fold (the reduction test: with no antes the folders' cards are uniform dead cards, so the
-  original seats' values and gains are those of the stored exact true-game reference). For true-game files of
-  our solver it compares values within z standard errors and gains (a lower estimate) at most z standard errors
-  above the exact gain; exit 1 outside.
+  original seats' values and gains are those of the stored exact true-game reference). It prints per seat the
+  value, the gain's lower estimate, the plug-in and a joint (1 - ucb-alpha) upper confidence bound. For
+  true-game files of our solver it checks values within z standard errors, the lower gain estimate at most z
+  standard errors above the exact gain, the exact gain under the upper bound, and every action value per
+  (decision, class) against the file's `ev` rows: z = (sampled - exact) / SE per cell, mean z^2 at most
+  1 + chi-tol (cells without variance must match to the file's rounding); exit 1 otherwise.
+  `--expect-mismatch` takes any file with `ev` rows as the reference and exits 0 only if the action values
+  reject it (the negative control: an independent-classes file is not the true game).
 * `--only-if-env VAR` makes any command exit 77 unless VAR is set (opt-in CTests).
 
 ## .pfref
