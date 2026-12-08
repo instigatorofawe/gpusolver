@@ -15,7 +15,7 @@
 // in the grid ink, and with `show-weights` the weight number at the bottom right of each in-range cell ("1"
 // for a full class, the class's weight text otherwise). The grid is one hand-space view (169 classes, the app
 // core's model); a PLO hand space supplies another component.
-import { GridColors, DataColors, Accent, Size, Stroke, Space, Type } from "../tokens/tokens.slint";
+import { GridColors, DataColors, Accent, Status, Surface, Size, Stroke, Space, Type, Radius } from "../tokens/tokens.slint";
 
 export component RangeGrid inherits Rectangle {
     in property <[float]> weights;           // 169 class weights 0..1 (grid order), the class's mean weight
@@ -34,12 +34,15 @@ export component RangeGrid inherits Rectangle {
     in property <bool> show-weights: false;  // L4: the weight number in each in-range cell (the range editor)
     in property <string> caption;            // "412.0 combos (31.1%)" (accessible label of the grid)
     in-out property <int> focus-cell: -1;
+    in property <int> pinned-cell: -1;       // U6: pinned class (for combo tile editing)
+    in property <[int]> locked-cells;        // U6: classes with at least one locked combo
     in property <bool> show-focus: false;     // draw the focus ring without keyboard focus (gallery)
     out property <int> hovered-cell: -1;
     callback stroke-started(int /* class */, bool /* erase: ⌥ */, bool /* rectangle: ⇧ */);
     callback stroke-moved(int /* class */);
     callback key-painted(int /* class */, bool /* erase */);
     callback brush-preset-requested(int /* 0..4 */);
+    callback cell-pinned(int /* class */);   // U6: right-click or ⌘/Ctrl-click pins/unpins a class
 
     // The hand space's columns (13 ranks): hosts size their minimum from it instead of repeating the constant.
     out property <int> columns: 13;
@@ -107,6 +110,48 @@ export component RangeGrid inherits Rectangle {
         }
     }
 
+    // U6: locked classes (dashed warning perimeter + top-right padlock badge, matching StrategyGrid).
+    for l in locked-cells: Rectangle {
+        x: Math.mod(l, 13) * (cw + gap);
+        y: Math.floor(l / 13) * (ch + gap);
+        width: cw;
+        height: ch;
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 20;
+            viewbox-height: 20;
+            commands: "M 1 1 L 5 1 M 8 1 L 12 1 M 15 1 L 19 1 M 19 1 L 19 5 M 19 8 L 19 12 M 19 15 L 19 19 M 19 19 L 15 19 M 12 19 L 8 19 M 5 19 L 1 19 M 1 19 L 1 15 M 1 12 L 1 8 M 1 5 L 1 1";
+            stroke: Status.warning;
+            stroke-width: Stroke.thick;
+        }
+        if cw >= Space.lg && ch >= Space.lg: Rectangle {
+            x: parent.width - self.width - Stroke.thick;
+            y: Stroke.thick;
+            width: Math.min(Size.icon - Space.xs, cw * 0.34);
+            height: self.width;
+            border-radius: Radius.chip;
+            background: Surface.raised;
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: "M 5 7 L 5 5.5 C 5 3.6 6.3 2.5 8 2.5 C 9.7 2.5 11 3.6 11 5.5 L 11 7 M 3.5 7 L 12.5 7 L 12.5 13.5 L 3.5 13.5 Z";
+                stroke: Status.warning;
+                stroke-width: Stroke.thick;
+                fill: Status.warning;
+            }
+        }
+    }
+    if pinned-cell >= 0: Rectangle {
+        x: Math.mod(pinned-cell, 13) * (cw + gap);
+        y: Math.floor(pinned-cell / 13) * (ch + gap);
+        width: cw;
+        height: ch;
+        border-width: Stroke.thick;
+        border-color: GridColors.pinned;
+    }
     if focus-cell >= 0 && (fs.has-focus || show-focus): Rectangle {
         x: Math.mod(focus-cell, 13) * (cw + gap) + Stroke.thick;
         y: Math.floor(focus-cell / 13) * (ch + gap) + Stroke.thick;
@@ -175,12 +220,24 @@ export component RangeGrid inherits Rectangle {
                     root.hovered-cell = self.cell-at(self.mouse-x, self.mouse-y);
                     return;
                 }
+                if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) {
+                    let c = self.cell-at(self.mouse-x, self.mouse-y);
+                    if (root.editable && c >= 0) {
+                        root.hovered-cell = c;
+                        root.cell-pinned(c);
+                    }
+                    return;
+                }
                 if (e.button != PointerEventButton.left) { return; }
                 if (e.kind == PointerEventKind.down) {
                     fs.focus();
                     let c = self.cell-at(self.mouse-x, self.mouse-y);
                     root.hovered-cell = c;
                     if (!root.editable || c < 0) { return; }
+                    if (e.modifiers.control) {
+                        root.cell-pinned(c);
+                        return;
+                    }
                     root.focus-cell = c;
                     root.stroking = true;
                     root.stroke-erase = e.modifiers.alt;
