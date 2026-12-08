@@ -6,7 +6,9 @@ the user's decisions of 2026-12-07:
 
 - Q1: size grouping (All / Bucket / Simple) and the Grid Image export move to U15.
 - Q2: the backdoor flush rows are split in the app core (2 cards / 1 card); no engine change.
-- Q3 (final): the explorer's rows are not recounted per group (not faceted); see §2 (the wording is open, §6).
+- Q3 (final): follow Pio. Under a filter every group counts the hands that pass the whole filter (Pio's frame
+  `d_222`), not faceted per group; the user's decision was to follow Pio, and the earlier wording "other groups
+  keep full-range counts" misdescribed Pio (§2).
 
 The Browser's middle column now has the graph, the right column's first (and default) tab is the Range
 Explorer, and the suit rows filter the hands. gui.md §2.5 and §2.9 describe the result. Screenshots and logs
@@ -324,9 +326,7 @@ investigated further (backlog U7-b5). The fix round's results are in §7.3.
 
 ## 6. Open issues
 
-- Q3 wording vs evidence (§2): confirm the built behaviour with the user and fix the decision text. The review
-  agrees with the build (frame `d_222`, notes §1.3 #23 and #26, brief §6 option (b)). If the literal wording
-  was meant: in `range_explorer()`, count the rows of groups without a pick over the unfiltered range.
+- Q3: resolved. The user's decision was "follow Pio"; the build follows Pio's frame `d_222`.
 - The explorer's Copy uses the grid's seat. At a node where the grid shows the actor, that is the actor's
   filtered range.
 
