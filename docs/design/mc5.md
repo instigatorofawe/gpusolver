@@ -3,7 +3,7 @@
 Spec: docs/design/preflop_scope.md §8 row MC5 and milestone M1a, §6 V1 / V5 (and V6, which uses the sampled
 evaluator), §9.1 #2. True card removal is the reference. The independent-classes mode exists only to validate
 against chart conventions. Contract: mccfr.md §1, §3 (`pushfold_exact`). Branch `mc/mc5-exact-refs`, on
-`mc/mc2t-equity-tables`, which is not yet merged. Not in scope: the `isolver chart` command and the engine
+`mc/mc2t-equity-tables`; both merged together into main. Not in scope: the `isolver chart` command and the engine
 registration (MC6).
 
 ## 1. What was done
