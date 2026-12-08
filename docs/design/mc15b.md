@@ -141,7 +141,8 @@ best single-flop draw, 16 × 48 (turns sampled, every river), and 8 × 8 to 32 �
   other GPU process): on `ddca6c7` 58/58 pass, 2 skipped, `gpusolver_cuda_tests` included; on the final
   code (`4eb8482`, 2026-12-08 05:45, rebuilt from the synced sources) 78/78 pass, 10 skipped (the same
   opt-in tests plus the cached abstraction golden), `gpusolver_cuda_tests` included, and the full-width bits of
-  S1-S3 (CPU and hybrid) again identical to the baseline.
+  S1-S3 (CPU and hybrid) again identical to the baseline. After the fix round (§8): macOS 77/77, box 78/78
+  (same skips), bits again identical.
 
 ## 3. The GPU A/B on S1-S3
 
@@ -400,32 +401,82 @@ Cost per flop training and memory (box):
   script now gives 8,000 / K, which changes nothing at K ≤ 16 (every flop's device share fits either way).
   This is where sampling could pay on the GPU: a method that trains one flop per iteration could keep the
   drawn flop's whole share on the device (4.6 ms per flop training) instead of a sliver of every flop's;
-  but moving that share in and out per draw costs more than the training (§4.3).
+  measured with one flop resident at a time, moving its state in and out per draw costs far more than the
+  training (§4.3).
 
-### 4.3 Extrapolation to K = 1,755 (this lean tree, R2's ranges)
+### 4.3 One flop resident at a time: paged runs at K = 64 (fix round)
+
+Every run in §4.2 keeps all K flops' engines (state, tables, device shares) alive, so the sweep stops where
+full width still fits. `pcs_multiflop --paged` runs "flops sampled, full width below" with **one engine at a
+time**: per draw the drawn flop's engine is built, loaded with the flop's saved arena (`state_arena`,
+`set_iterations`), trained once, its arena saved back to host memory (`arena()`: the CUDA hybrid copies its
+shards back) and destroyed. This is the honest form of "only the drawn flop resident": the device holds one
+flop's whole default share (89.6% of its river boards, 0.38 GiB) whatever K is, and every other flop exists
+only as its 362 MiB arena copy in host memory. On the Mac (K = 3, 40 iterations, CPU and Metal) the paged run
+equals the resident run bit for bit; on the box the CPU paged run at K = 64 printed the same exploitability as
+the resident one at every check. Box, 16 threads, seed 1, the same draws as §4.2's `pcsf` / `gpcsf`, training
+time 25 K + 10 = 1,610 s, 2026-12-08 06:21-07:21 (no other GPU process; load 1-4 at the starts):
+
+| K = 64 | 1% pot | 0.5% pot | 0.1% pot | ms per draw | of which build / load / train / save / free | Peak RSS |
+|---|---|---|---|---:|---|---:|
+| CPU, all flops resident (`pcsf`, §4.2) | 82.1 s | 127 s | 246 s | 19.9 | – | 25.9 GB |
+| **CPU, paged** | 537 s (6.5×) | 832 s (6.5×) | 1,620 s (6.6×) | 131 | 25 / 59 / 20 / 21 / 6 | 24.8 GB |
+| GPU, all flops resident (`gpcsf`, 22% of each flop's boards on the device) | 68.4 s | 106 s | 205 s | 16.6 | – | 26.6 GB |
+| GPU full width (`gfw`, the same 22%) | 50.7 s | 97.4 s | 235 s | 16.5 per flop | – | – |
+| **GPU, paged** (89.6% of the drawn flop's boards on the device) | 897 s (13×) | 1,401 s (13×) | – (0.20% at 1,753 s) | 222 | 58 / 80 / 27 / 46 / 12 | 25.0 GB |
+
+(Multiples against the resident run of the same backend; 1% and 0.5% are reached at the same draws, 4,039 and
+6,311, as resident. The GPU paged run's exploitability differs from `gpcsf`'s in the last digits: the device
+split differs.)
+
+* **The training itself is as fast as resident** (CPU 19.7 ms per draw paged against 19.9 resident). On the
+  GPU, "train" includes sending the 0.38 GiB of shards to the device (the engine's `sync_shards_to_device`,
+  before the traversal): 26.8 ms against 4.6 ms of compute with the whole share resident (§4.2, K ≤ 16), so
+  the copy forward takes about 22 ms (about 18 GB/s); "save" includes the copy back
+  (`sync_shards_to_host`) and a 362 MiB host copy (21 ms on the CPU run), so the copy back takes about 25 ms
+  (about 16 GB/s). That is about 47 ms of transfers per draw, **10× the compute**, before any host-side cost.
+  The review's estimate (50 ms or more, 10-12×, from the engine's measured 14 GB/s sync) holds; the
+  25-50 GB/s this section assumed before the fix round was too optimistic.
+* **Building and loading cost more still** (the engine's tables, the device allocation, and the first touch of
+  a fresh 362 MiB arena: 58 + 80 ms on the GPU, 25 + 59 ms on the CPU). A purpose-built pager (engines kept,
+  pinned buffers, only the state moved) would remove most of that, but not the transfers: even at the
+  PCIe 5.0 link's nominal 64 GB/s each way (not measured; about 12 ms for 0.38 GiB in and out) a paged draw
+  would cost about 17 ms, no better than the 16.6 ms of training every flop with 22% of its boards on the
+  device (`gpcsf` and `gfw` at K = 64).
+* **Host memory does not shrink.** The paged runs hold every flop's arena on the host (22.7 GiB at K = 64;
+  peak RSS 24.8-25.0 GB against 25.9-26.6 GB resident). Past the host memory (about K = 110 on this 46 GB box,
+  for full width and paged alike) the arenas would have to live on disk: 0.36 GiB written per draw, several
+  TB per run, which this package did not do to the box's SSD. A K where *only* sampling fits therefore does
+  not exist on this machine for host memory; on the device it starts at about K = 20-30 (the default share of
+  every flop), and there the measured cost of paging per draw is 13× the resident runs.
+
+So with one flop per draw, paging the flop's state costs 6.5× (CPU, host RAM) to 13× (GPU, PCIe) the
+training it buys. It could pay only if a drawn flop were trained many times per visit, which in this game,
+where the flops are independent, is simply solving the flops one after another.
+
+### 4.3.1 Extrapolation to K = 1,755 (this lean tree, R2's ranges)
 
 From the measured per-flop costs and the iterations per flop, both nearly constant from K = 4 to 64:
 
 | Method | Cost per iteration | Iterations to 1% / 0.1% pot | Time to 1% / 0.1% | Resident state |
 |---|---|---|---|---|
-| full width, CPU | 1,755 × 20 ms = 35 s | 47 / 178 | 27 min / 1.7 h | 647 GiB (all flops) |
-| full width, GPU | 1,755 × 4.6 ms = 8.1 s if every flop's share were resident (650 GB of device memory); with 12 GB about 1,755 × 19 ms = 33 s (≈ 2% of the boards on the device) | 47 / 178 | 26 min / 1.6 h | 825 GB host (0.47 GB per flop) |
-| flops sampled, full width below, CPU | 20 ms | 1.1e5 / 3.4e5 (63 / 193 per flop) | 37 min / 1.9 h | one flop (377 MiB) + the drawn flop's I/O |
-| flops sampled, full width below, GPU | 4.6 ms with the drawn flop resident, plus 15-30 ms to page its share in and out per draw | 1.1e5 / 3.4e5 | 8.5 min / 26 min without paging, 4-7× that with paging per draw | one flop on the device |
+| full width, CPU | 1,755 × 20 ms = 35 s | 47 / 178 | 27 min / 1.7 h | 647 GiB = 0.63 TiB (all flops) |
+| full width, GPU | 1,755 × 4.6 ms = 8.1 s if every flop's share were resident (0.65 TiB of device memory); with 12 GB about 1,755 × 19 ms = 33 s (≈ 2% of the boards on the device) | 47 / 178 | 26 min / 1.6 h | 0.75 TiB host (0.44 GiB per flop) |
+| flops sampled, full width below, CPU | 20 ms resident; 131 ms paged from host memory (measured, §4.3) | 1.1e5 / 3.4e5 (63 / 193 per flop) | 37 min / 1.9 h resident; 4 h / 12 h paged | all flops in host memory, one engine |
+| flops sampled, full width below, GPU | 4.6 ms with the drawn flop resident; 222 ms paged (measured), at least about 17 ms with an ideal pager | 1.1e5 / 3.4e5 | 8.5 min / 26 min if no paging were needed; 6.8 h / 21 h paged as measured | one flop on the device, all in host memory |
 | PCS 16 × 16, GPU | 1.1 ms | 1.3e6 (735 per flop) / – | 24 min / – | one flop |
 
 The compute is the same order for every vector method (full width and flops-sampled are the same work in a
-different order). What only the sampled methods can do is run with one flop resident: 647 GiB of state still
-has to live somewhere (host RAM of a large server, or disk), and a drawn flop's 0.37 GB device share has to be
-moved in and out per draw. At 25-50 GB/s over PCIe that is 15-30 ms per draw against 4.6 ms of compute, so
-paging per iteration would make the GPU 4-7× slower; it pays only if a drawn flop is trained several times
-per visit (here, where the flops are independent, that is simply solving them one after another).
+different order). The only thing the sampled methods could add is running with one flop resident, and §4.3
+measured that this costs more than the training per draw. 647 GiB of state still has to live somewhere (host
+RAM of a large server, or disk).
 
 The honest reading: **in a game where nothing is decided above the flops, the flops are independent
 subgames**, and the best method is full width on one flop at a time (the GPU hybrid where it fits); sampling
-the flops buys nothing over that. The many-flop question becomes real only when a tree above the flops
-couples them (the preflop of the blueprint, MC10), and there the storage problem is solved by the abstraction,
-not by sampling (§4.4).
+the flops buys nothing over that, and this game cannot show anything else. The many-flop question becomes
+real only when a tree above the flops couples them (the preflop of the blueprint, MC10), and there the
+storage problem is solved by the abstraction, not by sampling (§4.4); which training order is best there is
+MC11b's to measure.
 
 ### 4.4 Storage for all flops without card abstraction, and with buckets
 
@@ -459,8 +510,9 @@ RTX 5070; one sweep-equivalent (each flop drawn about as often as full width wou
 iterations per flop to 0.5% / 0.1% on S3) is then 1,755 × 114 × 0.11-0.14 s ≈ 6-8 hours to 0.5%, about 2-2.5
 days to 0.1%, if the bucketed game converged as the lossless one does (unmeasured: MC11b). Full width over the
 buckets would need the same compute (1,755 flop trainings per iteration, about 3.2-4 minutes per iteration);
-sampling the flops spreads it over many small iterations, which is what an ES-trained preflop above needs
-(fresh flop strategies every few seconds instead of every few minutes).
+sampling the flops would spread it over many small iterations, which may be what an ES-trained preflop above
+needs (fresh flop strategies every few seconds instead of every few minutes). That is the hypothesis, not a
+result of this package: the lossless game here has nothing above the flops, so it cannot tell (§4.2).
 
 ## 5. Conclusion and recommendation
 
@@ -475,14 +527,20 @@ of GPU PCS (S3: 0.5% / 0.1% pot in 3.76 / 27.9 s against 6.78 / 32.3 s for the b
 exactly as CPU full width stays ahead of CPU PCS; mc15a.md's criterion 2 is not met on either backend. PCS on
 any backend stays 18-3,000× ahead of ES (criterion 1).
 
-**Many flops do not change it either, in time.** In the K-flop game every vector method's time to a target
-grows linearly in K with a K-independent ratio, from K = 1 to K = 64: full width first, "flops sampled, full
-width below" level with it (it is the same work in another order), turn × river draws below the flop 1.0-2.8×
-behind, ES out of reach (14-43% pot). There is no crossover in compute. The crossover is in memory: full width
-over K flops needs all K flops resident (about K = 110 on the box's 46 GB, about 20-30 on the 12 GB GPU at
-this lean tree's size; at K = 64 the GPU's gain fell from 4.2× to 1.2×), while a method that trains one flop per iteration needs one flop resident. At K = 1,755
-without abstraction the state is 0.7-270 TB depending on tree and ranges (§4.4): nothing holds it, sampled
-or not, and paging a flop per draw costs more than training it.
+**The many-flop game cannot change it, by construction, and paging does not rescue sampling.** In the K-flop
+game nothing is decided above the flops, so it is K independent subgames and every method's time is a sum of
+per-flop solves: "no crossover in compute" holds by construction there, and "flops sampled, full width below"
+is each flop's own full-width solve in a weighted random order. The sweep confirms the per-flop picture from
+K = 1 to K = 64 (time linear in K, the same ranking: full width first, flops sampled 0.87-1.77× of it,
+turn × river draws below the flop 1.0-2.8× behind on the CPU, ES out of reach at 14-43% pot), and it cannot
+show a crossover that would come from coupling. Memory is where K bites: full width over K flops needs all K
+flops resident (about K = 110 on the box's 46 GB host, about 20-30 for the default device share of every flop
+on the 12 GB GPU; at K = 64 the GPU's gain fell from 4.2× to 1.2×). Keeping only the drawn flop resident and
+paging it per draw, measured at K = 64 (§4.3), costs 6.5× (CPU, from host memory) to 13× (GPU, over PCIe) the
+resident runs: the GPU's transfers alone are 10× the training per draw, so even an ideal pager would only tie
+with training every flop on 22% of the device. Host memory does not shrink by paging (every flop's state still
+lives somewhere), and at K = 1,755 without abstraction that is 0.63-270 TiB depending on tree and ranges
+(§4.4): nothing holds it, sampled or not.
 
 **Recommendation for the HU postflop trainer.**
 
@@ -493,32 +551,40 @@ or not, and paging a flop per draw costs more than training it.
    one after another at full width on the GPU; sampling across flops buys nothing when nothing above the
    flops couples them.
 3. **The HU postflop of the blueprint (MC10)**, where the preflop couples all flops: the state must be
-   bucketed (node × bucket, MC9), which removes the storage problem; train it with a vector trainer over the
-   buckets (MC11b's bucket-tied mode) that **samples the flops and runs full width below them**, on the GPU
-   (estimate §4.4: about 0.11-0.14 s per drawn flop on an RTX 5070 with full ranges and S3's tree, 6-8 hours
-   per sweep-equivalent to 0.5% pot if the bucketed game converges like the lossless one). It is the measured
-   best sampling scheme at every K (turn × river draws below the flop were 1.0-2.8× slower), it equals full
-   width's compute, and it gives an ES-trained preflop above fresh flop strategies at the rate of one flop
-   per iteration rather than one sweep over all flops. **Not ES** for the HU postflop (two to three orders of
-   magnitude behind on every lossless measurement), ES for preflop and multiway as planned.
+   bucketed (node × bucket, MC9), which removes the storage problem (the whole state fits the GPU, so no
+   paging); train it with a vector trainer over the buckets (MC11b's bucket-tied mode) on the GPU. **Not ES**
+   for the HU postflop (two to three orders of magnitude behind on every lossless measurement), ES for
+   preflop and multiway as planned. Whether that trainer should **sample the flops and run full width below
+   them** (one flop per iteration) or sweep all flops per iteration is **a hypothesis for MC11b to measure on
+   the coupled game**, as MC15a stated it: it equals full width's compute (estimate §4.4: about 0.11-0.14 s per
+   drawn flop on an RTX 5070 with full ranges and S3's tree, 6-8 hours per sweep-equivalent to 0.5% pot if
+   the bucketed game converges like the lossless one) and would give an ES-trained preflop above fresh flop
+   strategies one flop at a time rather than one sweep at a time, but this package measured it only where the
+   flops are independent, where it is the same work in another order. Larger draws beat smaller ones below the
+   flop at every K here (turn × river draws were 1.0-2.8× slower than full width below), which carries over to
+   a coupled game only as MC15a's single-flop trend does.
 4. **MC15 (the GPU PCS kernel) is done as far as the lossless engine goes**; what remains for the blueprint
    is the bucketed gather/scatter on the device and the flop-level draw in the MC10/MC11b trainer, which this
    package proposes to move into MC11b (§6 question 1; CUDA first, Metal after: Metal gains little on Apple
    silicon, §3.2).
 
-What remains unmeasured: the bucketed game's convergence (MC11b), the coupling to an ES preflop (mc15a.md
-§7 question 1), and PCS with several flops per iteration (`--flop-cards` > 1, available in the harness, not
-swept: with independent flops it is the same work as one flop per iteration).
+What remains unmeasured: any coupled many-flop game (a decision above the flops), so which training order
+suits the blueprint (MC11b); the bucketed game's convergence (MC11b); the coupling to an ES preflop (mc15a.md
+§7 question 1); paging past host memory (to disk; not run, §4.3); and PCS with several flops per iteration
+(`--flop-cards` > 1, available in the harness, not swept: with independent flops it is the same work as one
+flop per iteration).
 
 ## 6. Open questions for the user
 
 1. **Accept the recommendation (§5)?** GPU full width for single-flop solving; for the blueprint's HU
-   postflop a vector trainer over MC9's buckets that samples the flops and runs full width below them, on
-   the GPU, below the ES preflop. It folds MC15's remaining work (device gather/scatter for buckets, the
-   flop-level draw) into MC11b / MC10 instead of keeping MC15 as a separate option.
+   postflop a vector trainer over MC9's buckets on the GPU, below the ES preflop, with "flops sampled, full
+   width below" against a sweep over all flops as a measurement for MC11b (not decided here). It folds MC15's
+   remaining work (device gather/scatter for buckets, the flop-level draw) into MC11b / MC10 instead of
+   keeping MC15 as a separate option.
 2. **Large-memory alternative.** Lossless all-flop training is out of reach on any machine considered
-   (0.7 TB for the leanest tree measured, 13 TB for S3's tree with full ranges). Is a lossless many-flop
-   trainer (flop library on disk, flops paged per block of iterations) of interest at all, or is the bucketed
+   (0.63 TiB for the leanest tree measured, 13 TiB for S3's tree with full ranges), and paging a flop per draw
+   costs 6.5-13× the training (§4.3). Is a lossless many-flop trainer (flop library on disk, flops paged per
+   block of iterations) of interest at all, or is the bucketed
    blueprint plus exact per-flop re-solving (MC11) the intended split? This package assumes the latter.
 3. **Metal.** The Metal hybrid takes 35% of the boards by default, gains at most 1.4× on S3 (0.9× to 0.5% pot)
    and loses 4-6× on S2;
@@ -531,8 +597,9 @@ swept: with independent flops it is the same work as one flop per iteration).
 ## 7. Merge notes
 
 * Base: `mc/pcs-es-ab` (MC15a), merged in up to `3df21fe` (MC15a's fix round and its merge of main at
-  `7d8d915`; merge commit `5bf4ef5`); MC15b must merge after MC15a. `git merge-tree` of this branch with main
-  at `287d23f` is clean.
+  `7d8d915`; merge commit `5bf4ef5`); MC15b must merge after MC15a, which main now holds (`287d23f`, merge of
+  `mc/pcs-es-ab`; no later MC15a commits). `git merge-tree` of this branch with main at `287d23f` is clean
+  after the fix round too.
 * Files changed against MC15a: `include/gpusolver/solver_hybrid.hpp` (`HybridSolverOptions::sampling`,
   `advance_iterations`), `include/gpusolver/solver_cpu.hpp` (`advance_iterations`), `src/core/{cpu_engine.hpp,
   solver_cpu.cpp}` (the PCS plan shared with the hybrid: draw, per-board factors, the device boards'
@@ -541,11 +608,53 @@ swept: with independent flops it is the same work as one flop per iteration).
   `src/metal/{shaders/river_solve.metal,metal_device.*}`; new `bench/pcs_multiflop.cpp`, `tests/
   test_hybrid_pcs.cpp`, `tools/mc15b/`; tests added to `tests/hybrid_suite.hpp`, `tests/test_solver_hybrid.mm`,
   `tests/cuda/test_cuda_hybrid.cpp`; `bench/CMakeLists.txt` (the multi-flop target and smoke tests),
-  `tests/CMakeLists.txt` (one line).
+  `tests/CMakeLists.txt` (one line). The fix round touched `src/core/solver_cpu.cpp` (the rewind, the
+  settling on the pool), `src/cuda/cuda_device.hpp` (a comment), `bench/pcs_multiflop.cpp` (`--paged`),
+  `tools/mc15b/run_multiflop.sh` (`--paged`), the three PCS test files and the documents.
 * Overlaps with unmerged branches: `mc/mc6-backend` touches `tests/CMakeLists.txt` and
   `docs/design/preflop_scope.md`, `mc/mc7-preflop-browser` `docs/design/preflop_scope.md` (different
-  sections: expect at most adjacent-line conflicts in §8). M1a (`mc/mc5-exact-refs`) and MC0b: no shared
+  sections: expect at most adjacent-line conflicts in §8). Checked after the fix round: `git merge-tree` with
+  `mc/mc6-backend` (`a997261`) conflicts in `docs/design/preflop_scope.md` only (`tests/CMakeLists.txt`
+  auto-merges); with `mc/mc7-preflop-browser` (`2373621`) and `mc/mc5-exact-refs` (`d577616`) it is clean. M1a (`mc/mc5-exact-refs`) and MC0b: no shared
   files. Any branch that changes the hybrid's river kernels or `RiverParams` (none open now) would conflict
   with the `active` list.
 * The device kernels gain one branch on `RiverParams::active` (null at full width); the CUDA and Metal
   parameter structs grew by the list pointer / buffer slot.
+
+## 8. Review fix round (2026-12-08)
+
+The adversarial review of `a81b017` found no blocker, two major findings about the many-flop claims, two
+minor ones (one a real bug) and seven nits. Each was checked against the code first.
+
+| # | Finding | Done |
+|---|---|---|
+| 1 (major) | The many-flop conclusions overreach: with nothing decided above the flops, "no crossover in compute" holds by construction and "flops sampled, full width below" is each flop's own full-width solve in a weighted random order; recommending it for the coupled blueprint rests on no coupled measurement | Accepted. §4.2 now says what the game can and cannot show; §4.3, §5 item 3, §6 and preflop_scope.md §3.9, §7, §8, §9.1 #13 (and mc15a.md's pointer) keep "flops sampled, full width below" as the hypothesis for MC11b to measure on the coupled game, as MC15a had it |
+| 2 (major) | No K where only sampling fits; paging argued at an assumed 25-50 GB/s, too optimistic | Measured. `pcs_multiflop --paged` trains "flops sampled, full width below" with one engine at a time (built per draw, loaded from a host copy of the flop's arena, trained, saved back, destroyed; bit for bit the resident run, checked on the Mac on CPU and Metal); K = 64 on the box's CPU and CUDA hybrid (§4.3). Paging per draw costs 131 ms on the CPU and 222 ms on the GPU against 20 / 4.6 ms of training: 6.5× / 13× the resident runs to 1% and 0.5% pot; on the GPU the shard transfers alone (about 47 ms, 16-18 GB/s) are 10× the training, as the review estimated. §4.3, §5 and §6 corrected. A run past the host memory (K ≥ 128: 45 GiB of arena copies on a 46 GB machine) would need disk paging, 0.36 GiB written per draw (several TB per run on the box's SSD): not done; the per-draw costs measured at K = 64 do not depend on K |
+| 3 (minor, bug) | `set_iterations` on a sampled hybrid set both stamps of every board: the settling discounted CPU boards in its device-board pass and device boards twice on zero-copy devices | Fixed (`pcs_rewind`: device boards on `board_stamp`, their instance stamps 0; CPU boards the reverse). Test `pcs_set_iterations_one` (host devices, Metal, CUDA): iterate 1, `set_iterations(1)`, iterate 40 equals iterate 41 bit for bit; it fails without the fix |
+| 4 (minor) | The settling is slow: whole-shard round trip, one thread | The multiply runs on the CPU pool. Measured on S3 (CUDA): the settling is 0.63-0.68 s, of which the copy back is 0.48-0.50 s, the multiply 3-24 ms and the copy forward 0.14 s, so the pool saved only 0.02-0.18 s. The rest needs the multiply on the device (a CUDA kernel over the owed rows, and the resident test device's equivalent) or row syncs in both directions (only the host direction exists): not done in this round, as it is a new device entry point for 7-10% of a GPU PCS solve's time to 0.5% pot and changes no conclusion; a follow-up if GPU PCS is ever used beyond benchmarks |
+| 5 (nit) | "Only the drawn turns' reach rows cross the bus" overstates: CUDA copies the part's turn span | Reworded (§1.1, `cuda_device.hpp`) |
+| 6 (nit) | Inconsistent ratio ranges for flops sampled vs full width | One range from the table: 0.87-1.77× (CPU 0.95-1.43×, GPU 0.87-1.77×) |
+| 7 (nit) | Full width's lead at 0.1% on S3 understated | §3.1: 1.16× on the check grid, 1.4× interpolated, 1.7× counting full width's 0.1005% at 17.9 s |
+| 8 (nit) | Mixed units for the all-flop state | TiB throughout (647 GiB = 0.63 TiB) |
+| 9 (nit) | §3 did not say construction is excluded | Stated, with `build_s` |
+| 10 (nit) | The real-GPU equivalence test is loose (2% pot) and checks catch-up only through iteration 3 | Added `pcs_catch_up_matches_cpu` (host devices, Metal, CUDA): device boards redrawn after two or more missed iterations, rows within 1e-4 of the CPU's right after the redraw, from equal arrays (§2). The 2% bound of the existing test stays: it measures accumulated regret-matching divergence, which this new test sidesteps |
+| 11 (nit) | Isomorphism off for every method in the multi-flop harness | Stated in §4.1 (7 monotone and 42 two-tone flops of the first 64; an estimated 1.3× or more full-width work saved; not re-run, full width leads anyway) |
+
+**Re-measured.** The code changes alter no iterate (the settling's multiply is elementwise; the stamp fix only
+affects a resumed solve): S3 GPU PCS re-run on the final code (2026-12-08 06:14-06:18, seed 1) gives the same
+printed exploitability at every check as the first runs, 0.01-0.6 s sooner to the targets (§3.1). Full width
+is unchanged bit for bit (S1-S3, CPU and hybrid, box, `solve --bits` against the `4b53459` baseline after the fix round's last code commit `4d13d9d`, 2026-12-08 07:26). Tests: macOS 77/77 pass, 9 skipped (as before; `354b1d3`, the same code for the Mac), `gpusolver_tests pcs` 24/24 on Metal; box 78/78 pass, 10 skipped, `gpusolver_cuda_tests` included (`4d13d9d`, after checking `nvidia-smi`: no other GPU process).
+
+**Combined conclusion after the fix round.**
+
+1. GPU PCS is correct and the same algorithm as CPU PCS: bitwise on the host devices, within 1e-4 per row of
+   the CPU after catch-ups on Metal and CUDA, and a resumed sampled hybrid now continues bitwise.
+2. Single-flop exact solving: full width wins on both backends (S3 GPU: 0.5% pot 1.8-1.9×, 0.1% 1.2-1.7×
+   sooner than the best GPU PCS); mc15a.md criterion 2 is not met. PCS stays an engine option for benchmarks.
+   PCS beats ES by orders of magnitude wherever both were measured.
+3. Many independent flops: the measured game cannot show a compute crossover (independent subgames, by
+   construction), and keeping one flop resident costs 6.5-13× the resident runs per draw (measured), so
+   for a flop library the answer is full width one flop at a time.
+4. The blueprint's HU postflop: bucketed state (fits the GPU, no paging) and a vector trainer on the GPU; not
+   ES. Whether it samples the flops with full width below is MC11b's measurement on the coupled game, a
+   hypothesis here as in MC15a.

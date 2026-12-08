@@ -21,8 +21,8 @@
 //   fw    every iteration trains every flop once, full width (DCFR, the engine as it ships)
 //   pcs   every iteration draws --flop-cards flops (in proportion to their weights, without replacement) and
 //         trains each once with public chance sampling (--turn-cards x --river-cards; 0 = all: both 0 is
-//         "flops sampled, full width below", each flop's engine full width). --flop-time local (default): each
-//         flop's DCFR counts its own iterations (full width within a flop is then that flop's full-width
+//         "flops sampled, full width below", each flop's engine full width). --flop-time local (default):
+//         each flop's DCFR counts its own iterations (full width within a flop is then that flop's full-width
 //         solve); global: every flop runs on the game's iteration counter (advance_iterations), a flop
 //         not drawn gets the missed discounts folded in when it is next drawn (mc15a.md §1.1)
 //   es    external-sampling MCCFR (MC4, Hogwild) on MultiFlopGame (the flop drawn by its weight, then
@@ -31,11 +31,11 @@
 //   --paged  (pcs with every outcome below the flop, local flop time: "flops sampled, full width below")
 //         keeps no engine instance between draws: each drawn flop's engine is built, loaded with that flop's
 //         saved training state (state_arena + set_iterations: the solve continues bit for bit), trained once,
-//         its state saved back (arena(): a resident device copies its shards back), and destroyed. So one flop
-//         is resident at a time (on the hybrid: its whole default device share), the other K - 1 flops' state
-//         sits in host memory (one arena copy each). The training time includes building, loading, saving and
-//         destroying; RESULT reports each part (paged_*_s). Checks build each flop trained since the last
-//         check, load it and take its best response (outside the training time).
+//         its state saved back (arena(): a resident device copies its shards back), and destroyed. So one
+//         flop is resident at a time (on the hybrid: its whole default device share), the other K - 1 flops'
+//         state sits in host memory (one arena copy each). The training time includes building, loading,
+//         saving and destroying; RESULT reports each part (paged_*_s). Checks build each flop trained since
+//         the last check, load it and take its best response (outside the training time).
 // Common: --backend cpu|hybrid (fw / pcs: CpuSolver or the build's HybridSolver per flop; --gpu-fraction,
 // --gpu-budget MIB per flop), --threads N, --seconds S (training time; best responses excluded), --max-iters,
 // --check-factor F (checks at iteration counts F apart; default 1.25), --label, --dcfr A,B,G,R, --dry (build,
@@ -294,7 +294,9 @@ int main(int argc, char** argv) {
   if (a.method == "pcs" && a.flop_time == "global" && a.turn_cards == 0 && a.river_cards == 0)
     usage("--flop-time global needs a sampled level below the flop (--turn-cards or --river-cards)");
   if (a.paged && (a.method != "pcs" || a.turn_cards != 0 || a.river_cards != 0 || a.flop_time != "local"))
-    usage("--paged: --method pcs with every outcome below the flop (no --turn-cards / --river-cards), local time");
+    usage(
+        "--paged: --method pcs with every outcome below the flop (no --turn-cards / --river-cards), local "
+        "time");
   if (!(a.check_factor > 1)) usage("--check-factor must be > 1");
   if (a.epoch == 0) a.epoch = a.round;
   if (a.ranges.empty()) a.ranges = std::string(GPUSOLVER_SOURCE_DIR) + "/tests/data/pfs_ref/S3.pfsref";
@@ -401,7 +403,8 @@ int main(int argc, char** argv) {
 
     std::printf("csv,label,method,spot,threads,seed,iter,flop_iters,train_s,expl_pct,expl_mbb\n");
     double train = 0, br_time = 0, last_pct = 0;
-    double pg_build = 0, pg_load = 0, pg_iter = 0, pg_save = 0, pg_free = 0;  // --paged: the parts of training
+    double pg_build = 0, pg_load = 0, pg_iter = 0, pg_save = 0,
+           pg_free = 0;  // --paged: the parts of training
     uint64_t iters = 0, flop_iters = 0;
     int threads_eff = solvers.empty() ? 0 : solvers[0]->num_threads();
     if (a.paged) threads_eff = a.threads > 0 ? a.threads : default_thread_count();
@@ -429,7 +432,8 @@ int main(int argc, char** argv) {
         Arena* ar = nullptr;
         if (auto* c = dynamic_cast<CpuSolver*>(s)) ar = &c->state_arena();
 #if GPUSOLVER_HAS_GPU_DEVICE
-        if (auto* h = dynamic_cast<HybridSolver*>(s)) ar = &h->state_arena();  // sent before the next traversal
+        if (auto* h = dynamic_cast<HybridSolver*>(s))
+          ar = &h->state_arena();  // sent before the next traversal
 #endif
         if (!ar || ar->size() != arena_size[size_t(f)]) throw std::logic_error("--paged: arena size changed");
         std::memcpy(ar->data(), saved[size_t(f)].get(), arena_size[size_t(f)]);
@@ -616,13 +620,15 @@ int main(int argc, char** argv) {
         "RESULT spot=%s method=%s backend=%s label=%s flops=%d threads=%d seed=%llu flop_cards=%d "
         "turn_cards=%d "
         "river_cards=%d flop_time=%s iters=%llu flop_iters=%llu train_s=%.3f br_s=%.3f build_s=%.3f "
-        "final_pct=%.6g final_mbb=%.6g train_bytes=%zu gpu_bytes=%zu gpu_share=%.4f peak_rss_bytes=%llu paged=%d "
+        "final_pct=%.6g final_mbb=%.6g train_bytes=%zu gpu_bytes=%zu gpu_share=%.4f peak_rss_bytes=%llu "
+        "paged=%d "
         "paged_build_s=%.3f paged_load_s=%.3f paged_iterate_s=%.3f paged_save_s=%.3f paged_free_s=%.3f\n",
         spot.c_str(), a.method.c_str(), a.backend.c_str(), a.label.c_str(), K, threads_eff,
         (unsigned long long)a.seed, a.flop_cards, a.turn_cards, a.river_cards, a.flop_time.c_str(),
         (unsigned long long)iters, (unsigned long long)flop_iters, train, br_time, build_s, last_pct,
         10.0 * last_pct * pot / a.bb, train_bytes, gpu_bytes, gpu_share,
-        (unsigned long long)platform::peak_rss_bytes(), int(a.paged), pg_build, pg_load, pg_iter, pg_save, pg_free);
+        (unsigned long long)platform::peak_rss_bytes(), int(a.paged), pg_build, pg_load, pg_iter, pg_save,
+        pg_free);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "pcs_multiflop: %s\n", e.what());
     return 1;

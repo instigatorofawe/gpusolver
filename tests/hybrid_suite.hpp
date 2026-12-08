@@ -1355,9 +1355,9 @@ void pcs_set_iterations_one(Make make = {}) {
   // set_iterations(1) after one iteration only marks every instance as trained in iteration 0 (the rows it
   // did not draw are still zero), so iterating on from there is the solve that never stopped, bit for bit,
   // through iteration 1's settling (alpha(1) = 0). The rewind keeps each instance on exactly one stamp: a
-  // device board's on its board stamp, a CPU board's on its instance stamps (MC15b review: the CPU boards were
-  // discounted by the device boards' pass, the device boards twice on a zero-copy device). Partial and full
-  // offload.
+  // device board's on its board stamp, a CPU board's on its instance stamps (MC15b review: the CPU boards
+  // were discounted by the device boards' pass, the device boards twice on a zero-copy device). Partial and
+  // full offload.
   const auto board = cards("QsJh2h");
   const ActionTree tree(brute_flop_config());
   auto hands = [&] { return hands_for(kBruteFlopOop, kBruteFlopIp, board); };
@@ -1369,7 +1369,8 @@ void pcs_set_iterations_one(Make make = {}) {
     a->iterate(40);
     b->iterate(41);
     const double ea = a->exploitability(), eb = b->exploitability();
-    const bool same = std::memcmp(&ea, &eb, sizeof ea) == 0 && same_strategy_arrays(*a, a->arena(), b->arena());
+    const bool same =
+        std::memcmp(&ea, &eb, sizeof ea) == 0 && same_strategy_arrays(*a, a->arena(), b->arena());
     std::printf("    4x3 gpu %.0f%%: iterate 1, set_iterations(1), iterate 40 == iterate 41 bitwise: %d\n",
                 100 * a->gpu_fraction(), int(same));
     CHECK(same);
@@ -1419,8 +1420,8 @@ void pcs_catch_up_matches_cpu(Make make = {}) {
           std::memcpy(dst.at<std::byte>(L.offset(k, r.node, r.board)),
                       cpu.arena().at<std::byte>(L.offset(k, r.node, r.board)), L.node_bytes(k, r.node));
       for (int b = 0; b < nr; ++b)
-        std::memcpy(&before[row * size_t(b)], cpu.arena().at<std::byte>(L.offset(ArrayKind::kRegret, watch, b)),
-                    row);
+        std::memcpy(&before[row * size_t(b)],
+                    cpu.arena().at<std::byte>(L.offset(ArrayKind::kRegret, watch, b)), row);
       cpu.iterate(1);
       hyb.iterate(1);
       for (int b = 0; b < nr; ++b) {
@@ -1448,9 +1449,10 @@ void pcs_catch_up_matches_cpu(Make make = {}) {
           }
       }
     }
-    std::printf("    Ks7s2s5h 0x24 gpu %.0f%%: %d redraws of device boards after >= 2 missed iterations "
-                "(iterations 0-%d); their rows' max rel diff to the CPU %.2e\n",
-                100 * hyb.gpu_fraction(), caught, kIters - 1, worst);
+    std::printf(
+        "    Ks7s2s5h 0x24 gpu %.0f%%: %d redraws of device boards after >= 2 missed iterations "
+        "(iterations 0-%d); their rows' max rel diff to the CPU %.2e\n",
+        100 * hyb.gpu_fraction(), caught, kIters - 1, worst);
     CHECK(caught > 0);
     CHECK(worst < 1e-4);
   }

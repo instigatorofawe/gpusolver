@@ -464,7 +464,7 @@ many-flop game: the GPU speeds every vector method up alike (S3: full width 4.6�
 stays ahead of GPU PCS, and over K = 1-64 independent flops every vector method's time grows linearly in K
 with the same ranking (no crossover in compute, which in a game with nothing decided above the flops holds by
 construction; "flops sampled, full width below" is each flop's full-width solve in another order). Paging one
-flop at a time per draw costs 6× (CPU) to 30× (GPU) its training (mc15b.md §4.3). Whether to sample the flops
+flop at a time per draw costs 6.5× (CPU) to 13× (GPU) the resident runs (mc15b.md §4.3). Whether to sample the flops
 in the coupled blueprint is a hypothesis for MC11b to measure, as is the bucketed gather/scatter on the device
 (proposed to move into MC11b, mc15b.md §6).*
 
@@ -1094,7 +1094,7 @@ mc4.md §7 (the details are there):
     (a chance root over K canonical flops, K = 1-64, nothing decided above them): time to a target grows
     linearly in K for every vector method, same ranking; no crossover in compute, which there holds by
     construction (independent subgames). Full width's limit is memory (all K flops resident; all 1,755 flops
-    lossless would be 0.63-270 TiB); paging a flop per draw instead costs 6× (CPU) to 30× (GPU) its training.
+    lossless would be 0.63-270 TiB); paging a flop per draw instead costs 6.5× (CPU) to 13× (GPU) the resident runs.
     Recommendation: GPU full width per flop; for the blueprint's HU postflop a vector trainer over MC9's
     buckets (on the GPU, in MC11b), ES for preflop and multiway; whether it should sample the flops with full
     width below is a hypothesis for MC11b to measure on the coupled game. **Open: accept (mc15b.md §6).**
