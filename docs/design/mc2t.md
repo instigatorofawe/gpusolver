@@ -89,8 +89,9 @@ where F_{b,x} sums f over the class-b combos holding card x (the plan's N_b N_c 
 [b = c] N_b, with tie-aware weights). Per (board, i) the kernel adds w (3 P_g'g' + P_ee) to
 S12[a][b][c] (b <= c, symmetric) and w P_g'n to H2[a][b][c] (b >= a): a dense 169 x 169 outer product plus
 the per-card correction. The 4 cards x of one rank map their partners to the same 26 class slots (partner
-rank x suited), so the correction is accumulated in a local 26 x 26 integer matrix per rank and scattered
-into the class slabs once per rank.
+rank x suited), whatever the combo i, so the correction of every combo of a class is accumulated in 13 local
+26 x 26 int16 matrices (one per rank of x; exact, entries at most 5,616) and scattered into the class slab once
+per class and board.
 
 Then share(a | b, c) = S12[a][b][c] / (12 n(a,b,c) C(46,5)), E2[i,j|k] = H2[i][j][k] / (2 n(i,j,k) C(46,5)).
 
