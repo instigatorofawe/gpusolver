@@ -2070,7 +2070,6 @@ void Gate::build_steps() {
     return differing(snaps->at(a), snaps->at(b), int(x0 * sc), int(y0 * sc), int(x1 * sc), int(y1 * sc));
   };
   add_u7_steps(h);  // U7: the graph and the Range Explorer (gate_u7.cpp)
-  add_mc7_steps(h);  // MC7: the preflop setup tab and spot selector (gate_mc7.cpp)
 #ifndef __APPLE__
   add("context-menu-tab", [this] {
     A->command("view.tab.tree");  // the tab's log (right column)
@@ -2580,6 +2579,9 @@ void Gate::build_steps() {
   // ---- S2 U4a: browser navigation and the solution files (gate_nav.cpp), on the solved first window.
   add_u4a_steps(h);
   // ---- end U4a
+  // MC7: the preflop setup tab and spot selector (gate_mc7.cpp), last: its window takes and gives back the
+  // key window, which the macOS app-window menu steps above depend on.
+  add_mc7_steps(h);
 }
 
 }  // namespace
