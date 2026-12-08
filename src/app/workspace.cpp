@@ -293,8 +293,9 @@ bool Workspace::can_park() const {
   if (parked_ || parking_ || has_pending() || saving_solution()) return false;
   if (browse_mode_ || parked_reloaded_)
     return loader_.phase() == SolutionLoader::Phase::kOpen && loader_.solution() != nullptr;
-  const JobState s = job_->state();
-  return (s == JobState::kStopped || s == JobState::kFinished) && job_->solution() != nullptr;
+  // Only Finished solves park (gui.md §3.7): a Stopped one may still be continued with Go, and the Standard
+  // park cache would drop its regrets.
+  return job_->state() == JobState::kFinished && job_->solution() != nullptr;
 }
 
 Status Workspace::park(const std::filesystem::path& cache_dir) {
@@ -324,7 +325,7 @@ Status Workspace::park(const std::filesystem::path& cache_dir) {
     status_ = "Parked to save memory — focus this window to reload";
     return {};
   }
-  // Live finished / stopped job: reuse an existing saved file synchronously when up to date.
+  // Live finished job: reuse an existing saved file synchronously when up to date.
   std::error_code ec;
   if (job_->solution_saved() && job_->last_save() && job_->last_save()->status.ok() &&
       std::filesystem::exists(job_->last_save()->file, ec)) {
@@ -1118,7 +1119,10 @@ Outcome Workspace::save_to(const std::filesystem::path& file) {
         return done(st);
       }
       parked_unsaved_ = false;
-      status_ = "Saved " + file.filename().string();
+      // The park cache is a Standard file: say so when another mode was asked for (Settings ▸ Files default).
+      status_ = "Saved " + file.filename().string() +
+                (pending_save_mode_ != gs::api::SaveMode::kStandard ? " as Standard (a parked solve keeps strategies only)"
+                                                                     : "");
       if (env_.on_file_used) env_.on_file_used(file);
       return continue_pending();
     }
