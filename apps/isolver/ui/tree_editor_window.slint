@@ -61,6 +61,7 @@ export component TreeEditorWindow inherits AppWindowBase {
     in property <bool> busy: false;
     in property <bool> read-only: false;
     in property <bool> dirty: false;
+    in property <bool> can-apply: false;
     in property <string> error-text;
     in property <string> status-text;
 
@@ -84,7 +85,7 @@ export component TreeEditorWindow inherits AppWindowBase {
     in-out property <string> replace-bet-text;
     in-out property <string> replace-raise-text;
     in-out property <int> replace-scope-index: 0;  // 0 subtree, 1 node
-    in property <[string]> seat-filter-options: ["Both seats"];
+    in property <[string]> seat-filter-options: ["All seats"];
     in-out property <int> replace-seat-index: 0;
     in-out property <string> raise-cap-text;
 
@@ -103,6 +104,9 @@ export component TreeEditorWindow inherits AppWindowBase {
     out property <length> line-chip-top: line-strip.chip-top;
     out property <length> line-chip-height: line-strip.chip-height;
     out property <length> line-box-width: line-strip.box-width;
+    out property <length> error-banner-y: error-strip.absolute-position.y;
+    out property <length> error-banner-height: error-strip.height;
+    out property <length> window-height: root.height;
 
     // Callbacks
     callback action-clicked(int /* box */, int /* engine action */);
@@ -152,7 +156,6 @@ export component TreeEditorWindow inherits AppWindowBase {
                     }
                     if read-only: Caption {
                         text: "(read-only)";
-                        tone: Tone.muted;
                         vertical-alignment: center;
                     }
                 }
@@ -241,27 +244,35 @@ export component TreeEditorWindow inherits AppWindowBase {
                         text: provenance-summary;
                         wrap: word-wrap;
                     }
-                    if provenance-rows.length > 0: HorizontalLayout {
-                        spacing: Space.xs;
-                        alignment: start;
-                        for pr in provenance-rows: Rectangle {
-                            border-radius: Radius.chip;
-                            border-width: Stroke.hairline;
-                            border-color: Border.control;
-                            background: Surface.control;
-                            HorizontalLayout {
-                                padding-left: Space.sm;
-                                padding-right: Space.sm;
-                                padding-top: Space.xxs;
-                                padding-bottom: Space.xxs;
-                                spacing: Space.xs;
-                                if pr.expr != "": Emphasis {
-                                    text: pr.expr;
-                                    vertical-alignment: center;
-                                }
-                                Caption {
-                                    text: pr.detail != "" ? pr.label + " · " + pr.detail : pr.label;
-                                    vertical-alignment: center;
+                    if provenance-rows.length > 0: Flickable {
+                        height: prov-row.preferred-height;
+                        content-width: prov-row.preferred-width;
+                        content-height: prov-row.preferred-height;
+                        interactive: prov-row.preferred-width > self.width;
+
+                        prov-row := HorizontalLayout {
+                            width: self.preferred-width;
+                            spacing: Space.xs;
+                            alignment: start;
+                            for pr in provenance-rows: Rectangle {
+                                border-radius: Radius.chip;
+                                border-width: Stroke.hairline;
+                                border-color: Border.control;
+                                background: Surface.control;
+                                HorizontalLayout {
+                                    padding-left: Space.sm;
+                                    padding-right: Space.sm;
+                                    padding-top: Space.xxs;
+                                    padding-bottom: Space.xxs;
+                                    spacing: Space.xs;
+                                    if pr.expr != "": Emphasis {
+                                        text: pr.expr;
+                                        vertical-alignment: center;
+                                    }
+                                    Caption {
+                                        text: pr.detail != "" ? pr.label + " · " + pr.detail : pr.label;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
                         }
@@ -350,6 +361,12 @@ export component TreeEditorWindow inherits AppWindowBase {
                                     text <=> root.replace-bet-text;
                                     placeholder-text: "e.g. 33, 75 or none";
                                     enabled: root.can-replace-sizes;
+                                    accepted => {
+                                        if (root.can-replace-sizes && (root.replace-bet-text != "" || root.replace-raise-text != "")) {
+                                            root.replace-sizes-requested(root.replace-bet-text, root.replace-raise-text,
+                                                                         root.replace-scope-index, root.replace-seat-index);
+                                        }
+                                    }
                                 }
                             }
                             HorizontalLayout {
@@ -360,6 +377,12 @@ export component TreeEditorWindow inherits AppWindowBase {
                                     text <=> root.replace-raise-text;
                                     placeholder-text: "e.g. 3x, a or none";
                                     enabled: root.can-replace-sizes;
+                                    accepted => {
+                                        if (root.can-replace-sizes && (root.replace-bet-text != "" || root.replace-raise-text != "")) {
+                                            root.replace-sizes-requested(root.replace-bet-text, root.replace-raise-text,
+                                                                         root.replace-scope-index, root.replace-seat-index);
+                                        }
+                                    }
                                 }
                             }
                             HorizontalLayout {
@@ -415,21 +438,6 @@ export component TreeEditorWindow inherits AppWindowBase {
                                     text: "0 in NL turns opening bets all-in";
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
-
-                        if error-text != "": Rectangle {
-                            background: Surface.control;
-                            border-width: Stroke.hairline;
-                            border-color: Status.danger;
-                            border-radius: Radius.control;
-                            VerticalLayout {
-                                padding: Space.sm;
-                                Caption {
-                                    text: root.error-text;
-                                    tone: Tone.danger;
                                     wrap: word-wrap;
                                 }
                             }
@@ -553,7 +561,6 @@ export component TreeEditorWindow inherits AppWindowBase {
                                             alignment: center;
                                             PkButton {
                                                 text: "×";
-                                                variant: ButtonVariant.secondary;
                                                 enabled: !root.read-only && !root.busy;
                                                 clicked => { root.delete-edit-requested(row.edit-index); }
                                             }
@@ -572,34 +579,57 @@ export component TreeEditorWindow inherits AppWindowBase {
             }
         }
 
-        // ---- Bottom action bar
-        HorizontalLayout {
-            spacing: Space.sm;
-            Caption {
-                text: status-text != "" ? status-text : extra-lines-text;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                overflow: elide;
+        // ---- Validation / dependency / rebase error banner (always visible above action bar) + bottom bar
+        VerticalLayout {
+            spacing: error-text != "" ? Space.sm : Space.none;
+
+            error-strip := Rectangle {
+                visible: error-text != "";
+                height: error-text != "" ? error-strip-layout.preferred-height : Space.none;
+                background: Surface.control;
+                border-width: error-text != "" ? Stroke.hairline : Space.none;
+                border-color: Status.danger;
+                border-radius: Radius.control;
+                clip: true;
+                error-strip-layout := VerticalLayout {
+                    padding: Space.sm;
+                    Caption {
+                        text: root.error-text;
+                        tone: Tone.danger;
+                        wrap: word-wrap;
+                    }
+                }
             }
-            Button {
-                text: "Clear All";
-                enabled: !read-only && !busy && total-edit-count > 0;
-                clicked => { root.clear-all-requested(); }
-            }
-            Button {
-                text: "Revert";
-                enabled: !read-only && !busy && dirty;
-                clicked => { root.revert-requested(); }
-            }
-            Button {
-                text: "Cancel";
-                clicked => { root.cancel-requested(); }
-            }
-            Button {
-                text: "Apply";
-                primary: true;
-                enabled: !read-only && !busy && dirty;
-                clicked => { root.apply-requested(); }
+
+            // ---- Bottom action bar
+            HorizontalLayout {
+                spacing: Space.sm;
+                Caption {
+                    text: status-text != "" ? status-text : extra-lines-text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                Button {
+                    text: "Clear All";
+                    enabled: !read-only && !busy && total-edit-count > 0;
+                    clicked => { root.clear-all-requested(); }
+                }
+                Button {
+                    text: "Revert";
+                    enabled: !read-only && !busy && dirty;
+                    clicked => { root.revert-requested(); }
+                }
+                Button {
+                    text: "Cancel";
+                    clicked => { root.cancel-requested(); }
+                }
+                Button {
+                    text: "Apply";
+                    primary: true;
+                    enabled: root.can-apply;
+                    clicked => { root.apply-requested(); }
+                }
             }
         }
         }

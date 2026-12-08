@@ -155,7 +155,8 @@ void TreeTabController::reload_configs() {
 void TreeTabController::bind() {
   const auto& g = window_.global<TreeState>();
   g.set_fields(fields_);
-  g.set_tree_editor_available(gs::app::feature_available(gs::app::Feature::kTreeEditor));
+  g.set_tree_editor_available(gs::app::feature_available(gs::app::Feature::kTreeEditor) && ws_ &&
+                              ws_->supports_tree_editing());
   g.set_sheet_has_presets(gs::app::feature_available(gs::app::Feature::kRangePresets));
   g.set_sheet_has_arithmetic(gs::app::feature_available(gs::app::Feature::kRangeArithmetic));
   g.set_sheet_has_suits(gs::app::feature_available(gs::app::Feature::kRangeSuits));
@@ -682,6 +683,8 @@ void TreeTabController::push() {
   auto& g = window_.global<TreeState>();
   const auto* s = model_->setup();
   g.set_editable(!model_->read_only());
+  g.set_tree_editor_available(gs::app::feature_available(gs::app::Feature::kTreeEditor) && ws_ &&
+                              ws_->supports_tree_editing());
   g.set_spr_text(ss(model_->spr_text()));
   push_fields();
   g.set_cap_limit(model_->flag("opt.cap_limit"));

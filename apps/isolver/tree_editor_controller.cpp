@@ -1,6 +1,5 @@
 #include "tree_editor_controller.hpp"
 
-#include <charconv>
 #include <string_view>
 #include <vector>
 
@@ -40,13 +39,25 @@ TreeEditorController::TreeEditorController(App& app, gs::app::Workspace& ws, std
 }
 
 TreeEditorController::~TreeEditorController() {
+  *alive_ = false;
+  pending_apply_ = false;
   model_.on_changed = nullptr;
-  if (win_) (*win_)->hide();
+  unbind_window();
+  // Defer dropping the ComponentHandle via the event loop (gui_contracts.md §3.3 / Slint 1.19.1 timer safety).
+  if (win_) {
+    (*win_)->hide();
+    auto w = std::move(*win_);
+    win_.reset();
+    slint::invoke_from_event_loop([w = std::move(w)] {});
+  }
 }
 
 void TreeEditorController::detach() {
+  *alive_ = false;
+  pending_apply_ = false;
   model_.on_changed = nullptr;
   ws_ = nullptr;
+  unbind_window();
   hide();
 }
 
@@ -61,8 +72,33 @@ void TreeEditorController::apply_settings() {
 void TreeEditorController::ensure_window() {
   if (win_) return;
   win_ = TreeEditorWindow::create();
-  app_.attach_tree_editor_menus(**win_, [this] { hide(); });
+  std::weak_ptr<bool> alive = alive_;
+  app_.attach_tree_editor_menus(**win_, [this, alive] {
+    if (alive.lock()) hide();
+  });
   bind_window();
+}
+
+void TreeEditorController::unbind_window() {
+  if (!win_) return;
+  auto& w = **win_;
+  w.global<AppMenu>().on_command([](slint::SharedString) {});
+  w.window().on_close_requested([] { return slint::CloseRequestResponse::HideWindow; });
+  w.on_action_clicked([](int, int) {});
+  w.on_chance_clicked([](int) {});
+  w.on_box_clicked([](int) {});
+  w.on_refresh_requested([] {});
+  w.on_add_size_requested([](slint::SharedString) {});
+  w.on_remove_selected_requested([] {});
+  w.on_replace_sizes_requested([](slint::SharedString, slint::SharedString, int, int) {});
+  w.on_raise_cap_requested([](slint::SharedString) {});
+  w.on_filter_changed([](int) {});
+  w.on_edit_row_clicked([](int) {});
+  w.on_delete_edit_requested([](int) {});
+  w.on_clear_all_requested([] {});
+  w.on_revert_requested([] {});
+  w.on_apply_requested([] {});
+  w.on_cancel_requested([] {});
 }
 
 void TreeEditorController::bind_window() {
@@ -74,34 +110,40 @@ void TreeEditorController::bind_window() {
   w.set_seat_filter_options(seat_options_);
 
   w.window().on_close_requested([this] {
+    pending_apply_ = false;
     visible_ = false;
     if (on_event_) on_event_("tree-editor:close");
     return slint::CloseRequestResponse::HideWindow;
   });
 
   w.on_action_clicked([this](int box, int action) {
+    pending_apply_ = false;
     if (box >= 0) {
       model_.take_action(size_t(box), action);
       if (on_event_) on_event_("tree-editor:action:" + std::to_string(box) + ":" + std::to_string(action));
     }
   });
   w.on_chance_clicked([this](int box) {
+    pending_apply_ = false;
     if (box >= 0) {
       model_.click_chance(size_t(box));
       if (on_event_) on_event_("tree-editor:chance:" + std::to_string(box));
     }
   });
   w.on_box_clicked([this](int box) {
+    pending_apply_ = false;
     if (box >= 0) {
       model_.select_box(size_t(box));
       if (on_event_) on_event_("tree-editor:box:" + std::to_string(box));
     }
   });
   w.on_refresh_requested([this] {
+    pending_apply_ = false;
     refresh_from_document();
     if (on_event_) on_event_("tree-editor:refresh");
   });
   w.on_add_size_requested([this](slint::SharedString text) {
+    pending_apply_ = false;
     clear_add_on_next_ok_ = true;
     if (model_.add_size(std::string(text))) {
       if (on_event_) on_event_("tree-editor:add-size");
@@ -110,11 +152,13 @@ void TreeEditorController::bind_window() {
     }
   });
   w.on_remove_selected_requested([this] {
+    pending_apply_ = false;
     if (model_.remove_selected_action()) {
       if (on_event_) on_event_("tree-editor:remove-selected");
     }
   });
   w.on_replace_sizes_requested([this](slint::SharedString bet, slint::SharedString raise, int scope_idx, int seat_idx) {
+    pending_apply_ = false;
     const bool node_scope = (scope_idx == 1);
     std::string seat_id;
     if (!node_scope && seat_idx > 0 && size_t(seat_idx - 1) < model_.seats().size())
@@ -127,18 +171,9 @@ void TreeEditorController::bind_window() {
     }
   });
   w.on_raise_cap_requested([this](slint::SharedString cap_text) {
-    std::string s(cap_text);
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
-    int cap = -1;
-    const auto r = std::from_chars(s.data() + a, s.data() + b, cap);
-    if (a == b || r.ec != std::errc() || r.ptr != s.data() + b) {
-      if (win_) (*win_)->set_error_text(ss("Raise cap must be a non-negative integer (0..1000)"));
-      return;
-    }
+    pending_apply_ = false;
     clear_cap_on_next_ok_ = true;
-    if (model_.set_raise_cap(cap)) {
+    if (model_.set_raise_cap_text(std::string(cap_text))) {
       if (on_event_) on_event_("tree-editor:raise-cap");
     } else {
       clear_cap_on_next_ok_ = false;
@@ -152,28 +187,33 @@ void TreeEditorController::bind_window() {
     apply_edit_rows();
   });
   w.on_edit_row_clicked([this](int edit_idx) {
+    pending_apply_ = false;
     if (edit_idx >= 0 && size_t(edit_idx) < model_.edit_entries().size()) {
       model_.navigate_to(model_.edit_entries()[size_t(edit_idx)].at);
       if (on_event_) on_event_("tree-editor:jump:" + std::to_string(edit_idx));
     }
   });
   w.on_delete_edit_requested([this](int edit_idx) {
+    pending_apply_ = false;
     if (edit_idx >= 0 && model_.delete_edit(size_t(edit_idx))) {
       if (on_event_) on_event_("tree-editor:delete:" + std::to_string(edit_idx));
     }
   });
   w.on_clear_all_requested([this] {
+    pending_apply_ = false;
     if (model_.clear_all_edits()) {
       if (on_event_) on_event_("tree-editor:clear-all");
     }
   });
   w.on_revert_requested([this] {
+    pending_apply_ = false;
     if (model_.revert()) {
       if (on_event_) on_event_("tree-editor:revert");
     }
   });
   w.on_apply_requested([this] { commit_and_close(); });
   w.on_cancel_requested([this] {
+    pending_apply_ = false;
     if (on_event_) on_event_("tree-editor:cancel");
     hide();
   });
@@ -186,7 +226,8 @@ void TreeEditorController::show() {
   app_.push_theme_to_window(w, app_.settings());
 
   const auto& doc = ws_->document().doc();
-  const auto opts = doc.engine_options(app_.settings().engine_options());
+  const auto opts = ws_->build_options();
+  pending_apply_ = false;
   if (!visible_) {
     filter_ = gs::app::TreeEditFilter::kAll;
     w.set_edit_filter(0);
@@ -197,8 +238,10 @@ void TreeEditorController::show() {
     w.set_replace_scope_index(0);
     w.set_replace_seat_index(0);
     clear_add_on_next_ok_ = clear_replace_on_next_ok_ = clear_cap_on_next_ok_ = false;
+    synced_spot_rev_ = ws_->document().spot_revision();
     model_.open(doc.spot_json, opts, ws_->browse_mode());
   } else if (!model_.dirty()) {
+    synced_spot_rev_ = ws_->document().spot_revision();
     model_.refresh_base(doc.spot_json, opts);
   }
   visible_ = true;
@@ -209,6 +252,7 @@ void TreeEditorController::show() {
 }
 
 void TreeEditorController::hide() {
+  pending_apply_ = false;
   visible_ = false;
   if (win_) (*win_)->hide();
 }
@@ -216,21 +260,47 @@ void TreeEditorController::hide() {
 void TreeEditorController::refresh_from_document() {
   if (!ws_) return;
   const auto& doc = ws_->document().doc();
-  const auto opts = doc.engine_options(app_.settings().engine_options());
-  model_.refresh_base(doc.spot_json, opts);
+  synced_spot_rev_ = ws_->document().spot_revision();
+  model_.refresh_base(doc.spot_json, ws_->build_options());
+}
+
+void TreeEditorController::sync_from_document_if_clean() {
+  if (!visible_ || !ws_ || model_.dirty() || model_.busy()) return;
+  const size_t rev = ws_->document().spot_revision();
+  if (rev == synced_spot_rev_) return;
+  synced_spot_rev_ = rev;
+  model_.refresh_base(ws_->document().doc().spot_json, ws_->build_options());
 }
 
 void TreeEditorController::commit_and_close() {
-  if (!ws_ || model_.read_only() || model_.busy()) return;
-  if (model_.dirty()) {
-    const std::string next_spot = model_.spot_json();
-    const std::string summary = model_.extra_lines_summary();
-    ws_->document().update("Edit Tree Lines", [&](gs::app::SpotDocument& d) { d.spot_json = next_spot; });
-    if (on_applied_) on_applied_();
-    if (on_status_) on_status_("Applied tree edits (" + summary + ")");
-    if (on_event_) on_event_("tree-editor:apply");
+  if (!ws_ || !model_.can_apply()) return;
+  const std::string live_spot = ws_->document().doc().spot_json;
+  if (!model_.base_spot_matches(live_spot)) {
+    // Tab 1 changed while the non-modal editor was open: rebase draft edits onto live_spot and validate
+    // before committing so concurrent Tab 1 edits are never overwritten or combined into an invalid spot.
+    pending_apply_ = true;
+    std::weak_ptr<bool> alive = alive_;
+    model_.refresh_base(live_spot, ws_->build_options(), [this, alive](bool ok) {
+      if (alive.expired() || !pending_apply_ || !ws_ || !visible_) return;
+      pending_apply_ = false;
+      if (!ok) {
+        if (on_event_) on_event_("tree-editor:apply-conflict");
+        return;
+      }
+      commit_and_close();
+    });
+    return;
   }
+
+  pending_apply_ = false;
+  const std::string next_spot = model_.spot_json();
+  const std::string summary = model_.extra_lines_summary();
+  ws_->document().update("Edit Tree Lines", [&](gs::app::SpotDocument& d) { d.spot_json = next_spot; });
+  synced_spot_rev_ = ws_->document().spot_revision();
   hide();
+  if (on_applied_) on_applied_();
+  if (on_status_) on_status_("Applied tree edits (" + summary + ")");
+  if (on_event_) on_event_("tree-editor:apply");
 }
 
 void TreeEditorController::apply() {
@@ -264,6 +334,7 @@ void TreeEditorController::apply() {
   w.set_busy(model_.busy());
   w.set_read_only(model_.read_only());
   w.set_dirty(model_.dirty());
+  w.set_can_apply(model_.can_apply());
   w.set_error_text(ss(model_.error_text()));
   w.set_status_text(ss(model_.status_text()));
 
