@@ -25,7 +25,7 @@ const char* const kHelp =
     "usage: isolver solve SPOT -o OUT.isol [options]\n"
     "       isolver solve --continue FULL.isol -o OUT.isol [options]\n"
     "\n"
-    "Solves a gs.spot/1 file (or an .ispot document, whose engine options and targets are the defaults;\n"
+    "Solves a gs.spot/2 file (or an .ispot document, whose engine options and targets are the defaults;\n"
     "'-' reads stdin) and saves the solution. Progress goes to stderr. Ctrl-C stops at the next batch\n"
     "boundary and still saves; a second Ctrl-C (or SIGTERM) quits without saving.\n"
     "\n"

@@ -123,6 +123,8 @@ api::NavResult load_nav(const std::string& name) {
   v.eqr = vec<float>(n, "eqr");
   v.action_ev = vec<float>(n, "action_ev");
   v.matchups = vec<float>(n, "matchups");
+  v.made_category = vec<uint8_t>(n, "made_category");  // U7
+  v.draw_flags = vec<uint16_t>(n, "draw_flags");
   v.seat_combos = vec<double>(n, "seat_combos");
   v.seat_ev = vec<double>(n, "seat_ev");
   v.seat_equity = vec<double>(n, "seat_equity");

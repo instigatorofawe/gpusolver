@@ -1,12 +1,12 @@
-// C3' app core, S2 U3: the setup fields of Tab 1, "Tree building & calculation" (gui.md §2.3). A gs.spot/1
-// spot (contract C2, schemas/gs.spot.v1.json) seen as the text fields, toggles and choices of the tab:
+// C3' app core, S2 U3: the setup fields of Tab 1, "Tree building & calculation" (gui.md §2.3). A gs.spot/2
+// spot (contract C2, schemas/gs.spot.v2.json, docs/design/spot_v2.md) seen as the text fields, toggles and choices of the tab:
 // ranges, board, pot, stacks, rake, the bet-size grid (street x player x kind), the Pio tree options and
 // the calculation fields (engine block and targets of the .ispot).
 //
 // Every field has a string id ("range.oop", "size.turn.ip.raise", "opt.merging") and a fixed index in
 // setup_fields(); the index is the row of the Slint `fields` model (ui/tree/*.slint refers to rows by
-// number; test_app_tree_fields_order pins them). Seats are in display order: 0 = OOP, 1 = IP, mapped to
-// players[] through their role (else start.to_act).
+// number; test_app_tree_fields_order pins them). Seats are in display order: 0 = OOP, 1 = IP, which is the
+// order of the spot's seats[] (postflop action order).
 //
 // Validation is live and engine-backed: ranges through gs::api::parse_range, sizes through
 // gs::api::parse_sizes (Pio or engine syntax, tree.syntax), the whole spot through gs::api::check_spot,
@@ -96,7 +96,7 @@ class SpotSetup {
   // ---- The game's structure, for the tab's generated rows (L3). The HU postflop setup: three streets
   // (flop, turn, river) and two seats; a preflop or multiway setup answers with its own.
   static std::span<const SetupStreet> streets();
-  // nullopt (with `error`) unless `spot_json` is a JSON object with two players.
+  // nullopt (with `error`) unless `spot_json` is a JSON object with two seats.
   static std::optional<SpotSetup> parse(const std::string& spot_json, std::string* error = nullptr);
   std::string json() const;
 

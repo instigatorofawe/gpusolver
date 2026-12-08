@@ -18,7 +18,7 @@ namespace isolver {
 
 class App;
 
-// S3b (I1 measurements): the scenario on a given spot. With `spot` (a gs.spotdoc/1 .ispot or a gs.spot/1
+// S3b (I1 measurements): the scenario on a given spot. With `spot` (a gs.spotdoc/2 .ispot or a gs.spot/2
 // .json, e.g. schemas/examples/S4_QsJh2h.ispot) it solves that spot instead of the small flop, to each of
 // `targets` in turn (Go to the first; when it finishes, Tab 1's accuracy is set to the next and Go continues
 // the same solve), with no time limit on the solve; every target's iterations, exploitability, engine time

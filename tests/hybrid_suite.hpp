@@ -496,7 +496,7 @@ void falls_back_to_cpu(Make make = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Continuing a solve from a saved state (E7c: state_arena() / set_iterations(), the gs.sol/1 Full-save path)
+// Continuing a solve from a saved state (E7c: state_arena() / set_iterations(), the gs.sol Full-save path)
 // ---------------------------------------------------------------------------
 
 // Copies the training state (regret and cumulative-strategy regions, then the iteration counter) of `src` (its

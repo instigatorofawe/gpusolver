@@ -1,4 +1,4 @@
-// C3' app core: the .ispot spot document (gs.spotdoc/1, contract C2; gui.md §3.8) and its per-window model
+// C3' app core: the .ispot spot document (gs.spotdoc/2, contract C2: docs/design/spot_v2.md §9; gui.md §3.8) and its per-window model
 // with undo, the "Edited" marker, Save / Save As and crash-recovery autosave.
 //
 // Port of the SwiftUI app's SpotDocument (SuiteCore/SpotSpec.swift) and SpotFile (AppShell/Documents.swift,
@@ -20,6 +20,11 @@
 
 namespace gs::app {
 
+// The open error of a gs.spot/1 or gs.spotdoc/1 file (made before gs.spot/2; preflop_scope.md §9.1 #8).
+inline constexpr std::string_view kLegacySpotFileMessage =
+    "This spot file was made by an older version of iSolver (gs.spot/1) and can no longer be opened. Create the "
+    "spot again.";
+
 std::string_view save_mode_name(gs::api::SaveMode m);  // "full", "standard", "no_rivers", "no_turns"
 std::optional<gs::api::SaveMode> save_mode_from_name(std::string_view s);
 std::string_view perf_name(gs::api::Performance p);  // "background", "balanced", "max"
@@ -35,7 +40,7 @@ struct SavedSolution {
 
 struct SpotDocument {
   std::string name;       // display name; may be empty
-  std::string spot_json;  // gs.spot/1 (compact JSON text)
+  std::string spot_json;  // gs.spot/2 (compact JSON text)
   struct Engine {
     std::string engine_id = "hu_postflop";
     int32_t threads = 0;
@@ -50,7 +55,8 @@ struct SpotDocument {
   std::string view;                      // ui.view, a ViewState query string ("" = absent)
   bool operator==(const SpotDocument& o) const;
 
-  // Parses a gs.spotdoc/1 document, or wraps a bare gs.spot/1 spot. nullopt with `error` on bad input.
+  // Parses a gs.spotdoc/2 document, or wraps a bare gs.spot/2 spot. nullopt with `error` on bad input; a
+  // gs.spotdoc/1 or gs.spot/1 file is kFormat with kLegacySpotFileMessage (no converter, no back-compat).
   static std::optional<SpotDocument> parse(const std::string& text, gs::api::Status* error = nullptr);
   // Pretty JSON (2 spaces, keys sorted, trailing newline): stable diffs, as the SwiftUI app wrote.
   std::string to_json() const;

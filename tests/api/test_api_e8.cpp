@@ -1,4 +1,4 @@
-// E8 facade, spot adapter, describe_tree and gs.sol/1 stored-tree tests (gui.md §4 E8, gui_contracts.md §4.7):
+// E8 facade, spot adapter, describe_tree and gs.sol stored-tree tests (gui.md §4 E8, gui_contracts.md §4.7):
 //  - check_spot canonicalizes tree.edits (empty list unchanged; edits change spot_key v1 & v2 deterministically)
 //  - invalid edits rejected with path-specific JSON pointers (/tree/edits/<i>/<field>)
 //  - describe_tree(), spot_outline(), estimate(), and Capabilities.tree_editing
@@ -68,10 +68,9 @@ json s3() { return json::parse(read_file(source_path("schemas/examples/S3_QsJh2h
 
 json small_flop_spot() {
   return json::parse(
-      R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-      R"("players":[{"id":"BB","role":"OOP","stack":100},{"id":"BTN","role":"IP","stack":100}],)"
+      R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
       R"("start":{"street":"flop","board":"QsJh2h","pot":40},)"
-      R"("ranges":{"BB":"AA,KK,KQs,JTs,T9s,A5s","BTN":"QQ,JJ,AKs,98s,KJs,AK"},)"
+      R"("seats":[{"id":"BB","stack":100,"range":"AA,KK,KQs,JTs,T9s,A5s"},{"id":"BTN","stack":100,"range":"QQ,JJ,AKs,98s,KJs,AK"}],)"
       R"("tree":{"kind":"sizes","syntax":"pio","sizes":{)"
       R"("flop":[{"seat":"BB","bet":"50","raise":"3x"},{"seat":"BTN","bet":"50","raise":"3x"}],)"
       R"("turn":[{"seat":"BB","bet":"50","raise":"3x"},{"seat":"BTN","bet":"50","raise":"3x"}],)"
@@ -129,12 +128,12 @@ const gs::api::Diagnostic* find_diag(const gs::api::DiagnosticVec& d, const std:
 }  // namespace
 
 TEST(api_e8_check_spot_normalization_and_spot_key) {
-  // 1) Empty edit list keeps S3 spot_key v1 and v2 byte-identical.
+  // 1) An empty edit list keeps the S3 spot key byte-identical.
   const json base = s3();
   const auto c0 = gs::api::check_spot(base.dump());
   CHECK(c0.status.ok());
-  CHECK_STR_EQ(c0.spot_key, "1:394a6d0198e185f18cfc5174502304f8");
-  const auto k2_0 = gs::api::spot_key_v2(base.dump());
+  CHECK_STR_EQ(c0.spot_key, "3:286e481d05ad6994041b450747c1558f");
+  const auto k2_0 = gs::api::spot_key_v3(base.dump());
   CHECK(k2_0.status.ok());
 
   json empty_explicit = base;
@@ -144,7 +143,7 @@ TEST(api_e8_check_spot_normalization_and_spot_key) {
   CHECK_STR_EQ(c0b.normalized_json, c0.normalized_json);
   CHECK_STR_EQ(c0b.spot_key, c0.spot_key);
 
-  // 2) Non-empty edits: normalized spot keeps canonical edits, changes spot_key v1 & v2 deterministically,
+  // 2) Non-empty edits: normalized spot keeps canonical edits, changes the spot key deterministically,
   //    and normalizing again is an exact fixed point!
   json e1 = base;
   e1["tree"]["edits"] = json::array({
@@ -164,7 +163,7 @@ TEST(api_e8_check_spot_normalization_and_spot_key) {
   CHECK(ce1.status.ok());
   CHECK(ce1.diagnostics.empty());  // no "ignored" warning!
   CHECK(ce1.spot_key != c0.spot_key);
-  const auto k2_e1 = gs::api::spot_key_v2(e1.dump());
+  const auto k2_e1 = gs::api::spot_key_v3(e1.dump());
   CHECK(k2_e1.status.ok() && k2_e1.spot_key != k2_0.spot_key);
 
   // Idempotent normalization.
@@ -208,8 +207,8 @@ TEST(api_e8_check_spot_normalization_and_spot_key) {
   json cu = small_flop_spot();
   cu["game"]["chip_unit"] = 0.5;
   cu["start"]["pot"] = 20.0;
-  cu["players"][0]["stack"] = 50.0;
-  cu["players"][1]["stack"] = 50.0;
+  cu["seats"][0]["stack"] = 50.0;
+  cu["seats"][1]["stack"] = 50.0;
   cu["tree"]["edits"] = json::array({{{"op", "add_size"}, {"at", "-"}, {"size", "7.5c"}}});
   const auto ccu = gs::api::check_spot(cu.dump());
   CHECK(ccu.status.ok());
@@ -317,8 +316,8 @@ TEST(api_e8_invalid_edits_diagnostics) {
     CHECK(ok);
   }
 
-  // gs.spotdoc/1 envelope prefixes edit diagnostic pointers with "/spot".
-  json doc = {{"schema", "gs.spotdoc/1"}, {"spot", small_flop_spot()}};
+  // gs.spotdoc/2 envelope prefixes edit diagnostic pointers with "/spot".
+  json doc = {{"schema", "gs.spotdoc/2"}, {"spot", small_flop_spot()}};
   doc["spot"]["tree"]["edits"] = json::array({{{"op", "remove_action"}, {"at", "-"}, {"action", "B999"}}});
   const auto dc = gs::api::check_spot(doc.dump());
   CHECK(!dc.status.ok());
@@ -582,10 +581,10 @@ TEST(api_e8_edit_note_excluded_from_spot_key_m3) {
   const json norm = json::parse(c_padded.normalized_json);
   CHECK(!norm["tree"]["edits"][0].contains("note"));
 
-  const auto k2_none = gs::api::spot_key_v2(with_note(std::nullopt).dump());
-  const auto k2_hello = gs::api::spot_key_v2(with_note("hello").dump());
-  const auto k2_padded = gs::api::spot_key_v2(with_note("  hello  ").dump());
-  const auto k2_blank = gs::api::spot_key_v2(with_note("   ").dump());
+  const auto k2_none = gs::api::spot_key_v3(with_note(std::nullopt).dump());
+  const auto k2_hello = gs::api::spot_key_v3(with_note("hello").dump());
+  const auto k2_padded = gs::api::spot_key_v3(with_note("  hello  ").dump());
+  const auto k2_blank = gs::api::spot_key_v3(with_note("   ").dump());
   CHECK(k2_none.status.ok() && k2_hello.status.ok() && k2_padded.status.ok() && k2_blank.status.ok());
   CHECK_STR_EQ(k2_hello.spot_key, k2_none.spot_key);
   CHECK_STR_EQ(k2_padded.spot_key, k2_none.spot_key);
@@ -636,10 +635,9 @@ TEST(api_e8_check_spot_m2_m2minor_and_nit) {
   // Nit: add_size whose child subtree fails expansion (kMaxActions overflow) reports at /tree/edits/0/size.
   {
     json s = json::parse(
-        R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-        R"("players":[{"id":"BB","role":"OOP","stack":10000},{"id":"BTN","role":"IP","stack":10000}],)"
+        R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
         R"("start":{"street":"river","board":"QsJh2h8d3c","pot":100},)"
-        R"("ranges":{"BB":"AA,KK","BTN":"QQ,JJ"},)"
+        R"("seats":[{"id":"BB","stack":10000,"range":"AA,KK"},{"id":"BTN","stack":10000,"range":"QQ,JJ"}],)"
         R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"river":[)"
         R"({"seat":"BB","bet":"10","raise":"50,60,70,80,90,100,110,120,130,140,150,160,170,180"},)"
         R"({"seat":"BTN","bet":"10","raise":"50,60,70,80,90,100,110,120,130,140,150,160,170,180"}]},)"
@@ -785,10 +783,9 @@ TEST(api_e8b_bet_size_provenance_and_save_load_roundtrip) {
   //  - Also test river allin_threshold_pct_stack = 67 where "80" on pot 200 (after B50/C) -> 160 + 50 = 210,
   //    or at X/B200/C/D* (pot 500, stack 200) -> 80% = 400 >= 200, and at "-" with edit 1 "280c" -> 280 > 268 -> A400!
   json s = json::parse(
-      R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-      R"("players":[{"id":"BB","role":"OOP","stack":400},{"id":"BTN","role":"IP","stack":400}],)"
+      R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
       R"("start":{"street":"turn","board":"QsJh2h8d","pot":100},)"
-      R"("ranges":{"BB":"AA,KK,KQs,JTs","BTN":"QQ,JJ,AKs,98s"},)"
+      R"("seats":[{"id":"BB","stack":400,"range":"AA,KK,KQs,JTs"},{"id":"BTN","stack":400,"range":"QQ,JJ,AKs,98s"}],)"
       R"("tree":{"kind":"sizes","syntax":"pio","sizes":{)"
       R"("turn":[{"seat":"BB","bet":"50, 50c, 45","raise":"3x"},{"seat":"BTN","bet":"50","raise":"2.8x, 45, e"}],)"
       R"("river":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}]},)"

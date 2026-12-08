@@ -160,11 +160,26 @@ class BrowserModel {
   static constexpr size_t kKeptSnapshots = 64;
   const BrowserSnapshot* history_snapshot(size_t index) const;
 
+  // ---- U7: the hand filter and the panels' extra fields.
+  // The custom groups the filter's expressions may name (Settings ▸ Data presentation; Customize…). Recompiles
+  // the filter and re-derives the grid.
+  void set_custom_groups(const CustomGroups& groups);
+  const CustomGroups& custom_groups() const { return custom_; }
+  // The compiled ViewState::filter (always set; inactive without a clause).
+  const std::shared_ptr<const HandFilter>& hand_filter() const { return filter_; }
+  // Fields the visible panels need besides the grid's (the graph's Equity box, the explorer's equity buckets:
+  // gs::api::kEquity; ui_u7.md §0 step 1: equity costs ~100 ms at a flop node, so it is asked for only while
+  // something shows it). A field the snapshot lacks re-queries the node once.
+  void set_extra_fields(uint32_t fields);
+  uint32_t extra_fields() const { return extra_fields_; }
+
   // Called on the UI thread after the snapshot, loading flag, error or view changed.
   std::function<void()> on_changed;
 
-  // Fields a query asks for under `mode` (strategy + reach; plus values / equity for value views).
-  static uint32_t fields_for(ViewMode mode);
+  // Fields a query asks for under `mode` (strategy + reach + categories; plus values / equity for value
+  // views) and `extra` (the panels' and the filter's).
+  static uint32_t fields_for(ViewMode mode, uint32_t extra = 0);
+  uint32_t query_fields() const;  // fields_for(view mode, extra fields | the filter's)
 
  private:
   struct Shared;  // state the query thread may touch (watermark, alive flag)
@@ -173,8 +188,8 @@ class BrowserModel {
   void request(const std::string& path, bool with_values, int fallback_step = -1);
   void navigate_to(const std::string& path, int fallback_step = -1, std::string notice = {});
   void show_history_entry();  // Back / Forward: the kept snapshot at once, then a query
-  bool needs_query(
-      ViewMode mode) const;  // `mode` needs fields neither the pending query nor the snapshot has
+  bool needs_query(uint32_t fields) const;  // fields neither the pending query nor the snapshot has
+  void compile_filter();
   void notify();
 
   UiPoster post_;
@@ -189,6 +204,9 @@ class BrowserModel {
   std::chrono::steady_clock::time_point pending_since_{};  // when the newest request was sent
   ViewState view_;
   GridAppearance appearance_;
+  CustomGroups custom_;
+  std::shared_ptr<const HandFilter> filter_ = std::make_shared<HandFilter>();
+  uint32_t extra_fields_ = 0;
   std::shared_ptr<const BrowserSnapshot> snapshot_;
   gs::api::Status error_;
   uint64_t next_epoch_ = 0, sent_ = 0;

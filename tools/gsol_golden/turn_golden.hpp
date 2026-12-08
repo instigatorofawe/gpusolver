@@ -17,13 +17,13 @@
 namespace gs::gsol {
 
 inline constexpr const char* kTurnGoldenSpotJson =
-    "{\"game\":{\"ante\":0,\"bb\":2,\"chip_unit\":1,\"rake\":{\"pct\":0},\"variant\":\"nlhe\"},\"players\":[{\"id\":\"BB\","
-    "\"role\":\"OOP\",\"stack\":300},{\"id\":\"BTN\",\"role\":\"IP\",\"stack\":300}],\"ranges\":{\"BB\":\"AA,KK,QQ,JJ,TT,99,"
-    "88,AKs,AQs,AJs,KQs,QJs,JTs,T9s,98s,AKo,AQo\",\"BTN\":\"AA,KK,QQ,JJ,TT,AKs,AQs,KQs,QJs,JTs,T9s,AKo,KJo\"},\"schema\":"
-    "\"gs.spot/1\",\"start\":{\"board\":\"QsJs2s8h\",\"in_hand\":[\"BB\",\"BTN\"],\"pot\":100,\"street\":\"turn\",\"to_act\":"
-    "\"BB\"},\"tree\":{\"kind\":\"sizes\",\"sizes\":{\"river\":[{\"bet\":\"75\",\"raise\":\"3x\",\"seat\":\"BB\"},{\"bet\":"
-    "\"75\",\"raise\":\"3x\",\"seat\":\"BTN\"}],\"turn\":[{\"bet\":\"50\",\"raise\":\"\",\"seat\":\"BB\"},{\"bet\":\"50\","
-    "\"raise\":\"3x\",\"seat\":\"BTN\"}]},\"syntax\":\"pio\"}}";
+    "{\"game\":{\"bb\":2,\"chip_unit\":1,\"rake\":{\"pct\":0},\"variant\":\"nlhe\"},\"schema\":\"gs.spot/2\",\"seat"
+    "s\":[{\"id\":\"BB\",\"range\":\"AA,KK,QQ,JJ,TT,99,88,AKs,AQs,AJs,KQs,QJs,JTs,T9s,98s,AKo,AQo\",\"stack\":300},"
+    "{\"id\":\"BTN\",\"range\":\"AA,KK,QQ,JJ,TT,AKs,AQs,KQs,QJs,JTs,T9s,AKo,KJo\",\"stack\":300}],\"start\":{\"boar"
+    "d\":\"QsJs2s8h\",\"pot\":100,\"street\":\"turn\"},\"tree\":{\"kind\":\"sizes\",\"sizes\":{\"river\":[{\"bet\":"
+    "\"75\",\"raise\":\"3x\",\"seat\":\"BB\"},{\"bet\":\"75\",\"raise\":\"3x\",\"seat\":\"BTN\"}],\"turn\":[{\"bet"
+    "\":\"50\",\"raise\":\"\",\"seat\":\"BB\"},{\"bet\":\"50\",\"raise\":\"3x\",\"seat\":\"BTN\"}]},\"syntax\":\"pi"
+    "o\"}}";
 inline constexpr int kTurnGoldenIterations = 60;
 inline constexpr const char* kTurnGoldenSolutionId = "01937a2b-4c5d-7e6f-8a9b-0c1d2e3f4a5c";
 

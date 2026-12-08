@@ -1,4 +1,4 @@
-// Optional gs.sol/1 sections (E7b; gsol_format.md §4.6): node and turn summaries, values, and the Full-save
+// Optional gs.sol/2 sections (E7b; gsol_format.md §4.6): node and turn summaries, values, and the Full-save
 // state. Every optional summary is recomputable from the required sections (§1), so a v0.1 file gains them by
 // being opened and saved again.
 #pragma once

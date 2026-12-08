@@ -374,7 +374,7 @@ TEST(app_workspace_edits_settings_and_catalog) {
   CHECK(w.perform("edit.undo").ok());
   CHECK(w.is_on("solver.backend.hybrid"));
   CHECK(!w.document().edited());
-  CHECK(w.edit_spot("Edit Ranges", R"({"schema":"gs.spot/1","start":{"board":"AsKd7c"}})"));
+  CHECK(w.edit_spot("Edit Ranges", R"({"schema":"gs.spot/2","start":{"board":"AsKd7c"}})"));
   CHECK(w.document().undo_stack().undo_title() == "Undo Edit Ranges");
   CHECK(w.window_title().find("Edited") != std::string::npos);
   // Close with edits only: asks to save the spot.
@@ -416,7 +416,7 @@ TEST(app_workspace_edits_settings_and_catalog) {
   CHECK(answer_title(Answer::kStopAndSave) == "Stop and Save…");
 }
 
-// Integration (gui_s1_integration.md): File ▸ Save on a bare gs.spot/1 .json asks for an .ispot (the .json
+// Integration (gui_s1_integration.md): File ▸ Save on a bare gs.spot/2 .json asks for an .ispot (the .json
 // keeps its schema), the launch overrides reach Build and Go, and the panels encode and decode.
 TEST(app_workspace_json_save_overrides_panels) {
   test::TempDir tmp("ws_json");
@@ -448,7 +448,7 @@ TEST(app_workspace_json_save_overrides_panels) {
   CHECK(o.proposed == tmp / "bare.ispot");
   CHECK(w.save_to(tmp / "bare.ispot").ok());
   const auto text = read_file(json_file);
-  CHECK(text && text->find("gs.spotdoc/1") == std::string::npos);  // the .json is untouched
+  CHECK(text && text->find("gs.spotdoc/2") == std::string::npos);  // the .json is untouched
   CHECK(w.document().file() == tmp / "bare.ispot");
   CHECK(w.perform("file.save").ok());  // an .ispot saves in place
 

@@ -1,4 +1,4 @@
-// Contract C9: the golden gs.sol/1 file (tests/fixtures/gsol/golden_river.isol, docs/design/gsol_format.md).
+// Contract C9: the golden gs.sol/2 file (tests/fixtures/gsol/golden_river.isol, docs/design/gsol_format.md).
 // 1. The committed golden equals what the hand-made writer produces today (byte for byte), so the format
 //    cannot drift silently; E7a's production writer must pass the same comparison.
 // 2. An independent read-back: header fields, section table, alignment, tree fingerprint against a tree
@@ -36,13 +36,15 @@ TEST(api_gsol_golden_reproducible) {
 TEST(api_gsol_golden_read_back) {
   const std::string file = read_file(kGolden);
   const gsol::Parsed p = gsol::parse(file);
-  CHECK_EQ(p.version, 1u);
+  CHECK_EQ(p.version, 2u);
   CHECK_EQ(p.data_start % 64, size_t(0));
   const auto h = gs::test::json::parse(p.header);
-  CHECK(h["schema"].str == "gs.sol/1");
+  CHECK(h["schema"].str == "gs.sol/2");
+  CHECK(h["game"].str == "hu_postflop");
+  CHECK(h["seats"].num == 2);
   CHECK(h["save_mode"].str == "standard");
   CHECK(h["solution_id"].str.size() == 36 && h["solution_id"].str[14] == '7');
-  CHECK(h["spot"]["schema"].str == "gs.spot/1");
+  CHECK(h["spot"]["schema"].str == "gs.spot/2");
   CHECK(h["spot"]["start"]["board"].str == "QsJh2h8d3c");
   CHECK(h["provenance"]["engine"].str == "hu_postflop");
 

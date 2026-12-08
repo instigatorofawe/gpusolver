@@ -1,4 +1,4 @@
-// isolver check: gs.spot/1 validation (check_spot) and the memory estimate (estimate).
+// isolver check: gs.spot/2 validation (check_spot) and the memory estimate (estimate).
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -15,7 +15,7 @@ namespace {
 const char* const kHelp =
     "usage: isolver check SPOT [--json] [--backend cpu|hybrid] [--no-isomorphism]\n"
     "\n"
-    "Validates a gs.spot/1 file (or an .ispot document holding one; '-' reads stdin) and estimates the\n"
+    "Validates a gs.spot/2 file (or an .ispot document holding one; '-' reads stdin) and estimates the\n"
     "memory a solve needs. Diagnostics name the spot field as a JSON pointer. An .ispot's engine options\n"
     "are the defaults of the estimate, as in solve; the flags override them.\n"
     "\n"
@@ -117,7 +117,7 @@ int cmd_check(int argc, char** argv, int first) {
     std::printf("%s: invalid spot\n", file.c_str());
     return kExitError;
   }
-  std::printf("%s: valid gs.spot/1, spot key %s\n", file.c_str(), c.spot_key.c_str());
+  std::printf("%s: valid gs.spot/2, spot key %s\n", file.c_str(), c.spot_key.c_str());
   if (!est.status.ok()) {
     std::printf("estimate: %s\n", status_text(est.status).c_str());
     return kExitOk;

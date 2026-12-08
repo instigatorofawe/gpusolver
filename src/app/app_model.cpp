@@ -232,8 +232,15 @@ std::vector<fs::path> AppModel::documents_to_reopen() const {
 std::vector<RecoveryEntry> AppModel::recoveries() const { return list_recoveries(paths_.recovery_dir); }
 
 Workspace* AppModel::restore_recovery(const RecoveryEntry& e, Status* error) {
-  auto d = load_spot_document(e.copy, error);
-  if (!d) return nullptr;
+  Status st;
+  auto d = load_spot_document(e.copy, &st);
+  if (!d) {
+    // A copy left by an older version (gs.spotdoc/1) can never be restored: the caller shows the message once
+    // and the copy goes, so later launches do not offer it again. Other failures keep it (Discard removes it).
+    if (st.code == Code::kFormat && st.message == kLegacySpotFileMessage) discard_recovery(e);
+    if (error) *error = std::move(st);
+    return nullptr;
+  }
   // The recovered content opens as an edit of its original file (or untitled), so Save writes it back.
   SpotDocument original = d.value();
   fs::path file;

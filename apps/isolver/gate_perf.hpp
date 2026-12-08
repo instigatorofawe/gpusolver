@@ -25,7 +25,7 @@ namespace isolver {
 class App;
 
 struct PerfOptions {
-  std::filesystem::path spot;  // gs.spotdoc/1 or gs.spot/1; empty: the bundled S3_QsJh2h template
+  std::filesystem::path spot;  // gs.spotdoc/2 or gs.spot/2; empty: the bundled S3_QsJh2h template
   double window_s = 30;        // the measurement window while solving
   double warmup_s = 3;         // after the solve is Running (GPU warm-up done) and before the window
   int bursts = 6;              // ⌘↓ / ⌘↑ bursts while running, and as many paused

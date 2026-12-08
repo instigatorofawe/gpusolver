@@ -13,7 +13,7 @@
 //   --{flop,turn,river}-{bet,raise} SIZES    both players (postflop-solver size syntax; "" = none)
 //   --thresholds A,F,M      add-all-in, force-all-in, merging (default 1.5,0.15,0.1)
 //   --oop-range R --ip-range R               default: the SRP ranges (tests/test_data.hpp)
-//   --rake PCT[,CAP]        rake as % of the pot (gs.spot/1 game.rake.pct), capped at CAP chips (omitted = no
+//   --rake PCT[,CAP]        rake as % of the pot (gs.spot/2 game.rake.pct), capped at CAP chips (omitted = no
 //                           cap) (docs/design/rake.md); also overrides a --ref file's rake. Default: none.
 //                           With rake, exploitability is postflop-solver's raked definition and RESULT adds
 //                           rake_pct= rake_cap= (ev_oop + ev_ip = pot minus the expected rake). CAP 0 means
@@ -290,7 +290,7 @@ int main(int argc, char** argv) {
         if (have_size[s]) cfg.set_sizes(Street(s), BetSizeOptions::parse(bet[s], raise[s]));
     }
 
-    if (have_rake) {  // gs.spot/1 game.rake {pct, cap}: rate = pct / 100, no cap = infinity
+    if (have_rake) {  // gs.spot/2 game.rake {pct, cap}: rate = pct / 100, no cap = infinity
       cfg.rake_rate = rake_pct / 100.0;
       cfg.rake_cap = rake_cap;
     }

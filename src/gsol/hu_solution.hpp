@@ -1,4 +1,4 @@
-// HU engine solutions from gs.sol/1 files (E7a) and the save hook shared with the live backend.
+// HU engine solutions from gs.sol/2 files (E7a) and the save hook shared with the live backend.
 //
 // solution_open (v0.1, gui.md §3.7): read the header, compile the stored spot, rebuild the tree and compare its
 // fingerprint (and bytes) with the file's tree section, rebuild the hand lists and compare them with the hands
@@ -37,7 +37,7 @@ struct OpenOptions {
 };
 
 // Opens a Standard or Full file (a Full file opens through its strategy sections like a Standard one; its state is
-// read only by Job::build_from_file). Never throws: nullptr with `out` = kIo (cannot read), kFormat (not a valid gs.sol/1
+// read only by Job::build_from_file). Never throws: nullptr with `out` = kIo (cannot read), kFormat (not a valid gs.sol/2
 // file, fingerprint / hands / boards mismatch, malformed sections), kOutOfMemory, kUnsupported (a save mode or
 // spot feature this engine cannot load).
 std::unique_ptr<session::SolveBackend> open_solution(const std::string& path, api::Status& out,

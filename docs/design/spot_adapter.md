@@ -1,6 +1,7 @@
 # Spot adapter, Pio tree options and Pio configuration text (E4, E4b)
 
-Status: implemented on `gui/e4-spot` (2026-12-05). Scope: gui.md §4 rows E4 and E4b, §2.3, user decision 3,
+Status: implemented on `gui/e4-spot` (2026-12-05); moved to gs.spot/2 in MC0b (2026-12-07, docs/design/mc0b.md):
+§2's seat rules and §4's key are updated below, everything else carried over unchanged. Scope: gui.md §4 rows E4 and E4b, §2.3, user decision 3,
 contract C2 (schemas/). Code: `src/spot/` (library `gpusolver_spot`), the facade slice `src/api/spot_api.cpp`
 and `engines()` / `estimate()` in `src/api/registry.cpp`, the tree rules in `include/gpusolver/tree_config.hpp`
 (`PioTreeOptions`) and `src/core/action_tree.cpp`. Tests: `tests/api/test_spot.cpp` (`spot_*`),
@@ -25,18 +26,21 @@ backend's `build` (E1) calls it and builds `ActionTree(hu.tree)` and the solver 
 
 ## 2. check() and the diagnostics
 
-`check()` accepts a `gs.spot/1` or a whole `gs.spotdoc/1` (pointers then start with `/spot`). It reports every
+`check()` accepts a `gs.spot/2` or a whole `gs.spotdoc/2` (pointers then start with `/spot`); a `gs.spot/1` or
+`gs.spotdoc/1` is one `/schema` error with the "older version" message (`CheckResult::legacy`, kFormat). It reports every
 problem it finds (not only the first), at the pointers of schemas/diagnostics.md, with these rules:
 
 - Unknown members are errors at their own pointer (`additionalProperties: false`); `null` equals absent.
-- Seats: exactly two; the OOP seat is `start.to_act`, else the seat with `role: "OOP"`, else the other seat of
-  `role: "IP"`, else the first `start.in_hand` seat (the schema's default), else `players[0]` (deviation E4-8). A
-  `to_act` seat whose role is IP is an error; equal roles are an error at `/players/1/role`. Unequal stacks are a warning at the larger stack; the engine plays the smaller one.
+- Seats: exactly two, in postflop action order: `seats[0]` is OOP, `seats[1]` IP (spot_v2.md §3; before MC0b
+  the OOP seat came from `to_act` / `role`, deviation E4-8). Duplicate ids are an error at `/seats/<i>/id`.
+  Unequal stacks are a warning at the larger stack; the engine plays the smaller one. Size entries name a
+  seat by `seat` (id) or `role` (`OOP` / `IP`); normalization writes `seat`.
 - Amounts (pot, stacks, `Nc` constants, `min_bet`) must be whole multiples of `game.chip_unit`; engine chips
   are display chips / chip unit. Pot + 2 × stack must stay below 2^30 engine chips.
 - A range whose combos all touch the board is an **error** (diagnostics.md listed a warning, but no solver can
   be built without hands).
-- `start.committed` summing to more than the pot is a warning; less is an info ("dead money").
+- `seats[].committed` summing to more than the pot is a warning; less is an info ("dead money"); absent
+  everywhere means half the pot each.
 - After the field checks, the tree is compiled and the tree builder runs once in counting mode
   (`count_tree_nodes`: nothing is stored); builder failures (more than `kMaxActions` actions, a forced flop
   action without sizes) are errors at `/tree`, and so is a tree of more than `kMaxTemplateNodes` = 1,000,000
@@ -82,25 +86,23 @@ accepted size.
 Pio's `c` on a raise: the Pio manual defines `c` only as "fixed chip amount"; limit-style configs (bet `100c`,
 raise `100c`) only make sense as "raise by", which is also the engine meaning, so no conversion is applied.
 
-## 4. Normalization and spot_key v1
+## 4. Normalization and the spot key
 
-`normalized_json` (schemas/README.md §4) is the canonical text of the spot after: defaults filled (ante 0, rake
-`{pct}`, chip unit, roles, `in_hand`, `to_act`, `committed` = equal halves), sizes rewritten in engine syntax
+`normalized_json` (schemas/README.md §4) is the canonical text of the spot after: defaults filled (`sb`, `ante {mode:
+none}`, rake `{pct, no_flop_no_drop}`, chip unit, each seat's `committed` = equal halves), sizes rewritten in engine syntax
 (`syntax: "engine"`), ranges in `Range::to_string` form, flop cards sorted by card index descending (turn and
 river keep their place), streets before `start.street` and donk entries that cannot apply dropped, engine
 `raise_cap` of all nulls dropped, and the per-seat Pio flags reduced to one form (global flag when all agree,
 per-seat overrides otherwise). Normalizing a normalized spot is the identity (tested on the goldens and on
 `tests/fixtures/spot/pio_options.normalized.json`), and the tree built from either is identical.
 
-`spot_key` = `"1:" + first 32 hex digits of SHA-256(normalized_json)` (portable FIPS 180-4 implementation in
-`src/spot/canonical.cpp`). S3 QsJh2h: `1:394a6d0198e185f18cfc5174502304f8` (pinned by
-`spot_key_v1_stable_and_format_independent`). Engine options are not in the spot, so the `.ispot` engine
-block never changes the key.
-
-**`spot_key` v2 (E14, `docs/design/e14_canon.md §5`).** `src/spot/spot_key_v2.{hpp,cpp}` (`gs::api::spot_key_v2`)
-computes `"2:" + 32 hex` over a suit-canonicalized `(board, live ranges)` pair with dead combos stripped,
-board-stabilizer tie-breaking and role-canonical (OOP/IP) seat ordering. `spot_key` v1 remains unchanged and
-byte-identical.
+`spot_key` is version 3 (spot_v2.md §7; `src/spot/spot_key.{hpp,cpp}`, `gs::api::spot_key_v3`):
+`"3:" + first 32 hex digits of SHA-256` (portable FIPS 180-4 implementation in `src/spot/canonical.cpp`) of the
+normalized spot with E14's canonicalization applied (`docs/design/e14_canon.md §5`: the board suit-canonicalized,
+dead combos stripped, ranges permuted with board-stabilizer tie-breaking). S3 QsJh2h:
+`3:286e481d05ad6994041b450747c1558f` (pinned by `spot_key_v3_stable_and_format_independent`). Engine options are
+not in the spot, so the `.ispot` engine block never changes the key. Versions 1 (the plain normalized hash) and 2
+(E14's key over gs.spot/1) were deleted with gs.spot/1 in MC0b.
 
 ## 5. Pio global options (E4b)
 
@@ -208,4 +210,4 @@ multiplatform.md §6). The stub stays behind test engine ids (`hu_postflop_stub`
 | E4-7 | Pio tree configuration format taken from public saved-config examples, not an official spec | none is published (gui_presentation.md checklist item 9) |
 | E4-8 | `start.to_act` default: role OOP, else the other seat of role IP, else the first `in_hand` seat (schema text amended; it said only "the first in_hand seat") | roles describe the same position; a spot with roles but no `to_act` must keep its OOP seat |
 | E4-9 | `/tree` error "tree too large" above 1,000,000 template nodes | the live check / estimate (U3) must stay fast and bounded in memory; such a tree could not be solved anyway |
-| E4-10 | `gs.spotdoc/1` envelope problems are warnings, not errors (the schema says `additionalProperties: false`) | the envelope is app state, not part of the spot; a newer app's document must still check and solve |
+| E4-10 | `gs.spotdoc/1` (now `/2`) envelope problems are warnings, not errors (the schema says `additionalProperties: false`) | the envelope is app state, not part of the spot; a newer app's document must still check and solve |

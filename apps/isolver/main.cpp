@@ -40,7 +40,7 @@ namespace fs = std::filesystem;
 
 const char* const kUsage =
     "usage: isolver-gui [FILE...] [options]\n"
-    "  FILE                 .ispot / gs.spot/1 .json spot (edit mode) or .isol solution (browse mode);\n"
+    "  FILE                 .ispot / gs.spot/2 .json spot (edit mode) or .isol solution (browse mode);\n"
     "                       without one, an untitled spot from the first template\n"
     "  --engine ID          engine id (default hu_postflop; hu_postflop_stub for a synthetic solve)\n"
     "  --backend B          hybrid or cpu (default: the document's)\n"
@@ -61,7 +61,7 @@ const char* const kUsage =
     "  --gate DIR           run the S1 feature gate; screenshots and its config dir go to DIR\n"
     "  --e2e DIR            run the end-to-end scenario on a small flop (real engine): Build, Go, browse, save,\n"
     "                       reopen; screenshots, its config dir and e2e_result.json go to DIR\n"
-    "  --e2e-spot FILE      the e2e scenario on this spot (.ispot / gs.spot/1 .json) instead of the small flop,\n"
+    "  --e2e-spot FILE      the e2e scenario on this spot (.ispot / gs.spot/2 .json) instead of the small flop,\n"
     "                       solved to each --e2e-targets value in turn (default 1,0.5,0.3), no time limit\n"
     "  --e2e-targets LIST   comma-separated targets, %% pot\n"
     "  --perf DIR           the responsiveness scenario (frames, navigation latency while solving and stopped,\n"

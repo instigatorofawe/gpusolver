@@ -1,4 +1,4 @@
-// isolver pio: PioSOLVER tree configuration text <-> gs.spot/1 (import_pio_config / export_pio_config;
+// isolver pio: PioSOLVER tree configuration text <-> gs.spot/2 (import_pio_config / export_pio_config;
 // format and mapping: docs/design/spot_adapter.md §6). Every line that cannot be mapped (import) and every spot
 // field Pio cannot express (export) is reported; nothing is dropped silently.
 #include <cstdio>
@@ -17,7 +17,7 @@ const char* const kHelp =
     "       isolver pio export SPOT [-o CONFIG.txt]\n"
     "\n"
     "import  reads PioSOLVER tree configuration text (Tree > Copy Config; a saved preflop+postflop setup works\n"
-    "        too: its first flop block is used) and writes a gs.spot/1 file. The configuration carries ranges,\n"
+    "        too: its first flop block is used) and writes a gs.spot/2 file. The configuration carries ranges,\n"
     "        board, pot, stacks and the betting tree; --base supplies everything else (seat names, game, rake\n"
     "        when the text has none). Lines that cannot be mapped are reported with their line number.\n"
     "export  writes the configuration text of a spot (or .ispot) and reports what Pio cannot express.\n"

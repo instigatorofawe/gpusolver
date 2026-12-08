@@ -1,5 +1,5 @@
-// gs.spot/1 parser, checker, normalizer and HU compiler (E4). Pointers: schemas/diagnostics.md;
-// normalization: schemas/README.md §4; semantics: docs/design/spot_adapter.md.
+// gs.spot/2 parser, checker, normalizer and HU compiler (E4; gs.spot/2 since MC0b). Pointers:
+// schemas/diagnostics.md, spot_v2.md §8; normalization: spot_v2.md §7; semantics: docs/design/spot_adapter.md.
 #include "spot/spot.hpp"
 
 #include <algorithm>
@@ -12,7 +12,9 @@
 #include <string_view>
 
 #include "gpusolver/action_tree.hpp"
+#include "gpusolver/mccfr/preflop_tree.hpp"
 #include "spot/json.hpp"
+#include "spot/spot_key.hpp"
 
 namespace gs::spot {
 
@@ -102,8 +104,8 @@ std::string trim_lower(const std::string& s) {
 
 struct SeatIn {
   std::string id;
-  std::string role;  // "" = not given
   double stack = 0;
+  std::optional<double> committed;  // seats[].committed; nullopt = not given
 };
 struct SeatSizesIn {
   int index = -1;  // index in /tree/sizes/<street> (-1 = the seat has no entry)
@@ -142,7 +144,7 @@ bool valid_template_action(std::string_view a) {
   return is_removable_action_token(a);
 }
 
-// Parses a gs.spot/1 template_path into both an engine path (mapping seat prefixes to "0:" / "1:")
+// Parses a gs.spot/2 template_path into both an engine path (mapping seat prefixes to "0:" / "1:")
 // and a canonical path (seat prefixes stripped). Returns an error message, empty when ok.
 std::string parse_template_path(const std::string& path, bool hu, int oop,
                                 const std::function<int(const std::string&)>& seat_index,
@@ -224,12 +226,20 @@ CheckResult check(const std::string& text) {
     c.err("", "not a JSON object");
     return res;
   }
-  // A gs.spotdoc/1 holding the spot: pointers get the "/spot" prefix.
+  // gs.spot/1 and gs.spotdoc/1 are gone (spot_v2.md, preflop_scope.md §9.1 #8): no converter, no back-compat.
+  auto legacy = [&](const std::string& ptr) {
+    res.legacy = true;
+    c.err(ptr, kLegacySpotMessage);
+    return res;
+  };
+  // A gs.spotdoc/2 holding the spot: pointers get the "/spot" prefix.
   const json* spotp = &root;
   if (const json* sch = member(root, "schema"); sch && sch->is_string() && *sch == "gs.spotdoc/1") {
+    return legacy("/schema");
+  } else if (sch && sch->is_string() && *sch == "gs.spotdoc/2") {
     spotp = member(root, "spot");
     if (!spotp || !spotp->is_object()) {
-      c.err("/spot", "a gs.spotdoc/1 needs a \"spot\" object");
+      c.err("/spot", "a gs.spotdoc/2 needs a \"spot\" object");
       return res;
     }
     // The envelope is the app's (only /spot enters the spot key and the engine): its problems are warnings
@@ -261,84 +271,144 @@ CheckResult check(const std::string& text) {
     c.prefix = "/spot";
   }
   const json& s = *spotp;
-  if (const json* sch = member(s, "schema"); !sch || !sch->is_string() || *sch != "gs.spot/1") {
-    c.err("/schema", "expected \"gs.spot/1\"");
+  if (const json* sch = member(s, "schema"); sch && sch->is_string() && *sch == "gs.spot/1") {
+    return legacy("/schema");
+  } else if (!sch || !sch->is_string() || *sch != "gs.spot/2") {
+    c.err("/schema", "expected \"gs.spot/2\"");
     return res;
   }
-  unknown_keys(c, s, "", {"schema", "game", "players", "start", "ranges", "tree"});
+  // A preflop-rooted spot (spot_v2.md §2): the rule layer's diagnostics (MC3's parser and compiler, spot_v2.md
+  // §8), then the engine error: such spots belong to the MCCFR engines, the HU postflop engine starts later.
+  {
+    const json* st = member(s, "start");
+    const json* sv = st && st->is_object() ? member(*st, "street") : nullptr;
+    const json* tr = member(s, "tree");
+    const json* kd = tr && tr->is_object() ? member(*tr, "kind") : nullptr;
+    const bool preflop_street = sv && sv->is_string() && *sv == "preflop";
+    const bool rules_tree = kd && kd->is_string() && *kd == "rules";
+    if (preflop_street || (rules_tree && !sv)) {
+      res.preflop_rooted = true;
+      const mccfr::rules::CompileResult cr = mccfr::rules::compile_json(text);
+      // compile_json's pointers already carry the "/spot" prefix inside a document.
+      for (const mccfr::rules::Diagnostic& d : cr.diagnostics) {
+        res.diagnostics.push_back({d.severity, d.pointer, d.message, 0});
+        if (d.severity >= 2) ++c.errors;
+      }
+      c.err("/start/street", "a preflop-rooted spot needs an MCCFR engine (nlhe_mccfr); the HU postflop engine "
+                             "starts on the flop, turn or river");
+      return res;
+    }
+    if (rules_tree) {
+      c.err("/tree/kind", "a postflop-rooted spot needs tree.kind \"sizes\" (\"rules\" starts preflop)");
+      return res;
+    }
+  }
+  unknown_keys(c, s, "", {"schema", "game", "seats", "start", "tree"});
 
   // ---- game ----
-  double bb = 1, ante = 0, chip_unit = 1, rake_pct = 0;
+  double bb = 1, chip_unit = 1, rake_pct = 0, sb = -1, ante_amount = 0;
+  std::string ante_mode = "none";
+  bool no_flop_no_drop = true;
   std::optional<double> rake_cap;
   const json* game = member(s, "game");
   if (!game || !game->is_object()) {
     c.err("/game", "missing or not an object");
   } else {
-    unknown_keys(c, *game, "/game", {"variant", "bb", "ante", "rake", "chip_unit"});
+    unknown_keys(c, *game, "/game", {"variant", "chip_unit", "bb", "sb", "ante", "rake"});
     const json* var = member(*game, "variant");
     if (!var || !var->is_string() || *var != "nlhe")
       c.err("/game/variant", "the HU engine supports \"nlhe\" only");
     if (!member(*game, "bb")) c.err("/game/bb", "missing");
     bb = number(c, *game, "bb", "/game/bb", 1, 0, true);
-    ante = number(c, *game, "ante", "/game/ante", 0, 0, false);
     chip_unit = number(c, *game, "chip_unit", "/game/chip_unit", 1, 0, true);
+    if (member(*game, "sb")) {
+      sb = number(c, *game, "sb", "/game/sb", -1, 0, false);
+      if (sb > bb) c.err("/game/sb", "the small blind " + fmt(sb) + " is larger than the big blind " + fmt(bb));
+    }
+    if (const json* an = member(*game, "ante")) {
+      if (!an->is_object()) {
+        c.err("/game/ante", "must be an object {mode, amount}");
+      } else {
+        unknown_keys(c, *an, "/game/ante", {"mode", "amount"});
+        const json* md = member(*an, "mode");
+        if (!md || !md->is_string() || (*md != "none" && *md != "each" && *md != "bb"))
+          c.err("/game/ante/mode", "must be \"none\", \"each\" or \"bb\"");
+        else
+          ante_mode = *md;
+        ante_amount = number(c, *an, "amount", "/game/ante/amount", 0, 0, false);
+        if (ante_mode != "none" && !(ante_amount > 0))
+          c.warn("/game/ante/amount", "ante mode \"" + ante_mode + "\" with no amount: no ante is posted");
+      }
+    }
     if (const json* rake = member(*game, "rake")) {
       if (!rake->is_object()) {
-        c.err("/game/rake", "must be an object {pct, cap}");
+        c.err("/game/rake", "must be an object {pct, cap, no_flop_no_drop}");
       } else {
-        unknown_keys(c, *rake, "/game/rake", {"pct", "cap"});
+        unknown_keys(c, *rake, "/game/rake", {"pct", "cap", "no_flop_no_drop", "cap_tiers"});
         rake_pct = number(c, *rake, "pct", "/game/rake/pct", 0, 0, false, 100);
         if (member(*rake, "cap")) rake_cap = number(c, *rake, "cap", "/game/rake/cap", 0, 0, false);
         if (rake_pct > 0 && rake_cap && *rake_cap == 0)
           c.warn("/game/rake/cap", "cap 0 means no rake (postflop-solver rule); use null for no cap");
+        if (const json* nf = member(*rake, "no_flop_no_drop")) {
+          if (!nf->is_boolean())
+            c.err("/game/rake/no_flop_no_drop", "must be true or false");
+          else
+            no_flop_no_drop = nf->get<bool>();
+        }
+        if (member(*rake, "cap_tiers"))
+          c.err("/game/rake/cap_tiers", "reserved: rake cap tiers are not supported yet");
       }
     }
   }
+  // Default small blind: bb / 2 rounded down to the chip unit (spot_v2.md §4). Every amount is a multiple of
+  // the chip unit, but the blinds and antes of a postflop-rooted spot are display only (the pot already holds
+  // them), so a given small blind or ante off the chip unit is a warning, not an error.
+  if (sb < 0)
+    sb = std::floor(bb / 2 / chip_unit + 1e-9) * chip_unit;
+  else if (chip_unit > 0 && !multiple_of(sb, chip_unit))
+    c.warn("/game/sb", "the small blind " + fmt(sb) + " is not a multiple of the chip unit " + fmt(chip_unit));
+  if (chip_unit > 0 && ante_mode != "none" && ante_amount > 0 && !multiple_of(ante_amount, chip_unit))
+    c.warn("/game/ante/amount",
+           "the ante " + fmt(ante_amount) + " is not a multiple of the chip unit " + fmt(chip_unit));
 
-  // ---- players ----
+  // ---- seats (postflop action order: seat 0 acts first, OOP; seat 1 is IP) ----
   std::vector<SeatIn> seats;
-  const json* players = member(s, "players");
-  if (!players || !players->is_array()) {
-    c.err("/players", "missing or not an array");
+  const json* seats_j = member(s, "seats");
+  if (!seats_j || !seats_j->is_array()) {
+    c.err("/seats", "missing or not an array");
   } else {
-    for (size_t i = 0; i < players->size(); ++i) {
-      const json& p = (*players)[i];
-      const std::string ptr = "/players/" + std::to_string(i);
+    for (size_t i = 0; i < seats_j->size(); ++i) {
+      const json& p = (*seats_j)[i];
+      const std::string ptr = "/seats/" + std::to_string(i);
       SeatIn seat;
       if (!p.is_object()) {
-        c.err(ptr, "must be an object {id, role, stack}");
+        c.err(ptr, "must be an object {id, stack, range, committed}");
         seats.push_back(seat);
         continue;
       }
-      unknown_keys(c, p, ptr, {"id", "role", "stack"});
+      unknown_keys(c, p, ptr, {"id", "stack", "range", "committed"});
       const json* id = member(p, "id");
-      bool id_ok = id && id->is_string() && !id->get_ref<const std::string&>().empty() &&
-                   id->get_ref<const std::string&>().size() <= 16 &&
-                   std::isalpha(static_cast<unsigned char>((*id).get_ref<const std::string&>()[0]));
-      if (id_ok)
-        for (char ch : id->get_ref<const std::string&>())
-          id_ok = id_ok && (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '+');
-      if (!id_ok)
+      if (!id || !id->is_string() || id->get_ref<const std::string&>().size() > 16 ||
+          !valid_seat_id_chars(id->get_ref<const std::string&>()))
         c.err(ptr + "/id", "seat id must be 1-16 letters, digits, '_' or '+', starting with a letter");
       else
         seat.id = *id;
-      if (const json* role = member(p, "role")) {
-        if (!role->is_string() || (*role != "OOP" && *role != "IP"))
-          c.err(ptr + "/role", "must be \"OOP\" or \"IP\"");
-        else
-          seat.role = *role;
-      }
       if (!member(p, "stack")) c.err(ptr + "/stack", "missing");
       seat.stack = number(c, p, "stack", ptr + "/stack", 0, 0, true);
+      if (const json* cm = member(p, "committed")) {
+        if (!cm->is_number() || !(cm->get<double>() >= 0) || !std::isfinite(cm->get<double>()))
+          c.err(ptr + "/committed", "must be a number >= 0");
+        else
+          seat.committed = cm->get<double>();
+      }
       seats.push_back(seat);
     }
     if (seats.size() != 2)
-      c.err("/players",
-            "the HU postflop engine needs exactly 2 players (got " + std::to_string(seats.size()) + ")");
+      c.err("/seats", "the HU postflop engine needs exactly 2 seats (got " + std::to_string(seats.size()) + ")");
     for (size_t i = 0; i < seats.size(); ++i)
       for (size_t k = 0; k < i; ++k)
         if (!seats[i].id.empty() && seats[i].id == seats[k].id)
-          c.err("/players", "duplicate seat id \"" + seats[i].id + "\"");
+          c.err("/seats/" + std::to_string(i) + "/id", "duplicate seat id \"" + seats[i].id + "\"");
   }
   const bool hu =
       seats.size() == 2 && !seats[0].id.empty() && !seats[1].id.empty() && seats[0].id != seats[1].id;
@@ -352,20 +422,17 @@ CheckResult check(const std::string& text) {
   int street = -1;
   std::vector<Card> board;
   double pot = 0;
-  int oop = -1;  // index into seats
-  std::map<std::string, double> committed;
+  const int oop = hu ? 0 : -1;  // seat 0 acts first postflop (spot_v2.md §3)
   const json* start = member(s, "start");
   if (!start || !start->is_object()) {
     c.err("/start", "missing or not an object");
   } else {
-    unknown_keys(c, *start, "/start", {"street", "board", "pot", "in_hand", "to_act", "committed"});
+    unknown_keys(c, *start, "/start", {"street", "board", "pot"});
     const json* st = member(*start, "street");
     if (!st || !st->is_string()) {
       c.err("/start/street", "missing");
-    } else if (*st == "preflop") {
-      c.err("/start/street", "the HU postflop engine starts on the flop, turn or river");
     } else if ((street = street_of(*st)) < 0) {
-      c.err("/start/street", "must be \"flop\", \"turn\" or \"river\"");
+      c.err("/start/street", "must be \"preflop\", \"flop\", \"turn\" or \"river\"");
     }
     const json* bd = member(*start, "board");
     if (!bd || !bd->is_string()) {
@@ -396,80 +463,34 @@ CheckResult check(const std::string& text) {
     }
     if (!member(*start, "pot")) c.err("/start/pot", "missing");
     pot = number(c, *start, "pot", "/start/pot", 0, 0, true);
-    if (hu) {
-      int first_in_hand = -1;  // to_act default (schema): the first in_hand seat
-      if (const json* ih = member(*start, "in_hand")) {
-        std::set<std::string> in;
-        if (!ih->is_array())
-          c.err("/start/in_hand", "must be an array of seat ids");
-        else
-          for (const json& x : *ih) {
-            if (!x.is_string() || seat_index(x) < 0)
-              c.err("/start/in_hand", "unknown seat id " + x.dump());
-            else {
-              in.insert(x.get<std::string>());
-              if (first_in_hand < 0) first_in_hand = seat_index(x);
-            }
-          }
-        if (ih->is_array() && in.size() != seats.size())
-          c.err("/start/in_hand", "the HU postflop engine needs both players in the hand");
-      }
-      int role_oop = -1, role_ip = -1;
-      for (int i = 0; i < 2; ++i) {
-        if (seats[i].role == "OOP") role_oop = role_oop < 0 ? i : 99;
-        if (seats[i].role == "IP") role_ip = role_ip < 0 ? i : 99;
-      }
-      if (role_oop == 99 || role_ip == 99) {
-        c.err("/players/1/role", "both players have the same role");
-        role_oop = role_ip = -1;
-      }
-      if (const json* ta = member(*start, "to_act")) {
-        if (!ta->is_string() || seat_index(*ta) < 0) {
-          c.err("/start/to_act", "unknown seat id");
-        } else {
-          oop = seat_index(*ta);
-          if (seats[oop].role == "IP")
-            c.err("/start/to_act", "not the first seat to act postflop: its role is IP");
-        }
-      }
-      if (oop < 0)
-        oop = role_oop >= 0 ? role_oop : role_ip >= 0 ? 1 - role_ip : first_in_hand >= 0 ? first_in_hand : 0;
-      if (const json* cm = member(*start, "committed")) {
-        if (!cm->is_object()) {
-          c.err("/start/committed", "must be an object {seat id: chips}");
-        } else {
-          double sum = 0;
-          std::string last;
-          for (auto it = cm->begin(); it != cm->end(); ++it) {
-            const std::string ptr = "/start/committed/" + pointer_token(it.key());
-            if (seat_index(it.key()) < 0) {
-              c.err(ptr, "unknown seat id");
-              continue;
-            }
-            if (!it->is_number() || !(it->get<double>() >= 0)) {
-              c.err(ptr, "must be a number >= 0");
-              continue;
-            }
-            committed[it.key()] = it->get<double>();
-            sum += it->get<double>();
-            last = ptr;
-          }
-          if (!last.empty() && pot > 0 && sum > pot * (1 + 1e-12))
-            c.warn(last, "committed amounts sum to " + fmt(sum) + ", more than the pot " + fmt(pot));
-          else if (!last.empty() && pot > 0 && sum < pot * (1 - 1e-12))
-            c.info(last,
-                   "dead money " + fmt(pot - sum) + " (pot " + fmt(pot) + " - committed " + fmt(sum) + ")");
-        }
-      }
-    }
   }
+  // seats[].committed: chips each seat put into the pot before the spot (display; dead money = pot - sum).
+  bool any_committed = false;
+  if (hu) {
+    double sum = 0;
+    std::string last;
+    for (int i = 0; i < 2; ++i)
+      if (seats[i].committed) {
+        any_committed = true;
+        sum += *seats[i].committed;
+        last = "/seats/" + std::to_string(i) + "/committed";
+      }
+    if (!last.empty() && pot > 0 && sum > pot * (1 + 1e-12))
+      c.warn(last, "committed amounts sum to " + fmt(sum) + ", more than the pot " + fmt(pot));
+    else if (!last.empty() && pot > 0 && sum < pot * (1 - 1e-12))
+      c.info(last, "dead money " + fmt(pot - sum) + " (pot " + fmt(pot) + " - committed " + fmt(sum) + ")");
+  }
+  // Committed amount of a seat in the normalized form: equal shares of the pot when no seat gives one.
+  auto committed_of = [&](int i) -> double {
+    return !any_committed ? pot / 2 : seats[size_t(i)].committed.value_or(0.0);
+  };
   // Chip units and engine limits.
   double eff = 0;
   if (hu && seats[0].stack > 0 && seats[1].stack > 0) {
     eff = std::min(seats[0].stack, seats[1].stack);
     if (seats[0].stack != seats[1].stack) {
       const int big = seats[0].stack > seats[1].stack ? 0 : 1;
-      c.warn("/players/" + std::to_string(big) + "/stack",
+      c.warn("/seats/" + std::to_string(big) + "/stack",
              "stacks differ: the HU engine plays the effective stack " + fmt(eff));
     }
     for (int i = 0; i < 2; ++i)
@@ -482,18 +503,13 @@ CheckResult check(const std::string& text) {
   if (pot > 0 && eff > 0 && (pot + 2 * eff) / chip_unit > double(1 << 30))
     c.err("/start/pot", "pot + stacks exceed the engine's limit of 2^30 chip units");
 
-  // ---- ranges ----
+  // ---- ranges (seats[].range) ----
   std::array<Range, 2> ranges;  // by seat index
   std::array<bool, 2> range_ok{false, false};
-  const json* rg = member(s, "ranges");
-  if (!rg || !rg->is_object()) {
-    c.err("/ranges", "missing or not an object");
-  } else if (hu) {
-    for (auto it = rg->begin(); it != rg->end(); ++it)
-      if (seat_index(it.key()) < 0) c.err("/ranges/" + pointer_token(it.key()), "unknown seat id");
+  if (hu) {
     for (int i = 0; i < 2; ++i) {
-      const std::string ptr = "/ranges/" + pointer_token(seats[i].id);
-      const json* r = member(*rg, seats[i].id.c_str());
+      const std::string ptr = "/seats/" + std::to_string(i) + "/range";
+      const json* r = member((*seats_j)[size_t(i)], "range");
       if (!r || !r->is_string()) {
         c.err(ptr, "missing range for seat " + seats[i].id);
         continue;
@@ -584,13 +600,24 @@ CheckResult check(const std::string& text) {
               c.err(ep, "must be an object {seat, bet, raise}");
               continue;
             }
-            unknown_keys(c, e, ep, {"seat", "bet", "raise", "add_allin", "dont_3bet"});
+            unknown_keys(c, e, ep, {"seat", "role", "bet", "raise", "add_allin", "dont_3bet"});
+            // An entry names its seat by id or by postflop role (OOP = seat 0, IP = seat 1; spot_v2.md §6).
             const json* seat = member(e, "seat");
-            int si = seat && seat->is_string() ? seat_index(*seat) : -1;
-            if (si < 0) {
-              c.err(ep + "/seat", "unknown seat id");
-            } else if (!seen.insert(seat->get<std::string>()).second) {
-              c.err(ep + "/seat", "seat listed twice on the " + std::string(kStreetNames[st]));
+            const json* role = member(e, "role");
+            int si = -1;
+            if (seat && role) {
+              c.err(ep, "give \"seat\" or \"role\", not both");
+            } else if (role) {
+              if (!role->is_string() || (*role != "OOP" && *role != "IP"))
+                c.err(ep + "/role", "must be \"OOP\" or \"IP\"");
+              else
+                si = *role == "OOP" ? 0 : 1;
+            } else {
+              si = seat && seat->is_string() ? seat_index(*seat) : -1;
+              if (si < 0) c.err(ep + "/seat", "unknown seat id");
+            }
+            if (si >= 0 && hu && !seen.insert(seats[size_t(si)].id).second) {
+              c.err(ep + (role ? "/role" : "/seat"), "seat listed twice on the " + std::string(kStreetNames[st]));
               si = -1;
             }
             SeatSizesIn in;
@@ -884,10 +911,7 @@ CheckResult check(const std::string& text) {
   hs.pot = pot;
   hs.effective_stack = eff;
   hs.rake_pct = rake_pct;
-  for (int p = 0; p < 2; ++p) {
-    const std::string& id = seats[seat_of[p]].id;
-    hs.start_committed[p] = committed.empty() ? pot / 2 : (committed.count(id) ? committed.at(id) : 0.0);
-  }
+  for (int p = 0; p < 2; ++p) hs.start_committed[p] = committed_of(seat_of[p]);
   hs.rake_cap = rake_cap;
 
   // Effective Pio flags per street (streets before the start are dropped).
@@ -903,7 +927,7 @@ CheckResult check(const std::string& text) {
     tc.initial_street = Street(street);
     tc.starting_pot = int32_t(std::llround(pot / chip_unit));
     tc.effective_stack = int32_t(std::llround(eff / chip_unit));
-    // Rake (E15, docs/design/rake.md): gs.spot/1 pct -> rate, cap in display chips -> engine chips, null = none.
+    // Rake (E15, docs/design/rake.md): gs.spot/2 pct -> rate, cap in display chips -> engine chips, null = none.
     tc.rake_rate = rake_pct / 100;
     tc.rake_cap = rake_cap ? *rake_cap / chip_unit : std::numeric_limits<double>::infinity();
     for (int st = street; st < 3; ++st) {
@@ -1028,27 +1052,21 @@ CheckResult check(const std::string& text) {
 
   // ---- normalized form (schemas/README.md §4) ----
   json n;
-  n["schema"] = "gs.spot/1";
-  n["game"] = {{"variant", "nlhe"}, {"bb", bb}, {"ante", ante}, {"chip_unit", chip_unit}};
-  n["game"]["rake"] = {{"pct", rake_pct}};
+  n["schema"] = "gs.spot/2";
+  n["game"] = {{"variant", "nlhe"}, {"bb", bb}, {"sb", sb}, {"chip_unit", chip_unit}};
+  n["game"]["ante"] = {{"mode", ante_mode}};
+  if (ante_mode != "none") n["game"]["ante"]["amount"] = ante_amount;
+  n["game"]["rake"] = {{"pct", rake_pct}, {"no_flop_no_drop", no_flop_no_drop}};
   if (rake_cap) n["game"]["rake"]["cap"] = *rake_cap;
-  n["players"] = json::array();
+  n["seats"] = json::array();
   for (int i = 0; i < 2; ++i)
-    n["players"].push_back(
-        {{"id", seats[i].id}, {"role", i == oop ? "OOP" : "IP"}, {"stack", seats[i].stack}});
+    n["seats"].push_back({{"id", seats[i].id},
+                          {"stack", seats[i].stack},
+                          {"committed", committed_of(i)},
+                          {"range", ranges[i].to_string()}});
   std::string bstr;
   for (Card cd : board) bstr += card_string(cd);
-  n["start"] = {{"street", kStreetNames[street]},
-                {"board", bstr},
-                {"pot", pot},
-                {"in_hand", json::array({seats[0].id, seats[1].id})},
-                {"to_act", seats[oop].id}};
-  json cm = json::object();
-  for (int i = 0; i < 2; ++i)
-    cm[seats[i].id] =
-        committed.empty() ? pot / 2 : (committed.count(seats[i].id) ? committed[seats[i].id] : 0.0);
-  n["start"]["committed"] = cm;
-  n["ranges"] = {{seats[0].id, ranges[0].to_string()}, {seats[1].id, ranges[1].to_string()}};
+  n["start"] = {{"street", kStreetNames[street]}, {"board", bstr}, {"pot", pot}};
   json t;
   t["kind"] = "sizes";
   t["syntax"] = "engine";
@@ -1133,7 +1151,7 @@ CheckResult check(const std::string& text) {
   t["edits"] = std::move(ed_arr);
   n["tree"] = t;
   res.normalized_json = canonical(n);
-  res.spot_key = spot_key_v1(res.normalized_json);
+  res.spot_key = spot_key_of(hs, res.normalized_json).spot_key;
   res.hu = std::move(hs);
   return res;
 }

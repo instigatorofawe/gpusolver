@@ -1,4 +1,4 @@
-// Minimal JSON DOM, strict parser and canonical writer (schemas/README.md §3) for the gs.sol/1 reader and
+// Minimal JSON DOM, strict parser and canonical writer (schemas/README.md §3) for the gs.sol/2 reader and
 // writer (E7a) and the interim spot compiler. Not a general-purpose library: numbers are binary64, objects keep
 // their members in input order (canonical output sorts them), duplicate keys are rejected.
 #pragma once

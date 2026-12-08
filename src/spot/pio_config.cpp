@@ -50,37 +50,20 @@ const json* member(const json& o, const char* k) {
   return it == o.end() || it->is_null() ? nullptr : &*it;
 }
 
-// OOP / IP seat ids of a spot (to_act, else roles, else the first in_hand seat, else table order; as
-// check()).
+// OOP / IP seat ids of a gs.spot/2: seats[0] acts first postflop (spot_v2.md §3).
 std::array<std::string, 2> seat_ids(const json& spot) {
   std::array<std::string, 2> ids{"OOP", "IP"};
-  const json* players = member(spot, "players");
-  if (!players || !players->is_array() || players->size() != 2) return ids;
-  std::array<std::string, 2> id;
-  std::array<std::string, 2> role;
-  for (int i = 0; i < 2; ++i) {
-    const json& p = (*players)[size_t(i)];
-    if (const json* x = member(p, "id"); x && x->is_string()) id[i] = *x;
-    if (const json* x = member(p, "role"); x && x->is_string()) role[i] = *x;
-  }
-  int oop = 0;
-  const json* start = member(spot, "start");
-  const json* ta = start ? member(*start, "to_act") : nullptr;
-  const json* ih = start ? member(*start, "in_hand") : nullptr;
-  if (ta && ta->is_string() && *ta == id[1])
-    oop = 1;
-  else if (!ta && (role[1] == "OOP" || role[0] == "IP"))
-    oop = 1;
-  else if (!ta && role[0] != "OOP" && role[1] != "IP" && ih && ih->is_array() && !ih->empty() &&
-           (*ih)[0].is_string() && (*ih)[0] == id[1])
-    oop = 1;
-  return {id[oop], id[1 - oop]};
+  const json* seats = member(spot, "seats");
+  if (!seats || !seats->is_array() || seats->size() != 2) return ids;
+  for (int i = 0; i < 2; ++i)
+    if (const json* x = member((*seats)[size_t(i)], "id"); x && x->is_string()) ids[i] = *x;
+  return ids;
 }
 
 json default_base() {
-  return json::parse(R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":1},
-    "players":[{"id":"OOP","role":"OOP","stack":100},{"id":"IP","role":"IP","stack":100}],
-    "start":{"street":"flop","board":"","pot":10},"ranges":{"OOP":"","IP":""},
+  return json::parse(R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":1},
+    "seats":[{"id":"OOP","stack":100,"range":""},{"id":"IP","stack":100,"range":""}],
+    "start":{"street":"flop","board":"","pot":10},
     "tree":{"kind":"sizes","sizes":{}}})");
 }
 
@@ -102,34 +85,45 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
     r.status = {api::Code::kInvalidArgument, std::string("base spot: not JSON: ") + e.what(), ""};
     return r;
   }
-  if (const json* sch = member(spot, "schema"); sch && *sch == "gs.spotdoc/1" && member(spot, "spot"))
+  if (const json* sch = member(spot, "schema"); sch && *sch == "gs.spotdoc/2" && member(spot, "spot"))
     spot = spot["spot"];
-  if (!spot.is_object() || !member(spot, "schema") || spot["schema"] != "gs.spot/1") {
-    r.status = {api::Code::kInvalidArgument, "base spot: not a gs.spot/1 document", "/schema"};
+  const json* sch = member(spot, "schema");
+  if (sch && (*sch == "gs.spot/1" || *sch == "gs.spotdoc/1")) {
+    r.status = {api::Code::kFormat, std::string("base spot: ") + kLegacySpotMessage, "/schema"};
+    return r;
+  }
+  if (!spot.is_object() || !sch || *sch != "gs.spot/2") {
+    r.status = {api::Code::kInvalidArgument, "base spot: not a gs.spot/2 document", "/schema"};
     return r;
   }
   // The members the import writes into must have their schema shape (or be absent / null); anything else is
   // the caller's error, reported at its pointer, not a library exception.
-  for (const char* k : {"game", "start", "ranges", "tree"}) {
+  for (const char* k : {"game", "start", "tree"}) {
     if (const json* x = member(spot, k); x && !x->is_object()) {
       r.status = {api::Code::kInvalidArgument, std::string("base spot: ") + k + " must be an object",
                   std::string("/") + k};
       return r;
     }
   }
-  if (const json* pl = member(spot, "players")) {
+  if (const json* pl = member(spot, "seats")) {
     if (!pl->is_array()) {
-      r.status = {api::Code::kInvalidArgument, "base spot: players must be an array", "/players"};
+      r.status = {api::Code::kInvalidArgument, "base spot: seats must be an array", "/seats"};
       return r;
     }
     for (size_t i = 0; i < pl->size(); ++i)
       if (!(*pl)[i].is_object()) {
-        r.status = {api::Code::kInvalidArgument,
-                    "base spot: players[" + std::to_string(i) + "] must be an object",
-                    "/players/" + std::to_string(i)};
+        r.status = {api::Code::kInvalidArgument, "base spot: seats[" + std::to_string(i) + "] must be an object",
+                    "/seats/" + std::to_string(i)};
         return r;
       }
   }
+  // The seat (by OOP / IP) the spot fields of the text go to: seats[0] and seats[1], created when absent.
+  auto seat_at = [&](int p) -> json& {
+    json& arr = spot["seats"];
+    if (!arr.is_array()) arr = json::array();
+    while (arr.size() < 2) arr.push_back({{"id", arr.empty() ? "OOP" : "IP"}});
+    return arr[size_t(p)];
+  };
   const auto ids = seat_ids(spot);
 
   // ---- split into lines and pick the first configuration block ----
@@ -290,7 +284,7 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
       const std::string k = "Range" + std::to_string(p);
       const Val* v = get(k);
       if (!v || trim(v->value).empty()) continue;
-      const std::string ptr = "/ranges/" + pointer_token(ids[p]);
+      const std::string ptr = "/seats/" + std::to_string(p) + "/range";
       const std::string t = trim(v->value);
       if (t.find_first_not_of("0123456789. ") == std::string::npos) {
         diag(1, v->line, ptr,
@@ -299,7 +293,7 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
       }
       try {
         Range::parse(t);
-        spot["ranges"][ids[p]] = t;
+        seat_at(p)["range"] = t;
       } catch (const RangeParseError& e) {
         diag(2, v->line, ptr, "#" + k + ": " + e.what());
       }
@@ -318,21 +312,22 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
       }
       if (ok && nums.size() == 1) {
         start["pot"] = nums[0];
-        start.erase("committed");
+        for (int p = 0; p < 2; ++p) seat_at(p).erase("committed");
       } else if (ok && nums.size() == 3) {  // OOP, IP, starting pot (UPI set_pot order)
         start["pot"] = nums[0] + nums[1] + nums[2];
-        if (nums[0] > 0 || nums[1] > 0)
-          start["committed"] = {{ids[0], nums[0]}, {ids[1], nums[1]}};
-        else
-          start.erase("committed");
+        for (int p = 0; p < 2; ++p) {
+          if (nums[0] > 0 || nums[1] > 0)
+            seat_at(p)["committed"] = nums[size_t(p)];
+          else
+            seat_at(p).erase("committed");
+        }
       } else {
         diag(2, v->line, "/start/pot",
              "#Pot: expected one number or three (OOP IP pot), got \"" + v->value + "\"");
       }
     }
     if (auto n = want_num("EffectiveStacks")) {
-      if (json* pl = &spot["players"]; pl->is_array())
-        for (json& p : *pl) p["stack"] = *n;
+      for (int p = 0; p < 2; ++p) seat_at(p)["stack"] = *n;
     }
   }
 
@@ -514,7 +509,7 @@ PioExport export_pio_config(const std::string& spot_json) {
   PioExport r;
   CheckResult c = check(spot_json);
   if (const api::Diagnostic* e = c.first_error()) {
-    r.status = {api::Code::kInvalidArgument, e->message, e->pointer};
+    r.status = {c.legacy ? api::Code::kFormat : api::Code::kInvalidArgument, e->message, e->pointer};
     r.diagnostics = c.diagnostics;
     return r;
   }
@@ -531,8 +526,9 @@ PioExport export_pio_config(const std::string& spot_json) {
   };
   auto b = [](bool x) { return std::string(x ? "True" : "False"); };
   line("TreeBuilding", "V2");
-  line("Range0", n["ranges"][ids[0]].get<std::string>());
-  line("Range1", n["ranges"][ids[1]].get<std::string>());
+  const json& seats = n["seats"];
+  line("Range0", seats[0]["range"].get<std::string>());
+  line("Range1", seats[1]["range"].get<std::string>());
   {
     const std::string bd = n["start"]["board"];
     std::string spaced;
@@ -542,14 +538,12 @@ PioExport export_pio_config(const std::string& spot_json) {
   const double pot = n["start"]["pot"];
   {
     const int ln = line("Pot", fmt(pot));
-    const json& cm = n["start"]["committed"];
-    if (std::fabs(cm[ids[0]].get<double>() - pot / 2) > 1e-9 ||
-        std::fabs(cm[ids[1]].get<double>() - pot / 2) > 1e-9)
-      diag(0, ln, "/start/committed",
+    if (std::fabs(seats[0]["committed"].get<double>() - pot / 2) > 1e-9 ||
+        std::fabs(seats[1]["committed"].get<double>() - pot / 2) > 1e-9)
+      diag(0, ln, "/seats/0/committed",
            "committed amounts are not part of the configuration text: only the pot is written");
   }
-  const json& players = n["players"];
-  const double eff = std::min(players[0]["stack"].get<double>(), players[1]["stack"].get<double>());
+  const double eff = std::min(seats[0]["stack"].get<double>(), seats[1]["stack"].get<double>());
   line("EffectiveStacks", fmt(eff));
   if (const json* th = member(t, "allin_threshold_pct_stack")) {
     line("AllinThreshold", fmt(*th));

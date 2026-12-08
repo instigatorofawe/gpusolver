@@ -1,47 +1,35 @@
 {
-  "schema": "gs.spotdoc/1",
+  "schema": "gs.spotdoc/2",
   "name": "S3 SRP BB vs BTN 100bb - QsJh2h",
   "spot": {
-    "schema": "gs.spot/1",
+    "schema": "gs.spot/2",
     "game": {
       "variant": "nlhe",
       "bb": 10,
-      "ante": 0,
       "rake": {
         "pct": 0,
         "cap": null
       },
       "chip_unit": 1
     },
-    "players": [
+    "seats": [
       {
         "id": "BB",
-        "role": "OOP",
-        "stack": 975
+        "stack": 975,
+        "committed": 27.5,
+        "range": "99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+,75s+,64s+,53s+,43s"
       },
       {
         "id": "BTN",
-        "role": "IP",
-        "stack": 975
+        "stack": 975,
+        "committed": 27.5,
+        "range": "22+,A2s+,A2o+,K2s+,K8o+,Q5s+,Q9o+,J7s+,J9o+,T7s+,T9o,96s+,86s+,75s+,64s+,54s"
       }
     ],
     "start": {
       "street": "flop",
       "board": "QsJh2h",
-      "pot": 55,
-      "in_hand": [
-        "BB",
-        "BTN"
-      ],
-      "to_act": "BB",
-      "committed": {
-        "BB": 27.5,
-        "BTN": 27.5
-      }
-    },
-    "ranges": {
-      "BB": "99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+,75s+,64s+,53s+,43s",
-      "BTN": "22+,A2s+,A2o+,K2s+,K8o+,Q5s+,Q9o+,J7s+,J9o+,T7s+,T9o,96s+,86s+,75s+,64s+,54s"
+      "pot": 55
     },
     "tree": {
       "kind": "sizes",

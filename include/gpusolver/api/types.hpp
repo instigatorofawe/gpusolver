@@ -367,8 +367,8 @@ struct TreeDescription {
   int64_t fold_nodes = 0;
   int64_t showdown_nodes = 0;
   int32_t max_depth = 0;
-  std::string spot_key;         // normalized spot_key v1 (includes canonical tree.edits)
-  std::string normalized_json;  // normalized gs.spot/1 JSON
+  std::string spot_key;         // spot key version 3 (includes canonical tree.edits)
+  std::string normalized_json;  // normalized gs.spot/2 JSON
 };
 
 // ---- Hand categories (v0.2: W1 contract; E6 classifies; gui_contracts.md §4.2) ----

@@ -47,7 +47,7 @@ struct PioConfigText {
 PioConfigText export_pio_config(const std::string& spot_json) noexcept;
 struct PioConfigImport {
   Status status;
-  std::string spot_json;  // gs.spot/1: `base_spot_json` with the configuration applied
+  std::string spot_json;  // gs.spot/2: `base_spot_json` with the configuration applied (a gs.spot/1 base: kFormat)
   DiagnosticVec diagnostics;
 };
 // tree_only: keep the base spot's ranges, board, pot and stacks (Pio's "change only betting structure").

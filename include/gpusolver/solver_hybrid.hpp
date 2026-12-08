@@ -151,7 +151,7 @@ class HybridSolver final : public Solver {
   // Host memory: arena + CPU tables / workspaces + the GPU device's host buffers (gpu_host_buffer_bytes()).
   size_t memory_bytes() const override;
 
-  // ---- Solver state (gs.sol/1 Full saves and continuing them, E7c; as CpuSolver's) ----
+  // ---- Solver state (gs.sol/2 Full saves and continuing them, E7c; as CpuSolver's) ----
   // The whole training state is the arena's kRegret and kCumStrategy regions (layout() offsets, f32 rows) plus
   // the iteration counter. state_arena() returns the host arena for writing: current (a device with its own
   // memory first copies its shards back, so a partial write keeps the rest) and marked as written, so the next
