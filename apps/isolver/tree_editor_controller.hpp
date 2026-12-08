@@ -39,6 +39,7 @@ class TreeEditorController {
   slint::ComponentHandle<TreeEditorWindow>* window() { return win_ ? &*win_ : nullptr; }
 
  private:
+  void request_cancel();  // Cancel / Escape / close: asks when there are unapplied edits
   void ensure_window();
   void bind_window();
   void unbind_window();

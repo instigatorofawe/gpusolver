@@ -111,6 +111,10 @@ void TreeEditorController::bind_window() {
 
   w.window().on_close_requested([this] {
     pending_apply_ = false;
+    if (model_.dirty() && !model_.read_only()) {  // unapplied edits: ask before they go
+      request_cancel();
+      return slint::CloseRequestResponse::KeepWindowShown;
+    }
     visible_ = false;
     if (on_event_) on_event_("tree-editor:close");
     return slint::CloseRequestResponse::HideWindow;
@@ -212,8 +216,27 @@ void TreeEditorController::bind_window() {
     }
   });
   w.on_apply_requested([this] { commit_and_close(); });
-  w.on_cancel_requested([this] {
-    pending_apply_ = false;
+  w.on_cancel_requested([this] { request_cancel(); });
+}
+
+void TreeEditorController::request_cancel() {
+  pending_apply_ = false;
+  if (!model_.dirty() || model_.read_only()) {
+    if (on_event_) on_event_("tree-editor:cancel");
+    hide();
+    return;
+  }
+  // Cancel, Escape and closing the window would otherwise drop every staged edit (the next open starts from
+  // the document's edits).
+  ConfirmSpec spec;
+  spec.message = "Discard the tree edits you have not applied?";
+  spec.detail = "Apply adds them to the spot; Discard closes the Tree Editor without them.";
+  spec.accept = "";
+  spec.destructive = "Discard";
+  spec.cancel = "Keep Editing";
+  std::weak_ptr<bool> alive = alive_;
+  app_.confirm(spec, [this, alive](DialogChoice c) {
+    if (alive.expired() || c != DialogChoice::kDestructive) return;
     if (on_event_) on_event_("tree-editor:cancel");
     hide();
   });
@@ -265,7 +288,9 @@ void TreeEditorController::refresh_from_document() {
 }
 
 void TreeEditorController::sync_from_document_if_clean() {
-  if (!visible_ || !ws_ || model_.dirty() || model_.busy()) return;
+  // Not skipped while busy: refresh_base supersedes the work in flight (epoch), and a document change that
+  // arrives meanwhile would otherwise never reach the preview.
+  if (!visible_ || !ws_ || model_.dirty()) return;
   const size_t rev = ws_->document().spot_revision();
   if (rev == synced_spot_rev_) return;
   synced_spot_rev_ = rev;
